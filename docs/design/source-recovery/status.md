@@ -5,6 +5,33 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内第 24 个动态 ABC · 可选成员调用的两次异常保存（2026-12-04）
+
+- `220631/NoContentGuidePage.mjs` 完整恢复，Node 语法检查通过。方法
+  `223684` 的成员查找前和实际调用前各有一次异常状态保存。源码分别在成员
+  读取前和第一个实际参数前执行，保留独立的执行条件及原接收者。
+  [共性审计](shape-restrictions-audit.md#2026-12-04-可选成员调用前的异常状态)。
+- [10 项定向 CTest](../../../artifacts/decompile/no-content-tests/ctest-final.log)
+  通过，其中新增 302 组 API 12/24 O2 行为对照及三组树级准入检查。支持具名
+  与计算成员以及调用后的属性访问。常量实参变体的另一个守卫保存问题仍在。
+- [8 worker 样本对照](../../../artifacts/decompile/no-content-parity/compare-1bcbd4aa4a1f26bab36c35c04f6d1e19.log)
+  的 408 条记录现为 398 条完整、10 条仅结构、0 条拒绝。原有 397 份源码、
+  位置映射及全部声明和元数据逐字节一致。墙钟 2.120 → 2.070 秒，峰值 RSS
+  298,287,104 → 293,453,824 字节。源码投影 +186、求值规划 +17、控制规划
+  +17、效果顺序 +1，与[拒绝后新增阶段的定向诊断](../../../artifacts/decompile/no-content-flow-prototype/target-compare.log)
+  一致。关闭和完成端口求解次数均一致。
+- [8 worker modules.abc 对照](../../../artifacts/decompile/no-content-parity/compare-modules.log)
+  的 13,965 份源码和位置映射、声明、元数据、发布状态一致。墙钟 53.784 →
+  53.791 秒，峰值 RSS 587,661,312 → 606,978,048 字节。源码投影 618,532、
+  求值规划 310,510、控制规划 324,541、效果顺序 230,245、关闭求解 6,235、
+  完成端口求解 488 次均一致。
+- 第 25 至 33 个样本顺序复核均无拒绝或部分源码。第 34 个样本的 1,454 条
+  记录中有 1,365 条完整、82 条仅结构、6 条拒绝和 1 条部分源码。首条未完成
+  记录是 `421872/BottomBar.ets`，`425922/openFileDetail` 在 PC 471
+  停在成员调用引用验证。
+  [第 25 至 28 个样本](../../../artifacts/decompile/no-content-parity/next-census.log) ·
+  [第 29 至 34 个样本](../../../artifacts/decompile/no-content-parity/next-census-29.log)。
+
 ## 仓内第 24 个动态 ABC · 对象实参的条件字段（2026-12-04）
 
 - `160776/BleImageAnimation.mjs` 完整恢复，Node 语法检查通过。方法

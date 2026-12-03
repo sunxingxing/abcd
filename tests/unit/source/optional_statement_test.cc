@@ -137,10 +137,52 @@ void CheckGuardedSave(SaveInterference interference) {
     Check(plan.statement_omitted_by[repeated.value]==guarded && !plan.statement_omitted_by[prefix.value]);
 }
 
+enum class StagedCall { kArgument, kChangedMethod, kNoArgument };
+void CheckStagedCall(StagedCall form) {
+  Syntax syntax(1, false, false, false, false);
+  auto& tree = syntax.tree;
+  tree.statements.clear(); tree.children.clear(); tree.expressions.clear(); tree.arguments.clear();
+  tree.scopes.resize(2);
+  tree.names.insert(tree.names.end(), {u"methodSnapshot", u"catchSnapshot"});
+  const SymbolId method{3}, saved{4};
+  for (std::uint32_t name = 4; name < 6; ++name)
+    tree.symbols.push_back({{1}, {name}, BindingKind::kCompilerTemporary, DeclarationKind::kLet,
+        NameEvidence::kSynthesized, TemporaryReason::kCrossRegionValue});
+  const auto null = [&] { return syntax.E(TreeLiteral{NullLiteral{}}); };
+  const auto undefined = [&] { return syntax.E(TreeLiteral{UndefinedLiteral{}}); };
+  const auto member = syntax.E(MemberExpr{syntax.E(SymbolExpr{{0}}), NameId{3}});
+  const auto before_lookup = syntax.E(AssignmentExpr{SymbolTarget{saved}, syntax.E(SymbolExpr{{1}})});
+  const auto base = syntax.E(SequenceExpr{before_lookup, member});
+  const auto formation = syntax.E(AssignmentExpr{SymbolTarget{method}, base});
+  const auto nil = syntax.E(BinaryExpr{analysis::BinaryOperator::kStrictEqual, formation, null()});
+  const auto absent = syntax.E(BinaryExpr{analysis::BinaryOperator::kStrictEqual, syntax.E(SymbolExpr{method}), undefined()});
+  const auto condition = syntax.E(LogicalExpr{TreeLogical::kOr, nil, absent});
+  if (form != StagedCall::kNoArgument) tree.arguments.push_back(syntax.E(SymbolExpr{{1}}));
+  const auto call = syntax.E(CallExpr{syntax.E(SymbolExpr{method}), {0, static_cast<std::uint32_t>(tree.arguments.size())},
+      CallReference::kGuardedMember});
+  const auto after_guard = syntax.E(AssignmentExpr{SymbolTarget{form == StagedCall::kChangedMethod ? method : saved},
+      syntax.E(SymbolExpr{{2}})});
+  const auto taken = syntax.E(SequenceExpr{after_guard, call});
+  const auto root = syntax.E(ConditionalExpr{condition, undefined(), taken});
+  tree.children = {syntax.S(DeclarationStmt{method, {}}), syntax.S(DeclarationStmt{saved, {}}),
+      syntax.S(ReturnStmt{root})};
+  tree.body = syntax.S(BlockStmt{{1}, 0, 3});
+  Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(tree)));
+  const auto plan = std::get<NullishSyntax>(PlanNullishSyntax(tree));
+  Check(plan.projections[root.value].has_value() == (form == StagedCall::kArgument));
+  if (form == StagedCall::kArgument) {
+    const auto& call = std::get<OptionalCallSyntax>(*plan.projections[root.value]);
+    Check(call.base == base && call.guarded_prefix == taken);
+    Check(!plan.Omission(before_lookup) && !plan.Omission(after_guard));
+  }
+}
+
 }
 int main(int argc, char**) {
   for(const auto interference:{SaveInterference::kNone,SaveInterference::kSourceWrite,
       SaveInterference::kTargetWrite,SaveInterference::kConditionalSave})CheckGuardedSave(interference);
+  for (const auto form : {StagedCall::kArgument, StagedCall::kChangedMethod, StagedCall::kNoArgument})
+    CheckStagedCall(form);
   std::array<std::uint64_t,64> baseline{};
   for (const unsigned guards : {1u,200u,201u,402u}) for(const bool formed:{false,true})
     for(const bool computed:{false,true}) for(const bool chained:{false,true}) for(const bool reverse:{false,true}) for(const bool value:{false,true}) for(const bool assigned:{false,true}) {

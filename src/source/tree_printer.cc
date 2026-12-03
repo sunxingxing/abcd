@@ -179,7 +179,12 @@ struct BooleanOperand { ExpressionOperand expression; bool inverted; };
 struct NullishValue { StmtId root; ExpressionObservation observation; };
 struct NullishEffects { NullishEffectId id; bool trailing_separator = true; };
 struct QuotedKey { NameId name; };
-struct PostfixSpine { ExprId expression; ExprId access; ExprId base; std::optional<NullishEffectId> effects; };
+struct PostfixSpine {
+  ExprId expression, access, base;
+  std::optional<NullishEffectId> effects;
+  std::optional<ExprId> guarded_prefix;
+};
+struct StagedMemberReference { ExprId expression; };
 enum class BlockForm : std::uint8_t { kBraced, kList, kElseIf };
 struct Statement {
   StmtId id;
@@ -211,7 +216,12 @@ struct ArrayPatternCursor { const ArrayPatternSurface* pattern; std::uint32_t in
 struct ObjectRestCursor { const ObjectRestSurface* pattern; std::uint32_t index; };
 struct TemplateChunk { ExprId object; std::uint32_t index; };
 struct TemplateStart { ExprId object; };
-struct GuardedArguments { ArgumentRange range; NullishEffectId effects; };
+struct GuardedArguments {
+  ArgumentRange range;
+  std::optional<NullishEffectId> effects;
+  std::optional<ExprId> prefix;
+};
+struct StagedOptionalArgument { ExprId prefix, argument; };
 struct ArgumentCursor { ArgumentRange range; std::uint32_t index; };
 struct ArrayArgumentCursor { ExprId array; };
 struct SnapshotCursor { ArgumentRange range; std::uint32_t index; };
@@ -236,8 +246,8 @@ struct BeginGeneratorContinuation { std::size_t depth; };
 struct EndGeneratorMethodBody {};
 struct ParameterCursor { std::uint32_t index; };
 struct EndParameter { std::uint32_t index; };
-using PrintAction = std::variant<TemplateStart, TemplateChunk, std::string_view, ExprId, EndExpression, ProjectedExpression, ProjectElidedOperands, ExpressionOperand, BooleanOperand, PostfixSpine, NullishValue, NullishEffects, QuotedKey,
-    Statement, EndStatement, BlockCursor, Indent, PropertyKey, PrivateFieldName, SymbolName, ArgumentCursor, GuardedArguments,
+using PrintAction = std::variant<TemplateStart, TemplateChunk, std::string_view, ExprId, EndExpression, ProjectedExpression, ProjectElidedOperands, ExpressionOperand, BooleanOperand, PostfixSpine, StagedMemberReference, NullishValue, NullishEffects, QuotedKey,
+    Statement, EndStatement, BlockCursor, Indent, PropertyKey, PrivateFieldName, SymbolName, ArgumentCursor, GuardedArguments, StagedOptionalArgument,
     ObjectCursor, ObjectRestCursor, ArrayRestCursor, ArrayPatternCursor, EndProperty, BeginFunction, EndFunction, BeginGeneratorMethodBody,
     BeginGeneratorContinuation, EndGeneratorMethodBody,
     ParameterCursor, EndParameter, SnapshotCursor, DerivedClassBody, ArrayArgumentCursor, LoopHeader, LoopHeaderCursor, ElideStatement, LoopBody, LoopTransitionEnd, LoopInitializerCursor, LoopDeclarationCursor, LoopKeyword, BlockBoundary>;
@@ -1722,11 +1732,15 @@ class TreePrinter {
       return Tree().names[global->name.value] != u"eval";
     return false;
   }
-  void CallArguments(const CallExpr& call, std::optional<NullishEffectId> effects = {}) {
+  void CallArguments(const CallExpr& call, std::optional<NullishEffectId> effects = {},
+      std::optional<ExprId> guarded_prefix = {}) {
     if (call.array_arguments) {
-      if (effects) throw Error::kUnsupportedContext;
+      if (effects || guarded_prefix) throw Error::kUnsupportedContext;
       Push(ArrayArgumentCursor{*call.array_arguments});
-    } else if (effects) Push(GuardedArguments{call.arguments, *effects});
+    } else if (effects || guarded_prefix) {
+      if (!call.arguments.count) throw Error::kUnsupportedContext;
+      Push(GuardedArguments{call.arguments, effects, guarded_prefix});
+    }
     else Push(ArgumentCursor{call.arguments, 0});
   }
   void Expression(const CallExpr& node, bool statement_start = false) {
@@ -2418,8 +2432,21 @@ class TreePrinter {
   void Run(GuardedArguments arguments) {
     Append("(");
     Push(ArgumentCursor{arguments.range, 1});Push(std::string_view(")"));
-    Push(ExpressionOperand{Tree().arguments[arguments.range.first], {ExpressionGrammar::kAssignmentValue}});
-    Push(NullishEffects{arguments.effects});
+    const auto first = Tree().arguments[arguments.range.first];
+    if (arguments.prefix) Push(StagedOptionalArgument{*arguments.prefix, first});
+    else Push(ExpressionOperand{first, {ExpressionGrammar::kAssignmentValue}});
+    if (arguments.effects) Push(NullishEffects{*arguments.effects});
+  }
+  void Run(StagedOptionalArgument argument) {
+    const auto* sequence = std::get_if<SequenceExpr>(&Tree().expressions[argument.prefix.value].expression);
+    if (!sequence) {
+      Push(ExpressionOperand{argument.argument, {ExpressionGrammar::kAssignmentValue}});
+      return;
+    }
+    BeginExpression(argument.prefix);
+    Push(StagedOptionalArgument{sequence->right, argument.argument});
+    Push(std::string_view(", "));
+    Push(ExpressionOperand{sequence->left, {ExpressionGrammar::kAssignmentValue}, {}, ExpressionObservation::kDiscarded});
   }
   void Run(ArgumentCursor cursor) {
     if (cursor.index == cursor.range.count) return;
@@ -2571,7 +2598,8 @@ class TreePrinter {
       // Keep later members in this same native chain. Grouping between links
       // would end short-circuiting; making every link optional would hide the
       // original exception. Every node retains its own begin/end event.
-        PrintMemberKey(member->key, false); Push(PostfixSpine{member->base, spine.access, spine.base,spine.effects});
+        PrintMemberKey(member->key, false);
+        Push(PostfixSpine{member->base, spine.access, spine.base, spine.effects, spine.guarded_prefix});
       }
     } else {
       const auto& call = std::get<CallExpr>(expression);
@@ -2579,13 +2607,36 @@ class TreePrinter {
       // order. Only the first guarded invocation is optional/indirect; later
       // value calls consume a call's value, while member calls keep Reference.
       Push(std::string_view(")"));
-      CallArguments(call, spine.expression == spine.access ? spine.effects : std::nullopt);
+      CallArguments(call, spine.expression == spine.access ? spine.effects : std::nullopt,
+          spine.expression == spine.access ? spine.guarded_prefix : std::nullopt);
       Push(std::string_view(spine.expression == spine.access ? "?.(" : "("));
-      if (spine.expression == spine.access) OptionalValueCallee(spine.base);
-      else Push(PostfixSpine{call.callee,spine.access,spine.base,spine.effects});
+      if (spine.expression == spine.access) OptionalValueCallee(spine.base, call.reference);
+      else Push(PostfixSpine{call.callee, spine.access, spine.base, spine.effects, spine.guarded_prefix});
     }
   }
-  void OptionalValueCallee(ExprId base) {
+  void Run(StagedMemberReference staged) {
+    BeginExpression(staged.expression);
+    const auto& expression = Tree().expressions[staged.expression.value].expression;
+    if (const auto* sequence = std::get_if<SequenceExpr>(&expression)) {
+      Push(StagedMemberReference{sequence->right});
+      Push(std::string_view(", "));
+      Push(ExpressionOperand{sequence->left, {ExpressionGrammar::kAssignmentValue}, {}, ExpressionObservation::kDiscarded});
+      return;
+    }
+    const auto& member = std::get<MemberExpr>(expression);
+    PrintMemberKey(member.key, false);
+    Push(std::string_view(")"));
+    Push(ExpressionOperand{member.base, {ExpressionGrammar::kAssignmentValue}});
+  }
+  void OptionalValueCallee(ExprId base, CallReference reference) {
+    if (reference == CallReference::kGuardedMember &&
+        std::holds_alternative<SequenceExpr>(Tree().expressions[base.value].expression)) {
+      // Group the receiver with the prefix so member lookup still yields a
+      // Reference. Grouping the member with the prefix would detach the call.
+      Push(StagedMemberReference{base});
+      Push(std::string_view("("));
+      return;
+    }
     if (StaticBody() && !static_scope_ && Initializers().replacements[base.value] &&
         std::holds_alternative<AssignmentExpr>(Tree().expressions[base.value].expression)) {
       // Native fields can retire the guard's private assignment. The original
@@ -2681,16 +2732,17 @@ class TreePrinter {
       std::visit([&](const auto& syntax) {
         using T = std::decay_t<decltype(syntax)>;
         if constexpr (std::is_same_v<T, OptionalMemberSyntax>) {
-          Push(PostfixSpine{syntax.member, syntax.access, syntax.base,syntax.effects});
+          Push(PostfixSpine{syntax.member, syntax.access, syntax.base, syntax.effects, syntax.guarded_prefix});
         } else if constexpr (std::is_same_v<T, OptionalCallSyntax>) {
           const auto& call = std::get<CallExpr>(Tree().expressions[syntax.call.value].expression);
           BeginExpression(syntax.call);
           Push(std::string_view(")"));
-          CallArguments(call, syntax.prefix ? std::nullopt : syntax.effects);
+          CallArguments(call, syntax.prefix ? std::nullopt : syntax.effects,
+              syntax.prefix ? std::nullopt : syntax.guarded_prefix);
           Push(std::string_view(syntax.prefix ? "(" : "?.("));
           if (syntax.prefix) {
-            Push(PostfixSpine{*syntax.prefix, *syntax.access, syntax.base,syntax.effects});
-          } else OptionalValueCallee(syntax.base);
+            Push(PostfixSpine{*syntax.prefix, *syntax.access, syntax.base, syntax.effects, syntax.guarded_prefix});
+          } else OptionalValueCallee(syntax.base, call.reference);
         } else if constexpr(std::is_same_v<T,OptionalContinuationSyntax>) {
           std::visit([&](auto root) {
             if constexpr(std::is_same_v<decltype(root),ExprId>)Push(ExpressionOperand{root,{}, {},observation});
