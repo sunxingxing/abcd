@@ -304,20 +304,30 @@ void VerifyForInRecovery(const FunctionTree& tree, RecoveryFlow& flow, TreeCheck
         flow.events[action->before.value].read==native.key);
   }
   // Reset-aware declaration availability, not a non-captured-key assumption.
-  auto initialized=AnalyzeFlowInitializations(flow,writes,budget.Remaining());
-  if(const auto* error=std::get_if<Error>(&initialized))throw *error;
-  const auto& proof=std::get<FlowInitializations>(initialized);budget.Admit(proof.allocated_bytes,1);budget.Step(proof.work);
-  for(const auto key:writes){budget.Step();Need(proof.Completed(key.binding,key.point));}
-  // The raw next value denotes the current successful iteration only. A
-  // recovery may not hoist that read before KeyCommit or onto exhaustion.
-  for(const auto& input:raw.enumeration_inputs) {
-    budget.Step();
-    const auto& native=raw.enumerations[input.loop];
-    const auto& ports=*flow.enumerations[native.statement.value];
-    const auto before=flow.actions[input.expression.value]->before;
-    if(proof.order.tree.nodes[before.value].begin)
-      Need(proof.order.Dominates(ports.key_commit,before));
+  const auto before_initialization = budget.ActiveBytes();
+  {
+    auto initialized = AnalyzeFlowInitializations(flow, writes, budget.Remaining());
+    if (const auto* error = std::get_if<Error>(&initialized)) throw *error;
+    const auto& proof = std::get<FlowInitializations>(initialized);
+    budget.Admit(proof.allocated_bytes, 1);
+    budget.Step(proof.work);
+    for (const auto key : writes) {
+      budget.Step();
+      Need(proof.Completed(key.binding, key.point));
+    }
+    // The raw next value denotes the current successful iteration only. A
+    // recovery may not hoist that read before KeyCommit or onto exhaustion.
+    for (const auto& input : raw.enumeration_inputs) {
+      budget.Step();
+      const auto& native = raw.enumerations[input.loop];
+      const auto& ports = *flow.enumerations[native.statement.value];
+      const auto before = flow.actions[input.expression.value]->before;
+      if (proof.order.tree.nodes[before.value].begin)
+        Need(proof.order.Dominates(ports.key_commit, before));
+    }
   }
+  // Return the initialization check's storage to the next verifier.
+  budget.Release(budget.ActiveBytes() - before_initialization);
 }
 static std::variant<TreeStorage,TreeStructureError> VerifyInitialProtocolRecovery(
     const FunctionTree& tree,const OriginalFlow& original,analysis::SemanticBudget allowance) {

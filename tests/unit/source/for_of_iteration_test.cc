@@ -618,6 +618,12 @@ void Case(const char* path,unsigned padding,unsigned entity=451,unsigned shift=0
       return BuildRecoveryFlow(draft.tree,projection,budget);
     };
     auto recovered=Take<RecoveryFlow>(recover(*sem.flow.original),"joint-recovery");
+    {
+      auto candidate = recovered;
+      TreeCheckBudget check({});
+      VerifyForOfRecovery(draft.tree, candidate, check);
+      test::Check(check.ActiveBytes() == 0 && check.Bytes() != 0 && check.Work() != 0);
+    }
     const auto statement=sem.flow.original->iterations->statements[0];
     auto wrong_alias=*sem.flow.original;
     wrong_alias.iterations->binding_values[protocol.loops[0].key.value].reset();

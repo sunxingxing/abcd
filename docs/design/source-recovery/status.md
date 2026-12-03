@@ -5,6 +5,34 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内 3210827 · 迭代初始化证明即时释放（2026-12-03）
+
+- `insertGridLayoutInfo` 3213140 已转入独立源码投影。前一轮授权
+  859,792 字节，原投影峰 877,801 字节。原生键和写入的初始化证明返回
+  后仍计 63,440 字节，导致紧随的转发校验失败。普通枚举和原生迭代的
+  初始化证明现在在各自最后一次读取后释放，校验峰和工作仍计入。
+  初始化前后活跃量均为 655,621 字节，整个投影峰降到 829,166 字节，
+  在原授权内完成。转发继续验证原异常边、处理器、载荷和所有路径的终止。
+- `for_in_emission_test` 的 200/201/400/800 和
+  `for_of_draft_fixture_test`、`for_of_draft_scale_test` 通过。
+  正向证明校验后不持有额外字节，保留真峰；精确字节、工作限额和
+  原重定向/载荷篡改保持原有结果。
+- 8 worker 定向对照 8 条，只有 3210827 拒绝详情变化。3213140 的
+  整个方法已通过，记录继续停在 3213174
+  `EvaluationError::kResourceLimit > EvaluationObligation::kProjection`。
+  同一选区源码图仍构建 7 次，求值 89 → 91，树构建 89 → 90，
+  树验证 122 → 123，来自首次到达下一个方法。选区没有已有完整源码
+  可作字节比较。
+  [定向前后](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/grid-layout-released-protocol-init-comparison.json) ·
+  [转发门槛](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/insert-grid-layout-initial-protocol-threshold-f911.log) ·
+  [for-of 规模测试](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/initial-for-of-scales.log)
+- 主线 11 项 Release 定向通过。8 worker 对照 6,779 条记录，6,692 份
+  源码及两类位置逐字节一致，唯一清单变化是 3210827 的首拒方法推进。
+  独立选区复现整包阶段差值，未增加构图、关闭入口或完成端口求解。
+  `page.abc` 的 5,731 条用时 60.673 → 60.484 秒，候选峰值 RSS
+  315,686,912 字节。
+  [主线配对](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-protocol-initialization-d28035f3/summary.json)
+
 ## 仓内 3210827 · 边验证的临时索引寿命（2026-12-03）
 
 - `TreeEdgeFlow` 的 phi 边、throw/catch 和阶段归属列只由当前
