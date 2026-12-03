@@ -33,7 +33,8 @@ const uleb = (bytes, offset) => {
 };
 const directory = mkdtempSync(join(tmpdir(), 'abcd-record-isolation-'));
 try {
-  const exportTo = (input, output) => spawnSync(structure, [input, output, '--value-source'], {encoding: 'utf8'});
+  const exportTo = (input, output) => spawnSync(structure,
+    [input, output, '--debug-artifacts', '--workers', '8'], {encoding: 'utf8'});
   const baseline = join(directory, 'baseline');
   assert.equal(exportTo(sample, baseline).status, 0);
   const manifest = path => JSON.parse(readFileSync(join(path, 'manifest.json'), 'utf8'));
@@ -65,9 +66,10 @@ try {
   for (const [i, record] of after.records.entries()) {
     assert.equal(record.entity, before.records[i].entity);
     if (record.entity !== target.entity) {
-      // Other records keep their outcome and their published source bytes.
+      // Other records keep their outcome, source and diagnostic bytes.
       assert.deepEqual(record, before.records[i], 'record ' + record.entity);
-      for (const key of ['source', 'incomplete_source'])
+      for (const key of ['source', 'incomplete_source', 'approximate_source', 'metadata', 'declarations',
+                         'entry_positions', 'method_positions'])
         if (record[key])
           assert.ok(readFileSync(join(output, record[key])).equals(readFileSync(join(baseline, record[key]))),
             key + ' ' + record.entity);

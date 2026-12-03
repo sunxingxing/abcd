@@ -28,6 +28,7 @@
 #include "abcd/structure/record_path.h"
 #include "abcd/structure/record_writer.h"
 #include "process_limit.h"
+#include "record_manifest.h"
 #include "record_pipeline.h"
 #include "source_cli_options.h"
 #include "record_failure_json.h"
@@ -243,10 +244,7 @@ bool WritePositionMaps(const std::filesystem::path& root, const std::filesystem:
   for (const auto& span : artifact.spans) {
     if (span_comma) positions << ',';
     span_comma = true;
-    positions << nlohmann::json{{"pc", span.pc.value},
-        {"origin_kind", source::SpanOriginName(span.origin)},
-        {"begin", {span.begin.byte, span.begin.line, span.begin.column}},
-        {"end", {span.end.byte, span.end.line, span.end.column}}};
+    tools::WriteRecordSpan(positions, span);
   }
   positions << "],\"environment_cleanup\":[";
   bool cleanup_comma = false;
@@ -526,7 +524,11 @@ int Export(const std::filesystem::path& input,
   };
   structure::RecordCounts totals;
   std::size_t written = 0, incomplete = 0, approximate = 0, skipped = 0;
-  bool comma = false;
+  tools::ManifestRows rows(manifest);
+  // Archive paths include the entity ID. Source paths already passed file-wide
+  // collision checks. Only the manifest needs to preserve input order.
+  const bool reorder = debug_artifacts && emit_source && workers > 1;
+  if (reorder && !rows.Reorder(tree.path, selected.size())) return Fail(ExportError::kOutput);
   auto write = [&](std::size_t ordinal, const PreparedRecord& prepared) {
     const auto record_index = selected[ordinal];
     const auto& record = index->records[record_index];
@@ -541,10 +543,7 @@ int Export(const std::filesystem::path& input,
         nlohmann::json failed{{"entity", record.offset.value},
             {"structure_failure", {{"domain", source::FailureDomain<structure::PathError>()},
                                    {"value", static_cast<unsigned>(std::get<structure::PathError>(planned))}}}};
-        if (comma) manifest << ',';
-        comma = true;
-        manifest << failed;
-        return EXIT_SUCCESS;
+        return rows.Append(ordinal, failed) ? EXIT_SUCCESS : Fail(ExportError::kOutput, record.offset.value);
       }
       const auto stem = std::filesystem::path("records") / path->stem;
       std::filesystem::create_directories((tree.path / stem).parent_path());
@@ -601,10 +600,7 @@ int Export(const std::filesystem::path& input,
         }
         typed["entity"] = failure.entity.value;
         nlohmann::json failed{{"entity", record.offset.value}, {"structure_failure", typed}};
-        if (comma) manifest << ',';
-        comma = true;
-        manifest << failed;
-        return EXIT_SUCCESS;
+        return rows.Append(ordinal, failed) ? EXIT_SUCCESS : Fail(ExportError::kOutput, record.offset.value);
       }
       metadata.close();
       declarations.close();
@@ -636,9 +632,7 @@ int Export(const std::filesystem::path& input,
         record_manifest["source_status"] = static_cast<unsigned>(SourceStatus::kProgram);
         tools::DescribeRecordFailure(failure, record_manifest);
         if (debug_artifacts) {
-          if (comma) manifest << ',';
-          comma = true;
-          manifest << record_manifest;
+          if (!rows.Append(ordinal, record_manifest)) return Fail(ExportError::kOutput, record.offset.value);
         } else {
           ++skipped;
           tools::WriteExportDiagnostic(record_manifest);
@@ -736,10 +730,7 @@ int Export(const std::filesystem::path& input,
     }
     if (const auto code = process_failed(record.offset.value)) return *code;
     if (debug_artifacts) {
-      if (comma) manifest << ',';
-      comma = true;
-      manifest << record_manifest;
-      if (!manifest) return Fail(ExportError::kOutput);
+      if (!rows.Append(ordinal, record_manifest)) return Fail(ExportError::kOutput, record.offset.value);
     } else if (record_manifest.contains("source")) {
       ++written;
     } else if (record_manifest.contains("incomplete_source")) {
@@ -753,7 +744,7 @@ int Export(const std::filesystem::path& input,
     return EXIT_SUCCESS;
   };
   tools::RecordPipelineMetrics pipeline;
-  const auto write_order = debug_artifacts ? tools::RecordWriteOrder::kInput
+  const auto write_order = debug_artifacts && !reorder ? tools::RecordWriteOrder::kInput
                                            : tools::RecordWriteOrder::kCompletion;
   if (const auto status = tools::ExportRecords(selected.size(), workers, prepare, charge, write,
                                                performance_summary ? &pipeline : nullptr,
@@ -764,6 +755,7 @@ int Export(const std::filesystem::path& input,
       {"record_fields", totals.fields},   {"module_requests", totals.requests},
       {"module_imports", totals.imports}, {"module_exports", totals.exports}};
   if (debug_artifacts) {
+    if (!rows.Finish()) return Fail(ExportError::kOutput);
     manifest << "],\"counts\":" << counts << "}\n";
     manifest.close();
     if (!manifest) return Fail(ExportError::kOutput);

@@ -1,3 +1,6 @@
+#include <unistd.h>
+
+#include "record_manifest.h"
 #include "record_pipeline.h"
 #include "abcd/process_memory.h"
 
@@ -6,15 +9,48 @@
 #include <cstdlib>
 #include <future>
 #include <latch>
+#include <sstream>
 #include <stdexcept>
 
 namespace {
 void Check(bool value) {
   if (!value) std::abort();
 }
+
+void CheckManifestRows() {
+  using abcd::tools::ManifestRows;
+  char staging[] = "manifest-test.XXXXXX";
+  Check(mkdtemp(staging) != nullptr);
+  for (const unsigned count : {0, 1, 200, 201, 400, 800}) {
+    std::ostringstream expected, reordered;
+    ManifestRows direct(expected), rows(reordered);
+    Check(rows.Reorder(staging, count));
+    const auto row = [](unsigned i) {
+      return "\"" + std::to_string(i) + "\\n" + std::string(i == 0 ? 65536 : i, 'x') + "\"";
+    };
+    for (unsigned i = 0; i < count; ++i) {
+      Check(direct.Append(i, row(i)));
+      Check(rows.Append(count - 1 - i, row(count - 1 - i)));
+    }
+    Check(direct.Finish() && rows.Finish());
+    Check(expected.str() == reordered.str());
+  }
+  std::ostringstream output;
+  ManifestRows missing(output);
+  Check(missing.Reorder(staging, 2));
+  Check(missing.Append(1, "{}"));
+  Check(!missing.Append(1, "{}") && !missing.Append(2, "{}"));
+  Check(!missing.Finish());
+  ManifestRows broken(output);
+  Check(broken.Reorder(staging, 1) && broken.Append(0, "{}"));
+  output.setstate(std::ios::badbit);
+  Check(!broken.Finish());
+  Check(std::filesystem::remove(staging));
+}
 }  // namespace
 
 int main() {
+  CheckManifestRows();
   using namespace abcd::tools;
   constexpr unsigned workers = kMaxRecordWorkers;
   constexpr std::size_t records = 201;
