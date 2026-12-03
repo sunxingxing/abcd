@@ -215,6 +215,9 @@ std::variant<ExceptionControl, ExceptionControlError, ExceptionControlFailure, E
     }
     auto topology = protocols?ProjectProtocolControl(graph,regions,input,*protocols,quota,continuations):
         ProjectExceptionControl(graph, regions, quota, exit_mode);
+    // The ordinary route may report a multi-exit region for the completion
+    // retry. A proposed forwarding tail cannot itself publish ordinary control.
+    Require(protocols || !regions.layout.requires_forwarding, Error::kStructure);
     const ControlGraphView view{ControlProjection{graph.revision, graph.cfg_revision, topology.blocks, topology.edges}};
     const bool discover_protocol_loops = protocols && topology.ports.empty();
     if (discover_protocol_loops) {
@@ -368,6 +371,7 @@ static std::variant<std::uint64_t, ExceptionControlError> VerifyExceptionControl
             f->kind == ForOfPlacementError::kWorkLimit ? Error::kWorkLimit : Error::kStructure;
       quota.Work(std::get<std::uint64_t>(checked));
     }
+    Require(protocols || !regions.layout.requires_forwarding, Error::kStructure);
     auto topology = protocols?ProjectProtocolControl(graph,regions,input,*protocols,quota,continuations):
         ProjectExceptionControl(graph, regions, quota, exit_mode);
     if (control.skeleton.forward_regions && protocols && topology.ports.empty()) {

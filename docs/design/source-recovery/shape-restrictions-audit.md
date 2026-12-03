@@ -2,21 +2,30 @@
 
 ## 2026-12-04 异常范围交叠和迭代器关闭续接
 
+
 1. [首个拒绝](../../../artifacts/decompile/delete-notification/layout.log)来自原表区域 4 与 5 的保护范围。
-   在交叠处区域 4 先匹配。区域 5 的同载荷 rethrow [转发到区域 8](../../../artifacts/decompile/delete-notification/forwarding.log)，
-   该路径带原始寄存器和词法帧处理。出函数清理的既有证明只涵盖有效目的地为 caller 的情形。
-2. [裁剪探针](../../../artifacts/decompile/delete-notification/trim-entry.log)记录 PC 263 → 152
-   从后段回到前段内部。无捕获的[嵌套迭代器控制组](../../../artifacts/decompile/delete-notification/fixtures.log)
-   在 O0/O2 完整。SDK 的闭包捕获近邻停在更早的环境续期义务，独立精简复现仍待补齐。
-3. [保留原异常边的布局实验](../../../artifacts/decompile/delete-notification/widened-trace.log)
-   通过布局与关闭端口推导。在[循环归属](../../../artifacts/decompile/delete-notification/widened-loop.log)
-   中，内层关闭后的 PC 409 位于两层自然循环之外，原逻辑尝试把它放在内层循环的
-   直接外层。PC 409 是环境弹栈，后面还需要外层关闭。把弹栈纳入内层关闭的
-   [对照实验](../../../artifacts/decompile/delete-notification/widened-pop.log)在效果覆盖处拒绝。
-   这些探针只用于定位。
-4. 同载荷转发由 `AnalyzeExceptionForwarding` 证明，关闭顺序和关闭异常由已有关联端口
-   证明。后续需要在这两个证明之间保留原激活、寄存器、词法帧和转发的关联，
-   并使原关闭后续接留在正确的循环作用域。此轮只发布失败证据的传递。
+   交叠处区域 4 先匹配。区域 5 保留异常载荷，恢复寄存器和词法帧后
+   [转发给区域 8](../../../artifacts/decompile/delete-notification/forwarding.log)。
+   既有出函数清理路径只负责有效目的地为 caller 的情形。
+   [裁剪探针](../../../artifacts/decompile/delete-notification/trim-entry.log)显示裁掉
+   交叠后会暴露 PC 263 → 152 的正常循环回边。
+2. [低层变体](../../../tests/unit/analysis/handler_extent_test.cc)覆盖三个动态
+   profile、拆块和寄存器搬运。原始分派到 caller 时保留拒绝。
+   [独立 SDK O0/O2 样本](../../../artifacts/decompile/delete-notification/new-fixtures-baseline.log)
+   的无捕获嵌套提前返回完整。闭包捕获结合提前返回、标签跳出或用户 catch 时，
+   这些精简样本停在更早的异常帧合并，尚未独立复现同一布局和关闭的组合。
+3. 显式冲突后可在相同原始阶段上提出扩展范围。所有正常入口仍须合法，
+   扩展范围内实际分派只能维持原匹配或直接到词法外层。
+   [协议投影](../../../src/source/protocol_topology.cc)发布前要求原处理器已被同载荷、
+   同外层目的地的转发证明消除。普通 try 无法使用这份候选。
+   PC 409 的作用域退出由 [关闭事件分类](../../../src/source/close_completion.cc)
+   使用原 Commit、词法环境和全入口完成关系独立核对，其他语言效果仍受覆盖检查。
+4. [布局所有者](../../../src/analysis/exception_regions.cc)保留原 TryId 和原分派，
+   关闭求解与协议投影复用同一份异常流、SSA、环境与关闭端口。
+   [真样行为对照](../../../artifacts/decompile/delete-notification/forwarding-tail-node-trace.log)
+   在 Node 核对正常耗尽、提前返回、闭包跨迭代保留、内外层关闭顺序、
+   getter/call 抛错、原始返回值检查及两层同时抛错的优先级。
+   这是生成源码和独立参考 JavaScript 的对照，Ark VM 差分仍未运行。
 
 ## 2026-12-04 实参选择链复验
 

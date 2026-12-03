@@ -24,11 +24,12 @@ void Region(abc::MethodBody& body, unsigned start, unsigned size, unsigned handl
   abc::CatchHandler entry; entry.offset = {handler}; entry.length = length;
   body.handlers.push_back(entry);
 }
-auto InferRegions(const abc::MethodBody& body, abc::ProfileId profile) {
+auto InferRegions(const abc::MethodBody& body, abc::ProfileId profile,
+                  CatchRegionLayout layout = CatchRegionLayout::kLexical) {
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(1, 1, {}));
   const auto built = BuildExceptionFlow(body, profile, frame.registers, {}, {}, &frame);
   test::Check(std::holds_alternative<ExceptionFlow>(built));
-  return BuildExceptionRegions(body, std::get<ExceptionFlow>(built));
+  return BuildExceptionRegions(body, std::get<ExceptionFlow>(built), {}, layout);
 }
 ExceptionRegions Regions(const abc::MethodBody& body) {
   const auto regions = InferRegions(body, abc::ProfileId::kDynamic1301);
@@ -81,6 +82,36 @@ void NestedHandlerExit(abc::ProfileId profile, bool split, bool written_extent, 
     const auto scope = regions->scopes[i];
     test::Check(scope && scope->region == TryId{0} && scope->part == CatchPart::kHandler);
   }
+}
+void ForwardingTail(abc::ProfileId profile, bool split, bool outer) {
+  constexpr auto kThrow = static_cast<std::uint16_t>(abc::Opcode::kTHROW_PREF_NONE);
+  constexpr unsigned kParentBody = 1, kChildBody = 5, kChildHandler = 12;
+  std::vector<std::uint8_t> bytes{U, G, 0, 0, 0, G, 0, 0, 0, T, J, 247, G, 0, 0, 0};
+  if (split) bytes.insert(bytes.end(), {S, 0, J, 2});
+  const auto backedge = static_cast<unsigned>(bytes.size());
+  bytes.insert(bytes.end(), {J, static_cast<std::uint8_t>(kParentBody - backedge)});
+  const auto parent_handler = static_cast<unsigned>(bytes.size());
+  bytes.insert(bytes.end(), {static_cast<std::uint8_t>(kThrow), static_cast<std::uint8_t>(kThrow >> 8)});
+  const auto outer_handler = static_cast<unsigned>(bytes.size());
+  bytes.insert(bytes.end(), {T, R});
+  auto body = test::Body(bytes);
+  Region(body, kChildBody, 4, kChildHandler, parent_handler - kChildHandler);
+  Region(body, kParentBody, kChildHandler - kParentBody, parent_handler, outer_handler - parent_handler);
+  if (outer) Region(body, 0, outer_handler, outer_handler, 2);
+  const auto strict = InferRegions(body, profile);
+  test::Check(std::get<CatchRegionFailure>(strict).kind == CatchRegionError::kCrossingScopes);
+  const auto proposed = InferRegions(body, profile, CatchRegionLayout::kProposeForwarding);
+  if (!outer) {
+    const auto failure = std::get<CatchRegionFailure>(proposed);
+    test::Check(failure.kind == CatchRegionError::kDispatchMismatch &&
+                failure.pc == abc::CodeOffset{kChildHandler});
+    return;
+  }
+  const auto& layout = std::get<ExceptionRegions>(proposed);
+  const auto& parent = layout.regions[1];
+  test::Check(layout.requires_forwarding && parent.forwarding_tail &&
+      body.instructions[parent.forwarding_tail->value].offset == abc::CodeOffset{kChildHandler} &&
+      parent.outer_dispatch == TryId{2} && parent.body.end == layout.regions[0].handler.end);
 }
 std::uint64_t SharedExceptionalFollow(std::size_t copies, bool reverse_groups) {
   // The ordinary path skips the suffix. The inner catch can raise into the
@@ -318,6 +349,8 @@ int main() {
     for (const bool split : {false, true})
       for (const unsigned bypasses : {1U, 2U, 3U}) SharedHandlerSuffix(profile, bypasses, split);
     for (const bool written_extent : {false, true}) FirstDispatchedHandler(profile, written_extent);
+    for (const bool split : {false, true}) for (const bool outer : {false, true})
+      ForwardingTail(profile, split, outer);
     for (const bool split : {false, true}) for (const bool effectful : {false, true})
       OutlinedHandlerCopies(profile, split, effectful);
     for (const bool split : {false, true}) for (const bool written_extent : {false, true}) {

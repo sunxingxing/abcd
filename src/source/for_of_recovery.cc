@@ -788,7 +788,7 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
         case CloseMemberRole::kReturnAwait:
           Need(source_close.await);
           before=source_close.await->port.before;thrown=source_close.await->port.rejected;kind=FlowIterationFailureKind::kCloseAwait;break;
-        case CloseMemberRole::kUnproved:Need(false);break;
+        case CloseMemberRole::kLexicalScopeExit:case CloseMemberRole::kUnproved:Need(false);break;
         case CloseMemberRole::kScalar:case CloseMemberRole::kCatch:case CloseMemberRole::kCompletion:case CloseMemberRole::kComparison:case CloseMemberRole::kInfeasible:break;
       }
       f.original_exceptions[e]=FlowIterationException{source_owner,e,before,thrown,kind};

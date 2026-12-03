@@ -977,6 +977,8 @@ template<bool Outcomes> class Relation {
     }
     else if(const auto* check=std::get_if<ObjectCheck>(&op)) {
       fact={node,CloseEventKind::kResultCheck,CheckUsesReturnResult(state, flow_.nodes[node.value].instruction, *check)};
+    } else if (IsLexicalScopeExit(instruction)) {
+      fact = {node, CloseEventKind::kLexicalScopeExit, true};
     } else if(instruction.effects.exceptional==ExceptionalCompletion::kImpossible &&
         instruction.effects.normal==LanguageEffect::kNone && instruction.effects.before_throw==LanguageEffect::kNone)
       fact={node,CloseEventKind::kScalar,true};

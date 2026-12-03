@@ -1250,7 +1250,20 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
             if (error.kind == ForInError::kResourceLimit) return Error::kResourceLimit;
           }
         }
-        return stopped;
+        if (!binding || !crossing || !failure->cause.conflicting_scope ||
+            failure->cause.conflicting_scope->part != CatchPart::kProtected ||
+            !stopped.caller_cleanup_regions.empty()) return stopped;
+        // The ordinary layout or caller-cleanup route takes precedence.
+        // On a protected-range crossing, retry layout on the same phases.
+        // The original CFG, dispatch and lexical binding analysis stay live.
+        auto proposed = BuildExceptionPlan(body, imported.graph, input, quota.Remaining(),
+            CatchRegionLayout::kProposeForwarding);
+        if (const auto* error = std::get_if<ExceptionPlanError>(&proposed)) {
+          const auto kind = PhaseError(*error, Error::kRegion);
+          if (kind == Error::kWorkLimit || kind == Error::kResourceLimit) return kind;
+        }
+        if (!std::holds_alternative<ExceptionPlan>(proposed)) return stopped;
+        planned_regions = std::move(proposed);
       }
       if(const auto* error=std::get_if<ExceptionPlanError>(&planned_regions))return PhaseError(*error,Error::kRegion);
       auto regions=std::get<ExceptionPlan>(std::move(planned_regions));

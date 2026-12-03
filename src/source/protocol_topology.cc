@@ -75,6 +75,19 @@ ProtocolTopology BuildProtocolTopology(const ValueProgram& g, const ExceptionPla
     Require(actual==forwarding);
   }
   for(std::size_t r=0;r<forwarding.regions.size();++r){q.Work();if(forwarding.regions[r]){Require(t.mapping.region_roles[r]==ExceptionRegionRole::kOrdinaryTry);t.mapping.region_roles[r]=ExceptionRegionRole::kForwardedTry;}}
+  if (plan.layout.requires_forwarding) {
+    for (std::size_t r = 0; r < plan.layout.regions.size(); ++r) {
+      q.Work();
+      const auto& layout = plan.layout.regions[r];
+      if (!layout.forwarding_tail) continue;
+      // The projected range is only valid if this catch disappears. The
+      // sealed owner has independently checked its payload, dispatch and
+      // close boundaries using the original phases.
+      Require(r < forwarding.regions.size() && forwarding.regions[r] &&
+          forwarding.regions[r]->destination && layout.outer_dispatch &&
+          forwarding.regions[r]->destination->dispatch.region == *layout.outer_dispatch);
+    }
+  }
   // Retain ordinary enclosures around sealed statements. Only independently
   // proved transparent routes are erased; effectful user catches stay ordinary.
   bool ordinary=false;

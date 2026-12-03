@@ -56,7 +56,7 @@ struct NonThrowingComparison {
 };
 // Conjunction over every visited relational state at an original Before node.
 // Absence is infeasibility only relative to the complete, verified entry set.
-enum class CloseEventKind : std::uint8_t { kScalar, kComparison, kResultCheck, kOther, kReturnAwait };
+enum class CloseEventKind : std::uint8_t { kScalar, kComparison, kResultCheck, kOther, kReturnAwait, kLexicalScopeExit };
 struct CloseEventFact {
   ExceptionNodeId node;
   CloseEventKind kind;

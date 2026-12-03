@@ -29,7 +29,7 @@ class RegionQuota {
   SemanticBudget remaining_;
 };
 ExceptionRegions Layout(const abc::MethodBody& body, const ValueProgram& graph,
-                        const PhasedControlInput& input, RegionQuota& quota) {
+                        const PhasedControlInput& input, RegionQuota& quota, CatchRegionLayout layout) {
   const auto verified = VerifyImportedPhases(graph, input, quota.Remaining());
   if (const auto* error = std::get_if<ValueImportFailure>(&verified)) {
     switch (error->kind) {
@@ -47,7 +47,7 @@ ExceptionRegions Layout(const abc::MethodBody& body, const ValueProgram& graph,
   }
   quota.Work(std::get<PhasedImportProof>(verified).work);
   quota.Admit(std::get<PhasedImportProof>(verified).allocated_bytes, 1);
-  auto built = BuildExceptionRegions(body, input.flow, quota.Remaining());
+  auto built = BuildExceptionRegions(body, input.flow, quota.Remaining(), layout);
   if (const auto* error = std::get_if<CatchRegionFailure>(&built)) {
     if (error->kind == CatchRegionError::kResourceLimit) throw Error::kResourceLimit;
     ExceptionPlanFailure failure{Error::kLayout,*error,{}};
@@ -82,7 +82,8 @@ bool SameRange(InstructionRange a, InstructionRange b) {
 }
 void CheckLayout(const ExceptionRegions& expected, const ExceptionRegions& actual,
                  RegionQuota& quota) {
-  Require(expected.regions.size() == actual.regions.size() &&
+  Require(expected.requires_forwarding == actual.requires_forwarding &&
+      expected.regions.size() == actual.regions.size() &&
       expected.source_order.size() == actual.source_order.size() &&
       expected.scopes.size() == actual.scopes.size(), Error::kLayout);
   for (std::size_t r = 0; r < expected.regions.size(); ++r) {
@@ -91,7 +92,8 @@ void CheckLayout(const ExceptionRegions& expected, const ExceptionRegions& actua
     const auto& b = actual.regions[r];
     Require(SameRange(a.body, b.body) && SameRange(a.handler, b.handler) &&
         a.handler_id == b.handler_id && SameScope(a.parent, b.parent) &&
-        a.outer_dispatch == b.outer_dispatch && a.inactive == b.inactive,
+        a.outer_dispatch == b.outer_dispatch && a.inactive == b.inactive &&
+        a.forwarding_tail == b.forwarding_tail,
         Error::kLayout);
   }
   for (std::size_t i = 0; i < expected.source_order.size(); ++i) {
@@ -200,13 +202,13 @@ class RegionIndex {
 
 std::variant<ExceptionPlan, ExceptionPlanError, ExceptionPlanFailure> BuildExceptionPlan(
     const abc::MethodBody& body, const ValueProgram& graph,
-    const PhasedControlInput& input, SemanticBudget budget) {
+    const PhasedControlInput& input, SemanticBudget budget, CatchRegionLayout layout) {
   try {
     RegionQuota quota(budget);
     ExceptionPlan plan;
     plan.revision = graph.revision;
     plan.cfg_revision = graph.cfg_revision;
-    plan.layout = Layout(body, graph, input, quota);
+    plan.layout = Layout(body, graph, input, quota, layout);
     RegionIndex index(graph, plan.layout, quota);
     quota.Size(plan.regions, plan.layout.regions.size());
     quota.Size(plan.transfers, graph.edges.size());
@@ -235,7 +237,8 @@ std::variant<std::uint64_t, ExceptionPlanError> VerifyExceptionPlan(
   try {
     RegionQuota quota(budget);
     Require(plan.revision == graph.revision && plan.cfg_revision == graph.cfg_revision, Error::kRevision);
-    const auto layout = Layout(body, graph, input, quota);
+    const auto layout = Layout(body, graph, input, quota, plan.layout.requires_forwarding ?
+        CatchRegionLayout::kProposeForwarding : CatchRegionLayout::kLexical);
     CheckLayout(layout, plan.layout, quota);
     Require(plan.regions.size() == layout.regions.size(), Error::kLayout);
     Require(plan.transfers.size() == graph.edges.size(), Error::kTransfer);
