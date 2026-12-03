@@ -1,6 +1,7 @@
 #include "phased_parameter_defaults.h"
 #include "method_performance.h"
 #include "tree_semantics.h"
+#include "admitted_tree_environments.h"
 
 #include <algorithm>
 #include <bit>
@@ -73,10 +74,13 @@ std::variant<TreeSemantics, TreeSemanticError> VerifySemantics(
     const EvaluationPlan& evaluation, const FunctionTree& tree,
     ExpressionConstants constants, analysis::SemanticBudget budget,
     const ExceptionTreeInput* exceptions,
-    TreeControlCheck control_check, TreeSemanticFailure* failure, TreeAssemblyFacts* assembly) {
+    TreeControlCheck control_check, TreeSemanticFailure* failure, TreeAssemblyFacts* assembly,
+    const analysis::ValueEnvironments* admitted_environments) {
   if (failure) *failure = {};
   using Error = TreeSemanticError;
   try {
+    if (admitted_environments && (!evaluation.cells ||
+        evaluation.cells->environments.get() != admitted_environments)) return Error::kOperand;
     if (tree.generator_method_entry != (exceptions ? exceptions->generator_method_entry : std::nullopt) ||
         tree.generator_method_entry != evaluation.invocation_end)
       return Error::kOperand;
@@ -227,9 +231,9 @@ std::variant<TreeSemantics, TreeSemanticError> VerifySemantics(
     if (evaluation.cells) {
       original->environments=evaluation.cells->environments;
       RequireTree(original->environments!=nullptr,TreeStructureError::kOwnership);
-      // The source result can outlive EvaluationPlan. Admit retained topology
-      // once here; current/trial flow borrows the same immutable owner.
-      checked.Admit(original->environments->allocated_bytes,1);
+      // The flow borrows the existing charge while the evaluation lives.
+      // Standalone callers require their result to carry the topology charge.
+      if (!admitted_environments) checked.Admit(original->environments->allocated_bytes, 1);
     }
     VerifyPhasedDefaultInput(graph, tree, checked);
     original->phased_defaults = tree.phased_defaults;
@@ -271,9 +275,18 @@ std::variant<TreeSemantics, TreeSemanticError> VerifyTreeSemantics(
     const EvaluationPlan& evaluation, const FunctionTree& tree,
     ExpressionConstants constants, analysis::SemanticBudget budget, TreeSemanticFailure* failure,
     TreeControlCheck control_check, TreeAssemblyFacts* assembly) {
+  return VerifyTreeSemantics(graph, control, evaluation, tree, constants, budget,
+      failure, control_check, assembly, nullptr);
+}
+std::variant<TreeSemantics, TreeSemanticError> VerifyTreeSemantics(
+    const analysis::ValueProgram& graph, const ControlPlan& control,
+    const EvaluationPlan& evaluation, const FunctionTree& tree,
+    ExpressionConstants constants, analysis::SemanticBudget budget, TreeSemanticFailure* failure,
+    TreeControlCheck control_check, TreeAssemblyFacts* assembly,
+    const analysis::ValueEnvironments* admitted_environments) {
   const MethodPerformanceScope performance(MethodPhase::kTreeValidation);
   auto result = VerifySemantics(graph, control, evaluation, tree, constants, budget, nullptr,
-      control_check, failure, assembly);
+      control_check, failure, assembly, admitted_environments);
   if (failure) if (const auto* error = std::get_if<TreeSemanticError>(&result)) failure->kind = *error;
   return result;
 }
@@ -282,10 +295,19 @@ std::variant<TreeSemantics, TreeSemanticError> VerifyExceptionTreeSemantics(
     const EvaluationPlan& evaluation, const FunctionTree& tree,
     ExpressionConstants constants, analysis::SemanticBudget budget, TreeControlCheck control_check,
     TreeSemanticFailure* failure, TreeAssemblyFacts* assembly) {
+  return VerifyExceptionTreeSemantics(graph, exceptions, evaluation, tree, constants, budget,
+      control_check, failure, assembly, nullptr);
+}
+std::variant<TreeSemantics, TreeSemanticError> VerifyExceptionTreeSemantics(
+    const analysis::ValueProgram& graph, const ExceptionTreeInput& exceptions,
+    const EvaluationPlan& evaluation, const FunctionTree& tree,
+    ExpressionConstants constants, analysis::SemanticBudget budget, TreeControlCheck control_check,
+    TreeSemanticFailure* failure, TreeAssemblyFacts* assembly,
+    const analysis::ValueEnvironments* admitted_environments) {
   const MethodPerformanceScope performance(MethodPhase::kTreeValidation);
   const auto staged = WithResultStages(exceptions, evaluation);
   auto result = VerifySemantics(graph, staged.control.skeleton, evaluation, tree, constants, budget, &staged,
-      control_check, failure, assembly);
+      control_check, failure, assembly, admitted_environments);
   if (failure) if (const auto* error = std::get_if<TreeSemanticError>(&result)) failure->kind = *error;
   return result;
 }

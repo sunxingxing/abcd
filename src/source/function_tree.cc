@@ -2,6 +2,7 @@
 #include "expression_children.h"
 #include "expression_grammar.h"
 #include "function_tree.h"
+#include "admitted_tree_environments.h"
 #include "native_arguments.h"
 #include "class_inner_scope.h"
 #include "switch_region.h"
@@ -99,7 +100,8 @@ class TreeBuilder {
               const ExceptionTreeInput* exceptions = nullptr,
               RecoveryMode recovery = RecoveryMode::kCompleteOnly,
               TreeBuildPurpose purpose = TreeBuildPurpose::kFunction,
-              const ClassInitializerTreeInput* class_input = nullptr)
+              const ClassInitializerTreeInput* class_input = nullptr,
+              const analysis::ValueEnvironments* admitted_environments = nullptr)
       : graph_(graph),
         control_(control),
         evaluation_(evaluation),
@@ -114,7 +116,7 @@ class TreeBuilder {
         incoming_(incoming),
         exceptions_(exceptions),
         recovery_(recovery),
-        class_input_(class_input) {}
+        class_input_(class_input), admitted_environments_(admitted_environments) {}
 
   FunctionSyntax ReleaseFailedSyntax() {
     if (!tree_.names.empty()) syntax_.names = std::move(tree_.names);
@@ -3015,9 +3017,9 @@ class TreeBuilder {
     TreeSemanticFailure semantic_failure;
     auto checked = exceptions_
         ? VerifyExceptionTreeSemantics(graph_, *exceptions_, evaluation_, tree_, constants_,
-              {bytes_ + storage->bytes, work_}, TreeControlCheck::kReuseInBuild, &semantic_failure, &assembly)
+              {bytes_ + storage->bytes, work_}, TreeControlCheck::kReuseInBuild, &semantic_failure, &assembly, admitted_environments_)
         : VerifyTreeSemantics(graph_, control_, evaluation_, tree_, constants_,
-              {bytes_ + storage->bytes, work_}, &semantic_failure, TreeControlCheck::kReuseInBuild, &assembly);
+              {bytes_ + storage->bytes, work_}, &semantic_failure, TreeControlCheck::kReuseInBuild, &assembly, admitted_environments_);
     iteration_.reset();
     enumeration_.reset();
     auto* semantics = std::get_if<TreeSemantics>(&checked);
@@ -3085,9 +3087,9 @@ class TreeBuilder {
           auto assembly = AssemblyFacts();
           auto checked = exceptions_
               ? VerifyExceptionTreeSemantics(graph_, *exceptions_, evaluation_, tree_, constants_,
-                    q.Remaining(), TreeControlCheck::kReuseInBuild, &detail, &assembly)
+                    q.Remaining(), TreeControlCheck::kReuseInBuild, &detail, &assembly, admitted_environments_)
               : VerifyTreeSemantics(graph_, control_, evaluation_, tree_, constants_,
-                    q.Remaining(), &detail, TreeControlCheck::kReuseInBuild, &assembly);
+                    q.Remaining(), &detail, TreeControlCheck::kReuseInBuild, &assembly, admitted_environments_);
           if (const auto* error=std::get_if<TreeSemanticError>(&checked)) {
             if (*error==TreeSemanticError::kResourceLimit) throw Error::kResourceLimit;
             if (*error==TreeSemanticError::kWorkLimit) throw Error::kWorkLimit;
@@ -3176,6 +3178,7 @@ class TreeBuilder {
   RecoveryMode recovery_;
   const ClassInitializerTreeInput* class_input_ = nullptr;
   bool class_outer_ = false;
+  const analysis::ValueEnvironments* admitted_environments_;
 };
 
 std::variant<ConstructedFunction, FunctionTreeFailure> BuildFunctionTree(
@@ -3183,10 +3186,19 @@ std::variant<ConstructedFunction, FunctionTreeFailure> BuildFunctionTree(
     const EvaluationPlan& evaluation, FunctionSyntax syntax,
     ExpressionConstants constants, analysis::SemanticBudget budget,
     const IncomingCaptureTree* incoming, RecoveryMode recovery) {
+  return BuildFunctionTree(graph, control, evaluation, std::move(syntax), constants,
+      budget, incoming, recovery, nullptr);
+}
+std::variant<ConstructedFunction, FunctionTreeFailure> BuildFunctionTree(
+    const analysis::ValueProgram& graph, const ControlPlan& control,
+    const EvaluationPlan& evaluation, FunctionSyntax syntax,
+    ExpressionConstants constants, analysis::SemanticBudget budget,
+    const IncomingCaptureTree* incoming, RecoveryMode recovery,
+    const analysis::ValueEnvironments* admitted_environments) {
   const MethodPerformanceScope performance(MethodPhase::kTree);
   try {
     auto draft = TreeBuilder(graph, control, evaluation, std::move(syntax), constants, budget, incoming,
-                       nullptr, recovery).Build();
+                       nullptr, recovery, TreeBuildPurpose::kFunction, nullptr, admitted_environments).Build();
     return ConstructedFunction{std::move(draft.tree), draft.allocated_bytes, draft.work,
                                std::move(draft.flow), draft.released_bytes};
   } catch (Error error) { return error;
@@ -3257,11 +3269,22 @@ BuildClassInitializerTreeDraft(const analysis::ValueProgram& graph,
 std::variant<ExceptionFunctionDraft, FunctionTreeFailure> BuildExceptionFunctionDraft(
     const analysis::ValueProgram& graph, const ExceptionTreeInput& exceptions,
     const EvaluationPlan& evaluation, FunctionSyntax syntax,
-    ExpressionConstants constants, analysis::SemanticBudget budget, const IncomingCaptureTree* incoming, FunctionSyntax* failed_syntax) {
+    ExpressionConstants constants, analysis::SemanticBudget budget,
+    const IncomingCaptureTree* incoming, FunctionSyntax* failed_syntax) {
+  return BuildExceptionFunctionDraft(graph, exceptions, evaluation, std::move(syntax), constants,
+      budget, incoming, failed_syntax, nullptr);
+}
+std::variant<ExceptionFunctionDraft, FunctionTreeFailure> BuildExceptionFunctionDraft(
+    const analysis::ValueProgram& graph, const ExceptionTreeInput& exceptions,
+    const EvaluationPlan& evaluation, FunctionSyntax syntax,
+    ExpressionConstants constants, analysis::SemanticBudget budget,
+    const IncomingCaptureTree* incoming, FunctionSyntax* failed_syntax,
+    const analysis::ValueEnvironments* admitted_environments) {
   const MethodPerformanceScope performance(MethodPhase::kTree);
   const auto staged = WithResultStages(exceptions, evaluation);
   TreeBuilder builder(graph, staged.control.skeleton, evaluation,
-      std::move(syntax), constants, budget, incoming, &staged);
+      std::move(syntax), constants, budget, incoming, &staged, RecoveryMode::kCompleteOnly,
+      TreeBuildPurpose::kFunction, nullptr, admitted_environments);
   try {
     return builder.Build();
   } catch (Error error) { return error;

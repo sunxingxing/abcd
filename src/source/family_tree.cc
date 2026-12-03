@@ -2,6 +2,8 @@
 #include "default_functions.h"
 #include "cell_parameter_default.h"
 #include "family_tree.h"
+#include "admitted_tree_environments.h"
+#include "original_flow.h"
 #include "sendable_module_binding.h"
 #include "receiver_cell.h"
 #include "close_frame_selection.h"
@@ -871,6 +873,8 @@ class FamilyTrees {
       const auto evaluation_result = [](auto built) {
         return std::visit([](auto& value) -> EvaluationResult { return std::move(value); }, built);
       };
+      // Destroy the evaluation before its temporary charge is refunded.
+      MemberCharge evaluation_charge{left_.bytes};
       auto evaluated =
           phase
               ? evaluation_result(CheckedPhasedEvaluation::Build(graph, left_,
@@ -912,10 +916,6 @@ class FamilyTrees {
         located.kind=detail.kind;located.operation=detail.operation;located.returned=detail.returned;located.use=detail.use;located.pc=detail.pc;located.working_pc=detail.working_pc;
         error->evaluation.concurrent=located;error->evaluation.location.method=context.Target();
       }
-      // The member keeps its tree and flow, while the evaluation plan dies
-      // at the end of this iteration. Keep its charge through verification
-      // and ABI recovery, and then return it to the family.
-      MemberCharge evaluation_charge{left_.bytes};
       if (const auto* error = std::get_if<EvaluationFailure>(&evaluated)) Fail(*error);
       const auto* normal = std::get_if<CheckedNormalEvaluation>(&evaluated);
       auto* checked_phased = std::get_if<CheckedPhasedEvaluation>(&evaluated);
@@ -926,6 +926,9 @@ class FamilyTrees {
       else phased_check.emplace(*checked_phased, for_of ? &*for_of : nullptr);
       Account(evaluation);
       evaluation_charge.bytes = evaluation.allocated_bytes;
+      const auto admitted_environments = [&] {
+        return evaluation.cells ? evaluation.cells->environments.get() : nullptr;
+      };
       const auto verify_deferred = [&] {
         if (!deferred[i].empty()) {
           if (!evaluation.cells)
@@ -1015,7 +1018,8 @@ class FamilyTrees {
       auto constructed = [&]() -> ConstructedFunction {
         if (phase) {
           auto result = BuildExceptionFunctionDraft(graph, phase->Phases().TreeInput(phase->Body()),
-              evaluation, std::move(syntax.syntax), constants, tree_budget(), incoming ? &*incoming : nullptr, &syntax.syntax);
+              evaluation, std::move(syntax.syntax), constants, tree_budget(), incoming ? &*incoming : nullptr,
+              &syntax.syntax, admitted_environments());
           if (const auto* failure = std::get_if<FunctionTreeFailure>(&result);
               failure && failure->tree && failure->tree->census &&
               failure->tree->census->kind == TreeCensusError::kOrphanExpression) {
@@ -1056,7 +1060,8 @@ class FamilyTrees {
               // The semantic constant owner is unchanged; names/captures were
               // moved back from the failed builder rather than copied eagerly.
               result = BuildExceptionFunctionDraft(graph,phase->Phases().TreeInput(phase->Body()),
-                  evaluation,std::move(syntax.syntax),constants,tree_budget(),incoming ? &*incoming : nullptr);
+                  evaluation, std::move(syntax.syntax), constants, tree_budget(), incoming ? &*incoming : nullptr,
+                  nullptr, admitted_environments());
             }
           }
           auto draft = Take<ExceptionFunctionDraft,FunctionTreeFailure>(std::move(result));
@@ -1065,7 +1070,8 @@ class FamilyTrees {
         }
         return Take<ConstructedFunction, FunctionTreeFailure>(BuildFunctionTree(graph, control,
             evaluation, std::move(syntax.syntax), constants, tree_budget(), incoming ? &*incoming : nullptr,
-            member.children.empty() && !family.members[i].function.Defaults() ? recovery_ : RecoveryMode::kCompleteOnly));
+            member.children.empty() && !family.members[i].function.Defaults() ? recovery_ : RecoveryMode::kCompleteOnly,
+            admitted_environments()));
       }();
       // The builder checked its peak, including the transferred directive.
       // At this handoff only its tree and correspondence remain live.
@@ -1105,9 +1111,10 @@ class FamilyTrees {
         auto checked = Take<TreeSemantics, TreeSemanticError>(
             phase ? VerifyExceptionTreeSemantics(
                         graph, phase->Phases().TreeInput(phase->Body()),
-                        evaluation, constructed.tree, constants, left_)
-                  : VerifyTreeSemantics(graph, control, evaluation,
-                                        constructed.tree, constants, left_));
+                        evaluation, constructed.tree, constants, left_, TreeControlCheck::kFresh,
+                        nullptr, nullptr, admitted_environments())
+                  : VerifyTreeSemantics(graph, control, evaluation, constructed.tree, constants,
+                        left_, nullptr, TreeControlCheck::kFresh, nullptr, admitted_environments()));
         Admit(checked.flow.RetainedBytes(), 1); Step(checked.work);
         constructed.flow = std::move(checked.flow);
       } else Require(!evaluation.class_projection.sendable_allocation, FamilyTreeError::kContext);
@@ -1142,7 +1149,8 @@ class FamilyTrees {
         RetireTreeProof(constructed);
         auto semantics = Take<TreeSemantics, TreeSemanticError>(VerifyExceptionTreeSemantics(
             graph, phase->Phases().TreeInput(phase->Body()), evaluation,
-            constructed.tree, constants, left_));
+            constructed.tree, constants, left_, TreeControlCheck::kFresh, nullptr, nullptr,
+            admitted_environments()));
         Admit(semantics.flow.RetainedBytes(), 1); Step(semantics.work);
         constructed.flow = std::move(semantics.flow);
       }
@@ -1156,7 +1164,8 @@ class FamilyTrees {
             BuildDefaultSignature(*family.members[i].function.Defaults(), constructed.tree, left_, &capture));
         Step(signature.work);
         auto semantics = Take<TreeSemantics, TreeSemanticError>(VerifyTreeSemantics(
-            graph, control, evaluation, constructed.tree, constants, left_));
+            graph, control, evaluation, constructed.tree, constants, left_, nullptr,
+            TreeControlCheck::kFresh, nullptr, admitted_environments()));
         Admit(semantics.flow.RetainedBytes(), 1); Step(semantics.work);
         constructed.flow = std::move(semantics.flow);
         if(family.members[i].function.Defaults()->CellParameters()) {
@@ -1261,6 +1270,15 @@ class FamilyTrees {
         if (const auto& proof = constructed.tree.close_frame_selection) Admit(proof->RetainedBytes(), 1);
       }
       timing.Finish();
+      // All consumers of the working plan have finished. The published flow
+      // keeps the exact environment owner, so transfer its charge before the
+      // rest of the evaluation is refunded. A retired trial never owns it.
+      if (const auto* topology = admitted_environments()) {
+        Require(flow.original && flow.original->environments.get() == topology &&
+            topology->allocated_bytes <= evaluation_charge.bytes, FamilyTreeError::kContext);
+        evaluation_charge.bytes -= topology->allocated_bytes;
+        flow.allocated_bytes += topology->allocated_bytes;
+      }
       trees.push_back({std::move(constructed.tree), std::move(flow), std::move(cells),
                        std::move(abi.abi), std::move(sources), function.Record(),
                        std::move(carried.rows), std::move(source_carried)});

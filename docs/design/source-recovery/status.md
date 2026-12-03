@@ -5,6 +5,34 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内 3210827 · 词法环境拓扑的预算转移（2026-12-03）
+
+- `insertGridLayoutInfo` 3213140 的独立控制和原始流校验已通过。在
+  Verifier 剩 17,532 字节时，已有的 145,228 字节词法环境拓扑因
+  复制共享指针而再次扣账。该拓扑已完整计入本成员的求值计划预算。
+  家族在构树及替换证明时交付确切拓扑身份。普通和异常 verifier 共用
+  其既有校验和实际剩余授权，仅计新增的证明储存。最终移交已校验的流时
+  将该拓扑预算从求值转到流。失败、重试、仅部分源码即离开作用域，以及
+  默认参数和后代类触发的再次独立校验，均沿用各自的储存所有权。
+- `admitted_cell_environment_tree_test` 检查 1/200/201/400/800
+  个环境，保留量正好少扣一份已计费拓扑。200/201/400/800 档峰值
+  分别少 93,368/93,832/186,168/371,768 字节。独立校验仍需要本身
+  的真实 scratch，少一字节拒绝。重新计算得到的同大小拓扑不可冒充
+  原 owner，错误绑定仍拒绝。原 `cell_tree_test` 默认分支在基线和
+  候选都停在 `initialized_guards.h:25`。
+- 8 worker 定向对照的 8 条记录及各阶段调用次数一致。目标跨过共享
+  拓扑重复扣账，下一失败是在同一方法记录第 17 个原始操作数见证时
+  需要扩到 32 个条目，申请 1,536 字节，余 651 字节。该记录仍拒绝；
+  定向对照没有现有源码可作字节比较。此轮未新增构图或求解。
+  [实样分配前后](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/grid-layout-environment-comparison.json) ·
+  [修后实际分配点](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/insert-grid-layout-environments-trace.log) ·
+  [编译和定向测试](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/admitted-environments-tests.log)
+- 合入基线 4148b146e 的主线构建和新增 Release 定向测试通过。
+  8 worker 对照 6,779 条记录，清单、各阶段调用与验证次数相同，
+  6,691 份源码及两类位置映射逐字节一致。`page.abc` 墙钟
+  60.493 → 60.319 秒，峰值 RSS 313,032,704 → 308,936,704 字节。
+  [主线配对](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-admitted-environments-4148b146/summary.json)
+
 ## 分阶段调用 · 保留表达式结构拒绝的类型（2026-12-03）
 
 - `phase_reference_test` 在 662cb401b 的两种 catch 快照形态中，把少
