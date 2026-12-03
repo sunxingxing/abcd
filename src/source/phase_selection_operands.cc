@@ -2,6 +2,7 @@
 #include "selection_scope.h"
 #include <algorithm>
 #include <bit>
+#include <limits>
 #include <map>
 #include <tuple>
 #include <type_traits>
@@ -179,6 +180,88 @@ class OperandSelections {
     std::size_t first, end;
     std::optional<std::size_t> parent, child, sibling;
     std::optional<OpId> execution, prefix_dispatch, enclosing_reference;
+  };
+  struct LaterSelectionStep {
+    enum class Kind : std::uint8_t { kReference, kPrefix, kDecision };
+    UseId argument;
+    OpId execution, consumer;
+    std::size_t group;
+    std::optional<WorkBlockId> join;
+    Kind kind;
+  };
+  class LaterSelections {
+   public:
+    using Kind = LaterSelectionStep::Kind;
+    struct ArgumentSlot { std::uint32_t index; };
+    LaterSelections(std::span<const Group> groups, std::span<const SelectionRegion> regions,
+        std::span<const std::optional<std::size_t>> region_indices, TreeCheckBudget& budget)
+        : groups_(groups), regions_(regions), region_indices_(region_indices), budget_(budget),
+          scratch_(budget), indices_(&scratch_), arguments_(&scratch_), saved_(&scratch_) {}
+    ArgumentSlot Bind(std::size_t group, UseId argument, OpId consumer) {
+      Require(group < groups_.size() && groups_[group].execution &&
+          group <= std::numeric_limits<std::uint32_t>::max());
+      const Argument proof{argument, consumer, static_cast<std::uint32_t>(group)};
+      if (!first_argument_) { first_argument_ = proof; return {0}; }
+      Require(arguments_.size() + 1 < std::numeric_limits<std::uint32_t>::max() / kKindSlots);
+      arguments_.push_back(proof);
+      return {static_cast<std::uint32_t>(arguments_.size())};
+    }
+    void Record(OpId site, ArgumentSlot argument, Kind kind) {
+      const auto encoded = kKindSlots * (argument.index + 1) + static_cast<std::uint32_t>(kind);
+      if (!first_) {
+        first_ = site; first_claim_ = encoded;
+        return;
+      }
+      if (indices_.empty() && site == *first_) { first_claim_ = kAmbiguous; return; }
+      if (indices_.empty()) {
+        budget_.Step(region_indices_.size()); indices_.resize(region_indices_.size());
+        indices_[first_->value] = first_claim_;
+      }
+      auto& claim = indices_[site.value];
+      claim = claim ? kAmbiguous : encoded;
+    }
+    void Save(OpId root, UseId argument) {
+      if (saved_.empty()) { budget_.Step(region_indices_.size()); saved_.resize(region_indices_.size()); }
+      saved_[root.value] = argument;
+    }
+    std::optional<UseId> Saved(OpId root) const { return saved_.empty() ? std::nullopt : saved_[root.value]; }
+    bool Enabled() const { return first_argument_.has_value(); }
+    // An ambiguous claim does not certify a step, but still blocks falling
+    // back to the separate predicate-owner index at this exact operation.
+    bool HasClaim(OpId site) const { return Claim(site) != kMissing; }
+    std::optional<LaterSelectionStep> Find(OpId site) const {
+      const auto claim = Claim(site);
+      if (claim <= kAmbiguous) return {};
+      const auto index = claim / kKindSlots - 1;
+      const auto kind = static_cast<Kind>(claim % kKindSlots);
+      const auto& [argument, consumer, group] = index ? arguments_[index - 1] : *first_argument_;
+      const auto join = kind == Kind::kDecision ? std::optional{regions_[*region_indices_[site.value]].join} : std::nullopt;
+      return LaterSelectionStep{argument, *groups_[group].execution, consumer, group, join, kind};
+    }
+
+   private:
+    // Group availability and the exact occurrence are common to all these
+    // claims. Keep one occurrence per admitted group and use the group's
+    // existing execution root, giving an inline first claim no arena cost.
+    static constexpr auto kKindSlots = std::bit_ceil(static_cast<std::uint32_t>(Kind::kDecision) + 1);
+    static constexpr std::uint32_t kMissing = 0;
+    static constexpr std::uint32_t kAmbiguous = 1;
+    struct Argument { UseId occurrence; OpId consumer; std::uint32_t group; };
+    std::uint32_t Claim(OpId site) const {
+      if (!indices_.empty()) return indices_[site.value];
+      return first_ == site ? first_claim_ : kMissing;
+    }
+    std::span<const Group> groups_;
+    std::span<const SelectionRegion> regions_;
+    std::span<const std::optional<std::size_t>> region_indices_;
+    TreeCheckBudget& budget_;
+    RecoveryScratch scratch_;
+    std::optional<OpId> first_;
+    std::uint32_t first_claim_ = kMissing;
+    std::optional<Argument> first_argument_;
+    std::pmr::vector<std::uint32_t> indices_;
+    std::pmr::vector<Argument> arguments_;
+    std::pmr::vector<std::optional<UseId>> saved_;
   };
   struct GroupDependencies {
     struct Dependent { std::size_t group; std::optional<std::size_t> next; };
@@ -671,6 +754,7 @@ class OperandSelections {
     budget_.Array(region_indices, graph_.ops.size()); budget_.Array(nested, regions.size());
     for (std::size_t i = 0; i < regions.size(); ++i) { budget_.Step(); region_indices[regions[i].branch.value] = i; }
     GroupDependencies dependencies(groups.size(), budget_);
+    std::optional<LaterSelections> later(std::in_place, groups, regions, region_indices, budget_);
     std::pmr::vector<OpId> inline_calls(&dependencies.scratch);
     // Resolve actual source dependencies from the outside inward. A child's
     // pure syntax consumer cannot supply a throw dispatch: only a successfully
@@ -768,7 +852,7 @@ class OperandSelections {
         const auto last = operands[end - 1].input;
         if (!argument_joins.empty() && argument_joins[last.value] == previous)
           selected[last_selected].composed_join = previous;
-        else complete = LaterOperands(*previous, consumer, *execution, last, group_index, dependencies,
+        else complete = LaterOperands(*previous, consumer, *execution, last, group_index, *later, dependencies,
             selected[last_selected].operands);
       }
       if (!complete) {
@@ -787,7 +871,7 @@ class OperandSelections {
           Ancestors(first_operand, *reference);
           if (!calls.empty() && calls[reference->call.value]) {
             RecordCompletedOperand(reference->callee, graph_.ops[reference->call.value].first_use);
-            IndexLaterReference(*reference, *execution, group_index);
+            IndexLaterReference(*reference, *execution, group_index, *later);
           }
           for (const auto& ancestor : first_operand.ancestors) {
             budget_.Step();
@@ -806,7 +890,7 @@ class OperandSelections {
           const auto completed = std::span(selected).subspan(base);
           if (!calls.empty()) IndexEarlierSelection(*execution, group_index, completed, region_indices);
           if (!calls.empty() || (eager_arguments && groups.size() > 1))
-            IndexLaterSelection(operands[first].consumer, group_index, completed, region_indices, eager_arguments);
+            IndexLaterSelection(operands[first].consumer, group_index, completed, eager_arguments, *later);
         }
         for (const auto& selection : std::span(selected).subspan(base)) {
           budget_.Step();
@@ -824,6 +908,7 @@ class OperandSelections {
         budget_.Step(); queue[finish++] = *child;
       }
     }
+    later.reset();
     if (!eager_suffixes_.empty()) for (std::size_t i = 0; i < selected.size(); ++i) {
       budget_.Step(); auto& entry = selected[i];
       const auto owned = [&](OpId operation, OpId test) {
@@ -848,43 +933,45 @@ class OperandSelections {
     // All candidate dependency groups are now known. A child selection used
     // by a parent's predicate belongs to that source enclosure, even though
     // its phi has a different identity. Never infer this from block layout.
-    enum class OwnerState : std::uint8_t { kMissing, kAmbiguous };
     std::vector<SelectionScopeParent> parents;
-    std::vector<std::variant<OwnerState, OpId>> owners;
     std::vector<std::uint8_t> failures;
-    budget_.Array(parents, regions.size()); budget_.Array(owners, graph_.ops.size());
-    budget_.Array(failures, graph_.ops.size());
-    for (std::size_t i = 0; i < regions.size(); ++i) { budget_.Step(); parents[i].branch = regions[i].parent; }
-    for (const auto& entry : selected) {
-      budget_.Step(); owners[entry.branch.value] = entry.branch;
-      for (const auto& condition : regions[*region_indices[entry.branch.value]].conditions) {
-        budget_.Step(); owners[condition.branch.value] = entry.branch;
+    budget_.Array(parents, regions.size());
+    {
+      // Only parent selection needs this operation-to-owner index. The
+      // independent scope check consumes the resulting typed parent links.
+      RecoveryScratch owner_memory(budget_);
+      std::pmr::vector<SelectionScopeClaim> owners(&owner_memory);
+      budget_.Step(graph_.ops.size()); owners.resize(graph_.ops.size());
+      budget_.Array(failures, graph_.ops.size());
+      for (std::size_t i = 0; i < regions.size(); ++i) { budget_.Step(); parents[i].branch = regions[i].parent; }
+      for (const auto& entry : selected) {
+        budget_.Step(); owners[entry.branch.value].Assign(entry.branch);
+        for (const auto& condition : regions[*region_indices[entry.branch.value]].conditions) {
+          budget_.Step(); owners[condition.branch.value].Assign(entry.branch);
+        }
       }
-    }
-    if (!calls.empty()) for (std::size_t i = 0; i < selected.size(); ++i) {
-      budget_.Step(); const auto& entry = selected[i];
-      for (const auto prefix : entry.prefix) {
-        budget_.Step();
-        const auto child = calls[prefix.value];
-        if (!child || *child == publication_groups[i] || groups[*child].execution != prefix) continue;
-        // The prefix walk already consumed the complete call interval. Its
-        // selected arguments execute under this exact predicate prefix.
-        auto& owner = owners[prefix.value];
-        if (const auto* prior = std::get_if<OpId>(&owner)) {
-          if (*prior != entry.branch) owner = OwnerState::kAmbiguous;
-        } else if (std::get<OwnerState>(owner) == OwnerState::kMissing) owner = entry.branch;
+      if (!calls.empty()) for (std::size_t i = 0; i < selected.size(); ++i) {
+        budget_.Step(); const auto& entry = selected[i];
+        for (const auto prefix : entry.prefix) {
+          budget_.Step();
+          const auto child = calls[prefix.value];
+          if (!child || *child == publication_groups[i] || groups[*child].execution != prefix) continue;
+          // The prefix walk already consumed the complete call interval. Its
+          // selected arguments execute under this exact predicate prefix.
+          owners[prefix.value].Include(entry.branch);
+        }
       }
-    }
-    for (std::size_t i = 0; i < selected.size(); ++i) {
-      budget_.Step(); const auto& entry = selected[i]; const auto group = publication_groups[i];
-      auto& parent = parents[*region_indices[entry.branch.value]];
-      if (parent.branch) continue;
-      if (groups[group].parent) {
-        const auto root = OperandOwner(operands[groups[group].first]);
-        if (const auto* owner = std::get_if<OpId>(&owners[root.value])) parent.branch = *owner;
-        else closed[group] = 0;
-      } else if (!calls.empty() && calls[entry.Consumer().value] == group) {
-        if (const auto* owner = std::get_if<OpId>(&owners[entry.Consumer().value])) parent = {*owner, true};
+      for (std::size_t i = 0; i < selected.size(); ++i) {
+        budget_.Step(); const auto& entry = selected[i]; const auto group = publication_groups[i];
+        auto& parent = parents[*region_indices[entry.branch.value]];
+        if (parent.branch) continue;
+        if (groups[group].parent) {
+          const auto root = OperandOwner(operands[groups[group].first]);
+          if (const auto owner = owners[root.value].Owner()) parent.branch = *owner;
+          else closed[group] = 0;
+        } else if (!calls.empty() && calls[entry.Consumer().value] == group) {
+          if (const auto owner = owners[entry.Consumer().value].Owner()) parent = {*owner, true};
+        }
       }
     }
     (void)ClosedScope(selected, parents, failures, publication_inputs);
@@ -2146,28 +2233,15 @@ class OperandSelections {
     }
     return argument;
   }
-  struct LaterSelectionStep {
-    enum class Kind : std::uint8_t { kSelection, kReference };
-    UseId argument;
-    OpId execution, consumer;
-    std::size_t group;
-    std::optional<WorkBlockId> join;
-    bool ambiguous = false;
-    Kind kind = Kind::kSelection;
-  };
-  void IndexLaterReference(PhaseCallReference reference, OpId execution, std::size_t group) {
+  void IndexLaterReference(PhaseCallReference reference, OpId execution, std::size_t group, LaterSelections& later) {
     auto input = argument_inputs_[reference.call.value];
     if (!input && execution == reference.call) input = SavedArgument(reference.call, true);
     if (!input) return;
-    if (later_steps_.empty()) budget_.Array(later_steps_, graph_.ops.size());
-    auto& step = later_steps_[reference.callee.value];
-    if (step) step->ambiguous = true;
-    else step = LaterSelectionStep{.argument = *input, .execution = execution,
-        .consumer = reference.call, .group = group, .kind = LaterSelectionStep::Kind::kReference};
+    const auto binding = later.Bind(group, *input, reference.call);
+    later.Record(reference.callee, binding, LaterSelections::Kind::kReference);
   }
   void IndexLaterSelection(OpId consumer, std::size_t group,
-      std::span<const PhaseSelectionOperand> selected,
-      std::span<const std::optional<std::size_t>> region_indices, bool eager_arguments) {
+      std::span<const PhaseSelectionOperand> selected, bool eager_arguments, LaterSelections& later) {
     const auto root = roots_[consumer.value];
     auto argument = argument_inputs_[consumer.value];
     std::optional<UseId> saved;
@@ -2185,22 +2259,17 @@ class OperandSelections {
       if (placement.kind == EvaluationKind::kInline) argument = placement.consumer;
     }
     if (!argument) return;
-    if (later_steps_.empty()) budget_.Array(later_steps_, graph_.ops.size());
-    if (saved) {
-      if (later_roots_.empty()) budget_.Array(later_roots_, graph_.ops.size());
-      later_roots_[root.value] = saved;
-    }
+    // Check placed every ordinary entry at the group's execution root.
+    // Child arms keep their separate ownership and never index this route.
+    const auto binding = later.Bind(group, *argument, consumer);
+    if (saved) later.Save(root, *saved);
     for (const auto& selection : selected) {
       budget_.Step();
       if (std::holds_alternative<PhaseSelectionArm>(selection.owner)) continue;
-      const auto record = [&](OpId id, std::optional<WorkBlockId> join = {}) {
-        budget_.Step();
-        auto& step = later_steps_[id.value];
-        if (step) step->ambiguous = true;
-        else step = LaterSelectionStep{*argument, selection.execution, consumer, group, join};
-      };
-      record(selection.branch, regions_[*region_indices[selection.branch.value]].join);
-      for (const auto prefix : selection.prefix) record(prefix);
+      budget_.Step(); later.Record(selection.branch, binding, LaterSelections::Kind::kDecision);
+      for (const auto prefix : selection.prefix) {
+        budget_.Step(); later.Record(prefix, binding, LaterSelections::Kind::kPrefix);
+      }
     }
   }
   void IndexEarlierSelection(OpId root, std::size_t group,
@@ -2684,9 +2753,9 @@ class OperandSelections {
     saved.push_back({root, argument});
   }
   bool LaterOperands(WorkBlockId at, OpId consumer, OpId execution, UseId last, std::size_t group,
-      GroupDependencies& dependencies, std::vector<PhaseArgumentOperand>& saved) {
+      const LaterSelections& later, GroupDependencies& dependencies, std::vector<PhaseArgumentOperand>& saved) {
     const auto end = graph_.ops[consumer.value].block;
-    const bool eager_argument = !later_steps_.empty() && plan_.phase_prefix_domain == PhasePrefixDomain::kSelection &&
+    const bool eager_argument = later.Enabled() && plan_.phase_prefix_domain == PhasePrefixDomain::kSelection &&
         graph_.uses[last.value].role == OperandRole::kArgument &&
         PhaseCorridors::ConsumesOperands(graph_.ops[consumer.value].operation);
     // A pure consumer such as strict equality supplies operand order but
@@ -2754,9 +2823,9 @@ class OperandSelections {
         // callee's inline inputs still run on this corridor, then its normal
         // completion resumes the outer argument order. Depend on the whole
         // proof so a later scope rejection also invalidates this route.
-        if (!later_steps_.empty()) {
-          const auto& step = later_steps_[root.value];
-          if (step && step->kind == LaterSelectionStep::Kind::kReference && !step->ambiguous &&
+        if (later.Enabled()) {
+          const auto step = later.Find(root);
+          if (step && step->kind == LaterSelectionStep::Kind::kReference &&
               (step->execution == roots_[consumer.value] || step->execution == step->consumer)) {
             if (checked_reference != root) {
               checked_reference = root;
@@ -2781,14 +2850,13 @@ class OperandSelections {
             }
           }
         }
-        if (!later_steps_.empty()) {
+        if (later.Enabled()) {
           auto selected = id;
-          if (eager_argument && !later_steps_[id.value]) {
+          if (eager_argument && !later.HasClaim(id)) {
             const auto predicate = predicate_owners_.empty() ? std::nullopt : predicate_owners_[site.value];
             selected = predicate.value_or(root);
           }
-          if (const auto& step = later_steps_[selected.value];
-              step && step->kind == LaterSelectionStep::Kind::kSelection && !step->ambiguous) {
+          if (const auto step = later.Find(selected); step && step->kind != LaterSelectionStep::Kind::kReference) {
             auto argument = IsLaterArgument(step->argument, consumer, last) ? std::optional{step->argument} : std::nullopt;
             if (!argument && eager_argument && step->execution == roots_[consumer.value]) {
               // The same execution root can enclose several argument lists.
@@ -2801,7 +2869,7 @@ class OperandSelections {
               if (IsLaterArgument(selection_argument, consumer, last)) argument = selection_argument;
             }
             if (argument && (step->execution == roots_[consumer.value] ||
-                (!later_roots_.empty() && later_roots_[step->execution.value] == argument &&
+                (later.Saved(step->execution) == argument &&
                  corridors_.SameCatch(step->execution, dispatch)))) {
               if (EvaluationMayThrow(graph_, plan_, id) && !corridors_.SameCatch(id, dispatch))
                 return Refuse(consumer, CallRouteGate::kLaterCatch, id);
@@ -2825,8 +2893,8 @@ class OperandSelections {
             }
           }
         }
-        if (!later_roots_.empty() && IsLaterArgument(later_roots_[root.value], consumer, last)) {
-          const auto argument = *later_roots_[root.value];
+        if (const auto saved_argument = later.Saved(root); IsLaterArgument(saved_argument, consumer, last)) {
+          const auto argument = *saved_argument;
           if (!corridors_.SameCatch(root, dispatch) ||
               (EvaluationMayThrow(graph_, plan_, id) && !corridors_.SameCatch(id, dispatch)))
             return Refuse(consumer, CallRouteGate::kLaterCatch, id);
@@ -2966,8 +3034,6 @@ class OperandSelections {
   std::vector<std::optional<EagerSuffix>> eager_suffixes_;
   std::vector<std::optional<EarlierSelectionStep>> earlier_steps_;
   std::vector<EarlierLink> earlier_links_;
-  std::vector<std::optional<LaterSelectionStep>> later_steps_;
-  std::vector<std::optional<UseId>> later_roots_;
   std::vector<std::optional<std::size_t>> earlier_groups_, earlier_next_;
 };
 }

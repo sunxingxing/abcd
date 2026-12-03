@@ -241,6 +241,22 @@ void SelectionMeets() {
 }
 void SelectionScopeDomains() {
   {
+    static_assert(sizeof(SelectionScopeClaim) == sizeof(OpId));
+    constexpr OpId first{0}, second{1};
+    SelectionScopeClaim claim;
+    test::Check(!claim.Owner());
+    claim.Include(first); claim.Include(first);
+    test::Check(claim.Owner() == first);
+    claim.Include(second); claim.Include(first);
+    test::Check(!claim.Owner());
+    claim.Assign(second); claim.Include(second);
+    test::Check(claim.Owner() == second);
+    bool refused = false;
+    try { claim.Include(OpId{std::numeric_limits<std::uint32_t>::max()}); }
+    catch (TreeStructureError error) { refused = error == TreeStructureError::kOwnership; }
+    test::Check(refused && claim.Owner() == second);
+  }
+  {
     std::vector<SelectionRegion> view(2);view[0].branch={0};view[0].parent=OpId{2};
     view[1].branch={1};view[1].parent=OpId{0};
     TreeCheckBudget budget({});const SelectionScopeTree tree(3,view,budget);
