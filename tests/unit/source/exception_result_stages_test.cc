@@ -199,6 +199,17 @@ StageWork ResultStages(std::uint32_t slots, bool reverse, bool competing, Repeat
   }
   PhaseBudget original_budget({}); PhaseCorridors original(graph, plan, original_budget);
   test::Check(!original.SameCatch(op(1), op(3)) && original.HasCatchCopies(op(1)));
+  const auto original_cost = original_budget.Cost();
+  const auto live_corridor_bytes = original_budget.ActiveBytes();
+  test::Check(live_corridor_bytes < original_cost.bytes);
+  PhaseBudget following_budget({original_cost.bytes, original_cost.work});
+  const PhaseCorridors following(graph, plan, following_budget);
+  // A following proof can use the same bytes as the retired traversal while
+  // the corridor result is still alive. It cannot exceed the original peak.
+  following_budget.Charge(original_cost.bytes - live_corridor_bytes, 0);
+  test::Check(following.SameDispatch(op(1), op(3)) &&
+      following_budget.ActiveBytes() == original_cost.bytes &&
+      following_budget.Cost().bytes == original_cost.bytes);
   PhaseBudget corridor_budget({}); PhaseCorridors corridors(graph, plan, corridor_budget, stages, block(0));
   test::Check(corridors.SameCatch(op(1), op(3)) == !remaining);
   test::Check(corridors.HasCatchCopies(op(1)) == (remaining != 0));

@@ -17,18 +17,31 @@ class PhaseBudget {
     if (count > remaining_.bytes / sizeof(T)) throw EvaluationError::kResourceLimit;
     Step(count); values.resize(count);
     if (values.capacity() > remaining_.bytes / sizeof(T)) throw EvaluationError::kResourceLimit;
-    remaining_.bytes -= values.capacity() * sizeof(T);
+    Admit(values.capacity() * sizeof(T));
   }
   analysis::SemanticBudget Remaining() const { return remaining_; }
   void Charge(std::size_t bytes, std::uint64_t work) {
     if (bytes > remaining_.bytes) throw EvaluationError::kResourceLimit;
-    Step(work); remaining_.bytes -= bytes;
+    Step(work); Admit(bytes);
+  }
+  std::size_t ActiveBytes() const { return initial_.bytes - remaining_.bytes; }
+  // Credit storage after its lifetime ends. Preserve the maximum across
+  // sequential proofs because several callers report their admitted peak.
+  void Release(std::size_t bytes) {
+    if (bytes > ActiveBytes()) throw EvaluationError::kInvalidGraph;
+    remaining_.bytes += bytes;
   }
   PhaseEvaluationCost Cost() const {
-    return {initial_.bytes - remaining_.bytes, initial_.work - remaining_.work};
+    return {peak_bytes_, initial_.work - remaining_.work};
   }
  private:
+  void Admit(std::size_t bytes) {
+    remaining_.bytes -= bytes;
+    const auto active = ActiveBytes();
+    if (active > peak_bytes_) peak_bytes_ = active;
+  }
   analysis::SemanticBudget initial_, remaining_;
+  std::size_t peak_bytes_ = 0;
 };
 struct PhasePosition {
   std::optional<analysis::WorkBlockId> head;
