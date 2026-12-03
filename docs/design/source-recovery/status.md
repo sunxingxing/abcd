@@ -20,12 +20,15 @@
   452,771,840 字节。投影构图 225,703 → 231,096，求值 133,326 → 135,499。
   [原 19 条拒绝的同配置对照](../../../artifacts/decompile/live-heads/card-typed-attribution.log)
   复现全部阶段计数差异，包含 5,393 次新增投影构图、2,173 次求值和 6,395 次活跃性
-  分析。关闭求解次数一致。未重跑其余仓内样本。
+  分析。关闭求解次数一致。两次计时与独立的外部语料验证重叠，墙钟仅记录观察值。
+  未重跑其余仓内样本。
 - [13 项定向回归](../../../artifacts/decompile/live-heads/card-typed-final-tests.log)通过。
   条件实参套件完成 22,428 组 Node 行为对照。另行检查的 `phased_liveness_test`
   在候选与 [5eda3f724 基线](../../../artifacts/decompile/live-heads/card-phased-liveness-base.log)
   均在第 66 行拒绝其旧断言。下一条是 3941443 `MediaCardComponent`，方法 3944039
-  在 PC 121 未能完成调用引用恢复。
+  在 PC 121 未能完成调用引用恢复。[独立编译变体](../../../artifacts/decompile/live-heads/media-card-fixture-results.log)
+  在 O0/O2 复现该调用诊断。直接实参、普通属性及相邻的空值合并和条件表达式可恢复。
+  精简到只含 getter 的逻辑或右操作数仍拒绝。
 
 ## 启动器 CardMediaController · 嵌套实参的求值归属（2026-12-03）
 
