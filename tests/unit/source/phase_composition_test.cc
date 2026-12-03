@@ -759,15 +759,27 @@ std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain =
   test::Check((evaluation.operations[callee->value].kind == EvaluationKind::kInline) == (composed || saved));
   test::Check(std::holds_alternative<CallPlan>(BuildPhasedCallPlan(graph, evaluation)) == (composed || stable || saved));
   const auto checked = std::get<std::uint64_t>(VerifyPhasedEvaluationPlan(graph, evaluation));
-  if (variant == Variant::kBase && chain == 1) {
+  if (variant == Variant::kBase) {
     TreeCheckBudget selected({});
     VerifyPhaseSelectionOperands(graph, evaluation, selected);
+    test::Check(selected.ActiveBytes() == 0 && selected.Bytes() > 0);
+    TreeCheckBudget occupied({});
+    constexpr auto prior = sizeof(PhaseSelectionOperand);
+    occupied.Admit(prior, 1);
+    VerifyPhaseSelectionOperands(graph, evaluation, occupied);
+    test::Check(occupied.ActiveBytes() == prior && occupied.Work() == selected.Work());
     const auto forest = std::get<PhaseEvaluationCost>(VerifyPhaseExpressionForest(graph, evaluation, {}));
     const auto independent = std::get<PhaseEvaluationCost>(VerifyPhaseExpressions(graph, evaluation, {}));
     test::Check(independent.work == selected.Work() + forest.work);
     test::Check(independent.bytes == std::max(selected.Bytes(), forest.bytes));
     auto stale = evaluation;
     stale.phase_children.clear();
+    test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhaseExpressions(graph, stale, {})));
+    test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, stale)));
+    stale = evaluation;
+    auto& occurrence = stale.phase_selections.front().input;
+    test::Check(occurrence.has_value() && graph.uses.size() > 1);
+    occurrence = UseId{static_cast<std::uint32_t>((occurrence->value + 1) % graph.uses.size())};
     test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhaseExpressions(graph, stale, {})));
     test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, stale)));
   }

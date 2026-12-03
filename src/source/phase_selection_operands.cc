@@ -1712,9 +1712,8 @@ class OperandSelections {
     selected.condition_prefixes.resize(count);
     return covered_effects == region.condition_effect_candidates.size();
   }
-  void Account() {
-    budget_.Step(phase_budget_.Cost().work - accounted_work_);
-  }
+  std::uint64_t UnchargedWork() const { return phase_budget_.Cost().work - accounted_work_; }
+  void Account() { budget_.Step(UnchargedWork()); }
   void Record(std::vector<std::optional<CallRouteRefusal>>& refusals) { refusals_ = &refusals; }
  private:
   enum class SelectionBranch : std::uint8_t { kAbsent, kSelection, kReferenceArgument };
@@ -3244,7 +3243,9 @@ void BuildComposedSelectionOperands(const ValueProgram& graph, EvaluationPlan& p
 // choices; the independent placement census below still rejects every owned
 // logical branch, prefix or phi without its certificate.
 static bool RetainSealedSelections(const EvaluationPlan& plan,
-    std::vector<PhaseSelectionOperand>& candidates, TreeCheckBudget& budget) {
+    std::vector<PhaseSelectionOperand>& candidates, TreeCheckBudget& budget,
+    std::size_t* retained = nullptr) {
+  if (retained) *retained = candidates.capacity() * sizeof(PhaseSelectionOperand);
   std::size_t next = 0;
   for (std::size_t i = 0; i < candidates.size(); ++i) {
     budget.Step();
@@ -3253,6 +3254,7 @@ static bool RetainSealedSelections(const EvaluationPlan& plan,
     if (candidates[i].branch < wanted) continue;
     if (candidates[i].branch != wanted) return false;
     if (i != next) candidates[next] = std::move(candidates[i]);
+    if (retained) *retained += SelectionOperandBytes(candidates[next]);
     ++next;
   }
   if (next != plan.phase_selections.size()) return false;
@@ -3534,43 +3536,9 @@ bool TryRetainedCopyArms(const ValueProgram& graph, EvaluationPlan& plan, TreeCh
   placement.adopted = true;
   return true;
 }
-void VerifyPhaseSelectionOperands(const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget) {
-  Require(plan.phase_selection_placement != PhaseSelectionPlacement::kStatements || plan.phase_selections.empty());
-  Require(plan.phase_selection_placement == PhaseSelectionPlacement::kValueRegions ?
-      plan.phase_selection_controls.size() == graph.blocks.size() : plan.phase_selection_controls.empty());
-  Require(plan.logical_values.empty() || plan.logical_values.size() == graph.values.size());
-  {
-    std::vector<ValueId> saved;
-    for (const auto& selected : plan.phase_selections) {
-      budget.Step();
-      Require(selected.transport_origin.has_value() == selected.transport.has_value());
-      if (selected.saved) saved.push_back(selected.value);
-    }
-    budget.Step(saved.size() * std::bit_width(saved.size()));
-    std::sort(saved.begin(), saved.end());
-    Require(saved == plan.saved_selections);
-  }
-  if (plan.phase_selections.empty()) {
-    Require(plan.logical_values.empty() && plan.phase_transports.empty() && plan.phase_prefixes.empty() && plan.phase_references.empty() && plan.phase_children.empty());
-    for (const auto& op : plan.operations) { budget.Step(); Require(op.kind != EvaluationKind::kLogicalValue); }
-    return;
-  }
-  Require(!plan.logical_values.empty() && plan.phase_transports.size() == graph.ops.size() &&
-      plan.phase_prefixes.size() == graph.ops.size() && plan.phase_references.size() == graph.ops.size() && plan.phase_children.size() == graph.ops.size());
-  std::optional<ReferenceArguments> arguments;
-  const auto regions = FindPhasedPhiSelections(graph, plan, budget, &arguments);
-  std::vector<std::optional<WorkBlockId>> joins;
-  for (const auto& selected : plan.phase_selections) {
-    budget.Step(); if (!selected.composed_join) continue;
-    Require(std::holds_alternative<PhaseCallReference>(selected.owner) && selected.input &&
-        selected.input->value < graph.uses.size() && graph.uses[selected.input->value].role == OperandRole::kArgument);
-    if (joins.empty()) budget.Array(joins, graph.uses.size());
-    Require(!joins[selected.input->value]);
-    joins[selected.input->value] = selected.composed_join;
-  }
-  OperandSelections proof(graph, plan, budget, regions, arguments ? &*arguments : nullptr);
-  auto expected_operands = proof.CheckAll(regions, arguments, joins, OperandSelections::Mode::kReplay);
-  Require(RetainSealedSelections(plan, expected_operands, budget));
+static void VerifySelectionPlacement(const ValueProgram& graph, const EvaluationPlan& plan,
+    std::span<const PhaseSelectionOperand> expected_operands, std::uint64_t uncharged_work,
+    TreeCheckBudget& budget) {
   enum class BranchPlacement : std::uint8_t { kNone, kValue, kArm };
   std::vector<BranchPlacement> branches;
   std::vector<std::uint8_t> values, transports, prefixes;
@@ -3634,7 +3602,7 @@ void VerifyPhaseSelectionOperands(const ValueProgram& graph, const EvaluationPla
     else Require(!plan.phase_children[expected->branch.value] &&
         branch.kind == EvaluationKind::kLogicalValue && branch.consumer == input && !branch.temporary);
   }
-  proof.Account();
+  budget.Step(uncharged_work);
   for (std::size_t i = 0; i < values.size(); ++i) { budget.Step(); Require(plan.logical_values[i].has_value() == (values[i] != 0)); }
   for (std::size_t i = 0; i < transports.size(); ++i) {
     budget.Step(); Require(plan.phase_transports[i].has_value() == (transports[i] != 0));
@@ -3643,5 +3611,56 @@ void VerifyPhaseSelectionOperands(const ValueProgram& graph, const EvaluationPla
     Require((plan.operations[i].kind == EvaluationKind::kLogicalValue) == (branches[i] == BranchPlacement::kValue));
     Require(plan.phase_children[i].has_value() == (branches[i] == BranchPlacement::kArm));
   }
+}
+void VerifyPhaseSelectionOperands(const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget) {
+  Require(plan.phase_selection_placement != PhaseSelectionPlacement::kStatements || plan.phase_selections.empty());
+  Require(plan.phase_selection_placement == PhaseSelectionPlacement::kValueRegions ?
+      plan.phase_selection_controls.size() == graph.blocks.size() : plan.phase_selection_controls.empty());
+  Require(plan.logical_values.empty() || plan.logical_values.size() == graph.values.size());
+  {
+    std::vector<ValueId> saved;
+    for (const auto& selected : plan.phase_selections) {
+      budget.Step();
+      Require(selected.transport_origin.has_value() == selected.transport.has_value());
+      if (selected.saved) saved.push_back(selected.value);
+    }
+    budget.Step(saved.size() * std::bit_width(saved.size()));
+    std::sort(saved.begin(), saved.end());
+    Require(saved == plan.saved_selections);
+  }
+  if (plan.phase_selections.empty()) {
+    Require(plan.logical_values.empty() && plan.phase_transports.empty() && plan.phase_prefixes.empty() && plan.phase_references.empty() && plan.phase_children.empty());
+    for (const auto& op : plan.operations) { budget.Step(); Require(op.kind != EvaluationKind::kLogicalValue); }
+    return;
+  }
+  Require(!plan.logical_values.empty() && plan.phase_transports.size() == graph.ops.size() &&
+      plan.phase_prefixes.size() == graph.ops.size() && plan.phase_references.size() == graph.ops.size() && plan.phase_children.size() == graph.ops.size());
+  const auto prior = budget.ActiveBytes();
+  std::size_t retained = 0;
+  std::uint64_t uncharged_work = 0;
+  std::vector<PhaseSelectionOperand> expected_operands;
+  {
+    std::optional<ReferenceArguments> arguments;
+    const auto regions = FindPhasedPhiSelections(graph, plan, budget, &arguments);
+    std::vector<std::optional<WorkBlockId>> joins;
+    for (const auto& selected : plan.phase_selections) {
+      budget.Step(); if (!selected.composed_join) continue;
+      Require(std::holds_alternative<PhaseCallReference>(selected.owner) && selected.input &&
+          selected.input->value < graph.uses.size() && graph.uses[selected.input->value].role == OperandRole::kArgument);
+      if (joins.empty()) budget.Array(joins, graph.uses.size());
+      Require(!joins[selected.input->value]);
+      joins[selected.input->value] = selected.composed_join;
+    }
+    OperandSelections proof(graph, plan, budget, regions, arguments ? &*arguments : nullptr);
+    expected_operands = proof.CheckAll(regions, arguments, joins, OperandSelections::Mode::kReplay);
+    Require(RetainSealedSelections(plan, expected_operands, budget, &retained));
+    uncharged_work = proof.UnchargedWork();
+  }
+  // The independent placement check needs only the replayed operand rows.
+  // Region, argument, join and search storage expire before its census.
+  budget.Release(budget.ActiveBytes() - prior - retained);
+  VerifySelectionPlacement(graph, plan, expected_operands, uncharged_work, budget);
+  std::vector<PhaseSelectionOperand>{}.swap(expected_operands);
+  budget.Release(budget.ActiveBytes() - prior);
 }
 }  // namespace abcd::source

@@ -5,6 +5,49 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内 3210827 · 独立选择复验只保留已核对的操作数（2026-12-03）
+
+- `insertLayoutInfoNotExist` 3213843 通过嵌套路径发现和组合。独立选择复验
+  入口给 238,065 字节，重放候选后峰值 236,239 字节，实际只需向下一阶段
+  交付 1,040 字节的操作数行。原五份校验列中最后的 `references` 申请
+  379 字节，剩 333 字节。
+- 在筛出同一批已发布操作数时就记录行容量，实际销毁候选、参数、合流和搜索
+  状态后，交给独立位置检查。正常累计工作在原先位置扣账。检查每个原始用途、
+  归属、逻辑结果和分支覆盖，返回前释放校验列和操作数行。较小额度仍在真实
+  搜索或校验峰值不足时拒绝，对整个组合计划不增加新证明路径。
+- 组合单测现在实际执行基例的独立与完整入口对照。验证同一工作量相加、峰值
+  取最大、保持调用方原占用，并拒绝缺失子选择或篡改原 `UseId`。同一测试对象
+  与仅有路径修复的旧库重链在留存断言失败，候选通过。
+- `b29a6dabf` 三侧定向均用 8 worker。SmartDock 的效果顺序调用
+  339→342→347，投影、关闭入口、完成端口及其余记录的阶段次数一致。
+  只变更 3210827 的首拒，仍在 3213843，由 `kPlan` 推进到 `kProjection`。
+  SCB 选区的清单、拒绝和阶段计数一致。两批均只产生结构文件，文本逐字节一致。
+  现首拒为 `ComposePhasePass → IndexPhasePredicateOwners` 的效果顺序构建。
+- 主线两版 8 worker 对照覆盖 6,795 条记录，6,692 份源码和两类位置映射
+  逐字节一致。只有 3210827 的失败诊断变化，状态保持拒绝。仓内 5,731 条
+  整包墙钟 61.884→60.091 秒，峰值 RSS 319,569,920→306,823,168 字节。
+  整包调用差异只有该方法继续运行的五次效果顺序检查。
+  `phase_composition_test` 和两项独立 SDK 源码对照通过。
+  [容量实测](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/insert-layout-operand-replay.log) ·
+  [路径候选对照](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/insert-layout-path-only-b29-comparison.json) ·
+  [复验候选对照](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/insert-layout-replay-release-b29-comparison.json) ·
+  [同对象重链](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/insert-layout-operand-replay-retest.log) ·
+  [主线逐字节对照](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-independent-selection-live-7c07edd92/verified-parity.json) ·
+  [主线统计](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-independent-selection-live-7c07edd92/summary.json) ·
+  [下一首拒堆栈](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/insert-layout-replay-next-gate-lldb.log)
+
+## 仓内 5081953 · 保留原始流的容量首拒（2026-12-03）
+
+- 冻结 `b29a6dabf` 的 8 worker 探针对照选区清单逐字节一致。
+  `initFloatRectForLeftDock` 5091782 在正常流 `RetainOriginalFlow` 先保留
+  七列原始值、用途、拓扑和位置，共 46,568 字节。随后 277 个
+  `OriginalOperation` 需 52,076 字节，余量 42,361 字节。
+  已编译的两版主线候选仍在同一树校验拒绝。
+- 后续若复用原始列，必须依据同一图修订和独立语义校验，并证明已发布的源码
+  对应关系能跨越工作图销毁。异常路由 `floatSceneTransitionIn` 也经过此处，
+  复核须覆盖两条路由、后续捕获和位置映射。
+  [原始流容量探针](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/scb-original-flow-first-charge-b29a6dabf/trace.log)
+
 ## 仓内 3210827 · 嵌套路径借用原边和闭合选择（2026-12-03）
 
 - `insertLayoutInfoNotExist` 3213843 在组合阶段再次发现嵌套选择。路径列为
