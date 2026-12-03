@@ -9017,6 +9017,43 @@ valid nested reference. Actual getters, setters and calls are independently
 observed in the behavioral fixture. A rebind involving a distinct catch
 snapshot still requires its own proof.
 
+### Distinct snapshots on retained argument arms (2026-12-03)
+
+1. f1096/117436 needs the snapshot aliases and the retained arm for the same
+   missing member Reference. The f1024/82564 route already retained an alias
+   plan that proved an earlier Reference. f1096 reached its first unchanged
+   lookup because the alias plan needed a proof from the retained arm before
+   it could be kept. With both premises available, the arm getter reaches the
+   existing scope checker and needs its own Before snapshot.
+2. The same obligation appears in the SDK fixtures for a computed optional
+   property and two comparisons reaching a shared alternative. Both involve
+   a saved value selected before the protected call and read by its handler.
+   When the getter and its handler inputs occur outside the checked arm, the
+   existing proof still does not establish separate placement. The fixtures
+   retain that case and the adjacent optimized layout with an open ownership
+   obligation.
+3. The available alias plan must keep the same Reference. Its retained getter
+   must own an exact source of the original parallel copy and keep the same
+   exception dispatch. When the getter and the earlier lookup require distinct
+   saves, the existing expression-local Before placement keeps both observable
+   states, including on early throws and late invocation throws. The retained
+   copy source is represented as an available snapshot and its root executes
+   only in the selected arm. Prefix and later-operand ownership are outside
+   that arm's interval. The regression observes an intervening read that can
+   replace the callable and compares the resulting receiver and exception.
+   The alias fallback additionally checks that the selected row for the
+   unresolved Reference needs an independently staged arm. A valid alias
+   plan that only changes the schedule of existing shared saves cannot take
+   precedence. In the initial trial, this broader admission changed eight
+   already published records. Those artifacts match the baseline after the
+   scope check, while the separate 4808126 composition still lacks admission.
+4. The same retained-arm proposal and its replayer consume the checked alias
+   plan. Exception emission borrows its existing snapshot signatures and the
+   grouping pass keeps the original owner when its signature differs. The
+   existing expression and tree-flow verification recheck the local save.
+   There is no new graph, adjacency, snapshot solver or complete plan attempt.
+   [Attribution, behavior and compatibility checks](status.md).
+
 ## Plain literal ownership in a phased selection arm (2026-12-02)
 
 A native literal field's dependency may be part of the original eager

@@ -1848,13 +1848,14 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
     }
     return std::monostate{};
   };
-  const auto extend_copy_arms = [&](EvaluationPlan& plan, Reference missing, analysis::SemanticBudget left) {
+  const auto extend_copy_arms = [&](EvaluationPlan& plan, Reference missing, analysis::SemanticBudget left,
+                                    RetainedArmStage stage = RetainedArmStage::kAny) {
     // Extend only an unresolved Reference. Keep the current phi schedules
     // and checked placements; a second full evaluation attempt is unnecessary.
     left.work /= 2;
     TreeCheckBudget attempt(left);
     try {
-      TryRetainedCopyArms(graph, plan, attempt, missing.call, for_of, exception_regions);
+      TryRetainedCopyArms(graph, plan, attempt, missing.call, for_of, exception_regions, stage);
     } catch (const EvaluationFailure&) {
       attempt.Step(attempt.Remaining().work);
     } catch (Error) {
@@ -1892,11 +1893,23 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
     std::uint64_t spent = 0;
     bool exact = false;
     auto alternative = build_selected(left, ExceptionStageDomain::kUniform, aliases.values, &spent, &exact, catch_bindings);
-    if (auto* alternate = std::get_if<EvaluationPlan>(&alternative);
-        alternate && MemberProperty(graph, *alternate, missing->call) == missing->property &&
-        represented(*alternate, missing->call, missing->property)) {
+    auto* alternate = std::get_if<EvaluationPlan>(&alternative);
+    const bool same_reference = alternate && MemberProperty(graph, *alternate, missing->call) == missing->property;
+    bool resolved = same_reference && represented(*alternate, missing->call, missing->property);
+    if (same_reference && !resolved && !aliases.values.empty() &&
+        alternate->allocated_bytes <= left.bytes && alternate->work <= left.work) {
+      // A single Reference can need both the dominating copies and its
+      // retained arm. Finish that proof while this checked plan is live.
+      const auto before = alternate->work;
+      extend_copy_arms(*alternate, *missing,
+          {left.bytes - alternate->allocated_bytes, left.work - before}, RetainedArmStage::kIndependent);
+      spent += alternate->work - before;
+      resolved = represented(*alternate, missing->call, missing->property);
+    }
+    if (resolved) {
       alternate->work += existing->work;
-      if (alternate->phis && alternate->phase_prefix_domain == PhasePrefixDomain::kSelection &&
+      if (!alternate->retained_copy_arms && alternate->phis &&
+          alternate->phase_prefix_domain == PhasePrefixDomain::kSelection &&
           alternate->phase_selection_placement != PhaseSelectionPlacement::kStatements) {
         // The alias proof may settle one call while exposing another call's
         // retained arms. Use the same late repair on the accepted plan.

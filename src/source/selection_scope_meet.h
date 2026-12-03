@@ -26,8 +26,9 @@ class SelectionScopeMeet {
     for (const auto i : order) {
       budget.Step();
       const auto parent = regions[i].parent;
-      if (!parent || !tree_.indices[parent->value]) continue;
-      const auto p = tree_.indices[parent->value] - 1;
+      const auto ordinal = parent ? tree_.Index().Find(*parent) : std::nullopt;
+      if (!ordinal) continue;
+      const auto p = *ordinal;
       depths_[i] = depths_[p] + 1; ancestors_[i * levels_] = p;
       for (std::size_t level = 1; level < levels_; ++level) {
         budget.Step(); const auto previous = ancestors_[i * levels_ + level - 1];
@@ -37,9 +38,9 @@ class SelectionScopeMeet {
   }
   std::optional<analysis::OpId> Meet(analysis::OpId left, analysis::OpId right) {
     budget_.Step(); if (left == right) return left;
-    if (left.value >= tree_.indices.size() || right.value >= tree_.indices.size() ||
-        !tree_.indices[left.value] || !tree_.indices[right.value]) return {};
-    std::size_t a = tree_.indices[left.value] - 1, b = tree_.indices[right.value] - 1;
+    const auto first = tree_.Index().Find(left), second = tree_.Index().Find(right);
+    if (!first || !second) return {};
+    std::size_t a = *first, b = *second;
     if (depths_[a] < depths_[b]) std::swap(a, b);
     const auto difference = depths_[a] - depths_[b];
     for (std::size_t level = 0; level < levels_; ++level) {

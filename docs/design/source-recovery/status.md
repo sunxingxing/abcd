@@ -5,6 +5,33 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内 3210827 · 复用选择区域索引（2026-12-03）
+
+- 3212985 进入独立 `ClosedScope` 后，在 `SelectionScopeTree` 的区域区间分配
+  处拒绝。进入该分配前，作用域又为 710 个操作构建了一份 2,840 字节的分支到区域索引。
+  外层选择操作数检查已经掌握相同的分支序和区域序。现在一个紧凑索引负责建立和验证对应，
+  原始绑定及投影作用域借同一份不可变对应。不同的父关系仍各自证明覆盖、范围和无环性。
+  调用方构造固定父关系的作用域，最终复验从该作用域取得区域和区间。
+- `phase_composition_test` 通过。借用和独立构建在两种区域顺序、200/201/400/800
+  规模下得出相同区间。借用端读取相同的索引地址，精确少一次索引容量，少给 1 字节仍拒绝；
+  重复分支和父环仍拒绝，已完成调用的独立父关系正确传播到其子域。
+- `3041ec17d` 的精确两组选区各用 8 worker。16 条清单、已有声明、已有源码和
+  位置字节一致。目标已进入原始树的操作数验证，`tree_validation` 从 144 次增至 145 次，
+  构图、关闭、完成端口及效果顺序次数一致。另一组选区各阶段一致。两组选区峰值 RSS
+  分别为 198,017,024 和 154,451,968 字节。记录仍拒绝，3212985 的下一处是
+  `OriginalInputBuilder::Record` 分配后续的 deque 块。
+  [8 worker 对照](../../../artifacts/decompile/repo-samples-ordered/borrowed-selection-index-3041-1796280873621358000/summary.json) ·
+  [评审后的定向复验](../../../artifacts/decompile/repo-scope-index-reviewed/3041-1796281352120939000/summary.json) ·
+  [下一个实际抛出栈](../../../artifacts/decompile/repo-samples-ordered/borrowed-selection-index-3041-1796280873621358000/throw.log) ·
+  [范围与额度回归](../../../tests/unit/source/phase_composition_test.cc)
+
+- 主线组合复验中，八条选区解释整页包的全部树验证增量。仓内 5,731 条
+  清单与 5,692 份既有源码、入口位置和方法位置逐字节一致，构图次数相同。
+  整页包另有来自独立快照修复的 15 次效果顺序调用。配对单轮墙钟
+  64.689→63.140 秒，阶段独占线程 CPU 122.137→118.818 秒，峰值 RSS
+  311,459,840→317,423,616 字节。
+  [主线组合](../../../artifacts/decompile/root-phase-followups-3041ec17d/summary.json)
+
 ## 仓内 3210827 · 选择作用域索引（2026-12-03）
 
 - `queryGridLayoutInfo`（3212985）的选择复验曾在剩余 9,409 字节时为 710 个
@@ -33,6 +60,58 @@
   64.993→64.689 秒，阶段独占线程 CPU 122.168→122.137 秒，
   峰值 RSS 312,737,792→311,459,840 字节。
   [主线整包](../../../artifacts/decompile/root-selection-ownership-101c3d249/summary.json)
+
+## 外部动态语料 · f1096 SelectorDataManager 的实参分支快照（2026-12-03）
+
+- **首个失败与共性。** `117436/SelectorDataManager` 的 `118083` 在原 PC 533
+  缺少成员调用引用。PC 484 与 492 抛出时捕获旧值，PC 525 的 getter 和 PC 533
+  的调用则捕获已改写值。已有 catch 别名证明能连通两个判词，原有保留臂证明能
+  识别正常 Phi 拷贝上的 getter。两项证明要服务同一个引用时，旧接受门先要求
+  别名单独修好这个引用，最终的保留臂试探只能看到没有别名的计划。接上两项后，
+  现有 `ArmScope` 用较早的 callee 快照校验该 getter，暴露出第二项义务。
+- **共用证明。** [求值计划](../../../src/source/evaluation_plan.cc) 在检过的别名
+  计划仍可用时借原 Phi 调度完成同一引用，仅在选中臂具有独立 Before 快照时发布
+  新组合。临时工作与备用计划同时计入原有额度。
+  [操作数证明](../../../src/source/phase_selection_operands.cc) 在已证的分阶段
+  Reference 内确认各臂保留根的捕获目标一致。
+  [异常暂存](../../../src/source/exception_copy_emission.cc) 复用原快照签名，
+  同一个原 handler 的不同签名保留在各自的 Before 表达式，相同签名继续共享。
+  仅确有该分阶段保留臂时提前借用签名索引。现有发布事务、
+  表达式内暂存与独立树流验证继续核对每个写入和可观察次序。没有增加图、邻接、
+  额外完整求值计划或独立快照索引。
+- **等价例与反例。** [既有回归入口](../../../tests/integration/nested_phi_copy_arms.mjs)
+  覆盖短路可选计算属性和双判词汇入共同空值臂。两种形态在 SDK API 12 Beta 3
+  和 API 24 的 O0 都从同一个 `kNotInline` 拒绝恢复。独立对照核对 null、undefined、
+  可改变 callee 的参数 getter、调用接收者、异常身份及新旧两个回退值。O2 的另一
+  个布局以及选值后另有可抛 getter 的变体保留原引用拒绝。固定测试共通过
+  8,538 组对照，其中新增 7,200 组。实样发布片段与原 PC
+  路径独立做 560 组 Node 对照。提前覆盖前置快照和延后 getter 暂存的错误变体
+  分别检出 224、28 组。真实 Ark 应用未运行。
+- **8 worker 对照。** `3041ec17d` 的 8 条选区只有 117436 从拒绝变完整。
+  源文件 73,601 字节，Node 整文件语法通过。峰值 RSS 43,712,512→48,070,656
+  字节。开始读取、关闭入口 9 次、关闭求解 6 次、端口求解 0 次均一致。
+  新发布记录进一步产生求值 112→123、效果顺序 195→212、投影构图 2→1,113，
+  其中保留臂试探本身使用原图和既有发布复验。f1024 整体 174 条清单与全部阶段
+  计数一致，165 份源码及两类位置映射逐字节一致，原 `82564/UiExtProperties`
+  仍完整。早期宽候选恢复实样，但使八条仓内原有记录改用别名计划，改变源码和位置。
+  现有 11 条仓内护栏中 10 份既有源码和两类位置逐字节一致，原 `4808126` 仍拒绝。
+  该选区只多 15 次效果顺序调用，投影构图次数及其余阶段计数一致。
+  该记录还需要在旧发布路线实际拒绝后再尝试较宽的别名与保留臂组合。外部同文件
+  下一条为 `151721/LauncherServiceProxy` 的独立成员引用。
+
+[8 worker 实样、仓内护栏、历史正例和行为](../../../artifacts/decompile/external-f1096-scope-v4/summary.json) ·
+[分支与快照归因](../../../artifacts/decompile/external-f1096-operands/probe-operands.log) ·
+[编译等价及拒绝报告](../../../artifacts/decompile/external-f1096-survey/summary.json) ·
+[固定回归](../../../artifacts/decompile/external-f1096-scope-v4/fixed-tests.log) ·
+[真实调用顺序对照](../../../artifacts/decompile/f1096-ordered/actual-local-stage-oracle.mjs)
+
+- 主线两项改动组合后用 8 worker 对照 6,573 条记录，仅 117436 转完整，
+  既有 6,466 份源码及两类位置映射逐字节一致。f1096 整包 152 条，现为
+  141 完整、1 拒绝、10 仅结构。八条选区解释该包的全部阶段计数变化。
+  仓内 11 条选区和 f1088/61723 的独立选区分别解释两包已有输出路径上的
+  15 次与 1 次效果顺序调用，这两组选区的构图数一致。组合固定回归 8,538
+  组与实际输出 560 组均通过，实发字节及两类映射与隔离版一致。
+  [主线组合](../../../artifacts/decompile/root-phase-followups-3041ec17d/summary.json)
 
 ## 本地验证 · 并行导出目录（2026-12-03）
 
