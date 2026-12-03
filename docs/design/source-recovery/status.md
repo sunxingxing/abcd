@@ -5,6 +5,34 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内第 23 个动态 ABC · 条件读取前的闭包参数保存（2026-12-04）
+
+- `780981/rxjs audit.mjs` 完整恢复，Node 语法检查通过。条件前的参数保存
+  保持独立执行。分支中的另一项赋值进入 `subscribe` 实参，成员读取先于
+  工厂调用，原接收者保持可用。
+  [共性审计](shape-restrictions-audit.md#2026-12-04-条件读取前的闭包参数保存)。
+- [7 项定向 CTest](../../../artifacts/decompile/next-audit/audit-ctest-final.log)
+  通过。新增 144 组 SDK API 12/24、O0/O2 Node 对照，覆盖跳过调用仍写入、
+  接收者身份、计算键、getter 和异常。
+- [8 worker 样本对照](../../../artifacts/decompile/next-audit-final-parity/compare-1bb86458d95d049f812733d089c204e6.log)
+  相对 `1490499be` 为 1,663 条完整、17 条仅结构、1 条拒绝。此前已发布的
+  1,662 份源码及位置映射和全部声明、元数据逐字节一致。墙钟 3.831 → 3.544
+  秒，峰值 RSS 160,907,264 → 156,860,416 字节。
+- [8 worker modules.abc 整包对照](../../../artifacts/decompile/next-audit-final-parity/compare-modules.log)
+  的记录状态、声明和元数据全部一致。13,965 份源码中有 13,963 份逐字节一致。
+  `3709037/CKAnimationManager` 和 `6371195/GenericGF` 的属性赋值成为原
+  条件中的赋值结果，位置映射随表达式改变。两个导出版本的构造器分别通过
+  setter 顺序和异常、有限域表内容对照，共
+  [33 组 Node 对照](../../../artifacts/decompile/next-audit/changed-constructors.log)。
+- 同次 modules.abc 导出 59.570 → 55.112 秒，峰值 RSS 588,300,288 →
+  582,713,344 字节。效果顺序构建 235,856 → 230,245 次，控制规划
+  324,550 → 324,541 次。源码投影 618,532、求值规划 310,510、关闭求解
+  6,235、完成端口求解 488 次均一致。两次均开启调试制品和性能摘要。
+- 样本下一条是 `805048/rxjs switchMap.mjs`，方法 `805246` 的 PC 57。
+  成员读取跨越实参条件，求值分支拥有捕获槽的后缀更新。SDK API 12/24、
+  O0/O2 独立用例同样拒绝。无条件调用、只读计数器和先保存实参的对照均完整。
+  [独立复现](../../../artifacts/decompile/next-audit/switchmap-repro.log)。
+
 ## 仓内第 23 个动态 ABC · 嵌套循环的外层退出前缀（2026-12-04）
 
 - `729374/builder.mjs` 的 `endObject`（`729926`）完整恢复。外层提前退出

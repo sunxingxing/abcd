@@ -646,9 +646,12 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
           plan.operations[i] = {EvaluationKind::kNestedLiteral, plan.literals->nested[i], {}};
       }
     }
+    TreeCheckBudget sequence_budget({bytes, work});
+    const EvaluationSequence sequence(graph, plan, sequence_budget);
+    admit(sequence_budget.Bytes(), 1); step(sequence_budget.Work());
     if (assignments) {
       TreeCheckBudget assignment_budget({bytes, work});
-      BuildAssignmentValues(graph, plan, module_index.peers, assignment_budget);
+      BuildAssignmentValues(graph, plan, module_index.peers, sequence, assignment_budget);
       // The availability proof and observation census have ended. Only
       // the two published use/producer columns survive into scheduling.
       admit(plan.assignment_values.capacity(), sizeof(std::optional<analysis::OpId>));
@@ -816,8 +819,6 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     const auto allocation_marks = literal_allocations.capacity();
     decltype(literal_allocations){}.swap(literal_allocations);
     bytes += allocation_marks * sizeof(std::uint8_t);
-    TreeCheckBudget sequence_budget({bytes, work});
-    const EvaluationSequence sequence(graph, plan, sequence_budget);
     const auto register_normal_inline = [&](analysis::OpId producer, analysis::UseId use) {
       if (plan.normal_expressions.empty()) {
         admit(graph.ops.size(), sizeof(std::optional<analysis::UseId>)); step(graph.ops.size());
@@ -826,7 +827,6 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       }
       plan.normal_expressions[producer.value] = use;
     };
-    admit(sequence_budget.Bytes(), 1); step(sequence_budget.Work());
     admit(graph.ops.size(), sizeof(EffectInterval)); step(graph.ops.size());
     std::vector<EffectInterval> groups(graph.ops.size());
     admit(groups.capacity() - graph.ops.size(), sizeof(EffectInterval));

@@ -54,6 +54,88 @@ function observe(probe, flag, empty, fault) {
   }
 }
 
+function observeInvocationStore(probe, reset, fault) {
+  const trace = [], marker = {};
+  let read, clear;
+  const step = (name, value) => {
+    trace.push([name, read?.()]);
+    if (fault === name) throw marker;
+    return value;
+  };
+  const target = {
+    get m() { return step('getter', function (value) {
+      assert.equal(this, target);
+      assert.equal(value, target);
+      step('invoke');
+    }); },
+  };
+  const receiver = () => step('receiver', target);
+  const factory = (done, release) => {
+    clear = release;
+    done();
+    return step('factory', target);
+  };
+  const key = () => step('key', 'm');
+  const accept = probe(receiver, factory, callback => { read = callback; }, key);
+  try {
+    accept(1);
+    accept(2);
+    if (reset) {
+      trace.push(['clear', clear()]);
+      accept(3);
+    }
+  } catch (error) {
+    assert.equal(error, marker);
+  }
+  return {trace, last: read()};
+}
+
+async function compareInvocationStores() {
+  const dependency = 'export function make(first, a, b) { return first(a, b); } export function input(x) { return x; }';
+  writeFileSync(join(directory, 'store-dependency.mjs'), dependency);
+  const cases = [
+    ['import', 'input(obj(next))', 'current = make(first, a, b)'],
+    ['direct', 'obj(next)', 'current = make(first, a, b)'],
+    ['computed', 'obj(next)', 'current = make(first, a, b)', '[key()]'],
+  ];
+  let comparisons = 0;
+  for (const [name, receiver, argument, member = '.m'] of cases) {
+    const source = `import { make, input } from './store-dependency.mjs';
+      export function probe(obj, first, publish, key) {
+        let current = null, pending = false, value = null;
+        const a = () => { pending = false; };
+        const b = () => { current = null; return value; };
+        publish(() => value);
+        return next => {
+          pending = true;
+          value = next;
+          if (!current) ${receiver}${member}(${argument});
+        };
+      }`;
+    const input = join(directory, `invocation-store-${name}.mjs`);
+    writeFileSync(input, source);
+    const {probe: original} = await import(pathToFileURL(input));
+    for (const api of [12, 24]) for (const opt of [0, 2]) {
+      const output = join(directory, `invocation-store-${name}-API${api}-O${opt}`);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
+        `--opt-level=${opt}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${name}/API${api}/O${opt} ${JSON.stringify(record?.source_failure)}`);
+      writeFileSync(join(output, 'sources', 'store-dependency.mjs'), dependency);
+      const {probe: actual} = await import(pathToFileURL(join(output, record.source)));
+      for (const reset of [false, true]) for (const fault of ['', 'receiver', 'key', 'getter', 'factory', 'invoke']) {
+        assert.deepEqual(observeInvocationStore(actual, reset, fault), observeInvocationStore(original, reset, fault),
+          `${name}/API${api}/O${opt}/${reset}/${fault}`);
+        ++comparisons;
+      }
+    }
+  }
+  return comparisons;
+}
+
 try {
   let count = 0;
   for (const [name, body] of variants) {
@@ -85,6 +167,7 @@ try {
     }
   }
   console.log(`Assignment-result lexical stores: ${count} behavior comparisons passed`);
+  console.log(`Retained invocation stores: ${await compareInvocationStores()} behavior comparisons passed`);
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }

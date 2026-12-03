@@ -3,13 +3,14 @@
 #include "evaluation_plan.h"
 #include "tree_checks.h"
 namespace abcd::source {
+struct EvaluationSequence;
 // Only the selected occurrence returns the value after its original [[Set]].
 // Original SSA and store operations remain unchanged. Order/catch proofs still
 // have to consume the complete reference/RHS/write subtree at that occurrence.
 std::optional<analysis::OpId> AssignmentProducer(const EvaluationPlan&, analysis::UseId);
 std::optional<analysis::OpId> EvaluationProducer(const analysis::ValueProgram&, const EvaluationPlan&, analysis::UseId);
 void BuildAssignmentValues(const analysis::ValueProgram&, EvaluationPlan&,
-    std::span<const std::optional<analysis::OpId>> module_peers, TreeCheckBudget&);
+    std::span<const std::optional<analysis::OpId>> module_peers, const EvaluationSequence&, TreeCheckBudget&);
 void VerifyAssignmentValues(const analysis::ValueProgram&, const EvaluationPlan&,
     std::span<const std::optional<analysis::OpId>> module_peers, TreeCheckBudget&);
 }  // namespace abcd::source

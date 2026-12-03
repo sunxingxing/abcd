@@ -3,6 +3,7 @@
 #include "effect_order.h"
 #include "evaluation_aliases.h"
 #include "evaluation_liveness.h"
+#include "evaluation_sequence.h"
 #include "module_evaluation.h"
 namespace abcd::source {
 namespace {
@@ -23,6 +24,10 @@ struct Observations {
   bool Proposed() const { return store && consumer && (count == kStoreAndConsumerUses ||
       (retained_input && !competing_consumer)); }
 };
+bool InvocationInput(const ValueProgram& graph, const EvaluationPlan& plan, ValueId value) {
+  return std::holds_alternative<EntryDefinition>(graph.values[value.value].origin) &&
+      RetainedEvaluationLifetime(graph, plan, value) == EvaluationStorageLifetime::kInvocation;
+}
 bool AssignmentAvailable(const ValueProgram& graph, OpId store, UseId consumer,
                          std::optional<EffectOrder>& order, TreeCheckBudget& budget) {
   const auto& op = graph.ops[store.value];
@@ -122,10 +127,6 @@ std::vector<Observations> Census(const ValueProgram& graph, const EvaluationPlan
           !CheckEvaluationUse(graph, use, *shape, static_cast<std::uint32_t>(u - op.first_use.value));
       return Observation{*value, consumed ? ObservationKind::kConsumer : ObservationKind::kOther, copy};
     };
-    const auto invocation_input = [&](ValueId value) {
-      return std::holds_alternative<EntryDefinition>(graph.values[value.value].origin) &&
-          RetainedEvaluationLifetime(graph, plan, value) == EvaluationStorageLifetime::kInvocation;
-    };
     bool copied_stores = false, shared_inputs = false;
     for (std::size_t u = 0; u < graph.uses.size(); ++u) {
       const auto observation = observe(u);
@@ -141,7 +142,7 @@ std::vector<Observations> Census(const ValueProgram& graph, const EvaluationPlan
       if (observation->phi_copy && !item.store) item.store = use;
       copied_stores |= observation->phi_copy;
       if (!shared_inputs && item.count == kExtraObservation && item.store && item.consumer &&
-          !item.competing_store && invocation_input(observation->value)) shared_inputs = true;
+          !item.competing_store && InvocationInput(graph, plan, observation->value)) shared_inputs = true;
     }
     if (copied_stores) for (auto& item : counts) {
       budget.Step();
@@ -159,7 +160,7 @@ std::vector<Observations> Census(const ValueProgram& graph, const EvaluationPlan
       auto& item = counts[observation->value.value];
       if (!item.retained_input) {
         if (item.count != kExtraObservation || !item.store || item.competing_store ||
-            !invocation_input(observation->value)) continue;
+            !InvocationInput(graph, plan, observation->value)) continue;
         item.consumer.reset(); item.retained_input = true;
       }
       if (item.competing_consumer) continue;
@@ -189,7 +190,8 @@ std::optional<analysis::OpId> EvaluationProducer(const analysis::ValueProgram& g
   return result ? std::optional{result->op} : std::nullopt;
 }
 void BuildAssignmentValues(const ValueProgram& graph, EvaluationPlan& plan,
-    std::span<const std::optional<OpId>> module_peers, TreeCheckBudget& budget) {
+    std::span<const std::optional<OpId>> module_peers, const EvaluationSequence& sequence,
+    TreeCheckBudget& budget) {
   bool needed = false;
   for (const auto& op : graph.ops) {
     budget.Step(); const auto shape = DescribeEvaluation(op.operation);
@@ -198,13 +200,17 @@ void BuildAssignmentValues(const ValueProgram& graph, EvaluationPlan& plan,
   if (!needed) return;
   std::optional<EffectOrder> order;
   const auto counts = Census(graph, plan, module_peers, order, budget);
-  for (const auto& item : counts) {
-    budget.Step(); if (!item.Proposed()) continue;
+  for (std::uint32_t v = 0; v < counts.size(); ++v) {
+    budget.Step(); const auto& item = counts[v]; if (!item.Proposed()) continue;
     const auto store = std::get<OpId>(graph.uses[item.store->value].owner);
-    // The same RHS can be observed on a path where this write never commits.
-    // Test successful availability before replacing the consumer's producer.
-    // The schedule still proves execution count, effect order and catch state.
-    if (!item.retained_input && !AssignmentAvailable(graph, store, *item.consumer, order, budget)) continue;
+    const auto* consumer = std::get_if<OpId>(&graph.uses[item.consumer->value].owner);
+    if (plan.flow == EvaluationFlow::kNormal && consumer && InvocationInput(graph, plan, {v})) {
+      // A captured store can dominate a conditional read of its input. It
+      // is eager only if the existing schedule puts both in one execution
+      // corridor. Keep the original observation census for ambiguous uses.
+      if (!sequence.Before(store, *consumer)) continue;
+    } else if (!item.retained_input &&
+        !AssignmentAvailable(graph, store, *item.consumer, order, budget)) continue;
     if (plan.assignment_values.empty()) {
       budget.Array(plan.assignment_values, graph.uses.size());
       budget.Array(plan.assignment_consumers, graph.ops.size());
