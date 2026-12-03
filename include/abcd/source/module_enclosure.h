@@ -44,8 +44,7 @@ class ModuleEnclosure {
   std::size_t AllocatedBytes() const { return allocated_bytes_; }
   std::uint64_t Work() const { return work_; }
   [[nodiscard]] ModuleImportResult WriteImports(const corpus::AbcFile& file,
-      const abc::Header& header, std::ostream& output, EmitBudget budget = {},
-      abc::StringBudget strings = {}) const;
+      const abc::Header& header, std::ostream& output) const;
 
  private:
   ModuleEnclosure(RecordModuleContext context, RouteInputIdentity identity,

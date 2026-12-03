@@ -17,15 +17,13 @@ struct TreeStructure {
   std::uint64_t work = 0;
   // Checker temporaries are dead on return. The returned scopes are still live.
   std::size_t retained_bytes = 0;
-  std::size_t input_bytes = 0;
   // Indexed by ExprId, recorded during the same ownership/scope traversal.
   // Required for creation-point enclosure checks across function boundaries;
   // a function-wide union of bindings incorrectly includes sibling blocks.
   std::vector<ScopeId> expression_scopes;
 };
 // Independently checks syntax ownership, lexical name resolution, declaration
-// census and provenance shape. Includes tree-owned capacity and scratch in the
-// byte allowance unless an exact still-charged BorrowedPrintTrees owner is held. This report is NOT an IR-equivalence or publication proof:
+// census and provenance shape. The caller owns the immutable input.
 // TDZ/initialization, effects, CFG edges and ABI facts need semantic validation.
 [[nodiscard]] std::variant<TreeStructure, TreeStructureError>
 VerifyTreeStructure(const FunctionTree& tree,

@@ -89,7 +89,7 @@ int main() {
   // record route reports a typed entry failure without fabricating metadata.
   const source::RouteInputIdentity identity{};
   const auto missing_entry = source::BuildRecordSource(file, header, index,
-      lookup, record, context, roles, {}, identity);
+      lookup, record, context, roles, identity);
   const auto* entry_failure =
       std::get_if<source::RecordProgramFailure>(&missing_entry);
   Check(entry_failure &&

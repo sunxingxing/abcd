@@ -42,13 +42,13 @@ SourceIdentity Gather(const RecordText& text, const abc::MetadataIndex& index,
         throw StructureFailure{method.offset, StructureFault::kOwner};
       if (!method.debug_info || !method.code) continue;
       const auto decoded = abc::ReadDebugInfo(
-          text.file, text.header, *method.debug_info, {text.budget.debug_bytes});
+          text.file, text.header, *method.debug_info, {});
       if (const auto* error = std::get_if<abc::MetadataError>(&decoded))
         throw StructureFailure{*method.debug_info, *error};
       const auto scopes = abc::ReadDebugScopes(
           text.file, text.header, std::get<abc::DebugInfo>(decoded),
           method.code->instruction_bytes,
-          {text.budget.scope_bytes, text.budget.scope_events});
+          {});
       if (const auto* failure = std::get_if<abc::DebugScopeFailure>(&scopes)) {
         if (const auto* error = std::get_if<abc::MetadataError>(&failure->error))
           throw StructureFailure{failure->offset, *error};
@@ -72,10 +72,9 @@ SourceIdentity Gather(const RecordText& text, const abc::MetadataIndex& index,
 
 SourceIdentityResult ReadSourceIdentity(
     const corpus::AbcFile& file, const abc::Header& header,
-    const abc::MetadataIndex& index, const abc::RecordInfo& record,
-    StructureBudget budget) {
+    const abc::MetadataIndex& index, const abc::RecordInfo& record) {
   try {
-    return Gather(RecordText(file, header, budget), index, record);
+    return Gather(RecordText(file, header), index, record);
   } catch (const StructureFailure& failure) {
     return failure;
   } catch (const std::bad_alloc&) {
@@ -87,7 +86,7 @@ SourceIdentityResult ReadSourceIdentity(
 
 void WriteSourceIdentity(const RecordText& text, const abc::MetadataIndex& index,
                          const abc::RecordInfo& record, std::ostream& out) {
-  const auto result = ReadSourceIdentity(text.file, text.header, index, record, text.budget);
+  const auto result = ReadSourceIdentity(text.file, text.header, index, record);
   if (const auto* failure = std::get_if<StructureFailure>(&result)) throw *failure;
   const auto& identity = std::get<SourceIdentity>(result);
   out << ",\"source_file_evidence\":{\"state\":" << static_cast<unsigned>(identity.state)

@@ -1,6 +1,7 @@
 #ifndef ABCD_TOOLS_PROCESS_LIMIT_H_
 #define ABCD_TOOLS_PROCESS_LIMIT_H_
 
+#include "abcd/process_memory.h"
 #include <cstdint>
 #include <optional>
 #include <ostream>
@@ -14,9 +15,9 @@ namespace abcd::tools {
 // address space, not RSS, and an inherited lower limit is never raised.
 // Darwin: XNU checks RLIMIT_AS against the existing VM size, so it is neither
 // settable here nor a portable RSS bound. The limit is reported as not
-// established instead of being claimed. Peak RSS measures the run only; it is
-// not a guarantee. Whole-process admission/budgets remain a separate gate.
-inline constexpr std::uint64_t kProcessMemoryBytes = 1000000000;
+// established instead of being claimed. Recovery polls process peak RSS and checks
+// it before publication. Sampling cannot prevent a transient overshoot.
+using abcd::kProcessMemoryBytes;
 
 enum class LimitKind : std::uint8_t { kAddressSpace, kNone };
 struct ProcessLimit {
@@ -31,8 +32,8 @@ struct ProcessLimit {
 [[nodiscard]] ProcessLimit EstablishProcessLimit();
 // Peak resident set of this process in bytes, with the platform unit applied
 // (Linux reports KiB, Darwin bytes). Absent if the host cannot report it.
-[[nodiscard]] std::optional<std::uint64_t> PeakResidentBytes();
-// Required on hosts that support the limit; Darwin runs unbounded and says so.
+using abcd::PeakResidentBytes;
+// Required on hosts that support the limit; Darwin relies on cooperative RSS checks.
 [[nodiscard]] bool ProcessLimitAcceptable(const ProcessLimit& limit);
 // Report fields: process_limit {kind, bytes, established},
 // address_space_limit_bytes (null when not established), peak_rss_bytes.

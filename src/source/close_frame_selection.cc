@@ -64,7 +64,7 @@ bool TraceMarkers(const ExceptionFlow& flow, std::span<CloseFramePhase> routes,
   std::sort(returns.begin(), returns.end(), [&](auto a, auto b) { budget.Step(); return a < b; });
   returns.erase(std::unique(returns.begin(), returns.end()), returns.end());
   struct Visit { ExceptionNodeId phase; unsigned state; };
-  RecoveryScratch scratch(budget);
+  auto& scratch = *std::pmr::new_delete_resource();
   std::pmr::vector<Visit> pending(&scratch);
   constexpr auto state_count = 1 + (kTransition | kMarker);
   pending.reserve(flow.nodes.size() * state_count);
@@ -151,7 +151,7 @@ bool ReadSelection(const FilePhasedFunction& method, const FunctionTree& tree,
   const auto& flow = method.Phases().TreeInput(method.Body()).input.flow;
   const auto& canonical = original.canonical_values;
   if (!original.cells || !original.iterations || canonical.size() != graph.values.size()) return false;
-  RecoveryScratch scratch(budget);
+  auto& scratch = *std::pmr::new_delete_resource();
   std::pmr::vector<std::optional<OpId>> loads(graph.values.size(), {}, &scratch);
   std::pmr::vector<std::optional<OpId>> phases(flow.nodes.size(), {}, &scratch);
   for (std::uint32_t i = 0; i < graph.ops.size(); ++i) {
@@ -511,7 +511,7 @@ std::optional<FrameMarkerPlacement> PlaceFrameMarkers(const FunctionTree& tree, 
       tree.value_revision != flow.value_revision || tree.cfg_revision != flow.cfg_revision ||
       flow.original_exceptions.size() != flow.original->exceptional_exits.size() || !flow.linked_edges)
     return {};
-  RecoveryScratch scratch(budget);
+  auto& scratch = *std::pmr::new_delete_resource();
   struct Event { bool enter=false, leave=false, read=false; std::uint8_t visited=0; };
   std::pmr::vector<Event> events(flow.events.size(), {}, &scratch);
   std::pmr::vector<std::optional<FlowPoint>> throws(flow.events.size(), {}, &scratch);

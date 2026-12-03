@@ -1169,7 +1169,7 @@ class TreePrinter {
   // Preserve the measured peak, but return scratch only after the result's
   // expression_scopes and the verifier's internal owner have both died.
   void CheckStructure() {
-    std::size_t peak=0,input=0;std::uint64_t work=0;
+    std::size_t peak=0;std::uint64_t work=0;
     {
       auto checked=VerifyTreeStructure(Tree(),remaining_,scope_);
       if(const auto* error=std::get_if<TreeStructureError>(&checked)) {
@@ -1178,9 +1178,9 @@ class TreePrinter {
         throw Error::kUnsupportedContext;
       }
       const auto& structure=std::get<TreeStructure>(checked);
-      peak=structure.allocated_bytes;input=structure.input_bytes;work=structure.work;
+      peak=structure.allocated_bytes;work=structure.work;
     }
-    Observe(peak);Admit(input,1);Step(work);
+    Observe(peak);Step(work);
     for(const auto& expression:Tree().expressions) {
       Step();const auto* global=std::get_if<GlobalNameExpr>(&expression.expression);
       if(!global || (!global->value && global->operation!=analysis::GlobalOp::kReadVar))continue;
@@ -1238,8 +1238,12 @@ class TreePrinter {
   void Quoted(std::u16string_view text) {
     TreePrintSiteScope site(TreePrintSite::kTokenOutput);
     Step(text.size());
-    const auto written = WriteStringLiteral(text, output_, {limit_ - written_});
-    if (const auto* bytes = std::get_if<std::size_t>(&written)) {written_ += *bytes;if(auto* trace=TreePrintTrace::Active())trace->failure.written_bytes=written_;}
+    const auto written = WriteStringLiteral(text, output_);
+    if (const auto* bytes = std::get_if<std::size_t>(&written)) {
+      if (*bytes > limit_ - written_) throw Error::kOutputLimit;
+      written_ += *bytes;
+      if (auto* trace = TreePrintTrace::Active()) trace->failure.written_bytes = written_;
+    }
     else {
       switch (std::get<EmitError>(written)) {
         case EmitError::kOutputLimit: throw Error::kOutputLimit;
@@ -4384,8 +4388,11 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
     const auto quoted = [&](std::u16string_view text) {
       if (text.size() > budget.work) {PrintCharge(TreePrintBudgetKind::kWork,text.size(),budget.work,initial.work);throw trace.Capture(Failure::kWorkLimit);}
       budget.work -= text.size();
-      const auto printed = WriteStringLiteral(text, output, {limit.bytes - result.bytes});
-      if (const auto* bytes = std::get_if<std::size_t>(&printed)) result.bytes += *bytes;
+      const auto printed = WriteStringLiteral(text, output);
+      if (const auto* bytes = std::get_if<std::size_t>(&printed)) {
+        if (*bytes > limit.bytes - result.bytes) throw Failure::kOutputLimit;
+        result.bytes += *bytes;
+      }
       else {
         switch (std::get<EmitError>(printed)) {
           case EmitError::kOutputLimit: throw Failure::kOutputLimit;
@@ -4480,17 +4487,11 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
         const auto search=std::bit_width(tree.sendable->field_names.size())+1;
         if(search>budget.work)throw Failure::kWorkLimit;budget.work-=search;
         const auto& key=*tree.sendable->FieldName(i);
-        if(key.size()>budget.work)throw Failure::kWorkLimit;budget.work-=key.size();
         if(ClassifyMemberKey(key)==MemberKeySyntax::kIdentifier) {
+          if(key.size()>budget.work)throw Failure::kWorkLimit;budget.work-=key.size();
           for(const auto unit:key){const char c=static_cast<char>(unit);append({&c,1});}
         } else {
-          const auto printed=WriteStringLiteral(key,output,{limit.bytes-result.bytes});
-          if(const auto* bytes=std::get_if<std::size_t>(&printed))result.bytes+=*bytes;
-          else switch(std::get<EmitError>(printed)) {
-            case EmitError::kOutputLimit:throw Failure::kOutputLimit;
-            case EmitError::kWrite:throw Failure::kWrite;
-            default:throw Failure::kInvalidLiteral;
-          }
+          quoted(key);
         }
         append(": ");bool first=true;
         if(GenericSendableType(field.type)) {

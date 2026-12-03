@@ -57,7 +57,7 @@ std::vector<ExprId> DependencyOrder(const FunctionTree& tree,const RecoveryExpre
   enum class State : std::uint8_t {kUnseen,kPending,kDone};
   struct Visit {ExprId expression;bool finish=false;};
   std::vector<State> states;budget.Array(states,tree.expressions.size());
-  RecoveryScratch memory(budget);
+  auto& memory = *std::pmr::new_delete_resource();
   std::pmr::vector<Visit> stack(&memory);
   std::vector<ExprId> order;budget.Array(order,tree.expressions.size());
   std::size_t count=0, rank=0;
@@ -100,7 +100,7 @@ std::optional<CanonicalRecoveryOrder> CanonicalRecoveryOrder::Verify(
   std::ranges::fill(ranks, kAbsent);
   std::vector<std::uint32_t> child_offsets;
   budget.Array(child_offsets, order.size()+1);
-  RecoveryScratch memory(budget);
+  auto& memory = *std::pmr::new_delete_resource();
   std::pmr::vector<ExprId> edges(&memory);
   std::uint32_t rank = 0;
   for (const auto expression : order) {

@@ -69,9 +69,9 @@ int main(int argc,char** argv){
       Check(imports.Shared());std::ostringstream text;
       const auto bytes=Take<std::size_t>(imports.WriteImports(*shared_file,shared_header,text));
       Check(bytes==text.str().size() && text.str().starts_with("\"use shared\";\n"));
-      std::ostringstream exact,short_output;
-      Check(Take<std::size_t>(imports.WriteImports(*shared_file,shared_header,exact,{bytes}))==bytes);
-      Check(std::get<ModuleImportFailure>(imports.WriteImports(*shared_file,shared_header,short_output,{bytes-1})).kind==ModuleImportError::kOutputLimit);
+      std::ostringstream failed;
+      failed.setstate(std::ios::badbit);
+      Check(std::get<ModuleImportFailure>(imports.WriteImports(*shared_file,shared_header,failed)).kind==ModuleImportError::kWrite);
 
       Check(!valid.Matches(ctx,*shared_file,SourceContract::kLanguageSourceV2));
       Check(!valid.Matches(context,*file,identity.contract));

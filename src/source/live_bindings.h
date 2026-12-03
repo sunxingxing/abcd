@@ -15,10 +15,9 @@ namespace abcd::source {
 // domains and graphs without a binding table.
 class LiveBindings {
  public:
-  LiveBindings(TreeCheckBudget& budget, RecoveryScratch& memory,
+  LiveBindings(TreeCheckBudget& budget,
                std::size_t points, std::optional<std::size_t> bindings)
-      : budget_(budget), points_(points), bindings_(bindings), rows_(&memory),
-        words_(WordLess{&comparisons_}, &memory), row_words_(IndexedWords(points, bindings)) {}
+      : budget_(budget), points_(points), bindings_(bindings), row_words_(IndexedWords(points, bindings)) {}
   LiveBindings(const LiveBindings&) = delete;
   LiveBindings& operator=(const LiveBindings&) = delete;
   bool Insert(LiveBinding fact) {
@@ -57,7 +56,7 @@ class LiveBindings {
     Clear();
   }
   void Clear() {
-    std::pmr::vector<std::uint64_t>(rows_.get_allocator()).swap(rows_);
+    std::vector<std::uint64_t>{}.swap(rows_);
     words_.clear();
     size_ = 0;
   }
@@ -75,38 +74,27 @@ class LiveBindings {
   }
   struct Word { FlowPoint point; std::uint32_t index; };
   struct WordLess {
-    std::uint64_t* comparisons;
     bool operator()(Word left, Word right) const {
-      ++*comparisons;
       return left.point < right.point || (left.point == right.point && left.index < right.index);
     }
   };
   std::uint64_t& Bits(Word word) {
     if (row_words_ && rows_.empty()) {
-      const auto available = budget_.Remaining().bytes / sizeof(std::uint64_t) / row_words_;
-      if (points_ > available && row_words_ > 1) row_words_ = 0;
-      else {
-        const auto slots = points_ * row_words_;
-        budget_.Step(slots);
-        rows_.resize(slots);
-      }
+      // IndexedWords bounds wide rows independently of earlier analyses.
+      rows_.resize(points_ * row_words_);
     }
     if (row_words_) {
       budget_.Step();
       return rows_[word.point.value * row_words_ + word.index];
     }
-    comparisons_ = 0;
-    auto& bits = words_.try_emplace(word, 0).first->second;
-    // Charge all comparisons while polling once per balanced-tree lookup.
-    budget_.Step(comparisons_);
-    return bits;
+    budget_.Step();
+    return words_.try_emplace(word, 0).first->second;
   }
   TreeCheckBudget& budget_;
   std::size_t points_;
   std::optional<std::size_t> bindings_;
-  std::pmr::vector<std::uint64_t> rows_;
-  std::uint64_t comparisons_ = 0;
-  std::pmr::map<Word, std::uint64_t, WordLess> words_;
+  std::vector<std::uint64_t> rows_;
+  std::map<Word, std::uint64_t, WordLess> words_;
   std::size_t row_words_;
   std::size_t size_ = 0;
 };

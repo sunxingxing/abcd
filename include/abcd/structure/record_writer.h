@@ -33,20 +33,6 @@ struct RecordCounts {
   std::size_t imports = 0;
   std::size_t exports = 0;
 };
-struct StructureBudget {
-  std::size_t heritage_bytes = 16 * 1024 * 1024;
-  std::size_t receiver_bytes = 16 * 1024 * 1024;
-  std::size_t body_bytes = 64 * 1024 * 1024;
-  std::size_t literal_bytes = 16 * 1024 * 1024;
-  std::size_t class_bytes = 16 * 1024 * 1024;
-  std::size_t scope_bytes = 4 * 1024 * 1024;
-  std::size_t scope_events = 1024 * 1024;
-  std::size_t debug_bytes = 1024 * 1024;
-  std::size_t module_bytes = 64 * 1024 * 1024;
-  std::size_t binding_bytes = 32 * 1024 * 1024;
-  std::size_t string_bytes = 1024 * 1024;
-  std::size_t output_bytes = 64 * 1024 * 1024;
-};
 // Stream ONE unchanged indexed record. Outputs are declaration-only evidence,
 // not executable decompilation. Caller stages both files and publishes only
 // on success. Source-class membership and local scopes are not inferred from
@@ -62,6 +48,6 @@ struct RecordModuleStructure {
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
     const abc::RecordInfo& record, abc::FilePackaging packaging,
     std::ostream& metadata, std::ostream& declarations,
-    StructureBudget budget = {}, const RecordModuleStructure* resolved_module = nullptr);
+    const RecordModuleStructure* resolved_module = nullptr);
 }  // namespace abcd::structure
 #endif

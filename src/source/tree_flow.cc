@@ -89,17 +89,15 @@ struct TreeRegion {
   std::optional<ControlId> stop = std::nullopt;
 };
 class FlowCheck {
-  // Verification-only tables never enter the published TreeFlow. Keep them
-  // charged until teardown and let their allocator return the actual bytes.
-  RecoveryScratch scratch_;
+  // Verification-only tables die with this traversal.
   template <class T> void ScratchArray(std::pmr::vector<T>& values, std::size_t count) {
     budget_.Step(count);
     values.resize(count);
   }
-  std::pmr::vector<std::optional<std::uint32_t>> switch_entries_{&scratch_}, switch_tests_{&scratch_};
-  std::pmr::vector<std::optional<StmtId>> switch_statements_{&scratch_};
+  std::pmr::vector<std::optional<std::uint32_t>> switch_entries_, switch_tests_;
+  std::pmr::vector<std::optional<StmtId>> switch_statements_;
   struct IterationPayloadCheck {ForOfExitPayload expected;ExprId expression;TreeLocation location;};
-  std::pmr::vector<IterationPayloadCheck> iteration_payloads_{&scratch_};
+  std::pmr::vector<IterationPayloadCheck> iteration_payloads_;
   mutable TreeLocation location_;
   struct LocationScope {
     const FlowCheck& owner; TreeLocation previous;
@@ -117,7 +115,7 @@ class FlowCheck {
       std::span<const ScopeId> expression_scopes,
       const ExceptionTreeInput* exceptions, const CarriedExpressionCells* incoming,
       const TreeAssemblyFacts* assembly)
-      : scratch_(budget), graph_(graph), control_(control), evaluation_(evaluation), tree_(tree), budget_(budget),
+      : graph_(graph), control_(control), evaluation_(evaluation), tree_(tree), budget_(budget),
         exceptions_(exceptions), incoming_carriers_(incoming), sequences_(sequences), expression_scopes_(expression_scopes) {
     VerifyRenewalTopologyInput(graph, budget);
     VerifyGuardedCatchInput(graph.guarded_catches);
@@ -3154,20 +3152,20 @@ class FlowCheck {
   TreeCheckBudget& budget_;
   const ExceptionTreeInput* exceptions_;
   std::optional<ForOfEmissionView> iteration_;
-  std::pmr::vector<std::optional<StmtId>> iteration_statements_{&scratch_};
-  std::pmr::vector<std::optional<ScopeId>> iteration_scopes_{&scratch_};
+  std::pmr::vector<std::optional<StmtId>> iteration_statements_;
+  std::pmr::vector<std::optional<ScopeId>> iteration_scopes_;
   std::optional<ForInEmissionView> enumeration_;
-  std::pmr::vector<std::optional<StmtId>> enumeration_statements_{&scratch_};
-  std::pmr::vector<std::optional<ScopeId>> enumeration_scopes_{&scratch_};
-  std::pmr::vector<std::optional<ScopeId>> native_activations_{&scratch_};
+  std::pmr::vector<std::optional<StmtId>> enumeration_statements_;
+  std::pmr::vector<std::optional<ScopeId>> enumeration_scopes_;
+  std::pmr::vector<std::optional<ScopeId>> native_activations_;
   // Per deferred cell: original allocation block. Narrowing additionally
   // checks the independently derived private scope on either route.
-  std::pmr::vector<std::optional<StmtId>> deferred_blocks_{&scratch_};
+  std::pmr::vector<std::optional<StmtId>> deferred_blocks_;
   std::optional<CellLifetimes> deferred_scopes_;
-  std::pmr::vector<std::optional<StmtId>> deferred_scope_blocks_{&scratch_};
+  std::pmr::vector<std::optional<StmtId>> deferred_scope_blocks_;
   std::optional<CarriedLifetimes> carried_;
-  std::pmr::vector<std::optional<SymbolId>> carry_pending_{&scratch_};
-  std::pmr::vector<std::uint8_t> carry_pending_uses_{&scratch_};
+  std::pmr::vector<std::optional<SymbolId>> carry_pending_;
+  std::pmr::vector<std::uint8_t> carry_pending_uses_;
   std::size_t next_carry_declaration_ = 0;
   std::size_t next_carry_seed_ = 0;
   const CarriedExpressionCells* incoming_carriers_;
@@ -3175,19 +3173,19 @@ class FlowCheck {
   std::span<const ScopeId> expression_scopes_;
   TreeFlow flow_;
   struct SelectionTask { std::size_t region = 0; ExprId expression; std::optional<SymbolId> target; };
-  std::pmr::vector<SelectionTask> selection_tasks_{&scratch_};
+  std::pmr::vector<SelectionTask> selection_tasks_;
   std::vector<SelectionRegion> owned_logicals_;
   std::span<const SelectionRegion> logicals_;
   std::size_t selection_bytes_ = 0;
-  std::pmr::vector<std::optional<std::size_t>> logical_branches_{&scratch_};
-  std::pmr::vector<std::uint8_t> original_prefixes_{&scratch_};
-  std::pmr::vector<std::uint8_t> decision_branches_{&scratch_};
-  std::pmr::vector<std::optional<std::size_t>> placements_{&scratch_};
-  std::pmr::vector<std::uint8_t> assigned_{&scratch_}, declared_{&scratch_};
-  std::pmr::vector<std::uint8_t> written_{&scratch_};
-  std::pmr::vector<TreeRegion> tasks_{&scratch_};
-  std::pmr::vector<std::optional<StmtId>> loops_{&scratch_}, regions_{&scratch_};
-  std::pmr::vector<std::optional<std::uint32_t>> forward_prefixes_{&scratch_};
+  std::pmr::vector<std::optional<std::size_t>> logical_branches_;
+  std::pmr::vector<std::uint8_t> original_prefixes_;
+  std::pmr::vector<std::uint8_t> decision_branches_;
+  std::pmr::vector<std::optional<std::size_t>> placements_;
+  std::pmr::vector<std::uint8_t> assigned_, declared_;
+  std::pmr::vector<std::uint8_t> written_;
+  std::pmr::vector<TreeRegion> tasks_;
+  std::pmr::vector<std::optional<StmtId>> loops_, regions_;
+  std::pmr::vector<std::optional<std::uint32_t>> forward_prefixes_;
   std::optional<TreeEdgeFlow> edges_;
 };
 
@@ -3269,6 +3267,7 @@ std::variant<TreeFlow, TreeFlowError> VerifyFlow(
     TreeCheckBudget checked(budget);
     checked.Admit(retained, 1);
     const auto& syntax = std::get<TreeStructure>(structure);
+    // Verification borrows the syntax tree. No traversal to price its storage.
     checked.Admit(syntax.allocated_bytes, 1);
     checked.Step(syntax.work);
     std::optional<ScopedExceptionControlCheck> checked_control;
@@ -3329,7 +3328,7 @@ std::variant<TreeFlow, TreeFlowError> VerifyFlow(
     // The verifier's private arrays were destroyed after moving out TreeFlow.
     result.released_bytes += live_before_teardown - checked.ActiveBytes() + sizeof(FlowCheck);
     // The structural verifier's scope map was borrowed only during FlowCheck.
-    result.released_bytes += syntax.allocated_bytes - syntax.input_bytes;
+    result.released_bytes += syntax.allocated_bytes;
     return result;
   } catch (const FlowFailure& failure) {
     if (failure_location) *failure_location = failure.location;

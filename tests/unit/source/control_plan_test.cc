@@ -422,16 +422,6 @@ int main() {
   // Executable AST operands are syntax IDs; VM register/value IDs do not convert.
   static_assert(!std::is_convertible_v<analysis::ValueId, ExprId>);
   static_assert(!std::is_convertible_v<analysis::WorkBlockId, ScopeId>);
-  FunctionTree tree{};
-  tree.names.push_back(u"parameter");
-  const auto measured = MeasureTreeStorage(tree);
-  Check(std::holds_alternative<TreeStorage>(measured));
-  const auto bytes = std::get<TreeStorage>(measured).bytes;
-  Check(std::get<TreeStorageError>(MeasureTreeStorage(tree, {bytes - 1, 1})) ==
-        TreeStorageError::kResourceLimit);
-  Check(std::holds_alternative<TreeStorage>(MeasureTreeStorage(tree, {bytes, 1})));
-  Check(std::get<TreeStorageError>(MeasureTreeStorage(tree, {bytes, 0})) ==
-        TreeStorageError::kWorkLimit);
   Diamond();
   LoopOnExitPath();
   Shapes();

@@ -550,15 +550,11 @@ class TreeBuilder {
     }
     if(iteration_) {
       CompactTreeStorage();
-      const auto measured=MeasureTreeStorage(tree_,{budget_.bytes,work_});
-      Require(std::holds_alternative<TreeStorage>(measured),Error::kResourceLimit);
-      const auto storage=std::get<TreeStorage>(measured);Step(storage.work);
-      Require(storage.bytes<=budget_.bytes-bytes_,Error::kResourceLimit);
       auto assembly = AssemblyFacts(true);
-      released_bytes_ = budget_.bytes - bytes_ - storage.bytes;
+      released_bytes_ = budget_.bytes - bytes_;
       TreeLocation location;
       auto checked = VerifyExceptionTreeFlow(graph_, *exceptions_, evaluation_, tree_,
-          {bytes_ + storage.bytes, work_}, TreeControlCheck::kReuseInBuild, &location, nullptr, nullptr, &assembly);
+          {bytes_, work_}, TreeControlCheck::kReuseInBuild, &location, nullptr, nullptr, &assembly);
       iteration_.reset();
       enumeration_.reset();
       if(const auto* e=std::get_if<TreeFlowError>(&checked)) {
@@ -566,8 +562,8 @@ class TreeBuilder {
         if(*e==TreeFlowError::kWorkLimit)throw Error::kWorkLimit;
         WitnessScope witness(*this,TreeObligation::kFlow,location);Fail(Error::kSemantics,*e,TreeObligation::kFlow);
       }
-      flow_=std::get<TreeFlow>(std::move(checked));Require(flow_->allocated_bytes>=storage.bytes,Error::kSemantics);
-      Admit(flow_->allocated_bytes-storage.bytes,1);Step(flow_->work);
+      flow_=std::get<TreeFlow>(std::move(checked));
+      Admit(flow_->allocated_bytes,1);Step(flow_->work);
       released_bytes_+=flow_->released_bytes;
       return FinishFunction();
     }
@@ -711,15 +707,9 @@ class TreeBuilder {
     }
     const auto& plan = std::get<CompletionPlan>(result);
     if (plan.finalizers.empty() && plan.yield_returns.empty()) return;
-    const auto measured = MeasureTreeStorage(tree_, {budget_.bytes, work_});
-    const auto* storage = std::get_if<TreeStorage>(&measured);
-    if (!storage)
-      throw std::get<TreeStorageError>(measured) == TreeStorageError::kWorkLimit
-          ? Error::kWorkLimit : Error::kResourceLimit;
-    Require(storage->bytes <= budget_.bytes - bytes_, Error::kResourceLimit);
     auto assembly = AssemblyFacts();
     const auto checked = VerifyExceptionTreeFlow(graph_, *exceptions_, evaluation_, tree_,
-        {bytes_ + storage->bytes, work_}, TreeControlCheck::kReuseInBuild, nullptr, nullptr, nullptr, &assembly);
+        {bytes_, work_}, TreeControlCheck::kReuseInBuild, nullptr, nullptr, nullptr, &assembly);
     const auto* flow = std::get_if<TreeFlow>(&checked);
     if (!flow) {
       const auto error = std::get<TreeFlowError>(checked);
@@ -727,7 +717,7 @@ class TreeBuilder {
       if (error == TreeFlowError::kResourceLimit) throw Error::kResourceLimit;
       Fail(Error::kSemantics, error, TreeObligation::kFlow);
     }
-    Step(flow->work); Admit(flow->allocated_bytes - storage->bytes, 1);
+    Step(flow->work); Admit(flow->allocated_bytes, 1);
     TreeCheckBudget recovery({bytes_, work_});
     try { RecoverFinalizers(plan, *flow, tree_, recovery);
     } catch (TreeFlowError error) { Fail(Error::kSemantics, error, TreeObligation::kFlow);
@@ -3007,26 +2997,16 @@ class TreeBuilder {
   void CheckSemantics() {
     WitnessScope witness(*this, TreeObligation::kSemantics, {});
     CompactTreeStorage();
-    // The checker admits tree storage too. Recredit only that already-admitted
-    // output, not builder scratch; both remain live throughout verification.
-    const auto measured = MeasureTreeStorage(tree_, {budget_.bytes, work_});
-    const auto* storage = std::get_if<TreeStorage>(&measured);
-    if (!storage)
-      throw std::get<TreeStorageError>(measured) == TreeStorageError::kWorkLimit
-          ? Error::kWorkLimit : Error::kResourceLimit;
-    Step(storage->work);
-    Require(storage->bytes <= budget_.bytes - bytes_, Error::kResourceLimit);
-    // At this handoff the syntax is the only retained product of assembly.
-    // Shared inputs (including class definitions) were admitted by the caller.
-    // Verification can add retained flow, class scope and temporary checks.
+    // Verification borrows the completed syntax. Only the flow contributes
+    // to the remaining legacy accounting after assembly.
     auto assembly = AssemblyFacts(true);
-    released_bytes_ = budget_.bytes - bytes_ - storage->bytes;
+    released_bytes_ = budget_.bytes - bytes_;
     TreeSemanticFailure semantic_failure;
     auto checked = exceptions_
         ? VerifyExceptionTreeSemantics(graph_, *exceptions_, evaluation_, tree_, constants_,
-              {bytes_ + storage->bytes, work_}, TreeControlCheck::kReuseInBuild, &semantic_failure, &assembly, admitted_environments_)
+              {bytes_, work_}, TreeControlCheck::kReuseInBuild, &semantic_failure, &assembly, admitted_environments_)
         : VerifyTreeSemantics(graph_, control_, evaluation_, tree_, constants_,
-              {bytes_ + storage->bytes, work_}, &semantic_failure, TreeControlCheck::kReuseInBuild, &assembly, admitted_environments_);
+              {bytes_, work_}, &semantic_failure, TreeControlCheck::kReuseInBuild, &assembly, admitted_environments_);
     iteration_.reset();
     enumeration_.reset();
     auto* semantics = std::get_if<TreeSemantics>(&checked);
@@ -3042,8 +3022,7 @@ class TreeBuilder {
       }
       Fail(Error::kSemantics, semantic_failure, TreeObligation::kSemantics);
     }
-    Require(semantics->allocated_bytes >= storage->bytes, Error::kSemantics);
-    Admit(semantics->allocated_bytes - storage->bytes, 1);
+    Admit(semantics->allocated_bytes, 1);
     Step(semantics->work);
     CheckCaptures(semantics->flow);
     // Verification's peak was checked while its scratch was live. The

@@ -1,7 +1,6 @@
 #include "abcd/source/string_literal.h"
 
 #include <array>
-#include "tree_print_trace.h"
 #include <cstdint>
 #include <ostream>
 
@@ -9,7 +8,6 @@ namespace abcd::source {
 namespace {
 constexpr char16_t kFirstPrintable = 0x20;
 constexpr char16_t kLastPrintable = 0x7e;
-constexpr std::size_t kQuoteBytes = 2;
 constexpr std::size_t kPlainBytes = 1;
 constexpr std::size_t kShortEscapeBytes = 2;
 constexpr std::size_t kUnicodeEscapeBytes = 6;
@@ -28,14 +26,8 @@ std::size_t EncodedSize(char16_t unit) {
 }  // namespace
 
 std::variant<std::size_t, EmitError> WriteStringLiteral(
-    std::u16string_view value, std::ostream& output, EmitBudget budget) {
-  if (budget.bytes < kQuoteBytes) {PrintCharge(TreePrintBudgetKind::kOutputBytes,kQuoteBytes,budget.bytes,budget.bytes);return EmitError::kOutputLimit;}
-  std::size_t bytes = kQuoteBytes;
-  for (const auto unit : value) {
-    const auto width = EncodedSize(unit);
-    if (width > budget.bytes - bytes) {PrintCharge(TreePrintBudgetKind::kOutputBytes,width,budget.bytes-bytes,budget.bytes,bytes);return EmitError::kOutputLimit;}
-    bytes += width;
-  }
+    std::u16string_view value, std::ostream& output) {
+  std::size_t bytes = 0;
   try {
     constexpr std::size_t kBufferBytes = 1024;
     std::array<char, kBufferBytes> buffer{};
@@ -44,6 +36,7 @@ std::variant<std::size_t, EmitError> WriteStringLiteral(
       buffer[used++] = byte;
       if (used == buffer.size()) {
         output.write(buffer.data(), static_cast<std::streamsize>(used));
+        bytes += used;
         used = 0;
       }
     };
@@ -73,7 +66,7 @@ std::variant<std::size_t, EmitError> WriteStringLiteral(
     append('"');
     output.write(buffer.data(), static_cast<std::streamsize>(used));
     if (!output) return EmitError::kWrite;
-    return bytes;
+    return bytes + used;
   } catch (const std::ios_base::failure&) {
     return EmitError::kWrite;
   }

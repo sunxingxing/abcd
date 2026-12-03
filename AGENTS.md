@@ -206,10 +206,13 @@ authorized. Linked specialist contracts remain binding.
   ownership contracts. Sync/single-worker modes wrap this system; engine
   concurrency is distinct from recovered JS async semantics.
 - Use the common in-process limits and cancellation points for method recovery.
-  Warn at 1 second, stop the current method after 2 seconds, and bound its
-  private working storage to 64 MiB. Continue with independent methods and
-  records. Use shared allocator accounting for covered storage and reserve
-  separate work counters for diagnostics and complexity verification.
+  Warn at 1 second and stop only the current method after 2 seconds. Continue
+  with independent methods and records. Enforce memory across the whole process
+  under §2. Remove local estimates and cumulative work allowances from recovery
+  decisions. Do not introduce per-record, per-method or per-stage quotas.
+  Preserve checked arithmetic, input bounds, stack safety, queue backpressure,
+  real allocation failures and semantic validation. Keep optional measurements
+  out of production admission. Report any remaining legacy accounting explicitly.
 
 ## 4. Maintainability and Tests
 - Use concise Prompt-in-Code comments at semantic, algorithm, version, ownership

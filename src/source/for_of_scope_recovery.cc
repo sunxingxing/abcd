@@ -31,7 +31,7 @@ void VerifySinglePassRecovery(const OriginalFlow& raw,
        p.parents_protection == expected.parents_protection &&
        p.dispatch == expected.dispatch);
   constexpr std::size_t kScopeVisitsPerNode = 8;
-  RecoveryScratch scratch(budget);
+  auto& scratch = *std::pmr::new_delete_resource();
   std::pmr::vector<std::optional<analysis::WorkBlockId>> blocks(
       raw.phases.size(), {}, &scratch);
   for (std::uint32_t b = 0; b < raw.phases.size(); ++b) {

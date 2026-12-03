@@ -1,6 +1,7 @@
 #ifndef ABCD_ANALYSIS_PROPERTY_RECEIVER_H_
 #define ABCD_ANALYSIS_PROPERTY_RECEIVER_H_
 
+#include "abcd/memory_limit.h"
 #include "abcd/abc/method_body.h"
 #include "abcd/abc/register_access.h"
 
@@ -12,7 +13,7 @@ struct PropertyReceiver {
 };
 enum class ReceiverError { kFrameRange, kMalformedInstruction, kResourceLimit };
 struct ReceiverBudget {
-  std::size_t bytes = 16 * 1024 * 1024;
+  std::size_t bytes = kProcessMemoryBytes;
 };
 // Requires DecodeMethodBody output. Proves only normal-entry prefix identities:
 // stop before any incoming branch/handler target, non-fallthrough or

@@ -13,7 +13,7 @@ namespace abcd::source {
 class OriginalInputBuilder {
  public:
   OriginalInputBuilder(OriginalFlow& flow, TreeCheckBudget& budget)
-      : flow_(flow), budget_(budget), scratch_(budget), first_(&scratch_) {}
+      : flow_(flow), budget_(budget) {}
   OriginalInputBuilder(const OriginalInputBuilder&) = delete;
   OriginalInputBuilder& operator=(const OriginalInputBuilder&) = delete;
 
@@ -24,9 +24,9 @@ class OriginalInputBuilder {
  private:
   OriginalFlow& flow_;
   TreeCheckBudget& budget_;
-  RecoveryScratch scratch_;
-  std::pmr::vector<OriginalInput> first_;
-  std::optional<std::pmr::deque<OriginalInput>> following_;
+
+  std::vector<OriginalInput> first_;
+  std::optional<std::deque<OriginalInput>> following_;
 };
 
 }  // namespace abcd::source

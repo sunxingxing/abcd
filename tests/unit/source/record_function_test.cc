@@ -175,7 +175,7 @@ int main(int argc, char** argv) {
     identity.abc_version = current_header.version;
     identity.file_size = current_header.file_size;
     return source::BuildRecordSource(file, current_header, current_index, lookup, record,
-        context, roles, {}, identity, &functions, nullptr, nullptr, nullptr, host);
+        context, roles, identity, &functions, nullptr, nullptr, nullptr, host);
   };
   const auto printed = [](const source::RecordSourceResult& result) {
     if (!std::holds_alternative<source::PrintedSource>(result)) {

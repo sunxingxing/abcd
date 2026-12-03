@@ -1,5 +1,6 @@
 #ifndef ABCD_ABC_SENDABLE_FIELDS_H_
 #define ABCD_ABC_SENDABLE_FIELDS_H_
+#include "abcd/memory_limit.h"
 #include "abcd/abc/class_buffer.h"
 #include <limits>
 namespace abcd::abc {
@@ -31,7 +32,7 @@ struct SendableFieldFailure {
   bool operator==(const SendableFieldFailure&) const = default;
 };
 struct SendableFieldBudget {
-  std::size_t bytes = 16 * 1024 * 1024;
+  std::size_t bytes = kProcessMemoryBytes;
   std::uint64_t work = std::numeric_limits<std::uint64_t>::max();
 };
 // Original field literal, not the member literal. Order and duplicate names are

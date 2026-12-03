@@ -96,22 +96,22 @@ class OperandSelections {
       std::span<const SelectionRegion> regions, const ReferenceArguments* arguments = nullptr)
       : graph_(graph), plan_(plan), budget_(budget),
         roots_([&] {
-          budget.Array(root_inputs_, graph.ops.size());
-          budget.Array(argument_inputs_, graph.ops.size());
+          root_inputs_.resize(graph.ops.size());
+          argument_inputs_.resize(graph.ops.size());
           return IndexPhaseInlineRoots(graph, plan, budget, root_inputs_, argument_inputs_);
         }()),
         predicates_(IndexPhasePredicatePrefixes(graph, plan, roots_, budget, PrefixRegions(plan, regions), arguments,
             PhasePredicateOwnerIndex::kRetain, PhasedAvailabilityScope::Dominators(graph))),
         phase_budget_(budget.Remaining()),
-        corridors_(graph, plan, phase_budget_), scratch_(budget),
-        prefix_(&scratch_), operands_(&scratch_), reference_exits_(&scratch_), noted_refusals_(&scratch_),
-        chained_(&scratch_), eager_suffixes_(&scratch_) {
+        corridors_(graph, plan, phase_budget_) {
+    // Selection indexes live only for this traversal. Their containers own
+    // the storage directly. Only published plan storage crosses this boundary.
     phase_budget_.AccountStorage(budget);
     accounted_work_ = phase_budget_.Cost().work; budget.Step(accounted_work_);
-    budget.Array(incoming_, graph.blocks.size());
-    budget.Array(copied_, graph.edges.size());
-    budget.Array(callees_, graph.values.size());
-    budget.Array(heads_, graph.values.size()); budget.Array(next_, graph.uses.size());
+    incoming_.resize(graph.blocks.size());
+    copied_.resize(graph.edges.size());
+    callees_.resize(graph.values.size());
+    heads_.resize(graph.values.size()); next_.resize(graph.uses.size());
     regions_ = regions;
     for (const auto& edge : graph.edges) {
       budget.Step(); if (edge.kind != FlowEdgeKind::kException) ++incoming_[edge.target.value];
@@ -188,8 +188,7 @@ class OperandSelections {
     using Kind = LaterSelectionStep::Kind;
     struct ArgumentSlot { std::uint32_t index; };
     LaterSelections(std::span<const Group> groups, const SelectionScopeIndex& region_index, TreeCheckBudget& budget)
-        : groups_(groups), region_index_(region_index), budget_(budget),
-          scratch_(budget), indices_(&scratch_), arguments_(&scratch_), saved_(&scratch_) {}
+        : groups_(groups), region_index_(region_index), budget_(budget) {}
     ArgumentSlot Bind(std::size_t group, UseId argument, OpId consumer) {
       Require(group < groups_.size() && groups_[group].execution &&
           group <= std::numeric_limits<std::uint32_t>::max());
@@ -248,18 +247,17 @@ class OperandSelections {
     std::span<const Group> groups_;
     const SelectionScopeIndex& region_index_;
     TreeCheckBudget& budget_;
-    RecoveryScratch scratch_;
     std::optional<OpId> first_;
     std::uint32_t first_claim_ = kMissing;
     std::optional<Argument> first_argument_;
-    std::pmr::vector<std::uint32_t> indices_;
-    std::pmr::vector<Argument> arguments_;
-    std::pmr::vector<std::optional<UseId>> saved_;
+    std::vector<std::uint32_t> indices_;
+    std::vector<Argument> arguments_;
+    std::vector<std::optional<UseId>> saved_;
   };
   struct GroupDependencies {
     struct Dependent { std::size_t group; std::optional<std::size_t> next; };
     GroupDependencies(std::size_t groups, TreeCheckBudget& budget)
-        : scratch(budget), heads(&scratch), edges(&scratch), budget(budget) {
+        : budget(budget) {
       budget.Step(groups);
       heads.resize(groups);
     }
@@ -269,9 +267,8 @@ class OperandSelections {
       edges.push_back({dependent, heads[prerequisite]});
       heads[prerequisite] = edges.size() - 1;
     }
-    RecoveryScratch scratch;
-    std::pmr::vector<std::optional<std::size_t>> heads;
-    std::pmr::vector<Dependent> edges;
+    std::vector<std::optional<std::size_t>> heads;
+    std::vector<Dependent> edges;
     TreeCheckBudget& budget;
   };
   bool ReferenceReceiver(const OperandUse& use, ValueId receiver,
@@ -344,7 +341,7 @@ class OperandSelections {
     // operations on one edge; the first test may sit on that path.
     if (headers_.empty()) {
       // Built on first use: most selections are read once.
-      budget_.Array(headers_, graph_.blocks.size());
+      headers_.resize(graph_.blocks.size());
       for (std::size_t i = 0; i < regions_.size(); ++i) {
         budget_.Step(); if (!regions_[i].parent) headers_[regions_[i].header.value] = static_cast<std::uint32_t>(i + 1);
       }
@@ -581,7 +578,7 @@ class OperandSelections {
       StagedArmRequest* independent_arm = nullptr) {
     regions_ = regions; headers_.clear();
     completed_operands_.clear();
-    budget_.Array(selection_branches_, graph_.ops.size());
+    selection_branches_.resize(graph_.ops.size());
     for (const auto& region : regions) {
       budget_.Step();
       const auto observed = UniqueUse(region.merged);
@@ -628,12 +625,12 @@ class OperandSelections {
           chained_.push_back({regions[i].branch, regions[i].join,
               eager ? std::optional{input->consumer} : std::nullopt});
           const auto range = predicates_.ranges[regions[i].branch.value];
-          if (chain_prefix_.empty() && (input->transport || range.count)) budget_.Array(chain_prefix_, graph_.ops.size());
+          if (chain_prefix_.empty() && (input->transport || range.count)) chain_prefix_.resize(graph_.ops.size());
           if (input->transport) chain_prefix_[input->transport->value] = 1;
           for (std::size_t p = 0; p < range.count; ++p) { budget_.Step(); chain_prefix_[predicates_.operations[range.first + p].value] = 1; }
         }
         if (input->transport) {
-          if (transport_owners_.empty()) budget_.Array(transport_owners_, graph_.ops.size());
+          if (transport_owners_.empty()) transport_owners_.resize(graph_.ops.size());
           transport_owners_[input->transport->value] = input->consumer;
         }
       }
@@ -739,7 +736,7 @@ class OperandSelections {
     budget_.Array(nested, regions.size());
     GroupDependencies dependencies(groups.size(), budget_);
     std::optional<LaterSelections> later(std::in_place, groups, region_index, budget_);
-    std::pmr::vector<OpId> inline_calls(&dependencies.scratch);
+    std::vector<OpId> inline_calls;
     // Resolve actual source dependencies from the outside inward. A child's
     // pure syntax consumer cannot supply a throw dispatch: only a successfully
     // checked enclosing selection or the original inline root supplies its
@@ -921,8 +918,7 @@ class OperandSelections {
     {
       // Only parent selection needs this operation-to-owner index. The
       // independent scope check consumes the resulting typed parent links.
-      RecoveryScratch owner_memory(budget_);
-      std::pmr::vector<SelectionScopeClaim> owners(&owner_memory);
+      std::vector<SelectionScopeClaim> owners;
       budget_.Step(graph_.ops.size()); owners.resize(graph_.ops.size());
       budget_.Array(failures, graph_.ops.size());
       for (std::size_t i = 0; i < regions.size(); ++i) { budget_.Step(); parents[i].branch = regions[i].parent; }
@@ -1214,7 +1210,7 @@ class OperandSelections {
   };
   std::optional<CallPrefixProof> CallPrefix(const SelectionRegion& region, OpId consumer, UseId input,
       std::optional<WorkBlockId> previous, std::optional<UseId> previous_input, OpId execution,
-      bool allow_separate_stages, std::pmr::vector<OpId>& inline_calls,
+      bool allow_separate_stages, std::vector<OpId>& inline_calls,
       const OperandSelection* staged_operand = nullptr, bool nested_reference = false) {
     const auto& invoke = graph_.ops[consumer.value];
     const auto& operation = std::get<ValueInvoke>(invoke.operation);
@@ -1290,7 +1286,7 @@ class OperandSelections {
   }
   std::optional<PhaseSelectionOperand> Check(const SelectionRegion& region, const OperandSelection& selected_operand,
       std::optional<WorkBlockId> previous, OpId execution, std::optional<UseId> previous_input,
-      std::optional<UseId> assignment, std::optional<OpId> prefix_dispatch, std::pmr::vector<OpId>& inline_calls,
+      std::optional<UseId> assignment, std::optional<OpId> prefix_dispatch, std::vector<OpId>& inline_calls,
       std::optional<OpId> outer_property) {
     const auto consumer = selected_operand.consumer;
     const auto input = selected_operand.input;
@@ -1383,7 +1379,7 @@ class OperandSelections {
           return false;
         const auto shape = DescribeEvaluation(op.operation);
         if (!shape || shape->source != SourceEvaluation::kPure) return false;
-        if (trailing_.empty()) budget_.Array(trailing_, graph_.ops.size());
+        if (trailing_.empty()) trailing_.resize(graph_.ops.size());
         Require(count < trailing_.size());
         trailing_[count++] = id;
       }
@@ -1474,7 +1470,7 @@ class OperandSelections {
   OpId ArmThrowSite(OpId root) {
     if (plan_.literal_arm_inputs.empty() || !plan_.literal_arm_inputs[root.value]) return root;
     if (literal_throwers_.empty()) {
-      budget_.Array(literal_throwers_, graph_.ops.size());
+      literal_throwers_.resize(graph_.ops.size());
       const auto events = BuildLiteralEventView(graph_, plan_, budget_);
       for (const auto& event : events.events) {
         budget_.Step();
@@ -1700,7 +1696,7 @@ class OperandSelections {
   }
   void RecordCompletedOperand(OpId producer, UseId input) {
     budget_.Step();
-    if (completed_operands_.empty()) budget_.Array(completed_operands_, graph_.ops.size());
+    if (completed_operands_.empty()) completed_operands_.resize(graph_.ops.size());
     auto& saved = completed_operands_[producer.value];
     Require(!saved || *saved == input);
     saved = input;
@@ -1933,10 +1929,10 @@ class OperandSelections {
     // A sole normal successor serves both roles: continue within the
     // corridor, or observe its boundary without entering a shared target.
     // Retain its ordinal in the existing adjacency, not a second edge.
-    std::pmr::vector<ReferenceLink> links(graph_.blocks.size(), &scratch_);
+    std::vector<ReferenceLink> links(graph_.blocks.size());
     budget_.Step(links.size());
-    budget_.Array(reference_positions_, graph_.blocks.size());
-    budget_.Array(reference_bad_catches_, graph_.ops.size());
+    reference_positions_.resize(graph_.blocks.size());
+    reference_bad_catches_.resize(graph_.ops.size());
     const auto joins_corridor = [&](WorkBlockId target) {
       return incoming_[target.value] == 1 && graph_.phases[target.value].phase != ExceptionPhase::kCatch;
     };
@@ -1985,7 +1981,7 @@ class OperandSelections {
         ++position.order;
         const auto target = graph_.edges[block.first_edge.value + successor].target;
         if (!joins_corridor(target)) {
-          if (reference_exit_indices_.empty()) budget_.Array(reference_exit_indices_, graph_.blocks.size());
+          if (reference_exit_indices_.empty()) reference_exit_indices_.resize(graph_.blocks.size());
           if (reference_exits_.size() == reference_exits_.capacity()) budget_.Step(reference_exits_.size());
           reference_exits_.push_back({target, position});
           reference_exit_indices_[head] = static_cast<std::uint32_t>(reference_exits_.size());
@@ -2046,7 +2042,7 @@ class OperandSelections {
     return true;
   }
   void Ancestors(PhaseSelectionOperand& selected, PhaseCallReference reference) {
-    if (ancestor_checked_.empty()) budget_.Array(ancestor_checked_, graph_.ops.size());
+    if (ancestor_checked_.empty()) ancestor_checked_.resize(graph_.ops.size());
     auto child_call = reference.call, child_callee = reference.callee;
     bool staged = selected.StagedCall() && plan_.exception_stage_domain == ExceptionStageDomain::kUniform;
     // The actual consumer chain fixes each ancestor relation. Memoize that
@@ -2221,7 +2217,7 @@ class OperandSelections {
   }
   void IndexEagerSuffixes(std::span<const OperandSelection> operands) {
     struct Boundary { OpId consumer; UseId input; };
-    std::pmr::vector<Boundary> boundaries(&scratch_);
+    std::vector<Boundary> boundaries;
     // Siblings have already been ordered by consumer and use. Only eager
     // groups need a suffix, beginning after their final selected operand.
     for (std::size_t first = 0; first < operands.size();) {
@@ -2308,7 +2304,7 @@ class OperandSelections {
     if (argument_root(root)) return root;
     if (earlier_links_.empty()) {
       if (!EarlierLinkInput(root)) return {};
-      budget_.Array(earlier_links_, graph_.ops.size());
+      earlier_links_.resize(graph_.ops.size());
     }
     const auto next = [&](UseId input) {
       return roots_[std::get<OpId>(graph_.uses[input.value].owner).value];
@@ -2391,9 +2387,9 @@ class OperandSelections {
     const auto argument = EarlierArgumentRoot(root);
     if (!argument) return;
     if (earlier_steps_.empty()) {
-      budget_.Array(earlier_steps_, graph_.ops.size());
-      budget_.Array(earlier_groups_, graph_.ops.size());
-      budget_.Array(earlier_next_, regions_.size());
+      earlier_steps_.resize(graph_.ops.size());
+      earlier_groups_.resize(graph_.ops.size());
+      earlier_next_.resize(regions_.size());
     }
     earlier_next_[group] = earlier_groups_[root.value];
     earlier_groups_[root.value] = group;
@@ -2453,7 +2449,7 @@ class OperandSelections {
     if (plan_.literal_fields.objects.empty() || plan_.logical_objects.empty()) return nullptr;
     if (field_arguments_.empty()) {
       Require(plan_.logical_objects.size() == graph_.ops.size());
-      budget_.Array(field_arguments_, graph_.ops.size());
+      field_arguments_.resize(graph_.ops.size());
       // The forest checks every internal field, selection and catch state.
       // Index just its normal exit; the caller's corridor still proves entry,
       // argument order and continuation to the invocation.
@@ -2518,7 +2514,7 @@ class OperandSelections {
   bool Prefix(WorkBlockId at, WorkBlockId end, OpId call, OpId branch, std::size_t& count, bool join_entry = false,
       std::optional<UseId> limit = {}, std::optional<UseId> previous_input = {},
       std::optional<OpId> exception_owner = {}, std::optional<std::size_t> sibling_predicates = {},
-      const OperandSelection* staged_operand = nullptr, std::pmr::vector<OpId>* inline_calls = nullptr) {
+      const OperandSelection* staged_operand = nullptr, std::vector<OpId>* inline_calls = nullptr) {
     const auto dispatch = exception_owner.value_or(call);
     // Use IDs are ordered within an individual consumer. Siblings in the
     // selected operation occupy the enclosing argument's position first.
@@ -2791,10 +2787,8 @@ class OperandSelections {
   // is transparent. This path may cross the join of a proved later argument.
   // Its selected subtree and any saved result publish with the Reference.
   struct InlineOccurrences {
-    explicit InlineOccurrences(TreeCheckBudget& budget) : scratch(budget), inputs(&scratch), pending(&scratch) {}
-    RecoveryScratch scratch;
-    std::pmr::map<OpId, std::optional<UseId>> inputs;
-    std::pmr::vector<OpId> pending;
+    std::map<OpId, std::optional<UseId>> inputs;
+    std::vector<OpId> pending;
   };
   bool OwnsLaterInput(OpId id, OpId consumer, UseId last, InlineOccurrences* occurrences) {
     if (roots_[id.value] == roots_[consumer.value] && IsLaterArgument(argument_inputs_[id.value], consumer, last))
@@ -2875,7 +2869,7 @@ class OperandSelections {
     // for throwing later operands inside the enclosing expression.
     const auto dispatch = EvaluationMayThrow(graph_, plan_, consumer) ? consumer : execution;
     std::optional<InlineOccurrences> inline_occurrences;
-    if (eager_argument) inline_occurrences.emplace(budget_);
+    if (eager_argument) inline_occurrences.emplace();
     auto* occurrences = inline_occurrences ? &*inline_occurrences : nullptr;
     bool selected_join = false;
     auto ordered = last;
@@ -3093,14 +3087,12 @@ class OperandSelections {
   const ValueProgram& graph_;
   const EvaluationPlan& plan_;
   TreeCheckBudget& budget_;
-  // Both proofs consult the same untouched plan. Finish predicate discovery's
-  // scratch before admitting the live reference corridors and use index.
+  // Both proofs consult the same untouched plan and share its use index.
   std::vector<std::optional<UseId>> root_inputs_, argument_inputs_;
   std::vector<OpId> roots_;
   PhasePredicatePrefixes predicates_;
   PhaseBudget phase_budget_;
   PhaseCorridors corridors_;
-  RecoveryScratch scratch_;
   const DominatorTree& Availability() {
     if (!predicates_.order->Dominators().nodes.empty()) return predicates_.order->Dominators();
     // Pure predicates have no effect-prefix index. Build their common
@@ -3124,10 +3116,10 @@ class OperandSelections {
   std::uint64_t accounted_work_ = 0;
   std::vector<std::uint32_t> incoming_;
   std::vector<std::uint8_t> copied_, callees_, ancestor_checked_, reference_bad_catches_;
-  std::pmr::vector<OpId> prefix_;
-  std::pmr::vector<PhaseArgumentOperand> operands_;
+  std::vector<OpId> prefix_;
+  std::vector<PhaseArgumentOperand> operands_;
   std::vector<ReferencePosition> reference_positions_;
-  std::pmr::vector<ReferenceExit> reference_exits_;
+  std::vector<ReferenceExit> reference_exits_;
   std::vector<std::uint32_t> reference_exit_indices_;
   // Original UseId plus one preserves the canonical observations and order.
   std::vector<std::uint32_t> heads_, next_;
@@ -3139,13 +3131,13 @@ class OperandSelections {
   std::vector<std::optional<OpId>> literal_members_;
   std::vector<std::optional<FieldArgument>> field_arguments_;
   std::vector<CallRouteNote>* refusals_ = nullptr;
-  std::pmr::vector<std::uint32_t> noted_refusals_;
+  std::vector<std::uint32_t> noted_refusals_;
   std::vector<SelectionBranch> selection_branches_;
   std::vector<std::uint8_t> chain_prefix_;
   std::span<const SelectionRegion> regions_;
   std::vector<std::uint32_t> headers_;  // region index + 1 by header block
-  std::pmr::vector<ChainedSelection> chained_;
-  std::pmr::vector<EagerSuffix> eager_suffixes_;
+  std::vector<ChainedSelection> chained_;
+  std::vector<EagerSuffix> eager_suffixes_;
   std::vector<std::optional<EarlierSelectionStep>> earlier_steps_;
   std::vector<EarlierLink> earlier_links_;
   std::vector<std::optional<std::size_t>> earlier_groups_, earlier_next_;

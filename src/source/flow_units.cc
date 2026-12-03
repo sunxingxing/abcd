@@ -10,7 +10,7 @@ std::variant<FlowUnitRelations,TreeStructureError> AnalyzeFlowUnits(
     const RecoveryFlow& flow,std::span<const FlowUnitQuery> queries,analysis::SemanticBudget allowance) {
   using Error=TreeStructureError;
   try {
-    TreeCheckBudget budget(allowance);RecoveryScratch memory(budget);FlowUnitRelations result;
+    TreeCheckBudget budget(allowance);auto& memory = *std::pmr::new_delete_resource();FlowUnitRelations result;
     budget.Array(result.queries,queries.size());
     if(queries.empty())return result;
     using Key=std::tuple<ScopeId,std::optional<FlowPoint>,FlowBindingLifetime,std::optional<FlowPoint>>;

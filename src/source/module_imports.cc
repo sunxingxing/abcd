@@ -43,10 +43,8 @@ ImportForm ClassifyImport(std::u16string_view name) {
 class ImportWriter {
  public:
   ImportWriter(const corpus::AbcFile& file, const abc::Header& header,
-               const abc::ModuleInfo& module, EmitBudget budget,
-               abc::StringBudget strings, std::span<const std::string> names, SourceContract contract)
-      : file_(file), header_(header), module_(module), remaining_(budget.bytes),
-        strings_(strings), names_(names), contract_(contract) {}
+               const abc::ModuleInfo& module, std::span<const std::string> names, SourceContract contract)
+      : file_(file), header_(header), module_(module), names_(names), contract_(contract) {}
 
   void Write() {
     if (!module_.request_phases.empty() && module_.request_phases.size() != module_.requests.size())
@@ -58,7 +56,7 @@ class ImportWriter {
       reexports_lazy_bindings |= Lazy(entry.request);
     for (const auto request : module_.star_exports) RejectLazy(request);
     std::size_t count = 0;
-    const auto limit = strings_.bytes / sizeof(ModuleDirective);
+    const auto limit = std::vector<ModuleDirective>{}.max_size();
     for (const auto size : {module_.imports.size(), module_.namespace_imports.size()}) {
       if (size > limit - count)
         throw ModuleImportFailure{ModuleImportError::kResourceLimit, {}, {}};
@@ -66,9 +64,6 @@ class ImportWriter {
     }
     std::vector<ModuleDirective> directives;
     directives.reserve(count);
-    if (directives.capacity() > limit)
-      throw ModuleImportFailure{ModuleImportError::kResourceLimit, {}, {}};
-    strings_.bytes -= directives.capacity() * sizeof(ModuleDirective);
     const auto add = [&](abc::ModuleRequestId request, DirectiveKind kind,
                          std::size_t index) {
       if (request.value >= module_.requests.size())
@@ -83,8 +78,7 @@ class ImportWriter {
       return std::tie(a.request, a.kind, a.index) < std::tie(b.request, b.kind, b.index);
     });
     const auto lazy_bindings = reexports_lazy_bindings ? IndexLazyBindings() : std::vector<LazyBinding>{};
-    shorten_ = abc::ShortenableRequests(file_, header_, module_.requests, strings_.bytes, strings_);
-    strings_.bytes -= shorten_.size();
+    shorten_ = abc::ShortenableRequests(file_, header_, module_.requests);
     // ESM dependency traversal follows first source occurrence, not import
     // binding slot order. Keep ABC requests ordered while retaining every
     // original slot; requests with no import binding keep their bare import.
@@ -114,8 +108,7 @@ class ImportWriter {
     }
   }
 
-  std::string Take() { return std::move(stream_).str(); }
-  std::size_t Size() const { return used_; }
+  std::string_view View() const { return stream_.view(); }
 
  private:
   bool Lazy(abc::ModuleRequestId request) const {
@@ -129,21 +122,12 @@ class ImportWriter {
     const auto count = std::ranges::count_if(module_.imports, [&](const auto& entry) {
       return Lazy(entry.request);
     });
-    const auto limit = strings_.bytes / sizeof(LazyBinding);
-    if (static_cast<std::size_t>(count) > limit)
-      throw ModuleImportFailure{ModuleImportError::kResourceLimit, {}, {}};
     std::vector<LazyBinding> bindings;
     bindings.reserve(static_cast<std::size_t>(count));
-    if (bindings.capacity() > limit)
-      throw ModuleImportFailure{ModuleImportError::kResourceLimit, {}, {}};
-    strings_.bytes -= bindings.capacity() * sizeof(LazyBinding);
     for (std::size_t slot = 0; slot < module_.imports.size(); ++slot) {
       const auto& entry = module_.imports[slot];
       if (!Lazy(entry.request)) continue;
       auto imported = Read(entry.imported);
-      if (imported.capacity() >= strings_.bytes / sizeof(char16_t))
-        throw ModuleImportFailure{ModuleImportError::kResourceLimit, entry.imported, {}};
-      strings_.bytes -= (imported.capacity() + 1) * sizeof(char16_t);
       bindings.push_back({entry.request, std::move(imported), slot});
     }
     std::sort(bindings.begin(), bindings.end(), [](const auto& a, const auto& b) {
@@ -241,7 +225,7 @@ class ImportWriter {
     }
   }
   std::u16string Read(abc::EntityOffset offset) const {
-    auto parsed = abc::ReadStringEntity(file_, header_, offset, strings_);
+    auto parsed = abc::ReadStringEntity(file_, header_, offset, {});
     if (const auto* failure = std::get_if<abc::MetadataError>(&parsed))
       throw ModuleImportFailure{
           *failure == abc::MetadataError::kResourceLimit
@@ -252,26 +236,19 @@ class ImportWriter {
   }
 
   void Text(std::string_view value) {
-    if (value.size() > remaining_)
-      throw ModuleImportFailure{ModuleImportError::kOutputLimit, {}, {}};
     stream_.write(value.data(), static_cast<std::streamsize>(value.size()));
     if (!stream_)
       throw ModuleImportFailure{ModuleImportError::kWrite, {}, {}};
-    remaining_ -= value.size();
-    used_ += value.size();
   }
 
   void Literal(std::u16string_view value, abc::EntityOffset offset) {
-    const auto emitted = WriteStringLiteral(value, stream_, {remaining_});
+    const auto emitted = WriteStringLiteral(value, stream_);
     if (const auto* failure = std::get_if<EmitError>(&emitted)) {
       const auto kind = *failure == EmitError::kOutputLimit
                             ? ModuleImportError::kOutputLimit
                             : ModuleImportError::kWrite;
       throw ModuleImportFailure{kind, offset, {}};
     }
-    const auto size = std::get<std::size_t>(emitted);
-    remaining_ -= size;
-    used_ += size;
   }
 
   void Request(std::size_t index) {
@@ -305,11 +282,8 @@ class ImportWriter {
   const corpus::AbcFile& file_;
   const abc::Header& header_;
   const abc::ModuleInfo& module_;
-  std::size_t remaining_;
-  abc::StringBudget strings_;
   std::span<const std::string> names_;
   SourceContract contract_;
-  std::size_t used_ = 0;
   std::vector<bool> shorten_;
   std::ostringstream stream_;
 };
@@ -318,17 +292,16 @@ class ImportWriter {
 ModuleImportResult WriteModuleImports(const corpus::AbcFile& file,
                                       const abc::Header& header,
                                       const abc::ModuleInfo& module,
-                                      std::ostream& output, EmitBudget budget,
-                                      abc::StringBudget strings,
+                                      std::ostream& output,
                                       std::span<const std::string> names, SourceContract contract) {
   try {
-    ImportWriter writer(file, header, module, budget, strings, names, contract);
+    ImportWriter writer(file, header, module, names, contract);
     writer.Write();
-    const auto size = writer.Size();
+    const auto source = writer.View();
+    const auto size = source.size();
     if (size > static_cast<std::size_t>(
                    std::numeric_limits<std::streamsize>::max()))
       return ModuleImportFailure{ModuleImportError::kResourceLimit, {}, {}};
-    const auto source = writer.Take();
     output.write(source.data(), static_cast<std::streamsize>(source.size()));
     if (!output)
       return ModuleImportFailure{ModuleImportError::kWrite, {}, {}};

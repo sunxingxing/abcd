@@ -15,21 +15,13 @@ struct Binding {
 class Bindings {
  public:
   explicit Bindings(const RecordText& text)
-      : text_(text), remaining_(text.budget.binding_bytes) {}
+      : text_(text) {}
   void Add(abc::EntityOffset offset, BindingKind kind) {
     auto name = text_.Read(offset);
-    if (entries.find(name) != entries.end()) {
-      throw StructureFailure{offset, StructureFault::kBindings};
-    }
-    constexpr std::size_t kTreeNodeAllowance = 64;
-    constexpr auto kNodeBytes =
-        sizeof(std::pair<const std::u16string, Binding>) + kTreeNodeAllowance;
-    if (kNodeBytes > remaining_ ||
-        name.capacity() > (remaining_ - kNodeBytes) / sizeof(char16_t))
-      throw StructureFailure{offset, StructureFault::kResourceLimit};
-    remaining_ -= kNodeBytes + name.capacity() * sizeof(char16_t);
     const auto id = entries.size();
-    entries.emplace(std::move(name), Binding{id, kind});
+    if (!entries.emplace(std::move(name), Binding{id, kind}).second)
+      throw StructureFailure{offset, StructureFault::kBindings};
+
   }
   Binding Find(abc::EntityOffset offset) const {
     const auto found = entries.find(text_.Read(offset));
@@ -41,7 +33,6 @@ class Bindings {
 
  private:
   const RecordText& text_;
-  std::size_t remaining_;
 };
 enum class ImportKind { kNamed, kNamespace };
 ImportKind DecodeImport(std::u16string_view imported) {
@@ -58,8 +49,7 @@ void WriteModuleStructure(const RecordText& text, const abc::ModuleInfo& module,
     bindings.Add(entry.local, BindingKind::kImport);
   for (const auto& entry : module.namespace_imports)
     bindings.Add(entry.local, BindingKind::kNamespace);
-  const auto shorten = abc::ShortenableRequests(text.file, text.header, module.requests,
-                                              text.budget.module_bytes, {text.budget.string_bytes});
+  const auto shorten = abc::ShortenableRequests(text.file, text.header, module.requests);
   const auto write_request = [&](std::size_t index) {
     if (index >= module.requests.size())
       throw StructureFailure{{}, StructureFault::kBindings};

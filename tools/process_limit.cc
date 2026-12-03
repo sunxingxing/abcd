@@ -22,17 +22,6 @@ ProcessLimit EstablishProcessLimit() {
 #endif
 }
 
-std::optional<std::uint64_t> PeakResidentBytes() {
-  rusage usage{};
-  if (getrusage(RUSAGE_SELF, &usage) != 0 || usage.ru_maxrss < 0) return {};
-#if defined(__APPLE__)
-  constexpr std::uint64_t kRssUnitBytes = 1;  // Darwin reports bytes.
-#else
-  constexpr std::uint64_t kRssUnitBytes = 1024;  // Linux reports KiB.
-#endif
-  return static_cast<std::uint64_t>(usage.ru_maxrss) * kRssUnitBytes;
-}
-
 bool ProcessLimitAcceptable(const ProcessLimit& limit) {
   return limit.kind == LimitKind::kNone || limit.established;
 }

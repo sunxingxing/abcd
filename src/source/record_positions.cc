@@ -1,13 +1,12 @@
 #include "record_positions.h"
 
 #include <algorithm>
-#include <bit>
 #include <new>
 #include <stdexcept>
 
 namespace abcd::source {
 namespace {
-struct PositionLimit {};
+struct InvalidPosition {};
 
 template<class Node>
 std::optional<GeneratedRange> Range(const PrintedFunction& fragment, Node node) {
@@ -33,26 +32,12 @@ std::optional<GeneratedRange> Range(const PrintedFunction& fragment, Node node) 
 
 class PositionBuilder {
  public:
-  PositionBuilder(std::span<const RecordPositionOwner> owners, std::string_view source,
-      analysis::SemanticBudget budget) : owners_(owners), source_(source), left_(budget) {}
+  PositionBuilder(std::span<const RecordPositionOwner> owners, std::string_view source)
+      : owners_(owners), source_(source) {}
 
   RecordPositions Build(std::span<const PrintedFunction> fragments,
       FunctionOwnerId entry, std::size_t prelude) {
-    std::size_t entry_count = 0, method_count = 0;
-    Visit(fragments, prelude, [&](const PrintedFunction& fragment, auto, auto) {
-      ++(fragment.owner == entry ? entry_count : method_count);
-    });
     RecordPositions result;
-    if (!entry_count && !method_count) return result;
-    Reserve(result.entry, entry_count);
-    Reserve(result.methods, method_count);
-    Step(source_.size());
-    Reserve(lines_, 1 + std::count(source_.begin(), source_.end(), '\n'));
-    lines_.push_back(0);
-    Step(source_.size());
-    for (std::size_t i = 0; i < source_.size(); ++i)
-      if (source_[i] == '\n') lines_.push_back(i + 1);
-
     Visit(fragments, prelude, [&](const PrintedFunction& fragment, abc::CodeOffset pc,
         GeneratedRange range) {
       const GeneratedSpan span{pc, Position(range.begin), Position(range.end)};
@@ -66,8 +51,7 @@ class PositionBuilder {
   template<class Emit>
   void Visit(std::span<const PrintedFunction> fragments, std::size_t base, const Emit& emit) {
     for (const auto& fragment : fragments) {
-      Step(1 + std::bit_width(owners_.size()));
-      if (fragment.enclosing_offset > source_.size() - base) throw PositionLimit{};
+      if (fragment.enclosing_offset > source_.size() - base) throw InvalidPosition{};
       const auto start = base + fragment.enclosing_offset;
       const auto found = std::lower_bound(owners_.begin(), owners_.end(), fragment.owner,
           [](const auto& owner, auto id) { return owner.tree->owner < id; });
@@ -77,16 +61,15 @@ class PositionBuilder {
         const auto& tree = *found->tree;
         if (fragment.identity != original.identity || fragment.method != original.method ||
             fragment.value_revision != original.value_revision ||
-            fragment.cfg_revision != original.cfg_revision) throw PositionLimit{};
+            fragment.cfg_revision != original.cfg_revision) throw InvalidPosition{};
         const auto placement = [&](analysis::OpId operation, auto node) {
-          Step(1);
           const auto range = Range(fragment, node);
           if (!range || (range->begin == range->end && !std::is_same_v<decltype(node), AnchorId>)) return;
           if (range->end < range->begin || range->end > source_.size() - start)
-            throw PositionLimit{};
-          if (operation.value >= original.operations.size()) throw PositionLimit{};
+            throw InvalidPosition{};
+          if (operation.value >= original.operations.size()) throw InvalidPosition{};
           const auto origin_id = original.operations[operation.value].origin.value;
-          if (origin_id >= original.origins.size()) throw PositionLimit{};
+          if (origin_id >= original.origins.size()) throw InvalidPosition{};
           const auto& origin = original.origins[origin_id];
           emit(fragment, origin.original.value_or(origin.pc),
               GeneratedRange{start + range->begin, start + range->end});
@@ -100,40 +83,33 @@ class PositionBuilder {
   }
 
   GeneratedPosition Position(std::size_t byte) {
-    Step(std::bit_width(lines_.size()));
+    // Positions can arrive out of order. Index line starts once, only if
+    // there is a mapped span. Each original placement is visited once.
+    if (lines_.empty()) {
+      lines_.push_back(0);
+      for (std::size_t i = 0; i < source_.size(); ++i)
+        if (source_[i] == '\n') lines_.push_back(i + 1);
+    }
     const auto next = std::upper_bound(lines_.begin(), lines_.end(), byte);
     const auto line = static_cast<std::size_t>(next - lines_.begin());
     const auto column = byte - *std::prev(next);
-    if (line > UINT32_MAX || column > UINT32_MAX) throw PositionLimit{};
+    if (line > UINT32_MAX || column > UINT32_MAX) throw InvalidPosition{};
     return {byte, static_cast<std::uint32_t>(line), static_cast<std::uint32_t>(column)};
-  }
-
-  void Step(std::uint64_t count) {
-    if (count > left_.work) throw PositionLimit{};
-    left_.work -= count;
-  }
-  template<class T>
-  void Reserve(std::vector<T>& result, std::size_t count) {
-    if (count > left_.bytes / sizeof(T)) throw PositionLimit{};
-    result.reserve(count);
-    if (result.capacity() > left_.bytes / sizeof(T)) throw PositionLimit{};
-    left_.bytes -= result.capacity() * sizeof(T);
   }
 
   std::span<const RecordPositionOwner> owners_;
   std::string_view source_;
-  analysis::SemanticBudget left_;
   std::vector<std::size_t> lines_;
 };
 }  // namespace
 
 RecordPositions BuildRecordPositions(std::span<const RecordPositionOwner> owners,
     std::span<const PrintedFunction> fragments, FunctionOwnerId entry,
-    std::string_view source, std::size_t prelude, analysis::SemanticBudget budget) {
+    std::string_view source, std::size_t prelude) {
   if (prelude > source.size()) return {};
   try {
-    return PositionBuilder(owners, source, budget).Build(fragments, entry, prelude);
-  } catch (const PositionLimit&) {
+    return PositionBuilder(owners, source).Build(fragments, entry, prelude);
+  } catch (const InvalidPosition&) {
     return {};
   } catch (const std::bad_alloc&) {
     return {};

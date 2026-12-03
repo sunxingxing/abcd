@@ -1,6 +1,7 @@
 #ifndef ABCD_ABC_METHOD_REFERENCES_H_
 #define ABCD_ABC_METHOD_REFERENCES_H_
 
+#include "abcd/memory_limit.h"
 #include "abcd/abc/method_body.h"
 #include "abcd/abc/pool_reference.h"
 
@@ -30,7 +31,7 @@ struct ReferenceFailure {
   std::optional<MetadataError> metadata_error;
 };
 struct ReferenceBudget {
-  std::size_t bytes = 64 * 1024 * 1024;
+  std::size_t bytes = kProcessMemoryBytes;
 };
 using ReferenceResult = std::variant<MethodReferences, ReferenceFailure>;
 

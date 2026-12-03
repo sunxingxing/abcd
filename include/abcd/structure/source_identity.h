@@ -17,11 +17,9 @@ struct SourceIdentity {
 using SourceIdentityResult = std::variant<SourceIdentity, StructureFailure>;
 
 // Reads class/method filename evidence only, never embedded source code,
-// sidecars or source maps. Method payloads are decoded one at a time within
-// their quotas; the caller admits the retained unique name in its own budget.
+// sidecars or source maps. Method payloads are decoded one at a time.
 [[nodiscard]] SourceIdentityResult ReadSourceIdentity(
     const corpus::AbcFile& file, const abc::Header& header,
-    const abc::MetadataIndex& index, const abc::RecordInfo& record,
-    StructureBudget budget = {});
+    const abc::MetadataIndex& index, const abc::RecordInfo& record);
 }  // namespace abcd::structure
 #endif  // ABCD_STRUCTURE_SOURCE_IDENTITY_H_

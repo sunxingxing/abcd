@@ -797,7 +797,7 @@ bool SameTailEffect(const FunctionTree& tree, const std::vector<TextId>& texts,
 bool EquivalentTailCopies(const FunctionTree& tree, const std::vector<TextId>& texts,
     std::span<const NullishEffect> nil, std::span<const NullishEffect> absent,
     std::span<const NullishEffect> other, const PrivateReads& reads,
-    RecoveryScratch& memory, TreeCheckBudget& budget) {
+    std::pmr::memory_resource& memory, TreeCheckBudget& budget) {
   struct Local { std::size_t position; ExprId assignment; std::uint32_t reads = 0; };
   std::pmr::map<SymbolId, Local> locals(&memory);
   const std::array rows{nil, absent, other};
@@ -858,7 +858,7 @@ std::optional<StatementTailChoice> ChooseStatementWithTail(const FunctionTree& t
     const StatementMeaning& meaning, const std::vector<TextId>& texts, const std::vector<PostfixPath>& paths,
     NullishSyntax& plan, std::optional<PrivateReads>& reads, TreeCheckBudget& budget,
     std::optional<StmtId> effect_scope) {
-  RecoveryScratch memory(budget);
+  auto& memory = *std::pmr::new_delete_resource();
   std::pmr::vector<NullishEffectId> pending(&memory);
   std::pmr::vector<NullishEffect> nil(&memory), absent(&memory), other(&memory);
   const std::array rows{&nil, &absent, &other};

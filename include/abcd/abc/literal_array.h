@@ -1,6 +1,7 @@
 #ifndef ABCD_ABC_LITERAL_ARRAY_H_
 #define ABCD_ABC_LITERAL_ARRAY_H_
 
+#include "abcd/memory_limit.h"
 #include "abcd/abc/metadata_index.h"
 
 namespace abcd::abc {
@@ -55,7 +56,7 @@ struct LiteralFailure {
   EntityOffset offset;
 };
 struct LiteralBudget {
-  std::size_t bytes = 64 * 1024 * 1024;
+  std::size_t bytes = kProcessMemoryBytes;
 };
 using LiteralResult = std::variant<LiteralArray, LiteralFailure>;
 

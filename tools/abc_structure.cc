@@ -314,8 +314,7 @@ int Export(const std::filesystem::path& input,
   // recovery result; the batch layer does not fabricate route refusals.
   auto identity = source::MakeRouteInputIdentity(*hash, *header);
   identity.contract = contract;
-  constexpr std::size_t kIndexBytes = 256 * 1024 * 1024;
-  const auto indexed = abc::BuildMetadataIndex(file, *header, {kIndexBytes});
+  const auto indexed = abc::BuildMetadataIndex(file, *header, {});
   const auto* index = std::get_if<abc::MetadataIndex>(&indexed);
   if (!index) return Fail(ExportError::kIndex);
   const auto looked_up = abc::MethodLookup::Build(index->methods);
@@ -337,6 +336,7 @@ int Export(const std::filesystem::path& input,
   // sticky input read failure, or an input change. They are rechecked around
   // every record and whole-file index, including early-ending branches.
   const auto process_failed = [&](std::uint32_t entity) -> std::optional<int> {
+    PollProcessMemory(std::chrono::steady_clock::now());
     if (tools::AllocationFailureObserved()) {
       tools::WriteExportDiagnostic({{"allocation_failure", true}, {"entity", entity}});
       return Fail(ExportError::kRecord, entity);
@@ -406,12 +406,11 @@ int Export(const std::filesystem::path& input,
   }
   // Source paths are planned per record: a record with unusable identity
   // evidence, an encoding limit or a case-folded collision gets its own typed
-  // failure; only the planning budget is file-wide (S3).
+  // failure; allocation failure is file-wide (S3).
   std::vector<structure::RecordSourcePath> source_paths;
   if (emit_source) {
     // Plan the shared file namespace once, before starting record workers.
-    constexpr std::size_t kSourcePathBytes = 32 * 1024 * 1024;
-    auto planned = structure::PlanRecordSourcePathSet(file, *header, *index, kSourcePathBytes, bundle_owner);
+    auto planned = structure::PlanRecordSourcePathSet(file, *header, *index, bundle_owner);
     if (const auto code = process_failed(0)) return *code;
     if (const auto* error = std::get_if<structure::PathError>(&planned)) {
       if (!file_failure) {
@@ -497,7 +496,7 @@ int Export(const std::filesystem::path& input,
     }
     const auto positions = debug_artifacts ? source::RecordPositionOutput::kInclude
                                            : source::RecordPositionOutput::kOmit;
-    auto result = source::BuildRecordSource(file, *header, *index, *lookup, record, ready, *roles, {}, identity,
+    auto result = source::BuildRecordSource(file, *header, *index, *lookup, record, ready, *roles, identity,
         functions ? &*functions : nullptr, classes ? &*classes : nullptr, nullptr, tools::ReportSlowMethod,
         nullptr, source::RecordSourceMode::kVerified, positions);
     session.reset();
@@ -566,12 +565,12 @@ int Export(const std::filesystem::path& input,
       }
       const auto result =
           structure::WriteRecordStructure(file, *header, *index, *lookup, record,
-              *packaging, metadata, declarations, {}, resolved_module ? &*resolved_module : nullptr);
+              *packaging, metadata, declarations, resolved_module ? &*resolved_module : nullptr);
       const auto* counts = std::get_if<structure::RecordCounts>(&result);
       if (!counts) {
         const auto& failure = std::get<structure::StructureFailure>(result);
         // Process-level faults and output write failures stop the export; any
-        // other structural fault (including budgets) is this record's (S3).
+        // other structural fault is this record's (S3).
         if (const auto code = process_failed(record.offset.value)) return *code;
         bool output_fault = false;
         nlohmann::json typed;
@@ -787,14 +786,9 @@ int Export(const std::filesystem::path& input,
         {"writer_input_wait_ns", pipeline.writer_input_wait_ns}, {"writer_work_ns", pipeline.writer_work_ns},
         {"peak_output_bytes", pipeline.peak_output_bytes}};
   }
-  const auto peak = tools::PeakResidentBytes();
-  if (!peak || *peak > tools::kProcessMemoryBytes) {
-    tools::WriteExportDiagnostic({{"process_memory_bytes", peak.value_or(0)},
-                                  {"limit_bytes", tools::kProcessMemoryBytes}});
-    return Fail(ExportError::kProcessMemory);
-  }
   tools::ReportProcessMemory(report_fields, limit);
   const auto report = report_fields.dump();
+  CheckProcessMemory();
   if (!tree.Publish(output)) return Fail(ExportError::kDestination);
   std::cout << report << '\n';
   return EXIT_SUCCESS;
@@ -900,6 +894,10 @@ int main(int argc, char** argv) {
                                                                1u, tools::kMaxRecordWorkers));
     return Export(argv[1], argv[2], mode, contract, limit, debug_artifacts, shard, performance_method, workers,
         performance_summary, bundle_descriptor);
+  } catch (const abcd::ProcessMemoryFailure& error) {
+    tools::WriteExportDiagnostic({{"process_memory_bytes", error.peak.value_or(0)},
+                                  {"limit_bytes", tools::kProcessMemoryBytes}});
+    return Fail(ExportError::kProcessMemory);
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
     return EXIT_FAILURE;

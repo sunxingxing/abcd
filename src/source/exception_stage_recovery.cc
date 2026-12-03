@@ -200,7 +200,7 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
   }
   if (tree && tree->callable == CallableKind::kDerivedConstructor) {
     struct ReceiverPoint { FlowPoint point; bool commit; };
-    RecoveryScratch scratch(budget);
+    auto& scratch = *std::pmr::new_delete_resource();
     std::pmr::vector<ReceiverPoint> points(&scratch);
     for (const auto& row : saved) {
       budget.Step();
@@ -649,7 +649,7 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
     return read;
   };
   std::optional<FlowReadVersions> versions;
-  RecoveryScratch alias_scratch(budget);
+  auto& alias_scratch = *std::pmr::new_delete_resource();
   std::pmr::vector<FlowOptionalId<FlowPoint>> read_roots(&alias_scratch);
   std::pmr::vector<FlowPoint> aliases(&alias_scratch);
   const auto visible_copy_root = [&](LiveBinding read) {

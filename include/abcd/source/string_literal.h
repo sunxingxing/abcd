@@ -12,10 +12,10 @@ namespace abcd::source {
 
 // Emits one double-quoted, ASCII-only JS string expression, preserving UTF-16
 // units exactly. This is JS source escaping, not HTML/script-element escaping.
-// O(input units), fixed scratch storage. Limit failure writes nothing; an IO
+// O(input units), fixed scratch storage. An IO
 // failure may leave partial output. Caller owns input and output storage.
 [[nodiscard]] std::variant<std::size_t, EmitError> WriteStringLiteral(
-    std::u16string_view value, std::ostream& output, EmitBudget budget = {});
+    std::u16string_view value, std::ostream& output);
 
 }  // namespace abcd::source
 

@@ -1,6 +1,7 @@
 #ifndef ABCD_SOURCE_EMISSION_H_
 #define ABCD_SOURCE_EMISSION_H_
 
+#include "abcd/memory_limit.h"
 #include <cstddef>
 
 namespace abcd::source {
@@ -12,7 +13,7 @@ enum class EmitError {
   kNaNPayload
 };
 struct EmitBudget {
-  std::size_t bytes = 64 * 1024 * 1024;
+  std::size_t bytes = kProcessMemoryBytes;
 };
 }  // namespace abcd::source
 #endif

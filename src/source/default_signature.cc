@@ -51,12 +51,7 @@ std::variant<DefaultSignatureProof, DefaultSignatureError> BuildDefaultSignature
     const auto& graph = body.Graph();
     Require(tree.value_revision == graph.revision && tree.cfg_revision == graph.cfg_revision, Error::kRevision);
     Require(tree.signature.empty(), Error::kPlacement);
-    const auto storage = MeasureTreeStorage(tree, budget);
-    const auto* measured = std::get_if<TreeStorage>(&storage);
-    if (!measured) return std::get<TreeStorageError>(storage) == TreeStorageError::kWorkLimit
-        ? Error::kWorkLimit : Error::kResourceLimit;
     TreeCheckBudget checked(budget);
-    checked.Admit(measured->bytes, 1); checked.Step(measured->work);
     if (body.Expressions()) {
       Require(capture != nullptr, Error::kContext);
       BuildParameterExpressionSignature(body, tree, *capture, checked);

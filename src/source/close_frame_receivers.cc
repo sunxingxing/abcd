@@ -13,7 +13,7 @@ namespace {
 bool FreshOperands(const ExceptionFlow& flow, const ValueProgram& graph, const DominatorTree& dom,
                    std::span<const CloseFramePhase> routes, std::span<const CloseReceiverUse> cuts,
                    TreeCheckBudget& budget) {
-  RecoveryScratch scratch(budget);
+  auto& scratch = *std::pmr::new_delete_resource();
   std::pmr::vector<std::uint8_t> expanded(graph.values.size(), 0, &scratch);
   std::pmr::vector<ValueId> pending(&scratch);
   std::pmr::vector<std::optional<UseId>> phi_heads(&scratch), phi_next(&scratch);

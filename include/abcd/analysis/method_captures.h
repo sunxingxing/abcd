@@ -1,6 +1,7 @@
 #ifndef ABCD_ANALYSIS_METHOD_CAPTURES_H_
 #define ABCD_ANALYSIS_METHOD_CAPTURES_H_
 
+#include "abcd/memory_limit.h"
 #include "abcd/analysis/capture_summary.h"
 
 namespace abcd::analysis {
@@ -25,7 +26,7 @@ using MethodCaptureResolution =
     std::variant<LexicalBinding, MethodCaptureError, EnvironmentError,
                  CaptureRebaseError>;
 struct MethodCaptureBudget {
-  std::size_t bytes = 64 * 1024 * 1024;
+  std::size_t bytes = kProcessMemoryBytes;
 };
 
 // Owned, immutable modern-creation capture facts for one method. Build consumes

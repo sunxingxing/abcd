@@ -58,18 +58,17 @@ class TreeEdgeFlow {
   const ForOfEmissionView* iteration_;
   const ForInEmissionView* enumeration_;
   // Placement indexes die with this verifier. The published flow keeps only
-  // the checked correspondence, so return these bytes from its live charge.
-  RecoveryScratch scratch_{budget_};
+  // the checked correspondence.
   template<class T> void ScratchArray(std::pmr::vector<T>& values, std::size_t count) {
     budget_.Step(count);
     values.resize(count);
   }
-  std::pmr::vector<std::optional<std::size_t>> bundles_{&scratch_};
-  std::pmr::vector<std::uint8_t> visited_{&scratch_};
+  std::pmr::vector<std::optional<std::size_t>> bundles_;
+  std::pmr::vector<std::uint8_t> visited_;
   std::optional<std::size_t> entry_;
-  std::pmr::vector<std::optional<std::size_t>> throws_{&scratch_}, catches_{&scratch_};
-  std::pmr::vector<std::uint8_t> committed_{&scratch_}, shared_staged_{&scratch_}, embedded_staged_{&scratch_};
-  std::pmr::vector<std::uint8_t> close_staged_{&scratch_}, embedded_closes_{&scratch_}, embedded_forwarding_{&scratch_};
+  std::pmr::vector<std::optional<std::size_t>> throws_, catches_;
+  std::pmr::vector<std::uint8_t> committed_, shared_staged_, embedded_staged_;
+  std::pmr::vector<std::uint8_t> close_staged_, embedded_closes_, embedded_forwarding_;
 };
 }  // namespace abcd::source
 #endif

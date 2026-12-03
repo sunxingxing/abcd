@@ -85,7 +85,7 @@ bool HasReferenceBypassing(const RecoveryFlow& flow, SymbolId binding,
   RequireTree(flow.entry.value < size && commit.value < size, TreeStructureError::kTarget);
   if (flow.entry == commit) return false;
   enum class Visit : std::uint8_t { kUnseen, kSeen, kReference };
-  RecoveryScratch memory(budget);
+  auto& memory = *std::pmr::new_delete_resource();
   std::pmr::vector<Visit> visited(&memory);
   std::pmr::vector<FlowPoint> pending(&memory);
   budget.Step(size);

@@ -132,7 +132,7 @@ source::RecordSourceResult Recover(const char* filename, std::string_view delaye
       *file, header, index, *record, abc::FilePackaging::kMerged));
   source::MethodTimingSession timing(Warn, Clock);
   return source::BuildRecordSource(*file, header, index, lookup, *record, context, roles,
-      {}, source::MakeRouteInputIdentity(hash, header), &functions, &classes);
+      source::MakeRouteInputIdentity(hash, header), &functions, &classes);
 }
 
 source::PrintedSource Source(source::RecordSourceResult recovered) {

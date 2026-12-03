@@ -25,7 +25,7 @@ class FlowReadVersions {
     for (const auto fact : live.live_in) {
       budget.Step(); if (bindings[fact.binding.value] && live.reachable[fact.point.value]) facts_[used++] = fact;
     }
-    RecoveryScratch memory(budget);
+    auto& memory = *std::pmr::new_delete_resource();
     std::pmr::vector<std::pair<BlockId, BlockId>> edges(&memory);
     for (std::uint32_t i = 0; i < facts_.size(); ++i) {
       budget.Step(); const auto [point, binding] = facts_[i];

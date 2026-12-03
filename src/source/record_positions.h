@@ -12,11 +12,6 @@ struct RecordPositionOwner {
 struct RecordPositions {
   std::vector<GeneratedSpan> entry;
   std::vector<MethodGeneratedSpan> methods;
-
-  std::size_t Bytes() const {
-    return entry.capacity() * sizeof(GeneratedSpan) +
-        methods.capacity() * sizeof(MethodGeneratedSpan);
-  }
 };
 
 // Owners are sorted by syntax occurrence, since one ABC method can be printed
@@ -24,6 +19,6 @@ struct RecordPositions {
 // This optional diagnostic creates no source-verification evidence.
 [[nodiscard]] RecordPositions BuildRecordPositions(std::span<const RecordPositionOwner> owners,
     std::span<const PrintedFunction> fragments, FunctionOwnerId entry,
-    std::string_view source, std::size_t prelude, analysis::SemanticBudget budget);
+    std::string_view source, std::size_t prelude);
 }  // namespace abcd::source
 #endif

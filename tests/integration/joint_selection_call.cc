@@ -149,18 +149,20 @@ std::uint64_t Run(unsigned arguments, unsigned copies, abc::ProfileId profile, F
   for (std::size_t i = 0; i < graph.ops.size(); ++i)
     if (const auto* read = std::get_if<ValueNamedRead>(&graph.ops[i].operation)) constants[i] = NameId{read->name.value + 1};
   const ExpressionConstants resolved{constants, syntax.names.size(), 0};
-  const auto built = BuildExceptionFunctionDraft(graph, context, evaluation, syntax, resolved);
+  auto built = BuildExceptionFunctionDraft(graph, context, evaluation, syntax, resolved);
   test::Check(std::holds_alternative<ExceptionFunctionDraft>(built));
-  const auto& tree = std::get<ExceptionFunctionDraft>(built).tree;
+  auto& tree = std::get<ExceptionFunctionDraft>(built).tree;
   test::Check(tree.recovery_issues.empty());
   test::Check(std::holds_alternative<TreeSemantics>(VerifyExceptionTreeSemantics(graph, context, evaluation, tree, resolved)));
   const auto checked_flow = std::get<TreeFlow>(VerifyExceptionTreeFlow(graph, context, evaluation, tree));
   const auto structure = std::get<TreeStructure>(VerifyTreeStructure(tree));
-  test::Check(checked_flow.released_bytes > structure.allocated_bytes - structure.input_bytes);
-  test::Check(checked_flow.RetainedBytes() >= structure.input_bytes);
-  // The completed proof fits in less memory than the live checker requires.
-  test::Check(std::get<TreeFlowError>(VerifyExceptionTreeFlow(graph, context, evaluation, tree,
-      {checked_flow.RetainedBytes()})) == TreeFlowError::kResourceLimit);
+  test::Check(checked_flow.released_bytes > structure.allocated_bytes);
+  // Spare syntax capacity changes neither correspondence nor verifier storage.
+  tree.expressions.reserve(tree.expressions.capacity() + graph.ops.size());
+  const auto repeated = std::get<TreeFlow>(VerifyExceptionTreeFlow(graph, context, evaluation, tree));
+  test::Check(repeated.expressions == checked_flow.expressions);
+  test::Check(repeated.statements == checked_flow.statements);
+  test::Check(repeated.allocated_bytes == checked_flow.allocated_bytes);
   std::ostringstream output;
   test::Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree, output)));
   if (print) std::cout << output.str();

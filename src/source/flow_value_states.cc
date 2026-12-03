@@ -11,7 +11,7 @@ std::variant<FlowValueStates,TreeStructureError> BuildFlowValueStates(
   using Error=TreeStructureError;
   try {
     const MethodPerformanceScope performance(MethodPhase::kFlowValueStates, true);
-    TreeCheckBudget budget(allowance);RecoveryScratch memory(budget);
+    TreeCheckBudget budget(allowance);auto& memory = *std::pmr::new_delete_resource();
     FlowValueStates result;result.owner=&flow;result.topology=flow.TopologyStamp();
     const auto count=flow.events.size();
     RequireTree(count<=std::numeric_limits<std::uint32_t>::max(),Error::kResourceLimit);
@@ -44,7 +44,7 @@ std::variant<FlowValueStates,TreeStructureError> BuildFlowValueStates(
         }
       }
     }
-    LiveBindings facts(budget, memory, flow.events.size(), flow.bindings.size());
+    LiveBindings facts(budget, flow.events.size(), flow.bindings.size());
     std::pmr::vector<LiveBinding> queries(&memory);
     const auto add=[&](LiveBinding fact){if(facts.Insert(fact))queries.push_back(fact);};
     for(const auto& reference:flow.references){budget.Step();if(reference.kind==FlowReferenceKind::kRead)add({reference.point,reference.binding});}

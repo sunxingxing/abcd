@@ -1,5 +1,6 @@
 #ifndef ABCD_ANALYSIS_METHOD_ROLES_H_
 #define ABCD_ANALYSIS_METHOD_ROLES_H_
+#include "abcd/memory_limit.h"
 #include "abcd/abc/literal_array.h"
 #include "abcd/abc/method_body.h"
 #include "abcd/abc/method_target.h"
@@ -16,7 +17,7 @@ struct MethodRoleFailure {
       error;
 };
 struct MethodRoleBudget {
-  std::size_t bytes = 64 * 1024 * 1024;
+  std::size_t bytes = kProcessMemoryBytes;
 };
 // Whole-file, immutable index of constructor uses and method-bearing literal
 // tags referenced by decoded methods, including object/array/class buffers.

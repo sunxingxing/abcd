@@ -1,6 +1,7 @@
 #ifndef ABCD_ABC_CLASS_BUFFER_H_
 #define ABCD_ABC_CLASS_BUFFER_H_
 
+#include "abcd/memory_limit.h"
 #include "abcd/abc/literal_array.h"
 #include "abcd/abc/class_kind.h"
 
@@ -42,7 +43,7 @@ enum class ClassBufferError {
   kResourceLimit
 };
 struct ClassBufferBudget {
-  std::size_t bytes = 16 * 1024 * 1024;
+  std::size_t bytes = kProcessMemoryBytes;
 };
 // Ordinary class buffer only. Input owns validated literal payloads. Output
 // preserves definition order/duplicates; prototype properties are NOT instance

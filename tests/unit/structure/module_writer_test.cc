@@ -87,7 +87,7 @@ int main() {
   abc::DynamicLayout layout;
   layout.line_number_programs = {1, table_offset};
   header.layout = layout;
-  structure::RecordText text(file, header, {});
+  structure::RecordText text(file, header);
   abc::MethodInfo method;
   method.debug_info = debug_offset;
   method.code = abc::CodeInfo{};
@@ -126,9 +126,6 @@ int main() {
       Check(std::get<structure::StructureFault>(failure.error) == expected);
     }
   };
-  text.budget.binding_bytes = 0;
-  expect_failure(structure::StructureFault::kResourceLimit);
-  text.budget = {};
   module.imports.push_back(module.imports.front());
   expect_failure(structure::StructureFault::kBindings);
   module.imports.pop_back();
@@ -138,22 +135,8 @@ int main() {
     structure::WriteModuleStructure(text, module, json, declaration);
     Check(declaration.str().find("declare let $local1") == std::string::npos);
   }
-  abc::MetadataIndex index;
-  const auto lookup =
-      std::get<abc::MethodLookup>(abc::MethodLookup::Build(index.methods));
-  abc::RecordInfo record;
-  record.offset = request;
-  structure::StructureBudget budget;
-  budget.output_bytes = 1;
-  const auto limited = structure::WriteRecordStructure(
-      file, header, index, lookup, record, abc::FilePackaging::kBundle,
-      metadata, declarations, budget);
-  Check(std::get<structure::StructureFault>(
-            std::get<structure::StructureFailure>(limited).error) ==
-        structure::StructureFault::kOutputLimit);
   // A real short write by a target buffer is an output fault (kWrite) and
-  // takes precedence over a later structural fault of the same record; quota
-  // exhaustion (above) never reaches the targets.
+  // takes precedence over a later structural fault.
   // The target accepts `capacity` bytes, then writes short, so the writer
   // continues past the failure and reaches the owner check.
   struct Refusing : std::streambuf {

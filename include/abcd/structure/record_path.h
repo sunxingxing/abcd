@@ -31,8 +31,7 @@ enum class PathError {
 // guessed source root/extension. Reject case-folded collisions before writing;
 // archive stems remain separately entity-qualified for diagnostic artifacts.
 [[nodiscard]] std::variant<std::vector<RecordPath>, PathError>
-PlanRecordSourcePaths(std::span<const abc::RecordInfo> records,
-                      std::size_t budget_bytes = 16 * 1024 * 1024);
+PlanRecordSourcePaths(std::span<const abc::RecordInfo> records);
 // Prefers unique ABC-embedded package filename identities under the pinned
 // build-tool format. Multiple entry/version namespaces stay distinct; Unicode
 // scalar filenames use reversible UTF-8 percent encoding. Unsupported
@@ -40,10 +39,9 @@ PlanRecordSourcePaths(std::span<const abc::RecordInfo> records,
 // authority. No sidecar input is read.
 [[nodiscard]] std::variant<std::vector<RecordPath>, PathError>
 PlanRecordSourcePaths(const corpus::AbcFile& file, const abc::Header& header,
-                      const abc::MetadataIndex& index,
-                      std::size_t budget_bytes = 16 * 1024 * 1024);
-// Per-record form of the above (S3). The outer error is file-wide (budget
-// only); each record carries its own path or typed error: unreadable identity
+                      const abc::MetadataIndex& index);
+// Per-record form of the above (S3). The outer error is file-wide (allocation
+// or container size failure); each record carries its own path or typed error: unreadable identity
 // evidence (kSourceEvidence), encoding limits, or membership in a case-folded
 // collision group (kCollision, every member). A record whose evidence failed
 // is excluded from namespace qualification and never names a file. Whether a
@@ -54,7 +52,6 @@ using RecordSourcePath = std::variant<RecordPath, PathError>;
 [[nodiscard]] std::variant<std::vector<RecordSourcePath>, PathError>
 PlanRecordSourcePathSet(const corpus::AbcFile& file, const abc::Header& header,
                         const abc::MetadataIndex& index,
-                        std::size_t budget_bytes = 16 * 1024 * 1024,
                         std::optional<abc::EntityOffset> bundle_owner = {});
 }  // namespace abcd::structure
 #endif

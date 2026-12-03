@@ -1,6 +1,7 @@
 #ifndef ABCD_ABC_METADATA_INDEX_H_
 #define ABCD_ABC_METADATA_INDEX_H_
 
+#include "abcd/memory_limit.h"
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -127,7 +128,7 @@ enum class MetadataError {
 struct MetadataBudget {
   // This is a per-index allowance; callers must reserve it within the process
   // memory admission budget before starting concurrent indexes.
-  std::size_t bytes = 64 * 1024 * 1024;
+  std::size_t bytes = kProcessMemoryBytes;
 };
 
 using MetadataResult = std::variant<MetadataIndex, MetadataError>;

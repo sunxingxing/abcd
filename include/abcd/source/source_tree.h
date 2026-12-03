@@ -633,12 +633,6 @@ struct FunctionTree {
 // FunctionTree is the direct printer input, not a source-publication token.
 // Structural safety checks do not imply complete recovery or IR equivalence.
 struct TreeStorage { std::size_t bytes; std::uint64_t work; };
-enum class TreeStorageError : std::uint8_t { kResourceLimit, kWorkLimit };
-// Capacity-based owned storage accounting, including UTF-16 name/literal
-// payloads. No allocation and no traversal of expression graphs. SSO payloads
-// are conservatively counted twice; this is not whole-process RSS evidence.
-[[nodiscard]] std::variant<TreeStorage, TreeStorageError> MeasureTreeStorage(
-    const FunctionTree& tree, analysis::SemanticBudget budget = {});
 inline bool IsReceiverGuard(const FunctionTree& tree, analysis::OpId operation) {
   return std::binary_search(tree.receiver_guards.begin(), tree.receiver_guards.end(), operation);
 }

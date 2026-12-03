@@ -1,5 +1,6 @@
 #ifndef ABCD_ANALYSIS_CLASS_HERITAGE_H_
 #define ABCD_ANALYSIS_CLASS_HERITAGE_H_
+#include "abcd/memory_limit.h"
 #include "abcd/abc/method_body.h"
 
 namespace abcd::analysis {
@@ -10,7 +11,7 @@ struct ClassHeritage {
 };
 enum class HeritageError { kFrameRange, kMalformedInstruction, kResourceLimit };
 struct HeritageBudget {
-  std::size_t bytes = 16 * 1024 * 1024;
+  std::size_t bytes = kProcessMemoryBytes;
 };
 // Requires validated decoded body with branch/handler targets. Local constant
 // propagation only: incoming control flow and unknown operations discard facts.

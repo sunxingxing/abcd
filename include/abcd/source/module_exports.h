@@ -1,6 +1,7 @@
 #ifndef ABCD_SOURCE_MODULE_EXPORTS_H_
 #define ABCD_SOURCE_MODULE_EXPORTS_H_
 
+#include "abcd/memory_limit.h"
 #include <span>
 #include <string>
 #include <string_view>
@@ -23,7 +24,7 @@ enum class ModuleExportError {
   kWrite
 };
 struct ModuleExportBudget {
-  std::size_t bytes = 16 * 1024 * 1024;
+  std::size_t bytes = kProcessMemoryBytes;
   abc::StringBudget strings;
 };
 // Wire slot grouping of a record's local exports, with duplicate-export

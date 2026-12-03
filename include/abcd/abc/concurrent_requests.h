@@ -1,5 +1,6 @@
 #ifndef ABCD_ABC_CONCURRENT_REQUESTS_H_
 #define ABCD_ABC_CONCURRENT_REQUESTS_H_
+#include "abcd/memory_limit.h"
 #include "abcd/abc/module_info.h"
 #include <span>
 namespace abcd::abc {
@@ -26,7 +27,7 @@ struct ConcurrentRequests {
   std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;
 };
-struct ConcurrentRequestBudget { std::size_t bytes=64*1024*1024; std::uint64_t work=8*1024*1024; };
+struct ConcurrentRequestBudget { std::size_t bytes=kProcessMemoryBytes; std::uint64_t work=8*1024*1024; };
 // Validated same-file method and record module table. No string/name planner.
 // Two streaming passes, O(annotation tags + expanded elements + log regions per
 // annotation); ordered duplicates are retained, absent is distinct from empty.

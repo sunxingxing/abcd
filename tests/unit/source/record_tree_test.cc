@@ -184,7 +184,7 @@ int main(int argc, char** argv) {
   identity.profile = header.profile; identity.abc_version = header.version; identity.file_size = header.file_size;
   const source::HostOperationBindings host{.construct_apply{u"arkConstructApply"}};
   auto result = source::BuildRecordSource(file, header, index, lookup, record, context, roles,
-      {}, identity, nullptr, nullptr, nullptr, nullptr, hosted ? &host : nullptr);
+      identity, nullptr, nullptr, nullptr, nullptr, hosted ? &host : nullptr);
   if (const auto* error = std::get_if<source::RecordProgramFailure>(&result)) {
     if (mode == "conditional-first" || mode == "branch-before-root")
       Check(error->kind == source::RecordProgramError::kInitializer);
@@ -230,9 +230,6 @@ int main(int argc, char** argv) {
   if (argc > 1) std::cout << source;
   auto invalid_identity = identity; ++invalid_identity.file_size;
   Check(!std::holds_alternative<source::PrintedSource>(source::BuildRecordSource(
-      file, header, index, lookup, record, context, roles, {}, invalid_identity)));
-  source::RecordProgramBudget small; small.output.bytes = 1;
-  Check(!std::holds_alternative<source::PrintedSource>(source::BuildRecordSource(
-      file, header, index, lookup, record, context, roles, small, identity)));
+      file, header, index, lookup, record, context, roles, invalid_identity)));
   Check(unlink(path) == 0);
 }

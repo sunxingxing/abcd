@@ -38,7 +38,7 @@ static std::variant<FlowDefinitions,TreeStructureError> SolveDefinitions(
     std::span<const LiveBinding> queries, const FlowDefinitionIndex* batches) {
   using Error=TreeStructureError;
   try {
-    TreeCheckBudget budget(allowance);RecoveryScratch memory(budget);
+    TreeCheckBudget budget(allowance);auto& memory = *std::pmr::new_delete_resource();
     const auto less=[&](const ReachingDefinition& a,const ReachingDefinition& b){budget.Step();return a<b;};
     std::pmr::set<ReachingDefinition,decltype(less)> facts(less,&memory),reads(less,&memory);
     std::pmr::vector<ReachingDefinition> pending(&memory);

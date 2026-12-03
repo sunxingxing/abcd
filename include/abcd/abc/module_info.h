@@ -1,6 +1,7 @@
 #ifndef ABCD_ABC_MODULE_INFO_H_
 #define ABCD_ABC_MODULE_INFO_H_
 
+#include "abcd/memory_limit.h"
 #include "abcd/abc/metadata_index.h"
 
 namespace abcd::abc {
@@ -56,7 +57,7 @@ struct ModuleFailure {
   EntityOffset offset;
 };
 struct ModuleBudget {
-  std::size_t bytes = 64 * 1024 * 1024;
+  std::size_t bytes = kProcessMemoryBytes;
 };
 using ModuleResult = std::variant<ModuleInfo, ModuleFailure>;
 

@@ -12,29 +12,22 @@
 
 namespace abcd::abc {
 // In one importer two resolved identities can share a package spelling.
-// Preserve both wire requests in that case. If the index would exceed the
-// caller's scratch allowance, the unshortened spellings are always available.
+// Preserve both wire requests in that case.
 inline std::vector<bool> ShortenableRequests(const corpus::AbcFile& file, const Header& header,
-                                             std::span<const EntityOffset> requests,
-                                             std::size_t bytes, StringBudget strings) {
+                                             std::span<const EntityOffset> requests) {
   struct Name {
     std::u16string raw;
     std::u16string_view spelling;
   };
-  constexpr auto width = sizeof(Name) + sizeof(std::size_t) + sizeof(bool);
-  if (requests.size() > bytes / width) return {};
-  bytes -= requests.size() * width;
   std::vector<Name> names(requests.size());
   std::vector<bool> shorten(requests.size());
   bool any = false;
   for (std::size_t i = 0; i < requests.size(); ++i) {
     auto& name = names[i];
-    auto decoded = ReadStringEntity(file, header, requests[i], {std::min(bytes, strings.bytes)});
+    auto decoded = ReadStringEntity(file, header, requests[i], {});
     auto* raw = std::get_if<std::u16string>(&decoded);
     if (!raw) return {};
     name.raw = std::move(*raw);
-    if (name.raw.capacity() >= bytes / sizeof(char16_t)) return {};
-    bytes -= (name.raw.capacity() + 1) * sizeof(char16_t);
     name.spelling = SourceModuleSpecifier(name.raw);
     shorten[i] = name.spelling.size() != name.raw.size();
     any |= shorten[i];

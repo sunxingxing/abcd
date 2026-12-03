@@ -1,4 +1,8 @@
-# TreePrint budget evidence (Round 47)
+# TreePrint budget evidence (Round 47, historical)
+
+The record cap, output reservation pass and borrowed-tree charges described
+below have been removed. See [current migration status](status.md) for the
+remaining lower-level checks and the process RSS policy.
 
 This round changes diagnostics only. `TreePrintError` values, resource classes,
 record admission, budgets, output reservation, syntax planning and printing

@@ -35,10 +35,7 @@ enum class RecordProgramError : unsigned {
   // Process allocation failure (bad_alloc/length_error) caught at the record
   // entry. Never isolated to one record: the export stops.
   kAllocationFailure = 18,
-  // The record exceeded its own RecordProgramBudget, proven at a record-owned
-  // budget check. Isolated to this record; other records are still exported.
-  // Lower stages may also fold real allocation failures into kResourceLimit;
-  // exporters decide those from the out-of-band allocation signal.
+  // Reserved for historical diagnostics. New records have no aggregate quota.
   kRecordBudget = 19,
   // A whole-file source index (method roles, function/class creation sites,
   // source path budget) could not be built; every record of the file reports
@@ -74,12 +71,6 @@ struct RecordProgramFailure {
   std::optional<SharedModuleFailure> shared_module;
   std::optional<CellParameterDefaultDiagnostic> cell_parameter_default;
   std::optional<ClassSelfInitializationDiagnostic> class_self_initialization;
-};
-struct RecordProgramBudget {
-  std::size_t bytes = 128 * 1024 * 1024;
-  std::size_t export_bytes = 16 * 1024 * 1024;
-  EmitBudget output;
-  abc::StringBudget strings;
 };
 // Record-level admission for the value-tree route, not blanket source
 // admission for every instruction or method in an admitted profile.

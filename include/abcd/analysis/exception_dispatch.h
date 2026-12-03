@@ -1,6 +1,7 @@
 #ifndef ABCD_ANALYSIS_EXCEPTION_DISPATCH_H_
 #define ABCD_ANALYSIS_EXCEPTION_DISPATCH_H_
 
+#include "abcd/memory_limit.h"
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -44,7 +45,7 @@ struct ExceptionDispatch {
 struct DispatchBudget {
   // Additional peak storage owned by construction; the input body remains
   // caller-owned and immutable throughout this call.
-  std::size_t bytes = 64 * 1024 * 1024;
+  std::size_t bytes = kProcessMemoryBytes;
 };
 
 enum class DispatchError {

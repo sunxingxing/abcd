@@ -122,7 +122,7 @@ int main() {
     index.regions.push_back(region);
     const auto lookup =
         std::get<abc::MethodLookup>(abc::MethodLookup::Build(index.methods));
-    structure::RecordText text(file, header, {});
+    structure::RecordText text(file, header);
     std::ostringstream out;
     out << "{\"known_module\":true";
     abc::FrameLayout class_frame;
@@ -140,7 +140,7 @@ int main() {
     Check(json["class_sites"][3]["error"]["domain"] == "class_profile");
     auto v7_header = header;
     v7_header.profile = abc::ProfileId::kDynamic1301;
-    structure::RecordText v7_text(file, v7_header, {});
+    structure::RecordText v7_text(file, v7_header);
     std::ostringstream v7_out;
     v7_out << "{\"known_module\":true";
     structure::WriteClassSites(v7_text, index, lookup, caller, v7_out,
@@ -173,17 +173,6 @@ int main() {
     const auto invalid = nlohmann::json::parse(invalid_out.str());
     Check(invalid["class_sites"][2]["error"]["domain"] == "define");
     Check(invalid["class_sites"][3]["error"]["domain"] == "define");
-    structure::StructureBudget denied;
-    denied.heritage_bytes = 0;
-    structure::RecordText denied_text(file, header, denied);
-    std::ostringstream denied_out;
-    denied_out << "{\"limited\":true";
-    structure::WriteClassSites(denied_text, index, lookup, caller, denied_out,
-                               &class_frame);
-    denied_out << '}';
-    const auto denied_json = nlohmann::json::parse(denied_out.str());
-    Check(denied_json.contains("heritage_scan_error"));
-    Check(denied_json["class_sites"][1]["heritage"] == "unknown");
     Check(json["class_sites"][1]["properties"].size() == 1);
     Check(json["property_writes"].size() == 4);
     Check(json["property_writes"][3]["kind"] == "assignment");

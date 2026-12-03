@@ -176,7 +176,7 @@ std::variant<RecordSourceResult, InspectionError> BuildInspectedRecord(
     classes = &record_classes.emplace(std::move(*result));
   }
   return BuildRecordSource(file, header, index, lookup, *owner, *ready, *roles,
-      {}, identity, functions, classes, diagnostics, tools::ReportSlowMethod, nullptr, mode);
+      identity, functions, classes, diagnostics, tools::ReportSlowMethod, nullptr, mode);
 }
 
 int WriteInspectedRecord(std::ostream& output, const RecordSourceResult& built,

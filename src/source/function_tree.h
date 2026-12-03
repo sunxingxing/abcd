@@ -18,8 +18,8 @@ struct ConstructedFunction {
   std::uint64_t work = 0;
   // Absent only for explicitly partial trees; never fabricate correspondence.
   std::optional<TreeFlow> flow;
-  // Included in allocated_bytes, but the completed tree builder has released
-  // these allocations. The tree, correspondence and caller inputs stay live.
+  // Legacy charges retired at the assembly handoff. The syntax stays live
+  // and is no longer measured. RetainedBytes is not a resident size.
   std::size_t released_bytes = 0;
   [[nodiscard]] std::size_t RetainedBytes() const { return allocated_bytes - released_bytes; }
 };

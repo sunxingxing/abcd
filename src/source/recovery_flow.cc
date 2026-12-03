@@ -130,8 +130,7 @@ enum class ReadState : std::uint8_t {kUnseen,kPending,kDone};
 class FlowBuilder {
  public:
   FlowBuilder(const FunctionTree& tree,LegacyFlowProjection projection,analysis::SemanticBudget budget,RecoveryFlow storage)
-      : tree_(tree), projection_(projection), budget_(budget), memory_(budget_),
-        exits_(&memory_), tasks_(&memory_), child_scratch_(&memory_), seen_(&memory_), reads_(&memory_), read_states_(&memory_), initializers_(&memory_), catch_parameters_(&memory_), scope_lifetimes_(&memory_), statement_scopes_(&memory_), loop_entries_(&memory_), native_bindings_(&memory_), loop_members_(&memory_), member_next_(&memory_), loop_bodies_(&memory_), repeats_(&memory_), iteration_scopes_(&memory_), close_routes_(NativeCloseRouteLess{&budget_},&memory_), result_(std::move(storage)) {
+      : tree_(tree), projection_(projection), budget_(budget), close_routes_(NativeCloseRouteLess{&budget_}), result_(std::move(storage)) {
     precharged_storage_ = RetainedBytes(result_, 0) != 0;
     events_=std::move(result_.events);events_.clear();edges_=std::move(result_.edges);edges_.clear();
     definitions_=std::move(result_.definitions);definitions_.clear();references_=std::move(result_.references);references_.clear();
@@ -650,7 +649,7 @@ class FlowBuilder {
     // Verified allocation membership and successful state are separate from
     // the source marker. CellDeclarations established that marker while
     // matching the original control program, before any recovery projection.
-    std::pmr::vector<std::optional<analysis::EnvironmentId>> allocations(&memory_);
+    std::pmr::vector<std::optional<analysis::EnvironmentId>> allocations;
     if(result.original->environments) {
       budget_.Step(result.original->operations.size());allocations.resize(result.original->operations.size());
       for(const auto& item:result.original->environments->flow.allocations) {
@@ -658,8 +657,8 @@ class FlowBuilder {
         allocations[item.instruction]=item.environment;
       }
     }
-    std::pmr::vector<FlowUnitQuery> queries(&memory_);
-    std::pmr::vector<std::size_t> selected(&memory_);
+    std::pmr::vector<FlowUnitQuery> queries;
+    std::pmr::vector<std::size_t> selected;
     for(std::size_t i=0;i<cells.bindings.size();++i) {
       budget_.Step();result.original_cell_units[i].reset();const auto& cell=cells.bindings[i];
       RequireTree(cell.binding.value<result.bindings.size(),Error::kOwnership);
@@ -722,7 +721,7 @@ class FlowBuilder {
     }
     ClearAndResize(result.original_cell_references,cells.references.size());
     struct ReferenceSlot {std::optional<SymbolId> binding;std::optional<FlowReferenceId> current;};
-    std::pmr::vector<ReferenceSlot> reads(&memory_),writes(&memory_);
+    std::pmr::vector<ReferenceSlot> reads,writes;
     reads.resize(tree_.expressions.size());writes.resize(tree_.expressions.size());
     for (std::size_t i = 0; i < cells.references.size(); ++i) {
       const auto& reference = cells.references[i];
@@ -754,8 +753,8 @@ class FlowBuilder {
   void ProjectOriginalCatchUnits() {
     auto& result=result_;
     if(!result.original||result.original->catches.empty())return;
-    std::pmr::vector<FlowUnitQuery> queries(&memory_);
-    std::pmr::vector<std::size_t> definitions(&memory_);
+    std::pmr::vector<FlowUnitQuery> queries;
+    std::pmr::vector<std::size_t> definitions;
     for(std::size_t i=0;i<result.definitions.size();++i) {
       budget_.Step();auto& definition=result.definitions[i];
       if(!definition.original_catch)continue;
@@ -1083,7 +1082,7 @@ class FlowBuilder {
       result.original_actions[original.original.key.decision.value]=FlowOriginalAction{port.done,port.done,{port.thrown,port.finalizer}};
     }
     if (result.original && !result.original->class_initializations.empty()) {
-      std::pmr::vector<const FlowClassInitialization*> classes(&memory_);
+      std::pmr::vector<const FlowClassInitialization*> classes;
       budget_.Step(tree_.expressions.size());
       classes.resize(tree_.expressions.size());
       for (const auto& port : result.class_initializations) {
@@ -1481,7 +1480,7 @@ class FlowBuilder {
     // an unexposed environment earlier; these plain lexical reads/initializes
     // run no user code before publication. This models scalar epochs, not heap
     // allocation order or captured-cell equality. Never read from the new unit.
-    std::pmr::vector<FlowCapturedValue> inputs(&memory_);
+    std::pmr::vector<FlowCapturedValue> inputs;
     const auto start=New();auto previous=start;
     for(auto binding=loop_members_[loop.value];binding;binding=member_next_[binding->value]) {
       budget_.Step();const auto read=New({FlowEventKind::kCopyInput,*binding});
@@ -1509,7 +1508,7 @@ class FlowBuilder {
   }
   void ProjectedReads() {
     reads_.resize(tree_.expressions.size());read_states_.resize(tree_.expressions.size());
-    std::pmr::vector<ExprId> path(&memory_);
+    std::pmr::vector<ExprId> path;
     // Resolve replacement chains once, including forwarded copy RHSs. Arena
     // order is immaterial and each edge is visited once, not per affinity.
     for (std::size_t i=0;i<tree_.expressions.size();++i) {
@@ -1670,7 +1669,7 @@ class FlowBuilder {
             std::holds_alternative<ForOfStmt>(tree_.statements[destination->value].statement))stop=destination;
       }
       const auto pending=transfer.value_or(analysis::PendingCompletionKind::kReturn);
-      std::pmr::vector<StmtId> path(&memory_);
+      std::pmr::vector<StmtId> path;
       auto loop=context.iteration;auto continuation=target;
       while(loop && loop!=stop) {
         budget_.Step();RequireTree(loop->value<iteration_scopes_.size() &&
@@ -2568,7 +2567,7 @@ class FlowBuilder {
   std::optional<StmtId> current_owner_;
   bool current_entry_evaluation_=false;
   std::vector<std::optional<analysis::OpId>> parameter_guards_;
-  const FunctionTree& tree_;LegacyFlowProjection projection_;TreeCheckBudget budget_;RecoveryScratch memory_;
+  const FunctionTree& tree_;LegacyFlowProjection projection_;TreeCheckBudget budget_;
   std::vector<FlowEvent> events_;std::vector<FlowEdge> edges_;
   std::vector<std::optional<FlowStatementAction>> statement_actions_;
   std::vector<std::optional<FlowOriginalAction>> statement_notifications_;
@@ -2864,7 +2863,7 @@ void IndexOriginalEvaluationDemand(RecoveryFlow& flow, TreeCheckBudget& budget) 
     }
   }
   if (!exceptional) return;
-  RecoveryScratch memory(budget);
+  auto& memory = *std::pmr::new_delete_resource();
   std::pmr::vector<std::uint8_t> points(flow.events.size(), 0, &memory);
   budget.Step(points.size());
   for (const auto point : flow.original_exception_evaluations) {
@@ -2969,7 +2968,7 @@ void EditFlowEdgeActivity(RecoveryFlow& flow, std::span<const FlowEdgeActivity> 
     auto operator<=>(const RowEdit&) const = default;
   };
   struct LinkWrite { FlowLink* target; FlowLink value; };
-  RecoveryScratch memory(budget);
+  auto& memory = *std::pmr::new_delete_resource();
   std::array<RowEdit,2> single_rows{};
   std::array<LinkWrite,4> single_writes{};
   std::pmr::vector<RowEdit> rows(&memory);

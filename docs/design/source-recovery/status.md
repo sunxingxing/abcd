@@ -5,6 +5,48 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 去掉 record 固定额度和重复计量（2026-12-03，迁移中）
+
+- 原因与适用范围。3210827 的 `queryRecentDock` 在相位调用分析中为 637 个块建立引用位置索引，
+  申请 17,836 字节时旧阶段余额只剩 2,479 字节。余额由估算累减，不能据此推断进程内存不足。
+  [相位选择](../../../src/source/phase_selection_operands.cc)的临时索引现在由普通容器持有。
+  所有调用方共用同一份索引，未新增图、求解、重试或按函数数目放大的额度。
+  [组合测试](../../../tests/unit/source/phase_composition_test.cc)覆盖顺逆编号、深链与环拒绝。
+- 共用机制。[record 输出](../../../src/source/record_tree.cc)、脚本、CommonJS 均取消
+  `RecordProgramBudget`。删除预打印、借用树登记、整棵树容量遍历和位置映射预遍历。
+  保留闭包等语义条件改变时的重试。字符串转义单遍写入。结构输出、模块导入拼写和
+  [路径规划](../../../src/structure/record_path.cc)不再按容器容量扣费。保留名称冲突、路径长度、
+  写入失败和整数边界检查。输出队列按实际缓冲容量背压。
+- 同类场景。移除 `RecoveryScratch` 的逐分配扣费及释放退款。活跃绑定的稠密或稀疏表示
+  只取决于输入规模。保留真正的容器析构、图版本和编辑失败回滚。
+  [流测试](../../../tests/unit/source/recovery_flow_test.cc)覆盖可观察写入和拓扑回滚，
+  [调用测试](../../../tests/integration/joint_selection_call.cc)检查增大借用树容量后映射不变，
+  [路径测试](../../../tests/unit/structure/record_path_test.cc)覆盖 200、201 到 65,536 条记录和冲突。
+- [进程限制](../../../include/abcd/process_memory.h)对所有 worker 合计检查历史峰值 RSS，
+  阈值 1,000,000,000 字节。沿用函数检查点和 record 边界，进程共享采样间隔 10 ms，
+  发布前再检查。Linux 另有地址空间软限制，macOS 协作检查可能在瞬时越界之后才终止。
+  [管线测试](../../../tests/unit/tools/record_pipeline_test.cc)检查进程错误跨 worker 传播。
+  不新增隔离进程。函数仍在 1 秒告警，超过 2 秒只停止当前函数。
+- 未完成。底层解码、SSA 与异常分析、函数家族、树校验和嵌套打印仍有局部计量。
+  部分旧接口的默认字节上限暂统一到进程阈值，仍可能按估算提前拒绝。
+  后续删除这些计量时要保留计时轮询、实际所有权释放、输入边界与独立语义校验。
+  历史诊断中的局部字节和工作量不可当作 RSS 或实际执行时间。
+
+- Release 对照基线 `fb2d0d2c5`，均用 8 worker、诊断制品和性能摘要。各一次，不据此承诺固定提速。
+  [启动器](../../../artifacts/decompile/process-only/page-final-compare.log) 5,731 条，
+  完整 5,693 → 5,695，新增 3210827 和 5081953，原源码及两类位置映射逐字节一致。
+  墙钟 63.25 → 51.92 秒，峰值 RSS 316,358,656 → 326,107,136 字节。
+  [big.abc](../../../artifacts/decompile/process-only/big-final-compare.log) 13,974 条状态不变，
+  13,962 完整和 1 份未完成源码、两类位置映射逐字节一致。两包元数据和声明也逐字节一致。
+  墙钟 149.58 → 128.12 秒，峰值 RSS 460,767,232 → 461,225,984 字节。
+  源码投影构图计数 736,404 → 618,287，活跃性求解 966,622 → 822,742。
+  未跑全语料。两包都未达到瞬时超限，进程越界分支用注入数值测试。
+- [主测试](../../../artifacts/build/process-only/last-test.log) 18/19，
+  [扩展测试](../../../artifacts/build/process-only/extra.log) 14/14，另通过 Node 全 UTF-16 转义。
+  唯一失败为 phased_literal_test，旧版和新版均在 Dynamic1202 的 kAllPathBarrier
+  取 EvaluationFailure 时实际得到 EvaluationPlan。保留断言，另需审查屏障语义。
+  [基线栈](../../../artifacts/build/process-only/old-test.log)和[当前栈](../../../artifacts/build/process-only/final-debug.log)。
+
 ## 仓内 3210827 · 复用实参证明的存储（2026-12-03）
 
 - `queryRecentDock`（3212413）原来在分相实参阶段为全部 318 条操作申请 6,360 字节

@@ -1,6 +1,7 @@
 #ifndef ABCD_ANALYSIS_DOMINATORS_H_
 #define ABCD_ANALYSIS_DOMINATORS_H_
 
+#include "abcd/memory_limit.h"
 #include <optional>
 #include <span>
 #include <utility>
@@ -38,7 +39,7 @@ enum class DominatorError {
   kResourceLimit
 };
 struct DominatorBudget {
-  std::size_t bytes = 64 * 1024 * 1024;
+  std::size_t bytes = kProcessMemoryBytes;
   // Existing input analyzers retain their historical allowance when absent.
   // Working-IR verification supplies its remaining shared work quota.
   std::optional<std::uint64_t> work;
