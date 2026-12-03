@@ -92,27 +92,36 @@ class ExpressionCatches {
       budget.Step(); native |= object.form == LiteralForm::kExpression;
     }
     if (!native) return;
-    TreeCheckBudget census(budget.Remaining());
-    const auto events = BuildLiteralEventView(graph, plan, census);
-    budget.Charge(census.Bytes(), census.Work());
-    for (const auto& event : events.events) {
-      budget.Step();
-      if (!event || !event->exception_exit) continue;
-      if (literals_.empty()) {
-        budget.Array(literals_, graph.ops.size());
-        // Intern once: a large representative snapshot must not be scanned
-        // again for every member or later consumer of its initializer.
-        if (plan.exceptions && !plan.exceptions->slots.empty()) {
-          TreeCheckBudget copies(budget.Remaining());
-          snapshots_ = IndexExceptionSnapshots(graph, plan, copies);
-          budget.Charge(copies.Bytes(), copies.Work());
+    std::size_t event_bytes;
+    {
+      TreeCheckBudget census(budget.Remaining());
+      const auto events = BuildLiteralEventView(graph, plan, census);
+      event_bytes = events.events.capacity() * sizeof(events.events.front());
+      budget.Charge(census.Bytes(), census.Work());
+      budget.Release(census.Bytes() - event_bytes);
+      for (const auto& event : events.events) {
+        budget.Step();
+        if (!event || !event->exception_exit) continue;
+        if (literals_.empty()) {
+          budget.Array(literals_, graph.ops.size());
+          // Intern once: a large representative snapshot must not be scanned
+          // again for every member or later consumer of its initializer.
+          if (plan.exceptions && !plan.exceptions->slots.empty()) {
+            TreeCheckBudget copies(budget.Remaining());
+            snapshots_ = IndexExceptionSnapshots(graph, plan, copies);
+            const auto retained = snapshots_.capacity() * sizeof(snapshots_.front());
+            budget.Charge(copies.Bytes(), copies.Work());
+            budget.Release(copies.Bytes() - retained);
+          }
         }
+        auto& signature = literals_[event->allocation.value];
+        if (!signature.thrower) signature.thrower = event->operation;
+        else if (signature.uniform)
+          signature.uniform = SameThrowState(*signature.thrower, event->operation);
       }
-      auto& signature = literals_[event->allocation.value];
-      if (!signature.thrower) signature.thrower = event->operation;
-      else if (signature.uniform)
-        signature.uniform = SameThrowState(*signature.thrower, event->operation);
     }
+    // Only the catch signature and interned snapshot IDs survive the census.
+    budget.Release(event_bytes);
   }
   bool MayThrow(OpId op) const {
     return LiteralThrower(op).has_value() || EvaluationMayThrow(graph_, plan_, op);

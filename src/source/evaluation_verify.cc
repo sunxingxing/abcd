@@ -477,7 +477,8 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
           literal_allocations[i] = 1;
         }
       }
-      admit(arm_budget.Bytes(), 1);
+      // The independent arm proof needs its full peak. Only writes into
+      // the existing pin and allocation columns outlive this replay.
       step(arm_budget.Work());
     }
     // Recompute actual observations after identity projection, including uses
@@ -514,11 +515,14 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     std::vector<std::optional<analysis::UseId>> phi_inputs;
     if (plan.phis) {
       TreeCheckBudget phi_budget({bytes, work});
-      const auto literal_ends = plan.literals ? IndexPhiLiteralEnds(graph, *plan.literals, phi_budget) :
-          std::vector<std::optional<analysis::OpId>>{};
-      phi_inputs = IndexPhiExpressionInputs(graph, *plan.phis, module_index.peers, literal_ends,
-          phi_budget, plan.aliases, &plan, exception_regions);
-      admit(phi_budget.Bytes(), 1); step(phi_budget.Work());
+      {
+        const auto literal_ends = plan.literals ? IndexPhiLiteralEnds(graph, *plan.literals, phi_budget) :
+            std::vector<std::optional<analysis::OpId>>{};
+        phi_inputs = IndexPhiExpressionInputs(graph, *plan.phis, module_index.peers, literal_ends,
+            phi_budget, plan.aliases, &plan, exception_regions);
+      }
+      admit(phi_inputs.capacity(), sizeof(std::optional<analysis::UseId>));
+      step(phi_budget.Work());
     }
     TreeCheckBudget logical_budget({bytes, work});
     const auto logical_inputs = FindLogicalLeftInputs(graph, plan, logical_budget);

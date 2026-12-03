@@ -97,13 +97,10 @@ bool PhaseCorridors::Event(const ValueOp& op, const OpEvaluation& placement) {
 PhaseCorridors::PhaseCorridors(const ValueProgram& graph, const EvaluationPlan& plan, PhaseBudget& budget,
     PhaseLiteralIntervals literals, CheckedReadFusion checked)
     : graph_(graph), plan_(plan), budget_(budget), checked_(checked) {
-  std::vector<std::size_t> incoming;
-  std::vector<std::optional<EdgeId>> next;
-  std::vector<std::uint8_t> previous, copied;
-  budget.Array(incoming, graph.blocks.size()); budget.Array(next, graph.blocks.size());
-  budget.Array(previous, graph.blocks.size()); budget.Array(positions_, graph.blocks.size());
-  budget.Array(copied, graph.edges.size()); budget.Array(uses_, graph.values.size());
-  budget.Array(exits_, graph.ops.size()); budget.Array(throws_, graph.ops.size());
+  budget.Array(positions_, graph.blocks.size());
+  budget.Array(uses_, graph.values.size());
+  budget.Array(exits_, graph.ops.size());
+  budget.Array(throws_, graph.ops.size());
   budget.Array(staged_, plan.exceptions ? plan.exceptions->slots.size() : 0);
   if (literals == PhaseLiteralIntervals::kInclude && plan.literals) {
     budget.Array(literal_ends_, graph.ops.size());
@@ -141,54 +138,67 @@ PhaseCorridors::PhaseCorridors(const ValueProgram& graph, const EvaluationPlan& 
       module_peers_[module.pair.guard->value] = module.pair.read;
     }
   }
-  for (const auto& edge : graph.edges) { budget.Step(); ++incoming[edge.target.value]; }
-  for (std::size_t b = 0; b < graph.blocks.size(); ++b) {
-    budget.Step(); const auto& block = graph.blocks[b];
-    std::optional<EdgeId> edge;
-    std::size_t count = 0;
-    for (std::size_t e = block.first_edge.value; e < std::size_t(block.first_edge.value) + block.edge_count; ++e) {
-      budget.Step(); if (graph.edges[e].kind == FlowEdgeKind::kException) continue;
-      ++count; edge = EdgeId{static_cast<std::uint32_t>(e)};
+  const auto retained = budget.ActiveBytes();
+  {
+    std::vector<std::size_t> incoming;
+    std::vector<std::optional<EdgeId>> next;
+    std::vector<std::uint8_t> previous, copied;
+    budget.Array(incoming, graph.blocks.size());
+    budget.Array(next, graph.blocks.size());
+    budget.Array(previous, graph.blocks.size());
+    budget.Array(copied, graph.edges.size());
+    for (const auto& edge : graph.edges) { budget.Step(); ++incoming[edge.target.value]; }
+    for (std::size_t b = 0; b < graph.blocks.size(); ++b) {
+      budget.Step(); const auto& block = graph.blocks[b];
+      std::optional<EdgeId> edge;
+      std::size_t count = 0;
+      for (std::size_t e = block.first_edge.value; e < std::size_t(block.first_edge.value) + block.edge_count; ++e) {
+        budget.Step(); if (graph.edges[e].kind == FlowEdgeKind::kException) continue;
+        ++count; edge = EdgeId{static_cast<std::uint32_t>(e)};
+      }
+      if (count != 1 || graph.phases[b].phase == ExceptionPhase::kCatch) continue;
+      const auto& flow = graph.edges[edge->value];
+      if (flow.kind != FlowEdgeKind::kFallthrough || incoming[flow.target.value] != 1 ||
+          graph.phases[flow.target.value].phase == ExceptionPhase::kCatch) continue;
+      next[b] = edge; previous[flow.target.value] = 1;
     }
-    if (count != 1 || graph.phases[b].phase == ExceptionPhase::kCatch) continue;
-    const auto& flow = graph.edges[edge->value];
-    if (flow.kind != FlowEdgeKind::kFallthrough || incoming[flow.target.value] != 1 ||
-        graph.phases[flow.target.value].phase == ExceptionPhase::kCatch) continue;
-    next[b] = edge; previous[flow.target.value] = 1;
-  }
-  if (plan.exceptions) {
-    for (std::size_t b = 0; b < plan.phis->bundles.size(); ++b) {
-      budget.Step(); const auto& placement = plan.exceptions->placements[b];
-      if (const auto* normal = std::get_if<NormalCopies>(&placement))
-        copied[normal->edge.value] = !plan.phis->bundles[b].schedule.steps.empty();
-      if (const auto* raised = std::get_if<ThrowCopies>(&placement)) throws_[raised->operation.value] = b;
+    if (plan.exceptions) {
+      for (std::size_t b = 0; b < plan.phis->bundles.size(); ++b) {
+        budget.Step(); const auto& placement = plan.exceptions->placements[b];
+        if (const auto* normal = std::get_if<NormalCopies>(&placement))
+          copied[normal->edge.value] = !plan.phis->bundles[b].schedule.steps.empty();
+        if (const auto* raised = std::get_if<ThrowCopies>(&placement)) throws_[raised->operation.value] = b;
+      }
+    }
+    // Roots have no eligible predecessor. A closed cycle stays unindexed.
+    std::size_t effect_base = 0;
+    for (std::size_t root = 0; root < graph.blocks.size(); ++root) {
+      budget.Step(); if (previous[root]) continue;
+      PhasePosition pos{WorkBlockId{static_cast<std::uint32_t>(root)}};
+      pos.effect_base = effect_base;
+      auto b = root;
+      for (;;) {
+        budget.Step();
+        if (positions_[b].head) throw EvaluationError::kInvalidGraph;
+        positions_[b] = pos;
+        const auto& block = graph.blocks[b];
+        for (std::size_t o = block.first_op.value; o < std::size_t(block.first_op.value) + block.op_count; ++o) {
+          budget.Step(); pos.effects += Event(graph.ops[o], plan.operations[o]);
+        }
+        if (!next[b]) break;
+        pos.copies += copied[next[b]->value]; ++pos.order;
+        b = graph.edges[next[b]->value].target.value;
+      }
+      effect_base += pos.effects + 1;
     }
   }
+  // The corridor coordinates own the result; none of the traversal columns
+  // survive into the snapshot or expression proofs that consume them.
+  budget.Release(budget.ActiveBytes() - retained);
   if (plan.exception_stage_domain == ExceptionStageDomain::kUniform) {
     TreeCheckBudget snapshots(budget.Remaining());
     snapshots_ = IndexExceptionSnapshots(graph, plan, snapshots);
     budget.Charge(snapshots.Bytes(), snapshots.Work());
-  }
-  // Roots have no eligible predecessor. A closed cycle stays unindexed.
-  std::size_t effect_base = 0;
-  for (std::size_t root = 0; root < graph.blocks.size(); ++root) {
-    budget.Step(); if (previous[root]) continue;
-    PhasePosition pos{WorkBlockId{static_cast<std::uint32_t>(root)}};
-    pos.effect_base = effect_base;
-    auto b = root;
-    for (;;) {
-      budget.Step();
-      if (positions_[b].head) throw EvaluationError::kInvalidGraph;
-      positions_[b] = pos;
-      const auto& block = graph.blocks[b];
-      for (std::size_t o = block.first_op.value; o < std::size_t(block.first_op.value) + block.op_count; ++o) {
-        budget.Step(); pos.effects += Event(graph.ops[o], plan.operations[o]);
-      }
-      if (!next[b]) break;
-      pos.copies += copied[next[b]->value]; ++pos.order;
-      b = graph.edges[next[b]->value].target.value;
-    }
-    effect_base += pos.effects + 1;
   }
   for (std::size_t i = 0; i < graph.exceptional_exits.size(); ++i) {
     budget.Step(); exits_[graph.exceptional_exits[i].op.value] = i;

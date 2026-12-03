@@ -5,6 +5,58 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内 5081953 · 归还异常表达式复验的临时存储（2026-12-03）
+
+- `SCBFloatManager` 5090767 的异常控制校验已通过。捕获异常的调用栈将
+  本轮首拒定位到构建绑定前的独立求值校验，检查字面量实际异常边时申请
+  `LiteralEvent` 列失败。异常语义和绑定本身尚未进入拒绝。
+- 普通后继、复制边与前驱遍历列在计算路径坐标后销毁。字面量异常校验
+  归还所有权分析的临时列，并在完成签名归纳后归还事件视图。内层仍按
+  原条件证明各字面量的事件、异常出口和快照，峰值和累计工作仍计费。
+  使用同一阶段分析的其他求值和构树路径也使用相同的容量生命周期。
+- 仅该改动的 8 worker 对照覆盖 6,795 条记录。状态、清单、6,692 份
+  已发布源码及已计数的构图和求解调用一致，5081953 仍报容量不足。
+  仓内整包耗时 61.407→67.347 秒，峰值 RSS
+  316,751,872→324,288,512 字节。精确容量测试证明后续复验可在旧峰值
+  内使用已销毁遍历列的空间；短容量、异常快照和不同处理器反例继续通过。
+  `suspension_operands_test` 第 93 行断言和
+  `phased_module_literal_source_test` 的 `bad_variant_access` 在换回
+  基线的两个相关目标文件后同样复现。
+  [字面量事件首拒](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/scb-evaluation-replay-stack-0e531c9e9/trace.log) ·
+  [单独改动对照](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-corridor-scratch-fddb107d9/summary.json)
+- 与求值复验的臂和 Phi 生命周期修复同时运行时，5090767 通过绑定
+  计划所需的求值重放和表达式树构建。新增一次树校验，下一处拒绝来自
+  `RetainOriginalFlow` 申请 `OriginalOperation` 列，记录仍报容量不足。
+  接续检查需要确认哪些原流事实必须跨函数图释放边界保留。
+  [下一处首拒](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-evaluation-lifetimes-2a2324fd5/scb-replay-lldb.log)
+
+## 仓内 3210827 · 归还求值复验的字面量臂和 Phi 临时量（2026-12-03）
+
+- `insertIntoSmartDock` 3212917 进入独立求值重放时，字面量臂复验峰值
+  为 388,594 字节。该方法无被接纳的臂输入，复验退出后没有该阶段存储。
+  Phi 输入复验使用 111,974 字节，退出后只持有 7,936 字节的真实输入列。
+  两次查找的累计用量此前继续扣作活跃容量，使首次选择重放只剩 349,415
+  字节，谓词效果顺序查询实际分到 105,670 字节。
+- 复验照常检查原臂、Phi 输入和各自真实峰值。字面量臂阶段只修改调用方
+  的原有 pin 与分配列；Phi 阶段临时的字面量末端退出后计入实际输入列。
+  两阶段所有工作保持累加。本修复可用于普通和分相值流，同一阶段的独立
+  语义检查和短额度拒绝继续有效。
+- 以谓词复用合入后的 `fddb107d9` 为基线做 8 worker 定向。
+  3212917 通过候选求值和独立重放，下一拒绝为 `FunctionTreeError::kResourceLimit`。
+  其余七条清单一致。新增到达阶段发生 11 次效果顺序、控制验证、构树与
+  树校验各 1 次。投影、关闭和端口不变，候选峰值 RSS 196,296,704 字节。
+  `phase_composition_test`、三个容量/可用性模式和九个源码行为回归通过。
+  [物理容量定位](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/smart-dock-3212917-verify-grant.log) ·
+  [8 worker 定向](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/smart-dock-verify-lifetimes-comparison.json) ·
+  [固定测试](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/evaluation-verify-lifetimes-tests.log)
+- 主线组合构建 15 项定向 CTest 通过。8 worker 对照覆盖 6,795 条记录，
+  仅 3210827 的失败详情向后移动。6,692 份源码和两类位置映射逐字节
+  一致。整包 61.050 秒，峰值 RSS 302,678,016 字节。相对仅修字面量
+  异常校验生命周期的候选，新增 11 次效果顺序查询、1 次控制校验、
+  1 次构树和 2 次树校验，来自两个记录到达了后续阶段；投影和两项
+  关闭求解调用一致。
+  [主线组合对照](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-evaluation-lifetimes-2a2324fd5/summary.json)
+
 ## 仓内 3210827 · 共享嵌套选择的谓词所有权（2026-12-03）
 
 - `insertIntoSmartDock` 3212917 两次进入嵌套分支发现时，各自已经
