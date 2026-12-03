@@ -5,6 +5,29 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内第 17 个动态 ABC · PlayCacheDataReader 的终止 try（2026-12-04）
+
+- `221847` 完整恢复。方法 `222387` 的原生循环耗尽后通往 PC 707，
+  提前读取的分支进入保护体和处理器均正常终止的 `try`。该包装没有正常
+  续接端口，原先仍被当成第二个循环出口。异常循环发现借用已有端口表，
+  将它作为终止分支交给原来的全来路归属检查。发布图和关闭的原始完成方式
+  保留既有核对。[共性审计](shape-restrictions-audit.md#2026-12-04-循环内完全终止的异常区域)。
+- SDK API 12/18 O0/O2 的终止及继续 `try` 夹具均完整反编译并回编译。
+  480 组 SDK 反汇编回放逐项核对正常耗尽、关闭异常与处理器的执行顺序。
+  [9 项定向测试](../../../artifacts/decompile/repo-order-after-debugutils/PlayCacheDataReader-ctest-final.log)
+  全通过。
+- [8 worker 整文件对照](../../../artifacts/decompile/repo-order-after-debugutils/PlayCacheDataReader-file-compare.log)
+  覆盖 442 条记录，完整 428 → 429、拒绝 2 → 1、仅结构 12。原有 428
+  份源码、位置映射、声明和元数据逐字节一致。单轮耗时 0.959 → 1.027 秒，
+  峰值 RSS 122,880,000 → 122,470,400 字节。源码投影 11,176 → 11,263，
+  关闭求解 102 → 106，完成端口求解 8 次保持一致。
+- [8 worker modules.abc 整包](../../../artifacts/decompile/repo-order-after-debugutils/PlayCacheDataReader-modules-compare.log)
+  的 13,964 份完整源码、1 份部分源码、两套位置映射、声明和元数据逐字节
+  一致。源码投影 618,532、关闭求解 6,235、完成端口求解 488 次均未变。
+  单轮耗时 55.418 → 54.570 秒，峰值 RSS 583,548,928 → 588,447,744 字节。
+- 此输入的下一条拒绝为 `257310` `EaseFunction.generateBezier`，方法
+  `257725` 在树结构验证阶段失败。
+
 ## 仓内第 17 个动态 ABC · MusicPreferenceManager 的枚举续接（2026-12-04）
 
 - 记录 `152242` 完整恢复，方法 `152600` 的内层 `for…in` 在捕获异常后继续推进。

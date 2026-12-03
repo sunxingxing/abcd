@@ -37,6 +37,108 @@ function checkArkSource(file, output, run, name) {
   }
 }
 
+function observeTryCorridor(run, values, selected, fault) {
+  const events = [];
+  const consumeError = {}, closeError = {}, recoveryError = {}, entryError = {};
+  const nameOf = error => error === consumeError ? 'consume error' :
+    error === closeError ? 'close error' : error === recoveryError ? 'recovery error' :
+    error === entryError ? 'entry error' : error?.name;
+  const iterable = {[Symbol.iterator]() {
+    assert.equal(this, iterable);
+    events.push('acquire');
+    if (fault === 'acquire') throw entryError;
+    let index = 0;
+    const iterator = {
+      next() {
+        assert.equal(this, iterator);
+        events.push('advance');
+        if (fault === 'advance') throw entryError;
+        return index < values.length ? {value: values[index++], done: false} : {done: true};
+      },
+      get return() {
+        events.push('read return');
+        if (fault === 'close getter') throw closeError;
+        if (fault === 'missing return') return undefined;
+        return function () {
+          assert.equal(this, iterator);
+          events.push('close');
+          if (fault === 'close call' || fault === 'recovery') throw closeError;
+          return fault === 'primitive return' ? 0 : {};
+        };
+      },
+    };
+    return iterator;
+  }};
+  const select = value => {
+    events.push(['select', value]);
+    if (fault === 'select') throw entryError;
+    return value === selected;
+  };
+  const consume = value => {
+    events.push(['consume', value]);
+    if (fault === 'consume') throw consumeError;
+    return value;
+  };
+  const recover = error => {
+    events.push(['recover', nameOf(error)]);
+    if (fault === 'recovery' && error) throw recoveryError;
+    return error ? -1 : -2;
+  };
+  try { return {events, value: run(iterable, select, consume, recover)}; }
+  catch (error) {
+    if (error instanceof assert.AssertionError) throw error;
+    return {events, thrown: nameOf(error)};
+  }
+}
+
+function checkTerminalTryCorridors() {
+  let comparisons = 0;
+  for (const terminal of [true, false]) {
+    const variant = terminal ? 'terminal-try' : 'continuing-try';
+    const input = join(directory, variant + '.js');
+    writeFileSync(input, `export function run(input, select, consume, recover) {
+      for (const item of input) {
+        if (!select(item)) continue;
+        try { return consume(item); }
+        catch (error) { ${terminal ? 'return ' : ''}recover(error); }
+      }
+      return recover();
+    }`);
+    for (const api of [12, 18]) for (const level of [0, 2]) {
+      const label = `${variant}-API${api}-O${level}`;
+      const output = join(directory, label), abc = output + '.abc';
+      const flags = ['--module', '--merge-abc', `--target-api-version=${api}`, `--opt-level=${level}`];
+      execFileSync(compiler, [...flags, '--extension=js', `--output=${abc}`, input]);
+      execFileSync(structure, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const [record] = manifest.records.filter(entry => entry.source_status !== 2);
+      assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
+      assert.equal(record.source_language, 'arkts', label);
+      const roundtrip = output + '-roundtrip.abc';
+      execFileSync(compiler, [...flags, '--extension=ts', `--output=${roundtrip}`, join(output, record.source)]);
+      if (!disassembler) continue;
+      const replay = binary => {
+        const file = binary + '.pa';
+        execFileSync(disassembler, ['--verbose', binary, file]);
+        return sdkFixtureReplay(readFileSync(file, 'utf8'));
+      };
+      const before = replay(abc), after = replay(roundtrip);
+      for (const values of [[], [1, 2]]) for (const selected of [1, 2, 3]) {
+        for (const fault of ['none', 'acquire', 'advance', 'select', 'consume', 'missing return', 'close getter',
+                             'close call', 'primitive return', 'recovery']) {
+          const args = [values, selected, fault];
+          assert.deepEqual(observeTryCorridor(after, ...args), observeTryCorridor(before, ...args),
+            `${label} ${JSON.stringify(args)}`);
+          ++comparisons;
+        }
+      }
+      assert.ok(observeTryCorridor(after, [1, 2], 1, 'close call').events
+        .some(event => Array.isArray(event) && event[0] === 'recover' && event[1] === 'close error'), label);
+    }
+  }
+  if (disassembler) console.log(`${comparisons} terminal and continuing try replay comparisons`);
+}
+
 function observeNestedClose(run, fault) {
   const events = [];
   const saved = {};
@@ -319,6 +421,7 @@ async function checkImportsInsideIterators() {
 }
 
 try {
+  checkTerminalTryCorridors();
   for (const {name, body, ark = false, outer = false} of cases) {
     const loop = `for (const x of iterable) { ${body} }`;
     const implementation = outer ? `try { ${loop} } catch (error) { report(undefined, error); }` : loop;

@@ -83,6 +83,14 @@ class Composition {
         // Discovery adds try summaries, not new completion semantics. Preserve
         // abrupt terminals so shared exit-arm ownership includes return/throw.
         nodes[n].termination = block.termination;
+        if (const auto* wrapper = std::get_if<TryControlUnit>(&t_.mapping.units[n]);
+            wrapper && t_.ports[wrapper->region.value].empty()) {
+          // A wrapper without a normal port ends this exit corridor. Allow the
+          // loop that owns its only entry to adopt it with both arms intact.
+          // The published control and each original completion keep their
+          // existing classifications.
+          nodes[n].termination = ControlTermination::kAbrupt;
+        }
         nodes[n].completion = block.completion;
         nodes[n].prefix = block.prefix;
         nodes[n].acquires_iterator = block.acquires_iterator;

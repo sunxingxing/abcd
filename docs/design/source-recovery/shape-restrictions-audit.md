@@ -1,5 +1,26 @@
 # 按用户要求进行的恢复条件审计
 
+## 2026-12-04 循环内完全终止的异常区域
+
+1. [首拒追踪](../../../artifacts/decompile/repo-order-after-debugutils/PlayCacheDataReader-control.log)中，
+   `PlayCacheDataReader.readDataSync` 的循环在 PC 210 开始推进，耗尽后到达
+   PC 707。命中区间后的读文件路径进入 `try`，保护体和处理器均以返回结束。
+   关闭协议的完成端口已经证明，控制发现仍将这个没有正常端口的包装当成
+   第二个续接，导致 `ControlError::kLoopExits`。
+2. [独立 SDK 夹具](../../../tests/integration/for_of_close_reentry.mjs)的保护体和 catch
+   均返回。API 18 的 O0/O2 在基线复现同一拒绝。catch 处理后继续循环的近邻
+   有正常端口，基线已支持。无迭代器的计数循环也走通。catch 改为抛出时，
+   目前在更早的关闭证明处拒绝，独立于本次布局。
+3. 现有退出归属允许一个循环接管所有普通来边都属于该循环的终止分支。
+   无正常端口的 `try` 满足终止条件。存在正常端口、外部来路或不同所有者
+   时，仍由原来的端口和入口检查阻止接管。
+   480 组 SDK 原始和回编译字节码回放覆盖 SDK API 12/18、O0/O2、
+   正常耗尽、跳过、关闭出错、处理器再抛出、获取和推进异常。
+   回放解释 SDK 反汇编，未在 Ark VM 上执行。
+4. [异常循环合成](../../../src/source/exception_loops.cc)消费已有的异常区域出口表，
+   只给既有临时发现视图标注终止事实。保护体、处理器、发布图和关闭的原始
+   完成方式继续独立检查。未增加图、复制或求解阶段。
+
 ## 2026-12-04 属性枚举中 catch 后继续循环
 
 1. `MusicPreferenceManager.init`（`152600`）有两层属性枚举。内层循环体异常后
