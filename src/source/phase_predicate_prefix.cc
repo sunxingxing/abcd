@@ -165,9 +165,22 @@ static PhasePredicatePrefixes IndexPhasePredicate(const analysis::ValueProgram& 
       std::vector<std::uint8_t> candidates, foreign;
       std::vector<OpId> queue;
       struct PhiOwner { OpId branch; ValueId merged; bool copies; };
+      // Scalar discovery has neither kind of enclosure. Allocate each index
+      // only when the supplied regions publish its first actual owner.
       std::vector<std::optional<OpId>> enclosures;
       std::vector<std::optional<PhiOwner>> phi_owners;
-      budget.Array(enclosures, graph.ops.size()); budget.Array(phi_owners, graph.edges.size());
+      const auto remember_enclosure = [&](OpId root, OpId branch) {
+        if (enclosures.empty()) budget.Array(enclosures, graph.ops.size());
+        enclosures[root.value] = branch;
+      };
+      const auto remember_phi = [&](EdgeId edge, PhiOwner owner) {
+        if (phi_owners.empty()) budget.Array(phi_owners, graph.edges.size());
+        phi_owners[edge.value] = owner;
+      };
+      const auto phi_at = [&](EdgeId edge) -> const PhiOwner* {
+        if (phi_owners.empty() || !phi_owners[edge.value]) return nullptr;
+        return &*phi_owners[edge.value];
+      };
       // An exclusively used RHS prefix belongs to its own scalar test. Shared
       // retained inputs still use the enclosing selection's existing ownership.
       // Compute this partition before enclosure substitution, with the same
@@ -206,17 +219,17 @@ static PhasePredicatePrefixes IndexPhasePredicate(const analysis::ValueProgram& 
       for (const auto& region : regions) {
         budget.Step();
         for (const auto& condition : region.conditions) {
-          budget.Step(); enclosures[roots[condition.branch.value].value] = region.branch;
-          if (condition.shared_input) phi_owners[condition.shared_input->value] = PhiOwner{region.branch, region.merged, false};
+          budget.Step(); remember_enclosure(roots[condition.branch.value], region.branch);
+          if (condition.shared_input) remember_phi(*condition.shared_input, {region.branch, region.merged, false});
         }
         for (const auto* arm : {&region.right, region.consequent ? &*region.consequent : nullptr}) {
           budget.Step(); if (!arm) continue;
           const auto* value = std::get_if<ValueId>(arm);
           const auto* origin = value ? std::get_if<OpResult>(&graph.values[value->value].origin) : nullptr;
-          if (origin) enclosures[roots[origin->op.value].value] = region.branch;
+          if (origin) remember_enclosure(roots[origin->op.value], region.branch);
         }
         for (const auto input : {region.keep_input, region.evaluate_input}) {
-          budget.Step(); if (input) phi_owners[input->value] = PhiOwner{region.branch, region.merged, region.copy_arms};
+          budget.Step(); if (input) remember_phi(*input, {region.branch, region.merged, region.copy_arms});
         }
       }
       budget.Array(heads, graph.ops.size()); budget.Array(destinations, graph.ops.size());
@@ -264,10 +277,11 @@ static PhasePredicatePrefixes IndexPhasePredicate(const analysis::ValueProgram& 
           const auto root = roots[owner->value];
           if (root == source && GuardedInput(plan, root) && GuardedPeer(plan, root) == *owner) continue;
           const auto execution = regions.empty() ? root : PhasePredicateExecutionRoot(graph, plan, roots, root);
-          target = !conditional.empty() && conditional[source.value] ? execution : enclosures[execution.value].value_or(execution);
+          target = enclosures.empty() || (!conditional.empty() && conditional[source.value]) ? execution :
+              enclosures[execution.value].value_or(execution);
         } else if (use.role == OperandRole::kPhiInput && use.incoming) {
           if (const auto* edge = std::get_if<EdgeId>(&*use.incoming)) {
-            const auto& owner = phi_owners[edge->value];
+            const auto* owner = phi_at(*edge);
             // A verified copy arm executes every read in this original bundle.
             if (owner && (owner->copies || std::get<ValueId>(use.owner) == owner->merged)) target = owner->branch;
           }
@@ -374,7 +388,7 @@ static PhasePredicatePrefixes IndexPhasePredicate(const analysis::ValueProgram& 
       }
       bool has_argument_arms = false;
       for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-        if (arguments && enclosures[i]) {
+        if (arguments && !enclosures.empty() && enclosures[i]) {
           const auto candidate = *enclosures[i];
           enclosures[i].reset();
           const auto placement = BeforeLogicalFusion(graph, plan, i);
@@ -385,7 +399,7 @@ static PhasePredicatePrefixes IndexPhasePredicate(const analysis::ValueProgram& 
             const auto& use = graph.uses[placement.consumer->value];
             const auto* edge = use.incoming ? std::get_if<EdgeId>(&*use.incoming) : nullptr;
             const auto* merged = std::get_if<ValueId>(&use.owner);
-            const auto* phi = edge && phi_owners[edge->value] ? &*phi_owners[edge->value] : nullptr;
+            const auto* phi = edge ? phi_at(*edge) : nullptr;
             if (phi && phi->branch == candidate && merged && phi->merged == *merged &&
                 use.life == ValueLife::kLive && use.role == OperandRole::kPhiInput) {
               enclosures[i] = candidate;

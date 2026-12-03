@@ -5,6 +5,31 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内 3210827 · 按实际范围保留谓词归属索引（2026-12-03）
+
+- `queryRecentDock`（3212413）越过条件链接后，在空区域的 `IndexPhasePredicateOwners`
+  首次拒绝。调用点余 27,195 字节。在分配下一列 318 字节前只余 159 字节，阶段初始
+  授权 51,376 字节，已记峰 51,217 字节。该标量查询不会写区域归属或 Phi 边归属。
+- [谓词归属](../../../src/source/phase_predicate_prefix.cc) 在首次写入各自归属时才物化
+  对应索引。没有区域或 Phi 边候选时，原使用点保持自己的执行根，未登记的 Phi 仍不给出
+  归属。区域执行根、原边身份、调用参数臂与完成拷贝保持原校验，复用原反向用例方程和预算。
+- `phase_predicate_prefix_storage_test` 在旧库因新增标量峰断言失败，在候选通过。覆盖
+  1/200/201/400/800 个位置变体及三个 201 项的屏障、选择链、不同异常派发，检查标量
+  归属与独立前缀结果逐项一致。`--arm-availability` 在两边均通过。
+- 复用同一支撑对象链接的两个 8 worker 选区共 16 条，清单、声明及所有阶段计数相同。
+  重链旧侧的两个清单和计数与冻结主线工具一致。3212413 的首抛移到同一选择发现中
+  构建 `ReferenceArguments` 的 32 位索引，记录仍以求值计划内存不足拒绝。
+
+[标量实样账务](../../../artifacts/decompile/repo-evaluation-3212413-predicate-context-abi/charge.log) ·
+[两组选区](../../../artifacts/decompile/repo-predicate-enclosures-98884/summary.json) ·
+[下一拒绝栈](../../../artifacts/decompile/repo-evaluation-3212413-predicate-next/next-throw.log)
+
+- 主线以相同支撑对象重链两侧，使用 8 worker 对照仓内整页、f1096 和 f0721 共
+  5,908 条记录。5,850 份既有源码及两类位置映射逐字节一致，清单和各阶段调用及
+  复验次数相同，两项编译源码行为对照通过。仓内整页单轮墙钟 65.298→64.290 秒，
+  阶段独占线程 CPU 123.060→121.593 秒，峰值 RSS 306,708,480→314,703,872 字节。
+  [主线对照](../../../artifacts/decompile/root-predicate-enclosures-98884/summary.json)
+
 ## 仓内 3210827 · 只保留已证成的分相条件链接（2026-12-03）
 
 - `queryRecentDock`（3212413）在 `DiscoverPhasedPhiSelections` 进入条件链索引时，

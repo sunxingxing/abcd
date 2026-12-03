@@ -59,6 +59,13 @@ void CheckPredicateStorage(const ValueProgram& graph, const EvaluationPlan& eval
   const auto initial_work = owners_budget.Work();
   IndexPhasePredicateOwners(graph, evaluation, roots, owners, owners_budget);
   test::Check(owners_budget.ActiveBytes() == owners_bytes && owners_budget.Bytes() > owners_bytes);
+  // The scalar query needs heads, destinations, pending counts, flags and a
+  // queue, plus one reverse-use link per use. It owns no region or phi index.
+  constexpr auto operation_scratch = sizeof(std::optional<UseId>) + sizeof(std::optional<OpId>) +
+      sizeof(std::size_t) + sizeof(OpId) + 3 * sizeof(std::uint8_t);
+  const auto scalar_bytes = owners_bytes + graph.ops.size() * operation_scratch +
+      graph.uses.size() * sizeof(std::optional<UseId>);
+  test::Check(owners_budget.Bytes() == scalar_bytes);
   if (!proof.operations.empty()) test::Check(owners_budget.Work() - initial_work < cost.work);
   std::vector<std::optional<OpId>> expected(graph.ops.size());
   for (std::size_t branch = 0; branch < proof.ranges.size(); ++branch) {
