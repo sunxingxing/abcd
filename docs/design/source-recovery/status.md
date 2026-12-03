@@ -5,6 +5,29 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 启动器 CustomPromise · Ark 计算类键时序（2026-12-04）
+
+- `4385977` 的模块入口 `4386213` 在 PC 14 先前同时拒绝继承校验和静态成员
+  安装的顺序。键转换、类创建和访问器安装已具有完整对应。普通类在已验证可用
+  Ark 前端的模块或脚本中，使用既有 `.ets` 发布路径标注依赖 Ark 的类键时序。
+  原操作数、作用域、归属与效果顺序验证仍消费原证明。
+  [通用性与反例](shape-restrictions-audit.md#2026-12-04-ark-计算类键时序)。
+- [8 worker 整包对照](../../../artifacts/decompile/class-key-order/launcher-compare.log)
+  覆盖启动器 5,731 条记录。完整 5,714 → 5,715，拒绝 6 → 5，仅结构 11 条。
+  既有 5,714 份源码与两类位置映射、全部声明和元数据逐字节一致。墙钟单次观测
+  20.645 → 19.987 秒，峰值 RSS 467,632,128 → 469,696,512 字节。投影图 +5、
+  求值 +3、活跃性 +4、效果顺序 +4，迭代器关闭和完成端口求解次数一致。
+  [8 条选区](../../../artifacts/decompile/class-key-order/phase-attribution.log)
+  复现整包的所有阶段计数变化。
+- 真实 ABC 与 `CustomPromise.ets` 用 es2abc O0/O2 重编后的 ABC 在 Ark Previewer
+  上逐项匹配，包含原型链、species getter 描述符、resolve/reject 和后续 Promise。
+  双计算键夹具的四组优化档配对共 560 次行为对照一致，定向 CTest 9 项通过。
+  [真实记录行为](../../../artifacts/decompile/class-key-order/launcher-base.trace) ·
+  [夹具运行时对照](../../../artifacts/decompile/class-key-order/sdk-compare.log) ·
+  [定向回归](../../../artifacts/decompile/class-key-order/final-tests.log)。
+- 下一条是 4440360 `bez`，入口 4440552 在 PC 125 的对象字面量处报告
+  `ClassDefinitionError::kFlow`。已留存[原始指令](../../../artifacts/decompile/class-key-order/bez-4440552-insns.jsonl)。
+
 ## 启动器 NotificationConfigManager · 迭代器关闭后的纯计算（2026-12-04）
 
 - 4161532 完整恢复。方法 4164771 的取消路径关闭迭代器后，以原批处理标记做布尔

@@ -14,6 +14,7 @@ struct ClassKeyPlacement {
   bool heritage_order : 1 = false;
   bool static_installation_order : 1 = false;
   bool shared_accessor_conversion : 1 = false;
+  bool ark_timing : 1 = false;
 
   [[nodiscard]] bool Refused() const {
     return heritage_order || static_installation_order || shared_accessor_conversion;

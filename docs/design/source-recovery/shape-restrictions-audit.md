@@ -403,6 +403,31 @@
    [两档原始拒绝](../../../artifacts/decompile/external-next-edc5cc91/sdk-capture-composition.json) ·
    [实样与相邻包](../../../artifacts/decompile/external-next-edc5cc91/checked-fold/summary.json)
 
+## 2026-12-04 Ark 计算类键时序
+
+1. **共性。** 启动器 `4385977/4386213` 与独立编译的动态继承加静态访问器夹具
+   都因相同的继承和安装顺序被基线拒绝。V10 的普通 JS 表达在父构造器的
+   `prototype` getter 可观察、或首个静态键为 `prototype` 且后继键抛出时与 Ark
+   有差异。140 个场景中 Node 与 Ark 的轨迹有 24 个不同。
+2. **等价场景与反例。** 现有 SDK 夹具以 O0/O2 覆盖静态与实例访问器、普通计算
+   方法、单键与多键、动态继承和已验证脚本。双键 Ark 对照包含代理父类、无效
+   继承、重复描述的不同 Symbol、读值与转换异常。一次转换同时供给一对 getter
+   和 setter 时，仍因源码需要两次转换而拒绝。原有重排、旁路和提前观察键的
+   证明反例继续由类初始化单测覆盖。
+3. **准入。** 仅普通类的现有正常路径可选择 Ark 类键时序。整个键组已有单次
+   使用、成功转换、创建前顺序和安装关系证明，且打印目的地允许 Ark 前端。
+   pinned `ClassDefinition::Compile` 先保留继承操作数，再执行 `CompileComputedKeys`，
+   随后的类创建检查继承并读取父原型。静态键冲突由成员安装处理。
+   双键在 Ark Previewer 从原始 O0/O2 ABC 到两档重编产物共 560 组轨迹相符。
+   phased 键的异常位置保留独立证明，当前这条输出路径没有消费它。
+4. **归属与成本。** `ProveClassKeyEvaluations` 继续拥有键转换与安装的对应，
+   `ClassKeyOperands` 在既有单字节位置列中记录语言目标。求值沿用效果区间，
+   表达式和独立校验消费同一规则，打印器使用现有 Ark 制品标记。没有新增图、
+   邻接表、路径求解或运行时反射依赖。
+   [编译与单测](../../../tests/integration/class_key_placement.mjs) ·
+   [Ark 行为对照](../../../artifacts/decompile/class-key-order/sdk-compare.log) ·
+   [整包差异](../../../artifacts/decompile/class-key-order/launcher-compare.log)。
+
 ## 2026-12-03 计算类键的继承和安装顺序
 
 - 外部 `f1080/101817` 的入口 102048 通过同一类键证明定位 `Symbol.species`

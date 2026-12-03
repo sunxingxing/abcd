@@ -4,7 +4,7 @@
 
 namespace abcd::source {
 ClassKeyOperands::ClassKeyOperands(const analysis::ValueProgram& graph, const EvaluationPlan& plan,
-                                   TreeCheckBudget& budget, ClassKeyDiagnostics diagnostics) {
+    TreeCheckBudget& budget, ClassKeyDiagnostics diagnostics) {
   using namespace analysis;
   keys_ = plan.class_projection.key_evaluations;
   if (keys_.empty() || plan.flow != EvaluationFlow::kNormal) return;
@@ -48,24 +48,30 @@ ClassKeyOperands::ClassKeyOperands(const analysis::ValueProgram& graph, const Ev
     do {
       budget.Step(); check_install(keys_[end++], placement);
     } while (end < keys_.size() && keys_[end].creation == creation);
-    if (!placement.Refused()) {
+    // The pinned ordinary class compiler evaluates the extends operand, then
+    // converts all computed keys, then validates the base and installs the
+    // members. Recompilation can preserve this order even when JS engines
+    // differ. Each written member still needs its own proved conversion.
+    const auto* class_creation = std::get_if<ValueClassCreation>(&op.operation);
+    const bool ark_timing = placement.Refused() && !placement.shared_accessor_conversion && class_creation &&
+        class_creation->kind == abc::ClassKind::kOrdinary;
+    if (diagnostics == ClassKeyDiagnostics::kRetain) placements_[creation.value] = placement;
+    if (!placement.Refused() || ark_timing) {
       ranges_[creation.value] = {begin, end - begin};
+      placements_[creation.value].ark_timing = ark_timing;
       for (auto i = begin; i < end; ++i) {
         budget.Step();
         const auto& key = keys_[i];
         conversions_[key.conversion.value] = &key;
         placements_[key.definition.value].definition = true;
       }
-    } else if (diagnostics == ClassKeyDiagnostics::kRetain) {
-      // The complete group must retain its common precomputation order. Keep
-      // its known reasons on the class creation in the existing byte column.
-      placements_[creation.value] = placement;
     }
     begin = end;
   }
 }
 
-const ClassKeyPlacement* ClassKeyOperands::Refusal(analysis::OpId operation, std::uint64_t work) const {
+const ClassKeyPlacement* ClassKeyOperands::Refusal(analysis::OpId operation,
+    FamilySourceDestination destination, std::uint64_t work) const {
   if (placements_.empty()) return nullptr;
   // Only a failed expression uses this bounded lookup. Borrow the existing
   // proofs; no second index or admission work is needed on the normal path.
@@ -73,7 +79,8 @@ const ClassKeyPlacement* ClassKeyOperands::Refusal(analysis::OpId operation, std
   for (const auto& key : searched) {
     if (key.conversion != operation && key.definition != operation) continue;
     const auto& placement = placements_[key.creation.value];
-    return placement.Refused() ? &placement : nullptr;
+    const bool can_recompile = placement.ark_timing && CanEmitClassKeyTiming(ClassKeyTiming::kArk, destination);
+    return placement.Refused() && !can_recompile ? &placement : nullptr;
   }
   return nullptr;
 }
