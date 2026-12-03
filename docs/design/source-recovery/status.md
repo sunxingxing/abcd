@@ -5,6 +5,30 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内第 23 个动态 ABC · 嵌套循环的外层退出前缀（2026-12-04）
+
+- `729374/builder.mjs` 的 `endObject`（`729926`）完整恢复。外层提前退出
+  前的赋值仍由内层循环执行，从该赋值直接发出带标签的外层 `break`。
+  此分支与内层普通出口各自抵达原来的目的地。源码通过 Node 语法检查。
+  [共性审计](shape-restrictions-audit.md#2026-12-04-嵌套循环的外层退出前缀)。
+- [7 项定向 CTest](../../../artifacts/decompile/end-object-verify/ctest.log)
+  与 [ISA 循环回归](../../../artifacts/decompile/end-object-verify/isa.log) 通过。
+  新增 SDK API 12/24、O0/O2 的 400 组 Node 行为对照，覆盖跳过内层、内层
+  普通退出、外层提前退出、提前退出分支汇合及各位置抛异常。图级还检查独立
+  前驱、多个同属前驱和 1 至 800 个前缀块。
+- [8 worker 样本整文件对照](../../../artifacts/decompile/end-object-parity/compare-1bb86458d95d049f812733d089c204e6.log)
+  相对 `e5878730f`，1,661 → 1,662 条完整，17 条仅结构，3 → 2 条拒绝。
+  已发布的 1,661 份源码及位置映射、全部声明和元数据逐字节一致。墙钟
+  3.723 → 3.831 秒，峰值 RSS 161,316,864 → 160,907,264 字节。
+- [8 worker modules.abc 整包对照](../../../artifacts/decompile/end-object-parity/compare-modules.log)
+  的 13,965 份源码及位置映射、全部声明和元数据逐字节一致。墙钟
+  59.953 → 59.570 秒，峰值 RSS 595,361,792 → 588,300,288 字节。
+  源码投影 618,532、求值规划 310,510、控制规划 324,550、关闭求解 6,235、
+  完成端口求解 488 次，各项均一致。对照均开启调试制品和性能摘要。
+- 顺序下一条是 `780981/rxjs audit.mjs`，方法 `781147` 的 PC 84。
+  成员调用的属性值在求值计划中有 `kEffectSnapshot`，调用未能保留成员引用。
+  [原指令](../../../artifacts/decompile/end-object-verify/next-audit-instructions.jsonl)。
+
 ## 仓内第 23 个动态 ABC · 迭代器控制投影之后的模块声明（2026-12-04）
 
 - `355406/LanguageListsConstants` 完整恢复，通过 Node 语法检查。PC 811

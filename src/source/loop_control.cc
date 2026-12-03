@@ -134,7 +134,7 @@ class LoopControlBuilder {
       // Natural and projected loops share the same proof of exit prefix ownership.
       quota_.Work(exits_.size());
       std::fill(exits_.begin(), exits_.end(), std::nullopt);
-      ConvergeExits();
+      auto narrower = ConvergeExits(true);
       std::vector<std::uint8_t> conflicts;
       quota_.Size(conflicts, exits_.size());
       Exits(conflicts);
@@ -143,12 +143,30 @@ class LoopControlBuilder {
         return conflict != 0;
       });
       if (needs_nesting) {
-        Require(NestDominatedExitLoops(conflicts), Error::kLoopExits);
+        if (!NestDominatedExitLoops(conflicts)) {
+          // Moving an enclosing-exit prefix into the outer scope can create
+          // a second continuation for its source loop. Retain its inner scope
+          // only where the complete arrival census proved that alternative.
+          Require(!narrower.empty(), Error::kLoopExits);
+          bool changed = false;
+          for (std::size_t b = 0; b < narrower.size(); ++b) {
+            quota_.Work();
+            if (narrower[b] && conflicts[narrower[b]->value]) {
+              forest_.owners[b] = narrower[b];
+              changed = true;
+            }
+          }
+          Require(changed, Error::kLoopExits);
+          quota_.Work(exits_.size());
+          std::fill(exits_.begin(), exits_.end(), std::nullopt);
+          Exits();
+          return;
+        }
         quota_.Work(heads_.size() + exits_.size());
         std::fill(heads_.begin(), heads_.end(), std::nullopt);
         std::fill(exits_.begin(), exits_.end(), std::nullopt);
         IndexLoops();
-        ConvergeExits();
+        (void)ConvergeExits(false);
         Exits();
       }
     }
@@ -418,7 +436,7 @@ class LoopControlBuilder {
     }
     return changed;
   }
-  void ConvergeExits() {
+  std::vector<std::optional<LoopId>> ConvergeExits(bool refine) {
     std::vector<std::optional<EnclosingLoopExit>> enclosing_exits;
     quota_.Size(enclosing_exits, graph_.ArcCount());
     for (std::uint32_t e = 0; e < graph_.ArcCount(); ++e) {
@@ -439,7 +457,9 @@ class LoopControlBuilder {
       quota_.Work();
       entries[i] = roots_[i].node;
     }
-    ExtendLoopExitCorridors(graph_, entries, forest_, quota_, constraints_, enclosing_exits);
+    std::vector<std::optional<LoopId>> narrower;
+    ExtendLoopExitCorridors(graph_, entries, forest_, quota_, constraints_, enclosing_exits, refine ? &narrower : nullptr);
+    return narrower;
   }
   void Exit(LoopId loop, ControlNodeId target, std::span<std::uint8_t> conflicts) {
     auto& exit = exits_[loop.value];

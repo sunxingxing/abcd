@@ -305,6 +305,64 @@ void NestedSharedExitContinuation() {
     }
   }
 }
+void NestedExitPrefixScope() {
+  enum class Entries { kOne, kTwo, kForeign };
+  constexpr std::uint32_t entry = 0, outer = 1, bypass = 2, inner = 3, body = 4,
+      next_iteration = 5, after = 6, prefix = 7;
+  for (const auto entries : {Entries::kOne, Entries::kTwo, Entries::kForeign}) {
+    std::optional<std::uint64_t> work_400;
+    for (const auto length : {1U, 200U, 201U, 400U, 800U}) {
+      analysis::ValueProgram graph;
+      const auto split = prefix + length;
+      const auto node_count = split + static_cast<std::uint32_t>(entries == Entries::kTwo);
+      for (std::uint32_t b = 0; b < node_count; ++b) {
+        const auto start = graph.edges.size();
+        const auto add = [&](std::uint32_t target) {
+          const auto slot = static_cast<std::uint8_t>(graph.edges.size() - start);
+          graph.edges.push_back({{b}, {target},
+              slot ? analysis::FlowEdgeKind::kFallthrough : analysis::FlowEdgeKind::kTaken, slot});
+        };
+        if (b == entry) {
+          add(outer);
+          if (entries == Entries::kForeign) add(prefix);
+        } else if (b == outer) { add(after); add(bypass); }
+        else if (b == bypass) { add(inner); add(next_iteration); }
+        else if (b == inner) { add(prefix); add(body); }
+        else if (b == body) {
+          add(next_iteration);
+          add(entries == Entries::kTwo ? split : inner);
+        } else if (b == next_iteration) add(outer);
+        else if (b == split) { add(prefix); add(inner); }
+        else if (b >= prefix) add(b + 1 == split ? after : b + 1);
+        graph.blocks.push_back({{b}, 1, {static_cast<std::uint32_t>(start)},
+                               static_cast<std::uint8_t>(graph.edges.size() - start)});
+        analysis::ValueOp op;
+        op.operation = b == after ? analysis::ValueOperation{analysis::ValueReturn{}}
+                                  : analysis::ValueOperation{analysis::ValueNop{}};
+        graph.ops.push_back(op);
+      }
+      const ControlGraphView view{graph};
+      constexpr ControlNodeId root{entry};
+      ControlQuota quota{{}};
+      const auto before = quota.RemainingWork();
+      if (entries == Entries::kForeign) {
+        bool refused = false;
+        try { (void)BuildLoopControl(view, {&root, 1}, quota); }
+        catch (ControlError error) { refused = error == ControlError::kLoopExits; }
+        test::Check(refused);
+        continue;
+      }
+      const auto plan = BuildLoopControl(view, {&root, 1}, quota);
+      VerifyControlRegions(view, {&root, 1}, plan, quota);
+      test::Check(plan.loops.size() == 2);
+      test::Check(plan.loops[0].header.value == inner && plan.loops[0].exit == analysis::WorkBlockId{next_iteration});
+      test::Check(plan.loops[1].header.value == outer && plan.loops[1].exit == analysis::WorkBlockId{after});
+      const auto work = before - quota.RemainingWork();
+      if (length == 400) work_400 = work;
+      if (length == 800) test::Check(work_400 && work < 3 * *work_400);
+    }
+  }
+}
 void ProjectedSharedExitContinuation() {
   enum class Boundary { kLoopOnly, kForeignEntry, kPinnedContinuation, kPinnedPrefix };
   constexpr ControlNodeId entry{0}, header{1}, test{2}, latch{3}, prefix{4}, continuation{5};
@@ -700,6 +758,7 @@ int main(int argc, char** argv) {
   SharedExitCorridor(false);
   SharedExitCorridor(true);
   NestedSharedExitContinuation();
+  NestedExitPrefixScope();
   ProjectedSharedExitContinuation();
   PinnedExhaustionCrossingTwoLoops();
   DominatedExitLoopChain();

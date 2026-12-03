@@ -19,7 +19,8 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
                              std::span<const ControlNodeId> entries,
                              ControlLoopLayout& loops, ControlQuota& quota,
                              std::span<const LoopExitConstraint> constraints,
-                             std::span<const std::optional<EnclosingLoopExit>> enclosing_exits) {
+                             std::span<const std::optional<EnclosingLoopExit>> enclosing_exits,
+                             std::vector<std::optional<LoopId>>* narrower_owners) {
   if (!enclosing_exits.empty() && enclosing_exits.size() != graph.ArcCount())
     throw ControlError::kInvalidGraph;
   // A natural loop contains nodes on backedge paths, not necessarily the
@@ -222,6 +223,7 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
   if (!enclosing_exits.empty()) quota.Size(exit_destinations, graph.NodeCount());
   std::vector<ExitEntries> exit_entries;
   if (!enclosing_exits.empty()) quota.Size(exit_entries, graph.NodeCount());
+  bool has_narrower_owner = false;
   // Child-before-parent prevents an outer pass from claiming a corridor first
   // and then replaying it once per nested loop. Each node changes owner once.
   for (std::uint32_t l = 0; l < loop_count; ++l) {
@@ -276,6 +278,7 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
       retained_exit = shared;
     if (retained_exit) following = retained_exit;
     const bool derive_follow = !exit_destinations.empty() && !following_preserving && !retained_exit;
+    const bool track_source_scope = derive_follow && !projected && narrower_owners;
     std::size_t destinations = 0;
     const auto enqueue = [&](ControlArcId id) {
       if (derive_follow) {
@@ -314,18 +317,28 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
           preserving[target.value] || (retained_exit && graph.Arc(*retained_exit).target == target) ||
           (node.arc_count == 0 && node.termination != ControlTermination::kAbrupt))
         continue;
+      const auto origin = loops.owners[edge.source.value];
+      const auto source_scope = [&] {
+        // An adopted prefix can carry its proved narrower scope onward.
+        // Its actual owner stays unchanged until the plan needs refinement.
+        if (origin == loop && candidate[edge.source.value] == loop && remaining[edge.source.value] == 0)
+          return exit_entries[edge.source.value].source;
+        return origin;
+      };
       if (derive_follow && candidate[target.value] != loop) {
         // A child can stop before a join the parent can later prove. Its
         // partial arrival count provides no evidence for the parent's claim.
         candidate[target.value] = loop;
         remaining[target.value] = incoming[target.value];
         mixed[target.value] = false;
+        if (track_source_scope) exit_entries[target.value] = {loop, source_scope()};
       } else if (!candidate[target.value]) candidate[target.value] = loop;
       else if (candidate[target.value] != loop) mixed[target.value] = true;
+      else if (track_source_scope && exit_entries[target.value].source != source_scope())
+        exit_entries[target.value].source.reset();
       if (remaining[target.value] == 0) throw ControlError::kInvalidGraph;
       --remaining[target.value];
       if (remaining[target.value] != 0 || mixed[target.value]) continue;
-      const auto origin = loops.owners[edge.source.value];
       if (derive_follow && graph.Kind() == ControlViewKind::kNormal &&
           abrupt[target.value] && origin && *origin != loop) {
         // An absorbed private return or throw has no continuation into the
@@ -345,6 +358,10 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
         }
         --destinations;
         continue;
+      }
+      if (track_source_scope) {
+        const auto narrower = exit_entries[target.value].source;
+        has_narrower_owner |= narrower.has_value() && narrower != owner;
       }
       loops.owners[target.value] = owner;
       if (derive_follow) --destinations;
@@ -391,6 +408,19 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
       corridor_joins[block.value].reset();
       if (stop == *other) loops.owners[block.value] = loop;
     }
+  }
+  if (has_narrower_owner) {
+    // Hand off the census storage itself. A candidate is actionable only
+    // when all its original predecessors agreed and the wider pass owns it.
+    for (std::size_t b = 0; b < candidate.size(); ++b) {
+      quota.Work();
+      const auto owner = candidate[b];
+      const auto narrower = exit_entries[b].source;
+      candidate[b] = owner && remaining[b] == 0 && loops.owners[b] == owner &&
+            exit_entries[b].crossing == owner && narrower != owner
+          ? narrower : std::nullopt;
+    }
+    *narrower_owners = std::move(candidate);
   }
 }
 }  // namespace abcd::source
