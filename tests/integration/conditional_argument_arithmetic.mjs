@@ -37,6 +37,78 @@ const sharedPrefixes = {
   repeatedDefaults: 'receiver.send(input?.value ?? 0, other?.value ?? 0, data.third?.value ?? 0)',
 };
 
+async function checkAccessorFallback(root) {
+  const fields = '{ get action() { return host.callback; }, edge: -offset, watched: [host.focus] }';
+  const variants = [
+    ['accessor-fallback', `return receiver.configure(host.options || ${fields});`],
+    ['accessor-fallback-optional', `return receiver.configure(host.current?.options || ${fields});`],
+  ];
+  function observe(run, options, fault) {
+    const trace = [];
+    const failure = new Error('probe');
+    const at = name => {
+      trace.push(name);
+      if (name === fault) throw failure;
+    };
+    const existing = {action: 10};
+    const receiver = {get configure() {
+      at('lookup');
+      return function (value) {
+        at('call');
+        const descriptor = Object.getOwnPropertyDescriptor(value, 'action');
+        trace.push({receiver: this === receiver, existing: value === existing, keys: Object.keys(value),
+          getter: typeof descriptor.get, enumerable: descriptor.enumerable, configurable: descriptor.configurable,
+          edge: value.edge, watch: value.watched?.[0]});
+        return value.action;
+      };
+    }};
+    const host = {
+      get current() { at('current'); return options === 'absent' ? undefined : host; },
+      get options() {
+        at('options');
+        Object.defineProperty(receiver, 'configure', {value() { assert.fail('the member was looked up again'); }});
+        return options === 'present' ? existing : 0;
+      },
+      get focus() { at('focus'); return 7; },
+      get callback() { at('getter'); return 5; },
+      fail(error) { assert.equal(error, failure); trace.push('catch'); return 'caught'; },
+    };
+    try {
+      return {value: run(receiver, host), trace};
+    } catch (error) {
+      assert.equal(error, failure);
+      return {value: 'threw', trace};
+    }
+  }
+  let checked = 0;
+  for (const [name, body] of variants) {
+    const source = `export function run(receiver, host) { const offset = 1; ${body} }`;
+    const expected = (await import('data:text/javascript,' + encodeURIComponent(source))).run;
+    const input = join(root, name + '.js');
+    writeFileSync(input, source);
+    for (const opt of [0, 2]) {
+      const output = join(root, `${name}-O${opt}`);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=12',
+        `--opt-level=${opt}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${name}/O${opt} ${JSON.stringify(record?.source_failure)}`);
+      const actual = (await import(pathToFileURL(join(output, record.source)))).run;
+      for (const options of ['present', 'falsy', 'absent']) {
+        const normal = observe(expected, options);
+        for (const fault of [undefined, ...normal.trace.filter(event => typeof event === 'string')]) {
+          assert.deepEqual(observe(actual, options, fault), observe(expected, options, fault),
+            `${name}/O${opt}/${options}/${fault}`);
+          ++checked;
+        }
+      }
+    }
+  }
+  return checked;
+}
+
 async function checkNestedOperands(root) {
   const arm = '(item.current?.format(0, step) + " next=") + item.current?.format(item.current?.right - step)';
   const argument = selected => `receiver.write("range=" + (${selected}) + "; step=" + item.count)`;
@@ -610,6 +682,7 @@ try {
   checked += await checkGuardedSelectionInputs(root);
   checked += await checkPredicateKeeps(root);
   checked += await checkNestedOperands(root);
+  checked += await checkAccessorFallback(root);
   console.log(JSON.stringify({checked}));
 } finally {
   rmSync(root, {recursive: true, force: true});

@@ -822,32 +822,12 @@ static void IndexExpressionLiteralReferences(const ValueProgram& graph, const Ev
     if (argument || !LiteralExpressionInput(graph, plan, *allocation, input)) blocked[allocation->value] = 1;
     else argument = input;
   }
-  std::vector<std::optional<OpId>> membership;
   std::vector<std::size_t> counts;
-  budget.Array(membership, graph.ops.size()); budget.Array(counts, graph.ops.size());
+  budget.Array(counts, graph.ops.size());
   for (std::size_t i = 0; i < events.events.size(); ++i) {
     budget.Step();
-    if (events.events[i]) membership[i] = events.events[i]->allocation;
-  }
-  for (std::size_t i = 0; i < member_owners.size(); ++i) {
-    budget.Step();
-    // The existing member proof owns the fresh object's home and installation
-    // events. The phase composer still checks the complete ordered interval.
-    if (const auto owner = member_owners[i]; owner && membership[owner->value] &&
-        plan.operations[i].kind == EvaluationKind::kMemberProjection) {
-      const auto root = *membership[owner->value];
-      if (membership[i] && membership[i] != root) {
-        blocked[root.value] = 1;
-        blocked[membership[i]->value] = 1;
-      } else {
-        membership[i] = root;
-      }
-    }
-  }
-  for (std::size_t i = 0; i < membership.size(); ++i) {
-    budget.Step();
-    if (!membership[i]) continue;
-    const auto root = membership[i]->value;
+    if (!events.events[i]) continue;
+    const auto root = events.events[i]->allocation.value;
     counts[root] += PhaseCorridors::Event(graph.ops[i], BeforeResultComposition(plan, i));
     if (i < owned.size() && owned[i]) blocked[root] = 1;
   }
@@ -862,10 +842,11 @@ static void IndexExpressionLiteralReferences(const ValueProgram& graph, const Ev
   }
   if (result.empty()) return;
   if (owned.empty()) budget.Array(owned, graph.ops.size());
-  for (std::size_t i = 0; i < membership.size(); ++i) {
+  for (std::size_t i = 0; i < events.events.size(); ++i) {
     budget.Step();
-    const auto root = membership[i];
-    if (root && result[root->value] && result[root->value]->ordered_events) owned[i] = root;
+    const auto& event = events.events[i];
+    if (event && result[event->allocation.value] && result[event->allocation.value]->ordered_events)
+      owned[i] = event->allocation;
   }
 }
 

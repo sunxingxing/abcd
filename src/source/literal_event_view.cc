@@ -124,6 +124,8 @@ LiteralEventView Derive(const ValueProgram& graph, const LiteralPlan& plan,
     }
     for (const auto& read : evaluation->guarded_reads) attach_guard(read.read, read.guard);
   }
+  const auto member_owners = evaluation ? std::span(evaluation->member_owners) :
+      std::span<const std::optional<OpId>>{};
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     budget.Step();
     if (state[i]) continue;
@@ -131,6 +133,18 @@ LiteralEventView Derive(const ValueProgram& graph, const LiteralPlan& plan,
     while (!state[at]) {
       budget.Step();
       const OpId id{static_cast<std::uint32_t>(at)};
+      // A projected member is part of its allocation's original effect
+      // interval. Resolve it in the same parent walk as ordinary fields.
+      if (!member_owners.empty() && member_owners[at] &&
+          evaluation->operations[at].kind == EvaluationKind::kMemberProjection) {
+        const auto owner = *member_owners[at];
+        if (roles[owner.value] == LiteralEventRole::kAllocation) {
+          valid(id);
+          Require(!parents[at] || parents[at] == owner, LiteralEventError::kOwnership);
+          if (!roles[at]) roles[at] = LiteralEventRole::kMemberInstallation;
+          parents[at] = owner;
+        }
+      }
       // An initialized lexical guard belongs to the same literal as its
       // proved read. Keep its original phase and catch event in the census.
       if (evaluation && evaluation->cells && evaluation->operations[at].kind == EvaluationKind::kCellGuard) {

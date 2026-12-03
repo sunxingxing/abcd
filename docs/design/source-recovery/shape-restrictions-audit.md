@@ -1,5 +1,27 @@
 # 按用户要求进行的恢复条件审计
 
+## 2026-12-04 回退实参中的访问器
+
+1. 3941443 的方法 3944039 在 PC 121 拒绝恢复成员引用。实参回退分支创建带
+   getter 的对象。首个失败是 LiteralArmIndex 把已投影的内部 home object 和安装
+   基值视为外部观察。[旧探针](../../../artifacts/decompile/live-heads/media-real-detail.log)。
+   3960303 及独立 O0/O2 的逻辑或样例复现相同拒绝。
+2. 去掉可选属性读取或把数组换成标量，旧版仍拒绝。去掉访问器、直接传实参或换成
+   已支持的空值合并及三元表达式时，旧版可恢复。只含访问器的对象没有数据字段计划，
+   仍缺少把原对象成员投影连到 Phi 生产者的表示。含 try 的相邻夹具在安装归属接通后
+   仍需要处理经拷贝传入的键和标记。[夹具对照](../../../artifacts/decompile/live-heads/media-card-fixture-results.log)。
+3. [行为回归](../../../tests/integration/conditional_argument_arithmetic.mjs)编译带
+   getter、普通字段及嵌套数组的直接和可选逻辑或实参，覆盖真值分支跳过、属性描述符、
+   调用前读取原方法、原接收者、运行序列及逐点异常注入。独立字面量夹具保留错误
+   Phi 入边、外部观察和不同 catch 的拒绝检查。
+4. [字面量事件视图](../../../src/source/literal_event_view.cc)从已经验证的对象成员
+   归属接入原安装事件，和普通字段使用同一遍父链解析。
+   [实参引用索引](../../../src/source/phased_object_operands.cc)直接读取该视图。
+   构建和复验共用事件所有者，原图、异常端口和捕获证明仍按各自条件检查。
+   [整包对照](../../../artifacts/decompile/repo-main-next/media-verified-compare.log)
+   验证已发布源码和位置映射。扩大拷贝传递的实验引起既有输出变化，待以精确的
+   实参需求约束确认适用条件和回归范围。
+
 ## 2026-12-03 实参内的共享常量
 
 1. 3884261 的首拒在 `callBack`（3886984）PC 268。分支要保存整数 5 供后续

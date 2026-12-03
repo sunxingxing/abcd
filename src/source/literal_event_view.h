@@ -11,7 +11,7 @@ struct EvaluationPlan;
 // All identities refer to the original graph/verified LiteralPlan; no op is
 // replaced by the allocation and no exception exit is erased.
 enum class LiteralEventRole : std::uint8_t {
-  kAllocation, kDefinition, kOperand, kArrayStep, kGuard
+  kAllocation, kDefinition, kOperand, kArrayStep, kGuard, kMemberInstallation
 };
 struct LiteralEvent {
   analysis::OpId operation;
@@ -36,8 +36,8 @@ enum class LiteralEventError : std::uint8_t {
 // O(ops + definitions + nested operands + exception exits), prepaid storage.
 [[nodiscard]] LiteralEventView BuildLiteralEventView(
     const analysis::ValueProgram&, const LiteralPlan&, TreeCheckBudget&);
-// Includes independently proved source read/guard pairs and initialized
-// lexical guards on literal reads. Each original Commit and throw exit remains.
+// Includes independently proved member installations and read/guard pairs.
+// Each original Commit and throw exit remains.
 [[nodiscard]] LiteralEventView BuildLiteralEventView(
     const analysis::ValueProgram&, const EvaluationPlan&, TreeCheckBudget&);
 // Recomputes from immutable original identities and the independently verified
