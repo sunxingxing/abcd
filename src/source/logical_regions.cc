@@ -985,8 +985,10 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
         graph.values[op.result->value].domain.IsLanguage() && ordered_event(id);
   };
   const auto arm_sequence = [&](const Path& arm, UseId input, bool forwards,
-                                std::pmr::vector<OpId>& roots) {
+                                std::span<const SelectionCondition> shared, std::pmr::vector<OpId>& roots) {
     if (arm.child || !arm.block || !arm.incoming) return false;
+    const auto start_block = graph.edges[arm.entry.value].target;
+    if (!OwnsSelectionArmEntries(graph, arm.entry, incoming[start_block.value], shared, budget)) return false;
     const auto operand = ResolveEvaluationOperand(evaluation, graph.uses[input.value].operand);
     const auto* value = std::get_if<ValueId>(&operand);
     const auto* producer = value ? std::get_if<OpResult>(&graph.values[value->value].origin) : nullptr;
@@ -995,7 +997,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     // Walk the original linear arm, including split blocks. A branch, foreign
     // entry, or unrepresented exit has no execution order in a comma sequence.
     const auto walk = [&](const auto& visit) {
-      auto block = graph.edges[arm.entry.value].target;
+      auto block = start_block;
       for (std::size_t steps = 0; steps < graph.blocks.size(); ++steps) {
         budget.Step(); const auto& range = graph.blocks[block.value];
         for (std::uint32_t i = 0; i < range.op_count; ++i) {
@@ -1162,12 +1164,17 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
         if ((ordinary && !ordinary->effect_path) || !DiscoversCandidates(construction_mode))
           return needs_interval ? std::nullopt : ordinary;
       }
-      // A verified literal construction retains first claim over its
-      // original events. The linear sequence is an additional proposal.
       const auto candidate = construction(at, entry, shared);
       if (expected)
         RequireTree(candidate && candidate->input == *expected, TreeStructureError::kOwnership);
       if (!candidate) return needs_interval ? std::nullopt : ordinary;
+      // A pending construction can name the arm result without owning an
+      // independent effect. Keep a linear alternative only for the same
+      // exit. The sequence must prove every original event before it wins.
+      if (ordinary && !ordinary->child && ordinary->incoming == candidate->exit) {
+        ordinary->construction = candidate;
+        return ordinary;
+      }
       const auto& edge = graph.edges[candidate->exit.value];
       return Path{edge.source, edge.target, candidate->exit, {}, false, entry, {}, candidate};
     };
@@ -1193,7 +1200,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
       // member argument, a field initializer, a predicate, or an enclosing arm.
       if ((joint_values.empty() || !joint_values[merged.value]) && !expression_owned(merged, branch_id)) continue;
     }
-    const auto yes = (node.decision || positive) ? *taken : *other, no = (node.decision || positive) ? *other : *taken;
+    auto yes = (node.decision || positive) ? *taken : *other, no = (node.decision || positive) ? *other : *taken;
     std::pmr::vector<OpId> arm_effects(&sequence_scratch);
     const auto argument = value_uses[merged.value].use;
     const bool published_region = !evaluation.logical_values.empty() &&
@@ -1237,8 +1244,12 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
       }
       if (!decision_closed || prefix_at != condition_prefixes.size()) continue;
     }
-    const auto operand = [&](const Path& arm) -> std::optional<SelectionOperand> {
-      if (arm.construction) return SelectionLeaf(ResolveEvaluationOperand(evaluation, graph.uses[arm.construction->input.value].operand));
+    const auto operand = [&](Path& arm) -> std::optional<SelectionOperand> {
+      const auto construction_operand = [&]() -> std::optional<SelectionOperand> {
+        if (!arm.construction) return {};
+        return SelectionLeaf(ResolveEvaluationOperand(evaluation, graph.uses[arm.construction->input.value].operand));
+      };
+      if (arm.construction && !arm.effect_path) return construction_operand();
       if (arm.child) {
         const auto& nested = result[*arm.child];
         if (nested.merged != merged) {
@@ -1275,9 +1286,14 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
       if (arm.effect_path || !closed(arm.block, value, input, arm.entry, shared_entries(arm.entry), ArmPart::kWhole, keeps_logical_left)) {
         // Preserve existing statement ownership unless the eager reference
         // route can consume this value, directly or through another region.
+        const auto first_effect = arm_effects.size();
         if (!proposed || !argument || (!joint_replay &&
             !references.Contains(graph.uses[argument->value]) && !nested_argument(merged)) ||
-            !arm_sequence(arm, input, forwards, arm_effects)) return {};
+            !arm_sequence(arm, input, forwards, shared_entries(arm.entry), arm_effects)) {
+          arm_effects.resize(first_effect);
+          return construction_operand();
+        }
+        arm.construction.reset();
       }
       if (assignment) return SelectionAssignment{input};
       if (forwards) return SelectionSnapshot{*kept};
