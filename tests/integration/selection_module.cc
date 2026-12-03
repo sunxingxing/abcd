@@ -482,6 +482,17 @@ std::uint64_t RunPhased(unsigned count, bool direct, bool print, Selection selec
 
 }  // namespace
 int main(int argc, char** argv) {
+  if (argc == 2 && std::string_view{argv[1]} == "--condition-links-scale") {
+    for (const auto selection : {Selection::kDecisionAnd, Selection::kDecisionOr}) {
+      std::uint64_t previous = 0;
+      for (const auto count : {200U, 201U, 400U, 800U}) {
+        const auto work = RunPhased(count, false, false, selection, abc::ProfileId::kDynamic1206);
+        if (previous) test::Check(work < 3 * previous);
+        previous = work;
+      }
+    }
+    return 0;
+  }
   if (argc == 2 || argc == 3) {
     const std::string_view option{argv[1]};
     test::Check(argc == 2 || std::string_view{argv[2]} == "--twice");
