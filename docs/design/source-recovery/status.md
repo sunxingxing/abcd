@@ -5,6 +5,22 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 分相求值 · 选择操作数只独立重放一次（2026-12-03）
+
+- 完整求值校验已通过 `VerifyLogicalValues` 独立重放选择操作数。
+  后续森林仍针对同一图和同一只读计划直接验证字面量字段、组合、
+  走廊与异常归属。独立的表达式校验入口仍重放自己的选择操作数。
+- 10 项定向 CTest 通过。组合测试验证完整入口的工作量等于选择与
+  森林之和，峰值等于两部分的较大者。删除已发布的选择子项后，
+  独立表达式入口和完整求值重放均拒绝。
+- 主线 8 worker 对照覆盖 6,795 条记录。全部清单、6,692 份源码和
+  两类位置映射逐字节一致。效果顺序查询少 11,664 次，其它已记录
+  阶段调用一致。仓内整包内的效果顺序独占线程 CPU 从
+  1.116 秒降至 1.028 秒，整包墙钟 61.050→61.406 秒，
+  峰值 RSS 302,678,016→317,489,152 字节。
+  [主线对照](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-single-selection-replay-9dd48df7/summary.json)
+  · [SmartDock 定向对照](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/smart-dock-one-selection-replay-comparison.json)
+
 ## 仓内 5081953 · 归还异常表达式复验的临时存储（2026-12-03）
 
 - `SCBFloatManager` 5090767 的异常控制校验已通过。捕获异常的调用栈将
@@ -27,7 +43,9 @@
 - 与求值复验的臂和 Phi 生命周期修复同时运行时，5090767 通过绑定
   计划所需的求值重放和表达式树构建。新增一次树校验，下一处拒绝来自
   `RetainOriginalFlow` 申请 `OriginalOperation` 列，记录仍报容量不足。
-  接续检查需要确认哪些原流事实必须跨函数图释放边界保留。
+  该阶段还复制值、使用、块、边、异常出口、相位和来源七列。函数 ABI
+  和指令位置检查此后仍读取工作图，已发布的对应关系还供后续变量和
+  投影验证使用。接续检查需区分原始图列的所有权和新增的源码对应信息。
   [下一处首拒](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-evaluation-lifetimes-2a2324fd5/scb-replay-lldb.log)
 
 ## 仓内 3210827 · 归还求值复验的字面量臂和 Phi 临时量（2026-12-03）
@@ -56,6 +74,9 @@
   1 次构树和 2 次树校验，来自两个记录到达了后续阶段；投影和两项
   关闭求解调用一致。
   [主线组合对照](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-evaluation-lifetimes-2a2324fd5/summary.json)
+- 3212917 的树阶段首拒现定位到 `CheckTreeOperands` 收集已经校验的源码
+  操作数对应时，`RecordOriginalInput` 扩充 `OriginalInput` 列的申请。
+  [首拒栈](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/smart-dock-tree-gate-lldb.log)
 
 ## 仓内 3210827 · 共享嵌套选择的谓词所有权（2026-12-03）
 

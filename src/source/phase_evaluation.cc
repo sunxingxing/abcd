@@ -321,12 +321,16 @@ std::variant<PhaseEvaluationCost, EvaluationFailure> BuildPhaseExpressions(
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;
   } catch (const std::length_error&) { return Error::kResourceLimit; }
 }
-std::variant<PhaseEvaluationCost, EvaluationFailure> VerifyPhaseExpressions(
-    const ValueProgram& graph, const EvaluationPlan& plan, SemanticBudget allowance) {
+namespace {
+enum class SelectionReplay { kRequired, kChecked };
+std::variant<PhaseEvaluationCost, EvaluationFailure> CheckPhaseExpressionForest(
+    const ValueProgram& graph, const EvaluationPlan& plan, SemanticBudget allowance, SelectionReplay replay) {
   try {
     if (plan.flow != EvaluationFlow::kPhased) return PhaseEvaluationCost{};
     TreeCheckBudget selected_budget(allowance);
-    if (!plan.phase_children.empty() || !plan.phase_selections.empty() || !plan.phase_transports.empty() || !plan.phase_prefixes.empty() || !plan.phase_references.empty() || !plan.logical_values.empty() || !plan.phase_compositions.empty())
+    if (replay == SelectionReplay::kRequired && (!plan.phase_children.empty() || !plan.phase_selections.empty() ||
+        !plan.phase_transports.empty() || !plan.phase_prefixes.empty() || !plan.phase_references.empty() ||
+        !plan.logical_values.empty() || !plan.phase_compositions.empty()))
       VerifyPhaseSelectionOperands(graph, plan, selected_budget);
     selected_budget.Release(selected_budget.ActiveBytes());
     VerifyLiteralFieldForests(graph, plan, selected_budget);
@@ -430,5 +434,15 @@ std::variant<PhaseEvaluationCost, EvaluationFailure> VerifyPhaseExpressions(
   } catch (Error error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;
   } catch (const std::length_error&) { return Error::kResourceLimit; }
+}
+}  // namespace
+std::variant<PhaseEvaluationCost, EvaluationFailure> VerifyPhaseExpressions(
+    const ValueProgram& graph, const EvaluationPlan& plan, SemanticBudget allowance) {
+  return CheckPhaseExpressionForest(graph, plan, allowance, SelectionReplay::kRequired);
+}
+
+std::variant<PhaseEvaluationCost, EvaluationFailure> VerifyPhaseExpressionForest(
+    const ValueProgram& graph, const EvaluationPlan& plan, SemanticBudget allowance) {
+  return CheckPhaseExpressionForest(graph, plan, allowance, SelectionReplay::kChecked);
 }
 }  // namespace abcd::source
