@@ -230,7 +230,8 @@ void CheckProtectedEntry(const ExceptionTreeInput& exceptions) {
   changed.units[wrapper.value] = TryControlUnit{TryId{static_cast<std::uint32_t>(exceptions.regions.regions.size())}};
   Check(!ExceptionNodeBlock(changed_input, {wrapper.value}));
 }
-std::pair<std::uint64_t, std::size_t> Run(unsigned count, bool copies = false, bool split = false, bool reverse = false, unsigned saved = 0, bool statement = false, bool boolean_prefix=false, bool check_entry=false) {
+enum class DecisionCheck { kComplete, kProtectedEntry, kStorage };
+std::pair<std::uint64_t, std::size_t> Run(unsigned count, bool copies = false, bool split = false, bool reverse = false, unsigned saved = 0, bool statement = false, bool boolean_prefix=false, DecisionCheck check=DecisionCheck::kComplete) {
   const auto body = Body(count, copies, split, reverse, saved, statement,boolean_prefix);
   const auto frame = Take<abc::FrameLayout>(abc::BuildFrameLayout(3, 1, {}));
   RouteInputIdentity identity; identity.profile = abc::ProfileId::kDynamic1206;
@@ -254,7 +255,7 @@ std::pair<std::uint64_t, std::size_t> Run(unsigned count, bool copies = false, b
   const auto regions=Take<ExceptionPlan>(BuildExceptionPlan(body,graph,input));
   const auto control=Take<ExceptionControl>(BuildExceptionControl(body,graph,input,regions));
   const ExceptionTreeInput exceptions{body,input,regions,control};
-  if (check_entry) {
+  if (check == DecisionCheck::kProtectedEntry) {
     CheckProtectedEntry(exceptions);
     return {};
   }
@@ -279,7 +280,14 @@ std::pair<std::uint64_t, std::size_t> Run(unsigned count, bool copies = false, b
   const auto build = [&](SemanticBudget budget) { return BuildExceptionFunctionDraft(graph, exceptions, evaluation, syntax, resolved, budget); };
   const SemanticBudget allowance{128 * 1024 * 1024}; // Existing record cap, not a production limit change.
   const auto built = Take<ExceptionFunctionDraft>(build(allowance));
-  Take<TreeSemantics>(VerifyExceptionTreeSemantics(graph, exceptions, evaluation, built.tree, resolved, allowance));
+  const auto verified = Take<TreeSemantics>(VerifyExceptionTreeSemantics(graph, exceptions, evaluation, built.tree, resolved, allowance));
+  if (check == DecisionCheck::kStorage) {
+    Check(std::any_of(verified.flow.conditional_operations.begin(), verified.flow.conditional_operations.end(),
+        [](auto operation) { return operation != 0; }));
+    Check(verified.flow.logical_operations.empty() && verified.flow.selection_truths.empty());
+    Check(verified.flow.initializers.empty());
+    return {};
+  }
   unsigned retained_prefixes = 0;
   for (const auto& placed : built.tree.operations)
     retained_prefixes += std::holds_alternative<ValueBranch>(graph.ops[placed.operation.value].operation) &&
@@ -346,7 +354,15 @@ std::pair<std::uint64_t, std::size_t> Run(unsigned count, bool copies = false, b
 }
 int main(int argc,char** argv) {
   if (argc == 2 && std::string_view{argv[1]} == "--protected-entry") {
-    Run(1, false, false, false, 0, false, true, true);
+    Run(1, false, false, false, 0, false, true, DecisionCheck::kProtectedEntry);
+    return 0;
+  }
+  if (argc == 2 && std::string_view{argv[1]} == "--verified-columns") {
+    for (bool copies : {false, true}) for (bool split : {false, true})
+      for (bool reverse : {false, true}) for (unsigned saved : {0U, 1U})
+        Run(1, copies, split, reverse, saved, false, true, DecisionCheck::kStorage);
+    for (const unsigned count : {200U, 201U, 400U, 800U})
+      Run(count, false, false, false, 0, false, false, DecisionCheck::kStorage);
     return 0;
   }
   for(bool copies:{false,true})for(bool split:{false,true})for(bool reverse:{false,true})for(unsigned saved:{0U,1U})Run(1,copies,split,reverse,saved,false,true);

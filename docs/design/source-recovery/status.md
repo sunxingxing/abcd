@@ -5,6 +5,39 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内 3210827 · 按实际源位置保留树证明（2026-12-03）
+
+- `queryGridLayoutInfo`（3212985）在保留第 17 条原始操作数时请求 4,080 字节，余
+  3,743 字节。进入独立操作数验证前，`TreeFlow` 已为 710 个操作保留 17,040 字节
+  选择真值、1,420 字节逻辑操作、5,680 字节属性位置，三个索引的有效项均为零。
+- [树位置验证](../../../src/source/tree_flow.cc) 在首次证明对应位置时各自分配这些索引。
+  条件值可以独立构成分支，也可以组合原生逻辑表达式。只有实际发布的真值、逻辑操作或
+  own 属性位置占用对应列。对象描述符路径将实际方法属性写入同一个属性索引。保留已存在的
+  真值与原生运算对应、属性归属、源码操作数及异常顺序复验，沿用原图和 OpId。首次真实
+  写入仍使用原预算。包含这些位置的树仍按操作密度支付原索引空间。
+- `phased_verified_columns_test` 覆盖 16 种拷贝、拆块、顺序与暂存变体和 200/201/400/800
+  区域。与 e416 库链接在空逻辑列断言失败，与修订库链接通过。固定的 `function_tree_test`、
+  `object_forest_test`、`decision_literal_test` 与 protected entry 通过，覆盖实际逻辑节点、
+  对象访问器、属性定义和无效树位置。默认 `phased_decision_prefix_test` 的原始对象在前后
+  两个库都因保留前缀数量断言失败。
+- 两个 8 worker 选区共 16 条，16 份声明与状态逐字节一致。3210827 继续到 3212413 的
+  `EvaluationError::kResourceLimit > EvaluationObligation::kPlan`，多执行 9 次方法和求值、
+  8 次构树和复验、6 次控制构建、10 次控制复验、8 次效果顺序检查。5081953 在 5089491 内
+  越过家族树内存门，进入同一求值预算原因，新增方法、控制、控制复验、求值各一次。投影、
+  关闭和完成求解计数均无变化。两条仍拒绝，未发布新的可执行源码。
+
+[首个资源请求](../../../artifacts/decompile/repo-original-input-8b4f/3212985-1796281786352788000/charge.log) ·
+[位置密度](../../../artifacts/decompile/repo-tree-flow-density-e416/3212985-1796282598271578000/density.log) ·
+[8 worker 定向对照](../../../artifacts/decompile/repo-lazy-tree-columns-e416/summary.json)
+
+- 主线用同一对 Release 对照仓内整页包和 f1096、f1088、f1024，共 6,320 条。
+  6,251 份既有源码及两类位置映射逐字节一致，所有 record 状态一致。整包清单只有
+  上述两处 `source_failure` 变化，七项阶段调用差与两个定向选区相加逐项一致。
+  整页包单轮墙钟 63.266→68.137 秒，阶段独占线程 CPU 119.542→123.814 秒，峰值 RSS
+  308,051,968→332,136,448 字节。两项 SDK 编译源码对照通过。
+  [主线整包数据](../../../artifacts/decompile/root-lazy-tree-columns-e416/summary.json) ·
+  [两处诊断及计数复核](../../../artifacts/decompile/root-lazy-tree-columns-adjudicated/summary.json)
+
 ## 仓内 4808126 · 仅在原引用路径失败后恢复保留臂（2026-12-03）
 
 - **首个失败与共性。** `GestureDockPreferenceMgr.getDockApps`（方法 4808741）在 PC 491

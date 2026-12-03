@@ -38,6 +38,10 @@
 #include "tree_edge_flow.h"
 
 namespace abcd::source {
+void TreeFlow::SetInitializer(analysis::OpId operation, PropertyId property, TreeCheckBudget& budget) {
+  if (initializers.empty()) budget.Array(initializers, expressions.size());
+  initializers[operation.value] = property;
+}
 TreeAssemblyFacts::TreeAssemblyFacts(const analysis::ValueProgram& graph,
     const ControlPlan& control, const EvaluationPlan& evaluation,
     const ExceptionTreeInput* exceptions, std::span<const SelectionRegion> selections,
@@ -127,7 +131,6 @@ class FlowCheck {
     ScratchArray(placements_, graph.ops.size());
     budget.Array(flow_.expressions, graph.ops.size());
     budget.Array(flow_.statements, graph.ops.size());
-    budget.Array(flow_.initializers, graph.ops.size());
     budget.Array(flow_.buffered_properties, graph.ops.size());
     budget.Array(flow_.defined_properties, tree.properties.size());
     budget.Array(flow_.snapshots, graph.ops.size());
@@ -220,8 +223,6 @@ class FlowCheck {
       }
       if (!logicals_.empty()) {
         ScratchArray(logical_branches_, graph.ops.size());
-        budget.Array(flow_.logical_operations, graph.ops.size());
-        budget.Array(flow_.selection_truths, graph.ops.size());
         budget.Array(flow_.conditional_operations, graph.ops.size());
         budget.Array(flow_.branch_predicates, graph.ops.size());
         ScratchArray(selection_tasks_, logicals_.size());
@@ -879,7 +880,7 @@ class FlowCheck {
       // allocation, order, key/value and exception correspondence. Keep all
       // other property/root dispositions refused (decision_literal_test).
       Require(kind == EvaluationKind::kInitializer &&
-          flow_.initializers[op.value] == *property &&
+          flow_.Initializer(op) == *property &&
           tree_.properties[property->value].origin.value == original.origin.value,
           Error::kPlacement);
       return;
@@ -1243,7 +1244,8 @@ class FlowCheck {
         const auto* producer = std::get_if<analysis::OpResult>(&graph_.values[rhs->value].origin);
         Require(producer && flow_.expressions[producer->op.value] == StageValue(logical->right), Error::kPlacement);
         flow_.expressions[current.branch.value] = task.expression;
-        flow_.logical_operations[current.boolean.value] = flow_.logical_operations[current.branch.value] = current.operation;
+        MarkLogicalOperation(current.branch, current.operation);
+        MarkLogicalOperation(current.boolean, current.operation);
         LogicalTruths(current, logical->left);
         LogicalEdges(current, task.target, StageValue(logical->left), StageValue(logical->right), parent, child);
         continue;
@@ -1268,16 +1270,13 @@ class FlowCheck {
       if (current.logical) {
         consequent = current.logical->keep_consequent ? selected_condition : logical->right;
         alternate = current.logical->keep_consequent ? logical->right : selected_condition;
-        const TreeSelectionTruth truth{current.logical->shared_owner.value_or(current.branch), current.logical->value, selected_condition, current.logical->input};
         flow_.expressions[current.branch.value] = task.expression;
-        const auto mark = [&](analysis::OpId id) {
-          Require(flow_.expressions[id.value] == task.expression && !flow_.selection_truths[id.value], Error::kPlacement);
-          flow_.selection_truths[id.value] = truth;
-          flow_.logical_operations[id.value] = current.logical->operation;
-        };
-        for(const auto& test:current.tests) {
-          budget_.Step();mark(test.operation);
-          flow_.selection_truths[test.operation.value]->test=test.meaning;
+        for (const auto& test : current.tests) {
+          budget_.Step();
+          Require(flow_.expressions[test.operation.value] == task.expression, Error::kPlacement);
+          MarkSelectionTruth(test.operation, {current.logical->shared_owner.value_or(current.branch),
+              current.logical->value, selected_condition, current.logical->input, test.meaning});
+          MarkLogicalOperation(test.operation, current.logical->operation);
         }
       } else {
         consequent = conditional->consequent; alternate = conditional->alternate;
@@ -1460,11 +1459,21 @@ class FlowCheck {
     }
   }
 
+  void MarkLogicalOperation(analysis::OpId operation, TreeLogical logical) {
+    if (flow_.logical_operations.empty()) budget_.Array(flow_.logical_operations, graph_.ops.size());
+    flow_.logical_operations[operation.value] = logical;
+  }
+  void MarkSelectionTruth(analysis::OpId operation, TreeSelectionTruth truth) {
+    if (flow_.selection_truths.empty()) budget_.Array(flow_.selection_truths, graph_.ops.size());
+    auto& placement = flow_.selection_truths[operation.value];
+    Require(!placement, Error::kPlacement);
+    placement = truth;
+  }
   void LogicalTruths(const SelectionRegion& region,ExprId input) {
     for(const auto& test:region.tests) {
-      budget_.Step();Require(!flow_.selection_truths[test.operation.value],Error::kPlacement);
-      flow_.selection_truths[test.operation.value]=TreeSelectionTruth{
-          region.boolean,region.left,input,graph_.ops[region.boolean.value].first_use,test.meaning};
+      budget_.Step();
+      MarkSelectionTruth(test.operation, {
+          region.boolean,region.left,input,graph_.ops[region.boolean.value].first_use,test.meaning});
     }
   }
   void LogicalEdges(const SelectionRegion& region, std::optional<SymbolId> target, ExprId left, ExprId right,
@@ -1941,7 +1950,9 @@ class FlowCheck {
       check(object.allocation, *flow_.expressions[object.allocation.value]);
       for (std::size_t d = object.first; d < std::size_t(object.first) + object.count; ++d) {
         const auto id = evaluation_.literals->definitions[d];
-        check(id, tree_.properties[flow_.initializers[id.value]->value].value);
+        const auto property = flow_.Initializer(id);
+        Require(property.has_value(), Error::kPlacement);
+        check(id, tree_.properties[property->value].value);
       }
     }
     for (std::size_t i = 0; i < graph_.ops.size(); ++i) {
@@ -2061,7 +2072,7 @@ class FlowCheck {
       for (std::uint32_t i = 0; i < object.count; ++i) {
         budget_.Step();
         const auto id = evaluation_.literals->definitions[object.first + i];
-        const auto actual = flow_.initializers[id.value];
+        const auto actual = flow_.Initializer(id);
         // Exact, unique placements in increasing property order preserve every
         // own-definition RHS evaluation, including nested allocation identity.
         Require(actual && actual->value >= next &&
@@ -2785,7 +2796,7 @@ class FlowCheck {
         Require(property != nullptr, Error::kPlacement);
         Require(!flow_.defined_properties[property->value], Error::kPlacement);
         flow_.defined_properties[property->value] = 1;
-        flow_.initializers[i] = *property;
+        flow_.SetInitializer({static_cast<std::uint32_t>(i)}, *property, budget_);
         flow_.expressions[i] = tree_.properties[property->value].value;
       } else if ((std::holds_alternative<analysis::ValueModuleWrite>(op.operation) ||
                   DeferredStore({static_cast<std::uint32_t>(i)})) &&

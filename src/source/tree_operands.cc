@@ -496,7 +496,8 @@ class OperandCheck {
       if (!flow_.selection_truths.empty() && flow_.selection_truths[i]) {
         const auto& truth = *flow_.selection_truths[i];
         const auto& logical = Node<LogicalExpr>(expression);
-        RequireMeaning(flow_.logical_operations[i] && logical.operation == *flow_.logical_operations[i], Error::kOperand);
+        RequireMeaning(i < flow_.logical_operations.size() && flow_.logical_operations[i] &&
+            logical.operation == *flow_.logical_operations[i], Error::kOperand);
         // Fresh flow proved the original pure truth equations and polarity,
         // not merely an operator shape. Check the retained input identity at
         // its original saving use; phi-edge inputs are verified below, and
@@ -945,10 +946,11 @@ class OperandCheck {
           InputAt(2, assignment.value);
         } else if constexpr (std::is_same_v<T, analysis::ValueIndexedWrite>) {
           RequireMeaning(operation.kind==analysis::IndexedDefinition::kOwnStore || operation.kind==analysis::IndexedDefinition::kDefineField,Error::kOperator);
-          RequireMeaning(flow_.initializers[i].has_value(), Error::kOperand);
-          const auto& property = tree_.properties[flow_.initializers[i]->value];
+          const auto initializer = flow_.Initializer(current_);
+          RequireMeaning(initializer.has_value(), Error::kOperand);
+          const auto& property = tree_.properties[initializer->value];
           RequireMeaning(property.kind == ObjectPropertyKind::kData, Error::kOperator);
-          original_.operations[i].intrinsic_property=flow_.initializers[i];
+          original_.operations[i].intrinsic_property=initializer;
           const auto expected = std::to_string(operation.index);
           RequireMeaning(property.key && property.key->value < tree_.names.size() &&
               tree_.names[property.key->value] == std::u16string(expected.begin(), expected.end()), Error::kConstant);
@@ -958,9 +960,10 @@ class OperandCheck {
               ? InputPosition::kOperand : InputPosition::kInitializer;
           InputAt(1, property.value); input_position_ = previous;
         } else if constexpr (std::is_same_v<T, analysis::ValueCopyProperties>) {
+          const auto initializer = flow_.Initializer(current_);
           RequireMeaning((operation.kind == analysis::ObjectMutationKind::kSetPrototype ||
-              ObjectSpreads(tree_.identity.contract)) && flow_.initializers[i],Error::kUnsupportedOperation);
-          const auto& property=tree_.properties[flow_.initializers[i]->value];
+              ObjectSpreads(tree_.identity.contract)) && initializer,Error::kUnsupportedOperation);
+          const auto& property=tree_.properties[initializer->value];
           RequireMeaning(property.kind == ObjectPropertyKind::kData, Error::kOperator);
           RequireMeaning(!property.key && property.name_setting==analysis::PropertyNameSetting::kNone &&
               property.effect == (operation.kind == analysis::ObjectMutationKind::kSetPrototype ?
@@ -970,7 +973,7 @@ class OperandCheck {
           const auto* target_id=std::get_if<analysis::ValueId>(&target);
           const auto* result_id=std::get_if<analysis::ValueId>(&result);
           RequireMeaning(target_id && result_id && *target_id==*result_id,Error::kOperand);
-          original_.operations[i].intrinsic_property=flow_.initializers[i];
+          original_.operations[i].intrinsic_property=initializer;
           const auto previous = input_position_;
           input_position_ = InputPosition::kInitializer;
           InputAt(1, property.value);
@@ -984,9 +987,10 @@ class OperandCheck {
               operation.name_setting == analysis::PropertyNameSetting::kPropertyKey;
           const bool definition = operation.kind == analysis::OwnWriteKind::kDefineField &&
               operation.name_setting == analysis::PropertyNameSetting::kNone;
+          const auto initializer = flow_.Initializer(current_);
           RequireMeaning((definition || (naming && ComputedFunctionNames(tree_.identity.contract))) &&
-              flow_.initializers[i], Error::kUnsupportedOperation);
-          const auto property_id = *flow_.initializers[i];
+              initializer, Error::kUnsupportedOperation);
+          const auto property_id = *initializer;
           const auto& property = tree_.properties[property_id.value];
           RequireMeaning(property.kind == ObjectPropertyKind::kData, Error::kOperator);
           RequireMeaning(!property.key && property.computed_key && property.effect == ObjectPropertyEffect::kDefine &&
@@ -1023,10 +1027,11 @@ class OperandCheck {
             InputAt(0, field.receiver); InputAt(1, field.value);
             return;
           }
-          RequireMeaning(flow_.initializers[i].has_value(), Error::kOperand);
-          const auto& property = tree_.properties[flow_.initializers[i]->value];
+          const auto initializer = flow_.Initializer(current_);
+          RequireMeaning(initializer.has_value(), Error::kOperand);
+          const auto& property = tree_.properties[initializer->value];
           RequireMeaning(property.kind == ObjectPropertyKind::kData, Error::kOperator);
-          original_.operations[i].intrinsic_property=flow_.initializers[i];
+          original_.operations[i].intrinsic_property=initializer;
           RequireMeaning(property.name_setting == operation.name_setting, Error::kOperator);
           const auto* name = std::get_if<NameId>(&constants_.operations[i]);
           RequireMeaning(name && name->value < constants_.name_count && property.key == *name, Error::kConstant);

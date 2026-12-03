@@ -16,7 +16,7 @@ std::size_t IndexObjectMemberPlacements(const analysis::ValueProgram& graph,
                                         TreeCheckBudget& budget) {
   if (evaluation.object_definitions.empty()) return 0;
   Require(flow.expressions.size() == graph.ops.size() &&
-              flow.initializers.size() == graph.ops.size() &&
+              (flow.initializers.empty() || flow.initializers.size() == graph.ops.size()) &&
               flow.defined_properties.size() == tree.properties.size() &&
               evaluation.operations.size() == graph.ops.size(),
           Error::kPlacement);
@@ -48,7 +48,7 @@ std::size_t IndexObjectMemberPlacements(const analysis::ValueProgram& graph,
                 site.definition.value < owners.size() &&
                 owners[site.definition.value] == site.creation,
             Error::kPlacement);
-    Require(!flow.initializers[site.definition.value], Error::kPlacement);
+    Require(!flow.Initializer(site.definition), Error::kPlacement);
     for (const auto& member : site.Methods()) {
       budget.Step();
       if (!member.operation) continue;
@@ -154,15 +154,14 @@ std::size_t IndexObjectMemberPlacements(const analysis::ValueProgram& graph,
       flow.expressions[method->value] = property.value;
       // Paired accessors need not be adjacent. This representative does not
       // replace the individual creation/expression correspondences above.
-      if (!flow.initializers[site.definition.value])
-        flow.initializers[site.definition.value] =
-            PropertyId{static_cast<std::uint32_t>(p)};
+      if (!flow.Initializer(site.definition))
+        flow.SetInitializer(site.definition, PropertyId{static_cast<std::uint32_t>(p)}, budget);
     }
     count += object->properties.count;
   }
   for (const auto& site : evaluation.object_definitions) {
     budget.Step();
-    Require(flow.initializers[site.definition.value].has_value(),
+    Require(flow.Initializer(site.definition).has_value(),
             Error::kPlacement);
     for (const auto& member : site.Methods()) {
       budget.Step();
