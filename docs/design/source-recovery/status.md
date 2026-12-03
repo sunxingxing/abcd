@@ -5,6 +5,32 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内第 23 个动态 ABC · 赋值结果进入词法写入（2026-12-04）
+
+- `302785/markdown-it.cjs` 完整恢复，通过 Node 语法检查。树操作数校验
+  将已验证的赋值结果按原始用途交给已有输入索引，词法写入继续复核其
+  右值、目标槽、写入点及源码声明。
+  [共性审计](shape-restrictions-audit.md#2026-12-04-赋值表达式的结果供词法写入使用)。
+- [10 项定向 CTest](../../../artifacts/decompile/markdown-target-prototype/ctest.log)
+  全通过。新增 220 组 SDK O0/O2 Node 行为对照，包括计算键、内部词法写入、
+  分支合流、setter 抛异常、闭包观察 TDZ 以及独立 getter 的取值。
+- [8 worker 整文件对照](../../../artifacts/decompile/repo-order-after-ease-function/markdown-compare-1bb86458d95d049f812733d089c204e6.log)
+  的 1,681 条记录现为 1,660 完整、17 仅结构、4 拒绝。此前 1,659 份
+  源码及其位置映射、全部声明和元数据逐字节一致。墙钟 3.964 → 3.870 秒，
+  峰值 RSS 150,454,272 → 156,155,904 字节。全部 990 次新增源码投影
+  来自新恢复的记录。求值规划 21,052、控制规划 24,220、关闭求解 529
+  和完成端口求解 52 次一致。
+  [定向计数](../../../artifacts/decompile/markdown-store-selected/selected-comparison.log)。
+- [8 worker modules.abc 整包对照](../../../artifacts/decompile/pldevent-modules-parity/markdown-compare-modules.log)
+  的 13,965 份源码及位置映射、全部声明和元数据逐字节一致。源码投影
+  618,532、求值规划 310,510、关闭求解 6,235、完成端口求解 488 次一致。
+  墙钟 59.513 → 59.132 秒，峰值 RSS 592,183,296 → 600,047,616 字节。
+  两组对照以 `d0d04060f` 为父版，候选为本条提交的代码和 CMake 变更。
+  输入哈希与上一轮一致。导出均开启调试制品和性能摘要。
+- 顺序下一条为 `355406/LanguageListsConstants`。入口 `355578` 的模块
+  写入未取得根级声明所有者，复现于 `EntryDeclarations` 的首写检查。
+  [失败追踪](../../../artifacts/decompile/markdown-next-module/module.trace)。
+
 ## 仓内第 23 个动态 ABC · 条件实参臂的异常状态（2026-12-04）
 
 - `259481/PabServiceImpl` 完整恢复。已有纯 Phi 操作数可在统一保存域内
