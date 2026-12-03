@@ -5,6 +5,46 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 外部 f1099/102995 · 组合重放借用已封闭的成员引用（2026-12-03）
+
+- `MonitorHiLinkServiceResponse.processCallbackMessage`（103303）在原 PC 645
+  重放普通调用根。最后的对象实参在 PC 556 分配，字段的最后一个抛出位置在
+  原对象区间内。随后选择发布把这个实参和 PC 500 的成员读取登记到同一调用，
+  普通组合重放因已有占用先拒绝该对象，接着拒绝同一调用的 callee。
+- [普通组合重放](../../../src/source/phase_composition.cc) 只在确切 UseId 与
+  已验证的字面量原子一致时重放该实参。只有完整的普通调用根可以用自己的真实
+  成员读取和确切内联位置解除 callee 的重复归属。嵌套组合、前缀切断和其他使用
+  保留原发布条件。原区间仍逐一复验 getter、实参、接收者及异常时序，复用现有
+  引用表、字面量区间和相位图。
+- SDK 12-beta3/24 的 O2 普通 async、显式 catch、await 后三种布局在旧版复现
+  同一拒绝，候选六份恢复。40 份独立编译布局中，30 份已发布源码不变，
+  含 O0、单个前置可选实参、提前观察对象、连续字面量和数组实参。
+  四份带 spread 的邻近布局保留原拒绝。固定回归新增 996 项，故意提前求值和
+  丢失接收者均被检出。实际发布方法通过 3,357 项 Node 指令参照，完整模块通过
+  语法检查及 SDK 24 O0/O2 重编，重编副本将等名导出别名写成标识符。
+- 以 `21a7039f5` 为基线，用同配置 8 worker 对照 f0721、f1096 和 f1099 共 478 条，仅 102995 恢复，
+  448 份既有源码和两类位置逐字节一致。f0721/8942 的原字面量发布及两个护栏
+  的阶段计数保持。f1099 现为 292 完整、9 仅结构，单轮墙钟 1.463→1.479 秒，
+  峰值 RSS 63,324,160→63,471,616 字节。15 项阶段调用增量由目标加七条仅结构
+  复现，含后续投影 +13、效果顺序 +8，求值、迭代器关闭和完成端口求解次数一致。
+
+[8 worker 配对](../../../artifacts/decompile/external-f1099-reference-pair/summary.json) ·
+[首次拒绝及已验证位置](../../../artifacts/decompile/external-f1099-order-v1-trace/diagnostic.log) ·
+[SDK 等价与边界](../../../artifacts/decompile/external-f1099-callback-survey/summary.json) ·
+[真实方法行为](../../../artifacts/decompile/external-f1099-102995/v2-oracle.json) ·
+[形状检查](shape-restrictions-audit.md#2026-12-03-组合根重放同一个已封闭的实参和成员读取)
+
+- 在 `afaa37560` 的 Release 库上合并后，8 worker 对照 6,646 条，仅 102995 状态迁移，
+  6,558 份既有源码与两类位置映射逐字节一致。f1099 的 15 项阶段增量仍全部由目标选区
+  解释。仓内包的阶段调用次数相同，单轮墙钟 63.390→63.050 秒，峰值 RSS
+  310,771,712→312,754,176 字节。合并后完整重跑字面量行为回归，真实方法的
+  3,357 项对照差异为零。
+  [主线 8 worker 报告](../../../artifacts/decompile/root-literal-reference-afaa3756/summary.json)
+- 同一 Release 继续按顺序复验，f1100 的 253 条和 f1101 的 329 条无拒绝。
+  f1102 的 133 条中 121 完整、10 仅结构、2 拒绝。下一条是 `63803/DebugSettingPage` 的
+  方法 64873，PC 167 的成员引用没有内联证明。
+  [顺序样本 f1100–f1102](../../../artifacts/decompile/external-f1100-next-current/summary.json)
+
 ## 仓内 3210827 · 保留实际改写与走廊坐标范围（2026-12-03）
 
 - `queryRecentDock`（3212413）分相走廊构建后，`BuildPhaseExpressions` 为 318 个位置的
