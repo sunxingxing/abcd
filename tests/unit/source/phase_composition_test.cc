@@ -2,6 +2,7 @@
 #include "../../../src/source/selection_scope_meet.h"
 #include "../../../src/analysis/phased_value_import.h"
 #include "../../../src/source/phase_evaluation.h"
+#include "../../../src/source/phase_corridor.h"
 #include "../../../src/source/call_plan.h"
 #include "../../../src/source/exception_tree.h"
 #include "../../../src/source/tree_semantics.h"
@@ -35,6 +36,48 @@ enum class Variant {
   kChain,     // A chain of Binaries over the selection, each split by a foreign getter.
   kPureChain  // A run of pure (non-event) typeof wrappers over the selection's Binary.
 };
+void CorridorCoordinatesAndStorage() {
+  for (const std::uint32_t count : {1U, 200U, 201U, 400U, 800U}) {
+    const auto loop = 2 * count;
+    ValueProgram graph;
+    graph.blocks.resize(loop + 2);
+    graph.phases.resize(graph.blocks.size());
+    graph.ops.resize(graph.blocks.size());
+    EvaluationPlan plan;
+    plan.flow = EvaluationFlow::kPhased;
+    plan.operations.resize(graph.ops.size());
+    for (std::uint32_t i = 0; i < graph.blocks.size(); ++i) {
+      auto& block = graph.blocks[i];
+      block.first_op = OpId{i}; block.op_count = 1;
+      auto& op = graph.ops[i];
+      op.block = WorkBlockId{i}; op.normal = LanguageEffect::kHeapRead;
+      plan.operations[i].kind = i == count ? EvaluationKind::kAlias : EvaluationKind::kRoot;
+      if (i + 1 == count || i + 1 == loop) continue;
+      block.first_edge = EdgeId{static_cast<std::uint32_t>(graph.edges.size())}; block.edge_count = 1;
+      graph.edges.push_back({{i}, {i == loop + 1 ? loop : i + 1}, FlowEdgeKind::kFallthrough, 0});
+    }
+    constexpr auto position_bytes = sizeof(std::optional<WorkBlockId>) + sizeof(std::size_t) + 2 * sizeof(std::uint32_t);
+    constexpr auto retained_per_block = position_bytes + 2 * sizeof(std::optional<std::size_t>);
+    constexpr auto traversal_per_block = 3 * sizeof(std::uint8_t);
+    const auto retained = graph.blocks.size() * retained_per_block;
+    const auto peak = retained + graph.blocks.size() * traversal_per_block;
+    TreeCheckBudget budget({peak});
+    PhaseBudget child(budget.Remaining());
+    std::size_t extent = 0;
+    const PhaseCorridors corridors(graph, plan, child, extent);
+    test::Check(extent == loop + 1 && child.ActiveBytes() == retained && child.Cost().bytes == peak);
+    child.AccountStorage(budget);
+    test::Check(budget.ActiveBytes() == retained && budget.Bytes() == peak);
+    budget.Admit(peak - retained, 1);
+    test::Check(budget.ActiveBytes() == peak);
+    test::Check(corridors.EffectBase(OpId{count - 1}) == 0 && corridors.EffectsBefore(OpId{count - 1}) == count - 1);
+    test::Check(corridors.EffectBase(OpId{loop - 1}) == count + 1);
+    test::Check(corridors.EffectsBefore(OpId{loop - 1}) == (count == 1 ? 0 : count - 2));
+    test::Check(!corridors.EffectBase(OpId{loop}) && !corridors.BeforeInSequence(OpId{loop}, OpId{loop + 1}));
+    test::Check(!corridors.BeforeInSequence(OpId{count - 1}, OpId{count}));
+    if (count > 1) test::Check(corridors.BeforeInSequence(OpId{count}, OpId{loop - 1}));
+  }
+}
 struct NestedInputs {
   std::vector<std::optional<UseId>> edges;
   std::vector<std::uint32_t> copies, leaves;
@@ -1063,6 +1106,7 @@ int main() {
     early_work = work;
   }
   SelectionScopeDomains();
+  CorridorCoordinatesAndStorage();
   SparseNestedSelectionStorage();
   DenseNestedPathStorage();
   NestedPathOwnership();
