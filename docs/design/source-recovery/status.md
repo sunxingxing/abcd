@@ -5,6 +5,35 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内第 23 个动态 ABC · 条件实参臂的异常状态（2026-12-04）
+
+- `259481/PabServiceImpl` 完整恢复。已有纯 Phi 操作数可在统一保存域内
+  持有子表达式的原始 Before 保存。发布时仍复验异常派发、保存内容、读取
+  可用性和执行顺序。
+  [共性审计](shape-restrictions-audit.md#2026-12-04-条件实参臂的异常状态)。
+- [12 项定向 CTest](../../../artifacts/decompile/pab-service/ctest-final.log)
+  全通过。新增 SDK O0/O2 夹具完成 268 组 Node 行为对照，并验证两次异常点
+  之间改写 catch 所见绑定时依然拒绝。
+- [8 worker 整文件对照](../../../artifacts/decompile/repo-order-after-ease-function/pab-compare-1bb86458d95d049f812733d089c204e6.log)
+  的 1,681 条记录为 1,659 完整、17 仅结构、5 拒绝。此前 1,658 份
+  源码及其位置映射、全部声明和元数据逐字节一致。墙钟 3.574 → 3.964 秒，
+  峰值 RSS 147,521,536 → 150,454,272 字节。源码投影增加 44 次，
+  求值规划增加 3 次，控制规划增加 4 次，关闭求解 529 次和完成端口求解
+  52 次一致。全部新增次数均出现在新恢复记录。
+  [8 worker 选区对照](../../../artifacts/decompile/pab-service/selected-report.log)。
+- [8 worker modules.abc 整包对照](../../../artifacts/decompile/repo-order-after-ease-function/pab-compare-modules.log)
+  的 13,965 份源码及位置映射逐字节一致。源码投影 618,532、求值规划
+  310,510、关闭求解 6,235、完成端口求解 488 次一致。墙钟
+  55.596 → 59.513 秒，峰值 RSS 593,985,536 → 592,183,296 字节。
+  两组对照的基线是 `df5dceb02`。验证的是本条提交的代码和 CMake 变更，
+  本地无关的 `CLAUDE.md` 编辑未参与构建。导出均开启调试制品和性能摘要。
+  整文件与 `modules.abc` 输入 SHA-256 分别为
+  `d15e1635378fdc4a54ed284de126c9bbce55a98d1a91edbbecca796cac3f767f` 和
+  `d22cdea75382a934a3c6a8b80ba5c6d9910dc4d7814e55d305902d28721bb242`。
+- 顺序下一条是 `302785/markdown-it.cjs`，方法 `306169` 的 PC 51
+  报 `FamilyWriteError::kStore`。
+  [指令证据](../../../artifacts/decompile/pab-service/next-instructions.jsonl)。
+
 ## 仓内第 20 个动态 ABC · 完成条件实参的构造臂（2026-12-04）
 
 - `3227210/h39` 完整恢复。对象的构造域沿用原 Phi 输入和入边作为终点。
