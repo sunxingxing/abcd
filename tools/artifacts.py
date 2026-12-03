@@ -2,6 +2,7 @@
 """Store local build and decompilation artifacts and trim them after each run."""
 
 import argparse
+from contextlib import ExitStack, contextmanager, nullcontext
 import fcntl
 import hashlib
 import os
@@ -42,41 +43,87 @@ def profile_name(source, root, name):
     return f"{identity}-{name}"
 
 
-def lease(directory, *, shared=False):
-    for folder in (directory.parent, directory):
-        folder.mkdir(exist_ok=True)
-        if folder.is_symlink() or not folder.is_dir() or folder.is_mount():
-            raise ValueError(f"expected a local artifact directory: {folder}")
-    path = directory.with_name(f".{directory.name}.lock")
+def local_directory(path):
+    path.mkdir(exist_ok=True)
+    if path.is_symlink() or not path.is_dir() or path.is_mount():
+        raise ValueError(f"expected a local artifact directory: {path}")
+
+
+def file_lock(path, *, shared=False, nonblocking=False):
     fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     handle = os.fdopen(fd, "rb")
     try:
-        fcntl.flock(fd, fcntl.LOCK_SH if shared else fcntl.LOCK_EX)
+        mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
+        fcntl.flock(fd, mode | (fcntl.LOCK_NB if nonblocking else 0))
     except BaseException:
         handle.close()
         raise
     return handle
 
 
-def allocated_bytes(path, info, device):
+def lease(directory, *, shared=False):
+    for folder in (directory.parent, directory):
+        local_directory(folder)
+    return file_lock(directory.with_name(f".{directory.name}.lock"), shared=shared)
+
+
+def scope_locks(root):
+    directory = root.with_name(f".{root.name}-scopes")
+    local_directory(directory)
+    return directory
+
+
+def scope_lock(directory, name, *, nonblocking=False):
+    key = hashlib.sha256(os.fsencode(name)).hexdigest()
+    return file_lock(directory / key, nonblocking=nonblocking)
+
+
+@contextmanager
+def decompile_scope(root, name):
+    """Hold the export scope through publication and its final quota check."""
+    target = root / artifact_name(name)
+    # Shared root ownership keeps older exporters and cleaners, which take an
+    # exclusive root lease, from deleting scopes they do not know about.
+    with lease(root, shared=True) as root_lock:
+        with scope_lock(scope_locks(root), name) as output_lock:
+            local_directory(target)
+            yield target, (root_lock, output_lock)
+
+
+def allocated_bytes(path, info, device, *, changing=False):
     if info.st_dev != device:
         raise ValueError(f"unexpected filesystem beneath the artifact directory: {path}")
     size = info.st_blocks * STAT_BLOCK_BYTES
     if stat.S_ISDIR(info.st_mode):
-        with os.scandir(path) as children:
-            for child in children:
-                size += allocated_bytes(child.path, child.stat(follow_symlinks=False), device)
+        try:
+            with os.scandir(path) as children:
+                for child in children:
+                    try:
+                        entry = child.stat(follow_symlinks=False)
+                    except FileNotFoundError:
+                        if not changing:
+                            raise
+                        continue
+                    size += allocated_bytes(child.path, entry, device, changing=changing)
+        except FileNotFoundError:
+            if not changing:
+                raise
     return size
 
 
-def trim(root, limit, *, newest=None, worktrees=()):
+def trim(root, limit, *, newest=None, worktrees=(), scopes=None):
     info = root.lstat()
     base_bytes = info.st_blocks * STAT_BLOCK_BYTES
     total = base_bytes
     candidates = []
     for path in root.iterdir():
-        entry = path.lstat()
-        size = allocated_bytes(path, entry, info.st_dev)
+        try:
+            entry = path.lstat()
+        except FileNotFoundError:
+            if scopes is None:
+                raise
+            continue
+        size = allocated_bytes(path, entry, info.st_dev, changing=scopes is not None)
         total += size
         if any(path == checkout or path in checkout.parents for checkout in worktrees):
             continue
@@ -85,23 +132,41 @@ def trim(root, limit, *, newest=None, worktrees=()):
             priority = -1 if size + base_bytes > limit else 1
         candidates.append((priority, entry.st_mtime_ns, path, entry.st_mode, size))
 
+    active = False
     for _, _, path, mode, size in sorted(candidates):
         if total <= limit:
             break
-        if stat.S_ISDIR(mode):
-            shutil.rmtree(path)
-        else:
-            path.unlink()
+        try:
+            guard = scope_lock(scopes, path.name, nonblocking=True) if (
+                scopes is not None and path != newest) else nullcontext()
+        except BlockingIOError:
+            active = True
+            continue
+        with guard:
+            if stat.S_ISDIR(mode):
+                shutil.rmtree(path)
+            else:
+                path.unlink()
         next_base = root.lstat().st_blocks * STAT_BLOCK_BYTES
         total = total - size - base_bytes + next_base
         base_bytes = next_base
         print(f"removed {path} ({size} bytes)", flush=True)
     print(f"{root}: {total} / {limit} bytes", flush=True)
     if total > limit:
+        if active:
+            print("active exports are protected and will recheck the quota on completion", flush=True)
+            return
         raise ValueError(f"{root} still exceeds its limit with protected worktrees")
 
 
-def run_and_trim(commands, locks, root, limit, target, worktrees):
+def trim_decompile(root, *, newest=None, worktrees=(), limit=LIMITS["decompile"]):
+    """Serialize quota checks while callers hold a root or decompile scope lease."""
+    locks = scope_locks(root)
+    with file_lock(locks / ".trim"):
+        trim(root, limit, newest=newest, worktrees=worktrees, scopes=locks)
+
+
+def run_and_trim(commands, locks, root, limit, target, worktrees, *, scope=None):
     code = 1
     try:
         for command in commands:
@@ -111,7 +176,11 @@ def run_and_trim(commands, locks, root, limit, target, worktrees):
     finally:
         if target.is_dir() and not target.is_symlink():
             os.utime(target)
-        trim(root, limit, newest=target, worktrees=worktrees)
+        if scope is None:
+            trim(root, limit, newest=target, worktrees=worktrees)
+        else:
+            os.utime(scope)
+            trim_decompile(root, newest=scope, worktrees=worktrees, limit=limit)
     if not code and not target.is_dir():
         raise ValueError(f"completed artifact was removed because it exceeded the directory limit: {target}")
     return code if code >= 0 else 128 - code
@@ -128,6 +197,7 @@ def main(argv):
     export.add_argument("input", type=Path)
     export.add_argument("name", type=artifact_name)
     export.add_argument("--build", default="release", type=artifact_name)
+    export.add_argument("--scope", type=artifact_name, help="write under an independent decompilation directory")
     clean = actions.add_parser("clean", help="check one or both directories now")
     clean.add_argument("kind", nargs="?", choices=LIMITS)
     split = argv.index("--") if "--" in argv else len(argv)
@@ -140,8 +210,11 @@ def main(argv):
             parser.error("unexpected arguments after --")
         for kind in (args.kind,) if args.kind else LIMITS:
             directory = root / kind
-            with lease(directory):
-                trim(directory, LIMITS[kind], worktrees=worktrees)
+            with lease(directory, shared=kind == "decompile"):
+                if kind == "decompile":
+                    trim_decompile(directory, worktrees=worktrees)
+                else:
+                    trim(directory, LIMITS[kind], worktrees=worktrees)
         return 0
     if args.action == "build":
         if any(arg.startswith(("-S", "-B", "-H", "--preset", "--build", "--install"))
@@ -156,16 +229,23 @@ def main(argv):
                 ["cmake", "--build", target, "--target", args.target, "--parallel", str(args.jobs)],
             ], [lock], builds, LIMITS["build"], target, worktrees)
     exports = root / "decompile"
-    with lease(builds, shared=True) as build_lock, lease(exports) as export_lock:
+    with ExitStack() as stack:
+        build_lock = stack.enter_context(lease(builds, shared=True))
         tool = builds / profile_name(source, root, args.build) / "abc_structure"
         if not tool.is_file():
             raise ValueError(f"build abc_structure first: {tool}")
-        target = exports / args.name
+        scope = None
+        if args.scope:
+            scope, output_locks = stack.enter_context(decompile_scope(exports, args.scope))
+        else:
+            output_locks = (stack.enter_context(lease(exports)),)
+        target = (scope or exports) / args.name
         if target.exists() or target.is_symlink():
             raise ValueError(f"export already exists: {target}")
         os.utime(tool.parent)  # Recent use protects this build from later eviction.
         return run_and_trim([[tool, args.input.resolve(strict=True), target, *extra]],
-                            [build_lock, export_lock], exports, LIMITS["decompile"], target, worktrees)
+                            (build_lock, *output_locks), exports, LIMITS["decompile"], target, worktrees,
+                            scope=scope)
 
 
 if __name__ == "__main__":

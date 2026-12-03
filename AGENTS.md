@@ -295,5 +295,13 @@ authorized. Linked specialist contracts remain binding.
   When above its limit, delete idle artifacts oldest first until it fits.
   Prefer retaining the new result. Keep inputs, permanent archives, Git
   worktrees, and dependencies outside these directories.
+- Concurrent agents should give each validation batch its own decompilation
+  scope. Use `python3 tools/artifacts.py decompile INPUT NAME --scope SCOPE`
+  for `artifacts/decompile/SCOPE/NAME`. Standalone batch runners can hold
+  `decompile_scope` while using their scope and call `trim_decompile` before
+  releasing it. Keep all writes, including temporary outputs, inside the
+  held scope. Scope exports run independently and serialize only their quota
+  checks. Cleanup skips active scopes and rechecks the shared limit as
+  each export finishes.
 - Use `python3 tools/artifacts.py clean` after standalone tooling writes to
   the managed directories and to apply the same policy on demand.
