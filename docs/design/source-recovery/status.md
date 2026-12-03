@@ -5,6 +5,58 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 迭代器求值 · 回收推进次数证明的拓扑（2026-12-03）
+
+- 仓内 `RdbTaskPool`（3210827）的 `queryDrawerModeAppIntent`（3213877）
+  在 `5e7c7f1e2` 已能生成迭代器求值计划。随后独立复验在 703,336 字节预算下
+  仍通过协议身份、控制构建、自然环和推进验证，进入原始前驱与引用回溯时只余
+  169,581 字节，未到键绑定分析。此前生成计划、事件的反向复验均完成。
+- 推进分析用派生拓扑验证 try 包装层、迭代器的 `next` 读取和回边次数。待最后的
+  `CheckCachedNext` 校验结束，后续引用与键绑定阶段消费原始图、稳定阶段编号和
+  推进计数。现在释放已经结束的投影、增加 try 入口的节点和弧、弧的原始编号、
+  循环森林动态存储。根及入口扇出表在环发现完成时释放。继续保留原始正向与反向
+  证明，环发现的阶段峰值计入本次调用的高水位，累计工作量不变。
+- 同一固定测试对象重链前后版本，覆盖普通迭代器、活跃输出、普通 try、多重和
+  异步迭代、200/201/400/800 档与等价布局。引用、推进、Phi、事件和处置的
+  篡改拒绝及精确额度边界均通过。十项用例两侧成功，报告的工作量逐项一致。
+- 两组选区分别使用 8 worker，16 份此前声明逐字节一致。3213877 越过求值复验，
+  进入同一方法的树资源拒绝。树与树校验各增加一次，投影、求值、效果顺序、关闭和
+  端口次数不变。5081953 的诊断和阶段次数一致。仓内完整包交由主线验收。
+  [首拒作用域](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/drawer-mode-iteration-first-allocation.log) ·
+  [前后固定回归](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/drawer-mode-retire-matched-regressions.log) ·
+  [定向前后对照](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/drawer-mode-retained-topology-comparison.json)
+- 主线 5e7c7f1e2 的 8 worker 配对覆盖 6,333 条导出记录和两项 SDK 源码对照。
+  6,234 份已有源码及两类位置逐字节一致。仓内 5,731 条只有 3210827 的失败细节
+  推进，新增阶段是该目标的树构建和树校验各一次。单轮墙钟 66.989→60.867 秒，
+  阶段独占线程 CPU 合计 120.882→112.789 秒，累计 worker 输出等待
+  388.542→355.423 秒，候选峰值 RSS 308,314,112 字节。19 项定向 CTest 通过。
+  [主线配对](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-iterator-and-nested-static-5e7c7f1e2/summary.json) ·
+  [CTest](../../../artifacts/build/release/root-iterator-and-nested-static-tests.xml)
+
+## 外部 f1088/98844 · 嵌套类的静态初始化（2026-12-03）
+
+- `MessageConstants` 在静态字段中定义六个类，随后通过自身读取成员构造事件表。
+  外层写入证明现在登记已核验的内层初始化方法，字段家族沿用放置时确定的外层绑定。
+  普通草稿向求值器传递同一批调用。独立编号的内层证书仍需另证。
+  [共享义务与边界](shape-restrictions-audit.md)
+- 父版 `5e7c7f1e2`（CLI 8cd7a2fc）与同配置替换九个受影响 Release 对象的候选
+  （cb0794f3）均以 `--workers 8 --debug-artifacts --performance-summary` 导出。
+  263 条仅 98844 恢复，现为 251 完整、10 仅结构、2 拒绝。
+  250 份既有源码、入口位置和方法位置逐字节一致。新增阶段包括投影图
+  6057→6073、流细化 6014→6030、求值 2378→2392。
+  整包单次导出 1.096→1.125 秒，投影图独占 CPU 233.4→242.3 毫秒，
+  峰值 RSS 68,567,040→68,435,968 字节。下一条 118443 仍在 127735 PC2537 拒绝。
+  [配对](../../../artifacts/decompile/f1088-ordered/static5-comparison.json)
+- 实发模块通过 13 组 Node 检查，覆盖六个类的名称与身份、事件键读取顺序、
+  每次读取和 Map 构造抛出时的导出状态。SDK 五类 O0/O2 正例均从拒绝转完整，
+  类内名称赋值反例仍拒绝。固定脚本通过，包括 200/201 层的资源拒绝及后续记录。
+  [模块检查](../../../artifacts/decompile/f1088-ordered/oracle98844.mjs)
+  [固定回归](../../../artifacts/decompile/f1088-ordered/static5-integration.log)
+- 主线整合结果与隔离候选的 98844 源码逐字节相同。8 条实际 8 worker 的目标
+  选区解释全部新增阶段次数，包括投影图 16 和求值 14。主线输出重新通过
+  13 组链接行为验证。
+  [主线行为](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-iterator-and-nested-static-5e7c7f1e2/module-98844-node.log)
+
 ## 外部 f1088/78766 · 普通成员实参中的保留边（2026-12-03）
 
 - `SubscribePredicateUtils` 方法 79003 在 PC 115 调用先前读出的成员。

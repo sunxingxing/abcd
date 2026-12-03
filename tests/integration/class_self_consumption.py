@@ -288,12 +288,51 @@ assert.deepEqual(log, [7, 9, 'before', 7, 9, 'inside', 14, 'inside', 16,
             build() { return new Outer(); }
           };
         }""",
+        "static_siblings": """export default class Outer {
+          static First = class { static x = 1; };
+          static Second = class { static y = 2; build() { return Outer; } };
+          static both = [Outer.First.x, Outer.Second.y];
+        }""",
+        "static_order": """export default class Outer {
+          static Builder = class {
+            static capture = globalThis.visit(Outer, this);
+            static getOuter = () => Outer;
+            build() { return Outer; }
+          };
+          static after = globalThis.done(Outer.Builder);
+        }""",
+        "static_tdz": """export default class Outer {
+          static Builder = class {
+            static capture = Outer;
+            static read = later;
+            build() { return Outer; }
+          };
+        }
+        const later = 1;""",
+        "static_write": """export default class Outer {
+          static Builder = class {
+            static capture = Outer;
+            static change = () => { Outer = 0; };
+            build() { return Outer; }
+          };
+        }""",
     }
     class_runner = r'''
 import {pathToFileURL} from 'node:url';
 const [module, mode] = process.argv.slice(1);
 globalThis.events = [];
 globalThis.throwHeritage = mode === 'throw';
+let inner;
+globalThis.visit = (outer, receiver) => {
+  inner = receiver;
+  events.push(['visit', Object.hasOwn(outer, 'Builder')]);
+  if (mode === 'fail-inner') throw new RangeError();
+  return outer;
+};
+globalThis.done = builder => {
+  events.push(['done', builder === inner, builder.capture === builder.getOuter()]);
+  if (mode === 'fail-outer') throw new SyntaxError();
+};
 try {
   const {default: Outer} = await import(pathToFileURL(module));
   const Builder = Outer.Builder ?? Outer.First ?? Outer.make();
@@ -301,6 +340,10 @@ try {
   const classify = value => value === Outer ? 'outer' : value instanceof Outer ? 'instance' :
     typeof value === 'symbol' ? String(value) : value;
   const value = {outer: Outer.name, builder: Builder.name};
+  if ('capture' in Builder) value.capture = Builder.capture === Outer;
+  if (Builder.getOuter) value.closure = Builder.getOuter() === Outer;
+  if (Builder.change) Builder.change();
+  if (Outer.both) value.both = Outer.both;
   if (object.build) {
     const built = object.build();
     value.build = Array.isArray(built) ? built.map(classify) : classify(built);
@@ -344,21 +387,28 @@ try {
                            check=True, capture_output=True, text=True)
             manifest = json.loads((destination / "manifest.json").read_text())
             record, = [r for r in manifest["records"] if r.get("source_status") in (0, 3)]
-            if name != "nested_static":
+            if name != "static_write":
                 assert record["source_complete"], (name, level, record)
                 printed = destination / record["source"]
                 if name == "derived":
                     (printed.parent / "package.json").write_text('{"type":"module"}')
                     (printed.parent / "parent.js").write_text(dependency)
                 subprocess.run(["node", "--check", str(printed)], check=True)
-                for mode in (("normal", "throw") if name == "derived" else ("normal",)):
+                modes = {"derived": ("normal", "throw"),
+                         "static_order": ("normal", "fail-inner", "fail-outer")}
+                for mode in modes.get(name, ("normal",)):
                     outcomes = [json.loads(subprocess.run(
                         ["node", "--input-type=module", "-e", class_runner, str(path), mode],
                         check=True, capture_output=True, text=True).stdout) for path in (original, printed)]
                     assert outcomes[0] == outcomes[1], (name, level, mode, outcomes)
                     if mode == "throw":
                         assert outcomes[0] == {"error": "RangeError", "events": ["heritage"]}, outcomes
-                    elif name == "outer_before_init":
+                    elif mode == "fail-inner":
+                        assert outcomes[0] == {"error": "RangeError", "events": [["visit", False]]}, outcomes
+                    elif mode == "fail-outer":
+                        assert outcomes[0] == {"error": "SyntaxError",
+                                               "events": [["visit", False], ["done", True, True]]}, outcomes
+                    elif name in ("outer_before_init", "static_tdz"):
                         assert outcomes[0] == {"error": "ReferenceError", "events": []}, outcomes
                     else:
                         assert "value" in outcomes[0], outcomes
@@ -366,8 +416,11 @@ try {
                 continue
             evidence = record["source_failure"]["class_self_initialization"]
             assert not record["source_complete"] and not record["executable"], record
-            assert evidence["status"] == 0 and evidence["failure"]["kind"] == 5, evidence
-            assert evidence["failure"]["location"]["method"] == evidence["initializer"], evidence
+            assert evidence["recovery"]["kind"] == 13, evidence
+            outcome = json.loads(subprocess.run(
+                ["node", "--input-type=module", "-e", class_runner, str(original), "normal"],
+                check=True, capture_output=True, text=True).stdout)
+            assert outcome == {"error": "TypeError", "events": []}, outcome
 
     # Compile real class occurrences around the scale boundary. An exhausted
     # thread stack must report a resource refusal and let later records finish.

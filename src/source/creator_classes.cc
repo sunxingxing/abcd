@@ -294,7 +294,8 @@ static void BindClassSelfInitializer(const corpus::AbcFile& file, const abc::Hea
 std::variant<CreatorClassCost, CreatorClassFailure> PrepareCreatorClasses(
     const CreatorClassInput& input, CreatorClasses& plan, const GlobalScope* globals,
     FunctionOwnerId first_owner, RecoveryMode recovery, analysis::SemanticBudget budget,
-    ClassRootBinding root_binding, FamilyModuleInput modules, FamilyClassMode class_mode) {
+    ClassRootBinding root_binding, FamilyModuleInput modules, FamilyClassMode class_mode,
+    StaticFieldInput static_fields) {
   return Run(budget,[&](Quota& q) {
     std::uint64_t next=first_owner.value;
     for (auto& task:plan.tasks) {
@@ -304,7 +305,7 @@ std::variant<CreatorClassCost, CreatorClassFailure> PrepareCreatorClasses(
           input.roles,input.functions,input.classes,input.creator,task.operation,input.identity,globals,q.Left(),
           task.initializer,task.definitions,{static_cast<std::uint32_t>(next)},recovery,input.storage,root_binding,
           plan.initialization_projection ? &*plan.initialization_projection : nullptr, modules, class_mode,
-          PrivateClassAt(input.private_installations, task.operation, q)));
+          PrivateClassAt(input.private_installations, task.operation, q), static_fields));
       q.Admit(prepared.allocated_bytes);q.Step(prepared.work);
       if (auto* shared = prepared.shared_members) {
         if (root_binding == ClassRootBinding::kBind)

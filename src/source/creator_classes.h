@@ -73,7 +73,8 @@ struct CreatorClassCost {
     const CreatorClassInput&, CreatorClasses&, const GlobalScope*, FunctionOwnerId,
     RecoveryMode, analysis::SemanticBudget = {},
     ClassRootBinding root_binding = ClassRootBinding::kBind,
-    FamilyModuleInput modules = {}, FamilyClassMode class_mode = FamilyClassMode::kReject);
+    FamilyModuleInput modules = {}, FamilyClassMode class_mode = FamilyClassMode::kReject,
+    StaticFieldInput static_fields = StaticFieldInput::kAutomatic);
 [[nodiscard]] std::variant<CreatorClassCost, CreatorClassFailure> FinishCreatorClasses(
     const CreatorClassInput&, CreatorClasses&, const GlobalScope*, FunctionOwnerId,
     const CaptureTree*, RecoveryMode, analysis::SemanticBudget = {});

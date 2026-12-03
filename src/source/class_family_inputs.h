@@ -228,22 +228,21 @@ class ClassFamilyInputs {
       Admit(discovered.allocated_bytes, 1); Step(discovered.work);
       auto verified = Take<CreatorClassCost>(VerifyCreatorClasses(input, discovered, budget_));
       Admit(verified.allocated_bytes, 1); Step(verified.work);
-      for (const auto& task : discovered.tasks) {
-        Step();
-        // Static bodies have an invoked occurrence of their own. This first
-        // consumer cannot certify writes until that edge is part of the census.
-        Require(!task.initializer, Error::kScope);
-      }
       Require(next_owner_ <= UINT32_MAX, Error::kResourceLimit);
       auto prepared = Take<CreatorClassCost>(PrepareCreatorClasses(input, discovered, globals_,
           {static_cast<std::uint32_t>(next_owner_)}, recovery_, budget_,
-          ClassRootBinding::kRequirements, modules_, FamilyClassMode::kRetainDescendants));
+          ClassRootBinding::kRequirements, modules_, FamilyClassMode::kRetainDescendants,
+          StaticFieldInput::kFamily));
       Admit(prepared.allocated_bytes, 1); Step(prepared.work);
       Admit(1, sizeof(CreatorClasses));
       auto plan = std::make_unique<CreatorClasses>(std::move(discovered));
       Append(creators_, ClassSelfNestedCreator{family_id, static_cast<std::uint32_t>(m), graph, *plan, inputs_.size()});
       for (auto& task : plan->tasks) {
         Step(); next_owner_ = task.owners->end;
+        // Only a retained body participates in the enclosing write census.
+        // A separately certified initializer has its own family numbering.
+        Require(task.preparation && (!task.initializer || task.preparation->static_field_family),
+                Error::kScope);
         for (auto& body : task.preparation->bodies) {
           Step(); auto* child = std::get_if<FamilyPreparation>(&body);
           Require(child, Error::kWrite);
@@ -352,8 +351,8 @@ inline std::vector<ClassFamilyPlacement> PlaceNestedClassOwners(
     auto child = creator.FirstRoot();
     for (auto& task : plan.tasks) {
       step();
-      require(task.preparation && !task.initializer && child < placements.size() &&
-                    placements[child].first, Error::kScope);
+      require(task.preparation && (!task.initializer || task.preparation->static_field_family) &&
+                  child < placements.size() && placements[child].first, Error::kScope);
       const auto begin = placements[child].first->value;
       auto next = std::uint64_t{begin};
       for (auto& body : task.preparation->bodies) {
