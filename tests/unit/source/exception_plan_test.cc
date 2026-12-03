@@ -37,7 +37,7 @@ void Control(const abc::MethodBody& body, const ValueProgram& graph,
     // A labelled terminal may follow the normal completion of a whole try
     // wrapper. The terminal belongs to that try, with no additional VM edge.
     const auto terminal = RegionTransferOrigin(control.skeleton,
-        RegionTransfer{{}, WorkBlockId{region.wrapper.value}}, &tree_input);
+        RegionTransfer{{}, WorkBlockId{region.wrapper.value}}, &tree_input, nullptr);
     const auto* origin = terminal ? std::get_if<TryOrigin>(&*terminal) : nullptr;
     test::Check(origin && origin->region == TryId{static_cast<std::uint32_t>(r)});
   }

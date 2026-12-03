@@ -22,12 +22,18 @@ class Composition {
       : t_(topology), regions_(regions), graph_(graph), quota_(quota), mode_(mode) {}
   void Run(std::size_t* peak_bytes) {
     const auto grant = quota_.Remaining();
-    const auto discovery_peak = Discover(peak_bytes != nullptr);
+    const auto discovery = Discover(peak_bytes != nullptr);
+    const auto left = quota_.Remaining();
+    // Discover's topology and its traversal order have expired. The routed
+    // topology keeps only the resulting loops, stable owners and constraints.
+    Require(discovery.retired <= grant.bytes - left.bytes);
+    quota_ = ControlQuota({left.bytes + discovery.retired, left.work});
     Inherit(); IndexLoops(); Route(); Compact();
-    if (peak_bytes) *peak_bytes = std::max(discovery_peak, grant.bytes - quota_.Remaining().bytes);
+    if (peak_bytes) *peak_bytes = std::max(discovery.peak, grant.bytes - quota_.Remaining().bytes);
   }
  private:
-  std::size_t Discover(bool report_peak) {
+  struct DiscoveryCost { std::size_t peak, retired; };
+  DiscoveryCost Discover(bool report_peak) {
     const auto grant = quota_.Remaining();
     std::size_t extra_nodes = 0, extra_arcs = 0;
     for (const auto& ports : t_.ports) {
@@ -114,7 +120,14 @@ class Composition {
     ExtendLoopExitCorridors(ControlGraphView{ControlProjection{
         graph_.revision, graph_.cfg_revision, nodes, arcs}}, roots, t_.loops, quota_, t_.loop_exit_constraints);
     t_.loops.owners.resize(t_.blocks.size());
-    return grant.bytes - discovery.bytes + forest_peak;
+    const auto capacity_bytes = []<class T>(const std::vector<T>& rows) {
+      return rows.capacity() * sizeof(T);
+    };
+    const auto retired = capacity_bytes(nodes) + capacity_bytes(arcs) + capacity_bytes(roots) +
+        capacity_bytes(summaries) + capacity_bytes(forest.backedges) + capacity_bytes(forest.forward_order);
+    const auto peak = std::max(grant.bytes - discovery.bytes + forest_peak,
+        grant.bytes - quota_.Remaining().bytes);
+    return {peak, retired};
   }
   void Inherit() {
     quota_.Size(inherited_, t_.ports.size());

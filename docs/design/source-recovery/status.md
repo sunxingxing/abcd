@@ -5,6 +5,37 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 异常控制 · 回收循环发现结束的临时列（2026-12-03）
+
+- 含操作数分页的 `063de565` 在仓内 3210827 通过了 `queryAppCenter`，继而在
+  `queryAppCatInfo` 3212379 的 `CheckCellLifetimes` 独立复验控制。最后一次构图
+  含 310 个节点、315 条原边、3 个根及一条必需的摘要边。`Compact` 为控制弧来源
+  申请存储时，循环发现已结束，其四列工作区和两列未消费的循环返回索引仍在账上。
+- `Composition` 在 `Discover` 返回并析构后归还这些列的实际容量。沿用原树、异常
+  入口及回边验证，保留循环、栈外归属行、退出约束和所有累计工作。协议投影仍收到
+  发现阶段和后续重写阶段高水位的较大者。该实样确定结束的容量为 15,012 字节。
+- `exception_plan_test` 补显式空的迭代投影参数，以匹配当前普通异常接口。同一测试
+  对象与 `91a98d10d` 旧库及候选重链，异常计划、控制组合与两个协议拓扑入口均通过。
+  无普通 try 的协议投影数值逐项一致。普通 try+协议 `416` 在 0/200/201/400/800
+  档局部峰值分别为 65,088→60,620、194,624→168,248、195,264→168,792、
+  324,160→278,584、583,488→499,512 字节，保留容量和工作量逐项一致。
+  精确峰和少一字节的资源拒绝继续由原断言校验。
+- `91a98d10d` 两组选区各用 8 worker，16 份声明和清单逐字节一致，阶段次数逐项一致。
+  无分页基线的 3212064 在异常控制投影初始弧来源列申请处先拒绝，位于循环发现之前。
+  继续验证前置投影容量，才能在无分页路径上重新核对 3212379 的后续拒绝。
+  [无分页的首个拒绝](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/query-app-center-tree-gate-c79e2234.log) ·
+  [含分页实样的失败阶段](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/query-app-cat-info-tree-gate-c691060f.log) ·
+  [原边与摘要边普查](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/query-app-cat-info-composition-named-063de565.log) ·
+  [旧新同对象测试](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/query-app-cat-info-control-lifetime-91a-retest.log) ·
+  [8 worker 定向对照](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/query-app-cat-info-control-lifetime-91a-comparison.json)
+- 主线 964b68f52 的 8 worker 配对覆盖仓内 5,731 条和两个外包 202 条。
+  5,872 份已发布源码及两类位置逐字节一致，各记录的状态、诊断和阶段次数
+  一致。仓内整包单轮墙钟 64.065→62.820 秒，峰值 RSS
+  305,414,144→305,889,280 字节。五项定向 CTest 和两项独立 SDK
+  源码对照通过。
+  [主线整包对照](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-exception-loop-lifetime-964b68f52/summary.json) ·
+  [CTest](../../../artifacts/build/release/root-exception-loop-lifetime-tests.xml)
+
 ## 外部 f1081/38203 · 保护体入口的选择续接（2026-12-03）
 
 - `LoginAbility.onResult` 38649 的条件结果在保护体首条 PC 51 汇入原 Phi。
