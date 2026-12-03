@@ -220,7 +220,8 @@ class Composition {
   // owned children and committed selections must fit; in kBuild an eligible
   // root child is absorbed when it fits, otherwise it keeps its snapshot.
   // Returns whether the node has a proved span (kVerify throws instead).
-  bool Compose(OpId consumer, Mode mode, std::span<std::optional<WorkBlockId>> argument_joins = {}) {
+  bool Compose(OpId consumer, Mode mode, std::span<std::optional<WorkBlockId>> argument_joins = {},
+      bool direct_reference_root = false) {
     budget_.Step();
     const auto& op = graph_.ops[consumer.value];
     const bool may_throw = EvaluationMayThrow(graph_, plan_, consumer);
@@ -370,7 +371,8 @@ class Composition {
         }
       }
       if ((!MemberUpdateAt(plan_,producer) && !LiteralAtom(producer) && excluded_[producer.value]) ||
-          Owned(producer, use) || !valid_[producer.value] ||
+          Owned(producer, use, direct_reference_root ? std::optional{consumer} : std::nullopt) ||
+          !valid_[producer.value] ||
           (!MemberUpdateAt(plan_,producer) && !LiteralAtom(producer) && !Transport(producer) &&
            !Fusable(producer, consumer, use))) {
         if (link.added) continue;  // An eligible root keeps its snapshot.
@@ -634,8 +636,12 @@ class Composition {
       Require(!valid_[link.producer->value] && stack_.size() < stack_.capacity());
       stack_.push_back({*link.producer});
     }
-    for (const auto node : nodes_) Compose(node, Mode::kVerify, node == root ? argument_joins :
-        std::span<std::optional<WorkBlockId>>{});
+    for (const auto node : nodes_) {
+      const bool direct_reference = node == root && reference == ReferenceProof::kComplete &&
+          transitive_ && !checked_mode_ && !prefix_end;
+      Compose(node, Mode::kVerify, node == root ? argument_joins :
+          std::span<std::optional<WorkBlockId>>{}, direct_reference);
+    }
     prefix_root_.reset();
     if (reference == ReferenceProof::kArgumentSuffix) {
       Require(checked_mode_ && !argument_joins.empty() && !prefix_end && seed_[root.value] &&
@@ -967,10 +973,22 @@ class Composition {
   // replay a sealed Reference at that exact use, subject to the same ordered
   // event and catch checks as any other operand. Prefix roots still execute
   // under the selection that owns them.
-  bool Owned(OpId producer, std::optional<UseId> input = {}) const {
-    return (producer.value < plan_.phase_prefixes.size() && plan_.phase_prefixes[producer.value]) ||
-        (producer.value < plan_.phase_references.size() && plan_.phase_references[producer.value] &&
-         ((!replay_references_ && !snapshot_reads_) || plan_.phase_references[producer.value] != input));
+  bool Owned(OpId producer, std::optional<UseId> input = {}, std::optional<OpId> direct_reference = {}) const {
+    if (producer.value < plan_.phase_prefixes.size() && plan_.phase_prefixes[producer.value]) return true;
+    if (producer.value >= plan_.phase_references.size() || !plan_.phase_references[producer.value]) return false;
+    if (plan_.phase_references[producer.value] != input) return true;
+    if (replay_references_ || snapshot_reads_) return false;
+    // An argument selection may seal a literal after the composition has
+    // proved its private interval. Replaying the atomic literal at that
+    // same use preserves one evaluation and its original event boundaries.
+    const auto* literal = LiteralAtom(producer);
+    if (literal && literal->input == input) return false;
+    // The same publication can seal the callee after the ordinary root was
+    // composed. Replay only that root's actual member lookup, without
+    // inheriting permission to consume a nested Reference or a cut prefix.
+    return !direct_reference || graph_.ops[direct_reference->value].first_use != input ||
+        MemberProperty(graph_, plan_, *direct_reference) != producer ||
+        !MemberReferenceInline(graph_, plan_, *direct_reference, producer);
   }
   bool Transport(OpId producer) const {
     return producer.value < plan_.phase_transports.size() && plan_.phase_transports[producer.value];

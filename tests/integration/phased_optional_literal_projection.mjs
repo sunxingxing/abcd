@@ -32,6 +32,70 @@ const successiveLiteralSource = member => `export async function go(service, rep
     return item;
   } catch (error) { return error; }
 }`;
+const replayedArguments = `owner.callBack(data?.result, data?.action, {
+        devId: profile.devId, filename: filename ?? "", fileSize: data?.fileSize ?? 0
+      });`;
+const sealedReferenceSource = form => {
+  const body = `
+    const data = profile?.services[0]?.data;
+    const result = profile?.services[0].data?.result;
+    let filename = data?.filename ?? "";
+    const otherName = data?.fileName ?? "";
+    if (checks.isEmpty(data?.filename)) filename = otherName;
+    if (result === code.SUCCESS || (!filename.includes("Failed") && filename.length > 0)) {
+      ${replayedArguments}
+    }
+    return true;`;
+  return `export async function run(owner, profile, checks, code) {
+    ${form === 'catch' ? `try { ${body} } catch (error) { return error; }` :
+      (form === 'await' ? 'await owner.setUp();' : '') + body}
+  }`;
+};
+
+async function observeSealedReference(run, form, shape, faultAt) {
+  const trace = [];
+  const fault = new Error('fault');
+  const note = (...event) => { trace.push(event); if (trace.length === faultAt) throw fault; };
+  let reads = 0, callbackVersion = 0;
+  const data = {
+    get filename() { note('filename'); return shape.failureName ? 'Failed' : null; },
+    get fileName() { note('fileName'); return 'alternative'; },
+    get result() { note('get result'); ++callbackVersion; return 'result'; },
+    get action() { note('get action'); return 'action'; },
+    get fileSize() { note('get fileSize'); return shape.size; },
+  };
+  const profile = {
+    get services() {
+      note('get services', ++reads);
+      return reads === 1 ? [{get data() { note('get first data'); return shape.noData ? null : data; }}] :
+        [{get data() { note('get second data'); return {result: shape.success ? 1 : 0}; }}];
+    },
+    get devId() { note('get devId'); return 'device'; },
+  };
+  const checks = {get isEmpty() {
+    note('get isEmpty');
+    return function (value) { note('isEmpty', this === checks, value); return shape.rename; };
+  }};
+  const code = {get SUCCESS() { note('get SUCCESS'); return 1; }};
+  const owner = {
+    setUp() { note('setUp', this === owner); },
+    get callBack() {
+      const version = callbackVersion;
+      note('get callBack', version);
+      return function (result, action, body) {
+        note('callBack', this === owner, version, result, action, Reflect.ownKeys(body),
+          body.devId, body.filename, body.fileSize);
+      };
+    },
+  };
+  try {
+    const value = await run(owner, profile, checks, code);
+    return {trace, value: value === fault ? 'caught' : value};
+  } catch (error) {
+    assert.equal(error, fault, form);
+    return {trace, error: 'fault'};
+  }
+}
 
 async function observeSuccessiveLiterals(go, failure, absent, member) {
   const trace = [];
@@ -287,6 +351,40 @@ try {
     }
   }
   console.log(`${constructed} nested constructor comparisons preserve field ordering and exceptional completion`);
+  let replayed = 0;
+  for (const form of ['async', 'catch', 'await']) for (const api of [12, 24]) {
+    const original = sealedReferenceSource(form);
+    const baseline = (await load(original)).run;
+    const options = [`--target-api-version=${api}`];
+    if (api === 12) options.push('--target-api-sub-version=beta3');
+    const {run: recovered} = await recover(`sealed-reference-${form}-${api}`, original, 2, options);
+    for (const success of [false, true]) for (const rename of [false, true])
+      for (const observed of [
+        {size: false}, {size: null, failureName: true}, {size: 4, noData: true},
+      ]) {
+        const shape = {...observed, success, rename};
+        const plain = await observeSealedReference(baseline, form, shape, 0);
+        for (let faultAt = 0; faultAt <= plain.trace.length; ++faultAt) {
+          const expected = await observeSealedReference(baseline, form, shape, faultAt);
+          assert.deepEqual(await observeSealedReference(recovered, form, shape, faultAt), expected,
+            `${form}, API${api}, ${JSON.stringify(shape)}, event ${faultAt}`);
+          ++replayed;
+        }
+      }
+  }
+  const original = sealedReferenceSource('async');
+  const earlyArgument = original.replace(replayedArguments,
+    'const resultArgument = data?.result;\n' + replayedArguments.replace('data?.result', 'resultArgument'));
+  const lostReceiver = original.replace(replayedArguments,
+    replayedArguments.replace('owner.callBack(', '(0, owner.callBack)('));
+  const traceMutant = async text => observeSealedReference((await load(text)).run, 'async',
+    {success: true, rename: false, size: false}, 0);
+  const expected = await traceMutant(original);
+  for (const mutant of [earlyArgument, lostReceiver]) {
+    assert.notEqual(mutant, original);
+    assert.notDeepEqual(await traceMutant(mutant), expected);
+  }
+  console.log(`${replayed} sealed-reference comparisons and two detected receiver/order mutations`);
 } finally {
   rmSync(directory, { recursive: true, force: true });
 }
