@@ -82,13 +82,6 @@ struct FileFamily {
   // in a caller-reserved contiguous namespace, never a method-entity namespace.
   static constexpr FamilyId kRoot{0};
   std::vector<FileFamilyMember> members;
-  std::size_t allocated_bytes = 0;
-  // Already admitted above. The decoded/working arenas are private to the
-  // consumed family. Shared proofs and moved capture products stay charged.
-  std::size_t released_bytes = 0;
-  // Discovery/binding work only. ReadFunctionValues still has per-pass caps;
-  // this is NOT a cumulative cost for all upstream method analysis passes.
-  std::uint64_t work = 0;
   // External class/function creator is borrowed through immediate tree/write
   // verification only. PreparedFamily never retains this reference.
   std::optional<ParentModuleInput> root_modules;
@@ -139,8 +132,8 @@ struct FamilyFileFailure {
 // child, ignored failed body, or sharing of mutable state between occurrences.
 // A template cycle is a typed refusal pending shared-template/SCC lowering;
 // runtime recursion through captured values is not such a cycle.
-// Same unchanged file/header/index/lookup/roles/sites/context are caller-owned
-// and admitted. Every retained member and the next pass's scratch share budget.
+// File, indexes and context are borrowed. Discovery passes legacy limits to
+// each child independently. No capacity census runs at the family handoff.
 // Optional root owner is checked and stamped before input verification. Each
 // child's context is resolved before its input. Ownerless diagnostic callers
 // do not gain initialized receiver or publication permissions.

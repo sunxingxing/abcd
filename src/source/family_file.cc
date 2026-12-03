@@ -2,7 +2,6 @@
 #include "abcd/source/module_enclosure.h"
 
 #include <algorithm>
-#include <bit>
 #include <limits>
 #include <new>
 #include <set>
@@ -20,7 +19,6 @@
 #include "generator_completion.h"
 #include "module_aliases.h"
 #include "phased_capture_evaluation.h"
-#include "recovery_scratch.h"
 
 namespace abcd::source {
 namespace {
@@ -30,23 +28,6 @@ struct CaptureCreation {
   analysis::InstructionId site;
 };
 enum class SendableStorageAccess : std::uint8_t { kRead, kWrite };
-// Ordered active-method set: storage/work depend on this occurrence family,
-// not on every unrelated method in the file. std::set gives logarithmic cycle
-// checks; its rebound allocator charges the actual node before allocation.
-template<class T> struct ActiveAllocator {
-  using value_type=T;std::size_t* bytes;
-  explicit ActiveAllocator(std::size_t& b):bytes(&b){}
-  template<class U>ActiveAllocator(const ActiveAllocator<U>& a):bytes(a.bytes){}
-  T* allocate(std::size_t n){
-    if(n>*bytes/sizeof(T))throw FamilyFileFailure{FamilyFileError::kResourceLimit};
-    *bytes-=n*sizeof(T);return std::allocator<T>{}.allocate(n);
-  }
-  void deallocate(T* p,std::size_t n) noexcept {
-    std::allocator<T>{}.deallocate(p,n);
-    *bytes += n * sizeof(T);
-  }
-  template<class U>bool operator==(const ActiveAllocator<U>& a)const{return bytes==a.bytes;}
-};
 // literal: next object-literal method of the current object site (Children()[next]).
 struct FamilyCursor {
   FamilyId member;
@@ -63,7 +44,7 @@ class FamilyReader {
       const analysis::MethodRoleIndex& roles, const analysis::FunctionCreationSites& sites,
       RouteInputIdentity identity, analysis::SemanticBudget budget, const RecordModuleContext* modules, ModuleOwnerId module_owner)
       : file_(file), header_(header), index_(index), lookup_(lookup), roles_(roles), sites_(sites),
-        identity_(identity), budget_(budget), bytes_(budget.bytes), work_(budget.work), modules_(modules), module_owner_(module_owner), active_(std::less<abc::MethodPosition>{},ActiveAllocator<abc::MethodPosition>{bytes_}) {}
+        identity_(identity), child_limits_(budget), modules_(modules), module_owner_(module_owner) {}
 
   FileFamily Read(abc::MethodPosition root, const FunctionContext* owner,
                   FamilyClassMode classes,
@@ -95,9 +76,6 @@ class FamilyReader {
       result_.destination = destination;
     method_ = entry.offset;
     root_ = method_;
-    Admit(1, sizeof(FamilyReader));
-    Step(); // Preserve the family-stage work gate before reading any child input.
-    if (sendable_slots && root_creator) Step(std::bit_width(root_creator.Instructions().size()) + 1);
     const auto root_site = (root_creator.Phase() || (sendable_slots && root_creator)) && owner
         ? root_creator.Site(*owner) : std::nullopt;
     if (sendable_slots) {
@@ -127,22 +105,18 @@ class FamilyReader {
       ClassPrivateFieldSites fields;
       if (private_class) {
         Require(owner && root_creator.Normal(), Error::kOccurrence);
-        auto bound = ReadClassPrivateFieldSites(*root_creator.Normal(), *owner, *private_class, Remaining());
+        auto bound = ReadClassPrivateFieldSites(*root_creator.Normal(), *owner, *private_class, child_limits_);
         if (const auto* error = std::get_if<ClassInitializerError>(&bound)) Fail(*error);
         fields = std::get<ClassPrivateFieldSites>(std::move(bound));
         private_scope = fields.scope;
       }
-      const auto bytes = fields.sites.capacity() * sizeof(analysis::PrivateFieldSite);
-      Admit(bytes, 1);
-      Step(fields.work);
       auto root_body = ReadMethod(root, owner, InputCaptureMode::kConditional,
           root_modules, inherited ? &*inherited : nullptr, false, {}, fields.sites, root_creator, root_site, private_class);
-      bytes_ += bytes;
       return root_body;
     }();
     if (!function.Phase() && modules_ && classes == FamilyClassMode::kRetainRoot) {
       auto qualified = ModuleCapturePrefix::Build(file_,header_,index_,lookup_,index_.methods[root.value],
-          *modules_,function.Normal().input,Remaining());
+          *modules_,function.Normal().input,child_limits_);
       if (const auto* error=std::get_if<ModulePrefixError>(&qualified)) {
         if (*error==ModulePrefixError::kResourceLimit) Fail(Error::kResourceLimit);
         if (*error==ModulePrefixError::kWorkLimit) Fail(Error::kWorkLimit);
@@ -151,19 +125,18 @@ class FamilyReader {
       function.Normal().module_capture_prefix=std::get<std::optional<ModuleCapturePrefix>>(std::move(qualified));
       if (function.Normal().module_capture_prefix) {
         const auto bytes=function.Normal().module_capture_prefix->AllocatedBytes();
-        Admit(bytes,1); Step(function.Normal().module_capture_prefix->Work()); function.Normal().allocated_bytes += bytes;
+        function.Normal().allocated_bytes += bytes;
       }
     }
     if (root_modules) result_.root_modules.emplace(*root_modules);
     Add(std::move(function), {}, {}, root);
     if (private_scope) stack_.back().private_depth = private_scope->depth;
     while (!stack_.empty()) {
-      Step();
       const auto cursor = stack_.back();
       const auto& parent = result_.members[cursor.member.value].function;
       method_ = parent.Method(); parent_.reset(); pc_.reset();
       if (cursor.next == parent.Children().size()) {
-        Step(2*(std::bit_width(active_.size())+1));active_.erase(cursor.method); stack_.pop_back(); continue;
+        active_.erase(cursor.method); stack_.pop_back(); continue;
       }
       const auto site = parent.Children()[cursor.next];
       RequireCreation(site.value < parent.Body().instructions.size(), FamilyCreationCheck::kBodySite, parent, cursor.member, site);
@@ -176,7 +149,6 @@ class FamilyReader {
       const auto* buffered = std::get_if<analysis::BufferedObjectCreation>(&operation);
       std::optional<analysis::FunctionSiteId> literal_method;
       if (buffered && cursor.literal != 0) {
-        Step(std::bit_width(sites_.Size()) + 1);
         const auto methods = sites_.FindLiteral(*parent_, *pc_);
         if (cursor.literal - 1 == methods.size()) {
           ++stack_.back().next; stack_.back().literal = 0; continue;
@@ -216,14 +188,13 @@ class FamilyReader {
         // reader validates every key/value; method entries must match the
         // file's indexed literal occurrences exactly, then each is read below.
         // Keep the original barrier intact and retain its discharge evidence.
-        const MethodConstants constants(file_, header_, index_, *parent_, {bytes_});
-        auto parsed = ReadObjectBuffer(*buffered, *pc_, constants, {bytes_, work_}, ObjectBufferMode::kDescriptors);
+        const MethodConstants constants(file_, header_, index_, *parent_, {child_limits_.bytes});
+        auto parsed = ReadObjectBuffer(*buffered, *pc_, constants, {child_limits_.bytes, child_limits_.work}, ObjectBufferMode::kDescriptors);
         if (const auto* error = std::get_if<BodyEmitFailure>(&parsed)) Fail(*error);
         auto buffer = std::get<ObjectBuffer>(std::move(parsed));
-        Admit(buffer.allocated_bytes, 1); Step(buffer.work);
         bool accessors = false;
         for (std::size_t key = 0; key < buffer.keys.size(); ++key) {
-          Step(); accessors |= IsBufferAccessor(buffer, key);
+          accessors |= IsBufferAccessor(buffer, key);
         }
         if (accessors) {
           ObjectDescriptors(member);
@@ -233,15 +204,14 @@ class FamilyReader {
           const auto allocation = *graph.input.sites[site.value];
           const auto& buffers = member.object_descriptors->buffers;
           const auto found = std::lower_bound(buffers.begin(), buffers.end(), allocation,
-              [&](const auto& buffer, auto id) { Step(); return buffer.allocation < id; });
+              [&](const auto& buffer, auto id) { return buffer.allocation < id; });
           RequireCreation(found != buffers.end() && found->allocation == allocation && found->buffer,
               FamilyCreationCheck::kProjectionOwner, parent, cursor.member, site);
         }
-        Step(std::bit_width(sites_.Size()) + 1);
         const auto methods = sites_.FindLiteral(*parent_, *pc_);
         std::size_t matched = 0;
         for (std::size_t key = 0; key < buffer.keys.size(); ++key) {
-          Step(); if (!IsBufferMethod(buffer, key)) continue;
+          if (!IsBufferMethod(buffer, key)) continue;
           const auto* indexed = matched < methods.size() ? sites_.At(methods[matched]) : nullptr;
           RequireCreation(indexed && indexed->property == key &&
               std::get<abc::EntityOffset>(buffer.literal.entries[buffer.values[key] - 1].value) == indexed->target,
@@ -256,13 +226,12 @@ class FamilyReader {
         continue;
       }
       if (const auto* array = std::get_if<analysis::BufferedArrayCreation>(&operation)) {
-        auto parsed = ReadBufferedArray(file_, header_, index_, *parent_, *array, bytes_, {bytes_});
+        auto parsed = ReadBufferedArray(file_, header_, index_, *parent_, *array, child_limits_.bytes, {child_limits_.bytes});
         if (!std::holds_alternative<BufferedArray>(parsed))
           std::visit([&](const auto& error) {
             if constexpr (!std::is_same_v<std::decay_t<decltype(error)>, BufferedArray>) Fail(error);
           }, parsed);
         auto buffer = std::get<BufferedArray>(std::move(parsed));
-        Admit(buffer.retained_bytes, 1); Step(buffer.elements.size());
         auto& arrays = result_.members[cursor.member.value].arrays;
         AppendRoom(arrays); arrays.push_back({site, *array, std::move(buffer)});
         continue;
@@ -280,13 +249,11 @@ class FamilyReader {
         object_method = current.value < owners.size() && owners[current.value].has_value();
       }
       constexpr std::size_t kMethodLookups = 2;
-      Step(std::bit_width(index_.regions.size()) + kMethodLookups * std::bit_width(index_.methods.size()) + 1);
       std::optional<analysis::CreationBinding> normal_binding;
       PhasedCreation* phase_creation = nullptr;
       if (parent.Phase()) {
         auto& creations = result_.members[cursor.member.value].phase_creations;
         RequireCreation(creations.has_value(), FamilyCreationCheck::kPhasedIndex, parent, cursor.member, site);
-        Step(std::bit_width(creations->sites.size()) + 1);
         const auto property = literal_method ? sites_.At(*literal_method)->property : analysis::kNoLiteralProperty;
         auto found = std::lower_bound(creations->sites.begin(), creations->sites.end(), std::pair{site, property},
             [](const auto& creation, auto sought) {
@@ -321,8 +288,7 @@ class FamilyReader {
       const auto target = binding->target.position;
       Require(target.value < index_.methods.size(), Error::kMethod);
       method_ = index_.methods[target.value].offset;
-      Step(2*(std::bit_width(active_.size())+1));Require(!active_.contains(target), Error::kRecursiveCreation);
-      Step(std::bit_width(sites_.Size()) + 1);
+      Require(!active_.contains(target), Error::kRecursiveCreation);
       const auto occurrence = literal_method ? literal_method : sites_.FindOccurrence(*method_, *parent_, *pc_);
       Require(occurrence.has_value(), Error::kOccurrence);
       const auto resolve = [&]() -> CreationTreeContext {
@@ -333,7 +299,7 @@ class FamilyReader {
               graph.input.sites[site.value], Error::kOccurrence);
           const auto current = *graph.input.sites[site.value];
           auto found = std::lower_bound(contexts.members.begin(), contexts.members.end(), current,
-              [&](const auto& item, auto id) { Step(); return item.creation < id; });
+              [&](const auto& item, auto id) { return item.creation < id; });
           Require(found != contexts.members.end() && found->creation == current && found->context, Error::kOccurrence);
           auto context = std::move(*found->context); found->context.reset();
           Require(context.Site().target == *method_ && context.Site().creator == *parent_ &&
@@ -341,12 +307,12 @@ class FamilyReader {
           return context;
         }
         if (phase_creation) return std::move(phase_creation->context);
-        auto result = CreationTreeContext::Resolve(file_, header_, index_, lookup_, roles_, sites_, *occurrence, identity_, Remaining(),
+        auto result = CreationTreeContext::Resolve(file_, header_, index_, lookup_, roles_, sites_, *occurrence, identity_, child_limits_,
             literal_method ? CreationContextMode::kObjectMethod :
                 object_method ? CreationContextMode::kMethodBody : CreationContextMode::kFunction);
         if (const auto* error = std::get_if<CreationContextFailure>(&result)) Fail(*error);
         auto context = std::get<CreationTreeContext>(std::move(result));
-        Admit(context.AllocatedBytes(), 1); Step(context.Work()); return context;
+        return context;
       };
       // Ordinary DEFINEFUNC/DEFINEMETHOD and literal members retain the
       // creator's module. The occurrence has already been checked above.
@@ -374,21 +340,16 @@ class FamilyReader {
         if (!private_depth) return read_child({});
         auto scope = *private_scope;
         scope.depth = *private_depth;
-        auto bound = ReadCapturedPrivateFieldSites(scope, target, Remaining());
+        auto bound = ReadCapturedPrivateFieldSites(scope, target, child_limits_);
         if (const auto* error = std::get_if<ClassInitializerError>(&bound)) Fail(*error);
         const auto& fields = std::get<ClassPrivateFieldSites>(bound);
-        const auto bytes = fields.sites.capacity() * sizeof(analysis::PrivateFieldSite);
-        Admit(bytes, 1);
-        Step(fields.work);
         auto read = read_child(fields.sites);
-        bytes_ += bytes;
         return read;
       }();
       // The literal home object has no source binding yet: super lookups in an
       // object-literal method stay a typed refusal at its creation.
       if (literal_method || object_method)
         for (const auto& op : child.Graph().ops) {
-          Step();
           const auto super_lookup = std::visit([](const auto& operation) {
             if constexpr (requires { { operation.lookup == analysis::PropertyLookup::kSuper } -> std::convertible_to<bool>; })
               return operation.lookup == analysis::PropertyLookup::kSuper;
@@ -399,11 +360,10 @@ class FamilyReader {
         }
       const auto child_work = child.Capture();
       auto captured = parent.Phase() ? BindPhasedCaptureCells(index_, lookup_, parent.Phase()->Phases(),
-          parent.Body(), parent.Phase()->Locals(), *phase_creation, child_work, context, Remaining()) :
-          BindCaptureCells(index_, parent.NormalCapture(), child_work, site, *binding, Remaining());
+          parent.Body(), parent.Phase()->Locals(), *phase_creation, child_work, context, child_limits_) :
+          BindCaptureCells(index_, parent.NormalCapture(), child_work, site, *binding, child_limits_);
       if (const auto* error = std::get_if<CaptureCellFailure>(&captured)) Fail(*error);
       auto cells = std::get<CaptureCells>(std::move(captured));
-      Admit(cells.allocated_bytes, 1); Step(cells.work);
       Require(result_.members.size() < std::numeric_limits<std::uint32_t>::max(), Error::kResourceLimit);
       // No parent reference may survive Add: member-vector growth moves its
       // FileFunction envelope. All relationship identity is stored as IDs.
@@ -420,13 +380,6 @@ class FamilyReader {
       (void)ProveModuleClassSlots(root);
     BindEvaluations(owner, root_creator, root_storage, root_binding);
     if (file_.CheckUnchanged()) Fail(FunctionFileFailure{FunctionFileError::kChanged});
-    const auto stack_bytes = stack_.capacity() * sizeof(FamilyCursor);
-    std::vector<FamilyCursor>{}.swap(stack_);
-    bytes_ += stack_bytes + sizeof(FamilyReader) - sizeof(FileFamily);
-    CompactMembers();
-    result_.allocated_bytes = budget_.bytes - bytes_;
-    RecordPrivateArenas();
-    result_.work = budget_.work - work_;
     return std::move(result_);
   }
 
@@ -434,7 +387,6 @@ class FamilyReader {
   std::optional<analysis::CapturedDepth> RebasePrivateDepth(analysis::CapturedDepth depth,
       const FamilyFunction& parent, const analysis::CreationCapture& capture) {
     using namespace analysis;
-    Step();
     const auto* ordinary = std::get_if<OrdinaryCapture>(&capture);
     if (!ordinary) return {};
     // Use exactly the environment that bound this creation occurrence, before
@@ -446,41 +398,6 @@ class FamilyReader {
     if (!chain || depth.value < chain->outer.value ||
         chain->locals > UINT32_MAX - (depth.value - chain->outer.value)) return {};
     return CapturedDepth{chain->locals + (depth.value - chain->outer.value)};
-  }
-  void CompactMembers() {
-    auto& members = result_.members;
-    const auto old_capacity = members.capacity();
-    const auto count = members.size();
-    if (count == old_capacity || count > bytes_ / sizeof(FileFamilyMember) || count > work_) return;
-    // Discovery's spare slots are no longer needed. Move once in occurrence
-    // order so every FamilyId and all creation edges remain unchanged.
-    Step(count);
-    {
-      std::vector<FileFamilyMember> compact;
-      Grow(compact, count);
-      for (auto& member : members) compact.push_back(std::move(member));
-      members.swap(compact);
-    }
-    bytes_ += old_capacity * sizeof(FileFamilyMember);
-  }
-  void RecordPrivateArenas() {
-    auto remaining = result_.allocated_bytes;
-    const auto released = [&](std::size_t count, std::size_t width) {
-      Require(count <= remaining / width, Error::kResourceLimit);
-      remaining -= count * width;
-    };
-    const auto arena = [&]<class T>(const std::vector<T>& items) {
-      released(items.capacity(), sizeof(T));
-    };
-    arena(result_.members);
-    for (const auto& member : result_.members) {
-      Step();
-      // Family construction borrows these backing arrays (or replaces them
-      // with an admitted copy). OriginalFlow copies its correspondence and
-      // retains separately owned evidence, never these working arrays.
-      released(member.function.PrivateInputBytes(), 1);
-    }
-    result_.released_bytes = result_.allocated_bytes - remaining;
   }
   void BindRoot(const FunctionContext* owner, ClassCreator creator,
                 const CaptureStorage* storage) {
@@ -496,13 +413,11 @@ class FamilyReader {
     const auto child = result_.members.front().function.Capture();
     auto bound =
         BindClassRootCaptureCells(file_, header_, index_, lookup_, creator,
-                                  child, *owner, Remaining(), storage);
+                                  child, *owner, child_limits_, storage);
     if (const auto* error = std::get_if<CaptureCellFailure>(&bound)) Fail(*error);
     auto cells = std::get<CaptureCells>(std::move(bound));
     pc_ = cells.input.pc;
-    Admit(cells.allocated_bytes, 1); Step(cells.work);
     for (const auto& target : cells.targets) {
-      Step();
       if (!std::holds_alternative<ParentCell>(target.target))
         Fail(CaptureEvaluationFailure{CaptureEvaluationError::kOuterCapture});
     }
@@ -514,14 +429,12 @@ class FamilyReader {
     // Discovery must finish before committing evaluation bindings: a child's
     // own direct accesses are not its descendants' complete capture demand.
     // Each occurrence is bound once here; no repeated subtree discovery.
-    auto planned = PlanFamilyCells(result_, Remaining());
+    auto planned = PlanFamilyCells(result_, child_limits_);
     if (const auto* error = std::get_if<CaptureCellFailure>(&planned)) Fail(*error);
-    const auto cost = std::get<FamilyCellCost>(planned); Admit(cost.RetainedBytes(), 1); Step(cost.work);
     // Descendant forwarding must settle before binding the external root. An
     // absent creator keeps the original closed-root refusal, even for count0.
     if (const auto* cells = result_.members.front().function.Cells()) {
       for (const auto& cell : cells->cells) {
-        Step();
         if (std::holds_alternative<IncomingCell>(cell.storage)) {
           if (root_binding == ClassRootBinding::kBind) BindRoot(owner, creator, storage);
           break;
@@ -529,7 +442,6 @@ class FamilyReader {
       }
     }
     for (std::size_t i = 1; i < result_.members.size(); ++i) {
-      Step();
       auto& child = result_.members[i];
       Require(child.incoming && child.context, Error::kOccurrence);
       auto& edge = *child.incoming;
@@ -543,23 +455,17 @@ class FamilyReader {
       const auto owner = result_.Owner({static_cast<std::uint32_t>(i)});
       auto rebound = phase ? BindPhasedCaptureCells(index_, lookup_, phase->Phases(), phase->Body(),
           phase->Locals(), {*edge.phase_operation, edge.site, edge.creation}, work, *child.context,
-          Remaining(), parent.function.Cells()) :
-          BindCaptureCells(index_, parent.function.NormalCapture(), work, edge.site, edge.creation, Remaining());
+          child_limits_, parent.function.Cells()) :
+          BindCaptureCells(index_, parent.function.NormalCapture(), work, edge.site, edge.creation, child_limits_);
       if (const auto* error = std::get_if<CaptureCellFailure>(&rebound)) Fail(*error);
-      const auto replaced_bytes = edge.cells.allocated_bytes;
       edge.cells = std::get<CaptureCells>(std::move(rebound));
-      // Rebinding ran with the old proof still admitted. Its storage dies
-      // on replacement, leaving only the checked new proof charged.
-      bytes_ += replaced_bytes;
-      Admit(edge.cells.allocated_bytes, 1); Step(edge.cells.work);
       auto evaluated = phase ? BindPhasedCaptureEvaluation(index_, lookup_, phase->Phases(), phase->Body(),
           phase->Locals(), {*edge.phase_operation, edge.site, edge.creation}, work, *child.context,
-          edge.cells, result_.Owner(edge.parent), owner, Remaining(), parent.function.Cells()) :
+          edge.cells, result_.Owner(edge.parent), owner, child_limits_, parent.function.Cells()) :
           BindCaptureEvaluation(index_, parent.function.NormalCapture(),
-              work, edge.site, edge.creation, edge.cells, result_.Owner(edge.parent), owner, Remaining());
+              work, edge.site, edge.creation, edge.cells, result_.Owner(edge.parent), owner, child_limits_);
       if (const auto* error = std::get_if<CaptureEvaluationFailure>(&evaluated)) Fail(*error);
       auto evaluation = std::get<CapturedFunctionBinding>(std::move(evaluated));
-      Admit(evaluation.allocated_bytes, 1); Step(evaluation.work);
       evaluation.binding.property = edge.creation.property;
       RequireCreation(parent.children.empty() || parent.children.back().Key() < evaluation.binding.Key(), FamilyCreationCheck::kChildOrder, parent.function, edge.parent, edge.site);
       parent.children.push_back(std::move(evaluation.binding));
@@ -614,30 +520,15 @@ class FamilyReader {
     throw FamilyFileFailure{std::move(cause), method_, parent_, pc_, root_};
   }
   void Require(bool condition, Error error) const { if (!condition) Fail(error); }
-  void Step(std::uint64_t count = 1) {
-    Require(count <= work_, Error::kWorkLimit); work_ -= count;
-  }
-  void Admit(std::size_t count, std::size_t width) {
-    Require(count <= bytes_ / width, Error::kResourceLimit); bytes_ -= count * width;
-  }
-  template <class T> void Grow(std::vector<T>& values, std::size_t count) {
-    if (count <= values.capacity()) return;
-    const auto old_capacity = values.capacity();
-    Admit(count, sizeof(T)); values.reserve(count); Admit(values.capacity() - count, sizeof(T));
-    // Both buffers must fit during relocation. Only the replacement stays live.
-    bytes_ += old_capacity * sizeof(T);
-  }
   template <class T> void AppendRoom(std::vector<T>& values) {
     if (values.size() < values.capacity()) return;
     constexpr std::size_t kGrowth = 2;
     Require(values.size() <= (std::numeric_limits<std::uint32_t>::max() - 1) / kGrowth, Error::kResourceLimit);
-    Grow(values, values.empty() ? 1 : values.size() * kGrowth);
+    values.reserve(values.empty() ? 1 : values.size() * kGrowth);
   }
-  analysis::SemanticBudget Remaining() const { return {bytes_, work_}; }
-  // Transient decode within the remaining byte budget; nothing is retained.
   bool TransparentRegionsOnly(const abc::MethodInfo& method, const FunctionContext* owner,
       std::uint32_t instruction_count_hint) {
-    auto decoded = abc::DecodeMethodBody(file_, header_.profile, *method.code, {bytes_, instruction_count_hint});
+    auto decoded = abc::DecodeMethodBody(file_, header_.profile, *method.code, {child_limits_.bytes, instruction_count_hint});
     auto* body = std::get_if<abc::MethodBody>(&decoded);
     const auto* member = owner ? owner->ClassContext() : nullptr;
     // The original completion catch is an input to generator normalization,
@@ -648,15 +539,13 @@ class FamilyReader {
   bool VisitsSendableStorage(const abc::MethodInfo& method, SendableStorageAccess access,
       std::span<std::uint8_t> readers = {}, bool* reads_class_slot = nullptr) {
     const bool writes = access == SendableStorageAccess::kWrite;
-    Step(method.code->instruction_bytes);
-    auto decoded = abc::DecodeMethodBody(file_, header_.profile, *method.code, {bytes_});
+    auto decoded = abc::DecodeMethodBody(file_, header_.profile, *method.code, {child_limits_.bytes});
     const auto* body = std::get_if<abc::MethodBody>(&decoded);
     // A missing or malformed body cannot justify a closed write census.
     if (!body) return writes;
     const auto frame_size = std::uint64_t{method.code->registers} + method.code->arguments;
     for (const auto& instruction : body->instructions) {
       MethodTiming::Poll();
-      Step();
       const auto operation = analysis::LiftLexicalInstruction(instruction.decoded, frame_size);
       if (const auto* load = std::get_if<analysis::SendableLoad>(&operation)) {
         if (reads_class_slot) *reads_class_slot = true;
@@ -687,13 +576,10 @@ class FamilyReader {
       // Sendable inputs first, with the same storage and effect facts that the
       // source class projection will consume on this unchanged graph.
       timing.emplace(member.function.Method(), member.function.Elapsed());
-      order.emplace(creator.Graph(), bytes_);
-      Admit(order->Bytes(), 1);
-      auto read = NativeModuleClassStorage::Build(creator.Graph(), *sendable, Remaining());
+      order.emplace(creator.Graph(), child_limits_.bytes);
+      auto read = NativeModuleClassStorage::Build(creator.Graph(), *sendable, child_limits_);
       if (const auto* error = std::get_if<ClassInitializerError>(&read)) Fail(*error);
       module_storage.emplace(std::get<NativeModuleClassStorage>(std::move(read)));
-      Admit(module_storage->RetainedBytes(), 1);
-      Step(module_storage->Work());
       QualifyModuleClassSlots(member, module_storage->Allocation());
     }
     // Requirement readers schedule class edges through their own worklist.
@@ -701,16 +587,12 @@ class FamilyReader {
       if (phase) SelfOrder(*phase, id);
       else SelfOrder(member.function.Normal(), id);
     }
-    // The projection adopts the already-live store vector and charges it
-    // before its other allocations. Release the caller's copy of that charge.
-    if (module_storage) bytes_ += module_storage->RetainedBytes();
-    auto projected = ProjectClassMembers(creator.Graph(), creator.Initializers(), Remaining(),
+    auto projected = ProjectClassMembers(creator.Graph(), creator.Initializers(), child_limits_,
         creator.Definitions(), creator.SelfOrder(), {}, sendable, storage,
         creator.InitializerFacts(), {}, module_storage ? &*module_storage : nullptr);
-    if (order) { const auto bytes = order->Bytes(); order.reset(); bytes_ += bytes; }
+    order.reset();
     if (const auto* error = std::get_if<ClassInitializerError>(&projected)) Fail(*error);
     member.class_projection.emplace(std::get<ClassProjection>(std::move(projected)));
-    Admit(member.class_projection->allocated_bytes, 1); Step(member.class_projection->work);
     if (timing) timing->Finish();
   } catch (const MethodTimeout& timeout) {
     throw FamilyFileFailure{timeout, timeout.method, {}, {}, root_};
@@ -727,7 +609,6 @@ class FamilyReader {
     if (owner.IsModuleEntry()) return nullptr;
     if (result_.sendable_slots) {
       const auto& slots = *result_.sendable_slots;
-      Step(slots.readers ? std::bit_width(slots.readers->methods.size()) + 1 : 1);
       return slots.record == method.owner_offset && slots.Reads(owner.Position()) ? &slots : nullptr;
     }
     if (result_.members.empty() || sendable_slots_checked_ || !SupportsModuleClassSlots(method.owner_offset) ||
@@ -773,7 +654,6 @@ class FamilyReader {
     // Any write or publication of a new head by another body invalidates the
     // class-only premise, even when that body is outside this family.
     // Metadata records are sorted by entity offset and own contiguous methods.
-    Step(std::bit_width(index_.records.size()) + 1);
     const auto record = std::lower_bound(index_.records.begin(), index_.records.end(), record_offset,
         [](const auto& item, auto offset) { return item.offset < offset; });
     if (record == index_.records.end() || record->offset != record_offset ||
@@ -781,13 +661,11 @@ class FamilyReader {
         record->method_count > index_.methods.size() - record->first_method) return;
     const auto methods = std::span(index_.methods).subspan(record->first_method, record->method_count);
     SendableClassSlots::Census readers;
-    Grow(readers.slots, count); readers.slots.resize(count);
+    readers.slots.resize(count);
     for (std::size_t ordinal = 0; ordinal < methods.size(); ++ordinal) {
       const auto& candidate = methods[ordinal];
       bool reads_class_slot = false;
       MethodTiming::Poll();
-      Step(2 * std::bit_width(sites_.Size()) + std::bit_width(class_sites_->OpenCreatorCount()) +
-          std::bit_width(sites_.OpenLiteralCreatorCount()) + 4);
       if (candidate.owner_offset != record->offset ||
           class_sites_->HasOpenClassTargets(candidate.offset) ||
           sites_.HasOpenLiteralTargets(candidate.offset) ||
@@ -797,27 +675,17 @@ class FamilyReader {
       if (reads_class_slot) {
         if (record->first_method + ordinal > UINT32_MAX) return;
         AppendRoom(readers.methods);
-        Step();
         readers.methods.push_back({static_cast<std::uint32_t>(record->first_method + ordinal)});
       }
       for (const auto id : sites_.FromCreator(candidate.offset)) {
         MethodTiming::Poll();
-        Step(); const auto* site = sites_.At(id);
+        const auto* site = sites_.At(id);
         if (!site || site->resolved.position.value >= index_.methods.size() ||
             index_.methods[site->resolved.position.value].owner_offset != record->offset) return;
       }
     }
-    // This shared proof outlives the reader. Debit the real allocation now;
-    // destroying the census must not refund into the reader's stack ledger.
-    TreeCheckBudget admission(Remaining());
-    try {
-      auto shared = std::allocate_shared<const SendableClassSlots::Census>(
-          RecoveryAllocator<SendableClassSlots::Census>{admission}, std::move(readers));
-      Admit(admission.ActiveBytes(), 1);
-      result_.sendable_slots.emplace(SendableClassSlots{identity_, record->offset, count, std::move(shared)});
-    } catch (TreeStructureError) {
-      Fail(Error::kResourceLimit);
-    }
+    auto shared = std::make_shared<const SendableClassSlots::Census>(std::move(readers));
+    result_.sendable_slots.emplace(SendableClassSlots{identity_, record->offset, count, std::move(shared)});
   }
   std::optional<FrameSlotRangeEvidence> FindCloseSlotRange(
       std::span<const CloseCaptureDemand> demands, CaptureCreation occurrence) {
@@ -825,8 +693,7 @@ class FamilyReader {
     std::uint64_t consumed = 0, skipped = 0;
     // Demands are ordered by captured depth. Walk each actual creator once,
     // serving every request in its local prefix before moving to its parent.
-    while (!demands.empty() && work_) {
-      Step();
+    while (!demands.empty()) {
       const auto& member = result_.members[occurrence.parent.value];
       const auto& function = member.function;
       const auto* phase = function.Phase();
@@ -845,9 +712,6 @@ class FamilyReader {
         const auto& demand = demands.front();
         const auto depth = demand.selection.depth.value + skipped - consumed;
         if (depth >= chain->locals) break;
-        const auto work = 1 + std::bit_width(depth);
-        if (work > work_) return {};
-        Step(work);
         const auto resolved = index.AncestorAt(*before[op], {static_cast<std::uint32_t>(depth)});
         const auto* ref = std::get_if<EnvironmentRef>(&resolved);
         const auto* local = ref ? std::get_if<EnvironmentId>(ref) : nullptr;
@@ -868,7 +732,6 @@ class FamilyReader {
     return {};
   }
   analysis::EntryFrameCount EntryFramesFor(ClassCreator creator, analysis::InstructionId site) {
-    Step();
     const auto& sites = creator.Graph().input.sites;
     if (site.value >= sites.size() || !sites[site.value]) return {};
     // Only the physical local prefix establishes frames at invocation entry.
@@ -887,7 +750,6 @@ class FamilyReader {
         member->creator != creator.Method() || creator.Identity() != owner.Identity() ||
         creator.Record() != record) return {};
     if (!known_site) {
-      Step(std::bit_width(creator.Instructions().size()) + 1);
       known_site = creator.Site(owner);
     }
     if (!known_site) return {};
@@ -954,7 +816,7 @@ class FamilyReader {
       const auto entry_frames = occurrence ? EntryFramesFor(*occurrence) :
           EntryFramesFor(root_creator, *owner, index_.methods[position.value].owner_offset, root_site);
       const auto read_body = [&](const SendableClassSlots* slots) {
-        return FilePhasedFunction::Read(file_, header_, index_, *owner, Remaining(),
+        return FilePhasedFunction::Read(file_, header_, index_, *owner, child_limits_,
             modules ? &*modules : nullptr, mode, modules_input, inherited, carry, iterator_surface_,
             result_.lexical_bindings, slots, entry_frames, count_hint, private_fields, private_class);
       };
@@ -964,42 +826,27 @@ class FamilyReader {
         const auto* failed = error ? std::get_if<PhasedInputFailure>(error) : nullptr;
         if (failed && failed->cause.kind == analysis::ExceptionInputError::kInternalValue) {
           if (const auto* slots = ModuleClassSlots(*owner)) {
-            Step(failed->work);
             read = read_body(slots);
           }
         }
       }
       if (auto* error = std::get_if<PhasedFileFailure>(&read)) {
-        if (auto* failed = std::get_if<PhasedInputFailure>(error)) {
-          failed->allocated_bytes += budget_.bytes - bytes_;
-          failed->work += budget_.work - work_;
-        }
         if (auto* failed = std::get_if<PhasedFlowFailure>(error);
             failed && (IsOmittablePhasedFrame(*failed) || failed->UnnormalizedGeneratorEntry())) {
           if (occurrence && !failed->UnnormalizedGeneratorEntry())
             failed->frame_slot_range = FindCloseSlotRange(failed->close_capture_demands, *occurrence);
-          failed->allocated_bytes += budget_.bytes - bytes_;
-          failed->work += budget_.work - work_;
-        }
-        if (auto* failed = std::get_if<PhasedControlFailure>(error); failed && failed->input_gap) {
-          failed->input_gap->allocated_bytes += budget_.bytes - bytes_;
-          failed->input_gap->work += budget_.work - work_;
         }
         Fail(std::move(*error));
       }
       auto function = std::get<FilePhasedFunction>(std::move(read));
-      Admit(function.AllocatedBytes(), 1); Step(function.Work());
-      const auto before = function.AllocatedBytes();
       const auto* module_prefix = class_mode_ == FamilyClassMode::kRetainRoot ? modules_ : nullptr;
       auto qualified = function.QualifyCapturePrefixes(file_, header_, index_, lookup_,
-          index_.methods[position.value], module_prefix, Remaining());
+          index_.methods[position.value], module_prefix, child_limits_);
       if (const auto* error = std::get_if<ModulePrefixError>(&qualified)) {
         if (*error == ModulePrefixError::kResourceLimit) Fail(Error::kResourceLimit);
         if (*error == ModulePrefixError::kWorkLimit) Fail(Error::kWorkLimit);
         Fail(*error == ModulePrefixError::kChanged ? abc::MetadataError::kFileChanged : abc::MetadataError::kRead);
       }
-      Admit(function.AllocatedBytes() - before, 1);
-      Step(std::get<std::uint64_t>(qualified));
       return function;
     };
     const bool phased_module_entry = owner && owner->IsModuleEntry() &&
@@ -1015,51 +862,36 @@ class FamilyReader {
         owner->ClassContext() && !owner->ClassContext()->InstanceInitializer())
       body_mode = FunctionBodyMode::kSelectReceiverPhase;
     auto read = ReadFunctionValues(file_, header_, index_, position, identity_,
-        InputCaptureMode::kConditional, Remaining(), modules_, owner, modules_input, body_mode, inherited, &lookup_,
+        InputCaptureMode::kConditional, child_limits_, modules_, owner, modules_input, body_mode, inherited, &lookup_,
         count_hint, private_fields, cleanup_entry ? private_entry_ : nullptr, private_class);
     if (auto* error = std::get_if<FunctionFileFailure>(&read)) {
       if (const auto* route = std::get_if<FunctionFileError>(error);
           route && *route == FunctionFileError::kPhasedReceiver) return read_phased();
       if (auto* input = std::get_if<FunctionInputFailure>(error)) {
-        if (auto* failed = std::get_if<analysis::SemanticFailure>(&input->cause);
-            failed && failed->kind == analysis::SemanticError::kUnnormalizedGeneratorEntry) {
-          failed->allocated_bytes += budget_.bytes - bytes_;
-          failed->work_units += budget_.work - work_;
-        }
         if (auto* failed = std::get_if<analysis::SemanticProofFailure>(&input->cause)) {
           if (owner && failed->definite_named_tdz) {
-            Step(failed->work_units);
             return read_phased();
           }
           if (owner && failed->kind == analysis::SemanticProofError::kInternalValue) {
             if (const auto* sendable = ModuleClassSlots(*owner)) {
-              Step(failed->work_units);
               return read_phased(sendable);
             }
           }
-          failed->allocated_bytes += budget_.bytes - bytes_;
-          failed->work_units += budget_.work - work_;
         }
       }
       Fail(*error);
     }
     auto function = std::get<FileFunction>(std::move(read));
-    Admit(function.allocated_bytes, 1);
     if (cleanup_entry && private_entry_ && private_entry_->selected) {
       // Keep the one installation binding in the entry's existing method
       // deadline. The class reader and record projection borrow this result.
-      auto prepared = ReadClassPrivateInstallations(file_, header_, index_, lookup_, function, Remaining(),
+      auto prepared = ReadClassPrivateInstallations(file_, header_, index_, lookup_, function, child_limits_,
           private_entry_->input);
       const auto bytes = private_entry_->input.capacity() * sizeof(PrivateEntryInput);
       std::vector<PrivateEntryInput>().swap(private_entry_->input);
-      bytes_ += bytes;
       function.allocated_bytes -= bytes;
       if (const auto* error = std::get_if<ClassInitializerError>(&prepared)) Fail(*error);
       private_entry_->installations = std::get<std::shared_ptr<const ClassPrivateInstallations>>(std::move(prepared));
-      if (private_entry_->installations) {
-        Admit(private_entry_->installations->allocated_bytes, 1);
-        Step(private_entry_->installations->work);
-      }
     }
     return function;
   }
@@ -1072,23 +904,14 @@ class FamilyReader {
     const ClassCreator creator{parent};
     if (creator.SelfOrder() || !creator.Cells() || !creator.Environments() ||
         creator.Initializers().empty()) return;
-    std::size_t retained_initializers = 0;
     const ClassSelfOrder::ReadWitness read = [&](const ClassInitializerCall& call,
         const ClassSelfOrder::CheckWitness& check, analysis::SemanticBudget& left) {
-      const auto charge = [&](std::size_t bytes, std::uint64_t work) {
-        Require(bytes <= left.bytes, Error::kResourceLimit);
-        Require(work <= left.work, Error::kWorkLimit);
-        left.bytes -= bytes;
-        left.work -= work;
-      };
-      const auto available = left.bytes;
       auto closed_failure = [&]() -> std::optional<FamilyFileFailure> {
         const ClassPrivateInstallation* private_class = nullptr;
         if (creator.Normal() && private_entry_ && private_entry_->installations) {
           const auto& installations = private_entry_->installations->sites;
-          const auto found = std::ranges::lower_bound(installations, call.creation, [&](auto a, auto b) {
-            charge(0, 1); return a < b;
-          }, &ClassPrivateInstallation::Creation);
+          const auto found = std::ranges::lower_bound(installations, call.creation, {},
+                                                      &ClassPrivateInstallation::Creation);
           if (found != installations.end() && found->Creation() == call.creation && found->Matches(creator.Graph()))
             private_class = &*found;
         }
@@ -1097,8 +920,6 @@ class FamilyReader {
         if (const auto* error = std::get_if<ClassInitializerReadFailure>(&loaded))
           return FamilyFileFailure{*error, method_, parent_, pc_, root_};
         const auto& body = std::get<ClassInitializerFunction>(loaded);
-        charge(body.function.allocated_bytes, 0);
-        charge(body.context.AllocatedBytes(), body.Work());
         const MethodConstants constants(file_, header_, index_, body.function.input.Method(),
                                         abc::StringBudget{left.bytes});
         const auto error = check({call, body, &constants});
@@ -1106,18 +927,12 @@ class FamilyReader {
         if (*error != ClassSelfOrderError::kObservation) Fail(*error);
         return FamilyFileFailure{*error, method_, parent_, pc_, root_};
       }();
-      left.bytes = available;
       if (!closed_failure) return;
       if (!ConsumeClassSelf(*closed_failure, parent, call, creator_id, left)) throw *closed_failure;
-      // The creator retains these families; a copy of the order proof owns
-      // only its stores, installation sites and optional prefixes.
-      retained_initializers += available - left.bytes;
     };
-    auto checked = ClassSelfOrder::Build(creator, Remaining(), read);
+    auto checked = ClassSelfOrder::Build(creator, child_limits_, read);
     if (const auto* error = std::get_if<ClassSelfOrderError>(&checked)) Fail(*error);
     auto order = std::get<ClassSelfOrder>(std::move(checked));
-    Admit(retained_initializers, 1);
-    Admit(order.AllocatedBytes(), 1); Step(order.Work());
     if (order.Stores(creator.Graph()).empty()) return;
     if constexpr (std::is_same_v<Parent, FileFunction>) parent.self_order.emplace(std::move(order));
     else parent.SetSelfOrder(std::move(order));
@@ -1137,10 +952,6 @@ class FamilyReader {
     const auto* self = ClassCreator{parent}.Self(call.creation);
     if (self && self->initialization.Evidence().call == call &&
         recovery.kind == ClassSelfInitializationError::kRecoveryGate) {
-      Require(self->allocated_bytes <= left.bytes, Error::kResourceLimit);
-      Require(self->work <= left.work, Error::kWorkLimit);
-      left.bytes -= self->allocated_bytes;
-      left.work -= self->work;
       return true;
     }
     if (recovery.kind == ClassSelfInitializationError::kRecoveryGate) failure.cause = ClassSelfError::kRecoveryGate;
@@ -1156,17 +967,15 @@ class FamilyReader {
           member.object_contexts->revision == graph.revision, Error::kOccurrence);
       return;
     }
-    const MethodConstants constants(file_, header_, index_, member.function.Method(), {bytes_});
-    auto read = ReadObjectDescriptors(graph, constants, Remaining());
+    const MethodConstants constants(file_, header_, index_, member.function.Method(), {child_limits_.bytes});
+    auto read = ReadObjectDescriptors(graph, constants, child_limits_);
     if (const auto* error = std::get_if<ObjectDescriptorReadFailure>(&read)) Fail(*error);
     member.object_descriptors.emplace(std::get<ObjectDescriptorPlan>(std::move(read)));
-    Admit(member.object_descriptors->allocated_bytes, 1); Step(member.object_descriptors->work);
     const auto creator = member.function.Phase() ? ClassCreator{*member.function.Phase()} : ClassCreator{member.function.Normal()};
     auto contexts = CreationTreeContext::ResolveObjectMembers(file_, header_, index_, lookup_, roles_, sites_,
-        creator, member.object_descriptors->sites, identity_, Remaining());
+        creator, member.object_descriptors->sites, identity_, child_limits_);
     if (const auto* error = std::get_if<CreationContextFailure>(&contexts)) Fail(*error);
     member.object_contexts.emplace(std::get<ObjectCreationContexts>(std::move(contexts)));
-    Admit(member.object_contexts->allocated_bytes, 1); Step(member.object_contexts->work);
   }
   void Add(FamilyFunction function, std::optional<FunctionContext> context,
       std::optional<FamilyCreation> incoming, abc::MethodPosition method) {
@@ -1178,16 +987,14 @@ class FamilyReader {
     // Each indexed object-literal method is one more creation at its site.
     std::size_t creations = member.function.Children().size();
     for (const auto child : member.function.Children()) {
-      Step();
       if (child.value >= member.function.Instructions().size() ||
           !std::holds_alternative<analysis::BufferedObjectCreation>(member.function.Instructions()[child.value].operation) ||
           child.value >= member.function.Body().instructions.size()) continue;
       const auto& instruction = member.function.Instructions()[child.value];
-      Step(std::bit_width(sites_.Size()) + 1);
       creations += sites_.FindLiteral(member.function.Method(),
           instruction.origin.value_or(member.function.Body().instructions[child.value].offset)).size();
     }
-    Grow(member.children, creations);
+    member.children.reserve(creations);
     // A normal record entry's classes are prepared by the record adapter. A
     // phased module entry is an ordinary phased creator: its classes follow
     // the family path below, like any other phased parent.
@@ -1198,26 +1005,19 @@ class FamilyReader {
       const auto installations = private_entry_ && private_entry_->installations ?
           std::span<const ClassPrivateInstallation>(private_entry_->installations->sites) :
           std::span<const ClassPrivateInstallation>{};
-      auto projected = ProjectClassMembers(values.graph, values.initializers.calls, Remaining(),
+      auto projected = ProjectClassMembers(values.graph, values.initializers.calls, child_limits_,
           values.definitions.sites, order ? &*order : nullptr, {}, nullptr, ClassStorageSource::kExplicit,
           ClassCreator{member.function.Normal()}.InitializerFacts(), installations);
       if (const auto* error = std::get_if<ClassInitializerError>(&projected)) Fail(*error);
       member.class_projection.emplace(std::get<ClassProjection>(std::move(projected)));
-      Admit(member.class_projection->allocated_bytes, 1); Step(member.class_projection->work);
     }
     if (const auto* phase = member.function.Phase()) {
-      auto created = BindPhasedCreations(file_, header_, index_, lookup_, roles_, sites_, phase->Phases(), phase->Body(), Remaining());
+      auto created = BindPhasedCreations(file_, header_, index_, lookup_, roles_, sites_, phase->Phases(), phase->Body(), child_limits_);
       if (const auto* error = std::get_if<PhasedCreationFailure>(&created)) Fail(*error);
       member.phase_creations.emplace(std::get<PhasedCreations>(std::move(created)));
-      Admit(member.phase_creations->allocated_bytes, 1); Step(member.phase_creations->work);
     }
     result_.members.push_back(std::move(member));
-    // The standalone read and its inner input each admit their own envelope.
-    // The member vector owns both after the move. Keep the backing proof
-    // allocations and the standalone storage used by the phased route.
-    if (!result_.members.back().function.Phase())
-      bytes_ += sizeof(FileFunction) + sizeof(FunctionInput);
-    stack_.push_back({id, method});Step(2*(std::bit_width(active_.size())+1));active_.insert(method);
+    stack_.push_back({id, method});active_.insert(method);
   }
   const corpus::AbcFile& file_;
   const abc::Header& header_;
@@ -1226,9 +1026,8 @@ class FamilyReader {
   const analysis::MethodRoleIndex& roles_;
   const analysis::FunctionCreationSites& sites_;
   RouteInputIdentity identity_;
-  analysis::SemanticBudget budget_;
-  std::size_t bytes_;
-  std::uint64_t work_;
+  // Forward legacy child limits independently. Discovery has no cumulative quota.
+  const analysis::SemanticBudget child_limits_;
   const RecordModuleContext* modules_;
   ModuleOwnerId module_owner_;
   const analysis::ClassMethodSites* class_sites_ = nullptr;
@@ -1237,7 +1036,7 @@ class FamilyReader {
   FamilyClassMode class_mode_ = FamilyClassMode::kReject;
   IteratorSurface iterator_surface_ = IteratorSurface::kNative;
   std::vector<FamilyCursor> stack_;
-  std::set<abc::MethodPosition,std::less<abc::MethodPosition>,ActiveAllocator<abc::MethodPosition>> active_;
+  std::set<abc::MethodPosition> active_;
   std::optional<abc::EntityOffset> method_;
   PrivateEntryAttempt* private_entry_ = nullptr;
   std::optional<abc::EntityOffset> root_;

@@ -485,13 +485,6 @@ std::string Recover(FixtureCase mode, abc::ProfileId profile = abc::ProfileId::k
     Check(std::holds_alternative<source::FileFamily>(discovered));
     auto& family_input = std::get<source::FileFamily>(discovered);
     Check(family_input.members.size() == 2);
-    // Both ordinary and catch-bearing children return their decoded body
-    // storage at handoff. Other family obligations still retain a charge.
-    std::size_t body_storage = 0;
-    for (const auto& occurrence : family_input.members)
-      body_storage += occurrence.function.Body().instructions.capacity() * sizeof(abc::BodyInstruction);
-    Check(body_storage <= family_input.released_bytes &&
-          family_input.released_bytes < family_input.allocated_bytes);
     auto& child = family_input.members[1].function;
     if (const auto* phase = child.Phase()) {
       Check(writer_catch);

@@ -496,19 +496,21 @@ void Run(std::uint32_t count, abc::FunctionKind kind, ChildBody child,
       test::Check(family.members[0].function.Children().size() ==
           family.members[0].children.size() + family.members[0].objects.size());
       if (child == ChildBody::kEmpty && object == CallerObject::kAbsent && !all_formats) {
-        // This fixture has no owning capture storage or private class/object
-        // plans. Only the published occurrence arena and its payloads survive.
-        std::size_t retained = sizeof(FileFamily) + family.members.capacity() * sizeof(FileFamilyMember);
-        for (const auto& member : family.members) {
+        for (const auto& member : family.members)
           test::Check(!member.function.Phase() && !member.function.Storage());
-          retained += member.function.Normal().allocated_bytes - sizeof(FileFunction) - sizeof(FunctionInput);
-          retained += member.children.capacity() * sizeof(FunctionBinding);
-          for (const auto& binding : member.children)
-            retained += binding.captures.capacity() * sizeof(CellId);
-          if (member.context) retained += member.context->AllocatedBytes();
-          if (member.incoming) retained += member.incoming->cells.allocated_bytes;
+        if (count >= 200) {
+          // Two MiB fits each individual analysis through 800 siblings. The
+          // former family-wide debit exhausted it even at 200 siblings.
+          constexpr std::size_t child_bytes = 2U * 1024 * 1024;
+          const auto independent = std::get<FileFamily>(ReadFunctionFamily(
+              file, header, index, lookup, roles, sites, {0}, identity, {child_bytes}));
+          test::Check(independent.members.size() == family.members.size());
+          const auto& children = independent.members[0].children;
+          test::Check(children.size() == count);
+          for (std::uint32_t i = 0; i < count; ++i)
+            test::Check(children[i].child == family.members[0].children[i].child &&
+                independent.members[i + 1].function.Method() == family.members[i + 1].function.Method());
         }
-        test::Check(family.allocated_bytes == retained);
       }
       for (std::uint32_t i = 0; i < count; ++i) {
         const auto& member = family.members[i * stride + 1];
@@ -517,12 +519,7 @@ void Run(std::uint32_t count, abc::FunctionKind kind, ChildBody child,
         test::Check(family.members[0].children[i].child == FunctionOwnerId{i * stride + 1});
         test::Check(member.children.size() == (writer_code ? 1U : 0U));
       }
-      SemanticBudget family_budget; family_budget.bytes = 0;
-      test::Check(std::get<FamilyFileError>(std::get<FamilyFileFailure>(ReadFunctionFamily(
-          file, header, index, lookup, roles, sites, {0}, identity, family_budget)).cause) == FamilyFileError::kResourceLimit);
-      family_budget = {}; family_budget.work = 0;
-      test::Check(std::get<FamilyFileError>(std::get<FamilyFileFailure>(ReadFunctionFamily(
-          file, header, index, lookup, roles, sites, {0}, identity, family_budget)).cause) == FamilyFileError::kWorkLimit);
+
     }
     if (child == ChildBody::kDeferredCapture) { test::Check(unlink(path) == 0); return; }
     if (count != 1 && !all_formats) { test::Check(unlink(path) == 0); return; }
@@ -582,17 +579,13 @@ void Run(std::uint32_t count, abc::FunctionKind kind, ChildBody child,
       const auto tree_family = BuildFileFamilyTrees(file, header, index, std::move(root_family), context);
       test::Check(std::holds_alternative<ConstructedFamily>(tree_family));
       const auto& built = std::get<ConstructedFamily>(tree_family);
-      auto prepaid = std::get<FileFamily>(ReadFunctionFamily(file, header, index,
+      auto consumed = std::get<FileFamily>(ReadFunctionFamily(file, header, index,
           lookup, roles, sites, {1}, identity, {}, nullptr, &context));
-      FamilyInputRetirement retirement{prepaid.released_bytes};
-      std::size_t expected_release = 0;
-      for (const auto& member : prepaid.members) expected_release += member.function.PrivateInputBytes();
       auto staged = std::get<FamilyTreeInput>(FamilyTreeInput::Prepare(file, header, index,
-          std::move(prepaid), context, {}, nullptr, {}, &lookup, RecoveryMode::kCompleteOnly, nullptr));
+          std::move(consumed), context, {}, nullptr, {}, &lookup, RecoveryMode::kCompleteOnly, nullptr));
       const auto retired = std::get<ConstructedFamily>(std::move(staged).Build(file, header,
           index, context, {}, nullptr, {}, &lookup, RecoveryMode::kCompleteOnly, nullptr,
-          nullptr, {}, &retirement));
-      test::Check(retirement.released_bytes == expected_release && expected_release > 0);
+          nullptr, {}, true));
       test::Check(retired.writes && built.writes && retired.writes->stores == built.writes->stores &&
           retired.writes->captured_stores == built.writes->captured_stores &&
           retired.writes->creations == built.writes->creations);

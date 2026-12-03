@@ -133,7 +133,7 @@ class FamilyTrees {
   ConstructedFamily Build(FileFamily& family, const FunctionContext* root, std::optional<FamilyMember> entry = {},
       const ExternalFamilyCapture* external = nullptr, const GlobalScope* globals = nullptr,
       DescendantClasses* prepared_classes = nullptr, const ClassInitializerFamilyRoot* initializer = nullptr,
-      std::u16string_view sendable_class_name = {}, FamilyInputRetirement* retirement = nullptr) try {
+      std::u16string_view sendable_class_name = {}, bool retire_inputs = false) try {
     Require(!family.members.empty() && (root != nullptr) != entry.has_value(), FamilyTreeError::kContext);
     Require(!family.root_capture || (external && root && root->HasClassCaptureRoot() && lookup_), FamilyTreeError::kContext);
     Require(family.members.size() < std::numeric_limits<std::uint32_t>::max(), FamilyTreeError::kResourceLimit);
@@ -189,16 +189,6 @@ class FamilyTrees {
         Require(member.classes.empty(), FamilyTreeError::kContext);
       }
     }
-    auto local_class_bytes = classes_.allocated_bytes;
-    const auto account_finished_classes = [&](const CreatorClassCost& cost) {
-      // A borrowed class plan was admitted by its preparation caller.
-      if (!prepared_classes) {
-        Require(cost.released_input_bytes <= local_class_bytes, FamilyTreeError::kResourceLimit);
-        local_class_bytes -= cost.released_input_bytes;
-        left_.bytes += cost.released_input_bytes;
-      }
-      Account(cost);
-    };
     Reserve(syntaxes_, family.members.size()); syntaxes_.resize(family.members.size());
     Reserve(normal_aliases_, family.members.size()); normal_aliases_.resize(family.members.size());
     for (std::size_t i = entry ? 1 : 0; i < family.members.size(); ++i) {
@@ -462,7 +452,7 @@ class FamilyTrees {
       write_failure = failure;
       write_check.reset();
     };
-    if (retirement) {
+    if (retire_inputs) {
       Require(!entry && !initializer, FamilyTreeError::kContext);
       Reserve(close_order, family.members.size());
       for (std::size_t i = 0; i < family.members.size(); ++i) {
@@ -503,13 +493,7 @@ class FamilyTrees {
           MethodTiming timing(closed.Method(), closed.Elapsed());
           write_check->Close(member_);
           timing.Finish();
-          const auto released = closed.RetirePrivateInput();
-          Require(released <= retirement->prepaid_bytes - retirement->released_bytes &&
-              released <= std::numeric_limits<std::size_t>::max() - initial_.bytes,
-              FamilyTreeError::kResourceLimit);
-          retirement->released_bytes += released;
-          initial_.bytes += released;
-          left_.bytes += released;
+          closed.RetirePrivateInput();
         }
       } catch (const FamilyWriteFailure& failure) { fail_writes(failure); }
     };
@@ -523,7 +507,7 @@ class FamilyTrees {
             file_, header_, index_, *lookup_, family, member_, *class_plans.creators.front(),
             globals, parent, recovery_, left_);
         if (auto* error = std::get_if<FamilyTreeFailure>(&finished)) throw *error;
-        account_finished_classes(std::get<CreatorClassCost>(finished));
+        Account(std::get<CreatorClassCost>(finished));
       }
       const auto& function = family.members.front().function;
       Require((initializer || !function.Phase()) && !family.members.front().incoming && !entry->incoming &&
@@ -538,7 +522,7 @@ class FamilyTrees {
     // these facts beyond its own tree construction.
     std::vector<std::optional<PhasedDerivedProjection>> phased_receivers;
     for (std::size_t i = entry ? 1 : 0; i < family.members.size(); ++i) {
-      if (i && retirement) check_completed(i - 1);
+      if (i && retire_inputs) check_completed(i - 1);
       member_ = {static_cast<std::uint32_t>(i)};
       default_candidates_.reset();
       defaults_proved_ = false;
@@ -1078,7 +1062,7 @@ class FamilyTrees {
             context.IsModuleEntry()};
         auto finished=FinishDescendantClasses(file_,header_,index_,*lookup_,family,member_,*class_plans.creators[i],globals,parent,recovery_,left_);
         if(const auto* error=std::get_if<FamilyTreeFailure>(&finished))throw *error;
-        account_finished_classes(std::get<CreatorClassCost>(finished));
+        Account(std::get<CreatorClassCost>(finished));
         if (evaluation.class_projection.sendable_allocation) {
           if (context.IsModuleEntry() && globals && !globals->sendable_module_bindings.empty())
             BindSendableModuleDeclarations(constructed.tree, *constructed.flow,
@@ -1276,7 +1260,7 @@ class FamilyTrees {
                        std::move(carried.rows), std::move(source_carried)});
     }
     std::optional<FamilyWriteFacts> checked_incrementally;
-    if (retirement) {
+    if (retire_inputs) {
       check_completed(family.members.size() - 1);
       if (write_check) {
         try {
@@ -2380,7 +2364,7 @@ std::variant<ConstructedFamily, FamilyTreeFailure> FamilyTreeInput::Build(
     const FunctionContext& root, analysis::SemanticBudget budget, const RecordModuleContext* modules,
     ModuleOwnerId owner, const abc::MethodLookup* lookup, RecoveryMode recovery,
     const ExternalFamilyCapture* external, const GlobalScope* globals, std::u16string_view sendable_class_name,
-    FamilyInputRetirement* retirement) && {
+    bool retire_inputs) && {
   if (deferred_classes_) return FamilyTreeFailure{FileFamily::kRoot, FamilyTreeError::kContext};
   // A nested class may have consumed the caller's reserve while preparing
   // its member. Check the same physical reserve before the large tree frame.
@@ -2389,7 +2373,7 @@ std::variant<ConstructedFamily, FamilyTreeFailure> FamilyTreeInput::Build(
         .cause = FamilyTreeError::kResourceLimit, .method = root.Target()};
   FamilyTrees builder(file,header,index,budget,modules,owner,lookup,recovery);
   try { return builder.Build(family_, &root, {}, external, globals, classes_.get(), nullptr,
-                            sendable_class_name, retirement);
+                            sendable_class_name, retire_inputs);
   } catch (const FamilyTreeFailure& error) {
     auto located = error;
     const auto member = std::get_if<FamilyWriteFailure>(&error.cause)
@@ -2398,7 +2382,6 @@ std::variant<ConstructedFamily, FamilyTreeFailure> FamilyTreeInput::Build(
     located.family_root=root.Target();located.first_owner=family_.first_owner;located.reserved_owners=OwnerCount();
     LocateTimeout(located, family_, root);
     const auto cost=builder.Cost();located.allocated_bytes=cost.allocated_bytes;located.work=cost.work;
-    if (retirement) budget.bytes += retirement->released_bytes;
     if(const auto* tree=std::get_if<FunctionTreeFailure>(&located.cause)) {
       // Resource/work failures are terminal. Only a local body-tree refusal
       // can reuse an independently safe earlier omission of that same member.
@@ -2459,7 +2442,6 @@ std::variant<PreparedRecordFamily, FamilyTreeFailure, CreatorClassFailure> Prepa
           {budget.bytes - prepared.cost.allocated_bytes, budget.work - prepared.cost.work});
       if (const auto* error = std::get_if<CreatorClassFailure>(&bound)) return *error;
       const auto cost = std::get<CreatorClassCost>(bound);
-      prepared.entry_class_bytes = cost.allocated_bytes;
       prepared.cost.allocated_bytes += cost.allocated_bytes;
       prepared.cost.work += cost.work;
     }

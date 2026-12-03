@@ -76,8 +76,6 @@ static ClassSelfInitializationDiagnostic PrepareClassSelfInitialization(
     if (const auto* error = std::get_if<FamilyFileFailure>(&read))
       failure.input_failure = ClassSelfInputCause(*error);
     require(family, ClassSelfResource(read).value_or(Error::kScope));
-    admit(family->allocated_bytes);
-    step(family->work);
     if (family->members.size() > 1) {
       // As in an ordinary family, install projected defaults and update any
       // stale capture edges before sealing the residual graphs.
