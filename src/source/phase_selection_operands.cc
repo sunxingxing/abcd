@@ -2780,6 +2780,22 @@ class OperandSelections {
           predicate_started = true;
           continue;
         }
+        if (limit && kind == EvaluationKind::kRoot && !predicate_started && !count && !prefix_guard && !earlier_result) {
+          // An operation in a complete earlier argument is not a prefix of
+          // the later predicate. Follow its sole-use edges to the exact
+          // argument, then replay the internal event order at verification.
+          const auto argument = EarlierArgumentRoot(id);
+          if (argument && *argument != id && (!earlier_argument || earlier_argument == argument) &&
+              earlier(*argument, true)) {
+            const auto input = earlier_links_[id.value].input;
+            if (!input || operands_.size() >= graph_.ops.size())
+              return Refuse(call, CallRouteGate::kPrefixEvent, id);
+            AppendOperand({id, *input});
+            earlier_argument = argument;
+            composed_prefix = true;
+            continue;
+          }
+        }
         if (kind != EvaluationKind::kRoot || !op.result ||
             (!PhaseCorridors::ArgumentExpression(op.operation) && !corridors_.EmbeddableSuspension(id)) ||
             callees_[op.result->value] || !add_prefix(id)) return Refuse(call, CallRouteGate::kPrefixEvent, id);

@@ -1,5 +1,30 @@
 # 按用户要求进行的恢复条件审计
 
+## 2026-12-04 条件实参前的已完成实参
+
+1. **共因。** `421872/BottomBar.ets` 的 `425922/openFileDetail` 在
+   `emit` 之前先读取比较的右操作数，再求值稍后的条件实参。原规划认出了比较
+   是较早的实参，仍把右操作数放在后一个实参的条件前缀中。前缀的使用封闭检查
+   发现同一读取被早先实参消费，按 `kScope` 拒绝发布。独立 O0/O2 的 async
+   和 `try/catch` 用例复现相同事实，普通函数和调换实参顺序的对照原本通过。
+   [父版矩阵](../../../artifacts/decompile/bottombar-repro/matrix.log) ·
+   [实际记录追踪](../../../artifacts/decompile/bottombar-scope-trace/real.trace) ·
+   [独立用例追踪](../../../artifacts/decompile/bottombar-scope-trace/repro.trace)。
+2. **近邻。** [行为对照](../../../tests/integration/short_circuit_reference_prefix.mjs)
+   覆盖具名和计算成员、前置比较的两个读取、嵌套算术、两个先行实参、后续条件的
+   两个有副作用分支及普通调用。实参读取可替换成员或在任一时点抛错，校验原
+   接收者、原成员对象、分支执行次数和 handler。把条件提前求值的反例产生了
+   不同事件序列。
+3. **适用条件。** 读取须通过已验证的唯一用途链接抵达同一调用中更早的实参。
+   原始执行区间继续校验所有抛错边和实参间顺序，实参内部必须通过共同组合
+   验证器的原始事件区间及确切 `UseId` 检查。多用途、接收者消费或未证明的
+   异常状态继续由相应原有证明处理。
+4. **共同机制。** [阶段选择规划](../../../src/source/phase_selection_operands.cc)
+   复用 `EarlierArgumentRoot` 的用途链接及已验证实参的发布格式。
+   [阶段组合复验](../../../src/source/phase_composition.cc)复用相同的表达式级
+   事件方程，按普通或已守卫读取模式各自校验。规划沿用原控制边、可用性和用途索引。
+   独立阶段写回和未证明的分支臂继续由原有的异常状态和作用域检查负责。
+
 ## 2026-12-04 可选成员调用前的异常状态
 
 1. **共因。** `220631/NoContentGuidePage.mjs` 的方法 `223684` 在 PC 203
