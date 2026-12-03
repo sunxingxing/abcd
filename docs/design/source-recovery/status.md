@@ -5,6 +5,45 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 外部 f1081/38203 · 保护体入口的选择续接（2026-12-03）
+
+- `LoginAbility.onResult` 38649 的条件结果在保护体首条 PC 51 汇入原 Phi。
+  求值保留其完整选择与传递边，控制将该续接表示为 try wrapper 后，选择
+  绑定遗漏这个根，表达式森林读到单独的比较。现借用 `ExceptionPlan` 按 wrapper
+  的 TryId 直接核对同一个原保护体入口，正常访问仍通过原 wrapper。既有求值和树校验
+  继续检查处理器、暂存、原 Phi 入边和每个臂的覆盖。本修复与语料第 4 轮
+  `f1249/214999` 共用选择所有权模型，所补环节是保护体入口续接。
+- 保护入口的续接只用于已发布为 `kLogicalValue`、按同一 branch 供应该 Phi 的
+  选择。原来走语句所有权的 Phi 保留旧分支、写入和源码形式。广泛匹配所有
+  wrapper 会改写 `f1083/63680`、`f1075/488025` 和仓内的已发布源码。
+- 冻结 `5c2f3b4e4` 的 8 worker 定向和整包对照均复现首拒，候选完整输出
+  5,725 字节。99 条中 87→88 完整、10 仅结构、2→1 拒绝。合计 267 条
+  中，209 份旧源码及两类位置逐字节相同。此前版本中曾变化的 28 份源码
+  和两类位置全部恢复原字节，相关选区的各阶段计数相同。原目标的 8 条选区解释了
+  `f1081` 整包全部新增阶段计数，包括现有投影 33、效果求解 9、求值 6；
+  关闭、端口求解不变。`f1081` 峰值 RSS 81,657,856→86,261,760 字节。
+- 主线 91a98d10d 的 8 worker 对照覆盖 595 条记录。540 份已有源码与两类
+  位置逐字节一致，只有 38203 从拒绝转完整。其他记录的状态和诊断一致，
+  五个对照选区的阶段次数也一致。原目标的 8 条选区独立复现新增阶段计数，
+  本批候选最高峰值 RSS 228,130,816 字节。八项定向 CTest 和两项独立 SDK
+  源码对照通过。
+  [CTest](../../../artifacts/build/release/root-f1081-protected-entry-tests.xml) ·
+  [主线对照](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-f1081-protected-entry-91a98d10d/summary.json)
+- SDK API24 O0/O2 24 个独立编译模块使用两次实际 8 worker 导出，候选全部完整。
+  较早基线的同类九种输入共 5 项同拒绝，这一基线重新运行固定测试在 O0 显式
+  比较形态复现。候选 4,320 组 Node 行为一致，包括受保护读、移出保护区的
+  getter/调用抛错、已有外部读者、捕获、条件后续、嵌套处理器、退出和 handler 内选择。真样完整
+  模块的 `onResult` 与原方法行为参考比较 13,440 组一致。
+- 独立 `phased_protected_entry_test` 通过，覆盖原保护体、handler、退出单元及越界 TryId。
+  `phased_decision_prefix_test` 的旧入口在精确基线和候选均停于原有 `retained_prefixes`
+  计数断言。
+- 顺序下一条是 `f1081/88845`，方法 89506 的 PC 238 停在字面量放置义务。
+  `60157` 在当前旧版已完整。未重扫全语料。
+  [首因归因](../../../artifacts/decompile/f1081-ordered/handoff.md) ·
+  [8 worker 逐条对照](../../../artifacts/decompile/f1081-ordered/try-5c2-comparison-join-v3/summary.json) ·
+  [固定回归](../../../tests/integration/phased_try_entry_selection.mjs) ·
+  [真样行为参考](../../../artifacts/decompile/f1081-ordered/login-result-oracle.mjs)
+
 ## 普通选择 · 借用家族已核对的控制计划（2026-12-03）
 
 - 普通家族在求值前构建并计量控制计划。求值、独立求值检查和树恢复
@@ -26,12 +65,8 @@
   [主线候选 8 worker 对照](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-main-f1083-normal-control-5c2f3b4e/summary.json) ·
   [冻结基线对象与修订](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/query-app-center-compact-paths-provenance.log)
 
-## 暂缓的实验 · 保护体入口续接与操作数分页（2026-12-03）
+## 暂缓的实验 · 操作数分页（2026-12-03）
 
-- f1081/38203 的保护体入口候选可恢复目标，但与旧导出对照还把 28 条
-  完整记录的既有条件语句改为表达式。已从合入候选拆出。后续只对求值
-  已提交的完整表达式根开放 wrapper 续接，并验证全部变化记录。
-  [变化记录与位置](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-integration-f1081-f1083-normal-control/protected-entry-surface-change-targets.json)
 - 记录 5081953 的方法 5095349 收集 165 条操作数证据后，发布步骤要求
   连续申请 7,920 字节，余量为 2,444 字节。分页虽然消除了发布时的整表
   拷贝，隔离实验在该方法暴露了更早的普通控制规划容量门。分页代码与

@@ -1572,14 +1572,14 @@ std::optional<analysis::WorkBlockId> SelectionDecisionJoin(const analysis::Value
 }
 
 std::vector<SelectionRegion> FindSelectionExpressions(const ValueProgram& graph, const ControlPlan& control,
-    const EvaluationPlan& evaluation, TreeCheckBudget& budget, const ExceptionControl* projection,
+    const EvaluationPlan& evaluation, TreeCheckBudget& budget, const ExceptionTreeInput* exceptions,
     std::span<const JointSelectionUse> joints, bool committed_joints, ConstructionArmDiscovery constructions) {
   if (!graph.phases.empty() && control.view == ControlViewKind::kProjection &&
       evaluation.flow == EvaluationFlow::kPhased && control.revision == graph.revision &&
       control.cfg_revision == graph.cfg_revision && evaluation.revision == graph.revision &&
       evaluation.cfg_revision == graph.cfg_revision && evaluation.operations.size() == graph.ops.size()) {
     const auto before = budget.ActiveBytes();
-    auto regions = FindPhasedSelections(graph, control, evaluation, budget, projection);
+    auto regions = FindPhasedSelections(graph, control, evaluation, budget, exceptions);
     ProjectSelectionLogicals(graph, control, evaluation, regions, budget);
     // Bound regions keep their own paths and truth equations. Placement and
     // binding indexes are local to this proof and no longer occupy the budget.

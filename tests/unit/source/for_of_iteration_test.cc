@@ -362,7 +362,8 @@ void Case(const char* path,unsigned padding,unsigned entity=451,unsigned shift=0
     }
 #ifdef ABCD_TEST_FOR_OF_SELECTION
     TreeCheckBudget selection_budget({});
-    const auto selections=FindSelectionExpressions(graph,control.skeleton,evaluation,selection_budget,&control);
+    const ExceptionTreeInput selection_input{body,input,plan,control,source};
+    const auto selections=FindSelectionExpressions(graph,control.skeleton,evaluation,selection_budget,&selection_input);
     std::optional<OpId> remapped_selection;
     for(const auto& selection:selections) {
       for(std::size_t n=0;n<control.units.size();++n) {
@@ -373,7 +374,8 @@ void Case(const char* path,unsigned padding,unsigned entity=451,unsigned shift=0
         auto wrong=control;std::get<PhaseControlUnit>(wrong.units[n]).block=selection.join;
         test::Check(std::holds_alternative<ExceptionControlError>(VerifyExceptionControl(body,graph,input,plan,wrong,{},&owner)));
         TreeCheckBudget mutated_budget({});
-        const auto missing=FindSelectionExpressions(graph,wrong.skeleton,evaluation,mutated_budget,&wrong);
+        const ExceptionTreeInput mutated_input{body,input,plan,wrong,source};
+        const auto missing=FindSelectionExpressions(graph,wrong.skeleton,evaluation,mutated_budget,&mutated_input);
         test::Check(std::none_of(missing.begin(),missing.end(),[&](const auto& r){return r.branch==selection.branch;}));
         break;
       }

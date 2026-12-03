@@ -6,7 +6,7 @@
 #include "derived_native_protocol.h"
 #include "evaluation_liveness.h"
 #include "evaluation_plan.h"
-#include "exception_control.h"
+#include "exception_tree.h"
 #include "for_in_evaluation.h"
 #include "for_of_evaluation.h"
 #include "literal_event_view.h"
@@ -1209,12 +1209,13 @@ std::vector<SelectionRegion> FindPhasedPhiSelections(const analysis::ValueProgra
 // Control IDs never substitute for phase-block IDs in the discovery algorithm.
 std::vector<SelectionRegion> FindPhasedSelections(const analysis::ValueProgram& graph,
     const ControlPlan& control, const EvaluationPlan& evaluation, TreeCheckBudget& budget,
-    const ExceptionControl* projection) {
+    const ExceptionTreeInput* exceptions) {
   // Control nodes address projection units, not original phase blocks. Close
   // and forwarded-handler removal can change every later index. Bind only
   // PhaseControlUnit identities; wrappers/close ports cannot own a selection.
   // Assembly can hand this binding to its own TreeFlow check. Standalone
   // checks derive it for their independently supplied control input.
+  const auto* projection = exceptions ? &exceptions->control : nullptr;
   const auto source_block = [&](const ControlNode& node) -> std::optional<analysis::WorkBlockId> {
     if (!std::holds_alternative<std::monostate>(node.synthetic)) return {};
     if (!projection) return node.block;
@@ -1222,6 +1223,21 @@ std::vector<SelectionRegion> FindPhasedSelections(const analysis::ValueProgram& 
     if (index >= projection->units.size()) return {};
     const auto* phase = std::get_if<PhaseControlUnit>(&projection->units[index]);
     return phase ? std::optional{phase->block} : std::nullopt;
+  };
+  // A committed operand may join at the first phase of a protected body.
+  // Reuse the wrapper's original entry without claiming its body or changing
+  // the statement-backed choices that still own their original Phi copies.
+  const auto joins = [&](ControlId next, const SelectionRegion& selection) {
+    if (next.value >= control.nodes.size()) return false;
+    const auto& node = control.nodes[next.value];
+    if (source_block(node) == selection.join) return true;
+    if (!exceptions || !std::holds_alternative<std::monostate>(node.synthetic) ||
+        exceptions->regions.revision != graph.revision || exceptions->regions.cfg_revision != graph.cfg_revision)
+      return false;
+    return evaluation.operations[selection.branch.value].kind == EvaluationKind::kLogicalValue &&
+        selection.merged.value < evaluation.logical_values.size() &&
+        evaluation.logical_values[selection.merged.value] == selection.branch &&
+        ExceptionNodeBlock(*exceptions, {next.value}) == selection.join;
   };
   using namespace analysis;
   auto regions = FindPhasedPhiSelections(graph, evaluation, budget);
@@ -1362,7 +1378,7 @@ std::vector<SelectionRegion> FindPhasedSelections(const analysis::ValueProgram& 
     const auto& node = control.nodes[headers[region.header.value]->value];
     if (region.parent) {
       if (node.next && source_block(control.nodes[node.next->value]) != region.join) continue;
-    } else if (!node.next || source_block(control.nodes[node.next->value]) != region.join) continue;
+    } else if (!node.next || !joins(*node.next, region)) continue;
     const auto* last = &node; std::size_t phase = 0, blocks = 0; bool bound = true;
     budget.Array(region.condition_blocks, region.condition_phases.size());
     for (std::size_t i = 1; i < region.conditions.size() && bound; ++i) {

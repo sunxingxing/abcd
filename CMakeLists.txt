@@ -2131,6 +2131,7 @@ if(BUILD_TESTING)
   target_include_directories(phased_decision_prefix_test PRIVATE tests/support)
   target_link_libraries(phased_decision_prefix_test PRIVATE abcd_source)
   add_test(NAME phased_decision_prefix_test COMMAND phased_decision_prefix_test)
+  add_test(NAME phased_protected_entry_test COMMAND phased_decision_prefix_test --protected-entry)
   add_executable(decision_selection_prefix_test tests/unit/source/decision_selection_prefix_test.cc)
   target_include_directories(decision_selection_prefix_test PRIVATE tests/support)
   target_link_libraries(decision_selection_prefix_test PRIVATE abcd_source)
@@ -4280,6 +4281,14 @@ if(BUILD_TESTING)
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/phased_selection_edge_copies.mjs
           $<TARGET_FILE:abc_structure>
           "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+        if(EXISTS "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/merge_abc")
+          add_test(NAME phased_try_entry_selection_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/phased_try_entry_selection.mjs
+            $<TARGET_FILE:abc_structure>
+            "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+            "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/merge_abc"
+            "${CMAKE_CURRENT_BINARY_DIR}")
+        endif()
         if(EXISTS "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/toolchains/ark_disasm")
           add_test(NAME conditional_computed_literal_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/conditional_computed_literal.mjs

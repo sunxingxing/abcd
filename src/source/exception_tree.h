@@ -53,7 +53,8 @@ inline std::optional<analysis::WorkBlockId> ExceptionNodeBlock(const ExceptionTr
   if (projected.value >= input.control.units.size()) return {};
   const auto& unit = input.control.units[projected.value];
   if (const auto* phase = std::get_if<PhaseControlUnit>(&unit)) return phase->block;
-  if (const auto* region = std::get_if<TryControlUnit>(&unit))
+  if (const auto* region = std::get_if<TryControlUnit>(&unit);
+      region && region->region.value < input.regions.regions.size())
     return input.regions.regions[region->region.value].body;
   return {};
 }
