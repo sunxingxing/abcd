@@ -85,9 +85,9 @@ void DenseNestedPathStorage() {
     }
     std::vector<std::uint32_t> incoming(graph.blocks.size());
     incoming.back() = count;
-    // Bound the measured peak by the fixed index widths and up to four
-    // machine words per block for all path-use coordinates.
-    constexpr auto max_path_owner_bytes = 4 * sizeof(std::size_t);
+    // A dense path index needs at most two 32-bit identities and a tag per
+    // block. The incoming edge supplies the tail without another coordinate.
+    constexpr auto max_path_owner_bytes = 3 * sizeof(std::uint32_t);
     const auto limit = graph.blocks.size() * (max_path_owner_bytes + sizeof(WorkBlockId)) +
         graph.edges.size() * (sizeof(std::optional<UseId>) + sizeof(std::optional<OpId>)) +
         graph.values.size() * 4 * sizeof(std::size_t);
@@ -100,17 +100,20 @@ void DenseNestedPathStorage() {
 }
 void NestedPathOwnership() {
   constexpr WorkBlockId outer{0}, inner{1}, alternate{2}, left{3}, right{4}, join{5}, first{6};
-  constexpr OpId outer_test{0}, inner_test{1}, outer_branch{2}, inner_branch{3};
-  constexpr ValueId outer_condition{3}, inner_condition{4}, merged{5};
+  constexpr OpId outer_test{0}, inner_test{1}, outer_branch{2}, inner_branch{3}, right_producer{4};
+  constexpr ValueId outer_condition{3}, inner_condition{4}, merged{5}, right_result{6};
   enum class ExtraEdge { kNone, kThrow, kEntry, kLoop };
   for (const std::uint32_t length : {1U, 200U, 201U}) {
-    for (const auto extra : {ExtraEdge::kNone, ExtraEdge::kThrow, ExtraEdge::kEntry, ExtraEdge::kLoop}) {
+    for (const auto& [extra, inline_right] : {
+        std::pair{ExtraEdge::kNone, false}, std::pair{ExtraEdge::kThrow, false},
+        std::pair{ExtraEdge::kEntry, false}, std::pair{ExtraEdge::kLoop, false},
+        std::pair{ExtraEdge::kNone, true}, std::pair{ExtraEdge::kThrow, true}}) {
       ValueProgram graph;
       graph.blocks.resize(first.value + length);
       graph.phases.resize(graph.blocks.size());
       graph.phases[outer.value] = {{}, {}, ExceptionPhase::kCommit, outer_branch};
       graph.phases[inner.value] = {{}, {}, ExceptionPhase::kCommit, inner_branch};
-      graph.ops.resize(4);
+      graph.ops.resize(inline_right ? 5 : 4);
       graph.ops[outer_branch.value].operation = ValueBranch{UnaryOperator::kToBoolean};
       graph.ops[outer_branch.value].first_use = UseId{0};
       graph.ops[outer_branch.value].use_count = 1;
@@ -122,6 +125,14 @@ void NestedPathOwnership() {
       graph.values.push_back({OpResult{outer_test, outer}, ValueKinds::Language(), {}});
       graph.values.push_back({OpResult{inner_test, inner}, ValueKinds::Language(), {}});
       graph.values.push_back({PhiDefinition{join}, ValueKinds::Language(), {}});
+      if (inline_right) {
+        graph.ops[right_producer.value].operation = ValueString{};
+        graph.ops[right_producer.value].block = right;
+        graph.ops[right_producer.value].result = right_result;
+        graph.blocks[right.value].first_op = right_producer;
+        graph.blocks[right.value].op_count = 1;
+        graph.values.push_back({OpResult{right_producer, right}, ValueKinds::Language(), {}});
+      }
       graph.uses.emplace_back(outer_branch, OperandRole::kCondition, ReadPurpose::kOperand, outer_condition);
       graph.uses.emplace_back(inner_branch, OperandRole::kCondition, ReadPurpose::kOperand, inner_condition);
       EvaluationPlan plan{};
@@ -149,26 +160,39 @@ void NestedPathOwnership() {
       connect(inner, left, FlowEdgeKind::kTaken); connect(inner, right);
       if (extra == ExtraEdge::kThrow || extra == ExtraEdge::kEntry)
         connect(alternate, first, extra == ExtraEdge::kThrow ? FlowEdgeKind::kException : FlowEdgeKind::kFallthrough);
-      const auto left_edge = leave(left, {0}), right_edge = leave(right, {1});
+      const auto left_edge = leave(left, {0});
+      const auto right_edge = leave(right, inline_right ? right_result : ValueId{1});
+      if (inline_right) {
+        plan.operations[right_producer.value].kind = EvaluationKind::kPhiInput;
+        plan.operations[right_producer.value].consumer = plan.phis->bundles.back().expression_input;
+      }
       const WorkBlockId last{first.value + length - 1};
       for (auto block = first.value; block < last.value; ++block) connect({block}, {block + 1});
       std::optional<EdgeId> final_edge;
       if (extra == ExtraEdge::kLoop) connect(last, first);
       else final_edge = leave(last, {2});
-      const std::array roots{outer_test, inner_test, outer_branch, inner_branch};
+      const std::array roots{outer_test, inner_test, outer_branch, inner_branch, right_producer};
       const std::array<std::uint8_t, roots.size()> staged{};
       const std::array<std::optional<OpId>, roots.size()> prefixes{};
       TreeCheckBudget budget({});
       const ReferenceArguments references(graph, plan, budget);
-      const auto regions = NestedPhaseSelections(graph, plan, {}, normal_incoming, staged, roots,
-          prefixes, references, budget);
+      const auto operations = graph.ops.size();
+      const auto regions = NestedPhaseSelections(graph, plan, {}, normal_incoming,
+          std::span{staged}.first(operations), std::span{roots}.first(operations),
+          std::span{prefixes}.first(operations), references, budget);
       if (extra == ExtraEdge::kEntry || extra == ExtraEdge::kLoop) {
         test::Check(regions.empty());
         continue;
       }
       test::Check(regions.size() == 2 && regions[0].branch == inner_branch && regions[0].parent == outer_branch);
       test::Check(regions[0].keep_input == left_edge && regions[0].evaluate_input == right_edge);
+      test::Check(regions[0].keep == left && regions[0].evaluate == right);
+      test::Check(std::get<SelectionSnapshot>(*regions[0].consequent).value == ValueId{0});
+      if (inline_right) test::Check(std::get<ValueId>(regions[0].right) == right_result);
+      else test::Check(std::get<SelectionSnapshot>(regions[0].right).value == ValueId{1});
       test::Check(regions[1].branch == outer_branch && regions[1].complete_phi && regions[1].keep_input == final_edge);
+      test::Check(regions[1].keep == last && regions[1].evaluate == inner);
+      test::Check(std::get<SelectionSnapshot>(*regions[1].consequent).value == ValueId{2});
       test::Check(std::get<SelectionChild>(regions[1].right).branch == inner_branch);
     }
   }
