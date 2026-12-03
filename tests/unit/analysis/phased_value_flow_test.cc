@@ -125,6 +125,8 @@ int main() {
       ++graph.revision.value;
       Check(!PhasedAvailabilityScope::Verified(graph));
       Check(PhasedAvailabilityScope::Dominators(graph) == nullptr);
+      std::size_t retained = shared.Bytes();
+      Check(!PhasedAvailabilityScope::ShareDominators(graph, retained) && retained == 0);
       Check(std::get<ValueAvailabilityError>(VerifyPhasedValueFlow(graph)) ==
             ValueAvailabilityError::kInvalidGraph);
       --graph.revision.value;

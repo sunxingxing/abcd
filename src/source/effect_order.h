@@ -11,7 +11,12 @@ struct EffectJoin {
 using EffectPredecessor = std::variant<EntryEffect, EffectJoin, analysis::OpId>;
 enum class ExecutionAnchor : std::uint8_t { kNone, kRequired };
 struct EffectOrderFacts {
-  analysis::DominatorTree dominators;
+  analysis::DominatorTree owned_dominators;
+  std::shared_ptr<const analysis::DominatorTree> shared_dominators;
+  std::size_t shared_dominator_bytes = 0;
+  [[nodiscard]] const analysis::DominatorTree& Dominators() const {
+    return shared_dominators ? *shared_dominators : owned_dominators;
+  }
   // Exact first effect reached by all paths from method entry, including empty
   // entry blocks. This is a control fact, not the first physical operation.
   std::optional<analysis::OpId> first;
@@ -35,8 +40,10 @@ struct EffectOrderFacts {
 class EffectOrder {
  public:
   EffectOrder() = default;
-  explicit EffectOrder(EffectOrderFacts facts) : facts_(std::move(facts)) {}
-  explicit EffectOrder(std::shared_ptr<const EffectOrderFacts> facts) : facts_(std::move(facts)) {}
+  EffectOrder(EffectOrderFacts facts, std::size_t retained_bytes)
+      : facts_(std::move(facts)), retained_bytes_(retained_bytes) {}
+  EffectOrder(std::shared_ptr<const EffectOrderFacts> facts, std::size_t retained_bytes)
+      : facts_(std::move(facts)), retained_bytes_(retained_bytes) {}
   [[nodiscard]] const EffectOrderFacts* operator->() const {
     if (const auto* shared = std::get_if<std::shared_ptr<const EffectOrderFacts>>(&facts_))
       return shared->get();
@@ -46,11 +53,13 @@ class EffectOrder {
       analysis::WorkBlockId block, std::uint32_t order) const {
     return (*this)->Before(graph, operation, block, order);
   }
+  [[nodiscard]] std::size_t RetainedBytes() const { return retained_bytes_; }
   std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;
 
  private:
   std::variant<EffectOrderFacts, std::shared_ptr<const EffectOrderFacts>> facts_;
+  std::size_t retained_bytes_ = 0;
 };
 
 // Lives only while a family member lends an immutable graph. Cache the last

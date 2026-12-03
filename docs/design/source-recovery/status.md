@@ -5,6 +5,43 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内 3210827 · 共享效果顺序的支配树与缩短分支索引寿命（2026-12-03）
+
+- `insertIntoSmartDock` 3212917 的分支前缀查询实际需要两种执行归属。
+  四次查询的 992 个锚点一致，最后一次的 74 个执行所有者变化，效果顺序
+  需要独立求解。其原始图及 IR、CFG 版本一致，支配树由
+  `PhasedAvailabilityScope` 提供给效果顺序求解器。缓存保留自己的执行
+  归属键。树节点只分配一次，缓存换键和可用性作用域退出后的持有者仍可
+  查询。仅计算锚点顺序的消费者只检查现有可用性证明。
+- 最大键同时带完整 owner 和 anchor 列。共享版初稿的缓存预留漏计持有
+  分配器的存储，导致这个键重算。固定测试先复现未命中，再核对同键命中
+  的工作量和效果结果；新预算保持两次共享分配的实际核算。
+- 合入独立工作树 `73bdbe835` 的谓词和引用索引寿命修复。反向 use
+  方程结束后释放 103,904 字节，原数组只保留锚点、目标和发布结果；
+  引用位置与出口落定后释放 33,745 字节临时链接。效果顺序返回求解峰值
+  和结果存储两项，谓词前缀先检查峰值，再按仍持有的数据计费。所有步骤和
+  异常、执行归属检查继续记入原额度。
+- 独立 `f923c9f0f` 旧程序在共享同一支配树的断言处失败。组合 Release
+  的 14 项定向 CTest 通过，覆盖 1/200/201/400/800 档、跨不同图和版本
+  的反例、缓存替换后的结果、异常路径以及精确峰值和少一字节或一步的拒绝。
+  [原始效果顺序键与失败申请](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/smart-dock-3212917-official-selection-keys.log) ·
+  [独立索引修复的 8 worker 选区](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/smart-dock-prefix-reference-final-compare.json) ·
+  [固定源码行为](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/prefix-reference-final-semantics.log)
+- 主线 8 worker 对照 6,779 条记录，已有的 6,692 份源码和两类位置映射
+  逐字节一致。`page.abc` 墙钟 62.726 → 61.182 秒，效果顺序独占线程 CPU
+  从基线 1.124 秒到最后修正版 1.099 秒，初稿的对应值为 2.464 秒。
+  候选整页峰值 RSS 317,702,144 字节。3212917 越过原分支前缀失败点，
+  5081953 的方法 5090767 越过求值、到达函数树构建的资源检查。两条仍拒绝。
+  源码投影构图、迭代关闭求解与完成端口的调用次数一致。5081953 的独立
+  8 条选区复现整页全部新增工作，即 6 次效果顺序、2 次控制验证和 1 次构树。
+  [最终 8 worker 对照](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-effect-order-dominance-cache-f923c9f0/summary.json) ·
+  [5081953 阶段归因](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-effect-order-scb-attribution-f923c9f0/summary.json)
+- 3212917 下一处失败位于选择闭域检查。`PhaseSnapshotReads` 在同一图
+  和记名入口 0 上又构建支配树，DFS 栈需要 15,880 字节，账面剩余 8,584
+  字节。可用性作用域已经持有匹配的支配树，下一步核对该消费者使用的
+  成功 Commit 与原异常路径后复用。
+  [下一处申请的定点证据](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/smart-dock-3212917-snapshot-dominator.log)
+
 ## 仓内 3210827 · 复用字面量分支的支配树（2026-12-03）
 
 - `insertIntoSmartDock` 3212917 的字面量分支索引在 `bd7348e86` 上

@@ -10,6 +10,7 @@
 #include "../../../src/source/assignment_values.h"
 #include "../../../src/source/evaluation_plan.h"
 #include "../../../src/source/effect_order.h"
+#include "../../../src/source/phase_predicate_prefix.h"
 #include "../../../src/source/exception_tree.h"
 #include "../../../src/source/tree_semantics.h"
 #include "../../../src/source/logical_regions.h"
@@ -31,7 +32,104 @@ using namespace abcd::analysis;
 using namespace abcd::source;
 bool check_event_view = false;
 bool check_object_scratch = false;
+bool check_predicate_storage = false;
+bool found_ordered_prefix = false;
+
+void CheckPredicateStorage(const ValueProgram& graph, const EvaluationPlan& evaluation) {
+  TreeCheckBudget roots_budget({});
+  const auto roots = IndexPhaseInlineRoots(graph, evaluation, roots_budget);
+  constexpr std::size_t previous = sizeof(OpId);
+  const auto run = [&](SemanticBudget allowance) {
+    TreeCheckBudget budget(allowance);
+    budget.Admit(previous, 1);
+    auto proof = IndexPhasePredicatePrefixes(graph, evaluation, roots, budget);
+    test::Check(budget.ActiveBytes() == previous + proof.order.RetainedBytes() +
+        proof.ranges.capacity() * sizeof(proof.ranges.front()) +
+        proof.operations.capacity() * sizeof(proof.operations.front()) +
+        proof.argument_arms.capacity() * sizeof(proof.argument_arms.front()));
+    test::Check(budget.Bytes() > budget.ActiveBytes());
+    return std::pair{std::move(proof), SemanticBudget{budget.Bytes(), budget.Work()}};
+  };
+  const auto [proof, cost] = run({});
+  found_ordered_prefix |= !proof.operations.empty();
+  const auto exact = run(cost);
+  test::Check(exact.first.operations == proof.operations && exact.first.argument_arms == proof.argument_arms &&
+      exact.first.order->before == proof.order->before && exact.first.order->after == proof.order->after);
+  test::Check(exact.first.ranges.size() == proof.ranges.size());
+  for (std::size_t i = 0; i < proof.ranges.size(); ++i)
+    test::Check(exact.first.ranges[i].first == proof.ranges[i].first &&
+        exact.first.ranges[i].count == proof.ranges[i].count);
+  for (const bool bytes : {false, true}) {
+    auto allowance = cost;
+    if (bytes) --allowance.bytes; else --allowance.work;
+    bool refused = false;
+    try { static_cast<void>(run(allowance)); }
+    catch (TreeStructureError error) {
+      refused = error == (bytes ? TreeStructureError::kResourceLimit : TreeStructureError::kWorkLimit);
+    } catch (EvaluationError error) {
+      refused = error == (bytes ? EvaluationError::kResourceLimit : EvaluationError::kWorkLimit);
+    }
+    test::Check(refused);
+  }
+  std::cout << "predicate storage " << graph.ops.size() << '/' << proof.operations.size()
+            << " peak=" << cost.bytes << " work=" << cost.work << '\n';
+}
 bool check_arm_availability = false;
+bool check_effect_availability = false;
+
+void CheckEffectAvailability(const ValueProgram& graph) {
+  const auto baseline = std::get<EffectOrder>(BuildEffectOrder(graph));
+  const std::vector anchors(graph.ops.size(), ExecutionAnchor::kRequired);
+  const auto anchored = std::get<EffectOrder>(BuildEffectOrder(graph, {}, {}, anchors));
+  const auto execution = std::get<ExecutionAnchorOrder>(BuildExecutionAnchorOrder(graph, anchors));
+  test::Check(anchored->after != baseline->after);
+  const auto same_order = [](const EffectOrder& a, const EffectOrder& b) {
+    return a->first == b->first && a->before == b->before && a->after == b->after &&
+        a->normal_return == b->normal_return && a->position == b->position &&
+        a->completions == b->completions;
+  };
+  std::optional<EffectOrder> original, replacement;
+  {
+    const PhasedAvailabilityScope availability(graph, {});
+    const auto fresh = std::get<EffectOrder>(BuildEffectOrder(graph));
+    test::Check(fresh.allocated_bytes < baseline.allocated_bytes);
+    test::Check(fresh.RetainedBytes() < fresh.allocated_bytes);
+    const SemanticBudget exact{fresh.allocated_bytes, fresh.work};
+    test::Check(same_order(fresh, std::get<EffectOrder>(BuildEffectOrder(graph, exact))));
+    test::Check(std::get<ValueAvailabilityError>(
+        BuildEffectOrder(graph, {exact.bytes - 1, exact.work})) == ValueAvailabilityError::kResourceLimit);
+    const auto selected = std::get<ExecutionAnchorOrder>(BuildExecutionAnchorOrder(graph, anchors));
+    test::Check(selected.next == execution.next && selected.allocated_bytes < execution.allocated_bytes);
+  }
+  {
+    const ScopedEffectOrder cache(graph, SemanticBudget{}.bytes);
+    const PhasedAvailabilityScope availability(graph, {});
+    const auto* tree = PhasedAvailabilityScope::Dominators(graph);
+    test::Check(tree && availability.Bytes());
+    original = std::get<EffectOrder>(BuildEffectOrder(graph));
+    test::Check(&(*original)->Dominators() == tree);
+    test::Check(same_order(*original, baseline));
+    {
+      const PhasedAvailabilityScope nested(graph, {});
+      test::Check(nested.Bytes() == 0 && nested.Work() == 0);
+      const auto hit = std::get<EffectOrder>(BuildEffectOrder(graph));
+      test::Check(&hit->Dominators() == tree && hit.work == 1);
+    }
+    std::vector<OpId> owners(graph.ops.size());
+    for (std::uint32_t i = 0; i < owners.size(); ++i) owners[i] = OpId{i};
+    replacement = std::get<EffectOrder>(BuildEffectOrder(graph, {}, owners, anchors));
+    test::Check(&(*replacement)->Dominators() == tree);
+    test::Check(same_order(*replacement, anchored));
+    const auto hit = std::get<EffectOrder>(BuildEffectOrder(graph, {}, owners, anchors));
+    test::Check(hit.work == owners.size() + anchors.size() + 1 && same_order(hit, anchored));
+    const auto copy = graph;
+    const auto independent = std::get<EffectOrder>(BuildEffectOrder(copy));
+    test::Check(&independent->Dominators() != tree && same_order(independent, baseline));
+  }
+  test::Check(&(*original)->Dominators() == &(*replacement)->Dominators());
+  test::Check((*original)->Dominators().Dominates({}, {}));
+  test::Check(same_order(*original, baseline) && same_order(*replacement, anchored));
+}
 
 void CheckArmAvailability(const ValueProgram& graph, const EvaluationPlan& evaluation) {
   const auto proof = std::get<PhasedValueFlowProof>(VerifyPhasedValueFlow(graph));
@@ -436,6 +534,7 @@ std::uint64_t Run(abc::ProfileId profile, Shape shape = Shape::kReturn,
   const auto proof = std::get<ExceptionInputProof>(inputs);
   const PhasedValueInput input{flow, ssa, env, values, proof, frame};
   auto graph = std::get<ValueProgram>(ImportPhasedValues(input));
+  if (check_effect_availability) CheckEffectAvailability(graph);
   if (phi) {
     // Exercise the same input after legal SSA copy forwarding as well as
     // physical block splitting. This is a test-only candidate, not a change
@@ -520,6 +619,7 @@ std::uint64_t Run(abc::ProfileId profile, Shape shape = Shape::kReturn,
   test::Check(std::holds_alternative<EvaluationPlan>(result));
   const auto& evaluation = std::get<EvaluationPlan>(result);
   if (check_object_scratch) CheckObjectSearchStorage(graph, evaluation);
+  if (check_predicate_storage) CheckPredicateStorage(graph, evaluation);
   if (check_arm_availability) CheckArmAvailability(graph, evaluation);
   if (early_key) {
     const auto read = std::find_if(graph.ops.begin(), graph.ops.end(), [](const auto& op) {
@@ -877,6 +977,24 @@ std::uint64_t Run(abc::ProfileId profile, Shape shape = Shape::kReturn,
 }
 }  // namespace
 int main(int argc, char** argv) {
+  if (argc == 2 && std::string_view(argv[1]) == "--predicate-prefix-storage") {
+    check_predicate_storage = true;
+    for (const auto copies : {1U, 200U, 201U, 400U, 800U})
+      Run(abc::ProfileId::kDynamic1206, Shape::kPredicateRead, copies, 2,
+          abc::Opcode::kDEFINEFIELDBYNAME_IMM8_ID16_V8);
+    for (const auto shape : {Shape::kPredicateReadBarrier, Shape::kSelectionPredicateChain,
+         Shape::kSelectionPredicateDispatch})
+      Run(abc::ProfileId::kDynamic1206, shape, 201, 2,
+          abc::Opcode::kDEFINEFIELDBYNAME_IMM8_ID16_V8, abc::Opcode::kNEG_IMM8, false, true, 4);
+    test::Check(found_ordered_prefix);
+    return 0;
+  }
+  if (argc == 2 && std::string_view(argv[1]) == "--effect-availability") {
+    check_effect_availability = true;
+    for (const auto copies : {1U, 200U, 201U, 400U})
+      Run(abc::ProfileId::kDynamic1206, Shape::kAllPath, copies, 2);
+    return 0;
+  }
   if (argc == 2 && std::string_view(argv[1]) == "--arm-availability") {
     check_arm_availability = true;
     for (const auto shape : {Shape::kArmSelection, Shape::kArmSelectionAlias,

@@ -456,7 +456,7 @@ ExceptionCopyEmission BuildExceptionCopyEmission(const ValueProgram& graph,
       else needs_equivalents |= event.operation != acquire && snapshot && *snapshot != kEmptySnapshot;
     }
     if (needs_equivalents) {
-      auto aliases = BuildCatchSnapshotAliases(graph, plan, budget.Remaining(), &order->dominators);
+      auto aliases = BuildCatchSnapshotAliases(graph, plan, budget.Remaining(), &order->Dominators());
       if (const auto* failure = std::get_if<EvaluationFailure>(&aliases)) throw failure->kind;
       equivalents = std::move(std::get<CatchSnapshotAliases>(aliases));
       budget.Step(equivalents.work);
@@ -499,8 +499,8 @@ ExceptionCopyEmission BuildExceptionCopyEmission(const ValueProgram& graph,
     if (!StagingBoundary(graph, plan, id)) continue;
     const auto root = owners[i];
     auto& entry = entries[root.value]; const auto& op = graph.ops[i];
-    if (!entry || order->dominators.nodes[op.block.value].begin <
-        order->dominators.nodes[graph.ops[entry->value].block.value].begin ||
+    if (!entry || order->Dominators().nodes[op.block.value].begin <
+        order->Dominators().nodes[graph.ops[entry->value].block.value].begin ||
         (op.block == graph.ops[entry->value].block && op.order < graph.ops[entry->value].order)) entry = id;
   }
   for (std::size_t b = 0; b < plan.phis->bundles.size(); ++b) {
@@ -529,11 +529,11 @@ ExceptionCopyEmission BuildExceptionCopyEmission(const ValueProgram& graph,
             ? std::span<const std::optional<ValueId>>{equivalents.values} : std::span<const std::optional<ValueId>>{});
         if (const auto* value = std::get_if<ValueId>(&source); value &&
             (!HasRetainedEvaluationValue(graph, plan, *value) ||
-             !ValueAvailableAt(graph, order->dominators, *value, start.block, start.order))) {
+             !ValueAvailableAt(graph, order->Dominators(), *value, start.block, start.order))) {
           // Keep the original copies for snapshot equality and exit coverage.
           // Only this physical save may read an earlier equivalent value.
           budget.Step();
-          const auto input = CatchSnapshotInputAt(graph, plan, *value, start.block, start.order, order->dominators);
+          const auto input = CatchSnapshotInputAt(graph, plan, *value, start.block, start.order, order->Dominators());
           Require(input.has_value());
           source = *input;
         }
@@ -582,7 +582,7 @@ ExceptionCopyEmission BuildExceptionCopyEmission(const ValueProgram& graph,
     const auto& shared = result.groups[*group]; const auto& start = graph.ops[shared.entry.value];
     const auto& op = graph.ops[i];
     if (!StagingBoundary(graph, plan, OpId{static_cast<std::uint32_t>(i)})) continue;
-    Require(order->dominators.Dominates({start.block.value}, {op.block.value}) &&
+    Require(order->Dominators().Dominates({start.block.value}, {op.block.value}) &&
         (start.block != op.block || start.order <= op.order));
     const auto shape = DescribeEvaluation(op.operation);
     if (shape && shape->source == SourceEvaluation::kSuspending &&
@@ -592,7 +592,7 @@ ExceptionCopyEmission BuildExceptionCopyEmission(const ValueProgram& graph,
       // Source flow independently checks the private slot at each throw.
       const auto& root = graph.ops[shared.root.value];
       Require(std::holds_alternative<ValueAwait>(op.operation) && op.result &&
-          ValueAvailableAt(graph, order->dominators, *op.result, root.block, root.order));
+          ValueAvailableAt(graph, order->Dominators(), *op.result, root.block, root.order));
     }
     if (op.exceptional == ExceptionalCompletion::kImpossible) continue;
     const auto& representative = std::get<ThrowCopies>(plan.exceptions->placements[shared.bundle]);
