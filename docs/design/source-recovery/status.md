@@ -5,6 +5,25 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 启动器 NotificationConfigManager · 迭代器关闭后的纯计算（2026-12-04）
+
+- 4161532 完整恢复。方法 4164771 的取消路径关闭迭代器后，以原批处理标记做布尔
+  计算并选择清理分支。原续接推导会吸收这次计算，并在两个后继处拒绝。把截断点试放到
+  分支时，结果又把布尔值当成关闭私有状态。现复用耗尽路径的传递判定，在第一个普通
+  计算开始前交给原续接。[通用性证据](shape-restrictions-audit.md#2026-12-04-迭代器关闭后的纯计算)。
+- [8 worker 整包对照](../../../artifacts/decompile/repo-main-next/notification-final-compare.log)
+  覆盖启动器 5,731 条。完整 5,713 → 5,714，拒绝 7 → 6，仅结构 11 条。已有源码、
+  两套位置映射、声明和元数据逐字节一致。导出墙钟观察值 20.58 → 20.26 秒，候选
+  峰值 RSS 479,248,384 字节。[原 7 条拒绝选区](../../../artifacts/decompile/live-heads/notification-attribution.log)
+  复现所有阶段计数差异，含新增 363 次投影、108 次求值、14 次关闭求解和 3 次端口求解。
+- [定向回归](../../../artifacts/decompile/live-heads/notification-verified-tests.log)
+  及[转发端口回归](../../../artifacts/decompile/live-heads/notification-ports-regression.log)
+  通过，去重后共 14 项。Nested iterator 套件完成 12,632 组行为对照。三种新增
+  O0/O2 夹具针对提前返回的清理错误按字节码异常分派建立独立预期，详见审计。
+  真实应用尚未进行 Ark VM 行为复验。
+- 下一条 4385977 `CustomPromise` 的模块入口方法 4386213 在 PC 14 拒绝
+  类键值的位置证明。其完整原因在 manifest 的 `source_causes`。
+
 ## 启动器 MediaCardComponent 与 CallInfoCard · 回退实参中的访问器（2026-12-04）
 
 - 3941443 `MediaCardComponent` 和 3960303 `CallInfoCard` 完整恢复。字面量
