@@ -888,8 +888,9 @@ ControlPlan BuildControlSkeleton(const analysis::ValueProgram& graph,
   return BuildControlSkeleton(ControlGraphView{graph}, entries, quota);
 }
 ControlPlan BuildControlSkeleton(ControlGraphView graph,
-    std::span<const ControlId> entries, ControlQuota& quota) {
-  return ControlBuilder(graph, entries, quota).Build();
+    std::span<const ControlId> entries, ControlQuota& quota,
+    std::span<const ControlScopeDemand> scopes) {
+  return ControlBuilder(graph, entries, quota, scopes).Build();
 }
 
 ControlResult BuildControlPlan(
@@ -911,7 +912,7 @@ ControlResult BuildControlPlan(
         }
         catch (Error error) {
           if (error != Error::kCycle) throw;
-          return BuildLoopControl(graph, quota);
+          return BuildLoopControl(graph, quota, scopes);
         }
       } catch (const ControlFailure& failure) {
         try { return BuildForwardingControl(graph, failure, quota); }

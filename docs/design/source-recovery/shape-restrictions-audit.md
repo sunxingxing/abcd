@@ -1,5 +1,28 @@
 # 按用户要求进行的恢复条件审计
 
+## 2026-12-04 自然循环投影保留延后声明的捕获需求
+
+1. [首拒追踪](../../../artifacts/decompile/repo-order-after-debugutils/EaseFunction-structure.log)
+   显示 `EaseFunction.generateBezier` 在 PC 32 创建闭包时，闭包要引用的表被
+   声明在后续分支的内层作用域。首次初始化和原有临时死区均已识别。
+   普通控制恢复会传入声明与闭包创建的作用域需求，遇到回边转入自然循环
+   投影时却丢了需求。按同一分支顺序编译的普通、反向和连锁提前退出夹具，
+   在 API 18 O0/O2 基线复现相同的树结构拒绝。
+2. [独立 SDK 夹具](../../../tests/integration/cross_block_capture_tdz.mjs)覆盖
+   循环在声明前后、嵌套循环、在循环内创建闭包、提前返回或抛出。
+   两个分支均继续和捕获前已初始化的版本本来就受支持。两个分支各有自己的
+   闭包生命周期，且内层声明只能留在一侧时，普通布局仍可能把声明缩进过深。
+   复现为 `cross-root-private`：仅在外层 true 分支的循环内发布闭包，
+   在同一分支的提前返回之后初始化其局部变量。该组合仍停在树结构检查。
+3. 循环投影保留原始块 ID，闭包创建和首次初始化仍是同一对事实。已有
+   控制计划只在可独占的续接区域及另一支必定结束时选择这个作用域。
+   Node 比较覆盖已发布闭包仍处于临时死区、初始化抛错、初始化后读写、
+   循环推进与循环体抛错。[回归日志](../../../artifacts/decompile/repo-order-after-debugutils/EaseFunction-ctest.log)。
+4. `FamilyTree` 继续提供捕获需求，普通和循环投影共用 `ControlBuilder` 的
+   续接判定与原有投影，不新增控制图、重试或支配求解。发布的树仍独立核对
+   控制归属、捕获可见性和激活次数。异常及前向标签路由的布局由各自原有
+   证明维持，未纳入这次的普通自然循环验证。
+
 ## 2026-12-04 循环内完全终止的异常区域
 
 1. [首拒追踪](../../../artifacts/decompile/repo-order-after-debugutils/PlayCacheDataReader-control.log)中，

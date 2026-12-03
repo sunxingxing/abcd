@@ -70,14 +70,17 @@ void ExtendLoopExitCorridors(ControlGraphView graph, std::span<const ControlNode
 [[nodiscard]] ControlPlan BuildControlSkeleton(const analysis::ValueProgram& graph,
     std::span<const ControlId> entries, ControlQuota& quota);
 [[nodiscard]] ControlPlan BuildControlSkeleton(ControlGraphView graph,
-    std::span<const ControlId> entries, ControlQuota& quota);
+    std::span<const ControlId> entries, ControlQuota& quota,
+    std::span<const ControlScopeDemand> scopes = {});
 // Independent edge/ownership proof for an acyclic forest. Does not rediscover
 // regions or postdominators, and does not certify the caller's projection.
 void VerifyControlSkeleton(ControlGraphView graph, std::span<const ControlId> entries,
     const ControlPlan& plan, ControlQuota& quota);
-[[nodiscard]] ControlPlan BuildLoopControl(const analysis::ValueProgram& graph, ControlQuota& quota);
+[[nodiscard]] ControlPlan BuildLoopControl(const analysis::ValueProgram& graph, ControlQuota& quota,
+    std::span<const ControlScopeDemand> scopes = {});
 [[nodiscard]] ControlPlan BuildLoopControl(ControlGraphView graph,
-    std::span<const ControlNodeId> entries, ControlQuota& quota);
+    std::span<const ControlNodeId> entries, ControlQuota& quota,
+    std::span<const ControlScopeDemand> scopes = {});
 [[nodiscard]] ControlPlan BuildLoopControl(ControlGraphView graph,
     std::span<const ScopedControlEntry> entries, ControlLoopLayout loops, ControlQuota& quota,
     ControlFallback fallback = ControlFallback::kNone,
