@@ -47,6 +47,8 @@ void Inactive(unsigned count,bool tree) {
     forged=plan;++forged.layout.regions[0].inactive->dispatched_elsewhere;test::Check(std::holds_alternative<ExceptionPlanError>(VerifyExceptionPlan(body,graph,input,forged)));
     const auto control_result=BuildExceptionControl(body,graph,input,plan);test::Check(std::holds_alternative<ExceptionControl>(control_result));
     const auto& control=std::get<ExceptionControl>(control_result);for(const auto& r:control.regions)test::Check(!r);
+    // Inactive handlers reserve no wrappers or exit ports for ordinary edges.
+    test::Check(control.units.size()==graph.blocks.size() && control.units.capacity()==graph.blocks.size());
     auto bad_control=control;bad_control.regions[0].emplace();test::Check(std::holds_alternative<ExceptionControlError>(VerifyExceptionControl(body,graph,input,plan,bad_control)));
     const auto work=std::get<std::uint64_t>(VerifyExceptionPlan(body,graph,input,plan));
     test::Check(std::holds_alternative<std::uint64_t>(VerifyExceptionPlan(body,graph,input,plan,{SemanticBudget{}.bytes,work})));
