@@ -37,6 +37,89 @@ const sharedPrefixes = {
   repeatedDefaults: 'receiver.send(input?.value ?? 0, other?.value ?? 0, data.third?.value ?? 0)',
 };
 
+async function checkNestedOperands(root) {
+  const arm = '(item.current?.format(0, step) + " next=") + item.current?.format(item.current?.right - step)';
+  const argument = selected => `receiver.write("range=" + (${selected}) + "; step=" + item.count)`;
+  const choice = `item.current?.left < 10 ? "" : ${arm}`;
+  const variants = [
+    ['nested-try', `try { return ${argument(choice)}; } catch (error) { return item.fail(error); }`, 'function', 0],
+    ['nested-await', `return await ${argument(choice)};`, 'async function', 0],
+    ['nested-distinct', `try { return ${argument(choice.replace('right - step', 'right - 7'))}; } catch (error) { return item.fail(error); }`, 'function', 2],
+    ['nested-straight', `try { return ${argument(arm)}; } catch (error) { return item.fail(error); }`, 'function', 2],
+  ];
+  async function observe(run, mode, failureIndex = -1) {
+    const trace = [];
+    const failure = {};
+    const at = name => {
+      trace.push(name);
+      if (trace.length === failureIndex) throw failure;
+    };
+    const value = {
+      get left() { at('left'); return { valueOf() { at('compare'); return mode === 'short' ? 4 : 20; } }; },
+      get right() { at('right'); return { valueOf() { at('subtract'); return 12; } }; },
+      get format() {
+        at('inner getter');
+        return function (...args) {
+          assert.equal(this, value);
+          at('inner call');
+          return { toString() { at('add'); return args.join('-'); } };
+        };
+      },
+    };
+    const receiver = { get write() {
+      at('outer getter');
+      return function (input) {
+        assert.equal(this, receiver);
+        at('outer call');
+        return input;
+      };
+    }};
+    const item = {
+      get current() {
+        at('current');
+        Object.defineProperty(receiver, 'write', { value() { assert.fail('the member was read again'); } });
+        return mode === 'absent' ? undefined : value;
+      },
+      get count() { at('count'); return 3; },
+      fail(error) { assert.equal(error, failure); trace.push('catch'); return failure; },
+    };
+    try {
+      const result = await run(receiver, item);
+      return { trace, result: result === failure ? 'caught' : result };
+    } catch (error) {
+      assert.equal(error, failure);
+      return { trace, result: 'threw' };
+    }
+  }
+  let checked = 0;
+  for (const [name, body, signature, opt] of variants) {
+    const source = `export ${signature} run(receiver, item) { const step = 5; ${body} }`;
+    const input = join(root, name + '.js');
+    const expected = (await import('data:text/javascript,' + encodeURIComponent(source))).run;
+    writeFileSync(input, source);
+    const output = join(root, `${name}-O${opt}`);
+    const abc = output + '.abc';
+    execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=12',
+      `--opt-level=${opt}`, `--output=${abc}`, input]);
+    execFileSync(engine, [abc, output, '--debug-artifacts', '--workers', '8', '--value-source']);
+    const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+    const record = records.find(row => row.source_status !== 2);
+    assert.ok(record?.source_complete, `${name}/O${opt} ${JSON.stringify(record?.source_failure)}`);
+    const actual = (await import(pathToFileURL(join(output, record.source)))).run;
+    for (const mode of ['absent', 'short', 'full']) {
+      const normal = await observe(expected, mode);
+      assert.deepEqual(await observe(actual, mode), normal);
+      checked++;
+      for (let fault = 1; fault <= normal.trace.length; fault++) {
+        assert.deepEqual(await observe(actual, mode, fault), await observe(expected, mode, fault),
+          `${name}/O${opt}/${mode}/${fault}`);
+        checked++;
+      }
+    }
+  }
+  return checked;
+}
+
 function observeSharedPrefix(run, inputState, otherPresent, fault) {
   const marker = {};
   const events = [];
@@ -525,6 +608,7 @@ try {
   checked += await checkCapturedArguments(root);
   checked += await checkGuardedSelectionInputs(root);
   checked += await checkPredicateKeeps(root);
+  checked += await checkNestedOperands(root);
   console.log(JSON.stringify({checked}));
 } finally {
   rmSync(root, {recursive: true, force: true});

@@ -3475,9 +3475,25 @@ static bool RetainSealedSelections(const EvaluationPlan& plan,
   candidates.resize(next);
   return true;
 }
-// After phase composition: rerun the same proof on the composed plan. Accept
-// only an identical result up to each selection's execution owner, which
-// legitimately moves to the composed root; then adopt those owners.
+// Composition can bring the uses of an earlier producer into the same
+// checked predicate. Extend the prefix only through unowned roots.
+static bool ExtendsSelectionPrefix(const EvaluationPlan& plan,
+    std::span<const OpId> old_prefix, std::span<const OpId> new_prefix) {
+  if (new_prefix.size() <= old_prefix.size() ||
+      !std::equal(old_prefix.rbegin(), old_prefix.rend(), new_prefix.rbegin())) return false;
+  return std::ranges::all_of(new_prefix.first(new_prefix.size() - old_prefix.size()), [&](OpId id) {
+    return !plan.phase_prefixes[id.value] && plan.operations[id.value].kind == EvaluationKind::kRoot;
+  });
+}
+static void AdoptSelectionPrefix(EvaluationPlan& plan, const PhaseSelectionOperand& old_row,
+    const PhaseSelectionOperand& row, TreeCheckBudget& budget) {
+  for (const auto prefix : std::span(row.prefix).first(row.prefix.size() - old_row.prefix.size())) {
+    budget.Step();
+    Require(!plan.phase_prefixes[prefix.value]);
+    plan.phase_prefixes[prefix.value] = row.branch;
+  }
+}
+// Replay the original selection proofs on the composed operand plan.
 bool RefreshPhaseSelectionExecutions(const ValueProgram& graph, EvaluationPlan& plan,
     TreeCheckBudget& budget, bool discover, std::span<const StagedPhiArm> required_arms) {
   Require(discover || required_arms.empty());
@@ -3513,7 +3529,9 @@ bool RefreshPhaseSelectionExecutions(const ValueProgram& graph, EvaluationPlan& 
           a.transport != b.transport || a.transport_origin != b.transport_origin || a.composed_join != b.composed_join ||
           a.prefix_dispatch != b.prefix_dispatch || a.copy_arms != b.copy_arms || a.separate_stages != b.separate_stages ||
           a.staged_ancestors != b.staged_ancestors || a.trailing != b.trailing ||
-          a.prefix != b.prefix || a.condition_prefixes != b.condition_prefixes ||
+          (a.prefix != b.prefix && (!discover || !required_arms.empty() ||
+              !ExtendsSelectionPrefix(plan, b.prefix, a.prefix))) ||
+          a.condition_prefixes != b.condition_prefixes ||
           a.ancestors != b.ancestors || a.operands != b.operands) return false;
     }
     return true;
@@ -3521,7 +3539,14 @@ bool RefreshPhaseSelectionExecutions(const ValueProgram& graph, EvaluationPlan& 
   const auto refresh_sealed = [&](std::vector<PhaseSelectionOperand>& operands) {
     Require(RetainSealedSelections(plan, operands, budget));
     for (std::size_t i = 0; i < operands.size(); ++i) {
-      budget.Step(); plan.phase_selections[i].execution = operands[i].execution;
+      budget.Step();
+      auto& existing = plan.phase_selections[i];
+      auto& replayed = operands[i];
+      existing.execution = replayed.execution;
+      if (existing.prefix.size() != replayed.prefix.size()) {
+        AdoptSelectionPrefix(plan, existing, replayed, budget);
+        existing.prefix = std::move(replayed.prefix);
+      }
     }
   };
   const auto covers_arms = [&](std::span<const PhaseSelectionOperand> operands) {
@@ -3555,9 +3580,15 @@ bool RefreshPhaseSelectionExecutions(const ValueProgram& graph, EvaluationPlan& 
       if (keeps_sealed(operands) && covers_arms(operands)) {
         // Publish the newly complete phi arms together with the refreshed
         // sealed executions from the same replay.
-        if (operands.size() > plan.phase_selections.size())
+        if (operands.size() > plan.phase_selections.size()) {
+          auto existing = plan.phase_selections.begin();
+          for (const auto& operand : operands) {
+            budget.Step();
+            if (existing == plan.phase_selections.end() || existing->branch != operand.branch) continue;
+            AdoptSelectionPrefix(plan, *existing++, operand, budget);
+          }
           ApplyPhaseSelections(graph, plan, std::move(operands), budget);
-        else refresh_sealed(operands);
+        } else refresh_sealed(operands);
         return true;
       }
     }
