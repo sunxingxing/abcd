@@ -96,66 +96,12 @@ struct ReferenceArguments {
     }
     const auto retained = budget.ActiveBytes();
     {
-      CallCompletionOrder order(graph, evaluation, budget);
       using Node = std::variant<OpId, ValueId>;
-      enum class Visit : std::uint8_t { kUnseen, kActive, kDone };
       std::vector<std::optional<Node>> op_parents, value_parents;
-      std::vector<std::optional<OpId>> definitions;
-      std::vector<std::optional<UseId>> sole;
-      std::vector<std::optional<ValueId>> keep;
-      std::vector<std::uint8_t> multiple, multiple_keeps, literals, indexed;
-      std::vector<std::uint32_t> op_seeds, value_seeds;
-      std::vector<Visit> op_state, value_state;
-      std::vector<Node> path;
-      budget.Array(op_parents,graph.ops.size()); budget.Array(value_parents,graph.values.size());
-      budget.Array(definitions,graph.ops.size()); budget.Array(sole,graph.values.size());
-      budget.Array(keep,graph.values.size()); budget.Array(multiple,graph.values.size());
-      budget.Array(multiple_keeps,graph.values.size()); budget.Array(literals,graph.ops.size());
-      budget.Array(indexed,graph.ops.size());
-      budget.Array(op_seeds,graph.ops.size()); budget.Array(value_seeds,graph.values.size());
-      budget.Array(op_state,graph.ops.size()); budget.Array(value_state,graph.values.size());
-      budget.Array(path,graph.ops.size()+graph.values.size());
-      if(evaluation.literals) for(const auto& object:evaluation.literals->objects) {
-        budget.Step(); literals[object.allocation.value]=1; indexed[object.allocation.value]=object.indexed_first.has_value();
-        for(std::uint32_t d=0;d<object.count;++d) {
-          budget.Step();const auto field=evaluation.literals->definitions[object.first+d];
-          definitions[field.value]=object.allocation;op_parents[field.value]=object.allocation;
-        }
-      }
-      // The verified array plan owns both element/spread steps and internal
-      // cursor operations. Treat its destination uses like object definition
-      // bases, so only external observations decide whether the allocation
-      // has a unique route to the call. No event moves under this index.
-      if (const auto* arrays = ArrayInitializations(evaluation)) {
-        for (const auto& array : arrays->arrays) {
-          budget.Step();
-          literals[array.allocation.value] = 1;
-          for (const auto& step : std::span(arrays->steps).subspan(array.first, array.count)) {
-            budget.Step();
-            definitions[step.operation.value] = array.allocation;
-            op_parents[step.operation.value] = array.allocation;
-          }
-        }
-      }
-      // Canonical observations exclude only certified identity transports and
-      // a literal's own construction base. Original phi edges remain real uses.
-      for(std::size_t i=0;i<graph.uses.size();++i) {
-        budget.Step();const auto& use=graph.uses[i];
-        if(use.life!=ValueLife::kLive || IsIdentityPhiInput(evaluation,use))continue;
-        const auto* owner=std::get_if<OpId>(&use.owner);
-        if(owner && (evaluation.operations[owner->value].kind==EvaluationKind::kAlias ||
-            evaluation.operations[owner->value].kind==EvaluationKind::kElidedPure))continue;
-        const auto operand=ResolveEvaluationOperand(evaluation,use.operand);
-        const auto* value=std::get_if<ValueId>(&operand);if(!value)continue;
-        const auto* origin=std::get_if<OpResult>(&graph.values[value->value].origin);
-        if(owner && origin && definitions[owner->value]==origin->op &&
-            i==graph.ops[owner->value].first_use.value)continue;
-        if(sole[value->value])multiple[value->value]=1;else sole[value->value]=UseId{static_cast<std::uint32_t>(i)};
-        if(const auto* phi=std::get_if<ValueId>(&use.owner)) {
-          if(keep[value->value] && keep[value->value]!=*phi)multiple_keeps[value->value]=1;
-          else keep[value->value]=*phi;
-        }
-      }
+      std::vector<std::uint8_t> indexed;
+      budget.Array(op_parents, graph.ops.size());
+      budget.Array(value_parents, graph.values.size());
+      budget.Array(indexed, graph.ops.size());
       const auto parent=[&](const Node& node)->std::optional<Node>& {
         if(const auto* op=std::get_if<OpId>(&node))return op_parents[op->value];
         return value_parents[std::get<ValueId>(node).value];
@@ -164,90 +110,157 @@ struct ReferenceArguments {
         if(const auto* op=std::get_if<OpId>(&node))return arguments[op->value];
         return value_roots[std::get<ValueId>(node).value];
       };
-      const auto seed=[&](const Node& node)->std::uint32_t& {
-        if(const auto* op=std::get_if<OpId>(&node))return op_seeds[op->value];
-        return value_seeds[std::get<ValueId>(node).value];
-      };
+      // The raw observations are only needed to establish the parents and
+      // local candidates. Destroy their census before visiting that forest.
+      const auto forest_bytes = budget.ActiveBytes();
+      {
+        std::vector<std::optional<OpId>> definitions;
+        std::vector<std::optional<UseId>> sole;
+        std::vector<std::optional<ValueId>> keep;
+        std::vector<std::uint8_t> multiple, multiple_keeps, literals;
+        budget.Array(definitions, graph.ops.size());
+        budget.Array(sole, graph.values.size());
+        budget.Array(keep, graph.values.size());
+        budget.Array(multiple, graph.values.size());
+        budget.Array(multiple_keeps, graph.values.size());
+        budget.Array(literals, graph.ops.size());
+        if(evaluation.literals) for(const auto& object:evaluation.literals->objects) {
+          budget.Step(); literals[object.allocation.value]=1; indexed[object.allocation.value]=object.indexed_first.has_value();
+          for(std::uint32_t d=0;d<object.count;++d) {
+            budget.Step();const auto field=evaluation.literals->definitions[object.first+d];
+            definitions[field.value]=object.allocation;op_parents[field.value]=object.allocation;
+          }
+        }
+        // The verified array plan owns both element/spread steps and internal
+        // cursor operations. Treat its destination uses like object definition
+        // bases, so only external observations decide whether the allocation
+        // has a unique route to the call. No event moves under this index.
+        if (const auto* arrays = ArrayInitializations(evaluation)) {
+          for (const auto& array : arrays->arrays) {
+            budget.Step();
+            literals[array.allocation.value] = 1;
+            for (const auto& step : std::span(arrays->steps).subspan(array.first, array.count)) {
+              budget.Step();
+              definitions[step.operation.value] = array.allocation;
+              op_parents[step.operation.value] = array.allocation;
+            }
+          }
+        }
+        // Canonical observations exclude only certified identity transports and
+        // a literal's own construction base. Original phi edges remain real uses.
+        for(std::size_t i=0;i<graph.uses.size();++i) {
+          budget.Step();const auto& use=graph.uses[i];
+          if(use.life!=ValueLife::kLive || IsIdentityPhiInput(evaluation,use))continue;
+          const auto* owner=std::get_if<OpId>(&use.owner);
+          if(owner && (evaluation.operations[owner->value].kind==EvaluationKind::kAlias ||
+              evaluation.operations[owner->value].kind==EvaluationKind::kElidedPure))continue;
+          const auto operand=ResolveEvaluationOperand(evaluation,use.operand);
+          const auto* value=std::get_if<ValueId>(&operand);if(!value)continue;
+          const auto* origin=std::get_if<OpResult>(&graph.values[value->value].origin);
+          if(owner && origin && definitions[owner->value]==origin->op &&
+              i==graph.ops[owner->value].first_use.value)continue;
+          if(sole[value->value])multiple[value->value]=1;else sole[value->value]=UseId{static_cast<std::uint32_t>(i)};
+          if(const auto* phi=std::get_if<ValueId>(&use.owner)) {
+            if(keep[value->value] && keep[value->value]!=*phi)multiple_keeps[value->value]=1;
+            else keep[value->value]=*phi;
+          }
+        }
+        const auto attach=[&](const Node& node,UseId id) {
+          const auto& use=graph.uses[id.value];const auto* owner=std::get_if<OpId>(&use.owner);
+          parent(node)=use.owner;
+          if(owner && calls[owner->value] && use.role==OperandRole::kArgument)root(node)=owner->value+1;
+        };
+        for(std::size_t i=0;i<graph.ops.size();++i) {
+          budget.Step();if(definitions[i])continue;
+          const OpId node{static_cast<std::uint32_t>(i)};const auto& op=graph.ops[i];
+          const auto placement=BeforeLogicalFusion(graph,evaluation,i);
+          const auto value=op.result?std::optional{ResolveEvaluationValue(evaluation,*op.result)}:std::nullopt;
+          // A field RHS is restored as an effect snapshot after literal fusion.
+          // Its sole original observation still proposes the same argument owner;
+          // the consuming domain independently proves movement and effect order.
+          if(literals[i] || (placement.kind==EvaluationKind::kRoot &&
+              (placement.temporary==TemporaryReason::kCrossRegionValue ||
+               placement.temporary==TemporaryReason::kEffectSnapshot))) {
+            if(value && sole[value->value] && !multiple[value->value])attach(node,*sole[value->value]);
+          } else if(placement.kind==EvaluationKind::kPredicateSnapshot ||
+              (placement.kind==EvaluationKind::kRoot && placement.temporary==TemporaryReason::kMultipleUses)) {
+            if(value && keep[value->value] && !multiple_keeps[value->value])parent(node)=*keep[value->value];
+          } else if((placement.kind==EvaluationKind::kInline || placement.kind==EvaluationKind::kPhiInput ||
+              placement.kind==EvaluationKind::kNestedLiteral) && placement.consumer)
+            attach(node,*placement.consumer);
+        }
+        if (member_calls.empty()) for (const auto& object : evaluation.literal_fields.objects) {
+          budget.Step();
+          const auto allocation = object.allocation;
+          RequireTree(allocation.value < graph.ops.size() && object.call.value < graph.ops.size() &&
+              object.argument.value < graph.uses.size(), TreeStructureError::kOwnership);
+          const auto& use = graph.uses[object.argument.value];
+          const auto value = graph.ops[allocation.value].result;
+          // The argument's original sole observation remains the boundary of
+          // the forest. A new use or different argument may not inherit it.
+          if (!literals[allocation.value] || !value ||
+              use.life != ValueLife::kLive || use.role != OperandRole::kArgument ||
+              use.owner != decltype(use.owner){object.call} ||
+              MemberProperty(graph, evaluation, object.call) != object.callee) continue;
+          const auto canonical = ResolveEvaluationValue(evaluation, *value);
+          if (!multiple[canonical.value] && sole[canonical.value] == object.argument)
+            root(allocation) = object.call.value + 1;
+        }
+        for(std::size_t i=0;i<graph.values.size();++i) {
+          budget.Step();if(std::holds_alternative<PhiDefinition>(graph.values[i].origin) && sole[i] && !multiple[i])
+            attach(ValueId{static_cast<std::uint32_t>(i)},*sole[i]);
+        }
+        // A discovered normal selection links its predicate to its result
+        // just as an eager operation links its inputs to its output. Earlier
+        // selections may supply the predicate after another selection. Join
+        // the existing ancestry here; the reference's interval still proves
+        // their exact order, ownership and restoration of the callee.
+        for (const auto& selection : selections) {
+          budget.Step();
+          if (!selection.parent && selection.complete_phi)
+            op_parents[selection.branch.value] = selection.merged;
+        }
+      }
+      budget.Release(budget.ActiveBytes() - forest_bytes);
+      CallCompletionOrder order(graph, evaluation, budget);
+      enum class Visit : std::uint8_t { kUnseen, kActive, kDone };
+      std::vector<Visit> op_state, value_state;
+      budget.Array(op_state, graph.ops.size());
+      budget.Array(value_state, graph.values.size());
       const auto state=[&](const Node& node)->Visit& {
         if(const auto* op=std::get_if<OpId>(&node))return op_state[op->value];
         return value_state[std::get<ValueId>(node).value];
       };
-      const auto attach=[&](const Node& node,UseId id) {
-        const auto& use=graph.uses[id.value];const auto* owner=std::get_if<OpId>(&use.owner);
-        parent(node)=use.owner;
-        if(owner && calls[owner->value] && use.role==OperandRole::kArgument)seed(node)=owner->value+1;
-      };
-      for(std::size_t i=0;i<graph.ops.size();++i) {
-        budget.Step();if(definitions[i])continue;
-        const OpId node{static_cast<std::uint32_t>(i)};const auto& op=graph.ops[i];
-        const auto placement=BeforeLogicalFusion(graph,evaluation,i);
-        const auto value=op.result?std::optional{ResolveEvaluationValue(evaluation,*op.result)}:std::nullopt;
-        // A field RHS is restored as an effect snapshot after literal fusion.
-        // Its sole original observation still proposes the same argument owner;
-        // the consuming domain independently proves movement and effect order.
-        if(literals[i] || (placement.kind==EvaluationKind::kRoot &&
-            (placement.temporary==TemporaryReason::kCrossRegionValue ||
-             placement.temporary==TemporaryReason::kEffectSnapshot))) {
-          if(value && sole[value->value] && !multiple[value->value])attach(node,*sole[value->value]);
-        } else if(placement.kind==EvaluationKind::kPredicateSnapshot ||
-            (placement.kind==EvaluationKind::kRoot && placement.temporary==TemporaryReason::kMultipleUses)) {
-          if(value && keep[value->value] && !multiple_keeps[value->value])parent(node)=*keep[value->value];
-        } else if((placement.kind==EvaluationKind::kInline || placement.kind==EvaluationKind::kPhiInput ||
-            placement.kind==EvaluationKind::kNestedLiteral) && placement.consumer)
-          attach(node,*placement.consumer);
-      }
-      if (member_calls.empty()) for (const auto& object : evaluation.literal_fields.objects) {
-        budget.Step();
-        const auto allocation = object.allocation;
-        RequireTree(allocation.value < graph.ops.size() && object.call.value < graph.ops.size() &&
-            object.argument.value < graph.uses.size(), TreeStructureError::kOwnership);
-        const auto& use = graph.uses[object.argument.value];
-        const auto value = graph.ops[allocation.value].result;
-        // The argument's original sole observation remains the boundary of
-        // the forest. A new use or different argument may not inherit it.
-        if (!literals[allocation.value] || !value ||
-            use.life != ValueLife::kLive || use.role != OperandRole::kArgument ||
-            use.owner != decltype(use.owner){object.call} ||
-            MemberProperty(graph, evaluation, object.call) != object.callee) continue;
-        const auto canonical = ResolveEvaluationValue(evaluation, *value);
-        if (!multiple[canonical.value] && sole[canonical.value] == object.argument)
-          op_seeds[allocation.value] = object.call.value + 1;
-      }
-      for(std::size_t i=0;i<graph.values.size();++i) {
-        budget.Step();if(std::holds_alternative<PhiDefinition>(graph.values[i].origin) && sole[i] && !multiple[i])
-          attach(ValueId{static_cast<std::uint32_t>(i)},*sole[i]);
-      }
-      // A discovered normal selection links its predicate to its result
-      // just as an eager operation links its inputs to its output. Earlier
-      // selections may supply the predicate after another selection. Join
-      // the existing ancestry here; the reference's interval still proves
-      // their exact order, ownership and restoration of the callee.
-      for (const auto& selection : selections) {
-        budget.Step();
-        if (!selection.parent && selection.complete_phi)
-          op_parents[selection.branch.value] = selection.merged;
-      }
       // A functional use forest reaches arbitrary literal/phi nesting without
       // a fixed propagation count. Cycles acquire no call owner. This is only
       // a discovery seed: scope, escape, effects and exceptions are proved by
       // the consuming selection/literal/reference analyses before publication.
-      const auto resolve=[&](Node node) {
-        if(state(node)==Visit::kDone)return;
-        std::size_t count=0;
-        while(state(node)==Visit::kUnseen) {
-          budget.Step();state(node)=Visit::kActive;path[count++]=node;
-          if(root(node) || !parent(node))break;
-          node=*parent(node);
+      // Before resolution each root slot holds its own candidate. Only a done
+      // node publishes an inherited root. Each active node has consumed its
+      // outgoing parent link, so the same slot can link back along the walk.
+      const auto resolve = [&](Node first) {
+        if (state(first) == Visit::kDone) return;
+        std::optional<Node> pending = first;
+        std::optional<Node> path;
+        while (pending && state(*pending) == Visit::kUnseen) {
+          budget.Step();
+          const auto at = *pending;
+          pending = parent(at);
+          parent(at) = path;
+          path = at;
+          state(at) = Visit::kActive;
         }
-        const bool cycle=state(node)==Visit::kActive && parent(node) && !root(node);
-        auto found=cycle?0:root(node);
-        while(count) {
-          budget.Step();const auto at=path[--count];
+        const bool cycle = pending && state(*pending) == Visit::kActive;
+        auto found = pending && !cycle ? root(*pending) : 0;
+        while (path) {
+          budget.Step();
+          const auto at = *path;
+          path = parent(at);
           const auto* op = std::get_if<OpId>(&at);
           if ((!found || found == kUnowned) && !cycle) {
             // An enclosing private array certifies element ancestry. It does
             // not own a nested member call's arguments as a Reference.
-            if (const auto call = seed(at)) found = call;
+            if (const auto call = root(at)) found = call;
             else if (!found && op && indexed[op->value]) found = kUnowned;
           }
           if (found && found != kUnowned && op && calls[op->value] &&
