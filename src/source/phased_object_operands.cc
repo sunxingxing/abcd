@@ -795,6 +795,7 @@ static void IndexExpressionLiteralReferences(const ValueProgram& graph, const Ev
   // Use the same read/guard ownership as the phase interval verifier. An
   // explicit check inside a field is an original event of that literal.
   const auto events = BuildLiteralEventView(graph, plan, budget);
+  const auto member_owners = std::span(plan.member_owners);
   std::vector<std::optional<UseId>> arguments;
   std::vector<std::uint8_t> blocked;
   budget.Array(arguments, graph.ops.size()); budget.Array(blocked, graph.ops.size());
@@ -808,6 +809,8 @@ static void IndexExpressionLiteralReferences(const ValueProgram& graph, const Ev
                      plan.operations[consumer->value].kind == EvaluationKind::kElidedPure)) continue;
     const auto allocation = EvaluationProducer(graph, plan, input);
     if (!allocation || !ends[allocation->value]) continue;
+    if (consumer && IsPrivateMemberReceiverUse(member_owners, *consumer, *allocation, use.role))
+      continue;
     if (consumer && use.role == OperandRole::kBase && events.events[consumer->value] &&
         events.events[consumer->value]->allocation == *allocation &&
         events.events[consumer->value]->role == LiteralEventRole::kDefinition) continue;
@@ -824,6 +827,21 @@ static void IndexExpressionLiteralReferences(const ValueProgram& graph, const Ev
   for (std::size_t i = 0; i < events.events.size(); ++i) {
     budget.Step();
     if (events.events[i]) membership[i] = events.events[i]->allocation;
+  }
+  for (std::size_t i = 0; i < member_owners.size(); ++i) {
+    budget.Step();
+    // The existing member proof owns the fresh object's home and installation
+    // events. The phase composer still checks the complete ordered interval.
+    if (const auto owner = member_owners[i]; owner && membership[owner->value] &&
+        plan.operations[i].kind == EvaluationKind::kMemberProjection) {
+      const auto root = *membership[owner->value];
+      if (membership[i] && membership[i] != root) {
+        blocked[root.value] = 1;
+        blocked[membership[i]->value] = 1;
+      } else {
+        membership[i] = root;
+      }
+    }
   }
   for (std::size_t i = 0; i < membership.size(); ++i) {
     budget.Step();
