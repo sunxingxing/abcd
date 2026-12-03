@@ -15,9 +15,14 @@ namespace abcd::source {
 namespace {
 using namespace analysis;
 void Require(bool value) { if (!value) throw EvaluationError::kOwnership; }
+enum class TestOwner : std::uint8_t { kUnseen, kPending, kOther, kCondition };
 struct Interval {
   std::size_t count = 0, end = 0;
   bool has_snapshot = false;
+  bool expands_snapshot = false;
+  bool included = false;
+  bool restore = false;
+  TestOwner test = TestOwner::kUnseen;
 };
 // Selections and native literals execute their owned operations at the
 // enclosing expression. Consume the existing certificates so their reads
@@ -529,7 +534,8 @@ bool Reownable(const ValueProgram& graph, const EvaluationPlan& plan, OpId produ
 }
 std::vector<OpId> UninitializedSnapshots(const ValueProgram& graph,
     const EvaluationPlan& plan, TreeCheckBudget& budget, const ClassKeyOperands* class_keys,
-    std::span<const SelectionRegion> regions = {}, std::span<const SelectionRegion> completed = {}) {
+    std::span<const SelectionRegion> regions = {}, std::span<const SelectionRegion> completed = {},
+    std::span<const Interval> intervals = {}) {
   std::vector<std::optional<UseId>> first; budget.Array(first, graph.ops.size());
   const auto ordered = OrderedUses(graph, plan, budget, class_keys, true, regions, completed);
   for (const auto use : ordered) {
@@ -548,7 +554,8 @@ std::vector<OpId> UninitializedSnapshots(const ValueProgram& graph,
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     budget.Step(); const auto placement = plan.operations[i];
     if (placement.kind == EvaluationKind::kPredicateSnapshot &&
-        (!plan.result_saved || BeforeResultComposition(plan, i).kind == EvaluationKind::kPredicateSnapshot) && first[i] != placement.consumer)
+        (!plan.result_saved || BeforeResultComposition(plan, i).kind == EvaluationKind::kPredicateSnapshot) &&
+        (first[i] != placement.consumer || (!intervals.empty() && intervals[i].restore)))
       rejected[count++] = OpId{static_cast<std::uint32_t>(i)};
   }
   rejected.resize(count); return rejected;
@@ -710,6 +717,7 @@ void BuildPredicateSnapshots(const ValueProgram& graph, EvaluationPlan& plan, Tr
   if (plan.object_rest) { budget.Array(retained, graph.ops.size()); PinObjectRests(graph,plan,retained,budget); }
   SnapshotReads reads(graph, plan, budget, class_keys);
   std::vector<Interval> intervals; budget.Array(intervals, graph.ops.size());
+  bool blocked_snapshot = false;
   for (const auto& block : graph.blocks) {
     // Existing local snapshots already serve completed expressions. Expand
     // their intervals only where a retained Reference needs recovery.
@@ -744,10 +752,25 @@ void BuildPredicateSnapshots(const ValueProgram& graph, EvaluationPlan& plan, Tr
         const bool operand = group.has_snapshot && !candidate && !owned &&
             Reownable(graph, plan, *source, use, retained);
         if (!owned && !candidate && !operand) continue;
-        const auto interval = intervals[source->value];
-        if (interval.count && interval.end != expected) { if (owned) break; continue; }
+        auto& interval = intervals[source->value];
+        if (interval.count && interval.end != expected) {
+          if (owned) {
+            // A new assignment snapshot can extend a previously inline
+            // expression across a separate original effect. Keep the saved
+            // value at its definition when that full interval no longer fits.
+            if (plan.flow == EvaluationFlow::kNormal && interval.expands_snapshot) {
+              interval.restore = true;
+              blocked_snapshot = true;
+            }
+            break;
+          }
+          continue;
+        }
         Require(interval.count <= expected); expected -= interval.count; group.count += interval.count;
         group.has_snapshot |= candidate || (recover_reference && interval.has_snapshot);
+        interval.expands_snapshot |= candidate;
+        interval.included = true;
+        group.expands_snapshot |= interval.expands_snapshot;
         if (candidate) {
           reads.Save(*source, use);
           plan.operations[source->value] = {EvaluationKind::kPredicateSnapshot, use, TemporaryReason::kMultipleUses};
@@ -767,7 +790,64 @@ void BuildPredicateSnapshots(const ValueProgram& graph, EvaluationPlan& plan, Tr
     budget.Step(); if (candidates[i].corridor && candidates[i].consumer)
       plan.operations[i] = {EvaluationKind::kPredicateSnapshot, candidates[i].consumer, TemporaryReason::kMultipleUses};
   }
-  const auto rejected = UninitializedSnapshots(graph, plan, budget, class_keys);
+  if (blocked_snapshot) {
+    // A control test can later move into a selected argument. Its original
+    // inline forest must still be ordered after introducing assignment
+    // snapshots. Other expression owners keep their established scheduling.
+    // Resolve the forest's semantic owner once, including previously checked
+    // inline edges that cross a normal corridor. No new CFG queries are needed.
+    const auto feeds_test = [&](OpId first) {
+      bool condition = false;
+      auto cursor = first;
+      for (;;) {
+        budget.Step();
+        auto& state = intervals[cursor.value].test;
+        if (state != TestOwner::kUnseen) {
+          condition = state == TestOwner::kCondition;
+          break;
+        }
+        const auto& placement = plan.operations[cursor.value];
+        if (placement.kind != EvaluationKind::kInline || !placement.consumer) {
+          state = TestOwner::kOther;
+          break;
+        }
+        const auto& use = graph.uses[placement.consumer->value];
+        const auto* owner = std::get_if<OpId>(&use.owner);
+        if (!owner) { state = TestOwner::kOther; break; }
+        if (use.role == OperandRole::kCondition &&
+            std::holds_alternative<ValueBranch>(graph.ops[owner->value].operation)) {
+          state = TestOwner::kCondition;
+          condition = true;
+          break;
+        }
+        state = TestOwner::kPending;
+        cursor = *owner;
+      }
+      for (cursor = first; intervals[cursor.value].test == TestOwner::kPending;) {
+        budget.Step();
+        intervals[cursor.value].test = condition ? TestOwner::kCondition : TestOwner::kOther;
+        cursor = std::get<OpId>(graph.uses[plan.operations[cursor.value].consumer->value].owner);
+      }
+      return condition;
+    };
+    // Only successful local inclusions add a snapshot to a blocked interval.
+    // In each block the local scheduler has processed the earlier definition
+    // before the owner, so reverse operation order restores all its sources.
+    for (std::size_t i = intervals.size(); i-- > 0;) {
+      budget.Step();
+      auto& interval = intervals[i];
+      if (interval.restore) interval.restore = feeds_test({static_cast<std::uint32_t>(i)});
+      if (interval.restore || !interval.included || !interval.expands_snapshot) continue;
+      const auto& placement = plan.operations[i];
+      if (!placement.consumer) continue;
+      const auto& use = graph.uses[placement.consumer->value];
+      const auto* owner = std::get_if<OpId>(&use.owner);
+      interval.restore = owner && owner->value > i &&
+          graph.ops[owner->value].block == graph.ops[i].block && intervals[owner->value].restore;
+    }
+  }
+  const auto rejected = UninitializedSnapshots(graph, plan, budget, class_keys, {}, {},
+      blocked_snapshot ? std::span<const Interval>(intervals) : std::span<const Interval>{});
   if (!rejected.empty()) RestoreSnapshotEvaluations(graph, plan, rejected, budget, class_keys);
 }
 void CommitPredicateSnapshots(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
