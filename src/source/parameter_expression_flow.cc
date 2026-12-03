@@ -163,9 +163,15 @@ struct Check {
       FlowParameterExpressionEvent port{
           {e.parameter}, e.operation, ParameterEventStage::kTest,
           p.argument,    p.decision,  {}};
-      if (const auto expr = source.Operations()[e.operation.value]) {
-        Need(expr->value < flow.actions.size() && flow.actions[expr->value]);
-        const auto& action = *flow.actions[expr->value];
+      const auto expr = source.Operations()[e.operation.value];
+      const auto property = source.Fields().empty() ? std::nullopt : source.Fields()[e.operation.value];
+      if (expr || property) {
+        Need(!expr || !property);
+        if (expr) Need(expr->value < flow.actions.size() && flow.actions[expr->value]);
+        if (property) Need(property->value < flow.property_initializers.size() &&
+                           flow.property_initializers[property->value]);
+        const auto& action = expr ? *flow.actions[expr->value] :
+                                    *flow.property_initializers[property->value];
         Need(action.exceptions.thrown == flow.terminal &&
              !action.exceptions.finalizer);
         port.stage = ParameterEventStage::kInitializer;
@@ -178,11 +184,11 @@ struct Check {
           port.stage = ParameterEventStage::kGuard;
           port.before = guard.before;
           port.commit = guard.commit;
-        } else if (read_guards[expr->value])
+        } else if (expr && read_guards[expr->value])
           port.commit = *read_guards[expr->value];
         Need(port.before.value < visited.size() && visited[port.before.value]);
-        if (const auto* read = std::get_if<SymbolExpr>(
-                &tree.expressions[expr->value].expression)) {
+        const auto* read = expr ? std::get_if<SymbolExpr>(&tree.expressions[expr->value].expression) : nullptr;
+        if (read) {
           Need(action.before.value < flow.events.size() &&
                flow.events[action.before.value].read == read->symbol);
         }
@@ -208,7 +214,7 @@ struct Check {
             // The matched source operator can discharge a conservative VM
             // coercion exit when its operand domains prove evaluation inert.
             // Getters, globals and guards still require their own exits.
-            Need((std::holds_alternative<ValueUnary>(op.operation) ||
+            Need(expr && (std::holds_alternative<ValueUnary>(op.operation) ||
                   std::holds_alternative<ValueBinary>(op.operation)) &&
                  NormalValueEvaluation(
                      tree.expressions[expr->value].expression,

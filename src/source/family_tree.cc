@@ -1978,9 +1978,40 @@ class FamilyTrees {
           FindDefaultCandidates(values.graph, parameters, length, left_));
       Account(direct);
       std::optional<DefaultBody> projected;
+      // Use the literal evidence already retained by the family reader.
+      // Moving a buffer that installs a method or accessor would also move
+      // its creation/descriptor obligations, which the signature cannot own.
+      const auto signature_objects_are_data = [&](const DefaultBody& body) {
+        auto remaining = std::count_if(body.SignatureConstants().begin(),
+            body.SignatureConstants().end(), [&](const auto& constant) {
+              Step(1);
+              return constant.kind == SignatureConstantKind::kObjectBuffer;
+            });
+        if (remaining == 0) return true;
+        for (const auto& object : member.objects) {
+          Step(1);
+          if (object.site.value >= values.graph.input.sites.size()) return false;
+          const auto operation = values.graph.input.sites[object.site.value];
+          if (!operation || operation->value >= values.graph.ops.size() ||
+              operation->value >= body.Graph().ops.size()) return false;
+          if (values.graph.ops[operation->value].life != analysis::ValueLife::kLive ||
+              body.Graph().ops[operation->value].life != analysis::ValueLife::kRemoved) continue;
+          for (std::size_t key = 0; key < object.buffer.keys.size(); ++key) {
+            Step(1);
+            if (IsBufferMethod(object.buffer, key) || IsBufferAccessor(object.buffer, key))
+              return false;
+          }
+          if (--remaining == 0) return true;
+        }
+        return false;
+      };
       // A default no proof can move stays in the body; see the marker below.
       const auto attempt = [&](std::variant<DefaultBody, DefaultBodyError> built) {
-        if (auto* body = std::get_if<DefaultBody>(&built)) { projected.emplace(std::move(*body)); return; }
+        if (auto* body = std::get_if<DefaultBody>(&built)) {
+          if (!body->Expressions() || signature_objects_are_data(*body))
+            projected.emplace(std::move(*body));
+          return;
+        }
         const auto error = std::get<DefaultBodyError>(built);
         if (error == DefaultBodyError::kResourceLimit || error == DefaultBodyError::kWorkLimit) throw FamilyTreeFailure{member_, error};
       };
@@ -1996,8 +2027,10 @@ class FamilyTrees {
                                               left_));
         Account(expressions);
         if (!expressions.values.empty()) {
-          attempt(DefaultBody::BuildExpressions(
-                  values.graph, parameters, expressions, length, left_));
+          // Register-only object initializers can keep their existing body
+          // source. Captured defaults need the signature to initialize cells.
+          attempt(DefaultBody::BuildExpressions(values.graph, parameters, expressions,
+              length, left_, ParameterObjectPlacement::kKeepInBody));
         }
         if (!projected) {
           auto dead = DefaultBody::BuildDeadUndefined(values.graph, parameters, length, left_,
@@ -2036,9 +2069,13 @@ class FamilyTrees {
                   FindParameterExpressionCandidates(values.graph, parameters, length,
                                                     left_, &*values.cells));
               Account(expressions);
-              if (!expressions.values.empty())
+              if (!expressions.values.empty()) {
+                const bool captured = std::any_of(expressions.values.begin(), expressions.values.end(),
+                    [&](const auto& candidate) { Step(1); return candidate.cell.has_value(); });
                 attempt(DefaultBody::BuildExpressions(values.graph, parameters,
-                    expressions, length, left_));
+                    expressions, length, left_, captured ? ParameterObjectPlacement::kSignature
+                                                         : ParameterObjectPlacement::kKeepInBody));
+              }
               if (!projected) goto length_marker;
             } else {
               // Signature and body creation ownership are checked independently;

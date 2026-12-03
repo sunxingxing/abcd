@@ -98,7 +98,8 @@ class ConstantResolver {
             graph_.origins[op.origin.value].disposition != analysis::OriginDisposition::kRetained)
           throw Error::kSignatureLiteral;
         seen[literal.operation.value] = 1;
-        if (literal.kind == SignatureConstantKind::kArrayBuffer) continue;
+        if (literal.kind == SignatureConstantKind::kArrayBuffer ||
+            literal.kind == SignatureConstantKind::kObjectBuffer) continue;
         uses_.push_back({literal.reference, literal.operation,
                          literal.kind == SignatureConstantKind::kString
                              ? TextUse::kLiteral

@@ -1973,9 +1973,16 @@ class FlowCheck {
     std::size_t arrays_seen = 0, elements_seen = 0;
     // Structure verification has already matched these signature arrays to
     // their immutable initializer evidence. The working body omits them.
-    if (tree_.parameter_expressions) for (const auto& array : tree_.parameter_expressions->Arrays()) {
-      budget_.Step(); Require(array.buffer < tree_.parameter_expressions->ArrayBuffers().size(), Error::kPlacement);
-      ++arrays_seen; elements_seen += tree_.parameter_expressions->ArrayBuffers()[array.buffer].values.size();
+    if (const auto& signature = tree_.parameter_expressions) {
+      for (const auto& use : signature->Buffers()) {
+        budget_.Step();
+        Require(use.operation.value < signature->Input().ops.size() &&
+            use.buffer < signature->BufferData().size(), Error::kPlacement);
+        if (!std::holds_alternative<analysis::ValueArrayAllocation>(
+                signature->Input().ops[use.operation.value].operation)) continue;
+        ++arrays_seen;
+        elements_seen += signature->BufferData()[use.buffer].values.size();
+      }
     }
     if (const auto* proof = ArrayInitializations(evaluation_)) for (const auto& array : proof->arrays) {
       budget_.Step(); const auto expression = flow_.expressions[array.allocation.value];
@@ -2013,6 +2020,19 @@ class FlowCheck {
   void Objects() {
     std::vector<std::uint8_t> descriptor_objects;
     std::size_t count = IndexObjectMemberPlacements(graph_, evaluation_, tree_, flow_, descriptor_objects, budget_);
+    if (const auto& signature = tree_.parameter_expressions) {
+      // The signature verifier owns the moved object definitions and pool
+      // entries. Their operations no longer exist in the working body.
+      count += signature->Certificate().object_fields.size();
+      for (const auto& use : signature->Buffers()) {
+        budget_.Step();
+        Require(use.operation.value < signature->Input().ops.size() &&
+            use.buffer < signature->BufferData().size(), Error::kPlacement);
+        if (std::holds_alternative<analysis::ValueObjectAllocation>(
+                signature->Input().ops[use.operation.value].operation))
+          count += signature->BufferData()[use.buffer].values.size();
+      }
+    }
     for (std::size_t i = 0; i < flow_.carried_accesses.size(); ++i) {
       budget_.Step();
       const auto& access = flow_.carried_accesses[i];

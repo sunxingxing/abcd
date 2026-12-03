@@ -199,6 +199,105 @@ try {
       ++derivedChecks;
     }
   }
+  const objectDefaults = {
+    bufferedObject: 'export function take(root, input = {id: 3, kind: "fresh"}) { return () => input; }',
+    orderedObject: `export function take(root,
+        input = {id: 3, value: root.first, nested: {items: [], key: root.second}}) { return () => input; }`,
+    serialObjects: `export function take(root = {id: 3, values: []}, other = {base: 1}, unused = undefined) {
+      return () => [root, other];
+    }`,
+  };
+  const observeObject = (mod, kind, mode) => {
+    const events = [];
+    const failure = Error('property getter failed');
+    const root = {
+      get first() {
+        events.push('first');
+        if (mode === 'first') throw failure;
+        return 17;
+      },
+      get second() {
+        events.push('second');
+        if (mode === 'second') throw failure;
+        return 23;
+      },
+    };
+    const provided = {provided: true};
+    const value = mode === 'provided' ? provided : mode === 'null' ? null : undefined;
+    const args = kind === 'serialObjects'
+      ? (mode === 'missing' ? [] : [value])
+      : (mode === 'missing' ? [root] : [root, value]);
+    try {
+      const first = mod.take(...args);
+      const second = mod.take(...args);
+      const firstValue = first();
+      const secondValue = second();
+      const input = kind === 'serialObjects' ? firstValue[0] : firstValue;
+      const nextInput = kind === 'serialObjects' ? secondValue[0] : secondValue;
+      const list = input?.nested?.items ?? input?.values;
+      if (list) {
+        assert.notEqual(list, nextInput.nested?.items ?? nextInput.values);
+        list.push('kept by first closure');
+      }
+      return {
+        length: mod.take.length,
+        firstValue,
+        secondValue,
+        keys: input == null ? [] : Object.keys(input),
+        sameClosureValue: (kind === 'serialObjects' ? first()[0] : first()) === input,
+        sameAcrossCalls: input === nextInput,
+        sameAsProvided: input === provided,
+        events,
+      };
+    } catch (error) {
+      assert.equal(error, failure);
+      return {length: mod.take.length, threw: true, events};
+    }
+  };
+  let objectChecks = 0;
+  for (const [name, source] of Object.entries(objectDefaults)) {
+    const expected = await import('data:text/javascript,' + encodeURIComponent(source));
+    const input = join(scratch, name + '.js');
+    writeFileSync(input, source);
+    for (const level of [0, 2]) {
+      const output = join(scratch, name + '-O' + level);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--extension=js', '--module', '--merge-abc', '--target-api-version=24',
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--value-source', '--debug-artifacts', '--workers', '8']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${name}/O${level}: ${JSON.stringify(record?.source_failure)}`);
+      const actual = await import(pathToFileURL(join(output, record.source)));
+      const modes = ['missing', 'undefined', 'null', 'provided'];
+      if (name === 'orderedObject') modes.push('first', 'second');
+      for (const mode of modes) {
+        assert.deepEqual(observeObject(actual, name, mode), observeObject(expected, name, mode),
+          `${name}/O${level}/${mode}`);
+        ++objectChecks;
+      }
+    }
+  }
+  // The object buffer owns a child function. The register-only default keeps
+  // its established body route, where that creation occurrence is verified.
+  const methodDefault = join(scratch, 'method-default.js');
+  writeFileSync(methodDefault,
+    'export function take(input = {id: 3, method() { return this.id; }}) { return input; }');
+  for (const level of [0, 2]) {
+    const output = join(scratch, 'method-default-O' + level);
+    const abc = output + '.abc';
+    execFileSync(compiler, ['--extension=js', '--module', '--merge-abc', '--target-api-version=24',
+      `--opt-level=${level}`, `--output=${abc}`, methodDefault]);
+    execFileSync(engine, [abc, output, '--value-source', '--debug-artifacts', '--workers', '8']);
+    const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+    const record = records.find(row => row.source_status !== 2);
+    assert.ok(record?.source_complete, `method-default/O${level}: ${JSON.stringify(record?.source_failure)}`);
+    const actual = await import(pathToFileURL(join(output, record.source)));
+    assert.equal(actual.take.length, 0);
+    assert.equal(actual.take().method(), 3);
+    assert.notEqual(actual.take().method, actual.take().method);
+  }
+  console.log(JSON.stringify({objectChecks}));
   console.log(JSON.stringify({derivedChecks}));
   console.log(JSON.stringify({compared}));
 } finally {

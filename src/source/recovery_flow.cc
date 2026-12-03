@@ -1815,9 +1815,12 @@ class FlowBuilder {
       Link(start,failed);return;
     }
     if(const auto* aggregate=std::get_if<ObjectExpr>(&node)) {
-      const auto effects=NormalValueEffects(node,result_.normal_kinds,kSourceResourceFailures);
+      const auto resource_scope = context.parameter_initializer
+          ? ResourceFailureScope::kObservable : kSourceResourceFailures;
+      const auto effects=NormalValueEffects(node,result_.normal_kinds,resource_scope);
       const bool private_wrapper = carry == CarryKind::kWrapper;
-      const bool required=!private_wrapper && projection_.evaluations[at.id.value]!=ExpressionEvaluation::kInert;
+      const bool required = !private_wrapper && (context.parameter_initializer ||
+          projection_.evaluations[at.id.value] != ExpressionEvaluation::kInert);
       const auto action=[&](FlowEventKind kind,Point next) {
         const auto point=New({kind,{},{},at.id});
         events_[point.value].effects=required?effects:SourceEffects{};

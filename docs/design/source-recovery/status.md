@@ -5,6 +5,29 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内第 20 个动态 ABC · 捕获参数的默认对象（2026-12-04）
+
+- `1316461/u52`、`1429144/i60` 和 `1431921/k60` 完整恢复。捕获参数
+  与普通参数共享参数表达式证明。凭原始 SSA 的用途证明对象在初始化时保持
+  私有后，签名保留原缓冲数据、后续自有定义及其调用者异常路径。已发布的普通
+  参数保持原函数体输出。签名树和模块验证共享原始证明。
+  [共性审计](shape-restrictions-audit.md#2026-12-04-捕获参数默认值的私有对象构造)。
+- [4 项定向 CTest](../../../artifacts/decompile/repo-order-after-ease-function/u52-final-ctest.log)
+  全通过。补充 28 组 SDK O0/O2 的 Node 源码对照及两组含对象方法的对照，
+  核对 getter 次序、异常、提供参数时的求值、闭包保存值和不同调用的对象身份。
+- [8 worker 整文件](../../../artifacts/decompile/repo-order-after-ease-function/u52-final-compare-17d18368edaa52caed0653505387e5c2.log)
+  的 3,205 条记录现为 3,077 完整、125 仅结构、3 拒绝。此前 3,074 份
+  源码及其位置映射、全部声明和元数据逐字节一致。墙钟 6.902 → 6.936 秒，
+  峰值 RSS 194,379,776 → 194,314,240 字节。源码投影 104,955 → 105,461，
+  关闭求解 490、完成端口求解 40 次一致。
+- [8 worker modules.abc 整包](../../../artifacts/decompile/repo-order-after-ease-function/u52-final-compare-modules.log)
+  的 13,965 份源码及位置映射逐字节一致。源码投影 618,532、关闭求解
+  6,235、完成端口求解 488 次一致。墙钟 54.769 → 54.785 秒，峰值 RSS
+  592,887,808 → 585,940,992 字节。
+- 下一条为 `2311283/y24`，方法 `2311921` 在 PC 241 的成员调用仍需
+  证明跨空值回退分支保留的属性引用。
+  [原始指令](../../../artifacts/decompile/repo-order-after-ease-function/y24-2311921-instructions.jsonl)。
+
 ## 仓内第 20 个动态 ABC · l48 的缓冲展开实参（2026-12-04）
 
 - `1154867` 和 `3050659` 完整恢复。方法 `1160514` 在 PC 95 被拒的
