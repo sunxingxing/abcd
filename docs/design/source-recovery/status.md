@@ -5,6 +5,25 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 启动器 LiveHeadsUpVm 与 LiveStarterVm · 字面量字段中的谓词保存（2026-12-03）
+
+- 3815293 与 3825304 完整恢复。可选调用的 getter 已由谓词保存证明分配给第一次
+  测试的操作数。字段分析漏接这个归属，导致数组中的条件元素把正常的调用区间
+  切开。字段分析现复用该保存位置，继续核对原接收者、求值顺序和异常状态。
+  [通用性验证](shape-restrictions-audit.md#2026-12-03-字面量字段中的谓词保存)。
+- [8 worker 整包对照](../../../artifacts/decompile/repo-main-next/heads-final-compare.log)
+  覆盖 5,731 条记录。完整 5,699 → 5,701，拒绝 21 → 19，仅结构 11 条。
+  既有源码、两套位置映射、声明与元数据逐字节一致。墙钟 22.47 → 22.36 秒，
+  候选峰值 RSS 467,566,592 字节。新增 267 次源码投影构图、402 次活跃性分析、
+  46 次求值和 115 次效果顺序计算，均在[同配置的 8 条选区](../../../artifacts/decompile/live-heads/matched-attribution.log)复现。
+  本修复沿用原图构建和求解入口。[最终构建复跑](../../../artifacts/decompile/repo-main-next/heads-verified-compare.log)
+  的状态、字节对照和阶段次数一致，峰值 RSS 为 473,399,296 字节。
+  复跑与其他编译重叠，墙钟为 39.40 秒，导出 worker 的累计输出等待由 32.21 秒升至
+  128.26 秒。此处保留两次测量，暂不据此判断性能变化。
+- [11 项定向测试](../../../artifacts/decompile/live-heads/field-owner-tests.log)通过，
+  字面量套件完成 776 组 Node 行为对照。下一条 3884261 `CardMediaController` 的方法
+  3886984（`callBack`）在 PC 268 无法恢复成员调用引用。19 条只计启动器 ABC 的拒绝记录。
+
 ## 启动器 LiveCapsuleListMiddleHoleAnimVm · 复用字面量的成员位置（2026-12-03）
 
 - 3779897 已完整恢复。方法 3781306 的数组展开消费一个带条件实参的成员调用。
