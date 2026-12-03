@@ -776,13 +776,15 @@ void Accessors(abc::ProfileId profile, unsigned count, bool prototype, bool sett
         const ClassKeyOperands normal(graph, plan, normal_budget);
         const ClassKeyOperands diagnostic(graph, plan, diagnostic_budget, ClassKeyDiagnostics::kRetain);
         test::Check(normal_budget.Work() == diagnostic_budget.Work() && normal_budget.Bytes() == diagnostic_budget.Bytes());
-        test::Check(!normal.Refusal(key.definition, 1) && !diagnostic.Refusal(key.definition, 0));
-        const auto* issue = diagnostic.Refusal(key.definition, 1);
+        constexpr auto destination = FamilySourceDestination::kArkTsModule;
+        test::Check(!normal.Refusal(key.definition, destination, 1) &&
+            !diagnostic.Refusal(key.definition, destination, 0));
+        const auto* issue = diagnostic.Refusal(key.definition, destination, 1);
         // The installation is first blocked by one conversion feeding two
         // native accessors. Its unknown key is not a tested placement yet.
         test::Check(issue && issue->shared_accessor_conversion &&
             !issue->heritage_order && !issue->static_installation_order);
-        test::Check(diagnostic.Refusal(key.conversion, 1) == issue && !diagnostic.Conversion(key.conversion));
+        test::Check(diagnostic.Refusal(key.conversion, destination, 1) == issue && !diagnostic.Conversion(key.conversion));
         test::Check(!diagnostic.Definition(key.definition) && diagnostic.ForClass(key.creation).empty());
       }
       if (!computed) {

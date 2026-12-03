@@ -6,15 +6,15 @@ import {join} from 'node:path';
 const [engine, compiler, output] = process.argv.slice(2);
 mkdirSync(output, {recursive: true});
 const root = mkdtempSync(join(output, 'class-key-placement-'));
-const heritageOrder = 0;
-const staticInstallationOrder = 1;
 const cases = [
-  ['instance', false, false, false, []],
-  ['static-number', false, true, true, []],
-  ['static', false, true, false, [staticInstallationOrder]],
-  ['derived-instance', true, false, false, [heritageOrder]],
-  ['derived-static-number', true, true, true, [heritageOrder]],
-  ['derived-static', true, true, false, [heritageOrder, staticInstallationOrder]],
+  {name: 'instance'},
+  {name: 'static-number', isStatic: true, numeric: true},
+  {name: 'static', isStatic: true, ark: true},
+  {name: 'derived-instance', derived: true, ark: true},
+  {name: 'derived-static-number', derived: true, isStatic: true, numeric: true, ark: true},
+  {name: 'derived-static', derived: true, isStatic: true, ark: true},
+  {name: 'derived-method', derived: true, isStatic: true, method: true, ark: true},
+  {name: 'derived-multiple', derived: true, isStatic: true, second: true, ark: true},
 ];
 
 const asModule = text => import(`data:text/javascript;base64,${Buffer.from(text).toString('base64')}`);
@@ -43,13 +43,26 @@ function observe(make, isStatic, numeric, fault) {
   return [...events, descriptor.get.name, descriptor.get.length, descriptor.enumerable, descriptor.configurable];
 }
 
+function compile(input, abc, optimization, module = true) {
+  return execFileSync(compiler, [...(module ? ['--module', '--merge-abc'] : []), '--extension=js', '--target-api-version=24',
+    `--opt-level=${optimization}`, '--dump-assembly', `--output=${abc}`, input], {encoding: 'utf8'});
+}
+
+function keyOperations(assembly) {
+  return Array.from(assembly.matchAll(/^\s+(callruntime\.topropertykey|defineclasswithbuffer|definegettersetterbyvalue|stownbyvaluewithnameset)\b/gm),
+    match => match[1]);
+}
+
 try {
-  for (const [label, derived, isStatic, numeric, issues] of cases) {
+  for (const {name: label, derived, isStatic, numeric, method, second, ark} of cases) {
     const heritage = derived ? ' extends base()' : '';
     const constructor = derived ? 'constructor() { super(); }' : '';
     const key = numeric ? '+key()' : 'key()';
-    const text = `export function make(${derived ? 'base, ' : ''}key) {
-      return class${heritage} { ${constructor} ${isStatic ? 'static ' : ''}get [${key}]() { return this; } };
+    const additional = second ? 'get [other()]() { return this; }' : '';
+    const text = `export function make(${derived ? 'base, ' : ''}key${second ? ', other' : ''}) {
+      return class${heritage} {
+        ${constructor} ${isStatic ? 'static ' : ''}${method ? '' : 'get '}[${key}]() { return this; } ${additional}
+      };
     }`;
     const input = join(root, `${label}.js`);
     writeFileSync(input, text);
@@ -57,28 +70,50 @@ try {
       const name = `${label}-O${optimization}`;
       const abc = join(root, `${name}.abc`);
       const destination = join(root, name);
-      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
-        `--opt-level=${optimization}`, `--output=${abc}`, input]);
+      const original = compile(input, abc, optimization);
       execFileSync(engine, [abc, destination, '--workers', '8', '--debug-artifacts']);
       const manifest = JSON.parse(readFileSync(join(destination, 'manifest.json'), 'utf8'));
       const records = manifest.records.filter(record => record.source_status !== 2);
       assert.equal(records.length, 1, name);
       const [record] = records;
-      if (issues.length) {
-        assert.equal(record.source_status, 3, name);
-        const checks = record.source_failure.causes.filter(cause => cause.domain === 'abcd::source::ClassKeyPlacementError');
-        assert.deepEqual(checks.map(cause => cause.value), issues, name);
-        const location = record.source_failure.tree.location;
-        assert.ok(location.pc > 0 && Number.isInteger(location.operation), name);
-        assert.equal(record.source_failure.pc, location.pc, name);
+      assert.equal(record.source_status, 0, name);
+      const restored = join(destination, record.source);
+      if (ark) {
+        assert.equal(record.source_language, 'arkts', name);
+        assert.ok(restored.endsWith('.ets'), name);
+        const installation = method ? 'stownbyvaluewithnameset' : 'definegettersetterbyvalue';
+        const expected = second ? ['callruntime.topropertykey', 'callruntime.topropertykey',
+          'defineclasswithbuffer', installation, 'definegettersetterbyvalue'] :
+          ['callruntime.topropertykey', 'defineclasswithbuffer', installation];
+        assert.deepEqual(keyOperations(original), expected, name);
+        for (const emittedLevel of [0, 2]) {
+          const assembly = compile(restored, join(root, 'restored.abc'), emittedLevel);
+          assert.deepEqual(keyOperations(assembly), expected, `${name} recompiled O${emittedLevel}`);
+        }
         continue;
       }
-      assert.equal(record.source_status, 0, name);
-      const actual = await asModule(readFileSync(join(destination, record.source)));
+      assert.ok(restored.endsWith('.mjs'), name);
+      const actual = await asModule(readFileSync(restored));
       const expected = await asModule(text);
       for (const fault of [null, 'read', 'convert'])
         assert.deepEqual(observe(actual.make, isStatic, numeric, fault), observe(expected.make, isStatic, numeric, fault), name);
     }
+  }
+  const script = join(root, 'script.js');
+  writeFileSync(script, 'class ScriptKey extends base() { constructor() { super(); } static get [key()]() { return this; } }');
+  for (const optimization of [0, 2]) {
+    const destination = join(root, `script-O${optimization}`);
+    const abc = `${destination}.abc`;
+    const original = compile(script, abc, optimization, false);
+    execFileSync(engine, [abc, destination, '--workers', '8', '--debug-artifacts']);
+    const records = JSON.parse(readFileSync(join(destination, 'manifest.json'), 'utf8')).records;
+    const [record] = records.filter(record => record.source_status !== 2);
+    assert.equal(record.source_status, 0);
+    assert.equal(record.source_language, 'arkts');
+    const restored = join(destination, record.source);
+    assert.ok(restored.endsWith('.ets'));
+    const assembly = compile(restored, join(root, 'script-restored.abc'), optimization, false);
+    assert.deepEqual(keyOperations(assembly), keyOperations(original));
   }
 } finally {
   rmSync(root, {recursive: true, force: true});

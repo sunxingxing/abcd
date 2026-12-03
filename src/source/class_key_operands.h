@@ -8,6 +8,11 @@
 namespace abcd::source {
 enum class ClassKeyDiagnostics : std::uint8_t { kOmit, kRetain };
 
+constexpr bool CanEmitClassKeyTiming(ClassKeyTiming timing, FamilySourceDestination destination) {
+  return timing == ClassKeyTiming::kPortable ||
+      IsModuleFamilyDestination(destination) || destination == FamilySourceDestination::kArkTsScript;
+}
+
 // A source operand candidate for each class key, in installation order. The
 // expression scheduler still proves the entire preceding effect interval.
 class ClassKeyOperands {
@@ -25,7 +30,11 @@ class ClassKeyOperands {
   bool Definition(analysis::OpId id) const {
     return !placements_.empty() && placements_[id.value].definition;
   }
-  const ClassKeyPlacement* Refusal(analysis::OpId, std::uint64_t work) const;
+  ClassKeyTiming Timing(analysis::OpId id) const {
+    return !placements_.empty() && placements_[id.value].ark_timing ?
+        ClassKeyTiming::kArk : ClassKeyTiming::kPortable;
+  }
+  const ClassKeyPlacement* Refusal(analysis::OpId, FamilySourceDestination, std::uint64_t work) const;
  private:
   struct Range { std::size_t first = 0, count = 0; };
   std::span<const ClassKeyEvaluation> keys_;

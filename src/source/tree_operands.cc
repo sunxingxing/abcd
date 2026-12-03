@@ -1365,7 +1365,9 @@ class OperandCheck {
           }
           if (created.heritage) InputAt(0, *created.heritage);
           const auto keys = class_keys_ ? class_keys_->ForClass(current_) : std::span<const ClassKeyEvaluation>{};
-          RequireMeaning(created.keys.count == keys.size(), Error::kOperand);
+          const auto timing = class_keys_ ? class_keys_->Timing(current_) : ClassKeyTiming::kPortable;
+          RequireMeaning(created.keys.count == keys.size() && created.key_timing == timing &&
+              CanEmitClassKeyTiming(timing, constants_.destination), Error::kOperand);
           for (std::size_t index = 0; index < keys.size(); ++index) {
             budget_.Step();
             const auto expression = tree_.arguments[created.keys.first + index];

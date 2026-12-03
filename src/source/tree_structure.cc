@@ -471,6 +471,8 @@ class StructureCheck {
         RequireTree(expression.definition != nullptr, Error::kOwnership);
         RequireTree(expression.keys.first <= tree_.arguments.size() &&
             expression.keys.count <= tree_.arguments.size() - expression.keys.first, Error::kRange);
+        RequireTree(expression.key_timing == ClassKeyTiming::kPortable ||
+            (expression.key_timing == ClassKeyTiming::kArk && expression.keys.count != 0), Error::kUnsupportedSyntax);
         ClassCaptures(*expression.definition);
       } else if constexpr (std::is_same_v<T, FunctionExpr>) {
         RequireTree(expression.child != tree_.owner && next_function_ < functions_.size(), Error::kOwnership);

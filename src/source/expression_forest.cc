@@ -603,7 +603,7 @@ class ForestBuilder {
             if ((unary && unary->op == analysis::UnaryOperator::kToPropertyKey) ||
                 std::holds_alternative<analysis::ValueDefineAccessor>(op) ||
                 std::holds_alternative<analysis::ValueComputedOwnWrite>(op)) {
-              if (const auto* placement = class_keys_->Refusal(operation, work_))
+              if (const auto* placement = class_keys_->Refusal(operation, constants_.destination, work_))
                 throw ExpressionFailure{error, ClassKeyPlacementFailure{operation, *placement}};
             }
           }
@@ -932,8 +932,9 @@ class ForestBuilder {
         site.pc == graph_.origins[op.origin.value].pc,
         Error::kConstant);
     ArgumentRange keys{};
+    const analysis::OpId creation_id{static_cast<std::uint32_t>(i)};
     if (class_keys_) {
-      const auto inputs = class_keys_->ForClass({static_cast<std::uint32_t>(i)});
+      const auto inputs = class_keys_->ForClass(creation_id);
       Require(inputs.size() <= forest_.arguments.capacity() - forest_.arguments.size(), Error::kResourceLimit);
       keys = {static_cast<std::uint32_t>(forest_.arguments.size()), static_cast<std::uint32_t>(inputs.size())};
       for (const auto& key : inputs) {
@@ -944,7 +945,8 @@ class ForestBuilder {
       }
     }
     forest_.operations[i] = Add(ClassExpr{*definition, absent ? std::nullopt :
-        std::optional{Operand(graph_.uses[op.first_use.value].operand, origin)}, keys}, origin);
+        std::optional{Operand(graph_.uses[op.first_use.value].operand, origin)}, keys,
+        class_keys_ ? class_keys_->Timing(creation_id) : ClassKeyTiming::kPortable}, origin);
   }
   struct DeferredNested { analysis::OpId after, operation; std::size_t order; };
   std::size_t NestedTrees(std::vector<DeferredNested>& deferred) {
@@ -1812,7 +1814,9 @@ class ForestBuilder {
       else if constexpr (std::is_same_v<T, analysis::ValueUnary>) {
         using U = analysis::UnaryOperator;
         if (operation.op == U::kToPropertyKey) {
-          Require(class_keys_ && class_keys_->Conversion(id), Error::kUnsupportedOperation);
+          const auto* key = class_keys_ ? class_keys_->Conversion(id) : nullptr;
+          Require(key && CanEmitClassKeyTiming(class_keys_->Timing(key->creation), constants_.destination),
+              Error::kUnsupportedOperation);
           return Add(UnaryExpr{TreeUnary::kClassKey, operands[0]}, origin);
         }
         if (NumericScratch(graph_, evaluation_, id)) {

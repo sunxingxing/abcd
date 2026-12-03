@@ -1860,6 +1860,7 @@ class TreePrinter {
     // a descendant is not a different class-emission language.
     if (!node.definition || !node.definition->DraftPrepared() || node.definition->identity != Tree().identity ||
         node.definition->creation.creator != Tree().method) throw Error::kUnsupportedContext;
+    Result().arkts |= node.key_timing == ClassKeyTiming::kArk;
     if (node.heritage) {
       if (!node.definition->DraftPrepared() || node.definition->callable != CallableKind::kDerivedConstructor)
         throw Error::kUnsupportedContext;
