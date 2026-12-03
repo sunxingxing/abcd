@@ -114,6 +114,17 @@ void CheckEffectAvailability(const ValueProgram& graph) {
   {
     const PhasedAvailabilityScope availability(graph, {});
     const auto fresh = std::get<EffectOrder>(BuildEffectOrder(graph));
+    // Per-block tails, traversal and component rows, plus one incoming link
+    // per original edge. The walk must fit alongside the published proof.
+    constexpr auto block_scratch = sizeof(std::optional<OpId>) + 2 * sizeof(WorkBlockId) +
+        3 * sizeof(std::uint32_t) + sizeof(EffectPredecessor) + sizeof(std::uint8_t);
+    constexpr auto operation_storage = sizeof(EffectPredecessor) + sizeof(std::optional<OpId>) +
+        sizeof(std::optional<WorkBlockId>) + sizeof(std::uint32_t) + 2 * sizeof(std::uint8_t);
+    const auto compact_limit = graph.blocks.size() * block_scratch + graph.edges.size() * sizeof(EdgeId) +
+        graph.ops.size() * operation_storage + sizeof(std::uint32_t);
+    const auto compact = BuildEffectOrder(graph, {compact_limit, fresh.work});
+    test::Check(std::holds_alternative<EffectOrder>(compact));
+    test::Check(same_order(fresh, std::get<EffectOrder>(compact)));
     test::Check(fresh.allocated_bytes < baseline.allocated_bytes);
     test::Check(fresh.RetainedBytes() < fresh.allocated_bytes);
     const SemanticBudget exact{fresh.allocated_bytes, fresh.work};

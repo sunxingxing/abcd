@@ -5,6 +5,32 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内 3210827 · 让效果顺序求解沿用原边（2026-12-03）
+
+- `queryRecentDock`（3212413）在 637 块、750 边上以 43,044 字节进入分相谓词效果
+  求解。在分配 `next` 的 637×8 字节前只余 1,054 字节。
+  [实样首拒](../../../artifacts/decompile/root-effect-order-charge-d3536c92/charge.log)
+- [效果顺序](../../../src/source/effect_order.cc)用原边编号索引普通入边，正向 SCC、效果
+  入口和反向必达共用索引，直接查原边源点。深搜游标按原出边序存储，遍历标记在求得
+  SCC 时复用，完成顺序在最后一次读取后改存成员。保持原异常边、控制锚点、SCC 顺序
+  及不同效果入口的代表，方法内存额度沿用原值。1/200/201/400 档的紧额度回归在旧版
+  失败，候选及另外七项定向回归通过。
+  [通用性审计](shape-restrictions-audit.md#2026-12-03-效果顺序的原边索引与遍历存储) ·
+  [回归结果](../../../artifacts/build/effect-order-compact-d3536c92/ctest.log)
+- 实样求解峰值为 36,113 字节，证书保留 19,518 字节，计费工作量 20,585。3212413
+  后续以 26,132 字节进入 `PhaseCorridors`，登记抛出站点的 `throws_` 分配要求
+  318×16 字节，当时余 2,216 字节。清单中的失败分类未变。
+  [求解及后续拒绝栈](../../../artifacts/decompile/root-effect-order-compact-d3536c92-next/trace.log) ·
+  [走廊账务](../../../artifacts/decompile/root-effect-order-compact-d3536c92-corridor-v2/charge.log)
+- 以 `d3536c92d` 为基线，8 worker 对照仓内整页和 4 个外部 ABC 共 6,646 条记录。
+  状态全部相同，6,569 份已发布源码及两类位置映射逐字节一致，两项编译源码行为
+  对照通过。唯一清单变化是仓内 5081953 越过原构树内存门，在树语义复验中触发预算；
+  额外一次树复验由 8 条定向选区复现。其余阶段调用数一致。仓内整页单轮墙钟
+  62.708→61.861 秒，独占效果求解线程 CPU 0.755→0.686 秒，总阶段独占线程 CPU
+  118.222→116.657 秒，峰值 RSS 310,345,728→311,017,472 字节。
+  [8 worker 对照](../../../artifacts/decompile/root-effect-order-compact-d3536c92/summary.json) ·
+  [定向归因](../../../artifacts/decompile/root-effect-order-compact-d3536c92-selected/verified-attribution.json)
+
 ## 仓内 3210827 · 缩短分相引用与谓词索引的重叠时间（2026-12-03）
 
 - `queryRecentDock`（3212413）进入求值尝试时有 98,579 字节可用。旧版赋值候选与规范
@@ -23,7 +49,7 @@
   保留求得的根。1/200/201/400/800 档正反向链验证实参 UseId、退还的存储和环拒绝。
   `phase_composition_test` 等六项定向回归通过。
   [干净构建回归](../../../artifacts/build/phase-reference-rebuild-9ec31bf/verified-ctest.log)
-- 3212413 越过传输归属及前缀索引的临时表，当前首次拒绝移动到谓词的 `BuildEffectOrder`
+- 3212413 越过传输归属及前缀索引的临时表，该轮首次拒绝移动到谓词的 `BuildEffectOrder`
   求解，记录仍处于内存失败。编译基线和候选使用同一干净源树配置，冻结在独立的顶层 build
   项内。先前多轮共用的 `release` 目录被配额清理，主线和候选均已从源码重建。
   [后续首拒](../../../artifacts/decompile/root-query-recent-reference-next/next.log)
