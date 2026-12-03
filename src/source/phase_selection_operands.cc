@@ -94,21 +94,23 @@ class OperandSelections {
   enum class Mode { kDiscover, kReplay };
   OperandSelections(const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget,
       std::span<const SelectionRegion> regions, const ReferenceArguments* arguments = nullptr)
-      : graph_(graph), plan_(plan), budget_(budget), phase_budget_(budget.Remaining()),
-        corridors_(graph, plan, phase_budget_) {
+      : graph_(graph), plan_(plan), budget_(budget),
+        roots_([&] {
+          budget.Array(root_inputs_, graph.ops.size());
+          budget.Array(argument_inputs_, graph.ops.size());
+          return IndexPhaseInlineRoots(graph, plan, budget, root_inputs_, argument_inputs_);
+        }()),
+        predicates_(IndexPhasePredicatePrefixes(graph, plan, roots_, budget, PrefixRegions(plan, regions), arguments)),
+        phase_budget_(budget.Remaining()),
+        corridors_(graph, plan, phase_budget_), scratch_(budget),
+        prefix_(&scratch_), operands_(&scratch_), reference_exits_(&scratch_) {
     phase_budget_.AccountStorage(budget);
     accounted_work_ = phase_budget_.Cost().work; budget.Step(accounted_work_);
     budget.Array(incoming_, graph.blocks.size());
     budget.Array(copied_, graph.edges.size());
-    budget.Array(callees_, graph.values.size()); budget.Array(prefix_, graph.ops.size());
-    budget.Array(operands_, graph.ops.size());
+    budget.Array(callees_, graph.values.size());
     budget.Array(heads_, graph.values.size()); budget.Array(next_, graph.uses.size());
     regions_ = regions;
-    budget.Array(transport_owners_, graph.ops.size());
-    budget.Array(ancestor_checked_, graph.ops.size());
-    budget.Array(root_inputs_, graph.ops.size());
-    budget.Array(argument_inputs_, graph.ops.size());
-    roots_ = IndexPhaseInlineRoots(graph, plan, budget, root_inputs_, argument_inputs_);
     for (const auto& edge : graph.edges) {
       budget.Step(); if (edge.kind != FlowEdgeKind::kException) ++incoming_[edge.target.value];
     }
@@ -151,9 +153,6 @@ class OperandSelections {
     }
     receiver_identities.reset();
     budget_.Release(budget_.ActiveBytes() - receiver_bytes);
-    IndexReferences();
-    predicates_ = IndexPhasePredicatePrefixes(graph, plan, roots_, budget,
-        PrefixRegions(plan, regions), arguments);
     if (!predicates_.operations.empty()) {
       budget.Array(predicate_owners_, graph.ops.size());
       for (std::size_t i = 0; i < predicates_.ranges.size(); ++i) {
@@ -641,7 +640,10 @@ class OperandSelections {
           const auto range = predicates_.ranges[regions[i].branch.value];
           for (std::size_t p = 0; p < range.count; ++p) { budget_.Step(); chain_prefix_[predicates_.operations[range.first + p].value] = 1; }
         }
-        if (input->transport) transport_owners_[input->transport->value] = input->consumer;
+        if (input->transport) {
+          if (transport_owners_.empty()) budget_.Array(transport_owners_, graph_.ops.size());
+          transport_owners_[input->transport->value] = input->consumer;
+        }
       }
     }
     if (!eager_inputs.empty()) {
@@ -1279,7 +1281,7 @@ class OperandSelections {
     if (staged_operand && !separate_stages) return {};
     // Reference evaluation precedes all operands. Existing prefix ownership
     // keeps those snapshots in their original order and catch dispatch.
-    operand_count_ = 0;
+    operands_.clear();
     std::size_t prefix_count = 0;
     if (!Prefix(previous.value_or(*result->commit), region.header, consumer, region.branch,
         prefix_count, previous.has_value(), input, previous_input,
@@ -1339,7 +1341,7 @@ class OperandSelections {
     std::size_t prefix_count = 0;
     if (!reference) {
       inline_calls.clear();
-      operand_count_ = 0;
+      operands_.clear();
       // Eager consumers need no synthetic callee. Reuse the ordered prefix
       // proof when a sibling gap includes earlier inputs or a nested test.
       // Only this predicate's already proved prefix may move into the test.
@@ -1362,9 +1364,9 @@ class OperandSelections {
     if (region.copy_arms && !TrailingDefinitions(region.join, consumer, selected)) return {};
     budget_.Array(selected.prefix, prefix_count);
     std::copy_n(prefix_.begin(), prefix_count, selected.prefix.begin());
-    if (operand_count_) {
-      budget_.Array(selected.operands, operand_count_);
-      std::copy_n(operands_.begin(), operand_count_, selected.operands.begin());
+    if (!operands_.empty()) {
+      budget_.Array(selected.operands, operands_.size());
+      std::copy(operands_.begin(), operands_.end(), selected.operands.begin());
     }
     if (reference && !invoke) {
       // Publish the enclosing Reference while retaining the selected
@@ -1791,7 +1793,7 @@ class OperandSelections {
            !corridors_.SameCatch(id, dispatch.value_or(execution))))
         return {};
       if (!OwnsGuardedPredicate(region.branch, id)) {
-        Require(count < prefix_.size()); prefix_[count++] = id;
+        Require(count < graph_.ops.size()); StorePrefix(count++, id);
       }
     }
     return count;
@@ -1888,11 +1890,29 @@ class OperandSelections {
         predicate_owners_[read.value] == branch &&
         plan_.operations[read.value].kind == EvaluationKind::kPredicateSnapshot;
   }
+  std::optional<OpId> TransportOwner(OpId operation) const {
+    return transport_owners_.empty() ? std::nullopt : transport_owners_[operation.value];
+  }
   bool OwnsTransport(OpId branch, OpId operation) const {
-    const auto owner = transport_owners_[operation.value];
+    const auto owner = TransportOwner(operation);
     if (!owner) return false;
     const auto root = roots_[owner->value];
     return root == branch || (!predicate_owners_.empty() && predicate_owners_[root.value] == branch);
+  }
+  void StorePrefix(std::size_t index, OpId id) {
+    Require(index <= prefix_.size());
+    if (index < prefix_.size()) {
+      prefix_[index] = id;
+      return;
+    }
+    if (prefix_.size() == prefix_.capacity()) budget_.Step(prefix_.size());
+    budget_.Step();
+    prefix_.push_back(id);
+  }
+  void AppendOperand(PhaseArgumentOperand operand) {
+    if (operands_.size() == operands_.capacity()) budget_.Step(operands_.size());
+    budget_.Step();
+    operands_.push_back(operand);
   }
   bool ChildPrefix(OpId branch, OpId operation) const {
     return chain_prefix_[operation.value] &&
@@ -1901,89 +1921,107 @@ class OperandSelections {
   }
   struct ReferencePosition {
     std::optional<WorkBlockId> head;
-    std::size_t order = 0, effects = 0, run_start = 0;
+    // A corridor visits each block and operation at most once. The indices
+    // fit the same domain as WorkBlockId and OpId.
+    std::uint32_t order = 0, effects = 0, run_start = 0;
     std::optional<OpId> root;
   };
   struct ReferenceExit {
-    std::optional<WorkBlockId> target;
+    WorkBlockId target;
     ReferencePosition position;
   };
+  struct ReferenceLink {
+    using Ordinal = decltype(WorkBlock::edge_count);
+    static constexpr auto kNoSuccessor = std::numeric_limits<Ordinal>::max();
+    Ordinal successor = kNoSuccessor;
+    bool has_previous = false;
+  };
   void IndexReferences() {
-    const auto before_scratch = budget_.ActiveBytes();
-    std::size_t scratch_bytes;
-    {
-      std::vector<std::optional<EdgeId>> next, exits;
-      std::vector<std::uint8_t> previous;
-      budget_.Array(next, graph_.blocks.size()); budget_.Array(exits, graph_.blocks.size());
-      budget_.Array(previous, graph_.blocks.size());
-      scratch_bytes = budget_.ActiveBytes() - before_scratch;
-      budget_.Array(reference_positions_, graph_.blocks.size());
-      budget_.Array(reference_exits_, graph_.blocks.size());
-      budget_.Array(reference_bad_catches_, graph_.ops.size());
-      for (std::size_t b = 0; b < graph_.blocks.size(); ++b) {
-        budget_.Step(); const auto& block = graph_.blocks[b];
-        if (graph_.phases[b].phase == ExceptionPhase::kCatch) continue;
-        std::optional<EdgeId> successor; bool multiple = false;
-        for (std::uint32_t i = 0; i < block.edge_count; ++i) {
-          budget_.Step(); const EdgeId edge{block.first_edge.value + i};
-          if (graph_.edges[edge.value].kind == FlowEdgeKind::kException) continue;
-          if (successor) multiple = true;
-          successor = edge;
-        }
-        if (multiple || !successor || copied_[successor->value]) continue;
-        exits[b] = successor;
-        const auto target = graph_.edges[successor->value].target;
-        if (incoming_[target.value] != 1 || graph_.phases[target.value].phase == ExceptionPhase::kCatch) continue;
-        next[b] = successor; previous[target.value] = 1;
+    if (!reference_positions_.empty()) return;
+    // A sole normal successor serves both roles: continue within the
+    // corridor, or observe its boundary without entering a shared target.
+    // Retain its ordinal in the existing adjacency, not a second edge.
+    std::pmr::vector<ReferenceLink> links(graph_.blocks.size(), &scratch_);
+    budget_.Step(links.size());
+    budget_.Array(reference_positions_, graph_.blocks.size());
+    budget_.Array(reference_bad_catches_, graph_.ops.size());
+    const auto joins_corridor = [&](WorkBlockId target) {
+      return incoming_[target.value] == 1 && graph_.phases[target.value].phase != ExceptionPhase::kCatch;
+    };
+    for (std::size_t b = 0; b < graph_.blocks.size(); ++b) {
+      budget_.Step();
+      if (graph_.phases[b].phase == ExceptionPhase::kCatch) continue;
+      const auto& block = graph_.blocks[b];
+      auto successor = ReferenceLink::kNoSuccessor;
+      for (ReferenceLink::Ordinal i = 0; i < block.edge_count; ++i) {
+        budget_.Step();
+        if (graph_.edges[block.first_edge.value + i].kind == FlowEdgeKind::kException) continue;
+        if (successor != ReferenceLink::kNoSuccessor) { successor = ReferenceLink::kNoSuccessor; break; }
+        successor = i;
       }
-      // Disjoint normal corridors carry the last homogeneous effect-owner run.
-      // O(B+E+I) indexing makes foreign-effect/copy/order refusals O(1), including
-      // many sibling arguments with a shared long inert prefix. Pure closed
-      // cycles remain unindexed, as in the common phase corridor index.
-      for (std::size_t head = 0; head < graph_.blocks.size(); ++head) {
-        budget_.Step(); if (previous[head]) continue;
-        ReferencePosition position{WorkBlockId{static_cast<std::uint32_t>(head)}};
-        auto at = head;
-        for (;;) {
-          budget_.Step(); Require(!reference_positions_[at].head);
-          reference_positions_[at] = position;
-          const auto& block = graph_.blocks[at];
-          for (std::uint32_t i = 0; i < block.op_count; ++i) {
-            budget_.Step(); const OpId id{block.first_op.value + i}; const auto& op = graph_.ops[id.value];
-            if (op.life != ValueLife::kLive) continue;
-            const bool copies = corridors_.NeedsLocalStage(id);
-            if (Pure(op) && !copies) continue;
-            const auto root = copies ? std::optional<OpId>{} : std::optional{roots_[id.value]};
-            if (root != position.root) { position.root = root; position.run_start = position.effects; }
-            ++position.effects;
-            if (op.exceptional == ExceptionalCompletion::kMayThrow &&
-                !corridors_.SameCatch(id, roots_[id.value])) reference_bad_catches_[roots_[id.value].value] = 1;
-          }
-          if (!next[at]) {
-            if (exits[at]) {
-              auto& exit = reference_exits_[head];
-              exit.target = graph_.edges[exits[at]->value].target;
-              exit.position = position; ++exit.position.order;
-            }
-            break;
-          }
-          ++position.order; at = graph_.edges[next[at]->value].target.value;
+      if (successor == ReferenceLink::kNoSuccessor) continue;
+      const auto edge = block.first_edge.value + successor;
+      if (copied_[edge]) continue;
+      links[b].successor = successor;
+      const auto target = graph_.edges[edge].target;
+      if (joins_corridor(target)) links[target.value].has_previous = true;
+    }
+    // Disjoint normal corridors carry the last homogeneous effect-owner run.
+    // Closed cycles have no head. Only a real cross-corridor exit needs an
+    // endpoint coordinate in addition to the block's own position.
+    for (std::size_t head = 0; head < graph_.blocks.size(); ++head) {
+      budget_.Step(); if (links[head].has_previous) continue;
+      ReferencePosition position{WorkBlockId{static_cast<std::uint32_t>(head)}};
+      auto at = head;
+      for (;;) {
+        budget_.Step(); Require(!reference_positions_[at].head);
+        reference_positions_[at] = position;
+        const auto& block = graph_.blocks[at];
+        for (std::uint32_t i = 0; i < block.op_count; ++i) {
+          budget_.Step(); const OpId id{block.first_op.value + i}; const auto& op = graph_.ops[id.value];
+          if (op.life != ValueLife::kLive) continue;
+          const bool copies = corridors_.NeedsLocalStage(id);
+          if (Pure(op) && !copies) continue;
+          const auto root = copies ? std::optional<OpId>{} : std::optional{roots_[id.value]};
+          if (root != position.root) { position.root = root; position.run_start = position.effects; }
+          ++position.effects;
+          if (op.exceptional == ExceptionalCompletion::kMayThrow &&
+              !corridors_.SameCatch(id, roots_[id.value])) reference_bad_catches_[roots_[id.value].value] = 1;
         }
+        const auto successor = links[at].successor;
+        if (successor == ReferenceLink::kNoSuccessor) break;
+        ++position.order;
+        const auto target = graph_.edges[block.first_edge.value + successor].target;
+        if (!joins_corridor(target)) {
+          if (reference_exit_indices_.empty()) budget_.Array(reference_exit_indices_, graph_.blocks.size());
+          if (reference_exits_.size() == reference_exits_.capacity()) budget_.Step(reference_exits_.size());
+          reference_exits_.push_back({target, position});
+          reference_exit_indices_[head] = static_cast<std::uint32_t>(reference_exits_.size());
+          break;
+        }
+        at = target.value;
       }
     }
-    // The published positions and exits own IDs. The next/previous links
-    // only partitioned their construction and are no longer live.
-    budget_.Release(scratch_bytes);
+  }
+  const ReferencePosition& ReferenceFinish(WorkBlockId head, WorkBlockId end) const {
+    if (!reference_exit_indices_.empty()) {
+      if (const auto index = reference_exit_indices_[head.value]) {
+        const auto& exit = reference_exits_[index - 1];
+        if (exit.target == end) return exit.position;
+      }
+    }
+    return reference_positions_[end.value];
   }
   bool ReferenceInterval(WorkBlockId at, WorkBlockId end, OpId owner, OpId call, bool join_entry = false) {
     budget_.Step(); if (at == end) return true;
+    if (incoming_[at.value] != 1 && !join_entry) return false;
+    IndexReferences();
     const auto& begin = reference_positions_[at.value];
-    if ((incoming_[at.value] != 1 && !join_entry) || !begin.head) return false;
-    const auto& exit = reference_exits_[begin.head->value];
+    if (!begin.head) return false;
     // The destination is observed before entering it. Its other predecessors
     // do not invalidate the original unique path, and its effects stay outside
     // this interval; never introduce a single-entry requirement at the endpoint.
-    const auto& finish = exit.target == end ? exit.position : reference_positions_[end.value];
+    const auto& finish = ReferenceFinish(*begin.head, end);
     if (begin.head != finish.head || begin.order >= finish.order) return false;
     if (begin.effects == finish.effects) return true;
     return finish.root == owner && finish.run_start <= begin.effects &&
@@ -1995,12 +2033,12 @@ class OperandSelections {
     if (ReferenceInterval(begin, end, child_read, child_read)) return true;
     // A nonempty prefix can contain the enclosing call's earlier operands.
     // Preserve their exact occurrences under the shared pre-copy snapshot.
-    operand_count_ = 0;
+    operands_.clear();
     std::size_t predicate_roots = 0;
     if (!Prefix(begin, end, call, selected.branch, predicate_roots, false, argument, {}, read) ||
         predicate_roots) return false;
     auto& operands = selected.operands;
-    const auto count = operands.size() + operand_count_;
+    const auto count = operands.size() + operands_.size();
     if (count > operands.capacity()) {
       Require(count <= graph_.ops.size());
       const auto capacity = std::max(count, std::min(graph_.ops.size(), operands.capacity() * 2));
@@ -2011,11 +2049,12 @@ class OperandSelections {
       budget_.Admit(operands.capacity() - capacity, sizeof(PhaseArgumentOperand));
       budget_.Release(previous * sizeof(PhaseArgumentOperand));
     }
-    budget_.Step(operand_count_);
-    operands.insert(operands.end(), operands_.begin(), operands_.begin() + operand_count_);
+    budget_.Step(operands_.size());
+    operands.insert(operands.end(), operands_.begin(), operands_.end());
     return true;
   }
   void Ancestors(PhaseSelectionOperand& selected, PhaseCallReference reference) {
+    if (ancestor_checked_.empty()) budget_.Array(ancestor_checked_, graph_.ops.size());
     auto child_call = reference.call, child_callee = reference.callee;
     bool staged = selected.StagedCall() && plan_.exception_stage_domain == ExceptionStageDomain::kUniform;
     // The actual consumer chain fixes each ancestor relation. Memoize that
@@ -2137,7 +2176,7 @@ class OperandSelections {
   }
   std::optional<UseId> EarlierOperand(OpId id, OpId call, std::optional<UseId> limit, bool checked = false,
       std::optional<OpId> dispatch = {}, bool eager_siblings = false) {
-    if (!limit || operand_count_ >= operands_.size()) return {};
+    if (!limit || operands_.size() >= graph_.ops.size()) return {};
     const auto argument = SavedArgument(id, checked, eager_siblings ? std::optional{call} : std::nullopt);
     if (!argument || *argument >= *limit || graph_.uses[argument->value].owner != decltype(OperandUse::owner){call})
       return {};
@@ -2469,14 +2508,14 @@ class OperandSelections {
       ordered &= (!last || *last < current) && !predicate_started && count == 0;
       last = current;
       checked_operand |= checked;
-      operands_[operand_count_++] = {id, input, composed};
+      AppendOperand({id, input, composed});
     };
     const auto add_prefix = [&](OpId id) {
       if (sibling_predicates) {
         if (count >= *sibling_predicates || prefix_[count] != id) return false;
       } else {
-        if (count >= prefix_.size()) return false;
-        prefix_[count] = id;
+        if (count >= graph_.ops.size()) return false;
+        StorePrefix(count, id);
       }
       ++count;
       return true;
@@ -2514,7 +2553,7 @@ class OperandSelections {
         const auto kind = BeforeLogicalFusion(graph_, plan_, id.value).kind;
         if (!literal && limit && !earlier_result && !prefix_guard) {
           if (const auto* field = CompletedFieldArgument(id, call); field && field->input < *limit) {
-            if (operand_count_ >= operands_.size()) return Refuse(call, CallRouteGate::kPrefixEvent, id);
+            if (operands_.size() >= graph_.ops.size()) return Refuse(call, CallRouteGate::kPrefixEvent, id);
             record(id, field->input, true);
             completed_argument = field->commit;
             break;
@@ -2539,7 +2578,7 @@ class OperandSelections {
               --literal->remaining_events;
             }
             if (id == literal->view->last) {
-              if (literal->remaining_events || operand_count_ >= operands_.size())
+              if (literal->remaining_events || operands_.size() >= graph_.ops.size())
                 return Refuse(call, CallRouteGate::kPrefixEvent, id);
               if (literal->argument == literal->allocation) record(literal->allocation, *literal->view->input, true);
               else earlier_result = literal->argument;
@@ -2591,7 +2630,7 @@ class OperandSelections {
         if (corridors_.NeedsLocalStage(id)) return Refuse(call, CallRouteGate::kPrefixLocalStage, id);
         if (kind == EvaluationKind::kAlias || kind == EvaluationKind::kElidedPure ||
             IsForOfTransport(graph_, plan_, id) || IsForInTransport(graph_, plan_, id) ||
-            id == branch || transport_owners_[id.value] == call || std::holds_alternative<ValueJump>(op.operation) || std::holds_alternative<ValueNop>(op.operation)) {
+            id == branch || TransportOwner(id) == call || std::holds_alternative<ValueJump>(op.operation) || std::holds_alternative<ValueNop>(op.operation)) {
           if (!Pure(op)) return Refuse(call, CallRouteGate::kPrefixImpure, id);
           continue;
         }
@@ -2655,9 +2694,9 @@ class OperandSelections {
             kind == EvaluationKind::kCellGuard) continue;
         if (earlier_result == id && earlier_argument && id != *earlier_argument) {
           const auto& link = earlier_links_[id.value];
-          if (link.argument != earlier_argument || !link.input || operand_count_ >= operands_.size())
+          if (link.argument != earlier_argument || !link.input || operands_.size() >= graph_.ops.size())
             return Refuse(call, CallRouteGate::kPrefixEvent, id);
-          operands_[operand_count_++] = {id, *link.input};
+          AppendOperand({id, *link.input});
           earlier_result.reset();
           composed_prefix = true;
           continue;
@@ -2969,10 +3008,11 @@ class OperandSelections {
     return Refuse(consumer, CallRouteGate::kLaterUnfinished);
   }
   bool SiblingPrefix(WorkBlockId at, WorkBlockId end, std::span<const OpId> prefix) {
+    if (prefix.empty()) return false;
+    IndexReferences();
     const auto& begin = reference_positions_[at.value];
-    if (prefix.empty() || !begin.head) return false;
-    const auto& exit = reference_exits_[begin.head->value];
-    const auto& finish = exit.target == end ? exit.position : reference_positions_[end.value];
+    if (!begin.head) return false;
+    const auto& finish = ReferenceFinish(*begin.head, end);
     if (begin.head != finish.head || begin.order >= finish.order) return false;
     // Consecutive operands may have an effectful predicate between their
     // joins. Replay only the next operand's proved roots and their actual
@@ -3002,10 +3042,10 @@ class OperandSelections {
   bool Inert(WorkBlockId at, WorkBlockId end, bool join_entry = false) {
     budget_.Step(); if (at == end) return true;
     if ((incoming_[at.value] != 1 && !join_entry) || graph_.phases[at.value].phase == ExceptionPhase::kCatch) return false;
+    IndexReferences();
     const auto& begin = reference_positions_[at.value];
     if (!begin.head) return false;
-    const auto& exit = reference_exits_[begin.head->value];
-    const auto& finish = exit.target == end ? exit.position : reference_positions_[end.value];
+    const auto& finish = ReferenceFinish(*begin.head, end);
     // The shared normal-interval index excludes edge/catch copies and cycles.
     // Comparing effect positions proves an inert suffix in O(1), even when
     // many different consumers share it; no per-selection graph walk.
@@ -3015,8 +3055,14 @@ class OperandSelections {
   const ValueProgram& graph_;
   const EvaluationPlan& plan_;
   TreeCheckBudget& budget_;
+  // Both proofs consult the same untouched plan. Finish predicate discovery's
+  // scratch before admitting the live reference corridors and use index.
+  std::vector<std::optional<UseId>> root_inputs_, argument_inputs_;
+  std::vector<OpId> roots_;
+  PhasePredicatePrefixes predicates_;
   PhaseBudget phase_budget_;
   PhaseCorridors corridors_;
+  RecoveryScratch scratch_;
   const DominatorTree& Availability() {
     if (!predicates_.order->Dominators().nodes.empty()) return predicates_.order->Dominators();
     // Pure predicates have no effect-prefix index. Build their common
@@ -3040,13 +3086,12 @@ class OperandSelections {
   std::uint64_t accounted_work_ = 0;
   std::vector<std::uint32_t> incoming_;
   std::vector<std::uint8_t> copied_, callees_, ancestor_checked_, reference_bad_catches_;
-  std::vector<OpId> prefix_, roots_;
+  std::pmr::vector<OpId> prefix_;
   std::vector<std::optional<OpId>> predicate_owners_;
-  std::vector<PhaseArgumentOperand> operands_;
-  std::vector<std::optional<UseId>> root_inputs_, argument_inputs_;
-  std::size_t operand_count_ = 0;
+  std::pmr::vector<PhaseArgumentOperand> operands_;
   std::vector<ReferencePosition> reference_positions_;
-  std::vector<ReferenceExit> reference_exits_;
+  std::pmr::vector<ReferenceExit> reference_exits_;
+  std::vector<std::uint32_t> reference_exit_indices_;
   std::vector<std::optional<UseId>> heads_, next_;
   std::vector<std::optional<OpId>> transport_owners_;
   std::vector<std::optional<UseId>> completed_operands_;
@@ -3055,7 +3100,6 @@ class OperandSelections {
   std::optional<std::vector<std::optional<LiteralReferenceView>>> literal_arguments_;
   std::vector<std::optional<OpId>> literal_members_;
   std::vector<std::optional<FieldArgument>> field_arguments_;
-  PhasePredicatePrefixes predicates_;
   std::vector<std::optional<CallRouteRefusal>>* refusals_ = nullptr;
   std::vector<SelectionBranch> selection_branches_;
   std::vector<std::uint8_t> chain_prefix_;

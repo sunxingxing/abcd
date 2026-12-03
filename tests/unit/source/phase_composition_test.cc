@@ -3,6 +3,7 @@
 #include "../../../src/analysis/phased_value_import.h"
 #include "../../../src/source/phase_evaluation.h"
 #include "../../../src/source/phase_corridor.h"
+#include "../../../src/source/phase_predicate_prefix.h"
 #include "../../../src/source/call_plan.h"
 #include "../../../src/source/exception_tree.h"
 #include "../../../src/source/tree_semantics.h"
@@ -76,6 +77,40 @@ void CorridorCoordinatesAndStorage() {
     test::Check(!corridors.EffectBase(OpId{loop}) && !corridors.BeforeInSequence(OpId{loop}, OpId{loop + 1}));
     test::Check(!corridors.BeforeInSequence(OpId{count - 1}, OpId{count}));
     if (count > 1) test::Check(corridors.BeforeInSequence(OpId{count}, OpId{loop - 1}));
+  }
+}
+void InlineRootWalkStorage() {
+  for (const std::uint32_t depth : {1U, 200U, 201U, 400U, 800U}) {
+    for (const bool reverse : {false, true}) {
+      ValueProgram graph;
+      EvaluationPlan plan;
+      const auto id = [&](std::uint32_t at) { return OpId{reverse ? depth - at : at}; };
+      graph.ops.resize(depth + 1);
+      plan.operations.resize(graph.ops.size());
+      graph.ops[id(depth).value].operation = ValueInvoke{};
+      for (std::uint32_t at = 0; at < depth; ++at) {
+        graph.uses.emplace_back(id(at + 1), OperandRole::kArgument, ReadPurpose::kOperand, SpecialValue::kUndefined);
+        plan.operations[id(at).value] = {EvaluationKind::kInline, UseId{at}, {}};
+      }
+      std::vector<std::optional<UseId>> root_inputs(graph.ops.size()), argument_inputs(graph.ops.size());
+      constexpr auto scratch_per_op = sizeof(std::optional<OpId>) + sizeof(std::uint8_t);
+      TreeCheckBudget budget({graph.ops.size() * (sizeof(OpId) + scratch_per_op)});
+      const auto roots = IndexPhaseInlineRoots(graph, plan, budget, root_inputs, argument_inputs);
+      for (std::uint32_t at = 0; at < depth; ++at) {
+        test::Check(roots[id(at).value] == id(depth));
+        test::Check(root_inputs[id(at).value] == UseId{depth - 1});
+        test::Check(argument_inputs[id(at).value] == UseId{depth - 1});
+      }
+      test::Check(budget.ActiveBytes() == graph.ops.size() * sizeof(OpId));
+      test::Check(budget.Bytes() == graph.ops.size() * (sizeof(OpId) + scratch_per_op));
+      graph.uses.emplace_back(id(0), OperandRole::kInput, ReadPurpose::kOperand, SpecialValue::kUndefined);
+      plan.operations[id(depth).value] = {EvaluationKind::kInline, UseId{depth}, {}};
+      TreeCheckBudget cyclic({});
+      bool refused = false;
+      try { (void)IndexPhaseInlineRoots(graph, plan, cyclic); }
+      catch (EvaluationError error) { refused = error == EvaluationError::kOwnership; }
+      test::Check(refused);
+    }
   }
 }
 struct NestedInputs {
@@ -1107,6 +1142,7 @@ int main() {
   }
   SelectionScopeDomains();
   CorridorCoordinatesAndStorage();
+  InlineRootWalkStorage();
   SparseNestedSelectionStorage();
   DenseNestedPathStorage();
   NestedPathOwnership();

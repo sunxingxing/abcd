@@ -8,6 +8,7 @@
 #include "logical_evaluation.h"
 #include "logical_regions.h"
 #include "reference_arguments.h"
+#include "recovery_scratch.h"
 #include <algorithm>
 namespace abcd::source {
 namespace {
@@ -20,12 +21,12 @@ static std::vector<OpId> IndexPhaseRoots(const ValueProgram& graph,
     std::span<std::optional<UseId>> argument_inputs, bool include_literals) {
   Require(root_inputs.empty() || root_inputs.size() == graph.ops.size());
   Require(argument_inputs.empty() || argument_inputs.size() == graph.ops.size());
-  std::vector<std::optional<OpId>> parents;
-  std::vector<OpId> roots, stack;
+  RecoveryScratch scratch(budget);
+  std::pmr::vector<std::optional<OpId>> parents(graph.ops.size(), &scratch);
+  std::vector<OpId> roots;
   enum class Visit : std::uint8_t { kUnseen, kActive, kDone };
-  std::vector<Visit> color;
-  budget.Array(parents, graph.ops.size()); budget.Array(roots, graph.ops.size());
-  budget.Array(stack, graph.ops.size()); budget.Array(color, graph.ops.size());
+  std::pmr::vector<Visit> color(graph.ops.size(), &scratch);
+  budget.Step(parents.size()); budget.Step(color.size()); budget.Array(roots, graph.ops.size());
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     budget.Step();
     // Arm discovery can borrow a published literal's exact inline use.
@@ -99,22 +100,30 @@ static std::vector<OpId> IndexPhaseRoots(const ValueProgram& graph,
     }
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     budget.Step(); if (color[i] != Visit::kUnseen) continue;
-    std::size_t depth = 0, at = i;
-    while (color[at] == Visit::kUnseen) {
-      budget.Step(); color[at] = Visit::kActive; stack[depth++] = OpId{static_cast<std::uint32_t>(at)};
-      if (!parents[at]) { roots[at] = OpId{static_cast<std::uint32_t>(at)}; break; }
-      Require(parents[at]->value < graph.ops.size()); at = parents[at]->value;
+    std::optional<OpId> pending{OpId{static_cast<std::uint32_t>(i)}}, path;
+    // A visited node no longer needs its outgoing owner link. Reverse it to
+    // unwind in root-to-leaf order within the same temporary column.
+    while (pending && color[pending->value] == Visit::kUnseen) {
+      budget.Step();
+      const auto at = *pending;
+      pending = parents[at.value];
+      Require(!pending || pending->value < graph.ops.size());
+      parents[at.value] = path;
+      path = at;
+      color[at.value] = Visit::kActive;
     }
-    Require(!parents[at] || color[at] == Visit::kDone);
-    const auto root = roots[at];
-    while (depth) {
-      budget.Step(); const auto id = stack[--depth];
+    Require(!pending || color[pending->value] == Visit::kDone);
+    const auto root = pending ? roots[pending->value] : *path;
+    auto parent = pending;
+    while (path) {
+      budget.Step(); const auto id = *path;
+      path = parents[id.value];
       roots[id.value] = root; color[id.value] = Visit::kDone;
-      const auto parent = parents[id.value];
       if (!root_inputs.empty() && parent && *parent != root)
         root_inputs[id.value] = root_inputs[parent->value];
       if (!argument_inputs.empty() && parent && !argument_inputs[id.value])
         argument_inputs[id.value] = argument_inputs[parent->value];
+      parent = id;
     }
   }
   return roots;
@@ -143,7 +152,8 @@ static PhasePredicatePrefixes IndexPhasePredicate(const analysis::ValueProgram& 
     std::span<const SelectionRegion> regions, const ReferenceArguments* arguments,
     std::optional<std::span<std::optional<OpId>>> owners) {
   Require(roots.size() == graph.ops.size());
-  RequireTree(graph.uses.size() <= UINT32_MAX, TreeStructureError::kResourceLimit);
+  RequireTree(graph.uses.size() <= UINT32_MAX && graph.ops.size() <= UINT32_MAX,
+      TreeStructureError::kResourceLimit);
   // A scalar suffix and its enclosing decision use the same initialization
   // proof. Passing an empty region list must not revive a discharged guard.
   const bool discharge_cell_guards = !regions.empty() ||
@@ -160,8 +170,9 @@ static PhasePredicatePrefixes IndexPhasePredicate(const analysis::ValueProgram& 
     std::vector<ExecutionAnchor> anchors;
     std::size_t count = 0;
     {
-      std::vector<std::optional<UseId>> heads, next;
-      std::vector<std::size_t> pending;
+      // A reverse link is an original UseId plus one. Zero is the end of
+      // its chain, and each pending count is bounded by the use census.
+      std::vector<std::uint32_t> heads, next, pending;
       std::vector<std::uint8_t> candidates, foreign;
       std::vector<OpId> queue;
       struct PhiOwner { OpId branch; ValueId merged; bool copies; };
@@ -304,7 +315,7 @@ static PhasePredicatePrefixes IndexPhasePredicate(const analysis::ValueProgram& 
         // the original occurrence here and read its defining root from the
         // unchanged aliases and graph when the consumer is resolved.
         next[i] = heads[target->value];
-        heads[target->value] = UseId{static_cast<std::uint32_t>(i)};
+        heads[target->value] = static_cast<std::uint32_t>(i + 1);
         ++pending[source.value];
       }
       std::optional<SelectionScopeMeet> scopes;
@@ -336,8 +347,8 @@ static PhasePredicatePrefixes IndexPhasePredicate(const analysis::ValueProgram& 
       }
       while (begin < end) {
         budget.Step(); const auto target = queue[begin++];
-        for (auto use = heads[target.value]; use; use = next[use->value]) {
-          budget.Step(); const auto* result = definition(graph.uses[use->value]);
+        for (auto link = heads[target.value]; link; link = next[link - 1]) {
+          budget.Step(); const auto* result = definition(graph.uses[link - 1]);
           Require(result);
           const auto source = roots[result->op.value];
           if (!candidates[source.value] || foreign[source.value]) continue;
@@ -473,8 +484,8 @@ static PhasePredicatePrefixes IndexPhasePredicate(const analysis::ValueProgram& 
       budget.Admit(result.order.allocated_bytes, 1); budget.Step(result.order.work);
       budget.Release(result.order.allocated_bytes - result.order.RetainedBytes());
       budget.Array(result.operations, count);
-      std::vector<std::size_t> cursors; budget.Array(cursors, graph.ops.size());
-      std::size_t offset = 0;
+      std::vector<std::uint32_t> cursors; budget.Array(cursors, graph.ops.size());
+      std::uint32_t offset = 0;
       for (std::size_t i = 0; i < graph.ops.size(); ++i) {
         budget.Step(); result.ranges[i].first = cursors[i] = offset; offset += result.ranges[i].count;
       }

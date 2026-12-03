@@ -22,7 +22,7 @@ analysis::OpId PhasePredicateExecutionRoot(const analysis::ValueProgram&,
     const EvaluationPlan&, std::span<const analysis::OpId> roots, analysis::OpId);
 struct ReferenceArguments;
 struct PhasePredicatePrefixes {
-  struct Range { std::size_t first = 0, count = 0; };
+  struct Range { std::uint32_t first = 0, count = 0; };
   std::vector<Range> ranges;
   std::vector<analysis::OpId> operations;
   // Exact Phi-input producers that execute under the indicated argument arm.

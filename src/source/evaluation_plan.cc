@@ -428,8 +428,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       }
     }
     admit(graph.ops.size(), sizeof(OpEvaluation));
-    admit(graph.ops.size(), sizeof(EffectInterval));
-    step(graph.ops.size()); step(graph.ops.size());
+    step(graph.ops.size());
     plan.operations.resize(graph.ops.size());
     if (plan.cells) {
       // Classify proved nonthrowing cell checks before literal/corridor planning.
@@ -440,9 +439,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
           plan.operations[i].kind = EvaluationKind::kCellGuard;
       }
     }
-    std::vector<EffectInterval> groups(graph.ops.size());
-    Require(plan.operations.capacity() <= graph.ops.size() && groups.capacity() <= graph.ops.size(),
-            Error::kResourceLimit);
+    Require(plan.operations.capacity() <= graph.ops.size(), Error::kResourceLimit);
     if (flow == EvaluationFlow::kPhased || plan.cells) {
       // IR simplification cannot erase reads whose initialization is proved
       // only by the source cell plan. Preserve exact input correspondence.
@@ -648,8 +645,15 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
           plan.operations[i] = {EvaluationKind::kNestedLiteral, plan.literals->nested[i], {}};
       }
     }
-    TreeCheckBudget use_budget({bytes,work});
-    if (assignments) BuildAssignmentValues(graph, plan, module_index.peers, use_budget);
+    if (assignments) {
+      TreeCheckBudget assignment_budget({bytes, work});
+      BuildAssignmentValues(graph, plan, module_index.peers, assignment_budget);
+      // The availability proof and observation census have ended. Only
+      // the two published use/producer columns survive into scheduling.
+      admit(plan.assignment_values.capacity(), sizeof(std::optional<analysis::OpId>));
+      admit(plan.assignment_consumers.capacity(), sizeof(std::optional<analysis::UseId>));
+      step(assignment_budget.Work());
+    }
     if (assignment_proposal && !plan.assignment_values.empty()) *assignment_proposal = AssignmentProposal::kPending;
     if (has_object_rest) {
       TreeCheckBudget rest_budget({bytes, work});
@@ -804,9 +808,13 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     // The postfix proof uses these readers and effect order only to place
     // ownership on existing plan rows. Its temporary columns have expired.
     bytes = before_postfix;
+    TreeCheckBudget use_budget({bytes,work});
     visible = IndexEvaluationUses(graph,plan,module_index,literal_allocations,EvaluationMemberOwners(plan),
         plan.cells ? &*plan.cells : nullptr,plan.receiver_guards,use_budget);
     admit(use_budget.Bytes(),1); step(use_budget.Work());
+    const auto allocation_marks = literal_allocations.capacity();
+    decltype(literal_allocations){}.swap(literal_allocations);
+    bytes += allocation_marks * sizeof(std::uint8_t);
     TreeCheckBudget sequence_budget({bytes, work});
     const EvaluationSequence sequence(graph, plan, sequence_budget);
     const auto register_normal_inline = [&](analysis::OpId producer, analysis::UseId use) {
@@ -818,6 +826,9 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       plan.normal_expressions[producer.value] = use;
     };
     admit(sequence_budget.Bytes(), 1); step(sequence_budget.Work());
+    admit(graph.ops.size(), sizeof(EffectInterval)); step(graph.ops.size());
+    std::vector<EffectInterval> groups(graph.ops.size());
+    admit(groups.capacity() - graph.ops.size(), sizeof(EffectInterval));
     // Normal eager scheduling already knows each expression's effect suffix.
     // A native field can own consecutive discarded expression roots between
     // its previous commit (or allocation) and its available RHS. Extend the
@@ -1098,6 +1109,9 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       next_op = end;
     }
     admit(field_budget.Bytes(), 1); step(field_budget.Work());
+    const auto interval_bytes = groups.capacity() * sizeof(EffectInterval);
+    decltype(groups){}.swap(groups);
+    bytes += interval_bytes;
     witness.Reset();
     Require(next_op == graph.ops.size(), Error::kInvalidGraph);
     if (flow == EvaluationFlow::kPhased) {
@@ -1108,7 +1122,6 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         arm_budget.Step();
         if (!plan.literal_arm_inputs[i]) continue;
         pinned[i] = 0;
-        literal_allocations[i] = 1;
         visible[i] = {plan.literal_arm_inputs[i], false};
         plan.operations[i] = {
             EvaluationKind::kPhiInput, plan.literal_arm_inputs[i], {}};
