@@ -344,8 +344,14 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     }
   }
   const auto predicate_roots = IndexSelectionRoots(graph, evaluation, budget);
+  const bool staged_fields = evaluation.literals && !evaluation.literals->staged.empty();
   const auto candidate_roots = IndexSelectionRoots(graph, evaluation, budget,
-      PredicateCopies::kRetained, SelectionRoots::kCandidateExpression, modules.peers);
+      PredicateCopies::kRetained,
+      staged_fields ? SelectionRoots::kCandidateInitializer : SelectionRoots::kCandidateExpression, modules.peers);
+  const auto expression_root = [&](OpId operation) -> std::optional<OpId> {
+    const auto root = candidate_roots[operation.value];
+    return root && (!staged_fields || !NativeStagedField(graph, evaluation, *root)) ? root : std::nullopt;
+  };
   struct CalleeOwners { std::optional<OpId> call; bool multiple = false; };
   std::vector<CalleeOwners> callee_owners;
   std::vector<OpId> pending_references;
@@ -379,7 +385,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
   // the condition is a statement or an enclosing expression's predicate.
   // Regional-prefix and consumer proofs retain the original effect order;
   // an open member Reference is not a second use of this selected value.
-  const auto expression_owned = [&](ValueId value) {
+  const auto expression_owned = [&](ValueId value, OpId branch) {
     const auto& used = value_uses[value.value];
     if (used.multiple || !used.use) return false;
     if (used.joint_result) return true;
@@ -396,16 +402,31 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     // A staged construction can supply an expression slot on a bare arm.
     // Its selection is provisional until the aggregate owns the complete
     // key/value/definition interval and both original incoming edges.
-    const auto& operation = consumer.operation;
-    if (IsStagedLiteral(evaluation.literals ? &*evaluation.literals : nullptr, *decider) &&
-        ((IsComputedDataDefinition(operation) &&
-          (sole.role == OperandRole::kKey || sole.role == OperandRole::kStoredValue)) ||
-         (std::holds_alternative<ValueCopyProperties>(operation) &&
-          sole.role == OperandRole::kStoredValue))) return true;
+    if (NativeStagedFieldOperand(graph, evaluation, *decider, sole.role)) return true;
     // The same operand ownership can end at a predicate or at the value
-    // produced by an enclosing arm. This proposes the nested selection only.
-    // The enclosing domain still proves its original effects and edges.
-    return candidate_roots[decider->value].has_value();
+    // produced by an enclosing arm, or feed a private initializer through
+    // an eager expression. The enclosing domain proves the original effects
+    // and edges. A base read does not own the field's computation.
+    const auto root = candidate_roots[decider->value];
+    if (!staged_fields || !root || !NativeStagedField(graph, evaluation, *root)) return root.has_value();
+    const auto shape = DescribeEvaluation(consumer.operation);
+    if (*root == *decider || !shape || sole.role == OperandRole::kReceiver ||
+        shape->NeedsSnapshot(evaluation, *decider, sole.role)) return false;
+    const auto& field = graph.ops[root->value];
+    const auto& base = graph.uses[field.first_use.value];
+    const auto operand = ResolveEvaluationOperand(evaluation, base.operand);
+    const auto* allocation = std::get_if<ValueId>(&operand);
+    const auto* origin = allocation ? std::get_if<OpResult>(&graph.values[allocation->value].origin) : nullptr;
+    if (base.role != OperandRole::kBase || !origin || origin->commit) return false;
+    const auto& storage = graph.ops[origin->op.value];
+    const auto& at = graph.ops[branch.value];
+    // A value selected before construction can retain its independent phi
+    // declaration. An in-progress native field has no such statement owner.
+    if (storage.block == at.block)
+      return storage.exceptional != ExceptionalCompletion::kAlwaysThrow && storage.order < at.order;
+    budget.Step();
+    const auto& dominators = NormalSelectionDominators(graph, budget, availability);
+    return ValueAvailableAt(graph, dominators, *allocation, at.block, at.order);
   };
   // A retained operand can belong to a later arm result even before fusion.
   // Extend the existing roots only on demand, using the original unique uses.
@@ -416,12 +437,12 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
   RecoveryScratch suffix_scratch(budget);
   std::pmr::vector<OpId> suffix_path(&suffix_scratch);
   const auto eager_suffix_root = [&](OpId at) -> std::optional<OpId> {
-    if (candidate_roots[at.value]) return candidate_roots[at.value];
+    if (const auto root = expression_root(at)) return root;
     if (suffix_roots.empty()) budget.Array(suffix_roots, graph.ops.size());
     std::optional<OpId> root;
     while (true) {
       budget.Step();
-      if (candidate_roots[at.value]) { root = candidate_roots[at.value]; break; }
+      if (const auto found = expression_root(at)) { root = found; break; }
       auto& suffix = suffix_roots[at.value];
       if (suffix.visit == SuffixVisit::kDone) { root = suffix.root; break; }
       if (suffix.visit == SuffixVisit::kActive) break;
@@ -701,7 +722,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
   const auto predicate_output = [&](const OperandUse& use) -> std::optional<ValueId> {
     const auto* owner = std::get_if<OpId>(&use.owner);
     if (!owner) return {};
-    const auto predicate = candidate_roots[owner->value];
+    const auto predicate = expression_root(*owner);
     if (!predicate) return {};
     const auto join = SelectionDecisionJoin(graph, control, *predicate);
     return join && !multiple[join->value] ? phis[join->value] : std::nullopt;
@@ -833,8 +854,8 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
             // Consecutive selections can be eager siblings of the same
             // later expression. Their scoped interval still has to cover
             // both complete selections, in original operand order.
-            if (next_owner && candidate_roots[owner->value] &&
-                candidate_roots[owner->value] == candidate_roots[next_owner->value]) {
+            const auto root = expression_root(*owner);
+            if (next_owner && root && root == expression_root(*next_owner)) {
               const auto& enclosing_use = value_uses[enclosing_value->value];
               transferred = enclosing_use.use && !enclosing_use.multiple &&
                   (references.Contains(graph.uses[enclosing_use.use->value]) ||
@@ -1163,7 +1184,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
       // A bare arm has no block for a retained assignment statement. Admit it
       // only where one expression owns the selected value's single use: an
       // member argument, a field initializer, a predicate, or an enclosing arm.
-      if ((joint_values.empty() || !joint_values[merged.value]) && !expression_owned(merged)) continue;
+      if ((joint_values.empty() || !joint_values[merged.value]) && !expression_owned(merged, branch_id)) continue;
     }
     const auto yes = (node.decision || positive) ? *taken : *other, no = (node.decision || positive) ? *other : *taken;
     std::pmr::vector<OpId> arm_effects(&sequence_scratch);
@@ -1272,7 +1293,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
       // not widen the deferred joint predicate/keep-edge consumer admission.
       if (kept && boolean.use_count == 1 &&
           SameValue(graph.uses[boolean.first_use.value].operand, kept->value)) {
-        if ((joint_values.empty() || !joint_values[merged.value]) && !expression_owned(merged)) continue;
+        if ((joint_values.empty() || !joint_values[merged.value]) && !expression_owned(merged, branch_id)) continue;
         const auto& used = value_uses[merged.value];
         if (used.multiple || !used.use) continue;
         const auto self_proved = [](const SelectionOperand& value) {

@@ -5,6 +5,39 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 外部 f1081/88845 · 暂存原生字段的间接选择（2026-12-03）
+
+- `getCardBucket`（89506）的对象在 PC 238 分配。前四个可选字段已核对。
+  PC 415 的空值选择有一条保留原值的直接入边。唯一结果先进入 PC 430
+  的调用，再供 PC 433 的私有字段定义。选择发现只认识直接字段操作数，漏掉
+  已有表达式所有者，最终以 `kLiteralStagedStorage` 拒绝整个聚合。
+- 复用原候选根索引，沿确切的 eager 使用到原生暂存字段。直接保留边还要求原
+  对象已经分配。先算后建的结果保留原语句。没有暂存定义时沿原路径，也不新增
+  图或索引。现有区间验证继续独立检查分配、入边、字段定义、调用接收者与时序。
+  [共同证明与边界](shape-restrictions-audit.md)
+- 原记录的 3 次新资格查询均复用发现阶段已有的普通支配证明。SDK O2 组的
+  9 次首次资格查询都用于本轮恢复的形态，后续选臂检查复用同一个结果。先算后建
+  反例的 3 次查询也都复用原结果，继续发布原字节。独立 16 个 API24 O0/O2
+  模块执行 4,992 组 Node 对照。原 PC 238–433 的 81 条指令与实际恢复的
+  字段表达式逐步对照 264 组，检出延后 String 查找、换用 `||` 和丢失接收者。
+  [已有证明与冷查验](../../../artifacts/decompile/f1081-ordered/get-card-bucket-raw/availability-trace/summary.json) ·
+  [行为对照](../../../artifacts/decompile/f1081-ordered/get-card-bucket-raw/real-aggregate-oracle.mjs)
+- 与 `2169ef2fa` 的 8 worker 配对共四包 586 条，只有 88845 转完整。
+  543 份已有源码与两类位置映射逐字节一致，586 份声明逐字节一致。
+  f1081 由 88 完整、1 拒绝、10 仅结构变为 89 完整、10 仅结构。
+  f1081 单次墙钟 1.551→1.513 秒，四包最高 RSS 84,541,440 字节。
+  目标 8 条选区解释新增 122 次投影构图、34 次效果顺序、22 次求值和
+  其余全部阶段差异。关闭及端口求解数不变，三个护栏包全阶段调用数不变。
+  [整包和定向对照](../../../artifacts/decompile/f1081-ordered/get-card-bucket-raw/paired-v4-94e3/summary.json)
+
+- 主线将三个修改过的编译单元重编并重链到校验过的 Release 基线。
+  8 worker 对照 6,325 条记录，仅 88845 转完整；6,236 份旧源码及两类位置
+  映射逐字节一致。8 条选区解释 f1081 的全部阶段计数差异。仓内护栏包
+  5,731 条的阶段计数相同，单轮墙钟 60.867→61.019 秒，峰值 RSS
+  308,314,112→312,426,496 字节。四项相邻 SDK 源码测试通过。
+  [主线对照](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-f1081-staged-field-94e3fa55d/summary.json) ·
+  [SDK 测试](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-f1081-staged-field-94e3fa55d/staged-field-sdk-results.json)
+
 ## 外部 f1088/118443 · 派生实例方法的计算键仍拒绝（2026-12-03）
 
 - 方法 127735 在 PC2537 报 `LiteralError::kNameSettingProof`。普通求值先检查被投影的

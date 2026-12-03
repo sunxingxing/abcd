@@ -28,6 +28,8 @@ std::vector<std::optional<analysis::OpId>> IndexSelectionRoots(const analysis::V
     std::span<const std::optional<analysis::OpId>> module_peers) {
   using namespace analysis;
   enum class Visit : std::uint8_t { kUnseen, kActive, kDone };
+  const bool expression = view != SelectionRoots::kPurePredicate;
+  const bool initializer = view == SelectionRoots::kCandidateInitializer;
   std::vector<std::optional<OpId>> roots;
   budget.Array(roots, graph.ops.size());
   const auto retained = budget.ActiveBytes();
@@ -44,11 +46,11 @@ std::vector<std::optional<analysis::OpId>> IndexSelectionRoots(const analysis::V
         budget.Step(); state[at.value] = Visit::kActive; path[count++] = at;
         const auto original = BeforeLogicalFusion(graph, plan, at.value);
         const auto& op = graph.ops[at.value];
-        if (view == SelectionRoots::kPurePredicate &&
+        if (!expression &&
             (op.normal != LanguageEffect::kNone || op.before_throw != LanguageEffect::kNone ||
              op.exceptional != ExceptionalCompletion::kImpossible)) break;
         std::optional<OpId> owner;
-        if (view == SelectionRoots::kCandidateExpression && !module_peers.empty() &&
+        if (expression && !module_peers.empty() &&
             plan.operations[at.value].kind == EvaluationKind::kModuleGuard) {
           // The checked live-binding read owns this exact throwing guard.
           // An unrelated guard has no expression consumer in this view.
@@ -70,18 +72,31 @@ std::vector<std::optional<analysis::OpId>> IndexSelectionRoots(const analysis::V
           const auto& placement = plan.operations[at.value];
           // Follow the assignment occurrence in the candidate expression.
           // Other snapshot uses read its binding and own no evaluation event.
-          auto consumer = view == SelectionRoots::kCandidateExpression && placement.kind == EvaluationKind::kPredicateSnapshot
+          auto consumer = expression && placement.kind == EvaluationKind::kPredicateSnapshot
               ? placement.consumer : original.kind == EvaluationKind::kInline ? original.consumer : std::nullopt;
-          if (view == SelectionRoots::kCandidateExpression && plan.argument_prefixes.Owns(at))
+          if (expression && plan.argument_prefixes.Owns(at))
             consumer = plan.argument_prefixes.owners[at.value];
+          // Literal replay restores a consumed RHS as an effect snapshot in
+          // the local view. Its exact published operand still proposes the
+          // same initializer, independently verified by the literal domain.
+          if (!consumer && initializer && original.temporary == TemporaryReason::kEffectSnapshot &&
+              placement.kind == EvaluationKind::kInline && placement.consumer) {
+            const auto& use = graph.uses[placement.consumer->value];
+            const auto* field = std::get_if<OpId>(&use.owner);
+            if (field && NativeStagedFieldOperand(graph, plan, *field, use.role)) consumer = placement.consumer;
+          }
           if (consumer && consumer->value < graph.uses.size())
-            if (const auto* reader = std::get_if<OpId>(&graph.uses[consumer->value].owner)) owner = *reader;
+            if (const auto& use = graph.uses[consumer->value]; const auto* reader = std::get_if<OpId>(&use.owner)) {
+              if (!initializer || !NativeStagedField(graph, plan, *reader) ||
+                  NativeStagedFieldOperand(graph, plan, *reader, use.role)) owner = *reader;
+            }
         }
         if (!owner) break;
         at = *owner;
       }
       const bool boundary = std::holds_alternative<ValueBranch>(graph.ops[at.value].operation) ||
-          (view == SelectionRoots::kCandidateExpression && plan.operations[at.value].kind == EvaluationKind::kPhiInput);
+          (expression && plan.operations[at.value].kind == EvaluationKind::kPhiInput) ||
+          (initializer && NativeStagedField(graph, plan, at));
       const auto root = state[at.value] == Visit::kDone ? roots[at.value] :
           boundary ? std::optional{at} : std::nullopt;
       while (count) {

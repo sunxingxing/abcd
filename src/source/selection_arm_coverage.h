@@ -6,6 +6,8 @@
 #include "../analysis/value_flow.h"
 namespace abcd::source {
 struct ModuleEvaluationIndex;
+[[nodiscard]] const analysis::DominatorTree& NormalSelectionDominators(
+    const analysis::ValueProgram&, TreeCheckBudget&, std::optional<analysis::ValueFlowProof>&);
 // Borrow the distinct scalar predicates of a verified short-circuit decision.
 // Their shared ports must include the original entry and exhaust the normal
 // incoming edges. The caller supplies the target's existing incoming census.
