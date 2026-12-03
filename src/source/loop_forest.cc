@@ -66,30 +66,38 @@ class LoopBuilder {
  public:
   LoopBuilder(ControlGraphView graph, std::span<const ControlNodeId> entries, LoopBudget& budget)
       : graph_(graph), entries_(entries), budget_(budget) {}
-  LoopForest Build(analysis::DominatorTree* dominance) {
+  LoopForest Build(analysis::DominatorTree* dominance,
+                   const analysis::DominatorTree* execution_dominance = nullptr) {
     Require(graph_.NodeCount() != 0 && graph_.NodeCount() < std::numeric_limits<std::uint32_t>::max() &&
         graph_.ArcCount() < std::numeric_limits<std::uint32_t>::max(), Error::kInvalidGraph);
+    Require(execution_dominance ?
+        entries_.empty() && execution_dominance->nodes.size() == graph_.NodeCount() &&
+            execution_dominance->nodes.front().begin == 1 :
+        !entries_.empty() && entries_.size() <= graph_.NodeCount(), Error::kInvalidGraph);
     Index();
-    const auto allowance = budget_.Remaining();
-    auto dominated = [&]() -> analysis::DominatorResult {
-      try {
-        return analysis::detail::DominatorBuilder(
-            LoopAdjacency{graph_, entries_, offsets_, root_of_, predecessors_}, dominance_entry_,
-            {allowance.bytes, allowance.work}).Build();
-      } catch (analysis::DominatorError error) {
-        return error;
+    if (!execution_dominance) {
+      const auto allowance = budget_.Remaining();
+      auto dominated = [&]() -> analysis::DominatorResult {
+        try {
+          return analysis::detail::DominatorBuilder(
+              LoopAdjacency{graph_, entries_, offsets_, root_of_, predecessors_}, dominance_entry_,
+              {allowance.bytes, allowance.work}).Build();
+        } catch (analysis::DominatorError error) {
+          return error;
+        }
+      }();
+      if (const auto* error = std::get_if<analysis::DominatorError>(&dominated)) {
+        if (*error == analysis::DominatorError::kResourceLimit) throw Error::kResourceLimit;
+        if (*error == analysis::DominatorError::kWorkLimit) throw Error::kWorkLimit;
+        throw Error::kInvalidGraph;
       }
-    }();
-    if (const auto* error = std::get_if<analysis::DominatorError>(&dominated)) {
-      if (*error == analysis::DominatorError::kResourceLimit) throw Error::kResourceLimit;
-      if (*error == analysis::DominatorError::kWorkLimit) throw Error::kWorkLimit;
-      throw Error::kInvalidGraph;
+      dominators_ = std::get<analysis::DominatorTree>(std::move(dominated));
+      budget_.Step(dominators_.work.steps);
+      budget_.Admit(dominators_.work.allocated_bytes, 1);
     }
-    dominators_ = std::get<analysis::DominatorTree>(std::move(dominated));
-    budget_.Step(dominators_.work.steps);
-    budget_.Admit(dominators_.work.allocated_bytes, 1);
+    const auto& tree = execution_dominance ? *execution_dominance : dominators_;
     const auto count = graph_.NodeCount();
-    budget_.Array(order_, dominators_.nodes.size());
+    budget_.Array(order_, tree.nodes.size());
     budget_.Array(sets_, count);
     budget_.Array(ranks_, count);
     budget_.Array(labels_, count);
@@ -101,14 +109,20 @@ class LoopBuilder {
     // A header expands only when its already-discovered loop is contracted.
     Require(graph_.ArcCount() <= std::numeric_limits<std::size_t>::max() / 2, Error::kResourceLimit);
     budget_.Array(pending_, graph_.ArcCount() * 2);
-    for (std::size_t i = 0; i < dominators_.nodes.size(); ++i) {
+    std::size_t unreachable = 0;
+    for (std::size_t i = 0; i < tree.nodes.size(); ++i) {
       budget_.Step();
-      const auto stamp = dominators_.nodes[i].begin;
-      Require(stamp != 0, Error::kUnreachable);
-      Require(stamp <= dominators_.nodes.size(), Error::kInvalidGraph);
+      const auto stamp = tree.nodes[i].begin;
+      if (stamp == 0) {
+        Require(execution_dominance, Error::kUnreachable);
+        ++unreachable;
+        continue;
+      }
+      Require(stamp <= tree.nodes.size(), Error::kInvalidGraph);
       order_[stamp - 1] = {static_cast<std::uint32_t>(i)};
     }
-    Discover();
+    order_.resize(order_.size() - unreachable);
+    Discover(tree);
     ForwardOrder();
     result_.loops.resize(loop_count_);
     result_.revision = graph_.Revision();
@@ -126,8 +140,7 @@ class LoopBuilder {
  private:
   void Index() {
     const auto count = graph_.NodeCount();
-    Require(!entries_.empty() && entries_.size() <= count, Error::kInvalidGraph);
-    const auto extra = entries_.size() == 1 ? 0 : entries_.size();
+    const auto extra = entries_.size() > 1 ? entries_.size() : 0;
     Require(extra <= std::numeric_limits<std::uint32_t>::max() - count, Error::kResourceLimit);
     budget_.Array(offsets_, count + 1);
     budget_.Array(predecessors_, graph_.ArcCount());
@@ -148,10 +161,10 @@ class LoopBuilder {
       }
     }
     Require(next == graph_.ArcCount(), Error::kInvalidGraph);
-    if (extra == 0) {
+    if (entries_.size() == 1) {
       Require(entries_[0].value < count, Error::kInvalidGraph);
       dominance_entry_ = {entries_[0].value};
-    } else {
+    } else if (extra) {
       budget_.Array(root_of_, count);
       budget_.Step(count);
       std::fill(root_of_.begin(), root_of_.end(), analysis::detail::kAbsent);
@@ -171,9 +184,6 @@ class LoopBuilder {
       const auto target = graph_.Arc({static_cast<std::uint32_t>(e)}).target.value;
       predecessors_[offsets_[target] + indegree_[target]++] = {static_cast<std::uint32_t>(e)};
     }
-  }
-  bool Dominates(ControlNodeId header, ControlNodeId block) const {
-    return dominators_.Dominates({header.value}, {block.value});
   }
   LoopId Root(LoopId id) {
     auto root = id;
@@ -205,7 +215,7 @@ class LoopBuilder {
       budget_.Step(); Push(graph_.Arc(predecessors_[p]).source);
     }
   }
-  void Discover() {
+  void Discover(const analysis::DominatorTree& tree) {
     // Dominator reverse preorder processes nested headers before ancestors.
     // See loop-discovery.md for provenance and the compact ownership invariant.
     for (std::size_t ordinal = order_.size(); ordinal != 0; --ordinal) {
@@ -217,10 +227,10 @@ class LoopBuilder {
         budget_.Step();
         const auto edge = predecessors_[p];
         const auto source = graph_.Arc(edge).source;
-        if (!Dominates(header, source)) continue;
+        if (!tree.Dominates({header.value}, {source.value})) continue;
         if (!loop) {
           loop = LoopId{loop_count_++};
-          const auto& dominance = dominators_.nodes[header.value];
+          const auto& dominance = tree.nodes[header.value];
           result_.loops[loop->value] = {header, {}, dominance.begin, dominance.end};
           sets_[loop->value] = *loop; labels_[loop->value] = *loop;
           Require(!result_.owners[header.value], Error::kIrreducible);
@@ -233,7 +243,7 @@ class LoopBuilder {
       while (pending_count_ != 0) {
         budget_.Step();
         const auto block = pending_[--pending_count_];
-        Require(Dominates(header, block), Error::kIrreducible);
+        Require(tree.Dominates({header.value}, {block.value}), Error::kIrreducible);
         const auto owner = result_.owners[block.value];
         if (!owner) {
           result_.owners[block.value] = *loop;
@@ -283,6 +293,20 @@ class LoopBuilder {
   std::uint32_t loop_count_ = 0;
   std::size_t pending_count_ = 0;
 };
+std::variant<LoopForest, LoopError> DiscoverLoopForest(
+    ControlGraphView graph, std::span<const ControlNodeId> entries, analysis::SemanticBudget budget,
+    analysis::DominatorTree* dominance, std::size_t* peak_bytes,
+    const analysis::DominatorTree* execution_dominance) {
+  try {
+    LoopBudget quota(budget);
+    quota.Admit(1, sizeof(LoopBuilder));
+    auto forest = LoopBuilder(graph, entries, quota).Build(dominance, execution_dominance);
+    if (peak_bytes) *peak_bytes = quota.Bytes();
+    return forest;
+  } catch (Error error) { return error;
+  } catch (const std::bad_alloc&) { return Error::kResourceLimit;
+  } catch (const std::length_error&) { return Error::kResourceLimit; }
+}
 }  // namespace
 
 std::variant<LoopForest, LoopError> BuildLoopForest(
@@ -298,14 +322,11 @@ std::variant<LoopForest, LoopError> BuildLoopForest(
 std::variant<LoopForest, LoopError> BuildLoopForest(
     ControlGraphView graph, std::span<const ControlNodeId> entries, analysis::SemanticBudget budget,
     analysis::DominatorTree* dominance, std::size_t* peak_bytes) {
-  try {
-    LoopBudget quota(budget);
-    quota.Admit(1, sizeof(LoopBuilder));
-    auto forest = LoopBuilder(graph, entries, quota).Build(dominance);
-    if (peak_bytes) *peak_bytes = quota.Bytes();
-    return forest;
-  } catch (Error error) { return error;
-  } catch (const std::bad_alloc&) { return Error::kResourceLimit;
-  } catch (const std::length_error&) { return Error::kResourceLimit; }
+  return DiscoverLoopForest(graph, entries, budget, dominance, peak_bytes, nullptr);
+}
+std::variant<LoopForest, LoopError> BuildLoopForestWithExecutionDominance(
+    ControlGraphView graph, const analysis::DominatorTree& execution_dominance,
+    analysis::SemanticBudget budget) {
+  return DiscoverLoopForest(graph, {}, budget, nullptr, nullptr, &execution_dominance);
 }
 }  // namespace abcd::source

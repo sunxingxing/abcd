@@ -28,6 +28,18 @@ export function build(input, visit, onError) {
     }
   };
 }
+export function resumeKeys(input, visit, onError) {
+  for (const outer in input) {
+    const value = input[outer];
+    for (const inner in value) {
+      try {
+        visit(outer, inner);
+      } catch (error) {
+        onError(error, outer, inner);
+      }
+    }
+  }
+}
 `;
 
 function observe(api, form, names, failure) {
@@ -61,6 +73,38 @@ function observe(api, form, names, failure) {
   return trace;
 }
 
+function observeReentry(api, innerNames, failure, rethrow) {
+  const log = [];
+  const error = {}, replacement = {};
+  const record = (name, ...args) => {
+    log.push([name, ...args]);
+    if (name === failure) throw error;
+  };
+  const wrap = (name, target) => new Proxy(target, {
+    ownKeys(object) { record(`acquire:${name}`); return Reflect.ownKeys(object); },
+    getOwnPropertyDescriptor(object, key) {
+      record(`advance:${name}`, key);
+      return Reflect.getOwnPropertyDescriptor(object, key);
+    },
+  });
+  const group = Object.fromEntries(innerNames.map(name => [name, true]));
+  const value = wrap("outer", {first: wrap("first", group), second: wrap("second", {next: true})});
+  const visit = (outer, inner) => record(`visit:${outer}:${inner}`);
+  const caught = (thrown, outer, inner) => {
+    assert.equal(thrown, error);
+    record("catch", outer, inner);
+    if (rethrow) throw replacement;
+  };
+  try {
+    api.resumeKeys(value, visit, caught);
+    log.push(["return"]);
+  } catch (thrown) {
+    assert.ok(thrown === error || thrown === replacement);
+    log.push(["escaped", thrown === error ? "incoming" : "replacement"]);
+  }
+  return log;
+}
+
 const scratch = mkdtempSync(join(tmpdir(), "abcd-for-in-protected-"));
 try {
   const original = await import(`data:text/javascript,${encodeURIComponent(source)}`);
@@ -70,7 +114,7 @@ try {
     const out = join(scratch, `protected_${opt}`);
     execFileSync(compiler, ["--module", "--merge-abc", `--opt-level=${opt}`, "--extension=js",
       "--record-name=protected_loop", `--output=${out}.abc`, input]);
-    execFileSync(decompiler, [`${out}.abc`, out, "--value-source"]);
+    execFileSync(decompiler, [`${out}.abc`, out, "--workers", "8", "--debug-artifacts"]);
     const { records } = JSON.parse(readFileSync(join(out, "manifest.json"), "utf8"));
     const record = records.find(row => row.planned_source === "sources/protected_loop.mjs");
     assert.ok(record?.source_complete, JSON.stringify(record?.source_failure));
@@ -82,6 +126,15 @@ try {
           assert.ok(!expected.includes("escaped"));
           assert.deepEqual(observe(recovered, form, names, failure), expected,
             `${form} O${opt} ${names} ${failure}`);
+        }
+      }
+    }
+    for (const names of [[], ["a"], ["a", "b", "c"]]) {
+      for (const failure of [undefined, "acquire:first", "advance:first", "visit:first:a",
+        "visit:first:b", "visit:second:next"]) {
+        for (const rethrow of [false, true]) {
+          assert.deepEqual(observeReentry(recovered, names, failure, rethrow),
+            observeReentry(original, names, failure, rethrow), `O${opt} ${names} ${failure} ${rethrow}`);
         }
       }
     }

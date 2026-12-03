@@ -5,6 +5,29 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内第 17 个动态 ABC · MusicPreferenceManager 的枚举续接（2026-12-04）
+
+- 记录 `152242` 完整恢复，方法 `152600` 的内层 `for…in` 在捕获异常后继续推进。
+  自然循环发现共用原 ValueProgram 的异常执行支配关系，区分内层异常续接与真正的
+  外部入口。普通边仍负责选定回边。少建一棵独立支配树，也去掉临时根表和入度表。
+  [共性审计](shape-restrictions-audit.md#2026-12-04-属性枚举中-catch-后继续循环)。
+- [18 项定向测试](../../../artifacts/decompile/repo-order-after-debugutils/MusicPreferenceManager-ctest-final.log)
+  全通过。O0/O2 新增 72 组 Node 对照，涵盖捕获后续接、原异常和替换异常。
+  [真样方法](../../../artifacts/decompile/repo-order-after-debugutils/MusicPreferenceManager-method-parity.log)
+  对照按指令独立整理的参考语义，70 组访问、日志、存储及抛错轨迹一致。
+- [8 worker 整文件对照](../../../artifacts/decompile/repo-order-after-debugutils/MusicPreferenceManager-file-compare.log)
+  覆盖 442 条记录，完整 427 → 428、拒绝 3 → 2、仅结构 12。
+  原有源码、两套位置映射、声明和元数据逐字节一致。单轮用时
+  1.033 → 0.959 秒，峰值 RSS 120,815,616 → 122,880,000 字节。
+  源码投影 11,120 → 11,176，关闭与完成端口求解保持 102、8 次。
+- [8 worker modules.abc 整包](../../../artifacts/decompile/repo-order-after-debugutils/MusicPreferenceManager-modules-compare.log)
+  与 `db49dd499` 相比，13,964 份完整源码、1 份部分源码、两类位置映射、
+  声明和元数据逐字节一致。源码投影 618,532 次、关闭求解 6,235 次、
+  完成端口求解 488 次均一致。单轮用时 59.166 → 55.418 秒，
+  峰值 RSS 609,009,664 → 583,548,928 字节。
+- 同一 ABC 下一条为 `221847` `PlayCacheDataReader`。方法 `222387`
+  在 PC 374 拒绝于异常控制和完成端口的目标证明。
+
 ## 仓内 modules.abc · DebugUtils 的迭代器获取归属（2026-12-04）
 
 - `14947164` 已完整恢复，源码 46,572 字节。方法 `14948239` 的 PC 178

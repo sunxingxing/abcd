@@ -1,5 +1,23 @@
 # 按用户要求进行的恢复条件审计
 
+## 2026-12-04 属性枚举中 catch 后继续循环
+
+1. `MusicPreferenceManager.init`（`152600`）有两层属性枚举。内层循环体异常后
+   记录日志并跳回原推进点。[首拒追踪](../../../artifacts/decompile/repo-order-after-debugutils/MusicPreferenceManager-for-in.log)
+   显示普通边投影把 catch 注册为独立根，导致自然循环误判为多入口。
+2. [SDK O0](../../../artifacts/decompile/repo-order-after-debugutils/MusicPreferenceManager-protected-baseline.log)
+   与 [O2](../../../artifacts/decompile/repo-order-after-debugutils/MusicPreferenceManager-protected-o2-baseline.log)
+   的独立嵌套 `for…in` 夹具同样在推进证明停下。单层循环外侧的普通 catch、闭包捕获、
+   原型继承、枚举推进抛错以及 catch 自身抛错由[源码行为测试](../../../tests/integration/for_in_protected.mjs)核对。
+3. 被选回边的每次执行仍须由循环头支配。来自循环体的异常处理路可以纳入。
+   [图级反例](../../../tests/unit/source/loop_forest_test.cc)保留相同的普通边，
+   让异常从循环外抵达同一 catch，再从 catch 进入循环体，仍会拒绝多入口。
+   真实应用通过内部语义验证，未执行 Ark VM 差分。
+4. [枚举证明](../../../src/source/for_in_plan.cc)用原 ValueProgram 已有的完整执行支配树
+   同时检查获取顺序、推进和自然循环归属。[循环分析](../../../src/source/loop_forest.cc)
+   仍只从现有普通边选回边，并验证去掉回边后无环。每次枚举证明少一次独立支配求解，
+   去掉普通根的临时入度与列表，未新增图或求解。异常分派和最终源码覆盖仍独立复验。
+
 ## 2026-12-04 退出分支中的原生循环入口
 
 1. [首拒追踪](../../../artifacts/decompile/repo-order-after-launcher/DebugUtils-traversal.log)
