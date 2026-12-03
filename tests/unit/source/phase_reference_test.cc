@@ -14,7 +14,7 @@ using namespace abcd::source;
 enum class Corridor {
   kPure, kEffect, kJump, kBranch, kChangedCatch, kStableCatch, kWrongReceiver, kDuplicate,
   kArgument, kArguments, kReversedArguments, kHandlerChange, kTypeofArgument,
-  kClosure, kClosureEnvironment, kClosureHandler, kPureResult, kClosurePureResult,
+  kClosure, kClosureEnvironment, kClosureHandler, kPureResult, kClosurePureResult, kDenseRollback,
   kLiteral, kNestedLiteral, kLiteralArguments, kLiteralReversed, kLiteralHandler,
   kLexical, kLexicalGuard, kLexicalWrite, kCellPostfix, kCellPostfixEarlyUse,
   kCellPostfixRepeatedUse, kCellPostfixCatchSnapshot
@@ -152,7 +152,7 @@ std::uint64_t Run(std::uint32_t count, abc::ProfileId profile, Corridor corridor
             op(abc::Opcode::kLDOBJBYNAME_IMM8_ID16), 0, 0, 0, op(abc::Opcode::kSTA_V8), kSecondArgument});
       break;
     case Corridor::kPure: case Corridor::kStableCatch: case Corridor::kWrongReceiver:
-    case Corridor::kHandlerChange: case Corridor::kPureResult: break;
+    case Corridor::kHandlerChange: case Corridor::kPureResult: case Corridor::kDenseRollback: break;
   }
   const auto before_call = static_cast<std::uint32_t>(bytes.size());
   if (corridor == Corridor::kCellPostfixEarlyUse) {
@@ -169,7 +169,8 @@ std::uint64_t Run(std::uint32_t count, abc::ProfileId profile, Corridor corridor
   } else bytes.insert(bytes.end(), {op(abc::Opcode::kLDA_V8), kCallee,
       op(abc::Opcode::kCALLTHIS1_IMM8_V8_V8), 0,
       corridor == Corridor::kWrongReceiver ? kThis : kParameter, kArgument, op(abc::Opcode::kRETURN)});
-  const bool pure_result = corridor == Corridor::kPureResult || corridor == Corridor::kClosurePureResult;
+  const bool pure_result = corridor == Corridor::kPureResult || corridor == Corridor::kClosurePureResult ||
+      corridor == Corridor::kDenseRollback;
   if (pure_result) {
     test::Check(bytes.back() == op(abc::Opcode::kRETURN)); bytes.pop_back();
     for (std::uint32_t i = 0; i < count; ++i)
@@ -223,6 +224,27 @@ std::uint64_t Run(std::uint32_t count, abc::ProfileId profile, Corridor corridor
     if (std::holds_alternative<ValueFunctionCreation>(graph.ops[i].operation))
       functions.push_back({OpId{static_cast<std::uint32_t>(i)}, FunctionOwnerId{1}, {}});
   const auto evaluation = std::get<EvaluationPlan>(BuildPhasedEvaluationPlan(graph, {}, IncomingCells::kReject, functions));
+  if (corridor == Corridor::kDenseRollback) {
+    auto candidate = evaluation;
+    std::uint32_t writes = 0;
+    for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+      const auto* unary = std::get_if<ValueUnary>(&graph.ops[i].operation);
+      if (!unary || unary->op != UnaryOperator::kTypeOf || candidate.operations[i].kind != EvaluationKind::kInline) continue;
+      candidate.operations[i] = {EvaluationKind::kRoot, {}, TemporaryReason::kCrossRegionValue};
+      ++writes;
+    }
+    test::Check(writes >= count - 1);
+    const auto source = candidate;
+    const auto cost = std::get<PhaseEvaluationCost>(BuildPhaseExpressions(graph, candidate, {}));
+    test::Check(candidate.operations == evaluation.operations);
+    auto exact = source;
+    test::Check(std::holds_alternative<PhaseEvaluationCost>(BuildPhaseExpressions(graph, exact, {cost.bytes, cost.work})));
+    auto refused = source;
+    test::Check(std::get<EvaluationFailure>(BuildPhaseExpressions(graph, refused, {cost.bytes - 1, cost.work})) ==
+        EvaluationError::kResourceLimit);
+    std::cout << writes << " rollback writes, " << cost.bytes << " bytes, " << cost.work << " work\n";
+    return cost.work;
+  }
   const bool accepted = (lexical && !cell_postfix && corridor != Corridor::kLexicalWrite) ||
       corridor == Corridor::kCellPostfix || corridor == Corridor::kPure || corridor == Corridor::kEffect ||
       corridor == Corridor::kJump || corridor == Corridor::kStableCatch ||
@@ -550,6 +572,15 @@ void CatchBindingThroughSelection(abc::ProfileId profile, bool changed, bool com
 }
 }  // namespace
 int main(int argc, char** argv) {
+  if (argc == 2 && std::string_view{argv[1]} == "--rollback-scale") {
+    std::uint64_t previous = 0;
+    for (const auto count : {200U, 201U, 400U, 800U}) {
+      const auto work = Run(count, abc::ProfileId::kDynamic1206, Corridor::kDenseRollback);
+      if (previous) test::Check(work < 3 * previous);
+      previous = work;
+    }
+    return 0;
+  }
   if (argc == 2 && std::string_view{argv[1]} == "--cell-postfix") {
     for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206,
                               abc::ProfileId::kDynamic1301}) {

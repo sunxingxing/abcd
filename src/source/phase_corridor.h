@@ -71,6 +71,7 @@ class PhaseCorridors {
   PhaseCorridors(const analysis::ValueProgram& graph, const EvaluationPlan& plan, PhaseBudget& budget,
       PhaseLiteralIntervals literals = PhaseLiteralIntervals::kInclude,
       CheckedReadFusion checked = CheckedReadFusion::kStandalone);
+  PhaseCorridors(const analysis::ValueProgram&, const EvaluationPlan&, PhaseBudget&, std::size_t& effect_extent);
   // Explicit normal-save mode. Dispatch remains exact; only independently
   // proven normal-result slots leave the before-throw prefix obligation.
   PhaseCorridors(const analysis::ValueProgram&, const EvaluationPlan&, PhaseBudget&,
@@ -140,6 +141,8 @@ class PhaseCorridors {
   static bool ConsumesOperands(const analysis::ValueOperation& operation);
   static bool Event(const analysis::ValueOp& op, const OpEvaluation& placement);
  private:
+  PhaseCorridors(const analysis::ValueProgram&, const EvaluationPlan&, PhaseBudget&,
+      PhaseLiteralIntervals, CheckedReadFusion, std::size_t* effect_extent);
   std::optional<bool> FusionSemantics(analysis::OpId, analysis::OpId, analysis::UseId, bool saved) const;
   const analysis::ValueProgram& graph_;
   const EvaluationPlan& plan_;

@@ -112,6 +112,12 @@ bool PhaseCorridors::Event(const ValueOp& op, const OpEvaluation& placement) {
 }
 PhaseCorridors::PhaseCorridors(const ValueProgram& graph, const EvaluationPlan& plan, PhaseBudget& budget,
     PhaseLiteralIntervals literals, CheckedReadFusion checked)
+    : PhaseCorridors(graph, plan, budget, literals, checked, nullptr) {}
+PhaseCorridors::PhaseCorridors(const ValueProgram& graph, const EvaluationPlan& plan, PhaseBudget& budget,
+    std::size_t& effect_extent)
+    : PhaseCorridors(graph, plan, budget, PhaseLiteralIntervals::kInclude, CheckedReadFusion::kStandalone, &effect_extent) {}
+PhaseCorridors::PhaseCorridors(const ValueProgram& graph, const EvaluationPlan& plan, PhaseBudget& budget,
+    PhaseLiteralIntervals literals, CheckedReadFusion checked, std::size_t* effect_extent)
     : graph_(graph), plan_(plan), budget_(budget), checked_(checked) {
   budget.Array(positions_, graph.blocks.size());
   budget.Array(uses_, graph.values.size());
@@ -215,6 +221,7 @@ PhaseCorridors::PhaseCorridors(const ValueProgram& graph, const EvaluationPlan& 
       }
       effect_base += pos.effects + 1;
     }
+    if (effect_extent) *effect_extent = effect_base;
   }
   // The corridor coordinates own the result; none of the traversal columns
   // survive into the snapshot or expression proofs that consume them.

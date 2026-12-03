@@ -5,6 +5,37 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内 3210827 · 保留实际改写与走廊坐标范围（2026-12-03）
+
+- `queryRecentDock`（3212413）分相走廊构建后，`BuildPhaseExpressions` 为 318 个位置的
+  原计划副本请求 5,088 字节，余 4,548 字节。独立诊断采到首轮改写 112 个根位置，全部带
+  非默认字段，最后拒绝两棵子树。原先的 discarded 索引有 955 槽，只写 5 个位置。走廊原
+  遍历给出 161 个坐标，重试没有写该索引。
+- [分相表达式构建](../../../src/source/phase_evaluation.cc) 只保留原本确实改写的根位置。
+  回滚记录保留 consumer 的原始 ID 与存在性、temporary 和逻辑观察类型，拒绝子树沿原
+  根划分还原，接受子树沿原路径发布。两趟各自按走廊已算出的范围初始化 discarded，
+  异常守卫、字面量及更新尾部仍可按真实坐标在原上界内扩容。索引和回滚记录在各自最后
+  使用后销毁，扩容照计旧新缓冲的重叠峰，沿用原图和已有数据流结果。
+- `phase_rollback_scale_test` 在 200/201/400/800 输入上复现 199/200/399/799 个真实改写，
+  且逐项恢复原求值计划。旧库与候选均通过准确额度及少一字节拒绝。阶段峰值分别为
+  65,764→62,308、66,086→62,598、130,164→123,380、258,964→245,524 字节。分相引用、
+  catch 快照、postfix、composition、异常结果阶段及普通/字面量实参、模块守卫的现有检查通过。
+  SDK 前后分别通过同一组 7,456 个多层调用和 5,280 个实参顺序行为对照。默认模块字面量
+  源码驱动在两版均因既有 `bad_variant_access` 失败。
+- 两个 8 worker 选区的 16 条清单、声明和阶段计数一致。3212413 越过分相表达式排程，进入
+  `FindPhasedPhiSelections` 的 `DiscoverPhasedPhiSelections` 内存门。外层清单仍报
+  `EvaluationError::kResourceLimit > EvaluationObligation::kPlan`，该记录继续拒绝。
+
+[真实写集及范围](../../../artifacts/decompile/repo-phase-discarded-census-3212413/probe.stderr) ·
+[定向 8 worker 对照](../../../artifacts/decompile/repo-phase-rollback-21a7/summary.json) ·
+[后续首拒](../../../artifacts/decompile/repo-evaluation-3212413-rollback/next-throw.log)
+
+- 主线 Release 用 8 worker 对照仓内 5,731 条和 f1096、f1088、f1024，合计
+  6,320 条。所有清单与阶段调用计数一致，6,252 份既有源码及两类位置映射逐字节一致。
+  仓内包单轮墙钟 63.299→63.390 秒，阶段独占线程 CPU 119.643→119.500 秒，峰值
+  RSS 303,661,056→310,771,712 字节。两项 SDK 的捕获值与分相默认参数对照通过。
+  [主线 8 worker 报告](../../../artifacts/decompile/root-phase-rollback-21a7039f/summary.json)
+
 ## 外部 f1096/151721 · 嵌套实参选择的共用测试归属（2026-12-03）
 
 - `LauncherServiceProxy` 的方法 151902 在 PC 440 拒绝成员引用。字节码先读取
