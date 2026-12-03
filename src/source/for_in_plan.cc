@@ -31,7 +31,7 @@ class Proof {
  public:
   Proof(const ValueProgram& graph, detail::ForInQuota& quota)
       : g(graph), q(quota), vertices(&q.memory), arcs(&q.memory), originals(&q.memory),
-        roots(&q.memory), exits(&q.memory), commits(&q.memory), facts(&q.memory), inert_tests(&q.memory),
+        exits(&q.memory), commits(&q.memory), facts(&q.memory), inert_tests(&q.memory),
         live(&q.memory), begin(&q.memory), end(&q.memory), acquired(&q.memory),
         advances(&q.memory), decisions(&q.memory), key_loop(&q.memory) {}
   void Index() {
@@ -61,7 +61,6 @@ class Proof {
       q.Require(exit.op.value < exits.size() && !exits[exit.op.value]); exits[exit.op.value] = e;
     }
     vertices.resize(g.blocks.size()); arcs.reserve(g.edges.size()); originals.reserve(g.edges.size());
-    std::pmr::vector<std::uint32_t> incoming(g.blocks.size(), 0, &q.memory);
     for (std::uint32_t b = 0; b < g.blocks.size(); ++b) {
       q.Step(); const auto& block = g.blocks[b];
       q.Require(block.first_op.value <= g.ops.size() && block.op_count <= g.ops.size() - block.first_op.value);
@@ -73,22 +72,24 @@ class Proof {
         if (edge.kind == FlowEdgeKind::kException) continue;
         q.Require(edge.kind != FlowEdgeKind::kResume, Error::kActivation);
         arcs.push_back({{b}, {edge.target.value}, edge.kind, edge.successor}); originals.push_back(id);
-        ++incoming[edge.target.value]; ++node.arc_count;
+        ++node.arc_count;
       }
     }
-    roots.reserve(g.blocks.size()); roots.push_back({0});
-    for (std::uint32_t b = 1; b < incoming.size(); ++b) { q.Step(); if (!incoming[b]) roots.push_back({b}); }
-    auto discovered = BuildLoopForest(ControlGraphView{ControlProjection{g.revision, g.cfg_revision, vertices, arcs}}, roots, q.Remaining());
-    if (const auto* error = std::get_if<LoopError>(&discovered))
-      q.Fail(*error == LoopError::kResourceLimit ? Error::kResourceLimit :
-          *error == LoopError::kWorkLimit ? Error::kWorkLimit : Error::kAdvance);
-    loops = std::get<LoopForest>(std::move(discovered)); q.memory.Retain(loops.allocated_bytes); q.Step(loops.work);
-    // Full exceptional execution dominance, distinct from natural normal loops.
+    // A catch can continue inside a loop after an exception from its body.
+    // Reuse execution dominance from the same ValueProgram for both loop
+    // membership and the acquisition/advance ordering proof. Normal arcs still
+    // define the backedges and the event sequence.
     auto dominated = BuildValueDominators(g, {}, {q.memory.Available(), q.remaining});
     if (const auto* error = std::get_if<DominatorError>(&dominated))
       q.Fail(*error == DominatorError::kResourceLimit ? Error::kResourceLimit :
           *error == DominatorError::kWorkLimit ? Error::kWorkLimit : Error::kCorrespondence);
     dom = std::get<DominatorTree>(std::move(dominated)); q.memory.Retain(dom.work.allocated_bytes); q.Step(dom.work.steps);
+    auto discovered = BuildLoopForestWithExecutionDominance(
+        ControlGraphView{ControlProjection{g.revision, g.cfg_revision, vertices, arcs}}, dom, q.Remaining());
+    if (const auto* error = std::get_if<LoopError>(&discovered))
+      q.Fail(*error == LoopError::kResourceLimit ? Error::kResourceLimit :
+          *error == LoopError::kWorkLimit ? Error::kWorkLimit : Error::kAdvance);
+    loops = std::get<LoopForest>(std::move(discovered)); q.memory.Retain(loops.allocated_bytes); q.Step(loops.work);
     LoopIntervals(); LiveValues(); Truths();
     acquired.resize(g.ops.size()); advances.resize(g.ops.size()); decisions.resize(g.ops.size()); key_loop.resize(g.ops.size());
   }
@@ -523,7 +524,6 @@ class Proof {
   std::pmr::vector<ControlVertex> vertices;
   std::pmr::vector<ControlLink> arcs;
   std::pmr::vector<EdgeId> originals;
-  std::pmr::vector<ControlNodeId> roots;
   std::pmr::vector<std::optional<std::uint32_t>> exits;
   std::pmr::vector<std::optional<WorkBlockId>> commits;
   std::pmr::vector<Fact> facts;

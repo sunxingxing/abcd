@@ -1,5 +1,6 @@
 #include "../../../src/source/loop_forest.h"
 #include "../../../src/source/control_plan.h"
+#include "abcd/analysis/dominators.h"
 
 #include <array>
 #include <bit>
@@ -70,6 +71,32 @@ void Shapes() {
   Check(std::get<LoopError>(BuildLoopForest(invalid)) == LoopError::kInvalidGraph);
   invalid = Graph(self); invalid.blocks[0].first_edge = {1};
   Check(std::get<LoopError>(BuildLoopForest(invalid)) == LoopError::kInvalidGraph);
+}
+void CatchBackedges() {
+  // The handler resumes in the loop body. It can only belong to the loop
+  // when the entire execution flow reaches it through the header.
+  const std::array<Targets, 7> normal_edges{{{1, {}}, {2, 4}, {1, 5}, {2, {}}, {2, {}}, {}, {}}};
+  const auto normal = Graph(normal_edges);
+  for (const bool external : {false, true}) {
+    auto execution_edges = normal_edges;
+    const auto throwing = external ? 0U : 4U;
+    execution_edges[throwing].second = 3;
+    auto execution = Graph(execution_edges);
+    execution.edges[execution.blocks[throwing].first_edge.value + 1].kind = FlowEdgeKind::kException;
+    const auto dominance = BuildValueDominators(execution);
+    const auto& tree = std::get<DominatorTree>(dominance);
+    Check(tree.Dominates({1}, {3}) != external);
+    Check(!tree.nodes[6].begin);
+    const auto discovered = BuildLoopForestWithExecutionDominance(ControlGraphView{normal}, tree);
+    if (external) {
+      Check(std::get<LoopError>(discovered) == LoopError::kIrreducible);
+    } else {
+      const auto& loops = std::get<LoopForest>(discovered);
+      Check(loops.loops.size() == 1 && loops.loops.front().header == ControlNodeId{1});
+      for (const auto owned : {1U, 2U, 3U, 4U}) Check(loops.owners[owned] == LoopId{0});
+      for (const auto outside : {0U, 5U, 6U}) Check(!loops.owners[outside]);
+    }
+  }
 }
 void DeepNesting() {
   for (const std::uint32_t depth : {1U, 2U, 200U, 201U, 4096U}) {
@@ -204,4 +231,4 @@ void SmallGraphs() {
   }
 }
 }  // namespace
-int main() { Shapes(); DeepNesting(); SmallGraphs(); }
+int main() { Shapes(); CatchBackedges(); DeepNesting(); SmallGraphs(); }
