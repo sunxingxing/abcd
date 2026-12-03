@@ -1,6 +1,7 @@
 import importlib.util
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -71,6 +72,45 @@ class ArtifactPolicyTest(unittest.TestCase):
                                        self.root, self.usage(self.root), target, ())
         self.assertFalse(target.exists())
         self.assertTrue(retained.is_dir())
+
+    def test_independent_export_finishes_and_preserves_active_scope(self):
+        self.root = self.root.with_name("decompile")
+        with artifacts.decompile_scope(self.root, "first") as (first, _):
+            (first / "record").write_bytes(b"data" * 2048)
+            os.utime(first, ns=(10, 10))
+            stale = self.record("stale", 20)
+            limit = self.usage(self.root)
+            child = """
+from pathlib import Path
+import sys
+sys.path.insert(0, sys.argv[1])
+import artifacts
+root, limit = Path(sys.argv[2]), int(sys.argv[3])
+with artifacts.decompile_scope(root, "second") as (second, _):
+    (second / "record").write_bytes(b"data" * 2048)
+    artifacts.trim_decompile(root, newest=second, limit=limit)
+"""
+            result = subprocess.run(
+                [sys.executable, "-c", child, Path(SPEC.origin).parent, self.root, str(limit)],
+                capture_output=True, text=True, timeout=10, check=True)
+            self.assertIn("removed", result.stdout)
+            self.assertEqual((first / "record").read_bytes(), b"data" * 2048)
+            self.assertEqual((self.root / "second" / "record").read_bytes(), b"data" * 2048)
+            self.assertFalse(stale.exists())
+        self.assertLessEqual(self.usage(self.root), limit)
+
+    def test_clean_rechecks_quota_after_active_scope_exits(self):
+        self.root = self.root.with_name("decompile")
+        with artifacts.decompile_scope(self.root, "active") as (active, _):
+            limit = self.usage(self.root)
+            (active / "record").write_bytes(b"data" * 2048)
+            with artifacts.lease(self.root, shared=True):
+                artifacts.trim_decompile(self.root, limit=limit)
+            self.assertTrue(active.is_dir())
+        with artifacts.lease(self.root, shared=True):
+            artifacts.trim_decompile(self.root, limit=limit)
+        self.assertFalse(active.exists())
+        self.assertLessEqual(self.usage(self.root), limit)
 
 
 if __name__ == "__main__":
