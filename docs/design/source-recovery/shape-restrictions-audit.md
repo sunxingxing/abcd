@@ -9526,6 +9526,38 @@ keys, optional reads of two changing inputs, and a late getter that
 must keep its read point. The original compare admits the O0 lowering;
 the O2 failure uses the same optional read and an exposed late save.
 
+### Bare keep edge in an eager native field operand (2026-12-03)
+
+A staged native field can consume a selection through an eager expression.
+For instance the original keep edge of a nullish fallback can go directly
+to the call that supplies the field. The selection already has one phi and
+one eager observation. The earlier discovery recognized a direct field
+input but lost the same owner across the intervening inline expression.
+The object route then had no certified selection for its last definition.
+
+Extend the existing candidate expression root walk to recognize a private
+staged computed key, computed value, or copied source as an endpoint. The
+particular original operand is required. A receiver or construction base
+cannot qualify. Use this endpoint only for the bare-arm ownership query.
+The original predicate and phi consumers retain their existing root view.
+The original allocation must be available at the branch. A choice evaluated
+before the allocation can retain its own statement and storage.
+
+The owning literal and selection interval still verify each original
+definition, incoming edge, occurrence, execution count and ordered effect.
+A selected argument does not move a getter or turn an explicit receiver into
+an ordinary call. The source replay reconstructs the same private field path.
+The unique-use root index runs in its existing linear walk. Cross-block
+availability uses a single checked dominator result in this discovery
+and shares any locally checked result with the existing arm census.
+
+The regression compiles two optimization levels, varying the number and
+positions of fields, later observations of the finished object, and a
+selection evaluated before allocation. It checks the output descriptors,
+receiver, nullish values, replacement of the outer callee during a getter,
+and abrupt completion at later observations. Phased construction still
+requires its separate effect and exceptional-dispatch proof.
+
 ### Retraction inside an eager operand interval (2026-12-03)
 
 One eager expression can own several original snapshot definitions. A

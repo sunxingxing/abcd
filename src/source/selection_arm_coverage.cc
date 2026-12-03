@@ -29,24 +29,28 @@ SelectionArmCoverage::SelectionArmCoverage(const ValueProgram& graph, const Eval
   Build(plan, selections, &modules);
 }
 void SelectionArmCoverage::CheckAvailability(std::optional<ValueFlowProof>& availability) {
-  RequireTree(graph_.phases.empty(), TreeStructureError::kOwnership);
+  dominators_ = &NormalSelectionDominators(graph_, budget_, availability);
+}
+const DominatorTree& NormalSelectionDominators(const ValueProgram& graph, TreeCheckBudget& budget,
+    std::optional<ValueFlowProof>& availability) {
+  RequireTree(graph.phases.empty(), TreeStructureError::kOwnership);
   if (!availability) {
-    auto checked = VerifyValueFlow(graph_, budget_.Remaining());
+    auto checked = VerifyValueFlow(graph, budget.Remaining());
     if (const auto* error = std::get_if<ValueAvailabilityError>(&checked)) {
       if (*error == ValueAvailabilityError::kWorkLimit) throw TreeStructureError::kWorkLimit;
       if (*error == ValueAvailabilityError::kResourceLimit) throw TreeStructureError::kResourceLimit;
       throw TreeStructureError::kOwnership;
     }
     availability.emplace(std::get<ValueFlowProof>(std::move(checked)));
-    budget_.Admit(availability->allocated_bytes, 1);
-    budget_.Step(availability->work);
+    budget.Admit(availability->allocated_bytes, 1);
+    budget.Step(availability->work);
     // Availability returns only the dominator tree. Its predecessor and Phi
     // validation storage has already been destroyed before the arm census.
-    budget_.Release(availability->allocated_bytes - availability->RetainedBytes());
+    budget.Release(availability->allocated_bytes - availability->RetainedBytes());
   }
-  RequireTree(availability->revision == graph_.revision && availability->cfg_revision == graph_.cfg_revision &&
-      availability->dominators.nodes.size() == graph_.blocks.size(), TreeStructureError::kOwnership);
-  dominators_ = &availability->dominators;
+  RequireTree(availability->revision == graph.revision && availability->cfg_revision == graph.cfg_revision &&
+      availability->dominators.nodes.size() == graph.blocks.size(), TreeStructureError::kOwnership);
+  return availability->dominators;
 }
 void SelectionArmCoverage::Build(const EvaluationPlan& plan,
     std::span<const SelectionRegion> selections, const ModuleEvaluationIndex* modules) {

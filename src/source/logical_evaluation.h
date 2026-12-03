@@ -16,6 +16,18 @@ inline bool LocalLiteralMember(const EvaluationPlan& plan, analysis::OpId id) {
   return kind == EvaluationKind::kNestedLiteral ||
       (kind == EvaluationKind::kInitializer && !IsStagedLiteral(plan.literals ? &*plan.literals : nullptr, id));
 }
+inline bool NativeStagedField(const analysis::ValueProgram& graph, const EvaluationPlan& plan,
+    analysis::OpId id) {
+  const auto& operation = graph.ops[id.value].operation;
+  return IsStagedLiteral(plan.literals ? &*plan.literals : nullptr, id) &&
+      (IsComputedDataDefinition(operation) || std::holds_alternative<analysis::ValueCopyProperties>(operation));
+}
+inline bool NativeStagedFieldOperand(const analysis::ValueProgram& graph, const EvaluationPlan& plan,
+    analysis::OpId id, analysis::OperandRole role) {
+  return NativeStagedField(graph, plan, id) &&
+      (role == analysis::OperandRole::kStoredValue ||
+       (role == analysis::OperandRole::kKey && IsComputedDataDefinition(graph.ops[id.value].operation)));
+}
 // Memoized unique consumer ancestry ending at a predicate or a phi arm.
 // Only the candidate expression view follows the assignment occurrence of a
 // predicate snapshot, reaches a phi input or follows a verified module guard
@@ -23,7 +35,9 @@ inline bool LocalLiteralMember(const EvaluationPlan& plan, analysis::OpId id) {
 // exact incoming edge before publication.
 // Transparent copies additionally follow original single-reader SSA identity;
 // callers still prove availability, execution count, effects and catch scope.
-enum class SelectionRoots : std::uint8_t { kPurePredicate, kCandidateExpression };
+// The initializer view can additionally propose the eager key/value operand
+// of a private staged definition. The complete construction still owns it.
+enum class SelectionRoots : std::uint8_t { kPurePredicate, kCandidateExpression, kCandidateInitializer };
 enum class PredicateCopies : std::uint8_t { kRetained, kTransparent };
 std::vector<std::optional<analysis::OpId>> IndexSelectionRoots(const analysis::ValueProgram&,
     const EvaluationPlan&, TreeCheckBudget&, PredicateCopies = PredicateCopies::kRetained,
