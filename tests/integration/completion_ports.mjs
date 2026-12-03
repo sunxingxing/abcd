@@ -6,7 +6,7 @@ const emitted=await import(pathToFileURL(process.argv[3]));
 assert.deepEqual(Object.keys(emitted).sort(),Object.keys(original).sort());
 const policies=['missing','null','object','primitive','noncallable','getterThrow','callThrow'];
 const hasLeadingTry=name=>name==='nestedSiblingBefore'||name==='nestedOuterBreakSibling'||
-  name==='singleReturnSibling'||name==='singleBreakSibling'||name==='singleThrowSibling';
+  name==='singleReturnSibling'||name==='singleBreakSibling'||name==='singleThrowSibling'||name==='linkedReentry';
 const hasSiblingCatch=name=>name==='ordinaryBefore'||name==='ordinaryAfter'||hasLeadingTry(name);
 const hasRetainedFinally=name=>['retainedFinallyAsync','retainedFinallyType','retainedFinallySync'].includes(name);
 // es2abc emits the return-path copy of cleanup inside the protected region
@@ -91,6 +91,16 @@ async function run(module,name,options) {
     }};
   }
   const outerValues=Array.from({length:options.size??2},()=>({}));
+  if (name==='linkedReentry') {
+    function trace(){log.push(['trace',encode(this)]);}
+    for (const head of outerValues) {
+      head.trace=trace;
+      Object.defineProperty(head,'next',{get(){
+        log.push(['read next item',encode(this)]);
+        return {trace};
+      }});
+    }
+  }
   const row=()=>iterable('pattern',[{},{}],options.inner,'inner');
   const xs=iterable('outer',name==='pattern'?outerValues.map(row):outerValues,options.outer,'outer');
   const ys=x=>{

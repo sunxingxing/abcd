@@ -1,5 +1,27 @@
 # 按用户要求进行的恢复条件审计
 
+## 2026-12-04 异常范围外的循环回边
+
+1. [关闭归属探针](../../../artifacts/decompile/screenlock-verify/body-ownership.log)
+   在 PC 332 捕获首个 `kBodyRange`。入口、端口和私有状态已经通过。
+   [逐指令证据](../../../artifacts/decompile/screenlock-verify/instructions.jsonl)显示，
+   这条跳转位于异常表之外，跳回异常表内的 PC 60。普通循环体遍历已经包含两端，
+   传输分析只从已经识别的退出边反向传播。
+2. [独立 SDK O2 编译](../../../artifacts/decompile/screenlock-verify/linked-ctest-baseline.log)
+   在先有多出口用户异常区域、后有 `for…of` 和内层链式 `while` 时复现拒绝。
+   [底层夹具](../../../tests/unit/source/close_loop_body_test.cc)在相同义务处覆盖纯跳转、
+   经过寄存器搬运的跳转和 200 至 800 指令的保护范围。其他可观察的程序事件、后继数量
+   以及生命周期受既有独立义务约束。尚无异步迭代组合触发同一布局的复现。
+3. 只有普通循环体已经覆盖、具有单一普通后继且没有可观察效果的事件，才可作为
+   传输连接至已验证的受保护指令。将 `debugger` 放到同一范围外，仍拒绝且指出该事件。
+   [Node 行为对照](../../../artifacts/decompile/screenlock-verify/linked-ctest.log)
+   覆盖 O0/O2 的空循环、遍历后继、提前返回、异常及关闭顺序。
+4. [循环体证明](../../../src/source/close_loop_body.cc)在同一次逆向传播中处理普通退出
+   和返回已验证循环体的传输。现有关闭边界继续检查归属、异常分派和私有状态，
+   后续 for-of 作用域及求值消费同一份普通区间。
+   [整包与选区](status.md#启动器-screenlockverifyservice--异常范围外的循环回边2026-12-04)
+   见阶段计数和逐字节验证。
+
 ## 2026-12-04 实参选择的合流
 
 1. [原控制和边记录](../../../artifacts/decompile/scb-reference/control-trace.log)中，PC 3062

@@ -98,9 +98,9 @@ class Body {
     while(body_.contains(n) && Transparent(n) && !prefix_.contains(n)) {
       Step();prefix_.insert(n);n=Node(n).successors[0].target;
     }
-    Suffix(todo,exits);
     const auto& range=plan_.layout.regions[region_.value].body;
     Require(range.begin.value<=range.end.value && range.end.value<before_.size()+1);
+    Suffix(todo,exits);
     // Every body op beyond entry/exit transports must be protected; every
     // live protected op must be in this independently derived body.
     for(const auto id:todo)if(Node(id).phase==ExceptionPhase::kBefore) {
@@ -289,9 +289,24 @@ class Body {
   }
   void Suffix(const std::pmr::vector<ExceptionNodeId>& members,const std::pmr::vector<CompletionEdge>& exits) {
     std::pmr::vector<std::pair<ExceptionNodeId,ExceptionNodeId>> pred(&memory_);
-    for(const auto n:members){Step();if(Transparent(n))pred.push_back({Node(n).successors[0].target,n});}
-    Sort(pred);
     std::pmr::vector<ExceptionNodeId> todo(&memory_);
+    const auto& range=plan_.layout.regions[region_.value].body;
+    const auto protected_instruction = [&](ExceptionNodeId n) {
+      const auto instruction=Node(n).instruction;
+      return range.begin<=instruction && instruction<range.end;
+    };
+    for (const auto n:members) {
+      Step();
+      if (!Transparent(n)) continue;
+      const auto target=Node(n).successors[0].target;
+      pred.push_back({target,n});
+      // A protected instruction can follow an inert transfer outside the
+      // range, as with a loop latch. Both ends still belong to the proven
+      // body, and reverse propagation stops at any observable operation.
+      if (!protected_instruction(n) && protected_instruction(target) && body_.contains(target) &&
+          suffix_.insert(n).second) todo.push_back(n);
+    }
+    Sort(pred);
     for(const auto edge:exits){Step();if(Transparent(edge.source) && suffix_.insert(edge.source).second)todo.push_back(edge.source);}
     for(std::size_t n=0;n<todo.size();++n) {
       auto first=std::lower_bound(pred.begin(),pred.end(),todo[n],[&](const auto& p,ExceptionNodeId id){Step();return p.first<id;});
