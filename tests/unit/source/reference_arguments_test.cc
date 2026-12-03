@@ -109,6 +109,15 @@ void Scale(bool copies) {
       Check(index.ArgumentCall(f.graph.uses[f.graph.ops[field.value].first_use.value+1]) == f.call);
     Check(budget.ActiveBytes() == index.calls.capacity()*sizeof(std::uint8_t) +
         (index.arguments.capacity()+index.value_roots.capacity())*sizeof(std::uint32_t));
+    // Parent links, indexed allocations and raw observations determine the
+    // peak. The traversal takes over the parent and unpublished output slots
+    // after the raw observation census has been released.
+    using Parent = std::optional<std::variant<OpId, ValueId>>;
+    constexpr auto op_scratch = sizeof(Parent) + sizeof(std::optional<OpId>) + 2 * sizeof(std::uint8_t);
+    constexpr auto value_scratch = sizeof(Parent) + sizeof(std::optional<UseId>) +
+        sizeof(std::optional<ValueId>) + 2 * sizeof(std::uint8_t);
+    Check(budget.Bytes() == budget.ActiveBytes() +
+        f.graph.ops.size() * op_scratch + f.graph.values.size() * value_scratch);
     if (depth>200) Check(budget.Work()<previous*3);
     // Candidate ownership must not depend on literal-plan storage order.
     std::reverse(f.plan.literals->objects.begin(),f.plan.literals->objects.end());
@@ -245,7 +254,8 @@ void IndexedArrayCall(bool member, bool enclosing) {
   const auto step = f.Add(ValueIndexedWrite{0, {}}, false,
       {{OperandRole::kBase, array}, {OperandRole::kStoredValue, *f.graph.ops[inner.value].result}});
   f.plan.operations[inner.value].temporary = TemporaryReason::kCrossRegionValue;
-  f.plan.literals->objects.push_back({allocation, 0, 1, LiteralForm::kStatements, 0});
+  f.plan.literals->objects.push_back({.allocation = allocation, .first = 0, .count = 1,
+    .form = LiteralForm::kStatements, .requires_native = true, .indexed_first = 0});
   f.plan.literals->definitions.push_back(step);
   std::optional<OpId> outer;
   if (enclosing) {

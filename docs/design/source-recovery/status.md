@@ -5,6 +5,31 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内 3210827 · 复用实参归属的种子和路径存储（2026-12-03）
+
+- `queryRecentDock`（3212413）在 `ReferenceArguments` 构建操作归属种子时需要
+  318×4 字节，现场只余 399 字节。移除种子表和行走栈的候选继续推进，仍在归属访问
+  状态列的 295 字节处拒绝，当时余 81 字节。
+  [分阶段账务](../../../artifacts/decompile/root-reference-argument-charge-pair/after.log)
+- [实参归属索引](../../../src/source/reference_arguments.h) 在发布前用结果槽记录本地
+  归属候选。已经进入遍历的节点用原父链接串起回溯路径，保留已完成节点与活跃环的
+  区别。完成父链接后销毁原始读取统计，再分配遍历状态。邻接、归属优先级、循环拒绝和
+  调用完成顺序证据沿用原逻辑，调用移动仍走独立验证。
+- `reference_arguments_test` 通过 1/200/201/400/800 个带或不带拷贝的层次，以及
+  多观察逃逸、原生字面量、私有数组与嵌套调用。修正既有夹具的 `indexed_first` 字段
+  指定，原本的聚合初始化把值传给后来增加的 `requires_native`。修正后旧库完整测试通过，
+  仅新增峰值断言在旧库失败。800 层带拷贝用例的预算峰 241,148→168,244 字节，
+  计费遍历工作 82,514→71,298。
+  [测试结果](../../../artifacts/build/release/main-reference-argument-storage/v2/after-test.log)
+- 主线 8 worker 对照 6,646 条记录，6,569 份源码及两类位置映射逐字节一致，清单、
+  阶段调用和复验次数一致。仓内整页单轮墙钟 63.876→63.103 秒，阶段独占线程 CPU
+  120.934→118.717 秒，峰值 RSS 303,923,200→310,099,968 字节。两项编译源码行为对照通过。
+  3212413 越过实参索引后在嵌套选择再次建设每边 Phi 输入表时拒绝，750×8 字节，
+  剩 3,165 字节。调用者手头还有同一图和计划的表达式输入及 Phi 活跃入边统计，
+  下一步需验证嵌套路径可复用的单拷贝条件。
+  [主线对照](../../../artifacts/decompile/root-reference-argument-storage-afb4f1fb/summary.json) ·
+  [后续首拒](../../../artifacts/decompile/root-reference-argument-charge-v2/charge.log)
+
 ## 外部 f1102/63803 · 保留控制条件之前的求值快照（2026-12-03）
 
 - `DebugSettingPage` 的回调（64873）在 PC 167 拒绝成员调用内联。最先失败
