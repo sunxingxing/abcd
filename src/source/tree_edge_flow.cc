@@ -570,7 +570,7 @@ void TreeEdgeFlow::EmbeddedStages(const std::function<void(analysis::OpId, ExprI
     // A property placement initially points at the actual RHS, including
     // its leading saves. Check the original edges before publishing the
     // unstaged value for the independent operand and snapshot checks.
-    if (const auto field = flow_.initializers[operation.value]) {
+    if (const auto field = flow_.Initializer(operation)) {
       if (entry != operation && prefix(outer)) {
         flow_.expressions[operation.value] = consume_prefix(outer);
         return true;

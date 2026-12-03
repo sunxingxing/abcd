@@ -13,6 +13,7 @@ namespace abcd::source {
 struct ExceptionTreeInput;
 struct SelectionRegion;
 class TreeBuilder;
+class TreeCheckBudget;
 // Facts proved from the immutable plan before assembling syntax. Only the
 // synchronous builder can issue this handoff; the checker still proves the
 // actual AST independently. Storage charges transfer with the views.
@@ -97,10 +98,11 @@ struct TreeFlow {
   // from actual assignment targets, never from regenerated binding decisions.
   std::vector<std::optional<ExprId>> expressions;
   // Original ToBoolean/branch operations composed into one native logical node.
+  // Absent until a verified logical placement needs the index.
   std::vector<std::optional<TreeLogical>> logical_operations;
   // Independently proved pure truth equations consumed by a retained-value
   // logical selection; input retains its original saving assignment, if any,
-  // after ordered prefixes.
+  // after ordered prefixes. Conditional-only plans can leave this index empty.
   std::vector<std::optional<TreeSelectionTruth>> selection_truths;
   std::vector<std::uint8_t> conditional_operations;
   // A decision-selection root also produces a complete conditional value.
@@ -112,7 +114,12 @@ struct TreeFlow {
   std::vector<BranchPolarity> branch_polarity;
   std::vector<std::optional<analysis::OpId>> edge_controls;
   std::vector<std::optional<StmtId>> statements;
+  // Published on the first actual own-property definition, indexed by OpId.
   std::vector<std::optional<PropertyId>> initializers;
+  [[nodiscard]] std::optional<PropertyId> Initializer(analysis::OpId operation) const {
+    return operation.value < initializers.size() ? initializers[operation.value] : std::nullopt;
+  }
+  void SetInitializer(analysis::OpId, PropertyId, TreeCheckBudget&);
   // Actual original buffer prefix length per allocation. Constants verify the
   // count/keys; definitions may overwrite prefix positions in RHS order.
   std::vector<std::uint32_t> buffered_properties;
