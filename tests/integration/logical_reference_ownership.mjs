@@ -87,6 +87,16 @@ const variants = {
     undefined, undefined, undefined, ${chained});`,
   sharedJoinComputed: `return target.emit({visible: state.active ||
     (state.first?.head === state.lookupKey && state.table?.[key]?.selected?.code !== state.lookupKey)});`,
+  sharedJoinCall: `
+    if (!(state.enabled || (state.side && state.active))) return select('skip');
+    if (target.emit(state.first?.head ?? select('fallback'), state.lookupKey, key,
+        {handler: () => state})) return select('accepted');
+    return select('declined');`,
+  sharedJoinCallSeparateRead: `
+    if (!(state.enabled || (state.side && state.active))) return select('skip');
+    const argument = state.first?.head ?? select('fallback');
+    if (target.emit(argument, state.lookupKey, key, {handler: () => state})) return select('accepted');
+    return select('declined');`,
   phasedPrefix: `
     try {
       return target.emit('prefix:' + select('left') + state.table?.[key]?.selected?.code);
