@@ -808,6 +808,85 @@ async function checkPostfixReferenceArguments() {
   }
 }
 
+function observeFieldArm(run, gates, fault, deferred) {
+  const events = [];
+  const marker = Error('field arm');
+  const step = event => {
+    events.push(event);
+    if (event === fault) throw marker;
+  };
+  const receiver = {
+    get key() { step('method key'); return 'emit'; },
+    get emit() {
+      step('callee');
+      if (fault === 'not callable') return null;
+      return function (value) {
+        assert.equal(this, receiver);
+        step('invoke');
+        return value;
+      };
+    },
+  };
+  let field = 0;
+  const state = {
+    get ready() { step('test'); return gates[field++]; },
+    get style() { step('style'); return {get size() { step('size'); return field + 10; }}; },
+    get fallback() {
+      step('fallback');
+      Object.defineProperty(receiver, 'emit', {value() { step('replacement'); }});
+      return field % 2;
+    },
+  };
+  try {
+    const value = run(receiver, state);
+    return {events, result: deferred ? value() : value};
+  } catch (error) {
+    if (error !== marker && !(error instanceof TypeError)) throw error;
+    return {events, error: error === marker ? 'marker' : error.name};
+  }
+}
+
+async function checkFieldArmsWithDiscardedEffects() {
+  const select = 'state.ready ? state.style.size : state.fallback ? 0 : 0';
+  const fields = `{left: ${select}, right: ${select}}`;
+  const variants = [
+    {name: 'single', body: `return receiver.emit({left: ${select}});`},
+    {name: 'two', body: `return receiver.emit(${fields});`},
+    {name: 'comma', body: `return receiver.emit(${fields.replaceAll('state.fallback ? 0 : 0', '(state.fallback, 0)')});`},
+    {name: 'captured', body: `return () => receiver.emit(${fields});`, deferred: true},
+    {name: 'computed-reference', body: `return receiver[receiver.key](${fields});`},
+    {name: 'before-reference', body: `const fields = ${fields}; return receiver.emit(fields);`},
+    {name: 'pure-fallback', body: `return receiver.emit(${fields.replaceAll('state.fallback ? 0 : 0', '0')});`},
+  ];
+  let comparisons = 0;
+  for (const {name, body, deferred} of variants) {
+    const code = `export function run(receiver, state) { ${body} }`;
+    const {run: original} = await import('data:text/javascript,' + encodeURIComponent(code));
+    const input = join(root, `discarded-field-${name}.js`);
+    writeFileSync(input, code);
+    for (const api of [12, 24]) for (const level of [0, 2]) {
+      const output = join(root, `discarded-field-${name}-${api}-O${level}`);
+      const abc = `${output}.abc`;
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(structure, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json')));
+      const record = records.find(entry => entry.source_status !== 2);
+      assert.ok(record?.source_complete, `${output} ${JSON.stringify(record?.source_failure)}`);
+      const {run} = await import(pathToFileURL(join(output, record.source)));
+      for (const gates of [[false, false], [false, true], [true, false], [true, true]]) {
+        const expected = observeFieldArm(original, gates, undefined, deferred);
+        for (const fault of [undefined, 'not callable', ...new Set(expected.events)]) {
+          assert.deepEqual(observeFieldArm(run, gates, fault, deferred),
+            observeFieldArm(original, gates, fault, deferred), `${output} ${gates} ${fault}`);
+          comparisons++;
+        }
+      }
+    }
+  }
+  console.log(`${comparisons} object-field arm comparisons preserve the callee, branch effects and exceptions`);
+}
+
 function observePhasedPostfix(run, numeric, gate, fallback, fault) {
   const events = [];
   const marker = Error('postfix argument');
@@ -1049,6 +1128,7 @@ async function checkNestedShortCircuitDecision() {
 }
 
 try {
+  await checkFieldArmsWithDiscardedEffects();
   await checkClosedArgumentOperands();
   await checkIndexedArrayReferences();
   await checkPhasedPostfixReferenceArguments();

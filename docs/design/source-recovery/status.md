@@ -5,6 +5,30 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内第 24 个动态 ABC · 对象实参的条件字段（2026-12-04）
+
+- `160776/BleImageAnimation.mjs` 完整恢复，Node 语法检查通过。方法
+  `165309` 先取得 `Flex.padding`，两个字段分别在原条件臂执行读取，并
+  把值传给原接收者。公用的条件臂顺序证明在覆盖所有效果后接管原结果。
+  [共性审计](shape-restrictions-audit.md#2026-12-04-对象实参条件臂的独立副作用)。
+- [6 项定向 CTest](../../../artifacts/decompile/bleimage-tests/ctest.log)
+  通过。新增 792 组 API 12/24 O0/O2 行为对照，包含双字段、捕获、计算
+  成员和异常。已验证原来独立求值的对象及纯回退继续保有原顺序。
+- [8 worker 样本对照](../../../artifacts/decompile/bleimage-parity/compare-1bcbd4aa4a1f26bab36c35c04f6d1e19.log)
+  的 408 条记录现为 397 条完整、10 条仅结构、1 条拒绝。原有 396 份源码
+  和位置映射及全部声明和元数据逐字节一致。墙钟 2.007 → 2.120 秒，峰值
+  RSS 243,384,320 → 298,287,104 字节。源码投影 +1,289、求值规划 +108、
+  控制规划 +106、效果顺序 +60，增量与
+  [单记录诊断](../../../artifacts/decompile/bleimage-target-parity/target-compare.log)
+  一致，来自原先拒绝后现在继续执行的阶段。关闭和完成端口求解次数均不变。
+- [8 worker modules.abc 对照](../../../artifacts/decompile/bleimage-parity/compare-modules.log)
+  的 13,965 份源码和位置映射、声明、元数据、发布状态一致。墙钟 54.755 →
+  53.784 秒，峰值 RSS 579,698,688 → 587,661,312 字节。源码投影 618,532、
+  求值规划 310,510、控制规划 324,541、效果顺序 230,245、关闭求解 6,235、
+  完成端口求解 488 次均一致。
+- 顺序下一条为 `220631/NoContentGuidePage.mjs`，方法 `223684` 停在源码
+  树语义的 `TreeFlowError::kSnapshot`。
+
 ## 仓内第 24 个动态 ABC · 异步可选调用的异常保存（2026-12-04）
 
 - `153639/ImageUtils.mjs` 完整恢复，Node 语法检查通过。`await` 成功后的
