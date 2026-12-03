@@ -335,6 +335,46 @@ async function observeOptionalRelease(run, releaseKind, failure) {
   }
 }
 
+function observeProtectedCalls(run, kinds, fault) {
+  const events = [];
+  const marker = {get code() { note('error code'); return 'original'; }};
+  function note(event) {
+    events.push(event);
+    if (event === fault) throw marker;
+  }
+  let lookups = 0;
+  const receiver = {get next() {
+    const index = lookups++;
+    note(`lookup ${index}`);
+    const kind = kinds[index];
+    if (kind === 'missing') return null;
+    if (kind === 'noncallable') return 1;
+    return function (arg) {
+      assert.equal(this, receiver);
+      note(`call ${index} ${arg}`);
+      return {get size() { note(`result ${index}`); return index + 10; }};
+    };
+  }};
+  const args = {
+    get key() { note('method key'); return 'next'; },
+    get first() { note('first argument'); return 1; },
+    get second() { note('second argument'); return 2; },
+  };
+  const normalize = value => typeof value === 'object' && value !== null ? 'result object' : value;
+  let caught;
+  const report = (code, prior) => {
+    note('report');
+    caught = [code, normalize(prior)];
+  };
+  try {
+    const result = run(kinds[0] === 'nil receiver' ? null : receiver, args, report);
+    return {events, caught, result: result.map(normalize)};
+  } catch (error) {
+    assert.ok(error === marker || error instanceof TypeError);
+    return {events, caught, error: error === marker ? 'original' : 'TypeError'};
+  }
+}
+
 const directory = mkdtempSync(join(process.cwd(), 'phased-optional-literal-projection-'));
 function recoverText(name, original, level, compilerOptions = []) {
   const input = join(directory, name + '.js');
@@ -444,6 +484,35 @@ try {
     }
   }
   console.log(`${releases} optional release comparisons preserve receiver, catch snapshot and completion`);
+  let protectedCalls = 0;
+  const variants = [
+    ['named', 'receiver?.next?.(args.first)', 'receiver?.next?.(args.second)'],
+    ['computed', 'receiver?.[args.key]?.(args.first)', 'receiver?.[args.key]?.(args.second)'],
+    ['result-access', 'receiver?.next?.(args.first).size', 'receiver?.next?.(args.second).size'],
+    ['mandatory-method', 'receiver?.next(args.first)', 'receiver?.next(args.second)'],
+  ];
+  for (const [name, first, second] of variants) {
+    const original = `export function run(receiver, args, report) {
+      let a, b;
+      try { a = ${first}; b = ${second}; }
+      catch (error) { report(error?.code, a); }
+      return [a, b];
+    }`;
+    const {run: baseline} = await load(original);
+    for (const api of [12, 24]) {
+      const {run: recovered} = await recover(`protected-pair-${name}-${api}`, original, 2, [`--target-api-version=${api}`]);
+      for (const kinds of [['nil receiver'], ['method', 'method'], ['missing', 'method'], ['method', 'missing'],
+        ['noncallable', 'method'], ['method', 'noncallable']]) {
+        const observed = observeProtectedCalls(baseline, kinds);
+        for (const fault of [undefined, 'report', ...new Set(observed.events)]) {
+          assert.deepEqual(observeProtectedCalls(recovered, kinds, fault),
+            observeProtectedCalls(baseline, kinds, fault), `${name} API${api} ${kinds} ${fault}`);
+          ++protectedCalls;
+        }
+      }
+    }
+  }
+  console.log(`${protectedCalls} comparisons preserve separate method reads and the catch state of consecutive calls`);
   const original = sealedReferenceSource('async');
   const earlyArgument = original.replace(replayedArguments,
     'const resultArgument = data?.result;\n' + replayedArguments.replace('data?.result', 'resultArgument'));

@@ -370,10 +370,12 @@ class FlowCheck {
     auto first_child = Declarations();
     edges_->BindResults();
     SavedSelections();
-    PredicateSnapshots();
+    // A predicate save can contain an already verified exception prefix.
+    // Index those original copies before matching the save to its value.
     edges_->EmbeddedStages([this](analysis::OpId operation, ExprId expression) {
       RootExpression(operation, expression);
     });
+    PredicateSnapshots();
     edges_->Consume(analysis::MethodEntryKey{},
         sequences_.Block(tree_.body), first_child);
     std::size_t pending = 1;

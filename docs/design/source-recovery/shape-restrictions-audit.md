@@ -1,5 +1,30 @@
 # 按用户要求进行的恢复条件审计
 
+## 2026-12-04 可选成员调用前的异常状态
+
+1. **共因。** `220631/NoContentGuidePage.mjs` 的方法 `223684` 在 PC 203
+   查找 `getRectangleById`。保存状态的序列表达式包在成员读取外面。源码树
+   原来先检查谓词的快照赋值，再登记序列与读取的对应关系。连续两次可选调用
+   的 O2 夹具复现同一 `kSnapshot`。调整这两个校验的顺序后，打印层还需
+   保留成员查找前的序列与调用前的另一串保存。
+   [树校验追踪](../../../artifacts/decompile/no-content-flow-detail/traced.trace) ·
+   [父版与原型对照](../../../artifacts/decompile/no-content-repro/matrix.log)。
+2. **近邻。** [API 12/24 行为对照](../../../tests/integration/phased_optional_literal_projection.mjs)
+   核对具名与计算成员、调用返回值的后续属性访问、两个连续快照及普通成员调用。
+   getter、实参、调用和 handler 可分别抛出。测试同时核对接收者、查询次数和
+   handler 看见的先前结果。[语法计划反例](../../../tests/unit/source/optional_statement_test.cc)
+   覆盖守卫之后改写所存方法，以及无实际参数时不可移动的效果。
+3. **适用条件。** 成员查找前的保存移入接收者的逗号表达式，仍先于接收者、键和
+   属性读取。只有非空调用臂前缀可移入首个普通实参，仍晚于查找和空值检查，且早于
+   原实参。调用须通过原始 Reference 对应检查，内部保存的被调函数不允许在前缀中
+   被改写或被闭包观察。零实参继续使用已有的冗余保存证明。
+4. **共同机制。** 树验证沿用 `TreeEdgeFlow::EmbeddedStages` 的原始异常复制与
+   `staged_values`，让谓词快照读取已检查的对应关系。打印与表达式、语句投影共享
+   [空值投影](../../../src/source/nullish_syntax.cc)和已有私有绑定索引，只将两个原始
+   语法序列放入各自执行位置。没有增加图或求解。O2 常量实参的变体已通过快照
+   校验，第二次调用仍可能因保存发生在守卫的两个标量测试之间而拒绝。
+   [常量实参追踪](../../../artifacts/decompile/no-content-simple-trace/simple.log)。
+
 ## 2026-12-04 对象实参条件臂的独立副作用
 
 1. **共因。** `160776/BleImageAnimation.mjs` 的方法 `165309` 在成员查找
