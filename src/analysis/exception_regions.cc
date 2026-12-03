@@ -31,7 +31,7 @@ struct EncodedRegion {
 }
 
 std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
-    const abc::MethodBody& body, const ExceptionFlow& flow, SemanticBudget budget) {
+    const abc::MethodBody& body, const ExceptionFlow& flow, SemanticBudget budget, CatchRegionLayout layout) {
   using Error = CatchRegionError;
   const auto fail = [](Error kind, abc::CodeOffset pc = {}, std::optional<TryId> region = {},
                       std::optional<CatchScope> conflicting_scope = {}) {
@@ -544,10 +544,19 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
         // (including an exit to a loop header outside the protected range).
         // Admit it inside the containing scope and replay all normal entries
         // and exception dispatch below. The parent's full extent is unchanged.
-        if (scope.part == CatchPart::kProtected && region.body.end <= parent.body.end &&
-            region.handler.end > parent.body.end && region.handler.end <= parent.handler.begin &&
-            inert(parent.body.end, region.handler.end))
-          parent.body.end = region.handler.end;
+        if (scope.part == CatchPart::kProtected && region.handler.end > parent.body.end &&
+            region.handler.end <= parent.handler.begin) {
+          if (region.body.end <= parent.body.end && inert(parent.body.end, region.handler.end)) {
+            parent.body.end = region.handler.end;
+          } else if (layout == CatchRegionLayout::kProposeForwarding) {
+            // The inner scope crosses a raw protection boundary. Keep all
+            // original dispatch and use the enlarged extent only as a layout
+            // proposal. A later owner must prove this handler is erased.
+            if (!parent.forwarding_tail) parent.forwarding_tail = parent.body.end;
+            parent.body.end = region.handler.end;
+            result.requires_forwarding = true;
+          }
+        }
         const auto enclosing = range(scope);
         if (region.body.begin < enclosing.begin || region.handler.end > enclosing.end)
           return fail(Error::kCrossingScopes, body.instructions[region.body.begin.value].offset, id, scope);
@@ -659,11 +668,18 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
               : result.regions[scope->region.value].outer_dispatch;
         const auto& actual = node.exception->target;
         if (selected.has_value() != actual.has_value()) return fail(Error::kDispatchMismatch, pc, selected);
-        if (selected && (actual->region != *selected ||
-            actual->handler != result.regions[selected->value].handler_id ||
+        if (selected && actual->region != *selected) {
+          const auto& owner = result.regions[selected->value];
+          if (!owner.forwarding_tail || source < owner.forwarding_tail->value ||
+              source >= owner.body.end.value || owner.outer_dispatch != actual->region)
+            return fail(Error::kDispatchMismatch, pc, selected);
+          // Every actual handler ID and PC was validated against its raw
+          // protection earlier. Still check this instruction's normal arcs.
+        } else if (selected && (actual->handler != result.regions[selected->value].handler_id ||
             actual->handler_pc != body.instructions[
-                result.regions[selected->value].handler.begin.value].offset))
+                result.regions[selected->value].handler.begin.value].offset)) {
           return fail(Error::kDispatchMismatch, pc, selected);
+        }
       }
       for (std::size_t e = 0; e < node.successor_count; ++e) {
         charge();

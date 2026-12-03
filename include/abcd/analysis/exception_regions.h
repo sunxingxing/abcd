@@ -31,6 +31,9 @@ struct CatchRegion {
   std::optional<CatchScope> parent;
   std::optional<TryId> outer_dispatch;
   std::optional<InactiveExceptionRegion> inactive;
+  // The original end of a proposed protected tail. Its projected try must
+  // be erased by a verified route to outer_dispatch before source recovery.
+  std::optional<InstructionId> forwarding_tail;
 };
 struct ExceptionRegions {
   // Indexed by encoded TryId, never reordered to change handler priority.
@@ -41,7 +44,9 @@ struct ExceptionRegions {
   std::vector<std::optional<CatchScope>> scopes;
   std::size_t allocated_bytes = 0;
   std::uint64_t work_units = 0;
+  bool requires_forwarding = false;
 };
+enum class CatchRegionLayout : std::uint8_t { kLexical, kProposeForwarding };
 enum class CatchRegionError : std::uint8_t {
   kBoundary, kHandlerShape, kCrossingScopes, kNormalEntry,
   kDispatchMismatch, kInvalidFlow, kResourceLimit
@@ -61,6 +66,8 @@ struct CatchRegionFailure {
 // Gaps between protected body and handler belong to the surrounding scope,
 // except a trailing back edge within the body or an inert tail required to
 // contain a nested handler. Normal entries and actual dispatch are replayed.
+// kProposeForwarding may also extend a crossing protected range. Its caller
+// must discharge each forwarding_tail before any source layout is published.
 // No inferred finally, shared/typed handlers, dispatcher lowering or code
 // motion. Normal exits still require the common region/AST branch lowering.
 // This is a control-region certificate, not value or source admission.
@@ -68,6 +75,6 @@ struct CatchRegionFailure {
 // sorting/sweeping with the shared byte and work budget.
 [[nodiscard]] std::variant<ExceptionRegions, CatchRegionFailure>
 BuildExceptionRegions(const abc::MethodBody& body, const ExceptionFlow& flow,
-                      SemanticBudget budget = {});
+                      SemanticBudget budget = {}, CatchRegionLayout layout = CatchRegionLayout::kLexical);
 }  // namespace abcd::analysis
 #endif

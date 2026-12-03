@@ -1267,15 +1267,20 @@ class Derivation {
       }
       const bool pure = instruction.effects.exceptional==ExceptionalCompletion::kImpossible &&
           instruction.effects.normal==LanguageEffect::kNone && instruction.effects.before_throw==LanguageEffect::kNone;
-      if (replay_ == CompletionReplay::kAllProtocols && node.phase == ExceptionPhase::kBefore &&
-          loop && !Inside(*loop,n) && !BoundaryTransport(n)) {
+      // A successful lexical pop can separate two native close actions.
+      // Follow its unchanged phases to find the pending completion. The
+      // outcome replay and bound environment verify it separately from copies.
+      const bool scope_exit = replay_ == CompletionReplay::kAllProtocols &&
+          in_.Bound() && IsLexicalScopeExit(instruction);
+      if (!scope_exit && replay_ == CompletionReplay::kAllProtocols &&
+          node.phase == ExceptionPhase::kBefore && loop && !Inside(*loop,n) && !BoundaryTransport(n)) {
         // The ordinary continuation starts before its first computation or
         // decision, even when that operation has no side effects. Leaving a
         // pure producer inside the close would erase the continuation's read.
         // The relation and ownership checks still verify the original cut.
         return {{PendingCompletionKind::kBreak,{},n},incoming.source,incoming,continuation,{},true};
       }
-      q_.Require(pure,CloseEntryError::kContinuation,n);
+      q_.Require(pure || scope_exit,CloseEntryError::kContinuation,n);
       q_.Require(node.successor_count==1,CloseEntryError::kContinuation,n);
       const auto next=node.successors[0].target;
       if(node.phase==ExceptionPhase::kCommit && std::holds_alternative<JumpOperation>(instruction.operation) && loop && !Inside(*loop,next)) {

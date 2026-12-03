@@ -421,6 +421,33 @@ class Proof {
     // conservative is not permission to absorb their effect into IteratorClose.
     return CloseMemberRole::kUnproved;
   }
+  bool LexicalScopeExit(ExceptionNodeId before) {
+    const auto* bound = in_.Bound();
+    if (!bound || replay_ != CompletionReplay::kAllProtocols) return false;
+    const auto commit = commit_[Node(before).instruction.value];
+    if (!commit || Node(*commit).successor_count != 1) return false;
+    const auto& edge = Node(*commit).successors[0];
+    if (edge.kind == ExceptionArcKind::kException) return false;
+    const auto& environments = bound->environments;
+    if (commit->value >= environments.before.size() || edge.target.value >= environments.before.size())
+      return false;
+    const auto unobserved = [&](ExceptionNodeId node) {
+      return node.value < environments.unobserved.size() && environments.unobserved[node.value];
+    };
+    // The environment owner already discharged the actual Commit edge.
+    // A local pop leads to its original parent, or to a continuation with
+    // no frame observer. A demand-only path must still supply the popped frame.
+    if (const auto current = environments.before[commit->value]) {
+      const auto* id = std::get_if<EnvironmentId>(&*current);
+      const auto* frame = id ? environments.environments.Find(*id) : nullptr;
+      return frame && (environments.before[edge.target.value] == frame->parent ||
+                       unobserved(edge.target));
+    }
+    const auto& demand = environments.demand;
+    return demand && commit->value < demand->local_pops.size() &&
+        unobserved(*commit) && unobserved(edge.target) &&
+        demand->local_pops[commit->value].value_or(0) > 0;
+  }
   void RefineMembers(CloseCompletionRegion& r) {
     q_.Require(r.outcomes.has_value());
     // Complete entry coverage and the independent relational replay establish
@@ -437,6 +464,9 @@ class Proof {
         case CloseEventKind::kResultCheck:m.role=CloseMemberRole::kResultCheck;break;
         case CloseEventKind::kScalar:m.role=CloseMemberRole::kScalar;break;
         case CloseEventKind::kReturnAwait:m.role=CloseMemberRole::kReturnAwait;break;
+        case CloseEventKind::kLexicalScopeExit:
+          if (LexicalScopeExit(*before)) m.role = CloseMemberRole::kLexicalScopeExit;
+          break;
         case CloseEventKind::kOther:break;
       }
     }

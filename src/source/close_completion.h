@@ -57,7 +57,7 @@ struct CloseObligationResult {
 // missing. No mask from this diagnostic result authorizes elimination.
 enum class CloseMemberRole : std::uint8_t {
   kScalar, kCatch, kReturnRead, kReturnCall, kResultCheck, kCompletion, kUnproved,
-  kComparison, kInfeasible, kReturnAwait
+  kComparison, kInfeasible, kReturnAwait, kLexicalScopeExit
 };
 struct CloseMember {
   analysis::ExceptionNodeId node;

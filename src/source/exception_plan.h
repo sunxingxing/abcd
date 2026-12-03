@@ -57,7 +57,8 @@ struct ExceptionPlanFailure {
 // separately. The grant covers simultaneous additional results and scratch.
 [[nodiscard]] std::variant<ExceptionPlan, ExceptionPlanError, ExceptionPlanFailure> BuildExceptionPlan(
     const abc::MethodBody& body, const analysis::ValueProgram& graph,
-    const analysis::PhasedControlInput& input, analysis::SemanticBudget budget = {});
+    const analysis::PhasedControlInput& input, analysis::SemanticBudget budget = {},
+    analysis::CatchRegionLayout layout = analysis::CatchRegionLayout::kLexical);
 [[nodiscard]] std::variant<std::uint64_t, ExceptionPlanError> VerifyExceptionPlan(
     const abc::MethodBody& body, const analysis::ValueProgram& graph,
     const analysis::PhasedControlInput& input, const ExceptionPlan& plan,

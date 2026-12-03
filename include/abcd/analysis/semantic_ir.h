@@ -246,6 +246,18 @@ struct SemanticInstruction {
   // original bytecode provenance when an owning transformation supplied it.
   std::optional<abc::CodeOffset> origin;
 };
+// A scope exit changes the current frame without touching its cells, the
+// pending value or user code. Consumers still prove the frame transition
+// and its position in the original control flow.
+[[nodiscard]] inline bool IsLexicalScopeExit(const SemanticInstruction& instruction) {
+  const auto& effects = instruction.effects;
+  return std::holds_alternative<PopEnvironment>(instruction.operation) &&
+      effects.normal == (LanguageEffect::kEnvironmentRead | LanguageEffect::kEnvironmentWrite) &&
+      effects.before_throw == LanguageEffect::kNone &&
+      effects.exceptional == ExceptionalCompletion::kImpossible &&
+      effects.normal_registers.read_count == 0 && !effects.normal_registers.range &&
+      !effects.normal_registers.write;
+}
 struct SemanticMethod {
   std::vector<SemanticInstruction> instructions;
   NormalFlow flow;
