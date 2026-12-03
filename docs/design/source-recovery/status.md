@@ -5,6 +5,34 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内 3210827 · 只保留已证成的分相条件链接（2026-12-03）
+
+- `queryRecentDock`（3212413）在 `DiscoverPhasedPhiSelections` 进入条件链索引时，
+  为 637 个分相块申请 45,864 字节，余 32,924 字节。真实块中仅 9 个分支 Commit
+  符合候选前提，初始遍历只生成 3 个链接。
+- [条件链发现](../../../src/source/phased_selections.cc) 从首次已证链接起，按原
+  `WorkBlockId` 保留 32 位链接索引，链接、路径与前缀由原预算分配器跟踪。内层组合
+  先试探写链接，验证失败移除尾项、清除索引并回退试探事件。成功的分支仍保留原始
+  shared-arm、Phi 与效果顺序。全部 `consider` 结束后销毁链接及原索引，嵌套证明
+  继续消费已发布的区域，沿用原图和独立的作用域复验。
+- `phased_condition_links_scale_test` 在两版本都通过 AND/OR 各 200/201/400/800
+  个输入的原始选择、源码验证和规模上界。模块选区、作用域逃逸反例、异常阶段及
+  分相组合回归一致。源码行为对照在两版本分别通过 78,624 个条件调用、2,912 个
+  保留输入、7,456 个祖先调用、5,280 个实参顺序用例，以及 sealed reference 夹具。
+- 两个 8 worker 定向的 16 条清单、声明、阶段计数一致。3212413 越过条件链接，
+  在 `IndexPhasePredicateOwners` 的独立谓词索引继续触发内存限制。该记录仍拒绝。
+
+[真实申请](../../../artifacts/decompile/repo-evaluation-3212413-selection-charge/charge.log) ·
+[候选密度](../../../artifacts/decompile/repo-selection-link-census-afaa/probe.stderr) ·
+[定向对照](../../../artifacts/decompile/repo-condition-links-f5fa/summary.json) ·
+[后续首拒](../../../artifacts/decompile/repo-evaluation-3212413-sparse-links/next-throw.log)
+
+- 主线 8 worker 对照 6,646 条记录，所有清单、阶段调用计数与复验次数一致，
+  6,559 份既有源码及两类位置映射逐字节一致。仓内整页包单轮墙钟
+  63.050→62.798 秒，阶段独占线程 CPU 118.806→119.106 秒，峰值 RSS
+  312,754,176→317,489,152 字节。两项 SDK 捕获值及阶段默认参数测试通过。
+  [主线整包](../../../artifacts/decompile/root-compact-condition-links-f5fa796d/summary.json)
+
 ## 外部 f1099/102995 · 组合重放借用已封闭的成员引用（2026-12-03）
 
 - `MonitorHiLinkServiceResponse.processCallbackMessage`（103303）在原 PC 645
