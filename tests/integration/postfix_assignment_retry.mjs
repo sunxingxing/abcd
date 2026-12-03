@@ -59,6 +59,77 @@ function observe(run, input, options) {
   }
 }
 
+function observeConditionalPostfix(factory, value, failure) {
+  const events = [], marker = {};
+  const step = (name, result) => {
+    events.push(name);
+    if (name === failure) throw marker;
+    return result;
+  };
+  const owner = {
+    get next() {
+      return step('getter', function (argument) {
+        assert.equal(this, owner);
+        return step('invoke', argument);
+      });
+    },
+  };
+  const initial = value === 'coercible' ? {[Symbol.toPrimitive]() {
+    // Argument evaluation may change the property after its original read.
+    if (failure === 'replace') Object.defineProperty(owner, 'next', {
+      value(argument) { assert.equal(this, owner); return step('replacement', argument); },
+    });
+    return step('convert', 4n);
+  }} : value;
+  const choose = (argument, old) => step('select', {argument, old});
+  const key = () => step('key', 'next');
+  const run = factory(owner, choose, initial, key);
+  for (const [argument, enabled] of [[1, false], [2, true], [3, false], [4, true]]) {
+    try { events.push(['return', run(argument, enabled)]); }
+    catch (error) {
+      assert.ok(error === marker || error instanceof TypeError);
+      events.push(['throw', error === marker ? 'marker' : error.name]);
+    }
+  }
+  return events;
+}
+
+async function compareConditionalPostfix(scratch) {
+  const variants = [
+    ['named', 'owner.next', 'index++'],
+    ['indexed', 'owner[key()]', 'index--'],
+  ];
+  let comparisons = 0;
+  for (const [name, callee, update] of variants) {
+    const source = `export function run(owner, choose, initial, key) {
+      let index = initial;
+      return (argument, enabled) => ${callee}(enabled ? choose(argument, ${update}) : argument);
+    }`;
+    const {run: original} = await asModule(source);
+    const input = join(scratch, `selected-${name}.js`);
+    writeFileSync(input, source);
+    for (const api of [12, 24]) for (const opt of [0, 2]) {
+      const label = `selected-${name}-API${api}-O${opt}`;
+      const output = join(scratch, label);
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
+        `--opt-level=${opt}`, `--output=${output}.abc`, input]);
+      execFileSync(engine, [`${output}.abc`, output, '--debug-artifacts', '--workers', '8']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${label}: ${JSON.stringify(record?.source_failure)}`);
+      const {run: actual} = await asModule(readFileSync(join(output, record.source)));
+      for (const value of [-0, 2n, '5', 'coercible', Symbol('invalid numeric input')]) {
+        for (const failure of ['', 'key', 'getter', 'convert', 'select', 'invoke', 'replace']) {
+          assert.deepEqual(observeConditionalPostfix(actual, value, failure),
+            observeConditionalPostfix(original, value, failure), `${label} ${failure}`);
+          ++comparisons;
+        }
+      }
+    }
+  }
+  return comparisons;
+}
+
 const scratch = mkdtempSync(join(process.cwd(), 'abcd-postfix-assignment-retry-'));
 let compared = 0;
 try {
@@ -103,6 +174,7 @@ try {
     assert.notDeepEqual(observe(mutated, 'coercible', {replace: true}), observe(original, 'coercible', {replace: true}));
   }
   console.log(`${compared} postfix and assignment rollback comparisons`);
+  console.log(`${await compareConditionalPostfix(scratch)} conditional postfix comparisons`);
 } finally {
   rmSync(scratch, {recursive: true, force: true});
 }
