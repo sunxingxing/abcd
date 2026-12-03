@@ -5,6 +5,24 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 启动器 DeleteNotificationMaintenance · 异常范围交叠（2026-12-04）
+
+- `6163416` 尚拒绝。方法 `6163823` 的区域 4 从 PC 180 开始，
+  与区域 5 的保护范围 PC 69–394 交叠。现有调试诊断保留实际失败 PC
+  以及冲突范围所属的 `TryId` 和保护体/handler 类型。
+  [原范围与冲突](../../../artifacts/decompile/delete-notification/layout.log)。
+- 区域 5 的 handler 保留异常载荷，恢复寄存器及词法帧后转发区域 8。
+  裁剪被覆盖的范围会暴露 PC 263 → 152 的循环回边。保留原边和转发路径的
+  隔离布局探针通过此门，随后发现 PC 409 的词法帧退出应在内层关闭之后、
+  外层关闭之前执行。原程序的这段普通续接尚缺可发布的控制归属。
+  [前置分析](shape-restrictions-audit.md#2026-12-04-异常范围交叠和迭代器关闭续接)。
+- [6 项定向测试](../../../artifacts/decompile/delete-notification/layout-witness/build.log)
+  覆盖交叠、正常边误入、失败证据往返及现有清理恢复。
+  [8 worker 整包](../../../artifacts/decompile/delete-notification/layout-witness/launcher-compare.log)
+  的 5,719 份源码、两类位置映射、全部声明和元数据逐字节一致。
+  只有 `6163416` 的失败详情变化。构图及求解次数一致，墙钟单轮
+  21.000 → 20.423 秒，峰值 RSS 482,770,944 → 478,593,024 字节。
+
 ## 启动器 ScreenLockVc · 实参选择链复验（2026-12-04）
 
 - `5865097` 完整恢复。方法 `5865252` 的 PC 580 消费三段顺序执行的可选

@@ -54,12 +54,19 @@ struct ExceptionExitEvidence {
       continuation_pc, continuation_working_pc;
   bool operator==(const ExceptionExitEvidence&) const = default;
 };
+struct ExceptionLayoutEvidence {
+  std::optional<abc::CodeOffset> pc;
+  abc::CodeOffset working_pc;
+  std::optional<analysis::CatchScope> conflicting_scope;
+  bool operator==(const ExceptionLayoutEvidence&) const = default;
+};
 // Original and working boundaries are separate; absent provenance is not PC 0.
 struct ExceptionRegionEvidence {
   analysis::TryId region;
   std::optional<abc::CodeOffset> body_pc, handler_pc;
   abc::CodeOffset working_body_pc, working_handler_pc;
   std::optional<std::array<ExceptionExitEvidence,2>> exits;
+  std::optional<ExceptionLayoutEvidence> layout;
   bool operator==(const ExceptionRegionEvidence&) const = default;
 };
 } // namespace abcd::source

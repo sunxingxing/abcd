@@ -1,5 +1,23 @@
 # 按用户要求进行的恢复条件审计
 
+## 2026-12-04 异常范围交叠和迭代器关闭续接
+
+1. [首个拒绝](../../../artifacts/decompile/delete-notification/layout.log)来自原表区域 4 与 5 的保护范围。
+   在交叠处区域 4 先匹配。区域 5 的同载荷 rethrow [转发到区域 8](../../../artifacts/decompile/delete-notification/forwarding.log)，
+   该路径带原始寄存器和词法帧处理。出函数清理的既有证明只涵盖有效目的地为 caller 的情形。
+2. [裁剪探针](../../../artifacts/decompile/delete-notification/trim-entry.log)记录 PC 263 → 152
+   从后段回到前段内部。无捕获的[嵌套迭代器控制组](../../../artifacts/decompile/delete-notification/fixtures.log)
+   在 O0/O2 完整。SDK 的闭包捕获近邻停在更早的环境续期义务，独立精简复现仍待补齐。
+3. [保留原异常边的布局实验](../../../artifacts/decompile/delete-notification/widened-trace.log)
+   通过布局与关闭端口推导。在[循环归属](../../../artifacts/decompile/delete-notification/widened-loop.log)
+   中，内层关闭后的 PC 409 位于两层自然循环之外，原逻辑尝试把它放在内层循环的
+   直接外层。PC 409 是环境弹栈，后面还需要外层关闭。把弹栈纳入内层关闭的
+   [对照实验](../../../artifacts/decompile/delete-notification/widened-pop.log)在效果覆盖处拒绝。
+   这些探针只用于定位。
+4. 同载荷转发由 `AnalyzeExceptionForwarding` 证明，关闭顺序和关闭异常由已有关联端口
+   证明。后续需要在这两个证明之间保留原激活、寄存器、词法帧和转发的关联，
+   并使原关闭后续接留在正确的循环作用域。此轮只发布失败证据的传递。
+
 ## 2026-12-04 实参选择链复验
 
 1. [规划与复验探针](../../../artifacts/decompile/screenlock-vc/routes.log)显示，选择

@@ -66,6 +66,8 @@ void NestedHandlerExit(abc::ProfileId profile, bool split, bool written_extent, 
   if (ordered) {
     const auto* failure = std::get_if<CatchRegionFailure>(&inferred);
     test::Check(failure && failure->kind == CatchRegionError::kCrossingScopes && failure->region == TryId{0});
+    test::Check(failure->pc == abc::CodeOffset{kInnerTry} &&
+        failure->conflicting_scope == CatchScope{{1}, CatchPart::kProtected});
     return;
   }
   const auto* regions = std::get_if<ExceptionRegions>(&inferred);
