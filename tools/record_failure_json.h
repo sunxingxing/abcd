@@ -19,6 +19,8 @@ namespace abcd::tools {
 void DescribeRecordFailure(const source::RecordSourceResult& result,
                            nlohmann::json& record);
 void DescribeModuleContextFailure(const source::RecordModuleFailure&, nlohmann::json&);
+void WriteRecordSpan(std::ostream&, const source::GeneratedSpan&,
+                     std::optional<abc::EntityOffset> method = {});
 void WriteRecordMethodSpans(std::ostream&, std::span<const source::MethodGeneratedSpan>,
                            std::optional<abc::EntityOffset> method = {});
 void WriteExportDiagnostic(const nlohmann::json& value);

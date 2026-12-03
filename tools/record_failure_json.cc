@@ -16,7 +16,9 @@
 #include "../src/source/tree_failure_json.h"
 #include "../src/source/evaluation_failure_json.h"
 
+#include <charconv>
 #include <iostream>
+#include <limits>
 #include <mutex>
 #include <type_traits>
 
@@ -221,6 +223,38 @@ bool RecordFailureIsFatal(const source::RecordSourceResult& result,
   return failure && failure->kind == source::RecordProgramError::kAllocationFailure;
 }
 
+void WriteRecordSpan(std::ostream& output, const source::GeneratedSpan& span,
+                     std::optional<abc::EntityOffset> method) {
+  // These rows contain only unsigned coordinates and a closed enum of ASCII
+  // identifiers. Stream the same sorted keys without allocating a JSON tree
+  // per span. Decimal conversion must not depend on the stream locale or flags.
+  const auto number = [&](std::uint64_t value) {
+    char digits[std::numeric_limits<std::uint64_t>::digits10 + 1];
+    const auto end = std::to_chars(digits, digits + sizeof(digits), value).ptr;
+    output.write(digits, end - digits);
+  };
+  const auto position = [&](const source::GeneratedPosition& point) {
+    output << '[';
+    number(point.byte);
+    output << ',';
+    number(point.line);
+    output << ',';
+    number(point.column);
+    output << ']';
+  };
+  output << "{\"begin\":";
+  position(span.begin);
+  output << ",\"end\":";
+  position(span.end);
+  if (method) {
+    output << ",\"method\":";
+    number(method->value);
+  }
+  output << ",\"origin_kind\":\"" << source::SpanOriginName(span.origin) << "\",\"pc\":";
+  number(span.pc.value);
+  output << '}';
+}
+
 void WriteRecordMethodSpans(std::ostream& output, std::span<const source::MethodGeneratedSpan> spans,
                            std::optional<abc::EntityOffset> method) {
   output << '[';
@@ -229,11 +263,7 @@ void WriteRecordMethodSpans(std::ostream& output, std::span<const source::Method
     if (method && mapped.method != *method) continue;
     if (comma) output << ',';
     comma = true;
-    const auto& span = mapped.span;
-    output << nlohmann::json{{"method", mapped.method.value}, {"pc", span.pc.value},
-        {"origin_kind", source::SpanOriginName(span.origin)},
-        {"begin", {span.begin.byte, span.begin.line, span.begin.column}},
-        {"end", {span.end.byte, span.end.line, span.end.column}}};
+    WriteRecordSpan(output, mapped.span, mapped.method);
   }
   output << ']';
 }

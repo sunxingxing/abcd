@@ -2,6 +2,8 @@
 
 #include <cstdlib>
 #include <iostream>
+#include <limits>
+#include <sstream>
 
 namespace {
 void Check(bool value) {
@@ -11,6 +13,20 @@ void Check(bool value) {
 
 int main() {
   using namespace abcd;
+  for (const auto origin : {source::SpanOrigin::kInstruction, source::SpanOrigin::kAwaitProtocol}) {
+    const source::GeneratedSpan span{{42}, {0, 1, 0},
+        {std::numeric_limits<std::size_t>::max(), 21, 37}, origin};
+    nlohmann::json row{{"begin", {0, 1, 0}}, {"end", {span.end.byte, 21, 37}},
+                       {"origin_kind", source::SpanOriginName(origin)}, {"pc", 42}};
+    std::ostringstream entry, methods;
+    entry << std::hex;
+    tools::WriteRecordSpan(entry, span);
+    Check(entry.str() == row.dump());
+    const source::MethodGeneratedSpan mapped[] = {{{11}, span}, {{12}, span}};
+    tools::WriteRecordMethodSpans(methods, mapped, abc::EntityOffset{12});
+    row["method"] = 12;
+    Check(methods.str() == "[" + row.dump() + "]");
+  }
   const auto non_executable = analysis::NonExecutable(abc::Opcode::kJSTRICTEQZ_IMM8);
   Check(non_executable.has_value());
   source::RouteFailure branch{source::RouteFailureClass::kUnproved, source::ValueRouteError::kTreeStage, abc::CodeOffset{0}};
