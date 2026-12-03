@@ -131,6 +131,23 @@ auto Run(std::size_t count, bool copies = false, bool split = false,
     changed = plan; changed.guarded_reads.front().success = graph.ops[pair.read.value].block; rejected(changed);
     changed = plan; changed.operations[pair.guard.value].kind = EvaluationKind::kCellGuard; rejected(changed);
     changed = plan; changed.operations[pair.read.value].consumer = graph.ops[pair.guard.value].first_use; rejected(changed);
+    if (count == 1) {
+      // A valid operation ID inside the tree cannot claim its own replay.
+      changed = plan; changed.phase_reference_replays = {pair.read}; rejected(changed);
+      const auto root = plan.checked_compositions.front();
+      changed = plan; changed.phase_reference_replays = {root, root}; rejected(changed);
+      changed = plan;
+      changed.phase_compositions = {root};
+      changed.phase_reference_replays = {root};
+      bool ambiguous = false;
+      try {
+        // Root classification precedes the coverage allocation. Giving both
+        // proof domains the same mark fails even without allocation space.
+        TreeCheckBudget no_storage({0});
+        (void)VerifyPhaseCompositions(graph, changed, no_storage);
+      } catch (EvaluationError error) { ambiguous = error == EvaluationError::kOrder; }
+      test::Check(ambiguous);
+    }
     auto wrong = graph;
     for (auto& exit : wrong.exceptional_exits) if (exit.op == pair.guard) exit.handler.reset();
     test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(wrong, plan)));

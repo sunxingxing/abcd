@@ -422,7 +422,8 @@ class Composition {
       // Reference, not only an argument of that Reference. Canonical use
       // identity (including the explicit receiver) and the same ordered/catch
       // equations above prove the native base read is evaluated once.
-      if (property && checked && (!transitive_ || mode == Mode::kVerify || seed_[consumer.value])) {
+      if (property && (checked || replay_references_) &&
+          (!transitive_ || mode == Mode::kVerify || seed_[consumer.value])) {
         const auto placement = Placement(*property);
         repaired |= placement.kind == EvaluationKind::kInline && placement.consumer == op.first_use;
       }
@@ -467,7 +468,8 @@ class Composition {
       // A complete later argument may already own all of its operands.
       // Keep the interval proof available for a retained member Reference
       // even when this pass did not need to add an inline edge.
-      const bool suffix = valid_[i] && transitive_ && !checked_mode_ && seed_[i] &&
+      const bool ordinary = !checked_mode_ || replay_references_;
+      const bool suffix = valid_[i] && transitive_ && ordinary && seed_[i] &&
           selection_[i] && Next(begin_[i]).kind == Stop::Kind::kMerge;
       // Draft subtrees remain at their original execution sites until the
       // selection proof joins their ordered intervals into a native call.
@@ -486,9 +488,10 @@ class Composition {
       // An inline Reference may be consumed by a comparison, another
       // operand, or a phi input. Publish its verified execution root where
       // the propagated repair is owned, even when that root is not a call.
-      const bool owns_repair = NativeField(id) || (checked_mode_
-          ? OwnsCheckedTree(id)
-          : transitive_ ? repaired_[i] || (seed_[i] && selection_[i]) : selection_[i]);
+      const bool owns_reference = ordinary &&
+          (transitive_ ? repaired_[i] || (seed_[i] && selection_[i]) : selection_[i]);
+      const bool owns_repair = NativeField(id) || owns_reference ||
+          (checked_mode_ && OwnsCheckedTree(id));
       // An earlier pass can already own every key/RHS operand. The missing
       // publication is then the native construction itself. StagedProjections
       // still submits its entire field interval to PublishStagedObjectOperands.
@@ -573,7 +576,8 @@ class Composition {
   // Retain earlier proofs only for roots outside the accepted inline trees.
   // Both inputs are sorted. A root re-proved in this pass also counts as
   // covered, so it is emitted exactly once from the new roots.
-  std::vector<OpId> MergeRoots(std::span<const OpId> published, std::vector<OpId> roots) {
+  std::vector<OpId> MergeRoots(std::span<const OpId> published, std::vector<OpId> roots,
+      std::span<const OpId> preserve = {}) {
     if (published.empty()) return roots;
     std::vector<OpId> result;
     Require(roots.size() <= std::numeric_limits<std::size_t>::max() - published.size());
@@ -582,7 +586,11 @@ class Composition {
     budget_.Admit(result.capacity() - capacity, sizeof(OpId));
     auto next = roots.begin();
     for (const auto old : published) {
-      budget_.Step(); if (Covers(old)) continue;
+      budget_.Step();
+      if (Covers(old)) {
+        budget_.Step(std::bit_width(preserve.size()));
+        if (!std::binary_search(preserve.begin(), preserve.end(), old)) continue;
+      }
       while (next != roots.end() && *next < old) { budget_.Step(); result.push_back(*next++); }
       result.push_back(old);
     }
@@ -635,8 +643,10 @@ class Composition {
     } else if (checked_mode_ && reference == ReferenceProof::kEarlierArgument) {
       Require(checked_tree_[root.value]);
     } else {
-      Require(NativeField(root) || (checked_mode_ ? OwnsCheckedTree(root) :
-          selection_[root.value] != 0 || (!repaired_.empty() && repaired_[root.value])));
+      const bool ordinary = !checked_mode_ || replay_references_;
+      const bool owns_reference = ordinary &&
+          (selection_[root.value] != 0 || (!repaired_.empty() && repaired_[root.value]));
+      Require(NativeField(root) || owns_reference || (checked_mode_ && OwnsCheckedTree(root)));
     }
     return nodes_;
   }
@@ -1415,6 +1425,11 @@ static bool ComposePhasePass(const ValueProgram& graph, EvaluationPlan& plan, Tr
     Composition proof(graph, plan, budget, false, transitive, nullptr, native_fields);
     proof.ReplayReferences(replay_references);
     roots = proof.Build(edges);
+    if (replay_references && !plan.checked_compositions.empty() &&
+        std::any_of(roots.begin(), roots.end(), [&](OpId root) {
+          budget.Step(std::bit_width(plan.checked_compositions.size()) + 1);
+          return std::binary_search(plan.checked_compositions.begin(), plan.checked_compositions.end(), root);
+        })) roots.clear();
     proof.Account();
     if (!roots.empty()) {
       // A completed earlier argument can now carry its independent selections
@@ -1428,6 +1443,8 @@ static bool ComposePhasePass(const ValueProgram& graph, EvaluationPlan& plan, Tr
         budget.Step(roots.size());
         std::copy(roots.begin(), roots.end(), replays.begin());
       }
+      if (!plan.phase_reference_replays.empty())
+        replays = proof.MergeRoots(plan.phase_reference_replays, std::move(replays), plan.checked_compositions);
       roots = proof.MergeRoots(plan.phase_compositions, std::move(roots));
     }
   }
@@ -1484,7 +1501,8 @@ static bool ComposePhasePass(const ValueProgram& graph, EvaluationPlan& plan, Tr
         plan.operations[id.value] = {EvaluationKind::kElidedPure, {}, {}};
       }
     }
-    if (replay_references) plan.phase_reference_replays = std::move(replays);
+    if (replay_references || !plan.phase_reference_replays.empty())
+      plan.phase_reference_replays = std::move(replays);
     return true;
   }
   if (!staged.empty()) {
@@ -1495,12 +1513,24 @@ static bool ComposePhasePass(const ValueProgram& graph, EvaluationPlan& plan, Tr
   else plan.phase_compositions=std::move(previous);
   return false;
 }
-static bool HasUnmetReference(const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget) {
+static bool HasUnmetReference(const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget,
+    bool* checked_operand = nullptr) {
   bool unmet = false;
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     budget.Step(); const OpId call{static_cast<std::uint32_t>(i)};
-    if (const auto property = MemberProperty(graph, plan, call))
-      unmet |= !MemberReferenceInline(graph, plan, call, *property);
+    const auto property = MemberProperty(graph, plan, call);
+    if (!property || MemberReferenceInline(graph, plan, call, *property)) continue;
+    unmet = true;
+    if (!checked_operand || *checked_operand) continue;
+    const auto& operation = graph.ops[i];
+    for (std::uint32_t offset = 0; offset < operation.use_count; ++offset) {
+      budget.Step();
+      const UseId use{operation.first_use.value + offset};
+      const auto role = graph.uses[use.value].role;
+      if (role != OperandRole::kArgument && role != OperandRole::kReceiver) continue;
+      const auto producer = EvaluationProducer(graph, plan, use);
+      if (producer && GuardedInput(plan, *producer)) { *checked_operand = true; break; }
+    }
   }
   return unmet;
 }
@@ -1550,30 +1580,45 @@ void ComposeNativeLiteralFields(const ValueProgram& graph, EvaluationPlan& plan,
     break;
   }
 }
+static bool ComposeCheckedPass(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
+    bool transitive, bool replay_references = false);
 bool ComposeNestedPhaseReferences(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget) {
   // A nested call kept as a predicate prefix is just as much an operand of
   // the enclosing expression as an inline call. Replay its sealed interval.
+  bool checked_operand = false;
   if (plan.phase_selection_placement == PhaseSelectionPlacement::kStatements ||
       !std::any_of(plan.phase_selections.begin(), plan.phase_selections.end(), [&](const auto& selection) {
         budget.Step();
         const auto* reference = std::get_if<PhaseCallReference>(&selection.owner);
         return reference && (BeforeLogicalFusion(graph, plan, reference->call.value).kind == EvaluationKind::kInline ||
             plan.phase_prefixes[reference->call.value]);
-      }) || !HasUnmetReference(graph, plan, budget)) return false;
+      }) || !HasUnmetReference(graph, plan, budget, plan.guarded_reads.empty() ? nullptr : &checked_operand)) return false;
+  // This existing late traversal already replays the sealed nested calls.
+  // It can check captured reads in the same event equations, while retaining
+  // ordinary reference roots that consume no checked read.
+  if (checked_operand) {
+    const auto before = budget.ActiveBytes();
+    if (ComposeCheckedPass(graph, plan, budget, true, true)) return true;
+    // The failed proposal restores all placements. Its local scratch is
+    // gone before legacy replay, but its already completed work still counts.
+    budget.Release(budget.ActiveBytes() - before);
+  }
   return ComposePhasePass(graph, plan, budget, true, true);
 }
-static void ComposeCheckedPass(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget, bool transitive) {
+static bool ComposeCheckedPass(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
+    bool transitive, bool replay_references) {
   std::vector<std::pair<OpId, UseId>> edges;
   budget.Admit(graph.ops.size(), sizeof(std::pair<OpId, UseId>)); edges.reserve(graph.ops.size());
   budget.Admit(edges.capacity() - graph.ops.size(), sizeof(std::pair<OpId, UseId>));
-  std::vector<OpId> roots;
+  std::vector<OpId> roots, replays;
   std::optional<std::vector<OpId>> remaining_regular;
   PendingCheckedArguments pending;
   bool discover_selections = false;
   const auto before = budget.ActiveBytes();
   {
     Composition proof(graph, plan, budget, true, transitive);
-    roots = proof.Build(edges, transitive ? &pending : nullptr);
+    proof.ReplayReferences(replay_references);
+    roots = proof.Build(edges, transitive && !replay_references ? &pending : nullptr);
     // An unsuccessful fallback keeps the earlier located refusal.
     if (!transitive) proof.Failures(plan.checked_failures);
     proof.Account();
@@ -1584,6 +1629,13 @@ static void ComposeCheckedPass(const ValueProgram& graph, EvaluationPlan& plan, 
       discover_selections = std::any_of(roots.begin(), roots.end(), [&](OpId root) {
         budget.Step(); return proof.ExposesReferenceSelection(root);
       });
+      if (replay_references) {
+        budget.Array(replays, roots.size());
+        budget.Step(roots.size());
+        std::copy(roots.begin(), roots.end(), replays.begin());
+      }
+      if (!plan.phase_reference_replays.empty())
+        replays = proof.MergeRoots(plan.phase_reference_replays, std::move(replays));
       roots = proof.MergeRoots(plan.checked_compositions, std::move(roots));
       if (std::any_of(plan.phase_compositions.begin(), plan.phase_compositions.end(), [&](OpId root) {
             budget.Step(); return proof.Covers(root);
@@ -1594,9 +1646,9 @@ static void ComposeCheckedPass(const ValueProgram& graph, EvaluationPlan& plan, 
   // or a subsequent pass. Candidate outputs and located refusals still do.
   const auto retained = (transitive ? 0 : Storage(plan.checked_failures)) +
       (remaining_regular ? Storage(*remaining_regular) : 0) +
-      Storage(roots) + Storage(pending.suffixes) + Storage(pending.earlier);
+      Storage(roots) + Storage(replays) + Storage(pending.suffixes) + Storage(pending.earlier);
   budget.Release(budget.ActiveBytes() - before - retained);
-  if (roots.empty()) return;
+  if (roots.empty()) return false;
   std::vector<OpEvaluation> original;
   budget.Admit(edges.size(), sizeof(OpEvaluation)); original.reserve(edges.size());
   budget.Admit(original.capacity() - edges.size(), sizeof(OpEvaluation));
@@ -1630,12 +1682,15 @@ static void ComposeCheckedPass(const ValueProgram& graph, EvaluationPlan& plan, 
     // proof. Independent roots (including separately checked literal regions)
     // retain their ownership. No root is removed on a failed proposal.
     if (remaining_regular) plan.phase_compositions = std::move(*remaining_regular);
-    return;
+    if (replay_references || !plan.phase_reference_replays.empty())
+      plan.phase_reference_replays = std::move(replays);
+    return true;
   }
   // Rejected selection replay publishes no replacement ownership or storage.
   budget.Release(budget.ActiveBytes() - before_replay);
   for (std::size_t i = 0; i < edges.size(); ++i) { budget.Step(); plan.operations[edges[i].first.value] = original[i]; }
   plan.checked_compositions = std::move(previous);
+  return false;
 }
 void ComposeCheckedCalls(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget) {
   if (plan.flow != EvaluationFlow::kPhased || plan.guarded_reads.empty()) return;
@@ -1680,6 +1735,23 @@ std::vector<std::uint8_t> VerifyPhaseCompositions(const ValueProgram& graph, con
     return VerifyResultSavedEvaluation(graph, plan, budget);
   }
   Require(plan.flow == EvaluationFlow::kPhased);
+  // A replay mark selects one verification domain. Shared literal coverage
+  // may allow a root in both lists, but cannot justify counting its one
+  // replay mark twice or borrowing a different root's mark.
+  auto ordinary_root = plan.phase_compositions.begin();
+  auto checked_root = plan.checked_compositions.begin();
+  const auto matches = [&](auto& next, auto end, OpId root) {
+    while (next != end && *next < root) { budget.Step(); ++next; }
+    return next != end && *next == root;
+  };
+  for (std::size_t i = 0; i < plan.phase_reference_replays.size(); ++i) {
+    budget.Step();
+    const auto root = plan.phase_reference_replays[i];
+    Require(!i || plan.phase_reference_replays[i - 1] < root);
+    const bool ordinary = matches(ordinary_root, plan.phase_compositions.end(), root);
+    const bool checked = matches(checked_root, plan.checked_compositions.end(), root);
+    Require(ordinary != checked);
+  }
   budget.Array(mask, graph.ops.size());
   std::vector<std::optional<UseId>> prefix_ends;
   std::vector<std::optional<WorkBlockId>> joins;
@@ -1708,21 +1780,19 @@ std::vector<std::uint8_t> VerifyPhaseCompositions(const ValueProgram& graph, con
     Require(root.value < graph.ops.size() && (!i || plan.phase_compositions[i - 1] < root));
     const auto cut = prefix_ends.empty() ? std::nullopt : prefix_ends[root.value];
     const auto observations = cut ? std::span(joins) : std::span<std::optional<WorkBlockId>>{};
-    const bool reuse = replay != plan.phase_reference_replays.end() && *replay == root;
-    if (reuse) ++replay;
-    proof.ReplayReferences(reuse);
+    proof.ReplayReferences(matches(replay, plan.phase_reference_replays.end(), root));
     for (const auto node : proof.Verify(root, observations, cut, reference_proof(root))) {
       budget.Step(); Require(!mask[node.value]); mask[node.value] = 1;
       MarkCellPostfixMembers(graph, plan, node, mask, budget);
     }
   }
-  Require(replay == plan.phase_reference_replays.end());
   proof.VerifyArraySpans();
   proof.MaskLiteralMembers(mask);
   verify_earlier_arguments([&](OpId root) { proof.VerifyEarlierArgument(root, prefix_ends); });
   proof.Account();
   if (!plan.checked_compositions.empty()) {
     Composition checked(graph, plan, budget, true, true);
+    replay = plan.phase_reference_replays.begin();
     for (std::size_t i = 0; i < plan.checked_compositions.size(); ++i) {
       budget.Step(); const auto root = plan.checked_compositions[i];
       Require(root.value < graph.ops.size() && (!i || plan.checked_compositions[i - 1] < root));
@@ -1733,6 +1803,7 @@ std::vector<std::uint8_t> VerifyPhaseCompositions(const ValueProgram& graph, con
       // this proof owns its checked RHS. Overlap is justified by the same
       // verified literal owner, never by a second execution of the subtree.
       const auto covered = [&](OpId id) { return literal && mask[literal->value] && proof.LiteralOwner(id) == literal; };
+      checked.ReplayReferences(matches(replay, plan.phase_reference_replays.end(), root));
       for (const auto node : checked.Verify(root, observations, cut, reference_proof(root))) {
         budget.Step();
         const auto enclosing = node.value < plan.literal_fields.members.size() ? plan.literal_fields.members[node.value] : std::nullopt;
