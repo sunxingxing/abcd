@@ -382,7 +382,88 @@ async function checkArrayPredicateContinuations() {
   console.log(`Array predicate selections: ${predicateComparisons} behavior comparisons passed`);
 }
 
+function observeLiteralReference(run, value, fault) {
+  const events = [];
+  const sentinel = {};
+  const event = name => {
+    events.push(name);
+    if (name === fault) throw sentinel;
+  };
+  const outer = {get send() {
+    event('outer lookup');
+    return function (...values) {
+      assert.equal(this, outer);
+      event('outer call');
+      return values;
+    };
+  }};
+  const inner = {get read() {
+    event('inner lookup');
+    if (fault === 'noncallable') return 42;
+    return function (first, second, selected) {
+      assert.equal(this, inner);
+      event('inner call');
+      events.push([first, second, selected]);
+      return {
+        selected,
+        [Symbol.iterator]() {
+          event('iterator');
+          let pending = true;
+          return {next() {
+            event('next');
+            if (!pending) return {done: true};
+            pending = false;
+            return {done: false, value: selected};
+          }};
+        },
+      };
+    };
+  }};
+  const input = {get first() {
+    event('first');
+    Object.defineProperty(outer, 'send', {value() { event('wrong outer call'); }});
+    Object.defineProperty(inner, 'read', {value() { event('wrong inner call'); }});
+    return 1;
+  }, get second() { event('second'); return 2; }};
+  const result = run(outer, inner, input, value, error => {
+    events.push(['catch', error === sentinel, error instanceof TypeError]);
+    return [];
+  });
+  const describe = result => Array.isArray(result) ? result.map(describe) :
+    typeof result === 'object' && result ? result.selected : result;
+  return {events, result: describe(result)};
+}
+
+async function testLiteralReferences() {
+  const call = 'inner.read(input.first, input.second, value ?? false)';
+  const examples = {
+    selectedSpreadArgument: `outer.send(...${call})`,
+    conditionalSpreadArgument: `outer.send(...${call.replace('value ?? false', 'value ? "yes" : "no"')})`,
+    selectedArrayElement: `[${call}]`,
+    selectedNestedArray: `outer.send([${call}])`,
+  };
+  for (const [name, expression] of Object.entries(examples)) {
+    const source = join(directory, `${name}.mjs`);
+    writeFileSync(source, `export function run(outer, inner, input, value, report) {
+      try { return ${expression}; } catch (error) { return report(error); }
+    }`);
+    const original = (await import(pathToFileURL(source))).run;
+    for (const level of [0, 2]) {
+      const emitted = await decompile(source, name, level, 18);
+      for (const value of [null, undefined, false, 'present']) {
+        for (const fault of [null, 'outer lookup', 'inner lookup', 'first', 'second',
+          'inner call', 'iterator', 'next', 'outer call', 'noncallable']) {
+          assert.deepEqual(observeLiteralReference(emitted, value, fault),
+            observeLiteralReference(original, value, fault), `${name}-O${level}: ${value} / ${fault}`);
+        }
+      }
+    }
+  }
+  console.log('Literal member arguments: 320 behavior comparisons passed');
+}
+
 try {
+  await testLiteralReferences();
   await checkArrayPredicateContinuations();
   const lateSpreads = {
     twoOptionalSpreads: '[...input.state?.first, ...input.state?.first?.second]',

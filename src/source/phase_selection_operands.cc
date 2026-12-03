@@ -1207,6 +1207,7 @@ class OperandSelections {
     PhaseCallReference reference;
     std::size_t count;
     bool separate_stages;
+    bool literal_callee;
   };
   std::optional<CallPrefixProof> CallPrefix(const SelectionRegion& region, OpId consumer, UseId input,
       std::optional<WorkBlockId> previous, std::optional<UseId> previous_input, OpId execution,
@@ -1235,7 +1236,10 @@ class OperandSelections {
     if (plain ? !BindingRead(property.operation) : !MemberRead(property.operation)) {
       Refuse(consumer, CallRouteGate::kCalleeShape); return {};
     }
-    if (BeforeLogicalFusion(graph_, plan_, callee.value).kind != EvaluationKind::kRoot) {
+    const auto placement = BeforeLogicalFusion(graph_, plan_, callee.value);
+    const bool literal_callee = !plain && placement.kind == EvaluationKind::kNestedLiteral &&
+        MemberReferenceInline(graph_, plan_, consumer, callee);
+    if (placement.kind != EvaluationKind::kRoot && !literal_callee) {
       Refuse(consumer, CallRouteGate::kCalleeNotRoot, callee); return {};
     }
     const bool local_stage = corridors_.NeedsLocalStage(callee) || corridors_.NeedsLocalStage(consumer);
@@ -1247,7 +1251,9 @@ class OperandSelections {
       // A retained Reference may itself be an inline operand. Its invocation
       // stage can stay inside it when the enclosing root has that same catch
       // snapshot. The argument stage still belongs to the Reference's read.
-      separate_stages = allow_separate_stages &&
+      // A separated schedule publishes new Before owners. The native
+      // literal route supplies a single already owned Reference.
+      separate_stages = !literal_callee && allow_separate_stages &&
           (execution == consumer ||
            (plan_.retained_copy_arms && roots_[consumer.value] == execution &&
             corridors_.SameCatch(consumer, execution))) &&
@@ -1265,7 +1271,7 @@ class OperandSelections {
     if (!Prefix(previous.value_or(*result->commit), region.header, consumer, region.branch,
         prefix_count, previous.has_value(), input, previous_input,
         separate_stages ? std::optional{callee} : std::nullopt, {}, staged_operand, &inline_calls)) return {};
-    return CallPrefixProof{{callee, consumer}, prefix_count, separate_stages};
+    return CallPrefixProof{{callee, consumer}, prefix_count, separate_stages, literal_callee};
   }
   bool RetainedPlainCallee(OpId consumer, WorkBlockId selection, OpId outer_property) {
     const auto& op = graph_.ops[consumer.value];
@@ -1306,7 +1312,9 @@ class OperandSelections {
       reference = CallPrefix(region, consumer, input, previous, previous_input, execution, true, inline_calls,
                              nullptr, outer_property.has_value());
       if (!reference) return {};
-      owner = reference->reference;
+      // The literal already owns this exact callee occurrence. Keep its
+      // placement while proving the selection's original effect interval.
+      if (!reference->literal_callee) owner = reference->reference;
     } else if (assignment && !region.copy_arms) {
       reference = CallPrefix(region, execution, *assignment, previous, previous_input, execution, false, inline_calls);
     } else if (region.copy_arms && plan_.exception_stage_domain == ExceptionStageDomain::kUniform) {
@@ -1347,7 +1355,7 @@ class OperandSelections {
       budget_.Array(selected.operands, operands_.size());
       std::copy(operands_.begin(), operands_.end(), selected.operands.begin());
     }
-    if (reference && !invoke) {
+    if (reference && !invoke && !reference->literal_callee) {
       // Publish the enclosing Reference while retaining the selected
       // value's actual operand owner.
       budget_.Array(selected.ancestors, 1);
@@ -2747,6 +2755,20 @@ class OperandSelections {
           record(id, *input, checked, composed_prefix);
           composed_prefix = false;
           continue;
+        }
+        if (kind == EvaluationKind::kNestedLiteral && limit) {
+          // Earlier native literal operands already execute at their exact
+          // argument sites. Visit their events for the catch and order proof
+          // without publishing a second operand placement.
+          const auto input = ArgumentOccurrence(NestedLiteralUse(plan_, id), {});
+          if (input && graph_.uses[input->value].owner == decltype(OperandUse::owner){call} &&
+              *input < *limit) {
+            const auto current = position(*input);
+            if ((last && *last >= current) || predicate_started || count)
+              return Refuse(call, CallRouteGate::kPrefixEvent, id);
+            last = current;
+            continue;
+          }
         }
         if (OwnsGuardedPredicate(branch, id)) {
           // The guarded Reference's exact first test owns this read. The
