@@ -6,6 +6,7 @@
 #include "../analysis/value_phi.h"
 #include "abcd/analysis/dominators.h"
 #include "cell_evaluation.h"
+#include "call_plan.h"
 namespace abcd::source {
 namespace {
 using namespace analysis;
@@ -17,6 +18,17 @@ struct Test {
   OpId branch, comparison;
   std::array<ValueOperand, 2> operands;
   EdgeId match, miss;
+};
+struct DispatchCorridor {
+  std::optional<std::uint32_t> next_test;
+  // First block across an inert corridor. Absent for an inert cycle.
+  std::optional<std::uint32_t> destination;
+  // The first boundary after a private straight-line arm. Phi transports
+  // still belong to that arm, even when they make its last block non-inert.
+  std::optional<std::uint32_t> private_end;
+  std::uint8_t incoming = 0;
+  bool value_join = false;
+  std::optional<OpId> pending_read;
 };
 struct View {
   SwitchRegions proof;
@@ -66,6 +78,77 @@ bool Inert(const ValueProgram& g, std::uint32_t b, ControlQuota& q) {
   }
   return true;
 }
+// This control-stage query proposes a candidate boundary only. The existing
+// reference planner still owns expression placement, effects and receiver
+// proof. Follow sole eager uses so transparent copies and nested arguments
+// reach the same original Reference without laying out another graph.
+void IndexPendingReads(const ValueProgram& graph, const DominatorTree& dom,
+                       std::span<DispatchCorridor> corridors, ControlQuota& quota) {
+  enum class Visit : std::uint8_t { kNew, kActive, kDone };
+  struct ArgumentUse { Visit visit{}; std::optional<OpId> read; };
+  std::vector<ArgumentUse> uses;
+  std::vector<ValueId> path;
+  quota.Size(uses, graph.values.size());
+  quota.Size(path, graph.values.size());
+  const auto earlier = [&](std::optional<OpId> a, std::optional<OpId> b) {
+    if (!a || !b) return a ? a : b;
+    const auto& first = graph.ops[a->value];
+    const auto& second = graph.ops[b->value];
+    const auto rank = [&](const ValueOp& op) {
+      return std::pair{dom.nodes[op.block.value].begin, op.order};
+    };
+    return rank(first) <= rank(second) ? a : b;
+  };
+  const auto sole = [&](ValueId value) -> const OperandUse* {
+    const OperandUse* found = nullptr;
+    for (auto at = graph.values[value.value].first_use; at; at = graph.uses[at->value].next) {
+      quota.Work();
+      const auto& use = graph.uses[at->value];
+      if (use.life != ValueLife::kLive) continue;
+      if (found) return nullptr;
+      found = &use;
+    }
+    return found;
+  };
+  for (std::uint32_t i = 0; i < graph.values.size(); ++i) {
+    quota.Work();
+    const auto& value = graph.values[i];
+    const auto* phi = std::get_if<PhiDefinition>(&value.origin);
+    if (value.life != ValueLife::kLive || !phi) continue;
+    auto at = ValueId{i};
+    std::size_t count = 0;
+    std::optional<OpId> read;
+    while (true) {
+      quota.Work();
+      auto& state = uses[at.value];
+      if (state.visit == Visit::kDone) { read = state.read; break; }
+      if (state.visit == Visit::kActive) {
+        // A cyclic value chain cannot place a Reference inside one interval.
+        quota.Work(count);
+        while (count) uses[path[--count].value] = {Visit::kDone, {}};
+        break;
+      }
+      state.visit = Visit::kActive;
+      path[count++] = at;
+      const auto* use = sole(at);
+      const auto* owner = use ? std::get_if<OpId>(&use->owner) : nullptr;
+      if (!owner || use->purpose != ReadPurpose::kOperand || use->role == OperandRole::kReceiver) break;
+      if (use->role == OperandRole::kArgument) state.read = MemberProperty(graph, *owner);
+      const auto& consumer = graph.ops[owner->value];
+      const auto shape = DescribeEvaluation(consumer.operation);
+      if (!consumer.result || !shape || shape->NeedsSnapshot(use->role, false)) break;
+      at = *consumer.result;
+    }
+    while (count) {
+      quota.Work();
+      auto& state = uses[path[--count].value];
+      read = earlier(state.read, read);
+      state = {Visit::kDone, read};
+    }
+    auto& pending = corridors[phi->block.value].pending_read;
+    pending = earlier(pending, uses[i].read);
+  }
+}
 View Derive(const ValueProgram& g, const ControlFailure& seed,
             ControlQuota& q) {
   Require(g.phases.empty() && !g.blocks.empty());
@@ -103,7 +186,9 @@ View Derive(const ValueProgram& g, const ControlFailure& seed,
   // Empty dispatch corridors may carry neither SSA transfers nor lexical
   // activation boundaries. This census is shared by all candidate switches.
   std::vector<std::uint8_t> inert;
+  std::vector<DispatchCorridor> corridors;
   q.Size(inert, n);
+  q.Size(corridors, n);
   for (std::uint32_t b = 0; b < n; ++b) {
     q.Work();
     inert[b] = Inert(g, b, q);
@@ -111,8 +196,10 @@ View Derive(const ValueProgram& g, const ControlFailure& seed,
   for (const auto& value : g.values) {
     q.Work();
     if (value.life != ValueLife::kLive) continue;
-    if (const auto* p = std::get_if<PhiDefinition>(&value.origin))
+    if (const auto* p = std::get_if<PhiDefinition>(&value.origin)) {
       inert[p->block.value] = 0;
+      corridors[p->block.value].value_join = true;
+    }
     if (const auto* c = std::get_if<CatchDefinition>(&value.origin))
       inert[c->block.value] = 0;
   }
@@ -122,17 +209,21 @@ View Derive(const ValueProgram& g, const ControlFailure& seed,
       if (const auto* e = std::get_if<EdgeId>(&*use.incoming))
         inert[g.edges[e->value].source.value] = 0;
   }
+  for (const auto& edge : g.edges) {
+    q.Work();
+    auto& incoming = corridors[edge.target.value].incoming;
+    if (incoming < analysis::kMaxNormalSuccessors) ++incoming;
+  }
   for (const auto& loop : forest.loops) {
     q.Work();
     inert[loop.header.value] = 0;
   }
   std::vector<std::optional<Test>> tests;
-  std::vector<std::optional<std::uint32_t>> ends, parents;
+  std::vector<std::optional<std::uint32_t>> parents;
   std::vector<std::uint8_t> state;
   std::vector<std::uint32_t> stack, roots, case_root, case_stamp, queue;
   std::vector<std::optional<std::uint32_t>> test_clause;
   q.Size(tests, n);
-  q.Size(ends, n);
   q.Size(parents, n);
   q.Size(state, n);
   q.Size(stack, n);
@@ -189,13 +280,22 @@ View Derive(const ValueProgram& g, const ControlFailure& seed,
       if (state[next] == 1) break;
       at = next;
     }
-    std::optional<std::uint32_t> end = tests[at]        ? std::optional{at}
-                                       : state[at] == 2 ? ends[at]
-                                                        : std::nullopt;
+    const auto end = tests[at] ? std::optional{at} :
+        state[at] == 2 ? corridors[at].next_test : std::nullopt;
     while (size) {
       q.Work();
       const auto x = stack[--size];
-      ends[x] = end;
+      auto& corridor = corridors[x];
+      corridor.next_test = end;
+      const auto& block = g.blocks[x];
+      if (block.edge_count == 1) {
+        const auto& next = corridors[g.edges[block.first_edge.value].target.value];
+        corridor.destination = inert[x] ? next.destination : std::optional{x};
+        corridor.private_end = corridor.incoming == 1 ? next.private_end : std::optional{x};
+      } else {
+        corridor.destination = x;
+        corridor.private_end = x;
+      }
       state[x] = 2;
     }
   }
@@ -211,7 +311,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed,
   for (std::uint32_t b = 0; b < n; ++b)
     if (tests[b]) {
       q.Work();
-      const auto next = ends[g.edges[tests[b]->miss.value].target.value];
+      const auto next = corridors[g.edges[tests[b]->miss.value].target.value].next_test;
       if (next && same(*tests[b], *tests[*next]) &&
           edge_dominates(tests[b]->miss, {*next})) {
         if (parents[*next])
@@ -224,7 +324,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed,
   for (std::uint32_t b = 0; b < n; ++b)
     if (tests[b] && !parents[b]) {
       q.Work();
-      const auto next = ends[g.edges[tests[b]->miss.value].target.value];
+      const auto next = corridors[g.edges[tests[b]->miss.value].target.value].next_test;
       if (next && same(*tests[b], *tests[*next]) &&
           edge_dominates(tests[b]->miss, {*next}))
         roots[root_count++] = b;
@@ -233,6 +333,45 @@ View Derive(const ValueProgram& g, const ControlFailure& seed,
     q.Work();
     return dom.nodes[a].begin < dom.nodes[b].begin;
   });
+  const auto next_test = [&](const Test& test, ValueId discriminant) -> std::optional<std::uint32_t> {
+    const auto next = corridors[g.edges[test.miss.value].target.value].next_test;
+    if (!next || !edge_dominates(test.miss, {*next})) return {};
+    const auto observes = [&](const ValueOperand& operand) {
+      const auto* value = std::get_if<ValueId>(&operand);
+      return value && *value == discriminant;
+    };
+    return observes(tests[*next]->operands[0]) || observes(tests[*next]->operands[1]) ?
+        next : std::nullopt;
+  };
+  const auto feeds_value_join = [&](std::uint32_t root, ValueId discriminant, WorkBlockId join) {
+    if (!corridors[join.value].value_join) return false;
+    const auto target = [&](EdgeId edge) {
+      return corridors[g.edges[edge.value].target.value].destination;
+    };
+    const auto arm = target(tests[root]->match);
+    if (!arm || *arm == join.value || !dom.Dominates({root}, {*arm})) return false;
+    for (auto at = root;;) {
+      q.Work();
+      const auto& test = *tests[at];
+      if (target(test.match) != arm) return false;
+      const auto next = next_test(test, discriminant);
+      if (!next) return corridors[g.edges[test.miss.value].target.value].private_end == join.value;
+      at = *next;
+    }
+  };
+  bool reads_indexed = false;
+  const auto has_pending_read = [&](std::uint32_t root, WorkBlockId join) {
+    if (!reads_indexed) {
+      IndexPendingReads(g, dom, corridors, q);
+      reads_indexed = true;
+    }
+    const auto pending = corridors[join.value].pending_read;
+    if (!pending) return false;
+    const auto& read = g.ops[pending->value];
+    return read.block.value == root ?
+        read.order < g.ops[tests[root]->branch.value].order :
+        dom.Dominates({read.block.value}, {root});
+  };
   View v;
   v.proof.seed = seed;
   q.Size(v.proof.blocks, n);
@@ -246,7 +385,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed,
     q.Work();
     const auto root = roots[ri];
     if (v.proof.blocks[root]) continue;
-    const auto next = ends[g.edges[tests[root]->miss.value].target.value];
+    const auto next = corridors[g.edges[tests[root]->miss.value].target.value].next_test;
     Require(next.has_value());
     const auto disc = same(*tests[root], *tests[*next]);
     Require(disc.has_value());
@@ -255,9 +394,16 @@ View Derive(const ValueProgram& g, const ControlFailure& seed,
         follow && follow->value < n && dom.Dominates({root}, *follow)
             ? std::optional<WorkBlockId>{{follow->value}}
             : std::nullopt;
-    if (!exit && seed.control.node.origin == ControlOriginKind::kBlock &&
+    const bool owns_conflict = seed.control.node.origin == ControlOriginKind::kBlock &&
         seed.control.node.source < n &&
-        dom.Dominates({root}, {seed.control.node.source})) {
+        dom.Dominates({root}, {seed.control.node.source}) &&
+        (!exit || !dom.Dominates({exit->value}, {seed.control.node.source}));
+    // Keep previously placed switches. A separate binary decision needed by a
+    // saved member Reference stays with ordinary control, so the evaluation
+    // planner can prove its argument interval and retain the original lookup.
+    if (!owns_conflict && exit && feeds_value_join(root, *disc, *exit) &&
+        has_pending_read(root, *exit)) continue;
+    if (!exit && owns_conflict) {
       const auto stop = seed.control.current.stop;
       if (stop && stop->origin == ControlOriginKind::kBlock && stop->source < n)
         exit = WorkBlockId{stop->source};
@@ -265,10 +411,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed,
     // When an abrupt case has no normal postdominator, the ownership census
     // supplies the first shared continuation as a candidate follow. A match
     // alone does not distinguish an actual case body from a continuation.
-    if (seed.control.node.origin == ControlOriginKind::kBlock &&
-        seed.control.node.source < n &&
-        dom.Dominates({root}, {seed.control.node.source}) &&
-        (!exit || !dom.Dominates({exit->value}, {seed.control.node.source}))) {
+    if (owns_conflict && (!exit || !dom.Dominates({exit->value}, {seed.control.node.source}))) {
       bool case_entry = false;
       auto test = root;
       while (true) {
@@ -276,7 +419,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed,
         case_entry |= g.edges[tests[test]->match.value].target.value ==
                       seed.control.node.source;
         const auto next_test =
-            ends[g.edges[tests[test]->miss.value].target.value];
+            corridors[g.edges[tests[test]->miss.value].target.value].next_test;
         if (!next_test || !same(*tests[test], *tests[*next_test]) ||
             !edge_dominates(tests[test]->miss, {*next_test}))
           break;
@@ -303,13 +446,8 @@ View Derive(const ValueProgram& g, const ControlFailure& seed,
           g.edges[t.match.value].target};
       v.proof.blocks[at] = SwitchBlockOwner{region, {}};
       auto miss = g.edges[t.miss.value].target.value;
-      const auto candidate = ends[miss];
-      if (!candidate || !same(t, *tests[*candidate]) ||
-          !edge_dominates(t.miss, {*candidate}) ||
-          (!std::get_if<ValueId>(&tests[*candidate]->operands[0]) ||
-           std::get<ValueId>(tests[*candidate]->operands[0]) != *disc) &&
-              (!std::get_if<ValueId>(&tests[*candidate]->operands[1]) ||
-               std::get<ValueId>(tests[*candidate]->operands[1]) != *disc)) {
+      const auto candidate = next_test(t, *disc);
+      if (!candidate) {
         // A no-match inert corridor leading to the follow has no default body.
         auto end = miss;
         std::size_t steps = 0;
