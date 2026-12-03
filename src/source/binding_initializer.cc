@@ -117,8 +117,8 @@ class Initializers {
     // storage would require the deferred catch-entry/bypass certificate; do
     // not let ordinary copy/slot cleanup silently invent that projection.
     const auto require_snapshot = [&](ExprId assignment) {
-      budget.Step(); const auto& definition = original_->definitions[assignment.value];
-      RequireTree(definition.has_value(), TreeStructureError::kOwnership);
+      budget.Step(); const auto* definition = original_->definitions.Find(assignment);
+      RequireTree(definition != nullptr, TreeStructureError::kOwnership);
       uses_[definition->binding.value].required_snapshot = true;
     };
     if (original_) {

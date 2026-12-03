@@ -353,7 +353,7 @@ static std::variant<TreeStorage,TreeStructureError> VerifyInitialProtocolRecover
       const auto private_stage = [&](ExprId assignment) {
         budget.Step();
         Need(assignment.value < original.definitions.size());
-        const auto& definition = original.definitions[assignment.value];
+        const auto* definition = original.definitions.Find(assignment);
         Need(definition && definition->binding.value < tree.symbols.size());
         const auto& symbol = tree.symbols[definition->binding.value];
         Need(symbol.kind == BindingKind::kCompilerTemporary &&

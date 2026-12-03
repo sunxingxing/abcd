@@ -35,7 +35,7 @@ std::variant<DefinitionElisions,TreeStructureError> PlanDefinitionElisions(
     }
     const auto stage_live = [&](ExprId assignment) {
       budget.Step();RequireTree(assignment.value<flow.original->definitions.size(),TreeStructureError::kOwnership);
-      const auto& definition=flow.original->definitions[assignment.value];
+      const auto* definition=flow.original->definitions.Find(assignment);
       RequireTree(definition && definition->binding.value<staged.size(),TreeStructureError::kOwnership);
       staged[definition->binding.value]=1;
     };

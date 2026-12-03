@@ -16,7 +16,9 @@ struct Fixture {
     flow.original_results.resize(count * 2); flow.original_actions.resize(count * 2);
     flow.original_phases.resize(count * 3 + 1); flow.original_exceptions.resize(count);
     original.operations.resize(count * 2); original.values.resize(count);
-    original.phases.resize(count * 3 + 1); original.definitions.resize(count * 2);
+    original.phases.resize(count * 3 + 1);
+    original.definitions = OriginalDefinitions<ExprId>(count * 2);
+    TreeCheckBudget definitions_budget({});
     const analysis::WorkBlockId handler{count * 3};
     original.phases[handler.value].phase = analysis::ExceptionPhase::kCatch;
     flow.original_phases[handler.value] = flow.terminal;
@@ -43,21 +45,22 @@ struct Fixture {
       flow.original_actions[call.value] = FlowOriginalAction{query, FlowPoint{query.value + 1}, {flow.terminal, {}}};
       original.edges.push_back({invoke, handler, analysis::FlowEdgeKind::kException, 0});
       original.exceptional_exits.push_back({call, {}, analysis::LanguageEffect::kNone, {}});
-      original.definitions[assignment.value] = OriginalSourceDefinition{
-          OriginalResultDefinition{producer, analysis::ValueId{i}, input}, SymbolId{i}, input};
+      original.definitions.Store(assignment, {
+          OriginalResultDefinition{producer, analysis::ValueId{i}, input}, SymbolId{i}, input}, definitions_budget);
       original.exception_stages.push_back({assignment, input, producer, call, analysis::EdgeId{i}, handler});
       flow.expressions[input.value] = flow.expressions[assignment.value] = entry;
       flow.bindings[i].kind = BindingKind::kCompilerTemporary;
       flow.bindings[i].exposure = FlowBindingExposure::kPrivate;
       FlowDefinition definition{write, SymbolId{i}, FlowDefinitionKind::kAssignment};
       definition.value = input; definition.write = assignment; definition.effect = FlowWriteEffect::kInert;
-      definition.original = &*original.definitions[assignment.value];
       flow.definitions.push_back(definition);
       flow.events[write.value].kind = FlowEventKind::kDefinition;
       flow.events[write.value].definition = FlowDefinitionId{i};
       Link(entry.value, flow.terminal.value, FlowCompletion::kThrow);
       Link(query.value, flow.terminal.value, FlowCompletion::kThrow);
     }
+    for (auto& definition : flow.definitions)
+      definition.original = original.definitions.Find(*definition.write);
   }
   void ReversePoints() {
     const auto point = [&](FlowPoint& at) { at.value = static_cast<std::uint32_t>(flow.events.size() - 1 - at.value); };
@@ -103,7 +106,7 @@ void SharedResult() {
   // Two nested private assignments consume one normally completed value.
   // The enclosing assignment's current RHS is the inner assignment, while
   // the original operand proof identifies their common result expression.
-  fixture.original.definitions[3] = OriginalSourceDefinition{
+  *fixture.original.definitions.Find(ExprId{3}) = OriginalSourceDefinition{
       OriginalResultDefinition{analysis::OpId{0}, analysis::ValueId{0}, ExprId{2}}, SymbolId{1}, ExprId{0}};
   fixture.original.exception_stages[1].root = ExprId{0};
   fixture.original.exception_stages[1].entry = analysis::OpId{0};
@@ -147,7 +150,7 @@ void EquivalentResultReads() {
     // Two original throw sites share a native operation boundary. The second
     // normal-result save reaches it. Source can represent both only if it
     // captured the same binding version.
-    fixture.original.definitions[3]->binding = saved;
+    fixture.original.definitions.Find(ExprId{3})->binding = saved;
     fixture.flow.definitions[1].binding = saved;
     fixture.flow.original_actions[1]->before = FlowPoint{9};
     fixture.flow.definitions.push_back({FlowPoint{0}, input, FlowDefinitionKind::kInitializer});
@@ -191,7 +194,7 @@ void EquivalentReceiverSnapshots() {
       stage.entry = stage.operation;
       stage.after_operands = true;
       flow.original_actions[stage.operation.value]->before = shared_before;
-      auto& origin = *fixture.original.definitions[stage.assignment.value];
+      auto& origin = *fixture.original.definitions.Find(stage.assignment);
       origin = OriginalSourceDefinition{OriginalSavedDefinition{analysis::ValueId{i}, stage.entry}, slot, input};
       flow.definitions[i].binding = slot;
       flow.events[read.value].kind = FlowEventKind::kEvaluation;
@@ -342,7 +345,7 @@ void Refusals() {
       case 2: fixture.Link(2, 2); break; // Repeat only the write.
       case 3: fixture.Link(1, 1); break; // May never reach the write.
       case 4: fixture.flow.bindings[0].exposure = FlowBindingExposure::kObservable; break;
-      case 5: std::get<OriginalResultDefinition>(fixture.original.definitions[1]->origin).value = analysis::ValueId{1}; break;
+      case 5: std::get<OriginalResultDefinition>(fixture.original.definitions.Find(ExprId{1})->origin).value = analysis::ValueId{1}; break;
       case 6: fixture.flow.original_actions[1]->exceptions.thrown = FlowPoint{4}; break;
       case 7: fixture.flow.definitions[0].point = FlowPoint{0}; break;
       case 8: std::get<analysis::OpResult>(fixture.original.values[0].origin).commit.reset(); break;

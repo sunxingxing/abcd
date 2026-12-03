@@ -2465,8 +2465,8 @@ class OperandCheck {
       if constexpr(std::is_same_v<Site,ExprId>)return original_.definitions;
       else {static_assert(std::is_same_v<Site,StmtId>);return original_.declarations;}
     }();
-    budget_.Step();RequireMeaning(site.value<definitions.size()&&!definitions[site.value],Error::kOperand);
-    definitions[site.value]=OriginalSourceDefinition{OriginalSavedDefinition{operand,current_},binding,input};
+    budget_.Step();RequireMeaning(site.value<definitions.size()&&!definitions.Find(site),Error::kOperand);
+    definitions.Store(site, {OriginalSavedDefinition{operand,current_},binding,input}, budget_);
   }
   void Predicate(analysis::UnaryOperator operation, const analysis::ValueOperand& operand, ExprId expression) {
     using B = analysis::BinaryOperator;

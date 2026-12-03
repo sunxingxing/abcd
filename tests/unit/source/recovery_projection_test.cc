@@ -564,6 +564,8 @@ std::pair<std::uint64_t,std::size_t> OriginalControlKinds(bool reverse,unsigned 
   const auto declared=stmt(DeclarationStmt{{1},{}});
   f.original.values.push_back({EntryDefinition{ParameterEntry{0}},ValueKinds::Language()});
   std::vector<StmtId> body{declared};std::vector<ExprId> conditions,stores,reads;
+  std::vector<std::pair<ExprId,OriginalSourceDefinition>> definitions;
+  std::vector<std::pair<StmtId,OriginalSourceDefinition>> declarations;
   for(unsigned i=0;i<count;++i) {
     const ScopeId yes{static_cast<unsigned>(tree.scopes.size())},no{yes.value+1};
     tree.scopes.push_back({ScopeKind::kBlock,ScopeId{1}});tree.scopes.push_back({ScopeKind::kBlock,ScopeId{1}});
@@ -579,8 +581,8 @@ std::pair<std::uint64_t,std::size_t> OriginalControlKinds(bool reverse,unsigned 
       const ValueId value{static_cast<unsigned>(f.original.values.size())};
       f.original.values.push_back({OpResult{operation},ValueKinds::Boolean()});
       OriginalOperation save{};save.life=ValueLife::kLive;save.result=value;save.expression=save.result_expression=condition;
-      f.original.operations.push_back(save);f.original.declarations.resize(tree.statements.size());
-      f.original.declarations[declaration.value]=OriginalSourceDefinition{OriginalResultDefinition{operation,value,condition},binding,condition};
+      f.original.operations.push_back(save);
+      declarations.emplace_back(declaration,OriginalSourceDefinition{OriginalResultDefinition{operation,value,condition},binding,condition});
       condition=expr(SymbolExpr{binding},FlowBindingValue{binding});
     }
     const auto number=expr(UnaryExpr{TreeUnary::kPlus,expr(SymbolExpr{{0}},FlowBindingValue{{0}})});
@@ -602,9 +604,8 @@ std::pair<std::uint64_t,std::size_t> OriginalControlKinds(bool reverse,unsigned 
     f.original.operations.push_back(branch);
     const ValueId value{static_cast<unsigned>(f.original.values.size())};
     f.original.values.push_back({PhiDefinition{{i*3+3}},ValueKinds::FiniteNumber()});
-    f.original.definitions.resize(tree.expressions.size());
-    f.original.definitions[first.value]=OriginalSourceDefinition{OriginalPhiDefinition{value,edge},{1},number};
-    f.original.definitions[second.value]=OriginalSourceDefinition{OriginalPhiDefinition{value,EdgeId{edge.value+1}},{1},seven};
+    definitions.emplace_back(first,OriginalSourceDefinition{OriginalPhiDefinition{value,edge},{1},number});
+    definitions.emplace_back(second,OriginalSourceDefinition{OriginalPhiDefinition{value,EdgeId{edge.value+1}},{1},seven});
   }
   const auto root=tree.children.size();tree.children.insert(tree.children.end(),body.begin(),body.end());
   std::get<BlockStmt>(tree.statements[0].statement)={{1},static_cast<unsigned>(root),static_cast<unsigned>(body.size())};
@@ -612,8 +613,7 @@ std::pair<std::uint64_t,std::size_t> OriginalControlKinds(bool reverse,unsigned 
   f.plan.aliases.resize(b);f.plan.storage.resize(b);f.plan.read_bindings.resize(b);f.plan.literals.resize(b);
   f.plan.read_sources.resize(x);f.plan.read_literals.resize(x);f.plan.replacements.resize(x);f.plan.transports.resize(x);
   f.plan.omitted.resize(s);f.plan.statements.resize(s);f.private_bindings.assign(b,1);f.private_bindings[0]=0;
-  f.original.statements=s;f.original.bindings=b;f.original.input_ranges.resize(x);f.original.definitions.resize(x);
-  if(copies)f.original.declarations.resize(s);
+  f.original.statements=s;f.original.bindings=b;f.original.input_ranges.resize(x);
   if(reverse) {
     const auto map=[&](ExprId id){return ExprId{static_cast<unsigned>(x-1-id.value)};};
     for(auto& node:tree.expressions)std::visit([&](auto& value) {
@@ -631,14 +631,16 @@ std::pair<std::uint64_t,std::size_t> OriginalControlKinds(bool reverse,unsigned 
     },node.statement);
     for(auto& value:f.equations)if(auto* expression=std::get_if<FlowExpressionValue>(&value))expression->expression=map(expression->expression);
     for(auto& value:f.order)value=map(value);
-    for(auto& definition:f.original.definitions)if(definition)definition->input=map(definition->input);
-    for(auto& definition:f.original.declarations)if(definition) {
-      definition->input=map(definition->input);
-      if(auto* result=std::get_if<OriginalResultDefinition>(&definition->origin))
+    for(auto& [site,definition]:definitions) {
+      site=map(site);
+      definition.input=map(definition.input);
+    }
+    for(auto& [site,definition]:declarations) {
+      definition.input=map(definition.input);
+      if(auto* result=std::get_if<OriginalResultDefinition>(&definition.origin))
         result->operand=map(result->operand);
     }
     std::reverse(tree.expressions.begin(),tree.expressions.end());std::reverse(f.equations.begin(),f.equations.end());
-    std::reverse(f.original.definitions.begin(),f.original.definitions.end());
     for(auto& id:conditions)id=map(id);for(auto& id:stores)id=map(id);for(auto& id:reads)id=map(id);
     for(auto& operation:f.original.operations) {
       if(operation.control)operation.control->expression=map(operation.control->expression);
@@ -646,6 +648,11 @@ std::pair<std::uint64_t,std::size_t> OriginalControlKinds(bool reverse,unsigned 
       if(operation.result_expression)operation.result_expression=map(*operation.result_expression);
     }
   }
+  TreeCheckBudget definitions_budget({});
+  f.original.definitions=OriginalDefinitions<ExprId>(x);
+  for(auto& [site,definition]:definitions)f.original.definitions.Store(site,std::move(definition),definitions_budget);
+  if(copies)f.original.declarations=OriginalDefinitions<StmtId>(s);
+  for(auto& [site,definition]:declarations)f.original.declarations.Store(site,std::move(definition),definitions_budget);
   const auto condition=conditions.front(),first=stores.front(),read=reads.front();
   Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(tree)));
   auto projection=f.Projection();std::vector<std::uint8_t> stable(b);stable[0]=1;projection.stable_entries=stable;
@@ -655,7 +662,7 @@ std::pair<std::uint64_t,std::size_t> OriginalControlKinds(bool reverse,unsigned 
   unsigned native_initializers=0;
   for(const auto& definition:model.flow.definitions)
     if(definition.kind==FlowDefinitionKind::kInitializer&&definition.declaration) {
-      Check(definition.original==&*f.original.declarations[definition.declaration->value]);++native_initializers;
+      Check(definition.original==f.original.declarations.Find(*definition.declaration));++native_initializers;
     }
   Check(native_initializers==count*copies);
   if(count==1) {
@@ -668,9 +675,9 @@ std::pair<std::uint64_t,std::size_t> OriginalControlKinds(bool reverse,unsigned 
   const auto live=std::get<FlowLiveness>(AnalyzeFlowLiveness(gap));
   const auto unknown=std::get<FlowNormalKinds>(CheckedFlowNormalKinds(tree,gap,live,f.Input()));
   Check(unknown.expressions[read.value].IsNumber()&&!unknown.expressions[read.value].IsFiniteNumber());
-  Check(OriginalDefinitionKinds(gap,*f.original.definitions[first.value]).IsEmpty());
-  const auto phi=std::get<OriginalPhiDefinition>(f.original.definitions[first.value]->origin).value;
-  const OriginalSourceDefinition saved{OriginalSavedDefinition{phi,IncomingKey{EdgeId{0}}},{1},f.original.definitions[first.value]->input};
+  Check(OriginalDefinitionKinds(gap,*f.original.definitions.Find(first)).IsEmpty());
+  const auto phi=std::get<OriginalPhiDefinition>(f.original.definitions.Find(first)->origin).value;
+  const OriginalSourceDefinition saved{OriginalSavedDefinition{phi,IncomingKey{EdgeId{0}}},{1},f.original.definitions.Find(first)->input};
   Check(OriginalDefinitionKinds(model.flow,saved).IsFiniteNumber());Check(OriginalDefinitionKinds(gap,saved).IsEmpty());
   if(count==1) {
     // The same source assignments may implement copies on unconditional arm
@@ -701,19 +708,19 @@ std::pair<std::uint64_t,std::size_t> OriginalControlKinds(bool reverse,unsigned 
     auto truths=model.flow.normal_truths;truths[condition.value]=TruthDomains::One(TruthDomain::kFalsy);
     Check(OriginalDefinitionControl(model.flow,saved)==analysis::OpId{copies});
     Check(OriginalDefinitionKinds(model.flow,saved,truths).IsEmpty());
-    Check(OriginalDefinitionKinds(model.flow,*f.original.definitions[first.value],truths).IsEmpty());
+    Check(OriginalDefinitionKinds(model.flow,*f.original.definitions.Find(first),truths).IsEmpty());
     Check(OriginalDefinitionProof(model.flow,saved,truths).state==FlowOriginalProofState::kUnreachable);
     Check(OriginalDefinitionProof(gap,saved,truths).state==FlowOriginalProofState::kUnavailable);
     truths[condition.value]={};
     Check(OriginalDefinitionProof(model.flow,saved,truths).state==FlowOriginalProofState::kPending);
-    Check(OriginalDefinitionProof(model.flow,*f.original.definitions[first.value],truths).state==FlowOriginalProofState::kPending);
+    Check(OriginalDefinitionProof(model.flow,*f.original.definitions.Find(first),truths).state==FlowOriginalProofState::kPending);
     truths[condition.value]=TruthDomains::Truthy();
     Check(OriginalDefinitionKinds(model.flow,saved,truths).IsFiniteNumber());
     Check(OriginalDefinitionProof(model.flow,saved,truths).state==FlowOriginalProofState::kAvailable);
     const auto* branch=std::get_if<IfStmt>(&tree.statements[body[1+copies].value].statement);Check(branch&&branch->alternate);
     const auto& block=std::get<BlockStmt>(tree.statements[branch->alternate->value].statement);
     const auto second=std::get<ExpressionStmt>(tree.statements[tree.children[block.first_child].value].statement).expression;
-    Check(OriginalDefinitionKinds(model.flow,*f.original.definitions[second.value],truths).IsEmpty());
+    Check(OriginalDefinitionKinds(model.flow,*f.original.definitions.Find(second),truths).IsEmpty());
     const auto live=std::get<FlowLiveness>(AnalyzeFlowLiveness(model.flow));
     const auto cold=std::get<FlowNormalKinds>(CheckedFlowNormalKinds(tree,model.flow,live,f.Input()));
     Check(cold.expressions[read.value].IsFiniteNumber());

@@ -80,9 +80,9 @@ void CheckDeferredCarrier(const PhasedBody& phase) {
   original->operations.resize(store->value + 1);
   original->operations[store->value].life = ValueLife::kLive;
   original->operations[store->value].write = assignment;
-  original->definitions.resize(tree.expressions.size());
-  original->definitions[assignment.value] =
-      OriginalSourceDefinition{OriginalSavedDefinition{ValueId{}, *store}, state, value};
+  original->definitions = OriginalDefinitions<ExprId>(tree.expressions.size());
+  TreeCheckBudget definitions_budget({});
+  original->definitions.Store(assignment, {OriginalSavedDefinition{ValueId{}, *store}, state, value}, definitions_budget);
   flow.original = std::move(original);
   CaptureCells request{tree.identity, tree.method, {}, graph.revision, graph.cfg_revision, {}, {}, {}, {}};
   request.deferred.push_back({carry->cell, *store});

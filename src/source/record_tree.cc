@@ -140,12 +140,11 @@ std::optional<PrefixCaptureBinding> BindPrefixCapture(const FileFunction& parent
   const auto* local = std::get_if<AllocatedCell>(&cells.cells[cell].storage);
   const auto& source = original.cells->bindings[cell];
   const auto wrote_source = std::visit([&](auto site) {
-    const auto& definitions = [&]() -> const std::vector<std::optional<OriginalSourceDefinition>>& {
-      if constexpr (std::is_same_v<decltype(site),ExprId>) return original.definitions;
-      else return original.declarations;
+    const auto* definition = [&] {
+      if constexpr (std::is_same_v<decltype(site),ExprId>) return original.definitions.Find(site);
+      else return original.declarations.Find(site);
     }();
-    return site.value < definitions.size() && definitions[site.value] &&
-        definitions[site.value]->binding == source.binding;
+    return definition && definition->binding == source.binding;
   }, *original.operations[op].write);
   if (!wrote_source) return {};
   if (!local || local->slot.value != capture.address.slot.value || local->allocation.value >= graph.ops.size() ||

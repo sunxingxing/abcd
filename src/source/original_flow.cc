@@ -99,7 +99,7 @@ std::shared_ptr<OriginalFlow> RetainOriginalFlow(const analysis::ValueProgram& g
   }
   // Transfer the verified definitions; TreeFlow already charged this storage.
   result->definitions=std::move(flow.definitions);
-  result->declarations=std::move(flow.declarations);
+  result->declarations=OriginalDefinitions<StmtId>(tree.statements.size());
   if(!flow.cell_bindings.empty()) {
     result->cells.emplace();result->cells->bindings=std::move(flow.cell_bindings);
     budget.Array(result->cells->references,graph.ops.size());

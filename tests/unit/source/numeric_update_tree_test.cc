@@ -254,7 +254,7 @@ struct Fixture {
       const auto* sequence = std::get_if<SequenceExpr>(&tree.expressions[operation.expression->value].expression);
       if (!sequence || !std::holds_alternative<UpdateExpr>(tree.expressions[sequence->right.value].expression)) continue;
       test::Check(operation.intrinsic_expression == sequence->right);
-      const auto& definition = original->definitions[sequence->left.value];
+      const auto* definition = original->definitions.Find(sequence->left);
       test::Check(definition && std::holds_alternative<OriginalSavedDefinition>(definition->origin));
       const auto& assignment = std::get<AssignmentExpr>(tree.expressions[sequence->left.value].expression);
       test::Check(definition->binding == std::get<SymbolTarget>(assignment.target).symbol && definition->input == assignment.value);
@@ -322,7 +322,8 @@ struct Fixture {
       auto foreign=*original;foreign.phases[block.value].operation.reset();
       auto mismatched=current.flow;mismatched.original=&foreign;
       test::Check(!FindFlowOriginalResult(mismatched,*phase.operation));
-      for(const auto& definition:original->definitions)if(definition)
+      for(std::uint32_t i=0;i<original->definitions.size();++i)
+        if(const auto* definition=original->definitions.Find(ExprId{i}))
         if(const auto* stored=std::get_if<OriginalResultDefinition>(&definition->origin);stored&&stored->operation==phase.operation) {
           test::Check(!OriginalDefinitionKinds(current.flow,*definition).IsEmpty());
           test::Check(OriginalDefinitionKinds(missing,*definition).IsEmpty());
@@ -479,7 +480,15 @@ struct Fixture {
       const auto effects = EvaluateFlowEventEffects(bounded, tree, event, facts);
       test::Check(effects.intrinsic && effects.intrinsic->exceptional == ExceptionalCompletion::kMayThrow);
     }
-    auto missing = *original; missing.definitions[saved->value].reset();
+    auto missing = *original;
+    missing.definitions = OriginalDefinitions<ExprId>(original->definitions.size());
+    TreeCheckBudget definitions_budget({});
+    for (std::uint32_t i = 0; i < original->definitions.size(); ++i) {
+      const ExprId site{i};
+      if (site == *saved) continue;
+      if (const auto* definition = original->definitions.Find(site))
+        missing.definitions.Store(site, *definition, definitions_budget);
+    }
     const auto withdrawn = prepare(missing, plan);
     test::Check(!action(withdrawn).original_effect_valid);
     test::Check(HasLanguageEffect(action(withdrawn).effects->normal, LanguageEffect::kUserCode) == !numeric);

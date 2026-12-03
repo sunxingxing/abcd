@@ -484,9 +484,10 @@ class StoreCheck {
       else
         return original.declarations;
     }();
-    Require(site.value < definitions.size() && definitions[site.value],
+    const auto* stored = definitions.Find(site);
+    Require(stored,
             Error::kStore);
-    const auto& definition = *definitions[site.value];
+    const auto& definition = *stored;
     const auto* saved =
         std::get_if<OriginalSavedDefinition>(&definition.origin);
     Require(saved && std::get_if<analysis::OpId>(&saved->placement) &&

@@ -13,6 +13,7 @@
 #include "iterator_continuation.h"
 #include "abcd/analysis/exception_regions.h"
 #include <memory>
+#include <utility>
 namespace abcd::source {
 struct OriginalTemplates;
 struct NamedTdzConstant;
@@ -165,6 +166,51 @@ struct OriginalSourceDefinition {
       OriginalSavedDefinition,OriginalCatchDefinition> origin;
   SymbolId binding;
   ExprId input;
+};
+// Source arenas contain many reads and control nodes with no definition.
+// Keep direct site lookup and allocate proof rows only for actual writes.
+// Consumers borrow rows after the table has finished growing.
+template <class Site>
+class OriginalDefinitions {
+ public:
+  OriginalDefinitions() = default;
+  explicit OriginalDefinitions(std::size_t sites) : sites_(sites) {}
+
+  std::size_t size() const { return sites_; }
+  bool empty() const { return sites_ == 0; }
+  const OriginalSourceDefinition* Find(Site site) const {
+    if (site.value >= indices_.size() || !indices_[site.value]) return nullptr;
+    return &rows_[indices_[site.value] - 1];
+  }
+  OriginalSourceDefinition* Find(Site site) {
+    return const_cast<OriginalSourceDefinition*>(std::as_const(*this).Find(site));
+  }
+  void Store(Site site, OriginalSourceDefinition definition, TreeCheckBudget& budget) {
+    RequireTree(site.value < sites_, TreeStructureError::kOwnership);
+    if (auto* current = Find(site)) {
+      *current = std::move(definition);
+      return;
+    }
+    if (indices_.empty()) budget.Array(indices_, sites_);
+    if (rows_.size() == rows_.capacity()) {
+      const auto old = rows_.capacity();
+      const auto wanted = old ? old + std::min(old, sites_ - old) : 1;
+      budget.Step(rows_.size());
+      budget.Admit(wanted, sizeof(OriginalSourceDefinition));
+      rows_.reserve(wanted);
+      budget.Admit(rows_.capacity() - wanted, sizeof(OriginalSourceDefinition));
+      budget.Release(old * sizeof(OriginalSourceDefinition));
+    }
+    RequireTree(rows_.size() < std::numeric_limits<std::uint32_t>::max(),
+        TreeStructureError::kResourceLimit);
+    rows_.push_back(std::move(definition));
+    indices_[site.value] = static_cast<std::uint32_t>(rows_.size());
+  }
+
+ private:
+  std::size_t sites_ = 0;
+  std::vector<std::uint32_t> indices_;
+  std::vector<OriginalSourceDefinition> rows_;
 };
 enum class OriginalStatementKind : std::uint8_t {kNormal,kReturn,kThrow};
 enum class OriginalControlKind : std::uint8_t {kPredicate,kTruthSelection,kNullishSelection};
@@ -446,14 +492,14 @@ struct OriginalFlow {
   std::vector<analysis::ValueOrigin> origins;
   std::vector<OriginalInput> inputs;
   std::vector<OriginalInputRange> input_ranges;
-  std::vector<std::optional<OriginalSourceDefinition>> definitions; // ExprId indexed.
+  OriginalDefinitions<ExprId> definitions;
   std::vector<OriginalStageCoverage> exception_stages;
   std::vector<OriginalCloseStageCoverage> close_exception_stages;
   std::vector<OriginalForwardedStageCoverage> forwarded_exception_stages;
   OriginalEnumerationSteps enumeration_steps;
   // Declaration commits have their own identity. The initializer denotes a
   // captured input, not the declarative write or its binding activation.
-  std::vector<std::optional<OriginalSourceDefinition>> declarations; // StmtId indexed.
+  OriginalDefinitions<StmtId> declarations;
   std::vector<std::optional<OriginalCatchBinding>> catches; // SymbolId indexed.
   std::optional<OriginalCells> cells;
   // The exact independently verified CellEvaluation topology. EnvironmentIds
