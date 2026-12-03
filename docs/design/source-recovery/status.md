@@ -5,6 +5,30 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内第 24 个动态 ABC · 异步可选调用的异常保存（2026-12-04）
+
+- `153639/ImageUtils.mjs` 完整恢复，Node 语法检查通过。`await` 成功后的
+  `release` 保留原接收者和一次属性读取。只有已经生效、且中间未被改写的
+  私有槽保存才可省略。共同返回值的写回留在可选调用之后。
+  [共性审计](shape-restrictions-audit.md#2026-12-04-空参数可选调用与异常槽保存)。
+- [7 项定向 CTest](../../../artifacts/decompile/imageutils-first/ctest-final.log)
+  通过。新增 270 组 API 12/24 O2 行为对照。树级反例拒绝把源或目的被
+  改写、前一次保存仅条件执行的写入当作重复保存。部分独立 O0 用例仍在更早的
+  调用引用阶段拒绝。
+- [8 worker 样本对照](../../../artifacts/decompile/imageutils-parity/compare-1bcbd4aa4a1f26bab36c35c04f6d1e19.log)
+  的 408 条记录现为 396 条完整、10 条仅结构、2 条拒绝。原有 395 份源码、
+  位置映射及全部声明和元数据逐字节一致。墙钟 2.411 → 2.007 秒，峰值 RSS
+  268,992,512 → 243,384,320 字节。
+- [8 worker modules.abc 对照](../../../artifacts/decompile/imageutils-parity/compare-modules.log)
+  的 13,965 份源码及位置映射、声明、元数据和记录状态全部一致。
+  墙钟 55.088 → 54.755 秒，峰值 RSS 605,814,784 → 579,698,688 字节。
+  源码投影 618,532、求值规划 310,510、控制规划 324,541、效果顺序
+  230,245、关闭求解 6,235、完成端口求解 488 次均一致。
+- 顺序下一条是 `160776/BleImageAnimation.mjs`（方法 `165309`，PC 161）。
+  `padding` 成员读取发生在构造两个带短路选择的属性值之前，原成员引用
+  在求值到调用的交接处仍未恢复。
+  [反汇编](../../../artifacts/decompile/bleimage-first/method-disassembly.txt)。
+
 ## 仓内第 23 个动态 ABC · 条件实参的后缀更新（2026-12-04）
 
 - `805048/rxjs switchMap.mjs` 完整恢复，Node 语法检查通过。调用先读取
