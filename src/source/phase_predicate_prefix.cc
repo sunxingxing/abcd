@@ -312,7 +312,12 @@ static PhasePredicatePrefixes IndexPhasePredicate(const analysis::ValueProgram& 
           // A refused read stays foreign, including any later callee uses.
           const auto* owner = std::get_if<OpId>(&use.owner);
           const auto* call = owner ? std::get_if<ValueInvoke>(&graph.ops[owner->value].operation) : nullptr;
-          const bool guarded = demands[target->value] == Demand::kArgument && call &&
+          // When the call is already an arm of its own selection, a containing
+          // selection can supply the eager argument. The original lookup still
+          // belongs to the inner guard's prefix, not the enclosing predicate.
+          const bool selected_arm = call && arguments && !enclosures.empty() &&
+              enclosures[roots[owner->value].value] == target;
+          const bool guarded = call && (demands[target->value] == Demand::kArgument || selected_arm) &&
               call->receiver == InvokeReceiver::kExplicit &&
               *target == PhasePredicateExecutionRoot(graph, plan, roots, result->op) &&
               PhasedGuardedCallee(graph, plan, result->op, *owner);
