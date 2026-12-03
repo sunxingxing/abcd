@@ -3270,7 +3270,8 @@ if(BUILD_TESTING)
       add_test(NAME nested_iterator_break_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/nested_iterator_break.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        $<TARGET_FILE:completion_ports_test>)
       add_test(NAME projected_loop_exit_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/projected_loop_exit.mjs
         $<TARGET_FILE:abc_structure>

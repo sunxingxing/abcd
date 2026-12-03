@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
-const [engine, compiler] = process.argv.slice(2);
+const [engine, compiler, ports] = process.argv.slice(2);
 // After either inner break, normal control advances the outer iterator.
 const source = `
 export function breakAtMatch(groups, values, visit) {
@@ -47,12 +47,45 @@ export function nestedOuterBreakSibling(groups, values, visit) {
     for (const item of values(group)) if (visit(group, item)) break outer;
 }`;
 
+// The first multi-exit try is independent of the later close. A captured
+// per-iteration decision requires the original return or break to survive
+// scope cleanup. A throw-only loop has no such transfer to compose.
+const singleSource = `
+const wanted = true;
+export async function singleReturnSibling(groups, values, visit) {
+  ${ordinaryTry}
+  for (const group of groups) {
+    if (!await visit(group)) continue;
+    let selected = false;
+    await Promise.resolve(visit(group)).then(value => { selected = value === wanted; });
+    if (selected) return group;
+    visit(group);
+  }
+  return null;
+}
+export function singleBreakSibling(groups, values, visit) {
+  ${ordinaryTry}
+  for (const group of groups) {
+    if (!visit(group)) continue;
+    let selected = false;
+    const set = value => { selected = value === wanted; };
+    set(visit(group));
+    if (selected) break;
+    visit(group);
+  }
+  return null;
+}
+export function singleThrowSibling(groups, values, visit) {
+  ${ordinaryTry}
+  for (const group of groups) if (visit(group)) throw group;
+}`;
+
 const scratch = mkdtempSync(join(tmpdir(), 'abcd-nested-iterator-break-'));
 try {
   const harness = fileURLToPath(new URL('./completion_ports.mjs', import.meta.url));
   let comparisons = 0;
   for (const [name, content, levels] of [['nested_break', source, [2]],
-    ['after_ordinary_try', siblingSource, [0, 2]]]) {
+    ['after_ordinary_try', siblingSource, [0, 2]], ['single_transfer', singleSource, [0, 2]]]) {
     const input = join(scratch, name + '.js');
     writeFileSync(input, content);
     for (const level of levels) {
@@ -60,7 +93,9 @@ try {
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
         `--opt-level=${level}`, `--output=${abc}`, input]);
-      execFileSync(engine, [abc, output, '--value-source', '--workers', '8']);
+      if (content === singleSource && ports)
+        execFileSync(ports, [abc, 'singleThrowSibling', '0', 'no-transfer']);
+      execFileSync(engine, [abc, output, '--value-source', '--workers', '8', '--debug-artifacts']);
       const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
       const [record] = manifest.records.filter(row => row.source_status !== 2);
       assert.equal(record.source_complete, true, `${name} O${level} ${JSON.stringify(record.source_failure)}`);
