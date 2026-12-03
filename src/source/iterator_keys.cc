@@ -20,7 +20,7 @@ IteratorKey Classify(std::string_view value) {
 IteratorKeysResult ResolveIteratorKeys(const IteratorKeyInput& input,
     abc::EntityOffset method, const analysis::ValueProgram& graph, analysis::SemanticBudget budget) {
   try {
-    if (input.file.Size() != input.header.file_size || input.file.CheckUnchanged())
+    if (input.file.Size() != input.header.file_size || input.file.CheckReadConsistency())
       return abc::MetadataError::kFileChanged;
     analysis::detail::IdfScratch memory(budget.bytes);
     auto remaining = budget.work;
@@ -98,7 +98,7 @@ IteratorKeysResult ResolveIteratorKeys(const IteratorKeyInput& input,
     result.allocated_bytes = memory.Peak(); result.work = budget.work - remaining;
     result.retained_bytes = result.origins.capacity() * sizeof(IteratorKeyOrigin) +
         result.uses.capacity() * sizeof(IteratorKeyUse);
-    if (input.file.CheckUnchanged()) return abc::MetadataError::kFileChanged;
+    if (input.file.CheckReadConsistency()) return abc::MetadataError::kFileChanged;
     return result;
   } catch (IteratorKeyError error) { return error;
   } catch (const std::bad_alloc&) { return IteratorKeyError::kResourceLimit;

@@ -19,7 +19,7 @@ class ReadResolver {
       : file_(file), header_(header), module_(module), graph_(graph),
         budget_(budget), bytes_(budget.bytes), work_(budget.work), contract_(contract) {}
   ModuleReads Resolve() {
-    if (file_.Size() != header_.file_size || file_.CheckUnchanged())
+    if (file_.Size() != header_.file_size || file_.CheckReadConsistency())
       throw abc::MetadataError::kFileChanged;
     if (graph_.ops.size() > std::numeric_limits<std::uint32_t>::max())
       throw Error::kResourceLimit;
@@ -53,7 +53,7 @@ class ReadResolver {
         throw ModuleReadFailure{error, pc};
       }
     }
-    if (file_.CheckUnchanged()) throw abc::MetadataError::kFileChanged;
+    if (file_.CheckReadConsistency()) throw abc::MetadataError::kFileChanged;
     result_.revision = graph_.revision;
     result_.cfg_revision = graph_.cfg_revision;
     // Includes transient local-name indexes, conservatively admitted by callers.

@@ -119,7 +119,7 @@ std::variant<CallType, MetadataError> ReadCallType(
       !std::holds_alternative<DynamicLayout>(header.layout) ||
       !Supported(header.profile))
     return MetadataError::kUnsupportedProfile;
-  if (file.Size() != header.file_size || file.CheckUnchanged())
+  if (file.Size() != header.file_size || file.CheckReadConsistency())
     return MetadataError::kFileChanged;
   if (annotations.count != 0 &&
       (annotations.first_tag.value < kDynamicHeaderSize ||
@@ -145,7 +145,7 @@ std::variant<CallType, MetadataError> ReadCallType(
       if (std::get<CallType>(annotation).value)
         result = std::get<CallType>(annotation);
     }
-    if (file.CheckUnchanged()) return MetadataError::kFileChanged;
+    if (file.CheckReadConsistency()) return MetadataError::kFileChanged;
     return result;
   } catch (const std::bad_alloc&) {
     return MetadataError::kResourceLimit;

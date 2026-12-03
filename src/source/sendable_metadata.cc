@@ -44,7 +44,7 @@ std::variant<SendableMetadata, SendableFailure> ReadSendableMetadata(
       throw at;
     };
     admit(sizeof(SendableMetadata)); step();
-    if (file.Size() != header.file_size || file.CheckUnchanged()) {
+    if (file.Size() != header.file_size || file.CheckReadConsistency()) {
       at.kind = Error::kOwner; at.cause = abc::MetadataError::kFileChanged; throw at;
     }
     const auto position = lookup.Find(method);
@@ -118,7 +118,7 @@ std::variant<SendableMetadata, SendableFailure> ReadSendableMetadata(
       step(); auto text = take(abc::ReadStringEntity(file, header, key, {budget.bytes}), Error::kFieldTypes);
       step(text.size()); admit(text.capacity() + 1, sizeof(char16_t));
     }
-    if (file.CheckUnchanged()) { at.kind = Error::kOwner; at.cause = abc::MetadataError::kFileChanged; throw at; }
+    if (file.CheckReadConsistency()) { at.kind = Error::kOwner; at.cause = abc::MetadataError::kFileChanged; throw at; }
     SendableMetadata result{creation, std::move(members), std::move(fields), at};
     result.allocated_bytes = initial.bytes - budget.bytes;
     result.work = initial.work - budget.work;
@@ -169,7 +169,7 @@ std::optional<SendableFailure> VerifySendableMetadata(const SendableMetadata& ev
 SharedModuleFailure InspectSharedModule(const RecordModuleContext& context,
     const corpus::AbcFile& file, abc::EntityOffset record, SourceContract contract) {
   SharedModuleFailure at; at.record = record;
-  if (file.CheckUnchanged()) { at.kind = SharedModuleError::kOwner; at.cause = abc::MetadataError::kFileChanged; return at; }
+  if (file.CheckReadConsistency()) { at.kind = SharedModuleError::kOwner; at.cause = abc::MetadataError::kFileChanged; return at; }
   const auto* attributes = context.Attributes(file, record);
   const auto module = context.ForOwner(file, record);
   if (!attributes || !module) { at.kind = SharedModuleError::kOwner; return at; }

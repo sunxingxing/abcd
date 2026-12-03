@@ -379,7 +379,7 @@ class FamilyReader {
         result_.members.front().class_projection->sendable_allocation)
       (void)ProveModuleClassSlots(root);
     BindEvaluations(owner, root_creator, root_storage, root_binding);
-    if (file_.CheckUnchanged()) Fail(FunctionFileFailure{FunctionFileError::kChanged});
+    if (file_.CheckReadConsistency()) Fail(FunctionFileFailure{FunctionFileError::kChanged});
     return std::move(result_);
   }
 

@@ -229,7 +229,7 @@ std::variant<ResolvedSyntax, SyntaxResolutionFailure> ResolveFunctionSyntax(
         case ParameterCellNameError::kWorkLimit: throw Error::kWorkLimit;
       }
     }
-    if (file.CheckUnchanged()) return SyntaxResolutionFailure{abc::MetadataError::kFileChanged};
+    if (file.CheckReadConsistency()) return SyntaxResolutionFailure{abc::MetadataError::kFileChanged};
     result.allocated_bytes = budget.bytes - bytes;
     result.work = budget.work - work;
     return result;

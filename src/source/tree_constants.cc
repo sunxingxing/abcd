@@ -128,7 +128,7 @@ class ConstantResolver {
     const auto storage = std::get<ObjectConstantStorage>(objects);
     Admit(storage.bytes, 1); Step(storage.work);
     if (descriptors) AppendObjectKeys(*descriptors);
-    if (file_.CheckUnchanged()) throw abc::MetadataError::kFileChanged;
+    if (file_.CheckReadConsistency()) throw abc::MetadataError::kFileChanged;
     result_.allocated_bytes = budget_.bytes - bytes_;
     result_.work = budget_.work - work_;
     result_.method = method_;
@@ -150,12 +150,12 @@ class ConstantResolver {
     Reserve(uses_, named_guards_.size());
     AppendNamedGuards();
     ResolveUses(0, false, operations, texts, true);
-    if (file_.CheckUnchanged()) throw abc::MetadataError::kFileChanged;
+    if (file_.CheckReadConsistency()) throw abc::MetadataError::kFileChanged;
     return {budget_.bytes - bytes_, budget_.work - work_};
   }
  private:
   void CheckInput() {
-    if (file_.Size() != header_.file_size || file_.CheckUnchanged()) throw abc::MetadataError::kFileChanged;
+    if (file_.Size() != header_.file_size || file_.CheckReadConsistency()) throw abc::MetadataError::kFileChanged;
     if (graph_.ops.size() >= std::numeric_limits<std::uint32_t>::max()) throw Error::kResourceLimit;
     Admit(1, sizeof(ConstantResolver));
     if (named_guards_.size() > graph_.ops.size()) throw Error::kGuardName;

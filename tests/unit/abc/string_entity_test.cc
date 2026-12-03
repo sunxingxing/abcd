@@ -51,12 +51,18 @@ abcd::abc::StringResult Read(std::vector<std::uint8_t> payload,
     header.profile = ProfileId::kDynamic1206;
     MetadataReadWindow window(file);
     Check(ReadStringEntity(file, header, {kDynamicHeaderSize}, {budget}) == result);
+    auto frozen = abcd::corpus::AbcFile::Open(path);
+    auto& snapshot = *std::get<std::unique_ptr<abcd::corpus::AbcFile>>(frozen);
+    Check(!snapshot.PrepareSnapshot(bytes.size()));
     const char replacement = 'z';
     Check(pwrite(fd, &replacement, 1, kDynamicHeaderSize + 1) == 1);
     const timespec changed[]{ {0, UTIME_OMIT}, {1, 0} };
     Check(futimens(fd, changed) == 0);
     Check(std::get<MetadataError>(ReadStringEntity(file, header, {kDynamicHeaderSize})) ==
           MetadataError::kFileChanged);
+    // Inner reads see the original image. Publication must reject the file.
+    Check(ReadStringEntity(snapshot, header, {kDynamicHeaderSize}) == result);
+    Check(snapshot.CheckUnchanged() == abcd::corpus::FileError::kChanged);
   }
   close(fd);
   unlink(path);

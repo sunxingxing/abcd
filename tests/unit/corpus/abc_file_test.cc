@@ -117,6 +117,11 @@ void HashesMultipleChunksAndPreservesPrefix() {
     b = (b + a) % kAdlerModulus;
   }
   Check(fingerprint.adler32 == (b << 16 | a));
+  Check(!file->PrepareSnapshot(fingerprint.size));
+  const auto cached = std::get<FileFingerprint>(file->Fingerprint());
+  Check(cached.sha256.bytes == kSha256 && cached.adler32 == fingerprint.adler32 &&
+        cached.prefix_size == fingerprint.prefix_size && cached.prefix == fingerprint.prefix);
+  Check(!file->ReadAt(fingerprint.size, {}));
 }
 
 void DetectsMutationAndRejectsNonfiles() {
@@ -130,6 +135,27 @@ void DetectsMutationAndRejectsNonfiles() {
   Check(std::get<FileError>(directory) == FileError::kNotRegular);
   auto missing = AbcFile::Open(fixture.path() / "missing");
   Check(std::get<FileError>(missing) == FileError::kOpen);
+}
+
+void SnapshotKeepsBytesAndRejectsChangedBackingFile() {
+  FixtureFile fixture;
+  fixture.Write("abc");
+  auto snapshot = Open(fixture);
+  auto streaming = Open(fixture);
+  Check(!snapshot->PrepareSnapshot(3));
+  Check(!streaming->PrepareSnapshot(2));
+  const auto original_hash = std::get<FileFingerprint>(streaming->Fingerprint());
+  const auto cached_hash = std::get<FileFingerprint>(snapshot->Fingerprint());
+  Check(cached_hash.sha256 == original_hash.sha256 && cached_hash.adler32 == original_hash.adler32);
+  fixture.Write("xyz");
+  std::array<std::uint8_t, 2> bytes{};
+  Check(!snapshot->ReadAt(1, bytes) && bytes[0] == 'b' && bytes[1] == 'c');
+  Check(!streaming->ReadAt(1, bytes) && bytes[0] == 'y' && bytes[1] == 'z');
+  Check(snapshot->ReadAt(2, bytes) == FileError::kBounds);
+  Check(!snapshot->CheckReadConsistency());
+  Check(streaming->CheckReadConsistency() == FileError::kChanged);
+  Check(snapshot->CheckUnchanged() == FileError::kChanged);
+  Check(std::get<FileError>(snapshot->Fingerprint()) == FileError::kChanged);
 }
 
 void RejectsFifoWithoutBlocking() {
@@ -188,6 +214,7 @@ int main() {
   HashesKnownEmptyDigest();
   HashesMultipleChunksAndPreservesPrefix();
   DetectsMutationAndRejectsNonfiles();
+  SnapshotKeepsBytesAndRejectsChangedBackingFile();
   RejectsFifoWithoutBlocking();
   OpensBeneathRootWithoutParentOrSymlinkTraversal();
 }

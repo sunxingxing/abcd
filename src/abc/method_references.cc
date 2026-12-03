@@ -35,7 +35,7 @@ ReferenceResult ResolveMethodReferences(const corpus::AbcFile& file,
   const auto fail = [](ReferenceError kind, CodeOffset pc) {
     return ReferenceFailure{kind, pc, std::nullopt};
   };
-  if (file.Size() != header.file_size || file.CheckUnchanged())
+  if (file.Size() != header.file_size || file.CheckReadConsistency())
     return ReferenceFailure{
         ReferenceError::kResolution, {}, MetadataError::kFileChanged};
   std::size_t count = 0;
@@ -92,7 +92,7 @@ ReferenceResult ResolveMethodReferences(const corpus::AbcFile& file,
                                 reference.first_use, *error};
       reference.target = std::get<PoolReference>(resolved);
     }
-    if (file.CheckUnchanged())
+    if (file.CheckReadConsistency())
       return ReferenceFailure{
           ReferenceError::kResolution, {}, MetadataError::kFileChanged};
     return result;

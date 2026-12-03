@@ -132,7 +132,7 @@ std::variant<PhasedCreations, PhasedCreationFailure> BindPhasedCreations(
       admit(context.AllocatedBytes(), 1); step(context.Work());
       result.sites.push_back({{*current, {site}, std::move(binding)}, std::move(context)});
     }
-    if (file.CheckUnchanged()) throw PhasedCreationFailure{current, abc::MetadataError::kFileChanged};
+    if (file.CheckReadConsistency()) throw PhasedCreationFailure{current, abc::MetadataError::kFileChanged};
     result.allocated_bytes = budget.bytes - left.bytes; result.work = budget.work - left.work;
     return result;
   } catch (const PhasedCreationFailure& error) { return error;

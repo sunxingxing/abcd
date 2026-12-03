@@ -182,7 +182,7 @@ std::variant<FamilyPreparation, FamilyPrepareFailure> FamilyPreparation::Read(
     Require(class_mode != FamilyClassMode::kRetainDescendants || root_binding == ClassRootBinding::kRequirements,
         Error::kClassRequirements);
     CheckPlacement(root, destination);
-    Require(!file.CheckUnchanged(), Error::kFileChanged);
+    Require(!file.CheckReadConsistency(), Error::kFileChanged);
     Budget budget(allowance);
     budget.Account(sizeof(FamilyPreparation), 0);
     // The active context is stored inline in FamilyPreparation. Its dynamic
@@ -315,7 +315,7 @@ std::variant<PreparedFamily, FamilyPrepareFailure> PreparedFamily::Finish(
     Require(destination.strictness == Strictness::kStrict, Error::kStrictness);
     CheckPlacement(root, destination);
     Require(input.first_owner == destination.first_owner, Error::kPlacement);
-    Require(!file.CheckUnchanged(), Error::kFileChanged);
+    Require(!file.CheckReadConsistency(), Error::kFileChanged);
     Budget budget(allowance); budget.Account(sizeof(Storage), 0);
     const auto read_input = FamilyReadInput(destination.globals);
     if (destination.globals && destination.globals->module_enclosure)
@@ -419,7 +419,7 @@ std::variant<PreparedFamily, FamilyPrepareFailure> PreparedFamily::Finish(
           original.Record() == member.record, Error::kReceipt);
       Require(!ValidateRouteReceipt(ConstructionReceipt(member)), Error::kReceipt);
     }
-    Require(!file.CheckUnchanged(), Error::kFileChanged);
+    Require(!file.CheckReadConsistency(), Error::kFileChanged);
     // No external pointers or mutable input/SSA products survive this boundary.
     // The factory's actual passes, not FamilyWriteFacts counters, authorize it.
     return PreparedFamily(std::make_unique<const Storage>(Storage{std::move(root), std::move(family),

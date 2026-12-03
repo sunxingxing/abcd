@@ -34,7 +34,7 @@ std::variant<ModuleBindingNames, ModuleBindingNameFailure> ResolveModuleBindingN
       admit(count, sizeof(T)); values.reserve(count);
       admit(values.capacity() - count, sizeof(T));
     };
-    if (file.Size() != header.file_size || file.CheckUnchanged()) throw abc::MetadataError::kFileChanged;
+    if (file.Size() != header.file_size || file.CheckReadConsistency()) throw abc::MetadataError::kFileChanged;
     ModuleBindingNames result;
     reserve(result.locals, module.local_exports.size());
     reserve(result.evidence, module.local_exports.size());
@@ -166,7 +166,7 @@ std::variant<ModuleBindingNames, ModuleBindingNameFailure> ResolveModuleBindingN
       synthesize(result.locals, result.evidence, u"");
       synthesize(result.imports, result.import_evidence, u"import");
     }
-    if (file.CheckUnchanged()) throw abc::MetadataError::kFileChanged;
+    if (file.CheckReadConsistency()) throw abc::MetadataError::kFileChanged;
     result.allocated_bytes = budget.bytes - bytes;
     result.work = budget.work - work;
     return result;

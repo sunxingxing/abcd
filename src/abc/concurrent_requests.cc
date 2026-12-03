@@ -37,7 +37,7 @@ class Reader {
     if (header.kind != AbcKind::kDynamic ||
         !HasPinnedRuntimeSemantics(header.profile))
       Bad(MetadataError::kUnsupportedProfile);
-    if (file.Size() != header.file_size || file.CheckUnchanged())
+    if (file.Size() != header.file_size || file.CheckReadConsistency())
       Bad(MetadataError::kFileChanged);
     ConcurrentRequests out;
     const auto count = Pass(nullptr, out);
@@ -47,7 +47,7 @@ class Reader {
     Require(out.entries.capacity() <= budget.bytes / sizeof(ConcurrentRequest),
             ConcurrentRequestError::kResourceLimit);
     Pass(&out.entries, out);
-    if (file.CheckUnchanged()) Bad(MetadataError::kFileChanged);
+    if (file.CheckReadConsistency()) Bad(MetadataError::kFileChanged);
     out.allocated_bytes = out.entries.capacity() * sizeof(ConcurrentRequest);
     out.work = budget.work - left;
     return out;

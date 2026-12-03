@@ -56,8 +56,19 @@ class AbcFile {
   AbcFile& operator=(const AbcFile&) = delete;
 
   std::uint64_t Size() const;
+  // Populate before sharing the file with workers. Oversized inputs keep
+  // positional reads; admitted inputs share one immutable byte image.
+  [[nodiscard]] std::optional<FileError> PrepareSnapshot(std::size_t max_bytes);
   std::optional<FileError> ReadAt(std::uint64_t offset,
                                   std::span<std::uint8_t> bytes) const;
+  // Inner decoders only need stable bytes. A published snapshot is immutable.
+  // Streaming readers still check the descriptor at every existing boundary.
+  std::optional<FileError> CheckReadConsistency() const {
+    if (snapshot_) return std::nullopt;
+    return CheckUnchanged();
+  }
+  // Always inspect the backing descriptor, including for snapshot readers.
+  // Fingerprinting and publication must use this stronger check.
   std::optional<FileError> CheckUnchanged() const;
   // Sticky: true once any positional read failed or hit early end of file.
   // Stages may fold a read error into their own typed failure; callers that
@@ -71,6 +82,7 @@ class AbcFile {
   int fd_;
   struct stat stamp_;
   mutable std::atomic<bool> read_failed_{false};
+  std::unique_ptr<const std::uint8_t[]> snapshot_;
 };
 
 }  // namespace abcd::corpus

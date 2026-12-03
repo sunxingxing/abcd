@@ -151,7 +151,7 @@ std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
         function.input.MatchesOwner(owner) && function.frame == owner.Frame(), Error::kOwner);
     CapturePreservations preserved;
     if (captures) {
-      Require(captures->file.Size() == owner.Identity().file_size && !captures->file.CheckUnchanged() &&
+      Require(captures->file.Size() == owner.Identity().file_size && !captures->file.CheckReadConsistency() &&
           captures->header.file_size == owner.Identity().file_size && captures->header.profile == owner.Identity().profile && captures->header.version == owner.Identity().abc_version &&
           captures->lookup.Find(owner.Target()) == owner.Position() && owner.Position().value < captures->index.methods.size() &&
           captures->index.methods[owner.Position().value].offset == owner.Target() &&

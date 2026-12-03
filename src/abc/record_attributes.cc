@@ -97,7 +97,7 @@ PackagingResult DetectFilePackaging(const corpus::AbcFile& file,
       !std::holds_alternative<DynamicLayout>(header.layout))
     return AttributeFailure{
         AttributeError::kUnsupportedProfile, {}, std::nullopt};
-  if (file.Size() != header.file_size || file.CheckUnchanged())
+  if (file.Size() != header.file_size || file.CheckReadConsistency())
     return AttributeFailure{AttributeError::kFileChanged, {}, std::nullopt};
   FilePackaging packaging = FilePackaging::kBundle;
   for (const auto& field : index.fields) {
@@ -111,7 +111,7 @@ PackagingResult DetectFilePackaging(const corpus::AbcFile& file,
       break;
     }
   }
-  if (file.CheckUnchanged())
+  if (file.CheckReadConsistency())
     return AttributeFailure{AttributeError::kFileChanged, {}, std::nullopt};
   return packaging;
 }
@@ -127,7 +127,7 @@ AttributeResult ReadMergedRecordAttributes(const corpus::AbcFile& file,
   if (header.kind != AbcKind::kDynamic || !Supported(header.profile) ||
       !std::holds_alternative<DynamicLayout>(header.layout))
     return fail(AttributeError::kUnsupportedProfile, record.offset);
-  if (file.Size() != header.file_size || file.CheckUnchanged())
+  if (file.Size() != header.file_size || file.CheckReadConsistency())
     return fail(AttributeError::kFileChanged, record.offset);
   if (record.first_field > index.fields.size() ||
       record.field_count > index.fields.size() - record.first_field)
@@ -187,7 +187,7 @@ AttributeResult ReadMergedRecordAttributes(const corpus::AbcFile& file,
       *target = EntityOffset{bits};
     }
   }
-  if (file.CheckUnchanged())
+  if (file.CheckReadConsistency())
     return fail(AttributeError::kFileChanged, record.offset);
   return attributes;
 }
@@ -203,7 +203,7 @@ AttributeResult ReadBundleRecordAttributes(const corpus::AbcFile& file,
   if (header.kind != AbcKind::kDynamic || !Supported(header.profile) ||
       !std::holds_alternative<DynamicLayout>(header.layout))
     return fail(AttributeError::kUnsupportedProfile, {});
-  if (file.Size() != header.file_size || file.CheckUnchanged())
+  if (file.Size() != header.file_size || file.CheckReadConsistency())
     return fail(AttributeError::kFileChanged, {});
   RecordAttributes attributes;
   attributes.common_js = false;
@@ -268,7 +268,7 @@ AttributeResult ReadBundleRecordAttributes(const corpus::AbcFile& file,
     if (record.descriptor == "L_HasTopLevelAwait;")
       attributes.top_level_await = true;
   }
-  if (file.CheckUnchanged()) return fail(AttributeError::kFileChanged, {});
+  if (file.CheckReadConsistency()) return fail(AttributeError::kFileChanged, {});
   return attributes;
 }
 

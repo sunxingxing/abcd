@@ -147,14 +147,14 @@ ModuleResult ReadModuleInfo(const corpus::AbcFile& file, const Header& header,
   if (header.kind != AbcKind::kDynamic || !Supported(header.profile) ||
       !std::holds_alternative<DynamicLayout>(header.layout))
     return ModuleFailure{ModuleError::kUnsupportedProfile, offset};
-  if (header.file_size != file.Size() || file.CheckUnchanged())
+  if (header.file_size != file.Size() || file.CheckReadConsistency())
     return ModuleFailure{ModuleError::kFileChanged, offset};
   if (offset.value < kDynamicHeaderSize || offset.value >= header.file_size)
     return ModuleFailure{ModuleError::kReference, offset};
   try {
     ModuleReader reader(file, header, offset, budget);
     auto result = reader.Read(phases);
-    if (file.CheckUnchanged())
+    if (file.CheckReadConsistency())
       return ModuleFailure{ModuleError::kFileChanged, offset};
     return result;
   } catch (const std::bad_alloc&) {

@@ -175,7 +175,7 @@ ClassTreeContext::ResolveDefinedMember(
       name = read(*named_key);
       if (!IsDefinedClassMemberName(name,context,placement)) return fail(Error::kName);
     }
-    if (file.CheckUnchanged()) return ClassContextFailure{abc::MetadataError::kFileChanged};
+    if (file.CheckReadConsistency()) return ClassContextFailure{abc::MetadataError::kFileChanged};
     admit(1, sizeof(ClassTreeContext));
     ClassTreeContext result;
     result.identity_ = identity; result.position_ = context.Position(); result.frame_ = context.Frame();

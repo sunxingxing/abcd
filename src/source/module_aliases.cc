@@ -168,7 +168,7 @@ class AliasBinder {
           local ? local_bindings->evidence[slot] : local_bindings->import_evidence[slot], owned});
       first = end;
     }
-    if (file_.CheckUnchanged()) throw abc::MetadataError::kFileChanged;
+    if (file_.CheckReadConsistency()) throw abc::MetadataError::kFileChanged;
     result_.allocated_bytes = budget_.bytes - bytes_;
     result_.work = budget_.work - work_;
     return std::move(result_);

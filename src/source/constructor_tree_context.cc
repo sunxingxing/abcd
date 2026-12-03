@@ -41,7 +41,7 @@ ClassTreeContext::ResolveConstructor(
     admit(1, sizeof(ClassTreeContext));
     if (!IsSourceContract(identity.contract) || identity.profile != header.profile || identity.file_size != header.file_size ||
         identity.abc_version != header.version) return fail(Error::kProfile);
-    if (file.Size() != header.file_size || file.CheckUnchanged()) return ClassContextFailure{abc::MetadataError::kFileChanged};
+    if (file.Size() != header.file_size || file.CheckReadConsistency()) return ClassContextFailure{abc::MetadataError::kFileChanged};
     if (!abc::HasPinnedRuntimeSemantics(header.profile)) return fail(Error::kProfile);
     // Caller supplies a fresh unchanged file-backed input/value pair, as for
     // family capture binding. Resolve one occurrence in O(log M + log R), never
@@ -132,7 +132,7 @@ ClassTreeContext::ResolveConstructor(
       context.instance_initializer_ = instance.slot.slot;
     }
     context.work_ = initial.work - budget.work;
-    if (file.CheckUnchanged()) return ClassContextFailure{abc::MetadataError::kFileChanged};
+    if (file.CheckReadConsistency()) return ClassContextFailure{abc::MetadataError::kFileChanged};
     return context;
   } catch (const ClassContextFailure& failure) { return failure; }
     catch (const std::bad_alloc&) { return fail(Error::kResourceLimit); }
