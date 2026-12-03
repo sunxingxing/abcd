@@ -5,6 +5,28 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内第 20 个动态 ABC · f59 的字面量逻辑左值（2026-12-04）
+
+- `1128366` 和 `2828130` 完整恢复。字面量的纯测试及保留边现在由同一个
+  逻辑表达式求值，成员引用区间包含原始成员读取和字面量完整构造。
+  [共性审计](shape-restrictions-audit.md#2026-12-04-成员实参中的字面量逻辑左值)。
+- [定向 CTest](../../../artifacts/decompile/repo-order-after-ease-function/f59-ctest.log)
+  13 项通过 12 项。规模单测 `logical_reference_routes_test` 仍在与基线相同的
+  800 宽度尾例失败。新增 1,120 组 Node 对照。[独立规模夹具](../../../artifacts/decompile/repo-order-after-ease-function/f59-scale.log)
+  含 200、201、400、800 个逻辑字面量实参，均完整，投影各 2 次，峰值进程
+  RSS 从约 30.6 MB 到 117.4 MB。真实应用未运行 Ark VM。
+- [8 worker 整文件对照](../../../artifacts/decompile/repo-order-after-ease-function/f59-compare-17d18368edaa52caed0653505387e5c2.log)
+  覆盖 3,205 条记录，完整 3,070 → 3,072、拒绝 10 → 8、仅结构 125。此前
+  发布的源码、位置映射、声明和元数据逐字节一致。墙钟 7.044 → 6.967 秒，
+  峰值 RSS 196,395,008 → 188,235,776 字节。关闭求解 490 次和完成端口
+  求解 40 次保持一致。[两条恢复记录单独导出](../../../artifacts/decompile/repo-order-after-ease-function/f59-selected.log)
+  复现整文件增加的全部 73 次源码投影。
+- [8 worker modules.abc 整包](../../../artifacts/decompile/repo-order-after-ease-function/f59-compare-modules.log)
+  的 13,965 份源码、位置映射、声明和元数据逐字节一致。源码投影 618,532、
+  关闭求解 6,235、完成端口求解 488 次保持一致。单轮墙钟
+  52.994 → 54.622 秒，峰值 RSS 588,546,048 → 589,283,328 字节。
+- 下一条拒绝为 `1154867/l48`，方法 `1160514` 在 PC 95 停在调用引用。
+
 ## 仓内第 20 个动态 ABC · t11 的成员实参联合观察（2026-12-04）
 
 - `902098` 完整恢复。方法 `905630` 的 PC 259 调用前有连续四段选择。构建

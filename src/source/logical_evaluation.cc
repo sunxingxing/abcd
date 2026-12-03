@@ -232,6 +232,7 @@ struct SelectionIndex {
   std::vector<std::optional<OpId>> first_selections;
   std::vector<std::optional<UseId>> object_consumers;
   std::vector<std::optional<OpId>> object_roots;
+  std::vector<std::optional<OpId>> logical_object_consumers;
   std::vector<ObjectRange> groups;
   std::vector<OpId> group_objects, group_fields;
   std::vector<std::uint8_t> array_allocations;
@@ -269,6 +270,9 @@ struct SelectionIndex {
   }
   bool RequiresConstruction(OpId branch) const {
     return !construction_consumers.empty() && construction_consumers[branch.value];
+  }
+  std::optional<OpId> LogicalObjectConsumer(OpId allocation) const {
+    return logical_object_consumers.empty() ? std::nullopt : logical_object_consumers[allocation.value];
   }
 };
 struct CanonicalUses {
@@ -349,6 +353,11 @@ std::vector<analysis::OpId> ScopedExpressionRoots(const analysis::ValueProgram& 
 }
 
 namespace {
+bool PrivateObjectUse(const ValueProgram& graph, const SelectionIndex& index,
+    std::span<const std::optional<OpId>> member_owners, OpId allocation, UseId id, OpId owner) {
+  return (index.fields[owner.value] == allocation && id == graph.ops[owner.value].first_use) ||
+      IsPrivateMemberReceiverUse(member_owners, owner, allocation, graph.uses[id.value].role);
+}
 std::optional<UseId> ObjectConsumer(const ValueProgram& graph, const ObjectInit& object,
     const LiteralPlan& literals, const SelectionIndex& index, const CanonicalUses& uses,
     std::span<const std::optional<OpId>> member_owners, TreeCheckBudget& budget) {
@@ -360,8 +369,7 @@ std::optional<UseId> ObjectConsumer(const ValueProgram& graph, const ObjectInit&
     budget.Step(); const auto& use = graph.uses[at->value];
     if (use.life != ValueLife::kLive) continue;
     const auto* owner = std::get_if<OpId>(&use.owner);
-    if (owner && ((index.fields[owner->value] == object.allocation && *at == graph.ops[owner->value].first_use) ||
-        IsPrivateMemberReceiverUse(member_owners, *owner, object.allocation, use.role))) continue;
+    if (owner && PrivateObjectUse(graph, index, member_owners, object.allocation, *at, *owner)) continue;
     if (external) return {};
     if (!owner) {
       const auto* phi=std::get_if<ValueId>(&use.owner);
@@ -379,6 +387,89 @@ std::optional<UseId> ObjectConsumer(const ValueProgram& graph, const ObjectInit&
   }
   return external;
 }
+template <typename T> void AppendArmScratch(std::vector<T>& values, T value, TreeCheckBudget& budget);
+
+// A literal can be evaluated once as the left operand of a native logical
+// expression. Count the checked pure tests and the exact keep edge together.
+// The construction and every intervening effect still belong to one Domain.
+bool ObservesLogicalObject(const ValueProgram& graph, const SelectionIndex& index,
+    const CanonicalUses& uses, std::span<const std::optional<OpId>> member_owners,
+    OpId allocation, const SelectionRegion& region, std::span<const OpId> tests,
+    TreeCheckBudget& budget) {
+  const auto& logical = *region.logical;
+  const auto keep = logical.keep_consequent ? region.keep_input : region.evaluate_input;
+  if (!keep) return false;
+  bool saw_input = false, saw_keep = false;
+  for (auto at = uses.heads[logical.value.value]; at; at = uses.next[at->value]) {
+    budget.Step();
+    const auto& use = graph.uses[at->value];
+    if (const auto* owner = std::get_if<OpId>(&use.owner)) {
+      if (PrivateObjectUse(graph, index, member_owners, allocation, *at, *owner)) continue;
+      if (!std::binary_search(tests.begin(), tests.end(), *owner, [&](OpId left, OpId right) {
+            budget.Step();
+            return left < right;
+          })) return false;
+      saw_input |= *at == logical.input;
+    } else {
+      const auto* edge = use.incoming ? std::get_if<EdgeId>(&*use.incoming) : nullptr;
+      if (saw_keep || use.owner != decltype(use.owner){region.merged} || !edge || *edge != *keep ||
+          use.role != OperandRole::kPhiInput || use.purpose != ReadPurpose::kOperand) return false;
+      saw_keep = true;
+    }
+  }
+  return saw_input && saw_keep;
+}
+
+void IndexLogicalObjectConsumers(const ValueProgram& graph, const EvaluationPlan& plan,
+    std::span<const SelectionRegion> regions, const CanonicalUses& uses,
+    std::span<const std::optional<OpId>> member_owners, std::span<std::size_t> candidates,
+    SelectionIndex& index, TreeCheckBudget& budget) {
+  const auto ambiguous = regions.size() + 1;
+  bool initialized = false;
+  for (std::size_t i = 0; i < regions.size(); ++i) {
+    budget.Step();
+    const auto& region = regions[i];
+    if (!region.logical || region.parent || !region.complete_phi ||
+        region.logical->shared_owner || region.logical->shared_right) continue;
+    const auto* result = std::get_if<OpResult>(&graph.values[region.logical->value.value].origin);
+    if (!result || !index.objects[result->op.value] || index.object_consumers[result->op.value] ||
+        !plan.literals->objects[*index.objects[result->op.value]].count) continue;
+    if (!initialized) {
+      budget.Step(candidates.size());
+      std::ranges::fill(candidates, 0);
+      initialized = true;
+    }
+    // Competing placements cannot both consume one original construction.
+    auto& candidate = candidates[result->op.value];
+    candidate = candidate ? ambiguous : i + 1;
+  }
+  if (!initialized) return;
+  std::size_t scratch_bytes = 0;
+  {
+    std::vector<OpId> tests;
+    for (std::size_t i = 0; i < candidates.size(); ++i) {
+      budget.Step();
+      if (!candidates[i] || candidates[i] == ambiguous) continue;
+      const auto& region = regions[candidates[i] - 1];
+      const OpId allocation{static_cast<std::uint32_t>(i)};
+      tests.clear();
+      for (const auto test : region.logical->truths) {
+        budget.Step();
+        AppendArmScratch(tests, test, budget);
+      }
+      budget.Step(tests.size() * std::bit_width(tests.size()));
+      std::ranges::sort(tests);
+      if (!ObservesLogicalObject(graph, index, uses, member_owners, allocation, region, tests, budget)) continue;
+      if (index.logical_object_consumers.empty())
+        budget.Array(index.logical_object_consumers, graph.ops.size());
+      index.logical_object_consumers[i] = region.branch;
+      index.object_consumers[i] = region.logical->input;
+    }
+    scratch_bytes = tests.capacity() * sizeof(OpId);
+  }
+  budget.Release(scratch_bytes);
+}
+
 void IndexObjectGroups(const ValueProgram& graph, const EvaluationPlan& plan,
     std::span<const SelectionRegion> regions, const SelectionCorridors& corridors,
     SelectionIndex& index, TreeCheckBudget& budget, ConstructionArmDiscovery constructions) {
@@ -469,6 +560,8 @@ void IndexObjectGroups(const ValueProgram& graph, const EvaluationPlan& plan,
     budget.Step(); if (index.fields[i])
       index.group_fields[next[index.object_roots[index.fields[i]->value]->value]++] = OpId{static_cast<std::uint32_t>(i)};
   }
+  // The group cursors are finished. Reuse that storage for candidate lookup.
+  IndexLogicalObjectConsumers(graph, plan, regions, uses, member_owners, next, index, budget);
 }
 bool KeepsSelection(const ValueProgram& graph, const SelectionConsumer& consumer, ValueId merged) {
   if (!consumer.keep || consumer.saves_value) return false;
@@ -1076,7 +1169,9 @@ OpId ObjectTail(const ValueProgram& graph,const SelectedObject& object) {
   const auto& block=graph.blocks[graph.edges[std::get<EdgeId>(object.exit).value].source.value];
   return OpId{block.first_op.value+block.op_count-1};
 }
-EvaluationKind ObjectPlacement(const ValueProgram& graph,UseId use) {
+EvaluationKind ObjectPlacement(const ValueProgram& graph, const SelectionIndex& index, OpId allocation) {
+  if (index.LogicalObjectConsumer(allocation)) return EvaluationKind::kLogicalLeft;
+  const auto use = *index.object_consumers[allocation.value];
   return std::holds_alternative<ValueId>(graph.uses[use.value].owner)?EvaluationKind::kPhiInput:EvaluationKind::kInline;
 }
 struct DomainIndex;
@@ -1165,7 +1260,10 @@ std::optional<SelectedObject> ObjectRoute(const ValueProgram& graph, const Evalu
     budget.Step();
     if (!storage(id) || (id != allocation && !index.object_consumers[id.value])) return {};
   }
-  const auto external = index.object_consumers[allocation.value];
+  // A whole logical operand can move only with its consuming selection.
+  // Independent construction still ends at its last original definition.
+  const auto external = index.LogicalObjectConsumer(allocation)
+      ? std::nullopt : index.object_consumers[allocation.value];
   // Own construction can end at its last definition. Later observations
   // need no common consumer when the original allocation stays a root.
   if (native_only) {
@@ -1864,6 +1962,13 @@ class Domain {
     return true;
   }
   bool OwnsConstructionConsumers() const {
+    if (object_ && object_->consumer && !selections_.logical_object_consumers.empty()) {
+      for (const auto allocation : object_->allocations) {
+        budget_.Step();
+        const auto branch = selections_.LogicalObjectConsumer(allocation);
+        if (branch && !index_.branches[branch->value]) return false;
+      }
+    }
     if (selections_.construction_consumers.empty()) return true;
     for (const auto* region : route_) {
       budget_.Step();
@@ -2613,7 +2718,7 @@ class ConstructionArmTrial {
               budget_.Step();
               const auto& literal = plan_.literals->objects[*index.objects[allocation.value]];
               const auto use = *index.object_consumers[allocation.value];
-              Place(allocation, {ObjectPlacement(graph, use), use, {}},
+              Place(allocation, {ObjectPlacement(graph, index, allocation), use, {}},
                   plan_.literals->definitions[literal.first + literal.count - 1]);
             }
             for (const auto field : object->definitions) Place(field, {EvaluationKind::kInitializer, {}, {}});
@@ -2840,7 +2945,7 @@ std::vector<SelectionRegion> CompleteReferenceRoutes(const ValueProgram& graph, 
       for (const auto allocation : object->allocations) {
         budget.Step(); const auto& literal = plan.literals->objects[*index.objects[allocation.value]];
         plan.logical_objects[allocation.value] = plan.literals->definitions[literal.first + literal.count - 1];
-        plan.operations[allocation.value] = {ObjectPlacement(graph,*index.object_consumers[allocation.value]), index.object_consumers[allocation.value], {}};
+        plan.operations[allocation.value] = {ObjectPlacement(graph, index, allocation), index.object_consumers[allocation.value], {}};
       }
       for (const auto field : object->definitions) { budget.Step(); plan.operations[field.value] = {EvaluationKind::kInitializer, {}, {}}; }
     }
@@ -3202,7 +3307,7 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
         budget.Step(); const auto& literal = plan.literals->objects[*index.objects[allocation.value]];
         plan.logical_objects[allocation.value] = plan.literals->definitions[literal.first + literal.count - 1];
         if (allocation != object->allocation || object->consumer)
-          plan.operations[allocation.value] = {ObjectPlacement(graph,*index.object_consumers[allocation.value]), index.object_consumers[allocation.value], {}};
+          plan.operations[allocation.value] = {ObjectPlacement(graph, index, allocation), index.object_consumers[allocation.value], {}};
       }
       for (const auto field : object->definitions) { budget.Step(); plan.operations[field.value] = {EvaluationKind::kInitializer, {}, {}}; }
     }
@@ -3343,7 +3448,7 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
       for (const auto allocation : object->allocations) {
         budget.Step(); const auto& literal = plan.literals->objects[*index.objects[allocation.value]];
         plan.logical_objects[allocation.value] = plan.literals->definitions[literal.first + literal.count - 1];
-        plan.operations[allocation.value] = {ObjectPlacement(graph,*index.object_consumers[allocation.value]), index.object_consumers[allocation.value], {}};
+        plan.operations[allocation.value] = {ObjectPlacement(graph, index, allocation), index.object_consumers[allocation.value], {}};
       }
       for (const auto field : object->definitions) { budget.Step(); plan.operations[field.value] = {EvaluationKind::kInitializer, {}, {}}; }
     }
@@ -3806,7 +3911,7 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
       if (object) for (const auto allocation : object->allocations) {
         budget.Step(); objects[allocation.value] = 1;
         const auto& literal = plan.literals->objects[*index.objects[allocation.value]];
-        Require(!plan.logical_objects.empty() && plan.operations[allocation.value].kind == EvaluationKind::kInline &&
+        Require(!plan.logical_objects.empty() && plan.operations[allocation.value].kind == ObjectPlacement(graph, index, allocation) &&
             plan.operations[allocation.value].consumer == index.object_consumers[allocation.value] &&
             !plan.operations[allocation.value].temporary &&
             plan.logical_objects[allocation.value] == plan.literals->definitions[literal.first + literal.count - 1]);
@@ -3933,7 +4038,7 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
           const auto use = *index.object_consumers[allocation.value];
           Require(!objects[allocation.value] && !plan.logical_objects.empty() &&
               plan.logical_objects[allocation.value] == plan.literals->definitions[literal.first + literal.count - 1] &&
-              plan.operations[allocation.value] == OpEvaluation{ObjectPlacement(graph, use), use, {}});
+              plan.operations[allocation.value] == OpEvaluation{ObjectPlacement(graph, index, allocation), use, {}});
           objects[allocation.value] = 1;
         }
         for (const auto field : object->definitions) {
@@ -4004,7 +4109,7 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
         const auto& literal = plan.literals->objects[*index.objects[allocation.value]];
         Require(plan.logical_objects[allocation.value] == plan.literals->definitions[literal.first + literal.count - 1]);
         if (allocation != object->allocation || object->consumer)
-          Require(plan.operations[allocation.value].kind == ObjectPlacement(graph,*index.object_consumers[allocation.value]) &&
+          Require(plan.operations[allocation.value].kind == ObjectPlacement(graph, index, allocation) &&
               plan.operations[allocation.value].consumer == index.object_consumers[allocation.value] &&
               !plan.operations[allocation.value].temporary);
       }

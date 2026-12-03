@@ -832,8 +832,11 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
                 visible[i].first == placement.consumer && !visible[i].multiple)),Error::kOwnership);
       } else if (placement.kind == EvaluationKind::kLogicalLeft) {
         witness.Obligation(EvaluationObligation::kLogicalInput);
+        // VerifyLogicalValues replays all original observations and the
+        // construction interval for a literal left operand.
+        const bool construction = !plan.logical_objects.empty() && plan.logical_objects[i];
         Require(!pinned[i] && op.result && !placement.temporary && placement.consumer &&
-            !logical_inputs.empty() && logical_inputs[i] == placement.consumer, Error::kOwnership);
+            (construction || (!logical_inputs.empty() && logical_inputs[i] == placement.consumer)), Error::kOwnership);
       } else if (placement.kind == EvaluationKind::kInline) {
         if (class_key) {
           if (const auto error = CheckEvaluationUse(graph, graph.uses[op.first_use.value], *shape, 0)) return *error;
