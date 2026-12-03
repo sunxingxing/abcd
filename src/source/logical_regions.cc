@@ -467,8 +467,15 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     const auto* value = std::get_if<ValueId>(&input);
     if (!value || !graph.values[value->value].domain.IsLanguage()) return false;
     const auto& origin = graph.values[value->value].origin;
-    if (const auto* producer = std::get_if<OpResult>(&origin);
-        producer && graph.ops[producer->op.value].block == block) return false;
+    if (const auto* producer = std::get_if<OpResult>(&origin)) {
+      if (graph.ops[producer->op.value].block == block) return false;
+      // Rediscover the original keep arm after a complete construction has
+      // moved into its logical test. SelectionTruth and the literal interval
+      // still check the exact test, edge and lifetime before using this leaf.
+      if (!evaluation.logical_objects.empty() && evaluation.logical_objects[producer->op.value] &&
+          evaluation.operations[producer->op.value].kind == EvaluationKind::kLogicalLeft)
+        return true;
+    }
     return HasRetainedEvaluationValue(graph, evaluation, *value);
   };
   const auto logical_left = [&](OpId operation, OpId test) {

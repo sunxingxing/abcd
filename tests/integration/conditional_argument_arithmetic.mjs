@@ -659,6 +659,77 @@ async function checkNestedReferenceJointOperands(root) {
   return checked;
 }
 
+async function checkLiteralLogicalOperands(root) {
+  const variants = {
+    array: 'return host.send([data?.[0]] ?? [read()]);',
+    object: 'return host.send({value: data?.[0]} ?? {value: read()});',
+    nested: 'return host.send([{value: data?.[0]}] ?? [read()]);',
+    split: 'return host.send([data?.[0], data?.[1]] ?? [read()]);',
+    and: 'return host.send([data?.[0]] && [read()]);',
+    or: 'return host.send([data?.[0]] || [read()]);',
+    nullable: 'return host.send((valid ? [data?.[0]] : null) ?? [read()]);',
+    direct: 'return host.send([data?.[0]]);',
+    precomputed: 'const saved = [data?.[0]]; return host.send(saved ?? [read()]);',
+    observed: 'const saved = [data?.[0]]; read(saved); return host.send(saved ?? [read()]);',
+  };
+  function observe(run, available, valid, fault) {
+    const events = [];
+    const error = new Error('argument');
+    const event = (name, value) => {
+      events.push(name);
+      if (name === fault) throw error;
+      return value;
+    };
+    let replacement = false;
+    let retained;
+    const data = available ? {
+      get 0() { replacement = true; return event('first', 0); },
+      get 1() { return event('second', null); },
+    } : undefined;
+    function read(...args) {
+      if (!args.length) return event('fallback', 7);
+      retained = args[0];
+      return event('observe');
+    }
+    const host = {get send() {
+      event('lookup');
+      const selected = replacement ? 'replacement' : 'original';
+      return function (value) {
+        assert.equal(this, host);
+        return event('call', {selected, value, same: value === retained});
+      };
+    }};
+    try { return {events, result: run(host, data, read, valid)}; }
+    catch (caught) { assert.equal(caught, error); return {events, threw: true}; }
+  }
+  let checked = 0;
+  for (const [name, body] of Object.entries(variants)) {
+    const source = `export function run(host, data, read, valid) { ${body} }`;
+    const {run: original} = await import('data:text/javascript,' + encodeURIComponent(source));
+    const input = join(root, 'literal-logical-' + name + '.js');
+    writeFileSync(input, source);
+    for (const api of [17, 24]) for (const opt of [0, 2]) {
+      const label = `literal-logical-${name}-${api}-O${opt}`;
+      const output = join(root, label), abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
+        `--opt-level=${opt}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const row = records.find(record => record.source_status !== 2);
+      assert.ok(row?.source_complete, `${label} ${JSON.stringify(row?.source_failure)}`);
+      const {run: emitted} = await import(pathToFileURL(join(output, row.source)));
+      for (const available of [true, false]) for (const valid of [true, false]) {
+        for (const fault of [undefined, 'lookup', 'first', 'second', 'observe', 'fallback', 'call']) {
+          assert.deepEqual(observe(emitted, available, valid, fault), observe(original, available, valid, fault),
+            `${label}/${available}/${valid}/${fault}`);
+          ++checked;
+        }
+      }
+    }
+  }
+  return checked;
+}
+
 const root = mkdtempSync(join(tmpdir(), 'abcd-conditional-argument-'));
 try {
   let checked = 0;
@@ -763,6 +834,7 @@ try {
   checked += await checkNestedOperands(root);
   checked += await checkAccessorFallback(root);
   checked += await checkNestedReferenceJointOperands(root);
+  checked += await checkLiteralLogicalOperands(root);
   console.log(JSON.stringify({checked}));
 } finally {
   rmSync(root, {recursive: true, force: true});
