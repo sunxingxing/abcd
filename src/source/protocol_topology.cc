@@ -252,6 +252,17 @@ ProtocolTopology BuildProtocolTopology(const ValueProgram& g, const ExceptionPla
     q.Work();if(incoming[n]==0 && n!=phase[0]->value)t.entries[roots++]={n};
   }
   t.entries.resize(roots);
+  for (std::size_t i = 0; i < candidates.size(); ++i) {
+    q.Work();
+    if (!summary.iterations[i].loop_header) continue;
+    const auto acquisition = candidates[i].acquisition.before;
+    Require(acquisition.value < raw.size());
+    // This phase executes the iterable acquisition for the native wrapper.
+    // Keep it in that wrapper's activation when assigning exit corridors
+    // to other loops. Original phase edges still determine the exit route.
+    if (const auto entry = raw[acquisition.value])
+      t.blocks[entry->value].acquires_iterator = true;
+  }
   if (!t.mapping.continuations) {
     // The verified protocol already identifies normal exhaustion. Retain
     // that actual arc when assigning loop exits, including a direct edge to

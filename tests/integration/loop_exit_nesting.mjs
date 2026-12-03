@@ -214,12 +214,111 @@ async function compareSiblingContinuations(directory) {
   return comparisons;
 }
 
+function observeIteratorEntry(run, {limit, ready, stop, items, fault}) {
+  const events = [];
+  const marker = new Error(fault);
+  const note = (name, ...args) => {
+    events.push([name, ...args]);
+    assert.ok(events.length < 100);
+    if (name === fault) throw marker;
+  };
+  const iterator = {
+    get next() {
+      note('next:get');
+      let index = 0;
+      return function () {
+        assert.equal(this, iterator);
+        note('next', index);
+        return index < items.length ? {value: items[index++], done: false} : {done: true};
+      };
+    },
+    get return() {
+      note('return:get');
+      return function () {
+        assert.equal(this, iterator);
+        note('close');
+        return {};
+      };
+    },
+  };
+  const iterable = {
+    get [Symbol.iterator]() {
+      note('iterator:get');
+      return function () {
+        assert.equal(this, iterable);
+        note('acquire');
+        return iterator;
+      };
+    },
+  };
+  const work = index => { note('work', index); return index === stop ? null : {ready: index === ready}; };
+  const acquire = () => { note('select'); return iterable; };
+  const use = value => { note('use', value); return value === 2; };
+  const finish = index => { note('finish', index); return index + 10; };
+  try {
+    events.push(['result', run(limit, work, acquire, use, finish)]);
+  } catch (error) {
+    assert.equal(error, marker);
+    events.push(['throw', fault]);
+  }
+  return events;
+}
+
+async function compareIteratorEntries(directory) {
+  const variants = [
+    ['break', 'for (const item of acquire(value)) if (use(item)) break;', 'return i;'],
+    ['exhaust', 'const items = acquire(value); for (const item of items) use(item);', 'return i;'],
+    ['nested', 'for (const item of acquire(value)) use(item);', '++i; continue;'],
+  ];
+  let comparisons = 0;
+  for (const [name, loop, after] of variants) {
+    const text = `export function run(limit, work, acquire, use, finish) {
+      let i = 0;
+      while (i < limit) {
+        const value = work(i);
+        if (!value) return finish(i);
+        if (value.ready) { ${loop} ${after} }
+        ++i;
+      }
+      if (i > 0) use(i);
+      return finish(i);
+    }`;
+    const original = (await import(`data:text/javascript,${encodeURIComponent(text)}`)).run;
+    const input = join(directory, `iterator-entry-${name}.js`);
+    writeFileSync(input, text);
+    for (const api of [18, 24]) for (const level of [0, 2]) {
+      const label = `iterator-entry-${name}-API${api}-O${level}`;
+      const output = join(directory, label);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', `--target-api-version=${api}`,
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.equal(record?.source_complete, true, `${label} ${JSON.stringify(record?.source_failure)}`);
+      const actual = (await import(pathToFileURL(join(output, record.source)))).run;
+      for (const [limit, ready, stop] of [[0, 0, -1], [3, -1, -1], [3, 1, 0], [3, 0, -1], [3, 1, -1]]) {
+        for (const items of [[], [1, 3], [1, 2, 3]]) for (const fault of [
+          '', 'work', 'select', 'iterator:get', 'acquire', 'next:get', 'next', 'use', 'return:get', 'close', 'finish',
+        ]) {
+          const config = {limit, ready, stop, items, fault};
+          assert.deepEqual(observeIteratorEntry(actual, config), observeIteratorEntry(original, config),
+            `${label} ${JSON.stringify(config)}`);
+          ++comparisons;
+        }
+      }
+    }
+  }
+  return comparisons;
+}
+
 const directory = mkdtempSync(join(tmpdir(), 'abcd-loop-exit-nesting-'));
 try {
   const source = join(directory, 'oracle.mjs');
   copyFileSync(fixture, source);
   const oracle = await import(pathToFileURL(source));
-  let comparisons = await compareNestedTerminals(directory);
+  let comparisons = await compareIteratorEntries(directory);
+  comparisons += await compareNestedTerminals(directory);
   comparisons += await compareSiblingContinuations(directory);
   for (const level of [0, 2]) {
     const abc = join(directory, `O${level}.abc`);

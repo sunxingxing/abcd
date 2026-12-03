@@ -85,6 +85,7 @@ class Composition {
         nodes[n].termination = block.termination;
         nodes[n].completion = block.completion;
         nodes[n].prefix = block.prefix;
+        nodes[n].acquires_iterator = block.acquires_iterator;
         for (std::uint8_t e = 0; e < block.arc_count; ++e) {
           quota_.Work(); const auto& original = t_.edges[block.first_arc.value + e];
           add(original.target, original.kind);
@@ -428,6 +429,7 @@ class Composition {
       node.termination = old.termination;
       node.completion = old.completion;
       node.prefix = old.prefix;
+      node.acquires_iterator = old.acquires_iterator;
       const bool after_close = old.completion == ControlCompletion::kAfterClose;
       for (std::size_t e = 0; !after_close && e < old.arc_count; ++e) {
         quota_.Work(); const auto index = old.first_arc.value + e;

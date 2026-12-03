@@ -195,8 +195,9 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
     quota.Work(); remaining[b] = incoming[b];
   }
   const auto private_step = [&](ControlNodeId block) {
-    return incoming[block.value] == 1 && !root[block.value] &&
-           !preserving[block.value] && graph.Node(block).arc_count == 1;
+    if (incoming[block.value] != 1 || root[block.value] || preserving[block.value]) return false;
+    const auto node = graph.Node(block);
+    return node.arc_count == 1 && !node.acquires_iterator;
   };
   std::vector<std::optional<ControlNodeId>> corridor_joins;
   const auto index_corridor_joins = [&] {
@@ -259,7 +260,14 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
         following = seed; following_preserving = preserve; following_abrupt = terminal;
       }
     }
-    auto retained_exit = forced.empty() ? std::optional<ControlArcId>{} : forced[l];
+    // An ordinary loop can end before the next native acquisition. Its
+    // optional exit corridor must keep that acquisition with the next
+    // wrapper. A proved exhaustion edge fixes the current native loop's
+    // boundary instead: an acquisition on another arm may execute inside it
+    // before the current iterator is closed. Keep verifying those original
+    // arms and transfers under the fixed boundary.
+    const auto fixed_exit = forced.empty() ? std::optional<ControlArcId>{} : forced[l];
+    auto retained_exit = fixed_exit;
     // An original destination of exits from different nested scopes is a
     // candidate continuation of their common crossing. Keep its boundary
     // while admitting private arms, including arms that return early. The
@@ -302,6 +310,7 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
       const auto& node = graph.Node(target);
       if (owner != loop || exits[l] < 2 ||
           !adoptable(loop, loops.owners[target.value]) || root[target.value] ||
+          (!fixed_exit && node.acquires_iterator) ||
           preserving[target.value] || (retained_exit && graph.Arc(*retained_exit).target == target) ||
           (node.arc_count == 0 && node.termination != ControlTermination::kAbrupt))
         continue;

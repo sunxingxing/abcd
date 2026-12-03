@@ -5,6 +5,33 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内 modules.abc · DebugUtils 的迭代器获取归属（2026-12-04）
+
+- `14947164` 已完整恢复，源码 46,572 字节。方法 `14948239` 的 PC 178
+  获取原先被前一个普通循环的退出分支吸收，后续 `for…of` 包装则留在外层续接。
+  现由协议投影沿用已验证的获取位置，在既有出口归属处理中保留此边界。
+  已有耗尽边证明的外层原生循环沿用其固定出口，保持内层获取和外层关闭的顺序。
+  [共性审计](shape-restrictions-audit.md#2026-12-04-退出分支中的原生循环入口)。
+- SDK API 18/24 O0/O2 的三个变体新增 1,980 组 Node 行为对照。另用真样
+  方法和历史源码核对 288 组属性访问、遍历、短路和异常轨迹。
+  起初的入口标记还影响条件前缀，造成六份旧源码变更。标记改为只服务于循环
+  出口归属后，[七条选区](../../../artifacts/decompile/repo-order-after-launcher/DebugUtils-selected-scoped.log)
+  确认六份旧源码和位置映射逐字节一致，目标转为完整。
+- [10 项定向测试](../../../artifacts/decompile/repo-order-after-launcher/DebugUtils-ctest-scoped.log)
+  通过 9 项。`for_of_user_try_source_test` 期待 `finally` 夹具被拒绝，
+  实际已输出完整源码，[基线](../../../artifacts/decompile/repo-order-after-launcher/DebugUtils-finally-baseline.log)
+  同一断言失败。
+- [8 worker 整包对照](../../../artifacts/decompile/repo-order-after-launcher/DebugUtils-full-compare-scoped.log)
+  覆盖 13,974 条记录。只有 `14947164` 由拒绝转完整。13,963 份原有完整源码、
+  1 份原有部分源码、两套位置映射、声明和元数据逐字节一致。当前完整 13,964、
+  部分 1、仅结构 9、拒绝 0。单轮墙钟 58.800 → 59.166 秒，峰值 RSS
+  627,294,208 → 609,009,664 字节。源码投影 618,335 → 618,532，
+  关闭求解 6,235、完成端口求解 488，次数均一致。
+  [单记录归因](../../../artifacts/decompile/repo-order-after-launcher/DebugUtils-stage-attribution.log)
+  的投影 3 → 200、求值 31 → 61、控制规划 44 → 71，解释了这三项整包增量。
+- `9703209` `AIXDecisionCloudFeatureAction` 保留部分源码。异常关闭来路的
+  原词法环境和槽范围缺口仍在。
+
 ## 仓内 modules.abc · PLDEvent 的预先求值实参（2026-12-04）
 
 - `10073869` 已完整恢复。方法 `10074532` 保留 PC 220 原成员读取和 PC 493 调用。
@@ -24,7 +51,7 @@
   部分 1、仅结构 9、拒绝 1。整包单轮墙钟 54.778 → 58.800 秒，峰值 RSS
   599,719,936 → 627,294,208 字节。源码投影 618,287 → 618,335，
   关闭求解 6,235 和完成端口求解 488 次均一致。
-- `14947164` `DebugUtils` 仍在方法 `14948239` 的控制放置处拒绝。
+- 该轮基线剩余拒绝为 `14947164` `DebugUtils`，后续修复见上方记录。
   `9703209` `AIXDecisionCloudFeatureAction` 保持原有部分源码。
 
 ## 启动器 DeleteNotificationMaintenance · 异常交叠与嵌套关闭（2026-12-04）

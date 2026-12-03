@@ -517,6 +517,7 @@ class LoopControlBuilder {
       block.termination = original.termination;
       block.completion = original.completion;
       block.prefix = original.prefix;
+      block.acquires_iterator = original.acquires_iterator;
       for (std::uint8_t e = 0; e < original.arc_count; ++e) {
         quota_.Work();
         const auto& edge = graph_.Arc({edge_count});
