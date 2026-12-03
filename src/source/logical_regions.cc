@@ -1368,11 +1368,15 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
         if (arm.incoming) nested.forwarded = edge_inputs[arm.incoming->value];
       }
     }
+    // An enclosing control node can own the continuation statement. The
+    // selection still covers its phi when the checked decision joins there
+    // and its arms account for every input.
+    const bool reaches_join = node.next || (node.decision && SelectionDecisionJoin(graph, control, branch_id) == join);
     result.push_back({TreeLogical::kOr, producer->op, branch_id, merged, *predicate, *alternate,
         node.block, yes.block, no.block, join, yes.incoming, no.incoming, *consequent,
         node.decision ? (node.arms->taken ? node.arms->taken : node.arms->fallthrough) : positive ? node.arms->taken : node.arms->fallthrough,
         node.decision ? (shared_taken ? tail->arms->fallthrough : tail->arms->taken) : positive ? node.arms->fallthrough : node.arms->taken,
-        leaves == inputs[merged.value] && node.next.has_value(), {}, dependency});
+        leaves == inputs[merged.value] && reaches_join, {}, dependency});
     if (!arm_effects.empty()) {
       auto& region = result.back();
       budget.Array(region.arm_effects, arm_effects.size());

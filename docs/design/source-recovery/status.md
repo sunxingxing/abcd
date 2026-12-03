@@ -5,6 +5,31 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 启动器 SCBScenePanelViewModel · 实参选择的合流（2026-12-04）
+
+- `5214061` 完整恢复。方法 `5218206` 在 PC 3013 读取成员，PC 3123
+  按原接收者调用。首个遗漏在普通选择分析。实参的两个 Phi 入边已经全部匹配，
+  合流语句由外层条件持有，内层决定通过控制计划引用同一合流点。
+  选择分析沿用该引用核对完整性，由原调用引用分析继续验证接收者和求值区间。
+  [通用性审计](shape-restrictions-audit.md#2026-12-04-实参选择的合流)。
+- [8 worker 启动器整包和选区对照](../../../artifacts/decompile/scb-reference/paired-compare.log)
+  覆盖 5,731 条记录。完整 5,716 → 5,717，拒绝 4 → 3，仅结构 11 条。
+  既有 5,716 份源码和两类位置映射，以及全部声明与元数据逐字节一致。
+  墙钟单轮 20.503 → 20.387 秒，峰值 RSS 481,837,056 → 471,941,120 字节。
+  投影图 +1,247、求值 +506、活跃性 +1,852、效果顺序 +169，关闭与完成端口
+  求解次数一致。8 条选区复现全部阶段计数差值。修复复用已有控制和 Phi 数据，
+  新增阶段工作来自恢复此前提前拒绝的家族。
+- SDK O0/O2 短路条件、可选访问、空值回退和闭包参数通过 Node 行为对照，
+  覆盖参数求值期间替换成员、参数提前求值和原异常传播。
+  [行为回归](../../../artifacts/decompile/scb-reference/shared-call-behavior.log)。
+  [12 项定向测试](../../../artifacts/decompile/scb-reference/final-tests.log)中 10 项通过；
+  `logical_regions_test`、`logical_reference_routes_test` 的断言在同配置的
+  [基线链接对照](../../../artifacts/decompile/scb-reference/base-tests.log)中同样失败。
+  真实业务记录通过内部语义复验，尚无 Ark 运行轨迹对照。
+- 下一条为 `5572114` `ScreenLockVerifyService`。方法 `5576277` 的 PC 184 异常区
+  有 PC 213 → 219 和 PC 246 → 252 两个续接，拒绝链为
+  `kControl > kMultipleExits > kCoverage > kOwnership`。
+
 ## 启动器 bez · 对象的数据项和访问器（2026-12-04）
 
 - `4440360` 已恢复完整 `bez.mjs`。在入口方法 `4440552`，PC 125 分配对象，
