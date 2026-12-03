@@ -174,6 +174,10 @@ struct Fixture {
   void Relations(bool expected, bool budgets) {
     auto trial = evaluation; trial.numeric_updates.clear(); trial.numeric_successors.clear();
     TreeCheckBudget quota({}); BuildNumericUpdates(graph, trial, quota);
+    const auto retained = (trial.numeric_updates.capacity() + trial.numeric_successors.capacity()) *
+        sizeof(std::optional<OpId>);
+    test::Check(quota.ActiveBytes() == retained);
+    if (retained) test::Check(quota.Bytes() > retained);
     relation_work = quota.Work();
     const auto count = std::count_if(trial.numeric_updates.begin(), trial.numeric_updates.end(),
         [](const auto& value) { return value.has_value(); });
@@ -225,14 +229,19 @@ struct Fixture {
       }
     }
     if (budgets && expected) {
+      constexpr std::size_t prior_bytes = sizeof(OpId);
       const auto build = [&](SemanticBudget budget) {
         auto fresh = evaluation; fresh.numeric_updates.clear(); fresh.numeric_successors.clear();
-        TreeCheckBudget q(budget); BuildNumericUpdates(graph, fresh, q);
+        TreeCheckBudget q(budget); q.Admit(prior_bytes, 1);
+        BuildNumericUpdates(graph, fresh, q);
+        test::Check(q.ActiveBytes() == retained + prior_bytes);
+        test::Check(q.Bytes() == quota.Bytes() + prior_bytes && q.Work() == quota.Work());
       };
-      build({quota.Bytes(),quota.Work()});
+      const auto peak = quota.Bytes() + prior_bytes;
+      build({peak,quota.Work()});
       bool bytes = false, work = false;
-      try { build({quota.Bytes()-1,quota.Work()}); } catch(TreeStructureError e) { bytes=e==TreeStructureError::kResourceLimit; }
-      try { build({quota.Bytes(),quota.Work()-1}); } catch(TreeStructureError e) { work=e==TreeStructureError::kWorkLimit; }
+      try { build({peak-1,quota.Work()}); } catch(TreeStructureError e) { bytes=e==TreeStructureError::kResourceLimit; }
+      try { build({peak,quota.Work()-1}); } catch(TreeStructureError e) { work=e==TreeStructureError::kWorkLimit; }
       test::Check(bytes && work);
     }
   }

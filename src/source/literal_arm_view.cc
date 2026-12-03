@@ -34,15 +34,22 @@ LiteralArmIndex::LiteralArmIndex(const ValueProgram& graph, const EvaluationPlan
           if constexpr (!std::is_same_v<T, ValueAvailabilityError>) {
             budget.Admit(flow.allocated_bytes, 1);
             budget.Step(flow.work);
-            dominators_ = std::move(flow.dominators);
+            availability_.owned = std::move(flow.dominators);
           }
         },
         checked);
   };
-  if (graph.phases.empty())
+  if (graph.phases.empty()) {
     accept_flow(VerifyValueFlow(graph, budget.Remaining()));
-  else
+  } else if (const auto* dominators = PhasedAvailabilityScope::Dominators(graph)) {
+    // All arm queries stay inside the availability scope of this immutable
+    // revision. Coverage, exit identity and catch state still have their own checks.
+    budget.Step();
+    availability_.borrowed = dominators;
+  } else {
     accept_flow(VerifyPhasedValueFlow(graph, budget.Remaining()));
+  }
+  const auto& dominators = *availability_.Get();
   budget.Array(counts_, graph.ops.size()); budget.Array(first_, graph.ops.size() + 1);
   budget.Array(cursor_, graph.ops.size()); budget.Array(external_, graph.ops.size());
   budget.Array(escaped_, graph.ops.size()); budget.Array(cached_, graph.ops.size());
@@ -64,10 +71,10 @@ LiteralArmIndex::LiteralArmIndex(const ValueProgram& graph, const EvaluationPlan
     if (op.life == ValueLife::kLive && !ControlOnly(op) &&
         plan.operations[i].kind != EvaluationKind::kAlias &&
         plan.operations[i].kind != EvaluationKind::kElidedPure)
-      ++prefix_[dominators_.nodes[op.block.value].begin + 1];
+      ++prefix_[dominators.nodes[op.block.value].begin + 1];
   }
   for (std::size_t i = 0; i < graph.blocks.size(); ++i) {
-    budget.Step(); const auto begin = dominators_.nodes[i].begin;
+    budget.Step(); const auto begin = dominators.nodes[i].begin;
     if (begin) blocks_[begin] = WorkBlockId{static_cast<std::uint32_t>(i)};
   }
   for (std::size_t i = 1; i < prefix_.size(); ++i) { budget.Step(); prefix_[i] += prefix_[i - 1]; }
@@ -132,9 +139,10 @@ LiteralArmResult LiteralArmIndex::Derive(OpId root, EdgeId entry, UseId phi) {
   const auto start = graph_.edges[entry.value].target;
   const auto tail = graph_.edges[exit->value].source;
   const auto join = graph_.edges[exit->value].target;
-  const auto range = dominators_.nodes[start.value];
+  const auto& dominators = *availability_.Get();
+  const auto range = dominators.nodes[start.value];
   const auto inside = [&](WorkBlockId block) {
-    return dominators_.Dominates({start.value}, {block.value});
+    return dominators.Dominates({start.value}, {block.value});
   };
   // Incoming predicates may share one entry block. Dominance seals every
   // interior block and the caller still proves which predicates enter it.
@@ -143,10 +151,10 @@ LiteralArmResult LiteralArmIndex::Derive(OpId root, EdgeId entry, UseId phi) {
   std::optional<OpId> thrower;
   for (auto i = first_[root.value]; i < first_[root.value + 1]; ++i) {
     budget_.Step(); const auto id = members_[i]; const auto& op = graph_.ops[id.value];
-    if (!inside(op.block) || !dominators_.Dominates({op.block.value}, {tail.value})) return LiteralArmError::kOrder;
+    if (!inside(op.block) || !dominators.Dominates({op.block.value}, {tail.value})) return LiteralArmError::kOrder;
     const auto& event = *view_.events[id.value];
     if (event.commit &&
-        !dominators_.Dominates({event.commit->value}, {tail.value}))
+        !dominators.Dominates({event.commit->value}, {tail.value}))
       return LiteralArmError::kOrder;
     if (event.exception_exit) {
       if (phases_) {

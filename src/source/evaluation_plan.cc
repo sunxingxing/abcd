@@ -666,25 +666,28 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     }
     if (postfix) {
       TreeCheckBudget numeric({bytes, work}); BuildNumericUpdates(graph, plan, numeric);
-      admit(numeric.Bytes(), 1); step(numeric.Work());
+      admit(numeric.ActiveBytes(), 1); step(numeric.Work());
     }
-    // Readers of each value through register copies: live uses by non-copy
-    // owners, chained by the operand's alias root in use order (one pass).
-    std::vector<std::optional<analysis::UseId>> readers, next_reader;
-    std::optional<EffectOrder> numeric_order;
-    if (postfix && flow == EvaluationFlow::kPhased) {
-      auto built = BuildEffectOrder(graph, {bytes, work});
-      if (const auto* error = std::get_if<analysis::ValueAvailabilityError>(&built)) {
-        if (*error == analysis::ValueAvailabilityError::kResourceLimit) return Error::kResourceLimit;
-        if (*error == analysis::ValueAvailabilityError::kWorkLimit) return Error::kWorkLimit;
-        return Error::kInvalidGraph;
-      }
-      numeric_order = std::get<EffectOrder>(std::move(built));
-      admit(numeric_order->allocated_bytes, 1); step(numeric_order->work);
-    }
+    const auto before_postfix = bytes;
     if (postfix) {
+      // Readers of each value through register copies: live uses by non-copy
+      // owners, chained by the operand's alias root in use order (one pass).
+      std::vector<std::optional<analysis::UseId>> readers, next_reader;
+      std::optional<EffectOrder> numeric_order;
+      if (flow == EvaluationFlow::kPhased) {
+        auto built = BuildEffectOrder(graph, {bytes, work});
+        if (const auto* error = std::get_if<analysis::ValueAvailabilityError>(&built)) {
+          if (*error == analysis::ValueAvailabilityError::kResourceLimit) return Error::kResourceLimit;
+          if (*error == analysis::ValueAvailabilityError::kWorkLimit) return Error::kWorkLimit;
+          return Error::kInvalidGraph;
+        }
+        numeric_order = std::get<EffectOrder>(std::move(built));
+        admit(numeric_order->allocated_bytes, 1); step(numeric_order->work);
+      }
       admit(graph.values.size(), sizeof(std::optional<analysis::UseId>)); readers.resize(graph.values.size());
+      admit(readers.capacity() - graph.values.size(), sizeof(std::optional<analysis::UseId>));
       admit(graph.uses.size(), sizeof(std::optional<analysis::UseId>)); next_reader.resize(graph.uses.size());
+      admit(next_reader.capacity() - graph.uses.size(), sizeof(std::optional<analysis::UseId>));
       for (std::size_t u = graph.uses.size(); u-- > 0;) {
         step(); const auto& use = graph.uses[u];
         const auto* owner = std::get_if<analysis::OpId>(&use.owner);
@@ -694,110 +697,113 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         const auto root = plan.aliases.empty() ? *value : plan.aliases[value->value];
         next_reader[u] = readers[root.value]; readers[root.value] = analysis::UseId{static_cast<std::uint32_t>(u)};
       }
-    }
-    if (postfix) for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-      // `o.m(i++)`: the old value has one later consumer in this block; the
-      // new value is the scratch the postfix expression already updated.
-      step(); const analysis::OpId inc{static_cast<std::uint32_t>(i)};
-      const auto unset = [&](std::size_t id) {
-        const auto kind = plan.operations[id].kind;
-        return !pinned[id] && (kind == EvaluationKind::kRoot || kind == EvaluationKind::kRemoved);
-      };
-      const auto skipped = [&](analysis::OpId id) {
-        return std::binary_search(postfix_skip.begin(), postfix_skip.end(), id,
-            [](analysis::OpId a, analysis::OpId b) { return a.value < b.value; });
-      };
-      if (!unset(i) || skipped(inc)) continue;
-      if (const auto* unary = std::get_if<analysis::ValueUnary>(&graph.ops[i].operation);
-          unary && unary->op == analysis::UnaryOperator::kToNumeric) {
-        // `o.m(x++)` on a captured binding: the conversion becomes native
-        // `x++`; its old value keeps exactly one later consumer.
-        std::optional<analysis::UseId> write;
-        if (numeric_order) {
-          if (i >= plan.numeric_successors.size() || !plan.numeric_successors[i]) continue;
-          const auto updated = *graph.ops[plan.numeric_successors[i]->value].result;
-          write = readers[updated.value];
-          if (!write || next_reader[write->value]) continue;
-        }
-        const auto cell = CellPostfixAt(graph, plan, inc, write);
-        if (!cell || !unset(cell->load.value) || !unset(cell->update.value) || !unset(cell->store.value) ||
-            skipped(cell->load) || skipped(cell->update) || skipped(cell->store)) continue;
-        if (numeric_order) {
-          const auto loaded = *graph.ops[cell->load.value].result;
-          std::optional<analysis::UseId> visible_load;
-          for (auto at = readers[loaded.value]; at; at = next_reader[at->value]) {
-            step();
-            const auto* owner = std::get_if<analysis::OpId>(&graph.uses[at->value].owner);
-            if (owner && plan.operations[owner->value].kind == EvaluationKind::kCellGuard) continue;
-            if (visible_load || *at != graph.ops[i].first_use) { visible_load.reset(); break; }
-            visible_load = *at;
+      for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+        // `o.m(i++)`: the old value has one later consumer in this block; the
+        // new value is the scratch the postfix expression already updated.
+        step(); const analysis::OpId inc{static_cast<std::uint32_t>(i)};
+        const auto unset = [&](std::size_t id) {
+          const auto kind = plan.operations[id].kind;
+          return !pinned[id] && (kind == EvaluationKind::kRoot || kind == EvaluationKind::kRemoved);
+        };
+        const auto skipped = [&](analysis::OpId id) {
+          return std::binary_search(postfix_skip.begin(), postfix_skip.end(), id,
+              [](analysis::OpId a, analysis::OpId b) { return a.value < b.value; });
+        };
+        if (!unset(i) || skipped(inc)) continue;
+        if (const auto* unary = std::get_if<analysis::ValueUnary>(&graph.ops[i].operation);
+            unary && unary->op == analysis::UnaryOperator::kToNumeric) {
+          // `o.m(x++)` on a captured binding: the conversion becomes native
+          // `x++`; its old value keeps exactly one later consumer.
+          std::optional<analysis::UseId> write;
+          if (numeric_order) {
+            if (i >= plan.numeric_successors.size() || !plan.numeric_successors[i]) continue;
+            const auto updated = *graph.ops[plan.numeric_successors[i]->value].result;
+            write = readers[updated.value];
+            if (!write || next_reader[write->value]) continue;
           }
-          if (!visible_load) continue;
-          const auto& order = *numeric_order;
-          const auto must_follow = [&](analysis::OpId a, analysis::OpId b) {
-            // Contract only events whose existing ownership proof discards
-            // their source effect. Both original effect directions must
-            // agree at each step, including through a protected corridor.
-            while (const auto next = order->after[a.value]) {
+          const auto cell = CellPostfixAt(graph, plan, inc, write);
+          if (!cell || !unset(cell->load.value) || !unset(cell->update.value) || !unset(cell->store.value) ||
+              skipped(cell->load) || skipped(cell->update) || skipped(cell->store)) continue;
+          if (numeric_order) {
+            const auto loaded = *graph.ops[cell->load.value].result;
+            std::optional<analysis::UseId> visible_load;
+            for (auto at = readers[loaded.value]; at; at = next_reader[at->value]) {
               step();
-              if (order->before[next->value] != EffectPredecessor{a}) return false;
-              if (*next == b) return true;
-              const auto kind = plan.operations[next->value].kind;
-              if (kind != EvaluationKind::kCellGuard && kind != EvaluationKind::kElidedPure) return false;
-              a = *next;
+              const auto* owner = std::get_if<analysis::OpId>(&graph.uses[at->value].owner);
+              if (owner && plan.operations[owner->value].kind == EvaluationKind::kCellGuard) continue;
+              if (visible_load || *at != graph.ops[i].first_use) { visible_load.reset(); break; }
+              visible_load = *at;
             }
-            return false;
-          };
-          if (!must_follow(cell->load, cell->conversion) || !must_follow(cell->conversion, cell->update) ||
-              !must_follow(cell->update, cell->store)) continue;
+            if (!visible_load) continue;
+            const auto& order = *numeric_order;
+            const auto must_follow = [&](analysis::OpId a, analysis::OpId b) {
+              // Contract only events whose existing ownership proof discards
+              // their source effect. Both original effect directions must
+              // agree at each step, including through a protected corridor.
+              while (const auto next = order->after[a.value]) {
+                step();
+                if (order->before[next->value] != EffectPredecessor{a}) return false;
+                if (*next == b) return true;
+                const auto kind = plan.operations[next->value].kind;
+                if (kind != EvaluationKind::kCellGuard && kind != EvaluationKind::kElidedPure) return false;
+                a = *next;
+              }
+              return false;
+            };
+            if (!must_follow(cell->load, cell->conversion) || !must_follow(cell->conversion, cell->update) ||
+                !must_follow(cell->update, cell->store)) continue;
+          }
+          std::size_t others = 0; bool later = true;
+          for (auto at = readers[graph.ops[i].result->value]; at; at = next_reader[at->value]) {
+            step(); const auto& use = graph.uses[at->value];
+            const auto* owner = std::get_if<analysis::OpId>(&use.owner);
+            if (owner && *owner == cell->update) continue;
+            ++others;
+            later &= owner && (numeric_order ? numeric_order->Before(graph, cell->store,
+                graph.ops[owner->value].block, graph.ops[owner->value].order) :
+                graph.ops[owner->value].block == graph.ops[i].block &&
+                graph.ops[owner->value].order > graph.ops[cell->store.value].order);
+          }
+          if (others != 1 || !later) continue;
+          for (const auto part : {cell->load, cell->update, cell->store})
+            plan.operations[part.value] = {EvaluationKind::kCellUpdate, {}, {}};
+          plan.operations[cell->update.value].consumer = write;
+          if (postfix_marked) *postfix_marked = true;
+          continue;
         }
-        std::size_t others = 0; bool later = true;
-        for (auto at = readers[graph.ops[i].result->value]; at; at = next_reader[at->value]) {
+        const auto source = PostfixSource(graph, plan, inc);
+        if (!source || !unset(source->value)) continue;
+        std::size_t others = 0; bool later = true; std::uint32_t consumer = 0, consumer_use = 0;
+        for (auto at = readers[graph.ops[source->value].result->value]; at; at = next_reader[at->value]) {
+          step(); const auto& use = graph.uses[at->value];
+          if (*at == graph.ops[i].first_use) continue;
+          const auto* owner = std::get_if<analysis::OpId>(&use.owner);
+          ++others;
+          later &= owner && (numeric_order ? numeric_order->Before(graph, inc,
+              graph.ops[owner->value].block, graph.ops[owner->value].order) :
+              graph.ops[owner->value].block == graph.ops[i].block && graph.ops[owner->value].order > graph.ops[i].order);
+          if (owner) { consumer = graph.ops[owner->value].order; consumer_use = at->value; }
+        }
+        // Reads of the new value follow the old value's consumer, which writes it.
+        // Phased proposals are checked against actual native successful-write
+        // dominance by VerifyNumericUpdateRecovery, including catch saves. Raw
+        // block order cannot stand in for the resulting expression's read order.
+        for (auto at = readers[graph.ops[i].result->value]; at && later && !numeric_order; at = next_reader[at->value]) {
           step(); const auto& use = graph.uses[at->value];
           const auto* owner = std::get_if<analysis::OpId>(&use.owner);
-          if (owner && *owner == cell->update) continue;
-          ++others;
-          later &= owner && (numeric_order ? numeric_order->Before(graph, cell->store,
-              graph.ops[owner->value].block, graph.ops[owner->value].order) :
-              graph.ops[owner->value].block == graph.ops[i].block &&
-              graph.ops[owner->value].order > graph.ops[cell->store.value].order);
+          // The same consumer may read it as a later operand (`o.m(i++, i)`).
+          if (owner && graph.ops[owner->value].block == graph.ops[i].block && (graph.ops[owner->value].order < consumer ||
+              (graph.ops[owner->value].order == consumer && at->value < consumer_use))) later = false;
         }
-        if (others != 1 || !later) continue;
-        for (const auto part : {cell->load, cell->update, cell->store})
-          plan.operations[part.value] = {EvaluationKind::kCellUpdate, {}, {}};
-        plan.operations[cell->update.value].consumer = write;
-        if (postfix_marked) *postfix_marked = true;
-        continue;
-      }
-      const auto source = PostfixSource(graph, plan, inc);
-      if (!source || !unset(source->value)) continue;
-      std::size_t others = 0; bool later = true; std::uint32_t consumer = 0, consumer_use = 0;
-      for (auto at = readers[graph.ops[source->value].result->value]; at; at = next_reader[at->value]) {
-        step(); const auto& use = graph.uses[at->value];
-        if (*at == graph.ops[i].first_use) continue;
-        const auto* owner = std::get_if<analysis::OpId>(&use.owner);
-        ++others;
-        later &= owner && (numeric_order ? numeric_order->Before(graph, inc,
-            graph.ops[owner->value].block, graph.ops[owner->value].order) :
-            graph.ops[owner->value].block == graph.ops[i].block && graph.ops[owner->value].order > graph.ops[i].order);
-        if (owner) { consumer = graph.ops[owner->value].order; consumer_use = at->value; }
-      }
-      // Reads of the new value follow the old value's consumer, which writes it.
-      // Phased proposals are checked against actual native successful-write
-      // dominance by VerifyNumericUpdateRecovery, including catch saves. Raw
-      // block order cannot stand in for the resulting expression's read order.
-      for (auto at = readers[graph.ops[i].result->value]; at && later && !numeric_order; at = next_reader[at->value]) {
-        step(); const auto& use = graph.uses[at->value];
-        const auto* owner = std::get_if<analysis::OpId>(&use.owner);
-        // The same consumer may read it as a later operand (`o.m(i++, i)`).
-        if (owner && graph.ops[owner->value].block == graph.ops[i].block && (graph.ops[owner->value].order < consumer ||
-            (graph.ops[owner->value].order == consumer && at->value < consumer_use))) later = false;
-      }
-      if (others == 1 && later) {
-        plan.operations[i] = {EvaluationKind::kPostfixUpdate, {}, {}};
-        if (postfix_marked) *postfix_marked = true;
+        if (others == 1 && later) {
+          plan.operations[i] = {EvaluationKind::kPostfixUpdate, {}, {}};
+          if (postfix_marked) *postfix_marked = true;
+        }
       }
     }
+    // The postfix proof uses these readers and effect order only to place
+    // ownership on existing plan rows. Its temporary columns have expired.
+    bytes = before_postfix;
     visible = IndexEvaluationUses(graph,plan,module_index,literal_allocations,EvaluationMemberOwners(plan),
         plan.cells ? &*plan.cells : nullptr,plan.receiver_guards,use_budget);
     admit(use_budget.Bytes(),1); step(use_budget.Work());

@@ -1,7 +1,6 @@
 #ifndef ABCD_SOURCE_LITERAL_ARM_VIEW_H_
 #define ABCD_SOURCE_LITERAL_ARM_VIEW_H_
-#include "../analysis/value_flow.h"
-#include "evaluation_plan.h"
+#include "evaluation_flow.h"
 #include "literal_event_view.h"
 #include "phase_corridor.h"
 namespace abcd::source {
@@ -37,7 +36,7 @@ class LiteralArmIndex {
   const EvaluationPlan& plan_;
   TreeCheckBudget& budget_;
   LiteralEventView view_;
-  analysis::DominatorTree dominators_;
+  EvaluationFlowOrder availability_;
   std::vector<std::size_t> counts_, prefix_, first_, cursor_;
   std::vector<analysis::OpId> members_;
   std::vector<analysis::WorkBlockId> blocks_, queue_;
