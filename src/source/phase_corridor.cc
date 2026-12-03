@@ -123,11 +123,15 @@ PhaseCorridors::PhaseCorridors(const ValueProgram& graph, const EvaluationPlan& 
 PhaseCorridors::PhaseCorridors(const ValueProgram& graph, const EvaluationPlan& plan, PhaseBudget& budget,
     PhaseLiteralIntervals literals, CheckedReadFusion checked, std::size_t* effect_extent)
     : graph_(graph), plan_(plan), budget_(budget), checked_(checked) {
+  // At most one effect per operation and one separator per corridor contribute
+  // to the coordinates. Use IDs reserve one extra value for multiple readers.
+  constexpr auto max_index = std::numeric_limits<std::uint32_t>::max();
+  if (graph.blocks.size() > max_index || graph.ops.size() > max_index - graph.blocks.size() ||
+      graph.uses.size() >= CanonicalUse::kMultiple || graph.exceptional_exits.size() > max_index ||
+      (plan.exceptions && (plan.phis->bundles.size() > max_index || plan.phis->copies.size() > max_index)))
+    throw EvaluationError::kResourceLimit;
   budget.Array(positions_, graph.blocks.size());
   budget.Array(uses_, graph.values.size());
-  budget.Array(exits_, graph.ops.size());
-  budget.Array(throws_, graph.ops.size());
-  budget.Array(staged_, plan.exceptions ? plan.exceptions->slots.size() : 0);
   if (literals == PhaseLiteralIntervals::kInclude && plan.literals) {
     budget.Array(literal_ends_, graph.ops.size());
     // LiteralPlan already checked each complete laminar initializer interval.
@@ -164,10 +168,11 @@ PhaseCorridors::PhaseCorridors(const ValueProgram& graph, const EvaluationPlan& 
       module_peers_[module.pair.guard->value] = module.pair.read;
     }
   }
-  const auto retained = budget.ActiveBytes();
+  std::size_t link_bytes = 0;
   {
     std::vector<CorridorLink> links;
     budget.Array(links, graph.blocks.size());
+    link_bytes = links.capacity() * sizeof(CorridorLink);
     for (const auto& edge : graph.edges) {
       budget.Step();
       auto& entry = links[edge.target.value].entry;
@@ -200,18 +205,26 @@ PhaseCorridors::PhaseCorridors(const ValueProgram& graph, const EvaluationPlan& 
           if (link.Next(graph.blocks[source]) == normal->edge)
             link.copies = !plan.phis->bundles[b].schedule.steps.empty();
         }
-        if (const auto* raised = std::get_if<ThrowCopies>(&placement)) throws_[raised->operation.value] = b;
+        if (const auto* raised = std::get_if<ThrowCopies>(&placement)) {
+          // Empty staging and protocol-owned copies have the same snapshot
+          // obligation as absence. Materialize this column only for a site
+          // with executable staging, retaining the original bundle ID.
+          budget.Step(plan.phis->bundles[b].count);
+          const bool staged = StagedCopyCount(*plan.exceptions, *plan.phis, b) != 0;
+          if (staged && throws_.empty()) budget.Array(throws_, graph.ops.size());
+          if (!throws_.empty()) throws_[raised->operation.value] = staged ? static_cast<std::uint32_t>(b + 1) : 0;
+        }
       }
     }
     // Roots have no eligible predecessor. A closed cycle stays unindexed.
-    std::size_t effect_base = 0;
+    std::uint32_t effect_base = 0;
     for (std::size_t root = 0; root < graph.blocks.size(); ++root) {
       budget.Step(); if (links[root].entry == CorridorEntry::kLinked) continue;
       Position pos{WorkBlockId{static_cast<std::uint32_t>(root)}, effect_base};
       auto b = root;
       for (;;) {
         budget.Step();
-        if (positions_[b].head) throw EvaluationError::kInvalidGraph;
+        if (positions_[b].Indexed()) throw EvaluationError::kInvalidGraph;
         positions_[b] = pos;
         const auto& block = graph.blocks[b];
         for (std::size_t o = block.first_op.value; o < std::size_t(block.first_op.value) + block.op_count; ++o) {
@@ -228,15 +241,18 @@ PhaseCorridors::PhaseCorridors(const ValueProgram& graph, const EvaluationPlan& 
   }
   // The corridor coordinates own the result; none of the traversal columns
   // survive into the snapshot or expression proofs that consume them.
-  budget.Release(budget.ActiveBytes() - retained);
+  budget.Release(link_bytes);
   if (plan.exception_stage_domain == ExceptionStageDomain::kUniform) {
     TreeCheckBudget snapshots(budget.Remaining());
     snapshots_ = IndexExceptionSnapshots(graph, plan, snapshots);
     budget.Charge(snapshots.Bytes(), snapshots.Work());
     budget.Release(snapshots.Bytes() - snapshots_.capacity() * sizeof(snapshots_[0]));
+  } else if (!throws_.empty()) {
+    budget.Array(staged_, plan.exceptions->slots.size());
   }
+  if (!graph.exceptional_exits.empty()) budget.Array(exits_, graph.ops.size());
   for (std::size_t i = 0; i < graph.exceptional_exits.size(); ++i) {
-    budget.Step(); exits_[graph.exceptional_exits[i].op.value] = i;
+    budget.Step(); exits_[graph.exceptional_exits[i].op.value] = static_cast<std::uint32_t>(i + 1);
   }
   for (std::size_t i = 0; i < graph.uses.size(); ++i) {
     budget.Step(); const auto& use = graph.uses[i];
@@ -268,9 +284,7 @@ PhaseCorridors::PhaseCorridors(const ValueProgram& graph, const EvaluationPlan& 
     const auto operand = ResolveEvaluationOperand(plan, use.operand);
     const auto* value = std::get_if<ValueId>(&operand);
     if (!value) continue;
-    auto& occurrence = uses_[value->value];
-    if (occurrence.first) occurrence.multiple = true;
-    else occurrence.first = UseId{static_cast<std::uint32_t>(i)};
+    uses_[value->value].Observe(UseId{static_cast<std::uint32_t>(i)});
   }
 }
 bool IsMemberReceiver(const ValueProgram& graph, const EvaluationPlan& plan, const OperandUse& use,
@@ -302,8 +316,8 @@ bool IsMemberReceiver(const ValueProgram& graph, const EvaluationPlan& plan, con
 }
 std::size_t PhaseCorridors::EffectsBefore(OpId op) const {
   const auto& position = positions_[graph_.ops[op.value].block.value];
-  if (!position.head) return 0;
-  return position.effect_ordinal - positions_[position.head->value].effect_ordinal;
+  if (!position.Indexed()) return 0;
+  return position.effect_ordinal - positions_[position.head.value].effect_ordinal;
 }
 PhaseEffectInterval PhaseCorridors::Interval(OpId op) const {
   auto last = !literal_ends_.empty() && literal_ends_[op.value] ? *literal_ends_[op.value] : op;
@@ -352,14 +366,17 @@ PhaseCorridors::PhaseCorridors(const ValueProgram& graph, const EvaluationPlan& 
 bool PhaseCorridors::PhiRoot(OpId operation) const {
   const auto& op = graph_.ops[operation.value];
   if (!op.result) return false;
-  const auto& use = uses_[op.result->value];
-  return use.first && !use.multiple &&
-      std::holds_alternative<ValueId>(graph_.uses[use.first->value].owner);
+  const auto use = UniqueUse(*op.result);
+  return use && std::holds_alternative<ValueId>(graph_.uses[use->value].owner);
+}
+const ValueExceptionalExit* PhaseCorridors::Exit(OpId operation) const {
+  const auto exit = exits_.empty() ? 0 : exits_[operation.value];
+  return exit ? &graph_.exceptional_exits[exit - 1] : nullptr;
 }
 bool PhaseCorridors::SameDispatch(OpId producer, OpId consumer) const {
-  const auto first = exits_[producer.value], second = exits_[consumer.value];
-  return first && second && graph_.exceptional_exits[*first].handler ==
-      graph_.exceptional_exits[*second].handler;
+  const auto* first = Exit(producer);
+  const auto* second = Exit(consumer);
+  return first && second && first->handler == second->handler;
 }
 bool PhaseCorridors::SameCatch(OpId producer, OpId consumer) {
   producer = EvaluationThrowSite(plan_, producer); consumer = EvaluationThrowSite(plan_, consumer);
@@ -370,44 +387,40 @@ bool PhaseCorridors::SameCatch(OpId producer, OpId consumer) {
   // catch staging and both lie, in order, in one no-copy fallthrough corridor
   // (single entry, no copy edge between). Pure intermediates keep the rule
   // that evidence comes from their eventual execution root.
-  if (exits_[producer.value] && !exits_[consumer.value] && plan_.exceptions &&
+  if (Exit(producer) && !Exit(consumer) && plan_.exceptions &&
       !EvaluationMayThrow(graph_, plan_, consumer) && PhiRoot(consumer)) {
     const auto& start = positions_[graph_.ops[producer.value].block.value];
     const auto& end = positions_[graph_.ops[consumer.value].block.value];
-    return start.head && start.head == end.head && start.order < end.order &&
+    return start.Indexed() && start.head == end.head && start.order < end.order &&
         start.copies == end.copies && !HasCatchCopies(producer);
   }
   if (!SameDispatch(producer, consumer)) return false;
   if (!snapshots_.empty()) return snapshots_[producer.value] == snapshots_[consumer.value];
-  const auto left = throws_[producer.value], right = throws_[consumer.value];
-  const auto count = [&](std::optional<std::size_t> bundle) -> std::uint32_t {
-    if (!bundle) return 0U;
-    budget_.Step(plan_.phis->bundles[*bundle].count);
-    return StagedCopyCount(*plan_.exceptions, *plan_.phis, *bundle);
-  };
-  if (count(left) != count(right)) return false;
-  if (!count(left)) return true;
-  const auto& a = plan_.phis->bundles[*left];
-  const auto& b = plan_.phis->bundles[*right];
+  const auto left = ThrowBundle(producer), right = ThrowBundle(consumer);
+  if (!left || !right) return left == right;
+  const auto& a = plan_.phis->bundles[left - 1];
+  const auto& b = plan_.phis->bundles[right - 1];
+  budget_.Step(std::size_t(a.count) + b.count);
+  if (StagedCopyCount(*plan_.exceptions, *plan_.phis, left - 1) !=
+      StagedCopyCount(*plan_.exceptions, *plan_.phis, right - 1)) return false;
   for (std::size_t c = a.first; c < std::size_t(a.first) + a.count; ++c) {
     budget_.Step();
     if(ProtocolConsumedCopy(*plan_.exceptions,*plan_.phis,c))continue;
-    staged_[plan_.exceptions->staging[c]->value] = c;
+    staged_[plan_.exceptions->staging[c]->value] = static_cast<std::uint32_t>(c + 1);
   }
   for (std::size_t c = b.first; c < std::size_t(b.first) + b.count; ++c) {
     budget_.Step();
     if(ProtocolConsumedCopy(*plan_.exceptions,*plan_.phis,c))continue;
-    const auto prior = staged_[plan_.exceptions->staging[c]->value];
-    if (!prior || *prior < a.first || *prior >= std::size_t(a.first) + a.count ||
-        !SameOperand(ResolveEvaluationOperand(plan_, plan_.phis->copies[*prior].source),
+    const auto previous = staged_[plan_.exceptions->staging[c]->value];
+    if (!previous || previous - 1 < a.first || previous - 1 >= std::size_t(a.first) + a.count ||
+        !SameOperand(ResolveEvaluationOperand(plan_, plan_.phis->copies[previous - 1].source),
                      ResolveEvaluationOperand(plan_, plan_.phis->copies[c].source))) return false;
   }
   return true;
 }
 bool PhaseCorridors::HasCatchCopies(OpId operation) const {
   if (!result_prefix_counts_.empty()) return result_prefix_counts_[EvaluationThrowSite(plan_, operation).value] != 0;
-  const auto bundle = throws_[EvaluationThrowSite(plan_, operation).value];
-  return bundle && StagedCopyCount(*plan_.exceptions, *plan_.phis, *bundle) != 0;
+  return ThrowBundle(EvaluationThrowSite(plan_, operation)) != 0;
 }
 bool PhaseCorridors::EmbeddableSuspension(OpId operation) const {
   const auto& op = graph_.ops[operation.value].operation;
@@ -475,8 +488,7 @@ std::optional<bool> PhaseCorridors::FusionSemantics(OpId producer, OpId consumer
       (!argument_expression && !checked_read && !closed && !assignment && !suspending) ||
       (!Expression(parent.operation) && !ConsumesOperands(parent.operation))) return std::nullopt;
   if (!assignment && !saved) {
-    const auto& uses = uses_[child.result->value];
-    if (uses.multiple || uses.first != use) return std::nullopt;
+    if (!SoleUse(*child.result, use)) return std::nullopt;
   }
   // A pure language expression with only literal inputs has no binding state,
   // receiver identity or catch timing to preserve across a CFG split. Original
@@ -523,7 +535,7 @@ bool PhaseCorridors::MatchesArgumentPrefix(OpId prior, OpId prefix, OpId call, U
 bool PhaseCorridors::BeforeInSequence(OpId producer, OpId consumer) const {
   const auto& start = positions_[graph_.ops[producer.value].block.value];
   const auto& end = positions_[graph_.ops[consumer.value].block.value];
-  return start.head && start.head == end.head && start.order < end.order && start.copies == end.copies &&
+  return start.Indexed() && start.head == end.head && start.order < end.order && start.copies == end.copies &&
       graph_.blocks[graph_.ops[producer.value].block.value].op_count == 1 &&
       graph_.blocks[graph_.ops[consumer.value].block.value].op_count == 1;
 }

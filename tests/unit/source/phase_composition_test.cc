@@ -57,8 +57,7 @@ void CorridorCoordinatesAndStorage() {
       block.first_edge = EdgeId{static_cast<std::uint32_t>(graph.edges.size())}; block.edge_count = 1;
       graph.edges.push_back({{i}, {i == loop + 1 ? loop : i + 1}, FlowEdgeKind::kFallthrough, 0});
     }
-    constexpr auto position_bytes = sizeof(std::optional<WorkBlockId>) + sizeof(std::size_t) + 2 * sizeof(std::uint32_t);
-    constexpr auto retained_per_block = position_bytes + 2 * sizeof(std::optional<std::size_t>);
+    constexpr auto retained_per_block = 4 * sizeof(std::uint32_t);
     constexpr auto traversal_per_block = 3 * sizeof(std::uint8_t);
     const auto retained = graph.blocks.size() * retained_per_block;
     const auto peak = retained + graph.blocks.size() * traversal_per_block;
