@@ -3,6 +3,7 @@
 
 #include "phase_evaluation.h"
 
+#include <limits>
 #include <optional>
 
 namespace abcd::source {
@@ -46,7 +47,6 @@ class PhaseBudget {
   analysis::SemanticBudget initial_, remaining_;
   std::size_t peak_bytes_ = 0;
 };
-struct PhaseUse { std::optional<analysis::UseId> first; bool multiple = false; };
 struct PhaseEffectInterval {
   std::size_t count = 0, end = 0;
   bool Append(PhaseEffectInterval next) {
@@ -90,8 +90,8 @@ class PhaseCorridors {
   // Compare selected dispatch of original throw events, including uncaught exits.
   bool SameDispatch(analysis::OpId producer, analysis::OpId root) const;
   bool HasLocalHandler(analysis::OpId op) const {
-    const auto exit = exits_[op.value];
-    return exit && graph_.exceptional_exits[*exit].handler.has_value();
+    const auto* exit = Exit(op);
+    return exit && exit->handler.has_value();
   }
   bool HasCatchCopies(analysis::OpId operation) const;
   // Whether the current expression surface can carry this suspension. The
@@ -112,13 +112,13 @@ class PhaseCorridors {
     return UniqueUse(value) == use;
   }
   [[nodiscard]] std::optional<analysis::UseId> UniqueUse(analysis::ValueId value) const {
-    const auto& occurrence = uses_[value.value];
-    return occurrence.multiple ? std::nullopt : occurrence.first;
+    return uses_[value.value].Unique();
   }
   std::size_t EffectsBefore(analysis::OpId op) const;
   std::optional<std::size_t> EffectBase(analysis::OpId op) const {
     const auto& position = positions_[graph_.ops[op.value].block.value];
-    return position.head ? std::optional{positions_[position.head->value].effect_ordinal} : std::nullopt;
+    if (!position.Indexed()) return {};
+    return positions_[position.head.value].effect_ordinal;
   }
   bool BeforeInSequence(analysis::OpId producer, analysis::OpId consumer) const;
   // Check original argument-prefix ownership and corridor positions. The
@@ -140,22 +140,37 @@ class PhaseCorridors {
   static bool Event(const analysis::ValueOp& op, const OpEvaluation& placement);
  private:
   struct Position {
-    std::optional<analysis::WorkBlockId> head;
+    static constexpr auto kNoBlock = std::numeric_limits<std::uint32_t>::max();
+    analysis::WorkBlockId head{kNoBlock};
     // The head's ordinal is the base for every block in the corridor.
-    std::size_t effect_ordinal = 0;
+    std::uint32_t effect_ordinal = 0;
     // Both counts are bounded by the number of edges between distinct blocks.
     std::uint32_t order = 0, copies = 0;
+    bool Indexed() const { return head.value != kNoBlock; }
+  };
+  struct CanonicalUse {
+    static constexpr auto kMultiple = std::numeric_limits<std::uint32_t>::max();
+    void Observe(analysis::UseId use) { occurrence_ = occurrence_ ? kMultiple : use.value + 1; }
+    std::optional<analysis::UseId> Unique() const {
+      if (!occurrence_ || occurrence_ == kMultiple) return {};
+      return analysis::UseId{occurrence_ - 1};
+    }
+   private:
+    std::uint32_t occurrence_ = 0;
   };
   PhaseCorridors(const analysis::ValueProgram&, const EvaluationPlan&, PhaseBudget&,
       PhaseLiteralIntervals, CheckedReadFusion, std::size_t* effect_extent);
   std::optional<bool> FusionSemantics(analysis::OpId, analysis::OpId, analysis::UseId, bool saved) const;
+  const analysis::ValueExceptionalExit* Exit(analysis::OpId) const;
+  std::uint32_t ThrowBundle(analysis::OpId op) const { return throws_.empty() ? 0 : throws_[op.value]; }
   const analysis::ValueProgram& graph_;
   const EvaluationPlan& plan_;
   PhaseBudget& budget_;
   CheckedReadFusion checked_;
   std::vector<Position> positions_;
-  std::vector<PhaseUse> uses_;
-  std::vector<std::optional<std::size_t>> exits_, throws_, staged_;
+  std::vector<CanonicalUse> uses_;
+  // Original exit, nonempty throw bundle and copy IDs are stored one-based.
+  std::vector<std::uint32_t> exits_, throws_, staged_;
   std::vector<std::optional<std::uint32_t>> snapshots_;
   std::vector<std::uint32_t> result_prefix_counts_;
   std::vector<std::optional<analysis::OpId>> module_peers_;

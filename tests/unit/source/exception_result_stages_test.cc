@@ -199,17 +199,21 @@ StageWork ResultStages(std::uint32_t slots, bool reverse, bool competing, Repeat
   }
   PhaseBudget original_budget({}); PhaseCorridors original(graph, plan, original_budget);
   test::Check(!original.SameCatch(op(1), op(3)) && original.HasCatchCopies(op(1)));
-  const auto original_cost = original_budget.Cost();
-  const auto live_corridor_bytes = original_budget.ActiveBytes();
-  test::Check(live_corridor_bytes < original_cost.bytes);
-  PhaseBudget following_budget({original_cost.bytes, original_cost.work});
-  const PhaseCorridors following(graph, plan, following_budget);
-  // A following proof can use the same bytes as the retired traversal while
-  // the corridor result is still alive. It cannot exceed the original peak.
-  following_budget.Charge(original_cost.bytes - live_corridor_bytes, 0);
-  test::Check(following.SameDispatch(op(1), op(3)) &&
-      following_budget.ActiveBytes() == original_cost.bytes &&
-      following_budget.Cost().bytes == original_cost.bytes);
+  {
+    auto consumed = plan;
+    std::fill(consumed.phis->projection.begin(), consumed.phis->projection.end(), PhiCopyUse::kIdentity);
+    PhaseBudget consumed_budget({});
+    PhaseCorridors unstaged(graph, consumed, consumed_budget);
+    test::Check(!unstaged.HasCatchCopies(op(1)) && unstaged.SameCatch(op(1), op(3)));
+    const auto live = consumed_budget.ActiveBytes();
+    test::Check(live < original_budget.ActiveBytes() && live < consumed_budget.Cost().bytes);
+    // The result still owns its coordinates and exits while another proof
+    // uses storage freed by the finished traversal.
+    const auto peak = consumed_budget.Cost().bytes;
+    consumed_budget.Charge(peak - live, 0);
+    test::Check(unstaged.SameDispatch(op(1), op(3)) && consumed_budget.ActiveBytes() == peak &&
+        consumed_budget.Cost().bytes == peak);
+  }
   PhaseBudget corridor_budget({}); PhaseCorridors corridors(graph, plan, corridor_budget, stages, block(0));
   test::Check(corridors.SameCatch(op(1), op(3)) == !remaining);
   test::Check(corridors.HasCatchCopies(op(1)) == (remaining != 0));
@@ -436,6 +440,14 @@ void CorridorLinks() {
       PhaseBudget budget({});
       const PhaseCorridors corridors(graph, plan, budget);
       const auto cost = budget.Cost();
+      // A corridor without exceptional exits or executable staging needs
+      // only its four coordinate fields and the transient edge traversal.
+      constexpr auto coordinate_bytes = 4 * sizeof(std::uint32_t);
+      constexpr auto traversal_bytes = 3 * sizeof(std::uint8_t);
+      PhaseBudget compact({count * (coordinate_bytes + traversal_bytes), cost.work});
+      const PhaseCorridors compact_corridors(graph, plan, compact);
+      test::Check(compact.ActiveBytes() == count * coordinate_bytes);
+      test::Check(compact_corridors.EffectBase(OpId{1}) == corridors.EffectBase(OpId{1}));
       test::Check(cost.bytes - budget.ActiveBytes() == 3 * count);
       const bool joined = boundary == Boundary::kNone || boundary == Boundary::kCopy ||
           boundary == Boundary::kLaterEmptyCopy;

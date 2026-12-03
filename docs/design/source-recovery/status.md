@@ -5,6 +5,31 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内 3210827 · 保留分相走廊需要的索引（2026-12-03）
+
+- `queryRecentDock`（3212413）在构建分相实参走廊时，以 26,132 字节为起点。原来为
+  所有 318 条操作预建异常站点列，申请第二列需要 5,088 字节，实际只余 2,216 字节。
+  [首拒账务](../../../artifacts/decompile/root-effect-order-compact-d3536c92-corridor-v2/charge.log)
+- [分相走廊](../../../src/source/phase_corridor.cc)按原图编号保存坐标、唯一使用点及异常
+  记录编号。只有实际异常出口或可执行暂存才建对应索引，空暂存和身份消费继续使用既有
+  Phi 规则。后续检查保留正常与异常进边、边拷贝、派发和原绑定的区别。走廊紧额度在
+  旧版拒绝，候选在几何规模和等价/反例上通过。
+- 实样越过走廊后，在实参分析重复生成谓词归属表时拒绝。[谓词前缀](../../../src/source/phase_predicate_prefix.cc)
+  现在复用原目的列，筛出与排序前缀相同的成员后把存储交给实参分析。实参使用链保留
+  完整原 UseId 顺序。候选的 10 项定向测试通过，包含独立复验和紧额度检查。
+  [通用性审计](shape-restrictions-audit.md#2026-12-03-分相走廊和有序前缀的保留索引) ·
+  [回归结果](../../../artifacts/build/corridor-prefix-a50437c14/ctest.log)
+- 3212413 已越过两处，在 `BuildPhaseSelectionOperands` 预分配 `CallRouteRefusal`
+  行时仍失败。诊断表按所有操作申请 318×20 字节，当时只余 3,423 字节。原方法和
+  record 限制不变，记录未完整恢复。
+  [后续首拒和账务](../../../artifacts/decompile/root-corridor-prefix-a50437c14-ledger/trace.log)
+- 以 `a50437c14` 为基线，用 8 worker 对照仓内整页和 4 个外部 ABC 的 6,646 条记录。
+  记录状态全部相同，6,569 份既有源码及两类位置映射逐字节一致，各阶段调用及复验次数
+  相同，两项编译源码行为对照通过。清单中只有 3210827 的失败细节变化。仓内整页单轮
+  墙钟 59.715→59.444 秒，阶段独占线程 CPU 111.524→111.451 秒，峰值 RSS
+  307,806,208→301,137,920 字节。
+  [整页和外部对照](../../../artifacts/decompile/root-corridor-prefix-a50437c14/summary.json)
+
 ## 仓内 3210827 · 让效果顺序求解沿用原边（2026-12-03）
 
 - `queryRecentDock`（3212413）在 637 块、750 边上以 43,044 字节进入分相谓词效果

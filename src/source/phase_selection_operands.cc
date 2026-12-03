@@ -100,7 +100,8 @@ class OperandSelections {
           budget.Array(argument_inputs_, graph.ops.size());
           return IndexPhaseInlineRoots(graph, plan, budget, root_inputs_, argument_inputs_);
         }()),
-        predicates_(IndexPhasePredicatePrefixes(graph, plan, roots_, budget, PrefixRegions(plan, regions), arguments)),
+        predicates_(IndexPhasePredicatePrefixes(graph, plan, roots_, budget, PrefixRegions(plan, regions), arguments,
+            PhasePredicateOwnerIndex::kRetain)),
         phase_budget_(budget.Remaining()),
         corridors_(graph, plan, phase_budget_), scratch_(budget),
         prefix_(&scratch_), operands_(&scratch_), reference_exits_(&scratch_) {
@@ -148,21 +149,11 @@ class OperandSelections {
             if (invoke && invoke->receiver == InvokeReceiver::kExplicit) callees_[value->value] = 1;
           }
         }
-        next_[i] = heads_[value->value]; heads_[value->value] = UseId{static_cast<std::uint32_t>(i)};
+        next_[i] = heads_[value->value]; heads_[value->value] = static_cast<std::uint32_t>(i + 1);
       }
     }
     receiver_identities.reset();
     budget_.Release(budget_.ActiveBytes() - receiver_bytes);
-    if (!predicates_.operations.empty()) {
-      budget.Array(predicate_owners_, graph.ops.size());
-      for (std::size_t i = 0; i < predicates_.ranges.size(); ++i) {
-        budget.Step(); const auto range = predicates_.ranges[i];
-        for (std::size_t p = 0; p < range.count; ++p) {
-          budget.Step(); const auto op = predicates_.operations[range.first + p];
-          predicate_owners_[op.value] = OpId{static_cast<std::uint32_t>(i)};
-        }
-      }
-    }
   }
 
   struct OperandSelection {
@@ -307,7 +298,7 @@ class OperandSelections {
     for (const auto& pair : plan_.guarded_reads) {
       budget_.Step();
       const auto value = ResolveEvaluationValue(plan_, pair.value);
-      for (auto at = heads_[value.value]; at; at = next_[at->value]) {
+      for (auto at = FirstUse(value); at; at = NextUse(*at)) {
         budget_.Step();
         const auto& use = graph_.uses[at->value];
         if (const auto* owner = std::get_if<OpId>(&use.owner); owner && *owner == pair.guard) continue;
@@ -321,7 +312,7 @@ class OperandSelections {
     // A handler, incoming phi edge or earlier operand can bypass the save.
     // Use the original SSA completion point for every retained observation.
     const auto& availability = Availability();
-    for (auto at = heads_[observed.value]; at; at = next_[at->value]) {
+    for (auto at = FirstUse(observed); at; at = NextUse(*at)) {
       budget_.Step();
       if (*at == saved_at) continue;
       const auto& use = graph_.uses[at->value];
@@ -371,7 +362,7 @@ class OperandSelections {
       return std::tuple{availability.nodes[op.block.value].begin, op.order, input};
     };
     std::optional<UseId> first;
-    for (auto at = heads_[observed.value]; at; at = next_[at->value]) {
+    for (auto at = FirstUse(observed); at; at = NextUse(*at)) {
       budget_.Step(); const auto& use = graph_.uses[at->value];
       const auto* owner = std::get_if<OpId>(&use.owner);
       if (!owner || roots_[owner->value] != guard.branch || !Test(*owner, use)) continue;
@@ -455,7 +446,7 @@ class OperandSelections {
     std::optional<SaveSite> first;
     // A later argument to another call is also an observation. In the
     // dominator order, only the earliest candidate can precede all of them.
-    for (auto at = heads_[region.merged.value]; at; at = next_[at->value]) {
+    for (auto at = FirstUse(region.merged); at; at = NextUse(*at)) {
       budget_.Step();
       const auto& use = graph_.uses[at->value];
       const auto* owner = std::get_if<OpId>(&use.owner);
@@ -477,10 +468,10 @@ class OperandSelections {
   std::optional<OperandSelection> Operand(const SelectionRegion& region, std::size_t index,
       const std::optional<ReferenceArguments>& arguments) {
     if (region.parent || !region.complete_phi || !ControlOwns(region)) return {};
-    const auto head = heads_[region.merged.value];
+    const auto head = FirstUse(region.merged);
     if (!head) return {};
     auto input = *head;
-    const bool multiple = next_[head->value].has_value();
+    const bool multiple = NextUse(*head).has_value();
     std::optional<OpId> transport;
     bool saved = false;
     if (multiple) {
@@ -500,7 +491,7 @@ class OperandSelections {
       // `(a || b) ?? c`: the outer null and undefined tests both read it.
       std::optional<UseId> test; std::optional<OpId> carrier; std::size_t count = 0, tests = 0; bool kept = false;
       std::optional<OpId> forwarded_keep;
-      for (auto at = heads_[region.merged.value]; at; at = next_[at->value]) {
+      for (auto at = FirstUse(region.merged); at; at = NextUse(*at)) {
         budget_.Step(); ++count; const auto& use = graph_.uses[at->value];
         if (const auto* owner = std::get_if<OpId>(&use.owner)) {
           const auto& op = graph_.ops[owner->value];
@@ -1685,7 +1676,7 @@ class OperandSelections {
       const auto& region = regions[index]; const auto interval = scope.intervals[index];
       for (const auto prefix : entry.prefix) {
         budget_.Step(); const auto value = *graph_.ops[prefix.value].result;
-        for (auto at = heads_[value.value]; at; at = next_[at->value]) {
+        for (auto at = FirstUse(value); at; at = NextUse(*at)) {
           budget_.Step(); const auto& use = graph_.uses[at->value];
           const auto* owner = std::get_if<OpId>(&use.owner);
           const auto execution = owner ? std::optional{
@@ -1851,13 +1842,19 @@ class OperandSelections {
  private:
   // The canonical use list already distinguishes no, one and several uses.
   // Its filter belongs to operand selection, independently of corridor reads.
+  static std::optional<UseId> UseFromLink(std::uint32_t link) {
+    if (!link) return {};
+    return UseId{link - 1};
+  }
+  std::optional<UseId> FirstUse(ValueId value) const { return UseFromLink(heads_[value.value]); }
+  std::optional<UseId> NextUse(UseId use) const { return UseFromLink(next_[use.value]); }
   bool MultipleUses(ValueId value) const {
-    const auto head = heads_[value.value];
-    return head && next_[head->value].has_value();
+    const auto head = FirstUse(value);
+    return head && NextUse(*head).has_value();
   }
   std::optional<UseId> UniqueUse(ValueId value) const {
-    const auto head = heads_[value.value];
-    return head && !next_[head->value] ? head : std::nullopt;
+    const auto head = FirstUse(value);
+    return head && !NextUse(*head) ? head : std::nullopt;
   }
   enum class SelectionBranch : std::uint8_t { kAbsent, kSelection, kReferenceArgument };
   bool IsSelectionBranch(OpId id) const {
@@ -1870,8 +1867,8 @@ class OperandSelections {
           arm && *arm != regions_[operand.region].branch &&
           selection_branches_[arm->value] == SelectionBranch::kReferenceArgument) return *arm;
     }
-    if (predicate_owners_.empty() || !predicate_owners_[root.value]) return root;
-    const auto predicate = *predicate_owners_[root.value];
+    const auto predicate = predicates_.Owner(root);
+    if (!predicate) return root;
     // The full enclosure census also owns retained results read by a test
     // and forwarded on its keep edge. Reuse that owner for a selection
     // feeding the retained expression, even if discovery found both phis
@@ -1879,15 +1876,14 @@ class OperandSelections {
     // enclosing Reference interval. A nested call retains its own argument
     // proof; the prefix walk can consume a proved call via ReferenceCommit.
     if (regions_[operand.region].prefix_parent ||
-        (selection_branches_[predicate.value] == SelectionBranch::kReferenceArgument &&
-         !std::holds_alternative<ValueInvoke>(graph_.ops[root.value].operation))) return predicate;
+        (selection_branches_[predicate->value] == SelectionBranch::kReferenceArgument &&
+         !std::holds_alternative<ValueInvoke>(graph_.ops[root.value].operation))) return *predicate;
     return root;
   }
   // The ordered prefix can check this event without adding another source root.
   bool OwnsGuardedPredicate(OpId branch, OpId read) const {
     const auto result = graph_.ops[read.value].result;
-    return result && callees_[result->value] && !predicate_owners_.empty() &&
-        predicate_owners_[read.value] == branch &&
+    return result && callees_[result->value] && predicates_.Owner(read) == branch &&
         plan_.operations[read.value].kind == EvaluationKind::kPredicateSnapshot;
   }
   std::optional<OpId> TransportOwner(OpId operation) const {
@@ -1897,7 +1893,7 @@ class OperandSelections {
     const auto owner = TransportOwner(operation);
     if (!owner) return false;
     const auto root = roots_[owner->value];
-    return root == branch || (!predicate_owners_.empty() && predicate_owners_[root.value] == branch);
+    return root == branch || predicates_.Owner(root) == branch;
   }
   void StorePrefix(std::size_t index, OpId id) {
     Require(index <= prefix_.size());
@@ -1915,8 +1911,7 @@ class OperandSelections {
     operands_.push_back(operand);
   }
   bool ChildPrefix(OpId branch, OpId operation) const {
-    return chain_prefix_[operation.value] &&
-        (predicate_owners_.empty() || predicate_owners_[operation.value] != branch) &&
+    return chain_prefix_[operation.value] && predicates_.Owner(operation) != branch &&
         !OwnsTransport(branch, operation);
   }
   struct ReferencePosition {
@@ -2926,8 +2921,7 @@ class OperandSelections {
         if (later.Enabled()) {
           auto selected = id;
           if (eager_argument && !later.HasClaim(id)) {
-            const auto predicate = predicate_owners_.empty() ? std::nullopt : predicate_owners_[site.value];
-            selected = predicate.value_or(root);
+            selected = predicates_.Owner(site).value_or(root);
           }
           if (const auto step = later.Find(selected); step && step->kind != LaterSelectionStep::Kind::kReference) {
             auto argument = IsLaterArgument(step->argument, consumer, last) ? std::optional{step->argument} : std::nullopt;
@@ -3087,12 +3081,12 @@ class OperandSelections {
   std::vector<std::uint32_t> incoming_;
   std::vector<std::uint8_t> copied_, callees_, ancestor_checked_, reference_bad_catches_;
   std::pmr::vector<OpId> prefix_;
-  std::vector<std::optional<OpId>> predicate_owners_;
   std::pmr::vector<PhaseArgumentOperand> operands_;
   std::vector<ReferencePosition> reference_positions_;
   std::pmr::vector<ReferenceExit> reference_exits_;
   std::vector<std::uint32_t> reference_exit_indices_;
-  std::vector<std::optional<UseId>> heads_, next_;
+  // Original UseId plus one preserves the canonical observations and order.
+  std::vector<std::uint32_t> heads_, next_;
   std::vector<std::optional<OpId>> transport_owners_;
   std::vector<std::optional<UseId>> completed_operands_;
   std::vector<OpId> trailing_;

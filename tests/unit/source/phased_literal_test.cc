@@ -42,11 +42,13 @@ void CheckPredicateStorage(const ValueProgram& graph, const EvaluationPlan& eval
   const auto run = [&](SemanticBudget allowance) {
     TreeCheckBudget budget(allowance);
     budget.Admit(previous, 1);
-    auto proof = IndexPhasePredicatePrefixes(graph, evaluation, roots, budget);
+    auto proof = IndexPhasePredicatePrefixes(graph, evaluation, roots, budget, {}, nullptr,
+        PhasePredicateOwnerIndex::kRetain);
     test::Check(budget.ActiveBytes() == previous + proof.order.RetainedBytes() +
         proof.ranges.capacity() * sizeof(proof.ranges.front()) +
         proof.operations.capacity() * sizeof(proof.operations.front()) +
-        proof.argument_arms.capacity() * sizeof(proof.argument_arms.front()));
+        proof.argument_arms.capacity() * sizeof(proof.argument_arms.front()) +
+        proof.owners.capacity() * sizeof(proof.owners.front()));
     test::Check(budget.Bytes() > budget.ActiveBytes());
     return std::pair{std::move(proof), SemanticBudget{budget.Bytes(), budget.Work()}};
   };
@@ -61,8 +63,8 @@ void CheckPredicateStorage(const ValueProgram& graph, const EvaluationPlan& eval
   test::Check(owners_budget.ActiveBytes() == owners_bytes && owners_budget.Bytes() > owners_bytes);
   // The scalar query needs heads, destinations, pending counts, flags and a
   // queue, plus one reverse-use link per use. It owns no region or phi index.
-  constexpr auto operation_scratch = 2 * sizeof(std::uint32_t) + sizeof(std::optional<OpId>) +
-      sizeof(OpId) + 3 * sizeof(std::uint8_t);
+  constexpr auto operation_scratch = 2 * sizeof(std::uint32_t) + 2 * sizeof(OpId) +
+      3 * sizeof(std::uint8_t);
   const auto scalar_bytes = owners_bytes + graph.ops.size() * operation_scratch +
       graph.uses.size() * sizeof(std::uint32_t);
   test::Check(owners_budget.Bytes() == scalar_bytes);
@@ -74,9 +76,12 @@ void CheckPredicateStorage(const ValueProgram& graph, const EvaluationPlan& eval
       expected[op.value] = OpId{static_cast<std::uint32_t>(branch)};
   }
   test::Check(owners == expected);
+  for (std::uint32_t i = 0; i < expected.size(); ++i)
+    test::Check(proof.Owner(OpId{i}) == expected[i]);
   const auto exact = run(cost);
   test::Check(exact.first.operations == proof.operations && exact.first.argument_arms == proof.argument_arms &&
-      exact.first.order->before == proof.order->before && exact.first.order->after == proof.order->after);
+      exact.first.owners == proof.owners && exact.first.order->before == proof.order->before &&
+      exact.first.order->after == proof.order->after);
   test::Check(exact.first.ranges.size() == proof.ranges.size());
   for (std::size_t i = 0; i < proof.ranges.size(); ++i)
     test::Check(exact.first.ranges[i].first == proof.ranges[i].first &&
