@@ -887,6 +887,105 @@ async function checkFieldArmsWithDiscardedEffects() {
   console.log(`${comparisons} object-field arm comparisons preserve the callee, branch effects and exceptions`);
 }
 
+async function observeEarlierArgument(run, ready, mode, fault) {
+  const events = [];
+  const marker = Error('argument');
+  const step = event => {
+    events.push(event);
+    if (event === fault) throw marker;
+  };
+  const receiver = {get emit() {
+    step('callee');
+    if (fault === 'noncallable') return 0;
+    return function (...args) {
+      assert.equal(this, receiver);
+      step('invoke');
+      return args;
+    };
+  }};
+  const input = {
+    get key() { step('key'); return 'emit'; },
+    get before() { step('before'); return mode; },
+    get group() {
+      step('group');
+      Object.defineProperty(receiver, 'emit', {value() { step('replacement'); }});
+      return {get phone() {
+        step('phone');
+        return mode;
+      }};
+    },
+    get earlier() { step('earlier'); return 3; },
+    get other() { step('other'); return 4; },
+    get ready() { step('test'); return ready; },
+    get first() { step('first arm'); return 5; },
+    get second() { step('second arm'); return 6; },
+    get tail() { step('tail'); return 'end'; },
+    report(error) {
+      assert.ok(error === marker || error instanceof TypeError);
+      step('catch');
+      return error === marker ? 'caught marker' : error.name;
+    },
+  };
+  try { return {events, result: await run(receiver, input, mode)}; }
+  catch (error) {
+    assert.ok(error === marker || error instanceof TypeError);
+    return {events, error: error === marker ? 'marker' : error.name};
+  }
+}
+
+async function checkEarlierEagerArguments() {
+  const compare = 'mode === input.group.phone';
+  const select = 'input.ready ? "" : mode';
+  const args = `${compare}, ${select}, input.tail`;
+  const variants = [
+    ['async-equality', 'async ', `receiver.emit(${args})`],
+    ['protected-equality', '', `receiver.emit(${args})`, true],
+    ['computed', 'async ', `receiver[input.key](${args})`],
+    ['two-reads', '', `receiver.emit(input.before === input.group.phone, ${select}, input.tail)`, true],
+    ['arithmetic-chain', 'async ', `receiver.emit((input.group.phone + 2) * 3, ${select}, input.tail)`],
+    ['two-earlier', 'async ', `receiver.emit(input.before === input.group.phone, input.earlier === input.other, ${select}, input.tail)`],
+    ['effectful-arms', 'async ', `receiver.emit(${compare}, input.ready ? input.first : input.second, input.tail)`],
+    ['later-equality', 'async ', `receiver.emit(${select}, ${compare}, input.tail)`],
+    ['normal', '', `receiver.emit(${args})`],
+  ];
+  let comparisons = 0;
+  for (const [name, prefix, expression, caught] of variants) {
+    const body = `return ${expression};`;
+    const code = `export ${prefix}function run(receiver, input, mode) {
+      ${caught ? `try { ${body} } catch (error) { return input.report(error); }` : body}
+    }`;
+    const {run: original} = await import('data:text/javascript,' + encodeURIComponent(code));
+    const input = join(root, `earlier-eager-${name}.js`);
+    writeFileSync(input, code);
+    for (const api of [12, 24]) for (const level of [0, 2]) {
+      const output = join(root, `earlier-eager-${name}-${api}-O${level}`);
+      const abc = `${output}.abc`;
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(structure, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json')));
+      const record = records.find(entry => entry.source_status !== 2);
+      assert.ok(record?.source_complete, `${output} ${JSON.stringify(record?.source_failure)}`);
+      const {run} = await import(pathToFileURL(join(output, record.source)));
+      for (const ready of [false, true]) for (const mode of [1, 'phone']) {
+        const {events} = await observeEarlierArgument(original, ready, mode);
+        for (const fault of [undefined, 'noncallable', ...new Set(events)]) {
+          assert.deepEqual(await observeEarlierArgument(run, ready, mode, fault),
+            await observeEarlierArgument(original, ready, mode, fault), `${output} ${mode} ${ready} ${fault}`);
+          comparisons++;
+        }
+      }
+    }
+  }
+  const before = (receiver, input, mode) => receiver.emit(mode === input.group.phone, input.ready ? '' : mode, input.tail);
+  const reordered = (receiver, input, mode) => {
+    const selected = input.ready ? '' : mode;
+    return receiver.emit(mode === input.group.phone, selected, input.tail);
+  };
+  assert.notDeepEqual(await observeEarlierArgument(before, true, 1), await observeEarlierArgument(reordered, true, 1));
+  console.log(`${comparisons} earlier argument comparisons preserve the original member, operand order and catch`);
+}
+
 function observePhasedPostfix(run, numeric, gate, fallback, fault) {
   const events = [];
   const marker = Error('postfix argument');
@@ -1129,6 +1228,7 @@ async function checkNestedShortCircuitDecision() {
 
 try {
   await checkFieldArmsWithDiscardedEffects();
+  await checkEarlierEagerArguments();
   await checkClosedArgumentOperands();
   await checkIndexedArrayReferences();
   await checkPhasedPostfixReferenceArguments();

@@ -646,8 +646,10 @@ class Composition {
     if (reference == ReferenceProof::kArgumentSuffix) {
       Require(checked_mode_ && !argument_joins.empty() && !prefix_end && seed_[root.value] &&
           checked_tree_[root.value] && Next(begin_[root.value]).kind == Stop::Kind::kMerge);
-    } else if (checked_mode_ && reference == ReferenceProof::kEarlierArgument) {
-      Require(checked_tree_[root.value]);
+    } else if (reference == ReferenceProof::kEarlierArgument) {
+      // The exact argument occurrence and every owned interval were checked
+      // above. Only the checked-read mode also needs a checked read in it.
+      Require(!checked_mode_ || checked_tree_[root.value]);
     } else {
       const bool ordinary = !checked_mode_ || replay_references_;
       const bool owns_reference = ordinary &&
