@@ -81,8 +81,18 @@ void Cases() {
       OrderObjectProperties(Fold(recovered))));
   test::Check(
       std::get<ObjectPropertyOrder>(OrderObjectProperties({})).events.empty());
+
+  const std::array<ObjectDescriptorUpdate, 4> mixed{{
+      {{1}, u"data", BufferPropertyIndex{0}, BufferPropertyIndex{0}},
+      {{1}, u"accessor", BufferPropertyIndex{1}, AccessorDefinition{}},
+      {{1}, u"data", DefinitionOrder{0}, ObjectDataWrite{{21}}},
+      {{1}, u"accessor", DefinitionOrder{1}, Getter(22)}}};
+  const auto mixed_state = Fold(mixed);
+  const auto mixed_order = std::get<ObjectPropertyOrder>(OrderObjectProperties(mixed_state));
+  test::Check(mixed_order.events == std::vector<ObjectDescriptorEventId>{{0}, {2}, {3}});
+  test::Check(std::get<ObjectDataWrite>(mixed_state.properties.front().value).operation == analysis::OpId{21});
 }
-std::uint64_t Scale(unsigned n) {
+std::uint64_t Scale(unsigned n, bool mixed) {
   std::vector<std::u16string> names;
   names.reserve(n);
   for (unsigned i = 0; i < n; ++i) {
@@ -93,7 +103,9 @@ std::uint64_t Scale(unsigned n) {
   for (unsigned i = 0; i < n; ++i) {
     updates.push_back(
         {{1}, names[i], BufferPropertyIndex{i}, AccessorDefinition{}});
-    updates.push_back({{1}, names[i], DefinitionOrder{3 * i}, Getter(3 * i)});
+    const auto first = mixed ? ObjectDescriptorValue{ObjectDataWrite{{3 * i}}} :
+        ObjectDescriptorValue{Getter(3 * i)};
+    updates.push_back({{1}, names[i], DefinitionOrder{3 * i}, first});
     updates.push_back(
         {{1}, names[i], DefinitionOrder{3 * i + 1}, Setter(3 * i + 1)});
     updates.push_back(
@@ -127,8 +139,10 @@ std::uint64_t Scale(unsigned n) {
 }  // namespace
 int main() {
   Cases();
-  const auto a = Scale(200);
-  Scale(201);
-  const auto b = Scale(400), c = Scale(800);
-  test::Check(b < 3 * a && c < 3 * b);
+  for (const bool mixed : {false, true}) {
+    const auto a = Scale(200, mixed);
+    Scale(201, mixed);
+    const auto b = Scale(400, mixed), c = Scale(800, mixed);
+    test::Check(b < 3 * a && c < 3 * b);
+  }
 }

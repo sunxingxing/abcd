@@ -64,13 +64,24 @@ class Reader {
     std::vector<analysis::OpId> allocations;
     std::vector<abc::PoolIndex> slots;
     Reserve(allocations, result.sites.size());
-    Reserve(slots, result.sites.size());
+    const auto fields = result.projection.data_definitions.size();
+    if (fields > std::numeric_limits<std::size_t>::max() - result.sites.size())
+      Fail(Error::kResourceLimit);
+    Reserve(slots, result.sites.size() + fields);
     for (const auto& site : result.sites) {
       Step();
       allocations.push_back(site.creation);
       const auto* named = std::get_if<abc::PoolIndex>(&site.key);
       if (!named) Fail(Error::kInput);
       slots.push_back(*named);
+    }
+    const auto field_slot = [&](const MemberDefinitionProjection::DataDefinition& field) {
+      const auto* write = std::get_if<analysis::ValueOwnWrite>(&graph.ops[field.definition.value].operation);
+      if (!write) Fail(Error::kInput);
+      return write->name;
+    };
+    for (const auto& field : result.projection.data_definitions) {
+      Step(); slots.push_back(field_slot(field));
     }
     const auto unique = [&]<class T>(std::vector<T>& ids) {
       std::sort(ids.begin(), ids.end(), [&](auto a, auto b) {
@@ -105,7 +116,7 @@ class Reader {
       keys.push_back({slot, std::move(name)});
     }
     Reserve(result.buffers, allocations.size());
-    std::size_t count = result.sites.size();
+    std::size_t count = result.sites.size() + fields;
     for (auto allocation : allocations) {
       Step();
       const auto& op = graph.ops[allocation.value];
@@ -142,19 +153,25 @@ class Reader {
         updates.push_back({object.allocation, buffer.keys[key], index, value});
       }
     }
-    for (const auto& site : result.sites) {
-      Step();
-      const auto slot = std::get<abc::PoolIndex>(site.key);
+    const auto key_name = [&](abc::PoolIndex slot) -> std::u16string_view {
       const auto key = std::lower_bound(keys.begin(), keys.end(), slot,
                                         [&](const auto& key, auto slot) {
                                           Step();
                                           return key.slot < slot;
                                         });
       if (key == keys.end() || key->slot != slot) Fail(Error::kInput);
+      return key->name;
+    };
+    for (const auto& site : result.sites) {
+      Step();
       const auto value = std::visit(
           [](const auto& member) -> ObjectDescriptorValue { return member; },
           site.members);
-      updates.push_back({site.creation, key->name, site.order, value});
+      updates.push_back({site.creation, key_name(std::get<abc::PoolIndex>(site.key)), site.order, value});
+    }
+    for (const auto& field : result.projection.data_definitions) {
+      Step();
+      updates.push_back({field.allocation, key_name(field_slot(field)), field.order, ObjectDataWrite{field.definition}});
     }
     result.state = Take(FoldObjectDescriptors(updates, left_));
     Admit(result.state.allocated_bytes);

@@ -133,10 +133,12 @@ std::variant<ObjectPropertyOrder, ObjectDescriptorError> OrderObjectProperties(
     Require(state.events.size() <= std::numeric_limits<std::uint32_t>::max());
     std::vector<std::optional<ObjectDescriptorEventId>> first;
     budget.Size(first, state.properties.size());
+    bool mixed = false;
     for (std::size_t i = 0; i < state.events.size(); ++i) {
       budget.Step();
       const auto& event = state.events[i];
       Require(event.property.value < first.size());
+      mixed |= std::holds_alternative<ObjectDataWrite>(event.value);
       if (!Empty(event) && !first[event.property.value])
         first[event.property.value] =
             ObjectDescriptorEventId{static_cast<std::uint32_t>(i)};
@@ -148,17 +150,39 @@ std::variant<ObjectPropertyOrder, ObjectDescriptorError> OrderObjectProperties(
                  sizeof(ObjectDescriptorEventId));
     std::vector<bool> emitted;
     budget.Size(emitted, state.events.size());
-    for (std::size_t i = 0; i < state.events.size(); ++i) {
-      budget.Step();
-      const auto& event = state.events[i];
-      auto& candidate = first[event.property.value];
-      Require(candidate.has_value());
-      const auto id =
-          Empty(event) ? *candidate
-                       : ObjectDescriptorEventId{static_cast<std::uint32_t>(i)};
-      if (!emitted[id.value]) {
-        emitted[id.value] = true;
-        result.events.push_back(id);
+    auto end = state.events.size();
+    for (std::size_t begin = 0; begin < state.events.size(); begin = end) {
+      bool keep_concrete_order = false;
+      if (mixed) {
+        const auto allocation = state.properties[state.events[begin].property.value].allocation;
+        bool has_data = false, ordered_slots = true;
+        std::optional<ObjectDescriptorId> last_slot;
+        end = begin;
+        for (; end < state.events.size(); ++end) {
+          budget.Step();
+          const auto& event = state.events[end];
+          if (state.properties[event.property.value].allocation != allocation) break;
+          has_data |= std::holds_alternative<ObjectDataWrite>(event.value);
+          if (first[event.property.value] == ObjectDescriptorEventId{static_cast<std::uint32_t>(end)}) {
+            ordered_slots &= !last_slot || *last_slot < event.property;
+            last_slot = event.property;
+          }
+        }
+        // If all concrete entries establish the same key order, an empty
+        // accessor seed does not require advancing its real installation.
+        keep_concrete_order = has_data && ordered_slots;
+      }
+      for (std::size_t i = begin; i < end; ++i) {
+        budget.Step();
+        const auto& event = state.events[i];
+        const auto& candidate = first[event.property.value];
+        Require(candidate.has_value());
+        if (keep_concrete_order && Empty(event)) continue;
+        const auto id = Empty(event) ? *candidate : ObjectDescriptorEventId{static_cast<std::uint32_t>(i)};
+        if (!emitted[id.value]) {
+          emitted[id.value] = true;
+          result.events.push_back(id);
+        }
       }
     }
     // The verifier's scratch is bounded by the remaining allowance. Charge it

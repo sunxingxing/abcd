@@ -323,6 +323,72 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
              : private_stores.empty() ? std::optional<OpId>{}
                                       : private_stores[i];
     };
+    const auto observe = [&](ValueId root, auto&& visitor) {
+      const auto checked = VisitCopyObservations(graph, root, budget, visitor);
+      if (const auto* error = std::get_if<ValueSimplifyError>(&checked)) {
+        if (*error == ValueSimplifyError::kResourceLimit) throw Error::kResourceLimit;
+        if (*error == ValueSimplifyError::kWorkLimit) throw Error::kWorkLimit;
+        throw Error::kFlow;
+      }
+      step(std::get<std::uint64_t>(checked));
+    };
+    if (receiver == DefinitionReceiver::kObject) {
+      // A named own-data definition can connect two member events on the
+      // same fresh object. Follow the existing must-precede effect chain.
+      // Keep data writes and their inputs in LiteralPlan so it still owns
+      // their operand, allocation, effect order and exception verification.
+      std::size_t fields = 0;
+      const auto connect = [&](OpId current) {
+        step();
+        if (!HasOrderedEffect(graph.ops[current.value])) return;
+        const auto allocation = *result.owners[current.value];
+        while (const auto* predecessor = std::get_if<OpId>(&order->before[current.value])) {
+          step();
+          if (*predecessor == allocation || owner(predecessor->value)) break;
+          const auto& op = graph.ops[predecessor->value];
+          require(order.Before(graph, allocation, op.block, op.order), Error::kFlow);
+          if (std::holds_alternative<ValueOwnWrite>(op.operation) && !op.result && op.use_count == 2) {
+            const auto& use = graph.uses[op.first_use.value];
+            // The allocation's existing copy-observation walk checks this
+            // candidate's exact receiver identity below.
+            require(use.role == OperandRole::kBase && std::holds_alternative<ValueId>(use.operand), Error::kFlow);
+            ++fields;
+          } else {
+            require(op.result.has_value() && !private_stores.empty(), Error::kFlow);
+            std::optional<OpId> consumer;
+            observe(*op.result, [&](UseId, const OperandUse& use) {
+              const auto* target = std::get_if<OpId>(&use.owner);
+              require(!consumer && target && private_stores[target->value] == allocation &&
+                  use.role != OperandRole::kBase && use.role != OperandRole::kHomeObject, Error::kFlow);
+              consumer = *target;
+            });
+            require(consumer.has_value(), Error::kFlow);
+          }
+          if (private_stores.empty()) {
+            admit(graph.ops.size(), sizeof(std::optional<OpId>));
+            private_stores.resize(graph.ops.size());
+            admit(private_stores.capacity() - private_stores.size(), sizeof(std::optional<OpId>));
+          }
+          private_stores[predecessor->value] = allocation;
+          current = *predecessor;
+        }
+      };
+      for (const auto& site : requested) {
+        connect(site.definition);
+        for (const auto& method : site.Methods()) if (method.operation) connect(*method.operation);
+      }
+      if (fields) {
+        admit(fields, sizeof(MemberDefinitionProjection::DataDefinition));
+        result.data_definitions.reserve(fields);
+        admit(result.data_definitions.capacity() - fields, sizeof(MemberDefinitionProjection::DataDefinition));
+        for (std::size_t i = 0; i < private_stores.size(); ++i) {
+          step();
+          if (private_stores[i] && std::holds_alternative<ValueOwnWrite>(graph.ops[i].operation))
+            result.data_definitions.push_back({*private_stores[i], {static_cast<std::uint32_t>(i)}, {order->position[i]}});
+        }
+        require(result.data_definitions.size() == fields, Error::kFlow);
+      }
+    }
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       step();
       if (!owner(i) || !HasOrderedEffect(graph.ops[i])) continue;
@@ -341,23 +407,21 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
       auto& corridor = corridors[owner(i)->value];
       require(!corridor.tail, Error::kFlow); corridor.tail = OpId{static_cast<std::uint32_t>(i)};
     }
-    const auto observe = [&](ValueId root, auto&& visitor) {
-      const auto checked = VisitCopyObservations(graph, root, budget, visitor);
-      if (const auto* error = std::get_if<ValueSimplifyError>(&checked)) {
-        if (*error == ValueSimplifyError::kResourceLimit) throw Error::kResourceLimit;
-        if (*error == ValueSimplifyError::kWorkLimit) throw Error::kWorkLimit;
-        throw Error::kFlow;
-      }
-      step(std::get<std::uint64_t>(checked));
-    };
+    std::size_t checked_data_receivers = 0;
     const auto completed = [&](const OperandUse& use, OpId creation, OpId end) {
       WorkBlockId block; std::uint32_t position;
       if (const auto* owner = std::get_if<OpId>(&use.owner)) {
         require(owner->value < graph.ops.size(), Error::kFlow);
-        if (result.owners[owner->value] == creation ||
-            (!private_stores.empty() &&
-             private_stores[owner->value] == creation))
-          return;
+        if (receiver == DefinitionReceiver::kObject) {
+          if (IsPrivateMemberReceiverUse(result.owners, *owner, creation, use.role)) return;
+          if (!private_stores.empty() && private_stores[owner->value] == creation &&
+              use.role == OperandRole::kBase &&
+              std::holds_alternative<ValueOwnWrite>(graph.ops[owner->value].operation)) {
+            ++checked_data_receivers;
+            return;
+          }
+        } else if (result.owners[owner->value] == creation ||
+            (!private_stores.empty() && private_stores[owner->value] == creation)) return;
         const auto& observer = graph.ops[owner->value];
         block = observer.block; position = observer.order;
       } else {
@@ -379,6 +443,7 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
         completed(use, OpId{static_cast<std::uint32_t>(i)}, *corridor.last);
       });
     }
+    require(checked_data_receivers == result.data_definitions.size(), Error::kFlow);
     for (const auto prototype : result.prototypes) {
       step(); const auto& op = graph.ops[prototype.value]; require(op.result.has_value());
       const auto creation = result.owners[prototype.value]; require(creation.has_value());
@@ -417,7 +482,8 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
     // Discovery, dominance and corridor scratch all expire here.
     result.allocated_bytes = result.owners.capacity() * sizeof(std::optional<OpId>) +
         result.prototypes.capacity() * sizeof(OpId) +
-        result.key_evaluations.capacity() * sizeof(ClassKeyEvaluation);
+        result.key_evaluations.capacity() * sizeof(ClassKeyEvaluation) +
+        result.data_definitions.capacity() * sizeof(MemberDefinitionProjection::DataDefinition);
     result.work = initial.work - budget.work;
     if (retained_order) *retained_order = std::move(order);
     return result;

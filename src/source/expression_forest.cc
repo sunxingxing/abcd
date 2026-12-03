@@ -1125,6 +1125,12 @@ class ForestBuilder {
       const auto& descriptor = state.properties[event.property.value];
       if (descriptor.allocation != allocation) break;
       const auto name = constants_.object_keys[event.property.value];
+      if (const auto* data = std::get_if<ObjectDataWrite>(&event.value)) {
+        Require(!definitions.empty() && definitions.front() == data->operation, Error::kOwnership);
+        AppendObjectDefinition(data->operation);
+        definitions = definitions.subspan(1);
+        continue;
+      }
       if (const auto* buffered = std::get_if<BufferPropertyIndex>(&event.value)) {
         const auto* buffer = std::get_if<AggregateConstant>(&constants_.operations[allocation.value]);
         Require(buffer && buffered->value < buffer->count, Error::kConstant);
@@ -1163,9 +1169,8 @@ class ForestBuilder {
         forest_.properties.push_back(std::move(property));
       }
     }
-    // The verified member corridor starts at allocation, before ordinary
-    // field definitions. Retain the full descriptor prefix and append the
-    // original data definitions in LiteralPlan order, including overwrites.
+    // Fields after the last checked member installation remain with the same
+    // literal proof. All earlier fields were consumed in descriptor order.
     for (const auto definition : definitions) {
       Step();
       AppendObjectDefinition(definition);

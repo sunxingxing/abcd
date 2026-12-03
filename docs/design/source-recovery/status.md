@@ -5,6 +5,29 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 启动器 bez · 对象的数据项和访问器（2026-12-04）
+
+- `4440360` 已恢复完整 `bez.mjs`。在入口方法 `4440552`，PC 125 分配对象，
+  随后定义数据属性，最后安装 `storedData` getter。原证明在成员安装的前驱中
+  遇到同一对象的数据写入便拒绝。现在以同一条效果链核对数据接收者和独占的
+  求值输入，属性值、执行次序与异常仍由既有字面量和源码验证负责。
+  [通用性审计](shape-restrictions-audit.md#2026-12-04-对象的数据项和访问器)。
+- [8 worker 整包](../../../artifacts/decompile/bez-ordered/launcher-compare.log)
+  覆盖 5,731 条记录。完整 5,715 → 5,716，拒绝 5 → 4，仅结构 11 条。
+  已有 5,715 份源码及两套位置映射、全部声明与元数据逐字节相同。单轮墙钟
+  20.703 → 20.847 秒，RSS 477,331,456 → 475,430,912 字节。投影图 +55、求值
+  +16、活跃性 +69、效果顺序 +8，关闭入口和完成端口两项求解次数一致。
+  [8 条选区](../../../artifacts/decompile/bez-ordered/phase-attribution.json)
+  复现全部阶段调用差异。
+- 在 Ark Previewer 直接运行原 ABC，在 Node 用同批导出的依赖加载 `bez.mjs`。
+  键顺序、`storedData` 描述符、曲线采样、缓存命中和清空的结果相同。
+  四类独立 O0/O2 夹具用 Ark 对照共 56 条轨迹一致，11 项定向测试通过。
+  [真实记录对照](../../../artifacts/decompile/bez-ordered/bez-node-comparison.log) ·
+  [夹具 Ark 对照](../../../artifacts/decompile/bez-ordered/sdk-roundtrip.log) ·
+  [定向回归](../../../artifacts/decompile/bez-ordered/final-tests.log)。
+- 下一条是 `5214061` `SCBScenePanelViewModel`，方法 `5218206` 的 PC 3123
+  拒绝跨区域保存的调用引用。调用操作 1135，成员读取操作 1091。
+
 ## 启动器 CustomPromise · Ark 计算类键时序（2026-12-04）
 
 - `4385977` 的模块入口 `4386213` 在 PC 14 先前同时拒绝继承校验和静态成员

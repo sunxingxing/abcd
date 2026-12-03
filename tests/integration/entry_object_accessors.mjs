@@ -77,6 +77,31 @@ export function defaultedBox(start = 7) {
     stored: start
   };
 }
+export function interleavedFields(probe) {
+  return {
+    first: probe("first"),
+    get value() { return this.first; },
+    second: probe("second"),
+    set value(next) { probe("set", next); },
+    get last() { return this.second; }
+  };
+}
+export function overwrittenAccessor(probe) {
+  return {
+    initial: probe("initial"),
+    get value() { return this.initial; },
+    value: probe("overwrite"),
+    clear: function clear() { return probe("clear"); },
+    get summary() { return this.value; }
+  };
+}
+export function caughtData(probe, fallback) {
+  try {
+    return { data: probe(), get value() { return this.data; } };
+  } catch (error) {
+    return fallback(error);
+  }
+}
 `;
 const scriptSource = `
 "use strict";
@@ -161,8 +186,57 @@ function verifyCaught(caughtMixed, caughtPair) {
   }
 }
 
+function verifyFields(interleavedFields, overwrittenAccessor, caughtData) {
+  const probeFields = (make, order, verify) => {
+    for (const fault of [undefined, ...order]) {
+      const events = [];
+      const marker = new Error("data initializer");
+      const probe = (event, value) => {
+        events.push(value === undefined ? event : [event, value]);
+        if (event === fault) throw marker;
+        return events.length;
+      };
+      if (fault) {
+        assert.throws(() => make(probe), error => error === marker);
+        assert.deepEqual(events, order.slice(0, order.indexOf(fault) + 1));
+      } else {
+        const value = make(probe);
+        assert.deepEqual(events, order);
+        verify(value, events);
+      }
+    }
+  };
+  probeFields(interleavedFields, ["first", "second"], (value, events) => {
+    assert.deepEqual(Object.keys(value), ["first", "value", "second", "last"]);
+    const property = Object.getOwnPropertyDescriptor(value, "value");
+    assert.equal(property.get.name, "get value");
+    assert.equal(property.set.name, "set value");
+    assert.equal(property.enumerable && property.configurable, true);
+    assert.equal(Reflect.apply(property.get, {first: 42}, []), 42);
+    assert.equal(value.last, 2);
+    value.value = 31;
+    assert.deepEqual(events, ["first", "second", ["set", 31]]);
+  });
+  probeFields(overwrittenAccessor, ["initial", "overwrite"], (value, events) => {
+    assert.deepEqual(Object.keys(value), ["initial", "value", "clear", "summary"]);
+    assert.deepEqual(Object.getOwnPropertyDescriptor(value, "value"), {
+      value: 2, writable: true, configurable: true, enumerable: true
+    });
+    assert.equal(value.summary, 2);
+    assert.equal(value.clear.name, "clear");
+    assert.equal(value.clear(), 3);
+    assert.deepEqual(events, ["initial", "overwrite", "clear"]);
+  });
+  const sentinel = {};
+  const success = caughtData(() => 43, () => assert.fail("unexpected handler"));
+  assert.deepEqual(Object.keys(success), ["data", "value"]);
+  assert.equal(success.value, 43);
+  assert.equal(caughtData(() => { throw sentinel; }, error => error), sentinel);
+}
+
 function verifyModule({ box, initialized, replacement, mixed, inlineMixed, conditionalMixed,
-  caughtMixed, caughtPair, defaultedBox }) {
+  caughtMixed, caughtPair, defaultedBox, interleavedFields, overwrittenAccessor, caughtData }) {
+  verifyFields(interleavedFields, overwrittenAccessor, caughtData);
   verifyCaught(caughtMixed, caughtPair);
   assert.equal(initialized, 12);
   const value = descriptors(box, true);

@@ -82,14 +82,15 @@ void VerifyObjectPropertyConstants(const analysis::ValueProgram& graph,
             object->properties.count <=
                 tree.properties.size() - object->properties.first);
     seen[allocation.value] = 1;
-    const auto property = [&](ObjectPropertyKind kind) -> const DataProperty& {
+    const auto property = [&](ObjectPropertyKind kind,
+        analysis::PropertyNameSetting naming = analysis::PropertyNameSetting::kNone) -> const DataProperty& {
       budget.Step();
       auto& cursor = cursors[allocation.value];
       Require(cursor < object->properties.count);
       const auto& actual = tree.properties[object->properties.first + cursor++];
       Require(actual.kind == kind && actual.key && !actual.computed_key &&
               actual.effect == ObjectPropertyEffect::kDefine &&
-              actual.name_setting == analysis::PropertyNameSetting::kNone &&
+              actual.name_setting == naming &&
               actual.key->value < tree.names.size() &&
               actual.value.value < tree.expressions.size());
       const auto name = constants.object_keys[event.property.value];
@@ -159,6 +160,14 @@ void VerifyObjectPropertyConstants(const analysis::ValueProgram& graph,
     } else if (const auto* value =
                    std::get_if<MethodDefinition>(&event.value)) {
       method(value->method, ObjectPropertyKind::kMethod);
+    } else if (const auto* data = std::get_if<ObjectDataWrite>(&event.value)) {
+      Require(data->operation.value < graph.ops.size());
+      const auto& operation = graph.ops[data->operation.value];
+      const auto* write = std::get_if<analysis::ValueOwnWrite>(&operation.operation);
+      Require(write != nullptr);
+      const auto index = object->properties.first + cursors[allocation.value];
+      const auto& actual = property(ObjectPropertyKind::kData, write->name_setting);
+      Require(flow.Initializer(data->operation) == PropertyId{index} && actual.origin.value == operation.origin.value);
     } else {
       const auto& accessor = std::get<AccessorDefinition>(event.value);
       if (accessor.getter)
