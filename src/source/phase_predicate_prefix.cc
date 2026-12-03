@@ -9,6 +9,7 @@
 #include "logical_regions.h"
 #include "reference_arguments.h"
 #include "recovery_scratch.h"
+#include "../analysis/phased_availability_scope.h"
 #include <algorithm>
 namespace abcd::source {
 namespace {
@@ -406,6 +407,7 @@ static PhasePredicatePrefixes IndexPhasePredicate(const analysis::ValueProgram& 
         if (region.copy_arms && !region.complete_phi) demands[region.branch.value] = Demand::kOrdered;
       }
       bool has_argument_arms = false;
+      const auto* dominators = admitted_dominators ? admitted_dominators : PhasedAvailabilityScope::Dominators(graph);
       for (std::size_t i = 0; i < graph.ops.size(); ++i) {
         if (arguments && !enclosures.empty() && enclosures[i]) {
           const auto candidate = *enclosures[i];
@@ -430,6 +432,15 @@ static PhasePredicatePrefixes IndexPhasePredicate(const analysis::ValueProgram& 
         if (branch == no_owner || pending[i] || !candidates[i] || foreign[i] ||
             branch == OpId{static_cast<std::uint32_t>(i)} || demands[branch.value] != Demand::kOrdered ||
             !std::holds_alternative<ValueBranch>(graph.ops[branch.value].operation)) {
+          destinations[i] = no_owner;
+          continue;
+        }
+        // A use can belong to the selection's enclosure through one of its
+        // arms. Only values available at the actual test can be its prefix.
+        // Arm expressions retain their own interval and exception proof.
+        const auto& predicate = graph.ops[branch.value];
+        if (dominators && !ValueAvailableAt(graph, *dominators, *graph.ops[i].result,
+                                          predicate.block, predicate.order)) {
           destinations[i] = no_owner;
           continue;
         }

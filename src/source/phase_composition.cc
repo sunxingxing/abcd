@@ -492,7 +492,7 @@ class Composition {
       // the propagated repair is owned, even when that root is not a call.
       const bool owns_reference = ordinary &&
           (transitive_ ? repaired_[i] || (seed_[i] && selection_[i]) : selection_[i]);
-      const bool owns_repair = NativeField(id) || owns_reference ||
+      const bool owns_repair = NativeField(id) || SelectedArm(id) || owns_reference ||
           (checked_mode_ && OwnsCheckedTree(id));
       // An earlier pass can already own every key/RHS operand. The missing
       // publication is then the native construction itself. StagedProjections
@@ -652,7 +652,8 @@ class Composition {
       const bool ordinary = !checked_mode_ || replay_references_;
       const bool owns_reference = ordinary &&
           (selection_[root.value] != 0 || (!repaired_.empty() && repaired_[root.value]));
-      Require(NativeField(root) || owns_reference || (checked_mode_ && OwnsCheckedTree(root)));
+      Require(NativeField(root) || SelectedArm(root) || owns_reference ||
+          (checked_mode_ && OwnsCheckedTree(root)));
     }
     return nodes_;
   }
@@ -915,6 +916,19 @@ class Composition {
   bool Committed(OpId branch) const {
     return BeforeResultComposition(plan_, branch.value).kind == EvaluationKind::kLogicalValue &&
         (branch.value >= plan_.phase_children.size() || !plan_.phase_children[branch.value]);
+  }
+  bool SelectedArm(OpId id) const {
+    const auto placement = BeforeResultComposition(plan_, id.value);
+    if (placement.kind != EvaluationKind::kPhiInput || !placement.consumer) return false;
+    const auto& input = graph_.uses[placement.consumer->value];
+    const auto* value = std::get_if<ValueId>(&input.owner);
+    if (!value || value->value >= plan_.logical_values.size() || input.role != OperandRole::kPhiInput ||
+        !input.incoming || !std::holds_alternative<EdgeId>(*input.incoming)) return false;
+    const auto branch = plan_.logical_values[value->value];
+    // A selected arm must complete its entire operand interval at its
+    // original incoming copy. Its earlier operand can still be a root even
+    // after the enclosing condition and member Reference have been proved.
+    return branch && Committed(*branch);
   }
   bool CheckedField(OpId id) const {
     // A field may own a checked operand even if its member References
