@@ -30,6 +30,10 @@
 
 namespace abcd::source {
 struct ObjectRestPlan;
+struct CallRouteNote {
+  analysis::OpId call;
+  CallRouteRefusal refusal;
+};
 enum class BranchPolarity : std::uint8_t { kTaken, kFallthrough };
 struct ConstructionArmInput {
   analysis::EdgeId entry;
@@ -368,8 +372,8 @@ struct EvaluationPlan {
   // can replace ordinary corridor equations.
   std::vector<analysis::OpId> checked_compositions;
   std::vector<GuardedCallFailure> checked_failures; // Sorted by call; diagnostics only.
-  // First refusal of the phased selection route per consumer; diagnostics only.
-  std::vector<std::optional<CallRouteRefusal>> call_route_refusals;
+  // First refusal of the phased selection route per consumer, sorted by call.
+  std::vector<CallRouteNote> call_route_refusals;
   // Original phi inputs certified by a private literal arm view. Independently
   // rederived before exempting these allocations from the phased root pin.
   std::vector<std::optional<analysis::UseId>> literal_arm_inputs;

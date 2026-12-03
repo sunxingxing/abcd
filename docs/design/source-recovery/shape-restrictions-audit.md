@@ -1,5 +1,30 @@
 # 按用户要求进行的恢复条件审计
 
+## 2026-12-03 分相调用诊断与嵌套实参的按需存储
+
+1. **首个义务。** 3210827 的 `queryRecentDock`（3212413）在操作前缀与异常走廊均已
+   构建后，为 318 条操作预留 6,360 字节的调用路线诊断，余 3,423 字节。删去空诊断行
+   后，实际首拒移动到为嵌套实参申请 2,544 字节，余 179 字节。换成实际嵌套实参与
+   后继值所需的存储后，同一作用域内的共享支配树仍出现在效果证书的保留账务中。
+   [原诊断账务](../../../artifacts/decompile/root-corridor-prefix-a50437c14-ledger/trace.log) ·
+   [嵌套实参首拒](../../../artifacts/decompile/root-sparse-call-refusals-f38fa7a2b-next/trace.log)
+2. **共用所有者。** [实参证明](../../../src/source/phase_selection_operands.cc)记录实际发生的
+   首个拒绝，暂用位表去重，发布后用原操作号查找。后继值使用已经按消费者和 UseId 排序的
+   实参确定边界，并与嵌套分支一起仅保留实际需要查询的行。派发、复制、执行位置和所有权
+   复验沿用各自证明。[谓词前缀](../../../src/source/phase_predicate_prefix.cc)依据同一图、
+   修订号和实际共享指针识别已经由外层作用域计费的支配树。外层作用域覆盖实参检查全寿命，
+   因此前缀只保留它自己的存储额度。普通返回的效果证书继续按自身寿命计费。
+3. **等价与反例。** [相位组合回归](../../../tests/unit/source/phase_composition_test.cc)覆盖嵌套
+   表达式、拆块、外部效果、选择逃逸和异常暂存。旧版在稀疏诊断断言失败，候选在真实 `kScope`、
+   `kLaterEvent` 反例上保留原诊断。谓词预算夹具核对实际匹配的支配树可借用、外来树不能
+   抵扣，两种情况的前缀顺序及归属相同。另有三项 Node 源码行为对照。
+   [旧诊断夹具](../../../artifacts/build/sparse-call-refusals-f38fa7a2b/baseline-routes.log) ·
+   [固定回归](../../../artifacts/build/borrowed-eager-routes-f38fa7a2b/ctest.log)
+4. **适用范围。** 适用于全部分相实参消费者，实参链与后继仍由原使用点、控制边及当前求值
+   归属约束。记录诊断不能授权移动表达式。相同支配树的条件不成立时按证书保留容量计费。
+   3212413 已通过分组并进入 `Inert`，首次拒绝移动到 `IndexReferences` 的全块坐标申请。
+   [后续实样首拒](../../../artifacts/decompile/root-borrowed-eager-routes-f38fa7a2b-next/trace.log)
+
 ## 2026-12-03 分相走廊和有序前缀的保留索引
 
 1. **首个义务。** 3210827 的 `queryRecentDock` 在有序谓词求解完成后，以 26,132 字节构建

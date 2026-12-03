@@ -42,10 +42,13 @@ struct PhasePredicatePrefixes {
 // without regions keeps the predicate-only index. A single indexed must-reach
 // proof retains execution count/order; catch/Reference/scope admission remains
 // with the common operand verifier, which recomputes this index independently.
+// If supplied, admitted_dominators is the enclosing availability scope's
+// already charged tree. That scope must cover all uses of the returned prefix.
 PhasePredicatePrefixes IndexPhasePredicatePrefixes(const analysis::ValueProgram&,
     const EvaluationPlan&, std::span<const analysis::OpId> roots, TreeCheckBudget&,
     std::span<const SelectionRegion> regions = {}, const ReferenceArguments* arguments = nullptr,
-    PhasePredicateOwnerIndex = PhasePredicateOwnerIndex::kDiscard);
+    PhasePredicateOwnerIndex = PhasePredicateOwnerIndex::kDiscard,
+    const analysis::DominatorTree* admitted_dominators = nullptr);
 // Populate the caller's empty discovery column from the same root-use
 // equations. This projection supplies candidate ownership only. Publication
 // and independent replay use the ordered prefix proof above.

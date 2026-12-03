@@ -101,10 +101,11 @@ class OperandSelections {
           return IndexPhaseInlineRoots(graph, plan, budget, root_inputs_, argument_inputs_);
         }()),
         predicates_(IndexPhasePredicatePrefixes(graph, plan, roots_, budget, PrefixRegions(plan, regions), arguments,
-            PhasePredicateOwnerIndex::kRetain)),
+            PhasePredicateOwnerIndex::kRetain, PhasedAvailabilityScope::Dominators(graph))),
         phase_budget_(budget.Remaining()),
         corridors_(graph, plan, phase_budget_), scratch_(budget),
-        prefix_(&scratch_), operands_(&scratch_), reference_exits_(&scratch_) {
+        prefix_(&scratch_), operands_(&scratch_), reference_exits_(&scratch_), noted_refusals_(&scratch_),
+        chained_(&scratch_), eager_suffixes_(&scratch_) {
     phase_budget_.AccountStorage(budget);
     accounted_work_ = phase_budget_.Cost().work; budget.Step(accounted_work_);
     budget.Array(incoming_, graph.blocks.size());
@@ -162,6 +163,12 @@ class OperandSelections {
     UseId input;
     std::optional<OpId> transport;
     bool saved = false;
+    bool eager = false;
+  };
+  struct ChainedSelection {
+    OpId branch;
+    WorkBlockId join;
+    std::optional<OpId> consumer;
   };
   struct Group {
     std::size_t first, end;
@@ -575,8 +582,6 @@ class OperandSelections {
     regions_ = regions; headers_.clear();
     completed_operands_.clear();
     budget_.Array(selection_branches_, graph_.ops.size());
-    budget_.Array(chained_join_, graph_.ops.size());
-    budget_.Array(chain_prefix_, graph_.ops.size());
     for (const auto& region : regions) {
       budget_.Step();
       const auto observed = UniqueUse(region.merged);
@@ -592,7 +597,6 @@ class OperandSelections {
       for (const auto& condition : region.conditions) { budget_.Step(); mark(condition.branch); }
     }
     std::vector<OperandSelection> operands;
-    std::vector<std::optional<UseId>> eager_inputs;
     budget_.Admit(regions.size(), sizeof(OperandSelection)); operands.reserve(regions.size());
     budget_.Admit(operands.capacity() - regions.size(), sizeof(OperandSelection));
     std::vector<std::uint8_t> committed;
@@ -617,18 +621,15 @@ class OperandSelections {
         const bool saved_test = input->saved &&
             !std::holds_alternative<ValueInvoke>(graph_.ops[input->consumer.value].operation);
         if (saved_test || (root != regions[i].branch && IsSelectionBranch(root))) {
-          chained_join_[regions[i].branch.value] = regions[i].join;
-          if (root != regions[i].branch && IsSelectionBranch(root) &&
-              !std::holds_alternative<ValueInvoke>(graph_.ops[input->consumer.value].operation)) {
-            if (eager_inputs.empty()) {
-              budget_.Array(eager_inputs, graph_.ops.size());
-              budget_.Array(chained_consumers_, graph_.ops.size());
-            }
-            chained_consumers_[regions[i].branch.value] = input->consumer;
-            eager_inputs[input->consumer.value] = input->input;
-          }
-          if (input->transport) chain_prefix_[input->transport->value] = 1;
+          const bool eager = root != regions[i].branch && IsSelectionBranch(root) &&
+              !std::holds_alternative<ValueInvoke>(graph_.ops[input->consumer.value].operation);
+          operands.back().eager = eager;
+          if (chained_.size() == chained_.capacity()) budget_.Step(chained_.size());
+          chained_.push_back({regions[i].branch, regions[i].join,
+              eager ? std::optional{input->consumer} : std::nullopt});
           const auto range = predicates_.ranges[regions[i].branch.value];
+          if (chain_prefix_.empty() && (input->transport || range.count)) budget_.Array(chain_prefix_, graph_.ops.size());
+          if (input->transport) chain_prefix_[input->transport->value] = 1;
           for (std::size_t p = 0; p < range.count; ++p) { budget_.Step(); chain_prefix_[predicates_.operations[range.first + p].value] = 1; }
         }
         if (input->transport) {
@@ -637,21 +638,13 @@ class OperandSelections {
         }
       }
     }
-    if (!eager_inputs.empty()) {
-      // LaterOperands starts at the final selected input's join. Effects
-      // between sibling selections still belong to the sibling-order check.
-      for (const auto& operand : operands) {
-        budget_.Step();
-        auto& last = eager_inputs[operand.consumer.value];
-        if (last && *last < operand.input) last = operand.input;
-      }
-      IndexEagerSuffixes(eager_inputs);
-      budget_.Release(eager_inputs.capacity() * sizeof(eager_inputs.front()));
-      std::vector<std::optional<UseId>>{}.swap(eager_inputs);
-    }
+    std::sort(chained_.begin(), chained_.end(), [&](const auto& left, const auto& right) {
+      budget_.Step(); return left.branch < right.branch;
+    });
     std::sort(operands.begin(), operands.end(), [&](const auto& a, const auto& b) {
       budget_.Step(); return a.consumer != b.consumer ? a.consumer < b.consumer : a.input < b.input;
     });
+    IndexEagerSuffixes(operands);
     std::vector<PhaseSelectionOperand> selected;
     std::vector<std::size_t> publication_groups;
     std::vector<UseId> publication_inputs;
@@ -886,8 +879,7 @@ class OperandSelections {
           budget_.Step();
           for (const auto& input : selection.operands) {
             RecordCompletedOperand(input.producer, input.argument);
-            if (eager_suffixes_.empty()) continue;
-            auto& suffix = eager_suffixes_[input.producer.value];
+            auto* suffix = Suffix(input.producer);
             if (!suffix || suffix->input != input.argument) continue;
             Require(!suffix->group || suffix->group == group_index);
             suffix->group = group_index;
@@ -902,7 +894,7 @@ class OperandSelections {
     if (!eager_suffixes_.empty()) for (std::size_t i = 0; i < selected.size(); ++i) {
       budget_.Step(); auto& entry = selected[i];
       const auto owned = [&](OpId operation, OpId test) {
-        budget_.Step(); const auto& suffix = eager_suffixes_[operation.value];
+        budget_.Step(); const auto* suffix = Suffix(operation);
         if (!suffix || !suffix->group || roots_[suffix->consumer.value] != test) return false;
         // The later-operand interval already owns this operation inside the
         // test. If that interval loses its proof, the test cannot publish
@@ -1838,7 +1830,7 @@ class OperandSelections {
   }
   std::uint64_t UnchargedWork() const { return phase_budget_.Cost().work - accounted_work_; }
   void Account() { budget_.Step(UnchargedWork()); }
-  void Record(std::vector<std::optional<CallRouteRefusal>>& refusals) { refusals_ = &refusals; }
+  void Record(std::vector<CallRouteNote>& refusals) { refusals_ = &refusals; }
  private:
   // The canonical use list already distinguishes no, one and several uses.
   // Its filter belongs to operand selection, independently of corridor reads.
@@ -1911,8 +1903,13 @@ class OperandSelections {
     operands_.push_back(operand);
   }
   bool ChildPrefix(OpId branch, OpId operation) const {
-    return chain_prefix_[operation.value] && predicates_.Owner(operation) != branch &&
+    return !chain_prefix_.empty() && chain_prefix_[operation.value] && predicates_.Owner(operation) != branch &&
         !OwnsTransport(branch, operation);
+  }
+  const ChainedSelection* Chain(OpId branch) {
+    const auto row = std::lower_bound(chained_.begin(), chained_.end(), branch,
+        [&](const ChainedSelection& item, OpId wanted) { budget_.Step(); return item.branch < wanted; });
+    return row != chained_.end() && row->branch == branch ? &*row : nullptr;
   }
   struct ReferencePosition {
     std::optional<WorkBlockId> head;
@@ -2132,9 +2129,29 @@ class OperandSelections {
   }
   // Diagnostics only; no caller's decision depends on what is recorded here.
   bool Refuse(OpId consumer, CallRouteGate gate, std::optional<OpId> at = {}) {
-    if (refusals_ && !(*refusals_)[consumer.value])
-      (*refusals_)[consumer.value] = CallRouteRefusal{gate, at,
-          at ? std::optional{BeforeLogicalFusion(graph_, plan_, at->value).kind} : std::nullopt};
+    if (!refusals_) return false;
+    constexpr auto word_bits = std::numeric_limits<std::uint32_t>::digits;
+    if (noted_refusals_.empty()) {
+      const auto words = (graph_.ops.size() - 1) / word_bits + 1;
+      budget_.Step(words);
+      noted_refusals_.resize(words);
+    }
+    auto& seen = noted_refusals_[consumer.value / word_bits];
+    const auto mask = std::uint32_t{1} << (consumer.value % word_bits);
+    if (seen & mask) return false;
+    auto& rows = *refusals_;
+    if (rows.size() == rows.capacity()) {
+      const auto previous = rows.capacity();
+      auto available = budget_.Remaining().bytes;
+      budget_.Step(previous);
+      RequireTree(GrowSyntax(rows, 1, available), TreeStructureError::kResourceLimit);
+      budget_.Admit(rows.capacity(), sizeof(CallRouteNote));
+      budget_.Release(previous * sizeof(CallRouteNote));
+    }
+    budget_.Step();
+    rows.push_back({consumer, {gate, at,
+        at ? std::optional{BeforeLogicalFusion(graph_, plan_, at->value).kind} : std::nullopt}});
+    seen |= mask;
     return false;
   }
   // Find the sole original occurrence of a saved root. The consuming
@@ -2191,12 +2208,36 @@ class OperandSelections {
 
   struct CompletedCall { OpId call; WorkBlockId commit; EvaluationKind placement; };
   struct EagerSuffix {
+    OpId producer;
     UseId input;
     OpId consumer;
     std::size_t events = 0;
     std::optional<std::size_t> group;
   };
-  void IndexEagerSuffixes(std::span<const std::optional<UseId>> last) {
+  EagerSuffix* Suffix(OpId producer) {
+    const auto suffix = std::lower_bound(eager_suffixes_.begin(), eager_suffixes_.end(), producer,
+        [&](const EagerSuffix& item, OpId wanted) { budget_.Step(); return item.producer < wanted; });
+    return suffix != eager_suffixes_.end() && suffix->producer == producer ? &*suffix : nullptr;
+  }
+  void IndexEagerSuffixes(std::span<const OperandSelection> operands) {
+    struct Boundary { OpId consumer; UseId input; };
+    std::pmr::vector<Boundary> boundaries(&scratch_);
+    // Siblings have already been ordered by consumer and use. Only eager
+    // groups need a suffix, beginning after their final selected operand.
+    for (std::size_t first = 0; first < operands.size();) {
+      const auto consumer = operands[first].consumer;
+      auto end = first;
+      bool eager = false;
+      while (end < operands.size() && operands[end].consumer == consumer) {
+        budget_.Step(); eager |= operands[end++].eager;
+      }
+      if (eager) {
+        if (boundaries.size() == boundaries.capacity()) budget_.Step(boundaries.size());
+        boundaries.push_back({consumer, operands[end - 1].input});
+      }
+      first = end;
+    }
+    if (boundaries.empty()) return;
     for (std::size_t i = 0; i < graph_.ops.size(); ++i) {
       budget_.Step(); const auto& op = graph_.ops[i];
       if (!op.result) continue;
@@ -2205,7 +2246,10 @@ class OperandSelections {
       const auto input = *observed;
       const auto& occurrence = graph_.uses[input.value];
       const auto* consumer = std::get_if<OpId>(&occurrence.owner);
-      if (!consumer || !last[consumer->value] || input <= *last[consumer->value]) continue;
+      if (!consumer) continue;
+      const auto boundary = std::lower_bound(boundaries.begin(), boundaries.end(), *consumer,
+          [&](const Boundary& item, OpId wanted) { budget_.Step(); return item.consumer < wanted; });
+      if (boundary == boundaries.end() || boundary->consumer != *consumer || input <= boundary->input) continue;
       const auto placement = BeforeLogicalFusion(graph_, plan_, i);
       const OpId id{static_cast<std::uint32_t>(i)};
       if (placement.kind != EvaluationKind::kRoot || placement.temporary != TemporaryReason::kCrossRegionValue)
@@ -2214,15 +2258,15 @@ class OperandSelections {
       const auto shape = DescribeEvaluation(owner.operation);
       if (!shape || shape->inputs != InputEvaluation::kEager || shape->NeedsSnapshot(plan_, *consumer, occurrence.role) ||
           PredicateSnapshot(graph_, owner, occurrence.operand) || !corridors_.FuseSemantics(id, *consumer, input)) continue;
-      if (eager_suffixes_.empty()) budget_.Array(eager_suffixes_, graph_.ops.size());
-      eager_suffixes_[i] = EagerSuffix{input, *consumer};
+      if (eager_suffixes_.size() == eager_suffixes_.capacity()) budget_.Step(eager_suffixes_.size());
+      eager_suffixes_.push_back({id, input, *consumer});
     }
     if (eager_suffixes_.empty()) return;
     for (std::size_t i = 0; i < graph_.ops.size(); ++i) {
       budget_.Step(); const auto& op = graph_.ops[i];
       const auto site = InlineEvaluationSite(OpId{static_cast<std::uint32_t>(i)});
-      auto& suffix = eager_suffixes_[roots_[site.value].value];
-      if (suffix && op.life == ValueLife::kLive && !Pure(op)) ++suffix->events;
+      if (op.life == ValueLife::kLive && !Pure(op))
+        if (auto* suffix = Suffix(roots_[site.value])) ++suffix->events;
     }
   }
   struct EarlierSelectionStep {
@@ -2540,10 +2584,10 @@ class OperandSelections {
         // This selection's own branch leads to the phase where its prefix
         // ends. A completed child can advance to its join; a later use of
         // this same selection cannot advance this prefix past its boundary.
-        const auto child_join = id == branch ? std::nullopt : chained_join_[id.value];
+        const auto* child = id == branch ? nullptr : Chain(id);
         const bool child_prefix = ChildPrefix(branch, id);
         if (inline_root == id) inline_root.reset();
-        else if (inline_root && (!Pure(op) || child_join || child_prefix) &&
+        else if (inline_root && (!Pure(op) || child || child_prefix) &&
                  InlinePrefixOwner(site) != *inline_root) return Refuse(call, CallRouteGate::kPrefixEvent, id);
         const auto kind = BeforeLogicalFusion(graph_, plan_, id.value).kind;
         if (!literal && limit && !earlier_result && !prefix_guard) {
@@ -2579,7 +2623,7 @@ class OperandSelections {
               else earlier_result = literal->argument;
               literal.reset();
             }
-          } else if (event || child_join || child_prefix) {
+          } else if (event || child || child_prefix) {
             return Refuse(call, CallRouteGate::kPrefixEvent, id);
           }
           continue;
@@ -2599,13 +2643,13 @@ class OperandSelections {
           }
         }
         if (earlier_result && id != *earlier_result && root != *earlier_result &&
-            (!Pure(op) || child_join || child_prefix))
+            (!Pure(op) || child || child_prefix))
           return Refuse(call, CallRouteGate::kPrefixEvent, id);
         if (id == chained_consumer) chained_consumer.reset();
-        if (child_join) {
+        if (child) {
           predicate_started |= sibling_predicates.has_value();
-          chained = child_join;
-          if (!chained_consumers_.empty() && chained_consumers_[id.value]) chained_consumer = chained_consumers_[id.value];
+          chained = child->join;
+          if (child->consumer) chained_consumer = child->consumer;
           continue;
         }
         if (child_prefix) {
@@ -2616,7 +2660,7 @@ class OperandSelections {
         // to the exact operand use. They must stay after the child value,
         // rather than becoming an unconditional predicate prefix.
         if (chained_consumer && !eager_suffixes_.empty()) {
-          const auto& suffix = eager_suffixes_[root.value];
+          const auto* suffix = Suffix(root);
           if (suffix && suffix->consumer == *chained_consumer) continue;
         }
         // Family receiver proof has discharged this check. Its VM anchor is
@@ -2871,7 +2915,7 @@ class OperandSelections {
         const auto site = InlineEvaluationSite(id);
         const auto root = roots_[site.value];
         if (!eager_suffixes_.empty()) {
-          const auto& suffix = eager_suffixes_[root.value];
+          const auto* suffix = Suffix(root);
           if (suffix && suffix->consumer == consumer && suffix->input > last) {
             if ((pending_argument && pending_argument != root) || !follows(suffix->input))
               return Refuse(consumer, CallRouteGate::kLaterEvent, id);
@@ -3094,14 +3138,14 @@ class OperandSelections {
   std::optional<std::vector<std::optional<LiteralReferenceView>>> literal_arguments_;
   std::vector<std::optional<OpId>> literal_members_;
   std::vector<std::optional<FieldArgument>> field_arguments_;
-  std::vector<std::optional<CallRouteRefusal>>* refusals_ = nullptr;
+  std::vector<CallRouteNote>* refusals_ = nullptr;
+  std::pmr::vector<std::uint32_t> noted_refusals_;
   std::vector<SelectionBranch> selection_branches_;
   std::vector<std::uint8_t> chain_prefix_;
   std::span<const SelectionRegion> regions_;
   std::vector<std::uint32_t> headers_;  // region index + 1 by header block
-  std::vector<std::optional<WorkBlockId>> chained_join_;
-  std::vector<std::optional<OpId>> chained_consumers_;
-  std::vector<std::optional<EagerSuffix>> eager_suffixes_;
+  std::pmr::vector<ChainedSelection> chained_;
+  std::pmr::vector<EagerSuffix> eager_suffixes_;
   std::vector<std::optional<EarlierSelectionStep>> earlier_steps_;
   std::vector<EarlierLink> earlier_links_;
   std::vector<std::optional<std::size_t>> earlier_groups_, earlier_next_;
@@ -3317,9 +3361,6 @@ std::vector<std::uint32_t> BuildPhaseSelectionOperands(const ValueProgram& graph
     }
     if (!regions.empty()) {
       OperandSelections proof(graph, plan, budget, regions, arguments ? &*arguments : nullptr);
-      const auto prior = budget.ActiveBytes();
-      budget.Array(plan.call_route_refusals, graph.ops.size());
-      retained += budget.ActiveBytes() - prior;
       proof.Record(plan.call_route_refusals);
       operands = proof.CheckAll(regions, arguments);
       guarded_argument = !operands.empty() && arguments && proof.HasGuardedArgument(*arguments);
@@ -3330,6 +3371,7 @@ std::vector<std::uint32_t> BuildPhaseSelectionOperands(const ValueProgram& graph
   }
   // The expression composer runs after candidate indexes and rejected
   // selections die. Only the published rows and their diagnostics survive.
+  retained += plan.call_route_refusals.capacity() * sizeof(CallRouteNote);
   retained += operands.capacity() * sizeof(PhaseSelectionOperand);
   retained += member_arguments.capacity() * sizeof(std::uint32_t);
   for (const auto& row : operands) {
@@ -3337,6 +3379,10 @@ std::vector<std::uint32_t> BuildPhaseSelectionOperands(const ValueProgram& graph
     retained += SelectionOperandBytes(row);
   }
   budget.Release(budget.ActiveBytes() - before - retained);
+  std::sort(plan.call_route_refusals.begin(), plan.call_route_refusals.end(),
+      [&](const CallRouteNote& left, const CallRouteNote& right) {
+        budget.Step(); return left.call < right.call;
+      });
   ApplyPhaseSelections(graph, plan, std::move(operands), budget);
   return member_arguments;
 }

@@ -78,6 +78,26 @@ void CheckPredicateStorage(const ValueProgram& graph, const EvaluationPlan& eval
   test::Check(owners == expected);
   for (std::uint32_t i = 0; i < expected.size(); ++i)
     test::Check(proof.Owner(OpId{i}) == expected[i]);
+  if (!proof.operations.empty()) {
+    const PhasedAvailabilityScope availability(graph, {});
+    const auto* admitted = PhasedAvailabilityScope::Dominators(graph);
+    test::Check(admitted);
+    const DominatorTree other;
+    for (bool matches : {true, false}) {
+      TreeCheckBudget scoped({});
+      scoped.Admit(availability.Bytes(), 1);
+      const auto indexed = IndexPhasePredicatePrefixes(graph, evaluation, roots, scoped, {}, nullptr,
+          PhasePredicateOwnerIndex::kRetain, matches ? admitted : &other);
+      test::Check(indexed.order->shared_dominators.get() == admitted && indexed.order->shared_dominator_bytes > 0);
+      const auto indexes = indexed.ranges.capacity() * sizeof(indexed.ranges.front()) +
+          indexed.operations.capacity() * sizeof(indexed.operations.front()) +
+          indexed.argument_arms.capacity() * sizeof(indexed.argument_arms.front()) +
+          indexed.owners.capacity() * sizeof(indexed.owners.front());
+      test::Check(scoped.ActiveBytes() == availability.Bytes() + indexes + indexed.order.RetainedBytes() -
+          (matches ? indexed.order->shared_dominator_bytes : 0));
+      test::Check(indexed.owners == proof.owners && indexed.operations == proof.operations);
+    }
+  }
   const auto exact = run(cost);
   test::Check(exact.first.operations == proof.operations && exact.first.argument_arms == proof.argument_arms &&
       exact.first.owners == proof.owners && exact.first.order->before == proof.order->before &&

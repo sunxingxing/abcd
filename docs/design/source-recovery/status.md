@@ -5,6 +5,29 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内 3210827 · 复用实参证明的存储（2026-12-03）
+
+- `queryRecentDock`（3212413）原来在分相实参阶段为全部 318 条操作申请 6,360 字节
+  的调用路线诊断，当时余 3,423 字节。改为登记实际出现的首条拒绝后，首拒推进到
+  嵌套实参申请 2,544 字节，余 179 字节。拒绝理由、操作位置和操作类型仍可按原调用
+  编号查询。
+  [旧诊断开销](../../../artifacts/decompile/root-corridor-prefix-a50437c14-ledger/trace.log) ·
+  [中间实样](../../../artifacts/decompile/root-sparse-call-refusals-f38fa7a2b-next/trace.log)
+- [分相实参检查](../../../src/source/phase_selection_operands.cc)复用已按消费者和 use 排序的
+  实参，按实际行登记嵌套的 join、实参边界和后继值。已在外层计费的同一图、同一修订支配
+  树由谓词前缀借用，保留原始事件与异常时序的独立核对。作用域不匹配时继续按证书的完整
+  保留容量计费。14 项固定回归通过，其中三项为 Node 源码行为对照。
+  [通用性验证](shape-restrictions-audit.md#2026-12-03-分相调用诊断与嵌套实参的按需存储) ·
+  [固定回归](../../../artifacts/build/borrowed-eager-routes-f38fa7a2b/ctest.log)
+- 3212413 进入 `Inert` 的引用区间检查，`IndexReferences` 需要 637×28 字节的逐块坐标，
+  当时剩 2,479 字节。记录仍未完整恢复。
+  [后续实样首拒](../../../artifacts/decompile/root-borrowed-eager-routes-f38fa7a2b-next/trace.log)
+- 以 `f38fa7a2b` 为基线，用 8 worker 对照仓内整页和 4 个外部 ABC 的 6,646 条记录。
+  清单与阶段调用及复验次数一致，6,569 份既有源码及两类位置映射逐字节一致。两项独立
+  编译源码行为对照通过。仓内整页单轮墙钟 61.574→59.583 秒，阶段独占线程 CPU
+  115.842→111.400 秒，峰值 RSS 305,217,536→303,792,128 字节。
+  [整页和外部对照](../../../artifacts/decompile/root-borrowed-eager-routes-f38fa7a2b/summary.json)
+
 ## 仓内 3210827 · 保留分相走廊需要的索引（2026-12-03）
 
 - `queryRecentDock`（3212413）在构建分相实参走廊时，以 26,132 字节为起点。原来为
