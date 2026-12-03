@@ -338,6 +338,9 @@ std::uint64_t Run(std::uint32_t count, abc::ProfileId profile, Corridor corridor
   test::Check(std::get<EvaluationFailure>(VerifyPhaseExpressions(graph, evaluation, {0})) == EvaluationError::kResourceLimit);
   if (cell_postfix) return evaluation.work + std::get<PhaseEvaluationCost>(VerifyPhaseExpressions(graph, evaluation, {})).work;
   if (!fused) {
+    auto immediate = evaluation;
+    immediate.operations[kProperty.value] = {EvaluationKind::kElidedPure, {}, {}, LogicalObservations::kOrdinary, true};
+    test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, immediate)));
     auto forged = evaluation;
     const auto call = snapshot ? graph.ops.size() - 4 : graph.ops.size() - 3;
     forged.operations[kProperty.value] = {EvaluationKind::kInline, graph.ops[call].first_use, {}};

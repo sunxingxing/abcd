@@ -72,7 +72,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     const std::shared_ptr<const analysis::ValueEnvironments>& sendable_environments = {},
     ClassStorageSource class_storage = ClassStorageSource::kExplicit,
     CatchPhiBindings catch_bindings = CatchPhiBindings::kPreserve,
-    bool* literal_catch_retry = nullptr, const EvaluationClassInput& class_input = {}) {
+    bool* literal_catch_retry = nullptr, const EvaluationClassInput& class_input = {},
+    std::span<const analysis::OpId> repeated_immediates = {}) {
   EvaluationDiagnostic witness(graph);
   const auto Require = [&](bool condition, Error error) { if (!condition) throw EvaluationFailure{error, witness.Get()}; };
   auto work = budget.work; auto bytes = budget.bytes;
@@ -1212,7 +1213,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       try {
         bool guarded_argument = false;
         {
-          const auto member_arguments = BuildPhaseSelectionOperands(graph, plan, selection_budget, guarded_argument);
+          const auto member_arguments = BuildPhaseSelectionOperands(graph, plan, selection_budget, guarded_argument,
+              repeated_immediates);
           BuildStagedPhiArms(graph, plan, selection_budget, member_arguments);
           selection_budget.Release(member_arguments.capacity() * sizeof(std::uint32_t));
         }
@@ -1491,7 +1493,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
     const std::shared_ptr<const analysis::ValueEnvironments>& sendable_environments = {},
     ClassStorageSource class_storage = ClassStorageSource::kExplicit,
     CatchPhiBindings catch_bindings = CatchPhiBindings::kPreserve,
-    bool* literal_catch_retry = nullptr, const EvaluationClassInput& class_input = {}) {
+    bool* literal_catch_retry = nullptr, const EvaluationClassInput& class_input = {},
+    std::span<const analysis::OpId> repeated_immediates = {}) {
   // Reserve two disjoint work allowances before trying an optional projection.
   // A failed subpass need not report partial work: its entire allowance remains
   // charged. The byte allowance is reused only after the failed plan is gone.
@@ -1530,7 +1533,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
       entry_demands, binding_demands, self_order, prototype_reads, array_source, assignments,
       &assignment_proposal, guarded, for_of, derived, phased_prefixes, selection_placement, staging,
       &cost, &precise, postfix, &marked, {}, &unplaced, catch_snapshots, cell_coverage, receiver_uses, exception_regions,
-      iterator_proof, sendable_environments, class_storage, catch_bindings, literal_catch_retry, class_input);
+      iterator_proof, sendable_environments, class_storage, catch_bindings, literal_catch_retry, class_input, repeated_immediates);
   std::uint64_t used = 0, attempts = 1;
   for (bool selected_postfixes = false; std::holds_alternative<EvaluationFailure>(result) && marked;) {
     const auto error = std::get<EvaluationFailure>(result);
@@ -1564,7 +1567,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
         retry_postfixes, retry_postfixes ? &marked : nullptr,
         retry_postfixes && selected_postfixes ? std::span<const analysis::OpId>(unplaced) : std::span<const analysis::OpId>{},
         retry_postfixes && !selected_postfixes ? &unplaced : nullptr, catch_snapshots, cell_coverage, receiver_uses, exception_regions, iterator_proof,
-        sendable_environments, class_storage, catch_bindings, literal_catch_retry, class_input);
+        sendable_environments, class_storage, catch_bindings, literal_catch_retry, class_input, repeated_immediates);
     if (!retry_postfixes) break;
   }
   const std::uint64_t left = shares - attempts + 1;
@@ -1587,7 +1590,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
       entry_demands, binding_demands, self_order, prototype_reads, array_source, false, nullptr,
       guarded, for_of, derived, phased_prefixes, selection_placement, staging, &cost, &precise,
       false, nullptr, {}, nullptr, catch_snapshots, cell_coverage, receiver_uses, exception_regions, iterator_proof,
-      sendable_environments, class_storage, catch_bindings, literal_catch_retry, class_input);
+      sendable_environments, class_storage, catch_bindings, literal_catch_retry, class_input, repeated_immediates);
   if (spent) *spent = scan + used + rejected_work + cost;
   if (exact_cost) *exact_cost = precise;
   if (auto* plan = std::get_if<EvaluationPlan>(&fallback)) {
@@ -1770,12 +1773,72 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
   const auto build_selected = [&](analysis::SemanticBudget grant, ExceptionStageDomain stages,
       std::span<const std::optional<analysis::ValueId>> snapshots, std::uint64_t* spent,
       bool* exact = nullptr, CatchPhiBindings catch_bindings = CatchPhiBindings::kPreserve,
-      bool* literal_catch_retry = nullptr) {
+      bool* literal_catch_retry = nullptr, std::span<const analysis::OpId> repeats = {}) {
     return BuildEvaluation(graph, declarations, object_definitions, grant, incoming, functions,
         modules, EvaluationFlow::kPhased, demands, initializers, closure_writes, definitions, receiver_guards,
         {}, self_order, {}, arrays, guarded, for_of, derived, PhasePrefixDomain::kSelection, selection_placement,
         stages, spent, exact, {}, snapshots, cell_coverage, receiver_uses, exception_regions,
-        &iterator_proof, sendable_environments, class_storage, catch_bindings, literal_catch_retry);
+        &iterator_proof, sendable_environments, class_storage, catch_bindings, literal_catch_retry, {}, repeats);
+  };
+  const auto represented = [&](const EvaluationPlan& checked, analysis::OpId call, analysis::OpId property) {
+    return MemberReferenceInline(graph, checked, call, property) ||
+        (checked.operations[property.value].kind == EvaluationKind::kPredicateSnapshot &&
+         PhasedGuardedCallee(graph, checked, property, call));
+  };
+  struct Reference { analysis::OpId call, property; };
+  const auto first_missing = [&](EvaluationPlan& checked) -> std::variant<Reference, std::monostate, Error> {
+    for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+      if (checked.work >= budget.work) return Error::kWorkLimit;
+      ++checked.work;
+      const analysis::OpId call{static_cast<std::uint32_t>(i)};
+      if (!NeedsMemberReference(graph, checked, call)) continue;
+      if (const auto property = MemberProperty(graph, checked, call);
+          property && !represented(checked, call, *property)) return Reference{call, *property};
+    }
+    return std::monostate{};
+  };
+
+  // The existing schedules run first. Only a still-unplaced member
+  // can try spelling its already proved immediate at the original reads.
+  // Root placement, phi ownership and effect/catch spans depend on elision,
+  // so replay the selected evaluation on the same immutable ValueProgram.
+  const auto retry_immediates = [&](std::variant<EvaluationPlan, EvaluationFailure> selected)
+      -> std::variant<EvaluationPlan, EvaluationFailure> {
+    auto* prior = std::get_if<EvaluationPlan>(&selected);
+    if (!prior || receiver_uses != ReceiverUses::kMemberReference ||
+        prior->phase_selection_placement == PhaseSelectionPlacement::kStatements ||
+        prior->allocated_bytes >= budget.bytes) return selected;
+    const auto unresolved = first_missing(*prior);
+    if (const auto* error = std::get_if<Error>(&unresolved)) return *error;
+    const auto* missing = std::get_if<Reference>(&unresolved);
+    if (!missing) return selected;
+    const auto* invoke = std::get_if<analysis::ValueInvoke>(&graph.ops[missing->call.value].operation);
+    if (!invoke || !invoke->arguments) return selected;
+    TreeCheckBudget trial({budget.bytes - prior->allocated_bytes, budget.work - prior->work});
+    std::vector<analysis::OpId> repeats;
+    try {
+      repeats = ProposeRepeatedArgumentImmediates(graph, *prior, missing->call, trial);
+    } catch (TreeStructureError error) {
+      if (error == TreeStructureError::kWorkLimit) return Error::kWorkLimit;
+      prior->work += trial.Work();
+      return selected;
+    }
+    prior->work += trial.Work();
+    if (repeats.empty()) return selected;
+    // Reserve work for the original schedule and its downstream checks.
+    auto allowance = trial.Remaining();
+    allowance.work /= 2;
+    std::uint64_t spent = 0;
+    auto replacement = build_selected(allowance, prior->exception_stage_domain, {}, &spent, nullptr,
+        CatchPhiBindings::kPreserve, nullptr, repeats);
+    if (auto* proved = std::get_if<EvaluationPlan>(&replacement);
+        proved && MemberProperty(graph, *proved, missing->call) == missing->property &&
+        represented(*proved, missing->call, missing->property)) {
+      proved->work = prior->work + 2 * proved->work;
+      return replacement;
+    }
+    prior->work += 2 * std::min(spent, allowance.work);
+    return selected;
   };
   std::uint64_t expanded_work = 0;
   bool literal_catch_retry = false;
@@ -1816,7 +1879,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
   if (!unmet || !has_staging) {
     prior->work = budget.work - remaining.work;
     if (!unmet) return expanded;
-    return FinishResultSavedEvaluation(graph, std::move(*prior), budget, for_of, exception_regions);
+    return retry_immediates(FinishResultSavedEvaluation(graph, std::move(*prior), budget, for_of, exception_regions));
   }
   // Keep the located legacy refusal if a uniform snapshot cannot close. Both
   // live arenas are admitted. Known failed-proof work is charged exactly;
@@ -1844,23 +1907,6 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
   auto* existing = std::get_if<EvaluationPlan>(&current);
   if (!existing) return current;
 
-  const auto represented = [&](const EvaluationPlan& checked, analysis::OpId call, analysis::OpId property) {
-    return MemberReferenceInline(graph, checked, call, property) ||
-        (checked.operations[property.value].kind == EvaluationKind::kPredicateSnapshot &&
-         PhasedGuardedCallee(graph, checked, property, call));
-  };
-  struct Reference { analysis::OpId call, property; };
-  const auto first_missing = [&](EvaluationPlan& checked) -> std::variant<Reference, std::monostate, Error> {
-    for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-      if (checked.work >= budget.work) return Error::kWorkLimit;
-      ++checked.work;
-      const analysis::OpId call{static_cast<std::uint32_t>(i)};
-      if (!NeedsMemberReference(graph, checked, call)) continue;
-      if (const auto property = MemberProperty(graph, checked, call);
-          property && !represented(checked, call, *property)) return Reference{call, *property};
-    }
-    return std::monostate{};
-  };
   const auto extend_copy_arms = [&](EvaluationPlan& plan, Reference missing, analysis::SemanticBudget left,
                                     RetainedArmStage stage = RetainedArmStage::kAny) {
     // Extend only an unresolved Reference. Keep the current phi schedules
@@ -1953,7 +1999,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
   if (!deferred_arms || receiver_uses != ReceiverUses::kMemberReference ||
       !NeedsMemberReference(graph, *existing, missing->call) ||
       MemberProperty(graph, *existing, missing->call) != missing->property ||
-      represented(*existing, missing->call, missing->property)) return current;
+      represented(*existing, missing->call, missing->property)) return retry_immediates(std::move(current));
   const analysis::SemanticBudget retry_budget{left.bytes, budget.work - existing->work};
   std::uint64_t retry_work = 0;
   // The earlier arena was released so the existing routes retained their

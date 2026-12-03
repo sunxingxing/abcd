@@ -5,6 +5,7 @@
 #include "staged_literal_names.h"
 #include "expression_forest.h"
 #include "evaluation_sequence.h"
+#include "evaluation_liveness.h"
 #include "receiver_cell.h"
 #include "recovery_scratch.h"
 #include "for_of_emission.h"
@@ -1492,7 +1493,7 @@ class ForestBuilder {
   }
   ExprId Operand(const analysis::ValueOperand& operand, TreeOriginId origin) {
     const auto resolved = ResolveEvaluationOperand(evaluation_, operand);
-    const auto repeated = RepeatedLiteralOperand(graph_, evaluation_.literals ? &*evaluation_.literals : nullptr, resolved);
+    const auto repeated = RepeatedEvaluationOperand(graph_, evaluation_, resolved);
     return std::visit([&](const auto& value) -> ExprId {
       using T = std::decay_t<decltype(value)>;
       if constexpr (std::is_same_v<T, analysis::IntegerLiteral>)

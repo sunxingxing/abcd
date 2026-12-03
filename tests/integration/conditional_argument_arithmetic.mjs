@@ -43,6 +43,7 @@ async function checkNestedOperands(root) {
   const choice = `item.current?.left < 10 ? "" : ${arm}`;
   const variants = [
     ['nested-try', `try { return ${argument(choice)}; } catch (error) { return item.fail(error); }`, 'function', 0],
+    ['nested-shared-immediate', `try { return ${argument(choice)}; } catch (error) { return item.fail(error); }`, 'function', 2],
     ['nested-await', `return await ${argument(choice)};`, 'async function', 0],
     ['nested-distinct', `try { return ${argument(choice.replace('right - step', 'right - 7'))}; } catch (error) { return item.fail(error); }`, 'function', 2],
     ['nested-straight', `try { return ${argument(arm)}; } catch (error) { return item.fail(error); }`, 'function', 2],

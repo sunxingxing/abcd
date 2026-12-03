@@ -23,7 +23,7 @@ bool HasUndefinedApplyReceiver(const analysis::ValueProgram& graph,
   };
   const auto* id = std::get_if<ValueId>(&receiver);
   if (!id) return undefined(receiver);
-  if (const auto repeated = RepeatedLiteralOperand(graph, plan.literals ? &*plan.literals : nullptr, receiver))
+  if (const auto repeated = RepeatedEvaluationOperand(graph, plan, receiver))
     return undefined(*repeated);
   if (!HasRetainedEvaluationValue(graph, plan, *id)) return false;
   // A retained binding is evaluated by its own owner. Only the inert read
