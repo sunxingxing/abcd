@@ -2131,8 +2131,10 @@ class OperandCheck {
           use.role == analysis::OperandRole::kPhiInput && use.incoming &&
           std::holds_alternative<analysis::EdgeId>(*use.incoming))) &&
           flow_.expressions[assignment->value] == expression, Error::kOperand);
-      // The store's own operand check independently verifies this expression's
-      // reference and RHS; fresh evaluation proof ties RHS to this SSA use.
+      // The assignment's own operand check verifies its reference and RHS.
+      // The evaluation proof binds that RHS to this exact consuming use.
+      // Retain it like other operands so a later store can verify its input.
+      inputs_.Record(use.operand, ResolveEvaluationOperand(evaluation_, use.operand), expression, occurrence);
       return;
     }
     const auto alias = ResolveEvaluationOperand(evaluation_, operand);
