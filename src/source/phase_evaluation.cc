@@ -151,9 +151,48 @@ struct RetryPartition {
   std::span<const OpId> roots;
   std::span<const std::uint8_t> rejected;
 };
+// Schedule rewrites only a root, once, into an inline producer. Keep every
+// other original field, including an engaged consumer's full raw ID.
+struct RootPlacementUndo {
+  OpId operation;
+  UseId consumer;
+  std::optional<TemporaryReason> temporary;
+  LogicalObservations observations;
+  bool has_consumer;
+
+  OpEvaluation Original() const {
+    return {EvaluationKind::kRoot, has_consumer ? std::optional{consumer} : std::nullopt,
+        temporary, observations};
+  }
+};
+template<class T> void Retire(std::vector<T>& scratch, PhaseBudget& budget) {
+  const auto bytes = scratch.capacity() * sizeof(T);
+  std::vector<T>{}.swap(scratch);
+  budget.Release(bytes);
+}
+template<class T> void ReserveScratch(std::vector<T>& scratch, std::size_t required,
+    std::size_t limit, PhaseBudget& budget) {
+  const auto previous = scratch.capacity();
+  if (required <= previous) return;
+  constexpr auto width = sizeof(T);
+  const auto geometric = previous > limit / 2 ? limit : 2 * previous;
+  const auto capacity = std::min({std::max(required, geometric), limit, budget.Remaining().bytes / width});
+  Require(capacity >= required, Error::kResourceLimit);
+  budget.Charge(capacity * width, scratch.size());
+  scratch.reserve(capacity);
+  budget.Release(previous * width);
+  budget.Charge((scratch.capacity() - capacity) * width, 0);
+}
+void SaveRoot(std::vector<RootPlacementUndo>& undo, OpId operation, const OpEvaluation& original,
+    std::size_t operations, PhaseBudget& budget) {
+  ReserveScratch(undo, undo.size() + 1, operations, budget);
+  budget.Step();
+  undo.push_back({operation, original.consumer.value_or(UseId{}), original.temporary,
+      original.logical_observations, original.consumer.has_value()});
+}
 void Schedule(const ValueProgram& graph, EvaluationPlan& plan, PhaseCorridors& corridors,
     const ExpressionCatches& catches, std::vector<EffectInterval>& intervals, PhaseBudget& budget,
-    const RetryPartition* retry = nullptr) {
+    std::size_t effect_extent, const RetryPartition* retry, std::vector<RootPlacementUndo>* undo) {
   const bool native_prefixes = plan.receiver_uses == ReceiverUses::kMemberReference;
   std::vector<std::optional<OpId>> discarded;
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
@@ -203,6 +242,7 @@ void Schedule(const ValueProgram& graph, EvaluationPlan& plan, PhaseCorridors& c
           !catches.SameCatch(*producer, assignment_owner ? *assignment_owner : id)) return;
       Require(child.count <= expected, Error::kInvalidGraph);
       expected -= child.count; intervals[i].count += child.count;
+      if (undo) SaveRoot(*undo, *producer, plan.operations[producer->value], graph.ops.size(), budget);
       plan.operations[producer->value] = {EvaluationKind::kInline, use, {}};
     };
     std::optional<OpId> callee;
@@ -212,7 +252,7 @@ void Schedule(const ValueProgram& graph, EvaluationPlan& plan, PhaseCorridors& c
       budget.Step(); const UseId use{op.first_use.value + ordinal - 1};
       own_operand(use);
       if (!base || !callee || !EagerCallArgument(op, graph.uses[use.value])) continue;
-      while (expected && discarded[*base + expected]) {
+      while (expected && *base + expected < discarded.size() && discarded[*base + expected]) {
         budget.Step(); const auto prefix = *discarded[*base + expected];
         const auto interval = intervals[prefix.value];
         if (plan.argument_prefixes.Owns(prefix) || (retry && retry->roots[prefix.value] != retry->roots[i]) ||
@@ -227,10 +267,21 @@ void Schedule(const ValueProgram& graph, EvaluationPlan& plan, PhaseCorridors& c
     // Explicit receiver calls need the original preceding statements before
     // their first two operands. Only a native Reference uses this index.
     if (native_prefixes && base && intervals[i].count && NormalDiscardedExpression(op, plan.operations[i])) {
-      if (discarded.empty()) budget.Array(discarded, graph.ops.size() + graph.blocks.size());
-      discarded[*base + intervals[i].end] = id;
+      const auto coordinate = *base + intervals[i].end;
+      if (coordinate >= discarded.size()) {
+        const auto limit = graph.ops.size() + graph.blocks.size();
+        // Composite interval ends may include events owned by a literal,
+        // numeric update or guarded read. Grow for their actual coordinates.
+        Require(coordinate < limit, Error::kInvalidGraph);
+        ReserveScratch(discarded, std::max(coordinate + 1, effect_extent), limit, budget);
+        const auto size = std::min(limit, discarded.capacity());
+        budget.Step(size - discarded.size());
+        discarded.resize(size);
+      }
+      discarded[coordinate] = id;
     }
   }
+  Retire(discarded, budget);
 }
 void PublishArgumentPrefixes(const ValueProgram& graph, EvaluationPlan& plan, PhaseBudget& budget) {
   auto& prefixes = plan.argument_prefixes;
@@ -279,16 +330,13 @@ std::variant<PhaseEvaluationCost, EvaluationFailure> BuildPhaseExpressions(
   try {
     if (plan.flow != EvaluationFlow::kPhased) return PhaseEvaluationCost{};
     PhaseBudget budget(allowance);
-    PhaseCorridors corridors(graph, plan, budget);
+    std::size_t effect_extent = 0;
+    PhaseCorridors corridors(graph, plan, budget, effect_extent);
     const ExpressionCatches catches(graph, plan, corridors, budget);
     std::vector<EffectInterval> intervals;
-    std::vector<OpEvaluation> original;
+    std::vector<RootPlacementUndo> undo;
     budget.Array(intervals, graph.ops.size());
-    budget.Array(original, graph.ops.size());
-    for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-      budget.Step(); original[i] = plan.operations[i];
-    }
-    Schedule(graph, plan, corridors, catches, intervals, budget);
+    Schedule(graph, plan, corridors, catches, intervals, budget, effect_extent, nullptr, &undo);
     const auto roots = Roots(graph, plan, budget);
     std::vector<std::uint8_t> rejected;
     budget.Array(rejected, graph.ops.size());
@@ -303,13 +351,19 @@ std::variant<PhaseEvaluationCost, EvaluationFailure> BuildPhaseExpressions(
     // Restore only rejected trees, then partition them in one constrained pass.
     // Accepted trees remain untouched. No fixed-point retry or ancestor walks;
     // final independent verification still checks every resulting subtree.
-    for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-      budget.Step(); if (!rejected[roots[i].value]) continue;
-      plan.operations[i] = original[i];
-      if (plan.argument_prefixes.Owns(OpId{static_cast<std::uint32_t>(i)})) plan.argument_prefixes.owners[i].reset();
+    for (const auto& changed : undo) {
+      budget.Step();
+      const auto op = changed.operation.value;
+      if (rejected[roots[op].value]) plan.operations[op] = changed.Original();
+    }
+    Retire(undo, budget);
+    const auto prefixes = std::min(roots.size(), plan.argument_prefixes.owners.size());
+    for (std::size_t i = 0; i < prefixes; ++i) {
+      budget.Step();
+      if (rejected[roots[i].value]) plan.argument_prefixes.owners[i].reset();
     }
     const RetryPartition retry{roots, rejected};
-    Schedule(graph, plan, corridors, catches, intervals, budget, &retry);
+    Schedule(graph, plan, corridors, catches, intervals, budget, effect_extent, &retry, nullptr);
     PublishArgumentPrefixes(graph, plan, budget);
     return budget.Cost();
   } catch (TreeStructureError error) {
