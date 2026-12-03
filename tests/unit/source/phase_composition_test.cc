@@ -35,6 +35,23 @@ enum class Variant {
   kChain,     // A chain of Binaries over the selection, each split by a foreign getter.
   kPureChain  // A run of pure (non-event) typeof wrappers over the selection's Binary.
 };
+struct NestedInputs {
+  std::vector<std::optional<UseId>> edges;
+  std::vector<std::uint32_t> copies, leaves;
+  NestedInputs(const ValueProgram& graph, const EvaluationPlan& plan)
+      : edges(graph.edges.size()), copies(graph.edges.size()), leaves(graph.values.size()) {
+    for (const auto& bundle : plan.phis->bundles) {
+      const auto edge = std::get<EdgeId>(bundle.incoming).value;
+      copies[edge] = static_cast<std::uint32_t>(bundle.schedule.steps.size());
+      if (!bundle.schedule.temporaries) edges[edge] = bundle.expression_input;
+    }
+    for (const auto& use : graph.uses) {
+      if (use.life != ValueLife::kLive) continue;
+      if (const auto* owner = std::get_if<ValueId>(&use.owner)) ++leaves[owner->value];
+    }
+  }
+  PhaseSelectionInputs View() const { return {edges, copies, leaves}; }
+};
 void SparseNestedSelectionStorage() {
   for (const auto count : {200U, 201U, 400U, 800U}) {
     ValueProgram graph;
@@ -48,10 +65,10 @@ void SparseNestedSelectionStorage() {
     EvaluationPlan plan{};
     plan.flow = EvaluationFlow::kPhased;
     plan.phis.emplace();
-    // The empty corridor needs the input/owner indexes, postorder and DFS
-    // worklists. It never needs a unique path observation for each block.
-    constexpr auto traversal_per_block = sizeof(std::optional<UseId>) + sizeof(std::optional<OpId>) +
-        2 * sizeof(WorkBlockId) + sizeof(std::uint32_t) + sizeof(std::uint8_t);
+    const NestedInputs inputs(graph, plan);
+    // The corridor borrows its edge and Phi indexes and never publishes a
+    // path or claims a leaf. Its only working storage is normal postorder.
+    constexpr auto traversal_per_block = 2 * sizeof(WorkBlockId) + sizeof(std::uint32_t) + sizeof(std::uint8_t);
     constexpr std::size_t prior_storage = sizeof(SelectionRegion);
     TreeCheckBudget budget({count * traversal_per_block + prior_storage});
     budget.Admit(prior_storage, 1);
@@ -59,7 +76,7 @@ void SparseNestedSelectionStorage() {
     std::vector<std::uint32_t> normal_incoming(count, 1);
     normal_incoming.front() = 0;
     const auto prior = budget.ActiveBytes();
-    test::Check(NestedPhaseSelections(graph, plan, {}, normal_incoming, {}, {}, {}, references, budget).empty());
+    test::Check(NestedPhaseSelections(graph, plan, {}, inputs.View(), normal_incoming, {}, {}, {}, references, {}, budget).empty());
     test::Check(budget.ActiveBytes() == prior && budget.Bytes() > prior);
   }
 }
@@ -89,12 +106,13 @@ void DenseNestedPathStorage() {
     // block. The incoming edge supplies the tail without another coordinate.
     constexpr auto max_path_owner_bytes = 3 * sizeof(std::uint32_t);
     const auto limit = graph.blocks.size() * (max_path_owner_bytes + sizeof(WorkBlockId)) +
-        graph.edges.size() * (sizeof(std::optional<UseId>) + sizeof(std::optional<OpId>)) +
-        graph.values.size() * 4 * sizeof(std::size_t);
+        graph.values.size() * (sizeof(std::optional<std::variant<OpId, ValueId>>) +
+            2 * sizeof(std::optional<ValueId>) + sizeof(std::uint32_t) + 2 * sizeof(std::uint8_t));
     TreeCheckBudget budget({limit});
     const ReferenceArguments references(graph, plan, budget);
     const auto before = budget.ActiveBytes();
-    test::Check(NestedPhaseSelections(graph, plan, {}, incoming, {}, {}, {}, references, budget).empty());
+    const NestedInputs inputs(graph, plan);
+    test::Check(NestedPhaseSelections(graph, plan, {}, inputs.View(), incoming, {}, {}, {}, references, {}, budget).empty());
     test::Check(budget.ActiveBytes() == before && budget.Bytes() <= limit);
   }
 }
@@ -177,9 +195,13 @@ void NestedPathOwnership() {
       TreeCheckBudget budget({});
       const ReferenceArguments references(graph, plan, budget);
       const auto operations = graph.ops.size();
-      const auto regions = NestedPhaseSelections(graph, plan, {}, normal_incoming,
+      NestedInputs inputs(graph, plan);
+      const auto find = [&](std::vector<WorkBlockId> order) {
+        return NestedPhaseSelections(graph, plan, {}, inputs.View(), normal_incoming,
           std::span{staged}.first(operations), std::span{roots}.first(operations),
-          std::span{prefixes}.first(operations), references, budget);
+          std::span{prefixes}.first(operations), references, std::move(order), budget);
+      };
+      const auto regions = find(inline_right ? PhaseSelectionPostorder(graph, budget) : std::vector<WorkBlockId>{});
       if (extra == ExtraEdge::kEntry || extra == ExtraEdge::kLoop) {
         test::Check(regions.empty());
         continue;
@@ -194,6 +216,10 @@ void NestedPathOwnership() {
       test::Check(regions[1].keep == last && regions[1].evaluate == inner);
       test::Check(std::get<SelectionSnapshot>(*regions[1].consequent).value == ValueId{2});
       test::Check(std::get<SelectionChild>(regions[1].right).branch == inner_branch);
+      // Flat discovery may still have selected this wire from a larger copy
+      // bundle. A nested leaf cannot inherit that broader admission rule.
+      inputs.copies[final_edge->value] = 2;
+      test::Check(find({}).empty());
     }
   }
 }

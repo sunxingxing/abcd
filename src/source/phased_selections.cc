@@ -1068,6 +1068,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     needs_prefixes = incoming[graph.edges[block.first_edge.value].target.value] > 1 ||
         incoming[graph.edges[block.first_edge.value + 1].target.value] > 1;
   }
+  std::vector<WorkBlockId> postorder;
   if (!result.empty() && needs_prefixes) {
     budget.Array(header_regions, graph.blocks.size());
     for (std::size_t i = 0; i < result.size(); ++i) {
@@ -1078,62 +1079,47 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     budget.Array(prefix_visits, result.capacity());
     budget.Admit(result.capacity(), sizeof(std::size_t)); pending_prefixes.reserve(result.capacity());
     budget.Admit(pending_prefixes.capacity() - result.capacity(), sizeof(std::size_t));
-    struct Visit { WorkBlockId block; std::uint32_t edge = 0; };
-    std::vector<Visit> stack; std::vector<std::uint8_t> seen;
-    budget.Array(stack, graph.blocks.size()); budget.Array(seen, graph.blocks.size());
-    for (std::size_t start = 0; start < graph.blocks.size(); ++start) {
-      budget.Step(); if (seen[start]) continue;
-      std::size_t depth = 1; stack[0] = {WorkBlockId{static_cast<std::uint32_t>(start)}}; seen[start] = 1;
-      while (depth) {
-        budget.Step(); auto& visit = stack[depth - 1]; const auto b = visit.block.value;
-        const auto& block = graph.blocks[b];
-        if (visit.edge != block.edge_count) {
-          const auto& edge = graph.edges[block.first_edge.value + visit.edge++];
-          if (edge.kind != FlowEdgeKind::kException && !seen[edge.target.value]) {
-            seen[edge.target.value] = 1; stack[depth++] = {edge.target};
-          }
-          continue;
-        }
-        --depth;
-        if (header_regions[b] || parent[b] || link_at(b) || block.edge_count != 2 ||
-            graph.phases[b].phase != ExceptionPhase::kCommit || !graph.phases[b].operation ||
-            !std::holds_alternative<ValueBranch>(graph.ops[graph.phases[b].operation->value].operation)) continue;
-        for (std::uint32_t side = 0; side != 2; ++side) {
-          const auto shared = graph.edges[block.first_edge.value + side].target;
-          if (incoming[shared.value] < 2) continue;
-          auto link = next_condition(EdgeId{block.first_edge.value + (1 - side)}, true);
-          if (!link || link->prefixes.empty()) continue;
-          const auto& next = graph.blocks[link->next.value];
-          const bool taken = graph.edges[next.first_edge.value].target == shared;
-          const bool other = graph.edges[next.first_edge.value + 1].target == shared;
-          if (taken == other || parent[link->next.value]) continue;
-          link->shared_on_taken = side == 0; link->next_shared_on_taken = taken;
-          record_effects(*link);
-          add_link(b, std::move(*link));
-          const bool with_immediates = immediate_count != 0;
-          consider(b, false, with_immediates);
-          // A composed predicate can select an arm that is itself a region
-          // over the same phi. Reuse the nested arm proof before discarding
-          // the link. It must still account for each original incoming edge.
-          if (!header_regions[b]) consider(b, true, with_immediates);
-          if (header_regions[b]) {
-            parent[link_at(b)->next.value] = 1;
-            if (immediate_count) {
-              if (repeated_immediates->empty()) budget.Array(*repeated_immediates, graph.ops.size());
-              for (const auto id : std::span(pending_immediates).first(immediate_count)) {
-                budget.Step();
-                (*repeated_immediates)[id.value] = 1;
-              }
+    postorder = PhaseSelectionPostorder(graph, budget);
+    for (const auto id : postorder) {
+      budget.Step(); const auto b = id.value; const auto& block = graph.blocks[b];
+      if (header_regions[b] || parent[b] || link_at(b) || block.edge_count != 2 ||
+          graph.phases[b].phase != ExceptionPhase::kCommit || !graph.phases[b].operation ||
+          !std::holds_alternative<ValueBranch>(graph.ops[graph.phases[b].operation->value].operation)) continue;
+      for (std::uint32_t side = 0; side != 2; ++side) {
+        const auto shared = graph.edges[block.first_edge.value + side].target;
+        if (incoming[shared.value] < 2) continue;
+        auto link = next_condition(EdgeId{block.first_edge.value + (1 - side)}, true);
+        if (!link || link->prefixes.empty()) continue;
+        const auto& next = graph.blocks[link->next.value];
+        const bool taken = graph.edges[next.first_edge.value].target == shared;
+        const bool other = graph.edges[next.first_edge.value + 1].target == shared;
+        if (taken == other || parent[link->next.value]) continue;
+        link->shared_on_taken = side == 0; link->next_shared_on_taken = taken;
+        record_effects(*link);
+        add_link(b, std::move(*link));
+        const bool with_immediates = immediate_count != 0;
+        consider(b, false, with_immediates);
+        // A composed predicate can select an arm that is itself a region
+        // over the same phi. Reuse the nested arm proof before discarding
+        // the link. It must still account for each original incoming edge.
+        if (!header_regions[b]) consider(b, true, with_immediates);
+        if (header_regions[b]) {
+          parent[link_at(b)->next.value] = 1;
+          if (immediate_count) {
+            if (repeated_immediates->empty()) budget.Array(*repeated_immediates, graph.ops.size());
+            for (const auto id : std::span(pending_immediates).first(immediate_count)) {
+              budget.Step();
+              (*repeated_immediates)[id.value] = 1;
             }
-          } else {
-            RequireTree(link_slots[b] == links.size(), TreeStructureError::kOwnership);
-            const auto& rejected = links.back();
-            if (rejected.effect_count) condition_effects.resize(rejected.first_effect);
-            links.pop_back();
-            link_slots[b] = 0;
           }
-          break;
+        } else {
+          RequireTree(link_slots[b] == links.size(), TreeStructureError::kOwnership);
+          const auto& rejected = links.back();
+          if (rejected.effect_count) condition_effects.resize(rejected.first_effect);
+          links.pop_back();
+          link_slots[b] = 0;
         }
+        break;
       }
     }
   }
@@ -1161,16 +1147,30 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
   }
   // Nested selection proof consumes the published regions, not the scratch
   // links that discovered them or their tentative event prefixes.
-  const auto slot_bytes = link_slots.capacity() * sizeof(std::uint32_t);
-  decltype(link_slots){}.swap(link_slots);
-  budget.Release(slot_bytes);
+  const auto retire = [&]<class T>(std::vector<T>& column) {
+    const auto bytes = column.capacity() * sizeof(T);
+    std::vector<T>{}.swap(column);
+    budget.Release(bytes);
+  };
+  retire(link_slots);
+  retire(parent);
+  retire(scratch);
+  retire(header_regions);
+  retire(prefix_visits);
+  retire(pending_prefixes);
+  condition_owners.reset();
+  exception_consumers.clear();
   decltype(links){&arm_scratch}.swap(links);
   decltype(condition_effects){&arm_scratch}.swap(condition_effects);
+  decltype(pending_effects){&arm_scratch}.swap(pending_effects);
+  decltype(arm_effects){&arm_scratch}.swap(arm_effects);
+  decltype(copy_sources){&arm_scratch}.swap(copy_sources);
   // A prefix can feed both a branch predicate and that branch's exact phi
   // edge. Keep incomplete candidates in the ownership input until the nested
   // walk decides which families cover every incoming edge.
   const auto nested_prefixes = predicate_prefixes(result);
-  auto nested = NestedPhaseSelections(graph, evaluation, result, incoming, staged, roots, nested_prefixes, references(), budget);
+  auto nested = NestedPhaseSelections(graph, evaluation, result, {inputs, copies, uses},
+      incoming, staged, roots, nested_prefixes, references(), std::move(postorder), budget);
   {
     std::size_t kept = 0;
     for (std::size_t i = 0; i < result.size(); ++i) {
