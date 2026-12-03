@@ -444,7 +444,27 @@ void Case(const char* path,unsigned padding,unsigned entity=451,unsigned shift=0
 #endif
 #ifdef ABCD_TEST_FOR_OF_DRAFT
     auto view=Take<ForOfEmissionView>(BuildForOfEmissionView(graph,source,*evaluation.for_of),"emission-view");
+    test::Check(view.closes.size()==source.control.units.size());
+    std::size_t close_count=0;
+    std::optional<std::size_t> first_close;
+    for(std::size_t n=0;n<source.control.units.size();++n) {
+      const auto* unit=std::get_if<ProtocolCloseUnit>(&source.control.units[n]);
+      const auto* close=view.closes[n];
+      test::Check(bool(unit)==bool(close));
+      if(!unit)continue;
+      if(!first_close)first_close=n;
+      ++close_count;
+      test::Check(close->entry==unit->entry && close->protocol==unit->protocol && close->pending==unit->pending);
+    }
+    test::Check(view.closes.Rows().size()==close_count);
     Take<std::uint64_t>(VerifyForOfEmissionView(graph,source,*evaluation.for_of,view),"verify-emission-view");
+    if(first_close) {
+      auto incorrect=view;
+      incorrect.closes[*first_close]->edge={UINT32_MAX};
+      test::Check(view.closes[*first_close]->edge!=incorrect.closes[*first_close]->edge);
+      const auto rejected=VerifyForOfEmissionView(graph,source,*evaluation.for_of,incorrect);
+      test::Check(std::get<ForOfIterationFailure>(rejected).kind==ForOfIterationError::kCorrespondence);
+    }
     auto forged_view=view;forged_view.loops[0].success=forged_view.loops[0].exhausted;
     test::Check(std::holds_alternative<ForOfIterationFailure>(VerifyForOfEmissionView(graph,source,*evaluation.for_of,forged_view)));
     forged_view=view;test::Check(!forged_view.ports.empty());forged_view.ports[0].outcome.pending.target=ExceptionNodeId{UINT32_MAX};

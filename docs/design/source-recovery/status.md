@@ -16,6 +16,48 @@
   并行导出同一已编译夹具，两边与平铺入口各 12 份文件逐字节一致。
   [使用规则](../../../AGENTS.md) · [并发与额度用例](../../../tests/unit/tools/artifacts_test.py)
 
+## 关闭控制 · 仅为实际关闭单元保留出口载荷（2026-12-03）
+
+- 仓内 3210827 的 `queryDrawerModeAppIntent`（3213877）在 `2169ef2fa`
+  的树语义检查保留 986 个原操作时申请 185,368 字节，剩 91,567 字节。
+  树流的 164,502 字节临时容量此前已归还。剩余持有中，迭代器关闭表的 1,893
+  个控制槽占 143,868 字节，只有 53 项拥有关闭动作。私有容量诊断中的完整语义
+  峰值为 925,145 字节，原阶段额度为 702,442 字节。
+- 关闭表按原 `ControlId` 直接索引，只在已有端口证明有关闭动作时保留一行。
+  原有控制普查给出真实关闭数。同一对象持有索引和原来逐项核验的关闭载荷，保持
+  原始控制单元、端口顺序及每条关闭路径的归属。无关闭动作时只保留控制槽范围。
+- 固定回归逐个控制单元核对关闭归属、原始入口与 pending 完成，复制后的错误边
+  必须由独立复验拒绝。同工具链上关闭行 72 字节，实样表的计算容量 11,436
+  字节，`ForOfEmissionView` 从 768 降至 760 字节。隔离 Release 的 22 项
+  固定测试通过，覆盖关闭、单次及多重迭代、普通 try、异步、规模与等价控制路径。
+- `a81fc0951` 与候选 `4a901c927` 的两组选区各用 8 worker，16 份既有声明
+  逐字节相同。3213877 越过完整树。3210827 仍拒绝，首拒转为 `queryGridLayoutInfo`
+  （3212985），其选择操作数复验申请 710 × 48 字节的 `LaterSelectionStep` 列，
+  当时剩 9,409 字节。该选区继续推进，控制与投影各增加一次、控制复验增加六次、
+  求值和树各增加六次、效果顺序和树校验各增加五次。关闭和端口求解计数一致。
+  5081953 的清单和阶段数一致。
+  [原始额度](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/drawer-mode-tree-budget-42201.log) ·
+  [实际持有量](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/drawer-mode-tree-storage-lifetime.log) ·
+  [固定测试](../../../artifacts/build/45c14fa7c7f1a51e-sparse-close-release/sparse-close-tests.xml) ·
+  [8 worker 对照](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/sparse-close-target-comparison.json) ·
+  [下一申请](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/sparse-close-targets-1796277169251782000/drawer-after-budget.log)
+
+- 主线保留隔离构建中已重建的关闭表 ABI，将含嵌套短路修复的树流单元
+  重编重链。22 项固定测试及两项编译源码对照通过。8 worker 配对共
+  6,559 条，6,444 份既有源码及两种位置映射逐字节相同。唯一清单变化是
+  3210827 的首拒；8 条选区解释整包全部阶段计数差异，含首次可达的
+  一次投影，关闭和完成端口次数一致。
+  [主线配对](../../../artifacts/decompile/root-rdb-sparse-close-8b345f864/summary.json) ·
+  [组合固定回归](../../../artifacts/build/release/sparse-close-main-candidate/sparse-close-combined-tests.xml)
+
+- 旧的日常工具含本地文件读取实验，初轮计时两侧构建来源不同。匹配实验
+  使用同一套读取实现、CLI 链接和支持对象，旧版只按 Ninja 依赖重编关闭表
+  ABI 影响的 128 个对象。5,731 条仓内同包各用 8 worker，源码与位置均
+  对上各自已验清单。墙钟 65.657→64.993 秒，阶段独占线程 CPU 合计
+  122.311→122.168 秒，worker 累计输出等待 379.456→376.301 秒，
+  峰值 RSS 305,610,752→312,737,792 字节。此处时间为一组匹配测量。
+  [同构建计时](../../../artifacts/decompile/root-rdb-sparse-close-8b345f864/page-same-link-results.json)
+
 ## 外部 f1091/40306 · 条件臂内的短路字段（2026-12-03）
 
 - f1089、f1090 的 8 worker 重放均无剩余源码缺口。40306 的方法 40749

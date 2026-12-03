@@ -661,7 +661,7 @@ class FlowCheck {
           !iteration_->exit_copies.Transfer(*close.transfer);
     };
     std::size_t count=0;
-    for(const auto& close:iteration_->closes){budget_.Step();count+=close && direct(*close);}
+    for(const auto& close:iteration_->closes.Rows()){budget_.Step();count+=direct(close);}
     budget_.Array(flow_.for_of->enclosing_breaks,count);
     std::size_t next=0;
     for(std::uint32_t index=0;index<iteration_->closes.size();++index) {

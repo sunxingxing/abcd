@@ -1498,12 +1498,12 @@ void IndexExhaustionSteps(const ValueProgram& graph, const ForOfEvaluationInput&
   quota.Require(iterations.size() == view.loops.size());
   std::pmr::vector<std::uint8_t> shared(iterations.size(), 0, &quota.memory);
   bool needs_copies = false;
-  for (const auto& close : view.closes) {
+  for (const auto& close : view.closes.Rows()) {
     quota.Step();
-    if (!close || close->pending.kind != PendingCompletionKind::kBreak) continue;
-    const auto i = close->protocol.value;
+    if (close.pending.kind != PendingCompletionKind::kBreak) continue;
+    const auto i = close.protocol.value;
     const auto& iteration = iterations[i];
-    if (close->pending.target != CompletionTarget{iteration.exit}) continue;
+    if (close.pending.target != CompletionTarget{iteration.exit}) continue;
     const auto& edge = graph.edges[view.loops[i].exhausted.value];
     if (graph.phases[edge.target.value].input == iteration.exit) continue;
     shared[i] = 1;
@@ -1635,7 +1635,8 @@ ForOfEmissionView Build(const ValueProgram& g,const ForOfEvaluationInput& source
   const auto& f=source.ownership.Forwarding();copy(out.forwarding.regions,f.regions);copy(out.forwarding.blocks,f.blocks);copy(out.forwarding.operations,f.operations);copy(out.forwarding.exits,f.exits);
   copy(out.forwarding.close_enclosures, f.close_enclosures);
   q.Array(out.loops,plan.identity.loops.size());q.Array(out.wrappers,control.skeleton.loops.size());
-  q.Array(out.closes,control.units.size());q.Array(out.ports,plan.events.ports.size());q.Array(out.close_blocks,g.blocks.size());
+  q.Require(control.units.size() <= UINT32_MAX, Error::kResourceLimit);
+  q.Array(out.ports,plan.events.ports.size());q.Array(out.close_blocks,g.blocks.size());
   std::pmr::vector<std::optional<WorkBlockId>> raw_blocks(source.input.flow.nodes.size(),{},&q.memory);
   for(std::uint32_t b=0;b<g.phases.size();++b){q.Step();const auto r=g.phases[b].input;q.Require(r.value<raw_blocks.size() && !raw_blocks[r.value]);raw_blocks[r.value]=WorkBlockId{b};}
   std::pmr::vector<std::optional<ControlId>> nodes(g.blocks.size(),{},&q.memory);
@@ -1654,7 +1655,28 @@ ForOfEmissionView Build(const ValueProgram& g,const ForOfEvaluationInput& source
     }
   }
   for(std::uint32_t b=0;b<g.phases.size();++b){q.Step();q.Require(g.phases[b].input.value<close_raw.size());out.close_blocks[b]=close_raw[g.phases[b].input.value]!=CloseMembership::kOutside;}
-  for(std::uint32_t n=0;n<control.units.size();++n){q.Step();if(const auto* p=std::get_if<PhaseControlUnit>(&control.units[n])){q.Require(p->block.value<nodes.size() && !nodes[p->block.value]);nodes[p->block.value]=ControlId{n};const auto r=g.phases[p->block.value].input;q.Require(r.value<raw.size() && !raw[r.value]);raw[r.value]=ControlId{n};}}
+  std::size_t close_count = 0;
+  for (std::uint32_t n = 0; n < control.units.size(); ++n) {
+    q.Step();
+    const auto& unit = control.units[n];
+    if (const auto* phase = std::get_if<PhaseControlUnit>(&unit)) {
+      q.Require(phase->block.value < nodes.size() && !nodes[phase->block.value]);
+      nodes[phase->block.value] = ControlId{n};
+      const auto input = g.phases[phase->block.value].input;
+      q.Require(input.value < raw.size() && !raw[input.value]);
+      raw[input.value] = ControlId{n};
+    } else {
+      close_count += std::holds_alternative<ProtocolCloseUnit>(unit);
+    }
+  }
+  std::vector<std::uint32_t> close_units;
+  std::vector<ForOfEmissionClose> close_rows;
+  if (close_count) {
+    q.Array(close_units, control.units.size());
+    q.Array(close_rows, close_count);
+    q.memory.Retain(ForOfEmissionCloses::StorageBytes());
+  }
+  out.closes=ForOfEmissionCloses(control.units.size(),std::move(close_units),std::move(close_rows));
   for(std::uint32_t l=0;l<control.skeleton.loops.size();++l){q.Step();const auto h=control.skeleton.loops[l].header.value;q.Require(h<headers.size() && !headers[h]);headers[h]=LoopId{l};}
   std::pmr::vector<std::optional<WorkBlockId>> commits(g.ops.size(),{},&q.memory);
   for(const auto& e:plan.events.events){q.Step();q.Require(e.operation.value<commits.size() && !commits[e.operation.value]);commits[e.operation.value]=e.commit;}
@@ -1727,7 +1749,7 @@ ForOfEmissionView Build(const ValueProgram& g,const ForOfEvaluationInput& source
   }
   CloseTransferIndex close_transfers(control,q);
   // A single indexed port census, not a scan of the full table per entry.
-  std::uint32_t count=0;
+  std::uint32_t count=0, close_row=0;
   for(std::uint32_t n=0;n<control.units.size();++n) {
     q.Step();const auto* unit=std::get_if<ProtocolCloseUnit>(&control.units[n]);if(!unit)continue;
     q.Require(unit->protocol.value<out.loops.size());
@@ -1740,8 +1762,9 @@ ForOfEmissionView Build(const ValueProgram& g,const ForOfEvaluationInput& source
     q.Require(edge);std::optional<ForOfExitPayload> payload;
     if(const auto* v=std::get_if<SsaValueId>(&unit->pending.payload)){q.Require(v->value<g.input.values.size());payload=g.input.values[v->value];}
     else if(unit->pending.kind==PendingCompletionKind::kReturn && std::holds_alternative<std::monostate>(unit->pending.payload))payload=ForOfUndefined{};
-    out.closes[n]=ForOfEmissionClose{unit->protocol,unit->entry,unit->pending,first,count-first,*edge,payload};
-    auto& close=*out.closes[n];
+    auto* placed=out.closes.Place({n},close_row++,{unit->protocol,unit->entry,unit->pending,first,count-first,*edge,payload});
+    q.Require(placed);
+    auto& close=*placed;
     if (unit->pending.kind==PendingCompletionKind::kBreak &&
         unit->pending.target!=CompletionTarget{source.ownership.Summary().iterations[unit->protocol.value].exit}) {
       const auto next = control.skeleton.nodes[n].next;
@@ -1780,7 +1803,7 @@ ForOfEmissionView Build(const ValueProgram& g,const ForOfEvaluationInput& source
     }
 
   }
-  q.Require(count==out.ports.size());
+  q.Require(count==out.ports.size() && close_row==close_count);
   std::pmr::vector<ControlId> reverse_order(&q.memory);
   IndexPrivateThrowRoutes(g, raw_blocks, out, reverse_order, q);
   if (evaluation) {
@@ -1789,7 +1812,7 @@ ForOfEmissionView Build(const ValueProgram& g,const ForOfEvaluationInput& source
         plan, out, close_raw, close_transfers, q);
     IndexExhaustionSteps(g, source, *evaluation, raw_blocks, bundles, out, q);
   }
-  out.allocated_bytes=out.loops.capacity()*sizeof(ForOfEmissionLoop)+out.wrappers.capacity()*sizeof(out.wrappers[0])+out.closes.capacity()*sizeof(out.closes[0])+out.ports.capacity()*sizeof(ForOfClosePort)+out.close_blocks.capacity()+out.forwarding.regions.capacity()*sizeof(out.forwarding.regions[0])+(out.forwarding.blocks.capacity()+out.forwarding.operations.capacity()+out.forwarding.exits.capacity())*sizeof(std::optional<TryId>)+out.forwarding.close_enclosures.capacity()*sizeof(TryId);
+  out.allocated_bytes=out.loops.capacity()*sizeof(ForOfEmissionLoop)+out.wrappers.capacity()*sizeof(out.wrappers[0])+out.closes.Bytes()+out.ports.capacity()*sizeof(ForOfClosePort)+out.close_blocks.capacity()+out.forwarding.regions.capacity()*sizeof(out.forwarding.regions[0])+(out.forwarding.blocks.capacity()+out.forwarding.operations.capacity()+out.forwarding.exits.capacity())*sizeof(std::optional<TryId>)+out.forwarding.close_enclosures.capacity()*sizeof(TryId);
   out.allocated_bytes += out.throw_routes.capacity() * sizeof(out.throw_routes[0]) +
       out.close_stages.entries.capacity() * sizeof(out.close_stages.entries[0]) +
       out.close_stages.assignments.capacity() * sizeof(out.close_stages.assignments[0]) +
@@ -1819,7 +1842,7 @@ std::variant<std::uint64_t,ForOfIterationFailure> VerifyForOfEmissionView(
     const analysis::ValueProgram& g,const ForOfEvaluationInput& i,const ForOfEvaluationPlan& p,
     const ForOfEmissionView& view,analysis::SemanticBudget b, const EvaluationPlan* evaluation) {
   auto built=BuildForOfEmissionView(g,i,p,b,evaluation);if(const auto* f=std::get_if<ForOfIterationFailure>(&built))return *f;
-  const auto& actual=std::get<ForOfEmissionView>(built);const auto cost=view.loops.size()+view.wrappers.size()+view.closes.size()+view.ports.size()+view.close_blocks.size()+view.throw_routes.size()+view.forwarding.regions.size()+view.forwarding.blocks.size()+view.forwarding.operations.size()+view.forwarding.exits.size()+view.forwarding.close_enclosures.size();
+  const auto& actual=std::get<ForOfEmissionView>(built);const auto cost=view.loops.size()+view.wrappers.size()+view.closes.size()+view.closes.Rows().size()+view.ports.size()+view.close_blocks.size()+view.throw_routes.size()+view.forwarding.regions.size()+view.forwarding.blocks.size()+view.forwarding.operations.size()+view.forwarding.exits.size()+view.forwarding.close_enclosures.size();
   const auto& copies = view.exit_copies;
   // Lexical lifetime verification checks the control view with no phi plan.
   // Copy placement is checked only against its additional evaluation input.
