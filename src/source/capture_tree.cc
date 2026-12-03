@@ -130,7 +130,7 @@ void VerifyDeferredCarrier(CaptureTree parent, const OriginalCarriedSlot& slot,
       operation.write == OriginalWriteSite{reference->expression} &&
       reference->expression.value < parent.tree.expressions.size() &&
       reference->expression.value < original.definitions.size(), Error::kTarget);
-  const auto& definition = original.definitions[reference->expression.value];
+  const auto* definition = original.definitions.Find(reference->expression);
   const auto* saved = definition ? std::get_if<OriginalSavedDefinition>(&definition->origin) : nullptr;
   const auto* assignment = std::get_if<AssignmentExpr>(
       &parent.tree.expressions[reference->expression.value].expression);

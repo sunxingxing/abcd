@@ -275,12 +275,12 @@ void OriginalBindingStores(abc::ProfileId profile,unsigned count,unsigned copies
     const OriginalSourceDefinition* definition=nullptr;
     if(ordinal++==0&&!lexical) {
       const auto site=*built.flow->statements[store.value];
-      Check(original.declarations[site.value].has_value());definition=&*original.declarations[site.value];
+      definition=original.declarations.Find(site);Check(definition);
       const auto& declaration=std::get<DeclarationStmt>(tree.statements[site.value].statement);
       Check(definition->binding==declaration.symbol&&definition->input==declaration.initializer);
     } else {
       const auto site=*built.flow->expressions[store.value];
-      Check(original.definitions[site.value].has_value());definition=&*original.definitions[site.value];
+      definition=original.definitions.Find(site);Check(definition);
       const auto& assignment=std::get<AssignmentExpr>(tree.expressions[site.value].expression);
       Check(definition->binding==std::get<SymbolTarget>(assignment.target).symbol&&definition->input==assignment.value);
     }
@@ -295,7 +295,7 @@ void OriginalBindingStores(abc::ProfileId profile,unsigned count,unsigned copies
     },saved.operand);
     Check(OriginalDefinitionKinds(original,*definition).IsBoolean());
   }
-  auto wrong=original;wrong.declarations.pop_back();
+  auto wrong=original;wrong.declarations=OriginalDefinitions<StmtId>(tree.statements.size()-1);
   Check(std::get<TreeStructureError>(PrepareSourceVariables(tree,{},&wrong))==TreeStructureError::kOwnership);
   const auto recovered=PrepareSourceVariables(tree,{},&original);
   Check(std::holds_alternative<SourceVariables>(recovered));
@@ -437,7 +437,8 @@ void OriginalNumericStages() {
     auto built=std::get<ConstructedFunction>(std::move(constructed));if(reverse)fixture.ReverseArenas(built);
     const auto& original=*built.flow->original;Check(!original.operations[number.value].write);
     bool staged=false;
-    for(const auto& definition:original.definitions)if(definition)
+    for(std::uint32_t i=0;i<original.definitions.size();++i)
+    if(const auto* definition=original.definitions.Find(ExprId{i}))
       if(const auto* saved=std::get_if<OriginalSavedDefinition>(&definition->origin);saved)
         if(const auto* placement=std::get_if<OpId>(&saved->placement);placement&&*placement==number)staged=true;
     Check(staged);
@@ -839,7 +840,8 @@ void OriginalNumericSnapshots(bool emit=false,unsigned copies=0,bool reverse=fal
   Check(original.values.size()==fixture.graph.values.size());Check(original.uses.size()==fixture.graph.uses.size());
   Check(original.definitions.size()==built.tree.expressions.size());
   bool successful=false;
-  for(const auto& definition:original.definitions)if(definition) {
+  for(std::uint32_t i=0;i<original.definitions.size();++i)
+    if(const auto* definition=original.definitions.Find(ExprId{i})) {
     Check(definition->input.value<built.tree.expressions.size());
     successful=true;
   }
@@ -1020,7 +1022,8 @@ void OriginalSuccessfulDomains(unsigned copies=0,bool reverse=false,bool split=f
     for(const auto site:observed)Check(!missing_provenance.expressions[site.value].IsFiniteNumber());
   }
   ExprId producer{};bool mapped=false;
-  for(const auto& definition:original->definitions)if(definition)
+  for(std::uint32_t i=0;i<original->definitions.size();++i)
+    if(const auto* definition=original->definitions.Find(ExprId{i}))
     if(const auto* result=std::get_if<OriginalResultDefinition>(&definition->origin);result&&result->operation==conversion) {
       producer=definition->input;mapped=true;
       Check(OriginalDefinitionKinds(*original,*definition).IsFiniteNumber());
@@ -1053,7 +1056,8 @@ void OriginalSuccessfulDomains(unsigned copies=0,bool reverse=false,bool split=f
   // result certificate; current language Number precision still survives.
   auto missing_result=*original;
   missing_result.operations[conversion.value].result_expression.reset();
-  for(const auto& definition:missing_result.definitions)if(definition)
+  for(std::uint32_t i=0;i<missing_result.definitions.size();++i)
+    if(const auto* definition=missing_result.definitions.Find(ExprId{i}))
     if(const auto* result=std::get_if<OriginalResultDefinition>(&definition->origin);result&&result->operation==conversion)
       Check(!OriginalDefinitionKinds(missing_result,*definition).IsFiniteNumber());
   const auto missing_model=std::get<RecoveryProjection>(PrepareRecoveryProjection(tree,projection,{plan,equations,order,&missing_result}));
@@ -1128,8 +1132,15 @@ void OriginalSuccessfulDomains(unsigned copies=0,bool reverse=false,bool split=f
       {"work",model.work},{"allocated_bytes",model.allocated_bytes},{"arena",arena},{"action",action}}<<'\n';
   }
   auto without_definitions=*original;
-  for(auto& definition:without_definitions.definitions)if(definition)
-    if(const auto* result=std::get_if<OriginalResultDefinition>(&definition->origin);result&&result->operation==conversion)definition.reset();
+  without_definitions.definitions=OriginalDefinitions<ExprId>(original->definitions.size());
+  TreeCheckBudget definitions_budget({});
+  for(std::uint32_t i=0;i<original->definitions.size();++i) {
+    const auto* definition=original->definitions.Find(ExprId{i});
+    if(!definition)continue;
+    const auto* result=std::get_if<OriginalResultDefinition>(&definition->origin);
+    if(!result||result->operation!=conversion)
+      without_definitions.definitions.Store(ExprId{i},*definition,definitions_budget);
+  }
   RecoveryExpressionInput missing{plan,equations,order,&without_definitions};
   const auto inline_result=PrepareRecoveryProjection(tree,projection,missing);
   Check(std::holds_alternative<RecoveryProjection>(inline_result));

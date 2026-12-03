@@ -501,7 +501,12 @@ void BindingObligations() {
       if(drop_region) {flow.events[1].read.reset();flow.events[2].definition.reset();}
       else if(drop_write)flow.events[2].definition.reset();
       FlowDemand demand;demand.retained={1};
-      if(reverse)std::reverse(flow.events.begin(),flow.events.end());
+      demand.definitions.resize(flow.definitions.size());
+      if(reverse) {
+        for(auto& definition:flow.definitions)
+          definition.point.value=flow.events.size()-1-definition.point.value;
+        std::reverse(flow.events.begin(),flow.events.end());
+      }
       const auto result=std::get<BindingElisions>(FindUnusedBindings(flow,demand));
       const bool expected=!observable && (drop_region || (!read && (!write||drop_write)));
       test::Check(result.declarations.size()==std::size_t(expected));
@@ -543,6 +548,7 @@ void BindingDependencyOracle() {
           for(auto& definition:flow.definitions)definition.point.value=flow.events.size()-1-definition.point.value;
           std::reverse(flow.events.begin(),flow.events.end());
         }
+        demand.definitions.resize(flow.definitions.size());
         const auto result=std::get<BindingElisions>(FindUnusedBindings(flow,demand));
         unsigned at=0;
         for(unsigned i=0;i<size;++i)if(!expected[i]) {
@@ -565,6 +571,7 @@ void BindingDependencyOracle() {
         flow.definitions.push_back({point,SymbolId{i},FlowDefinitionKind::kInitializer,{},ExprId{i},StmtId{i}});
         if(i+1<size) {flow.events.emplace_back();flow.events.back().read=SymbolId{i+1};flow.events.back().discarded=DiscardedId{i};}
       }
+      demand.definitions.resize(flow.definitions.size());
       const auto result=std::get<BindingElisions>(FindUnusedBindings(flow,demand));
       test::Check(result.declarations.size()==(root?0:size));
       if(size>=400)test::Check(result.work<previous*3);previous=result.work;
@@ -576,19 +583,58 @@ void BindingDependencyOracle() {
 }
 
 }
+template <class Site>
+void DefinitionStorage() {
+  for (const auto sites : {200U, 201U, 400U, 800U}) {
+    for (const auto stride : {1U, 8U}) {
+      const auto fill = [&](OriginalDefinitions<Site>& table, TreeCheckBudget& budget) {
+        for (std::uint32_t i = sites; i-- > 0;) {
+          if (i % stride) continue;
+          table.Store(Site{i}, {OriginalResultDefinition{{i}, {i}, {i}}, {i}, {i}}, budget);
+        }
+      };
+      OriginalDefinitions<Site> table(sites);
+      TreeCheckBudget budget({});
+      test::Check(!table.Find(Site{0}) && budget.ActiveBytes() == 0);
+      fill(table, budget);
+      for (std::uint32_t i = 0; i < sites; ++i) {
+        const auto* definition = table.Find(Site{i});
+        if (i % stride) test::Check(!definition);
+        else test::Check(definition && definition->binding == SymbolId{i});
+      }
+      test::Check(!table.Find(Site{sites}));
+      const auto dense_bytes = sites * sizeof(std::optional<OriginalSourceDefinition>);
+      if (stride != 1) test::Check(budget.Bytes() < dense_bytes / 2);
+      test::Check(budget.ActiveBytes() <= dense_bytes && budget.Bytes() <= 2 * dense_bytes);
+      const auto before = budget.ActiveBytes();
+      table.Store(Site{0}, {OriginalCatchDefinition{{0}, {0}}, {sites}, {0}}, budget);
+      test::Check(table.Find(Site{0})->binding == SymbolId{sites} && budget.ActiveBytes() == before);
+      TreeCheckBudget smaller({budget.Bytes() - 1, budget.Work()});
+      OriginalDefinitions<Site> refused(sites);
+      try {
+        fill(refused, smaller);
+        test::Check(false);
+      } catch (TreeStructureError error) {
+        test::Check(error == TreeStructureError::kResourceLimit);
+      }
+    }
+  }
+}
+
 void RequiredStageWrites() {
   std::uint64_t previous=0;
   for(unsigned count:{1U,200U,201U,400U,800U})for(bool reverse:{false,true}) {
     RecoveryFlow flow{};OriginalFlow original;flow.original=&original;
     flow.bindings.resize(count*2);flow.events.resize(count*2);flow.discarded.resize(count*2);
-    original.definitions.resize(count);
+    original.definitions=OriginalDefinitions<ExprId>(count);
+    TreeCheckBudget definitions_budget({});
     for(unsigned i=0;i<count*2;++i) {
       flow.bindings[i].exposure=FlowBindingExposure::kPrivate;
       FlowDefinition definition{{i},{i},FlowDefinitionKind::kAssignment};
       definition.write=ExprId{i};definition.value=ExprId{count*2+i};definition.effect=FlowWriteEffect::kInert;
       flow.definitions.push_back(definition);flow.events[i].discarded=DiscardedId{i};flow.discarded[i].statement={i};
       if(i<count) {
-        original.definitions[i]=OriginalSourceDefinition{OriginalSavedDefinition{analysis::SpecialValue::kFalse,analysis::OpId{i}},SymbolId{i},ExprId{count*2+i}};
+        original.definitions.Store(ExprId{i},{OriginalSavedDefinition{analysis::SpecialValue::kFalse,analysis::OpId{i}},SymbolId{i},ExprId{count*2+i}},definitions_budget);
         original.exception_stages.push_back({ExprId{i},ExprId{count*2+i},analysis::OpId{i},analysis::OpId{i},analysis::EdgeId{i},analysis::WorkBlockId{i}});
       }
     }
@@ -608,11 +654,16 @@ void RequiredStageWrites() {
     const auto shared=std::get<DefinitionElisions>(PlanDefinitionElisions(flow,demand));
     test::Check(shared.writes.size()==count);
     for(const auto statement:shared.statements)test::Check(statement!=StmtId{0});
-    original.definitions[0].reset();
+    auto missing=OriginalDefinitions<ExprId>(count);
+    for(unsigned i=1;i<count;++i)
+      missing.Store(ExprId{i},*original.definitions.Find(ExprId{i}),definitions_budget);
+    original.definitions=std::move(missing);
     test::Check(std::get<TreeStructureError>(PlanDefinitionElisions(flow,demand))==TreeStructureError::kOwnership);
   }
 }
 int main(int argc,char**) {
+  DefinitionStorage<ExprId>();
+  DefinitionStorage<StmtId>();
   RequiredStageWrites();
   for(unsigned form=0;form<26;++form)for(bool reverse:{false,true}) {
     std::uint64_t previous=0;

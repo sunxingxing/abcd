@@ -5,6 +5,32 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内 5081953、3210827 · 按原语法 ID 保留实际定义证明（2026-12-03）
+
+- `initFloatRectForLeftDock` 5091782 在复制图列后的首个分配差 9,715 字节。
+  回溯仍在占用空间的输入，243 个表达式只产生 30 个已确认的定义，75 个
+  语句在树验证阶段尚无声明定义，旧表却合计保留 20,352 字节。异常路由
+  `floatSceneTransitionIn` 5090767 同样只有 453 个表达式中的 34 个有定义，
+  124 个语句在该阶段无声明定义。
+- 树控制校验与语义操作数校验共同使用按 ExprId、StmtId 索引的定义表。
+  首次实际写入才申请槽列，槽列只保存行号，已确认的定义进入连续行。
+  保留原用途、写入绑定、捕获、Phi 边和异常取值检查。原图及其校验边界
+  继续独立，发布后才借用稳定行地址。索引与行构建摊销线性，查询 O(1)，
+  每次行扩容按旧、新缓冲同时存活的实际峰值计费。
+- 200/201/400/800 档核对稀疏与密集写入、孔洞、乱序写入、同一写入点更新，
+  以及按实测峰值少一字节的拒绝。保留逆序语法、异常快照、声明恢复与缺失证明
+  反例。三个既有定义删除夹具先前没有按定义数填写需求列，本轮补齐夹具输入。
+  六项定向 CTest 和两项独立 SDK 源码对照通过。
+- 主线新旧两版均用 8 worker。匹配 6,795 条记录后，6,692 份已有源码和
+  两类位置映射逐字节一致。只有两条首拒推进，SCB 从 5091782 进入
+  `avoidCutoutAreaIfHaveMoreWindow` 5095204 的 `DeriveJointSelectionUses`，
+  SmartDock 从 3213843 进入 `queryAppCenter` 3212064 的求值计划。
+  两条记录仍拒绝。仓内 5,731 条整包 60.091→59.583 秒，峰值 RSS
+  306,823,168→303,529,984 字节。阶段计数增加集中在两条记录首次达到的后续方法。
+  [定义占用探针](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/scb-original-flow-definition-density-b5556ca2a/trace.log) ·
+  [复核报告](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-sparse-original-definitions-b5556ca2a/verified-parity.json) ·
+  [下一首拒堆栈](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-sparse-original-definitions-b5556ca2a/scb-replay-lldb.log)
+
 ## 仓内 3210827 · 独立选择复验只保留已核对的操作数（2026-12-03）
 
 - `insertLayoutInfoNotExist` 3213843 通过嵌套路径发现和组合。独立选择复验

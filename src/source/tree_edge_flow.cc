@@ -158,10 +158,10 @@ void TreeEdgeFlow::BindResults() {
     const auto& assignment = std::get<AssignmentExpr>(tree_.expressions[expression.value].expression);
     const auto symbol = std::get<SymbolTarget>(assignment.target).symbol;
     Bind(flow_.catch_slots[write.slot.value], symbol, TemporaryReason::kExceptionSnapshot);
-    Require(!flow_.definitions[expression.value], TreeFlowError::kSnapshot);
-    flow_.definitions[expression.value] = OriginalSourceDefinition{
+    Require(!flow_.definitions.Find(expression), TreeFlowError::kSnapshot);
+    flow_.definitions.Store(expression, {
         OriginalResultDefinition{write.producer, write.value, assignment.value},
-        symbol, *flow_.expressions[write.producer.value]};
+        symbol, *flow_.expressions[write.producer.value]}, budget_);
   }
 }
 
@@ -241,15 +241,15 @@ void TreeEdgeFlow::ConsumeImpl(analysis::IncomingKey incoming, const BlockStmt& 
     if (const auto* value = std::get_if<analysis::ValueId>(&destination)) {
       Require(value->value < flow_.phis.size(), TreeFlowError::kSnapshot);
       Bind(flow_.phis[value->value], target.symbol, TemporaryReason::kPhiJoin);
-      flow_.definitions[expression.value]=OriginalSourceDefinition{
-          OriginalPhiDefinition{*value,incoming},target.symbol,assignment.value};
+      flow_.definitions.Store(expression, {
+          OriginalPhiDefinition{*value,incoming},target.symbol,assignment.value}, budget_);
     } else {
       const auto temporary = std::get<CopyTempId>(destination);
       Require(temporary.value < copies.temporaries.size(), TreeFlowError::kSnapshot);
       Bind(copies.temporaries[temporary.value], target.symbol, TemporaryReason::kParallelCopyCycle);
       if(const auto* operand=std::get_if<analysis::ValueOperand>(&schedule.steps[i].source))
-        flow_.definitions[expression.value]=OriginalSourceDefinition{
-            OriginalSavedDefinition{*operand,incoming},target.symbol,assignment.value};
+        flow_.definitions.Store(expression, {
+            OriginalSavedDefinition{*operand,incoming},target.symbol,assignment.value}, budget_);
     }
     if (tree_.expressions[assignment.value.value].origin != tree_.expressions[expression.value].origin) {
       const auto* operand = std::get_if<analysis::ValueOperand>(&schedule.steps[i].source);
@@ -289,8 +289,8 @@ void TreeEdgeFlow::ConsumeImpl(analysis::IncomingKey incoming, const BlockStmt& 
     auto& output = assignments[step.first_assignment + j];
     Require(!output, TreeFlowError::kSequence);
     output = expression;
-    flow_.definitions[expression.value] = OriginalSourceDefinition{
-        OriginalSavedDefinition{*slot.repeat_value, incoming}, destination, assignment.value};
+    flow_.definitions.Store(expression, {
+        OriginalSavedDefinition{*slot.repeat_value, incoming}, destination, assignment.value}, budget_);
   }
 }
 
@@ -375,8 +375,8 @@ void TreeEdgeFlow::Stage(analysis::OpId operation, const BlockStmt& block,
         const auto symbol = std::get<SymbolTarget>(assignment.target).symbol;
         Bind(flow_.catch_slots[row.slot.value], symbol, TemporaryReason::kExceptionSnapshot);
         saved = expression;
-        flow_.definitions[expression.value] = OriginalSourceDefinition{
-            OriginalSavedDefinition{row.source, operation}, symbol, assignment.value};
+        flow_.definitions.Store(expression, {
+            OriginalSavedDefinition{row.source, operation}, symbol, assignment.value}, budget_);
       }
     }
   }
@@ -394,8 +394,8 @@ void TreeEdgeFlow::Stage(analysis::OpId operation, const BlockStmt& block,
       const auto symbol = std::get<SymbolTarget>(assignment.target).symbol;
       Bind(flow_.catch_slots[expected.slot.value], symbol, TemporaryReason::kExceptionSnapshot);
       flow_.shared_stages[a] = expression;
-      flow_.definitions[expression.value] = OriginalSourceDefinition{
-          OriginalSavedDefinition{expected.source, group.entry}, symbol, assignment.value};
+      flow_.definitions.Store(expression, {
+          OriginalSavedDefinition{expected.source, group.entry}, symbol, assignment.value}, budget_);
     }
   }
   if (iteration_ && !iteration_->close_stages.before.empty())
@@ -421,9 +421,9 @@ void TreeEdgeFlow::Stage(analysis::OpId operation, const BlockStmt& block,
     // Record the same resolved operand used by the emitted expression and
     // shared stages. Operand correspondence still checks the raw phi copy.
     const auto source = ResolveEvaluationOperand(evaluation_, evaluation_.phis->copies[bundle.first + i].source);
-    flow_.definitions[expression.value] = OriginalSourceDefinition{
+    flow_.definitions.Store(expression, {
         OriginalSavedDefinition{source, operation},
-        std::get<SymbolTarget>(assignment.target).symbol, assignment.value};
+        std::get<SymbolTarget>(assignment.target).symbol, assignment.value}, budget_);
   }
 }
 
@@ -450,9 +450,9 @@ void TreeEdgeFlow::StageClose(ControlId unit, const BlockStmt& block, std::uint3
     const auto& row = iteration_->close_stages.assignments[i];
     Bind(flow_.catch_slots[row.slot.value], symbol, TemporaryReason::kExceptionSnapshot);
     flow_.close_assignments[i] = expression;
-    flow_.definitions[expression.value] = OriginalSourceDefinition{
+    flow_.definitions.Store(expression, {
         entry ? OriginalSavedDefinition{row.source, *entry} : OriginalSavedDefinition{row.source, incoming},
-        symbol, assignment.value};
+        symbol, assignment.value}, budget_);
   }
 }
 
@@ -716,8 +716,8 @@ void TreeEdgeFlow::Catch(analysis::WorkBlockId handler, const BlockStmt& block,
     Require(saved != nullptr, TreeFlowError::kSnapshot);
     Bind(flow_.catch_slots[slot], saved->symbol, TemporaryReason::kExceptionSnapshot);
     flow_.catch_commits[index][i] = expression;
-    flow_.definitions[expression.value]=OriginalSourceDefinition{
-        OriginalCatchDefinition{destination,handler},std::get<SymbolTarget>(assignment.target).symbol,assignment.value};
+    flow_.definitions.Store(expression, {
+        OriginalCatchDefinition{destination,handler},std::get<SymbolTarget>(assignment.target).symbol,assignment.value}, budget_);
   }
 }
 

@@ -131,8 +131,7 @@ class FlowCheck {
     budget.Array(flow_.buffered_properties, graph.ops.size());
     budget.Array(flow_.defined_properties, tree.properties.size());
     budget.Array(flow_.snapshots, graph.ops.size());
-    budget.Array(flow_.definitions, tree.expressions.size());
-    budget.Array(flow_.declarations, tree.statements.size());
+    flow_.definitions = OriginalDefinitions<ExprId>(tree.expressions.size());
     budget.Array(flow_.receivers, graph.ops.size());
     if (evaluation.cells) {
       budget.Array(flow_.cells, evaluation.cells->cells.cells.size());
@@ -3008,7 +3007,7 @@ class FlowCheck {
           if (saves[target->symbol.value] != id) {
             // The ordinary result proof already checks any exception-save
             // enclosure and records the raw result published by this write.
-            const auto& publication = flow_.definitions[i];
+            const auto* publication = flow_.definitions.Find(id);
             Require(publication && std::holds_alternative<OriginalResultDefinition>(publication->origin) &&
                 publication->binding == target->symbol && publications[target->symbol.value] == publication->input &&
                 !published[target->symbol.value], Error::kSnapshot);
@@ -3150,8 +3149,8 @@ class FlowCheck {
     assigned_[target->symbol.value] = 1;
     flow_.snapshots[id.value] = target->symbol;
     if(graph_.ops[id.value].result)
-      flow_.definitions[expression.value]=OriginalSourceDefinition{
-          OriginalResultDefinition{id,*graph_.ops[id.value].result,assignment->value},target->symbol,value};
+      flow_.definitions.Store(expression, {
+          OriginalResultDefinition{id,*graph_.ops[id.value].result,assignment->value},target->symbol,value}, budget_);
   }
   void Arm(std::optional<ControlId> first, StmtId block, TreeOriginId origin,
       analysis::EdgeId edge, std::size_t& pending, bool copies = true) {

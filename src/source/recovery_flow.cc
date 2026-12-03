@@ -1457,11 +1457,9 @@ class FlowBuilder {
       // write occurrence. Native declarations use their own checked commit,
       // never the initializer's expression identity as a surrogate write.
       if(write&&!result_.original->definitions.empty()) {
-        const auto& fact=result_.original->definitions[write->value];
-        if(fact)original=&*fact;
-      } else if(declaration&&!result_.original->declarations.empty()) {
-        const auto& fact=result_.original->declarations[declaration->value];
-        if(fact)original=&*fact;
+        original=result_.original->definitions.Find(*write);
+      } else if(declaration) {
+        original=result_.original->declarations.Find(*declaration);
       }
       if (original && original->binding == binding) {
         const auto* result = std::get_if<OriginalResultDefinition>(&original->origin);

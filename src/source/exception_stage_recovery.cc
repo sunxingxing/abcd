@@ -160,7 +160,7 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
   bool has_result_stages = false;
   for (const auto& stage : flow.original->exception_stages) {
     budget.Step(); if (stage.assignment.value >= flow.original->definitions.size()) continue;
-    const auto& definition = flow.original->definitions[stage.assignment.value];
+    const auto* definition = flow.original->definitions.Find(stage.assignment);
     has_result_stages |= definition && std::holds_alternative<OriginalResultDefinition>(definition->origin);
   }
   struct Saved { ExprId input; SymbolId binding; FlowDefinitionId definition; };
@@ -288,7 +288,7 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
       continue;
     }
     auto id = definitions[stage.assignment.value];
-    const auto& expected = flow.original->definitions[stage.assignment.value]; need(expected.has_value());
+    const auto* expected = flow.original->definitions.Find(stage.assignment); need(expected != nullptr);
     if (!id) {
       const auto wanted = std::pair{expected->input, expected->binding};
       const auto begin = std::lower_bound(saved.begin(), saved.end(), wanted,
@@ -413,7 +413,7 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
     const auto id = *definitions[row.assignment.value];
     const auto& definition = flow.definitions[id.value];
     const auto* saved = definition.original ? std::get_if<OriginalSavedDefinition>(&definition.original->origin) : nullptr;
-    const auto& original = flow.original->definitions[row.assignment.value];
+    const auto* original = flow.original->definitions.Find(row.assignment);
     const auto* expected = original ? std::get_if<OriginalSavedDefinition>(&original->origin) : nullptr;
     const auto* entry = saved ? std::get_if<analysis::OpId>(&saved->placement) : nullptr;
     const auto* expected_entry = expected ? std::get_if<analysis::OpId>(&expected->placement) : nullptr;
@@ -472,10 +472,10 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
     const auto id = definitions[stage.assignment.value];
     need(id.has_value());
     const auto& definition = flow.definitions[id->value];
-    need(definition.original != nullptr && flow.original->definitions[stage.assignment.value].has_value());
+    const auto* expected_definition = flow.original->definitions.Find(stage.assignment);
+    need(definition.original && expected_definition);
     const auto* saved = std::get_if<OriginalSavedDefinition>(&definition.original->origin);
-    const auto* expected = std::get_if<OriginalSavedDefinition>(
-        &flow.original->definitions[stage.assignment.value]->origin);
+    const auto* expected = std::get_if<OriginalSavedDefinition>(&expected_definition->origin);
     need(saved && expected && SameStageOperand(saved->operand, expected->operand));
     if (edge.kind == analysis::FlowEdgeKind::kException) {
       const auto* placement = std::get_if<analysis::OpId>(&saved->placement);

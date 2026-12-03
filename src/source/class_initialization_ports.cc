@@ -66,16 +66,12 @@ void VerifyClassBindingWrite(const RecoveryFlow& flow,
   Need(raw.write && definition.original && definition.WriteSite() == raw.write);
   const OriginalSourceDefinition* expected = nullptr;
   if (const auto* expression = std::get_if<ExprId>(&*raw.write)) {
-    Need(expression->value < flow.original->definitions.size() &&
-         flow.original->definitions[expression->value]);
-    expected = &*flow.original->definitions[expression->value];
+    expected = flow.original->definitions.Find(*expression);
   } else {
     const auto statement = std::get<StmtId>(*raw.write);
-    Need(statement.value < flow.original->declarations.size() &&
-         flow.original->declarations[statement.value]);
-    expected = &*flow.original->declarations[statement.value];
+    expected = flow.original->declarations.Find(statement);
   }
-  Need(definition.original == expected);
+  Need(expected && definition.original == expected);
   const auto* saved = std::get_if<OriginalSavedDefinition>(&expected->origin);
   Need(saved && std::get_if<analysis::OpId>(&saved->placement) &&
        std::get<analysis::OpId>(saved->placement) == port.operation &&
@@ -201,16 +197,12 @@ void RetainClassInitializationPorts(const analysis::ValueProgram& graph,
                std::get<ValueId>(use.operand) == *port.value);
           const OriginalSourceDefinition* definition = nullptr;
           if (const auto* expression = std::get_if<ExprId>(&*native.write)) {
-            Need(expression->value < original.definitions.size() &&
-                 original.definitions[expression->value]);
-            definition = &*original.definitions[expression->value];
+            definition = original.definitions.Find(*expression);
           } else {
             const auto statement = std::get<StmtId>(*native.write);
-            Need(statement.value < original.declarations.size() &&
-                 original.declarations[statement.value]);
-            definition = &*original.declarations[statement.value];
+            definition = original.declarations.Find(statement);
           }
-          Need(definition->binding.value < tree.symbols.size());
+          Need(definition && definition->binding.value < tree.symbols.size());
           publications.push_back(
               {definition->binding, scope.binding.creation, port.operation});
           break;
