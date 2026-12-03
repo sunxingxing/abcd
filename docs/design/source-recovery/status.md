@@ -5,6 +5,38 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内 3210827 · 共享嵌套选择的谓词所有权（2026-12-03）
+
+- `insertIntoSmartDock` 3212917 两次进入嵌套分支发现时，各自已经
+  为同一图、计划和执行根求得两份 992 项标量谓词归属。第二次嵌套发现
+  在构建路径和 DFS 列后再次初始化相同证明，`heads` 申请 15,872 字节
+  时只剩 9,832 字节。原字面量与引用归属继续独立证明。
+- 同一次 `DiscoverPhasedPhiSelections` 的标量谓词、组合前缀和嵌套
+  路径查询共用一份归属列。已纳入选择区域的扩展域按当时的区域集合证明，
+  嵌套路径消费同一分析交付的最终列表。原位转存归属后释放顺序对象和
+  区间。DFS 结束后回收颜色与显式栈，再构建逐块路径。跨图、跨组合计划
+  和独立验证继续由各自的分析入口准备结果。
+- `phase_composition_test` 与 `phase_predicate_prefix_storage_test`
+  验证独立域、寄存器拷贝、捕获和附带效果，以及 1/200/201/400/800 档
+  的精确容量和工作约束。前缀测试确认保留列与原证明逐项相同，投影到已有
+  owner 列后归还额外空间。九个源码回归共 11,303 组语义轨迹继续通过。
+- `0e531c9e9` 同一 8 worker 选区的 8 条清单一致，候选峰值 RSS
+  196,542,464 字节。效果顺序调用 523 降为 391，其余阶段和校验次数
+  一致。3212917 进入独立 `VerifyPhaseSelectionOperands`，其首次失败
+  仍报 `kPlan`。该方法效果顺序调用 9→8，其中缓存命中 3→0，实际尝试
+  6→8，新增尝试来自首次可达的后续阶段。该选区没有已发布源码。
+- 主线 Release 按相同选择做 8 worker 对照，6,795 条记录状态一致，
+  6,692 份源码和对应位置映射逐字节一致。效果顺序查询少 29,170 次，
+  其它已计数阶段调用及校验次数一致。仓内整包 60.174→61.407 秒，
+  峰值 RSS 314,343,424→316,751,872 字节，本次未观察到整包提速。
+  相关 CTest 10 项通过。
+  [主线同配置对照](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-predicate-owner-f4c837ead/summary.json)
+  ·
+  [相同所有权和首申请](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/smart-dock-3212917-nested-prefix-gate.log) ·
+  [8 worker 配对](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/smart-dock-nested-prefix-reuse-comparison.json) ·
+  [独立验证的首拒](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/nested-prefix-next-gate-lldb.log) ·
+  [固定行为与容量验证](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/nested-predicate-owner-semantics.log)
+
 ## 仓内 5081953 · 复用同一构树内的异常控制校验（2026-12-03）
 
 - `SCBFloatManager` 的 5090767 方法在构树入口持有 546,404 字节额度。

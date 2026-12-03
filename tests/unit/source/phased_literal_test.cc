@@ -52,6 +52,19 @@ void CheckPredicateStorage(const ValueProgram& graph, const EvaluationPlan& eval
   };
   const auto [proof, cost] = run({});
   found_ordered_prefix |= !proof.operations.empty();
+  TreeCheckBudget owners_budget({});
+  std::vector<std::optional<OpId>> owners;
+  owners_budget.Array(owners, graph.ops.size());
+  const auto owners_bytes = owners_budget.ActiveBytes();
+  IndexPhasePredicateOwners(graph, evaluation, roots, owners, owners_budget);
+  test::Check(owners_budget.ActiveBytes() == owners_bytes && owners_budget.Bytes() > owners_bytes);
+  std::vector<std::optional<OpId>> expected(graph.ops.size());
+  for (std::size_t branch = 0; branch < proof.ranges.size(); ++branch) {
+    const auto range = proof.ranges[branch];
+    for (const auto op : std::span(proof.operations).subspan(range.first, range.count))
+      expected[op.value] = OpId{static_cast<std::uint32_t>(branch)};
+  }
+  test::Check(owners == expected);
   const auto exact = run(cost);
   test::Check(exact.first.operations == proof.operations && exact.first.argument_arms == proof.argument_arms &&
       exact.first.order->before == proof.order->before && exact.first.order->after == proof.order->after);
