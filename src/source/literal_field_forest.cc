@@ -29,8 +29,10 @@ std::optional<OpId> ObjectInstallationOwner(const ValueProgram& graph,
   return {};
 }
 // The source forest is functional. Inline operands, native selected arms and
-// verified guards retain their original parents; a staged definition itself
-// stays a boundary until the complete field interval has been checked.
+// verified guards retain their original parents. A checked predicate save
+// belongs to its assignment occurrence, so its read stays inside the
+// predicate and its later uses still observe the saved binding. A staged
+// definition stays a boundary until the entire field interval is checked.
 std::vector<OpId> Roots(const ValueProgram& graph, const EvaluationPlan& plan,
                         const LiteralFieldCandidates& candidates,
                         std::span<const SelectionRegion> regions,
@@ -68,7 +70,8 @@ std::vector<OpId> Roots(const ValueProgram& graph, const EvaluationPlan& plan,
     if ((p.kind == EvaluationKind::kInline ||
          p.kind == EvaluationKind::kNestedLiteral ||
          p.kind == EvaluationKind::kPhiInput ||
-         p.kind == EvaluationKind::kLogicalValue) &&
+         p.kind == EvaluationKind::kLogicalValue ||
+         p.kind == EvaluationKind::kPredicateSnapshot) &&
         p.consumer)
       parent[i] = owner(*p.consumer);
     const OpId id{static_cast<std::uint32_t>(i)};

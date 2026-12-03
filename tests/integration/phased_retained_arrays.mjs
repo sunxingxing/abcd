@@ -30,6 +30,10 @@ const variants = {
   nestedHandler: `try { const list = [${call}]; ${observe} }
     catch (error) { input.inner(error); throw error; }`,
 };
+const optimizedVariants = {
+  firstOptional: `const list = await target.submit([input.optional?.(), input.after()]); ${observe}`,
+  middleOptional: `const list = await target.submit([input.before(), input.optional?.(), input.after()]); ${observe}`,
+};
 
 async function exercise(run, flag, width, fails, hostile = false) {
   let trace = '';
@@ -58,6 +62,14 @@ async function exercise(run, flag, width, fails, hostile = false) {
   Object.defineProperty(target, 'getInstance', {
     configurable: true, get() { event('callee'); return invoke; },
   });
+  const submit = function (list) {
+    assert.equal(this, target);
+    event('submit');
+    return list;
+  };
+  Object.defineProperty(target, 'submit', {
+    configurable: true, get() { event('submit getter'); return submit; },
+  });
   const input = {
     get flag() { event('flag'); return flag; },
     get model() { event('model'); return model; },
@@ -65,6 +77,18 @@ async function exercise(run, flag, width, fails, hostile = false) {
       event('width');
       Object.defineProperty(target, 'getInstance', { value: replacement });
       return 17;
+    },
+    get optional() {
+      event('optional getter');
+      Object.defineProperty(target, 'submit', {
+        value() { throw new Error('member Reference was read again'); },
+      });
+      if (!flag) return width ? null : undefined;
+      return function () {
+        assert.equal(this, input);
+        event('optional invocation');
+        return width;
+      };
     },
     event() { event('callback'); },
     api(value) { event('api=' + value); },
@@ -112,7 +136,7 @@ async function exercise(run, flag, width, fails, hostile = false) {
 const work = mkdtempSync(join(tmpdir(), 'abcd-retained-arrays-'));
 try {
   let cases = 0;
-  for (const [name, body] of Object.entries(variants)) {
+  for (const [name, body] of Object.entries({ ...variants, ...optimizedVariants })) {
     const signature = body.includes('await ') ? 'async function' : 'function';
     const source = `export ${signature} run(target, input, width) {
       try { ${body} } catch (error) { return input.recover(error); }
@@ -120,7 +144,9 @@ try {
     const input = join(work, name + '.js');
     writeFileSync(input, source);
     const original = (await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'))).run;
-    for (const level of [0, 2]) {
+    // O0 preserves extra callee/receiver snapshots in the optional-call
+    // lowering. These cases exercise the O2 predicate save in a private field.
+    for (const level of name in optimizedVariants ? [2] : [0, 2]) {
       const output = join(work, name + '-O' + level);
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=12',
