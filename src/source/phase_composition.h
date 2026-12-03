@@ -43,7 +43,7 @@ void ComposePhaseExpressions(const analysis::ValueProgram& graph, EvaluationPlan
 void ComposeNativeLiteralFields(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&);
 // Extend completed operand routes only for references the original schedule
 // could not place. Verification replays only the roots proved in this domain.
-bool ComposeNestedPhaseReferences(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&);
+bool ComposeNestedPhaseReferences(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&, bool guarded_argument);
 // Argument occurrences whose entire suffix reaches a selection join in a
 // verified expression root. The earlier selection and callee retain their
 // independent prefix, scope and catch proof.

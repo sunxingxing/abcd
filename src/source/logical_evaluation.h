@@ -62,7 +62,7 @@ void VerifyLogicalValues(const analysis::ValueProgram& graph, const EvaluationPl
 // Reuse the value roots already found by reference discovery while proving
 // staged literals. The optional index must not outlive this operation plan.
 std::vector<std::uint32_t> BuildPhaseSelectionOperands(const analysis::ValueProgram&, EvaluationPlan&,
-    TreeCheckBudget&);
+    TreeCheckBudget&, bool& guarded_argument);
 struct StagedPhiArm {
   analysis::OpId allocation;
   analysis::UseId input;

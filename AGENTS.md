@@ -183,7 +183,10 @@ authorized. Linked specialist contracts remain binding.
   a fresh construction on representative edits. Use fresh construction while
   an edit lacks a complete incremental publication path.
 - Match the input, executable configuration, selection, and worker count when
-  measuring an optimization. Measure calls versus actual builds or solves,
+  measuring an optimization. Record the production source revision, local
+  overlays and digest for each frozen executable. Confirm that the baseline
+  contains the intended production changes before comparing results.
+  Measure calls versus actual builds or solves,
   exclusive thread CPU, wall time, and waiting separately. Check output bytes
   and report measured peak RSS on authorized full-corpus runs. State the sample
   or full-run scope of each result and preserve the matched evidence.

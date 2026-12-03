@@ -5,6 +5,60 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 普通选择 · 借用家族已核对的控制计划（2026-12-03）
+
+- 普通家族在求值前构建并计量控制计划。求值、独立求值检查和树恢复
+  使用同一 ValueProgram 时可以借用这份计划，条件是图身份、IR 与 CFG
+  修订一致，并且计划未添加捕获作用域需求。控制计划继续由原家族持有。
+  求值只计量并归还自己建立的计划。
+- 三种动态 profile 的菱形控制夹具核对求值操作和逻辑值一致、构图调用
+  减少。相同内容的独立图及带捕获范围的计划继续独立规划。
+- 以无分页的 5c2f3b4e 生产构建为对照，8 worker 仓内 5,731 条整包的
+  控制构建 209,235→159,024，控制校验 227,635→177,424。两阶段独占
+  线程 CPU 合计 2.644→2.445 秒；投影图 288,888 次、求值 132,758 次、
+  关闭及完成端口求解次数一致。整包墙钟 63.459→63.959 秒，峰值 RSS
+  308,248,576→305,905,664 字节。两侧使用逐段读文件的调试导出。
+- 整包和四个外包、两个定向选区共检查 6,301 条导出记录，含整包内的
+  16 条重复选区记录。除恢复 f1083/124678 外，所有状态和诊断一致，
+  6,203 份已有源码及两类位置映射逐字节一致。5081953 与 3210827 的
+  树构建容量拒绝仍可复现。四项定向 CTest 和两项独立 SDK 源码对照通过。
+  [CTest](../../../artifacts/build/release/root-main-f1083-normal-control-tests.xml) ·
+  [主线候选 8 worker 对照](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-main-f1083-normal-control-5c2f3b4e/summary.json) ·
+  [冻结基线对象与修订](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/query-app-center-compact-paths-provenance.log)
+
+## 暂缓的实验 · 保护体入口续接与操作数分页（2026-12-03）
+
+- f1081/38203 的保护体入口候选可恢复目标，但与旧导出对照还把 28 条
+  完整记录的既有条件语句改为表达式。已从合入候选拆出。后续只对求值
+  已提交的完整表达式根开放 wrapper 续接，并验证全部变化记录。
+  [变化记录与位置](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-integration-f1081-f1083-normal-control/protected-entry-surface-change-targets.json)
+- 记录 5081953 的方法 5095349 收集 165 条操作数证据后，发布步骤要求
+  连续申请 7,920 字节，余量为 2,444 字节。分页虽然消除了发布时的整表
+  拷贝，隔离实验在该方法暴露了更早的普通控制规划容量门。分页代码与
+  测试已存档，主线候选保留原来的发布表示。普通控制复用独立验证。
+  [首拒分配](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/scb-operand-publication-edc5cc917/trace.log) ·
+  [实验补丁](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/pages-and-normal-control-5c2f3b4e.patch)
+
+## 外部 f1083 · 成员调用参数内部的受守卫绑定（2026-12-03）
+
+- f1083/124678 方法 124850 在 PC284 调用先前读取的成员。参数内的词法读取
+  先通过 TDZ 守卫，再参与字符串转换、可选属性读取和嵌套成员调用。
+  原先两个阶段分别证明守卫与嵌套引用，晚阶段只对直接实参选择联合复验。
+  现在从选择分析已有的规范化用途链和参数归属取回内部读取的归属，向同一
+  调用恢复传一个布尔提示。移动的每个事件仍由原顺序、异常与使用点证明复验。
+- 在 edc5cc917 上的 8 worker 配对中，f1083 从 110 完整、10 仅结构、1 拒绝
+  变为 111 完整、10 仅结构。110 份既有源码及两类位置逐字节一致。新增 17 次
+  投影构图、4 次求值和 2 次效果顺序入口均在目标加七条结构记录中复现。
+  关闭求解仍为 14 次、端口求解仍为 0 次。f1080 的 103 条状态、93 份源码
+  及两类位置和全部阶段计数维持原值。f1083 的候选峰值 RSS 为 62,046,208 字节。
+- SDK O0/O2 各有四个独立模块由同一拒绝转为完整，五个既有完整模块逐字节
+  保留。实发源码与原 JS 各比较 378 组提前暴露、属性替换、转换、分支和抛出。
+  实样的公开入口配模拟依赖另验 27 组。固定回归的 2,504 组通过，新增项在
+  精确旧 Release 拒于成员引用。可选值送入普通值调用的近邻仍需独立的
+  调用引用区间，保持其原拒绝，详见[条件审计](shape-restrictions-audit.md)。
+  [8 worker 与行为对照](../../../artifacts/decompile/external-next-edc5cc91/checked-fold/summary.json) ·
+  [固定回归](../../../artifacts/decompile/external-next-edc5cc91/checked-fold/fixed-node.log)
+
 ## 仓内 3210827 · 复用原用途与入边缩小条件归属表（2026-12-03）
 
 - `queryAppCenter` 3212064 的反向用途索引有 179 条，原表申请 4,296

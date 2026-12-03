@@ -892,7 +892,9 @@ class FamilyTrees {
                                           cell_coverage, receiver_uses,
                                           &phase->Phases().ExceptionLayout(), phase->Phases().SendableEnvironments(), class_storage,
                                           phased_derived ? phased_derived->Native() : nullptr))
-              : evaluation_result(CheckedNormalEvaluation::Build(
+              : [&] {
+                  const ScopedNormalPlans selection_control(nullptr, &*normal_control);
+                  return evaluation_result(CheckedNormalEvaluation::Build(
                     graph, left_,
                     i == 0 && !family.root_capture
                         ? IncomingCells::kReject
@@ -910,6 +912,7 @@ class FamilyTrees {
                     array_source,
                     derived && derived->native ? &*derived->native : nullptr, deferred[i], object_definitions, bindings,
                     cell_coverage, receiver_uses));
+                }();
       MethodTiming::Checkpoint();
       if(auto* error=std::get_if<EvaluationFailure>(&evaluated);error&&error->evaluation.concurrent&&context.Concurrent()) {
         const auto detail=*error->evaluation.concurrent;auto located=context.Concurrent()->location;

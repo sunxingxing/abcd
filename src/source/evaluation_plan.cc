@@ -1197,8 +1197,9 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       step(std::get<PhaseEvaluationCost>(expressions).work);
       TreeCheckBudget selection_budget({bytes, work});
       try {
+        bool guarded_argument = false;
         {
-          const auto member_arguments = BuildPhaseSelectionOperands(graph, plan, selection_budget);
+          const auto member_arguments = BuildPhaseSelectionOperands(graph, plan, selection_budget, guarded_argument);
           BuildStagedPhiArms(graph, plan, selection_budget, member_arguments);
           selection_budget.Release(member_arguments.capacity() * sizeof(std::uint32_t));
         }
@@ -1221,7 +1222,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
           ComposePhaseExpressions(graph, plan, selection_budget);
         }
         BuildComposedSelectionOperands(graph, plan, selection_budget);
-        if (ComposeNestedPhaseReferences(graph, plan, selection_budget))
+        if (ComposeNestedPhaseReferences(graph, plan, selection_budget, guarded_argument))
           BuildComposedSelectionOperands(graph, plan, selection_budget);
         ComposeNativeLiteralFields(graph, plan, selection_budget);
         // Try the established native interval in both proof domains before

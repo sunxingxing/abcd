@@ -4,6 +4,7 @@
 #include "../../../src/source/original_inputs.h"
 #include "../../../src/source/tree_semantics.h"
 #include "../../../src/source/family_print.h"
+#include "../../../src/source/normal_plan_checks.h"
 #include "abcd/analysis/value_import.h"
 #include "abcd/analysis/value_simplify.h"
 #include "analysis/ssa_fixture.h"
@@ -98,6 +99,34 @@ void Verify(abc::ProfileId profile, bool diamond, unsigned count) {
   Check(std::holds_alternative<analysis::ValueSimplifyStats>(analysis::SimplifyValues(graph, graph.revision)));
   const auto control = std::get<ControlPlan>(BuildControlPlan(graph));
   const auto evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(graph));
+  if (diamond) {
+    const auto calls = [&] {
+      unsigned builds = 0;
+      MethodPerformanceSession measure({}, [](void* state, const MethodPerformanceSample& sample) noexcept {
+        if (sample.phase == MethodPhase::kControl) ++*static_cast<unsigned*>(state);
+      }, &builds);
+      MethodPerformanceFrame frame({7});
+      const auto candidate = std::get<EvaluationPlan>(BuildEvaluationPlan(graph));
+      Check(candidate.operations == evaluation.operations);
+      Check(candidate.logical_values == evaluation.logical_values);
+      return builds;
+    };
+    const auto fresh = calls();
+    Check(fresh > 0);
+    const auto checked = std::get<CheckedNormalControl>(CheckedNormalControl::Build(graph));
+    {
+      ScopedNormalPlans proof(nullptr, &checked);
+      Check(ScopedNormalPlans::SelectionControl(graph) == &checked.Plan());
+      auto distinct = graph;
+      Check(ScopedNormalPlans::SelectionControl(distinct) == nullptr);
+      Check(calls() < fresh);
+    }
+    const std::array demands{ControlScopeDemand{{0}, {0}}};
+    const auto scoped = std::get<CheckedNormalControl>(CheckedNormalControl::Build(graph, {}, demands));
+    const ScopedNormalPlans proof(nullptr, &scoped);
+    Check(ScopedNormalPlans::SelectionControl(graph) == nullptr);
+    Check(calls() == fresh);
+  }
   FunctionSyntax syntax{}; syntax.identity = identity; syntax.method = {7};
   syntax.callable = CallableKind::kFunction; syntax.strictness = Strictness::kStrict;
   syntax.names = {u"value"}; syntax.parameters.push_back({NameId{0}, NameEvidence::kDebugRange});
