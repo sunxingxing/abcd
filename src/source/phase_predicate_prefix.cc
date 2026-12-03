@@ -150,7 +150,8 @@ OpId PhasePredicateExecutionRoot(const ValueProgram& graph, const EvaluationPlan
 static PhasePredicatePrefixes IndexPhasePredicate(const analysis::ValueProgram& graph,
     const EvaluationPlan& plan, std::span<const OpId> roots, TreeCheckBudget& budget,
     std::span<const SelectionRegion> regions, const ReferenceArguments* arguments,
-    std::optional<std::span<std::optional<OpId>>> owners, PhasePredicateOwnerIndex retain) {
+    std::optional<std::span<std::optional<OpId>>> owners, PhasePredicateOwnerIndex retain,
+    const DominatorTree* admitted_dominators) {
   Require(roots.size() == graph.ops.size());
   RequireTree(graph.uses.size() <= UINT32_MAX && graph.ops.size() <= UINT32_MAX,
       TreeStructureError::kResourceLimit);
@@ -167,6 +168,7 @@ static PhasePredicatePrefixes IndexPhasePredicate(const analysis::ValueProgram& 
         result.owners.capacity() * sizeof(result.owners.front());
   };
   const auto before = budget.ActiveBytes();
+  std::size_t retained_order_bytes = 0;
   {
     std::vector<OpId> destinations;
     std::vector<ExecutionAnchor> anchors;
@@ -489,8 +491,11 @@ static PhasePredicatePrefixes IndexPhasePredicate(const analysis::ValueProgram& 
         throw EvaluationError::kInvalidGraph;
       }
       result.order = std::get<EffectOrder>(std::move(built));
+      retained_order_bytes = result.order.RetainedBytes();
+      if (admitted_dominators && result.order->shared_dominators.get() == admitted_dominators)
+        retained_order_bytes -= result.order->shared_dominator_bytes;
       budget.Admit(result.order.allocated_bytes, 1); budget.Step(result.order.work);
-      budget.Release(result.order.allocated_bytes - result.order.RetainedBytes());
+      budget.Release(result.order.allocated_bytes - retained_order_bytes);
       budget.Array(result.operations, count);
       std::vector<std::uint32_t> cursors; budget.Array(cursors, graph.ops.size());
       std::uint32_t offset = 0;
@@ -513,13 +518,14 @@ static PhasePredicatePrefixes IndexPhasePredicate(const analysis::ValueProgram& 
     }
   }
   // The prefix indexes and order certificate survive their scratch and anchors.
-  budget.Release(budget.ActiveBytes() - before - index_bytes() - result.order.RetainedBytes());
+  budget.Release(budget.ActiveBytes() - before - index_bytes() - retained_order_bytes);
   return result;
 }
 PhasePredicatePrefixes IndexPhasePredicatePrefixes(const ValueProgram& graph,
     const EvaluationPlan& plan, std::span<const OpId> roots, TreeCheckBudget& budget,
-    std::span<const SelectionRegion> regions, const ReferenceArguments* arguments, PhasePredicateOwnerIndex retain) {
-  return IndexPhasePredicate(graph, plan, roots, budget, regions, arguments, std::nullopt, retain);
+    std::span<const SelectionRegion> regions, const ReferenceArguments* arguments, PhasePredicateOwnerIndex retain,
+    const DominatorTree* admitted_dominators) {
+  return IndexPhasePredicate(graph, plan, roots, budget, regions, arguments, std::nullopt, retain, admitted_dominators);
 }
 void IndexPhasePredicateOwners(const ValueProgram& graph, const EvaluationPlan& plan,
     std::span<const OpId> roots, std::span<std::optional<OpId>> owners,
@@ -528,6 +534,6 @@ void IndexPhasePredicateOwners(const ValueProgram& graph, const EvaluationPlan& 
   // Discovery only proposes which operation belongs to each branch. The
   // operand proof independently establishes its effect order and catch.
   static_cast<void>(IndexPhasePredicate(graph, plan, roots, budget, regions, nullptr, owners,
-      PhasePredicateOwnerIndex::kDiscard));
+      PhasePredicateOwnerIndex::kDiscard, nullptr));
 }
 }  // namespace abcd::source

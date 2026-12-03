@@ -819,6 +819,17 @@ std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain =
   auto built = BuildPhasedEvaluationPlan(graph, conditional ? condition_budget : SemanticBudget{}, IncomingCells::kReject);
   test::Check(std::holds_alternative<EvaluationPlan>(built));
   const auto evaluation = std::get<EvaluationPlan>(std::move(built));
+  // Most operations never refuse a call route. A successful evaluation plan
+  // should only retain diagnostic rows for the actual refusals.
+  test::Check(evaluation.call_route_refusals.size() < graph.ops.size());
+  for (std::size_t i = 1; i < evaluation.call_route_refusals.size(); ++i)
+    test::Check(evaluation.call_route_refusals[i - 1].call < evaluation.call_route_refusals[i].call);
+  if (variant == Variant::kMixedEscape || variant == Variant::kForeignAfterJoin) {
+    const auto gate = variant == Variant::kMixedEscape ? CallRouteGate::kScope : CallRouteGate::kLaterEvent;
+    test::Check(std::ranges::count_if(evaluation.call_route_refusals, [&](const CallRouteNote& note) {
+      return note.refusal.gate == gate && note.refusal.at && note.refusal.at_kind;
+    }) == 1);
+  }
   if (conditional) {
     const bool accepted = span || variant == Variant::kCondition || variant == Variant::kConditionCopies ||
         variant == Variant::kMixedCondition || variant == Variant::kMixedCopies || variant == Variant::kMixedSplit;
