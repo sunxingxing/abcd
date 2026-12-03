@@ -5,6 +5,28 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内 modules.abc · PLDEvent 的预先求值实参（2026-12-04）
+
+- `10073869` 已完整恢复。方法 `10074532` 保留 PC 220 原成员读取和 PC 493 调用。
+  先于成员读取汇合的值沿用原 SSA 来边赋值，数组元素内部的 tested-and-kept 选择
+  由原调用区间复验。独立保存的候选继续走既有局部证明。
+  [共性审计](shape-restrictions-audit.md#2026-12-04-成员查找之前已求值的联合选择)。
+- 11,337 字节源码与此前完整产物逐字节一致。
+  [真样哈希](../../../artifacts/decompile/repo-order-after-launcher/PLDEvent-historical-parity.json)。
+  O0/O2 的数组和对象复现完整恢复，新增 286 组 Node 行为对照通过。11 项定向
+  CTest 中 9 项通过，`logical_regions_test` 和 `logical_reference_routes_test`
+  的相同断言失败已在 `a5cb65c47` 逻辑实现上复现。本轮也更新了本地联合选择
+  回归中已移除的数据字段，四档编译夹具均通过。
+  [定向测试](../../../artifacts/decompile/repo-order-after-launcher/PLDEvent-ctest-final.log)。
+- [8 worker 整包对照](../../../artifacts/decompile/repo-order-after-launcher/PLDEvent-full-compare-final.log)
+  覆盖 13,974 条记录。只有 `10073869` 从拒绝转为完整。原 13,962 份完整源码、
+  1 份部分源码、两套位置映射及声明和元数据逐字节一致。候选完整 13,963、
+  部分 1、仅结构 9、拒绝 1。整包单轮墙钟 54.778 → 58.800 秒，峰值 RSS
+  599,719,936 → 627,294,208 字节。源码投影 618,287 → 618,335，
+  关闭求解 6,235 和完成端口求解 488 次均一致。
+- `14947164` `DebugUtils` 仍在方法 `14948239` 的控制放置处拒绝。
+  `9703209` `AIXDecisionCloudFeatureAction` 保持原有部分源码。
+
 ## 启动器 DeleteNotificationMaintenance · 异常交叠与嵌套关闭（2026-12-04）
 
 - 记录 `6163416` 已完整恢复。方法 `6163823` 的区域 4 从 PC 180
