@@ -882,42 +882,66 @@ std::vector<std::optional<LiteralReferenceView>> IndexLiteralReferences(
   return result;
 }
 
+static std::size_t ObjectColumnsBytes(const ObjectOperands& objects) {
+  const auto bytes = [](const auto& values) { return values.capacity() * sizeof(values.front()); };
+  return bytes(objects.ends) + bytes(objects.operands) + bytes(objects.members) +
+      bytes(objects.arguments) + bytes(objects.throwers) + bytes(objects.phi_arms);
+}
+static std::size_t LeafBytes(const std::pmr::vector<OpId>* leaves) {
+  return leaves ? leaves->capacity() * sizeof(OpId) : 0;
+}
+
 static bool PublishObjects(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
     std::span<const std::pair<OpId, OpId>> required, std::span<const std::uint32_t> member_arguments = {},
     std::pmr::vector<OpId>* immediate_leaves = nullptr) {
-  auto objects = Objects(graph, plan, budget, ObjectMode::kDiscover, member_arguments, required, immediate_leaves);
-  auto& selected = objects.ends;
-  for (const auto& [allocation, last] : required) {
-    budget.Step();
-    if (selected.empty() || selected[allocation.value] != last) return false;
-  }
-  bool any = false;
-  for (const auto& object : selected) { budget.Step(); any |= object.has_value(); }
-  if (!any) return true;
-  for (const auto& object : plan.literals->objects) {
-    budget.Step(); if (!selected[object.allocation.value]) continue;
-    for (std::uint32_t p = 0; p < object.count; ++p) {
-      budget.Step(); const auto id = plan.literals->definitions[object.first + p];
-      plan.operations[id.value] = {EvaluationKind::kInitializer, {}, {}};
-    }
-    if (const auto input = objects.operands[object.allocation.value]) {
-      const auto kind = graph.uses[input->value].role == OperandRole::kPhiInput
-          ? EvaluationKind::kPhiInput : EvaluationKind::kInline;
-      plan.operations[object.allocation.value] = {kind, input, {}};
-    }
-    else if (PhasedLiteralOperand(graph, plan, object.allocation))
-      plan.operations[object.allocation.value] = {EvaluationKind::kRoot, {}, TemporaryReason::kMultipleUses};
-  }
-  plan.logical_objects = std::move(selected);
-  if (!objects.phi_arms.empty()) {
-    for (const auto& arm : objects.phi_arms) {
+  const auto before = budget.ActiveBytes();
+  const auto before_leaves = LeafBytes(immediate_leaves);
+  std::size_t released = 0;
+  const auto accepted = [&] {
+    auto objects = Objects(graph, plan, budget, ObjectMode::kDiscover, member_arguments, required, immediate_leaves);
+    auto& selected = objects.ends;
+    released = ObjectColumnsBytes(objects);
+    // Objects has dropped its effect, corridor, and dependency checks.
+    // Keep its returned columns and the caller's live immediate leaves.
+    const auto leaves = LeafBytes(immediate_leaves) - before_leaves;
+    budget.Release(budget.ActiveBytes() - before - released - leaves);
+    for (const auto& [allocation, last] : required) {
       budget.Step();
-      plan.operations[arm.allocation.value] = {EvaluationKind::kPhiInput, arm.input, {}};
+      if (selected.empty() || selected[allocation.value] != last) return false;
     }
-    if (!RefreshPhaseSelectionExecutions(graph, plan, budget, true, objects.phi_arms))
-      for (const auto& arm : objects.phi_arms) plan.operations[arm.allocation.value] = arm.original;
-  }
-  return true;
+    bool any = false;
+    for (const auto& object : selected) { budget.Step(); any |= object.has_value(); }
+    if (!any) return true;
+    for (const auto& object : plan.literals->objects) {
+      budget.Step(); if (!selected[object.allocation.value]) continue;
+      for (std::uint32_t p = 0; p < object.count; ++p) {
+        budget.Step(); const auto id = plan.literals->definitions[object.first + p];
+        plan.operations[id.value] = {EvaluationKind::kInitializer, {}, {}};
+      }
+      if (const auto input = objects.operands[object.allocation.value]) {
+        const auto kind = graph.uses[input->value].role == OperandRole::kPhiInput
+            ? EvaluationKind::kPhiInput : EvaluationKind::kInline;
+        plan.operations[object.allocation.value] = {kind, input, {}};
+      }
+      else if (PhasedLiteralOperand(graph, plan, object.allocation))
+        plan.operations[object.allocation.value] = {EvaluationKind::kRoot, {}, TemporaryReason::kMultipleUses};
+    }
+    released -= selected.capacity() * sizeof(selected.front());
+    plan.logical_objects = std::move(selected);
+    if (!objects.phi_arms.empty()) {
+      for (const auto& arm : objects.phi_arms) {
+        budget.Step();
+        plan.operations[arm.allocation.value] = {EvaluationKind::kPhiInput, arm.input, {}};
+      }
+      if (!RefreshPhaseSelectionExecutions(graph, plan, budget, true, objects.phi_arms))
+        for (const auto& arm : objects.phi_arms) plan.operations[arm.allocation.value] = arm.original;
+    }
+    return true;
+  }();
+  // The selected ends have transferred to the plan. Other discovery columns
+  // are destroyed, even when no candidate committed.
+  budget.Release(released);
+  return accepted;
 }
 bool PublishStagedObjectOperands(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
     std::span<const std::pair<OpId, OpId>> required, std::pmr::vector<OpId>* immediate_leaves) {

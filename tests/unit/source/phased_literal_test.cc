@@ -1,4 +1,6 @@
 #include "../../../src/source/literal_event_view.h"
+#include "../../../src/source/literal_reference_view.h"
+#include "../../../src/source/recovery_scratch.h"
 #include "../../../src/analysis/phased_value_import.h"
 #include "../../../src/analysis/value_edits.h"
 #include "../../../src/analysis/value_flow.h"
@@ -26,6 +28,44 @@ using namespace abcd;
 using namespace abcd::analysis;
 using namespace abcd::source;
 bool check_event_view = false;
+bool check_object_scratch = false;
+
+void CheckObjectSearchStorage(const ValueProgram& graph, const EvaluationPlan& evaluation) {
+  const auto& object = evaluation.literals->objects.front();
+  const auto last = evaluation.logical_objects[object.allocation.value];
+  test::Check(last && *last != object.allocation);
+  const auto run = [&](OpId required_last, SemanticBudget allowance, bool valid) {
+    auto plan = evaluation;
+    TreeCheckBudget budget(allowance);
+    RecoveryScratch scratch(budget);
+    std::pmr::vector<OpId> immediate_leaves{&scratch};
+    immediate_leaves.push_back(object.allocation);
+    const auto before = budget.ActiveBytes();
+    const std::pair<OpId, OpId> required{object.allocation, required_last};
+    const auto accepted = PublishStagedObjectOperands(graph, plan, budget,
+        std::span{&required, 1}, &immediate_leaves);
+    test::Check(accepted == valid);
+    test::Check(immediate_leaves.front() == object.allocation);
+    const auto leaf_bytes = immediate_leaves.capacity() * sizeof(OpId);
+    const auto owned = accepted ? plan.logical_objects.capacity() * sizeof(plan.logical_objects.front()) : 0;
+    test::Check(budget.ActiveBytes() == leaf_bytes + owned && leaf_bytes >= before);
+    test::Check(budget.Bytes() > budget.ActiveBytes() && budget.Work() != 0);
+    test::Check(plan.operations == evaluation.operations && plan.logical_objects == evaluation.logical_objects);
+    return SemanticBudget{budget.Bytes(), budget.Work()};
+  };
+  const auto exact = run(*last, {}, true);
+  run(*last, exact, true);
+  run(object.allocation, {}, false);
+  try {
+    run(*last, {exact.bytes - 1, exact.work}, true);
+    test::Check(false);
+  } catch (TreeStructureError error) {
+    test::Check(error == TreeStructureError::kResourceLimit);
+  } catch (EvaluationError error) {
+    test::Check(error == EvaluationError::kResourceLimit);
+  }
+}
+
 enum class Shape {
   kAllPath, kAllPathArray, kAllPathBypass, kAllPathBarrier, kAllPathLoop, kAllPathCatchObserve,
   kStagedRead, kStagedReadBarrier, kStagedSelectionBarrier, kStagedSelectionUnary, kStagedSelectionAlias, kStagedLateSnapshot,
@@ -454,6 +494,7 @@ std::uint64_t Run(abc::ProfileId profile, Shape shape = Shape::kReturn,
   }
   test::Check(std::holds_alternative<EvaluationPlan>(result));
   const auto& evaluation = std::get<EvaluationPlan>(result);
+  if (check_object_scratch) CheckObjectSearchStorage(graph, evaluation);
   if (early_key) {
     const auto read = std::find_if(graph.ops.begin(), graph.ops.end(), [](const auto& op) {
       return std::holds_alternative<ValuePropertyRead>(op.operation);
@@ -810,6 +851,12 @@ std::uint64_t Run(abc::ProfileId profile, Shape shape = Shape::kReturn,
 }
 }  // namespace
 int main(int argc, char** argv) {
+  if (argc == 2 && std::string_view(argv[1]) == "--object-search-storage") {
+    check_object_scratch = true;
+    for (const auto copies : {1U, 200U, 201U, 400U, 800U})
+      Run(abc::ProfileId::kDynamic1206, Shape::kStagedSelection, copies, 2);
+    return 0;
+  }
   if (argc == 2 && std::string_view(argv[1]) == "--event-view") {
     check_event_view = true;
     for (const auto fields : {1U, 200U, 201U, 400U, 800U}) {
