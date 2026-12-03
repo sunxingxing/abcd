@@ -462,9 +462,44 @@ async function testLiteralReferences() {
   console.log('Literal member arguments: 320 behavior comparisons passed');
 }
 
+async function checkBufferedMemberSpread() {
+  const variants = {
+    getter: 'host.send(2, host.n, ...(items ?? []))',
+    arithmetic: 'host.send(2, host.n - 2, ...(items ?? []))',
+    twoSpreads: 'host.send(2, host.one(), ...(items ?? []), ...tail)',
+    suffix: 'host.send(2, host.one(), ...(items ?? []), host.n)',
+    unbuffered: 'host.send(host.one(), host.n, ...(items ?? []))',
+  };
+  const faults = [null, 'get original', 'get replacement', 'one', 'n',
+    'first iterator', 'first next', 'first done', 'first value',
+    'tail iterator', 'tail next', 'tail done', 'tail value', 'call original', 'call replacement'];
+  let comparisons = 0;
+  for (const [name, expression] of Object.entries(variants)) {
+    const label = `buffered-member-${name}`;
+    const source = join(directory, `${label}.mjs`);
+    writeFileSync(source, `export function run(items, tail, host) { return ${expression}; }`);
+    const original = (await import(pathToFileURL(source))).run;
+    for (const api of [17, 24]) for (const level of [0, 2]) {
+      const emitted = await decompile(source, label, level, api);
+      for (const mode of ['iterable', 'undefined', 'null']) {
+        const supply = run => (items, tail, host) =>
+          run(mode === 'iterable' ? items : mode === 'null' ? null : undefined, tail, host);
+        for (const replace of [false, true]) for (const fault of faults) {
+          assert.deepEqual(observeNestedObject(supply(emitted), false, fault, replace),
+            observeNestedObject(supply(original), false, fault, replace),
+            `${label}-${api}-O${level}/${mode}/${replace}/${fault}`);
+          ++comparisons;
+        }
+      }
+    }
+  }
+  console.log(`Buffered member spreads: ${comparisons} behavior comparisons passed`);
+}
+
 try {
   await testLiteralReferences();
   await checkArrayPredicateContinuations();
+  await checkBufferedMemberSpread();
   const lateSpreads = {
     twoOptionalSpreads: '[...input.state?.first, ...input.state?.first?.second]',
     multipleLateSpreads: '[...items, ...input.state?.first?.second, ...(input.list ?? other), ...input.state?.first]',

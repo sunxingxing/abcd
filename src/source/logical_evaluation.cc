@@ -1829,13 +1829,14 @@ class Domain {
     const auto& op = graph_.ops[id.value];
     auto& prefix = intervals_[array.value];
     if (id == array) {
-      // The private allocation can move across its own operands when
-      // resource failures are outside the source contract. Leave language
-      // exceptions and any other observable allocation effect ordered.
-      const auto count = kSourceResourceFailures == ResourceFailureScope::kExcluded &&
-          op.normal == LanguageEffect::kAllocation &&
-          op.before_throw == LanguageEffect::kNone &&
-          op.exceptional == ExceptionalCompletion::kImpossible ? 0 : Events(op, plan_.operations[id.value]);
+      // ArrayInitialization has checked the buffered prefix against the
+      // descriptor. Use the same resource-only rule as allocation motion
+      // when replaying the private array's original argument evaluations.
+      const bool resource_only = (op.normal == LanguageEffect::kAllocation &&
+          op.before_throw == LanguageEffect::kNone && op.exceptional == ExceptionalCompletion::kImpossible) ||
+          BufferedArrayAllocationOnly(op);
+      const auto count = kSourceResourceFailures == ResourceFailureScope::kExcluded && resource_only
+          ? 0 : Events(op, plan_.operations[id.value]);
       serial += count;
       prefix = {count, serial};
       return {true, {}};

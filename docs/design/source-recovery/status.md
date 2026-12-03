@@ -5,6 +5,29 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内第 20 个动态 ABC · l48 的缓冲展开实参（2026-12-04）
+
+- `1154867` 和 `3050659` 完整恢复。方法 `1160514` 在 PC 95 被拒的
+  实参区间漏用了缓冲数组分配的资源语义。复验现在共用数组移动的
+  `BufferedArrayAllocationOnly`，保留成员读取、普通参数、展开和调用的原顺序。
+  [共性审计](shape-restrictions-audit.md#2026-12-04-缓冲数组展开实参的资源分配)。
+- [7 项定向 CTest](../../../artifacts/decompile/repo-order-after-ease-function/l48-ctest.log)
+  全通过。新增 1,800 组 SDK 编译后源码与原源码的 Node 测试，覆盖
+  缓冲前缀、无缓冲前缀、后续参数和多次展开，以及迭代和调用异常。
+- [8 worker 整文件对照](../../../artifacts/decompile/repo-order-after-ease-function/l48-compare-17d18368edaa52caed0653505387e5c2.log)
+  的 3,205 条记录现为 3,074 完整、125 仅结构、6 拒绝。此前 3,072 份源码
+  及其位置映射、全部声明和元数据逐字节一致。单轮耗时 6.967 → 6.902 秒，
+  峰值 RSS 188,235,776 → 194,379,776 字节。关闭求解 490 次、完成端口
+  求解 40 次一致。[选区](../../../artifacts/decompile/repo-order-after-ease-function/l48-selected.log)
+  复现整包增加的全部 384 次源码投影。
+- [8 worker modules.abc 整包](../../../artifacts/decompile/repo-order-after-ease-function/l48-compare-modules.log)
+  的 13,965 份源码和位置映射以及全部声明、元数据逐字节一致。源码投影
+  618,532、关闭求解 6,235、完成端口求解 488 次均一致。墙钟
+  54.622 → 54.769 秒，峰值 RSS 589,283,328 → 592,887,808 字节。
+- 下一条拒绝为 `1316461/u52`，方法 `1320087`。缺省参数在写入捕获槽前
+  构造带缓冲字段和动态数组字段的对象，当前捕获参数证明在该初始化表达式拒绝。
+  [原始字节码](../../../artifacts/decompile/repo-order-after-ease-function/u52-1320087.asm)。
+
 ## 仓内第 20 个动态 ABC · f59 的字面量逻辑左值（2026-12-04）
 
 - `1128366` 和 `2828130` 完整恢复。字面量的纯测试及保留边现在由同一个
