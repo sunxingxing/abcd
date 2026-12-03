@@ -5,6 +5,39 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内 3210827 · 边验证的临时索引寿命（2026-12-03）
+
+- `TreeEdgeFlow` 的 phi 边、throw/catch 和阶段归属列只由当前
+  校验器消费；声明、赋值状态只活到 `FlowCheck` 结束。两者复用
+  `RecoveryScratch`，归还实际已经销毁的容量。发布的 `TreeFlow`
+  只保留原有校验后的对应关系。预算仍覆盖校验期间真实重叠的峰值，
+  工作与所有边的独立核对不变。
+- `tree_edge_scratch_test` 在 0/1/200/201/400/800 档核对作用域末
+  的费用和历史峰值。精确额度通过，减少一字节失败并返还已销毁的索引。
+  字段暂存的语义正反例通过，`decision_edge_copies_test` 与
+  `phi_copies_test` 通过。
+- 实样 3213140 构造原始流之前的账从 827,106 降到 681,583 字节。
+  一段峰值因 allocator 结构增加 128 字节。此前家族成员也释放同类
+  临时列，当前方法起始构树额度增加 726,161 字节。209 条独立原始
+  输入见证及其索引已验证，203 次带 UseId 的观察来自 180 个唯一
+  用点。8 worker 的 8 条定向清单不变，只有首次达到的源投影多一次。
+  当前还在 3213140，第一处拒绝已移到 862,699 字节额度下的
+  `VerifyInitialForOfRecovery`；这个初次投影尚待继续定位。
+  [定向前后](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/grid-layout-edge-scratch-comparison.json) ·
+  [阶段明细](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/insert-grid-layout-edge-scratch-trace.log) ·
+  [固定测试](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/tree-edge-scratch-tests.log)
+- 主线 8 worker 对照 6,779 条记录，6,692 份既有源码及对应两类位置逐字节
+  一致。仓内 `page.abc` 的 5,731 条用时 60.559 → 60.673 秒，峰值 RSS
+  306,102,272 → 311,132,160 字节。单独选择 3210827 复现整包新增的一次
+  源图投影。另一个独立选区 5081953 的方法 5090767 从字面量构造额度推进到
+  投影额度，复现另外五次效果顺序检查。这两条的记录状态保持拒绝。
+- 主线三个定向测试通过。默认 `exception_copies_test` 的既有精确额度
+  断言失败，使用 f911417e3 的测试源码、ba8b6725e 库及 f911417e3 唯一改动
+  的对象文件重链，在同一表达式重放断言复现。
+  [主线配对](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-edge-scratch-f911417e/summary.json)
+  · [另一个额度推进对照](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-edge-scratch-f911417e/secondary-budget/diagnostic-pair.json)
+  · [默认测试基线](../../../artifacts/build/rdb-task-pool-control/f911-exception-copies-baseline.log)
+
 ## 外部 f1080 · 同时重放捕获读取守卫和嵌套调用（2026-12-03）
 
 - 记录 80838 的 `getMetadata` 在捕获变量 TAG 读取后，依次用八次

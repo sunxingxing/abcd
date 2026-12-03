@@ -12,36 +12,36 @@ void Require(bool condition, TreeFlowError error) { if (!condition) throw error;
 
 TreeEdgeFlow::TreeEdgeFlow(const analysis::ValueProgram& graph,
     const EvaluationPlan& evaluation, const FunctionTree& tree, TreeFlow& flow,
-    std::vector<std::uint8_t>& declared, std::vector<std::uint8_t>& assigned,
+    std::span<std::uint8_t> declared, std::span<std::uint8_t> assigned,
     TreeCheckBudget& budget, const CompletionTreeView& sequences,
     const ForOfEmissionView* iteration, const ForInEmissionView* enumeration)
     : graph_(graph), evaluation_(evaluation), tree_(tree), sequences_(sequences), flow_(flow),
       declared_(declared), assigned_(assigned), budget_(budget), iteration_(iteration), enumeration_(enumeration) {
   if (enumeration_) {
     budget.Array(flow.forwarded_stage_assignments, enumeration_->stages.assignments.size());
-    budget.Array(embedded_forwarding_, enumeration_->stages.before.size());
+    ScratchArray(embedded_forwarding_, enumeration_->stages.before.size());
     budget.Array(flow.enumeration_step_assignments, enumeration_->step_stages.assignment_count);
   }
   if (iteration_) budget.Array(flow.for_of->step_assignments, iteration_->step_stages.assignment_count);
   if (iteration_ && !iteration_->close_stages.before.empty()) {
     budget.Array(flow.close_assignments, iteration_->close_stages.assignments.size());
-    budget.Array(close_staged_, iteration_->close_stages.entries.size());
-    budget.Array(embedded_closes_, iteration_->close_stages.entries.size());
+    ScratchArray(close_staged_, iteration_->close_stages.entries.size());
+    ScratchArray(embedded_closes_, iteration_->close_stages.entries.size());
   }
   budget.Array(flow.shared_stages, evaluation.exception_emission.assignments.size());
-  budget.Array(shared_staged_, evaluation.exception_emission.groups.size());
-  budget.Array(embedded_staged_, evaluation.exception_emission.groups.size());
+  ScratchArray(shared_staged_, evaluation.exception_emission.groups.size());
+  ScratchArray(embedded_staged_, evaluation.exception_emission.groups.size());
   if (!evaluation.phis) return;
   budget.Array(flow.phis, graph.values.size());
-  budget.Array(bundles_, graph.edges.size());
+  ScratchArray(bundles_, graph.edges.size());
   budget.Array(flow.copies, evaluation.phis->bundles.size());
-  budget.Array(visited_, evaluation.phis->bundles.size());
+  ScratchArray(visited_, evaluation.phis->bundles.size());
   if (evaluation.exceptions) {
-    budget.Array(throws_, graph.ops.size());
-    budget.Array(catches_, graph.blocks.size());
+    ScratchArray(throws_, graph.ops.size());
+    ScratchArray(catches_, graph.blocks.size());
     budget.Array(flow.catch_slots, evaluation.exceptions->slots.size());
     budget.Array(flow.catch_commits, evaluation.exceptions->commits.size());
-    budget.Array(committed_, evaluation.exceptions->commits.size());
+    ScratchArray(committed_, evaluation.exceptions->commits.size());
     for (std::size_t i = 0; i < evaluation.exceptions->commits.size(); ++i) {
       budget.Step();
       const auto& commit = evaluation.exceptions->commits[i];
@@ -461,9 +461,10 @@ void TreeEdgeFlow::EmbeddedStages(const std::function<void(analysis::OpId, ExprI
   if (embedded_forwarding_.empty() && close_staged_.empty() && emission.groups.empty() && std::none_of(throws_.begin(), throws_.end(), [&](const auto& local) {
         budget_.Step(); return local.has_value();
       })) return;
-  std::vector<std::optional<ExprId>> parents;
-  std::vector<std::uint8_t> repeated;
-  budget_.Array(parents, tree_.expressions.size()); budget_.Array(repeated, tree_.expressions.size());
+  std::pmr::vector<std::optional<ExprId>> parents{&scratch_};
+  std::pmr::vector<std::uint8_t> repeated{&scratch_};
+  ScratchArray(parents, tree_.expressions.size());
+  ScratchArray(repeated, tree_.expressions.size());
   if (flow_.staged_values.empty()) budget_.Array(flow_.staged_values, tree_.expressions.size());
   for (std::uint32_t i = 0; i < tree_.expressions.size(); ++i) {
     budget_.Step(); VisitExpressionChildren(tree_, tree_.expressions[i].expression, [&](ExprId child) {
@@ -473,11 +474,11 @@ void TreeEdgeFlow::EmbeddedStages(const std::function<void(analysis::OpId, ExprI
     });
   }
   bool staged_reference = false;
-  std::vector<const PhaseSelectionOperand*> invocation_stages;
+  std::pmr::vector<const PhaseSelectionOperand*> invocation_stages{&scratch_};
   for (const auto& selection : evaluation_.phase_selections) {
     budget_.Step();
     if (!selection.StagedCall()) continue;
-    if (invocation_stages.empty()) budget_.Array(invocation_stages, graph_.ops.size());
+    if (invocation_stages.empty()) ScratchArray(invocation_stages, graph_.ops.size());
     const auto operation = selection.Consumer();
     Require(!invocation_stages[operation.value], TreeFlowError::kPlacement);
     invocation_stages[operation.value] = &selection;

@@ -138,8 +138,8 @@ class FlowCheck {
       budget.Array(flow_.cells, evaluation.cells->cells.cells.size());
       budget.Array(flow_.cell_bindings, evaluation.cells->cells.cells.size());
     }
-    budget.Array(assigned_, tree.symbols.size());
-    budget.Array(declared_, tree.symbols.size());
+    ScratchArray(assigned_, tree.symbols.size());
+    ScratchArray(declared_, tree.symbols.size());
     ScratchArray(written_, tree.symbols.size());
     // Source parameter writes would invalidate an entry-bound SSA value.
     // One census covers all assignment/update occurrences, independent of CFG
@@ -3200,8 +3200,7 @@ class FlowCheck {
   std::pmr::vector<std::uint8_t> original_prefixes_{&scratch_};
   std::pmr::vector<std::uint8_t> decision_branches_{&scratch_};
   std::pmr::vector<std::optional<std::size_t>> placements_{&scratch_};
-  std::vector<std::uint8_t> assigned_;
-  std::vector<std::uint8_t> declared_;
+  std::pmr::vector<std::uint8_t> assigned_{&scratch_}, declared_{&scratch_};
   std::pmr::vector<std::uint8_t> written_{&scratch_};
   std::pmr::vector<TreeRegion> tasks_{&scratch_};
   std::pmr::vector<std::optional<StmtId>> loops_{&scratch_}, regions_{&scratch_};

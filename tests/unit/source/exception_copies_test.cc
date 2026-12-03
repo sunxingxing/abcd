@@ -113,6 +113,40 @@ void FieldStaging() {
     }
   }
 }
+void EdgeScratchLifetime(std::uint32_t count) {
+  ValueProgram graph;
+  graph.edges.resize(count);
+  graph.ops.resize(count);
+  graph.blocks.resize(count);
+  EvaluationPlan plan;
+  plan.phis.emplace();
+  plan.exceptions.emplace();
+  FunctionTree tree;
+  const auto verify = [&](SemanticBudget grant) {
+    TreeFlow flow;
+    TreeCheckBudget budget(grant);
+    CompletionTreeView sequences(tree, CompletionPlan{}, budget);
+    std::size_t live = 0;
+    bool admitted = false;
+    try {
+      TreeEdgeFlow checker(graph, plan, tree, flow, {}, {}, budget, sequences);
+      checker.Finish();
+      live = budget.ActiveBytes();
+      admitted = true;
+    } catch (TreeStructureError error) {
+      test::Check(error == TreeStructureError::kResourceLimit);
+    }
+    // No copy has an owner in this fixture. All checked indexes were scratch
+    // and must refund their live charge after either success or failed setup.
+    test::Check(budget.ActiveBytes() == 0);
+    if (admitted) test::Check(budget.Bytes() == live);
+    return std::pair{admitted, budget.Bytes()};
+  };
+  const auto [admitted, peak] = verify({});
+  test::Check(admitted && peak >= count * sizeof(std::optional<std::size_t>));
+  test::Check(verify({peak}).first);
+  if (peak) test::Check(!verify({peak - 1}).first);
+}
 std::uint64_t SnapshotVersions(std::uint32_t distance, bool intervening_write, bool bypass) {
   RecoveryFlow flow;
   const FlowPoint end{distance + 2}, repeat{distance + 3};
@@ -1293,6 +1327,11 @@ void LoopStepSnapshotCopies() {
 }
 }  // namespace
 int main(int argc, char** argv) {
+  if (argc == 2 && std::string_view(argv[1]) == "--edge-scratch") {
+    for (const auto count : {0U, 1U, 200U, 201U, 400U, 800U}) EdgeScratchLifetime(count);
+    FieldStaging();
+    return 0;
+  }
   if (argc == 2 && std::string_view(argv[1]) == "--loop-step-snapshot") {
     LoopStepSnapshotCopies();
     return 0;

@@ -1,7 +1,7 @@
 #ifndef ABCD_SOURCE_TREE_EDGE_FLOW_H_
 #define ABCD_SOURCE_TREE_EDGE_FLOW_H_
 
-#include "tree_checks.h"
+#include "recovery_scratch.h"
 #include "tree_flow.h"
 #include <functional>
 
@@ -15,8 +15,8 @@ struct ForOfExitCopies;
 class TreeEdgeFlow {
  public:
   TreeEdgeFlow(const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
-      const FunctionTree& tree, TreeFlow& flow, std::vector<std::uint8_t>& declared,
-      std::vector<std::uint8_t>& assigned, TreeCheckBudget& budget,
+      const FunctionTree& tree, TreeFlow& flow, std::span<std::uint8_t> declared,
+      std::span<std::uint8_t> assigned, TreeCheckBudget& budget,
       const CompletionTreeView& sequences, const ForOfEmissionView* iteration = nullptr,
       const ForInEmissionView* enumeration = nullptr);
   void Consume(analysis::IncomingKey incoming, const BlockStmt& block, std::uint32_t& child,
@@ -52,17 +52,24 @@ class TreeEdgeFlow {
   const FunctionTree& tree_;
   const CompletionTreeView& sequences_;
   TreeFlow& flow_;
-  std::vector<std::uint8_t>& declared_;
-  std::vector<std::uint8_t>& assigned_;
+  std::span<std::uint8_t> declared_;
+  std::span<std::uint8_t> assigned_;
   TreeCheckBudget& budget_;
   const ForOfEmissionView* iteration_;
   const ForInEmissionView* enumeration_;
-  std::vector<std::optional<std::size_t>> bundles_;
-  std::vector<std::uint8_t> visited_;
+  // Placement indexes die with this verifier. The published flow keeps only
+  // the checked correspondence, so return these bytes from its live charge.
+  RecoveryScratch scratch_{budget_};
+  template<class T> void ScratchArray(std::pmr::vector<T>& values, std::size_t count) {
+    budget_.Step(count);
+    values.resize(count);
+  }
+  std::pmr::vector<std::optional<std::size_t>> bundles_{&scratch_};
+  std::pmr::vector<std::uint8_t> visited_{&scratch_};
   std::optional<std::size_t> entry_;
-  std::vector<std::optional<std::size_t>> throws_, catches_;
-  std::vector<std::uint8_t> committed_, shared_staged_, embedded_staged_, close_staged_, embedded_closes_;
-  std::vector<std::uint8_t> embedded_forwarding_;
+  std::pmr::vector<std::optional<std::size_t>> throws_{&scratch_}, catches_{&scratch_};
+  std::pmr::vector<std::uint8_t> committed_{&scratch_}, shared_staged_{&scratch_}, embedded_staged_{&scratch_};
+  std::pmr::vector<std::uint8_t> close_staged_{&scratch_}, embedded_closes_{&scratch_}, embedded_forwarding_{&scratch_};
 };
 }  // namespace abcd::source
 #endif
