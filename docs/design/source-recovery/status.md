@@ -5,6 +5,54 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内 3210827 · 嵌套路径借用原边和闭合选择（2026-12-03）
+
+- `insertLayoutInfoNotExist` 3213843 在组合阶段再次发现嵌套选择。路径列为
+  760 个块各保留完整的可选路径，共申请 54,720 字节，剩余 45,385 字节。
+  探针每趟发现 15 条独立路径，49 个透明前驱可复用后继的同一事实。
+  初版独立池在高密度 Phi 输入下因扩容时旧、新缓冲共存而拒绝。
+- 用一个按需分配的定宽块列引用原有 Phi 入边或已闭合的选择。路径读取时
+  直接取原边、合流和选择的字段，不再分配或移动完整路径缓冲。透明前驱通过
+  原有的自身效果检查后继承后继路径。普通入边数、异常排除、父选择归属、
+  原边消费和循环继续遵守原验证，拓扑及搜索顺序保持一致。
+- 200/201/400/800 档覆盖空路径和每个来源都有独立 Phi 入边的密集路径。
+  同一测试对象在初版独立池上资源拒绝，在定宽索引上通过。1/200/201 档
+  同 Phi 的嵌套夹具核对精确入边、子选择和透明前缀。额外异常入边保留该路径，
+  额外正常入边和没有合流的环会使替代路径失去归属。既有组合反例继续通过。
+- 取 `5bb57317` 的正式选区复用旧侧，两组 8 worker 共 16 条状态、清单和
+  结构文件逐字节一致。SmartDock 效果顺序调用 339→342，投影、关闭入口及
+  完成端口保持原计数。SCB 全部计数一致。3213843 的实际下一处拒绝是
+  独立 `VerifyPhaseSelectionOperands` 的 `references` 列差 46 字节。
+- 主线复建后对照 `b29a6dabf` 的 8 worker 九组选区，共 6,795 条记录，全部
+  清单、6,692 份源码和两类位置映射逐字节一致。仓内 5,731 条整包
+  61.127→61.884 秒，RSS 309,280,768→319,569,920 字节，样本间无一致的
+  加速方向。整包阶段调用差异只有目标继续执行的三次效果顺序检查。
+  `phase_composition_test` 与两项独立 SDK 源码对照通过。
+  [主线统计](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-nested-path-owner-b29a6dabf/summary.json) ·
+  [主线逐字节对照](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-nested-path-owner-b29a6dabf/verified-parity.json)
+  [密集及归属回归](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/insert-layout-path-owner-retest.log) ·
+  [双选区对照](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/insert-layout-path-owner-comparison.json) ·
+  [独立复验容量](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/insert-layout-operand-replay.log)
+
+## 仓内 3210827 · 在筛选阶段前释放路径搜索列（2026-12-03）
+
+- `insertLayoutInfoNotExist` 3213843 的路径发现向筛选交付四个候选。
+  筛选只读候选和原分支，搜索的路径、输入、叶所有权、Phi 计数与遍历顺序
+  已结束。对 372 值、760 块、869 边的实样销毁五列后，活跃量少 80,592
+  字节，候选筛选前余量 78,866→159,458 字节，历史峰值仍为 195,849。
+  同一生命周期规则适用于普通臂、嵌套条件以及未找到候选的路径搜索。
+- 200/201/400/800 档保留调用方原有费用并核对工作区的真实峰。复用已有
+  `phase_composition_test` 的短路、等价复制、块拆分及外部效果反例。同一
+  测试对象用 `8f1bffda` 旧库重链在留存断言失败，候选通过。
+- 对 `8f1bffda` 的两个 8 worker 选区共 16 条，清单、结构文件和所有阶段
+  计数一致。第一趟的四个候选通过筛选。3213843 的实际拒绝仍出现在
+  `ComposePhaseExpressions` 发起的第二趟发现，路径列申请 54,720 字节，
+  剩 45,385 字节。后续需减小路径发现期间的重复存储，当前记录仍未完整。
+  [第一趟容量](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/insert-layout-nested-before.log) ·
+  [第二趟首个申请](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/insert-layout-next-alloc.log) ·
+  [双选区对照](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/insert-layout-path-release-comparison.json) ·
+  [同目标重链测试](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/insert-layout-path-release-build-tests.log)
+
 ## 仓内 5081953 · 正常流条件选择的事件所有权（2026-12-03）
 
 - `initFloatRectForLeftDock` 5091782 的候选图有 277 个操作、284 个值

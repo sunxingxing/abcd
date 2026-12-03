@@ -35,6 +35,10 @@ std::vector<SelectionRegion> NestedPhaseSelections(const ValueProgram& graph,
     std::size_t leaves = 1;
     std::optional<std::size_t> child;
   };
+  struct PhiPath { EdgeId edge; WorkBlockId tail; ValueId operand; bool inline_operand; };
+  struct SelectionPath { std::size_t region; std::size_t leaves; };
+  using PathOwner = std::variant<std::monostate, PhiPath, SelectionPath>;
+  static_assert(sizeof(PathOwner) < sizeof(std::optional<Path>));
   struct Visit { WorkBlockId block; std::uint32_t edge = 0; };
   enum class State : std::uint8_t { kUnseen, kActive, kDone };
   enum class ArgumentUse : std::uint8_t { kUnseen, kRejected, kOwned };
@@ -44,7 +48,7 @@ std::vector<SelectionRegion> NestedPhaseSelections(const ValueProgram& graph,
     const SelectionRegion* attached_prefix = nullptr;
     bool conflicting_prefix = false;
   };
-  std::vector<std::optional<Path>> paths;
+  std::vector<PathOwner> block_paths;
   std::vector<std::optional<UseId>> inputs;
   std::vector<std::optional<OpId>> leaf_parents;
   std::vector<PhiInputs> phi_inputs;
@@ -92,15 +96,34 @@ std::vector<SelectionRegion> NestedPhaseSelections(const ValueProgram& graph,
   // Only the postorder survives traversal. Path facts can use the allowance
   // after the DFS color and explicit stack have been destroyed.
   budget.Release(budget.ActiveBytes() - before_dfs);
-  budget.Array(paths, graph.blocks.size());
   std::vector<SelectionRegion> regions;
-  const auto owned_path = [&](EdgeId edge) -> std::optional<Path> {
+  const auto owned_path = [&](EdgeId edge) -> const PathOwner* {
     const auto target = graph.edges[edge.value].target;
     // Covering all phi inputs proves the join's values, not execution of
     // the deciding predicate. Another entry into an arm can bypass it.
     // Shared-arm discovery accounts for those entries as a single decision.
-    if (normal_incoming[target.value] != 1) return {};
-    return paths[target.value];
+    if (normal_incoming[target.value] != 1 || block_paths.empty()) return nullptr;
+    const auto& path = block_paths[target.value];
+    return std::holds_alternative<std::monostate>(path) ? nullptr : &path;
+  };
+  const auto save_path = [&](WorkBlockId block, PathOwner path) {
+    if (block_paths.empty()) budget.Array(block_paths, graph.blocks.size());
+    block_paths[block.value] = path;
+  };
+  const auto read_path = [&](const PathOwner& owner) -> Path {
+    // Path identities borrow the original incoming edge or the already
+    // discovered region. Restore its fields without replaying a path search.
+    if (const auto* leaf = std::get_if<PhiPath>(&owner)) {
+      const auto& edge = graph.edges[leaf->edge.value];
+      const auto& use = graph.uses[inputs[leaf->edge.value]->value];
+      const SelectionOperand operand = leaf->inline_operand ? SelectionOperand{leaf->operand} :
+          SelectionOperand{SelectionSnapshot{leaf->operand}};
+      return {std::get<ValueId>(use.owner), leaf->tail, edge.target, leaf->edge, operand};
+    }
+    const auto& selection = std::get<SelectionPath>(owner);
+    const auto& region = regions[selection.region];
+    return {region.merged, region.header, region.join, {}, SelectionChild{region.branch},
+        selection.leaves, selection.region};
   };
   const auto accepts = [&](WorkBlockId block, const Path& path) {
     const auto& range = graph.blocks[block.value];
@@ -173,7 +196,6 @@ std::vector<SelectionRegion> NestedPhaseSelections(const ValueProgram& graph,
     }
     if (!first) continue;
     if (!second) {
-      std::optional<Path> path;
       if (inputs[first->value]) {
         const auto& use = graph.uses[inputs[first->value]->value];
         const auto* merged = std::get_if<ValueId>(&use.owner);
@@ -181,13 +203,15 @@ std::vector<SelectionRegion> NestedPhaseSelections(const ValueProgram& graph,
         const auto* value = std::get_if<ValueId>(&operand);
         if (!merged || !value) continue;
         const auto* producer = std::get_if<OpResult>(&graph.values[value->value].origin);
-        SelectionOperand selected = SelectionSnapshot{*value};
-        if (producer && BeforeLogicalFusion(graph, plan, producer->op.value).kind == EvaluationKind::kPhiInput &&
-            plan.operations[producer->op.value].consumer == inputs[first->value]) selected = *value;
-        else if (!HasRetainedEvaluationValue(graph, plan, *value)) continue;
-        path = Path{*merged, block_id, graph.edges[first->value].target, first, selected};
-      } else path = owned_path(*first);
-      if (path && accepts(block_id, *path)) paths[block_id.value] = std::move(path);
+        const bool inline_operand = producer &&
+            BeforeLogicalFusion(graph, plan, producer->op.value).kind == EvaluationKind::kPhiInput &&
+            plan.operations[producer->op.value].consumer == inputs[first->value];
+        if (!inline_operand && !HasRetainedEvaluationValue(graph, plan, *value)) continue;
+        const PhiPath path{*first, block_id, *value, inline_operand};
+        if (accepts(block_id, read_path(path))) save_path(block_id, path);
+      } else if (const auto* path = owned_path(*first); path && accepts(block_id, read_path(*path))) {
+        block_paths[block_id.value] = *path;
+      }
       continue;
     }
     const auto& phase = graph.phases[block_id.value];
@@ -199,7 +223,10 @@ std::vector<SelectionRegion> NestedPhaseSelections(const ValueProgram& graph,
     // A branch edge straight into the join owns no block; it can only forward
     // an already available value, carried by that edge's own phi input.
     const auto arm_path = [&](EdgeId edge) -> std::optional<Path> {
-      if (!inputs[edge.value]) return owned_path(edge);
+      if (!inputs[edge.value]) {
+        const auto* path = owned_path(edge);
+        return path ? std::optional{read_path(*path)} : std::nullopt;
+      }
       const auto& use = graph.uses[inputs[edge.value]->value];
       const auto* merged = std::get_if<ValueId>(&use.owner);
       const auto operand = ResolveEvaluationOperand(plan, use.operand);
@@ -237,7 +264,7 @@ std::vector<SelectionRegion> NestedPhaseSelections(const ValueProgram& graph,
       }
     }
     budget.Array(region.conditions, 1); region.conditions[0] = {branch, true};
-    const Path closed{yes->value, block_id, yes->join, {}, SelectionChild{branch}, count, regions.size()};
+    const SelectionPath closed{regions.size(), count};
     // A phase-block index is dense. The much larger region rows are needed
     // only for discovered candidates. Child indices survive vector growth.
     if (regions.size() == regions.capacity()) {
@@ -248,13 +275,25 @@ std::vector<SelectionRegion> NestedPhaseSelections(const ValueProgram& graph,
       budget.Release(old * sizeof(SelectionRegion));
     }
     regions.push_back(std::move(region));
-    if (!accepts(block_id, closed)) { regions.pop_back(); continue; }
+    if (!accepts(block_id, read_path(closed))) { regions.pop_back(); continue; }
     for (const auto* arm : {&*yes, &*no}) {
       if (arm->child) regions[*arm->child].parent = branch;
       else if (arm->incoming) leaf_parents[arm->incoming->value] = branch;
     }
-    paths[block_id.value] = closed;
+    save_path(block_id, closed);
   }
+  // Retention below needs only the discovered regions. End the path search
+  // before allocating its replacement branch index, while keeping its peak.
+  const auto retire = [&]<class T>(std::vector<T>& column) {
+    const auto bytes = column.capacity() * sizeof(T);
+    std::vector<T>{}.swap(column);
+    budget.Release(bytes);
+  };
+  retire(block_paths);
+  retire(inputs);
+  retire(leaf_parents);
+  retire(phi_inputs);
+  retire(order);
   // Flat discovery remains the compatibility path. Return closed nested
   // families, retaining partial children solely under their actual parent.
   if (regions.empty()) return regions;

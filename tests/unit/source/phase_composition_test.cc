@@ -48,13 +48,129 @@ void SparseNestedSelectionStorage() {
     EvaluationPlan plan{};
     plan.flow = EvaluationFlow::kPhased;
     plan.phis.emplace();
-    // Dense path bookkeeping fits in the space previously reserved for even
-    // an empty region result. A longer transparent corridor adds no region.
-    TreeCheckBudget budget({count * sizeof(SelectionRegion)});
+    // The empty corridor needs the input/owner indexes, postorder and DFS
+    // worklists. It never needs a unique path observation for each block.
+    constexpr auto traversal_per_block = sizeof(std::optional<UseId>) + sizeof(std::optional<OpId>) +
+        2 * sizeof(WorkBlockId) + sizeof(std::uint32_t) + sizeof(std::uint8_t);
+    constexpr std::size_t prior_storage = sizeof(SelectionRegion);
+    TreeCheckBudget budget({count * traversal_per_block + prior_storage});
+    budget.Admit(prior_storage, 1);
     const ReferenceArguments references(graph, plan, budget);
     std::vector<std::uint32_t> normal_incoming(count, 1);
     normal_incoming.front() = 0;
+    const auto prior = budget.ActiveBytes();
     test::Check(NestedPhaseSelections(graph, plan, {}, normal_incoming, {}, {}, {}, references, budget).empty());
+    test::Check(budget.ActiveBytes() == prior && budget.Bytes() > prior);
+  }
+}
+void DenseNestedPathStorage() {
+  for (const std::uint32_t count : {200U, 201U, 400U, 800U}) {
+    ValueProgram graph;
+    graph.blocks.resize(count + 1);
+    graph.phases.resize(graph.blocks.size());
+    const WorkBlockId join{count};
+    constexpr ValueId parameter{0}, merged{1};
+    graph.values.push_back({EntryDefinition{ParameterEntry{0}}, ValueKinds::Language(), {}});
+    graph.values.push_back({PhiDefinition{join}, ValueKinds::Language(), {}});
+    EvaluationPlan plan{};
+    plan.flow = EvaluationFlow::kPhased;
+    plan.phis.emplace();
+    // Every source block proves its own original edge path into the Phi.
+    for (std::uint32_t i = 0; i < count; ++i) {
+      graph.blocks[i] = {{}, 0, {i}, 1};
+      graph.edges.push_back({{i}, join, FlowEdgeKind::kFallthrough, 0});
+      graph.uses.emplace_back(merged, OperandRole::kPhiInput, ReadPurpose::kOperand,
+          parameter, IncomingKey{EdgeId{i}});
+      plan.phis->bundles.push_back({EdgeId{i}, 0, 1, {{{merged, ValueOperand{parameter}}}}, UseId{i}});
+    }
+    std::vector<std::uint32_t> incoming(graph.blocks.size());
+    incoming.back() = count;
+    // Bound the measured peak by the fixed index widths and up to four
+    // machine words per block for all path-use coordinates.
+    constexpr auto max_path_owner_bytes = 4 * sizeof(std::size_t);
+    const auto limit = graph.blocks.size() * (max_path_owner_bytes + sizeof(WorkBlockId)) +
+        graph.edges.size() * (sizeof(std::optional<UseId>) + sizeof(std::optional<OpId>)) +
+        graph.values.size() * 4 * sizeof(std::size_t);
+    TreeCheckBudget budget({limit});
+    const ReferenceArguments references(graph, plan, budget);
+    const auto before = budget.ActiveBytes();
+    test::Check(NestedPhaseSelections(graph, plan, {}, incoming, {}, {}, {}, references, budget).empty());
+    test::Check(budget.ActiveBytes() == before && budget.Bytes() <= limit);
+  }
+}
+void NestedPathOwnership() {
+  constexpr WorkBlockId outer{0}, inner{1}, alternate{2}, left{3}, right{4}, join{5}, first{6};
+  constexpr OpId outer_test{0}, inner_test{1}, outer_branch{2}, inner_branch{3};
+  constexpr ValueId outer_condition{3}, inner_condition{4}, merged{5};
+  enum class ExtraEdge { kNone, kThrow, kEntry, kLoop };
+  for (const std::uint32_t length : {1U, 200U, 201U}) {
+    for (const auto extra : {ExtraEdge::kNone, ExtraEdge::kThrow, ExtraEdge::kEntry, ExtraEdge::kLoop}) {
+      ValueProgram graph;
+      graph.blocks.resize(first.value + length);
+      graph.phases.resize(graph.blocks.size());
+      graph.phases[outer.value] = {{}, {}, ExceptionPhase::kCommit, outer_branch};
+      graph.phases[inner.value] = {{}, {}, ExceptionPhase::kCommit, inner_branch};
+      graph.ops.resize(4);
+      graph.ops[outer_branch.value].operation = ValueBranch{UnaryOperator::kToBoolean};
+      graph.ops[outer_branch.value].first_use = UseId{0};
+      graph.ops[outer_branch.value].use_count = 1;
+      graph.ops[inner_branch.value].operation = ValueBranch{UnaryOperator::kToBoolean};
+      graph.ops[inner_branch.value].first_use = UseId{1};
+      graph.ops[inner_branch.value].use_count = 1;
+      for (std::uint32_t parameter = 0; parameter < 3; ++parameter)
+        graph.values.push_back({EntryDefinition{ParameterEntry{parameter}}, ValueKinds::Language(), {}});
+      graph.values.push_back({OpResult{outer_test, outer}, ValueKinds::Language(), {}});
+      graph.values.push_back({OpResult{inner_test, inner}, ValueKinds::Language(), {}});
+      graph.values.push_back({PhiDefinition{join}, ValueKinds::Language(), {}});
+      graph.uses.emplace_back(outer_branch, OperandRole::kCondition, ReadPurpose::kOperand, outer_condition);
+      graph.uses.emplace_back(inner_branch, OperandRole::kCondition, ReadPurpose::kOperand, inner_condition);
+      EvaluationPlan plan{};
+      plan.flow = EvaluationFlow::kPhased;
+      plan.operations.resize(graph.ops.size());
+      plan.phis.emplace();
+      std::vector<std::uint32_t> normal_incoming(graph.blocks.size());
+      const auto connect = [&](WorkBlockId from, WorkBlockId to,
+                               FlowEdgeKind kind = FlowEdgeKind::kFallthrough) {
+        auto& source = graph.blocks[from.value];
+        const EdgeId edge{static_cast<std::uint32_t>(graph.edges.size())};
+        if (!source.edge_count) source.first_edge = edge;
+        graph.edges.push_back({from, to, kind, source.edge_count++});
+        if (kind != FlowEdgeKind::kException) ++normal_incoming[to.value];
+        return edge;
+      };
+      const auto leave = [&](WorkBlockId from, ValueId value) {
+        const auto edge = connect(from, join);
+        const UseId use{static_cast<std::uint32_t>(graph.uses.size())};
+        graph.uses.emplace_back(merged, OperandRole::kPhiInput, ReadPurpose::kOperand, value, IncomingKey{edge});
+        plan.phis->bundles.push_back({edge, 0, 1, {{{merged, ValueOperand{value}}}}, use});
+        return edge;
+      };
+      connect(outer, first, FlowEdgeKind::kTaken); connect(outer, inner);
+      connect(inner, left, FlowEdgeKind::kTaken); connect(inner, right);
+      if (extra == ExtraEdge::kThrow || extra == ExtraEdge::kEntry)
+        connect(alternate, first, extra == ExtraEdge::kThrow ? FlowEdgeKind::kException : FlowEdgeKind::kFallthrough);
+      const auto left_edge = leave(left, {0}), right_edge = leave(right, {1});
+      const WorkBlockId last{first.value + length - 1};
+      for (auto block = first.value; block < last.value; ++block) connect({block}, {block + 1});
+      std::optional<EdgeId> final_edge;
+      if (extra == ExtraEdge::kLoop) connect(last, first);
+      else final_edge = leave(last, {2});
+      const std::array roots{outer_test, inner_test, outer_branch, inner_branch};
+      const std::array<std::uint8_t, roots.size()> staged{};
+      const std::array<std::optional<OpId>, roots.size()> prefixes{};
+      TreeCheckBudget budget({});
+      const ReferenceArguments references(graph, plan, budget);
+      const auto regions = NestedPhaseSelections(graph, plan, {}, normal_incoming, staged, roots,
+          prefixes, references, budget);
+      if (extra == ExtraEdge::kEntry || extra == ExtraEdge::kLoop) {
+        test::Check(regions.empty());
+        continue;
+      }
+      test::Check(regions.size() == 2 && regions[0].branch == inner_branch && regions[0].parent == outer_branch);
+      test::Check(regions[0].keep_input == left_edge && regions[0].evaluate_input == right_edge);
+      test::Check(regions[1].branch == outer_branch && regions[1].complete_phi && regions[1].keep_input == final_edge);
+      test::Check(std::get<SelectionChild>(regions[1].right).branch == inner_branch);
+    }
   }
 }
 void SelectionMeets() {
@@ -846,6 +962,8 @@ int main() {
   }
   SelectionScopeDomains();
   SparseNestedSelectionStorage();
+  DenseNestedPathStorage();
+  NestedPathOwnership();
   SelectionMeets();
   PredicateAncestry();
   BoundaryCounts();
