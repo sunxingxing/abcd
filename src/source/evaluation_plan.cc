@@ -1854,8 +1854,9 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
     // and checked placements; a second full evaluation attempt is unnecessary.
     left.work /= 2;
     TreeCheckBudget attempt(left);
+    auto result = RetainedArmTrial::kRefused;
     try {
-      TryRetainedCopyArms(graph, plan, attempt, missing.call, for_of, exception_regions, stage);
+      result = TryRetainedCopyArms(graph, plan, attempt, missing.call, for_of, exception_regions, stage);
     } catch (const EvaluationFailure&) {
       attempt.Step(attempt.Remaining().work);
     } catch (Error) {
@@ -1864,6 +1865,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
       attempt.Step(attempt.Remaining().work);
     }
     plan.work += attempt.Work() * 2;
+    return result;
   };
   const auto unresolved = first_missing(*existing);
   if (const auto* error = std::get_if<Error>(&unresolved)) return *error;
@@ -1885,6 +1887,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
   }
   left.bytes -= live;
 
+  std::optional<CatchPhiBindings> deferred_arms;
   for (const auto catch_bindings : {CatchPhiBindings::kPreserve, CatchPhiBindings::kReuse}) {
     // The retained catch binding is proved independently of aliases between
     // staged Before snapshots. Each route needs its own original premise.
@@ -1901,8 +1904,9 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
       // A single Reference can need both the dominating copies and its
       // retained arm. Finish that proof while this checked plan is live.
       const auto before = alternate->work;
-      extend_copy_arms(*alternate, *missing,
+      const auto trial = extend_copy_arms(*alternate, *missing,
           {left.bytes - alternate->allocated_bytes, left.work - before}, RetainedArmStage::kIndependent);
+      if (trial == RetainedArmTrial::kDeferred && !deferred_arms) deferred_arms = catch_bindings;
       spent += alternate->work - before;
       resolved = represented(*alternate, missing->call, missing->property);
     }
@@ -1930,6 +1934,34 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
     if (!exact) break;
   }
   extend_copy_arms(*existing, *missing, left);
+  // A valid native Reference cannot reach source with neither a member
+  // placement nor a guarded predicate. Only after the old alternatives have
+  // finished can its postponed alias trial replace their selected schedule.
+  if (!deferred_arms || receiver_uses != ReceiverUses::kMemberReference ||
+      !NeedsMemberReference(graph, *existing, missing->call) ||
+      MemberProperty(graph, *existing, missing->call) != missing->property ||
+      represented(*existing, missing->call, missing->property)) return current;
+  const analysis::SemanticBudget retry_budget{left.bytes, budget.work - existing->work};
+  std::uint64_t retry_work = 0;
+  // The earlier arena was released so the existing routes retained their
+  // memory allowance. Rebuild only this alias placement on the same graph.
+  auto retry = build_selected({retry_budget.bytes, retry_budget.work / 2}, ExceptionStageDomain::kUniform,
+      aliases.values, &retry_work, nullptr, *deferred_arms);
+  if (auto* alternate = std::get_if<EvaluationPlan>(&retry);
+      alternate && MemberProperty(graph, *alternate, missing->call) == missing->property &&
+      alternate->allocated_bytes <= retry_budget.bytes && alternate->work <= retry_budget.work) {
+    if (!represented(*alternate, missing->call, missing->property)) {
+      const auto before = alternate->work;
+      extend_copy_arms(*alternate, *missing,
+          {retry_budget.bytes - alternate->allocated_bytes, retry_budget.work - before});
+      retry_work += alternate->work - before;
+    }
+    if (represented(*alternate, missing->call, missing->property)) {
+      alternate->work += existing->work;
+      return retry;
+    }
+  }
+  existing->work += retry_work;
   return current;
 }
 }  // namespace abcd::source

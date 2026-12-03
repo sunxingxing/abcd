@@ -99,7 +99,10 @@ bool TryResultSavedSelections(const analysis::ValueProgram&, EvaluationPlan&, Tr
 // Extend an unresolved phased plan without replacing any sealed selection,
 // phi schedule, or snapshot correspondence.
 enum class RetainedArmStage : std::uint8_t { kAny, kIndependent };
-bool TryRetainedCopyArms(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&,
+// Deferred identifies a covered Reference that can be retried after the
+// original routes. Its speculative placements have been discarded.
+enum class RetainedArmTrial : std::uint8_t { kRefused, kDeferred, kPublished };
+RetainedArmTrial TryRetainedCopyArms(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&,
     analysis::OpId missing_call, const ForOfEvaluationInput*, const analysis::ExceptionRegions*,
     RetainedArmStage = RetainedArmStage::kAny);
 void VerifyPhaseSelectionOperands(const analysis::ValueProgram&, const EvaluationPlan&, TreeCheckBudget&);
