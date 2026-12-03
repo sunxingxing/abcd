@@ -1,9 +1,10 @@
 #include "original_flow.h"
 #include "concurrent_async.h"
+#include "original_inputs.h"
 #include "tree_flow.h"
 #include "recovery_scratch.h"
 #include <algorithm>
-#include <limits>
+#include <bit>
 #include <type_traits>
 namespace abcd::source {
 void OriginalIteratorStorage::Emplace(TreeCheckBudget& budget) {
@@ -41,6 +42,7 @@ std::shared_ptr<OriginalFlow> RetainOriginalFlow(const analysis::ValueProgram& g
   result->identity=tree.identity;result->method=tree.method;
   result->value_revision=graph.revision;result->cfg_revision=graph.cfg_revision;
   result->statements=tree.statements.size();result->bindings=tree.symbols.size();
+  RecoveryScratch scratch(budget);
   const auto copy=[&](auto& target,const auto& input) {
     budget.Array(target,input.size());std::copy(input.begin(),input.end(),target.begin());
   };
@@ -63,8 +65,8 @@ std::shared_ptr<OriginalFlow> RetainOriginalFlow(const analysis::ValueProgram& g
       result->exception_causes[i]=graph.ops[op.value].exception_cause;
     }
   }
-  // Keep immutable protocol evidence; these copies have their own admission.
-  copy(result->notifications,flow.notifications);
+  // Async notification correspondence has finished its flow validation.
+  result->notifications=std::move(flow.notifications);
   result->concurrent_async = tree.concurrent && tree.concurrent->Async();
   if (tree.concurrent && !result->concurrent_async) {
     budget.Array(result->concurrent_operations,graph.ops.size());
@@ -75,7 +77,8 @@ std::shared_ptr<OriginalFlow> RetainOriginalFlow(const analysis::ValueProgram& g
   copy(result->forwarded_blocks,flow.forwarded_blocks);
   result->enumeration_steps.plan = std::move(flow.enumeration_steps);
   if(!result->enumerations.empty()) {
-    std::vector<std::optional<std::uint32_t>> owners;budget.Array(owners,tree.statements.size());
+    budget.Step(tree.statements.size());
+    std::pmr::vector<std::optional<std::uint32_t>> owners(tree.statements.size(), &scratch);
     for (std::uint32_t i = 0; i < result->enumerations.size(); ++i) {
       budget.Step(); const auto& loop = result->enumerations[i];
       owners[loop.statement.value] = i;
@@ -104,7 +107,8 @@ std::shared_ptr<OriginalFlow> RetainOriginalFlow(const analysis::ValueProgram& g
   if(!flow.catch_parameters.empty()) {
     RequireTree(flow.catch_parameters.size()==graph.values.size(),TreeStructureError::kOwnership);
     budget.Array(result->catches,tree.symbols.size());
-    std::vector<std::optional<StmtId>> bodies;budget.Array(bodies,tree.symbols.size());
+    budget.Step(tree.symbols.size());
+    std::pmr::vector<std::optional<StmtId>> bodies(tree.symbols.size(), &scratch);
     for(const auto statement:flow.tries) {
       budget.Step();if(!statement)continue; // Fresh TreeFlow checked each forwarded route independently.
       const auto& clause=std::get<TryStmt>(tree.statements[statement->value].statement).handler;
@@ -198,38 +202,54 @@ void VerifyInactiveOriginalRegions(const OriginalFlow& original, TreeCheckBudget
   }
   RequireTree(inactive==original.inactive_regions.size(),error);
 }
-void RecordOriginalInput(OriginalFlow& original,const analysis::ValueOperand& operand,
+void OriginalInputBuilder::Record(const analysis::ValueOperand& operand,
     const analysis::ValueOperand& resolved,ExprId expression,
-    std::optional<analysis::UseId> occurrence,TreeCheckBudget& budget) {
-  budget.Step();
-  RequireTree(expression.value<original.input_ranges.size(),TreeStructureError::kOwnership);
+    std::optional<analysis::UseId> occurrence) {
+  budget_.Step();
+  RequireTree(expression.value < flow_.input_ranges.size(), TreeStructureError::kOwnership);
   if(const auto* value=std::get_if<analysis::ValueId>(&resolved))
-    RequireTree(value->value<original.values.size(),TreeStructureError::kOwnership);
-  if(original.inputs.size()==original.inputs.capacity()) {
-    const auto capacity=original.inputs.capacity();
-    RequireTree(capacity<=std::numeric_limits<std::size_t>::max()/2,TreeStructureError::kResourceLimit);
-    const auto next=capacity?capacity*2:1;
-    // Both buffers coexist while reserve moves the verified occurrences.
-    budget.Admit(next,sizeof(OriginalInput));original.inputs.reserve(next);
-    budget.Admit(original.inputs.capacity()-next,sizeof(OriginalInput));
-    budget.Release(capacity*sizeof(OriginalInput));
+    RequireTree(value->value < flow_.values.size(), TreeStructureError::kOwnership);
+  // Keep small methods compact. At most one KiB of row storage may use
+  // geometric growth; larger method suffixes use segmented allocations.
+  constexpr std::size_t kFlatInputBytes = 1024;
+  constexpr auto kFlatInputRows = std::bit_floor(kFlatInputBytes / sizeof(OriginalInput));
+  auto input = OriginalInput{expression, operand, resolved, occurrence};
+  if (first_.size() < kFlatInputRows) {
+    first_.push_back(std::move(input));
+  } else {
+    if (!following_) following_.emplace(&scratch_);
+    following_->push_back(std::move(input));
   }
-  original.inputs.push_back({expression,operand,resolved,occurrence});
 }
-void IndexOriginalInputs(OriginalFlow& original,TreeCheckBudget& budget) {
-  // One counting scatter, O(expressions + checked operand occurrences), rather
-  // than sorting or looking up every source read independently.
-  for(const auto& input:original.inputs) {budget.Step();++original.input_ranges[input.expression.value].count;}
-  std::size_t next=0;
-  for(auto& range:original.input_ranges) {budget.Step();range.first=next;next+=range.count;range.count=0;}
-  std::vector<OriginalInput> sorted;budget.Array(sorted,original.inputs.size());
-  for(const auto& input:original.inputs) {
-    budget.Step();auto& range=original.input_ranges[input.expression.value];sorted[range.first+range.count++]=input;
+void OriginalInputBuilder::Finish() {
+  const auto count = first_.size() + (following_ ? following_->size() : 0);
+  if (!count) return;
+  RequireTree(flow_.inputs.empty(), TreeStructureError::kOwnership);
+  const auto count_input = [&](const OriginalInput& input) {
+    budget_.Step();
+    ++flow_.input_ranges[input.expression.value].count;
+  };
+  for (const auto& input : first_) count_input(input);
+  if (following_) for (const auto& input : *following_) count_input(input);
+  std::size_t next = 0;
+  for (auto& range : flow_.input_ranges) {
+    budget_.Step();
+    range.first = next;
+    next += range.count;
+    range.count = 0;
   }
-  const auto old_capacity=original.inputs.capacity();
-  original.inputs=std::move(sorted);
-  // Only the indexed buffer survives in the original correspondence.
-  budget.Release(old_capacity*sizeof(OriginalInput));
+  budget_.Array(flow_.inputs, count);
+  const auto move_input = [&](OriginalInput& input) {
+    budget_.Step();
+    auto& range = flow_.input_ranges[input.expression.value];
+    flow_.inputs[range.first + range.count++] = std::move(input);
+  };
+  for (auto& input : first_) move_input(input);
+  std::pmr::vector<OriginalInput>{&scratch_}.swap(first_);
+  if (following_) {
+    for (auto& input : *following_) move_input(input);
+    following_.reset();
+  }
 }
 void CheckOriginalFlow(const FunctionTree& tree,const OriginalFlow& original) {
   RequireTree(original.identity==tree.identity&&original.method==tree.method&&

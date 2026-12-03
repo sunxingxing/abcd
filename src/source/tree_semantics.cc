@@ -1,4 +1,3 @@
-#include "phased_parameter_defaults.h"
 #include "method_performance.h"
 #include "tree_semantics.h"
 #include "admitted_tree_environments.h"
@@ -18,6 +17,7 @@
 #include "exception_tree.h"
 #include "original_flow.h"
 #include "parameter_expression_tree.h"
+#include "recovery_scratch.h"
 #include "tree_correspondence.h"
 
 namespace abcd::source {
@@ -171,7 +171,9 @@ std::variant<TreeSemantics, TreeSemanticError> VerifySemantics(
         const auto& loop=std::get<ForOfStmt>(node.statement);
         retained.bindings[l]={loop.target,loop.iterable,loop.body,node.origin,flow->for_of->exhaustion_scopes[l]};
       }
-      std::vector<std::optional<std::uint32_t>> owners;checked.Array(owners,tree.statements.size());
+      RecoveryScratch scratch(checked);
+      checked.Step(tree.statements.size());
+      std::pmr::vector<std::optional<std::uint32_t>> owners(tree.statements.size(), &scratch);
       for(std::uint32_t l=0;l<retained.statements.size();++l){
         checked.Step();
         owners[retained.statements[l].value]=l;
@@ -181,9 +183,10 @@ std::variant<TreeSemantics, TreeSemanticError> VerifySemantics(
           owners[retained.break_scopes[r].value] = l;
         }
       }
-      std::vector<std::uint8_t> skips;
+      std::pmr::vector<std::uint8_t> skips(&scratch);
       if (!flow->for_of->exit_skips.empty()) {
-        checked.Array(skips, tree.statements.size());
+        checked.Step(tree.statements.size());
+        skips.resize(tree.statements.size());
         for (const auto id : flow->for_of->exit_skips) {
           checked.Step();
           if (id) skips[id->value] = 1;
@@ -235,7 +238,6 @@ std::variant<TreeSemantics, TreeSemanticError> VerifySemantics(
       // Standalone callers require their result to carry the topology charge.
       if (!admitted_environments) checked.Admit(original->environments->allocated_bytes, 1);
     }
-    VerifyPhasedDefaultInput(graph, tree, checked);
     original->phased_defaults = tree.phased_defaults;
     if (carried || !flow->carried_declarations.empty()) {
       checked.Array(original->carried_accesses, graph.ops.size());
@@ -253,7 +255,6 @@ std::variant<TreeSemantics, TreeSemanticError> VerifySemantics(
     checked.Release(checked.ActiveBytes() - before_origins);
     RetainClassInitializationPorts(graph, tree, *original, checked);
     if(evaluation.object_rest)RetainObjectRests(*evaluation.object_rest,tree,*original,checked);
-    IndexOriginalInputs(*original,checked);
     flow->original=std::move(original);
     flow->allocated_bytes=checked.Bytes();
     flow->released_bytes=checked.Bytes()-checked.ActiveBytes();

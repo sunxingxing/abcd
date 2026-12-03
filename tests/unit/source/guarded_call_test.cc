@@ -26,6 +26,9 @@ void CarriedArgument(const ValueProgram& graph, const EvaluationPlan& plan,
   const auto build = [&] { return BuildPhasedExpressionForest(graph, plan, 0, owner, resolved,
       {}, {}, RecoveryMode::kCompleteOnly, names); };
   const auto ordinary_forest = std::get<ExpressionForest>(build());
+  test::Check(ordinary_forest.released_bytes >=
+      graph.ops.size() * sizeof(std::optional<std::size_t>));
+  test::Check(ordinary_forest.released_bytes < ordinary_forest.allocated_bytes);
   test::Check(std::holds_alternative<SymbolExpr>(
       ordinary_forest.expressions[ordinary_forest.operations[pair.read.value]->value].expression));
   resolved.carried_cells = CarriedExpressionCells{owner, graph.revision, graph.cfg_revision, cells, {2}};

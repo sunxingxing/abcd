@@ -22,7 +22,6 @@
 #include "environment_renewal_binding.h"
 #include "expression_observation.h"
 #include "function_object.h"
-#include "guarded_catch_verification.h"
 #include "implicit_constructor.h"
 #include "integer_nan.h"
 #include "logical_evaluation.h"
@@ -30,8 +29,8 @@
 #include "named_tdz.h"
 #include "native_arguments.h"
 #include "original_flow.h"
+#include "original_inputs.h"
 #include "phase_evaluation.h"
-#include "phased_parameter_defaults.h"
 #include "sendable_class.h"
 #include "staged_literal_names.h"
 #include "super_store.h"
@@ -50,17 +49,18 @@ class OperandCheck {
  public:
   OperandCheck(const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
       const FunctionTree& tree, const TreeFlow& flow,
-      ExpressionConstants constants, TreeCheckBudget& budget, OriginalFlow& original)
+      ExpressionConstants constants, TreeCheckBudget& budget, OriginalFlow& original,
+      OriginalInputBuilder& inputs)
       : graph_(graph), evaluation_(evaluation), tree_(tree), flow_(flow),
-        constants_(constants), budget_(budget), original_(original) {}
+        constants_(constants), budget_(budget), original_(original), inputs_(inputs) {}
   void Run() {
     if (!evaluation_.class_projection.key_evaluations.empty()) class_keys_.emplace(graph_, evaluation_, budget_);
+    const auto before_properties = budget_.ActiveBytes();
     VerifyObjectPropertyConstants(graph_, evaluation_, tree_, flow_, constants_, budget_);
-    VerifyRenewalTopologyInput(graph_, budget_);
+    budget_.Release(budget_.ActiveBytes() - before_properties);
     RequireMeaning(original_.environment_renewal == graph_.environment_renewal,
                    Error::kOperand);
     if (flow_.carried_declarations.empty()) VerifyRenewalBindings(tree_, original_, budget_);
-    VerifyGuardedCatchInput(graph_.guarded_catches);
     RequireMeaning(original_.guarded_catches == graph_.guarded_catches, Error::kOperand);
     RequireMeaning(constants_.operations.size() == graph_.ops.size() &&
                    constants_.name_count <= tree_.names.size() &&
@@ -2012,8 +2012,8 @@ class OperandCheck {
     origin_ = {property.origin.value}; current_ = result->op;
     Input(graph_.uses[property.first_use.value].operand, member.base, property.first_use);
     origin_ = saved_origin; current_ = saved_current;
-    RecordOriginalInput(original_, receiver, resolved_receiver, member.base,
-                        analysis::UseId{op.first_use.value + 1}, budget_);
+    inputs_.Record(receiver, resolved_receiver, member.base,
+                   analysis::UseId{op.first_use.value + 1});
   }
   void Receiver(const analysis::ValueOp& op, const CallExpr& call,
       const analysis::ValueOperand& callee, const analysis::ValueOperand& receiver) {
@@ -2082,8 +2082,8 @@ class OperandCheck {
     // A member Reference retains this single evaluated base as its receiver.
     // Preserve the suppressed raw receiver occurrence too; it is not a second
     // source read and must not borrow the invocation's later Before point.
-    RecordOriginalInput(original_, receiver, resolved_receiver, member.base,
-                        analysis::UseId{op.first_use.value + 1}, budget_);
+    inputs_.Record(receiver, resolved_receiver, member.base,
+                   analysis::UseId{op.first_use.value + 1});
     origin_ = saved_origin;
     current_ = saved_current;
   }
@@ -2324,7 +2324,7 @@ class OperandCheck {
         }
       }
     }, resolved);
-    RecordOriginalInput(original_,operand,resolved,expression,occurrence,budget_);
+    inputs_.Record(operand, resolved, expression, occurrence);
   }
   void BufferedLiteral(const ConstantPropertyValue& value, ExprId actual) {
     const auto* literal = std::get_if<TreeLiteral>(&value);
@@ -2371,7 +2371,7 @@ class OperandCheck {
     if (!ErasableNaN(operand)) { Input(operand, expression, occurrence); return; }
     LeafOrigin(expression);
     RequireMeaning(Literal<NumberLiteral>(expression).bits == CanonicalNaNBits(), Error::kOperand);
-    RecordOriginalInput(original_,operand,ResolveEvaluationOperand(evaluation_,operand),expression,occurrence,budget_);
+    inputs_.Record(operand, ResolveEvaluationOperand(evaluation_, operand), expression, occurrence);
   }
   std::optional<ExprId> Unary(analysis::UnaryOperator operation, const analysis::ValueOperand& operand, ExprId expression) {
     const auto occurrence = graph_.ops[current_.value].first_use;
@@ -2502,6 +2502,7 @@ class OperandCheck {
   ExpressionConstants constants_;
   TreeCheckBudget& budget_;
   OriginalFlow& original_;
+  OriginalInputBuilder& inputs_;
   analysis::OpId current_;
   TreeOriginId origin_;
   InputPosition input_position_ = InputPosition::kOperand;
@@ -2513,7 +2514,6 @@ class OperandCheck {
 void CheckTreeOperands(const analysis::ValueProgram& graph,
     const EvaluationPlan& evaluation, const FunctionTree& tree,
     const TreeFlow& flow, ExpressionConstants constants, TreeCheckBudget& budget, OriginalFlow& original, const ForOfEvaluationInput* iteration) {
-  VerifyPhasedDefaultInput(graph, tree, budget);
   if(iteration && iteration->control.single_pass) {
     auto checked=VerifySinglePassScopes(iteration->body,graph,iteration->input,iteration->regions,
         iteration->control,iteration->ownership,*iteration->control.single_pass,budget.Remaining());
@@ -2528,8 +2528,12 @@ void CheckTreeOperands(const analysis::ValueProgram& graph,
           f->kind == ForOfPlacementError::kWorkLimit ? TreeStructureError::kWorkLimit : TreeStructureError::kOwnership;
     budget.Step(std::get<std::uint64_t>(checked));
   }
+  // The flow check already verified the immutable graph and tree input.
+  OriginalInputBuilder inputs(original, budget);
   budget.Admit(1, sizeof(OperandCheck));
-  OperandCheck(graph, evaluation, tree, flow, constants, budget, original).Run();
+  OperandCheck(graph, evaluation, tree, flow, constants, budget, original, inputs).Run();
+  budget.Release(sizeof(OperandCheck));
+  inputs.Finish();
   std::sort(original.super_receivers.begin(), original.super_receivers.end(), [&](const auto& a, const auto& b) {
     budget.Step();
     return a.property < b.property;

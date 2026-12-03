@@ -299,6 +299,7 @@ class TreeBuilder {
     }
     forest_ = std::get<ExpressionForest>(std::move(expressions));
     Admit(forest_.allocated_bytes, 1);
+    bytes_ += forest_.released_bytes;
     Step(forest_.work);
     ReleaseStorage(modules);
     if (graph_.arguments && NativeArguments(syntax_.identity.contract) && syntax_.strictness == Strictness::kStrict) {
@@ -525,13 +526,7 @@ class TreeBuilder {
     }}
     Flatten();
     ReleaseStorage(drafts_, links_, tasks_, decision_path_, decision_roots_);
-    const auto labels = AssignTreeLabels(tree_, {bytes_, work_});
-    if (const auto* error = std::get_if<TreeStructureError>(&labels)) {
-      if (*error == TreeStructureError::kResourceLimit) throw Error::kResourceLimit;
-      if (*error == TreeStructureError::kWorkLimit) throw Error::kWorkLimit;
-      Fail(Error::kStructure, *error, TreeObligation::kStructure);
-    }
-    Admit(std::get<TreeStorage>(labels).bytes, 1); Step(std::get<TreeStorage>(labels).work);
+    LabelTree();
     if (class_input_) {
       return {std::move(tree_),
               budget_.bytes - bytes_,
@@ -743,13 +738,20 @@ class TreeBuilder {
     Step(recovery.Work()); Admit(recovery.Bytes(), 1);
     // Completion projection introduces block exits and can move existing loop
     // transfers. Reassign labels from actual syntax ancestry before verification.
+    LabelTree();
+  }
+  void LabelTree() {
+    const auto capacity = tree_.labels.capacity();
     const auto labels = AssignTreeLabels(tree_, {bytes_, work_});
     if (const auto* error = std::get_if<TreeStructureError>(&labels)) {
       if (*error == TreeStructureError::kResourceLimit) throw Error::kResourceLimit;
       if (*error == TreeStructureError::kWorkLimit) throw Error::kWorkLimit;
       Fail(Error::kStructure, *error, TreeObligation::kStructure);
     }
-    Admit(std::get<TreeStorage>(labels).bytes, 1); Step(std::get<TreeStorage>(labels).work);
+    // The label pass already admitted its traversal. Only growth of the
+    // syntax-owned label column outlives it.
+    Admit(tree_.labels.capacity() - capacity, sizeof(StmtId));
+    Step(std::get<TreeStorage>(labels).work);
   }
   void CheckCellLifetimes() {
     WitnessScope witness(*this, TreeObligation::kBindings, {});

@@ -1,5 +1,4 @@
 #include "carried_declarations.h"
-#include "environment_renewal_binding.h"
 #include "tree_correspondence.h"
 
 namespace abcd::source {
@@ -172,7 +171,6 @@ void CheckTreeCorrespondenceOrigins(const analysis::ValueProgram& graph,
       carried_initializers[declaration.initializer->value] = 1;
     }
   }
-  VerifyRenewalTopologyInput(graph, budget);
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     budget.Step();
     const auto& op = graph.ops[i];

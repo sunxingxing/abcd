@@ -35,7 +35,11 @@ std::variant<TreeStorage, TreeStructureError> AssignTreeLabels(FunctionTree& tre
         else if constexpr (std::is_same_v<T, BreakStmt> || std::is_same_v<T, ContinueStmt>) statement.label.reset();
       }, node.statement);
     }
-    quota.Admit(targets, sizeof(StmtId)); tree.labels.reserve(targets);
+    if (targets > tree.labels.capacity()) {
+      quota.Admit(targets, sizeof(StmtId));
+      tree.labels.reserve(targets);
+      quota.Admit(tree.labels.capacity() - targets, sizeof(StmtId));
+    }
     RequireTree(tree.body.value < visited.size(), Error::kRange);
     std::size_t depth = 1; stack[0] = {tree.body, {}};
     while (depth) {

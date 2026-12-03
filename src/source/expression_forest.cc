@@ -34,6 +34,9 @@ using Error = ExpressionError;
 // their separately budgeted variable-arity argument storage.
 constexpr std::size_t kFixedExpressionOperands = 3;
 void Require(bool condition, Error error) { if (!condition) throw error; }
+template <class... T> std::size_t StorageBytes(const std::vector<T>&... columns) {
+  return (std::size_t{0} + ... + (columns.capacity() * sizeof(T)));
+}
 YieldForm TreeYieldForm(analysis::YieldForm form) {
   switch (form) {
     case analysis::YieldForm::kDirect: return YieldForm::kDirect;
@@ -319,7 +322,7 @@ class ForestBuilder {
         forest_.origins.emplace_back(OriginalSite{origin.site, origin.pc, origin.original});
     }
     std::vector<DeferredNested> deferred;
-    NestedTrees(deferred);
+    const auto nested_scratch = NestedTrees(deferred);
     auto deferred_at = deferred.begin();
     // Dependency-free expressions may precede their consumers in execution
     // while following them in the storage array. Build the verified owned
@@ -649,6 +652,12 @@ class ForestBuilder {
       Admit(checked.Bytes(), 1); Step(checked.Work());
     }
     forest_.allocated_bytes = budget_.bytes - bytes_;
+    // These columns are owned by Build or its enclosing builder. The caller
+    // admits the construction cost, then keeps only the returned storage.
+    forest_.released_bytes = nested_scratch + StorageBytes(predicates, selected_edges,
+        logical_joins, array_sizes, deferred, objects_, object_sites_, module_order_,
+        selection_indices_, selection_bundles_, selection_tasks_, selection_built_,
+        result_references_);
     forest_.work = budget_.work - work_;
     return std::move(forest_);
   }
@@ -937,8 +946,8 @@ class ForestBuilder {
         std::optional{Operand(graph_.uses[op.first_use.value].operand, origin)}, keys}, origin);
   }
   struct DeferredNested { analysis::OpId after, operation; std::size_t order; };
-  void NestedTrees(std::vector<DeferredNested>& deferred) {
-    if (!evaluation_.literals || (evaluation_.literals->nested.empty() && !ArrayInitializations(evaluation_))) return;
+  std::size_t NestedTrees(std::vector<DeferredNested>& deferred) {
+    if (!evaluation_.literals || (evaluation_.literals->nested.empty() && !ArrayInitializations(evaluation_))) return 0;
     // Each checked nested value has one syntax consumer. Redirect own-write
     // consumers to their allocation, then use Kahn's worklist over these
     // ownership edges. Read/call edges and aggregate/property edges may point
@@ -1029,6 +1038,7 @@ class ForestBuilder {
     std::sort(deferred.begin(), deferred.end(), [&](const auto& left, const auto& right) {
       Step(); return std::tie(left.after, left.order) < std::tie(right.after, right.order);
     });
+    return StorageBytes(parents, pending, ready, after);
   }
   void LowerNested(analysis::OpId id) {
     const auto i = id.value;

@@ -63,6 +63,9 @@ struct ExpressionForest {
   // First omitted operation at a closed expression boundary. The unchanged
   // graph remains authoritative; no fake terminator or residual CFG is made.
   std::optional<analysis::OpId> recovery_stop;
+  // Portion of allocated_bytes owned by retired builder worklists and indexes.
+  // The forest's syntax and separately returned stage assignments stay charged.
+  std::size_t released_bytes = 0;
 };
 enum class ExpressionError : std::uint8_t {
   kBinding, kOrigin, kConstant, kUnavailableValue, kUnsupportedOperation,
