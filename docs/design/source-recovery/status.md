@@ -5,6 +5,27 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 外部 f1088/118443 · 派生实例方法的计算键仍拒绝（2026-12-03）
+
+- 方法 127735 在 PC2537 报 `LiteralError::kNameSettingProof`。普通求值先检查被投影的
+  名称写入。沿[类键放置](../../../src/source/class_key_operands.cc)的同版观察确认，
+  创建 709、转换 707、定义 714 已对应，只有继承顺序缺证。与 f1080 的静态访问器
+  共用这一检查；本例没有静态安装冲突或成对访问器。早期拒绝尚未携带该细分原因。
+- 用 `5e7c7f1e2` 的 8 worker 验证独立编译的实例方法。O0 在 PC72、O2 在 PC54
+  同样拒绝，访问器的后期细分诊断尚未传到普通方法的求值入口。
+  [O0](../../../artifacts/decompile/f1088-ordered/key-5e7-0/manifest.json) ·
+  [O2](../../../artifacts/decompile/f1088-ordered/key-5e7-2/manifest.json)
+- 全局 `Symbol` 可替换，调用结果可能是带转换钩子的对象。读取 `m133.URL` 之后，
+  Ark Previewer 的 SDK O0、O2 与 Node 六组轨迹一致。JSC 在普通 Symbol 结果与
+  字符串结果两组先读父原型，在转换抛出时多读一次父原型，在父类无效及原型读取
+  抛出两组跳过转换。只有直接取得原始 Symbol 的对照一致。
+  [输入](../../../artifacts/decompile/f1088-ordered/key-order/probe.js) ·
+  [两档 Ark 与两种 JS 运行时](../../../artifacts/decompile/f1088-ordered/key-order/results.json)
+- V10 仍需证明键已是原始属性键且其求值位置正确，或证明父类校验与键转换可交换。
+  对一般输入，待验证的是仅靠原生语义在校验继承前完成一次转换并保留原 Symbol
+  身份或字符串，再按原位置安装不可构造的方法，保持 home object 和抛出顺序。
+  依赖可替换的反射函数仍缺身份保证。继续按记录顺序核对 138971。
+
 ## 迭代器求值 · 回收推进次数证明的拓扑（2026-12-03）
 
 - 仓内 `RdbTaskPool`（3210827）的 `queryDrawerModeAppIntent`（3213877）
