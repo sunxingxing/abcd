@@ -986,6 +986,101 @@ async function checkEarlierEagerArguments() {
   console.log(`${comparisons} earlier argument comparisons preserve the original member, operand order and catch`);
 }
 
+async function observeGuardedArgument(build, kind, result, fault) {
+  const events = [];
+  const marker = Error('guarded argument');
+  const task = {};
+  const step = event => {
+    events.push(event);
+    if (event === fault) throw marker;
+  };
+  const pool = {get execute() {
+    step('outer lookup');
+    return function (given, value) {
+      assert.equal(this, pool);
+      assert.equal(given, task);
+      step('outer call');
+      return fault === 'rejection' ? Promise.reject(marker) : Promise.resolve(value);
+    };
+  }};
+  const item = {get toDataBean() {
+    step('inner lookup');
+    Object.defineProperty(pool, 'execute', {value() { step('outer replacement'); }});
+    if (kind === 'missing') return undefined;
+    if (kind === 'null') return null;
+    if (kind === 'noncallable') return 7;
+    Object.defineProperty(item, 'toDataBean', {value() { step('inner replacement'); }});
+    return function (...args) {
+      assert.equal(this, item);
+      step(args.length ? `inner call ${args[0]}` : 'inner call');
+      return result;
+    };
+  }};
+  const input = {
+    get key() { step('outer key'); return 'execute'; },
+    get innerKey() { step('inner key'); return 'toDataBean'; },
+    get arg() { step('inner argument'); return 'operand'; },
+    get fallback() { step('fallback'); return 'fallback'; },
+    get hint() { step('hint'); return false; },
+    report(error) {
+      assert.ok(error === marker || error instanceof TypeError);
+      step('catch');
+      return error === marker ? 'caught marker' : error.name;
+    },
+  };
+  try {
+    const value = await build(task)(pool, item, input);
+    return {events, result: value === item ? 'original item' : value};
+  } catch (error) {
+    assert.ok(error === marker || error instanceof TypeError);
+    return {events, error: error === marker ? 'marker' : error.name};
+  }
+}
+
+async function checkGuardedCallsInSelectedArguments() {
+  const variants = [
+    ['or', 'return await pool.execute(task, item.toDataBean?.() || item);'],
+    ['nullish', 'return await pool.execute(task, item.toDataBean?.() ?? item);'],
+    ['computed', 'return await pool[input.key](task, item[input.innerKey]?.() || item);'],
+    ['inner-argument', 'return await pool.execute(task, item.toDataBean?.(input.arg) || input.fallback);'],
+    ['protected', `try { return await pool.execute(task, item.toDataBean?.() || item); }
+      catch (error) { return input.report(error); }`],
+    ['three-way', 'return await pool.execute(task, item.toDataBean?.() || input.hint || item);'],
+    ['saved', 'const saved = item.toDataBean?.(); return await pool.execute(task, saved || item);', [0, 2]],
+    ['unconditional', 'return await pool.execute(task, item.toDataBean() || item);', [0, 2]],
+    ['no-fallback', 'return await pool.execute(task, item.toDataBean?.());', [0, 2]],
+  ];
+  let comparisons = 0;
+  for (const [name, body, levels = [2]] of variants) {
+    const code = `export function build(task) { return async function (pool, item, input) { ${body} }; }`;
+    const {build: original} = await import('data:text/javascript,' + encodeURIComponent(code));
+    const input = join(root, `guarded-argument-${name}.js`);
+    writeFileSync(input, code);
+    for (const api of [12, 24]) for (const level of levels) {
+      const output = join(root, `guarded-argument-${name}-${api}-O${level}`);
+      const abc = `${output}.abc`;
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(structure, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json')));
+      const record = records.find(entry => entry.source_status !== 2);
+      assert.ok(record?.source_complete, `${output} ${JSON.stringify(record?.source_failure)}`);
+      const {build} = await import(pathToFileURL(join(output, record.source)));
+      for (const kind of ['method', 'missing', 'null', 'noncallable']) {
+        for (const value of kind === 'method' ? [undefined, null, false, 0, '', 'bean'] : [undefined]) {
+          const {events} = await observeGuardedArgument(original, kind, value);
+          for (const fault of [undefined, 'rejection', ...new Set(events)]) {
+            assert.deepEqual(await observeGuardedArgument(build, kind, value, fault),
+              await observeGuardedArgument(original, kind, value, fault), `${output} ${kind} ${String(value)} ${fault}`);
+            comparisons++;
+          }
+        }
+      }
+    }
+  }
+  console.log(`${comparisons} guarded argument comparisons preserve both callees, short circuit and rejection`);
+}
+
 function observePhasedPostfix(run, numeric, gate, fallback, fault) {
   const events = [];
   const marker = Error('postfix argument');
@@ -1229,6 +1324,7 @@ async function checkNestedShortCircuitDecision() {
 try {
   await checkFieldArmsWithDiscardedEffects();
   await checkEarlierEagerArguments();
+  await checkGuardedCallsInSelectedArguments();
   await checkClosedArgumentOperands();
   await checkIndexedArrayReferences();
   await checkPhasedPostfixReferenceArguments();

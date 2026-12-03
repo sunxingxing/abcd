@@ -1,5 +1,31 @@
 # 按用户要求进行的恢复条件审计
 
+## 2026-12-04 短路实参中的可选成员调用
+
+1. **共因。** `540297/tasks.ets` 的 `540714/s244` 先取得 `execute`，
+   再按可选调用的结果选择第二个实参。`toDataBean` 的读取已是内层守卫的
+   谓词快照，原有的所有权索引却只认直接产生实参的守卫。外层前缀遇到这一
+   读取时找不到内层所有者，按 `kPrefixEvent` 拒绝。API 12/24 O2 用例的
+   `||` 和 `??` 复现同一问题。普通函数、无短路回退、把选择值先保存的 O2
+   版本是已有的通过对照。
+   [父版矩阵](../../../artifacts/decompile/samba-tasks-repro/matrix.log) ·
+   [分支及用途追踪](../../../artifacts/decompile/samba-tasks-selection-detail/repro.trace)。
+2. **近邻。** [行为对照](../../../tests/integration/short_circuit_reference_prefix.mjs)
+   覆盖具名和计算成员、内部实参、两级回退、先求值后取得外层成员及保护区。
+   getter 可以替换两层方法，测试区分 `0`、`false`、空字符串、空值和不可
+   调用值，核对内外接收者、抛错位置、回退次数和 Promise 拒绝。O0 的保存与无
+   回退用例也通过，原因是已消除的纯搬运不再被当成额外的被调函数用途。
+3. **适用条件。** 内层调用须由其原始选择臂拥有，成员读取须已有谓词快照，且
+   该守卫须验证原始的空值测试及准确的被调函数用途。先行、后续实参区间和异常
+   派发检查继续生效。已消除的纯搬运保留原始位置证据，源码调用证明只统计真实
+   观察。部分 O0 变体把所选值搬运到后续测试之前，仍缺这次搬运与保留边的
+   绑定证明。[O0 搬运追踪](../../../artifacts/decompile/samba-o0-selection-detail/repro.trace)。
+4. **共同机制。** [阶段谓词前缀索引](../../../src/source/phase_predicate_prefix.cc)
+   复用已有选择臂、内联所有者和 `PhasedGuardedCallee`。已有条件前缀和已完成
+   子选择的证明继续承担原始边、异常状态与执行次序，无需新图或索引。
+   [守卫快照](../../../src/source/predicate_snapshots.cc)与其他消费者采用相同的
+   `kElidedPure` 源码观察语义。
+
 ## 2026-12-04 条件实参前的已完成实参
 
 1. **共因。** `421872/BottomBar.ets` 的 `425922/openFileDetail` 在

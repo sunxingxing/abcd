@@ -379,6 +379,9 @@ bool GuardedCallee(const ValueProgram& graph, const EvaluationPlan& plan, OpId p
       continue;
     }
     const auto& op = graph.ops[owner->value];
+    // Pure discarded transports still have an IR occurrence for provenance.
+    // They do not observe or invoke the saved callable in source.
+    if (plan.operations[owner->value].kind == EvaluationKind::kElidedPure) continue;
     if (plan.operations[owner->value].kind == EvaluationKind::kAlias) {
       if (op.result) values.push_back(*op.result);
       continue;
