@@ -62,6 +62,9 @@ ExceptionRegions Layout(const abc::MethodBody& body, const ValueProgram& graph,
           return it->origin.value_or(it->pc);
         };
         failure.exception_region=ExceptionRegionEvidence{*error->region,origin(region.offset),origin(handler),region.offset,handler};
+        if (error->kind == CatchRegionError::kCrossingScopes || error->kind == CatchRegionError::kNormalEntry ||
+            error->kind == CatchRegionError::kDispatchMismatch)
+          failure.exception_region->layout = ExceptionLayoutEvidence{origin(error->pc), error->pc, error->conflicting_scope};
       }
     }
     throw failure;

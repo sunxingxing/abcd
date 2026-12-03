@@ -99,7 +99,15 @@ void ActiveAndShadow() {
     test::Check(std::holds_alternative<ExceptionPlanError>(VerifyExceptionPlan(body,graph,input,forged)));
   });
   body=test::Body(std::vector<std::uint8_t>{U,R});Region(body,0,1,1,1);
-  With(body,[&](const auto&,const auto& graph,const auto& input){const auto plan=BuildExceptionPlan(body,graph,input);test::Check(std::holds_alternative<ExceptionPlanFailure>(plan));const auto& f=std::get<ExceptionPlanFailure>(plan);test::Check(f.cause.kind==CatchRegionError::kNormalEntry&&f.exception_region&&f.exception_region->body_pc==abc::CodeOffset{0}&&f.exception_region->handler_pc==abc::CodeOffset{1});});
+  With(body,[&](const auto&,const auto& graph,const auto& input) {
+    const auto plan = BuildExceptionPlan(body, graph, input);
+    const auto* failure = std::get_if<ExceptionPlanFailure>(&plan);
+    test::Check(failure && failure->cause.kind == CatchRegionError::kNormalEntry && failure->exception_region);
+    const auto& evidence = *failure->exception_region;
+    test::Check(evidence.body_pc == abc::CodeOffset{0} && evidence.handler_pc == abc::CodeOffset{1});
+    test::Check(evidence.layout == ExceptionLayoutEvidence{abc::CodeOffset{0}, {0},
+        CatchScope{{0}, CatchPart::kProtected}});
+  });
 }
 }
 void Fixture(const char* path) {
@@ -133,4 +141,11 @@ void Fixture(const char* path) {
 int main(int argc,char**argv){if(argc>1){for(int i=1;i<argc;++i)Fixture(argv[i]);return 0;}ActiveAndShadow();CopiesAndSplit();Inactive(1,true);for(unsigned n:{200,201,400,800})Inactive(n,false);
   ExceptionRegionEvidence e{{0},abc::CodeOffset{0},{},{12},{15}};
   test::Check(ParseExceptionRegionJson(ExceptionRegionJson(e))==e);
+  e.layout = ExceptionLayoutEvidence{abc::CodeOffset{0}, {21}, CatchScope{{1}, CatchPart::kHandler}};
+  auto report = ExceptionRegionJson(e);
+  test::Check(ParseExceptionRegionJson(report) == e);
+  report["layout_failure"]["conflicting_scope"]["part"] = 2u;
+  test::Check(!ParseExceptionRegionJson(report));
+  e.layout = ExceptionLayoutEvidence{std::nullopt, {0}, std::nullopt};
+  test::Check(ParseExceptionRegionJson(ExceptionRegionJson(e)) == e);
 }

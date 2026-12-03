@@ -8,6 +8,7 @@ enum class CatchPart : std::uint8_t { kProtected, kHandler };
 struct CatchScope {
   TryId region;
   CatchPart part;
+  bool operator==(const CatchScope&) const = default;
 };
 struct InstructionRange {
   InstructionId begin;
@@ -49,6 +50,9 @@ struct CatchRegionFailure {
   CatchRegionError kind;
   abc::CodeOffset pc;
   std::optional<TryId> region;
+  // For an incompatible envelope, this is the enclosing scope. For a normal
+  // cross-entry, it is the source scope, when one exists.
+  std::optional<CatchScope> conflicting_scope;
 };
 
 // Matching decoded body and unchanged phased flow. Proves disjoint/nested

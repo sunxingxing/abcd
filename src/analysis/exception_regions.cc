@@ -33,8 +33,9 @@ struct EncodedRegion {
 std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
     const abc::MethodBody& body, const ExceptionFlow& flow, SemanticBudget budget) {
   using Error = CatchRegionError;
-  const auto fail = [](Error kind, abc::CodeOffset pc = {}, std::optional<TryId> region = {}) {
-    return CatchRegionFailure{kind, pc, region};
+  const auto fail = [](Error kind, abc::CodeOffset pc = {}, std::optional<TryId> region = {},
+                      std::optional<CatchScope> conflicting_scope = {}) {
+    return CatchRegionFailure{kind, pc, region, conflicting_scope};
   };
   const auto count = body.instructions.size();
   if (!count || count > UINT32_MAX || body.tries.size() > UINT32_MAX || flow.nodes.size() > UINT32_MAX ||
@@ -549,13 +550,13 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
           parent.body.end = region.handler.end;
         const auto enclosing = range(scope);
         if (region.body.begin < enclosing.begin || region.handler.end > enclosing.end)
-          return fail(Error::kCrossingScopes, body.instructions[region.body.begin.value].offset, id);
+          return fail(Error::kCrossingScopes, body.instructions[region.body.begin.value].offset, id, scope);
         if (scope.part == CatchPart::kHandler && !parts(parent_id).empty()) {
           const auto child_parts = parts(id);
           if (!covers(scope, region.body) || (child_parts.empty() ? !covers(scope, region.handler) :
               !std::all_of(child_parts.begin(), child_parts.end(), [&](const auto& run) {
                 charge(); return covers(scope, run);
-              }))) return fail(Error::kCrossingScopes, body.instructions[region.body.begin.value].offset, id);
+              }))) return fail(Error::kCrossingScopes, body.instructions[region.body.begin.value].offset, id, scope);
         }
         region.parent = scope;
         region.outer_dispatch = scope.part == CatchPart::kProtected
@@ -612,7 +613,8 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
           const auto* outer = active_runs.empty() ? nullptr : &runs[active_runs.back()];
           if (parent ? (!outer || parent->region != outer->scope.region || parent->part != outer->scope.part ||
                         run.range.end > outer->range.end) : outer != nullptr)
-            return fail(Error::kCrossingScopes, body.instructions[i].offset, run.scope.region);
+            return fail(Error::kCrossingScopes, body.instructions[i].offset, run.scope.region,
+                outer ? std::optional{outer->scope} : parent);
           active_runs.push_back(next++);
         }
         if (!active_runs.empty()) result.scopes[i] = runs[active_runs.back()].scope;
@@ -678,7 +680,7 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
         const auto entry_parent = entry_parents[scope->region.value];
         if (scope->part == CatchPart::kProtected && target == region.body.begin.value &&
             (!entry_parent || contains(*entry_parent, source))) continue;
-        return fail(Error::kNormalEntry, pc, scope->region);
+        return fail(Error::kNormalEntry, pc, scope->region, result.scopes[source]);
       }
     }
     result.allocated_bytes = result.regions.capacity() * sizeof(CatchRegion) +
