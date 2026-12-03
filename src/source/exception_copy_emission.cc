@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <bit>
 
+#include "checked_read_event.h"
 #include "effect_order.h"
 #include "evaluation_aliases.h"
 #include "evaluation_liveness.h"
@@ -165,7 +166,8 @@ std::vector<std::optional<OpId>> LiteralStageOwners(const ValueProgram& graph,
 // source enclosures, then resolve this functional forest once (no CFG walks
 // per variable or expression). Selection/control verifiers still own execution.
 std::vector<OpId> Owners(const ValueProgram& graph, const EvaluationPlan& plan,
-    std::span<const std::optional<OpId>> literal_owners, std::vector<OpId>& tails,
+    std::span<const std::optional<OpId>> literal_owners,
+    std::vector<std::optional<std::uint32_t>>& snapshots, std::vector<OpId>& tails,
     TreeCheckBudget& budget) {
   auto roots = IndexPhaseInlineRoots(graph, plan, budget);
   std::vector<OpId> parents;
@@ -213,7 +215,22 @@ std::vector<OpId> Owners(const ValueProgram& graph, const EvaluationPlan& plan,
     for (const auto& prefix : selected.condition_prefixes) { budget.Step(); enclose(prefix.operation); }
     for (const auto& test : region.conditions) { budget.Step(); enclose(test.branch); }
     if (reference) {
-      for (const auto effect : region.arm_effects) { budget.Step(); enclose(effect); }
+      const bool staged_arm = plan.retained_copy_arms && !region.arm_effects.empty();
+      std::optional<std::uint32_t> prefix;
+      if (staged_arm) {
+        if (snapshots.empty()) snapshots = IndexExceptionSnapshots(graph, plan, budget);
+        prefix = snapshots[EvaluationThrowSite(plan, enclosure).value];
+      }
+      for (const auto effect : region.arm_effects) {
+        budget.Step();
+        // Keep a distinct arm snapshot at its original expression root.
+        // The emission and tree verifiers still check its Before writes.
+        if (staged_arm) {
+          const auto snapshot = snapshots[EvaluationThrowSite(plan, effect).value];
+          if (snapshot && snapshot != prefix) continue;
+        }
+        enclose(effect);
+      }
       for (const auto& operand : selected.operands) { budget.Step(); enclose(operand.producer); }
     }
     for (const auto* arm : {&region.right, region.consequent ? &*region.consequent : nullptr}) {
@@ -402,7 +419,7 @@ ExceptionCopyEmission BuildExceptionCopyEmission(const ValueProgram& graph,
   Require(plan.flow == EvaluationFlow::kPhased);
   std::vector<OpId> owners, tails;
   if (uniform || !literal_owners.empty()) {
-    owners = Owners(graph, plan, literal_owners, tails, budget);
+    owners = Owners(graph, plan, literal_owners, snapshots, tails, budget);
     if (!uniform) {
       // Preserve independent saves in the original staging domain. A literal
       // still follows its actual final expression owner when it is composed.

@@ -98,8 +98,10 @@ bool TryResultSavedSelections(const analysis::ValueProgram&, EvaluationPlan&, Tr
     const ForOfEvaluationInput*, const analysis::ExceptionRegions*);
 // Extend an unresolved phased plan without replacing any sealed selection,
 // phi schedule, or snapshot correspondence.
+enum class RetainedArmStage : std::uint8_t { kAny, kIndependent };
 bool TryRetainedCopyArms(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&,
-    analysis::OpId missing_call, const ForOfEvaluationInput*, const analysis::ExceptionRegions*);
+    analysis::OpId missing_call, const ForOfEvaluationInput*, const analysis::ExceptionRegions*,
+    RetainedArmStage = RetainedArmStage::kAny);
 void VerifyPhaseSelectionOperands(const analysis::ValueProgram&, const EvaluationPlan&, TreeCheckBudget&);
 void BuildPhasedObjectOperands(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&);
 void BuildStagedPhiArms(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&,

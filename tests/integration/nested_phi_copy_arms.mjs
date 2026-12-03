@@ -197,6 +197,120 @@ async function stagedReferences() {
   return comparisons;
 }
 
+function observeArmSnapshot(run, kind, fault, replace, choose, first, second) {
+  const events = [];
+  const thrown = {fault};
+  function visit(name) {
+    events.push(name);
+    if (name === fault) throw thrown;
+  }
+  const ability = kind === 'object' ? {
+    get label() { visit('label'); return 42; },
+  } : kind === 'null' ? null : undefined;
+  const receiver = {
+    get lookup() {
+      visit('callee');
+      return function (arg) {
+        events.push(['receiver', this === receiver, arg]);
+        visit('call');
+        return arg;
+      };
+    },
+  };
+  const options = {
+    choose,
+    get ability() {
+      visit('ability');
+      if (replace) Object.defineProperty(receiver, 'lookup', {
+        value() { visit('replacement'); return 'replacement'; },
+      });
+      return ability;
+    },
+    get later() { visit('later'); return false; },
+  };
+  const values = run(receiver, options, first, second, 'old first', 'old second');
+  return {events, values: values.map(value => value === thrown ? ['original exception', fault] : value)};
+}
+
+async function retainedArmSnapshots() {
+  const notInline = 1; // CallReferenceError::kNotInline in the manifest.
+  const save = 'currentFirst = savedFirst, currentSecond = savedSecond';
+  const read = '(info = options.ability)';
+  const computed = `${read}?.[(${save}, "label")]`;
+  const convergent = `${read} === null || info === undefined
+      ? (${save}, undefined) : (${save}, info.label)`;
+  const forms = [
+    {name: 'computed', argument: computed, level: 0, complete: true},
+    {name: 'convergent', argument: convergent, level: 0, complete: true},
+    {name: 'optimized', argument: computed, level: 2, complete: false},
+    // This later getter is outside the selected arm. Its observation cannot
+    // borrow the staged Reference's proof for an effect inside the arm.
+    {name: 'later-getter', argument: `(held = ${computed}, ${save}, options.later, held)`,
+      level: 0, complete: false},
+  ];
+  let comparisons = 0;
+  for (const {name, argument, level, complete} of forms) {
+    const code = `export function recover(receiver, options, first, second, oldFirst, oldSecond) {
+      let currentFirst = oldFirst;
+      let currentSecond = oldSecond;
+      let savedFirst, savedSecond;
+      if (options.choose) {
+        savedFirst = first;
+        savedSecond = second;
+      } else {
+        savedFirst = oldSecond;
+        savedSecond = oldFirst;
+      }
+      let result, info, held;
+      try {
+        result = receiver.lookup(${argument});
+      } catch (error) {
+        result = error;
+      }
+      return [currentFirst, currentSecond, result];
+    }`;
+    const source = join(root, 'arm-snapshot-' + name + '.js');
+    writeFileSync(source, code);
+    const {recover: original} = await import('data:text/javascript,' + encodeURIComponent(code));
+    for (const api of [12, 24]) {
+      const label = `arm-snapshot-${name}-${api}-O${level}`;
+      const abc = join(root, label + '.abc');
+      const output = join(root, label);
+      const profile = api === 12 ? ['--target-api-sub-version=beta3'] : [];
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
+        ...profile, `--opt-level=${level}`, `--output=${abc}`, source]);
+      execFileSync(structure, [abc, output, '--debug-artifacts', '--workers', '8']);
+      const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const records = manifest.records.filter(record => record.source_status !== 2);
+      assert.equal(records.length, 1, label);
+      const [record] = records;
+      if (!complete) {
+        assert.equal(record.source_status, 3, label);
+        assert.equal(record.source_failure?.call_reference?.kind, notInline, label);
+        continue;
+      }
+      assert.equal(record.source_status, 0, `${label}: ${JSON.stringify(record.source_failure)}`);
+      const {recover: emitted} = await import(pathToFileURL(join(output, record.source)));
+      for (const kind of ['object', 'null', 'undefined']) {
+        for (const fault of ['none', 'callee', 'ability', 'label', 'call', 'later']) {
+          for (const replace of [false, true]) {
+            for (const choose of [false, true]) {
+              for (const first of [0, 1, null, undefined, false]) {
+                for (const second of [0, -1, null, undefined, true]) {
+                  assert.deepEqual(observeArmSnapshot(emitted, kind, fault, replace, choose, first, second),
+                    observeArmSnapshot(original, kind, fault, replace, choose, first, second), label);
+                  comparisons++;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  return comparisons;
+}
+
 let comparisons = 0;
 try {
   for (const test of cases) {
@@ -237,6 +351,7 @@ try {
     }
   }
   comparisons += await stagedReferences();
+  comparisons += await retainedArmSnapshots();
 } finally {
   rmSync(root, {recursive: true, force: true});
 }

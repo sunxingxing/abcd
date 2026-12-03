@@ -3,6 +3,7 @@
 #include "logical_regions.h"
 #include "tree_checks.h"
 #include <algorithm>
+#include <functional>
 #include <limits>
 #include <variant>
 
@@ -41,39 +42,81 @@ struct SelectionScopeInterval {
   std::optional<SelectionScopeOrdinal> call_prefix;
   bool operator==(const SelectionScopeInterval&) const = default;
 };
+// The branch sequence is borrowed for the checked recovery scope. A caller
+// keeps that sequence fixed while its ordinal index and forests consume it.
+class SelectionScopeIndex {
+ public:
+  SelectionScopeIndex(std::size_t operations, std::span<const SelectionRegion> regions, TreeCheckBudget& budget)
+      : regions_(regions) {
+    RequireTree(regions.size() <= std::numeric_limits<SelectionScopeOrdinal>::max(), TreeStructureError::kOwnership);
+    budget.Array(ranks_, operations);
+    for (std::size_t i = 0; i < regions.size(); ++i) {
+      budget.Step(); const auto branch = regions[i].branch.value;
+      RequireTree(branch < ranks_.size() && !ranks_[branch], TreeStructureError::kOwnership);
+      ranks_[branch] = static_cast<SelectionScopeOrdinal>(i + 1);
+    }
+  }
+  [[nodiscard]] std::optional<SelectionScopeOrdinal> Find(analysis::OpId branch) const {
+    if (branch.value >= ranks_.size() || !ranks_[branch.value]) return {};
+    return ranks_[branch.value] - 1;
+  }
+  [[nodiscard]] SelectionScopeOrdinal At(analysis::OpId branch) const {
+    const auto ordinal = Find(branch);
+    RequireTree(ordinal.has_value(), TreeStructureError::kOwnership);
+    return *ordinal;
+  }
+  [[nodiscard]] std::span<const SelectionRegion> Regions() const { return regions_; }
+  [[nodiscard]] std::size_t Operations() const { return ranks_.size(); }
+
+ private:
+  std::span<const SelectionRegion> regions_;
+  std::vector<SelectionScopeOrdinal> ranks_;
+};
 // A verified selection forest view, indexed once independently of arena order.
 // Containment is a source execution domain, not a CFG/block-shape condition.
 struct SelectionScopeTree {
-  std::vector<std::uint32_t> indices;
   std::vector<SelectionScopeInterval> intervals;
   SelectionScopeTree(std::size_t operations, std::span<const SelectionRegion> regions,
                      TreeCheckBudget& budget, std::span<const SelectionScopeParent> parents = {}) {
+    RequireTree(parents.empty() || parents.size() == regions.size(), TreeStructureError::kOwnership);
+    owned_.emplace(operations, regions, budget);
+    Build(*owned_, budget, parents);
+  }
+  SelectionScopeTree(std::reference_wrapper<const SelectionScopeIndex> index,
+                     TreeCheckBudget& budget, std::span<const SelectionScopeParent> parents = {})
+      : borrowed_(&index.get()) {
+    RequireTree(parents.empty() || parents.size() == borrowed_->Regions().size(), TreeStructureError::kOwnership);
+    Build(*borrowed_, budget, parents);
+  }
+  [[nodiscard]] const SelectionScopeIndex& Index() const { return borrowed_ ? *borrowed_ : *owned_; }
+  [[nodiscard]] bool UsesProjectedParents() const { return projected_parents_; }
+
+ private:
+  void Build(const SelectionScopeIndex& index, TreeCheckBudget& budget,
+             std::span<const SelectionScopeParent> parents) {
     const auto Need=[](bool value){RequireTree(value,TreeStructureError::kOwnership);};
-    Need(parents.empty() || parents.size() == regions.size());
-    Need(regions.size() <= std::numeric_limits<SelectionScopeOrdinal>::max());
+    const auto regions = index.Regions();
+    projected_parents_ = !parents.empty();
     const auto parent_of = [&](std::size_t i) { return parents.empty() ? regions[i].parent : parents[i].branch; };
-    budget.Array(indices, operations);
     budget.Array(intervals, regions.size());
     std::vector<std::optional<std::size_t>> children, siblings;
     budget.Array(children, regions.size()); budget.Array(siblings, regions.size());
     for (std::size_t i = 0; i < regions.size(); ++i) {
-      budget.Step(); Need(regions[i].branch.value < indices.size() && !indices[regions[i].branch.value]);
-      indices[regions[i].branch.value] = i + 1;
-    }
-    for (std::size_t i = 0; i < regions.size(); ++i) {
-      budget.Step(); if (!parent_of(i)) continue;
-      Need(parent_of(i)->value < indices.size());
-      const auto parent = indices[parent_of(i)->value];
+      budget.Step(); const auto branch = parent_of(i);
+      if (!branch) continue;
+      Need(branch->value < index.Operations());
+      const auto parent = index.Find(*branch);
       // Discovery may retain a child whose parent is outside this candidate
       // view. It starts a local root; no ownership is inferred across the gap.
       if (!parent) continue;
-      siblings[i] = children[parent - 1]; children[parent - 1] = i;
+      siblings[i] = children[*parent]; children[*parent] = i;
     }
     struct Frame { std::size_t region; std::optional<std::size_t> next; };
     std::vector<Frame> stack; budget.Array(stack, regions.size());
     SelectionScopeOrdinal ordinal = 0;
     for (std::size_t i = 0; i < regions.size(); ++i) {
-      budget.Step(); if (parent_of(i) && indices[parent_of(i)->value]) continue;
+      budget.Step(); const auto parent = parent_of(i);
+      if (parent && index.Find(*parent)) continue;
       std::size_t depth = 1; stack[0] = {i, children[i]};
       intervals[i].begin = ordinal++;
       while (depth) {
@@ -92,6 +135,9 @@ struct SelectionScopeTree {
     }
     Need(ordinal == regions.size());
   }
+  std::optional<SelectionScopeIndex> owned_;
+  const SelectionScopeIndex* borrowed_ = nullptr;
+  bool projected_parents_ = false;
 };
 // Both an operation and an exact incoming Phi observation have a source
 // enclosure. An edge alone cannot distinguish the Phi values it carries.

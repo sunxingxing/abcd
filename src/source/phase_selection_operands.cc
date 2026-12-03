@@ -193,9 +193,8 @@ class OperandSelections {
    public:
     using Kind = LaterSelectionStep::Kind;
     struct ArgumentSlot { std::uint32_t index; };
-    LaterSelections(std::span<const Group> groups, std::span<const SelectionRegion> regions,
-        std::span<const std::optional<std::size_t>> region_indices, TreeCheckBudget& budget)
-        : groups_(groups), regions_(regions), region_indices_(region_indices), budget_(budget),
+    LaterSelections(std::span<const Group> groups, const SelectionScopeIndex& region_index, TreeCheckBudget& budget)
+        : groups_(groups), region_index_(region_index), budget_(budget),
           scratch_(budget), indices_(&scratch_), arguments_(&scratch_), saved_(&scratch_) {}
     ArgumentSlot Bind(std::size_t group, UseId argument, OpId consumer) {
       Require(group < groups_.size() && groups_[group].execution &&
@@ -214,14 +213,14 @@ class OperandSelections {
       }
       if (indices_.empty() && site == *first_) { first_claim_ = kAmbiguous; return; }
       if (indices_.empty()) {
-        budget_.Step(region_indices_.size()); indices_.resize(region_indices_.size());
+        budget_.Step(region_index_.Operations()); indices_.resize(region_index_.Operations());
         indices_[first_->value] = first_claim_;
       }
       auto& claim = indices_[site.value];
       claim = claim ? kAmbiguous : encoded;
     }
     void Save(OpId root, UseId argument) {
-      if (saved_.empty()) { budget_.Step(region_indices_.size()); saved_.resize(region_indices_.size()); }
+      if (saved_.empty()) { budget_.Step(region_index_.Operations()); saved_.resize(region_index_.Operations()); }
       saved_[root.value] = argument;
     }
     std::optional<UseId> Saved(OpId root) const { return saved_.empty() ? std::nullopt : saved_[root.value]; }
@@ -235,7 +234,8 @@ class OperandSelections {
       const auto index = claim / kKindSlots - 1;
       const auto kind = static_cast<Kind>(claim % kKindSlots);
       const auto& [argument, consumer, group] = index ? arguments_[index - 1] : *first_argument_;
-      const auto join = kind == Kind::kDecision ? std::optional{regions_[*region_indices_[site.value]].join} : std::nullopt;
+      const auto join = kind == Kind::kDecision ?
+          std::optional{region_index_.Regions()[region_index_.At(site)].join} : std::nullopt;
       return LaterSelectionStep{argument, *groups_[group].execution, consumer, group, join, kind};
     }
 
@@ -252,8 +252,7 @@ class OperandSelections {
       return first_ == site ? first_claim_ : kMissing;
     }
     std::span<const Group> groups_;
-    std::span<const SelectionRegion> regions_;
-    std::span<const std::optional<std::size_t>> region_indices_;
+    const SelectionScopeIndex& region_index_;
     TreeCheckBudget& budget_;
     RecoveryScratch scratch_;
     std::optional<OpId> first_;
@@ -582,7 +581,8 @@ class OperandSelections {
   }
   std::vector<PhaseSelectionOperand> CheckAll(std::span<const SelectionRegion> regions,
       const std::optional<ReferenceArguments>& arguments,
-      std::span<const std::optional<WorkBlockId>> argument_joins = {}, Mode mode = Mode::kDiscover) {
+      std::span<const std::optional<WorkBlockId>> argument_joins = {}, Mode mode = Mode::kDiscover,
+      std::optional<OpId> independent_arm = {}) {
     regions_ = regions; headers_.clear();
     completed_operands_.clear();
     budget_.Array(selection_branches_, graph_.ops.size());
@@ -749,12 +749,11 @@ class OperandSelections {
         budget_.Step(); return position(a) < position(b);
       });
     }
-    std::vector<std::optional<std::size_t>> region_indices;
+    const SelectionScopeIndex region_index(graph_.ops.size(), regions, budget_);
     std::vector<std::size_t> nested;
-    budget_.Array(region_indices, graph_.ops.size()); budget_.Array(nested, regions.size());
-    for (std::size_t i = 0; i < regions.size(); ++i) { budget_.Step(); region_indices[regions[i].branch.value] = i; }
+    budget_.Array(nested, regions.size());
     GroupDependencies dependencies(groups.size(), budget_);
-    std::optional<LaterSelections> later(std::in_place, groups, regions, region_indices, budget_);
+    std::optional<LaterSelections> later(std::in_place, groups, region_index, budget_);
     std::pmr::vector<OpId> inline_calls(&dependencies.scratch);
     // Resolve actual source dependencies from the outside inward. A child's
     // pure syntax consumer cannot supply a throw dispatch: only a successfully
@@ -837,8 +836,7 @@ class OperandSelections {
           budget_.Step(); const auto& parent = regions[nested[child_begin++]];
           for (const auto* arm : {&parent.right, &*parent.consequent}) {
             const auto* child = std::get_if<SelectionChild>(arm); if (!child) continue;
-            Require(region_indices[child->branch.value].has_value());
-            const auto index = *region_indices[child->branch.value];
+            const auto index = region_index.At(child->branch);
             Require(regions[index].parent == parent.branch);
             auto entry = Child(regions[index], *execution, Placement::kConsumer, children_dispatch);
             if (!entry) { Refuse(operands[first].consumer, CallRouteGate::kNestedArm, regions[index].branch); complete = false; break; }
@@ -888,7 +886,7 @@ class OperandSelections {
           }
         } else if (!group.parent) {
           const auto completed = std::span(selected).subspan(base);
-          if (!calls.empty()) IndexEarlierSelection(*execution, group_index, completed, region_indices);
+          if (!calls.empty()) IndexEarlierSelection(*execution, group_index, completed, region_index);
           if (!calls.empty() || (eager_arguments && groups.size() > 1))
             IndexLaterSelection(operands[first].consumer, group_index, completed, eager_arguments, *later);
         }
@@ -946,7 +944,7 @@ class OperandSelections {
       for (std::size_t i = 0; i < regions.size(); ++i) { budget_.Step(); parents[i].branch = regions[i].parent; }
       for (const auto& entry : selected) {
         budget_.Step(); owners[entry.branch.value].Assign(entry.branch);
-        for (const auto& condition : regions[*region_indices[entry.branch.value]].conditions) {
+        for (const auto& condition : regions[region_index.At(entry.branch)].conditions) {
           budget_.Step(); owners[condition.branch.value].Assign(entry.branch);
         }
       }
@@ -963,7 +961,7 @@ class OperandSelections {
       }
       for (std::size_t i = 0; i < selected.size(); ++i) {
         budget_.Step(); const auto& entry = selected[i]; const auto group = publication_groups[i];
-        auto& parent = parents[*region_indices[entry.branch.value]];
+        auto& parent = parents[region_index.At(entry.branch)];
         if (parent.branch) continue;
         if (groups[group].parent) {
           const auto root = OperandOwner(operands[groups[group].first]);
@@ -974,7 +972,10 @@ class OperandSelections {
         }
       }
     }
-    (void)ClosedScope(selected, parents, failures, publication_inputs);
+    {
+      const SelectionScopeTree scope(std::cref(region_index), budget_, parents);
+      (void)ClosedScope(selected, scope, failures, publication_inputs);
+    }
     for (std::size_t i = 0; i < selected.size(); ++i) {
       budget_.Step(); if (!failures[selected[i].branch.value]) continue;
       const auto group = publication_groups[i]; closed[group] = 0;
@@ -989,6 +990,20 @@ class OperandSelections {
       ++kept;
     }
     selected.resize(kept);
+    if (independent_arm) {
+      const auto staged = [&](const PhaseSelectionOperand& entry) {
+        budget_.Step();
+        const auto* reference = entry.StagedCall();
+        if (!reference || reference->call != *independent_arm) return false;
+        // Use the already checked region of the published selection. The
+        // alias fallback only needs a new route for a distinct arm save.
+        const auto& region = regions[region_index.At(entry.branch)];
+        return std::any_of(region.arm_effects.begin(), region.arm_effects.end(), [&](const auto effect) {
+          budget_.Step(); return IndependentArmStage(effect, reference->callee);
+        });
+      };
+      if (!std::any_of(selected.begin(), selected.end(), staged)) return {};
+    }
     std::sort(selected.begin(), selected.end(), [&](const auto& a, const auto& b) {
       budget_.Step(); return a.branch < b.branch;
     });
@@ -1114,10 +1129,10 @@ class OperandSelections {
     std::vector<PhaseSelectionOperand> selected;
     budget_.Admit(regions.size(), sizeof(PhaseSelectionOperand)); selected.reserve(regions.size());
     budget_.Admit(selected.capacity() - regions.size(), sizeof(PhaseSelectionOperand));
-    std::vector<std::optional<std::size_t>> region_indices;
+    const SelectionScopeIndex region_index(graph_.ops.size(), regions, budget_);
+    std::optional<SelectionScopeTree> scope;
     std::vector<std::size_t> nested;
-    budget_.Array(region_indices, graph_.ops.size()); budget_.Array(nested, regions.size());
-    for (std::size_t i = 0; i < regions.size(); ++i) { budget_.Step(); region_indices[regions[i].branch.value] = i; }
+    budget_.Array(nested, regions.size());
     // Unfused families retain their original control position and phi slot.
     // A later observation need not be eager or unique: it reads that slot.
     // Root predicate snapshots remain before the original branch; only child
@@ -1148,8 +1163,7 @@ class OperandSelections {
         budget_.Step(); const auto& parent = regions[nested[child_begin++]];
         for (const auto* arm : {&parent.right, &*parent.consequent}) {
           const auto* child = std::get_if<SelectionChild>(arm); if (!child) continue;
-          Require(region_indices[child->branch.value].has_value());
-          const auto index = *region_indices[child->branch.value];
+          const auto index = region_index.At(child->branch);
           Require(regions[index].parent == parent.branch);
           nested[child_end++] = index;
           if (fused && owned[child->branch.value]) {
@@ -1167,7 +1181,10 @@ class OperandSelections {
           selected.push_back(std::move(*entry));
         }
       }
-      if (complete && !fused) complete = ClosedScope(std::span(selected).subspan(base));
+      if (complete && !fused) {
+        if (!scope) scope.emplace(std::cref(region_index), budget_);
+        complete = ClosedScope(std::span(selected).subspan(base), *scope);
+      }
       if (!complete) selected.resize(base);
       else for (auto at = base; at < selected.size(); ++at) {
         budget_.Step(); Require(!owned[selected[at].branch.value]); owned[selected[at].branch.value] = 1;
@@ -1335,7 +1352,10 @@ class OperandSelections {
                   previous_input, dispatch, *count, nullptr, &inline_calls)) return {};
       prefix_count = *count;
     } else prefix_count = reference->count;
-    if (!ArmScope(region, dispatch)) { Refuse(consumer, CallRouteGate::kScope, region.branch); return {}; }
+    const bool staged_arm = plan_.retained_copy_arms && reference && reference->separate_stages;
+    if (!ArmScope(region, dispatch, Placement::kConsumer, staged_arm)) {
+      Refuse(consumer, CallRouteGate::kScope, region.branch); return {};
+    }
     PhaseSelectionOperand selected{owner, region.branch, region.merged, input, transport, execution};
     selected.prefix_dispatch = prefix_dispatch;
     selected.copy_arms = region.copy_arms;
@@ -1483,12 +1503,17 @@ class OperandSelections {
     return literal_throwers_[root.value].value_or(root);
   }
   bool ArmScope(const SelectionRegion& region, OpId execution,
-      Placement placement = Placement::kConsumer) {
+      Placement placement = Placement::kConsumer, bool staged_arm = false) {
     for (const auto effect : region.arm_effects) {
       budget_.Step();
-      if (corridors_.NeedsLocalStage(effect) ||
-          (placement == Placement::kConsumer && EvaluationMayThrow(graph_, plan_, effect) &&
-           !corridors_.SameCatch(effect, execution))) return false;
+      if (corridors_.NeedsLocalStage(effect)) return false;
+      if (placement != Placement::kConsumer || !EvaluationMayThrow(graph_, plan_, effect) ||
+          corridors_.SameCatch(effect, execution)) continue;
+      // This root is already owned once by the selected copy arm. A staged
+      // Reference can keep its own Before snapshot inside that expression.
+      if (!staged_arm ||
+          !corridors_.SameDispatch(EvaluationThrowSite(plan_, effect), EvaluationThrowSite(plan_, execution)))
+        return false;
     }
     for (const auto* arm : {&region.right, &*region.consequent}) {
       // Snapshot inputs have no producer owned by the selected arm. Discovery
@@ -1504,6 +1529,11 @@ class OperandSelections {
            !corridors_.SameCatch(thrower, execution))) return false;
     }
     return true;
+  }
+  bool IndependentArmStage(OpId effect, OpId prefix) {
+    return EvaluationMayThrow(graph_, plan_, effect) &&
+        corridors_.SameDispatch(EvaluationThrowSite(plan_, effect), EvaluationThrowSite(plan_, prefix)) &&
+        !corridors_.SameCatch(effect, prefix);
   }
   void PhiReads(const SelectionRegion& region, auto record) {
     for (const auto edge : {region.keep_input, region.evaluate_input}) {
@@ -1538,7 +1568,7 @@ class OperandSelections {
       std::span<const UseId> inputs, const SelectionScopeTree& scope,
       std::span<const SelectionScopeOwner> owned) {
     std::vector<std::optional<UseId>> by_ordinal;
-    budget_.Array(by_ordinal, regions_.size());
+    budget_.Array(by_ordinal, scope.Index().Regions().size());
     std::vector<OperandRead> reads;
     const auto capacity = owned.size();
     budget_.Admit(capacity, sizeof(OperandRead)); reads.reserve(capacity);
@@ -1549,7 +1579,7 @@ class OperandSelections {
     };
     for (std::size_t i = 0; i < selected.size(); ++i) {
       budget_.Step();
-      const auto index = scope.indices[selected[i].branch.value] - 1;
+      const auto index = scope.Index().At(selected[i].branch);
       by_ordinal[scope.intervals[index].begin] = inputs[i];
     }
     for (const auto& site : owned) add(*by_ordinal[site.argument], site.read);
@@ -1558,14 +1588,11 @@ class OperandSelections {
     });
     return reads;
   }
-  bool ClosedScope(std::span<const PhaseSelectionOperand> selected,
-      std::span<const SelectionScopeParent> parents = {}, std::span<std::uint8_t> failures = {},
+  bool ClosedScope(std::span<const PhaseSelectionOperand> selected, const SelectionScopeTree& scope,
+      std::span<std::uint8_t> failures = {},
       std::span<const UseId> inputs = {}) {
     Require(inputs.empty() || inputs.size() == selected.size());
-    if (parents.empty() && !scope_tree_) scope_tree_.emplace(graph_.ops.size(), regions_, budget_);
-    std::optional<SelectionScopeTree> projected;
-    if (!parents.empty()) projected.emplace(graph_.ops.size(), regions_, budget_, parents);
-    const auto& scope = projected ? *projected : *scope_tree_;
+    const auto regions = scope.Index().Regions();
     bool valid = true;
     // Index locally checked candidates together. Publication rejects the
     // dependent family if any scope proof fails. A descendant predicate may
@@ -1575,9 +1602,10 @@ class OperandSelections {
     const auto arm_reference = [&](const PhaseSelectionOperand& entry,
                                    const SelectionRegion& region) -> std::optional<Owned> {
       const auto* reference = std::get_if<PhaseCallReference>(&entry.owner);
-      if (!reference || !region.prefix_parent || !scope.indices[region.prefix_parent->value]) return {};
-      const auto parent_index = scope.indices[region.prefix_parent->value] - 1;
-      const auto& parent = regions_[parent_index];
+      if (!reference || !region.prefix_parent) return {};
+      const auto parent_index = scope.Index().Find(*region.prefix_parent);
+      if (!parent_index) return {};
+      const auto& parent = regions[*parent_index];
       // The inner call's checked Reference executes before its arguments.
       // Attribute that read to the enclosing arm that consumes the call,
       // never to the later predicate whose operand uses the Reference.
@@ -1586,7 +1614,7 @@ class OperandSelections {
         const auto* value = std::get_if<ValueId>(arm);
         const auto* leaf = value ? std::get_if<OpResult>(&graph_.values[value->value].origin) : nullptr;
         if (leaf && leaf->op == roots_[reference->call.value]) {
-          const auto ordinal = scope.intervals[parent_index].begin;
+          const auto ordinal = scope.intervals[*parent_index].begin;
           return Owned{reference->callee, ordinal, ordinal};
         }
       }
@@ -1595,7 +1623,7 @@ class OperandSelections {
     std::vector<Owned> owned;
     std::size_t capacity = 0;
     for (const auto& entry : selected) {
-      budget_.Step(); const auto& region = regions_[scope.indices[entry.branch.value] - 1];
+      budget_.Step(); const auto& region = regions[scope.Index().At(entry.branch)];
       capacity += 1 + region.conditions.size() + entry.prefix.size() + entry.trailing.size() +
           entry.condition_prefixes.size() + region.arm_effects.size();
       capacity += arm_reference(entry, region).has_value();
@@ -1606,8 +1634,8 @@ class OperandSelections {
     }
     budget_.Array(owned, capacity); std::size_t count = 0;
     for (const auto& entry : selected) {
-      budget_.Step(); const auto index = scope.indices[entry.branch.value] - 1;
-      const auto& region = regions_[index]; const auto& interval = scope.intervals[index];
+      budget_.Step(); const auto index = scope.Index().At(entry.branch);
+      const auto& region = regions[index]; const auto& interval = scope.intervals[index];
       const auto add = [&](OpId operation) {
         budget_.Step(); owned[count++] = {operation, interval.begin, interval.begin};
       };
@@ -1652,8 +1680,8 @@ class OperandSelections {
           found->location == reader && found->input > *entry.input;
     };
     for (const auto& entry : selected) {
-      const auto index = scope.indices[entry.branch.value] - 1;
-      const auto& region = regions_[index]; const auto interval = scope.intervals[index];
+      const auto index = scope.Index().At(entry.branch);
+      const auto& region = regions[index]; const auto interval = scope.intervals[index];
       for (const auto prefix : entry.prefix) {
         budget_.Step(); const auto value = *graph_.ops[prefix.value].result;
         for (auto at = heads_[value.value]; at; at = next_[at->value]) {
@@ -1664,7 +1692,7 @@ class OperandSelections {
           if (execution && SelectionOwns(owned, *execution, interval, budget_)) continue;
           // Only eager groups name the completed enclosing expression here.
           // Original-control bindings name an entry branch, not completion.
-          if (!parents.empty() && PhaseCompletionPrecedes(graph_, Availability(), entry.execution, *at)) continue;
+          if (scope.UsesProjectedParents() && PhaseCompletionPrecedes(graph_, Availability(), entry.execution, *at)) continue;
           // Keep the original phi observation in this selection or at an
           // indexed port of a jointly checked later operand.
           const auto* merged = std::get_if<ValueId>(&use.owner);
@@ -2274,7 +2302,7 @@ class OperandSelections {
   }
   void IndexEarlierSelection(OpId root, std::size_t group,
       std::span<const PhaseSelectionOperand> selected,
-      std::span<const std::optional<std::size_t>> region_indices) {
+      const SelectionScopeIndex& region_index) {
     const auto argument = EarlierArgumentRoot(root);
     if (!argument) return;
     if (earlier_steps_.empty()) {
@@ -2294,8 +2322,7 @@ class OperandSelections {
     for (const auto& selection : selected) {
       budget_.Step();
       if (std::holds_alternative<PhaseSelectionArm>(selection.owner)) continue;
-      Require(region_indices[selection.branch.value].has_value());
-      record(selection.branch, regions_[*region_indices[selection.branch.value]].join);
+      record(selection.branch, regions_[region_index.At(selection.branch)].join);
       if (selection.transport) record(*selection.transport);
       for (const auto prefix : selection.prefix) record(prefix);
     }
@@ -3022,7 +3049,6 @@ class OperandSelections {
   std::optional<std::vector<std::optional<LiteralReferenceView>>> literal_arguments_;
   std::vector<std::optional<OpId>> literal_members_;
   std::vector<std::optional<FieldArgument>> field_arguments_;
-  std::optional<SelectionScopeTree> scope_tree_;
   PhasePredicatePrefixes predicates_;
   std::vector<std::optional<CallRouteRefusal>>* refusals_ = nullptr;
   std::vector<SelectionBranch> selection_branches_;
@@ -3520,7 +3546,8 @@ bool TryResultSavedSelections(const ValueProgram& graph, EvaluationPlan& plan, T
       for_of, exception_regions);
 }
 bool TryRetainedCopyArms(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
-    OpId missing_call, const ForOfEvaluationInput* for_of, const ExceptionRegions* exception_regions) {
+    OpId missing_call, const ForOfEvaluationInput* for_of, const ExceptionRegions* exception_regions,
+    RetainedArmStage stage) {
   if (!plan.phis || plan.phase_prefix_domain != PhasePrefixDomain::kSelection ||
       plan.exception_stage_domain != ExceptionStageDomain::kUniform ||
       plan.phase_selection_placement == PhaseSelectionPlacement::kStatements) return false;
@@ -3566,7 +3593,8 @@ bool TryRetainedCopyArms(const ValueProgram& graph, EvaluationPlan& plan, TreeCh
       break;
     }
     OperandSelections proof(graph, plan, budget, regions, arguments ? &*arguments : nullptr);
-    operands = proof.CheckAll(regions, arguments, joins);
+    const auto staged = stage == RetainedArmStage::kIndependent ? std::optional{missing_call} : std::nullopt;
+    operands = proof.CheckAll(regions, arguments, joins, OperandSelections::Mode::kDiscover, staged);
     proof.Account();
   }
   if (operands.size() <= plan.phase_selections.size()) return false;
