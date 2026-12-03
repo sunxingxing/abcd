@@ -16,6 +16,10 @@ struct PhaseEvaluationCost {
 // does not rerun the builder's choice of which operands to retain as snapshots.
 [[nodiscard]] std::variant<PhaseEvaluationCost, EvaluationFailure> VerifyPhaseExpressions(
     const analysis::ValueProgram& graph, const EvaluationPlan& plan, analysis::SemanticBudget budget);
+// After selection operands have been verified for this same immutable graph
+// and plan, check the independent literal, composition and corridor forest.
+[[nodiscard]] std::variant<PhaseEvaluationCost, EvaluationFailure> VerifyPhaseExpressionForest(
+    const analysis::ValueProgram& graph, const EvaluationPlan& plan, analysis::SemanticBudget budget);
 // Source occurrence projection on an already validated graph and alias map.
 // A caller supplying copy_steps requests pure-copy identity and charges its walk.
 [[nodiscard]] bool IsMemberReceiver(const analysis::ValueProgram& graph,
