@@ -5,6 +5,61 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 构树校验 · 操作数对应与临时存储（2026-12-03）
+
+- 操作数对应保持按原证明顺序登记和按表达式稳定分组。少量记录先用
+  小缓冲，最多 1 KiB 的数据采用几何增长，后续记录由现有的
+  `RecoveryScratch` 计量分段存储。最终为发布的连续索引分配一次容量，
+  随后退还暂存；小方法无需分配一个分段块。原操作数、解析后的值、
+  `UseId` 和同一表达式内的顺序全部保留。
+- 同一个构树复验里，流检查已验证相同的捕获守卫、环境续接拓扑和分相
+  默认参数。操作数和来源检查继续验证各自的实际语法、值及位置对应，
+  同一输入证明由流检查提供。对象属性临时校验、异常处理器索引及迭代退出
+  工作列在各自的生命周期结束时归还；异步通知的验证结果随原始流转移。
+- 现有索引回归覆盖 0、1、200、201、400 和 800 个操作数。639 条见证
+  样本核对实际峰值、精确额度、少一字节时的资源拒绝与最终保留容量。
+  编译夹具和整包验收使用同一个主线 Release 工具。
+- 合用下条的森林与标签修复后，`floatSceneTransitionIn` 5090767 已通过
+  原始操作表校验。5081953 在同记录的 `initFloatRectForLeftDock` 5091782
+  的条件选择分析中申请 `SelectionArmCoverage::Events` 时容量不足。
+  3210827 通过 `insertIntoSmartDock` 3212917 的构树，停在
+  `insertLayoutInfoNotExist` 3213843 的嵌套选择分支索引。两个记录仍未完整恢复。
+  [SCB 求值计划首拒](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-original-input-lifetime-final-fae5cadb7/scb-replay-lldb.log) ·
+  [SmartDock 下一方法首拒](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/insert-layout-not-exist-first-gate-lldb.log)
+- 主线 8 worker 对照覆盖 6,795 条记录，只有上述两条失败详情变化，
+  6,692 份源码以及两类位置映射逐字节一致。仓内整包墙钟
+  61.406→60.736 秒，峰值 RSS 317,489,152→309,379,072 字节，
+  控制校验少 714 次，投影、关闭和完成端口的计数一致。19 项定向
+  CTest 通过，捕获守卫和分相默认参数的两组编译夹具通过 Node 行为对照。
+  [主线配对](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-original-input-lifetime-final-fae5cadb7/summary.json) ·
+  [编译夹具](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-original-input-lifetime-final-fae5cadb7/compiled-source-oracles.log)
+
+## 仓内 3210827 · 表达式森林与标签分开计入留存（2026-12-03）
+
+- `insertIntoSmartDock` 3212917 在树的独立语义验证中申请第 257 条原操作数
+  时拒绝。48 字节的见证行从 256 扩至 512 项，需要新缓冲 24,576 字节，
+  余 17,974 字节。独立记录该方法实际需要 639 条见证（619 条有原 UseId），
+  现有稳定索引需要峰值 840,117 字节，实留 790,965。旧校验额度是 790,555。
+- 森林移交已构成的语法及分相赋值，保留原准入检查和工作量，退还已销毁的
+  谓词、选择、字面量和嵌套调度工作列。标签仍用原遍历核对每个控制目标，
+  构树只扣实际保留的标签列增量，重跑时复用已有 buffer。真实方法前两项
+  分别测得 71,012 和 7,052 字节的已销毁容量。剩余内部辅助求值需要各自的
+  保留成本证明后再释放。
+- 普通缓冲对象和分相守卫调用通过各自的森林和语义测试，标签覆盖已有容量、
+  外层 continue、非法目标和短额度。`tree_structure_test`、`object_forest_test`、
+  `guarded_call_test`、`phase_composition_test`、`tree_edge_scratch_test` 通过。
+  `exception_copies_test --emit-results` 的精确子额度断言在 `fae5cadb7` 旧库
+  重链和候选上同处中止，保留在既有待查项。
+- 对 `fae5cadb7` 的两个同输入 8 worker 选区逐条对照。16 条中仅 3210827
+  的拒绝位置推进，同 record 的 `insertLayoutInfoNotExist` 3213843 首报
+  `EvaluationError::kResourceLimit > kPlan`。下一方法首次触发效果顺序、求值、
+  方法阶段各一次，投影、关闭、完成端口和控制验证一致。SCB 八条清单和所有
+  调用次数保持一致。两组选区只产生结构文件，已有结构文件字节一致。
+  [临时量探针](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/smart-dock-forest-label-capacity.log) ·
+  [真实索引上界](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/smart-dock-tree-input-capacity-census.log) ·
+  [8 worker 对照](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/smart-dock-forest-label-comparison.json) ·
+  [旧额度断言](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/smart-dock-forest-label-baseline-test.log)
+
 ## 分相求值 · 选择操作数只独立重放一次（2026-12-03）
 
 - 完整求值校验已通过 `VerifyLogicalValues` 独立重放选择操作数。

@@ -463,9 +463,6 @@ struct OriginalFlow {
 };
 [[nodiscard]] std::shared_ptr<OriginalFlow> RetainOriginalFlow(
     const analysis::ValueProgram&,const FunctionTree&,TreeFlow&,TreeCheckBudget&);
-void RecordOriginalInput(OriginalFlow&,const analysis::ValueOperand&,
-    const analysis::ValueOperand&,ExprId,std::optional<analysis::UseId>,TreeCheckBudget&);
-void IndexOriginalInputs(OriginalFlow&,TreeCheckBudget&);
 void CheckOriginalFlow(const FunctionTree&,const OriginalFlow&);
 void VerifyInactiveOriginalRegions(const OriginalFlow&, TreeCheckBudget&);
 struct OriginalResult {

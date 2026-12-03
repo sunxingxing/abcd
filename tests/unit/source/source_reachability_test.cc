@@ -1,6 +1,7 @@
 #include "../../../src/source/function_tree.h"
 #include "../../../src/source/instruction_sources.h"
 #include "../../../src/source/original_flow.h"
+#include "../../../src/source/original_inputs.h"
 #include "../../../src/source/tree_semantics.h"
 #include "../../../src/source/family_print.h"
 #include "abcd/analysis/value_import.h"
@@ -21,17 +22,19 @@ void VerifyOperandIndex(std::uint32_t count) {
   TreeCheckBudget budget(analysis::SemanticBudget{});
   budget.Array(original.input_ranges, expressions);
   const auto ranges = budget.ActiveBytes();
+  OriginalInputBuilder inputs(original, budget);
   const auto owner = [&](std::uint32_t occurrence) {
     return ExprId{expressions - 1 - occurrence % expressions};
   };
   for (std::uint32_t i = 0; i < count; ++i)
-    RecordOriginalInput(original, analysis::SpecialValue::kTrue,
-        analysis::SpecialValue::kFalse, owner(i), analysis::UseId{i}, budget);
-  const auto insertion_bytes = original.inputs.capacity() * sizeof(OriginalInput);
-  Check(budget.ActiveBytes() == ranges + insertion_bytes);
-  IndexOriginalInputs(original, budget);
+    inputs.Record(analysis::SpecialValue::kTrue,
+        analysis::SpecialValue::kFalse, owner(i), analysis::UseId{i});
+  const auto staged = budget.ActiveBytes();
+  Check(original.inputs.empty() && staged >= ranges + count * sizeof(OriginalInput));
+  if (count == 1) Check(staged <= ranges + 2 * sizeof(OriginalInput));
+  inputs.Finish();
   const auto indexed_bytes = original.inputs.capacity() * sizeof(OriginalInput);
-  Check(budget.Bytes() >= ranges + insertion_bytes + indexed_bytes);
+  Check(budget.Bytes() >= staged + indexed_bytes);
   Check(budget.ActiveBytes() == ranges + indexed_bytes);
   std::size_t total = 0;
   for (std::uint32_t expression = 0; expression < expressions; ++expression) {
@@ -51,23 +54,28 @@ void VerifyOperandIndex(std::uint32_t count) {
   }
   Check(total == count);
 }
-void VerifyOperandGrowthOverlap() {
-  OriginalFlow original;
-  TreeCheckBudget budget({sizeof(OriginalInputRange) + 2 * sizeof(OriginalInput),
-      analysis::kDefaultSemanticWork});
-  budget.Array(original.input_ranges, 1);
-  const auto append = [&] {
-    RecordOriginalInput(original, analysis::SpecialValue::kTrue,
-        analysis::SpecialValue::kTrue, {0}, {}, budget);
+void VerifyOperandPublicationBudget() {
+  const auto run = [](analysis::SemanticBudget limits) {
+    OriginalFlow original;
+    TreeCheckBudget budget(limits);
+    budget.Array(original.input_ranges, 1);
+    OriginalInputBuilder inputs(original, budget);
+    for (std::uint32_t i = 0; i < 639; ++i) {
+      inputs.Record(analysis::SpecialValue::kTrue,
+          analysis::SpecialValue::kTrue, {0}, analysis::UseId{i});
+    }
+    inputs.Finish();
+    Check(original.inputs.size() == 639);
+    return analysis::SemanticBudget{budget.Bytes(), budget.Work()};
   };
-  append();
+  const auto exact = run({});
+  Check(run(exact).bytes == exact.bytes);
   try {
-    append();
+    (void)run({exact.bytes - 1, exact.work});
     Check(false);
   } catch (TreeStructureError error) {
     Check(error == TreeStructureError::kResourceLimit);
   }
-  Check(original.inputs.size() == 1);
 }
 void Verify(abc::ProfileId profile, bool diamond, unsigned count) {
   std::vector<std::uint8_t> bytes;
@@ -135,7 +143,7 @@ void Verify(abc::ProfileId profile, bool diamond, unsigned count) {
 }
 int main() {
   for (const auto count : {0U, 1U, 200U, 201U, 400U, 800U}) VerifyOperandIndex(count);
-  VerifyOperandGrowthOverlap();
+  VerifyOperandPublicationBudget();
   for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206, abc::ProfileId::kDynamic1301}) {
     Verify(profile, true, 0);
     for (const auto count : {1U, 200U, 201U, 400U}) Verify(profile, false, count);

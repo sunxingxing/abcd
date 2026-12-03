@@ -457,9 +457,18 @@ void LoopTargets() {
   tree.statements.push_back({ContinueStmt{{1}}, {0}});
   tree.children.push_back({5});
   Expect(tree, TreeStructureError::kTarget);
-  Check(std::holds_alternative<TreeStorage>(AssignTreeLabels(tree)));
+  const auto assigned = std::get<TreeStorage>(AssignTreeLabels(tree));
   Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(tree)));
   Check(tree.labels.size() == 1 && tree.labels[0] == StmtId{1});
+  const auto capacity = tree.labels.capacity();
+  const auto repeated = std::get<TreeStorage>(AssignTreeLabels(tree));
+  Check(tree.labels.capacity() == capacity && tree.labels.size() == 1 && tree.labels[0] == StmtId{1});
+  Check(assigned.bytes == repeated.bytes + capacity * sizeof(StmtId));
+  Check(assigned.work == repeated.work);
+  auto constrained = tree;
+  constrained.labels.reserve(capacity);
+  Check(std::get<TreeStructureError>(AssignTreeLabels(constrained, {repeated.bytes - 1, repeated.work})) ==
+      TreeStructureError::kResourceLimit);
   const auto labelled = tree;
   std::get<ContinueStmt>(tree.statements[5].statement).label.reset();
   Expect(tree, TreeStructureError::kTarget);

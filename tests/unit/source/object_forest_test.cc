@@ -72,6 +72,9 @@ void Run(const std::filesystem::path& path,
           context.Callable());
     };
     auto forest = Take<ExpressionForest>(build(constants));
+    test::Check(forest.released_bytes >=
+        graph.ops.size() * sizeof(std::optional<std::size_t>));
+    test::Check(forest.released_bytes < forest.allocated_bytes);
     test::Check(plan.buffers.size() == 1);
     const auto allocation = plan.buffers.front().allocation;
     test::Check(forest.operations[allocation.value].has_value());
