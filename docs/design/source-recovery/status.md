@@ -5,6 +5,27 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 启动器 ScreenLockVerifyService · 异常范围外的循环回边（2026-12-04）
+
+- `5572114` 完整恢复。方法 `5576277` 中，PC 332 的无副作用跳转由内部循环
+  回到 PC 60。异常表保护范围在 PC 332 前结束。关闭证明的入口、出口和私有
+  状态均已验证，循环体范围只承认通向退出的传输，遗漏这条返回已验证循环体
+  的普通传输。现复用既有反向传输索引，在有副作用、可抛错或分支的点停止。
+  [通用性审计](shape-restrictions-audit.md#2026-12-04-异常范围外的循环回边)。
+- [8 worker 整包和选区](../../../artifacts/decompile/screenlock-verify/launcher-compare.log)
+  覆盖启动器 5,731 条记录。完整 5,717 → 5,718，拒绝 3 → 2，仅结构 11 条。
+  原有 5,717 份源码、两类位置映射、全部声明和元数据逐字节一致。
+  墙钟单轮 20.944 → 20.362 秒，峰值 RSS 473,071,616 → 476,348,416 字节。
+  投影图 +210、求值 +141、活跃性 +256、效果顺序 +59。关闭求解次数不变，独立
+  校验 +1。完成端口求解及校验合计调用 144 → 142。8 条选区复现各阶段计数差值。
+- [SDK O2 夹具](../../../artifacts/decompile/screenlock-verify/linked-ctest-baseline.log)
+  在原版本复现覆盖与归属拒绝。修复后 O0/O2 均完整，既有 Node 测试合计
+  13,832 次行为对照通过，包含遍历、提前返回、抛错和 IteratorClose 优先级。
+  [11 项定向测试](../../../artifacts/decompile/screenlock-verify/final-tests.log)通过。
+  真实记录已通过源码语义复验，尚无应用运行轨迹对照。
+- 下一条为 `5865097` `ScreenLockVc`。方法 `5865252` 的 PC 580 停在
+  `EvaluationError::kOwnership > EvaluationObligation::kLogicalJoin`。
+
 ## 启动器 SCBScenePanelViewModel · 实参选择的合流（2026-12-04）
 
 - `5214061` 完整恢复。方法 `5218206` 在 PC 3013 读取成员，PC 3123

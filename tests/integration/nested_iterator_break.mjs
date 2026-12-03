@@ -47,6 +47,20 @@ export function nestedOuterBreakSibling(groups, values, visit) {
     for (const item of values(group)) if (visit(group, item)) break outer;
 }`;
 
+const linkedSource = `
+export function linkedReentry(items, values, visit) {
+  ${ordinaryTry}
+  for (const head of items) {
+    let current = head;
+    while (current) {
+      current.trace();
+      if (visit(current)) return true;
+      current = current.next;
+    }
+  }
+  return false;
+}`;
+
 // The first multi-exit try is independent of the later close. A captured
 // per-iteration decision requires the original return or break to survive
 // scope cleanup. A throw-only loop has no such transfer to compose.
@@ -109,7 +123,7 @@ try {
   let comparisons = 0;
   for (const [name, content, levels] of [['nested_break', source, [2]],
     ['after_ordinary_try', siblingSource, [0, 2]], ['single_transfer', singleSource, [0, 2]],
-    ['retained_finally', retainedSource, [0, 2]]]) {
+    ['retained_finally', retainedSource, [0, 2]], ['linked_reentry', linkedSource, [0, 2]]]) {
     const input = join(scratch, name + '.js');
     writeFileSync(input, content);
     for (const level of levels) {
