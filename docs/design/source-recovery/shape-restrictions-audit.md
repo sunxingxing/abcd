@@ -1,5 +1,25 @@
 # 按用户要求进行的恢复条件审计
 
+## 2026-12-04 退出分支中的原生循环入口
+
+1. [首拒追踪](../../../artifacts/decompile/repo-order-after-launcher/DebugUtils-traversal.log)
+   显示 `DebugUtils` 方法 `14948239` 的 PC 178 获取仍在前一个普通循环的
+   退出分支，后续原生循环的包装已落到外层续接。树构建先访问外层包装并找不到
+   获取事件。两处即使调整访问顺序，也会因属于不同的激活而拒绝。
+2. [独立 SDK 夹具](../../../tests/integration/loop_exit_nesting.mjs)中，普通循环
+   的条件退出先取得可迭代对象，再提前退出或耗尽该对象。O0/O2 的两种变体
+   在[旧引擎](../../../artifacts/decompile/repo-order-after-launcher/DebugUtils-baseline-ctest.log)
+   命中同一放置拒绝。真正嵌套并回到外层回边的循环覆盖反例。
+   已有多层迭代器用例另覆盖外层关闭前必须执行的内层获取。
+3. [循环退出归属](../../../src/source/loop_exit_corridors.cc)在尝试吸收候选前缀时
+   保留下一原生循环的获取入口。当前循环已有精确的耗尽边时沿用此边和原退出路径，
+   内层获取仍可先于外层关闭。Node 对照核对跳过获取、迭代器方法接收者、耗尽、
+   提前结束、关闭和各阶段的抛错。真样经内部投影与树语义校验，未执行 Ark VM 差分。
+4. [协议投影](../../../src/source/protocol_topology.cc)从已验证的迭代器身份
+   标记原始获取阶段。[循环出口布局](../../../src/source/loop_exit_corridors.cc)
+   在现有边和归属表上使用该标记，独立树校验仍检查获取与循环共享激活，以及原始
+   异常端口。沿用既有出口队列，标记不参与条件表达式规划。未增加图复制或独立求解。
+
 ## 2026-12-04 成员查找之前已求值的联合选择
 
 1. [PLDEvent 首拒](../../../artifacts/decompile/repo-order-after-launcher/PLDEvent-logical.log)

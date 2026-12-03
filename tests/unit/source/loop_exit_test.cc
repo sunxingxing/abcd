@@ -75,44 +75,49 @@ void TerminalBoundaries() {
 }
 void SiblingLoopContinuation() {
   using Kind = analysis::FlowEdgeKind;
+  enum class Entry { kForeignPrefix, kForeignHeader, kLoopAcquisition };
   constexpr ControlNodeId head{0}, body{1}, bypass{2}, following{3}, latch{4}, done{5}, prefix{6};
   constexpr LoopId current{0}, sibling{1};
   for (const auto length : {1U, 200U, 201U, 400U, 800U}) {
-    for (const bool own_all_entries : {false, true}) for (const bool derive_follow : {false, true}) {
-      std::vector<ControlVertex> nodes(prefix.value + length);
-      std::vector<ControlLink> arcs;
-      for (std::uint32_t b = 0; b < nodes.size(); ++b) {
-        auto& node = nodes[b];
-        node.first_arc = {static_cast<std::uint32_t>(arcs.size())};
-        const auto add = [&](ControlNodeId target) {
-          const auto slot = node.arc_count++;
-          arcs.push_back({{b}, target, slot ? Kind::kFallthrough : Kind::kTaken, slot});
-        };
-        if (b == head.value) { add(body); add(prefix); }
-        else if (b == body.value) { add(head); add(following); }
-        else if (b == bypass.value) add(own_all_entries ? following : prefix);
-        else if (b == following.value) { add(latch); add(done); }
-        else if (b == latch.value) add(following);
-        else if (b == done.value) node.termination = ControlTermination::kAbrupt;
-        else add(b + 1 == nodes.size() ? following : ControlNodeId{b + 1});
+    for (const auto entry : {Entry::kForeignPrefix, Entry::kForeignHeader, Entry::kLoopAcquisition})
+      for (const bool derive_follow : {false, true}) {
+        std::vector<ControlVertex> nodes(prefix.value + length);
+        std::vector<ControlLink> arcs;
+        for (std::uint32_t b = 0; b < nodes.size(); ++b) {
+          auto& node = nodes[b];
+          node.first_arc = {static_cast<std::uint32_t>(arcs.size())};
+          const auto add = [&](ControlNodeId target) {
+            const auto slot = node.arc_count++;
+            arcs.push_back({{b}, target, slot ? Kind::kFallthrough : Kind::kTaken, slot});
+          };
+          if (b == head.value) { add(body); add(prefix); }
+          else if (b == body.value) { add(head); add(following); }
+          else if (b == bypass.value) add(entry == Entry::kForeignPrefix ? prefix : following);
+          else if (b == following.value) { add(latch); add(done); }
+          else if (b == latch.value) add(following);
+          else if (b == done.value) node.termination = ControlTermination::kAbrupt;
+          else add(b + 1 == nodes.size() ? following : ControlNodeId{b + 1});
+        }
+        if (entry == Entry::kLoopAcquisition)
+          nodes[prefix.value].acquires_iterator = true;
+        ControlLoopLayout loops;
+        loops.loops = {{head, {}}, {following, {}}};
+        loops.owners.resize(nodes.size());
+        loops.owners[head.value] = loops.owners[body.value] = current;
+        loops.owners[following.value] = loops.owners[latch.value] = sibling;
+        const std::array roots{head, bypass};
+        std::vector<std::optional<EnclosingLoopExit>> crossings(derive_follow ? arcs.size() : 0);
+        ControlQuota quota{{}};
+        ExtendLoopExitCorridors(ControlGraphView{ControlProjection{{}, {}, nodes, arcs}},
+            roots, loops, quota, {}, crossings);
+        test::Check(loops.owners[following.value] == sibling && loops.owners[latch.value] == sibling);
+        test::Check(!loops.owners[bypass.value] && !loops.owners[done.value]);
+        // A separate entry to the sibling's header is legal. One entering the
+        // retained prefix prevents the original loop from owning that prefix.
+        // A proved acquisition must also stay with its wrapper's activation.
+        for (std::size_t i = prefix.value; i < nodes.size(); ++i)
+          test::Check(loops.owners[i] == (entry == Entry::kForeignHeader ? std::optional{current} : std::nullopt));
       }
-      ControlLoopLayout loops;
-      loops.loops = {{head, {}}, {following, {}}};
-      loops.owners.resize(nodes.size());
-      loops.owners[head.value] = loops.owners[body.value] = current;
-      loops.owners[following.value] = loops.owners[latch.value] = sibling;
-      const std::array roots{head, bypass};
-      std::vector<std::optional<EnclosingLoopExit>> crossings(derive_follow ? arcs.size() : 0);
-      ControlQuota quota{{}};
-      ExtendLoopExitCorridors(ControlGraphView{ControlProjection{{}, {}, nodes, arcs}},
-          roots, loops, quota, {}, crossings);
-      test::Check(loops.owners[following.value] == sibling && loops.owners[latch.value] == sibling);
-      test::Check(!loops.owners[bypass.value] && !loops.owners[done.value]);
-      // A separate entry to the sibling's header is legal. One entering the
-      // retained prefix prevents the original loop from owning that prefix.
-      for (std::size_t i = prefix.value; i < nodes.size(); ++i)
-        test::Check(loops.owners[i] == (own_all_entries ? std::optional{current} : std::nullopt));
-    }
   }
 }
 void NestedPrivateTerminal() {
