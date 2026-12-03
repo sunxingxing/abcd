@@ -1,5 +1,24 @@
 # 按用户要求进行的恢复条件审计
 
+## 2026-12-04 实参选择链复验
+
+1. [规划与复验探针](../../../artifacts/decompile/screenlock-vc/routes.log)显示，选择
+   195、211、227 在规划时共享候选父表达式 186。发布后父语句保留在原控制区域，
+   复验仍找到三个完整选择和 PC 580 的三个真实操作数，但漏掉后两个续接，
+   误用单一线性区间检查第一个结果。
+2. [独立编译矩阵](../../../artifacts/decompile/screenlock-vc/small.log)变更空值守卫和
+   后续调用，对带两个、三个选择的实参在 O0/O2 复现旧拒绝并完整恢复。
+   规模更大的[近邻](../../../artifacts/decompile/screenlock-vc/realistic.log)也通过该
+   求值验证，随后暴露独立的成员引用义务，仍需保证后续可选读取和成员快照的时序。
+3. 恢复续接需要两段选择均已发布、处于同一控制范围、前段的原始观察仍需跨过后段，
+   且可由同一求值根消费。实际范围及顺序由 `Domain::Verify` 检查。
+   [正反行为](../../../tests/integration/logical_reference_ownership.mjs)覆盖两到四个
+   实参、提前观察的局部值、实参读取期间替换成员，以及失败后未执行的后续观察。
+4. [原选择索引](../../../src/source/logical_evaluation.cc)拥有区间续接关系。
+   复验借用已有的等执行区间查询和共同求值根索引，独立校验各选择和所有原事件。
+   [整包与选区](status.md#启动器-screenlockvc--实参选择链复验2026-12-04)
+   记录固定输出和阶段计数。
+
 ## 2026-12-04 异常范围外的循环回边
 
 1. [关闭归属探针](../../../artifacts/decompile/screenlock-verify/body-ownership.log)
