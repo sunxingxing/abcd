@@ -12,13 +12,6 @@ PhaseSnapshotReads::PhaseSnapshotReads(const ValueProgram& graph, const Evaluati
   Need(graph.phases.size() == graph.blocks.size() && plan.operations.size() == graph.ops.size());
   Need(plan.aliases.empty() || plan.aliases.size() == graph.values.size());
   RequireTree(graph.edges.size() < std::numeric_limits<std::uint32_t>::max(), TreeStructureError::kResourceLimit);
-  budget.Array(completions_, graph.ops.size());
-  for (std::size_t i = 0; i < graph.phases.size(); ++i) {
-    budget.Step(); const auto& phase = graph.phases[i];
-    if (phase.phase != ExceptionPhase::kCommit || !phase.operation) continue;
-    Need(phase.operation->value < graph.ops.size() && !completions_[phase.operation->value]);
-    completions_[phase.operation->value] = WorkBlockId{static_cast<std::uint32_t>(i)};
-  }
   // All completions, including exceptions: a handler read may bypass the
   // proposed save even when every ordinary continuation follows it.
   const auto left = budget.Remaining();
@@ -69,21 +62,33 @@ PhaseSnapshotReads::PhaseSnapshotReads(const ValueProgram& graph, const Evaluati
     demand.last = std::max(demand.last, begin);
   }
 }
-bool PhaseSnapshotReads::CompletedBefore(OpId enclosure, UseId read) const {
-  if (enclosure.value >= graph_.ops.size() || read.value >= graph_.uses.size()) return false;
-  const auto completion = completions_[enclosure.value];
-  if (!completion) return false;
-  const auto& use = graph_.uses[read.value];
+bool PhaseCompletionPrecedes(const ValueProgram& graph, const DominatorTree& order,
+    OpId enclosure, UseId read) {
+  if (enclosure.value >= graph.ops.size() || read.value >= graph.uses.size()) return false;
+  const auto before = graph.ops[enclosure.value].block;
+  if (before.value >= graph.phases.size() || before.value >= graph.blocks.size()) return false;
+  const auto& phase = graph.phases[before.value];
+  const auto& block = graph.blocks[before.value];
+  if (phase.phase != ExceptionPhase::kBefore || phase.operation != enclosure ||
+      !block.edge_count || block.first_edge.value >= graph.edges.size()) return false;
+  // The verified phased flow places successful completion before the optional
+  // exception edge. An always-throwing operation has no Commit successor.
+  const auto& edge = graph.edges[block.first_edge.value];
+  if (edge.kind != FlowEdgeKind::kFallthrough || edge.source != before ||
+      edge.target.value >= graph.phases.size()) return false;
+  const auto& commit = graph.phases[edge.target.value];
+  if (commit.phase != ExceptionPhase::kCommit || commit.operation != enclosure) return false;
+  const auto& use = graph.uses[read.value];
   if (use.life != ValueLife::kLive) return false;
   std::optional<WorkBlockId> at;
   if (const auto* owner = std::get_if<OpId>(&use.owner)) {
-    if (owner->value >= graph_.ops.size() || *owner == enclosure) return false;
-    at = graph_.ops[owner->value].block;
+    if (owner->value >= graph.ops.size() || *owner == enclosure) return false;
+    at = graph.ops[owner->value].block;
   } else if (use.incoming) {
-    if (const auto* edge = std::get_if<EdgeId>(&*use.incoming); edge && edge->value < graph_.edges.size())
-      at = graph_.edges[edge->value].source;
+    if (const auto* incoming = std::get_if<EdgeId>(&*use.incoming); incoming && incoming->value < graph.edges.size())
+      at = graph.edges[incoming->value].source;
   }
-  return at && order_.Dominates(BlockId{completion->value}, BlockId{at->value});
+  return at && order.Dominates(BlockId{edge.target.value}, BlockId{at->value});
 }
 bool PhaseSnapshotReads::Available(OpId producer, UseId save) const {
   if (producer.value >= graph_.ops.size() || save.value >= graph_.uses.size()) return false;

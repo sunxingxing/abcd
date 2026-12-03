@@ -5,6 +5,54 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内 5081953 · 复用同一构树内的异常控制校验（2026-12-03）
+
+- `SCBFloatManager` 的 5090767 方法在构树入口持有 546,404 字节额度。
+  词法变量寿命分析已用同一原始输入校验控制，投影成功后剩余 367,196
+  字节。树构建第二次带 473,046 字节校验同一控制，在重新投影时超出额度。
+  隔离追踪用与主线相同的 8 条选区，全部记录的清单逐条一致。
+- 构树作用域和独立树流校验作用域各自复用第一次成功的词法异常控制
+  校验。复用核对原始方法体、图及其 IR/CFG 版本、异常与 SSA 输入身份、
+  控制计划、区域及协议所有者。词法变量、实际语法及边归属仍各自检查。
+- 组合 Release 的 13 项定向 CTest 通过。测试计数确认构树和独立树流
+  校验各进行一次完整控制校验。失败后可以重试；成功后仍需一步工作额度。
+  另一个控制计划和单续接模式均独立校验。
+  [首次失败的定点证据](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/scb-control-first-allocation-00f419e76/trace.log)
+- 组合 Release 用 8 worker 对照 6,779 条记录和两个独立 8 条选区。全部
+  清单一致，6,692 份已有源码和两类位置映射逐字节一致。`page.abc` 运行
+  61.182 → 60.174 秒，控制校验调用减少 6,329 次，独占线程 CPU
+  1.357 → 1.013 秒，峰值 RSS 314,343,424 字节。投影、关闭入口求解与
+  完成端口调用次数一致。后续达到的 7 次效果顺序查询可由两个独立选区
+  分别复现，3212917 增加 2 次，5090767 增加 5 次。两条记录仍拒绝。
+  [主线 8 worker 对照](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-control-and-snapshot-00f419e76/summary.json)
+
+## 仓内 3210827 · 选择闭域读取复用完整流支配（2026-12-03）
+
+- `insertIntoSmartDock` 3212917 在 11 个选择候选的闭域检查中进入
+  `PhaseSnapshotReads`。原图有 1,985 个块、2,393 条边和 901 个值。
+  相同图和入口 0 的支配树已经由可用性证明持有。重复求解从 143,564
+  字节开始，DFS 栈申请 15,880 字节时只剩 8,584 字节。
+- 闭域检查通过已有 `OperandSelections::Availability` 查询完整图支配。
+  它沿原始 Before 的成功边核对同一操作的 Commit，用准确的读取块或
+  Phi 入边源检查支配。异常绕行、同一操作内部观察和错误 Commit 保持
+  拒绝。该调用省去重新构图、求解和首写需求索引。显式入口的 first-save
+  检查继续按自己的入口求解、核对别名及读取需求，构造时省去此前只为
+  闭域查询保存的 Commit 列。
+- `phase_snapshot_reads_test` 覆盖直线、普通绕行、异常绕行、循环、
+  Phi 和提前 Phi，以及别名、倒序非零入口、1/200/201/400/800 档。
+  测试夹具按源块重排原边并重映射 Phi 入边，适配当前原值图索引。旧夹具
+  在 `00f419e76` 的相同库上因旧邻接格式失败。修后含错 Commit、纯异常
+  边的反例。`phase_composition_test` 和九个 Node 源码回归通过，后者
+  合计 11,303 组，覆盖原捕获、getter 次数和抛出时序。
+- `00f419e76` 同一 8 worker 定向的 8 条清单全部一致，3210827 仍返回
+  3212917 的 `kPlan` 资源拒绝，候选推进至两次后续效果顺序查询。投影
+  构图、关闭、完成端口和其余阶段的调用、校验次数一致。候选峰值 RSS
+  为 196,411,392 字节。主线组合整包对照见上一节。
+  [原图及首失败申请](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/smart-dock-3212917-snapshot-dominator.log) ·
+  [定向对照](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/smart-dock-snapshot-reuse-final-compare.json) ·
+  [单测规模](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/snapshot-dominance-unit-after.log) ·
+  [源码语义对照](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/snapshot-dominance-semantics.log)
+
 ## 仓内 3210827 · 共享效果顺序的支配树与缩短分支索引寿命（2026-12-03）
 
 - `insertIntoSmartDock` 3212917 的分支前缀查询实际需要两种执行归属。

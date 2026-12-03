@@ -32,6 +32,7 @@ class VerifiedProtocolRegionOwnership {
  private:
   friend class PhasedBody;
   friend class VerifiedCompletionPorts;
+  friend class ScopedExceptionControlCheck;
   struct BodyIdentity {
     const abc::BodyInstruction* instructions;
     const abc::TryRegion* tries;

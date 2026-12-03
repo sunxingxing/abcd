@@ -329,7 +329,7 @@ std::variant<ExceptionControl, ExceptionControlError, ExceptionControlFailure, E
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;
   } catch (const std::length_error&) { return Error::kResourceLimit; }
 }
-std::variant<std::uint64_t, ExceptionControlError> VerifyExceptionControl(
+static std::variant<std::uint64_t, ExceptionControlError> VerifyExceptionControlFresh(
     const abc::MethodBody& body, const ValueProgram& graph,
     const PhasedValueInput& input, const ExceptionPlan& regions,
     const ExceptionControl& control, SemanticBudget budget,
@@ -392,5 +392,36 @@ std::variant<std::uint64_t, ExceptionControlError> VerifyExceptionControl(
   } catch (ControlError error) { return Translate(error);
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;
   } catch (const std::length_error&) { return Error::kResourceLimit; }
+}
+
+ScopedExceptionControlCheck::ScopedExceptionControlCheck(const abc::MethodBody& body,
+    const ValueProgram& graph, const PhasedValueInput& input, const ExceptionPlan& regions,
+    const ExceptionControl& control, const VerifiedProtocolRegionOwnership* protocols)
+    : previous_(active_), input_(body, graph, input, regions, control), protocols_(protocols),
+      revision_(graph.revision), cfg_revision_(graph.cfg_revision) {
+  active_ = this;
+}
+ScopedExceptionControlCheck::~ScopedExceptionControlCheck() { active_ = previous_; }
+bool ScopedExceptionControlCheck::Matches(const abc::MethodBody& body, const ValueProgram& graph,
+    const PhasedValueInput& input, const ExceptionPlan& regions, const ExceptionControl& control,
+    const VerifiedProtocolRegionOwnership* protocols) const {
+  return protocols == protocols_ && graph.revision == revision_ && graph.cfg_revision == cfg_revision_ &&
+      input_ == VerifiedProtocolRegionOwnership::ControlInput(body, graph, input, regions, control);
+}
+std::variant<std::uint64_t, ExceptionControlError> VerifyExceptionControl(
+    const abc::MethodBody& body, const ValueProgram& graph,
+    const PhasedValueInput& input, const ExceptionPlan& regions,
+    const ExceptionControl& control, SemanticBudget budget,
+    const VerifiedProtocolRegionOwnership* protocols, TryExitMode exit_mode) {
+  auto* scope = ScopedExceptionControlCheck::active_;
+  if (scope && (exit_mode != TryExitMode::kLexical ||
+      !scope->Matches(body, graph, input, regions, control, protocols))) scope = nullptr;
+  if (scope && scope->checked_) {
+    if (!budget.work) return Error::kWorkLimit;
+    return std::uint64_t{1};
+  }
+  auto checked = VerifyExceptionControlFresh(body, graph, input, regions, control, budget, protocols, exit_mode);
+  if (scope) scope->checked_ = std::holds_alternative<std::uint64_t>(checked);
+  return checked;
 }
 }  // namespace abcd::source

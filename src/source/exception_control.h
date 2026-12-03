@@ -80,6 +80,34 @@ enum class ExceptionControlError : std::uint8_t {
 // The native iterator proof still requests the original single-continuation
 // obstruction. Ordinary control may use enclosing labels for multiple exits.
 enum class TryExitMode : std::uint8_t { kLexical, kSingleContinuation };
+// Reuse a successful lexical control check inside one synchronous tree pass.
+// The enclosing pass keeps the supplied graph, body, input and plan immutable.
+// Each caller still checks its own bindings, syntax and edge ownership.
+class ScopedExceptionControlCheck {
+ public:
+  ScopedExceptionControlCheck(const abc::MethodBody&, const analysis::ValueProgram&,
+      const analysis::PhasedValueInput&, const ExceptionPlan&, const ExceptionControl&,
+      const VerifiedProtocolRegionOwnership*);
+  ~ScopedExceptionControlCheck();
+  ScopedExceptionControlCheck(const ScopedExceptionControlCheck&) = delete;
+  ScopedExceptionControlCheck& operator=(const ScopedExceptionControlCheck&) = delete;
+
+ private:
+  friend std::variant<std::uint64_t, ExceptionControlError> VerifyExceptionControl(
+      const abc::MethodBody&, const analysis::ValueProgram&, const analysis::PhasedValueInput&,
+      const ExceptionPlan&, const ExceptionControl&, analysis::SemanticBudget,
+      const VerifiedProtocolRegionOwnership*, TryExitMode);
+  bool Matches(const abc::MethodBody&, const analysis::ValueProgram&,
+      const analysis::PhasedValueInput&, const ExceptionPlan&, const ExceptionControl&,
+      const VerifiedProtocolRegionOwnership*) const;
+  inline static thread_local ScopedExceptionControlCheck* active_ = nullptr;
+  ScopedExceptionControlCheck* previous_;
+  VerifiedProtocolRegionOwnership::ControlInput input_;
+  const VerifiedProtocolRegionOwnership* protocols_;
+  analysis::IrRevision revision_;
+  analysis::CfgRevision cfg_revision_;
+  bool checked_ = false;
+};
 struct ExceptionControlFailure {
   ExceptionControlError kind;
   ControlFailure cause;

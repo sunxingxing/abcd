@@ -3288,7 +3288,10 @@ std::variant<TreeFlow, TreeFlowError> VerifyFlow(
     const auto& syntax = std::get<TreeStructure>(structure);
     checked.Admit(syntax.allocated_bytes, 1);
     checked.Step(syntax.work);
+    std::optional<ScopedExceptionControlCheck> checked_control;
     if (exceptions && control_check == TreeControlCheck::kFresh) {
+      checked_control.emplace(exceptions->body, graph, exceptions->input, exceptions->regions,
+          exceptions->control, exceptions->for_of ? &exceptions->for_of->ownership : nullptr);
       const auto regions = VerifyExceptionControl(exceptions->body, graph, exceptions->input,
           exceptions->regions, exceptions->control, checked.Remaining(), exceptions->for_of?&exceptions->for_of->ownership:nullptr);
       if (const auto* error = std::get_if<ExceptionControlError>(&regions)) {
