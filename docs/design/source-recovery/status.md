@@ -5,6 +5,39 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 外部 f1091/40306 · 条件臂内的短路字段（2026-12-03）
+
+- f1089、f1090 的 8 worker 重放均无剩余源码缺口。40306 的方法 40749
+  在操作 67 的条件臂内还有独立的布尔短路。根和嵌套选择现在共用
+  [树流工作表](../../../src/source/tree_flow.cc)，按各自已验表示核对真值、来源和边。
+  [适用条件及反例](shape-restrictions-audit.md)
+- 父版 `a81fc0951` 的 Release 86fd3f60 与单文件替换版 79cc42a7，
+  同一 8 worker 调试整包仅 40306 从拒绝转完整，现为 206 完整、12 结构。
+  205 份旧源码、入口和方法位置逐字节一致。目标及七条对照重现全部阶段增量，
+  包括投影图 5,555→5,587、控制 3,125→3,137、求值 2,665→2,678。
+  后续成员与发布首次可达。整包单次墙钟 1.722→2.172 秒，阶段独占 CPU
+  合计 3.195→3.245 秒，worker 输出等待合计 6.822→9.928 秒，峰值 RSS
+  103,907,328→104,857,600 字节。[整包与选区](../../../artifacts/decompile/f1089-ordered/compare1091.json)
+- [SDK O0/O2](../../../tests/integration/staged_initializer_selections.mjs) 6,720 组、
+  [实际模块](../../../artifacts/decompile/f1089-ordered/oracle1091.mjs) 420 组、
+  logical_tree、选择预算、字面量臂及六套相邻 Node 回归通过。logical_regions_test
+  默认入口同一测试对象重链父版和候选均在
+  [原有左值计数断言](../../../tests/unit/source/logical_regions_test.cc#L767)失败，
+  位于树流验证之前，仍待处理。
+
+- 同一 SDK 输入的父版 O0 拒绝 OR 用例，O2 同时拒绝 OR 和 AND。
+  候选均为 10/10 完整，两档原有 17 份源码和位置映射逐字节一致。
+  将实际输出的 OR 改为 nullish coalescing，行为对照可检出差异。
+  [SDK 前后对照](../../../artifacts/decompile/f1089-ordered/sdk1091.json) ·
+  [变异检查](../../../artifacts/decompile/f1089-ordered/mutation1091.log)
+
+- 主线在校验过的 `a81fc0951` 归档上只重编树流单元。8 worker 配对
+  6,543 条记录，仅 40306 转完整，6,443 份已有源码及两类位置一致。
+  8 条选区解释 f1091 的全部阶段计数变化。5,731 条仓内护栏阶段计数一致，
+  单轮墙钟 60.834→61.647 秒，峰值 RSS 309,936,128→314,851,328 字节。
+  主线 6,720 组 SDK、实发 420 组和两项相邻编译源码测试通过。
+  [主线配对](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-nested-logical-a81fc0951/summary.json)
+
 ## 外部 f1081/88845 · 暂存原生字段的间接选择（2026-12-03）
 
 - `getCardBucket`（89506）的对象在 PC 238 分配。前四个可选字段已核对。
