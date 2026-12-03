@@ -1,5 +1,6 @@
 #include "lexical_super.h"
 #include "../analysis/value_edits.h"
+#include "evaluation_liveness.h"
 #include "../analysis/value_phi.h"
 #include "iterator_continuation.h"
 #include <algorithm>
@@ -2133,8 +2134,7 @@ class OperandCheck {
       return;
     }
     const auto alias = ResolveEvaluationOperand(evaluation_, operand);
-    const auto resolved = RepeatedLiteralOperand(graph_, evaluation_.literals ? &*evaluation_.literals : nullptr,
-        alias).value_or(alias);
+    const auto resolved = RepeatedEvaluationOperand(graph_, evaluation_, alias).value_or(alias);
     if (const auto* value = std::get_if<analysis::ValueId>(&resolved);
         value && !original_.enumeration_values.empty() && original_.enumeration_values[value->value]) {
       const auto member = *original_.enumeration_values[value->value];

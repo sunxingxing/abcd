@@ -3334,11 +3334,64 @@ static std::size_t SelectionOperandBytes(const PhaseSelectionOperand& row) {
       row.ancestors.capacity() * sizeof(PhaseCallReference) +
       row.operands.capacity() * sizeof(PhaseArgumentOperand);
 }
+static bool RetainedImmediate(const ValueProgram& graph, const EvaluationPlan& plan, OpId id) {
+  const auto& placement = plan.operations[id.value];
+  return placement.kind == EvaluationKind::kRoot && placement.temporary == TemporaryReason::kMultipleUses &&
+      ImmediateCopyOperand(graph, id).has_value();
+}
+std::vector<OpId> ProposeRepeatedArgumentImmediates(const ValueProgram& graph, const EvaluationPlan& plan,
+    OpId call, TreeCheckBudget& budget) {
+  const auto before = budget.ActiveBytes();
+  std::vector<OpId> repeats;
+  {
+    enum class Observation : std::uint8_t { kOther, kCandidate, kObserved, kEscapes };
+    std::vector<Observation> observations;
+    for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+      budget.Step();
+      if (!RetainedImmediate(graph, plan, {static_cast<std::uint32_t>(i)})) continue;
+      if (observations.empty()) budget.Array(observations, graph.ops.size());
+      observations[i] = Observation::kCandidate;
+    }
+    if (observations.empty()) return {};
+    const ReferenceArguments references(graph, plan, budget);
+    // Every real observation must feed the unresolved member's argument.
+    // Alias wires carry the original identity. Read the canonical use stream
+    // once so copied operands cannot hide uses or cause repeated traversals.
+    for (const auto& use : graph.uses) {
+      budget.Step();
+      if (use.life != ValueLife::kLive || IsIdentityPhiInput(plan, use)) continue;
+      const auto* consumer = std::get_if<OpId>(&use.owner);
+      if (consumer && plan.operations[consumer->value].kind == EvaluationKind::kAlias) continue;
+      const auto operand = ResolveEvaluationOperand(plan, use.operand);
+      const auto* value = std::get_if<ValueId>(&operand);
+      const auto* result = value ? std::get_if<OpResult>(&graph.values[value->value].origin) : nullptr;
+      if (!result) continue;
+      auto& observation = observations[result->op.value];
+      if (observation == Observation::kCandidate || observation == Observation::kObserved)
+        observation = references.ArgumentCall(use) == call ? Observation::kObserved : Observation::kEscapes;
+    }
+    const auto count = std::count(observations.begin(), observations.end(), Observation::kObserved);
+    budget.Step(observations.size());
+    budget.Array(repeats, static_cast<std::size_t>(count));
+    auto at = repeats.begin();
+    for (std::size_t i = 0; i < observations.size(); ++i) {
+      budget.Step();
+      if (observations[i] == Observation::kObserved) *at++ = {static_cast<std::uint32_t>(i)};
+    }
+  }
+  budget.Release(budget.ActiveBytes() - before - repeats.capacity() * sizeof(OpId));
+  return repeats;
+}
 std::vector<std::uint32_t> BuildPhaseSelectionOperands(const ValueProgram& graph, EvaluationPlan& plan,
-    TreeCheckBudget& budget, bool& guarded_argument) {
+    TreeCheckBudget& budget, bool& guarded_argument, std::span<const OpId> repeated_immediates) {
   // Forward labels own the transfers and their edge copies. Retain them
   // until control can expose a nested expression region with the same owners.
   if (plan.phase_selection_placement == PhaseSelectionPlacement::kStatements) return {};
+  for (const auto id : repeated_immediates) {
+    budget.Step();
+    if (RetainedImmediate(graph, plan, id))
+      plan.operations[id.value] = {EvaluationKind::kElidedPure, {}, {}, LogicalObservations::kOrdinary, true};
+  }
   const auto before = budget.ActiveBytes();
   std::size_t retained = 0;
   std::vector<PhaseSelectionOperand> operands;

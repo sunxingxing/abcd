@@ -5,6 +5,28 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 启动器 CardMediaController · 实参内的共享常量（2026-12-03）
+
+- 3884261 `CardMediaController` 已完整恢复，包含 `callBack`、`callPlay` 和
+  `refreshAllInfo`。已有调用引用路线完成后，仍待恢复的调用可尝试在原使用点直接
+  拼写同一语言常量。以 3886984 为例，字节码保存整数 5，随后在截取长度和起始位置
+  的计算中读取。保留这条独立赋值会截断当前表达式区间。新证明确认原定义可重放，
+  且原有操作顺序、接收者及异常由同一个分相求值和源码发布验证器检查。
+  [通用性验证](shape-restrictions-audit.md#2026-12-03-实参内的共享常量)。
+- [8 worker 远程推送前对照](../../../artifacts/decompile/repo-main-next/card-typed-compare.log)
+  覆盖启动器 5,731 条记录。完整 5,701 → 5,711，拒绝 19 → 9，仅结构 11 条。
+  5,701 份既有源码及两套位置映射和全部声明、元数据逐字节一致。导出墙钟
+  34.02 → 36.10 秒，累计阶段线程 CPU 134.77 → 139.84 秒，候选峰值 RSS
+  452,771,840 字节。投影构图 225,703 → 231,096，求值 133,326 → 135,499。
+  [原 19 条拒绝的同配置对照](../../../artifacts/decompile/live-heads/card-typed-attribution.log)
+  复现全部阶段计数差异，包含 5,393 次新增投影构图、2,173 次求值和 6,395 次活跃性
+  分析。关闭求解次数一致。未重跑其余仓内样本。
+- [13 项定向回归](../../../artifacts/decompile/live-heads/card-typed-final-tests.log)通过。
+  条件实参套件完成 22,428 组 Node 行为对照。另行检查的 `phased_liveness_test`
+  在候选与 [5eda3f724 基线](../../../artifacts/decompile/live-heads/card-phased-liveness-base.log)
+  均在第 66 行拒绝其旧断言。下一条是 3941443 `MediaCardComponent`，方法 3944039
+  在 PC 121 未能完成调用引用恢复。
+
 ## 启动器 CardMediaController · 嵌套实参的求值归属（2026-12-03）
 
 - 分相恢复沿用原图、支配关系及选择证明。谓词只纳入在测试点已可用的值，已证

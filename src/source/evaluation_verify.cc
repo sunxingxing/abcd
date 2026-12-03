@@ -646,11 +646,15 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
           (published.logical_observations == LogicalObservations::kJoint && flow == EvaluationFlow::kNormal &&
            !plan.logical_values.empty() && published.kind == EvaluationKind::kLogicalValue), Error::kOwnership);
       const auto placement = BeforeLogicalFusion(graph, plan, i);
-      const bool repeated = plan.literals && i < plan.literals->repeated_immediates.size() &&
+      const bool literal_repeated = plan.literals && i < plan.literals->repeated_immediates.size() &&
           plan.literals->repeated_immediates[i];
       if (const auto* arrays = ArrayInitializations(plan);
           arrays && i < arrays->repeated_immediates.size() && arrays->repeated_immediates[i])
-        Require(repeated, Error::kOwnership);
+        Require(literal_repeated, Error::kOwnership);
+      if (placement.repeats_immediate)
+        Require(flow == EvaluationFlow::kPhased && ImmediateCopyOperand(graph, {static_cast<std::uint32_t>(i)}),
+            Error::kOwnership);
+      const bool repeated = literal_repeated || placement.repeats_immediate;
       if (repeated) Require(placement.kind == EvaluationKind::kElidedPure, Error::kOwnership);
       if(MemberUpdateIntrinsic(plan,{static_cast<std::uint32_t>(i)})){visits[i]=EvaluationVisit::kDone;continue;}
       if (!plan.normal_expressions.empty() && plan.normal_expressions[i]) {

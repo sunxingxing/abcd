@@ -24,6 +24,8 @@ enum class EvaluationStorageLifetime : std::uint8_t { kInvocation, kHandler, kIt
 // initialized lexical read with fresh cell/owner proof. Does not prove liveness.
 [[nodiscard]] bool CanElideEvaluation(const analysis::ValueProgram&,
     const EvaluationPlan&, analysis::OpId);
+[[nodiscard]] std::optional<analysis::ValueOperand> RepeatedEvaluationOperand(
+    const analysis::ValueProgram&, const EvaluationPlan&, const analysis::ValueOperand&);
 // A verified array construction checks this cursor internally; it is absent
 // from the native array expression's source operands.
 [[nodiscard]] bool IsArrayCursorInput(const analysis::ValueProgram&,

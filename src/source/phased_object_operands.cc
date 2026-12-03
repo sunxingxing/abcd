@@ -6,6 +6,7 @@
 #include "effect_order.h"
 #include "evaluation_aliases.h"
 #include "evaluation_failure.h"
+#include "evaluation_liveness.h"
 #include "literal_event_view.h"
 #include "literal_reference_view.h"
 #include "literal_field_forest.h"
@@ -313,7 +314,7 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
     if ((!graph.values[value->value].domain.IsLanguage() && !checked) ||
         (root != owner && !child_input &&
             !ValueAvailableAt(graph, effects->Dominators(), *value, site.block, site.order))) {
-      if (RepeatedLiteralOperand(graph, &*plan.literals, operand)) continue;
+      if (RepeatedEvaluationOperand(graph, plan, operand)) continue;
       if (immediate_leaves && producer &&
           plan.operations[producer->op.value] ==
               OpEvaluation{EvaluationKind::kRoot, {}, TemporaryReason::kMultipleUses} &&

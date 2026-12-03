@@ -75,6 +75,8 @@ struct OpEvaluation {
   // A selected phi can use either the ordinary consumer proof or the
   // joint test/keep census. Replay must check the proof actually used.
   LogicalObservations logical_observations = LogicalObservations::kOrdinary;
+  // A live immediate is spelled at each use. Its pure copy has no statement.
+  bool repeats_immediate = false;
   bool operator==(const OpEvaluation&) const = default;
 };
 // Ordered roots whose values are discarded before an exact eager argument.

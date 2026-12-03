@@ -147,6 +147,20 @@ void VisitGuardRecoveryReads(const analysis::ValueProgram& graph, const Evaluati
   }
 }
 }  // namespace
+std::optional<analysis::ValueOperand> RepeatedEvaluationOperand(const analysis::ValueProgram& graph,
+    const EvaluationPlan& plan, const analysis::ValueOperand& operand) {
+  using namespace analysis;
+  const auto* value = std::get_if<ValueId>(&operand);
+  if (!value || value->value >= graph.values.size()) return {};
+  const auto* result = std::get_if<OpResult>(&graph.values[value->value].origin);
+  if (result && result->op.value < plan.operations.size()) {
+    const auto& placement = plan.operations[result->op.value];
+    if (placement.kind == EvaluationKind::kElidedPure && placement.repeats_immediate)
+      return ImmediateCopyOperand(graph, result->op);
+  }
+  return RepeatedLiteralOperand(graph, plan.literals ? &*plan.literals : nullptr, operand);
+}
+
 bool CanElideEvaluation(const analysis::ValueProgram& graph,
     const EvaluationPlan& plan, analysis::OpId id) {
   using namespace analysis;
@@ -234,10 +248,10 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyElidedPureEvaluations(
       if (!demand) continue;
       const auto input = ArrayInitializations(plan) || !SameCopyValue(*demand, use.operand) ?
           ResolveEvaluationOperand(plan, *demand) : *demand;
-      if (plan.literals && RepeatedLiteralOperand(graph, &*plan.literals, input)) continue;
       const auto* value = std::get_if<ValueId>(&input);
       const auto* result = value ? std::get_if<OpResult>(&graph.values[value->value].origin) : nullptr;
       if (!result || plan.operations[result->op.value].kind != EvaluationKind::kElidedPure) continue;
+      if (RepeatedEvaluationOperand(graph, plan, input)) continue;
       if (!owner || (plan.operations[owner->value].kind != EvaluationKind::kElidedPure &&
           !IsArrayCursorInput(graph, plan, use) &&
           !ForOfOperation(plan,*owner) &&
