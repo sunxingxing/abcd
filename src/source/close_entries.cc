@@ -1267,10 +1267,12 @@ class Derivation {
       }
       const bool pure = instruction.effects.exceptional==ExceptionalCompletion::kImpossible &&
           instruction.effects.normal==LanguageEffect::kNone && instruction.effects.before_throw==LanguageEffect::kNone;
-      if (!pure && replay_ == CompletionReplay::kAllProtocols && node.phase == ExceptionPhase::kBefore &&
-          loop && !Inside(*loop,n)) {
-        // The ordinary continuation owns this event. The close relation
-        // must reach its exact landing before control can publish a transfer.
+      if (replay_ == CompletionReplay::kAllProtocols && node.phase == ExceptionPhase::kBefore &&
+          loop && !Inside(*loop,n) && !BoundaryTransport(n)) {
+        // The ordinary continuation starts before its first computation or
+        // decision, even when that operation has no side effects. Leaving a
+        // pure producer inside the close would erase the continuation's read.
+        // The relation and ownership checks still verify the original cut.
         return {{PendingCompletionKind::kBreak,{},n},incoming.source,incoming,continuation,{},true};
       }
       q_.Require(pure,CloseEntryError::kContinuation,n);

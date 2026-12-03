@@ -8,6 +8,42 @@ const policies=['missing','null','object','primitive','noncallable','getterThrow
 const hasLeadingTry=name=>name==='nestedSiblingBefore'||name==='nestedOuterBreakSibling'||
   name==='singleReturnSibling'||name==='singleBreakSibling'||name==='singleThrowSibling';
 const hasSiblingCatch=name=>name==='ordinaryBefore'||name==='ordinaryAfter'||hasLeadingTry(name);
+const hasRetainedFinally=name=>['retainedFinallyAsync','retainedFinallyType','retainedFinallySync'].includes(name);
+// es2abc emits the return-path copy of cleanup inside the protected region
+// and the ordinary cleanup after its handler. A throw in that first copy
+// reaches the handler's cleanup. This oracle follows the emitted try ranges.
+const retainedBytecode = name => async (items, actions) => {
+  const synchronous = name === 'retainedFinallySync';
+  const batch = synchronous ? actions.begin() : await actions.begin();
+  const clean = name === 'retainedFinallyType' ? typeof batch === 'number' : !!batch;
+  let returning = false;
+  try {
+    for (const item of items) {
+      if (actions.test(item)) { returning = true; break; }
+      if (synchronous) actions.step(item);
+      else await actions.step(item);
+    }
+    if (returning) {
+      if (clean) {
+        if (synchronous) actions.cleanup();
+        else await actions.cleanup();
+      }
+      return;
+    }
+    actions.exhausted();
+  } catch (error) {
+    if (clean) {
+      if (synchronous) actions.cleanup();
+      else await actions.cleanup();
+    }
+    throw error;
+  }
+  if (clean) {
+    if (synchronous) actions.cleanup();
+    else await actions.cleanup();
+  }
+  return actions.done();
+};
 let cases=0;
 async function run(module,name,options) {
   const log=[],known=new Map(),identities=new WeakMap();let nextIdentity=0,changed=false;
@@ -84,7 +120,31 @@ async function run(module,name,options) {
   };
   try {
     let value;
-    if(name==='pattern')value=await module[name](xs,visit);
+    if(hasRetainedFinally(name)) {
+      let cleanups=0;
+      const action=(site,result)=>(...args)=>{
+        log.push([site,...args.map(encode)]);
+        if(options.faultAt===site || (site==='test'&&options.bodyThrow))throw bodyError;
+        if(options.rejectAt===site)return Promise.reject(bodyError);
+        return result;
+      };
+      value=await module[name](xs,{
+        begin:action('begin','batch' in options?options.batch:true),
+        test:action('test',!options.exhaust),
+        step:action('step',undefined),
+        exhausted:action('exhausted',undefined),
+        cleanup() {
+          ++cleanups;
+          if (options.failFirstCleanup) {
+            log.push(['cleanup']);
+            if (cleanups===1)throw bodyError;
+            if (options.failRetryCleanup)throw innerError;
+          } else return action('cleanup',undefined)();
+        },
+        done:action('done',42),
+      });
+    }
+    else if(name==='pattern')value=await module[name](xs,visit);
     else if(name==='transfers')value=await module[name](xs,ys,choose);
     else if(name==='forwardedBranch')value=await module[name](xs,ys,visit,options.forwardingBranch);
     else if(name==='breakAndPattern')value=await module[name](xs,ys,x=>{
@@ -110,13 +170,26 @@ scenarios.push({inner:'object',outer:'object',action:4,mutate:true},
   {inner:'object',outer:'object',action:4,exhaust:true},
   {inner:'object',outer:'object',action:4,stop:true});
 for(const name of Object.keys(original).sort()) {
+  const retainedCases=[];
+  if(hasRetainedFinally(name)) {
+    for(const outer of policies)for(const batch of [false,true,0,7]) {
+      for(const faultAt of ['begin','test','cleanup','done'])retainedCases.push({outer,batch,faultAt});
+      retainedCases.push({outer,batch,exhaust:true},{outer,batch,exhaust:true,faultAt:'step'},
+        {outer,batch,exhaust:true,faultAt:'exhausted'},{outer,batch,failFirstCleanup:true},
+        {outer,batch,failFirstCleanup:true,failRetryCleanup:true});
+      if(name!=='retainedFinallySync')for(const rejectAt of ['begin','step','cleanup'])
+        retainedCases.push({outer,batch,exhaust:rejectAt==='step',rejectAt});
+    }
+  }
   const inputs = hasSiblingCatch(name) ? [...scenarios,
     {inner:'object',outer:'object',siblingThrow:true},
     {inner:'object',outer:'object',siblingThrow:true,catchThrow:true}] :
+    hasRetainedFinally(name) ? [...scenarios,...retainedCases] :
     name==='forwardedBranch' ? scenarios.flatMap(options => [
       {...options,forwardingBranch:true},{...options,forwardingBranch:false}]) : scenarios;
+  const oracle=hasRetainedFinally(name)?{[name]:retainedBytecode(name)}:original;
   for(const options of inputs) {
-    assert.deepEqual(await run(emitted,name,options),await run(original,name,options),JSON.stringify({name,options}));
+    assert.deepEqual(await run(emitted,name,options),await run(oracle,name,options),JSON.stringify({name,options}));
     ++cases;
   }
 }

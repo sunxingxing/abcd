@@ -80,12 +80,36 @@ export function singleThrowSibling(groups, values, visit) {
   for (const group of groups) if (visit(group)) throw group;
 }`;
 
+// IteratorClose finishes before the pure condition in the copied finally
+// body. The test and its operand both belong to the ordinary continuation.
+const retainedFinally = (name, async, condition) => {
+  const awaited = async ? 'await ' : '';
+  return `
+export ${async ? 'async ' : ''}function ${name}(items, actions) {
+  const batch = ${awaited}actions.begin();
+  try {
+    for (const item of items) {
+      if (actions.test(item)) return;
+      ${awaited}actions.step(item);
+    }
+    actions.exhausted();
+  } finally {
+    if (${condition}) ${awaited}actions.cleanup();
+  }
+  return actions.done();
+}`;
+};
+const retainedSource = retainedFinally('retainedFinallyAsync', true, 'batch') +
+  retainedFinally('retainedFinallyType', true, 'typeof batch === "number"') +
+  retainedFinally('retainedFinallySync', false, 'batch');
+
 const scratch = mkdtempSync(join(tmpdir(), 'abcd-nested-iterator-break-'));
 try {
   const harness = fileURLToPath(new URL('./completion_ports.mjs', import.meta.url));
   let comparisons = 0;
   for (const [name, content, levels] of [['nested_break', source, [2]],
-    ['after_ordinary_try', siblingSource, [0, 2]], ['single_transfer', singleSource, [0, 2]]]) {
+    ['after_ordinary_try', siblingSource, [0, 2]], ['single_transfer', singleSource, [0, 2]],
+    ['retained_finally', retainedSource, [0, 2]]]) {
     const input = join(scratch, name + '.js');
     writeFileSync(input, content);
     for (const level of levels) {

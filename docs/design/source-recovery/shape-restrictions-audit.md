@@ -1,5 +1,28 @@
 # 按用户要求进行的恢复条件审计
 
+## 2026-12-04 迭代器关闭后的纯计算
+
+1. 方法 4164771 的原始关闭推导到达工作 PC 592 的 Commit 分支，发现两个后继。
+   单独将边界移到分支时，[私有状态探针](../../../artifacts/decompile/live-heads/notification-live-out.log)
+   仍在该分支的 Before 看到关闭区间写入的值。写入是工作 PC 589 的布尔计算，
+   输入来自原批处理标记。普通清理决定需要该计算及其结果。
+2. [独立编译](../../../artifacts/decompile/live-heads/notification-fixture-transitions.log)
+   用同步 finally、异步 finally 和 `typeof` 清理条件，在 O0/O2 共六个夹具上
+   复现原续接拒绝，候选全部恢复。标签跳出变体进入下一项端口覆盖义务，仍拒绝。
+   后续须核对标签路径逃出的原状态以及端口到实际词法作用域的对应关系。
+3. [行为回归](../../../tests/integration/nested_iterator_break.mjs)覆盖耗尽与提前返回、
+   原接收者和关闭顺序、关闭错误优先级、清理抛错、异步拒绝以及第二次清理的结果。
+   [O0 指令证据](../../../artifacts/decompile/live-heads/notification-fixture-finally-O0-insns.jsonl)
+   中提前返回的清理调用 PC 251 和恢复拒绝 PC 280 都分派至 344，随后经重抛及
+   外层处理器抵达第二份调用 PC 466。O2 具有相同的分派关系。
+   [对照模型](../../../tests/integration/completion_ports.mjs)按这一字节码行为建立预期。
+   输入 JavaScript 的原生 finally 在 Node 上执行一次。该异常差异保留在恢复代码中。
+   完整业务 ABC 当前仅通过内部语义复验。
+4. [关闭入口分析](../../../src/source/close_entries.cc)沿用已有 BoundaryTransport
+   判定，只在原循环外的普通续接切分计算或决定。关闭关系、端口、私有状态和作用域
+   继续独立复验。未增加拓扑或求解入口。[整包及定位对照](status.md#启动器-notificationconfigmanager--迭代器关闭后的纯计算2026-12-04)
+   显示新增阶段工作集中在原拒绝选区。
+
 ## 2026-12-04 回退实参中的访问器
 
 1. 3941443 的方法 3944039 在 PC 121 拒绝恢复成员引用。实参回退分支创建带
