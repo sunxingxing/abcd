@@ -143,6 +143,7 @@ static PhasePredicatePrefixes IndexPhasePredicate(const analysis::ValueProgram& 
     std::span<const SelectionRegion> regions, const ReferenceArguments* arguments,
     std::optional<std::span<std::optional<OpId>>> owners) {
   Require(roots.size() == graph.ops.size());
+  RequireTree(graph.uses.size() <= UINT32_MAX, TreeStructureError::kResourceLimit);
   // A scalar suffix and its enclosing decision use the same initialization
   // proof. Passing an empty region list must not revive a discharged guard.
   const bool discharge_cell_guards = !regions.empty() ||
@@ -159,12 +160,10 @@ static PhasePredicatePrefixes IndexPhasePredicate(const analysis::ValueProgram& 
     std::vector<ExecutionAnchor> anchors;
     std::size_t count = 0;
     {
-      struct Edge { OpId source; std::optional<std::size_t> next; };
-      std::vector<std::optional<std::size_t>> heads;
+      std::vector<std::optional<UseId>> heads, next;
       std::vector<std::size_t> pending;
       std::vector<std::uint8_t> candidates, foreign;
       std::vector<OpId> queue;
-      std::vector<Edge> edges;
       struct PhiOwner { OpId branch; ValueId merged; bool copies; };
       std::vector<std::optional<OpId>> enclosures;
       std::vector<std::optional<PhiOwner>> phi_owners;
@@ -223,7 +222,7 @@ static PhasePredicatePrefixes IndexPhasePredicate(const analysis::ValueProgram& 
       budget.Array(heads, graph.ops.size()); budget.Array(destinations, graph.ops.size());
       budget.Array(pending, graph.ops.size()); budget.Array(candidates, graph.ops.size());
       budget.Array(foreign, graph.ops.size()); budget.Array(queue, graph.ops.size());
-      budget.Array(edges, graph.uses.size());
+      budget.Array(next, graph.uses.size());
       for (std::size_t i = 0; i < graph.ops.size(); ++i) {
         budget.Step(); if (roots[i] != OpId{static_cast<std::uint32_t>(i)}) continue;
         const auto& op = graph.ops[i]; const auto shape = DescribeEvaluation(op.operation);
@@ -241,13 +240,16 @@ static PhasePredicatePrefixes IndexPhasePredicate(const analysis::ValueProgram& 
         if (use && arguments->NeedsMemberArgument(graph, plan, *use))
           demands[region.branch.value] = Demand::kArgument;
       }
-      std::size_t edge_count = 0;
-      for (const auto& use : graph.uses) {
-        budget.Step(); if (use.life != ValueLife::kLive || IsIdentityPhiInput(plan, use) ||
-            IsArrayCursorInput(graph, plan, use)) continue;
+      const auto definition = [&](const OperandUse& use) -> const OpResult* {
         const auto operand = ResolveEvaluationOperand(plan, use.operand);
         const auto* value = std::get_if<ValueId>(&operand);
-        const auto* result = value ? std::get_if<OpResult>(&graph.values[value->value].origin) : nullptr;
+        return value ? std::get_if<OpResult>(&graph.values[value->value].origin) : nullptr;
+      };
+      for (std::size_t i = 0; i < graph.uses.size(); ++i) {
+        budget.Step(); const auto& use = graph.uses[i];
+        if (use.life != ValueLife::kLive || IsIdentityPhiInput(plan, use) ||
+            IsArrayCursorInput(graph, plan, use)) continue;
+        const auto* result = definition(use);
         if (!result) continue;
         const auto source = roots[result->op.value]; if (!candidates[source.value]) continue;
         std::optional<OpId> target;
@@ -284,7 +286,11 @@ static PhasePredicatePrefixes IndexPhasePredicate(const analysis::ValueProgram& 
               PhasedGuardedCallee(graph, plan, result->op, *owner);
           if (!call || (call->receiver == InvokeReceiver::kExplicit && !guarded)) foreign[source.value] = 1;
         }
-        edges[edge_count] = {source, heads[target->value]}; heads[target->value] = edge_count++;
+        // A projected consumer may differ from the encoded use owner. Link
+        // the original occurrence here and read its defining root from the
+        // unchanged aliases and graph when the consumer is resolved.
+        next[i] = heads[target->value];
+        heads[target->value] = UseId{static_cast<std::uint32_t>(i)};
         ++pending[source.value];
       }
       std::optional<SelectionScopeMeet> scopes;
@@ -316,8 +322,10 @@ static PhasePredicatePrefixes IndexPhasePredicate(const analysis::ValueProgram& 
       }
       while (begin < end) {
         budget.Step(); const auto target = queue[begin++];
-        for (auto edge = heads[target.value]; edge; edge = edges[*edge].next) {
-          budget.Step(); const auto source = edges[*edge].source;
+        for (auto use = heads[target.value]; use; use = next[use->value]) {
+          budget.Step(); const auto* result = definition(graph.uses[use->value]);
+          Require(result);
+          const auto source = roots[result->op.value];
           if (!candidates[source.value] || foreign[source.value]) continue;
           Require(pending[source.value]);
           auto& destination = destinations[source.value];

@@ -5,6 +5,28 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内 3210827 · 复用原用途与入边缩小条件归属表（2026-12-03）
+
+- `queryAppCenter` 3212064 的反向用途索引有 179 条，原表申请 4,296
+  字节，余量 3,801 字节。保留投影消费方的原 UseId 链，取定义源时从
+  同一图与扁平别名查询。消费方分组、计算顺序、原 UseId、待决计数及
+  后续效果顺序证明保留原逻辑。申请按 8 字节一项计量，探针越过该门。
+- 下一门是条件路径归属列。285 个块以 24 字节一项申请 6,840 字节，
+  当时只剩 4,479 字节。路径继续用原 Phi 入边、具体操作数和闭合选择
+  标识；尾部从原入边的源块读取。两类 Phi 数据仍按各自的类型解释，
+  每块归属压到 12 字节。闭合选择及叶数量仍受已核对的原图边界约束。
+- 200/201/400/800 档覆盖密集请求；同一测试对象与旧库重链在收紧额度
+  下红、新库绿。独立等价测试覆盖内联和快照输入、原边、异常入边，
+  保留额外普通入边和环的反例。两处优化共用原有图与求解方程。
+- 隔离生产构建对 `edc5cc917` 两组各 8 worker 定向验证，16 份结构
+  声明逐字节一致。3210827 越过 3212064 的求值容量拒绝，首拒移动到
+  同一方法的构树容量。没有旧已发布源码或状态变化，新增到达的构树及控制
+  校验各一次，投影、效果顺序、关闭和完成端口次数一致。
+  [原用途申请](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/query-app-center-charge-4582776c.log) ·
+  [路径归属申请](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/query-app-center-path-owner-charge.log) ·
+  [旧库与候选配对](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/query-app-center-compact-paths-retest.log) ·
+  [8 worker 选区](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/query-app-center-compact-paths-comparison.json)
+
 ## 条件归属与效果顺序 · 冷求解容量和重复查询（2026-12-03）
 
 - 候选条件归属填写原操作到分支的映射，直接使用现有反向用途方程。
