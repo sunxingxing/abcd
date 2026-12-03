@@ -136,6 +136,28 @@ void SelectionArmCoverage::Build(const EvaluationPlan& plan,
       }
       const OpId id{static_cast<std::uint32_t>(i)};
       if (plan.argument_prefixes.Owns(id)) attach(id, *plan.argument_prefixes.owners[i]);
+      if (placement.kind == EvaluationKind::kInline && placement.consumer) {
+        const auto* conversion = std::get_if<ValueUnary>(&op.operation);
+        if (!conversion || conversion->op != UnaryOperator::kToNumeric) continue;
+        // The old value is produced by the native postfix expression. Its
+        // original load, arithmetic and write remain events in this arm;
+        // the already paired update places them in the conversion's forest.
+        const auto load = EvaluationProducer(graph, plan, op.first_use);
+        if (load && plan.operations[load->value].kind == EvaluationKind::kCellUpdate) {
+          const auto cell = AbsorbedCellPostfix(graph, plan, id);
+          RequireTree(cell && cell->load == *load &&
+              plan.operations[cell->store.value].kind == EvaluationKind::kCellUpdate,
+              TreeStructureError::kOwnership);
+          for (const auto part : {cell->load, cell->update, cell->store}) {
+            budget.Step();
+            RequireTree(!parents[part.value], TreeStructureError::kOwnership);
+            parents[part.value] = id.value;
+          }
+        } else if (const auto update = PostfixUpdateOf(graph, plan, id)) {
+          RequireTree(!parents[update->value], TreeStructureError::kOwnership);
+          parents[update->value] = id.value;
+        }
+      }
     }
     if (plan.literals) for (const auto& object : plan.literals->objects) {
       budget.Step(); const auto allocation = object.allocation;

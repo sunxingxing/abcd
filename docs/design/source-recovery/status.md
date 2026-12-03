@@ -5,6 +5,37 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内第 23 个动态 ABC · 条件实参的后缀更新（2026-12-04）
+
+- `805048/rxjs switchMap.mjs` 完整恢复，Node 语法检查通过。调用先读取
+  `next`，求值到选中的实参分支才递增捕获槽，传入递增前的值。
+  [共性审计](shape-restrictions-audit.md#2026-12-04-条件实参中的后缀更新事件归属)。
+- [8 项定向 CTest](../../../artifacts/decompile/switchmap-candidate/ctest-final.log)
+  通过，包括新增 280 组 SDK API 12/24、O0/O2 对照。另测的
+  `nested_literal_call_reference_source_test` 的
+  `staged-copy-different-catch-state-O0` 断言在父版 `7cd96e446` 同样失败，
+  该用例期望拒绝，父版和候选均发布完整源码。
+  [父版复现](../../../artifacts/decompile/switchmap-candidate/ctest-baseline-nested.log)。
+- [8 worker 样本对照](../../../artifacts/decompile/switchmap-parity/compare-1bb86458d95d049f812733d089c204e6.log)
+  的 1,681 条记录现在为 1,664 条完整、17 条仅结构、0 条拒绝。17 条
+  结构记录的元数据均无方法。此前已发布的 1,663 份源码及位置映射和全部
+  声明、元数据逐字节一致。墙钟 3.544 → 3.562 秒，峰值 RSS
+  156,860,416 → 156,254,208 字节。
+- [8 worker modules.abc 对照](../../../artifacts/decompile/switchmap-parity/compare-modules.log)
+  的记录状态、声明、元数据一致。相对父版的 13,965 份源码有 13,964 份
+  逐字节一致。`3956114/bytebuffer.mjs` 的 `stringSource` 将临时变量
+  和分支折叠成条件表达式，位置映射随之改变。原来和现在的导出通过 25 组
+  字符、getter、接收者与抛错对照。
+  [行为对照](../../../artifacts/decompile/switchmap-candidate/bytebuffer-parity.log)。
+- 同次 modules.abc 导出 55.112 → 55.088 秒，峰值 RSS 582,713,344 →
+  605,814,784 字节。源码投影 618,532、求值规划 310,510、控制规划
+  324,541、效果顺序 230,245、关闭求解 6,235、完成端口求解 488 次均一致。
+- 顺序转入第 24 个动态 ABC `1bcbd4aa4a1f26bab36c35c04f6d1e19.abc`。
+  408 条记录中 395 条完整、10 条仅结构、3 条拒绝。首条是
+  `153639/ImageUtils.mjs`，方法 `154327` 在打印源码标记时遇到
+  `TreePrintError::kUnsupportedContext`。
+  [8 worker 顺序复核](../../../artifacts/decompile/repo-order-after-switchmap/census.log)。
+
 ## 仓内第 23 个动态 ABC · 条件读取前的闭包参数保存（2026-12-04）
 
 - `780981/rxjs audit.mjs` 完整恢复，Node 语法检查通过。条件前的参数保存
