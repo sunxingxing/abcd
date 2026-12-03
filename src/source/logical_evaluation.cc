@@ -808,9 +808,17 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
       return shape && !shape->NeedsSnapshot(plan, *owner, use.role) &&
           !PredicateSnapshot(graph, op, use.operand) ? consumer.witness : std::nullopt;
     };
+    const auto published = [&](const SelectionRegion& region) {
+      return constructions == ConstructionArmDiscovery::kPublished && !plan.logical_values.empty() &&
+          plan.logical_values[region.merged.value] == region.branch;
+    };
     for (const auto& region : regions) {
       budget.Step();
-      if (!region.prefix_parent) continue;
+      // A discovery-only enclosing selection may remain a statement at
+      // publication. Its independently placed prefixes still need to replay
+      // their common eager interval when an observation crosses a selection.
+      const bool detached = !region.prefix_parent;
+      if (detached && !published(region)) continue;
       const auto continuation = index.continuations[region.branch.value];
       const auto corridor = corridors.corridor[region.join.value];
       const auto end = corridor ? *corridors.tails[corridor->value] : region.join;
@@ -818,11 +826,13 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
       if (!successor || (continuation && continuation != successor) ||
           regions[*successor].prefix_parent != region.prefix_parent) continue;
       const auto& following = regions[*successor];
+      if (detached && !published(following)) continue;
       const auto use = scoped_use(region);
       const auto later_use = scoped_use(following);
       if (!use || !later_use) continue;
       const auto owner = std::get<OpId>(graph.uses[use->value].owner);
       const auto later_owner = std::get<OpId>(graph.uses[later_use->value].owner);
+      if (detached && corridors.Follows(region.join, graph.ops[owner.value].block)) continue;
       // A proved predicate continuation can also belong to the same enclosing
       // arm. Keep that scope so a tested-and-kept value and its next selection
       // can seal together. Independent siblings instead need a common eager

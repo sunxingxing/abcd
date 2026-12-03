@@ -5,6 +5,28 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 启动器 ScreenLockVc · 实参选择链复验（2026-12-04）
+
+- `5865097` 完整恢复。方法 `5865252` 的 PC 580 消费三段顺序执行的可选
+  属性读取。规划以外层候选表达式分组，发布保留外层语句，复验随之丢失分组。
+  复验从已发布的各选择核对原始观察、共同求值根和续接关系，并用原有区间校验
+  重新检查覆盖、效果和顺序。
+  [通用性审计](shape-restrictions-audit.md#2026-12-04-实参选择链复验)。
+- [8 worker 启动器整包和选区](../../../artifacts/decompile/screenlock-vc/launcher-compare.log)
+  覆盖 5,731 条记录。完整 5,718 → 5,719，拒绝 2 → 1，仅结构 11 条。
+  已有 5,718 份源码及两类位置映射、全部声明和元数据逐字节一致。
+  墙钟单轮 20.610 → 20.410 秒，峰值 RSS 474,710,016 → 474,447,872 字节。
+  投影图 +20、求值 +6、活跃性 +28、效果顺序 +4，关闭与完成端口求解次数一致。
+  8 条选区复现全部阶段计数差值。
+- [SDK 基线](../../../artifacts/decompile/screenlock-vc/behavior-baseline.log)
+  独立复现 `kLogicalJoin`。修复后 O0/O2 的两个至四个实参版本和提前观察版本
+  通过 1,248 次 Node 行为对照，包含替换成员、接收者、空值和各求值点抛错。
+  [12 项定向测试](../../../artifacts/decompile/screenlock-vc/tests.log)中 10 项通过。
+  两项断言失败在[当前基线](../../../artifacts/decompile/screenlock-vc/unit-baseline.log)同样复现。
+  实际业务记录通过内部语义复验，尚无应用运行轨迹对照。
+- 下一条为 `6163416` `DeleteNotificationMaintenance`。方法 `6163823` 的
+  PC 180 停在异常布局 `CatchRegionError::kCrossingScopes`。
+
 ## 启动器 ScreenLockVerifyService · 异常范围外的循环回边（2026-12-04）
 
 - `5572114` 完整恢复。方法 `5576277` 中，PC 332 的无副作用跳转由内部循环

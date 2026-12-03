@@ -291,6 +291,94 @@ async function checkObjectMemberReference() {
   return cases;
 }
 
+async function checkPublishedSiblingOperands() {
+  const operands = ['theme.clock?.color', 'theme.clock.style?.mode',
+    'theme.clock.style?.main', 'theme.clock.style?.alpha'];
+  function observe(run, hasManager, shape, fault) {
+    const events = [];
+    const sentinel = {};
+    const at = (event, value) => {
+      events.push(event);
+      if (event === fault) throw sentinel;
+      return value;
+    };
+    const style = {
+      get mode() { return at('mode', 2); },
+      get main() { return at('main', 3); },
+      get alpha() { return at('alpha', 4); },
+    };
+    const manager = {get emit() {
+      return at('emit read', function (...args) {
+        assert.equal(this, manager);
+        events.push(args);
+        return at('emit call');
+      });
+    }};
+    const clock = {
+      get color() {
+        if (fault === 'replace emit') Object.defineProperty(manager, 'emit', {
+          value: () => at('replacement emit'),
+        });
+        return at('color', 1);
+      },
+      get family() { return at('family', 'clock'); },
+      get style() { return at('style', shape === 'no style' ? null : style); },
+    };
+    const theme = shape === 'no theme' ? null : {
+      get clock() { return at('clock', shape === 'no clock' ? null : clock); },
+    };
+    const output = {get finish() {
+      return at('finish read', function (...args) {
+        assert.equal(this, output);
+        return at('finish call', args);
+      });
+    }};
+    try {
+      return {events, value: run(hasManager ? manager : null, theme, output)};
+    } catch (error) {
+      assert.equal(error, sentinel);
+      return {events, threw: true};
+    }
+  }
+  let cases = 0;
+  for (const count of [2, 3, 4]) for (const remember of [false, true]) {
+    const args = operands.slice(0, count);
+    const prefix = remember ? `const first = ${args.shift()}; output.finish(first);` : '';
+    if (remember) args.unshift('first');
+    const source = `export function run(manager, theme, output) {
+      let marker = [];
+      if (manager && theme?.clock) {
+        ${prefix}
+        manager.emit(${args.join(', ')});
+        marker = [1];
+      }
+      return output.finish((theme?.clock)?.family, marker);
+    }`;
+    const expected = (await import('data:text/javascript,' + encodeURIComponent(source))).run;
+    const label = `published-siblings-${count}-${remember}`;
+    const input = join(root, label + '.js');
+    writeFileSync(input, source);
+    for (const optimization of [0, 2]) {
+      const out = join(root, `${label}-O${optimization}`);
+      execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=18',
+        `--opt-level=${optimization}`, `--output=${out}.abc`, input]);
+      execFileSync(engine, [out + '.abc', out, '--debug-artifacts', '--workers', '8', '--value-source']);
+      const {records} = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${out} ${JSON.stringify(record?.source_failure)}`);
+      const {run} = await import(pathToFileURL(join(out, record.source)));
+      for (const hasManager of [false, true]) for (const shape of ['present', 'no theme', 'no clock', 'no style'])
+        for (const fault of [null, 'clock', 'style', 'color', 'mode', 'main', 'alpha', 'family',
+          'emit read', 'emit call', 'finish read', 'finish call', 'replace emit']) {
+          assert.deepEqual(observe(run, hasManager, shape, fault), observe(expected, hasManager, shape, fault),
+            `${out}/${hasManager}/${shape}/${fault}`);
+          ++cases;
+        }
+    }
+  }
+  return cases;
+}
+
 async function checkSiblingOperands() {
   const sources = {
     siblingCalls: 'return target.emit(state.skip ? "skip" : state.left?.get() == state.right?.get() ? "same" : "different");',
@@ -1036,6 +1124,7 @@ try {
     }
   }
   console.log(JSON.stringify({cases, objectMemberCases: await checkObjectMemberReference(), siblingCases: await checkSiblingOperands(),
+    publishedSiblingCases: await checkPublishedSiblingOperands(),
     phasedGuardedArguments: await checkPhasedGuardedArguments(), nestedFallbackOperands: await checkNestedFallbackOperands(),
     composedEarlierArguments: await checkComposedEarlierArguments(), earlierSelections: await checkEarlierSelections(),
     completedSelectionSnapshots: await checkCompletedSelectionSnapshots(), spreadOperands: await checkSpreadOperands(),
