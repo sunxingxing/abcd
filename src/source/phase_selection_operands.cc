@@ -1560,10 +1560,7 @@ class OperandSelections {
           if (execution && SelectionOwns(owned, *execution, interval, budget_)) continue;
           // Only eager groups name the completed enclosing expression here.
           // Original-control bindings name an entry branch, not completion.
-          if (!parents.empty()) {
-            if (!snapshot_reads_) snapshot_reads_.emplace(graph_, plan_, WorkBlockId{}, budget_);
-            if (snapshot_reads_->CompletedBefore(entry.execution, *at)) continue;
-          }
+          if (!parents.empty() && PhaseCompletionPrecedes(graph_, Availability(), entry.execution, *at)) continue;
           // Keep the original phi observation in this selection or at an
           // indexed port of a jointly checked later operand.
           const auto* merged = std::get_if<ValueId>(&use.owner);
@@ -2942,7 +2939,6 @@ class OperandSelections {
   std::vector<std::optional<OpId>> literal_members_;
   std::vector<std::optional<FieldArgument>> field_arguments_;
   std::optional<SelectionScopeTree> scope_tree_;
-  std::optional<PhaseSnapshotReads> snapshot_reads_;
   PhasePredicatePrefixes predicates_;
   std::vector<std::optional<CallRouteRefusal>>* refusals_ = nullptr;
   std::vector<SelectionBranch> selection_branches_;

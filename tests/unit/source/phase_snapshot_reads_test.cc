@@ -1,6 +1,9 @@
 #include "../../../src/source/phase_snapshot_reads.h"
 #include "analysis/ssa_fixture.h"
 
+#include <algorithm>
+#include <numeric>
+
 namespace {
 using namespace abcd;
 using namespace abcd::analysis;
@@ -58,10 +61,37 @@ struct Fixture {
         graph.uses.push_back({value, OperandRole::kInput, ReadPurpose::kOperand, read, IncomingKey{edge}});
       }
     }
+    // The stand-alone fixture can number its blocks backwards. Group its
+    // original edges by source and keep each Phi input's physical edge.
+    auto original = std::move(graph.edges);
+    graph.edges.clear();
+    graph.edges.reserve(original.size());
+    std::vector<std::size_t> order(original.size());
+    std::iota(order.begin(), order.end(), 0);
+    std::stable_sort(order.begin(), order.end(), [&](auto a, auto b) { return original[a].source < original[b].source; });
+    std::vector<EdgeId> edge_ids(original.size());
+    for (std::size_t i = 0; i < graph.blocks.size(); ++i) {
+      auto& block = graph.blocks[i];
+      block.first_edge = EdgeId{static_cast<std::uint32_t>(graph.edges.size())};
+      while (graph.edges.size() < order.size() && original[order[graph.edges.size()]].source.value == i) {
+        const auto old = order[graph.edges.size()];
+        auto& edge = original[old];
+        edge.successor = block.edge_count++;
+        edge_ids[old] = EdgeId{static_cast<std::uint32_t>(graph.edges.size())};
+        graph.edges.push_back(edge);
+      }
+    }
+    for (auto& use : graph.uses)
+      if (use.incoming)
+        if (auto* edge = std::get_if<EdgeId>(&*use.incoming)) *edge = edge_ids[edge->value];
   }
 };
 std::uint64_t Check(std::uint32_t count, bool reverse, Route route, bool alias) {
   Fixture fixture(count, reverse, route, alias);
+  const auto order = std::get<DominatorTree>(BuildValueDominators(fixture.graph, {fixture.Block(0).value}));
+  const auto completed = [&](OpId enclosure, UseId read) {
+    return PhaseCompletionPrecedes(fixture.graph, order, enclosure, read);
+  };
   const auto run = [&](TreeCheckBudget& budget) {
     PhaseSnapshotReads reads(fixture.graph, fixture.plan, fixture.Block(0), budget);
     for (std::uint32_t i = 0; i < count; ++i) {
@@ -75,16 +105,29 @@ std::uint64_t Check(std::uint32_t count, bool reverse, Route route, bool alias) 
       const auto enclosure = fixture.Op(i * Fixture::kOperations + 2);
       // The enclosure has no retained result: its real Commit still owns
       // completion. Include exception bypasses and incoming-edge phi reads.
-      test::Check(reads.CompletedBefore(enclosure, later) ==
+      test::Check(completed(enclosure, later) ==
           (route != Route::kBypass && route != Route::kThrowBypass));
-      test::Check(!reads.CompletedBefore(enclosure, first));
-      test::Check(!reads.CompletedBefore(fixture.Op(i * Fixture::kOperations + 3), first));
+      test::Check(!completed(enclosure, first));
+      test::Check(!completed(fixture.Op(i * Fixture::kOperations + 3), first));
       if (route == Route::kPhi || route == Route::kEarlyPhi) {
-        test::Check(!reads.CompletedBefore(enclosure, UseId{later.value + 2}));
-        test::Check(reads.CompletedBefore(fixture.Op(i * Fixture::kOperations), UseId{later.value + 2}));
+        test::Check(!completed(enclosure, UseId{later.value + 2}));
+        test::Check(completed(fixture.Op(i * Fixture::kOperations), UseId{later.value + 2}));
       }
     }
   };
+  if (count == 1 && route == Route::kStraight) {
+    const auto enclosure = fixture.Op(2);
+    const auto read = fixture.graph.ops[fixture.Op(3).value].first_use;
+    const auto before = fixture.graph.ops[enclosure.value].block;
+    const auto edge = fixture.graph.blocks[before.value].first_edge;
+    const auto commit = fixture.graph.edges[edge.value].target;
+    auto wrong = fixture.graph;
+    wrong.phases[commit.value].operation = fixture.Op(3);
+    test::Check(!PhaseCompletionPrecedes(wrong, order, enclosure, read));
+    wrong = fixture.graph;
+    wrong.edges[edge.value].kind = FlowEdgeKind::kException;
+    test::Check(!PhaseCompletionPrecedes(wrong, order, enclosure, read));
+  }
   TreeCheckBudget budget({}); run(budget);
   TreeCheckBudget exact({budget.Bytes(), budget.Work()}); run(exact);
   for (bool work : {false, true}) {

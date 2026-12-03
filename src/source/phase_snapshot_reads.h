@@ -5,6 +5,11 @@
 #include "abcd/analysis/dominators.h"
 
 namespace abcd::source {
+// A later external observation must follow the original successful Commit
+// on the full verified flow, including exceptions. The caller lends that
+// graph's existing dominator tree.
+[[nodiscard]] bool PhaseCompletionPrecedes(const analysis::ValueProgram&,
+    const analysis::DominatorTree&, analysis::OpId enclosure, analysis::UseId read);
 // Original-CFG availability of a proposed first eager save. This is only a
 // candidate proof: composition must separately preserve execution count,
 // operand/effect order, Reference identity and every exceptional checkpoint.
@@ -17,9 +22,6 @@ class PhaseSnapshotReads {
   [[nodiscard]] bool Matches(const analysis::ValueProgram& graph, const EvaluationPlan& plan) const {
     return &graph == &graph_ && &plan == &plan_;
   }
-  // A later external observation must follow normal completion of the entire
-  // proposed enclosure, through all normal and exceptional paths.
-  [[nodiscard]] bool CompletedBefore(analysis::OpId enclosure, analysis::UseId read) const;
   [[nodiscard]] bool Available(analysis::OpId producer, analysis::UseId save) const;
  private:
   struct Position {
@@ -35,7 +37,6 @@ class PhaseSnapshotReads {
   const EvaluationPlan& plan_;
   analysis::DominatorTree order_;
   std::vector<Demand> demands_;
-  std::vector<std::optional<analysis::WorkBlockId>> completions_;
 };
 }
 #endif

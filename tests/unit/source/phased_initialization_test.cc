@@ -3,6 +3,7 @@
 #include "../../../src/source/evaluation_plan.h"
 #include "../../../src/source/exception_tree.h"
 #include "../../../src/source/cell_lifetime.h"
+#include "../../../src/source/method_performance.h"
 #include "../../../src/source/tree_semantics.h"
 #include "abcd/analysis/exception_locals.h"
 #include "analysis/ssa_fixture.h"
@@ -237,13 +238,39 @@ void Run(abc::ProfileId profile, StoreOrder order, std::size_t count = 1,
     scope_budget = {}; scope_budget.bytes = 0;
     test::Check(std::get<CellLifetimeError>(BuildPhasedCellLifetimes(
         graph, environments, cells, exceptions, scope_budget)) == CellLifetimeError::kResourceLimit);
-    auto tree = BuildExceptionFunctionDraft(graph, exceptions,
-        std::get<EvaluationPlan>(evaluation), std::move(syntax), {constants});
+    {
+      const ScopedExceptionControlCheck check(body, graph, input, regions, control, nullptr);
+      test::Check(std::get<ExceptionControlError>(
+          VerifyExceptionControl(body, graph, input, regions, control, {0, kDefaultSemanticWork})) ==
+          ExceptionControlError::kResourceLimit);
+      test::Check(std::holds_alternative<std::uint64_t>(VerifyExceptionControl(body, graph, input, regions, control)));
+      test::Check(std::get<std::uint64_t>(VerifyExceptionControl(body, graph, input, regions, control, {0, 1})) == 1);
+      test::Check(std::get<ExceptionControlError>(VerifyExceptionControl(body, graph, input, regions, control, {0, 0})) ==
+          ExceptionControlError::kWorkLimit);
+      test::Check(std::get<ExceptionControlError>(VerifyExceptionControl(body, graph, input, regions, control,
+          {0, kDefaultSemanticWork}, nullptr, TryExitMode::kSingleContinuation)) == ExceptionControlError::kResourceLimit);
+      auto other_control = control;
+      other_control.units.pop_back();
+      test::Check(std::get<ExceptionControlError>(VerifyExceptionControl(body, graph, input, regions, other_control)) ==
+          ExceptionControlError::kStructure);
+    }
+    const auto once = [](auto build) {
+      unsigned checks = 0;
+      const MethodPerformanceSession measure({}, [](void* state, const MethodPerformanceSample& sample) noexcept {
+        if (sample.phase == MethodPhase::kControlValidation) ++*static_cast<unsigned*>(state);
+      }, &checks);
+      const MethodPerformanceFrame timed(abc::EntityOffset{});
+      auto result = build();
+      test::Check(checks == 1);
+      return result;
+    };
+    auto tree = once([&] { return BuildExceptionFunctionDraft(graph, exceptions,
+        std::get<EvaluationPlan>(evaluation), std::move(syntax), {constants}); });
     test::Check(std::holds_alternative<ExceptionFunctionDraft>(tree));
     auto& ast = std::get<ExceptionFunctionDraft>(tree).tree;
     const auto verify_tree = [&] { return VerifyExceptionTreeSemantics(graph, exceptions,
         std::get<EvaluationPlan>(evaluation), ast, {constants}); };
-    test::Check(std::holds_alternative<TreeSemantics>(verify_tree()));
+    test::Check(std::holds_alternative<TreeSemantics>(once(verify_tree)));
     bool changed = false;
     for (auto& statement : ast.statements) {
       const auto* declaration = std::get_if<DeclarationStmt>(&statement.statement);

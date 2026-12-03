@@ -128,6 +128,9 @@ class TreeBuilder {
   }
   analysis::SemanticBudget Cost() const { return {budget_.bytes-bytes_,budget_.work-work_}; }
   ExceptionFunctionDraft Build() {
+    std::optional<ScopedExceptionControlCheck> control_check;
+    if (exceptions_) control_check.emplace(exceptions_->body, graph_, exceptions_->input,
+        exceptions_->regions, exceptions_->control, exceptions_->for_of ? &exceptions_->for_of->ownership : nullptr);
     if (class_input_) {
       Require(purpose_ == TreeBuildPurpose::kClassInitializerDraft &&
                   !incoming_ && syntax_.captures.empty() &&
