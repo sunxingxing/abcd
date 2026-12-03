@@ -128,6 +128,56 @@ async function compareNestedTerminals(directory) {
 }
 
 
+async function compareNestedExitPrefixes(directory) {
+  const prefixes = [
+    ['single', 'x.before(i, j);'],
+    ['diamond', 'if (x.deep(i, j, 0, 0)) x.before(i, j); else x.visit(i, j); x.cleanup(i, j);'],
+  ];
+  let comparisons = 0;
+  for (const [name, prefix] of prefixes) {
+    const source = `export function run(x) {
+      outer: for (let i = 0; x.outer(i); i++) {
+        if (x.middle(i, 0)) {
+          for (let j = 0; ; j++) {
+            if (!x.inner(i, j, j)) {
+              ${prefix}
+              break outer;
+            }
+            if (x.skip(i, j, 0, 0)) break;
+            x.visit(i, j);
+          }
+        }
+        x.cleanup(i);
+      }
+      return x.done();
+    }`;
+    const original = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).run;
+    const input = join(directory, `exit-prefix-${name}.js`);
+    writeFileSync(input, source);
+    for (const api of [12, 24]) for (const level of [0, 2]) {
+      const label = `exit-prefix-${name}-API${api}-O${level}`;
+      const output = join(directory, label);
+      const abc = `${output}.abc`;
+      execFileSync(compiler, ['--module', '--merge-abc', `--target-api-version=${api}`,
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const row = records.find(record => record.source_status !== 2);
+      assert.ok(row?.source_complete, `${label} ${JSON.stringify(row?.source_failure)}`);
+      const recovered = (await import(pathToFileURL(join(output, row.source)))).run;
+      for (const limits of [[0, 2, 2, 1, 0], [2, 0, 2, 1, 0], [2, 1, 2, 1, 0],
+        [2, 1, 2, 1, -1], [2, 1, 2, 0, -1]]) {
+        for (const fault of ['', 'outer', 'middle', 'inner', 'deep', 'skip', 'visit', 'before', 'cleanup', 'done']) {
+          assert.deepEqual(observeNested(recovered, limits, fault), observeNested(original, limits, fault),
+            `${label} ${limits} ${fault}`);
+          ++comparisons;
+        }
+      }
+    }
+  }
+  return comparisons;
+}
+
 function observeSiblings(fn, [before, middle, after], fault) {
   const events = [];
   const marker = new Error(fault);
@@ -319,6 +369,7 @@ try {
   const oracle = await import(pathToFileURL(source));
   let comparisons = await compareIteratorEntries(directory);
   comparisons += await compareNestedTerminals(directory);
+  comparisons += await compareNestedExitPrefixes(directory);
   comparisons += await compareSiblingContinuations(directory);
   for (const level of [0, 2]) {
     const abc = join(directory, `O${level}.abc`);

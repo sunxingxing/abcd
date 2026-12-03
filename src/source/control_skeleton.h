@@ -66,7 +66,8 @@ struct EnclosingLoopExit {
 void ExtendLoopExitCorridors(ControlGraphView graph, std::span<const ControlNodeId> entries,
     ControlLoopLayout& loops, ControlQuota& quota,
     std::span<const LoopExitConstraint> constraints = {},
-    std::span<const std::optional<EnclosingLoopExit>> enclosing_exits = {});
+    std::span<const std::optional<EnclosingLoopExit>> enclosing_exits = {},
+    std::vector<std::optional<LoopId>>* narrower_owners = nullptr);
 [[nodiscard]] ControlPlan BuildControlSkeleton(const analysis::ValueProgram& graph,
     std::span<const ControlId> entries, ControlQuota& quota);
 [[nodiscard]] ControlPlan BuildControlSkeleton(ControlGraphView graph,
