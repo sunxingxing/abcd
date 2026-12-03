@@ -5,6 +5,23 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 启动器 LiveCapsuleListMiddleHoleAnimVm · 复用字面量的成员位置（2026-12-03）
+
+- 3779897 已完整恢复。方法 3781306 的数组展开消费一个带条件实参的成员调用。
+  原字面量证明确认了成员读取和前序实参的原始位置，分相选择过去仍要求成员读取未内联。
+  现在沿用字面量位置验证原调用顺序与异常状态。保留独立暂存的限制。
+  [通用性审计](shape-restrictions-audit.md#2026-12-03-字面量中的成员调用读取与实参选择)。
+- [8 worker 整包对照](../../../artifacts/decompile/repo-main-next/live-published-compare.log)
+  覆盖 5,731 条记录。完整 5,698 → 5,699，拒绝 22 → 21，仅结构 11 条。
+  原有源码、两套位置映射、声明与元数据逐字节一致。阶段新增工作由
+  [8 条选区](../../../artifacts/decompile/repo-main-next/live-attribution.log)复现，
+  含新增输出所需的 98 次投影构图及 51 次求值。
+  本次墙钟 20.24 → 22.48 秒，候选峰值 RSS 469,516,288 字节。单轮耗时有波动。
+- [定向 CTest](../../../artifacts/decompile/repo-main-next/live-final-tests.log) 11/11，
+  [数组展开 Node 套件](../../../artifacts/decompile/repo-main-next/live-final-node.log)通过，
+  新增 O0/O2 共 320 组行为对照。下一条 3815293 `LiveHeadsUpVm` 的方法 3818080
+  在 PC 16 仍缺少字面量存储证明。21 条仅为该启动器 ABC 的拒绝数。
+
 ## 启动器 FormModel 与语料分类复核（2026-12-03）
 
 - 3517120 `FormModel` 已完整恢复。方法 3522538 内含会抛错的字面量实参，分相调度
