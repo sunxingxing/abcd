@@ -467,4 +467,22 @@ PhasePredicatePrefixes IndexPhasePredicatePrefixes(const analysis::ValueProgram&
   budget.Release(budget.ActiveBytes() - before - index_bytes() - result.order.RetainedBytes());
   return result;
 }
+void IndexPhasePredicateOwners(const ValueProgram& graph, const EvaluationPlan& plan,
+    std::span<const OpId> roots, std::span<std::optional<OpId>> owners,
+    TreeCheckBudget& budget, std::span<const SelectionRegion> regions) {
+  Require(owners.size() == graph.ops.size());
+  const auto before = budget.ActiveBytes();
+  {
+    const auto prefixes = IndexPhasePredicatePrefixes(graph, plan, roots, budget, regions);
+    for (std::size_t branch = 0; branch < prefixes.ranges.size(); ++branch) {
+      budget.Step();
+      const auto range = prefixes.ranges[branch];
+      for (std::size_t i = 0; i < range.count; ++i) {
+        budget.Step();
+        owners[prefixes.operations[range.first + i].value] = OpId{static_cast<std::uint32_t>(branch)};
+      }
+    }
+  }
+  budget.Release(budget.ActiveBytes() - before);
+}
 }  // namespace abcd::source

@@ -301,7 +301,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
   };
   // `a?.b?.c`: an arm may end in an already found selection sharing this join.
   std::vector<std::uint32_t> header_regions;  // region index + 1, only when chains are possible
-  std::vector<std::optional<OpId>> prefix_owner;  // selection prefix domain only
+  std::span<const std::optional<OpId>> prefix_owner;
   std::vector<std::size_t> region_leaves;
   std::vector<OpId> pending;
   std::optional<std::vector<std::uint8_t>> selection_dependencies;
@@ -692,25 +692,29 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
   std::vector<WorkBlockId> scratch;
   budget.Array(links, graph.blocks.size()); budget.Array(parent, graph.blocks.size());
   budget.Array(scratch, graph.blocks.size());
-  std::vector<std::optional<OpId>> condition_owners;
-  const auto owns_condition = [&](OpId root, OpId branch) {
-    if (condition_owners.empty()) {
-      budget.Array(condition_owners, graph.ops.size());
-      const auto retained = budget.ActiveBytes();
-      {
-        const auto predicates = IndexPhasePredicatePrefixes(graph, evaluation, roots, budget);
-        for (std::size_t b = 0; b < predicates.ranges.size(); ++b) {
-          budget.Step(); const auto range = predicates.ranges[b];
-          for (std::size_t p = 0; p < range.count; ++p) {
-            budget.Step(); condition_owners[predicates.operations[range.first + p].value] = OpId{static_cast<std::uint32_t>(b)};
-          }
-        }
-      }
-      // Discovery retains only the ownership index. The full def-use/order
-      // scratch has been destroyed; peak admission and cumulative work remain.
-      budget.Release(budget.ActiveBytes() - retained);
+  std::vector<std::optional<OpId>> scalar_owners, enclosure_owners;
+  const auto scalar_prefixes = [&]() -> std::span<const std::optional<OpId>> {
+    if (scalar_owners.empty()) {
+      budget.Array(scalar_owners, graph.ops.size());
+      IndexPhasePredicateOwners(graph, evaluation, roots, scalar_owners, budget);
     }
-    return condition_owners[root.value] == branch;
+    return scalar_owners;
+  };
+  const auto predicate_prefixes = [&](std::span<const SelectionRegion> regions)
+      -> std::span<const std::optional<OpId>> {
+    if (evaluation.phase_prefix_domain == PhasePrefixDomain::kPredicate || regions.empty()) return scalar_prefixes();
+    // Each enclosure discovery observes the current region family. Scalar
+    // ownership only depends on this call's unchanged graph, plan and roots.
+    if (enclosure_owners.empty()) budget.Array(enclosure_owners, graph.ops.size());
+    else {
+      budget.Step(enclosure_owners.size());
+      std::fill(enclosure_owners.begin(), enclosure_owners.end(), std::nullopt);
+    }
+    IndexPhasePredicateOwners(graph, evaluation, roots, enclosure_owners, budget, regions);
+    return enclosure_owners;
+  };
+  const auto owns_condition = [&](OpId root, OpId branch) {
+    return scalar_prefixes()[root.value] == branch;
   };
   std::vector<std::size_t> pending_prefixes;
   std::vector<OpId> pending_immediates;
@@ -1009,20 +1013,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
       budget.Step(); header_regions[result[i].header.value] = static_cast<std::uint32_t>(i + 1);
     }
     predicate_roots = IndexSelectionRoots(graph, evaluation, budget, PredicateCopies::kTransparent);
-    budget.Array(prefix_owner, graph.ops.size());
-    const auto retained = budget.ActiveBytes();
-    {
-      const auto prefixes = IndexPhasePredicatePrefixes(graph, evaluation, roots, budget,
-          evaluation.phase_prefix_domain == PhasePrefixDomain::kSelection ?
-              std::span<const SelectionRegion>{result} : std::span<const SelectionRegion>{});
-      for (std::size_t r = 0; r < prefixes.ranges.size(); ++r) {
-        budget.Step(); const auto range = prefixes.ranges[r];
-        for (std::size_t i = 0; i < range.count; ++i) {
-          budget.Step(); prefix_owner[prefixes.operations[range.first + i].value] = OpId{static_cast<std::uint32_t>(r)};
-        }
-      }
-    }
-    budget.Release(budget.ActiveBytes() - retained);
+    prefix_owner = predicate_prefixes(result);
     budget.Array(prefix_visits, result.capacity());
     budget.Admit(result.capacity(), sizeof(std::size_t)); pending_prefixes.reserve(result.capacity());
     budget.Admit(pending_prefixes.capacity() - result.capacity(), sizeof(std::size_t));
@@ -1097,25 +1088,15 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
   // discovery linear (a longer chain stays opaque).
   for (std::size_t round = 0; round < 16 && partial; ++round) {
     const auto before = result.size();
-    if (evaluation.phase_prefix_domain == PhasePrefixDomain::kSelection) {
-      const auto prefixes = IndexPhasePredicatePrefixes(graph, evaluation, roots, budget, result);
-      if (prefix_owner.empty()) budget.Array(prefix_owner, graph.ops.size());
-      else std::fill(prefix_owner.begin(), prefix_owner.end(), std::nullopt);
-      budget.Step(prefix_owner.size());
-      for (std::size_t r = 0; r < prefixes.ranges.size(); ++r) {
-        budget.Step(); const auto range = prefixes.ranges[r];
-        for (std::size_t i = 0; i < range.count; ++i) {
-          budget.Step(); prefix_owner[prefixes.operations[range.first + i].value] = OpId{static_cast<std::uint32_t>(r)};
-        }
-      }
-    }
+    if (evaluation.phase_prefix_domain == PhasePrefixDomain::kSelection) prefix_owner = predicate_prefixes(result);
     for (std::size_t b = graph.blocks.size(); b-- > 0;) if (!header_regions[b]) consider(b, true);
     if (result.size() == before) break;
   }
   // A prefix can feed both a branch predicate and that branch's exact phi
   // edge. Keep incomplete candidates in the ownership input until the nested
   // walk decides which families cover every incoming edge.
-  auto nested = NestedPhaseSelections(graph, evaluation, result, incoming, staged, roots, references(), budget);
+  const auto nested_prefixes = predicate_prefixes(result);
+  auto nested = NestedPhaseSelections(graph, evaluation, result, incoming, staged, roots, nested_prefixes, references(), budget);
   {
     std::size_t kept = 0;
     for (std::size_t i = 0; i < result.size(); ++i) {

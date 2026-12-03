@@ -54,7 +54,7 @@ void SparseNestedSelectionStorage() {
     const ReferenceArguments references(graph, plan, budget);
     std::vector<std::uint32_t> normal_incoming(count, 1);
     normal_incoming.front() = 0;
-    test::Check(NestedPhaseSelections(graph, plan, {}, normal_incoming, {}, {}, references, budget).empty());
+    test::Check(NestedPhaseSelections(graph, plan, {}, normal_incoming, {}, {}, {}, references, budget).empty());
   }
 }
 void SelectionMeets() {
