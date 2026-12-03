@@ -1,9 +1,12 @@
+#include "../../../src/source/admitted_tree_environments.h"
 #include "../../../src/source/function_tree.h"
 #include "../../../src/source/tree_semantics.h"
 #include "source/initialized_guards.h"
 #include "abcd/analysis/value_import.h"
 #include "abcd/analysis/value_simplify.h"
 #include "analysis/ssa_fixture.h"
+
+#include <string_view>
 
 namespace {
 using namespace abcd;
@@ -87,6 +90,44 @@ void AllocationSites(std::uint32_t count) {
       break;
     }
   }
+}
+
+void AdmittedEnvironmentStorage(std::uint32_t count) {
+  std::vector<std::uint8_t> code;
+  for (std::uint32_t i = 0; i < count; ++i)
+    code.insert(code.end(), {kPush, 1, kLoad, 0, kStore, 0, kRead, 0, kPop});
+  code.push_back(kReturnUndefined);
+  Fixture fixture(std::move(code));
+  const auto& owner = fixture.evaluation.cells->environments;
+  const auto check = [&](const FunctionTree& tree, SemanticBudget budget,
+                         const ValueEnvironments* admitted) {
+    return VerifyTreeSemantics(fixture.graph, fixture.control, fixture.evaluation,
+        tree, {fixture.constants, 0, 1, TextId{0}}, budget, nullptr,
+        TreeControlCheck::kFresh, nullptr, admitted);
+  };
+  const auto standalone = std::get<TreeSemantics>(check(fixture.tree, {}, nullptr));
+  const auto borrowed = std::get<TreeSemantics>(check(fixture.tree, {}, owner.get()));
+  test::Check(borrowed.flow.original->environments == owner);
+  test::Check(borrowed.work == standalone.work);
+  test::Check(borrowed.flow.RetainedBytes() + owner->allocated_bytes ==
+              standalone.flow.RetainedBytes());
+  test::Check(borrowed.allocated_bytes <= standalone.allocated_bytes);
+  const SemanticBudget tight{borrowed.allocated_bytes, borrowed.work};
+  test::Check(std::holds_alternative<TreeSemantics>(check(fixture.tree, tight, owner.get())));
+  if (count >= 200)
+    test::Check(std::get<TreeSemanticError>(check(fixture.tree, tight, nullptr)) ==
+                TreeSemanticError::kResourceLimit);
+  auto no_scratch = tight;
+  --no_scratch.bytes;
+  test::Check(std::get<TreeSemanticError>(check(fixture.tree, no_scratch, owner.get())) ==
+              TreeSemanticError::kResourceLimit);
+  const auto other = std::get<CellEvaluation>(BuildCellEvaluation(fixture.graph));
+  test::Check(other.environments->allocated_bytes == owner->allocated_bytes);
+  test::Check(std::get<TreeSemanticError>(check(fixture.tree, {}, other.environments.get())) ==
+              TreeSemanticError::kOperand);
+  auto changed = fixture.tree;
+  changed.symbols[borrowed.flow.cells.front()->value].kind = BindingKind::kCompilerTemporary;
+  test::Check(std::holds_alternative<TreeSemanticError>(check(changed, {}, owner.get())));
 }
 
 void InitializedGuards() {
@@ -173,7 +214,12 @@ void IterationScope() {
   }
 }
 }  // namespace
-int main() {
+int main(int argc, char** argv) {
+  if (argc == 2 && std::string_view(argv[1]) == "--admitted-environments") {
+    for (const auto count : {1U, 200U, 201U, 400U, 800U})
+      AdmittedEnvironmentStorage(count);
+    return 0;
+  }
   for (const auto count : {0U, 1U, 2U, 200U, 201U}) AllocationSites(count);
   InitializedGuards();
   MultipleSlots();
