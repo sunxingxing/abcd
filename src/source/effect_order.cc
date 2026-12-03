@@ -139,13 +139,25 @@ std::variant<BuiltEffectOrder, analysis::ValueAvailabilityError> BuildOrder(
       step(flow.work); admit(flow.allocated_bytes, 1);
       if (language_effects) result.owned_dominators = std::move(flow.dominators);
     }
-    const auto count = graph.blocks.size(); require(count <= UINT32_MAX && graph.ops.size() <= UINT32_MAX);
+    const auto count = graph.blocks.size();
+    require(count <= UINT32_MAX && graph.ops.size() <= UINT32_MAX && graph.edges.size() <= UINT32_MAX);
     std::vector<std::optional<OpId>> tails;
-    std::vector<std::size_t> offsets, cursor, incoming, stack;
+    std::vector<std::uint32_t> incoming_heads, incoming_links, stack;
     if (language_effects) size(tails, count);
-    size(offsets, count + 1); size(cursor, count); size(stack, count);
+    size(incoming_heads, count); size(incoming_links, graph.edges.size()); size(stack, count);
     size(result.after, graph.ops.size());
-    std::vector<std::size_t> successors; size(successors, count);
+    std::vector<std::uint8_t> pending;
+    size(pending, count);
+    // The value graph owns the edges. Index their normal incoming occurrences
+    // once for both equations, in physical order, without copying endpoints.
+    // A link stores the original edge ID plus one, with zero denoting absence.
+    for (auto link = graph.edges.size(); link != 0; --link) {
+      step(); const auto& edge = graph.edges[link - 1];
+      if (edge.kind == FlowEdgeKind::kException) continue;
+      incoming_links[link - 1] = incoming_heads[edge.target.value];
+      incoming_heads[edge.target.value] = static_cast<std::uint32_t>(link);
+      ++pending[edge.source.value];  // Verified WorkBlock degree fits in a byte.
+    }
     // The projection is fixed for this query. Classify each occurrence once
     // for the forward and backward equations.
     enum class Event : std::uint8_t { kInert, kOrdered, kReturn };
@@ -164,41 +176,30 @@ std::variant<BuiltEffectOrder, analysis::ValueAvailabilityError> BuildOrder(
             events[id.value] = Event::kReturn;
         }
       }
-      for (std::uint32_t e = 0; e < block.edge_count; ++e) {
-        step(); const auto& edge = graph.edges[block.first_edge.value + e];
-        if (edge.kind == FlowEdgeKind::kException) continue;
-        ++offsets[edge.target.value + 1]; ++successors[b];
-      }
-    }
-    for (std::size_t b = 0; b < count; ++b) { step(); offsets[b + 1] += offsets[b]; cursor[b] = offsets[b]; }
-    size(incoming, graph.edges.size());
-    for (const auto& edge : graph.edges) {
-      step(); if (edge.kind != FlowEdgeKind::kException) incoming[cursor[edge.target.value]++] = edge.source.value;
     }
     // Selected anchors only ask which event must follow. The validated
     // graph's normal components enter through the method or catch roots.
     if (language_effects) {
-      std::vector<std::size_t> finish, next;
-      std::vector<std::uint8_t> visited;
-      std::vector<std::optional<std::uint32_t>> components;
-      size(finish, count); size(next, count); size(visited, count); size(components, count);
+      std::vector<std::uint32_t> finish, components;
+      std::vector<std::uint8_t> next;
+      size(finish, count); size(next, count); size(components, count);
       size(result.before, graph.ops.size()); size(result.position, graph.ops.size());
       size(result.normal_return, graph.ops.size());
       // Serialize each normal component in reverse postorder. Catch entries are
       // separate roots; this ordering never proves cross-phase effect movement.
       const auto traverse = [&](bool pure_dependencies) {
         std::size_t finished = 0;
-        std::fill(visited.begin(), visited.end(), 0); step(count);
-        for (std::size_t root = 0; root < count; ++root) {
-          step(); if (visited[root]) continue;
-          std::size_t depth = 1; stack[0] = root; next[0] = 0; visited[root] = 1;
+        std::fill(components.begin(), components.end(), 0); step(count);
+        for (std::uint32_t root = 0; root < count; ++root) {
+          step(); if (components[root]) continue;
+          std::size_t depth = 1; stack[0] = root; next[0] = 0; components[root] = 1;
           while (depth) {
             step(); const auto b = stack[depth - 1]; const auto& block = graph.blocks[b];
             if ((!pure_dependencies || !tails[b]) && next[depth - 1] < block.edge_count) {
               const auto& edge = graph.edges[block.first_edge.value + next[depth - 1]++];
               if (edge.kind == FlowEdgeKind::kException) continue;
               const auto target = edge.target.value;
-              if (!visited[target]) { visited[target] = 1; stack[depth] = target; next[depth++] = 0; }
+              if (!components[target]) { components[target] = 1; stack[depth] = target; next[depth++] = 0; }
             } else { finish[finished++] = b; --depth; }
           }
         }
@@ -211,28 +212,33 @@ std::variant<BuiltEffectOrder, analysis::ValueAvailabilityError> BuildOrder(
         for (std::uint32_t p = 0; p < block.op_count; ++p) { step(); result.position[block.first_op.value + p] = position++; }
       }
       traverse(true);
+      // The DFS marks have expired. The same column now owns one-based SCC IDs.
+      step(count); std::fill(components.begin(), components.end(), 0);
       std::uint32_t component_count = 0;
       for (std::size_t n = count; n; --n) {
         step(); const auto root = finish[n - 1]; if (components[root]) continue;
-        std::size_t depth = 1; stack[0] = root; components[root] = component_count;
+        const auto component = ++component_count;
+        std::size_t depth = 1; stack[0] = root; components[root] = component;
         while (depth) {
           step(); const auto b = stack[--depth];
-          for (auto p = offsets[b]; p < offsets[b + 1]; ++p) {
-            step(); const auto source = incoming[p];
+          for (auto link = incoming_heads[b]; link; link = incoming_links[link - 1]) {
+            step(); const auto source = graph.edges[link - 1].source.value;
             if (tails[source] || components[source]) continue;
-            components[source] = component_count; stack[depth++] = source;
+            components[source] = component; stack[depth++] = source;
           }
         }
-        ++component_count;
       }
-      // Component numbers survive DFS. Entry equations use those numbers
-      // and the original predecessor index, after the DFS workspace expires.
-      retire(finish, next, visited);
-      std::vector<std::size_t> members, member_offsets;
-      size(member_offsets, component_count + 1); size(members, count);
-      for (const auto id : components) { step(); ++member_offsets[*id + 1]; }
-      for (std::size_t c = 0; c < component_count; ++c) { step(); member_offsets[c + 1] += member_offsets[c]; cursor[c] = member_offsets[c]; }
-      for (std::size_t b = 0; b < count; ++b) { step(); members[cursor[*components[b]]++] = b; }
+      // Overwrite the consumed finish order with component members. Scatter
+      // backward from each end offset so members still appear in block order.
+      retire(next);
+      auto& members = finish;
+      std::vector<std::uint32_t> member_offsets;
+      size(member_offsets, static_cast<std::size_t>(component_count) + 1);
+      for (const auto id : components) { step(); ++member_offsets[id - 1]; }
+      for (std::size_t c = 0; c < component_count; ++c) { step(); member_offsets[c + 1] += member_offsets[c]; }
+      for (auto b = count; b != 0; --b) {
+        step(); members[--member_offsets[components[b - 1] - 1]] = static_cast<std::uint32_t>(b - 1);
+      }
       std::vector<EffectPredecessor> entries; size(entries, component_count);
       for (std::uint32_t c = 0; c < component_count; ++c) {
         step(); std::optional<EffectPredecessor> unique; bool differs = false;
@@ -242,21 +248,21 @@ std::variant<BuiltEffectOrder, analysis::ValueAvailabilityError> BuildOrder(
           // Method and catch entries start an effect history even when a normal
           // backedge also reaches them. Root identity does not come from indegree.
           if (!b || (phased && graph.phases[b].phase == ExceptionPhase::kCatch) ||
-              offsets[b] == offsets[b + 1]) merge(EntryEffect{});
-          for (auto p = offsets[b]; p < offsets[b + 1]; ++p) {
-            step(); const auto source = incoming[p];
+              !incoming_heads[b]) merge(EntryEffect{});
+          for (auto link = incoming_heads[b]; link; link = incoming_links[link - 1]) {
+            step(); const auto source = graph.edges[link - 1].source.value;
             if (tails[source]) merge(*tails[source]);
-            else if (*components[source] != c) {
+            else if (const auto source_component = components[source] - 1; source_component != c) {
               // Kosaraju emits condensation components in dependency order.
-              require(*components[source] < c); merge(entries[*components[source]]);
+              require(source_component < c); merge(entries[source_component]);
             }
           }
         }
         require(unique.has_value());
-        entries[c] = differs ? EffectPredecessor{EffectJoin{{static_cast<std::uint32_t>(members[member_offsets[c]])}}} : *unique;
+        entries[c] = differs ? EffectPredecessor{EffectJoin{{members[member_offsets[c]]}}} : *unique;
       }
       for (std::size_t b = 0; b < count; ++b) {
-        step(); auto previous = entries[*components[b]]; const auto& block = graph.blocks[b];
+        step(); auto previous = entries[components[b] - 1]; const auto& block = graph.blocks[b];
         for (std::uint32_t p = 0; p < block.op_count; ++p) {
           step(); const OpId id{block.first_op.value + p}; result.before[id.value] = previous;
           if (events[id.value] == Event::kOrdered) previous = id;
@@ -265,8 +271,7 @@ std::variant<BuiltEffectOrder, analysis::ValueAvailabilityError> BuildOrder(
       retire(components, members, member_offsets, entries);
     }
     // The backward equations use the same predecessor index and walk stack.
-    // Scatter cursors and earlier-effect tails belong to the forward pass.
-    retire(tails, cursor);
+    retire(tails);
     // Backwards must-reach equations stop at each block's first real effect.
     // Every successor must agree on one endpoint. Real normal returns agree on
     // completion; unresolved pure cycles fail because termination cannot be
@@ -275,12 +280,11 @@ std::variant<BuiltEffectOrder, analysis::ValueAvailabilityError> BuildOrder(
     struct NormalReturn { bool operator==(const NormalReturn&) const = default; };
     using Endpoint = std::variant<std::monostate, OpId, NormalReturn>;
     std::vector<Endpoint> endpoints;
-    std::vector<std::size_t> pending;
     std::vector<std::uint8_t> failed, queued;
-    size(endpoints, count); size(pending, count);
+    size(endpoints, count);
     size(failed, count); size(queued, count);
     std::size_t queue_size = 0;
-    for (std::size_t b = 0; b < count; ++b) {
+    for (std::uint32_t b = 0; b < count; ++b) {
       step(); const auto& block = graph.blocks[b];
       std::optional<OpId> head;
       for (std::uint32_t p = 0; p < block.op_count; ++p) {
@@ -293,15 +297,15 @@ std::variant<BuiltEffectOrder, analysis::ValueAvailabilityError> BuildOrder(
           endpoints[b] = NormalReturn{}; break;
         }
       }
-      if (head || std::holds_alternative<NormalReturn>(endpoints[b]) || !successors[b]) {
+      if (head || std::holds_alternative<NormalReturn>(endpoints[b]) || !pending[b]) {
         if (head) endpoints[b] = *head;
         queued[b] = 1; stack[queue_size++] = b;
-      } else pending[b] = successors[b];
+      }
     }
     for (std::size_t first = 0; first < queue_size; ++first) {
       step(); const auto b = stack[first];
-      for (auto p = offsets[b]; p < offsets[b + 1]; ++p) {
-        step(); const auto parent = incoming[p]; if (queued[parent]) continue;
+      for (auto link = incoming_heads[b]; link; link = incoming_links[link - 1]) {
+        step(); const auto parent = graph.edges[link - 1].source.value; if (queued[parent]) continue;
         if (std::holds_alternative<std::monostate>(endpoints[b]) ||
             (!std::holds_alternative<std::monostate>(endpoints[parent]) && endpoints[parent] != endpoints[b])) failed[parent] = 1;
         else endpoints[parent] = endpoints[b];
@@ -317,7 +321,7 @@ std::variant<BuiltEffectOrder, analysis::ValueAvailabilityError> BuildOrder(
     }
     for (std::size_t b = 0; b < count; ++b) {
       step(); const auto& block = graph.blocks[b];
-      Endpoint following; bool agrees = successors[b] != 0;
+      Endpoint following; bool agrees = true;
       for (std::uint32_t e = 0; e < block.edge_count; ++e) {
         step(); const auto& edge = graph.edges[block.first_edge.value + e];
         if (edge.kind == FlowEdgeKind::kException) continue;
