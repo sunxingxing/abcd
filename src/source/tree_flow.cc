@@ -224,7 +224,7 @@ class FlowCheck {
         budget.Array(flow_.selection_truths, graph.ops.size());
         budget.Array(flow_.conditional_operations, graph.ops.size());
         budget.Array(flow_.branch_predicates, graph.ops.size());
-        ScratchArray(conditional_tasks_, logicals_.size());
+        ScratchArray(selection_tasks_, logicals_.size());
         ScratchArray(original_prefixes_, graph.ops.size());
         for (std::size_t i = 0; i < logicals_.size(); ++i) {
           logical_branches_[logicals_[i].branch.value] = i;
@@ -1193,23 +1193,13 @@ class FlowCheck {
     const auto* assignment = std::get_if<AssignmentExpr>(&tree_.expressions[root.value].expression);
     Require(assignment != nullptr, Error::kPlacement);
     const auto* target = std::get_if<SymbolTarget>(&assignment->target);
-    if (region.consequent) {
-      Require(target && tree_.expressions[root.value].origin.value == graph_.ops[region.branch.value].origin.value, Error::kPlacement);
-      Conditional(region, assignment->value, target->symbol, parent, child);
-      return;
-    }
-    const auto* logical = std::get_if<LogicalExpr>(&tree_.expressions[assignment->value.value].expression);
-    Require(target && logical && logical->operation == region.operation &&
-        flow_.expressions[region.boolean.value] == assignment->value &&
-        tree_.expressions[root.value].origin.value == graph_.ops[region.branch.value].origin.value, Error::kPlacement);
-    const auto rhs = std::get<analysis::ValueId>(region.right);
-    const auto producer = std::get<analysis::OpResult>(graph_.values[rhs.value].origin).op;
-    Require(flow_.expressions[producer.value] == StageValue(logical->right), Error::kPlacement);
-    flow_.expressions[region.branch.value] = assignment->value;
-    flow_.logical_operations[region.boolean.value] = flow_.logical_operations[region.branch.value] = region.operation;
-    LogicalTruths(region,logical->left);
-    LogicalEdges(region, target->symbol, StageValue(logical->left), StageValue(logical->right), parent, child);
-    LogicalPrefixes(region, parent, child);
+    Require(target && tree_.expressions[root.value].origin.value == graph_.ops[region.branch.value].origin.value, Error::kPlacement);
+    Selection(region, assignment->value, target->symbol, parent, child);
+  }
+  void LogicalValue(const SelectionRegion& region, StmtId parent, std::uint32_t child) {
+    const auto root = flow_.expressions[region.branch.value];
+    Require(root.has_value(), Error::kPlacement);
+    Selection(region, *root, {}, parent, child);
   }
   bool SelectionOrigin(const SelectionRegion& region, ExprId expression) const {
     const auto origin = tree_.expressions[expression.value].origin;
@@ -1225,12 +1215,39 @@ class FlowCheck {
     if (!owner || owner->value >= evaluation_.phase_transports.size() || !evaluation_.phase_transports[owner->value]) return false;
     return origin.value == graph_.ops[owner->value].origin.value;
   }
-  void Conditional(const SelectionRegion& region, ExprId expression, std::optional<SymbolId> target,
+  void Selection(const SelectionRegion& region, ExprId expression, std::optional<SymbolId> target,
       StmtId parent, std::uint32_t child) {
     std::size_t pending = 1;
-    conditional_tasks_[0] = {static_cast<std::size_t>(&region - logicals_.data()), expression, target};
+    selection_tasks_[0] = {static_cast<std::size_t>(&region - logicals_.data()), expression, target};
     while (pending) {
-      budget_.Step(); const auto task = conditional_tasks_[--pending]; const auto& current = logicals_[task.region];
+      budget_.Step(); const auto task = selection_tasks_[--pending]; const auto& current = logicals_[task.region];
+      // Prefixes and arms share the same bounded worklist. A nested selection
+      // retains its own representation, independently of its parent's syntax.
+      const auto queue_prefix = [&](analysis::OpId branch) {
+        budget_.Step();
+        Require(logical_branches_[branch.value].has_value(), Error::kPlacement);
+        const auto index = *logical_branches_[branch.value];
+        Require(logicals_[index].prefix_parent == current.branch && flow_.expressions[branch.value] &&
+            evaluation_.operations[branch.value].kind == EvaluationKind::kLogicalValue &&
+            pending < selection_tasks_.size(), Error::kPlacement);
+        selection_tasks_[pending++] = {index, *flow_.expressions[branch.value], {}};
+      };
+      for (const auto id : current.prefix_regions) queue_prefix(DecisionPredicate(control_.nodes[id.value]));
+      for (const auto branch : current.arm_prefixes) queue_prefix(branch);
+      if (!current.consequent) {
+        const auto* logical = std::get_if<LogicalExpr>(&tree_.expressions[task.expression.value].expression);
+        Require(logical && logical->operation == current.operation &&
+            flow_.expressions[current.boolean.value] == task.expression, Error::kPlacement);
+        const auto* rhs = std::get_if<analysis::ValueId>(&current.right);
+        Require(rhs != nullptr, Error::kPlacement);
+        const auto* producer = std::get_if<analysis::OpResult>(&graph_.values[rhs->value].origin);
+        Require(producer && flow_.expressions[producer->op.value] == StageValue(logical->right), Error::kPlacement);
+        flow_.expressions[current.branch.value] = task.expression;
+        flow_.logical_operations[current.boolean.value] = flow_.logical_operations[current.branch.value] = current.operation;
+        LogicalTruths(current, logical->left);
+        LogicalEdges(current, task.target, StageValue(logical->left), StageValue(logical->right), parent, child);
+        continue;
+      }
       const auto* conditional = std::get_if<ConditionalExpr>(&tree_.expressions[task.expression.value].expression);
       const auto* logical = std::get_if<LogicalExpr>(&tree_.expressions[task.expression.value].expression);
       Require((current.logical ? logical && logical->operation == current.logical->operation : conditional != nullptr) &&
@@ -1344,8 +1361,8 @@ class FlowCheck {
             const auto& part = logicals_[index];
             Require(part.parent == current.branch && part.merged == current.merged &&
                 part.logical && part.logical->shared_owner == current.logical->shared_owner.value_or(current.branch) &&
-                flow_.expressions[nested->branch.value] == task.expression && pending < conditional_tasks_.size(), Error::kPlacement);
-            conditional_tasks_[pending++] = {index, task.expression, task.target};
+                flow_.expressions[nested->branch.value] == task.expression && pending < selection_tasks_.size(), Error::kPlacement);
+            selection_tasks_[pending++] = {index, task.expression, task.target};
             return;
           }
           const auto* snapshot = std::get_if<SelectionSnapshot>(&input);
@@ -1420,31 +1437,13 @@ class FlowCheck {
           const auto index = *logical_branches_[nested->branch.value];
           Require(logicals_[index].parent == current.branch &&
               (logicals_[index].merged == current.merged || logicals_[index].forwarded) &&
-              flow_.expressions[nested->branch.value] == actual && pending < conditional_tasks_.size(), Error::kPlacement);
-          conditional_tasks_[pending++] = {index, actual, logicals_[index].forwarded ? std::nullopt : task.target};
+              flow_.expressions[nested->branch.value] == actual && pending < selection_tasks_.size(), Error::kPlacement);
+          selection_tasks_[pending++] = {index, actual, logicals_[index].forwarded ? std::nullopt : task.target};
         } else {
           const auto producer = std::get<analysis::OpResult>(graph_.values[std::get<analysis::ValueId>(input).value].origin).op;
           Require(flow_.expressions[producer.value] == actual, Error::kPlacement);
         }
       };
-      for (const auto prefix : current.prefix_regions) {
-        budget_.Step(); const auto branch = DecisionPredicate(control_.nodes[prefix.value]);
-        Require(logical_branches_[branch.value].has_value(), Error::kPlacement);
-        const auto index = *logical_branches_[branch.value];
-        Require(logicals_[index].prefix_parent == current.branch && flow_.expressions[branch.value] &&
-            evaluation_.operations[branch.value].kind == EvaluationKind::kLogicalValue &&
-            pending < conditional_tasks_.size(), Error::kPlacement);
-        conditional_tasks_[pending++] = {index, *flow_.expressions[branch.value], {}};
-      }
-      for (const auto branch : current.arm_prefixes) {
-        budget_.Step(); Require(logical_branches_[branch.value].has_value(), Error::kPlacement);
-        const auto index = *logical_branches_[branch.value];
-        Require(logicals_[index].prefix_parent == current.branch && flow_.expressions[branch.value] &&
-            evaluation_.operations[branch.value].kind == EvaluationKind::kLogicalValue &&
-            pending < conditional_tasks_.size(), Error::kPlacement);
-        conditional_tasks_[pending++] = {index, *flow_.expressions[branch.value], {}};
-      }
-      Require(current.consequent.has_value(), Error::kPlacement);
       if (!current.copy_arms || !current.keep_input) arm(*current.consequent, consequent);
       if (!current.copy_arms || !current.evaluate_input) arm(current.right, alternate);
       flow_.expressions[current.branch.value] = task.expression;
@@ -1461,36 +1460,11 @@ class FlowCheck {
     }
   }
 
-  void LogicalValue(const SelectionRegion& region, StmtId parent, std::uint32_t child) {
-    const auto root = flow_.expressions[region.branch.value];
-    if (region.consequent) {
-      Require(root.has_value(), Error::kPlacement);
-      Conditional(region, *root, {}, parent, child); return;
-    }
-    Require(root && flow_.expressions[region.boolean.value] == root, Error::kPlacement);
-    const auto* logical = std::get_if<LogicalExpr>(&tree_.expressions[root->value].expression);
-    const auto rhs = std::get<analysis::ValueId>(region.right);
-    const auto producer = std::get<analysis::OpResult>(graph_.values[rhs.value].origin).op;
-    Require(logical && logical->operation == region.operation && flow_.expressions[producer.value] == StageValue(logical->right), Error::kPlacement);
-    flow_.logical_operations[region.boolean.value] = flow_.logical_operations[region.branch.value] = region.operation;
-    LogicalTruths(region,logical->left);
-    LogicalEdges(region, {}, StageValue(logical->left), StageValue(logical->right), parent, child);
-    LogicalPrefixes(region, parent, child);
-  }
   void LogicalTruths(const SelectionRegion& region,ExprId input) {
     for(const auto& test:region.tests) {
       budget_.Step();Require(!flow_.selection_truths[test.operation.value],Error::kPlacement);
       flow_.selection_truths[test.operation.value]=TreeSelectionTruth{
           region.boolean,region.left,input,graph_.ops[region.boolean.value].first_use,test.meaning};
-    }
-  }
-  void LogicalPrefixes(const SelectionRegion& region, StmtId parent, std::uint32_t child) {
-    for (const auto branch : region.arm_prefixes) {
-      budget_.Step(); Require(logical_branches_[branch.value].has_value(), Error::kPlacement);
-      const auto& prefix = logicals_[*logical_branches_[branch.value]];
-      Require(prefix.consequent && prefix.prefix_parent == region.branch && flow_.expressions[branch.value] &&
-          evaluation_.operations[branch.value].kind == EvaluationKind::kLogicalValue, Error::kPlacement);
-      Conditional(prefix, *flow_.expressions[branch.value], {}, parent, child);
     }
   }
   void LogicalEdges(const SelectionRegion& region, std::optional<SymbolId> target, ExprId left, ExprId right,
@@ -3189,8 +3163,8 @@ class FlowCheck {
   const CompletionTreeView& sequences_;
   std::span<const ScopeId> expression_scopes_;
   TreeFlow flow_;
-  struct ConditionalTask { std::size_t region = 0; ExprId expression; std::optional<SymbolId> target; };
-  std::pmr::vector<ConditionalTask> conditional_tasks_{&scratch_};
+  struct SelectionTask { std::size_t region = 0; ExprId expression; std::optional<SymbolId> target; };
+  std::pmr::vector<SelectionTask> selection_tasks_{&scratch_};
   std::vector<SelectionRegion> owned_logicals_;
   std::span<const SelectionRegion> logicals_;
   std::size_t selection_bytes_ = 0;

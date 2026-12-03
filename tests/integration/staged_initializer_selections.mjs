@@ -13,6 +13,8 @@ const fields = "['name']: card?.name, ['ability']: card?.ability";
 const object = `{${fields}, ['size']: ${cast}, ['flag']: false}`;
 const alternate = "{['name']: alt.name, ['ability']: alt.ability, ['size']: alt.size, ['flag']: false}";
 const fixtures = {
+  'or-in-true-arm': 'return card.serviceType ? {name: card?.choice || alt.name} : {name: alt.ability};',
+  'and-in-false-arm': 'return card.serviceType ? {name: alt.ability} : {name: card.choice && alt.name, tail: card.ability};',
   'multiple-fields': `return ${object};`,
   'external-choice': `const value = ${object}; return card.serviceType != null ? value : ${alternate};`,
   'one-field': `return {['size']: ${cast}, ['flag']: false};`,
@@ -44,6 +46,7 @@ async function compare(originalText, recoveredText) {
     return hit('member call', mapped);
   }); }};
   const card = {
+    get choice() { return hit('choice', mapped); },
     get name() { return hit('name', 'source'); },
     get ability() { return hit('ability', 'source ability'); },
     get dimension() { changed = true; return hit('dimension', 8); },
@@ -77,7 +80,7 @@ async function compare(originalText, recoveredText) {
   }
   let count = 0;
   for (mapped of [null, undefined, false, 0, '', 12]) for (serviceType of [null, undefined, 0, true]) {
-    for (fault of [null, 'name', 'ability', 'cast lookup', 'member lookup', 'dimension', 'member call',
+    for (fault of [null, 'choice', 'name', 'ability', 'cast lookup', 'member lookup', 'dimension', 'member call',
       'initial cast', 'replacement cast', 'service type', 'alt name', 'alt ability', 'alt size']) {
       assert.deepEqual(observe(recovered), observe(original), JSON.stringify({mapped, serviceType, fault}));
       ++count;
@@ -124,7 +127,7 @@ try {
     }
     assert.equal(published.size, Object.keys(fixtures).length);
   }
-  assert.equal(comparisons, 4992);
+  assert.equal(comparisons, 6720);
 } finally {
   rmSync(root, {recursive: true, force: true});
 }
