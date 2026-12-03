@@ -86,8 +86,61 @@ struct Syntax {
     return S(BlockStmt{scope,first,static_cast<std::uint32_t>(items.size())});
   }
 };
+enum class SaveInterference { kNone, kSourceWrite, kTargetWrite, kConditionalSave };
+void CheckGuardedSave(SaveInterference interference) {
+  Syntax syntax(1,false,false,false,false);
+  auto& tree=syntax.tree;
+  tree.statements.clear();tree.children.clear();tree.expressions.clear();tree.arguments.clear();
+  tree.scopes.resize(2);
+  tree.names.insert(tree.names.end(),{u"inputSnapshot",u"catchSnapshot",u"methodSnapshot"});
+  for(std::uint32_t name=4;name<7;++name)
+    tree.symbols.push_back({{1},{name},BindingKind::kCompilerTemporary,DeclarationKind::kLet,NameEvidence::kSynthesized,TemporaryReason::kCrossRegionValue});
+  const auto save=[&](SymbolId target,SymbolId source) {
+    return syntax.S(ExpressionStmt{syntax.E(AssignmentExpr{SymbolTarget{target},syntax.E(SymbolExpr{source})})});
+  };
+  const auto input=syntax.S(DeclarationStmt{{3},syntax.E(SymbolExpr{{2}})});
+  const auto saved=syntax.S(DeclarationStmt{{4},{}});
+  const auto method=syntax.S(DeclarationStmt{{5},{}});
+  auto prefix=save({4},{3});
+  if(interference==SaveInterference::kConditionalSave)
+    prefix=syntax.S(IfStmt{syntax.E(SymbolExpr{{1}}),syntax.B({prefix}),{}});
+  const auto getter=syntax.E(MemberExpr{syntax.E(SymbolExpr{{0}}),NameId{3}});
+  const auto snapshot=syntax.E(AssignmentExpr{SymbolTarget{{5}},getter});
+  const auto nil=syntax.E(BinaryExpr{analysis::BinaryOperator::kStrictNotEqual,snapshot,
+      syntax.E(TreeLiteral{NullLiteral{}})});
+  const auto absent=syntax.E(BinaryExpr{analysis::BinaryOperator::kStrictNotEqual,syntax.E(SymbolExpr{{5}}),
+      syntax.E(TreeLiteral{UndefinedLiteral{}})});
+  const auto repeated=save({4},{3});
+  const auto call=syntax.S(ExpressionStmt{syntax.E(CallExpr{syntax.E(SymbolExpr{{5}}),{0,0},CallReference::kGuardedMember})});
+  const auto invocation=syntax.B({repeated,call});
+  const auto undefined_test=syntax.S(IfStmt{absent,invocation,{}});
+  const auto nonnull=syntax.B({undefined_test});
+  const auto guarded=syntax.S(IfStmt{nil,nonnull,{}});
+  const auto result=syntax.S(ReturnStmt{syntax.E(SymbolExpr{{4}})});
+  tree.scopes[std::get<BlockStmt>(tree.statements[invocation.value].statement).scope.value].parent=
+      std::get<BlockStmt>(tree.statements[nonnull.value].statement).scope;
+  const auto first=static_cast<std::uint32_t>(tree.children.size());
+  tree.children.insert(tree.children.end(),{input,saved,method,prefix});
+  if(interference==SaveInterference::kSourceWrite)tree.children.push_back(save({3},{1}));
+  if(interference==SaveInterference::kTargetWrite)tree.children.push_back(save({4},{1}));
+  tree.children.insert(tree.children.end(),{guarded,result});
+  tree.body=syntax.S(BlockStmt{{1},first,static_cast<std::uint32_t>(tree.children.size()-first)});
+  const auto checked=VerifyTreeStructure(tree);
+  if(const auto* error=std::get_if<TreeStructureError>(&checked))
+    std::cerr<<"guarded save structure "<<unsigned(*error)<<'\n';
+  Check(std::holds_alternative<TreeStructure>(checked));
+  const auto planned=PlanNullishSyntax(tree);
+  Check(std::holds_alternative<NullishSyntax>(planned));
+  const auto& plan=std::get<NullishSyntax>(planned);
+  Check(bool(plan.statement_projections[guarded.value])==(interference==SaveInterference::kNone));
+  if(interference==SaveInterference::kNone)
+    Check(plan.statement_omitted_by[repeated.value]==guarded && !plan.statement_omitted_by[prefix.value]);
+}
+
 }
 int main(int argc, char**) {
+  for(const auto interference:{SaveInterference::kNone,SaveInterference::kSourceWrite,
+      SaveInterference::kTargetWrite,SaveInterference::kConditionalSave})CheckGuardedSave(interference);
   std::array<std::uint64_t,64> baseline{};
   for (const unsigned guards : {1u,200u,201u,402u}) for(const bool formed:{false,true})
     for(const bool computed:{false,true}) for(const bool chained:{false,true}) for(const bool reverse:{false,true}) for(const bool value:{false,true}) for(const bool assigned:{false,true}) {

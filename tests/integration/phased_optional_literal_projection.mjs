@@ -289,6 +289,52 @@ async function observeConstructors(text, absent, fault) {
   }
 }
 
+async function observeOptionalRelease(run, releaseKind, failure) {
+  const events = [], at = {}, finished = {}, wrong = {};
+  const note = event => {
+    events.push(event);
+    if (failure === event) throw at;
+  };
+  const receiver = {
+    get work() {
+      note('work lookup');
+      return function () {
+        assert.equal(this, receiver);
+        note('work call');
+        return {then(resolve, reject) {
+          events.push('await');
+          if (failure === 'await') reject(at);
+          else resolve(finished);
+        }};
+      };
+    },
+    get release() {
+      note('release lookup');
+      Object.defineProperty(receiver, 'release', {value() { throw wrong; }});
+      if (releaseKind === 'null' || releaseKind === 'undefined' || releaseKind === 'noncallable')
+        return releaseKind === 'null' ? null : releaseKind === 'undefined' ? undefined : 0;
+      return function () {
+        assert.equal(this, receiver);
+        note('release call');
+      };
+    },
+  };
+  const make = () => { note('make'); return releaseKind === 'nil receiver' ? null : receiver; };
+  const report = error => {
+    assert.ok(error === at || error instanceof TypeError);
+    events.push(error === at ? 'catch original' : 'catch TypeError');
+    note('report');
+    if (failure === 'report rejection') throw wrong;
+  };
+  try {
+    const result = await run(make, report);
+    return {events, result: result === finished ? 'finished' : result};
+  } catch (error) {
+    assert.ok(error === at || error === wrong);
+    return {events, error: error === at ? 'original' : 'report failure'};
+  }
+}
+
 const directory = mkdtempSync(join(process.cwd(), 'phased-optional-literal-projection-'));
 function recoverText(name, original, level, compilerOptions = []) {
   const input = join(directory, name + '.js');
@@ -372,6 +418,32 @@ try {
         }
       }
   }
+  let releases = 0;
+  for (const [name, initial, alternate] of [['shared', '', false], ['initialized', ' = undefined', false],
+    ['returned', '', true]]) {
+    const original = `export async function run(make, report) {
+      let result${initial};
+      try {
+        const target = make();
+        result = await target.work();
+        target?.release?.();
+        ${alternate ? 'return result;' : ''}
+      } catch (error) { report(error); }
+      return result;
+    }`;
+    const {run: baseline} = await load(original);
+    for (const api of [12, 24]) {
+      const {run: recovered} = await recover(`optional-release-${name}-${api}`, original, 2, [`--target-api-version=${api}`]);
+      for (const kind of ['method', 'null', 'undefined', 'noncallable', 'nil receiver'])
+        for (const failure of ['', 'make', 'work lookup', 'work call', 'await',
+          'release lookup', 'release call', 'report', 'report rejection']) {
+          assert.deepEqual(await observeOptionalRelease(recovered, kind, failure),
+            await observeOptionalRelease(baseline, kind, failure), `${name} API${api} ${kind} ${failure}`);
+          ++releases;
+        }
+    }
+  }
+  console.log(`${releases} optional release comparisons preserve receiver, catch snapshot and completion`);
   const original = sealedReferenceSource('async');
   const earlyArgument = original.replace(replayedArguments,
     'const resultArgument = data?.result;\n' + replayedArguments.replace('data?.result', 'resultArgument'));
