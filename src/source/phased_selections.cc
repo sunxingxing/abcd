@@ -21,6 +21,7 @@
 #include "phased_selection_paths.h"
 #include "recovery_scratch.h"
 #include "reference_arguments.h"
+#include "selection_scope.h"
 #include "tree_checks.h"
 
 namespace abcd::source {
@@ -308,19 +309,65 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
   std::vector<std::optional<OpId>> predicate_roots;
   std::vector<std::size_t> prefix_visits;
   std::size_t prefix_epoch = 0;
+  // A shared-arm decision owns several scalar tests. Index only those
+  // secondary tests, and only when a forwarded prefix has several readers.
+  const auto by_branch = [&](OpId left, OpId right) { budget.Step(); return left < right; };
+  std::optional<std::pmr::map<OpId, SelectionScopeClaim, decltype(by_branch)>> condition_owners;
+  const auto index_conditions = [&](const SelectionRegion& region) {
+    for (const auto& condition : region.conditions) {
+      budget.Step();
+      if (condition.branch != region.branch)
+        (*condition_owners)[condition.branch].Include(region.branch);
+    }
+  };
+  const auto condition_owner = [&](OpId branch) -> std::optional<OpId> {
+    if (!condition_owners) {
+      condition_owners.emplace(by_branch, &arm_scratch);
+      for (const auto& region : result) { budget.Step(); index_conditions(region); }
+    }
+    const auto owner = condition_owners->find(branch);
+    if (owner == condition_owners->end()) return branch;
+    // The same scalar branch may also be the header of a separate region.
+    // Borrow its published Before→Commit edge and the current header index,
+    // so either discovery order leaves the competing ownership unresolved.
+    budget.Step();
+    const auto& before = graph.blocks[graph.ops[branch.value].block.value];
+    if (header_regions.empty() || !before.edge_count) return {};
+    const auto& edge = graph.edges[before.first_edge.value];
+    const auto& commit = graph.phases[edge.target.value];
+    if (edge.kind != FlowEdgeKind::kFallthrough || commit.phase != ExceptionPhase::kCommit ||
+        commit.operation != branch || header_regions[edge.target.value]) return {};
+    return owner->second.Owner();
+  };
+  const auto predicate_branch = [&](OpId consumer) -> std::optional<OpId> {
+    if (!predicate_roots.empty() && predicate_roots[consumer.value])
+      return predicate_roots[consumer.value];
+    const auto root = roots[consumer.value];
+    if (std::holds_alternative<ValueBranch>(graph.ops[root.value].operation)) return root;
+    return prefix_owner.empty() ? std::nullopt : prefix_owner[root.value];
+  };
   struct PredicateConsumer { OpId branch; std::size_t forwarded; };
   // Find the original test. A retained arm can also forward its tested
   // value. Its owner must account for all those exact phi occurrences.
   const auto predicate_consumer = [&](ValueId value, bool permit_forwarding)
       -> std::optional<PredicateConsumer> {
-    std::optional<OpId> consumer;
+    std::optional<OpId> consumer, first_branch, shared_owner;
     std::size_t forwarded = 0;
     for (auto at = graph.values[value.value].first_use; at; at = graph.uses[at->value].next) {
       budget.Step(); const auto& use = graph.uses[at->value];
       if (use.life != ValueLife::kLive) continue;
       if (const auto* owner = std::get_if<OpId>(&use.owner)) {
-        if (consumer) return {};
-        consumer = *owner;
+        if (!consumer) {
+          consumer = *owner;
+          continue;
+        }
+        if (!permit_forwarding) return {};
+        if (!first_branch) first_branch = predicate_branch(*consumer);
+        const auto next = predicate_branch(*owner);
+        if (!first_branch || !next) return {};
+        if (*next == *first_branch) continue;
+        if (!shared_owner) shared_owner = condition_owner(*first_branch);
+        if (!shared_owner || condition_owner(*next) != shared_owner) return {};
         continue;
       }
       const auto* edge = use.incoming ? std::get_if<EdgeId>(&*use.incoming) : nullptr;
@@ -328,14 +375,9 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
           graph.edges[edge->value].kind == FlowEdgeKind::kException || inputs[edge->value] != at) return {};
       ++forwarded;
     }
-    if (!consumer) return {};
-    if (!predicate_roots.empty() && predicate_roots[consumer->value])
-      return PredicateConsumer{*predicate_roots[consumer->value], forwarded};
-    const auto root = roots[consumer->value];
-    if (std::holds_alternative<ValueBranch>(graph.ops[root.value].operation))
-      return PredicateConsumer{root, forwarded};
-    if (!prefix_owner.empty() && prefix_owner[root.value])
-      return PredicateConsumer{*prefix_owner[root.value], forwarded};
+    if (shared_owner) return PredicateConsumer{*shared_owner, forwarded};
+    if (consumer && !first_branch)
+      if (const auto branch = predicate_branch(*consumer)) return PredicateConsumer{*branch, forwarded};
     return {};
   };
   const auto owns_forwarding = [&](const SelectionRegion& test, ValueId value, std::size_t expected) {
@@ -985,6 +1027,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     }
     if (!header_regions.empty()) header_regions[b] = static_cast<std::uint32_t>(result.size() + 1);
     region_leaves.push_back(leaves);
+    if (condition_owners) index_conditions(region);
     result.push_back(std::move(region));
     for (const auto* side : {&*yes, &*no}) if (side->child) result[*side->child].parent = branch;
     auto part = header_id;

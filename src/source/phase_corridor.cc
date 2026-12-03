@@ -10,12 +10,28 @@
 #include "call_plan.h"
 #include "literal_field_forest.h"
 
+#include <limits>
 #include <type_traits>
 
 namespace abcd::source {
 namespace {
 using namespace analysis;
 constexpr std::size_t kGuardedReadEffects = 2;  // Original module load and TDZ guard.
+enum class CorridorEntry : std::uint8_t { kNone, kSingle, kMultiple, kLinked };
+struct CorridorLink {
+  using Ordinal = decltype(WorkBlock::edge_count);
+  // A block's edge count is exclusive, so the maximum cannot be an ordinal.
+  static constexpr auto kNoSuccessor = std::numeric_limits<Ordinal>::max();
+
+  CorridorEntry entry = CorridorEntry::kNone;
+  Ordinal successor = kNoSuccessor;
+  bool copies = false;
+
+  std::optional<EdgeId> Next(const WorkBlock& block) const {
+    if (successor == kNoSuccessor) return std::nullopt;
+    return EdgeId{block.first_edge.value + successor};
+  }
+};
 bool SameOperand(const ValueOperand& a, const ValueOperand& b) {
   if (a.index() != b.index()) return false;
   return std::visit([&](const auto& value) {
@@ -140,40 +156,47 @@ PhaseCorridors::PhaseCorridors(const ValueProgram& graph, const EvaluationPlan& 
   }
   const auto retained = budget.ActiveBytes();
   {
-    std::vector<std::size_t> incoming;
-    std::vector<std::optional<EdgeId>> next;
-    std::vector<std::uint8_t> previous, copied;
-    budget.Array(incoming, graph.blocks.size());
-    budget.Array(next, graph.blocks.size());
-    budget.Array(previous, graph.blocks.size());
-    budget.Array(copied, graph.edges.size());
-    for (const auto& edge : graph.edges) { budget.Step(); ++incoming[edge.target.value]; }
+    std::vector<CorridorLink> links;
+    budget.Array(links, graph.blocks.size());
+    for (const auto& edge : graph.edges) {
+      budget.Step();
+      auto& entry = links[edge.target.value].entry;
+      entry = entry == CorridorEntry::kNone ? CorridorEntry::kSingle : CorridorEntry::kMultiple;
+    }
     for (std::size_t b = 0; b < graph.blocks.size(); ++b) {
       budget.Step(); const auto& block = graph.blocks[b];
-      std::optional<EdgeId> edge;
+      auto successor = CorridorLink::kNoSuccessor;
       std::size_t count = 0;
-      for (std::size_t e = block.first_edge.value; e < std::size_t(block.first_edge.value) + block.edge_count; ++e) {
-        budget.Step(); if (graph.edges[e].kind == FlowEdgeKind::kException) continue;
-        ++count; edge = EdgeId{static_cast<std::uint32_t>(e)};
+      for (CorridorLink::Ordinal e = 0; e < block.edge_count; ++e) {
+        budget.Step();
+        if (graph.edges[block.first_edge.value + e].kind == FlowEdgeKind::kException) continue;
+        ++count;
+        successor = e;
       }
       if (count != 1 || graph.phases[b].phase == ExceptionPhase::kCatch) continue;
-      const auto& flow = graph.edges[edge->value];
-      if (flow.kind != FlowEdgeKind::kFallthrough || incoming[flow.target.value] != 1 ||
+      const auto& flow = graph.edges[block.first_edge.value + successor];
+      auto& entry = links[flow.target.value].entry;
+      if (flow.kind != FlowEdgeKind::kFallthrough || entry != CorridorEntry::kSingle ||
           graph.phases[flow.target.value].phase == ExceptionPhase::kCatch) continue;
-      next[b] = edge; previous[flow.target.value] = 1;
+      links[b].successor = successor;
+      entry = CorridorEntry::kLinked;
     }
     if (plan.exceptions) {
       for (std::size_t b = 0; b < plan.phis->bundles.size(); ++b) {
         budget.Step(); const auto& placement = plan.exceptions->placements[b];
-        if (const auto* normal = std::get_if<NormalCopies>(&placement))
-          copied[normal->edge.value] = !plan.phis->bundles[b].schedule.steps.empty();
+        if (const auto* normal = std::get_if<NormalCopies>(&placement)) {
+          const auto source = graph.edges[normal->edge.value].source.value;
+          auto& link = links[source];
+          if (link.Next(graph.blocks[source]) == normal->edge)
+            link.copies = !plan.phis->bundles[b].schedule.steps.empty();
+        }
         if (const auto* raised = std::get_if<ThrowCopies>(&placement)) throws_[raised->operation.value] = b;
       }
     }
     // Roots have no eligible predecessor. A closed cycle stays unindexed.
     std::size_t effect_base = 0;
     for (std::size_t root = 0; root < graph.blocks.size(); ++root) {
-      budget.Step(); if (previous[root]) continue;
+      budget.Step(); if (links[root].entry == CorridorEntry::kLinked) continue;
       PhasePosition pos{WorkBlockId{static_cast<std::uint32_t>(root)}};
       pos.effect_base = effect_base;
       auto b = root;
@@ -185,9 +208,10 @@ PhaseCorridors::PhaseCorridors(const ValueProgram& graph, const EvaluationPlan& 
         for (std::size_t o = block.first_op.value; o < std::size_t(block.first_op.value) + block.op_count; ++o) {
           budget.Step(); pos.effects += Event(graph.ops[o], plan.operations[o]);
         }
-        if (!next[b]) break;
-        pos.copies += copied[next[b]->value]; ++pos.order;
-        b = graph.edges[next[b]->value].target.value;
+        const auto next = links[b].Next(block);
+        if (!next) break;
+        pos.copies += links[b].copies; ++pos.order;
+        b = graph.edges[next->value].target.value;
       }
       effect_base += pos.effects + 1;
     }

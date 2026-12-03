@@ -9054,6 +9054,26 @@ snapshot still requires its own proof.
    There is no new graph, adjacency, snapshot solver or complete plan attempt.
    [Attribution, behavior and compatibility checks](status.md).
 
+## 2026-12-03 同一选择的标量测试和转发前缀
+
+1. f1096/151721 的成员引用拒绝来自选择发现。可选读取的完整 Phi
+   同时供下一个空值决策的多个标量测试和原始合流边使用。原分类把同一
+   决策的多个标量测试视为竞争的消费者，外层条件因而未纳入原实参区间。
+   SDK 12-beta3/24 O2 的 try/catch、嵌套 catch、捕获和 async 复现同门。
+2. 原分组和使用关系适用于任何共享臂的标量测试和原边转发。普通流同形
+   已能恢复。分离语句观察保持各自位置。O0 有额外寄存器保存与控制转发，
+   当前相邻 SDK 例仍拒绝，需在原 Phi 使用与传输证明处独立处理。
+3. 该路径要求不同标量测试只属于一个现有决策。若二级测试同时是另一
+   区域主根或被多个区域认领，保持未证明。单一分支的多个观察仍未证明。
+   原 `owns_forwarding` 继续逐条核对真实 Phi 边，范围与求值验证独立
+   复验原控制、使用点、异常时序和接收者。故意提前读取实参、冻结 live
+   import、丢弃接收者时，行为用例均能检测错误。
+4. 同一 `DiscoverPhasedPhiSelections` 用于首次发现和后续复验，二级测试
+   索引只在额外的标量测试出现时按需分配，借原条件、提交边和区域索引。
+   沿用原相位图和已有数据流结果。索引查询为按当前二级测试数的对数，
+   新增区域只登记自己的测试。旧源码、阶段归因和真样行为见
+   [状态记录](status.md#外部-f1096151721--嵌套实参选择的共用测试归属2026-12-03)。
+
 ## Plain literal ownership in a phased selection arm (2026-12-02)
 
 A native literal field's dependency may be part of the original eager

@@ -396,6 +396,64 @@ StageWork ResultStages(std::uint32_t slots, bool reverse, bool competing, Repeat
   for (std::size_t i = 0; i < absent_index.copies.size(); i += slots) test::Check(!absent_index.copies[i]);
   return {budget.Work(), index_budget.Work(), emission_budget.Work(), prefix_budget.Work()};
 }
+void CorridorLinks() {
+  enum class Boundary { kNone, kCopy, kLaterEmptyCopy, kThrowEntry, kCatch, kCycle };
+  for (const std::uint32_t count : {3U, 200U, 201U, 400U, 800U})
+    for (const auto boundary : {Boundary::kNone, Boundary::kCopy, Boundary::kLaterEmptyCopy,
+           Boundary::kThrowEntry, Boundary::kCatch, Boundary::kCycle}) {
+      ValueProgram graph;
+      graph.blocks.resize(count);
+      graph.ops.resize(count);
+      graph.phases.resize(count);
+      // The first original fallthrough is ordinal 1. Its preceding throw
+      // targets a different block and must not be taken as the successor.
+      for (std::uint32_t b = 0; b < count; ++b) {
+        const WorkBlockId source{b};
+        const EdgeId first{static_cast<std::uint32_t>(graph.edges.size())};
+        if (b == 0 && boundary != Boundary::kCycle)
+          graph.edges.push_back({source, WorkBlockId{count - 1}, FlowEdgeKind::kException, 0});
+        if (b + 1 < count || boundary == Boundary::kCycle)
+          graph.edges.push_back({source, WorkBlockId{(b + 1) % count}, FlowEdgeKind::kFallthrough, 1});
+        if (b + 1 == count && boundary == Boundary::kThrowEntry)
+          graph.edges.push_back({source, WorkBlockId{1}, FlowEdgeKind::kException, 0});
+        graph.blocks[b] = {OpId{b}, 1, first, static_cast<std::uint8_t>(graph.edges.size() - first.value)};
+        graph.ops[b].block = source;
+        graph.phases[b].phase = ExceptionPhase::kBefore;
+      }
+      if (boundary == Boundary::kCatch) graph.phases[1].phase = ExceptionPhase::kCatch;
+      EvaluationPlan plan;
+      plan.operations.resize(count);
+      if (boundary == Boundary::kCopy || boundary == Boundary::kLaterEmptyCopy) {
+        plan.phis.emplace();
+        plan.exceptions.emplace();
+        plan.phis->bundles.emplace_back().schedule.steps.emplace_back();
+        plan.exceptions->placements.push_back(NormalCopies{EdgeId{1}});
+        if (boundary == Boundary::kLaterEmptyCopy) {
+          plan.phis->bundles.emplace_back();
+          plan.exceptions->placements.push_back(NormalCopies{EdgeId{1}});
+        }
+      }
+      PhaseBudget budget({});
+      const PhaseCorridors corridors(graph, plan, budget);
+      const auto cost = budget.Cost();
+      test::Check(cost.bytes - budget.ActiveBytes() == 3 * count);
+      const bool joined = boundary == Boundary::kNone || boundary == Boundary::kCopy ||
+          boundary == Boundary::kLaterEmptyCopy;
+      test::Check(corridors.EffectBase(OpId{0}).has_value() == (boundary != Boundary::kCycle));
+      test::Check(corridors.EffectBase(OpId{1}).has_value() == (boundary != Boundary::kCycle));
+      if (boundary != Boundary::kCycle)
+        test::Check((corridors.EffectBase(OpId{0}) == corridors.EffectBase(OpId{1})) == joined);
+      test::Check(corridors.BeforeInSequence(OpId{0}, OpId{1}) == (joined && boundary != Boundary::kCopy));
+      PhaseBudget exact({cost.bytes, cost.work});
+      (void)PhaseCorridors(graph, plan, exact);
+      bool refused = false;
+      try {
+        PhaseBudget short_budget({cost.bytes - 1, cost.work});
+        (void)PhaseCorridors(graph, plan, short_budget);
+      } catch (EvaluationError error) { refused = error == EvaluationError::kResourceLimit; }
+      test::Check(refused);
+    }
+}
 void BatchDefinitions() {
   RecoveryFlow flow;
   flow.events.resize(5); flow.bindings.resize(2);
@@ -438,6 +496,7 @@ void BatchDefinitions() {
 }
 }  // namespace
 int main() {
+  CorridorLinks();
   BatchDefinitions();
   for (bool reverse : {false, true}) for (bool competing : {false, true}) {
     StageWork previous{};

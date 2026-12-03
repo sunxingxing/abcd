@@ -5,6 +5,69 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 外部 f1096/151721 · 嵌套实参选择的共用测试归属（2026-12-03）
+
+- `LauncherServiceProxy` 的方法 151902 在 PC 440 拒绝成员引用。字节码先读取
+  `ShortcutUtil.reportError`，再运行 `Array.isArray` 及其非数组分支上的可选属性读取、
+  空值回退和其余实参。相位选择发现已取得完整的可选读取 Phi 17 和部分的空值回退 Phi 18，
+  空值决策的两次测试却被算成两个消费者，导致外层条件无法覆盖 Phi 18 的第三条边。
+- [相位选择发现](../../../src/source/phased_selections.cc) 只在多个标量测试可能共用
+  一个转发前缀时，索引现存选择的二级测试归属。不同测试必须解析到同一个选择，
+  二级测试与独立区域主根竞争时借已验证的 Before→Commit 边和现有区域索引拒绝。
+  单个标量测试的重复读保留原规则。发现继续核对原 Phi 送达边，提交及复验继续核对
+  成员读取、实参、分支和异常快照顺序。索引的存储按二级测试数量计入原预算，
+  沿用原图、邻接和求解结果。
+- 固定 SDK 12-beta3/24 O2 用例覆盖 catch、嵌套 catch、async、捕获、普通流和分离观察。
+  精确旧版在首个相位用例仍拒绝；候选 12 份源码通过 2,756 项行为及三种故意错误检测。
+  更宽的 SDK 定向里同门的十个 O2 正例恢复，O0 含额外保存、重载和跳转转发的相邻用例
+  在当前范围仍拒绝。真样 PC 185–469 的 1,260 项独立指令行为对照通过，
+  包括替换 live import、改写捕获、保留 falsey 值、异常顺序和重读错误码。
+- 以 `bd5ae4d28` 的 Release 缓存配对，三个外部 ABC 共 589 条，f1096 只恢复 151721，
+  当前 142 完整、10 仅结构。三包 558 份既有源码及两类位置均逐字节一致。
+  f1024、f1088 的全部阶段次数不变。f1096 的 18 项阶段差由目标加 7 条结构记录
+  完全复现，含 54 次后续投影构图、10 次求值入口、20 次效果顺序入口，
+  关闭和完成端口求解次数一致。f1096 单次墙钟 2.592→2.412 秒，
+  峰值 RSS 97,173,504→96,894,976 字节。
+  [配对及范围](../../../artifacts/decompile/external-f1096-launcher-bd5-final/summary.json) ·
+  [真样指令对照](../../../artifacts/decompile/external-f1096-launcher-bd5-final/real-oracle.json) ·
+  [原发现失败](../../../artifacts/decompile/external-f1096-launcher-discovery/discovery.log) ·
+  [等价与反例](shape-restrictions-audit.md#2026-12-03-同一选择的标量测试和转发前缀)
+
+- 主线与走廊存储候选合并后，8 worker 对照覆盖 6,320 条记录，仍只有 151721
+  转完整，6,251 份既有源码及两类位置映射逐字节一致。f1096 的全部阶段计数增量与
+  独立候选的八条选区相同。用组合 Release 发布的真实方法复跑 1,260 项行为对照和
+  12 份 SDK 夹具，行为无差异。仓内整页包 5,731 条清单及阶段计数完全一致；单轮
+  墙钟 68.137→63.299 秒，阶段独占线程 CPU 123.814→119.643 秒，峰值 RSS
+  332,136,448→303,661,056 字节。下一顺序外部文件 f1097 用组合 Release 单独核对，
+  41 条中 30 完整、11 仅结构。f1098 的 105 条中 95 完整、10 仅结构。下一拒绝在
+  f1099/102995 的方法 103303，报 `EvaluationError::kOrder > EvaluationObligation::kPlan`。
+  [组合 8 worker 证据](../../../artifacts/decompile/root-launcher-corridors-bd5ae4d2/summary.json) ·
+  [顺序样本 f1097](../../../artifacts/decompile/external-f1097-current/summary.json) ·
+  [顺序样本 f1098、f1099](../../../artifacts/decompile/external-f1098-next-current/summary.json)
+
+## 仓内 3210827 · 压缩分相走廊临时链接（2026-12-03）
+
+- `queryRecentDock`（3212413）的 `BuildPhaseExpressions` 为 637 个分相块构建走廊，
+  在第二列请求 5,096 字节时只余 4,540 字节。原走廊同时保留入边数、后继 ID、前驱标志、
+  边拷贝标志四列。只有恰一入边、走廊内唯一 fallthrough 和该边的原拷贝状态参与判定。
+- [分相走廊](../../../src/source/phase_corridor.cc) 在原遍历中每块保留 3 字节临时状态，
+  记录饱和入边数、链接前驱和原出边序号及拷贝界限。按原块的出边区间取得同一 EdgeId，
+  保留异常入边、捕获块边界、闭环无走廊坐标及同一原边最后一次拷贝写入的行为。沿用原图、
+  持久走廊坐标和独立复验，同一构建作用域结束时释放临时状态。
+- `exception_result_stages_test` 覆盖 3/200/201/400/800 块和六种控制变体，验证相同
+  走廊的 effect base、跨块顺序、copy 边界以及比实测峰值少一字节时的拒绝。未压缩库在存储断言
+  失败，候选通过。`phase_composition_test`、`phase_reference_test`、catch snapshot
+  子项均通过。
+- 两组 8 worker 定向的 16 条清单、声明及阶段计数一致。目标同一方法已越过走廊构建，
+  在 `BuildPhaseExpressions` 为先前位置分配 318 × 16 字节副本时拒绝，此时只余
+  4,548 字节，清单仍报 `EvaluationError::kResourceLimit > EvaluationObligation::kPlan`。
+- 组合 Release 重链后通过 `exception_result_stages_test`、`phase_composition_test`、
+  `phase_reference_test` 和 catch snapshot 子项。637 块的这组临时链接占用 1,911 字节。
+
+[原始申请](../../../artifacts/decompile/repo-evaluation-3212413-charge/charge-1796283494875030000/charge.log) ·
+[后续申请](../../../artifacts/decompile/repo-evaluation-3212413-copy-charge/eval-1796283829965767000/charge.log) ·
+[8 worker 对照](../../../artifacts/decompile/repo-phase-corridor-bd5a/summary.json)
+
 ## 仓内 3210827 · 按实际源位置保留树证明（2026-12-03）
 
 - `queryGridLayoutInfo`（3212985）在保留第 17 条原始操作数时请求 4,080 字节，余

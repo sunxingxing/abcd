@@ -1,0 +1,172 @@
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {join} from 'node:path';
+import vm from 'node:vm';
+
+const [engine, compiler, buildDirectory] = process.argv.slice(2);
+const names = ['Reporter', 'Serializer', 'ErrorCode'];
+const imports = "import { Reporter, Serializer, ErrorCode } from './dependencies.js';";
+const selected = 'Array.isArray(config) ? "array" : (config?.bundleName ?? "")';
+const report = `Reporter.reportError(${selected}, target.request.name, Reporter.logStringify(config),
+  ErrorCode.SYSTEM_INTERNAL_ERROR, Serializer.stringify(error));
+  reject(ErrorCode.SYSTEM_INTERNAL_ERROR);`;
+const caught = body => `try { target.fail(); } catch (error) { ${body} }`;
+const fixtures = {
+  catch: `export function run(config, target, reject) { ${caught(report)} }`,
+  'nested-catch': `export function run(config, target, reject) {
+    try { ${caught(report)} } catch (error) { return error; }
+  }`,
+  lexical: `export function run(initial, target, reject) {
+    let config = initial;
+    target.replace = value => { config = value; };
+    return () => { ${caught(report)} };
+  }`,
+  async: `export async function run(config, target, reject) {
+    try { await target.fail(); } catch (error) { ${report} }
+  }`,
+  direct: `export function run(config, target, reject, error) { ${report} }`,
+  'split-observation': `export function run(config, target, reject) {
+    ${caught(`let name = config?.bundleName;
+      if (name === null) target.request.name;
+      ${report.replace(selected, 'name === undefined ? target.defaultName : name')}`)}
+  }`,
+};
+
+async function observe(source, form, shape, advance, failureAt) {
+  const sentinel = new Error('sentinel');
+  const caught = new Error('caught');
+  const events = [];
+  const update = (updateName, value) => deps.setExport(updateName, value);
+  const show = value => value === caught ? 'caught' : value === sentinel ? 'sentinel' :
+    value === undefined ? 'undefined' : typeof value === 'symbol' ? String(value) :
+      Array.isArray(value) ? 'array' : value && typeof value === 'object' ? 'object' : value;
+  const log = (...event) => {
+    events.push(event.map(show));
+    if (events.length === failureAt) throw sentinel;
+  };
+  let replaced = false;
+  function util(label) {
+    const value = {
+      get reportError() {
+        log('read-report', label);
+        return function (...args) { log('call-report', label, this === value, ...args); return 'reported'; };
+      },
+      get logStringify() {
+        log('read-description', label);
+        return function (argument) { log('call-description', label, this === value, argument); return 'description'; };
+      },
+    };
+    return value;
+  }
+  const nextUtil = util('next');
+  const configObject = {get bundleName() { log('read-bundle'); return shape === 'null-bundle' ? null :
+    shape === 'false-bundle' ? false : shape === 'undefined-bundle' ? undefined : 'bundle'; }};
+  const config = shape === 'array' ? [] : shape === 'null' ? null : shape === 'undefined' ? undefined : configObject;
+  const second = {get bundleName() { log('read-new-bundle'); return 'new-bundle'; }};
+  const req = {get name() { log('read-name'); return 'name'; }};
+  const target = {
+    get fail() {
+      log('read-fail');
+      return function () {
+        log('call-fail', this === target);
+        if (form === 'async') return {get then() {
+          log('read-then');
+          return function (_resolve, reject) { log('call-then'); reject(caught); };
+        }};
+        throw caught;
+      };
+    },
+    get request() { log('read-request'); return req; },
+    get defaultName() { log('read-default'); return 'default'; },
+  };
+  const stringifier = {get stringify() {
+    log('read-stringify');
+    return function (value) { log('call-stringify', this === stringifier, value); return 'serialized'; };
+  }};
+  const code = {get SYSTEM_INTERNAL_ERROR() {
+    log('read-code', replaced);
+    return replaced ? 16 : 8;
+  }};
+  const array = {
+    get isArray() {
+      log('read-array');
+      return function (value) {
+        log('call-array', this === array, value);
+        if (advance) {
+          replaced = true;
+          update('Reporter', nextUtil);
+          if (form === 'lexical') target.replace(second);
+        }
+        return Array.isArray(value);
+      };
+    },
+  };
+  const context = vm.createContext({Array: array});
+  const firstUtil = util('first');
+  const deps = new vm.SyntheticModule(names, function () {
+    for (const [index, value] of [firstUtil, stringifier, code].entries()) this.setExport(names[index], value);
+  }, {context});
+  const module = new vm.SourceTextModule(source, {context});
+  await module.link(() => deps);
+  await module.evaluate();
+  const reject = value => log('reject', value);
+  try {
+    const output = module.namespace.run(config, target, reject, caught);
+    return [events, 'returned', show(await (form === 'lexical' ? output() : output))];
+  } catch (error) {
+    return [events, 'threw', error instanceof Error ? show(error) : error?.name];
+  }
+}
+
+const scratch = mkdtempSync(join(buildDirectory, 'abcd-phased-shared-test-prefix-'));
+try {
+  let comparisons = 0, sources = 0, mutations = 0;
+  for (const [form, body] of Object.entries(fixtures)) {
+    const original = imports + '\n' + body;
+    const input = join(scratch, form + '.js');
+    writeFileSync(input, original);
+    for (const api of [12, 24]) {
+      const output = join(scratch, `${form}-${api}`);
+      const apiOptions = [`--target-api-version=${api}`];
+      if (api === 12) apiOptions.push('--target-api-sub-version=beta3');
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', ...apiOptions,
+        '--opt-level=2', `--output=${output}.abc`, input]);
+      const log = execFileSync(engine, [output + '.abc', output, '--debug-artifacts', '--workers', '8'],
+        {encoding: 'utf8'});
+      const artifacts = JSON.parse(readFileSync(join(output, 'manifest.json')));
+      const records = artifacts.records.filter(record => record.source_status !== 2);
+      assert.equal(records.length, 1, log);
+      const [record] = records;
+      assert.equal(record.source_status, 0, JSON.stringify(record));
+      const recovered = readFileSync(join(output, record.source), 'utf8');
+      ++sources;
+      for (const shape of ['array', 'null', 'undefined', 'null-bundle', 'false-bundle', 'undefined-bundle', 'normal']) {
+        for (const advance of [false, true]) {
+          const reference = await observe(original, form, shape, advance, 0);
+          for (let failureAt = 0; failureAt <= reference[0].length; ++failureAt) {
+            assert.deepEqual(await observe(recovered, form, shape, advance, failureAt),
+              await observe(original, form, shape, advance, failureAt),
+              `${form}/${api}/${shape}/${advance}/${failureAt}`);
+            ++comparisons;
+          }
+        }
+      }
+    }
+  }
+  const original = imports + '\n' + fixtures.lexical;
+  const hoisted = imports + '\n' + fixtures.lexical.replace(report,
+    `const name = ${selected}; ${report.replace(selected, 'name')}`);
+  const frozen = imports + '\n' + fixtures.lexical.replace(report,
+    `const oldReporter = Reporter; ${report.replace('Reporter.logStringify', 'oldReporter.logStringify')}`);
+  const losesReceiver = original.replace('Reporter.reportError(', '(0, Reporter.reportError)(');
+  const expected = await observe(original, 'lexical', 'normal', true, 0);
+  for (const mutant of [hoisted, frozen, losesReceiver]) {
+    assert.notEqual(mutant, original);
+    assert.notDeepEqual(await observe(mutant, 'lexical', 'normal', true, 0), expected);
+    ++mutations;
+  }
+  console.log(JSON.stringify({sources, comparisons, mutations}));
+} finally {
+  rmSync(scratch, {recursive: true, force: true});
+}
