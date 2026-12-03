@@ -5,6 +5,39 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内 3210827 · 对象操作数发布的临时容量（2026-12-03）
+
+- `insertIntoRecentDock` 3213174 在扩展求值的原生字段检查之后
+  进入 selection refresh。两次同一对象搜索各扣 261,536 字节。
+  第一次没有发布任何列，第二次只交付 3,904 字节的对象结束位置。
+  发布入口在搜索退出后归还已销毁的效果、corridor 和依赖检查容量，
+  移交时继续保留结束列和调用方真实新增的立即数叶。Refresh 保持
+  独立校验和其自身费用，工作、峰值、原操作和捕获顺序均继续核对。
+- `staged_object_search_storage_test` 检查 1/200/201/400/800 档。
+  已占用的立即数叶在成功和拒绝时保留，错误结束点拒绝且活动量回到
+  原账。精确峰通过，少一字节拒绝。早期 Phi、计算键、计算键调用和
+  条件对象四个现有定向也通过。
+- f1e6c2932 的 8 worker 选区检查 9 条记录。唯一变化为 3210827
+  的首拒推进至 3212917 的求值资源限制。既有 `RdbStoreManager`
+  的源码和两类位置逐字节一致，其 3207898 的实际立即数叶从 0
+  增至 4 字节，在返回时与已发布 1,992 字节的结束列共同留在账中。
+  `VerifyPhasedObjectOperands` 与 `IndexStagedLiteralReferences`
+  消费同一个搜索，仍有临时费用可回收。需要分别核对它们保留的验证
+  行和索引列后再在对应边界归还。
+  [首拒分配和对象列](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/grid-layout-3213174-objects-projection.log) ·
+  [实际叶及字节对照](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/object-search-live-leaf-f1/summary.json) ·
+  [定向测试](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/object-search-storage-tests.log)
+- 主线 8 worker 对照 6,779 条记录，既有 6,692 份源码及两类位置
+  逐字节一致。整包与 8 条独立选区都只推进 3210827 的首拒，其余
+  变化是新到达阶段的求值、方法、构树及树验证各两次，控制验证两次，
+  效果顺序调用 54 次。源码投影、关闭入口及完成端口求解次数一致。
+  `page.abc` 用时 61.329 → 60.625 秒，候选峰值 RSS 311,492,608
+  字节。主线存储及 event-view 单测通过，用同一测试对象重链 f1e6
+  归档库，四个定向源码入口前后均通过，默认套件前后均触发既有
+  `bad_variant_access`。
+  [主线配对](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-object-lifetime-f1e6c293/summary.json)
+  · [默认套件基线](../../../artifacts/build/release/phased_literal-f1e6c293-comparison.json)
+
 ## 外部 f1080 · 计算类键的时序拒绝（2026-12-03）
 
 - 记录 101817 的入口方法 102048 已证明唯一的类键转换和安装对应。
@@ -29,6 +62,13 @@
   调用和状态一致，6,692 份源码及对应两类位置逐字节一致。候选 peak
   RSS 为 f1080 的 78,610,432 字节和 `page.abc` 的 310,247,424 字节。
   [主线配对](../../../artifacts/decompile/f1080-ordered/root-class-key-dd6c2175/summary.json)
+- 使用原 merged 记录实际的斜杠分隔入口，在 Ark Previewer 直接执行原 ABC。
+  从隔离输出重编的 O0/O2 两档分别与原 ABC 的 15 组轨迹逐项一致，覆盖
+  两个同描述 Symbol 的身份、父原型读取、`super` 的实参与接收者、属性写入
+  顺序及异常。比较所用的测试副本只调整了等名导出写法。相同源码在 Node
+  和 JavaScriptCore 分别有 1 和 14 组差异，已忽略错误文案差异。该源码是
+  Ark 对照制品，V10 正式回执保留拒绝。
+  [原 ABC 与两档重编实测](../../../artifacts/decompile/f1080-ordered/custom-promise-class-key-trace/actual-ark-roundtrip.json)
 
 ## 仓内 3210827 · 迭代初始化证明即时释放（2026-12-03）
 
