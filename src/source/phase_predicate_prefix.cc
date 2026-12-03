@@ -138,9 +138,10 @@ OpId PhasePredicateExecutionRoot(const ValueProgram& graph, const EvaluationPlan
   }
   return operation;
 }
-PhasePredicatePrefixes IndexPhasePredicatePrefixes(const analysis::ValueProgram& graph,
+static PhasePredicatePrefixes IndexPhasePredicate(const analysis::ValueProgram& graph,
     const EvaluationPlan& plan, std::span<const OpId> roots, TreeCheckBudget& budget,
-    std::span<const SelectionRegion> regions, const ReferenceArguments* arguments) {
+    std::span<const SelectionRegion> regions, const ReferenceArguments* arguments,
+    std::optional<std::span<std::optional<OpId>>> owners) {
   Require(roots.size() == graph.ops.size());
   // A scalar suffix and its enclosing decision use the same initialization
   // proof. Passing an empty region list must not revive a discharged guard.
@@ -326,8 +327,10 @@ PhasePredicatePrefixes IndexPhasePredicatePrefixes(const analysis::ValueProgram&
           if (!--pending[source.value]) queue[end++] = source;
         }
       }
-      budget.Array(result.ranges, graph.ops.size());
-      budget.Array(anchors, graph.ops.size());
+      if (!owners) {
+        budget.Array(result.ranges, graph.ops.size());
+        budget.Array(anchors, graph.ops.size());
+      }
       if (arguments) for (const auto& region : regions) {
         budget.Step();
         if (!region.complete_phi) continue;
@@ -387,6 +390,10 @@ PhasePredicatePrefixes IndexPhasePredicatePrefixes(const analysis::ValueProgram&
         const auto branch = *destinations[i];
         if (demands[branch.value] != Demand::kOrdered ||
             !std::holds_alternative<ValueBranch>(graph.ops[branch.value].operation)) continue;
+        if (owners) {
+          (*owners)[i] = branch;
+          continue;
+        }
         ++result.ranges[branch.value].count; ++count;
         anchors[i] = anchors[branch.value] = ExecutionAnchor::kRequired;
       }
@@ -467,22 +474,17 @@ PhasePredicatePrefixes IndexPhasePredicatePrefixes(const analysis::ValueProgram&
   budget.Release(budget.ActiveBytes() - before - index_bytes() - result.order.RetainedBytes());
   return result;
 }
+PhasePredicatePrefixes IndexPhasePredicatePrefixes(const ValueProgram& graph,
+    const EvaluationPlan& plan, std::span<const OpId> roots, TreeCheckBudget& budget,
+    std::span<const SelectionRegion> regions, const ReferenceArguments* arguments) {
+  return IndexPhasePredicate(graph, plan, roots, budget, regions, arguments, std::nullopt);
+}
 void IndexPhasePredicateOwners(const ValueProgram& graph, const EvaluationPlan& plan,
     std::span<const OpId> roots, std::span<std::optional<OpId>> owners,
     TreeCheckBudget& budget, std::span<const SelectionRegion> regions) {
   Require(owners.size() == graph.ops.size());
-  const auto before = budget.ActiveBytes();
-  {
-    const auto prefixes = IndexPhasePredicatePrefixes(graph, plan, roots, budget, regions);
-    for (std::size_t branch = 0; branch < prefixes.ranges.size(); ++branch) {
-      budget.Step();
-      const auto range = prefixes.ranges[branch];
-      for (std::size_t i = 0; i < range.count; ++i) {
-        budget.Step();
-        owners[prefixes.operations[range.first + i].value] = OpId{static_cast<std::uint32_t>(branch)};
-      }
-    }
-  }
-  budget.Release(budget.ActiveBytes() - before);
+  // Discovery only proposes which operation belongs to each branch. The
+  // operand proof independently establishes its effect order and catch.
+  static_cast<void>(IndexPhasePredicate(graph, plan, roots, budget, regions, nullptr, owners));
 }
 }  // namespace abcd::source

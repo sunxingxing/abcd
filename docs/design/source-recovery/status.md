@@ -5,6 +5,36 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 条件归属与效果顺序 · 冷求解容量和重复查询（2026-12-03）
+
+- 候选条件归属填写原操作到分支的映射，直接使用现有反向用途方程。
+  两个调用点消费归属结果，原参数选择、已发布前缀顺序和异常位置继续由原
+  独立检验负责。带已知条件效果的嵌套区仍使用完整标量前缀证明。
+- 独立探针确认省掉归属查询后，正式校验会由缓存命中变成冷求解。
+  旧求解在 83,673 字节授予下还差 2,305 字节才能申请分量入口列。
+  回收已经终止的 DFS 工作列及前向结果表后，同一组锚定事件的冷求解峰值
+  为 73,058 字节，证书保留 23,255 字节。维持原前驱索引与效果顺序方程，
+  前向和反向共用原栈。3213843 的实际求解尝试 3→2，缓存命中 8→2，
+  两个不同锚定集均成功完成求解。该实测使用 `b5556ca2a` 对照。
+- 效果可用性、归属存储、臂可用性、相位组合及独立源码测试通过。
+  `phased_literal_test` 的完整入口在当前候选和用 `b31f5e8a8` 对应对象
+  重链的基线均报同一个 `std::bad_variant_access`。
+- 主线九组 8 worker 对照共 6,795 条记录。状态、6,692 份源码和两类位置映射
+  保持一致。SmartDock 仍在 3212064 的原用途归属列容量拒绝，SCB 从 5095204
+  推进到 `hideFloatOrMidContainerKeyboard` 5095349，首个失败分配在
+  `OriginalInputBuilder::Finish` 的发布行缓冲。
+- 5,731 条整包的首次墙钟为 59.583→63.629 秒。以相同 SHA-256 的旧、新构建
+  分别复测为 62.141→61.382 秒，线程 CPU 汇总 115.188→114.557 秒，
+  峰值 RSS 307,216,384→304,398,336 字节。两次测试的效果顺序入口均为
+  138,694→113,229，复测该阶段的独占线程 CPU 为 993→720 毫秒。
+  源码导出状态在各版本的重复测试中一致，整包墙钟有波动。
+  [单独冷求解首个申请](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/insert-layout-cold-order-allocation.log) ·
+  [旧求解与命中数](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/insert-layout-predicate-owner-order-before.log) ·
+  [新求解与命中数](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/insert-layout-owner-order-combined-trace.log) ·
+  [主线逐字节对照](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-effect-order-owners-b31f5e8a8/verified-parity.json) ·
+  [冻结二进制复测](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-effect-order-sequential-b31f5e8a8/timing.json) ·
+  [SmartDock 归属拒绝堆栈](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/query-app-center-gate-4582776c.log)
+
 ## 仓内 5081953、3210827 · 按原语法 ID 保留实际定义证明（2026-12-03）
 
 - `initFloatRectForLeftDock` 5091782 在复制图列后的首个分配差 9,715 字节。

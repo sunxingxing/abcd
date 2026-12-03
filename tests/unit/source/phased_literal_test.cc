@@ -56,8 +56,10 @@ void CheckPredicateStorage(const ValueProgram& graph, const EvaluationPlan& eval
   std::vector<std::optional<OpId>> owners;
   owners_budget.Array(owners, graph.ops.size());
   const auto owners_bytes = owners_budget.ActiveBytes();
+  const auto initial_work = owners_budget.Work();
   IndexPhasePredicateOwners(graph, evaluation, roots, owners, owners_budget);
   test::Check(owners_budget.ActiveBytes() == owners_bytes && owners_budget.Bytes() > owners_bytes);
+  if (!proof.operations.empty()) test::Check(owners_budget.Work() - initial_work < cost.work);
   std::vector<std::optional<OpId>> expected(graph.ops.size());
   for (std::size_t branch = 0; branch < proof.ranges.size(); ++branch) {
     const auto range = proof.ranges[branch];
@@ -111,6 +113,13 @@ void CheckEffectAvailability(const ValueProgram& graph) {
     test::Check(same_order(fresh, std::get<EffectOrder>(BuildEffectOrder(graph, exact))));
     test::Check(std::get<ValueAvailabilityError>(
         BuildEffectOrder(graph, {exact.bytes - 1, exact.work})) == ValueAvailabilityError::kResourceLimit);
+    const auto cold_anchored = std::get<EffectOrder>(BuildEffectOrder(graph, {}, {}, anchors));
+    test::Check(same_order(cold_anchored, anchored));
+    const SemanticBudget anchored_exact{cold_anchored.allocated_bytes, cold_anchored.work};
+    test::Check(same_order(cold_anchored,
+        std::get<EffectOrder>(BuildEffectOrder(graph, anchored_exact, {}, anchors))));
+    test::Check(std::get<ValueAvailabilityError>(BuildEffectOrder(graph,
+        {anchored_exact.bytes - 1, anchored_exact.work}, {}, anchors)) == ValueAvailabilityError::kResourceLimit);
     const auto selected = std::get<ExecutionAnchorOrder>(BuildExecutionAnchorOrder(graph, anchors));
     test::Check(selected.next == execution.next && selected.allocated_bytes < execution.allocated_bytes);
   }

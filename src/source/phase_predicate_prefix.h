@@ -38,8 +38,9 @@ struct PhasePredicatePrefixes {
 PhasePredicatePrefixes IndexPhasePredicatePrefixes(const analysis::ValueProgram&,
     const EvaluationPlan&, std::span<const analysis::OpId> roots, TreeCheckBudget&,
     std::span<const SelectionRegion> regions = {}, const ReferenceArguments* arguments = nullptr);
-// Project the checked prefixes into the caller's empty ownership column.
-// The range and order proof ends as soon as the caller has the owners.
+// Populate the caller's empty discovery column from the same root-use
+// equations. This projection supplies candidate ownership only. Publication
+// and independent replay use the ordered prefix proof above.
 void IndexPhasePredicateOwners(const analysis::ValueProgram&, const EvaluationPlan&,
     std::span<const analysis::OpId> roots, std::span<std::optional<analysis::OpId>> owners,
     TreeCheckBudget&, std::span<const SelectionRegion> regions = {});

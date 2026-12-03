@@ -51,6 +51,7 @@ std::variant<BuiltEffectOrder, analysis::ValueAvailabilityError> BuildOrder(
   using Error = ValueAvailabilityError;
   MethodPerformanceScope performance(MethodPhase::kEffectOrder, true);
   const auto initial = budget;
+  std::size_t released_peak = 0;
   try {
     const auto require = [](bool ok) { if (!ok) throw Error::kInvalidGraph; };
     const auto step = [&](std::uint64_t n = 1) {
@@ -63,6 +64,12 @@ std::variant<BuiltEffectOrder, analysis::ValueAvailabilityError> BuildOrder(
     };
     const auto size = [&]<class T>(std::vector<T>& v, std::size_t n) {
       admit(n, sizeof(T)); v.resize(n); admit(v.capacity() - n, sizeof(T));
+    };
+    const auto retire = [&]<class... T>(std::vector<T>&... columns) {
+      released_peak = std::max(released_peak, initial.bytes - budget.bytes);
+      const auto bytes = (std::size_t{0} + ... + (columns.capacity() * sizeof(T)));
+      (std::vector<T>{}.swap(columns), ...);
+      budget.bytes += bytes;
     };
     require(execution_owners.empty() || execution_owners.size() == graph.ops.size());
     require(anchors.empty() || anchors.size() == graph.ops.size());
@@ -218,6 +225,9 @@ std::variant<BuiltEffectOrder, analysis::ValueAvailabilityError> BuildOrder(
         }
         ++component_count;
       }
+      // Component numbers survive DFS. Entry equations use those numbers
+      // and the original predecessor index, after the DFS workspace expires.
+      retire(finish, next, visited);
       std::vector<std::size_t> members, member_offsets;
       size(member_offsets, component_count + 1); size(members, count);
       for (const auto id : components) { step(); ++member_offsets[*id + 1]; }
@@ -252,7 +262,11 @@ std::variant<BuiltEffectOrder, analysis::ValueAvailabilityError> BuildOrder(
           if (events[id.value] == Event::kOrdered) previous = id;
         }
       }
+      retire(components, members, member_offsets, entries);
     }
+    // The backward equations use the same predecessor index and walk stack.
+    // Scatter cursors and earlier-effect tails belong to the forward pass.
+    retire(tails, cursor);
     // Backwards must-reach equations stop at each block's first real effect.
     // Every successor must agree on one endpoint. Real normal returns agree on
     // completion; unresolved pure cycles fail because termination cannot be
@@ -325,7 +339,7 @@ std::variant<BuiltEffectOrder, analysis::ValueAvailabilityError> BuildOrder(
     // solve. A returned order can outlive it, so admit its retained footprint
     // independently of the solve's additional scratch peak.
     const auto retained = RetainedBytes(result);
-    const auto bytes = std::max(initial.bytes - budget.bytes, retained);
+    const auto bytes = std::max({released_peak, initial.bytes - budget.bytes, retained});
     if (bytes > initial.bytes) return Error::kResourceLimit;
     return BuiltEffectOrder{std::move(result), bytes, retained, initial.work - budget.work};
   } catch (Error error) { return error; }
