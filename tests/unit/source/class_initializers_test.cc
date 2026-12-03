@@ -1,6 +1,7 @@
 #include "../../../src/source/class_initializers.h"
 #include "../../../src/source/class_self.h"
 #include "../../../src/source/class_definitions.h"
+#include "../../../src/source/class_key_operands.h"
 #include "../../../src/source/evaluation_plan.h"
 #include "../../../src/source/evaluation_members.h"
 #include "../../../src/source/instance_initialization.h"
@@ -18,7 +19,7 @@ namespace {
 using namespace abcd;
 using namespace abcd::analysis;
 using namespace abcd::source;
-enum class AccessorCase { kValid, kWrongHome, kEscape, kNameFlag, kClassEscape, kPrototypeEscape, kBarrier, kUsedResult, kLaterClassUse, kLaterPrototypeUse, kPair, kEnvironment, kLaterBlock, kLaterPhi, kLaterLoop, kSplitInstall, kPureDiamond, kEffectDiamond, kPureLoop, kRepeatedInstall, kConditionalInstall, kBalancedEffects, kComputedPair };
+enum class AccessorCase { kValid, kWrongHome, kEscape, kNameFlag, kClassEscape, kPrototypeEscape, kBarrier, kUsedResult, kLaterClassUse, kLaterPrototypeUse, kPair, kEnvironment, kLaterBlock, kLaterPhi, kLaterLoop, kSplitInstall, kPureDiamond, kEffectDiamond, kPureLoop, kRepeatedInstall, kConditionalInstall, kBalancedEffects, kComputedPair, kConvertedPair };
 enum class StaticTail { kNone, kValid, kSplit, kBarrier, kEscape, kWrongReceiver };
 enum class KeyCase { kValid, kCopies, kBranchEffects, kLoop, kReversed, kObserved, kShared, kImplicit, kBypass, kProtected };
 
@@ -510,13 +511,18 @@ void MixedMembers() {
 
 void Accessors(abc::ProfileId profile, unsigned count, bool prototype, bool setter, AccessorCase kind = AccessorCase::kValid, bool ordinary = false, StaticTail tail = StaticTail::kNone, bool object = false, bool buffered = false, std::uint64_t* evaluation_work = nullptr) {
   std::vector<std::uint8_t> bytes;
-  const bool name_setting = kind == AccessorCase::kNameFlag || kind == AccessorCase::kComputedPair;
-  const bool pair = kind == AccessorCase::kPair || kind == AccessorCase::kComputedPair;
+  const bool converted_pair = kind == AccessorCase::kConvertedPair;
+  const bool name_setting = kind == AccessorCase::kNameFlag || kind == AccessorCase::kComputedPair || converted_pair;
+  const bool pair = kind == AccessorCase::kPair || kind == AccessorCase::kComputedPair || converted_pair;
   const auto op = [&](abc::Opcode code) { bytes.push_back(static_cast<std::uint8_t>(code)); };
   const auto word = [&](std::uint16_t n) { bytes.push_back(n); bytes.push_back(n >> 8); };
   const auto load = [&](std::uint8_t r) { op(abc::Opcode::kLDA_V8); bytes.push_back(r); };
   const auto save = [&](std::uint8_t r) { op(abc::Opcode::kSTA_V8); bytes.push_back(r); };
   op(abc::Opcode::kLDHOLE); save(0);
+  if (converted_pair) {
+    op(abc::Opcode::kTRYLDGLOBALBYNAME_IMM8_ID16); bytes.push_back(0); word(15);
+    word(static_cast<std::uint16_t>(abc::Opcode::kCALLRUNTIME_TOPROPERTYKEY_PREF_NONE)); save(3);
+  }
   if (object && buffered) {
     op(abc::Opcode::kCREATEOBJECTWITHBUFFER_IMM8_ID16); bytes.push_back(0); word(9);
   } else if (object) op(abc::Opcode::kCREATEEMPTYOBJECT);
@@ -535,7 +541,7 @@ void Accessors(abc::ProfileId profile, unsigned count, bool prototype, bool sett
     if (kind == AccessorCase::kClassEscape) { load(1); op(abc::Opcode::kSTMODULEVAR_IMM8); bytes.push_back(0); }
     if (kind == AccessorCase::kBarrier) op(abc::Opcode::kDEBUGGER);
     if (kind == AccessorCase::kEnvironment) { op(abc::Opcode::kNEWLEXENV_IMM8); bytes.push_back(0); }
-    op(abc::Opcode::kLDA_STR_ID16); word(15); save(3);
+    if (!converted_pair) { op(abc::Opcode::kLDA_STR_ID16); word(15); save(3); }
     if (kind == AccessorCase::kPureDiamond || kind == AccessorCase::kEffectDiamond || kind == AccessorCase::kBalancedEffects) {
       load(6); op(abc::Opcode::kJEQZ_IMM8); bytes.push_back(5);
       op(kind == AccessorCase::kEffectDiamond || kind == AccessorCase::kBalancedEffects ? abc::Opcode::kDEBUGGER : abc::Opcode::kNOP);
@@ -758,6 +764,26 @@ void Accessors(abc::ProfileId profile, unsigned count, bool prototype, bool sett
           const bool retain = (kind == AccessorCase::kLaterPrototypeUse || later_flow) && site == result.sites.back();
           test::Check(projection.owners[site.prototype->value] == (retain ? std::optional<OpId>{} : site.creation));
         }
+      }
+      if (converted_pair) {
+        EvaluationPlan plan;
+        plan.class_definitions = result.sites;
+        plan.class_projection.key_evaluations = projection.key_evaluations;
+        const auto& keys = projection.key_evaluations;
+        test::Check(keys.size() == 1);
+        const auto& key = keys.front();
+        TreeCheckBudget normal_budget({}), diagnostic_budget({});
+        const ClassKeyOperands normal(graph, plan, normal_budget);
+        const ClassKeyOperands diagnostic(graph, plan, diagnostic_budget, ClassKeyDiagnostics::kRetain);
+        test::Check(normal_budget.Work() == diagnostic_budget.Work() && normal_budget.Bytes() == diagnostic_budget.Bytes());
+        test::Check(!normal.Refusal(key.definition, 1) && !diagnostic.Refusal(key.definition, 0));
+        const auto* issue = diagnostic.Refusal(key.definition, 1);
+        // The installation is first blocked by one conversion feeding two
+        // native accessors. Its unknown key is not a tested placement yet.
+        test::Check(issue && issue->shared_accessor_conversion &&
+            !issue->heritage_order && !issue->static_installation_order);
+        test::Check(diagnostic.Refusal(key.conversion, 1) == issue && !diagnostic.Conversion(key.conversion));
+        test::Check(!diagnostic.Definition(key.definition) && diagnostic.ForClass(key.creation).empty());
       }
       if (!computed) {
         auto evaluated = BuildEvaluationPlan(graph, {}, IncomingCells::kReject, {}, {}, {}, {}, ClosureWrites::kUnknown, result.sites);
@@ -1183,6 +1209,8 @@ int main(int argc, char** argv) {
     Accessors(profile, 1, true, false, AccessorCase::kNameFlag, true);
     Accessors(profile, 1, false, true, AccessorCase::kNameFlag);
     Accessors(profile, 1, true, false, AccessorCase::kComputedPair);
+    if (profile == abc::ProfileId::kDynamic1206)
+      Accessors(profile, 1, false, false, AccessorCase::kConvertedPair);
     for (const auto kind : {AccessorCase::kConditionalInstall, AccessorCase::kEffectDiamond, AccessorCase::kRepeatedInstall, AccessorCase::kBalancedEffects})
       Accessors(profile, 1, true, false, kind);
     for (const auto kind : {AccessorCase::kWrongHome, AccessorCase::kEscape, AccessorCase::kClassEscape,

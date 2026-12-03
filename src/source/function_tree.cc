@@ -289,7 +289,10 @@ class TreeBuilder {
     if (const auto* error = std::get_if<ExpressionFailure>(&expressions)) {
       if (*error == ExpressionError::kResourceLimit) throw Error::kResourceLimit;
       if (*error == ExpressionError::kWorkLimit) throw Error::kWorkLimit;
-      throw FunctionTreeFailure{Error::kExpression, *error, syntax_.method};
+      auto failure = FunctionTreeFailure{Error::kExpression, *error, syntax_.method};
+      if (const auto* placement = std::get_if<ClassKeyPlacementFailure>(&error->cause))
+        failure.tree = TreeFailureEvidence{TreeObligation::kExpressionOwnership, At(placement->operation)};
+      throw failure;
     }
     forest_ = std::get<ExpressionForest>(std::move(expressions));
     Admit(forest_.allocated_bytes, 1);
