@@ -351,6 +351,11 @@ async function checkArrayPredicateContinuations() {
   const selected = 'input.state?.first?.second?.map(finish)';
   const fallback = 'input.state?.first?.label';
   const predicateCases = {
+    // Reading state replaces send. The call still uses the earlier member.
+    keptSpread: 'return receiver.send(...(input.state?.first ?? []));',
+    keptComputed: 'return receiver[input.key](input.prefix, ...(input.state?.first ?? []));',
+    // Here the replacement must run and the later observation needs the same value.
+    observedKeep: 'const first = input.state?.first; return [receiver.send(...(first ?? [])), first === undefined];',
     selectedPredicateElement: `return [...items, ${predicate} ? ${selected} : ${fallback}];`,
     selectedPredicateSpread: `return [...items, ...(${predicate} ? ${selected} : other)];`,
     savedPredicateBeforeSpread: `const matches = ${predicate}; return [...items, matches ? ${selected} : ${fallback}];`,
@@ -364,7 +369,8 @@ async function checkArrayPredicateContinuations() {
     for (const api of [12, 18, 24]) for (const level of [0, 2]) {
       const emitted = await decompile(source, name, level, api);
       for (const absent of [null, 'state', 'first', 'second']) {
-        for (const fault of [null, 'iterator', 'next', 'value', 'state', 'first', 'second',
+        for (const fault of [null, 'callee', 'call', 'replacement', 'prefix', 'key', 'coerce key',
+          'iterator', 'next', 'value', 'state', 'first', 'second',
           'label', 'get map', 'map', 'finish']) {
           assert.deepEqual(await observeOrdinary(emitted, absent, fault),
             await observeOrdinary(original, absent, fault), `${name}-${api}-O${level}: ${absent} / ${fault}`);

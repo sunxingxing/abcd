@@ -48,7 +48,6 @@ class Projection {
     const auto blocks = graph_.blocks.size(), regions = regions_.regions.size();
     Require(blocks != 0 && blocks < kMaxId && regions < kMaxId - blocks, Error::kResourceLimit);
     quota_.Size(result_.mapping.regions, regions);
-    quota_.Size(result_.entries, 1 + 2 * regions + blocks);
     quota_.Size(result_.mapping.inactive_phases, blocks);
     quota_.Size(owners_, blocks);
     quota_.Size(exits_, regions);
@@ -61,16 +60,21 @@ class Projection {
       wrappers_[r] = ControlId{unit_count_++};
     }
     wrapper_end_ = unit_count_;
-    PreservingCompletions(); Index(); Forwarders(); Exits();
-    std::size_t capacity = blocks + regions;
+    PreservingCompletions(); Index(); Forwarders();
+    const auto edge_counts = Exits();
+    quota_.Size(result_.entries, 1 + 2 * (wrapper_end_ - blocks) + result_.mapping.inactive_phases.size());
+    std::size_t capacity = wrapper_end_;
     const auto add = [&](std::size_t count) {
       Require(count <= kMaxId - capacity, Error::kResourceLimit); capacity += count;
     };
-    add(graph_.edges.size());
+    // Original edges can create exit units only when they leave their owner.
+    // A source region's summary can create at most one unit per listed exit.
+    add(edge_counts.exit_edges);
     for (const auto& exits : exits_) { quota_.Work(); add(exits.size()); }
     quota_.Size(result_.blocks, capacity); quota_.Size(result_.mapping.units, capacity);
     quota_.Size(result_.owners, capacity);
-    quota_.Size(result_.edges, graph_.edges.size()); quota_.Size(result_.mapping.arcs, graph_.edges.size());
+    quota_.Size(result_.edges, edge_counts.projected);
+    quota_.Size(result_.mapping.arcs, edge_counts.projected);
     std::size_t root_count = 0;
     result_.entries[root_count++] = Target({0}, {});
     for (std::uint32_t b = 0; b < blocks; ++b) {
@@ -427,12 +431,18 @@ class Projection {
     return !Inside(scope.region, target) ||
         (scope.part == CatchPart::kHandler && regions_.regions[scope.region.value].body == target);
   }
-  void Exits() {
+  struct EdgeCounts { std::size_t projected = 0, exit_edges = 0; };
+  EdgeCounts Exits() {
+    EdgeCounts counts;
     for (std::size_t e = 0; e < graph_.edges.size(); ++e) {
       quota_.Work();
       if (std::holds_alternative<RaiseTransfer>(regions_.transfers[e])) continue;
+      ++counts.projected;
       const auto& edge = graph_.edges[e]; const auto owner = owners_[edge.source.value];
-      if (owner && Leaves(*owner, edge.target)) Exit(owner->region, edge.target);
+      if (owner && Leaves(*owner, edge.target)) {
+        ++counts.exit_edges;
+        Exit(owner->region, edge.target);
+      }
     }
     // One child summary propagates once, not a walk over ancestors per edge.
     for (std::size_t i = regions_.layout.source_order.size(); i != 0; --i) {
@@ -445,6 +455,7 @@ class Projection {
         quota_.Work(); if (Leaves(*ScopeOf(parent), exit)) Exit(parent->region, exit);
       }
     }
+    return counts;
   }
   ControlId Wrapper(TryId region) const {
     Require(region.value < wrappers_.size() && wrappers_[region.value].has_value(), Error::kRegion);

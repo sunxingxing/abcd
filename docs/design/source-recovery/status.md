@@ -5,6 +5,72 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 外部 f1088/78766 · 普通成员实参中的保留边（2026-12-03）
+
+- `SubscribePredicateUtils` 方法 79003 在 PC 115 调用先前读出的成员。
+  分支 20 的可选结果供分支 33 检查并保留。旧调用路线只包含后者。
+  普通调用现在允许沿已核对的续接和对应 Phi 提议共同区间，沿已有父关系
+  归并，再校验消费、保留边和效果顺序。局部发布优先，未增加图、索引或求解。
+  [共享义务与边界](shape-restrictions-audit.md)
+- 冻结父版 `91a98d10d`（CLI c79e2234，保留主仓输入读取实验），只替换
+  `logical_evaluation.cc` 的 Release 对象（CLI df365cbd）。8 worker 调试导出
+  使用逐段读取。263 条中仅 78766 转完整，249 份旧源码与两类位置逐字节一致。
+  目标选区解释全部阶段增量，包括投影图 64、求值 7、效果顺序 2。关闭 104、
+  端口 7 次不变。单次墙钟 1.072→1.097 秒，求值独占 CPU 224.9→231.8 ms，
+  峰值 RSS 67,829,760→68,812,800 字节。
+  [父版来源](../../../artifacts/build/f1088-spread/main91/provenance.json) ·
+  [候选摘要](../../../artifacts/build/f1088-spread/final91-sha.json) ·
+  [整包和选区](../../../artifacts/decompile/f1088-ordered/final91-summary.json)
+- 发布模块 126 组 Node 对照通过。独立 SDK 每档 14 例，O0 新增 7、O2 新增 8，
+  两档原有各 6 份源码和位置不变，3,969 组行为对照通过。
+  固定展开回归通过，含 2,856 组数组谓词对照。`selection_consumer_test`、
+  `logical_coverage_test`、`call_spread_test` 前后通过。相同测试对象重链两侧后，
+  `logical_reference_routes_test:93` 的既有宽字段断言仍失败，完整日志和
+  200/201/400/800 计数相同。下一条为 98844 的嵌套类静态初始化。
+  [发布行为](../../../artifacts/decompile/f1088-ordered/real91-final.log) ·
+  [SDK 行为](../../../artifacts/decompile/f1088-ordered/sdk91-final.log) ·
+  [固定回归](../../../artifacts/decompile/f1088-ordered/integration91.log)
+- 主线同时恢复仓内 3547069 的 `PageLayoutTransferData`。方法 3549022 先读取
+  `push`，再读取可选的 `layoutInfo[0]` 并按空值回退展开。四组 8 worker
+  定向对照证明该记录由保留边修复独立恢复，带或不带异常投影容量优化都输出
+  字节相同的源码和位置。真实模块与原指令构造的行为参考比较 104 组，覆盖成员
+  替换、按顺序读取、迭代器、回退和逐点抛出。
+  [原指令](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-exception-capacity-and-f1088-2dfd53639/page-spread-3549022-bytecode.txt) ·
+  [四组归因](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-exception-capacity-and-f1088-2dfd53639/page-spread-attribution/summary.json) ·
+  [发布行为](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-exception-capacity-and-f1088-2dfd53639/page-spread-oracle.json)
+
+## 异常控制 · 按实际包装层和弧预留投影空间（2026-12-03）
+
+- 仓内 3210827 的 `queryAppCenter`（3212064）在 `VerifyExceptionControlFresh`
+  为弧来源预分配时超出树当前可用的内存。普通控制投影原先按全部工作边为弧和
+  退出单位预留空间，并计入未启用的包装层。具有空或未启用处理器、区内边、
+  或仅由异常派发消费的 raise 边的方法都可能触发同一资源义务。
+- `Projection::Exits` 在已有边普查中同时记录发布弧数量和可能生成退出单位的
+  原边数量。每条非 raise 原边至多占用一个退出单位，每个摘要端口也至多占用
+  一个。根表复用已经统计的实际包装层和未启用阶段。沿用原边的排序、来源和
+  到达目标的验证，保持处理器、嵌套区、循环和摘要端口的独立检查。
+- 固定测试用同一测试对象重链前后版本。旧侧触发未启用处理器仍预留退出单位的
+  断言，新侧在 1/200/201/400/800 个异常区通过。已有的活处理器、嵌套区、
+  伪造弧和资源不足检查通过，两个迭代协议样本的预算与工作量逐项相同。
+- `2dfd53639` 与候选的两个 8 worker 选区各覆盖 8 条记录，16 份声明字节一致。
+  3210827 越过 3212064 和 3212379，下一拒绝为 3213877 的迭代器求值资源门。
+  5081953 从 5095349 推进到 5089491 的家族树资源门，两条记录均仍拒绝。
+  两组选区的源码投影、关闭和端口求解次数相同。3210827 随推进增加 4 次控制、
+  6 次控制验证、4 次树构建、5 次求值和 9 次效果顺序调用。当前证据为定向对照。
+  [原申请证据](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/query-app-center-tree-gate-c79e2234.log) ·
+  [固定测试](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/query-app-center-exception-capacity-tests.log) ·
+  [8 worker 对照](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/query-app-center-exception-capacity-comparison.json)
+- 与保留边修复组合后，以主线 2dfd53639 为旧侧，8 worker 共核对 6,333 条导出
+  记录，含 16 条重复定向记录。6,232 份已有源码及两类位置逐字节一致，完整恢复
+  78766、3547069。仅 3210827 和 5081953 的失败细节变化。仓内整包的阶段计数
+  差异由这两条和 3547069 的独立选区全部解释。关闭和端口求解次数一致。
+- 仓内 5,731 条单轮墙钟 62.820→66.989 秒，阶段独占线程 CPU 合计
+  115.971→120.882 秒，累计 worker 输出等待 365.815→388.542 秒，峰值 RSS
+  305,889,280→303,611,904 字节。十项定向 CTest 和两项独立 SDK 源码对照通过。
+  [主线复核](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-exception-capacity-and-f1088-2dfd53639/verified.json) ·
+  [原统计](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-exception-capacity-and-f1088-2dfd53639/summary.json) ·
+  [CTest](../../../artifacts/build/release/root-exception-capacity-and-f1088-tests.xml)
+
 ## 异常控制 · 回收循环发现结束的临时列（2026-12-03）
 
 - 含操作数分页的 `063de565` 在仓内 3210827 通过了 `queryAppCenter`，继而在

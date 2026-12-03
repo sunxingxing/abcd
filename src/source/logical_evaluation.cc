@@ -454,6 +454,11 @@ void IndexObjectGroups(const ValueProgram& graph, const EvaluationPlan& plan,
       index.group_fields[next[index.object_roots[index.fields[i]->value]->value]++] = OpId{static_cast<std::uint32_t>(i)};
   }
 }
+bool KeepsSelection(const ValueProgram& graph, const SelectionConsumer& consumer, ValueId merged) {
+  if (!consumer.keep || consumer.saves_value) return false;
+  const auto* owner = std::get_if<ValueId>(&graph.uses[consumer.keep->value].owner);
+  return owner && *owner == merged;
+}
 SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& plan,
     std::span<const SelectionRegion> regions, TreeCheckBudget& budget, const SelectionCorridors& corridors,
     std::span<const JointSelectionUse> joints = {}, ConstructionArmDiscovery constructions = ConstructionArmDiscovery::kCandidates) {
@@ -747,7 +752,7 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
     // predicate with a proved keep edge. Both already use the same continuation;
     // the array domain independently checks their complete event intervals.
     if (index.array_regions.empty() || exit.saves_value || SelectedArrayInput(plan, *use) ||
-        (exit.keep && graph.uses[exit.keep->value].owner != decltype(graph.uses[exit.keep->value].owner){following.merged})) continue;
+        (exit.keep && !KeepsSelection(graph, exit, following.merged))) continue;
     if (index.array_prefixes.empty()) budget.Array(index.array_prefixes, regions.size());
     auto& prefix = index.array_prefixes[*next];
     if (prefix.predecessor) prefix.ambiguous = true;
@@ -1968,14 +1973,15 @@ std::optional<ConstructionArmRoute> FindConstructionArmRoute(const ValueProgram&
 // The one-consumer forest is a proposal, not movement permission. The
 // Domain's reverse construction and independent forward verification must both
 // cover its original event interval. Every value/operand is indexed once.
+enum class ReferenceSelections : std::uint8_t { kPublished, kKeepPrefixes, kCandidates };
 struct ReferenceRouteIndex {
   std::vector<std::optional<OpId>> roots;
   std::vector<std::size_t> owner_starts, region_starts;
   std::vector<OpId> owners;
   std::vector<std::size_t> members;
   ReferenceRouteIndex(const ValueProgram& graph, const EvaluationPlan& plan,
-      std::span<const SelectionRegion> regions, const SelectionIndex& index, TreeCheckBudget& budget, bool proposed = false,
-      bool literals = false, bool linear = false) {
+      std::span<const SelectionRegion> regions, const SelectionIndex& index, TreeCheckBudget& budget,
+      ReferenceSelections selections, bool literals = false, bool linear = false) {
     budget.Array(roots, graph.ops.size());
     budget.Array(owner_starts, graph.ops.size()+1); budget.Array(region_starts, graph.ops.size()+1);
     std::vector<std::uint8_t> allocations; budget.Array(allocations, graph.ops.size());
@@ -1994,11 +2000,20 @@ struct ReferenceRouteIndex {
     std::vector<OpId> path;
     budget.Array(parents, graph.ops.size()); budget.Array(state, graph.ops.size());
     budget.Array(path, graph.ops.size());
+    const bool proposed = selections == ReferenceSelections::kCandidates;
     const auto selection_use = [&](const SelectionRegion& region) -> std::optional<UseId> {
       const auto& consumer = index.consumers[region.branch.value];
       if (region.parent || !region.complete_phi) return {};
       if (!proposed && !consumer.reference_only &&
-          (plan.logical_values.empty() || plan.logical_values[region.merged.value] != region.branch)) return {};
+          (plan.logical_values.empty() || plan.logical_values[region.merged.value] != region.branch)) {
+        // A predicate result kept by the next selection can require their
+        // joint interval before either publishes. Follow the checked use into
+        // the same parent forest. Its roots and Domain decide call ownership
+        // and order independently of branch numbering.
+        const auto next = index.continuations[region.branch.value];
+        if (selections != ReferenceSelections::kKeepPrefixes || !next ||
+            !KeepsSelection(graph, consumer, regions[*next].merged)) return {};
+      }
       const auto input = consumer.InlineUse();
       // A reference can only inherit a selection already placed by the
       // array. Discovering an array argument never admits an unproved branch.
@@ -2230,7 +2245,7 @@ void BuildLinearLiteralReferences(const ValueProgram& graph, EvaluationPlan& pla
   {
     DomainIndex domain(graph, budget);
     const auto index = IndexSelections(graph, plan, {}, budget, domain);
-    const ReferenceRouteIndex references(graph, plan, {}, index, budget, false, true, true);
+    const ReferenceRouteIndex references(graph, plan, {}, index, budget, ReferenceSelections::kPublished, true, true);
     std::vector<LinearReference> candidates;
     budget.Array(candidates, graph.ops.size()); candidates.clear();
     for (std::uint32_t i = 0; i < graph.ops.size(); ++i) {
@@ -2636,8 +2651,8 @@ std::vector<SelectionRegion> CompleteReferenceRoutes(const ValueProgram& graph, 
       proposals, true, ConstructionArmDiscovery::kPendingReferences);
   DomainIndex domain_index(graph,budget);
   const auto index=IndexSelections(graph,plan,regions,budget,domain_index,proposals);
-  const ReferenceRouteIndex plain_references(graph,plan,regions,index,budget,true);
-  const ReferenceRouteIndex literal_references(graph,plan,regions,index,budget,true,true);
+  const ReferenceRouteIndex plain_references(graph, plan, regions, index, budget, ReferenceSelections::kCandidates);
+  const ReferenceRouteIndex literal_references(graph, plan, regions, index, budget, ReferenceSelections::kCandidates, true);
   const ReferencePrefixIndex plain_prefixes(graph,regions,plain_references,budget);
   const ReferencePrefixIndex literal_prefixes(graph,regions,literal_references,budget);
   std::optional<ConstructionDependencies> dependencies;
@@ -3190,12 +3205,12 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
       if (call && !std::binary_search(local_joint_values.begin(), local_joint_values.end(), value)) pending_joint_calls[call->value] = 1;
     }
   }
-  const ReferenceRouteIndex plain_references(graph,plan,regions,index,budget);
+  const ReferenceRouteIndex plain_references(graph, plan, regions, index, budget, ReferenceSelections::kKeepPrefixes);
   // An argument field can contain a selection whose consumer is another
   // member call. Its local interval may depend on the enclosing construction,
   // so propose it here before local publication. Domain proves the entire
   // reference interval and each literal definition before committing it.
-  const ReferenceRouteIndex literal_references(graph,plan,regions,index,budget,true,true);
+  const ReferenceRouteIndex literal_references(graph, plan, regions, index, budget, ReferenceSelections::kCandidates, true);
   const ReferencePrefixIndex plain_prefixes(graph, regions, plain_references, budget);
   const ReferencePrefixIndex literal_prefixes(graph, regions, literal_references, budget);
   std::vector<SelectionBlock> empty_used; budget.Array(empty_used,graph.blocks.size());
@@ -3644,20 +3659,23 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
   std::vector<const LogicalReferenceRoute*> reference_branches; budget.Array(reference_branches,graph.ops.size());
   {
     const auto published_owners = ReferenceBranchOwners(plan, budget);
+    const auto replay = plan.joint_selection_uses.empty() ?
+        ReferenceSelections::kPublished : ReferenceSelections::kCandidates;
     std::optional<ReferenceRouteIndex> plain_references, literal_references, linear_references;
     std::optional<ReferencePrefixIndex> plain_prefixes, literal_prefixes;
     if (std::any_of(plan.logical_reference_routes.begin(), plan.logical_reference_routes.end(),
           [&](const auto& proof) { budget.Step(); return !proof.branches.empty() && !proof.literal; })) {
-      plain_references.emplace(graph, plan, regions, index, budget, !plan.joint_selection_uses.empty());
+      plain_references.emplace(graph, plan, regions, index, budget, replay);
       plain_prefixes.emplace(graph, regions, *plain_references, budget);
     }
     if (std::any_of(plan.logical_reference_routes.begin(), plan.logical_reference_routes.end(),
           [&](const auto& proof) { budget.Step(); return !proof.branches.empty() && proof.literal; })) {
-      literal_references.emplace(graph, plan, regions, index, budget, !plan.joint_selection_uses.empty(), true);
+      literal_references.emplace(graph, plan, regions, index, budget, replay, true);
       literal_prefixes.emplace(graph, regions, *literal_references, budget);
     }
     if (!plan.linear_reference_operands.empty())
-      linear_references.emplace(graph, plan, std::span<const SelectionRegion>{}, index, budget, false, true, true);
+      linear_references.emplace(graph, plan, std::span<const SelectionRegion>{}, index, budget,
+          ReferenceSelections::kPublished, true, true);
     std::vector<LinearReference> linear_intervals;
     budget.Array(linear_intervals, plan.logical_reference_routes.size()); linear_intervals.clear();
     for (const auto& proof : plan.logical_reference_routes) if (proof.branches.empty()) {
