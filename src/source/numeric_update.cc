@@ -56,20 +56,28 @@ void BuildNumericUpdates(const analysis::ValueProgram& graph, EvaluationPlan& pl
     budget.Step(); needed |= Conversion(graph, plan, {static_cast<std::uint32_t>(i)}).has_value();
   }
   if (!needed) return;
-  const auto order = Order(graph, plan, budget);
-  budget.Array(plan.numeric_updates, graph.ops.size());
-  budget.Array(plan.numeric_successors, graph.ops.size());
-  for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-    budget.Step(); const analysis::OpId update{static_cast<std::uint32_t>(i)};
-    const auto source = Conversion(graph, plan, update);
-    if (source && Paired(graph, order, *source, update)) {
-      // A successful must-reach successor is unique. Both queries must use
-      // this same alias-resolved identity, never a raw one-hop use chain.
-      if (plan.numeric_successors[source->value]) throw EvaluationError::kOwnership;
-      plan.numeric_updates[i] = source;
-      plan.numeric_successors[source->value] = update;
+  const auto before_order = budget.ActiveBytes();
+  std::size_t order_bytes;
+  {
+    const auto order = Order(graph, plan, budget);
+    order_bytes = budget.ActiveBytes() - before_order;
+    budget.Array(plan.numeric_updates, graph.ops.size());
+    budget.Array(plan.numeric_successors, graph.ops.size());
+    for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+      budget.Step(); const analysis::OpId update{static_cast<std::uint32_t>(i)};
+      const auto source = Conversion(graph, plan, update);
+      if (source && Paired(graph, order, *source, update)) {
+        // A successful must-reach successor is unique. Both queries must use
+        // this same alias-resolved identity, never a raw one-hop use chain.
+        if (plan.numeric_successors[source->value]) throw EvaluationError::kOwnership;
+        plan.numeric_updates[i] = source;
+        plan.numeric_successors[source->value] = update;
+      }
     }
   }
+  // Only the numeric pair columns survive. A shared order is charged by its
+  // cache owner. The queries here still admit the full proof peak and work.
+  budget.Release(order_bytes);
 }
 void VerifyNumericUpdates(const analysis::ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget) {
   if (plan.numeric_updates.empty() && plan.numeric_successors.empty()) return;

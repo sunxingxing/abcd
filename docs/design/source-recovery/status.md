@@ -5,6 +5,58 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内 3210827 · 复用字面量分支的支配树（2026-12-03）
+
+- `insertIntoSmartDock` 3212917 的字面量分支索引在 `bd7348e86` 上
+  复制同一图已验证的 1,985 个支配树节点，另计 31,760 字节。现在索引
+  从 `PhasedAvailabilityScope` 借用同一图、同一 IR 和 CFG 版本的支配树。
+  缺少匹配证明时，现场校验可用性并持有生成的支配树。分支覆盖、出口
+  身份、异常捕获状态和独立回放由字面量分支索引检查。
+- 定向测试对照独立构建和借用两路的 Phi 输入结果、活动字节及工作量，覆盖
+  寄存器拷贝、可见的中间效果、变化的异常处理路径及 1/201 档。精确额度
+  通过，少一步拒绝。将同一测试对象链接到 `bd7348e86` 的源码库，结果
+  在额外支配树容量断言处失败。新实现的相关 8 项 CTest 全部通过。
+  [定向前后对照](../../../artifacts/build/release/literal-arm-availability-check.json)
+- 两项修复一同在主线 Release 用 8 worker 对照 6,779 条记录，既有
+  6,692 份源码和各自的入口、方法位置映射逐字节一致。`page.abc` 和
+  独立 8 条选区各自只有 3210827 的拒绝位置变化，仍在 3212917 方法内。
+  两组的效果顺序调用各增加 4 次，来自该方法新到达的求值检查。源码投影、
+  求值、关闭入口及完成端口的调用次数一致。`page.abc` 首次对照
+  60.625 → 62.726 秒，候选峰值 RSS 314,654,720 字节。
+  [8 worker 对照](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-numeric-literal-availability-bd7348e8/summary.json)
+- 紧接着以冻结的前后两个 Release 做同环境 `page.abc` 复测，
+  62.061 → 61.834 秒，各阶段独占线程 CPU 合计 116.548 → 116.683 秒，
+  峰值 RSS 304,234,496 → 312,688,640 字节。5,691 份已有源码与两类
+  位置映射逐字节一致。两次对照的时间方向不同，本轮验证了容量回收与
+  源码一致性，吞吐变化需要更多同条件数据。
+  [同环境整页复测](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-numeric-literal-page-pair-bd7348e8/summary.json)
+
+## 仓内 3210827 · 数值更新求值的临时容量（2026-12-03）
+
+- `insertIntoSmartDock` 3212917 在 `IndexLiteralArmInputs` 构造支配序索引时，
+  1,986 项块列申请 7,944 字节，剩余额度仅 2,871 字节。该方法的数值
+  更新关系占用 309,939 字节，其中 15,872 字节的正反关系随计划发布。
+  `BuildNumericUpdates` 在效果顺序对象销毁后归还其余 294,067 字节。
+  后缀表达式放置的读者索引与另一个效果顺序对象在最后一次使用后退出
+  作用域，另归还 309,259 字节。两段查询继续校验效果、异常和工作量，
+  缓存由家族作用域独立计费。
+- 两段退账适用于普通和 phased 图中证明数值更新的同一组消费者。
+  锚定的转换/写回顺序、未锚定的后缀使用顺序各有独立输入。
+  单测验证增减、寄存器拷贝、拆块、异常保护、被可见事件隔开的转换及
+  伪造配对，覆盖 1/2/200/201/400 档、先存费用、真实峰量与一字节和
+  一步低于额度的拒绝。两组源码行为测试分别对照 8,058 组以及 432
+  组异步/迭代和 576 组 spread。
+- `bd7348e86` 的同一 8 worker 选区内，仅 3210827 的诊断变化。对象臂
+  索引入口从 225,135 提升到 828,461 字节并通过原申请，同一方法进入
+  `EvaluationObligation::kProjection` 的下一处内存拒绝。关闭、端口、
+  源码投影和求值阶段次数一致。额外四次效果顺序调用由该方法首次到达
+  的阶段产生，其中两次命中既有缓存。七个结构记录的清单一致。
+  此处计数来自 `d40caf817` 的独立八条选区。整包源码和位置见上一条。
+  [实际首次申请](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/smart-dock-3212917-literal-arm.log) ·
+  [阶段与容量对照](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/smart-dock-3212917-postfix-trace.log) ·
+  [8 worker 选区](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/smart-dock-postfix-exact-summary.json) ·
+  [固定回归](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/postfix-scratch-tests.log)
+
 ## 仓内 3210827 · 对象操作数发布的临时容量（2026-12-03）
 
 - `insertIntoRecentDock` 3213174 在扩展求值的原生字段检查之后

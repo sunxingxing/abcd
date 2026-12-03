@@ -1,6 +1,8 @@
+#include "../../../src/source/literal_arm_view.h"
 #include "../../../src/source/literal_event_view.h"
 #include "../../../src/source/literal_reference_view.h"
 #include "../../../src/source/recovery_scratch.h"
+#include "../../../src/analysis/phased_availability_scope.h"
 #include "../../../src/analysis/phased_value_import.h"
 #include "../../../src/analysis/value_edits.h"
 #include "../../../src/analysis/value_flow.h"
@@ -29,6 +31,29 @@ using namespace abcd::analysis;
 using namespace abcd::source;
 bool check_event_view = false;
 bool check_object_scratch = false;
+bool check_arm_availability = false;
+
+void CheckArmAvailability(const ValueProgram& graph, const EvaluationPlan& evaluation) {
+  const auto proof = std::get<PhasedValueFlowProof>(VerifyPhasedValueFlow(graph));
+  TreeCheckBudget standalone({});
+  const auto expected = IndexLiteralArmInputs(graph, evaluation, standalone);
+  test::Check(standalone.ActiveBytes() > proof.allocated_bytes);
+  const PhasedAvailabilityScope availability(graph, {});
+  test::Check(availability.Bytes() > 0);
+  auto replay = [&](SemanticBudget budget) {
+    TreeCheckBudget shared(budget);
+    test::Check(IndexLiteralArmInputs(graph, evaluation, shared) == expected);
+    test::Check(shared.ActiveBytes() + proof.allocated_bytes == standalone.ActiveBytes());
+    test::Check(shared.Work() + proof.work == standalone.Work() + 1);
+    return SemanticBudget{shared.Bytes(), shared.Work()};
+  };
+  const auto exact = replay({});
+  static_cast<void>(replay(exact));
+  bool exhausted = false;
+  try { static_cast<void>(replay({exact.bytes, exact.work - 1})); }
+  catch (TreeStructureError error) { exhausted = error == TreeStructureError::kWorkLimit; }
+  test::Check(exhausted);
+}
 
 void CheckObjectSearchStorage(const ValueProgram& graph, const EvaluationPlan& evaluation) {
   const auto& object = evaluation.literals->objects.front();
@@ -495,6 +520,7 @@ std::uint64_t Run(abc::ProfileId profile, Shape shape = Shape::kReturn,
   test::Check(std::holds_alternative<EvaluationPlan>(result));
   const auto& evaluation = std::get<EvaluationPlan>(result);
   if (check_object_scratch) CheckObjectSearchStorage(graph, evaluation);
+  if (check_arm_availability) CheckArmAvailability(graph, evaluation);
   if (early_key) {
     const auto read = std::find_if(graph.ops.begin(), graph.ops.end(), [](const auto& op) {
       return std::holds_alternative<ValuePropertyRead>(op.operation);
@@ -851,6 +877,15 @@ std::uint64_t Run(abc::ProfileId profile, Shape shape = Shape::kReturn,
 }
 }  // namespace
 int main(int argc, char** argv) {
+  if (argc == 2 && std::string_view(argv[1]) == "--arm-availability") {
+    check_arm_availability = true;
+    for (const auto shape : {Shape::kArmSelection, Shape::kArmSelectionAlias,
+        Shape::kArmSelectionBarrier, Shape::kArmSelectionDispatch}) {
+      for (const auto copies : {1U, 201U})
+        Run(abc::ProfileId::kDynamic1206, shape, copies, 2);
+    }
+    return 0;
+  }
   if (argc == 2 && std::string_view(argv[1]) == "--object-search-storage") {
     check_object_scratch = true;
     for (const auto copies : {1U, 200U, 201U, 400U, 800U})
