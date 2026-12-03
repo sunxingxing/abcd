@@ -4,6 +4,9 @@
 #include "exception_copy_emission.h"
 #include "loop_step_stages.h"
 #include "for_of_evaluation_plan.h"
+#include <memory>
+#include <span>
+#include <utility>
 namespace abcd::source {
 struct EvaluationPlan;
 struct ForOfEmissionLoop {
@@ -37,6 +40,64 @@ struct ForOfEmissionClose {
   // transfer remains relevant when there are no staged exit copies.
   std::optional<LoopId> enclosing_break;
   bool operator==(const ForOfEmissionClose&) const = default;
+};
+// Keep the original control IDs available to every consumer. Ordinary units
+// have no close payload, so their slot is just the zero index.
+class ForOfEmissionCloses {
+ public:
+  ForOfEmissionCloses() = default;
+  ForOfEmissionCloses(std::size_t units, std::vector<std::uint32_t> lookup,
+      std::vector<ForOfEmissionClose> rows)
+      : units_(units), storage_(rows.empty() ? nullptr :
+            std::make_unique<Storage>(std::move(lookup), std::move(rows))) {}
+  ForOfEmissionCloses(const ForOfEmissionCloses& other)
+      : units_(other.units_), storage_(other.storage_ ? std::make_unique<Storage>(*other.storage_) : nullptr) {}
+  ForOfEmissionCloses& operator=(const ForOfEmissionCloses& other) {
+    ForOfEmissionCloses copy(other);
+    *this = std::move(copy);
+    return *this;
+  }
+  ForOfEmissionCloses(ForOfEmissionCloses&&) noexcept = default;
+  ForOfEmissionCloses& operator=(ForOfEmissionCloses&&) noexcept = default;
+
+  std::size_t size() const { return units_; }
+  static constexpr std::size_t StorageBytes() { return sizeof(Storage); }
+  std::size_t Bytes() const {
+    return storage_ ? StorageBytes() + storage_->lookup.capacity() * sizeof(std::uint32_t) +
+        storage_->rows.capacity() * sizeof(ForOfEmissionClose) : 0;
+  }
+  const ForOfEmissionClose* operator[](std::size_t unit) const {
+    if (!storage_ || unit >= storage_->lookup.size()) return nullptr;
+    const auto row = storage_->lookup[unit];
+    return row && row <= storage_->rows.size() ? &storage_->rows[row - 1] : nullptr;
+  }
+  ForOfEmissionClose* operator[](std::size_t unit) {
+    return const_cast<ForOfEmissionClose*>(std::as_const(*this)[unit]);
+  }
+  std::span<const ForOfEmissionClose> Rows() const {
+    return storage_ ? std::span<const ForOfEmissionClose>(storage_->rows) : std::span<const ForOfEmissionClose>{};
+  }
+
+  ForOfEmissionClose* Place(ControlId unit, std::uint32_t row, ForOfEmissionClose close) {
+    if (!storage_ || unit.value >= storage_->lookup.size() || storage_->lookup[unit.value] ||
+        row >= storage_->rows.size()) return nullptr;
+    storage_->lookup[unit.value] = row + 1;
+    storage_->rows[row] = std::move(close);
+    return &storage_->rows[row];
+  }
+  bool operator==(const ForOfEmissionCloses& other) const {
+    return units_ == other.units_ && bool(storage_) == bool(other.storage_) &&
+        (!storage_ || *storage_ == *other.storage_);
+  }
+
+ private:
+  struct Storage {
+    std::vector<std::uint32_t> lookup;
+    std::vector<ForOfEmissionClose> rows;
+    bool operator==(const Storage&) const = default;
+  };
+  std::size_t units_ = 0;
+  std::unique_ptr<Storage> storage_;
 };
 struct ForOfThrowRoute {
   // The original completion edge starts this private close entry. Absence
@@ -136,7 +197,7 @@ struct ForOfEmissionView {
   ProtocolForwarding forwarding;
   std::vector<ForOfEmissionLoop> loops;
   std::vector<std::optional<std::uint32_t>> wrappers;
-  std::vector<std::optional<ForOfEmissionClose>> closes;
+  ForOfEmissionCloses closes;
   std::vector<ForOfClosePort> ports;
   std::vector<std::uint8_t> close_blocks;
   // Port indexed. CompletionPorts already supplies the qualified routes for

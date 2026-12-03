@@ -39,9 +39,9 @@ bool TraceMarkers(const ExceptionFlow& flow, std::span<CloseFramePhase> routes,
                   const OriginalIterations& iteration, const FunctionTree& tree,
                   std::vector<StmtId>& returns, TreeCheckBudget& budget) {
   if (iteration.closes.size() != iteration.view.closes.size()) return false;
-  const auto exit_count = std::ranges::count_if(iteration.view.closes, [&](const auto& close) {
+  const auto exit_count = std::ranges::count_if(iteration.view.closes.Rows(), [&](const auto& close) {
     budget.Step();
-    return close && close->pending.kind == PendingCompletionKind::kReturn;
+    return close.pending.kind == PendingCompletionKind::kReturn;
   });
   Reserve(returns, exit_count, budget);
   for (std::size_t i = 0; i < iteration.closes.size(); ++i) {

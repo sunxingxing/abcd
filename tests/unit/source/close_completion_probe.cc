@@ -462,9 +462,13 @@ int main(int argc,char**argv) {
         const auto evaluation=Take<ForOfEvaluationPlan>(BuildForOfEvaluationPlan(graph,source),"ark-close-evaluation");
         auto view=Take<ForOfEmissionView>(BuildForOfEmissionView(graph,source,evaluation),"ark-close-view");
         Take<std::uint64_t>(VerifyForOfEmissionView(graph,source,evaluation,view),"ark-close-view-verify");
-        const auto jump=std::ranges::find_if(view.closes,[](const auto& close){return close && close->transfer;});
-        test::Check(jump!=view.closes.end());
-        (*jump)->transfer.reset();
+        ForOfEmissionClose* jump=nullptr;
+        for(std::size_t unit=0;unit<view.closes.size();++unit) {
+          auto* close=view.closes[unit];
+          if(close && close->transfer){jump=close;break;}
+        }
+        test::Check(jump!=nullptr);
+        jump->transfer.reset();
         const auto omitted_transfer=VerifyForOfEmissionView(graph,source,evaluation,view);
         test::Check(std::get<ForOfIterationFailure>(omitted_transfer).kind==ForOfIterationError::kCorrespondence);
         std::cout<<"verified stale advance input\n";
