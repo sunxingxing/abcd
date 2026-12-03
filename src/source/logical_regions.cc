@@ -256,7 +256,8 @@ namespace {
 
 std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& graph, const ControlPlan& control,
     const EvaluationPlan& evaluation, const ModuleEvaluationIndex& modules, TreeCheckBudget& budget,
-    std::span<const JointSelectionUse> joints, ConstructionArmDiscovery construction_mode) {
+    std::span<const JointSelectionUse> joints, ConstructionArmDiscovery construction_mode,
+    std::optional<ValueFlowProof>& availability) {
   std::vector<SelectionRegion> result;
   std::vector<const ConstructionSelection*> published;
   if (construction_mode == ConstructionArmDiscovery::kPublished && !evaluation.construction_selections.empty()) {
@@ -276,6 +277,11 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
   const ReferenceArguments references(graph, evaluation, budget);
   std::optional<LiteralArmIndex> literal_arms;
   std::optional<SelectionArmCoverage> expression_arms;
+  const auto expression_coverage = [&]() -> SelectionArmCoverage& {
+    if (!expression_arms) expression_arms.emplace(graph, evaluation, std::span<const SelectionRegion>{},
+        budget, modules, availability);
+    return *expression_arms;
+  };
   std::optional<ConstructorEventView> constructors;
 
   const auto literal_ends = evaluation.literals ? IndexPhiLiteralEnds(graph, *evaluation.literals, budget) :
@@ -472,8 +478,8 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     // Prove the whole original arm, independently of block layout. PhiTails
     // separately proves the original result occurrence and exit.
     if (selected && part == ArmPart::kWhole && evaluation.operations[selected->value].kind == EvaluationKind::kPhiInput) {
-      if (!expression_arms) expression_arms.emplace(graph, evaluation, std::span<const SelectionRegion>{}, budget);
-      if (expression_arms->Covers(entry, *selected, shared)) return true;
+      auto& coverage = expression_coverage();
+      if (coverage.Covers(entry, *selected, shared)) return true;
     }
     if (!block || !selected || graph.ops[selected->value].block != *block ||
         evaluation.operations[selected->value].kind != EvaluationKind::kPhiInput) return false;
@@ -492,8 +498,8 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     // Check its continuation with the same event ownership as a linear arm,
     // including the definitions and operands of any private literals.
     if (part == ArmPart::kContinuation) {
-      if (!expression_arms) expression_arms.emplace(graph, evaluation, std::span<const SelectionRegion>{}, budget);
-      if (expression_arms->CoversSuffix(entry, *block, *selected, shared)) return true;
+      auto& coverage = expression_coverage();
+      if (coverage.CoversSuffix(entry, *block, *selected, shared)) return true;
     }
     if (!std::holds_alternative<ValueConstruct>(graph.ops[selected->value].operation)) return false;
     // Pay for the view only after old coverage fails. Fresh tree/evaluation
@@ -635,8 +641,8 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     const auto* origin = value ? std::get_if<OpResult>(&graph.values[value->value].origin) : nullptr;
     if (!origin || !graph.values[value->value].domain.IsLanguage()) return {};
     if (!construction_literals[origin->op.value]) {
-      if (!expression_arms) expression_arms.emplace(graph, evaluation, std::span<const SelectionRegion>{}, budget);
-      if (!expression_arms->Covers(entry, origin->op, shared)) {
+      auto& coverage = expression_coverage();
+      if (!coverage.Covers(entry, origin->op, shared)) {
         // The exact arm result can be a pending part of a member argument.
         // Its operand and control events must all become native before the
         // same construction readiness and publication check admits the arm.
@@ -987,12 +993,12 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     // an arm-local result contributes a final expression to this effect proof.
     if (!forwards) roots.push_back(producer->op);
     const auto sequence = std::span<const OpId>(roots).subspan(start);
-    if (!expression_arms) expression_arms.emplace(graph, evaluation, std::span<const SelectionRegion>{}, budget);
-    if (!expression_arms->CoversSequence(arm.entry, sequence)) return false;
+    auto& coverage = expression_coverage();
+    if (!coverage.CoversSequence(arm.entry, sequence)) return false;
     std::size_t next = 0;
     if (!walk([&](OpId id) {
           if (!ordered_event(id)) return true;
-          while (next < sequence.size() && !expression_arms->Owns(sequence[next], id)) ++next;
+          while (next < sequence.size() && !coverage.Owns(sequence[next], id)) ++next;
           return next < sequence.size();
         })) return false;
     if (!forwards) roots.pop_back();
@@ -1178,7 +1184,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
       // A comma prefix precedes the complete scalar test. Reuse the arm
       // ownership census on the existing condition blocks only after an
       // eager argument needs this selection. Never reorder a test operand.
-      if (!expression_arms) expression_arms.emplace(graph, evaluation, std::span<const SelectionRegion>{}, budget);
+      auto& coverage = expression_coverage();
       std::size_t block_at = 0, prefix_at = 0;
       for (std::size_t i = 1; i < condition_count && decision_closed; ++i) {
         const auto test = conditions[i].branch;
@@ -1194,8 +1200,8 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
             for (std::uint32_t j = 0; j < range.op_count; ++j) {
               budget.Step(); const OpId event{range.first_op.value + j};
               if (event == test || graph.ops[event.value].life != ValueLife::kLive || !ordered_event(event)) continue;
-              while (owner < prefix_at && !expression_arms->Owns(condition_prefixes[owner].operation, event)) ++owner;
-              if (owner == prefix_at && !expression_arms->Owns(test, event)) { decision_closed = false; break; }
+              while (owner < prefix_at && !coverage.Owns(condition_prefixes[owner].operation, event)) ++owner;
+              if (owner == prefix_at && !coverage.Owns(test, event)) { decision_closed = false; break; }
             }
           }
           if (!decision_closed || block == graph.ops[test.value].block) break;
@@ -1293,7 +1299,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
             // The ordinary operand forest is indexed once, independently of
             // discovery order. Candidate child selections retain their own
             // proofs above; this census never invents an unsealed phi owner.
-            if (!expression_arms) expression_arms.emplace(graph, evaluation, std::span<const SelectionRegion>{}, budget);
+            auto& coverage = expression_coverage();
             const auto operand = ResolveEvaluationOperand(evaluation, graph.uses[input.value].operand);
             const auto* id = std::get_if<ValueId>(&operand);
             const auto* origin = id ? std::get_if<OpResult>(&graph.values[id->value].origin) : nullptr;
@@ -1303,8 +1309,8 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
             // path() has already bound the selected prefix and the exact
             // phi occurrence read by this suffix. Its own operand forest
             // must cover the continuation, not the earlier selection.
-            return arm.suffix && arm.block ? expression_arms->CoversSuffix(arm.entry, *arm.block, root, shared_entries(arm.entry))
-                : expression_arms->Covers(arm.entry, root, shared_entries(arm.entry));
+            return arm.suffix && arm.block ? coverage.CoversSuffix(arm.entry, *arm.block, root, shared_entries(arm.entry))
+                : coverage.Covers(arm.entry, root, shared_entries(arm.entry));
           };
           if (!proven(yes, *consequent) || !proven(no, *alternate)) continue;
         }
@@ -1425,7 +1431,18 @@ std::vector<SelectionRegion> FindNormalSelectionExpressions(const ValueProgram& 
   }
   budget.Admit(modules->allocated_bytes, 1); budget.Step(modules->work);
   if (joints.empty() && committed_joints) joints = evaluation.joint_selection_uses;
-  auto conditional = FindConditionalExpressions(graph, control, evaluation, *modules, budget, joints, constructions);
+  std::optional<ValueFlowProof> availability;
+  const bool verify_constructions =
+      constructions == ConstructionArmDiscovery::kPublished && !evaluation.construction_selections.empty();
+  const auto before_conditional = budget.ActiveBytes();
+  auto conditional = FindConditionalExpressions(graph, control, evaluation, *modules, budget, joints,
+      constructions, availability);
+  // Discovery publishes selections and may have computed the availability
+  // proof. All of its path, argument and coverage indexes have expired.
+  if (!verify_constructions) availability.reset();
+  const auto retained = SelectionRegionsBytes(conditional, budget) +
+      (availability ? availability->RetainedBytes() : 0);
+  budget.Release(budget.ActiveBytes() - before_conditional - retained);
   std::vector<std::optional<std::size_t>> selected;
   std::vector<OpId> prefix_branches;
   budget.Array(selected, graph.ops.size()); budget.Array(prefix_branches, control.nodes.size());
@@ -1513,8 +1530,8 @@ std::vector<SelectionRegion> FindNormalSelectionExpressions(const ValueProgram& 
   regions.insert(regions.end(), std::make_move_iterator(conditional.begin()), std::make_move_iterator(conditional.end()));
   ProjectSelectionLogicals(graph, control, evaluation, regions, budget, joints);
   BindConstructionPrefixes(graph, control, regions, budget);
-  if (constructions == ConstructionArmDiscovery::kPublished && !evaluation.construction_selections.empty()) {
-    const SelectionArmCoverage coverage(graph, evaluation, regions, budget);
+  if (verify_constructions) {
+    const SelectionArmCoverage coverage(graph, evaluation, regions, budget, *modules, availability);
     const auto owned = IndexOwnedSelectionBranches(evaluation, regions, budget);
     std::size_t found = 0, arms = 0;
     for (const auto& region : regions) {
