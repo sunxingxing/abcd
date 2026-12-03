@@ -23,7 +23,7 @@ std::variant<std::optional<ModuleCapturePrefix>, ModulePrefixError> ModuleCaptur
     if (candidates.size()>budget.work) return Error::kWorkLimit;
     budget.work-=candidates.size();
     if (std::none_of(candidates.begin(),candidates.end(),[](const auto& x){return x.has_value();})) return none();
-    if (file.CheckUnchanged()) return Error::kChanged;
+    if (file.CheckReadConsistency()) return Error::kChanged;
     const auto module=context.ForOwner(file,input.Record()); if (!module) return none();
     auto named=ResolveModuleBindingNames(file,header,*module,{budget.bytes/2,budget.work});
     const auto* slots=std::get_if<ModuleBindingNames>(&named);
@@ -100,7 +100,7 @@ std::variant<std::optional<ModuleCapturePrefix>, ModulePrefixError> ModuleCaptur
       result.prefixes_[i]=prefix;
     }
 
-    if (file.CheckUnchanged()) return Error::kChanged;
+    if (file.CheckReadConsistency()) return Error::kChanged;
     result.work_=initial_work-work;
     result.identity_=input.Identity(); result.method_=input.Method();
     result.instructions_=instructions.data(); result.cells_=input.Proof().locals.cells.data();

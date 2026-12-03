@@ -39,7 +39,7 @@ std::variant<ClassTreeContext, ClassContextFailure> ClassTreeContext::Resolve(
     Require(abc::HasPinnedRuntimeSemantics(header.profile), Error::kProfile);
     Require(IsSourceContract(identity.contract) && identity.profile == header.profile && identity.file_size == header.file_size &&
             identity.abc_version == header.version, Error::kProfile);
-    if (file.Size() != header.file_size || file.CheckUnchanged())
+    if (file.Size() != header.file_size || file.CheckReadConsistency())
       return ClassContextFailure{abc::MetadataError::kFileChanged};
     const auto* occurrence = sites.At(site);
     Require(occurrence != nullptr, Error::kSite);
@@ -115,7 +115,7 @@ std::variant<ClassTreeContext, ClassContextFailure> ClassTreeContext::Resolve(
     // in VerifiedFunction; metadata alone does not authorize their emission.
     Require(frame.parameters >= occurrence->length, Error::kSignature);
     Require(!arity || (frame.parameters == *arity && occurrence->length == *arity), Error::kSignature);
-    if (file.CheckUnchanged()) return ClassContextFailure{abc::MetadataError::kFileChanged};
+    if (file.CheckReadConsistency()) return ClassContextFailure{abc::MetadataError::kFileChanged};
     ClassTreeContext result;
     result.identity_ = identity;
     result.site_ = *occurrence;

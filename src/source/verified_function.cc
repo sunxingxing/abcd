@@ -728,7 +728,7 @@ std::variant<VerifiedFunction, FunctionPrepareFailure> VerifiedFunction::Prepare
     retained.Admit(function->flow->RetainedBytes(), 1);
     retained.Arena(abi->abi.parameters);
     const auto retained_bytes = allowance.bytes - retained.Remaining().bytes;
-    if (file.CheckUnchanged()) throw Error::kFileChanged;
+    if (file.CheckReadConsistency()) throw Error::kFileChanged;
     receipt->stage = SourceStage::kTreeVerified;
     receipt->coverage = Coverage::kIncomplete;  // No printer/publication ran.
     storage->tree = std::move(function->tree); storage->receipt = *receipt;

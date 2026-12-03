@@ -173,7 +173,7 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     const auto& identity = context.Identity();
     Require(IsSourceContract(identity.contract) && identity.profile == header.profile && identity.abc_version == header.version &&
         identity.file_size == header.file_size, Error::kIdentity);
-    Require(file.Size() == header.file_size && !file.CheckUnchanged(), Error::kChanged);
+    Require(file.Size() == header.file_size && !file.CheckReadConsistency(), Error::kChanged);
     const auto position = context.Position().value;
     Require(position < index.methods.size() && index.methods[position].offset == context.Target() &&
         index.methods[position].code.has_value(), Error::kMethod);
@@ -609,7 +609,7 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
       states = std::get<analysis::ModuleInitialization>(std::move(creations));
       admit(states.allocated_bytes, 1); step(states.work);
     }
-    Require(!file.CheckUnchanged(), Error::kChanged);
+    Require(!file.CheckReadConsistency(), Error::kChanged);
     if (phases.ForOfInput()) {
       // The sealed protocol owns the identical working body already used by
       // Body(). An independently normalized original snapshot remains owned.

@@ -37,7 +37,7 @@ std::variant<CellNameStorage, TreeConstantError, abc::MetadataError> ResolveCell
   try {
     Quota quota(budget); std::vector<Site> sites;
     if (graph.ops.size() >= UINT32_MAX) return Error::kResourceLimit;
-    if (file.CheckUnchanged()) return abc::MetadataError::kFileChanged;
+    if (file.CheckReadConsistency()) return abc::MetadataError::kFileChanged;
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       quota.Step(); const auto& op = graph.ops[i];
       const auto* push = std::get_if<analysis::ValueEnvironmentPush>(&op.operation);
@@ -98,7 +98,7 @@ std::variant<CellNameStorage, TreeConstantError, abc::MetadataError> ResolveCell
     std::sort(hints.begin(), hints.end(), [&](const auto& a, const auto& b) {
       quota.Step(); return std::pair{a.allocation.value,a.slot.value} < std::pair{b.allocation.value,b.slot.value};
     });
-    if (file.CheckUnchanged()) return abc::MetadataError::kFileChanged;
+    if (file.CheckReadConsistency()) return abc::MetadataError::kFileChanged;
     // Scratch is gone on return; output vectors and name payloads remain owned.
     quota.left.bytes += sites.capacity() * sizeof(Site);
     return CellNameStorage{budget.bytes - quota.left.bytes, budget.work - quota.left.work};

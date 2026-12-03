@@ -296,6 +296,11 @@ int Export(const std::filesystem::path& input,
   const auto* owned = std::get_if<std::unique_ptr<corpus::AbcFile>>(&opened);
   if (!owned) return Fail(ExportError::kOpen);
   const auto& file = **owned;
+  // The measured shared-input configuration in big-abc-time-audit.md.
+  // This bounds an optional cache once per file. Larger inputs still stream.
+  constexpr std::size_t kSharedInputBytes = 128 * 1024 * 1024;
+  if (const auto error = (*owned)->PrepareSnapshot(kSharedInputBytes))
+    return Fail(*error == corpus::FileError::kChanged ? ExportError::kChanged : ExportError::kRead);
   const auto fingerprint = file.Fingerprint();
   const auto* hash = std::get_if<corpus::FileFingerprint>(&fingerprint);
   if (!hash) return Fail(ExportError::kHash);

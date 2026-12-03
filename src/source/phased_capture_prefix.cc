@@ -38,7 +38,7 @@ std::variant<PhasedCapturePrefixes, ModulePrefixError> BuildPhasedCapturePrefixe
       budget.bytes -= values.capacity() * sizeof(T);
       step(count);
     };
-    if (file.CheckUnchanged()) return Error::kChanged;
+    if (file.CheckReadConsistency()) return Error::kChanged;
     std::size_t module_slots = 0;
     if (modules && input.IsModuleEntry() &&
         (attr->kind == abc::FunctionKind::kNone || attr->kind == abc::FunctionKind::kBaseConstructor) &&
@@ -159,7 +159,7 @@ std::variant<PhasedCapturePrefixes, ModulePrefixError> BuildPhasedCapturePrefixe
       result.initializations[candidate.cell.value] = LocalAccessPlan::UnexposedInitialization{
           *locals.plan.allocations[owner], candidate.store};
     }
-    if (file.CheckUnchanged()) return Error::kChanged;
+    if (file.CheckReadConsistency()) return Error::kChanged;
     result.bytes = result.initializations.capacity() * sizeof(decltype(result.initializations)::value_type);
     result.work = initial_work - budget.work;
     return result;

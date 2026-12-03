@@ -166,7 +166,7 @@ BodyResult DecodeBody(const corpus::AbcFile& file, ProfileId profile,
                       bool (*visit)(void*, const BodyInstruction&, std::size_t,
                                     std::size_t&) = nullptr) {
   if (!DynamicProfile(profile)) return Failure(BodyError::kUnsupportedProfile);
-  if (const auto error = file.CheckUnchanged()) return FileFailure(*error);
+  if (const auto error = file.CheckReadConsistency()) return FileFailure(*error);
   if (const auto error = CheckPrefix(file, code)) return *error;
   if (code.instruction_bytes == 0) return Failure(BodyError::kEmptyBody);
   std::size_t live = 0;
@@ -247,7 +247,7 @@ BodyResult DecodeBody(const corpus::AbcFile& file, ProfileId profile,
           DecodeExceptions(file, code, boundaries, visit ? nullptr : &body,
                            &live, budget.bytes))
     return *error;
-  if (const auto error = file.CheckUnchanged()) return FileFailure(*error);
+  if (const auto error = file.CheckReadConsistency()) return FileFailure(*error);
   return body;
 }
 }  // namespace

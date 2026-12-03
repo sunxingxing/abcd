@@ -451,7 +451,7 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
     const auto arena = [&]<class T>(const std::vector<T>& values) { admit(values.capacity(), sizeof(T)); };
     if (!IsSourceContract(identity.contract) || identity.profile != header.profile || identity.abc_version != header.version ||
         identity.file_size != header.file_size) throw Error::kIdentity;
-    if (file.Size() != header.file_size || file.CheckUnchanged()) throw Error::kChanged;
+    if (file.Size() != header.file_size || file.CheckReadConsistency()) throw Error::kChanged;
     if (position.value >= index.methods.size() || !index.methods[position.value].code) throw Error::kMethod;
     const auto& method = index.methods[position.value];
     admit(1, sizeof(FileFunction));
@@ -699,7 +699,7 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
       admit(1,sizeof(RecordPrefixGap));
       gap = std::make_unique<RecordPrefixGap>(std::move(*prefix));
     }
-    if (file.CheckUnchanged()) throw Error::kChanged;
+    if (file.CheckReadConsistency()) throw Error::kChanged;
     return FileFunction{std::move(body), frame, std::move(input), std::move(values),
         budget.bytes - bytes, std::move(module_reads), {}, std::move(cleanup), {}, {}, std::move(gap)};
   } catch (TreeStructureError error) {
@@ -725,7 +725,7 @@ ReadClassPrivateInstallations(const corpus::AbcFile& file, const abc::Header& he
   if (!position || position->value >= index.methods.size()) return Error::kInput;
   const auto& method = index.methods[position->value];
   if (method.offset != input.Method() || method.owner_offset != input.Record() ||
-      file.CheckUnchanged()) return Error::kInput;
+      file.CheckReadConsistency()) return Error::kInput;
   try {
     TreeCheckBudget checked(budget);
     auto result = std::allocate_shared<ClassPrivateInstallations>(
@@ -775,7 +775,7 @@ ReadClassPrivateInstallations(const corpus::AbcFile& file, const abc::Header& he
       checked.Step();
       return a.Creation() < b.Creation();
     });
-    if (file.CheckUnchanged()) return Error::kInput;
+    if (file.CheckReadConsistency()) return Error::kInput;
     result->allocated_bytes = checked.ActiveBytes();
     result->work = checked.Work();
     return std::shared_ptr<const ClassPrivateInstallations>(std::move(result));

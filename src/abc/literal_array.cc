@@ -80,7 +80,7 @@ LiteralResult ReadLiteralArray(const corpus::AbcFile& file,
   if (header.kind != AbcKind::kDynamic || !Supported(header.profile) ||
       !std::holds_alternative<DynamicLayout>(header.layout))
     return fail(LiteralError::kUnsupportedProfile);
-  if (header.file_size != file.Size() || file.CheckUnchanged())
+  if (header.file_size != file.Size() || file.CheckReadConsistency())
     return fail(LiteralError::kFileChanged);
   if (offset.value < kDynamicHeaderSize || offset.value >= header.file_size)
     return fail(LiteralError::kReference);
@@ -127,7 +127,7 @@ LiteralResult ReadLiteralArray(const corpus::AbcFile& file,
       array.entries.push_back(entry);
     }
     array.end.value = cursor.Position();
-    if (file.CheckUnchanged()) return fail(LiteralError::kFileChanged);
+    if (file.CheckReadConsistency()) return fail(LiteralError::kFileChanged);
     return array;
   } catch (const std::bad_alloc&) {
     return fail(LiteralError::kResourceLimit);

@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include <cstring>
 #include <iterator>
 #include <memory>
 #include <string>
@@ -95,10 +96,25 @@ std::uint64_t AbcFile::Size() const {
   return static_cast<std::uint64_t>(stamp_.st_size);
 }
 
+std::optional<FileError> AbcFile::PrepareSnapshot(std::size_t max_bytes) {
+  if (snapshot_ || !Size() || Size() > max_bytes) return std::nullopt;
+  if (const auto error = CheckUnchanged()) return error;
+  const auto size = static_cast<std::size_t>(Size());
+  auto snapshot = std::make_unique_for_overwrite<std::uint8_t[]>(size);
+  if (const auto error = ReadAt(0, std::span(snapshot.get(), size))) return error;
+  if (const auto error = CheckUnchanged()) return error;
+  snapshot_ = std::move(snapshot);
+  return std::nullopt;
+}
+
 std::optional<FileError> AbcFile::ReadAt(std::uint64_t offset,
                                          std::span<std::uint8_t> bytes) const {
   if (offset > Size() || bytes.size() > Size() - offset) {
     return FileError::kBounds;
+  }
+  if (snapshot_) {
+    if (!bytes.empty()) std::memcpy(bytes.data(), snapshot_.get() + offset, bytes.size());
+    return std::nullopt;
   }
   while (!bytes.empty()) {
     const auto count =
@@ -141,8 +157,14 @@ std::variant<FileFingerprint, FileError> AbcFile::Fingerprint() const {
   for (std::uint64_t offset = 0; offset < result.size;) {
     const auto count = static_cast<std::size_t>(
         std::min<std::uint64_t>(buffer.size(), result.size - offset));
-    auto chunk = std::span(buffer).first(count);
-    if (const auto error = ReadAt(offset, chunk)) return *error;
+    std::span<const std::uint8_t> chunk;
+    if (snapshot_) {
+      chunk = {snapshot_.get() + offset, count};
+    } else {
+      auto target = std::span(buffer).first(count);
+      if (const auto error = ReadAt(offset, target)) return *error;
+      chunk = target;
+    }
     if (EVP_DigestUpdate(digest.get(), chunk.data(), chunk.size()) != 1) {
       return FileError::kHash;
     }

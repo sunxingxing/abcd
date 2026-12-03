@@ -58,7 +58,7 @@ std::variant<ModuleEnclosure, ModuleEnclosureError> ModuleEnclosure::Build(
     Require(Matches(identity, header) && file.Size() == identity.file_size, Error::kIdentity);
     const auto module = context.ForOwner(file, context.record());
     Require(module != nullptr, Error::kMissingModule);
-    Require(!file.CheckUnchanged(), Error::kFileChanged);
+    Require(!file.CheckReadConsistency(), Error::kFileChanged);
     ModuleEnclosure result(context, identity, owner, module->imports);
     if(const auto* flags=context.Attributes(file,context.record());flags&&flags->shared.value_or(false)) {
       budget.Step(module->request_phases.size()+1);
@@ -112,7 +112,7 @@ std::variant<ModuleEnclosure, ModuleEnclosureError> ModuleEnclosure::Build(
     std::sort(result.sorted_.begin(), result.sorted_.end(), [&](auto a, auto b) { return budget.Less(a, b); });
     for (std::size_t i = 1; i < result.sorted_.size(); ++i)
       Require(!budget.Equal(result.sorted_[i - 1], result.sorted_[i]), Error::kDuplicate);
-    Require(!file.CheckUnchanged(), Error::kFileChanged);
+    Require(!file.CheckReadConsistency(), Error::kFileChanged);
     result.allocated_bytes_ = allowance.bytes - budget.remaining.bytes;
     result.work_ = allowance.work - budget.remaining.work;
     if (names) *names = std::move(*bindings);
@@ -125,7 +125,7 @@ std::variant<ModuleEnclosure, ModuleEnclosureError> ModuleEnclosure::Build(
 ModuleImportResult ModuleEnclosure::WriteImports(const corpus::AbcFile& file,
     const abc::Header& header, std::ostream& output) const {
   const auto module = context_.ForOwner(file, context_.record());
-  if (!module || !Matches(identity_, header) || file.CheckUnchanged())
+  if (!module || !Matches(identity_, header) || file.CheckReadConsistency())
     return ModuleImportFailure{ModuleImportError::kString, context_.record(), {}};
   std::size_t prefix=0;
   if(shared_) {

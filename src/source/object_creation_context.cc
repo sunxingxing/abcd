@@ -194,7 +194,7 @@ CreationTreeContext::ResolveObjectMembers(
       step();
       require(result.members[i - 1].creation != result.members[i].creation);
     }
-    if (file.CheckUnchanged())
+    if (file.CheckReadConsistency())
       return CreationContextFailure{abc::MetadataError::kFileChanged};
     result.allocated_bytes = initial.bytes - budget.bytes;
     result.work = initial.work - budget.work;

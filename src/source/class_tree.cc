@@ -347,7 +347,7 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassLayout(
     std::uint64_t layout_work=0;
     if(const auto error=VerifySendableClass(tree,false,budget,&layout_work))throw ClassTreeFailure{LocateSendable(*error,creator,operation)};
     step(layout_work);
-    if (file.CheckUnchanged()) return ClassTreeFailure{abc::MetadataError::kFileChanged};
+    if (file.CheckReadConsistency()) return ClassTreeFailure{abc::MetadataError::kFileChanged};
     tree.allocated_bytes = initial.bytes - budget.bytes; tree.work = initial.work - budget.work;
     return tree;
   } catch (const ClassTreeFailure& failure) { return failure; }
@@ -1010,7 +1010,7 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
     }
     if (private_class && !tree.instance_fields) throw ClassTreeFailure{Error::kCreation};
     if (prepared_body != bodies.size()) throw ClassTreeFailure{Error::kMember};
-    if (file.CheckUnchanged()) return ClassTreeFailure{abc::MetadataError::kFileChanged};
+    if (file.CheckReadConsistency()) return ClassTreeFailure{abc::MetadataError::kFileChanged};
     tree.initializer = std::move(fields);
     if(tree.sendable) {
       auto types=PrepareSendableTypes(tree,budget);

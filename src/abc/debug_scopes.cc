@@ -216,7 +216,7 @@ DebugScopeResult ReadDebugScopes(const corpus::AbcFile& file,
       !std::holds_alternative<DynamicLayout>(header.layout))
     return DebugScopeFailure{debug.line_program,
                              MetadataError::kUnsupportedProfile};
-  if (header.file_size != file.Size() || file.CheckUnchanged())
+  if (header.file_size != file.Size() || file.CheckReadConsistency())
     return DebugScopeFailure{debug.line_program, MetadataError::kFileChanged};
   if (debug.line_program.value < kDynamicHeaderSize ||
       debug.line_program.value >= header.file_size ||
@@ -227,7 +227,7 @@ DebugScopeResult ReadDebugScopes(const corpus::AbcFile& file,
   ScopeReader reader(file, header, debug, code_bytes, budget);
   try {
     auto scopes = reader.Read();
-    if (file.CheckUnchanged())
+    if (file.CheckReadConsistency())
       return DebugScopeFailure{debug.line_program, MetadataError::kFileChanged};
     return scopes;
   } catch (const DebugScopeFailure& failure) {

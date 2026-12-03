@@ -45,7 +45,7 @@ StringResult ReadStringEntity(const corpus::AbcFile& file, const Header& header,
   if (header.kind != AbcKind::kDynamic || !SupportsStrings(header.profile) ||
       !std::holds_alternative<DynamicLayout>(header.layout))
     return MetadataError::kUnsupportedProfile;
-  if (file.Size() != header.file_size || file.CheckUnchanged())
+  if (file.Size() != header.file_size || file.CheckReadConsistency())
     return MetadataError::kFileChanged;
   if (offset.value < kDynamicHeaderSize || offset.value >= header.file_size)
     return MetadataError::kReference;
@@ -88,7 +88,7 @@ StringResult ReadStringEntity(const corpus::AbcFile& file, const Header& header,
                                               (scalar & kSurrogateMask)));
       }
     }
-    if (file.CheckUnchanged()) return MetadataError::kFileChanged;
+    if (file.CheckReadConsistency()) return MetadataError::kFileChanged;
     return value;
   } catch (const std::bad_alloc&) {
     return MetadataError::kResourceLimit;

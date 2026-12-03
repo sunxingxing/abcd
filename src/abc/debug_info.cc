@@ -37,7 +37,7 @@ DebugResult ReadDebugInfo(const corpus::AbcFile& file, const Header& header,
   const auto* layout = std::get_if<DynamicLayout>(&header.layout);
   if (!layout || header.kind != AbcKind::kDynamic || !Supported(header.profile))
     return MetadataError::kUnsupportedProfile;
-  if (header.file_size != file.Size() || file.CheckUnchanged())
+  if (header.file_size != file.Size() || file.CheckReadConsistency())
     return MetadataError::kFileChanged;
   try {
     // runtime_core 3e147bb, DebugInfoDataAccessor: parameter offsets are plain
@@ -81,7 +81,7 @@ DebugResult ReadDebugInfo(const corpus::AbcFile& file, const Header& header,
                          header.file_size);
     info.line_program = {Take(index.U32())};
     CheckReference(info.line_program.value, header.file_size);
-    if (file.CheckUnchanged()) return MetadataError::kFileChanged;
+    if (file.CheckReadConsistency()) return MetadataError::kFileChanged;
     return info;
   } catch (MetadataError error) {
     return error;

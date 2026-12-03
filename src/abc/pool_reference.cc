@@ -34,7 +34,7 @@ std::variant<PoolReference, MetadataError> ResolvePoolReference(
       !std::holds_alternative<DynamicLayout>(header.layout) ||
       !UsesRegionalPool(header.profile))
     return MetadataError::kUnsupportedProfile;
-  if (file.Size() != header.file_size || file.CheckUnchanged())
+  if (file.Size() != header.file_size || file.CheckReadConsistency())
     return MetadataError::kFileChanged;
   switch (kind) {
     case PoolEntityKind::kMethod:
@@ -67,7 +67,7 @@ std::variant<PoolReference, MetadataError> ResolvePoolReference(
   const auto offset = std::get<std::uint32_t>(reader.ReadU32Le());
   if (offset < kDynamicHeaderSize || offset >= header.file_size)
     return MetadataError::kReference;
-  if (file.CheckUnchanged()) return MetadataError::kFileChanged;
+  if (file.CheckReadConsistency()) return MetadataError::kFileChanged;
   return PoolReference{kind, {offset}};
 }
 

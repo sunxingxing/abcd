@@ -34,7 +34,7 @@ std::optional<CreationSiteInstructions> CreationSiteInstructions::Collect(
     const abc::MetadataIndex& index, SemanticBudget budget) {
   try {
     if (header.kind != abc::AbcKind::kDynamic || !std::holds_alternative<abc::DynamicLayout>(header.layout) ||
-        file.Size() != header.file_size || file.CheckUnchanged()) return {};
+        file.Size() != header.file_size || file.CheckReadConsistency()) return {};
 
     CreationSiteInstructions result(file, header, index);
     const auto charge = [&](std::size_t count, std::size_t width) {
@@ -107,7 +107,7 @@ std::optional<CreationSiteInstructions> CreationSiteInstructions::Collect(
       if (!result.instruction_counts_.empty())
         result.instruction_counts_[&method - index.methods.data()] = instruction_count;
     }
-    if (file.CheckUnchanged()) return {};
+    if (file.CheckReadConsistency()) return {};
     return result;
   } catch (const std::bad_alloc&) {
     return {};

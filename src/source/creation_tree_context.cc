@@ -22,7 +22,7 @@ std::variant<CreationTreeContext, CreationContextFailure> CreationTreeContext::R
     Require(abc::HasPinnedRuntimeSemantics(header.profile), Error::kProfile);
     Require(IsSourceContract(identity.contract) && identity.profile == header.profile && identity.abc_version == header.version &&
         identity.file_size == header.file_size, Error::kProfile);
-    if (file.Size() != header.file_size || file.CheckUnchanged())
+    if (file.Size() != header.file_size || file.CheckReadConsistency())
       return CreationContextFailure{abc::MetadataError::kFileChanged};
     const auto* occurrence = sites.At(site);
     Require(occurrence != nullptr, Error::kSite);
@@ -150,7 +150,7 @@ std::variant<CreationTreeContext, CreationContextFailure> CreationTreeContext::R
     if (const auto* error = std::get_if<abc::FrameError>(&frame)) return CreationContextFailure{*error};
     result.frame_ = std::get<abc::FrameLayout>(frame);
     Require(result.frame_.parameters >= creation.length.value, Error::kSignature);
-    if (file.CheckUnchanged()) return CreationContextFailure{abc::MetadataError::kFileChanged};
+    if (file.CheckReadConsistency()) return CreationContextFailure{abc::MetadataError::kFileChanged};
     result.identity_ = identity; result.site_ = *occurrence;
     result.callable_ = callable; result.work_ = method.name.size() + 1 + (concurrent?concurrent->work:0);
     result.concurrent_=std::move(concurrent);
