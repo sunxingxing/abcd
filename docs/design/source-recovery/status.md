@@ -5,6 +5,31 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内第 20 个动态 ABC · switch 后的实参选值（2026-12-04）
+
+- `2311283/y24` 和 `2700482/v96` 完整恢复。若另一个二路选值属于已查找
+  成员的实参、汇入原 Phi，且独立于触发 switch 回退的冲突，它仍由普通
+  决策规划。后续复用原成员引用的顺序证明。
+  [共性审计](shape-restrictions-audit.md#2026-12-04-switch-之后的成员实参选值)。
+- [7 项定向 CTest](../../../artifacts/decompile/repo-order-after-ease-function/y24-final-ctest.log)
+  全通过。SDK O0/O2 共 3,840 组独立 Node 行为对照，覆盖前置 case 贯穿、
+  连续 switch、实参 getter 替换目标方法、嵌套实参和异常。既有默认边测试
+  仍验证原来的隐式 default 及其 Phi 写入。
+- [8 worker 整文件](../../../artifacts/decompile/repo-order-after-ease-function/y24-compare-17d18368edaa52caed0653505387e5c2.log)
+  的 3,205 条记录现为 3,079 完整、125 仅结构、1 拒绝。此前 3,077 份
+  源码及其位置映射、全部声明和元数据逐字节一致。单轮墙钟 6.936 → 7.132 秒，
+  峰值 RSS 194,314,240 → 196,083,712 字节。源码投影 105,461 → 105,555，
+  求值计划 71,900、控制规划 83,354、关闭求解 490、完成端口求解 40 次一致。
+  [两条恢复记录的选区](../../../artifacts/decompile/repo-order-after-ease-function/y24-selected.log)
+  复现了全部 94 次新增投影。
+- [8 worker modules.abc 整包](../../../artifacts/decompile/repo-order-after-ease-function/y24-compare-modules.log)
+  的 13,965 份源码及位置映射、全部声明和元数据逐字节一致。源码投影
+  618,532、关闭求解 6,235、完成端口求解 488 次一致。墙钟 54.785 → 53.173
+  秒，峰值 RSS 585,940,992 → 606,273,536 字节。
+- 下一条为 `3227210/h39`，方法 `3227428` 在 PC 522 要使用 PC 56
+  保存的成员引用，之间包含对象字段构造和多段求值。继续追踪其原始实参归属。
+  [原始指令](../../../artifacts/decompile/repo-order-after-ease-function/h39-3227428-instructions.jsonl)。
+
 ## 仓内第 20 个动态 ABC · 捕获参数的默认对象（2026-12-04）
 
 - `1316461/u52`、`1429144/i60` 和 `1431921/k60` 完整恢复。捕获参数

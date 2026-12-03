@@ -1,0 +1,98 @@
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {pathToFileURL} from 'node:url';
+
+const [engine, compiler] = process.argv.slice(2);
+const dispatch = `switch (mode) {
+  case 1: hooks.first();
+  case 2: hooks.second();
+  case 3: hooks.third(); break;
+}`;
+const cases = {
+  nullish: `${dispatch} return hooks.finish(input.key ?? input.fallback);`,
+  separateSwitch: `${dispatch}
+    switch (input.tag) {
+      case 1: hooks.first();
+      case 2: hooks.third(); break;
+    }
+    return hooks.finish(input.key ?? input.fallback);`,
+  nestedArgument: `${dispatch} return hooks.finish(Number(input.key ?? input.fallback));`,
+  conditional: `${dispatch} return hooks.finish(input.pick ? input.key : input.fallback);`,
+};
+
+function observe(module, mode, tag, value, fail) {
+  const trace = [];
+  const failure = new Error('observable failure');
+  const tick = (step, value) => {
+    trace.push(step);
+    if (step === fail) throw failure;
+    return value;
+  };
+  const hooks = {};
+  for (const name of ['first', 'second', 'third'])
+    hooks[name] = function() {
+      assert.equal(this, hooks);
+      tick(name);
+    };
+  Object.defineProperty(hooks, 'finish', {
+    configurable: true,
+    get() {
+      tick('lookup finish');
+      return function(value) {
+        assert.equal(this, hooks);
+        return tick('call original finish', value);
+      };
+    },
+  });
+  const input = {
+    get tag() { return tick('tag', tag); },
+    get pick() { return tick('pick', tag === 1); },
+    get key() {
+      Object.defineProperty(hooks, 'finish', {value() { return tick('call replacement', 99); }});
+      return tick('key', value);
+    },
+    get fallback() { return tick('fallback', 'missing'); },
+  };
+  try {
+    return {result: module.take(mode, input, hooks), trace};
+  } catch (error) {
+    assert.equal(error, failure);
+    return {threw: true, trace};
+  }
+}
+
+const scratch = mkdtempSync(join(tmpdir(), 'abcd-switch-suffix-reference-'));
+try {
+  let scenarios = 0;
+  for (const [name, body] of Object.entries(cases)) {
+    const source = `export function take(mode, input, hooks) { ${body} }`;
+    const original = await import('data:text/javascript,' + encodeURIComponent(source));
+    const input = join(scratch, name + '.js');
+    writeFileSync(input, source);
+    for (const level of [0, 2]) {
+      const destination = join(scratch, name + '-O' + level);
+      const abc = destination + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, destination, '--debug-artifacts', '--workers', '8']);
+      const {records} = JSON.parse(readFileSync(join(destination, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${name}/O${level}: ${JSON.stringify(record?.source_failure)}`);
+      const path = join(destination, record.source);
+      assert.match(readFileSync(path, 'utf8'), /switch\s*\(/);
+      const actual = await import(pathToFileURL(path));
+      for (const mode of [0, 1, 2, 3]) for (const tag of [0, 1, 2])
+        for (const value of [undefined, null, 0, false, '']) for (const fail of
+          ['', 'first', 'second', 'third', 'lookup finish', 'key', 'fallback', 'call original finish']) {
+          assert.deepEqual(observe(actual, mode, tag, value, fail), observe(original, mode, tag, value, fail));
+          ++scenarios;
+        }
+    }
+  }
+  console.log(`${scenarios} switch/argument differential scenarios`);
+} finally {
+  rmSync(scratch, {recursive: true, force: true});
+}
