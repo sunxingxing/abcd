@@ -24,6 +24,11 @@ template<class T> void CollectFailureCauses(const T& error, FailureCauseChain& o
   } else if constexpr (std::is_enum_v<T>) {
     AppendFailureCause(out, error);
   } else if constexpr (std::is_same_v<T, std::monostate>) {
+  } else if constexpr (std::is_same_v<T, ClassKeyPlacementFailure>) {
+    const auto checks = error.placement;
+    if (checks.heritage_order) AppendFailureCause(out, ClassKeyPlacementError::kHeritageOrder);
+    if (checks.static_installation_order) AppendFailureCause(out, ClassKeyPlacementError::kStaticInstallationOrder);
+    if (checks.shared_accessor_conversion) AppendFailureCause(out, ClassKeyPlacementError::kSharedAccessorConversion);
   } else if constexpr (requires { std::variant_size<T>::value; }) {
     std::visit([&](const auto& nested) { CollectFailureCauses(nested, out); }, error);
   } else {

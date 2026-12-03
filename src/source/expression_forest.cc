@@ -65,7 +65,7 @@ class ForestBuilder {
   ExpressionForest Build() {
     if (!evaluation_.class_projection.key_evaluations.empty()) {
       TreeCheckBudget checked({bytes_, work_});
-      class_keys_.emplace(graph_, evaluation_, checked);
+      class_keys_.emplace(graph_, evaluation_, checked, ClassKeyDiagnostics::kRetain);
       Admit(checked.Bytes(), 1);
       Step(checked.Work());
     }
@@ -591,7 +591,20 @@ class ForestBuilder {
         lower();
         StageResult(operation);
       } catch (Error error) {
-        if (!partial || error != Error::kUnsupportedOperation) throw;
+        if (error != Error::kUnsupportedOperation) throw;
+        if (!partial) {
+          if (class_keys_) {
+            const auto& op = graph_.ops[i].operation;
+            const auto* unary = std::get_if<analysis::ValueUnary>(&op);
+            if ((unary && unary->op == analysis::UnaryOperator::kToPropertyKey) ||
+                std::holds_alternative<analysis::ValueDefineAccessor>(op) ||
+                std::holds_alternative<analysis::ValueComputedOwnWrite>(op)) {
+              if (const auto* placement = class_keys_->Refusal(operation, work_))
+                throw ExpressionFailure{error, ClassKeyPlacementFailure{operation, *placement}};
+            }
+          }
+          throw;
+        }
         // Roll back the entire unfinished inline expression, not just its last
         // opcode. Retain only roots whose operands have all been consumed.
         forest_.expressions.resize(boundary.expressions);

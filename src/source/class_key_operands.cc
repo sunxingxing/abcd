@@ -4,14 +4,14 @@
 
 namespace abcd::source {
 ClassKeyOperands::ClassKeyOperands(const analysis::ValueProgram& graph, const EvaluationPlan& plan,
-                                   TreeCheckBudget& budget) {
+                                   TreeCheckBudget& budget, ClassKeyDiagnostics diagnostics) {
   using namespace analysis;
   keys_ = plan.class_projection.key_evaluations;
   if (keys_.empty() || plan.flow != EvaluationFlow::kNormal) return;
   budget.Array(ranges_, graph.ops.size());
   budget.Array(conversions_, graph.ops.size());
-  budget.Array(definitions_, graph.ops.size());
-  const auto safe_install = [&](const ClassKeyEvaluation& key) {
+  budget.Array(placements_, graph.ops.size());
+  const auto check_install = [&](const ClassKeyEvaluation& key, ClassKeyPlacement& placement) {
     const auto& sites = plan.class_definitions;
     const auto site = std::lower_bound(sites.begin(), sites.end(), key.definition,
         [&](const auto& entry, OpId wanted) { budget.Step(); return entry.definition < wanted; });
@@ -19,16 +19,19 @@ ClassKeyOperands::ClassKeyOperands(const analysis::ValueProgram& graph, const Ev
     // A pair installed by one instruction has one key evaluation. Native
     // get/set syntax needs an additional stable key binding to emit that pair.
     if (const auto* accessor = std::get_if<AccessorDefinition>(&site->members);
-        accessor && accessor->getter && accessor->setter) return false;
-    if (site->prototype) return true;
+        accessor && accessor->getter && accessor->setter) {
+      placement.shared_accessor_conversion = true;
+      return;
+    }
+    if (site->prototype) return;
     // An unproven static key can be "prototype". Ark precomputes *all* keys
     // before that installation throws, so source may not interleave the two.
     const auto& input = graph.uses[key.input.value].operand;
     if (const auto* value = std::get_if<ValueId>(&input)) {
       const auto domain = graph.values[value->value].domain;
-      return domain.IsNumber() || domain.IsZeroOrOnePrimitive();
+      placement.static_installation_order |= !(domain.IsNumber() || domain.IsZeroOrOnePrimitive());
     }
-    return true; // Literal operands here are numbers or primitive tags.
+    // Literal operands here are numbers or primitive tags.
   };
   for (std::size_t begin = 0; begin < keys_.size();) {
     budget.Step();
@@ -38,22 +41,40 @@ ClassKeyOperands::ClassKeyOperands(const analysis::ValueProgram& graph, const Ev
     const auto* base = std::get_if<ValueId>(&heritage);
     // Validate heritage before native computed keys only when that step is
     // unobservable. Unknown superclass validation and proxy reads can throw.
-    bool valid = base ? graph.values[base->value].domain == ValueKinds::Hole() :
+    const bool safe_heritage = base ? graph.values[base->value].domain == ValueKinds::Hole() :
         (std::get_if<SpecialValue>(&heritage) && std::get<SpecialValue>(heritage) == SpecialValue::kNull);
+    ClassKeyPlacement placement{.heritage_order = !safe_heritage};
     auto end = begin;
     do {
-      budget.Step(); valid &= safe_install(keys_[end++]);
+      budget.Step(); check_install(keys_[end++], placement);
     } while (end < keys_.size() && keys_[end].creation == creation);
-    if (valid) {
+    if (!placement.Refused()) {
       ranges_[creation.value] = {begin, end - begin};
       for (auto i = begin; i < end; ++i) {
         budget.Step();
         const auto& key = keys_[i];
         conversions_[key.conversion.value] = &key;
-        definitions_[key.definition.value] = 1;
+        placements_[key.definition.value].definition = true;
       }
+    } else if (diagnostics == ClassKeyDiagnostics::kRetain) {
+      // The complete group must retain its common precomputation order. Keep
+      // its known reasons on the class creation in the existing byte column.
+      placements_[creation.value] = placement;
     }
     begin = end;
   }
+}
+
+const ClassKeyPlacement* ClassKeyOperands::Refusal(analysis::OpId operation, std::uint64_t work) const {
+  if (placements_.empty()) return nullptr;
+  // Only a failed expression uses this bounded lookup. Borrow the existing
+  // proofs; no second index or admission work is needed on the normal path.
+  const auto searched = keys_.first(std::min<std::uint64_t>(keys_.size(), work));
+  for (const auto& key : searched) {
+    if (key.conversion != operation && key.definition != operation) continue;
+    const auto& placement = placements_[key.creation.value];
+    return placement.Refused() ? &placement : nullptr;
+  }
+  return nullptr;
 }
 }  // namespace abcd::source

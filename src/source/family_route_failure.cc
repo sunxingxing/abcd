@@ -32,7 +32,8 @@ template<class T> RouteFailure Project(const T& error, ValueRouteError stage) {
     return result;
   }
   else if constexpr (std::is_enum_v<T>) return {Classify(error), stage, {}};
-  else if constexpr (std::is_same_v<T, std::monostate>) return {RouteFailureClass::kUnproved, stage, {}};
+  else if constexpr (std::is_same_v<T, std::monostate> || std::is_same_v<T, ClassKeyPlacementFailure>)
+    return {RouteFailureClass::kUnproved, stage, {}};
   else if constexpr (requires { std::variant_size<T>::value; }) {
     return std::visit([&](const auto& nested) { return Project(nested, stage); }, error);
   } else {

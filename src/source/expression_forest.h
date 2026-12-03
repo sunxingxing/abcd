@@ -1,6 +1,7 @@
 #ifndef ABCD_SOURCE_EXPRESSION_FOREST_H_
 #define ABCD_SOURCE_EXPRESSION_FOREST_H_
 
+#include "class_key_failure.h"
 #include "binding_plan.h"
 #include "logical_regions.h"
 #include "call_plan.h"
@@ -67,13 +68,15 @@ enum class ExpressionError : std::uint8_t {
   kBinding, kOrigin, kConstant, kUnavailableValue, kUnsupportedOperation,
   kOwnership, kResourceLimit, kWorkLimit
 };
-// An expression refusal with its typed cause (a call-plan refusal behind
-// kUnsupportedOperation). Compares equal to its kind; the cause is diagnostic.
+// An expression refusal with its typed cause. Compares equal to its kind;
+// the cause is diagnostic.
 struct ExpressionFailure {
   ExpressionError kind;
-  std::variant<std::monostate, CallPlanFailure> cause;
+  std::variant<std::monostate, CallPlanFailure, ClassKeyPlacementFailure> cause;
   ExpressionFailure(ExpressionError value) : kind(value) {}  // NOLINT: implicit kind.
   ExpressionFailure(ExpressionError value, CallPlanFailure plan) : kind(value), cause(plan) {}
+  ExpressionFailure(ExpressionError value, ClassKeyPlacementFailure placement)
+      : kind(value), cause(placement) {}
   bool operator==(ExpressionError value) const { return kind == value; }
 };
 // Inputs must have passed import/rewrite verification. Builds each owned tree

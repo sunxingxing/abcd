@@ -5,6 +5,31 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 外部 f1080 · 计算类键的时序拒绝（2026-12-03）
+
+- 记录 101817 的入口方法 102048 已证明唯一的类键转换和安装对应。
+  现有可移植类语法还需要继承验证与键计算顺序等价，并要求静态
+  `prototype` 安装的失败发生在原时点。诊断沿用类键证明和已有定义
+  字节，在表达式拒绝时报告实际操作与未满足的条件。
+- 两个 SDK 优化档各 135 组 Ark 轨迹一致。JSC 会先于键转换读取父原型。
+  Node 遇到静态 `prototype` 键可提前抛出，丢掉 Ark 尚会执行的后续
+  键转换。可移植实验先暂存原键、再验证继承，需要受信
+  `Reflect.ownKeys` 取回原任意 Symbol，才能在 Node 和 JSC 各匹配
+  135 组 Ark 轨迹。可变 Reflect、用字符串代替、按描述新建 Symbol
+  都有反例。现有 V10 的准入保持不变。
+- 主线的类初始化、带 SDK O0/O2 的类键回执和家族诊断三项定向验证
+  通过。SDK 覆盖两个条件独立失败、同时失败，以及等价的原有完整
+  输出，比较读值、键转换、getter 接收者与属性描述符。
+  [通用性审计](shape-restrictions-audit.md) ·
+  [四种运行时的轨迹](../../../artifacts/decompile/f1080-ordered/custom-promise-class-key-trace/runtime-matrix.json) ·
+  [可移植表达实验](../../../artifacts/decompile/f1080-ordered/custom-promise-class-key-trace/portable-heritage-probe.json)
+- 主线实样确认外部 101817/102048 与仓内 4385977/4386213 都在原始
+  和工作 PC 14 的计算键转换处报告继承与静态安装两项义务。两条记录仍
+  拒绝。8 worker 对照 6,779 条记录，清单仅这两处诊断增补，全部阶段
+  调用和状态一致，6,692 份源码及对应两类位置逐字节一致。候选 peak
+  RSS 为 f1080 的 78,610,432 字节和 `page.abc` 的 310,247,424 字节。
+  [主线配对](../../../artifacts/decompile/f1080-ordered/root-class-key-dd6c2175/summary.json)
+
 ## 仓内 3210827 · 迭代初始化证明即时释放（2026-12-03）
 
 - `insertGridLayoutInfo` 3213140 已转入独立源码投影。前一轮授权
