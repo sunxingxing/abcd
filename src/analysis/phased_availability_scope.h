@@ -15,24 +15,31 @@ class PhasedAvailabilityScope {
   PhasedAvailabilityScope(const PhasedAvailabilityScope&) = delete;
   PhasedAvailabilityScope& operator=(const PhasedAvailabilityScope&) = delete;
 
-  std::size_t Bytes() const;
-  std::uint64_t Work() const { return owned_ ? owned_->work : 0; }
+  std::size_t Bytes() const { return owns_ ? retained_bytes_ : 0; }
+  std::uint64_t Work() const { return work_; }
   static bool Verified(const ValueProgram& graph) { return Find(graph) != nullptr; }
   // Valid only while the enclosing scope owns this exact immutable revision.
   [[nodiscard]] static const DominatorTree* Dominators(const ValueProgram& graph) {
-    const auto* proof = Find(graph);
-    return proof ? &proof->dominators : nullptr;
+    const auto* scope = Find(graph);
+    return scope ? scope->dominators_.get() : nullptr;
   }
+  // An immutable result retained beyond the scope must reserve retained_bytes.
+  [[nodiscard]] static std::shared_ptr<const DominatorTree> ShareDominators(
+      const ValueProgram& graph, std::size_t& retained_bytes);
 
  private:
   friend std::variant<PhasedValueFlowProof, ValueAvailabilityError>
   VerifyPhasedValueFlow(const ValueProgram&, SemanticBudget);
-  static const ValueFlowProof* Find(const ValueProgram&);
+  static const PhasedAvailabilityScope* Find(const ValueProgram&);
   inline static thread_local const PhasedAvailabilityScope* active_ = nullptr;
   const PhasedAvailabilityScope* previous_;
   const ValueProgram& graph_;
-  std::optional<ValueFlowProof> owned_;
-  const ValueFlowProof* proof_ = nullptr;
+  const IrRevision revision_;
+  const CfgRevision cfg_revision_;
+  std::shared_ptr<const DominatorTree> dominators_;
+  std::size_t retained_bytes_ = 0;
+  std::uint64_t work_ = 0;
+  bool owns_ = false;
 };
 }  // namespace abcd::analysis
 #endif

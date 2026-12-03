@@ -8,6 +8,7 @@
 #include <stdexcept>
 
 #include "abcd/analysis/dominators.h"
+#include "abcd/analysis/detail/prepaid_shared.h"
 #include "abcd/analysis/environment_renewal.h"
 
 namespace abcd::analysis {
@@ -388,18 +389,17 @@ std::variant<PhasedValueFlowProof, ValueAvailabilityError> VerifyPhasedValueFlow
     const ValueProgram& graph, SemanticBudget budget) {
   if (graph.phases.empty()) return Error::kInvalidGraph;
   const auto* scope = PhasedAvailabilityScope::active_;
-  if (scope && &scope->graph_ == &graph && scope->proof_) {
-    const auto& proof = *scope->proof_;
-    if (proof.revision != graph.revision || proof.cfg_revision != graph.cfg_revision)
+  if (scope && &scope->graph_ == &graph && scope->dominators_) {
+    if (scope->revision_ != graph.revision || scope->cfg_revision_ != graph.cfg_revision)
       return Error::kInvalidGraph;
-    const auto count = proof.dominators.nodes.size();
+    const auto count = scope->dominators_->nodes.size();
     if (count > budget.work) return Error::kWorkLimit;
     if (count > budget.bytes / sizeof(DominatorNode)) return Error::kResourceLimit;
     try {
-      auto dominators = proof.dominators;
+      auto dominators = *scope->dominators_;
       const auto bytes = dominators.nodes.capacity() * sizeof(DominatorNode);
       if (bytes > budget.bytes) return Error::kResourceLimit;
-      return PhasedValueFlowProof{proof.revision, proof.cfg_revision, count, bytes,
+      return PhasedValueFlowProof{scope->revision_, scope->cfg_revision_, count, bytes,
                                   std::move(dominators)};
     } catch (const std::bad_alloc&) {
       return Error::kResourceLimit;
@@ -413,23 +413,38 @@ std::variant<PhasedValueFlowProof, ValueAvailabilityError> VerifyPhasedValueFlow
 
 PhasedAvailabilityScope::PhasedAvailabilityScope(const ValueProgram& graph,
     SemanticBudget budget)
-    : previous_(active_), graph_(graph), proof_(Find(graph)) {
-  if (!proof_ && !graph.phases.empty()) {
+    : previous_(active_), graph_(graph), revision_(graph.revision), cfg_revision_(graph.cfg_revision) {
+  if (const auto* shared = Find(graph)) {
+    dominators_ = shared->dominators_;
+    retained_bytes_ = shared->retained_bytes_;
+  } else if (!graph.phases.empty()) {
     auto checked = VerifyAvailability(graph, budget);
     if (auto* proof = std::get_if<ValueFlowProof>(&checked)) {
-      owned_.emplace(std::move(*proof));
-      proof_ = &*owned_;
+      try {
+        detail::IdfScratch storage(budget.bytes);
+        retained_bytes_ = proof->dominators.nodes.capacity() * sizeof(DominatorNode);
+        storage.Retain(retained_bytes_);
+        dominators_ = std::allocate_shared<const DominatorTree>(
+            detail::PrepaidSharedAllocator<DominatorTree>{storage, retained_bytes_},
+            std::move(proof->dominators));
+        owns_ = true;
+        work_ = proof->work;
+      } catch (const std::bad_alloc&) {
+        retained_bytes_ = 0;
+      }
     }
   }
   active_ = this;
 }
 PhasedAvailabilityScope::~PhasedAvailabilityScope() { active_ = previous_; }
-const ValueFlowProof* PhasedAvailabilityScope::Find(const ValueProgram& graph) {
-  if (!active_ || &active_->graph_ != &graph || !active_->proof_) return nullptr;
-  const auto* proof = active_->proof_;
-  return proof->revision == graph.revision && proof->cfg_revision == graph.cfg_revision ? proof : nullptr;
+const PhasedAvailabilityScope* PhasedAvailabilityScope::Find(const ValueProgram& graph) {
+  if (!active_ || &active_->graph_ != &graph || !active_->dominators_) return nullptr;
+  return active_->revision_ == graph.revision && active_->cfg_revision_ == graph.cfg_revision ? active_ : nullptr;
 }
-std::size_t PhasedAvailabilityScope::Bytes() const {
-  return owned_ ? owned_->dominators.nodes.capacity() * sizeof(DominatorNode) : 0;
+std::shared_ptr<const DominatorTree> PhasedAvailabilityScope::ShareDominators(
+    const ValueProgram& graph, std::size_t& retained_bytes) {
+  const auto* scope = Find(graph);
+  retained_bytes = scope ? scope->retained_bytes_ : 0;
+  return scope ? scope->dominators_ : nullptr;
 }
 }  // namespace abcd::analysis

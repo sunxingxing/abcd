@@ -413,7 +413,7 @@ void AnchorBranches() {
     const auto first = std::get<EffectOrder>(BuildEffectOrder(sample.graph));
     const auto reuse = std::get<EffectOrder>(BuildEffectOrder(sample.graph));
     Check(first.work >= baseline.work && reuse.work < baseline.work);
-    Check(&first->dominators == &reuse->dominators);
+    Check(&first->Dominators() == &reuse->Dominators());
     Check(reuse.work == 1);
     Check(reuse->first == baseline->first && reuse->before == baseline->before &&
           reuse->after == baseline->after && reuse->normal_return == baseline->normal_return &&
@@ -427,7 +427,7 @@ void AnchorBranches() {
     owners[2] = owners[4] = OpId{6};
     const auto different = std::get<EffectOrder>(BuildEffectOrder(sample.graph, {}, owners));
     Check(different->after[0] == OpId{6} && different->after != reuse->after);
-    Check(&first->dominators == &reuse->dominators && reuse->after == baseline->after);
+    Check(&first->Dominators() == &reuse->Dominators() && reuse->after == baseline->after);
     Check(std::get<EffectOrder>(BuildEffectOrder(sample.graph, {}, owners)).work < different.work);
     owners[2] = OpId{static_cast<std::uint32_t>(sample.graph.ops.size())};
     Check(std::get<ValueAvailabilityError>(BuildEffectOrder(sample.graph, {}, owners)) ==

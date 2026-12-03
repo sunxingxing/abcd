@@ -2,6 +2,8 @@
 #include "effect_order.h"
 #include "cell_evaluation.h"
 #include "recovery_scratch.h"
+#include "../analysis/phased_availability_scope.h"
+#include "abcd/analysis/detail/prepaid_shared.h"
 #include <algorithm>
 #include <new>
 #include <stdexcept>
@@ -17,7 +19,7 @@ bool EffectOrderFacts::Before(const analysis::ValueProgram& graph, analysis::OpI
   const auto& op = graph.ops[id.value];
   if (op.block == block) return op.order < order;
   const auto completed = completions.empty() ? std::optional{op.block} : completions[id.value];
-  return completed && dominators.Dominates({completed->value}, {block.value});
+  return completed && Dominators().Dominates({completed->value}, {block.value});
 }
 namespace {
 constexpr auto kOrderBytesPerOp = sizeof(EffectPredecessor) +
@@ -25,7 +27,8 @@ constexpr auto kOrderBytesPerOp = sizeof(EffectPredecessor) +
     sizeof(std::uint32_t) + sizeof(std::optional<analysis::WorkBlockId>);
 
 std::size_t RetainedBytes(const EffectOrderFacts& order) {
-  return order.dominators.nodes.capacity() * sizeof(analysis::DominatorNode) +
+  return order.shared_dominator_bytes +
+      order.owned_dominators.nodes.capacity() * sizeof(analysis::DominatorNode) +
       order.before.capacity() * sizeof(EffectPredecessor) +
       order.after.capacity() * sizeof(std::optional<analysis::OpId>) +
       order.normal_return.capacity() * sizeof(std::uint8_t) +
@@ -35,6 +38,7 @@ std::size_t RetainedBytes(const EffectOrderFacts& order) {
 struct BuiltEffectOrder {
   EffectOrderFacts facts;
   std::size_t bytes;
+  std::size_t retained_bytes;
   std::uint64_t work;
 };
 enum class OrderedDomain { kLanguageEffects, kSelectedEvents };
@@ -89,14 +93,21 @@ std::variant<BuiltEffectOrder, analysis::ValueAvailabilityError> BuildOrder(
     EffectOrderFacts result;
     const bool phased = !graph.phases.empty();
     if (phased) {
-      auto verified = VerifyPhasedValueFlow(graph, budget);
-      if (const auto* error = std::get_if<Error>(&verified)) return *error;
-      auto& flow = std::get<PhasedValueFlowProof>(verified);
-      step(flow.work); admit(flow.allocated_bytes, 1);
       if (language_effects) {
-        result.dominators = std::move(flow.dominators);
-        size(result.completions, graph.ops.size());
+        result.shared_dominators = PhasedAvailabilityScope::ShareDominators(graph,
+            result.shared_dominator_bytes);
       }
+      const bool verified_in_scope = language_effects ? bool(result.shared_dominators) :
+          PhasedAvailabilityScope::Verified(graph);
+      if (verified_in_scope) step();
+      else {
+        auto verified = VerifyPhasedValueFlow(graph, budget);
+        if (const auto* error = std::get_if<Error>(&verified)) return *error;
+        auto& flow = std::get<PhasedValueFlowProof>(verified);
+        step(flow.work); admit(flow.allocated_bytes, 1);
+        if (language_effects) result.owned_dominators = std::move(flow.dominators);
+      }
+      if (language_effects) size(result.completions, graph.ops.size());
       for (std::size_t i = 0; i < graph.ops.size(); ++i) {
         step(); const auto& op = graph.ops[i]; const auto& phase = graph.phases[op.block.value];
         if (phase.phase != ExceptionPhase::kBefore || phase.operation != OpId{static_cast<std::uint32_t>(i)}) {
@@ -119,7 +130,7 @@ std::variant<BuiltEffectOrder, analysis::ValueAvailabilityError> BuildOrder(
       if (const auto* error = std::get_if<Error>(&verified)) return *error;
       auto& flow = std::get<ValueFlowProof>(verified);
       step(flow.work); admit(flow.allocated_bytes, 1);
-      if (language_effects) result.dominators = std::move(flow.dominators);
+      if (language_effects) result.owned_dominators = std::move(flow.dominators);
     }
     const auto count = graph.blocks.size(); require(count <= UINT32_MAX && graph.ops.size() <= UINT32_MAX);
     std::vector<std::optional<OpId>> tails;
@@ -310,7 +321,13 @@ std::variant<BuiltEffectOrder, analysis::ValueAvailabilityError> BuildOrder(
         else if (events[id.value] == Event::kReturn) following = NormalReturn{};
       }
     }
-    return BuiltEffectOrder{std::move(result), initial.bytes - budget.bytes, initial.work - budget.work};
+    // The availability scope already reserves the shared tree during this
+    // solve. A returned order can outlive it, so admit its retained footprint
+    // independently of the solve's additional scratch peak.
+    const auto retained = RetainedBytes(result);
+    const auto bytes = std::max(initial.bytes - budget.bytes, retained);
+    if (bytes > initial.bytes) return Error::kResourceLimit;
+    return BuiltEffectOrder{std::move(result), bytes, retained, initial.work - budget.work};
   } catch (Error error) { return error; }
     catch (const std::bad_alloc&) { return Error::kResourceLimit; }
     catch (const std::length_error&) { return Error::kResourceLimit; }
@@ -322,9 +339,14 @@ ScopedEffectOrder::ScopedEffectOrder(const analysis::ValueProgram& graph,
       previous_(active_) {
   using namespace analysis;
   constexpr auto bytes_per_op = kOrderBytesPerOp + sizeof(OpId) + sizeof(ExecutionAnchor);
-  // The shared header and its control block are admitted by allocate_shared;
-  // reserve room provisionally so even small cache entries can own it.
-  constexpr auto owner_reserve = sizeof(EffectOrderFacts) + 4 * sizeof(void*);
+  // Reserve both shared owners, including their stored allocators. Actual
+  // control-block storage is checked by allocate_shared at each owner.
+  constexpr auto control_reserve = 4 * sizeof(void*);
+  constexpr auto order_owner = sizeof(EffectOrderFacts) +
+      sizeof(RecoveryAllocator<EffectOrderFacts>) + control_reserve;
+  constexpr auto dominance_owner = sizeof(DominatorTree) +
+      sizeof(detail::PrepaidSharedAllocator<DominatorTree>) + control_reserve;
+  const auto owner_reserve = order_owner + (graph.phases.empty() ? 0 : dominance_owner);
   if (available_bytes >= owner_reserve &&
       graph.blocks.size() <= (available_bytes - owner_reserve) / sizeof(DominatorNode)) {
     const auto blocks = owner_reserve + graph.blocks.size() * sizeof(DominatorNode);
@@ -367,7 +389,7 @@ std::variant<EffectOrder, analysis::ValueAvailabilityError> BuildEffectOrder(
     const auto bytes = cache->retained_bytes_;
     if (budget.work == 0) return Error::kWorkLimit;
     if (bytes > budget.bytes) return Error::kResourceLimit;
-    EffectOrder result(cache->order_);
+    EffectOrder result(cache->order_, bytes);
     result.allocated_bytes = bytes;
     result.work = work + 1;
     performance.Measure(bytes, cache->bytes_, result.work);
@@ -386,7 +408,7 @@ std::variant<EffectOrder, analysis::ValueAvailabilityError> BuildEffectOrder(
       cache->anchors_.assign(anchors.begin(), anchors.end());
       const auto key_bytes = cache->owners_.capacity() * sizeof(analysis::OpId) +
           cache->anchors_.capacity() * sizeof(ExecutionAnchor);
-      const auto retained = RetainedBytes(result.facts);
+      const auto retained = result.retained_bytes;
       if (key_bytes <= cache->bytes_ && retained <= cache->bytes_ - key_bytes) {
         // Charge the actual rebound control block, and let the returned order
         // account for the data it can hold after cache replacement.
@@ -396,7 +418,7 @@ std::variant<EffectOrder, analysis::ValueAvailabilityError> BuildEffectOrder(
         cache->order_ = std::allocate_shared<EffectOrderFacts>(
             RecoveryAllocator<EffectOrderFacts>(owner_budget), std::move(result.facts));
         cache->retained_bytes_ = retained + owner_budget.Bytes();
-        EffectOrder shared(cache->order_);
+        EffectOrder shared(cache->order_, cache->retained_bytes_);
         shared.allocated_bytes = std::max(result.bytes, cache->retained_bytes_);
         shared.work = work + key_work;
         return shared;
@@ -408,7 +430,7 @@ std::variant<EffectOrder, analysis::ValueAvailabilityError> BuildEffectOrder(
     cache->Clear();
     work += key_work;
   }
-  EffectOrder order(std::move(result.facts));
+  EffectOrder order(std::move(result.facts), result.retained_bytes);
   order.allocated_bytes = result.bytes;
   order.work = work;
   return order;

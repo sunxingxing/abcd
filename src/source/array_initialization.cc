@@ -159,7 +159,7 @@ class Construction {
     }
     const auto key = [&](OpId id) {
       const auto& op = g_.ops[id.value];
-      return std::tuple{*result.owners[id.value], effects_->dominators.nodes[op.block.value].begin, op.order};
+      return std::tuple{*result.owners[id.value], effects_->Dominators().nodes[op.block.value].begin, op.order};
     };
     std::sort(storage_order.begin(), storage_order.end(), [&](OpId left, OpId right) {
       b_.Step(); return key(left) < key(right);
@@ -460,7 +460,7 @@ class Construction {
     if (const auto* id = std::get_if<ValueId>(&input)) {
       const auto value = Canonical(*id); const auto& at = g_.ops[allocation.value];
       if (g_.values[value.value].domain.IsLanguage() &&
-          ValueAvailableAt(g_, effects_->dominators, value, at.block, at.order)) return true;
+          ValueAvailableAt(g_, effects_->Dominators(), value, at.block, at.order)) return true;
       const auto* origin = std::get_if<OpResult>(&g_.values[value.value].origin);
       if (!origin || !ImmediateCopyOperand(g_, origin->op)) return false;
       if (plan) {

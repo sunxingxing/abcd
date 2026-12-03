@@ -337,7 +337,7 @@ class OperandSelections {
     // Argument ancestry can reach a future call through an expression that
     // already completed before its Reference. That expression can own the
     // selection locally, subject to the same interval and exception proof.
-    if (local_owner && !predicates_.order->dominators.nodes.empty() &&
+    if (local_owner && !predicates_.order->Dominators().nodes.empty() &&
         predicates_.order.Before(graph_, *local_owner, at.block, at.order)) return false;
     return ValueAvailableAt(graph_, Availability(), region.merged, at.block, at.order);
   }
@@ -1634,9 +1634,9 @@ class OperandSelections {
           const auto result = RetainedPrefixCompletion(saved);
           const auto& branch = graph_.ops[region.branch.value];
           if (!original || !result ||
-              !ValueAvailableAt(graph_, predicates_.order->dominators,
+              !ValueAvailableAt(graph_, predicates_.order->Dominators(),
                                 *original, branch.block, branch.order) ||
-              (*original != *result && !ValueAvailableAt(graph_, predicates_.order->dominators,
+              (*original != *result && !ValueAvailableAt(graph_, predicates_.order->Dominators(),
                                                           *result, branch.block, branch.order)))
             return {};
           if (reference) {
@@ -1644,7 +1644,7 @@ class OperandSelections {
             // argument cannot depend on an independent root produced inside
             // that interval, even when it was available at the condition.
             const auto& callee = graph_.ops[reference->value];
-            if (!ValueAvailableAt(graph_, predicates_.order->dominators,
+            if (!ValueAvailableAt(graph_, predicates_.order->Dominators(),
                                   *result, callee.block, callee.order))
               return {};
           }
@@ -1772,63 +1772,71 @@ class OperandSelections {
     ReferencePosition position;
   };
   void IndexReferences() {
-    std::vector<std::optional<EdgeId>> next, exits;
-    std::vector<std::uint8_t> previous;
-    budget_.Array(next, graph_.blocks.size()); budget_.Array(exits, graph_.blocks.size());
-    budget_.Array(previous, graph_.blocks.size());
-    budget_.Array(reference_positions_, graph_.blocks.size());
-    budget_.Array(reference_exits_, graph_.blocks.size());
-    budget_.Array(reference_bad_catches_, graph_.ops.size());
-    for (std::size_t b = 0; b < graph_.blocks.size(); ++b) {
-      budget_.Step(); const auto& block = graph_.blocks[b];
-      if (graph_.phases[b].phase == ExceptionPhase::kCatch) continue;
-      std::optional<EdgeId> successor; bool multiple = false;
-      for (std::uint32_t i = 0; i < block.edge_count; ++i) {
-        budget_.Step(); const EdgeId edge{block.first_edge.value + i};
-        if (graph_.edges[edge.value].kind == FlowEdgeKind::kException) continue;
-        if (successor) multiple = true;
-        successor = edge;
-      }
-      if (multiple || !successor || copied_[successor->value]) continue;
-      exits[b] = successor;
-      const auto target = graph_.edges[successor->value].target;
-      if (incoming_[target.value] != 1 || graph_.phases[target.value].phase == ExceptionPhase::kCatch) continue;
-      next[b] = successor; previous[target.value] = 1;
-    }
-    // Disjoint normal corridors carry the last homogeneous effect-owner run.
-    // O(B+E+I) indexing makes foreign-effect/copy/order refusals O(1), including
-    // many sibling arguments with a shared long inert prefix. Pure closed
-    // cycles remain unindexed, as in the common phase corridor index.
-    for (std::size_t head = 0; head < graph_.blocks.size(); ++head) {
-      budget_.Step(); if (previous[head]) continue;
-      ReferencePosition position{WorkBlockId{static_cast<std::uint32_t>(head)}};
-      auto at = head;
-      for (;;) {
-        budget_.Step(); Require(!reference_positions_[at].head);
-        reference_positions_[at] = position;
-        const auto& block = graph_.blocks[at];
-        for (std::uint32_t i = 0; i < block.op_count; ++i) {
-          budget_.Step(); const OpId id{block.first_op.value + i}; const auto& op = graph_.ops[id.value];
-          if (op.life != ValueLife::kLive) continue;
-          const bool copies = corridors_.NeedsLocalStage(id);
-          if (Pure(op) && !copies) continue;
-          const auto root = copies ? std::optional<OpId>{} : std::optional{roots_[id.value]};
-          if (root != position.root) { position.root = root; position.run_start = position.effects; }
-          ++position.effects;
-          if (op.exceptional == ExceptionalCompletion::kMayThrow &&
-              !corridors_.SameCatch(id, roots_[id.value])) reference_bad_catches_[roots_[id.value].value] = 1;
+    const auto before_scratch = budget_.ActiveBytes();
+    std::size_t scratch_bytes;
+    {
+      std::vector<std::optional<EdgeId>> next, exits;
+      std::vector<std::uint8_t> previous;
+      budget_.Array(next, graph_.blocks.size()); budget_.Array(exits, graph_.blocks.size());
+      budget_.Array(previous, graph_.blocks.size());
+      scratch_bytes = budget_.ActiveBytes() - before_scratch;
+      budget_.Array(reference_positions_, graph_.blocks.size());
+      budget_.Array(reference_exits_, graph_.blocks.size());
+      budget_.Array(reference_bad_catches_, graph_.ops.size());
+      for (std::size_t b = 0; b < graph_.blocks.size(); ++b) {
+        budget_.Step(); const auto& block = graph_.blocks[b];
+        if (graph_.phases[b].phase == ExceptionPhase::kCatch) continue;
+        std::optional<EdgeId> successor; bool multiple = false;
+        for (std::uint32_t i = 0; i < block.edge_count; ++i) {
+          budget_.Step(); const EdgeId edge{block.first_edge.value + i};
+          if (graph_.edges[edge.value].kind == FlowEdgeKind::kException) continue;
+          if (successor) multiple = true;
+          successor = edge;
         }
-        if (!next[at]) {
-          if (exits[at]) {
-            auto& exit = reference_exits_[head];
-            exit.target = graph_.edges[exits[at]->value].target;
-            exit.position = position; ++exit.position.order;
+        if (multiple || !successor || copied_[successor->value]) continue;
+        exits[b] = successor;
+        const auto target = graph_.edges[successor->value].target;
+        if (incoming_[target.value] != 1 || graph_.phases[target.value].phase == ExceptionPhase::kCatch) continue;
+        next[b] = successor; previous[target.value] = 1;
+      }
+      // Disjoint normal corridors carry the last homogeneous effect-owner run.
+      // O(B+E+I) indexing makes foreign-effect/copy/order refusals O(1), including
+      // many sibling arguments with a shared long inert prefix. Pure closed
+      // cycles remain unindexed, as in the common phase corridor index.
+      for (std::size_t head = 0; head < graph_.blocks.size(); ++head) {
+        budget_.Step(); if (previous[head]) continue;
+        ReferencePosition position{WorkBlockId{static_cast<std::uint32_t>(head)}};
+        auto at = head;
+        for (;;) {
+          budget_.Step(); Require(!reference_positions_[at].head);
+          reference_positions_[at] = position;
+          const auto& block = graph_.blocks[at];
+          for (std::uint32_t i = 0; i < block.op_count; ++i) {
+            budget_.Step(); const OpId id{block.first_op.value + i}; const auto& op = graph_.ops[id.value];
+            if (op.life != ValueLife::kLive) continue;
+            const bool copies = corridors_.NeedsLocalStage(id);
+            if (Pure(op) && !copies) continue;
+            const auto root = copies ? std::optional<OpId>{} : std::optional{roots_[id.value]};
+            if (root != position.root) { position.root = root; position.run_start = position.effects; }
+            ++position.effects;
+            if (op.exceptional == ExceptionalCompletion::kMayThrow &&
+                !corridors_.SameCatch(id, roots_[id.value])) reference_bad_catches_[roots_[id.value].value] = 1;
           }
-          break;
+          if (!next[at]) {
+            if (exits[at]) {
+              auto& exit = reference_exits_[head];
+              exit.target = graph_.edges[exits[at]->value].target;
+              exit.position = position; ++exit.position.order;
+            }
+            break;
+          }
+          ++position.order; at = graph_.edges[next[at]->value].target.value;
         }
-        ++position.order; at = graph_.edges[next[at]->value].target.value;
       }
     }
+    // The published positions and exits own IDs. The next/previous links
+    // only partitioned their construction and are no longer live.
+    budget_.Release(scratch_bytes);
   }
   bool ReferenceInterval(WorkBlockId at, WorkBlockId end, OpId owner, OpId call, bool join_entry = false) {
     budget_.Step(); if (at == end) return true;
@@ -2895,7 +2903,7 @@ class OperandSelections {
   PhaseBudget phase_budget_;
   PhaseCorridors corridors_;
   const DominatorTree& Availability() {
-    if (!predicates_.order->dominators.nodes.empty()) return predicates_.order->dominators;
+    if (!predicates_.order->Dominators().nodes.empty()) return predicates_.order->Dominators();
     // Pure predicates have no effect-prefix index. Build their common
     // availability proof once, lazily; an absent index is not a negative fact.
     if (const auto* shared = PhasedAvailabilityScope::Dominators(graph_)) return *shared;

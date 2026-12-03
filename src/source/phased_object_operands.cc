@@ -311,7 +311,7 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
     const bool checked = producer && GuardedInput(plan, producer->op);
     if ((!graph.values[value->value].domain.IsLanguage() && !checked) ||
         (root != owner && !child_input &&
-            !ValueAvailableAt(graph, effects->dominators, *value, site.block, site.order))) {
+            !ValueAvailableAt(graph, effects->Dominators(), *value, site.block, site.order))) {
       if (RepeatedLiteralOperand(graph, &*plan.literals, operand)) continue;
       if (immediate_leaves && producer &&
           plan.operations[producer->op.value] ==

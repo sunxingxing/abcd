@@ -146,304 +146,325 @@ PhasePredicatePrefixes IndexPhasePredicatePrefixes(const analysis::ValueProgram&
   // proof. Passing an empty region list must not revive a discharged guard.
   const bool discharge_cell_guards = !regions.empty() ||
       plan.phase_prefix_domain == PhasePrefixDomain::kSelection;
-  struct Edge { OpId source; std::optional<std::size_t> next; };
-  std::vector<std::optional<std::size_t>> heads;
-  std::vector<std::optional<OpId>> destinations;
-  std::vector<std::size_t> pending;
-  std::vector<std::uint8_t> candidates, foreign;
-  std::vector<OpId> queue;
-  std::vector<Edge> edges;
-  struct PhiOwner { OpId branch; ValueId merged; bool copies; };
-  std::vector<std::optional<OpId>> enclosures;
-  std::vector<std::optional<PhiOwner>> phi_owners;
-  budget.Array(enclosures, graph.ops.size()); budget.Array(phi_owners, graph.edges.size());
-  // An exclusively used RHS prefix belongs to its own scalar test. Shared
-  // retained inputs still use the enclosing selection's existing ownership.
-  // Compute this partition before enclosure substitution, with the same
-  // reverse-use equations; neither index grants permission to move effects.
-  std::vector<std::uint8_t> conditional;
-  bool condition_effects = false;
-  for (const auto& region : regions) {
-    for (const auto phase : region.condition_phases) {
-      const auto& block = graph.blocks[phase.value];
-      for (std::uint32_t i = 0; i < block.op_count; ++i) {
-        budget.Step(); const auto& op = graph.ops[block.first_op.value + i];
-        condition_effects |= op.life == ValueLife::kLive && HasOrderedEffect(op);
-      }
-    }
-  }
-  if (condition_effects) {
-    budget.Array(conditional, graph.ops.size());
-    const auto retained = budget.ActiveBytes();
+  PhasePredicatePrefixes result;
+  const auto index_bytes = [&] {
+    return result.ranges.capacity() * sizeof(result.ranges.front()) +
+        result.operations.capacity() * sizeof(result.operations.front()) +
+        result.argument_arms.capacity() * sizeof(result.argument_arms.front());
+  };
+  const auto before = budget.ActiveBytes();
+  {
+    std::vector<std::optional<OpId>> destinations;
+    std::vector<ExecutionAnchor> anchors;
+    std::size_t count = 0;
     {
-      const auto scalar = IndexPhasePredicatePrefixes(graph, plan, roots, budget);
+      struct Edge { OpId source; std::optional<std::size_t> next; };
+      std::vector<std::optional<std::size_t>> heads;
+      std::vector<std::size_t> pending;
+      std::vector<std::uint8_t> candidates, foreign;
+      std::vector<OpId> queue;
+      std::vector<Edge> edges;
+      struct PhiOwner { OpId branch; ValueId merged; bool copies; };
+      std::vector<std::optional<OpId>> enclosures;
+      std::vector<std::optional<PhiOwner>> phi_owners;
+      budget.Array(enclosures, graph.ops.size()); budget.Array(phi_owners, graph.edges.size());
+      // An exclusively used RHS prefix belongs to its own scalar test. Shared
+      // retained inputs still use the enclosing selection's existing ownership.
+      // Compute this partition before enclosure substitution, with the same
+      // reverse-use equations; neither index grants permission to move effects.
+      std::vector<std::uint8_t> conditional;
+      bool condition_effects = false;
       for (const auto& region : regions) {
-        for (std::size_t c = 1; c < region.conditions.size(); ++c) {
-          budget.Step(); const auto range = scalar.ranges[region.conditions[c].branch.value];
-          for (std::size_t p = 0; p < range.count; ++p) {
-            budget.Step(); conditional[scalar.operations[range.first + p].value] = 1;
+        for (const auto phase : region.condition_phases) {
+          const auto& block = graph.blocks[phase.value];
+          for (std::uint32_t i = 0; i < block.op_count; ++i) {
+            budget.Step(); const auto& op = graph.ops[block.first_op.value + i];
+            condition_effects |= op.life == ValueLife::kLive && HasOrderedEffect(op);
           }
         }
       }
-    }
-    budget.Release(budget.ActiveBytes() - retained);
-  }
-  // A selection reads its retained inputs in both its predicates and its
-  // selected arms. These are one source enclosure, not competing consumers.
-  // This index proposes ownership only: PredicatePrefix must still prove the
-  // producer executes before the header, and Scope checks every original use.
-  for (const auto& region : regions) {
-    budget.Step();
-    for (const auto& condition : region.conditions) {
-      budget.Step(); enclosures[roots[condition.branch.value].value] = region.branch;
-      if (condition.shared_input) phi_owners[condition.shared_input->value] = PhiOwner{region.branch, region.merged, false};
-    }
-    for (const auto* arm : {&region.right, region.consequent ? &*region.consequent : nullptr}) {
-      budget.Step(); if (!arm) continue;
-      const auto* value = std::get_if<ValueId>(arm);
-      const auto* origin = value ? std::get_if<OpResult>(&graph.values[value->value].origin) : nullptr;
-      if (origin) enclosures[roots[origin->op.value].value] = region.branch;
-    }
-    for (const auto input : {region.keep_input, region.evaluate_input}) {
-      budget.Step(); if (input) phi_owners[input->value] = PhiOwner{region.branch, region.merged, region.copy_arms};
-    }
-  }
-  budget.Array(heads, graph.ops.size()); budget.Array(destinations, graph.ops.size());
-  budget.Array(pending, graph.ops.size()); budget.Array(candidates, graph.ops.size());
-  budget.Array(foreign, graph.ops.size()); budget.Array(queue, graph.ops.size());
-  budget.Array(edges, graph.uses.size());
-  for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-    budget.Step(); if (roots[i] != OpId{static_cast<std::uint32_t>(i)}) continue;
-    const auto& op = graph.ops[i]; const auto shape = DescribeEvaluation(op.operation);
-    candidates[i] = op.life == ValueLife::kLive && op.result && shape && shape->expression &&
-        PhaseCorridors::ConsumesOperands(op.operation) &&
-        graph.values[op.result->value].domain.IsLanguage() &&
-        BeforeLogicalFusion(graph, plan, i).kind == EvaluationKind::kRoot;
-  }
-  enum class Demand : std::uint8_t { kNone, kArgument, kOrdered };
-  std::vector<Demand> demands; budget.Array(demands, graph.ops.size());
-  if (arguments) for (const auto& region : regions) {
-    budget.Step();
-    if (!region.complete_phi) continue;
-    const auto* use = ReferenceArguments::SoleUse(graph, region.merged, budget);
-    if (use && arguments->NeedsMemberArgument(graph, plan, *use))
-      demands[region.branch.value] = Demand::kArgument;
-  }
-  std::size_t edge_count = 0;
-  for (const auto& use : graph.uses) {
-    budget.Step(); if (use.life != ValueLife::kLive || IsIdentityPhiInput(plan, use) ||
-        IsArrayCursorInput(graph, plan, use)) continue;
-    const auto operand = ResolveEvaluationOperand(plan, use.operand);
-    const auto* value = std::get_if<ValueId>(&operand);
-    const auto* result = value ? std::get_if<OpResult>(&graph.values[value->value].origin) : nullptr;
-    if (!result) continue;
-    const auto source = roots[result->op.value]; if (!candidates[source.value]) continue;
-    std::optional<OpId> target;
-    if (const auto* owner = std::get_if<OpId>(&use.owner)) {
-      const auto placement = BeforeLogicalFusion(graph, plan, owner->value).kind;
-      if (placement == EvaluationKind::kAlias || placement == EvaluationKind::kElidedPure) continue;
-      // Receiver projection already discharged this VM guard. Its retained
-      // origin is not a second source observation of the operand's root.
-      if (placement == EvaluationKind::kReceiverGuard) continue;
-      if (discharge_cell_guards && placement == EvaluationKind::kCellGuard &&
-          plan.cells && IsInitializedCellGuard(graph, *plan.cells, *owner)) continue;
-      const auto root = roots[owner->value];
-      if (root == source && GuardedInput(plan, root) && GuardedPeer(plan, root) == *owner) continue;
-      const auto execution = regions.empty() ? root : PhasePredicateExecutionRoot(graph, plan, roots, root);
-      target = !conditional.empty() && conditional[source.value] ? execution : enclosures[execution.value].value_or(execution);
-    } else if (use.role == OperandRole::kPhiInput && use.incoming) {
-      if (const auto* edge = std::get_if<EdgeId>(&*use.incoming)) {
-        const auto& owner = phi_owners[edge->value];
-        // A verified copy arm executes every read in this original bundle.
-        if (owner && (owner->copies || std::get<ValueId>(use.owner) == owner->merged)) target = owner->branch;
+      if (condition_effects) {
+        budget.Array(conditional, graph.ops.size());
+        const auto retained = budget.ActiveBytes();
+        {
+          const auto scalar = IndexPhasePredicatePrefixes(graph, plan, roots, budget);
+          for (const auto& region : regions) {
+            for (std::size_t c = 1; c < region.conditions.size(); ++c) {
+              budget.Step(); const auto range = scalar.ranges[region.conditions[c].branch.value];
+              for (std::size_t p = 0; p < range.count; ++p) {
+                budget.Step(); conditional[scalar.operations[range.first + p].value] = 1;
+              }
+            }
+          }
+        }
+        budget.Release(budget.ActiveBytes() - retained);
       }
-    }
-    if (!target) { foreign[source.value] = 1; continue; }
-    if (*target == source) continue;
-    if (use.role == OperandRole::kCallee && !foreign[source.value]) {
-      // A saved member read can belong to this predicate only when the
-      // original optional call has its one guarded callee occurrence here.
-      // A refused read stays foreign, including any later callee uses.
-      const auto* owner = std::get_if<OpId>(&use.owner);
-      const auto* call = owner ? std::get_if<ValueInvoke>(&graph.ops[owner->value].operation) : nullptr;
-      const bool guarded = demands[target->value] == Demand::kArgument && call &&
-          call->receiver == InvokeReceiver::kExplicit &&
-          *target == PhasePredicateExecutionRoot(graph, plan, roots, result->op) &&
-          PhasedGuardedCallee(graph, plan, result->op, *owner);
-      if (!call || (call->receiver == InvokeReceiver::kExplicit && !guarded)) foreign[source.value] = 1;
-    }
-    edges[edge_count] = {source, heads[target->value]}; heads[target->value] = edge_count++;
-    ++pending[source.value];
-  }
-  std::optional<SelectionScopeMeet> scopes;
-  if (!regions.empty()) scopes.emplace(graph.ops.size(), regions, budget);
-  for (const auto& region : regions) {
-    for (const auto& effect : region.condition_effect_candidates) {
-      budget.Step(); const auto site = effect.operation.value;
-      // A discarded root has no outward value-use edge. Its unique linear
-      // test path supplies the proposed destination instead. The same order
-      // and scope checks below still govern every published prefix.
-      Require(!foreign[site] && !pending[site] && roots[site] == effect.operation &&
-          (!destinations[site] || destinations[site] == effect.branch));
-      candidates[site] = 1;
-      destinations[site] = effect.branch;
-    }
-  }
-  // Reverse-use Kahn equations: every external consumer must resolve to the
-  // same terminal enclosure, joining nested consumers at their common owner.
-  // Multiple observations inside that owner are allowed;
-  // unresolved cycles and competing owners do not acquire source ownership.
-  std::size_t begin = 0, end = 0;
-  for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-    budget.Step(); const OpId id{static_cast<std::uint32_t>(i)};
-    if (roots[i] != id) continue;
-    if (!candidates[i] || foreign[i] || !pending[i]) {
-      if (!destinations[i]) destinations[i] = id;
-      queue[end++] = id;
-    }
-  }
-  while (begin < end) {
-    budget.Step(); const auto target = queue[begin++];
-    for (auto edge = heads[target.value]; edge; edge = edges[*edge].next) {
-      budget.Step(); const auto source = edges[*edge].source;
-      if (!candidates[source.value] || foreign[source.value]) continue;
-      Require(pending[source.value]);
-      auto& destination = destinations[source.value];
-      if (!destination) destination = destinations[target.value];
-      else if (destination != destinations[target.value])
-        destination = scopes ? scopes->Meet(*destination, *destinations[target.value]).value_or(source) : source;
-      if (!--pending[source.value]) queue[end++] = source;
-    }
-  }
-  PhasePredicatePrefixes result;
-  budget.Array(result.ranges, graph.ops.size());
-  std::vector<ExecutionAnchor> anchors; budget.Array(anchors, graph.ops.size());
-  if (arguments) for (const auto& region : regions) {
-    budget.Step();
-    if (!region.complete_phi) continue;
-    // The selected Phi already owns its effectful reads. Its pure consumer
-    // must go with them when the Reference needs the whole predicate as one
-    // input. The existing enclosure and ordering checks still apply.
-    for (auto at = graph.values[region.merged.value].first_use; at; at = graph.uses[at->value].next) {
-      budget.Step(); const auto& use = graph.uses[at->value];
-      if (use.life != ValueLife::kLive) continue;
-      const auto* owner = std::get_if<OpId>(&use.owner);
-      if (!owner) continue;
-      const auto root = roots[owner->value];
-      if (!candidates[root.value] || foreign[root.value] || pending[root.value] ||
-          !destinations[root.value] || *destinations[root.value] == root) continue;
-      auto& demand = demands[destinations[root.value]->value];
-      if (demand == Demand::kArgument) demand = Demand::kOrdered;
-    }
-  }
-  // This placement represents an ordered condition evaluation, including its
-  // pure dependencies. Pure-only materializations keep their existing binding
-  // placement; moving them into a sequence adds syntax without owning an effect.
-  for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-    budget.Step(); const auto root = roots[i];
-    if (!HasOrderedEffect(graph.ops[i]) || pending[root.value] || !destinations[root.value] ||
-        *destinations[root.value] == root) continue;
-    demands[destinations[root.value]->value] = Demand::kOrdered;
-  }
-  for (const auto& region : regions) {
-    budget.Step();
-    // An inner decision can observe a pure private snapshot on each of its
-    // copied edges. Its assignment belongs to the taking path.
-    if (region.copy_arms && !region.complete_phi) demands[region.branch.value] = Demand::kOrdered;
-  }
-  std::size_t count = 0;
-  bool has_argument_arms = false;
-  for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-    if (arguments && enclosures[i]) {
-      const auto candidate = *enclosures[i];
-      enclosures[i].reset();
-      const auto placement = BeforeLogicalFusion(graph, plan, i);
-      // A pure tail has no dispatch of its own. An effectful tail still
-      // owns its own execution boundary, including a composed invocation.
-      if (placement.kind == EvaluationKind::kPhiInput && placement.consumer &&
-          !HasOrderedEffect(graph.ops[i]) && demands[candidate.value] != Demand::kNone) {
-        const auto& use = graph.uses[placement.consumer->value];
-        const auto* edge = use.incoming ? std::get_if<EdgeId>(&*use.incoming) : nullptr;
-        const auto* merged = std::get_if<ValueId>(&use.owner);
-        const auto* phi = edge && phi_owners[edge->value] ? &*phi_owners[edge->value] : nullptr;
-        if (phi && phi->branch == candidate && merged && phi->merged == *merged &&
-            use.life == ValueLife::kLive && use.role == OperandRole::kPhiInput) {
-          enclosures[i] = candidate;
-          has_argument_arms = true;
+      // A selection reads its retained inputs in both its predicates and its
+      // selected arms. These are one source enclosure, not competing consumers.
+      // This index proposes ownership only: PredicatePrefix must still prove the
+      // producer executes before the header, and Scope checks every original use.
+      for (const auto& region : regions) {
+        budget.Step();
+        for (const auto& condition : region.conditions) {
+          budget.Step(); enclosures[roots[condition.branch.value].value] = region.branch;
+          if (condition.shared_input) phi_owners[condition.shared_input->value] = PhiOwner{region.branch, region.merged, false};
+        }
+        for (const auto* arm : {&region.right, region.consequent ? &*region.consequent : nullptr}) {
+          budget.Step(); if (!arm) continue;
+          const auto* value = std::get_if<ValueId>(arm);
+          const auto* origin = value ? std::get_if<OpResult>(&graph.values[value->value].origin) : nullptr;
+          if (origin) enclosures[roots[origin->op.value].value] = region.branch;
+        }
+        for (const auto input : {region.keep_input, region.evaluate_input}) {
+          budget.Step(); if (input) phi_owners[input->value] = PhiOwner{region.branch, region.merged, region.copy_arms};
         }
       }
+      budget.Array(heads, graph.ops.size()); budget.Array(destinations, graph.ops.size());
+      budget.Array(pending, graph.ops.size()); budget.Array(candidates, graph.ops.size());
+      budget.Array(foreign, graph.ops.size()); budget.Array(queue, graph.ops.size());
+      budget.Array(edges, graph.uses.size());
+      for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+        budget.Step(); if (roots[i] != OpId{static_cast<std::uint32_t>(i)}) continue;
+        const auto& op = graph.ops[i]; const auto shape = DescribeEvaluation(op.operation);
+        candidates[i] = op.life == ValueLife::kLive && op.result && shape && shape->expression &&
+            PhaseCorridors::ConsumesOperands(op.operation) &&
+            graph.values[op.result->value].domain.IsLanguage() &&
+            BeforeLogicalFusion(graph, plan, i).kind == EvaluationKind::kRoot;
+      }
+      enum class Demand : std::uint8_t { kNone, kArgument, kOrdered };
+      std::vector<Demand> demands; budget.Array(demands, graph.ops.size());
+      if (arguments) for (const auto& region : regions) {
+        budget.Step();
+        if (!region.complete_phi) continue;
+        const auto* use = ReferenceArguments::SoleUse(graph, region.merged, budget);
+        if (use && arguments->NeedsMemberArgument(graph, plan, *use))
+          demands[region.branch.value] = Demand::kArgument;
+      }
+      std::size_t edge_count = 0;
+      for (const auto& use : graph.uses) {
+        budget.Step(); if (use.life != ValueLife::kLive || IsIdentityPhiInput(plan, use) ||
+            IsArrayCursorInput(graph, plan, use)) continue;
+        const auto operand = ResolveEvaluationOperand(plan, use.operand);
+        const auto* value = std::get_if<ValueId>(&operand);
+        const auto* result = value ? std::get_if<OpResult>(&graph.values[value->value].origin) : nullptr;
+        if (!result) continue;
+        const auto source = roots[result->op.value]; if (!candidates[source.value]) continue;
+        std::optional<OpId> target;
+        if (const auto* owner = std::get_if<OpId>(&use.owner)) {
+          const auto placement = BeforeLogicalFusion(graph, plan, owner->value).kind;
+          if (placement == EvaluationKind::kAlias || placement == EvaluationKind::kElidedPure) continue;
+          // Receiver projection already discharged this VM guard. Its retained
+          // origin is not a second source observation of the operand's root.
+          if (placement == EvaluationKind::kReceiverGuard) continue;
+          if (discharge_cell_guards && placement == EvaluationKind::kCellGuard &&
+              plan.cells && IsInitializedCellGuard(graph, *plan.cells, *owner)) continue;
+          const auto root = roots[owner->value];
+          if (root == source && GuardedInput(plan, root) && GuardedPeer(plan, root) == *owner) continue;
+          const auto execution = regions.empty() ? root : PhasePredicateExecutionRoot(graph, plan, roots, root);
+          target = !conditional.empty() && conditional[source.value] ? execution : enclosures[execution.value].value_or(execution);
+        } else if (use.role == OperandRole::kPhiInput && use.incoming) {
+          if (const auto* edge = std::get_if<EdgeId>(&*use.incoming)) {
+            const auto& owner = phi_owners[edge->value];
+            // A verified copy arm executes every read in this original bundle.
+            if (owner && (owner->copies || std::get<ValueId>(use.owner) == owner->merged)) target = owner->branch;
+          }
+        }
+        if (!target) { foreign[source.value] = 1; continue; }
+        if (*target == source) continue;
+        if (use.role == OperandRole::kCallee && !foreign[source.value]) {
+          // A saved member read can belong to this predicate only when the
+          // original optional call has its one guarded callee occurrence here.
+          // A refused read stays foreign, including any later callee uses.
+          const auto* owner = std::get_if<OpId>(&use.owner);
+          const auto* call = owner ? std::get_if<ValueInvoke>(&graph.ops[owner->value].operation) : nullptr;
+          const bool guarded = demands[target->value] == Demand::kArgument && call &&
+              call->receiver == InvokeReceiver::kExplicit &&
+              *target == PhasePredicateExecutionRoot(graph, plan, roots, result->op) &&
+              PhasedGuardedCallee(graph, plan, result->op, *owner);
+          if (!call || (call->receiver == InvokeReceiver::kExplicit && !guarded)) foreign[source.value] = 1;
+        }
+        edges[edge_count] = {source, heads[target->value]}; heads[target->value] = edge_count++;
+        ++pending[source.value];
+      }
+      std::optional<SelectionScopeMeet> scopes;
+      if (!regions.empty()) scopes.emplace(graph.ops.size(), regions, budget);
+      for (const auto& region : regions) {
+        for (const auto& effect : region.condition_effect_candidates) {
+          budget.Step(); const auto site = effect.operation.value;
+          // A discarded root has no outward value-use edge. Its unique linear
+          // test path supplies the proposed destination instead. The same order
+          // and scope checks below still govern every published prefix.
+          Require(!foreign[site] && !pending[site] && roots[site] == effect.operation &&
+              (!destinations[site] || destinations[site] == effect.branch));
+          candidates[site] = 1;
+          destinations[site] = effect.branch;
+        }
+      }
+      // Reverse-use Kahn equations: every external consumer must resolve to the
+      // same terminal enclosure, joining nested consumers at their common owner.
+      // Multiple observations inside that owner are allowed;
+      // unresolved cycles and competing owners do not acquire source ownership.
+      std::size_t begin = 0, end = 0;
+      for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+        budget.Step(); const OpId id{static_cast<std::uint32_t>(i)};
+        if (roots[i] != id) continue;
+        if (!candidates[i] || foreign[i] || !pending[i]) {
+          if (!destinations[i]) destinations[i] = id;
+          queue[end++] = id;
+        }
+      }
+      while (begin < end) {
+        budget.Step(); const auto target = queue[begin++];
+        for (auto edge = heads[target.value]; edge; edge = edges[*edge].next) {
+          budget.Step(); const auto source = edges[*edge].source;
+          if (!candidates[source.value] || foreign[source.value]) continue;
+          Require(pending[source.value]);
+          auto& destination = destinations[source.value];
+          if (!destination) destination = destinations[target.value];
+          else if (destination != destinations[target.value])
+            destination = scopes ? scopes->Meet(*destination, *destinations[target.value]).value_or(source) : source;
+          if (!--pending[source.value]) queue[end++] = source;
+        }
+      }
+      budget.Array(result.ranges, graph.ops.size());
+      budget.Array(anchors, graph.ops.size());
+      if (arguments) for (const auto& region : regions) {
+        budget.Step();
+        if (!region.complete_phi) continue;
+        // The selected Phi already owns its effectful reads. Its pure consumer
+        // must go with them when the Reference needs the whole predicate as one
+        // input. The existing enclosure and ordering checks still apply.
+        for (auto at = graph.values[region.merged.value].first_use; at; at = graph.uses[at->value].next) {
+          budget.Step(); const auto& use = graph.uses[at->value];
+          if (use.life != ValueLife::kLive) continue;
+          const auto* owner = std::get_if<OpId>(&use.owner);
+          if (!owner) continue;
+          const auto root = roots[owner->value];
+          if (!candidates[root.value] || foreign[root.value] || pending[root.value] ||
+              !destinations[root.value] || *destinations[root.value] == root) continue;
+          auto& demand = demands[destinations[root.value]->value];
+          if (demand == Demand::kArgument) demand = Demand::kOrdered;
+        }
+      }
+      // This placement represents an ordered condition evaluation, including its
+      // pure dependencies. Pure-only materializations keep their existing binding
+      // placement; moving them into a sequence adds syntax without owning an effect.
+      for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+        budget.Step(); const auto root = roots[i];
+        if (!HasOrderedEffect(graph.ops[i]) || pending[root.value] || !destinations[root.value] ||
+            *destinations[root.value] == root) continue;
+        demands[destinations[root.value]->value] = Demand::kOrdered;
+      }
+      for (const auto& region : regions) {
+        budget.Step();
+        // An inner decision can observe a pure private snapshot on each of its
+        // copied edges. Its assignment belongs to the taking path.
+        if (region.copy_arms && !region.complete_phi) demands[region.branch.value] = Demand::kOrdered;
+      }
+      bool has_argument_arms = false;
+      for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+        if (arguments && enclosures[i]) {
+          const auto candidate = *enclosures[i];
+          enclosures[i].reset();
+          const auto placement = BeforeLogicalFusion(graph, plan, i);
+          // A pure tail has no dispatch of its own. An effectful tail still
+          // owns its own execution boundary, including a composed invocation.
+          if (placement.kind == EvaluationKind::kPhiInput && placement.consumer &&
+              !HasOrderedEffect(graph.ops[i]) && demands[candidate.value] != Demand::kNone) {
+            const auto& use = graph.uses[placement.consumer->value];
+            const auto* edge = use.incoming ? std::get_if<EdgeId>(&*use.incoming) : nullptr;
+            const auto* merged = std::get_if<ValueId>(&use.owner);
+            const auto* phi = edge && phi_owners[edge->value] ? &*phi_owners[edge->value] : nullptr;
+            if (phi && phi->branch == candidate && merged && phi->merged == *merged &&
+                use.life == ValueLife::kLive && use.role == OperandRole::kPhiInput) {
+              enclosures[i] = candidate;
+              has_argument_arms = true;
+            }
+          }
+        }
+        budget.Step(); if (!destinations[i] || pending[i] || !candidates[i] || foreign[i] ||
+            *destinations[i] == OpId{static_cast<std::uint32_t>(i)}) continue;
+        const auto branch = *destinations[i];
+        if (demands[branch.value] != Demand::kOrdered ||
+            !std::holds_alternative<ValueBranch>(graph.ops[branch.value].operation)) continue;
+        ++result.ranges[branch.value].count; ++count;
+        anchors[i] = anchors[branch.value] = ExecutionAnchor::kRequired;
+      }
+      if (has_argument_arms) result.argument_arms = std::move(enclosures);
     }
-    budget.Step(); if (!destinations[i] || pending[i] || !candidates[i] || foreign[i] ||
-        *destinations[i] == OpId{static_cast<std::uint32_t>(i)}) continue;
-    const auto branch = *destinations[i];
-    if (demands[branch.value] != Demand::kOrdered ||
-        !std::holds_alternative<ValueBranch>(graph.ops[branch.value].operation)) continue;
-    ++result.ranges[branch.value].count; ++count;
-    anchors[i] = anchors[branch.value] = ExecutionAnchor::kRequired;
-  }
-  if (has_argument_arms) result.argument_arms = std::move(enclosures);
-  if (!count) return result;
-  std::vector<OpId> effect_roots;
-  if (!plan.phase_compositions.empty() || (discharge_cell_guards && plan.cells)) {
-    budget.Array(effect_roots, roots.size()); budget.Step(roots.size());
-    std::copy(roots.begin(), roots.end(), effect_roots.begin());
-  }
-  if (!plan.phase_compositions.empty()) {
-    std::vector<std::uint8_t> intervals;
-    budget.Array(intervals, roots.size());
-    for (const auto root : plan.phase_compositions) {
-      budget.Step(); Require(root.value < roots.size()); intervals[root.value] = 1;
-    }
-    // A composed expression owns the effects of its operands at their
-    // original occurrences. A foreign interval must still separate an
-    // earlier retained value from a later test, even when its final root
-    // is after that test. Contract only trees owned by the predicate here.
-    for (std::size_t i = 0; i < roots.size(); ++i) {
-      budget.Step(); const auto root = roots[i];
-      if (intervals[root.value] && anchors[root.value] != ExecutionAnchor::kRequired)
-        effect_roots[i] = OpId{static_cast<std::uint32_t>(i)};
-    }
-  }
-  // A discharged lexical guard is not a separate source effect. Contract it
-  // with the proven load for the expanded selection interval; the original
-  // graph and its exception/cell verifier still retain the guard occurrence.
-  if (discharge_cell_guards && plan.cells) {
-    for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-      budget.Step(); const OpId guard{static_cast<std::uint32_t>(i)};
-      if (plan.operations[i].kind != EvaluationKind::kCellGuard) continue;
-      const auto input = InitializedCellGuardInput(graph, *plan.cells, guard);
-      if (input) {
-        const auto& load = std::get<OpResult>(graph.values[input->value].origin);
-        effect_roots[i] = effect_roots[load.op.value];
+    // The reverse-use equations are finished. The event-order solver consumes
+    // only their destinations and anchors, after their scratch is destroyed.
+    const auto retained = destinations.capacity() * sizeof(destinations.front()) +
+        anchors.capacity() * sizeof(anchors.front()) + index_bytes();
+    budget.Release(budget.ActiveBytes() - before - retained);
+    if (count) {
+      std::vector<OpId> effect_roots;
+      if (!plan.phase_compositions.empty() || (discharge_cell_guards && plan.cells)) {
+        budget.Array(effect_roots, roots.size()); budget.Step(roots.size());
+        std::copy(roots.begin(), roots.end(), effect_roots.begin());
+      }
+      if (!plan.phase_compositions.empty()) {
+        std::vector<std::uint8_t> intervals;
+        budget.Array(intervals, roots.size());
+        for (const auto root : plan.phase_compositions) {
+          budget.Step(); Require(root.value < roots.size()); intervals[root.value] = 1;
+        }
+        // A composed expression owns the effects of its operands at their
+        // original occurrences. A foreign interval must still separate an
+        // earlier retained value from a later test, even when its final root
+        // is after that test. Contract only trees owned by the predicate here.
+        for (std::size_t i = 0; i < roots.size(); ++i) {
+          budget.Step(); const auto root = roots[i];
+          if (intervals[root.value] && anchors[root.value] != ExecutionAnchor::kRequired)
+            effect_roots[i] = OpId{static_cast<std::uint32_t>(i)};
+        }
+      }
+      // A discharged lexical guard is not a separate source effect. Contract it
+      // with the proven load for the expanded selection interval; the original
+      // graph and its exception/cell verifier still retain the guard occurrence.
+      if (discharge_cell_guards && plan.cells) {
+        for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+          budget.Step(); const OpId guard{static_cast<std::uint32_t>(i)};
+          if (plan.operations[i].kind != EvaluationKind::kCellGuard) continue;
+          const auto input = InitializedCellGuardInput(graph, *plan.cells, guard);
+          if (input) {
+            const auto& load = std::get<OpResult>(graph.values[input->value].origin);
+            effect_roots[i] = effect_roots[load.op.value];
+          }
+        }
+      }
+      auto built = BuildEffectOrder(graph, budget.Remaining(),
+          effect_roots.empty() ? roots : std::span<const OpId>{effect_roots}, anchors, plan.receiver_guards);
+      if (const auto* error = std::get_if<ValueAvailabilityError>(&built)) {
+        if (*error == ValueAvailabilityError::kWorkLimit) throw EvaluationError::kWorkLimit;
+        if (*error == ValueAvailabilityError::kResourceLimit) throw EvaluationError::kResourceLimit;
+        throw EvaluationError::kInvalidGraph;
+      }
+      result.order = std::get<EffectOrder>(std::move(built));
+      budget.Admit(result.order.allocated_bytes, 1); budget.Step(result.order.work);
+      budget.Release(result.order.allocated_bytes - result.order.RetainedBytes());
+      budget.Array(result.operations, count);
+      std::vector<std::size_t> cursors; budget.Array(cursors, graph.ops.size());
+      std::size_t offset = 0;
+      for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+        budget.Step(); result.ranges[i].first = cursors[i] = offset; offset += result.ranges[i].count;
+      }
+      for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+        budget.Step(); if (anchors[i] != ExecutionAnchor::kRequired || !destinations[i] ||
+            *destinations[i] == OpId{static_cast<std::uint32_t>(i)}) continue;
+        result.operations[cursors[destinations[i]->value]++] = OpId{static_cast<std::uint32_t>(i)};
+      }
+      for (const auto range : result.ranges) {
+        budget.Step(); auto first = result.operations.begin() + range.first;
+        std::sort(first, first + range.count, [&](OpId a, OpId b) {
+          budget.Step(); return result.order->position[a.value] < result.order->position[b.value];
+        });
       }
     }
   }
-  auto built = BuildEffectOrder(graph, budget.Remaining(),
-      effect_roots.empty() ? roots : std::span<const OpId>{effect_roots}, anchors, plan.receiver_guards);
-  if (const auto* error = std::get_if<ValueAvailabilityError>(&built)) {
-    if (*error == ValueAvailabilityError::kWorkLimit) throw EvaluationError::kWorkLimit;
-    if (*error == ValueAvailabilityError::kResourceLimit) throw EvaluationError::kResourceLimit;
-    throw EvaluationError::kInvalidGraph;
-  }
-  result.order = std::get<EffectOrder>(std::move(built));
-  budget.Admit(result.order.allocated_bytes, 1); budget.Step(result.order.work);
-  budget.Array(result.operations, count);
-  std::vector<std::size_t> cursors; budget.Array(cursors, graph.ops.size());
-  std::size_t offset = 0;
-  for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-    budget.Step(); result.ranges[i].first = cursors[i] = offset; offset += result.ranges[i].count;
-  }
-  for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-    budget.Step(); if (anchors[i] != ExecutionAnchor::kRequired || !destinations[i] ||
-        *destinations[i] == OpId{static_cast<std::uint32_t>(i)}) continue;
-    result.operations[cursors[destinations[i]->value]++] = OpId{static_cast<std::uint32_t>(i)};
-  }
-  for (const auto range : result.ranges) {
-    budget.Step(); auto first = result.operations.begin() + range.first;
-    std::sort(first, first + range.count, [&](OpId a, OpId b) {
-      budget.Step(); return result.order->position[a.value] < result.order->position[b.value];
-    });
-  }
+  // The completed result owns the prefix indexes and its order certificate.
+  // Its construction anchors, destinations and scatter cursors have expired.
+  budget.Release(budget.ActiveBytes() - before - index_bytes() - result.order.RetainedBytes());
   return result;
 }
 }  // namespace abcd::source
