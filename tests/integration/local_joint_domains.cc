@@ -3,6 +3,7 @@
 #include "../support/analysis/ssa_fixture.h"
 #include "abcd/corpus/abc_file.h"
 #include "abcd/source/source_route.h"
+#include <algorithm>
 #include <iostream>
 #include <memory>
 
@@ -42,7 +43,14 @@ int main(int argc, char** argv) {
       wrong = plan; wrong.logical_reference_routes[i].independent_prefixes.front() = {UINT32_MAX}; reject(wrong);
       wrong = plan; wrong.logical_reference_routes[i].prefixes.push_back(route.independent_prefixes.front()); reject(wrong);
       wrong = plan; wrong.operations[route.independent_prefixes.front().value] = {EvaluationKind::kRoot, {}, {}}; reject(wrong);
-      wrong = plan; wrong.local_joint_values.clear(); reject(wrong);
+      wrong = plan;
+      const auto local = std::ranges::find_if(wrong.joint_selection_uses, [](const auto& proof) {
+        return std::holds_alternative<JointLocalOwner>(proof.owner);
+      });
+      if (local != wrong.joint_selection_uses.end()) {
+        local->owner = JointReferenceOwner{route.call};
+        reject(wrong);
+      }
     }
   }
   test::Check(reused != 0);

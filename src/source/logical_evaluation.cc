@@ -10,6 +10,7 @@
 #include "logical_regions.h"
 #include "literal_event_view.h"
 #include "selection_consumer.h"
+#include "selection_arm_coverage.h"
 #include "phase_corridor.h"
 #include "phase_evaluation.h"
 #include "call_plan.h"
@@ -2481,35 +2482,77 @@ std::vector<OpId> ReferenceSchedule(const ValueProgram& graph, std::span<const S
   budget.Release(budget.ActiveBytes() - active);
   return order;
 }
-// A local joint domain cannot consume a phi reached without evaluating its
-// tested value. Such a partial partition belongs to an enclosing call/control
-// domain instead. Use dominance of original phi definitions, not block layout.
+struct JointReferenceObligation {
+  ValueId value;
+  std::optional<OpId> call;
+};
+
+// A local joint domain needs availability on every incoming keep edge. A
+// pending reference needs that joint proof only when its operand interval
+// includes the selected value's evaluation. An already available Phi can be
+// read there with its ordinary incoming assignments still in place.
 std::vector<std::uint8_t> LocalJointDomains(const ValueProgram& graph,
-    std::span<const JointSelectionUse> proofs, TreeCheckBudget& budget) {
-  std::vector<std::uint8_t> eligible; budget.Array(eligible, proofs.size());
-  bool needs_phi_dominance = false;
-  for (std::size_t i = 0; i < proofs.size(); ++i) {
-    budget.Step(); eligible[i] = proofs[i].snapshot;
-    needs_phi_dominance |= !proofs[i].snapshot;
-  }
-  if (!needs_phi_dominance) return eligible;
+    std::span<const JointSelectionUse> proofs, TreeCheckBudget& budget,
+    std::span<JointReferenceObligation> references = {}, const EvaluationPlan* plan = nullptr) {
+  Require(references.empty() || (references.size() == proofs.size() && plan));
+  std::vector<std::uint8_t> eligible;
+  budget.Array(eligible, proofs.size());
   const auto retained = budget.ActiveBytes();
   {
-    auto checked = VerifyValueFlow(graph, budget.Remaining());
-    if (const auto* error = std::get_if<ValueAvailabilityError>(&checked)) {
-      if (*error == ValueAvailabilityError::kWorkLimit) throw TreeStructureError::kWorkLimit;
-      if (*error == ValueAvailabilityError::kResourceLimit) throw TreeStructureError::kResourceLimit;
-      throw TreeStructureError::kOwnership;
+    std::optional<ValueFlowProof> availability;
+    std::vector<OpId> keep_calls;
+    if (!references.empty()) {
+      // Only a joint keep can require the saved prefix and later predicates
+      // to seal together. Leave standalone save proposals to their existing
+      // local-domain check.
+      for (const auto& proof : proofs) {
+        budget.Step();
+        if (proof.snapshot) continue;
+        if (const auto* reference = std::get_if<JointReferenceOwner>(&proof.owner))
+          AppendArmScratch(keep_calls, reference->call, budget);
+      }
+      budget.Step(keep_calls.size() * std::bit_width(keep_calls.size()));
+      std::sort(keep_calls.begin(), keep_calls.end());
     }
-    const auto& flow = std::get<ValueFlowProof>(checked);
-    budget.Admit(flow.allocated_bytes, 1); budget.Step(flow.work);
+    const auto dominators = [&]() -> const DominatorTree& {
+      return NormalSelectionDominators(graph, budget, availability);
+    };
     for (std::size_t i = 0; i < proofs.size(); ++i) {
-      budget.Step(); const auto& proof = proofs[i];
-      if (proof.snapshot) { eligible[i] = 1; continue; }
-      const auto source = std::get<PhiDefinition>(graph.values[proof.value.value].origin).block;
-      const auto kept = std::get<ValueId>(graph.uses[proof.keep.value].owner);
-      const auto target = std::get<PhiDefinition>(graph.values[kept.value].origin).block;
-      eligible[i] = flow.dominators.Dominates({source.value}, {target.value});
+      budget.Step();
+      const auto& proof = proofs[i];
+      const auto* phi = std::get_if<PhiDefinition>(&graph.values[proof.value.value].origin);
+      eligible[i] = proof.snapshot;
+      if (!proof.snapshot) {
+        Require(phi != nullptr);
+        const auto kept = std::get<ValueId>(graph.uses[proof.keep.value].owner);
+        const auto target = std::get<PhiDefinition>(graph.values[kept.value].origin).block;
+        eligible[i] = dominators().Dominates({phi->block.value}, {target.value});
+      }
+      if (references.empty()) continue;
+      auto& obligation = references[i];
+      obligation.value = proof.value;
+      const auto* reference = std::get_if<JointReferenceOwner>(&proof.owner);
+      if (!reference) continue;
+      obligation.call = reference->call;
+      if (!proof.snapshot) continue;
+      budget.Step(std::bit_width(keep_calls.size()));
+      if (!std::binary_search(keep_calls.begin(), keep_calls.end(), reference->call)) continue;
+      const auto property = MemberProperty(graph, *plan, reference->call);
+      const auto* save = std::get_if<OpId>(&graph.uses[proof.keep.value].owner);
+      if (!property || !save) continue;
+      const auto& read = graph.ops[property->value];
+      const auto& first_save = graph.ops[save->value];
+      const bool save_after_read = read.block == first_save.block ? read.order < first_save.order :
+          ValueAvailableAt(graph, dominators(), *read.result, first_save.block, first_save.order);
+      // A Phi is available at its block entry. Across blocks borrow the
+      // same availability proof as the local joint classification.
+      if (save_after_read && ((phi && phi->block == read.block) ||
+              ValueAvailableAt(graph, dominators(), proof.value, read.block, read.order))) {
+        // Keep this value's ordinary incoming assignments. The proposed
+        // save would otherwise fuse it across the original member read.
+        obligation.call.reset();
+        eligible[i] = 0;
+      }
     }
   }
   budget.Release(budget.ActiveBytes() - retained);
@@ -2994,14 +3037,9 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
   const auto* control = NormalSelectionControl(graph, plan, budget, owned_control);
   if (!control) return;
   auto joint_proposals = FindJointSelectionUses(graph, plan, *control, budget);
-  std::vector<std::pair<ValueId, std::optional<OpId>>> joint_origins;
+  std::vector<JointReferenceObligation> joint_origins;
   budget.Array(joint_origins, joint_proposals.size());
-  for (std::size_t i = 0; i < joint_proposals.size(); ++i) {
-    budget.Step(); const auto& proposal = joint_proposals[i];
-    const auto* reference = std::get_if<JointReferenceOwner>(&proposal.owner);
-    joint_origins[i] = {proposal.value, reference ? std::optional{reference->call} : std::nullopt};
-  }
-  auto local = LocalJointDomains(graph, joint_proposals, budget);
+  auto local = LocalJointDomains(graph, joint_proposals, budget, joint_origins, &plan);
   std::size_t count = 0;
   for (std::size_t i = 0; i < joint_proposals.size(); ++i) {
     budget.Step();

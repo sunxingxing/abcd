@@ -1,5 +1,24 @@
 # 按用户要求进行的恢复条件审计
 
+## 2026-12-04 成员查找之前已求值的联合选择
+
+1. [PLDEvent 首拒](../../../artifacts/decompile/repo-order-after-launcher/PLDEvent-logical.log)
+   在 `reportPLDAudioVolumeZeroEvent` 的 PC 493 显示成员引用未恢复。前置分析把
+   PC 186 已开始、在 PC 220 成员查找之前已汇合的选择也纳入了数组实参。
+   [顺序探针](../../../artifacts/decompile/repo-order-after-launcher/PLDEvent-retain-prior.log)
+   显示这阻断了确实属于实参的第一个后续联合选择。
+2. [独立编译夹具](../../../artifacts/decompile/repo-order-after-launcher/pld-volume-variants-extended-baseline.log)
+   在 O0/O2 的 2–4 个数组元素及对象字段上复现同一调用拒绝。预先求值和首次
+   在成员查找之后求值的组合走同一个判断。带 try 的近邻还会在分相路径上拒绝
+   一个内层调用，需独立追踪其前序事件。
+3. [行为回归](../../../tests/integration/logical_reference_ownership.mjs)核对原 getter
+   替换已读取的成员、查找时改变原值来源、保留接收者、空值短路、正常分支及各个
+   求值位置的异常身份。当同一引用还需要核验 keep 边时，已在成员读取前可用、
+   且拟议的保存点在读取后的 Phi 保留普通 SSA 来边赋值。单独的快照沿用原有证明。
+4. [联合选择阶段](../../../src/source/logical_evaluation.cc)共用既有的值可用性和
+   支配证明，后续普通调用区间仍核对每个实参、原接收者及各事件顺序。候选筛选
+   不配置图副本或第二条源调用路径。
+
 ## 2026-12-04 异常范围交叠和迭代器关闭续接
 
 

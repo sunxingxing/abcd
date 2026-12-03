@@ -1075,6 +1075,114 @@ async function checkRestoredSnapshotPrefixes() {
   return comparisons;
 }
 
+async function checkPriorJointOperands() {
+  const module = 'export let owner; export function bind(value) { owner = value; }';
+  function observe(run, bind, shape, fault) {
+    const trace = [];
+    const marker = new Error('sentinel');
+    const at = (name, value) => {
+      trace.push(name);
+      if (name === fault) throw marker;
+      return value;
+    };
+    const meter = Object.fromEntries(Array.from({length: 3}, (_, index) => [
+      'value' + index, function () {
+        assert.equal(this, meter);
+        return at('value ' + index, {
+          toString() { return at('conversion ' + index, String(index)); },
+        });
+      },
+    ]));
+    let selected = shape === 'missing value' ? undefined : meter;
+    const feed = {
+      getValue() { assert.equal(this, feed); return at('get value', selected); },
+    };
+    const source = {
+      getFeed() { assert.equal(this, source); return at('get feed', shape === 'missing feed' ? null : feed); },
+      get separate() { return at('separate', shape === 'separate'); },
+      after() { at('after'); },
+    };
+    const owner = {
+      get consume() {
+        // The earlier Phi must still read the value obtained before lookup.
+        selected = null;
+        return at('consume lookup', function (fields) {
+          assert.equal(this, owner);
+          return at('consume call', fields);
+        });
+      },
+      get build() {
+        Object.defineProperty(owner, 'consume', {value() { throw new Error('second lookup'); }});
+        return at('build lookup', function (key, value) {
+          assert.equal(this, owner);
+          return at('build ' + key, [key, value]);
+        });
+      },
+      send(result) { assert.equal(this, owner); return at('send', result); },
+    };
+    bind(owner);
+    try {
+      return {trace, result: run(source)};
+    } catch (error) {
+      assert.equal(error, marker);
+      return {trace, threw: true};
+    }
+  }
+  const programs = [
+    {name: 'saved-array', count: 3},
+    {name: 'saved-object', count: 2, object: true},
+    {name: 'saved-before-split', count: 3, split: true},
+    {name: 'saved-inside-argument', count: 2, inside: true},
+  ];
+  let comparisons = 0;
+  for (const {name, count, object, split, inside} of programs) {
+    const argumentsList = Array.from({length: count}, (_, i) =>
+      `owner.build("field${i}", ${inside ? 'source.getFeed()?.getValue()' : 'saved'}?.value${i}().toString() ?? "-1")`);
+    const argument = object ? '{' + argumentsList.map((value, i) => `field${i}: ${value}`).join(', ') + '}' :
+      '[' + argumentsList.join(', ') + ']';
+    const source = `import {owner} from "./prior-owner.mjs";
+      export function collect(source) {
+        ${inside ? '' : 'if (!source.getFeed()?.getValue()) return null; const saved = source.getFeed()?.getValue();'}
+        ${split ? 'if (source.separate) source.after();' : ''}
+        const result = owner.consume(${argument});
+        return owner.send(result);
+      }`;
+    const original = join(root, name + '.mjs');
+    const input = join(root, name + '.js');
+    const originalModule = join(root, 'prior-owner.mjs');
+    writeFileSync(originalModule, module);
+    writeFileSync(original, source);
+    writeFileSync(input, source);
+    const expected = (await import(pathToFileURL(original))).collect;
+    const bindExpected = (await import(pathToFileURL(originalModule))).bind;
+    for (const opt of [0, 2]) {
+      const label = `${name}-O${opt}`;
+      const output = join(root, label);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=18',
+        `--opt-level=${opt}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--debug-artifacts', '--workers', '8']);
+      const records = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8')).records;
+      const record = records.find(item => item.source_status !== 2);
+      assert.ok(record?.source_complete, `${label}: ${JSON.stringify(record?.source_failure)}`);
+      const emitted = join(output, record.source);
+      const emittedModule = join(dirname(emitted), 'prior-owner.mjs');
+      writeFileSync(emittedModule, module);
+      const actual = (await import(pathToFileURL(emitted))).collect;
+      const bindActual = (await import(pathToFileURL(emittedModule))).bind;
+      for (const shape of ['present', 'separate', 'missing feed', 'missing value']) {
+        const result = observe(expected, bindExpected, shape, null);
+        for (const fault of [null, ...new Set(result.trace)]) {
+          assert.deepEqual(observe(actual, bindActual, shape, fault), observe(expected, bindExpected, shape, fault),
+            `${label}/${shape}/${fault}`);
+          comparisons++;
+        }
+      }
+    }
+  }
+  return comparisons;
+}
+
 try {
   let cases = 0;
   for (const [name, body] of Object.entries(variants)) {
@@ -1128,7 +1236,8 @@ try {
     phasedGuardedArguments: await checkPhasedGuardedArguments(), nestedFallbackOperands: await checkNestedFallbackOperands(),
     composedEarlierArguments: await checkComposedEarlierArguments(), earlierSelections: await checkEarlierSelections(),
     completedSelectionSnapshots: await checkCompletedSelectionSnapshots(), spreadOperands: await checkSpreadOperands(),
-    restoredSnapshotPrefixes: await checkRestoredSnapshotPrefixes()}));
+    restoredSnapshotPrefixes: await checkRestoredSnapshotPrefixes(),
+    priorJointOperands: await checkPriorJointOperands()}));
 } finally {
   rmSync(root, {recursive: true, force: true});
 }
