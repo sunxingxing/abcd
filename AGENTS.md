@@ -245,6 +245,13 @@ authorized. Linked specialist contracts remain binding.
   After verifying each integration, push this branch to
   `origin/feat/abc-foundation`. Preserve unrelated local edits and keep them
   out of integration commits.
+- Before comparing or publishing a benchmark, identify the actual build inputs.
+  Record the mainline commit, any included or excluded source edits, executable
+  hash, input hash, worker count and output/telemetry flags. Label experiments
+  with uncommitted dependencies. Before treating an optimization as delivered,
+  verify that the tested source matches the pushed mainline, including changes
+  inherited from earlier work. Resolve discrepancies without staging unrelated
+  edits. Report source-only and debug exports separately.
 - After each coherent task commit, refresh `docs/design/source-recovery/status.md`
   with implementation, build, verification and remaining-gate evidence.
   Periodic design audits are cancelled at the user's request. Report concrete
