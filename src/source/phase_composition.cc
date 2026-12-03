@@ -1484,7 +1484,7 @@ static bool ComposePhasePass(const ValueProgram& graph, EvaluationPlan& plan, Tr
   auto previous = std::move(plan.phase_compositions);
   plan.phase_compositions = std::move(roots);
   std::vector<std::optional<OpId>> previous_objects;
-  RecoveryScratch immediate_scratch(budget);
+  auto& immediate_scratch = *std::pmr::new_delete_resource();
   std::pmr::vector<OpId> immediates(&immediate_scratch);
   bool constructions_proved = true;
   if (!staged.empty()) {

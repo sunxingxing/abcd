@@ -461,8 +461,8 @@ void TreeEdgeFlow::EmbeddedStages(const std::function<void(analysis::OpId, ExprI
   if (embedded_forwarding_.empty() && close_staged_.empty() && emission.groups.empty() && std::none_of(throws_.begin(), throws_.end(), [&](const auto& local) {
         budget_.Step(); return local.has_value();
       })) return;
-  std::pmr::vector<std::optional<ExprId>> parents{&scratch_};
-  std::pmr::vector<std::uint8_t> repeated{&scratch_};
+  std::pmr::vector<std::optional<ExprId>> parents{};
+  std::pmr::vector<std::uint8_t> repeated{};
   ScratchArray(parents, tree_.expressions.size());
   ScratchArray(repeated, tree_.expressions.size());
   if (flow_.staged_values.empty()) budget_.Array(flow_.staged_values, tree_.expressions.size());
@@ -474,7 +474,7 @@ void TreeEdgeFlow::EmbeddedStages(const std::function<void(analysis::OpId, ExprI
     });
   }
   bool staged_reference = false;
-  std::pmr::vector<const PhaseSelectionOperand*> invocation_stages{&scratch_};
+  std::pmr::vector<const PhaseSelectionOperand*> invocation_stages{};
   for (const auto& selection : evaluation_.phase_selections) {
     budget_.Step();
     if (!selection.StagedCall()) continue;

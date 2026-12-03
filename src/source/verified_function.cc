@@ -722,18 +722,9 @@ std::variant<VerifiedFunction, FunctionPrepareFailure> VerifiedFunction::Prepare
     }
     budget.Admit(abi->allocated_bytes, 1);
     budget.Step(abi->work);
-    const auto measured = MeasureTreeStorage(function->tree, {allowance.bytes, budget.Remaining().work});
-    const auto* tree_storage = std::get_if<TreeStorage>(&measured);
-    if (!tree_storage) throw std::get<TreeStorageError>(measured) == TreeStorageError::kWorkLimit
-        ? Error::kWorkLimit : Error::kResourceLimit;
-    // Persistent capacity estimate, not the peak preparation scratch charge.
-    // Inline subobjects are conservatively counted again; allocator/RSS limits
-    // still belong to process admission, not this ownership measurement.
     PreparationBudget retained(allowance);
     retained.Admit(1, sizeof(Storage));
     retained.Admit(context->AllocatedBytes(), 1);
-    if (function->flow->RetainedBytes() < tree_storage->bytes) throw Error::kTree;
-    // The flow's retained charge already includes the tree.
     retained.Admit(function->flow->RetainedBytes(), 1);
     retained.Arena(abi->abi.parameters);
     const auto retained_bytes = allowance.bytes - retained.Remaining().bytes;

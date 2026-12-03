@@ -144,23 +144,15 @@ struct SourceName {
   // namespace qualification and receives no path (S3).
   bool evidence_failed = false;
 };
-void Charge(std::size_t count, std::size_t width, std::size_t& bytes) {
-  if (count > bytes / width) throw PathError::kResourceLimit;
-  bytes -= count * width;
-}
 // Reserve before parsing views into owned strings. Neither names nor their
 // contents move afterwards. Sort once by the complete producer namespace;
 // entry/version qualification expresses ambiguity, not recovery admission.
-std::vector<SourceName> SourceNames(const SourcePathContext& context,
-                                    std::size_t& bytes) {
+std::vector<SourceName> SourceNames(const SourcePathContext& context) {
   std::vector<SourceName> names;
   std::vector<SourceName*> order;
   const auto count = context.index.records.size();
-  Charge(count, sizeof(SourceName) + sizeof(SourceName*), bytes);
   names.reserve(count);
   order.reserve(count);
-  Charge(names.capacity() - count, sizeof(SourceName), bytes);
-  Charge(order.capacity() - count, sizeof(SourceName*), bytes);
   names.resize(count);
   for (std::size_t i = 0; i < count; ++i) {
     if (context.bundle_owner && context.bundle_owner != context.index.records[i].offset) continue;
@@ -182,7 +174,6 @@ std::vector<SourceName> SourceNames(const SourcePathContext& context,
           const auto length = stem->size();
           identity.file.erase(0, start);
           identity.file.resize(length);
-          Charge(identity.file.capacity() + 1, sizeof(char16_t), bytes);
           names[i].file = std::move(identity.file);
         }
       }
@@ -192,7 +183,6 @@ std::vector<SourceName> SourceNames(const SourcePathContext& context,
     if (!RelativeSource(source.entry) || !RelativeSource(source.package) ||
         !RelativeSource(source.version) || !SourceStem(source.path))
       continue;
-    Charge(identity.file.capacity() + 1, sizeof(char16_t), bytes);
     auto& name = names[i];
     name.file = std::move(identity.file);
     // Reparse after moving: short-string storage need not retain its address.
@@ -292,29 +282,17 @@ std::variant<RecordPath, PathError> PlanRecordPath(
 }
 
 static std::variant<std::vector<RecordSourcePath>, PathError> PlanSourcePaths(
-    std::span<const abc::RecordInfo> records, std::size_t budget_bytes,
+    std::span<const abc::RecordInfo> records,
     const SourcePathContext* context) {
-  constexpr auto kRecordBytes = sizeof(RecordSourcePath) + sizeof(std::size_t);
-  if (records.size() > budget_bytes / kRecordBytes)
-    return PathError::kResourceLimit;
   try {
     std::vector<RecordSourcePath> paths;
     std::vector<std::size_t> order;
     paths.reserve(records.size());
     order.reserve(records.size());
-    if (paths.capacity() > budget_bytes / sizeof(RecordSourcePath))
-      return PathError::kResourceLimit;
-    budget_bytes -= paths.capacity() * sizeof(RecordSourcePath);
-    if (order.capacity() > budget_bytes / sizeof(std::size_t))
-      return PathError::kResourceLimit;
-    budget_bytes -= order.capacity() * sizeof(std::size_t);
     std::vector<SourceName> names;
     if (context) {
-      Charge(sizeof(std::array<char, kPathBytes + 2>), 1, budget_bytes);
-      names = SourceNames(*context, budget_bytes);
+      names = SourceNames(*context);
     }
-    // Encoding limits and unreadable evidence belong to their record; only
-    // the budget is file-wide.
     for (std::size_t i = 0; i < records.size(); ++i) {
       std::variant<RecordPath, PathError> planned = PathError::kSourceEvidence;
       try {
@@ -323,9 +301,6 @@ static std::variant<std::vector<RecordSourcePath>, PathError> PlanSourcePaths(
         planned = error;
       }
       if (auto* path = std::get_if<RecordPath>(&planned)) {
-        if (path->stem.capacity() >= budget_bytes)
-          return PathError::kResourceLimit;
-        budget_bytes -= path->stem.capacity() + 1;
         if (!context || !context->bundle_owner || context->bundle_owner == records[i].offset)
           order.push_back(i);
       }
@@ -369,19 +344,19 @@ static std::variant<std::vector<RecordPath>, PathError> RequireAll(
   return paths;
 }
 std::variant<std::vector<RecordPath>, PathError> PlanRecordSourcePaths(
-    std::span<const abc::RecordInfo> records, std::size_t budget_bytes) {
-  return RequireAll(PlanSourcePaths(records, budget_bytes, nullptr));
+    std::span<const abc::RecordInfo> records) {
+  return RequireAll(PlanSourcePaths(records, nullptr));
 }
 std::variant<std::vector<RecordPath>, PathError> PlanRecordSourcePaths(
     const corpus::AbcFile& file, const abc::Header& header,
-    const abc::MetadataIndex& index, std::size_t budget_bytes) {
-  return RequireAll(PlanRecordSourcePathSet(file, header, index, budget_bytes));
+    const abc::MetadataIndex& index) {
+  return RequireAll(PlanRecordSourcePathSet(file, header, index));
 }
 std::variant<std::vector<RecordSourcePath>, PathError> PlanRecordSourcePathSet(
     const corpus::AbcFile& file, const abc::Header& header,
-    const abc::MetadataIndex& index, std::size_t budget_bytes,
+    const abc::MetadataIndex& index,
     std::optional<abc::EntityOffset> bundle_owner) {
   const SourcePathContext context{file, header, index, bundle_owner};
-  return PlanSourcePaths(index.records, budget_bytes, &context);
+  return PlanSourcePaths(index.records, &context);
 }
 }  // namespace abcd::structure

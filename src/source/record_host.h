@@ -16,20 +16,15 @@ inline GlobalScope RecordHostScope(const HostOperationBindings* host) {
   return scope;
 }
 
-// Count and emission already agree on the actual operation set. Bound just
-// the owned names, using the remaining allowance with output resident.
 inline std::optional<HostOperationRequirements> RecordHostRequirements(
-    HostOperationSet used, const GlobalScope& scope, std::size_t bytes) {
+    HostOperationSet used, const GlobalScope& scope) {
   if (used.Empty()) return {};
   HostOperationRequirements requirements;
   const auto copy = [&](HostOperation operation, std::string& target) {
     if (!used.Contains(operation)) return;
     const auto name = ResolveHostOperation(&scope, operation);
     if (!name) throw TreePrintFailure{TreePrintError::kUnsupportedContext};
-    if (name->size() >= bytes) throw TreePrintFailure{TreePrintError::kResourceLimit};
     target.assign(name->begin(), name->end());
-    if (target.capacity() >= bytes) throw TreePrintFailure{TreePrintError::kResourceLimit};
-    bytes -= target.capacity() + 1;
   };
   copy(HostOperation::kAcquireIterator, requirements.acquire_iterator);
   copy(HostOperation::kCheckObject, requirements.check_object);

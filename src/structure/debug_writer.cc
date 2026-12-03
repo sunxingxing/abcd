@@ -9,7 +9,7 @@ void WriteDebugStructure(const RecordText& text, const abc::MethodInfo& method,
     return;
   }
   const auto decoded = abc::ReadDebugInfo(
-      text.file, text.header, *method.debug_info, {text.budget.debug_bytes});
+      text.file, text.header, *method.debug_info, {});
   if (const auto* error = std::get_if<abc::MetadataError>(&decoded))
     throw StructureFailure{*method.debug_info, *error};
   const auto& debug = std::get<abc::DebugInfo>(decoded);

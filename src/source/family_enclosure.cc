@@ -1,6 +1,5 @@
 #include "tree_print_trace.h"
 #include "family_enclosure.h"
-#include "borrowed_print_trees.h"
 
 #include <algorithm>
 #include <limits>
@@ -47,8 +46,7 @@ class EnclosureCheck {
       // VerifyTreeStructure has destroyed its checker. The returned scopes
       // remain in structures_, so only dead scratch is credited here.
       Admit(structure.allocated_bytes, 1); Step(structure.work);
-      left_.bytes+=structure.allocated_bytes-structure.retained_bytes-structure.input_bytes;
-      input_bytes_+=structure.input_bytes;
+      left_.bytes+=structure.allocated_bytes-structure.retained_bytes;
       structures_[i] = std::move(structure);
       if (extent_ == EnclosureExtent::kDestination && (!tree.modules.empty() || tree.module_scope)) {
         Require(family_.members[i].record.has_value() && scope_ && scope_->module_enclosure,
@@ -226,7 +224,7 @@ class EnclosureCheck {
         name_.reset();
       }
     }
-    return {globals, peak_, initial_.work - left_.work, module_reads, realm_reads, symbol_reads, argument_snapshots, input_bytes_};
+    return {globals, peak_, initial_.work - left_.work, module_reads, realm_reads, symbol_reads, argument_snapshots};
   }
  private:
   void Merge(std::vector<BindingInterval>& bindings) {
@@ -348,7 +346,7 @@ class EnclosureCheck {
   void Require(bool ok, Error error) const { if (!ok) Fail(error); }
   const ConstructedFamily& family_;
   analysis::SemanticBudget initial_, left_;
-  std::size_t peak_=0,input_bytes_=0;
+  std::size_t peak_=0;
   EnclosureExtent extent_;
   const GlobalScope* scope_;
   ModuleRole root_role_;
@@ -364,20 +362,9 @@ class EnclosureCheck {
 };
 std::variant<FamilyEnclosure, FamilyEnclosureFailure> VerifyEnclosure(
     const ConstructedFamily& family, analysis::SemanticBudget budget,
-    EnclosureExtent extent, const GlobalScope* scope, ModuleRole root_role,
-    std::optional<AdmittedFamilyTrees> admitted) {
+    EnclosureExtent extent, const GlobalScope* scope, ModuleRole root_role) {
   try {
-    if (!admitted || family.members.empty())
-      return EnclosureCheck(family, budget, extent, scope, root_role).Run();
-    PrintMemory held(admitted->bytes);
-    auto owner = held.Reserve(admitted->bytes);
-    PrintMemory scratch(budget.bytes);
-    BorrowedPrintTrees inputs(nullptr, &family, owner, scratch, budget);
-    auto result = EnclosureCheck(family, {scratch.Remaining(), budget.work - inputs.Work()},
-                                 extent, scope, root_role).Run();
-    result.allocated_bytes += scratch.Live();
-    result.work += inputs.Work();
-    return result;
+    return EnclosureCheck(family, budget, extent, scope, root_role).Run();
   } catch (const FamilyEnclosureFailure& failure) { return failure;
   } catch (const TreePrintFailure& failure) {
     return FamilyEnclosureFailure{
@@ -388,14 +375,13 @@ std::variant<FamilyEnclosure, FamilyEnclosureFailure> VerifyEnclosure(
 }
 }  // namespace
 std::variant<FamilyEnclosure, FamilyEnclosureFailure> VerifyFamilyEnclosure(
-    const ConstructedFamily& family, analysis::SemanticBudget budget,
-    std::optional<AdmittedFamilyTrees> admitted) {
+    const ConstructedFamily& family, analysis::SemanticBudget budget) {
   return VerifyEnclosure(family, budget, EnclosureExtent::kFamily, nullptr,
-                         ModuleRole::kReader, admitted);
+                         ModuleRole::kReader);
 }
 std::variant<FamilyEnclosure, FamilyEnclosureFailure> VerifyFamilyDestination(
     const ConstructedFamily& family, const GlobalScope* scope, analysis::SemanticBudget budget,
-    ModuleRole root_role, std::optional<AdmittedFamilyTrees> admitted) {
-  return VerifyEnclosure(family, budget, EnclosureExtent::kDestination, scope, root_role, admitted);
+    ModuleRole root_role) {
+  return VerifyEnclosure(family, budget, EnclosureExtent::kDestination, scope, root_role);
 }
 }  // namespace abcd::source

@@ -176,7 +176,6 @@ class FamilyTrees {
         if (total <= UINT32_MAX) sendable_entries[i] = analysis::CapturedDepth{static_cast<std::uint32_t>(total)};
       }
     }
-    const auto prebuilt_entry_bytes = entry ? entry->flow.RetainedBytes() : 0;
     auto& class_plans = prepared_classes ? *prepared_classes : classes_;
     const bool has_descendant_classes = initializer && prepared_classes
         ? std::any_of(family.members.begin() + (entry ? 1 : 0), family.members.end(),
@@ -1013,15 +1012,10 @@ class FamilyTrees {
         constants.invocation_owner = &context;
         constants.forwarding_captures = derived_captures ? &*derived_captures : nullptr;
       }
-      // ResolveFunctionSyntax already admitted the directive. Let the builder
-      // account for its storage when it takes ownership, including a retry.
-      const auto directive_bytes = syntax.syntax.concurrent ? syntax.syntax.concurrent->AllocatedBytes() : 0;
-      Require(directive_bytes <= inputs_charge.bytes, FamilyTreeError::kResourceLimit);
-      const auto tree_budget = [&] { return analysis::SemanticBudget{left_.bytes + directive_bytes, left_.work}; };
       auto constructed = [&]() -> ConstructedFunction {
         if (phase) {
           auto result = BuildExceptionFunctionDraft(graph, phase->Phases().TreeInput(phase->Body()),
-              evaluation, std::move(syntax.syntax), constants, tree_budget(), incoming ? &*incoming : nullptr,
+              evaluation, std::move(syntax.syntax), constants, left_, incoming ? &*incoming : nullptr,
               &syntax.syntax, admitted_environments());
           if (const auto* failure = std::get_if<FunctionTreeFailure>(&result);
               failure && failure->tree && failure->tree->census &&
@@ -1063,7 +1057,7 @@ class FamilyTrees {
               // The semantic constant owner is unchanged; names/captures were
               // moved back from the failed builder rather than copied eagerly.
               result = BuildExceptionFunctionDraft(graph,phase->Phases().TreeInput(phase->Body()),
-                  evaluation, std::move(syntax.syntax), constants, tree_budget(), incoming ? &*incoming : nullptr,
+                  evaluation, std::move(syntax.syntax), constants, left_, incoming ? &*incoming : nullptr,
                   nullptr, admitted_environments());
             }
           }
@@ -1072,16 +1066,11 @@ class FamilyTrees {
                   std::move(draft.flow), draft.released_bytes};
         }
         return Take<ConstructedFunction, FunctionTreeFailure>(BuildFunctionTree(graph, control,
-            evaluation, std::move(syntax.syntax), constants, tree_budget(), incoming ? &*incoming : nullptr,
+            evaluation, std::move(syntax.syntax), constants, left_, incoming ? &*incoming : nullptr,
             member.children.empty() && !family.members[i].function.Defaults() ? recovery_ : RecoveryMode::kCompleteOnly,
             admitted_environments()));
       }();
-      // The builder checked its peak, including the transferred directive.
-      // At this handoff only its tree and correspondence remain live.
-      const auto retained = constructed.RetainedBytes();
-      Require(directive_bytes <= retained, FamilyTreeError::kResourceLimit);
-      inputs_charge.bytes -= directive_bytes;
-      Admit(retained - directive_bytes, 1); Step(constructed.work);
+      Admit(constructed.RetainedBytes(), 1); Step(constructed.work);
       if(!class_plans.creators.empty() && class_plans.creators[i]){
         Require(constructed.flow.has_value(), FamilyTreeError::kContext);
         Require(ClassStackAvailable(), FamilyTreeError::kResourceLimit);
@@ -1308,16 +1297,7 @@ class FamilyTrees {
     result.owner_count = std::max(std::uint64_t{family.members.size()}, class_plans.owner_end > family.first_owner.value ? class_plans.owner_end-family.first_owner.value : 0);
     result.root_capture = std::move(family.root_capture);
     family.root_capture.reset();
-    // The verified flow includes the prebuilt entry's tree storage, held by
-    // the caller. This builder holds the other members' storage charges.
-    std::optional<AdmittedFamilyTrees> admitted;
-    if (!entry || prebuilt_entry_bytes) {
-      const auto local = initial_.bytes - left_.bytes;
-      Require(prebuilt_entry_bytes <= std::numeric_limits<std::size_t>::max() - local,
-              FamilyTreeError::kResourceLimit);
-      admitted = AdmittedFamilyTrees{local + prebuilt_entry_bytes};
-    }
-    const auto enclosure = VerifyFamilyEnclosure(result, left_, admitted);
+    const auto enclosure = VerifyFamilyEnclosure(result, left_);
     if (const auto* failure = std::get_if<FamilyEnclosureFailure>(&enclosure)) {
       member_ = failure->member; Fail(*failure);
     }
@@ -1583,7 +1563,7 @@ class FamilyTrees {
   void RetireTreeProof(ConstructedFunction& function) {
     // Finalizing descendants or moving a default into the signature requires
     // a fresh correspondence check. After the old owner's last use, retire
-    // its charge, including the tree input that the replacement check admits.
+    // its charge. Both checks borrow the same syntax.
     Require(function.flow.has_value(), FamilyTreeError::kContext);
     const auto bytes = function.flow->RetainedBytes();
     function.flow.reset();

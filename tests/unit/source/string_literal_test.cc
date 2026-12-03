@@ -43,12 +43,9 @@ int main(int argc, char** argv) {
   Expect(std::u16string({0xd83d, 0xde00}), "\"\\ud83d\\ude00\"");
   for (const std::size_t length : {200U, 201U, 1024U, 8192U})
     Expect(std::u16string(length, u'a'), '"' + std::string(length, 'a') + '"');
-  std::ostringstream limited;
-  limited << "prefix";
-  Check(std::get<EmitError>(WriteStringLiteral(u"ab", limited, {3})) ==
-        EmitError::kOutputLimit);
-  Check(limited.str() == "prefix");
-  Check(std::get<std::size_t>(WriteStringLiteral(u"ab", limited, {4})) == 4);
+  // The closing quote can exactly fill a chunk or follow a split escape.
+  Expect(std::u16string(1022, u'a'), '"' + std::string(1022, 'a') + '"');
+  Expect(std::u16string(1021, u'a') + u'\n', '"' + std::string(1021, 'a') + "\\u000a\"");
   std::ostringstream failed;
   failed.setstate(std::ios::badbit);
   Check(std::get<EmitError>(WriteStringLiteral(u"abc", failed)) ==

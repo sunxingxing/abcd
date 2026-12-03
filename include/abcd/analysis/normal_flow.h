@@ -1,6 +1,7 @@
 #ifndef ABCD_ANALYSIS_NORMAL_FLOW_H_
 #define ABCD_ANALYSIS_NORMAL_FLOW_H_
 
+#include "abcd/memory_limit.h"
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -54,7 +55,7 @@ struct FlowFailure {
 };
 
 struct FlowBudget {
-  std::size_t bytes = 64 * 1024 * 1024;
+  std::size_t bytes = kProcessMemoryBytes;
 };
 
 using FlowResult = std::variant<NormalFlow, FlowFailure>;

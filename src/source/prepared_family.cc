@@ -1,5 +1,4 @@
 #include "prepared_family.h"
-#include "borrowed_print_trees.h"
 #include "class_inner_scope.h"
 #include "class_tree.h"
 #include "abcd/analysis/detail/prepaid_shared.h"
@@ -413,7 +412,7 @@ std::variant<PreparedFamily, FamilyPrepareFailure> PreparedFamily::Finish(
     }
     const auto enclosure = Take<FamilyEnclosure, FamilyEnclosureFailure>(
         VerifyFamilyDestination(family, destination.globals, budget.Left(),
-            ModuleRole::kReader, AdmittedFamilyTrees{family.allocated_bytes}));
+            ModuleRole::kReader));
     // The destination checker has released its private indexes. The family
     // stays charged to its owner as it is moved into PreparedFamily.
     budget.Account(0, enclosure.work);
@@ -509,18 +508,7 @@ std::variant<PrintedFamilyDraft, FamilyPrepareFailure, TreePrintFailure> Prepare
     auto checked = CheckDestination(destination, scratch);
     if (const auto* failure = std::get_if<FamilyPrepareFailure>(&checked)) return *failure;
     const auto& enclosure = std::get<FamilyEnclosure>(checked);
-    // Checker storage is dead. Its unborrowed input is still alive: hold that
-    // charge and issue exact-identity borrowing evidence for the nested printer.
-    PrintMemory inputs(enclosure.input_bytes);auto input_charge=inputs.Reserve(enclosure.input_bytes);
-    if(enclosure.input_bytes>scratch.bytes)return TreePrintError::kResourceLimit;
-    scratch.bytes-=enclosure.input_bytes;scratch.work-=enclosure.work;
-    PrintMemory index(scratch.bytes);
-    std::optional<BorrowedPrintTrees> borrowed;
-    if (enclosure.input_bytes) {
-      borrowed.emplace(nullptr, &storage_->family, input_charge, index, scratch);
-      scratch.bytes = index.Remaining();
-      scratch.work -= borrowed->Work();
-    }
+    scratch.work -= enclosure.work;
     const auto* member = storage_->context.ClassContext();
     if (!member && indent) return TreePrintError::kUnsupportedContext;
     auto printed = member ? PrintClassFamilyDraft(storage_->family, *member, output, output_budget,
@@ -528,8 +516,8 @@ std::variant<PrintedFamilyDraft, FamilyPrepareFailure, TreePrintFailure> Prepare
                           : PrintFamilyDraft(storage_->family, output, output_budget, scratch, destination.globals);
     if (const auto* failure = std::get_if<TreePrintFailure>(&printed)) return *failure;
     auto result = std::get<PrintedFamilyDraft>(std::move(printed));
-    result.allocated_bytes=std::max(enclosure.allocated_bytes,enclosure.input_bytes+index.Live()+result.allocated_bytes);
-    result.work += enclosure.work + (borrowed ? borrowed->Work() : 0);
+    result.allocated_bytes=std::max(enclosure.allocated_bytes,result.allocated_bytes);
+    result.work += enclosure.work;
     return result;
   }catch(const TreePrintFailure& failure){return failure;}
 

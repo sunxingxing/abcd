@@ -114,6 +114,7 @@ int RunWithProcessReport(const abcd::tools::ProcessLimit& limit, Run&& run) {
   // rdbuf() clears the stream state: read the capture state first.
   const bool captured_ok = static_cast<bool>(std::cout);
   std::cout.rdbuf(previous);
+  abcd::CheckProcessMemory();
   if (!captured_ok) return Fail(InspectError::kOutput);
   auto text = std::move(captured).str();
   std::size_t end = text.size();
@@ -130,6 +131,7 @@ int RunWithProcessReport(const abcd::tools::ProcessLimit& limit, Run&& run) {
   // Re-sample once the merged copy exists so its allocation is counted.
   abcd::tools::ReportProcessMemory(last, limit);
   text.replace(start, merged.size(), last.dump());
+  abcd::CheckProcessMemory();
   std::cout << text;
   return std::cout ? code : EXIT_FAILURE;
 }
@@ -139,6 +141,7 @@ int StreamWithProcessReport(const abcd::tools::ProcessLimit& limit, int code) {
   if (code != EXIT_SUCCESS || !std::cout) return code == EXIT_SUCCESS ? EXIT_FAILURE : code;
   nlohmann::json report = nlohmann::json::object();
   abcd::tools::ReportProcessMemory(report, limit);
+  abcd::CheckProcessMemory();
   std::cout << report << '\n';
   return std::cout ? EXIT_SUCCESS : EXIT_FAILURE;
 }
@@ -160,8 +163,7 @@ int Inspect(const std::filesystem::path& path, std::uint32_t entity,
     return Fail(InspectError::kHeader);
   auto identity = source::MakeRouteInputIdentity(*hash, *header);
   identity.contract = contract;
-  constexpr std::size_t kIndexBytes = 256 * 1024 * 1024;
-  const auto indexed = abc::BuildMetadataIndex(file, *header, {kIndexBytes});
+  const auto indexed = abc::BuildMetadataIndex(file, *header, {});
   const auto* index = std::get_if<abc::MetadataIndex>(&indexed);
   if (!index) return Fail(InspectError::kIndex);
   const auto method = std::find_if(
@@ -193,14 +195,12 @@ int Inspect(const std::filesystem::path& path, std::uint32_t entity,
         identity, std::cout);
   }
   if (detail == InspectDetail::kInstructions) {
-    constexpr std::size_t kDispatchBytes = 16 * 1024 * 1024;
     const auto dispatched = analysis::BuildExceptionDispatch(
-        *body, header->profile, {kDispatchBytes});
+        *body, header->profile, {});
     const auto* dispatch = std::get_if<analysis::ExceptionDispatch>(&dispatched);
-    constexpr std::size_t kAwaitRegionBytes = 1024 * 1024;
     const auto awaited = analysis::FindAwaitRegions(
         *body, header->profile, code.registers + code.arguments,
-        kAwaitRegionBytes);
+        abcd::kProcessMemoryBytes);
     const auto* regions = std::get_if<std::vector<analysis::AwaitRegion>>(&awaited);
     std::size_t next_region = 0;
     for (const auto& site : body->instructions) {
@@ -396,7 +396,7 @@ int Inspect(const std::filesystem::path& path, std::uint32_t entity,
 }
 }  // namespace
 
-int main(int argc, char** argv) {
+int main(int argc, char** argv) try {
   if (const auto removed = abcd::tools::FindRemovedSourceOption(argc, argv)) {
     auto failure = abcd::tools::RemovedSourceOptionFailure(*removed);
     failure["error"] = static_cast<unsigned>(InspectError::kArguments);
@@ -482,4 +482,9 @@ int main(int argc, char** argv) {
   return Inspect(argv[1], entity, form, InspectDetail::kSummary, print_budget?ValueSourceScope::kRecordPrintBudget:ValueSourceScope::kMember,
       source::kSourceContract);
   });
+} catch (const abcd::ProcessMemoryFailure& failure) {
+  std::cerr << nlohmann::json{{"error", "process_memory"},
+                              {"process_memory_bytes", failure.peak.value_or(0)},
+                              {"limit_bytes", abcd::kProcessMemoryBytes}} << '\n';
+  return EXIT_FAILURE;
 }

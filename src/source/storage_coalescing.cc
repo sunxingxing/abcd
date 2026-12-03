@@ -12,8 +12,7 @@ struct ConflictOrder {
 class Coalescing {
  public:
   Coalescing(const BindingInterference& facts,std::span<const StorageBinding> bindings,
-      analysis::SemanticBudget allowance,StorageNames names):facts_(facts),bindings_(bindings),names_(names),budget_(allowance),
-      memory_(budget_),neighbors_(&memory_) {}
+      analysis::SemanticBudget allowance,StorageNames names):facts_(facts),bindings_(bindings),names_(names),budget_(allowance) {}
   StorageCoalescing Run() {
     budget_.Array(parents_,bindings_.size());budget_.Array(sizes_,bindings_.size());
     budget_.Array(retained_,bindings_.size());neighbors_.reserve(bindings_.size());
@@ -135,7 +134,7 @@ class Coalescing {
   }
   const BindingInterference& facts_;std::span<const StorageBinding> bindings_;StorageNames names_;
   std::vector<std::uint8_t> name_blocked_;
-  TreeCheckBudget budget_;RecoveryScratch memory_;
+  TreeCheckBudget budget_;
   std::vector<SymbolId> parents_;std::vector<std::optional<SymbolId>> retained_;std::vector<std::size_t> sizes_;
   std::vector<std::optional<SourceRegion>> regions_;std::vector<std::uint8_t> unlocated_;
   std::vector<std::optional<CompletionRegion>> reachable_;

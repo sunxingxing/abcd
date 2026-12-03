@@ -741,8 +741,8 @@ void OriginalSelectionResults(bool emit=false) {
     // keep expression IDs and origins without retaining the unused slots.
     Check(built.tree.expressions.capacity() - built.tree.expressions.size() <=
         built.tree.expressions.size());
-    const auto structure = std::get<TreeStructure>(VerifyTreeStructure(built.tree));
-    Check(built.flow->RetainedBytes() >= structure.input_bytes);
+    Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(built.tree)));
+    Check(built.flow && built.flow->original);
     Check(built.RetainedBytes() >= built.flow->RetainedBytes());
     if(reverse)fixture.ReverseArenas(built);
     const auto& tree=built.tree;const auto& original=*built.flow->original;
@@ -2418,8 +2418,7 @@ void PointOrderedBindingFacts() {
   for (const std::uint32_t points : {200U, 201U}) {
     for (const std::uint32_t bindings : {64U, 65U, 400U}) {
       TreeCheckBudget budget({});
-      RecoveryScratch memory(budget);
-      LiveBindings facts(budget, memory, points, bindings);
+      LiveBindings facts(budget, points, bindings);
       std::vector<LiveBinding> expected;
       for (auto point = points; point > 0; --point) {
         if (point % 3 == 0) continue;

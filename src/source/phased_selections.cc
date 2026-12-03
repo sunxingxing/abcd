@@ -85,7 +85,7 @@ std::vector<std::uint8_t> SelectionDependencies(const analysis::ValueProgram& gr
   {
     struct Input { UseId use; std::uint32_t next; };
     std::vector<std::uint32_t> first;  // Input index + 1. Zero marks the end.
-    RecoveryScratch scratch(budget);
+    auto& scratch = *std::pmr::new_delete_resource();
     std::pmr::vector<Input> inputs(&scratch);
     std::vector<ValueId> queue;
     budget.Array(first, graph.values.size());
@@ -199,7 +199,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
   for (const auto& edge : graph.edges) {
     budget.Step(); if (edge.kind != FlowEdgeKind::kException) ++incoming[edge.target.value];
   }
-  RecoveryScratch arm_scratch(budget);
+  auto& arm_scratch = *std::pmr::new_delete_resource();
   const auto by_value = [&](ValueId left, ValueId right) { budget.Step(); return left < right; };
   std::pmr::map<ValueId, bool, decltype(by_value)> exception_consumers(by_value, &arm_scratch);
   const auto exception_only = [&](ValueId value) {

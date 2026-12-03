@@ -36,8 +36,7 @@ using ModuleImportResult = std::variant<std::size_t, ModuleImportFailure>;
 // Eager requests without bindings retain bare imports. Indirect exports of
 // lazy requests use the existing local import slot for the same request and
 // imported name. The Ark frontend emits this as an indirect live binding.
-// Temporary directives and indexed names share the caller-admitted strings
-// allowance. Each lazy export looks up its binding by binary search.
+// Each lazy export looks up its binding by binary search.
 // Optional names is a record-owned, validated slot plan shared with every
 // consumer. Empty entries keep $importN; nonempty entries must be distinct
 // strict binding identifiers with proven source-scope collision handling.
@@ -46,7 +45,6 @@ using ModuleImportResult = std::variant<std::size_t, ModuleImportFailure>;
 [[nodiscard]] ModuleImportResult WriteModuleImports(
     const corpus::AbcFile& file, const abc::Header& header,
     const abc::ModuleInfo& module, std::ostream& output,
-    EmitBudget budget = {}, abc::StringBudget strings = {},
     std::span<const std::string> names = {}, SourceContract contract = kSourceContract);
 
 }  // namespace abcd::source

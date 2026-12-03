@@ -1,7 +1,5 @@
 #include "abcd/structure/record_writer.h"
 
-#include <streambuf>
-
 #include "abcd/abc/call_type.h"
 #include "abcd/corpus/abc_file.h"
 #include "record_text.h"
@@ -9,14 +7,14 @@
 namespace abcd::structure {
 std::u16string RecordText::Read(abc::EntityOffset offset) const {
   auto value =
-      abc::ReadStringEntity(file, header, offset, {budget.string_bytes});
+      abc::ReadStringEntity(file, header, offset, {});
   if (const auto* error = std::get_if<abc::MetadataError>(&value))
     throw StructureFailure{offset, *error};
   return std::get<std::u16string>(std::move(value));
 }
 void RecordText::String(std::ostream& out, std::u16string_view value) const {
   const auto result =
-      source::WriteStringLiteral(value, out, {budget.output_bytes});
+      source::WriteStringLiteral(value, out);
   if (const auto* error = std::get_if<source::EmitError>(&result))
     throw StructureFailure{{}, *error};
 }
@@ -24,39 +22,6 @@ void RecordText::String(std::ostream& out, abc::EntityOffset offset) const {
   String(out, Read(offset));
 }
 namespace {
-// Quota exhaustion never reaches the target streams; write_failed records a
-// real short write by a target buffer and takes precedence over any later
-// structural error, so an output fault is never reported as a record fault.
-struct OutputQuota {
-  std::size_t remaining;
-  bool exceeded = false;
-  bool write_failed = false;
-};
-class OutputBuffer : public std::streambuf {
- public:
-  OutputBuffer(std::ostream& target, OutputQuota& quota)
-      : target_(target.rdbuf()), quota_(quota) {}
-
- private:
-  std::streamsize xsputn(const char* data, std::streamsize count) override {
-    if (count < 0 || static_cast<std::size_t>(count) > quota_.remaining) {
-      quota_.exceeded = true;
-      return 0;
-    }
-    const auto written = target_->sputn(data, count);
-    if (written < count) quota_.write_failed = true;
-    if (written > 0) quota_.remaining -= static_cast<std::size_t>(written);
-    return written;
-  }
-  int_type overflow(int_type value) override {
-    if (traits_type::eq_int_type(value, traits_type::eof()))
-      return traits_type::not_eof(value);
-    const auto byte = traits_type::to_char_type(value);
-    return xsputn(&byte, 1) == 1 ? value : traits_type::eof();
-  }
-  std::streambuf* target_;
-  OutputQuota& quota_;
-};
 const char* Kind(abc::FunctionKind kind) {
   switch (kind) {
     case abc::FunctionKind::kNone:
@@ -132,7 +97,7 @@ void WriteMethod(const RecordText& text, const abc::MetadataIndex& index,
   if (method.code) {
     const auto call =
         abc::ReadCallType(text.file, text.header, index, method.annotations,
-                          {text.budget.string_bytes});
+                          {});
     if (const auto* error = std::get_if<abc::MetadataError>(&call))
       throw StructureFailure{method.offset, *error};
     const auto frame = abc::BuildFrameLayout(
@@ -162,12 +127,9 @@ std::variant<RecordCounts, StructureFailure> WriteRecordStructure(
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
     const abc::RecordInfo& record, abc::FilePackaging packaging,
     std::ostream& metadata, std::ostream& declarations,
-    StructureBudget budget, const RecordModuleStructure* resolved_module) {
-  OutputQuota quota{budget.output_bytes};
-  OutputBuffer json_buffer(metadata, quota),
-      declaration_buffer(declarations, quota);
-  std::ostream out(&json_buffer), declaration(&declaration_buffer);
-  const RecordText text(file, header, budget);
+    const RecordModuleStructure* resolved_module) {
+  std::ostream out(metadata.rdbuf()), declaration(declarations.rdbuf());
+  const RecordText text(file, header);
   try {
     if (record.first_method > index.methods.size() ||
         record.method_count > index.methods.size() - record.first_method ||
@@ -208,13 +170,13 @@ std::variant<RecordCounts, StructureFailure> WriteRecordStructure(
       write_module(resolved_module->attributes, resolved_module->module);
     } else if (packaging == abc::FilePackaging::kMerged) {
       const auto parsed = abc::ReadMergedRecordAttributes(
-          file, header, index, record, {budget.string_bytes});
+          file, header, index, record, {});
       if (const auto* error = std::get_if<abc::AttributeFailure>(&parsed))
         throw StructureFailure{record.offset, *error};
       const auto& attributes = std::get<abc::RecordAttributes>(parsed);
       if (attributes.module) {
         const auto decoded = abc::ReadModuleInfo(
-            file, header, *attributes.module, {budget.module_bytes});
+            file, header, *attributes.module, {});
         if (const auto* error = std::get_if<abc::ModuleFailure>(&decoded))
           throw StructureFailure{record.offset, *error};
         write_module(attributes, &std::get<abc::ModuleInfo>(decoded));
@@ -258,23 +220,17 @@ std::variant<RecordCounts, StructureFailure> WriteRecordStructure(
     out << "],\"pending\":[\"class_layout\",\"globals\",\"local_scopes\","
            "\"source_signatures\",\"bodies\"]}\n";
     declaration << "export {};\n";
-    if (quota.write_failed)
-      return StructureFailure{record.offset, StructureFault::kWrite};
-    if (quota.exceeded)
-      return StructureFailure{record.offset, StructureFault::kOutputLimit};
     if (!out || !declaration)
       return StructureFailure{record.offset, StructureFault::kWrite};
     if (file.CheckUnchanged())
       return StructureFailure{record.offset, abc::MetadataError::kFileChanged};
     return counts;
   } catch (const StructureFailure& failure) {
-    if (quota.write_failed)
+    if (!out || !declaration)
       return StructureFailure{record.offset, StructureFault::kWrite};
-    if (quota.exceeded)
-      return StructureFailure{record.offset, StructureFault::kOutputLimit};
     return failure;
   } catch (const std::bad_alloc&) {
-    if (quota.write_failed)
+    if (!out || !declaration)
       return StructureFailure{record.offset, StructureFault::kWrite};
     return StructureFailure{record.offset, StructureFault::kResourceLimit};
   } catch (const std::ios_base::failure&) {

@@ -1,6 +1,7 @@
 #ifndef ABCD_ABC_METHOD_BODY_H_
 #define ABCD_ABC_METHOD_BODY_H_
 
+#include "abcd/memory_limit.h"
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -74,7 +75,7 @@ struct BodyFailure {
 };
 
 struct BodyBudget {
-  std::size_t bytes = 64 * 1024 * 1024;
+  std::size_t bytes = kProcessMemoryBytes;
   // Optional sizing information from an earlier scan of the unchanged file.
   // Decode still checks every actual instruction and branch boundary.
   std::uint32_t instruction_count_hint = 0;

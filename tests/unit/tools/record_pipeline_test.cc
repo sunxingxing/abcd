@@ -1,4 +1,5 @@
 #include "record_pipeline.h"
+#include "abcd/process_memory.h"
 
 #include <array>
 #include <atomic>
@@ -81,6 +82,18 @@ int main() {
                   [](std::size_t, std::size_t) -> int { throw std::runtime_error("output"); });
     std::abort();
   } catch (const std::runtime_error&) {}
+  // A worker observing a process-wide breach must stop publication and
+  // preserve the measured peak across the worker join.
+  constexpr auto peak = abcd::kProcessMemoryBytes + 1;
+  try {
+    ExportRecords(records, workers, [](std::size_t i) {
+      if (i == 4) abcd::CheckProcessMemory(abcd::kProcessMemoryBytes + 1);
+      return i;
+    }, bytes, [](std::size_t, std::size_t) { return 0; });
+    std::abort();
+  } catch (const abcd::ProcessMemoryFailure& failure) {
+    Check(failure.peak == peak);
+  }
   Check(ExportRecords(0, 0, [](std::size_t) { std::abort(); return 0; },
                       bytes, [](std::size_t, int) { std::abort(); return 0; }) == 0);
 }

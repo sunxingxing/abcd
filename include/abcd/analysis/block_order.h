@@ -1,6 +1,7 @@
 #ifndef ABCD_ANALYSIS_BLOCK_ORDER_H_
 #define ABCD_ANALYSIS_BLOCK_ORDER_H_
 
+#include "abcd/memory_limit.h"
 #include "abcd/analysis/normal_flow.h"
 
 namespace abcd::analysis {
@@ -22,7 +23,7 @@ enum class OrderError {
   kResourceLimit
 };
 struct OrderBudget {
-  std::size_t bytes = 64 * 1024 * 1024;
+  std::size_t bytes = kProcessMemoryBytes;
 };
 
 // Kahn ordering of the entry-reachable normal graph. All edges, including

@@ -13,7 +13,7 @@ class PointBindingIndex {
  public:
   PointBindingIndex(std::span<const Fact> facts, std::size_t points,
                     std::size_t bindings, Key key, TreeCheckBudget& budget)
-      : facts_(facts), key_(key), budget_(budget), memory_(budget), offsets_(&memory_) {
+      : facts_(facts), key_(key), budget_(budget) {
     if (facts.empty()) return;
     RequireTree(facts.size() <= UINT32_MAX && points < SIZE_MAX,
                 TreeStructureError::kResourceLimit);
@@ -55,7 +55,7 @@ class PointBindingIndex {
   std::span<const Fact> facts_;
   Key key_;
   TreeCheckBudget& budget_;
-  RecoveryScratch memory_;
+
   std::pmr::vector<std::uint32_t> offsets_;
 };
 }  // namespace abcd::source

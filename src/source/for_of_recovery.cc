@@ -71,7 +71,7 @@ void Close(const RecoveryFlow& f,const FlowIterationClose& c,TreeCheckBudget& b)
 }
 void BindCloseActions(const FunctionTree& tree,const OriginalIterations& original,
     const RecoveryFlow& flow,std::span<const std::optional<std::uint32_t>> entries,
-    std::pmr::vector<std::optional<std::uint32_t>>& bound,RecoveryScratch& scratch,TreeCheckBudget& budget,
+    std::pmr::vector<std::optional<std::uint32_t>>& bound,std::pmr::memory_resource& scratch,TreeCheckBudget& budget,
     bool bind_emitted_actions) {
   const auto size=flow.iteration_closes.size();
   using Index=std::optional<std::uint32_t>;
@@ -153,7 +153,7 @@ class ClosedThrowTargets {
  public:
   ClosedThrowTargets(const RecoveryFlow& flow, const CompletionPorts& ports,
       std::span<const StmtId> loops, std::span<const std::optional<std::uint32_t>> entries,
-      RecoveryScratch& scratch, TreeCheckBudget& budget)
+      std::pmr::memory_resource& scratch, TreeCheckBudget& budget)
       : flow_(flow), ports_(ports), entries_(entries), depth_(std::bit_width(loops.size())),
         budget_(budget), owners_(flow.iterations.size(), {}, &scratch),
         suffixes_(Less{budget}, &scratch), path_(&scratch) {
@@ -230,7 +230,7 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
       Need(placement.loop == c.loop && placement.exhausted == c.edge);
     }
   }
-  RecoveryScratch scratch(budget);
+  auto& scratch = *std::pmr::new_delete_resource();
   std::pmr::vector<std::optional<std::uint32_t>> events(raw.operations.size(),{},&scratch),exits(raw.operations.size(),{},&scratch);
   std::pmr::vector<std::optional<IteratorProtocolId>> handlers(raw.blocks.size(),{},&scratch);
   std::size_t raw_nodes=0;

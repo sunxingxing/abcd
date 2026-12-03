@@ -1,6 +1,7 @@
 #ifndef ABCD_ANALYSIS_ENVIRONMENT_INDEX_H_
 #define ABCD_ANALYSIS_ENVIRONMENT_INDEX_H_
 
+#include "abcd/memory_limit.h"
 #include <array>
 #include <compare>
 #include <cstddef>
@@ -47,7 +48,7 @@ enum class EnvironmentError {
   kResourceLimit
 };
 struct EnvironmentBudget {
-  std::size_t bytes = 64 * 1024 * 1024;
+  std::size_t bytes = kProcessMemoryBytes;
 };
 
 // Immutable ancestry index for ONE ordinary lexical capture context. Definition

@@ -726,18 +726,15 @@ void RefinedInitializations() {
       const std::array replace{FlowEdgeActivity{0,true},FlowEdgeActivity{read+bypasses,false}};
       const auto prior=flow.TopologyStamp();
       const auto from=flow.events[1].outgoing,to=flow.events[read].incoming;
-      for(const analysis::SemanticBudget limit : {analysis::SemanticBudget{0,UINT64_MAX},
-            analysis::SemanticBudget{1024,3}}) {
-        bool failed=false;
-        try {TreeCheckBudget quota(limit);ApplyFlowEdgeActivity(flow,replace,quota);}
-        catch(TreeStructureError error) {
-          failed=error==(limit.bytes?TreeStructureError::kWorkLimit:TreeStructureError::kResourceLimit);
-        }
-        Check(failed && flow.TopologyStamp()==prior && !flow.edges.front().active &&
-            flow.edges.back().active && flow.events[1].outgoing==from && flow.events[read].incoming==to);
-      }
+      // A cancelled edit must leave the prior topology intact. Scratch space
+      // no longer consumes a local byte allowance.
+      bool failed=false;
+      try {TreeCheckBudget quota({0,3});ApplyFlowEdgeActivity(flow,replace,quota);}
+      catch(TreeStructureError error) { failed=error==TreeStructureError::kWorkLimit; }
+      Check(failed && flow.TopologyStamp()==prior && !flow.edges.front().active &&
+          flow.edges.back().active && flow.events[1].outgoing==from && flow.events[read].incoming==to);
       auto before_replace=std::get<FlowInitializationOrder>(AnalyzeFlowInitializationOrder(flow));
-      TreeCheckBudget edits({});
+      TreeCheckBudget edits({0});
       ApplyFlowEdgeActivity(flow,replace,edits);
       Check(flow.edges.front().active && !flow.edges.back().active &&
           flow.TopologyStamp().retired==prior.retired && flow.TopologyStamp()!=prior);
@@ -3885,26 +3882,6 @@ void DefinitionQueries() {
     Check(std::get<TreeStructureError>(AnalyzeFlowDefinitions(flow,live,{defs.allocated_bytes-1,defs.work},queries))==TreeStructureError::kResourceLimit);
   }
 }
-void ScratchAllocationLimit() {
-  const auto limit = analysis::SemanticBudget{}.bytes;
-  TreeCheckBudget budget({limit});
-  RecoveryScratch scratch(budget);
-  auto* first = scratch.allocate(limit);
-  Check(budget.ActiveBytes() == limit && budget.Bytes() == limit);
-  bool refused = false;
-  try {
-    auto* extra = scratch.allocate(1);
-    scratch.deallocate(extra, 1);
-  } catch (TreeStructureError error) {
-    refused = error == TreeStructureError::kResourceLimit;
-  }
-  Check(refused && budget.ActiveBytes() == limit);
-  scratch.deallocate(first, limit);
-  Check(budget.ActiveBytes() == 0 && budget.Bytes() == limit);
-  auto* second = scratch.allocate(limit);
-  scratch.deallocate(second, limit);
-  Check(budget.ActiveBytes() == 0 && budget.Bytes() == limit);
-}
 
 static void BoundedFlowIds() {
   static_assert(sizeof(FlowLink) == sizeof(std::uint32_t));
@@ -3946,8 +3923,7 @@ static void BindingWordRows() {
     const std::vector<LiveBinding> expected{{{0}, {0}}, {{0}, {last}}, {{200}, {63}}, {{256}, {last}}};
     for (const std::size_t bytes : {4096, 128 * 1024}) {
       TreeCheckBudget budget({bytes, 100'000});
-      RecoveryScratch memory(budget);
-      LiveBindings facts(budget, memory, points, bindings);
+      LiveBindings facts(budget, points, bindings);
       for (auto fact = expected.rbegin(); fact != expected.rend(); ++fact) {
         Check(facts.Insert(*fact));
         Check(!facts.Insert(*fact));
@@ -3961,7 +3937,6 @@ static void BindingWordRows() {
 }
 
 int main(int argc,char** argv){
-  ScratchAllocationLimit();
   BoundedFlowIds();
   BindingWordRows();
   DefinitionQueries();

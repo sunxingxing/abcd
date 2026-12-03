@@ -14,6 +14,13 @@ void Check(bool value) {
 
 int main() {
   using namespace abcd::tools;
+  abcd::CheckProcessMemory(kProcessMemoryBytes);
+  for (auto peak : {std::optional<std::uint64_t>{}, std::optional<std::uint64_t>{kProcessMemoryBytes + 1}}) {
+    try {
+      abcd::CheckProcessMemory(peak);
+      Check(false);
+    } catch (const abcd::ProcessMemoryFailure& failure) { Check(failure.peak == peak); }
+  }
   InstallAllocationFailureMonitor();
   Check(!AllocationFailureObserved());
   // An ordinary allocation never sets the signal.

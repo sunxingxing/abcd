@@ -67,7 +67,7 @@ void VerifyForInRecovery(const FunctionTree& tree, RecoveryFlow& flow, TreeCheck
   Need(raw.enumeration_operations.size() == raw.operations.size() && raw.enumeration_values.size() == raw.values.size() &&
       raw.canonical_values.size() == raw.values.size() && raw.forwarded_blocks.size() == raw.blocks.size() &&
       raw.forwarded_operations.size() == raw.operations.size());
-  RecoveryScratch memory(budget);
+  auto& memory = *std::pmr::new_delete_resource();
   std::pmr::vector<std::optional<std::uint32_t>> acquire(raw.operations.size(), {}, &memory);
   std::pmr::vector<LiveBinding> writes(&memory); writes.reserve(raw.enumerations.size());
   std::pmr::vector<std::optional<std::uint32_t>> exits(raw.operations.size(), {}, &memory);

@@ -92,8 +92,7 @@ void InlineRootWalkStorage() {
         plan.operations[id(at).value] = {EvaluationKind::kInline, UseId{at}, {}};
       }
       std::vector<std::optional<UseId>> root_inputs(graph.ops.size()), argument_inputs(graph.ops.size());
-      constexpr auto scratch_per_op = sizeof(std::optional<OpId>) + sizeof(std::uint8_t);
-      TreeCheckBudget budget({graph.ops.size() * (sizeof(OpId) + scratch_per_op)});
+      TreeCheckBudget budget({graph.ops.size() * sizeof(OpId)});
       const auto roots = IndexPhaseInlineRoots(graph, plan, budget, root_inputs, argument_inputs);
       for (std::uint32_t at = 0; at < depth; ++at) {
         test::Check(roots[id(at).value] == id(depth));
@@ -101,7 +100,7 @@ void InlineRootWalkStorage() {
         test::Check(argument_inputs[id(at).value] == UseId{depth - 1});
       }
       test::Check(budget.ActiveBytes() == graph.ops.size() * sizeof(OpId));
-      test::Check(budget.Bytes() == graph.ops.size() * (sizeof(OpId) + scratch_per_op));
+      test::Check(budget.Bytes() == graph.ops.size() * sizeof(OpId));
       graph.uses.emplace_back(id(0), OperandRole::kInput, ReadPurpose::kOperand, SpecialValue::kUndefined);
       plan.operations[id(depth).value] = {EvaluationKind::kInline, UseId{depth}, {}};
       TreeCheckBudget cyclic({});

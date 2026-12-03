@@ -1,6 +1,7 @@
 #ifndef ABCD_ABC_STRING_ENTITY_H_
 #define ABCD_ABC_STRING_ENTITY_H_
 
+#include "abcd/memory_limit.h"
 #include "abcd/abc/metadata_index.h"
 
 namespace abcd::abc {
@@ -8,7 +9,7 @@ namespace abcd::abc {
 struct StringBudget {
   // Additional live string buffers, including temporary MUTF-8 bytes.
   // The caller admits this allowance within the whole-process budget.
-  std::size_t bytes = 64 * 1024 * 1024;
+  std::size_t bytes = kProcessMemoryBytes;
 };
 
 using StringResult = std::variant<std::u16string, MetadataError>;

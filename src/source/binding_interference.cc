@@ -17,7 +17,7 @@ template<class Accept> void CopyPreferences(const RecoveryFlow& flow,TreeCheckBu
 class Interference {
  public:
   Interference(const RecoveryFlow& flow,const FlowLiveness& liveness,analysis::SemanticBudget budget,std::span<const BindingPreference> preferences)
-      :flow_(flow),liveness_(liveness),preferences_(preferences),budget_(budget),memory_(budget_),proposals_(&memory_),conflicts_(&memory_) {}
+      :flow_(flow),liveness_(liveness),preferences_(preferences),budget_(budget) {}
   BindingInterference Run() {
     CopyPreferences(flow_,budget_,[&](BindingPreference pair){proposals_.push_back(Pair(pair.first,pair.second));});
     for(const auto pair:preferences_) {
@@ -62,7 +62,7 @@ class Interference {
       }
     }
   }
-  const RecoveryFlow& flow_;const FlowLiveness& liveness_;std::span<const BindingPreference> preferences_;TreeCheckBudget budget_;RecoveryScratch memory_;
+  const RecoveryFlow& flow_;const FlowLiveness& liveness_;std::span<const BindingPreference> preferences_;TreeCheckBudget budget_;
   std::pmr::vector<BindingAffinity> proposals_;
   std::pmr::vector<BindingConflict> conflicts_;
 };

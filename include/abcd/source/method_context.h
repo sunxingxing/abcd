@@ -1,6 +1,7 @@
 #ifndef ABCD_SOURCE_METHOD_CONTEXT_H_
 #define ABCD_SOURCE_METHOD_CONTEXT_H_
 
+#include "abcd/memory_limit.h"
 #include <limits>
 
 #include "abcd/abc/method_body.h"
@@ -63,7 +64,7 @@ struct BodyEmitFailure {
 };
 using BodyEmitResult = std::variant<std::size_t, BodyEmitFailure>;
 struct ObjectBufferBudget {
-  std::size_t bytes = 16 * 1024 * 1024;
+  std::size_t bytes = kProcessMemoryBytes;
   std::uint64_t work = kDefaultMethodWork;
 };
 

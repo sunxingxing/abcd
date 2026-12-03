@@ -436,7 +436,7 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
     // Emit rows in source order once. Segmented storage keeps their indices
     // stable and avoids copying live rows on growth. Charge blocks and their
     // index tables to the same peak as the worklist and its other inputs.
-    RecoveryScratch equation_memory(budget);
+    auto& equation_memory = *std::pmr::new_delete_resource();
     std::pmr::deque<Dependency> dependencies(&equation_memory);
     std::pmr::deque<Constant> constants(&equation_memory);
     struct Invalidation {NodeId target;Guard guard;FlowLink next;};

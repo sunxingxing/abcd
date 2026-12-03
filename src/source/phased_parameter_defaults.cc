@@ -305,8 +305,8 @@ class Proof {
         Mark(*branch);
         // Arms have independent private-cell states. Sparse undo logs charge
         // each actual write, never clone an environment per parameter.
-        std::pmr::map<std::uint32_t, Atom> saved{&scratch_},
-            provided_cells{&scratch_};
+        std::pmr::map<std::uint32_t, Atom> saved,
+            provided_cells;
         try {
         Arm(provided, join, false, d, saved);
         for (const auto& [cell, old] : saved) {
@@ -752,7 +752,7 @@ class Proof {
   const abc::FrameLayout& frame_;
   std::uint32_t length_;
   TreeCheckBudget q_;
-  RecoveryScratch scratch_{q_};
+
   ParameterPlan p_;
   ValueIdentities ids_;
   NormalFlow flow_;

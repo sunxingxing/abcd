@@ -1,6 +1,7 @@
 #ifndef ABCD_ABC_DEBUG_SCOPES_H_
 #define ABCD_ABC_DEBUG_SCOPES_H_
 
+#include "abcd/memory_limit.h"
 #include "abcd/abc/debug_info.h"
 
 namespace abcd::abc {
@@ -38,7 +39,7 @@ struct DebugScopeFailure {
   std::variant<MetadataError, DebugScopeError> error;
 };
 struct DebugScopeBudget {
-  std::size_t bytes = 4 * 1024 * 1024;
+  std::size_t bytes = kProcessMemoryBytes;
   std::size_t events = 1024 * 1024;
 };
 using DebugScopeResult = std::variant<DebugScopes, DebugScopeFailure>;

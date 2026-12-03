@@ -19,7 +19,7 @@ bool WritesProtectedCell(const RecordPositionOwner& owner, std::span<const std::
                          TreeCheckBudget& budget) {
   const auto* original = owner.original;
   if (!original || !original->cells || !original->environments) return true;
-  RecoveryScratch scratch(budget);
+  auto& scratch = *std::pmr::new_delete_resource();
   std::pmr::vector<Slot> slots(&scratch);
   for (const auto& cell : original->cells->bindings) {
     budget.Step();
@@ -149,7 +149,7 @@ std::optional<RecordCloseFrames> RecordCloseFrames::Prove(std::span<const Record
 }
 
 bool RecordCloseFrames::AllEmitted(std::span<const PrintedFunction> fragments, TreeCheckBudget& budget) const {
-  RecoveryScratch scratch(budget);
+  auto& scratch = *std::pmr::new_delete_resource();
   std::pmr::vector<std::uint8_t> emitted(methods_.size(), 0, &scratch);
   std::pmr::vector<std::span<const PrintedFunction>> pending(&scratch);
   pending.push_back(fragments);

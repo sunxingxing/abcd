@@ -277,7 +277,7 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
   // A late snapshot retains its original binding. Only a primitive already
   // spelled as an immediate, or proposed for an exact native construction,
   // can avoid moving that binding across the allocation.
-  RecoveryScratch immediate_scratch(budget);
+  auto& immediate_scratch = *std::pmr::new_delete_resource();
   std::pmr::vector<std::pair<OpId, OpId>> candidate_leaves(&immediate_scratch);
   // Prove availability in the existing use census. Selected values and
   // checked nested expressions own their original leaves.
@@ -888,24 +888,18 @@ static std::size_t ObjectColumnsBytes(const ObjectOperands& objects) {
   return bytes(objects.ends) + bytes(objects.operands) + bytes(objects.members) +
       bytes(objects.arguments) + bytes(objects.throwers) + bytes(objects.phi_arms);
 }
-static std::size_t LeafBytes(const std::pmr::vector<OpId>* leaves) {
-  return leaves ? leaves->capacity() * sizeof(OpId) : 0;
-}
-
 static bool PublishObjects(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
     std::span<const std::pair<OpId, OpId>> required, std::span<const std::uint32_t> member_arguments = {},
     std::pmr::vector<OpId>* immediate_leaves = nullptr) {
   const auto before = budget.ActiveBytes();
-  const auto before_leaves = LeafBytes(immediate_leaves);
   std::size_t released = 0;
   const auto accepted = [&] {
     auto objects = Objects(graph, plan, budget, ObjectMode::kDiscover, member_arguments, required, immediate_leaves);
     auto& selected = objects.ends;
     released = ObjectColumnsBytes(objects);
     // Objects has dropped its effect, corridor, and dependency checks.
-    // Keep its returned columns and the caller's live immediate leaves.
-    const auto leaves = LeafBytes(immediate_leaves) - before_leaves;
-    budget.Release(budget.ActiveBytes() - before - released - leaves);
+    // Only returned columns belong to this operation.
+    budget.Release(budget.ActiveBytes() - before - released);
     for (const auto& [allocation, last] : required) {
       budget.Step();
       if (selected.empty() || selected[allocation.value] != last) return false;

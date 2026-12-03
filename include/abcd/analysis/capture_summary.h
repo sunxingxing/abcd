@@ -1,6 +1,7 @@
 #ifndef ABCD_ANALYSIS_CAPTURE_SUMMARY_H_
 #define ABCD_ANALYSIS_CAPTURE_SUMMARY_H_
 
+#include "abcd/memory_limit.h"
 #include "abcd/analysis/creation_binding.h"
 
 namespace abcd::analysis {
@@ -10,7 +11,7 @@ struct CaptureUse {
 };
 enum class CaptureSummaryError { kResourceLimit };
 struct CaptureSummaryBudget {
-  std::size_t bytes = 64 * 1024 * 1024;
+  std::size_t bytes = kProcessMemoryBytes;
 };
 
 // One validated method's captured lexical accesses, sorted by depth then slot.

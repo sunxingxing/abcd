@@ -1,6 +1,7 @@
 #ifndef ABCD_ABC_DEBUG_INFO_H_
 #define ABCD_ABC_DEBUG_INFO_H_
 
+#include "abcd/memory_limit.h"
 #include "abcd/abc/metadata_index.h"
 
 namespace abcd::abc {
@@ -13,7 +14,7 @@ struct DebugInfo {
   EntityOffset end;
 };
 struct DebugBudget {
-  std::size_t bytes = 1024 * 1024;
+  std::size_t bytes = kProcessMemoryBytes;
 };
 using DebugResult = std::variant<DebugInfo, MetadataError>;
 // Parse one entity in O(parameters), without loading its constant pool or line

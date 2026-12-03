@@ -1,6 +1,7 @@
 #ifndef ABCD_ANALYSIS_PHI_PLACEMENT_H_
 #define ABCD_ANALYSIS_PHI_PLACEMENT_H_
 
+#include "abcd/memory_limit.h"
 #include <memory>
 #include <optional>
 #include <span>
@@ -51,7 +52,7 @@ class IdfQuota {
   std::uint64_t remaining_;
 };
 struct IdfBudget {
-  std::size_t bytes = 64 * 1024 * 1024;
+  std::size_t bytes = kProcessMemoryBytes;
 };
 struct IdfWork {
   std::uint64_t block_visits = 0;

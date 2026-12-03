@@ -1,6 +1,7 @@
 #ifndef ABCD_ANALYSIS_EXCEPTION_FLOW_H_
 #define ABCD_ANALYSIS_EXCEPTION_FLOW_H_
 
+#include "abcd/memory_limit.h"
 #include <array>
 #include "abcd/analysis/exception_edge.h"
 #include "abcd/analysis/exception_phase.h"
@@ -38,7 +39,7 @@ struct ExceptionFlow {
 using ExceptionFlowResult = std::variant<ExceptionFlow, SemanticFailure,
                                          FlowFailure, DispatchFailure>;
 struct ExceptionFlowBudget {
-  std::size_t bytes = 64 * 1024 * 1024;
+  std::size_t bytes = kProcessMemoryBytes;
   // Lifting and edge construction only. Existing normal-flow/dispatch
   // validation has its own byte admission, not this work counter.
   std::uint64_t graph_work = kDefaultSemanticWork;

@@ -42,7 +42,7 @@ std::shared_ptr<OriginalFlow> RetainOriginalFlow(const analysis::ValueProgram& g
   result->identity=tree.identity;result->method=tree.method;
   result->value_revision=graph.revision;result->cfg_revision=graph.cfg_revision;
   result->statements=tree.statements.size();result->bindings=tree.symbols.size();
-  RecoveryScratch scratch(budget);
+  auto& scratch = *std::pmr::new_delete_resource();
   const auto copy=[&](auto& target,const auto& input) {
     budget.Array(target,input.size());std::copy(input.begin(),input.end(),target.begin());
   };
@@ -217,7 +217,7 @@ void OriginalInputBuilder::Record(const analysis::ValueOperand& operand,
   if (first_.size() < kFlatInputRows) {
     first_.push_back(std::move(input));
   } else {
-    if (!following_) following_.emplace(&scratch_);
+    if (!following_) following_.emplace();
     following_->push_back(std::move(input));
   }
 }
@@ -245,7 +245,7 @@ void OriginalInputBuilder::Finish() {
     flow_.inputs[range.first + range.count++] = std::move(input);
   };
   for (auto& input : first_) move_input(input);
-  std::pmr::vector<OriginalInput>{&scratch_}.swap(first_);
+  std::vector<OriginalInput>{}.swap(first_);
   if (following_) {
     for (auto& input : *following_) move_input(input);
     following_.reset();

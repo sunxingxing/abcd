@@ -1,5 +1,6 @@
 #ifndef ABCD_ANALYSIS_SEMANTIC_IR_H_
 #define ABCD_ANALYSIS_SEMANTIC_IR_H_
+#include "abcd/memory_limit.h"
 #include "abcd/analysis/regexp_flags.h"
 
 #include "abcd/analysis/non_executable.h"
@@ -284,7 +285,7 @@ struct SemanticFailure {
 // finite quota; memory and input safety remain independently enforced.
 inline constexpr std::uint64_t kDefaultSemanticWork = std::numeric_limits<std::uint64_t>::max();
 struct SemanticBudget {
-  std::size_t bytes = 64 * 1024 * 1024;
+  std::size_t bytes = kProcessMemoryBytes;
   std::uint64_t work = kDefaultSemanticWork;
 };
 using SemanticResult = std::variant<SemanticMethod, SemanticFailure>;

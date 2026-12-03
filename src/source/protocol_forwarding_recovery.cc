@@ -14,7 +14,7 @@ void VerifyProtocolForwardingRecovery(const FunctionTree&,RecoveryFlow& flow,Tre
   const auto& raw=*flow.original;const auto& f=raw.iterations->view.forwarding;
   if(f.regions.empty())return;
   Need(f.blocks.size()==raw.blocks.size() && f.operations.size()==raw.operations.size() && f.exits.size()==raw.exceptional_exits.size());
-  RecoveryScratch memory(budget);
+  auto& memory = *std::pmr::new_delete_resource();
   std::pmr::vector<std::optional<std::uint32_t>> exits(raw.operations.size(),{},&memory);
   std::pmr::vector<std::uint32_t> pending(raw.blocks.size(),0,&memory),offset(raw.blocks.size()+1,0,&memory);
   std::pmr::vector<WorkBlockId> pred(raw.edges.size(),{},&memory),queue(&memory);queue.reserve(raw.blocks.size());

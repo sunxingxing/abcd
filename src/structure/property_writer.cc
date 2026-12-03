@@ -24,7 +24,7 @@ void WritePropertySites(const RecordText& text, const abc::MetadataIndex& index,
   if (frame) {
     auto proof = analysis::ProvePropertyReceivers(body, frame->registers,
                                                   frame->this_value,
-                                                  {text.budget.receiver_bytes});
+                                                  {});
     if (const auto* error = std::get_if<analysis::ReceiverError>(&proof)) {
       out << ",\"receiver_scan_error\":" << static_cast<unsigned>(*error);
     } else

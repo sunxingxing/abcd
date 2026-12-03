@@ -171,7 +171,7 @@ std::variant<TreeSemantics, TreeSemanticError> VerifySemantics(
         const auto& loop=std::get<ForOfStmt>(node.statement);
         retained.bindings[l]={loop.target,loop.iterable,loop.body,node.origin,flow->for_of->exhaustion_scopes[l]};
       }
-      RecoveryScratch scratch(checked);
+      auto& scratch = *std::pmr::new_delete_resource();
       checked.Step(tree.statements.size());
       std::pmr::vector<std::optional<std::uint32_t>> owners(tree.statements.size(), &scratch);
       for(std::uint32_t l=0;l<retained.statements.size();++l){

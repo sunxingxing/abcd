@@ -1,6 +1,7 @@
 #ifndef ABCD_ABC_METHOD_LOOKUP_H_
 #define ABCD_ABC_METHOD_LOOKUP_H_
 
+#include "abcd/memory_limit.h"
 #include <memory>
 #include <span>
 
@@ -13,7 +14,7 @@ struct MethodPosition {
 };
 enum class MethodLookupError { kDuplicateOffset, kResourceLimit };
 struct MethodLookupBudget {
-  std::size_t bytes = 64 * 1024 * 1024;
+  std::size_t bytes = kProcessMemoryBytes;
 };
 
 // Immutable entity-membership index, not a closure-instance identity table.

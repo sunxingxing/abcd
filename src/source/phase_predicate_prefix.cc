@@ -21,7 +21,7 @@ static std::vector<OpId> IndexPhaseRoots(const ValueProgram& graph,
     std::span<std::optional<UseId>> argument_inputs, bool include_literals) {
   Require(root_inputs.empty() || root_inputs.size() == graph.ops.size());
   Require(argument_inputs.empty() || argument_inputs.size() == graph.ops.size());
-  RecoveryScratch scratch(budget);
+  auto& scratch = *std::pmr::new_delete_resource();
   std::pmr::vector<std::optional<OpId>> parents(graph.ops.size(), &scratch);
   std::vector<OpId> roots;
   enum class Visit : std::uint8_t { kUnseen, kActive, kDone };

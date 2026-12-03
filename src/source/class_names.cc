@@ -584,8 +584,8 @@ class NamePlan {
   std::vector<SymbolScope> symbols_;
   std::vector<SymbolScope*> capture_path_;
   std::vector<std::uint8_t> incoming_, entered_;
-  RecoveryScratch task_storage_{budget_};
-  std::pmr::vector<Task> tasks_{&task_storage_};
+
+  std::pmr::vector<Task> tasks_;
   std::optional<std::size_t> tail_;
   std::size_t depth_ = 0;
   bool needs_sendable_storage_ = false;

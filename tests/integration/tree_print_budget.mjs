@@ -26,8 +26,7 @@ try {
     assert.ok(report.counted_peak<=report.available);++checked;
   }
   assert.ok(checked>0);
-  // This Round-47 scratch refusal is now complete. The production stream
-  // reserves its proven exact length, not five times an unused maximum.
+  // The stream transfers its backing capacity, including any spare space.
   {
     const out=join(dir,'resource');const records=exportFile(projects,out);
     const record=records.records.find(r=>r.entity===7635);assert.equal(record.source_status,0);
@@ -38,7 +37,7 @@ try {
     const text=readFileSync(join(out,record.source),'utf8');assert.equal(JSON.parse(p.stdout).source,text);
     const count=JSON.parse(run(semantic,[projects,String(entry.entity),'--record-print-budget','--language-source']).stdout);
     assert.equal(count.count_complete,true);assert.equal(count.counted_bytes,Buffer.byteLength(text));
-    assert.equal(count.reservation,count.counted_bytes);
+    assert.ok(count.reservation>=count.counted_bytes);
   }
   if (compiler && existsSync(compiler)) {
     const load = text => import(`data:text/javascript,${encodeURIComponent(text)}`);

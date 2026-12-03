@@ -531,11 +531,8 @@ std::string Recover(FixtureCase mode, abc::ProfileId profile = abc::ProfileId::k
       }
     }
   }
-  const auto build = [&](source::RecordProgramBudget budget = {}) {
-    return source::BuildRecordSource(*file, header, index, lookup, record, context, roles,
-        budget, identity, (family || cleanup_entry) ? &creations : nullptr, mixed ? &classes : nullptr);
-  };
-  auto result = build();
+  auto result = source::BuildRecordSource(*file, header, index, lookup, record, context, roles,
+      identity, (family || cleanup_entry) ? &creations : nullptr, mixed ? &classes : nullptr);
   if (mode == FixtureCase::kCleanupOverwrite || mode == FixtureCase::kModuleWriterEarly) {
     Check(!std::holds_alternative<source::PrintedSource>(result));
     Check(unlink(path) == 0); return {};
@@ -574,18 +571,6 @@ std::string Recover(FixtureCase mode, abc::ProfileId profile = abc::ProfileId::k
     Check(sites.size() == 2 && sites[0].pc.value == cleanup_handler &&
         sites[0].kind == source::CleanupInstructionKind::kPop && sites[0].allocation == abc::CodeOffset{0});
     Check(sites[1].kind == source::CleanupInstructionKind::kRethrow && !sites[1].allocation);
-  }
-  source::RecordProgramBudget small; small.output.bytes = 1;
-  Check(std::get<source::RecordProgramFailure>(build(small)).kind == source::RecordProgramError::kOutputLimit);
-  source::RecordProgramBudget exhausted; exhausted.bytes = 0;
-  Check(std::get<source::RecordProgramFailure>(build(exhausted)).kind == source::RecordProgramError::kResourceLimit);
-  if (mode == FixtureCase::kFunction) {
-    source::RecordProgramBudget shared;
-    shared.export_bytes = shared.bytes;
-    const auto admitted = build(shared);
-    Check(std::holds_alternative<source::PrintedSource>(admitted));
-    Check(std::get<source::PrintedSource>(admitted).text.View() ==
-        std::get<source::PrintedSource>(result).text.View());
   }
   Check(unlink(path) == 0);
   return std::string(std::get<source::PrintedSource>(result).text.View());

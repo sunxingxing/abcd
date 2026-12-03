@@ -78,11 +78,11 @@ class SourceFile {
     file.reset();
     unlink(path);
   }
-  auto Plan(std::size_t budget = 16 * 1024 * 1024) const {
-    return structure::PlanRecordSourcePaths(*file, header, index, budget);
+  auto Plan() const {
+    return structure::PlanRecordSourcePaths(*file, header, index);
   }
-  auto PlanSet(std::size_t budget = 16 * 1024 * 1024) const {
-    return structure::PlanRecordSourcePathSet(*file, header, index, budget);
+  auto PlanSet() const {
+    return structure::PlanRecordSourcePathSet(*file, header, index);
   }
   abc::MetadataIndex index;
 
@@ -113,8 +113,6 @@ void EmbeddedPaths() {
   const auto reversed = std::get<std::vector<RecordPath>>(ordinary.Plan());
   for (std::size_t i = 0; i < paths.size(); ++i)
     Check(paths[i].stem == reversed[paths.size() - i - 1].stem);
-  Check(std::get<PathError>(ordinary.Plan(0)) == PathError::kResourceLimit);
-  Check(std::get<PathError>(ordinary.Plan(2100)) == PathError::kResourceLimit);
 
   SourceFile versions{u"app|lib|1.0.0|src/Foo.ts", u"app|lib|2.0.0|src/Foo.ts"};
   auto distinct = std::get<std::vector<RecordPath>>(versions.Plan());
@@ -191,7 +189,6 @@ void EmbeddedPaths() {
   Check(std::get<PathError>(set[1]) == PathError::kCollision);
   Check(std::get<RecordPath>(set[2]).stem == "lib/src/Bar");
   Check(std::get<PathError>(set[3]) == PathError::kSourceEvidence);
-  Check(std::get<PathError>(isolated.PlanSet(0)) == PathError::kResourceLimit);
   SourceFile component_limit{u"app|lib|v|src/" + std::u16string(23, u'\u5305') +
                              u".ts"};
   Check(std::get<PathError>(component_limit.Plan()) ==
@@ -201,7 +198,7 @@ void EmbeddedPaths() {
     long_path += std::u16string(100, u'x') + u'/';
   SourceFile path_limit{long_path + u"Foo.ts"};
   Check(std::get<PathError>(path_limit.Plan()) == PathError::kPathLimit);
-  for (const std::size_t count : {200U, 201U, 400U, 800U}) {
+  for (const std::size_t count : {200U, 201U, 400U, 800U, 65536U}) {
     std::vector<std::u16string> names;
     for (std::size_t i = 0; i < count; ++i) {
       const auto digits = std::to_string(i);
@@ -266,6 +263,4 @@ int main() {
         "%00/.%2e/a%5cb/%25");
   check(std::get<std::vector<structure::RecordPath>>(escaped)[1].stem ==
         "x/a.b");
-  check(std::get<structure::PathError>(structure::PlanRecordSourcePaths(
-            records, 0)) == structure::PathError::kResourceLimit);
 }

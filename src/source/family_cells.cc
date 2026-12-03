@@ -34,7 +34,7 @@ void PlanFamilyStorage(FileFamily& family, TreeCheckBudget& budget,
   const auto admit = [&](std::size_t count, std::size_t width) { budget.Admit(count, width); };
   // The backwards pass keeps external and descendant demands only while they
   // are needed. Use one resource for the nested lists and local scratch.
-  RecoveryScratch scratch(budget);
+  auto& scratch = *std::pmr::new_delete_resource();
   std::pmr::vector<std::pmr::vector<CellDemand>> demands(family.members.size(), &scratch);
   std::pmr::vector<std::pmr::vector<BindingRequirement>> bindings(family.members.size(), &scratch);
   // Count once by occurrence, then allocate before copying. No per-creator

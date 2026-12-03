@@ -29,7 +29,7 @@ IndexLiteralReferences(
 // their RHS ownership. Publish only if every requested final write is proved.
 // The expanded native-field route may propose late immediate leaves for the
 // requested aggregates. The caller publishes those only with the composition.
-// The optional immediate-leaf vector uses RecoveryScratch on this budget.
+// The caller owns the optional immediate-leaf vector.
 // Published leaves keep their caller-owned charge through the composition trial.
 bool PublishStagedObjectOperands(const analysis::ValueProgram&, EvaluationPlan&,
     TreeCheckBudget&, std::span<const std::pair<analysis::OpId, analysis::OpId>>,

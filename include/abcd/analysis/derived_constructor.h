@@ -1,6 +1,7 @@
 #ifndef ABCD_ANALYSIS_DERIVED_CONSTRUCTOR_H_
 #define ABCD_ANALYSIS_DERIVED_CONSTRUCTOR_H_
 
+#include "abcd/memory_limit.h"
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -66,7 +67,7 @@ enum class DerivedConstructorError {
   kResourceLimit
 };
 struct DerivedConstructorBudget {
-  static constexpr std::size_t kDefaultBytes = 16 * 1024 * 1024;
+  static constexpr std::size_t kDefaultBytes = kProcessMemoryBytes;
   static constexpr std::uint64_t kDefaultWork = std::numeric_limits<std::uint64_t>::max();
   std::size_t bytes = kDefaultBytes;
   std::uint64_t work = kDefaultWork;

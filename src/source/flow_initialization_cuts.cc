@@ -9,7 +9,7 @@ std::variant<FlowInitializationCertificates,TreeStructureError> FindFlowInitiali
     const RecoveryFlow& flow,const FlowDominance& order,
     std::span<const std::optional<FlowPoint>> anchors,analysis::SemanticBudget allowance) {
   try {
-    TreeCheckBudget budget(allowance);RecoveryScratch memory(budget);
+    TreeCheckBudget budget(allowance);auto& memory = *std::pmr::new_delete_resource();
     RequireTree(anchors.size()==flow.bindings.size(),TreeStructureError::kOwnership);
     // A dominating gen certifies completion if its dominance subtree contains
     // no kill of THIS unit. Resets outside that subtree must revisit the gen

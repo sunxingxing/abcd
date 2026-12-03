@@ -43,7 +43,7 @@ using RecordSourceResult = std::variant<PrintedSource, RecordProgramFailure, Rou
     const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
     const abc::RecordInfo& record, const RecordModuleContext& context,
-    const analysis::MethodRoleIndex& roles, RecordProgramBudget budget,
+    const analysis::MethodRoleIndex& roles,
     const RouteInputIdentity& identity,
     const analysis::FunctionCreationSites* functions = nullptr,
     const analysis::ClassMethodSites* classes = nullptr,

@@ -130,18 +130,8 @@ void Bounds() {
     Check(std::get<FamilyEnclosureFailure>(VerifyFamilyEnclosure(family, budget)).kind == FamilyEnclosureError::kWorkLimit);
     budget = {}; budget.bytes = 0;
     Check(std::get<FamilyEnclosureFailure>(VerifyFamilyEnclosure(family, budget)).kind == FamilyEnclosureError::kResourceLimit);
-    Check(checked.input_bytes > 0);
-    const AdmittedFamilyTrees held{checked.input_bytes};
-    const auto borrowed = std::get<FamilyEnclosure>(VerifyFamilyEnclosure(family, {}, held));
-    Check(borrowed.input_bytes == 0 && borrowed.global_reads == checked.global_reads);
-    auto insufficient = held;
-    --insufficient.bytes;
-    Check(std::get<FamilyEnclosureFailure>(VerifyFamilyEnclosure(family, {}, insufficient)).kind ==
-          FamilyEnclosureError::kResourceLimit);
     family.members[0].tree.names.back() = u"target";
     Expect(family, FamilyEnclosureError::kShadowedGlobal);
-    Check(std::get<FamilyEnclosureFailure>(VerifyFamilyEnclosure(family, {}, held)).kind ==
-          FamilyEnclosureError::kShadowedGlobal);
   }
 }
 void DestinationCases() {

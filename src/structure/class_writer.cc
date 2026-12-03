@@ -108,9 +108,9 @@ void Class(const RecordText& text, const abc::MetadataIndex& index,
       text.file, text.header, index, caller.offset, site.literal,
       abc::PoolEntityKind::kLiteralArray));
   const auto raw = Take<abc::LiteralArray>(abc::ReadLiteralArray(
-      text.file, text.header, buffer.offset, {text.budget.literal_bytes}));
+      text.file, text.header, buffer.offset, {}));
   const auto layout = Take<abc::ClassBuffer>(
-      abc::DecodeClassBuffer(raw, {text.budget.class_bytes}));
+      abc::DecodeClassBuffer(raw, {}));
   // Require actual method membership before publishing ownership. Do not
   // reinterpret literal method entity IDs as caller-region pool indices.
   for (const auto& property : layout.properties) {
@@ -240,7 +240,7 @@ void WriteClassSites(const RecordText& text, const abc::MetadataIndex& index,
     return;
   }
   const auto decoded = abc::DecodeMethodBody(
-      text.file, text.header.profile, *method.code, {text.budget.body_bytes});
+      text.file, text.header.profile, *method.code, {});
   if (const auto* failure = std::get_if<abc::BodyFailure>(&decoded)) {
     if (failure->kind == abc::BodyError::kFile)
       throw StructureFailure{method.offset, abc::MetadataError::kRead};
@@ -255,7 +255,7 @@ void WriteClassSites(const RecordText& text, const abc::MetadataIndex& index,
       heritage = std::vector<analysis::ClassHeritage>{};
   if (frame)
     heritage = analysis::ProveClassHeritage(body, frame->registers,
-                                            {text.budget.heritage_bytes});
+                                            {});
   const auto* facts =
       std::get_if<std::vector<analysis::ClassHeritage>>(&heritage);
   std::size_t fact = 0;

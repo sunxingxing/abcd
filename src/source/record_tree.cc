@@ -1,16 +1,14 @@
+#include "abcd/memory_limit.h"
 #include "concurrent_print.h"
 #include "member_key.h"
 #include "tree_print_trace.h"
 #include "tree_print_tokens.h"
-#include "borrowed_print_trees.h"
-#include "record_print_sink.h"
+#include <sstream>
 #include "record_positions.h"
 #include "prefix_capture.h"
 #include "record_close_frames.h"
 #include "record_host.h"
-#include "abcd/analysis/detail/prepaid_shared.h"
 #include "abcd/analysis/exception_binding_view.h"
-#include "abcd/source/counting_sink.h"
 #include "cell_names.h"
 #include "deferred_failure.h"
 #include "record_tree.h"
@@ -82,8 +80,8 @@ void AppendSourceComment(std::string& output, std::string_view source, std::size
 void AppendPrivateKeyInput(std::string& output, const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, abc::MethodPosition entry, RouteInputIdentity identity,
     const FileFunction& parent, const GlobalScope& scope, MethodElapsed& elapsed,
-    std::size_t limit, std::size_t scratch_bytes) {
-  if (!limit || !scratch_bytes || !parent.cleanup || !parent.record_prefix_gap ||
+    std::size_t limit) {
+  if (!limit || !parent.cleanup || !parent.record_prefix_gap ||
       !parent.record_prefix_gap->class_signature) return;
   const auto& gap = *parent.record_prefix_gap;
   const auto members = parent.cleanup->Proof().PrivateMemberCreationsAt(gap.class_signature->ClassSite());
@@ -99,15 +97,12 @@ void AppendPrivateKeyInput(std::string& output, const corpus::AbcFile& file, con
   if (!first) return;
   MethodTiming timer(index.methods[entry.value].offset, elapsed);
   MethodTiming::Checkpoint();
-  const auto budget = analysis::SemanticBudget{std::min(scratch_bytes, analysis::SemanticBudget{}.bytes)};
   const auto ordinal = static_cast<std::size_t>(first - members.data());
-  auto prepared = VerifiedFunction::PreparePrivateKeyInput(file,header,index,entry,identity,parent,ordinal,&scope,budget);
+  auto prepared = VerifiedFunction::PreparePrivateKeyInput(file,header,index,entry,identity,parent,ordinal,&scope,{});
   const auto* verified = std::get_if<VerifiedFunction>(&prepared);
-  if (!verified || verified->AllocatedBytes() >= budget.bytes) return;
-  const auto room = budget.bytes - verified->AllocatedBytes();
+  if (!verified) return;
   std::ostringstream text;
-  const auto emitted = PrintFunctionTree(verified->Tree(),text,{std::min(limit,room/2)},
-      {room/2,budget.work},&scope,verified->Flow().original.get());
+  const auto emitted = PrintFunctionTree(verified->Tree(),text,{limit}, {},&scope,verified->Flow().original.get());
   const auto* printed = std::get_if<PrintedFunction>(&emitted);
   timer.Finish();
   if (printed && !printed->incomplete) {
@@ -201,7 +196,7 @@ void AppendPrivateClassSignatures(std::string& output, std::string& bodies, cons
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup, const analysis::MethodRoleIndex& roles,
     const analysis::ClassMethodSites& sites, const analysis::FunctionCreationSites& functions,
     abc::EntityOffset creator, RouteInputIdentity identity,
-    FamilySourceDestination destination, std::size_t limit, std::size_t scratch_bytes,
+    FamilySourceDestination destination, std::size_t limit,
     bool fields_published, std::span<const PrefixCaptureBinding> captures) {
   const auto& signature = *gap.class_signature;
   if (signature.Constructor().value >= index.methods.size() ||
@@ -241,7 +236,7 @@ void AppendPrivateClassSignatures(std::string& output, std::string& bodies, cons
         return true;
       }
       std::ostringstream quoted;
-      if (!std::holds_alternative<std::size_t>(WriteStringLiteral(key,quoted,{limit-output.size()}))) return false;
+      if (!std::holds_alternative<std::size_t>(WriteStringLiteral(key,quoted))) return false;
       const auto text = std::move(quoted).str();
       // Preserve the exact property key without closing the enclosing comment.
       for (std::size_t i=0; i<text.size(); ++i) {
@@ -268,7 +263,6 @@ void AppendPrivateClassSignatures(std::string& output, std::string& bodies, cons
     if (!complete) output.resize(line);
     return complete;
   };
-  analysis::SemanticBudget remaining{limit-output.size()};
   std::vector<std::uint16_t> declared;
   const auto append_body = [&](abc::CodeOffset creation, const abc::MethodInfo& method,
                               ClassTreeContext* context) {
@@ -280,40 +274,29 @@ void AppendPrivateClassSignatures(std::string& output, std::string& bodies, cons
     if (declared.empty()) {
       // The declarations retain initializer order, so keep a separate small
       // membership index only when a member body actually needs it.
-      if (gap.private_field_declarations.size() > scratch_bytes / sizeof(std::uint16_t)) return;
       declared.reserve(gap.private_field_declarations.size());
-      if (declared.capacity() > scratch_bytes / sizeof(std::uint16_t)) return;
-      scratch_bytes -= declared.capacity()*sizeof(std::uint16_t);
       for (const auto& field : gap.private_field_declarations) declared.push_back(field.ordinal);
       std::ranges::sort(declared);
     }
     const auto room = limit-output.size()-bodies.size();
-    if (bodies.capacity() >= scratch_bytes || output.capacity() >= scratch_bytes-bodies.capacity()) return;
-    const auto available = scratch_bytes-bodies.capacity()-output.capacity();
-    if (static_cast<std::size_t>(uses.size()) > available / sizeof(analysis::PrivateFieldSite)) return;
     std::vector<analysis::PrivateFieldSite> fields;
     fields.reserve(uses.size());
-    if (fields.capacity() > available / sizeof(analysis::PrivateFieldSite)) return;
     for (const auto& use : uses) if (use.action)
       fields.push_back({use.pc, use.address, {creator, signature.ClassSite(), use.field}, *use.action});
     if (fields.empty() && context) return;
     try {
       MethodElapsed elapsed;
       MethodTiming timer(method.offset,elapsed);
-      const analysis::SemanticBudget method_budget{
-          std::min(analysis::SemanticBudget{}.bytes,available-fields.capacity()*sizeof(analysis::PrivateFieldSite)),
-          remaining.work};
       const auto at = std::ranges::equal_range(captures,creation,{},&PrefixCaptureBinding::creation);
       auto prepared = context
-          ? VerifiedFunction::PreparePrivateClassMember(file,header,index,std::move(*context),fields,method_budget,
+          ? VerifiedFunction::PreparePrivateClassMember(file,header,index,std::move(*context),fields,{},
                 std::span<const PrefixCaptureBinding>(at.begin(),at.end()))
-          : VerifiedFunction::PreparePrivateClassConstructor(file,header,index,signature,identity,creator,fields,method_budget);
+          : VerifiedFunction::PreparePrivateClassConstructor(file,header,index,signature,identity,creator,fields,{});
       const auto* verified = std::get_if<VerifiedFunction>(&prepared);
-      if (!verified || verified->AllocatedBytes() >= method_budget.bytes) return;
-      const auto print_room = method_budget.bytes - verified->AllocatedBytes();
+      if (!verified) return;
       std::ostringstream text;
       const auto printed = PrintPrivateClassMember(*verified,declared,text,
-          {std::min(room,print_room/2)},{print_room/2,remaining.work});
+          {room},{});
       timer.Finish();
       if (std::holds_alternative<PrintedFunction>(printed))
         AppendSourceComment(bodies,text.view(),limit-output.size(),"// Recovered Ark class member bodies\n");
@@ -323,19 +306,16 @@ void AppendPrivateClassSignatures(std::string& output, std::string& bodies, cons
   };
   append_body(signature.ClassSite(),constructor,nullptr);
   for (const auto& member : cleanup.BufferedMembersAt(signature.ClassSite())) {
-    if (remaining.work == 0 || output.size()+bodies.size() >= limit) return;
-    --remaining.work;
+    if (output.size()+bodies.size() >= limit) return;
     if (member.method.value >= index.methods.size()) continue;
     const auto& method = index.methods[member.method.value];
     if (method.owner_offset != constructor.owner_offset) continue;
     const auto occurrence = sites.FindOccurrence(method.offset,creator,signature.ClassSite(),member.property);
     if (!occurrence) continue;
-    remaining.bytes = limit-output.size()-bodies.size();
     auto selected = ClassTreeContext::Resolve(file,header,index,lookup,roles,sites,*occurrence,
-        identity,remaining,destination);
+        identity,{},destination);
     auto* context = std::get_if<ClassTreeContext>(&selected);
     if (!context) continue;
-    remaining.work -= context->Work();
     // Metadata without the default/rest proof cannot recover a shorter
     // runtime length as a source parameter list.
     if (context->Frame().parameters != context->Length()) continue;
@@ -346,13 +326,12 @@ void AppendPrivateClassSignatures(std::string& output, std::string& bodies, cons
   std::optional<abc::PoolIndex> checked_prototype;
   bool is_prototype = false;
   for (const auto& member : cleanup.PrivateMemberCreationsAt(signature.ClassSite())) {
-    if (remaining.work == 0 || output.size()+bodies.size() >= limit) return;
-    --remaining.work;
+    if (output.size()+bodies.size() >= limit) return;
     if (std::holds_alternative<std::monostate>(member.key)) continue;
-    remaining.bytes = limit-output.size()-bodies.size();
     if (checked_prototype != member.prototype_key) {
       checked_prototype = member.prototype_key;
-      is_prototype = CheckPrototypeKey(file,header,index,creator,*checked_prototype,remaining);
+      analysis::SemanticBudget key_limits;
+      is_prototype = CheckPrototypeKey(file,header,index,creator,*checked_prototype,key_limits);
     }
     if (!is_prototype) continue;
     const auto targets = cleanup.PrivateTargetsAt(member.creation);
@@ -363,16 +342,14 @@ void AppendPrivateClassSignatures(std::string& output, std::string& bodies, cons
     std::optional<ClassTreeContext> selected_member;
     {
       const auto selected = CreationTreeContext::Resolve(file,header,index,lookup,roles,functions,*occurrence,
-          identity,remaining,CreationContextMode::kMethodBody);
+          identity,{},CreationContextMode::kMethodBody);
       const auto* context = std::get_if<CreationTreeContext>(&selected);
       if (!context) continue;
-      remaining.work -= context->Work();
-      if (context->Frame().parameters != context->Site().creation.length.value ||
-          context->AllocatedBytes() > remaining.bytes) continue;
-      remaining.bytes -= context->AllocatedBytes();
+      if (context->Frame().parameters != context->Site().creation.length.value) continue;
       std::optional<std::u16string> name;
       if (const auto* constant = std::get_if<abc::PoolIndex>(&member.key)) {
-        auto decoded = ReadClassMemberKey(file,header,index,creator,*constant,remaining);
+        analysis::SemanticBudget key_limits;
+        auto decoded = ReadClassMemberKey(file,header,index,creator,*constant,key_limits);
         auto* key = std::get_if<std::u16string>(&decoded);
         if (!key) continue;
         name.emplace(std::move(*key));
@@ -390,12 +367,11 @@ void AppendPrivateClassSignatures(std::string& output, std::string& bodies, cons
 static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, const abc::RecordInfo& record,
     const RecordModuleContext& context, abc::MethodPosition entry,
-    RouteInputIdentity identity, RecordProgramBudget budget, const abc::MethodLookup& lookup,
+    RouteInputIdentity identity, const abc::MethodLookup& lookup,
     const analysis::MethodRoleIndex& roles, const analysis::FunctionCreationSites* functions,
     const analysis::ClassMethodSites* classes, bool metadata_names, bool& proposed_names,
     RecordPrintDiagnostics* diagnostics, const HostOperationBindings* host, RecordSourceMode mode,
     RecordPositionOutput position_output, PrivateEntryAttempt* private_entry) {
-  const auto record_limit=budget.bytes;
   const auto lexical_bindings = mode == RecordSourceMode::kBindingDraft
       ? LexicalBindingMode::kDraft : LexicalBindingMode::kStrict;
   using Error = RecordProgramError;
@@ -444,15 +420,11 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     return failure;
   };
   try {
-    const auto retain = [&](std::size_t bytes) {
-      if (bytes > budget.bytes) throw fail(Error::kRecordBudget);
-      budget.bytes -= bytes;
-    };
     const auto module = context.ForOwner(file, record.offset);
     if (!module) return fail_with(Error::kModule, RecordModuleProofError::kOwner);
     const ModuleOwnerId owner{record.offset.value};
     ModuleBindingNames local_names;
-    auto enclosed = ModuleEnclosure::Build(file, header, context, identity, owner, {budget.bytes}, &local_names);
+    auto enclosed = ModuleEnclosure::Build(file, header, context, identity, owner, {}, &local_names);
     auto* enclosure = std::get_if<ModuleEnclosure>(&enclosed);
     if (!enclosure) {
       const auto error = std::get<ModuleEnclosureError>(enclosed);
@@ -462,16 +434,14 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
         return RouteRefusal{{RouteFailureClass::kWorkLimit, ValueRouteError::kContextStage, {}}};
       return fail_with(Error::kModule, error);
     }
-    retain(enclosure->AllocatedBytes());
     const auto external = enclosure->Names().size();
     // Reuse the wire slot grouping and duplicate-export validation. Source names
     // below are metadata-derived (including anonymous binding synthesis),
     // never names obtained from a paired source file.
     const auto exports = BuildModuleExports(file, header, *module,
-        {std::min(budget.export_bytes, budget.bytes), budget.strings});
+        {});
     const auto* slots = std::get_if<ModuleExports>(&exports);
     if (!slots) return fail_from(Error::kExport, exports);
-    retain(slots->RetainedBytes());
     if (local_names.locals.size() != slots->slot_count() ||
         local_names.rows.size() != slots->Aliases().size()) return fail(Error::kExport);
     for (std::size_t row = 0; row < local_names.rows.size(); ++row)
@@ -484,7 +454,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     const bool sendable_creator = classes && classes->CreatesSendableClass(entry_method.offset);
     if (functions && entry_method.code && (entry_method.code->try_count || sendable_creator)) {
       const auto& method = entry_method;
-      auto decoded = abc::DecodeMethodBody(file, header.profile, *method.code, {budget.bytes});
+      auto decoded = abc::DecodeMethodBody(file, header.profile, *method.code, {});
       auto* body = std::get_if<abc::MethodBody>(&decoded);
       if (!body) return fail_with(Error::kBody, std::get<abc::BodyFailure>(decoded));
       analysis::EraseTransparentRethrowRegions(*body);
@@ -494,7 +464,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
             analysis::LiftLexicalInstruction(instruction.decoded, frame_size));
       });
       if (sendable_storage || (!body->tries.empty() && !OnlyEnvironmentCleanupHandlers(*body))) {
-        const auto call = abc::ReadCallType(file, header, index, method.annotations, {budget.bytes});
+        const auto call = abc::ReadCallType(file, header, index, method.annotations, {});
         const auto* type = std::get_if<abc::CallType>(&call);
         if (!type) return fail_with(Error::kRead, std::get<abc::MetadataError>(call));
         const auto framed = abc::BuildFrameLayout(method.code->registers, method.code->arguments,
@@ -515,9 +485,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       if (!record_gap && identity.contract != SourceContract::kLanguageSourceV10)
         throw fail(Error::kInitializer);
       if (uninitialized.empty()) {
-        retain(slots->slot_count());
         uninitialized.resize(slots->slot_count());
-        retain(uninitialized.capacity() - uninitialized.size());
       }
       uninitialized[slot] = 1;
       ++uninitialized_count;
@@ -539,21 +507,20 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     FileFunction* function = nullptr;
     if (functions) {
       auto read = ReadFunctionFamily(file, header, index, lookup, roles, *functions, entry, identity,
-          {budget.bytes}, &context, entry_context ? &*entry_context : nullptr, owner,
+          {}, &context, entry_context ? &*entry_context : nullptr, owner,
           FamilyClassMode::kRetainRoot, nullptr, {}, nullptr, classes, nullptr, {},
           class_scope.family_destination, SelectIteratorSurface(&class_scope), lexical_bindings,
           nullptr, nullptr, private_entry);
       if (const auto* error = std::get_if<FamilyFileFailure>(&read))
         return RouteRefusal{FamilyRouteFailure(FamilyPrepareFailure{*error})};
       family.emplace(std::get<FileFamily>(std::move(read)));
-      retain(family->allocated_bytes);
       if (family->members.empty() || (family->members.front().function.Phase() != nullptr) != entry_context.has_value())
         return fail(Error::kBody);
       if (!entry_context) function = &family->members.front().function.Normal();
     } else {
       MethodTiming timing(index.methods[entry.value].offset, standalone_elapsed);
       auto loaded = ReadFunctionValues(file, header, index, entry, identity,
-          InputCaptureMode::kClosed, {budget.bytes}, &context);
+          InputCaptureMode::kClosed, {}, &context);
       timing.Finish();
       function = std::get_if<FileFunction>(&loaded);
       if (!function) {
@@ -574,7 +541,6 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
         }, error);
       }
       standalone.emplace(std::move(*function)); function = &*standalone;
-      retain(function->allocated_bytes);
     }
     if (function) record_gap = function->record_prefix_gap.get();
     std::string gap_notice, capture_notice;
@@ -584,21 +550,12 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     std::vector<NameEvidence> class_local_evidence;
     std::vector<SendableModuleBinding> class_slots;
     const auto aliases = slots->Aliases();
-    // Reserve vector arenas and their possible growth allocation together;
-    // payloads are charged separately. Name uniqueness uses sorted indices.
-    constexpr std::size_t kEntryStorage = 2 * (3 * sizeof(std::u16string) +
-        sizeof(ModuleSyntax) + 2 * sizeof(std::size_t));
-    const auto entries = external + aliases.size() + module->indirect_exports.size();
-    if (entries > budget.bytes / kEntryStorage) return fail(Error::kRecordBudget);
-    retain(entries * kEntryStorage);
     names.reserve(external + slots->slot_count());
     for (const auto& name : enclosure->Names()) {
-      retain(4 * (name.size() + 1) * sizeof(char16_t));
       names.emplace_back(name.begin(), name.end());
     }
     for (std::size_t slot = 0; slot < local_names.locals.size(); ++slot) {
       const auto& name = local_names.locals[slot];
-      retain(4 * (name.size() + 1) * sizeof(char16_t));
       names.push_back(name);
     }
     if (names.size() != external + slots->slot_count()) return fail(Error::kExport);
@@ -615,10 +572,9 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     export_order.reserve(aliases.size() + module->indirect_exports.size());
     for (const auto& alias : aliases) export_order.push_back(alias.exported);
     for (const auto& item : module->indirect_exports) {
-      auto read = abc::ReadStringEntity(file, header, item.exported, budget.strings);
+      auto read = abc::ReadStringEntity(file, header, item.exported, {});
       auto* name = std::get_if<std::u16string>(&read);
       if (!name) return fail(Error::kRead);
-      retain((name->capacity() + 1) * sizeof(char16_t));
       indirect_names.push_back(std::move(*name));
       export_order.push_back(indirect_names.back());
     }
@@ -632,15 +588,13 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     const auto& graph = function->values.graph;
     if (function->frame.parameters) return fail(Error::kFrame);
     if (function->cleanup) {
-      auto sites = function->cleanup->Sites(budget.bytes, record_gap ? std::optional{record_gap->begin} : std::nullopt);
-      if (std::holds_alternative<CleanupError>(sites)) return fail(Error::kRecordBudget);
+      auto sites = function->cleanup->Sites(kProcessMemoryBytes, record_gap ? std::optional{record_gap->begin} : std::nullopt);
+      if (std::holds_alternative<CleanupError>(sites)) return fail(Error::kResourceLimit);
       cleanup_sites = std::get<std::vector<EnvironmentCleanupSite>>(std::move(sites));
-      retain(cleanup_sites.capacity() * sizeof(EnvironmentCleanupSite));
     }
-    auto controlled = BuildControlPlan(graph, {budget.bytes});
+    auto controlled = BuildControlPlan(graph, {});
     auto* control = std::get_if<ControlPlan>(&controlled);
     if (!control) return fail_from(Error::kBody, controlled);
-    retain(control->allocated_bytes);
     // The normal module entry is rendered separately from its child family.
     // Its object installations still belong to the same creator graph.
     const auto* object_descriptors = family && family->members.front().object_descriptors
@@ -649,11 +603,10 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
         ? std::span<const MemberDefinitionSite>(object_descriptors->sites)
         : std::span<const MemberDefinitionSite>{};
     auto resolved = ResolveTreeConstants(file, header, index, index.methods[entry.value].offset,
-        graph, {budget.bytes}, {}, {}, object_descriptors);
+        graph, {}, {}, {}, object_descriptors);
     auto* constants = std::get_if<TreeConstants>(&resolved);
     if (!constants) return fail_from(Error::kValue, resolved);
-    retain(constants->allocated_bytes);
-    auto found_prototypes = FindClassPrototypeReads(graph, {budget.bytes});
+    auto found_prototypes = FindClassPrototypeReads(graph, {});
     auto* prototype_reads = std::get_if<ClassPrototypeReads>(&found_prototypes);
     if (!prototype_reads) {
       const auto error = std::get<ClassPrototypeError>(found_prototypes);
@@ -662,7 +615,6 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
         return RouteRefusal{{RouteFailureClass::kWorkLimit, ValueRouteError::kContextStage, {}}};
       return fail_with(Error::kValue, error);
     }
-    retain(prototype_reads->allocated_bytes);
     std::erase_if(prototype_reads->reads, [&](const auto& site) {
       return !HasClassPrototypeKey(site, constants->View(), constants->names, constants->texts);
     });
@@ -674,13 +626,12 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     syntax.callable = CallableKind::kFunction; syntax.strictness = Strictness::kStrict;
     if (metadata_names) {
       auto named = ResolveCellNames(file, header, index, index.methods[entry.value].offset,
-          graph, constants->names, syntax.locals, {budget.bytes});
-      if (const auto* storage = std::get_if<CellNameStorage>(&named)) retain(storage->bytes);
-      else if (const auto* error = std::get_if<abc::MetadataError>(&named)) {
+          graph, constants->names, syntax.locals, {});
+      if (const auto* error = std::get_if<abc::MetadataError>(&named)) {
         if (*error == abc::MetadataError::kFileChanged) return fail_with(Error::kFileChanged, *error);
         if (*error == abc::MetadataError::kResourceLimit) return fail_with(Error::kResourceLimit, *error);
         return fail_with(Error::kRead, *error);
-      } else {
+      } else if (std::holds_alternative<TreeConstantError>(named)) {
         const auto constant_error = std::get<TreeConstantError>(named);
         if (constant_error == TreeConstantError::kResourceLimit) return fail_with(Error::kResourceLimit, constant_error);
         if (constant_error == TreeConstantError::kWorkLimit)
@@ -693,12 +644,9 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     // in the shared metadata order above.
     syntax.modules.reserve(names.size());
     const auto name_count = constants->names.size() + names.size();
-    if (name_count < constants->names.size()) return fail(Error::kRecordBudget);
+    if (name_count < constants->names.size()) return fail(Error::kResourceLimit);
     if (name_count > constants->names.capacity()) {
-      if (name_count > budget.bytes / sizeof(std::u16string)) return fail(Error::kRecordBudget);
-      retain(name_count * sizeof(std::u16string));
       constants->names.reserve(name_count);
-      retain((constants->names.capacity() - name_count) * sizeof(std::u16string));
     }
     for (std::size_t symbol = 0; symbol < names.size(); ++symbol) {
       const bool local = symbol >= external;
@@ -709,7 +657,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       constants->names.push_back(names[symbol]);
     }
     auto bound = BindModuleAliases(file, header, index, function->input, function->values,
-        context, owner, {}, {budget.bytes});
+        context, owner, {}, {});
     auto* bindings = std::get_if<ModuleAliases>(&bound);
     if (!bindings) {
       const auto classify = [&](const auto& error) -> RecordSourceResult {
@@ -730,7 +678,6 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
         else return classify(error);
       }, std::get<ModuleAliasFailure>(bound).cause);
     }
-    retain(bindings->allocated_bytes);
     // The full destination inventory includes unused imports and local stores.
     // Match each freshly proved read to that same slot/name; never turn an
     // import into a copied value or a local read into an external declaration.
@@ -740,11 +687,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
           alias.name.value >= bindings->names.size() ||
           names[slot] != bindings->names[alias.name.value]) return fail_with(Error::kModule, RecordModuleProofError::kAliasBinding);
     }
-    if (slots->slot_count() > budget.bytes / sizeof(std::optional<analysis::OpId>))
-      return fail(Error::kRecordBudget);
-    retain(slots->slot_count() * sizeof(std::optional<analysis::OpId>));
     std::vector<std::optional<analysis::OpId>> initializers(slots->slot_count());
-    retain((initializers.capacity() - initializers.size()) * sizeof(initializers.front()));
     std::size_t stores = 0, placed = 0;
     for (const auto& op : graph.ops)
       if (op.life == analysis::ValueLife::kLive &&
@@ -777,7 +720,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     // initialization. Root declaration placement is checked by tree flow.
     std::optional<analysis::ValueFlowProof> initialization_flow;
     if (placed != stores) {
-      auto checked = analysis::VerifyValueFlow(graph, {budget.bytes});
+      auto checked = analysis::VerifyValueFlow(graph, {});
       if (const auto* error = std::get_if<analysis::ValueAvailabilityError>(&checked)) {
         if (*error == analysis::ValueAvailabilityError::kResourceLimit) return fail_with(Error::kResourceLimit, *error);
         if (*error == analysis::ValueAvailabilityError::kWorkLimit)
@@ -785,7 +728,6 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
         return fail_with(Error::kValue, *error);
       }
       initialization_flow.emplace(std::get<analysis::ValueFlowProof>(std::move(checked)));
-      retain(initialization_flow->allocated_bytes);
     }
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       const auto& op = graph.ops[i];
@@ -888,64 +830,56 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     }
     std::optional<CreatorClassInput> class_input;
     CreatorClasses creator_classes;
-    std::size_t class_preparation_bytes = 0;
     const bool has_children = family && family->members.size() > 1;
     if (!function->values.classes.classes.empty()) {
       if (!functions || !classes) return fail(Error::kClass);
       class_input.emplace(CreatorClassInput{file,header,index,lookup,roles,*functions,*classes,*function,identity,
           {index.methods[entry.value].offset,family?family->first_owner:syntax.owner,{0}},
           nullptr, evaluation_classes.private_installations.get()});
-      auto discovered=DiscoverCreatorClasses(*class_input,{budget.bytes});
+      auto discovered=DiscoverCreatorClasses(*class_input,{});
       if(const auto* failure=std::get_if<CreatorClassFailure>(&discovered))
         return class_failure(failure->cause,failure->operation);
       creator_classes=std::get<CreatorClasses>(std::move(discovered));
-      retain(creator_classes.allocated_bytes);
       for(const auto& task:creator_classes.tasks) constants->operations[task.operation.value]=task.tree;
       const auto first=std::uint64_t{syntax.owner.value}+(family? family->members.size():1);
       if(first>UINT32_MAX)return fail(Error::kResourceLimit);
       auto prepared=PrepareCreatorClasses(*class_input,creator_classes,&class_scope,
-          {static_cast<std::uint32_t>(first)},RecoveryMode::kAllowPartial,{budget.bytes},
+          {static_cast<std::uint32_t>(first)},RecoveryMode::kAllowPartial,{},
           has_children ? ClassRootBinding::kRequirements : ClassRootBinding::kBind,
           {.lexical_bindings = lexical_bindings});
       if(const auto* failure=std::get_if<CreatorClassFailure>(&prepared))
         return class_failure(failure->cause,failure->operation);
-      class_preparation_bytes = std::get<CreatorClassCost>(prepared).allocated_bytes;
-      retain(class_preparation_bytes);
     }
     std::optional<PreparedRecordFamily> prepared_family;
     std::optional<MethodTiming> entry_tree_timing;
     if (has_children) {
       timing.Finish();
-      auto prepared = PrepareRecordFamilyTrees(file, header, index, *family, {budget.bytes}, lookup,
+      auto prepared = PrepareRecordFamilyTrees(file, header, index, *family, {}, lookup,
           &class_scope, class_input ? &*class_input : nullptr, class_input ? &creator_classes : nullptr);
       if (const auto* error = std::get_if<FamilyTreeFailure>(&prepared))
         return RouteRefusal{FamilyRouteFailure(FamilyPrepareFailure{*error})};
       if (const auto* error = std::get_if<CreatorClassFailure>(&prepared))
         return class_failure(error->cause, error->operation);
       prepared_family.emplace(std::get<PreparedRecordFamily>(std::move(prepared)));
-      retain(prepared_family->cost.allocated_bytes);
-      class_preparation_bytes += prepared_family->entry_class_bytes;
       entry_tree_timing.emplace(function->input.Method(), family->members.front().function.Elapsed());
     }
     const auto children = family ? std::span<const FunctionBinding>(family->members.front().children) : std::span<const FunctionBinding>{};
     const auto* cells = family ? family->members.front().function.Cells() : nullptr;
     const auto demands = cells ? std::span<const CellDemand>(cells->demands) : std::span<const CellDemand>{};
     auto& pending_classes=creator_classes.tasks;
-    auto requests = CollectRecordEntryDeferredCells(family ? &*family : nullptr, creator_classes, {budget.bytes});
+    auto requests = CollectRecordEntryDeferredCells(family ? &*family : nullptr, creator_classes, {});
     if (const auto* error = std::get_if<FamilyTreeError>(&requests)) {
-      if (*error == FamilyTreeError::kResourceLimit) return fail(Error::kRecordBudget);
+      if (*error == FamilyTreeError::kResourceLimit) return fail(Error::kResourceLimit);
       return RouteRefusal{FamilyRouteFailure(FamilyPrepareFailure{FamilyTreeFailure{FileFamily::kRoot, *error}})};
     }
     auto deferred = std::get<std::vector<DeferredCellInitialization>>(std::move(requests));
-    retain(deferred.capacity() * sizeof(DeferredCellInitialization));
     const auto host_operations = AvailableHostOperations(&class_scope);
-    auto evaluated = BuildEvaluationPlan(graph, {budget.bytes}, IncomingCells::kReject, children, bindings->evaluations, demands,
+    auto evaluated = BuildEvaluationPlan(graph, {}, IncomingCells::kReject, children, bindings->evaluations, demands,
         function->values.initializers.calls, closure_writes, function->values.definitions.sites, {}, {}, function->self_order ? &*function->self_order : nullptr, prototype_reads->reads,
         {identity.contract, constants->View(), constants->names}, nullptr, deferred, object_definitions,
         {}, EvaluationPlan::CellCoverage::kAccesses, SelectReceiverUses(host_operations), evaluation_classes);
     auto* evaluation = std::get_if<EvaluationPlan>(&evaluated);
     if (!evaluation) return fail_from(Error::kValue, evaluated);
-    retain(evaluation->allocated_bytes);
     if (!deferred.empty()) {
       const auto count = deferred.size();
       const auto deferred_failure = [&](DeferredCellError reason, const DeferredCellInitialization* selected) {
@@ -983,24 +917,22 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
         if (declaration.cell.value >= evaluation->cells->deferred.size() ||
             evaluation->cells->deferred[declaration.cell.value] != declaration.store)
           return deferred_failure(DeferredCellError::kPlacement, &declaration);
-      if (!VerifyDeferredCells(graph, *evaluation->cells, {budget.bytes}))
+      if (!VerifyDeferredCells(graph, *evaluation->cells, {}))
         return deferred_failure(DeferredCellError::kPlacement, &deferred.front());
     }
     auto view = constants->View();
     view.host_operations = host_operations;
     view.destination = class_scope.family_destination;
     syntax.names = std::move(constants->names); syntax.texts = std::move(constants->texts);
-    auto constructed = BuildFunctionTree(graph, *control, *evaluation, std::move(syntax), view, {budget.bytes});
+    auto constructed = BuildFunctionTree(graph, *control, *evaluation, std::move(syntax), view, {});
     auto* built = std::get_if<ConstructedFunction>(&constructed);
     if (!built) return fail_from(Error::kValue, constructed);
     entry_result.emplace(std::move(*built)); result = &*entry_result;
-    retain(result->RetainedBytes());
     // Recheck the actual emitted tree against the complete metadata inventory.
     // Entry-body locals and imports occupy the same native ESM scope even
     // though the shared function tree models their ownership separately.
     if (result->tree.modules.size() != names.size() - uninitialized_count)
       return fail_with(Error::kModule, RecordModuleProofError::kReadInventory);
-    retain(names.size());
     std::vector<bool> seen(names.size());
     for (const auto& alias : result->tree.modules) {
       const auto slot = alias.target.symbol.value;
@@ -1015,19 +947,14 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
           symbol.name.value >= result->tree.names.size() ||
           result->tree.names[symbol.name.value] != names[slot]) return fail_with(Error::kModule, RecordModuleProofError::kSymbolBinding);
     }
-    retain(result->tree.symbols.size() * (sizeof(std::string) + sizeof(std::string_view)));
     lexical_names.reserve(result->tree.symbols.size()); lexical_views.reserve(result->tree.symbols.size());
-    retain((lexical_names.capacity() - result->tree.symbols.size()) * sizeof(std::string));
-    retain((lexical_views.capacity() - result->tree.symbols.size()) * sizeof(std::string_view));
     for (const auto& symbol : result->tree.symbols) {
       if (symbol.kind == BindingKind::kModule) continue;
       const auto& name = result->tree.names[symbol.name.value];
       // All admitted module/global identifiers are ASCII; non-ASCII locals
       // cannot shadow them. Generated wrappers introduce no named class scope.
       if (std::any_of(name.begin(), name.end(), [](char16_t c) { return c > u'\x7f'; })) continue;
-      retain(name.size() + 1);
       lexical_names.emplace_back(name.begin(), name.end());
-      retain(lexical_names.back().capacity() - name.size());
     }
     for (const auto& name : lexical_names) lexical_views.push_back(name);
     std::sort(lexical_views.begin(), lexical_views.end());
@@ -1049,32 +976,26 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       if(next_class_owner>UINT32_MAX)return fail(Error::kResourceLimit);
       auto finished=FinishCreatorClasses(*class_input,creator_classes,&class_scope,
           {static_cast<std::uint32_t>(next_class_owner)},class_parent ? &*class_parent : nullptr,
-          RecoveryMode::kAllowPartial,{budget.bytes});
+          RecoveryMode::kAllowPartial,{});
       if(const auto* failure=std::get_if<CreatorClassFailure>(&finished))
         return class_failure(failure->cause,failure->operation);
-      const auto& cost = std::get<CreatorClassCost>(finished);
-      if (cost.released_input_bytes > class_preparation_bytes) return fail(Error::kRecordBudget);
-      budget.bytes += cost.released_input_bytes;
-      retain(cost.allocated_bytes);
     }
     if (!pending_classes.empty()) {
       // The provisional parent check cannot certify bodies. Recheck actual
       // final constants/constructor kinds before family assembly or printing.
-      auto checked = VerifyTreeSemantics(graph, *control, *evaluation, result->tree, view, {budget.bytes});
+      auto checked = VerifyTreeSemantics(graph, *control, *evaluation, result->tree, view, {});
       if (!std::holds_alternative<TreeSemantics>(checked)) return fail(Error::kValue);
-      retain(std::get<TreeSemantics>(checked).allocated_bytes);
       result->flow=std::move(std::get<TreeSemantics>(checked).flow);
     }
     // The emitted ESM shares this complete import/local enclosure with its
     // classes and nested functions. Check free names against it as well;
     // missing realm/intrinsic bindings still fail their existing checks.
-    const auto globals = VerifyTreeGlobals(result->tree, &class_scope, {budget.bytes});
+    const auto globals = VerifyTreeGlobals(result->tree, &class_scope, {});
     if (!std::holds_alternative<TreeGlobals>(globals)) return fail(Error::kValue);
     std::vector<PrefixCaptureBinding> prefix_bindings;
     if (record_gap && evaluation->cells) {
       AppendPrefixCaptureBindings(capture_notice,prefix_bindings,*function,*record_gap,
-          *result,evaluation->cells->cells,std::min(budget.bytes/4,budget.output.bytes));
-      if (!capture_notice.empty()) retain(capture_notice.capacity()+1);
+          *result,evaluation->cells->cells,kProcessMemoryBytes);
     }
     if (entry_tree_timing) entry_tree_timing->Finish();
     else timing.Finish();
@@ -1098,9 +1019,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
             &BoundPrivateFieldUse::receiver);
         if (on_this) gap_notice += ", " + std::to_string(on_this) + " on the entry receiver";
       }
-      const auto available = budget.bytes -
-          std::min(budget.bytes,prefix_bindings.capacity()*sizeof(PrefixCaptureBinding));
-      const auto limit = std::min(available,budget.output.bytes);
+      constexpr auto limit = kProcessMemoryBytes;
       const auto fields_begin = gap_notice.size();
       AppendPrivateFieldFragment(gap_notice,record_gap->private_field_declarations,limit);
       const bool fields_published = gap_notice.size() != fields_begin;
@@ -1110,17 +1029,16 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
         key_scope.module_enclosure = enclosure;
         auto& elapsed = family ? family->members.front().function.Elapsed() : standalone_elapsed;
         AppendPrivateKeyInput(key_inputs,file,header,index,entry,identity,*function,key_scope,elapsed,
-            limit-gap_notice.size(),available-std::min(available,gap_notice.capacity()));
+            limit-gap_notice.size());
       }
       std::string bodies;
       if (record_gap->class_signature && classes && functions && function->cleanup)
         AppendPrivateClassSignatures(gap_notice,bodies,*record_gap,function->cleanup->Proof(),
             file,header,index,lookup,roles,*classes,*functions,entry_method.offset,identity,class_scope.family_destination,
-            limit-key_inputs.size(),available-std::min(available,key_inputs.capacity()),fields_published,prefix_bindings);
+            limit-key_inputs.size(),fields_published,prefix_bindings);
       gap_notice += " */\n";
       gap_notice += key_inputs;
       gap_notice += bodies;
-      retain(gap_notice.capacity()+1);
     }
     std::vector<PrefixCaptureBinding>().swap(prefix_bindings);
     if (prepared_family) {
@@ -1130,14 +1048,10 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       auto* flow=&*result->flow;
       FamilyMember entry_tree{std::move(result->tree), std::move(*flow), {}, {}, {}, record.offset};
       auto assembled = BuildRecordFamilyTrees(file, header, index, std::move(*family), std::move(entry_tree),
-          prepared_family->classes, {budget.bytes}, &context, owner, &lookup, &class_scope);
+          prepared_family->classes, {}, &context, owner, &lookup, &class_scope);
       if (const auto* error = std::get_if<FamilyTreeFailure>(&assembled))
         return RouteRefusal{FamilyRouteFailure(FamilyPrepareFailure{*error})};
       module_family.emplace(std::get<ConstructedFamily>(std::move(assembled)));
-      retain(module_family->allocated_bytes);
-      // The by-value reader input has died after assembly. Shared proofs and
-      // moved captures are excluded from its private-arena report.
-      budget.bytes += family->released_bytes;
     }
     } else {
       // Same module scope as the record route: descendant classes read the
@@ -1156,7 +1070,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
         const auto& graph = member.function.Graph();
         const auto count = module_slots.count;
         const auto base = class_scope.module_local_names.size();
-        if (names.size() > UINT32_MAX - count) return fail(Error::kRecordBudget);
+        if (names.size() > UINT32_MAX - count) return fail(Error::kResourceLimit);
         std::vector<std::u16string_view> used;
         for (const auto& store : stores) {
           if (store.slot.value >= count) return fail(Error::kInitializer);
@@ -1168,8 +1082,6 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
           const auto position = reference ? lookup.Find(reference->offset) : std::nullopt;
           const auto runtime = position ? RuntimeName(index.methods[position->value]) : std::nullopt;
           if (!runtime || index.methods[position->value].owner_offset != record.offset) return fail(Error::kInitializer);
-          const auto name_bytes = (runtime->size() + 1) * sizeof(char16_t);
-          retain(name_bytes);
           std::u16string name(runtime->begin(), runtime->end());
           if (!IsSourceIdentifier(name)) return fail(Error::kInitializer);
           const auto found = std::lower_bound(order.begin(), order.end(), name,
@@ -1178,17 +1090,13 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
           // Leave this slot unbound. Only an independently proved initializer
           // receiver can still publish its own load as `this`.
           if (found != order.end() && names[*found] == name) {
-            budget.bytes += name_bytes;
             continue;
           }
           if (class_slots.empty()) {
-            retain(count * (sizeof(SendableModuleBinding) + sizeof(std::u16string_view)) +
-                (base + count) * (sizeof(std::u16string) + sizeof(NameEvidence)));
             class_slots.resize(count);
             class_local_names.reserve(base + count);
             class_local_evidence.reserve(base + count);
             for (const auto& local : class_scope.module_local_names) {
-              retain((local.size() + 1) * sizeof(char16_t));
               class_local_names.push_back(local);
             }
             class_local_evidence.assign(local_names.evidence.begin(), local_names.evidence.end());
@@ -1212,11 +1120,9 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
         }
       }
       if (!class_slots.empty()) {
-        retain(class_slots.size() * (sizeof(std::string) + sizeof(std::string_view)));
         lexical_names.reserve(class_slots.size());
         lexical_views.reserve(class_slots.size());
         for (const auto& slot : class_slots) if (slot.target) {
-          retain(slot.name.size() + 1);
           lexical_names.emplace_back(slot.name.begin(), slot.name.end());
         }
         for (const auto& name : lexical_names) lexical_views.push_back(name);
@@ -1224,21 +1130,17 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
         class_scope.record_bindings = lexical_views;
       }
       auto built = BuildFileFamilyTrees(file, header, index, std::move(*family), *entry_context,
-          {budget.bytes}, &context, owner, &lookup, RecoveryMode::kAllowPartial, nullptr, &class_scope);
+          {}, &context, owner, &lookup, RecoveryMode::kAllowPartial, nullptr, &class_scope);
       if (const auto* error = std::get_if<FamilyTreeFailure>(&built))
         return RouteRefusal{FamilyRouteFailure(FamilyPrepareFailure{*error})};
       module_family.emplace(std::get<ConstructedFamily>(std::move(built)));
-      retain(module_family->allocated_bytes);
-      budget.bytes += family->released_bytes;
       // Same inventory obligation as the record route: every local slot is an
       // entry-owned binding with its metadata spelling, declared exactly once.
       {
         const auto& root = module_family->members[module_family->root.value].tree;
         const auto locals = names.size() - external;
         enum class Declaration : std::uint8_t { kAbsent, kBinding, kDeclared };
-        retain(locals * sizeof(Declaration));
         std::vector<Declaration> declarations(locals);
-        retain(root.symbols.size() * sizeof(std::optional<std::size_t>));
         std::vector<std::optional<std::size_t>> symbol_slots(root.symbols.size());
         for (const auto& alias : root.modules) {
           const auto slot = alias.target.symbol.value;
@@ -1271,7 +1173,6 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       {
         // Record lexical names for the same destination checks as the record route.
         const auto& root = module_family->members[module_family->root.value].tree;
-        retain(root.symbols.size() * (sizeof(std::string) + sizeof(std::string_view)));
         lexical_views.clear();
         lexical_names.reserve(lexical_names.size() + root.symbols.size());
         lexical_views.reserve(lexical_names.size() + root.symbols.size());
@@ -1279,14 +1180,13 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
           if (symbol.kind == BindingKind::kModule) continue;
           const auto& name = root.names[symbol.name.value];
           if (std::any_of(name.begin(), name.end(), [](char16_t c) { return c > u'\x7f'; })) continue;
-          retain(name.size() + 1);
           lexical_names.emplace_back(name.begin(), name.end());
         }
         for (const auto& name : lexical_names) lexical_views.push_back(name);
         std::sort(lexical_views.begin(), lexical_views.end());
         class_scope.record_bindings = lexical_views;
       }
-      const auto globals = VerifyTreeGlobals(module_family->members[module_family->root.value].tree, &class_scope, {budget.bytes});
+      const auto globals = VerifyTreeGlobals(module_family->members[module_family->root.value].tree, &class_scope, {});
       if (!std::holds_alternative<TreeGlobals>(globals)) return fail(Error::kValue);
     }
     std::optional<ModuleDefaultExport> default_export;
@@ -1307,14 +1207,13 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
           const auto* declaration = std::get_if<DeclarationStmt>(&root.statements[i].statement);
           if (!declaration || declaration->symbol != *symbol) continue;
           const ModuleDefaultExport candidate{{static_cast<std::uint32_t>(i)}, target};
-          auto checked = CheckModuleDefaultExport(root, module_family ? &*module_family : nullptr, candidate, {budget.bytes});
+          auto checked = CheckModuleDefaultExport(root, module_family ? &*module_family : nullptr, candidate, {});
           if (const auto* error = std::get_if<TreePrintFailure>(&checked)) {
             if (*error == TreePrintError::kWorkLimit)
               return RouteRefusal{FamilyRouteFailure(FamilyEmitFailure{*error})};
             return fail_with(Error::kResourceLimit, *error);
           }
           const auto& check = std::get<DefaultExportCheck>(checked);
-          retain(check.allocated_bytes);
           if (check.eligible) default_export = candidate;
           break;
         }
@@ -1323,30 +1222,12 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     // Walk owned syntax once, before printing. Class gaps are diagnostics, not
     // functions to recover or print. Every queue/output growth is admitted
     // before allocation; nested families keep their original occurrence order.
-    std::uint64_t omission_work = 0;
-    const auto omission_step = [&]() {
-      if (omission_work == analysis::kDefaultSemanticWork)
-        throw RouteRefusal{FamilyRouteFailure(FamilyPrepareFailure{FamilyPrepareError::kWorkLimit})};
-      ++omission_work;
-    };
     PrintedSource source;
     std::vector<OmittedClassMember> omitted_members;
     std::vector<std::shared_ptr<const FailureCauseChain>> omission_causes;
     std::vector<RecordPositionOwner> print_owners;
-    const auto grow_omissions = [&](auto& items) {
-      if (items.size() < items.capacity()) return;
-      const auto old = items.capacity();
-      const auto capacity = old ? old * 2 : 1;
-      if (capacity < old) throw fail(Error::kRecordBudget);
-      using Item = typename std::decay_t<decltype(items)>::value_type;
-      // Old and replacement buffers can coexist during vector relocation.
-      if (capacity > budget.bytes / sizeof(Item)) throw fail(Error::kRecordBudget);
-      retain(capacity * sizeof(Item));
-      items.reserve(capacity);
-      if (items.capacity() > capacity) retain((items.capacity() - capacity) * sizeof(Item));
-    };
     const auto queue_tree = [&](const FunctionTree& tree, const OriginalFlow* original) {
-      omission_step(); grow_omissions(print_owners); print_owners.push_back({&tree, original});
+      print_owners.push_back({&tree, original});
     };
     const auto queue_family = [&](const ConstructedFamily& family) {
       for (const auto& member : family.members) queue_tree(member.tree, member.flow.original.get());
@@ -1356,23 +1237,19 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     for (std::size_t cursor = 0; cursor < print_owners.size(); ++cursor) {
       const auto& tree = *print_owners[cursor].tree;
       if (tree.conditional_binding_join) {
-        grow_omissions(source.conditional_bindings);
         source.conditional_bindings.push_back({tree.conditional_binding_join, tree.close_frame_entry_access});
       }
       needs_arkts |= tree.sendable.has_value();
       if (uninitialized_count) for (const auto& alias : tree.modules) {
-        omission_step();
         if (alias.target.owner == owner && is_uninitialized(alias.target.symbol.value))
           return fail(Error::kInitializer);
       }
       for (const auto& expression : tree.expressions) {
-        omission_step();
         const auto* cls = std::get_if<ClassExpr>(&expression.expression);
         if (!cls || !cls->definition) continue;
         const auto& definition = *cls->definition;
         needs_arkts |= bool(definition.sendable);
         const auto append = [&](const ClassMemberOmission& gap) {
-          omission_step(); grow_omissions(omitted_members);
           OmittedClassMember item{definition.creation.target, gap.root, gap.method,
               std::visit([](const auto& proof) -> decltype(OmittedClassMember::cause) {
                 if constexpr (std::is_same_v<std::decay_t<decltype(proof)>, PhasedControlFailure>) {
@@ -1393,23 +1270,16 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
             item.internal_value = proof->internal_value;
           }
           const auto append_causes = [&](const auto& reason) {
-            retain((kMaxFailureCauses + 1) * kMaxFailureDomainBytes);
-            analysis::detail::IdfScratch memory{budget.bytes};std::size_t charged=0;
-            auto causes = std::allocate_shared<FailureCauseChain>(
-                analysis::detail::PrepaidSharedAllocator<FailureCauseChain>{memory,charged});
-            retain(charged);
+            auto causes = std::make_shared<FailureCauseChain>();
             CollectFailureCauses(reason, *causes);
-            if(omission_causes.size()>=UINT32_MAX)throw fail(Error::kRecordBudget);
-            grow_omissions(omission_causes);
+            if(omission_causes.size()>=UINT32_MAX)throw fail(Error::kResourceLimit);
             item.additional_causes=OmissionCauseId{static_cast<std::uint32_t>(omission_causes.size())};
             omission_causes.push_back(std::move(causes));
           };
           if (const auto* proof = std::get_if<PhasedFlowFailure>(&gap.failure)) {
             item.node = proof->renewal->frame_join->phase;
             item.frame_slot_range = proof->frame_slot_range;
-            retain(proof->frame_close_arrivals.size() * sizeof(FrameCloseArrival));
             item.frame_close_arrivals = proof->frame_close_arrivals;
-            retain((item.frame_close_arrivals.capacity() - item.frame_close_arrivals.size()) * sizeof(FrameCloseArrival));
             if (proof->frame_bindings) {
               item.frame_binding_candidates = proof->frame_bindings->Bindings().size();
               item.frame_capture_ancestry_required = proof->frame_bindings->CaptureAncestry() ==
@@ -1428,16 +1298,11 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
           if(gap.later_body && !item.elapsed) {
             // The published gap stays stable. A failed refinement is separate
             // diagnostic evidence, not a replacement for verified partial text.
-            // Reserve both the projection scratch and retained domain strings
-            // before projection; borrow the failure rather than copying it.
-            retain(2*(kMaxFailureCauses+1)*kMaxFailureDomainBytes);
             const auto later=FamilyRouteFailure(*gap.later_body);
-            analysis::detail::IdfScratch memory{budget.bytes};std::size_t charged=0;
-            auto causes=std::allocate_shared<FailureCauseChain>(
-                analysis::detail::PrepaidSharedAllocator<FailureCauseChain>{memory,charged});
-            retain(charged);causes->Extend(later.causes);
-            if(omission_causes.size()>=UINT32_MAX)throw fail(Error::kRecordBudget);
-            grow_omissions(omission_causes);item.later_causes=OmissionCauseId{static_cast<std::uint32_t>(omission_causes.size())};
+            auto causes = std::make_shared<FailureCauseChain>();
+            causes->Extend(later.causes);
+            if(omission_causes.size()>=UINT32_MAX)throw fail(Error::kResourceLimit);
+            item.later_causes=OmissionCauseId{static_cast<std::uint32_t>(omission_causes.size())};
             omission_causes.push_back(std::move(causes));
             item.later_location=TreeLocation{.method=later.method,.pc=later.pc,.working_pc=later.working_pc};
             item.later_reference=later.call_reference;
@@ -1464,66 +1329,39 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     if (needs_arkts && IsModuleFamilyDestination(class_scope.family_destination))
       class_scope.family_destination = FamilySourceDestination::kArkTsModule;
     std::sort(print_owners.begin(), print_owners.end(), [&](const auto& a, const auto& b) {
-      omission_step();
       return a.tree->owner < b.tree->owner;
     });
     const auto original_destination = class_scope.family_destination;
     std::optional<RecordCloseFrames> close_frames;
     if (!source.conditional_bindings.empty() && omitted_members.empty() && mode == RecordSourceMode::kVerified &&
         IsModuleFamilyDestination(class_scope.family_destination)) {
-      TreeCheckBudget proof_budget({budget.bytes, analysis::kDefaultSemanticWork - omission_work});
+      TreeCheckBudget proof_budget(analysis::SemanticBudget{});
       try {
         close_frames = RecordCloseFrames::Prove(print_owners, class_scope, proof_budget);
       } catch (TreeStructureError error) {
         if (error != TreeStructureError::kResourceLimit && error != TreeStructureError::kWorkLimit) throw;
       }
-      omission_work += proof_budget.Work();
       if (close_frames) {
-        retain(close_frames->RetainedBytes());
         class_scope.close_frames = &*close_frames;
         if (close_frames->NeedsNativeSlots()) class_scope.family_destination = FamilySourceDestination::kArkTsModule;
       }
     }
-    // The immutable root/family and class owners were retained above. This
-    // mirror never grants more bytes: the original record ledger keeps that
-    // charge until its owners die. Reuse the census of exact trees, including
-    // nested class bodies; their input arenas are already held by this record.
     TreePrintTrace print_trace;
     print_trace.failure.site=TreePrintSite::kPublication;
     const auto& printed_root=module_family?module_family->members[module_family->root.value].tree:result->tree;
     print_trace.failure.location.method=printed_root.method;print_trace.failure.owner=printed_root.owner;
-    PrintMemory held_record(record_limit);
-    auto held=held_record.Reserve(record_limit-budget.bytes);
-    PrintMemory memory(budget.bytes);
-    BorrowedPrintTrees borrowed(print_owners.size(), [&](std::size_t i) {
-      return print_owners[i].tree;
-    }, held, memory, {budget.bytes});
-    if (omission_work > analysis::kDefaultSemanticWork - borrowed.Work())
-      throw RouteRefusal{FamilyRouteFailure(FamilyPrepareFailure{FamilyPrepareError::kWorkLimit})};
-    std::uint64_t remaining_work=analysis::kDefaultSemanticWork-borrowed.Work()-omission_work;
     if (module_family) {
-      // Validate the actual destination against the same charged tree
-      // identities used by counting and printing. Only the checker needs
-      // additional scratch while this record still holds the family.
       auto destination = VerifyFamilyDestination(*module_family, &class_scope,
-          {memory.Remaining(), remaining_work}, ModuleRole::kInitializer);
+          {}, ModuleRole::kInitializer);
       if (const auto* error = std::get_if<FamilyEnclosureFailure>(&destination))
         return RouteRefusal{FamilyRouteFailure(FamilyPrepareFailure{*error})};
-      const auto& proof = std::get<FamilyEnclosure>(destination);
-      memory.Observe(proof.allocated_bytes);
-      remaining_work -= proof.work;
     }
     struct PrintPass {std::size_t bytes,peak;bool incomplete,approximate,arkts;HostOperationSet host_operations;};
     RecordPositions provenance;
-    const auto write=[&](std::ostream& output, const RecordPrintSink* sink = nullptr)->PrintPass {
-    // Reserve the nested phase allowance before it can allocate. Its own
-    // ledgers enforce that allowance. The lease ends only after every returned
-    // position table and checker has been destroyed; output lives outside it.
-    auto scratch=memory.Reserve(memory.Remaining());
+    const auto write = [&](std::ostringstream& output) -> PrintPass {
       const MethodPerformanceScope performance(MethodPhase::kPrint, true);
       ConcurrentPrint output_syntax;
-      auto prelude = enclosure->WriteImports(file, header, output, budget.output,
-          {std::min(budget.strings.bytes, scratch.Bytes())});
+      auto prelude = enclosure->WriteImports(file, header, output);
       auto* prelude_bytes = std::get_if<std::size_t>(&prelude);
       if (!prelude_bytes) {
         const auto import_error = std::get<ModuleImportFailure>(prelude).kind;
@@ -1539,15 +1377,9 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
           case ModuleImportError::kString: throw fail_with(Error::kModule, import_error);
         }
       }
-      if (record_gap) {
-        if (gap_notice.size()>budget.output.bytes-*prelude_bytes) throw fail(Error::kOutputLimit);
-        if (capture_notice.size() <= budget.output.bytes-*prelude_bytes-gap_notice.size()) {
-          output << capture_notice;
-          *prelude_bytes += capture_notice.size();
-        }
-        output << gap_notice;
-        *prelude_bytes += gap_notice.size();
-      }
+      if (record_gap) output << capture_notice << gap_notice;
+      if (!output) throw fail(Error::kWrite);
+      const auto body_start = output.view().size();
       // Lazy module declarations also require the ArkTS frontend. Choose its
       // module-name grammar before emitting exports, not only the file suffix.
       bool incomplete = false;
@@ -1555,28 +1387,26 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       bool arkts = needs_arkts;
       bool javascript_only = false;
       HostOperationSet host_operations;
-      std::size_t peak=0;std::uint64_t work=0;
+      std::size_t peak=0;
       const auto collect_positions = [&](std::span<const PrintedFunction> fragments) {
-        if (class_scope.close_frames && !incomplete && peak <= scratch.Bytes() && work <= remaining_work) {
-          TreeCheckBudget check({scratch.Bytes() - peak, remaining_work - work});
+        if (class_scope.close_frames && !incomplete) {
+          TreeCheckBudget check(analysis::SemanticBudget{});
           try {
             incomplete = !class_scope.close_frames->AllEmitted(fragments, check);
           } catch (TreeStructureError error) {
             if (error != TreeStructureError::kResourceLimit && error != TreeStructureError::kWorkLimit) throw;
             incomplete = true;
           }
-          peak += check.Bytes();
-          work += check.Work();
+          if (diagnostics) peak = std::max(peak, check.Bytes());
         }
-        if (position_output == RecordPositionOutput::kOmit || !sink ||
-            peak > scratch.Bytes() || work > remaining_work) return;
+        if (position_output == RecordPositionOutput::kOmit) return;
         provenance = BuildRecordPositions(print_owners, fragments, printed_root.owner,
-            sink->View(), *prelude_bytes, {scratch.Bytes() - peak, remaining_work - work});
+            output.view(), body_start);
       };
       auto printed = [&]() -> std::variant<std::size_t, TreePrintFailure> {
         if (!module_family) {
           auto emitted = PrintModuleTree(result->tree, output,
-              {budget.output.bytes - *prelude_bytes}, {scratch.Bytes(),remaining_work}, &class_scope, default_export,result->flow?result->flow->original.get():nullptr);
+              {}, {}, &class_scope, default_export,result->flow?result->flow->original.get():nullptr);
           if (const auto* error = std::get_if<TreePrintFailure>(&emitted)) return *error;
           const auto& positions = std::get<PrintedFunction>(emitted);
           incomplete = record_gap || positions.incomplete;
@@ -1584,12 +1414,12 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
           arkts |= positions.arkts;
           javascript_only |= positions.javascript_only;
           host_operations = positions.host_operations;
-          peak = positions.allocated_bytes; work = positions.work;
+          if (diagnostics) peak = positions.allocated_bytes;
           collect_positions(std::span(&positions, 1));
           return positions.bytes;
         }
         auto emitted = PrintModuleFamilyDraft(*module_family, output,
-            {budget.output.bytes - *prelude_bytes}, {scratch.Bytes(),remaining_work}, &class_scope, default_export);
+            {}, {}, &class_scope, default_export);
         if (const auto* error = std::get_if<TreePrintFailure>(&emitted)) return *error;
         const auto& positions = std::get<PrintedFamilyDraft>(emitted);
         host_operations = positions.host_operations;
@@ -1599,7 +1429,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
           arkts |= member.arkts;
           javascript_only |= member.javascript_only;
         }
-        peak = positions.allocated_bytes; work = positions.work;
+        if (diagnostics) peak = positions.allocated_bytes;
         collect_positions(positions.members);
         return positions.bytes;
       }();
@@ -1641,11 +1471,8 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
         TreePrintFailure error{TreePrintError::kUnsupportedContext};error.concurrent=failure;
         throw RouteRefusal{FamilyRouteFailure(FamilyEmitFailure{error})};
       }
-      std::size_t remaining = budget.output.bytes - *prelude_bytes - *body;
-      const auto append = [&](std::string_view text) {
-        if (text.size() > remaining) throw fail(Error::kOutputLimit);
-        output << text; remaining -= text.size();
-      };
+      if (output.view().size() - body_start != *body) throw fail(Error::kValue);
+      const auto append = [&](std::string_view text) { output << text; };
       // The pinned Ark frontend retains an exported ambient binding in the
       // module table without emitting a store. The VM slot remains Hole.
       for (std::size_t slot = 0; slot < uninitialized.size(); ++slot) {
@@ -1680,115 +1507,64 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
             TreePrintFailure error{TreePrintError::kUnsupportedContext};error.concurrent=failure;
             throw RouteRefusal{FamilyRouteFailure(FamilyEmitFailure{error})};
           }
-          const auto literal = WriteStringLiteral(alias.exported, output, {remaining});
-          if (!std::holds_alternative<std::size_t>(literal)) throw fail(Error::kOutputLimit);
-          remaining -= std::get<std::size_t>(literal);
+          const auto literal = WriteStringLiteral(alias.exported, output);
+          if (!std::holds_alternative<std::size_t>(literal)) throw fail(Error::kWrite);
         }
         append(" };\n");
       }
       if(!output)throw fail(Error::kWrite);
-      const auto bytes=budget.output.bytes-remaining;
-      const auto framing=bytes-*body;
-      if(work>remaining_work||framing>remaining_work-work)
-        throw RouteRefusal{FamilyRouteFailure(FamilyEmitFailure{TreePrintFailure{TreePrintError::kWorkLimit}})};
-      remaining_work-=work+framing;
+      const auto bytes = output.view().size();
       return PrintPass{bytes,peak,incomplete,approximate,arkts,host_operations};
     };
-    TreePrintCensus census;
-    if(diagnostics) {
-      *diagnostics={};diagnostics->reached_print=true;
-      diagnostics->available=budget.bytes;diagnostics->printer_scratch=memory.Remaining();
-    }
-    const auto census_result=[&](const CountingSink& counter) {
-      if(!diagnostics)return;
-      diagnostics->counted_bytes=counter.Bytes();diagnostics->methods=census.methods;
-      diagnostics->expressions=census.expressions;diagnostics->statements=census.statements;
-      diagnostics->operations=census.operations;diagnostics->anchors=census.anchors;
-    };
-    const auto measure_pass=[&](){
-      CountingSink counter;
-      std::ostream counted(&counter);
+    std::ostringstream output;
+    const auto emit = [&]() -> PrintPass {
+      if (!diagnostics) return write(output);
+      *diagnostics = {};
+      diagnostics->reached_print = true;
+      diagnostics->available = diagnostics->printer_scratch = kProcessMemoryBytes;
+      TreePrintCensus census;
       TreePrintCensusScope scope(census);
+      const auto report = [&] {
+        diagnostics->counted_bytes = output.view().size();
+        diagnostics->methods = census.methods;
+        diagnostics->expressions = census.expressions;
+        diagnostics->statements = census.statements;
+        diagnostics->operations = census.operations;
+        diagnostics->anchors = census.anchors;
+      };
       try {
-        const auto pass = write(counted);
-        census_result(counter);
-        if (counter.Bytes() != pass.bytes) throw fail(Error::kValue);
+        auto pass = write(output);
+        report();
+        diagnostics->count_complete = true;
+        diagnostics->counted_peak = pass.peak;
         return pass;
+      } catch (const RecordProgramFailure& failure) {
+        report(); diagnostics->count_failure = failure.printing; throw;
+      } catch (const RouteRefusal& failure) {
+        report(); diagnostics->count_failure = failure.failure.printing; throw;
+      } catch (const TreePrintFailure& failure) {
+        report(); diagnostics->count_failure = failure; throw;
       }
-      catch(const RecordProgramFailure& failure){census_result(counter);if(diagnostics)diagnostics->count_failure=failure.printing;throw;}
-      catch(const RouteRefusal& failure){census_result(counter);if(diagnostics)diagnostics->count_failure=failure.failure.printing;throw;}
-      catch(const TreePrintFailure& failure){census_result(counter);if(diagnostics)diagnostics->count_failure=failure;throw;}
     };
-    std::optional<RecordPrintSink> sink;
-    std::optional<PrintPass> direct;
-    if (!diagnostics && mode == RecordSourceMode::kVerified) {
-      // A bounded reservation avoids repeating analysis to count medium and
-      // large exports. Only written bytes are touched. If scratch or output
-      // exceeds the direct route, retry with the exact-size writer.
-      constexpr std::size_t kDirectPrintBytes = 1024 * 1024;
-      constexpr std::size_t kDirectMappedPrintBytes = 64 * 1024;
-      const auto direct_bytes = position_output == RecordPositionOutput::kOmit ?
-          kDirectPrintBytes : kDirectMappedPrintBytes;
-      const auto capacity =
-          std::min({direct_bytes, budget.output.bytes, memory.Remaining()});
-      const auto saved_work = remaining_work;
-      if (capacity) {
-        try {
-          sink.emplace(memory, capacity);
-          std::ostream output(&*sink);
-          auto pass = write(output, &*sink);
-          if (pass.bytes == sink->Written() && (!class_scope.close_frames || !pass.incomplete))
-            direct = std::move(pass);
-        } catch (const RecordProgramFailure&) {
-          // Reproduce the failure, if any, with the original admission order.
-        } catch (const RouteRefusal&) {
-        } catch (const TreePrintFailure&) {
-        }
-        if (!direct) {
-          sink.reset();
-          provenance = {};
-          remaining_work = saved_work;
-        }
-      }
+    auto printed = emit();
+    if (class_scope.close_frames && printed.incomplete) {
+      // Elision can invalidate the closed-frame premise. Reprint only when
+      // the semantic destination changes, discarding the old offsets too.
+      class_scope.close_frames = nullptr;
+      class_scope.family_destination = original_destination;
+      provenance = {};
+      output = std::ostringstream{};
+      printed = emit();
     }
-    const auto printed = [&] {
-      if (direct) return *direct;
-      auto measure = measure_pass();
-      if (class_scope.close_frames && measure.incomplete) {
-        // The printer may elide an otherwise certified lexical access.
-        class_scope.close_frames = nullptr;
-        class_scope.family_destination = original_destination;
-        census = {};
-        measure = measure_pass();
-      }
-      if (diagnostics) {
-        diagnostics->count_complete=true;diagnostics->reservation=measure.bytes;
-        diagnostics->printer_scratch=memory.Remaining()-std::min(memory.Remaining(),measure.bytes);
-        diagnostics->counted_peak=measure.peak;
-      }
-      sink.emplace(memory, measure.bytes);
-      std::ostream output(&*sink);
-      auto pass = write(output, &*sink);
-      if (pass.bytes!=measure.bytes||pass.incomplete!=measure.incomplete||
-          pass.approximate!=measure.approximate||pass.arkts!=measure.arkts||
-          pass.host_operations!=measure.host_operations)throw fail(Error::kValue);
-      return pass;
-    }();
     if (class_scope.close_frames) source.conditional_bindings.clear();
     if (file.CheckUnchanged()) return fail(Error::kFileChanged);
     // The selected contract owns the entire recovered family, including partial
     // output. Do not relabel language-mode code with PrintedSource's legacy
     // default when transferring it across the common record boundary.
     source.contract = identity.contract;
-    try {
-      const auto map_charge = memory.Reserve(provenance.Bytes());
-      source.host_operations = RecordHostRequirements(printed.host_operations, class_scope, memory.Remaining());
-    } catch (const TreePrintFailure& error) {
-      if (error.kind != TreePrintError::kResourceLimit || !provenance.Bytes()) throw;
-      provenance = {};
-      source.host_operations = RecordHostRequirements(printed.host_operations, class_scope, memory.Remaining());
-    }
-    source.text = sink->Finish(!direct);
+    source.host_operations = RecordHostRequirements(printed.host_operations, class_scope);
+    source.text = SourceText(std::move(output).str());
+    if (diagnostics) diagnostics->reservation = source.text.AllocatedBytes();
     source.spans = std::move(provenance.entry);
     source.method_spans = std::move(provenance.methods);
     source.incomplete = printed.incomplete || mode == RecordSourceMode::kBindingDraft;
@@ -1816,14 +1592,14 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
 RecordSourceResult BuildRecordTree(const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, const abc::RecordInfo& record,
     const RecordModuleContext& context, abc::MethodPosition entry,
-    RouteInputIdentity identity, RecordProgramBudget budget, const abc::MethodLookup& lookup,
+    RouteInputIdentity identity, const abc::MethodLookup& lookup,
     const analysis::MethodRoleIndex& roles, const analysis::FunctionCreationSites* functions,
     const analysis::ClassMethodSites* classes, RecordPrintDiagnostics* diagnostics,
     const HostOperationBindings* host, RecordSourceMode mode, RecordPositionOutput position_output) {
   bool proposed = false;
   PrivateEntryAttempt private_entry;
   auto result = BuildRecordTreeAttempt(file, header, index, record, context, entry, identity,
-      budget, lookup, roles, functions, classes, true, proposed, diagnostics, host, mode, position_output,
+      lookup, roles, functions, classes, true, proposed, diagnostics, host, mode, position_output,
       mode == RecordSourceMode::kVerified && classes ? &private_entry : nullptr);
   if (private_entry.selected && !std::holds_alternative<PrintedSource>(result)) {
     const auto* refused = std::get_if<RouteRefusal>(&result);
@@ -1838,7 +1614,7 @@ RecordSourceResult BuildRecordTree(const corpus::AbcFile& file, const abc::Heade
     // The failed attempt has already released its graph before this retry.
     proposed = false;
     result = BuildRecordTreeAttempt(file, header, index, record, context, entry, identity,
-        budget, lookup, roles, functions, classes, true, proposed, diagnostics, host, mode, position_output, nullptr);
+        lookup, roles, functions, classes, true, proposed, diagnostics, host, mode, position_output, nullptr);
   }
   if (!proposed || std::holds_alternative<PrintedSource>(result)) return result;
   // Metadata is a naming hint, not authority to capture a descendant's global.
@@ -1854,7 +1630,7 @@ RecordSourceResult BuildRecordTree(const corpus::AbcFile& file, const abc::Heade
   if (!retry) return result;
   bool unused = false;
   return BuildRecordTreeAttempt(file, header, index, record, context, entry, identity,
-      budget, lookup, roles, functions, classes, false, unused, diagnostics, host, mode, position_output, nullptr);
+      lookup, roles, functions, classes, false, unused, diagnostics, host, mode, position_output, nullptr);
 }
 
 }

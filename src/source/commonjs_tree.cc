@@ -1,15 +1,15 @@
+#include "abcd/memory_limit.h"
 #include "commonjs_tree.h"
 
 #include <algorithm>
 #include <array>
 
 #include "abcd/abc/call_type.h"
-#include "abcd/source/counting_sink.h"
 #include "family_print.h"
 #include "family_route_failure.h"
 #include "family_tree.h"
 #include "method_timing.h"
-#include "record_print_sink.h"
+#include <sstream>
 #include "record_host.h"
 
 namespace abcd::source {
@@ -63,7 +63,7 @@ RecordSourceResult BuildCommonJsTree(
     const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, const abc::RecordInfo& record,
     const RecordModuleContext& context, abc::MethodPosition entry,
-    RouteInputIdentity identity, RecordProgramBudget budget,
+    RouteInputIdentity identity,
     const abc::MethodLookup& lookup, const analysis::MethodRoleIndex& roles,
     const analysis::FunctionCreationSites* functions,
     const analysis::ClassMethodSites* classes, const HostOperationBindings* host) {
@@ -74,14 +74,10 @@ RecordSourceResult BuildCommonJsTree(
     failure.method = method.offset;
     return failure;
   };
-  const auto retain = [&](std::size_t bytes) {
-    if (bytes > budget.bytes) throw fail(Error::kResourceLimit);
-    budget.bytes -= bytes;
-  };
   try {
     if (!functions) return fail(Error::kFunction);
     const auto call = abc::ReadCallType(file, header, index, method.annotations,
-                                       {budget.bytes});
+                                       {});
     if (const auto* error = std::get_if<abc::MetadataError>(&call)) {
       auto failure = fail(*error == abc::MetadataError::kResourceLimit
                               ? Error::kResourceLimit : Error::kRead);
@@ -98,13 +94,12 @@ RecordSourceResult BuildCommonJsTree(
     auto globals = RecordHostScope(host);
     globals.enclosing_bindings = kHostBindings;
     auto read = ReadFunctionFamily(file, header, index, lookup, roles, *functions,
-        entry, identity, {budget.bytes}, &context, &root, owner,
+        entry, identity, {}, &context, &root, owner,
         FamilyClassMode::kRetainDescendants, nullptr, {}, nullptr, classes, nullptr,
         ClassRootBinding::kBind, FamilySourceDestination::kUnspecified, SelectIteratorSurface(&globals));
     if (const auto* error = std::get_if<FamilyFileFailure>(&read))
       return RouteRefusal{FamilyRouteFailure(FamilyPrepareFailure{*error})};
     auto family = std::get<FileFamily>(std::move(read));
-    retain(family.allocated_bytes);
     auto& function = family.members.front().function;
     {
       MethodTiming timing(method.offset, function.Elapsed());
@@ -112,54 +107,35 @@ RecordSourceResult BuildCommonJsTree(
       timing.Finish();
     }
     auto built = BuildFileFamilyTrees(file, header, index, std::move(family),
-        root, {budget.bytes}, &context, owner, &lookup,
+        root, {}, &context, owner, &lookup,
         RecoveryMode::kCompleteOnly, nullptr, &globals);
     if (const auto* error = std::get_if<FamilyTreeFailure>(&built))
       return RouteRefusal{FamilyRouteFailure(FamilyPrepareFailure{*error})};
     const auto& tree = std::get<ConstructedFamily>(built);
-    retain(tree.allocated_bytes);
-    auto destination = VerifyFamilyDestination(tree, &globals, {budget.bytes});
+    auto destination = VerifyFamilyDestination(tree, &globals, {});
     if (const auto* error = std::get_if<FamilyEnclosureFailure>(&destination))
       return RouteRefusal{FamilyRouteFailure(FamilyPrepareFailure{*error})};
-    if (kEnvelopeBytes > budget.output.bytes) return fail(Error::kOutputLimit);
-    struct PrintPass {
-      bool incomplete;
-      HostOperationSet host_operations;
-      bool operator==(const PrintPass&) const = default;
-    };
-    const auto emit = [&](std::ostream& output, std::size_t scratch) {
-      output << kPrefix;
-      auto result = PrintFamilyDraft(tree, output,
-          {budget.output.bytes - kEnvelopeBytes}, {scratch}, &globals);
-      if (const auto* error = std::get_if<TreePrintFailure>(&result)) throw *error;
-      auto& printed = std::get<PrintedFamilyDraft>(result);
-      for (const auto& member : printed.members) {
-        if (member.arkts) throw TreePrintFailure{TreePrintError::kUnsupportedContext};
-      }
-      output << ")(";
-      for (std::size_t i = 0; i < kHostArguments.size(); ++i) {
-        if (i) output << ", ";
-        output << kHostArguments[i];
-      }
-      output << ");\n";
-      if (!output) throw TreePrintFailure{TreePrintError::kWrite};
-      return PrintPass{std::any_of(printed.members.begin(), printed.members.end(),
-                         [](const auto& member) { return member.incomplete; }), printed.host_operations};
-    };
-    CountingSink count;
-    std::ostream counting(&count);
-    const auto measure = emit(counting, budget.bytes);
-    PrintMemory memory(budget.bytes);
-    RecordPrintSink sink(memory, count.Bytes());
-    std::ostream output(&sink);
-    const auto printed = emit(output, memory.Remaining());
-    if (printed != measure) return fail(Error::kValue);
-    if (file.CheckUnchanged()) return fail(Error::kFileChanged);
+    std::ostringstream output;
+    output << kPrefix;
+    auto result = PrintFamilyDraft(tree, output, {}, {}, &globals);
+    if (const auto* error = std::get_if<TreePrintFailure>(&result)) throw *error;
+    const auto& printed = std::get<PrintedFamilyDraft>(result);
     PrintedSource source;
+    for (const auto& member : printed.members) {
+      if (member.arkts) throw TreePrintFailure{TreePrintError::kUnsupportedContext};
+      source.incomplete |= member.incomplete;
+    }
+    output << ")(";
+    for (std::size_t i = 0; i < kHostArguments.size(); ++i) {
+      if (i) output << ", ";
+      output << kHostArguments[i];
+    }
+    output << ");\n";
+    if (!output || output.view().size() != printed.bytes + kEnvelopeBytes) return fail(Error::kWrite);
+    if (file.CheckUnchanged()) return fail(Error::kFileChanged);
     source.contract = identity.contract;
-    source.host_operations = RecordHostRequirements(printed.host_operations, globals, memory.Remaining());
-    source.text = sink.Finish();
-    source.incomplete = printed.incomplete;
+    source.host_operations = RecordHostRequirements(printed.host_operations, globals);
+    source.text = SourceText(std::move(output).str());
     return source;
   } catch (const RecordProgramFailure& failure) {
     return failure;

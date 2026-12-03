@@ -3,6 +3,7 @@
 
 #include "abcd/source/method_limits.h"
 #include "method_performance.h"
+#include "abcd/process_memory.h"
 
 namespace abcd::source {
 // Scoped to the synchronous record route. A worker can own the same session
@@ -84,6 +85,7 @@ class MethodTiming {
     session_ = nullptr;
   }
   void Check(Clock::time_point now) {
+    PollProcessMemory(now);
     checks_ = kClockPollInterval;
     const auto elapsed = elapsed_.time + (now - started_);
     if (elapsed < kSlowMethodTime) return;

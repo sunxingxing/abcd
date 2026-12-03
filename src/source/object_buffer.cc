@@ -102,11 +102,15 @@ class ObjectWriter {
       return;
     }
     const auto bytes = std::get<std::size_t>(result);
+    if (bytes > remaining_) {
+      error_ = Failure(BodyEmitError::kExpression, EmitError::kOutputLimit);
+      return;
+    }
     remaining_ -= bytes;
     written_ += bytes;
   }
   void String(std::u16string_view value) {
-    if (!error_) Account(WriteStringLiteral(value, output_, {remaining_}));
+    if (!error_) Account(WriteStringLiteral(value, output_));
   }
   void Value(const abc::LiteralEntry& value,
              const MethodConstants& constants, std::size_t string_bytes) {

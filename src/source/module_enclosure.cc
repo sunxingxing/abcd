@@ -123,7 +123,7 @@ std::variant<ModuleEnclosure, ModuleEnclosureError> ModuleEnclosure::Build(
 }
 
 ModuleImportResult ModuleEnclosure::WriteImports(const corpus::AbcFile& file,
-    const abc::Header& header, std::ostream& output, EmitBudget budget, abc::StringBudget strings) const {
+    const abc::Header& header, std::ostream& output) const {
   const auto module = context_.ForOwner(file, context_.record());
   if (!module || !Matches(identity_, header) || file.CheckUnchanged())
     return ModuleImportFailure{ModuleImportError::kString, context_.record(), {}};
@@ -132,12 +132,11 @@ ModuleImportResult ModuleEnclosure::WriteImports(const corpus::AbcFile& file,
     const auto proof=SharedModuleProof::Build(context_,file,context_.record(),identity_.contract);
     if(!std::holds_alternative<SharedModuleProof>(proof))return ModuleImportFailure{ModuleImportError::kModuleKind,context_.record(),{}};
     constexpr std::string_view directive="\"use shared\";\n";
-    if(directive.size()>budget.bytes)return ModuleImportFailure{ModuleImportError::kOutputLimit,context_.record(),{}};
     output.write(directive.data(),directive.size());
     if(!output)return ModuleImportFailure{ModuleImportError::kWrite,context_.record(),{}};
-    prefix=directive.size();budget.bytes-=prefix;
+    prefix=directive.size();
   }
-  auto result=WriteModuleImports(file, header, *module, output, budget, strings, names_, identity_.contract);
+  auto result=WriteModuleImports(file, header, *module, output, names_, identity_.contract);
   if(auto* bytes=std::get_if<std::size_t>(&result))*bytes+=prefix;
   return result;
 }

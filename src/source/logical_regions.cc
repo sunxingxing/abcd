@@ -434,7 +434,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
   enum class SuffixVisit : std::uint8_t { kUnseen, kActive, kDone };
   struct SuffixRoot { SuffixVisit visit{}; std::optional<OpId> root; };
   std::vector<SuffixRoot> suffix_roots;
-  RecoveryScratch suffix_scratch(budget);
+  auto& suffix_scratch = *std::pmr::new_delete_resource();
   std::pmr::vector<OpId> suffix_path(&suffix_scratch);
   const auto eager_suffix_root = [&](OpId at) -> std::optional<OpId> {
     if (const auto root = expression_root(at)) return root;
@@ -1051,7 +1051,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     const auto continuation = node.next ? std::optional{control.nodes[node.next->value].block} : std::nullopt;
     const auto enclosing_value = continuation && !multiple[continuation->value]
         ? phis[continuation->value] : std::nullopt;
-    RecoveryScratch sequence_scratch(budget);
+    auto& sequence_scratch = *std::pmr::new_delete_resource();
     std::pmr::vector<ConditionPrefix> condition_prefixes(&sequence_scratch);
     std::size_t condition_count = 0, condition_block_count = 0, prefix_count = 0;
     pending_references.clear();

@@ -16,7 +16,7 @@ RecordSourceResult BuildRecordSource(
     const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
     const abc::RecordInfo& record, const RecordModuleContext& context,
-    const analysis::MethodRoleIndex& roles, RecordProgramBudget budget,
+    const analysis::MethodRoleIndex& roles,
     const RouteInputIdentity& identity,
     const analysis::FunctionCreationSites* functions, const analysis::ClassMethodSites* classes,
     RecordPrintDiagnostics* diagnostics, SlowMethodObserver slow_method,
@@ -27,6 +27,7 @@ RecordSourceResult BuildRecordSource(
     auto result = fail(kind); AppendFailureCause(result.causes, cause); return result;
   };
   try {
+    PollProcessMemory(std::chrono::steady_clock::now());
     if (header.kind != abc::AbcKind::kDynamic ||
         !SupportsRecordProgramProfile(header.profile)) return fail(Error::kProfile);
     if (file.Size() != header.file_size || file.CheckUnchanged())
@@ -67,10 +68,10 @@ RecordSourceResult BuildRecordSource(
     MethodTimingSession timing(slow_method);
     if (common_js)
       return BuildCommonJsTree(file, header, index, record, context, *position,
-                               identity, budget, lookup, roles, functions, classes, host);
-    if (!module) return BuildScriptTree(file,header,index,record,context,*position,identity,budget,lookup,roles,functions,classes,host);
+                               identity, lookup, roles, functions, classes, host);
+    if (!module) return BuildScriptTree(file,header,index,record,context,*position,identity,lookup,roles,functions,classes,host);
     auto result = BuildRecordTree(file, header, index, record, context, *position, identity,
-                           budget, lookup, roles, functions, classes, diagnostics, host, mode, positions);
+                           lookup, roles, functions, classes, diagnostics, host, mode, positions);
     // Enrich a real failed occurrence only. Complete records take no extra
     // planning path, and metadata diagnostics cannot replace the first cause.
     std::visit([&](auto& failed) {
@@ -88,7 +89,7 @@ RecordSourceResult BuildRecordSource(
         const auto pc = creation ? creation->pc : detail.pc;
         if (!method || !pc) return;
         const auto read = ReadSendableMetadata(file, header, index, lookup, record.offset,
-            *method, *pc, {budget.bytes > sizeof(result) ? budget.bytes - sizeof(result) : 0, analysis::kDefaultSemanticWork});
+            *method, *pc);
         if (const auto* ready = std::get_if<SendableMetadata>(&read)) {
           detail.sendable = ready->location;
           detail.sendable->kind = SendableOutput(identity.contract) == SendableOutputPolicy::kArkDirectiveV1 ?

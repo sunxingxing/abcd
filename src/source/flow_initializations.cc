@@ -68,10 +68,10 @@ std::variant<FlowInitializations,TreeStructureError> PrepareInitializations(
     const RecoveryFlow& flow,std::span<const LiveBinding> queries,analysis::SemanticBudget allowance,
     InitializationOutput output, FlowInitializationProgram* equations, FlowInitializationOrder* order = nullptr) {
   try {
-    TreeCheckBudget budget(allowance);RecoveryScratch memory(budget);FlowInitializations result;
-    LiveBindings generated(budget, memory, flow.events.size(), flow.bindings.size());
-    LiveBindings roots(budget, memory, flow.events.size(), flow.bindings.size());
-    LiveBindings facts(budget, memory, flow.events.size(), flow.bindings.size());
+    TreeCheckBudget budget(allowance);auto& memory = *std::pmr::new_delete_resource();FlowInitializations result;
+    LiveBindings generated(budget, flow.events.size(), flow.bindings.size());
+    LiveBindings roots(budget, flow.events.size(), flow.bindings.size());
+    LiveBindings facts(budget, flow.events.size(), flow.bindings.size());
     struct State {
       LiveBinding fact;
       FlowInitializationId id;

@@ -18,7 +18,6 @@
 
 #include "../analysis/register_value_rule.h"
 #include "abcd/source/scalar_expression.h"
-#include "borrowed_print_trees.h"
 #include "class_inner_scope.h"
 #include "class_tree.h"
 #include "parameter_expression_tree.h"
@@ -1154,16 +1153,6 @@ static std::variant<TreeStructure, TreeStructureError> VerifyStructure(
   try {
     RequireTree(IsSourceContract(tree.identity.contract), Error::kContract);
     TreeCheckBudget checked(budget);
-    std::size_t input_bytes=0;
-    if(!BorrowedPrintTrees::Holds(tree)) {
-      const auto measured=MeasureTreeStorage(tree,budget);
-      if(const auto* error=std::get_if<TreeStorageError>(&measured)) {
-        const auto kind=*error==TreeStorageError::kResourceLimit?Error::kResourceLimit:Error::kWorkLimit;
-        trace.failure.cause=kind;trace.Propagate();return kind;
-      }
-      input_bytes=std::get<TreeStorage>(measured).bytes;
-      checked.Admit(input_bytes,1);checked.Step(std::get<TreeStorage>(measured).work);
-    }
     checked.Admit(1, sizeof(StructureCheck));
     constexpr auto kMaxId = std::numeric_limits<std::uint32_t>::max();
     RequireTree(tree.expressions.size() <= kMaxId && tree.statements.size() <= kMaxId &&
@@ -1189,7 +1178,6 @@ static std::variant<TreeStructure, TreeStructureError> VerifyStructure(
             .Run();
     CheckTreeOrigins(tree, checked);
     result.allocated_bytes = checked.Bytes(); result.work = checked.Work();
-    result.input_bytes=input_bytes;
     result.retained_bytes=result.expression_scopes.capacity()*sizeof(ScopeId);
     return result;
   } catch (Error error) { trace.failure.cause=error;trace.Propagate();return error;

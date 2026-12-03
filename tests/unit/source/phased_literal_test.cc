@@ -225,18 +225,16 @@ void CheckObjectSearchStorage(const ValueProgram& graph, const EvaluationPlan& e
   const auto run = [&](OpId required_last, SemanticBudget allowance, bool valid) {
     auto plan = evaluation;
     TreeCheckBudget budget(allowance);
-    RecoveryScratch scratch(budget);
+    auto& scratch = *std::pmr::new_delete_resource();
     std::pmr::vector<OpId> immediate_leaves{&scratch};
     immediate_leaves.push_back(object.allocation);
-    const auto before = budget.ActiveBytes();
     const std::pair<OpId, OpId> required{object.allocation, required_last};
     const auto accepted = PublishStagedObjectOperands(graph, plan, budget,
         std::span{&required, 1}, &immediate_leaves);
     test::Check(accepted == valid);
     test::Check(immediate_leaves.front() == object.allocation);
-    const auto leaf_bytes = immediate_leaves.capacity() * sizeof(OpId);
     const auto owned = accepted ? plan.logical_objects.capacity() * sizeof(plan.logical_objects.front()) : 0;
-    test::Check(budget.ActiveBytes() == leaf_bytes + owned && leaf_bytes >= before);
+    test::Check(budget.ActiveBytes() == owned);
     test::Check(budget.Bytes() > budget.ActiveBytes() && budget.Work() != 0);
     test::Check(plan.operations == evaluation.operations && plan.logical_objects == evaluation.logical_objects);
     return SemanticBudget{budget.Bytes(), budget.Work()};
