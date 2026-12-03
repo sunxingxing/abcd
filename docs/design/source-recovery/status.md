@@ -5,6 +5,33 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内第 20 个动态 ABC · t11 的成员实参联合观察（2026-12-04）
+
+- `902098` 完整恢复。方法 `905630` 的 PC 259 调用前有连续四段选择。构建
+  成功的成员引用区间使用了第一段选择的测试和保留边，发布时遗漏这份联合
+  观察。统一保存局部和成员实参区间已证明的联合观察，复验继续独立验证
+  接收者、参数和原效果顺序。[共性审计](shape-restrictions-audit.md#2026-12-04-成员引用区间保留条件值的联合观察)。
+- [编译回归](../../../artifacts/decompile/repo-order-after-ease-function/t11-arithmetic.log)
+  加入 1,920 组 Node 行为对照，覆盖两个嵌套成员、反向选择、提前求值、
+  原接收者、成员替换、转换和异常。[13 项定向测试](../../../artifacts/decompile/repo-order-after-ease-function/t11-ctest.log)
+  通过 12 项。剩余规模单测 `logical_reference_routes_test` 的 800 宽度尾例
+  在[基线](../../../artifacts/decompile/repo-order-after-ease-function/t11-reference-baseline-summary.txt)
+  和[候选](../../../artifacts/decompile/repo-order-after-ease-function/t11-reference-candidate-summary.txt)
+  均得到零条成员路线。真实记录的 178,504 字节源码通过 Node 语法检查。
+- [8 worker 整文件对照](../../../artifacts/decompile/repo-order-after-ease-function/t11-compare-17d18368edaa52caed0653505387e5c2.log)
+  覆盖 3,205 条记录，完整 3,069 → 3,070、拒绝 11 → 10、仅结构 125。此前
+  3,069 份源码和两类位置映射、全部声明及元数据逐字节一致。单轮墙钟
+  9.168 → 7.044 秒，峰值 RSS 194,445,312 → 196,395,008 字节。
+  [目标单独导出](../../../artifacts/decompile/repo-order-after-ease-function/t11-selected.log)
+  复现整文件增加的全部 726 次源码投影。关闭求解 490 次、完成端口求解
+  40 次维持一致。
+- [8 worker modules.abc 整包对照](../../../artifacts/decompile/repo-order-after-ease-function/t11-compare-modules.log)
+  的 13,965 份已发布源码、位置映射、声明和元数据逐字节一致。源码投影
+  618,532、关闭求解 6,235、完成端口求解 488 次保持一致。单轮墙钟
+  55.360 → 52.994 秒，峰值 RSS 614,039,552 → 588,546,048 字节。
+- 顺序确认第 18、19 个动态 ABC 无拒绝。该文件下一条为 `1128366`，
+  方法 `1128732` 在 PC 79 停在调用引用的跨区保存证明。
+
 ## 仓内第 17 个动态 ABC · EaseFunction 的循环与闭包作用域（2026-12-04）
 
 - `257310` 完整恢复。方法 `257725` 在 PC 32 创建的闭包必须能看到提前

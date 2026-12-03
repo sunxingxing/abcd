@@ -2700,6 +2700,14 @@ class ConstructionArmTrial {
   bool new_objects_ = false;
 };
 
+void RetainJointSelection(EvaluationPlan& plan, const JointSelectionUse& proof,
+    const SelectionConsumer& consumer, TreeCheckBudget& budget) {
+  budget.Admit(proof.predicates.size(), sizeof(UseId));
+  plan.joint_selection_uses.push_back(proof);
+  budget.Admit(plan.joint_selection_uses.back().predicates.capacity() - proof.predicates.size(), sizeof(UseId));
+  if (consumer.saves_value) plan.saved_selections.push_back(proof.value);
+}
+
 std::vector<SelectionRegion> CompleteReferenceRoutes(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
     const ControlPlan& control, std::span<const std::uint8_t> local_domains,
     std::span<const std::optional<OpId>> module_peers, std::span<const SelectionRegion> discovered,
@@ -2896,10 +2904,8 @@ std::vector<SelectionRegion> CompleteReferenceRoutes(const ValueProgram& graph, 
   budget.Admit(plan.joint_selection_uses.capacity()-joint_capacity,sizeof(JointSelectionUse));
   for(const auto& proof:proposals) {
     budget.Step();if(!committed[proof.value.value] || existing[proof.value.value])continue;
-    budget.Admit(proof.predicates.size(),sizeof(UseId));plan.joint_selection_uses.push_back(proof);
-    budget.Admit(plan.joint_selection_uses.back().predicates.capacity()-proof.predicates.size(),sizeof(UseId));
     const auto branch = *plan.logical_values[proof.value.value];
-    if(index.consumers[branch.value].saves_value)plan.saved_selections.push_back(proof.value);
+    RetainJointSelection(plan, proof, index.consumers[branch.value], budget);
   }
   budget.Step(plan.joint_selection_uses.size() * std::bit_width(plan.joint_selection_uses.size()));
   std::sort(plan.joint_selection_uses.begin(), plan.joint_selection_uses.end(), [](const auto& a, const auto& b) { return a.value < b.value; });
@@ -3228,10 +3234,18 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
     plan.logical_values[region.merged.value] = region.branch;
     plan.operations[region.branch.value] = {EvaluationKind::kLogicalValue, region.forwarded, {}};
   }
-  // Only selections actually sealed above may publish a local joint census.
-  // Candidate discovery and native readiness alone are not movement evidence.
   std::vector<ValueId> local_joint_values;
-  if (!joint_proposals.empty() && !local_domains.empty()) {
+  const auto locally_sealed = [&](ValueId value) {
+    if (joint_values.empty() || local_domains.empty() ||
+        !local_domains[value.value] || !joint_values[value.value]) return false;
+    const auto branch = *plan.logical_values[value.value];
+    return index.consumers[branch.value].keep == joint_proposals[*joint_values[value.value]].keep;
+  };
+  const auto retain_initial_joints = [&](std::span<const std::uint8_t> reference_owned) {
+    if (joint_proposals.empty() || (local_domains.empty() && plan.logical_reference_routes.empty())) return;
+    // The same discoveries can be sealed by a local domain or by the first
+    // Reference interval. Preserve the proved observations before later
+    // discovery treats the already composed call as an independent value.
     budget.Admit(joint_proposals.size(), sizeof(JointSelectionUse));
     plan.joint_selection_uses.reserve(joint_proposals.size());
     budget.Admit(plan.joint_selection_uses.capacity() - joint_proposals.size(), sizeof(JointSelectionUse));
@@ -3240,15 +3254,18 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
     budget.Admit(joint_proposals.size(), sizeof(ValueId)); plan.saved_selections.reserve(joint_proposals.size());
     budget.Admit(plan.saved_selections.capacity() - joint_proposals.size(), sizeof(ValueId));
     for (const auto& proof : joint_proposals) {
-      budget.Step(); if (!local_domains[proof.value.value]) continue;
-      const auto branch = *plan.logical_values[proof.value.value];
-      if (index.consumers[branch.value].keep != proof.keep) continue;
-      budget.Admit(proof.predicates.size(), sizeof(UseId)); plan.joint_selection_uses.push_back(proof);
-      budget.Admit(plan.joint_selection_uses.back().predicates.capacity() - proof.predicates.size(), sizeof(UseId));
-      local_joint_values.push_back(proof.value);
-      if (index.consumers[branch.value].saves_value) plan.saved_selections.push_back(proof.value);
+      budget.Step();
+      const auto branch = plan.logical_values[proof.value.value];
+      if (!branch) continue;
+      const auto& consumer = index.consumers[branch->value];
+      if (consumer.keep != proof.keep) continue;
+      const bool local_owner = !local_domains.empty() && local_domains[proof.value.value];
+      const bool reference_owner = !reference_owned.empty() && reference_owned[branch->value];
+      if (!local_owner && !reference_owner) continue;
+      RetainJointSelection(plan, proof, consumer, budget);
+      if (local_owner) local_joint_values.push_back(proof.value);
     }
-  }
+  };
   std::size_t unmet = 0;
   for (std::size_t i=0;i<graph.ops.size();++i) {
     budget.Step(); const OpId call{static_cast<std::uint32_t>(i)};
@@ -3256,6 +3273,7 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
   }
   if (!unmet) {
     publish_nested_constructions();
+    retain_initial_joints({});
     PublishJointOwners(plan, local_joint_values, budget);
     RetainProjectedSnapshotInputs(graph, plan, budget, class_keys, regions);
     return;
@@ -3264,8 +3282,8 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
   if (!joint_origins.empty()) {
     budget.Array(pending_joint_calls, graph.ops.size());
     for (const auto& [value, call] : joint_origins) {
-      budget.Step(1 + std::bit_width(local_joint_values.size()));
-      if (call && !std::binary_search(local_joint_values.begin(), local_joint_values.end(), value)) pending_joint_calls[call->value] = 1;
+      budget.Step();
+      if (call && !locally_sealed(value)) pending_joint_calls[call->value] = 1;
     }
   }
   const ReferenceRouteIndex plain_references(graph, plan, regions, index, budget, ReferenceSelections::kKeepPrefixes);
@@ -3353,6 +3371,7 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
     refresh(object, route, selected);
   }
   publish_nested_constructions();
+  retain_initial_joints(reference_owned);
   construction_dependencies.reset();
   const auto completed = CompleteReferenceRoutes(graph, plan, budget, *control, local_domains, module_peers, regions, closed_operands);
   std::sort(plan.logical_reference_routes.begin(), plan.logical_reference_routes.end(), [&](const auto& a, const auto& b) {
