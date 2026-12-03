@@ -580,6 +580,85 @@ function observe(resize, selected, size, amount, scale, fault) {
   }
 }
 
+async function checkNestedReferenceJointOperands(root) {
+  const operands = '(x.thread()?.replies ?? d) + (x.thread()?.allReplies ?? d)';
+  const variants = {
+    nested: `return x.outer(x.open() ? x.number.convert(${operands}) : {params: []});`,
+    reversed: `return x.outer(!x.open() ? {params: []} : x.number.convert(${operands}));`,
+    distinct: 'return x.outer(x.open() ? x.number.convert((x.first?.replies ?? d) + (x.second?.allReplies ?? d)) : {params: []});',
+    precomputed: `const value = ${operands}; return x.outer(x.open() ? x.number.convert(value) : {params: []});`,
+    direct: `return x.number.convert(${operands});`,
+  };
+  const observe = (run, open, pair, fault) => {
+    const events = [];
+    const error = new Error('operand');
+    const event = (name, value) => {
+      events.push(name);
+      if (name === fault) throw error;
+      return value;
+    };
+    const thread = {
+      get replies() { return event('left', pair[0]); },
+      get allReplies() {
+        const value = pair[1] === 4 ? {valueOf() { return event('coerce', 4); }} : pair[1];
+        return event('right', value);
+      },
+    };
+    let reads = 0;
+    let useReplacement = false;
+    const next = () => {
+      useReplacement = true;
+      return event('thread', pair[reads++] === 'missing' ? undefined : thread);
+    };
+    const number = {get convert() {
+      const replacement = useReplacement;
+      event('inner lookup');
+      return function (value) {
+        assert.equal(this, number);
+        return event(replacement ? 'replacement' : 'inner call', value);
+      };
+    }};
+    const x = {
+      get first() { return next(); }, get second() { return next(); }, thread: next,
+      open() { return event('decision', open); },
+      get number() { return event('number', number); },
+      get outer() {
+        event('outer lookup');
+        return function (value) { assert.equal(this, x); return event('outer call', value); };
+      },
+    };
+    try { return {events, result: run(x, 7)}; }
+    catch (caught) { assert.equal(caught, error); return {events, threw: true}; }
+  };
+  let checked = 0;
+  for (const [name, body] of Object.entries(variants)) {
+    const text = `export function run(x, d) { ${body} }`;
+    const {run: original} = await import('data:text/javascript,' + encodeURIComponent(text));
+    const input = join(root, 'joint-reference-' + name + '.js');
+    writeFileSync(input, text);
+    for (const api of [12, 24]) for (const opt of [0, 2]) {
+      const label = `joint-reference-${name}-${api}-O${opt}`;
+      const output = join(root, label), abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
+        `--opt-level=${opt}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
+      const {run: recovered} = await import(pathToFileURL(join(output, record.source)));
+      for (const open of [true, false]) for (const pair of [[3, 4], [0, 0], [null, 'missing'], ['missing', undefined]]) {
+        for (const fault of [undefined, 'outer lookup', 'decision', 'number', 'inner lookup', 'thread',
+          'left', 'right', 'coerce', 'inner call', 'outer call']) {
+          assert.deepEqual(observe(recovered, open, pair, fault), observe(original, open, pair, fault),
+            `${label}/${open}/${pair}/${fault}`);
+          ++checked;
+        }
+      }
+    }
+  }
+  return checked;
+}
+
 const root = mkdtempSync(join(tmpdir(), 'abcd-conditional-argument-'));
 try {
   let checked = 0;
@@ -683,6 +762,7 @@ try {
   checked += await checkPredicateKeeps(root);
   checked += await checkNestedOperands(root);
   checked += await checkAccessorFallback(root);
+  checked += await checkNestedReferenceJointOperands(root);
   console.log(JSON.stringify({checked}));
 } finally {
   rmSync(root, {recursive: true, force: true});
