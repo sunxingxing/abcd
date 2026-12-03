@@ -295,6 +295,9 @@ authorized. Linked specialist contracts remain binding.
   When above its limit, delete idle artifacts oldest first until it fits.
   Prefer retaining the new result. Keep inputs, permanent archives, Git
   worktrees, and dependencies outside these directories.
+- Place each independent build or frozen before/after pair directly under
+  `artifacts/build/` in its own named directory. Cleanup evicts top-level
+  entries and can retire unrelated validation batches independently.
 - Concurrent agents should give each validation batch its own decompilation
   scope. Use `python3 tools/artifacts.py decompile INPUT NAME --scope SCOPE`
   for `artifacts/decompile/SCOPE/NAME`. Standalone batch runners can hold
