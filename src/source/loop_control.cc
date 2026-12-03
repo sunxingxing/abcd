@@ -22,7 +22,8 @@ class LoopControlBuilder {
         constraints_(constraints) {}
   ControlPlan Build(bool forward = false, std::span<const std::optional<LoopId>> backedges = {},
                     ControlFallback fallback = ControlFallback::kNone,
-                    std::optional<std::span<const analysis::ValueDefinition>> normal_values = {}) {
+                    std::optional<std::span<const analysis::ValueDefinition>> normal_values = {},
+                    std::span<const ControlScopeDemand> scopes = {}) {
     forward = forward || !transfers_.empty();
     ResolveLoopExits(backedges);
     Units(forward);
@@ -35,8 +36,11 @@ class LoopControlBuilder {
         // are still at their original block IDs in normal flow.
         return BuildScopedForwardControl(View(), roots, transfers, quota_, normal_values);
       }
+      // The projection preserves original block IDs. Keep the declaration and
+      // capture hints when structuring its regions; lifetime verification still
+      // checks visibility and activation in the published tree.
       try { return BuildControlSkeleton(ControlGraphView{ControlProjection{
-          graph_.Revision(), graph_.CfgRevision(), vertices_, links_}}, entries_, quota_); }
+          graph_.Revision(), graph_.CfgRevision(), vertices_, links_}}, entries_, quota_, scopes); }
       catch (ControlFailure failure) {
         if (fallback == ControlFallback::kForward && failure.kind == Error::kCrossEntry) {
           // Reuse the same loop projection. Exitless wrappers are terminal
@@ -639,20 +643,23 @@ std::vector<LoopId> OrderLoopParents(ControlLoopLayout& layout, ControlQuota& qu
   return remap;
 }
 
-ControlPlan BuildLoopControl(const analysis::ValueProgram& graph, ControlQuota& quota) {
+ControlPlan BuildLoopControl(const analysis::ValueProgram& graph, ControlQuota& quota,
+    std::span<const ControlScopeDemand> scopes) {
   Require(graph.phases.empty(), Error::kInvalidGraph);
   constexpr ControlNodeId root{0};
-  return BuildLoopControl(ControlGraphView{graph}, {&root, 1}, quota);
+  return BuildLoopControl(ControlGraphView{graph}, {&root, 1}, quota, scopes);
 }
 ControlPlan BuildLoopControl(ControlGraphView graph,
-    std::span<const ControlNodeId> entries, ControlQuota& quota) {
+    std::span<const ControlNodeId> entries, ControlQuota& quota,
+    std::span<const ControlScopeDemand> scopes) {
   auto forest = DiscoverLoopLayout(graph, entries, quota);
   quota.Admit(1, sizeof(LoopControlBuilder));
   std::vector<ScopedControlEntry> scoped;
   quota.Size(scoped, entries.size());
   for (std::size_t i = 0; i < entries.size(); ++i) scoped[i] = {entries[i], {}};
   ControlLoopLayout layout{std::move(forest.loops), std::move(forest.owners)};
-  return LoopControlBuilder(graph, scoped, std::move(layout), quota).Build(false, forest.backedges);
+  return LoopControlBuilder(graph, scoped, std::move(layout), quota)
+      .Build(false, forest.backedges, ControlFallback::kNone, {}, scopes);
 }
 ControlPlan BuildLoopControl(ControlGraphView graph, std::span<const ScopedControlEntry> entries,
     ControlLoopLayout loops, ControlQuota& quota, ControlFallback fallback,

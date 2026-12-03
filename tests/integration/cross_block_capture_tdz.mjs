@@ -57,7 +57,7 @@ async function observe(define, flag, fault, update) {
   return events;
 }
 
-const captureFactory = (control, publish = '', initializeBeforeGuard = false) => `
+const captureFactory = (control, publish = '', initializeBeforeGuard = false, continuation = '') => `
 function spare() { return 0; }
 export function setup(options) {
   function read(value) { return seen + current + value; }
@@ -69,10 +69,13 @@ export function setup(options) {
   let seen = 0;
   let current = options.seed();
   ${initializeBeforeGuard ? control : ''}
+  ${continuation}
   return {read, write};
 }`;
 const fallback = 'return {read: spare, write: spare};';
 const early = `if (!left && !right) ${fallback}`;
+const loop = 'for (let i = 0; options.again(i); ++i) options.visit(i);';
+const publish = 'options.publish(read, write);';
 const scopeCases = {
   single: captureFactory(`if (!left) ${fallback}`),
   shared: captureFactory(early),
@@ -81,10 +84,28 @@ const scopeCases = {
   escaped: captureFactory('if (!left && !right) return {read, write};', 'options.publish(read, write);'),
   throwing: captureFactory('if (!left && !right) throw options.stop();', 'options.publish(read, write);'),
   initialized: captureFactory(early, '', true),
+  loopSingle: captureFactory(`if (!left) ${fallback}`, '', false, loop),
+  loopBefore: captureFactory(`${loop} if (!left && !right) throw options.stop();`, publish),
+  loopNestedEscape: captureFactory('if (!left && !right) return {read, write};', publish, false,
+    `for (let j = 0; options.again(j); ++j) { ${loop} }`),
+  loopContinuing: captureFactory('if (left) options.visit(-1); else options.visit(-2);', publish, false, loop),
+  loopCrossRoot: `export function setup(options) {
+    for (let i = 0; options.again(i); ++i) options.publish(() => current);
+    if (!options.active()) return options.spare;
+    let current = options.seed();
+    return {read: () => current};
+  }`,
   classBeforeGuard: `export function setup(options) {
     class Reader { read() { return value; } }
     if (!options.active()) return options.spare;
     let value = options.seed();
+    return new Reader();
+  }`,
+  loopClass: `export function setup(options) {
+    class Reader { read() { return value; } }
+    if (!options.active()) return options.spare;
+    let value = options.seed();
+    ${loop}
     return new Reader();
   }`,
 };
@@ -112,6 +133,8 @@ function observeEarly(setup, left, right, fault) {
       get finish() { event('finish'); return right ? () => {} : undefined; },
       active() { event('active'); return left; },
       spare: {read: () => 9},
+      again(i) { event('again'); return i < 2; },
+      visit(i) { event('visit'); events.push(i); },
       publish(read, write) { captured = {read, write}; exercise('publish', captured); event('publish'); },
       seed() { exercise('initializer', captured); event('seed'); return 3; },
       convert(value) { event('convert'); return value + 10; },
@@ -308,7 +331,7 @@ try {
     const input = join(directory, name + '.js');
     writeFileSync(input, text);
     const {setup: original} = await import('data:text/javascript,' + encodeURIComponent(text));
-    if (name === 'escaped') assert.ok(observeEarly(original, false, false).some(
+    if (name === 'escaped' || name === 'loopNestedEscape') assert.ok(observeEarly(original, false, false).some(
       entry => Array.isArray(entry) && entry[0] === 'result:read' && entry[1] === 'ReferenceError'));
     for (const api of [17, 24]) for (const level of [0, 2]) {
       const label = `${name}-${api}-O${level}`;
@@ -321,7 +344,9 @@ try {
       assert.equal(record?.source_complete, true, `${label}: ${JSON.stringify(record?.source_failure)}`);
       const {setup: emitted} = await import(pathToFileURL(join(output, record.source)));
       for (const left of [false, true]) for (const right of [false, true]) {
-        for (const fault of [undefined, 'start', 'finish', 'active', 'publish', 'seed', 'convert', 'stop']) {
+        const faults = [undefined, 'start', 'finish', 'active', 'publish', 'seed', 'convert', 'stop'];
+        if (name.startsWith('loop')) faults.push('again', 'visit');
+        for (const fault of faults) {
           assert.deepEqual(observeEarly(emitted, left, right, fault), observeEarly(original, left, right, fault),
             `${label}/${left}/${right}/${fault}`);
           ++comparisons;

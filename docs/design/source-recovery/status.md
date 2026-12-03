@@ -5,6 +5,27 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内第 17 个动态 ABC · EaseFunction 的循环与闭包作用域（2026-12-04）
+
+- `257310` 完整恢复。方法 `257725` 在 PC 32 创建的闭包必须能看到提前
+  返回之后首次初始化的表。自然循环投影现在把原有的延后声明需求传给同一
+  控制计划构建器，保留首次赋值位置和临时死区语义。没有额外建图或重试。
+  [共性审计](shape-restrictions-audit.md#2026-12-04-自然循环投影保留延后声明的捕获需求)。
+- [12 项定向测试](../../../artifacts/decompile/repo-order-after-debugutils/EaseFunction-ctest.log)
+  全通过。新增六个由 SDK 编译的控制流变体，API 17/24 O0/O2 共 960 组
+  Node 行为对照，包含提前退出、跳过初始化、异常、嵌套循环、在循环内创建
+  闭包和循环之前创建捕获类。
+- [8 worker 整文件对照](../../../artifacts/decompile/repo-order-after-debugutils/EaseFunction-file-compare.log)
+  覆盖 442 条记录，完整 429 → 430、拒绝 1 → 0、仅结构 12。此前 429 份
+  源码及其位置映射、全文件声明和元数据逐字节一致。整文件耗时
+  1.027 → 0.902 秒，峰值 RSS 122,470,400 → 126,894,080 字节。
+  多恢复一条记录后，源码投影 11,263 → 11,306，迭代器关闭求解 106 次和
+  完成端口求解 8 次保持一致。
+- [8 worker modules.abc 整包对照](../../../artifacts/decompile/repo-order-after-debugutils/EaseFunction-modules-compare.log)
+  的 13,965 份已发布源码、位置映射、声明和元数据逐字节一致，源码投影
+  618,532、迭代器关闭求解 6,235、完成端口求解 488 次均保持一致。
+  单轮耗时 54.570 → 55.360 秒，峰值 RSS 588,447,744 → 614,039,552 字节。
+
 ## 仓内第 17 个动态 ABC · PlayCacheDataReader 的终止 try（2026-12-04）
 
 - `221847` 完整恢复。方法 `222387` 的原生循环耗尽后通往 PC 707，
