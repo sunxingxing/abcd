@@ -14,6 +14,7 @@
 #include "phase_evaluation.h"
 #include "call_plan.h"
 #include "module_evaluation.h"
+#include "normal_plan_checks.h"
 #include "numeric_update.h"
 #include "reference_arguments.h"
 #include <bit>
@@ -109,34 +110,39 @@ bool Inputs(EvaluationKind kind) {
   return kind == EvaluationKind::kRoot || kind == EvaluationKind::kInline || kind == EvaluationKind::kPredicateSnapshot ||
       kind == EvaluationKind::kLogicalLeft || kind == EvaluationKind::kLogicalValue || kind == EvaluationKind::kPhiInput;
 }
-std::optional<ControlPlan> NormalSelectionControl(
-    const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget) {
-  if (plan.flow != EvaluationFlow::kNormal || !plan.phis) return {};
+const ControlPlan* NormalSelectionControl(const ValueProgram& graph,
+    const EvaluationPlan& plan, TreeCheckBudget& budget, std::optional<ControlPlan>& owned) {
+  if (plan.flow != EvaluationFlow::kNormal || !plan.phis) return nullptr;
   bool predicate = false;
   for (const auto& op : graph.ops) {
     budget.Step(); const auto* branch = std::get_if<ValueBranch>(&op.operation);
     if (op.life == ValueLife::kLive && branch) { predicate = true; break; }
   }
-  if (!predicate) return {};
+  if (!predicate) return nullptr;
+  if (const auto* borrowed = ScopedNormalPlans::SelectionControl(graph)) return borrowed;
   auto built = BuildControlPlan(graph, budget.Remaining());
   const auto* control = std::get_if<ControlPlan>(&built);
   if (!control) {
     const auto error = ControlResultError(built);
     if (error == ControlError::kResourceLimit) throw EvaluationError::kResourceLimit;
     if (error == ControlError::kWorkLimit) throw EvaluationError::kWorkLimit;
-    return {};
+    return nullptr;
   }
   budget.Admit(control->allocated_bytes, 1);
   budget.Step(control->work);
-  return std::get<ControlPlan>(std::move(built));
+  owned = std::get<ControlPlan>(std::move(built));
+  return &*owned;
 }
 std::vector<SelectionRegion> Regions(const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget) {
-  auto control = NormalSelectionControl(graph, plan, budget);
+  std::optional<ControlPlan> owned;
+  const auto* control = NormalSelectionControl(graph, plan, budget, owned);
   if (!control) return {};
   auto regions = FindSelectionExpressions(graph, *control, plan, budget);
-  const auto control_bytes = control->allocated_bytes;
-  control.reset();
-  budget.Release(control_bytes);
+  if (owned) {
+    const auto bytes = owned->allocated_bytes;
+    owned.reset();
+    budget.Release(bytes);
+  }
   return regions;
 }
 std::size_t Events(const ValueOp& op, const OpEvaluation& placement) {
@@ -2944,7 +2950,8 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
     const ClosedPureOperands& closed_operands) {
   // Control ownership does not depend on tentative expression placement.
   // Borrow one verified plan across discovery and reference completion.
-  const auto control = NormalSelectionControl(graph, plan, budget);
+  std::optional<ControlPlan> owned_control;
+  const auto* control = NormalSelectionControl(graph, plan, budget, owned_control);
   if (!control) return;
   auto joint_proposals = FindJointSelectionUses(graph, plan, *control, budget);
   std::vector<std::pair<ValueId, std::optional<OpId>>> joint_origins;

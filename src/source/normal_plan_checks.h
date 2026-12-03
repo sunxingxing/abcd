@@ -39,22 +39,24 @@ class CheckedNormalControl {
       std::span<const ControlScopeDemand> scopes = {}) {
     auto built = BuildControlPlan(graph, budget, scopes);
     if (auto* plan = std::get_if<ControlPlan>(&built))
-      return CheckedNormalControl(graph, std::move(*plan));
+      return CheckedNormalControl(graph, std::move(*plan), scopes.empty());
     if (auto* failure = std::get_if<ControlFailure>(&built)) return std::move(*failure);
     return std::get<ControlError>(built);
   }
 
   CheckedNormalControl(CheckedNormalControl&& other)
-      : graph_(std::exchange(other.graph_, nullptr)), plan_(std::move(other.plan_)) {}
+      : graph_(std::exchange(other.graph_, nullptr)), plan_(std::move(other.plan_)),
+        unscoped_(other.unscoped_) {}
   const ControlPlan& Plan() const { return plan_; }
 
  private:
   friend class ScopedNormalPlans;
-  CheckedNormalControl(const analysis::ValueProgram& graph, ControlPlan&& plan)
-      : graph_(&graph), plan_(std::move(plan)) {}
+  CheckedNormalControl(const analysis::ValueProgram& graph, ControlPlan&& plan, bool unscoped)
+      : graph_(&graph), plan_(std::move(plan)), unscoped_(unscoped) {}
 
   const analysis::ValueProgram* graph_;
   ControlPlan plan_;
+  bool unscoped_;
 };
 
 // A family member lends only its immutable plans. Independent tree checks
@@ -72,6 +74,13 @@ class ScopedNormalPlans {
   }
   static bool Matches(const analysis::ValueProgram& graph, const ControlPlan& plan) {
     return active_ && Matches(graph, plan, active_->control_);
+  }
+  // Selection discovery requests the graph's ordinary control layout.
+  // Deferred capture scopes can change that layout and need their own plan.
+  static const ControlPlan* SelectionControl(const analysis::ValueProgram& graph) {
+    if (!active_ || !active_->control_ || !active_->control_->unscoped_) return nullptr;
+    const auto& plan = active_->control_->Plan();
+    return Matches(graph, plan, active_->control_) ? &plan : nullptr;
   }
 
  private:

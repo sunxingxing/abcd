@@ -222,6 +222,23 @@ class OperandSelections {
     }
     return identities->canonical[base->value] == identities->canonical[receiver.value];
   }
+  bool HasGuardedArgument(const ReferenceArguments& arguments) {
+    // Selection discovery already resolved aliases and the enclosing argument
+    // for these occurrences. Export only the choice of replay domain; replay
+    // still proves the original read, guard, catch state and every later event.
+    for (const auto& pair : plan_.guarded_reads) {
+      budget_.Step();
+      const auto value = ResolveEvaluationValue(plan_, pair.value);
+      for (auto at = heads_[value.value]; at; at = next_[at->value]) {
+        budget_.Step();
+        const auto& use = graph_.uses[at->value];
+        if (const auto* owner = std::get_if<OpId>(&use.owner); owner && *owner == pair.guard) continue;
+        if (arguments.NeedsMemberArgument(graph_, plan_, use)) return true;
+      }
+    }
+    return false;
+  }
+
   bool ReadsAfterSave(ValueId observed, UseId saved_at, ValueId completed) {
     // A handler, incoming phi edge or earlier operand can bypass the save.
     // Use the original SSA completion point for every retained observation.
@@ -3124,7 +3141,7 @@ static std::size_t SelectionOperandBytes(const PhaseSelectionOperand& row) {
       row.operands.capacity() * sizeof(PhaseArgumentOperand);
 }
 std::vector<std::uint32_t> BuildPhaseSelectionOperands(const ValueProgram& graph, EvaluationPlan& plan,
-    TreeCheckBudget& budget) {
+    TreeCheckBudget& budget, bool& guarded_argument) {
   // Forward labels own the transfers and their edge copies. Retain them
   // until control can expose a nested expression region with the same owners.
   if (plan.phase_selection_placement == PhaseSelectionPlacement::kStatements) return {};
@@ -3169,6 +3186,7 @@ std::vector<std::uint32_t> BuildPhaseSelectionOperands(const ValueProgram& graph
       retained += budget.ActiveBytes() - prior;
       proof.Record(plan.call_route_refusals);
       operands = proof.CheckAll(regions, arguments);
+      guarded_argument = !operands.empty() && arguments && proof.HasGuardedArgument(*arguments);
       proof.Account();
     }
     if (staged_fields && arguments && !operands.empty())

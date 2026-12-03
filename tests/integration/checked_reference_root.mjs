@@ -232,9 +232,9 @@ async function checkNestedReferences() {
     };
     const logger = {get info() {
       event('member');
-      return function(tag, message) {
+      return function(...args) {
         assert.equal(this, logger);
-        return event('log', [tag, message]);
+        return event('log', args);
       };
     }, error(tag, message) { event('catch', [tag, message]); }};
     bind(logger, serializer(0));
@@ -253,31 +253,45 @@ async function checkNestedReferences() {
       catch (error) { return ['throw', error === failure ? 'injected' : error.name]; }
     };
     let early;
+    const tag = variant.embedded ? {
+      [Symbol.toPrimitive](hint) {
+        Object.defineProperty(logger, 'info', {value() { return event('new callee'); }});
+        return event('convert tag', hint);
+      },
+    } : 'tag';
     const run = setup(callback => { if (variant.early) early = check(callback); },
-      () => event('init tag', 'tag'), load);
+      () => { event('init tag'); return tag; }, load);
     return {early: await early, late: await check(run), events};
   };
   let compared = 0;
-  for (const count of [1, 2, 4]) {
+  for (const [count, embedded] of [[1, false], [2, false], [4, false], [1, true]]) {
     const operands = fields.slice(0, count).map(field => `codec.stringify(value?.metadata.metrics?.${field})`);
+    // The captured binding can still be in its TDZ during expose(). Its
+    // conversion occurs between the outer getter and the nested reference.
+    const body = embedded ? `const value = input;
+          try { return log.info("" + tag + "," + value?.metadata + "," + codec.stringify(value?.metrics) + ""); }
+          catch (error) { return log.error("caught", error.name); }` :
+        `let value = null;
+          try { value = await load(input); } catch (error) { log.error(tag, error.message); }
+          return log.info(tag, "prefix: " + ${operands.join(' + "; " + ')} + "");`;
     const source = `import {log, codec} from "./nested-values.mjs";
       export function setup(expose, initialize, load) {
         async function run(input) {
-          let value = null;
-          try { value = await load(input); } catch (error) { log.error(tag, error.message); }
-          return log.info(tag, "prefix: " + ${operands.join(' + "; " + ')} + "");
+          ${body}
         }
         expose(run);
         const tag = initialize();
         return run;
       }`;
-    const input = join(directory, `nested-${count}.mjs`);
+    const fixture = embedded ? 'nested-checked-expression' : `nested-${count}`;
+    const input = join(directory, fixture + '.mjs');
     writeFileSync(input, source);
     const expected = (await import(pathToFileURL(input))).setup;
     const faults = [undefined, 'member', 'metadata', 'metrics', 'load', 'log'];
+    if (embedded) faults.push('convert tag');
     for (let i = 0; i < count; ++i) faults.push(`stringify-${i}`, `invoke-${i}`, `convert-${i}`);
     for (const opt of [0, 2]) {
-      const output = join(directory, `nested-${count}-O${opt}`), abc = output + '.abc';
+      const output = join(directory, `${fixture}-O${opt}`), abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
         `--opt-level=${opt}`, `--output=${abc}`, input]);
       decompile(abc, output);
@@ -290,7 +304,7 @@ async function checkNestedReferences() {
       const actual = (await import(module)).setup;
       for (const input of ['normal', 'empty', 'absent', 'reject']) for (const early of [false, true])
         for (const fault of faults) {
-          const variant = {input, early, fault};
+          const variant = {input, early, fault, embedded};
           assert.deepEqual(await observe(actual, variant), await observe(expected, variant), JSON.stringify(variant));
           ++compared;
         }

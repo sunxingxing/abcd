@@ -1582,10 +1582,10 @@ void ComposeNativeLiteralFields(const ValueProgram& graph, EvaluationPlan& plan,
 }
 static bool ComposeCheckedPass(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
     bool transitive, bool replay_references = false);
-bool ComposeNestedPhaseReferences(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget) {
+bool ComposeNestedPhaseReferences(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
+    bool checked_operand) {
   // A nested call kept as a predicate prefix is just as much an operand of
   // the enclosing expression as an inline call. Replay its sealed interval.
-  bool checked_operand = false;
   if (plan.phase_selection_placement == PhaseSelectionPlacement::kStatements ||
       !std::any_of(plan.phase_selections.begin(), plan.phase_selections.end(), [&](const auto& selection) {
         budget.Step();
