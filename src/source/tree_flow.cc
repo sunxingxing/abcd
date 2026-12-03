@@ -214,8 +214,7 @@ class FlowCheck {
         logicals_ = assembly->Selections();
       } else {
         const auto before_selection = budget.ActiveBytes();
-        owned_logicals_ = FindSelectionExpressions(graph, control, evaluation, budget,
-            exceptions ? &exceptions->control : nullptr);
+        owned_logicals_ = FindSelectionExpressions(graph, control, evaluation, budget, exceptions);
         logicals_ = owned_logicals_;
         selection_bytes_ = budget.ActiveBytes() - before_selection;
       }

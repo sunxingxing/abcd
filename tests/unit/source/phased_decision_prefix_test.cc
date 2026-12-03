@@ -12,6 +12,7 @@
 #include "../../../src/source/source_variables.h"
 #include "../../support/analysis/ssa_fixture.h"
 #include <iostream>
+#include <string_view>
 using namespace abcd;
 using namespace abcd::analysis;
 using namespace abcd::source;
@@ -217,7 +218,19 @@ std::uint64_t StagedDecision(unsigned count, bool copies, bool split, unsigned s
   }
   return draft.work;
 }
-std::pair<std::uint64_t, std::size_t> Run(unsigned count, bool copies = false, bool split = false, bool reverse = false, unsigned saved = 0, bool statement = false, bool boolean_prefix=false) {
+void CheckProtectedEntry(const ExceptionTreeInput& exceptions) {
+  const auto& original = exceptions.regions.regions.front();
+  const auto wrapper = exceptions.control.regions.front()->wrapper;
+  Check(ExceptionNodeBlock(exceptions, {wrapper.value}) == original.body);
+  Check(ExceptionNodeBlock(exceptions, {wrapper.value}) != original.handler);
+  auto changed = exceptions.control;
+  const ExceptionTreeInput changed_input{exceptions.body, exceptions.input, exceptions.regions, changed};
+  changed.units[wrapper.value] = TryExitUnit{TryId{0}, CatchPart::kProtected, EdgeId{0}, original.body};
+  Check(!ExceptionNodeBlock(changed_input, {wrapper.value}));
+  changed.units[wrapper.value] = TryControlUnit{TryId{static_cast<std::uint32_t>(exceptions.regions.regions.size())}};
+  Check(!ExceptionNodeBlock(changed_input, {wrapper.value}));
+}
+std::pair<std::uint64_t, std::size_t> Run(unsigned count, bool copies = false, bool split = false, bool reverse = false, unsigned saved = 0, bool statement = false, bool boolean_prefix=false, bool check_entry=false) {
   const auto body = Body(count, copies, split, reverse, saved, statement,boolean_prefix);
   const auto frame = Take<abc::FrameLayout>(abc::BuildFrameLayout(3, 1, {}));
   RouteInputIdentity identity; identity.profile = abc::ProfileId::kDynamic1206;
@@ -241,9 +254,13 @@ std::pair<std::uint64_t, std::size_t> Run(unsigned count, bool copies = false, b
   const auto regions=Take<ExceptionPlan>(BuildExceptionPlan(body,graph,input));
   const auto control=Take<ExceptionControl>(BuildExceptionControl(body,graph,input,regions));
   const ExceptionTreeInput exceptions{body,input,regions,control};
+  if (check_entry) {
+    CheckProtectedEntry(exceptions);
+    return {};
+  }
   TreeCheckBudget legacy_budget({}), projected_budget({});
   const auto legacy=FindSelectionExpressions(graph,control.skeleton,evaluation,legacy_budget);
-  const auto projected=FindSelectionExpressions(graph,control.skeleton,evaluation,projected_budget,&control);
+  const auto projected=FindSelectionExpressions(graph,control.skeleton,evaluation,projected_budget,&exceptions);
   Check(legacy.size()==projected.size());
   for(std::size_t i=0;i<legacy.size();++i) {
     Check(legacy[i].branch==projected[i].branch && legacy[i].header==projected[i].header &&
@@ -327,7 +344,11 @@ std::pair<std::uint64_t, std::size_t> Run(unsigned count, bool copies = false, b
   return {built.work, high};
 }
 }
-int main(int argc,char**) {
+int main(int argc,char** argv) {
+  if (argc == 2 && std::string_view{argv[1]} == "--protected-entry") {
+    Run(1, false, false, false, 0, false, true, true);
+    return 0;
+  }
   for(bool copies:{false,true})for(bool split:{false,true})for(bool reverse:{false,true})for(unsigned saved:{0U,1U})Run(1,copies,split,reverse,saved,false,true);
   if(argc>2)return 0;
   for(bool copies:{false,true})for(bool split:{false,true})for(unsigned saved:{0U,1U})

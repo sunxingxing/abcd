@@ -10,7 +10,7 @@
 namespace abcd::source {
 class TreeCheckBudget;
 struct EvaluationPlan;
-struct ExceptionControl;
+struct ExceptionTreeInput;
 struct ReferenceArguments;
 // Control ancestry only. The returned block identifies a candidate result
 // join; it does not prove that a predicate or either arm can move.
@@ -163,7 +163,7 @@ inline bool IsSelectionConstant(const analysis::ValueProgram& graph, analysis::O
 [[nodiscard]] std::vector<SelectionRegion> FindSelectionExpressions(
     const analysis::ValueProgram& graph, const ControlPlan& control,
     const EvaluationPlan& evaluation, TreeCheckBudget& budget,
-    const ExceptionControl* projection = nullptr,
+    const ExceptionTreeInput* exceptions = nullptr,
     std::span<const JointSelectionUse> joints = {},
     // False: discovery without the plan's committed joint proofs (the
     // proposal search itself, identical before and after commitment).
@@ -190,7 +190,7 @@ void ProjectSelectionLogicals(const analysis::ValueProgram& graph, const Control
 [[nodiscard]] std::vector<SelectionRegion> FindPhasedSelections(
     const analysis::ValueProgram& graph, const ControlPlan& control,
     const EvaluationPlan& evaluation, TreeCheckBudget& budget,
-    const ExceptionControl* projection = nullptr);
+    const ExceptionTreeInput* exceptions = nullptr);
 // Indexed eligible LHS producers; only the exact predicate/keep-edge pair is
 // projected. Requires checked value uses and base evaluation placements. Each
 // producer stays in its header, across no observable event/environment change.

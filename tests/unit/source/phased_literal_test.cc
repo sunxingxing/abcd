@@ -872,12 +872,13 @@ std::uint64_t Run(abc::ProfileId profile, Shape shape = Shape::kReturn,
       (shape == Shape::kUnaryUnknown && (unary == abc::Opcode::kTONUMERIC_IMM8 || unary == abc::Opcode::kTONUMBER_IMM8))) {
     const auto regions = std::get<ExceptionPlan>(BuildExceptionPlan(body, graph, input));
     const auto control = std::get<ExceptionControl>(BuildExceptionControl(body, graph, input, regions));
+    const ExceptionTreeInput context{body, input, regions, control};
     if (fields == 1 && (shape == Shape::kStagedSelection || shape == Shape::kStagedComputed || shape == Shape::kStagedCall)) {
       TreeCheckBudget region_budget({});
       const auto selected = FindPhasedSelections(graph, control.skeleton, evaluation, region_budget);
       test::Check(selected.size() == 1 && selected.front().keep_path && selected.front().evaluate_path);
       TreeCheckBudget tree_budget({});
-      const auto tree_regions = FindSelectionExpressions(graph, control.skeleton, evaluation, tree_budget, &control);
+      const auto tree_regions = FindSelectionExpressions(graph, control.skeleton, evaluation, tree_budget, &context);
       test::Check(tree_regions.size() == selected.size());
       test::Check(tree_budget.ActiveBytes() == SelectionRegionsBytes(tree_regions, tree_budget));
       test::Check(tree_budget.Bytes() > tree_budget.ActiveBytes());
@@ -913,7 +914,6 @@ std::uint64_t Run(abc::ProfileId profile, Shape shape = Shape::kReturn,
       properties.push_back({NameId{0}, NullLiteral{}});
     }
     const ExpressionConstants resolved{constants, syntax.names.size(), syntax.texts.size(), {}, properties};
-    const ExceptionTreeInput context{body, input, regions, control};
     // This exercises repeated independent tree/phase checks as well as the
     // initializer proof. Keep its explicit allowance separate from the exact
     // initializer-work tests above; production defaults are unchanged.
