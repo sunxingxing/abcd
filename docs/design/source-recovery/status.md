@@ -38,6 +38,35 @@
   [主线对照](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-f1081-staged-field-94e3fa55d/summary.json) ·
   [SDK 测试](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-f1081-staged-field-94e3fa55d/staged-field-sdk-results.json)
 
+## 外部 f1088/138971 · 普通多出口与迭代器关闭（2026-12-03）
+
+- `UpgradeManagerBase.unSubscribe` 的首个普通 try 有两个出口。原始 return
+  关闭入口已经验证，但旧端口启动只从这两个出口沿唯一正常后继寻找它。
+  现在收集入口时直接使用已验完成种类，保留原见证、转移、优先级、控制及放置复验。
+  [共享证明与旧测试归属](shape-restrictions-audit.md)
+- 使用主线 `2169ef2fa` 的 Release（42201d06，`94e3fa55d` 仅文档），替换
+  `completion_ports.cc` 后为 dabc543d。8 worker 调试整包仅 138971 恢复，
+  263 条现为 252 完整、10 仅结构、118443 仍拒绝。251 份旧源码及两类位置
+  逐字节一致。8 条同选区解释全部次数增量。端口求解 7→8，关闭求解 104→108，
+  投影图 6073→6191，求值 2392→2422。原目标构建后首次进入独立端口复验及后续方法。
+  单次整包墙钟 1.057→1.161 秒，阶段独占线程 CPU 合计 2.337→2.472 秒，
+  worker 累计输出等待 5.298→6.212 秒，峰值 RSS 68,812,800→70,467,584 字节。
+  [整包与选区](../../../artifacts/decompile/f1088-ordered/ports6-comparison.json)
+- 两项端口单测、几何套件、ISA 夹具和嵌套迭代器套件通过。O0/O2 普通 try
+  之后的同步或异步转移可恢复，伪造入口、仅 throw 及关闭异常优先级分别检查。
+  7,196 组源码差分通过。另用模拟依赖链接实际发布模块，264 组检查覆盖异步拒绝、
+  提前返回、关闭方法读取或调用失败、文件清理异常及原错误身份。
+  [固定回归](../../../artifacts/decompile/f1088-ordered/ports6-suite-0.log) ·
+  [实发检查](../../../artifacts/decompile/f1088-ordered/oracle138971.mjs)
+
+- 与已合入暂存字段恢复的 `614afb85d` 做 8 worker 主线对照，共 6,325 条。
+  6,237 份旧源码及两类位置映射逐字节一致，只有 138971 转完整。8 条选区解释
+  整个 f1088 的全部阶段计数变化。5,731 条仓内护栏阶段调用数一致，单轮墙钟
+  61.019→60.834 秒，峰值 RSS 312,426,496→309,936,128 字节。
+  主线端口单测、7,196 组 SDK 差分、实际发布的 264 组行为和两项相邻编译
+  源码测试均通过。138971 源码及两种位置映射与隔离验证版一致。
+  [主线配对](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-abrupt-ports-614afb85d/summary.json)
+
 ## 外部 f1088/118443 · 派生实例方法的计算键仍拒绝（2026-12-03）
 
 - 方法 127735 在 PC2537 报 `LiteralError::kNameSettingProof`。普通求值先检查被投影的

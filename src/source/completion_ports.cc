@@ -1,5 +1,4 @@
 #include "completion_ports.h"
-#include "completion_activation.h"
 #include "protocol_performance.h"
 
 #include <algorithm>
@@ -359,9 +358,9 @@ CompletionPorts Project(const abc::MethodBody& body, abc::ProfileId profile,
   const auto* original=std::get_if<ExceptionControlRegionFailure>(&legacy);
   Need(original && original->kind==ExceptionControlError::kMultipleExits &&
       original->region==refused.region && original->exits==refused.exits,Error::kEntry);
-  bool covered = false;
+  bool needs_ports = false;
   for (const auto& r : scan.regions) {
-    q.Step(); covered |= r.region == refused.region &&
+    q.Step(); needs_ports |= r.region == refused.region &&
         r.role == IteratorRegionRole::kReturnProtection;
   }
   const auto check_obligations = [&](const CloseCompletionSummary& summary) {
@@ -449,6 +448,13 @@ CompletionPorts Project(const abc::MethodBody& body, abc::ProfileId profile,
   for (const auto& c : closes.closes)
     for (std::uint32_t i = 0; i < c.entries.size(); ++i) {
       q.Step(); const auto& e = c.entries[i];
+      // An ordinary try can be the first rejected region even when the
+      // transfer that needs composition belongs to another protected range.
+      // Use the verified original entry. The refusal's two witness edges
+      // need not lead directly to it. Placement still checks every route.
+      const auto kind = e.entry.pending.kind;
+      needs_ports |= kind == PendingCompletionKind::kReturn || kind == PendingCompletionKind::kBreak ||
+                     kind == PendingCompletionKind::kContinue;
       out.entries.push_back({c.protocol, c.read, i, e.entry, e.origin, e.catcher});
     }
   std::sort(out.entries.begin(), out.entries.end(), [&](const auto& a, const auto& b) {
@@ -470,13 +476,7 @@ CompletionPorts Project(const abc::MethodBody& body, abc::ProfileId profile,
       }
     }
   }
-  // Legacy control can first refuse an ordinary multi-exit try elsewhere in
-  // the method. An independently checked nested acquisition still needs the
-  // same port analysis to compose the inner and outer close routes.
-  Need(covered || summary.has_nested_acquisition || std::ranges::any_of(refused.exits, [&](const auto& witness) {
-    return ActivatesAbruptClose(graph, std::get<EdgeId>(witness.source), out.entries,
-        [&](std::size_t steps) { q.Step(steps); });
-  }), Error::kCoverage);
+  Need(needs_ports || summary.has_nested_acquisition, Error::kCoverage);
   for (const auto& r : summary.regions) for (const auto& p : r.outcomes->leaving) {
     q.Step(); const auto source = std::visit([](const auto& x) { return x.source; }, p.exit);
     CompletionPortExit port{r.protocol, r.read, p, out.contexts[source.value], {0}};
