@@ -1,9 +1,29 @@
 # 当前状态
 
-更新时间 2026-12-03。本页只记录当前事实、阻塞项和证据索引。
+更新时间 2026-12-04。本页只记录当前事实、阻塞项和证据索引。
 2026-09-25 至 2026-10-12 的流水记录原样归档于
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
+
+## 启动器 MediaCardComponent 与 CallInfoCard · 回退实参中的访问器（2026-12-04）
+
+- 3941443 `MediaCardComponent` 和 3960303 `CallInfoCard` 完整恢复。字面量
+  分支证明现在接收原对象成员分析已验证的 home object、方法创建及访问器安装事件。
+  唯一外部读、原 Phi 入边、效果和异常顺序仍由原有复验检查。
+  [通用性证据](shape-restrictions-audit.md#2026-12-04-回退实参中的访问器)。
+- [8 worker 整包对照](../../../artifacts/decompile/repo-main-next/media-verified-compare.log)
+  覆盖启动器 5,731 条记录。完整 5,711 → 5,713，拒绝 9 → 7，仅结构 11 条。
+  全部既有源码、两套位置映射、声明和元数据逐字节一致。导出墙钟观察值
+  24.79 → 20.81 秒，候选峰值 RSS 471,695,360 字节。
+  [原 9 条拒绝选区](../../../artifacts/decompile/live-heads/media-attribution.log)
+  复现新增的 856 次投影构图、86 次求值和 870 次活跃性分析。关闭求解次数一致。
+- [14 项定向回归](../../../artifacts/decompile/live-heads/media-verified-tests.log)及
+  [3 项字面量复验](../../../artifacts/decompile/live-heads/media-literal-arm-tests.log)通过。
+  常量归属的独立实验导致 3 份旧源码及位置映射变化，已从发布候选移除。
+  `constructor_event_view_test` 的第 201 行断言在候选和
+  [基线](../../../artifacts/decompile/live-heads/media-constructor-baseline.log)均失败。
+- 下一条是 4161532 `NotificationConfigManager`，方法 4164771
+  `syncIconFromIconResourceManager` 的迭代器关闭分析拒绝续接路径。
 
 ## 启动器 CardMediaController · 实参内的共享常量（2026-12-03）
 
