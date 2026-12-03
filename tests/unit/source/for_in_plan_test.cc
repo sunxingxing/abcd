@@ -118,6 +118,12 @@ ValueProgram Import(const abc::MethodBody& body, std::uint32_t locals, std::uint
       Check(recovery.events[ports.key_commit.value].definition.has_value());
     }
     if(plan.loops.size()<=2) {
+      {
+        auto candidate = recovery;
+        TreeCheckBudget check({});
+        VerifyForInRecovery(draft.tree, candidate, check);
+        Check(check.ActiveBytes() == 0 && check.Bytes() != 0 && check.Work() != 0);
+      }
       const auto reject_original=[&](OriginalFlow changed) {
         auto candidate=recovery;candidate.original=&changed;
         bool rejected=false;

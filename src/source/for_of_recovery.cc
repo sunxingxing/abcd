@@ -868,11 +868,33 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
   }
   // The binding is available before PutValue, not merely after a successful
   // assignment. Proven initialization also closes the possible TDZ failure.
-  auto result=AnalyzeFlowInitializations(f,writes,budget.Remaining());if(const auto* error=std::get_if<TreeStructureError>(&result))throw *error;
-  const auto& initialized=std::get<FlowInitializations>(result);budget.Admit(initialized.allocated_bytes,1);budget.Step(initialized.work);
-  for(const auto w:writes){budget.Step();Need(initialized.Completed(w.binding,w.point));}
-  for(const auto& input:native.inputs){budget.Step();Need(input.protocol.value<native.statements.size()&&input.use.value<raw.uses.size()&&input.expression.value<f.actions.size());const auto statement=native.statements[input.protocol.value];const auto& syntax=std::get<ForOfStmt>(tree.statements[statement.value].statement);const auto& p=*f.iterations[statement.value];const auto& a=f.actions[input.expression.value];Need(a&&f.events[a->before.value].kind==FlowEventKind::kRead&&f.events[a->before.value].read==syntax.target);
-    if(initialized.order.tree.nodes[a->before.value].begin)Need(initialized.order.Dominates(p.commit,a->before));
+  const auto before_initialization = budget.ActiveBytes();
+  {
+    auto result = AnalyzeFlowInitializations(f, writes, budget.Remaining());
+    if (const auto* error = std::get_if<TreeStructureError>(&result)) throw *error;
+    const auto& initialized = std::get<FlowInitializations>(result);
+    budget.Admit(initialized.allocated_bytes, 1);
+    budget.Step(initialized.work);
+    for (const auto w : writes) {
+      budget.Step();
+      Need(initialized.Completed(w.binding, w.point));
+    }
+    for (const auto& input : native.inputs) {
+      budget.Step();
+      Need(input.protocol.value < native.statements.size() && input.use.value < raw.uses.size() &&
+          input.expression.value < f.actions.size());
+      const auto statement = native.statements[input.protocol.value];
+      const auto& syntax = std::get<ForOfStmt>(tree.statements[statement.value].statement);
+      const auto& ports = *f.iterations[statement.value];
+      const auto& action = f.actions[input.expression.value];
+      Need(action && f.events[action->before.value].kind == FlowEventKind::kRead &&
+          f.events[action->before.value].read == syntax.target);
+      if (initialized.order.tree.nodes[action->before.value].begin)
+        Need(initialized.order.Dominates(ports.commit, action->before));
+    }
   }
+  // The initialization proof establishes this protocol's accesses only.
+  // Subsequent forwarding and staging checks must receive its released bytes.
+  budget.Release(budget.ActiveBytes() - before_initialization);
 }
 } // namespace abcd::source
