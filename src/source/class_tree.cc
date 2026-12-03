@@ -634,15 +634,6 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
       throw ClassTreeFailure{Error::kCreation};
     std::size_t prepared_body = 0;
     const auto bodies = preparation ? preparation->MemberBodies() : std::span<ClassPreparation::Body>{};
-    const auto release_input = [&](std::size_t bytes) {
-      if (bytes > std::numeric_limits<std::size_t>::max() - initial.bytes)
-        throw ClassTreeFailure{Error::kResourceLimit};
-      // The caller prepaid the preparation. Only the consumed family's
-      // private arenas are gone. Keep the reported output charge gross so
-      // the caller can reconcile its own preparation charge once.
-      initial.bytes += bytes;
-      budget.bytes += bytes;
-    };
     std::uint64_t next_owner = first_owner.value;
     std::optional<ClassCaptureParent> source_parent;
     if (parent) source_parent.emplace(ClassCaptureParent{*parent, operation});
@@ -682,12 +673,10 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
       } else {
         inherit_class(body, target);
       }
-      const auto released = preparation->shared_members ? 0 : body.Input().released_bytes;
       auto completed = PreparedFamily::Finish(
           file, header, index, lookup,
           std::move(body), target, budget,
-          creator, creator_storage, released);
-      release_input(released);
+          creator, creator_storage, !preparation->shared_members);
       return completed;
     };
     std::optional<ParentModuleInput> modules;
@@ -818,14 +807,12 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
       target.fragment = FunctionFragment::kStaticFields;
       auto& body = std::get<FamilyPreparation>(input);
       inherit_class(body, target);
-      const auto released = body.Input().released_bytes;
       auto fields = [&] {
         auto consumed = std::move(body);
         return Take<std::pair<FunctionContext, ConstructedFamily>>(
             std::move(consumed).BuildFields(file, header, index, lookup,
                 target, creator, creator_storage, budget));
       }();
-      release_input(released);
       admit(fields.second.allocated_bytes, 1); step(fields.second.work);
       next_owner += fields.second.OwnerCount();
       return fields;

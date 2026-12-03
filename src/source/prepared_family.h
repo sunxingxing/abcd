@@ -146,7 +146,7 @@ class PreparedFamily {
       const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
       const abc::MethodLookup&, FamilyPreparation, FamilyDestination,
       analysis::SemanticBudget, ClassCreator,
-      const CaptureStorage* creator_storage = nullptr, std::size_t prepaid_input_bytes = 0);
+      const CaptureStorage* creator_storage = nullptr, bool retire_inputs = false);
   [[nodiscard]] const ConstructedFamily& Family() const;
   [[nodiscard]] const RouteInputIdentity& Identity() const;
   [[nodiscard]] const ClassTreeContext* ClassContext() const;

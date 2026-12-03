@@ -378,7 +378,7 @@ class Preparation {
       }
       Account(std::get<CreatorClassCost>(binding));
     }
-    return {initial.bytes - left.bytes, initial.work - left.work, 0};
+    return {initial.bytes - left.bytes, initial.work - left.work};
   }
   CreatorClassCost Finish(FamilyId id,CreatorClasses& plan,const CaptureTree& parent){
     owner=id;const auto input=Input();Require(!plan.tasks.empty() && plan.tasks.front().owners,FamilyCreationCheck::kClassCompletion);

@@ -34,27 +34,11 @@ class FamilyFunction {
     if (const auto* retired = std::get_if<RetiredInput>(&input_)) return retired->record;
     return Phase() ? Phase()->Record() : Normal().input.Record();
   }
-  // The file reader admits these arrays with this occurrence. Revisions made
-  // after discovery and shared phase owners cannot borrow that admission.
-  std::size_t PrivateInputBytes() const {
-    const auto bytes = []<class T>(const std::vector<T>& array) { return array.capacity() * sizeof(T); };
-    const auto& body = Body();
-    const auto& graph = Graph();
-    return bytes(body.instructions) + bytes(body.tries) + bytes(body.handlers) +
-        bytes(graph.blocks) + bytes(graph.edges) + bytes(graph.ops) + bytes(graph.values) +
-        bytes(graph.uses) + bytes(graph.origins) + bytes(graph.exceptional_exits) +
-        bytes(graph.input.sites) + bytes(graph.input.values) + bytes(graph.phases) +
-        // The normal proof's charge already includes the lifted method. Its
-        // separate environment, access and value facts also die with this input.
-        // Module entry snapshots and enclosing proof storage are outside it.
-        (Phase() ? Phase()->Phases().PrivateRawInputBytes() : Normal().input.Proof().allocated_bytes);
-  }
-  std::size_t RetirePrivateInput() {
-    if (!std::holds_alternative<FileFunction>(input_) || Defaults()) return 0;
-    const auto bytes = PrivateInputBytes();
+  // Once all descendant writes have been checked, keep only the identity.
+  void RetirePrivateInput() {
+    if (!std::holds_alternative<FileFunction>(input_) || Defaults()) return;
     const RetiredInput stamp{Identity(), Method(), Record()};
     input_.emplace<RetiredInput>(stamp);
-    return bytes;
   }
   CaptureChild Capture() const {
     return Phase() ? CaptureChild{*Phase(), Storage()} : CaptureChild{NormalCapture()};

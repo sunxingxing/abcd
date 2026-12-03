@@ -148,8 +148,6 @@ class PhasedBody {
   std::optional<ForOfEvaluationInput> ForOfInput() const;
   ExceptionTreeInput TreeInput(const abc::MethodBody& body) const;
   std::size_t AllocatedBytes() const;
-  // Previously admitted raw arrays that will die with this family input.
-  std::size_t PrivateRawInputBytes() const;
   std::uint64_t Work() const;
  private:
   struct Storage;

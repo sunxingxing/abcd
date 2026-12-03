@@ -5,6 +5,28 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 函数家族停止累计扣费（2026-12-03，迁移中）
+
+- [家族读取](../../../src/source/family_file.cc)原来逐个扣除成员的估计容量和工作量。
+  同一子函数被多个闭包引用时，后面的闭包可因余额不足而失败。现在各成员独立进入原有分析。
+  移除成员数组压缩复制、私有输入容量遍历、树构建和类准备之间的扣费与退款。
+  后代写入检查后仍及时销毁私有输入，保留共享证明、所有者编号溢出、环和捕获检查。
+  未增加图、求解或重试。底层单次分析和嵌套树仍有独立计量，尚未完成全部迁移。
+- [闭包回归](../../../tests/unit/source/creation_tree_context_test.cc)在相同空函数体下只改变创建次数。
+  旧版在 200、201、400、800 次时，按 2 的幂试探能通过的最小额度依次为 4、4、8、16 MiB。
+  [旧探针](../../../artifacts/build/process-only/old-family.log)和[新探针](../../../artifacts/build/process-only/new-family.log)
+  中的数值是传入旧接口的上限，不能据此推断实际内存。
+- Release [主测试](../../../artifacts/build/process-only/second-test.log) 18/19，
+  [扩展测试](../../../artifacts/build/process-only/second-extra.log) 10/10。
+  唯一失败仍为下文记录的 phased_literal_test。未重跑全语料。
+- 新版四档均能以 2 MiB 通过，800 次时 1 MiB 仍会被底层拒绝。
+  [新增断言](../../../artifacts/build/process-only/closure.log)核对每个子项的方法和所有者。
+- 对照 01614b8b4，各跑一次 8 worker 调试导出。
+  [启动器](../../../artifacts/decompile/process-only/page-family-compare.log) 51.92 → 52.05 秒，
+  RSS 324,255,744 字节。[big.abc](../../../artifacts/decompile/process-only/big-family-compare.log)
+  128.12 → 129.55 秒，RSS 467,730,432 字节。两包状态、阶段调用次数不变，
+  源码、映射、声明和元数据逐字节一致。单轮结果没有显示这一步使整包提速。
+
 ## 去掉 record 固定额度和重复计量（2026-12-03，迁移中）
 
 - 原因与适用范围。3210827 的 `queryRecentDock` 在相位调用分析中为 637 个块建立引用位置索引，

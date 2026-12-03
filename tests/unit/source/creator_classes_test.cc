@@ -1,3 +1,4 @@
+#include "../../../src/source/family_cells.h"
 #include "../../../src/source/creator_classes.h"
 #include "../../../src/source/descendant_classes.h"
 #include "abcd/corpus/abc_file.h"
@@ -99,14 +100,7 @@ void Run(const std::filesystem::path& path,unsigned count,bool depth) {
       return FinishCreatorClasses(input, fresh, nullptr, {31}, nullptr, RecoveryMode::kCompleteOnly, allowance);
     };
     const auto report = Take<CreatorClassCost>(finish({}));
-    Check(report.released_input_bytes > 0 && report.allocated_bytes > 1);
-    // All constructors have the same body. Completed private preparation can
-    // fund later constructors, even when total output charges exceed free
-    // bytes at the start of finishing.
-    const auto recycled = std::min(report.released_input_bytes, report.allocated_bytes) / 2;
-    const auto constrained = Take<CreatorClassCost>(finish({report.allocated_bytes - recycled}));
-    Check(constrained.allocated_bytes == report.allocated_bytes &&
-        constrained.released_input_bytes == report.released_input_bytes);
+    Check(report.allocated_bytes > 1);
     Check(std::holds_alternative<CreatorClassFailure>(finish({0})));
   }
   // Exercise the production explicit family work stack, not a hand-built task list.
@@ -118,48 +112,24 @@ void Run(const std::filesystem::path& path,unsigned count,bool depth) {
     return ReadFunctionFamily(*file,header,index,lookup,roles,functions,*entry,identity,budget,&modules,nullptr,{},
         FamilyClassMode::kRetainRoot,nullptr,{},nullptr,&classes);
   };
-  const auto is_gate=[](const auto& result) { return std::holds_alternative<FileFamily>(result); };
   auto result=discover({});
   const auto& read_family=std::get<FileFamily>(result);
   const auto creator_id=depth?count:1;
   Check(creator_id<read_family.members.size());
   Check(read_family.members[creator_id].function.Method()==index.methods[creator->value].offset);
   Check(read_family.members[creator_id].classes.size()==(depth?1:count));
-  auto prepared=Take<DescendantClasses>(PrepareDescendantClasses(*file,header,index,lookup,read_family,true,nullptr,RecoveryMode::kCompleteOnly));
+  std::vector<FamilyCellDemand> demands;
+  auto prepared=Take<DescendantClasses>(PrepareDescendantClasses(*file,header,index,lookup,
+      read_family,true,nullptr,RecoveryMode::kCompleteOnly,demands));
   Check(prepared.creators[creator_id].has_value());
   Check(prepared.owner_end==read_family.members.size()+(depth?1:count));
-  const auto prepare=[&](analysis::SemanticBudget b){return PrepareDescendantClasses(*file,header,index,lookup,read_family,true,nullptr,RecoveryMode::kCompleteOnly,b);};
-  // Nested passes have independent scratch-work admission floors. Measure
-  // the actual acceptance boundary, not the returned cumulative charge.
-  std::size_t pb=0,pe=analysis::SemanticBudget{}.bytes;
-  while(pb<pe){const auto mid=pb+(pe-pb)/2;if(std::holds_alternative<DescendantClasses>(prepare({mid})))pe=mid;else pb=mid+1;}
-  std::uint64_t wb=0,we=analysis::SemanticBudget{}.work;
-  Check(std::holds_alternative<DescendantClasses>(prepare({pb,we})));
-  while(wb<we){const auto mid=wb+(we-wb)/2;if(std::holds_alternative<DescendantClasses>(prepare({pb,mid})))we=mid;else wb=mid+1;}
-  Check(pb && wb && std::holds_alternative<DescendantClasses>(prepare({pb,wb})));
-  Check(!std::holds_alternative<DescendantClasses>(prepare({pb-1,wb})) && !std::holds_alternative<DescendantClasses>(prepare({pb,wb-1})));
-  std::cout<<"prepare_boundary="<<pb<<'/'<<wb<<' ';
   auto& prepared_plan=*prepared.creators[creator_id];
   Check(std::holds_alternative<CreatorClassFailure>(VerifyFinishedClassOwners(prepared_plan,{static_cast<std::uint32_t>(read_family.members.size())})));
-  // Exact budgets for the real family work stack, including all preceding
-  // creator occurrences. The class barriers remain retained for tree verification.
-  std::size_t bytes_low=0,bytes_high=analysis::SemanticBudget{}.bytes;
-  while(bytes_low<bytes_high) {
-    const auto mid=bytes_low+(bytes_high-bytes_low)/2;
-    if(is_gate(discover({mid}))) bytes_high=mid; else bytes_low=mid+1;
-  }
-  std::uint64_t work_low=0,work_high=1;
-  while(!is_gate(discover({bytes_low,work_high}))) {Check(work_high<UINT64_MAX/2);work_high*=2;}
-  while(work_low<work_high) {
-    const auto mid=work_low+(work_high-work_low)/2;
-    if(is_gate(discover({bytes_low,mid})))work_high=mid;else work_low=mid+1;
-  }
-  Check(is_gate(discover({bytes_low,work_low})));
-  const auto byte_failure=Take<FamilyFileFailure>(discover({bytes_low-1,work_low}));
-  const auto work_failure=Take<FamilyFileFailure>(discover({bytes_low,work_low-1}));
+  // Real lower-level failures still propagate through the family route.
+  const auto byte_failure=Take<FamilyFileFailure>(discover({0}));
+  const auto work_failure=Take<FamilyFileFailure>(discover({analysis::SemanticBudget{}.bytes,0}));
   Check(FamilyRouteFailure(FamilyPrepareFailure{byte_failure}).failure_class==RouteFailureClass::kMemoryLimit);
   Check(FamilyRouteFailure(FamilyPrepareFailure{work_failure}).failure_class==RouteFailureClass::kWorkLimit);
-  std::cout<<"family_boundary="<<bytes_low<<'/'<<work_low<<' ';
   std::cout<<(depth?"depth":"width")<<count<<" tasks="<<plan.tasks.size()<<" discovery="<<plan.allocated_bytes<<'/'<<plan.work
       <<" verify="<<cost.allocated_bytes<<'/'<<cost.work<<'\n';
 }

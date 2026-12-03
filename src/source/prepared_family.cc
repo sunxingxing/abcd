@@ -69,7 +69,6 @@ class Budget {
     left_.bytes -= bytes; left_.work -= work;
   }
   analysis::SemanticBudget Left() const { return left_; }
-  void Credit(std::size_t released) { left_.bytes += released; }
  private:
   analysis::SemanticBudget left_;
 };
@@ -238,7 +237,6 @@ std::variant<FamilyPreparation, FamilyPrepareFailure> FamilyPreparation::Read(
           }
     }
     auto input = Take<FileFamily, FamilyFileFailure>(std::move(read));
-    budget.Account(input.allocated_bytes, input.work);
     auto prepared = Take<FamilyTreeInput, FamilyTreeFailure>(FamilyTreeInput::Prepare(
         file, header, index, std::move(input), root, budget.Left(), modules, module_owner, &lookup, recovery,
         creator, creator_storage, destination.globals, class_mode, root_binding));
@@ -308,7 +306,7 @@ std::variant<PreparedFamily, FamilyPrepareFailure> PreparedFamily::Finish(
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
     FamilyPreparation preparation, FamilyDestination destination,
     analysis::SemanticBudget allowance, ClassCreator creator,
-    const CaptureStorage* creator_storage, std::size_t prepaid_input_bytes) {
+    const CaptureStorage* creator_storage, bool retire_inputs) {
   try {
     Require(!preparation.requirements_only_, Error::kClassRequirements);
     auto& root = preparation.root_;
@@ -329,16 +327,10 @@ std::variant<PreparedFamily, FamilyPrepareFailure> PreparedFamily::Finish(
           creator, *destination.captures, creator_storage,
           destination.class_inner, destination.class_family, destination.class_name});
     }
-    Require(prepaid_input_bytes <= input.released_bytes &&
-        prepaid_input_bytes <= std::numeric_limits<std::size_t>::max() - allowance.bytes,
-        Error::kResourceLimit);
-    FamilyInputRetirement retirement{prepaid_input_bytes};
     auto built=std::move(preparation.input_).Build(
         file, header, index, root, budget.Left(), read_input.context, read_input.owner, &lookup, recovery,
         external ? &*external : nullptr, destination.globals, destination.class_name,
-        prepaid_input_bytes ? &retirement : nullptr);
-    allowance.bytes += retirement.released_bytes;
-    budget.Credit(retirement.released_bytes);
+        retire_inputs);
     if(auto* failure=std::get_if<FamilyTreeFailure>(&built);
         failure && failure->omission_refusal && failure->method &&
         recovery==RecoveryMode::kAllowPartial && root.ClassContext() && !root.ClassContext()->Constructor() &&

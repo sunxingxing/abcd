@@ -67,10 +67,6 @@ struct FamilyTreeFailure {
 // exists. Only Prepare can construct it; Build consumes it without reprojection.
 struct DescendantClasses;
 struct FamilyCellDemand;
-struct FamilyInputRetirement {
-  std::size_t prepaid_bytes;
-  std::size_t released_bytes = 0;
-};
 class FamilyTreeInput {
  public:
   FamilyTreeInput(FamilyTreeInput&&) noexcept;
@@ -103,7 +99,7 @@ class FamilyTreeInput {
       const FunctionContext&, analysis::SemanticBudget, const RecordModuleContext*,
       ModuleOwnerId, const abc::MethodLookup*, RecoveryMode, const ExternalFamilyCapture*,
       const GlobalScope* globals = nullptr, std::u16string_view sendable_class_name = {},
-      FamilyInputRetirement* retirement = nullptr) &&;
+      bool retire_inputs = false) &&;
  private:
   FamilyTreeInput(FileFamily, std::size_t, std::uint64_t, std::unique_ptr<DescendantClasses>, bool);
   std::unique_ptr<DescendantClasses> classes_;
@@ -126,9 +122,8 @@ class FamilyTreeInput {
 // mixed or effectful default prologues still require their own proof.
 // Phase roots use the same member AST/ABI/source pipeline and require lookup
 // from the input snapshot. Retain child contexts for post-projection rebinding.
-// Existing file/index/context/family storage is caller-admitted. This allowance
-// covers all additional construction/scratch; conservative accounting retains
-// previous pass charges even after their storage is released.
+// Family discovery and retirement have no byte ledger. Tree construction
+// still passes legacy limits to individual analyses.
 // AllowPartial currently permits a capture-free leaf's straight-line body prefix;
 // no ABI/source census or whole-family write proof is manufactured for a gap.
 [[nodiscard]] std::variant<ConstructedFamily, FamilyTreeFailure> BuildFileFamilyTrees(

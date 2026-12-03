@@ -98,9 +98,6 @@ void Run(bool initialized, bool late = false, std::uint32_t count = 1) {
     test::Check(!graph.guarded_catches && !graph.environment_renewal);
     test::Check(!phases.environments.demand && !phases.environments.renewal &&
         phases.environments.allocated_bytes != 0);
-    test::Check(child.Phases().PrivateRawInputBytes() == phases.flow.allocated_bytes +
-        phases.ssa.AllocatedBytes() + phases.values.Facts().size_bytes() +
-        phases.environments.allocated_bytes);
     auto guards = std::get<ModuleGuards>(BuildPhasedModuleGuards(phases, graph));
     test::Check(guards.pairs.size() == count);
     for (const auto& read : guards.pairs) test::Check(!read.guard);

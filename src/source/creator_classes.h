@@ -59,9 +59,6 @@ struct CreatorClassFailure {
 struct CreatorClassCost {
   std::size_t allocated_bytes;
   std::uint64_t work;
-  // Finishing consumes these private arenas from the earlier preparation.
-  // Only a caller that still holds that earlier charge can return it.
-  std::size_t released_input_bytes = 0;
 };
 [[nodiscard]] std::variant<CreatorClasses, CreatorClassFailure> DiscoverCreatorClasses(
     const CreatorClassInput&, analysis::SemanticBudget = {});
