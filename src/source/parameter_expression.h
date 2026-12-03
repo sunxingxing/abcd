@@ -1,5 +1,6 @@
 #ifndef ABCD_SOURCE_PARAMETER_EXPRESSION_H_
 #define ABCD_SOURCE_PARAMETER_EXPRESSION_H_
+#include <algorithm>
 #include <memory>
 
 #include "default_value_proof.h"
@@ -22,6 +23,12 @@ struct ParameterExpressionFailure {
   std::optional<std::uint32_t> parameter;
   std::optional<analysis::OpId> operation;
 };
+enum class ParameterObjectPlacement : std::uint8_t { kSignature, kKeepInBody };
+struct ParameterObjectField {
+  analysis::OpId allocation;
+  analysis::OpId definition;
+  bool operator==(const ParameterObjectField&) const = default;
+};
 struct ParameterExpressionCertificate {
   analysis::IrRevision revision;
   analysis::CfgRevision cfg_revision;
@@ -29,6 +36,11 @@ struct ParameterExpressionCertificate {
   std::vector<DefaultCandidate> defaults;
   std::vector<DefaultOpPlacement> events;
   std::vector<analysis::ValueExceptionalExit> exceptions;
+  // Grouped by allocation and ordered by the original commit within each group.
+  std::vector<ParameterObjectField> object_fields;
+  auto ObjectFields(analysis::OpId allocation) const {
+    return std::ranges::equal_range(object_fields, allocation, {}, &ParameterObjectField::allocation);
+  }
   // Original lexical read -> private entry binding, indexed by operation
   // when a default uses the allocated-cell protocol. Incoming cells keep
   // their ordinary capture binding and have no entry here.
@@ -84,7 +96,8 @@ class ParameterExpressionProof {
   static std::variant<ParameterExpressionProof, ParameterExpressionFailure>
   Build(const analysis::ValueProgram&, const ParameterPlan&,
         const DefaultCandidates&, std::uint32_t length,
-        analysis::SemanticBudget = {});
+        analysis::SemanticBudget = {},
+        ParameterObjectPlacement = ParameterObjectPlacement::kSignature);
   ParameterExpressionProof(ParameterExpressionProof&&) noexcept = default;
   ParameterExpressionProof& operator=(ParameterExpressionProof&&) noexcept =
       default;

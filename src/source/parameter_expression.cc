@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <new>
+#include <ranges>
 
 #include "cell_plan.h"
 #include "tree_checks.h"
@@ -43,6 +44,8 @@ struct Check {
             return OperandRole::kCondition;
           else if constexpr (std::is_same_v<T, ValueGuard>)
             return OperandRole::kGuardValue;
+          else if constexpr (std::is_same_v<T, ValueOwnWrite>)
+            return n == 0 ? OperandRole::kBase : OperandRole::kStoredValue;
           else if constexpr (std::is_same_v<T, ValueLexicalStore>)
             return OperandRole::kStoredValue;
           else if constexpr (std::is_same_v<T, ValueInvoke>)
@@ -177,7 +180,9 @@ struct Check {
     Need(!guards[g.ops[read.value].result->value], E::kScope);
     return *value;
   }
-  ParameterExpressionCost Run(std::vector<std::optional<ValueId>>* cell_reads = nullptr) {
+  ParameterExpressionCost Run(std::vector<std::optional<ValueId>>* cell_reads = nullptr,
+                              std::vector<ParameterObjectField>* object_fields = nullptr,
+                              ParameterObjectPlacement objects = ParameterObjectPlacement::kSignature) {
     Need(g.phases.empty(), E::kControl);
     Need(parameters.revision == g.revision &&
              parameters.cfg_revision == g.cfg_revision &&
@@ -197,6 +202,7 @@ struct Check {
     q.Array(ranks, g.ops.size());
     q.Array(roles, g.blocks.size());
     q.Array(guard_ops, g.values.size());
+    std::vector<ParameterObjectField> fields;
     for (const auto& e : g.edges) {
       q.Step();
       Need(e.source.value < blocks.size() && e.target.value < blocks.size());
@@ -421,6 +427,36 @@ struct Check {
           guard_ops[v->value] = OpId{i};
           continue;
         }
+        if (const auto* field = std::get_if<ValueOwnWrite>(&op.operation)) {
+          // The pinned DefineField effect includes arbitrary receiver
+          // behavior. The fixed string and fresh private receiver restrict it
+          // to own data definition. The use census forbids other observations.
+          constexpr auto effects = LanguageEffect::kHeapWrite | LanguageEffect::kUserCode;
+          Need(objects == ParameterObjectPlacement::kSignature &&
+                   field->kind == OwnWriteKind::kDefineField &&
+                   field->name_setting == PropertyNameSetting::kNone &&
+                   !op.result && op.use_count == 2 &&
+                   op.normal == effects && op.before_throw == effects &&
+                   op.exceptional == ExceptionalCompletion::kMayThrow,
+               E::kExpression);
+          const auto* value = std::get_if<ValueId>(&Use(op, 0).operand);
+          Need(value && value->value < g.values.size(), E::kExpression);
+          const auto* allocation = std::get_if<OpResult>(&g.values[value->value].origin);
+          Need(allocation && allocation->op.value < g.ops.size() &&
+                   owners[allocation->op.value] == owner &&
+                   roles[g.ops[allocation->op.value].block.value] == ParameterRegionRole::kInitializer &&
+                   std::holds_alternative<ValueObjectAllocation>(g.ops[allocation->op.value].operation),
+               E::kExpression);
+          Use(op, 1);
+          if (fields.size() == fields.capacity()) {
+            const auto requested = std::max<std::size_t>(1, fields.capacity() * 2);
+            q.Admit(requested, sizeof(ParameterObjectField));
+            fields.reserve(requested);
+            q.Admit(fields.capacity() - requested, sizeof(ParameterObjectField));
+          }
+          fields.push_back({allocation->op, OpId{i}});
+          continue;
+        }
         Need(op.result && op.result->value < g.values.size(), E::kExpression);
         if (std::holds_alternative<ValueCopy>(op.operation) ||
             std::holds_alternative<ValueString>(op.operation) ||
@@ -485,9 +521,12 @@ struct Check {
         } else if (const auto* construct = std::get_if<ValueConstruct>(&op.operation))
           Need(op.use_count == 1 + construct->arguments, E::kExpression);
         else if (const auto* object = std::get_if<ValueObjectAllocation>(&op.operation))
-          // Buffered objects can install methods, accessors and properties.
-          // Arrays of resolved primitive entries retain one allocation event.
-          Need(!object->literal && op.use_count == 0, E::kExpression);
+          // The syntax verifier resolves buffered properties and requires
+          // primitive data descriptors before admitting publication.
+          Need(op.use_count == 0 && (!object->literal ||
+              (objects == ParameterObjectPlacement::kSignature &&
+               op.normal == LanguageEffect::kAllocation && op.before_throw == LanguageEffect::kAllocation &&
+               op.exceptional == ExceptionalCompletion::kMayThrow)), E::kExpression);
         else if (const auto* array = std::get_if<ValueArrayAllocation>(&op.operation))
           Need(op.use_count == 0 && (!array->literal ||
               (op.normal == LanguageEffect::kAllocation && op.before_throw == LanguageEffect::kAllocation &&
@@ -496,6 +535,16 @@ struct Check {
           Need(false, E::kExpression);
       }
     Need(event == c.events.size());
+    std::sort(fields.begin(), fields.end(), [&](const auto& a, const auto& b) {
+      q.Step();
+      return a.allocation == b.allocation ? ranks[a.definition.value] < ranks[b.definition.value] :
+                                          a.allocation < b.allocation;
+    });
+    if (!object_fields) {
+      Need(fields.size() == c.object_fields.size(), E::kCorrespondence);
+      q.Step(fields.size());
+      Need(fields == c.object_fields, E::kCorrespondence);
+    }
     std::vector<std::uint32_t> phi_inputs;
     q.Array(phi_inputs, c.defaults.size());
     for (const auto& u : g.uses) {
@@ -540,7 +589,10 @@ struct Check {
         }
         if ((!to ||
              !std::holds_alternative<ValueGuard>(g.ops[to->value].operation)) &&
-            !SuppressedReceiver(g, u))
+            !SuppressedReceiver(g, u) &&
+            !(to && u.role == OperandRole::kBase &&
+              std::holds_alternative<ValueOwnWrite>(g.ops[to->value].operation) &&
+              roles[g.ops[to->value].block.value] == ParameterRegionRole::kInitializer))
           ++uses[v->value];
       }
       if (to && to->value < owners.size() && owners[to->value]) {
@@ -622,7 +674,7 @@ struct Check {
     // builder's event list merely because all definitions dominate their uses.
     struct Task {
       ValueOperand value;
-      bool exit;
+      std::optional<OpId> emit;
       std::uint32_t parameter;
     };
     std::vector<Task> tasks;
@@ -642,12 +694,18 @@ struct Check {
     for (auto i = c.defaults.size(); i-- > 0;) {
       q.Step();
       tasks.push_back(
-          {c.defaults[i].fallback, false, static_cast<std::uint32_t>(i)});
+          {c.defaults[i].fallback, {}, static_cast<std::uint32_t>(i)});
     }
     while (!tasks.empty()) {
       q.Step();
       const auto task = tasks.back();
       tasks.pop_back();
+      if (task.emit) {
+        ordered.push_back(*task.emit);
+        if (const auto* value = std::get_if<ValueId>(&task.value); value && guard_ops[value->value])
+          ordered.push_back(*guard_ops[value->value]);
+        continue;
+      }
       const auto* v = std::get_if<ValueId>(&task.value);
       if (!v) continue;
       const auto* r = std::get_if<OpResult>(&g.values[v->value].origin);
@@ -657,19 +715,25 @@ struct Check {
         continue;
       Need(*owners[r->op.value] == task.parameter, E::kScope);
       const auto& op = g.ops[r->op.value];
-      if (task.exit) {
-        ordered.push_back(r->op);
-        if (guard_ops[v->value]) ordered.push_back(*guard_ops[v->value]);
-        continue;
-      }
       Need(!visited[r->op.value], E::kEscape);
       visited[r->op.value] = 1;
+      if (!fields.empty() && std::holds_alternative<ValueObjectAllocation>(op.operation)) {
+        const auto owned = std::ranges::equal_range(fields, r->op, {}, &ParameterObjectField::allocation);
+        ordered.push_back(r->op);
+        for (const auto& field : owned | std::views::reverse) {
+          q.Step();
+          Need(tasks.capacity() - tasks.size() >= 2, E::kResourceLimit);
+          tasks.push_back({SpecialValue::kUndefined, field.definition, task.parameter});
+          tasks.push_back({Use(g.ops[field.definition.value], 1).operand, {}, task.parameter});
+        }
+        continue;
+      }
       Need(tasks.size() < tasks.capacity(), E::kResourceLimit);
-      tasks.push_back({task.value, true, task.parameter});
+      tasks.push_back({task.value, r->op, task.parameter});
       for (auto n = op.use_count; n-- > 0;) {
         if (SuppressedReceiver(g, Use(op, n))) continue;
         Need(tasks.size() < tasks.capacity(), E::kResourceLimit);
-        tasks.push_back({Use(op, n).operand, false, task.parameter});
+        tasks.push_back({Use(op, n).operand, {}, task.parameter});
       }
     }
     std::size_t ordered_index = 0;
@@ -749,6 +813,7 @@ struct Check {
                (op.exceptional == ExceptionalCompletion::kImpossible ? 0U : 1U),
            E::kCatchState);
     }
+    if (object_fields) *object_fields = std::move(fields);
     return {q.Bytes(), q.Work()};
   }
 };
@@ -774,7 +839,8 @@ std::variant<ParameterExpressionProof, ParameterExpressionFailure>
 ParameterExpressionProof::Build(const ValueProgram& g,
                                 const ParameterPlan& parameters,
                                 const DefaultCandidates& candidates,
-                                std::uint32_t length, SemanticBudget b) {
+                                std::uint32_t length, SemanticBudget b,
+                                ParameterObjectPlacement objects) {
   try {
     TreeCheckBudget q(b);
     ParameterExpressionProof p;
@@ -837,7 +903,7 @@ ParameterExpressionProof::Build(const ValueProgram& g,
     }
 
     const auto cost = Check{g, parameters, p.evidence_, TreeCheckBudget{q.Remaining()}}
-        .Run(&p.evidence_.cell_reads);
+        .Run(&p.evidence_.cell_reads, &p.evidence_.object_fields, objects);
     q.Admit(cost.allocated_bytes, 1);
     q.Step(cost.work);
     p.cost_ = {q.Bytes(), q.Work()};

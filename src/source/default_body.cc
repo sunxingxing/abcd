@@ -235,6 +235,10 @@ std::optional<SignatureConstant> SignaturePoolUse(OpId operation, const ValueOp&
     return SignatureConstant{operation, name->name, SignatureConstantKind::kName};
   if (const auto* array = std::get_if<ValueArrayAllocation>(&op.operation); array && array->literal)
     return SignatureConstant{operation, *array->literal, SignatureConstantKind::kArrayBuffer};
+  if (const auto* object = std::get_if<ValueObjectAllocation>(&op.operation); object && object->literal)
+    return SignatureConstant{operation, *object->literal, SignatureConstantKind::kObjectBuffer};
+  if (const auto* field = std::get_if<ValueOwnWrite>(&op.operation))
+    return SignatureConstant{operation, field->name, SignatureConstantKind::kName};
   return {};
 }
 struct ProjectedDefault {
@@ -472,10 +476,10 @@ std::variant<DefaultBody, DefaultBodyError> DefaultBody::BuildLengthMarker(
 std::variant<DefaultBody, DefaultBodyError> DefaultBody::BuildExpressions(
     const analysis::ValueProgram& original, const ParameterPlan& parameters,
     const DefaultCandidates& candidates, std::uint32_t length,
-    analysis::SemanticBudget budget) {
+    analysis::SemanticBudget budget, ParameterObjectPlacement objects) {
   try {
     auto checked = ParameterExpressionProof::Build(original, parameters,
-                                                   candidates, length, budget);
+                                                   candidates, length, budget, objects);
     if (const auto* e = std::get_if<ParameterExpressionFailure>(&checked))
       return e->kind == ParameterExpressionError::kResourceLimit
                  ? Error::kResourceLimit
@@ -611,6 +615,7 @@ std::variant<DefaultBody, DefaultBodyError> DefaultBody::BuildExpressions(
     clone(input->certificate.events, cert.events);
     clone(input->certificate.exceptions, cert.exceptions);
     clone(input->certificate.cell_reads, cert.cell_reads);
+    clone(input->certificate.object_fields, cert.object_fields);
     body.expression_input_ = std::move(input);
     body.allocated_bytes_ += q.Bytes();
     body.work_ += q.Work();

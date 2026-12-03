@@ -79,7 +79,8 @@ class DefaultBody {
   [[nodiscard]] static std::variant<DefaultBody, DefaultBodyError>
   BuildExpressions(const analysis::ValueProgram&, const ParameterPlan&,
                    const DefaultCandidates&, std::uint32_t length,
-                   analysis::SemanticBudget budget = {});
+                   analysis::SemanticBudget budget = {},
+                   ParameterObjectPlacement = ParameterObjectPlacement::kSignature);
   std::shared_ptr<const ParameterExpressionInput> ExpressionInput() const {
     return expression_input_;
   }

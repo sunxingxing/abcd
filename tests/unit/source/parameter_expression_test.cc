@@ -138,6 +138,50 @@ ValueProgram Graph(std::uint32_t count, std::uint32_t depth = 1,
   Relink(g);
   return g;
 }
+void ObjectFieldOwnership() {
+  auto graph = Graph(1);
+  constexpr OpId allocation{2}, definition{3};
+  auto& object = graph.ops[allocation.value];
+  const auto receiver = *object.result;
+  object.operation = ValueObjectAllocation{{abc::PoolIndex{0}}};
+  object.normal = object.before_throw = LanguageEffect::kAllocation;
+  graph.exceptional_exits.front().before_throw = object.before_throw;
+  auto& write = graph.ops[definition.value];
+  const auto old_value = *write.result;
+  write.operation = ValueOwnWrite{OwnWriteKind::kDefineField, {1}, 0};
+  write.result.reset();
+  write.use_count = 2;
+  write.normal = write.before_throw = LanguageEffect::kHeapWrite | LanguageEffect::kUserCode;
+  graph.exceptional_exits.back().before_throw = write.before_throw;
+  graph.values[old_value.value].life = ValueLife::kRemoved;
+  const auto rhs = graph.uses.begin() + write.first_use.value + 1;
+  graph.uses.insert(rhs, {definition, OperandRole::kStoredValue, ReadPurpose::kOperand, SpecialValue::kNull});
+  ++graph.ops.back().first_use.value;
+  auto& missing = graph.uses[graph.ops.back().first_use.value - 1];
+  missing.operand = receiver;
+  Relink(graph);
+  const auto parameters = Take<ParameterPlan>(BuildParameterPlan(graph, 1));
+  const auto candidates = Take<DefaultCandidates>(FindParameterExpressionCandidates(graph, parameters, 0));
+  auto proof = Take<ParameterExpressionProof>(ParameterExpressionProof::Build(graph, parameters, candidates, 0));
+  auto certificate = proof.Evidence();
+  Check(certificate.object_fields == std::vector<ParameterObjectField>{{allocation, definition}});
+  const auto verify = [&](const auto& input, const auto& cert) {
+    return VerifyParameterExpressions(input, parameters, cert);
+  };
+  Take<ParameterExpressionCost>(verify(graph, certificate));
+  auto reordered = certificate;
+  reordered.object_fields[0].allocation = definition;
+  Check(std::holds_alternative<ParameterExpressionFailure>(verify(graph, reordered)));
+
+  auto exposed = graph;
+  exposed.uses[write.first_use.value + 1].operand = receiver;
+  Relink(exposed);
+  Check(std::get<ParameterExpressionFailure>(verify(exposed, certificate)).kind == ParameterExpressionError::kEscape);
+
+  auto ordinary_store = graph;
+  std::get<ValueOwnWrite>(ordinary_store.ops[definition.value].operation).kind = OwnWriteKind::kStore;
+  Check(std::get<ParameterExpressionFailure>(verify(ordinary_store, certificate)).kind == ParameterExpressionError::kExpression);
+}
 void Mutations() {
   auto g = Graph(2);
   auto p = Take<ParameterPlan>(BuildParameterPlan(g, 2));
@@ -544,8 +588,8 @@ void BufferedArray() {
   const DefaultSignatureContext signature{control, evaluation, &values};
   Take<DefaultSignatureProof>(BuildDefaultSignature(body, tree, {}, &signature));
   const auto array = std::get<ArrayExpr>(tree.expressions[tree.parameters[0].initializer->value].expression);
-  Check(array.buffered == std::size(content) && tree.parameter_expressions->Arrays().size() == 2 &&
-      tree.parameter_expressions->ArrayBuffers().size() == 1 &&
+  Check(array.buffered == std::size(content) && tree.parameter_expressions->Buffers().size() == 2 &&
+      tree.parameter_expressions->BufferData().size() == 1 &&
       tree.parameters[0].initializer != tree.parameters[1].initializer);
   auto replaced = std::to_array(content);
   replaced[1].value = TreeLiteral{source::IntegerLiteral{3}};
@@ -586,6 +630,7 @@ void BufferedArray() {
 }  // namespace
 int main() {
   BufferedArray();
+  ObjectFieldOwnership();
   Mutations();
   Recovery();
   Recovery(true);

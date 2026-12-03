@@ -18,7 +18,7 @@ struct DerivedCaptureInput;
 // indices never become executable tree operands. Entries are indexed by OpId.
 // The signature proof retains pool uses when their owning operations are
 // transferred out of the residual body.
-enum class SignatureConstantKind : std::uint8_t { kString, kName, kArrayBuffer };
+enum class SignatureConstantKind : std::uint8_t { kString, kName, kArrayBuffer, kObjectBuffer };
 struct SignatureConstant {
   analysis::OpId operation;
   abc::PoolIndex reference;

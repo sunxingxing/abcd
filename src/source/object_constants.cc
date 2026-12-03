@@ -44,13 +44,16 @@ class Resolver {
       count += op.life == analysis::ValueLife::kLive && ((object && object->literal) || (array && array->literal));
     }
     for (const auto& constant : signature) {
-      Step(); count += constant.kind == SignatureConstantKind::kArrayBuffer;
+      Step(); count += constant.kind == SignatureConstantKind::kArrayBuffer ||
+                       constant.kind == SignatureConstantKind::kObjectBuffer;
     }
     Grow(uses, count);
     for (const auto& constant : signature) {
       Step();
       if (constant.kind == SignatureConstantKind::kArrayBuffer)
         uses.push_back({constant.reference, constant.operation, AggregateKind::kArray});
+      else if (constant.kind == SignatureConstantKind::kObjectBuffer)
+        uses.push_back({constant.reference, constant.operation, AggregateKind::kObject});
     }
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       Step(); const auto& op = graph.ops[i];
