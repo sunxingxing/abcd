@@ -5,6 +5,30 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内 3210827 · 保留走廊峰值并归还已释放存储（2026-12-03）
+
+- `queryRecentDock`（3212413）进入分相实参分析时，走廊证明的峰值为 43,651 字节，
+  仍存活 41,740 字节。旧交接把整个峰值继续记作活跃存储，紧接着申请 3,540 字节
+  的 `PhaseUse` 表时只剩 2,397 字节。
+  [现场账务](../../../artifacts/decompile/root-query-recent-corridor-ledger/ledger.log)
+- [走廊索引](../../../src/source/phase_corridor.cc) 把实际峰值和存活存储分开交给上层。
+  异常快照只留下返回的索引，分相组合、字面量字段和成员更新调用走同一个存储接口。
+  走廊各块只保留一个效果序号，从走廊头读取基准。分相实参直接从自己已有的规范
+  使用链判断零次、一次或多次使用。走廊与实参仍按各自的过滤条件核对观察，控制、
+  跨异常调度和接收者验证沿用原规则。
+- `phase_composition_test` 在 1/200/201/400/800 档对照独立走廊、已消除读和闭合环，
+  检查首尾效果位置及紧预算下峰值与活跃值。旧侧通过原坐标行为并在收紧的存储条件下
+  触发原限制。回退规模、catch 快照、cell postfix、谓词存储和快照读取共六项原生检查通过。
+  [旧侧验证](../../../artifacts/build/release/main-corridor-storage-4446a8b8/corridor_baseline.log)
+- 8 worker 对照 6,646 条记录，6,569 份既有源码及两类位置映射逐字节一致。清单、
+  各阶段调用及复验次数相同。首轮使用保留基线的整页耗时为 60.497→63.337 秒。
+  重新相邻运行两侧后，整页墙钟 63.181→60.628 秒，阶段独占线程 CPU
+  117.746→114.228 秒，峰值 RSS 299,532,288→311,541,760 字节。两项编译源码
+  对照通过。3212413 越过使用表，下一次拒绝是为传输归属申请 318×8 字节，余 507 字节。
+  [主线对照](../../../artifacts/decompile/root-corridor-storage-4446a8b8/summary.json) ·
+  [相邻重测](../../../artifacts/decompile/root-corridor-storage-timed-pair/summary.json) ·
+  [后续首拒](../../../artifacts/decompile/root-query-recent-compact-corridor/charge.log)
+
 ## 仓内 3210827 · 共用分相选择的 Phi 输入与图后序（2026-12-03）
 
 - `queryRecentDock`（3212413）的嵌套选择曾重复申请 750 项、每项 8 字节的按边输入表，

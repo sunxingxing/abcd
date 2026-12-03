@@ -243,7 +243,7 @@ LiteralFields Derive(const ValueProgram& graph, const EvaluationPlan& plan,
   PhaseBudget phase_budget(budget.Remaining());
   PhaseCorridors phases(graph, plan, phase_budget);
   const auto phase_initial = phase_budget.Cost();
-  budget.Admit(phase_initial.bytes, 1);
+  phase_budget.AccountStorage(budget);
   budget.Step(phase_initial.work);
   budget.Admit(graph.ops.size(), sizeof(OpId));
   result.prefixes.reserve(graph.ops.size());

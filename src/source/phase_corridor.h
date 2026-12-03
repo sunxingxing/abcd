@@ -9,6 +9,7 @@ namespace abcd::source {
 struct ExceptionResultStages;
 struct EvaluationShape;
 class PhaseSnapshotReads;
+class TreeCheckBudget;
 class PhaseBudget {
  public:
   explicit PhaseBudget(analysis::SemanticBudget budget) : initial_(budget), remaining_(budget) {}
@@ -34,6 +35,8 @@ class PhaseBudget {
   PhaseEvaluationCost Cost() const {
     return {peak_bytes_, initial_.work - remaining_.work};
   }
+  // The caller inherits the historical peak and keeps only live storage.
+  void AccountStorage(TreeCheckBudget&) const;
  private:
   void Admit(std::size_t bytes) {
     remaining_.bytes -= bytes;
@@ -42,11 +45,6 @@ class PhaseBudget {
   }
   analysis::SemanticBudget initial_, remaining_;
   std::size_t peak_bytes_ = 0;
-};
-struct PhasePosition {
-  std::optional<analysis::WorkBlockId> head;
-  std::size_t order = 0, effects = 0, copies = 0;
-  std::size_t effect_base = 0;
 };
 struct PhaseUse { std::optional<analysis::UseId> first; bool multiple = false; };
 struct PhaseEffectInterval {
@@ -120,7 +118,7 @@ class PhaseCorridors {
   std::size_t EffectsBefore(analysis::OpId op) const;
   std::optional<std::size_t> EffectBase(analysis::OpId op) const {
     const auto& position = positions_[graph_.ops[op.value].block.value];
-    return position.head ? std::optional{position.effect_base} : std::nullopt;
+    return position.head ? std::optional{positions_[position.head->value].effect_ordinal} : std::nullopt;
   }
   bool BeforeInSequence(analysis::OpId producer, analysis::OpId consumer) const;
   // Check original argument-prefix ownership and corridor positions. The
@@ -141,6 +139,13 @@ class PhaseCorridors {
   static bool ConsumesOperands(const analysis::ValueOperation& operation);
   static bool Event(const analysis::ValueOp& op, const OpEvaluation& placement);
  private:
+  struct Position {
+    std::optional<analysis::WorkBlockId> head;
+    // The head's ordinal is the base for every block in the corridor.
+    std::size_t effect_ordinal = 0;
+    // Both counts are bounded by the number of edges between distinct blocks.
+    std::uint32_t order = 0, copies = 0;
+  };
   PhaseCorridors(const analysis::ValueProgram&, const EvaluationPlan&, PhaseBudget&,
       PhaseLiteralIntervals, CheckedReadFusion, std::size_t* effect_extent);
   std::optional<bool> FusionSemantics(analysis::OpId, analysis::OpId, analysis::UseId, bool saved) const;
@@ -148,7 +153,7 @@ class PhaseCorridors {
   const EvaluationPlan& plan_;
   PhaseBudget& budget_;
   CheckedReadFusion checked_;
-  std::vector<PhasePosition> positions_;
+  std::vector<Position> positions_;
   std::vector<PhaseUse> uses_;
   std::vector<std::optional<std::size_t>> exits_, throws_, staged_;
   std::vector<std::optional<std::uint32_t>> snapshots_;

@@ -70,7 +70,7 @@ class Composition {
             PhaseLiteralIntervals::kInclude, checked ? CheckedReadFusion::kCompose : CheckedReadFusion::kStandalone) :
             PhaseCorridors(graph, plan, phase_budget_, PhaseLiteralIntervals::kInclude,
             checked ? CheckedReadFusion::kCompose : CheckedReadFusion::kStandalone)), checked_mode_(checked), transitive_(transitive) {
-    budget.Admit(phase_budget_.Cost().bytes, 1);
+    phase_budget_.AccountStorage(budget);
     if (transitive && !checked && !normal && (propose_native_fields ||
         std::any_of(plan.phase_compositions.begin(), plan.phase_compositions.end(), [&](OpId root) {
           budget.Step(); return IsStagedLiteral(plan.literals ? &*plan.literals : nullptr, root);

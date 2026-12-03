@@ -510,10 +510,11 @@ MemberUpdatePlan DiscoverMemberUpdates(const ValueProgram& g,
   if (!kept) return {};
   std::vector<std::uint8_t> bad;
   budget.Array(bad, kept);
+  const auto before_corridors = budget.ActiveBytes();
   if (p.flow == EvaluationFlow::kPhased) {
     PhaseBudget phase_budget(budget.Remaining());
     PhaseCorridors corridors(g, p, phase_budget);
-    budget.Admit(phase_budget.Cost().bytes, 1);
+    phase_budget.AccountStorage(budget);
     std::uint64_t accounted = phase_budget.Cost().work;
     budget.Step(accounted);
     for (std::size_t i = 0; i < g.ops.size(); ++i) {
@@ -534,6 +535,7 @@ MemberUpdatePlan DiscoverMemberUpdates(const ValueProgram& g,
       }
     }
   }
+  budget.Release(budget.ActiveBytes() - before_corridors);
   std::vector<std::optional<OpId>> root_write;
   budget.Array(root_write, g.ops.size());
   kept = 0;

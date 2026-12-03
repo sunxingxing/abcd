@@ -162,6 +162,7 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
   budget.Array(states, graph.ops.size()); budget.Array(selected, graph.ops.size());
   PhaseBudget phase_budget(budget.Remaining());
   PhaseCorridors phases(graph, plan, phase_budget, PhaseLiteralIntervals::kExclude);
+  phase_budget.AccountStorage(budget);
   std::vector<std::optional<OpId>> child_fields;
   std::vector<std::uint8_t> multiple;
   std::vector<std::size_t> pending;
@@ -448,7 +449,7 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
       result.members[i] = enclosing[allocations[root.value].value_or(root).value];
     }
   }
-  budget.Admit(phase_budget.Cost().bytes, 1); budget.Step(phase_budget.Cost().work);
+  budget.Step(phase_budget.Cost().work);
   for(const auto& object:plan.literal_fields.objects){budget.Step();selected[object.allocation.value]=object.last;}
   if (!plan.literal_fields.nested.empty()) {
     std::size_t next = 0;
@@ -580,6 +581,7 @@ static std::vector<std::optional<LiteralReferenceView>> IndexLegacyLiteralRefere
   }
   PhaseBudget phase_budget(budget.Remaining());
   PhaseCorridors phases(graph, plan, phase_budget);
+  phase_budget.AccountStorage(budget);
   // One pass charges each original forest event once. Source-owner roots also
   // include predicate prefixes, selected arm literals, nested values and calls.
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
@@ -667,7 +669,6 @@ static std::vector<std::optional<LiteralReferenceView>> IndexLegacyLiteralRefere
         !CrossLogicalInline(graph, plan, {static_cast<std::uint32_t>(i)}))
       invalid[owned[i]->value] = 1;
   }
-  budget.Admit(phase_budget.Cost().bytes, 1);
   budget.Step(phase_budget.Cost().work);
   for (std::size_t i = 0; i < result.size(); ++i) {
     budget.Step();

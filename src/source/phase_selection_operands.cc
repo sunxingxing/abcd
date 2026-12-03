@@ -96,9 +96,9 @@ class OperandSelections {
       std::span<const SelectionRegion> regions, const ReferenceArguments* arguments = nullptr)
       : graph_(graph), plan_(plan), budget_(budget), phase_budget_(budget.Remaining()),
         corridors_(graph, plan, phase_budget_) {
-    budget.Admit(phase_budget_.Cost().bytes, 1);
+    phase_budget_.AccountStorage(budget);
     accounted_work_ = phase_budget_.Cost().work; budget.Step(accounted_work_);
-    budget.Array(uses_, graph.values.size()); budget.Array(incoming_, graph.blocks.size());
+    budget.Array(incoming_, graph.blocks.size());
     budget.Array(copied_, graph.edges.size());
     budget.Array(callees_, graph.values.size()); budget.Array(prefix_, graph.ops.size());
     budget.Array(operands_, graph.ops.size());
@@ -147,9 +147,6 @@ class OperandSelections {
           }
         }
         next_[i] = heads_[value->value]; heads_[value->value] = UseId{static_cast<std::uint32_t>(i)};
-        auto& uses = uses_[value->value];
-        if (uses.first) uses.multiple = true;
-        else uses.first = UseId{static_cast<std::uint32_t>(i)};
       }
     }
     receiver_identities.reset();
@@ -418,9 +415,9 @@ class OperandSelections {
       const auto& op = graph_.ops[owner->value];
       if (!std::holds_alternative<ValueCopy>(op.operation) || !Pure(op) ||
           !op.result || op.use_count != 1 || op.first_use != input) return false;
-      const auto& users = uses_[op.result->value];
-      if (!users.first || users.multiple) return false;
-      input = *users.first;
+      const auto following = UniqueUse(*op.result);
+      if (!following) return false;
+      input = *following;
     }
   }
   bool RetainedBeforeReference(const SelectionRegion& region, OpId consumer,
@@ -481,12 +478,13 @@ class OperandSelections {
   std::optional<OperandSelection> Operand(const SelectionRegion& region, std::size_t index,
       const std::optional<ReferenceArguments>& arguments) {
     if (region.parent || !region.complete_phi || !ControlOwns(region)) return {};
-    const auto& users = uses_[region.merged.value];
-    if (!users.first) return {};
-    auto input = *users.first;
+    const auto head = heads_[region.merged.value];
+    if (!head) return {};
+    auto input = *head;
+    const bool multiple = next_[head->value].has_value();
     std::optional<OpId> transport;
     bool saved = false;
-    if (users.multiple) {
+    if (multiple) {
       if (auto saved = SaveSelectionAtTest(region, index, region.merged)) return saved;
       if (auto argument = SaveSelectionAtArgument(region, index)) return argument;
     } else if (const auto* owner = std::get_if<OpId>(&graph_.uses[input.value].owner)) {
@@ -494,10 +492,10 @@ class OperandSelections {
       // carries it to the tests and the guarded reads.
       const auto& op = graph_.ops[owner->value];
       if (std::holds_alternative<ValueCopy>(op.operation) && Pure(op) && op.result && op.use_count == 1 &&
-          op.first_use == input && uses_[op.result->value].multiple)
+          op.first_use == input && MultipleUses(*op.result))
         if (auto saved = SaveSelectionAtTest(region, index, *op.result, *owner)) return saved;
     }
-    if (users.multiple) {
+    if (multiple) {
       // `(a || b) || c`: read by the outer test (through a register copy) and
       // kept on the outer phi's edge. The test owns the expression.
       // `(a || b) ?? c`: the outer null and undefined tests both read it.
@@ -508,12 +506,12 @@ class OperandSelections {
         if (const auto* owner = std::get_if<OpId>(&use.owner)) {
           const auto& op = graph_.ops[owner->value];
           if (ChainedTest(region, *owner, &use)) { ++tests; if (!test || *at < *test) test = *at; }
-          else if (std::holds_alternative<ValueCopy>(op.operation) && Pure(op) && op.result && op.use_count == 1 &&
-                   uses_[op.result->value].first && !uses_[op.result->value].multiple) {
-            const auto next_use = *uses_[op.result->value].first;
-            if (const auto* reader = std::get_if<OpId>(&graph_.uses[next_use.value].owner); reader && ChainedTest(region, *reader)) {
+          else if (std::holds_alternative<ValueCopy>(op.operation) && Pure(op) && op.result && op.use_count == 1) {
+            const auto next_use = UniqueUse(*op.result);
+            if (!next_use) continue;
+            if (const auto* reader = std::get_if<OpId>(&graph_.uses[next_use->value].owner); reader && ChainedTest(region, *reader)) {
               test = next_use; carrier = *owner; ++tests;
-            } else if (ReachesPhiInput(next_use)) {
+            } else if (ReachesPhiInput(*next_use)) {
               kept = true; forwarded_keep = *owner;
             }
           }
@@ -543,9 +541,9 @@ class OperandSelections {
         // is representation, not identity or an execution-count obligation.
         // Canonical uses and the shared prefix/scope proof remain authoritative.
         if (!Pure(op) || !op.result || op.use_count != 1 || op.first_use != input) return {};
-        const auto& next = uses_[op.result->value];
-        if (!next.first || next.multiple) return {};
-        transport = *owner; input = *next.first;
+        const auto next = UniqueUse(*op.result);
+        if (!next) return {};
+        transport = *owner; input = *next;
       }
     }
     const auto& use = graph_.uses[input.value];
@@ -591,9 +589,9 @@ class OperandSelections {
     budget_.Array(chain_prefix_, graph_.ops.size());
     for (const auto& region : regions) {
       budget_.Step();
-      const auto& observed = uses_[region.merged.value];
-      const auto kind = arguments && !observed.multiple && observed.first &&
-          arguments->NeedsMemberArgument(graph_, plan_, graph_.uses[observed.first->value])
+      const auto observed = UniqueUse(region.merged);
+      const auto kind = arguments && observed &&
+          arguments->NeedsMemberArgument(graph_, plan_, graph_.uses[observed->value])
           ? SelectionBranch::kReferenceArgument : SelectionBranch::kSelection;
       const auto mark = [&](OpId branch) {
         auto& slot = selection_branches_[branch.value];
@@ -1249,7 +1247,7 @@ class OperandSelections {
     // of the callee. Prefix still checks both original throw events.
     const bool module = nested_reference && plain && std::holds_alternative<ValueModuleRead>(property.operation);
     const bool sole = module ? corridors_.SoleUse(*value, invoke.first_use) :
-        !uses_[value->value].multiple && uses_[value->value].first == invoke.first_use;
+        UniqueUse(*value) == invoke.first_use;
     if (!sole) {
       Refuse(consumer, CallRouteGate::kCalleeShape); return {};
     }
@@ -1849,6 +1847,16 @@ class OperandSelections {
   void Account() { budget_.Step(UnchargedWork()); }
   void Record(std::vector<std::optional<CallRouteRefusal>>& refusals) { refusals_ = &refusals; }
  private:
+  // The canonical use list already distinguishes no, one and several uses.
+  // Its filter belongs to operand selection, independently of corridor reads.
+  bool MultipleUses(ValueId value) const {
+    const auto head = heads_[value.value];
+    return head && next_[head->value].has_value();
+  }
+  std::optional<UseId> UniqueUse(ValueId value) const {
+    const auto head = heads_[value.value];
+    return head && !next_[head->value] ? head : std::nullopt;
+  }
   enum class SelectionBranch : std::uint8_t { kAbsent, kSelection, kReferenceArgument };
   bool IsSelectionBranch(OpId id) const {
     return selection_branches_[id.value] != SelectionBranch::kAbsent;
@@ -2045,8 +2053,7 @@ class OperandSelections {
       const auto operand = ResolveEvaluationOperand(plan_, graph_.uses[call.first_use.value].operand);
       const auto* value = std::get_if<ValueId>(&operand);
       const auto* source = value ? std::get_if<OpResult>(&graph_.values[value->value].origin) : nullptr;
-      if (!source || !source->commit ||
-          uses_[value->value].multiple || uses_[value->value].first != call.first_use) break;
+      if (!source || !source->commit || UniqueUse(*value) != call.first_use) break;
       const auto& property = graph_.ops[source->op.value];
       if ((plain ? !BindingRead(property.operation) : !MemberRead(property.operation)) ||
           BeforeLogicalFusion(graph_, plan_, source->op.value).kind != EvaluationKind::kRoot ||
@@ -2103,8 +2110,7 @@ class OperandSelections {
     const auto placement = BeforeLogicalFusion(graph_, plan_, id.value);
     if (placement.kind != EvaluationKind::kRoot || (!checked && placement.temporary != TemporaryReason::kCrossRegionValue) ||
         !op.result || corridors_.NeedsLocalStage(id)) return {};
-    const auto& users = uses_[op.result->value];
-    auto input = users.multiple ? std::nullopt : users.first;
+    auto input = UniqueUse(*op.result);
     // The shared corridor census excludes only a module read's paired guard
     // dependency. Prefix still checks both of their original throw events.
     if (std::holds_alternative<ValueModuleRead>(op.operation))
@@ -2160,9 +2166,9 @@ class OperandSelections {
     for (std::size_t i = 0; i < graph_.ops.size(); ++i) {
       budget_.Step(); const auto& op = graph_.ops[i];
       if (!op.result) continue;
-      const auto& observed = uses_[op.result->value];
-      if (!observed.first || observed.multiple) continue;
-      const auto input = *observed.first;
+      const auto observed = UniqueUse(*op.result);
+      if (!observed) continue;
+      const auto input = *observed;
       const auto& occurrence = graph_.uses[input.value];
       const auto* consumer = std::get_if<OpId>(&occurrence.owner);
       if (!consumer || !last[consumer->value] || input <= *last[consumer->value]) continue;
@@ -3032,7 +3038,6 @@ class OperandSelections {
   }
   std::optional<DominatorTree> availability_;
   std::uint64_t accounted_work_ = 0;
-  std::vector<PhaseUse> uses_;
   std::vector<std::uint32_t> incoming_;
   std::vector<std::uint8_t> copied_, callees_, ancestor_checked_, reference_bad_catches_;
   std::vector<OpId> prefix_, roots_;

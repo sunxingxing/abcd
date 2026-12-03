@@ -46,6 +46,10 @@ void PhaseBudget::Step(std::size_t count) {
   if (count > remaining_.work) throw EvaluationError::kWorkLimit;
   remaining_.work -= count;
 }
+void PhaseBudget::AccountStorage(TreeCheckBudget& budget) const {
+  budget.Admit(peak_bytes_, 1);
+  budget.Release(peak_bytes_ - ActiveBytes());
+}
 bool PhaseCorridors::Expression(const ValueOperation& operation) {
   // Guarded modules are paired by the caller's independently checked module
   // index; their two original effects form one subtree, never a pure name read.
@@ -203,8 +207,7 @@ PhaseCorridors::PhaseCorridors(const ValueProgram& graph, const EvaluationPlan& 
     std::size_t effect_base = 0;
     for (std::size_t root = 0; root < graph.blocks.size(); ++root) {
       budget.Step(); if (links[root].entry == CorridorEntry::kLinked) continue;
-      PhasePosition pos{WorkBlockId{static_cast<std::uint32_t>(root)}};
-      pos.effect_base = effect_base;
+      Position pos{WorkBlockId{static_cast<std::uint32_t>(root)}, effect_base};
       auto b = root;
       for (;;) {
         budget.Step();
@@ -212,14 +215,14 @@ PhaseCorridors::PhaseCorridors(const ValueProgram& graph, const EvaluationPlan& 
         positions_[b] = pos;
         const auto& block = graph.blocks[b];
         for (std::size_t o = block.first_op.value; o < std::size_t(block.first_op.value) + block.op_count; ++o) {
-          budget.Step(); pos.effects += Event(graph.ops[o], plan.operations[o]);
+          budget.Step(); pos.effect_ordinal += Event(graph.ops[o], plan.operations[o]);
         }
         const auto next = links[b].Next(block);
         if (!next) break;
         pos.copies += links[b].copies; ++pos.order;
         b = graph.edges[next->value].target.value;
       }
-      effect_base += pos.effects + 1;
+      effect_base = pos.effect_ordinal + 1;
     }
     if (effect_extent) *effect_extent = effect_base;
   }
@@ -230,6 +233,7 @@ PhaseCorridors::PhaseCorridors(const ValueProgram& graph, const EvaluationPlan& 
     TreeCheckBudget snapshots(budget.Remaining());
     snapshots_ = IndexExceptionSnapshots(graph, plan, snapshots);
     budget.Charge(snapshots.Bytes(), snapshots.Work());
+    budget.Release(snapshots.Bytes() - snapshots_.capacity() * sizeof(snapshots_[0]));
   }
   for (std::size_t i = 0; i < graph.exceptional_exits.size(); ++i) {
     budget.Step(); exits_[graph.exceptional_exits[i].op.value] = i;
@@ -297,7 +301,9 @@ bool IsMemberReceiver(const ValueProgram& graph, const EvaluationPlan& plan, con
   return root == CopyRoot(graph, *receiver_value, *copy_steps);
 }
 std::size_t PhaseCorridors::EffectsBefore(OpId op) const {
-  return positions_[graph_.ops[op.value].block.value].effects;
+  const auto& position = positions_[graph_.ops[op.value].block.value];
+  if (!position.head) return 0;
+  return position.effect_ordinal - positions_[position.head->value].effect_ordinal;
 }
 PhaseEffectInterval PhaseCorridors::Interval(OpId op) const {
   auto last = !literal_ends_.empty() && literal_ends_[op.value] ? *literal_ends_[op.value] : op;
