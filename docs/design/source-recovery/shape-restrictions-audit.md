@@ -10525,3 +10525,27 @@ TDZ 行为或 marker 在下一次浅帧异常前已经复位。真实样例及
    重新检查原弧的退出目标，保留一次独立的区域校验。原整包构图和求解次数
    不变，已有 13,965 份源码逐字节一致。
    [整包对照](../../../artifacts/decompile/end-object-parity/compare-modules.log)。
+
+
+### 2026-12-04 条件读取前的闭包参数保存
+
+1. `rxjs/audit.mjs` 方法 `781147` 的首个可见拒绝在 PC 84，成员引用
+   的属性值仍是 `kEffectSnapshot`。原字节码在条件前把当前参数保存到
+   闭包槽，真分支读取同一个入口参数时，旧赋值提案试图把该保存折叠到
+   分支内。两处执行次数不同，求值规划遂撤回整个方法的赋值提案。另一个
+   写入原可用作调用实参，撤回后却截断了属性读取到调用的效果区间。
+   [原指令和反汇编](../../../artifacts/decompile/end-object-verify/audit-disassembly.txt)。
+2. SDK API 12/24、O0/O2 的独立用例复现了同一 `kEffectSnapshot`。
+   去掉条件前的参数写入，或者分支读取一个独立快照后，原实现恢复成功。
+   实编译对照包括调用结果作为接收者、被守卫的导入和计算属性读取。
+   [基线复现](../../../artifacts/decompile/end-object-verify/audit-nested-repro.log)。
+3. 普通求值中，调用入口的同一个保留快照可在不同次数执行的路径上读取。
+   赋值作为 eager 实参前检查写入和读取位于已有的同次数执行序列。
+   仍要通过原有用值普查和效果顺序校验。Phi 输入仍按原边验证。
+   Node 对照验证跳过调用时仍保存参数、属性 getter 与工厂函数的顺序、
+   接收者身份及异常身份。闭包读取直接观察写入后的值。
+   [定向回归](../../../artifacts/decompile/next-audit/audit-ctest-final.log)。
+4. `BuildAssignmentValues` 借用 `EvaluationSequence` 已经用于同一规划
+   的序列。提前过滤无法调度的 eager 写入，保留另一项合法提案。普通求值
+   和独立校验仍用既有的效果顺序检查。没有新增 CFG、邻接表、求解器
+   或重试。跨阶段和 Phi 保持原证明路径。
