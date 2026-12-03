@@ -8,6 +8,30 @@
 
 namespace abcd::source {
 using SelectionScopeOrdinal = std::uint32_t;
+// A branch owns a decision position directly. Additional completed call
+// prefixes agree with that owner or leave the position ambiguous.
+class SelectionScopeClaim {
+ public:
+  void Assign(analysis::OpId owner) { claim_ = Encode(owner); }
+  void Include(analysis::OpId owner) {
+    const auto next = Encode(owner);
+    if (claim_ == kMissing) claim_ = next;
+    else if (claim_ != next) claim_ = kAmbiguous;
+  }
+  std::optional<analysis::OpId> Owner() const {
+    if (claim_ < kFirstOwner) return {};
+    return analysis::OpId{claim_ - kFirstOwner};
+  }
+
+ private:
+  static constexpr std::uint32_t kMissing = 0, kAmbiguous = 1, kFirstOwner = 2;
+  static std::uint32_t Encode(analysis::OpId owner) {
+    RequireTree(owner.value <= std::numeric_limits<std::uint32_t>::max() - kFirstOwner,
+        TreeStructureError::kOwnership);
+    return owner.value + kFirstOwner;
+  }
+  std::uint32_t claim_ = kMissing;
+};
 struct SelectionScopeParent {
   std::optional<analysis::OpId> branch;
   bool completed_call = false;
