@@ -1902,7 +1902,8 @@ class FamilyTrees {
   // branch, loop, try or catch body). O(N) plus one shared dominance proof.
   std::vector<std::uint8_t> EntryDeclarations(const FilePhasedFunction& phase,
       const analysis::ValueProgram& graph, const ModuleAliases& aliases) {
-    const auto& control = phase.Phases().Control();
+    const auto& projection = phase.Phases().ExceptionControlPlan();
+    const auto& control = projection.skeleton;
     std::vector<std::uint8_t> declares;
     Reserve(declares, graph.ops.size()); declares.resize(graph.ops.size());
     std::vector<std::optional<analysis::OpId>> first;
@@ -1914,8 +1915,13 @@ class FamilyTrees {
     Reserve(first, slots); first.resize(slots);
     for (std::optional<ControlId> at = control.entry; at; at = control.nodes[at->value].next) {
       Step(1); const auto& node = control.nodes[at->value];
-      if (!std::holds_alternative<std::monostate>(node.synthetic) || node.block.value >= graph.blocks.size()) continue;
-      const auto& block = graph.blocks[node.block.value];
+      if (!std::holds_alternative<std::monostate>(node.synthetic) || at->value >= projection.units.size()) continue;
+      // Projected control numbers identify units. Native iterator control can
+      // omit transport phases, so only the unit names the original block.
+      const auto* unit = std::get_if<PhaseControlUnit>(&projection.units[at->value]);
+      if (!unit) continue;
+      Require(unit->block.value < graph.blocks.size(), FamilyTreeError::kModules);
+      const auto& block = graph.blocks[unit->block.value];
       for (std::uint32_t k = 0; k < block.op_count; ++k) {
         Step(1); const analysis::OpId id{block.first_op.value + k};
         const auto& op = graph.ops[id.value];

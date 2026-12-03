@@ -5,6 +5,34 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内第 23 个动态 ABC · 迭代器控制投影之后的模块声明（2026-12-04）
+
+- `355406/LanguageListsConstants` 完整恢复，通过 Node 语法检查。PC 811
+  的槽 2 首写由投影节点 544 指向原始阶段块 584。根序列沿用已有映射定位
+  该写入，后续写入仍验证首写已完成。
+  [共性审计](shape-restrictions-audit.md#2026-12-04-迭代器控制投影后的模块首写)。
+- [8 项定向 CTest](../../../artifacts/decompile/finally-module-probe/ctest-final.log)
+  与 [7 项 ISA 检查](../../../artifacts/decompile/finally-module-probe/isa-managed.log)
+  全通过。ISA 验证指向当前构建目录，仓内脚本默认引用旧目录。
+  新增 498 组 SDK O0/O2 Node 对照，覆盖正常关闭、提前退出、异常、连续迭代、
+  导出槽 TDZ 和后续赋值。
+- [8 worker 整文件对照](../../../artifacts/decompile/repo-order-after-ease-function/module-control-compare-1bb86458d95d049f812733d089c204e6.log)
+  的 1,681 条记录现为 1,661 完整、17 仅结构、3 拒绝。此前 1,660 份
+  源码及其位置映射、全部声明和元数据逐字节一致。墙钟 3.870 → 3.723 秒，
+  峰值 RSS 156,155,904 → 161,316,864 字节。新增源码投影 7 次、求值规划
+  2 次、控制规划 1 次均来自新恢复记录。关闭和完成端口求解次数一致。
+  [定向计数](../../../artifacts/decompile/module-control-selected/selected-comparison.log)。
+- [8 worker modules.abc 整包对照](../../../artifacts/decompile/repo-order-after-ease-function/module-control-compare-modules.log)
+  的 13,965 份源码及位置映射、全部声明和元数据逐字节一致。源码投影
+  618,532、求值规划 310,510、关闭求解 6,235、完成端口求解 488 次一致。
+  墙钟 59.132 → 59.953 秒，峰值 RSS 600,047,616 → 595,361,792 字节。
+  两组对照以 `9422eb2a8` 为父版，候选为本条提交的代码和 CMake 变更。
+  输入哈希与上一轮一致。导出均开启调试制品和性能摘要。
+- 普通 `try/finally` 的根续接仍需独立的控制证明。顺序下一条是
+  `729374/builder.mjs` 的 `endObject`（`729926`），报
+  `ControlError::kLoopExits`。
+  [下一条指令](../../../artifacts/decompile/module-control-next-builder/instructions.jsonl)。
+
 ## 仓内第 23 个动态 ABC · 赋值结果进入词法写入（2026-12-04）
 
 - `302785/markdown-it.cjs` 完整恢复，通过 Node 语法检查。树操作数校验

@@ -1,5 +1,27 @@
 # 按用户要求进行的恢复条件审计
 
+## 2026-12-04 迭代器控制投影后的模块首写
+
+1. **共因。** `355406/LanguageListsConstants` 的模块入口在 PC 811 写入
+   槽 2。源码根序列包含投影节点 544，此节点对应原始阶段块 584。声明规划
+   原先以投影编号查原始块，因而漏掉写入。普通迭代、提前退出、保护区内的
+   迭代与连续迭代的 O0/O2 夹具均以同一首写检查失败。
+   [原始追踪](../../../artifacts/decompile/markdown-next-module-flow/module.trace) ·
+   [映射追踪](../../../artifacts/decompile/finally-module-probe/target.trace)。
+2. **近邻。** [行为测试](../../../tests/integration/module_iterator_initialization.mjs)
+   核对迭代结束、提前关闭、catch、重抛、第二个循环与后续赋值。各事件均可
+   注入异常，同时观察导出槽在执行中的 TDZ。既有模块入口测试继续拒绝只在
+   分支中首写的反例，也覆盖分支合流和纯分块之后的正常声明。
+3. **适用条件。** 首写须位于投影控制的根序列，并由映射明确指向原始阶段
+   块。后续写入继续要求首写已经完成。try 包装器、退出端口和迭代器协议端口
+   均保留各自的执行归属。
+4. **共同机制。** [首写规划](../../../src/source/family_tree.cc)读取
+   `ExceptionControl::units` 中由异常控制规划持有的映射，使用与树构建相同
+   的原始阶段身份。沿用已有控制计划和验证。普通 `try/finally` 夹具另有
+   源码控制问题。其投影和原块编号一致，但重抛后的正常续接仍位于条件臂，
+   根序列无法持有模块声明。该续接尚需在控制规划中证明。
+   [普通 finally 控制追踪](../../../artifacts/decompile/finally-module-control/finally-exit-O2.trace)。
+
 ## 2026-12-04 赋值表达式的结果供词法写入使用
 
 1. **共因。** `302785/markdown-it.cjs` 的方法 `306169` 在 PC 51
