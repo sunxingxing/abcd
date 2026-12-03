@@ -129,7 +129,11 @@ class ExpressionCatches {
   bool SameCatch(OpId producer, OpId consumer) const {
     const auto from = LiteralThrower(producer), to = LiteralThrower(consumer);
     if ((from && !literals_[producer.value].uniform) || (to && !literals_[consumer.value].uniform)) return false;
-    if (!from && !to) return corridors_.SameCatch(producer, consumer);
+    // A pure phi arm can carry the literal's throw at its original catch.
+    // Reuse the corridor proof for its original representative. It still
+    // requires a copy-free path and excludes staged catch writes.
+    if (!to && (!from || !EvaluationMayThrow(graph_, plan_, consumer)))
+      return corridors_.SameCatch(from.value_or(producer), consumer);
     return SameThrowState(from.value_or(EvaluationThrowSite(plan_, producer)),
                           to.value_or(EvaluationThrowSite(plan_, consumer)));
   }

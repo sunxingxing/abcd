@@ -5,6 +5,26 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 启动器 FormModel 与语料分类复核（2026-12-03）
+
+- 3517120 `FormModel` 已完整恢复。方法 3522538 内含会抛错的字面量实参，分相调度
+  需要把异常时机带到不会抛错的 Phi 分支结果。字面量的异常代表之前被要求与纯分支
+  结果共享一个异常出口。现在沿用已有的无拷贝走廊证明，继续核对字面量内的 catch
+  状态、处理器和暂存写入。[通用性验证](shape-restrictions-audit.md#2026-12-03-字面量的异常出口与纯-phi-分支结果)。
+- [Release 8 worker 对照](../../../artifacts/decompile/repo-main-next/form-comparison.log)
+  覆盖启动器 5,731 条记录。完整 5,697 → 5,698，拒绝 23 → 22，仅结构 11 条。
+  既有 5,697 份源码和两套映射及全部元数据与声明逐字节一致。
+  单次墙钟 22.28 → 20.24 秒，候选峰值 RSS 464,388,096 字节。
+  新恢复路径增加的 594 次投影构图及其余阶段差异，在
+  [同配置 8 条选区](../../../artifacts/decompile/repo-main-next/form-attribution.log)全部复现。
+- [12 项定向测试](../../../artifacts/decompile/repo-main-next/form-tests.log)通过。
+  数组与对象四个 O0/O2 夹具在旧版复现相同拒绝，候选通过 44 组 Node 行为对照。
+  下一条 3779897 `LiveCapsuleListMiddleHoleAnimVm` 仍在方法 3781306 拒绝。
+- [分类扫描](../../../artifacts/build/formmodel/scan.log)复核三个目录的 1,752 个文件，
+  全部复用既有分类。仓内 177 动态、1 校验失败、0 静态。外部 1,063 动态和 511 静态。
+  每个清单条目的相对路径已与实际文件核对。未移动样本，未跑全量反编译。
+  [AGENTS.md](../../../AGENTS.md)统一了临时存储交接、整进程内存限制及输入快照的规则。
+
 ## 启动器 · 带访问器的对象实参（2026-12-03）
 
 - 按启动器 record 顺序复核。3210827 `RdbTaskPool` 已完整恢复。下一条失败
