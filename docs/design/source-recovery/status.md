@@ -5,6 +5,32 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内第 20 个动态 ABC · 完成条件实参的构造臂（2026-12-04）
+
+- `3227210/h39` 完整恢复。对象的构造域沿用原 Phi 输入和入边作为终点。
+  内层成员引用仍保留原有证明。整臂复验以同一用途和包含它的原始调用
+  校验依赖。 [共性审计](shape-restrictions-audit.md#2026-12-04-捕获值参与构造的对象作为条件实参)。
+- [6 项定向 CTest](../../../artifacts/decompile/repo-order-after-ease-function/h39-final-ctest.log)
+  全通过。新增 1,040 组 SDK O0/O2 Node 行为对照。更广的
+  `nested_literal_call_reference_source_test` 在候选与父版均于
+  `staged-copy-different-catch-state-O0` 的状态断言失败，独立新套件
+  完成了本次改动的运行验证。
+  [父版实测](../../../artifacts/decompile/repo-order-after-ease-function/h39-base-nested-test.log)。
+- [8 worker 整文件](../../../artifacts/decompile/repo-order-after-ease-function/h39-compare-17d18368edaa52caed0653505387e5c2.log)
+  的 3,205 条记录现为 3,080 完整、125 仅结构、0 拒绝。125 条仅结构记录
+  的元数据均无方法。此前 3,079 份源码及位置映射、全部声明和元数据逐字节一致。
+  墙钟 7.132 → 7.064 秒，峰值 RSS 196,083,712 → 191,643,648 字节。
+  源码投影 105,555 → 105,635，关闭求解 490 和完成端口求解 40 次一致。
+- [8 worker modules.abc 复测](../../../artifacts/decompile/pldevent-modules-parity/h39-quiet-compare-modules.log)
+  的 13,965 份源码及位置映射、全部声明和元数据逐字节一致。源码投影
+  618,532、关闭求解 6,235、完成端口求解 488 次一致。首轮 62.997 秒，
+  独立复测 55.596 秒，峰值 RSS 593,985,536 字节，父版记录为 53.173 秒。
+  [首轮证据](../../../artifacts/decompile/repo-order-after-ease-function/h39-compare-modules.log)。
+- [后续顺序复核](../../../artifacts/decompile/repo-order-after-ease-function/h39-next.log)
+  的第 21 和 22 个动态 ABC 均无拒绝。第 23 个有 1,658 完整、17 仅结构、
+  6 拒绝。下一条为 `259481/PabServiceImpl`，方法 `259888` 在 PC 623
+  拒绝恢复保存的成员引用。
+
 ## 仓内第 20 个动态 ABC · switch 后的实参选值（2026-12-04）
 
 - `2311283/y24` 和 `2700482/v96` 完整恢复。若另一个二路选值属于已查找
