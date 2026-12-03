@@ -378,21 +378,23 @@ bool PhaseCorridors::SameDispatch(OpId producer, OpId consumer) const {
   const auto* second = Exit(consumer);
   return first && second && first->handler == second->handler;
 }
-bool PhaseCorridors::SameCatch(OpId producer, OpId consumer) {
+bool PhaseCorridors::SameCatch(OpId producer, OpId consumer, ExceptionStageDomain phi_staging) {
   producer = EvaluationThrowSite(plan_, producer); consumer = EvaluationThrowSite(plan_, consumer);
   // A consumer that cannot throw has no dispatch of its own. When its value
   // flows only into a phi (a selection-arm value), it is its own execution
-  // root: no later root can carry the catch evidence. Moving the producer's
-  // throw to that point keeps its dispatch exactly when the throw needs no
-  // catch staging and both lie, in order, in one no-copy fallthrough corridor
-  // (single entry, no copy edge between). Pure intermediates keep the rule
-  // that evidence comes from their eventual execution root.
+  // root: no later root can carry the catch evidence. The original throw
+  // must reach that operand in one copy-free corridor. In the uniform
+  // domain, a certified Phi input can own the Before save. Exception copy
+  // emission checks dispatch, snapshot equality and value availability for
+  // the final expression owner.
   if (Exit(producer) && !Exit(consumer) && plan_.exceptions &&
       !EvaluationMayThrow(graph_, plan_, consumer) && PhiRoot(consumer)) {
     const auto& start = positions_[graph_.ops[producer.value].block.value];
     const auto& end = positions_[graph_.ops[consumer.value].block.value];
     return start.Indexed() && start.head == end.head && start.order < end.order &&
-        start.copies == end.copies && !HasCatchCopies(producer);
+        start.copies == end.copies && (!HasCatchCopies(producer) ||
+            (phi_staging == ExceptionStageDomain::kUniform &&
+             plan_.operations[consumer.value].kind == EvaluationKind::kPhiInput));
   }
   if (!SameDispatch(producer, consumer)) return false;
   if (!snapshots_.empty()) return snapshots_[producer.value] == snapshots_[consumer.value];

@@ -86,7 +86,8 @@ class PhaseCorridors {
   // The caller must preserve one assignment plus all subsequent binding reads.
   [[nodiscard]] std::optional<bool> SavedSemantics(analysis::OpId, analysis::OpId,
       analysis::UseId, const PhaseSnapshotReads&) const;
-  bool SameCatch(analysis::OpId producer, analysis::OpId root);
+  bool SameCatch(analysis::OpId producer, analysis::OpId root,
+      ExceptionStageDomain phi_staging = ExceptionStageDomain::kOriginal);
   // Compare selected dispatch of original throw events, including uncaught exits.
   bool SameDispatch(analysis::OpId producer, analysis::OpId root) const;
   bool HasLocalHandler(analysis::OpId op) const {
