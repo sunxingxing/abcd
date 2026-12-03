@@ -403,6 +403,30 @@
    [两档原始拒绝](../../../artifacts/decompile/external-next-edc5cc91/sdk-capture-composition.json) ·
    [实样与相邻包](../../../artifacts/decompile/external-next-edc5cc91/checked-fold/summary.json)
 
+## 2026-12-04 对象的数据项和访问器
+
+1. **共性。** `4440360/4440552` 和三类 SDK O0/O2 夹具都在同一对象的数据
+   字段先于访问器安装时触发 `ClassDefinitionError::kFlow`。失败来自成员的闭合
+   效果链。对象没有从数据定义前逃逸，常规属性写入也有独立字面量证据。
+2. **等价场景与反例。** 字段可给出先前求出的值、临时空对象、独占的函数或带
+   效果的 RHS。getter/setter 可与字段交错，字段可覆盖访问器。含 `try/catch`
+   的数据项保留原异常对象、失败后的求值截断和原 handler。发布前观察对象或
+   不属于字面量的干预效果仍拒绝。内层对象自身含字段写入时，两档仍因接收者
+   不同而拒绝。要覆盖该场景，成员阶段还需复用字面量对内层对象的归属和结束事件。
+3. **准入。** 数据定义必须以同一分配的值为接收者。进入该区间的 RHS 效果沿
+   原链只有一个私有消费者。普通数据项保留在字面量计划中，描述符事件按已证
+   安装位置合并；原先的键插入顺序和同键覆盖都要独立复验。访问器空种子可以
+   省掉时优先按原具体事件顺序发布。源码校验继续检查效果、属性位置、子函数
+   以及异常作用域。
+4. **归属与成本。** 复用 `EffectOrder` 的已存前驱和分配对象的现有 copy-use
+   遍历。对象成员证明只记录参与其区间的命名数据定义，字面量持有操作数，
+   描述符事件持有键和属性顺序。只从现有成员站点追溯，一条跨越事件至多加入
+   一次，无新拓扑或求解。沿用描述符顺序的规模回归，覆盖 200、201、400、800。
+   [首拒同因夹具](../../../artifacts/decompile/bez-ordered/sdk-roundtrip.log) ·
+   [原始失败指令](../../../artifacts/decompile/class-key-order/bez-4440552-insns.jsonl) ·
+   [嵌套与异常](../../../artifacts/decompile/bez-ordered/combined-cases.log) ·
+   [固定测试](../../../tests/integration/entry_object_accessors.mjs)。
+
 ## 2026-12-04 Ark 计算类键时序
 
 1. **共性。** 启动器 `4385977/4386213` 与独立编译的动态继承加静态访问器夹具

@@ -88,11 +88,17 @@ enum class DefinitionReceiver : std::uint8_t { kClass, kObject };
 FindMemberDefinitions(const analysis::ValueProgram&, DefinitionReceiver,
                       analysis::SemanticBudget = {}, EffectOrder* retained_order = nullptr);
 struct MemberDefinitionProjection {
+  struct DataDefinition {
+    analysis::OpId allocation, definition;
+    DefinitionOrder order;
+    bool operator==(const DataDefinition&) const = default;
+  };
   std::vector<std::optional<analysis::OpId>> owners;
   std::vector<analysis::OpId> prototypes;
   std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;
   std::vector<ClassKeyEvaluation> key_evaluations;
+  std::vector<DataDefinition> data_definitions;
 };
 // The verified installation carries the allocation as receiver or home
 // object. Even an owned operation's other operands may observe a value.

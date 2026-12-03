@@ -9,8 +9,12 @@ struct BufferPropertyIndex {
   std::uint32_t value;
   auto operator<=>(const BufferPropertyIndex&) const = default;
 };
+struct ObjectDataWrite {
+  analysis::OpId operation;
+  bool operator==(const ObjectDataWrite&) const = default;
+};
 using ObjectDescriptorValue =
-    std::variant<BufferPropertyIndex, MethodDefinition, AccessorDefinition>;
+    std::variant<BufferPropertyIndex, MethodDefinition, AccessorDefinition, ObjectDataWrite>;
 using ObjectDefinitionPosition =
     std::variant<BufferPropertyIndex, DefinitionOrder>;
 struct ObjectDescriptorUpdate {
