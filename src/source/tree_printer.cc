@@ -196,6 +196,8 @@ struct Statement {
   bool list_item = false;
 };
 struct EndStatement { StmtId id; };
+struct ArkAsyncIteratorBody { Statement body; };
+struct RestoreAsyncIterator { std::optional<std::size_t> owner; };
 // top: the piece fills a whole for/while slot (a full Expression context);
 // its own outer grouping is then redundant.
 struct LoopHeader { StmtId id; std::optional<StmtId> retained; bool discarded = false; bool top = false; };
@@ -250,7 +252,7 @@ struct EndGeneratorMethodBody {};
 struct ParameterCursor { std::uint32_t index; };
 struct EndParameter { std::uint32_t index; };
 using PrintAction = std::variant<TemplateStart, TemplateChunk, std::string_view, ExprId, EndExpression, ProjectedExpression, ProjectElidedOperands, ExpressionOperand, BooleanOperand, PostfixSpine, StagedMemberReference, NullishValue, NullishEffects, QuotedKey,
-    Statement, EndStatement, BlockCursor, Indent, PropertyKey, PrivateFieldName, SymbolName, ArgumentCursor, GuardedArguments, StagedOptionalArgument,
+    Statement, EndStatement, ArkAsyncIteratorBody, RestoreAsyncIterator, BlockCursor, Indent, PropertyKey, PrivateFieldName, SymbolName, ArgumentCursor, GuardedArguments, StagedOptionalArgument,
     ObjectCursor, ObjectRestCursor, ArrayRestCursor, ArrayPatternCursor, EndProperty, BeginFunction, EndFunction, BeginGeneratorMethodBody,
     BeginGeneratorContinuation, EndGeneratorMethodBody,
     ParameterCursor, EndParameter, SnapshotCursor, DerivedClassBody, ArrayArgumentCursor, LoopHeader, LoopHeaderCursor, ElideStatement, LoopBody, LoopTransitionEnd, LoopInitializerCursor, LoopDeclarationCursor, LoopKeyword, BlockBoundary>;
@@ -1525,7 +1527,13 @@ class TreePrinter {
     // YieldExpression is assignment-level (TreeExpressionPrecedence); the
     // enclosing operand context adds grouping where the grammar needs it.
     switch (node.form) {
-      case YieldForm::kDirect: Append("yield "); break;
+      case YieldForm::kDirect:
+        // TreeOperands checked a direct async-generator RETURN settlement.
+        // Ark leaves this iterator without closing it on a fulfilled injected
+        // return. The same native loop would close in ECMAScript.
+        if (ark_async_iterator_owner_ == current_) Result().arkts = true;
+        Append("yield ");
+        break;
       case YieldForm::kDelegate: Append("yield* "); break;
     }
     Push(ExpressionOperand{node.operand, {ExpressionGrammar::kAssignmentValue}});
@@ -3396,6 +3404,12 @@ class TreePrinter {
     Push(Statement{node.body, at.depth}); Push(std::string_view(") "));
     Push(ExpressionOperand{node.object, {ExpressionGrammar::kExpression}});
   }
+  void Run(ArkAsyncIteratorBody iterator) {
+    Push(RestoreAsyncIterator{ark_async_iterator_owner_});
+    ark_async_iterator_owner_ = current_;
+    Push(iterator.body);
+  }
+  void Run(RestoreAsyncIterator restore) { ark_async_iterator_owner_ = restore.owner; }
   void StatementNode(ForOfStmt node, Statement at) {
     if (node.binding != ForOfBinding::kAssignment) throw Error::kUnsupportedContext;
     if (node.lowering == ForOfLowering::kArkInlineClose) Result().arkts = true;
@@ -3409,7 +3423,14 @@ class TreePrinter {
     Name(node.target);
     if (grouped) Append(")");
     Append(" of ");
-    Push(Statement{node.body, at.depth}); Push(std::string_view(") "));
+    const Statement body{node.body, at.depth};
+    // The iterable expression precedes activation. A nested callable gets an
+    // independent owner even when printed by the same family printer.
+    if (node.mode == analysis::IteratorMode::kAsync &&
+        Tree().callable == CallableKind::kAsyncGenerator && Original())
+      Push(ArkAsyncIteratorBody{body});
+    else Push(body);
+    Push(std::string_view(") "));
     Push(ExpressionOperand{node.iterable, {ExpressionGrammar::kAssignmentValue}});
   }
   void StatementNode(LoopStmt node, Statement at) {
@@ -4074,6 +4095,7 @@ class TreePrinter {
   PrintedFunction result_;
   PrintedFamilyDraft draft_;
   std::size_t current_ = 0;
+  std::optional<std::size_t> ark_async_iterator_owner_;
   std::size_t depth_ = 0;
   std::size_t written_ = 0;
   bool generator_method_body_ = false;

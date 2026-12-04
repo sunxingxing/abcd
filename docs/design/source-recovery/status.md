@@ -5,6 +5,40 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态 ABC `46efcc39` · 按已证的迭代完成发布 ArkTS（2026-12-04）
+
+- `833676` 完整发布为 `common.ets`。`834686/stream2lines` 在已兑现的
+  注入 `.return()` 时直接完成，原 PC 652、664 不执行 PC 824 的迭代器
+  `return` getter。载荷拒绝仍经过原异常关闭，优先保留原抛值。该组合
+  的语义由固定 Ark 的 async generator 与 `for await` 实现。普通
+  ECMAScript 原生循环在这一可观察关闭上不同。
+- `TreeOperands` 核对每个可打印的直接 async yield 的实际等待、返回结算
+  和原操作。这些证书都直接完成且没有内联 RETURN 清理。`RecoveryFlow`
+  保留原 `ResumeReturn` 路由。打印器在原核验过的 async generator 的真实
+  异步迭代 body 中消费同一事实，只在当前 callable 的直接 yield 发布为
+  ArkTS。RHS 先于迭代，普通循环后续与嵌套 callable 各自独立。已有模块
+  发布器检查 ArkTS 的导入导出名字并选 `.ets`。未添加构图、数据流或后缀扫描。
+- 原样 `common.ets` 无源码替换，以固定 API24 `es2abc` 两档回编成功，产物
+  15,964 和 17,572 字节。使用其未改写的方法体接入日志和迭代器驱动，
+  Ark Previewer O0/O2 各 35 条与独立原语义轨迹一致。两档各五个已兑现
+  return 场景都未读关闭 getter，拒绝载荷仍读取 getter 且保留原异常。
+  这是目标方法的运行验证。完整应用模块的外部依赖未加载。
+- 新增正式 SDK 回归验证循环内 yield 发布 `.ets` 并在 O0/O2 原样回编，
+  yield 在迭代后、嵌套 async callable 内以及迭代 RHS 的三个形态仍
+  `.mjs`，实际 Node 回调对象保持身份。五项定向 CTest 通过。
+- 相对 `8ef74a3ed` 的相同 8 worker 整包，只有 833676 状态变化。6,015 份
+  既有产物逐字节一致，新增 `common.ets` 和两份位置表。共 1,170 完整、
+  3 拒绝、81 仅结构。峰值 RSS 250,429,440 → 255,557,632 字节。关闭、
+  端口及效果次序求解次数不变，图投影 +112 和绑定准备 +40 均逐项对齐
+  833676 从拒绝进入既有发布路径的增量，其他记录相同。
+  [整包产物和计数](../../../artifacts/decompile/worker-46efcc39-ark-dialect-whole/comparison.json) ·
+  [按记录归因](../../../artifacts/decompile/worker-46efcc39-ark-dialect-attribution/comparison.json) ·
+  [整记录原样回编](../../../artifacts/decompile/worker-46efcc39-ark-dialect-compile/summary.json) ·
+  [正式输出与原位置](../../../artifacts/decompile/worker-46efcc39-ark-dialect-output/positions.json) ·
+  [实际方法体 Ark 轨迹](../../../artifacts/decompile/worker-46efcc39-ark-dialect-runtime/summary.json) ·
+  [作用域近邻](../../../artifacts/decompile/worker-46efcc39-ark-dialect-nested/summary.json) ·
+  [通用性复核](shape-restrictions-audit.md#ark-async-iterator-resumereturn-destination-2026-12-04)。
+
 ## 仓内动态 ABC `46efcc39` · 保留 yield 的共享 NEXT（2026-12-04）
 
 - `833676/common.mjs` 的 `834686/stream2lines` 通过原 PC 969 的普通分支。

@@ -96,7 +96,6 @@ struct Context {
   FlowLoopContext loop_scope=UnmodeledScope{};
   ExpressionRole expression_role=ExpressionRole::kValue;
   std::optional<StmtId> iteration;
-  bool enclosing_async_iteration=false;
   // Return/jump cleanup and the route to the nearest catch are distinct.
   // A protected body reaches its own catch before any enclosing finally.
   std::optional<Point> throw_cleanup;
@@ -2056,15 +2055,7 @@ class FlowBuilder {
         projection_.evaluations[at.id.value]!=ExpressionEvaluation::kInert &&
         !projection_.normal_stores[at.id.value])Link(effect,context.thrown,suspension?FlowCompletion::kResumeThrow:FlowCompletion::kThrow);
     if(suspension)events_[effect.value].kind=FlowEventKind::kSuspend;
-    if (const auto* yielded = std::get_if<YieldExpr>(&node)) {
-      // TreeOperands matches the direct async yield to its checked original
-      // RETURN settlement with no cleanup. An enclosing native for-await loop
-      // would close on the same injected return in ECMAScript.
-      RequireTree(!result_.original || !context.enclosing_async_iteration ||
-          tree_.callable != CallableKind::kAsyncGenerator || yielded->form != YieldForm::kDirect,
-          Error::kUnsupportedSyntax);
-      Abrupt(effect,terminal_,context,FlowCompletion::kResumeReturn);
-    }
+    if(std::holds_alternative<YieldExpr>(node))Abrupt(effect,terminal_,context,FlowCompletion::kResumeReturn);
     // References retain input values once. GetValue precedes call arguments;
     // PutValue follows RHS writes. Receiver/key failures cannot publish access.
     // All motion/liveness/trial consumers see these same phase edges.
@@ -2408,7 +2399,6 @@ class FlowBuilder {
         Link(ports[static_cast<std::size_t>(ForOfEventKind::kValueRead)].commit,write);Link(done,context.next,FlowCompletion::kTaken);Link(done,value,FlowCompletion::kNotTaken);
         repeats_[at.id.value]=next;exits_[at.id.value]=context.next;
         auto body_context=context.Child(next,at.id,FlowStatementRetention::kRequired);body_context.thrown=thrown;body_context.iteration=at.id;
-        body_context.enclosing_async_iteration |= node.mode == analysis::IteratorMode::kAsync;
         RequireTree(!context.finalizer && (!context.iteration ||
             result_.original->iterations->view.completion_ports),Error::kUnsupportedSyntax);
         const auto body=Stmt(node.body,body_context);Link(commit,body);

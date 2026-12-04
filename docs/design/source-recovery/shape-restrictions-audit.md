@@ -1,5 +1,29 @@
 # 按用户要求进行的恢复条件审计
 
+## Ark async iterator ResumeReturn destination (2026-12-04)
+
+1. **共因。** `stream2lines` 及独立通过同一异步协议的 O2 形态都在执行
+   `for await` 的 body 内直接挂起 yield。其原 RETURN 结算绕过活动的迭代器
+   关闭；打印为 ECMAScript 会新增 getter、调用和可能的异常。去掉守门版本
+   的确曾错误发布 `.mjs`，独立运行呈现六种差异。
+2. **近邻。** 独立短循环与有活外层值的循环、循环体中的普通 `for` 和
+   真实嵌套组合均回编。反向验证迭代 RHS 的 yield、迭代后的 yield 和在
+   活动迭代内构造的独立同步／异步 generator，它们仍采用原 `.mjs` 路由。
+   足额版的显式可移植迭代需要可信调用及获取能力，作为后续扩展。
+3. **适用条件。** 必须已通过 `TreeOperands`，同一原 async yield 的
+   `YieldExecution`、两次等待、直接 RETURN 协议及无原内联返回清理均已
+   检查。打印到相同 callable 原生异步循环的 body 才使用 Ark 方言。挂起
+   的 fulfilled return 跳过关闭；注入 throw 和 rejected return 保留原异常
+   关闭。生成的模块仍需通过现有 ArkTS 可表示名与目标语法检查。
+4. **所有者。** 原协程协议由 `ReadAsyncGeneratorYield` 检查，`TreeOperands`
+   把保留的操作与实际 YieldExpr 对应；现有 `ResumeReturn` 表示原边，
+   `TreePrinter` 重用自身按 callable 调度的实际 body，记录对应目的地方言。
+   不复制包含关系，按原动作栈进入、退出，并让已有 record 发布器核验扩展名
+   与模块名。同步委托已走独立解释路径，异步委托没有本证书。
+   [真实 `.ets` 与 Ark 轨迹](../../../artifacts/decompile/worker-46efcc39-ark-dialect-runtime/summary.json) ·
+   [正式源码回归](../../../tests/integration/async_generator_initial_resume.mjs) ·
+   [编译与发布差异](../../../artifacts/decompile/worker-46efcc39-ark-dialect-compile/summary.json)。
+
 ## Shared async yield NEXT (2026-12-04)
 
 1. **共因。** 真实 PC 969 与四个独立 O2 形态的普通边本可以进入
