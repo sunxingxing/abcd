@@ -151,6 +151,26 @@ ValueProgram CyclicStaged(std::uint32_t fields, bool unfinished = false, bool re
   g.blocks.insert(g.blocks.begin(), {{0}, 0, {0}, 1});
   return std::move(g);
 }
+ValueProgram AbandonedConstruction(std::uint32_t fields, bool expose) {
+  Fixture fixture;
+  auto& graph = fixture.graph;
+  graph = CyclicStaged(fields, true);
+  const auto loop = static_cast<std::uint32_t>(graph.blocks.size());
+  graph.edges[graph.blocks[1].first_edge.value + 1].target = {loop};
+  const auto branch = static_cast<std::uint32_t>(graph.ops.size());
+  const auto edge = static_cast<std::uint32_t>(graph.edges.size());
+  fixture.Add(ValueBranch{UnaryOperator::kToBoolean}, false, {{OperandRole::kCondition, ValueId{0}}});
+  graph.ops.back().block = {loop};
+  graph.ops.back().order = 0;
+  graph.blocks.push_back({{branch}, 1, {edge}, 2});
+  graph.edges.push_back({{loop}, {loop}, FlowEdgeKind::kTaken, 0});
+  graph.edges.push_back({{loop}, {loop + 1}, FlowEdgeKind::kFallthrough, 1});
+  fixture.Add(ValueReturn{}, false, {{OperandRole::kReturnValue, ValueId{expose ? 1U : 0U}}});
+  graph.ops.back().block = {loop + 1};
+  graph.ops.back().order = 0;
+  graph.blocks.push_back({{branch + 1}, 1, {edge + 2}, 0});
+  return std::move(graph);
+}
 void StagedActivations() {
   for (const auto fields : {1U, 200U, 201U, 400U, 800U}) {
     auto graph = CyclicStaged(fields);
@@ -178,6 +198,15 @@ void StagedActivations() {
       Check(std::holds_alternative<LiteralError>(VerifyLiteralPlan(changed, plan, {}, {}, {}, {}, nullptr, &rejected)));
       Check(rejected.check == EvaluationInputCheck::kLiteralStagedAcyclic);
     }
+    const auto abandoned = AbandonedConstruction(fields, false);
+    Check(std::holds_alternative<ValueFlowProof>(VerifyValueFlow(abandoned)));
+    const auto staged = BuildLiteralPlan(abandoned);
+    Check(std::holds_alternative<LiteralPlan>(staged));
+    Check(std::holds_alternative<std::uint64_t>(VerifyLiteralPlan(abandoned, std::get<LiteralPlan>(staged))));
+    EvaluationInputSite abandoned_escape;
+    Check(std::get<LiteralError>(VerifyLiteralPlan(AbandonedConstruction(fields, true),
+        std::get<LiteralPlan>(staged), {}, {}, {}, {}, nullptr, &abandoned_escape)) == LiteralError::kObserved);
+    Check(abandoned_escape.check == EvaluationInputCheck::kLiteralStagedStorage);
     auto exposed = graph;
     exposed.uses[exposed.ops[2].first_use.value].operand = ValueId{1};
     for (auto& value : exposed.values) value.first_use.reset();
