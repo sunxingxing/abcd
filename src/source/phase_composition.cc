@@ -999,12 +999,16 @@ class Composition {
     // same use preserves one evaluation and its original event boundaries.
     const auto* literal = LiteralAtom(producer);
     if (literal && literal->input == input) return false;
-    // The same publication can seal the callee after the ordinary root was
-    // composed. Replay only that root's actual member lookup, without
-    // inheriting permission to consume a nested Reference or a cut prefix.
-    return !direct_reference || graph_.ops[direct_reference->value].first_use != input ||
-        MemberProperty(graph_, plan_, *direct_reference) != producer ||
-        !MemberReferenceInline(graph_, plan_, *direct_reference, producer);
+    // Selection publication can seal the callee and earlier arguments after
+    // the ordinary call was composed. Replay its exact sealed input only
+    // at the complete call, leaving nested References and cuts independent.
+    if (!direct_reference || !input) return true;
+    const auto property = MemberProperty(graph_, plan_, *direct_reference);
+    if (!property || !MemberReferenceInline(graph_, plan_, *direct_reference, *property)) return true;
+    if (graph_.ops[direct_reference->value].first_use == input) return *property != producer;
+    const auto& occurrence = graph_.uses[input->value];
+    const auto* call = std::get_if<OpId>(&occurrence.owner);
+    return !call || *call != *direct_reference || occurrence.role != OperandRole::kArgument;
   }
   bool Transport(OpId producer) const {
     return producer.value < plan_.phase_transports.size() && plan_.phase_transports[producer.value];
