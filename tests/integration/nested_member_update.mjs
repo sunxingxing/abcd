@@ -11,6 +11,15 @@ const cases = {
   selectedAfterUpdate: 'export function run(receiver, choose, arm) { return receiver.action(receiver.value++, choose() ? arm(1) : arm(0)); }',
   selectedBetweenUpdates: 'export function run(receiver, choose, arm, other) { return receiver.action(receiver.value++, choose() ? arm(1) : arm(0), --other.value); }',
   selectedBeforeUpdate: 'export function run(receiver, choose, arm) { return receiver.action(choose() ? arm(1) : arm(0), ++receiver.value); }',
+  capturedBase: `export function run(receiver, branch, report) {
+    return async () => {
+      try {
+        await receiver.before();
+        if (branch) receiver.action("value", ++receiver.counter.value);
+        receiver.end();
+      } catch (error) { report(error); }
+    };
+  }`,
   captured: 'export function run(receiver) { return async function run(factor) { await receiver.action(++receiver.value * factor); }; }',
   postfix: 'export async function run(receiver, counter, factor) { await receiver.action(counter.value++ * factor); }',
   live: 'export let shared; export function set(v) { shared = v; } export async function run(factor) { await shared.action(++shared.value * factor); }',
@@ -42,6 +51,18 @@ async function observe(module, name, value, fault, branch) {
   const receiver = counter('original', {});
   const alternate = counter('alternate', {});
   const sink = function (...args) { event('invoke', this === receiver, args); };
+  const nested = counter('nested', {});
+  Object.defineProperties(receiver, {
+    counter: {get() {
+      event('base', this === receiver);
+      if (fault === 'reassign') Object.defineProperty(receiver, 'action', {
+        value: () => event('replacement'), configurable: true,
+      });
+      return nested;
+    }},
+    before: {value() { event('before', this === receiver); }},
+    end: {value() { event('end', this === receiver); }},
+  });
   Object.defineProperty(receiver, 'action', { configurable: true, get() {
     event('callee', this === receiver);
     if (fault === 'reassign' && name === 'live') module.set(alternate);
@@ -56,7 +77,9 @@ async function observe(module, name, value, fault, branch) {
       const arm = ordinal => { event('arm', ordinal); return ordinal; };
       return {events, outcome: module.run(receiver, choose, arm, alternate)};
     }
-    if (name === 'captured') pending = module.run(receiver)(factor);
+    if (name === 'capturedBase') {
+      pending = module.run(receiver, branch, failure => events.push(['catch', failure === error]))();
+    } else if (name === 'captured') pending = module.run(receiver)(factor);
     else if (name === 'live') { module.set(receiver); pending = module.run(factor); }
     else pending = module.run(receiver, receiver, factor, caught);
   } catch (failure) { return {events, synchronous: failure === error}; }
@@ -98,10 +121,20 @@ try {
       const recovered = await import(pathToFileURL(file));
       for (const value of inputs) {
         const selected = name.startsWith('selected');
-        for (const fault of selected ? [...faults, 'choose', 'arm'] : faults) {
-          for (const branch of selected ? [false, true] : [true]) {
-            assert.deepEqual(await observe(recovered, name, value, fault, branch),
-              await observe(original, name, value, fault, branch), `${label}/${String(value)}/${fault}/${branch}`);
+        const capturedBase = name === 'capturedBase';
+        const failures = selected ? [...faults, 'choose', 'arm'] :
+          capturedBase ? [...faults, 'before', 'base', 'end'] : faults;
+        for (const fault of failures) {
+          for (const branch of selected || capturedBase ? [false, true] : [true]) {
+            const actual = await observe(recovered, name, value, fault, branch);
+            assert.deepEqual(actual, await observe(original, name, value, fault, branch),
+              `${label}/${String(value)}/${fault}/${branch}`);
+            if (capturedBase && branch && fault === 'normal') {
+              const result = typeof value === 'bigint' ? value + 1n : Number(value) + 1;
+              assert.deepEqual(actual.events.map(([event]) => event),
+                ['before', 'callee', 'base', 'get', 'convert', 'set', 'invoke', 'end']);
+              assert.deepEqual(actual.events[6], ['invoke', true, ['value', result]]);
+            }
             comparisons++;
           }
         }
