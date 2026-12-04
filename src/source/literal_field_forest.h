@@ -1,5 +1,6 @@
 #ifndef ABCD_SOURCE_LITERAL_FIELD_FOREST_H_
 #define ABCD_SOURCE_LITERAL_FIELD_FOREST_H_
+#include <algorithm>
 #include "evaluation_plan.h"
 #include "tree_checks.h"
 namespace abcd::source {
@@ -24,6 +25,22 @@ inline bool EagerCallArgument(const analysis::ValueOp& operation, const analysis
       use.role == analysis::OperandRole::kArgument;
 }
 bool NormalLiteralPrefixField(const analysis::ValueOp&);
+void IndexLiteralFieldSelections(LiteralFields&, TreeCheckBudget&);
+void VerifyLiteralFieldSelectionIndex(const LiteralFields&, TreeCheckBudget&);
+inline std::span<const LiteralFieldSelection> LiteralSelectionsForField(const EvaluationPlan& plan, analysis::OpId field) {
+  const auto& rows = plan.literal_fields.selections;
+  const auto range = std::ranges::equal_range(rows, field, {}, &LiteralFieldSelection::field);
+  return {range.begin(), range.end()};
+}
+inline const DiscardedSelection* FindLiteralFieldSelection(const EvaluationPlan& plan, analysis::OpId branch) {
+  const auto& fields = plan.literal_fields;
+  const auto key = [&](std::size_t index) { return fields.selections[index].selection.branch; };
+  const auto found = std::ranges::lower_bound(fields.branches, branch, {}, key);
+  return found != fields.branches.end() && key(*found) == branch ? &fields.selections[*found].selection : nullptr;
+}
+inline bool LiteralSelectionRoot(const EvaluationPlan& plan, analysis::OpId id) {
+  return std::ranges::binary_search(plan.literal_fields.selection_roots, id);
+}
 struct NormalLiteralReplay {
   std::vector<std::optional<analysis::OpId>> next, previous_field;
 };

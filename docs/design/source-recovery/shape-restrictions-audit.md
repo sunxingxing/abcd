@@ -12438,3 +12438,26 @@ TDZ 行为或 marker 在下一次浅帧异常前已经复位。真实样例及
 [SDK 行为测试](../../../tests/integration/phase_selection_catch.mjs) ·
 [旧版行为反例](../../../artifacts/decompile/main-device-helper-before-test/test.log) ·
 [真实记录的旧版拒绝](../../../artifacts/decompile/main-contacts-dao-cast-device-helper-selection-owner/trace.log)
+
+## 成员实参字段中的无结果分支（2026-12-05）
+
+1. `HistoricalListCard` 以前在成员调用的实参覆盖检查中拒绝。PC 240 的分支
+   没有可用于字段值的合流定义，原对象操作只覆盖 21 个操作中的 14 个。漏掉
+   的 7 个操作执行属性读取、布尔测试和条件比较，比较虽然没有后续读取，仍可
+   触发转换和异常。SDK O0/O2 复现，去掉丢弃的表达式后原路线可以完成。
+2. 定向夹具覆盖单臂、双臂、同一字段的连续选择、空路径、求值中替换成员，及
+   getter 和数值转换在不同次序抛错。阶段用例另覆盖拆块、反向块布局，以及
+   交换效果和伪造出口的负例。嵌套的无结果控制仍需要递归的表达式归属证明。
+   目前接入的是外层值选择的构造臂，纯无结果分支包围的调用仍需接入相同证明。
+3. 接纳使用原始普通控制的入口和出口。每个非空分支是一段已验证的原位置
+   表达式序列，公共延续没有未处理的合流写入。实际字段的储值位置须能承载
+   这些求值，按原始区间完整复验。计算键转换、函数推断名称以及分相异常
+   路线继续由原有证明管理。
+4. `SelectionArmCoverage` 复用原控制、入边与已验证的表达式所有权。构造依赖
+   验证字段及分支各子树互不重叠、覆盖所有原操作。求值规划和复验检查原成员
+   读取、对象、字段、分支与调用的顺序。源码树复验继续分别核对原控制边、两臂
+   和字段实际表达式。没有修改 CFG 或 SSA，也没有把无值分支伪装成合流值。
+
+[真实记录](../../../artifacts/decompile/main-contacts-dao-historical-discarded-field-final/result/manifest.json) ·
+[行为夹具](../../../tests/integration/discarded_field_selection.mjs) ·
+[原始缺失事件](../../../artifacts/decompile/main-contacts-dao-cast-historical-list-arm-owners/trace.log)

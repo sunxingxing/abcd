@@ -1,10 +1,12 @@
 #ifndef ABCD_SOURCE_LOGICAL_REGIONS_H_
 #define ABCD_SOURCE_LOGICAL_REGIONS_H_
+#include <array>
 #include "condition_prefix.h"
 
 #include "control_plan.h"
 #include "joint_selection_use.h"
 #include "abcd/source/source_tree.h"
+#include "literal_field_types.h"
 #include "truth_domains.h"
 
 namespace abcd::source {
@@ -65,6 +67,7 @@ struct SelectionConstructionArm {
   analysis::UseId input;
   analysis::EdgeId entry, exit;
 };
+std::size_t DiscardedSelectionsBytes(const std::vector<DiscardedSelection>&, TreeCheckBudget&);
 struct SelectionRegion {
   TreeLogical operation;
   analysis::OpId boolean;
@@ -172,7 +175,8 @@ inline bool IsSelectionConstant(const analysis::ValueProgram& graph, analysis::O
     // False: discovery without the plan's committed joint proofs (the
     // proposal search itself, identical before and after commitment).
     bool committed_joints = true,
-    ConstructionArmDiscovery constructions = ConstructionArmDiscovery::kPublished);
+    ConstructionArmDiscovery constructions = ConstructionArmDiscovery::kPublished,
+    std::vector<DiscardedSelection>* discarded = nullptr);
 // Project only branch-owned pure truth equations testing the exact retained
 // SSA value. Copies/aliases, unary composition and predicate polarity share
 // one indexed proof; VM numeric predicates require a Boolean input.

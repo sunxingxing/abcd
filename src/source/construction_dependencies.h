@@ -27,6 +27,8 @@ class ConstructionDependencies {
   // The group includes same-Phi descendants whose own branch may be absent
   // from the enclosing Reference route.
   [[nodiscard]] std::span<const Arm> CoveredArms(const SelectionRegion&) const;
+  [[nodiscard]] std::span<const Arm> CandidateArms(const SelectionRegion&) const;
+  [[nodiscard]] bool Covers(const Arm&, std::span<const DiscardedSelection* const> effects) const;
   void Refresh(analysis::OpId);
   void Refresh(analysis::ValueId);
  private:

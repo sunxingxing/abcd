@@ -288,6 +288,49 @@ struct ConstructionDependencies::Impl {
         *owned.first >= range.begin && *owned.last < range.end &&
         owned.count == prefix[range.end] - prefix[range.begin];
   }
+  bool Covers(const ConstructionDependencies::Arm& arm,
+              std::span<const DiscardedSelection* const> effects) const {
+    if (effects.empty()) return CoversArm(*arm.selection, *arm.construction);
+    const auto entry = arm.construction->entry;
+    const auto start = graph.edges[entry.value].target;
+    const auto scope = dominators.nodes[start.value];
+    if (!scope.begin || !OwnsSelectionArmEntries(graph, entry, incoming[start.value], arm.selection->conditions, budget))
+      return false;
+    std::size_t count = 1 + effects.size();
+    for (const auto* effect : effects) for (const auto& path : effect->arms) {
+      budget.Step(); count += path.roots.size();
+    }
+    const auto before = budget.ActiveBytes();
+    bool covered = false;
+    {
+      std::vector<OpId> roots;
+      budget.Array(roots, count);
+      std::size_t at = 0;
+      roots[at++] = arm.construction->producer;
+      for (const auto* effect : effects) {
+        budget.Step(); roots[at++] = effect->branch;
+        for (const auto& path : effect->arms) for (const auto root : path.roots) {
+          budget.Step(); roots[at++] = root;
+        }
+      }
+      std::sort(roots.begin(), roots.end(), [&](OpId first, OpId second) {
+        budget.Step(); return begin[first.value] < begin[second.value];
+      });
+      auto remaining = prefix[scope.end] - prefix[scope.begin];
+      std::size_t previous = 0;
+      covered = std::ranges::all_of(roots, [&](OpId root) {
+        budget.Step(); const auto& owned = events[root.value];
+        if (begin[root.value] < previous || owned.count > remaining ||
+            (owned.count && (!owned.first || !owned.last || *owned.first < scope.begin || *owned.last >= scope.end)))
+          return false;
+        previous = end[root.value];
+        remaining -= owned.count;
+        return true;
+      }) && remaining == 0;
+    }
+    budget.Release(budget.ActiveBytes() - before);
+    return covered;
+  }
   void IndexConstructionGroups(std::span<const SelectionRegion> regions) {
     budget.Array(groups, regions.size());
     budget.Array(group_for_branch, graph.ops.size());
@@ -347,6 +390,11 @@ struct ConstructionDependencies::Impl {
     if (!group.covered) return {};
     return std::span(required_arms).subspan(group.first, group.count);
   }
+  std::span<const ConstructionDependencies::Arm> CandidateArms(const SelectionRegion& region) const {
+    budget.Step();
+    const auto& group = groups[group_for_branch[region.branch.value]];
+    return std::span(required_arms).subspan(group.first, group.count);
+  }
 };
 ConstructionDependencies::ConstructionDependencies(const ValueProgram& graph, const EvaluationPlan& plan,
     std::span<const SelectionRegion> regions, const ClosedPureOperands& closed, TreeCheckBudget& budget,
@@ -361,6 +409,12 @@ bool ConstructionDependencies::Ready(const SelectionRegion& region) const { retu
 bool ConstructionDependencies::Ready(const Arm& arm) const { return impl_->Ready(arm); }
 std::span<const ConstructionDependencies::Arm> ConstructionDependencies::CoveredArms(const SelectionRegion& region) const {
   return impl_->CoveredArms(region);
+}
+std::span<const ConstructionDependencies::Arm> ConstructionDependencies::CandidateArms(const SelectionRegion& region) const {
+  return impl_->CandidateArms(region);
+}
+bool ConstructionDependencies::Covers(const Arm& arm, std::span<const DiscardedSelection* const> effects) const {
+  return impl_->Covers(arm, effects);
 }
 void ConstructionDependencies::Refresh(OpId op) { impl_->Refresh(op.value); }
 void ConstructionDependencies::Refresh(ValueId value) { impl_->Refresh(impl_->graph.ops.size() + value.value); }

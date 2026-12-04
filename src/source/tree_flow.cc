@@ -871,7 +871,7 @@ class FlowCheck {
   bool OwnedExpressionPrefix(analysis::OpId id) const {
     // The operand certificates identify events checked inside their owning
     // expression. Their original operation placements remain available.
-    return LiteralFieldPrefix(evaluation_, id) || evaluation_.argument_prefixes.Owns(id) ||
+    return LiteralFieldPrefix(evaluation_, id) || LiteralSelectionRoot(evaluation_, id) || evaluation_.argument_prefixes.Owns(id) ||
         (!original_prefixes_.empty() && original_prefixes_[id.value]) ||
         (id.value < evaluation_.phase_prefixes.size() && evaluation_.phase_prefixes[id.value]);
   }
@@ -1524,26 +1524,84 @@ class FlowCheck {
         if (condition.shared_input) edges_->Select(*condition.shared_input, region.merged, target, left);
       }
     }
-    const auto anchors = [&](analysis::WorkBlockId id) {
-      const auto& block = graph_.blocks[id.value];
-      for (std::uint32_t j = 0; j < block.op_count; ++j) {
-        budget_.Step(); const auto at = block.first_op.value + j; const auto& op = graph_.ops[at];
-        if (op.life != analysis::ValueLife::kLive || !std::holds_alternative<analysis::ValueJump>(op.operation)) continue;
-        const auto* anchor = std::get_if<AnchorId>(&tree_.operations[*placements_[at]].node);
-        Require(anchor != nullptr, Error::kPlacement);
-        const auto* boundary = std::get_if<BlockBoundary>(&sequences_.Anchor(*anchor));
-        Require(boundary && boundary->block == parent && boundary->index == child, Error::kSequence);
-      }
-    };
     const auto path_anchors = [&](std::optional<ControlId> path, analysis::WorkBlockId terminal) {
-      if (!path) { anchors(terminal); return; }
+      if (!path) { SelectionAnchors(terminal, parent, child); return; }
       while (path) {
         budget_.Step(); const auto& part = control_.nodes[path->value];
-        anchors(SourceBlock(part)); path = part.next;
+        SelectionAnchors(SourceBlock(part), parent, child);
+        if (part.arms && !evaluation_.literal_fields.selections.empty()) {
+          const auto branch = DecisionPredicate(part);
+          if (const auto* effect = FindLiteralFieldSelection(evaluation_, branch))
+            DiscardedControl(*effect, part, parent, child);
+        }
+        path = part.next;
       }
     };
     if (region.keep) path_anchors(region.keep_path, *region.keep);
     if (region.evaluate) path_anchors(region.evaluate_path, *region.evaluate);
+  }
+  void SelectionAnchors(analysis::WorkBlockId id, StmtId parent, std::uint32_t child) {
+    const auto& block = graph_.blocks[id.value];
+    for (std::uint32_t j = 0; j < block.op_count; ++j) {
+      budget_.Step(); const auto at = block.first_op.value + j; const auto& op = graph_.ops[at];
+      if (op.life != analysis::ValueLife::kLive || !std::holds_alternative<analysis::ValueJump>(op.operation)) continue;
+      const auto* anchor = std::get_if<AnchorId>(&tree_.operations[*placements_[at]].node);
+      Require(anchor != nullptr, Error::kPlacement);
+      const auto* boundary = std::get_if<BlockBoundary>(&sequences_.Anchor(*anchor));
+      Require(boundary && boundary->block == parent && boundary->index == child, Error::kSequence);
+    }
+  }
+  void DiscardedControl(const DiscardedSelection& selection, const ControlNode& node, StmtId parent, std::uint32_t child) {
+    Require(node.arms && !node.decision && node.next && SourceBlock(control_.nodes[node.next->value]) == selection.join,
+        Error::kControl);
+    std::size_t index = 0;
+    for (auto at : {node.arms->taken, node.arms->fallthrough}) {
+      const auto& arm = selection.arms[index++];
+      auto edge = arm.entry;
+      for (;;) {
+        std::uint32_t empty = 0;
+        edges_->Consume(edge, BlockStmt{}, empty);
+        if (!at) break;
+        budget_.Step(); const auto& part = control_.nodes[at->value];
+        const auto block = SourceBlock(part);
+        const auto& row = graph_.blocks[block.value];
+        Require(!part.arms && !part.decision && graph_.edges[edge.value].target == block && row.edge_count == 1,
+            Error::kControl);
+        SelectionAnchors(block, parent, child);
+        edge = row.first_edge; at = part.next;
+      }
+      Require(edge == arm.exit, Error::kControl);
+    }
+    if (!node.arms->taken && node.arms->fallthrough)
+      flow_.branch_polarity[selection.branch.value] = BranchPolarity::kFallthrough;
+  }
+  void DiscardedFieldExpression(const DiscardedSelection& selection, ExprId expression) {
+    const auto& node = tree_.expressions[expression.value];
+    Require(node.origin.value == graph_.ops[selection.branch.value].origin.value, Error::kPlacement);
+    const bool reversed = flow_.branch_polarity[selection.branch.value] == BranchPolarity::kFallthrough;
+    const auto& yes = selection.arms[reversed ? 1 : 0].roots;
+    const auto& no = selection.arms[reversed ? 0 : 1].roots;
+    const auto condition = flow_.expressions[selection.branch.value];
+    const auto verify_arm = [&](std::span<const analysis::OpId> roots, ExprId at) {
+      Require(!roots.empty(), Error::kPlacement);
+      for (const auto root : roots.first(roots.size() - 1)) {
+        budget_.Step();
+        const auto* sequence = std::get_if<SequenceExpr>(&tree_.expressions[at.value].expression);
+        Require(sequence, Error::kSequence);
+        RootExpression(root, sequence->left); at = sequence->right;
+      }
+      RootExpression(roots.back(), at);
+    };
+    if (!yes.empty() && !no.empty()) {
+      const auto* conditional = std::get_if<ConditionalExpr>(&node.expression);
+      Require(conditional && condition == conditional->condition, Error::kPlacement);
+      verify_arm(yes, conditional->consequent); verify_arm(no, conditional->alternate);
+    } else {
+      const auto* logical = std::get_if<LogicalExpr>(&node.expression);
+      Require(logical && condition == logical->left && logical->operation == (yes.empty() ? TreeLogical::kOr : TreeLogical::kAnd),
+          Error::kPlacement);
+      verify_arm(yes.empty() ? std::span(no) : std::span(yes), logical->right);
+    }
   }
   void Try(analysis::TryId id, const BlockStmt& parent, std::uint32_t& child,
       std::size_t& pending) {
@@ -2137,8 +2195,10 @@ class FlowCheck {
             actual->value < syntax->properties.first + syntax->properties.count, Error::kPlacement);
         next = actual->value + 1;
         Require(tree_.properties[actual->value].origin.value == graph_.ops[id.value].origin.value, Error::kPlacement);
-        if(id.value<evaluation_.literal_fields.fields.size()) {
-          const auto range=evaluation_.literal_fields.fields[id.value];
+        const auto fields = LiteralSelectionsForField(evaluation_, id);
+        if(id.value<evaluation_.literal_fields.fields.size() || !fields.empty()) {
+          const auto range = id.value < evaluation_.literal_fields.fields.size() ?
+              evaluation_.literal_fields.fields[id.value] : LiteralFieldRange{};
           const auto property_value=tree_.properties[actual->value].value;
           const auto unstaged=StageValue(property_value);
           auto value=unstaged;
@@ -2156,7 +2216,15 @@ class FlowCheck {
             } else RootExpression(root,sequence->left);
             value=sequence->right;
           }
-          if(range.count) {
+          for (const auto& field : fields) {
+            budget_.Step();
+            const auto& node = tree_.expressions[value.value];
+            const auto* sequence = std::get_if<SequenceExpr>(&node.expression);
+            Require(sequence && node.origin.value == graph_.ops[id.value].origin.value, Error::kSequence);
+            DiscardedFieldExpression(field.selection, sequence->left);
+            value = sequence->right;
+          }
+          if(range.count || !fields.empty()) {
             // The prefix has its own verified operations. Consumers of the
             // field operand need the value it yields, preserving provenance.
             if(flow_.staged_values.empty())budget_.Array(flow_.staged_values,tree_.expressions.size());
@@ -2469,6 +2537,7 @@ class FlowCheck {
           if (op.life != analysis::ValueLife::kLive || RetainedArrayAllocation(evaluation_, id) ||
               RetainedArrayStatement(id, block, child) ||
               evaluation_.argument_prefixes.Owns(id) ||
+              LiteralSelectionRoot(evaluation_, id) ||
               (LiteralFieldPrefix(evaluation_, id) && !std::holds_alternative<analysis::ValueBranch>(op.operation)) ||
               (!original_prefixes_.empty() && original_prefixes_[id.value]) ||
               (id.value < evaluation_.phase_prefixes.size() && evaluation_.phase_prefixes[id.value]) ||
@@ -2505,6 +2574,10 @@ class FlowCheck {
           if (LiteralFieldPrefix(evaluation_,id) && std::holds_alternative<analysis::ValueBranch>(op.operation)) {
             Require(!logical_branches_.empty()&&logical_branches_[id.value]&&flow_.expressions[id.value],Error::kPlacement);
             LogicalAssignment(logicals_[*logical_branches_[id.value]],*flow_.expressions[id.value],region.block,child);continue;
+          }
+          if (const auto* selection = FindLiteralFieldSelection(evaluation_, id)) {
+            Require(flow_.expressions[id.value].has_value(), Error::kPlacement);
+            DiscardedControl(*selection, node, region.block, child); continue;
           }
           if(control_.switches && cursor->value<switch_entries_.size() && switch_entries_[cursor->value] && std::holds_alternative<analysis::ValueBranch>(op.operation)) {
             const auto r=*switch_entries_[cursor->value];Switch(r,region.block,child,pending);
@@ -2854,6 +2927,7 @@ class FlowCheck {
                  std::holds_alternative<StmtId>(placement)) {
         // Initializations own a declaration statement; updates own assignments.
       } else if (evaluation_.operations[i].kind == EvaluationKind::kLogicalValue ||
+          FindLiteralFieldSelection(evaluation_, {static_cast<std::uint32_t>(i)}) ||
           decision_branches_[i] ||
           (!logical_branches_.empty() && logical_branches_[i] &&
            (logicals_[*logical_branches_[i]].parent || logicals_[*logical_branches_[i]].prefix_parent))) {
