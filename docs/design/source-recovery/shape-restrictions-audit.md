@@ -1,5 +1,28 @@
 # 按用户要求进行的恢复条件审计
 
+## Forwarded phi snapshots after a Reference repair (2026-12-05)
+
+1. **共因。** `ForwardMsgHandler/2711470` 的第一个成员引用在已有暂存
+   别名方案下恢复，后续引用仍缺失。原 PC 1955 和 1989 共享派发，且暂存
+   槽的差异来自普通 Phi 与该值的纯复制。原先的候选只复用 catch 绑定，
+   两处仍得到不同的暂存签名。现有等价 Phi 方案使用同一根，两个签名相等。
+   [旧快照](../../../artifacts/decompile/main-contacts-dao-forward-catch-live/trace.log) ·
+   [等价快照](../../../artifacts/decompile/main-contacts-dao-forward-equivalent/trace.log)
+2. **近邻。** 现有的复制、Phi 输入和普通转抛测试覆盖分支转发、异值合流、
+   真实局部副本仍被读出，以及 async 和迭代器同一处理器中保留不同快照。
+   异值或额外观察会让等价或搬运证明失败。前一条多引用实包继续由原先的候选
+   恢复，产物逐字节相同。真实应用未做运行时对照，未用 SDK 夹具复现
+   这个实包的完整候选选择过程。
+   [等价及反例](../../../tests/unit/source/exception_copies_test.cc) ·
+   [定向测试](../../../artifacts/decompile/main-forward-release-verify/ctest.log)
+3. **适用条件。** 只在已恢复一处且仍缺一处必要成员引用、已有等价 Phi
+   候选且选择可用于表达式时试算。替代方案保留两处原调用与属性，且核对
+   方法全部必要引用。派发、值可用性、指令次序及异常暂存继续独立验证。
+4. **所有者。** 已有 Phi 身份与暂存分析证明等价，求值计划只选择经核对的
+   候选。原工作图和支配分析供所有候选共用。恢复仍不完整时，最多增加
+   一次等价绑定的求值试算，计入原剩余额度，候选逐一释放。
+   [发布验收](../../../artifacts/decompile/main-forward-release-verify/summary.json)
+
 ## Catch binding choice after a Reference repair (2026-12-05)
 
 1. **共因。** 原分相计划为第一处待恢复引用选择 catch 绑定策略。
