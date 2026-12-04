@@ -11434,6 +11434,23 @@ keys, optional reads of two changing inputs, and a late getter that
 must keep its read point. The original compare admits the O0 lowering;
 the O2 failure uses the same optional read and an exposed late save.
 
+### Operand elision and retained exception evidence (2026-12-05)
+
+An established short-circuit domain can exclude a source arm while a
+checked exception occurrence in that arm still needs its syntax owner.
+Reachability and ownership are independent. The operand-elision pass uses
+the current projection's physical evaluation demands and staged writes to
+decide whether a proposed drop removes one of those owners. It follows
+current replacements and reads the existing expression order, with no CFG
+copy or new reachability solve. The index is built only when there is an edit
+to check and a retained obligation to query. A disjoint subtree can still
+be removed. Changing the exception relation requires its own checked proof.
+
+The stage-retention test checks a physical save, result checkpoints, an
+unrelated subtree and a later replacement. A primitive transport is a
+terminal occurrence. The targeted record additionally exercises a
+definitely untaken async arm that owns a property action and catch saves.
+
 ### Forwarding an ordinary phi through a conditional join (2026-12-04)
 
 A conditional join can carry a newly computed expression and a second

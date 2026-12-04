@@ -866,24 +866,44 @@ class Initializers {
     const auto& flow=CurrentFlow();
     struct OperandElision { ExprId expression,value; };
     std::vector<OperandElision> proposed;budget_.Array(proposed,capacity);std::size_t count=0;
-    const RecoveryExpressionInput input{plan_,value_equations_,{}};
-    for(std::size_t i=0;i<tree_.expressions.size();++i) {
-      budget_.Step();if(plan_.replacements[i])continue;
-      const ExprId id{static_cast<std::uint32_t>(i)};
-      const auto equation=ProjectedRecoveryEquation(input,id);
-      if(const auto* logical=std::get_if<FlowLogicalValue>(&equation)) {
-        RequireTree(logical->left.value<flow.normal_truths.size(),TreeStructureError::kOwnership);
-        const auto left=flow.normal_truths[logical->left.value];
-        if(!left.Empty()&&(left&LogicalRightDomains(logical->operation)).Empty())proposed[count++]={id,logical->left};
-        continue;
+    const RecoveryExpressionInput input{plan_, value_equations_,
+        std::span<const ExprId>(completions_).first(completion_count_), original_, {},
+        canonical_order_ ? &*canonical_order_ : nullptr};
+    {
+      std::vector<std::uint8_t> retained;
+      const bool has_retained = !flow.original_evaluation_demand.empty() ||
+          !flow.stage_boundaries.empty() || !flow.result_stage_boundaries.empty();
+      const auto propose = [&](ExprId site, ExprId kept, ExprId discarded) {
+        if (has_retained) {
+          // A constant branch result can make one arm unreachable. Its
+          // original stage/evaluation correspondence is still needed by the
+          // next projection unless an independent proof retires that port.
+          if (retained.empty()) retained = IndexRetainedRecoverySubtrees(tree_, input, flow, budget_);
+          if (retained[discarded.value]) return;
+        }
+        proposed[count++] = {site, kept};
+      };
+      for (std::size_t i = 0; i < tree_.expressions.size(); ++i) {
+        budget_.Step();
+        if (plan_.replacements[i]) continue;
+        const ExprId id{static_cast<std::uint32_t>(i)};
+        const auto equation = ProjectedRecoveryEquation(input, id);
+        if (const auto* logical = std::get_if<FlowLogicalValue>(&equation)) {
+          RequireTree(logical->left.value < flow.normal_truths.size(), TreeStructureError::kOwnership);
+          const auto left = flow.normal_truths[logical->left.value];
+          if (!left.Empty() && (left & LogicalRightDomains(logical->operation)).Empty())
+            propose(id, logical->left, logical->right);
+          continue;
+        }
+        const auto* sequence = std::get_if<SequenceExpr>(&tree_.expressions[i].expression);
+        if (!sequence) continue;
+        if (facts.evaluations[sequence->left.value] == ExpressionEvaluation::kInert)
+          propose(id, sequence->right, sequence->left);
+        else if (facts.evaluations[sequence->right.value] == ExpressionEvaluation::kInert &&
+            flow.value_uses[i] == FlowValueUse::kDiscarded)
+          propose(id, sequence->left, sequence->right);
       }
-      const auto* sequence=std::get_if<SequenceExpr>(&tree_.expressions[i].expression);
-      if(!sequence)continue;
-      if(facts.evaluations[sequence->left.value]==ExpressionEvaluation::kInert)
-        proposed[count++]={id,sequence->right};
-      else if(facts.evaluations[sequence->right.value]==ExpressionEvaluation::kInert) {
-        if(flow.value_uses[i]==FlowValueUse::kDiscarded)proposed[count++]={id,sequence->left};
-      }
+      budget_.Release(retained.capacity() * sizeof(retained[0]));
     }
     for(std::size_t i=0;i<count;++i) {
       budget_.Step();const auto& edit=proposed[i];

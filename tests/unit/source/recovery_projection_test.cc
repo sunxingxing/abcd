@@ -2906,8 +2906,48 @@ void CheckCarriedRecovery() {
   Check(!projected.original_regions[0] && !projected.original_exceptions[0] && !projected.properties.empty());
 }
 
+void RetainedRecoverySubtrees() {
+  for (const bool reverse : {false, true}) {
+    Fixture fixture(5, reverse);
+    const auto& tree = fixture.tree;
+    RecoveryFlow flow;
+    flow.events.resize(3);
+    flow.definitions.resize(1);
+    flow.events[0].definition = FlowDefinitionId{0};
+    flow.definitions[0].write = fixture.stores[1];
+    flow.events[1].expression = fixture.reads[2];
+    flow.events[2].expression = fixture.reads[3];
+    flow.stage_boundaries = {{FlowPoint{0}, fixture.values[0], FlowStageBoundaryKind::kStage}};
+    flow.result_stage_boundaries = {{FlowPoint{1}, FlowPoint{2}, false, true}};
+    flow.original_evaluation_demand.resize(tree.expressions.size());
+    flow.original_evaluation_demand[fixture.reads[4].value] = 1;
+    auto input = fixture.Input();
+    TreeCheckBudget budget({});
+    const auto order = CanonicalRecoveryOrder::Verify(tree, input.postorder, budget);
+    Check(order.has_value());
+    input.canonical_order = &*order;
+    const auto current = IndexRetainedRecoverySubtrees(tree, input, flow, budget);
+    Check(current[fixture.values[0].value] && current[fixture.stores[0].value]);
+    Check(!current[fixture.values[1].value] && current[fixture.stores[1].value]);
+    Check(!current[fixture.reads[0].value] && !current[fixture.results[1].value]);
+    for (const auto i : {2U, 3U, 4U}) Check(current[fixture.results[i].value]);
+
+    // Replacing an earlier expression with a later source subtree uses the
+    // current dependency order. A primitive transport executes no subtree.
+    fixture.plan.replacements[fixture.values[2].value] = fixture.results[4];
+    Check(!order->For(tree, input, budget));
+    const auto replaced = IndexRetainedRecoverySubtrees(tree, input, flow, budget);
+    Check(replaced[fixture.values[2].value] && replaced[fixture.stores[2].value]);
+    fixture.plan.transports[fixture.values[2].value] = ExpressionTransport{fixture.results[4], PrimitiveId{0}};
+    const auto transported = IndexRetainedRecoverySubtrees(tree, input, flow, budget);
+    Check(!transported[fixture.values[2].value] && !transported[fixture.stores[2].value]);
+    Check(transported[fixture.results[4].value]);
+  }
 }
+}  // namespace
 int main(int argc,char** argv) {
+  RetainedRecoverySubtrees();
+  if (argc == 2 && std::string_view(argv[1]) == "--stage-retention") return 0;
   SharedPhysicalPredecessors();
   CheckCarriedRecovery();
   for(bool reverse:{false,true})for(bool changed:{false,true})for(auto edit:{RawClosureEdit::kNone,RawClosureEdit::kUnknownRead,RawClosureEdit::kChangedThrowPath})

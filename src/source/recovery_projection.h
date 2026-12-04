@@ -78,6 +78,10 @@ struct RecoveryExpressionInput {
   const CanonicalRecoveryOrder* canonical_order = nullptr;
 };
 [[nodiscard]] FlowValueEquation ProjectedRecoveryEquation(const RecoveryExpressionInput&,ExprId);
+// Mark current expression subtrees that still own a checked source action or
+// exception-stage boundary. Use only with the flow for this same projection.
+[[nodiscard]] std::vector<std::uint8_t> IndexRetainedRecoverySubtrees(
+    const FunctionTree&, const RecoveryExpressionInput&, const RecoveryFlow&, TreeCheckBudget&);
 [[nodiscard]] bool WritableRecoveryBinding(const FunctionTree&,SymbolId);
 // Successful result identities depend on the proposal's expression operands
 // and canonical bindings. They carry no initialization or execution proof.
