@@ -17,6 +17,36 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `3c6b0f57` · 同一计划恢复两处成员调用引用（2026-12-05）
+
+- `2349589/GroupDao.mjs` 的 `queryGroupByGroupId`（2350026）需要两处原生
+  成员调用。在原 PC 529，原计划能用保留臂恢复 `try` 内的调用。在原 PC 650，
+  备用 catch 绑定能消除两组仅搬运旧值的复制，使日志实参的两段可选链与原
+  getter 一起获得求值顺序证明。原计划恢复第一处后提前退出，遗漏了已经在备用
+  计划中成立的第二处证明。
+  [原拒绝](../../../artifacts/decompile/main-contacts-dao-next-group/result/manifest.json) ·
+  [计划探针](../../../artifacts/decompile/main-contacts-dao-next-group-arm-sites/trace.log)
+- 在已有的保留臂重试中保留两个具体的引用位置。原计划和原重试仍有优先权。
+  原计划恢复了第一个调用而后一个仍拒绝时，才用同一 `ValueProgram` 重跑一次
+  已能表示后一个调用的求值计划，并在同一计划内回放第一个调用的保留臂。发布
+  要求原调用和属性匹配，且所有必要的成员引用均已表示。求值、异常与树复验
+  照常运行。
+  [通用性核对](shape-restrictions-audit.md#composing-retained-references-across-catch-bindings-2026-12-05)
+- 指定 `--workers 8` 单条导出由拒绝转完整，22,362 字节的 `.mjs` 通过 Node
+  语法检查，原 PC 529、553、650 均有源码位置。现存带引号的默认导出名仍被
+  Ark SDK 拒绝，只将该名字改成标识符的验证副本通过 O0/O2 回编。前一条
+  `FragmentDao.mjs` 的六份制品逐字节一致。定向夹具中两种正常路径赋值位置
+  都在 SDK O2 上复现旧拒绝并完整恢复，O0 对照仍完整。
+  此次新增 280 组行为对照，整个定向套件 8,818 组通过，包含 getter 顺序、
+  接收者、异常身份和 finally 读取的状态。主线 Release 构建通过。
+  `phase_composition_test` 在旧版 `425e473f9` 和候选上均于第 968 行的
+  旧工作量边界断言中止。整包扫描、RSS 验收与应用运行待验证。
+  [Release 单条对照](../../../artifacts/decompile/main-group-release-verify/summary.json) ·
+  [夹具验收](../../../artifacts/decompile/main-group-release-verify/ctest.log) ·
+  [旧版单测结果](../../../artifacts/build/main-group-exact/group-phase-unit-baseline.log)
+- 依照原顺序单独确认下一条 `2382735/AvatarModel.ets`。方法 `2383182` 在原
+  PC 212 仍以 `kNotInline` 拒绝，进一步定位到实参区间的 `kLaterEvent`。
+
 ## 仓内动态 ABC `3c6b0f57` · 短路删减保留异常暂存对应（2026-12-05）
 
 - `2346299/ConfigDao.mjs` 方法 `2346505` 的原始 PC 196 读取处于逻辑右臂。
@@ -40,13 +70,11 @@
   [行为对照](../../../artifacts/decompile/main-config-runtime-check/behavior.log)
 - 按记录顺序接着定向复验。`2347481/EmoticonDao.mjs` 与 `2349265/FragmentDao.mjs`
   分别在旧版原 PC 222 和 148 报 `kCatchStaging`，用同一修复都转为完整。
-  两份源码分别为 9,121 和 7,030 字节，均通过 Node 语法检查。下一条
-  `2349589/GroupDao.mjs` 在 `2350026` 的原 PC 650 仍拒绝成员调用引用。
+  两份源码分别为 9,121 和 7,030 字节，均通过 Node 语法检查。
   [EmoticonDao 旧版](../../../artifacts/decompile/main-contacts-dao-next-emoticon-before/result/manifest.json) ·
   [EmoticonDao 候选](../../../artifacts/decompile/main-contacts-dao-next-emoticon/result/manifest.json) ·
   [FragmentDao 旧版](../../../artifacts/decompile/main-contacts-dao-next-fragment-before/result/manifest.json) ·
-  [FragmentDao 候选](../../../artifacts/decompile/main-contacts-dao-next-fragment/result/manifest.json) ·
-  [GroupDao 拒绝](../../../artifacts/decompile/main-contacts-dao-next-group/result/manifest.json)
+  [FragmentDao 候选](../../../artifacts/decompile/main-contacts-dao-next-fragment/result/manifest.json)
 
 ## 仓内动态 ABC `3c6b0f57` · 可选链沿用上游合流绑定（2026-12-04）
 
