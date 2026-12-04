@@ -353,7 +353,7 @@ async function checkSharedYieldContinuation() {
   }
 }
 
-function checkAsyncIteratorResumeReturn() {
+async function checkAsyncIteratorResumeReturn() {
   const bodies = {
     inside: `export async function* run(items, hook, tail) {
       for await (const item of items) {
@@ -366,6 +366,14 @@ function checkAsyncIteratorResumeReturn() {
       for await (const item of items) { hooks.visit(item); }
       yield hooks.after();
     }`,
+    nested: `export async function* run(items, hooks) {
+      for await (const item of items) { hooks.visit(async function*() { yield item; }); }
+      yield hooks.after();
+    }`,
+    iterable: `export async function* run(initial, hooks) {
+      for await (const item of (yield initial)) { hooks.visit(item); }
+      yield hooks.after();
+    }`,
   };
   for (const [name, body] of Object.entries(bodies)) {
     const label = `yield-${name}-async-iterator-O2`;
@@ -374,17 +382,34 @@ function checkAsyncIteratorResumeReturn() {
     execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
       '--target-api-version=18', '--opt-level=2', `--output=${abc}`, src]);
     const published = record(abc, output);
-    if (name === 'outside') {
-      assert.ok(published?.source_complete, JSON.stringify(published?.source_failure));
+    assert.ok(published?.source_complete, JSON.stringify(published?.source_failure));
+    if (name !== 'inside') {
       assert.match(published.source, /\.mjs$/);
+      const {run} = await import(pathToFileURL(join(output, published.source)));
+      const item = {}, terminal = {}, events = [];
+      const hooks = {visit(value) { events.push(value); }, after() { return terminal; }};
+      const iterator = run(name === 'iterable' ? 'activation pending' : [item], hooks);
+      if (name === 'iterable') {
+        assert.deepEqual(await iterator.next(), {value: 'activation pending', done: false});
+        assert.deepEqual(events, []);
+      }
+      const step = await iterator.next([item]);
+      assert.equal(step.value, terminal);
+      assert.equal(step.done, false);
+      assert.equal(events.length, 1);
+      const value = name === 'nested' ? (await events[0]().next()).value : events[0];
+      assert.equal(value, item);
     } else {
-      // Direct RETURN in the body bypasses the raw iterator close. A default
-      // ECMAScript publication would add a potentially throwing close action.
-      assert.equal(published.source_status, 3, JSON.stringify(published));
-      const causes = published.source_failure.causes;
-      assert.ok(causes.some(cause => cause.domain.endsWith('TreeStructureError') && cause.value === 7) &&
-        causes.some(cause => cause.domain.endsWith('TreeObligation') && cause.value === 17),
-      JSON.stringify(published.source_failure));
+      // Ark's direct RETURN path inside the async iterator bypasses close.
+      // A standard ECMAScript for-await loop would add that observable action.
+      assert.match(published.source, /\.ets$/);
+      const recovered = join(output, published.source);
+      assert.match(readFileSync(recovered, 'utf8'), /export \{ run as run \};/);
+      for (const opt of [0, 2]) {
+        const compiled = `${output}-roundtrip-O${opt}.abc`;
+        execFileSync(compiler, ['--module', '--merge-abc', '--extension=ts',
+          '--target-api-version=24', `--opt-level=${opt}`, `--output=${compiled}`, recovered]);
+      }
     }
   }
 }
@@ -482,8 +507,8 @@ try {
   console.log('four protected await traces and two rejected external branch targets');
   await checkSharedYieldContinuation();
   console.log('four shared yield continuation traces and one rejected live mode result');
-  checkAsyncIteratorResumeReturn();
-  console.log('one protected injected return and one yield outside the iterator');
+  await checkAsyncIteratorResumeReturn();
+  console.log('ArkTS iterator-return round trips at O0/O2 and three portable yield paths');
 } finally {
   rmSync(root, {recursive: true, force: true});
 }
