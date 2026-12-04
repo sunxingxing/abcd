@@ -55,6 +55,29 @@
   [big.abc 独立对照](../../../artifacts/decompile/main-commonutils-big-review/review.json) ·
   [主线正式夹具复验](../../../artifacts/decompile/main-commonutils-formal-review/review.json)。
 
+## 仓内动态 ABC `46efcc39` · 捕获家族的部分恢复验证（2026-12-04）
+
+- `437873/CloneRecoverBase` 的原方法 `438321` 在同一份 `ExceptionFlow`
+  上复用了 `EnvironmentFrames`、`ExceptionBindingView` 和转移分析。
+  H3972 有 92 条原异常来边持深帧。32 处已报告的词法读写中，仅 PC 4105
+  有普通、深帧两类到达。前者读取创建者捕获的槽 1，后者是 `kSlotRange`。
+  PC 4000、4050 的迭代器关闭查找与调用、PC 4089 的模块守卫及 PC 4097
+  的属性 getter，两类来边都能到达。把缺口置于 catch 入口会丢真实效果。
+- 函数级 partial 只支持单个普通直线块，分相构树仍用 `kCompleteOnly`。
+  独立 SDK 两档夹具从完整、已验证的家族出发，在一条 catch 臂加入
+  `UnrecoveredStmt` 并丢弃整方法证明。打印和结构校验能保留原捕获，
+  整函数语义校验仍拒绝 `kStructure`，整家族仍拒绝 `kCapture`。
+  未完整状态传播到工厂，调用该子体的兄弟只有局部语法可确认。
+- 四组草稿对照保留了早、晚创建的兄弟对同一可变捕获的读写、初始化期间
+  回调的 TDZ、跨函数调用所用的原父符号及原异常副作用。104 条未到缺口
+  的轨迹相同。四条到缺口的反例在已知前缀后出现不同结果。
+- 继续接入应将原阶段与深帧来边交给部分验证，保持原异常端口，只在能证明
+  实际到达分类的源区域安放缺口，并标明依赖缺失结果或异常的续接。保留的
+  创建和捕获仍由现有检查负责。真实记录仍拒绝，诊断草稿未作正式发布。
+  [原图和夹具对照](../../../artifacts/decompile/worker-46efcc39-captured-gap-stage/stage-report.json) ·
+  [接入边界](../../../artifacts/decompile/worker-46efcc39-captured-gap-stage/partial-family-boundary.md) ·
+  [初始化回调和异常行为](../../../artifacts/decompile/worker-46efcc39-captured-gap-stage/early-behavior.log)
+
 ## 仓内动态 ABC `46efcc39` · 唯一剩余捕获家族的发布边界（2026-12-04）
 
 - 主线 `0f2d20188` 对应的整包产物仅 `437873/CloneRecoverBase` 拒绝。
