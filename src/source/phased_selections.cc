@@ -483,8 +483,17 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     const auto* merged = std::get_if<ValueId>(&use.owner);
     const auto resolved = ResolveEvaluationOperand(evaluation, use.operand);
     const auto* retained = std::get_if<ValueId>(&resolved);
-    if (!merged || !retained || !HasRetainedEvaluationValue(graph, evaluation, *retained)) return {};
-    return Arm{tail, edge, SelectionSnapshot{*retained}, *merged, {}, 1, pure};
+    if (!merged || !retained) return {};
+    if (HasRetainedEvaluationValue(graph, evaluation, *retained))
+      return Arm{tail, edge, SelectionSnapshot{*retained}, *merged, {}, 1, pure};
+    if (const auto* result = std::get_if<OpResult>(&graph.values[retained->value].origin)) {
+      const auto& carrier = graph.ops[result->op.value];
+      const auto placement = BeforeLogicalFusion(graph, evaluation, result->op.value);
+      if (placement.kind == EvaluationKind::kPhiInput && placement.consumer == inputs[edge.value] &&
+          std::holds_alternative<ValueCopy>(carrier.operation) && CanErasePureOp(carrier))
+        return Arm{tail, edge, *retained, *merged, {}, 1, pure};
+    }
+    return {};
   };
   std::vector<OpId> phi_roots;
   std::pmr::vector<OpId> arm_effects(&arm_scratch);

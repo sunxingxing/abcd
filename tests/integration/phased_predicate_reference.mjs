@@ -103,8 +103,53 @@ async function observe(module, argument, bound, failure, rejectAwait) {
     }
 }
 
+function observeShortCircuit(module, responseKind, result, failure) {
+    const events = [];
+    const fault = Symbol('failed observation');
+    let revision = 0;
+    const track = (...event) => {
+        events.push(event);
+        if (events.length === failure) throw fault;
+    };
+    const response = responseKind === 'null' ? null : responseKind === 'undefined' ? undefined : {
+        get code() { track('read code'); return responseKind === 'success' ? 200 : 400; },
+        get message() { track('read message'); ++revision; return result; },
+        get payload() { track('read payload'); ++revision; return 12; },
+    };
+    const receiver = {};
+    for (const name of ['ok', 'fail']) {
+        Object.defineProperty(receiver, name, {get() {
+            const version = revision;
+            track('read method', name, version);
+            return function (value) {
+                assert.equal(this, receiver);
+                track('invoke', name, version, value === fault ? 'fault' : value);
+                return name;
+            };
+        }});
+    }
+    try {
+        return {value: module.run(receiver, response), events};
+    } catch (error) {
+        assert.equal(error, fault);
+        return {value: 'uncaught', events};
+    }
+}
+
 const scratch = mkdtempSync(join(tmpdir(), 'abcd-phased-predicate-reference-'));
 const compiled = mkdtempSync(join(dirname(engine), 'phased-predicate-reference-'));
+async function recover(variant, api, level, input) {
+    const name = variant + '-O' + level;
+    const destination = join(scratch, name);
+    const abc = join(compiled, name + '.abc');
+    execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+    execFileSync(engine, [abc, destination, '--debug-artifacts', '--workers', '8']);
+    const {records} = JSON.parse(readFileSync(join(destination, 'manifest.json'), 'utf8'));
+    const record = records.find(row => row.source_status !== 2);
+    assert.ok(record?.source_complete, `${variant}/O${level}: ${JSON.stringify(record?.source_failure)}`);
+    return import(pathToFileURL(join(destination, record.source)));
+}
 try {
     let scenarios = 0;
     for (const variant of ['catchLocal', 'catchReceiver', 'ignoreCatchState']) {
@@ -113,15 +158,7 @@ try {
         const input = join(compiled, variant + '.js');
         writeFileSync(input, code);
         for (const level of [0, 2]) {
-            const destination = join(scratch, variant + '-O' + level);
-            const abc = join(compiled, variant + '-O' + level + '.abc');
-            execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=14',
-                `--opt-level=${level}`, `--output=${abc}`, input]);
-            execFileSync(engine, [abc, destination, '--debug-artifacts', '--workers', '8']);
-            const {records} = JSON.parse(readFileSync(join(destination, 'manifest.json'), 'utf8'));
-            const record = records.find(row => row.source_status !== 2);
-            assert.ok(record?.source_complete, `${variant}/O${level}: ${JSON.stringify(record?.source_failure)}`);
-            const recovered = await import(pathToFileURL(join(destination, record.source)));
+            const recovered = await recover(variant, 14, level, input);
             for (const argument of ['present', 'null', 'undefined']) for (const bound of [2, 8]) {
                 const normal = await observe(original, argument, bound, 0, false);
                 assert.equal(normal.result, 'receiver');
@@ -134,6 +171,34 @@ try {
                 assert.equal(rejected.result, 'handled');
                 assert.deepEqual(await observe(recovered, argument, bound, 0, true), rejected);
                 ++scenarios;
+            }
+        }
+    }
+    for (const [variant, body] of [
+        ['shortCircuitOr', 'target.fail(response?.message || "fallback");'],
+        ['shortCircuitAnd', 'target.fail(response?.message && "fallback");'],
+        ['shortCircuitTernary', 'target.fail((response == null ? undefined : response.message) || "fallback");'],
+        ['shortCircuitBranch', 'if (response && response.code === 200) target.ok(response.payload); ' +
+            'else target.fail(response?.message || "fallback");'],
+        ['optionalOnly', 'target.fail(response?.message);'],
+    ]) {
+        const code = `export function run(target, response) {
+            try { ${body} } catch (error) { target.fail(error); }
+        }`;
+        const original = await import('data:text/javascript,' + encodeURIComponent(code));
+        const input = join(compiled, variant + '.js');
+        writeFileSync(input, code);
+        for (const level of [0, 2]) {
+            const recovered = await recover(variant, 18, level, input);
+            for (const response of ['null', 'undefined', 'success', 'failure']) {
+                for (const result of [undefined, null, '', 0, false, 'present']) {
+                    const normal = observeShortCircuit(original, response, result, 0);
+                    for (let failure = 0; failure <= normal.events.length; ++failure) {
+                        assert.deepEqual(observeShortCircuit(recovered, response, result, failure),
+                            observeShortCircuit(original, response, result, failure));
+                        ++scenarios;
+                    }
+                }
             }
         }
     }

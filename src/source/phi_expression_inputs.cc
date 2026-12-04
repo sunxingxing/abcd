@@ -5,6 +5,7 @@
 #include "logical_evaluation.h"
 #include "phi_copies.h"
 #include "tree_checks.h"
+#include "../analysis/value_edits.h"
 
 #include <algorithm>
 
@@ -322,8 +323,30 @@ std::vector<std::optional<analysis::UseId>> IndexPhiInputs(
     auto last = paired_guard(id).value_or(id);
     if (!literal_ends.empty() && literal_ends[id.value])
       last = *literal_ends[id.value];
-    if (tails.PreservesScope(id, last, edge) && tails.Reaches(last, edge))
+    if (tails.PreservesScope(id, last, edge) && tails.Reaches(last, edge)) {
       inputs[id.value] = input;
+      return;
+    }
+    if (!source || source->phase_prefix_domain != PhasePrefixDomain::kSelection ||
+        graph.phases.empty() || graph.edges[edge.value].kind == FlowEdgeKind::kException ||
+        assignment || last != id || !std::holds_alternative<ValueCopy>(op.operation) ||
+        !CanErasePureOp(op) || op.use_count != 1) return;
+    const auto& read = graph.uses[op.first_use.value];
+    if (read.life != ValueLife::kLive || read.role != OperandRole::kInput || read.purpose != ReadPurpose::kOperand)
+      return;
+    const auto copied = ResolveEvaluationOperand(*source, read.operand);
+    const auto* value_id = std::get_if<ValueId>(&copied);
+    if (!value_id) return;
+    const auto& definition = graph.values[value_id->value];
+    const auto* phi = std::get_if<PhiDefinition>(&definition.origin);
+    if (!phi || !definition.domain.IsLanguage() ||
+        definition.domain.Join(graph.values[value->value].domain) != graph.values[value->value].domain ||
+        phi->block == graph.edges[edge.value].target) return;
+    // A pure snapshot has no observable action on a bypass path. Its
+    // original SSA definition dominates this sole incoming use, and the
+    // input phi dominates that definition, so a new activation cannot
+    // reach the edge without passing both again.
+    inputs[id.value] = input;
   };
   for (const auto& bundle : copies.bundles) {
     budget.Step();
