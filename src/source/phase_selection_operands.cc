@@ -3534,7 +3534,7 @@ std::vector<OpId> ProposeRepeatedArgumentImmediates(const ValueProgram& graph, c
   budget.Release(budget.ActiveBytes() - before - repeats.capacity() * sizeof(OpId));
   return repeats;
 }
-std::vector<std::uint32_t> BuildPhaseSelectionOperands(const ValueProgram& graph, EvaluationPlan& plan,
+std::variant<std::vector<std::uint32_t>, EvaluationError> BuildPhaseSelectionOperands(const ValueProgram& graph, EvaluationPlan& plan,
     TreeCheckBudget& budget, bool& guarded_argument, std::span<const OpId> repeated_immediates) {
   // Forward labels own the transfers and their edge copies. Retain them
   // until control can expose a nested expression region with the same owners.
@@ -3604,7 +3604,13 @@ std::vector<std::uint32_t> BuildPhaseSelectionOperands(const ValueProgram& graph
       [&](const CallRouteNote& left, const CallRouteNote& right) {
         budget.Step(); return left.call < right.call;
       });
-  ApplyPhaseSelections(graph, plan, std::move(operands), budget);
+  // Candidate discovery and its nested scratch have already reported their
+  // work. Publication only uses this same budget, including on rejection.
+  try {
+    ApplyPhaseSelections(graph, plan, std::move(operands), budget);
+  } catch (EvaluationError error) {
+    return error;
+  }
   return member_arguments;
 }
 static void IncludeSealedJoins(const EvaluationPlan& plan, std::span<std::optional<WorkBlockId>> joins,

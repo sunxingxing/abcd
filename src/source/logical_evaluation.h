@@ -75,7 +75,9 @@ void VerifyLogicalValues(const analysis::ValueProgram& graph, const EvaluationPl
     const ClassKeyOperands* = nullptr, const analysis::DominatorTree* = nullptr);
 // Reuse the value roots already found by reference discovery while proving
 // staged literals. The optional index must not outlive this operation plan.
-std::vector<std::uint32_t> BuildPhaseSelectionOperands(const analysis::ValueProgram&, EvaluationPlan&,
+// Publication refusals return after all work has been charged to the caller's
+// budget. Discovery errors still propagate with their original resource class.
+std::variant<std::vector<std::uint32_t>, EvaluationError> BuildPhaseSelectionOperands(const analysis::ValueProgram&, EvaluationPlan&,
     TreeCheckBudget&, bool& guarded_argument, std::span<const analysis::OpId> repeated_immediates = {});
 std::vector<analysis::OpId> ProposeRepeatedArgumentImmediates(const analysis::ValueProgram&, const EvaluationPlan&,
     analysis::OpId call, TreeCheckBudget&);

@@ -17,6 +17,24 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `92bb8aa4` · 分相选区拒绝后的实际工作量（2026-12-05）
+
+- `2277065/ConversationModel.ets` 的方法 `2281470` 在备选求值方案中，
+  一次成员读取同时被内层调用和外层判定前缀接管。发布拒绝点已对照到
+  原始 PC 391 和 441。旧版把这次失败按整个工作额度计费，词法生命周期
+  校验只剩 3 个计数单位，于是将记录报成 `work_limit`。
+  [端口和所有者](../../../artifacts/decompile/main-conversation-model-prefix-owners/owners.log) ·
+  [字节码位置](../../../artifacts/decompile/main-conversation-model-op-origins/op.log) ·
+  [剩余额度](../../../artifacts/decompile/main-conversation-model-quota-probe/quota.log)
+- 发布使用的工作量已经由同一计数器记录，现将其按实际工作报告给调用方。
+  三项定向测试通过。普通、带 catch、带 await、带嵌套 catch 的近邻在
+  O0/O2 均完整。目标仍被拒绝，现能定位到 PC 297 的调用引用所有权。
+  是否可以共用内层调用已经证明的成员读取及求值顺序，仍需验证。
+  [修复前](../../../artifacts/decompile/main-conversation-model-current/record/manifest.json) ·
+  [修复后](../../../artifacts/decompile/main-conversation-model-exact-work/record/manifest.json) ·
+  [CTest](../../../artifacts/decompile/main-conversation-model-neighbors/ctest.log) ·
+  [编译近邻](../../../artifacts/decompile/main-conversation-model-neighbors/summary.json)
+
 ## 仓内动态 ABC `92bb8aa4` · switch 匹配边赋值（2026-12-05）
 
 - `2212371/protobuf.mjs` 已完整输出 161,470 字节，通过 `node --check`。
