@@ -146,6 +146,51 @@ std::size_t SplitPatternEntry(abc::MethodBody& body, std::vector<abc::CodeOffset
   return index + prefix.instructions.size() - 1;
 }
 
+void WideAcquisition(const abc::MethodBody& original, abc::FrameLayout frame,
+                     const source::GeneratorNames& names, abc::CodeOffset acquisition,
+                     std::size_t expected_sites) {
+  const auto locals = frame.locals;
+  for (const std::uint32_t copies : {33, 65, 200, 201}) {
+    auto body = original;
+    auto expanded = frame;
+    expanded.locals += copies;
+    expanded.registers += copies;
+    expanded.first_parameter.value += copies;
+    for (auto* slot : {&expanded.function, &expanded.new_target, &expanded.this_value})
+      if (*slot) (*slot)->value += copies;
+    Check(expanded.registers <= UINT8_MAX);
+    for (auto& site : body.instructions) for (std::size_t i = 0; i < site.decoded.operand_count; ++i) {
+      auto& operand = site.decoded.operands[i];
+      if (operand.kind == abc::OperandKind::kRegister && operand.raw_bits >= locals)
+        operand.raw_bits += copies;
+    }
+    const auto acquire = std::ranges::find(body.instructions, acquisition, &abc::BodyInstruction::offset);
+    Check(body.instructions.end() - acquire >= 3 && (acquire + 1)->decoded.opcode == abc::Opcode::kSTA_V8);
+    const auto iterator = static_cast<std::uint8_t>((acquire + 1)->decoded.operands[0].raw_bits);
+    constexpr auto mov = static_cast<std::uint8_t>(abc::Opcode::kMOV_V8_V8);
+    std::vector<std::uint8_t> aliases;
+    for (auto reg = locals; reg < expanded.locals; ++reg)
+      aliases.insert(aliases.end(), {mov, static_cast<std::uint8_t>(reg), iterator});
+    InsertStepJoin(body, (acquire + 2)->offset, test::Body(aliases));
+    const auto fold = [&] {
+      return source::NormalizeArrayPatterns(body, {}, expanded, names, analysis::SemanticBudget{}.bytes);
+    };
+    const auto result = fold();
+    const auto* replayed = std::get_if<source::ArrayPatternBody>(&result);
+    Check(replayed && replayed->folds.size() == 1 && replayed->sites.size() == expected_sites);
+    const auto with_aliases = body;
+    const auto last_alias = static_cast<std::uint8_t>(expanded.locals - 1);
+    const auto lda = static_cast<std::uint8_t>(abc::Opcode::kLDA_V8);
+    const auto ret = static_cast<std::uint8_t>(abc::Opcode::kRETURN);
+    InsertStepJoin(body, replayed->folds.front().end, test::Body({lda, last_alias, ret}));
+    Check(std::holds_alternative<source::NoArrayPatternFold>(fold()));
+    body = with_aliases;
+    AppendNestedRethrow(body, last_alias, iterator,
+        static_cast<std::uint8_t>(expanded.first_parameter.value));
+    Check(std::holds_alternative<source::NoArrayPatternFold>(fold()));
+  }
+}
+
 void Acquisition(const char* path) {
   auto file = std::get<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(path));
   const auto hash = std::get<corpus::FileFingerprint>(file->Fingerprint());
@@ -165,6 +210,7 @@ void Acquisition(const char* path) {
   const auto original = std::get<source::ArrayPatternBody>(fold());
   Check(original.folds.size() == 1 && original.sites.size() == 4);
   const auto unmodified = body;
+  WideAcquisition(unmodified, frame, names, original.folds.front().begin, original.sites.size());
   const auto end = original.folds.front().end;
   constexpr std::uint8_t kFirst = 4, kSecond = 5, kUnused = 6, kOther = 7;
   const auto same_join = [&] {

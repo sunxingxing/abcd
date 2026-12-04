@@ -181,9 +181,15 @@ obligation remains.
 The raw CFG still supplies interior entry and enclosing catch checks. Replay uses a
 constant number of protocol outcomes and indexed lookups over each region.
 The entry equality query and exit liveness share one lazily indexed original
-topology per method, with results memoized by entry and slot pair. Exit
-liveness reuses a bounded register bitset and walks predecessors only when
-liveness changes. Candidate discovery and exit checks still run per fold.
+topology per method, with equality results memoized by entry and slot pair.
+Replay exit liveness packs each tracked register into one bit and propagates
+only changed instruction/word pairs over the existing predecessors. An
+exceptional successor observes the pre-write register state. Untracked bits
+outside the final word stay clear even when an instruction's reads are unknown.
+The legacy parser retains its single-word adapter and hands wider candidates
+to replay. Replay storage scales with the number of original instructions
+times the number of words required for the tracked registers. Candidate
+discovery and exit checks still run per fold.
 Optimized replay queries only the actual selected exception edges that leave
 the removed range. A retained catch may restore an outer slot before rethrowing
 to a catch that reads it. Its earlier liveness already includes that overwrite.
