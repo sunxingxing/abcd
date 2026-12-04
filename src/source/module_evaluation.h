@@ -29,7 +29,7 @@ IndexModuleEvaluations(const analysis::ValueProgram& graph,
 // corridor, and identical catch snapshots. Original pair/name/record proof
 // remains mandatory at publication. No IR edges or staging writes are erased.
 // Internal prerequisites: PhaseOrder follows the indexed pair shape checks;
-// CatchCopies follows independent phase, module, phi and staging validation.
+// CatchCopies follows independent phase, module, phi, alias and staging validation.
 std::variant<std::uint64_t, EvaluationFailure> VerifyModulePhaseOrder(
     const analysis::ValueProgram& graph, std::span<const ModuleEvaluation> modules,
     analysis::SemanticBudget budget);

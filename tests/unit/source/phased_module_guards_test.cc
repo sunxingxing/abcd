@@ -199,12 +199,22 @@ void Run(std::uint32_t count, bool caught, bool wide, bool external, abc::Profil
     test::Check(rejected.reads.empty() && rejected.loads.empty());
   }
 }
-void Snapshots(abc::ProfileId profile, std::ostream* output, bool recopy = false) {
+enum class SnapshotSource { kOriginal, kRecopiedPhi, kIdentityPhi };
+void Snapshots(abc::ProfileId profile, std::ostream* output,
+               SnapshotSource input_source = SnapshotSource::kOriginal) {
+  const bool recopy = input_source == SnapshotSource::kRecopiedPhi;
+  const bool identity = input_source == SnapshotSource::kIdentityPhi;
   constexpr auto kGuard = abc::Opcode::kTHROW_UNDEFINEDIFHOLEWITHNAME_PREF_ID16;
   constexpr unsigned kByteBits = 8;
   const auto op = [](abc::Opcode value) { return static_cast<std::uint8_t>(value); };
   std::vector<std::uint8_t> body_bytes;
-  if (recopy) {
+  if (identity) {
+    // Distinct stores join in v0, but both incoming definitions carry v3.
+    // At the guard v0 instead holds a new copy of v3 from the read corridor.
+    body_bytes = {op(abc::Opcode::kLDA_V8), 2, op(abc::Opcode::kJEQZ_IMM8), 6,
+        op(abc::Opcode::kMOV_V4_V4), 0x30, op(abc::Opcode::kJMP_IMM8), 4,
+        op(abc::Opcode::kMOV_V4_V4), 0x30};
+  } else if (recopy) {
     // A branch selects the value in v1. The spill into v0 is materialized
     // before the checked read, and again between its two raw throw ports.
     body_bytes = {op(abc::Opcode::kLDA_V8), 2, op(abc::Opcode::kJEQZ_IMM8), 6,
@@ -215,7 +225,9 @@ void Snapshots(abc::ProfileId profile, std::ostream* output, bool recopy = false
   }
   const auto protected_pc = static_cast<std::uint32_t>(body_bytes.size());
   body_bytes.insert(body_bytes.end(), {op(abc::Opcode::kLDEXTERNALMODULEVAR_IMM8), 0});
-  if (recopy) body_bytes.insert(body_bytes.end(), {op(abc::Opcode::kMOV_V4_V4), 0x10});
+  if (recopy || identity)
+    body_bytes.insert(body_bytes.end(), {op(abc::Opcode::kMOV_V4_V4),
+        static_cast<std::uint8_t>(identity ? 0x30 : 0x10)});
   body_bytes.insert(body_bytes.end(), {
       op(kGuard), static_cast<std::uint16_t>(kGuard) >> kByteBits, 0, 0});
   if (recopy) body_bytes.insert(body_bytes.end(), {op(abc::Opcode::kLDOBJBYNAME_IMM8_ID16), 0, 2, 0});
@@ -230,7 +242,7 @@ void Snapshots(abc::ProfileId profile, std::ostream* output, bool recopy = false
   abc::CatchHandler handler; handler.offset = {handler_pc};
   handler.length = static_cast<std::uint32_t>(body_bytes.size()) - handler_pc;
   body.tries.push_back(region); body.handlers.push_back(handler);
-  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(recopy ? 2 : 1, recopy ? 3 : 1, {}));
+  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(recopy || identity ? 2 : 1, recopy || identity ? 3 : 1, {}));
   const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, profile, frame.registers));
   IdfQuota work{kDefaultSemanticWork};
   const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, work));
@@ -269,7 +281,7 @@ void Snapshots(abc::ProfileId profile, std::ostream* output, bool recopy = false
   test::Check(std::get<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, mutable_alias)) == EvaluationError::kOwnership);
   // A producer used by catch staging cannot be elided even if its normal
   // consumers disappear. Preserve the old value when the next module read throws.
-  if (!recopy) {
+  if (!recopy && !identity) {
     auto discarded_snapshot = evaluation;
     constexpr std::size_t kInitialStore = 1;
     discarded_snapshot.operations[kInitialStore] = {EvaluationKind::kElidedPure};
@@ -365,7 +377,7 @@ int main(int argc, char** argv) {
   if (emit) std::cout << "];\n";
   if (emit) std::cout << "export const recopiedSnapshots = [\n";
   for (auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206,
-                       abc::ProfileId::kDynamic1301}) Snapshots(profile, emit ? &std::cout : nullptr, true);
+                       abc::ProfileId::kDynamic1301}) Snapshots(profile, emit ? &std::cout : nullptr, SnapshotSource::kRecopiedPhi);
   if (emit) std::cout << "];\n";
   if (emit) std::cout << "export const properties = [\n";
   for (auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206,
@@ -374,6 +386,7 @@ int main(int argc, char** argv) {
   if (emit) std::cout << "];\n";
   for (auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206,
                        abc::ProfileId::kDynamic1301}) {
+    Snapshots(profile, nullptr, SnapshotSource::kIdentityPhi);
     Run(1, true, false, true, profile, nullptr, true, true);
     for (auto count : {200U, 201U, 402U}) Run(count, true, false, true, profile, nullptr, true);
   }

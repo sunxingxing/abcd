@@ -77,13 +77,16 @@ bool SameOperand(const ValueOperand& a, const ValueOperand& b) {
 }
 // Spills between a read and its guard copy a register again; both copies
 // transport the same value.
-ValueOperand SpillRoot(const ValueProgram& graph, const ValueOperand& operand, ModuleBudget& budget) {
+ValueOperand SpillRoot(const ValueProgram& graph, const EvaluationPlan& plan,
+                       const ValueOperand& operand, ModuleBudget& budget) {
   const auto* value = std::get_if<ValueId>(&operand);
   if (!value) return operand;
   std::uint64_t steps = 0;
   const auto root = CopyRoot(graph, *value, steps);
   budget.Step(steps);
-  return root;
+  // Catch staging emits the verified evaluation alias of each spill.
+  // Two ports can spell the same value through a phi and a direct input.
+  return ResolveEvaluationOperand(plan, root);
 }
 }  // namespace
 std::variant<std::uint64_t, EvaluationFailure> VerifyModulePhaseOrder(
@@ -173,8 +176,8 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyModuleCatchCopies(
         if(ProtocolConsumedCopy(*plan.exceptions,*plan.phis,i))continue;
         const auto prior = staged[plan.exceptions->staging[i]->value];
         Require(prior && *prior >= load.first && *prior < std::size_t(load.first) + load.count &&
-            SameOperand(SpillRoot(graph, plan.phis->copies[*prior].source, budget),
-                        SpillRoot(graph, plan.phis->copies[i].source, budget)), Error::kOrder);
+            SameOperand(SpillRoot(graph, plan, plan.phis->copies[*prior].source, budget),
+                        SpillRoot(graph, plan, plan.phis->copies[i].source, budget)), Error::kOrder);
       }
     }
     // Guard staging may still execute on normal flow, but a TDZ throw at the

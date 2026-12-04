@@ -5,6 +5,26 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内第 34 个动态 ABC · 模块守卫的等价异常槽值（2026-12-04）
+
+- `585769/PhotoAccessUtil.ets` 的 `587809/getPhotoIncremental` 通过模块读取和
+  TDZ 守卫的异常槽值比较。两条原始异常边的存值分别经过 Phi 和寄存器搬运，
+  对应相同的已验证求值别名。新拒绝点位于同一方法原始 PC 14879，
+  `TreeCensusError::kOrphanExpression`。整条记录仍未发布。
+  [共性审计](shape-restrictions-audit.md#2026-12-04-模块守卫的等价异常槽值)。
+- [2 项定向 CTest](../../../artifacts/decompile/photo-access-tdz-tests/ctest.log)
+  通过，覆盖三种字节码配置、不同异常槽值的反例和 18 个 Node 行为对照。
+  新增的 Phi 变体在 [父版验证](../../../artifacts/decompile/photo-access-tdz-tests/parent-test.log)
+  上拒绝。
+- [8 worker 样本对照](../../../artifacts/decompile/photo-access-tdz-parity/compare-272ae02431258c013201cd544e47e57b.log)
+  的 1,454 条记录状态及此前发布的 1,368 份源码、位置映射、声明和元数据一致。
+  墙钟 5.792 → 5.817 秒，峰值 RSS 455,524,352 → 444,792,832 字节。
+  活跃性分析 +2、效果顺序 +25，控制、投影和关闭类求解次数一致。
+- [8 worker modules.abc 对照](../../../artifacts/decompile/photo-access-tdz-parity/compare-modules.log)
+  的 13,965 份源码、位置映射、声明、元数据及记录状态一致。墙钟
+  53.006 → 53.691 秒，峰值 RSS 596,901,888 → 589,774,848 字节，所有对照
+  的图构建和求解次数一致。
+
 ## 仓内第 34 个动态 ABC · 嵌套保护区出口与迭代值（2026-12-04）
 
 - `585769/PhotoAccessUtil.ets` 的 `587059/getPhotoAlbums` 通过完成端口和
