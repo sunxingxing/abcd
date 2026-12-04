@@ -17,6 +17,28 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `3c6b0f57` · 可选数组元素复用接收者初始化证明（2026-12-05）
+
+- `3166082/StrangeChatTips.ets` 的异步回调 `3167628` 原在 PC 177
+  拒绝成员调用。更早的 PC 101 可选选择在数组元素内执行，前缀包含 PC 90
+  的接收者读取。前缀发现已经排除了 PC 94 的已证明初始化检查，随后的作用域
+  核对又把该检查计作前缀的额外使用，导致元素和外层调用都无法合成。
+  [旧作用域见证](../../../artifacts/decompile/main-contacts-dao-strange-scope/trace.log)
+- 选择证明的共用使用索引直接消费计划里的 `kReceiverGuard` 分类。原图、原
+  检查位置和独立接收者验证均继续保留，未新增构图或求解。
+  [通用性核对](shape-restrictions-audit.md#discharged-receiver-guards-in-selection-scope-2026-12-05)
+- Release 单条完整导出 32,470 字节，原 PC 50、101、156、177 都有
+  非空源码位置，发布原文通过 Ark SDK O0/O2 回编。前一条
+  `ForwardMsgHandler.ets` 的六份产物逐字节一致。七项定向测试通过，
+  其中新增 168 组行为对照。真实应用未做运行时对照。整包、批量和性能回归
+  扫描仍暂停。
+  [单条验收](../../../artifacts/decompile/main-strange-release-verification/summary.json) ·
+  [源码行为](../../../artifacts/decompile/main-strange-source-tests/ctest.log) ·
+  [接收者边界](../../../artifacts/decompile/main-strange-receiver-counterexamples/ctest.log)
+- 下一条代码记录 `3449143/ChatDetailViewModel.ets` 已按旧清单单独复现。
+  方法 `3452894` 在原 PC 279 拒绝成员调用。
+  [单条诊断](../../../artifacts/decompile/main-contacts-dao-chat-detail-current/result/manifest.json)
+
 ## 仓内动态 ABC `3c6b0f57` · 后续成员调用沿用等价 Phi（2026-12-05）
 
 - `2710364/ForwardMsgHandler.ets` 的 `forwardingIndividualMessage`（2711470）

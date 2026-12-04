@@ -34,7 +34,7 @@ function compile(name, level, code, api = 12) {
   writeFileSync(input, code);
   execFileSync(compiler, ['--module', '--merge-abc', `--target-api-version=${api}`,
     `--opt-level=${level}`, `--output=${abc}`, input]);
-  execFileSync(engine, [abc, output, '--value-source']);
+  execFileSync(engine, [abc, output, '--value-source', '--workers', '8']);
   const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
   const row = manifest.records.find(entry => entry.source_status !== 2);
   assert.ok(row, `${name}-O${level} has no source result`);
@@ -262,6 +262,75 @@ async function checkSelectedReferences() {
   }
 }
 
+async function checkReceiverInSelectedLiteral() {
+  const call = 'target.show(getContext(this), [{phoneNumberList: [this?.peerUserInfo?.phoneNum]}])';
+  const bodies = [
+    ['direct', `return ${call};`],
+    ['await', `return await ${call};`],
+    ['caught', `try { return await ${call}; } catch (error) { return error; }`],
+  ];
+  async function observe(Example, present, fault) {
+    const events = [];
+    const marker = new Error(fault);
+    function step(name, value) {
+      events.push(name);
+      if (name === fault) throw marker;
+      return value;
+    }
+    const target = {
+      get show() {
+        return step('lookup', function(context, [{phoneNumberList}]) {
+          assert.equal(this, target);
+          assert.equal(context, instance);
+          step('call');
+          return fault === 'rejection' ? Promise.reject(marker) : phoneNumberList;
+        });
+      },
+    };
+    const instance = new Example(target, context => {
+      assert.equal(context, instance);
+      Object.defineProperty(target, 'show', {value() { assert.fail('Repeated member lookup'); }});
+      return step('context', context);
+    });
+    const info = {get phoneNum() { return step('number', '123'); }};
+    Object.defineProperty(instance, 'peerUserInfo', {
+      get() { return step('info', present ? info : null); },
+    });
+    const action = instance.action;
+    try {
+      const result = await action();
+      return {events, result: result === marker ? 'caught' : result};
+    } catch (error) {
+      assert.equal(error, marker);
+      return {events, result: 'rejected'};
+    }
+  }
+  let comparisons = 0;
+  for (const [name, body] of bodies) {
+    const code = `export class Example extends Object {
+      constructor(target, getContext) {
+        super();
+        this.action = async () => { ${body} };
+      }
+    }`;
+    const {Example: original} = await import(`data:text/javascript,${encodeURIComponent(code)}`);
+    for (const api of [12, 18]) for (const level of [0, 2]) {
+      const label = `receiver-in-literal-${name}-api${api}`;
+      const {row, output} = compile(label, level, code, api);
+      assert.ok(row.source_complete, `${label}/O${level} ${JSON.stringify(row.source_failure)}`);
+      const {Example: recovered} = await import(pathToFileURL(join(output, row.source)));
+      for (const present of [false, true]) {
+        for (const fault of ['', 'lookup', 'context', 'info', 'number', 'call', 'rejection']) {
+          assert.deepEqual(await observe(recovered, present, fault), await observe(original, present, fault),
+            `${label}/O${level} present=${present} fault=${fault}`);
+          ++comparisons;
+        }
+      }
+    }
+  }
+  return comparisons;
+}
+
 async function checkCleanupCaptures() {
   const variants = [
     ['sync-break', '', 'break'],
@@ -339,6 +408,7 @@ async function checkCleanupCaptures() {
 }
 
 try {
+  console.log(`Selected literal receiver: ${await checkReceiverInSelectedLiteral()} behavior comparisons passed`);
   console.log(`Derived capture cleanup: ${await checkCleanupCaptures()} behavior comparisons passed`);
   await checkSelectedReferences();
   let comparisons = 0;
