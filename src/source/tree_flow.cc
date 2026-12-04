@@ -46,11 +46,11 @@ void TreeFlow::SetInitializer(analysis::OpId operation, PropertyId property, Tre
 TreeAssemblyFacts::TreeAssemblyFacts(const analysis::ValueProgram& graph,
     const ControlPlan& control, const EvaluationPlan& evaluation,
     const ExceptionTreeInput* exceptions, std::span<const SelectionRegion> selections,
-    ForOfEmissionView* iteration, ForInEmissionView* enumeration)
+    ForOfEmissionView* iteration, ForInEmissionView* enumeration, const CompletionPlan* completions)
     : graph_(graph), control_(control), evaluation_(evaluation), exceptions_(exceptions),
       iterator_plan_(evaluation.for_of.get()), value_revision_(graph.revision),
       cfg_revision_(graph.cfg_revision), selections_(selections), iteration_(iteration),
-      enumeration_(enumeration) {}
+      enumeration_(enumeration), completions_(completions) {}
 
 bool TreeAssemblyFacts::Matches(const analysis::ValueProgram& graph, const ControlPlan& control,
     const EvaluationPlan& evaluation, const ExceptionTreeInput* exceptions) const {
@@ -61,6 +61,8 @@ bool TreeAssemblyFacts::Matches(const analysis::ValueProgram& graph, const Contr
       evaluation.for_of.get() != iterator_plan_ || (exceptions == nullptr) != (exceptions_ == nullptr))
     return false;
   if (exceptions && &exceptions->control != &exceptions_->control) return false;
+  if (completions_ && (!exceptions || &exceptions->regions != &exceptions_->regions ||
+      completions_->revision != value_revision_ || completions_->cfg_revision != cfg_revision_)) return false;
   if (enumeration_ && (!exceptions || &exceptions->regions != &exceptions_->regions ||
       !evaluation.for_in || !evaluation.for_in_events)) return false;
   if (!iteration_) return true;
@@ -78,6 +80,24 @@ bool TreeAssemblyFacts::Matches(const analysis::ValueProgram& graph, const Contr
 std::span<const SelectionRegion> TreeAssemblyFacts::Selections() const { return selections_; }
 ForOfEmissionView* TreeAssemblyFacts::TakeIteration() { return std::exchange(iteration_, nullptr); }
 ForInEmissionView* TreeAssemblyFacts::TakeEnumeration() { return std::exchange(enumeration_, nullptr); }
+
+bool MatchesTreeValue(const analysis::ValueProgram& graph, const FunctionTree& tree,
+    const TreeFlow& flow, analysis::ValueId value, const TreeExpression& syntax) {
+  using namespace analysis;
+  const auto& definition = graph.values[value.value];
+  if (const auto* entry = std::get_if<EntryDefinition>(&definition.origin))
+    return !CheckTreeEntryOperand(tree, *entry, definition.domain, syntax);
+  const auto* result = std::get_if<OpResult>(&definition.origin);
+  if (result && flow.receivers[result->op.value] != ReceiverValue::kNone)
+    return !CheckTreeReceiverOperand(tree.owner, syntax);
+  const auto* symbol = std::get_if<SymbolExpr>(&syntax);
+  if (!symbol) return false;
+  std::optional<SymbolId> binding;
+  if (result) binding = flow.snapshots[result->op.value];
+  else if (std::holds_alternative<PhiDefinition>(definition.origin)) binding = flow.phis[value.value];
+  else if (std::holds_alternative<CatchDefinition>(definition.origin)) binding = flow.catch_parameters[value.value];
+  return binding && *binding == symbol->symbol;
+}
 
 namespace {
 using Error = TreeFlowError;
@@ -291,6 +311,7 @@ class FlowCheck {
       }
       ScratchArray(iteration_statements_,iteration_->loops.size());ScratchArray(iteration_scopes_,iteration_->loops.size());
       flow_.for_of.emplace();budget_.Array(flow_.for_of->statements,iteration_->loops.size());budget_.Array(flow_.for_of->closes,iteration_->closes.size());
+      budget_.Array(flow_.for_of->retained_close_sites, iteration_->retained_close_count);
       budget_.Array(flow_.for_of->controls,flow_.controls.size());
       budget_.Array(flow_.for_of->exhaustion_scopes,iteration_->loops.size());
       budget_.Array(flow_.for_of->break_scopes,iteration_->exit_copies.routes.size());
@@ -381,6 +402,7 @@ class FlowCheck {
     edges_->Consume(analysis::MethodEntryKey{},
         sequences_.Block(tree_.body), first_child);
     std::size_t pending = 1;
+    std::size_t retained_closes = 0;
     tasks_[0] = {control_.entry, tree_.body, first_child};
     while (pending != 0) {
       budget_.Step();
@@ -401,6 +423,11 @@ class FlowCheck {
             const auto& stages = iteration_->close_stages;
             if (!stages.transfers.empty() && stages.transfers[cursor->value])
               edges_->StageClose(*cursor, block, child);
+            if (close->continuation == CloseContinuationPlacement::kRequiresFinalizer) {
+              auto& sites = flow_.for_of->retained_close_sites;
+              Require(retained_closes < sites.size(), Error::kControl);
+              sites[retained_closes++] = {*cursor, {region.block, child}};
+            }
             if(close->pending.kind==analysis::PendingCompletionKind::kReturn || close->pending.kind==analysis::PendingCompletionKind::kThrow) {
               Require(child<block.child_count,Error::kSequence);const auto statement=sequences_.Child(block.first_child+child++);
               const auto& syntax=tree_.statements[statement.value].statement;
@@ -574,6 +601,7 @@ class FlowCheck {
       VerifyIterationPayload(check.expected, check.expression);
     }
     if (iteration_) {
+      Require(retained_closes == flow_.for_of->retained_close_sites.size(), Error::kControl);
       VerifyIterationInputs();
       BindCloseTransfers();
     }
@@ -629,7 +657,7 @@ class FlowCheck {
       }
     }
     VerifyConcurrentTree(graph_,evaluation_,tree_,flow_,budget_);
-    sequences_.Finish(flow_, budget_);
+    sequences_.Finish(graph_, evaluation_, iteration_ ? &*iteration_ : nullptr, flow_, budget_);
     flow_.value_revision = graph_.revision;
     flow_.cfg_revision = graph_.cfg_revision;
     if (enumeration_) {
@@ -1921,9 +1949,13 @@ class FlowCheck {
       const auto site = graph_.phases[graph_.ops[operation.value].block.value].instruction.value;
       auto expected = exceptions_->regions.layout.scopes[site];
       if (expected && removed(expected->region)) expected=retained_parents[expected->region.value];
-      const auto& actual = scopes[expression_scopes_[expression.value].value];
-      Require(expected.has_value() == actual.has_value() &&
-          (!expected || (expected->region == actual->region && expected->part == actual->part)), Error::kPlacement);
+      const auto syntax_scope = expression_scopes_[expression.value];
+      const auto& actual = scopes[syntax_scope.value];
+      const bool same = expected.has_value() == actual.has_value() &&
+          (!expected || (expected->region == actual->region && expected->part == actual->part));
+      if (same || sequences_.RetainedProtection(operation, syntax_scope, expected, budget_)) return;
+      LocationScope witness(*this, At(operation));
+      Require(false, Error::kPlacement);
     };
     for (std::size_t i = 0; i < graph_.ops.size(); ++i) {
       budget_.Step();
@@ -2198,25 +2230,8 @@ class FlowCheck {
         const auto* literal=std::get_if<TreeLiteral>(&tree_.expressions[id.value].expression);
         Require(literal && SameLiteral(*literal,source),Error::kPlacement);return;
       }
-      const auto& syntax = tree_.expressions[id.value].expression;
-      const auto& definition = graph_.values[value.value];
-      if (const auto* entry = std::get_if<analysis::EntryDefinition>(&definition.origin)) {
-        Require(!CheckTreeEntryOperand(tree_, *entry, definition.domain, syntax), Error::kPlacement);
-        return;
-      }
-      const auto* result = std::get_if<analysis::OpResult>(&definition.origin);
-      // A successful receiver operation has already been bound by the normal
-      // traversal. A raw derived receiver instead follows the ABI case above.
-      if (result && flow_.receivers[result->op.value] != ReceiverValue::kNone) {
-        Require(!CheckTreeReceiverOperand(tree_.owner, syntax), Error::kPlacement);
-        return;
-      }
-      const auto* symbol=std::get_if<SymbolExpr>(&syntax);Require(symbol,Error::kPlacement);
-      const auto& origin=definition.origin;std::optional<SymbolId> binding;
-      if (result) binding = flow_.snapshots[result->op.value];
-      else if(std::holds_alternative<analysis::PhiDefinition>(origin))binding=flow_.phis[value.value];
-      else if(std::holds_alternative<analysis::CatchDefinition>(origin))binding=flow_.catch_parameters[value.value];
-      Require(binding && *binding==symbol->symbol,Error::kPlacement);return;
+      Require(MatchesTreeValue(graph_, tree_, flow_, value, tree_.expressions[id.value].expression), Error::kPlacement);
+      return;
     }
     const auto* literal=std::get_if<TreeLiteral>(&tree_.expressions[id.value].expression);Require(literal,Error::kPlacement);
     Require(std::holds_alternative<ForOfUndefined>(expected) && std::holds_alternative<UndefinedLiteral>(*literal),Error::kPlacement);
@@ -3342,8 +3357,9 @@ std::variant<TreeFlow, TreeFlowError> VerifyFlow(
     }
     checked.Step(std::get<std::uint64_t>(effects));
     checked.Admit(1, sizeof(FlowCheck));
-    CompletionPlan completions;
-    if (!tree.finalizers.empty() || !tree.yield_returns.empty()) {
+    CompletionPlan owned_completions;
+    const auto* completions = assembly ? assembly->Completions() : nullptr;
+    if (!completions && (!tree.finalizers.empty() || !tree.yield_returns.empty())) {
       Require(exceptions != nullptr, Error::kControl);
       auto result = BuildCompletionPlan(graph, exceptions->regions, exceptions->control,
           evaluation, checked.Remaining());
@@ -3352,9 +3368,11 @@ std::variant<TreeFlow, TreeFlowError> VerifyFlow(
         if (*error == CompletionError::kResourceLimit) return Error::kResourceLimit;
         return Error::kControl;
       }
-      completions = std::get<CompletionPlan>(std::move(result));
+      owned_completions = std::get<CompletionPlan>(std::move(result));
     }
-    const CompletionTreeView sequences(tree, completions, checked);
+    // The internal handoff borrows completed path facts. Inverse tree and
+    // independent VM port verification still check the actual source syntax.
+    const CompletionTreeView sequences(tree, completions ? *completions : owned_completions, checked);
     std::size_t live_before_teardown;
     auto result = [&] {
       FlowCheck check(graph, control, evaluation, tree, checked, sequences,

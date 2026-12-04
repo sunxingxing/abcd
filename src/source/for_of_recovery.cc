@@ -450,6 +450,28 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
         f.iteration_closes[tail->close].pending==PendingCompletionKind::kBreak);
     enclosing_breaks[tail->close]=1;
   }
+  std::pmr::vector<std::uint8_t> retained_returns(&scratch);
+  if (!native.retained_returns.empty()) {
+    budget.Step(f.iteration_closes.size());
+    retained_returns.resize(f.iteration_closes.size());
+    for (const auto& returned : native.retained_returns) {
+      budget.Step();
+      const auto unit = returned.close.value;
+      Need(unit < native.view.closes.size() && native.view.closes[unit] &&
+          native.view.closes[unit]->requires_finalizer && unit < bound_closes.size() && bound_closes[unit]);
+      Need(unit < native.closes.size() && native.closes[unit] == returned.statement &&
+          returned.statement.value < statement_actions.size() && returned.guard.value < f.statements.size() &&
+          returned.cleanup.value < f.statement_semantics.size());
+      const auto& action = statement_actions[returned.statement.value];
+      const auto selected = *bound_closes[unit];
+      const auto& actual = f.iteration_closes[selected];
+      const auto& cleanup = f.statement_semantics[returned.cleanup.value];
+      Need(!retained_returns[selected] && actual.pending == PendingCompletionKind::kBreak &&
+          actual.target == f.statements[returned.guard.value] && cleanup && cleanup->normal_exit == f.terminal &&
+          action && action->kind == OriginalStatementKind::kReturn && action->action.normal == f.terminal);
+      retained_returns[selected] = 1;
+    }
+  }
   const auto target_less = [&](const auto& a, const auto& b) { budget.Step(); return a < b; };
   std::sort(break_targets.begin(), break_targets.end(), target_less);
   for(std::uint32_t index=0; index<f.iteration_closes.size(); ++index){
@@ -467,7 +489,7 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
       case PendingCompletionKind::kReturn:Need(close.target==f.terminal);break;
       case PendingCompletionKind::kBreak:
         Need((!enclosing_breaks.empty() && enclosing_breaks[index]) ||
-            std::binary_search(break_targets.begin(), break_targets.end(),
+            (!retained_returns.empty() && retained_returns[index]) || std::binary_search(break_targets.begin(), break_targets.end(),
             std::pair{close.loop, close.target}, target_less));
         break;
       case PendingCompletionKind::kContinue:Need(certificate && ports.enclosing && f.iterations[ports.enclosing->value] && close.target==f.iterations[ports.enclosing->value]->events[2].before);break;

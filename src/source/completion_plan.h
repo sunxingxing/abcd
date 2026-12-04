@@ -53,8 +53,30 @@ struct CompletionPlan {
   // These corridors are not presumed equivalent to normal/throw cleanup.
   // Native RETURN executes precisely their already-lifted effects and dispatch.
   std::vector<YieldReturn> yield_returns;
+  struct RetainedHandler {
+    analysis::TryId region;
+    analysis::OpId rethrow;
+    std::optional<ControlId> cleanup_guard;
+    CleanupPlacement placement = CleanupPlacement::kBodyTail;
+    std::vector<ControlId> path;
+    std::vector<analysis::OpId> cleanup;
+  };
+  std::vector<RetainedHandler> retained_handlers;
+  struct RetainedReturn {
+    ControlId close;
+    analysis::OpId terminal;
+    analysis::ValueOperand payload;
+    analysis::CatchScope protection;
+    std::optional<std::uint32_t> finalizer;  // Index in retained_handlers.
+    std::vector<ControlId> path;
+    // Original effects from the close-success cut up to its terminal.
+    // This interval needs an independently matched source finalizer owner.
+    std::vector<analysis::OpId> cleanup;
+  };
+  std::vector<RetainedReturn> retained_returns;
+  [[nodiscard]] std::size_t RetainedReturnBytes() const;
 };
-enum class CompletionError : std::uint8_t { kInput, kWorkLimit, kResourceLimit };
+enum class CompletionError : std::uint8_t { kInput, kWorkLimit, kResourceLimit, kRetainedContinuation };
 // Requires the checked phased graph/control/evaluation. Matches return/rethrow
 // cleanup corridors by typed operations, SSA operands and exceptional dispatch.
 // Unsupported completion shapes remain unchanged, never guessed finalizers.

@@ -958,6 +958,17 @@ if(BUILD_TESTING)
     add_test(NAME completion_ports_retained_cleanup_O${optimization}_test COMMAND completion_ports_test
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/completion_ports/retained_cleanup-O${optimization}.abc
       run 0 retained-cleanup)
+    add_test(NAME completion_ports_retained_close_return_O${optimization}_test COMMAND completion_ports_test
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/completion_ports/retained_close_return-O${optimization}.abc
+      run 0 retained-return)
+    add_test(NAME completion_ports_unproved_retained_return_O${optimization}_test COMMAND completion_ports_test
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/completion_ports/post_close_inner_catch-O${optimization}.abc
+      run 0 unproved-retained-return)
+    foreach(method IN ITEMS replaceReturn replaceWithThrow)
+      add_test(NAME completion_ports_${method}_O${optimization}_test COMMAND completion_ports_test
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/completion_ports/replaced_close_return-O${optimization}.abc
+        ${method} 0 replacement-return)
+    endforeach()
     foreach(method IN ITEMS overrideFromFor overrideFromWhile)
       add_test(NAME completion_ports_${method}_O${optimization}_test COMMAND completion_ports_test
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/completion_ports/terminal_close_return-O${optimization}.abc

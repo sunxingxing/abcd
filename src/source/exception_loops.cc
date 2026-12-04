@@ -428,6 +428,18 @@ class Composition {
     const auto owner = *headers_[CloseHeader(n).value];
     Require(source.arc_count == 1 && Contains(owner, t_.loops.owners[n]));
     const auto target = t_.edges[source.first_arc.value].target;
+    // The bytecode emitted by an inline finalizer can still be in the
+    // protected arm that contains the native abrupt action. Keep the
+    // physical continuation available to the finalizer proof in this case.
+    // Only the enclosing source proof can turn this path into a Return.
+    if (Contains(owner, t_.loops.owners[target.value]) && t_.owners[n] &&
+        t_.owners[n] == t_.owners[target.value]) {
+      auto& close = std::get<ProtocolCloseUnit>(t_.mapping.units[n]);
+      Require(close.pending.kind == PendingCompletionKind::kBreak, Error::kCrossEntry);
+      close.continuation = CloseContinuationPlacement::kRequiresFinalizer;
+      t_.blocks[n].completion = ControlCompletion::kOrdinary;
+      return;
+    }
     // A return can originate in a nested ordinary loop. Its retained
     // continuation leaves the iterator's loop and keeps its original try.
     Require(!Contains(owner, t_.loops.owners[target.value]) && t_.owners[n] == t_.owners[target.value],

@@ -426,7 +426,7 @@
    ],
    "profile": 6,
    "refusal": {
-    "domain": "abcd::source::ExceptionControlError",
+    "domain": "abcd::source::CompletionError",
     "value": 3
    }
   },
@@ -449,7 +449,7 @@
    ],
    "profile": 6,
    "refusal": {
-    "domain": "abcd::source::ExceptionControlError",
+    "domain": "abcd::source::CompletionError",
     "value": 3
    }
   },
@@ -580,6 +580,92 @@
    "profile": 6,
    "refusal": {
     "domain": "abcd::source::ExceptionControlError",
+    "value": 3
+   }
+  },
+  {
+   "source": "tests/fixtures/isa/completion_ports/retained_close_return.js",
+   "path": "tests/fixtures/isa/completion_ports/retained_close_return-O0.abc",
+   "source_sha256": "adaa938b2f04ac8e215c3e19f7cae1bbbf2d3c6730de5407906c90133d1526b2",
+   "sha256": "ff4b9af21eaa5531461eab17f84a2d9726d5857ec1f09399c454e21767460696",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--target-api-version=18",
+    "--record-name=completion_ports_retained_close_return",
+    "--source-file=retained_close_return.js",
+    "--output=tests/fixtures/isa/completion_ports/retained_close_return-O0.abc",
+    "--opt-level=0",
+    "tests/fixtures/isa/completion_ports/retained_close_return.js"
+   ],
+   "profile": 6,
+   "ark_qualified_cleanup": true
+  },
+  {
+   "source": "tests/fixtures/isa/completion_ports/retained_close_return.js",
+   "path": "tests/fixtures/isa/completion_ports/retained_close_return-O2.abc",
+   "source_sha256": "adaa938b2f04ac8e215c3e19f7cae1bbbf2d3c6730de5407906c90133d1526b2",
+   "sha256": "afc6e4034e3fc16b2e911faf379e6c33b088091e90c5624baab076ec8986f513",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--target-api-version=18",
+    "--record-name=completion_ports_retained_close_return",
+    "--source-file=retained_close_return.js",
+    "--output=tests/fixtures/isa/completion_ports/retained_close_return-O2.abc",
+    "--opt-level=2",
+    "tests/fixtures/isa/completion_ports/retained_close_return.js"
+   ],
+   "profile": 6,
+   "ark_qualified_cleanup": true
+  },
+  {
+   "source": "tests/fixtures/isa/completion_ports/replaced_close_return.js",
+   "path": "tests/fixtures/isa/completion_ports/replaced_close_return-O0.abc",
+   "source_sha256": "90b289f52a3efa7497bb33533a2010d8841138839eb5320b9d3c6159e1bdac16",
+   "sha256": "9071b6cc76ccd818d5614c22a1cd7ed3620e13dbd705a9f0c1452927fbde5457",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--target-api-version=18",
+    "--record-name=completion_ports_replaced_close_return",
+    "--source-file=replaced_close_return.js",
+    "--output=tests/fixtures/isa/completion_ports/replaced_close_return-O0.abc",
+    "--opt-level=0",
+    "tests/fixtures/isa/completion_ports/replaced_close_return.js"
+   ],
+   "profile": 6,
+   "refusal": {
+    "domain": "abcd::source::CompletionError",
+    "value": 3
+   }
+  },
+  {
+   "source": "tests/fixtures/isa/completion_ports/replaced_close_return.js",
+   "path": "tests/fixtures/isa/completion_ports/replaced_close_return-O2.abc",
+   "source_sha256": "90b289f52a3efa7497bb33533a2010d8841138839eb5320b9d3c6159e1bdac16",
+   "sha256": "0a82240b58ce33433b658e1d8b8e2ae06f31f654ca1dd8112cf3bf692193691a",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--target-api-version=18",
+    "--record-name=completion_ports_replaced_close_return",
+    "--source-file=replaced_close_return.js",
+    "--output=tests/fixtures/isa/completion_ports/replaced_close_return-O2.abc",
+    "--opt-level=2",
+    "tests/fixtures/isa/completion_ports/replaced_close_return.js"
+   ],
+   "profile": 6,
+   "refusal": {
+    "domain": "abcd::source::CompletionError",
     "value": 3
    }
   }

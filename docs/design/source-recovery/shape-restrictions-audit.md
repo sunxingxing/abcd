@@ -11719,3 +11719,48 @@ TDZ 行为或 marker 在下一次浅帧异常前已经复位。真实样例及
    needs the exact native close action and its retained continuation.
    [Original sites](../../../artifacts/decompile/worker-package37-close-catch-phi-exact-location/real.log) ·
    [Stage and parity](../../../artifacts/decompile/worker-package37-catch-phi-anchor-parity/).
+
+### Qualified retaining cleanup after iterator close (2026-12-04)
+
+1. **Shared obligation.** A successful physical iterator close can carry a
+   Break to compiler-expanded cleanup that preserves an already evaluated
+   source Return. The effectful `retained_close_return` fixtures, captured
+   cleanup inside Catch, and captured cleanup under an ordinary `while` stop
+   on the same CrossEntry before this proof. The real failure starts at
+   method 1250021, original PC 3433. Its five success targets are 4308,
+   7405, 12154, 17374, and 20958. Those paths finish at original Return sites
+   4879, 7850, 12725, 17945, and 21403. Explicit rethrow at 4148 still enters
+   H4880. The original outer Hole guard and fallback remain independently
+   printable.
+2. **Nearby cases.** The O0/O2 fixtures vary body/language placement, ordinary
+   nested loop, capturing the cleanup callable, getter/call/type-check
+   failure, close without a return method and Catch re-entry. Returning or
+   throwing a replacement from the finalizer needs a different completion
+   proof. Labelled exits through two active iterators are still controlled by
+   the original multi-iterator advance/close proof. The readable tail check
+   separately tests ordinary Try/Catch, following code, a second ordinary
+   loop, an intervening switch/iterator and a finally.
+3. **Prerequisites.** Every original nonthrowing close port preserves the same
+   pending action and exact retained continuation. The owned normal corridor
+   must terminate in the same Return with a value already available at close
+   entry. Its effects and internal uses must pair with the canonical handler
+   episode. Copies keep their own evaluated arguments and receiver. Original
+   throwing destinations, inputs and timing are independently checked. The
+   tests retarget an original port, override the result and include a Catch
+   whose second failure must not reuse the earlier selector. A corridor with
+   another visible branch, a declaration that would change scope or an
+   unresolved completion still needs a source representation. The selected
+   cleanup composition is also kept separate from the existing shared/yield
+   composition until their joint inverse is supported.
+4. **Owner and consumers.** `CompletionPlan` borrows the existing projected
+   control, phased operands, qualified ports, and path placement. The builder
+   lends that immutable proposal to its inverse check for the same graph,
+   evaluation and region revisions. `CompletionTreeView` independently binds
+   the actual relocated operations and original handler scope.
+   `VerifyForOfRecovery` checks original close effects, the source's exact
+   selected arm and the pending payload. The projected-flow owner protects
+   selector writes from ordinary dead-value elimination. Printer-only tail
+   conversion uses the existing nearest breakable and proven lexical tail
+   of the same iteration. It changes no graph or scopes. Its proof excludes
+   cases where a labelled continue would skip additional work or close a
+   different iterator.

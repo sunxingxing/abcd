@@ -1846,6 +1846,8 @@ ForOfEmissionView Build(const ValueProgram& g,const ForOfEvaluationInput& source
     q.Require(placed);
     auto& close=*placed;
     close.closed_return = closed_return;
+    close.requires_finalizer = unit->continuation == CloseContinuationPlacement::kRequiresFinalizer;
+    out.retained_close_count += close.requires_finalizer;
     if (unit->pending.kind==PendingCompletionKind::kBreak &&
         unit->pending.target!=CompletionTarget{source.ownership.Summary().iterations[unit->protocol.value].exit}) {
       const auto next = control.skeleton.nodes[n].next;
@@ -1880,7 +1882,7 @@ ForOfEmissionView Build(const ValueProgram& g,const ForOfEvaluationInput& source
     if (out.loops[unit->protocol.value].lowering == ForOfLowering::kArkInlineClose &&
         (unit->pending.kind==PendingCompletionKind::kBreak || unit->pending.kind==PendingCompletionKind::kContinue)) {
       close.transfer=close_transfers.Find(out,ControlId{n},close);
-      q.Require(close.transfer);
+      q.Require(close.transfer || close.requires_finalizer);
     }
 
   }
@@ -2003,6 +2005,7 @@ std::variant<std::uint64_t,ForOfIterationFailure> VerifyForOfEmissionView(
       view.step_stages.edges.size() + view.step_stages.slots.size() + view.step_stages.demands.size() +
       copies.exhaustion_offsets.size() + copies.exhaustion_steps.size() + copies.exhaustion_roots.size() : 0;
   if(cost>b.work-actual.work || copy_cost>b.work-actual.work-cost)return ForOfIterationFailure{Error::kWorkLimit};
+  if (actual.retained_close_count != view.retained_close_count) return ForOfIterationFailure{Error::kCorrespondence};
   if (evaluation && actual.step_stages != view.step_stages) return ForOfIterationFailure{Error::kCorrespondence};
   if(actual.single_pass!=view.single_pass || actual.continuations!=view.continuations || actual.completion_ports!=view.completion_ports || !(actual.forwarding==view.forwarding) || actual.loops!=view.loops || actual.wrappers!=view.wrappers || actual.closes!=view.closes || actual.ports!=view.ports || actual.close_blocks!=view.close_blocks || actual.throw_routes!=view.throw_routes || (evaluation && (actual.exit_copies!=copies || actual.close_stages!=view.close_stages)))return ForOfIterationFailure{Error::kCorrespondence};
   return actual.work+cost+copy_cost;

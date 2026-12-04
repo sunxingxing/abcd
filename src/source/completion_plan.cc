@@ -102,6 +102,7 @@ class CompletionBuilder {
     for (auto i = exceptions_.layout.source_order.rbegin(); i != exceptions_.layout.source_order.rend(); ++i) {
       quota_.Work(); const auto r = i->value;
       Require(r < regions_.size() && !regions_[r].ready);
+      if (!control_.regions[r]) continue;
       stamp_ = static_cast<std::size_t>(r) + 1;
       const auto& region = *control_.regions[r];
       const auto body = Body(*i, region.body);
@@ -260,9 +261,214 @@ class CompletionBuilder {
           returned, thrown, std::move(normal.nodes), std::move(handler.nodes), std::move(pairs), replacement});
     }
     YieldReturns(plan);
+    RetainedReturns(plan);
     return plan;
   }
  private:
+  void RetainedReturns(CompletionPlan& plan) {
+    if (!evaluation_.for_of) return;
+    stamp_ = regions_.size();
+    for (std::uint32_t n = 0; n < control_.units.size(); ++n) {
+      quota_.Work();
+      const auto* unit = std::get_if<ProtocolCloseUnit>(&control_.units[n]);
+      if (!unit || unit->continuation != CloseContinuationPlacement::kRequiresFinalizer) continue;
+      const auto next = control_.skeleton.nodes[n].next;
+      if (!next || next->value >= control_.units.size()) continue;
+      const auto* start = std::get_if<PhaseControlUnit>(&control_.units[next->value]);
+      if (!start || unit->pending.kind != PendingCompletionKind::kBreak ||
+          unit->pending.target != CompletionTarget{graph_.phases[start->block.value].input}) continue;
+      Require(unit->first_port <= control_.protocol_ports.size() &&
+          unit->port_count <= control_.protocol_ports.size() - unit->first_port);
+      CompletionPlan::RetainedReturn route{{n}};
+      bool preserves = true, success = false;
+      for (const auto& port : std::span(control_.protocol_ports).subspan(unit->first_port, unit->port_count)) {
+        quota_.Work();
+        if (port.pending.kind == PendingCompletionKind::kThrow) continue;
+        const auto* edge = std::get_if<CompletionEdge>(&port.exit);
+        if (!edge || port.pending != unit->pending) { preserves = false; break; }
+        success = true;
+      }
+      if (!preserves || !success) continue;
+      // The native action is still an original Break to the retained entry.
+      // The corridor only proves its actual normal termination. Original
+      // exception sites remain ordinary effects with their independent ports.
+      Corridor path;
+      ++stamp_;
+      if (!Path(*next, path, false) || path.transfer || path.operations.empty()) continue;
+      route.terminal = path.operations.back();
+      if (!std::holds_alternative<ValueReturn>(graph_.ops[route.terminal.value].operation)) continue;
+      route.payload = Operand(route.terminal, 0);
+      if (const auto block = DefinitionBlock(route.payload);
+          block && path_positions_[block->value].stamp == stamp_) continue;
+      const auto scope = Scope(start->block);
+      if (!scope) continue;
+      route.protection = *scope;
+      path.operations.pop_back();
+      route.path = std::move(path.nodes);
+      route.cleanup = std::move(path.operations);
+      Append(plan.retained_returns, std::move(route));
+    }
+    if (plan.retained_returns.empty()) return;
+    std::vector<RethrowOwner> rethrows;
+    IndexHandlerRethrows(plan, rethrows);
+    const auto handlers_stamp = ++stamp_;
+    for (const auto& handler : plan.retained_handlers) MarkCleanupDefinitions(handler.path, handlers_stamp);
+    for (auto& route : plan.retained_returns) {
+      quota_.Work();
+      const auto& owner = rethrows[ScopeIndex(route.protection)];
+      ++stamp_;
+      if (!owner.ambiguous && owner.finalizer &&
+          MatchesRetainedCleanup(route, plan.retained_handlers[*owner.finalizer].cleanup,
+              handlers_stamp))
+        route.finalizer = owner.finalizer;
+    }
+  }
+  std::optional<CatchScope> Scope(WorkBlockId block) const {
+    const auto instruction = graph_.phases[block.value].instruction;
+    Require(instruction.value < exceptions_.layout.scopes.size());
+    return exceptions_.layout.scopes[instruction.value];
+  }
+  struct RethrowOwner {
+    std::optional<OpId> rethrow;
+    std::optional<std::uint32_t> finalizer;
+    bool ambiguous = false;
+    bool required = false;
+  };
+  std::size_t ScopeIndex(CatchScope scope) const {
+    return 2 * std::size_t(scope.region.value) + (scope.part == CatchPart::kHandler);
+  }
+  void IndexHandlerRethrows(CompletionPlan& plan, std::vector<RethrowOwner>& rethrows) {
+    quota_.Size(rethrows, 2 * exceptions_.regions.size());
+    for (const auto& route : plan.retained_returns) {
+      quota_.Work(); rethrows[ScopeIndex(route.protection)].required = true;
+    }
+    for (auto i = exceptions_.layout.source_order.rbegin(); i != exceptions_.layout.source_order.rend(); ++i) {
+      quota_.Work();
+      if (!rethrows[ScopeIndex({*i, CatchPart::kProtected})].required &&
+          !rethrows[ScopeIndex({*i, CatchPart::kHandler})].required) continue;
+      if (const auto parent = exceptions_.layout.regions[i->value].parent)
+        rethrows[ScopeIndex(*parent)].required = true;
+    }
+    struct HandlerBinding { ValueId value; TryId region; };
+    std::vector<HandlerBinding> bindings;
+    for (const auto region : exceptions_.layout.source_order) {
+      quota_.Work();
+      const auto& binding = exceptions_.regions[region.value].binding;
+      if (binding && control_.regions[region.value] && rethrows[ScopeIndex({region, CatchPart::kProtected})].required)
+        Append(bindings, HandlerBinding{binding->value, region});
+    }
+    std::sort(bindings.begin(), bindings.end(), [&](const auto& a, const auto& b) {
+      quota_.Work(); return a.value < b.value;
+    });
+    for (std::uint32_t i = 0; i < graph_.ops.size(); ++i) {
+      quota_.Work();
+      const auto& operation = graph_.ops[i];
+      if (operation.life != ValueLife::kLive || !ValueThrowPayload(operation.operation)) continue;
+      const auto operand = Operand({i}, 0);
+      const auto* value = std::get_if<ValueId>(&operand);
+      if (!value || !std::holds_alternative<CatchDefinition>(graph_.values[value->value].origin)) continue;
+      const auto binding = std::lower_bound(bindings.begin(), bindings.end(), *value,
+          [&](const auto& entry, ValueId target) { quota_.Work(); return entry.value < target; });
+      if (binding == bindings.end() || binding->value != *value) continue;
+      const auto next = std::next(binding);
+      if (next != bindings.end() && next->value == *value) continue;
+      auto& owner = rethrows[ScopeIndex({binding->region, CatchPart::kProtected})];
+      owner.ambiguous |= owner.rethrow.has_value();
+      owner.rethrow = OpId{i};
+    }
+    // The handler is outside its own protection. Resolve both incoming
+    // contexts in lexical order, without walking ancestors for every arm.
+    for (const auto region : exceptions_.layout.source_order) {
+      quota_.Work();
+      auto& protected_arm = rethrows[ScopeIndex({region, CatchPart::kProtected})];
+      // A direct identity-only handler can relay an exception after a
+      // different handler has cleaned up. Its own dispatch is unchanged.
+      if (protected_arm.rethrow && !protected_arm.ambiguous) {
+        auto handler = RetainedHandler(region, *protected_arm.rethrow);
+        if (handler) {
+          if (handler->cleanup.empty()) protected_arm = {};
+          else {
+            protected_arm.finalizer = static_cast<std::uint32_t>(plan.retained_handlers.size());
+            Append(plan.retained_handlers, std::move(*handler));
+          }
+        }
+      }
+      const auto parent = exceptions_.layout.regions[region.value].parent;
+      if (!parent) continue;
+      const auto incoming = rethrows[ScopeIndex(*parent)];
+      rethrows[ScopeIndex({region, CatchPart::kHandler})] = incoming;
+      if (!protected_arm.rethrow) protected_arm = incoming;
+      else protected_arm.ambiguous |= incoming.ambiguous || incoming.rethrow.has_value();
+    }
+  }
+  std::optional<CompletionPlan::RetainedHandler> RetainedHandler(TryId region, OpId rethrow) {
+    const auto& original = *control_.regions[region.value];
+    Corridor path;
+    bool complete = Path(original.handler, path, true);
+    if (complete && !path.transfer && !path.operations.empty() && path.operations.back() == rethrow) {
+      path.operations.pop_back();
+      return CompletionPlan::RetainedHandler{region, rethrow, {}, CleanupPlacement::kBodyTail,
+          std::move(path.nodes), std::move(path.operations)};
+    }
+    if (path.nodes.empty()) return {};
+    auto guard = control_.skeleton.nodes[path.nodes.back().value].next;
+    auto placement = CleanupPlacement::kBodyTail;
+    // Encoded protection can end at an independently verified region port.
+    // The lexical continuation already carries the registered original target.
+    if (guard && guard->value < control_.units.size()) {
+      const auto* exit = std::get_if<TryExitUnit>(&control_.units[guard->value]);
+      if (exit && exit->region == region && exit->part == CatchPart::kHandler && exit->target == original.exit) {
+        const auto next = control_.skeleton.nodes[original.wrapper.value].next;
+        if (!next) return {};
+        path = {};
+        complete = Path(*next, path, false, {}, true);
+        if (complete || path.nodes.empty()) return {};
+        guard = control_.skeleton.nodes[path.nodes.back().value].next;
+        placement = CleanupPlacement::kAfterTry;
+      }
+    }
+    if (!guard || guard->value >= control_.skeleton.nodes.size()) return {};
+    const auto& branch = control_.skeleton.nodes[guard->value];
+    if (!branch.arms || !branch.next) return {};
+    std::optional<Corridor> cleanup;
+    for (const auto arm : {branch.arms->taken, branch.arms->fallthrough}) {
+      quota_.Work();
+      if (!arm) continue;
+      Corridor path;
+      if (!Path(*arm, path, false, branch.next) || path.transfer) return {};
+      if (path.operations.empty()) continue;
+      if (cleanup) return {};  // This proposal needs one unambiguous effect episode.
+      cleanup.emplace(std::move(path));
+    }
+    if (!cleanup) return {};
+    // Keep the guard and the original join. Pairing the effect occurrences
+    // grants no permission to execute this handler's cleanup unconditionally.
+    return CompletionPlan::RetainedHandler{region, rethrow, guard, placement,
+        std::move(cleanup->nodes), std::move(cleanup->operations)};
+  }
+  void MarkCleanupDefinitions(std::span<const ControlId> path, std::size_t stamp,
+      std::optional<std::size_t> preserve = {}) {
+    for (const auto control : path) {
+      quota_.Work();
+      if (const auto* phase = std::get_if<PhaseControlUnit>(&control_.units[control.value])) {
+        auto& position = path_positions_[phase->block.value];
+        if (position.stamp != preserve) position = {stamp, 0};
+      }
+    }
+  }
+  bool MatchesRetainedCleanup(const CompletionPlan::RetainedReturn& normal, std::span<const OpId> handler,
+      std::size_t handler_stamp) {
+    if (normal.cleanup.empty() || normal.cleanup.size() != handler.size()) return false;
+    MarkCleanupDefinitions(normal.path, stamp_, handler_stamp);
+    // Different physical copies keep their own dispatch and input bindings.
+    // Compare cleanup operations and producer uses without substituting a
+    // canonical handler's current receiver, arguments or exception targets.
+    for (std::size_t i = 0; i < normal.cleanup.size(); ++i) {
+      quota_.Work();
+      if (!PairOperation(normal.cleanup[i], handler[i], CleanupComparison::kRetainedClose, handler_stamp)) return false;
+    }
+    return true;
+  }
   void YieldReturns(CompletionPlan& plan) {
     bool needed = false;
     for (const auto& op : graph_.ops) {
@@ -387,7 +593,7 @@ class CompletionBuilder {
           multiple[o] || !rethrows[o])
         continue;
       const auto region = *catches[input.caught->value];
-      if (control_.regions[region.value]->exit != phi->block) continue;
+      if (!control_.regions[region.value] || control_.regions[region.value]->exit != phi->block) continue;
       // Multiple tests are still printable, but do not choose a finalizer
       // boundary arbitrarily.
       if (candidates[region.value]) {
@@ -473,7 +679,7 @@ class CompletionBuilder {
       }
       const auto* phase =
           std::get_if<PhaseControlUnit>(&control_.units[id.value]);
-      Require(phase != nullptr);
+      if (!phase) return {false};
       const auto& block = graph_.blocks[phase->block.value];
       bool caught_throw = false;
       for (std::uint32_t o = 0; o < block.op_count; ++o) {
@@ -592,7 +798,7 @@ class CompletionBuilder {
         continue;
       }
       const auto* phase = std::get_if<PhaseControlUnit>(&control_.units[id.value]);
-      Require(phase != nullptr);
+      if (!phase) return false;
       const auto& block = graph_.blocks[phase->block.value];
       bool throwing = false;
       for (std::uint32_t o = 0; o < block.op_count; ++o) {
@@ -610,10 +816,12 @@ class CompletionBuilder {
     }
     return true;
   }
-  bool Path(ControlId entry, Corridor& path, bool handler) {
+  bool Path(ControlId entry, Corridor& path, bool handler, std::optional<ControlId> stop = {},
+      bool shared_entry = false) {
     auto cursor = std::optional{entry};
     while (cursor) {
       quota_.Work(); const auto id = *cursor;
+      if (id == stop) return true;
       if (id.value < control_.skeleton.nodes.size() &&
           std::holds_alternative<LoopTransfer>(control_.skeleton.nodes[id.value].synthetic)) {
         path.transfer = id;
@@ -630,7 +838,8 @@ class CompletionBuilder {
         Append(path.nodes, id); path.transfer = *node.next; return true;
       }
       if (!phase || node.arms || !std::holds_alternative<std::monostate>(node.synthetic) ||
-          incoming_[id.value] != (handler && path.nodes.empty() ? 0U : 1U)) return false;
+          ((!shared_entry || !path.nodes.empty()) &&
+           incoming_[id.value] != (handler && path.nodes.empty() ? 0U : 1U))) return false;
       if (path.nodes.size() >= control_.units.size()) return false;
       Append(path.nodes, id);
       if (!handler) path_positions_[phase->block.value] = {stamp_, path.nodes.size()};
@@ -649,30 +858,45 @@ class CompletionBuilder {
       }
       cursor = node.next;
     }
-    return true;
+    if (!stop) return true;
+    if (path.nodes.empty() || stop->value >= control_.units.size()) return false;
+    const auto* from = std::get_if<PhaseControlUnit>(&control_.units[path.nodes.back().value]);
+    const auto* to = std::get_if<PhaseControlUnit>(&control_.units[stop->value]);
+    if (!from || !to) return false;
+    const auto& source = graph_.blocks[from->block.value];
+    // A structured arm can omit its checked normal join from node.next.
+    // Its original normal edge still names that exact landing.
+    bool joined = false;
+    for (std::uint32_t i = 0; i < source.edge_count; ++i) {
+      quota_.Work(); const auto& edge = graph_.edges[source.first_edge.value + i];
+      if (edge.kind == FlowEdgeKind::kException) continue;
+      if (edge.target != to->block) return false;
+      joined = true;
+    }
+    return joined;
+  }
+  std::optional<WorkBlockId> DefinitionBlock(const ValueOperand& operand) const {
+    const auto* value = std::get_if<ValueId>(&operand);
+    if (!value) return {};
+    const auto& definition = graph_.values[value->value].origin;
+    if (const auto* result = std::get_if<OpResult>(&definition)) return result->commit;
+    if (const auto* phi = std::get_if<PhiDefinition>(&definition)) return phi->block;
+    if (const auto* caught = std::get_if<CatchDefinition>(&definition)) return caught->block;
+    return {};
   }
   bool Available(const ValueOperand& operand, WorkBlockId first) {
-    const auto* value = std::get_if<ValueId>(&operand);
-    if (!value) return true;
-    const auto& definition = graph_.values[value->value].origin;
-    std::optional<WorkBlockId> block;
-    if (const auto* result = std::get_if<OpResult>(&definition)) {
-      if (!result->commit) return false;
-      block = *result->commit;
-    } else if (const auto* phi = std::get_if<PhiDefinition>(&definition)) block = phi->block;
-    else if (std::holds_alternative<CatchDefinition>(definition)) return false;
+    if (const auto* value = std::get_if<ValueId>(&operand)) {
+      const auto& definition = graph_.values[value->value].origin;
+      if (std::holds_alternative<CatchDefinition>(definition)) return false;
+      if (const auto* result = std::get_if<OpResult>(&definition); result && !result->commit) return false;
+    }
+    const auto block = DefinitionBlock(operand);
     if (!block) return true;
     const auto position = path_positions_[block->value];
     return position.stamp != stamp_ || position.index <= path_positions_[first.value].index;
   }
   bool Pair(OpId a, OpId b, TryId region, bool completion = false) {
-    const auto& left = graph_.ops[a.value]; const auto& right = graph_.ops[b.value];
-    const bool supported = completion ? (std::holds_alternative<ValueReturn>(left.operation) ||
-        ValueThrowPayload(left.operation)) : CleanupOperation(left.operation);
-    if (!supported || !SameCleanupOperation(left.operation, right.operation) ||
-        left.normal != right.normal || left.before_throw != right.before_throw ||
-        left.exceptional != right.exceptional || left.exception_cause != right.exception_cause || left.use_count != right.use_count ||
-        left.result.has_value() != right.result.has_value() || exits_[a.value].has_value() != exits_[b.value].has_value()) return false;
+    if (exits_[a.value].has_value() != exits_[b.value].has_value()) return false;
     if (exits_[a.value]) {
       const auto& x = graph_.exceptional_exits[*exits_[a.value]];
       const auto& y = graph_.exceptional_exits[*exits_[b.value]];
@@ -680,15 +904,54 @@ class CompletionBuilder {
           (x.handler && exceptions_.regions[region.value].binding &&
            x.handler->entry == exceptions_.regions[region.value].binding->block)) return false;
     }
+    return PairOperation(a, b, completion ? CleanupComparison::kTerminal : CleanupComparison::kOrdinary);
+  }
+  bool SameIncomingRead(OpId a, OpId b) const {
+    if (!evaluation_.cells) return false;
+    const auto& cells = evaluation_.cells->cells;
+    const auto left = cells.operations[a.value], right = cells.operations[b.value];
+    return left && right && *left == *right && std::holds_alternative<IncomingCell>(cells.cells[left->value].storage);
+  }
+  enum class CleanupComparison : std::uint8_t { kOrdinary, kTerminal, kRetainedClose };
+  bool RetainedInput(const ValueOperand& input) const {
+    if (const auto* value = std::get_if<ValueId>(&input)) return graph_.values[value->value].domain.IsLanguage();
+    return true;
+  }
+  bool PairOperation(OpId a, OpId b, CleanupComparison comparison, std::size_t handler_stamp = 0) {
+    const auto& left = graph_.ops[a.value]; const auto& right = graph_.ops[b.value];
+    const bool retained = comparison == CleanupComparison::kRetainedClose;
+    const bool direct = comparison == CleanupComparison::kTerminal ?
+        (std::holds_alternative<ValueReturn>(left.operation) ||
+        ValueThrowPayload(left.operation)) : CleanupOperation(left.operation);
+    const bool incoming = retained && std::holds_alternative<ValueLexicalLoad>(left.operation) &&
+        std::holds_alternative<ValueLexicalLoad>(right.operation) && SameIncomingRead(a, b);
+    const bool guard = retained && evaluation_.cells &&
+        IsInitializedCellGuard(graph_, *evaluation_.cells, a) && IsInitializedCellGuard(graph_, *evaluation_.cells, b);
+    if ((!direct && !incoming && !guard) ||
+        (!incoming && !SameCleanupOperation(left.operation, right.operation)) ||
+        left.normal != right.normal || left.before_throw != right.before_throw ||
+        left.exceptional != right.exceptional || left.exception_cause != right.exception_cause ||
+        left.use_count != right.use_count || left.result.has_value() != right.result.has_value() ||
+        exits_[a.value].has_value() != exits_[b.value].has_value()) return false;
     for (std::uint32_t u = 0; u < left.use_count; ++u) {
       quota_.Work();
       const auto& x = graph_.uses[left.first_use.value + u];
       const auto& y = graph_.uses[right.first_use.value + u];
       if (x.role != y.role || x.purpose != y.purpose) return false;
+      const auto first = Operand(a, u);
       auto second = Operand(b, u);
-      if (const auto* value = std::get_if<ValueId>(&second); value && peers_[value->value].stamp == stamp_)
-        second = peers_[value->value].value;
-      if (!Same(Operand(a, u), second)) return false;
+      const auto* value = std::get_if<ValueId>(&second);
+      const bool paired_producer = value && peers_[value->value].stamp == stamp_;
+      if (paired_producer) second = peers_[value->value].value;
+      if (Same(first, second)) continue;
+      if (!retained || paired_producer || !RetainedInput(first) || !RetainedInput(second)) return false;
+      const auto definition = DefinitionBlock(first), handler_definition = DefinitionBlock(second);
+      const auto definition_stamp = definition ? path_positions_[definition->value].stamp : 0;
+      if (definition_stamp == stamp_ || definition_stamp == handler_stamp ||
+          (handler_definition && path_positions_[handler_definition->value].stamp == handler_stamp)) return false;
+      // Distinct live-ins stay attached to their own source occurrence. The
+      // verifier still checks the actual use and binding for those operands.
+
     }
     if (left.result) peers_[right.result->value] = {stamp_, *left.result};
     return true;
@@ -715,6 +978,15 @@ class CompletionBuilder {
   std::vector<SharedCompletion> shared_completions_;
 };
 }  // namespace
+std::size_t CompletionPlan::RetainedReturnBytes() const {
+  const auto bytes = []<class T>(const std::vector<T>& values) {
+    return values.capacity() * sizeof(T);
+  };
+  auto result = bytes(retained_handlers) + bytes(retained_returns);
+  for (const auto& handler : retained_handlers) result += bytes(handler.path) + bytes(handler.cleanup);
+  for (const auto& route : retained_returns) result += bytes(route.path) + bytes(route.cleanup);
+  return result;
+}
 std::variant<CompletionPlan, CompletionError> BuildCompletionPlan(const ValueProgram& graph,
     const ExceptionPlan& exceptions, const ExceptionControl& control,
     const EvaluationPlan& evaluation, SemanticBudget budget) {

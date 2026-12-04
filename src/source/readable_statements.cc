@@ -193,10 +193,19 @@ ReadableStatements BuildReadableStatements(const FunctionTree& tree,
     }
   }
   struct Visit {StmtId id;std::optional<StmtId> breakable;};
+  const bool ark_retained_cleanup = original && original->iterations && !original->iterations->retained_returns.empty();
+  // Reuse the emptied tail walk's stack as the optional context column.
+  // Its end index cannot denote a statement, and ordinary methods leave it idle.
+  const StmtId no_iteration{static_cast<std::uint32_t>(count)};
   std::vector<Visit> stack;budget.Array(stack,count);std::size_t size=0;
-  if(count)stack[size++]={tree.body,{}};
+  if(count) {
+    if (ark_retained_cleanup) tails[0] = no_iteration;
+    stack[size++]={tree.body,{}};
+  }
   while(size){
     budget.Step();const auto at=stack[--size];const auto& node=tree.statements[at.id.value].statement;
+    const auto tail_iteration = ark_retained_cleanup && tails[size] != no_iteration
+        ? std::optional{tails[size]} : std::nullopt;
     if(const auto* b=std::get_if<IfStmt>(&node);b&&b->alternate&&!Projected(at.id,bindings,nullish,loops)){
       if(empty[b->alternate->value])out.branches[at.id.value]=ReadableBranch::kDropElse;
       else if(empty[b->consequent.value])out.branches[at.id.value]=ReadableBranch::kInvert;
@@ -207,15 +216,56 @@ ReadableStatements BuildReadableStatements(const FunctionTree& tree,
         out.plain_breaks[at.id.value]=1;++removed_uses.at(exit->label->value);
       }
     }
-    if(const auto* exit=std::get_if<ContinueStmt>(&node);exit&&exit->label)++label_uses.at(exit->label->value);
-    auto owner=at.breakable;
-    if(std::holds_alternative<SwitchStmt>(node)||std::holds_alternative<LoopStmt>(node)||
-        std::holds_alternative<ForInStmt>(node)||std::holds_alternative<ForOfStmt>(node))owner=at.id;
-    StatementChildren(tree,at.id,[&](StmtId child){budget.Step();RequireTree(size<stack.size(),TreeStructureError::kOwnership);stack[size++]={child,owner};});
+    if(const auto* exit=std::get_if<ContinueStmt>(&node);exit&&exit->label) {
+      ++label_uses.at(exit->label->value);
+      if (tail_iteration == exit->target && at.breakable != tail_iteration &&
+          !Projected(at.id, bindings, nullish, loops)) {
+        out.plain_breaks[at.id.value] = 1;
+        ++removed_uses.at(exit->label->value);
+      }
+    }
+    const auto* ordinary_loop = std::get_if<LoopStmt>(&node);
+    const auto* iterator = std::get_if<ForOfStmt>(&node);
+    const bool other_breakable = std::holds_alternative<SwitchStmt>(node) ||
+        std::holds_alternative<ForInStmt>(node);
+    const auto owner = ordinary_loop || iterator || other_breakable ? std::optional{at.id} : at.breakable;
+    auto tail = tail_iteration;
+    std::optional<StmtId> last;
+    // Ark can inline an iterator close on a labelled continue across an
+    // ordinary loop. At the outer iteration's normal tail, breaking that
+    // single inner loop reaches the same next step without an iterator exit.
+    if (iterator) {
+      tail = ark_retained_cleanup && !Projected(at.id, bindings, nullish, loops)
+          ? std::optional{at.id} : std::nullopt;
+    } else if (tail) {
+      const bool awaiting_loop = at.breakable == tail;
+      const auto* protection = std::get_if<TryStmt>(&node);
+      if (other_breakable || (ordinary_loop && !awaiting_loop) ||
+          (protection && protection->finalizer) || Projected(at.id, bindings, nullish, loops)) {
+        tail.reset();
+      } else if (awaiting_loop && !ordinary_loop && !std::holds_alternative<IfStmt>(node) && !protection) {
+        const auto* block = std::get_if<BlockStmt>(&node);
+        if (block && !block->label && block->child_count)
+          last = tree.children[block->first_child + block->child_count - 1];
+        else tail.reset();
+      }
+    }
+    StatementChildren(tree, at.id, [&](StmtId child) {
+      budget.Step();
+      RequireTree(size < stack.size(), TreeStructureError::kOwnership);
+      if (ark_retained_cleanup)
+        tails[size] = !last || last == child ? tail.value_or(no_iteration) : no_iteration;
+      stack[size++] = {child, owner};
+    });
   }
   for(std::size_t i=0;i<count;++i){budget.Step();
     if(const auto* sw=std::get_if<SwitchStmt>(&tree.statements[i].statement);sw&&sw->label)
       out.omit_labels[i]=label_uses[sw->label->value]==removed_uses[sw->label->value];
+    if (ark_retained_cleanup) {
+      if (const auto* loop = std::get_if<ForOfStmt>(&tree.statements[i].statement); loop && loop->label)
+        out.omit_labels[i] = removed_uses[loop->label->value] != 0 &&
+            label_uses[loop->label->value] == removed_uses[loop->label->value];
+    }
   }
   for(std::size_t i=0;i<count;++i){budget.Step();
     if(const auto* b=std::get_if<BreakStmt>(&tree.statements[i].statement);b&&b->label&&out.plain_breaks[i])

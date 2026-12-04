@@ -39,7 +39,72 @@ FunctionTree Switch(){
  {SwitchCaseStmt{ExprId{0},{5}},{0}},{BlockStmt{{3},3,1},{0}},{BreakStmt{{2},LabelId{0}},{0}}};
  t.labels={{2}};return t;
 }
+FunctionTree NativeLoopTail() {
+  auto tree = Branch();
+  tree.scopes[2] = {ScopeKind::kBlock, ScopeId{1}};
+  tree.scopes[3] = {ScopeKind::kBlock, ScopeId{2}};
+  tree.children = {{1}, {3}, {5}};
+  tree.statements = {{BlockStmt{{1}, 0, 1}, {0}},
+      {ForOfStmt{{0}, {0}, {2}, ForOfBinding::kAssignment, LabelId{0}}, {0}},
+      {BlockStmt{{2}, 1, 1}, {0}}, {LoopStmt{{4}, {}}, {0}},
+      {BlockStmt{{3}, 2, 1}, {0}}, {ContinueStmt{{1}, LabelId{0}}, {0}}};
+  tree.labels = {{1}};
+  return tree;
+}
+void CheckNativeLoopTail() {
+  OriginalFlow original;
+  TreeCheckBudget budget({});
+  original.iterations.Emplace(budget);
+  const auto tail = NativeLoopTail();
+  Check(!Plan(tail, &original).plain_breaks[5]);
+  original.iterations->retained_returns.push_back({});
+  const auto narrowed = Plan(tail, &original);
+  Check(narrowed.plain_breaks[5] && narrowed.omit_labels[1]);
+  Check(!Plan(tail).plain_breaks[5]);
+  {
+    auto shared_label = tail;
+    shared_label.statements.push_back({BreakStmt{{1}, LabelId{0}}, {0}});
+    std::get<BlockStmt>(shared_label.statements[4].statement).child_count = 2;
+    shared_label.children.push_back(StmtId{6});
+    const auto surviving = Plan(shared_label, &original);
+    Check(surviving.plain_breaks[5] && !surviving.omit_labels[1]);
+  }
+  {
+    auto following = tail;
+    auto& block = std::get<BlockStmt>(following.statements[2].statement);
+    block.first_child = following.children.size();
+    block.child_count = 2;
+    following.children.insert(following.children.end(), {{3}, {6}});
+    following.statements.push_back({DebuggerStmt{}, {0}});
+    Check(!Plan(following, &original).plain_breaks[5]);
+  }
+  const StmtId nested_body{7};
+  for (const TreeStatement& intervening : {TreeStatement{LoopStmt{nested_body, {}}},
+           TreeStatement{ForOfStmt{{0}, {0}, nested_body}}, TreeStatement{SwitchStmt{nested_body, {}}}}) {
+    auto nested = tail;
+    nested.children[2] = StmtId{6};
+    nested.children.push_back(StmtId{5});
+    nested.scopes.push_back({ScopeKind::kBlock, ScopeId{3}});
+    nested.statements.push_back({intervening, {0}});
+    nested.statements.push_back({BlockStmt{{4}, 3, 1}, {0}});
+    Check(!Plan(nested, &original).plain_breaks[5]);
+  }
+  {
+    auto caught = tail;
+    caught.children[1] = StmtId{6};
+    caught.children.push_back(StmtId{3});
+    caught.scopes.push_back({ScopeKind::kBlock, ScopeId{2}});
+    caught.scopes.push_back({ScopeKind::kBlock, ScopeId{2}});
+    caught.statements.push_back({TryStmt{{7}, CatchClause{{0}, {8}}, {}}, {0}});
+    caught.statements.push_back({BlockStmt{{4}, 3, 1}, {0}});
+    caught.statements.push_back({BlockStmt{{5}, 4, 0}, {0}});
+    Check(Plan(caught, &original).plain_breaks[5]);
+    caught.statements[6].statement = TryStmt{{7}, {}, StmtId{8}};
+    Check(!Plan(caught, &original).plain_breaks[5]);
+  }
+}
 int main(int argc,char**){
+ CheckNativeLoopTail();
  auto branch=Branch();Check(Plan(branch).branches[1]==ReadableBranch::kDropElse);
  if(argc>1){std::cout<<Print(branch);return 0;}
  Check(Print(branch).find("else")==std::string::npos);

@@ -138,8 +138,18 @@ class Initializers {
       for (const auto& stage : original_->close_exception_stages) require_snapshot(stage.assignment);
       for (const auto& stage : original_->forwarded_exception_stages) require_snapshot(stage.assignment);
       for (const auto assignment : original_->enumeration_steps.assignments) require_snapshot(assignment);
-      if (original_->iterations) for (const auto assignment : original_->iterations->step_assignments)
-        require_snapshot(assignment);
+      if (original_->iterations) {
+        for (const auto assignment : original_->iterations->step_assignments) require_snapshot(assignment);
+        if (!original_->iterations->retained_returns.empty()) {
+          // Closing a native iterator can enter a real catch before the selected
+          // cleanup runs. Its private selector and resets are one lexical unit.
+          for (std::size_t i = 0; i < tree_.symbols.size(); ++i) {
+            budget.Step();
+            if (tree_.symbols[i].temporary == TemporaryReason::kPendingCompletion)
+              uses_[i].generation_storage = true;
+          }
+        }
+      }
     }
     if (tree_.home_object != HomeObjectBinding::kNone) {
       // Super printing substitutes native receiver syntax at this occurrence.
@@ -1349,6 +1359,10 @@ class Initializers {
     // can leave a lexical store even after correspondence proved the value.
     // Admit that closed storage to ordinary dead-definition analysis. The
     // common demand, initialization and exception checks still own elision.
+    // The qualified original close determines which arm is reached, so
+    // its projected flow cannot independently prove the selector writes dead.
+    if (use.generation_storage && tree_.symbols[i].temporary == TemporaryReason::kPendingCompletion)
+      return false;
     return !use.escaped && (kind == BindingKind::kCompilerTemporary ||
         (original_ && kind == BindingKind::kLocal && use.field_receiver_write &&
          use.declaration && !use.outside_body && !use.RetainsStorage()));

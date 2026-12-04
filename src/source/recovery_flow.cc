@@ -194,6 +194,25 @@ class FlowBuilder {
     ClearAndResize(result_.enumerations,has_enumerations?tree_.statements.size():0);
     ClearAndResize(result_.iterations,projection_.original&&projection_.original->iterations?tree_.statements.size():0);
     iteration_scopes_.resize(result_.iterations.size());
+    if (result_.original && result_.original->iterations && !result_.original->iterations->retained_returns.empty()) {
+      const auto& native = *result_.original->iterations;
+      budget_.Array(retained_syntax_, tree_.statements.size());
+      budget_.Array(retained_handlers_, native.retained_returns.size());
+      for (std::size_t i = 0; i < native.retained_returns.size(); ++i) {
+        budget_.Step(); const auto& route = native.retained_returns[i];
+        RequireTree(route.wrapper.value < retained_syntax_.size() && route.statement.value < retained_syntax_.size() &&
+            route.guard.value < retained_syntax_.size() && route.cleanup.value < retained_syntax_.size() &&
+            !retained_syntax_[route.statement.value].returns && !retained_syntax_[route.guard.value].guard,
+            Error::kOwnership);
+        const auto* wrapper = std::get_if<TryStmt>(&tree_.statements[route.wrapper.value].statement);
+        RequireTree(wrapper && wrapper->finalizer && !wrapper->handler, Error::kOwnership);
+        retained_syntax_[route.wrapper.value].wrapper = true;
+        retained_syntax_[wrapper->finalizer->value].finalizer = true;
+        retained_syntax_[route.statement.value].returns = i;
+        retained_syntax_[route.guard.value].guard = i;
+      }
+    }
+
     result_.iteration_closes.clear();
     const bool phased=projection_.original&&!projection_.original->phases.empty();
     if(!projection_.original) {
@@ -1714,6 +1733,18 @@ class FlowBuilder {
     Link(point,target,completion); // Bypass is a may-path, never evidence that cleanup is absent.
     if(context.finalizer){Link(point,*context.finalizer,FlowCompletion::kConservativeCleanup);Link(dispatch_,target,FlowCompletion::kConservativeCleanup);}
   }
+  bool IsRetainedSelector(SymbolId symbol) const {
+    return !retained_syntax_.empty() && tree_.symbols[symbol.value].temporary == TemporaryReason::kPendingCompletion;
+  }
+  bool IsRetainedSelectorWrite(const TreeStatement& syntax) const {
+    if (const auto* declaration = std::get_if<DeclarationStmt>(&syntax))
+      return IsRetainedSelector(declaration->symbol);
+    const auto* expression = std::get_if<ExpressionStmt>(&syntax);
+    if (!expression) return false;
+    const auto* assignment = std::get_if<AssignmentExpr>(&tree_.expressions[expression->expression.value].expression);
+    const auto* target = assignment ? std::get_if<SymbolTarget>(&assignment->target) : nullptr;
+    return target && IsRetainedSelector(target->symbol);
+  }
   void Build(Expression at) {
     RequireTree(!seen_[at.id.value],Error::kOwnership);seen_[at.id.value]=1;
     const auto start=result_.expressions[at.id.value];const auto& context=at.context;
@@ -1727,6 +1758,12 @@ class FlowBuilder {
     // solvers must not rediscover projection facets from a mutable plan.
     const auto& source=tree_.expressions[at.id.value].expression;
     const auto present=[&](const auto& values){return !values.empty()&&bool(values[at.id.value]);};
+    if (!retained_syntax_.empty()) {
+      if (const auto* read = std::get_if<SymbolExpr>(&source); read && IsRetainedSelector(read->symbol))
+        RequireTree(Resolve(read->symbol) == read->symbol && !present(projection_.replacements) &&
+            !present(projection_.transports) && !present(projection_.read_literals) &&
+            !present(projection_.read_sources), Error::kOwnership);
+    }
     if(present(projection_.replacements)||present(projection_.transports)||present(projection_.read_sources)||
         present(projection_.read_literals)||IntrinsicLexicalDependency(source)!=LexicalDependency::kReferences||
         std::holds_alternative<GlobalNameExpr>(source))events_[start.value].provenance=FlowProvenance::kChanged;
@@ -2217,6 +2254,13 @@ class FlowBuilder {
     const auto projected=[&](const auto& values){return !values.empty()&&bool(values[at.id.value]);};
     if(projected(projection_.initializers)||projected(projection_.forwarded_values)||projected(projection_.loop_declarations))
       events_[start.value].provenance=FlowProvenance::kChanged;
+    const auto* retained = retained_syntax_.empty() ? nullptr : &retained_syntax_[at.id.value];
+    const bool selected_routing = retained && (retained->wrapper || retained->finalizer || retained->returns || retained->guard ||
+        IsRetainedSelectorWrite(tree_.statements[at.id.value].statement));
+    if (selected_routing) RequireTree(!projection_.omitted[at.id.value] && !projected(projection_.initializers) &&
+        !projected(projection_.forwarded_values) && !projected(projection_.statement_values) &&
+        !projected(projection_.undefined_stores) && !projected(projection_.declaration_values) &&
+        !projected(projection_.declaration_completions), Error::kOwnership);
     if(projection_.omitted[at.id.value]){events_[start.value].provenance=FlowProvenance::kChanged;events_[start.value].owner.reset();Link(start,context.next);return;}
     if(const auto loop=loop_entries_.empty()?std::nullopt:loop_entries_[at.id.value]) {
       events_[start.value].provenance=FlowProvenance::kChanged;
@@ -2228,7 +2272,7 @@ class FlowBuilder {
     result_.statement_semantics[at.id.value]=FlowStatement{at.context.owner};
     Append(result_.statement_order,at.id);
     auto& semantics=*result_.statement_semantics[at.id.value];
-    semantics.retention=context.retention;
+    semantics.retention=selected_routing?FlowStatementRetention::kRequired:context.retention;
     semantics.normal_exit=context.next;
     if(!projection_.statement_values.empty())if(const auto value=projection_.statement_values[at.id.value]) {
       events_[start.value].provenance=FlowProvenance::kChanged;
@@ -2302,6 +2346,21 @@ class FlowBuilder {
           }
           Link(entered,continuation);Link(start,entered);return;
         }
+        if (retained && retained->finalizer) {
+          // Only the original close-success arms enter these qualified tests.
+          // An unselected completion has no effect in this private finalizer.
+          for (std::uint32_t j = 0; j < node.child_count; ++j) {
+            budget_.Step();
+            const auto guard = tree_.children[node.first_child + j];
+            RequireTree(retained_syntax_[guard.value].guard && retained_handlers_[*retained_syntax_[guard.value].guard],
+                Error::kOwnership);
+            auto arm = context.Child(terminal_, at.id, FlowStatementRetention::kRequired);
+            arm.thrown = *retained_handlers_[*retained_syntax_[guard.value].guard];
+            Stmt(guard, arm);
+          }
+          Link(start, context.next);
+          return;
+        }
         const auto body=loop_bodies_.empty()?std::nullopt:loop_bodies_[at.id.value];
         const auto first=body?body->first:0;
         const auto tail=projection_.loops?projection_.loops->tail_starts[at.id.value]:std::nullopt;
@@ -2354,7 +2413,9 @@ class FlowBuilder {
           if(context.header&&context.header->retained==child)return context.next;
           return Stmt(child,context.Child(context.next,at.id,context.header?FlowStatementRetention::kOptional:FlowStatementRetention::kRequired));
         };
-        Link(branch,arm(node.consequent),FlowCompletion::kTaken);Link(branch,node.alternate?arm(*node.alternate):context.next,FlowCompletion::kNotTaken);
+        Link(branch,arm(node.consequent),FlowCompletion::kTaken);
+        if (!retained || !retained->guard)
+          Link(branch,node.alternate?arm(*node.alternate):context.next,FlowCompletion::kNotTaken);
       } else if constexpr(std::is_same_v<T,SwitchStmt>) {
         Link(start,Stmt(node.body,context.Child(context.next,at.id,FlowStatementRetention::kRequired)));
       } else if constexpr(std::is_same_v<T,SwitchCaseStmt>) {
@@ -2523,7 +2584,24 @@ class FlowBuilder {
           if(!statement_notifications_.empty())statement_notifications_[at.id.value]=FlowOriginalAction{notified,returned,{}};
           Link(start,node.value?Expr(*node.value,context.Operand(pending)):pending);
         } else {
-          auto returned=New();Abrupt(returned,terminal_,context,FlowCompletion::kReturn);
+          auto returned=New();
+          if (retained && retained->returns) {
+            RequireTree(context.iteration && !context.finalizer && !tree_.derived_protocol &&
+                context.iteration->value < iteration_scopes_.size() && iteration_scopes_[context.iteration->value] &&
+                !iteration_scopes_[context.iteration->value]->loop, Error::kOwnership);
+            const auto index = *retained->returns;
+            const auto& route = result_.original->iterations->retained_returns[index];
+            const auto& native = *result_.original->iterations->view.closes[route.close.value];
+            RequireTree(result_.original->iterations->statements[native.protocol.value] == context.iteration &&
+                !retained_handlers_[index] && native.pending.kind == analysis::PendingCompletionKind::kBreak,
+                Error::kOwnership);
+            const auto handler = CloseFailureTarget(*context.iteration, context);
+            retained_handlers_[index] = handler;
+            semantics.abrupt = returned;
+            const auto close = Close(*context.iteration, native.pending.kind, result_.statements[route.guard.value],
+                handler, FlowCompletion::kJump);
+            Link(returned, result_.iteration_closes[close].entry, FlowCompletion::kJump);
+          } else Abrupt(returned,terminal_,context,FlowCompletion::kReturn);
           if (tree_.derived_protocol) {
             // [[Construct]] validates completion after the body, outside its
             // catches. This increment admits only transparent rethrow regions.
@@ -2549,7 +2627,11 @@ class FlowBuilder {
       else if constexpr(std::is_same_v<T,TryStmt>) {
         auto normal=context.next,thrown=context.thrown;auto cleanup=context.finalizer;
         auto throw_cleanup=context.throw_cleanup;
-        if(node.finalizer) {
+        if (retained && retained->wrapper) {
+          RequireTree(node.finalizer && !node.handler && !context.finalizer, Error::kOwnership);
+          semantics.completion = FlowStatementCompletion::kCleanup;
+          Stmt(*node.finalizer, context.Child(context.next, at.id, FlowStatementRetention::kRequired));
+        } else if(node.finalizer) {
           // Conservative cleanup routes do not yet prove exact completion
           // substitution. Publish that capability gap, never guess a shape.
           semantics.completion=FlowStatementCompletion::kCleanup;
@@ -2591,6 +2673,12 @@ class FlowBuilder {
   std::vector<std::optional<FlowOriginalAction>> statement_notifications_;
   std::pmr::vector<Point> exits_;std::pmr::vector<Task> tasks_;
   std::pmr::vector<ExprId> child_scratch_;
+  struct RetainedSyntax {
+    std::optional<std::size_t> returns, guard;
+    bool wrapper = false, finalizer = false;
+  };
+  std::vector<RetainedSyntax> retained_syntax_;
+  std::vector<std::optional<Point>> retained_handlers_;
   std::pmr::vector<std::uint8_t> seen_;std::vector<FlowDefinition> definitions_;
   std::pmr::vector<std::optional<SymbolId>> reads_;std::pmr::vector<ReadState> read_states_;
   std::pmr::vector<std::optional<StmtId>> initializers_;

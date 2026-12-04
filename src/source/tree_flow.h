@@ -10,6 +10,7 @@
 #include "for_of_emission.h"
 
 namespace abcd::source {
+struct CompletionPlan;
 struct ExceptionTreeInput;
 struct SelectionRegion;
 class TreeBuilder;
@@ -22,6 +23,7 @@ class TreeAssemblyFacts {
   [[nodiscard]] bool Matches(const analysis::ValueProgram&, const ControlPlan&,
       const EvaluationPlan&, const ExceptionTreeInput*) const;
   [[nodiscard]] std::span<const SelectionRegion> Selections() const;
+  [[nodiscard]] const CompletionPlan* Completions() const { return completions_; }
   [[nodiscard]] ForOfEmissionView* TakeIteration();
   [[nodiscard]] ForInEmissionView* TakeEnumeration();
   TreeAssemblyFacts(const TreeAssemblyFacts&) = delete;
@@ -29,7 +31,7 @@ class TreeAssemblyFacts {
   friend class TreeBuilder;
   TreeAssemblyFacts(const analysis::ValueProgram&, const ControlPlan&,
       const EvaluationPlan&, const ExceptionTreeInput*, std::span<const SelectionRegion>,
-      ForOfEmissionView*, ForInEmissionView*);
+      ForOfEmissionView*, ForInEmissionView*, const CompletionPlan*);
   const analysis::ValueProgram& graph_;
   const ControlPlan& control_;
   const EvaluationPlan& evaluation_;
@@ -40,6 +42,7 @@ class TreeAssemblyFacts {
   std::span<const SelectionRegion> selections_;
   ForOfEmissionView* iteration_;
   ForInEmissionView* enumeration_;
+  const CompletionPlan* completions_;
 };
 // Reuse is confined to one synchronous construction: the builder has checked
 // this exact control input and has not modified it. Independent callers must
@@ -78,6 +81,14 @@ struct ForOfTreeFlow {
   std::vector<std::optional<ExprId>> step_assignments;
   std::vector<StmtId> statements;
   std::vector<std::optional<StmtId>> closes;
+  struct RetainedCloseSite {
+    ControlId close;
+    BlockBoundary boundary;
+  };
+  // Original source position of an action whose successful close edge still
+  // reaches the expanded cleanup. No physical close is synthesized here.
+  std::vector<RetainedCloseSite> retained_close_sites;
+  std::vector<OriginalRetainedCloseReturn> retained_returns;
   std::vector<OriginalEnclosingBreak> enclosing_breaks;
   std::vector<std::optional<EnumerationControl>> controls;
   // The enclosing block bypassed by abrupt breaks when exhaustion owns copies.
