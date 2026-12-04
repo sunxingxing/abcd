@@ -15,7 +15,8 @@ struct ArrayPatternTarget {
   std::optional<StmtId> member_step;
 };
 // One certified contiguous run `r = Acquire(e); [t_k =] Step(r)...; Close(r)`
-// of effective ExpressionStmts in one block (array-patterns.md). It prints as
+// of effective acquisition, binding and close statements in one block
+// (array-patterns.md). It prints as
 // native `[t_0, t_1, t_n] = e` or, when every bound target is a declaration
 // initializer, as one `let`/`const` pattern declaration at the acquire.
 // A mixed assignment can introduce only private temporary storage before it.

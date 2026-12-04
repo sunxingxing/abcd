@@ -40,8 +40,16 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
   if (!present) return out;
   budget.Array(out.statements, tree.statements.size());
   budget.Array(out.members, tree.statements.size());
-  std::vector<std::uint8_t> bound;
+  struct BindingUse {
+    bool pattern_target : 1 = false;
+    bool module_declaration : 1 = false;
+  };
+  std::vector<BindingUse> bound;
   budget.Array(bound, tree.symbols.size());
+  for (const auto& module : tree.modules) {
+    budget.Step();
+    if (module.local) bound[bindings.Storage(module.symbol).value].module_declaration = true;
+  }
   const auto binding_read = [&](ExprId id) -> std::optional<SymbolId> {
     if (const auto* read = std::get_if<SymbolExpr>(&tree.expressions[id.value].expression))
       return bindings.ReadBinding(id, read->symbol);
@@ -58,13 +66,33 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
     return kind == BindingKind::kParameter ||
         (kind == BindingKind::kCompilerTemporary && At(bindings.scope_uses, binding->value).private_temporary);
   };
+  const auto retained_value = [&](ExprId value, std::optional<ExprId> transferred) -> std::optional<ExprId> {
+    if (At(bindings.replacements, value.value) != transferred || At(bindings.transports, value.value)) return {};
+    if (transferred && (At(bindings.replacements, transferred->value) ||
+        At(bindings.transports, transferred->value))) return {};
+    return transferred.value_or(value);
+  };
   // A retained binding at its original statement, with either its original
   // RHS or the exact Step replacement certified by the binding plan.
   const auto form = [&](StmtId id, std::optional<ExprId> transferred = {}) -> std::optional<StatementForm> {
     const auto s = id.value;
     if (At(loops.initializer_owners, s) || At(bindings.omitted, s) || At(readable.omit_snapshots, s) ||
         At(readable.guards, s) == ReadableGuard::kRemove || At(bindings.statement_values, s) ||
-        At(bindings.forwarded_values, s) || At(bindings.undefined_stores, s)) return {};
+        At(bindings.forwarded_values, s) || At(bindings.undefined_stores, s) ||
+        At(bindings.declaration_values, s) || At(bindings.declaration_completions, s)) return {};
+    if (const auto* declaration = std::get_if<DeclarationStmt>(&tree.statements[s].statement)) {
+      const auto storage = bindings.Storage(declaration->symbol);
+      // Module-owned declarations may also own the record's export syntax.
+      // Only a yielded language value can initialize a lexical declaration.
+      if (!declaration->initializer || bound[storage.value].module_declaration) return {};
+      const auto value = retained_value(*declaration->initializer, transferred);
+      if (!value) return {};
+      const auto* step = Pattern(tree, *value);
+      if (!step || (step->action != PatternAction::kStep && step->action != PatternAction::kCollectRest)) return {};
+      const auto kind = tree.symbols[declaration->symbol.value].declaration;
+      if (kind != DeclarationKind::kLet && kind != DeclarationKind::kConst) return {};
+      return StatementForm{*value, declaration->symbol, kind};
+    }
     const auto* statement = std::get_if<ExpressionStmt>(&tree.statements[s].statement);
     if (!statement) return {};
     const auto expression = statement->expression;
@@ -73,10 +101,8 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
     if (initializer && initializer->assignment != expression) return {};
     if (const auto* assignment = std::get_if<AssignmentExpr>(&tree.expressions[expression.value].expression)) {
       const auto* target = std::get_if<SymbolTarget>(&assignment->target);
-      if (At(bindings.replacements, assignment->value.value) != transferred ||
-          At(bindings.transports, assignment->value.value)) return {};
-      const auto value = transferred.value_or(assignment->value);
-      if (transferred && (At(bindings.replacements, value.value) || At(bindings.transports, value.value))) return {};
+      const auto value = retained_value(assignment->value, transferred);
+      if (!value) return {};
       if (!target) {
         const auto& member = std::get<MemberTarget>(assignment->target);
         const auto* key = std::get_if<ComputedKey>(&member.key);
@@ -86,13 +112,13 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
         if (tree.strictness != Strictness::kStrict || initializer ||
             assignment->lookup != analysis::PropertyLookup::kObject || !inert_target_operand(member.base) ||
             (key && !inert_target_operand(key->expression))) return {};
-        return StatementForm{value, {}, {}, expression};
+        return StatementForm{*value, {}, {}, expression};
       }
-      if (!initializer) return StatementForm{value, target->symbol, {}};
+      if (!initializer) return StatementForm{*value, target->symbol, {}};
       if (initializer->symbol != target->symbol ||
           (initializer->declaration != DeclarationKind::kLet &&
            initializer->declaration != DeclarationKind::kConst)) return {};
-      return StatementForm{value, target->symbol, initializer->declaration};
+      return StatementForm{*value, target->symbol, initializer->declaration};
     }
     if (initializer || transferred) return {};
     return StatementForm{expression, {}, {}};
@@ -112,6 +138,7 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
       const auto first = static_cast<std::uint32_t>(out.targets.size());
       std::optional<StmtId> close;
       bool declared = false, assigned = false, mutable_binding = false, distinct = true;
+      bool constant_binding = false, lexical_declarations = false;
       bool strict_rest = false;
       bool member_targets = false;
       bool private_initialization = true;
@@ -175,15 +202,21 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
           const bool rest = step->action == PatternAction::kCollectRest;
           if (!ReadsRecord(tree, step->operand, record)) break;
           if (current->target) {
+            const auto storage = bindings.Storage(*current->target);
+            if (std::holds_alternative<DeclarationStmt>(tree.statements[member.value].statement)) {
+              // Native bindings retain the block's lexical activation.
+              if (tree.symbols[storage.value].scope != block->scope) break;
+              lexical_declarations = true;
+            }
             (current->declaration ? declared : assigned) = true;
             mutable_binding |= current->declaration == DeclarationKind::kLet;
-            const auto storage = bindings.Storage(*current->target);
+            constant_binding |= current->declaration == DeclarationKind::kConst;
             if (current->declaration) {
               const auto use = At(bindings.scope_uses, storage.value);
               private_initialization &= use.private_temporary && !use.unlocated && use.first == member;
             }
-            distinct &= !bound[storage.value];
-            bound[storage.value] = 1;
+            distinct &= !bound[storage.value].pattern_target;
+            bound[storage.value].pattern_target = true;
           } else if (current->member_assignment) {
             member_targets = assigned = true;
           } else if (!rest) ++discard_count;
@@ -202,14 +235,15 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
       }
       for (std::uint32_t k = first; k < out.targets.size(); ++k) {
         budget.Step();
-        if (out.targets[k].symbol) bound[bindings.Storage(*out.targets[k].symbol).value] = 0;
+        if (out.targets[k].symbol) bound[bindings.Storage(*out.targets[k].symbol).value].pattern_target = false;
       }
       // A declaration pattern cannot write an existing binding. Introduce
       // private storage in the same block only if its first direct use is
       // the original Step. Iterator effects cannot observe that storage.
       const bool mixed = declared && assigned;
       // Ordinary indexed assignment requires the same strict Set operation.
-      if (!close || (declared && !distinct) || ((mixed || strict_rest) && !private_initialization) ||
+      if (!close || (declared && !distinct) || (lexical_declarations && mutable_binding && constant_binding) ||
+          ((mixed || strict_rest) && !private_initialization) ||
           (strict_rest && (member_targets || tree.strictness != Strictness::kStrict))) {
         out.targets.resize(first);
         continue;
