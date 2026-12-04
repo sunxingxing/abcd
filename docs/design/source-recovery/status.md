@@ -38,6 +38,40 @@
   [实际发布行为](../../../artifacts/decompile/worker-46efcc39-file-buffer-release/real-behavior.log) ·
   [通用性检查](shape-restrictions-audit.md#computed-object-methods-and-property-installation-order-2026-12-04)。
 
+## 仓内动态 ABC `3c6b0f57` · 关闭续接的迭代器循环锚（2026-12-04）
+
+- 原处理把关闭动作所在的最内循环当作本次关闭的迭代器。独立编译的
+  嵌套普通 `for` 和 `while` 可在外层 `for…of` 活跃期间提前返回；关闭后
+  的正常续接应从原始迭代器的循环包装落到它的外部。普通 try 封闭借用已有
+  阶段索引解析已认证的原始迭代头，将锚交给现有前向转移，在控制投影
+  压缩后释放索引。实际关闭端口、对应原保护范围和最终标签的祖先检查仍
+  由原有验证消费。
+- 锚变化时，已有关闭证书仍缺受保留保护语境内的新异常和挂起的续接证明。
+  检查借用当前控制邻接，越过原 try 出口时终止，同一续接节点只检查一次。
+  独立的可抛 cleanup 及其 Catch 继续拒绝。仅有不可抛条件及局部值赋值的
+  `finally` 变体保留 getter、call、挂起拒绝、原返回值和正常续接的独立对照。
+  同一 `7348fe7308b6` Release 基线的两个 O0/O2 正例记录原来均拒绝，候选
+  完整发表四个方法。正式回归 8 项通过，Node 对照共 1,344 组。八个可抛
+  `finally` 的 O0/O2 变体仍拒绝；局部条件覆盖 `return` 可能另外进入一个
+  终端关闭，其实际 getter 与调用约束仍待证明。
+  [8 项 CTest](../../../artifacts/decompile/worker-package37-7348-ringtone-anchor-final/ctest.log) ·
+  [O0/O2 正反例](../../../artifacts/decompile/worker-package37-7348-ringtone-anchor-final/variants.log) ·
+  [终端关闭端口](../../../artifacts/decompile/worker-package37-149-ringtone-anchor-boundary-ports/)。
+- 同输入实际 8 worker 整包 4,239 条的状态和 20,980 个输出文件逐字节一致，
+  包含 4,166 份完整源码和两类位置。投影图 188,952、关闭入口 2,807、关闭
+  求解 2,022、完成端口 132 次，两次相同。峰 RSS 486,785,024 → 472,498,176
+  字节。导出墙钟 28.62 → 33.87 秒，控制独占 CPU 2.415 → 2.435 秒，
+  worker 累计输出等待 48.11 → 63.05 秒。
+  [同基线实际整包对照](../../../artifacts/decompile/worker-package37-7348-ringtone-anchor-final/compare.log)。
+- `1249225/downloadResource` 仍缺原保护中的关闭后清理投影。原 PC 4308
+  （working PC 2929）开始的 `finally` 调用可抛回循环内 Try5/H4880；两个
+  独立编译的 O0/O2 近邻也暴露同一义务。诊断试验仅移动目标归属仍遭
+  `kCrossEntry`；复用循环内标签的试验被独立的标签祖先检查拒绝。后续需
+  核对编译器内联的 finally 与关闭、待完成返回及首次异常的顺序，继续
+  使用原完成端口证书。
+  [原始调用的保护范围](../../../artifacts/decompile/worker-package37-6a73-ringtone-raw-cleanup/raw-effects.log) ·
+  [标签祖先检查](../../../artifacts/decompile/worker-package37-6a73-ringtone-target-trace/stack.log)。
+
 ## 仓内动态 ABC `46efcc39` · 活词法帧的异常与拒绝恢复（2026-12-04）
 
 - `390584/BatchOperation.mjs` 从部分转完整，恢复 `390899/batchCommit`

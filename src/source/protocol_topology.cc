@@ -301,7 +301,8 @@ ExceptionTopology ProjectProtocolControl(const ValueProgram& graph, const Except
   // The phase/edge indexes already died. The enclosure extends this owned
   // topology and admits any old/new reserve overlap.
   if (base.ordinary) {
-    auto topology = ComposeOrdinaryEnclosures(std::move(base.topology), regions, graph, quota, peak_bytes);
+    auto topology = ComposeOrdinaryEnclosures(std::move(base.topology), regions, graph,
+        owner.Summary().iterations, quota, peak_bytes);
     if (peak_bytes) *peak_bytes = std::max(*peak_bytes, grant.bytes - projection.Remaining().bytes);
     return topology;
   }

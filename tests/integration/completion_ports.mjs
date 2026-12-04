@@ -9,6 +9,7 @@ const hasLeadingTry=name=>name==='nestedSiblingBefore'||name==='nestedOuterBreak
   name==='singleReturnSibling'||name==='singleBreakSibling'||name==='singleThrowSibling'||name==='linkedReentry';
 const hasSiblingCatch=name=>name==='ordinaryBefore'||name==='ordinaryAfter'||hasLeadingTry(name);
 const hasRetainedFinally=name=>['retainedFinallyAsync','retainedFinallyType','retainedFinallySync'].includes(name);
+const hasNestedCloseAnchor=name=>name==='exitFromFor'||name==='exitFromWhile';
 // es2abc emits the return-path copy of cleanup inside the protected region
 // and the ordinary cleanup after its handler. A throw in that first copy
 // reaches the handler's cleanup. This oracle follows the emitted try ranges.
@@ -154,6 +155,36 @@ async function run(module,name,options) {
         done:action('done',42),
       });
     }
+    else if(hasNestedCloseAnchor(name)) {
+      let again=0;
+      const at=item=>outerValues.indexOf(item)===options.at;
+      const actions={
+        initial:7,
+        again(item) {log.push(['again',encode(item)]);return again++%3<2;},
+        test(item) {log.push(['test',encode(item)]);return at(item)&&options.exit==='return';},
+        other(item) {log.push(['other',encode(item)]);return at(item)&&options.exit==='break';},
+        async value(item) {
+          assert.equal(this,actions);log.push(['result',encode(item)]);
+          if(options.faultAt==='value')throw bodyError;
+          return item;
+        },
+        async step(item) {
+          log.push(['step',encode(item)]);
+          if(options.faultAt==='step')throw bodyError;
+        },
+        exhausted(saved) {log.push(['exhausted',saved]);return saved+1;},
+        catch(error,saved) {
+          const observed=known.has(error)||!(error instanceof Error)?encode(error):error.constructor.name;
+          log.push(['catch',observed,saved]);return -saved;
+        },
+        done(saved) {
+          log.push(['done',saved]);
+          if(options.faultAt==='done')throw bodyError;
+          return saved;
+        },
+      };
+      value=await module[name](xs,actions,options.finalizerBranch);
+    }
     else if(name==='pattern')value=await module[name](xs,visit);
     else if(name==='transfers')value=await module[name](xs,ys,choose);
     else if(name==='forwardedBranch')value=await module[name](xs,ys,visit,options.forwardingBranch);
@@ -181,6 +212,7 @@ scenarios.push({inner:'object',outer:'object',action:4,mutate:true},
   {inner:'object',outer:'object',action:4,stop:true});
 for(const name of Object.keys(original).sort()) {
   const retainedCases=[];
+  const anchoredCases=[];
   if(hasRetainedFinally(name)) {
     for(const outer of policies)for(const batch of [false,true,0,7]) {
       for(const faultAt of ['begin','test','cleanup','done'])retainedCases.push({outer,batch,faultAt});
@@ -191,7 +223,13 @@ for(const name of Object.keys(original).sort()) {
         retainedCases.push({outer,batch,exhaust:rejectAt==='step',rejectAt});
     }
   }
-  const inputs = hasSiblingCatch(name) ? [...scenarios,
+  if(hasNestedCloseAnchor(name)) {
+    for(const outer of policies)for(const exit of ['return','break','exhaust']) {
+      for(const at of [0,1])for(const finalizerBranch of [false,true])for(const faultAt of [null,'value','step','done'])
+        anchoredCases.push({outer,exit,at,finalizerBranch,faultAt});
+    }
+  }
+  const inputs = hasNestedCloseAnchor(name) ? anchoredCases : hasSiblingCatch(name) ? [...scenarios,
     {inner:'object',outer:'object',siblingThrow:true},
     {inner:'object',outer:'object',siblingThrow:true,catchThrow:true}] :
     hasRetainedFinally(name) ? [...scenarios,...retainedCases] :

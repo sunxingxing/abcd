@@ -21,6 +21,9 @@ struct ExceptionTopology {
   std::vector<ScopedControlEntry> scoped_entries;
   std::vector<NestedForwardTransfer> nested_transfers;
   std::vector<LoopExitConstraint> loop_exit_constraints;
+  // Only protocols with a retained post-close continuation need an anchor.
+  // The original iteration header is independent of the action's lexical loop.
+  std::vector<std::optional<ControlNodeId>> close_headers;
   ControlLoopLayout loops;
   ExceptionControl mapping;
 };
@@ -44,7 +47,7 @@ ExceptionTopology ProjectProtocolControl(const analysis::ValueProgram&, const Ex
 // Extend a sealed base projection in place and charge its live storage during
 // wrapping. The input owner is moved in before any edge target is changed.
 ExceptionTopology ComposeOrdinaryEnclosures(ExceptionTopology, const ExceptionPlan&,
-    const analysis::ValueProgram&, ControlQuota&, std::size_t* peak_bytes);
+    const analysis::ValueProgram&, std::span<const CloseIterationBoundary>, ControlQuota&, std::size_t* peak_bytes);
 // Borrowed lexical wrapper layout, not an ExceptionPlan or dispatch proof.
 // Original TryIds/ranges remain stable; parents may skip sealed dispatch units.
 struct TryLoopLayout {

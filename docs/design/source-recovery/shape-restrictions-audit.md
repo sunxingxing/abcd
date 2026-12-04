@@ -67,6 +67,29 @@
    交汇与执行区间，独立重放使用相同消费者普查。条件适配取决于真实引用，
    等价别名或改变字面量类型可直接复用该机制。
 
+## 2026-12-04 关闭续接与原迭代器的循环锚
+
+1. **共因。** 在普通内层循环中提前返回时，关闭动作的最内循环与正在关闭的
+   原迭代器不同。旧投影以最内循环为续接锚，续接属于另一控制组件，导致
+   不能形成合法的前向标签。真实 `downloadResource` 还具有独立的保护范围
+   重叠，图中的目标仍由同一内层 try 保护。
+   [独立 O0/O2 初步对照](../../../artifacts/decompile/worker-package37-149-ringtone-anchor-matrix/) ·
+   [真实 try 与循环身份](../../../artifacts/decompile/worker-package37-2d02-ringtone-try-ownership/)。
+2. **近邻。** `nested_close_anchor` 覆盖有独立回边的普通 `for` 和 `while`，
+   在正常耗尽、内层 break、提前 return、await 拒绝和各类 close 异常时
+   对照执行。`finally` 按条件更新局部变量。可抛的内联 cleanup 和循环内
+   普通 Catch 作为反例，原始异常发生点及保护范围保持不变。
+   [可抛 cleanup 的原始范围](../../../artifacts/decompile/worker-package37-6a73-ringtone-raw-cleanup/raw-effects.log)。
+3. **适用条件。** 续接锚来自原始 `CloseIterationBoundary`。动作在该循环内、
+   续接在它外部，两个端点仍在同一个保留 try。当锚改变时，保留的续接
+   在退出该保护范围前须已证明不可抛且无挂起；此阶段仍无法证明一般的
+   `IteratorClose` 与可抛的内联 finally 按原顺序交替执行。已认证的正常
+   退出之后继续使用原控制和异常验证。
+4. **所有者。** 普通 try 封闭阶段借用已有原始阶段索引解析迭代头，关闭动作
+   借用 `VerifiedProtocolRegionOwnership`。由 `ComposeExceptionLoops` 生成同一
+   `NestedForwardTransfer`，沿原邻接检查新锚的保护范围，每个纳入节点只处理
+   一次。独立验证重放原锚、真实 loop/try 出口及源码目标，未新建图。
+
 ## 2026-12-04 关闭守卫的原始边和纯转送
 
 1. **共因。** `CallRingToneDownload.ets` 原 PC 7454 的 Catch 输入取自上游

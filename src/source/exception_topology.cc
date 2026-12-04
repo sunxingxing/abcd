@@ -524,7 +524,7 @@ std::size_t ControlTopologyBytes(const ExceptionTopology& topology, ControlQuota
   quota.Work(topology.ports.size());
   auto bytes = Bytes(topology.blocks) + Bytes(topology.edges) + Bytes(topology.entries) +
       Bytes(topology.owners) + Bytes(topology.ports) + Bytes(topology.scoped_entries) +
-      Bytes(topology.nested_transfers) + Bytes(topology.loop_exit_constraints) +
+      Bytes(topology.nested_transfers) + Bytes(topology.loop_exit_constraints) + Bytes(topology.close_headers) +
       Bytes(topology.loops.loops) + Bytes(topology.loops.owners) + ControlMappingBytes(topology.mapping);
   for (const auto& ports : topology.ports) bytes += Bytes(ports);
   return bytes;
