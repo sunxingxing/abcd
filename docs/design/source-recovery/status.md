@@ -17,6 +17,28 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `3c6b0f57` · 后续实参的表达式合成（2026-12-05）
+
+- `2382735/AvatarModel.ets` 的 `processOutputFile`（2383182）在原 PC 212
+  拒绝成员调用。第一个缺失事件是后续实参的左操作数在原 PC 125 的捕获读取。
+  原合成器已证明这次读取及属性读取能够与右侧可选链一起作为实参执行，
+  但外层成员引用仍未成立时会丢弃这份证明。原调度中的另一处独立合成可以
+  发布，所以不能仅在一整轮合成都失败时尝试接续。
+  [原计划探针](../../../artifacts/decompile/main-contacts-dao-avatar-compose/trace.log) ·
+  [共同边界](shape-restrictions-audit.md#later-argument-composition-and-member-reference-2026-12-05)
+- 在同一求值计划中保留可选区间对应的原调用和属性输入。先保留执行根，
+  再用现有选择发现校验精确接续新实参与前序实参。所有待定调用须在同一回放
+  成立。候选被拒时恢复此前计划，只有确有独立可发布的合成时才跑原有合成路径。
+  沿用原工作图、边、异常派发和操作归属表。
+- Release 单条导出由拒绝转完整，13,712 字节原始 `.ets` 可用 Ark SDK O0/O2
+  原样回编。方法的原 PC 125、135、153、183、212 继续具备源码位置。
+  前一条 `GroupDao.mjs` 的六份制品逐字节一致。两项定向 CTest 通过，新增
+  468 组行为对照，覆盖参数、闭包、模块读取、计算成员、独立调用和常量对照。
+  下一条 `2402211/MtsDownLoadHandler.ets` 单条复现仍拒绝，方法 `2403125`、
+  原 PC 1105，未归因为同一原因。整包与性能扫描继续暂停。
+  [单条与回编验收](../../../artifacts/decompile/main-avatar-release-verify/summary.json) ·
+  [行为验证](../../../artifacts/decompile/main-avatar-release-verify/ctest.log)
+
 ## 仓内动态 ABC `3c6b0f57` · 同一计划恢复两处成员调用引用（2026-12-05）
 
 - `2349589/GroupDao.mjs` 的 `queryGroupByGroupId`（2350026）需要两处原生
@@ -44,8 +66,6 @@
   [Release 单条对照](../../../artifacts/decompile/main-group-release-verify/summary.json) ·
   [夹具验收](../../../artifacts/decompile/main-group-release-verify/ctest.log) ·
   [旧版单测结果](../../../artifacts/build/main-group-exact/group-phase-unit-baseline.log)
-- 依照原顺序单独确认下一条 `2382735/AvatarModel.ets`。方法 `2383182` 在原
-  PC 212 仍以 `kNotInline` 拒绝，进一步定位到实参区间的 `kLaterEvent`。
 
 ## 仓内动态 ABC `3c6b0f57` · 短路删减保留异常暂存对应（2026-12-05）
 
