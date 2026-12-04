@@ -17,6 +17,28 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `3c6b0f57` · 短路删减保留异常暂存对应（2026-12-05）
+
+- `2346299/ConfigDao.mjs` 方法 `2346505` 的原始 PC 196 读取处于逻辑右臂。
+  当前域判断左臂为 `null` 后删去右臂，后续源码投影仍须核对该原始抛出点的
+  属性读取和暂存赋值，因此拒绝发布。探针追到逻辑表达式被左操作数替换，右臂的
+  原始属性读取和暂存赋值都失去源流程位置。
+  [投影证据](../../../artifacts/decompile/main-contacts-dao-next-config-parents/trace.log)
+- 操作数删减在实际候选中查询当前流程已有的原始执行需求、异常暂存和正常结果
+  暂存位置；只有将删除的子树仍承载对应时才保留。复用已检查的源码依赖顺序，
+  只在提出删减且存在这些要求时创建一次表达式标记。流程、异常和活性证明照常
+  复核。原始抛出点没有对应位置的情况仍需独立的退役证明。
+  [通用性核对](shape-restrictions-audit.md#operand-elision-and-retained-exception-evidence-2026-12-05)
+- 相对 `659a7f88c`，指定 `--workers 8` 的单条导出由拒绝转完整。5,567 字节的
+  原文通过 Node 语法检查。Ark SDK O0/O2 均拒绝现有带引号的 `default` 导出名；
+  仅把该名字改成标识符的验证副本在两档通过回编。近邻 `&&`、`||`、`??`、
+  读取效果、`await` 与 `finally` 用例前后逐字节一致，已有的一个 O2 调用引用拒绝
+  保持。192 组 Node 行为对照与表达式保留定向单测通过，前一条 `NetUtils.ets` 的
+  六份制品逐字节一致。整包与应用级行为验证继续暂停。
+  [真实记录](../../../artifacts/decompile/main-contacts-dao-next-config-candidate/result/manifest.json) ·
+  [定向对照](../../../artifacts/decompile/main-config-verify/review.json) ·
+  [行为对照](../../../artifacts/decompile/main-config-runtime-check/behavior.log)
+
 ## 仓内动态 ABC `3c6b0f57` · 可选链沿用上游合流绑定（2026-12-04）
 
 - `2273287/NetUtils.ets` 的方法 `2273856` 原先在 PC 356 拒绝调用引用。

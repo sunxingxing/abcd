@@ -165,6 +165,53 @@ static std::span<const ExprId> PrepareExpressionOrder(const FunctionTree& tree,
 FlowValueEquation ProjectedRecoveryEquation(const RecoveryExpressionInput& input,ExprId id) {
   return Equation(input,id);
 }
+std::vector<std::uint8_t> IndexRetainedRecoverySubtrees(const FunctionTree& tree,
+    const RecoveryExpressionInput& input, const RecoveryFlow& flow, TreeCheckBudget& budget) {
+  const auto before = budget.ActiveBytes();
+  std::vector<std::uint8_t> retained;
+  budget.Array(retained, tree.expressions.size());
+  if (!flow.original_evaluation_demand.empty()) {
+    RequireTree(flow.original_evaluation_demand.size() == retained.size(), TreeStructureError::kOwnership);
+    budget.Step(retained.size());
+    std::ranges::copy(flow.original_evaluation_demand, retained.begin());
+  }
+  const auto mark = [&](ExprId expression) {
+    RequireTree(expression.value < retained.size(), TreeStructureError::kOwnership);
+    retained[expression.value] = 1;
+  };
+  const auto mark_point = [&](FlowPoint point) {
+    RequireTree(point.value < flow.events.size(), TreeStructureError::kOwnership);
+    const auto& event = flow.events[point.value];
+    if (event.expression) mark(*event.expression);
+    if (event.definition) {
+      RequireTree(event.definition->value < flow.definitions.size(), TreeStructureError::kOwnership);
+      if (const auto write = flow.definitions[event.definition->value].write) mark(*write);
+    }
+  };
+  for (const auto& stage : flow.stage_boundaries) {
+    budget.Step(); mark(stage.root); mark_point(stage.point);
+  }
+  for (const auto& stage : flow.result_stage_boundaries) {
+    budget.Step(); mark_point(stage.point); mark_point(stage.result);
+  }
+  {
+    std::vector<ExprId> rebuilt;
+    const auto order = PrepareExpressionOrder(tree, input, budget, rebuilt);
+    const auto* children = input.canonical_order && input.canonical_order->MatchesTree(tree) ?
+        input.canonical_order : nullptr;
+    for (const auto id : order) {
+      budget.Step();
+      if (retained[id.value] || input.bindings.transports[id.value]) continue;
+      if (const auto replacement = input.bindings.replacements[id.value])
+        retained[id.value] = retained[replacement->value];
+      else VisitRecoveryChildren(tree, children, id, [&](ExprId child) {
+        budget.Step(); retained[id.value] |= retained[child.value];
+      });
+    }
+  }
+  budget.Release(budget.ActiveBytes() - before - retained.capacity() * sizeof(retained[0]));
+  return retained;
+}
 bool WritableRecoveryBinding(const FunctionTree& tree,SymbolId symbol) {
   const auto& binding=tree.symbols[symbol.value];
   if(binding.declaration==DeclarationKind::kConst)return false;
