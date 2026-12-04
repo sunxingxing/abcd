@@ -257,7 +257,7 @@ class CopyExpressions {
                           std::optional<analysis::OpId> execution = {}) {
       const auto& range = plan.entries[unit.value];
       if (!range.count) return;
-      const auto& close = *iteration_->closes[unit.value];
+      const auto close = iteration_->StageEntry(unit);
       const auto origin = Origin(EdgeOrigin{close.edge});
       const auto first = static_cast<std::uint32_t>(forest_.throw_assignments.size());
       for (auto i = range.first; i < range.first + range.count; ++i) {

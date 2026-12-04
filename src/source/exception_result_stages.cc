@@ -3,6 +3,7 @@
 #include "evaluation_aliases.h"
 #include "evaluation_plan.h"
 #include "flow_definitions.h"
+#include "for_of_evaluation_plan.h"
 #include "flow_definition_index.h"
 #include "tree_checks.h"
 
@@ -52,7 +53,8 @@ SnapshotAliases NormalizeResultSnapshots(const ValueProgram& graph, const Evalua
 }
 ExceptionResultStages AnalyzeStages(const ValueProgram& graph,
     const EvaluationPlan& plan, WorkBlockId entry, TreeCheckBudget& budget,
-    const ExceptionResultStages* proposal, SnapshotAliases& aliases) {
+    const ExceptionResultStages* proposal, SnapshotAliases& aliases,
+    const ForOfEvaluationInput* iteration = nullptr) {
   ExceptionResultStages result{graph.revision, graph.cfg_revision, entry};
   if (!plan.exceptions) return result;
   Need(graph.phases.size() == graph.blocks.size() && entry.value < graph.blocks.size());
@@ -64,7 +66,22 @@ ExceptionResultStages AnalyzeStages(const ValueProgram& graph,
   for (const auto& cell : snapshots.cells) {
     budget.Step(); Need(cell.slot.value < result.slots.size());
     auto& status = result.slots[cell.slot.value];
-    if (status == ExceptionResultStageStatus::kNoDemand) status = ExceptionResultStageStatus::kProven;
+    if (status == ExceptionResultStageStatus::kUnproven) continue;
+    if (status == ExceptionResultStageStatus::kNoDemand) {
+      if (iteration) {
+        const auto& slot = plan.exceptions->slots[cell.slot.value];
+        const auto& block = graph.blocks[slot.block.value];
+        Need(block.edge_count == 1 && block.first_edge.value < iteration->regions.transfers.size());
+        const auto* catch_edge = std::get_if<CatchTransfer>(&iteration->regions.transfers[block.first_edge.value]);
+        Need(catch_edge && catch_edge->region.value < iteration->control.region_roles.size());
+        // A private close handler has no source catch binding or commit.
+        if (iteration->control.region_roles[catch_edge->region.value] != ExceptionRegionRole::kOrdinaryTry) {
+          status = ExceptionResultStageStatus::kUnproven;
+          continue;
+        }
+      }
+      status = ExceptionResultStageStatus::kProven;
+    }
     const auto* value = std::get_if<ValueId>(&cell.source);
     if (value) Need(value->value < graph.values.size());
     const auto* origin = value ? std::get_if<OpResult>(&graph.values[value->value].origin) : nullptr;
@@ -88,6 +105,11 @@ ExceptionResultStages AnalyzeStages(const ValueProgram& graph,
         graph.phases[write.commit.value].operation == write.producer &&
         ResolveEvaluationValue(plan, write.value) == write.value);
     writes.push_back(write);
+  }
+  if (!proposal) {
+    std::erase_if(writes, [&](const auto& write) {
+      budget.Step(); return result.slots[write.slot.value] == ExceptionResultStageStatus::kUnproven;
+    });
   }
   const auto key = [](const ExceptionResultStage& write) { return std::pair{write.commit, write.slot}; };
   std::sort(writes.begin(), writes.end(), [&](const auto& a, const auto& b) { budget.Step(); return key(a) < key(b); });
@@ -147,6 +169,7 @@ ExceptionResultStages AnalyzeStages(const ValueProgram& graph,
     const auto range = snapshots.snapshots[id->value];
     for (std::uint32_t j = 0; j < range.count; ++j) {
       budget.Step(); const auto& cell = snapshots.cells[range.first + j];
+      if (result.slots[cell.slot.value] == ExceptionResultStageStatus::kUnproven) continue;
       const auto* value = std::get_if<ValueId>(&cell.source);
       if (!value) continue; // Its slot was explicitly marked unproven above.
       const LiveBinding site{FlowPoint{graph.ops[i].block.value}, SymbolId{cell.slot.value}};
@@ -215,9 +238,10 @@ void VerifyResultStages(const ValueProgram& graph, const EvaluationPlan& plan,
 }
 }  // namespace
 ExceptionResultStages BuildExceptionResultStages(const ValueProgram& graph,
-    const EvaluationPlan& plan, WorkBlockId entry, TreeCheckBudget& budget) {
+    const EvaluationPlan& plan, WorkBlockId entry, TreeCheckBudget& budget,
+    const ForOfEvaluationInput* iteration) {
   SnapshotAliases aliases;
-  auto result = AnalyzeStages(graph, plan, entry, budget, nullptr, aliases);
+  auto result = AnalyzeStages(graph, plan, entry, budget, nullptr, aliases, iteration);
   budget.Release(aliases.capacity() * sizeof(SnapshotAliases::value_type));
   return result;
 }

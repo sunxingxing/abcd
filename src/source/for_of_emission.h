@@ -123,6 +123,14 @@ struct ForOfCloseStageCoverage {
   analysis::OpId entry;
   bool operator==(const ForOfCloseStageCoverage&) const = default;
 };
+// A retained throw's Before unit has a verified close-bypass route and
+// can save handler state without introducing an executable close action.
+struct ForOfStageEntry {
+  ControlId unit;
+  analysis::EdgeId edge;
+  IteratorProtocolId protocol;
+  bool operator==(const ForOfStageEntry&) const = default;
+};
 struct ForOfCloseStages {
   std::vector<ForOfCloseStageRange> entries;
   std::vector<StageAssignment> assignments;
@@ -131,6 +139,7 @@ struct ForOfCloseStages {
   // A composed expression writes once at its shared Before port. Each
   // other original close entry still demands the same reaching slot values.
   std::vector<ForOfCloseStageCoverage> coverage;
+  std::vector<ForOfStageEntry> retained_throws;
   bool operator==(const ForOfCloseStages&) const = default;
 };
 enum class ForOfCopyPlacement : std::uint8_t {
@@ -208,6 +217,7 @@ struct ForOfEmissionView {
   ForOfCloseStages close_stages;
   LoopStepStages step_stages;
   ForOfExitCopies exit_copies;
+  ForOfStageEntry StageEntry(ControlId unit) const;
   std::size_t allocated_bytes=0, peak_bytes=0;
   std::uint64_t work=0;
 };

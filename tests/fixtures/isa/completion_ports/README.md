@@ -44,6 +44,17 @@ with only a preserving bypass. The source test also retargets a condition in
 a temporary O0 copy so the same cleanup has a fresh incoming edge. That copy
 must be refused because the closed-only proof no longer applies.
 
+
+`closed_throw_snapshot.js` updates a local in cleanup, then calls an operation
+that can throw into an outer catch after the iterator has closed.
+`closed_throw_join.js` supplies either of two reaching values before cleanup.
+The O0 and O2 fixtures each check 66 cases covering early exit, exhaustion,
+close getter and call failures, throws before and after the store, and caught
+payload identity. The Node harness checks the recovered behavior against a
+trace digest recorded by executing the original bytecode with DevEco's Ark
+preview runtime (`libark_jsruntime.dylib` SHA-256
+`eba3ca34a209b8afe839fd80e72ee6604e351ca512fc2b83409aba349c288897`).
+
 `outer_continue.js` remains an exact typed refusal for an iterator continuation.
 `user_try_ports.js` exercises an ordinary enclosure around array-pattern and
 iterator closes and passes 598 Node comparisons.

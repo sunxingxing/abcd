@@ -3,6 +3,7 @@
 #include "exception_snapshot_index.h"
 
 namespace abcd::source {
+struct ForOfEvaluationInput;
 struct ExceptionResultStage {
   CatchSlotId slot;
   analysis::ValueId value;
@@ -40,8 +41,10 @@ struct ExceptionResultStageIndex {
 // reuse proved dominating snapshots for the write and its original consumers.
 // This proves the raw state schedule only. Native expression ownership, result
 // availability at other uses and source execution counts need their own proof.
+// With native iterators, only retained catch commits can own result saves.
 ExceptionResultStages BuildExceptionResultStages(const analysis::ValueProgram&,
-    const EvaluationPlan&, analysis::WorkBlockId entry, TreeCheckBudget&);
+    const EvaluationPlan&, analysis::WorkBlockId entry, TreeCheckBudget&,
+    const ForOfEvaluationInput* = nullptr);
 // Re-proves the supplied writes, never regenerates missing candidates. A
 // conservative Unproven slot is allowed; every claimed Proven slot must pass
 // all original throw queries. Writes have unique physical ownership.

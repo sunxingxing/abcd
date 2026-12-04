@@ -5,6 +5,29 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内第 34 个动态 ABC · 已关闭迭代器的异常快照（2026-12-04）
+
+- `585769/PhotoAccessUtil.ets` 的关闭快照补齐已关闭迭代器的抛出入口。
+  清理代码更新局部变量后抛出，外层 `catch` 读取该路径已到达的存值。
+  8 worker 导出中记录从拒绝转为部分源码（210,060 字节），原先触发拒绝的
+  `587809/getPhotoIncremental` 已输出。`587059/getPhotoAlbums` 在该次整包中达到
+  2 秒方法限制，`587587` 仍缺异常输入及后续放置证明。定向复现
+  `587059` 的树放置失败在原始 PC 31164，遗留存值占用了分支语句的位置。
+  [样本对照](../../../artifacts/decompile/photo-closed-throw-final-parity/compare-272ae02431258c013201cd544e47e57b.log) ·
+  [共性审计](shape-restrictions-audit.md#2026-12-04-已关闭迭代器的异常快照)。
+- [14 项定向 CTest](../../../artifacts/decompile/photo-closed-throw-final-tests/ctest.log)
+  通过。两个新夹具的 O0/O2 均复现父版拒绝，修复版完整导出。
+  [Ark 行为对照](../../../artifacts/decompile/photo-closed-throw-final-tests/ark-compare.log)
+  含两个新夹具及旧值对照，共 396 组，原始 ABC 与回编结果一致。
+- 8 worker 样本对照覆盖 1,454 条记录。此前发布的 1,368 份源码、位置映射、
+  声明和元数据逐字节一致。峰值 RSS 444,792,832 → 459,685,888 字节。该次
+  墙钟 5.817 → 8.554 秒，并新增部分源码及其验证。关闭和完成端口求解次数
+  均一致，源码投影 +712、求值规划 +105、控制规划 +35。
+- [8 worker modules.abc 对照](../../../artifacts/decompile/photo-closed-throw-final-parity/compare-modules.log)
+  的 13,965 份源码、位置映射、声明、元数据及记录状态一致。峰值 RSS
+  589,774,848 → 587,268,096 字节，墙钟 53.691 → 57.664 秒。源码投影、
+  求值、控制、效果顺序、关闭、完成端口次数一致，活跃性求解减少 2 次。
+
 ## 仓内第 34 个动态 ABC · 模块守卫的等价异常槽值（2026-12-04）
 
 - `585769/PhotoAccessUtil.ets` 的 `587809/getPhotoIncremental` 通过模块读取和

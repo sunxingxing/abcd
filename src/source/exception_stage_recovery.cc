@@ -429,22 +429,26 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
   const auto close_before = [&](ControlId unit) -> std::optional<FlowPoint> {
     need(flow.original->iterations.has_value());
     const auto& iterations = *flow.original->iterations;
-    need(unit.value < iterations.view.closes.size() && iterations.view.closes[unit.value]);
-    const auto& close = *iterations.view.closes[unit.value];
+    need(unit.value < iterations.view.close_stages.entries.size());
+    const auto close = iterations.view.StageEntry(unit);
     const auto& edge = flow.original->edges[close.edge.value];
     if (edge.kind == analysis::FlowEdgeKind::kException) {
       const auto op = flow.original->phases[edge.source.value].operation;
       need(op && op->value < iteration_failures.size() && iteration_failures[op->value]);
       const auto& failure = flow.original_exceptions[*iteration_failures[op->value]];
       need(failure.has_value());
-      const auto* actual = std::get_if<FlowIterationException>(&*failure);
-      if (!actual) {
-        need(std::holds_alternative<FlowExcludedNumberFailure>(*failure) ||
-            std::holds_alternative<FlowExcludedGuardFailure>(*failure) ||
-            IsUnconditionalExceptionExclusion(*failure));
-        return {};
+      if (std::holds_alternative<FlowExcludedNumberFailure>(*failure) ||
+          std::holds_alternative<FlowExcludedGuardFailure>(*failure) ||
+          IsUnconditionalExceptionExclusion(*failure)) return {};
+      if (!iterations.view.closes[unit.value]) {
+        // Recovery resolves the qualified bypass to the original action's
+        // retained handler before checking the reaching definition here.
+        const auto* actual = std::get_if<FlowOriginalException>(&*failure);
+        need(actual != nullptr);
+        return actual->before;
       }
-      need(actual->original_exit == *iteration_failures[op->value] && actual->before);
+      const auto* actual = std::get_if<FlowIterationException>(&*failure);
+      need(actual && actual->original_exit == *iteration_failures[op->value] && actual->before);
       if (actual->protocol != close.protocol) {
         // An inner iterator event can fail before its own close is active.
         // Verify the actual exception target enters the certified outer close.
@@ -466,7 +470,7 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
     budget.Step();
     const auto before = close_before(stage.unit);
     if (!before) continue;
-    const auto& close = *flow.original->iterations->view.closes[stage.unit.value];
+    const auto close = flow.original->iterations->view.StageEntry(stage.unit);
     const auto& edge = flow.original->edges[close.edge.value];
     need(stage.assignment.value < definitions.size());
     const auto id = definitions[stage.assignment.value];
