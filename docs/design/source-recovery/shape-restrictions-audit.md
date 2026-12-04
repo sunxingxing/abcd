@@ -12584,3 +12584,25 @@ TDZ 行为或 marker 在下一次浅帧异常前已经复位。真实样例及
 [旧版夹具复现](../../../artifacts/decompile/main-conversation-frozen-baseline/baseline.log) ·
 [定向行为](../../../tests/integration/short_circuit_reference_prefix.mjs) ·
 [真实记录位置](../../../artifacts/decompile/main-conversation-final-verification/positions.json)
+
+## 可选臂内的字面量与已暂存的选择输入（2026-12-05）
+
+1. `e12.ets` 方法 `1880145` 在 PC 114 读内层成员，从 PC 120 开始求值对象
+   实参。可选臂发现无法从本地后继取到外层汇合值，因而拒绝该臂中的已验证
+   字面量成员。用内层选择的真实结果补上归属后，发现又停在前段 `??` 的联合
+   使用。其值经过 `getMeasureUtils()` 的求值暂存，但查询只追独占使用或合流传递，
+   遗漏暂存在原始求值位置的赋值用途。实包另五个等价方法和 SDK O0/O2 复现。
+2. 覆盖单字段、嵌套对象与数组、空值回退、多层可选链、显式接收者和普通调用。
+   对照在实参求值时替换 `px2vp` 与 `Number`，并逐个注入异常。先求实参的
+   对照仍在之后读取被替换的方法。只保留第一个可选访问、后续连续普通访问的
+   两个配置仍缺少把回退结果接入外层实参的证明。
+3. 只借用已经属于原生字面量的成员，以及子选择经过实际消费者查到的实参归属。
+   只有原查询找不到去向，而且求值计划已为操作指定一个可用的暂存赋值用途时，
+   联合值提议才沿该用途继续。字面量效果、短路入边、接收者和调用顺序仍由引用
+   区间和独立验证器核对。
+4. `FindConditionalExpressions` 和 `FindJointSelectionUses` 沿已有选择、
+   字面量成员、求值暂存和使用索引查询。没有新增图、索引或求解步骤。
+
+[旧版路径拒绝](../../../artifacts/decompile/main-e12-path-witness/real.log) ·
+[暂存归属追踪](../../../artifacts/decompile/main-e12-joint-witness/real.log) ·
+[定向行为](../../../tests/integration/short_circuit_reference_prefix.mjs)

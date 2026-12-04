@@ -1479,7 +1479,116 @@ async function checkEnclosingJoinArguments() {
   console.log(`Enclosing join arguments: ${comparisons} behavior comparisons passed`);
 }
 
+async function checkOptionalLiteralArguments() {
+  const options = `{
+    textContent: text,
+    fontSize: {id: -1, type: 10002, params: ['body'], bundleName: 'example', moduleName: 'entry'},
+    fontWeight: 500, wordBreak: WordBreak.BREAK_ALL, fontFamily: 'Sans', maxLines: 1
+  }`;
+  const operand = `Number((owner.getUIContext() ?? fallback.getUIContext())
+    ?.getMeasureUtils()?.measureTextSize(${options})?.width)`;
+  const variants = [
+    ['nested', `return owner.getUIContext().px2vp(${operand});`],
+    ['single', 'return owner.getUIContext().px2vp(Number(fallback?.measureTextSize({textContent: text})?.width));'],
+    ['earlier-argument', `const receiver = owner.getUIContext(); const value = ${operand}; return receiver.px2vp(value);`],
+  ];
+  function trace(run, mode, fault) {
+    const events = [];
+    const marker = {};
+    const number = Object.getOwnPropertyDescriptor(globalThis, 'Number');
+    const wordBreak = Object.getOwnPropertyDescriptor(globalThis, 'WordBreak');
+    const hit = (name, value) => {
+      events.push(name);
+      if (fault === name) throw marker;
+      return value;
+    };
+    const replace = () => {
+      Object.defineProperty(sink, 'px2vp', {configurable: true, value(value) {
+        assert.equal(this, sink);
+        return hit('replacement px2vp', value);
+      }});
+      Object.defineProperty(globalThis, 'Number', {configurable: true, value(value) {
+        return hit('replacement Number', value);
+      }});
+    };
+    const sink = {get px2vp() {
+      return hit('px2vp lookup', function (value) {
+        assert.equal(this, sink);
+        return hit('px2vp call', value);
+      });
+    }};
+    const measure = {get measureTextSize() {
+      replace();
+      return hit('measure lookup', function (input) {
+        assert.equal(this, measure);
+        assert.equal(input.textContent, 'text');
+        if (input.fontSize) assert.deepEqual(input.fontSize.params, ['body']);
+        return hit('measure call', mode === 'no-result' ? undefined : {get width() {
+          return hit('width', mode === 'zero' ? 0 : '17');
+        }});
+      });
+    }};
+    const context = {getMeasureUtils() {
+      assert.equal(this, context);
+      return hit('measure utils', mode === 'no-utils' ? null : measure);
+    }};
+    measure.getUIContext = function () {
+      assert.equal(this, measure);
+      return hit('fallback context', mode === 'no-context' ? undefined : context);
+    };
+    let contexts = 0;
+    const owner = {getUIContext() {
+      assert.equal(this, owner);
+      if (++contexts === 1) return hit('receiver context', sink);
+      replace();
+      return hit('argument context', mode === 'fallback' ? null : mode === 'no-context' ? undefined : context);
+    }};
+    Object.defineProperty(globalThis, 'Number', {configurable: true, get() {
+      return hit('Number lookup', function (value) {
+        assert.equal(this, undefined);
+        return hit('Number call', number.value(value));
+      });
+    }});
+    Object.defineProperty(globalThis, 'WordBreak', {configurable: true, value: {get BREAK_ALL() {
+      return hit('wordBreak', 3);
+    }}});
+    try { return {events, value: run(owner, measure, 'text')}; }
+    catch (error) { assert.equal(error, marker); return {events, threw: true}; }
+    finally {
+      Object.defineProperty(globalThis, 'Number', number);
+      if (wordBreak) Object.defineProperty(globalThis, 'WordBreak', wordBreak);
+      else delete globalThis.WordBreak;
+    }
+  }
+  let comparisons = 0;
+  for (const [name, body] of variants) {
+    const code = `export function run(owner, fallback, text) { ${body} }`;
+    const {run: original} = await import('data:text/javascript,' + encodeURIComponent(code));
+    for (const level of [0, 2]) {
+      const output = join(root, `optional-literal-${name}-O${level}`);
+      const source = `${output}.js`, abc = `${output}.abc`;
+      writeFileSync(source, code);
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=14',
+        `--opt-level=${level}`, `--record-name=${name}`, `--source-file=${name}.js`, `--output=${abc}`, source]);
+      execFileSync(structure, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json')));
+      const record = records.find(entry => entry.source_status !== 2);
+      assert.ok(record?.source_complete, `${output} ${JSON.stringify(record?.source_failure)}`);
+      const {run} = await import(pathToFileURL(join(output, record.source)));
+      for (const mode of ['present', 'zero', 'fallback', 'no-context', 'no-utils', 'no-result']) {
+        const {events} = trace(original, mode);
+        for (const fault of [undefined, ...new Set(events)]) {
+          assert.deepEqual(trace(run, mode, fault), trace(original, mode, fault), `${name}/O${level}/${mode}/${fault}`);
+          ++comparisons;
+        }
+      }
+    }
+  }
+  console.log(`Optional literal arguments: ${comparisons} behavior comparisons passed`);
+}
+
 try {
+  await checkOptionalLiteralArguments();
   await checkEnclosingJoinArguments();
   await checkFieldArmsWithDiscardedEffects();
   await checkEarlierEagerArguments();

@@ -905,10 +905,13 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
           budget.Step(); const auto id = block.first_op.value + i; const auto& op = graph.ops[id];
           if (op.life != ValueLife::kLive || id == first.branch.value) continue;
           const auto& placement = evaluation.operations[id];
+          // A nested selection can already name the complete result even
+          // when this arm inherits its follow from an enclosing node.
           if (placement.kind == EvaluationKind::kInline ||
               placement.kind == EvaluationKind::kPredicateSnapshot ||
               logical_left(OpId{id}, first.boolean) ||
               argument_literal_member(OpId{id}, enclosing_value) ||
+              argument_literal_member(OpId{id}, region.merged) ||
               OwnedGuard(graph, evaluation, modules, id)) continue;
           // A saved operand may precede this selection, including the member
           // read of a call whose argument is selected here. Preserve its exact
