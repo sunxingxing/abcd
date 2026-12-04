@@ -45,6 +45,12 @@ function erasedRequestCases() {
      body: 'return value; $arg0;'},
     {name: 'shadowed', imported: 'import { dependency as $arg0 } from "./request.js";',
      body: 'return value; $arg0;'},
+    {name: 'lazyDefault', alias: 'bound', lazy: true, async: true,
+     imported: 'import lazy bound from "./request.js";', body: 'return await value; bound;'},
+    {name: 'lazyNamed', alias: 'bound', lazy: true,
+     imported: 'import lazy { dependency as bound } from "./request.js";', body: 'return value; bound;'},
+    {name: 'lazyShadowed', lazy: true, imported: 'import lazy { dependency as $arg0 } from "./request.js";',
+     body: 'return value; $arg0;'},
   ];
   writeFileSync(join(dir, 'request.js'), 'export const dependency = 6; export default dependency;');
   writeFileSync(join(dir, 'request-only.js'), '');
@@ -65,10 +71,11 @@ function erasedRequestCases() {
   };
   for (const variant of cases) for (const api of [18, 24]) for (const level of [0, 2]) {
     const out = join(dir, `erased-${variant.name}-${api}-${level}`);
-    const compile = (input, abc) => run(compiler, ['--extension=js', '--module', '--merge-abc',
+    const extension = variant.lazy ? 'ts' : 'js';
+    const compile = (input, abc) => run(compiler, [`--extension=${extension}`, '--module', '--merge-abc',
       `--target-api-version=${api}`, `--opt-level=${level}`, `--record-name=${variant.name}`,
       `--output=${abc}`, input]);
-    const input = out + '-input.js';
+    const input = out + `-input.${extension}`;
     writeFileSync(input, variant.imported +
       'import "./request-only.js"; import * as ns from "./request-namespace.js";\n' +
       `export ${variant.async ? 'async ' : ''}function f(value) { "use concurrent"; ${variant.body} }\n`);
@@ -77,6 +84,7 @@ function erasedRequestCases() {
     const before = metadata(abc);
     const method = before.functions[0];
     assert.deepEqual(method.requests, ['./request.js']);
+    assert.equal(before.request_phases[method.request_elements[0].index], variant.lazy ? 1 : 0);
     assert.equal(method.completion_verified, true);
     const row = print(abc, out);
     if (!variant.alias) {
@@ -87,7 +95,7 @@ function erasedRequestCases() {
     const source = readFileSync(join(out, row.source), 'utf8');
     const witness = `if (false) { void ${variant.alias}; }\n`;
     assert.ok(source.includes(witness), source);
-    const emitted = out + '-emitted.js';
+    const emitted = out + `-emitted.${extension}`;
     const compiled = out + '-emitted.abc';
     writeFileSync(emitted, source);
     compile(emitted, compiled);
@@ -97,7 +105,18 @@ function erasedRequestCases() {
     const facts = fn => ({kind: fn.kind, present: fn.annotation_present, requests: fn.requests,
       async: fn.async_protocol, completion: fn.completion_verified});
     assert.deepEqual(facts(after.functions[0]), facts(method));
-    assert.equal(run(process.execPath, [harness, emitted]), run(process.execPath, [harness, input]));
+    if (variant.lazy) {
+      // Node has no lazy import syntax. The compilation oracle above
+      // checks the loading phase; this derivative checks the function body.
+      const adapt = file => {
+        const checked = file + '.mjs';
+        writeFileSync(checked, readFileSync(file, 'utf8').replace(/^import lazy /gm, 'import '));
+        return checked;
+      };
+      assert.equal(run(process.execPath, [harness, adapt(emitted)]), run(process.execPath, [harness, adapt(input)]));
+    } else {
+      assert.equal(run(process.execPath, [harness, emitted]), run(process.execPath, [harness, input]));
+    }
     if (variant.name !== 'named' || api !== 24 || level !== 2) continue;
     writeFileSync(emitted, source.replace(witness, ''));
     compile(emitted, compiled);

@@ -17,6 +17,24 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `92bb8aa4` · 并发函数注解中的延迟导入（2026-12-05）
+
+- `2386170/UserPhotoUtil.ets` 已完整输出 5,756 字节。方法 `2386505/o724`
+  的并发注解要求请求 7（`@ohos:buffer`）。实际函数体里已没有这条读取，
+  名称规划又把现有的 `import lazy buffer` 排除在并发请求的别名之外，
+  因而在打印阶段以 `kRequestUses` 拒绝。现在使用同一别名索引和遮蔽检查，
+  在不可执行的分支中保留该请求的声明关联。
+  [基线拒绝](../../../artifacts/decompile/main-user-photo-util-current/record/manifest.json) ·
+  [单条完成状态](../../../artifacts/decompile/main-user-photo-util-final/record/manifest.json)
+- 已发布原文通过 SDK O0/O2 回编。相对原始 ABC，8 个模块请求的顺序与
+  lazy 阶段、6 个并发请求索引、导入导出表、并发类型和异步完成证明一致。
+  2 项定向 CTest 通过。SDK 18/24 的 O0/O2 覆盖默认及具名 lazy 导入、
+  同步及异步函数，以及形参遮蔽、仅副作用导入和命名空间导入反例。
+  设备上的 Taskpool 执行待验证。
+  [回编事实对照](../../../artifacts/decompile/main-user-photo-request-parity/comparison.json) ·
+  [定向 CTest](../../../artifacts/decompile/main-user-photo-util-final/ctest.log) ·
+  [适用边界](shape-restrictions-audit.md#并发函数注解中的延迟导入2026-12-05)
+
 ## 仓内动态 ABC `92bb8aa4` · 分相判定中的嵌套调用（2026-12-05）
 
 - `2277065/ConversationModel.ets` 已完整输出 88,944 字节。方法 `2281470`

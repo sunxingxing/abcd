@@ -294,8 +294,10 @@ class NamePlan {
     budget_.Admit(aliases.capacity() - imports.size(), sizeof(ConcurrentImportAlias));
     for (std::size_t i = 0; i < imports.size(); ++i) {
       budget_.Step();
-      if (module.Loadings()[i] == analysis::ModuleLoading::kOrdinary)
-        aliases.push_back({imports[i].request, {module.Owner(), {static_cast<std::uint32_t>(i)}}, module.Names()[i]});
+      // The concurrent binder records the request of a named/default
+      // binding before removing unreachable code, including lazy imports.
+      // The witness never evaluates the binding or changes its loading phase.
+      aliases.push_back({imports[i].request, {module.Owner(), {static_cast<std::uint32_t>(i)}}, module.Names()[i]});
     }
     const auto less = [&]<class A, class B>(A a, B b) {
       budget_.Step(std::min(a.size(), b.size()) + 1);
