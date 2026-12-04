@@ -5,6 +5,34 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态 ABC `35658de7` · 宽寄存器集合中的数组解构（2026-12-04）
+
+- `473656/WakeupWordsUploadFetcher.mjs` 由拒绝转完整。方法
+  `474371/getRestUploadFilesLastTime` 的原 PC 2263 获取解构迭代器，PC 2775 和
+  PC 4156 在同一次获取后分别取两个元素，保留各自的异常处理器。数组解构重放
+  在登记第 33 个需跟踪的寄存器时拒绝，原节点随后进入只接纳单个推进点的 `for…of`
+  关闭证明，外层报 `CloseEntryError::kLoop`。
+- 解构重放的出口活跃性检查继续借用同一份原始指令拓扑。任意数量的寄存器用多字
+  位集表示，只把有变化的指令与位字段送回原前驱。正常边应用原写入，异常边保留
+  抛出前的值。协议匹配、结果绑定、异常快照及保留写入的证明条件沿用原规则。
+- `array_pattern_acquisition_test` 在同一份编译夹具上插入 33、65、200、201 个
+  透明寄存器别名，并逐组核对正常和异常出口读取最后一个别名时仍拒绝折叠。
+  现有数组解构测试覆盖提前耗尽、getter 抛出和关闭次序。8 项定向 CTest 通过。
+- 实际 8 worker 导出该 ABC 共 2,521 条记录，只有 `473656` 转完整。原有 2,498
+  份源码及位置逐字节一致，峰值 RSS 203,669,504 字节。恢复源码 13,602 字节，
+  原样通过 Node 语法检查。现有 SDK 语法适配仅在编译副本中将一个字符串导出名
+  改为同名标识符，es2abc API 18 的 O0/O2 重编译均通过。
+- Release 基线 `2e6d13fac`，验证二进制 SHA-256 为
+  `ac8876ececfd2e9bb24ba473bc0a01df35784db9518241f854a89b56dc1e42e9`。
+  `big.abc` 的 8 worker 匹配调试导出为 61.975 秒，阶段累计线程 CPU 340.663 秒，
+  峰值 RSS 586,874,880 字节。13,974 条状态、13,965 份源码及位置逐字节一致，
+  全部阶段调用次数一致。`35658de7` 接下来是 `511239/BusinessFixer.ets`，
+  方法 `511469` 当前停在求值计划顺序检查。
+- [原始推进点](../../../artifacts/decompile/main-next-35658/advance-graph.log) ·
+  [首个解构拒绝](../../../artifacts/decompile/main-next-35658/array-pattern-refusal.log) ·
+  [整包对照](../../../artifacts/decompile/main-pattern-wide/summary.log) ·
+  [SDK 重编译](../../../artifacts/decompile/main-pattern-wide/roundtrip.log)。
+
 ## 仓内第 34 个动态 ABC · 嵌套调用实参的异常归属（2026-12-04）
 
 - `1462025/FilePreview.ets` 由拒绝转完整。方法 `1463685` 的原始 PC 116

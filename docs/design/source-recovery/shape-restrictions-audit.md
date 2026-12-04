@@ -10227,6 +10227,27 @@ default 执行同一边调度。匹配至续接仍由 kMatchBreak 退出，已�
 比较及会抛错的真实默认值。入口基本块之外的已擦除 marker 仍受原限制，生成器
 相位默认值由独立证据负责。
 
+### Wide array-pattern exit liveness (2026-12-04)
+
+1. **Shared cause.** The legacy parser and typed replay both rejected writes
+   after 32 tracked registers. `getRestUploadFilesLastTime` reached the replay
+   limit while recording the registers touched by the pattern. Later `for…of` discovery saw
+   the unconsumed iterator calls and rejected the repeated step. The earlier
+   mask width is the first obstruction.
+2. **Nearby uses.** Register copies, step temporaries, rest collectors and a
+   retained catch frame all contribute to the same exit-liveness obligation.
+   The checked replay applies to these sources of tracked slots separately
+   from its existing proofs for step semantics and close dispatch.
+3. **Applicability and counterexamples.** Mutations of a compiled pattern pass
+   the same proof with 33, 65, 200 and 201 copied registers. Reading the last
+   copy at normal completion or from an enclosing handler prevents the fold.
+   Existing compiled rest, async and loop cases exercise the smaller sets.
+4. **Owner and reuse.** The array-pattern normalizer continues to own folding.
+   Its replay liveness uses the original predecessor and dispatch index and
+   one worklist of changed instruction/word pairs. The wider representation
+   introduces no graph or retry. The old sequence adapter retains the compact
+   one-word path. [Root cause, regressions and integrated parity](status.md#仓内动态-abc-35658de7--宽寄存器集合中的数组解构2026-12-04).
+
 ### Strict array rest with live prelude constants (2026-12-02)
 
 `NormalizeArrayPatterns` reuses its checked rest prelude and exit liveness
