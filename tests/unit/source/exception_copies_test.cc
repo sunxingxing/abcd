@@ -4,6 +4,7 @@
 #include "../../../src/source/flow_read_versions.h"
 #include "../../../src/source/tree_checks.h"
 #include "../../../src/analysis/value_edits.h"
+#include "../../../src/analysis/phased_availability_scope.h"
 #include "../../../src/analysis/phased_value_import.h"
 #include "../../../src/source/exception_plan.h"
 #include "../../../src/source/exception_control.h"
@@ -525,6 +526,30 @@ ValueProgram ReadAndCatch(std::uint32_t count) {
     Append(graph, {ValueId{i + 3}, OperandRole::kPhiInput, ReadPurpose::kOperand,
         ValueId{0}, IncomingKey{EdgeId{1}}, {}, {}, {}});
   return graph;
+}
+void EquivalentCatchPhiProof() {
+  const auto graph = ReadAndCatch(2);
+  const PhasedAvailabilityScope available(graph, {});
+  const auto copies = std::get<PhiCopies>(BuildPhasedPhiCopies(graph, {},
+      PhiDomain::kLanguage, nullptr, {}, CatchPhiBindings::kEquivalent));
+  test::Check(copies.CheckedEquivalentBindings(graph, {}));
+  test::Check(copies.IdentityRoot({4}) == ValueId{3});
+  const auto staged = std::get<ExceptionCopies>(BuildExceptionCopies(graph, copies, {}));
+  test::Check(staged.slots.size() == 1 && staged.slots.front().destination == ValueId{3});
+  test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedPhiCopies(graph, copies)));
+
+  auto forged = copies;
+  forged.projection.front() = PhiCopyUse::kIdentity;
+  test::Check(std::get<PhiCopyError>(VerifyPhasedPhiCopies(graph, forged)) == PhiCopyError::kInput);
+  auto other = graph;
+  test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedPhiCopies(other, copies)));
+  other.values[4].domain = ValueKinds::String();
+  test::Check(std::get<PhiCopyError>(VerifyPhasedPhiCopies(other, copies)) == PhiCopyError::kInput);
+
+  forged = copies;
+  forged.identity_roots.resize(graph.values.size());
+  forged.identity_roots[4] = ValueId{0};
+  test::Check(std::get<PhiCopyError>(VerifyPhasedPhiCopies(graph, forged)) == PhiCopyError::kInput);
 }
 // Index-level fixture: only validated-copy inputs consumed by this index are
 // populated. Full graph/copy validation is exercised separately by Staging.
@@ -1357,6 +1382,10 @@ void LoopStepSnapshotCopies() {
 }
 }  // namespace
 int main(int argc, char** argv) {
+  if (argc == 2 && std::string_view(argv[1]) == "--equivalent-catch-phi") {
+    EquivalentCatchPhiProof();
+    return 0;
+  }
   if (argc == 2 && std::string_view(argv[1]) == "--edge-scratch") {
     for (const auto count : {0U, 1U, 200U, 201U, 400U, 800U}) EdgeScratchLifetime(count);
     FieldStaging();

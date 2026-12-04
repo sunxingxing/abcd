@@ -30,6 +30,11 @@ enum class ValueIdentityMode : std::uint8_t { kComponents, kTrivialEquations };
 // Reuses those components and the IR's use owners without rebuilding SCCs.
 [[nodiscard]] std::variant<ValueIdentities, ValueSimplifyError> RefineValueIdentities(
     const ValueProgram&, std::span<const ValueId> components, SemanticBudget budget = {});
+// Add exact, edge-aligned equations between phis in the same block to an
+// already checked flat identity map. The source graph is unchanged.
+[[nodiscard]] std::variant<std::uint64_t, ValueSimplifyError> CoalesceValuePhis(
+    const ValueProgram&, std::span<ValueId> identities, std::span<std::uint8_t> joined,
+    SemanticBudget budget = {});
 // Candidate-only operation after copy canonicalization and input flow checking.
 // Failure requires discarding the candidate. Caller checks resulting flow before
 // committing. Budget covers additional scratch, not the already admitted graph.

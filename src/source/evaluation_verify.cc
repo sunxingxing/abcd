@@ -396,7 +396,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     const auto normalized = VerifyIntegerNaNs(graph, plan, {bytes, work});
     if (const auto* error = std::get_if<EvaluationFailure>(&normalized)) return *error;
     step(std::get<std::uint64_t>(normalized));
-    if (plan.for_of || (plan.phis && !plan.phis->identity_roots.empty()) ||
+    if (plan.for_of || (plan.phis && !plan.phis->IdentityRoots().empty()) ||
         (flow == EvaluationFlow::kNormal && ArrayInitializations(plan))) {
       const auto live = VerifyElidedPureEvaluations(graph, plan, {bytes, work});
       if (const auto* error = std::get_if<EvaluationFailure>(&live)) return *error;

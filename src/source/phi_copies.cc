@@ -1,12 +1,47 @@
 #include "phi_copy_checks.h"
 #include "literal_plan.h"
 #include "for_in_plan.h"
+#include "recovery_scratch.h"
 #include "tree_checks.h"
 
 #include <new>
 #include <stdexcept>
 
 namespace abcd::source {
+class EquivalentPhiBindings {
+ public:
+  EquivalentPhiBindings(const analysis::ValueProgram& graph, PhiCopies& plan)
+      : graph(&graph), revision(graph.revision), cfg_revision(graph.cfg_revision),
+        roots(std::move(plan.identity_roots)), has_phi_binding_roots(plan.has_phi_binding_roots) {
+    std::size_t bytes = 0;
+    order = analysis::PhasedAvailabilityScope::ShareDominators(graph, bytes);
+  }
+
+  const analysis::ValueProgram* graph;
+  analysis::IrRevision revision;
+  analysis::CfgRevision cfg_revision;
+  std::weak_ptr<const analysis::DominatorTree> order;
+  std::vector<std::optional<analysis::ValueId>> roots;
+  bool has_phi_binding_roots;
+};
+
+std::span<const std::optional<analysis::ValueId>> PhiCopies::IdentityRoots() const {
+  return equivalent_bindings ? std::span{equivalent_bindings->roots} : std::span{identity_roots};
+}
+
+bool PhiCopies::CheckedEquivalentBindings(const analysis::ValueProgram& graph,
+    std::span<const ForOfUseDisposition> for_of) const {
+  if (!equivalent_bindings || !identity_roots.empty() || !for_of.empty() ||
+      catch_bindings != CatchPhiBindings::kEquivalent ||
+      equivalent_bindings->graph != &graph || equivalent_bindings->revision != graph.revision ||
+      equivalent_bindings->cfg_revision != graph.cfg_revision ||
+      equivalent_bindings->has_phi_binding_roots != has_phi_binding_roots) return false;
+  // The checked graph's owning scope must still be live. A new graph at
+  // a recycled address, even with initial revisions, needs a new proof.
+  const auto order = equivalent_bindings->order.lock();
+  return order && order.get() == analysis::PhasedAvailabilityScope::Dominators(graph);
+}
+
 namespace {
 std::variant<PhiCopies, PhiCopyError> BuildCopies(
     const analysis::ValueProgram& graph, analysis::SemanticBudget allowance, PhiFlow flow,
@@ -16,7 +51,8 @@ std::variant<PhiCopies, PhiCopyError> BuildCopies(
     CopyBudget budget(allowance);
     RequirePhiCopy(ValidPhiDomain(flow, domain), PhiCopyError::kDomain);
     RequirePhiCopy(ValidCatchPhiBindings(flow, catch_bindings), PhiCopyError::kFlow);
-    const auto dominators = CheckPhiFlow(graph, budget, flow, !for_of.empty() || catch_bindings == CatchPhiBindings::kReuse);
+    const auto dominators = CheckPhiFlow(graph, budget, flow,
+        !for_of.empty() || catch_bindings != CatchPhiBindings::kPreserve);
     RequirePhiCopy(graph.uses.size() <= std::numeric_limits<std::uint32_t>::max(), PhiCopyError::kResourceLimit);
     std::size_t count = 0;
     for (const auto& use : graph.uses) { budget.Step(); count += PhiInput(use); }
@@ -60,10 +96,10 @@ std::variant<PhiCopies, PhiCopyError> BuildCopies(
     }
     budget.Reserve(result.bundles, bundles);
     std::size_t schedule_bytes = 0;
-    const auto identities = PhiIdentities(graph,budget,for_of);
+    const auto identities = PhiIdentities(graph, budget, for_of, catch_bindings);
     // A proved live binding needs no additional copy in the source schedule.
-    result.identity_roots = PhiIdentityRoots(graph, identities, dominators.Get(), budget, for_of,
-        result.has_phi_binding_roots, catch_bindings);
+    result.identity_roots = PhiIdentityRoots(graph, identities.canonical, dominators.Get(), budget, for_of,
+        result.has_phi_binding_roots, catch_bindings, identities.joined);
     budget.Array(result.projection,count);
     std::vector<ParallelCopy> effective; budget.Reserve(effective,count);
     for (std::size_t first = 0; first < count;) {
@@ -81,7 +117,7 @@ std::variant<PhiCopies, PhiCopyError> BuildCopies(
         if (result.IdentityRoot(result.copies[i].destination)) {
           result.projection[i] = PhiCopyUse::kIdentity; continue;
         }
-        effective.push_back(ScheduledPhiCopy(result.copies[i], result.identity_roots));
+        effective.push_back(ScheduledPhiCopy(result.copies[i], result.IdentityRoots()));
         expression_input = result.inputs[i];
       }
       if (effective.size() != 1) expression_input.reset();
@@ -94,14 +130,28 @@ std::variant<PhiCopies, PhiCopyError> BuildCopies(
       first = end;
     }
     CheckPhiCopyLayout(graph, result, budget, for_of);
-    result.allocated_bytes = sizeof(result) + schedule_bytes +
+    const auto identity_bytes = result.identity_roots.capacity() * sizeof(std::optional<analysis::ValueId>);
+    std::size_t proof_bytes = 0;
+    if (catch_bindings == CatchPhiBindings::kEquivalent && for_of.empty()) {
+      // No borrowed protocol overlay can outlive or change the inputs baked
+      // into this proof. Ordinary evaluation and the tree reuse it verbatim.
+      TreeCheckBudget proof(budget.Remaining());
+      result.equivalent_bindings = std::allocate_shared<EquivalentPhiBindings>(
+          RecoveryAllocator<EquivalentPhiBindings>{proof}, graph, result);
+      proof_bytes = proof.Bytes();
+      budget.Admit(proof_bytes, 1);
+    }
+    result.allocated_bytes = sizeof(result) + schedule_bytes + identity_bytes + proof_bytes +
         (result.inputs.capacity() + result.for_in_inputs.capacity()+result.for_of_inputs.capacity()) * sizeof(analysis::UseId) + result.copies.capacity() * sizeof(ParallelCopy) +
         result.projection.capacity() * sizeof(PhiCopyUse) +
-        result.identity_roots.capacity() * sizeof(std::optional<analysis::ValueId>) +
         result.bundles.capacity() * sizeof(PhiBundle);
     result.work = budget.Work();
     return result;
   } catch (PhiCopyError error) { return error;
+  } catch (TreeStructureError error) {
+    if (error == TreeStructureError::kResourceLimit) return PhiCopyError::kResourceLimit;
+    if (error == TreeStructureError::kWorkLimit) return PhiCopyError::kWorkLimit;
+    return PhiCopyError::kFlow;
   } catch (CopyError error) { return PhiScheduleError(error);
   } catch (const std::bad_alloc&) { return PhiCopyError::kResourceLimit;
   } catch (const std::length_error&) { return PhiCopyError::kResourceLimit; }

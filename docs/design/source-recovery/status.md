@@ -5,6 +5,44 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态 ABC `46efcc39` · 复用逐边相等的异常快照（2026-12-04）
+
+- `1324847/OperationWorker.mjs` 完整发布。方法 `1325260` 原 PC 649
+  的调用原先卡在第二个空值选择和外层有 TDZ 的成员调用之间。PC 619、623
+  的两个搬运读同一个 Phi，较早异常口读其同块等价 Phi，三条原来边逐条
+  等值。原异常保存和后续 getter、值转换、调用接收者以及首参 TDZ 都保留。
+- `CoalescePhiEquations` 共用正常值简化的逐边签名检查，原指令和 SSA 图
+  保持不变。原有 Reference 路线未能发表时，分相计划才使用已证的 Phi
+  绑定。循环激活和变化的原 Before 输入仍单独验证。真实方法只求解一次
+  对齐 Phi，后续三次借冻结证据。每次独立检查原边调度和异常放置。
+- 正式可选语料测试覆盖实际源码 12 个调用顺序场景，三个分别改变原 PC
+  544、619、623 的临时副本仍拒绝原 PC 649。真实完整方法与按原字节码
+  写成的参考在 Node 运行 132 个场景一致，含重试、挂起失败和 Catch
+  写回的对象身份。应用外部模块用替身，未运行整个应用。原方法 254 项
+  位置范围有效，实际 callee、TDZ、两个属性与调用对应原 PC。
+- 精确 `8b028d699` 对照和候选均实际 8 worker 导出本 ABC。1,254 条记录
+  只有 1324847 从拒绝转完整，6,018 份已有制品逐字节一致。新增源码及
+  两份位置表。当前 1,171 完整、2 拒绝、81 仅结构。整包 RSS
+  255,557,632 → 261,799,936 字节。投影 +64、效果次序调用 +35 等增量
+  全部来自该条进入改写和发布。代表方法实测效果次序构建 19→28、命中
+  7→7，未增加关闭、端口或入口求解。单次墙钟 7.381→8.135 秒，负载不同，
+  只用于记录本次运行。后续按记录处理 `1328937/CoreEngine`，另有已登记的
+  `437873/CloneRecoverBase` 捕获家族缺口。
+- 7 项定向 CTest 和可选语料源码测试通过，含新增 Phi 证明、边对应、三处
+  异常保存反例及既有 guarded-reference 源码。另有 5 个失败在干净的
+  `8b028d699` Release 原地重建后逐项重现。`exception_copies_test` 和
+  两个派生源码测试是同一个精确额度断言，`tree_edge_scratch_test` 的
+  峰值下界和 `guarded_reference_arms_test` 的精确 work 断言也相同。
+  [新回归](../../../artifacts/decompile/worker-46efcc39-operation-worker-final/focused-ctest.log) ·
+  [原精确基线复跑](../../../artifacts/decompile/worker-46efcc39-operation-worker-final/baseline-ctest.log)。
+- 证据
+  [整包逐字节对照](../../../artifacts/decompile/worker-46efcc39-operation-worker-final/comparison.json) ·
+  [仅一次对齐求解](../../../artifacts/decompile/worker-46efcc39-operation-worker-final/proof-count.log) ·
+  [方法计数](../../../artifacts/decompile/worker-46efcc39-operation-worker-final/method-counter-summary.json) ·
+  [位置](../../../artifacts/decompile/worker-46efcc39-operation-worker-final/positions.json) ·
+  [实际方法行为](../../../artifacts/decompile/worker-46efcc39-operation-worker-final/full-method.log) ·
+  [通用性复核](shape-restrictions-audit.md#parallel-phi-bindings-for-catch-snapshots-2026-12-04)。
+
 ## 仓内动态 ABC `46efcc39` · 按已证的迭代完成发布 ArkTS（2026-12-04）
 
 - `833676` 完整发布为 `common.ets`。`834686/stream2lines` 在已兑现的

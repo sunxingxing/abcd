@@ -9,7 +9,7 @@ namespace abcd::source {
 struct LiteralPlan;
 struct EvaluationPlan;
 struct ForInPlan;
-enum class CatchPhiBindings : std::uint8_t { kPreserve, kReuse };
+enum class CatchPhiBindings : std::uint8_t { kPreserve, kReuse, kEquivalent };
 class TreeCheckBudget;
 enum class PhiFlow : std::uint8_t { kNormal, kPhased };
 enum class PhiDomain : std::uint8_t { kLanguage, kHoleTransport };
@@ -21,6 +21,7 @@ struct PhiBundle {
   std::optional<analysis::UseId> expression_input;
 };
 enum class PhiCopyUse : std::uint8_t { kRetained, kIdentity, kForInProtocol, kForOfProtocol };
+class EquivalentPhiBindings;
 struct PhiCopies {
   analysis::IrRevision revision;
   analysis::CfgRevision cfg_revision;
@@ -43,8 +44,17 @@ struct PhiCopies {
   std::vector<std::optional<analysis::ValueId>> identity_roots;
   bool has_phi_binding_roots = false;
   CatchPhiBindings catch_bindings = CatchPhiBindings::kPreserve;
+  // A checked immutable solution for the same source graph. Copy and Catch
+  // consumers still validate schedules and Before ports independently.
+  std::shared_ptr<const EquivalentPhiBindings> equivalent_bindings;
+  [[nodiscard]] std::span<const std::optional<analysis::ValueId>> IdentityRoots() const;
+  [[nodiscard]] bool CheckedEquivalentBindings(const analysis::ValueProgram&,
+      std::span<const ForOfUseDisposition>) const;
   std::optional<analysis::ValueId> IdentityRoot(analysis::ValueId value) const {
-    return value.value < identity_roots.size() ? identity_roots[value.value] : std::nullopt;
+    if (value.value < identity_roots.size()) return identity_roots[value.value];
+    if (!equivalent_bindings) return {};
+    const auto roots = IdentityRoots();
+    return value.value < roots.size() ? roots[value.value] : std::nullopt;
   }
 };
 enum class PhiCopyError : std::uint8_t {
