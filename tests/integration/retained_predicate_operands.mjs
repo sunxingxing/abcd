@@ -3,7 +3,7 @@ import {execFileSync} from 'node:child_process';
 import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 
-const [engine, compiler, build] = process.argv.slice(2);
+const [engine, compiler, build, mode] = process.argv.slice(2);
 const directory = mkdtempSync(join(build, 'retained-predicate-'));
 const recovery = {
   nullish: "('text:' + value?.detail) ?? fallback()",
@@ -12,7 +12,7 @@ const recovery = {
   explicit: "('text:' + (flag ? value.detail : undefined)) ?? fallback()",
   sibling: "(flag ? value.detail : undefined) + value?.name ? pass() : fallback()",
 };
-const table = [
+const predicates = [
   ...Object.entries(recovery).flatMap(([name, argument]) =>
     ['try', 'catch'].map(route => ({name, route, argument, status: 0}))),
   {
@@ -38,10 +38,35 @@ const table = [
     status: 3,
   },
 ];
-const sourceFor = ({route, declarations = '', argument, snapshot = 'undefined', result = call => call}) => {
+const references = [
+  {
+    name: 'retainedBeforeReference',
+    route: 'try',
+    beforeCall: 'const retained = value.detail || value.name;',
+    argument: "'text:' + (retained ? false : true) + ''",
+    status: 0,
+  },
+  {
+    name: 'selectedInsideReference',
+    route: 'try',
+    argument: "'text:' + ((value.detail || value.name) ? false : true) + ''",
+    status: 0,
+  },
+  {
+    name: 'observableReferenceStages',
+    route: 'try',
+    declarations: "let stage = 'before';",
+    beforeCall: "const retained = value.detail || value.name; stage = 'after';",
+    argument: "'text:' + (retained ? false : true) + ''",
+    snapshot: 'stage',
+    status: 0,
+  },
+];
+const sourceFor = ({route, declarations = '', beforeCall = '', argument, snapshot = 'undefined',
+  result = call => call}) => {
   const call = `return ${result(`target.emit(first(), ${argument})`)};`;
   const body = route === 'try'
-    ? `try { ${call} } catch (error) { return outcome(error, ${snapshot}); }`
+    ? `try { ${beforeCall} ${call} } catch (error) { return outcome(error, ${snapshot}); }`
     : `try { side(); } catch (error) { ${call} } return 'no error';`;
   return `export function run(target, first, value, pass, fallback, left, side, outcome, flag) {
     ${declarations}
@@ -103,6 +128,7 @@ function observe(run, state, flag, fault, failSide) {
 }
 
 try {
+  const table = mode === "reference" ? references : predicates;
   for (const shape of table) {
     const source = sourceFor(shape);
     const sourcePath = join(directory, `${shape.name}-${shape.route}.js`);

@@ -5,6 +5,37 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态 ABC `46efcc39` · 成员引用之前保存的选择（2026-12-04）
+
+- `1328937/CoreEngine` 的方法 `1338051` 通过原 PC 3719 的成员调用检查。
+  PC 3342–3412 已先求得逻辑选择的值，PC 3466 才读取 `LoggerHelper.info`。
+  后续布尔测试经字符串加法进入第二个实参。旧计划知道两个选择的合流，
+  却把先完成的选择附给后面的谓词。独立区间检查在原 PC 3444 的模块
+  TDZ 守卫停止，其失败又撤回了已证明的布尔实参。两个潜在错误状态的
+  handler 和派发均相同，省掉附近 28 个已证同值拷贝也仍触发该拒绝。
+- 在已有选择作用域索引中找到实际父选择，沿 ReferenceArguments 定位
+  包住该实参的成员调用。原有 RetainedBeforeReference 用入口可用性和
+  原保留绑定证明先前选择在 getter 前已完成。这样的子选择仍归原合流，
+  在提案和复核中均不加入另一个选择的前缀、载体和依赖索引。成员查找、
+  接收者、各实参顺序和异常派发继续由原消费者分别验证。同一作用域内
+  本就应当求值的选择保留该区间，已发表的逻辑值保留各自所有者。
+- 固定 SDK O0/O2 的早先逻辑选择、实参内逻辑选择以及可观察到两处
+  异常前状态的形态通过 1,200 次 Node 对照。定向基线在第一形态的
+  kNotInline / kCrossRegionValue 拒绝。六组扩展形态含 await、循环、
+  词法守卫和额外前置回调，两档均完整。原
+  `retained_predicate_operands_source_test` 在精确父提交和本版都停在
+  `sibling-try-O0` 的独立旧断言。
+  [真实原边及选择日志](../../../artifacts/decompile/worker-46efcc39-core-call-reference/operand-child.log) ·
+  [新回归的基线](../../../artifacts/decompile/worker-46efcc39-core-call-reference/retained-reference-baseline.log)
+- 对精确 `9401ce409` 的仓内同条件实际 8 worker 对照，1,254 条状态
+  均相同，6,021 份旧制品逐字节一致。仅 CoreEngine 的诊断推进到发布
+  方言冲突，仍记拒绝。图投影 +1,326、效果序 +266、打印 +1 且其他
+  阶段增量均逐项等于单条 CoreEngine 的继续分析，其他记录净增量为零。
+  候选峰值 RSS 303,185,920 字节。独立外部实包 d0044 的 1,647 条中
+  仅 476047 转完整，8,193 份旧制品相同，8 条行为对照通过。
+  [仓内匹配对照](../../../artifacts/decompile/worker-46efcc39-core-call-reference/whole-ref-only-review.json) ·
+  [外部独立对照](../../../artifacts/decompile/main-reference-retained-d0044-formal-review/review.json)
+
 ## 仓内动态 ABC `46efcc39` · 协程布局扩宽原分支（2026-12-04）
 
 - `1328937/CoreEngine.mjs` 通过方法 `1334774` 原 PC 397 的 await
