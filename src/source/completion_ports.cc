@@ -463,9 +463,24 @@ CompletionPorts Project(const abc::MethodBody& body, abc::ProfileId profile,
   q.Reserve(out.entries, entry_count); q.Reserve(out.exits, exit_count);
   q.Reserve(out.members, member_count);
   for (const auto& r : summary.regions) {
-    Need(r.boundary && r.boundary->entry_coverage==CloseProofState::kVerified &&
-        r.boundary->port_coverage==CloseProofState::kVerified &&
-        r.boundary->private_state==CloseProofState::kVerified,Error::kCoverage);
+    Need(r.boundary.has_value(), Error::kCoverage);
+    const auto& boundary = *r.boundary;
+    if (boundary.entry_coverage != CloseProofState::kVerified ||
+        boundary.port_coverage != CloseProofState::kVerified ||
+        boundary.private_state != CloseProofState::kVerified) {
+      CompletionPortFailure failure{Error::kCoverage};
+      if (const auto& missing = boundary.missing) {
+        // The close proof already identified the first missing obligation.
+        // Keep its source witness when the caller attempts port recovery.
+        failure.cause = *missing;
+        if (const auto node = missing->node; node && node->value < input.flow.nodes.size()) {
+          const auto& site = input.flow.instructions[input.flow.nodes[node->value].instruction.value];
+          failure.location = TreeLocation{.method = keys.method,
+              .pc = site.origin.value_or(site.pc), .working_pc = site.pc};
+        }
+      }
+      throw failure;
+    }
     for (const auto& m : r.members) {
     q.Step(); Need(m.role != CloseMemberRole::kUnproved, Error::kCoverage);
     out.members.push_back({m.node, r.protocol, r.read,m.role});

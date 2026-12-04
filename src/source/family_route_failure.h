@@ -53,6 +53,8 @@ template<class T> void CollectFailureCauses(const T& error, FailureCauseChain& o
     if constexpr (requires { error.renewal; })
       if (error.renewal) CollectFailureCauses(*error.renewal, out);
     if constexpr (requires { error.derivation; }) if(error.derivation) CollectFailureCauses(*error.derivation,out);
+    if constexpr (std::is_same_v<T, CloseCompletionFailure>)
+      if (error.ownership_gap) CollectFailureCauses(*error.ownership_gap, out);
     if constexpr (requires { error.relation; }) if(error.relation) CollectFailureCauses(*error.relation,out);
     if constexpr (requires { error.completion_ports_failure; })
       if (error.completion_ports_failure) CollectFailureCauses(*error.completion_ports_failure, out);
