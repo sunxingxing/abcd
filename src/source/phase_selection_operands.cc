@@ -3432,7 +3432,7 @@ std::vector<OpId> ProposeRepeatedArgumentImmediates(const ValueProgram& graph, c
   const auto before = budget.ActiveBytes();
   std::vector<OpId> repeats;
   {
-    enum class Observation : std::uint8_t { kOther, kCandidate, kObserved, kEscapes, kCheckedScope };
+    enum class Observation : std::uint8_t { kOther, kCandidate, kObserved, kOtherCall, kCheckedScope };
     std::vector<Observation> observations;
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       budget.Step();
@@ -3449,9 +3449,11 @@ std::vector<OpId> ProposeRepeatedArgumentImmediates(const ValueProgram& graph, c
         observations[proposal.producer.value] = Observation::kCheckedScope;
     }
     const ReferenceArguments references(graph, plan, budget);
-    // Every real observation must feed the unresolved member's argument.
-    // Alias wires carry the original identity. Read the canonical use stream
-    // once so copied operands cannot hide uses or cause repeated traversals.
+    // Require an original observation in this member's argument before trying
+    // to spell the immediate at its reads. A predicate that selects the argument
+    // may have no data-flow owner until selection discovery succeeds. Its use
+    // still reads the same effect-free immediate. Keep other known calls outside
+    // this retry, and let the rebuilt plan prove control and evaluation order.
     for (const auto& use : graph.uses) {
       budget.Step();
       if (use.life != ValueLife::kLive || IsIdentityPhiInput(plan, use)) continue;
@@ -3462,8 +3464,9 @@ std::vector<OpId> ProposeRepeatedArgumentImmediates(const ValueProgram& graph, c
       const auto* result = value ? std::get_if<OpResult>(&graph.values[value->value].origin) : nullptr;
       if (!result) continue;
       auto& observation = observations[result->op.value];
-      if (observation == Observation::kCandidate || observation == Observation::kObserved)
-        observation = references.ArgumentCall(use) == call ? Observation::kObserved : Observation::kEscapes;
+      if (observation != Observation::kCandidate && observation != Observation::kObserved) continue;
+      if (const auto owner = references.ArgumentCall(use))
+        observation = *owner == call ? Observation::kObserved : Observation::kOtherCall;
     }
     const auto admitted = [](Observation observation) {
       return observation == Observation::kObserved || observation == Observation::kCheckedScope;

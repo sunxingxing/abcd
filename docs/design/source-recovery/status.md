@@ -17,6 +17,28 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `3c6b0f57` · 实参判定与取下标共用立即数（2026-12-04）
+
+- `2099101/ContactsDao.ets` 方法 `2100527` 原先在 PC 367 拒绝成员调用。
+  原 PC 319 定义的 `0` 同时供 PC 328 的分支比较和 PC 346 的下标读取使用。
+  现有实参索引能沿值流认出下标。比较控制实参的分支选择，选区形成前没有值流到
+  此调用。这个循环依赖使比较走廊保留了一条独立赋值，随后无法形成覆盖三个入边的选区。
+  [选择发现](../../../artifacts/decompile/main-contacts-dao-selection-detail/trace.log) ·
+  [原始使用点](../../../artifacts/decompile/main-contacts-dao-observations/trace.log)
+- 现有重试要求立即数已有至少一次可追溯到该成员实参的观察。其余尚未归属调用的读取
+  可沿用同一 SSA 立即数，已归属其他调用的读取仍挡住该提案。`ImmediateCopyOperand`
+  排除可观察的读取、异常和新对象身份，求值验证独立复核重复拼写，重试仍须在同一张
+  值图上证实原成员引用、控制与异常顺序。没有新索引、构图或重试入口。
+  [适用边界](shape-restrictions-audit.md)
+- 相对 `0bdc2c925`，8 worker 单条导出由拒绝转完整，277,631 字节的 ArkTS
+  原文通过 SDK O0/O2 回编。最小用例 480 次 Node 对照覆盖普通实参与对象字段、
+  短路与多次读取、成员 getter、接收者、异常身份，以及不能重复求值的下标 getter。
+  同类长短路 O2 旧版拒绝，候选完整。长短路 O0 仍拒绝，短选择两档均完整。
+  相邻的 `ShareScreenManager.mjs` 单条六份制品逐字节一致，现有共享立即数用例通过。
+  大包扫描与应用运行待恢复验证。
+  [定向对照](../../../artifacts/decompile/main-contacts-dao-final/review.json) ·
+  [编译用例](../../../tests/integration/phase_argument_immediate.mjs)
+
 ## 仓内动态 ABC `3c6b0f57` · 异常暂存沿用已读绑定值（2026-12-04）
 
 - `2065170/ContactsCapabilityDiscoveryDao.ets` 的方法 `2066476` 原先在变量投影的

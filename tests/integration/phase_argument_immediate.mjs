@@ -1,0 +1,90 @@
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {join} from 'node:path';
+import {pathToFileURL} from 'node:url';
+
+const [engine, compiler, build] = process.argv.slice(2);
+const work = mkdtempSync(join(build, 'abcd-phase-argument-immediate-'));
+const selection = 'item.list && item.list?.length > 0 ? item.list[0].value : inputs.fallback';
+const argument = `item.one || item.two || item.three || item.four || (${selection})`;
+const shapes = [
+  {name: 'call', level: 2, result: `receiver.convert(${argument})`},
+  {name: 'field', level: 2, result: `{first: inputs.label, detail: receiver.convert(${argument}), last: inputs.end()}`},
+  {name: 'single', level: 0, result: `receiver.convert(${selection})`},
+  {name: 'single', level: 2, result: `receiver.convert(${selection})`},
+  {name: 'getter', level: 0, result: 'receiver.convert(item.one || item.list[index].value)',
+    before: 'const index = inputs.index;'},
+  {name: 'getter', level: 2, result: 'receiver.convert(item.one || item.list[index].value)',
+    before: 'const index = inputs.index;'},
+];
+
+async function observe(run, kind, fail) {
+  const events = [];
+  const thrown = new Error(fail);
+  function event(name, value) {
+    events.push(name);
+    if (name === fail) throw thrown;
+    return value;
+  }
+  const receiver = {
+    get convert() {
+      return event('reference', function (value) {
+        assert.equal(this, receiver);
+        return event('call', value + '!');
+      });
+    },
+  };
+  const item = {};
+  for (const name of ['one', 'two', 'three', 'four']) {
+    Object.defineProperty(item, name, {get: () => event(name, kind === name ? name : '')});
+  }
+  const list = {get length() { return event('length', kind === 'empty' ? 0 : 1); },
+    get 0() { return event('index', {get value() { return event('value', 'element'); }}); }};
+  let reads = 0;
+  Object.defineProperty(item, 'list', {get() {
+    ++reads;
+    return event(`list${reads}`, kind === 'absent' || (kind === 'vanishes' && reads === 2) ? null : list);
+  }});
+  const inputs = {
+    get index() { return event('readIndex', 0); },
+    get fallback() { return event('fallback', 'fallback'); },
+    get label() { return event('label', 'label'); },
+    end() { return event('end', 'end'); },
+    async consume(value) { await Promise.resolve(); return event('consume', value); },
+    fail(error) {
+      return event('catch', error === thrown ? 'injected' : error.name);
+    },
+  };
+  return {result: await run(receiver, item, inputs), events};
+}
+
+try {
+  for (const {name, level, result, before = ''} of shapes) {
+    const input = join(work, `${name}-O${level}.mjs`);
+    const abc = join(work, `${name}-O${level}.abc`);
+    const out = join(work, `${name}-O${level}`);
+    writeFileSync(input, `export async function run(receiver, item, inputs) {
+      try { ${before} const row = ${result}; return await inputs.consume(row); }
+      catch (error) { return inputs.fail(error); }
+    }`);
+    execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
+      `--opt-level=${level}`, `--output=${abc}`, input]);
+    execFileSync(engine, [abc, out, '--workers', '8', '--debug-artifacts']);
+    const {records} = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
+    const record = records.find(row => row.source_status !== 2);
+    assert.equal(record?.source_complete, true, `${name} O${level} ${JSON.stringify(record?.source_failure)}`);
+    const output = join(out, record.source);
+    const original = (await import(pathToFileURL(input))).run;
+    const recovered = (await import(pathToFileURL(output))).run;
+    for (const kind of ['one', 'two', 'three', 'four', 'absent', 'vanishes', 'empty', 'element']) {
+      for (const fail of ['', 'reference', 'list2', 'length', 'index', 'value', 'fallback', 'call', 'consume', 'readIndex']) {
+        const expected = await observe(original, kind, fail);
+        const actual = await observe(recovered, kind, fail);
+        assert.deepEqual(actual, expected, JSON.stringify({name, level, kind, fail}));
+      }
+    }
+  }
+} finally {
+  rmSync(work, {recursive: true, force: true});
+}
