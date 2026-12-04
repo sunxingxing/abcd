@@ -1,5 +1,27 @@
 # 按用户要求进行的恢复条件审计
 
+## Discharged receiver guards in selection scope (2026-12-05)
+
+1. **共因。** `StrangeChatTips/3167628` 的可选数组元素读捕获的
+   接收者。发现前缀时原 PC 94 归类为已消除的初始化检查，作用域复验
+   时却通过使用表把它当成 PC 90 的额外读。独立编译的直接返回、
+   `await` 和局部捕获变体在 SDK API 12/18、O0/O2 下都由旧版拒绝。
+   [旧作用域见证](../../../artifacts/decompile/main-contacts-dao-strange-scope/trace.log) ·
+   [独立编译对照](../../../artifacts/decompile/main-strange-compiled-witnesses/summary.json)
+2. **近邻。** 定向夹具覆盖可选链短路、间隔实参、成员替换、数组中的对象、
+   同步抛出及异步拒绝。接收者与上下文回调的实际读取仍须发生一次。提前
+   捕获与初始化前调用的负例继续走原有接收者约束。普通局部参数替换
+   捕获接收者的对照原版即完整。含 `this` 真值分支的 O0 三元变体仍在
+   成员调用处拒绝，首个失败条件待单独核对。
+   [行为用例](../../../tests/integration/derived_async_capture.mjs) ·
+   [初始化反例](../../../artifacts/decompile/main-strange-receiver-counterexamples/ctest.log)
+3. **适用条件。** 只忽略有 `kReceiverGuard` 证明的端点读取。其初始化
+   前提由原分析建立，图内原观察仍供独立的求值和树验证使用。其余操作数
+   继续证明源位置、作用域、顺序、接收者与异常对应。
+4. **所有者。** 前缀发现与选择使用索引消费同一份求值分类；作用域校验
+   复用该索引。过滤与既有使用遍历一起完成，无新图、复制或求解。
+   [定向验收](../../../artifacts/decompile/main-strange-release-verification/summary.json)
+
 ## Forwarded phi snapshots after a Reference repair (2026-12-05)
 
 1. **共因。** `ForwardMsgHandler/2711470` 的第一个成员引用在已有暂存

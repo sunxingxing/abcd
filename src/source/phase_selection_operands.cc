@@ -135,6 +135,10 @@ class OperandSelections {
       if (const auto* op = std::get_if<OpId>(&use.owner)) {
         const auto kind = BeforeLogicalFusion(graph, plan, op->value).kind;
         if (kind == EvaluationKind::kAlias || kind == EvaluationKind::kElidedPure) continue;
+        // Predicate discovery already excludes a receiver guard discharged
+        // by the derived-constructor proof. Scope replay uses the same
+        // source observations of the prefix.
+        if (kind == EvaluationKind::kReceiverGuard) continue;
         // A TDZ check the cell proof discharged observes nothing (`let TAG`).
         if (plan.cells && IsInitializedCellGuard(graph, *plan.cells, *op)) continue;
       }
