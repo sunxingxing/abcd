@@ -317,5 +317,8 @@ authorized. Linked specialist contracts remain binding.
   held scope. Scope exports run independently and serialize only their quota
   checks. Cleanup skips active scopes and rechecks the shared limit as
   each export finishes.
+- Release the build lease when the decompiler exits. Keep the output scope
+  leased through its quota check. For a standalone batch, finish using the
+  binary before one quota check for the batch's scope.
 - Use `python3 tools/artifacts.py clean` after standalone tooling writes to
   the managed directories and to apply the same policy on demand.
