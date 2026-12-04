@@ -1493,6 +1493,14 @@ struct ReferenceOperandReplay {
   std::span<std::optional<OpId>> verified;
   std::optional<OpId> reference;
   std::span<const OpId> enclosing;
+  bool Reuses(OpId operation, TreeCheckBudget& budget) const {
+    const auto checked = verified.empty() ? std::nullopt : verified[operation.value];
+    return checked && std::binary_search(enclosing.begin(), enclosing.end(), *checked,
+        [&](OpId a, OpId b) { budget.Step(); return a < b; });
+  }
+  void Record(OpId operation) const {
+    if (!verified.empty() && reference) verified[operation.value] = reference;
+  }
 };
 
 class Domain {
@@ -1756,13 +1764,8 @@ class Domain {
               // The original operand placement still has the exact use checked
               // above. Reuse its proof only inside the arm containing that
               // Reference's actual call. Every interval must account for it.
-              const auto checked = references.verified.empty() ? std::nullopt :
-                  references.verified[producer->value];
-              Require(checked && std::binary_search(references.enclosing.begin(), references.enclosing.end(), *checked,
-                  [&](OpId a, OpId b) { budget_.Step(); return a < b; }));
-            } else if (!references.verified.empty() && references.reference) {
-              references.verified[producer->value] = references.reference;
-            }
+              Require(references.Reuses(*producer, budget_));
+            } else references.Record(*producer);
             const auto shape = DescribeEvaluation(op.operation);
             Require(shape && !shape->NeedsSnapshot(plan_, id, occurrence.role) && occurrence.role != OperandRole::kReceiver &&
                 !PredicateSnapshot(graph_, op, occurrence.operand));
@@ -1772,7 +1775,11 @@ class Domain {
         }
         if (children) { Require(children->end == serial); intervals_[id.value].count += children->count; }
         if (field) {
-          Require(!consumed[id.value]); consumed[id.value] = 1;
+          // The containing arm still visits the original definition in
+          // order. Only the same verified enclosed Reference may share it.
+          if (consumed[id.value]) Require(references.Reuses(id, budget_));
+          else references.Record(id);
+          consumed[id.value] = 1;
           intervals_[selections_.fields[id.value]->value] = intervals_[id.value]; ++definition;
         }
         if (const auto array = ArraySelection(id)) {
@@ -4154,6 +4161,7 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
     const auto& actual = arm.route;
     witness = EvaluationAt(graph, plan, arm.arm->producer, EvaluationObligation::kLogicalJoin);
     Require(prefix_domains.Ready(actual.selections));
+    const ReferenceOperandReplay references{reference_operands, {}, actual.owners};
     const auto scratch = budget.ActiveBytes();
     {
       ConstructionMembers members;
@@ -4163,7 +4171,8 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
           budget.Step();
           const auto& literal = plan.literals->objects[*index.objects[allocation.value]];
           const auto use = *index.object_consumers[allocation.value];
-          Require(!objects[allocation.value] && !plan.logical_objects.empty() &&
+          Require((!objects[allocation.value] || references.Reuses(allocation, budget)) &&
+              !plan.logical_objects.empty() &&
               plan.logical_objects[allocation.value] == plan.literals->definitions[literal.first + literal.count - 1] &&
               plan.operations[allocation.value] == OpEvaluation{ObjectPlacement(graph, index, allocation), use, {}});
           objects[allocation.value] = 1;
@@ -4173,7 +4182,7 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
         }
       }
       Domain(graph, plan, index, actual.selections, intervals, domain_index, used, budget, object, actual.owners,
-          actual.tail, {}, nullptr, actual.entry).Verify(consumed, {}, {reference_operands, {}, actual.owners});
+          actual.tail, {}, nullptr, actual.entry).Verify(consumed, {}, references);
     }
     budget.Release(budget.ActiveBytes() - scratch);
     for (const auto* member : actual.selections) {

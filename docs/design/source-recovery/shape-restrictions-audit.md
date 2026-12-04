@@ -338,6 +338,31 @@
    的路径不会共用已占有同一精确用途的副本。
    [实际八 worker 对照](../../../artifacts/decompile/worker-package37-1c5d-d2d-cached-whole/compare.log)。
 
+## 2026-12-04 选臂中的成员调用借用对象定义
+
+1. **共因。** 正常流的 `VerifyLogicalValues` 将同一对象实参在嵌入成员调用和
+   包含该调用的条件臂各核验一次。旧布尔标记触发第二次登记失败，即使分配、
+   实参发生点和最后的原定义完全相同。`DeleteCallLog` 的 PC 525 与编译的
+   条件加法作为外层成员实参的 O0/O2 形态在此义务拒绝。
+   [原域和定义](../../../artifacts/decompile/worker-package37-delete-call-log-object-owners/delete.log)。
+2. **近邻。** 独立形态覆盖闭包捕获、两个条件臂各有独立调用、外层较早实参、
+   普通字段或内联数组的位置变化。没有外层调用的直接返回、提前逃逸的对象
+   都验证原行为，后者的实参保持同一对象。故障中断后不能执行剩余字段或重读
+   已经取到的成员。相近的 `try` 形态仍有分相 `PrefixEvent` 义务；本修复只验证
+   普通流的原成员归属。
+   [编译对照](../../../artifacts/decompile/worker-package37-delete-call-log-arm-reuse-neighbors-verified/summary.json) ·
+   [运行对照](../../../tests/integration/initialized_literal_arms.mjs)。
+3. **适用条件。** 对象及字段在同一最终计划中已经核验，且核验该原操作的
+   成员调用确实属于本选臂的原操作域。保留精确 `UseId`、对象放置、最后定义
+   和区间回放。另一个选臂或未包含该调用的域无法借用。先经过可观察逃逸的对象
+   继续作为其原值传给调用。
+4. **所有者。** `ReferenceOperandReplay` 执行每次 `VerifyLogicalValues` 内的
+   同一个核验者索引，`Domain::Verify` 同时记录原操作和原字段的来源。
+   `ConstructionArmRoute` 已持有排序的原操作，借用时只对该调用二分，至多
+   每个需要复用的原操作或字段一次。沿用现有普通流计划、原图和区间事件，
+   分相调用另由原异常状态和放置义务控制。
+   [整包与实际求解次数](status.md)。
+
 ## 2026-12-04 局部选择与成员对象实参的共同合流依据
 
 1. **共因。** 晚期成员引用的对象实参依赖一个已有局部选择的正常

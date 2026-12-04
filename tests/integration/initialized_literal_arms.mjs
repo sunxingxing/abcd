@@ -74,6 +74,103 @@ async function observe(module, flag, fault, escapes) {
   }
 }
 
+const formatted = 'parseInt(source.mark) <= limit.max ? format.name(context(state), parseInt(source.mark))';
+const label = `${formatted} : source.label`;
+const optionalLabel = `${formatted} : source?.label`;
+const resource = value => `{id: 1, type: 2, params: [${value}], bundle: "b", module: "m"}`;
+const referenceArm = `source?.cloud ? (${label}) + "," +
+  target.send(context(state), ${resource('source?.count')}, source?.count) :
+  target.emit(context(state), ${resource(optionalLabel)}, ${optionalLabel})`;
+
+function observeReferenceArm(run, cloud, mark, fault) {
+  const trace = [];
+  const marker = new Error('original error');
+  const event = (name, value) => {
+    trace.push(name);
+    if (name === fault) throw marker;
+    return value;
+  };
+  let escaped, selected;
+  let count = 0;
+  const member = kind => {
+    selected = kind;
+    return event(`${kind} getter`, function (receiver, options, param) {
+      assert.equal(this, target);
+      assert.equal(receiver, state);
+      assert.ok(!escaped || escaped === options);
+      trace.push([Object.keys(options), options.params, param]);
+      return event('inner call', `${kind}:${param}`);
+    });
+  };
+  const target = {get send() { return member('send'); }, get emit() { return member('emit'); }};
+  const outer = {
+    get done() {
+      return event('outer getter', function (value) {
+        assert.equal(this, outer);
+        return event('outer call', value);
+      });
+    },
+  };
+  const source = {
+    get cloud() { return event('cloud', cloud); },
+    get mark() { return event('mark', mark); },
+    get label() { return event('label', 'marked'); },
+    get count() { return event('count', ++count); },
+    get kind() { return event('kind', 'kind'); },
+  };
+  const format = {name(receiver, value) { assert.equal(this, format); assert.equal(receiver, state);
+    return event('format', `#${value}`); }};
+  const state = {head(value) { assert.equal(this, state); return event('earlier', value); }};
+  const context = receiver => {
+    if (selected) Object.defineProperty(target, selected, {value() { throw new Error('member read twice'); }});
+    return event('context', receiver);
+  };
+  try {
+    const result = run(outer, target, source, format, {max: 1}, context, state,
+      value => { escaped = event('escape', value); }, callback => event('callback', callback()));
+    return {trace, result};
+  } catch (error) {
+    assert.equal(error, marker);
+    return {trace, thrown: true};
+  }
+}
+
+async function compareReferenceArms() {
+  const cases = {
+    reference_arm: `return outer.done(${referenceArm});`,
+    captured_reference_arm: `return callback(() => outer.done(state.head(source.kind) + "," + (${referenceArm})));`,
+    reordered_reference_fields: `return outer.done(${referenceArm.replaceAll(
+      /id: 1, type: 2, params: (\[[^\]]*\])/g, 'params: $1, type: 2, id: 1')});`,
+    escaped_reference_object: `const data = ${resource('source?.count')}; effect(data);
+      return outer.done(source?.cloud ? target.send(context(state), data, source?.count) :
+        target.emit(context(state), data, source?.label));`,
+  };
+  for (const [name, body] of Object.entries(cases)) {
+    const source = `export function run(outer, target, source, format, limit, context, state, effect, callback) { ${body} }`;
+    const input = join(directory, `${name}.js`);
+    writeFileSync(input, source);
+    const original = await load(source);
+    for (const opt of [0, 2]) {
+      const output = join(directory, `${name}-O${opt}`);
+      const abc = `${output}.abc`;
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
+        `--opt-level=${opt}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${name}-O${opt} ${JSON.stringify(record?.source_failure)}`);
+      const recovered = await load(readFileSync(join(output, record.source)));
+      for (const cloud of [true, false]) for (const mark of [0, 2]) {
+        for (const fault of ['', 'outer getter', 'kind', 'earlier', 'cloud', 'mark', 'context', 'format',
+          'label', 'send getter', 'emit getter', 'count', 'inner call', 'outer call', 'escape']) {
+          assert.deepEqual(observeReferenceArm(recovered.run, cloud, mark, fault),
+            observeReferenceArm(original.run, cloud, mark, fault), `${name}-O${opt}/${cloud}/${mark}/${fault}`);
+        }
+      }
+    }
+  }
+}
+
 try {
   for (const {name, source, escapes, rejected} of cases) {
     const input = join(directory, `${name}.js`);
@@ -108,6 +205,7 @@ try {
         ['read member', ['fallback', 'ReferenceError']]);
     }
   }
+  await compareReferenceArms();
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }
