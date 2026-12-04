@@ -1,5 +1,36 @@
 # 按用户要求进行的恢复条件审计
 
+## Async yield wait ownership (2026-12-04)
+
+1. **共因。** async yield 有原值的等待和收到 RETURN 请求后载荷的等待。
+   `stream2lines` 及独立 O2 的两种方法将同一物理槽分配给不同的角色，
+   原 O0 布局以连续槽和固定指令位置寻找第二次等待，导致这些等待落到
+   普通 await 路由。待察异常输入也因此指向错误的私有角色。
+   [基线和 SDK 变体](../../../artifacts/decompile/main-async-yield-ownership-review/baseline.json)。
+2. **近邻。** 一个夹具包含两个 yield 与两次用户显式 await，另一个用闭包
+   读取 yield 赋值前后的值，包含注入 THROW、返回载荷拒绝和用户 catch。
+   两组 O2 及先前完整的 O0 结果通过原 Ark 行为验证。拆开放到分支中的
+   await、进入不同的捕获区和 finally 的更晚证明仍有拒绝，已有夹具保留。
+   [独立 Ark 和原源码对照](../../../artifacts/decompile/main-async-yield-ownership-review/) ·
+   [项目回归](../../../tests/integration/async_generator_initial_resume.mjs)。
+3. **适用条件。** 第一次等待的结果必须进入同一状态的 false-done 结算，
+   原 RETURN 边必须进入使用该恢复值的第二次已证等待并完成 true-done
+   结算，原 THROW 使用原恢复结果。NEXT 保留真实绑定与后续控制。普通
+   计算和活的临时版本不得擦除。把实际 false-done 改成 true、或把外部
+   分支改跳入已封闭的 await 内部，保留拒绝。允许半开保护范围在已保留的
+   普通 await 续接结束，不放宽进入该续接的独立要求。独立 O2 夹具把
+   同一外部边分别改跳严格内部和保留续接，两者均在原边拒绝，原 try 表保留。
+   [半开位置正反例](../../../artifacts/decompile/main-async-yield-ownership-review/small-half-open-endpoint-counterexamples.json) ·
+   [阶段轨迹和等长反例](../../../artifacts/decompile/worker-46efcc39-common-yield-endpoints/ctest.log) ·
+   [原保护与变异](../../../artifacts/decompile/main-async-yield-ownership-review/stream-half-open-endpoint-counterexamples.json)。
+4. **所有者。** `ReadAsyncGeneratorYield` 消费 `AwaitRegion` 的配对、完成
+   和续接，通过共用 `ReadResumeModeTest` 与 `VerifyOriginalMode` 核对
+   两条原控制边。`ProveYieldCatchInputs` 用证书内的实际角色单独验证
+   消失的写入。真正可达的 H802 捕获区仍需跟踪 v3 的观察，原布局与已编辑
+   布局的事实不能跨版本替换。`RebaseAsyncHandlers` 仍拥有区间重映射。
+   [新的局部阻塞](../../../artifacts/decompile/worker-46efcc39-yield-catch-detail/target.log) ·
+   [整包对照](../../../artifacts/decompile/worker-46efcc39-common-yield-owner-whole/comparison.json)。
+
 ## Async await snapshot equivalence (2026-12-04)
 
 1. **共因。** O2 在挂起区间插入普通的寄存器搬运。原目标 34 条候选

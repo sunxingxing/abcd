@@ -232,23 +232,23 @@ std::vector<std::uint8_t> ReachableCleanup(const abc::MethodBody& body,
   }
   return retained;
 }
-struct ResumeTest {
-  std::size_t branch;
-  std::optional<std::size_t> value_proof;
-};
-ResumeTest ModeTest(const abc::MethodBody& body, std::size_t begin, const ResumeSlots& slots,
-    const abc::FrameLayout& frame, analysis::CoroutineResumeMode expected) {
+}  // namespace
+ResumeModeTest ReadResumeModeTest(const abc::MethodBody& body, std::size_t begin,
+    abc::RegisterId result, abc::RegisterId resume_mode, const abc::FrameLayout& frame,
+    analysis::CoroutineResumeMode expected, std::span<const abc::CodeOffset> redundant,
+    std::optional<abc::RegisterId> preserved_state) {
   using namespace analysis;
   const auto& code = body.instructions;
   auto i = begin;
   for (; i < code.size(); ++i) {
     MethodTiming::Poll();
+    if (std::ranges::binary_search(redundant, code[i].offset)) continue;
     const auto lifted = LiftScalarInstruction(code[i].decoded, frame.registers);
     const auto* assignment = std::get_if<ScalarAssignment>(&lifted);
     Require(assignment != nullptr);
     if (const auto* equal = std::get_if<BinaryExpression>(&assignment->expression)) {
       const auto* mode = std::get_if<abc::RegisterId>(&equal->left);
-      Require(equal->op == BinaryOperator::kEqual && mode && *mode == slots.mode &&
+      Require(equal->op == BinaryOperator::kEqual && mode && *mode == resume_mode &&
           std::holds_alternative<Accumulator>(equal->right) &&
           std::holds_alternative<Accumulator>(assignment->destination));
       break;
@@ -258,30 +258,37 @@ ResumeTest ModeTest(const abc::MethodBody& body, std::size_t begin, const Resume
         (std::holds_alternative<IntegerLiteral>(*value) || std::holds_alternative<Accumulator>(*value) ||
          std::holds_alternative<abc::RegisterId>(*value)));
     if (const auto* reg = std::get_if<abc::RegisterId>(&assignment->destination))
-      Require(reg->value < frame.locals && *reg != slots.result && *reg != slots.mode);
+      Require(reg->value < frame.locals && *reg != result && *reg != resume_mode &&
+          *reg != preserved_state);
   }
-  Require(i > begin && i < code.size() && code.size() - i > 1 && code[i + 1].branch_target.has_value());
-  const auto condition = LiftBranchCondition(code[i + 1].decoded);
+  Require(i > begin && i < code.size());
+  auto branch = i + 1;
+  while (branch < code.size() && std::ranges::binary_search(redundant, code[branch].offset)) ++branch;
+  Require(branch < code.size() && code[branch].branch_target.has_value());
+  const auto condition = LiftBranchCondition(code[branch].decoded);
   const auto* predicate = std::get_if<UnaryExpression>(&condition);
   Require(predicate && predicate->op == UnaryOperator::kFalseOrZero);
   const auto& direct = code[begin].decoded;
   const bool immediate = i == begin + 1 && direct.opcode == Opcode::kLDAI_IMM32 &&
       direct.operand_count == 1 && direct.operands[0].kind == abc::OperandKind::kImmediate &&
       direct.operands[0].raw_bits == static_cast<std::uint32_t>(expected);
-  return {i + 1, immediate ? std::nullopt : std::optional{i}};
+  return {begin, i, branch, immediate ? std::nullopt : std::optional{i}};
 }
+namespace {
 ResumeRegion Resume(const abc::MethodBody& body, std::size_t begin,
     abc::RegisterId state, const abc::FrameLayout& frame, GeneratorCompletionFailure& failure) {
   const auto& code = body.instructions;
   const auto slots = ResumePrefix(body, begin, state, frame, failure, true);
   failure = {Error::kKind, Check::kResumeDispatch, code[begin].offset};
-  const auto returns = ModeTest(body, begin + kDispatch, slots, frame, analysis::CoroutineResumeMode::kReturn);
+  const auto returns = ReadResumeModeTest(body, begin + kDispatch, slots.result, slots.mode,
+      frame, analysis::CoroutineResumeMode::kReturn);
   const auto target = std::lower_bound(code.begin() + returns.branch + 1, code.end(), *code[returns.branch].branch_target,
       [](const auto& site, auto pc) { return site.offset < pc; });
   Require(target != code.end() && target->offset == *code[returns.branch].branch_target);
   const auto throw_begin = static_cast<std::size_t>(target - code.begin());
   Require(throw_begin - (returns.branch + 1) >= kPreservingTailSize);
-  const auto throws = ModeTest(body, throw_begin, slots, frame, analysis::CoroutineResumeMode::kThrow);
+  const auto throws = ReadResumeModeTest(body, throw_begin, slots.result, slots.mode,
+      frame, analysis::CoroutineResumeMode::kThrow);
   Require(code.size() - throws.branch >= 1 + kPreservingTailSize);
   const auto protocol_end = throws.branch + 1 + kPreservingTailSize;
   const auto next_pc = *code[throws.branch].branch_target;
@@ -367,6 +374,137 @@ analysis::ExceptionSsa ReadOriginalRegisters(const analysis::ExceptionFlow& flow
   return std::move(*ssa);
 }
 
+void VerifyOriginalMode(const abc::MethodBody& body, const analysis::ExceptionFlow& flow,
+    const analysis::ExceptionSsa& ssa, std::optional<std::size_t> compare,
+    analysis::CoroutineResumeMode mode, std::uint8_t fact,
+    std::span<std::uint8_t> visited, std::vector<analysis::SsaValueId>& pending,
+    GeneratorCompletionFailure& failure) {
+  using namespace analysis;
+  if (!compare) return;
+  const auto values = ssa.Values();
+  const auto node = [&](std::size_t site, ExceptionPhase phase) { return OriginalNode(flow, site, phase); };
+  const auto read = [&](std::size_t site, const auto& slot) -> std::optional<SsaValueId> {
+    for (const auto& item : ssa.Reads(node(site, ExceptionPhase::kBefore))) {
+      const auto* actual = std::get_if<std::decay_t<decltype(slot)>>(&values[item.value.value].slot);
+      if (!actual) continue;
+      if constexpr (std::is_same_v<std::decay_t<decltype(slot)>, abc::RegisterId>)
+        if (*actual != slot) continue;
+      return item.value;
+    }
+    return {};
+  };
+  const auto queue = [&](SsaValueId value) {
+    if (visited[value.value] & fact) return;
+    visited[value.value] |= fact;
+    pending.push_back(value);
+  };
+  const auto input = read(*compare, Accumulator{});
+  if (!input) return; // The entire test is unreachable in the raw graph.
+  failure = {Error::kKind, Check::kModeConstant, body.instructions[*compare].offset};
+  pending.clear();
+  queue(*input);
+  for (std::size_t i = 0; i < pending.size(); ++i) {
+    MethodTiming::Poll();
+    const auto value = pending[i];
+    const auto& origin = values[value.value].origin;
+    if (const auto* definition = std::get_if<InstructionValue>(&origin)) {
+      const auto& commit = flow.nodes[definition->instruction.value];
+      Require(commit.phase == ExceptionPhase::kCommit);
+      const auto& operation = flow.instructions[commit.instruction.value].operation;
+      const auto* assignment = std::get_if<ScalarAssignment>(&operation);
+      const auto* operand = assignment ? std::get_if<ScalarValue>(&assignment->expression) : nullptr;
+      Require(operand != nullptr);
+      if (const auto* integer = std::get_if<IntegerLiteral>(operand)) {
+        Require(integer->value == static_cast<std::int32_t>(mode));
+        continue;
+      }
+      std::optional<SsaValueId> source;
+      if (const auto* reg = std::get_if<abc::RegisterId>(operand)) source = read(commit.instruction.value, *reg);
+      else if (std::holds_alternative<Accumulator>(*operand)) source = read(commit.instruction.value, Accumulator{});
+      Require(source.has_value());
+      queue(*source);
+    } else {
+      const auto inputs = ssa.Inputs(value);
+      Require(std::holds_alternative<PhiValue>(origin) && !inputs.empty());
+      for (const auto& incoming : inputs) queue(incoming.value);
+    }
+  }
+}
+
+template<class Visible, class Erased>
+void VerifyRetainedRegisterUses(const analysis::ExceptionFlow& flow,
+    const analysis::ExceptionSsa& ssa, std::span<std::uint8_t> visited,
+    std::vector<analysis::SsaValueId>& pending, std::uint8_t seen, Visible visible,
+    Erased erased, GeneratorCompletionFailure& failure) {
+  using namespace analysis;
+  failure = {Error::kKind, Check::kErasedDefinition, {}};
+  pending.clear();
+  const auto queue = [&](SsaValueId value) {
+    if (visited[value.value] & seen) return;
+    visited[value.value] |= seen;
+    pending.push_back(value);
+  };
+  // A retained copy is an original read. Follow Phi inputs so that a
+  // deleted definition is also checked on each retained exceptional use.
+  for (const auto& use : ssa.AllReads()) {
+    MethodTiming::Poll();
+    if (visible(flow.nodes[use.instruction.value].instruction.value, use)) queue(use.value);
+  }
+  for (std::size_t i = 0; i < pending.size(); ++i) {
+    MethodTiming::Poll();
+    const auto value = pending[i];
+    if (erased(value)) {
+      const auto definition = std::get<InstructionValue>(ssa.Values()[value.value].origin);
+      failure.pc = flow.instructions[flow.nodes[definition.instruction.value].instruction.value].pc;
+      throw Error::kKind;
+    }
+    for (const auto& input : ssa.Inputs(value)) queue(input.value);
+  }
+}
+
+void VerifyAsyncResumeModes(const abc::MethodBody& body, const abc::FrameLayout& frame,
+    const analysis::ExceptionFlow& original, std::span<const AsyncYieldChecks> checks,
+    std::span<const std::uint8_t> retained, std::span<const ProtocolPart> protocol,
+    std::size_t bytes, GeneratorCompletionFailure& failure) {
+  using namespace analysis;
+  failure = {Error::kKind, Check::kOriginalRegisters, body.instructions[checks.front().preparation.front()].offset};
+  const auto ssa = ReadOriginalRegisters(original, frame, bytes);
+  if (ssa.AllocatedBytes() > bytes) throw Error::kResourceLimit;
+  bytes -= ssa.AllocatedBytes();
+  const auto count = ssa.Values().size();
+  if (count > bytes / (sizeof(std::uint8_t) + sizeof(SsaValueId))) throw Error::kResourceLimit;
+  std::vector<std::uint8_t> visited(count);
+  std::vector<SsaValueId> pending;
+  pending.reserve(count);
+  if (visited.capacity() > bytes ||
+      pending.capacity() > (bytes - visited.capacity()) / sizeof(SsaValueId)) throw Error::kResourceLimit;
+  enum Fact : std::uint8_t { kReturn = 1, kThrow = 2, kErased = 4, kRetained = 8 };
+  const auto erase = [&](std::size_t begin, std::size_t end) {
+    for (auto i = begin; i < end; ++i) {
+      failure = {Error::kKind, Check::kErasedDefinition, body.instructions[i].offset};
+      Require(!retained[i]);
+      if (auto definition = ssa.Write(OriginalNode(original, i, ExceptionPhase::kCommit)))
+        visited[definition->value] |= kErased;
+    }
+  };
+  for (const auto& check : checks) {
+    const auto& [returns, throws] = check.modes;
+    VerifyOriginalMode(body, original, ssa, returns.value_proof, CoroutineResumeMode::kReturn,
+        kReturn, visited, pending, failure);
+    VerifyOriginalMode(body, original, ssa, throws.value_proof, CoroutineResumeMode::kThrow,
+        kThrow, visited, pending, failure);
+    for (const auto& test : check.modes) erase(test.begin, test.compare + 1);
+    erase(check.preparation.front(), check.preparation.back());
+  }
+  VerifyRetainedRegisterUses(original, ssa, visited, pending, kRetained,
+      [&](std::size_t site, const SsaRead& use) {
+        return retained[site] &&
+            !(protocol[site] == ProtocolPart::kNextTransfer &&
+                std::holds_alternative<Accumulator>(ssa.Values()[use.value.value].slot));
+      },
+      [&](SsaValueId value) { return visited[value.value] & kErased; }, failure);
+}
+
 // Extended dispatch erases real raw definitions. The shared original graph
 // and exception SSA prove provenance before publishing the source body.
 void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& frame,
@@ -413,40 +551,6 @@ void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& 
     visited[id.value] |= fact;
     pending.push_back(id);
   };
-  const auto verify_integer = [&](std::optional<std::size_t> comparison, CoroutineResumeMode mode, Fact fact) {
-    if (!comparison) return;
-    const auto input = read(*comparison, Accumulator{});
-    if (!input) return; // The entire test is unreachable in the raw graph.
-    failure = {Error::kKind, Check::kModeConstant, body.instructions[*comparison].offset};
-    pending.clear();
-    queue(*input, fact);
-    for (std::size_t i = 0; i < pending.size(); ++i) {
-      MethodTiming::Poll();
-      const auto value = pending[i];
-      const auto& origin = values[value.value].origin;
-      if (const auto* definition = std::get_if<InstructionValue>(&origin)) {
-        const auto& commit = flow->nodes[definition->instruction.value];
-        Require(commit.phase == ExceptionPhase::kCommit);
-        const auto& operation = flow->instructions[commit.instruction.value].operation;
-        const auto* assignment = std::get_if<ScalarAssignment>(&operation);
-        const auto* operand = assignment ? std::get_if<ScalarValue>(&assignment->expression) : nullptr;
-        Require(operand != nullptr);
-        if (const auto* integer = std::get_if<IntegerLiteral>(operand)) {
-          Require(integer->value == static_cast<std::int32_t>(mode));
-          continue;
-        }
-        std::optional<SsaValueId> source;
-        if (const auto* reg = std::get_if<abc::RegisterId>(operand)) source = read(commit.instruction.value, *reg);
-        else if (std::holds_alternative<Accumulator>(*operand)) source = read(commit.instruction.value, Accumulator{});
-        Require(source.has_value());
-        queue(*source, fact);
-      } else {
-        const auto inputs = ssa->Inputs(value);
-        Require(std::holds_alternative<PhiValue>(origin) && !inputs.empty());
-        for (const auto& incoming : inputs) queue(incoming.value, fact);
-      }
-    }
-  };
   const auto erase = [&](std::size_t i, bool accumulator = false) {
     if (const auto definition = ssa->Write(node(i, ExceptionPhase::kCommit)); definition &&
         (accumulator || std::holds_alternative<abc::RegisterId>(values[definition->value].slot)))
@@ -461,8 +565,10 @@ void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& 
   Require(state_definition.has_value());
   const auto verify = [&](const YieldProtocol& item) {
     const auto& resume = item.resume;
-    verify_integer(resume.return_test, CoroutineResumeMode::kReturn, kReturnConstant);
-    verify_integer(resume.throw_test, CoroutineResumeMode::kThrow, kThrowConstant);
+    VerifyOriginalMode(body, original, *ssa, resume.return_test, CoroutineResumeMode::kReturn,
+        kReturnConstant, visited, pending, failure);
+    VerifyOriginalMode(body, original, *ssa, resume.throw_test, CoroutineResumeMode::kThrow,
+        kThrowConstant, visited, pending, failure);
     for (const auto step : {kSuspend, kStateForValue, kStateForMode}) {
       failure = {Error::kKind, Check::kStateDefinition, body.instructions[item.suspend + step].offset};
       const auto actual = read(item.suspend + step, state);
@@ -526,28 +632,12 @@ void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& 
       Require(!actual || actual == state_definition);
     }
   }
-  // Backward live-use closure crosses only SSA phis. A retained copy appears
-  // as its own raw read, while a removed copy's definition is checked above.
-  failure = {Error::kKind, Check::kErasedDefinition, {}};
-  pending.clear();
-  for (const auto& use : ssa->AllReads()) {
-    MethodTiming::Poll();
-    const auto instruction = flow->nodes[use.instruction.value].instruction.value;
-    if (!retained[instruction]) continue;
-    if (protocol[instruction] == ProtocolPart::kNextTransfer &&
-        std::holds_alternative<Accumulator>(values[use.value.value].slot)) continue;
-    queue(use.value, kRetainedUse);
-  }
-  for (std::size_t i = 0; i < pending.size(); ++i) {
-    MethodTiming::Poll();
-    const auto value = pending[i];
-    if (visited[value.value] & kErased) {
-      const auto definition = std::get<InstructionValue>(values[value.value].origin);
-      failure.pc = flow->instructions[flow->nodes[definition.instruction.value].instruction.value].pc;
-      throw Error::kKind;
-    }
-    for (const auto& incoming : ssa->Inputs(value)) queue(incoming.value, kRetainedUse);
-  }
+  VerifyRetainedRegisterUses(original, *ssa, visited, pending, kRetainedUse,
+      [&](std::size_t instruction, const SsaRead& use) {
+        return retained[instruction] &&
+            !(protocol[instruction] == ProtocolPart::kNextTransfer &&
+                std::holds_alternative<Accumulator>(values[use.value.value].slot));
+      }, [&](SsaValueId value) { return visited[value.value] & kErased; }, failure);
 }
 std::vector<std::uint8_t> ValidateCleanup(const abc::MethodBody& body, std::size_t begin,
     ResumeRegion& resume, const abc::FrameLayout& frame,
@@ -708,7 +798,8 @@ bool HasRawGeneratorCreation(const abc::MethodBody& body) {
 static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> NormalizeGeneratorLayout(
     const abc::MethodBody& body, const abc::FrameLayout& frame,
     abc::ProfileId profile, ResourceFailureScope resources, std::size_t bytes, const GeneratorNames* names,
-    GeneratorExecution execution, GeneratorEntry entry) {
+    GeneratorExecution execution, GeneratorEntry entry,
+    std::span<const abc::CodeOffset> redundant = {}) {
   GeneratorCompletionFailure failure;
   try {
     Require(resources == ResourceFailureScope::kExcluded &&
@@ -1000,6 +1091,7 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
     storage(yields.capacity(), sizeof(YieldProtocol));
     storage(delegates.capacity(), sizeof(GeneratorDelegate));
     std::vector<analysis::AwaitRegion> await_regions;
+    std::vector<AsyncYieldChecks> async_mode_tests;
     if (asynchronous) {
       const auto implicit_exit = handler - kAsyncExitSize;
       auto found = analysis::FindAwaitRegions(body, profile, frame.registers, bytes);
@@ -1030,21 +1122,36 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
         // An intrinsic outbound wait is followed by AsyncYield settlement.
         // Its injected RETURN wait belongs to the same native yield. Keep
         // explicit source awaits in the common AwaitSite list independently.
-        constexpr auto kAsyncYieldResolve = analysis::kAwaitProtocolInstructions + 5;
-        if (kAsyncYieldResolve < implicit_exit - index && Op(code[index + kAsyncYieldResolve], Opcode::kASYNCGENERATORRESOLVE_V8_V8_V8)) {
-          Require(r + 1 < await_regions.size() && kAsyncYieldReturnAwait < handler - index &&
-              await_regions[r + 1].await == code[index + kAsyncYieldReturnAwait].offset);
-          auto parsed = ParseAsyncGeneratorYield(body, index, state, frame, region, await_regions[r + 1]);
-          if (const auto* error = std::get_if<Error>(&parsed)) throw *error;
-          const auto& yielded = std::get<AsyncGeneratorYield>(parsed);
-          Require(yielded.end <= handler - kAsyncExitSize);
-          const auto& origin = yielded.origin;
-          for (std::size_t i = yielded.begin; i < yielded.end; ++i) {
+        std::optional<AsyncGeneratorYield> yielded;
+        if (r + 1 < await_regions.size()) {
+          auto parsed = ReadAsyncGeneratorYield(body, index, state, frame, region, await_regions[r + 1], redundant);
+          if (const auto* error = std::get_if<Error>(&parsed)) {
+            failure = {*error, Check::kYield, region.await};
+            throw *error;
+          }
+          if (auto* accepted = std::get_if<AsyncGeneratorYield>(&parsed)) yielded.emplace(std::move(*accepted));
+        }
+        if (yielded) {
+          Require(yielded->end <= implicit_exit + 1);
+          if (yielded->checks) {
+            if (async_mode_tests.empty()) {
+              if (yield_count > bytes / sizeof(AsyncYieldChecks)) throw Error::kResourceLimit;
+              async_mode_tests.reserve(yield_count);
+              storage(async_mode_tests.capacity(), sizeof(AsyncYieldChecks));
+            }
+            async_mode_tests.push_back(*yielded->checks);
+          }
+          const auto& origin = yielded->origin;
+          for (std::size_t i = yielded->begin; i < yielded->end; ++i) {
             const auto pc = code[i].offset;
-            interior[i] = i != yielded.begin;
+            interior[i] = i != yielded->begin;
             retained[i] = pc == origin.create || pc == origin.result_store || pc == origin.mode ||
                 pc == origin.mode_store || pc == origin.continuation;
             protocol[i] = ProtocolPart::kResume;
+          }
+          if (const auto next = yielded->next_transfer) {
+            retained[*next] = 1;
+            protocol[*next] = ProtocolPart::kNextTransfer;
           }
           result.yields.push_back({origin.create, origin.mode, origin});
           ++r; continue;
@@ -1248,21 +1355,28 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
     }
     std::sort(result.yields.begin(), result.yields.end(), [](const auto& a, const auto& b) { return a.origin.create < b.origin.create; });
     if (asynchronous) {
-      // A user boundary cannot split intrinsic waits, NEXT commits or return
-      // settlement, even at a retained VM store. Completion wrapper is owned
-      // separately and intentionally starts inside Prepare.
-      const auto boundary = [&](std::uint64_t pc) {
+      // A user entry cannot bypass invocation or the retained resume writes.
+      // A half-open range can end at a retained ordinary await continuation:
+      // the await proof covers its entire interior and its exceptional input.
+      // This does not grant entries to that continuation from elsewhere.
+      const auto boundary = [&](std::uint64_t pc, bool exit) {
         const auto found = std::lower_bound(code.begin(), code.end(), pc,
             [](const auto& site, auto value) { return site.offset.value < value; });
-        Require(found != code.end() && found->offset.value == pc && !interior[found - code.begin()]);
+        failure.pc.reset();
+        Require(found != code.end() && found->offset.value == pc);
+        failure.pc = found->offset;
+        if (!interior[found - code.begin()]) return;
+        Require(exit && retained[found - code.begin()]);
+        const auto next = std::ranges::lower_bound(await_regions, found->offset, {}, &analysis::AwaitRegion::await);
+        Require(next != await_regions.begin() && std::prev(next)->continuation == found->offset);
       };
       for (std::size_t t = 0; t + 1 < body.tries.size(); ++t) {
-        boundary(body.tries[t].offset.value);
-        boundary(std::uint64_t(body.tries[t].offset.value) + body.tries[t].length);
+        boundary(body.tries[t].offset.value, false);
+        boundary(std::uint64_t(body.tries[t].offset.value) + body.tries[t].length, true);
       }
       for (std::size_t h = 0; h + 1 < body.handlers.size(); ++h) {
-        boundary(body.handlers[h].offset.value);
-        boundary(std::uint64_t(body.handlers[h].offset.value) + body.handlers[h].length);
+        boundary(body.handlers[h].offset.value, false);
+        boundary(std::uint64_t(body.handlers[h].offset.value) + body.handlers[h].length, true);
       }
     }
     failure = {Error::kKind, Check::kErasedDefinition, code[first].offset};
@@ -1310,7 +1424,14 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
           Require(yield);
       }
       retain(i);
-      if (protocol[i] == ProtocolPart::kNextTransfer) ProjectNextTransfer(result.body.instructions.back().decoded);
+      if (protocol[i] == ProtocolPart::kNextTransfer) {
+        auto& transfer = result.body.instructions.back();
+        ProjectNextTransfer(transfer.decoded);
+        if (asynchronous) {
+          Require(next_protocol != 0 && result.yields[next_protocol - 1].origin.branch == code[i].offset);
+          transfer.branch_target = result.yields[next_protocol - 1].origin.continuation;
+        }
+      }
     }
     // Rewritten RETURN dispatch bypasses the erased VM THROW/NEXT handshake.
     std::size_t next_return = 0;
@@ -1331,10 +1452,14 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
         VerifyResumeRegisters(body, frame, graph, enter + 1,
             {enter, enter + kEntryPrefix, *entry_resume}, yields, delegates, retained, protocol, bytes, failure);
       }
+      if (!async_mode_tests.empty()) {
+        const auto& graph = original();
+        VerifyAsyncResumeModes(body, frame, graph, async_mode_tests, retained, protocol, bytes, failure);
+      }
       failure = {Error::kKind, Check::kCatchInput, {}};
       // Release SSA before checking catch inputs and reuse its original graph.
       // Delegation has separate private slots and different native routes.
-      if (original_flow && delegates.empty() && body.handlers.size() > 1 && !result.yields.empty())
+      if (!asynchronous && original_flow && delegates.empty() && body.handlers.size() > 1 && !result.yields.empty())
         return analysis::ProveYieldCatchInputsWithOriginalGraph(body, result.yields, profile, frame.registers,
             code[handler].offset, {*original_flow, original_dispatch, retained, interior}, {bytes});
       original_flow.reset();
@@ -1495,6 +1620,7 @@ std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> Norm
           return slot && *slot == state &&
               std::holds_alternative<abc::RegisterId>(assignment->destination);
         })) return first;
+    std::vector<abc::CodeOffset> redundant;
     const auto compacted = [&]() -> std::optional<CoroutineLayout> {
       const auto copies = [&]() -> std::optional<AsyncStateCopies> {
         analysis::NormalFlow normal;
@@ -1512,14 +1638,49 @@ std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> Norm
         if (!transport) return {};
         const auto retained = transport->removed.capacity() + transport->operands.capacity();
         if (retained > available) throw Error::kResourceLimit;
-        const auto selected = SelectAwaitCopies(body, frame.registers, available - retained, transport->removed);
+        auto selected = SelectAwaitCopies(body, frame.registers, available - retained, transport->removed);
+        constexpr std::uint8_t kYieldCandidate = 2;
+        const bool has_yield = std::ranges::any_of(code, [](const auto& site) {
+          const auto& op = site.decoded;
+          return op.opcode == Opcode::kSETGENERATORSTATE_IMM8 && op.operand_count == 1 &&
+              op.operands[0].kind == abc::OperandKind::kImmediate &&
+              op.operands[0].raw_bits == static_cast<std::uint8_t>(analysis::GeneratorState::kSuspendedYield);
+        });
+        if (has_yield && code.size() <= available - retained) {
+          if (selected.empty()) selected.resize(code.size());
+          if (selected.capacity() > available - retained) throw Error::kResourceLimit;
+          // The existing equality solve can also certify moves encountered
+          // by the yield reader. Publish those moves unchanged unless they
+          // belong to a proved yield or were already selected for await.
+          for (std::size_t i = 0; i < code.size(); ++i) {
+            MethodTiming::Poll();
+            if (transport->removed[i] || selected[i]) continue;
+            const auto* assignment = std::get_if<analysis::ScalarAssignment>(&original.instructions[i].operation);
+            const auto* value = assignment ? std::get_if<analysis::ScalarValue>(&assignment->expression) : nullptr;
+            if (value && assignment->completion == analysis::CompletionEffect::kNormal &&
+                std::holds_alternative<abc::RegisterId>(*value) &&
+                std::holds_alternative<abc::RegisterId>(assignment->destination))
+              selected[i] = kYieldCandidate;
+          }
+        }
         if (!selected.empty()) {
           // State and redundant language moves are independent facts over the
           // same raw program. The ordinary await-layout proof still validates
           // the edited protocol and exact exception observations.
           const auto proved = ProveRedundantRegisterCopies(normal, original, frame.registers, selected,
               available - retained - selected.capacity());
-          for (std::size_t i = 0; i < proved.size(); ++i) transport->removed[i] |= proved[i];
+          if (proved.capacity() > available - retained - selected.capacity()) throw Error::kResourceLimit;
+          const auto room = available - retained - selected.capacity() - proved.capacity();
+          for (std::size_t i = 0; i < proved.size(); ++i) {
+            if (!proved[i]) continue;
+            if (selected[i] == kYieldCandidate) {
+              if (redundant.size() == room / sizeof(abc::CodeOffset)) throw Error::kResourceLimit;
+              redundant.push_back(code[i].offset);
+              if (redundant.capacity() > room / sizeof(abc::CodeOffset)) throw Error::kResourceLimit;
+            } else {
+              transport->removed[i] = 1;
+            }
+          }
         }
         return transport;
       }();
@@ -1535,7 +1696,13 @@ std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> Norm
     keep(compacted->body.tries.capacity(), sizeof(abc::TryRegion));
     keep(compacted->body.handlers.capacity(), sizeof(abc::CatchHandler));
     keep(compacted->original.capacity(), sizeof(abc::CodeOffset));
-    auto result = NormalizeGeneratorLayout(compacted->body, frame, profile, resources, available, names, execution, entry);
+    keep(redundant.capacity(), sizeof(abc::CodeOffset));
+    auto proven = redundant.begin();
+    for (std::size_t i = 0; i < compacted->original.size() && proven != redundant.end(); ++i)
+      if (compacted->original[i] == *proven) *proven++ = compacted->body.instructions[i].offset;
+    Require(proven == redundant.end());
+    auto result = NormalizeGeneratorLayout(compacted->body, frame, profile, resources, available,
+        names, execution, entry, redundant);
     const auto original = [&](abc::CodeOffset pc) { return compacted->Original(pc); };
     if (auto* failure = std::get_if<GeneratorCompletionFailure>(&result)) {
       if (failure->pc) failure->pc = original(*failure->pc);

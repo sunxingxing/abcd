@@ -1,7 +1,9 @@
 #ifndef ABCD_ANALYSIS_YIELD_REGION_H_
 #define ABCD_ANALYSIS_YIELD_REGION_H_
 
+#include <array>
 #include <optional>
+#include <variant>
 
 #include "abcd/abc/method_body.h"
 #include "abcd/abc/register_access.h"
@@ -15,11 +17,20 @@ struct YieldReturnRoute {
   std::optional<abc::CodeOffset> completion;
   bool operator==(const YieldReturnRoute&) const = default;
 };
-struct YieldPrivateRegisters {
+struct YieldPrivateRegisterRange {
   abc::RegisterId first;
   std::uint32_t count;
-  bool operator==(const YieldPrivateRegisters&) const = default;
+  bool operator==(const YieldPrivateRegisterRange&) const = default;
 };
+// Roles may share a physical register across phases. A range would also
+// claim unrelated live slots. The array contains the exact observed role
+// locations in the checked entry, resume and return-settlement paths.
+enum class AsyncYieldRole : std::size_t {
+  kValueResult, kValueMode, kValue, kValueDone, kResumeResult, kResumeMode,
+  kReturnResult, kReturnMode, kReturnValue, kReturnDone, kCount
+};
+using AsyncYieldRegisters = std::array<abc::RegisterId, static_cast<std::size_t>(AsyncYieldRole::kCount)>;
+using YieldPrivateRegisters = std::variant<YieldPrivateRegisterRange, AsyncYieldRegisters>;
 enum class YieldForm : std::uint8_t { kDirect, kDelegate };
 enum class YieldExecution : std::uint8_t { kSynchronous, kAsynchronous };
 struct YieldAwaitRejections {

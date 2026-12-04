@@ -173,7 +173,10 @@ std::variant<AwaitCatchProof, AwaitCatchFailure> ProveCatchInputs(
     for (const auto& certificate : regions) {
       auto count = kResumeRegisters;
       if constexpr (std::is_same_v<Certificate, YieldSite>) {
-        if (Region(certificate).private_registers) count = 2 * std::size_t(Region(certificate).private_registers->count);
+        if (const auto& registers = Region(certificate).private_registers) {
+          const auto* range = std::get_if<YieldPrivateRegisterRange>(&*registers);
+          count = 2 * (range ? std::size_t(range->count) : AsyncYieldRegisters{}.size());
+        }
       }
       if (count > budget.bytes / sizeof(CatchProbe) - probe_count) throw std::bad_alloc{};
       probe_count += count;
@@ -200,17 +203,33 @@ std::variant<AwaitCatchProof, AwaitCatchFailure> ProveCatchInputs(
             (target != target_at(region.awaited_rejections->value) || target != target_at(region.awaited_rejections->returned)))
           return fail(AwaitCatchError::kRegion, Start(region));
         if (region.private_registers) {
-          const auto& window = *region.private_registers;
-          if (window.first.value >= frame_size || window.count > frame_size - window.first.value)
-            return fail(AwaitCatchError::kRegion, Start(region));
-          for (std::uint32_t i = 0; i < window.count; ++i) {
-            charge(); const abc::RegisterId slot{window.first.value + i};
-            // Async NEXT commits result/mode in retained operations. The
-            // other three recycled slots have no source definitions. THROW
-            // and return rejection bypass all five VM writes at user catch.
-            if (region.execution != YieldExecution::kAsynchronous || (slot != region.result && slot != region.resume_mode))
+          const auto probe = [&](abc::RegisterId slot, bool written_on_next) {
+            charge();
+            // Only result and mode commits survive async NEXT. The omitted
+            // writes must be unobserved on that edge; injected THROW and
+            // return rejection can also bypass them at a user catch.
+            if (written_on_next && (region.execution != YieldExecution::kAsynchronous ||
+                    (slot != region.result && slot != region.resume_mode)))
               probes.push_back({region.continuation, slot, Start(region)});
             if (target && target->handler_pc != completion_handler) probes.push_back({target->handler_pc, slot, Start(region)});
+          };
+          if (const auto* range = std::get_if<YieldPrivateRegisterRange>(&*region.private_registers)) {
+            if (range->first.value >= frame_size || range->count > frame_size - range->first.value)
+              return fail(AwaitCatchError::kRegion, Start(region));
+            for (std::uint32_t i = 0; i < range->count; ++i) probe({range->first.value + i}, true);
+          } else {
+            const auto& roles = std::get<AsyncYieldRegisters>(*region.private_registers);
+            std::array<std::pair<abc::RegisterId, bool>, AsyncYieldRegisters{}.size()> slots;
+            for (std::size_t i = 0; i < roles.size(); ++i)
+              slots[i] = {roles[i], i < static_cast<std::size_t>(AsyncYieldRole::kReturnResult)};
+            std::ranges::sort(slots);
+            for (auto at = slots.begin(); at != slots.end();) {
+              const auto slot = at->first;
+              if (slot.value >= frame_size) return fail(AwaitCatchError::kRegion, Start(region));
+              bool next = false;
+              do { next |= at->second; ++at; } while (at != slots.end() && at->first == slot);
+              probe(slot, next);
+            }
           }
           continue;
         }
@@ -310,9 +329,13 @@ std::variant<AwaitCatchProof, AwaitCatchFailure> ProveCatchInputs(
       };
       bool folded_protocol = awaited && site->offset <= awaited->continuation;
       const bool native_exit = implicit_exit && site->offset >= *implicit_exit;
-      if constexpr (std::is_same_v<Certificate, YieldSite>)
-        folded_protocol |= region && (region->form == YieldForm::kDelegate || region->execution == YieldExecution::kAsynchronous) &&
-            site->offset < region->continuation;
+      if constexpr (std::is_same_v<Certificate, YieldSite>) {
+        // Async NEXT may go around independent source code. Only the actual
+        // rejected throw ends the owned raw corridor.
+        folded_protocol |= region &&
+            (region->execution == YieldExecution::kAsynchronous ? site->offset <= region->reject :
+             region->form == YieldForm::kDelegate && site->offset < region->continuation);
+      }
       // Exact YieldStar/Iterator.Close, async yield and shared awaits prove
       // private reads reached from their own definitions. Their internal
       // control cannot enter an earlier suspension's continuation.
@@ -337,7 +360,12 @@ std::variant<AwaitCatchProof, AwaitCatchFailure> ProveCatchInputs(
             // A certified single-entry resume protocol defines result/mode before
             // reading them. This is a local def-use fact, not a kill of reads
             // elsewhere in the suffix. External continuation entries disable it.
-            const bool local_read = region && site->offset <= region->continuation &&
+            bool in_resume = region && site->offset <= region->continuation;
+            if constexpr (std::is_same_v<Certificate, YieldSite>) {
+              if (region && region->execution == YieldExecution::kAsynchronous)
+                in_resume = site->offset == region->continuation;
+            }
+            const bool local_read = in_resume &&
                 (site->offset != region->continuation || !continuation_entries[suffix_region - 1]) &&
                 ((*reg == region->result && site->offset > region->result_store) ||
                  (*reg == region->resume_mode && site->offset > region->mode_store));

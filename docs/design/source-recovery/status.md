@@ -5,6 +5,48 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态 ABC `46efcc39` · 同一 yield 的等待归属（2026-12-04）
+
+- `833676/common.mjs` 的 `834686/stream2lines` 两组原等待
+  `380→548`、`976→1059` 归到各自的 native yield，原 PC 144 和 871 保留
+  为普通 await。PC 932 是普通 await 已验证的续接和半开 try 的结束位置，
+  延续原分支和 Catch 入口校验。阶段通过后，真实记录仍拒绝于
+  `kCatchInput` PC 380。此时是 yield 的私有 v3 在用户 catch 入口缺原路径
+  观察证明，旧版同名诊断来自普通 await 旁路的 v15。独立原图追踪在
+  H802 到首次覆盖 PC 818 前未发现 v3 读取。
+- O0/O2 共用已认证的 `AwaitRegion`、RETURN/THROW 模式比较、原 SSA 值
+  来源和用户异常输入检查。私有槽使用实际值角色，允许同一槽跨阶段回收。
+  明确返回的第二个等待归属于第一段的同一 yield。NEXT 可以跳到真实续接，
+  跳过独立源码仍保留在原位置。只有已证等值的搬运可在该区间内省略。
+  无准备写、两项比较均为立即值且真实续接直接覆写累加器时，无需另外构建
+  相位图。其余情况至多一次对已编辑布局的相位图和 SSA，验证被擦除的
+  普通定义。原状态与等值复制仍复用原图及一次指令重映射。
+- 两个独立 SDK O2 形态 `separate-suspensions` 和 `captured-result` 由拒绝
+  转完整，已完整的 separate O0 字节相同。正式回归新增 72 条 Node 行为及
+  `done=false` 等长变为 `done=true` 的拒绝见证，独立对三个发布方法各核对
+  30 条原 Ark 轨迹。另有半开端点的发布正例、四条正式行为及两条外部入口
+  反例，独立 Ark 30 条一致。六项定向 CTest 通过。独立回编译的 120 条
+  yield 轨迹使用未改动的发布方法体，临时
+  harness 去除了当前 SDK 拒绝的带引号模块导出别名行。
+- 相同 ABC、8 worker、保留 baseline 产物对照 `c3897a79d`。全部 1,254 条
+  清单与 6,015 份已有产物逐字节一致，仍为 1,169 完整、4 拒绝、81 仅结构。
+  已报告的阶段调用与验证计数一致。基线 Release SHA-256
+  `6be32d68284c6eb133a6baf492a61367af3a5b84b35aa76e29bda118377ba321`，
+  候选 SHA-256
+  `86c198c23e9044785c41df9d73e9369dc6c53c385eacb3f7d4e69a5b6185cd5c`。
+  峰值 RSS 252,739,584 → 255,819,776 字节。墙钟 11.488 → 8.850 秒，
+  两次均有其他工作负载，仅记单次运行值。真实方法推进至已编辑布局
+  的 SSA 和独立 yield 异常输入，后者的派发与相位图可在下一阶段借用。
+- 真实关闭与外部注入 RETURN 的完成行为仍需原始迭代器协议证明。固定 Ark
+  与原生 JavaScript `for await` 在返回时可能选择不同的关闭动作。
+  [实际整包与计数](../../../artifacts/decompile/worker-46efcc39-common-yield-owner-whole/comparison.json) ·
+  [正式回归](../../../artifacts/decompile/worker-46efcc39-common-yield-endpoints/ctest.log) ·
+  [原始异常派发与半开位置](../../../artifacts/decompile/main-async-yield-ownership-review/stream-raw-protection.log) ·
+  [新 catch 探针](../../../artifacts/decompile/worker-46efcc39-yield-catch-detail/target.log) ·
+  [H802 原路径](../../../artifacts/decompile/main-async-yield-ownership-review/stream-h802-v3.log) ·
+  [Ark 对照](../../../artifacts/decompile/main-async-yield-ownership-review/) ·
+  [通用性复核](shape-restrictions-audit.md#async-yield-wait-ownership-2026-12-04)。
+
 ## 仓内动态 ABC `46efcc39` · 核对挂起区间的等值快照（2026-12-04）
 
 - `833676/common.mjs` 的 `834686/stream2lines` 仍拒绝。六次原
