@@ -12461,3 +12461,28 @@ TDZ 行为或 marker 在下一次浅帧异常前已经复位。真实样例及
 [真实记录](../../../artifacts/decompile/main-contacts-dao-historical-discarded-field-final/result/manifest.json) ·
 [行为夹具](../../../tests/integration/discarded_field_selection.mjs) ·
 [原始缺失事件](../../../artifacts/decompile/main-contacts-dao-cast-historical-list-arm-owners/trace.log)
+
+## 原生实参字段中的异步选择与嵌套成员引用（2026-12-05）
+
+1. 两条 `CastUtils.ets` 先读 PC 112 的成员属性，再开始构造原生对象。
+   字段原先先于内部带守卫的成员调用得到验证，缺少从既有字段到 `await`
+   选择再到字段写入的顺序。组合调用后，选择可以完整建立，原字段证明仍按
+   最外层内联根查找组合，因而遗漏内部已组合的读取与调用。
+2. 两条真实记录的提前读取、共享条件、异步实参和字段提交位置均已核对。
+   Node 对照覆盖左右臂、不同设备条件、暂停后替换方法、不可调用的返回值、
+   继承 setter 以及各阶段抛错。固定 SDK O0/O2 的捕获字段近邻在两版均可恢复。
+   固定 SDK O0 的 `!!` 变体会把条件转为两层布尔合流，发现阶段仍未得到外层
+   字段选择。它需要单独验证相邻合流的原始使用关系。
+3. 当私有构造曾有未发布的字段候选，而且后段确实提交新的嵌套成员引用后，
+   求值计划才再次检查字段。原生字段的独立效果、异常及拥有者检查仍生效。
+   原始字段区间不能包含对不属于构造的对象写入或异常调度。真正对外暴露的
+   半成品、提前执行的调用和继承 setter 不会被新边界吞入。
+4. 字段沿已经构造的所有者列传播组合覆盖，只认可同一原始操作数指向的
+   内联路径。候选的外层调用仍须证明其完整顺序。求值发布前，独立的组合
+   验证器逐个重放已发布组合，继续验证原接收者、操作数、异常及嵌套布局。
+   重新验证沿用原工作图、Phi 和调用事实，仅重建受现有求值计划影响的字段与
+   选择索引。第一次候选的临时存储在重试之前释放，峰值记录保留。
+
+[原求值顺序与后段字段拒绝](../../../artifacts/decompile/main-contacts-dao-cast-await-reject-148323/trace.log) ·
+[PC 位置及行为验证](../../../tests/integration/cast_utils_awaited_field.mjs) ·
+[既有字面量字段夹具](../../../tests/integration/literal_field_forests.mjs)

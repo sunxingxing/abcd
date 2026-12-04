@@ -13,8 +13,9 @@ struct LiteralFieldCandidates {
 // it supplies the real throwing execution scope for pure definition consumers.
 LiteralFieldCandidates IndexLiteralFieldCandidates(
     const analysis::ValueProgram&, const EvaluationPlan&, TreeCheckBudget&);
-void BuildLiteralFieldForests(const analysis::ValueProgram&, EvaluationPlan&,
-                              TreeCheckBudget&);
+// Returns whether the plan had a candidate but could not publish a forest.
+bool BuildLiteralFieldForests(const analysis::ValueProgram&, EvaluationPlan&,
+                             TreeCheckBudget&);
 void VerifyLiteralFieldForests(const analysis::ValueProgram&,
                                const EvaluationPlan&, TreeCheckBudget&);
 bool NormalExpressionRoot(const analysis::ValueOp&, const OpEvaluation&);

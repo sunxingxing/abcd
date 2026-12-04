@@ -28,6 +28,7 @@ std::optional<OpId> ObjectInstallationOwner(const ValueProgram& graph,
   if (std::holds_alternative<ValueObjectAllocation>(graph.ops[owner.value].operation)) return owner;
   return {};
 }
+enum class FieldComposition : std::uint8_t { kNone, kRoot, kInline };
 // The source forest is functional. Inline operands, native selected arms and
 // verified guards retain their original parents. A checked predicate save
 // belongs to its assignment occurrence, so its read stays inside the
@@ -37,7 +38,7 @@ std::vector<OpId> Roots(const ValueProgram& graph, const EvaluationPlan& plan,
                         const LiteralFieldCandidates& candidates,
                         std::span<const SelectionRegion> regions,
                         std::span<const PhaseSelectionOperand> bindings,
-                        TreeCheckBudget& budget) {
+                        std::span<FieldComposition> compositions, TreeCheckBudget& budget) {
   std::vector<std::optional<OpId>> parent;
   std::vector<OpId> roots, stack;
   std::vector<std::uint8_t> state;
@@ -182,20 +183,42 @@ std::vector<OpId> Roots(const ValueProgram& graph, const EvaluationPlan& plan,
       budget.Step();
       const auto id = stack[--count];
       roots[id.value] = root;
+      // A selected or suspended expression can already contain a checked
+      // composition. Its exact inline edge remains owned by that proof when
+      // the enclosing field takes ownership of the larger expression.
+      const auto& placement = plan.operations[id.value];
+      if (compositions[id.value] == FieldComposition::kNone && parent[id.value] &&
+          compositions[parent[id.value]->value] != FieldComposition::kNone &&
+          placement.kind == EvaluationKind::kInline && placement.consumer &&
+          graph.uses[placement.consumer->value].owner == decltype(OperandUse::owner){*parent[id.value]})
+        compositions[id.value] = FieldComposition::kInline;
       state[id.value] = 2;
     }
   }
   return roots;
 }
 LiteralFields Derive(const ValueProgram& graph, const EvaluationPlan& plan,
-                     TreeCheckBudget& budget) {
+                     TreeCheckBudget& budget, bool* candidate_found = nullptr) {
   LiteralFields result;
   const auto candidates = IndexLiteralFieldCandidates(graph, plan, budget);
   if (candidates.objects.empty()) return result;
+  if (candidate_found) *candidate_found = true;
   const auto regions = FindPhasedPhiSelections(graph, plan, budget);
   const auto bindings =
       FindPhaseSelectionBindings(graph, plan, regions, budget);
-  const auto roots = Roots(graph, plan, candidates, regions, bindings, budget);
+  std::vector<FieldComposition> compositions;
+  budget.Array(compositions, graph.ops.size());
+  for (const auto roots : {std::span(plan.phase_compositions), std::span(plan.checked_compositions)})
+    for (const auto id : roots) {
+      budget.Step();
+      Require(id.value < compositions.size());
+      compositions[id.value] = FieldComposition::kRoot;
+    }
+  for (const auto& candidate : candidates.objects) {
+    budget.Step();
+    compositions[candidate.call.value] = FieldComposition::kNone;
+  }
+  const auto roots = Roots(graph, plan, candidates, regions, bindings, compositions, budget);
   std::vector<std::uint8_t> native_selections;
   budget.Array(native_selections, graph.ops.size());
   for (const auto& binding : bindings) {
@@ -384,31 +407,20 @@ LiteralFields Derive(const ValueProgram& graph, const EvaluationPlan& plan,
   // not use the enclosing literal as their own proof (candidate calls
   // excluded).
   const auto ordinary_roots = IndexPhaseInlineRoots(graph, plan, budget);
-  std::vector<std::uint8_t> checked_roots, consumed;
+  const auto composed = [&](std::size_t i) {
+    return compositions[i] != FieldComposition::kNone ||
+        compositions[ordinary_roots[i].value] == FieldComposition::kRoot;
+  };
+  std::vector<std::uint8_t> consumed;
   std::vector<PhaseEffectInterval> intervals;
-  budget.Array(checked_roots, graph.ops.size());
   budget.Array(consumed, graph.ops.size());
   budget.Array(intervals, graph.ops.size());
-  for (const auto id : plan.phase_compositions) {
-    budget.Step();
-    Require(id.value < checked_roots.size());
-    checked_roots[id.value] = 1;
-  }
-  for (const auto id : plan.checked_compositions) {
-    budget.Step();
-    Require(id.value < checked_roots.size());
-    checked_roots[id.value] = 1;
-  }
-  for (const auto& candidate : candidates.objects) {
-    budget.Step();
-    checked_roots[candidate.call.value] = 0;
-  }
   const auto member_owners = EvaluationMemberOwners(plan);
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     budget.Step();
     const OpId id{static_cast<std::uint32_t>(i)};
     intervals[i] = phases.Interval(id);
-    if (!result.members[i] || checked_roots[ordinary_roots[i].value]) continue;
+    if (!result.members[i] || composed(i)) continue;
     const auto allocation = *result.members[i];
     const auto& op = graph.ops[i];
     const auto kind = plan.operations[i].kind;
@@ -483,7 +495,7 @@ LiteralFields Derive(const ValueProgram& graph, const EvaluationPlan& plan,
     budget.Step();
     if (!result.members[i] || consumed[i]) continue;
     const OpId id{static_cast<std::uint32_t>(i)};
-    const bool unchecked_inline = !checked_roots[ordinary_roots[i].value] &&
+    const bool unchecked_inline = !composed(i) &&
         plan.operations[i].kind == EvaluationKind::kInline && !CrossLogicalInline(graph, plan, id);
     if (plan.argument_prefixes.Owns(id) || unchecked_inline) invalid[result.members[i]->value] = 1;
   }
@@ -694,10 +706,20 @@ LiteralFieldCandidates IndexLiteralFieldCandidates(const ValueProgram& graph,
   }
   return result;
 }
-void BuildLiteralFieldForests(const ValueProgram& graph, EvaluationPlan& plan,
-                              TreeCheckBudget& budget) {
-  if (!plan.literal_fields.objects.empty()) return;
-  plan.literal_fields = Derive(graph, plan, budget);
+bool BuildLiteralFieldForests(const ValueProgram& graph, EvaluationPlan& plan,
+                             TreeCheckBudget& budget) {
+  if (!plan.literal_fields.objects.empty()) return false;
+  const auto before = budget.ActiveBytes();
+  bool candidate_found = false;
+  auto fields = Derive(graph, plan, budget, &candidate_found);
+  const auto bytes = []<class T>(const std::vector<T>& column) {
+    return column.capacity() * sizeof(T);
+  };
+  const auto retained = bytes(fields.objects) + bytes(fields.fields) + bytes(fields.prefixes) +
+      bytes(fields.nested) + bytes(fields.prefix_fields) + bytes(fields.members);
+  budget.Release(budget.ActiveBytes() - before - retained);
+  plan.literal_fields = std::move(fields);
+  return candidate_found && plan.literal_fields.objects.empty();
 }
 void VerifyLiteralFieldForests(const ValueProgram& graph,
                                const EvaluationPlan& plan,

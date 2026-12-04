@@ -538,6 +538,14 @@ if(BUILD_TESTING)
       $<TARGET_FILE:abc_structure> "${ABCD_OPERATION_WORKER_ABC}" "${CMAKE_CURRENT_BINARY_DIR}")
     set_tests_properties(operation_worker_phi_snapshots_source_test PROPERTIES TIMEOUT 90)
   endif()
+  set(ABCD_CAST_UTILS_ABC
+      "${CMAKE_CURRENT_SOURCE_DIR}/samples/abc/dynamic/8317a3692f7930b663c88918f49e6f31.abc")
+  if(ABCD_NODE_EXECUTABLE AND ABCD_BUILD_TOOLS AND EXISTS "${ABCD_CAST_UTILS_ABC}")
+    add_test(NAME cast_utils_awaited_field_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/cast_utils_awaited_field.mjs
+      $<TARGET_FILE:abc_structure> "${ABCD_CAST_UTILS_ABC}" "${CMAKE_CURRENT_BINARY_DIR}")
+    set_tests_properties(cast_utils_awaited_field_source_test PROPERTIES TIMEOUT 30)
+  endif()
   add_executable(snapshot_operands_test tests/unit/analysis/snapshot_operands_test.cc)
   target_include_directories(snapshot_operands_test PRIVATE src/analysis tests/support)
   target_link_libraries(snapshot_operands_test PRIVATE abcd_analysis)
