@@ -21,6 +21,7 @@
 #include "concurrent_tree.h"
 #include "derived_native_protocol.h"
 #include "environment_renewal_binding.h"
+#include "evaluation_liveness.h"
 #include "exception_tree.h"
 #include "for_in_emission.h"
 #include "for_in_evaluation.h"
@@ -2012,6 +2013,15 @@ class FlowCheck {
       const bool same = expected.has_value() == actual.has_value() &&
           (!expected || (expected->region == actual->region && expected->part == actual->part));
       if (same || sequences_.RetainedProtection(operation, syntax_scope, expected, budget_)) return;
+      const auto& placement = evaluation_.operations[operation.value];
+      if (placement.kind == EvaluationKind::kPhiInput && placement.consumer &&
+          std::holds_alternative<analysis::ValueLexicalLoad>(graph_.ops[operation.value].operation)) {
+        const auto* phi = std::get_if<analysis::ValueId>(&graph_.uses[placement.consumer->value].owner);
+        // The selected arm still owns this read and its order. A proved
+        // initialized read has no exception to route through a handler.
+        if (phi && phi->value < evaluation_.logical_values.size() && evaluation_.logical_values[phi->value] &&
+            CanElideEvaluation(graph_, evaluation_, operation)) return;
+      }
       LocationScope witness(*this, At(operation));
       Require(false, Error::kPlacement);
     };

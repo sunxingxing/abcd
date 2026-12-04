@@ -12544,3 +12544,23 @@ TDZ 行为或 marker 在下一次浅帧异常前已经复位。真实样例及
 [真实首拒](../../../artifacts/decompile/main-contacts-dao-rcs-details-trace/trace.log) ·
 [最小行为夹具](../../../tests/integration/initialized_cell_reference.mjs) ·
 [定向验证](../../../artifacts/decompile/main-rcs-details-verification/summary.json)
+
+## 选择臂中的已初始化读取与异常作用域（2026-12-05）
+
+1. `bannerStart` 的 PC 64 在 `try` 之前读取已初始化的词法绑定，对应源码空值
+   选择的后备值。受保护体入口的选择投影把它放进 `try` 内的可选调用。最先失败
+   的是 `FlowCheck::ExpressionScopes` 的异常作用域检查。SDK O0/O2 的局部捕获、
+   模块绑定和类方法变体复现同一拒绝。
+2. 加入成员 getter、接收者、调用、写入及真正未初始化的捕获作为对照。已初始化的
+   读取保持短路和原绑定。原本在 `try` 前的 getter 和 TDZ 仍向调用方抛出，保护体
+   内的 getter、调用和 setter 仍进 `catch`。单独核对嵌套类捕获的初始化前路径。
+3. 只在词法读取归属于已发布选择的 Phi 输入时，使用已有 `CanElideEvaluation`
+   核对该次读取。词法读取必须通过语言值、效果和当前图的初始化证明。实际承担
+   TDZ 的读值与守卫仍需按原规则匹配异常作用域。写入、模块加载及其他操作也走
+   原规则。保留选择的归属、求值顺序和读取的源码锚点。
+4. `VerifyFlow` 消费已验证的选择和词法初始化事实。异常作用域不一致时做常数次
+   查询，无新增图、索引或求解。等价的绑定和选择 lowering 沿用该证明。
+
+[旧版拒绝](../../../artifacts/decompile/main-desk-dialog-write-sdk/summary.json) ·
+[SDK 行为对照](../../../tests/integration/phased_try_entry_selection.mjs) ·
+[位置与制品对照](../../../artifacts/decompile/main-desk-dialog-verification/summary.json)
