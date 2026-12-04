@@ -766,7 +766,13 @@ class FlowBuilder {
       budget_.Step();const auto& reference=cells.references[i];if(!reference)continue;
       auto& current=result.original_cell_references[i];
       current=(reference->kind==CellAccessKind::kLoad?reads[reference->expression.value]:writes[reference->expression.value]).current;
-      if(!FindFlowOriginalCellReference(result,analysis::OpId{static_cast<std::uint32_t>(i)}))current.reset();
+      if (const auto* projected = FindFlowOriginalCellReference(result, {static_cast<std::uint32_t>(i)})) {
+        if (i < result.original->operations.size() && result.original->operations[i].initialized_capture_read) {
+          auto& event = result.events[projected->point.value];
+          RequireTree(event.kind == FlowEventKind::kRead && event.read == projected->binding, Error::kBinding);
+          event.initialized_capture_read = true;
+        }
+      } else current.reset();
     }
   }
   void ProjectOriginalCatchUnits() {

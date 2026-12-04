@@ -17,6 +17,27 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `7acd63c8` · 捕获初始化证据传入异常路径校验（2026-12-05）
+
+- `183089/CloneRecoverBase.mjs` 的方法 `183543` 在 PC 4105 与先前
+  `437873` 的对应方法有同一帧分歧。正常帧可读取槽 1，深帧没有该槽。
+  正常帧诊断投影在 PC 3252 和 3456 原先多出两条源码抛出边。这两次
+  读取的是创建者已经证明初始化的同一个捕获槽，原始读取没有抛出边。
+  [原始路径诊断](../../../artifacts/decompile/main-contacts-dao-mail-clone-ready-evidence/trace.log)
+- 分相构树从已核对的创建捕获边保留初始化事实，最终源码图仅在同一绑定
+  和读取位置通过对应校验时，将该事实交给现有初始化求解。两条虚假的抛出边
+  随后消失。诊断投影用真实初始化依据重建普通帧尾部，通过了 89 条异常来边
+  的标记验证。该诊断给两个分支使用了相同的槽值，只验证路由与有效尾部。
+  [初始化与标记复验](../../../artifacts/decompile/main-contacts-dao-mail-clone-exact-init/trace.log)
+- 正式输出仍在 PC 4105 标记缺口。后续需要在保留已执行 getter 和迭代器
+  关闭效果的前提下，仅截断深帧，继续普通帧尾部。Release 的六份部分导出
+  制品和相邻 `139037/BatchOperation.mjs` 的六份已完整制品逐字节一致。
+  新增初始化单测、完整源码投影单测和两项定向 CTest 通过。整包、批量、
+  性能及 `big.abc` 回归仍暂停。
+  [正式制品](../../../artifacts/decompile/main-clone-initialization-final/summary.json) ·
+  [异常与部分恢复测试](../../../artifacts/decompile/main-clone-initialization-final/ctest.log) ·
+  [源码投影测试](../../../artifacts/decompile/main-clone-projection-checks/ctest.log)
+
 ## 仓内动态 ABC `74bbc341` · 默认参数读取函数自身（2026-12-05）
 
 - `344534/AudioDeviceManager.mjs` 由拒绝转完整。方法 `344683`

@@ -11,6 +11,7 @@ namespace abcd::source {
 struct FileFunction;
 struct ObjectDescriptorPlan;
 struct CarriedCapture;
+struct CaptureCells;
 class FunctionContext;
 class DefaultBody;
 struct DerivedCaptureInput;
@@ -116,6 +117,8 @@ struct ExpressionConstants {
   // These original throwing checks keep their own source execution event.
   std::span<const analysis::OpId> lexical_receiver_checks;
   const DerivedPropertyReceivers* derived_property_receivers = nullptr;
+  // The checked incoming creation edge for this phased body, if present.
+  const CaptureCells* incoming_capture_cells = nullptr;
 };
 }  // namespace abcd::source
 #endif

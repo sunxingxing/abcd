@@ -93,6 +93,10 @@ std::variant<FlowInitializations,TreeStructureError> PrepareInitializations(
     const auto reached = [&](FlowPoint point) {
       return result.order.tree.nodes[point.value].begin != 0;
     };
+    const auto capture_read = [&](LiveBinding fact) {
+      const auto& event = flow.events[fact.point.value];
+      return event.initialized_capture_read && event.read == fact.binding;
+    };
     // Cuts hold on the conservative graph, so either answer is independent
     // of the subset of completions activated by the joint solver. A failed
     // cut leaves the obligation to the usual reset-aware block equations.
@@ -103,6 +107,7 @@ std::variant<FlowInitializations,TreeStructureError> PrepareInitializations(
       const auto presence = flow.BindingPresence(fact.binding, fact.point, FlowScopePhase::kAfter);
       if (presence != FlowUnitPresence::kActive && presence != FlowUnitPresence::kCompletionOnly)
         return FlowInitializationValue::kUninitialized;
+      if (capture_read(fact)) return FlowInitializationValue::kInitialized;
       if (certified.clear[fact.binding.value] &&
           result.order.Dominates(*result.declarations[fact.binding.value], fact.point))
         return FlowInitializationValue::kInitialized;
@@ -267,10 +272,12 @@ std::variant<FlowInitializations,TreeStructureError> PrepareInitializations(
     };
     const auto local=[&](LiveBinding fact,const auto& constant,const auto& dependency) {
       if(!reached(fact.point)){constant(true);return;}
-      if(!generated_reachable[fact.binding.value]){constant(false);return;}
+      const bool initialized_capture = capture_read(fact);
+      if(!initialized_capture&&!generated_reachable[fact.binding.value]){constant(false);return;}
       const auto& binding=flow.bindings[fact.binding.value];const auto at=locations[fact.point.value];
       const auto presence=flow.BindingPresence(fact.binding,fact.point,FlowScopePhase::kAfter);
       if(presence!=FlowUnitPresence::kActive&&presence!=FlowUnitPresence::kCompletionOnly){constant(false);return;}
+      if(initialized_capture){constant(true);return;}
       std::optional<std::uint32_t> reset;
       if(const auto allocation=binding.allocation;allocation&&reached(*allocation)) {
         const auto site=locations[allocation->value];if(site.block==at.block&&site.offset<=at.offset)reset=site.offset;

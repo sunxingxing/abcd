@@ -825,6 +825,56 @@ void CandidatePlan(bool reverse) {
   Check(!trial.initialized_reads[f.reads[0].value]);
   Check(trial.expressions.evaluations[f.reads[0].value]==ExpressionEvaluation::kRequired);
 }
+void InitializedCaptureReference() {
+  Fixture f(0, false);
+  auto& tree = f.tree;
+  const SymbolId capture{1};
+  const ExprId read{0};
+  tree.owner = {1};
+  tree.capture_scope = ScopeId{2};
+  tree.scopes[0].parent = tree.capture_scope;
+  tree.scopes.push_back({ScopeKind::kCaptures, {}});
+  tree.names.push_back(u"captured");
+  tree.symbols.push_back({*tree.capture_scope, {1}, BindingKind::kCapture,
+      DeclarationKind::kConst, NameEvidence::kMetadata, {}});
+  tree.captures.push_back({capture, {{0}, {1}}});
+  tree.expressions.push_back({SymbolExpr{capture}, {0}});
+  tree.statements.push_back({ReturnStmt{read}, {0}});
+  tree.children.push_back({1});
+  std::get<BlockStmt>(tree.statements[0].statement).child_count = 1;
+  f.order.push_back(read);
+  f.equations.push_back(FlowBindingValue{capture});
+  f.plan.aliases.resize(2); f.plan.storage.resize(2); f.plan.literals.resize(2); f.plan.read_bindings.resize(2);
+  f.private_bindings.resize(2);
+  f.plan.omitted.resize(2); f.plan.statements.resize(2);
+  f.plan.read_sources.resize(1); f.plan.read_literals.resize(1); f.plan.replacements.resize(1); f.plan.transports.resize(1);
+  f.original.statements = 2;
+  f.original.bindings = 2;
+  f.original.input_ranges.resize(1);
+  f.original.cells.emplace();
+  f.original.cells->bindings.push_back({{analysis::CapturedDepth{0}, {0}}, capture, *tree.capture_scope, {}});
+  f.original.cells->references.push_back(OriginalCellReference{{0}, CellAccessKind::kLoad, read});
+  auto& operation = f.original.operations.emplace_back();
+  operation.expression = operation.intrinsic_expression = read;
+  operation.exceptional = analysis::ExceptionalCompletion::kImpossible;
+  for (bool proved : {false, true}) {
+    operation.initialized_capture_read = proved;
+    const auto model = std::get<RecoveryProjection>(PrepareRecoveryProjection(tree, f.Projection(), f.Input()));
+    const auto* reference = FindFlowOriginalCellReference(model.flow, {0});
+    Check(reference && bool(model.initialized_reads[read.value]) == proved);
+    const auto& event = model.flow.events[reference->point.value];
+    Check(event.initialized_capture_read == proved);
+    bool throws = false;
+    for (auto edge = event.outgoing; edge; edge = model.flow.edges[*edge].outgoing)
+      throws |= model.flow.edges[*edge].active && model.flow.edges[*edge].completion == FlowCompletion::kThrow;
+    Check(throws != proved);
+  }
+  // Keeping the same read ID cannot transfer the proof to another binding.
+  f.plan.read_sources[read.value] = SymbolId{0};
+  const auto trial = std::get<RecoveryProjection>(PrepareRecoveryProjection(tree, f.Projection(), f.Input()));
+  Check(!FindFlowOriginalCellReference(trial.flow, {0}));
+  Check(std::ranges::none_of(trial.flow.events, &FlowEvent::initialized_capture_read));
+}
 // Reference identity is independent of value replacement and InitializeBinding.
 // The same producer must rebuild these facts for a candidate even when its
 // legacy adapter still describes the committed plan.
@@ -2946,6 +2996,11 @@ void RetainedRecoverySubtrees() {
 }
 }  // namespace
 int main(int argc,char** argv) {
+  if (argc == 2 && std::string_view(argv[1]) == "--initialized-capture") {
+    InitializedCaptureReference();
+    return 0;
+  }
+  if (argc == 1) InitializedCaptureReference();
   RetainedRecoverySubtrees();
   if (argc == 2 && std::string_view(argv[1]) == "--stage-retention") return 0;
   SharedPhysicalPredecessors();
