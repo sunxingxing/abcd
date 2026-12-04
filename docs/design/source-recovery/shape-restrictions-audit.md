@@ -11305,3 +11305,38 @@ TDZ 行为或 marker 在下一次浅帧异常前已经复位。真实样例及
    operand and selection checks. The short-circuit verifier borrows that
    mapping at Commit. No new graph or duplicate Stage replay is required.
    [Exception-save validation](../../../artifacts/decompile/worker-429262ea-stage-origin-final/ctest.log).
+
+### Terminal return with an already closed iterator (2026-12-04)
+
+1. **Shared obligation.** The closed-state predicate determines whether a
+   particular activation executes the return-method getter. The original
+   completing action remains independently derived. O0 and O2 encode another
+   copy of the close when a conditional finalizer overrides a return, and
+   the original entry of that copy proves the same Boolean as an already
+   closed Catch edge. Baseline control projection treated the Return as
+   another active close and rejected the retained continuation.
+2. **Nearby uses.** The compiled `terminal_close_return` fixture uses an
+   ordinary `for` or `while` in the native iterator, including exhaustion,
+   inner break, early return and asynchronous failure while evaluating the
+   payload. Reacquisition and a new unclosed entry to the same guard stay
+   outside the proved activation. Continuations in an active native loop and
+   normal labels still need their own source routing evidence.
+3. **Prerequisites and counterexamples.** The exact original incoming edge
+   must prove the guard true. The selected original bypass preserves the
+   pending Return's value and caller target. A projected ordinary Return
+   must reach that terminal outside the native loop bodies. Replaying a
+   changed guard, execute bit or payload is rejected. The mixed-input
+   fixture inserts a second path to the same raw guard from a still-open
+   iteration. The prior throwing and suspending cleanup restrictions remain
+   in force. The Node oracle covers getter and call failures, non-object
+   results, and identity and order of the original observations.
+4. **Owner and consumers.** `ProveClosedEntries` borrows the existing
+   original edge, reachability and SSA facts for both kinds of entry.
+   `CompletionPorts` owns the checked transition and retained completion.
+   Topology borrows the selected outgoing port. TreeFlow verifies the real
+   payload occurrence and RecoveryFlow verifies the emitted Return action
+   and terminal. A retained ordinary catch or other arbitrary code still
+   stops activation propagation. Construction, close and port solve counts
+   are unchanged in the matched package.
+   [Regressions](../../../artifacts/decompile/worker-package37-closed-return-ctest/ctest.log) ·
+   [Package comparison](../../../artifacts/decompile/worker-package37-closed-return-whole/compare.json).

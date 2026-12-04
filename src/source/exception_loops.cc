@@ -393,6 +393,18 @@ class Composition {
       const auto id = close_pending_[i];
       const auto& unit = t_.mapping.units[id.value];
       if (std::holds_alternative<TryExitUnit>(unit)) continue;
+      if (const auto* close = std::get_if<ProtocolCloseUnit>(&unit)) {
+        Require(close->pending.kind == PendingCompletionKind::kReturn &&
+            close->port_count && close->first_port <= t_.mapping.protocol_ports.size() &&
+            close->port_count <= t_.mapping.protocol_ports.size() - close->first_port &&
+            t_.blocks[id.value].arc_count == 0, Error::kCrossEntry);
+        for (auto p = close->first_port; p < close->first_port + close->port_count; ++p) {
+          quota_.Work();
+          const auto& port = t_.mapping.protocol_ports[p];
+          Require(port.outcome.BypassesGuard() && port.pending == close->pending, Error::kCrossEntry);
+        }
+        continue;
+      }
       const auto* phase = std::get_if<PhaseControlUnit>(&unit);
       Require(phase && graph_.phases[phase->block.value].phase != ExceptionPhase::kCatch, Error::kCrossEntry);
       const auto& block = graph_.blocks[phase->block.value];

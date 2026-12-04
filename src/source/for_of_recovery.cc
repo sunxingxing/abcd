@@ -83,7 +83,7 @@ void BindCloseActions(const FunctionTree& tree,const OriginalIterations& origina
     const bool outward=enclosing!=original.enclosing_breaks.end() && enclosing->close.value==unit;
     if(outward)++enclosing;
     const bool owns_action = bind_emitted_actions && unit < original.closes.size() && original.closes[unit];
-    if(!close || (!owns_action && !outward &&
+    if(!close || close->closed_return || (!owns_action && !outward &&
         original.view.loops[close->protocol.value].lowering != ForOfLowering::kArkInlineClose))continue;
     const auto loop=original.statements[close->protocol.value];
     if(close->pending.kind==PendingCompletionKind::kThrow) {
@@ -214,7 +214,8 @@ class ClosedThrowTargets {
   std::pmr::vector<FlowPoint> path_;
 };
 }
-void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudget& budget){
+void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudget& budget,
+    std::span<const std::optional<FlowStatementAction>> statement_actions){
   if(!f.original||!f.original->iterations)return;
   const auto& raw=*f.original;const auto& native=*raw.iterations;
   Need(native.view.close_blocks.size()==raw.blocks.size()&&raw.phases.size()==raw.blocks.size()&&native.operations.size()==raw.operations.size()&&native.values.size()==raw.values.size()&&native.loops.size()==native.statements.size()&&native.view.loops.size()==native.loops.size());
@@ -655,6 +656,48 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
     budget.Step();Need(port.protocol.value<native.loops.size()&&port.unit.value<native.view.closes.size()&&native.view.closes[port.unit.value]);
     const auto& original=*native.view.closes[port.unit.value];Need(original.protocol==port.protocol&&original.entry==port.entry&&original.pending==port.pending);
     const auto& loop=*f.iterations[native.statements[port.protocol.value].value];
+    if (original.closed_return) {
+      Need(certificate && port.pending.kind == PendingCompletionKind::kReturn &&
+          port.outcome.outcome.BypassesGuard() && port.outcome.pending == original.pending &&
+          std::holds_alternative<CompletionCaller>(original.pending.target));
+      const auto entry = std::lower_bound(certificate->entries.begin(), certificate->entries.end(), original.entry,
+          [&](const auto& item, CompletionEdge edge) { budget.Step(); return item.original.edge < edge; });
+      Need(entry != certificate->entries.end() && entry->original.edge == original.entry &&
+          entry->disposition == CompletionPortDisposition::kClosedReturn && entry->closed_guard &&
+          entry->protocol == port.protocol && entry->original.pending == original.pending);
+      const auto index = static_cast<std::uint32_t>(entry - certificate->entries.begin());
+      Need(index < certificate->roots.size() && certificate->roots[index] &&
+          *certificate->roots[index] < certificate->qualified.size());
+      const auto& route = certificate->qualified[*certificate->roots[index]];
+      Need(route.position == CompletionPosition{CompletionEntryIndex{index}} && !route.executes &&
+          route.first <= certificate->transitions.size() &&
+          route.count <= certificate->transitions.size() - route.first);
+      const auto first = certificate->transitions.begin() + route.first;
+      const auto last = first + route.count;
+      const auto found = std::lower_bound(first, last, port.outcome,
+          [&](const auto& transition, const CloseOutcomeLeaving& outcome) {
+            budget.Step();
+            const auto exit = transition.CloseExit();
+            Need(exit && *exit < certificate->exits.size() && certificate->exits[*exit].entry == index);
+            return certificate->exits[*exit].original < outcome;
+          });
+      Need(found != last && !found->next);
+      const auto exit = found->CloseExit();
+      Need(exit && *exit < certificate->exits.size() && certificate->exits[*exit].entry == index &&
+          certificate->exits[*exit].original == port.outcome);
+      // An ordinary source Return outside native iterator bodies cannot
+      // initiate another close. A Return still inside one needs its own
+      // representation for the raw activation and any further live close.
+      Need(port.unit.value < native.closes.size() && native.closes[port.unit.value]);
+      const auto statement = *native.closes[port.unit.value];
+      Need(statement.value < enclosing.size() && !enclosing[statement.value] &&
+          statement.value < statement_actions.size());
+      const auto& action = statement_actions[statement.value];
+      Need(action && action->kind == OriginalStatementKind::kReturn && action->action.normal == f.terminal &&
+          !action->action.exceptions.finalizer);
+      Arc(f, action->action.before, f.terminal, FlowCompletion::kReturn, budget);
+      continue;
+    }
     const FlowIterationClose* ark=nullptr;
     if(native.view.loops[port.protocol.value].lowering == ForOfLowering::kArkInlineClose) {
       Need(bound_closes[port.unit.value]);

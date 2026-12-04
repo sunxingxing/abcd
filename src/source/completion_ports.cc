@@ -194,6 +194,11 @@ class RelayGraph {
   std::vector<std::optional<CompletionPosition>> next_;
   std::vector<std::uint8_t> relayed_, independent_;
 };
+bool ClosedReturn(const CompletionPortEntry& entry) {
+  return entry.closed_guard && !entry.catcher &&
+      entry.original.pending.kind == PendingCompletionKind::kReturn &&
+      std::holds_alternative<CompletionCaller>(entry.original.pending.target);
+}
 void Qualify(CompletionPorts& out, std::size_t protocols, RelayGraph& relay, Quota& q) {
   using Pair=std::pair<std::uint32_t,std::uint32_t>;
   using Item=std::pair<const Pair,std::uint32_t>;
@@ -228,12 +233,13 @@ void Qualify(CompletionPorts& out, std::size_t protocols, RelayGraph& relay, Quo
       Need(entry->protocol.value < protocols, Error::kInput);
       // The close that initiated this chain may follow an earlier, separate
       // close of the next protocol. Import the verified SSA guard at THIS
-      // exceptional edge, in addition to closes witnessed in the chain.
+      // original edge, in addition to closes witnessed in the chain.
       // The bit lives through verified close members or inert rethrows only.
       // A retained catch ends the chain before arbitrary code can reacquire.
       closed_on_entry = entry->disposition == CompletionPortDisposition::kContinuation && entry->closed_guard;
       if (closed_on_entry) {
-        Need(entry->catcher && entry->original.pending.kind == PendingCompletionKind::kThrow, Error::kActivation);
+        Need(ClosedReturn(*entry) ||
+            (entry->catcher && entry->original.pending.kind == PendingCompletionKind::kThrow), Error::kActivation);
         if (!contains(closed, entry->protocol.value)) closed = add(closed, entry->protocol.value);
       }
     }
@@ -249,8 +255,10 @@ void Qualify(CompletionPorts& out, std::size_t protocols, RelayGraph& relay, Quo
     const auto& entry = out.entries[e];
     if (entry.disposition == CompletionPortDisposition::kAction)
       out.roots[e] = state(CompletionEntryIndex{e}, 0);
-    else if (entry.disposition == CompletionPortDisposition::kClosedThrow) {
-      Need(entry.original.pending.kind == PendingCompletionKind::kThrow, Error::kPayload);
+    else if (entry.disposition == CompletionPortDisposition::kClosedThrow ||
+        entry.disposition == CompletionPortDisposition::kClosedReturn) {
+      Need(entry.disposition == CompletionPortDisposition::kClosedReturn ? ClosedReturn(entry) :
+          entry.closed_guard && entry.original.pending.kind == PendingCompletionKind::kThrow, Error::kPayload);
       out.roots[e] = state(CompletionEntryIndex{e}, add(0, entry.protocol.value));
     }
   }
@@ -275,7 +283,9 @@ void Qualify(CompletionPorts& out, std::size_t protocols, RelayGraph& relay, Quo
     const auto index = std::get<CompletionEntryIndex>(route.position).value;
     const auto& entry=out.entries[index];
     const auto closed=route.executes?add(route.closed,entry.protocol.value):route.closed;
-    Need(route.executes || entry.original.pending.kind==PendingCompletionKind::kThrow,Error::kActivation);
+    const bool closed_return = !route.executes && ClosedReturn(entry);
+    Need(route.executes || closed_return || entry.original.pending.kind == PendingCompletionKind::kThrow,
+        Error::kActivation);
     for(auto p=out.first_exit[index];p<out.first_exit[index+1];++p) {
       q.Step();const auto& exit=out.exits[p];const auto& outcome=exit.original.outcome;
       const bool bypass=outcome.BypassesGuard();
@@ -283,6 +293,9 @@ void Qualify(CompletionPorts& out, std::size_t protocols, RelayGraph& relay, Quo
           Error::kActivation);
       if(bypass==route.executes)continue;
       if(bypass)Need(exit.original.pending==entry.original.pending,Error::kActivation);
+      if (closed_return)
+        Need(!exit.next_entry && std::holds_alternative<CompletionCaller>(exit.original.pending.target),
+            Error::kActivation);
       std::optional<std::uint32_t> next;
       if(exit.next_entry)next=state(CompletionEntryIndex{*exit.next_entry},closed);
       else if (const auto block = relay.Catch(exit)) next = state(*block, closed);
@@ -554,6 +567,8 @@ CompletionPorts Project(const abc::MethodBody& body, abc::ProfileId profile,
     } else if (out.entries[e].disposition != CompletionPortDisposition::kClosedThrow &&
         relay.OnlyContinuation(static_cast<std::uint32_t>(e))) {
       out.entries[e].disposition = CompletionPortDisposition::kContinuation;
+    } else if (ClosedReturn(out.entries[e])) {
+      out.entries[e].disposition = CompletionPortDisposition::kClosedReturn;
     }
   }
   std::vector<std::tuple<OpId,std::uint32_t,std::uint32_t>> ordinals;

@@ -918,7 +918,8 @@ struct RecoveryFlow {
   }
 };
 // Recomputed for every recovery proposal, including retained forwarded routes.
-void VerifyForOfRecovery(const FunctionTree&,RecoveryFlow&,TreeCheckBudget&);
+void VerifyForOfRecovery(const FunctionTree&,RecoveryFlow&,TreeCheckBudget&,
+    std::span<const std::optional<FlowStatementAction>> = {});
 void VerifyForInRecovery(const FunctionTree&, RecoveryFlow&, TreeCheckBudget&);
 [[nodiscard]] std::variant<TreeStorage,TreeStructureError> VerifyInitialForOfRecovery(const FunctionTree&,const OriginalFlow&,analysis::SemanticBudget = {});
 [[nodiscard]] std::variant<TreeStorage,TreeStructureError> VerifyInitialForInRecovery(

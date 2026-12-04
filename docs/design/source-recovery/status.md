@@ -5,6 +5,34 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态 ABC `3c6b0f57` · 关闭后保留原返回（2026-12-04）
+
+- SDK O0/O2 在嵌套普通 `for` 或 `while` 的提前返回后可再次发出
+  迭代器关闭模板。若 `finally` 用另一个值返回，后一个模板的 guard
+  在原入口边上读到已关闭，直接去原返回，且不会再读取或调用 `return`。
+  旧完成端口仅在异常入口消费这项事实，普通返回落到活动关闭并阻塞投影。
+- 关闭入口借原边的 SSA operand 和已有 guard 求解，完成端口仅选择
+  保留原返回值和调用方目标的 bypass。控制投影仍发出原返回。最终树
+  独立核对原 payload、返回目标和语法归属，当前发表支持处于所有原生
+  迭代器体之外的终端返回。活动关闭仍逐项比较 getter、调用、结果和
+  异常目标。没有另建图或求解器。
+- O0/O2 两种循环共四项阶段回归核对压入的关闭状态、真实返回端口、活
+  入口及伪造的 guard、返回值和执行位。Node 比较 1,344 条异步调用的
+  返回值、身份、close getter/call、错误和动作顺序。可重新获取同一迭代器
+  的两档仍拒绝。修改 O0 原边让打开状态也进入同一 guard 的反例继续拒绝。
+  SDK Previewer 另对同步同源构造各运行 40 条，原 ABC 各关闭动作最多一次。
+  [阶段和源码回归](../../../artifacts/decompile/worker-package37-closed-return-ctest/ctest.log) ·
+  [同步 Ark 轨迹](../../../artifacts/decompile/main-close-anchor-review/ark-return/)。
+- 同输入实际 8 worker 整包 4,239 条记录，状态与 20,980 个工件逐字节一致，
+  含 4,166 份完整源码。投影图 188,952、关闭入口 2,807、关闭求解 2,022
+  和完成端口求解 132，计数不变。首组导出墙钟 33.87 → 37.17 秒，
+  控制独占 CPU 2.435 → 2.460 秒，峰 RSS 472,498,176 → 482,803,712 字节。
+  原语料 `1249225/downloadResource` 仍需同一原保护范围内的可抛清理和异常
+  续接投影。迭代器体内的活动关闭、`break` 和 `continue` 保持各自的
+  原控制与标签义务。
+  [整包对照](../../../artifacts/decompile/worker-package37-closed-return-whole/compare.json) ·
+  [通用性检查](shape-restrictions-audit.md#terminal-return-with-an-already-closed-iterator-2026-12-04)。
+
 ## 仓内动态 ABC `46efcc39` · 捕获函数异常后的词法读取（2026-12-04）
 
 - `437873/CloneRecoverBase.mjs` 保持拒绝。`03117d612` 上，正式和草稿记录

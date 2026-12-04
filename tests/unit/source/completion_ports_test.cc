@@ -1,6 +1,7 @@
 #include "../../../src/source/completion_ports.h"
 #include "../../../src/source/for_of_evaluation.h"
 #include "../../../src/source/phased_body.h"
+#include "../../../src/source/phased_function_file.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -65,6 +66,71 @@ int main(int argc, char** argv) {
         if(operand.raw_bits==0)operand.raw_bits=1;else if(operand.raw_bits==1)operand.raw_bits=0;
       }
     const auto mode=argc>4?std::string_view(argv[4]):std::string_view{};
+    const auto read_in_context = [&](auto read) {
+      const auto lookup = Take<abc::MethodLookup>(abc::MethodLookup::Build(index.methods));
+      const auto roles = Take<MethodRoleIndex>(MethodRoleIndex::Build(*file, header, index, lookup));
+      const auto sites = Take<FunctionCreationSites>(FunctionCreationSites::Build(*file, header, index, lookup));
+      const auto occurrence = sites.Find(method.offset);
+      Check(occurrence.count == 1);
+      const FunctionContext owner(Take<CreationTreeContext>(CreationTreeContext::Resolve(*file,
+          header, index, lookup, roles, sites, occurrence.first, MakeRouteInputIdentity(hash, header))));
+      const auto record = std::find_if(index.records.begin(), index.records.end(),
+          [&](const auto& row) { return row.offset == method.owner_offset; });
+      Check(record != index.records.end());
+      const auto context = Take<RecordModuleContext>(ReadRecordModuleContext(*file, header, index,
+          *record, abc::FilePackaging::kMerged));
+      const PhasedModuleBinding binding{*file, header, index, context, {}};
+      return read(owner, binding);
+    };
+    if (mode == "closed-return") {
+      // Async methods must use the same normalized input as production.
+      const auto function = read_in_context([&](const FunctionContext& owner, const PhasedModuleBinding& binding) {
+        return Take<FilePhasedFunction>(FilePhasedFunction::Read(*file, header, index, owner, {}, &binding));
+      });
+      const auto& phased = function.Phases();
+      const auto view = phased.ForOfInput();
+      Check(view && view->ownership.Summary().completion_ports);
+      const auto& ports = *view->ownership.Summary().completion_ports;
+      const auto verify = [&](const CompletionPorts& changed) {
+        return VerifyCompletionPorts(view->body, header.profile, phased.Graph(), view->input, view->regions,
+            view->ownership.Keys(), view->ownership.Scan(), changed);
+      };
+      Take<std::uint64_t>(verify(ports));
+      const auto closed = std::ranges::find(ports.entries, CompletionPortDisposition::kClosedReturn,
+          &CompletionPortEntry::disposition);
+      Check(closed != ports.entries.end() && closed->closed_guard && !closed->catcher &&
+          std::holds_alternative<CompletionCaller>(closed->original.pending.target));
+      const auto index = static_cast<std::size_t>(closed - ports.entries.begin());
+      Check(ports.roots[index].has_value());
+      const auto root = *ports.roots[index];
+      const auto& route = ports.qualified[root];
+      Check(!route.executes && route.count && route.closed);
+      for (auto p = route.first; p < route.first + route.count; ++p) {
+        const auto& transition = ports.transitions[p];
+        const auto exit = transition.CloseExit();
+        Check(exit && !transition.next && ports.exits[*exit].original.outcome.BypassesGuard() &&
+            ports.exits[*exit].original.pending == closed->original.pending);
+      }
+      const auto fresh = std::ranges::find_if(ports.entries, [&](const auto& entry) {
+        const auto i = static_cast<std::size_t>(&entry - ports.entries.data());
+        return entry.protocol == closed->protocol && !entry.closed_guard && !entry.catcher &&
+            ports.roots[i] && ports.qualified[*ports.roots[i]].executes;
+      });
+      Check(fresh != ports.entries.end());
+      auto changed = ports;
+      // Another occurrence in this same protocol may still run its getter
+      // and call. Replay checks guard truth on the original entering edge.
+      changed.entries[fresh - ports.entries.begin()].closed_guard = true;
+      Check(std::get<CompletionPortFailure>(verify(changed)).kind == CompletionPortError::kEntry);
+      changed = ports;
+      changed.qualified[root].executes = true;
+      Check(std::get<CompletionPortFailure>(verify(changed)).kind == CompletionPortError::kOrder);
+      changed = ports;
+      changed.exits[*ports.transitions[route.first].CloseExit()].original.pending.payload = CompletionExceptionValue{};
+      Check(std::get<CompletionPortFailure>(verify(changed)).kind == CompletionPortError::kPayload);
+      ++count;
+      continue;
+    }
     if(mode=="split") {
       const auto branch=std::find_if(body.instructions.begin(),body.instructions.end(),[](const auto& instruction){
         const auto op=instruction.decoded.opcode;return op==abc::Opcode::kJEQZ_IMM8 || op==abc::Opcode::kJEQZ_IMM16 || op==abc::Opcode::kJNEZ_IMM8 || op==abc::Opcode::kJNEZ_IMM16;
@@ -116,20 +182,9 @@ int main(int argc, char** argv) {
     const auto keys = Take<IteratorKeys>(ResolveIteratorKeys({*file, header, index}, method.offset, graph));
     const auto scan = Take<IteratorProtocolScan>(ScanIteratorProtocols(graph, input, plan, keys));
     if (!padding && (mode.empty() || mode == "retained-cleanup")) {
-      const auto lookup = Take<abc::MethodLookup>(abc::MethodLookup::Build(index.methods));
-      const auto roles = Take<MethodRoleIndex>(MethodRoleIndex::Build(*file, header, index, lookup));
-      const auto sites = Take<FunctionCreationSites>(FunctionCreationSites::Build(*file, header, index, lookup));
-      const auto occurrence = sites.Find(method.offset);
-      Check(occurrence.count == 1);
-      const FunctionContext owner(Take<CreationTreeContext>(CreationTreeContext::Resolve(*file,
-          header, index, lookup, roles, sites, occurrence.first, MakeRouteInputIdentity(hash, header))));
-      const auto record = std::find_if(index.records.begin(), index.records.end(),
-          [&](const auto& row) { return row.offset == method.owner_offset; });
-      Check(record != index.records.end());
-      const auto context = Take<RecordModuleContext>(ReadRecordModuleContext(*file, header, index,
-          *record, abc::FilePackaging::kMerged));
-      const PhasedModuleBinding binding{*file, header, index, context, {}};
-      const auto phased = Take<PhasedBody>(PhasedBody::Build(owner, body, {}, &binding));
+      const auto phased = read_in_context([&](const FunctionContext& owner, const PhasedModuleBinding& binding) {
+        return Take<PhasedBody>(PhasedBody::Build(owner, body, {}, &binding));
+      });
       const auto certificate = phased.ForOfInput();
       Check(certificate.has_value());
       const auto& frozen = *certificate;

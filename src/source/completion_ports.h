@@ -34,7 +34,7 @@ struct CompletionProtection {
   }
 };
 enum class CompletionPortDisposition : std::uint8_t {
-  kAction, kContinuation, kExcludedComparison, kInfeasible, kClosedThrow
+  kAction, kContinuation, kExcludedComparison, kInfeasible, kClosedThrow, kClosedReturn
 };
 struct CompletionPortEntry {
   IteratorProtocolId protocol;
@@ -44,7 +44,7 @@ struct CompletionPortEntry {
   analysis::ExceptionNodeId origin;
   std::optional<analysis::ExceptionNodeId> catcher;
   CompletionPortDisposition disposition=CompletionPortDisposition::kAction;
-  // The selected raw Catch operand already closes this activation, even if
+  // The selected entry operand has already closed this activation, even if
   // the initiating completion route began after that earlier close.
   bool closed_guard = false;
   bool operator==(const CompletionPortEntry& b) const {

@@ -950,6 +950,11 @@ if(BUILD_TESTING)
     add_test(NAME completion_ports_retained_cleanup_O${optimization}_test COMMAND completion_ports_test
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/completion_ports/retained_cleanup-O${optimization}.abc
       run 0 retained-cleanup)
+    foreach(method IN ITEMS overrideFromFor overrideFromWhile)
+      add_test(NAME completion_ports_${method}_O${optimization}_test COMMAND completion_ports_test
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/completion_ports/terminal_close_return-O${optimization}.abc
+        ${method} 0 closed-return)
+    endforeach()
     foreach(method IN ITEMS forwarded forwardedBranch forwardedTwice)
       add_test(NAME completion_ports_${method}_O${optimization}_test COMMAND completion_ports_test
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/completion_ports/forwarded_close-O${optimization}.abc
