@@ -17,6 +17,25 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `92bb8aa4` · 分相判定中的嵌套调用（2026-12-05）
+
+- `2277065/ConversationModel.ets` 已完整输出 88,944 字节。方法 `2281470`
+  的外层调用在 PC 451，实参包含 PC 431 的 `Number` 调用。外层先验证
+  前缀时，内层尚未登记同一次读取，两个组都接管了 PC 391。现在使用已有的
+  调用顺序和异常状态证明暂记依赖，双方确认同一个读取、调用和执行位置后
+  一起提交。
+  [单条完成状态](../../../artifacts/decompile/main-conversation-recovery-final/record/manifest.json) ·
+  [前后求值证据](../../../artifacts/decompile/main-conversation-enclosure-probe/record.log) ·
+  [位置核对](../../../artifacts/decompile/main-conversation-recovery-final/positions.json)
+- SDK O0/O2 覆盖 catch 读取可变局部状态、读取刚创建的实例，以及不观察
+  局部状态的对照。864 组行为对照核对读取和调用顺序、接收者、短路、
+  类型转换与异常状态。五项定向测试通过。原来完整的两份
+  编译对照通过 8 worker 导出，20 份制品逐字节一致。
+  [基线拒绝](../../../artifacts/decompile/main-conversation-regression-probe/baseline.log) ·
+  [CTest](../../../artifacts/decompile/main-conversation-recovery-final/ctest.log) ·
+  [制品对照](../../../artifacts/decompile/main-conversation-recovery-final/verification.json) ·
+  [适用边界](shape-restrictions-audit.md#分相判定中的嵌套调用2026-12-05)
+
 ## 仓内动态 ABC `92bb8aa4` · 分相选区拒绝后的实际工作量（2026-12-05）
 
 - `2277065/ConversationModel.ets` 的方法 `2281470` 在备选求值方案中，
@@ -28,8 +47,8 @@
   [剩余额度](../../../artifacts/decompile/main-conversation-model-quota-probe/quota.log)
 - 发布使用的工作量已经由同一计数器记录，现将其按实际工作报告给调用方。
   三项定向测试通过。普通、带 catch、带 await、带嵌套 catch 的近邻在
-  O0/O2 均完整。目标仍被拒绝，现能定位到 PC 297 的调用引用所有权。
-  是否可以共用内层调用已经证明的成员读取及求值顺序，仍需验证。
+  O0/O2 均完整。此时目标的下一处拒绝可定位到 PC 297 的调用引用所有权，
+  后续恢复记录于上节。
   [修复前](../../../artifacts/decompile/main-conversation-model-current/record/manifest.json) ·
   [修复后](../../../artifacts/decompile/main-conversation-model-exact-work/record/manifest.json) ·
   [CTest](../../../artifacts/decompile/main-conversation-model-neighbors/ctest.log) ·

@@ -187,6 +187,10 @@ class OperandSelections {
     std::optional<WorkBlockId> join;
     Kind kind;
   };
+  struct InlineReferences {
+    std::span<const std::optional<std::size_t>> groups;
+    std::vector<PhaseCallReference> used;
+  };
   class LaterSelections {
    public:
     using Kind = LaterSelectionStep::Kind;
@@ -260,6 +264,7 @@ class OperandSelections {
   };
   struct GroupDependencies {
     struct Dependent { std::size_t group; std::optional<std::size_t> next; };
+    struct InlineExecution { std::size_t prerequisite, dependent; PhaseCallReference reference; };
     GroupDependencies(std::size_t groups, TreeCheckBudget& budget)
         : budget(budget) {
       budget.Step(groups);
@@ -271,8 +276,19 @@ class OperandSelections {
       edges.push_back({dependent, heads[prerequisite]});
       heads[prerequisite] = edges.size() - 1;
     }
+    void DeferInline(std::size_t prerequisite, std::size_t dependent, PhaseCallReference reference) {
+      if (inline_executions.size() == inline_executions.capacity()) {
+        const auto previous = inline_executions.capacity();
+        auto available = budget.Remaining().bytes;
+        RequireTree(GrowSyntax(inline_executions, 1, available), TreeStructureError::kResourceLimit);
+        budget.Admit(inline_executions.capacity(), sizeof(InlineExecution));
+        budget.Release(previous * sizeof(InlineExecution));
+      }
+      inline_executions.push_back({prerequisite, dependent, reference});
+    }
     std::vector<std::optional<std::size_t>> heads;
     std::vector<Dependent> edges;
+    std::vector<InlineExecution> inline_executions;
     TreeCheckBudget& budget;
   };
   bool ReferenceReceiver(const OperandUse& use, ValueId receiver,
@@ -757,7 +773,7 @@ class OperandSelections {
     budget_.Array(nested, regions.size());
     GroupDependencies dependencies(groups.size(), budget_);
     std::optional<LaterSelections> later(std::in_place, groups, region_index, budget_);
-    std::vector<OpId> inline_calls;
+    InlineReferences inline_calls{calls, {}};
     // Resolve actual source dependencies from the outside inward. A child's
     // pure syntax consumer cannot supply a throw dispatch: only a successfully
     // checked enclosing selection or the original inline root supplies its
@@ -808,7 +824,7 @@ class OperandSelections {
         const auto previous_input = i == first ? std::nullopt : std::optional{operands[i - 1].input};
         const auto argument = i == first && !calls.empty() && !calls[execution->value]
             ? AssignedArgument(operands[i].consumer, *execution) : std::nullopt;
-        inline_calls.clear();
+        inline_calls.used.clear();
         // Additional callee forms close a missing outer Reference. An
         // already complete statement schedule keeps its original placement.
         const auto outer_property = arguments ? arguments->PendingMemberProperty(
@@ -816,10 +832,17 @@ class OperandSelections {
         auto entry = Check(region, operands[i], previous, *execution, previous_input, argument, prefix_dispatch,
                            inline_calls, outer_property);
         if (!entry) { complete = false; break; }
-        for (const auto call : inline_calls) {
+        for (const auto& reference : inline_calls.used) {
           budget_.Step();
+          const auto call = reference.call;
           const auto prerequisite = calls.empty() ? std::nullopt : calls[call.value];
-          if (!prerequisite || groups[*prerequisite].execution != roots_[call.value]) { complete = false; break; }
+          if (!prerequisite) { complete = false; break; }
+          const auto placed = groups[*prerequisite].execution;
+          if (placed && CompletedReference(reference.callee) == call) {
+            if (placed != roots_[call.value]) { complete = false; break; }
+          } else {
+            dependencies.DeferInline(*prerequisite, group_index, reference);
+          }
           dependencies.Add(*prerequisite, group_index);
         }
         if (!complete) break;
@@ -1113,6 +1136,24 @@ class OperandSelections {
       }
     }
     if (mode == Mode::kDiscover) CloseIndexedFields(regions, operands, groups, add);
+    // A predicate may need an inline Reference before the enclosing selection
+    // has established that Reference's execution root. Check both plans as
+    // one dependency family, using the original inline occurrence.
+    for (const auto& use : dependencies.inline_executions) {
+      budget_.Step();
+      const auto call = use.reference.call;
+      const auto& prerequisite = groups[use.prerequisite];
+      // A child call in the enclosing predicate can use that group's source
+      // execution root. Prefix already reached the exact original inline
+      // root on the unique path before the predicate; this does not relocate
+      // the invocation or its Reference to the outer call's operand slot.
+      const bool same_enclosure = prerequisite.parent == use.dependent &&
+          prerequisite.execution && prerequisite.execution == groups[use.dependent].execution;
+      if ((!same_enclosure && prerequisite.execution != roots_[call.value]) ||
+          calls[call.value] != use.prerequisite ||
+          CompletedReference(use.reference.callee) != call)
+        closed[use.dependent] = 0;
+    }
     std::size_t read = 0, write = 0;
     for (std::size_t i = 0; i < closed.size(); ++i) {
       budget_.Step(); if (!closed[i]) queue[write++] = i;
@@ -1232,7 +1273,7 @@ class OperandSelections {
   };
   std::optional<CallPrefixProof> CallPrefix(const SelectionRegion& region, OpId consumer, UseId input,
       std::optional<WorkBlockId> previous, std::optional<UseId> previous_input, OpId execution,
-      bool allow_separate_stages, std::vector<OpId>& inline_calls,
+      bool allow_separate_stages, InlineReferences& inline_calls,
       const OperandSelection* staged_operand = nullptr, bool nested_reference = false) {
     const auto& invoke = graph_.ops[consumer.value];
     const auto& operation = std::get<ValueInvoke>(invoke.operation);
@@ -1313,7 +1354,7 @@ class OperandSelections {
   }
   std::optional<PhaseSelectionOperand> Check(const SelectionRegion& region, const OperandSelection& selected_operand,
       std::optional<WorkBlockId> previous, OpId execution, std::optional<UseId> previous_input,
-      std::optional<UseId> assignment, std::optional<OpId> prefix_dispatch, std::vector<OpId>& inline_calls,
+      std::optional<UseId> assignment, std::optional<OpId> prefix_dispatch, InlineReferences& inline_calls,
       std::optional<OpId> outer_property) {
     const auto consumer = selected_operand.consumer;
     const auto input = selected_operand.input;
@@ -1355,7 +1396,7 @@ class OperandSelections {
     }
     std::size_t prefix_count = 0;
     if (!reference) {
-      inline_calls.clear();
+      inline_calls.used.clear();
       operands_.clear();
       // Eager consumers need no synthetic callee. Reuse the ordered prefix
       // proof when a sibling gap includes earlier inputs or a nested test.
@@ -2602,8 +2643,23 @@ class OperandSelections {
         IsInitializedCellGuard(graph_, *plan_.cells, id);
   }
   std::optional<CompletedCall> ReferenceCommit(OpId callee, OpId outer, WorkBlockId end,
-      std::optional<EvaluationKind> expected) {
-    const auto completed = CompletedReference(callee);
+      std::optional<EvaluationKind> expected,
+      std::span<const std::optional<std::size_t>> pending = {}) {
+    auto completed = CompletedReference(callee);
+    if (!completed && !pending.empty()) {
+      // The group is only a dependency candidate until its own prefix check
+      // publishes this same callee use. Reuse the original availability and
+      // catch checks below to walk past its inline call on that premise.
+      const auto result = graph_.ops[callee.value].result;
+      const auto input = result ? UniqueUse(*result) : std::nullopt;
+      if (input) {
+        const auto& use = graph_.uses[input->value];
+        const auto* call = std::get_if<OpId>(&use.owner);
+        if (call && use.role == OperandRole::kCallee && pending[call->value] &&
+            BeforeLogicalFusion(graph_, plan_, call->value).kind == EvaluationKind::kInline)
+          completed = *call;
+      }
+    }
     if (!completed) return {};
     const auto call = *completed;
     const auto& inner = graph_.ops[call.value];
@@ -2626,7 +2682,7 @@ class OperandSelections {
   bool Prefix(WorkBlockId at, WorkBlockId end, OpId call, OpId branch, std::size_t& count, bool join_entry = false,
       std::optional<UseId> limit = {}, std::optional<UseId> previous_input = {},
       std::optional<OpId> exception_owner = {}, std::optional<std::size_t> sibling_predicates = {},
-      const OperandSelection* staged_operand = nullptr, std::vector<OpId>* inline_calls = nullptr) {
+      const OperandSelection* staged_operand = nullptr, InlineReferences* inline_calls = nullptr) {
     const auto dispatch = exception_owner.value_or(call);
     // Use IDs are ordered within an individual consumer. Siblings in the
     // selected operation occupy the enclosing argument's position first.
@@ -2817,7 +2873,8 @@ class OperandSelections {
           }
         }
         const auto expected = inline_calls ? std::nullopt : std::optional{EvaluationKind::kRoot};
-        if (const auto inner = ReferenceCommit(id, call, end, expected)) {
+        const auto pending = inline_calls ? inline_calls->groups : std::span<const std::optional<std::size_t>>{};
+        if (const auto inner = ReferenceCommit(id, call, end, expected, pending)) {
           if (inner->placement == EvaluationKind::kInline) {
             // The enclosing eager expression owns the invocation. Replay its
             // proven Reference interval, then reach that expression's root
@@ -2826,7 +2883,7 @@ class OperandSelections {
             if (root == inner->call || (inline_root && inline_root != root) ||
                 !corridors_.SameCatch(inner->call, dispatch)) return Refuse(call, CallRouteGate::kPrefixEvent, id);
             inline_root = root;
-            inline_calls->push_back(inner->call);
+            inline_calls->used.push_back({id, inner->call});
             completed_argument = inner->commit;
             break;
           }

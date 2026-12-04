@@ -1,5 +1,33 @@
 # 按用户要求进行的恢复条件审计
 
+## 分相判定中的嵌套调用（2026-12-05）
+
+1. **共因。** `ConversationModel.ets/2281470` 在分相求值的备选计划中，
+   外层前缀和内层调用都认领 PC 391 的同一次读取。外层必须先提供所属
+   执行位置，内层完成后才能确认使用。旧前缀只能查询已登记的调用，
+   因此把内层的读取列作独立前缀。SDK 的异步函数与类方法在 catch
+   观察局部值或接收者时，于 O0/O2 复现调用引用拒绝。
+   [原始所有者](../../../artifacts/decompile/main-conversation-model-prefix-owners/owners.log) ·
+   [基线变体](../../../artifacts/decompile/main-conversation-model-catch-neighbors/summary.json)
+2. **近邻。** 独立夹具令参数 getter 更换后续的转换函数和 setter，并在
+   构造、成员读取、实参读取、转换、比较和调用逐点抛出。对照核对
+   接收者、确切求值顺序、空值路径与 catch 读取到的状态。catch
+   不观察局部状态的原有可恢复路径继续通过。
+   [行为用例](../../../tests/integration/phased_predicate_reference.mjs) ·
+   [验收日志](../../../artifacts/decompile/main-conversation-recovery-final/ctest.log)
+3. **适用条件。** 只有唯一 callee 使用落在已有的调用分组且原调用为
+   内联时，未完成的分组才能供前缀暂用。原有前缀校验仍证明该调用的
+   成功完成点、可用性、同一异常状态和原内联根的到达。闭合时必须由
+   指定分组实际发布这次读取和调用，执行位置与原内联根一致，或由
+   直接包住该判定的分组承载。缺任一证明时，该依赖不能发布。
+   本轮验证了单层判定借用内层调用，跨多层分组借用同一调用仍待验证。
+4. **所有者。** `ReferenceCommit` 继续承担调用的顺序和异常检查。
+   `OperandSelections` 沿用已有分组索引与依赖闭合，只为尚未完成的
+   调用依赖保留其确切读取位置。构造和独立验证重放同一机制。
+   没有新增控制图、邻接表、求解或按路径重建。真实记录中从成员读取
+   到实参、比较和调用的字节码位置均可核对。
+   [字节码位置](../../../artifacts/decompile/main-conversation-recovery-final/positions.json)
+
 ## switch 判定与分支落入各自的边赋值（2026-12-05）
 
 1. **共因。** `protobuf.mjs/2222471` 在树构建首次拒绝匹配边 49。

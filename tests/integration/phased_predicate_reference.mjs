@@ -1,0 +1,144 @@
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {dirname, join} from 'node:path';
+import {pathToFileURL} from 'node:url';
+
+const [engine, compiler] = process.argv.slice(2);
+function source(variant) {
+    const method = variant === 'catchReceiver';
+    const start = method ? 'export class Runner { async run(hooks, arg) {'
+        : 'export async function run(hooks, arg) {';
+    const construct = method ? 'const feed = state = new hooks.Feed();'
+        : 'const feed = new hooks.Feed(); state = 1;';
+    const advance = method ? '' : 'state++;';
+    const caught = variant === 'ignoreCatchState' ? 'error' : 'state, error';
+    return `${start}
+        let state = hooks.empty;
+        try {
+            const limit = await hooks.wait(Boolean(arg));
+            ${construct}
+            feed.get().set('first', String(arg?.first));
+            ${advance}
+            feed.get().set('second', String(arg?.second));
+            ${advance}
+            feed.get().set('third', limit > String(arg?.third) ? limit : 0);
+            return feed;
+        } catch (error) {
+            return hooks.log(${caught});
+        }
+    }${method ? '}' : ''}`;
+}
+
+async function observe(module, argument, bound, failure, rejectAwait) {
+    const events = [];
+    const fault = Symbol('operation failed');
+    const empty = Symbol('before construction');
+    let receiver, writes = 0, converter = 0;
+    const track = (...event) => {
+        events.push(event);
+        if (events.length === failure) throw fault;
+    };
+    const limit = {valueOf() { track('compare'); return bound; }};
+    const hooks = {
+        get empty() { track('read initial state'); return empty; },
+        async wait(value) {
+            assert.equal(this, hooks);
+            track('wait', value);
+            if (rejectAwait) throw fault;
+            return limit;
+        },
+        get Feed() {
+            track('read constructor');
+            return class Feed {
+                constructor() { receiver = this; track('construct'); }
+                get() { assert.equal(this, receiver); track('get receiver'); return this; }
+                get set() {
+                    const version = writes;
+                    track('read setter', version);
+                    return function (key, value) {
+                        assert.equal(this, receiver);
+                        track('call setter', version, key, value === limit ? 'limit' : value);
+                    };
+                }
+            };
+        },
+        log(...values) {
+            assert.equal(this, hooks);
+            assert.equal(values.pop(), fault);
+            track('catch', ...values.map(value => value === receiver ? 'receiver' : value === empty ? 'initial' : value));
+            return 'handled';
+        },
+    };
+    const input = argument === 'present' ? {} : argument === 'null' ? null : undefined;
+    if (input) {
+        for (const [index, key] of ['first', 'second', 'third'].entries()) {
+            Object.defineProperty(input, key, {get() {
+                track('read optional argument', key);
+                writes++;
+                converter++;
+                return {[Symbol.toPrimitive](hint) { track('convert input', key, hint); return index + 4; }};
+            }});
+        }
+    }
+    const original = Object.getOwnPropertyDescriptor(globalThis, 'String');
+    Object.defineProperty(globalThis, 'String', {configurable: true, get() {
+        const version = converter;
+        track('read converter', version);
+        return function (value) {
+            assert.equal(this, undefined);
+            track('call converter', version);
+            return original.value(value);
+        };
+    }});
+    try {
+        const result = module.Runner ? await new module.Runner().run(hooks, input) : await module.run(hooks, input);
+        return {events, result: result === receiver ? 'receiver' : result};
+    } catch (error) {
+        assert.equal(error, fault);
+        return {events, result: 'threw'};
+    } finally {
+        Object.defineProperty(globalThis, 'String', original);
+    }
+}
+
+const scratch = mkdtempSync(join(tmpdir(), 'abcd-phased-predicate-reference-'));
+const compiled = mkdtempSync(join(dirname(engine), 'phased-predicate-reference-'));
+try {
+    let scenarios = 0;
+    for (const variant of ['catchLocal', 'catchReceiver', 'ignoreCatchState']) {
+        const code = source(variant);
+        const original = await import('data:text/javascript,' + encodeURIComponent(code));
+        const input = join(compiled, variant + '.js');
+        writeFileSync(input, code);
+        for (const level of [0, 2]) {
+            const destination = join(scratch, variant + '-O' + level);
+            const abc = join(compiled, variant + '-O' + level + '.abc');
+            execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=14',
+                `--opt-level=${level}`, `--output=${abc}`, input]);
+            execFileSync(engine, [abc, destination, '--debug-artifacts', '--workers', '8']);
+            const {records} = JSON.parse(readFileSync(join(destination, 'manifest.json'), 'utf8'));
+            const record = records.find(row => row.source_status !== 2);
+            assert.ok(record?.source_complete, `${variant}/O${level}: ${JSON.stringify(record?.source_failure)}`);
+            const recovered = await import(pathToFileURL(join(destination, record.source)));
+            for (const argument of ['present', 'null', 'undefined']) for (const bound of [2, 8]) {
+                const normal = await observe(original, argument, bound, 0, false);
+                assert.equal(normal.result, 'receiver');
+                for (let failure = 0; failure <= normal.events.length; ++failure) {
+                    const expected = await observe(original, argument, bound, failure, false);
+                    assert.deepEqual(await observe(recovered, argument, bound, failure, false), expected);
+                    ++scenarios;
+                }
+                const rejected = await observe(original, argument, bound, 0, true);
+                assert.equal(rejected.result, 'handled');
+                assert.deepEqual(await observe(recovered, argument, bound, 0, true), rejected);
+                ++scenarios;
+            }
+        }
+    }
+    console.log(`${scenarios} phased predicate Reference traces`);
+} finally {
+    rmSync(compiled, {recursive: true, force: true});
+    rmSync(scratch, {recursive: true, force: true});
+}
