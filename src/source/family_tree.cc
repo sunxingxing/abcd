@@ -1965,10 +1965,9 @@ class FamilyTrees {
       const auto length = i == 0 ? root->Length() : member.context->Length();
       const auto& frame = i == 0 ? root->Frame() : member.context->Frame();
       if (const auto* phase = member.function.Phase()) {
-        if (phase->ParameterDefaults()) {
-          Step(Take<std::uint64_t, PhasedParameterError>(VerifyPhasedParameterDefaults(
-              phase->ParameterDefaults()->Original(), phase->ParameterDefaults()->Body(),
-              frame, phase->ParameterDefaults()->Evidence(), left_)));
+        if (const auto& defaults = phase->ParameterDefaults()) {
+          Require(defaults->Frame() == frame && defaults->Evidence().length == length,
+                  FamilyTreeError::kContext);
         }
         timing.Finish();
         continue;

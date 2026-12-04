@@ -8,9 +8,9 @@ import {pathToFileURL} from 'node:url';
 const [engine, compiler, disassembler] = process.argv.slice(2);
 const directory = mkdtempSync(join(tmpdir(), 'abcd-caller-crossing-'));
 
-function body(asynchronous, completion, outer = false) {
+function body(asynchronous, completion, outer = false, defaultLimit = false) {
   const wait = asynchronous ? 'await ' : '';
-  return `export ${asynchronous ? 'async ' : ''}function run(limit, register, fetch, onError, store) {
+  return `export ${asynchronous ? 'async ' : ''}function run(${defaultLimit ? 'limit = 5' : 'limit'}, register, fetch, onError, store) {
   const output = [];
   let position = 0, size = 1;
   ${outer ? 'try {' : ''}
@@ -161,16 +161,17 @@ async function observe(run, limit, cutoff, fault) {
 
 try {
   let comparisons = 0, protectedRejections = 0;
-  for (const [variant, asynchronous, completion, levels] of [
+  for (const [variant, asynchronous, completion, levels, defaultLimit] of [
     ['break-sync', false, 'break', [0, 2]],
     ['break-async', true, 'break', [0, 2]],
+    ['break-async-default', true, 'break', [0, 2], true],
     ['continue-async', true, 'continue', [0, 2]],
     ['return-async', true, 'return output', [0, 2]],
     ['masked-handler', true, 'break', [2]],
     ['observable-cleanup', false, 'break', [2]],
   ]) {
     const masked = variant === 'masked-handler';
-    const text = body(asynchronous, completion, masked);
+    const text = body(asynchronous, completion, masked, defaultLimit);
     const expected = (await import('data:text/javascript;base64,' + Buffer.from(text).toString('base64'))).run;
     const source = join(directory, variant + '.js');
     writeFileSync(source, text);
@@ -195,12 +196,13 @@ try {
       const actual = (await import(pathToFileURL(join(base, record.source)))).run;
       const faults = ['none', 'register', 'fetch', 'handler', 'value', 'store'];
       if (asynchronous) faults.push('rejection', 'handler-reject');
-      for (const limit of [0, 2, 5]) for (const cutoff of [0, 2, 5]) for (const fault of faults) {
+      const limits = defaultLimit ? [undefined, 0, 2, 5] : [0, 2, 5];
+      for (const argument of limits) for (const cutoff of [0, 2, 5]) for (const fault of faults) {
         // Continuing on an empty page requires another iteration but no
         // cursor change. That loop is intentionally unbounded in the input.
-        if (completion === 'continue' && cutoff < limit) continue;
-        assert.deepEqual(await observe(actual, limit, cutoff, fault),
-          await observe(expected, limit, cutoff, fault), `${variant}/${level}/${limit}/${cutoff}/${fault}`);
+        if (completion === 'continue' && cutoff < argument) continue;
+        assert.deepEqual(await observe(actual, argument, cutoff, fault),
+          await observe(expected, argument, cutoff, fault), `${variant}/${level}/${argument}/${cutoff}/${fault}`);
         ++comparisons;
       }
     }

@@ -143,7 +143,10 @@ void Require(bool ok, Error error) { if (!ok) throw PhasedFileFailure{error}; }
 template<class T, class... E> T Take(std::variant<T, E...> result) {
   if (auto* value = std::get_if<T>(&result)) return std::move(*value);
   std::visit([](const auto& error) {
-    if constexpr (!std::is_same_v<T, std::decay_t<decltype(error)>>) throw PhasedFileFailure{error};
+    using Result = std::decay_t<decltype(error)>;
+    if constexpr (!std::is_same_v<T, Result> &&
+                  !std::is_same_v<std::shared_ptr<PhasedParameterPrelude>, Result>)
+      throw PhasedFileFailure{error};
   }, result);
   throw PhasedFileFailure{Error::kIdentity};
 }
@@ -374,14 +377,14 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     // File families retain the same Language-write premise in Locals below;
     // VerifyFamilyWrites must discharge every descendant store. The lower-level
     // standalone builder keeps Unknown, and no cell read becomes a snapshot.
-    const auto build_phases = [&](bool allow_caller_cleanup) {
+    const auto build_phases = [&](bool allow_caller_cleanup, bool prepare_parameter_prelude = false) {
       return PhasedBody::Build(context, body, left, modules,
           mode == InputCaptureMode::kConditional ? analysis::CapturedValues::kLanguage : analysis::CapturedValues::kReject,
           analysis::ClosureWrites::kLanguage, awaits, source_pcs, yields, initialized, &entry_modules, patterns,
           carry, iterator_surface, lexical_bindings, slot_count, entry_frames, generator_method_entry,
-          private_fields, allow_caller_cleanup);
+          private_fields, allow_caller_cleanup, prepare_parameter_prelude);
     };
-    auto analyzed = build_phases(true);
+    auto analyzed = build_phases(true, true);
     if (const auto* failure = std::get_if<PhasedControlFailure>(&analyzed);
         failure && failure->caller_cleanup_work) {
       concurrent_projection = false;
@@ -422,6 +425,17 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
       }
       analyzed = build_phases(false);
     }
+    std::shared_ptr<const PhasedParameterDefaults> parameter_defaults;
+    if (auto* prelude = std::get_if<std::shared_ptr<PhasedParameterPrelude>>(&analyzed)) {
+      concurrent_projection = false;
+      admit((*prelude)->AllocatedBytes()); step((*prelude)->Work());
+      parameter_defaults = Take<std::shared_ptr<const PhasedParameterDefaults>>(
+          PhasedParameterDefaults::Build(std::move(*prelude), std::move(body), frame, left));
+      admit(parameter_defaults->AllocatedBytes()); step(parameter_defaults->Work());
+      auto residual = Take<PhasedParameterResidual>(parameter_defaults->Residual(left));
+      admit(residual.allocated_bytes); step(residual.work); body = std::move(residual.body);
+      analyzed = build_phases(false);
+    }
     if (auto* failure = std::get_if<PhasedInputFailure>(&analyzed)) {
       failure->allocated_bytes += budget.bytes - left.bytes;
       failure->work += budget.work - left.work;
@@ -437,13 +451,12 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     }
     auto phases = Take<PhasedBody>(std::move(analyzed));
     admit(phases.AllocatedBytes()); step(phases.Work());
-    std::shared_ptr<const PhasedParameterDefaults> parameter_defaults;
     // An existing rest signature or invocation-forwarding call owns the
     // frame/length mismatch. Only the remaining legacy ABI route projects
     // defaults. Forwarding still needs the original slots for its proof.
     bool legacy_rest = false;
     bool forwarding_frame = false;
-    if (context.Length() < frame.parameters) for (const auto& op : phases.Graph().ops) {
+    if (!parameter_defaults && context.Length() < frame.parameters) for (const auto& op : phases.Graph().ops) {
       step(1);
       if (op.life != analysis::ValueLife::kLive) continue;
       if (const auto* rest = std::get_if<analysis::ValueRestArguments>(&op.operation))
@@ -455,7 +468,7 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     }
     // These discovery flags grant no rest syntax or permission to suppress
     // the signature, operand, or ABI verification.
-    if (context.Length() < frame.parameters && !legacy_rest && !forwarding_frame) {
+    if (!parameter_defaults && context.Length() < frame.parameters && !legacy_rest && !forwarding_frame) {
       concurrent_projection = false;
       // Decode and normalization prepaid all three current body arenas.
       const auto supplied_body = body.instructions.capacity() * sizeof(abc::BodyInstruction) +

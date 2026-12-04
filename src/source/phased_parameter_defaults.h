@@ -54,15 +54,54 @@ struct PhasedParameterCertificate {
   std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;
 };
+// The prefix needs the original imported values, cell identities and
+// protection layout. Executable control is available to legacy callers only.
+struct PhasedParameterSource {
+  const RouteInputIdentity& Identity() const { return identity; }
+  abc::EntityOffset Target() const { return method; }
+  const analysis::ValueProgram& Graph() const { return graph; }
+  const CellPlan* Cells() const { return cells; }
+
+  const RouteInputIdentity& identity;
+  abc::EntityOffset method;
+  const analysis::ValueProgram& graph;
+  analysis::PhasedValueInput input;
+  const ExceptionPlan& regions;
+  const CellPlan* cells;
+  const ExceptionControl* control = nullptr;
+  const VerifiedProtocolRegionOwnership* protocols = nullptr;
+};
+
+class PhasedParameterPrelude {
+ public:
+  ~PhasedParameterPrelude();
+  PhasedParameterSource Source() const;
+  std::size_t AllocatedBytes() const;
+  std::uint64_t Work() const;
+
+ private:
+  friend class PhasedBody;
+  friend class PhasedParameterDefaults;
+  PhasedParameterPrelude(std::unique_ptr<const PhasedBody::Storage>,
+                         const abc::MethodBody&, PhasedParameterCertificate);
+  bool Matches(const abc::MethodBody&, const abc::FrameLayout&) const;
+
+  std::unique_ptr<const PhasedBody::Storage> storage_;
+  std::span<const abc::BodyInstruction> instructions_;
+  std::span<const abc::TryRegion> tries_;
+  std::span<const abc::CatchHandler> handlers_;
+  PhasedParameterCertificate certificate_;
+};
+
 std::variant<PhasedParameterCertificate, PhasedParameterError>
-ProvePhasedParameterDefaults(const PhasedBody&, const abc::MethodBody&,
+ProvePhasedParameterDefaults(const PhasedParameterSource&, const abc::MethodBody&,
                              const abc::FrameLayout&, std::uint32_t length,
                              analysis::SemanticBudget = {});
 std::variant<std::uint64_t, PhasedParameterError> VerifyPhasedParameterDefaults(
-    const PhasedBody&, const abc::MethodBody&, const abc::FrameLayout&,
+    const PhasedParameterSource&, const abc::MethodBody&, const abc::FrameLayout&,
     const PhasedParameterCertificate&, analysis::SemanticBudget = {});
 // Native initialized formals are the residual's entry contract. The original
-// phase input remains owned here, independently replayable by every verifier.
+// phase input remains owned by the verified, immutable signature certificate.
 // Only decisions change; instruction IDs, byte offsets and catch ports do not.
 struct PhasedParameterResidual {
   abc::MethodBody body;
@@ -72,7 +111,7 @@ struct PhasedParameterResidual {
 class PhasedParameterDefaults {
  public:
   const PhasedParameterCertificate& Evidence() const { return evidence_; }
-  const PhasedBody& Original() const { return original_; }
+  PhasedParameterSource Original() const;
   const abc::MethodBody& Body() const;
   const abc::FrameLayout& Frame() const { return frame_; }
   std::span<const SignatureConstant> SignatureConstants() const { return strings_; }
@@ -89,15 +128,24 @@ class PhasedParameterDefaults {
                       PhasedParameterError>
   Build(PhasedBody, abc::MethodBody, const abc::FrameLayout&, std::uint32_t,
         analysis::SemanticBudget = {});
+  static std::variant<std::shared_ptr<const PhasedParameterDefaults>,
+                      PhasedParameterError>
+  Build(std::shared_ptr<PhasedParameterPrelude>, abc::MethodBody,
+        const abc::FrameLayout&, analysis::SemanticBudget);
+  using OriginalInput = std::variant<PhasedBody, std::shared_ptr<const PhasedParameterPrelude>>;
+  static std::variant<std::shared_ptr<const PhasedParameterDefaults>,
+                      PhasedParameterError>
+  Seal(OriginalInput, std::optional<abc::MethodBody>, const abc::FrameLayout&,
+       PhasedParameterCertificate, analysis::SemanticBudget);
 
-  PhasedParameterDefaults(PhasedBody p, std::optional<abc::MethodBody> b,
+  PhasedParameterDefaults(OriginalInput p, std::optional<abc::MethodBody> b,
                           abc::FrameLayout f,
                           PhasedParameterCertificate c)
       : original_(std::move(p)),
         body_(std::move(b)),
         frame_(f),
         evidence_(std::move(c)) {}
-  PhasedBody original_;
+  OriginalInput original_;
   std::optional<abc::MethodBody> body_;
   abc::FrameLayout frame_;
   PhasedParameterCertificate evidence_;

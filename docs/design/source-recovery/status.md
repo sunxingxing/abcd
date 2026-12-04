@@ -15,6 +15,40 @@
 - 外部输入保持只读。此次复用清单的格式判断，只校验内容身份，未重新运行源码导出。
   动态 record 的状态仍以各次指定引擎和样本范围的对照为准。
 
+## 分相默认参数的原始准备边界（2026-12-04）
+
+- `getPhotoAlbums` 含两个由原始参数前缀初始化的默认参数。旧路在移走前缀前
+  先对整个原始方法构造关闭端口与源码控制，随后又在参数决定改写后的残余函数构造。
+  现在原始已验证的 phase、SSA、异常布局和单元信息供前缀读取，
+  前缀成立后把原始输入和证书作为单独类型交给文件读取器。
+  可执行残余独立构造并验证关闭和控制，后续树仍验证签名和原始到残余的对应关系。
+- 前缀结果只可绑定原始解码体和帧。文件读取器把同一批指令、保护区和处理器
+  的存储移入不可变证书所有者。原始可恢复前缀无进入用户 catch 的异常端口，
+  不能证明默认值、需要保留帧语法或存在待处理的输入差异时沿原路。
+  原始 caller-cleanup 路由在异常布局失败时先决定，前缀仅在布局成功后可用。
+- [阶段和制品对照](../../../artifacts/decompile/worker-photo-access-parameter-prefix-final/summary.log)
+  中实际 8 worker 的 1,454 条状态相同，1,367 份先前完整源码、位置与元数据逐字节一致。
+  `587059` 定向方法墙钟 1.474→0.973 秒，线程 CPU 1.471→0.970 秒。
+  关闭入口 6→3、关闭求解 8→4、完成求解 4→2、控制 8→4。
+  实际整包候选峰值 RSS 501,825,536 字节。该轮
+  `587059` 在求值阶段达到 2.001 秒上限，完整导出的状态尚未在此负载下通过。
+- 7 项默认参数 CTest 覆盖普通参数与捕获、迭代器、200/201/400/800
+  规模和错误证书重放。独立 es2abc 生成的默认参数源行为回归通过，
+  caller-cleanup 对照覆盖含默认参数的恢复和可观察清理反例。
+  [默认参数源码对照](../../../artifacts/decompile/worker-photo-access-parameter-prefix-source-tests/source-test.log) ·
+  [caller-cleanup 行为对照](../../../artifacts/decompile/worker-photo-access-parameter-caller-cleanup-final/candidate.log) ·
+  [方法定向耗时](../../../artifacts/decompile/worker-photo-access-bd7586-native-prelude-identity-target/summary.log)。
+- [主线 8 项定向 CTest](../../../artifacts/decompile/main-phased-default-prelude-review/ctest.log)
+  与[独立源码行为对照](../../../artifacts/decompile/main-phased-default-prelude-review/phased-defaults-source.log)
+  通过。仓内第 34 包实际 8 worker 的 1,454 条状态一致。控制规划调用
+  38,707→38,539，关闭入口 867→836，关闭求解 637→612，完成求解 52→48。
+  `587059` 仍在 2.001 秒触发限时，唯一改变的旧源码内容为超时注释中的毫秒数。
+  [主线对照](../../../artifacts/decompile/main-phased-default-prelude-review/summary.log)。
+- 同一主线候选的 `modules.abc` 8 worker 整包 13,974 条状态一致，13,965 份
+  源码及两类位置逐字节一致。控制规划 324,541→323,990，关闭入口 8,515→8,438，
+  关闭求解 6,235→6,170，完成求解 488→476，源码投影次数一致。候选墙钟
+  58.996 秒，峰值 RSS 605,405,184 字节。
+
 ## 仓内第 34 个动态 ABC · 关闭异常续接（2026-12-04）
 
 - `585769/PhotoAccessUtil.ets` 定向完整导出，`587059/getPhotoAlbums`
@@ -108,6 +142,12 @@
   新调试字段是 `EnvironmentFlowError::kAmbiguousJoin`，原始 PC 3127，工作 PC 3034。
   [测试日志](../../../artifacts/decompile/worker-search-polymer-validation/ctest.log) ·
   [状态和文件摘要对照](../../../artifacts/decompile/worker-search-polymer-validation/comparison.json)。
+
+- 首轮数字端口候选 `964ab9562` 在仓内第 34 包实际 8 worker 使 `592014`
+  由部分转完整。整包 `modules.abc` 中 6808990、8152478、9454029、13170412、
+  13171187 的既有源码或位置发生变化，候选暂缓合入。后续核对原有可恢复路线的
+  优先级，并用这五条记录及目标记录做配对复验。
+  [候选主线对照](../../../artifacts/decompile/main-renewed-numeric-review/summary.log)。
 
 ## 并行验证的制品锁（2026-12-04）
 

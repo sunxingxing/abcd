@@ -19,6 +19,7 @@
 #include "for_of_evaluation.h"
 #include "module_aliases.h"
 #include "method_timing.h"
+#include "phased_parameter_defaults.h"
 
 namespace abcd::source {
 namespace {
@@ -568,6 +569,29 @@ std::optional<ForOfEvaluationInput> PhasedBody::ForOfInput() const {
   input.prepared_control_ = &input.control;
   return input;
 }
+PhasedParameterSource PhasedBody::ParameterSource() const {
+  return {storage_->identity, storage_->target, storage_->graph, storage_->Input(),
+      storage_->regions, Cells(), &ExceptionControlPlan(),
+      storage_->protocols ? &*storage_->protocols : nullptr};
+}
+PhasedParameterPrelude::PhasedParameterPrelude(std::unique_ptr<const PhasedBody::Storage> storage,
+    const abc::MethodBody& body, PhasedParameterCertificate certificate)
+    : storage_(std::move(storage)), instructions_(body.instructions),
+      tries_(body.tries), handlers_(body.handlers), certificate_(std::move(certificate)) {}
+PhasedParameterPrelude::~PhasedParameterPrelude() = default;
+PhasedParameterSource PhasedParameterPrelude::Source() const {
+  return {storage_->identity, storage_->target, storage_->graph, storage_->Input(),
+      storage_->regions, storage_->cells ? &*storage_->cells : nullptr};
+}
+bool PhasedParameterPrelude::Matches(const abc::MethodBody& body, const abc::FrameLayout& frame) const {
+  const auto same = [](auto input, const auto& owned) {
+    return input.data() == owned.data() && input.size() == owned.size();
+  };
+  return storage_->frame == frame && same(instructions_, body.instructions) &&
+      same(tries_, body.tries) && same(handlers_, body.handlers);
+}
+std::size_t PhasedParameterPrelude::AllocatedBytes() const { return storage_->bytes; }
+std::uint64_t PhasedParameterPrelude::Work() const { return storage_->work; }
 std::size_t PhasedBody::AllocatedBytes() const { return storage_->bytes + (continuation_ ? continuation_->bytes : 0); }
 std::uint64_t PhasedBody::Work() const { return storage_->work + (continuation_ ? continuation_->work : 0); }
 std::variant<std::uint64_t, ForOfPlacementFailure> PhasedBody::RetryIteratorContinuation(
@@ -605,7 +629,8 @@ std::variant<std::uint64_t, ForOfPlacementFailure> PhasedBody::RetryIteratorCont
   } catch (const std::length_error&) { return ForOfPlacementFailure{E::kResourceLimit, {}, {}, activation}; }
 }
 
-std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailure, PhasedModuleFailure, PhasedImportFailure, PhasedControlFailure> PhasedBody::Build(
+std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailure, PhasedModuleFailure,
+    PhasedImportFailure, PhasedControlFailure, std::shared_ptr<PhasedParameterPrelude>> PhasedBody::Build(
     const FunctionContext& context, const abc::MethodBody& body, analysis::SemanticBudget budget,
     const PhasedModuleBinding* binding, analysis::CapturedValues capture_mode,
     analysis::ClosureWrites writes, std::span<const analysis::AwaitSite> awaits,
@@ -615,7 +640,8 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
     analysis::EnvironmentCarryMode carry, IteratorSurface iterator_surface,
     LexicalBindingMode lexical_bindings, std::optional<std::uint16_t> sendable_class_slots,
     analysis::EntryFrameCount entry_frames, std::optional<abc::CodeOffset> generator_method_entry,
-    std::span<const analysis::PrivateFieldSite> private_fields, bool allow_caller_cleanup) {
+    std::span<const analysis::PrivateFieldSite> private_fields, bool allow_caller_cleanup,
+    bool prepare_parameter_prelude) {
   MethodPerformanceScope performance(MethodPhase::kPrepare);
   using namespace analysis;
   try {
@@ -1283,6 +1309,63 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
       quota.Admit(regions.allocated_bytes); quota.Step(regions.work);
       std::optional<VerifiedProtocolRegionOwnership> protocols;
       std::shared_ptr<ForOfEvaluationPlan> checked_iteration;
+      const auto publish_storage = [&](ExceptionControl control, ReceiverUses receiver_uses,
+          std::optional<abc::MethodBody> protocol_body,
+          std::shared_ptr<const PhasedOmissionRefusal> omission_refusal) {
+        return std::make_unique<Storage>(Storage{context.Identity(),
+                                              context.Target(),
+                                              frame,
+                                              std::move(flow_owner),
+                                              std::move(ssa_owner),
+                                              std::move(environments),
+                                              std::move(values),
+                                              std::move(proof),
+                                              std::move(initialized),
+                                              std::move(imported.graph),
+                                              std::move(classes),
+                                              std::move(cell_environments),
+                                              std::move(sendable_environments),
+                                              std::move(cells),
+                                              std::move(guards),
+                                              std::move(aliases),
+                                              std::move(regions),
+                                              std::move(control),
+                                              receiver_uses,
+                                              std::move(protocols),
+                                              std::move(protocol_body),
+                                              conditional_binding_join,
+                                              std::move(omission_refusal),
+                                              peak_bytes(),
+                                              quota.Work(),
+                                              generator_method_entry});
+      };
+      if (prepare_parameter_prelude && context.Length() < frame.parameters &&
+          !input_gap && !frame_omission_refusal && !conditional_binding_join) {
+        // Pinned rest/super-frame syntax owns these ABI differences. Only
+        // native independent default initializers can use the early handoff.
+        const auto frame_syntax = [&](const auto& op) {
+          quota.Step();
+          if (op.life != ValueLife::kLive) return false;
+          if (const auto* rest = std::get_if<ValueRestArguments>(&op.operation))
+            return rest->first_argument == context.Length() &&
+                static_cast<std::uint32_t>(rest->first_argument) + 1 == frame.parameters;
+          const auto* super = std::get_if<ValueSuperCall>(&op.operation);
+          return context.Callable() == CallableKind::kDerivedConstructor && super &&
+              super->source == SuperArgumentSource::kInvocationFrame;
+        };
+        if (std::ranges::none_of(imported.graph.ops, frame_syntax)) {
+          const auto source = PhasedParameterSource{context.Identity(), context.Target(),
+              imported.graph, input, regions, cells ? &*cells : nullptr};
+          auto proposed = ProvePhasedParameterDefaults(source, body, frame, context.Length(), quota.Remaining());
+          if (auto* proof = std::get_if<PhasedParameterCertificate>(&proposed); proof && !proof->defaults.empty()) {
+            // This is a parameter input only. The residual must build and
+            // verify its executable control with the rewritten entry paths.
+            quota.Admit(sizeof(PhasedParameterPrelude));
+            return std::shared_ptr<PhasedParameterPrelude>(new PhasedParameterPrelude(
+                publish_storage({}, ReceiverUses::kMemberReference, {}, {}), body, std::move(*proof)));
+          }
+        }
+      }
       const auto check_placement = [&](const ExceptionControl& control, bool provisional)
           -> std::optional<ForOfIterationFailure> {
         const ForOfEvaluationInput source{body, input, regions, control, *protocols,
@@ -1587,32 +1670,9 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
       }
       if(!omission_refusal && input_gap)
         omission_refusal=quota.Shared<PhasedOmissionRefusal>(*input_gap);
-      auto storage = std::make_unique<Storage>(Storage{context.Identity(),
-                                            context.Target(),
-                                            frame,
-                                            std::move(flow_owner),
-                                            std::move(ssa_owner),
-                                            std::move(environments),
-                                            std::move(values),
-                                            std::move(proof),
-                                            std::move(initialized),
-                                            std::move(imported.graph),
-                                            std::move(classes),
-                                            std::move(cell_environments),
-                                            std::move(sendable_environments),
-                                            std::move(cells),
-                                            std::move(guards),
-                                            std::move(aliases),
-                                            std::move(regions),
-                                            std::move(control),
-                                            explicit_iteration ? ReceiverUses::kExplicit : ReceiverUses::kMemberReference,
-                                            std::move(protocols),
-                                            std::move(protocol_body),
-                                            conditional_binding_join,
-                                            std::move(omission_refusal),
-                                            peak_bytes(),
-                                            quota.Work(),
-                                            generator_method_entry});
+      auto storage = publish_storage(std::move(control),
+          explicit_iteration ? ReceiverUses::kExplicit : ReceiverUses::kMemberReference,
+          std::move(protocol_body), std::move(omission_refusal));
       // The lexical control verifier above checked this exact plan. Bind the
       // receipt after moving into final storage. A continuation retry supplies
       // a different control object and must pass the independent verifier.
