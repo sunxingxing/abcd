@@ -11434,6 +11434,29 @@ keys, optional reads of two changing inputs, and a late getter that
 must keep its read point. The original compare admits the O0 lowering;
 the O2 failure uses the same optional read and an exposed late save.
 
+### Shared immediates in a phased member argument (2026-12-04)
+
+A saved primitive can supply both a predicate and a value in one of its
+arms. The predicate's use may be absent from the data-flow ancestry of the
+call until the selection is recovered. Requiring an argument owner for each
+read before retrying would make discovery depend on its own result.
+
+The existing member argument retry requires a known use in the affected call
+or an already checked argument scope. An unclassified use can read the same
+immediate because `ImmediateCopyOperand` proves that the original definition
+is an effect-free language value with no object identity to create. A use
+owned by a different call still stops a proposal from the ancestry index.
+The existing plan checks the original reference, effects, exception edges
+and every recreated operand on the same value graph before publication.
+Eligibility uses semantic facts instead of register allocation, adjacency or
+the number of branches. Repeated evaluation of an observable getter remains
+disallowed.
+
+`phase_argument_immediate_source_test` checks an independent conditional with
+a shared fallback inside a member call, the same call in an object field,
+and reads of an effectful index. The long short-circuit chain still has a
+refusal at O0. The shorter selection is covered at both optimization levels.
+
 ### Bare keep edge in an eager native field operand (2026-12-03)
 
 A staged native field can consume a selection through an eager expression.
