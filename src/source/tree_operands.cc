@@ -1395,6 +1395,10 @@ class OperandCheck {
           const auto& host = Node<HostIteratorExpr>(expression);
           RequireMeaning(host.operation == kind, Error::kOperator);
           InputAt(0, host.operand);
+          // Catch staging needs the checked primitive's own Before and
+          // exception port, including when its result has another owner.
+          original_.operations[i].intrinsic_expression = expression;
+          original_.operations[i].completion = OriginalCompletionBoundary::kIntrinsicAction;
         } else {
           static_assert(
               std::is_same_v<T, analysis::ValueEnumeration> ||

@@ -917,6 +917,18 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
       const auto input = method.TreeInput(decoded);
       auto draft = std::get<ExceptionFunctionDraft>(BuildExceptionFunctionDraft(method.Graph(), input,
           method.Evaluation(), std::move(syntax.syntax), constants));
+      Check(draft.flow && draft.flow->original);
+      unsigned host_actions = 0;
+      for (std::uint32_t i = 0; i < method.Graph().ops.size(); ++i) {
+        const auto& op = method.Graph().ops[i].operation;
+        if (!std::holds_alternative<analysis::ValueIteratorAcquire>(op) &&
+            !std::holds_alternative<analysis::ValueObjectCheck>(op)) continue;
+        const auto& original = draft.flow->original->operations[i];
+        Check(draft.flow->expressions[i] && original.intrinsic_expression == draft.flow->expressions[i] &&
+            original.completion == OriginalCompletionBoundary::kIntrinsicAction);
+        ++host_actions;
+      }
+      Check(host_actions == (check ? 2u : 1u));
       auto forged = draft.tree;
       bool replaced = false;
       for (auto& node : forged.expressions) {

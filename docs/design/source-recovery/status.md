@@ -5,6 +5,30 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态 ABC `3c6b0f57` · 宿主迭代动作的原异常边（2026-12-04）
+
+- 显式原协议探针在真实 `1249225/downloadResource` 的 PC 594
+  （working PC 282）和两档邻例的 O2 PC 108 出现
+  `TreeObligation::kCatchStaging`。已核对原 `getiterator` 的源操作数，
+  Catch 暂存却没有该宿主迭代动作的 Before。延迟写入或支配关系的检查
+  此时还没有运行。
+- `TreeOperands` 将已经核验的获取与对象检查表达式登记到同一份
+  `OriginalOperation`，给 `RecoveryFlow` 复用原动作与异常边。接收者
+  调用、词法能力和 Catch 快照的现有验证仍执行。没有新增 CFG 或求解。
+- 在明确注入已有三个不可变宿主原语的探针中，3c6b 的真实记录完整发射。
+  两个 O0 邻例仍完整，带正常汇合的 O2 邻例转完整。该 O2 实际发布源码的
+  105 条 Node 对照与两档 SDK 原输出相同。另以替身注入设备 API 运行真实
+  发布源码，20 条路径保持关闭 getter 与调用次数、接收者和部分异常身份。
+  终端 Catch 的 O2 邻例还有后续暂存义务。
+- 探针在指定宿主环境中直接选择原控制，不是默认导出策略。正式 CLI
+  仍沿既有原生路径，真实记录保留待解决的 PC 4308 可抛清理与捕获归属。
+  [三个前后阶段的首失败](../../../artifacts/decompile/worker-package37-effectful-hosted-catch-stage-trace/) ·
+  [宿主发布状态](../../../artifacts/decompile/worker-package37-effectful-hosted-event-post-fix/) ·
+  [O2 对照](../../../artifacts/decompile/worker-package37-effectful-hosted-o2-traces/differences.json) ·
+  [真实源码运行](../../../artifacts/decompile/worker-package37-effectful-hosted-real-routes/observations.json) ·
+  [Release 定向回归](../../../artifacts/decompile/worker-package37-hosted-iterator-boundary-release/ctest.log) ·
+  [通用性检查](shape-restrictions-audit.md#original-actions-for-hosted-iterator-operations-2026-12-04)。
+
 ## 仓内动态 ABC `46efcc39` · 对象实参中的丢弃求值（2026-12-04）
 
 - `452493/EmailAddressChip.mjs` 由拒绝转完整。方法 452890 在 PC 58 保存
