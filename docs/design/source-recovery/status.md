@@ -55,6 +55,29 @@
   [单条导出](../../../artifacts/decompile/main-cast-staged-activation-final/result/manifest.json) ·
   [定向测试](../../../artifacts/decompile/main-cast-activation-verification/ctest.log) ·
   [独立夹具行为](../../../artifacts/decompile/main-cast-activation-sdk-behavior/behavior.log)
+- `257286/CastDeviceManager.ets` 复用同一对象激活证明，已单条完整输出
+  117,497 字节。
+  [单条导出](../../../artifacts/decompile/main-contacts-dao-cast-mediacomponent-manager-current/result/manifest.json)
+- `316537/DeviceHelper.mjs` 的方法 `316766` 原来把 `try` 中的分支值折进
+  `try` 后的 `return`。属性读取仍可能抛错，但分支末尾的严格等于操作本身
+  不会抛错。现在按既有的内联所有者检查分支表达式实际拥有的抛出点。当后续
+  消费者无法保持异常调度和快照时，保留原处的选择和结果槽。
+  [旧版拒绝](../../../artifacts/decompile/main-contacts-dao-cast-device-helper-selection-owner/trace.log) ·
+  [证明范围与反例](shape-restrictions-audit.md#分相选择臂内联操作的异常作用域2026-12-05)
+- `316537` 单条完整输出 2,822 字节。方法 `316766` 的位置映射把 PC 47、
+  57、61、65 定位在 `try` 内的选择，PC 184 定位在外部读取结果的 `return`。
+  Node 语法检查通过，O0/O2 夹具的 60 组
+  求值和抛出轨迹一致。未运行整包、批量或 `big.abc` 回归。
+  [单条导出](../../../artifacts/decompile/main-contacts-dao-cast-device-helper-catch-final/result/manifest.json) ·
+  [定向测试](../../../artifacts/decompile/main-device-helper-final-test/ctest.log) ·
+  [旧版行为反例](../../../artifacts/decompile/main-device-helper-before-test/test.log)
+- `230492/HistoricalListCard.mjs` 仍停在方法 `230953` 的 PC 274。成员
+  引用在实参求值前建立。对象实参内有结果被丢弃的短路求值，其中的属性读取和
+  比较仍须执行。SDK O0/O2 复现同一拒绝，去掉这段求值的对照可完整输出。
+  后续需要证明无合流值的分支效果归属于字段表达式，并保留成员引用的求值顺序。
+  [单条拒绝](../../../artifacts/decompile/main-contacts-dao-cast-historical-list-current/result/manifest.json) ·
+  [最小例](../../../artifacts/decompile/main-historical-list-fixture/discarded.js) ·
+  [分相选择诊断](../../../artifacts/decompile/main-contacts-dao-historical-list-arm-route/trace.log)
 
 ## 仓内动态 ABC `7acd63c8` · 捕获初始化证据传入异常路径校验（2026-12-05）
 

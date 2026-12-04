@@ -1518,6 +1518,33 @@ class OperandSelections {
     // one dispatch and copy state, even when creating the container cannot throw.
     return literal_throwers_[root.value].value_or(root);
   }
+  struct ArmCatchState {
+    std::optional<OpId> site;
+    bool split = false;
+  };
+  bool PreservesArmCatch(OpId root, OpId execution) {
+    if (EvaluationMayThrow(graph_, plan_, root)) return corridors_.SameCatch(root, execution);
+    if (graph_.exceptional_exits.empty()) return true;
+    if (arm_catches_.empty()) {
+      // An arm ending in a pure operation can still own throwing inline
+      // operands. Index their actual exits by the already checked inline
+      // owner so a later consumer has to preserve the whole arm's catch state.
+      budget_.Array(arm_catches_, graph_.ops.size());
+      for (const auto& exit : graph_.exceptional_exits) {
+        budget_.Step();
+        const auto owner = roots_[exit.op.value];
+        if (owner == exit.op || EvaluationMayThrow(graph_, plan_, owner) ||
+            !PhaseCorridors::Event(graph_.ops[exit.op.value], BeforeLogicalFusion(graph_, plan_, exit.op.value)))
+          continue;
+        auto& state = arm_catches_[owner.value];
+        if (state.split) continue;
+        if (state.site && !corridors_.SameCatch(*state.site, exit.op)) state.split = true;
+        state.site = exit.op;
+      }
+    }
+    const auto& state = arm_catches_[root.value];
+    return !state.split && (!state.site || corridors_.SameCatch(*state.site, execution));
+  }
   bool ArmScope(const SelectionRegion& region, OpId execution,
       Placement placement = Placement::kConsumer, bool staged_arm = false) {
     for (const auto effect : region.arm_effects) {
@@ -1539,10 +1566,8 @@ class OperandSelections {
       const auto* producer = input ? std::get_if<OpResult>(&graph_.values[input->value].origin) : nullptr;
       if (!producer) return false;
       const auto thrower = ArmThrowSite(producer->op);
-      const auto& op = graph_.ops[thrower.value];
       if ((placement == Placement::kOriginal && corridors_.NeedsLocalStage(thrower)) ||
-          (placement == Placement::kConsumer && op.exceptional == ExceptionalCompletion::kMayThrow &&
-           !corridors_.SameCatch(thrower, execution))) return false;
+          (placement == Placement::kConsumer && !PreservesArmCatch(thrower, execution))) return false;
     }
     return true;
   }
@@ -3253,6 +3278,7 @@ class OperandSelections {
   std::vector<std::optional<UseId>> completed_operands_;
   std::vector<OpId> trailing_;
   std::vector<std::optional<OpId>> literal_throwers_;
+  std::vector<ArmCatchState> arm_catches_;
   std::optional<std::vector<std::optional<LiteralReferenceView>>> literal_arguments_;
   std::vector<std::optional<OpId>> literal_members_;
   std::vector<std::optional<FieldArgument>> field_arguments_;
