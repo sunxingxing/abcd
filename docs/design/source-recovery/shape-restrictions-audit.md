@@ -9174,8 +9174,46 @@ then store its initialized receiver in the same cell. The reaching receiver at
 a later property is independent of earlier writes that cannot reach that use.
 Whole-binding and capture checks still apply to uncertified uses. Mixed SSA
 inputs, changed occurrences and other homes cannot use this certificate.
-The phased path produces the proof. Ordinary constructor projections and
-combined operations without a retained base continue through existing proofs.
+The ordinary constructor path uses its existing derived value states to prove
+the same exact occurrence. When a method has a retained super property base,
+the two routes give operand verification the same kind of sorted UseId span.
+It still checks the printed base against original input zero before retaining
+the property occurrence for family verification. Combined operations without a
+retained base continue through the existing checks.
+
+## Ordinary constructor receiver across capture writes (2026-12-04)
+
+1. **Shared obligation.** Record 742115 / `FileViewComp.mjs` was refused at
+   family verification. Original values at PCs 3492, 3511
+   and 3541 reached the successful receiver after a captured cell initially
+   held an uninitialized receiver. The normal route did not publish the
+   individual uses, so family verification consulted a whole-binding join
+   that combined the earlier and later values. In the baseline, independently
+   compiled normal O0/O2 cases with one capture and with branched property
+   reads stopped at the same family check. The phased capture variant already
+   published the occurrence.
+   [Baseline](../../../artifacts/decompile/worker-fileview-f1dd/report.json).
+2. **Nearby uses.** The receipt covers retained typed named and computed
+   property reads and writes, including a capture and a later control join.
+   Compiled variants exercise named and computed property forms, getter
+   observation of an earlier installed closure, parent-constructor failure
+   and an explicit replacement receiver. Dynamic-key and pre-`super` checks
+   retain their own premises. Uses that have been transformed without a
+   preserved original base still require separate evidence.
+3. **Prerequisites and counterexample.** The original instruction, effects,
+   and live input occurrence must match, and its value must have initialized
+   receiver identity at that use. The `derived_cells_test` counterpart with
+   a capture-cell overwrite uses another argument as the property receiver.
+   The original receiver remains valid for constructor return. The property
+   use receives no receipt. The source test compares emitted behavior with
+   the original JS in Node for both frontend layouts.
+4. **Owner and consumers.** The ordinary derived projection reads the already
+   computed register and lexical-cell value states; phased projection retains
+   its existing raw phase identity proof. Both carry exact original uses into
+   `PropertyReceiver`, which preserves its independent source operand check.
+   Family verification consumes those checked occurrences and validates
+   lexical home and context there. No new graph or dataflow solve is needed.
+   [Selected export and test evidence](../../../artifacts/decompile/worker-fileview-super-final/summary.log).
 
 ## Hole comparisons and exception payloads (2026-11-24)
 

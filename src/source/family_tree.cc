@@ -634,7 +634,8 @@ class FamilyTrees {
                 (derived->native ? derived->native->AllocatedBytes() : 0) +
                 derived->receiver_cells.capacity() * sizeof(CellId) +
                 derived->receiver_initializations.capacity() *
-                    sizeof(ReceiverInitialization),
+                    sizeof(ReceiverInitialization) +
+                (derived->property_receivers ? derived->property_receivers->AllocatedBytes() : 0),
             1);
         }
       }
@@ -986,6 +987,7 @@ class FamilyTrees {
       }
       if (derived) {
         constants.derived_constructor = &function.Normal();
+        if (derived->property_receivers) constants.derived_property_receivers = &*derived->property_receivers;
         if (const auto& defaults = function.Defaults()) constants.derived_defaults = &*defaults;
       }
       if (derived && derived->form == DerivedConstructorForm::kImplicit) constants.implicit_constructor = &function.Normal();

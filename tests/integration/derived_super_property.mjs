@@ -20,6 +20,11 @@ const cases = [
   {name: 'named_read', body: `${initialize} this.second = super.read;`},
   {name: 'named_call', body: `${initialize} this.second = super.read(7);`},
   {name: 'computed_read', body: `${initialize} this.second = super[1];`},
+  {name: 'captured_read', body: `${initialize} this.getCaptured = () => this.token; this.second = super[1];`},
+  {name: 'captured_branch', body: `${initialize} this.getCaptured = () => this.token;
+    if (mode) this.second = super[1]; else this.second = super.read;`},
+  {name: 'phased_capture', body: `${initialize} this.getCaptured = () => this.token;
+    try { this.second = super[1]; } catch (error) { this.observedError = error; throw error; }`},
   {name: 'named_write', body: `${initialize} super.read = 7;`},
   {name: 'computed_write', body: `${initialize} super[1] = 7;`},
   {name: 'aggregate_write', body: 'super(mode); super.read = [{nested: [mode]}];'},
@@ -69,7 +74,7 @@ async function evaluate(file, name) {
         Object.defineProperty(Base.prototype, key, {
           configurable: true,
           get() {
-            notes.push(['get', key, this.token, this.first?.[0]]);
+            notes.push(['get', key, this.token, this.first?.[0], typeof this.getCaptured === 'function']);
             if (scenario === 'getter') throw failure;
             if (scenario === 'uncallable') return 0;
             return function (value) {
@@ -89,7 +94,8 @@ async function evaluate(file, name) {
         const result = new Child(mode, operand);
         const {token, first, written, second} = result;
         const prototype = name === 'object_prototype_store' && Object.getPrototypeOf(written) === operand;
-        outcomes.push({token, first, written, prototype, second: typeof second === 'function' ? 'function' : second, notes});
+        outcomes.push({token, first, written, prototype, captured: result.getCaptured?.(),
+          second: typeof second === 'function' ? 'function' : second, notes});
       } catch (error) {
         outcomes.push({error: error.name, same: error === failure, notes});
       }
@@ -114,7 +120,7 @@ try {
         '--module', '--merge-abc', `--opt-level=${level}`, '--extension=js',
         `--record-name=${name}`, `--output=${abc}`, input,
       ]);
-      execFileSync(structure, [abc, output, '--value-source', '--language-source']);
+      execFileSync(structure, [abc, output, '--debug-artifacts', '--workers', '8']);
       const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
       const records = manifest.records.filter(record => record.source_status !== 2);
       assert.equal(records.length, 1, name);

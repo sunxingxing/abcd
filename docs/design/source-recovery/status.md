@@ -5,6 +5,36 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内第 34 个动态 ABC · 派生构造器属性接收者（2026-12-04）
+
+- `742115/FileViewComp.mjs` 定向恢复完整。构造器 `742455` 在原始 PC 3492、
+  3511 和 3541 读取 `super[key]`。普通投影已求出接收者的逐值身份，却没有把
+  这三个操作数交给家族校验。家族回退分析合并了同一词法槽的早期未初始化值与
+  随后保存的接收者，最终拒绝发布。
+- 普通派生投影复用现有寄存器和局部词法 SSA 的接收者身份。它保留来源、效果与
+  精确原始操作数一致的属性使用。普通与分相路线向操作数校验传递同样的
+  `UseId` 视图。操作数校验仍先核对源码基值与原始读取，家族只消费通过核对的
+  具体使用。未证实的基值、属性键和变化过的原始输入仍由原检查处理。
+- 实际 8 worker 对照中，7 条同包记录和 9 条历史 `super` 记录的源码、两类
+  位置、声明及元数据逐字节一致。两个选区峰值 RSS 为 75,890,688 和
+  287,178,752 字节。目标源码 122,398 字节，通过 Node 语法检查。
+  对目标构造器请求 8 worker 的单记录追踪实际使用一个 worker。候选与基线的
+  控制、求值和树构建均为 1 次，控制校验 1 次，效果顺序与树校验均为 2 次。
+- 3 项 CTest 通过。独立 es2abc O0/O2 的源码对照核对捕获闭包、分支属性、
+  分相 catch 和 getter 的行为顺序。三种固定动态 profile 的原始字节码反例核对
+  词法槽被其他值覆盖时不发出接收者证明。
+- [主线 4 项定向 CTest](../../../artifacts/decompile/main-fileview-super-review/ctest.log)通过。
+  第 34 包实际 8 worker 的 1,454 条记录中，`742115/FileViewComp.mjs` 与
+  `799285/SourceFileViewComp.mjs` 由拒绝转完整，写出 122,398 和 99,260 字节源码。
+  1,368 份原完整源码及其位置表逐字节一致，另一份部分源码只改变超时注释。
+  包内总投影图 59,204→60,012，求值 33,906→34,511，控制 38,543→39,176，关闭和完成求解次数一致。
+  `modules.abc` 实际 8 worker 的 13,965 份源码及位置逐字节一致，构图和求解次数一致，
+  峰值 RSS 609,452,032 字节。本次单轮墙钟 61.228 秒。
+  [主线整包对照](../../../artifacts/decompile/main-fileview-super-review/summary.log)。
+- [基线拒绝、编译变体与首个失败](../../../artifacts/decompile/worker-fileview-f1dd/report.json) ·
+  [通用性检查](shape-restrictions-audit.md#ordinary-constructor-receiver-across-capture-writes-2026-12-04) ·
+  [8 worker 选区和回归证据](../../../artifacts/decompile/worker-fileview-super-final/summary.log)。
+
 ## 当前语料的分类与输入身份复核（2026-12-04）
 
 - 按现有[分类清单](../../../tests/corpus/abc-index.json)逐文件复核相对路径、字节数和

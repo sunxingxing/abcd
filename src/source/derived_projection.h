@@ -19,6 +19,35 @@ struct ReceiverInitialization {
   bool operator==(const ReceiverInitialization&) const = default;
 };
 enum class DerivedConstructorForm : std::uint8_t { kExplicit, kImplicit, kInvocationRest };
+enum class DerivedProjectionError : std::uint8_t;
+struct DerivedProjection;
+
+// The normal constructor proof owns the receiver identity at each retained
+// property use. A syntax consumer still has to match the exact original use.
+class DerivedPropertyReceivers {
+ public:
+  [[nodiscard]] bool Matches(const FileFunction& function, const analysis::ValueProgram& graph) const {
+    return &function == owner_ && &graph == &function.values.graph &&
+        revision_ == graph.revision && cfg_revision_ == graph.cfg_revision;
+  }
+  [[nodiscard]] std::span<const analysis::UseId> Uses() const { return uses_; }
+  [[nodiscard]] std::size_t AllocatedBytes() const { return uses_.capacity() * sizeof(analysis::UseId); }
+
+ private:
+  friend std::variant<DerivedProjection, DerivedProjectionError> ProjectDerivedConstructor(
+      const FileFunction&, const FunctionContext&, analysis::SemanticBudget,
+      const DerivedCaptureInput*, const DefaultBody*, std::optional<analysis::DerivedConstructorError>*);
+  DerivedPropertyReceivers(const FileFunction& owner, std::vector<analysis::UseId> uses)
+      : owner_(&owner), revision_(owner.values.graph.revision), cfg_revision_(owner.values.graph.cfg_revision),
+        uses_(std::move(uses)) {}
+  const FileFunction* owner_;
+  analysis::IrRevision revision_;
+  analysis::CfgRevision cfg_revision_;
+  std::vector<analysis::UseId> uses_;
+};
+
+[[nodiscard]] bool IsDerivedSuperProperty(const analysis::SemanticOperation&);
+
 struct DerivedProjection {
   analysis::IrRevision revision;
   analysis::CfgRevision cfg_revision;
@@ -38,6 +67,7 @@ struct DerivedProjection {
   std::vector<ReceiverInitialization> receiver_initializations;
   std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;
+  std::optional<DerivedPropertyReceivers> property_receivers = {};
 };
 enum class DerivedProjectionError : std::uint8_t {
   kOwner, kProtocol, kOrigin, kOperand, kResourceLimit, kWorkLimit, kRevision, kCoverage,
