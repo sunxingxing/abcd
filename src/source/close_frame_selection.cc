@@ -501,7 +501,24 @@ bool ResolveFrameReads(const FilePhasedFunction& method, const FunctionTree& tre
         graph.phases[handler->entry.value].input != source.successors[edge.ordinal].target) return false;
     result.exits.push_back(index);
   }
+  std::sort(result.exits.begin(), result.exits.end(), [&](auto a, auto b) {
+    budget.Step(); return a < b;
+  });
   return !result.exits.empty() && !result.reads.empty();
+}
+
+std::optional<FlowOriginalException> FrameThrowPort(const FlowOriginalFailure& route, std::uint32_t exit) {
+  if (const auto* direct = std::get_if<FlowOriginalException>(&route)) return *direct;
+  if (const auto* forwarded = std::get_if<FlowForwardedException>(&route);
+      forwarded && forwarded->exit.value == exit) return FlowOriginalException{forwarded->before, forwarded->thrown};
+  if (const auto* iteration = std::get_if<FlowIterationException>(&route);
+      iteration && iteration->original_exit == exit && iteration->before)
+    return FlowOriginalException{*iteration->before, iteration->thrown};
+  return {};
+}
+
+bool Throws(FlowCompletion completion) {
+  return completion == FlowCompletion::kThrow || completion == FlowCompletion::kResumeThrow;
 }
 }  // namespace
 
@@ -521,25 +538,46 @@ std::optional<FrameMarkerPlacement> PlaceFrameMarkers(const FunctionTree& tree, 
     budget.Step();
     if (index >= flow.original_exceptions.size() || !flow.original_exceptions[index]) return {};
     const auto op = flow.original->exceptional_exits[index].op;
-    if (op.value >= flow.original_actions.size() || !flow.original_actions[op.value]) return {};
-    const auto& action = *flow.original_actions[op.value];
     const auto& route = *flow.original_exceptions[index];
-    const auto destination = std::visit([&](const auto& raw) -> std::optional<FlowPoint> {
-      using R = std::decay_t<decltype(raw)>;
-      if constexpr (std::is_same_v<R, FlowIterationException>) {
-        if (raw.original_exit == index && raw.before == action.before) return raw.thrown;
-      } else if constexpr (std::is_same_v<R, FlowOriginalException> || std::is_same_v<R, FlowForwardedException>) {
-        if (raw.before == action.before) return raw.thrown;
-      } else if constexpr (std::is_same_v<R, FlowExcludedResourceFailure>) {
-        // Resource exclusions supply no language exception. A live throw on
-        // such an action must be claimed by another original action.
-        return {};
+    auto port = FrameThrowPort(route, index);
+    const auto action = op.value < flow.original_actions.size() ? flow.original_actions[op.value] : std::nullopt;
+    FlowPoint before;
+    if (const auto* guard = std::get_if<FlowExcludedGuardFailure>(&route)) {
+      const auto read = FindFlowOriginalGuard(flow, op);
+      if (!read || read->expression != guard->value || read->entry != guard->input ||
+          read->entry.value >= events.size()) return {};
+      // A guard outside the selected reads still uses its checked GetValue.
+      // Neither arm can borrow an initialization proof from the other cell.
+      budget.Step(1 + std::bit_width(selection.reads.size()));
+      if (std::ranges::binary_search(selection.reads, read->expression, {}, &LiveFrameRead::expression)) return {};
+      const auto& source = flow.events[read->entry.value];
+      if (source.kind != FlowEventKind::kRead || source.expression != read->expression) return {};
+      bool active_throw = false;
+      for (auto e=source.outgoing;e;e=flow.edges[*e].outgoing) {
+        budget.Step();
+        const auto& edge=flow.edges[*e];
+        if (!edge.active || !Throws(edge.completion)) continue;
+        if (edge.to != guard->target || active_throw) return {};
+        active_throw = true;
       }
-      return {};
-    }, route);
-    if (!destination && !std::holds_alternative<FlowExcludedResourceFailure>(route)) return {};
-    if (action.before.value >= events.size() || (destination && action.exceptions.thrown != *destination)) return {};
-    const auto& source = flow.events[action.before.value];
+      if (source.read_completion == FlowReadCompletion::kInitialized && !active_throw) continue;
+      if (!active_throw) return {};
+      before = read->entry;
+      port = FlowOriginalException{before, guard->target};
+    } else if (action) {
+      before = action->before;
+      if (port && (port->before != before || port->thrown != action->exceptions.thrown)) return {};
+      if (!port && !std::holds_alternative<FlowExcludedResourceFailure>(route)) return {};
+    } else {
+      // The region/forwarding verifier has already tied this original exit to
+      // a physical action shared by multiple VM operations. Consume the checked
+      // evaluation occurrence together with the edge's own Before and target.
+      if (!port || index >= flow.original_exception_evaluations.size() ||
+          flow.original_exception_evaluations[index] != port->before) return {};
+      before = port->before;
+    }
+    if (before.value >= events.size()) return {};
+    const auto& source = flow.events[before.value];
     if (!source.owner || source.owner->value >= regions.size()) return {};
     regions[source.owner->value].original = true;
     auto printed = *source.owner;
@@ -549,18 +587,20 @@ std::optional<FrameMarkerPlacement> PlaceFrameMarkers(const FunctionTree& tree, 
       printed = *root;
     }
     regions[printed.value].printed = true;
-    if (!destination) continue;
+    if (!port) continue;
     const auto claim = [&](FlowPoint point) {
       if (point.value >= throws.size() || flow.events[point.value].owner != source.owner ||
-          (throws[point.value] && throws[point.value] != destination)) return false;
-      throws[point.value] = destination;
+          (throws[point.value] && throws[point.value] != port->thrown)) return false;
+      throws[point.value] = port->thrown;
       return true;
     };
-    if (!claim(action.before)) return {};
+    if (!claim(before)) return {};
     if (source.property) {
       if (source.property->reference.value >= flow.properties.size()) return {};
       const auto& property = flow.properties[source.property->reference.value];
-      if (property.owner != source.owner || property.exceptions != action.exceptions || property.site != source.expression)
+      if (property.owner != source.owner || property.exceptions.thrown != port->thrown ||
+          (action ? property.exceptions != action->exceptions : bool(property.exceptions.finalizer)) ||
+          property.site != source.expression)
         return {};
       // A property access has separately placed receiver, key and Get/Set
       // phases. Operand evaluation keeps its own operation and exception port.
@@ -568,6 +608,20 @@ std::optional<FrameMarkerPlacement> PlaceFrameMarkers(const FunctionTree& tree, 
         if (!claim(point)) return {};
     }
   }
+  // A direct raw action and an absorbed operation can share a source port.
+  // Compare every published original arrival at a claimed port with its frame.
+  auto selected = selection.exits.begin();
+  for (std::uint32_t index = 0; index < flow.original_exceptions.size(); ++index) {
+    budget.Step();
+    if (selected != selection.exits.end() && *selected == index) { ++selected; continue; }
+    const auto& route = flow.original_exceptions[index];
+    if (!route) continue;
+    auto port = FrameThrowPort(*route, index);
+    if (const auto* guard = std::get_if<FlowExcludedGuardFailure>(&*route))
+      port = FlowOriginalException{guard->input, guard->target};
+    if (port && port->before.value < throws.size() && throws[port->before.value] == port->thrown) return {};
+  }
+  if (selected != selection.exits.end()) return {};
   FrameMarkerPlacement result;
   const auto size = std::ranges::count(regions, true, &Region::printed);
   budget.Step(regions.size());
@@ -641,7 +695,7 @@ std::optional<FrameMarkerPlacement> PlaceFrameMarkers(const FunctionTree& tree, 
       const auto& edge=flow.edges[*e];
       if (!edge.active) continue;
       auto next=state;
-      if (edge.completion == FlowCompletion::kThrow) {
+      if (Throws(edge.completion)) {
         const bool owned=event.owner && regions[event.owner->value].original;
         const bool matched=throws[point.value] == edge.to;
         if (owned != matched || (matched && !(state & kMarker))) return {};
