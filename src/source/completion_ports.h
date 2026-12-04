@@ -44,10 +44,14 @@ struct CompletionPortEntry {
   analysis::ExceptionNodeId origin;
   std::optional<analysis::ExceptionNodeId> catcher;
   CompletionPortDisposition disposition=CompletionPortDisposition::kAction;
+  // The selected raw Catch operand already closes this activation, even if
+  // the initiating completion route began after that earlier close.
+  bool closed_guard = false;
   bool operator==(const CompletionPortEntry& b) const {
     return protocol == b.protocol && read == b.read && entry == b.entry &&
         original.edge == b.original.edge && original.pending == b.original.pending &&
-        original.binding == b.original.binding && origin == b.origin && catcher == b.catcher && disposition==b.disposition;
+        original.binding == b.original.binding && origin == b.origin && catcher == b.catcher &&
+        disposition == b.disposition && closed_guard == b.closed_guard;
   }
 };
 struct CompletionPortExit {

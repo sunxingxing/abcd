@@ -1,5 +1,28 @@
 # 按用户要求进行的恢复条件审计
 
+## 2026-12-04 关闭异常续接中的已关闭证明
+
+1. **共因。** 外层 Return-close 抛出后，原始下一条关闭端口属于已经关闭的
+   内层迭代器。关闭入口分析在各原始异常边上已证成守卫取真。之前只有单独
+   的关闭抛出根使用这项证明，续接只能从当前链记录此前执行的关闭，
+   因而误判为需再次执行内层关闭。
+   [原始边与源码目标](../../../artifacts/decompile/worker-photo-access-bd7586-native-dispatch-transitions/photo.trace) ·
+   [边上的 SSA 守卫](../../../artifacts/decompile/worker-photo-access-bd7586-native-dispatch-guard/photo.trace)。
+2. **近邻。** 独立编译的嵌套遍历覆盖 fresh 内层、已关闭内层、异常 getter、
+   关闭调用、原始返回结果为原始值及下一轮重新获取迭代器。
+   保留的普通处理器在可观察代码前终止完成链。
+   [Ark O0/O2 轨迹](../../../artifacts/build/worker-photo-access-d318/native-dispatch-behavior.log)。
+3. **适用条件。** 续接必须沿原始边到达其对应的 Catch，且该边所选的 SSA
+   输入已证明同一协议的关闭守卫取真。未知或混合值按已有链状态处理。
+   求解仍核对守卫跳过保留的异常来源和目标。原始正常返回无后续关闭；
+   getter、call 和 primitive 错误均检查退出内层私有处理器后进入普通 Catch。
+   [整条记录定向复验](../../../artifacts/decompile/worker-photo-access-bd7586-native-dispatch-final/summary.log)。
+4. **所有者。** 关闭入口分析继续拥有 Catch-phi 上的边级证明。完成端口只
+   继承布尔事实并复用原有持久闭合集合。转发只经过已验证的内部关闭或
+   无副作用的重抛路径。遇到保留 Catch 就停止，后续任意代码独立分析，
+   因此闭合位不会跨越新的迭代器获取。源码派发目标等式继续独立核对。
+   [完成端口约束](completion-ports.md)。
+
 ## 2026-12-04 选择表达式中的关闭快照
 
 1. **共因。** `PhotoAccessUtil.ets` 的 `587059/getPhotoAlbums` 在原始

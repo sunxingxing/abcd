@@ -220,15 +220,27 @@ void Qualify(CompletionPorts& out, std::size_t protocols, RelayGraph& relay, Quo
     const auto result=add_node(add_node,root,protocol,static_cast<unsigned>(depth));additions.emplace(key,result);return result;
   };
   const auto state=[&](CompletionPosition position,std::uint32_t closed) {
+    const CompletionPortEntry* entry = nullptr;
+    bool closed_on_entry = false;
+    if (const auto* index = std::get_if<CompletionEntryIndex>(&position)) {
+      Need(index->value < out.entries.size(), Error::kEntry);
+      entry = &out.entries[index->value];
+      Need(entry->protocol.value < protocols, Error::kInput);
+      // The close that initiated this chain may follow an earlier, separate
+      // close of the next protocol. Import the verified SSA guard at THIS
+      // exceptional edge, in addition to closes witnessed in the chain.
+      // The bit lives through verified close members or inert rethrows only.
+      // A retained catch ends the chain before arbitrary code can reacquire.
+      closed_on_entry = entry->disposition == CompletionPortDisposition::kContinuation && entry->closed_guard;
+      if (closed_on_entry) {
+        Need(entry->catcher && entry->original.pending.kind == PendingCompletionKind::kThrow, Error::kActivation);
+        if (!contains(closed, entry->protocol.value)) closed = add(closed, entry->protocol.value);
+      }
+    }
     const StateKey key{position,closed};if(const auto found=states.find(key);found!=states.end())return found->second;
     Need(out.qualified.size()<UINT32_MAX,Error::kResourceLimit);
     const auto id=static_cast<std::uint32_t>(out.qualified.size());
-    bool executes = false;
-    if (const auto* entry = std::get_if<CompletionEntryIndex>(&position)) {
-      Need(entry->value < out.entries.size(), Error::kEntry);
-      const auto protocol = out.entries[entry->value].protocol.value; Need(protocol < protocols, Error::kInput);
-      executes = !contains(closed, protocol);
-    }
+    const bool executes = entry && !closed_on_entry && !contains(closed, entry->protocol.value);
     q.Push(out.qualified,CompletionQualifiedPort{position,closed,executes,0,0});states.emplace(key,id);return id;
   };
   q.Size(out.roots,out.entries.size());
@@ -465,7 +477,8 @@ CompletionPorts Project(const abc::MethodBody& body, abc::ProfileId profile,
       const auto kind = e.entry.pending.kind;
       needs_ports |= kind == PendingCompletionKind::kReturn || kind == PendingCompletionKind::kBreak ||
                      kind == PendingCompletionKind::kContinue;
-      out.entries.push_back({c.protocol, c.read, i, e.entry, e.origin, e.catcher});
+      out.entries.push_back({c.protocol, c.read, i, e.entry, e.origin, e.catcher,
+          CompletionPortDisposition::kAction, e.closed_guard});
     }
   std::sort(out.entries.begin(), out.entries.end(), [&](const auto& a, const auto& b) {
     q.Step(); return a.original.edge < b.original.edge;
