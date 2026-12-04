@@ -261,6 +261,28 @@ std::vector<std::optional<ValueId>> ReceiverSnapshots(
 // later copy. The original phi/catch definition dominates both reads. Any
 // path that re-enters that definition and reaches the second read must also
 // execute the dominating copy again, so its value is from the same activation.
+bool ForwardedPhiBinding(const ValueProgram& graph, const PhiDefinition& source,
+    const PhiDefinition& target, CatchPhiBindings mode) {
+  return mode == CatchPhiBindings::kEquivalent && source.block != target.block &&
+      graph.phases[source.block.value].phase != ExceptionPhase::kCatch &&
+      graph.phases[target.block.value].phase != ExceptionPhase::kCatch;
+}
+bool ForwardedSnapshotUses(const ValueProgram& graph, const PhiCopies& phis,
+    ValueId snapshot, ValueId root, AliasQuota& quota) {
+  for (auto at = graph.values[snapshot.value].first_use; at; at = graph.uses[at->value].next) {
+    quota.Step();
+    const auto& use = graph.uses[at->value];
+    if (use.life != ValueLife::kLive) continue;
+    const auto* destination = std::get_if<ValueId>(&use.owner);
+    const auto* edge = use.incoming ? std::get_if<EdgeId>(&*use.incoming) : nullptr;
+    if (!destination || !edge) return false;
+    // Exception staging writes a separate catch slot. On a normal edge the
+    // corresponding copy must already be removed from the parallel schedule.
+    if (graph.edges[edge->value].kind != FlowEdgeKind::kException &&
+        phis.IdentityRoot(*destination) != root) return false;
+  }
+  return true;
+}
 std::vector<std::optional<ValueId>> DominatingSnapshots(const ValueProgram& graph,
     const EvaluationPlan& plan, std::span<const ValueId> identities, const DominatorTree* dominators,
     AliasQuota& quota, bool* catch_phi_candidate = nullptr, bool* equivalent_phi_candidate = nullptr) {
@@ -291,7 +313,8 @@ std::vector<std::optional<ValueId>> DominatingSnapshots(const ValueProgram& grap
     staged[value->value] = 1;
   }
   if (staged.empty()) return {};
-  std::vector<std::uint8_t> phi_bindings;
+  enum class SnapshotBinding : std::uint8_t { kNone, kForwarded, kSameJoin };
+  std::vector<SnapshotBinding> phi_bindings;
   if (plan.phis->catch_bindings == CatchPhiBindings::kEquivalent) {
     // These roots already passed exact incoming-value and activation checks.
     // A staged private copy of such a root may use that current binding.
@@ -302,9 +325,13 @@ std::vector<std::optional<ValueId>> DominatingSnapshots(const ValueProgram& grap
       if (!root) continue;
       const auto* anchor = std::get_if<PhiDefinition>(&graph.values[root->value].origin);
       const auto* phi = std::get_if<PhiDefinition>(&graph.values[i].origin);
-      if (!anchor || !phi || anchor->block != phi->block) continue;
+      if (!anchor || !phi) continue;
+      const bool same_join = anchor->block == phi->block;
+      if (!same_join && !ForwardedPhiBinding(graph, *anchor, *phi, plan.phis->catch_bindings)) continue;
       if (phi_bindings.empty()) quota.Array(phi_bindings, graph.values.size());
-      phi_bindings[root->value] = 1;
+      auto& binding = phi_bindings[root->value];
+      if (binding != SnapshotBinding::kSameJoin)
+        binding = same_join ? SnapshotBinding::kSameJoin : SnapshotBinding::kForwarded;
     }
   }
   std::vector<std::optional<ValueId>> retained;
@@ -329,10 +356,13 @@ std::vector<std::optional<ValueId>> DominatingSnapshots(const ValueProgram& grap
       *equivalent_phi_candidate = true;
     if (!phi_bindings.empty()) {
       const auto root = plan.phis->IdentityRoot(*source).value_or(*source);
-      if (phi_bindings[root.value] && dominators &&
+      const auto binding = phi_bindings[root.value];
+      if (binding != SnapshotBinding::kNone && dominators &&
           graph.values[root.value].domain.Join(graph.values[op.result->value].domain) ==
               graph.values[op.result->value].domain &&
-          ValueAvailableAt(graph, *dominators, root, op.block, op.order)) {
+          ValueAvailableAt(graph, *dominators, root, op.block, op.order) &&
+          (binding == SnapshotBinding::kSameJoin ||
+           ForwardedSnapshotUses(graph, *plan.phis, *op.result, root, quota))) {
         // Checked SSA availability on the copy's inputs and all its users
         // keeps this read in the same Phi activation. A new activation
         // reaching any user must cross the dominating copy again. No
@@ -561,10 +591,11 @@ std::vector<std::optional<analysis::ValueId>> IndexPhasedPhiAliases(const analys
     // original value is available in the same activation. Ordinary joins
     // keep their separate saved-Catch binding policy.
     const bool equivalent = !joined.empty() && joined[root.value];
-    const bool catch_binding = !in_close &&
-        ((catch_bindings != CatchPhiBindings::kPreserve && source_catch) || equivalent);
+    const bool reused_binding = !in_close &&
+        ((catch_bindings != CatchPhiBindings::kPreserve && source_catch) || equivalent ||
+         ForwardedPhiBinding(graph, *source, *phi, catch_bindings));
     const bool native_binding = !for_of.empty() && (in_close || (!source_catch && target_catch));
-    if ((!catch_binding && !native_binding) ||
+    if ((!reused_binding && !native_binding) ||
         (!native.empty() && (native[i].protocol || native[root.value].close || native[root.value].protocol)) ||
         !ValueAvailableAt(graph, dominators, root, phi->block, 0)) continue;
     if (dominators.entry_reaches_cycle && !cycles) {
