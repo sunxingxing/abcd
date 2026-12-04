@@ -1628,26 +1628,42 @@ class Domain {
         const auto count = Event(id); intervals_[id.value] = {count, serial + count};
         if (!index_.needed[id.value]) { serial += count; continue; }
         auto expected = serial;
-        for (auto ordinal = op.use_count; HasInputs(id, field) && ordinal != 0; --ordinal) {
-          budget_.Step(); const UseId use{op.first_use.value + ordinal - 1}; const auto& occurrence = graph_.uses[use.value];
-          if (IsMemberReceiver(graph_, plan_, occurrence)) continue;
-          const auto producer = Producer(use); if (!producer || !Inside(*producer)) continue;
+        const auto consume = [&](Interval interval) {
+          if (interval.count && interval.end != expected) return false;
+          Require(interval.count <= expected);
+          expected -= interval.count;
+          intervals_[id.value].count += interval.count;
+          return true;
+        };
+        const auto operand = [&](UseId use, const OperandUse& occurrence) {
+          const auto producer = Producer(use);
+          if (!producer || !Inside(*producer)) return true;
           const auto& placement = plan_.operations[producer->value];
           const bool logical = index_.branches[producer->value] == use;
           const bool base = field && selections_.fields[id.value] == *producer;
           const bool literal = Object(*producer) && selections_.object_consumers[producer->value] == use;
           const bool owned = (placement.kind == EvaluationKind::kInline || placement.kind == EvaluationKind::kLogicalLeft || placement.kind == EvaluationKind::kPredicateSnapshot) && placement.consumer == use;
           const bool candidate = Candidate(id, occurrence, *producer, field);
-          if (!owned && !logical && !candidate && !base && !literal) continue;
-          const auto interval = intervals_[producer->value];
-          if (interval.count && interval.end != expected) {
-            if (owned || logical || base || literal) return false;
-            continue;
-          }
-          Require(interval.count <= expected); expected -= interval.count; intervals_[id.value].count += interval.count;
+          if (!owned && !logical && !candidate && !base && !literal) return true;
+          if (!consume(intervals_[producer->value])) return !owned && !logical && !base && !literal;
           if (candidate && !base && !literal) selected.emplace_back(*producer, use);
           if (literal) ++objects_consumed;
           if (logical) ++selections_consumed;
+          return true;
+        };
+        for (auto ordinal = op.use_count; HasInputs(id, field) && ordinal != 0; --ordinal) {
+          budget_.Step(); const UseId use{op.first_use.value + ordinal - 1}; const auto& occurrence = graph_.uses[use.value];
+          if (IsMemberReceiver(graph_, plan_, occurrence)) continue;
+          if (!operand(use, occurrence)) return false;
+          // An already owned argument prefix runs before the value, including
+          // an immediate with no producer. Keep it inside the original call's
+          // interval when that call is nested in a selection or construction.
+          const auto prefixes = plan_.argument_prefixes.For(use);
+          for (auto prefix = prefixes.rbegin(); prefix != prefixes.rend(); ++prefix) {
+            budget_.Step();
+            if (Inside(*prefix) && (!intervals_[prefix->value].count || !consume(intervals_[prefix->value])))
+              return false;
+          }
         }
         if (field) { intervals_[selections_.fields[id.value]->value] = intervals_[id.value]; ++definition; }
         if (const auto array = ArraySelection(id)) {
@@ -1701,9 +1717,25 @@ class Domain {
         const auto count = Event(id); intervals_[id.value] = {count, serial + count};
         if (!index_.needed[id.value]) { serial += count; continue; }
         std::optional<Interval> children;
+        const auto append = [&](Interval interval) {
+          Require(interval.count <= interval.end);
+          if (!interval.count) return;
+          if (children) {
+            Require(children->end == interval.end - interval.count);
+            children->count += interval.count; children->end = interval.end;
+          } else children = interval;
+        };
         for (std::uint32_t ordinal = 0; HasInputs(id, field) && ordinal < op.use_count; ++ordinal) {
           budget_.Step(); const UseId use{op.first_use.value + ordinal}; const auto& occurrence = graph_.uses[use.value];
           if (IsMemberReceiver(graph_, plan_, occurrence)) continue;
+          for (const auto prefix : plan_.argument_prefixes.For(use)) {
+            budget_.Step();
+            Require(prefix.value < graph_.ops.size() && plan_.argument_prefixes.Owns(prefix) &&
+                plan_.argument_prefixes.owners[prefix.value] == use);
+            if (!Inside(prefix)) continue;
+            Require(intervals_[prefix.value].count != 0);
+            append(intervals_[prefix.value]);
+          }
           const auto producer = Producer(use); if (!producer || !Inside(*producer)) continue;
           const auto& placement = plan_.operations[producer->value];
           if (placement.kind == EvaluationKind::kPredicateSnapshot && placement.consumer != use) continue;
@@ -1736,12 +1768,7 @@ class Domain {
                 !PredicateSnapshot(graph_, op, occurrence.operand));
             consumed[producer->value] = 1;
           }
-          const auto interval = intervals_[producer->value]; Require(interval.count <= interval.end);
-          if (!interval.count) continue;
-          if (children) {
-            Require(children->end == interval.end - interval.count);
-            children->count += interval.count; children->end = interval.end;
-          } else children = interval;
+          append(intervals_[producer->value]);
         }
         if (children) { Require(children->end == serial); intervals_[id.value].count += children->count; }
         if (field) {
@@ -1962,6 +1989,11 @@ class Domain {
         for (std::uint32_t k = 0; HasInputs(id, field) && k < op.use_count; ++k) {
           budget_.Step(); const UseId use{op.first_use.value + k}; const auto& occurrence = graph_.uses[use.value];
           if (IsMemberReceiver(graph_, plan_, occurrence)) continue;
+          for (const auto prefix : plan_.argument_prefixes.For(use)) {
+            budget_.Step();
+            Require(prefix.value < graph_.ops.size());
+            if (Inside(prefix)) Needed(prefix);
+          }
           const auto producer = Producer(use); if (!producer || !Inside(*producer)) continue;
           const auto& placement = plan_.operations[producer->value];
           const bool owned = (placement.kind == EvaluationKind::kInline || placement.kind == EvaluationKind::kLogicalLeft ||

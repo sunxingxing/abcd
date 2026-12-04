@@ -9407,6 +9407,37 @@ retained base continue through the existing checks.
    lexical home and context there. No new graph or dataflow solve is needed.
    [Selected export and test evidence](../../../artifacts/decompile/worker-fileview-super-final/summary.log).
 
+## Owned argument prefixes in normal Reference intervals (2026-12-04)
+
+1. **Shared obligation.** The local evaluation plan already accounted for a
+   discarded getter in the exact later argument of a nested member call.
+   The normal contracted interval consumed the argument's value producer
+   and missed its ordered prefix when the value was immediate. The outer
+   Reference then could not use the nested call's effect interval. The same
+   refusal occurred in API 18 O0/O2 comma expressions and O2 lowered
+   conditionals with equal branch values. The ordinary-object controls with
+   a value-producing argument already passed.
+2. **Nearby uses.** A prefix can have multiple side effects, reach different
+   arguments in a nested call tree, or combine with an independently proved
+   conditional field. The rule follows the exact `UseId` regardless of the
+   argument's literal or SSA representation. Phased call prefixes already
+   have a separate exception and corridor replay. This change targets the
+   existing normal contracted interval and makes no new phased admission.
+3. **Prerequisites and counterexamples.** Each prefix inside the proposed
+   interval must retain existing operand ownership. The independent forward
+   replay must see the prefix before the actual argument at the matching
+   original effect positions. Unrelated effects still leave a gap. The
+   source oracle detects a dropped getter and a getter moved before its
+   inner member lookup. It checks two receiver identities, retained early
+   member values, field order, and the identity of the thrown value.
+4. **Owner and consumers.** `ArgumentPrefixes` is the existing local
+   evaluation result. Normal domain dependency discovery, candidate
+   composition and verification consume that result, and the source forest
+   and final tree operands keep their existing independent checks. No
+   additional graph, ownership index or dataflow solve is needed.
+   [Before fixture statuses](../../../artifacts/decompile/worker-46efcc39-email-address-chip-baseline/summary.log) ·
+   [After replay and counts](../../../artifacts/decompile/worker-46efcc39-email-address-chip-verification/phase-counts.log).
+
 ## Exceptional owner of a nested call argument (2026-12-04)
 
 1. **Shared obligation.** `FilePreview` reaches an optional argument getter
