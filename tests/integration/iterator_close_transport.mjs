@@ -496,6 +496,43 @@ try {
     assert.ok(record?.source_complete, `${name}/O${optimization} ${JSON.stringify(record?.source_failure)}`);
     return (await import(pathToFileURL(join(output, record.source)))).select;
   };
+  const observeExitOnly = (run, [size, innerSize, decisions, failAt, outerClose, innerClose]) =>
+    observeNestedBreak((groups, select, done, use) => {
+      const result = run(groups, group => group.id !== 'outer.0', select, done, use, value => {
+        use(value);
+        return value;
+      });
+      return [result];
+    }, size, innerSize, decisions, failAt, outerClose, innerClose);
+  // The inner loop has a backedge, but none of its completions can return
+  // to the outer latch. Its close still precedes the outer close on return.
+  for (const [name, body] of Object.entries({
+    plain: 'if (done(item)) return result(item); use(item);',
+    rethrow: 'try { if (done(item)) return result(item); use(item); } catch (error) { throw error; }',
+  })) {
+    const source = `export function select(groups, eligible, children, done, use, result) {
+      for (const group of groups) {
+        if (!group) return false;
+        if (!eligible(group)) continue;
+        for (const item of children(group)) { ${body} }
+        return result(group);
+      }
+      return false;
+    }`;
+    const {select: expected} = await import('data:text/javascript,' + encodeURIComponent(source));
+    for (const optimization of [0, 2]) {
+      const actual = await recover(`exit-only-child-${name}`, source, optimization, 24);
+      for (const [size, innerSize, decisions] of [[0, 0, []], [1, 1, []], [3, 0, []], [3, 2, []], [3, 2, [0]], [3, 2, [1]]])
+        for (const fail of [undefined, 'outer.1:child', 'outer.1:next:0', 'outer.1.0:mark', 'outer.1.0:take'])
+          for (const [outer, inner] of [['object', 'object'], ['lookup', 'call'], ['call', 'object'],
+            ['object', 'lookup'], ['missing', 'primitive'], ['null', 'missing']]) {
+            const input = [size, innerSize, decisions, fail, outer, inner];
+            assert.deepEqual(observeExitOnly(actual, input), observeExitOnly(expected, input),
+              `${name}/O${optimization}/${JSON.stringify(input)}`);
+            cases++;
+          }
+    }
+  }
   for (const [name, source] of Object.entries(variants)) {
     const expected = (await import('data:text/javascript,' + encodeURIComponent(source))).select;
     for (const optimization of [0, 2]) {

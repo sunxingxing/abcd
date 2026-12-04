@@ -841,8 +841,10 @@ class Derivation {
     for(std::uint32_t r=0;r<scan_.regions.size();++r) {
       q_.Step();const auto& value=scan_.regions[r];if(value.role==IteratorRegionRole::kReturnProtection)region_index_[cursor[value.protocol.value]++]=r;
     }
-    if (replay_ != CompletionReplay::kAllProtocols ||
-        std::ranges::none_of(protocol_loop_, [&](const auto& loop) { q_.Step(); return !loop; })) return;
+  }
+  void IndexProtectedIterations() {
+    if (protected_iterations_indexed_) return;
+    protected_iterations_indexed_ = true;
     for (const auto& region : scan_.regions) {
       q_.Step();
       if (region.role != IteratorRegionRole::kEnclosingHandler) continue;
@@ -867,11 +869,13 @@ class Derivation {
     protected_iterations_.resize(count);
   }
   bool NestedInProtectedIteration(IteratorProtocolId inner, IteratorProtocolId outer) {
+    if (replay_ != CompletionReplay::kAllProtocols) return false;
     const auto value = value_read_[outer.value];
     if (!value || value_ambiguous_[outer.value] || !success_[outer.value]) return false;
     const auto commit = commit_[Node(*value).instruction.value];
     const auto acquisition = scan_.candidates[inner.value].acquisition.before;
     if (!commit || !Dominates(*success_[outer.value], *commit) || !Dominates(*commit, acquisition)) return false;
+    IndexProtectedIterations();
     const auto instruction = Node(acquisition).instruction;
     const auto found = std::upper_bound(protected_iterations_.begin(), protected_iterations_.end(),
         std::pair{outer, instruction}, [&](const auto& key, const auto& range) {
@@ -1222,15 +1226,15 @@ class Derivation {
       // occurrence must still verify before a method can obtain ownership.
       if(const auto* next=close_guards_[n.value]) {
         const auto outer=protocol_loop_[next->protocol.value];
-        // An always-abrupt activation has no latch to classify. Use the
-        // enclosing iteration's original protection and successful binding
-        // to propose the same cut. Completion ports still replay closure,
-        // priority and the exact original bypass before source admission.
+        // Natural membership ends at backedge paths. A child acquired under
+        // the outer body's protection can have its own latch and still be
+        // absent from the outer natural loop when it exits on every path.
+        // Completion replay checks both original closes and their priority.
         const auto inner = *current_protocol_;
-        const bool nested = loop && outer ?
-            loop_begin_[outer->value]<loop_begin_[loop->value] && loop_begin_[loop->value]<loop_end_[outer->value] :
-            NestedInProtectedIteration(inner, next->protocol);
-        q_.Require(next->protocol != inner && nested, CloseEntryError::kContinuation, n);
+        const bool natural_child = loop && outer &&
+            loop_begin_[outer->value] < loop_begin_[loop->value] && loop_begin_[loop->value] < loop_end_[outer->value];
+        q_.Require(next->protocol != inner && (natural_child ||
+            NestedInProtectedIteration(inner, next->protocol)), CloseEntryError::kContinuation, n);
         if(!continuation)continuation=n;
         if(replay_==CompletionReplay::kAllProtocols) {
           q_.Require(exhausted_[next->protocol.value].has_value(),CloseEntryError::kContinuation,n);
@@ -1809,6 +1813,7 @@ class Derivation {
   std::pmr::vector<MixedIteratorAdvance> mixed_advances_;
   bool verify_;
   CompletionReplay replay_;
+  bool protected_iterations_indexed_ = false;
   std::uint32_t generation_=0;
 };
 std::variant<CloseEntries,CloseEntryFailure> Build(const abc::MethodBody& body,

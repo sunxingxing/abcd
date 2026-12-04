@@ -17,6 +17,26 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `5a9bfb48` · 只在外层退出分支执行的内层关闭（2026-12-05）
+
+- `396249/l2.mjs` 从拒绝转完整。方法 `397247/isChangeLockTextColor`
+  的内层迭代有自己的回边，但执行内层后无法回到外层推进点。内层返回的
+  关闭副本到达 PC 488 的外层关闭守卫时，两个自然循环在分析中是兄弟。
+  [首拒跟踪](../../../artifacts/decompile/main-contacts-dao-widget-continuation-detail/trace.log)
+- 完成端口回放复用已有外层成功绑定、支配关系和原保护区来确认这次获取
+  属于外层迭代。每次推导只有在需要时才建一次既有区间索引。原关闭路径、
+  完成值和异常优先级仍独立复验。
+- Release 单条导出 26,011 字节，方法位置 664 条，Node 语法检查通过。
+  六项定向 CTest 通过，新增 720 组 O0/O2 对照。真实方法片段的 1,352 组
+  Node 对照覆盖跳过、耗尽、返回值、接收者、双层依次关闭及两处关闭同时抛出。
+  未运行真实 Ark 应用，整包、批量和性能回归扫描继续暂停。
+  [单条验收](../../../artifacts/decompile/main-widget-release-verification/summary.json) ·
+  [源码验证](../../../artifacts/decompile/main-widget-targeted-tests/ctest.log) ·
+  [旧版复现与阶段测试](../../../artifacts/decompile/main-widget-first-refusal-and-native/)
+- 下一份 `616c48be` 的首条旧拒绝 `344152/AppInfo.mjs` 已单独复现，停在
+  模块入口 `344332` 的打印阶段。
+  [诊断](../../../artifacts/decompile/main-contacts-dao-app-info-current/result/manifest.json)
+
 ## 仓内动态 ABC `5a9bfb48` · 迭代耗尽后离开外层循环（2026-12-05）
 
 - `389174/QuickMenuUtil.mjs` 和 `391207/SpeakerUtil.ets` 由拒绝转完整。
