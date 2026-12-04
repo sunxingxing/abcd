@@ -3651,8 +3651,10 @@ static void AdoptSelectionPrefix(EvaluationPlan& plan, const PhaseSelectionOpera
 }
 // Replay the original selection proofs on the composed operand plan.
 bool RefreshPhaseSelectionExecutions(const ValueProgram& graph, EvaluationPlan& plan,
-    TreeCheckBudget& budget, bool discover, std::span<const StagedPhiArm> required_arms) {
-  Require(discover || required_arms.empty());
+    TreeCheckBudget& budget, bool discover, std::span<const StagedPhiArm> required_arms,
+    std::span<const PhaseCallReference> required_references) {
+  const bool requires_discovery = !required_arms.empty() || !required_references.empty();
+  Require(discover || !requires_discovery);
   if (plan.phase_selection_placement == PhaseSelectionPlacement::kStatements)
     return plan.phase_selections.empty();
   if (plan.phase_selections.empty() && !discover) return true;
@@ -3685,7 +3687,7 @@ bool RefreshPhaseSelectionExecutions(const ValueProgram& graph, EvaluationPlan& 
           a.transport != b.transport || a.transport_origin != b.transport_origin || a.composed_join != b.composed_join ||
           a.prefix_dispatch != b.prefix_dispatch || a.copy_arms != b.copy_arms || a.separate_stages != b.separate_stages ||
           a.staged_ancestors != b.staged_ancestors || a.trailing != b.trailing ||
-          (a.prefix != b.prefix && (!discover || !required_arms.empty() ||
+          (a.prefix != b.prefix && (!discover || requires_discovery ||
               !ExtendsSelectionPrefix(plan, b.prefix, a.prefix))) ||
           a.condition_prefixes != b.condition_prefixes ||
           a.ancestors != b.ancestors || a.operands != b.operands) return false;
@@ -3729,11 +3731,32 @@ bool RefreshPhaseSelectionExecutions(const ValueProgram& graph, EvaluationPlan& 
     budget.Release(adopted.capacity() * sizeof(ValueId));
     return covered;
   };
+  const auto covers_references = [&](std::span<const PhaseSelectionOperand> operands) {
+    if (required_references.empty()) return true;
+    if (operands.size() <= plan.phase_selections.size()) return false;
+    std::vector<std::uint8_t> found;
+    budget.Array(found, required_references.size());
+    const auto record = [&](const PhaseCallReference& reference) {
+      budget.Step(1 + std::bit_width(required_references.size()));
+      const auto at = std::ranges::lower_bound(required_references, reference.call, {}, &PhaseCallReference::call);
+      if (at != required_references.end() && *at == reference)
+        found[static_cast<std::size_t>(at - required_references.begin())] = 1;
+    };
+    for (const auto& operand : operands) {
+      budget.Step();
+      if (const auto* reference = std::get_if<PhaseCallReference>(&operand.owner)) record(*reference);
+      for (const auto& ancestor : operand.ancestors) record(ancestor);
+    }
+    budget.Step(found.size());
+    const bool complete = std::ranges::all_of(found, [](auto seen) { return seen != 0; });
+    budget.Release(found.capacity());
+    return complete;
+  };
   if (discover) {
     const auto retained = budget.ActiveBytes();
     {
       auto operands = replay(OperandSelections::Mode::kDiscover);
-      if (keeps_sealed(operands) && covers_arms(operands)) {
+      if (keeps_sealed(operands) && covers_arms(operands) && covers_references(operands)) {
         // Publish the newly complete phi arms together with the refreshed
         // sealed executions from the same replay.
         if (operands.size() > plan.phase_selections.size()) {
@@ -3752,12 +3775,16 @@ bool RefreshPhaseSelectionExecutions(const ValueProgram& graph, EvaluationPlan& 
     // that proposal, reuse the CFG regions and keep the checked operand repair
     // whenever replay can still prove the previously sealed placements.
     budget.Release(budget.ActiveBytes() - retained);
-    if (!required_arms.empty()) return false;
+    if (requires_discovery) return false;
   }
   auto operands = replay(OperandSelections::Mode::kReplay);
   if (!keeps_sealed(operands)) return false;
   refresh_sealed(operands);
   return true;
+}
+bool RefreshPhaseSelectionExecutions(const ValueProgram& graph, EvaluationPlan& plan,
+    TreeCheckBudget& budget, bool discover, std::span<const StagedPhiArm> required_arms) {
+  return RefreshPhaseSelectionExecutions(graph, plan, budget, discover, required_arms, {});
 }
 bool RefreshPhaseSelectionExecutions(const ValueProgram& graph, EvaluationPlan& plan,
     TreeCheckBudget& budget, bool discover) {
