@@ -7,15 +7,22 @@ import {pathToFileURL} from 'node:url';
 const [engine, compiler, directory] = process.argv.slice(2);
 const root = mkdtempSync(join(directory, 'abcd-later-argument-'));
 const dependency = 'export let constants; export function bind(value) { constants = value; }';
-const variants = ['parameter', 'capture', 'module', 'computed', 'companion', 'constant'];
+const variants = ['parameter', 'capture', 'module', 'computed', 'companion', 'constant',
+  'saved-property', 'saved-property-chain', 'early-property'];
 
 function fixture(name) {
   const member = name === 'computed' ? '[item.key]' : '.send';
   const left = name === 'constant' ? '"prefix"' : 'constants.tag';
   const call = `api${member}(item?.first, item?.second, ${left} + item?.third, item.final)`;
-  const result = name === 'companion'
+  const normalResult = name === 'companion'
     ? `const reply = await ${call}; return await api.done(item?.first, reply);`
     : `return await ${call};`;
+  const savedArguments = {
+    'saved-property': 'return await api.send(item?.first, constants.tag, await api.read(item?.third), item.final);',
+    'saved-property-chain': 'return await api.send(item?.first, item?.second, constants.holder.tag, await api.read(item?.third), item.final);',
+    'early-property': 'const saved = constants.tag; return await api.send(item?.first, saved, await api.read(item?.third), item.final);',
+  };
+  const result = savedArguments[name] ?? normalResult;
   const body = `
     try { ${result} }
     catch (error) { return audit(error); }
@@ -67,6 +74,19 @@ async function observe(run, input, fault) {
       });
     },
   });
+  Object.defineProperty(api, 'read', {
+    get() {
+      return step('read-get', function (value) {
+        assert.equal(this, api);
+        step('read');
+        return {then(resolve, reject) {
+          step('read-await');
+          if (fault === 'read-reject') reject(marker);
+          else resolve(value);
+        }};
+      });
+    },
+  });
   api.done = function (value, reply) {
     assert.equal(this, api);
     return step('done', [value, reply]);
@@ -78,18 +98,23 @@ async function observe(run, input, fault) {
     get third() { return step('third', input === 'number' ? 3 : 'third'); },
     get final() { return step('final', 4); },
   };
+  const left = {[Symbol.toPrimitive]() { return step('convert', 5); }};
   const constants = {
+    get holder() { return step('holder', this); },
     get tag() {
       if (fault === 'replace')
         Object.defineProperty(api, 'send', {value: () => step('replacement')});
-      return step('left', {[Symbol.toPrimitive]() { return step('convert', 5); }});
+      return step('left', left);
     },
   };
   const audit = error => {
     assert.ok(error === marker || error instanceof TypeError);
     return step('catch', error === marker ? 'original' : error.name);
   };
-  return {trace, value: await run(api, item, constants, audit)};
+  const describe = value => value === left ? {identity: 'saved left operand'} :
+    Array.isArray(value) ? value.map(describe) : value;
+  const value = await run(api, item, constants, audit);
+  return {trace, value: describe(value)};
 }
 
 let comparisons = 0;
@@ -112,8 +137,8 @@ try {
       assert.equal(record.source_complete, true, `${label}: ${JSON.stringify(record.source_failure)}`);
       const recovered = await load(join(output, record.source), name);
       for (const input of ['null', 'number', 'string']) {
-        for (const fault of [undefined, 'key', 'callee', 'first', 'second', 'left', 'third', 'convert', 'final',
-          'call', 'reject', 'done', 'replace']) {
+        for (const fault of [undefined, 'key', 'callee', 'first', 'second', 'holder', 'left', 'third', 'convert',
+          'final', 'read-get', 'read', 'read-await', 'read-reject', 'call', 'reject', 'done', 'replace']) {
           assert.deepEqual(await observe(recovered, input, fault), await observe(original, input, fault),
             `${label} ${input} ${fault}`);
           comparisons++;

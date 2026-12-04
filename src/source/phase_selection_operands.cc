@@ -3122,16 +3122,29 @@ class OperandSelections {
           }
           continue;
         }
-        if (Pure(op)) continue;
+        if (Pure(op) && pending_argument != id) continue;
         if (plan_.operations[id.value].kind == EvaluationKind::kCellGuard && plan_.cells &&
             IsInitializedCellGuard(graph_, *plan_.cells, id)) continue;
         if (EvaluationMayThrow(graph_, plan_, id) && !corridors_.SameCatch(id, dispatch))
           return Refuse(consumer, CallRouteGate::kLaterCatch, id);
-        if (pending_argument) return Refuse(consumer, CallRouteGate::kLaterEvent, id);
-        const auto input = argument_inputs_[site.value];
-        if (IsLaterArgument(input, consumer, last) && !follows(*input))
+        if (!pending_argument && OwnsLaterInput(site, consumer, last, occurrences)) {
+          const auto input = argument_inputs_[site.value];
+          if (IsLaterArgument(input, consumer, last) && !follows(*input))
+            return Refuse(consumer, CallRouteGate::kLaterEvent, id);
+          continue;
+        }
+        // A complete eager argument can have a saved root across a later
+        // argument's control or suspension. Visit its existing inline
+        // subtree in order and publish only its sole original occurrence.
+        const auto argument = plan_.phase_prefix_domain == PhasePrefixDomain::kSelection
+            ? SavedArgument(root, false) : std::nullopt;
+        if (!IsLaterArgument(argument, consumer, last) ||
+            (pending_argument && pending_argument != root) || !follows(*argument))
           return Refuse(consumer, CallRouteGate::kLaterEvent, id);
-        if (!OwnsLaterInput(site, consumer, last, occurrences)) return Refuse(consumer, CallRouteGate::kLaterEvent, id);
+        if (id == root) {
+          SaveLaterArgument(saved, root, *argument);
+          pending_argument.reset();
+        } else pending_argument = root;
       }
       if (completed_argument) { at = *completed_argument; continue; }
       if (join) { at = *join; selected_join = true; continue; }
