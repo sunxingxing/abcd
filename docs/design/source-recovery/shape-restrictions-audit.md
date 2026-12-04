@@ -11434,6 +11434,26 @@ keys, optional reads of two changing inputs, and a late getter that
 must keep its read point. The original compare admits the O0 lowering;
 the O2 failure uses the same optional read and an exposed late save.
 
+### Normal-result and iterator saves on one exception edge (2026-12-04)
+
+A retained catch can read the result of an earlier call and an independent
+loop-carried value along the same original throw edge. Before projection,
+normal-result staging already proves the first slot at every demanding edge.
+The existing loop entry and repeat-edge proof or the close projection may
+own the other slot. A method containing a result save can still need loop
+snapshots. A close bundle containing one result save can also need a physical
+save for another slot.
+
+Use the checked result-slot status in iterator discovery and placement. The
+operand verifier retains the per-edge result demand even when an implicit
+iterator operation takes ownership of the edge's remaining saves. Semantic
+replay verifies the reaching write of each demand at its projected exception
+port. An eliminated handler still cannot retain its private result binding.
+No additional graph or retry is needed. The compiled fixtures exercise the
+initial and updated value through direct throws, later loop steps, early
+exit, and nested rethrows with a close failure that must preserve the first
+exception. Fixed and changing values cannot substitute for one another.
+
 ### Shared immediates in a phased member argument (2026-12-04)
 
 A saved primitive can supply both a predicate and a value in one of its
