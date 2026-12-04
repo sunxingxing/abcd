@@ -1227,21 +1227,32 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         ComposeCheckedCalls(graph, plan, selection_budget);
         BuildMemberUpdates(graph, plan, selection_budget);
         if (!MemberUpdates(plan).updates.empty()) ComposePhaseExpressions(graph, plan, selection_budget);
-        BuildLiteralFieldForests(graph, plan, selection_budget);
+        const bool unplaced_fields = BuildLiteralFieldForests(graph, plan, selection_budget);
+        const auto compose_fields = [&] {
+          BuildPhasedObjectOperands(graph, plan, selection_budget);
+          if (!plan.literal_fields.objects.empty())
+            RefreshPhaseSelectionExecutions(graph, plan, selection_budget, true);
+          ComposePhaseExpressions(graph, plan, selection_budget);
+        };
         const bool checked_fields = std::any_of(plan.checked_compositions.begin(), plan.checked_compositions.end(),
             [&](analysis::OpId root) {
               selection_budget.Step();
               return IsStagedLiteral(plan.literals ? &*plan.literals : nullptr, root);
             });
-        if (!plan.literal_fields.objects.empty() || checked_fields) {
-          BuildPhasedObjectOperands(graph, plan, selection_budget);
-          if (!plan.literal_fields.objects.empty())
-            RefreshPhaseSelectionExecutions(graph, plan, selection_budget, true);
-          ComposePhaseExpressions(graph, plan, selection_budget);
-        }
+        if (!plan.literal_fields.objects.empty() || checked_fields) compose_fields();
         BuildComposedSelectionOperands(graph, plan, selection_budget);
-        if (ComposeNestedPhaseReferences(graph, plan, selection_budget, guarded_argument))
+        if (ComposeNestedPhaseReferences(graph, plan, selection_budget, guarded_argument)) {
           BuildComposedSelectionOperands(graph, plan, selection_budget);
+          // Closing a nested Reference can make a formerly unplaced field
+          // selection complete. Replay only when both facts are present.
+          if (unplaced_fields) {
+            BuildLiteralFieldForests(graph, plan, selection_budget);
+            if (!plan.literal_fields.objects.empty()) {
+              compose_fields();
+              BuildComposedSelectionOperands(graph, plan, selection_budget);
+            }
+          }
+        }
         ComposeNativeLiteralFields(graph, plan, selection_budget);
         // Try the established native interval in both proof domains before
         // moving a private array's materialization to its final own write.

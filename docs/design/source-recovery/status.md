@@ -33,6 +33,24 @@
   绑定，尚无可独立运行的等价输出。
   [属性读取与调用位置](../../../artifacts/decompile/main-contacts-dao-cast-utils-reference-trace/trace.log) ·
   [指定宿主绑定的诊断结果](../../../artifacts/decompile/main-contacts-dao-cast-utils-host-receiver/result/manifest.json)
+- `148323` 和 `309149` 的 `CastUtils.ets` 现已完整输出。两条记录都在 PC 112
+  读取 `push`，此前字段在异步选择内部的成员调用完成原始顺序验证之前就开始
+  投影，因而没有覆盖字段的完整求值。现在只在字段曾有候选、嵌套成员调用又
+  成功闭合时，重验一次字段。字段沿现有的内联所有者复用已组合的子树，仍独立
+  检查原成员读取、字段、接收者和异常顺序。
+  [第一条单独导出](../../../artifacts/decompile/main-contacts-dao-cast-field-main-148323/result/manifest.json) ·
+  [第二条单独导出](../../../artifacts/decompile/main-contacts-dao-cast-field-main-309149/result/manifest.json) ·
+  [适用范围与反例](shape-restrictions-audit.md#原生实参字段中的异步选择与嵌套成员引用2026-12-05)
+- 两条真实记录的定向用例各比较 88 组 Node 行为，并核对 `push`、两条 `await`
+  臂、字段写入和实际调用的原始 PC。覆盖 `await` 后替换方法、保留接收者、
+  不可调用值、getter 和 await 抛错、继承 setter。固定 SDK 编译出的 O0/O2
+  捕获近邻可完整输出；O0 将双重布尔转换物化为两层选择的变体仍拒绝。
+  [真实记录行为和位置映射测试](../../../tests/integration/cast_utils_awaited_field.mjs)
+  · [SDK 变体](../../../artifacts/decompile/main-cast-await-independent-sdk/summary.log)
+- Release 的真实记录和既有字段行为测试通过。两份 O0/O2 近邻各 10 份制品
+  逐字节一致。`literal_field_forest_test` 在 `af526d982` 和本次构建中均在
+  第 165 行的字段数量断言失败。验证范围为相关夹具与两条记录。
+  [定向测试及旧版复现](../../../artifacts/decompile/main-cast-checked-field-verified/summary.json)
 - `167106/CastDeviceManager.ets` 的方法 `167828` 曾报内存限制。首个失败
   是选择区域的所有权检查，诊断时求值选择阶段峰值约 254 KB。分相控制移除了
   缺少值证明的前缀后，父选择还持有对子选择的引用。现在沿现有前缀和嵌套
