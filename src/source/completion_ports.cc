@@ -327,10 +327,20 @@ CompletionPorts Project(const abc::MethodBody& body, abc::ProfileId profile,
   Need(refused.kind == ExceptionControlError::kMultipleExits &&
       refused.region.value < plan.regions.size(), Error::kInput);
   // A typed failure is an activation boundary, never a proof assumption.
-  // Both witness edges must still exist in this exact immutable input.
+  // An exit can be a physical edge or a nested try's continuation. Check
+  // the witness form here and rely on the control replay for its ownership.
   for (const auto& exit : refused.exits) {
-    q.Step(); const auto* e = std::get_if<EdgeId>(&exit.source);
-    Need(e && e->value < graph.edges.size(), Error::kEntry);
+    q.Step();
+    Need(exit.target.value < graph.phases.size() &&
+        exit.continuation.value < graph.phases.size(), Error::kEntry);
+    const auto* e = std::get_if<EdgeId>(&exit.source);
+    if (!e) {
+      const auto nested = std::get<TryId>(exit.source);
+      Need(nested != refused.region && nested.value < plan.regions.size() &&
+          !exit.from && exit.target == exit.continuation, Error::kEntry);
+      continue;
+    }
+    Need(e->value < graph.edges.size(), Error::kEntry);
     const auto& raw = graph.edges[e->value];
     Need(exit.from == raw.source && exit.target == raw.target, Error::kEntry);
     Need(raw.source.value < graph.phases.size() && raw.target.value < graph.phases.size() &&

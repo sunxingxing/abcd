@@ -1,5 +1,36 @@
 # 按用户要求进行的恢复条件审计
 
+## 2026-12-04 嵌套保护区出口与内层迭代器关闭后的迭代值
+
+1. **共因。** `585769/PhotoAccessUtil.ets` 的 `587059/getPhotoAlbums` 先在完成
+   端口入口失败。控制分析为同一保护区的两个正常出口分别给出内层保护区
+   `TryId` 和真实控制边 `EdgeId`，完成端口却把两者都当成物理边。入口修复后，
+   外层迭代值活跃状态又在内层迭代器的 `break` 关闭处丢失。前置节点已经
+   成功读取外层元素，关闭后保留的实际延续仍在外层迭代体，且处于自然循环的
+   回边范围之外。两处拒绝均复现于各自的原实现。
+   [原始拒绝](../../../artifacts/decompile/photo-access-first/first-refusal.json) ·
+   [迭代状态追踪](../../../artifacts/decompile/photo-access-iteration-close-detail/real.trace)。
+2. **近邻。** 定向测试覆盖内外层 `try`、保留的普通清理、转发处理器、关闭失败
+   的优先级、迭代值活跃出边和未发生取值的反例。另用 es2abc O0/O2 探查
+   单个、连续和嵌套的内层关闭，以及后续 `break`、`return` 和 `throw`。
+   18 个 O0 编译变体前后均完整，18 个 O2 编译变体先经过另外的拒绝。
+   尚无独立编译夹具命中真实样本的两处失败。单次迭代作用域适用既有的专门
+   覆盖校验，此处改动位于自然循环的出口检查。
+   [CTest](../../../artifacts/decompile/photo-access-close-tests/ctest.log) ·
+   [编译矩阵](../../../artifacts/build/class-timing/next-audit/foreign-close-compiled.log)。
+3. **适用条件。** 内层汇总必须和当前输入重新导出的实际见证逐字段相等；
+   真实边继续校验起止节点与边类型。迭代状态沿已经验证的实际延续传播，
+   现有的成功取值、回边、提前退出和退出后的成员资格检查仍约束传播。
+   相同迭代器的关闭终结其迭代状态，终结型内层关闭没有可传播的延续。
+   目前真实记录仍在另一个方法的求值阶段拒绝，`getPhotoAlbums` 的验证
+   达到方法规划通过及记录继续构建的阶段。
+4. **所有者。** 完成端口使用异常控制重新给出的类型化出口，迭代值分析使用
+   已验证的迭代器关闭控制投影及其延续边。各自沿用现有重放和状态求解，
+   额外判断为常数成本。样本进入此前未执行的关闭和控制验证，下游次数随
+   之增加。`modules.abc` 前后构图与求解次数一致、13,965 份源码逐字节一致。
+   [样本对照](../../../artifacts/decompile/photo-access-close-parity/compare-272ae02431258c013201cd544e47e57b.log) ·
+   [整包对照](../../../artifacts/decompile/photo-access-close-parity/compare-modules.log)。
+
 ## 2026-12-04 短路实参中的可选成员调用
 
 1. **共因。** `540297/tasks.ets` 的 `540714/s244` 先取得 `execute`，

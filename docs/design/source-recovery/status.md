@@ -5,6 +5,26 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内第 34 个动态 ABC · 嵌套保护区出口与迭代值（2026-12-04）
+
+- `585769/PhotoAccessUtil.ets` 的 `587059/getPhotoAlbums` 通过完成端口和
+  `for…of` 迭代值的拒绝点。控制重放确认内层保护区的汇总出口，外层元素
+  的已读取状态沿内层关闭后的保留延续传播。下一处拒绝为
+  `587809/getPhotoIncremental` 的模块读取和 TDZ 守卫在异常边上的槽值不对应，
+  位于 `VerifyModuleCatchCopies`。记录仍拒绝发布。
+  [共性审计](shape-restrictions-audit.md#2026-12-04-嵌套保护区出口与内层迭代器关闭后的迭代值)。
+- [16 项定向 CTest](../../../artifacts/decompile/photo-access-close-tests/ctest.log)
+  通过。[8 worker 样本对照](../../../artifacts/decompile/photo-access-close-parity/compare-272ae02431258c013201cd544e47e57b.log)
+  的 1,454 条记录状态及 1,368 份发布源码、位置映射、声明和元数据逐字节一致。
+  墙钟 5.546 → 5.792 秒，峰值 RSS 347,832,320 → 455,524,352 字节。
+  进入此前未执行的验证后，投影 +1、求值 +9、控制 +100、效果顺序 +33、
+  关闭求解 +58、完成端口求解 +13。
+- [8 worker modules.abc 对照](../../../artifacts/decompile/photo-access-close-parity/compare-modules.log)
+  的 13,965 份源码、位置映射、声明、元数据及记录状态一致。墙钟 53.374 →
+  53.006 秒，峰值 RSS 586,711,040 → 596,901,888 字节。源码投影 618,532、
+  求值规划 310,510、控制规划 324,541、效果顺序 230,245、关闭求解 6,235 和
+  完成端口求解 488 次均一致。
+
 ## 仓内第 34 个动态 ABC · 短路实参中的可选成员调用（2026-12-04）
 
 - `540297/tasks.ets` 完整恢复，es2abc 语法解析通过。方法 `540714/s244`

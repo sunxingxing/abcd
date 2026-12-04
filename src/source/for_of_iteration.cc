@@ -635,7 +635,12 @@ std::variant<ForOfIterationProof,ForOfIterationFailure> Analyze(
           // on its way to another body node outside the natural loop.
           const auto* exit = std::get_if<TryExitUnit>(&topology.mapping.units[to.value]);
           const auto target = exit ? raw[g.phases[exit->target.value].input.value] : std::nullopt;
-          if (!body_nodes.contains({key.first, to.value}) && !(close && close->protocol == proof.protocol) &&
+          // A projected close with a continuation relays control. Closing
+          // another iterator preserves this iterator's state along that arc.
+          // The next phase still has to belong to this iteration's scope.
+          const bool reaches_close = close &&
+              (close->protocol == proof.protocol || nodes[to.value].arc_count != 0);
+          if (!body_nodes.contains({key.first, to.value}) && !reaches_close &&
               !(target && body_nodes.contains({key.first, target->value}))) continue;
         }
         if(proof.scope && std::holds_alternative<SinglePassIteratorScope>(*proof.scope) && !single_nodes.contains({key.first,to.value})) {
