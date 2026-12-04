@@ -17,6 +17,29 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `3c6b0f57` · 可选链沿用上游合流绑定（2026-12-04）
+
+- `2273287/NetUtils.ets` 的方法 `2273856` 原先在 PC 356 拒绝调用引用。
+  可选链的三个入边同时复制表达式结果和已经合流的旧值。PC 323 等搬运还接入
+  异常暂存。只消除搬运后，原来的第二个合流仍要求写入，可选链的成功臂仍不能
+  把有副作用的调用放在该并行复制束内。
+  [原始三条读取](../../../artifacts/decompile/main-contacts-dao-next-netutils-uses/trace.log) ·
+  [三边复制束](../../../artifacts/decompile/main-contacts-dao-next-netutils-bundles/trace.log)
+- `IndexPhasedPhiAliases` 在已有的等价绑定尝试中，把仅转发同一个上游 Phi 的
+  普通合流映射到原绑定。等式、支配关系和循环激活仍由原证明负责。异常暂存
+  仅在纯复制仍读到同一次激活，且普通读取所对应的并行复制均已取消时借用此绑定。
+  选择区保留有副作用的成功臂，以及各原始异常位置的暂存证明。无新图、分析入口或重试。
+  [适用边界](shape-restrictions-audit.md#forwarding-an-ordinary-phi-through-a-conditional-join-2026-12-04)
+- 相对 `a46a3cc8e`，指定 `--workers 8` 的单条导出由拒绝转完整，10,087 字节
+  的 ArkTS 原文通过 SDK O0/O2 回编。SSA 单测覆盖并行复制保留、旁路支配、循环
+  激活和 200 到 800 个合流，旧版在新增正例拒绝。两项定向单测通过。SDK 单层、
+  双层可选链及附加异常读值的八个 O0/O2 近邻用例原已通过，前后 96 份制品逐字节
+  一致；前一条 `ContactsThreadDao.ets` 的六份制品逐字节一致。真实方法尚无应用级
+  行为对照，整包验证继续暂停。
+  [真实记录](../../../artifacts/decompile/main-contacts-dao-next-netutils-candidate/result/manifest.json) ·
+  [回编和字节对照](../../../artifacts/decompile/main-netutils-verify/review.json) ·
+  [SSA 用例](../../../tests/unit/source/exception_copies_test.cc)
+
 ## 仓内动态 ABC `3c6b0f57` · 同一异常边上的正常结果与迭代暂存（2026-12-04）
 
 - `2103311/ContactsThreadDao.ets` 的方法 `2104215` 原先在 PC 3159 留下未归属的

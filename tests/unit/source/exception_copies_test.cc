@@ -420,7 +420,7 @@ void CatchSnapshotsFromMixedPhi() {
     else test::Check(snapshots.values.empty());
   }
 }
-enum class PhiBindingPath { kNative, kCatch, kCatchToClose };
+enum class PhiBindingPath { kNative, kCatch, kCatchToClose, kForwarded };
 std::uint64_t NativePhiAliasChain(std::uint32_t length, bool bypass, bool catch_entry,
     PhiBindingPath path = PhiBindingPath::kNative) {
   constexpr WorkBlockId entry{0}, anchor{1};
@@ -432,7 +432,7 @@ std::uint64_t NativePhiAliasChain(std::uint32_t length, bool bypass, bool catch_
   graph.values = {{EntryDefinition{ParameterEntry{0}}, ValueKinds::Language(), {}},
       {EntryDefinition{ParameterEntry{1}}, ValueKinds::Language(), {}},
       {PhiDefinition{anchor}, ValueKinds::Language(), {}}};
-  const bool catch_source = path != PhiBindingPath::kNative;
+  const bool catch_source = path == PhiBindingPath::kCatch || path == PhiBindingPath::kCatchToClose;
   if (catch_source) graph.phases[anchor.value].phase = ExceptionPhase::kCatch;
   graph.edges.push_back({entry, anchor, catch_source ? FlowEdgeKind::kException : FlowEdgeKind::kFallthrough, 0});
   Append(graph, {root, OperandRole::kPhiInput, ReadPurpose::kOperand, initial, IncomingKey{EdgeId{0}}});
@@ -454,12 +454,14 @@ std::uint64_t NativePhiAliasChain(std::uint32_t length, bool bypass, bool catch_
   // the chain have one root. With a bypass, dominance must still refuse reuse.
   const auto identities = std::get<ValueIdentities>(AnalyzeValueIdentities(graph)).canonical;
   test::Check(identities[root.value] == root && identities.back() == root);
-  std::vector<ForOfUseDisposition> uses(path == PhiBindingPath::kCatch ? 0 : graph.uses.size());
+  const bool native = path == PhiBindingPath::kNative || path == PhiBindingPath::kCatchToClose;
+  std::vector<ForOfUseDisposition> uses(native ? graph.uses.size() : 0);
   for (std::size_t i = 0; i < uses.size(); ++i)
     uses[i].implicit_close = std::get<ValueId>(graph.uses[i].owner) != root;
   TreeCheckBudget budget({});
   bool has_binding_roots = false;
   const auto aliases = IndexPhasedPhiAliases(graph, identities, order, budget, has_binding_roots, uses,
+      path == PhiBindingPath::kForwarded ? CatchPhiBindings::kEquivalent :
       path == PhiBindingPath::kCatch ? CatchPhiBindings::kReuse : CatchPhiBindings::kPreserve);
   test::Check(has_binding_roots == !bypass);
   if (bypass) test::Check(aliases.empty());
@@ -550,6 +552,70 @@ void EquivalentCatchPhiProof() {
   forged.identity_roots.resize(graph.values.size());
   forged.identity_roots[4] = ValueId{0};
   test::Check(std::get<PhiCopyError>(VerifyPhasedPhiCopies(graph, forged)) == PhiCopyError::kInput);
+}
+void ForwardedPhiSnapshots() {
+  constexpr WorkBlockId entry{0}, left{1}, right{2}, header{3}, copy{4}, commit{5}, merge{6}, handler{7};
+  constexpr ValueId first{0}, second{1}, root{2}, snapshot{3}, forwarded{4}, caught{5}, other{6};
+  constexpr auto language = ValueKinds::Language();
+  constexpr auto none = LanguageEffect::kNone;
+  for (const bool retained_copy : {false, true}) {
+    ValueProgram graph;
+    graph.blocks.resize(handler.value + 1);
+    graph.blocks[copy.value].op_count = 1;
+    graph.phases.resize(graph.blocks.size());
+    graph.phases[commit.value].phase = ExceptionPhase::kCommit;
+    graph.phases[handler.value].phase = ExceptionPhase::kCatch;
+    graph.values = {{EntryDefinition{ParameterEntry{0}}, language, {}},
+        {EntryDefinition{ParameterEntry{1}}, language, {}}, {PhiDefinition{header}, language, {}},
+        {OpResult{{0}, commit}, language, {}}, {PhiDefinition{merge}, language, {}},
+        {PhiDefinition{handler}, language, {}}};
+    if (retained_copy) graph.values.push_back({PhiDefinition{merge}, language, {}});
+    graph.ops = {{ValueCopy{}, copy, 0, {0}, 1, snapshot, none, none,
+        ExceptionalCompletion::kImpossible, {0}}};
+    Append(graph, {OpId{0}, OperandRole::kInput, ReadPurpose::kOperand, root});
+    graph.edges = {{entry, left, FlowEdgeKind::kTaken, 0}, {entry, right, FlowEdgeKind::kFallthrough, 1},
+        {left, header, FlowEdgeKind::kFallthrough, 0}, {right, header, FlowEdgeKind::kFallthrough, 0},
+        {header, copy, FlowEdgeKind::kTaken, 0}, {header, merge, FlowEdgeKind::kFallthrough, 1},
+        {copy, commit, FlowEdgeKind::kFallthrough, 0}, {commit, merge, FlowEdgeKind::kFallthrough, 0},
+        {commit, handler, FlowEdgeKind::kException, 1}};
+    const auto input = [&](ValueId destination, ValueId source, EdgeId edge) {
+      Append(graph, {destination, OperandRole::kPhiInput, ReadPurpose::kOperand, source, IncomingKey{edge}});
+    };
+    input(root, first, {2});
+    input(root, second, {3});
+    input(forwarded, root, {5});
+    input(forwarded, snapshot, {7});
+    input(caught, snapshot, {8});
+    if (retained_copy) {
+      input(other, first, {5});
+      input(other, snapshot, {7});
+    }
+    const auto order = IndexFixtureEdges(graph);
+    const auto identities = std::get<ValueIdentities>(AnalyzeValueIdentities(graph));
+    TreeCheckBudget budget({});
+    EvaluationPlan evaluation;
+    evaluation.operations.resize(graph.ops.size());
+    auto& phis = evaluation.phis.emplace();
+    phis.catch_bindings = CatchPhiBindings::kEquivalent;
+    phis.identity_roots = IndexPhasedPhiAliases(graph, identities.canonical, order, budget,
+        phis.has_phi_binding_roots, {}, phis.catch_bindings);
+    test::Check(phis.IdentityRoot(forwarded) == root && !phis.IdentityRoot(caught));
+    if (retained_copy) test::Check(!phis.IdentityRoot(other));
+    // The snapshot census only needs the classified exceptional use. The
+    // normal observations come from the original SSA use lists above.
+    phis.copies = {{caught, snapshot}};
+    evaluation.exceptions.emplace().staging = {CatchSlotId{0}};
+    const auto aliases = std::get<CatchSnapshotAliases>(BuildCatchSnapshotAliases(graph, evaluation, {}, &order));
+    if (retained_copy) test::Check(aliases.values.empty());
+    else test::Check(aliases.values.size() == graph.values.size() && aliases.values[snapshot.value] == root);
+  }
+  NativePhiAliasChain(3, true, false, PhiBindingPath::kForwarded);
+  std::uint64_t previous = 0;
+  for (const auto length : {200U, 201U, 400U, 800U}) {
+    const auto work = NativePhiAliasChain(length, false, false, PhiBindingPath::kForwarded);
+    if (previous) test::Check(work < previous * 3);
+    previous = work;
+  }
 }
 // Index-level fixture: only validated-copy inputs consumed by this index are
 // populated. Full graph/copy validation is exercised separately by Staging.
@@ -1384,6 +1450,7 @@ void LoopStepSnapshotCopies() {
 int main(int argc, char** argv) {
   if (argc == 2 && std::string_view(argv[1]) == "--equivalent-catch-phi") {
     EquivalentCatchPhiProof();
+    ForwardedPhiSnapshots();
     return 0;
   }
   if (argc == 2 && std::string_view(argv[1]) == "--edge-scratch") {

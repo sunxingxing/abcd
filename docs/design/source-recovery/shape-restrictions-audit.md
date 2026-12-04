@@ -11434,6 +11434,31 @@ keys, optional reads of two changing inputs, and a late getter that
 must keep its read point. The original compare admits the O0 lowering;
 the O2 failure uses the same optional read and an exposed late save.
 
+### Forwarding an ordinary phi through a conditional join (2026-12-04)
+
+A conditional join can carry a newly computed expression and a second
+value borrowed from a dominating phi on every incoming edge. A second
+physical binding for that inherited value can hide the expression's sole
+copy owner. The equivalent-phi mode now uses the existing value equations,
+dominance and activation proofs for the ordinary forwarding join. A bypass,
+a distinct incoming value or a different loop activation cannot establish
+this identity.
+
+The exceptional snapshot proof can also read the original binding for a
+pure staged copy of that value. Its language domain and availability must
+agree. Every use must name an exceptional edge or a normal phi input whose
+copy the same binding proof already removed. In particular, replacing a
+saved read inside a still executable parallel copy could change which value
+that schedule reads. The operand and flow verifiers retain their independent
+control, ordering and exception checks. This extends the existing retry and
+uses no additional graph or stored reachability index.
+
+The added SSA fixtures compare an inherited join against an additional
+retained parallel-copy destination and a branch that bypasses the original
+binding. The cycle cases exercise successive activations and increasing
+chain length. Independent compiler fixtures cover neighboring single and
+nested optional expressions inside a member argument with a catch.
+
 ### Normal-result and iterator saves on one exception edge (2026-12-04)
 
 A retained catch can read the result of an earlier call and an independent
