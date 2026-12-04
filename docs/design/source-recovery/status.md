@@ -5,6 +5,34 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态 ABC `46efcc39` · 唯一剩余捕获家族的发布边界（2026-12-04）
+
+- 主线 `0f2d20188` 对应的整包产物仅 `437873/CloneRecoverBase` 拒绝。
+  `438321` 仍在原 PC 3972 合流。复核锁定运行时，`ldlexvar` 以
+  实际当前帧为起点；槽 1 在 1 槽帧里超出声明范围。解释器调用
+  `LexicalEnv::GetProperties`，底层 `TaggedArray::Get` 只有范围
+  断言，未定义可在 JavaScript 中重现的语言异常。原 18 槽来边仍可
+  返回有效的槽 1，不能为两条来边选固定父帧或统一抛值。
+- 模块入口 `438600` 原 PC 65 创建捕获函数 `n172`，PC 70 将它
+  放进词法槽 5。公开类的 `recoverAccount`（438828）在 PC 255 读
+  同一槽，PC 329 调用并在 PC 333 等待结果。因此，只省略该函数体
+  或撤掉入口存储会影响已编出的调用者正文。当前普通函数族在读取
+  后代输入失败时还没有完成捕获绑定，已有不完整叶子仅承载已证无捕获
+  的函数；类成员缺口也不能表达这次普通函数创建及外部消费。
+- 在四份独立诊断副本中试过截断模块入口。PC 1、9 的前缀只能
+  重建导入、五个导出声明及最早的 undefined 写入，没有函数体。
+  PC 30、65 的前缀即使包含更早创建的 `g172`，它也要捕获
+  原模块入口直至 PC 442 才写入的槽 1，因而在捕获验证拒绝。
+  简单前缀不能保留可靠的兄弟方法，副本未用于正式输出。
+- 保留已核实的声明和元数据。元数据含五个公开导出名和 41 个方法条目，
+  其中一个是模块入口。
+  可发布的进一步片段必须显式标记原创建和依赖调用的省略位置，并先
+  独立验证每个保留兄弟的捕获与作用域。现有公开制品和覆盖状态不变。
+  [本轮实包原位证据](../../../artifacts/decompile/worker-46efcc39-clone-recover-stage-review/clone-record-boundary-0f2d2018.json) ·
+  [槽和调用的原指令](../../../artifacts/decompile/worker-46efcc39-clone-recover-stage-review/n172-raw-reference-shape.txt) ·
+  [诊断副本前缀对照](../../../artifacts/decompile/worker-46efcc39-clone-recover-stage-review/prefix-projection-output.json) ·
+  [运行时的词法操作](../../reference/lexical-operations.md)
+
 ## 仓内动态 ABC `46efcc39` · 迭代关闭与命名 TDZ 的发布方言（2026-12-04）
 
 - `1328937/CoreEngine.ets` 完整输出。真实方法 `1336108` 的原异常
