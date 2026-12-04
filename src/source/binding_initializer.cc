@@ -2033,6 +2033,11 @@ class Initializers {
       }else {const auto& copy=copies.reads[copy_at++];read={copy.expression,copy.source};}
       budget_.Step();const auto* source=std::get_if<FlowBindingValue>(&value_equations_[read.expression.value]);
       RequireTree(source!=nullptr,TreeStructureError::kOwnership);const auto& use=uses_[source->binding.value];
+      const auto kind=tree_.symbols[read.binding.value].kind;
+      // Copy equality describes values after a successful read. A new
+      // enclosing-cell read has no original initialization/completion proof
+      // at this occurrence, even when its spelling resolves to the same cell.
+      if(kind==BindingKind::kModule||kind==BindingKind::kCapture)continue;
       if(use.private_storage&&!use.RetainsStorage()&&use.declaration&&!use.escaped&&!use.outside_body&&
           !uses_[read.binding.value].generation_storage&&
           plan_.ReadBinding(read.expression,source->binding)!=read.binding)reads[read_count++]=read;

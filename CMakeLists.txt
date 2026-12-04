@@ -4450,6 +4450,11 @@ if(BUILD_TESTING)
           $<TARGET_FILE:abc_structure>
           "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
           ${CMAKE_CURRENT_BINARY_DIR})
+        add_test(NAME exception_snapshot_binding_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/exception_snapshot_binding.mjs
+          $<TARGET_FILE:abc_structure>
+          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+          ${CMAKE_CURRENT_BINARY_DIR})
         add_test(NAME for_of_forwarded_snapshot_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/for_of_forwarded_snapshot.mjs
           $<TARGET_FILE:abc_structure>
