@@ -78,6 +78,13 @@
   [单条拒绝](../../../artifacts/decompile/main-contacts-dao-cast-historical-list-current/result/manifest.json) ·
   [最小例](../../../artifacts/decompile/main-historical-list-fixture/discarded.js) ·
   [分相选择诊断](../../../artifacts/decompile/main-contacts-dao-historical-list-arm-route/trace.log)
+- `SelectionArmCoverage` 现在用同一份操作所有权和入边索引，验证线性分支从原始
+  入口到精确出口的表达式顺序。既有值选择已使用这项校验。没有合流值的分支可
+  独立通过此项证明，真实 PC 240 的空臂及 PC 256 比较所在的执行臂均已通过。
+  定向用例覆盖拆块、变更块布局、调换副作用顺序及替换出口。尚未把该分支接入
+  字段与成员调用的求值计划，因此 `230492` 仍未恢复。
+  [真实分支证明](../../../artifacts/decompile/main-contacts-dao-cast-historical-list-effect-proof/trace.log) ·
+  [定向验证](../../../artifacts/decompile/main-historical-list-arm-validation/verify.log)
 
 ## 仓内动态 ABC `7acd63c8` · 捕获初始化证据传入异常路径校验（2026-12-05）
 

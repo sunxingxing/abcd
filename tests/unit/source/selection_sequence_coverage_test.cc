@@ -9,7 +9,8 @@ using namespace abcd;
 using namespace abcd::analysis;
 using namespace abcd::source;
 namespace {
-ValueProgram Graph(unsigned count, unsigned copies, bool split, bool backwards, bool final_write) {
+ValueProgram Graph(unsigned count, unsigned copies, bool split, bool backwards, bool final_write,
+                   bool return_value = true) {
   const auto op=[](abc::Opcode value){return static_cast<std::uint8_t>(value);};
   std::vector<std::uint8_t> bytes;
   const auto emit=[&](std::initializer_list<std::uint8_t> b){bytes.insert(bytes.end(),b);};
@@ -24,7 +25,12 @@ ValueProgram Graph(unsigned count, unsigned copies, bool split, bool backwards, 
   const auto branch=jump(abc::Opcode::kJEQZ_IMM32);
   std::optional<std::size_t> enter;
   std::size_t join=0;
-  if(backwards){enter=jump(abc::Opcode::kJMP_IMM32);join=bytes.size();emit({op(abc::Opcode::kLDA_V8),0,op(abc::Opcode::kRETURN)});}
+  const auto complete = [&] {
+    join = bytes.size();
+    if (return_value) emit({op(abc::Opcode::kLDA_V8), 0, op(abc::Opcode::kRETURN)});
+    else emit({op(abc::Opcode::kRETURNUNDEFINED)});
+  };
+  if(backwards){enter=jump(abc::Opcode::kJMP_IMM32);complete();}
   const auto arm=bytes.size();
   for(unsigned i=0;i<count;++i){
     emit({op(abc::Opcode::kLDA_V8),2,op(abc::Opcode::kCALLARG0_IMM8),0,op(abc::Opcode::kSTA_V8),0});
@@ -34,13 +40,55 @@ ValueProgram Graph(unsigned count, unsigned copies, bool split, bool backwards, 
     if(split){const auto at=jump(abc::Opcode::kJMP_IMM32);patch(at,bytes.size());}
   }
   if(backwards){const auto leave=jump(abc::Opcode::kJMP_IMM32);patch(leave,join);patch(*enter,arm);}
-  else {join=bytes.size();emit({op(abc::Opcode::kLDA_V8),0,op(abc::Opcode::kRETURN)});}
+  else complete();
   patch(branch,join);
   const auto body=test::Body(bytes);
   const auto frame=std::get<abc::FrameLayout>(abc::BuildFrameLayout(2,3,{}));
   RouteInputIdentity identity;identity.profile=abc::ProfileId::kDynamic1206;
   const auto input=std::get<FunctionInput>(FunctionInput::Build(identity,{200},{100},body,frame,InputCaptureMode::kConditional));
   return std::get<FunctionValues>(BuildFunctionValues(input,body,frame)).graph;
+}
+void CheckDiscardedArm(bool split, bool backwards) {
+  const auto graph = Graph(2, 0, split, backwards, true, false);
+  const auto plan = std::get<EvaluationPlan>(BuildEvaluationPlan(graph));
+  test::Check(!std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, plan)));
+  std::vector<std::optional<ValueId>> phis(graph.blocks.size());
+  for (const auto& value : graph.values)
+    test::Check(value.life != ValueLife::kLive || !std::holds_alternative<PhiDefinition>(value.origin));
+  std::vector<OpId> roots;
+  std::optional<EdgeId> entry, bare;
+  for (std::uint32_t i = 0; i < graph.ops.size(); ++i) {
+    const auto& op = graph.ops[i];
+    if (std::holds_alternative<ValueBranch>(op.operation)) {
+      bare = graph.blocks[op.block.value].first_edge;
+      entry = EdgeId{bare->value + 1};
+    }
+    if (op.life == ValueLife::kLive &&
+        (std::holds_alternative<ValueNamedWrite>(op.operation) ||
+         (entry && std::holds_alternative<ValueInvoke>(op.operation) &&
+          plan.operations[i].kind == EvaluationKind::kRoot))) roots.push_back({i});
+  }
+  test::Check(entry && bare && roots.size() >= 2);
+  const auto join = graph.edges[bare->value].target;
+  std::optional<EdgeId> exit;
+  auto block = graph.edges[entry->value].target;
+  for (std::size_t step = 0; step < graph.blocks.size(); ++step) {
+    const auto& range = graph.blocks[block.value];
+    test::Check(range.edge_count == 1);
+    const auto target = graph.edges[range.first_edge.value].target;
+    if (target == join) { exit = range.first_edge; break; }
+    block = target;
+  }
+  test::Check(exit.has_value());
+  TreeCheckBudget budget({});
+  SelectionArmCoverage coverage(graph, plan, {}, budget);
+  test::Check(coverage.CoversLinearSequence(*entry, *exit, phis, {}, roots));
+  test::Check(coverage.CoversLinearSequence(*bare, *bare, phis, {}, {}));
+  test::Check(!coverage.CoversLinearSequence(*entry, *bare, phis, {}, roots));
+  test::Check(!coverage.CoversLinearSequence(*bare, *bare, phis, {}, roots));
+  std::reverse(roots.begin(), roots.end());
+  test::Check(coverage.CoversSequence(*entry, roots));
+  test::Check(!coverage.CoversLinearSequence(*entry, *exit, phis, {}, roots));
 }
 void Check(unsigned count,unsigned copies,bool split,bool backwards,bool final_write=true){
   const auto graph=Graph(count,copies,split,backwards,final_write);
@@ -181,6 +229,11 @@ std::uint64_t CheckSuffix(unsigned count, bool reverse) {
 }
 }
 int main(int argc, char** argv){
+  if (argc == 2 && std::string_view(argv[1]) == "--discarded-arm") {
+    for (const bool split : {false, true}) for (const bool backwards : {false, true})
+      CheckDiscardedArm(split, backwards);
+    return 0;
+  }
   if (argc == 2 && std::string_view(argv[1]) == "--suffix") {
     const auto query_work = CheckSuffix(2, false);
     for (const unsigned count : {200u, 201u, 400u, 800u})

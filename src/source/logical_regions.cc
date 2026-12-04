@@ -1023,14 +1023,8 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     // an arm-local result contributes a final expression to this effect proof.
     if (!forwards) roots.push_back(producer->op);
     const auto sequence = std::span<const OpId>(roots).subspan(start);
-    auto& coverage = expression_coverage();
-    if (!coverage.CoversSequence(arm.entry, sequence)) return false;
-    std::size_t next = 0;
-    if (!walk([&](OpId id) {
-          if (!ordered_event(id)) return true;
-          while (next < sequence.size() && !coverage.Owns(sequence[next], id)) ++next;
-          return next < sequence.size();
-        })) return false;
+    if (!expression_coverage().CoversLinearSequence(arm.entry, *arm.incoming, phis, shared, sequence))
+      return false;
     if (!forwards) roots.pop_back();
     return true;
   };

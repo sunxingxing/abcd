@@ -45,6 +45,13 @@ class SelectionArmCoverage {
   // O(roots log roots), using the same precomputed ownership forest as Covers().
   [[nodiscard]] bool CoversSequence(analysis::EdgeId entry,
       std::span<const analysis::OpId> roots) const;
+  // Replay the original arm, from entry through its exact exit, against the
+  // expression owners in source order. The sequence may be entirely
+  // discarded. The caller still owns each expression's syntax and the
+  // join's parallel copies.
+  [[nodiscard]] bool CoversLinearSequence(analysis::EdgeId entry, analysis::EdgeId exit,
+      std::span<const std::optional<analysis::ValueId>> phis,
+      std::span<const SelectionCondition> shared, std::span<const analysis::OpId> roots) const;
   [[nodiscard]] bool Owns(analysis::OpId root, analysis::OpId operation) const;
  private:
   void CheckAvailability(std::optional<analysis::ValueFlowProof>&);
