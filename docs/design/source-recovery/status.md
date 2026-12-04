@@ -17,6 +17,29 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `74bbc341` · 默认参数读取函数自身（2026-12-05）
+
+- `344534/AudioDeviceManager.mjs` 由拒绝转完整。方法 `344683`
+  在 `undefined` 分支从当前箭头函数对象读取 `audioDevice`（PC 18），再
+  写入被 Promise 执行器捕获的参数槽。原单元默认值证明没有表达式入口，
+  通用签名表达式证明只允许该路线读取接收者和较早的参数，因而没有接住它。
+  [旧版拒绝](../../../artifacts/decompile/main-contacts-dao-audio-device-current/result/manifest.json)
+- 签名表达式证明记录精确的语言值函数入口，复用已有不可变自身绑定和保留
+  函数名的创建表达式。最终验证和 ABI 检查都消费同一入口。属性读取仍只在
+  缺省分支发生，抛错先于函数体和 Promise 创建。保留箭头的调用方式与名称。
+- Release 单条 9,498 字节，入口 14 条、方法 745 条位置。PC 18 对应默认
+  参数的属性读取。两项定向 CTest 通过，新增 128 组 SDK 夹具行为对照，
+  原记录另通过 96 组基于指令语义的 Node 对照。四个既有接收者及前序参数
+  夹具的源码及调试制品逐字节一致。未运行真实 Ark 应用。整包、批量、性能
+  及 `big.abc` 回归仍暂停。
+  [单条和位置](../../../artifacts/decompile/main-audio-device-verified/summary.json) ·
+  [定向测试](../../../artifacts/decompile/main-audio-device-verified/ctest.log) ·
+  [原记录对照](../../../artifacts/decompile/main-audio-device-verified/behavior.log)
+- 下一份样本 `7acd63c8` 的 `139037/BatchOperation.mjs` 和
+  `162279/FileBuffer.mjs` 当前均完整。`183089/CloneRecoverBase.mjs`
+  仍发布部分源码，原 PC 4105 的闭包读取缺口仍然存在。
+  [下一条诊断](../../../artifacts/decompile/main-contacts-dao-mail-clone-current/result/manifest.json)
+
 ## 仓内动态 ABC `616c48be` · 类初始化器的原始创建位置（2026-12-05）
 
 - `349828/DevicePreferences.mjs` 由拒绝转完整。模块入口 `350023` 的

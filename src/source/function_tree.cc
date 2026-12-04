@@ -909,8 +909,11 @@ class TreeBuilder {
         carried_bindings <= kMaxId - forest_.bindings.symbols.size() - syntax_.modules.size() &&
         field_snapshots_ <= kMaxId - forest_.bindings.symbols.size() - syntax_.modules.size() - carried_bindings,
         Error::kResourceLimit);
-    const auto symbols = forest_.bindings.symbols.size() + syntax_.modules.size() + carried_bindings + field_snapshots_;
-    Require(symbols < kMaxId && tree_.names.size() <= kMaxId - symbols &&
+    const bool extra_self = syntax_.signature_uses_self && !forest_.bindings.self;
+    const auto body_symbols = forest_.bindings.symbols.size() + syntax_.modules.size() + carried_bindings + field_snapshots_;
+    Require(body_symbols < kMaxId - extra_self, Error::kResourceLimit);
+    const auto symbols = body_symbols + extra_self;
+    Require(tree_.names.size() <= kMaxId - symbols &&
         tree_.origins.size() <= kMaxId - symbols &&
         synthetic <= kMaxId - symbols - tree_.origins.size(), Error::kResourceLimit);
     Grow(tree_.names, tree_.names.size() + symbols);
@@ -1119,11 +1122,14 @@ class TreeBuilder {
       tree_.scopes[kParameterScope.value].parent = scope;
     }
     std::optional<ScopeId> self_scope;
-    if (forest_.bindings.self) {
+    if (forest_.bindings.self || syntax_.signature_uses_self) {
       Require((AllowsNamedSelf(tree_.callable) || IsArrowCallable(tree_.callable)) && tree_.inferred_name &&
           tree_.inferred_name->value < tree_.names.size(), Error::kBinding);
-      if (!CanNameSelf(*tree_.inferred_name)) tree_.self_form = SelfForm::kCreationBinding;
-      tree_.self = forest_.bindings.self;
+      // The name-preserving envelope also avoids shadowing globals used by
+      // signature expressions, which have not been built at this point.
+      if (syntax_.signature_uses_self || !CanNameSelf(*tree_.inferred_name))
+        tree_.self_form = SelfForm::kCreationBinding;
+      tree_.self = forest_.bindings.self.value_or(SymbolId{static_cast<std::uint32_t>(forest_.bindings.symbols.size())});
       self_scope = ScopeId{static_cast<std::uint32_t>(tree_.scopes.size())};
       PushSyntax(tree_.scopes, {ScopeKind::kFunctionSelf, tree_.scopes[kParameterScope.value].parent});
       tree_.scopes[kParameterScope.value].parent = self_scope;
@@ -1161,6 +1167,13 @@ class TreeBuilder {
     std::sort(name_order_.begin(), name_order_.end(), less);
     for (std::size_t i = 1; i < name_order_.size(); ++i)
       Require(less(name_order_[i - 1], name_order_[i]), Error::kName);
+    const auto add_self = [&](std::size_t i) {
+      Require(self_scope && tree_.self == SymbolId{static_cast<std::uint32_t>(i)}, Error::kBinding);
+      const bool named = tree_.self_form == SelfForm::kNamedFunction;
+      const auto name = named ? *tree_.inferred_name : SyntheticName(u"$self", i);
+      tree_.symbols.push_back({*self_scope, name, BindingKind::kFunctionSelf,
+          DeclarationKind::kConst, named ? NameEvidence::kMetadata : NameEvidence::kSynthesized, {}});
+    };
     std::size_t next_capture = 0;
     for (std::size_t i = forest_.bindings.SourceParameterCount(); i < forest_.bindings.symbols.size(); ++i) {
       Step();
@@ -1175,11 +1188,7 @@ class TreeBuilder {
         continue;
       }
       if (std::holds_alternative<FunctionSelfBinding>(binding)) {
-        Require(self_scope && tree_.self == SymbolId{static_cast<std::uint32_t>(i)}, Error::kBinding);
-        const bool named = tree_.self_form == SelfForm::kNamedFunction;
-        const auto name = named ? *tree_.inferred_name : SyntheticName(u"$self", i);
-        tree_.symbols.push_back({*self_scope, name, BindingKind::kFunctionSelf,
-            DeclarationKind::kConst, named ? NameEvidence::kMetadata : NameEvidence::kSynthesized, {}});
+        add_self(i);
         continue;
       }
       if (const auto* cell = std::get_if<CellBinding>(&binding)) {
@@ -1272,6 +1281,7 @@ class TreeBuilder {
           BindingKind::kCompilerTemporary, tree_.hole == SymbolId{static_cast<std::uint32_t>(i)} ? DeclarationKind::kConst : DeclarationKind::kLet,
           NameEvidence::kSynthesized, reason});
     }
+    if (syntax_.signature_uses_self && !forest_.bindings.self) add_self(tree_.symbols.size());
     Require(next_capture == syntax_.captures.size(), Error::kBinding);
     for (const auto& alias : syntax_.modules) {
       Step();

@@ -45,6 +45,7 @@ struct ParameterExpressionCertificate {
   // when a default uses the allocated-cell protocol. Incoming cells keep
   // their ordinary capture binding and have no entry here.
   std::vector<std::optional<analysis::ValueId>> cell_reads;
+  std::optional<analysis::ValueId> callable_entry;
 };
 struct ParameterExpressionInput {
   std::shared_ptr<const analysis::ValueProgram> graph;
@@ -66,6 +67,11 @@ struct ParameterRegions {
 inline bool ParameterReceiverInput(const analysis::ValueDefinition& value) {
   const auto* entry = std::get_if<analysis::EntryDefinition>(&value.origin);
   return entry && std::holds_alternative<analysis::ReceiverEntry>(*entry) &&
+      value.life == analysis::ValueLife::kLive && value.domain.IsLanguage();
+}
+inline bool ParameterCallableInput(const analysis::ValueDefinition& value) {
+  const auto* entry = std::get_if<analysis::EntryDefinition>(&value.origin);
+  return entry && std::holds_alternative<analysis::CallableEntry>(*entry) &&
       value.life == analysis::ValueLife::kLive && value.domain.IsLanguage();
 }
 // The method's own environment prologue at the start of block 0: pushes and
