@@ -55,6 +55,14 @@ trace digest recorded by executing the original bytecode with DevEco's Ark
 preview runtime (`libark_jsruntime.dylib` SHA-256
 `eba3ca34a209b8afe839fd80e72ee6604e351ca512fc2b83409aba349c288897`).
 
+`selected_close_guard.js` returns a selected captured value or a literal
+from nested iterators under an ordinary catch. The catch observes the last
+saved local if either iterator's getter or close call throws. The O0 and O2
+builds each compare 252 Node executions, including both selection arms,
+empty steps, a saved local from the preceding iteration, and missing or invalid
+return results. Both builds exposed a selected guard snapshot that was
+previously emitted as a separate statement.
+
 `outer_continue.js` remains an exact typed refusal for an iterator continuation.
 `user_try_ports.js` exercises an ordinary enclosure around array-pattern and
 iterator closes and passes 598 Node comparisons.

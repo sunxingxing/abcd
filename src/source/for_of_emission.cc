@@ -8,6 +8,8 @@
 #include "edge_copy_index.h"
 #include "method_timing.h"
 #include "loop_step_placement.h"
+#include "logical_regions.h"
+#include "tree_checks.h"
 #include "phi_copy_checks.h"
 #include "../analysis/idf_scratch.h"
 #include "../analysis/value_edits.h"
@@ -1868,6 +1870,67 @@ ForOfEmissionView Build(const ValueProgram& g,const ForOfEvaluationInput& source
       out.exit_copies.edges.capacity() * sizeof(ForOfCopyPlacement);
   out.peak_bytes=q.memory.Peak();out.work=q.initial-q.left;return out;
 }
+}
+const ForOfCloseStageSite* ForOfEmissionView::SourceStage(analysis::OpId operation) const {
+  if (close_stages.before.empty()) return nullptr;
+  const auto& stage = close_stages.before[operation.value];
+  if (!stage || std::ranges::binary_search(omitted_guard_saves, operation)) return nullptr;
+  return &*stage;
+}
+void ForOfEmissionView::BindSelectionGuards(const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
+    std::span<const SelectionRegion> selections, TreeCheckBudget& budget) {
+  if (close_stages.before.empty() || !evaluation.cells) return;
+  RequireTree(omitted_guard_saves.empty(), TreeStructureError::kOwnership);
+  std::size_t count = 0;
+  for (const auto& region : selections) {
+    budget.Step(region.initialized_guards.size() + 1);
+    count += region.initialized_guards.size();
+  }
+  if (!count) return;
+  // Shared close entries and loop-step setup both borrow physical writes.
+  // Index their existing assignment ordinals before considering elision.
+  std::vector<std::uint32_t> borrowed;
+  const auto borrowers = close_stages.coverage.size() + step_stages.slots.size();
+  budget.Admit(borrowers, sizeof(std::uint32_t));
+  borrowed.reserve(borrowers);
+  budget.Admit(borrowed.capacity() - borrowers, sizeof(std::uint32_t));
+  for (const auto& coverage : close_stages.coverage) {
+    budget.Step();
+    const auto& range = close_stages.entries[coverage.owner.value];
+    if (range.count) borrowed.push_back(range.first);
+  }
+  for (const auto& slot : step_stages.slots) {
+    budget.Step();
+    if (slot.setup == LoopStepSave::kClose) borrowed.push_back(slot.setup_assignment);
+  }
+  const auto less = [&](auto a, auto b) { budget.Step(); return a < b; };
+  std::ranges::sort(borrowed, less);
+  for (const auto& region : selections) for (const auto guard : region.initialized_guards) {
+    budget.Step();
+    const auto& stage = close_stages.before[guard.value];
+    if (!stage || stage->execution != guard ||
+        evaluation.operations[guard.value].kind != EvaluationKind::kCellGuard) continue;
+    const auto& range = close_stages.entries[stage->unit.value];
+    const auto use = std::ranges::lower_bound(borrowed, range.first, less);
+    if (use != borrowed.end() && *use - range.first < range.count) continue;
+    const auto edge = StageEntry(stage->unit).edge;
+    if (graph.phases[graph.edges[edge.value].source.value].operation != guard ||
+        !IsInitializedCellGuard(graph, *evaluation.cells, guard)) continue;
+    if (omitted_guard_saves.empty()) {
+      budget.Admit(count, sizeof(analysis::OpId));
+      omitted_guard_saves.reserve(count);
+      budget.Admit(omitted_guard_saves.capacity() - count, sizeof(analysis::OpId));
+    }
+    omitted_guard_saves.push_back(guard);
+  }
+  std::ranges::sort(omitted_guard_saves, [&](auto a, auto b) { budget.Step(); return a < b; });
+  budget.Step(omitted_guard_saves.size());
+  const auto repeated = std::ranges::unique(omitted_guard_saves);
+  omitted_guard_saves.erase(repeated.begin(), repeated.end());
+  const auto scratch_bytes = borrowed.capacity() * sizeof(std::uint32_t);
+  std::vector<std::uint32_t>{}.swap(borrowed);
+  budget.Release(scratch_bytes);
+  allocated_bytes += omitted_guard_saves.capacity() * sizeof(analysis::OpId);
 }
 ForOfStageEntry ForOfEmissionView::StageEntry(ControlId unit) const {
   if (const auto* close = closes[unit.value]) return {unit, close->edge, close->protocol};

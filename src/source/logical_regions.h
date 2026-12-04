@@ -117,6 +117,10 @@ struct SelectionRegion {
   // Original phase blocks on short-circuited scalar-test paths. The control
   // adapter binds these to condition_blocks without conflating the ID spaces.
   std::vector<analysis::WorkBlockId> condition_phases;
+  // Initialized lexical guards in the bound expression paths have no
+  // executable source throw. Close snapshot emission can use this ownership
+  // to avoid creating a statement outside the selected path.
+  std::vector<analysis::OpId> initialized_guards;
   std::optional<SelectionLogical> logical;
   // Present only after the complete original-site binding family is bound to
   // source control. Empty on the root; child prefixes stay in selected arms.

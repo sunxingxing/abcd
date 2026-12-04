@@ -256,6 +256,7 @@ class TreeBuilder {
             }
           }
         }
+        if (iteration_) iteration_->BindSelectionGuards(graph_, evaluation_, logicals_, logical_budget);
       } catch (EvaluationError error) {
         // Phase corridors use the evaluation quota inside the selection proof.
         // Preserve its resource class at this tree boundary, including exact budgets.

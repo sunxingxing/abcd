@@ -9,6 +9,8 @@
 #include <utility>
 namespace abcd::source {
 struct EvaluationPlan;
+struct SelectionRegion;
+class TreeCheckBudget;
 struct ForOfEmissionLoop {
   IteratorProtocolId protocol;
   std::optional<LoopId> loop;
@@ -215,6 +217,12 @@ struct ForOfEmissionView {
   // Handler slot values transported to each raw close entry. These prove
   // operand identity at that edge, independently of physical source placement.
   ForOfCloseStages close_stages;
+  // Guards with a proved impossible source throw in selected expressions.
+  // Original stage/coverage rows stay available to independent flow replay.
+  std::vector<analysis::OpId> omitted_guard_saves;
+  [[nodiscard]] const ForOfCloseStageSite* SourceStage(analysis::OpId operation) const;
+  void BindSelectionGuards(const analysis::ValueProgram&, const EvaluationPlan&,
+      std::span<const SelectionRegion>, TreeCheckBudget&);
   LoopStepStages step_stages;
   ForOfExitCopies exit_copies;
   ForOfStageEntry StageEntry(ControlId unit) const;

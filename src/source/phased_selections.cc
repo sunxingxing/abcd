@@ -1254,7 +1254,7 @@ std::size_t SelectionRegionsBytes(const std::vector<SelectionRegion>& regions, T
         VectorBytes(region.prefix_regions) + VectorBytes(region.arm_prefixes) + VectorBytes(region.condition_phases) +
         VectorBytes(region.original_condition_prefixes) + VectorBytes(region.condition_effect_candidates) +
         VectorBytes(region.tests) + VectorBytes(region.constructions) +
-        VectorBytes(region.arm_effects);
+        VectorBytes(region.arm_effects) + VectorBytes(region.initialized_guards);
     if (region.original_prefix) retained += VectorBytes(*region.original_prefix);
     if (region.logical) retained += VectorBytes(region.logical->truths) + VectorBytes(region.logical->shared_branches);
   }
@@ -1356,8 +1356,24 @@ std::vector<SelectionRegion> FindPhasedSelections(const analysis::ValueProgram& 
     if (predicate_prefixes.empty()) budget.Array(predicate_prefixes, graph.blocks.size());
     predicate_prefixes[region.header.value] = PredicatePrefix{*region.prefix_parent, region.join};
   }
+  const bool track_close_guards = evaluation.for_of && evaluation.cells;
+  const auto note_guard = [&](OpId id, SelectionRegion& selection) {
+    if (evaluation.operations[id.value].kind != EvaluationKind::kCellGuard) return;
+    auto& guards = selection.initialized_guards;
+    if (guards.size() == guards.capacity()) {
+      const auto old = guards.capacity();
+      const auto wanted = old ? std::min(graph.ops.size(), 2 * old) : 1;
+      RequireTree(wanted > old, TreeStructureError::kOwnership);
+      budget.Step(guards.size());
+      budget.Admit(wanted, sizeof(OpId));
+      guards.reserve(wanted);
+      budget.Admit(guards.capacity() - wanted, sizeof(OpId));
+      budget.Release(old * sizeof(OpId));
+    }
+    guards.push_back(id);
+  };
   const auto path = [&](std::optional<ControlId> first, EdgeId edge, WorkBlockId terminal,
-                        bool child, const SelectionRegion& owner, bool consequent) {
+                        bool child, SelectionRegion& owner, bool consequent) {
     // A statement-backed selection replaces its ordinary statement arms.
     // Bind their final execution owners, including effects left standalone
     // after operand composition. A graph candidate cannot move such a root
@@ -1380,11 +1396,13 @@ std::vector<SelectionRegion> FindPhasedSelections(const analysis::ValueProgram& 
       // Graph discovery may propose an expression prefix for a nested operand.
       // Replaying the source path requires an actual owner for each retained
       // root. Otherwise the ordinary statement arm must keep that root lazy.
-      for (std::uint32_t i = 0; check_prefixes && i < block.op_count; ++i) {
+      for (std::uint32_t i = 0; (check_prefixes || track_close_guards) && i < block.op_count; ++i) {
         budget.Step();
         const OpId id{block.first_op.value + i};
         const auto& op = graph.ops[id.value];
         if (op.life != ValueLife::kLive) continue;
+        if (track_close_guards) note_guard(id, owner);
+        if (!check_prefixes) continue;
         if (RetainedArrayCommitOwner(evaluation, id)) return false;
         if (!child_prefix.empty() && child_prefix.front() == id) {
           child_prefix = child_prefix.subspan(1);
@@ -1443,8 +1461,11 @@ std::vector<SelectionRegion> FindPhasedSelections(const analysis::ValueProgram& 
     for (const auto phase : region.condition_phases) {
       const auto& block = graph.blocks[phase.value];
       for (std::uint32_t i = 0; i < block.op_count; ++i) {
-        budget.Step(); const auto& op = graph.ops[block.first_op.value + i];
-        condition_effects |= op.life == ValueLife::kLive && HasOrderedEffect(op);
+        budget.Step(); const OpId id{block.first_op.value + i};
+        const auto& op = graph.ops[id.value];
+        if (op.life != ValueLife::kLive) continue;
+        condition_effects |= HasOrderedEffect(op);
+        if (track_close_guards) note_guard(id, region);
       }
     }
     if ((condition_effects || !region.arm_effects.empty()) && !binding_indices[region.branch.value] &&

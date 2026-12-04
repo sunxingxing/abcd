@@ -105,9 +105,11 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
       !flow.original->iterations->view.step_stages.demands.empty() ? &*flow.original->iterations : nullptr;
   const auto* enumeration = flow.original && !flow.original->enumeration_steps.plan.demands.empty() ?
       &flow.original->enumeration_steps : nullptr;
+  const auto omitted_guards = flow.original && flow.original->iterations ?
+      std::span(flow.original->iterations->view.omitted_guard_saves) : std::span<const analysis::OpId>{};
   if (!flow.original || (flow.original->exception_stages.empty() &&
       flow.original->close_exception_stages.empty() && flow.original->forwarded_exception_stages.empty() &&
-      !steps && !enumeration)) return {};
+      !steps && !enumeration && omitted_guards.empty())) return {};
   // Index the shared typed route proof once; never scan exits per saved slot.
   // The joint solver still carries each excluded operation's current input
   // provenance into its handler. Absence of an action by itself proves nothing.
@@ -178,6 +180,7 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
   budget.Array(state_queries, demand + step_demands);
   std::vector<std::optional<std::uint32_t>> iteration_failures;
   if (!flow.original->close_exception_stages.empty() || !flow.original->forwarded_exception_stages.empty() ||
+      !omitted_guards.empty() ||
       enumeration || (has_result_stages && flow.original->iterations)) {
     budget.Array(iteration_failures, flow.original->operations.size());
     for (std::uint32_t i = 0; i < flow.original->exceptional_exits.size(); ++i) {
@@ -186,6 +189,12 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
       need(op.value < iteration_failures.size() && !iteration_failures[op.value]);
       iteration_failures[op.value] = i;
     }
+  }
+  for (const auto guard : omitted_guards) {
+    budget.Step();
+    need(guard.value < iteration_failures.size() && iteration_failures[guard.value].has_value());
+    const auto& original = flow.original_exceptions[*iteration_failures[guard.value]];
+    need(original && std::holds_alternative<FlowExcludedGuardFailure>(*original));
   }
   std::size_t state_count = 0;
   for (std::size_t d = 0; d < flow.definitions.size(); ++d) {
