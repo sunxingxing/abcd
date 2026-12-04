@@ -1,5 +1,27 @@
 # 按用户要求进行的恢复条件审计
 
+## 2026-12-04 模块守卫的等价异常槽值
+
+1. **共因。** `587809/getPhotoIncremental` 的模块读取 857 与守卫 867
+   共用异常处理目标。两个实际写入的异常槽分别读 Phi 74、75 与寄存器
+   拷贝根 288、511。旧比较只剥离拷贝，无法识别 Phi 的等价证明。已验证的
+   别名表分别把两组根归到 288、511。
+   [样本追踪](../../../artifacts/decompile/photo-access-module-alias-candidate/order.trace)。
+2. **近邻。** [定向用例](../../../tests/unit/source/phased_module_guards_test.cc)
+   在三个支持的字节码配置中经过独立分支存值、Phi 与保护区中的再搬运。
+   原有反例改写守卫的异常槽值，仍以 `kOrder` 拒绝。另有读与守卫的
+   不同异常派发、条件对象访问、宽槽与 200/201 项变体。
+3. **适用条件。** 读和守卫须通过现有的同处理器、正常延续、槽对应及异常
+   搬运证明。对每组槽比较纯搬运原值及独立核验过的求值别名。同一 Phi
+   的可变绑定或不同分支值须通过原别名证明。样本进入树阶段，定向用例
+   经完整树构建、结构验证及打印。
+4. **所有者。** `VerifyEvaluationAliases` 在比较前验证别名，异常槽比较
+   与打印复用 `ResolveEvaluationOperand`。复用为常数成本，无新的图、
+   索引或求解。实际记录的下游效果顺序和活跃性次数增加，整包对照的
+   构图与求解次数一致。
+   [样本对照](../../../artifacts/decompile/photo-access-tdz-parity/compare-272ae02431258c013201cd544e47e57b.log) ·
+   [整包对照](../../../artifacts/decompile/photo-access-tdz-parity/compare-modules.log)。
+
 ## 2026-12-04 嵌套保护区出口与内层迭代器关闭后的迭代值
 
 1. **共因。** `585769/PhotoAccessUtil.ets` 的 `587059/getPhotoAlbums` 先在完成
@@ -17,7 +39,7 @@
    尚无独立编译夹具命中真实样本的两处失败。单次迭代作用域适用既有的专门
    覆盖校验，此处改动位于自然循环的出口检查。
    [CTest](../../../artifacts/decompile/photo-access-close-tests/ctest.log) ·
-   [编译矩阵](../../../artifacts/build/class-timing/next-audit/foreign-close-compiled.log)。
+   [编译矩阵](../../../artifacts/decompile/photo-access-compiled-relays/matrix.log)。
 3. **适用条件。** 内层汇总必须和当前输入重新导出的实际见证逐字段相等；
    真实边继续校验起止节点与边类型。迭代状态沿已经验证的实际延续传播，
    现有的成功取值、回边、提前退出和退出后的成员资格检查仍约束传播。
