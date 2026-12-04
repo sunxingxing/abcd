@@ -845,10 +845,17 @@ class FamilyReader {
           ? analysis::EnvironmentCarryMode::kTopologyOnly : analysis::EnvironmentCarryMode::kReject;
       const auto entry_frames = occurrence ? EntryFramesFor(*occurrence) :
           EntryFramesFor(root_creator, *owner, index_.methods[position.value].owner_offset, root_site);
+      const auto callable = owner->Callable();
+      const bool partial_closure = occurrence && modules_ &&
+          class_mode_ == FamilyClassMode::kRetainRoot && IsModuleFamilyDestination(result_.destination) &&
+          result_.lexical_bindings == LexicalBindingMode::kStrict && !owner->ClassContext() &&
+          (callable == CallableKind::kFunction || callable == CallableKind::kAsyncFunction ||
+           IsArrowCallable(callable));
       const auto read_body = [&](const SendableClassSlots* slots) {
         return FilePhasedFunction::Read(file_, header_, index_, *owner, child_limits_,
             modules ? &*modules : nullptr, mode, modules_input, inherited, carry, iterator_surface_,
-            result_.lexical_bindings, slots, entry_frames, count_hint, private_fields, private_class);
+            partial_closure ? LexicalBindingMode::kPartialClosure : result_.lexical_bindings,
+            slots, entry_frames, count_hint, private_fields, private_class);
       };
       auto read = read_body(sendable);
       if (!sendable) {

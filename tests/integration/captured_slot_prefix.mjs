@@ -25,6 +25,16 @@ export function open(hooks) {
 }`;
 const load = async text => (await import('data:text/javascript;base64,' + Buffer.from(text).toString('base64'))).open;
 
+function reseal(bytes) {
+  let a = 1, b = 0;
+  for (const byte of bytes.subarray(12)) {
+    a = (a + byte) % 65521;
+    b = (b + a) % 65521;
+  }
+  bytes.writeUInt32LE((b * 65536) + a, 8);
+  return bytes;
+}
+
 function replaceCapturedSlot(input, listing) {
   const method = /^\.function [^\n]*#candidate\([^\n]+\n([\s\S]*?)^}/m.exec(listing);
   assert.ok(method);
@@ -38,13 +48,7 @@ function replaceCapturedSlot(input, listing) {
   // Change only the slot of this capture in the temporary fixture. The
   // declaring frame has three slots in both compiler modes.
   bytes[offset + 1] = 0xf0;
-  let a = 1, b = 0;
-  for (const byte of bytes.subarray(12)) {
-    a = (a + byte) % 65521;
-    b = (b + a) % 65521;
-  }
-  bytes.writeUInt32LE((b * 65536) + a, 8);
-  return bytes;
+  return reseal(bytes);
 }
 
 function observe(open, flag, change, fail) {
@@ -81,6 +85,117 @@ function observe(open, flag, change, fail) {
   try { event('return', family.consumer(flag)); }
   catch (error) { assert.equal(error, thrown); event('throw', error); }
   return traces;
+}
+
+const phasedSource = `export function open(primary, value) {
+  const echo = () => primary;
+  function probe(bound, items, log) {
+    try {
+      for (let i = 0; i < bound;) { log.save(() => i); log.work(true); break; }
+      log.work(false);
+      return "safe";
+    } catch (error) {
+      log.effect(error);
+      return log.finish(value);
+    }
+  }
+  return { echo, probe };
+}`;
+
+function keepNestedFrame(input, listing) {
+  const method = /^\.function [^\n]*#probe\([^\n]+\n([\s\S]*?)^}/m.exec(listing);
+  assert.ok(method);
+  const handler = /^handler_begin_label_0_0:\n((?:\t[^\n]*\n)+)/m.exec(method[1]);
+  assert.ok(handler);
+  assert.match(handler[1], /\bthrow\b/);
+  const pop = /\bpoplexenv[^\n]*offset: 0x([0-9a-f]+)/.exec(handler[1]);
+  assert.ok(pop);
+  const offset = Number.parseInt(pop[1], 16);
+  const bytes = Buffer.from(input);
+  assert.equal(bytes[offset], 0x69);
+  // Keep the logical control and instructions of the compiled fixture.
+  // Only this exceptional arrival retains the one-slot frame.
+  bytes[offset] = 0xd5;
+  return reseal(bytes);
+}
+
+function observePhased(open, bound, thrownAt, stopAt) {
+  const events = [], saved = [], original = {}, injected = {}, primary = {}, value = {};
+  const label = input => input === original ? 'original' : input;
+  function visit(name, ...args) {
+    events.push([name, ...args.map(label)]);
+    if (thrownAt === name) throw original;
+    if (stopAt === name) throw injected;
+  }
+  const hooks = {
+    save(fn) { assert.equal(this, hooks); saved.push(fn); visit('save'); },
+    work(inside) { assert.equal(this, hooks); visit(inside ? 'inner' : 'outer'); },
+    effect(error) { assert.equal(this, hooks); visit('catch', error); },
+    get finish() {
+      assert.equal(this, hooks);
+      visit('get finish');
+      return function(result) { assert.equal(this, hooks); assert.equal(result, value); visit('finish'); return 29; };
+    },
+  };
+  const {echo, probe} = open(primary, value);
+  assert.equal(echo(), primary);
+  try { events.push(['result', probe(bound, [], hooks)]); }
+  catch (error) { assert.equal(error, injected); events.push(['threw']); }
+  assert.deepEqual(saved.map(fn => fn()), bound ? [0] : []);
+  return events;
+}
+
+async function checkPhasedCaptureGap(directory) {
+  const original = await load(phasedSource);
+  const input = join(directory, 'phased-frame.js');
+  writeFileSync(input, phasedSource);
+  let retained = 0, gaps = 0;
+  for (const opt of [0, 2]) {
+    const stem = join(directory, 'phased-frame-O' + opt);
+    const abc = stem + '.abc', listing = stem + '.pa', edited = stem + '-missing-pop.abc';
+    execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
+      '--record-name=phased-frame', '--opt-level=' + opt, '--output=' + abc, input]);
+    execFileSync(disassembler, ['--verbose', abc, listing]);
+    if (opt === 2) {
+      const control = stem + '-control';
+      execFileSync(engine, [abc, control, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(control, 'manifest.json'), 'utf8'));
+      const full = records.find(record => record.source_status !== 2);
+      assert.equal(full.source_status, 0, JSON.stringify(full.source_failure));
+      assert.doesNotMatch(readFileSync(join(control, full.source), 'utf8'), /UNRECOVERED/);
+    }
+    writeFileSync(edited, keepNestedFrame(readFileSync(abc), readFileSync(listing, 'utf8')));
+    const output = stem + '-draft';
+    execFileSync(engine, [edited, output, '--workers', '8', '--debug-artifacts']);
+    const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+    const draft = records.find(record => record.source_status !== 2);
+    assert.equal(draft.source_status, 4, JSON.stringify(draft.source_failure));
+    assert.equal(draft.source_complete, false);
+    const text = readFileSync(join(output, draft.incomplete_source), 'utf8');
+    assert.match(text, /\.effect\([^\n]+\);\n\s+[^\n]+\.finish;\n\s+\/\* UNRECOVERED: unresolved binding; PC \d+ \*\//);
+    assert.doesNotMatch(text, /\.finish\(/);
+    const recovered = await load(text);
+    for (const bound of [0, 1]) {
+      assert.deepEqual(observePhased(recovered, bound), observePhased(original, bound));
+      ++retained;
+      for (const thrownAt of bound ? ['inner', 'outer'] : ['outer']) {
+        for (const stopAt of ['catch', 'get finish']) {
+          assert.deepEqual(observePhased(recovered, bound, thrownAt, stopAt),
+            observePhased(original, bound, thrownAt, stopAt));
+          ++retained;
+        }
+        const expected = observePhased(original, bound, thrownAt);
+        const actual = observePhased(recovered, bound, thrownAt);
+        const prefix = expected.slice(0, expected.findIndex(event => event[0] === 'get finish') + 1);
+        assert.deepEqual(actual.slice(0, prefix.length), prefix);
+        assert.notDeepEqual(actual, expected);
+        ++gaps;
+      }
+    }
+  }
+  assert.equal(retained, 16);
+  assert.equal(gaps, 6);
+  return {retained, gaps};
 }
 
 const directory = mkdtempSync(join(build, 'captured-slot-prefix-'));
@@ -145,7 +260,8 @@ try {
   }
   assert.equal(retained, 68);
   assert.equal(gaps, 8);
-  console.log(`${retained} retained traces, ${gaps} gap prefixes and two crossed-edge rejections`);
+  const phased = await checkPhasedCaptureGap(directory);
+  console.log(`${retained + phased.retained} retained traces, ${gaps + phased.gaps} gap prefixes and two crossed-edge rejections`);
 } finally {
   rmSync(directory, {recursive:true, force:true});
 }

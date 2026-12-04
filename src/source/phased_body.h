@@ -29,6 +29,10 @@ struct FrameBindingRefusal {
   analysis::EnvironmentFlowFailure cause;
   std::optional<abc::CodeOffset> pc;
 };
+struct PhasedCaptureGap {
+  abc::CodeOffset pc, working_pc;
+  analysis::LexicalAddress address;
+};
 // Preserve the exact failed input proof and consumed analysis work. A checked
 // frame selection can explain an omission; it does not certify a source body.
 struct PhasedFlowFailure {
@@ -47,6 +51,7 @@ struct PhasedFlowFailure {
   std::vector<CloseCaptureDemand> close_capture_demands;
   std::optional<FrameSlotRangeEvidence> frame_slot_range;
   std::optional<FrameBindingRefusal> frame_binding_refusal;
+  std::optional<PhasedCaptureGap> capture_gap;
   [[nodiscard]] const analysis::SemanticFailure* UnnormalizedGeneratorEntry() const {
     const auto* failure = std::get_if<analysis::SemanticFailure>(&cause);
     return failure && failure->kind == analysis::SemanticError::kUnnormalizedGeneratorEntry ? failure : nullptr;
@@ -97,7 +102,7 @@ bool IsOmittablePhasedControl(const PhasedControlFailure&);
 bool IsOmittablePhasedFrame(const PhasedFlowFailure&);
 bool IsOmittablePhasedRefusal(const PhasedOmissionRefusal&);
 enum class IteratorSurface : std::uint8_t { kNative, kAllowHost };
-enum class LexicalBindingMode : std::uint8_t { kStrict, kPartialMember, kDraft };
+enum class LexicalBindingMode : std::uint8_t { kStrict, kPartialMember, kDraft, kPartialClosure };
 // Owns original exception analyses and the checked working body before child
 // evaluation. Family discovery must inspect actual creation operations here,
 // then discharge child/capture obligations before constructing source trees.

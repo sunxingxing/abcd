@@ -10,6 +10,7 @@
 #include <stdexcept>
 
 #include "module_aliases.h"
+#include "abcd/analysis/exception_flow.h"
 #include "abcd/analysis/hole_guard.h"
 #include "generator_completion.h"
 
@@ -38,6 +39,7 @@ struct FilePhasedFunction::Storage {
   // function's own completed stores), keyed by flow instruction.
   std::vector<analysis::ModuleStateSnapshot> module_creations;
   bool concurrent_projection = false;
+  std::unique_ptr<const PhasedCaptureGap> capture_gap;
 };
 FilePhasedFunction::FilePhasedFunction(std::unique_ptr<Storage> storage) : storage_(std::move(storage)) {}
 FilePhasedFunction::FilePhasedFunction(FilePhasedFunction&&) noexcept = default;
@@ -69,6 +71,7 @@ const abc::MethodBody& FilePhasedFunction::Body() const {
 const abc::MethodBody& FilePhasedFunction::OriginalBody() const {
   return storage_->original ? *storage_->original : Body();
 }
+const PhasedCaptureGap* FilePhasedFunction::CaptureGap() const { return storage_->capture_gap.get(); }
 std::span<const analysis::SemanticInstruction> FilePhasedFunction::ConcurrentProjection() const {
   if (!storage_->concurrent_projection) return {};
   return storage_->phases.TreeInput(Body()).input.flow.instructions;
@@ -395,6 +398,46 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
           private_fields, allow_caller_cleanup, prepare_parameter_prelude);
     };
     auto analyzed = build_phases(true, true);
+    std::optional<PhasedCaptureGap> capture_gap;
+    if (const auto* failure = std::get_if<PhasedFlowFailure>(&analyzed); failure && failure->capture_gap) {
+      const auto cut = *failure->capture_gap;
+      const auto matches = [&](const abc::BodyInstruction& instruction) {
+        const auto lifted = analysis::LiftSemanticInstruction(instruction, header.profile, frame.registers, &frame);
+        const auto* semantic = std::get_if<analysis::SemanticInstruction>(&lifted);
+        const auto* load = semantic ? std::get_if<analysis::LexicalLoad>(&semantic->operation) : nullptr;
+        return load && load->address.depth == cut.address.depth && load->address.slot == cut.address.slot;
+      };
+      const auto site = std::ranges::lower_bound(body.instructions, cut.working_pc, {}, &abc::BodyInstruction::offset);
+      const auto& raw = original ? *original : body;
+      const auto raw_site = std::ranges::lower_bound(raw.instructions, cut.pc, {}, &abc::BodyInstruction::offset);
+      if (site != body.instructions.end() && site->offset == cut.working_pc &&
+          raw_site != raw.instructions.end() && raw_site->offset == cut.pc &&
+          matches(*site) && matches(*raw_site)) {
+        const auto index = static_cast<std::size_t>(site - body.instructions.begin());
+        const auto origin = source_pcs.empty() ? site->offset : source_pcs[index];
+        Require(origin == cut.pc, Error::kIdentity);
+        step(failure->work);
+        if (!original) {
+          const auto retain = [&](const auto& items) {
+            using T = typename std::decay_t<decltype(items)>::value_type;
+            admit(items.size(), sizeof(T)); step(items.size());
+          };
+          retain(body.instructions); retain(body.tries); retain(body.handlers);
+          original = body;
+        }
+        // Same offsets, dispatch and other instructions. End only the paths
+        // that reach this observation; the tree will replace the check-only
+        // exit with a gap after the remaining family is verified.
+        const auto instruction = *site;
+        *site = abc::BodyInstruction{.offset = site->offset,
+            .decoded = {.opcode = abc::Opcode::kRETURNUNDEFINED, .size = site->decoded.size}};
+        auto retained = build_phases(false);
+        if (std::holds_alternative<PhasedBody>(retained)) {
+          capture_gap = cut;
+          analyzed = std::move(retained);
+        } else *site = instruction;
+      }
+    }
     if (const auto* failure = std::get_if<PhasedControlFailure>(&analyzed);
         failure && failure->caller_cleanup_work) {
       concurrent_projection = false;
@@ -640,11 +683,13 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
       release(body.tries);
       release(body.handlers);
     }
+    if (capture_gap) admit(1, sizeof(PhasedCaptureGap));
     auto storage = std::make_unique<Storage>(Storage{std::move(body), std::move(original), std::move(phases), std::move(parameter_defaults),
         std::move(locals), std::move(guarded), std::move(children), mode, std::move(uses), std::move(accesses), context.Occurrence(), std::move(entry_modules), std::move(module_reads), method.owner_offset,
         budget.bytes - left.bytes, budget.work - left.work});
     storage->module_creations = std::move(states.states);
     storage->concurrent_projection = concurrent_projection;
+    if (capture_gap) storage->capture_gap = std::make_unique<const PhasedCaptureGap>(*capture_gap);
     return FilePhasedFunction(std::move(storage));
   } catch (GuardedStoreError error) { return PhasedFileFailure{error};
   } catch (TreeStructureError error) {

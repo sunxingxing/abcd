@@ -74,6 +74,29 @@ void PartialWithPrivateWrites() {
       "unknown flow cannot prove a write or sequence evaluation dead");
   Check(std::get<PrintedFunction>(result).incomplete,"private writes do not erase the gap");
 }
+void PartialExitPlaceholder() {
+  auto tree = Tree();
+  tree.recovery_issues.push_back({RecoveryReason::kUnresolvedBinding, abc::CodeOffset{8}, {}});
+  tree.expressions = {{TreeLiteral{UndefinedLiteral{}}, {0}},
+      {TreeLiteral{IntegerLiteral{17}}, {0}}};
+  tree.statements.push_back({UnrecoveredStmt{{0}, ExprId{0}}, {0}});
+  tree.statements.push_back({ReturnStmt{ExprId{1}}, {0}});
+  tree.children = {{1}, {2}, {3}};
+  std::get<BlockStmt>(tree.statements[0].statement).child_count = tree.children.size();
+  std::ostringstream out;
+  auto result = PrintFunctionTree(tree, out);
+  Check(std::holds_alternative<PrintedFunction>(result), "projection exit remains an owned leaf");
+  const auto& printed = std::get<PrintedFunction>(result);
+  Check(printed.incomplete && printed.expressions[0].begin == printed.expressions[0].end,
+      "projection exit has no generated value");
+  Check(out.str().find("return 17;") != std::string::npos &&
+      out.str().find("void 0") == std::string::npos, "only the separately retained return is emitted");
+
+  tree.expressions[0].expression = TreeLiteral{IntegerLiteral{3}};
+  std::ostringstream invalid;
+  Check(std::holds_alternative<TreePrintFailure>(PrintFunctionTree(tree, invalid)),
+      "a gap cannot hide an arbitrary expression");
+}
 void InvalidTree() {
   auto tree = Tree(); tree.children[0] = {900};
   std::ostringstream out;
@@ -121,4 +144,4 @@ void PartialFamily() {
         "child annotation must not introduce automatic semicolon insertion after return");
 }
 }  // namespace
-int main() { DirectTree(); PartialTree(); PartialWithPrivateWrites(); InvalidTree(); PartialFamily(); }
+int main() { DirectTree(); PartialTree(); PartialWithPrivateWrites(); PartialExitPlaceholder(); InvalidTree(); PartialFamily(); }
