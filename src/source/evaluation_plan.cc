@@ -1789,8 +1789,9 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
          PhasedGuardedCallee(graph, checked, property, call));
   };
   struct Reference { analysis::OpId call, property; };
-  const auto first_missing = [&](EvaluationPlan& checked) -> std::variant<Reference, std::monostate, Error> {
-    for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+  const auto first_missing = [&](EvaluationPlan& checked, std::size_t begin = 0)
+      -> std::variant<Reference, std::monostate, Error> {
+    for (std::size_t i = begin; i < graph.ops.size(); ++i) {
       if (checked.work >= budget.work) return Error::kWorkLimit;
       ++checked.work;
       const analysis::OpId call{static_cast<std::uint32_t>(i)};
@@ -1977,6 +1978,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
   };
 
   std::optional<CatchPhiBindings> deferred_arms;
+  std::optional<CatchPhiBindings> composed_arms;
+  std::optional<Reference> next_missing;
   for (const auto catch_bindings : {CatchPhiBindings::kPreserve, CatchPhiBindings::kReuse}) {
     // The retained catch binding is proved independently of aliases between
     // staged Before snapshots. Each route needs its own original premise.
@@ -1995,8 +1998,26 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
       const auto before = alternate->work;
       const auto trial = extend_copy_arms(*alternate, *missing,
           {left.bytes - alternate->allocated_bytes, left.work - before}, RetainedArmStage::kIndependent);
-      if (trial == RetainedArmTrial::kDeferred && !deferred_arms) deferred_arms = catch_bindings;
       spent += alternate->work - before;
+      if (trial == RetainedArmTrial::kDeferred) {
+        if (!deferred_arms) {
+          deferred_arms = catch_bindings;
+          const auto begin = static_cast<std::size_t>(missing->call.value) + 1;
+          if (receiver_uses == ReceiverUses::kMemberReference && spent <= left.work &&
+              graph.ops.size() - begin <= left.work - spent) {
+            const auto before_search = existing->work;
+            const auto next = first_missing(*existing, begin);
+            left.work -= existing->work - before_search;
+            if (const auto* reference = std::get_if<Reference>(&next)) next_missing = *reference;
+          }
+        }
+        // The arm may share its snapshot with the member read, while this
+        // checked plan already places a different Reference. Remember both
+        // premises before releasing the alternative's arena.
+        if (!composed_arms && next_missing &&
+            MemberProperty(graph, *alternate, next_missing->call) == next_missing->property &&
+            represented(*alternate, next_missing->call, next_missing->property)) composed_arms = catch_bindings;
+      }
       resolved = represented(*alternate, missing->call, missing->property);
     }
     if (resolved) {
@@ -2023,20 +2044,35 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
     if (!exact) break;
   }
   extend_copy_arms(*existing, *missing, left);
-  // A valid native Reference cannot reach source with neither a member
-  // placement nor a guarded predicate. Only after the old alternatives have
-  // finished can its postponed alias trial replace their selected schedule.
-  if (!deferred_arms || receiver_uses != ReceiverUses::kMemberReference ||
-      !NeedsMemberReference(graph, *existing, missing->call) ||
-      MemberProperty(graph, *existing, missing->call) != missing->property ||
-      represented(*existing, missing->call, missing->property))
+  const auto still_missing = [&](const EvaluationPlan& plan, Reference reference) {
+    return NeedsMemberReference(graph, plan, reference.call) &&
+        MemberProperty(graph, plan, reference.call) == reference.property &&
+        !represented(plan, reference.call, reference.property);
+  };
+  if (!deferred_arms || receiver_uses != ReceiverUses::kMemberReference)
     return retry_equal_phis(retry_immediates(std::move(current)));
-  const analysis::SemanticBudget retry_budget{left.bytes, budget.work - existing->work};
+
+  // Prefer the established schedule. If it places the first Reference but
+  // still cannot place the next one, replay the alternative that proved the
+  // next Reference and admitted an arm for the first. Neither fact by itself
+  // suffices to replace the ordinary schedule.
+  const bool combined = !still_missing(*existing, *missing);
+  auto retry_mode = deferred_arms;
+  if (combined) {
+    current = retry_equal_phis(retry_immediates(std::move(current)));
+    existing = std::get_if<EvaluationPlan>(&current);
+    if (!existing || !composed_arms || !next_missing || !still_missing(*existing, *next_missing)) return current;
+    retry_mode = composed_arms;
+  }
+  if (existing->allocated_bytes > budget.bytes || live > budget.bytes - existing->allocated_bytes)
+    return current;
+  const analysis::SemanticBudget retry_budget{
+      budget.bytes - existing->allocated_bytes - live, budget.work - existing->work};
   std::uint64_t retry_work = 0;
   // The earlier arena was released so the existing routes retained their
   // memory allowance. Rebuild only this alias placement on the same graph.
   auto retry = build_selected({retry_budget.bytes, retry_budget.work / 2}, ExceptionStageDomain::kUniform,
-      aliases.values, &retry_work, nullptr, *deferred_arms);
+      aliases.values, &retry_work, nullptr, *retry_mode);
   if (auto* alternate = std::get_if<EvaluationPlan>(&retry);
       alternate && MemberProperty(graph, *alternate, missing->call) == missing->property &&
       alternate->allocated_bytes <= retry_budget.bytes && alternate->work <= retry_budget.work) {
@@ -2048,10 +2084,11 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
     }
     if (represented(*alternate, missing->call, missing->property)) {
       alternate->work += existing->work;
-      return retry;
+      if (!combined || std::holds_alternative<std::monostate>(first_missing(*alternate))) return retry;
+      retry_work = alternate->work - existing->work;
     }
   }
   existing->work += retry_work;
-  return retry_equal_phis(std::move(current));
+  return combined ? std::move(current) : retry_equal_phis(std::move(current));
 }
 }  // namespace abcd::source

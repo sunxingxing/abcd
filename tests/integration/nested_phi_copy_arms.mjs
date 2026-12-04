@@ -311,6 +311,116 @@ async function retainedArmSnapshots() {
   return comparisons;
 }
 
+async function observeComposedReferences(query, path, fault) {
+  const events = [];
+  const later = {fault};
+  const original = {
+    get code() { effect('code'); return 7; },
+    get message() { effect('message'); return 'failed'; },
+  };
+  function effect(name, ...values) {
+    events.push([name, ...values]);
+    if (fault === name) throw later;
+  }
+  let index = 0;
+  const cursor = {
+    get count() { effect('count'); return 2; },
+    closed: false,
+    first() { effect('first'); },
+    next() { effect('next'); return ++index < 2; },
+  };
+  const row = id => ({get id() { effect('row-id', id); return id; }});
+  const initial = row(0);
+  const c = {
+    bad: 'bad',
+    make: () => initial,
+    filters(key) { effect('filters', key); return key; },
+    async lookup() {
+      effect('lookup');
+      if (path === 'exception') throw original;
+      if (path === 'null') throw null;
+      return path === 'bad' ? this.bad : cursor;
+    },
+    read(value) { effect('read', value === cursor); return row(index + 1); },
+    get tag() { effect('tag'); return 'tag'; },
+    done(value) { effect('done', value === cursor ? 'cursor' : value); },
+  };
+  let info = 0;
+  const logger = {
+    get info() {
+      const call = ++info;
+      effect('info-get-' + call);
+      return function (...args) { effect('info-' + call, this === logger, ...args); };
+    },
+    get error() {
+      effect('error-get');
+      return function (...args) { effect('error', this === logger, ...args); };
+    },
+  };
+  try {
+    const value = await query(c, logger, path === 'early' ? 0 : 1);
+    return {events, result: value === initial ? 'initial' : value.id};
+  } catch (error) {
+    return {events, failure: error === later ? fault : error?.message, sameError: error === later};
+  }
+}
+
+async function composedReferences() {
+  let comparisons = 0;
+  for (const assignedBeforeComparison of [false, true]) {
+    const fetch = assignedBeforeComparison
+      ? 'cursor = await c.lookup(filters); const result = cursor;'
+      : 'const result = await c.lookup(filters);';
+    const condition = assignedBeforeComparison ? 'result.count > 0' : '(cursor = result, result.count > 0)';
+    const code = `export async function query(c, logger, key) {
+      let row = c.make();
+      let cursor = null;
+      if (key <= 0) { logger.info('invalid key'); return row; }
+      try {
+        try {
+          const filters = c.filters(key);
+          ${fetch}
+          logger.info('status=' + (result === c.bad) + '');
+          if (result !== c.bad) {
+            if (result && ${condition} && !result.closed) {
+              result.first();
+              do { row = c.read(result); } while (result.next());
+            }
+            logger.info(c.tag, 'row=' + row?.id + '');
+          }
+        } catch (error) {
+          logger.error(c.tag, 'code=' + error?.code + ' message=' + error?.message + '');
+        }
+      } finally { c.done(cursor); }
+      return row;
+    }`;
+    const {query: original} = await import('data:text/javascript,' + encodeURIComponent(code));
+    for (const level of [0, 2]) {
+      const label = `composed-reference-${assignedBeforeComparison}-O${level}`;
+      const source = join(root, label + '.mjs');
+      const abc = join(root, label + '.abc');
+      const output = join(root, label);
+      writeFileSync(source, code);
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=13',
+        `--opt-level=${level}`, `--output=${abc}`, source]);
+      execFileSync(structure, [abc, output, '--debug-artifacts', '--workers', '8']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.equal(record?.source_complete, true, `${label}: ${JSON.stringify(record?.source_failure)}`);
+      const {query: recovered} = await import(pathToFileURL(join(output, record.source)));
+      for (const path of ['normal', 'exception', 'null', 'early', 'bad']) {
+        for (const fault of ['none', 'lookup', 'info-get-2', 'info-2', 'count', 'read', 'next',
+          'row-id', 'tag', 'error-get', 'code', 'message', 'error', 'done']) {
+          assert.deepEqual(await observeComposedReferences(recovered, path, fault),
+            await observeComposedReferences(original, path, fault), `${label} ${path} ${fault}`);
+          comparisons++;
+        }
+      }
+    }
+  }
+  return comparisons;
+}
+
 let comparisons = 0;
 try {
   for (const test of cases) {
@@ -352,6 +462,7 @@ try {
   }
   comparisons += await stagedReferences();
   comparisons += await retainedArmSnapshots();
+  comparisons += await composedReferences();
 } finally {
   rmSync(root, {recursive: true, force: true});
 }
