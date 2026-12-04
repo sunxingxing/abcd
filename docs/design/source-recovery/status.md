@@ -43,6 +43,40 @@
   [定向回归](../../../artifacts/decompile/worker-business-fixer-release/ctest.stdout) ·
   [通用性检查](shape-restrictions-audit.md#phased-replay-of-a-shared-member-update-2026-12-04)。
 
+## 仓内动态 ABC `3b452dfd` · 字面量作为成员接收者（2026-12-04）
+
+- `112642/r5.mjs` 由拒绝转完整。方法 `112872` 在 PC 94 构造私有数组，
+  由 PC 188 读取数组成员并由 PC 201 以该数组为接收者调用。之前普通字面量
+  分析把 PC 201 的 VM 接收者也算作独立数组观察，外层 PC 209 无法还原为
+  保留原成员读取顺序的调用。构造消费者现复用 `IsMemberReceiver` 对同一成员
+  引用的判断。实际其他观察、字段初始化、效果及调用接收者继续独立检查。
+- 独立 es2abc 的 O0/O2 恢复覆盖数组、对象和计算成员名。额外观察的夹具仍
+  使用同一个对象，成员在实参求值中被替换时仍执行 getter 先前返回的方法。新测试通过
+  324 组 Node 行为对照，覆盖分支两臂、抛出顺序、原异常及接收者。带 `try/catch`
+  的近邻仍在分相的 staged indexed array 成员引用边界拒绝。
+  既有 `nested_literal_call_reference_source_test` 在基线和候选均停于
+  `staged-copy-different-catch-state-O0` 的旧状态断言。
+- `d00337659` 隔离 Release 对照采用同一 ABC、调试导出及实际 8 worker。
+  371 条中只有 `112642` 转完整，最终 361 完整、10 仅结构。原有 360 份源码、
+  两类位置及 371 份声明和元数据逐字节一致。新源码 13,528 字节，Node 语法
+  检查通过。SDK 重编译副本沿用原适配，把一个合法字符串导出别名换为同名
+  标识符；API 18 的 O0/O2 通过。整包墙钟 3.76 → 3.52 秒，候选峰值 RSS
+  127,598,592 字节。
+  关闭入口、关闭求解与完成端口仍为 129、86、0；源码投影次数增加 53，求值和树
+  构建各增加 21，打印增加 1。含目标和七条仅结构记录的 8 worker 对照复现了
+  求值、效果顺序、控制和打印的增量，源码投影增加 56 次，整包的净增量少 3 次。
+  [首个拒绝](../../../artifacts/decompile/worker-package36-d003-flow/calls.stderr) ·
+  [整包对照](../../../artifacts/decompile/worker-package36-d003-whole-candidate/compare.log) ·
+  [阶段计数](../../../artifacts/decompile/worker-package36-d003-selected/compare.log) ·
+  [SDK 重编译](../../../artifacts/build/worker-package36-d003-build/roundtrip.log) ·
+  [行为验证](../../../artifacts/decompile/worker-package36-d003-final-tests/literal_member_receiver-candidate.log) ·
+  [通用性检查](shape-restrictions-audit.md#2026-12-04-字面量作为成员接收者)。
+- 主线实际 8 worker 导出 3.531 秒，峰值 RSS 124,157,952 字节。
+  逐记录结果与隔离候选一致，投影、求值和树构建增量分别为 53、21、21。
+  4 项主线源码回归通过，含 324 组字面量成员接收者行为对照。
+  [主线逐记录对照](../../../artifacts/decompile/main-literal-receiver/whole-parity.log) ·
+  [主线回归](../../../artifacts/decompile/main-literal-receiver/ctest.log)。
+
 ## 仓内动态 ABC `35658de7` · 宽寄存器集合中的数组解构（2026-12-04）
 
 - `473656/WakeupWordsUploadFetcher.mjs` 由拒绝转完整。方法
