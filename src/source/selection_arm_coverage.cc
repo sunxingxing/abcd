@@ -380,6 +380,38 @@ bool SelectionArmCoverage::CoversSequence(EdgeId entry, std::span<const OpId> ro
       graph_.edges[entry.value].kind == FlowEdgeKind::kException) return false;
   return CoversRegion(graph_.edges[entry.value].target, roots);
 }
+bool SelectionArmCoverage::CoversLinearSequence(EdgeId entry, EdgeId exit,
+    std::span<const std::optional<ValueId>> phis, std::span<const SelectionCondition> shared,
+    std::span<const OpId> roots) const {
+  budget_.Step();
+  if (entry.value >= graph_.edges.size() || exit.value >= graph_.edges.size() ||
+      graph_.edges[entry.value].kind == FlowEdgeKind::kException ||
+      graph_.edges[exit.value].kind == FlowEdgeKind::kException || phis.size() != graph_.blocks.size()) return false;
+  if (entry == exit) return roots.empty();
+  const auto start = graph_.edges[entry.value].target;
+  const auto end = graph_.edges[exit.value].source;
+  if (!OwnsSelectionArmEntries(graph_, entry, incoming_[start.value], shared, budget_) ||
+      !CoversRegion(start, roots)) return false;
+  std::size_t next = 0;
+  // Set coverage catches an unowned event, an overlapping root, or an
+  // expression operand outside the arm. The original corridor separately
+  // proves the order of the complete operand forests and the exact exit.
+  auto block = start;
+  for (std::size_t steps = 0; steps < graph_.blocks.size(); ++steps) {
+    budget_.Step(); const auto& range = graph_.blocks[block.value];
+    if (range.edge_count != 1 || graph_.edges[range.first_edge.value].kind == FlowEdgeKind::kException) return false;
+    for (std::uint32_t i = 0; i < range.op_count; ++i) {
+      budget_.Step(); const OpId id{range.first_op.value + i};
+      if (!events_[id.value].original_event || !OrderedEvaluation(graph_.ops[id.value])) continue;
+      while (next < roots.size() && !Owns(roots[next], id)) ++next;
+      if (next == roots.size()) return false;
+    }
+    if (block == end) return range.first_edge == exit;
+    block = graph_.edges[range.first_edge.value].target;
+    if (incoming_[block.value] != 1 || phis[block.value]) return false;
+  }
+  return false;
+}
 bool SelectionArmCoverage::Owns(OpId root, OpId operation) const {
   budget_.Step();
   const auto& owner = events_[root.value];
