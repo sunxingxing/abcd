@@ -366,14 +366,61 @@ class Composition {
       std::get<TryExitUnit>(t_.mapping.units[representative->value]).source = exit->region;
     }
   }
+  ControlNodeId CloseHeader(std::uint32_t n) const {
+    const auto* close = std::get_if<ProtocolCloseUnit>(&t_.mapping.units[n]);
+    Require(close != nullptr);
+    Require(close->protocol.value < t_.close_headers.size(), Error::kCrossEntry);
+    const auto header = t_.close_headers[close->protocol.value];
+    Require(header && header->value < headers_.size() && headers_[header->value], Error::kCrossEntry);
+    return *header;
+  }
+  void CheckReanchoredContinuation(ControlNodeId target) {
+    if (close_reviewed_.empty()) {
+      quota_.Size(close_reviewed_, t_.blocks.size());
+      quota_.Size(close_pending_, t_.blocks.size());
+    }
+    const auto protection = t_.owners[target.value];
+    std::size_t count = 0;
+    const auto offer = [&](ControlNodeId id) {
+      quota_.Work();
+      if (t_.owners[id.value] != protection || close_reviewed_[id.value]) return;
+      close_reviewed_[id.value] = true;
+      close_pending_[count++] = id;
+    };
+    offer(target);
+    for (std::size_t i = 0; i < count; ++i) {
+      quota_.Work();
+      const auto id = close_pending_[i];
+      const auto& unit = t_.mapping.units[id.value];
+      if (std::holds_alternative<TryExitUnit>(unit)) continue;
+      const auto* phase = std::get_if<PhaseControlUnit>(&unit);
+      Require(phase && graph_.phases[phase->block.value].phase != ExceptionPhase::kCatch, Error::kCrossEntry);
+      const auto& block = graph_.blocks[phase->block.value];
+      for (std::uint32_t o = block.first_op.value; o < block.first_op.value + block.op_count; ++o) {
+        quota_.Work();
+        const auto& op = graph_.ops[o];
+        if (op.life == ValueLife::kRemoved) continue;
+        // The existing port proves the close itself. Reanchoring does not
+        // prove how a later throw or resumption in the retained arm dispatches.
+        Require(op.exceptional == ExceptionalCompletion::kImpossible &&
+            !std::holds_alternative<ValueAwait>(op.operation) &&
+            !std::holds_alternative<ValueYield>(op.operation), Error::kCrossEntry);
+      }
+      const auto& control = t_.blocks[id.value];
+      for (std::uint8_t a = 0; a < control.arc_count; ++a)
+        offer(t_.edges[control.first_arc.value + a].target);
+    }
+  }
   void SeparateCloseExit(std::uint32_t n) {
     const auto& source = t_.blocks[n];
-    const auto owner = t_.loops.owners[n];
-    Require(std::holds_alternative<ProtocolCloseUnit>(t_.mapping.units[n]) &&
-        source.arc_count == 1 && owner);
+    const auto owner = *headers_[CloseHeader(n).value];
+    Require(source.arc_count == 1 && Contains(owner, t_.loops.owners[n]));
     const auto target = t_.edges[source.first_arc.value].target;
-    Require(!Contains(*owner, t_.loops.owners[target.value]) && t_.owners[n] == t_.owners[target.value],
+    // A return can originate in a nested ordinary loop. Its retained
+    // continuation leaves the iterator's loop and keeps its original try.
+    Require(!Contains(owner, t_.loops.owners[target.value]) && t_.owners[n] == t_.owners[target.value],
         Error::kCrossEntry);
+    if (t_.loops.owners[n] != owner) CheckReanchoredContinuation(target);
     if (nested_destinations_.empty()) quota_.Size(nested_destinations_, t_.blocks.size());
     Require(!nested_destinations_[n]);
     nested_destinations_[n] = target;
@@ -445,7 +492,7 @@ class Composition {
       }
       if (destinations_[n]) add(*destinations_[n], FlowEdgeKind::kTaken, {origins_[n]});
       if (!nested_destinations_.empty() && nested_destinations_[n]) {
-        const auto anchor = after_close ? ControlId{t_.loops.loops[t_.loops.owners[n]->value].header.value} :
+        const auto anchor = after_close ? ControlId{CloseHeader(static_cast<std::uint32_t>(n)).value} :
             t_.mapping.regions[std::get<TryExitUnit>(t_.mapping.units[n]).region.value]->wrapper;
         const auto target = remap[representative(*nested_destinations_[n]).value];
         Require(target && transfers < t_.nested_transfers.size());
@@ -458,6 +505,9 @@ class Composition {
     // Headers and roots lie in the stable real-phase/try-wrapper prefix.
     t_.mapping.units.resize(count); t_.loops.owners.resize(count); t_.owners.resize(count);
     t_.blocks = std::move(nodes); t_.edges = std::move(edges); t_.mapping.arcs = std::move(origins);
+    // Nested transfers now hold each checked anchor. The protocol index
+    // belongs to this composition and does not survive in its projection.
+    decltype(t_.close_headers){}.swap(t_.close_headers);
   }
   ExceptionTopology& t_;
   TryLoopLayout regions_;
@@ -468,6 +518,8 @@ class Composition {
   std::vector<Interval> intervals_;
   std::vector<std::optional<ControlNodeId>> destinations_, normal_aliases_, nested_destinations_;
   std::vector<std::optional<EdgeId>> origins_;
+  std::vector<std::uint8_t> close_reviewed_;
+  std::vector<ControlNodeId> close_pending_;
   std::size_t separated_closes_ = 0;
 };
 }  // namespace
