@@ -1,5 +1,28 @@
 # 按用户要求进行的恢复条件审计
 
+## 分相对象的初始化与其他路径上的循环（2026-12-05）
+
+1. `CastDeviceManager` 的临时对象分配支配初始化与异常处理路径。另一条
+   路径的循环位于分配的支配子树内，同时处于最后一次字段提交的子树之外。
+   旧检查据此拒绝整个对象。旧版在 SDK O0/O2 的嵌套字面量加 catch 循环
+   中复现同一条 `kLiteralStagedAcyclic` 拒绝链。
+   [实包的反馈边](../../../artifacts/decompile/main-contacts-dao-cast-device-literal-backedge/trace.log) ·
+   [独立源夹具](../../../artifacts/decompile/main-cast-abandoned-literal-sdk/fixture.js)
+2. 覆盖含内层独立循环的异常路径、外层循环重新开始分配、零次和多次迭代，
+   以及读取、消费、异常处理器抛错。单元反例分别保留字段重复执行、未完成
+   就回到分配头和提前观察。单元同时覆盖 200/201/400/800 个字段。
+   [单元图和反例](../../../tests/unit/source/literal_plan_test.cc) ·
+   [SDK 行为对照](../../../tests/integration/staged_activation.mjs)
+3. 原快速证明失败时，细查只用于每条 DFS 反馈边的目标均支配来源的图。
+   不经过分配就重复字段的闭环，必有一个严格位于分配子树下的反馈目标
+   支配该字段。所有先前字段的提交支配最后写入，用同一索引查询最后写入
+   即可排除这种闭环。回到分配头的边另外检查先前提交；逃逸仍由使用者
+   普查拒绝。不可规约流或控制头支配写入但无法证明循环已退出时，仍可能拒绝。
+4. `VerifyStagedActivations` 中的同一检查被字面量计划构建和独立复验消费。
+   现有 DFS 工作数组在回退检查时复用于支配索引，回到同一分配头的来源范围
+   按需扫描一次原边。时间和暂存空间均为线性，逐字面量查询为常数。
+   [既有产物对照](../../../artifacts/decompile/main-cast-activation-verification/parity.json)
+
 ## 已初始化捕获的异常完成（2026-12-05）
 
 1. `CloneRecoverBase` 的 PC 3252 和 3456 读同一已初始化的上层捕获槽。

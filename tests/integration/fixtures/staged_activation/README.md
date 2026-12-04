@@ -15,9 +15,13 @@ loops before/after construction, nested fresh allocations, distinct object
 identities, and exceptions during initialization (constructor type and traces).
 No source file is an engine input. This is ordinary JS evidence, not Ark VM execution.
 
-`caught.abc` is a conservative negative: a handler whose loop retains a cycle in the unfinished
-allocation-dominated region remains a located
-`kLiteralStagedAcyclic` refusal. No exceptional edge is removed to admit it.
-The unit test additionally rejects re-entry before completion and re-execution
-of definitions without reallocation; it exercises 200/201/400/800 fields and
-exact byte/work budgets in construction and independent verification.
+`caught.abc` exercises a handler that can abandon an unfinished private
+object. Its feedback edge returns to the surrounding loop header. Reaching
+the field again takes a fresh allocation. The behavior comparison covers
+exceptions from a field read, the consumer, and the handler itself.
+
+The unit test also covers a separate loop on the abandoned path and rejects
+an early observation, re-entry at the allocation before completion, and
+repetition of a definition within one allocation. The test exercises
+200/201/400/800 fields and exact byte/work budgets during construction and
+independent verification.

@@ -816,14 +816,12 @@ void VerifyNesting(const analysis::ValueProgram& graph, const LiteralPlan& plan,
     throw Error::kObserved;
   }
 }
-// Dominator subtrees isolate an activation: allocation subtree minus successful
-// final Commit subtree is unfinished. DFS feedback-edge range censuses exclude
-// cycles/re-entry there. A path leaving the allocation subtree cannot return to
-// a dominated definition without re-executing the allocation (otherwise that
-// definition would not be dominated). Such a path may abandon the private object,
-// including on exception; the separate use census still forbids its escape.
-// All edges participate. O(V+E) prepaid shared indexes, O(1) queries per literal;
-// no per-construction reachability scans and no dependence on block layout.
+// Dominator subtrees isolate an unfinished activation: allocation subtree minus
+// successful final Commit subtree. The feedback-edge census first checks this
+// entire region. If a loop on a different path makes that proof too broad,
+// check whether a loop can repeat a definition in the same activation.
+// All edges participate, including exception dispatch. Shared O(V+E) work and
+// storage, O(1) queries per literal; the use census independently forbids escape.
 void VerifyStagedActivations(const analysis::ValueProgram& graph,
     const analysis::DominatorTree& dom,
     std::span<const std::optional<analysis::OpId>> finals,
@@ -836,6 +834,7 @@ void VerifyStagedActivations(const analysis::ValueProgram& graph,
   std::vector<std::size_t> stack, next, sources, targets;
   budget.Size(color, n); budget.Size(stack, n); budget.Size(next, n);
   budget.Size(sources, n + 2); budget.Size(targets, n + 2);
+  bool natural_feedback = true;
   for (std::size_t root = 0; root < n; ++root) {
     budget.Step(); if (color[root] || !dom.nodes[root].begin) continue;
     std::size_t depth = 1; stack[0] = root; next[0] = 0; color[root] = 1;
@@ -845,6 +844,7 @@ void VerifyStagedActivations(const analysis::ValueProgram& graph,
       const auto target = graph.edges[block.first_edge.value + next[depth - 1]++].target.value;
       if (color[target] == 1) {
         ++sources[dom.nodes[b].begin]; ++targets[dom.nodes[target].begin];
+        natural_feedback &= dom.Dominates({static_cast<std::uint32_t>(target)}, {static_cast<std::uint32_t>(b)});
       } else if (!color[target]) {
         color[target] = 1; stack[depth] = target; next[depth++] = 0;
       }
@@ -856,6 +856,52 @@ void VerifyStagedActivations(const analysis::ValueProgram& graph,
   const auto census = [](const auto& index, const analysis::DominatorNode& node) {
     return index[node.end - 1] - index[node.begin - 1];
   };
+  bool indexed_headers = false;
+  const auto deepest_header = [&](analysis::WorkBlockId block) {
+    if (!indexed_headers) {
+      // The CFG walk has ended. Reuse its two arrays for dominator preorder
+      // and the nearest dominating feedback target, stored as a preorder stamp.
+      std::size_t reached = 0;
+      for (std::size_t i = 0; i < n; ++i) {
+        budget.Step();
+        if (const auto stamp = dom.nodes[i].begin) {
+          next[stamp - 1] = i;
+          ++reached;
+        }
+      }
+      for (std::size_t i = 0; i < reached; ++i) {
+        budget.Step();
+        const auto id = next[i];
+        const auto& node = dom.nodes[id];
+        if (targets[node.begin] != targets[node.begin - 1]) stack[id] = node.begin;
+        else stack[id] = node.parent ? stack[node.parent->value] : 0;
+      }
+      indexed_headers = true;
+    }
+    return stack[block.value];
+  };
+  struct FeedbackSources {
+    std::uint32_t first = std::numeric_limits<std::uint32_t>::max(), last = 0;
+  };
+  std::vector<FeedbackSources> reentry_sources;
+  const auto reentry_after_commit = [&](analysis::WorkBlockId allocation,
+      const analysis::DominatorNode& commit) {
+    if (reentry_sources.empty()) {
+      // All natural feedback sources to a header are in one dominator subtree
+      // exactly when both extremes of their preorder stamps are in it.
+      budget.Size(reentry_sources, n);
+      for (const auto& edge : graph.edges) {
+        budget.Step();
+        if (!dom.Dominates({edge.target.value}, {edge.source.value})) continue;
+        const auto stamp = dom.nodes[edge.source.value].begin;
+        auto& range = reentry_sources[edge.target.value];
+        range.first = std::min(range.first, stamp);
+        range.last = std::max(range.last, stamp);
+      }
+    }
+    const auto& range = reentry_sources[allocation.value];
+    return range.last && commit.begin <= range.first && range.last < commit.end;
+  };
   for (std::size_t v = 0; v < finals.size(); ++v) {
     budget.Step(); if (!finals[v]) continue;
     EvaluationInputScope site(failure, {EvaluationInputCheck::kLiteralStagedAcyclic, allocations[v]});
@@ -863,15 +909,22 @@ void VerifyStagedActivations(const analysis::ValueProgram& graph,
     const auto f = commits[finals[v]->value];
     const auto& an = dom.nodes[a.value]; const auto& fn = dom.nodes[f.value];
     Require(an.begin && fn.begin && dom.Dominates({a.value}, {f.value}), Error::kFlow);
-    Require(census(sources, an) == census(sources, fn), Error::kFlow);
-    // Returning to the allocation starts a fresh identity, but only after the
-    // preceding activation completed (the source census above). Re-entering a
-    // definition without reallocation is never a fresh activation.
     const auto allocation_targets = targets[an.begin] - targets[an.begin - 1];
-    const auto final_reentry = graph.ops[finals[v]->value].block == f && a != f ?
+    const auto before_final = graph.ops[finals[v]->value].block;
+    const auto final_reentry = before_final == f && a != f ?
         targets[fn.begin] - targets[fn.begin - 1] : 0;
-    Require(census(targets, an) - census(targets, fn) + final_reentry ==
-        (a == f ? 0 : allocation_targets), Error::kFlow);
+    if (census(sources, an) == census(sources, fn) &&
+        census(targets, an) - census(targets, fn) + final_reentry == (a == f ? 0 : allocation_targets))
+      continue;
+    // A closed walk repeating a definition without revisiting its allocation
+    // stays strictly below that allocation in the dominator tree. Its first
+    // DFS ancestor is a feedback target. In a reducible flow that target
+    // dominates the backedge source and therefore the repeated definition.
+    // Earlier definition commits dominate the final definition, so one query
+    // covers all writes. A new allocation at the same header still requires
+    // completion of the earlier activation before every feedback edge to it.
+    Require(natural_feedback && deepest_header(before_final) <= an.begin &&
+        (!allocation_targets || reentry_after_commit(a, fn)), Error::kFlow);
   }
 }
 bool IsPrivateLiteralUse(const analysis::ValueProgram& graph, std::size_t use,

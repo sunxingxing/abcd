@@ -10,22 +10,25 @@ const run=(command,args)=>{const p=spawnSync(command,args,{encoding:'utf8'});ass
 try {
  const metadata=JSON.parse(readFileSync(join(fixture,'manifest.json')));
  for(const [file,hash] of Object.entries(metadata.hashes))assert.equal(createHash('sha256').update(readFileSync(join(fixture,file))).digest('hex'),hash);
- const output=join(temp,'output');run(engine,[join(fixture,'loops.abc'),output,'--value-source','--language-source']);
- const record=JSON.parse(readFileSync(join(output,'manifest.json'))).records.find(r=>r.source_status===0);
- assert.ok(record);const emitted=join(output,record.source);run(process.execPath,['--check',emitted]);
- const original=join(temp,'original.mjs');writeFileSync(original,readFileSync(join(fixture,'loops.js')));
  const runner=join(temp,'run.mjs');writeFileSync(runner,`
  const m=await import(process.argv[2]);const mode=process.argv[3];const log=[];const identities=new Set();
- const read=(i,j)=>{log.push(['read',i,j]);if(mode==='throw'&&i===1)throw new RangeError();return i%2;};
+ const read=(i,j)=>{log.push(['read',i,j]);if((mode==='throw'||mode==='handler')&&i===1)throw new RangeError();return i%2;};
  const choose=i=>{log.push(['choose',i]);return i%2;};
- const consume=o=>{log.push(['value',o.value,o.index,identities.has(o),Object.keys(o)]);identities.add(o);};
+ const consume=o=>{log.push(['value',o.value,o.index,identities.has(o),Object.keys(o)]);identities.add(o);if(mode==='consume'&&o.index===1)throw new URIError();};
+ const failed=e=>{log.push(['caught',e.constructor.name]);if(mode==='handler')throw new TypeError();};
  for(const n of [0,1,3])for(const name of ['conditional','surrounding','nested']){
+ if(!m[name])continue;
  log.push([name,n]);try{if(name==='conditional')m[name](n,choose,read,consume);else m[name](n,read,consume);}catch(e){log.push(['throw',e.constructor.name]);}}
+ if(m.caught)for(const n of [0,1,3]){
+ log.push(['caught',n]);try{m.caught(n,read,consume,failed);}catch(e){log.push(['throw',e.constructor.name]);}}
  console.log(JSON.stringify(log));`);
- for(const mode of ['normal','throw'])assert.equal(run(process.execPath,[runner,emitted,mode]),run(process.execPath,[runner,original,mode]));
- // A catch cycle within the unfinished activation stays refused; no dropped
- // exception edge proves completion.
- const caught=join(temp,'caught');run(engine,[join(fixture,'caught.abc'),caught,'--value-source','--language-source']);
- const failure=JSON.parse(readFileSync(join(caught,'manifest.json'))).records.find(r=>r.source_failure)?.source_failure;
- assert.ok(failure?.causes.some(c=>c.domain==='abcd::source::EvaluationInputCheck'&&c.value===9));
+ for(const name of ['loops','caught']){
+  const output=join(temp,name);run(engine,[join(fixture,`${name}.abc`),output,'--workers','8','--debug-artifacts']);
+  const records=JSON.parse(readFileSync(join(output,'manifest.json'))).records;
+  const record=records.find(r=>r.source_status===0);assert.ok(record,JSON.stringify(records));
+  const emitted=join(output,record.source);run(process.execPath,['--check',emitted]);
+  const original=join(temp,`${name}-original.mjs`);writeFileSync(original,readFileSync(join(fixture,`${name}.js`)));
+  const modes=name==='caught'?['normal','throw','consume','handler']:['normal','throw'];
+  for(const mode of modes)assert.equal(run(process.execPath,[runner,emitted,mode]),run(process.execPath,[runner,original,mode]));
+ }
 } finally {rmSync(temp,{recursive:true,force:true});}

@@ -44,6 +44,17 @@
   SDK 行为对照通过。未运行整包、批量或 `big.abc` 回归。
   [单条导出的下一处拒绝](../../../artifacts/decompile/main-cast-selection-final/result/manifest.json) ·
   [定向测试](../../../artifacts/decompile/main-cast-selection-final/ctest.log)
+- `167106/CastDeviceManager.ets` 现已完整输出 120,141 字节。方法 `168789`
+  在 PC 202 分配外层对象，在 PC 277 完成写入。原检查把另一条路径上从
+  PC 1899 返回 PC 1544 的循环算作当前对象的重复初始化。现按已有支配关系
+  验证反馈边是否可能重新执行字段，并继续独立检查未完成对象的提前逃逸。
+  PC 202、208、263、270 和 277 对齐到原对象及字段。SDK O0/O2 的独立例子
+  均由拒绝转完整，16 组 Node 轨迹一致。两项定向 CTest 通过，已有 `loops`
+  夹具的 12 份制品逐字节一致。实际 Ark 应用、整包及批量回归未运行。
+  [适用范围与反例](shape-restrictions-audit.md#分相对象的初始化与其他路径上的循环2026-12-05) ·
+  [单条导出](../../../artifacts/decompile/main-cast-staged-activation-final/result/manifest.json) ·
+  [定向测试](../../../artifacts/decompile/main-cast-activation-verification/ctest.log) ·
+  [独立夹具行为](../../../artifacts/decompile/main-cast-activation-sdk-behavior/behavior.log)
 
 ## 仓内动态 ABC `7acd63c8` · 捕获初始化证据传入异常路径校验（2026-12-05）
 
