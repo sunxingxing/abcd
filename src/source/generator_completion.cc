@@ -1146,7 +1146,7 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
             const auto pc = code[i].offset;
             interior[i] = i != yielded->begin;
             retained[i] = pc == origin.create || pc == origin.result_store || pc == origin.mode ||
-                pc == origin.mode_store || pc == origin.continuation;
+                pc == origin.mode_store;
             protocol[i] = ProtocolPart::kResume;
           }
           if (const auto next = yielded->next_transfer) {

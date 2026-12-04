@@ -5,6 +5,39 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态 ABC `46efcc39` · 保留 yield 的共享 NEXT（2026-12-04）
+
+- `833676/common.mjs` 的 `834686/stream2lines` 通过原 PC 969 的普通分支。
+  原 PC 969 与第二个 yield 的 NEXT 同时跳 PC 1133，状态搬运经已有证明
+  删除后均到达 PC 1135。协议只拥有原 THROW 结束前的内部，正常续接交给
+  通用 SSA。未进入 yield 的已有值与 `.next` 注入的值仍作为两条来边。
+- 四个独立 O2 样例由拒绝转完整，覆盖直接结束、有后续调用、活 Phi 及
+  带 Catch 的跳板。精确候选的四份发布源码各与原 Ark 的 30 条轨迹一致。
+  正式回归在 O0/O2 直接检查两个到达值对象的身份。把续接的累加器覆盖
+  改为等长 NOP 使原模式测试结果可观察，保持 `kErasedDefinition` 拒绝。
+  普通 await 的外部进入约束保持生效，五项定向 CTest 通过。
+- 真实方法仍因 `kForOfRecovery > kUnsupportedSyntax` 拒绝，位置是其
+  迭代器获取原 PC 118。直接 async yield 的原 RETURN 不进入外层异步关闭，
+  普通 ECMAScript `for await` 会关闭。隔离的旧候选源码对同一方法的
+  固定 Ark 两档各 35 条行为一致，但在 Node 有 6 条已知差异，现由原
+  async yield 证书及实际 enclosing loop 的对应检查阻止错误发布。
+  正式独立夹具定位同一关闭语义拒绝，移除检查后会误报完整。yield 在异步
+  循环之后的 O0/O2 对照仍完整。真实 record 各方言发布需另证。
+- 精确 `24416f290` 保留基线与候选实际 8 worker，共 6,015 份已有产物
+  逐字节一致，清单仅 833676 的拒绝位置与义务变化。仍为 1,169 完整、
+  4 拒绝、81 仅结构。整包各阶段调用增量与 833676 的定向增量一致，
+  投影图 +6，关闭求解 +16，端口求解 +4，均来自该记录进入原先尚未执行
+  的验证阶段。无新图结构，其他记录未增加调用。峰值 RSS
+  250,478,592 → 250,429,440 字节，单次墙钟 11.120 → 7.543 秒。
+  [守门后的真实记录](../../../artifacts/decompile/worker-46efcc39-shared-next-iterator-guard/summary.json) ·
+  [守门正反例](../../../artifacts/decompile/worker-46efcc39-shared-next-guard-fixture/) ·
+  [正式回归](../../../artifacts/decompile/worker-46efcc39-shared-next-iterator-guard/ctest.log) ·
+  [四组独立 Ark 对照](../../../artifacts/decompile/worker-46efcc39-shared-next-ark-oracles/summary.json) ·
+  [回环与累加器反例](../../../artifacts/decompile/worker-46efcc39-shared-next-first/report.json) ·
+  [整包与计数](../../../artifacts/decompile/worker-46efcc39-shared-next-whole/comparison.json) ·
+  [按记录归因](../../../artifacts/decompile/worker-46efcc39-shared-next-attribution/comparison.json) ·
+  [通用性复核](shape-restrictions-audit.md#shared-async-yield-next-2026-12-04)。
+
 ## 仓内动态 ABC `46efcc39` · 复用 yield 的原 Catch 路径（2026-12-04）
 
 - `833676/common.mjs` 的 `834686/stream2lines` 通过原 PC 380 的 yield

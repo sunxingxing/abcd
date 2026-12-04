@@ -1,5 +1,27 @@
 # 按用户要求进行的恢复条件审计
 
+## Shared async yield NEXT (2026-12-04)
+
+1. **共因。** 真实 PC 969 与四个独立 O2 形态的普通边本可以进入
+   已保留的 NEXT 续接，但 async yield 旧 owner 把相邻的第一条真实
+   源码也标成 interior。原 O0 邻近通常经不同到达位置，三个已有通过的
+   O0 在同一回归中保留原行为。
+2. **近邻。** 终端与非终端、调用实参的活 Phi、跳板与 Catch 都经同一
+   返回／异常／普通来边区分。两个到达的合流可以是不同对象，未恢复也不是
+   `undefined`。四份独立 O2 通过各 30 条原 Ark 轨迹；普通 await 的真实
+   外部进入反例和 async iterator 的 RETURN 关闭差异仍分别验证。
+3. **适用条件。** 边进入真正保留的源续接，不能进入已认证协议的内部，
+   不能读被省略的携带值或模式比较结果。等长移除真实覆写后原 SSA 拒绝。
+   选择语法的独立阶段仍核对覆盖范围、回边、异常以及完成动作。
+4. **所有者。** `ReadAsyncGeneratorYield` 把协议的物理范围停在原 THROW
+   结束处，`NormalizeGeneratorLayout` 与现有 SSA 处理外部来边和续接的值。
+   `TreeOperands` 只接收经认证的直接 async RETURN；`RecoveryFlow` 对
+   它会绕过的真实异步迭代 body 拒绝原生 ECMAScript 表示。实际闭合与
+   默认源码目标的后续语言表达单独验证。
+   [前后首拒与来边](../../../artifacts/decompile/main-async-yield-ownership-review/shared-next-branches-2b4b80de.json) ·
+   [共享 NEXT 回归](../../../tests/integration/async_generator_initial_resume.mjs) ·
+   [真实运行差异](../../../artifacts/decompile/main-async-yield-ownership-review/published-stream2lines-4a95617f-runtime.json)。
+
 ## Async yield catch paths (2026-12-04)
 
 1. **共因。** 快速检查不能越过 Catch 内第一个分支核对所有路径。实样本
