@@ -779,9 +779,12 @@ class TreeBuilder {
       if (*error == CellLifetimeError::kResourceLimit) throw Error::kResourceLimit;
       if (*error == CellLifetimeError::kWorkLimit) throw Error::kWorkLimit;
       if (capture_escape) {
-        witness_.location = At(capture_escape->creation);
-        witness_.expected_owner = At(capture_escape->declaration);
-        Fail(Error::kBinding, std::monostate{}, TreeObligation::kDeferredDeclaration);
+        FunctionTreeFailure failure{Error::kBinding};
+        failure.method = syntax_.method;
+        failure.tree = TreeFailureEvidence{TreeObligation::kDeferredDeclaration, At(capture_escape->creation),
+            At(capture_escape->declaration)};
+        failure.deferred_capture_escape = capture_escape;
+        throw failure;
       }
       Fail(Error::kBinding, std::monostate{}, TreeObligation::kBindings);
     }
@@ -3319,8 +3322,8 @@ std::variant<ExceptionFunctionDraft, FunctionTreeFailure> BuildExceptionFunction
   } catch (Error error) { return error;
   } catch (FunctionTreeFailure failure) {
     const auto cost = builder.Cost(); failure.allocated_bytes = cost.bytes; failure.work = cost.work;
-    if (failed_syntax && failure.tree && failure.tree->census &&
-        failure.tree->census->kind == TreeCensusError::kOrphanExpression)
+    if (failed_syntax && (failure.deferred_capture_escape ||
+        (failure.tree && failure.tree->census && failure.tree->census->kind == TreeCensusError::kOrphanExpression)))
       *failed_syntax = builder.ReleaseFailedSyntax();
     return failure;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;

@@ -42,7 +42,7 @@ class NestedExitIndex {
 }
 ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
     std::span<const ControlNodeId> entries,ControlQuota& quota,
-    std::span<const NestedForwardExit> exits) {
+    std::span<const NestedForwardExit> exits, std::optional<ControlScopeDemand> scope) {
   const auto size=graph.NodeCount();
   Require(size && size<std::numeric_limits<std::uint32_t>::max() && !entries.empty() && entries.size()<=size);
   ForwardForestLayout forest;auto& result=forest.layout;
@@ -71,6 +71,13 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
     nested.Targets({n}, count_incoming);
   }
   Require(arcs==graph.ArcCount());
+  if (scope) {
+    Require(scope->capture.value < size && scope->declaration.value < size &&
+        scope->capture != scope->declaration);
+    // Order disjoint paths so the declaration can remain in scope at the
+    // capture. This dependency affects only layout, never runtime transfers.
+    count_incoming({scope->declaration.value});
+  }
   for(std::uint32_t c=0;c<entries.size();++c) {
     quota.Work();const auto entry=entries[c];Require(entry.value<size && !owner[entry.value]);
     if(incoming[entry.value])throw ControlError::kCycle;
@@ -115,6 +122,8 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
           visit(graph.Arc({node.first_arc.value + i}).target, node.arc_count == 1);
         }
         nested.Targets(id, [&](auto target) { visit(target, false); });
+        if (scope && id.value == scope->capture.value)
+          visit({scope->declaration.value}, false);
       }
       forest.components[c] = {entries[c], static_cast<std::uint32_t>(begin),
           static_cast<std::uint32_t>(ordered - begin)};
@@ -137,6 +146,8 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
       Require(position[target.value] > at);
       require_label(position[target.value]);
     });
+    if (scope && id.value == scope->capture.value)
+      require_label(position[scope->declaration.value]);
   }
   std::size_t depth=0,count=0;
   // CFG stackification uses block ends as forward labels (LLVM's

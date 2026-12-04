@@ -28,9 +28,13 @@ struct ForwardForestLayout {
   std::vector<ForwardComponent> components;
   bool operator==(const ForwardForestLayout&) const = default;
 };
+// The optional lexical demand constrains the order within one component.
+// It never adds an executable arc. Cell lifetime verification must still
+// establish that the resulting declaration scope encloses the creation.
 [[nodiscard]] ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
     std::span<const ControlNodeId> entries, ControlQuota& quota,
-    std::span<const NestedForwardExit> exits = {});
+    std::span<const NestedForwardExit> exits = {},
+    std::optional<ControlScopeDemand> scope = {});
 void VerifyForwardComponents(ControlGraphView graph,std::span<const ControlNodeId> entries,
     const ForwardLayout& layout,std::span<const ForwardComponent> components,ControlQuota& quota,
     std::span<const NestedForwardExit> exits = {});

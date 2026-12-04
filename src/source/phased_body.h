@@ -136,6 +136,8 @@ class PhasedBody {
   // analyses stay immutable; every subsequent view selects the same retry.
   std::variant<std::uint64_t, ForOfPlacementFailure> RetryIteratorContinuation(
       const abc::MethodBody&, const TreeCensusFailure&, analysis::SemanticBudget);
+  std::variant<std::uint64_t, ExceptionControlError> RetryCaptureScope(
+      const abc::MethodBody&, ControlScopeDemand, analysis::SemanticBudget);
   const analysis::ValueProgram& Graph() const;
   std::shared_ptr<const ConditionalFrameBinding> ConditionalBindingJoin() const;
   std::shared_ptr<const PhasedOmissionRefusal> OmissionRefusal() const;
