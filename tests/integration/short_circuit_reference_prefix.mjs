@@ -1321,6 +1321,82 @@ async function checkNestedShortCircuitDecision() {
   console.log(`Nested short-circuit decision: ${comparisons} behavior comparisons passed`);
 }
 
+async function checkLateSealedArguments() {
+  const named = 'probe.factory().record';
+  const computed = 'probe.factory()[probe.key()]';
+  const options = '{from: input?.from, kind}';
+  const protect = expression => `try { ${expression}; } catch (error) { return probe.catchCall(error); }`;
+  const cases = [
+    ['return', protect(`return ${named}(value.id, 1, input?.time, ${options})`)],
+    ['statement', `${protect(`${named}(value.id, 1, input?.time, ${options})`)} return 99;`],
+    ['computed', protect(`return ${computed}(value.id, value.token, input?.time, ${options})`)],
+    ['distinct-reads', protect(`return ${named}(value.id, 1, input?.time, {from: input?.from, other: value.id})`)],
+    ['shared-read', protect(`const id = value.id; return ${named}(id, 1, input?.time, {from: input?.from, other: id})`)],
+    ['different-catch', `let id; try { id = value.id; } catch (error) { return probe.catchId(error); }
+      ${protect(`return ${named}(id, 1, input?.time, ${options})`)}`],
+  ];
+  const observe = (run, present, fault) => {
+    const events = [];
+    const marker = new Error('original');
+    const step = (event, result) => {
+      events.push(event);
+      if (event === fault) throw marker;
+      return result;
+    };
+    const call = function (...args) {
+      assert.equal(this, receiver);
+      return step('call', args);
+    };
+    const receiver = {get record() { return step('callee', fault === 'noncallable' ? 5 : call); }};
+    const probe = {
+      factory() { return step('receiver', receiver); },
+      key() { return step('key', 'record'); },
+      catchId(error) { return step('catch id', error === marker ? 'original' : error.name); },
+      catchCall(error) { return step('catch call', error === marker ? 'original' : error.name); },
+    };
+    let reads = 0;
+    const value = {
+      get id() {
+        if (fault === 'replace') Object.defineProperty(receiver, 'record', {
+          value() { return step('replacement', 701); },
+        });
+        return step(`id ${++reads}`, reads);
+      },
+      get token() { return step('token', 17); },
+    };
+    const input = present ? {
+      get time() { return step('time', 31); },
+      get from() { return step('from', 'origin'); },
+    } : null;
+    return {result: run(probe, value, input, 57), events};
+  };
+  let comparisons = 0;
+  for (const [name, body] of cases) for (const level of [0, 2]) {
+    const label = `late-sealed-argument-${name}-O${level}`;
+    const output = join(root, label);
+    const code = `export function run(probe, value, input, kind) { ${body} }`;
+    const input = `${output}.js`, abc = `${output}.abc`;
+    writeFileSync(input, code);
+    const {run: original} = await import('data:text/javascript,' + encodeURIComponent(code));
+    execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+      `--opt-level=${level}`, `--output=${abc}`, input]);
+    execFileSync(structure, [abc, output, '--workers', '8', '--debug-artifacts']);
+    const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+    const record = records.find(entry => entry.source_status !== 2);
+    assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
+    const {run} = await import(pathToFileURL(join(output, record.source)));
+    for (const present of [false, true]) {
+      const {events} = observe(original, present);
+      for (const fault of [undefined, 'noncallable', 'replace', ...events]) {
+        assert.deepEqual(observe(run, present, fault), observe(original, present, fault),
+          `${label}/${present}/${fault}`);
+        comparisons++;
+      }
+    }
+  }
+  console.log(`Late sealed call arguments: ${comparisons} behavior comparisons passed`);
+}
+
 try {
   await checkFieldArmsWithDiscardedEffects();
   await checkEarlierEagerArguments();
@@ -1329,6 +1405,7 @@ try {
   await checkIndexedArrayReferences();
   await checkPhasedPostfixReferenceArguments();
   await checkNestedShortCircuitDecision();
+  await checkLateSealedArguments();
   await checkSequentialSelections();
   await checkPostfixReferenceArguments();
   await checkSharedArmLiterals();

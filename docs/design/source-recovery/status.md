@@ -5,6 +5,44 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态 ABC `3c6b0f57` · 分相调用的早期实参（2026-12-04）
+
+- `1159578/HiCallManager.mjs` 的方法 `1160878` 在 PC 618 读取早期实参，
+  在其后的两个选区求取可选链结果并构造对象，最后在 PC 700 调用原来的成员。
+  选区发布给早期实参登记了已经由调用组合持有的同一个 `UseId`，旧重放
+  只认后来登记的 callee，因而以 `kOrder > kPlan` 拒绝。
+  `1236952/D2dCallManager.mjs` 的方法 `1238209` 在原 PC 1723/1816
+  复现同一条件。
+- `Composition::Owned` 仅在完整调用根复用该调用同一个已登记的实参
+  用途。直接成员绑定、前缀 cut、嵌套引用和实际用途身份仍分别核对。
+  既有组合重放继续检查操作的执行次数、原始事件顺序和异常状态，无新图、
+  路径、索引或求解。
+- 独立 es2abc API 18 O0/O2 有 10 个同类拒绝转完整，覆盖命名和计算成员、
+  调用语句和返回表达式、多个早期实参与独立的同名 getter 读取。同一
+  读取结果的多个用途和另一个 catch 下的早期读取维持原行为。新增回归
+  通过 204 组 Node 对照，比较原接收者、成员替换、可选链两个路径、逐点
+  异常及捕获身份。
+- 实际 8 worker 整包只改变上述两项和同因的 `1272680/MpcCallManager.mjs`。
+  4,239 条中 4,165 完整、42 无独立模块、1 部分、31 拒绝。原有 4,162 份
+  源码、4,163 份各类位置及 4,239 份声明和元数据逐字节一致。候选墙钟
+  34.331 秒、峰值 RSS 495,304,704 字节。基线的 48.566 秒与其他构建
+  重叠，不能用于估计本修复的速度收益。关闭入口、关闭求解和完成端口
+  次数均保持 2,807、2,021、132。包含这三条和五条原成功记录的八 worker
+  对照重现了求值增加 112 次、投影图增加 412 次、树构建增加 115 次的
+  全部净变化。三份新增源码通过 Node 语法检查。
+- 既有 `phase_composition_test` 在父版和候选同样停在工作额度边界断言。
+  主线 4 项定向 CTest 全部通过，包含启用调试制品的完整短路引用测试和
+  204 组新增轨迹。[主线回归](../../../artifacts/decompile/main-sealed-argument/ctest.log)。
+- 主线实际 8 worker 导出 36.776 秒，峰值 RSS 480,591,872 字节。
+  只恢复同三条记录，原有源码、部分源码、位置和元数据逐项一致，关闭与完成
+  端口的求解次数保持不变。
+  [主线逐记录对照](../../../artifacts/decompile/main-sealed-argument/whole-parity.log)。
+  [首失败重放](../../../artifacts/decompile/worker-package37-0bbd-order-trace/trace.log) ·
+  [整包对照](../../../artifacts/decompile/worker-package37-0bbd-order-whole/compare.log) ·
+  [定向阶段计数](../../../artifacts/decompile/worker-package37-0bbd-order-selected/compare.log) ·
+  [新增行为对照](../../../artifacts/decompile/worker-package37-0bbd-order-tests/new-candidate.log) ·
+  [通用性检查](shape-restrictions-audit.md#2026-12-04-分相调用的早期实参)。
+
 ## 仓内动态 ABC `35658de7` · 分相实参中的共享更新接收者（2026-12-04）
 
 - `511239/BusinessFixer.ets` 由拒绝转完整。方法 `511469` 先保存 PC 465 的
