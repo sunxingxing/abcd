@@ -9215,6 +9215,37 @@ retained base continue through the existing checks.
    lexical home and context there. No new graph or dataflow solve is needed.
    [Selected export and test evidence](../../../artifacts/decompile/worker-fileview-super-final/summary.log).
 
+## Exceptional owner of a nested call argument (2026-12-04)
+
+1. **Shared obligation.** `FilePreview` reaches an optional argument getter
+   with the same original Catch and snapshot as its already checked member
+   call. `ArmScope` used the encompassing eager root, a non-throwing strict
+   comparison, as the catch-state owner. Independent O0/O2 conditional
+   statements, return expressions and class methods reproduce the same gate.
+   A call that is itself the eager root already satisfies the obligation.
+2. **Nearby uses.** The separation applies to a non-throwing eager root
+   that contains a checked call interval with a local handler, including a
+   comparison within a short-circuit test. Getter throws and method replacement
+   remain observable.
+   A different expression whose root can throw retains its existing dispatch
+   check. A shared handler alone says nothing about the original saved values.
+3. **Prerequisites and counterexample.** An explicit prefix dispatch retains
+   priority for a nested selection. A staged Reference still uses its callee
+   snapshot. With a checked call interval, a local handler, and a non-throwing
+   eager root, the arm uses the call's dispatch. Its original catch copies and
+   each effect position remain checked. The catch-state counterexample changes a
+   local between the callee, the optional getter and the call and remains
+   refused. The earlier getter and the argument getter expose different
+   states to the same handler. An uncaught nested call supplies no local catch
+   state. `STWidgetListItem.aboutToAppear` exercises this boundary by keeping
+   its optional resource call in the original `await` expression and position.
+4. **Owner and consumers.** The existing CallPrefix proof owns lookup,
+   invocation and ordered prefix operands. ArmScope and ConditionPrefixes
+   share its dispatch through the same candidate and replay check.
+   The original expression root still controls execution and ownership.
+   No new graph, lookup table or solve is needed.
+   [Selected export and replay](../../../artifacts/decompile/worker-file-preview-reference-final/summary.log).
+
 ## Hole comparisons and exception payloads (2026-11-24)
 
 The pinned FastEqual and FastStrictEqual paths compare identical Hole tags as
