@@ -333,7 +333,7 @@ std::vector<FrameCloseArrival> CloseArrivals(const abc::MethodBody& body,
 
 std::optional<analysis::ExceptionBindingView> RepresentativeBindings(
     const analysis::FramedValueInput& framed, std::span<const analysis::EnvironmentFrameEdge> alternatives,
-    PhaseBudget& quota) {
+    PhaseBudget& quota, std::optional<FrameBindingRefusal>& refusal) {
   using namespace analysis;
   // ExceptionBindingView shares the imported graph's phase coordinates. Its
   // chosen declarations cannot certify the physical slot selected on a close
@@ -348,12 +348,22 @@ std::optional<analysis::ExceptionBindingView> RepresentativeBindings(
     return std::move(*view);
   }
   quota.Step(framed.flow.nodes.size() * kVisitsPerPhase);
+  const auto& failure = std::get<EnvironmentFlowFailure>(built);
+  if (failure.kind == EnvironmentFlowError::kAmbiguousJoin) {
+    // This conflict belongs to the binding projection selected downstream
+    // from the physical frame join. Keep both places for omission diagnostics.
+    const auto& instructions = framed.flow.instructions;
+    const auto site = std::ranges::lower_bound(instructions, failure.offset, {}, &SemanticInstruction::pc);
+    refusal = FrameBindingRefusal{failure, std::nullopt};
+    if (site != instructions.end() && site->pc == failure.offset)
+      refusal->pc = site->origin.value_or(site->pc);
+  }
   return {};
 }
 
 std::optional<analysis::ExceptionBindingView> BindCloseArrivals(
     const analysis::FramedValueInput& framed, std::span<const FrameCloseArrival> arrivals,
-    PhaseBudget& quota) {
+    PhaseBudget& quota, std::optional<FrameBindingRefusal>& refusal) {
   using namespace analysis;
   if (arrivals.empty()) return {};
   std::vector<EnvironmentFrameEdge> alternatives;
@@ -364,11 +374,12 @@ std::optional<analysis::ExceptionBindingView> BindCloseArrivals(
     quota.Step();
     alternatives.push_back({arrival.source, arrival.successor, ExceptionArcKind::kException});
   }
-  return RepresentativeBindings(framed, alternatives, quota);
+  return RepresentativeBindings(framed, alternatives, quota, refusal);
 }
 
 std::optional<analysis::ExceptionBindingView> SelectFrameReads(const analysis::FramedValueInput& framed,
-    analysis::ExceptionNodeId join, FrameReadArrivals& selection, PhaseBudget& quota) {
+    analysis::ExceptionNodeId join, FrameReadArrivals& selection, PhaseBudget& quota,
+    std::optional<FrameBindingRefusal>& refusal) {
   using namespace analysis;
   auto grouped = framed.frames->NestedExceptionArrivals(framed.flow, join, quota.Remaining());
   auto* partition = std::get_if<EnvironmentFramePartition>(&grouped);
@@ -376,7 +387,7 @@ std::optional<analysis::ExceptionBindingView> SelectFrameReads(const analysis::F
   quota.Step(partition->work);
   quota.Admit(partition->nested.capacity(), sizeof(EnvironmentFrameEdge));
   if (partition->nested.empty()) return {};
-  auto view = RepresentativeBindings(framed, partition->nested, quota);
+  auto view = RepresentativeBindings(framed, partition->nested, quota, refusal);
   if (!view) return {};
   const auto observations = framed.frames->Observations();
   std::vector<ExceptionNodeId> phases;
@@ -827,8 +838,10 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                       try {
                         std::optional<FrameReadArrivals> reads;
                         auto candidate = failure.frame_close_arrivals.empty()
-                            ? SelectFrameReads(framed, join->phase, reads.emplace(), bindings)
-                            : BindCloseArrivals(framed, failure.frame_close_arrivals, bindings);
+                            ? SelectFrameReads(framed, join->phase, reads.emplace(), bindings,
+                                               failure.frame_binding_refusal)
+                            : BindCloseArrivals(framed, failure.frame_close_arrivals, bindings,
+                                                failure.frame_binding_refusal);
                         if (candidate && !partial && lexical_bindings != LexicalBindingMode::kDraft) {
                           failure.frame_bindings = bindings.Shared<const ExceptionBindingView>(std::move(*candidate));
                           if (context.CreationSite() && !context.ClassContext()) {

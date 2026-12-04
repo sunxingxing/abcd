@@ -8764,6 +8764,46 @@ catch rejection, insufficient physical depth and equivalent graph splitting.
 The existing demand, original adjacency, and typed semantic effect checks
 govern all such variations.
 
+## Observed parent frames after lexical renewal (2026-12-04)
+
+Repository sample 34, record 592014, retains the other verified members of
+`SearchPolymerFileUtil`. In method 592970 the cleanup handler at original
+PC 2829 receives both the active loop frame and the invocation-entry
+environment. The latter arrives from ordinary conversion or arithmetic
+failures after PC 2738 has popped the loop frame. The environment allocator
+also has a resource-only arrival that the existing source contract handles
+separately. Cleanup pops at PC 2837 and rethrows. The outer handler at PC
+3127 still observes a lexical ancestor through the load at PC 3148.
+
+The original frame solver records both arrivals and the creator proves two
+entry frames. The representative binding builder currently retains the
+shallower arrival at PC 2829, then fails at the later merge with ordinary
+outer-handler arrivals at PC 3127. A diagnostic experiment retaining the
+deeper arrivals instead finds a different conflict at PC 2829 between the
+original and renewed loop-frame allocations at PCs 2505 and 2809. Feeding
+that second representative constraint to the existing renewal solver found
+one renewal, one reset slot and one carried slot. When replaying all original
+arcs with the resulting topology, the alternative state reaches PC 2117
+with multiple parents through the outer handler and a backedge. The existing
+two-way frame selector needs a fixed parent on each side of the read.
+Recovery requires a binding-choice proof that follows repeated exceptional
+dispatch and frame activation through the original loop.
+
+An independently compiled async static method with an escaped capture
+from a counted loop, an enclosing `finally` that increments a parameter and
+an outer `catch` that reads a captured variable reproduces the frame-join
+refusal at O0 and O2. Moving the `finally` inside the loop body recovers
+both variants. Nesting a second copied `finally` around the return also
+reproduces the refusal. These variants separate live frame observations
+from the observer-free suffix case above. The record remains partial. The
+existing omission receipt carries the representative binding's later
+join as debug evidence, preserving the first refusal and the emitted text.
+[Original arrivals and representative-binding probe](../../../artifacts/decompile/worker-search-polymer-d318-view/trace.log) ·
+[Opposite representative and renewal probe](../../../artifacts/decompile/worker-search-polymer-d318-renewal/trace.log) ·
+[Original-edge transition probe](../../../artifacts/decompile/worker-search-polymer-d318-composition-checked/trace.log) ·
+[O0/O2 regression](../../../tests/integration/renewed_frame_join.mjs) ·
+[Compiled variants](../../../artifacts/decompile/worker-search-polymer-d318-finally-variants).
+
 ## Retained prefix elements across a normal control join (2026-12-01)
 
 A counterexample to the original direct-phi opportunity is a prefix array
