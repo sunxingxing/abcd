@@ -722,6 +722,68 @@ void CheckManyBindingArrivals(std::uint32_t count) {
       flow, frames, alternatives)).kind == EnvironmentFlowError::kAmbiguousJoin);
 }
 
+void CheckRethrownFrameSelection(std::uint8_t inner_slots) {
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  constexpr std::uint8_t kArgument = 3;
+  constexpr auto kThrow = static_cast<std::uint16_t>(Op::kTHROW_PREF_NONE);
+  constexpr auto kPrefix = static_cast<std::uint8_t>(kThrow);
+  constexpr auto kExtension = static_cast<std::uint8_t>(kThrow >> 8);
+  constexpr abc::CodeOffset kProtectedStart{2}, kDeepThrow{10}, kShallowThrow{14};
+  constexpr abc::CodeOffset kRethrow{16}, kRead{18};
+  constexpr std::uint8_t kOuterSlots = 2;
+  // The first handler only rethrows. The outer handler sees the same physical
+  // frame as the original throw. Slot 1 is valid on either arrival only if
+  // the inner frame has it, and still identifies different bindings if it does.
+  auto body = test::Body({byte(Op::kNEWLEXENV_IMM8), kOuterSlots,
+      byte(Op::kLDA_V8), kArgument, byte(Op::kJEQZ_IMM8), 8,
+      byte(Op::kNEWLEXENV_IMM8), inner_slots, byte(Op::kLDA_V8), kArgument,
+      kPrefix, kExtension, byte(Op::kLDA_V8), kArgument, kPrefix, kExtension,
+      kPrefix, kExtension, byte(Op::kLDLEXVAR_IMM4_IMM4), 0x10, byte(Op::kRETURN)});
+  body.tries = {{kProtectedStart, kRethrow.value - kProtectedStart.value, 0, 1},
+                {kRethrow, kRead.value - kRethrow.value, 1, 1}};
+  body.handlers = {{std::nullopt, kRethrow, 2}, {std::nullopt, kRead, 3}};
+  const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, 5));
+  IdfQuota quota{kDefaultSemanticWork};
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, 5, quota));
+  const auto renewed = ProveEnvironmentRenewal(flow, ssa, EnvironmentRenewalResources::kExcluded);
+  const auto& failure = std::get<EnvironmentRenewalFailure>(renewed);
+  test::Check(failure.kind == EnvironmentRenewalError::kException && failure.pc == kRethrow &&
+      failure.frame_join && failure.frame_join->frames);
+  const auto& join = *failure.frame_join;
+  const auto& frames = *join.frames;
+  const auto find_phase = [&](abc::CodeOffset pc, ExceptionPhase phase) {
+    for (std::uint32_t i = 0; i < flow.nodes.size(); ++i)
+      if (flow.nodes[i].phase == phase && flow.instructions[flow.nodes[i].instruction.value].pc == pc)
+        return ExceptionNodeId{i};
+    std::abort();
+  };
+  const auto pair = std::get<EnvironmentFramePartition>(frames.NestedExceptionArrivals(flow, join.phase));
+  test::Check(pair.nested.size() == 1);
+  const auto deep = pair.nested.front().source;
+  const auto shallow = find_phase(kShallowThrow, ExceptionPhase::kBefore);
+  test::Check(flow.instructions[flow.nodes[deep.value].instruction.value].pc == kDeepThrow &&
+      frames.Before(deep) != frames.Before(shallow));
+  const auto representative = ExceptionBindingView::Build(flow, frames, pair.nested);
+  const auto& bindings = std::get<ExceptionBindingView>(representative);
+  const ExceptionNodeId reads[]{find_phase(kRead, ExceptionPhase::kBefore)};
+  const auto replay = AnalyzeEnvironmentBindingTransitions(flow, bindings, pair.nested, reads);
+  const auto& sites = std::get<EnvironmentBindingTransitions>(replay).sites;
+  test::Check(sites.size() == 1 && sites.front().before && sites.front().after &&
+      sites.front().before != sites.front().after);
+  const auto& observation = frames.Observations().front();
+  const auto address = std::get<EnvironmentFrameCellAccess>(observation.operation).address;
+  test::Check(observation.phase == reads[0] && address.depth.value == 0 && address.slot.value == 1);
+  const auto ordinary = bindings.Environments().Resolve(*sites.front().before, address);
+  const auto nested = bindings.Environments().Resolve(*sites.front().after, address);
+  test::Check(std::holds_alternative<LexicalBinding>(ordinary));
+  if (inner_slots < kOuterSlots) {
+    test::Check(std::get<EnvironmentError>(nested) == EnvironmentError::kSlotRange);
+  } else {
+    test::Check(std::get<LexicalBinding>(ordinary).environment != std::get<LexicalBinding>(nested).environment);
+  }
+}
+
 void CheckCaptureRouteCycle(std::size_t padding, int delta) {
   using Op = abc::Opcode;
   const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
@@ -1854,6 +1916,7 @@ int main() {
   CheckProjectedLoopPops(false);
   CheckProjectedLoopPops(true);
   CheckFrameExceptionRoutes();
+  for (std::uint8_t slots : {1, 2}) CheckRethrownFrameSelection(slots);
   for (const std::uint16_t count : {200, 201, 402}) CheckFrameAncestorIndex(count);
   for (const auto profile : {abcd::abc::ProfileId::kDynamic1202, abcd::abc::ProfileId::kDynamic1206,
                             abcd::abc::ProfileId::kDynamic1301}) {

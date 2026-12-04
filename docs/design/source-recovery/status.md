@@ -5,6 +5,40 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态 ABC `46efcc39` · 捕获函数异常后的词法读取（2026-12-04）
+
+- `437873/CloneRecoverBase.mjs` 保持拒绝。`03117d612` 上，正式和草稿记录
+  都在异步函数 438321 的 PC 3972（working PC 2237）报告
+  `kEnvironment → kAmbiguousJoin → kException`。模块入口 438600 在 PC 1
+  建立 18 槽词法帧，在 PC 65 创建捕获该帧的函数，再将函数写入该帧的槽 5。
+- 两条真实抛出边共享异常处理器。查询账户的 await 拒绝从 PC 968 进入
+  PC 3933，由 PC 3950 显式退掉 PC 411 建立的 1 槽帧，PC 3968 重抛。
+  查询正常返回空值时，PC 1015 跳出该 cleanup 的保护区。插入账户的 await
+  若拒绝，PC 2736 直接进入 PC 3972，仍带着 PC 411 的帧。迭代器关闭后的
+  PC 4066 或 PC 4074 均重抛到 PC 4079，其 PC 4105 从实际当前帧读取深度 0
+  的槽 1。18 槽入帧有该槽，1 槽帧只有槽 0。Pinned Ark 的同一调用帧异常
+  派发仅改变执行位置和异常值，词法帧由字节码显式更新。
+- `EnvironmentFrames` 保留异常来边上的真实帧，`ExceptionBindingView` 借
+  代表来边命名词法声明，`AnalyzeEnvironmentBindingTransitions` 复验另一条
+  来边沿重抛后的实际帧。`phased_environment_test` 新例覆盖重抛后槽越界的
+  一槽帧，也覆盖读槽有效但仍绑定到另一声明的两槽帧。该测试锁住当前拒绝
+  所依赖的阶段事实，未改引擎、构图或求解。已有 `BatchOperation` 正例的
+  两条相关来边均能解析到有效绑定，仍可沿最终树的独立证明发布。
+- 记录与家族的草稿都不能发表这一段。模块入口的 `ReadFunctionFamily`
+  需要子函数输入来建立捕获关系，任一输入失败时不会交出部分家族。
+  同模块其他 10 个类似入口函数的 `--function-source` 均停在家族上下文。
+  `FunctionFamily` 的通用未完成叶子只支持无捕获的函数，类成员专用缺口
+  不适用于入口创建并写回共享词法槽的普通函数。目前不能把兄弟方法
+  和缺失方法发表为同一份已验证的记录源码。未来若支持这一类部分源码，
+  应保留原创建、捕获槽、副作用与仍依赖该函数的使用点，并明确标出
+  未完成的整个函数体。本次保留现有声明和元数据。
+- 没有运行真实方法的越界路径。现有证据确认两条显式抛出路径和槽宽，
+  装置差分会另外涉及实际 Ark 对越界值的行为。定向 CTest
+  `phased_environment_test`、`record_close_frames_test` 通过。
+  [正式与草稿输出](../../../artifacts/decompile/worker-46efcc39-clone-recover-stage-review/summary.log) ·
+  [SDK 指令及异常区间](../../../artifacts/decompile/worker-46efcc39-clone-recover-stage-review/sdk-catches-and-observations.log) ·
+  [CTest](../../../artifacts/decompile/worker-46efcc39-clone-recover-stage-review/ctest.log)。
+
 ## 仓内动态 ABC `46efcc39` · 对象方法的计算键（2026-12-04）
 
 - `417113/FileBuffer.mjs` 由拒绝转完整。方法 417397 在 PC 192 用
