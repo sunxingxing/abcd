@@ -5,6 +5,41 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态 ABC `46efcc39` · 迭代关闭与命名 TDZ 的发布方言（2026-12-04）
+
+- `1328937/CoreEngine.ets` 完整输出。真实方法 `1336108` 的原异常
+  路径让循环内的普通 Catch 接收原关闭错误，已证明要求 Ark 的展开关闭
+  语义。方法 `1332101` 的 PC 8、12 则需要保留命名 TDZ。旧发布先按
+  JavaScript 目标把 TDZ 写成类自引用，最后才从另一方法发现 ArkTS
+  要求，于是拒绝二者所在的记录。
+- 记录在既有函数族预发布遍历中借用各方法的已校验迭代视图。
+  `for_of_recovery` 已将 `ForOfLowering` 与实际树中同一循环对应。
+  发现 `kArkInlineClose` 就在打印前选 `ArkTsModule`，供所有成员
+  使用原有目的地检查及词法闭包 TDZ 拼写。打印端仍复核实际方言和模块
+  名语法。无 CFG、第二次打印或新缓存。
+- 固定 SDK O0/O2 的同一及嵌套函数组合均由拒绝转完整，单独迭代仍为
+  ArkTS，单独命名 TDZ 仍为 JavaScript。新增 CTest 驱动对照 72 条
+  Node 轨迹并原样 SDK 回编六份 ArkTS 制品，旧版在独立的组合拒绝。
+  定向扩展还覆盖同步、异步、return 和双循环。独立 Ark Previewer
+  比较 24 条关闭和 TDZ 轨迹，含关闭 getter/call 抛原对象、无 return、
+  非对象结果及替换全局 ReferenceError。旧的 native close 和 definite
+  TDZ 回归分别通过 12,672 和 576 条对照。
+  [独立 Ark 行为](../../../artifacts/decompile/main-core-mixed-dialect-ark-runtime/review.json) ·
+  [目标方言回归](../../../artifacts/decompile/worker-46efcc39-core-call-reference/iterator-tdz-candidate.log)
+- 精确 `ad5624e44` 父提交的整包 8 worker 对照中，1,254 条里只有
+  CoreEngine 由拒绝转完整，1,172 完整、1 拒绝、81 仅结构。6,021 份
+  原有制品逐字节一致，仅新增目标源码及两份映射。所有阶段调用和验证
+  次数一致，峰值 RSS 307,019,776 字节。源码 248,018 字节，在固定 SDK
+  两档原样回编为 263,412 / 307,800 字节。476 条入口和 53,202 条方法
+  映射均在文件内，成员读取、调用和 TDZ 保留原 PC。应用整包执行未测。
+  [整包对照](../../../artifacts/decompile/worker-46efcc39-core-call-reference/whole-dialect-review.json) ·
+  [真实源码回编及位置](../../../artifacts/decompile/worker-46efcc39-core-call-reference/formal-ark-roundtrip.json)
+- 精确父版和本版在 `samples/big.abc` 的 8 worker 整包中，13,974 条记录的
+  状态逐条相同，13,965 份源码在内的 69,843 份制品逐字节一致。投影构图
+  均为 618,532 次，峰值 RSS 为 600,489,984 → 604,520,448 字节。
+  [big.abc 逐制品对照](../../../artifacts/decompile/main-record-dialect-big-review/review.json) ·
+  [主线独立目标复验](../../../artifacts/decompile/main-formal-record-arkts-review/review.json)
+
 ## 仓内动态 ABC `46efcc39` · 成员引用之前保存的选择（2026-12-04）
 
 - `1328937/CoreEngine` 的方法 `1338051` 通过原 PC 3719 的成员调用检查。

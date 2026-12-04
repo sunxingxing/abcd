@@ -1240,6 +1240,14 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
         source.conditional_bindings.push_back({tree.conditional_binding_join, tree.close_frame_entry_access});
       }
       needs_arkts |= tree.sendable.has_value();
+      const auto* original = print_owners[cursor].original;
+      if (!needs_arkts && original && original->iterations) {
+        // Control verification matched each lowering to its exact tree loop.
+        // Set the module destination before other members choose spellings.
+        needs_arkts = std::ranges::any_of(original->iterations->view.loops, [](const auto& loop) {
+          return loop.lowering == ForOfLowering::kArkInlineClose;
+        });
+      }
       if (uninitialized_count) for (const auto& alias : tree.modules) {
         if (alias.target.owner == owner && is_uninitialized(alias.target.symbol.value))
           return fail(Error::kInitializer);
