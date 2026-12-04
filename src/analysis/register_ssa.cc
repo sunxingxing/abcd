@@ -5,6 +5,7 @@
 
 #include "register_ssa_builder.h"
 #include "dominator_builder.h"
+#include "idf_marks.h"
 
 namespace abcd::analysis {
 DominatorResult detail::RegisterFlow::RawDominators(BlockId entry, IdfBudget budget) const {
@@ -55,6 +56,15 @@ std::size_t RegisterSsa::AllocatedBytes() const {
 
 std::optional<IdfError> RegisterSsa::Builder::Place(const RegisterUses& uses,
                                                     const IdfIndex& index) {
+  std::pmr::vector<std::uint32_t> rows{&memory};
+  std::optional<detail::IdfMarks> workspace;
+  std::size_t sparse_peak = 0;
+  bool allow_workspace = true;
+  const auto release_workspace = [&] {
+    workspace.reset();
+    std::pmr::vector<std::uint32_t>{&memory}.swap(rows);
+    allow_workspace = false;
+  };
   for (std::size_t binding = 0; binding < uses.Bindings().size(); ++binding) {
     Charge();
     const RegisterBindingId id{binding};
@@ -76,22 +86,43 @@ std::optional<IdfError> RegisterSsa::Builder::Place(const RegisterUses& uses,
       continue;
     }
     if (upward.empty()) continue;
-    auto live_result =
-        index.LiveIn(definitions, upward, quota, {memory.Available()});
-    if (const auto* error = std::get_if<IdfError>(&live_result)) return *error;
-    const auto& live = std::get<BindingLiveness>(live_result);
-    memory.Observe(live.work.peak_bytes);
-    Retained live_bytes{memory, live.AllocatedBytes()};
-    auto placed_result =
-        index.Place(definitions, quota, live.Blocks(), {memory.Available()});
+    // Keep sparse queries sparse. Promote only after this SSA has used at
+    // least as much scalar-query scratch as one row per block would require.
+    if (allow_workspace && !workspace && index.count_ <= quota.Remaining() &&
+        index.count_ <= std::min(sparse_peak, memory.Available()) / sizeof(std::uint32_t)) {
+      try {
+        rows.resize(index.count_);
+        Charge(index.count_);
+        workspace.emplace(&memory, rows);
+      } catch (const std::bad_alloc&) {
+        release_workspace();
+      }
+    }
+    const auto place = [&] {
+      return index.PlacePruned(definitions, upward, quota,
+          {memory.Available()}, workspace ? &*workspace : nullptr);
+    };
+    auto placed_result = place();
+    if (const auto* error = std::get_if<IdfError>(&placed_result);
+        workspace && error && *error == IdfError::kResourceLimit) {
+      release_workspace();
+      placed_result = place();
+    }
     if (const auto* error = std::get_if<IdfError>(&placed_result))
       return *error;
     const auto& placed = std::get<PhiPlacement>(placed_result);
+    if (!workspace) sparse_peak = std::max(sparse_peak, placed.work.peak_bytes);
     memory.Observe(placed.work.peak_bytes);
     Retained placed_bytes{memory, placed.AllocatedBytes()};
     for (const auto block : placed.Blocks()) {
       Charge();
-      phis.push_back({block, id, {}});
+      try {
+        phis.push_back({block, id, {}});
+      } catch (const std::bad_alloc&) {
+        if (!workspace) throw;
+        release_workspace();
+        phis.push_back({block, id, {}});
+      }
     }
   }
   std::sort(phis.begin(), phis.end(), [&](const PhiSite& a, const PhiSite& b) {

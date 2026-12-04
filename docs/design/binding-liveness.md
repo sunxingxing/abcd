@@ -21,11 +21,20 @@ block once, admitting a predecessor only when it does not define the binding.
 This handles loops without repeated whole-graph fixed-point rounds.
 
 Build predecessors once with counts/prefix offsets and a flat array, owned by
-the same snapshot used for phi placement. Query storage is sparse: ordered
-marks for supplied/touched IDs and a FIFO of live blocks, then a sorted owned
-result. Cost is O((D+U+L+E_L) log(2+D+U+L)); L/E_L are live blocks and their
-incoming edges, D/U supplied input IDs. No graph-sized query initialization,
-bit matrix, recursive traversal or per-variable graph clone is allowed.
+the same snapshot used for phi placement. The standalone query uses ordered
+marks for supplied or touched IDs and a FIFO of live blocks, then publishes a
+sorted owned result. Its cost is O((D+U+L+E_L) log(2+D+U+L)); L/E_L count live
+blocks and their incoming edges, D/U count supplied input IDs.
+
+Register SSA runs the same backward traversal with Phi placement's marks.
+After liveness finishes, the FIFO leaves scope and placement queries the live
+bits directly. The builder can allocate one four-byte mark per block after an
+earlier sparse query has needed at least that many bytes. The mark's generation
+separates successive bindings without a graph-sized initialization per query.
+The graph, incoming index and dominator tree remain the same. If this workspace
+prevents admission of the query scratch or the accumulated Phi sites, release
+it and retry the affected allocation or binding with the sparse representation.
+The workspace is local to one SSA build and leaves scope before renaming.
 Several variables can have large overlapping live regions. This is not a claim
 of linear whole-method SSA; explicit results themselves may be large. Reuse
 the method-wide quota and do not hide repeated work behind fresh per-query limits.

@@ -79,6 +79,48 @@
   关闭求解 6,235→6,170，完成求解 488→476，源码投影次数一致。候选墙钟
   58.996 秒，峰值 RSS 605,405,184 字节。
 
+## 仓内第 34 个动态 ABC · 共用寄存器活跃性与 Phi 标记（2026-12-04）
+
+- `587059/getPhotoAlbums` 的两个 27,259 节点 SSA 各有 105 个寄存器绑定
+  要做活跃性分析。旧路径为每次求解构造有序标记，排序并发布活跃块，
+  随后在同一张图的 Phi 放置中再把活跃块转换为有序标记。针对实际整包
+  的分段探针，在两次 SSA 查询中分别记录约 80 万个标记和 230、228 个 Phi。
+  [旧版分段证据](../../../artifacts/decompile/worker-photo-access-8caa-ssa-probe/photo-ssa-base-whole.stderr)。
+- 活跃性反向遍历与 Phi 放置现在共享同一次 SSA 的标记。前一次稀疏查询
+  的实测用量达到每块四字节时，后续绑定共用代际隔离的连续标记，遇到
+  暂存或 Phi 容器容量压力时释放后退回稀疏查询。活跃性与 Phi 的定义、
+  入边、覆盖条件沿用原算法。构图次数不变，省去已排序活跃块的发布与重建。
+  [设计与边界](../binding-liveness.md)。
+- SSA 回归覆盖连续两处汇合、同块先读后写，以及相邻寄存器分别在不同汇合点
+  生成 Phi。200、201、4,096 块样本的合并查询与独立稀疏查询结果相同，
+  也在实测峰值内存上限下验证。已有循环、异常入边、重复边、预算耗尽与
+  不可达块的检查继续覆盖相同的生产入口。对 dense 查询资源耗尽和 Phi 容器扩容的
+  两处故障注入均复用稀疏回退，寄存器 SSA 回归通过。
+  [19 项定向 CTest](../../../artifacts/build/worker-photo-access-d318/idf-workspace-final-ctest.log) ·
+  [资源回退对照](../../../artifacts/build/worker-photo-access-d318/idf-workspace-fallback.log)。
+  真实样本两张图的值编号、定义位置、读顺序及带原始边序的 Phi 输入，
+  按完整的 1,228,840 字节转储逐字节相同。
+  [原始 SSA 和候选 SSA 对照](../../../artifacts/decompile/worker-photo-access-8caa-idf-rows/summary.log)。
+- 正式 Release 在整包实际 8 worker 下，基线触发 2 秒限时。两次候选带追踪
+  分别 1.791、1.707 秒完成，线程 CPU 为 1.610、1.581 秒，墙钟与线程 CPU 差值
+  为 181、125 毫秒。基线准备阶段独占 CPU 为 646 毫秒，候选为 338、317 毫秒。
+  关闭入口、关闭求解、完成端口与控制分别仍是 3、4、2、4 次，候选完成了
+  源码图构建与树验证。三次候选均完整，`585769` 是唯一状态变化。1,367 份此前
+  完整的源码、全部 1,454 份声明和元数据逐字节相同，两类位置表仅目标记录变化。
+  候选峰值 RSS 485,113,856 字节。
+  [整包结果和构建来源](../../../artifacts/decompile/worker-photo-access-8caa-idf-workspace-final/summary.log)。
+- 主线集成后的 [8 项定向 CTest](../../../artifacts/decompile/main-photo-idf-review/ctest.log)通过。
+  第 34 包在没有并发编译的 8 worker 复验中，仅 `585769` 从部分变为完整，
+  发布 238,183 字节，摘要与隔离候选三次输出相同。其余 1,370 份完整源码和
+  位置信息逐字节一致，全部声明、元数据一致。方法累计墙钟 1.958 秒，线程 CPU
+  1.625 秒，整包峰值 RSS 480,608,256 字节。另一次与独立编译重叠的复验在
+  2.014 秒截止，该方法的实际负载余量仍有限。
+  [无并发编译对照](../../../artifacts/decompile/main-photo-idf-clean/summary.log) ·
+  [并发负载对照](../../../artifacts/decompile/main-photo-idf-review/summary.log)。
+- `modules.abc` 在同一无并发编译窗口的 8 worker 复验耗时 57.212 秒，
+  峰值 RSS 592,691,200 字节。13,965 份源码和两类位置逐字节一致，
+  13,974 条记录状态一致，源码投影、控制、关闭与完成求解次数一致。
+
 ## 仓内第 34 个动态 ABC · 关闭异常续接（2026-12-04）
 
 - `585769/PhotoAccessUtil.ets` 定向完整导出，`587059/getPhotoAlbums`
