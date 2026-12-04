@@ -11009,3 +11009,31 @@ TDZ 行为或 marker 在下一次浅帧异常前已经复位。真实样例及
    统一消费重复保存证明，既有尾部判断继续负责普通树、循环和前向区域的
    续接。三个路径共享每个函数的成员引用索引。新增的索引列和尾部遍历
    不构建 CFG，不重复求解。
+
+
+### Phased replay of a shared member update (2026-12-04)
+
+1. **Shared obligation.** `BusinessFixer` loads a captured receiver, reads one
+   property to obtain the update base, and uses that single base for Get and
+   Set. The member-update proof marks the Set base as an internal wire.
+   Ordinary phased replay treated it as another eager base while the
+   composition record started after an already-owned capture read. The
+   independent O0/O2 captured-closure fixture has the same first refusal.
+2. **Nearby uses.** Before the change an identical straight-line update with
+   an argument receiver is covered by full composition and already passes.
+   The ordinary-corridor unit exercises named and computed bases and both
+   update result forms with whole-composition coverage removed. An extra
+   optional argument still fails order verification.
+3. **Prerequisites and counterexamples.** The update certificate supplies
+   eager input occurrences and original Get, numeric conversion, operation,
+   and Set events. Ordinary replay checks their consecutive effect intervals
+   and exact consumers. A changed base producer or write wire still fails.
+   The compiled regression observes the old callee after its replacement,
+   exactly one base read, the original receiver and the original exception.
+4. **Owner and consumers.** `VerifyMemberUpdates` still independently
+   checks the member mutation. It carries the first eager event already
+   owned by the mutation to composition. Ordinary phase verification uses
+   the same original input, port, and ownership records, and continues to
+   check catch and interval obligations. No topology or dataflow is added.
+   [Target and parity](../../../artifacts/decompile/worker-business-fixer-release/summary.log) ·
+   [Regression](../../../artifacts/decompile/worker-business-fixer-release/ctest.stdout).

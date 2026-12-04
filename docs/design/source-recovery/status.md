@@ -5,6 +5,44 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态 ABC `35658de7` · 分相实参中的共享更新接收者（2026-12-04）
+
+- `511239/BusinessFixer.ets` 由拒绝转完整。方法 `511469` 先保存 PC 465 的
+  调用成员，再通过 PC 476 的捕获读取和 PC 478 的属性读取取得更新接收者，
+  PC 484 读值、PC 488 递增、PC 492 写回，PC 499 将新值传给原调用。
+  成员更新已证明 Get 和 Set 的接收者同一。旧分相重放把 Set 的内部搬运当成
+  第二次源码求值。外层组合也遗漏了更新接收者输入中更早的捕获读取。
+- 普通分相重放沿既有 `MemberUpdate` 的输入和事件顺序核对接收者、键、RHS、
+  Get、转换、运算及 Set。物理写回的重复基值和键由原更新证明处理。
+  已经由整体组合证明覆盖的更新继续借用该结果。更新的最早事件由既有
+  inline 所有者和走廊顺序共同确定，组合器继续消费同一字段并独立验证
+  调用的引用、接收者与异常状态。没有新图、索引、路径或求解。
+- 独立 es2abc O0/O2 的捕获闭包由同因拒绝转完整。行为对照覆盖接收者 getter
+  只发生一次、属性 getter/数值转换/setter 的顺序、前缀结果进入原调用、
+  参数读取替换同名方法及原异常身份。不同接收者和缺失写回关联的反例沿用
+  `member_update_test`。带后续可选实参的另一个小样仍报顺序拒绝，剩余
+  检查尚未定位。
+- 4 项定向 CTest 通过，含 1,020 组更新顺序与异常行为对照。父版旧测试和
+  旧库组合在低额度下已会从 `PhaseCorridors` 抛出
+  `EvaluationError::kResourceLimit`。只更正单测对已有资源和工作错误的
+  捕获，生产错误契约沿用原路径。
+- 实际 8 worker 对照 2,521 条记录，只有 `511239` 转完整，2,499 份原有
+  源码和两类位置、2,521 份声明/元数据均逐字节一致。Release 验证二进制
+  SHA-256 为 `87a3e737416035ae36a28028e1d146a4f6d13cad6baf6c872e41b903aa7698c1`。
+  此次墙钟 13.985 秒，峰值 RSS 200,491,008 字节。定向方法效果顺序 7 次，
+  控制和求值各 1 次，
+  前后相同。恢复后进入原有树构建和校验。完整源码 11,679 字节，Ark 前端
+  API 18 O0/O2 原样重编通过。
+- 主线重新构建得到同一 Release 二进制。独立 8 worker 导出 9.737 秒，
+  峰值 RSS 202,440,704 字节。2,500 条完整、19 条仅结构、2 条拒绝。
+  [主线逐记录对照](../../../artifacts/decompile/main-member-update/whole-parity.log)。
+- [首拒与更新证据](../../../artifacts/decompile/worker-business-fixer-members-trace/target.log) ·
+  [整包对照](../../../artifacts/decompile/worker-business-fixer-release/summary.log) ·
+  [定向阶段计数与重编](../../../artifacts/decompile/worker-business-fixer-final/summary.log) ·
+  [父版低额度测试证据](../../../artifacts/decompile/worker-business-fixer-baseline-unit/first-throw.log) ·
+  [定向回归](../../../artifacts/decompile/worker-business-fixer-release/ctest.stdout) ·
+  [通用性检查](shape-restrictions-audit.md#phased-replay-of-a-shared-member-update-2026-12-04)。
+
 ## 仓内动态 ABC `35658de7` · 宽寄存器集合中的数组解构（2026-12-04）
 
 - `473656/WakeupWordsUploadFetcher.mjs` 由拒绝转完整。方法

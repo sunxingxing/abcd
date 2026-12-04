@@ -521,15 +521,19 @@ MemberUpdatePlan DiscoverMemberUpdates(const ValueProgram& g,
       budget.Step();
       if (!by_root[roots[i].value]) continue;
       const auto candidate = *by_root[roots[i].value];
-      const auto& update = out.updates[candidate];
+      auto& update = out.updates[candidate];
       if (g.ops[i].life == ValueLife::kLive &&
           (HasOrderedEffect(g.ops[i]) ||
            anchors[i] == ExecutionAnchor::kRequired)) {
-        bad[candidate] |=
-            corridors.HasCatchCopies({static_cast<std::uint32_t>(i)}) ||
+        const OpId operation{static_cast<std::uint32_t>(i)};
+        bad[candidate] |= corridors.HasCatchCopies(operation) ||
             (g.ops[i].exceptional == ExceptionalCompletion::kMayThrow &&
-             !corridors.SameCatch({static_cast<std::uint32_t>(i)},
-                                  update.write));
+             !corridors.SameCatch(operation, update.write));
+        // The original inline forest already owns a reference input's
+        // eager children. Include its earlier events in the same interval.
+        if (PhaseCorridors::Event(g.ops[i], p.operations[i]) &&
+            corridors.BeforeInSequence(operation, update.first))
+          update.first = operation;
         budget.Step(phase_budget.Cost().work - accounted);
         accounted = phase_budget.Cost().work;
       }

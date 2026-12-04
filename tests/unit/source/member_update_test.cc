@@ -3,6 +3,7 @@
 #include "../../../src/analysis/phased_value_import.h"
 #include "../../../src/source/call_plan.h"
 #include "../../../src/source/exception_tree.h"
+#include "../../../src/source/phase_evaluation.h"
 #include "../../../src/source/recovery_projection.h"
 #include "../../../src/source/source_variables.h"
 #include "../../../src/source/tree_semantics.h"
@@ -190,6 +191,8 @@ void Run(unsigned count, bool postfix = false, bool computed = false,
           } catch (TreeStructureError e) {
             Check(e == TreeStructureError::kResourceLimit ||
                   e == TreeStructureError::kWorkLimit);
+          } catch (EvaluationError e) {
+            Check(e == EvaluationError::kResourceLimit || e == EvaluationError::kWorkLimit);
           }
           Check(pass ==
                 (limit.bytes == exact.bytes && limit.work == exact.work));
@@ -213,6 +216,8 @@ void Run(unsigned count, bool postfix = false, bool computed = false,
           } catch (TreeStructureError error) {
             Check(error == TreeStructureError::kResourceLimit ||
                   error == TreeStructureError::kWorkLimit);
+          } catch (EvaluationError error) {
+            Check(error == EvaluationError::kResourceLimit || error == EvaluationError::kWorkLimit);
           }
           Check(passed == (limit.bytes == rebuild_cost.bytes &&
                            limit.work == rebuild_cost.work));
@@ -291,6 +296,20 @@ void Run(unsigned count, bool postfix = false, bool computed = false,
         rejected();
         if (count == 1) {
           const auto& certificate = MemberUpdates(plan).updates.front();
+          if (!copies && !split) {
+            // A checked mutation can be an argument of an ordinary corridor
+            // expression without registration of the full call composition.
+            auto corridor = plan;
+            corridor.phase_compositions.clear();
+            Check(std::holds_alternative<PhaseEvaluationCost>(
+                VerifyPhaseExpressionForest(graph, corridor, {})));
+            Check(!certificate.inputs.empty());
+            const auto& first = certificate.inputs.front();
+            corridor.operations[first.producer.value].consumer =
+                graph.ops[certificate.write.value].first_use;
+            Check(std::holds_alternative<EvaluationFailure>(
+                VerifyPhaseExpressionForest(graph, corridor, {})));
+          }
           if (nested) {
             changed = plan;
             mutation = std::make_shared<MemberUpdatePlan>(MemberUpdates(plan));

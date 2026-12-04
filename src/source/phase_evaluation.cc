@@ -380,6 +380,40 @@ std::variant<PhaseEvaluationCost, EvaluationFailure> BuildPhaseExpressions(
   } catch (const std::length_error&) { return Error::kResourceLimit; }
 }
 namespace {
+// The checked mutation owns its raw read/convert/operation/write events.
+// Replay its source inputs once, in their actual order within that interval.
+EffectInterval ReplayMemberUpdate(const EvaluationPlan& plan, const MemberUpdate& update,
+    PhaseCorridors& corridors, std::span<const EffectInterval> intervals,
+    std::span<std::uint8_t> consumed, PhaseBudget& budget) {
+  EffectInterval interval;
+  std::optional<OpId> previous;
+  const auto append = [&](OpId operation) {
+    budget.Step();
+    Require((!previous || corridors.BeforeInSequence(*previous, operation)) &&
+        interval.Append(intervals[operation.value]), Error::kOrder);
+    previous = operation;
+    if (operation != update.write) {
+      Require(!consumed[operation.value], Error::kOwnership);
+      consumed[operation.value] = 1;
+    }
+  };
+  const auto inputs = [&](bool rhs) {
+    for (const auto& input : update.inputs) {
+      if ((input.use == update.rhs) != rhs) continue;
+      const auto& placement = plan.operations[input.producer.value];
+      Require(placement.kind == EvaluationKind::kInline && placement.consumer == input.use,
+          Error::kOwnership);
+      append(input.producer);
+    }
+  };
+  for (const auto& port : update.ports) {
+    if (port.phase == MemberUpdatePhase::kGet) inputs(false);
+    if (port.phase == MemberUpdatePhase::kOperation) inputs(true);
+    append(port.operation);
+  }
+  return interval;
+}
+
 enum class SelectionReplay { kRequired, kChecked };
 std::variant<PhaseEvaluationCost, EvaluationFailure> CheckPhaseExpressionForest(
     const ValueProgram& graph, const EvaluationPlan& plan, SemanticBudget allowance, SelectionReplay replay) {
@@ -407,6 +441,7 @@ std::variant<PhaseEvaluationCost, EvaluationFailure> CheckPhaseExpressionForest(
     std::vector<EffectInterval> intervals;
     std::vector<std::uint8_t> consumed;
     budget.Array(intervals, graph.ops.size()); budget.Array(consumed, graph.ops.size());
+    const auto& member_events = MemberUpdates(plan).events;
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       budget.Step(); const OpId id{static_cast<std::uint32_t>(i)};
       const auto& op = graph.ops[i];
@@ -418,6 +453,12 @@ std::variant<PhaseEvaluationCost, EvaluationFailure> CheckPhaseExpressionForest(
       }
       if (in_composition(i) || MemberUpdateIntrinsic(plan,{static_cast<std::uint32_t>(i)}) || IsArrayInitialization(plan, {static_cast<std::uint32_t>(i)}) ||
           NestedLiteralUse(plan, id) || !Inputs(op, BeforeLogicalFusion(graph, plan, i))) continue;
+      if (!member_events.empty() && member_events[i] == id) {
+        const auto* update = MemberUpdateAt(plan, id);
+        Require(update, Error::kOwnership);
+        intervals[i] = ReplayMemberUpdate(plan, *update, corridors, intervals, consumed, budget);
+        continue;
+      }
       const auto shape = DescribeEvaluation(op.operation);
       Require(shape && shape->Count() == op.use_count, Error::kInvalidGraph);
       const bool native_initializer = plan.operations[i].kind == EvaluationKind::kInitializer &&
