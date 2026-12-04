@@ -431,6 +431,17 @@ class OperandSelections {
         predicates_.order.Before(graph_, *local_owner, at.block, at.order)) return false;
     return ValueAvailableAt(graph_, Availability(), region.merged, at.block, at.order);
   }
+  bool HasOriginalReferenceInput(const SelectionRegion& region, OpId test, OpId consumer,
+      const SelectionScopeIndex& index, const ReferenceArguments& arguments) {
+    if (selection_branches_[test.value] != SelectionBranch::kReferenceArgument ||
+        (region.merged.value < plan_.logical_values.size() && plan_.logical_values[region.merged.value])) return false;
+    const auto enclosing = index.Find(test);
+    if (!enclosing) return false;
+    const auto observed = UniqueUse(index.Regions()[*enclosing].merged);
+    if (!observed) return false;
+    const auto reference = arguments.ArgumentCall(graph_.uses[observed->value]);
+    return reference && RetainedBeforeReference(region, *reference, roots_[consumer.value]);
+  }
   bool ControlOwns(const SelectionRegion& region) const {
     if (plan_.phase_selection_placement != PhaseSelectionPlacement::kValueRegions) return true;
     const auto& control = plan_.phase_selection_controls[region.header.value];
@@ -593,6 +604,7 @@ class OperandSelections {
       // A shared-arm decision's other scalar tests (`??`: null, then undefined).
       for (const auto& condition : region.conditions) { budget_.Step(); mark(condition.branch); }
     }
+    const SelectionScopeIndex region_index(graph_.ops.size(), regions, budget_);
     std::vector<OperandSelection> operands;
     budget_.Admit(regions.size(), sizeof(OperandSelection)); operands.reserve(regions.size());
     budget_.Admit(operands.capacity() - regions.size(), sizeof(OperandSelection));
@@ -607,12 +619,18 @@ class OperandSelections {
       if (auto input = Operand(regions[i], i, arguments)) {
         // An invocation selection can supply a saved value to a resumption.
         // Its arms cannot execute there as inline operands.
-        if (CrossesInvocation(regions[i].branch, OperandOwner(*input))) continue;
+        const auto root = OperandOwner(*input);
+        if (CrossesInvocation(regions[i].branch, root)) continue;
+        // A later test can read a value already saved before its enclosing
+        // member Reference. Keep that selection at its original join even
+        // when the test reaches the argument through an eager expression.
+        // The outer group independently proves its own argument interval.
+        if (arguments && HasOriginalReferenceInput(regions[i], root, input->consumer, region_index, *arguments))
+          continue;
         operands.push_back(*input);
         // A selection used inside an enclosing predicate supplies a complete
         // operand at its original join. Its expression owner can be reached
         // through any already owned eager operand, including a comparison.
-        const auto root = OperandOwner(*input);
         // An argument save is owned by its full Reference interval. Only
         // a saved test has a selection join that another prefix can cross.
         const bool saved_test = input->saved &&
@@ -731,7 +749,6 @@ class OperandSelections {
         budget_.Step(); return position(a) < position(b);
       });
     }
-    const SelectionScopeIndex region_index(graph_.ops.size(), regions, budget_);
     std::vector<std::size_t> nested;
     budget_.Array(nested, regions.size());
     GroupDependencies dependencies(groups.size(), budget_);
