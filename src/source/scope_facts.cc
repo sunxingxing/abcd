@@ -55,7 +55,8 @@ std::variant<CaptureCell, ScopeError> NormalScopeFacts::Rebase(
   const auto resolved = environments_.environments.ResolveCapture(
       *environments_.before[instruction], capture.depth, capture.slot);
   const auto* binding = std::get_if<analysis::LexicalBinding>(&resolved);
-  if (!binding) return Error::kEnvironment;
+  if (!binding) return std::get<analysis::EnvironmentError>(resolved) == analysis::EnvironmentError::kSlotRange
+      ? Error::kSlotRange : Error::kEnvironment;
   if (const auto* depth = std::get_if<analysis::CapturedDepth>(&binding->environment))
     return CaptureCell{analysis::CapturedSlot{*depth, binding->slot}};
   const auto* environment = std::get_if<analysis::EnvironmentId>(&binding->environment);

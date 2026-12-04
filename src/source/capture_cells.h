@@ -86,8 +86,8 @@ enum class CaptureCellError : std::uint8_t {
   kResourceLimit, kWorkLimit
 };
 // A cell-binding refusal with its typed cause: kInput keeps the CaptureFailure
-// of the rejected capture plan. Compares equal to its kind; the cause is only
-// diagnostic evidence and never changes admission.
+// of the rejected capture plan. Compares equal to its kind. A fallback must
+// validate its own projection and rebind the retained captures.
 struct CaptureCellFailure {
   CaptureCellError kind;
   std::variant<std::monostate, CaptureFailure> cause;

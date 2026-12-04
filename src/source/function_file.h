@@ -47,6 +47,7 @@ class PrivateClassSignature {
   abc::FrameLayout frame_;
   PrivateConstructorInitialization initializer_;
 };
+enum class PrefixGapKind : std::uint8_t { kPrivateName, kCaptureSlot };
 struct RecordPrefixGap {
   abc::CodeOffset begin;
   abc::CodeOffset end;
@@ -61,6 +62,9 @@ struct RecordPrefixGap {
   std::optional<analysis::PrivateInstallationSite> private_installation;
   std::vector<BoundPrivateFieldUse> private_field_uses;
   std::optional<PrivateClassSignature> class_signature;
+  // The member itself ends at an original access outside its captured frame.
+  // The working exit checks a prefix only and must never become source code.
+  PrefixGapKind kind = PrefixGapKind::kPrivateName;
 };
 struct FileFunction {
   abc::MethodBody body;
@@ -122,6 +126,11 @@ enum class FunctionBodyMode : std::uint8_t {
     std::span<const analysis::PrivateFieldSite> private_fields = {},
     PrivateEntryAttempt* private_entry = nullptr,
     const ClassPrivateInstallation* private_class = nullptr);
+[[nodiscard]] std::variant<FileFunction, FunctionFileFailure> ReadFunctionCapturePrefix(
+    const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&, abc::MethodPosition,
+    RouteInputIdentity, analysis::SemanticBudget, const RecordModuleContext*, const FunctionContext&,
+    const ParentModuleInput*, const InheritedModuleInput*, const abc::MethodLookup&,
+    std::uint32_t instruction_count_hint, const CaptureOccurrence&);
 // A complete cleanup entry may pass these original class installation
 // identities to evaluation. Ownership and effect placement are checked by the
 // common class projection. No proof is minted for a truncated entry.

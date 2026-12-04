@@ -124,8 +124,9 @@ class FamilyTreeInput {
 // from the input snapshot. Retain child contexts for post-projection rebinding.
 // Family discovery and retirement have no byte ledger. Tree construction
 // still passes legacy limits to individual analyses.
-// AllowPartial currently permits a capture-free leaf's straight-line body prefix;
-// no ABI/source census or whole-family write proof is manufactured for a gap.
+// AllowPartial permits a capture-free straight-line body prefix and a
+// separately projected captured leaf. Its prefix uses the regular capture
+// verifier before the working exit becomes a gap and full-body products retire.
 [[nodiscard]] std::variant<ConstructedFamily, FamilyTreeFailure> BuildFileFamilyTrees(
     const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, FileFamily family, const FunctionContext& root,

@@ -112,6 +112,12 @@ void Run() {
   const auto outside = std::get<CapturePlan>(BuildCapturePlan(scopes, {2}, creation, {&outer, 1}));
   Check(std::get<CapturedSlot>(outside.bindings[0].cell).depth.value == 0 &&
       outside.bindings[0].domain == CaptureDomain::kDefined);
+  const CaptureUse absent_slot{{{0}, {1}}, CaptureDomain::kLanguage,
+      CaptureOrigin{{17}, abc::CodeOffset{32}, abc::CodeOffset{32}}};
+  const auto missing = std::get<CaptureFailure>(BuildCapturePlan(scopes, {2}, creation, {&absent_slot, 1}));
+  Check(missing == CaptureError::kScope && std::get<ScopeError>(missing.cause) == ScopeError::kSlotRange);
+  Check(missing.occurrence && *missing.occurrence == CaptureOccurrence{0, absent_slot.cell,
+      absent_slot.domain, absent_slot.source});
   auto second = creation; second.offset = {4}; second.capture = OrdinaryCapture{EnvironmentId{1}};
   const auto other = std::get<CapturePlan>(BuildCapturePlan(scopes, {4}, second, {&use, 1}));
   Check(std::get<LocalCell>(other.bindings[0].cell).environment.value == 1);

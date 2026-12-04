@@ -220,6 +220,12 @@ std::optional<PrivateClassSignature> ReadPrivateClassSignature(const corpus::Abc
       *target, frame->frame, DerivedInitializerSlot{site.retained_member->slot});
 }
 
+void ReplacePrefixExit(abc::MethodBody& body, std::vector<abc::BodyInstruction>::iterator at) {
+  *at = abc::BodyInstruction{.offset=at->offset,
+      .decoded={.opcode=abc::Opcode::kRETURNUNDEFINED,.size=at->decoded.size}};
+  body.instructions.erase(std::next(at),body.instructions.end());
+}
+
 // The cleanup proof already owns the original handler topology. Keep a
 // prefix only when all of its outgoing branches and handlers are inside it
 // or reach the single gap. A synthetic exit closes the working module CFG;
@@ -263,10 +269,33 @@ std::optional<RecordPrefixGap> ProjectRecordPrefix(abc::MethodBody& body,
   if (last.decoded.size > UINT32_MAX-last.offset.value) return {};
   RecordPrefixGap gap{site.allocation_site,{last.offset.value+last.decoded.size},site.installation};
   budget.work -= checked.Work();
-  const auto width = bound->decoded.size;
-  *bound = abc::BodyInstruction{.offset=site.allocation_site,
-      .decoded={.opcode=abc::Opcode::kRETURNUNDEFINED,.size=width}};
-  body.instructions.erase(std::next(bound),body.instructions.end());
+  ReplacePrefixExit(body,bound);
+  return gap;
+}
+
+std::optional<RecordPrefixGap> ProjectCapturePrefix(abc::MethodBody& body,
+    abc::ProfileId profile, const abc::FrameLayout& frame, abc::CodeOffset pc,
+    analysis::LexicalSlot slot, TreeCheckBudget& checked) {
+  if (!body.tries.empty() || !body.handlers.empty()) return {};
+  const auto stop = std::ranges::lower_bound(body.instructions,pc,{},&abc::BodyInstruction::offset);
+  if (stop == body.instructions.end() || stop->offset != pc) return {};
+  checked.Step(std::bit_width(body.instructions.size()) + 1);
+  const auto lifted = analysis::LiftSemanticInstruction(*stop, profile, frame.registers, &frame);
+  const auto* instruction = std::get_if<analysis::SemanticInstruction>(&lifted);
+  const auto* load = instruction ? std::get_if<analysis::LexicalLoad>(&instruction->operation) : nullptr;
+  if (!load || load->address.slot != slot) return {};
+  // Every retained edge remains in the prefix or reaches this exact failed
+  // access. A branch that actually enters a later instruction needs its own
+  // retained region. Throws can leave the method with their original value.
+  for (auto at = body.instructions.begin(); at != stop; ++at) {
+    checked.Step();
+    if (at->branch_target && *at->branch_target > pc) return {};
+  }
+  const auto& last = body.instructions.back();
+  if (last.decoded.size > UINT32_MAX - last.offset.value) return {};
+  RecordPrefixGap gap{pc,{last.offset.value + last.decoded.size},pc};
+  gap.kind = PrefixGapKind::kCaptureSlot;
+  ReplacePrefixExit(body,stop);
   return gap;
 }
 
@@ -433,14 +462,15 @@ bool NeedsReceiverPhase(const FunctionInput& input, analysis::SemanticBudget bud
 }
 }  // namespace
 
-std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
+static std::variant<FileFunction, FunctionFileFailure> ReadFunctionValuesImpl(
     const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,
     abc::MethodPosition position, RouteInputIdentity identity, InputCaptureMode mode,
     analysis::SemanticBudget budget, const RecordModuleContext* modules, const FunctionContext* owner,
     const ParentModuleInput* modules_input, FunctionBodyMode body_mode,
     const InheritedModuleInput* inherited, const abc::MethodLookup* lookup,
     std::uint32_t instruction_count_hint, std::span<const analysis::PrivateFieldSite> private_fields,
-    PrivateEntryAttempt* private_entry, const ClassPrivateInstallation* private_class) {
+    PrivateEntryAttempt* private_entry, const ClassPrivateInstallation* private_class,
+    const CaptureOccurrence* capture_cut) {
   using Error = FunctionFileError;
   try {
     auto bytes = budget.bytes;
@@ -468,6 +498,18 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
     // method then takes the normal route (analysis/transparent_rethrow.h).
     static_cast<void>(analysis::EraseTransparentRethrowRegions(body));
     arena(body.instructions); arena(body.tries); arena(body.handlers);
+    std::optional<RecordPrefixGap> prefix;
+    if (capture_cut) {
+      if (body_mode != FunctionBodyMode::kOriginal || !capture_cut->source ||
+          capture_cut->source->method != method.offset || !capture_cut->source->pc ||
+          capture_cut->source->pc != capture_cut->source->working_pc)
+        throw Error::kIdentity;
+      TreeCheckBudget checked({bytes,budget.work});
+      prefix = ProjectCapturePrefix(body,header.profile,frame,*capture_cut->source->pc,
+          capture_cut->cell.slot,checked);
+      if (!prefix) throw Error::kIdentity;
+      budget.work -= checked.Work();
+    }
     // A certified stored instance initializer runs as native class fields:
     // its base-constructor entry (or derived post-super) event becomes class
     // syntax, not a statement.
@@ -577,7 +619,6 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
       if (auto candidate = try_private_entry()) return std::move(*candidate);
       return verify_input();
     }();
-    std::optional<RecordPrefixGap> prefix;
     if (auto* error = std::get_if<FunctionInputFailure>(&proven)) {
       if (auto* failure = std::get_if<analysis::SemanticProofFailure>(&error->cause)) {
         failure->allocated_bytes += budget.bytes - bytes;
@@ -710,6 +751,29 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
   } catch (const std::bad_alloc&) { return FunctionFileFailure{Error::kResourceLimit};
   } catch (const std::length_error&) { return FunctionFileFailure{Error::kResourceLimit}; }
 }
+std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
+    const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,
+    abc::MethodPosition position, RouteInputIdentity identity, InputCaptureMode mode,
+    analysis::SemanticBudget budget, const RecordModuleContext* modules, const FunctionContext* owner,
+    const ParentModuleInput* modules_input, FunctionBodyMode body_mode,
+    const InheritedModuleInput* inherited, const abc::MethodLookup* lookup,
+    std::uint32_t instruction_count_hint, std::span<const analysis::PrivateFieldSite> private_fields,
+    PrivateEntryAttempt* private_entry, const ClassPrivateInstallation* private_class) {
+  return ReadFunctionValuesImpl(file,header,index,position,identity,mode,budget,modules,owner,modules_input,
+      body_mode,inherited,lookup,instruction_count_hint,private_fields,private_entry,private_class,nullptr);
+}
+
+std::variant<FileFunction, FunctionFileFailure> ReadFunctionCapturePrefix(
+    const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,
+    abc::MethodPosition position, RouteInputIdentity identity, analysis::SemanticBudget budget,
+    const RecordModuleContext* modules, const FunctionContext& owner, const ParentModuleInput* modules_input,
+    const InheritedModuleInput* inherited, const abc::MethodLookup& lookup,
+    std::uint32_t instruction_count_hint, const CaptureOccurrence& cut) {
+  return ReadFunctionValuesImpl(file,header,index,position,identity,InputCaptureMode::kConditional,
+      budget,modules,&owner,modules_input,FunctionBodyMode::kOriginal,inherited,&lookup,
+      instruction_count_hint,{},nullptr,nullptr,&cut);
+}
+
 std::variant<std::shared_ptr<const ClassPrivateInstallations>, ClassInitializerError>
 ReadClassPrivateInstallations(const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup,

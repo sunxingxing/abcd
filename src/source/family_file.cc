@@ -358,10 +358,40 @@ class FamilyReader {
           RequireCreation(op.life != analysis::ValueLife::kLive || !super_lookup,
               FamilyCreationCheck::kLiteralMethod, parent, cursor.member, site);
         }
-      const auto child_work = child.Capture();
-      auto captured = parent.Phase() ? BindPhasedCaptureCells(index_, lookup_, parent.Phase()->Phases(),
-          parent.Body(), parent.Phase()->Locals(), *phase_creation, child_work, context, child_limits_) :
-          BindCaptureCells(index_, parent.NormalCapture(), child_work, site, *binding, child_limits_);
+      const auto bind_captures = [&] {
+        const auto child_work = child.Capture();
+        return parent.Phase() ? BindPhasedCaptureCells(index_, lookup_, parent.Phase()->Phases(),
+            parent.Body(), parent.Phase()->Locals(), *phase_creation, child_work, context, child_limits_) :
+            BindCaptureCells(index_, parent.NormalCapture(), child_work, site, *binding, child_limits_);
+      };
+      auto captured = bind_captures();
+      if (const auto* failure = std::get_if<CaptureCellFailure>(&captured);
+          failure && class_mode_ == FamilyClassMode::kRetainRoot && IsModuleFamilyDestination(result_.destination) &&
+          modules_ && !child.Phase() &&
+          !object_method && !literal_method && !private_depth &&
+          (context.Callable() == CallableKind::kFunction || context.Callable() == CallableKind::kArrow)) {
+        const auto* rejected = std::get_if<CaptureFailure>(&failure->cause);
+        const auto* scope = rejected ? std::get_if<ScopeError>(&rejected->cause) : nullptr;
+        if (scope && *scope == ScopeError::kSlotRange && rejected->occurrence) {
+          auto elapsed = child.Elapsed();
+          child.RetirePrivateInput();
+          MethodTiming timing(*method_,elapsed);
+          const MethodPerformanceScope performance(MethodPhase::kRead);
+          auto read = ReadFunctionCapturePrefix(file_,header_,index_,target,identity_,child_limits_,modules_,
+              context,module_input ? &*module_input : nullptr,inherited ? &*inherited : nullptr,
+              lookup_,sites_.InstructionCount(target),*rejected->occurrence);
+          if (auto* prefix = std::get_if<FileFunction>(&read)) {
+            child = FamilyFunction{std::move(*prefix)};
+            captured = bind_captures();
+          } else {
+            const auto& error = std::get<FunctionFileFailure>(read);
+            const auto* read_error = std::get_if<FunctionFileError>(&error);
+            if (read_error && *read_error == FunctionFileError::kChanged) Fail(error);
+          }
+          timing.Finish();
+          child.Elapsed() = elapsed;
+        }
+      }
       if (const auto* error = std::get_if<CaptureCellFailure>(&captured)) Fail(*error);
       auto cells = std::get<CaptureCells>(std::move(captured));
       Require(result_.members.size() < std::numeric_limits<std::uint32_t>::max(), Error::kResourceLimit);

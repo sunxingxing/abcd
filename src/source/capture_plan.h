@@ -32,7 +32,7 @@ enum class CaptureError : std::uint8_t {
 };
 // A capture-plan refusal with its typed cause: kScope keeps the ScopeError of
 // the rejected rebase. Compares equal to its kind so callers that only branch
-// on the kind are unchanged; the cause is diagnostic and never a permission.
+// on the kind are unchanged. A refusal does not prove a replacement binding.
 struct CaptureFailure {
   CaptureError kind;
   std::variant<std::monostate, ScopeError> cause;
