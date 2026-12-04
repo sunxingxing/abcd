@@ -5,6 +5,36 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态 ABC `46efcc39` · 核对迭代输入的原 ABI 身份（2026-12-04）
+
+- `775059/font_table.mjs` 由拒绝转完整。真实 getter `775303/MixedEncodings`
+  的原 PC 41 从入口接收者取得迭代器。树已产生 `for (... of this)`，流复核
+  `VerifyIterationPayload` 仍要求 `SymbolExpr`，且入口绑定只识别显式参数。
+- `TreeFlow` 与 `TreeOperands` 共用精确 ABI 入口和原生 `this` 身份检查。
+  迭代获取和关闭完成值保留原 `ValueId` 与对应语法，正常接收者定义借用
+  `flow_.receivers` 的已有证明。派生构造器的原始入口仍为 `undefined`，
+  只有成功初始化的正常定义才可作为 `this`。`TreeOperands` 继续独立核对
+  原用途、动作和来源。普通保留值、Phi 及 Catch 参数仍读取各自的已验证绑定。
+- O0/O2 九类夹具含接收者、透明别名、关闭后返回 `this`、具名 self、不同来源
+  的两种 Phi、继承类普通方法及 `super` 前后。624 组 Node 对照核验动态接收者、
+  迭代器关闭、值转换及原抛出对象。`super` 前保留独立 `this` 守卫，仍先抛
+  `ReferenceError` 且无迭代观察。`super` 后先初始化，再迭代当前接收者。C++
+  边界测试拒绝错误 owner、其他形参或未知的 callable 值。七项 CTest 通过。
+  实际发布 getter 通过固定 SDK 指令重建参考的 440 组 Node 对照，原 PC 41
+  的位置映射指向实际 `for (... of this)`。
+- 精确 `90eefe40b` 基线与候选连续运行实际 8 worker，只有 775059 转完整。
+  1,168 份原源码及两套位置、1,254 份声明和元数据逐字节一致。整包现为
+  1,169 完整、4 拒绝、81 仅结构。墙钟 5.208 → 4.945 秒，峰值 RSS
+  249,233,408 → 246,300,672 字节。新增完整记录使投影构图 48,542 → 48,553，
+  求值与效果顺序各 +1，关闭和完成端口求解不变。所有阶段计数差均来自
+  775059 本身，复用已有图、绑定和求解。
+  [首个失败](../../../artifacts/decompile/worker-46efcc39-font-table-exact-flow/trace.log) ·
+  [整包对照](../../../artifacts/decompile/worker-46efcc39-font-table-whole-final/summary.json) ·
+  [计数归因](../../../artifacts/decompile/worker-46efcc39-font-table-attribution/phase-deltas.json) ·
+  [回归](../../../artifacts/decompile/worker-46efcc39-font-table-tests-final/ctest.log) ·
+  [实际 getter 行为](../../../artifacts/decompile/main-font-placement-review/published-oracle.log) ·
+  [通用性复核](shape-restrictions-audit.md#iterator-inputs-and-native-entry-identity-2026-12-04)。
+
 ## 仓内动态 ABC `3c6b0f57` · Catch 结果暂存的常量投影（2026-12-04）
 
 - 独立 O2 终端 Catch 在同一异常动作处出现两个原始正常结果保存。两条

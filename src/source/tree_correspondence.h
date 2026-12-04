@@ -8,6 +8,12 @@ namespace abcd::source {
 inline void RequireMeaning(bool condition, TreeSemanticError error) {
   if (!condition) throw error;
 }
+// Match a retained source operand to its exact ABI entry. The caller still
+// owns provenance, initialization, and any enclosing control occurrence.
+[[nodiscard]] std::optional<TreeSemanticError> CheckTreeEntryOperand(const FunctionTree&,
+    const analysis::EntryDefinition&, analysis::ValueKinds, const TreeExpression&);
+[[nodiscard]] std::optional<TreeSemanticError> CheckTreeReceiverOperand(FunctionOwnerId,
+    const TreeExpression&);
 // Internal stages consume the fresh structural/control checks from the same
 // invocation. Never accept cached mutable TreeFlow as a public certificate.
 void CheckTreeOperands(const analysis::ValueProgram& graph,

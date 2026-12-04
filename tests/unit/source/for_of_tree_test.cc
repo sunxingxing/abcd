@@ -1,4 +1,5 @@
 #include "../../../src/source/tree_structure.h"
+#include "../../../src/source/tree_correspondence.h"
 #include "../../../src/source/tree_labels.h"
 #include "abcd/source/tree_printer.h"
 #include "analysis/ssa_fixture.h"
@@ -170,9 +171,34 @@ void Budget(unsigned count) {
   Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(tree, {enough.bytes, std::get<TreeStructure>(VerifyTreeStructure(tree)).work})));
   Check(std::get<TreeStructureError>(VerifyTreeStructure(tree, {enough.bytes, std::get<TreeStructure>(VerifyTreeStructure(tree)).work - 1})) == TreeStructureError::kWorkLimit);
 }
+void EntryOperands() {
+  auto tree = Tree();
+  const auto language = analysis::ValueKinds::Language();
+  const auto accepts = [&](analysis::EntryDefinition entry, TreeExpression syntax) {
+    return !CheckTreeEntryOperand(tree, entry, language, syntax);
+  };
+  Check(accepts(analysis::ParameterEntry{0}, SymbolExpr{{0}}));
+  Check(!accepts(analysis::ParameterEntry{0}, SymbolExpr{{1}}));
+  Check(!accepts(analysis::ParameterEntry{0}, SymbolExpr{{2}}));
+  tree.callable = CallableKind::kMethod;
+  Check(accepts(analysis::ReceiverEntry{}, ThisExpr{tree.owner}));
+  Check(!accepts(analysis::ReceiverEntry{}, ThisExpr{FunctionOwnerId{1}}));
+  Check(!accepts(analysis::ReceiverEntry{}, SymbolExpr{{0}}));
+  tree.callable = CallableKind::kDerivedConstructor;
+  Check(!accepts(analysis::ReceiverEntry{}, ThisExpr{tree.owner}));
+  Check(accepts(analysis::ReceiverEntry{}, TreeLiteral{UndefinedLiteral{}}));
+  tree.callable = CallableKind::kFunction;
+  tree.self = SymbolId{2};
+  tree.symbols[2].kind = BindingKind::kFunctionSelf;
+  Check(accepts(analysis::CallableEntry{}, SymbolExpr{*tree.self}));
+  Check(!accepts(analysis::CallableEntry{}, SymbolExpr{{0}}));
+  Check(CheckTreeEntryOperand(tree, analysis::CallableEntry{}, analysis::ValueKinds::Unknown(),
+      SymbolExpr{*tree.self}) == TreeSemanticError::kOperand);
+}
 
 }
 int main(int argc,char** argv) {
+  EntryOperands();
   const auto tree=Tree(); Labelled(); Labelled(true);
   auto missing=tree;
   for(auto& statement:missing.statements)if(auto* loop=std::get_if<ForOfStmt>(&statement.statement))loop->body={static_cast<std::uint32_t>(missing.statements.size())};

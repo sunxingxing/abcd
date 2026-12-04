@@ -1,5 +1,27 @@
 # 按用户要求进行的恢复条件审计
 
+## Iterator inputs and native entry identity (2026-12-04)
+
+1. **共因。** `VerifyIterationPayload` 对原始接收者和具名 self 仍用仅接纳
+   参数的符号检查。真实 getter PC 41、O0/O2 的方法、getter、原值关闭
+   返回及函数 self 都在这一处拒绝。`TreeOperands::Input` 已分别认识完整
+   的 ABI 身份和由成功操作产生的接收者。
+   [首个拒绝](../../../artifacts/decompile/worker-46efcc39-font-table-exact-flow/trace.log) ·
+   [旧版等价形态](../../../artifacts/decompile/worker-46efcc39-font-table-witness/summary.json)。
+2. **近邻。** 支持直接读取、透明别名、继承类普通方法、早退关闭、接收者
+   初始化前后，以及在汇合引入另一来源的局部变量。原本完整的 `new.target`
+   和字符串右侧走原路径。探查的两档 `for…in` 在 `ForInError` 先拒绝，
+   此处没有对应的迭代输入复核，该独立准入仍未解决。
+   [行为与身份反例](../../../tests/integration/for_of_entry_operands.mjs)。
+3. **适用条件。** 原始入口必须对应同一参数符号、同一 `ThisExpr` 所有者，
+   或语言域内的同一具名 self。ABI `new.target` 仍核对 source contract、
+   callable 与所有者。派生构造器使用 `super` 的正常结果时须已有成功接收者
+   绑定。不同来源的 Phi 使用各自的已证明绑定。结构和源语义验证仍各自核对原用途。
+4. **所有者。** `CheckTreeEntryOperand` 与 `CheckTreeReceiverOperand` 复用
+   `TreeOperands` 原 ABI/语法核对。`TreeFlow` 借同次遍历的 `flow_.receivers`
+   确认成功接收者，独立检查关闭值及获取点的真正语法。没有构图或新求解。
+   [实际八 worker 对照](../../../artifacts/decompile/worker-46efcc39-font-table-whole-final/summary.json)。
+
 ## Projected literals in exception result saves (2026-12-04)
 
 1. **共因。** 两个原始操作分别保存其已完成结果，在同一物理抛点需要比较
