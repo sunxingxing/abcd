@@ -1,5 +1,28 @@
 # 按用户要求进行的恢复条件审计
 
+## Catch binding choice after a Reference repair (2026-12-05)
+
+1. **共因。** 原分相计划为第一处待恢复引用选择 catch 绑定策略。
+   `LivePhotoFileUtils/2559550` 的保留策略恢复原 PC 1912，却在后续
+   PC 2107 的暂存版本处失败。复用策略能够表示两处。独立编译的两个资源
+   清理夹具带或不带外层捕获，O2 都复现旧调度的第二处拒绝。
+2. **近邻。** O0 对照已经完整，双资源清理的原样源码前后相等。行为覆盖
+   正常完成、两条提前返回、写入失败、抛出空值、两次关闭出错、错误属性读取
+   抛出及嵌套捕获。SDK O0 把正常清理分支的错误 getter（夹具 PC 209）
+   纳入原方法的写入捕获（handler PC 1227），这条路径与输入源码的 finally
+   作用域不同，两版产物相同。Node 源码对照注入写入错误的 getter 异常，
+   清理错误仍覆盖正常读取和关闭调用抛出。
+3. **适用条件。** 先完成原已选计划的保留臂验证。仅候选仍缺少必要成员
+   引用，且现有分析给出可复用绑定事实，才重试另一绑定方式。替代计划还要
+   匹配已定位的两个调用和属性，并核查其余引用。若替代仍需额外保留臂或
+   证据不足，保留原计划。
+4. **所有者。** 求值计划选择负责接受候选，原 catch 绑定与别名证明负责
+   可用性，同一结构化图及其 SSA 保持借用。第一次选择足够时无需试算另一个
+   计划。验证保留一个可退回计划，替代求值在剩余资源内运行。
+   [旧拒绝](../../../artifacts/build/main-group-exact/live-photo-baseline-ctest.log) ·
+   [定向夹具](../../../tests/integration/nested_phi_copy_arms.mjs) ·
+   [验收](../../../artifacts/decompile/main-live-photo-final-verify/summary.json)
+
 ## Saved later argument after a selection (2026-12-05)
 
 1. **共因。** `MtsDownLoadHandler.ets/2403125` 的两次成员调用都保留了

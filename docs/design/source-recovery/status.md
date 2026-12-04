@@ -17,6 +17,28 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `3c6b0f57` · 保留后续成员调用的 catch 绑定选择（2026-12-05）
+
+- `2558926/LivePhotoFileUtils.mjs` 的 `writeExtraData`（2559550）原先
+  只恢复 PC 1912 的调用。原方案保留普通合流上的搬运，PC 2107 的两段
+  可选链仍需各自的异常暂存。已有的 catch 绑定复用证明能清掉相同绑定的
+  源版本复制；原调度在第一个调用成立后提前返回，从未尝试这份证明。
+  [原调度](../../../artifacts/decompile/main-contacts-dao-live-photo-trace/trace.log) ·
+  [复用方案探针](../../../artifacts/decompile/main-contacts-dao-live-photo-reuse/trace.log)
+- 已选求值计划和原有保留臂修复仍优先。只有该计划还有缺失的成员引用，
+  且已有证据表明可复用 catch 绑定，才用同一工作图和别名向量试算另一个
+  现有求值计划。只接受两个原调用与原属性均对应、且所有必要成员引用都已
+  表示的候选。原备用方案、作用域和异常复验继续独立。
+  [通用性核对](shape-restrictions-audit.md#catch-binding-choice-after-a-reference-repair-2026-12-05)
+- Release 单条由拒绝转完整，59,096 字节通过 Node 语法检查，原 PC 1912
+  和 2107 均有源码位置。Ark SDK 仍拒绝带引号的导出别名；将这一处改成
+  标识符的验证副本通过 O0/O2 回编。`GroupDao.mjs` 与
+  `MtsDownLoadHandler.ets` 各六份产物逐字节一致。两项定向 CTest 通过，
+  新增 216 组行为对照。随后单条确认 `2710364/ForwardMsgHandler.ets` 仍为
+  部分恢复。其省略成员 `2711470` 另有 PC 1989 的引用拒绝记录。
+  [验收](../../../artifacts/decompile/main-live-photo-final-verify/summary.json) ·
+  [行为对照](../../../artifacts/decompile/main-live-photo-final-verify/ctest.log)
+
 ## 仓内动态 ABC `3c6b0f57` · 选择之后的已保存实参（2026-12-05）
 
 - `2402211/MtsDownLoadHandler.ets` 的 `aiOriginDownload`（2403125）在原 PC
