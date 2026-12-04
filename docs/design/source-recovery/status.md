@@ -17,6 +17,30 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `3c6b0f57` · switch 共用词法作用域（2026-12-05）
+
+- 旧清单中的 `3508692/IdlContactsServiceImp.ets` 和
+  `3598228/SubWindowUtils.mjs` 已在进入本轮前的主线完整导出。
+  前者的两层可选选择和成员调用沿用已有的等价 Phi 候选，发布原文
+  73,279 字节并通过 Ark SDK O0/O2 回编。
+  [IdlContactsServiceImp 验收](../../../artifacts/decompile/main-idl-contacts-release-verification/summary.json) ·
+  [SubWindowUtils 单条状态](../../../artifacts/decompile/main-contacts-dao-sub-window-current/result/manifest.json)
+- 下一条 `4650833/MessageEventServiceExtAbility.mjs` 的方法 4651000
+  在同一 try 内的不同分支上拥有槽 1 的首次写入（PC 2026）和闭包创建
+  （PC 2965）。子方法 4651353 在 PC 56 读该槽，在 PC 60 检查 Hole。
+  共用比较值及跳转指向 switch 语义，分相布局却给声明与创建分配了
+  不相交的分支作用域。该记录仍未恢复。
+  [作用域跟踪](../../../artifacts/decompile/main-contacts-dao-message-event-ability-scope/trace.log)
+- 作用域校验失败时保留首次写入与闭包创建两个原始位置，发布已有的
+  `kDeferredDeclaration` 义务。没有改变初始化、控制布局或源码准入。
+  受保护 switch 的 O0/O2 最小复现命中同一义务。Node 对照检查先执行
+  声明的路径可读到值，另一分支创建的闭包在调用时仍抛 `ReferenceError`。
+  Release 构建及 `exception_capture_activation_test` 通过。单条导出的
+  调试清单报告真实记录的 PC 2965 和 2026。整包、批量和性能扫描仍暂停。
+  [诊断验证](../../../artifacts/decompile/main-deferred-capture-diagnostic-verification/summary.json) ·
+  [定向测试](../../../artifacts/decompile/main-deferred-capture-diagnostic-verification/ctest.log) ·
+  [共性与待补的证明](shape-restrictions-audit.md#deferred-captures-across-switch-clauses-2026-12-05)
+
 ## 仓内动态 ABC `3c6b0f57` · switch 回退中的独立选值臂（2026-12-05）
 
 - `3483294/GroupInfoViewModel.mjs` 的回调 `3483578` 原在 PC 208

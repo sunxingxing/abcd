@@ -31,7 +31,8 @@ class Planner {
   }
   template <class T> void Size(std::vector<T>& items, std::size_t n) { Reserve(items, n); Step(n); items.resize(n); }
   CellLifetimes Build(const analysis::ValueEnvironments& environments,
-      std::span<const std::optional<analysis::OpId>> deferred = {}) {
+      std::span<const std::optional<analysis::OpId>> deferred = {},
+      std::optional<DeferredCaptureScopeEscape>* capture_escape = nullptr) {
     const auto verify_cells = exceptions_ ? VerifyPhasedCellPlan : VerifyCellPlan;
     const auto checked_cells = verify_cells(graph_, environments, cells_, left_);
     if (const auto* error = std::get_if<CellError>(&checked_cells)) {
@@ -336,7 +337,9 @@ class Planner {
       const auto at = result.blocks[graph_.ops[demand.creation.value].block.value];
       Require(at.has_value(), Error::kScopeEscape);
       const auto owner = intervals[declared.value], use = intervals[at->value];
-      Require(owner.begin <= use.begin && use.end <= owner.end, Error::kScopeEscape);
+      if (owner.begin <= use.begin && use.end <= owner.end) continue;
+      if (capture_escape) *capture_escape = DeferredCaptureScopeEscape{*deferred[cell->value], demand.creation};
+      throw Error::kScopeEscape;
     }
     result.allocated_bytes = sizeof(result) + result.scopes.capacity() * sizeof(CellScope) +
         result.blocks.capacity() * sizeof(decltype(result.blocks)::value_type) + result.cells.capacity() * sizeof(decltype(result.cells)::value_type);
@@ -380,9 +383,11 @@ std::variant<CellLifetimes, CellLifetimeError> BuildPhasedCellLifetimes(
     const analysis::ValueProgram& graph, const analysis::ValueEnvironments& environments,
     const CellPlan& cells, const ExceptionTreeInput& exceptions, analysis::SemanticBudget budget,
     const ForOfEvaluationPlan* iteration, const ForOfEmissionView* view,
-    std::span<const std::optional<analysis::OpId>> deferred) {
+    std::span<const std::optional<analysis::OpId>> deferred,
+    std::optional<DeferredCaptureScopeEscape>* capture_escape) {
+  if (capture_escape) capture_escape->reset();
   try { return Planner(graph, cells, exceptions.control.skeleton, budget, &exceptions,
-                       iteration, view).Build(environments, deferred);
+                       iteration, view).Build(environments, deferred, capture_escape);
   } catch (Error error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;
   } catch (const std::length_error&) { return Error::kResourceLimit; }

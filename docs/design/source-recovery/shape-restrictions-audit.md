@@ -12110,6 +12110,40 @@ TDZ 行为或 marker 在下一次浅帧异常前已经复位。真实样例及
    [Publication probe](../../../artifacts/decompile/worker-package37-effectful-hosted-event-post-fix/) ·
    [First rejected obligations](../../../artifacts/decompile/worker-package37-effectful-hosted-catch-stage-trace/).
 
+### Deferred captures across switch clauses (2026-12-05)
+
+1. **Shared obligation.** A deferred declaration must be visible at every
+   creation that captures the cell, with the original initialization event
+   and lifetime. In method 4651000, the first store at PC 2026 and the
+   closure at PC 2965 are both in the protected body. Layout selects sibling
+   arms. The closure still reads the slot and checks for Hole. The protected
+   O0/O2 fixture stops on the same enclosure check.
+   [Real scope trace](../../../artifacts/decompile/main-contacts-dao-message-event-ability-scope/trace.log) ·
+   [Protected fixture](../../../artifacts/decompile/main-concurrent-switch-capture-fixture/protected.mjs)
+2. **Nearby cases.** Removing `try` from the fixture reaches the ordinary
+   tree semantics verifier and fails a separate placement check. An earlier
+   returning branch with a declaration on the continuing path can require
+   `ScopedFollow`. The real branches instead jump to the same continuation
+   beyond the protected region. Also verify adjacent labels, actual
+   fallthrough, the default clause, and a capture created in a case test
+   before extending the placement proof.
+   [Ordinary fixture](../../../artifacts/decompile/main-concurrent-switch-capture-fixture/plain.mjs)
+3. **Applicability.** The diagnostic is specific to a verified deferred cell
+   whose declaration scope and creation scope are both present and fail
+   enclosure. A loop re-entry rejection does not identify a pair. The stage
+   test checks the pair and clears it on the next successful calculation.
+   The source oracle checks an initialized value and an escaped closure that
+   still throws `ReferenceError`. A declaration moved before the case
+   selection changes that observable behavior.
+4. **Owner and consumers.** `BuildPhasedCellLifetimes` reports the two operation
+   identities from its existing enclosure check. The tree builder projects
+   them through the original operation locations. This adds no analysis or
+   graph storage. Recovery remains open. A shared switch declaration needs
+   the clause topology, the native switch scope, and independent proof of
+   case-test evaluation order, fallthrough, and exception ownership. The
+   ordinary switch proof should be reviewed for reuse on phased topology
+   before adding that representation.
+
 ### Ordinary Catch bindings through implicit close (2026-12-04)
 
 1. **Shared obligation.** An implicit iterator close has no source binding for

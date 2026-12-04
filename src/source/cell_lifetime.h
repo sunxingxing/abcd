@@ -40,6 +40,11 @@ struct CellLifetimes {
 enum class CellLifetimeError : std::uint8_t {
   kCells, kControl, kScopeEscape, kResourceLimit, kWorkLimit
 };
+struct DeferredCaptureScopeEscape {
+  analysis::OpId declaration;
+  analysis::OpId creation;
+  bool operator==(const DeferredCaptureScopeEscape&) const = default;
+};
 // Native-declaration candidates, NOT an AST certificate. Mirrors only the
 // lexical containers required by checked control regions. A declaration is
 // never lifted across an arm/loop boundary to make an escaping access fit.
@@ -57,12 +62,15 @@ struct ForOfEmissionView;
 // input; none of these borrowed inputs survives this call.
 // Deferred cells additionally require every access/demand inside the unique
 // store scope, with no extra loop entry relative to the original allocation.
+// The optional witness identifies an out-of-scope closure creation after the
+// declaration and creation have both been placed. Other failures leave it empty.
 [[nodiscard]] std::variant<CellLifetimes, CellLifetimeError> BuildPhasedCellLifetimes(
     const analysis::ValueProgram& graph, const analysis::ValueEnvironments& environments,
     const CellPlan& cells, const ExceptionTreeInput& exceptions,
     analysis::SemanticBudget budget = {},
     const ForOfEvaluationPlan* iteration = nullptr,
     const ForOfEmissionView* view = nullptr,
-    std::span<const std::optional<analysis::OpId>> deferred = {});
+    std::span<const std::optional<analysis::OpId>> deferred = {},
+    std::optional<DeferredCaptureScopeEscape>* capture_escape = nullptr);
 }  // namespace abcd::source
 #endif

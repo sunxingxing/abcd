@@ -771,12 +771,18 @@ class TreeBuilder {
     WitnessScope witness(*this, TreeObligation::kBindings, {});
     Require(evaluation_.cells && evaluation_.cells->environments, Error::kBinding);
     const auto& states = *evaluation_.cells->environments;
+    std::optional<DeferredCaptureScopeEscape> capture_escape;
     const auto lifetimes = BuildPhasedCellLifetimes(graph_, states, evaluation_.cells->cells,
         *exceptions_, {bytes_, work_}, evaluation_.for_of ? &*evaluation_.for_of : nullptr,
-        iteration_ ? &*iteration_ : nullptr, evaluation_.cells->deferred);
+        iteration_ ? &*iteration_ : nullptr, evaluation_.cells->deferred, &capture_escape);
     if (const auto* error = std::get_if<CellLifetimeError>(&lifetimes)) {
       if (*error == CellLifetimeError::kResourceLimit) throw Error::kResourceLimit;
       if (*error == CellLifetimeError::kWorkLimit) throw Error::kWorkLimit;
+      if (capture_escape) {
+        witness_.location = At(capture_escape->creation);
+        witness_.expected_owner = At(capture_escape->declaration);
+        Fail(Error::kBinding, std::monostate{}, TreeObligation::kDeferredDeclaration);
+      }
       Fail(Error::kBinding, std::monostate{}, TreeObligation::kBindings);
     }
     const auto& scopes = std::get<CellLifetimes>(lifetimes);
