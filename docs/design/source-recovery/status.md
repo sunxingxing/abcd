@@ -5,6 +5,31 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内第 34 个动态 ABC · 复用关闭入口的原始路径求解（2026-12-04）
+
+- `585769/PhotoAccessUtil.ets` 的 `587059/getPhotoAlbums` 定向复现中，
+  方法线程 CPU 1.778 → 1.674 秒，墙钟 1.780 → 1.683 秒。关闭入口分析
+  调用同为 6 次，独占线程 CPU 296.7 → 184.1 毫秒。其中两次反向校验
+  分别从 72.7、71.1 毫秒降至 9.5、13.2 毫秒。树校验仍在原始 PC 31164
+  拒绝，8 worker 样本的该方法两侧都达到 2 秒限制。
+  [方法调用清单](../../../artifacts/decompile/photo-paired-query-profile/summary.log)。
+- 同一次准备内，反向从原图独立确认关闭守卫、入口、完成载荷和出口，
+  逐项核对同序的路径求解输入。条件满足时直接复用正向计算的原始关系。
+  外部传入的关系仍独立重算校验。20 项定向 CTest 通过，含 200/201
+  边界、寄存器与分块变体、伪造载荷及路径关系反例。
+  [定向回归](../../../artifacts/decompile/photo-paired-query-tests/ctest.log)。
+- [8 worker 样本对照](../../../artifacts/decompile/photo-paired-query-parity/272ae02431258c013201cd544e47e57b.log)
+  覆盖 1,454 条记录。状态、完整源码和位置映射一致。
+  `PhotoAccessUtil.ets` 的唯一字节差异是超时注释中实测时间
+  2001 → 2002 毫秒。墙钟 8.666 → 8.451 秒，峰值 RSS
+  448,069,632 → 448,544,768 字节。
+- [8 worker modules.abc 对照](../../../artifacts/decompile/photo-paired-query-parity/modules.log)
+  的 13,965 份源码、位置映射、声明、元数据及记录状态逐字节一致。
+  关闭入口阶段的 8,515 次调用合计独占线程 CPU 7.053 → 5.639 秒。
+  源码投影、求值、控制、活跃性、效果顺序、关闭和完成端口的调用次数一致。
+  此次整包墙钟 53.937 → 56.856 秒，峰值 RSS 593,379,328 →
+  604,717,056 字节。
+
 ## 仓内第 34 个动态 ABC · 已关闭迭代器的异常快照（2026-12-04）
 
 - `585769/PhotoAccessUtil.ets` 的关闭快照补齐已关闭迭代器的抛出入口。

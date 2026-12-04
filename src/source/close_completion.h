@@ -160,7 +160,6 @@ struct OriginalCloseCompletion {
   std::uint64_t work;
 };
 [[nodiscard]] std::size_t CloseCompletionBytes(const CloseCompletionSummary&);
-[[nodiscard]] std::size_t CloseEntryBytes(const CloseEntries&);
 [[nodiscard]] std::variant<OriginalCloseCompletion, CloseCompletionFailure> BuildOriginalCloseCompletion(
     const abc::MethodBody&, abc::ProfileId, const analysis::ValueProgram&,
     const analysis::PhasedControlInput&, const ExceptionPlan&, const IteratorKeys&,

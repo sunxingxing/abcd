@@ -108,6 +108,14 @@ struct CloseEntries {
     const abc::MethodBody&, abc::ProfileId, const analysis::ValueProgram&,
     const analysis::PhasedControlInput&, const ExceptionPlan&, const IteratorKeys&,
     const IteratorProtocolScan&, analysis::SemanticBudget = {}, analysis::CompletionReplay = analysis::CompletionReplay::kAwaits);
+[[nodiscard]] std::size_t CloseEntryBytes(const CloseEntries&);
+// Run independent guard/entry discovery in both directions. The two
+// derivations share a raw relation only for the same ordered entry/exit query
+// on the immutable method inputs. No externally supplied relation is used.
+[[nodiscard]] std::variant<CloseEntries, CloseEntryFailure> DeriveCheckedCloseEntries(
+    const abc::MethodBody&, abc::ProfileId, const analysis::ValueProgram&,
+    const analysis::PhasedControlInput&, const ExceptionPlan&, const IteratorKeys&,
+    const IteratorProtocolScan&, analysis::SemanticBudget, analysis::CompletionReplay);
 // Rebuilds indexes and derivations from immutable inputs. Producer discovery
 // uses forward dominator stacks; verification discovers guards backwards on
 // dominance ancestors. Neither producer entries nor its relation are used to
