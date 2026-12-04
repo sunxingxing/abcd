@@ -264,7 +264,9 @@ class TreeBuilder {
         if (error == EvaluationError::kResourceLimit) throw Error::kResourceLimit;
         Fail(Error::kSemantics, EvaluationFailure{error}, TreeObligation::kSemantics);
       } catch (TreeStructureError error) {
-        throw error == TreeStructureError::kWorkLimit ? Error::kWorkLimit : Error::kResourceLimit;
+        if (error == TreeStructureError::kWorkLimit) throw Error::kWorkLimit;
+        if (error == TreeStructureError::kResourceLimit) throw Error::kResourceLimit;
+        Fail(Error::kStructure, error, TreeObligation::kExpressionOwnership);
       }
       Admit(logical_budget.ActiveBytes(), 1); Step(logical_budget.Work());
     }
