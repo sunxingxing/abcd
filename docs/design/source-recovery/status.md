@@ -5,6 +5,44 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态 ABC `46efcc39` · 字面量中的迭代器关闭快照（2026-12-04）
+
+- `681910/BackupExtension.mjs` 由部分恢复转完整，补出静态异步方法
+  `682745/getHostAuthRecord`。第一次拒绝在 `VerifyExceptionStageRecovery`：
+  字面量原 PC 491 的原生表达式已经执行到其中的导入读取 PC 513，异常
+  快照的物理写入仍附在后续语句，所以该写入不支配实际 `Before`。成员读取
+  PC 555、调用 PC 575、字段定义 PC 595 也归同一表达式。
+- 原 `LiteralStageOwners` 交接同原 handler 的精确事件和最外分配。关闭
+  投影复用 `PlanCloseStages` 已验证的槽值和 `ForOfCloseStageCoverage`，
+  在同迭代器协议、同原目标且公开槽及来源完全相同时，使用分配点现有的
+  保存。已有模块守卫覆盖仅在事件和物理 unit 均匹配时随行。最终验证仍按
+  各自原始异常边核对实际抛点、支配和到达的私有保存。
+- API 18 O0/O2 的单字段、带可抛前置字段和嵌套对象各在原版以同一义务
+  拒绝，候选全部完整。原前端把向同一个 catch 保存 1 和 2 的字段形态
+  生成为分别求值的字段，保持两套保存和源码、位置逐字节一致。行为回归
+  覆盖模块属性 getter 与调用、接收者、重新进入循环、提前返回、异步失败、
+  关闭失败与原抛出对象。10 项 CTest 通过，含 1,144 组直接对照及第二次迭代
+  的失败点。实际发布方法通过独立指令参考的 270 组 Node 轨迹和语法检查。
+- 样本 SHA256 `2eb16562bafe1c46fcdd85fc66f14ce22b0f654c3a8d45fbd2a73c34aaf03fc5`，
+  对照 `ed730891e` 的等效 Release 基线，实际 8 worker 只改变该记录，
+  1,167 份原有完整源码及两套位置和全部 1,254 份声明与元数据逐字节一致。
+  现为 1,168 完整、5 拒绝、81 仅结构。峰值 RSS 255,721,472 → 244,760,576
+  字节，墙钟 7.071 → 11.726 秒。两次导出独立采样，未隔离外部负载。求值
+  独占线程 CPU 4.087 → 4.179 秒，投影构图 CPU 2.966 → 2.946 秒。求值
+  28,368、效果顺序 24,591、关闭求解 784、完成端口求解 58 次不变。通过
+  验证后的源码发布新增 5 次投影，共 48,542 次。关闭阶段复用同一次字面量
+  事件普查，新增稀疏交接及覆盖映射，不重建拓扑、支配或异常求解。
+- `exception_copies_test` 在 `006a0ac62` 已因旧 `OriginalDefinitions` API
+  无法编译。临时迁移测试适配器后，冻结基线与候选均在第 804 行相同的用量
+  阈值断言失败。本次保留原测试，单独记录此缺口。
+  [首个失败](../../../artifacts/decompile/worker-46efcc39-backup-stage-exact/target.stderr) ·
+  [整包对照](../../../artifacts/decompile/worker-46efcc39-backup-literal-final/summary.json) ·
+  [阶段回归](../../../artifacts/decompile/worker-46efcc39-backup-literal-verification/ctest.log) ·
+  [第二轮迭代](../../../artifacts/decompile/worker-46efcc39-backup-literal-second-iteration/ctest.log) ·
+  [实际发布方法](../../../artifacts/decompile/worker-46efcc39-backup-literal-verification/target-oracle.log) ·
+  [既有断言](../../../artifacts/decompile/worker-46efcc39-backup-literal-baseline-unit-assert/unit.log) ·
+  [通用性复核](shape-restrictions-audit.md#native-literal-close-snapshots-2026-12-04)。
+
 ## 仓内动态 ABC `3c6b0f57` · 宿主迭代动作的原异常边（2026-12-04）
 
 - 显式原协议探针在真实 `1249225/downloadResource` 的 PC 594
