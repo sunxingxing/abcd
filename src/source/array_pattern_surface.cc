@@ -59,6 +59,12 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
     if (At(bindings.replacements, id.value) || At(bindings.transports, id.value)) return false;
     const auto& expression = tree.expressions[id.value].expression;
     if (std::holds_alternative<TreeLiteral>(expression)) return true;
+    if (std::holds_alternative<ThisExpr>(expression)) {
+      // The expression plan has already checked receiver initialization.
+      // Only an inert receiver read can run before the iterator advances.
+      return id.value < bindings.evaluations.size() &&
+          bindings.evaluations[id.value] == ExpressionEvaluation::kInert;
+    }
     const auto binding = binding_read(id);
     if (!binding) return false;
     if (!bindings.literals.empty() && bindings.ReadLiteral(id, *binding)) return true;

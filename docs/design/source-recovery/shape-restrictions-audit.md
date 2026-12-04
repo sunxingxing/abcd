@@ -1,5 +1,30 @@
 # 按用户要求进行的恢复条件审计
 
+## 数组解构中的已初始化接收者（2026-12-05）
+
+1. **共因。** `SCBSceneContainerSession.mjs/1052091` 的树已包含
+   GetIterator、Step、Close 的证明。Step 的结果经统一绑定计划流入两个
+   属性赋值，打印阶段的目标检查却无法识别已经证明可安全读取的 `this`。
+   SDK O0/O2 的具名属性、计算属性、类方法和普通函数复现同一打印拒绝。
+   参数基值的对照在旧版即可输出。
+   [绑定失败位置](../../../artifacts/decompile/main-scb-scene-binding-trace/record.log) ·
+   [基线夹具](../../../artifacts/decompile/main-scb-scene-sdk-baseline/)
+2. **近邻。** 运行时对照覆盖有效接收者和未传接收者、迭代提前耗尽、
+   关闭迭代器、属性键转换及读取、setter 抛出。getter 基值、箭头和
+   `super()` 前的变体仍在更早的迭代器校验阶段拒绝。它们没有走到本次
+   修复的打印检查。
+   [行为用例](../../../tests/integration/array_pattern_decision.mjs) ·
+   [制品对照](../../../artifacts/decompile/main-scb-scene-release/verification.json)
+3. **适用条件。** 已通过原解构协议、严格普通属性写入、原用途与作用域
+   校验，并且目标使用同一调用所有者中已证明无效果的接收者读取。
+   属性键仍用原检查，属性实际写入与迭代器关闭保持已有语义。派生构造器
+   与箭头中的接收者读取仍取决于通用表达式分析的初始化事实。
+4. **所有者。** `PlanArrayPatternSurfaces` 查询 `BindingInitializers`
+   已有的表达式求值事实，以常数开销判断接收者读取。接收者初始化仍由
+   `ProjectedEvaluation` 判断，打印复用原 `ArrayPatternSurface` 及其
+   位置映射。没有新增图、索引或求解。
+   [真实映射](../../../artifacts/decompile/main-scb-scene-release/positions.json)
+
 ## 短路实参中按合流边读取的寄存器拷贝（2026-12-05）
 
 1. **共因。** `Shortmsg.mjs/2522713` 的可选读取先产生合流值。旧版

@@ -188,9 +188,57 @@ async function compareCapturedPatterns(directory) {
   return compared;
 }
 
+async function compareReceiverPatterns(directory) {
+  const cases = [
+    ['receiver-method', 'export class Receiver { run(input) { [this.a, this.b] = input; } }', true],
+    ['receiver-function', 'export function run(input) { [this.a, this.b] = input; }', true],
+    ['receiver-computed', 'export function run(input, key) { [this[key], this.b] = input; }', true],
+    ['receiver-getter', 'export function run(input) { [this.target.a, this.target.b] = input; }', false],
+    ['receiver-derived', 'export class Receiver extends Object { constructor(input) { [this.a, this.b] = input; super(); } }', false],
+  ];
+  const entry = module => module.Receiver ? module.Receiver.prototype.run : module.run;
+  const observeReceiver = (run, receiver, length, fault, close) => observe(async (target, load) => {
+    const input = await load(target.tag);
+    const key = { [Symbol.toPrimitive]() { return target.tag === 'target' ? 'a' : 'b'; } };
+    run.call(receiver === 'present' ? target : undefined, input, key);
+    return target;
+  }, [], length, fault, close);
+  let compared = 0;
+  for (const [name, source, complete] of cases) {
+    const input = join(directory, name + '.js');
+    writeFileSync(input, source);
+    const expected = complete && entry(await import('data:text/javascript,' + encodeURIComponent(source)));
+    for (const level of [0, 2]) {
+      const out = join(directory, `${name}-O${level}`);
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+        `--opt-level=${level}`, `--output=${out}.abc`, input]);
+      execFileSync(engine, [out + '.abc', out, '--workers', '8', '--debug-artifacts']);
+      const [record] = JSON.parse(readFileSync(join(out, 'manifest.json'))).records.filter(row => row.source_status !== 2);
+      assert.equal(record?.source_complete, complete, out + ' ' + JSON.stringify(record?.source_failure ?? record?.source_causes));
+      if (!complete) {
+        assert.deepEqual(record.source_failure.causes.at(-1), {domain: 'abcd::source::CloseEntryError', value: 2}, out);
+        continue;
+      }
+      const actual = entry(await import(pathToFileURL(join(out, record.source))));
+      const faults = ['none', 'iterable', 'get:next', 'next:0', 'done:0', 'value:0', 'set:a',
+        'next:1', 'done:1', 'value:1', 'set:b', 'get:return', 'return'];
+      for (const receiver of ['present', 'absent']) for (const length of [0, 1, 3])
+        for (const fault of faults) for (const close of ['plain', 'getter', 'call', 'primitive']) {
+          const args = [receiver, length, fault, close];
+          assert.deepEqual(await observeReceiver(actual, ...args), await observeReceiver(expected, ...args),
+            `${out}/${args}`);
+          ++compared;
+        }
+    }
+  }
+  console.log(JSON.stringify({receiverComparisons: compared}));
+  return compared;
+}
+
 const directory = mkdtempSync(join(tmpdir(), 'abcd-array-pattern-decision-'));
 try {
   let comparisons = await compareCapturedPatterns(directory);
+  comparisons += await compareReceiverPatterns(directory);
   for (const [name, source] of Object.entries(fixtures)) {
     const file = join(directory, name + '.js');
     writeFileSync(file, source);
