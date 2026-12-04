@@ -90,7 +90,89 @@ function observe(run, fixture, state, fault) {
   }
 }
 
+async function checkNestedLiteralPredicate() {
+  const literal = `{
+    payload: {items: [], color: values.color},
+    title: !flags.test("a") && !flags.test("b") ? values.first :
+      ((flags.test("b") ? !a : false) || !!b) ? values.second : values.third
+  }`;
+  const fixtures = [
+    {name: 'member', expression: `target.show(${literal})`, levels: [2]},
+    {name: 'standalone', expression: literal, levels: [0, 2]},
+  ];
+  function observeLiteral(run, flagsRead, a, b, fault) {
+    const trace = [];
+    const marker = {};
+    function step(event, value) {
+      trace.push(event);
+      if (fault === event) throw marker;
+      return value;
+    }
+    const target = {
+      get show() {
+        return step('lookup', function (input) {
+          assert.equal(this, target);
+          return step('call', input);
+        });
+      },
+    };
+    let bReads = 0;
+    const flags = {
+      test(name) {
+        assert.equal(this, flags);
+        if (fault === 'replace' && !bReads && name === 'a')
+          Object.defineProperty(target, 'show', {value() { assert.fail('Repeated member lookup'); }});
+        if (name === 'a') return step('test-a', flagsRead[0]);
+        const read = ++bReads;
+        return step(`test-b-${read}`, flagsRead[read]);
+      },
+    };
+    const values = {
+      get color() { return step('color', 'black'); },
+      get first() { return step('first', 1); },
+      get second() { return step('second', 2); },
+      get third() { return step('third', 3); },
+    };
+    const result = run(target, a, b, flags, values);
+    return {trace, result: result === marker ? 'caught' : result};
+  }
+  let checked = 0;
+  for (const {name, expression, levels} of fixtures) {
+    const code = `export function run(target, a, b, flags, values) {
+      try { return ${expression}; } catch (error) { return error; }
+    }`;
+    const original = (await import('data:text/javascript,' + encodeURIComponent(code))).run;
+    const input = join(root, `nested-literal-${name}.js`);
+    writeFileSync(input, code);
+    for (const api of [12, 18]) for (const level of levels) {
+      const label = `nested-literal-${name}-api${api}-O${level}`;
+      const output = join(root, label);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(structure, [abc, output, '--debug-artifacts', '--workers', '8']);
+      const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const [record] = manifest.records.filter(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
+      const recovered = (await import(pathToFileURL(join(output, record.source)))).run;
+      for (const flagsRead of [[false, false, false], [false, true, false], [false, true, true], [true, true, false]]) {
+        for (const a of [null, 1]) for (const b of [0, 'on']) {
+          for (const fault of ['', 'lookup', 'color', 'test-a', 'test-b-1', 'test-b-2', 'first', 'second', 'third',
+            'call', 'replace']) {
+            assert.deepEqual(observeLiteral(recovered, flagsRead, a, b, fault),
+              observeLiteral(original, flagsRead, a, b, fault), `${label}/${flagsRead}/${a}/${b}/${fault}`);
+            checked++;
+          }
+        }
+      }
+    }
+  }
+  return checked;
+}
+
 try {
+  const nestedLiteralComparisons = await checkNestedLiteralPredicate();
+  console.log(JSON.stringify({nestedLiteralComparisons}));
   for (const fixture of cases) {
     const code = source(fixture);
     const file = join(root, fixture.label + '.js');

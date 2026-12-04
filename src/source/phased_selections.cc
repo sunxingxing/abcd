@@ -1046,7 +1046,15 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     if (nest && arm_prefixes.empty() && !(yes->child ? Undefined(no->value) : Undefined(yes->value))) {
       if (evaluation.phase_prefix_domain != PhasePrefixDomain::kSelection) return;
       const auto& ancestry = references();
-      if (!ancestry.value_roots[yes->merged.value] && !argument_dependency(yes->merged, kArgumentOrField)) return;
+      if (!ancestry.value_roots[yes->merged.value] && !argument_dependency(yes->merged, kArgumentOrField)) {
+        // An enclosing condition cannot expose its argument or field demand
+        // until its own predicate prefix exists. A complete phi with one
+        // original predicate use can supply that candidate prefix. The
+        // enclosing walk still proves its exact placement and effects.
+        if (uses[yes->merged.value] != leaves) return;
+        const auto consumer = predicate_consumer(yes->merged, false);
+        if (!consumer || consumer->branch == branch) return;
+      }
     }
     const auto join = graph.edges[yes->edge.value].target;
     const auto* merged = std::get_if<PhiDefinition>(&graph.values[yes->merged.value].origin);

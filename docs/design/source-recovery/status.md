@@ -17,6 +17,27 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `3c6b0f57` · 对象实参中的内层谓词（2026-12-05）
+
+- `3449143/ChatDetailViewModel.ets` 的 `SendEmptyMessage`（3452894）
+  在原 PC 279 无法恢复 `showToast` 的成员引用。原 PC 202 的条件已覆盖
+  合流值的三个输入，但候选发现要求先知道它属于外层字段。字段的选择又
+  需要这个条件的结果，因而被留在原语句布局。
+  [旧候选](../../../artifacts/decompile/main-contacts-dao-chat-phi/trace.log) ·
+  [候选与外层闭合](../../../artifacts/decompile/main-contacts-dao-chat-predicate/trace.log)
+- 分相选择发现允许完整 Phi 按唯一原谓词用处参与外围前缀候选。沿用现有
+  Phi、使用链、条件路径、字段归属与异常校验来发布表达式。
+  [通用性核对](shape-restrictions-audit.md#sole-predicate-use-of-a-complete-nested-phi-2026-12-05)
+- Release 单条完整导出 208,134 字节，PC 51、128、202、224、272、279
+  都有源码位置，发布原文通过 Ark SDK O0/O2 回编。上一条
+  `StrangeChatTips.ets` 的六份产物逐字节一致。三项定向测试通过，
+  新增 1,056 组行为对照。整包、批量与性能扫描仍暂停，真实应用未做运行时对照。
+  [验收](../../../artifacts/decompile/main-chat-predicate-verification/summary.json) ·
+  [定向测试](../../../artifacts/decompile/main-chat-predicate-tests/ctest.log)
+- 下一条 `3483294/GroupInfoViewModel.mjs` 已单独复现。方法 3483578 的
+  原 PC 208 仍拒绝成员引用。
+  [诊断](../../../artifacts/decompile/main-contacts-dao-group-info-current/result/manifest.json)
+
 ## 仓内动态 ABC `3c6b0f57` · 可选数组元素复用接收者初始化证明（2026-12-05）
 
 - `3166082/StrangeChatTips.ets` 的异步回调 `3167628` 原在 PC 177
