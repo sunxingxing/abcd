@@ -180,7 +180,10 @@ ReadAsyncGeneratorYield(const abc::MethodBody& body, std::size_t begin, abc::Reg
     if (prepare != end_prepare || returns.value_proof || throws.value_proof || !accesses ||
         accesses->accumulator_read || !accesses->accumulator_write)
       checks = AsyncYieldChecks{{returns, throws}, {prepare, end_prepare}};
-    return AsyncGeneratorYield{origin, begin, next_transfer ? ordinary : continuation + 1, checks, next_transfer};
+    // The physical corridor ends after its original THROW. Both NEXT and
+    // ordinary source can enter the retained continuation with distinct
+    // SSA definitions, including a continuation reached through a jump.
+    return AsyncGeneratorYield{origin, begin, ordinary, checks, next_transfer};
   } catch (Error error) {
     if (!anchored) return std::monostate{};
     return error;

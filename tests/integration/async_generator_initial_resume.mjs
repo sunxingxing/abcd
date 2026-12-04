@@ -296,6 +296,99 @@ async function checkProtectedAwaitEndpoint() {
   }
 }
 
+async function checkSharedYieldContinuation() {
+  const source = `export async function* run(hooks, pick) {
+    let saved = hooks.initial();
+    if (pick) saved = yield hooks.first();
+    hooks.after(saved);
+  }`;
+  const label = 'shared-yield-continuation';
+  const src = join(root, label + '.js');
+  writeFileSync(src, source);
+  for (const opt of [0, 2]) {
+    const output = join(root, `${label}-O${opt}`), abc = output + '.abc';
+    execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
+      '--target-api-version=18', `--opt-level=${opt}`, `--output=${abc}`, src]);
+    const published = record(abc, output);
+    assert.ok(published?.source_complete, JSON.stringify(published?.source_failure));
+    const {run} = await import(pathToFileURL(join(output, published.source)));
+    for (const useYield of [false, true]) {
+      const initial = {}, payload = {}, injected = {}, events = [];
+      const iterator = run({initial: () => initial, first: () => payload,
+        after(value) { events.push(value); },
+      }, useYield);
+      const step = await iterator.next();
+      if (useYield) {
+        assert.equal(step.done, false);
+        assert.equal(step.value, payload);
+        assert.deepEqual(events, []);
+        assert.deepEqual(await iterator.next(injected), {done: true, value: undefined});
+      } else {
+        assert.deepEqual(step, {done: true, value: undefined});
+      }
+      assert.equal(events.length, 1);
+      assert.equal(events[0], useYield ? injected : initial);
+    }
+    if (opt !== 2) continue;
+    const assembly = output + '.asm';
+    execFileSync(disassemble, ['--verbose', abc, assembly]);
+    const lines = readFileSync(assembly, 'utf8').split('\n');
+    const external = lines.find(line => /^\s*jnez jump_label_\d+\s/.test(line));
+    assert.ok(external);
+    const target = external.match(/jump_label_\d+/)[0];
+    const end = lines.indexOf(`${target}:`);
+    assert.ok(end > 1 && lines.some(line => new RegExp(`^\\s*jeqz ${target}\\s`).test(line)));
+    assert.match(lines[end + 1], /^\s*lda\s/);
+    assert.match(lines[end + 2], /^\s*ldobjbyname\s/);
+    const bytes = readFileSync(abc), at = offset(lines[end + 1]);
+    assert.equal(bytes[at], 0x60); // LDA v8, a known overwrite of the mode-test result.
+    bytes.fill(0xd5, at, offset(lines[end + 2])); // Preserve the now-observed accumulator instead.
+    const mutant = output + '-observed-mode.abc';
+    writePatched(bytes, mutant);
+    const refused = record(mutant, output + '-observed-mode');
+    assert.equal(refused.source_status, 3, JSON.stringify(refused));
+    assert.ok(refused.source_failure.causes.some(
+      cause => cause.domain.endsWith('GeneratorCompletionCheck') && cause.value === 8),
+    JSON.stringify(refused.source_failure));
+  }
+}
+
+function checkAsyncIteratorResumeReturn() {
+  const bodies = {
+    inside: `export async function* run(items, hook, tail) {
+      for await (const item of items) {
+        let count = hook(item);
+        while (count > 0) { yield item; count -= 1; }
+      }
+      if (tail) yield tail;
+    }`,
+    outside: `export async function* run(items, hooks) {
+      for await (const item of items) { hooks.visit(item); }
+      yield hooks.after();
+    }`,
+  };
+  for (const [name, body] of Object.entries(bodies)) {
+    const label = `yield-${name}-async-iterator-O2`;
+    const src = join(root, label + '.js'), output = join(root, label), abc = output + '.abc';
+    writeFileSync(src, body);
+    execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
+      '--target-api-version=18', '--opt-level=2', `--output=${abc}`, src]);
+    const published = record(abc, output);
+    if (name === 'outside') {
+      assert.ok(published?.source_complete, JSON.stringify(published?.source_failure));
+      assert.match(published.source, /\.mjs$/);
+    } else {
+      // Direct RETURN in the body bypasses the raw iterator close. A default
+      // ECMAScript publication would add a potentially throwing close action.
+      assert.equal(published.source_status, 3, JSON.stringify(published));
+      const causes = published.source_failure.causes;
+      assert.ok(causes.some(cause => cause.domain.endsWith('TreeStructureError') && cause.value === 7) &&
+        causes.some(cause => cause.domain.endsWith('TreeObligation') && cause.value === 17),
+      JSON.stringify(published.source_failure));
+    }
+  }
+}
+
 let comparisons = 0;
 try {
   for (const [name, body] of Object.entries(sources)) {
@@ -387,6 +480,10 @@ try {
   console.log(`${checkedYields} O0/O2 async generator yield traces and a wrong-settlement witness`);
   await checkProtectedAwaitEndpoint();
   console.log('four protected await traces and two rejected external branch targets');
+  await checkSharedYieldContinuation();
+  console.log('four shared yield continuation traces and one rejected live mode result');
+  checkAsyncIteratorResumeReturn();
+  console.log('one protected injected return and one yield outside the iterator');
 } finally {
   rmSync(root, {recursive: true, force: true});
 }

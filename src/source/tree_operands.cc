@@ -774,6 +774,9 @@ class OperandCheck {
           const auto& yielded = Node<YieldExpr>(expression);
           RequireMeaning((yielded.form == YieldForm::kDirect && operation.origin.form == analysis::YieldForm::kDirect) ||
               (yielded.form == YieldForm::kDelegate && operation.origin.form == analysis::YieldForm::kDelegate), Error::kOperator);
+          if (tree_.callable == CallableKind::kAsyncGenerator)
+            RequireMeaning(operation.origin.execution == analysis::YieldExecution::kAsynchronous &&
+                operation.origin.awaited_rejections && !operation.origin.return_route, Error::kOperator);
           InputAt(0, yielded.operand);
           original_.operations[i].intrinsic_expression=expression;
         } else if constexpr (std::is_same_v<T, analysis::ValueBranch>) {
