@@ -18,7 +18,8 @@ std::optional<analysis::ValueId> SourcePhiAlias(const analysis::ValueProgram& gr
 [[nodiscard]] std::vector<std::optional<analysis::ValueId>> IndexPhasedPhiAliases(
     const analysis::ValueProgram&, std::span<const analysis::ValueId>,
     const analysis::DominatorTree&, TreeCheckBudget&, bool& has_phi_binding_roots,
-    std::span<const ForOfUseDisposition> for_of = {}, CatchPhiBindings catch_bindings = CatchPhiBindings::kPreserve);
+    std::span<const ForOfUseDisposition> for_of = {}, CatchPhiBindings catch_bindings = CatchPhiBindings::kPreserve,
+    std::span<const std::uint8_t> joined = {});
 // Internal, after fresh availability/use checking and liveness projection.
 // Changes only the local plan under construction; discard it on failure.
 [[nodiscard]] std::variant<EvaluationAliasCost, EvaluationFailure> BuildEvaluationAliases(
@@ -31,6 +32,7 @@ struct CatchSnapshotAliases {
   std::uint64_t work = 0;
   std::size_t checked_bytes = 0;
   bool has_catch_phi_candidate = false;
+  bool has_equivalent_phi_candidate = false;
 };
 // Only staged exceptional copies can reuse a dominating materialization of
 // the same phi/catch value. The caller may supply already checked dominance.

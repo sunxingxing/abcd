@@ -479,6 +479,46 @@ void CheckJoinOperandCorrespondence() {
         values, parameters, {}, loop)));
   }
 }
+
+void ReadOnlyParallelPhis() {
+  std::uint64_t work_at_201 = 0;
+  for (const auto count : {2U, 200U, 201U, 402U}) {
+    for (const bool split : {false, true}) {
+      auto graph = ReplicatedCase(split, false);
+      const auto join = std::get<PhiDefinition>(graph.values[2].origin).block;
+      const auto last = EdgeId{split ? 4U : 2U};
+      for (std::uint32_t i = 1; i < count; ++i) {
+        const ValueId phi{i + 2};
+        const bool swapped = i + 1 == count;
+        graph.values.push_back({PhiDefinition{join}, ValueKinds::Language(), {}});
+        Append(graph, {phi, OperandRole::kPhiInput, ReadPurpose::kOperand,
+            ValueId{swapped ? 0U : 1U}, last});
+        if (split)
+          Append(graph, {phi, OperandRole::kPhiInput, ReadPurpose::kOperand,
+              ValueId{1}, EdgeId{3}});
+        Append(graph, {phi, OperandRole::kPhiInput, ReadPurpose::kOperand,
+            ValueId{swapped ? 1U : 0U}, EdgeId{1}});
+      }
+      Check(std::holds_alternative<ValueFlowProof>(VerifyValueFlow(graph)));
+      auto values = std::get<ValueIdentities>(AnalyzeValueIdentities(graph));
+      const auto last_phi = ValueId{count + 1};
+      Check(values.canonical[last_phi.value] == last_phi);
+      std::vector<std::uint8_t> joined(graph.values.size());
+      const auto result = CoalesceValuePhis(graph, values.canonical, joined);
+      const auto work = std::get<std::uint64_t>(result);
+      // The same arrival values in reverse use order are equivalent. At the
+      // last phi their edge assignments are swapped, which is observable.
+      for (std::uint32_t i = 2; i < last_phi.value; ++i)
+        Check(values.canonical[i] == ValueId{2});
+      Check(values.canonical[last_phi.value] == last_phi);
+      Check(bool(joined[2]) == (count > 2) && !joined[last_phi.value]);
+      Check(std::holds_alternative<ValueFlowProof>(VerifyValueFlow(graph)));
+      if (split) continue;
+      if (count == 201) work_at_201 = work;
+      if (count == 402) Check(work <= 3 * work_at_201);
+    }
+  }
+}
 }  // namespace
 
 int main() {
@@ -487,6 +527,7 @@ int main() {
   CheckFrameDecisionCorrespondence();
   CheckBooleanPhiDecision();
   CheckJoinOperandCorrespondence();
+  ReadOnlyParallelPhis();
   TrivialPhiInsideVaryingCycle();
   constexpr std::array<std::uint32_t, 4> kSizes{1, 200, 201, 4096};
   for (const auto count : kSizes) {

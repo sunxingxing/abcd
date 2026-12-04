@@ -376,8 +376,8 @@ class ValueIdentityIndex {
 // Phis in one block observe the same incoming edge and activation. Sort by
 // the complete equation after trivial aliases, including the edge identities.
 // Equal-count rows cost O(inputs log(phis + 1)); no per-block pairwise search.
-std::size_t CoalescePhiEquations(const ValueProgram& graph, std::vector<ValueId>& representatives,
-    PhiQuota& quota) {
+std::size_t CoalescePhiEquations(const ValueProgram& graph, std::span<ValueId> representatives,
+    PhiQuota& quota, std::span<std::uint8_t> joined = {}) {
   bool shared_block = false;
   {
     PhiQuota screening({quota.RemainingBytes(), quota.RemainingWork()});
@@ -444,7 +444,11 @@ std::size_t CoalescePhiEquations(const ValueProgram& graph, std::vector<ValueId>
     }
   }
   // Do not change the representative operands while comparing signatures.
-  for (const auto& [phi, leader] : substitutions) { sorting.Work(); representatives[phi.value] = leader; }
+  for (const auto& [phi, leader] : substitutions) {
+    sorting.Work();
+    representatives[phi.value] = leader;
+    if (!joined.empty()) joined[leader.value] = 1;
+  }
   for (auto& value : representatives) { sorting.Work(); value = representatives[value.value]; }
   quota.Work(quota.RemainingWork() - sorting.RemainingWork());
   return substitutions.size();
@@ -519,6 +523,19 @@ std::variant<ValueIdentities, ValueSimplifyError> RefineValueIdentities(
     auto result = ValueIdentityIndex(graph, quota, IdentityDomain::kCopiesAndPhis).Refine(components);
     result.work = budget.work - quota.RemainingWork();
     return result;
+  } catch (Error error) { return error; }
+  catch (const std::bad_alloc&) { return Error::kResourceLimit; }
+  catch (const std::length_error&) { return Error::kResourceLimit; }
+}
+
+std::variant<std::uint64_t, ValueSimplifyError> CoalesceValuePhis(
+    const ValueProgram& graph, std::span<ValueId> identities, std::span<std::uint8_t> joined,
+    SemanticBudget budget) {
+  try {
+    if (identities.size() != graph.values.size() || joined.size() != identities.size()) return Error::kInvalidGraph;
+    PhiQuota quota(budget);
+    CoalescePhiEquations(graph, identities, quota, joined);
+    return budget.work - quota.RemainingWork();
   } catch (Error error) { return error; }
   catch (const std::bad_alloc&) { return Error::kResourceLimit; }
   catch (const std::length_error&) { return Error::kResourceLimit; }

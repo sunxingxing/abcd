@@ -1948,6 +1948,33 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
   }
   left.bytes -= live;
 
+  const auto retry_equal_phis = [&](std::variant<EvaluationPlan, EvaluationFailure> selected)
+      -> std::variant<EvaluationPlan, EvaluationFailure> {
+    auto* prior = std::get_if<EvaluationPlan>(&selected);
+    if (!prior || !aliases.has_equivalent_phi_candidate ||
+        prior->phase_selection_placement == PhaseSelectionPlacement::kStatements ||
+        represented(*prior, missing->call, missing->property)) return selected;
+    // Keep the established source plan unless regrouping the same incoming
+    // values can represent this Reference, including every original save.
+    // Phi roots can change selection ownership, so recheck placement on the
+    // existing immutable ValueProgram and dominance proof.
+    if (prior->allocated_bytes > budget.bytes || live > budget.bytes - prior->allocated_bytes)
+      return selected;
+    const analysis::SemanticBudget allowance{
+        budget.bytes - prior->allocated_bytes - live, (budget.work - prior->work) / 2};
+    std::uint64_t spent = 0;
+    auto replacement = build_selected(allowance, ExceptionStageDomain::kUniform, {}, &spent, nullptr,
+        CatchPhiBindings::kEquivalent);
+    if (auto* proved = std::get_if<EvaluationPlan>(&replacement);
+        proved && MemberProperty(graph, *proved, missing->call) == missing->property &&
+        represented(*proved, missing->call, missing->property)) {
+      proved->work = prior->work + 2 * proved->work;
+      return replacement;
+    }
+    prior->work += 2 * std::min(spent, allowance.work);
+    return selected;
+  };
+
   std::optional<CatchPhiBindings> deferred_arms;
   for (const auto catch_bindings : {CatchPhiBindings::kPreserve, CatchPhiBindings::kReuse}) {
     // The retained catch binding is proved independently of aliases between
@@ -2001,7 +2028,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
   if (!deferred_arms || receiver_uses != ReceiverUses::kMemberReference ||
       !NeedsMemberReference(graph, *existing, missing->call) ||
       MemberProperty(graph, *existing, missing->call) != missing->property ||
-      represented(*existing, missing->call, missing->property)) return retry_immediates(std::move(current));
+      represented(*existing, missing->call, missing->property))
+    return retry_equal_phis(retry_immediates(std::move(current)));
   const analysis::SemanticBudget retry_budget{left.bytes, budget.work - existing->work};
   std::uint64_t retry_work = 0;
   // The earlier arena was released so the existing routes retained their
@@ -2023,6 +2051,6 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
     }
   }
   existing->work += retry_work;
-  return current;
+  return retry_equal_phis(std::move(current));
 }
 }  // namespace abcd::source

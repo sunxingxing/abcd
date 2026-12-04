@@ -55,7 +55,7 @@ void CheckPhiCopyLayout(const analysis::ValueProgram& graph, const PhiCopies& pl
       RequirePhiCopy(plan.projection[i] == (of ? PhiCopyUse::kForOfProtocol : consumed ? PhiCopyUse::kForInProtocol :
           identity ? PhiCopyUse::kIdentity : PhiCopyUse::kRetained),PhiCopyError::kInput);
       if (!consumed && !identity) {
-        effective.push_back(ScheduledPhiCopy(plan.copies[i], plan.identity_roots));
+        effective.push_back(ScheduledPhiCopy(plan.copies[i], plan.IdentityRoots()));
         expression_input = input;
       }
     }
@@ -83,7 +83,7 @@ std::variant<std::uint64_t, PhiCopyError> VerifyPhiCopiesForFlow(
     RequirePhiCopy(ValidPhiDomain(flow, plan.domain), PhiCopyError::kDomain);
     RequirePhiCopy(ValidCatchPhiBindings(flow, plan.catch_bindings), PhiCopyError::kFlow);
     const auto dominators = CheckPhiFlow(graph, budget, flow,
-        !for_of.empty() || plan.catch_bindings == CatchPhiBindings::kReuse);
+        !for_of.empty() || plan.catch_bindings != CatchPhiBindings::kPreserve);
     CheckPhiAliasRoots(graph, plan, dominators.Get(), budget, for_of);
     CheckPhiCopyLayout(graph, plan, budget, for_of);
     return budget.Work();

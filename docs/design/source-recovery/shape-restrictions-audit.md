@@ -1,5 +1,32 @@
 # 按用户要求进行的恢复条件审计
 
+## Parallel phi bindings for Catch snapshots (2026-12-04)
+
+1. **共因。** `1325260` 的第二个空值选择保留了两次私有寄存器搬运。
+   同一原合流点上的两个 Phi 在三条原来边各自都读到同一个值，但名字
+   不同。已存在的异常副本复用只识别同一 Phi 读出的支配快照，第二选择
+   因而不能为尚未表达的成员调用提供合法实参。两个副本均证实不改变原
+   v5，临时同时以 NOP 代替时旧引擎才完整。
+2. **近邻。** 逐边等式在 2、200、201、402 个 Phi 上覆盖复本、输入逆序和
+   分裂来边。一个 Phi 在两条边交换到达值时拒绝，即使其输入集合相同。
+   真实记录只改原 PC 544、619 或 623 的一次异常保存，每条都仍拒绝。
+   同一 handler 观察到不同阶段值的固定 SDK O0/O2 近邻也仍拒绝。
+   另测 72 份 O2 近邻的 await、分支、循环和快照组合，结果均与原版一致。
+   尚无第二份独立编译夹具同时复现原样本的双 Phi 和两条保存。
+3. **适用条件。** 两个同块 Phi 比较完整原边签名和安全值域。后续 Phi
+   和异常保存仅在已有支配和循环激活分析证实持有同一次绑定时才借用。
+   异常独立验证仍核对原 Before、handler、来边复制和实际可抛表达式。
+   保留局部变量写入、getter、强制转换、首参 TDZ 和调用接收者。
+4. **所有者。** 正常值简化和分相计划共用 `CoalescePhiEquations`。旧
+   Reference 路线均未能恢复时才尝试对齐，借现有分相 ValueProgram、
+   支配、实际到达边及 `IndexPhasedPhiAliases`。同一不可变图版本、支配
+   生命周期和空迭代器覆盖的核验复用同一对齐根，单独验证可重演该证明。
+   没有改原指令、异常边、原 SSA 图或打印器。
+   [原 Phi 逐边事实](../../../artifacts/decompile/worker-46efcc39-operation-worker-alias-trace/enhanced.log) ·
+   [寄存器反例](../../../tests/integration/operation_worker_phi_snapshots.mjs) ·
+   [独立原语言变体](../../../artifacts/decompile/worker-46efcc39-operation-worker-neighbors/summary.json) ·
+   [分析与反例](../../../tests/unit/analysis/value_phi_test.cc)。
+
 ## Ark async iterator ResumeReturn destination (2026-12-04)
 
 1. **共因。** `stream2lines` 及独立通过同一异步协议的 O2 形态都在执行

@@ -8,6 +8,7 @@
 #include "evaluation_aliases.h"
 #include "evaluation_flow.h"
 #include "tree_checks.h"
+#include <algorithm>
 
 namespace abcd::source {
 inline void RequirePhiCopy(bool condition, PhiCopyError error) { if (!condition) throw error; }
@@ -17,7 +18,8 @@ inline bool ValidPhiDomain(PhiFlow flow, PhiDomain domain) {
 }
 inline bool ValidCatchPhiBindings(PhiFlow flow, CatchPhiBindings bindings) {
   return bindings == CatchPhiBindings::kPreserve ||
-      (flow == PhiFlow::kPhased && bindings == CatchPhiBindings::kReuse);
+      (flow == PhiFlow::kPhased &&
+          (bindings == CatchPhiBindings::kReuse || bindings == CatchPhiBindings::kEquivalent));
 }
 inline PhiCopyError PhiScheduleError(CopyError error) {
   if (error == CopyError::kResourceLimit) return PhiCopyError::kResourceLimit;
@@ -64,30 +66,52 @@ inline EvaluationFlowOrder CheckPhiFlow(const analysis::ValueProgram& graph, Cop
   if (error == analysis::ValueAvailabilityError::kWorkLimit) throw PhiCopyError::kWorkLimit;
   throw PhiCopyError::kFlow;
 }
-inline std::vector<analysis::ValueId> PhiIdentities(const analysis::ValueProgram& graph,
-    CopyBudget& budget, std::span<const ForOfUseDisposition> for_of) {
+struct PhiBindingIdentities {
+  std::vector<analysis::ValueId> canonical;
+  std::vector<std::uint8_t> joined;
+};
+inline PhiBindingIdentities PhiIdentities(const analysis::ValueProgram& graph,
+    CopyBudget& budget, std::span<const ForOfUseDisposition> for_of,
+    CatchPhiBindings catch_bindings, std::span<const analysis::ValueId> checked = {}) {
   // Both flows preserve exact incoming uses. Identity transport adds no
   // mutable phi write; the same SCC equations own its source projection.
   const auto mode = for_of.empty() ? analysis::ValueIdentityMode::kComponents :
       analysis::ValueIdentityMode::kTrivialEquations;
-  auto indexed = analysis::AnalyzeValueIdentities(graph, budget.Remaining(), mode);
-  if (const auto* error = std::get_if<analysis::ValueSimplifyError>(&indexed))
-    throw *error == analysis::ValueSimplifyError::kWorkLimit ? PhiCopyError::kWorkLimit :
-        *error == analysis::ValueSimplifyError::kResourceLimit ? PhiCopyError::kResourceLimit : PhiCopyError::kFlow;
-  auto result = std::get<analysis::ValueIdentities>(std::move(indexed));
-  budget.Admit(result.allocated_bytes,1); budget.Step(result.work);
-  return std::move(result.canonical);
+  const auto check_error = [](analysis::ValueSimplifyError error) {
+    throw error == analysis::ValueSimplifyError::kWorkLimit ? PhiCopyError::kWorkLimit :
+        error == analysis::ValueSimplifyError::kResourceLimit ? PhiCopyError::kResourceLimit : PhiCopyError::kFlow;
+  };
+  PhiBindingIdentities identities;
+  if (checked.empty()) {
+    auto indexed = analysis::AnalyzeValueIdentities(graph, budget.Remaining(), mode);
+    if (const auto* error = std::get_if<analysis::ValueSimplifyError>(&indexed)) check_error(*error);
+    auto& result = std::get<analysis::ValueIdentities>(indexed);
+    budget.Admit(result.allocated_bytes, 1); budget.Step(result.work);
+    identities.canonical = std::move(result.canonical);
+  } else {
+    budget.Reserve(identities.canonical, checked.size()); budget.Step(checked.size());
+    identities.canonical.assign(checked.begin(), checked.end());
+  }
+  if (catch_bindings == CatchPhiBindings::kEquivalent) {
+    budget.Array(identities.joined, graph.values.size());
+    const auto coalesced = analysis::CoalesceValuePhis(graph, identities.canonical,
+        identities.joined, budget.Remaining());
+    if (const auto* error = std::get_if<analysis::ValueSimplifyError>(&coalesced)) check_error(*error);
+    budget.Step(std::get<std::uint64_t>(coalesced));
+  }
+  return identities;
 }
 inline std::vector<std::optional<analysis::ValueId>> PhiIdentityRoots(
     const analysis::ValueProgram& graph, std::span<const analysis::ValueId> identities,
     const analysis::DominatorTree* dominators, CopyBudget& budget,
-    std::span<const ForOfUseDisposition> for_of, bool& has_phi_binding_roots, CatchPhiBindings catch_bindings) {
-  if (!graph.phases.empty() && (!for_of.empty() || catch_bindings == CatchPhiBindings::kReuse)) {
+    std::span<const ForOfUseDisposition> for_of, bool& has_phi_binding_roots, CatchPhiBindings catch_bindings,
+    std::span<const std::uint8_t> joined) {
+  if (!graph.phases.empty() && (!for_of.empty() || catch_bindings != CatchPhiBindings::kPreserve)) {
     RequirePhiCopy(dominators, PhiCopyError::kFlow);
     TreeCheckBudget checked(budget.Remaining());
     try {
       auto roots = IndexPhasedPhiAliases(graph, identities, *dominators, checked, has_phi_binding_roots, for_of,
-          catch_bindings);
+          catch_bindings, joined);
       budget.Step(checked.Work()); budget.Admit(checked.Bytes(), 1);
       return roots;
     } catch (TreeStructureError error) {
@@ -110,14 +134,21 @@ inline void CheckPhiAliasRoots(const analysis::ValueProgram& graph, const PhiCop
     const analysis::DominatorTree* dominators, CopyBudget& budget,
     std::span<const ForOfUseDisposition> for_of,
     std::span<const analysis::ValueId> checked_identities = {}) {
-  const auto computed = checked_identities.empty() ? PhiIdentities(graph, budget, for_of) :
-      std::vector<analysis::ValueId>{};
-  const auto identities = checked_identities.empty() ? std::span(computed) : checked_identities;
+  if (plan.equivalent_bindings) {
+    RequirePhiCopy(plan.catch_bindings == CatchPhiBindings::kEquivalent &&
+        plan.identity_roots.empty(), PhiCopyError::kInput);
+    if (plan.CheckedEquivalentBindings(graph, for_of)) return;
+  }
+  const auto computed = checked_identities.empty() || plan.catch_bindings == CatchPhiBindings::kEquivalent
+      ? PhiIdentities(graph, budget, for_of, plan.catch_bindings, checked_identities)
+      : PhiBindingIdentities{};
+  const auto identities = computed.canonical.empty() ? checked_identities : std::span(computed.canonical);
   bool has_phi_binding_roots = false;
   const auto roots = PhiIdentityRoots(graph, identities, dominators, budget, for_of, has_phi_binding_roots,
-      plan.catch_bindings);
+      plan.catch_bindings, computed.joined);
   budget.Step(roots.size());
-  RequirePhiCopy(roots == plan.identity_roots && has_phi_binding_roots == plan.has_phi_binding_roots,
+  RequirePhiCopy(std::ranges::equal(roots, plan.IdentityRoots()) &&
+      has_phi_binding_roots == plan.has_phi_binding_roots,
       PhiCopyError::kInput);
 }
 // Shared implementation behind explicit normal/phased entry points. The mode
