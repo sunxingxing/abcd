@@ -532,14 +532,22 @@ std::variant<AwaitCatchProof, AwaitCatchFailure> ProveYieldCatchInputs(
 std::variant<AwaitCatchProof, AwaitCatchFailure> ProveYieldCatchInputsWithOriginalGraph(
     const abc::MethodBody& body, std::span<const YieldSite> regions,
     abc::ProfileId profile, std::uint64_t frame_size, abc::CodeOffset completion_handler,
-    const OriginalYieldCatchGraph& original, SemanticBudget budget) {
+    const OriginalYieldCatchGraph& original, SemanticBudget budget,
+    std::optional<abc::CodeOffset> implicit_exit, std::span<const AwaitRegion> awaits) {
   const auto count = body.instructions.size();
   if (original.flow.instructions.size() != count || original.retained.size() != count ||
       original.interior.size() != count) return AwaitCatchFailure{AwaitCatchError::kRegion, {}};
   for (const auto& site : regions) {
-    if (site.origin.execution != YieldExecution::kSynchronous || site.origin.form != YieldForm::kDirect ||
-        site.origin.private_registers) return AwaitCatchFailure{AwaitCatchError::kRegion, site.origin.create};
+    const auto& origin = site.origin;
+    const bool asynchronous = origin.execution == YieldExecution::kAsynchronous;
+    if (origin.form != YieldForm::kDirect || asynchronous != implicit_exit.has_value() ||
+        (asynchronous ? !origin.private_registers || !origin.awaited_rejections :
+                        origin.private_registers.has_value()))
+      return AwaitCatchFailure{AwaitCatchError::kRegion, origin.create};
   }
-  return ProveCatchInputs(body, regions, profile, frame_size, completion_handler, budget, {}, {}, {}, &original);
+  // Only fast-unknown probes borrow this topology. The same path walk
+  // recognizes actual raw reads and never uses an omitted write as a kill.
+  return ProveCatchInputs(body, regions, profile, frame_size, completion_handler,
+      budget, implicit_exit, awaits, {}, &original);
 }
 }  // namespace abcd::analysis

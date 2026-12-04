@@ -4,6 +4,7 @@
 #include "../../../src/source/async_handlers.h"
 #include "../../../src/source/register_copy_facts.h"
 #include "../../../src/analysis/capture_flow.h"
+#include "../../../src/analysis/yield_catch_graph.h"
 #include "../../support/analysis/ssa_fixture.h"
 #include "abcd/analysis/coroutine.h"
 #include "abcd/analysis/exception_dispatch.h"
@@ -588,6 +589,62 @@ void AwaitModeAcrossRawGeneratorEffects() {
     }
   }
 }
+void AsyncYieldCatchPaths() {
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  constexpr auto kThrow = static_cast<std::uint16_t>(Op::kTHROW_PREF_NONE);
+  constexpr auto profile = abc::ProfileId::kDynamic1206;
+  constexpr auto registers = 8u;
+  const abc::RegisterId recycled{3}, mode{4};
+  const abc::CodeOffset suspension{1}, next{3}, caught{4}, sibling{15};
+  const abc::CodeOffset implicit_exit{18}, completion{19};
+  YieldRegion origin{};
+  origin.create = suspension;
+  origin.reject = suspension;
+  origin.continuation = next;
+  origin.result = recycled;
+  origin.resume_mode = mode;
+  origin.execution = YieldExecution::kAsynchronous;
+  origin.awaited_rejections = YieldAwaitRejections{suspension, suspension};
+  origin.private_registers = AsyncYieldRegisters{recycled, mode, recycled, mode, recycled,
+      mode, recycled, mode, recycled, mode};
+  const std::array certificates{YieldSite{suspension, {}, origin}};
+  for (const bool observes_old : {false, true}) {
+    auto body = test::Body({byte(Op::kLDUNDEFINED), static_cast<std::uint8_t>(kThrow),
+        static_cast<std::uint8_t>(kThrow >> 8), byte(Op::kRETURNUNDEFINED),
+        byte(Op::kSTA_V8), 6, byte(Op::kLDTRUE), byte(Op::kJEQZ_IMM8), 8,
+        byte(Op::kLDUNDEFINED), byte(Op::kSTA_V8), 3, byte(Op::kLDA_V8), 3, byte(Op::kRETURN),
+        byte(Op::kLDA_V8), static_cast<std::uint8_t>(observes_old ? recycled.value : 5u),
+        byte(Op::kRETURN), byte(Op::kRETURNUNDEFINED), byte(Op::kRETURNUNDEFINED)});
+    body.tries = {{{1}, 2, 0, 1}};
+    body.handlers = {{{}, caught, implicit_exit.value - caught.value}};
+    test::Check(body.instructions[5].branch_target == sibling);
+    const auto fast = std::get<AwaitCatchFailure>(ProveYieldCatchInputs(body, certificates, profile,
+        registers, completion, {}, implicit_exit));
+    test::Check(fast.observation && fast.observation->handler == caught &&
+        fast.observation->slot == recycled && fast.observation->prefix == CatchInputPrefix::kUnprovedPaths);
+    ExceptionDispatch dispatch;
+    const auto flow = std::get<ExceptionFlow>(BuildCaptureFlow(body, profile, registers, {}, nullptr, &dispatch));
+    std::vector<std::uint8_t> retained(body.instructions.size(), 1), interior(body.instructions.size());
+    const OriginalYieldCatchGraph graph{flow, dispatch, retained, interior};
+    const auto prove = [&] {
+      return ProveYieldCatchInputsWithOriginalGraph(body, certificates, profile, registers, completion,
+          graph, {}, implicit_exit);
+    };
+    const auto result = prove();
+    if (observes_old) {
+      test::Check(std::get<AwaitCatchFailure>(result).observation == fast.observation);
+    } else {
+      test::Check(std::holds_alternative<AwaitCatchProof>(result));
+      // A protocol or omitted store does not execute on every native path.
+      const auto store = std::ranges::lower_bound(body.instructions, abc::CodeOffset{10}, {},
+          &abc::BodyInstruction::offset) - body.instructions.begin();
+      retained[store] = 0;
+      test::Check(std::get<AwaitCatchFailure>(prove()).observation == fast.observation);
+    }
+  }
+}
+
 void RoundTrip(AsyncCompletionFailure error) {
   const auto route=FamilyRouteFailure(FamilyPrepareFailure{FamilyFileFailure{PhasedFileFailure{error}}});
   test::Check(route.async==error.async && route.pc==error.async.location.pc && route.method==error.async.location.method);
@@ -629,6 +686,7 @@ int main() {
     DetachedAwaitRejections(1, 2, route);
   RegisterCopiesAtCatch();
   AwaitModeAcrossRawGeneratorEffects();
+  AsyncYieldCatchPaths();
   for (const auto path : {AsyncCopyPath::kJoin, AsyncCopyPath::kLoop, AsyncCopyPath::kMixedValue,
                          AsyncCopyPath::kThrowBeforeCopy})
     AsyncCopyPaths(path);

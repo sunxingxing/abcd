@@ -5,6 +5,34 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态 ABC `46efcc39` · 复用 yield 的原 Catch 路径（2026-12-04）
+
+- `833676/common.mjs` 的 `834686/stream2lines` 通过原 PC 380 的 yield
+  异常输入。H802 在 PC 818 首次覆盖 v3，沿各原 Before 与 Commit 边均无
+  更早读取。临时样本只将原 PC 806 的 `lda v12` 改为 `lda v3`，仍在
+  PC 380 拒绝。原样本新首拒是 `kProjection` PC 969，普通分支和第二个
+  yield 的 NEXT 同时进入保留的隐式完成续接。
+- `ProveYieldCatchInputsWithOriginalGraph` 从同一编辑布局借用既有
+  `ExceptionFlow` 与 `ExceptionDispatch`。该路径只补快速证明的不确定
+  观察，按原路径的下一次读取、保留覆盖或离开方法判断。移除的覆盖和所有
+  resume 私有提交均不能消除入口值。已认证的两个等待、普通 await、隐式
+  完成端点以及每条异常派发仍各自核对。该路线省去一次同一布局上的派发
+  构建，未新增图或求解，已保留图的生命周期延至 Catch 验证结束。
+- 五项定向 CTest 通过。阶段回归区分先覆盖后读取、另一条分支先读旧值、
+  覆盖被删除；独立的 SDK O0/O2 状态一致，三个已发布方法各 30 条 Ark
+  轨迹仍与同一原体一致。
+- 保留 `48e3bc91c` 的同输入 8 worker 输出作基线。6,015 份已有产物逐字节一致，
+  1,254 条清单中唯有 833676 的失败位置改变。仍有 1,169 完整、4 拒绝、
+  81 仅结构，报告的各阶段调用和验证计数一致。基线、候选 Release
+  SHA-256 前缀为 `86c198c23e904478`、`2b4b80dea3d5a24a`，完整值在对照文件。
+  峰值 RSS 255,819,776 → 250,478,592 字节。两轮存在其他工作负载，墙钟
+  8.850 → 11.120 秒只是单次观测。
+  [真实正反例](../../../artifacts/decompile/worker-46efcc39-common-catch-paths-first/comparison.json) ·
+  [原 H802 路径](../../../artifacts/decompile/main-async-yield-ownership-review/stream-h802-v3.log) ·
+  [8 worker 对照](../../../artifacts/decompile/worker-46efcc39-yield-catch-reuse-whole/comparison.json) ·
+  [正式回归](../../../artifacts/decompile/worker-46efcc39-yield-catch-reuse-tests/ctest.log) ·
+  [通用性复核](shape-restrictions-audit.md#async-yield-catch-paths-2026-12-04)。
+
 ## 仓内动态 ABC `46efcc39` · 同一 yield 的等待归属（2026-12-04）
 
 - `833676/common.mjs` 的 `834686/stream2lines` 两组原等待

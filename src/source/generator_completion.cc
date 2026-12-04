@@ -1459,14 +1459,16 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
       failure = {Error::kKind, Check::kCatchInput, {}};
       // Release SSA before checking catch inputs and reuse its original graph.
       // Delegation has separate private slots and different native routes.
-      if (!asynchronous && original_flow && delegates.empty() && body.handlers.size() > 1 && !result.yields.empty())
+      const auto implicit_exit = asynchronous ? std::optional{code[handler - kAsyncExitSize].offset} : std::nullopt;
+      if (original_flow && delegates.empty() && body.handlers.size() > 1 && !result.yields.empty())
         return analysis::ProveYieldCatchInputsWithOriginalGraph(body, result.yields, profile, frame.registers,
-            code[handler].offset, {*original_flow, original_dispatch, retained, interior}, {bytes});
+            code[handler].offset, {*original_flow, original_dispatch, retained, interior}, {bytes},
+            implicit_exit, await_regions);
       original_flow.reset();
       original_dispatch = {};
       bytes += std::exchange(original_bytes, 0);
       return analysis::ProveYieldCatchInputs(body, result.yields, profile, frame.registers, code[handler].offset, {bytes},
-          asynchronous ? std::optional{code[handler - kAsyncExitSize].offset} : std::nullopt, await_regions);
+          implicit_exit, await_regions);
     }();
     original_flow.reset();
     original_dispatch = {};
