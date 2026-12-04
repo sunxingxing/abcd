@@ -11540,3 +11540,32 @@ TDZ 行为或 marker 在下一次浅帧异常前已经复位。真实样例及
    It does not change default iterator selection.
    [Publication probe](../../../artifacts/decompile/worker-package37-effectful-hosted-event-post-fix/) ·
    [First rejected obligations](../../../artifacts/decompile/worker-package37-effectful-hosted-catch-stage-trace/).
+
+### Ordinary Catch bindings through implicit close (2026-12-04)
+
+1. **Shared obligation.** An implicit iterator close has no source binding for
+   a value it only transports. A retained read must reuse a public value in
+   its original activation. The read at original PC 7412 (working PC 5246)
+   used a close-local Phi with the same identity as a retained Catch Phi.
+   Failure to reuse that storage
+   also prevented the independent snapshot placement for PC 4148.
+2. **Nearby uses.** The same obligation applies to an ordinary Catch and to a
+   Catch nested under another protected region. The stage test varies a
+   direct path, a split path, normal backedges and exceptional re-entry.
+   The existing ordinary-join and iterator snapshot tests still run their
+   own prerequisites. Effectful cleanup and finally re-entry remain separate
+   control obligations.
+3. **Prerequisites and counterexamples.** The existing identity equations,
+   retained root checks and original dominance must agree. Where the Catch
+   can re-execute, the existing activation analysis must establish that the
+   close input belongs to the current activation. A bypass, hidden root,
+   or an unproved activation keeps the old placement. Replay covers up to
+   800 alias sites, including the 200/201 boundary.
+4. **Owner and consumers.** `IndexPhasedPhiAliases` supplies the same root to
+   phi scheduling, evaluation operand resolution and independent verification.
+   The close snapshot pass still owns all original throw copies and physical
+   destinations. No additional topology or solver is introduced. The matching
+   eight-worker export preserves every existing byte. The full record still
+   needs the exact native close action and its retained continuation.
+   [Original sites](../../../artifacts/decompile/worker-package37-close-catch-phi-exact-location/real.log) ·
+   [Stage and parity](../../../artifacts/decompile/worker-package37-catch-phi-anchor-parity/).

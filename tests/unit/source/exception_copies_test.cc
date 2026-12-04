@@ -91,7 +91,7 @@ void FieldStaging() {
     TreeFlow flow;
     flow.expressions = {std::nullopt, value};
     flow.initializers = {std::nullopt, PropertyId{0}};
-    flow.definitions.resize(tree.expressions.size());
+    flow.definitions = OriginalDefinitions<ExprId>(tree.expressions.size());
     std::vector<std::uint8_t> declared{1, 1}, assigned{0, 0};
     TreeCheckBudget budget({});
     CompletionTreeView sequences(tree, CompletionPlan{}, budget);
@@ -108,8 +108,9 @@ void FieldStaging() {
     if (accepted) {
       test::Check(flow.expressions[definition.value] == rhs && flow.staged_values[value.value] == rhs);
       test::Check(flow.copies[0].embedded_stage == !prefix && flow.copies[0].stage_after_operands == !prefix);
-      test::Check(flow.definitions[stage.value] &&
-          std::get<OpId>(std::get<OriginalSavedDefinition>(flow.definitions[stage.value]->origin).placement) == entry);
+      const auto* saved = flow.definitions.Find(stage);
+      test::Check(saved &&
+          std::get<OpId>(std::get<OriginalSavedDefinition>(saved->origin).placement) == entry);
     }
   }
 }
@@ -253,6 +254,7 @@ void NativePhiAliasActivation() {
     // A bypass fails availability, and a re-entry needs activation evidence.
     graph.phases[anchor.value].phase = ExceptionPhase::kCatch;
     graph.edges[0].kind = FlowEdgeKind::kException;
+    uses[0].protocol.reset();
     for (const auto phase : {ExceptionPhase::kBefore, ExceptionPhase::kCatch}) {
       graph.phases[caught.value].phase = phase;
       graph.edges[catch_edge].kind = phase == ExceptionPhase::kCatch ?
@@ -263,6 +265,16 @@ void NativePhiAliasActivation() {
       test::Check(has_binding_roots == (flow == Flow::kSingle));
       if (has_binding_roots) test::Check(from_catch.size() == graph.values.size() && from_catch[alias.value] == root);
       else test::Check(from_catch.empty());
+
+      // The original Catch retains the storage for both ordinary reads and
+      // those reached through its iterator's implicit close.
+      TreeCheckBudget close_catch_budget({});
+      const auto close_from_catch = IndexPhasedPhiAliases(graph, identities, order,
+          close_catch_budget, has_binding_roots, uses);
+      test::Check(has_binding_roots == (flow == Flow::kSingle));
+      if (has_binding_roots)
+        test::Check(close_from_catch.size() == graph.values.size() && close_from_catch[alias.value] == root);
+      else test::Check(close_from_catch.empty());
     }
   }
 }
@@ -407,8 +419,9 @@ void CatchSnapshotsFromMixedPhi() {
     else test::Check(snapshots.values.empty());
   }
 }
+enum class PhiBindingPath { kNative, kCatch, kCatchToClose };
 std::uint64_t NativePhiAliasChain(std::uint32_t length, bool bypass, bool catch_entry,
-    bool catch_source = false) {
+    PhiBindingPath path = PhiBindingPath::kNative) {
   constexpr WorkBlockId entry{0}, anchor{1};
   constexpr ValueId initial{0}, next{1}, root{2};
   const WorkBlockId last{length+1};
@@ -418,6 +431,7 @@ std::uint64_t NativePhiAliasChain(std::uint32_t length, bool bypass, bool catch_
   graph.values = {{EntryDefinition{ParameterEntry{0}}, ValueKinds::Language(), {}},
       {EntryDefinition{ParameterEntry{1}}, ValueKinds::Language(), {}},
       {PhiDefinition{anchor}, ValueKinds::Language(), {}}};
+  const bool catch_source = path != PhiBindingPath::kNative;
   if (catch_source) graph.phases[anchor.value].phase = ExceptionPhase::kCatch;
   graph.edges.push_back({entry, anchor, catch_source ? FlowEdgeKind::kException : FlowEdgeKind::kFallthrough, 0});
   Append(graph, {root, OperandRole::kPhiInput, ReadPurpose::kOperand, initial, IncomingKey{EdgeId{0}}});
@@ -439,13 +453,13 @@ std::uint64_t NativePhiAliasChain(std::uint32_t length, bool bypass, bool catch_
   // the chain have one root. With a bypass, dominance must still refuse reuse.
   const auto identities = std::get<ValueIdentities>(AnalyzeValueIdentities(graph)).canonical;
   test::Check(identities[root.value] == root && identities.back() == root);
-  std::vector<ForOfUseDisposition> uses(catch_source ? 0 : graph.uses.size());
+  std::vector<ForOfUseDisposition> uses(path == PhiBindingPath::kCatch ? 0 : graph.uses.size());
   for (std::size_t i = 0; i < uses.size(); ++i)
     uses[i].implicit_close = std::get<ValueId>(graph.uses[i].owner) != root;
   TreeCheckBudget budget({});
   bool has_binding_roots = false;
   const auto aliases = IndexPhasedPhiAliases(graph, identities, order, budget, has_binding_roots, uses,
-      catch_source ? CatchPhiBindings::kReuse : CatchPhiBindings::kPreserve);
+      path == PhiBindingPath::kCatch ? CatchPhiBindings::kReuse : CatchPhiBindings::kPreserve);
   test::Check(has_binding_roots == !bypass);
   if (bypass) test::Check(aliases.empty());
   else {
@@ -453,6 +467,22 @@ std::uint64_t NativePhiAliasChain(std::uint32_t length, bool bypass, bool catch_
     for (std::size_t v = root.value+1; v < aliases.size(); ++v) test::Check(aliases[v] == root);
   }
   return budget.Work();
+}
+void NativePhiAliases() {
+  NativePhiAliasActivation();
+  NativePhiAliasChain(3, true, true);
+  NativePhiAliasChain(3, true, true, PhiBindingPath::kCatch);
+  NativePhiAliasChain(3, false, true, PhiBindingPath::kCatch);
+  NativePhiAliasChain(3, true, true, PhiBindingPath::kCatchToClose);
+  std::uint64_t previous_activation = 0, previous_catch_activation = 0;
+  for (const auto length : {200U, 201U, 400U, 800U}) {
+    const auto work = NativePhiAliasChain(length, false, true);
+    if (previous_activation) test::Check(work < previous_activation * 3);
+    previous_activation = work;
+    const auto catch_work = NativePhiAliasChain(length, false, true, PhiBindingPath::kCatchToClose);
+    if (previous_catch_activation) test::Check(catch_work < previous_catch_activation * 3);
+    previous_catch_activation = catch_work;
+  }
 }
 ValueProgram ReadAndCatch(std::uint32_t count) {
   ValueProgram graph;
@@ -1338,6 +1368,7 @@ int main(int argc, char** argv) {
   }
   if (argc == 2 && std::string_view(argv[1]) == "--private-iterator-alias") {
     PrivateIteratorAliasThroughPhi();
+    NativePhiAliases();
     return 0;
   }
   const bool emit = argc == 2 && std::string_view(argv[1]) == "--emit";
@@ -1355,7 +1386,7 @@ int main(int argc, char** argv) {
   FieldStaging();
   ProjectedLoopCopies();
   CatchCarriesCurrentLoopValue();
-  NativePhiAliasActivation();
+  NativePhiAliases();
   CatchSnapshotsFromMixedPhi();
   SnapshotVersions(2, true, false);
   SnapshotVersions(2, false, true);
@@ -1364,15 +1395,6 @@ int main(int argc, char** argv) {
     const auto work = SnapshotVersions(length, false, false);
     if (previous_version) test::Check(work < previous_version * 3);
     previous_version = work;
-  }
-  NativePhiAliasChain(3, true, true);
-  NativePhiAliasChain(3, true, true, true);
-  NativePhiAliasChain(3, false, true, true);
-  std::uint64_t previous_activation = 0;
-  for (const auto length : {200U, 201U, 400U, 800U}) {
-    const auto work = NativePhiAliasChain(length, false, true);
-    if (previous_activation) test::Check(work < previous_activation * 3);
-    previous_activation = work;
   }
   std::uint64_t prior = 0;
   for (const std::uint32_t count : {0U, 1U, 200U, 201U, 400U, 800U}) {

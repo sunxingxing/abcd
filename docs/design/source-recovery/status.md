@@ -5,6 +5,27 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态 ABC `3c6b0f57` · 隐式关闭复用原 Catch 绑定（2026-12-04）
+
+- `1249225/downloadResource` 的默认导出仍停在关闭续接的控制归属。在保留原
+  续接的隔离试验中，原 PC 7412（工作 PC 5246）的普通复制读到隐式关闭区
+  的 Phi，原 Catch 已经持有同一值。旧别名规则漏掉这个方向，导致关闭暂存
+  退回普通复制，原 PC 4148 的保存表达式没有源码所有者。复用已有 Phi 身份、支配和当前激活
+  检查后，隔离试验通过该所有权检查，下一项仍是原关闭动作到保留续接的绑定。
+- 阶段回归检查普通 Catch 与嵌套 Catch 下的关闭输入，包括直接边、拆边、
+  可绕过绑定的边、未证明当前激活的回边及 Catch 再入。已有循环激活分析
+  同样验证 200、201、400 和 800 节点的复制链。
+- Release 15 项定向 CTest 中 13 项通过。原 `exception_copies_test` 的等量
+  配额断言和 `tree_edge_scratch_test` 的暂存释放断言在精确基线与候选上均失败。
+  本次新增正例在同一测试文件链接旧实现时失败，链接候选时通过。
+- 对照 `a1b4831e9`，Release 实际 8 worker 导出保留 4,239 条记录的状态和
+  20,983 份文件的字节，记录中的构图与求解调用数一致。峰值 RSS
+  500,875,264 → 476,774,400 字节，单次导出墙钟 33.71 → 27.89 秒。
+  [真实值与原 Catch](../../../artifacts/decompile/worker-package37-close-rethrow-public-root/diagnostic.log) ·
+  [原位置与下一义务](../../../artifacts/decompile/worker-package37-close-catch-phi-exact-location/real.log) ·
+  [八 worker 对照](../../../artifacts/decompile/worker-package37-catch-phi-anchor-parity/comparison.json) ·
+  [通用性审计](shape-restrictions-audit.md#ordinary-catch-bindings-through-implicit-close-2026-12-04)。
+
 ## 仓内动态 ABC `46efcc39` · 复用异步状态复制证明（2026-12-04）
 
 - `833676/common.mjs` 的 `834686/stream2lines` 仍拒绝。首因由

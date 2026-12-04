@@ -519,10 +519,12 @@ std::vector<std::optional<analysis::ValueId>> IndexPhasedPhiAliases(const analys
     const bool source_catch = graph.phases[source->block.value].phase == ExceptionPhase::kCatch;
     const bool target_catch = graph.phases[phi->block.value].phase == ExceptionPhase::kCatch;
     const bool in_close = !native.empty() && native[i].close;
-    // A join, including a nested catch entry, can reuse an established catch
-    // binding. Native close still owns its input copies and has no source slot.
+    // Native close owns its input copies and has no source slot. Its phi may
+    // read an existing ordinary phi, including one in a Catch, when the
+    // original value is available in the same activation. Ordinary joins
+    // keep their separate saved-Catch binding policy.
     const bool catch_binding = catch_bindings == CatchPhiBindings::kReuse && source_catch && !in_close;
-    const bool native_binding = !source_catch && !for_of.empty() && (target_catch || in_close);
+    const bool native_binding = !for_of.empty() && (in_close || (!source_catch && target_catch));
     if ((!catch_binding && !native_binding) ||
         (!native.empty() && (native[i].protocol || native[root.value].close || native[root.value].protocol)) ||
         !ValueAvailableAt(graph, dominators, root, phi->block, 0)) continue;
