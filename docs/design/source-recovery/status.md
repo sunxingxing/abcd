@@ -74,6 +74,29 @@
   [整包对照](../../../artifacts/decompile/worker-package37-closed-return-whole/compare.json) ·
   [通用性检查](shape-restrictions-audit.md#terminal-return-with-an-already-closed-iterator-2026-12-04)。
 
+- SDK 回编译补验覆盖 `terminal_close_return` 的 `for`、`while` 两种 async 路径。
+  两份发布文本在 Node 各 140 条轨迹均与原源码一致。验证副本只调整 SDK 不接受的
+  同名字符串导出别名。O0 发布文本回编两档后，Ark Previewer 各 140 条与原始
+  编译轨迹一致。O2 发布文本回编两档均有 40 条差异，原始 `continue` 的目标是
+  外层 `for…of`，SDK 却提前关闭迭代器，并重复执行关闭。脱离反编译器的最小源码
+  在同步与 async、SDK O0 与 O2 四种组合均复现。
+  此夹具的内层循环处于外层迭代末尾，试验副本将四处已核对的外层 `continue`
+  改为退出内层循环，Ark 两档和 Node 各 140 条都恢复一致。内层循环之后增加
+  可观察调用的反例说明转换必须先证明下一控制事件、作用域及清理等价。
+  [SDK 往返](../../../artifacts/decompile/main-async-close-review/retained-compare.log) ·
+  [独立复现](../../../artifacts/decompile/main-async-close-review/labeled-continue-compare.log) ·
+  [试验副本](../../../artifacts/decompile/main-async-close-review/structured-counterfactual.log) ·
+  [尾部副作用反例](../../../artifacts/decompile/main-async-close-review/tail-effect-counterexample.log)。
+- `downloadResource` 的后续阻塞仍在 PC 4308。Try5 的同一 Catch 在打开迭代器的 17 条
+  原入边和已经关闭的 9 条原入边上读到不同 guard，真实终端路径需要保留原处理器、关闭
+  状态和清理的异常目标。终端 Catch 与可继续的 Catch 两份 async 夹具各档合计 210 条，
+  SDK O0/O2 彼此一致，分别有 56 条与 Node 执行原源码不同。手工显式协议在 Node
+  各 210 条与 SDK 逐条一致，覆盖 getter 抛错、await 拒绝、清理重入和 `next` 抛错。
+  生产稿仍需从已有完成端口和异常控制事实导出同一轨迹。
+  [原入边](../../../artifacts/decompile/worker-package37-effectful-cleanup-all-guard-ssa/guard-trace.log) ·
+  [SDK 与 Node](../../../artifacts/decompile/main-async-close-review/compare.log) ·
+  [显式协议对照](../../../artifacts/decompile/worker-package37-effectful-cleanup-explicit-async/differences.json)。
+
 ## 仓内动态 ABC `46efcc39` · 捕获函数异常后的词法读取（2026-12-04）
 
 - `437873/CloneRecoverBase.mjs` 保持拒绝。`03117d612` 上，正式和草稿记录
