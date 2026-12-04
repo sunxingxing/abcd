@@ -5,6 +5,43 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态 ABC `46efcc39` · 复用异步状态复制证明（2026-12-04）
+
+- `833676/common.mjs` 的 `834686/stream2lines` 仍拒绝。首因由
+  `kResumePrefix` 原 PC 12 推进至 `kProjection` 原 PC 380。
+  普通 async 已有的状态来源证明现在借用原始 `ExceptionFlow` 和
+  `ExceptionSsa`，按 Before、Commit、Catch 的真实相位读取站点，
+  复用同一套 Phi、复制和操作数改写。已成功的旧布局直接返回。
+  初次恢复或完成 catch 拒绝并发现状态运输时，才计算原证明。
+- 实际方法只构一次原始相位图和 SSA。既有重映射将 555 条原指令中的
+  189 条经证明的状态运输剥离，重映射四组 try 和 catch，沿用原有正常、
+  恢复和异常路径。PC 384、386、552、554、875 的语言快照均保留。
+  错误外层来边的混合状态使证明拒绝，误把迭代器用作状态的操作数保持
+  原槽，仍归实际 await 协议验证。整体源码继续要求独立的生成器完成、
+  异常输入和源树证明。
+- 五组独立 API 18 的 O2 try、catch、finally 形态由拒绝转完整，各 O0
+  保留。正式测试新增 270 条 Node 行为对照，并拒绝混合 catch 状态和
+  源码调用观察私有状态的两份等长改写。独立追加 400 条入队及失败轨迹
+  一致，24 条普通调用的原 PC 均对应发布源码中的实际调用。
+- 连续运行相同样本的实际 8 worker，6,015 份非 manifest 产物字节相同，
+  仅 833676 的首失败诊断改变。全部已报告的构图、求解与校验次数一致。
+  基线 `e777d5c7b` 封存二进制 SHA-256
+  `0d3f66bd0317191c2d4efaee250b8cc8a0ba958a473e657acb2a5a04f65af71f`，
+  候选 SHA-256 `e226e7bde0c59a367e6c7d3bb5011e599baea0f66de3555721ae3cb6bb517742`。
+  峰值 RSS 245,137,408 → 239,534,080 字节。墙钟 11.818 → 11.548 秒，
+  两侧均有并发编译，不能据此比较耗时。普通 async 的失败与状态复制
+  单测，以及此前和新增的五项生成器源码套件均通过。
+- 真实方法下一步需核对未剥离的异常语言快照与 await 的 native Before；
+  `stream2lines` 的迭代器关闭和注入 return 语义仍需原完成规则。
+  [状态剥离与缺口](../../../artifacts/decompile/worker-46efcc39-common-state-reuse-proof/) ·
+  [等价 O0/O2](../../../artifacts/decompile/worker-46efcc39-common-state-neighbors/summary.json) ·
+  [行为](../../../artifacts/decompile/main-async-origin-reuse-review/behavior/summary.json) ·
+  [原 PC](../../../artifacts/decompile/main-async-origin-reuse-review/behavior/original-positions.json) ·
+  [活快照](../../../artifacts/decompile/main-async-origin-reuse-review/snapshot-uses.log) ·
+  [整包与计数](../../../artifacts/decompile/worker-46efcc39-common-state-reuse-whole/whole-compare.json) ·
+  [正式回归](../../../artifacts/decompile/worker-46efcc39-common-state-reuse-regressions/results.json) ·
+  [通用性复核](shape-restrictions-audit.md#shared-async-state-transport-2026-12-04)。
+
 ## 仓内动态 ABC `46efcc39` · 观察异步生成器的原始状态（2026-12-04）
 
 - `833676/common.mjs` 的 `834686/stream2lines` 仍在原 PC 12 拒绝。

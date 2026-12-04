@@ -19,7 +19,9 @@
 #include "abcd/analysis/lexical.h"
 #include "abcd/analysis/transparent_rethrow.h"
 #include "async_handlers.h"
+#include "coroutine_layout.h"
 #include "generator_async_yield.h"
+#include "register_copy_facts.h"
 #include "../analysis/capture_flow.h"
 #include "../analysis/yield_catch_graph.h"
 #include "abcd/analysis/exception_ssa.h"
@@ -322,11 +324,11 @@ void ProjectNextTransfer(abc::DecodedInstruction& instruction) {
 struct YieldProtocol { std::size_t prefix, suspend; ResumeRegion resume; };
 analysis::ExceptionFlow ReadOriginalFlow(const abc::MethodBody& body, const abc::FrameLayout& frame,
     abc::ProfileId profile, std::size_t bytes, GeneratorCompletionFailure& failure,
-    analysis::ExceptionDispatch& dispatch) {
+    analysis::ExceptionDispatch* dispatch) {
   using namespace analysis;
   // Original register/suspend correspondence also needs private operands
   // and their throw edges. Binding those names remains a separate source gate.
-  auto built = BuildCaptureFlow(body, profile, frame.registers, {bytes}, &frame, &dispatch,
+  auto built = BuildCaptureFlow(body, profile, frame.registers, {bytes}, &frame, dispatch,
       PrivateNameUse::kObserve);
   if (const auto* error = std::get_if<SemanticFailure>(&built)) {
     failure.pc = error->pc;
@@ -342,19 +344,12 @@ analysis::ExceptionFlow ReadOriginalFlow(const abc::MethodBody& body, const abc:
   Require(flow != nullptr);
   return std::move(*flow);
 }
-// Extended dispatch erases real raw definitions. The shared original graph
-// and exception SSA prove provenance before publishing the source body.
-void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& frame,
-    const analysis::ExceptionFlow& original, std::size_t state_store, const YieldProtocol& entry,
-    std::span<const YieldProtocol> yields, std::span<const GeneratorDelegate> delegates,
-    std::span<const std::uint8_t> retained, std::span<const ProtocolPart> protocol,
-    std::size_t bytes, GeneratorCompletionFailure& failure) {
+analysis::ExceptionSsa ReadOriginalRegisters(const analysis::ExceptionFlow& flow,
+    const abc::FrameLayout& frame, std::size_t bytes) {
   using namespace analysis;
-  failure = {Error::kKind, Check::kOriginalRegisters, entry.resume.origin.suspend};
-  const auto* flow = &original;
   IdfQuota quota{kDefaultSemanticWork};
-  const auto renamed = ExceptionSsa::Build(*flow, frame.registers, quota, {bytes});
-  const auto* ssa = std::get_if<ExceptionSsa>(&renamed);
+  auto renamed = ExceptionSsa::Build(flow, frame.registers, quota, {bytes});
+  auto* ssa = std::get_if<ExceptionSsa>(&renamed);
   if (!ssa) {
     std::visit([](const auto& error) {
       using T = std::decay_t<decltype(error)>;
@@ -369,6 +364,21 @@ void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& 
     }, renamed);
     Require(false);
   }
+  return std::move(*ssa);
+}
+
+// Extended dispatch erases real raw definitions. The shared original graph
+// and exception SSA prove provenance before publishing the source body.
+void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& frame,
+    const analysis::ExceptionFlow& original, std::size_t state_store, const YieldProtocol& entry,
+    std::span<const YieldProtocol> yields, std::span<const GeneratorDelegate> delegates,
+    std::span<const std::uint8_t> retained, std::span<const ProtocolPart> protocol,
+    std::size_t bytes, GeneratorCompletionFailure& failure) {
+  using namespace analysis;
+  failure = {Error::kKind, Check::kOriginalRegisters, entry.resume.origin.suspend};
+  const auto* flow = &original;
+  const auto renamed = ReadOriginalRegisters(*flow, frame, bytes);
+  const auto* ssa = &renamed;
   if (ssa->AllocatedBytes() > bytes) throw Error::kResourceLimit;
   bytes -= ssa->AllocatedBytes();
   const auto values = ssa->Values();
@@ -695,7 +705,7 @@ bool HasRawGeneratorCreation(const abc::MethodBody& body) {
     return Op(site, Opcode::kCREATEGENERATOROBJ_V8);
   });
 }
-std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> NormalizeGenerator(
+static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> NormalizeGeneratorLayout(
     const abc::MethodBody& body, const abc::FrameLayout& frame,
     abc::ProfileId profile, ResourceFailureScope resources, std::size_t bytes, const GeneratorNames* names,
     GeneratorExecution execution, GeneratorEntry entry) {
@@ -1148,7 +1158,7 @@ std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> Norm
     const auto original = [&]() -> const analysis::ExceptionFlow& {
       if (!original_flow) {
         const auto available = bytes;
-        original_flow.emplace(ReadOriginalFlow(body, frame, profile, bytes, failure, original_dispatch));
+        original_flow.emplace(ReadOriginalFlow(body, frame, profile, bytes, failure, &original_dispatch));
         storage(original_flow->allocated_bytes, 1);
         storage(original_dispatch.spans.capacity(), sizeof(analysis::DispatchSpan));
         original_bytes = available - bytes;
@@ -1452,5 +1462,98 @@ std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> Norm
   } catch (Error error) { failure.kind = error; return failure;
   } catch (const std::bad_alloc&) { failure.kind = Error::kResourceLimit; return failure;
   } catch (const std::length_error&) { failure.kind = Error::kResourceLimit; return failure; }
+}
+
+std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> NormalizeGenerator(
+    const abc::MethodBody& body, const abc::FrameLayout& frame, abc::ProfileId profile,
+    ResourceFailureScope resources, std::size_t bytes, const GeneratorNames* names,
+    GeneratorExecution execution, GeneratorEntry entry) {
+  auto first = NormalizeGeneratorLayout(body, frame, profile, resources, bytes, names, execution, entry);
+  const auto* failed = std::get_if<GeneratorCompletionFailure>(&first);
+  if (execution != GeneratorExecution::kAsynchronous || !failed || failed->kind != Error::kKind ||
+      (failed->cause != Check::kResumePrefix && failed->cause != Check::kCompletionCatch)) return first;
+  const auto& code = body.instructions;
+  const auto create = std::ranges::find_if(code, [](const auto& site) {
+    return Op(site, Opcode::kCREATEASYNCGENERATOROBJ_V8);
+  });
+  if (create == code.end() || create + 1 == code.end() || !Op(*(create + 1), Opcode::kSTA_V8))
+    return first;
+  const auto enter = static_cast<std::size_t>(create - code.begin());
+  GeneratorCompletionFailure proof_failure{Error::kKind, Check::kOriginalRegisters, create->offset};
+  try {
+    const auto state = Reg(*(create + 1));
+    // Established source layouts already returned above. An original pure
+    // transport of the state triggers the shared sparse raw-SSA proof.
+    if (!std::ranges::any_of(std::span(code).subspan(enter + 2), [&](const auto& site) {
+          MethodTiming::Poll();
+          const auto lifted = analysis::LiftScalarInstruction(site.decoded, frame.registers);
+          const auto* assignment = std::get_if<analysis::ScalarAssignment>(&lifted);
+          const auto* source = assignment ? std::get_if<analysis::ScalarValue>(&assignment->expression) : nullptr;
+          const auto* slot = source ? std::get_if<abc::RegisterId>(source) : nullptr;
+          return slot && *slot == state &&
+              std::holds_alternative<abc::RegisterId>(assignment->destination);
+        })) return first;
+    const auto compacted = [&]() -> std::optional<CoroutineLayout> {
+      const auto copies = [&] {
+        const auto original = ReadOriginalFlow(body, frame, profile, bytes, proof_failure, nullptr);
+        if (original.allocated_bytes > bytes) throw Error::kResourceLimit;
+        const auto ssa = ReadOriginalRegisters(original, frame, bytes - original.allocated_bytes);
+        if (ssa.AllocatedBytes() > bytes - original.allocated_bytes) throw Error::kResourceLimit;
+        return ProveAsyncStateCopies(body, frame, enter, state, original, ssa,
+            bytes - original.allocated_bytes - ssa.AllocatedBytes());
+      }();
+      return copies ? RewriteStateCopies(body, profile, *copies) : std::nullopt;
+    }();
+    if (!compacted) return first;
+    auto available = bytes;
+    const auto keep = [&](std::size_t capacity, std::size_t element) {
+      if (capacity > available / element) throw Error::kResourceLimit;
+      available -= capacity * element;
+    };
+    keep(compacted->body.instructions.capacity(), sizeof(abc::BodyInstruction));
+    keep(compacted->body.tries.capacity(), sizeof(abc::TryRegion));
+    keep(compacted->body.handlers.capacity(), sizeof(abc::CatchHandler));
+    keep(compacted->original.capacity(), sizeof(abc::CodeOffset));
+    auto result = NormalizeGeneratorLayout(compacted->body, frame, profile, resources, available, names, execution, entry);
+    const auto original = [&](abc::CodeOffset pc) { return compacted->Original(pc); };
+    if (auto* failure = std::get_if<GeneratorCompletionFailure>(&result)) {
+      if (failure->pc) failure->pc = original(*failure->pc);
+      return result;
+    }
+    if (auto* normalized = std::get_if<GeneratorBody>(&result)) {
+      normalized->creation = original(normalized->creation);
+      for (auto& pc : normalized->source_pcs) pc = original(pc);
+      for (auto& site : normalized->awaits) {
+        auto& origin = site.origin;
+        for (auto* pc : {&origin.await, &origin.suspend, &origin.resume, &origin.result_store,
+            &origin.mode, &origin.mode_store, &origin.branch, &origin.reject, &origin.continuation})
+          *pc = original(*pc);
+        if (origin.instructions)
+          for (auto& pc : *origin.instructions) pc = original(pc);
+      }
+      for (auto& site : normalized->yields) {
+        auto& origin = site.origin;
+        for (auto* pc : {&origin.create, &origin.suspend, &origin.resume, &origin.result_store,
+            &origin.mode, &origin.mode_store, &origin.continuation, &origin.branch, &origin.reject})
+          *pc = original(*pc);
+        if (auto& route = origin.return_route) {
+          route->branch = original(route->branch);
+          route->cleanup = original(route->cleanup);
+          route->payload = original(route->payload);
+          if (route->completion) route->completion = original(*route->completion);
+        }
+        if (auto& rejection = origin.awaited_rejections) {
+          rejection->value = original(rejection->value);
+          rejection->returned = original(rejection->returned);
+        }
+      }
+    }
+    return result;
+  } catch (Error error) {
+    if (error != Error::kResourceLimit) return first;
+    proof_failure.kind = error;
+  } catch (const std::bad_alloc&) { proof_failure.kind = Error::kResourceLimit; }
+  catch (const std::length_error&) { proof_failure.kind = Error::kResourceLimit; }
+  return proof_failure;
 }
 }  // namespace abcd::source
