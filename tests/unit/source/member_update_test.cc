@@ -303,6 +303,15 @@ void Run(unsigned count, bool postfix = false, bool computed = false,
             corridor.phase_compositions.clear();
             Check(std::holds_alternative<PhaseEvaluationCost>(
                 VerifyPhaseExpressionForest(graph, corridor, {})));
+            Check(plan.literal_fields.objects.empty() && plan.literal_fields.members.empty());
+            auto malformed_fields = plan;
+            malformed_fields.literal_fields.members.emplace_back();
+            Check(std::get<EvaluationFailure>(
+                VerifyPhaseExpressions(graph, malformed_fields, {})) == EvaluationError::kOwnership);
+            Check(std::get<EvaluationFailure>(
+                VerifyPhaseExpressionForest(graph, malformed_fields, {})) == EvaluationError::kOwnership);
+            Check(std::get<EvaluationFailure>(
+                VerifyPhasedEvaluationPlan(graph, malformed_fields)) == EvaluationError::kOwnership);
             Check(!certificate.inputs.empty());
             const auto& first = certificate.inputs.front();
             corridor.operations[first.producer.value].consumer =

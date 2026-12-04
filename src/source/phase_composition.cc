@@ -64,7 +64,7 @@ std::size_t Storage(const std::vector<T>& values) {
 class Composition {
  public:
   Composition(const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget, bool checked = false, bool transitive = false, const ExceptionResultStages* normal = nullptr,
-      bool propose_native_fields = false)
+      bool propose_native_fields = false, bool checked_staged_arguments = false)
       : graph_(graph), plan_(plan), budget_(budget), phase_budget_(budget.Remaining()),
         corridors_(normal ? PhaseCorridors(graph, plan, phase_budget_, *normal, normal->entry,
             PhaseLiteralIntervals::kInclude, checked ? CheckedReadFusion::kCompose : CheckedReadFusion::kStandalone) :
@@ -85,10 +85,10 @@ class Composition {
       // The transitive pass repairs a retained member Reference across a
       // complete argument tree. The initial pass keeps its original schedule
       // for independent construction expressions.
-      // A checked operand tree may consume independently proved native
-      // literals. Its replay must not depend on the staged forest that will
-      // in turn consume this checked tree.
-      const auto domain = checked ? LiteralReferenceDomain::kNativeExpressions :
+      // Checked composition borrows a staged argument only after that
+      // construction was published independently through its eager owner.
+      const auto domain = checked ? (checked_staged_arguments ?
+          LiteralReferenceDomain::kNativeWithStagedArguments : LiteralReferenceDomain::kNativeExpressions) :
           transitive ? LiteralReferenceDomain::kEagerArguments : LiteralReferenceDomain::kMemberCalls;
       literal_atoms_ = IndexLiteralReferences(graph, plan, budget, &literal_members_, domain);
     }
@@ -1619,32 +1619,109 @@ void ComposeNativeLiteralFields(const ValueProgram& graph, EvaluationPlan& plan,
   }
 }
 static bool ComposeCheckedPass(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
-    bool transitive, bool replay_references = false);
+    bool transitive, bool replay_references = false, bool checked_staged_arguments = false);
+
+// Demand for a checked staged argument follows only already published eager
+// ownership. A guarded read in another expression cannot trigger this pass.
+static std::optional<OpId> PublishedEagerOwner(const ValueProgram& graph,
+    const EvaluationPlan& plan, OpId producer, bool argument = false) {
+  const auto placement = BeforeResultComposition(plan, producer.value);
+  if (placement.kind != EvaluationKind::kInline || !placement.consumer ||
+      placement.consumer->value >= graph.uses.size()) return {};
+  const auto input = *placement.consumer;
+  const auto& occurrence = graph.uses[input.value];
+  const auto* owner = std::get_if<OpId>(&occurrence.owner);
+  if (!owner || occurrence.life != ValueLife::kLive ||
+      (argument && occurrence.role != OperandRole::kArgument) ||
+      EvaluationProducer(graph, plan, input) != producer) return {};
+  const auto shape = DescribeEvaluation(graph.ops[owner->value].operation);
+  if (!shape || shape->inputs != InputEvaluation::kEager ||
+      shape->NeedsSnapshot(plan, *owner, occurrence.role)) return {};
+  return *owner;
+}
+static bool HasGuardedCallInput(const ValueProgram& graph, const EvaluationPlan& plan,
+    OpId call, TreeCheckBudget& budget) {
+  const auto guarded = [&](UseId use) {
+    budget.Step();
+    const auto producer = EvaluationProducer(graph, plan, use);
+    return producer && GuardedInput(plan, *producer);
+  };
+  const auto member = MemberProperty(graph, plan, call);
+  if (!member) return false;
+  if (guarded(graph.ops[member->value].first_use)) return true;
+  const auto& op = graph.ops[call.value];
+  for (std::uint32_t i = 0; i < op.use_count; ++i) {
+    budget.Step();
+    const UseId input{op.first_use.value + i};
+    if (graph.uses[input.value].role == OperandRole::kArgument && guarded(input)) return true;
+  }
+  return false;
+}
+template<class Accept>
+static bool PublishedCheckedLiteralReference(const ValueProgram& graph, const EvaluationPlan& plan,
+    TreeCheckBudget& budget, Accept accept) {
+  if (plan.logical_objects.empty() || !plan.literals || plan.guarded_reads.empty()) return false;
+  const auto before = budget.ActiveBytes();
+  const auto found = [&] {
+    enum class Visit : std::uint8_t { kUnseen, kNoGuardedInput, kSearched };
+    std::vector<Visit> visited;
+    for (const auto& object : plan.literals->objects) {
+      budget.Step();
+      if (object.form != LiteralForm::kStatements || !plan.logical_objects[object.allocation.value]) continue;
+      auto owner = PublishedEagerOwner(graph, plan, object.allocation, true);
+      if (!owner) continue;
+      if (visited.empty()) budget.Array(visited, graph.ops.size());
+      if (visited[owner->value] != Visit::kUnseen) continue;
+      if (!HasGuardedCallInput(graph, plan, *owner, budget)) {
+        visited[owner->value] = Visit::kNoGuardedInput;
+        continue;
+      }
+      // Each original call's guard census and shared enclosing expression
+      // are examined once, including a call with many literal arguments.
+      while (owner && visited[owner->value] != Visit::kSearched) {
+        budget.Step();
+        visited[owner->value] = Visit::kSearched;
+        if (accept(*owner)) return true;
+        owner = PublishedEagerOwner(graph, plan, *owner);
+      }
+    }
+    return false;
+  }();
+  budget.Release(budget.ActiveBytes() - before);
+  return found;
+}
 bool ComposeNestedPhaseReferences(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
     bool checked_operand) {
   // A nested call kept as a predicate prefix is just as much an operand of
   // the enclosing expression as an inline call. Replay its sealed interval.
-  if (plan.phase_selection_placement == PhaseSelectionPlacement::kStatements ||
-      !std::any_of(plan.phase_selections.begin(), plan.phase_selections.end(), [&](const auto& selection) {
+  if (plan.phase_selection_placement == PhaseSelectionPlacement::kStatements) return false;
+  const bool selected_reference = std::any_of(plan.phase_selections.begin(), plan.phase_selections.end(),
+      [&](const auto& selection) {
         budget.Step();
         const auto* reference = std::get_if<PhaseCallReference>(&selection.owner);
         return reference && (BeforeLogicalFusion(graph, plan, reference->call.value).kind == EvaluationKind::kInline ||
             plan.phase_prefixes[reference->call.value]);
-      }) || !HasUnmetReference(graph, plan, budget, plan.guarded_reads.empty() ? nullptr : &checked_operand)) return false;
+      });
+  const bool checked_literal = PublishedCheckedLiteralReference(graph, plan, budget, [&](OpId call) {
+    const auto property = MemberProperty(graph, plan, call);
+    return property && !MemberReferenceInline(graph, plan, call, *property);
+  });
+  if (!checked_literal && (!selected_reference ||
+      !HasUnmetReference(graph, plan, budget, plan.guarded_reads.empty() ? nullptr : &checked_operand))) return false;
   // This existing late traversal already replays the sealed nested calls.
   // It can check captured reads in the same event equations, while retaining
   // ordinary reference roots that consume no checked read.
-  if (checked_operand) {
+  if (checked_operand || checked_literal) {
     const auto before = budget.ActiveBytes();
-    if (ComposeCheckedPass(graph, plan, budget, true, true)) return true;
+    if (ComposeCheckedPass(graph, plan, budget, true, true, checked_literal)) return true;
     // The failed proposal restores all placements. Its local scratch is
     // gone before legacy replay, but its already completed work still counts.
     budget.Release(budget.ActiveBytes() - before);
   }
-  return ComposePhasePass(graph, plan, budget, true, true);
+  return selected_reference && ComposePhasePass(graph, plan, budget, true, true);
 }
 static bool ComposeCheckedPass(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
-    bool transitive, bool replay_references) {
+    bool transitive, bool replay_references, bool checked_staged_arguments) {
   std::vector<std::pair<OpId, UseId>> edges;
   budget.Admit(graph.ops.size(), sizeof(std::pair<OpId, UseId>)); edges.reserve(graph.ops.size());
   budget.Admit(edges.capacity() - graph.ops.size(), sizeof(std::pair<OpId, UseId>));
@@ -1654,7 +1731,7 @@ static bool ComposeCheckedPass(const ValueProgram& graph, EvaluationPlan& plan, 
   bool discover_selections = false;
   const auto before = budget.ActiveBytes();
   {
-    Composition proof(graph, plan, budget, true, transitive);
+    Composition proof(graph, plan, budget, true, transitive, nullptr, false, checked_staged_arguments);
     proof.ReplayReferences(replay_references);
     roots = proof.Build(edges, transitive && !replay_references ? &pending : nullptr);
     // An unsuccessful fallback keeps the earlier located refusal.
@@ -1829,7 +1906,14 @@ std::vector<std::uint8_t> VerifyPhaseCompositions(const ValueProgram& graph, con
   verify_earlier_arguments([&](OpId root) { proof.VerifyEarlierArgument(root, prefix_ends); });
   proof.Account();
   if (!plan.checked_compositions.empty()) {
-    Composition checked(graph, plan, budget, true, true);
+    const bool checked_staged_arguments = !plan.phase_reference_replays.empty() &&
+        PublishedCheckedLiteralReference(graph, plan, budget, [&](OpId root) {
+          budget.Step(std::bit_width(plan.phase_reference_replays.size()) +
+              std::bit_width(plan.checked_compositions.size()));
+          return std::binary_search(plan.phase_reference_replays.begin(), plan.phase_reference_replays.end(), root) &&
+              std::binary_search(plan.checked_compositions.begin(), plan.checked_compositions.end(), root);
+        });
+    Composition checked(graph, plan, budget, true, true, nullptr, false, checked_staged_arguments);
     replay = plan.phase_reference_replays.begin();
     for (std::size_t i = 0; i < plan.checked_compositions.size(); ++i) {
       budget.Step(); const auto root = plan.checked_compositions[i];

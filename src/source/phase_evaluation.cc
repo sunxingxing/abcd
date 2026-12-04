@@ -414,19 +414,23 @@ EffectInterval ReplayMemberUpdate(const EvaluationPlan& plan, const MemberUpdate
   return interval;
 }
 
-enum class SelectionReplay { kRequired, kChecked };
+enum class ProjectionReplay { kAll, kLiteralFields, kNone };
 std::variant<PhaseEvaluationCost, EvaluationFailure> CheckPhaseExpressionForest(
-    const ValueProgram& graph, const EvaluationPlan& plan, SemanticBudget allowance, SelectionReplay replay) {
+    const ValueProgram& graph, const EvaluationPlan& plan, SemanticBudget allowance, ProjectionReplay replay) {
   try {
     if (plan.flow != EvaluationFlow::kPhased) return PhaseEvaluationCost{};
     TreeCheckBudget selected_budget(allowance);
-    if (replay == SelectionReplay::kRequired && (!plan.phase_children.empty() || !plan.phase_selections.empty() ||
-        !plan.phase_transports.empty() || !plan.phase_prefixes.empty() || !plan.phase_references.empty() ||
-        !plan.logical_values.empty() || !plan.phase_compositions.empty()))
+    if (replay == ProjectionReplay::kAll &&
+        (!plan.phase_children.empty() || !plan.phase_selections.empty() ||
+         !plan.phase_transports.empty() || !plan.phase_prefixes.empty() || !plan.phase_references.empty() ||
+         !plan.logical_values.empty() || !plan.phase_compositions.empty())) {
       VerifyPhaseSelectionOperands(graph, plan, selected_budget);
-    selected_budget.Release(selected_budget.ActiveBytes());
-    VerifyLiteralFieldForests(graph, plan, selected_budget);
-    selected_budget.Release(selected_budget.ActiveBytes());
+      selected_budget.Release(selected_budget.ActiveBytes());
+    }
+    if (replay != ProjectionReplay::kNone) {
+      VerifyLiteralFieldForests(graph, plan, selected_budget);
+      selected_budget.Release(selected_budget.ActiveBytes());
+    }
     // Composed trees are proved whole by their own ordered-event equations;
     // ordinary corridor coordinates are never mixed into the same equation.
     const auto composed = VerifyPhaseCompositions(graph, plan, selected_budget);
@@ -537,11 +541,17 @@ std::variant<PhaseEvaluationCost, EvaluationFailure> CheckPhaseExpressionForest(
 }  // namespace
 std::variant<PhaseEvaluationCost, EvaluationFailure> VerifyPhaseExpressions(
     const ValueProgram& graph, const EvaluationPlan& plan, SemanticBudget allowance) {
-  return CheckPhaseExpressionForest(graph, plan, allowance, SelectionReplay::kRequired);
+  return CheckPhaseExpressionForest(graph, plan, allowance, ProjectionReplay::kAll);
 }
 
 std::variant<PhaseEvaluationCost, EvaluationFailure> VerifyPhaseExpressionForest(
     const ValueProgram& graph, const EvaluationPlan& plan, SemanticBudget allowance) {
-  return CheckPhaseExpressionForest(graph, plan, allowance, SelectionReplay::kChecked);
+  return CheckPhaseExpressionForest(graph, plan, allowance, ProjectionReplay::kLiteralFields);
+}
+
+std::variant<PhaseEvaluationCost, EvaluationFailure> VerifyPhaseExpressionForest(
+    const ValueProgram& graph, const EvaluationPlan& plan, SemanticBudget allowance,
+    CheckedPhaseProjection) {
+  return CheckPhaseExpressionForest(graph, plan, allowance, ProjectionReplay::kNone);
 }
 }  // namespace abcd::source
