@@ -268,8 +268,20 @@ static PhasePredicatePrefixes IndexPhasePredicate(const analysis::ValueProgram& 
         budget.Step();
         if (!region.complete_phi) continue;
         const auto* use = ReferenceArguments::SoleUse(graph, region.merged, budget);
-        if (use && arguments->NeedsMemberArgument(graph, plan, *use))
+        if (!use) continue;
+        if (arguments->NeedsMemberArgument(graph, plan, *use))
           demands[region.branch.value] = Demand::kArgument;
+        if (region.prefix_parent && !enclosures.empty()) {
+          const auto* owner = std::get_if<OpId>(&use->owner);
+          if (!owner) continue;
+          const auto root = roots[owner->value];
+          // A child may feed an enclosing arm's Phi-input expression before
+          // either selection has a route to the final call. Its only
+          // observation must already belong to that exact enclosing arm.
+          if (enclosures[root.value] == region.prefix_parent &&
+              BeforeLogicalFusion(graph, plan, root.value).kind == EvaluationKind::kPhiInput)
+            demands[region.prefix_parent->value] = Demand::kArgument;
+        }
       }
       const auto definition = [&](const OperandUse& use) -> const OpResult* {
         const auto operand = ResolveEvaluationOperand(plan, use.operand);

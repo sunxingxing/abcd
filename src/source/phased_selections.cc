@@ -844,6 +844,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     if (composed) ++prefix_epoch;
     bool joined = false;
     std::optional<OpId> expected;
+    std::optional<std::pair<ValueId, std::size_t>> expected_forwarding;
     const auto owned = [&](OpId branch) {
       DiscardedPhaseOrder discard_order;
       for (; checked < count; ++checked) {
@@ -909,12 +910,16 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
               !pending_effects.empty()) return {};
           // An operand of the next test can still be a retained snapshot.
           // The same ownership check below proves its original interval.
-          const auto target = predicate_consumer(inner.merged, false);
+          if (expected_forwarding &&
+              !owns_forwarding(inner, expected_forwarding->first, expected_forwarding->second)) return {};
+          const auto target = predicate_consumer(inner.merged, expanded_prefix);
           if (!target || target->branch == inner.branch || (expected && expected != inner.branch)) return {};
+          expected_forwarding = target->forwarded
+              ? std::optional{std::pair{inner.merged, target->forwarded}} : std::nullopt;
           expected = target->branch; pending_prefixes.push_back(index);
           at = inner.join; joined = true; continue;
         }
-        if ((expected && expected != phase.operation) || !owned(*phase.operation)) return {};
+        if (expected_forwarding || (expected && expected != phase.operation) || !owned(*phase.operation)) return {};
         ConditionLink link{at, &arm_scratch};
         budget.Step(count + pending_prefixes.size());
         link.path.assign(scratch.begin(), scratch.begin() + count);
@@ -1132,6 +1137,10 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
       if (header_regions[b] || parent[b] || link_at(b) || block.edge_count != 2 ||
           graph.phases[b].phase != ExceptionPhase::kCommit || !graph.phases[b].operation ||
           !std::holds_alternative<ValueBranch>(graph.ops[graph.phases[b].operation->value].operation)) continue;
+      // A later decision and its exact arm copies can complete a predicate
+      // prefix of an earlier short-circuit condition in the same traversal.
+      if (expanded_prefix) consider(b, true);
+      if (header_regions[b]) continue;
       for (std::uint32_t side = 0; side != 2; ++side) {
         const auto shared = graph.edges[block.first_edge.value + side].target;
         if (incoming[shared.value] < 2) continue;
