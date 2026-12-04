@@ -6,6 +6,7 @@
 #include "phase_evaluation.h"
 #include "tree_checks.h"
 #include "control_plan.h"
+#include "forward_control.h"
 #include "logical_regions.h"
 #include "reference_arguments.h"
 #include <algorithm>
@@ -60,6 +61,55 @@ bool GuardedReceiver(const ValueProgram& graph,const OperandUse& use) {
 }
 namespace {
 enum class JointLiteralKind : std::uint8_t { kOrdinary, kIndexed, kNativeObject };
+
+// An absent local follow can mean that the enclosing arm owns the join.
+// Borrow the checked control layout. These boundaries propose value ancestry;
+// publishing a selection still requires its exact incoming edges and effects.
+void IndexEnclosingJoins(const ControlPlan& control,
+    std::span<std::optional<analysis::WorkBlockId>> joins, TreeCheckBudget& budget) {
+  const auto retained = budget.ActiveBytes();
+  {
+    struct Path { ControlId entry; std::optional<ControlId> stop; };
+    std::vector<Path> pending;
+    budget.Array(pending, control.nodes.size());
+    std::size_t count = 0;
+    const auto push = [&](std::optional<ControlId> entry, std::optional<ControlId> stop) {
+      if (!entry || entry == stop) return;
+      RequireTree(count < pending.size(), TreeStructureError::kOwnership);
+      pending[count++] = {*entry, stop};
+    };
+    push(control.entry, {});
+    while (count) {
+      const auto path = pending[--count];
+      for (auto at = std::optional{path.entry}; at && at != path.stop; at = control.nodes[at->value].next) {
+        budget.Step();
+        const auto& node = control.nodes[at->value];
+        const auto join = node.next ? node.next : path.stop;
+        if (node.arms && std::holds_alternative<std::monostate>(node.synthetic)) {
+          if (!joins[at->value] && !node.next && join &&
+              std::holds_alternative<std::monostate>(control.nodes[join->value].synthetic))
+            joins[at->value] = control.nodes[join->value].block;
+          if (node.decision) {
+            // Follow the test chain once. Its last predicate schedules the
+            // shared arm and the final fallback.
+            const auto& decision = *node.decision;
+            const auto test = decision.predicate.value_or(decision.evaluate);
+            push(decision.evaluate, test);
+            push(test, join);
+          } else {
+            push(node.arms->taken, join);
+            push(node.arms->fallthrough, join);
+          }
+        } else if (const auto* loop = std::get_if<LoopControl>(&node.synthetic)) {
+          push(control.loops[loop->loop.value].body, {});
+        } else if (const auto* region = std::get_if<RegionControl>(&node.synthetic)) {
+          push(control.forward_regions->regions[region->scope.value].body, {});
+        }
+      }
+    }
+  }
+  budget.Release(budget.ActiveBytes() - retained);
+}
 
 // The allocation of a literal aggregate whose own field definitions store into
 // it; those base uses are the aggregate's construction, not observations.
@@ -324,7 +374,7 @@ static std::vector<JointSelectionUse> DeriveJointSelectionUses(const ValueProgra
         if (phis[phi->block.value]) multiple[phi->block.value] = 1;
         else phis[phi->block.value] = ValueId{i};
       }
-      bool indexed_regions = false;
+      bool indexed_regions = false, indexed_enclosing_joins = false;
       for (std::size_t i = 0; i < deciders.size(); ++i) {
         budget.Step();
         if (!deciders[i] || parents[i]) continue;
@@ -340,6 +390,12 @@ static std::vector<JointSelectionUse> DeriveJointSelectionUses(const ValueProgra
             if (!shared_joins[owner.value]) shared_joins[owner.value] = region.join;
           }
           indexed_regions = true;
+          join = SelectionDecisionJoin(graph, *control, *deciders[i], shared_joins);
+        }
+        if (!join && !indexed_enclosing_joins) {
+          if (shared_joins.empty()) budget.Array(shared_joins, control->nodes.size());
+          IndexEnclosingJoins(*control, shared_joins, budget);
+          indexed_enclosing_joins = true;
           join = SelectionDecisionJoin(graph, *control, *deciders[i], shared_joins);
         }
         if (join && !multiple[join->value]) parents[i] = phis[join->value];

@@ -12564,3 +12564,23 @@ TDZ 行为或 marker 在下一次浅帧异常前已经复位。真实样例及
 [旧版拒绝](../../../artifacts/decompile/main-desk-dialog-write-sdk/summary.json) ·
 [SDK 行为对照](../../../tests/integration/phased_try_entry_selection.mjs) ·
 [位置与制品对照](../../../artifacts/decompile/main-desk-dialog-verification/summary.json)
+
+## 内层短路继承外层汇合点（2026-12-05）
+
+1. `conversation` 方法 `859859` 在 PC 56 保存成员，在 PC 225 调用。实参的
+   内层短路分支沿外层控制臂到达汇合点。`FindJointSelectionUses` 没有找到这些
+   分支的结果归属，导致 `FindConditionalExpressions` 无法组合子选择，随后
+   `VerifyCalls` 拒绝提前保存的成员引用。独立 SDK O2 编译的相同结构复现该链。
+2. 正例组合两条 `&&` 链、外层条件和共享常量臂，包含短路、实参内替换方法和
+   各可观察事件的抛出。提前完成实参的反例要求重新读取成员，命中替换后的方法。
+   SDK O0、单独 `&&`、单独 `||` 也验证现有路径。分相求值保留其各自的控制证明。
+3. 局部后继与已发现区域优先。缺少局部汇合点时，从已验证的普通控制布局取得
+   所在控制臂的边界，作为联合使用候选。支配关系、原始入边、值观察、短路和
+   完整实参区间仍由已有证明核对。循环体和标签体各自开始作用域。
+4. `FindJointSelectionUses` 复用已有汇合点索引，在直接查询不足时遍历当前布局
+   一次，遍历栈随查询释放。无需新增 CFG、重建控制布局或再次求支配关系。
+   求值和树校验继续逐个验证已发布的联合选择。
+
+[旧版夹具复现](../../../artifacts/decompile/main-conversation-frozen-baseline/baseline.log) ·
+[定向行为](../../../tests/integration/short_circuit_reference_prefix.mjs) ·
+[真实记录位置](../../../artifacts/decompile/main-conversation-final-verification/positions.json)

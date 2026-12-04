@@ -1397,7 +1397,90 @@ async function checkLateSealedArguments() {
   console.log(`Late sealed call arguments: ${comparisons} behavior comparisons passed`);
 }
 
+async function checkEnclosingJoinArguments() {
+  const height = `self.isPC ? 1 : self.isChatbotConversation && self.isDeviceHasSim &&
+    self.isOpenRCS && self.hasChatbotFloatMenusDisplay() || self.isPubPort &&
+    self.showSmartMmsMenuStatus !== status.SHOW_MENU && !self.isInSelectMode ? 0 : self.lastListHeight`;
+  const keys = ['isPC', 'isChatbotConversation', 'isDeviceHasSim', 'isOpenRCS',
+    'hasChatbotFloatMenusDisplay', 'isPubPort', 'showSmartMmsMenuStatus', 'isInSelectMode'];
+  function trace(run, flags, fault) {
+    const events = [];
+    const marker = {};
+    const step = (name, value) => {
+      events.push(name);
+      if (fault === name) throw marker;
+      return value;
+    };
+    const row = {
+      create() { assert.equal(this, row); step('create'); },
+      width(value) { assert.equal(this, row); assert.equal(value, '100%'); step('width'); },
+      get height() {
+        return step('height lookup', function (value) {
+          assert.equal(this, row);
+          step('height call');
+          events.push(value);
+        });
+      },
+      visibility(value) { assert.equal(value, 0); step('visibility'); },
+    };
+    const state = {
+      get lastListHeight() { return step('lastListHeight', 517); },
+      hasChatbotFloatMenusDisplay() {
+        assert.equal(this, state);
+        return step('hasChatbotFloatMenusDisplay', flags[4]);
+      },
+    };
+    keys.forEach((key, i) => {
+      if (i === 4) return;
+      Object.defineProperty(state, key, {get() {
+        if (i === 0) Object.defineProperty(row, 'height', {value(value) {
+          assert.equal(this, row);
+          step('replacement');
+          events.push(value);
+        }});
+        return step(key, flags[i]);
+      }});
+    });
+    const status = {get SHOW_MENU() { return step('SHOW_MENU', false); }};
+    try { run(row, state, status); return {events}; }
+    catch (error) { assert.equal(error, marker); return {events, threw: true}; }
+  }
+  let comparisons = 0;
+  for (const [name, statement] of [
+    ['enclosing-join', `Row.height(${height});`],
+    ['saved-before-reference', `const height = ${height}; Row.height(height);`],
+  ]) {
+    const code = `export function run(Row, self, status) {
+      Row.create(); Row.width('100%'); ${statement} Row.visibility(0);
+    }`;
+    const {run: original} = await import('data:text/javascript,' + encodeURIComponent(code));
+    for (const level of [0, 2]) {
+      const output = join(root, `${name}-O${level}`);
+      const source = `${output}.js`, abc = `${output}.abc`;
+      writeFileSync(source, code);
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=14',
+        `--opt-level=${level}`, `--record-name=${name}`, `--source-file=${name}.js`, `--output=${abc}`, source]);
+      execFileSync(structure, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json')));
+      const record = records.find(entry => entry.source_status !== 2);
+      assert.ok(record?.source_complete, `${name}/O${level} ${JSON.stringify(record?.source_failure)}`);
+      const {run} = await import(pathToFileURL(join(output, record.source)));
+      for (let mask = 0; mask < 1 << keys.length; ++mask) {
+        const flags = keys.map((_, i) => Boolean(mask & (1 << i)));
+        const {events} = trace(original, flags);
+        assert.ok(events.includes(name === 'enclosing-join' ? 'height call' : 'replacement'));
+        for (const fault of [undefined, ...events.filter(event => typeof event === 'string')]) {
+          assert.deepEqual(trace(run, flags, fault), trace(original, flags, fault), `${name}/O${level}/${mask}/${fault}`);
+          ++comparisons;
+        }
+      }
+    }
+  }
+  console.log(`Enclosing join arguments: ${comparisons} behavior comparisons passed`);
+}
+
 try {
+  await checkEnclosingJoinArguments();
   await checkFieldArmsWithDiscardedEffects();
   await checkEarlierEagerArguments();
   await checkGuardedCallsInSelectedArguments();

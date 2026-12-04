@@ -56,6 +56,21 @@
   六个 O0/O2 近邻的 60 份制品逐字节一致。未运行整包、批量或 `big.abc` 回归。
   [定向验证](../../../artifacts/decompile/main-desk-dialog-verification/summary.json) ·
   [适用边界](shape-restrictions-audit.md#选择臂中的已初始化读取与异常作用域2026-12-05)
+- `814681/ConversationComponentAndTools.ets` 在当前主线单条复核已完整输出
+  28,693 字节。[单条完成状态](../../../artifacts/decompile/main-contacts-dao-conversation-component-current/result/manifest.json)
+- `846827/conversation.ets` 已完整输出 656,494 字节。方法 `859859` 在 PC 56
+  读取 `Row.height`，短路计算实参后在 PC 225 调用。内层判断的汇合点由外层
+  控制臂持有，原联合值证明只找局部后继，漏掉了求值到实参的归属。现在仅在
+  局部查询缺失时沿已验证布局补查汇合点，最终核验仍覆盖原始入边、值、接收者
+  和求值顺序。PC 56、短路判断和 PC 225 均保留源码位置。
+  [单条完成状态](../../../artifacts/decompile/main-conversation-final-verification/record/manifest.json) ·
+  [位置核对](../../../artifacts/decompile/main-conversation-final-verification/positions.json)
+- SDK O2 独立复现同一拒绝。七项定向测试通过，新增夹具比较 9,116 组轨迹，
+  覆盖原方法提前读取、属性替换、短路及抛出。七个近邻的 70 份制品逐字节一致。
+  此次验证按单条记录和定向夹具执行。
+  [定向测试](../../../artifacts/decompile/main-conversation-acceptance/primary-ctest.log) ·
+  [制品对照](../../../artifacts/decompile/main-conversation-acceptance/summary.json) ·
+  [适用边界](shape-restrictions-audit.md#内层短路继承外层汇合点2026-12-05)
 
 ## 仓内动态 ABC `7acd63c8` 和 `8317a369` · 按记录推进（2026-12-05）
 
