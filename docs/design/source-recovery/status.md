@@ -13,6 +13,42 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `3c6b0f57` · 选臂中的成员调用借用对象定义（2026-12-04）
+
+- `1804580/DeleteCallLog.mjs` 和 `1816285/DeleteCallLogFeature.mjs` 完整输出。
+  两者的 `1806478`、`1818358` 都在 PC 525 的正常流 `LogicalJoin` 拒绝。
+  成员调用 PC 519 已核验实参的原分配 PC 441 和最后定义 PC 483，外层条件臂
+  在回放同一实参发生点时把已核验状态视为重复归属。`VerifyLogicalValues` 复用
+  原 `ReferenceOperandReplay` 的操作索引保留字段核验来源。选臂仅在原操作域内
+  包含已核验的成员调用时借用同一归属，仍独立核对原 `UseId`、放置、末次定义和
+  区间内的效果顺序。没有新增图、求解器或物理字段执行。
+  [责任与原位置](../../../artifacts/decompile/worker-package37-delete-call-log-object-owners/delete.log) ·
+  [通用性核对](shape-restrictions-audit.md)。
+- 独立固定 SDK 在 12 份 O0/O2 对照中复现相同正常流义务，加入较早实参、
+  闭包及不同字段顺序仍恢复。直接返回选臂和提前逃逸的对象保留原输出。
+  既有 CTest 中新增的四组源形态比较 480 条 Node 行为，覆盖不同选臂、
+  成员 getter 被替换、原接收者、两次 `markCount` 类读取、字段顺序与对象
+  身份、上下文故障和原异常。七项相关 CTest 通过。另一个既有
+  `nested_literal_call_reference_source_test` 在基线和候选均有同样的旧断言失败。
+  [独立编译矩阵](../../../artifacts/decompile/worker-package37-delete-call-log-nested-argument/summary.json) ·
+  [正式测试](../../../tests/integration/initialized_literal_arms.mjs) ·
+  [同一 Release 的 CTest 命令与结果](../../../artifacts/decompile/worker-package37-delete-call-log-final-tests/review.json)。
+- 两份真实源码均通过 Node 语法检查。按位置取出的实际 PC 280 表达式通过 SDK
+  O0/O2 回编，使用可观察替身与原操作顺序比较 336 条 Node 轨迹。没有运行整个应用。
+  整文件原样回编遇到当前 SDK 对 `export { name as "default" }` 的解析限制，
+  验证副本只把该导出名改成 `as default` 后，两档均成功。源码分别为 151,544 和
+  158,900 字节，20,822 条位置全部落在对应源码内。
+  [实际源码、位置和整文件语法](../../../artifacts/decompile/worker-package37-delete-call-log-published/review.json) ·
+  [实际节选行为及回编](../../../artifacts/decompile/worker-package37-delete-call-log-published-runtime/review.json)。
+- 同一选项的 8 worker 整包对照主线 `d11bd7fcb`，4,239 条中仅上述两条转完整。
+  4,173 完整、23 拒绝、1 部分、42 仅结构。20,994 份旧制品逐字节一致，
+  峰值 RSS 508,461,056 字节。投影构图及初始化各增加 1,006 次，求值 555 次，
+  效果序 333 次。定向对照把每项阶段增量全部归于新恢复的两条，关闭与完成端口
+  求解次数相同。导出墙钟 44.34 → 21.98 秒，累计输出等待 84.16 → 21.70 秒，
+  来自不同系统负载时段的采集。
+  [整包与阶段对照](../../../artifacts/decompile/worker-package37-delete-call-log-candidate/review.json) ·
+  [冻结 Release 的对象与源码指纹](../../../artifacts/decompile/worker-package37-delete-call-log-final-tests/frozen-release.json)。
+
 ## 仓内动态 ABC `3c6b0f57` · 对象实参借用局部选择的合流依据（2026-12-04）
 
 - `1500507/ContactListComponent.ets` 完整输出。方法 `1514835` 的
