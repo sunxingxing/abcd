@@ -25,6 +25,10 @@
    缺口的失败方法重建一次现有分相与 SSA 分析。家族先校验保留区域并
    消费原有的子体与捕获证书，再把校验用的终点变成 `UNRECOVERED`
    注释。终点字面量仅保留 arena 中的身份，打印时只有零宽位置。
+   调试位置表复用现有的打印坐标与缺口的原始 PC，以 `recovery_gap`
+   标记实际注释范围。普通和分相缺口共用这个机制，完整源码和未打印的
+   缺口不产生该行。位置报告无需保留原方法图或新增求解。
+   [位置与既有输出对照](../../../artifacts/decompile/main-clone-gap-positions-verified/summary.json)
 
 ## Private selection arms after switch recovery (2026-12-05)
 

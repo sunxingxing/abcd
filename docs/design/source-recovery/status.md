@@ -30,12 +30,25 @@
 - Release 单条输出 29,669 字节，正式和调试源码逐字节相同，Node
   语法检查通过。两项定向测试通过。新增 O0/O2 夹具核对了 16 条
   保留轨迹和 6 条抵达缺口的副作用前缀。
+- 调试位置表复用已打印的缺口注释范围，新增 `recovery_gap` 位置。方法
+  438321 的原 PC 4105 对应第 287 行。单条 Release 的 29,669 字节源码、
+  入口位置表和原有 5,429 条方法位置均与之前逐字节或逐项一致。两项
+  定向测试通过，含普通及分相 O0/O2 缺口，还有完整输出的对照。
+  [位置验证](../../../artifacts/decompile/main-clone-gap-positions-verified/summary.json) ·
+  [定向测试](../../../artifacts/decompile/main-clone-gap-positions-tests/ctest.log)
 - 当前两类到达均在该读点截断。普通帧的有效后续仍待恢复，需要证明源码
   能按原异常边精确区分这两类到达。真实应用运行时未做对照，整包及
   性能回归扫描继续暂停。
   [单条验收](../../../artifacts/decompile/main-clone-capture-gap-verification/summary.json) ·
   [定向测试](../../../artifacts/decompile/main-clone-capture-gap-final-tests/ctest.log) ·
   [适用范围与证明](shape-restrictions-audit.md#异常帧合流后越界读取的恢复边界2026-12-05)
+- 普通帧专用的诊断投影已重建完整的 `LogUtil.warn` 调用和随后的 return。
+  既有语句标记能匹配标准化后的 89 条深帧异常边，但最终源码图仍在原
+  PC 3252、3456 的捕获变量读取上保留两条未与原异常端口对应的抛出路径。
+  两条字节码读取本身都无异常完成，后续显式守卫才可能抛出。标记在这些
+  路径到达 PC 4105 时与原帧状态不同，正式发布保留既有缺口。
+  [投影失败见证](../../../artifacts/decompile/main-contacts-dao-clone-marker-origin/trace.log) ·
+  [普通帧诊断副本](../../../artifacts/decompile/main-contacts-dao-clone-valid-tail-probe/result/manifest.json)
 
 ## 仓内动态 ABC `3c6b0f57` · switch 共用词法作用域（2026-12-05）
 

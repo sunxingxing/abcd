@@ -25,6 +25,19 @@ export function open(hooks) {
 }`;
 const load = async text => (await import('data:text/javascript;base64,' + Buffer.from(text).toString('base64'))).open;
 
+function checkGapPosition(directory, record, expected) {
+  const source = readFileSync(join(directory, record.incomplete_source ?? record.source));
+  const {positions} = JSON.parse(readFileSync(join(directory, record.method_positions), 'utf8'));
+  const gaps = positions.filter(position => position.origin_kind === 'recovery_gap');
+  assert.equal(gaps.length, expected);
+  for (const {pc, begin, end} of gaps) {
+    const comment = source.subarray(begin[0], end[0]).toString();
+    assert.match(comment, new RegExp(`^/\\* UNRECOVERED: unresolved binding; PC ${pc}(?:\\.\\.\\d+)? \\*/$`));
+    assert.ok(!positions.some(position => position.origin_kind === 'instruction' &&
+      position.begin[0] === begin[0] && position.end[0] === end[0]));
+  }
+}
+
 function reseal(bytes) {
   let a = 1, b = 0;
   for (const byte of bytes.subarray(12)) {
@@ -163,6 +176,7 @@ async function checkPhasedCaptureGap(directory) {
       const full = records.find(record => record.source_status !== 2);
       assert.equal(full.source_status, 0, JSON.stringify(full.source_failure));
       assert.doesNotMatch(readFileSync(join(control, full.source), 'utf8'), /UNRECOVERED/);
+      checkGapPosition(control, full, 0);
     }
     writeFileSync(edited, keepNestedFrame(readFileSync(abc), readFileSync(listing, 'utf8')));
     const output = stem + '-draft';
@@ -171,6 +185,7 @@ async function checkPhasedCaptureGap(directory) {
     const draft = records.find(record => record.source_status !== 2);
     assert.equal(draft.source_status, 4, JSON.stringify(draft.source_failure));
     assert.equal(draft.source_complete, false);
+    checkGapPosition(output, draft, 1);
     const text = readFileSync(join(output, draft.incomplete_source), 'utf8');
     assert.match(text, /\.effect\([^\n]+\);\n\s+[^\n]+\.finish;\n\s+\/\* UNRECOVERED: unresolved binding; PC \d+ \*\//);
     assert.doesNotMatch(text, /\.finish\(/);
@@ -227,6 +242,7 @@ try {
         assert.ok(draft.source_failure.causes.some(cause => cause.domain.endsWith('::ScopeError') && cause.value === 6));
         continue;
       }
+      checkGapPosition(pattern + '-draft', draft, 1);
       const text = readFileSync(join(pattern + '-draft', draft.incomplete_source), 'utf8');
       assert.match(text, /beforeGap[^\n]*\n[^\n]*\.unavailable;\n\s*\/\* UNRECOVERED: unresolved binding; PC \d+\.\.\d+ \*\//);
       assert.match(text, /INCOMPLETE[^\n]+\{\["consumer"\]: function/);

@@ -86,18 +86,22 @@ one, with zero-based UTF-8 byte columns. Ranges are half-open. A zero-width
 anchor denotes a boundary. Several original operations can cover the same
 range, for example the operations composed into one `for…of` statement.
 
-Counting still emits no sidecar data. The final print enumerates mapped ranges
-twice to admit the exact result sizes, then computes line starts with two
-linear scans of the emitted bytes. With `B` emitted bytes, `F` owners and fragments,
-`N` original placements, `S` mapped ranges and `L` lines, this phase uses
-`O(B + F log F + N + S log L)` work and `O(L)` scratch beyond the shared
-owner census and returned ranges. Mapping fits inside the record's remaining
-print allowance. Essential host binding metadata can reclaim the position map
-if required. Unemitted members and printer-elided syntax have no text range.
-The JSON schemas retain `entry_only` and `partial_methods` scopes. A span can
-locate candidates for comparison with a compiler's debug rows. It supplies
-neither branch polarity nor the ordering of individual operations within an
-overlapping range.
+The position report visits partial syntax owners with recovery issues even if
+their original-flow proof has been retired. A printed `UnrecoveredStmt` with
+an original start PC contributes an `origin_kind` of `recovery_gap`. The range
+covers the diagnostic comment and carries no executable coverage. The check
+uses the final printer's statement range and matches its owner, method and
+revisions against the tree. Unemitted comments have no range.
+
+Counting and ordinary exports skip position reporting. The debug pass visits
+original placements and the statements of partial owners with known issues.
+With `B` emitted bytes, `F` owners and fragments, `N` original placements, `P`
+statements visited for gaps, `S` mapped ranges and `L` lines, it takes
+`O(B + F log F + N + P + S log L)` time and `O(L)` scratch beyond the shared
+owner census and returned ranges. The JSON schemas retain `entry_only` and
+`partial_methods` scopes. Overlapping spans locate candidates for comparison
+with compiler debug rows without prescribing branch polarity or instruction
+order.
 
 ## ABC-Only Evidence
 

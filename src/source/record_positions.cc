@@ -39,8 +39,8 @@ class PositionBuilder {
       FunctionOwnerId entry, std::size_t prelude) {
     RecordPositions result;
     Visit(fragments, prelude, [&](const PrintedFunction& fragment, abc::CodeOffset pc,
-        GeneratedRange range) {
-      const GeneratedSpan span{pc, Position(range.begin), Position(range.end)};
+        GeneratedRange range, SpanOrigin origin) {
+      const GeneratedSpan span{pc, Position(range.begin), Position(range.end), origin};
       if (fragment.owner == entry) result.entry.push_back(span);
       else result.methods.push_back({fragment.method, span});
     });
@@ -56,27 +56,46 @@ class PositionBuilder {
       const auto found = std::lower_bound(owners_.begin(), owners_.end(), fragment.owner,
           [](const auto& owner, auto id) { return owner.tree->owner < id; });
       if (found != owners_.end() && found->tree->owner == fragment.owner &&
-          found->original && fragment.fragment != FunctionFragment::kImplicitConstructor) {
-        const auto& original = *found->original;
+          fragment.fragment != FunctionFragment::kImplicitConstructor) {
         const auto& tree = *found->tree;
-        if (fragment.identity != original.identity || fragment.method != original.method ||
-            fragment.value_revision != original.value_revision ||
-            fragment.cfg_revision != original.cfg_revision) throw InvalidPosition{};
-        const auto placement = [&](analysis::OpId operation, auto node) {
-          const auto range = Range(fragment, node);
-          if (!range || (range->begin == range->end && !std::is_same_v<decltype(node), AnchorId>)) return;
-          if (range->end < range->begin || range->end > source_.size() - start)
-            throw InvalidPosition{};
-          if (operation.value >= original.operations.size()) throw InvalidPosition{};
-          const auto origin_id = original.operations[operation.value].origin.value;
-          if (origin_id >= original.origins.size()) throw InvalidPosition{};
-          const auto& origin = original.origins[origin_id];
-          emit(fragment, origin.original.value_or(origin.pc),
-              GeneratedRange{start + range->begin, start + range->end});
+        const auto emit_range = [&](abc::CodeOffset pc, GeneratedRange range, SpanOrigin origin) {
+          if (range.end < range.begin || range.end > source_.size() - start) throw InvalidPosition{};
+          emit(fragment, pc, GeneratedRange{start + range.begin, start + range.end}, origin);
         };
-        for (const auto& item : tree.operations)
-          std::visit([&](auto node) { placement(item.operation, node); }, item.node);
-        for (const auto& item : tree.signature) placement(item.operation, item.parameter);
+        if (found->original) {
+          const auto& original = *found->original;
+          if (fragment.identity != original.identity || fragment.method != original.method ||
+              fragment.value_revision != original.value_revision ||
+              fragment.cfg_revision != original.cfg_revision) throw InvalidPosition{};
+          const auto placement = [&](analysis::OpId operation, auto node) {
+            const auto range = Range(fragment, node);
+            if (!range || (range->begin == range->end && !std::is_same_v<decltype(node), AnchorId>)) return;
+            if (operation.value >= original.operations.size()) throw InvalidPosition{};
+            const auto origin_id = original.operations[operation.value].origin.value;
+            if (origin_id >= original.origins.size()) throw InvalidPosition{};
+            const auto& origin = original.origins[origin_id];
+            emit_range(origin.original.value_or(origin.pc), *range, SpanOrigin::kInstruction);
+          };
+          for (const auto& item : tree.operations)
+            std::visit([&](auto node) { placement(item.operation, node); }, item.node);
+          for (const auto& item : tree.signature) placement(item.operation, item.parameter);
+        }
+        // Partial owners can discard their flow receipt. The actual printed
+        // comment maps to the gap PC carried by the tree, even in that case.
+        if (!tree.recovery_issues.empty()) {
+          if (fragment.identity != tree.identity || fragment.method != tree.method ||
+              fragment.value_revision != tree.value_revision || fragment.cfg_revision != tree.cfg_revision ||
+              fragment.statement_extents.size() != tree.statements.size() ||
+              fragment.statements.size() != tree.statements.size()) throw InvalidPosition{};
+          for (std::uint32_t i = 0; i < tree.statements.size(); ++i) {
+            const auto* gap = std::get_if<UnrecoveredStmt>(&tree.statements[i].statement);
+            if (!gap) continue;
+            if (gap->issue.value >= tree.recovery_issues.size()) throw InvalidPosition{};
+            const auto pc = tree.recovery_issues[gap->issue.value].begin;
+            const auto range = Range(fragment, StmtId{i});
+            if (pc && range && range->begin != range->end) emit_range(*pc, *range, SpanOrigin::kRecoveryGap);
+          }
+        }
       }
       Visit(fragment.class_members, start, emit);
     }
