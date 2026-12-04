@@ -1,5 +1,27 @@
 # 按用户要求进行的恢复条件审计
 
+## Sole predicate use of a complete nested phi (2026-12-05)
+
+1. **共因。** `ChatDetailViewModel/3452894` 的内层条件 PC 202
+   汇合三个输入，结果仅供后续条件使用。旧候选发现要求已有成员实参或
+   字段需求，依赖它的外层决定只覆盖最终字段的部分输入，无法反向证明
+   这项需求。SDK API 12 和 18 的 O2 夹具也在含内层布尔选择的对象实参
+   上复现旧成员引用拒绝。
+   [旧候选](../../../artifacts/decompile/main-contacts-dao-chat-phi/trace.log) ·
+   [旧夹具拒绝](../../../artifacts/decompile/main-chat-predicate-tests/baseline.log)
+2. **近邻。** 已覆盖直接返回的对象、成员替换、条件调用重复读取、
+   getter/调用抛出、短路及字段选择。独立编译变体中，48 份已完整的
+   前后源码逐字节相同，两个 O2 编译产物新增完整。若干 O0 以及保留中间
+   布尔值的近邻仍拒绝，首个失败条件待分别核对。
+   [编译变体](../../../artifacts/decompile/main-chat-predicate-fixtures/summary.json) ·
+   [行为用例](../../../tests/integration/scoped_predicate_references.mjs)
+3. **适用条件。** 新候选仍需覆盖 Phi 所有原始输入，且唯一的原始读
+   必须归属另一个谓词。多重观察及未闭合合流仍需既有实参/字段证据。
+   外围前缀、移动的效果、异常和最终成员引用仍各自复验。
+4. **所有者。** 原分相选择发现查询已有谓词消费分析与使用链。外围条件
+   和字段沿用原有区间和发布证明，无新增图、数据流求解或持久索引。
+   [定向验收](../../../artifacts/decompile/main-chat-predicate-verification/summary.json)
+
 ## Discharged receiver guards in selection scope (2026-12-05)
 
 1. **共因。** `StrangeChatTips/3167628` 的可选数组元素读捕获的
