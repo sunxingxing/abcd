@@ -1,5 +1,24 @@
 # 按用户要求进行的恢复条件审计
 
+## Async yield catch paths (2026-12-04)
+
+1. **共因。** 快速检查不能越过 Catch 内第一个分支核对所有路径。实样本
+   在 H802 的 v3 和阶段夹具都属于该不确定结果。同步 yield 已有同一槽
+   的 Before、Commit 路径证明。此前原图入口只接受无私有范围的同步协议。
+2. **近邻。** O0/O2 的闭包捕获、独立 await 与多个 yield、条件或异常进入
+   仍各自保留状态。阶段夹具用两条 Catch 分支区分首读前覆盖和另一条直接
+   离开，并验证不可以用被擦除的定义代替覆盖。不同 owner 的异步迭代器
+   关闭仍由独立恢复阶段验证。
+3. **适用条件。** 仅对已认证语义且快速结论未知的查询，沿同一体的原图
+   验证普通保留写入或退出。任一路径先读取入口值都必须拒绝。真实方法的
+   等长 PC806 变异保留同一异常入口并令旧 v3 可观察，因此继续拒绝。
+4. **所有者。** `CatchRegisterPaths` 用相同的稀疏节点与槽查询服务同步与
+   原图已经存在的异步 yield。既有相位图及派发只延长到本验证结束，
+   不重放原体。后续 PC969 的共享继续端口需要另证投影边及到达值。
+   [原路径和反例](../../../artifacts/decompile/worker-46efcc39-common-catch-paths-first/comparison.json) ·
+   [阶段夹具](../../../tests/unit/source/async_failure_test.cc) ·
+   [共用续接见证](../../../artifacts/decompile/main-async-yield-ownership-review/stream-yield-next-1133.json)。
+
 ## Async yield wait ownership (2026-12-04)
 
 1. **共因。** async yield 有原值的等待和收到 RETURN 请求后载荷的等待。

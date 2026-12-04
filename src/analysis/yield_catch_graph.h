@@ -5,9 +5,9 @@
 #include "abcd/analysis/exception_flow.h"
 
 namespace abcd::analysis {
-// Owned by synchronous yield normalization on this same original body.
-// The masks distinguish ordinary retained writes from protocol instructions,
-// including commits that native THROW can bypass.
+// Owned by generator normalization on the same decoded layout used for
+// the yield/await certificates. The masks distinguish ordinary retained
+// writes from protocol commits that native THROW can bypass.
 struct OriginalYieldCatchGraph {
   const ExceptionFlow& flow;
   const ExceptionDispatch& dispatch;
@@ -17,7 +17,9 @@ struct OriginalYieldCatchGraph {
 [[nodiscard]] std::variant<AwaitCatchProof, AwaitCatchFailure>
 ProveYieldCatchInputsWithOriginalGraph(const abc::MethodBody&, std::span<const YieldSite>,
     abc::ProfileId, std::uint64_t frame_size, abc::CodeOffset completion_handler,
-    const OriginalYieldCatchGraph&, SemanticBudget = {});
+    const OriginalYieldCatchGraph&, SemanticBudget = {},
+    std::optional<abc::CodeOffset> implicit_exit = std::nullopt,
+    std::span<const AwaitRegion> awaits = {});
 }  // namespace abcd::analysis
 
 #endif  // ABCD_ANALYSIS_YIELD_CATCH_GRAPH_H_
