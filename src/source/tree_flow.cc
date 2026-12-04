@@ -286,6 +286,7 @@ class FlowCheck {
         iteration_.emplace(std::get<ForOfEmissionView>(std::move(view)));
         budget_.Admit(iteration_->allocated_bytes, 1);
         budget_.Step(iteration_->work);
+        iteration_->BindSelectionGuards(graph_, evaluation_, logicals_, budget_);
       }
       ScratchArray(iteration_statements_,iteration_->loops.size());ScratchArray(iteration_scopes_,iteration_->loops.size());
       flow_.for_of.emplace();budget_.Array(flow_.for_of->statements,iteration_->loops.size());budget_.Array(flow_.for_of->closes,iteration_->closes.size());

@@ -57,7 +57,10 @@ class CompletionPorts(unittest.TestCase):
      record_node(abc,out,source,__file__,len(json.loads(observed)),ENGINE,dependencies=[oracle])
      continue
     retained=fixture.get('retained_cleanup')
-    oracle=HARNESS.with_name('retained_iterator_cleanup.mjs') if retained else HARNESS
+    if fixture.get('selected_close_guard'):
+     oracle=HARNESS.with_name('selected_close_guard.mjs')
+    else:
+     oracle=HARNESS.with_name('retained_iterator_cleanup.mjs') if retained else HARNESS
     observed=json.loads(subprocess.check_output(['node',oracle,source,executable],text=True))
     self.assertGreaterEqual(observed['cases'],6 if retained else 200)
     record_node(abc,out,source,__file__,observed['cases'],ENGINE,dependencies=[oracle])

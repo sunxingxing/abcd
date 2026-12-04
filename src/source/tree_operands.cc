@@ -1934,7 +1934,9 @@ class OperandCheck {
         }
       };
       for (std::uint32_t i = 0; i < plan.before.size(); ++i) {
-        budget_.Step(); if (const auto site = plan.before[i]) check(site->unit, site->unit, analysis::OpId{i});
+        budget_.Step();
+        if (const auto* site = original_.iterations->view.SourceStage(analysis::OpId{i}))
+          check(site->unit, site->unit, analysis::OpId{i});
       }
       for (std::uint32_t i = 0; i < plan.transfers.size(); ++i) {
         budget_.Step(); if (plan.transfers[i]) check(ControlId{i}, ControlId{i}, {});

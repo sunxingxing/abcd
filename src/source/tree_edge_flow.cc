@@ -399,7 +399,7 @@ void TreeEdgeFlow::Stage(analysis::OpId operation, const BlockStmt& block,
     }
   }
   if (iteration_ && !iteration_->close_stages.before.empty())
-    if (const auto site = iteration_->close_stages.before[operation.value])
+    if (const auto* site = iteration_->SourceStage(operation))
       StageClose(site->unit, block, child, sequence, operation);
   if (throws_.empty() || !throws_[operation.value]) return;
   const auto index = *throws_[operation.value];
@@ -663,7 +663,7 @@ void TreeEdgeFlow::EmbeddedStages(const std::function<void(analysis::OpId, ExprI
     if (recover(operation, operation, site->entry, site->count)) embedded_forwarding_[i] = 1;
   }
   if (iteration_) for (std::uint32_t i = 0; i < iteration_->close_stages.before.size(); ++i) {
-    budget_.Step(); const auto site = iteration_->close_stages.before[i];
+    budget_.Step(); const auto* site = iteration_->SourceStage(analysis::OpId{i});
     if (!site) continue;
     bool after_operands = false;
     if (recover(site->execution, analysis::OpId{i}, iteration_->StageEntry(site->unit).edge,
@@ -800,8 +800,10 @@ void TreeEdgeFlow::Finish() {
       budget_.Step(); Require(assignment.has_value(), TreeFlowError::kSequence);
     }
     const auto& stage = iteration_->close_stages;
-    for (const auto site : stage.before) {
-      budget_.Step(); if (site) Require(close_staged_[site->unit.value], TreeFlowError::kSequence);
+    for (std::uint32_t i = 0; i < stage.before.size(); ++i) {
+      budget_.Step();
+      if (const auto* site = iteration_->SourceStage(analysis::OpId{i}))
+        Require(close_staged_[site->unit.value], TreeFlowError::kSequence);
     }
     for (std::size_t i = 0; i < stage.transfers.size(); ++i) {
       budget_.Step(); if (stage.transfers[i]) Require(close_staged_[i], TreeFlowError::kSequence);

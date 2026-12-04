@@ -1,6 +1,8 @@
 #include "analysis/guarded_fixture.h"
 #include "../../../src/source/evaluation_disposition.h"
 #include "../../../src/source/exception_tree.h"
+#include "../../../src/source/for_of_emission.h"
+#include "../../../src/source/logical_regions.h"
 #include "../../../src/source/tree_semantics.h"
 #include "../../../src/source/tree_flow.h"
 #include "../../../src/source/tree_checks.h"
@@ -55,6 +57,63 @@ abc::MethodBody Body(std::size_t count, bool copies, bool split) {
   abc::CatchHandler handler;handler.offset={end+1};handler.length=1;
   body.tries.push_back(region);body.handlers.push_back(handler);return body;
 }
+void CheckSelectionCloseSaves(const ValueProgram& graph, const EvaluationPlan& plan,
+    std::span<const GuardedRead> reads, bool checked) {
+  ForOfEmissionView view;
+  view.close_stages.before.resize(graph.ops.size());
+  view.close_stages.entries.resize(reads.size());
+  for (std::uint32_t i = 0; i < reads.size(); ++i) {
+    const auto guard = reads[i].guard;
+    const auto block = graph.blocks[graph.ops[guard.value].block.value];
+    std::optional<EdgeId> exceptional;
+    for (std::uint32_t n = 0; n < block.edge_count; ++n) {
+      const EdgeId edge{block.first_edge.value + n};
+      if (graph.edges[edge.value].kind == FlowEdgeKind::kException) exceptional = edge;
+    }
+    test::Check(exceptional.has_value());
+    view.close_stages.before[guard.value] = ForOfCloseStageSite{ControlId{i}, guard};
+    view.close_stages.entries[i] = {ForOfCloseStageProof::kVerified, i, 1};
+    view.close_stages.retained_throws.push_back({ControlId{i}, *exceptional, IteratorProtocolId{0}});
+  }
+  const auto selection = [&](std::span<const GuardedRead> selected) {
+    SelectionRegion region{};
+    for (const auto& read : selected) region.initialized_guards.push_back(read.guard);
+    return region;
+  };
+  const auto save = [&](const ForOfEmissionView& current, std::size_t i) {
+    return current.SourceStage(reads[i].guard) != nullptr;
+  };
+  {
+    auto candidate = view;
+    const auto region = selection(reads.first(1));
+    TreeCheckBudget budget({});
+    candidate.BindSelectionGuards(graph, plan, std::span{&region, 1}, budget);
+    test::Check(save(candidate, 0) == checked);
+    test::Check(save(candidate, 1));
+    test::Check(candidate.close_stages == view.close_stages);
+  }
+  {
+    // A physical save used by another original entry cannot disappear just
+    // because the owner's own initialized guard does not throw.
+    auto candidate = view;
+    candidate.close_stages.coverage.push_back({ControlId{1}, ControlId{0}, reads[0].guard});
+    const auto region = selection(reads.first(1));
+    TreeCheckBudget budget({});
+    candidate.BindSelectionGuards(graph, plan, std::span{&region, 1}, budget);
+    test::Check(save(candidate, 0) && save(candidate, 1));
+  }
+  {
+    auto candidate = view;
+    LoopStepSlot setup{};
+    setup.setup = LoopStepSave::kClose;
+    setup.setup_assignment = 0;
+    candidate.step_stages.slots.push_back(setup);
+    const auto region = selection(reads.first(1));
+    TreeCheckBudget budget({});
+    candidate.BindSelectionGuards(graph, plan, std::span{&region, 1}, budget);
+    test::Check(save(candidate, 0) && save(candidate, 1));
+  }
+}
 auto Run(std::size_t count,bool copies=false,bool split=false,bool checked=false) {
   const auto body=Body(count,copies,split);
   const auto frame=Take<abc::FrameLayout>(abc::BuildFrameLayout(2,1,{}));
@@ -77,6 +136,7 @@ auto Run(std::size_t count,bool copies=false,bool split=false,bool checked=false
   test::Check(pairs.reads.size()==2*count);
   const auto plan=Take<EvaluationPlan>(BuildPhasedEvaluationPlan(graph,{},IncomingCells::kConditional,{}, {},{}, {},ClosureWrites::kLanguage,{},checked?std::span<const GuardedRead>(pairs.reads):std::span<const GuardedRead>{}));
   for(const auto& pair:pairs.reads)test::Check(plan.operations[pair.guard.value].kind==(checked?EvaluationKind::kGuardedCellRead:EvaluationKind::kCellGuard));
+  if (count == 1) CheckSelectionCloseSaves(graph, plan, pairs.reads, checked);
   const auto regions=Take<ExceptionPlan>(BuildExceptionPlan(body,graph,input));
   const auto control=Take<ExceptionControl>(BuildExceptionControl(body,graph,input,regions));
   std::size_t decisions=0;for(const auto& node:control.skeleton.nodes)decisions+=node.decision.has_value();

@@ -5,6 +5,37 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内第 34 个动态 ABC · 选择表达式中的关闭快照（2026-12-04）
+
+- `585769/PhotoAccessUtil.ets` 的 `587059/getPhotoAlbums` 通过原始
+  PC 31164 的分支语句放置检查。选择表达式绑定阶段记录路径内已经证成初始化的词法守卫。
+  关闭计划保留原始异常边和快照关系，源码省略这类守卫的单独存值。
+  共享关闭入口及迭代步进借用的存值继续保留，恢复流独立核对省略边。
+- es2abc 编译的[双重遍历条件返回夹具](../../../tests/fixtures/isa/completion_ports/selected_close_guard.js)
+  的 O0 / O2 分别在父版原始 PC 246 / 566 复现树放置拒绝，候选均完整。
+  两种优化各对照 252 组 Node 行为，覆盖取值选择、内外层 getter 和关闭调用、
+  前一轮保存的局部值以及异常身份。`decision_guard_test` 覆盖跳转分块、寄存器搬运、
+  200/201 项边界、可抛守卫与两类借用快照反例。
+  [夹具回归](../../../artifacts/decompile/worker-photo-access-d318-fixture-validation/completion-ports.log)。
+- [定向样本](../../../artifacts/decompile/worker-photo-access-d318-validation/summary.log)
+  的 `AIXFormatter`、`AdSpaceBehaviorManager` 两条记录完整，源码、位置和元数据逐字节一致。
+  四条同包近邻的原有状态和产物一致。真样本继续在原始 PC 1195 的关闭重放拒绝，
+  仍需核对关闭失败应进入原始下一关闭入口还是源码捕获者。
+- [8 worker 整包对照](../../../artifacts/decompile/worker-photo-access-d318-whole/summary.log)
+  的 1,454 条样本和 `modules.abc` 的 13,974 条状态全部相同。
+  样本仅 `585769` 的部分源码和对应位置改变，发布体从 210,060 字节增至 219,339 字节，
+  省略方法由 `587059` 和 `587587` 缩减为 `587059`。
+  `modules.abc` 的 13,965 份源码和对应产物逐字节一致。
+  投影、求值、控制、关闭和完成求解次数相同，候选峰值 RSS 593,805,312 字节，
+  单次整包 60.34 秒，保留基线 56.86 秒。
+- 主线集成后的 [8 项定向 CTest](../../../artifacts/decompile/main-selected-close-review/ctest.log)
+  通过。[8 worker 集成对照](../../../artifacts/decompile/main-selected-close-review/summary.log)
+  再确认 1,454 条样本的状态一致，新增的 `587587/getAllPhotoAlbums` 已进入
+  部分源码及方法位置表。样本投影 59,151 → 59,164 次，其他被比较的阶段
+  调用次数相同，峰值 RSS 470,466,560 字节。整包 `modules.abc` 的 13,965
+  份源码和对应产物逐字节一致，图构建和求解次数相同，峰值 RSS
+  598,360,064 字节，本次墙钟 54.635 秒。
+
 ## 仓内第 34 个动态 ABC · 循环帧更新后的父帧选择（2026-12-04）
 
 - `592014/SearchPolymerFileUtil.ets` 定向复现为部分源码，缺失成员

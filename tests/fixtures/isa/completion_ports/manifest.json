@@ -330,6 +330,44 @@
    ],
    "profile": 6,
    "closed_throw_snapshot_sha256": "f4ceefb6330a914dcc1fda18d401fbdf393bd3910f028d421b220b73d7f62172"
+  },
+  {
+   "source": "tests/fixtures/isa/completion_ports/selected_close_guard.js",
+   "path": "tests/fixtures/isa/completion_ports/selected_close_guard-O0.abc",
+   "source_sha256": "9f29d4aa7a0de9162fd5a03d3459e78c69737540e17aa050c702049935863dda",
+   "sha256": "4b50fafb99d8839cbf9948d87bca0e939796c9e90a11ff26b420c837b36cc6aa",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=snapshot",
+    "--source-file=selected_close_guard.js",
+    "--output=tests/fixtures/isa/completion_ports/selected_close_guard-O0.abc",
+    "--opt-level=0",
+    "tests/fixtures/isa/completion_ports/selected_close_guard.js"
+   ],
+   "profile": 6,
+   "selected_close_guard": true
+  },
+  {
+   "source": "tests/fixtures/isa/completion_ports/selected_close_guard.js",
+   "path": "tests/fixtures/isa/completion_ports/selected_close_guard-O2.abc",
+   "source_sha256": "9f29d4aa7a0de9162fd5a03d3459e78c69737540e17aa050c702049935863dda",
+   "sha256": "dcba37bbbfac12c597ca6cfa0d7302b64e2a8b2af2a6698f48fa66d07d72a9ff",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=snapshot",
+    "--source-file=selected_close_guard.js",
+    "--output=tests/fixtures/isa/completion_ports/selected_close_guard-O2.abc",
+    "--opt-level=2",
+    "tests/fixtures/isa/completion_ports/selected_close_guard.js"
+   ],
+   "profile": 6,
+   "selected_close_guard": true
   }
  ],
  "note": "Synchronous nested completion ports; async bodies retain synchronous iteration."

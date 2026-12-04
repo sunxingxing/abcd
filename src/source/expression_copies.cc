@@ -272,7 +272,7 @@ class CopyExpressions {
           {close.edge, *operation, graph_.edges[close.edge.value].target}, execution.value_or(*operation), first, range.count});
     };
     for (std::uint32_t i = 0; i < plan.before.size(); ++i) {
-      Step(); if (const auto site = plan.before[i]) emit(site->unit, analysis::OpId{i}, site->execution);
+      Step(); if (const auto* site = iteration_->SourceStage(analysis::OpId{i})) emit(site->unit, analysis::OpId{i}, site->execution);
     }
     for (std::uint32_t i = 0; i < plan.transfers.size(); ++i) {
       Step(); if (plan.transfers[i]) emit(ControlId{i}, {});
