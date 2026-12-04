@@ -1882,10 +1882,12 @@ class OperandSelections {
   }
   OpId OperandOwner(const OperandSelection& operand) const {
     const auto root = roots_[operand.consumer.value];
+    const auto& region = regions_[operand.region];
     if (!predicates_.argument_arms.empty()) {
       if (const auto arm = predicates_.argument_arms[root.value];
-          arm && *arm != regions_[operand.region].branch &&
-          selection_branches_[arm->value] == SelectionBranch::kReferenceArgument) return *arm;
+          arm && *arm != region.branch &&
+          (selection_branches_[arm->value] == SelectionBranch::kReferenceArgument ||
+           region.prefix_parent == arm)) return *arm;
     }
     const auto predicate = predicates_.Owner(root);
     if (!predicate) return root;
@@ -1895,7 +1897,7 @@ class OperandSelections {
     // independently. Use it when the selected argument still needs the
     // enclosing Reference interval. A nested call retains its own argument
     // proof; the prefix walk can consume a proved call via ReferenceCommit.
-    if (regions_[operand.region].prefix_parent ||
+    if (region.prefix_parent ||
         (selection_branches_[predicate->value] == SelectionBranch::kReferenceArgument &&
          !std::holds_alternative<ValueInvoke>(graph_.ops[root.value].operation))) return *predicate;
     return root;

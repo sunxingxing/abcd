@@ -5,6 +5,56 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态 ABC `3c6b0f57` · 成员实参内多层选择的发生点（2026-12-04）
+
+- `1289076/CommonUtils.ets` 完整输出。方法 `1290178` 的 PC 856
+  先读取 `push`，PC 1222 使用该引用及原接收者。实参在两条短路路径
+  之间选择，包含可选链、枚举比较和懒模块守卫。旧选区发现遗漏测试
+  值同时被下一选区的原正常 Phi 边保留的路径。找到外层选择后，内层
+  可选链的唯一读点是父选择某个实际 Phi RHS 的纯比较，旧谓词前缀无法
+  从这个非抛比较找到原 Catch 派发。
+- 复用 `owns_forwarding` 核对每个转发用途归属及其下一实际分支。在已有
+  `PhasePredicatePrefixes::argument_arms` 中保留父选择的准确 Phi
+  表达式归属。只有 `prefix_parent` 和原 Phi 发生点都匹配，子组才能通过
+  `OperandOwner` 借父组的派发。已有调用区间、异常、作用域与依赖检查仍独立
+  复核。已经在成员读取前完成的输入保留其原绑定。没有新增图、索引或求解器。
+  [原始分组与首个前缀检查](../../../artifacts/decompile/worker-package37-commonutils-reference-group-checks/real.log) ·
+  [通用性核对](shape-restrictions-audit.md)。
+- 扩展域复用现有后序，每个未归属候选只在这一遍新增一次尝试。真实
+  406 op/815 phase-block 图的单次发现新增 13 个候选，接纳 1 个，
+  扫过 515 个臂块。现有有界嵌套轮次随后重试了其中 11 个（389 次臂块
+  访问），需要重新验证变化后的父索引。独立 O2 同步夹具新增 3 个候选，
+  接纳 1 个，54 次臂块访问，随后重试在走廊前停止。
+  [新增候选的隔离计数](../../../artifacts/decompile/worker-package37-commonutils-candidate-visits)。
+- 固定 SDK O2 独立的同步、await、for-of 三个近形均由同类拒绝转完整，
+  配套 CTest 逐组比较 1,728 条 Node 轨迹。覆盖改写 callee、原接收者、
+  可空路径中的等式 RHS、getter 异常对象、同一属性两次观察和短路。O0
+  子 Phi 直接送给父 Phi 的独立近形保持原拒绝，未放宽该表示边界。
+  [30 组编译输入的配对](../../../artifacts/decompile/worker-package37-commonutils-condition-variants/summary.json) ·
+  [源行为回归](../../../tests/integration/phased_reference_selection.mjs)。
+- 独立审核原样回编 22,869 字节目标 ArkTS，O0/O2 都通过，3,022 条位置
+  均在正文内。按原字节码事件建立的参考与实际提取出的实参片段，分别在
+  Node、Ark O0、Ark O2 各 15 条对照一致，提前读取或跳过右侧的两种变异
+  均可检测。替身只覆盖懒导入的动作序列，未运行整个应用方法。
+  [回编和位置](../../../artifacts/decompile/main-commonutils-source-review/review.json) ·
+  [实际实参的独立对照](../../../artifacts/decompile/main-commonutils-exact-argument-runtime/review.json)。
+- 精确 `0f2d20188` 的 8 worker 对照共 4,239 条，只有目标由拒绝转完整。
+  4,169 完整、27 拒绝、1 部分、42 仅结构。20,985 份旧制品逐字节一致，
+  只新增目标源码和两份映射。投影构图增加 115 次、初始化增加 114 次、
+  效果序增加 17 次，均等于单条目标从停止点继续完成的增量。关闭和完成
+  求解次数不变。峰值 RSS 473,300,992 → 492,388,352 字节，实际导出墙钟
+  20.66 → 20.16 秒，一次配对用于回归检查。7 项定向 CTest 中 4 项通过，
+  两版同样在 `sibling-try-O0`、`generator-beta1-O2` 和
+  `staged-copy-different-catch-state-O0` 失败。
+  [整包制品和性能](../../../artifacts/decompile/worker-package37-commonutils-exact-whole/review.json) ·
+  [阶段增量](../../../artifacts/decompile/worker-package37-commonutils-behavior-and-counts/counts.json) ·
+  [父版失败复现](../../../artifacts/decompile/worker-package37-commonutils-exact-test-baseline)。
+- 与精确父版以 8 worker 比较 `samples/big.abc`，13,974 条记录状态相同，
+  包括 13,965 份源码在内的 69,843 份制品逐字节一致。阶段调用数逐项
+  相同，投影构图均为 618,532 次，峰值 RSS 为 604,520,448 → 600,817,664 字节。
+  [big.abc 独立对照](../../../artifacts/decompile/main-commonutils-big-review/review.json) ·
+  [主线正式夹具复验](../../../artifacts/decompile/main-commonutils-formal-review/review.json)。
+
 ## 仓内动态 ABC `46efcc39` · 唯一剩余捕获家族的发布边界（2026-12-04）
 
 - 主线 `0f2d20188` 对应的整包产物仅 `437873/CloneRecoverBase` 拒绝。
