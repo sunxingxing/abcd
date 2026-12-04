@@ -1,5 +1,33 @@
 # 按用户要求进行的恢复条件审计
 
+## 2026-12-04 已关闭迭代器的异常快照
+
+1. **共因。** `587809/getPhotoIncremental` 的六条原始抛出入口沿已关闭路径
+   抵达外层 `catch`。其槽值在抛出前可用，关闭快照规划原来只从执行原生
+   关闭动作的入口安排存值。两个独立源码夹具的 O0/O2 均在父版复现相同的
+   无主异常槽表达式；O2 还发现私有关闭处理器的槽被预先分给正常结果存值，
+   与关闭快照争用。
+   [首次缺口](../../../artifacts/decompile/photo-access-orphan-qualified/orphan.trace) ·
+   [夹具父版对照](../../../artifacts/decompile/photo-closed-throw-final-tests/fixture-baselines.log)。
+2. **近邻。** 单次更新、分支合流后的更新、只保留旧值三种清理路径经 O0/O2
+   独立编译。对照包含正常耗尽、提前退出、关闭 getter 与调用抛出、写入
+   前后抛出和原异常对象身份。既有 `retained_cleanup` 的新鲜迭代入口反例仍
+   拒绝。同一样本的 `587059` 还需要在嵌套分支中对齐存值语句，并核对关闭
+   失败先到保留 `catch` 或先进入外层迭代器关闭的条件。
+   [Ark 对照](../../../artifacts/decompile/photo-closed-throw-final-tests/ark-compare.log) ·
+   [分支位置追踪](../../../artifacts/decompile/photo-closed-snapshot-branch-placement/272ae02431258c013201cd544e47e57b.trace) ·
+   [后续派发探针](../../../artifacts/decompile/photo-closed-snapshot-target-owners/272ae02431258c013201cd544e47e57b.trace)。
+3. **适用条件。** 完成端口已经证明原始边只转发抛出。沿途的槽值必须满足
+   可用性和进入保留处理器时的定义检查。正常结果存值只认领已有区域角色
+   证明对应普通 `catch` 的槽。树仍复核源点、目标和到达定义。新夹具经过
+   完整导出及行为对照。真实记录已恢复部分方法。
+4. **所有者。** `CompletionPorts` 的路径证书供关闭存值规划和异常重放
+   共用。只有需要存值的入口保留边和协议的稀疏索引，沿用现有拓扑和
+   快照求解。候选试验中全局省略单元守卫的存值使 `AIXFormatter` 回退。
+   最终保留原守卫放置，整包恢复 13,965 份源码的逐字节一致。
+   [候选回退](../../../artifacts/decompile/photo-closed-stage-parity/compare-modules.log) ·
+   [最终对照](../../../artifacts/decompile/photo-closed-throw-final-parity/compare-modules.log)。
+
 ## 2026-12-04 模块守卫的等价异常槽值
 
 1. **共因。** `587809/getPhotoIncremental` 的模块读取 857 与守卫 867

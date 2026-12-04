@@ -832,7 +832,7 @@ class TreeBuilder {
     const auto entry = stage.placement.operation;
     if (!iteration_ || stage.root != entry || entry.value >= iteration_->close_stages.before.size()) return false;
     const auto site = iteration_->close_stages.before[entry.value];
-    return site && iteration_->closes[site->unit.value]->edge == stage.placement.edge;
+    return site && iteration_->StageEntry(site->unit).edge == stage.placement.edge;
   }
   bool InlineLiteralStage(const ThrowExpressions& stage) const {
     if (evaluation_.exception_stage_domain != ExceptionStageDomain::kUniform ||

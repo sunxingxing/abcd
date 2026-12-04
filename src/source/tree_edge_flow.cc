@@ -430,7 +430,7 @@ void TreeEdgeFlow::Stage(analysis::OpId operation, const BlockStmt& block,
 void TreeEdgeFlow::StageClose(ControlId unit, const BlockStmt& block, std::uint32_t& child,
     ExprId* sequence, std::optional<analysis::OpId> entry) {
   budget_.Step();
-  const auto& close = *iteration_->closes[unit.value];
+  const auto close = iteration_->StageEntry(unit);
   const auto& range = iteration_->close_stages.entries[unit.value];
   if (embedded_closes_[unit.value]) return;
   Require(!close_staged_[unit.value], TreeFlowError::kSequence);
@@ -666,7 +666,7 @@ void TreeEdgeFlow::EmbeddedStages(const std::function<void(analysis::OpId, ExprI
     budget_.Step(); const auto site = iteration_->close_stages.before[i];
     if (!site) continue;
     bool after_operands = false;
-    if (recover(site->execution, analysis::OpId{i}, iteration_->closes[site->unit.value]->edge,
+    if (recover(site->execution, analysis::OpId{i}, iteration_->StageEntry(site->unit).edge,
         iteration_->close_stages.entries[site->unit.value].count, &after_operands)) embedded_closes_[site->unit.value] = 1;
   }
   if (staged_reference || !flow_.field_snapshot_uses.empty()) {

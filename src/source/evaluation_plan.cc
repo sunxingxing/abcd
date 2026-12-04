@@ -1636,7 +1636,7 @@ std::variant<EvaluationPlan, EvaluationFailure> FinishResultSavedEvaluation(
     // Arbitrarily numbered explicit proposals supply their entry separately.
     constexpr analysis::WorkBlockId kImportedEntry{};
     {
-      const auto stages = BuildExceptionResultStages(graph, plan, kImportedEntry, checked);
+      const auto stages = BuildExceptionResultStages(graph, plan, kImportedEntry, checked, for_of);
       const auto proposal = PlanResultSavedExpressions(graph, plan, stages, checked);
       if (!proposal.roots.empty()) ApplyResultSavedExpressions(graph, plan, stages, proposal, checked);
     }

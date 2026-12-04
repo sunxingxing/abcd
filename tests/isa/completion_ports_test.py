@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Native nested iterator completion routes, with independent Node evidence."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -48,6 +49,13 @@ class CompletionPorts(unittest.TestCase):
      executable = out/'node-source.mjs'
      executable.write_text(text)
     subprocess.run(['node','--check',executable],check=True,capture_output=True)
+    snapshot=fixture.get('closed_throw_snapshot_sha256')
+    if snapshot:
+     oracle=HARNESS.with_name('closed_throw_snapshots.mjs')
+     observed=subprocess.check_output(['node',oracle,executable]).strip()
+     self.assertEqual(hashlib.sha256(observed).hexdigest(),snapshot,fixture['path'])
+     record_node(abc,out,source,__file__,len(json.loads(observed)),ENGINE,dependencies=[oracle])
+     continue
     retained=fixture.get('retained_cleanup')
     oracle=HARNESS.with_name('retained_iterator_cleanup.mjs') if retained else HARNESS
     observed=json.loads(subprocess.check_output(['node',oracle,source,executable],text=True))
