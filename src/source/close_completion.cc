@@ -39,13 +39,6 @@ std::size_t CloseCompletionBytes(const CloseCompletionSummary& s) {
   }
   return bytes;
 }
-std::size_t CloseEntryBytes(const CloseEntries& entries) {
-  auto bytes = Bytes(entries.closes) + Bytes(entries.iterations) + Bytes(entries.mixed_advances);
-  for (const auto& close : entries.closes)
-    bytes += Bytes(close.entries) + Bytes(close.exits) +
-        Bytes(close.relation.arrivals) + Bytes(close.relation.leaving);
-  return bytes;
-}
 namespace {
 struct Quota {
   detail::IdfScratch memory;
@@ -79,18 +72,11 @@ class Proof {
     if (original_entries) {
       entries_ = original_entries;
     } else {
-      auto derived=DeriveCloseEntries(body,profile,g,in,plan,keys,scan,q_.Remaining(),replay_);
+      auto derived = verify_ ? DeriveCheckedCloseEntries(body, profile, g, in, plan, keys, scan, q_.Remaining(), replay_) :
+          DeriveCloseEntries(body, profile, g, in, plan, keys, scan, q_.Remaining(), replay_);
       if(const auto* f=std::get_if<CloseEntryFailure>(&derived))Fail(*f);
       owned_entries_=std::get<CloseEntries>(std::move(derived));
       q_.memory.Observe(owned_entries_.peak_bytes);q_.Step(owned_entries_.work);q_.memory.Retain(CloseEntryBytes(owned_entries_));
-      if(verify_) {
-        // The independent backwards entry/guard derivation is essential: exit
-        // tuples alone cannot establish what completion entered this close.
-        q_.memory.Observe(q_.memory.Available());
-        const auto checked=VerifyCloseEntries(body,profile,g,in,plan,keys,scan,owned_entries_,q_.Remaining(),replay_);
-        if(const auto* f=std::get_if<CloseEntryFailure>(&checked))Fail(*f);
-        q_.Step(std::get<std::uint64_t>(checked));
-      }
       entries_ = &owned_entries_;
     }
     q_.Require(original_outcomes_.empty() || original_outcomes_.size() == entries_->closes.size());
@@ -929,15 +915,12 @@ std::variant<OriginalCloseCompletion, CloseCompletionFailure> BuildOriginalClose
         entry.kind == CloseEntryError::kWorkLimit ? CloseCompletionError::kWorkLimit : CloseCompletionError::kCompletion;
     return CloseCompletionFailure{kind, entry.protocol, entry.read, {}, entry.node, {}, entry};
   };
-  auto derived = DeriveCloseEntries(body, profile, graph, input, plan, keys, scan, budget, replay);
+  auto derived = DeriveCheckedCloseEntries(body, profile, graph, input, plan, keys, scan, budget, replay);
   if (const auto* error = std::get_if<CloseEntryFailure>(&derived)) return failure(*error);
   auto& entries = std::get<CloseEntries>(derived);
   const auto retained = CloseEntryBytes(entries);
   if (retained > budget.bytes) return CloseCompletionFailure{CloseCompletionError::kResourceLimit};
   auto left = SemanticBudget{budget.bytes - retained, budget.work - entries.work};
-  const auto verified = VerifyCloseEntries(body, profile, graph, input, plan, keys, scan, entries, left, replay);
-  if (const auto* error = std::get_if<CloseEntryFailure>(&verified)) return failure(*error);
-  left.work -= std::get<std::uint64_t>(verified);
 
   // The raw projection has no supplied summary. Build it once and
   // independently verify each outcome relation inside that build, before

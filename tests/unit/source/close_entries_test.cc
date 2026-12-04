@@ -355,6 +355,13 @@ void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned 
   Check(std::holds_alternative<CloseEntries>(DeriveCloseEntries(body,file.header.profile,graph,input,regions,keys,scan,{64*1024*1024,derived.work})));
   Check(std::get<CloseEntryFailure>(DeriveCloseEntries(body,file.header.profile,graph,input,regions,keys,scan,{64*1024*1024,derived.work-1})).kind==CloseEntryError::kWorkLimit);
   const auto verified_work=std::get<std::uint64_t>(VerifyCloseEntries(body,file.header.profile,graph,input,regions,keys,scan,derived));
+  const auto paired = DeriveCheckedCloseEntries(body, file.header.profile, graph, input, regions,
+      keys, scan, {}, CompletionReplay::kAwaits);
+  const auto& checked = std::get<CloseEntries>(paired);
+  Check(std::holds_alternative<std::uint64_t>(
+      VerifyCloseEntries(body, file.header.profile, graph, input, regions, keys, scan, checked)));
+  Check(checked.work < derived.work + verified_work);
+
   Check(std::holds_alternative<std::uint64_t>(VerifyCloseEntries(body,file.header.profile,graph,input,regions,keys,scan,derived,{64*1024*1024,verified_work})));
   Check(std::get<CloseEntryFailure>(VerifyCloseEntries(body,file.header.profile,graph,input,regions,keys,scan,derived,{64*1024*1024,verified_work-1})).kind==CloseEntryError::kWorkLimit);
   std::cout<<"method="<<method.offset.value<<" padding="<<padding<<" closes="<<derived.closes.size()

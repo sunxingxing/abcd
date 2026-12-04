@@ -90,6 +90,9 @@ struct ProtectedIteration {
   InstructionId begin, end;
   auto operator<=>(const ProtectedIteration&) const = default;
 };
+bool Same(const CompletionEntry& a, const CompletionEntry& b) {
+  return a.edge == b.edge && a.pending == b.pending && a.binding == b.binding;
+}
 class Derivation {
  public:
   Derivation(const abc::MethodBody& body,abc::ProfileId profile,const ValueProgram& graph,
@@ -131,7 +134,7 @@ class Derivation {
     Index();Dominance();Loops();Dependencies();BranchAliases();
     if(!verify_)Guards();else guards_.resize(in_.flow.nodes.size());
   }
-  CloseEntries Run(bool reverse=false) {
+  CloseEntries Run(bool reverse = false, const CloseEntries* known_relations = nullptr) {
     if (std::ranges::any_of(scan_.candidates, [&](const auto& candidate) {
           q_.Step(); return UsesAsyncIterator(candidate.id);
         })) IndexAwaitConsumers();
@@ -146,7 +149,12 @@ class Derivation {
       const auto& region=scan_.regions[reverse?scan_.regions.size()-1-at:at];
       q_.Step();if(region.role!=IteratorRegionRole::kReturnProtection)continue;
       current_protocol_=region.protocol;current_read_=region.read.operation;
-      auto close=Close(region,out.iterations[region.protocol.value]);out.closes.push_back(std::move(close));
+      const DerivedClose* known = nullptr;
+      if (known_relations) {
+        q_.Require(out.closes.size() < known_relations->closes.size(), CloseEntryError::kCorrespondence);
+        known = &known_relations->closes[known_relations->closes.size() - 1 - out.closes.size()];
+      }
+      out.closes.push_back(Close(region, out.iterations[region.protocol.value], known));
     }
     if (replay_ == CompletionReplay::kAllProtocols) ProveClosedThrowEntries(out);
     VerifyUnclosedIterations(out);
@@ -1586,7 +1594,8 @@ class Derivation {
       }
     }
   }
-  DerivedClose Close(const IteratorRegionCandidate& region,const CloseIterationBoundary& iteration) {
+  DerivedClose Close(const IteratorRegionCandidate& region, const CloseIterationBoundary& iteration,
+      const DerivedClose* known) {
     const auto loop=protocol_loop_[region.protocol.value];const auto read=region.read.before;
     const auto guard=GuardFor(read);
     const auto& acquisition=scan_.candidates[region.protocol.value].acquisition;
@@ -1659,6 +1668,19 @@ class Derivation {
     }
     q_.Require(!close.entries.empty(),CloseEntryError::kExternalEntry,guard.first);
     Exits(close,region.region);
+    if (known) {
+      // Only the paired derivation supplies a relation from these exact
+      // immutable inputs. Discover the guard, pending values and exits
+      // independently, then match the ordered query before reusing its solve.
+      q_.Require(known->protocol == close.protocol && known->read == close.read &&
+          close.entries.size() == known->entries.size() && close.exits.size() == known->exits.size(),
+          CloseEntryError::kCorrespondence, read);
+      q_.Step(close.entries.size() + close.exits.size());
+      q_.Require(std::ranges::equal(close.entries, known->entries,
+          [](const auto& a, const auto& b) { return Same(a.entry, b.entry); }) &&
+          close.exits == known->exits, CloseEntryError::kCorrespondence, read);
+      return close;
+    }
     std::pmr::vector<CompletionEntry> entries(&q_.memory);
     for(const auto& e:close.entries)entries.push_back(e.entry);
     const auto fail_relation = [&](const CompletionRelationFailure& failure) {
@@ -1732,18 +1754,16 @@ class Derivation {
   CompletionReplay replay_;
   std::uint32_t generation_=0;
 };
-bool Same(const CompletionEntry& a,const CompletionEntry& b) {
-  return a.edge==b.edge && a.pending==b.pending && a.binding==b.binding;
-}
 std::variant<CloseEntries,CloseEntryFailure> Build(const abc::MethodBody& body,
     abc::ProfileId profile,const ValueProgram& graph,const PhasedControlInput& input,
-    const ExceptionPlan& regions,const IteratorKeys& keys,const IteratorProtocolScan& scan,SemanticBudget budget,bool reverse,CompletionReplay replay) {
+    const ExceptionPlan& regions,const IteratorKeys& keys,const IteratorProtocolScan& scan,
+    SemanticBudget budget,bool reverse,CompletionReplay replay,const CloseEntries* known_relations = nullptr) {
   MethodPerformanceScope performance(MethodPhase::kCloseEntries);
   if (performance) performance.Analysis(ProtocolPerformanceInput(graph, input, replay), reverse);
   try {
     Derivation proof(body,profile,graph,input,regions,keys,scan,budget,reverse,replay);
     try {
-      auto entries = proof.Run(reverse);
+      auto entries = proof.Run(reverse, known_relations);
       performance.Measure(entries.peak_bytes, {}, entries.work);
       return entries;
     } catch(CloseEntryFailure f) {
@@ -1768,13 +1788,9 @@ std::variant<CloseEntries,CloseEntryFailure> DeriveCloseEntries(const abc::Metho
     const ExceptionPlan& regions,const IteratorKeys& keys,const IteratorProtocolScan& scan,SemanticBudget budget,CompletionReplay replay) {
   return Build(body,profile,graph,input,regions,keys,scan,budget,false,replay);
 }
-std::variant<std::uint64_t,CloseEntryFailure> VerifyCloseEntries(const abc::MethodBody& body,
-    abc::ProfileId profile,const ValueProgram& graph,const PhasedControlInput& input,
-    const ExceptionPlan& regions,const IteratorKeys& keys,const IteratorProtocolScan& scan,
-    const CloseEntries& supplied,SemanticBudget budget,CompletionReplay replay) {
-  const auto rebuilt=Build(body,profile,graph,input,regions,keys,scan,budget,true,replay);
-  if(const auto* f=std::get_if<CloseEntryFailure>(&rebuilt))return *f;
-  const auto& expected=std::get<CloseEntries>(rebuilt);
+namespace {
+std::variant<std::uint64_t, CloseEntryFailure> CheckEntries(const CloseEntries& expected,
+    const CloseEntries& supplied, SemanticBudget budget, bool same_relation_inputs) {
   auto work=expected.work;
   const auto step=[&]() {if(work==budget.work)return false;++work;return true;};
   if(expected.closes.size()!=supplied.closes.size() || expected.iterations.size()!=supplied.iterations.size() ||
@@ -1793,20 +1809,25 @@ std::variant<std::uint64_t,CloseEntryFailure> VerifyCloseEntries(const abc::Meth
     if(!step())return CloseEntryFailure{CloseEntryError::kWorkLimit};
     if(a.protocol!=b.protocol || a.read!=b.read || a.iteration!=b.iteration || a.predicate!=b.predicate ||
         a.state_write!=b.state_write || a.state_slot!=b.state_slot || a.guard_bypass!=b.guard_bypass ||
-        a.continuation!=b.continuation || a.await!=b.await || a.precision!=b.precision || a.entries.size()!=b.entries.size() || a.exits.size()!=b.exits.size() ||
-        a.relation.arrivals.size()!=b.relation.arrivals.size() || a.relation.leaving.size()!=b.relation.leaving.size())
+        a.continuation!=b.continuation || a.await!=b.await || a.precision!=b.precision ||
+        a.entries.size()!=b.entries.size() || a.exits.size()!=b.exits.size())
       return CloseEntryFailure{CloseEntryError::kCorrespondence,a.protocol,a.read};
     for(std::size_t e=0;e<a.exits.size();++e) {
       if(!step())return CloseEntryFailure{CloseEntryError::kWorkLimit};
       if(a.exits[e]!=b.exits[e])return CloseEntryFailure{CloseEntryError::kCorrespondence,a.protocol,a.read};
     }
-    for(std::size_t e=0;e<a.relation.arrivals.size();++e) {
-      if(!step())return CloseEntryFailure{CloseEntryError::kWorkLimit};
-      if(a.relation.arrivals[e]!=b.relation.arrivals[e])return CloseEntryFailure{CloseEntryError::kCorrespondence,a.protocol,a.read};
-    }
-    for(std::size_t e=0;e<a.relation.leaving.size();++e) {
-      if(!step())return CloseEntryFailure{CloseEntryError::kWorkLimit};
-      if(a.relation.leaving[e]!=b.relation.leaving[e])return CloseEntryFailure{CloseEntryError::kCorrespondence,a.protocol,a.read};
+    if (!same_relation_inputs) {
+      if (a.relation.arrivals.size() != b.relation.arrivals.size() ||
+          a.relation.leaving.size() != b.relation.leaving.size())
+        return CloseEntryFailure{CloseEntryError::kCorrespondence, a.protocol, a.read};
+      for(std::size_t e=0;e<a.relation.arrivals.size();++e) {
+        if(!step())return CloseEntryFailure{CloseEntryError::kWorkLimit};
+        if(a.relation.arrivals[e]!=b.relation.arrivals[e])return CloseEntryFailure{CloseEntryError::kCorrespondence,a.protocol,a.read};
+      }
+      for(std::size_t e=0;e<a.relation.leaving.size();++e) {
+        if(!step())return CloseEntryFailure{CloseEntryError::kWorkLimit};
+        if(a.relation.leaving[e]!=b.relation.leaving[e])return CloseEntryFailure{CloseEntryError::kCorrespondence,a.protocol,a.read};
+      }
     }
     for(std::size_t e=0;e<a.entries.size();++e) {
       const auto& x=a.entries[e];const auto& y=b.entries[e];
@@ -1817,5 +1838,45 @@ std::variant<std::uint64_t,CloseEntryFailure> VerifyCloseEntries(const abc::Meth
     }
   }
   return work;
+}
+}  // namespace
+std::size_t CloseEntryBytes(const CloseEntries& entries) {
+  const auto bytes = [](const auto& rows) {
+    return rows.capacity() * sizeof(typename std::decay_t<decltype(rows)>::value_type);
+  };
+  auto size = bytes(entries.closes) + bytes(entries.iterations) + bytes(entries.mixed_advances);
+  for (const auto& close : entries.closes)
+    size += bytes(close.entries) + bytes(close.exits) +
+        bytes(close.relation.arrivals) + bytes(close.relation.leaving);
+  return size;
+}
+
+std::variant<std::uint64_t,CloseEntryFailure> VerifyCloseEntries(const abc::MethodBody& body,
+    abc::ProfileId profile,const ValueProgram& graph,const PhasedControlInput& input,
+    const ExceptionPlan& regions,const IteratorKeys& keys,const IteratorProtocolScan& scan,
+    const CloseEntries& supplied,SemanticBudget budget,CompletionReplay replay) {
+  const auto rebuilt = Build(body, profile, graph, input, regions, keys, scan, budget, true, replay);
+  if (const auto* failure = std::get_if<CloseEntryFailure>(&rebuilt)) return *failure;
+  return CheckEntries(std::get<CloseEntries>(rebuilt), supplied, budget, false);
+}
+
+std::variant<CloseEntries,CloseEntryFailure> DeriveCheckedCloseEntries(const abc::MethodBody& body,
+    abc::ProfileId profile,const ValueProgram& graph,const PhasedControlInput& input,
+    const ExceptionPlan& regions,const IteratorKeys& keys,const IteratorProtocolScan& scan,
+    SemanticBudget budget,CompletionReplay replay) {
+  auto derived = DeriveCloseEntries(body, profile, graph, input, regions, keys, scan, budget, replay);
+  if (const auto* failure = std::get_if<CloseEntryFailure>(&derived)) return *failure;
+  auto& entries = std::get<CloseEntries>(derived);
+  const auto retained = CloseEntryBytes(entries);
+  if (retained > budget.bytes) return CloseEntryFailure{CloseEntryError::kResourceLimit};
+  const SemanticBudget left{budget.bytes - retained, budget.work - entries.work};
+  const auto checked = Build(body, profile, graph, input, regions, keys, scan, left, true, replay, &entries);
+  if (const auto* failure = std::get_if<CloseEntryFailure>(&checked)) return *failure;
+  const auto& expected = std::get<CloseEntries>(checked);
+  const auto work = CheckEntries(expected, entries, left, true);
+  if (const auto* failure = std::get_if<CloseEntryFailure>(&work)) return *failure;
+  entries.peak_bytes = std::max(entries.peak_bytes, retained + expected.peak_bytes);
+  entries.work += std::get<std::uint64_t>(work);
+  return derived;
 }
 }  // namespace abcd::source
