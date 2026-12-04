@@ -1,5 +1,30 @@
 # 按用户要求进行的恢复条件审计
 
+## 2026-12-04 语句头部的可选链与成员自增/复合赋值分组
+
+1. 动态全量复测 791,696 份已发布源码中唯一的真实 JS 语法错误在夸克
+   `MenuVM.mjs`（`d0969/5292294`，方法 5292432）：语句头部出现未加括号的
+   对象字面量可选调用 `{[...]: () => {...}}[$local2.type]?.();`，Node
+   解析器按块语句报错 `Unexpected token ':'`。根因是语句级空值投影
+   （`PrintNullishStatementValue` → `PrintNullishStatementResult` →
+   `PrintNullish` → `PostfixSpine` / `OptionalValueCallee` / `NullishValue`）
+   未向最左侧基表达式传递 `statement_start`；同机制下 `MemberMutationExpr`
+   的后缀自增和复合赋值也未向 `target.base` 传递 `statement_start`。
+2. 同因覆盖对象字面量与空对象字面量的可选调用/成员访问、点号前缀链、
+   `OptionalContinuationSyntax` 语句级续接、O2 提升到独立语句头的 `for`
+   初始化表达式、空值回退左臂以及 `MemberMutationExpr` 后缀自增/复合赋值。
+   非语句头位置（变量初始化、赋值右值、`for` 头部、序列续接、`OptionalValueCallee`
+   的 `StagedMemberReference` / `(0, ...)` 包装及前缀自增 `++{...}.p`）均不增加多余括号。
+3. [CLI 回归](../../../tests/integration/optional_statement_head.mjs)与 O0/O2
+   夹具在旧版复现 `SyntaxError`，候选通过 288 组 Node 行为对照，核对对象
+   接收者 `this` 身份、空值短路、不可调用 `TypeError`、抛错顺序及值位置
+   无多余括号；[打印单测](../../../tests/unit/source/grouping_print_test.cc)与
+   [Node 差分](../../../tests/integration/grouping_print.mjs)补充覆盖
+   `MemberMutationExpr` 后缀/复合/前缀/返回值四种位置。
+4. [树打印器](../../../src/source/tree_printer.cc)仅沿已有栈动作结构与参数
+   透传 `statement_start` 布尔标记，由现有 `ReadableGrouping` 负责括号判定，
+   不新增图、遍历或分配。8 worker 整包对照见状态页。
+
 ## 2026-12-04 已关闭迭代器的异常快照
 
 1. **共因。** `587809/getPhotoIncremental` 的六条原始抛出入口沿已关闭路径

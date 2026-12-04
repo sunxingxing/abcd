@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-for(const form of ['value','member','base','sign','updatebase','objectstatement','objectvalue']){
+for(const form of ['value','member','base','sign','updatebase','objectstatement','objectvalue','objectpostfix','objectcompound','objectprefix','objectpostfixvalue']){
  const text=execFileSync(process.argv[2],[form],{encoding:'utf8'});
  const f=Function('"use strict"; return '+text)();
  if(form.startsWith('object')){

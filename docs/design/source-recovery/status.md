@@ -5,6 +5,31 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 动态语料 `MenuVM` · 语句头部的可选链与成员修改分组（2026-12-04）
+
+- 夸克 `MenuVM.mjs`（`d0969/5292294`，方法 5292432）的语句头对象字面量可选调用
+  语法错误已修复（原输出 `{...}[$local2.type]?.();` 报 `Unexpected token ':'`，
+  修复后仅添加 2 字节括号并通过 `node --check`）。`TreePrinter` 现沿语句级空值投影
+  （`PrintNullishStatementValue` → `PrintNullishStatementResult` → `PrintNullish`
+  → `PostfixSpine` / `OptionalValueCallee` / `NullishValue`）及 `MemberMutationExpr`
+  后缀自增/复合赋值透传 `statement_start`，并保留非语句头位置与 `BooleanOperand`
+  已加括号时的原样输出。[通用性审计](shape-restrictions-audit.md#2026-12-04-语句头部的可选链与成员自增复合赋值分组)。
+- [17 项定向 CTest](../../../artifacts/decompile/menu-statement-head-review-d318/ctest.log)
+  通过，含 O0/O2 共 288 组 Node 行为对照以及成员自增和复合赋值回归。
+  主线旧版在夹具和夸克真实记录上均复现 `SyntaxError`。
+  [重编译夹具](../../../artifacts/decompile/menu-fixture-recompile-d318/sha256.log)
+  与入库 ABC 逐字节一致。
+- [夸克 8 worker 整包对照](../../../artifacts/decompile/menu-statement-head-review-d318/quark.log)
+  覆盖 9,249 条记录，状态一致。9,177 份完整源码中仅 `MenuVM.mjs` 多一对括号，
+  相应的位置映射变化。另一份部分源码只涉及超时注释中的毫秒数。声明与元数据
+  逐字节一致，峰值 RSS 689,274,880 → 668,499,968 字节。
+- [modules.abc 8 worker 对照](../../../artifacts/decompile/menu-statement-head-review-d318/modules.log)
+  以本轮主线 `d318dc613` 的整包制品为基线，13,965 份源码及位置映射逐字节一致。
+  两包的投影、求值、控制、关闭入口和完成端口调用次数均一致。本次 `modules.abc`
+  峰值 RSS 601,407,488 字节，墙钟 64.258 秒，与并行任务有重叠。
+  [32 条短链和长链记录的交错对照](../../../artifacts/decompile/menu-statement-head-print-timing/comparison.log)
+  使用相同 8 worker 配置，打印线程 CPU 中位数 362.24 → 362.00 毫秒。
+
 ## 仓内第 34 个动态 ABC · 复用关闭入口的原始路径求解（2026-12-04）
 
 - `585769/PhotoAccessUtil.ets` 的 `587059/getPhotoAlbums` 定向复现中，
