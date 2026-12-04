@@ -43,6 +43,52 @@
   [新增行为对照](../../../artifacts/decompile/worker-package37-0bbd-order-tests/new-candidate.log) ·
   [通用性检查](shape-restrictions-audit.md#2026-12-04-分相调用的早期实参)。
 
+## 仓内动态 ABC `35658de7` · 受保护调用与已发布的对象实参（2026-12-04）
+
+- `723057/OverlayInitUtil.mjs` 由拒绝转完整。方法 `724380` 在 PC 139
+  读取捕获值、PC 143 执行 TDZ 守卫。旧流程已发布 PC 155 的对象至最终写入
+  PC 240，并接好 PC 247 的内层调用，外层 PC 255 的成员引用却仍无法越过
+  该守卫回到 PC 133 的原始成员读取。
+- 只沿已发布字面量当前的 eager UseId 依赖查找。字面量所属调用必须有
+  本次 Reference 的守卫基值或实参，且依赖抵达尚未恢复的成员引用。
+  晚期 checked 合成借用已有 native 与已发布 staged 两类实参视图，
+  各自的效果顺序、异常快照与接收者仍独立重放。同一调用的守卫普查及
+  共享的外层依赖最多检查一次。候选标记只在这次查询存活，无新增拓扑。
+- 正例覆盖条件字段、后续字段、选择保留值、选择成员调用和再次嵌套的外调用。
+  API 13/24 O0/O2 的 3,040 组 Node 轨迹覆盖 TDZ、异常身份、getter 次序、
+  实参替换原成员和原接收者。同一 Catch 中可观察状态不同的反例保留原拒绝。
+  无关的 guard 和已发布对象不触发额外视图，源码及位置逐字节一致。
+- `c92a4b69c` 整包实际 8 worker 对照中，2,521 条记录只有 `723057` 转完整。
+  2,500 份已有源码与两类位置及全部声明、元数据逐字节一致。关闭求解
+  647 次、完成求解 68 次，均相同。控制规划 48,046 → 48,100，求值
+  41,969 → 42,019，投影构图 76,352 → 76,493，效果顺序查询
+  30,338 → 30,372。最终二进制摘要和峰值 RSS 见下方整包证据。
+- `724380` 的效果顺序构建 26 → 26，缓存命中 1 → 3。普通合成把已发布
+  分配接到内层调用后，两个晚期提案的事件所有者对 `op82` 有不同答案。
+  最终求值和树重放采用同一组归属，`op58/60/62` 已归属外层调用。
+  两次重放各借用同一次完整校验中 `VerifyPhasedObjectOperands` 的
+  精确结果。完整校验借用已验证的字段森林，防止同键结果被重复字段求解
+  替换。独立入口仍重放字段。共用字面量视图在目标建立 4 次，在无关对照
+  建立 0 次。图、IR/CFG 版本、锚点、守卫、所有者和实际构建记录见下方证据。
+- 四项源码 CTest 与 `member_update_test` 通过。三个验证入口均拒绝伪造
+  字段归属。`phase_composition_test:968` 在父版旧测试与旧库组合上同样
+  失败，低一单位工作额度仍返回可用计划。`literal_field_forest_test` 的
+  字段森林数量断言在集成前主线 `1c5d57f39` 已失败。目标源码 17,458 字节，
+  原样通过 Node 语法检查。只在 SDK 编译副本中将五个同名字符串导出别名
+  换为标识符后，Ark 前端 API 18 O0/O2 编译通过。
+- 合并 `1c5d57f39` 后的主线 Release 通过 7 项定向 CTest，包括上一轮
+  短路引用回归。8 worker 整包仍只恢复 `723057`，最终 2,501 条完整、
+  19 条仅结构、1 条拒绝。峰值 RSS 213,008,384 字节，导出墙钟 16.228 秒，
+  与外部构建重叠。[主线对照](../../../artifacts/decompile/main-overlay-replay/verified-whole.log) ·
+  [主线回归](../../../artifacts/decompile/main-overlay-replay/ctest.log)。
+- [首个失败](../../../artifacts/decompile/worker-overlay-d003-trace/composition.stderr) ·
+  [最终整包和方法对照](../../../artifacts/decompile/worker-overlay-reuse-final/summary.log) ·
+  [最终 CTest](../../../artifacts/decompile/worker-overlay-reuse-final/ctest.stdout) ·
+  [精确方法、索引与 SDK 对照](../../../artifacts/decompile/worker-overlay-evidence-final/summary.log) ·
+  [复用前效果顺序调用栈](../../../artifacts/decompile/worker-overlay-effect-callers/summary.log) ·
+  [效果顺序键对照](../../../artifacts/decompile/worker-overlay-effect-keys/summary.log) ·
+  [通用性检查](shape-restrictions-audit.md#checked-references-over-published-staged-arguments-2026-12-04)。
+
 ## 仓内动态 ABC `35658de7` · 分相实参中的共享更新接收者（2026-12-04）
 
 - `511239/BusinessFixer.ets` 由拒绝转完整。方法 `511469` 先保存 PC 465 的

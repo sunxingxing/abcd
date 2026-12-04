@@ -626,8 +626,9 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         ? IndexNormalLiteralPrefixes(graph, plan, sequence, sequence_budget)
         : NormalLiteralReplay{};
     admit(sequence_budget.Bytes(), 1); step(sequence_budget.Work());
-    // VerifyLogicalValues already replayed these exact selection operands.
-    const auto expressions = VerifyPhaseExpressionForest(graph, plan, {bytes, work});
+    // VerifyLogicalValues already replayed these exact selection operands and
+    // literal field forests. Keep its current language-effect cache entry.
+    const auto expressions = VerifyPhaseExpressionForest(graph, plan, {bytes, work}, CheckedPhaseProjection{});
     if (const auto* error = std::get_if<EvaluationFailure>(&expressions)) return *error;
     const auto& phase_cost = std::get<PhaseEvaluationCost>(expressions);
     step(phase_cost.work);

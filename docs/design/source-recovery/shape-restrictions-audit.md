@@ -11081,3 +11081,35 @@ TDZ 行为或 marker 在下一次浅帧异常前已经复位。真实样例及
    check catch and interval obligations. No topology or dataflow is added.
    [Target and parity](../../../artifacts/decompile/worker-business-fixer-release/summary.log) ·
    [Regression](../../../artifacts/decompile/worker-business-fixer-release/ctest.stdout).
+
+
+### Checked references over published staged arguments (2026-12-04)
+
+1. **Shared obligation.** The original member read remains before a guarded
+   nested call whose object argument contains a selected field. Ordinary
+   composition recovered the nested call after object publication. Its
+   enclosing Reference could not consume that call's guarded operand, and
+   its field selection was outside the earlier call-selection retry.
+   Independent frontend O0/O2 cases exhibit the same order refusal.
+2. **Nearby uses.** Equivalent compiled cases change the selected field,
+   retain a field evaluated later, invoke a selected member, or add an
+   enclosing member call. A guarded expression outside the already
+   committed argument owners leaves the original proof route unchanged.
+3. **Prerequisites and counterexamples.** A published object must reach its
+   actual guarded call and the affected enclosing Reference by the current
+   eager input occurrences. The shared predicate only starts a proposal.
+   The composer still proves both original Reference receivers, all effects
+   and original catch copies. Same-handler writes observable to the catch
+   preserve the old refusals. The Node oracle compares the original error,
+   TDZ, replacement of an already retrieved method and branch-specific effects.
+4. **Owner and consumers.** Existing literal and guarded-read analysis owns
+   the facts. A one-pass query over eager ownership uses them to narrow the
+   late checked planner and its independent replay. The resumed planner
+   borrows the published staged argument view with the existing native view.
+   It leaves early staged-field candidates and ordinary prior proof domains
+   independent. No additional graph or dataflow representation is required.
+   The full verifier has already checked the exact field forest before it
+   replays the enclosing Reference. It reuses that check and lets both
+   consumers reach the existing effect-order cache with the same owners.
+   Direct expression verification still checks malformed forest claims.
+   [View counts, including the disjoint control](../../../artifacts/decompile/worker-overlay-evidence-final/summary.log).

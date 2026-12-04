@@ -856,9 +856,12 @@ std::vector<std::optional<LiteralReferenceView>> IndexLiteralReferences(
     LiteralReferenceDomain domain) {
   std::vector<std::optional<OpId>> local;
   auto& owned=members?*members:local;
-  if (domain == LiteralReferenceDomain::kNativeExpressions) {
+  if (domain == LiteralReferenceDomain::kNativeExpressions ||
+      domain == LiteralReferenceDomain::kNativeWithStagedArguments) {
     std::vector<std::optional<LiteralReferenceView>> result;
     IndexExpressionLiteralReferences(graph, plan, budget, result, owned);
+    if (domain == LiteralReferenceDomain::kNativeWithStagedArguments)
+      IndexStagedLiteralReferences(graph, plan, budget, result, owned);
     return result;
   }
   auto result=IndexLegacyLiteralReferences(graph,plan,budget,&owned);

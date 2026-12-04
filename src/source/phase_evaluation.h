@@ -16,10 +16,20 @@ struct PhaseEvaluationCost {
 // does not rerun the builder's choice of which operands to retain as snapshots.
 [[nodiscard]] std::variant<PhaseEvaluationCost, EvaluationFailure> VerifyPhaseExpressions(
     const analysis::ValueProgram& graph, const EvaluationPlan& plan, analysis::SemanticBudget budget);
-// After selection operands have been verified for this same immutable graph
-// and plan, check the independent literal, composition and corridor forest.
+// Given checked selection operands, replay fields, compositions and corridors.
 [[nodiscard]] std::variant<PhaseEvaluationCost, EvaluationFailure> VerifyPhaseExpressionForest(
     const analysis::ValueProgram& graph, const EvaluationPlan& plan, analysis::SemanticBudget budget);
+// The full evaluator already checks fields on the same immutable graph and
+// plan. Only that verifier can reuse both projection prerequisites.
+class CheckedPhaseProjection {
+  friend std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
+      const analysis::ValueProgram&, const EvaluationPlan&, analysis::SemanticBudget,
+      EvaluationFlow, const ForOfEvaluationInput*, const analysis::ExceptionRegions*, ExceptionCopyEmission*);
+  CheckedPhaseProjection() = default;
+};
+[[nodiscard]] std::variant<PhaseEvaluationCost, EvaluationFailure> VerifyPhaseExpressionForest(
+    const analysis::ValueProgram& graph, const EvaluationPlan& plan, analysis::SemanticBudget budget,
+    CheckedPhaseProjection);
 // Source occurrence projection on an already validated graph and alias map.
 // A caller supplying copy_steps requests pure-copy identity and charges its walk.
 [[nodiscard]] bool IsMemberReceiver(const analysis::ValueProgram& graph,
