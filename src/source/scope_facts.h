@@ -38,7 +38,7 @@ using CaptureSite = std::variant<analysis::CreationBinding, ClassCaptureSite>;
 }
 using CaptureCell = std::variant<analysis::LocalCell, analysis::CapturedSlot>;
 enum class ScopeError : std::uint8_t {
-  kSite, kEnvironment, kCell, kInitialization, kWrites, kDomain
+  kSite, kEnvironment, kCell, kInitialization, kWrites, kDomain, kSlotRange
 };
 // Borrowed view of ONE freshly verified, unchanged semantic owner. The verifier
 // owns sorted cell/store/barrier/guard indexes; no names or source text certify

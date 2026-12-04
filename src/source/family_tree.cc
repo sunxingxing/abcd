@@ -433,6 +433,12 @@ class FamilyTrees {
       }
     }
     std::vector<FamilyMember> trees;
+    struct CaptureGap {
+      FamilyId member;
+      StmtId exit;
+      RecoveryIssue issue;
+    };
+    std::vector<CaptureGap> capture_gaps;
     bool incomplete = false;
     bool carrying = false;
     Reserve(trees, family.members.size());
@@ -1158,6 +1164,31 @@ class FamilyTrees {
       phase_availability.reset();
       left_.bytes += std::exchange(availability_charge.bytes, 0);
       auto flow = std::move(*constructed.flow);
+      const auto* prefix = phase ? nullptr : function.Normal().record_prefix_gap.get();
+      if (prefix && prefix->kind == PrefixGapKind::kCaptureSlot) {
+        Require((entry || recovery_ == RecoveryMode::kAllowPartial) && member.incoming && member.children.empty() &&
+            !carrying && !function.Defaults() && !constructed.tree.class_scope, FamilyTreeError::kContext);
+        std::optional<StmtId> exit;
+        for (const auto& placement : constructed.tree.operations) {
+          Step(1);
+          const auto* statement = std::get_if<StmtId>(&placement.node);
+          if (!statement) continue;
+          const auto& node = constructed.tree.statements[statement->value];
+          const auto* origin = std::get_if<OriginalSite>(&constructed.tree.origins[node.origin.value]);
+          if (!origin || origin->pc != prefix->begin) continue;
+          const auto* returned = std::get_if<ReturnStmt>(&node.statement);
+          Require(returned && returned->value && !exit && flow.statements[placement.operation.value] == *statement &&
+              flow.expressions[placement.operation.value] == returned->value &&
+              returned->value->value + 1 == constructed.tree.expressions.size(), FamilyTreeError::kContext);
+          const auto* literal = std::get_if<TreeLiteral>(&constructed.tree.expressions.back().expression);
+          Require(literal && std::holds_alternative<UndefinedLiteral>(*literal), FamilyTreeError::kContext);
+          exit = *statement;
+        }
+        Require(exit.has_value(), FamilyTreeError::kContext);
+        if (capture_gaps.size() == capture_gaps.capacity())
+          Reserve(capture_gaps, capture_gaps.capacity() * 2 + 1);
+        capture_gaps.push_back({member_, *exit, {RecoveryReason::kUnresolvedBinding, prefix->begin, prefix->end}});
+      }
       if (phased_derived && !member.children.empty()) {
         if (phased_receivers.empty()) {
           Reserve(phased_receivers, family.members.size());
@@ -1283,6 +1314,30 @@ class FamilyTrees {
     result.owner_count = std::max(std::uint64_t{family.members.size()}, class_plans.owner_end > family.first_owner.value ? class_plans.owner_end-family.first_owner.value : 0);
     result.root_capture = std::move(family.root_capture);
     family.root_capture.reset();
+    // Family construction just checked the retained capture mapping against
+    // the actual parent syntax. The working prefix's terminal stands for one
+    // missing instruction and cannot escape as a return or full-body proof.
+    for (const auto& gap : capture_gaps) {
+      auto& child = result.members[gap.member.value];
+      Admit(1, sizeof(RecoveryIssue));
+      child.tree.expressions.pop_back();
+      child.tree.recovery_issues.push_back(gap.issue);
+      child.tree.statements[gap.exit.value].statement = UnrecoveredStmt{{0}};
+      child.flow = {};
+      child.abi.reset();
+      child.sources.reset();
+      incomplete = true;
+    }
+    if (!capture_gaps.empty()) {
+      const auto known_gap = [&](FunctionOwnerId owner) {
+        const auto first = family.first_owner.value;
+        if (owner.value < first) return false;
+        const FamilyId id{owner.value - first};
+        Step(std::bit_width(capture_gaps.size()) + 1);
+        return std::ranges::binary_search(capture_gaps,id,{},&CaptureGap::member);
+      };
+      MarkCaptureDependents(result, known_gap);
+    }
     const auto enclosure = VerifyFamilyEnclosure(result, left_);
     if (const auto* failure = std::get_if<FamilyEnclosureFailure>(&enclosure)) {
       member_ = failure->member; Fail(*failure);
@@ -1326,6 +1381,69 @@ class FamilyTrees {
     return result;
   } catch (const MethodTimeout& timeout) { Fail(timeout); }
  private:
+  template <class KnownGap>
+  void MarkCaptureDependents(ConstructedFamily& family, KnownGap known_gap) {
+    // The verified creation and capture identities already provide a parent-
+    // first order. Follow those bindings only on the draft path. A direct read
+    // can depend on the initial incomplete closure even if its cell may later
+    // be overwritten. Keep the original caller syntax and mark its contract.
+    std::vector<std::vector<SymbolId>> bindings;
+    Reserve(bindings,family.members.size());
+    bindings.resize(family.members.size());
+    for (const auto id : family.order) {
+      auto& tree = family.members[id.value].tree;
+      auto& symbols = bindings[id.value];
+      const auto mark = [&](SymbolId symbol) {
+        if (symbols.size() == symbols.capacity()) Reserve(symbols,symbols.capacity() * 2 + 1);
+        symbols.push_back(symbol);
+      };
+      if (const auto& parent = family.parents[id.value]) {
+        const auto& outer = bindings[parent->function.value];
+        const auto owner = family.members[parent->function.value].tree.owner;
+        if (!outer.empty()) for (const auto& capture : tree.captures) {
+          Step(std::bit_width(outer.size()) + 1);
+          if (capture.target.owner == owner && std::ranges::binary_search(outer,capture.target.symbol))
+            mark(capture.symbol);
+        }
+      }
+      const auto mark_creation = [&](SymbolId symbol, ExprId value) {
+        const auto* closure = std::get_if<FunctionExpr>(&tree.expressions[value.value].expression);
+        if (closure && known_gap(closure->child)) mark(symbol);
+      };
+      for (const auto& node : tree.statements) {
+        Step(1);
+        const auto* declaration = std::get_if<DeclarationStmt>(&node.statement);
+        if (declaration && declaration->initializer)
+          mark_creation(declaration->symbol,*declaration->initializer);
+      }
+      for (const auto& node : tree.expressions) {
+        Step(1);
+        if (const auto* assigned = std::get_if<AssignmentExpr>(&node.expression))
+          if (const auto* target = std::get_if<SymbolTarget>(&assigned->target))
+            mark_creation(target->symbol,assigned->value);
+      }
+      std::sort(symbols.begin(),symbols.end(),[&](auto a, auto b) { Step(1); return a < b; });
+      if (symbols.empty() || !tree.recovery_issues.empty()) continue;
+      for (const auto& node : tree.expressions) {
+        Step(1);
+        const auto* call = std::get_if<CallExpr>(&node.expression);
+        const auto* callee = call && call->reference == CallReference::kValue
+            ? std::get_if<SymbolExpr>(&tree.expressions[call->callee.value].expression) : nullptr;
+        if (!callee) continue;
+        Step(std::bit_width(symbols.size()) + 1);
+        if (!std::ranges::binary_search(symbols,callee->symbol)) continue;
+        const auto* original = std::get_if<OriginalSite>(&tree.origins[node.origin.value]);
+        Admit(1,sizeof(RecoveryIssue));
+        tree.recovery_issues.push_back({RecoveryReason::kIncompleteChild,
+            original ? std::optional{original->original.value_or(original->pc)} : std::nullopt,{}});
+        break;
+      }
+    }
+    std::size_t released = bindings.capacity() * sizeof(std::vector<SymbolId>);
+    for (const auto& symbols : bindings) released += symbols.capacity() * sizeof(SymbolId);
+    std::vector<std::vector<SymbolId>>().swap(bindings);
+    left_.bytes += released;
+  }
   void BindSendableModuleDeclarations(const FunctionTree& tree, const TreeFlow& flow,
       std::span<const SendableModuleBinding> slots, const ClassProjection& projection, CreatorClasses& classes) {
     // The module's closures can run before initialization. The class must
