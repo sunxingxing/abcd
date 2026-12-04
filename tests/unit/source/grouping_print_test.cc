@@ -82,7 +82,15 @@ FunctionTree Head(std::string_view form) {
  t.properties.push_back({NameId{3},value,{0}});
  const auto object=add(ObjectExpr{{0,1}});
  auto result=add(MemberExpr{object,NameId{3}});
- if(form=="objectstatement") {
+ if(form=="objectpostfix"||form=="objectprefix"||form=="objectcompound"||form=="objectpostfixvalue") {
+   t.expressions.pop_back();
+   if(form=="objectcompound")
+     result=add(MemberMutationExpr{{object,NameId{3}},MemberCompound{analysis::BinaryOperator::kAdd,add(TreeLiteral{IntegerLiteral{1}})}});
+   else
+     result=add(MemberMutationExpr{{object,NameId{3}},MemberIncrement{UpdateDirection::kIncrement,
+         form=="objectprefix" ? UpdateResult::kPrefix : UpdateResult::kPostfix}});
+ }
+ if(form=="objectstatement"||form=="objectpostfix"||form=="objectprefix"||form=="objectcompound") {
    t.statements[1].statement=ExpressionStmt{result};
    t.statements.push_back({ReturnStmt{add(SymbolExpr{{2}})},{0}});t.children.push_back({2});
    std::get<BlockStmt>(t.statements[0].statement).child_count=2;
@@ -124,6 +132,10 @@ int main(int argc,char** argv){
  Check(Print(Head("voidconstruct")).find("new f(void 0, {})")!=std::string::npos);
  Check(Print(Head("objectstatement")).find("({p: x}).p;")!=std::string::npos);
  Check(Print(Head("objectvalue")).find("return {p: x}.p;")!=std::string::npos);
+ Check(Print(Head("objectpostfix")).find("({p: x}).p++;")!=std::string::npos);
+ Check(Print(Head("objectcompound")).find("({p: x}).p += 1;")!=std::string::npos);
+ Check(Print(Head("objectprefix")).find("++{p: x}.p;")!=std::string::npos);
+ Check(Print(Head("objectpostfixvalue")).find("return {p: x}.p++;")!=std::string::npos);
  Check(Print(Head("awaitreturn")).find("return await flag;")!=std::string::npos);
  Check(Print(Head("awaitmember")).find("return (await flag).p;")!=std::string::npos);
  Check(Print(Head("awaitarg")).find("f(await flag)")!=std::string::npos);
