@@ -1212,7 +1212,7 @@ class Derivation {
       q_.Step(in_.flow.nodes.size());
       continuation_arrivals_.resize(in_.flow.nodes.size());
     }
-    std::uint32_t order=0;
+    std::uint32_t order=0, after_close=0;
     for(;;) {
       q_.Step();q_.Require(stamps_[n.value]!=stamp,CloseEntryError::kContinuation,n);stamps_[n.value]=stamp;
       continuation_arrivals_[n.value]={incoming,order++};
@@ -1239,6 +1239,7 @@ class Derivation {
         }
         const auto guard=GuardFor(next->read.before);
         incoming=BypassEdge(guard);
+        after_close=order;
         n=guard.bypass;continue;
       }
       const auto& node=Node(n);const auto& instruction=Instruction(n);
@@ -1283,11 +1284,9 @@ class Derivation {
           in_.Bound() && IsLexicalScopeExit(instruction);
       if (!scope_exit && replay_ == CompletionReplay::kAllProtocols &&
           node.phase == ExceptionPhase::kBefore && loop && !Inside(*loop,n) && !BoundaryTransport(n)) {
-        // The ordinary continuation starts before its first computation or
-        // decision, even when that operation has no side effects. Leaving a
-        // pure producer inside the close would erase the continuation's read.
-        // The relation and ownership checks still verify the original cut.
-        return {{PendingCompletionKind::kBreak,{},n},incoming.source,incoming,continuation,{},true};
+        const auto boundary=ObservedContinuation(n,*loop,stamp,after_close);
+        const auto edge=continuation_arrivals_[boundary.value].edge;
+        return {{PendingCompletionKind::kBreak,{},boundary},edge.source,edge,continuation,{},true};
       }
       q_.Require(pure || scope_exit,CloseEntryError::kContinuation,n);
       q_.Require(node.successor_count==1,CloseEntryError::kContinuation,n);
@@ -1299,6 +1298,29 @@ class Derivation {
       }
       incoming={n,0};n=next;
     }
+  }
+  ExceptionNodeId ObservedContinuation(ExceptionNodeId action,LoopId loop,std::uint32_t stamp,
+      std::uint32_t after_close) {
+    auto boundary=action;
+    auto first=continuation_arrivals_[action.value].order;
+    // A pure producer can belong to ordinary code even when its operand is
+    // prepared before the first comparison. Query the original SSA copy
+    // roots so that several reads never retraverse the same copy chain.
+    const auto retain=[&](SsaValueId value) {
+      q_.Step();
+      const auto* origin=std::get_if<InstructionValue>(&in_.ssa.Values()[value.value].origin);
+      if(!origin)return;
+      const auto before=before_[Node({origin->instruction.value}).instruction.value];
+      if(!before || stamps_[before->value]!=stamp || Inside(loop,*before))return;
+      const auto position=continuation_arrivals_[before->value].order;
+      if(position>=after_close && position<first){boundary=*before;first=position;}
+    };
+    for(const auto& read:Reads(action)) {
+      const auto root=deps_[read.value.value].copy_root;
+      retain(root);
+      if(root!=read.value)retain(read.value);
+    }
+    return boundary;
   }
   CompletionEdge BypassEdge(const Guard& guard) {
     const auto& predicate=Node(guard.predicate);

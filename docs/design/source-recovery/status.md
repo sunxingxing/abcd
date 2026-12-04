@@ -17,17 +17,30 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
-## 仓内动态 ABC `3c6b0f57` · 迭代器关闭状态的具体证据（2026-12-04）
+## 仓内动态 ABC `3c6b0f57` · 保留迭代器关闭后的操作数（2026-12-04）
 
 - `2056181/CommonRdbManager.ets` 方法 `2057652` 原先只看到
   `kMultipleExits > kCoverage`。关闭证明已有入口、出口和区域覆盖，拒绝的
   是私有状态活出。完成端口把已有的 `kOwnership > kLiveOut` 和位置一起交给
   诊断，保留外部 `try` 的位置和两个正常出口，无额外图、遍历或求解。
-- 复用 `54b9bb206` 的 Release 链接输入，替换两个变更单元后只复现该记录。
-  记录仍拒绝，报告保留 `try` 的原 PC 2851，并给出 `kLiveOut` 的原 PC 3583
-  和工作 PC 2601。独立传播探针追到原 PC 3540 的 `ldnull`，该写入被归到关闭
-  区的 `kScalar`，其累加器值被区外严格比较读取。仍需证明这次常量定义归属及
-  区外用途何时可保留，作为下一步恢复条件。暂停期间未运行整包或批量回归。
+- 传播探针追到原 PC 3540 的 `ldnull`。关闭旁路从原 PC 3480 到 3583 才移交普通
+  控制，导致严格比较需要的定义误归入关闭区。`Continue` 使用现有 SSA 读值、拷贝
+  根和原路径入边，把这次计算的准备前缀纳入普通控制。每个读值最多查两处定义，
+  保留原有关闭优先级、成员所有权和源码控制验证。前缀不能越过最后一次嵌套关闭。
+  Phi 根需要跨来边选择时，仍由现有验证决定，未新增 Phi 求解或重建图。
+- 以 `d56609888` 的拒绝为基线，原样本变为完整，34,718 字节的 `.ets` 原文用
+  SDK 的 TypeScript 前端 O0/O2 回编通过。临时副本把同一位置换成 `ldundefined`
+  后，旧版仍在原 PC 3583 拒绝，候选完整，输出比较随字面量变化。没有修改原 ABC。
+  [原记录对照](../../../artifacts/decompile/main-close-continuation/) ·
+  [字面量变体](../../../artifacts/decompile/main-close-continuation-variant/review.json)
+- 独立 SDK 编译的异步 `finally` 在 O0/O2 复现同一 `kLiveOut`，候选完整，与原
+  JS 的 144 次差分对照覆盖提前返回、迭代耗尽、关闭异常及清理条件。原始边界
+  单测通过，包含确实泄漏关闭状态与进入关闭区中间的反例。带标签的 `break`
+  在两种优化级别均越过 `kLiveOut`，仍停在
+  `kTarget > ForOfIterationError::kCorrespondence` 的放置检查。暂停期间仅对照上述
+  记录、夹具和边界证明。
+  [行为用例](../../../tests/integration/for_of_close_continuation.mjs) ·
+  [用例证据](../../../artifacts/decompile/main-close-continuation-neighbors/review.json)
 
 ## 仓内动态 ABC `3c6b0f57` · 分相对象保持原根的临时值（2026-12-04）
 
