@@ -663,8 +663,10 @@ void BuildMemberUpdates(const ValueProgram& g, EvaluationPlan& p,
         UseId{g.ops[update.write.value].first_use.value +
               g.ops[update.write.value].use_count - 1},
         {}};
+    // An eager Reference can own a selected argument, but the original
+    // incoming edge still owns the mutation result within that selection.
     p.operations[update.write.value] = {
-        EvaluationKind::kInline, update.result, {}};
+        AssignmentResultKind(g.uses[update.result->value]), update.result, {}};
   }
   for (std::size_t i = 0; i < MemberUpdates(p).moves.size(); ++i)
     if (MemberUpdates(p).moves[i]) {
@@ -718,7 +720,7 @@ void VerifyMemberUpdates(const ValueProgram& g, const EvaluationPlan& p,
             p.operations[update.calculation.value].consumer ==
                 UseId{g.ops[update.write.value].first_use.value +
                       g.ops[update.write.value].use_count - 1});
-    Require(p.operations[update.write.value].kind == EvaluationKind::kInline &&
+    Require(p.operations[update.write.value].kind == AssignmentResultKind(g.uses[update.result->value]) &&
             p.operations[update.write.value].consumer == update.result);
   }
   for (std::size_t i = 0; i < expected.moves.size(); ++i)

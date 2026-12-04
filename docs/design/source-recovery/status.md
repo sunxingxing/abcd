@@ -82,6 +82,38 @@
   [新增行为对照](../../../artifacts/decompile/worker-package37-0bbd-order-tests/new-candidate.log) ·
   [通用性检查](shape-restrictions-audit.md#2026-12-04-分相调用的早期实参)。
 
+## 仓内动态 ABC `35658de7` · 选择分支中的成员更新（2026-12-04）
+
+- `1632964/ObjectTrackingComponent.ets` 由拒绝转完整。
+  `1638154/onTrackingPixmapChanged` 在 PC 615 写回 `trackingFrameId`。
+  后缀更新的旧值通过 `Use419` 进入 `Value21` 的 Phi。成员更新曾把该
+  输入发布为普通内联，选择投影随后在读取操作所有者时拒绝。
+- 成员更新与普通赋值共用 `AssignmentResultKind`，由原 SSA 输入决定
+  归属。现有 `AssignmentProducer`、Phi 来边和区域证明继续独立检查
+  写回完成、更新值、接收者及原有异常顺序。生产修复只改变结果归属。
+- API 24 O0/O2 的定向样本覆盖前缀、后缀、计算键复合更新、对象字段、
+  双分支、嵌套选择、前置实参与寄存器复制。现有 Node 检查新增 720 组
+  轨迹，覆盖 getter/setter、转换、原接收者、替换成员及异常身份。
+  同一 Catch 在调用 getter 和分支更新之间观察到不同状态的反例仍拒绝。
+  完整记录源码 74,584 字节，原样通过 Ark API 24 前端解析。
+- 对比主线 `d4ce781aa` 的实际 8 worker 整包结果，只恢复 `1632964`。
+  2,501 份已有源码与两类位置及全部声明、元数据逐字节一致。包内现有
+  2,502 条完整、19 条仅结构。候选峰值 RSS 212,566,016 字节。关闭求解
+  647 次、完成求解 68 次，均相同。控制规划 48,100 → 48,245，
+  效果顺序 30,372 → 30,480，投影图 76,493 → 76,849。方法越过
+  旧拒绝后走到既有后续验证，其效果顺序构建 3 → 7。八项定向 CTest 通过。
+- 主线合并后 8 项定向 CTest 通过。实际 8 worker 整包只恢复 `1632964`，
+  2,502 条完整、19 条无独立模块，拒绝和部分恢复均为零。导出墙钟
+  6.197 秒，峰值 RSS 215,285,760 字节。
+  [主线对照](../../../artifacts/decompile/main-object-tracking/verified-whole.log) ·
+  [状态核验](../../../artifacts/decompile/main-object-tracking/status-verification.log) ·
+  [主线回归](../../../artifacts/decompile/main-object-tracking/ctest.log)。
+- [首个失败和原始 PC](../../../artifacts/decompile/worker-object-tracking-pcs/registers.log) ·
+  [O0/O2 定向样本](../../../artifacts/decompile/worker-object-tracking-phi-method/summary.log) ·
+  [整包对照及行为回归](../../../artifacts/decompile/worker-object-tracking-final/summary.log) ·
+  [赋值回归](../../../artifacts/decompile/worker-object-tracking-assignment-regression/assignment-ctest.stdout) ·
+  [通用性检查](shape-restrictions-audit.md#member-mutation-results-on-selection-edges-2026-12-04)。
+
 ## 仓内动态 ABC `35658de7` · 受保护调用与已发布的对象实参（2026-12-04）
 
 - `723057/OverlayInitUtil.mjs` 由拒绝转完整。方法 `724380` 在 PC 139

@@ -9,6 +9,10 @@ struct EvaluationSequence;
 // have to consume the complete reference/RHS/write subtree at that occurrence.
 std::optional<analysis::OpId> AssignmentProducer(const EvaluationPlan&, analysis::UseId);
 std::optional<analysis::OpId> EvaluationProducer(const analysis::ValueProgram&, const EvaluationPlan&, analysis::UseId);
+[[nodiscard]] inline EvaluationKind AssignmentResultKind(const analysis::OperandUse& use) {
+  return std::holds_alternative<analysis::ValueId>(use.owner)
+      ? EvaluationKind::kPhiInput : EvaluationKind::kInline;
+}
 void BuildAssignmentValues(const analysis::ValueProgram&, EvaluationPlan&,
     std::span<const std::optional<analysis::OpId>> module_peers, const EvaluationSequence&, TreeCheckBudget&);
 void VerifyAssignmentValues(const analysis::ValueProgram&, const EvaluationPlan&,
