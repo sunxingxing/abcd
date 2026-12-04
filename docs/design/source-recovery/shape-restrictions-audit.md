@@ -362,6 +362,29 @@
    的路径不会共用已占有同一精确用途的副本。
    [实际八 worker 对照](../../../artifacts/decompile/worker-package37-1c5d-d2d-cached-whole/compare.log)。
 
+## 2026-12-04 分相字面量完成后沿用原根放置
+
+1. **共因。** `BeforeLogicalFusion` 把所有拥有原末次定义的字面量重放为
+   `kMultipleUses`。`PublishObjects` 完成私有字段时可以保留对象分配的原根放置。
+   这种对象的临时值原因已经由实际可见用途决定。`SubWindowUtils` 的 PC 110
+   和同类 O0/O2 字面量在 `kTemporaryReason` 拒绝，回放把唯一跨区用途改成多用途。
+   [原计划与回放](../../../artifacts/decompile/worker-package37-sub-window-reason-owner/sub-window.log)。
+2. **近邻。** 测试覆盖等待后的独立字面量、未使用的局部值、不同字段顺序与
+   带副作用的分支，含普通与 `try` 路径。用直接返回、传参或在其他效果后传递该
+   对象的旧样例对照原输出。等待失败、字段 getter 抛出及被调用成员的接收者
+   由轨迹核对。
+   [双档编译矩阵](../../../artifacts/decompile/worker-package37-sub-window-release-neighbors/summary.json) ·
+   [行为回归](../../../tests/integration/phased_literal_field_root.mjs)。
+3. **适用条件。** 既有的私有字段计划已给出末定义，恢复区间中的分配仍是原
+   `kRoot`。继续使用原放置及临时值原因。真正并入操作数或 Phi 的情况继续
+   重建原根沿用既有条件。单个跨区用途、多用途及无临时量仍由通用观察索引和
+   精确临时值复核判断。
+4. **所有者。** `BeforeLogicalFusion` 消费同一个 `BeforeResultComposition`
+   放置和 `logical_objects` 定义点。`VerifyPhasedObjectOperands` 保留原字段、
+   效果区间与异常证明，`VerifyEvaluationPlan` 继续用 `RootTemporaryReason`
+   重验真实用途。此查询无新增构图、索引或求解。
+   [整包对照](status.md)。
+
 ## 2026-12-04 选臂中的成员调用借用对象定义
 
 1. **共因。** 正常流的 `VerifyLogicalValues` 将同一对象实参在嵌入成员调用和

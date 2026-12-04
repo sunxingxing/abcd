@@ -99,6 +99,70 @@ async function observe(Executor, initialize, receiver, mode, fault) {
 const faults = ['', 'guard lookup', 'info 2', 'logger lookup', 'exception code',
   'codec receiver', 'codec lookup', 'error code', 'error message', 'external setter'];
 
+async function observeLiteralRoot(run, flag, fault) {
+  const trace = [];
+  const marker = {};
+  const event = (name, value) => {
+    trace.push(name);
+    if (name === fault) throw marker;
+    return value;
+  };
+  const target = {
+    finish(value) {
+      assert.equal(this, target);
+      trace.push(['properties', value && Object.keys(value), value]);
+      return event('finish', value?.background?.item);
+    },
+    caught(error) { assert.equal(error, marker); return event('caught', 'recovered'); },
+  };
+  const fields = {
+    get left() { return event('left', 11); },
+    get right() { return event('right', 23); },
+    touch() { assert.equal(this, fields); event('touch'); },
+  };
+  const wait = async () => { event('await'); await Promise.resolve(); trace.push('resume'); };
+  try {
+    return {trace, value: await run(target, flag, fields, wait)};
+  } catch (error) {
+    assert.equal(error, marker);
+    return {trace, thrown: true};
+  }
+}
+
+async function compareLiteralRoots() {
+  const field = 'flag ? {id: 3, params: [], item: fields.left} : {id: 4, params: [], item: fields.right}';
+  const literal = `{background: ${field}}`;
+  const cases = {
+    discarded: `await wait(); (${literal}); return target.finish();`,
+    unused: `try { await wait(); const unused = ${literal}; return target.finish(); }
+      catch (error) { return target.caught(error); }`,
+    other_fields: `await wait(); ({header: 7, background: ${field}, tail: 9}); return target.finish();`,
+    observed: `await wait(); const settings = ${literal}; fields.touch(); return target.finish(settings);`,
+  };
+  for (const [name, body] of Object.entries(cases)) {
+    const source = `export async function run(target, flag, fields, wait) { ${body} }`;
+    const input = join(directory, `root_${name}.js`);
+    writeFileSync(input, source);
+    const before = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).run;
+    for (const opt of [0, 2]) {
+      const label = `root_${name}-O${opt}`;
+      const out = join(directory, label);
+      const abc = `${out}.abc`;
+      execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=24', `--opt-level=${opt}`,
+        `--output=${abc}`, input]);
+      execFileSync(engine, [abc, out, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
+      const row = records.find(record => record.source_status !== 2);
+      assert.ok(row?.source_complete, `${label} ${stringify(row?.source_failure)}`);
+      const after = (await import(pathToFileURL(join(out, row.source)))).run;
+      for (const flag of [true, false, null]) for (const fault of ['', 'await', 'left', 'right', 'touch', 'finish']) {
+        assert.deepEqual(await observeLiteralRoot(after, flag, fault),
+          await observeLiteralRoot(before, flag, fault), `${label} ${flag} ${fault}`);
+      }
+    }
+  }
+}
+
 try {
   for (const [name, receiver, observed] of [
     ['global', 'JSON', false], ['member', 'cfg.codecs', false], ['observed', 'cfg.codecs', true],
@@ -133,6 +197,7 @@ export function initialize(log, status) { logger = log; codes = status; }`);
       }
     }
   }
+  await compareLiteralRoots();
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }
