@@ -5,6 +5,39 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态 ABC `46efcc39` · 观察异步生成器的原始状态（2026-12-04）
+
+- `833676/common.mjs` 的 `834686/stream2lines` 仍在原 PC 12 拒绝。
+  原异常流此前在 PC 1 的异步生成器创建指令结束，无法核对后续别名。
+  `BuildCaptureFlow` 现在按固定解释器支持创建、resolve、两种 reject
+  编码和状态更新的寄存器效果，仍由原来的正常边和异常派发构造相位图。
+  `BuildExceptionFlow` 的源码准入保持独立。
+- 创建只在成功后定义累加器。Resolve 从三个寄存器读取，在结算之前保存
+  上下文并退出当前解释执行。调用方回传值不是恢复累加器，后者按不透明值
+  处理，并保留可能读旧累加器的依赖。Reject 保留各编码的真实输入、异常
+  Before 和成功写入。状态更新读累加器并保持寄存器和累加器，修改生成器对象。
+  依据见 fixed runtime 的 `interpreter-inl.cpp` 和
+  `runtime_stubs-inl.h` 中对应处理，以及 `SaveFrameToContext`。
+- 真实方法由一张 1,113 节点的相位图和一次原 SSA 分析验证。43 个状态输入
+  追到同一个 PC 1，内层 catch 的 `done` 与迭代器输入单独保留 PC 132、118。
+  两个等长改写令 PC 1166 合入另一个来源，或令 PC 871 改读迭代器。
+  五种独立 SDK O0/O2 编译形态通过相同观察，各版本基线均在创建指令拒绝。
+  阶段单测核对 resolve 后覆盖前读取、状态更新前后及 catch 里的真实读值。
+  同步生成器 return 与异步生成器初次恢复、prefix、await、yield 五项源码
+  回归通过。
+- 相对 `2ce639f4b` 的 8 worker 整包，1,169 份源码、两套位置、1,254
+  份声明和元数据以及 manifest 字节一致。已有各阶段求解与构图调用次数一致。
+  候选峰值 RSS 237,273,088 字节。该次墙钟采样与并行编译重叠。
+  基线 Release SHA-256 `9235c04479e4cc43233d66f100576b29e102e6e717d4f63b7b4970a274ae8b5c`，
+  候选仅替换 `exception_flow.cc` 的对应对象，SHA-256
+  `0d3f66bd0317191c2d4efaee250b8cc8a0ba958a473e657acb2a5a04f65af71f`。
+  [原 SSA 与改写反例](../../../artifacts/decompile/worker-46efcc39-common-state-proof/) ·
+  [SDK 两档](../../../artifacts/decompile/worker-46efcc39-common-state-sdk/) ·
+  [阶段回归](../../../artifacts/decompile/worker-46efcc39-common-state-test/candidate.log) ·
+  [源码回归](../../../artifacts/decompile/worker-46efcc39-common-state-final/regressions.json) ·
+  [整包对照](../../../artifacts/decompile/worker-46efcc39-common-state-parity/whole-compare.json) ·
+  [通用性复核](shape-restrictions-audit.md#original-async-generator-state-2026-12-04)。
+
 ## 仓内动态 ABC `46efcc39` · 异步生成器初次恢复（2026-12-04）
 
 - `833676/common.mjs` 的 `834686/stream2lines` 仍拒绝，首个义务从

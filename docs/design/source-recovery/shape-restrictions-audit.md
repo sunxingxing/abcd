@@ -1,5 +1,28 @@
 # 按用户要求进行的恢复条件审计
 
+## Original async generator state (2026-12-04)
+
+1. **共因。** 原异常图无法观察异步生成器创建及结算。实样本和 SDK
+   的普通 await、显式 catch、异步迭代及委托形态均先在创建指令拒绝，
+   需要同一个原寄存器 SSA 来检查跨 Before、Commit、catch 的状态读取。
+   [真实方法](../../../artifacts/decompile/worker-46efcc39-common-state-proof/) ·
+   [SDK 两档](../../../artifacts/decompile/worker-46efcc39-common-state-sdk/)。
+2. **近邻。** 分别核对正常 resolve 恢复后第一次 acc 读取、可能抛出时的
+   原 catch、普通与 deprecated reject 的各自值输入、状态更新前后的 acc
+   保留。同步分配和非生成器的原观察仍沿已有处理。
+   [阶段回归](../../../tests/unit/analysis/exception_throw_domain_test.cc)。
+3. **适用条件。** 指令须具备固定 ISA 的输入窗口和精确相位效果。
+   Resolve 结算回传不定义保存的 acc，原图将恢复 acc 视为不透明，并保持
+   可能的保存依赖。实际 tail 的已完成 resolve 无可观察后续恢复。
+   错误状态来源在原 SSA 可见，语言值的快照仍由原 Before 到达关系决定。
+   所测仅证明原始观察，后续源码仍要验证协程身份、擦除和原异常可观察性。
+   [独立原边复核](../../../artifacts/decompile/main-stream-generator-review/capture-flow-crosscheck.json)。
+4. **所有者。** 复用 `ObserveCoroutine`、原派发和 `ExceptionSsa`，
+   无第二套图或边。源码流仍拒绝原始生成器协议。当前 `stream2lines`
+   源码首拒是 PC 12；下一步需按原 SSA 区分仅传递状态的复制和真实的
+   catch 保存。异步迭代的正常和突然完成仍要单独验证。
+   [整包对照](../../../artifacts/decompile/worker-46efcc39-common-state-parity/whole-compare.json)。
+
 ## Initial async generator resume (2026-12-04)
 
 1. **共因。** 旧异步入口把滞留的局部纯准备和结果写入按完整模板匹配。

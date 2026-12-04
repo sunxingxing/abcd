@@ -2,12 +2,88 @@
 #include "abcd/analysis/exception_inputs.h"
 #include "analysis/ssa_fixture.h"
 #include "abcd/corpus/abc_file.h"
+#include "../../../src/analysis/capture_flow.h"
 
 namespace {
 using namespace abcd;
 using namespace abcd::analysis;
 constexpr auto kProfile = abc::ProfileId::kDynamic1301;
 constexpr auto Byte(abc::Opcode op) { return static_cast<std::uint8_t>(op); }
+
+void ObserveAsyncGenerator(bool deprecated_reject) {
+  using enum abc::Opcode;
+  std::vector<std::uint8_t> bytes{
+      Byte(kCREATEASYNCGENERATOROBJ_V8), 5,
+      Byte(kSTA_V8), 0,
+      Byte(kMOV_V8_V8), 1, 0,
+      Byte(kLDFALSE),
+      Byte(kSTA_V8), 2,
+      Byte(kLDA_V8), 1,
+      Byte(kSETGENERATORSTATE_IMM8), 1,
+      Byte(kASYNCGENERATORRESOLVE_V8_V8_V8), 1, 5, 2,
+      Byte(kSTA_V8), 3, // Observe the restored accumulator before any reload.
+      Byte(kLDA_V8), 5};
+  if (deprecated_reject) {
+    constexpr auto reject = kDEPRECATED_ASYNCGENERATORREJECT_PREF_V8_V8;
+    bytes.insert(bytes.end(), {Byte(reject),
+        static_cast<std::uint8_t>(static_cast<std::uint16_t>(reject) >> 8), 1, 5});
+  } else {
+    bytes.insert(bytes.end(), {Byte(kASYNCGENERATORREJECT_V8), 1});
+  }
+  bytes.insert(bytes.end(), {Byte(kRETURN), Byte(kMOV_V8_V8), 4, 2,
+      Byte(kLDA_V8), 1, Byte(kRETURN)});
+  auto body = test::Body(bytes);
+  enum Site : std::uint32_t {
+    kCreate, kSaveState, kAlias, kFalse, kSaveDone, kReadState, kSetState,
+    kResolve, kUseRestored, kRejectValue, kReject, kReturn, kSaveCatchDone,
+    kReadCatchAlias
+  };
+  const auto try_pc = body.instructions[kResolve].offset;
+  const auto return_pc = body.instructions[kReturn].offset;
+  const auto catch_pc = body.instructions[kSaveCatchDone].offset;
+  body.tries.push_back({try_pc, return_pc.value - try_pc.value, 0, 1});
+  body.handlers.push_back({{}, catch_pc, static_cast<std::uint32_t>(bytes.size()) - catch_pc.value});
+
+  const auto raw = BuildCaptureFlow(body, kProfile, 6, {});
+  test::Check(std::holds_alternative<ExceptionFlow>(raw));
+  const auto& flow = std::get<ExceptionFlow>(raw);
+  const auto source = BuildExceptionFlow(body, kProfile, 6);
+  test::Check(std::get<SemanticFailure>(source).kind == SemanticError::kUnnormalizedGeneratorEntry);
+  IdfQuota quota{kDefaultSemanticWork};
+  const auto renamed = ExceptionSsa::Build(flow, 6, quota);
+  const auto& ssa = std::get<ExceptionSsa>(renamed);
+  const auto phase = [&](Site site, ExceptionPhase kind) {
+    const ExceptionNodeId id{static_cast<std::uint32_t>(site * 2 + (kind == ExceptionPhase::kCommit))};
+    test::Check(flow.nodes[id.value].phase == kind && flow.nodes[id.value].instruction.value == site);
+    return id;
+  };
+  const auto before = [&](Site site) { return phase(site, ExceptionPhase::kBefore); };
+  const auto write = [&](Site site) { return ssa.Write(phase(site, ExceptionPhase::kCommit)); };
+  const auto reads = [&](Site site) { return ssa.Reads(before(site)); };
+  const auto read = [&](Site site, unsigned operand) {
+    test::Check(operand < reads(site).size());
+    return reads(site)[operand].value;
+  };
+  for (const auto site : {kResolve, kReject}) {
+    const auto& edge = flow.nodes[before(site).value].exception;
+    test::Check(edge && edge->target && edge->target->handler_pc == catch_pc &&
+        edge->before == body.instructions[site].offset);
+  }
+  test::Check(read(kSaveState, 0) == write(kCreate) && read(kAlias, 0) == write(kSaveState));
+  test::Check(read(kSetState, 0) == write(kReadState) && !write(kSetState) &&
+      !flow.nodes[before(kSetState).value].exception);
+  test::Check(read(kResolve, 0) == write(kAlias) && read(kResolve, 2) == write(kSaveDone) &&
+      read(kResolve, 3) == write(kReadState));
+  test::Check(write(kResolve) && read(kUseRestored, 0) == write(kResolve) &&
+      read(kUseRestored, 0) != read(kResolve, 3));
+  test::Check(read(kReject, 0) == write(kAlias) && write(kReject) &&
+      read(kReturn, 0) == write(kReject));
+  if (deprecated_reject)
+    test::Check(std::get<abc::RegisterId>(ssa.Values()[read(kReject, 1).value].slot).value == 5);
+  else
+    test::Check(read(kReject, 1) == write(kRejectValue));
+  test::Check(read(kSaveCatchDone, 0) == write(kSaveDone) && read(kReadCatchAlias, 0) == write(kAlias));
+}
 
 void SendableLoadDomain() {
   constexpr auto load = abc::Opcode::kCALLRUNTIME_LDSENDABLEVAR_PREF_IMM4_IMM4;
@@ -531,6 +607,8 @@ void Fixture(const char* path) {
 
 }
 int main(int argc, char** argv) {
+  ObserveAsyncGenerator(false);
+  ObserveAsyncGenerator(true);
   SendableLoadDomain();
   for (auto n : {0u, 200u, 201u, 400u, 800u}) for (bool inverse : {false, true}) for (bool strict : {false, true}) Check(n, inverse, strict);
   Unrefined();
