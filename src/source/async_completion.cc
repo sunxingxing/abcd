@@ -1,9 +1,9 @@
 #include "abcd/source/async_completion.h"
+#include "abcd/abc/branch_encoding.h"
 #include "abcd/abc/profile_capabilities.h"
 
 #include <algorithm>
 #include <array>
-#include <climits>
 #include <limits>
 #include <new>
 #include <optional>
@@ -116,20 +116,10 @@ bool PromiseCopy(std::span<const abc::BodyInstruction> sites, std::size_t begin,
   }
   return true;
 }
-// Re-encodes a single-operand branch at its (possibly renumbered) offset.
+// Re-encodes the relative target at its possibly renumbered offset.
 bool Retarget(abc::BodyInstruction& site, abc::CodeOffset destination) {
   const auto delta = std::int64_t(destination.value) - site.offset.value;
-  if (site.decoded.operand_count != 1) return false;
-  auto& operand = site.decoded.operands[0];
-  const auto width = operand.width_bits;
-  if (operand.kind != abc::OperandKind::kImmediate || !width ||
-      width > sizeof(std::int32_t) * CHAR_BIT)
-    return false;
-  const auto magnitude = std::int64_t{1} << (width - 1);
-  if (delta < -magnitude || delta >= magnitude) return false;
-  operand.raw_bits = static_cast<std::uint64_t>(delta) &
-                     ((std::uint64_t{1} << width) - 1);
-  site.decoded.branch_delta = delta;
+  if (!abc::SetRelativeBranchOffset(site.decoded, delta)) return false;
   site.branch_target = destination;
   return true;
 }
@@ -579,7 +569,8 @@ AsyncCompletion ProveCompletionLayout(const abc::MethodBody& body,
 template <class Edit>
 std::optional<CoroutineLayout> Rebuild(const abc::MethodBody& body, std::span<const std::uint8_t> removed,
                                   std::span<const analysis::AwaitBranchEdit> joins,
-                                  abc::ProfileId profile, const Edit& edit) {
+                                  abc::ProfileId profile, const Edit& edit,
+                                  std::size_t relocation_bytes = 0) {
   const auto& sites = body.instructions;
   if (sites.empty()) return std::nullopt;
   const auto gone = [&](std::size_t i) { return !removed.empty() && removed[i]; };
@@ -602,23 +593,44 @@ std::optional<CoroutineLayout> Rebuild(const abc::MethodBody& body, std::span<co
   std::vector<abc::CodeOffset> next(sites.size() + 1);
   std::vector<abc::CodeOffset> join_jump(sites.size());  // branch -> inserted jump
   std::optional<abc::DecodedInstruction> wide_jump;
+  std::vector<std::uint8_t> branch_sizes, bridge_sizes;
+  const auto bridge = [&](std::size_t branch) -> std::optional<abc::DecodedInstruction> {
+    if (wide_jump) return wide_jump;
+    auto jump = sites[branch].decoded;
+    switch (jump.opcode) {
+      case abc::Opcode::kJEQZ_IMM8: jump.opcode = abc::Opcode::kJMP_IMM8; break;
+      case abc::Opcode::kJEQZ_IMM16: jump.opcode = abc::Opcode::kJMP_IMM16; break;
+      case abc::Opcode::kJEQZ_IMM32: jump.opcode = abc::Opcode::kJMP_IMM32; break;
+      default: return {};
+    }
+    jump.accumulator_read = false;
+    jump.accumulator_write = false;
+    jump.conditional = false;
+    jump.jump = true;
+    return jump;
+  };
   const auto place = [&] {
-    std::uint32_t pc = 0;
+    std::uint64_t pc = 0;
     for (std::size_t i = 0; i < sites.size(); ++i) {
-      next[i] = abc::CodeOffset{pc};
-      if (!gone(i)) pc += sites[i].decoded.size;
+      if (pc > UINT32_MAX) return false;
+      next[i] = abc::CodeOffset{static_cast<std::uint32_t>(pc)};
+      if (!gone(i)) pc += branch_sizes.empty() ? sites[i].decoded.size : branch_sizes[i];
       if (const auto* join = inserted[i]) {
         if (join->rejection_load)
           pc += sites[*join->rejection_load].decoded.size + sites[join->reject].decoded.size;
-        join_jump[join->branch] = abc::CodeOffset{pc};
-        pc += wide_jump ? wide_jump->size : sites[join->branch].decoded.size;
+        if (pc > UINT32_MAX) return false;
+        join_jump[join->branch] = abc::CodeOffset{static_cast<std::uint32_t>(pc)};
+        pc += !bridge_sizes.empty() ? bridge_sizes[join->branch] :
+            wide_jump ? wide_jump->size : sites[join->branch].decoded.size;
       }
     }
-    next[sites.size()] = abc::CodeOffset{pc};
+    if (pc > UINT32_MAX) return false;
+    next[sites.size()] = abc::CodeOffset{static_cast<std::uint32_t>(pc)};
     for (auto i = sites.size(); i-- > 0;)
       if (gone(i)) next[i] = next[i + 1];
+    return true;
   };
-  place();
+  if (!place()) return {};
   const std::uint64_t code_end = std::uint64_t(sites.back().offset.value) + sites.back().decoded.size;
   const auto map = [&](std::uint64_t offset) -> std::optional<abc::CodeOffset> {
     if (offset == code_end) return next[sites.size()];
@@ -642,13 +654,76 @@ std::optional<CoroutineLayout> Rebuild(const abc::MethodBody& body, std::span<co
     const auto* jump = std::get_if<abc::DecodedInstruction>(&decoded);
     if (!jump) return std::nullopt;
     wide_jump = *jump;
-    place();
+    if (!place()) return {};
     break;
   }
+  const auto branch_target = [&](std::size_t i, bool relocated) {
+    return relocated ? std::optional{join_jump[i]} : map(sites[i].branch_target->value);
+  };
+  const auto choose_widths = [&] {
+    // An inserted bridge can make an original edge overflow. Compute the
+    // largest possible size at each site once, then use that layout's
+    // displacement to bound every narrower encoding. This accounts for
+    // cascading growth without repeated whole-body relaxation.
+    if (sites.size() > relocation_bytes / 2) throw std::bad_alloc{};
+    branch_sizes.resize(sites.size());
+    bridge_sizes.resize(sites.size());
+    if (bridge_sizes.capacity() > relocation_bytes ||
+        branch_sizes.capacity() > relocation_bytes - bridge_sizes.capacity()) throw std::bad_alloc{};
+    const auto widest = [&](abc::DecodedInstruction decoded) {
+      while (const auto wider = abc::WidenRelativeBranch(decoded, profile)) decoded = *wider;
+      return decoded.size;
+    };
+    for (std::size_t i = 0; i < sites.size(); ++i) {
+      MethodTiming::Poll();
+      branch_sizes[i] = sites[i].branch_target && !gone(i) ? widest(sites[i].decoded) : sites[i].decoded.size;
+    }
+    for (const auto& join : joins) {
+      const auto decoded = bridge(join.branch);
+      if (!decoded) return false;
+      bridge_sizes[join.branch] = widest(*decoded);
+    }
+    if (!place()) return false;
+    const auto enough = [&](abc::DecodedInstruction decoded, auto from, auto target) {
+      const auto delta = std::int64_t(target.value) - from.value;
+      while (!abc::SetRelativeBranchOffset(decoded, delta)) {
+        const auto wider = abc::WidenRelativeBranch(decoded, profile);
+        if (!wider) break;
+        decoded = *wider;
+      }
+      return decoded.size;
+    };
+    auto join = joins.begin();
+    for (std::size_t i = 0; i < sites.size(); ++i) {
+      MethodTiming::Poll();
+      if (gone(i) || !sites[i].branch_target) continue;
+      const bool relocated = join != joins.end() && join->branch == i;
+      if (relocated) ++join;
+      const auto target = branch_target(i, relocated);
+      if (!target) return false;
+      branch_sizes[i] = enough(sites[i].decoded, next[i], *target);
+    }
+    for (const auto& insertion : joins) {
+      const auto target = map(sites[insertion.branch].branch_target->value);
+      if (!target) return false;
+      bridge_sizes[insertion.branch] =
+          enough(*bridge(insertion.branch), join_jump[insertion.branch], *target);
+    }
+    return place();
+  };
+  const auto widen_to = [&](abc::DecodedInstruction& decoded, std::uint8_t size) {
+    while (decoded.size < size) {
+      const auto wider = abc::WidenRelativeBranch(decoded, profile);
+      if (!wider) return false;
+      decoded = *wider;
+    }
+    return decoded.size == size;
+  };
   CoroutineLayout out;
   out.body.instructions.reserve(sites.size() + added);
   out.original.reserve(sites.size() + added);
   auto join = joins.begin();
+  bool needs_widening = false;
   for (std::size_t i = 0; i < sites.size(); ++i) {
     if (gone(i)) continue;
     auto site = sites[i];
@@ -656,8 +731,12 @@ std::optional<CoroutineLayout> Rebuild(const abc::MethodBody& body, std::span<co
     if (!edit(site)) return std::nullopt;
     if (site.branch_target) {
       const bool relocated = join != joins.end() && join->branch == i;
-      const auto target = relocated ? std::optional{join_jump[i]} : map(site.branch_target->value);
-      if (!target || !Retarget(site, *target)) return std::nullopt;
+      const auto target = branch_target(i, relocated);
+      if (!target) return {};
+      if (!Retarget(site, *target)) {
+        if (joins.empty()) return {};
+        needs_widening = true;
+      }
       if (relocated) ++join;
     }
     out.body.instructions.push_back(site);
@@ -674,28 +753,48 @@ std::optional<CoroutineLayout> Rebuild(const abc::MethodBody& body, std::span<co
       out.body.instructions.push_back(load);
       out.body.instructions.push_back(reject);
     }
-    auto jump = sites[insertion->branch];
-    if (wide_jump) {
-      jump.decoded = *wide_jump;
-    } else {
-      switch (jump.decoded.opcode) {
-        case abc::Opcode::kJEQZ_IMM8: jump.decoded.opcode = abc::Opcode::kJMP_IMM8; break;
-        case abc::Opcode::kJEQZ_IMM16: jump.decoded.opcode = abc::Opcode::kJMP_IMM16; break;
-        case abc::Opcode::kJEQZ_IMM32: jump.decoded.opcode = abc::Opcode::kJMP_IMM32; break;
-        default: return std::nullopt;
-      }
-    }
-    jump.decoded.accumulator_read = false;
-    jump.decoded.accumulator_write = false;
-    jump.decoded.conditional = false;
-    jump.decoded.jump = true;
-    jump.offset = join_jump[insertion->branch];
+    const auto decoded = bridge(insertion->branch);
+    if (!decoded) return {};
+    abc::BodyInstruction jump{join_jump[insertion->branch], *decoded, {}};
     const auto target = map(sites[insertion->branch].branch_target->value);
-    if (!target || !Retarget(jump, *target)) return std::nullopt;
+    if (!target) return {};
+    needs_widening |= !Retarget(jump, *target);
     out.body.instructions.push_back(jump);
     out.original.push_back(sites[i].offset);
   }
   if (join != joins.end()) return std::nullopt;
+  if (needs_widening) {
+    if (!choose_widths()) return {};
+    // The ordinary emission discovered overflow while encoding its own
+    // edges. Update that same draft in place, without applying instruction
+    // edits again or copying its topology.
+    std::size_t at = 0;
+    join = joins.begin();
+    for (std::size_t i = 0; i < sites.size(); ++i) {
+      MethodTiming::Poll();
+      if (gone(i)) continue;
+      auto& site = out.body.instructions[at++];
+      site.offset = next[i];
+      if (sites[i].branch_target) {
+        const bool relocated = join != joins.end() && join->branch == i;
+        if (relocated) ++join;
+        const auto target = branch_target(i, relocated);
+        if (!target || !widen_to(site.decoded, branch_sizes[i]) || !Retarget(site, *target)) return {};
+      }
+      const auto* insertion = inserted[i];
+      if (!insertion) continue;
+      if (insertion->rejection_load) {
+        auto& load = out.body.instructions[at++];
+        auto& reject = out.body.instructions[at++];
+        load.offset.value = site.offset.value + site.decoded.size;
+        reject.offset.value = load.offset.value + load.decoded.size;
+      }
+      auto& jump = out.body.instructions[at++];
+      jump.offset = join_jump[insertion->branch];
+      const auto target = map(sites[insertion->branch].branch_target->value);
+      if (!target || !widen_to(jump.decoded, bridge_sizes[insertion->branch]) || !Retarget(jump, *target)) return {};
+    }
+  }
   out.body.tries = body.tries;
   for (auto& region : out.body.tries) {
     const auto begin = map(region.offset.value);
@@ -968,7 +1067,8 @@ AsyncCompletion ProveAsyncCompletion(const abc::MethodBody& body,
     const auto layout = waits ? analysis::FindAwaitBranchLayout(base, profile, frame.registers, bytes - scratch)
                               : analysis::AwaitBranchLayout{};
     if (!layout.edits.empty())
-      if (auto far = Rebuild(base, layout.removed, layout.edits, profile, [](abc::BodyInstruction&) { return true; })) {
+      if (auto far = Rebuild(base, layout.removed, layout.edits, profile,
+          [](abc::BodyInstruction&) { return true; }, bytes - scratch)) {
         if (compacted)
           for (auto& pc : far->original) {
             const auto& code = compacted->body.instructions;

@@ -1,5 +1,26 @@
 # 按用户要求进行的恢复条件审计
 
+## Relative branch widths after await layout (2026-12-04)
+
+1. **共因。** `CoreEngine/1334774` 在原 PC 420 后插入已证明的 await
+   续接桥。原有 PC 475 回跳到 347 的八位位移为 −128，随后超界。旧
+   重定位只会扩宽新桥，使合法 await 仍报 `kUnsupportedShape`。固定
+   SDK O2 的 −127 回跳独立复现，原 SDK O0 与两侧尺寸均已存在合法输出。
+2. **近邻。** 逐条复验原 JMP、JEQZ、JNEZ 的正负边界、32 位目标与
+   带寄存器比较的 16 位上限。SDK 直接组合两次 await 和循环执行验证
+   两种分支及三种错误时序。等价的内存布局变体覆盖 +127 前向条件分支，
+   以及一个保留用户 Catch 的独立 await 形态。几何扩大至 16 个桥和
+   回跳同样完成，没有逐个桥重新布局。
+3. **适用条件。** 只在实际编码超界时借同一有证据的指令签名，保持原
+   物理目标、非位移操作数、跳转条件、异常边及原 PC。保留编码上限的
+   负例。不能用不同谓词互为反向，或将目标落在其它指令中间。
+4. **所有者。** 固定 ISA 解码表持有更宽的同签名编码。现有协程
+   `Rebuild` 消费已经验证的 await 桥和原目标，直接改同一个工作体。
+   `ProveCompletionLayout` 及异常位置重定位继续独立核对续接和保护。
+   [SDK 回归](../../../tests/integration/async_branch_relocation.mjs) ·
+   [固定 ISA 测试](../../../tests/unit/abc/instruction_test.cc) ·
+   [真实和前向布局证据](../../../artifacts/decompile/worker-46efcc39-core-branch-relocation/)。
+
 ## Parallel phi bindings for Catch snapshots (2026-12-04)
 
 1. **共因。** `1325260` 的第二个空值选择保留了两次私有寄存器搬运。

@@ -5,6 +5,36 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态 ABC `46efcc39` · 协程布局扩宽原分支（2026-12-04）
+
+- `1328937/CoreEngine.mjs` 通过方法 `1334774` 原 PC 397 的 await
+  归一化。原 PC 475 的回跳扩宽后仍到 PC 347，三个 await 的原始 PC
+  仍为 322、397、442。第一拒绝移到 `1338051` 原 PC 3719、工作 PC
+  2124 的成员调用 Reference 跨区域。该记录仍拒绝，下一步继续同记录。
+- 固定 ISA 自动提供同一指令签名的更宽编码。旧有效布局在原有发布过程中
+  一次检查和编码。只在溢出时对同一工作体最多多算两次位置，处理原分支
+  和合成桥，原目标、非位移操作数、条件和保护重定位照常核验。
+- 五项定向 CTest 通过。固定 SDK 局部样本在 O2 的 −127 回跳由拒绝转
+  完整，O0 与 −121、−133 两侧仍完整。四份源码各七个行为场景一致。
+  另测 +127 的前向条件、真实上限和几何增至 925 条指令的 16 处桥，
+  保留真实用户 Catch 的原映射及异常目标。独立重定位探针在真实方法的
+  扩宽阶段复核了 187 处受保护位置，选中的原 handler 全部一致。
+- 对精确 `160165653` 的同条件 8 worker 比较，1,254 条状态均一致，
+  6,021 份原有制品逐字节一致。只有 CoreEngine 的诊断推进。各阶段中
+  图投影增加 35、准备增加 240、树增加 223，逐项等于单条 CoreEngine
+  新通过的分析。主线独立复验峰值 RSS 288,784,384 字节。
+  [主线独立整包对照](../../../artifacts/decompile/main-core-branch-relocation-review/review-9906693.json) ·
+  [阶段归因](../../../artifacts/decompile/main-core-branch-relocation-review/core-count-attribution.json) ·
+  [真实方法阶段输出](../../../artifacts/decompile/worker-46efcc39-core-branch-relocation/real-method-layout.log) ·
+  [前向分支](../../../artifacts/decompile/worker-46efcc39-core-branch-relocation/near-forward.log) ·
+  [实际扩宽及原异常保护](../../../artifacts/decompile/worker-46efcc39-core-branch-relocation/physical-proof.log) ·
+  [定向回归](../../../artifacts/decompile/worker-46efcc39-core-branch-relocation/ctest.log) ·
+  [通用性复核](shape-restrictions-audit.md#relative-branch-widths-after-await-layout-2026-12-04)。
+- 与迭代器关闭修复集成后，Release 通过 await 分支源码回归。两个对应包
+  均实际以 8 worker 导出，共 5,493 条记录，状态及 27,006 份制品与
+  各自候选逐字节一致，峰值 RSS 分别为 283,443,200 和 497,238,016 字节。
+  [集成复验](../../../artifacts/decompile/main-joined-close-branch-release/review.json)。
+
 ## 仓内动态 ABC `3c6b0f57` · 保留迭代器关闭后的返回与清理（2026-12-04）
 
 - `1249225/CallRingToneDownload.ets` 完整发布，方法 `1250021/downloadResource`
