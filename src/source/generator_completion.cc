@@ -324,12 +324,12 @@ void ProjectNextTransfer(abc::DecodedInstruction& instruction) {
 struct YieldProtocol { std::size_t prefix, suspend; ResumeRegion resume; };
 analysis::ExceptionFlow ReadOriginalFlow(const abc::MethodBody& body, const abc::FrameLayout& frame,
     abc::ProfileId profile, std::size_t bytes, GeneratorCompletionFailure& failure,
-    analysis::ExceptionDispatch* dispatch) {
+    analysis::ExceptionDispatch* dispatch, analysis::NormalFlow* normal = nullptr) {
   using namespace analysis;
   // Original register/suspend correspondence also needs private operands
   // and their throw edges. Binding those names remains a separate source gate.
   auto built = BuildCaptureFlow(body, profile, frame.registers, {bytes}, &frame, dispatch,
-      PrivateNameUse::kObserve);
+      PrivateNameUse::kObserve, normal);
   if (const auto* error = std::get_if<SemanticFailure>(&built)) {
     failure.pc = error->pc;
     const auto* ssa_error = std::get_if<SsaError>(&error->ssa_cause);
@@ -1065,8 +1065,10 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
       await_regions.resize(ordinary);
       const auto catch_inputs = analysis::ProveAwaitCatchInputs(body, await_regions, profile, frame.registers,
           code[handler].offset, {bytes}, code[handler - kAsyncExitSize].offset);
-      if (const auto* error = std::get_if<analysis::AwaitCatchFailure>(&catch_inputs))
+      if (const auto* error = std::get_if<analysis::AwaitCatchFailure>(&catch_inputs)) {
+        failure = {Error::kKind, Check::kCatchInput, error->pc};
         throw error->kind == analysis::AwaitCatchError::kResourceLimit ? Error::kResourceLimit : Error::kKind;
+      }
     }
     // Legacy frame-only entry keeps its original sealed interior. The new
     // private prelude has its own acyclic/closed-entry proof above.
@@ -1494,13 +1496,32 @@ std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> Norm
               std::holds_alternative<abc::RegisterId>(assignment->destination);
         })) return first;
     const auto compacted = [&]() -> std::optional<CoroutineLayout> {
-      const auto copies = [&] {
-        const auto original = ReadOriginalFlow(body, frame, profile, bytes, proof_failure, nullptr);
-        if (original.allocated_bytes > bytes) throw Error::kResourceLimit;
-        const auto ssa = ReadOriginalRegisters(original, frame, bytes - original.allocated_bytes);
-        if (ssa.AllocatedBytes() > bytes - original.allocated_bytes) throw Error::kResourceLimit;
-        return ProveAsyncStateCopies(body, frame, enter, state, original, ssa,
-            bytes - original.allocated_bytes - ssa.AllocatedBytes());
+      const auto copies = [&]() -> std::optional<AsyncStateCopies> {
+        analysis::NormalFlow normal;
+        const auto original = ReadOriginalFlow(body, frame, profile, bytes, proof_failure, nullptr, &normal);
+        const auto normal_bytes = normal.blocks.capacity() * sizeof(analysis::FlowBlock);
+        if (original.allocated_bytes > bytes || normal_bytes > bytes - original.allocated_bytes)
+          throw Error::kResourceLimit;
+        const auto available = bytes - original.allocated_bytes - normal_bytes;
+        auto transport = [&] {
+          const auto ssa = ReadOriginalRegisters(original, frame, available);
+          if (ssa.AllocatedBytes() > available) throw Error::kResourceLimit;
+          return ProveAsyncStateCopies(body, frame, enter, state, original, ssa,
+              available - ssa.AllocatedBytes());
+        }();
+        if (!transport) return {};
+        const auto retained = transport->removed.capacity() + transport->operands.capacity();
+        if (retained > available) throw Error::kResourceLimit;
+        const auto selected = SelectAwaitCopies(body, frame.registers, available - retained, transport->removed);
+        if (!selected.empty()) {
+          // State and redundant language moves are independent facts over the
+          // same raw program. The ordinary await-layout proof still validates
+          // the edited protocol and exact exception observations.
+          const auto proved = ProveRedundantRegisterCopies(normal, original, frame.registers, selected,
+              available - retained - selected.capacity());
+          for (std::size_t i = 0; i < proved.size(); ++i) transport->removed[i] |= proved[i];
+        }
+        return transport;
       }();
       return copies ? RewriteStateCopies(body, profile, *copies) : std::nullopt;
     }();

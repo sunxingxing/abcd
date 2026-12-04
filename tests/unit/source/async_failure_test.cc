@@ -3,6 +3,7 @@
 #include "../../../tools/record_failure_json.h"
 #include "../../../src/source/async_handlers.h"
 #include "../../../src/source/register_copy_facts.h"
+#include "../../../src/analysis/capture_flow.h"
 #include "../../support/analysis/ssa_fixture.h"
 #include "abcd/analysis/coroutine.h"
 #include "abcd/analysis/exception_dispatch.h"
@@ -550,6 +551,41 @@ void RegisterCopiesAtCatch() {
         8, selected, SemanticBudget{}.bytes);
     test::Check(facts.size() == selected.size());
     test::Check(facts[5] == (destination == 6) && !facts[6]);
+    NormalFlow normal;
+    const auto capture = BuildCaptureFlow(body, abc::ProfileId::kDynamic1206, 8, {},
+        nullptr, nullptr, PrivateNameUse::kRejectUnproved, &normal);
+    const auto& phases = std::get<ExceptionFlow>(capture);
+    test::Check(ProveRedundantRegisterCopies(normal, phases, 8, selected, SemanticBudget{}.bytes) == facts);
+  }
+}
+
+void AwaitModeAcrossRawGeneratorEffects() {
+  using enum abc::Opcode;
+  const auto byte = [](abc::Opcode opcode) { return static_cast<std::uint8_t>(opcode); };
+  constexpr auto kThrow = static_cast<std::uint16_t>(kTHROW_PREF_NONE);
+  const auto mode = static_cast<std::uint8_t>(CoroutineResumeMode::kThrow);
+  const auto state = static_cast<std::uint8_t>(GeneratorState::kExecuting);
+  for (const bool valid : {true, false}) {
+    const auto body = test::Body({
+        byte(kLDAI_IMM32), static_cast<std::uint8_t>(valid ? mode : 0), 0, 0, 0,
+        byte(kSTA_V8), 5, byte(kCREATEASYNCGENERATOROBJ_V8), 6,
+        byte(kSTA_V8), 0, byte(kLDA_V8), 0, byte(kSETGENERATORSTATE_IMM8), state,
+        byte(kLDUNDEFINED), byte(kASYNCFUNCTIONAWAITUNCAUGHT_V8), 0,
+        byte(kSUSPENDGENERATOR_V8), 0, byte(kLDA_V8), 0,
+        byte(kRESUMEGENERATOR), byte(kSTA_V8), 1,
+        byte(kLDA_V8), 0, byte(kGETRESUMEMODE), byte(kSTA_V8), 2,
+        byte(kLDA_V8), 5, byte(kEQ_IMM8_V8), 0, 2, byte(kJEQZ_IMM8), 6,
+        byte(kLDA_V8), 1, static_cast<std::uint8_t>(kThrow), static_cast<std::uint8_t>(kThrow >> 8),
+        byte(kLDA_V8), 1, byte(kRETURN)});
+    const auto result = FindAwaitRegions(body, abc::ProfileId::kDynamic1206, 7, SemanticBudget{}.bytes);
+    if (valid) {
+      const auto& awaits = std::get<std::vector<AwaitRegion>>(result);
+      test::Check(awaits.size() == 1 && awaits.front().await == body.instructions[7].offset);
+    } else {
+      const auto& failure = std::get<AwaitRegionFailure>(result);
+      test::Check(failure.kind == AwaitRegionError::kUnsupportedShape &&
+          failure.pc == body.instructions[7].offset);
+    }
   }
 }
 void RoundTrip(AsyncCompletionFailure error) {
@@ -592,6 +628,7 @@ int main() {
                            RejectionRoute::kDifferentCatch, RejectionRoute::kLiveAccumulator})
     DetachedAwaitRejections(1, 2, route);
   RegisterCopiesAtCatch();
+  AwaitModeAcrossRawGeneratorEffects();
   for (const auto path : {AsyncCopyPath::kJoin, AsyncCopyPath::kLoop, AsyncCopyPath::kMixedValue,
                          AsyncCopyPath::kThrowBeforeCopy})
     AsyncCopyPaths(path);

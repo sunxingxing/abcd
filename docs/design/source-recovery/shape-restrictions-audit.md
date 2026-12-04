@@ -1,5 +1,32 @@
 # 按用户要求进行的恢复条件审计
 
+## Async await snapshot equivalence (2026-12-04)
+
+1. **共因。** O2 在挂起区间插入普通的寄存器搬运。原目标 34 条候选
+   中，至少五条定义有后续 catch 读。它们仍能省略，因为所有原入边上的
+   目标槽已保存同一语言值。移除这些搬运后，旧模式求解也暴露了原始
+   生成器结算指令清空不相关寄存器知识的问题。
+   [直接原图证据](../../../artifacts/decompile/worker-46efcc39-common-await-snapshots-proof/)。
+2. **近邻。** 共享等值求解仍核对普通 async 的多路径搬运、分支与 catch，
+   覆盖 200、201、400 和 800 条复制。生成器的模式值跨创建、状态更新
+   和恢复继续验证。独立编译的 O0/O2 迭代与委托形态可越过部分原检查，
+   更晚的源树与关闭义务仍保留。
+   [边界回归](../../../tests/unit/source/async_failure_test.cc) ·
+   [SDK 对照](../../../artifacts/decompile/worker-46efcc39-common-await-snapshots-second/results.json)。
+3. **适用条件。** 只擦除在原 Before 等于来源的真寄存器搬运。到达定义不同
+   仍可证明等值，但一个不同的来源就必须保留该次写。保留经正常或恢复边
+   实际会写的寄存器，异常边不借成功定义。模式值必须从所有原路径得到
+   固定 ABI 的整数；错误模式保持拒绝。
+   [等值反例](../../../artifacts/decompile/main-async-origin-reuse-review/relative-copy-counterexamples.json) ·
+   [错误模式](../../../artifacts/decompile/main-await-mode-register-review/in-memory-pc107-zero.log)。
+4. **所有者。** `RegisterCopies` 同时消费由源体直接建出的普通流与由
+   `BuildCaptureFlow` 发布的同体正常流/相位效果。后一条路线不再次
+   构图、求派发或复制拓扑，状态与等值编辑共用 `RewriteStateCopies`。
+   `FindAwaitRegions` 继续独立验证协议布局，找到的六个区间仍要经过
+   原异常输入和 async-yield 归属。这一轮后真实首拒为 PC 380 / handler
+   PC 802 / v15。
+   [异常输入复现](../../../artifacts/decompile/worker-46efcc39-common-await-catch-first/check.log)。
+
 ## Shared async state transport (2026-12-04)
 
 1. **共因。** 生成器布局将实际状态寄存器当成固定槽，真实方法在初次恢复

@@ -31,9 +31,7 @@ Slot FrameSlot(const ScalarSlot& slot, std::uint32_t registers) {
 struct Copy {
   Slot destination, source;
 };
-std::optional<Copy> RegisterCopy(const abc::BodyInstruction& site, std::uint32_t registers) {
-  const auto lifted = LiftScalarInstruction(site.decoded, registers);
-  const auto* assignment = std::get_if<ScalarAssignment>(&lifted);
+std::optional<Copy> RegisterCopy(const ScalarAssignment* assignment, std::uint32_t registers) {
   if (!assignment || assignment->completion != CompletionEffect::kNormal) return {};
   const auto* source = std::get_if<ScalarValue>(&assignment->expression);
   if (!source) return {};
@@ -42,6 +40,10 @@ std::optional<Copy> RegisterCopy(const abc::BodyInstruction& site, std::uint32_t
   if (std::holds_alternative<Accumulator>(*source))
     return Copy{FrameSlot(assignment->destination, registers), registers};
   return {};
+}
+std::optional<Copy> RegisterCopy(const abc::BodyInstruction& site, std::uint32_t registers) {
+  const auto lifted = LiftScalarInstruction(site.decoded, registers);
+  return RegisterCopy(std::get_if<ScalarAssignment>(&lifted), registers);
 }
 
 class Storage {
@@ -355,17 +357,18 @@ std::pmr::vector<Origin> AsyncOrigins(const abc::MethodBody& body, std::uint32_t
 }
 }  // namespace
 
-std::vector<std::uint8_t> ProveRedundantRegisterCopies(
-    const abc::MethodBody& body, abc::ProfileId profile, std::uint32_t registers,
-    std::span<const std::uint8_t> selected, std::size_t bytes) {
-  const auto size = body.instructions.size();
-  if (size != selected.size() || size >= UINT32_MAX || size > bytes / (2 * sizeof(Slot))) return {};
-  Storage storage(bytes);
+namespace {
+template<class CopyAt, class TransferAt>
+std::vector<std::uint8_t> RedundantCopies(const NormalFlow& flow, std::uint32_t registers,
+    std::span<const std::uint8_t> selected, Storage& storage, CopyAt copy_at,
+    TransferAt transfer_at) {
+  const auto size = selected.size();
+  if (size >= UINT32_MAX || size > storage.Remaining() / (2 * sizeof(Slot))) return {};
   std::vector<Slot> slots;
   if (!storage.Reserve(slots, 2 * size)) return {};
-  for (const auto& site : body.instructions) {
+  for (std::size_t i = 0; i < size; ++i) {
     MethodTiming::Poll();
-    if (const auto copy = RegisterCopy(site, registers)) {
+    if (const auto copy = copy_at(i)) {
       slots.push_back(copy->destination);
       slots.push_back(copy->source);
     }
@@ -377,45 +380,32 @@ std::vector<std::uint8_t> ProveRedundantRegisterCopies(
     const auto found = std::lower_bound(slots.begin(), slots.end(), slot);
     return found != slots.end() && *found == slot ? static_cast<Slot>(found - slots.begin()) : kUntracked;
   };
-  const auto normal = BuildNormalFlow(body, {storage.Remaining()});
-  const auto* flow = std::get_if<NormalFlow>(&normal);
-  if (!flow || !storage.Admit(flow->blocks.capacity(), sizeof(FlowBlock))) return {};
-  const auto dispatched = BuildExceptionDispatch(body, profile, {storage.Remaining()});
-  const auto* dispatch = std::get_if<ExceptionDispatch>(&dispatched);
-  if (!dispatch || !storage.Admit(dispatch->spans.capacity(), sizeof(DispatchSpan))) return {};
   std::vector<Transfer> transfers;
   std::vector<std::uint8_t> redundant;
   if (!storage.Reserve(transfers, size) || !storage.Reserve(redundant, size)) return {};
-  for (const auto& site : body.instructions) {
+  for (std::size_t i = 0; i < size; ++i) {
     MethodTiming::Poll();
     Transfer transfer;
-    if (const auto copy = RegisterCopy(site, registers)) {
+    if (const auto copy = copy_at(i)) {
       transfer.write = dense(copy->destination);
       transfer.copy = dense(copy->source);
     } else {
-      const auto lifted = LiftRegisterEffect(site.decoded, registers);
-      const auto* effect = std::get_if<RegisterEffect>(&lifted);
+      const auto [effect, target] = transfer_at(i);
       transfer.unknown = !effect;
       if (effect && effect->write) transfer.write = dense(FrameSlot(*effect->write, registers));
-      if (const auto target = dispatch->Find(site.offset)) {
-        const auto meaning = LiftSemanticInstruction(site, profile, registers);
-        const auto* semantic = std::get_if<SemanticInstruction>(&meaning);
-        if (!semantic || semantic->effects.exceptional != ExceptionalCompletion::kImpossible) {
-          const auto block = std::ranges::lower_bound(flow->blocks, target->handler_pc, {}, &FlowBlock::begin);
-          if (block == flow->blocks.end() || block->begin != target->handler_pc) return {};
-          transfer.handler = BlockId{static_cast<std::uint32_t>(block - flow->blocks.begin())};
-        }
+      if (target) {
+        const auto block = std::ranges::lower_bound(flow.blocks, target->handler_pc, {}, &FlowBlock::begin);
+        if (block == flow.blocks.end() || block->begin != target->handler_pc) return {};
+        transfer.handler = BlockId{static_cast<std::uint32_t>(block - flow.blocks.begin())};
       }
     }
     transfers.push_back(transfer);
   }
   redundant.resize(size);
-  RegisterCopies copies(static_cast<std::uint32_t>(slots.size()), *flow, transfers, dense(registers), storage);
+  RegisterCopies copies(static_cast<std::uint32_t>(slots.size()), flow, transfers, dense(registers), storage);
   if (!copies.Prove(selected, redundant)) return {};
   return redundant;
 }
-
-namespace {
 template <class Ssa, class ReadBefore, class PhaseSite, class Unreachable, class RegistersAt>
 std::optional<AsyncStateCopies> StateCopyFacts(const abc::MethodBody& body,
     const abc::FrameLayout& frame, std::size_t enter, abc::RegisterId state,
@@ -550,6 +540,55 @@ bool Exhausted(const RawEventFailure& failure) {
   return failure.kind == RawEventError::kResourceLimit || failure.kind == RawEventError::kWorkLimit;
 }
 }  // namespace
+
+std::vector<std::uint8_t> ProveRedundantRegisterCopies(
+    const abc::MethodBody& body, abc::ProfileId profile, std::uint32_t registers,
+    std::span<const std::uint8_t> selected, std::size_t bytes) {
+  if (body.instructions.size() != selected.size() || selected.size() >= UINT32_MAX ||
+      selected.size() > bytes / (2 * sizeof(Slot))) return {};
+  Storage storage(bytes);
+  const auto normal = BuildNormalFlow(body, {storage.Remaining()});
+  const auto* flow = std::get_if<NormalFlow>(&normal);
+  if (!flow || !storage.Admit(flow->blocks.capacity(), sizeof(FlowBlock))) return {};
+  const auto dispatched = BuildExceptionDispatch(body, profile, {storage.Remaining()});
+  const auto* dispatch = std::get_if<ExceptionDispatch>(&dispatched);
+  if (!dispatch || !storage.Admit(dispatch->spans.capacity(), sizeof(DispatchSpan))) return {};
+  const auto copy_at = [&](std::size_t i) { return RegisterCopy(body.instructions[i], registers); };
+  const auto transfer_at = [&](std::size_t i) {
+    const auto& site = body.instructions[i];
+    const auto lifted = LiftRegisterEffect(site.decoded, registers);
+    const auto* effect = std::get_if<RegisterEffect>(&lifted);
+    auto target = dispatch->Find(site.offset);
+    if (target) {
+      const auto meaning = LiftSemanticInstruction(site, profile, registers);
+      const auto* semantic = std::get_if<SemanticInstruction>(&meaning);
+      if (semantic && semantic->effects.exceptional == ExceptionalCompletion::kImpossible)
+        target.reset();
+    }
+    return std::pair{effect ? std::optional{*effect} : std::nullopt, target};
+  };
+  return RedundantCopies(*flow, registers, selected, storage, copy_at, transfer_at);
+}
+
+std::vector<std::uint8_t> ProveRedundantRegisterCopies(
+    const NormalFlow& normal, const ExceptionFlow& flow, std::uint32_t registers,
+    std::span<const std::uint8_t> selected, std::size_t bytes) {
+  if (flow.instructions.size() != selected.size() || selected.size() > flow.nodes.size() / 2 ||
+      normal.blocks.empty() || std::size_t(normal.blocks.back().first_instruction) +
+          normal.blocks.back().instruction_count != selected.size()) return {};
+  Storage storage(bytes);
+  const auto copy_at = [&](std::size_t i) {
+    return RegisterCopy(std::get_if<ScalarAssignment>(&flow.instructions[i].operation), registers);
+  };
+  const auto transfer_at = [&](std::size_t i) {
+    // CaptureFlow builds paired Before/Commit nodes in original instruction
+    // order. Catch entries are separate and the original handler writes acc.
+    const auto& edge = flow.nodes[2 * i].exception;
+    return std::pair{std::optional{flow.instructions[i].effects.normal_registers},
+                     edge ? edge->target : std::nullopt};
+  };
+  return RedundantCopies(normal, registers, selected, storage, copy_at, transfer_at);
+}
 
 std::optional<AsyncStateCopies> ProveAsyncStateCopies(
     const abc::MethodBody& body, abc::ProfileId profile, const abc::FrameLayout& frame,

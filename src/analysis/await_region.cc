@@ -13,6 +13,7 @@
 #include "abcd/analysis/exception_dispatch.h"
 #include "abcd/analysis/normal_flow.h"
 #include "abcd/analysis/register_effect.h"
+#include "capture_flow.h"
 
 namespace abcd::analysis {
 namespace {
@@ -281,7 +282,14 @@ bool ProveThrowModeRegisters(const abc::MethodBody& body, abc::ProfileId profile
     }
     const auto effect = LiftRegisterEffect(site.decoded, frame_size);
     const auto* write = std::get_if<RegisterEffect>(&effect);
-    if (!write) return std::uint64_t{0};
+    std::optional<SemanticInstruction> observed;
+    if (!write) {
+      // The method may be an async generator. A known private settlement or
+      // state update does not clear unrelated saved frame registers.
+      observed = ObserveCoroutine(site, frame_size);
+      if (!observed) return std::uint64_t{0};
+      write = &observed->effects.normal_registers;
+    }
     if (!write->write) return state;
     return state & ~(std::holds_alternative<Accumulator>(*write->write)
         ? kAccumulator : bit(std::get<abc::RegisterId>(*write->write)));
