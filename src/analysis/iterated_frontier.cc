@@ -10,27 +10,42 @@
 #include <tuple>
 
 #include "abcd/analysis/phi_placement.h"
+#include "idf_marks.h"
 #include "idf_scratch.h"
 
 namespace abcd::analysis {
-namespace {
-struct Marks {
-  bool definition = false;
-  bool live = false;
-  bool frontier = false;
-};
-}  // namespace
-
 std::variant<PhiPlacement, IdfError> IdfIndex::Place(
     std::span<const BlockId> definitions, IdfQuota& quota,
     std::optional<std::span<const BlockId>> live_in, IdfBudget budget) const {
+  return PlaceImpl(definitions, quota, budget, live_in, {}, nullptr);
+}
+
+std::variant<PhiPlacement, IdfError> IdfIndex::PlacePruned(
+    std::span<const BlockId> definitions, std::span<const BlockId> upward_uses,
+    IdfQuota& quota, IdfBudget budget, detail::IdfMarks* workspace) const {
+  return PlaceImpl(definitions, quota, budget, {}, upward_uses, workspace);
+}
+
+std::variant<PhiPlacement, IdfError> IdfIndex::PlaceImpl(
+    std::span<const BlockId> definitions, IdfQuota& quota, IdfBudget budget,
+    std::optional<std::span<const BlockId>> live_in,
+    std::optional<std::span<const BlockId>> upward_uses,
+    detail::IdfMarks* workspace) const {
+  using Marks = detail::IdfMarks;
   try {
     const auto consumed = quota.Consumed();
     const auto charge = [&](std::uint64_t units = 1) {
       if (!quota.Take(units)) throw detail::IdfWorkLimit{};
     };
     detail::IdfScratch memory{budget.bytes};
-    std::pmr::map<BlockId, Marks> marks{&memory};
+    Marks sparse_marks{&memory};
+    auto& marks = workspace ? *workspace : sparse_marks;
+    if (workspace) workspace->NextBinding();
+    if (upward_uses) {
+      std::pmr::vector<BlockId> live{&memory};
+      TraceLiveIn(definitions, *upward_uses, quota, marks, live);
+    }
+    const bool pruned = live_in || upward_uses;
     std::pmr::map<std::uint32_t, std::uint32_t> covered{&memory};
     std::pmr::vector<BlockId> roots{&memory}, placed{&memory};
     const auto count = nodes_ ? count_ : 0;
@@ -46,16 +61,15 @@ std::variant<PhiPlacement, IdfError> IdfIndex::Place(
       charge();
       if (id.value >= count) return IdfError::kInvalidBlock;
       if (nodes_[id.value].preorder == 0) continue;
-      auto& mark = marks[id];
-      if (mark.definition) continue;
-      mark.definition = true;
-      enqueue(id);
+      // RegisterUses supplies each defining block once. TraceLiveIn already
+      // marked these definitions for the combined SSA query.
+      if (upward_uses || !(marks.Mark(id, Marks::kDefinition) & Marks::kDefinition)) enqueue(id);
     }
     if (live_in)
       for (const auto id : *live_in) {
         charge();
         if (id.value >= count) return IdfError::kInvalidBlock;
-        if (nodes_[id.value].preorder != 0) marks[id].live = true;
+        if (nodes_[id.value].preorder != 0) marks.Mark(id, Marks::kLive);
       }
     PhiPlacement result;
     const auto report = [&](std::uint32_t begin, std::uint32_t end,
@@ -93,12 +107,11 @@ std::variant<PhiPlacement, IdfError> IdfIndex::Place(
           ++result.work.edge_visits;
           const auto target = node.successors[i];
           if (nodes_[target.value].depth > depth) continue;
-          auto& mark = marks[target];
-          if (mark.frontier) continue;
-          mark.frontier = true;
-          if (live_in && !mark.live) continue;
+          const auto previous = marks.Mark(target, Marks::kFrontier);
+          if (previous & Marks::kFrontier) continue;
+          if (pruned && !(previous & Marks::kLive)) continue;
           placed.push_back(target);
-          if (!mark.definition) enqueue(target);
+          if (!(previous & Marks::kDefinition)) enqueue(target);
         }
       }
     };
@@ -128,7 +141,7 @@ std::variant<PhiPlacement, IdfError> IdfIndex::Place(
       report(cursor, end, node.depth);
       covered.emplace(begin, end);
     }
-    result.work.marked_blocks = marks.size();
+    result.work.marked_blocks = marks.Size();
     charge(placed.size());
     std::sort(placed.begin(), placed.end());
     if (placed.size() > (budget.bytes - memory.Live()) / sizeof(BlockId))
@@ -142,6 +155,8 @@ std::variant<PhiPlacement, IdfError> IdfIndex::Place(
         std::max(memory.Peak(), memory.Live() + result.AllocatedBytes());
     result.work.units = quota.Consumed() - consumed;
     return result;
+  } catch (IdfError error) {
+    return error;
   } catch (const detail::IdfWorkLimit&) {
     return IdfError::kWorkLimit;
   } catch (const std::bad_alloc&) {

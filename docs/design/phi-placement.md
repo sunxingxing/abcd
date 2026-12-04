@@ -20,6 +20,7 @@ live phi sites. Duplicate input IDs are harmless, out-of-range IDs fail, and
 unreachable IDs are ignored. Results are unique ascending block IDs. Correct
 instruction-level def/use and liveness remain caller obligations, especially
 uses before a local definition and values crossing calls/capture boundaries.
+Register SSA uses the same traversal with [shared liveness marks](binding-liveness.md).
 
 Use deepest-first iterated dominance frontier traversal, following Sreedhar-Gao
 and the implementation strategy in LLVM llvmorg-19.1.7

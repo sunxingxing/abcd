@@ -3,13 +3,17 @@
 
 #include "abcd/memory_limit.h"
 #include <memory>
+#include <memory_resource>
 #include <optional>
 #include <span>
 
 #include "abcd/analysis/normal_flow.h"
 
 namespace abcd::analysis {
-namespace detail { class RegisterFlow; }
+namespace detail {
+class IdfMarks;
+class RegisterFlow;
+}
 struct DominatorTree;
 enum class IdfError {
   kEmptyGraph,
@@ -146,6 +150,16 @@ class IdfIndex {
 
  private:
   friend class RegisterSsa;
+  std::variant<PhiPlacement, IdfError> PlacePruned(
+      std::span<const BlockId> definitions, std::span<const BlockId> upward_uses,
+      IdfQuota&, IdfBudget, detail::IdfMarks*) const;
+  std::variant<PhiPlacement, IdfError> PlaceImpl(
+      std::span<const BlockId> definitions, IdfQuota&, IdfBudget,
+      std::optional<std::span<const BlockId>> live_in,
+      std::optional<std::span<const BlockId>> upward_uses, detail::IdfMarks*) const;
+  LivenessWork TraceLiveIn(std::span<const BlockId> definitions,
+      std::span<const BlockId> upward_uses, IdfQuota&, detail::IdfMarks&,
+      std::pmr::vector<BlockId>&) const;
   // SSA renaming can consume the exact tree used to index Phi placement.
   // A standalone placement index retains only the data needed by its queries.
   static std::variant<IdfIndex, IdfError> Build(

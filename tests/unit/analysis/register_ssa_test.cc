@@ -1,11 +1,99 @@
 #include "analysis/ssa_fixture.h"
 #include "abcd/analysis/exception_flow.h"
 
+#include <algorithm>
 #include <array>
 
 using namespace abcd;
 using namespace analysis;
 using namespace abcd::test;
+namespace {
+void VerifyPrunedBatch() {
+  for (const std::uint32_t count : {200, 201, 4096}) {
+    NormalFlow diamonds;
+    diamonds.blocks.resize(count);
+    std::vector<RegisterSite> sites(count * 3);
+    const auto edge = [&](std::uint32_t from, std::uint32_t to) {
+      auto& block = diamonds.blocks[from];
+      block.successors[block.successor_count++] = {{to}, FlowEdgeKind::kTaken};
+    };
+    for (std::uint32_t i = 0; i < count; ++i) {
+      diamonds.blocks[i].first_instruction = i * 3;
+      diamonds.blocks[i].instruction_count = 3;
+    }
+    // A common chain makes the first binding's sparse scratch large enough
+    // to reuse the dense workspace in the next two queries.
+    const auto split = count - 7;
+    for (std::uint32_t i = 0; i < split; ++i) edge(i, i + 1);
+    edge(split, split + 1);
+    edge(split, split + 2);
+    edge(split + 1, split + 3);
+    edge(split + 2, split + 3);
+    edge(split + 3, split + 4);
+    edge(split + 3, split + 5);
+    edge(split + 4, split + 6);
+    edge(split + 5, split + 6);
+    const auto define = [&](std::uint32_t block, std::uint32_t slot) {
+      sites[block * 3 + slot].effect.write = abc::RegisterId{slot};
+    };
+    const auto read = [&](std::uint32_t block, std::uint32_t slot) {
+      auto& effect = sites[block * 3 + slot].effect;
+      effect.read_count = 1;
+      effect.reads[0] = abc::RegisterId{slot};
+    };
+    for (std::uint32_t slot = 0; slot < 3; ++slot) {
+      define(split + 1, slot);
+      define(split + 2, slot);
+    }
+    read(split, 0);
+    for (const auto slot : {0U, 2U}) {
+      read(split + 3, slot);
+      define(split + 3, slot);
+    }
+    // Slot 1 needs the second join only. Slot 2 must still get the first join
+    // after slot 0 reported it. Both first-join reads precede their own write.
+    define(split + 4, 1);
+    define(split + 5, 1);
+    read(split + 6, 1);
+
+    IdfQuota oracle_work{UINT64_MAX};
+    const auto uses = std::get<RegisterUses>(
+        RegisterUses::BuildSites(sites, diamonds, 3, oracle_work));
+    const auto index = std::get<IdfIndex>(IdfIndex::Build(diamonds));
+    std::array<std::vector<BlockId>, 3> expected;
+    for (std::size_t slot = 0; slot < expected.size(); ++slot) {
+      const RegisterBindingId binding{slot};
+      const auto defs = uses.Definitions(binding);
+      const auto live = std::get<BindingLiveness>(
+          index.LiveIn(defs, uses.UpwardUses(binding), oracle_work));
+      const auto placed = std::get<PhiPlacement>(index.Place(defs, oracle_work, live.Blocks()));
+      expected[slot].assign(placed.Blocks().begin(), placed.Blocks().end());
+    }
+    Check(expected[0] == std::vector<BlockId>{{split + 3}});
+    Check(expected[1] == std::vector<BlockId>{{split + 6}});
+    Check(expected[2] == expected[0]);
+    const auto verify = [&](const RegisterSsa& built) {
+      std::array<std::vector<BlockId>, 3> actual;
+      for (const auto& value : built.Values()) {
+        if (const auto* phi = std::get_if<PhiValue>(&value.origin))
+          actual[std::get<abc::RegisterId>(value.slot).value].push_back(phi->block);
+      }
+      Check(actual == expected);
+      for (const auto slot : {0U, 2U}) {
+        const InstructionId at{(split + 3) * 3 + slot};
+        Check(std::holds_alternative<PhiValue>(built.Values()[built.Reads(at)[0].value.value].origin));
+        Check(built.Reads(at)[0].value != built.Write(at));
+      }
+    };
+    IdfQuota work{UINT64_MAX}, tight_work{UINT64_MAX};
+    const auto built = std::get<RegisterSsa>(RegisterSsa::BuildSites(sites, diamonds, 3, work));
+    verify(built);
+    verify(std::get<RegisterSsa>(RegisterSsa::BuildSites(
+        sites, diamonds, 3, tight_work, {built.work.peak_bytes})));
+  }
+}
+}  // namespace
+
 int main() {
   const auto body =
       Body({0x60, 0,    0x4f, 11, 0x62, 11, 0,    0, 0,    0x61, 1,   0x4d,
@@ -313,5 +401,6 @@ int main() {
             adversarial, adversarial_graph, kRepeatedBindings, method_quota)) ==
         IdfError::kWorkLimit);
   Check(method_quota.Remaining() == 0);
+  VerifyPrunedBatch();
   VerifySsaPaths();
 }
