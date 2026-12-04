@@ -348,14 +348,21 @@ View Derive(const ValueProgram& g, const ControlFailure& seed,
     const auto target = [&](EdgeId edge) {
       return corridors[g.edges[edge.value].target.value].destination;
     };
+    const auto reaches_join_privately = [&](EdgeId edge) {
+      return corridors[g.edges[edge.value].target.value].private_end == join.value;
+    };
     const auto arm = target(tests[root]->match);
     if (!arm || *arm == join.value || !dom.Dominates({root}, {*arm})) return false;
+    const bool private_match = reaches_join_privately(tests[root]->match);
     for (auto at = root;;) {
       q.Work();
       const auto& test = *tests[at];
-      if (target(test.match) != arm) return false;
+      // Separate private arm corridors can deliver their own Phi operands to
+      // the same continuation. Keep those original edges for the ordinary
+      // control and expression proofs instead of requiring one shared body.
+      if (target(test.match) != arm && !(private_match && reaches_join_privately(test.match))) return false;
       const auto next = next_test(test, discriminant);
-      if (!next) return corridors[g.edges[test.miss.value].target.value].private_end == join.value;
+      if (!next) return reaches_join_privately(test.miss);
       at = *next;
     }
   };
