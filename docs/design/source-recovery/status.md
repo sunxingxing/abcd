@@ -5,6 +5,45 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态 ABC `3c6b0f57` · 对象实参借用局部选择的合流依据（2026-12-04）
+
+- `1500507/ContactListComponent.ets` 完整输出。方法 `1514835` 的
+  PC 548 使用先前取得的 `aboutToReuse` 成员。原路径依次构造对象字段、
+  计算可用能力布尔值、创建回调并写字段。旧计划发布三段选择，独立重放
+  却只能找回前两段。第三段通过局部选择 `173` 的原保留边识别整个分支，
+  晚期依据只随新归属的 Reference 行保留，漏掉了原局部所有者的
+  `UseId 209`。
+  [提案与独立重放的阶段证据](../../../artifacts/decompile/worker-package37-contact-list-route-members/contact.log) ·
+  [原保留边](../../../artifacts/decompile/worker-package37-contact-list-region-guards/contact.log)。
+- 复用初次选择消费者索引。确实被已接纳路线借用、当前和原来的实际用途、
+  保留边、保存行为和局部作用域一致时，将准确的 joint 观察事实随原局部
+  所有者发布。它仍由其原局部区间验证，成员引用继续逐段重放并比较相同的
+  路线。未匹配局部依据的前缀仍须通过原通用区间证明。未增设图、分析或缓存。
+  [通用性核对](shape-restrictions-audit.md)。
+- 固定 SDK 的 28 份对照里有 5 份相同普通流失败转完整，覆盖 O0/O2、
+  回调字段换序、额外字段和显式条件式。正式测试比较 1,536 条 Node 行为，
+  覆盖短路、成员 getter 和接收者、原异常、字段顺序、闭包捕获以及逃逸对象
+  的可观察 setter。实际发布的 PC548 调用节选以外部操作替身另验证 144 条，
+  包含屏蔽号码不读取三个能力字段、原 getter/字段顺序和异常中断。未运行整应用。
+  [28 份编译对照](../../../artifacts/decompile/worker-package37-contact-list-local-joint-candidate/summary.json) ·
+  [正式测试](../../../tests/integration/local_selection_reference.mjs)。
+  既有完整的 19 份夹具源码保持逐字节一致。真实输出原样以固定 SDK 的
+  TypeScript 入口回编，O0/O2 分别得到 241,776 / 209,336 字节。
+- 8 worker 实包对照 `b5863b9da` 共 4,239 条，仅目标转完整，4,171 完整、
+  25 拒绝、1 部分、42 仅结构。20,991 份原有制品逐字节一致，只新增
+  228,028 字节目标源码及两份映射，16,229 条位置均在源码范围内。
+  所有阶段增量都归这条记录，投影/初始化各 823 次，效果序 136 次，
+  关闭和端口求解不变。最终峰值 RSS 为 496,205,824 字节。六个定向的
+  CTest 命令用同一冻结 Release 均通过。
+  [整包制品与阶段计数](../../../artifacts/decompile/worker-package37-contact-list-verified-release/review.json) ·
+  [Release 编译与对象指纹](../../../artifacts/decompile/worker-package37-contact-list-final-build-evidence/release.json)。
+- 主线用同一 Release 独立比对 4,239 条记录，以及目标源码和两份映射，
+  均符合上述结果。`big.abc` 以 8 worker 导出，13,974 条状态和 69,843
+  份制品逐字节一致，618,532 次投影构图及其余阶段调用计数一致。
+  峰值 RSS 为 604,520,448 字节。两次墙钟为 62.03 和 85.20 秒，
+  worker 累计输出等待为 55.40 和 129.62 秒，两次采集的系统负载不同。
+  [主线独立对照](../../../artifacts/decompile/main-contact-list-big-review/review.json)。
+
 ## 仓内动态 ABC `3c6b0f57` · 多个实参共享的立即数（2026-12-04）
 
 - `1294574/ShareScreenManager.mjs` 完整输出。其 `cancelShare`
