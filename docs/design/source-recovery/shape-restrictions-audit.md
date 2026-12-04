@@ -1,5 +1,31 @@
 # 按用户要求进行的恢复条件审计
 
+## Native literal close snapshots (2026-12-04)
+
+1. **共因。** `LiteralPlan` 已把原字段和依赖覆盖到原生字面量内，关闭快照仍
+   按每条异常边为物理写入定位。放到后续语句的保存不支配表达式内部的真实
+   异常。仓内 `682745` 及 O0/O2 的单字段、有可抛前置字段、嵌套对象均有
+   同一个失败义务。
+   [原异常与已发表归属](../../../artifacts/decompile/worker-46efcc39-backup-stage-owner/target.stderr) ·
+   [原版和候选](../../../artifacts/decompile/worker-46efcc39-backup-literal-witness-final/witness-parity.json)。
+2. **近邻。** 带守卫的导入读取及普通 getter 和成员调用均由各自原始
+   `Before` 进入相同关闭路径。O0/O2 对照覆盖字段嵌套、单次快照、多次循环、
+   关闭失败和异步挂起恢复。两次求值可抛到同一 catch、但分别保存 1 和 2 的
+   形态保留独立字段保存，源码和位置保持逐字节一致。动态计算键和分阶段数组
+   仍由包含其原事件的计划决定，未单独验证这两个 lowering 的同形问题。
+   [源码行为测试](../../../tests/integration/for_of_literal_close_snapshots.mjs)。
+3. **适用条件。** 只借同一已验证字面量里的真实分配点保存，分配点和被覆盖点
+   都必须有各自发布的原关闭入边、相同原 handler、迭代器和公开快照行。复用
+   不改变每条边的原异常目标。需另找语法保存点的合成表达式及不同保存值仍走
+   各自的验证。`VerifyExceptionStageRecovery` 对每条原始边独立检查写入支配
+   和到达定义，等值的常量与保留 SSA operand 仍需在原边上可用。
+4. **所有者。** `LiteralStageOwners` 以前已有 `LiteralEventView`，仅把实际
+   匹配原处理器的少量 `(operation, allocation)` 行保留给 for-of。阶段验证按
+   原图和计划重导出证据，关闭投影直接借行并比较已有 `PlanCloseStages` 行，
+   没有第二份字面量归属图。早期覆盖按原事件和物理 unit 迁移，保留它们的
+   原来边；源码树验证各自的 Before 和唯一到达写入。
+   [整包性能与产物对照](../../../artifacts/decompile/worker-46efcc39-backup-literal-final/summary.json)。
+
 ## 2026-12-04 选区保留值经纯副本进入 Phi
 
 1. **共因。** 分相选区发现需要把前缀的测试用途和保留臂上的实际 Phi

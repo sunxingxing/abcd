@@ -752,6 +752,15 @@ void PlaceCloseStages(const ValueProgram& graph, const EvaluationPlan& evaluatio
     const auto& range = stages.entries[unit.value];
     return std::span<const StageAssignment>{stages.assignments}.subspan(range.first, range.count);
   };
+  const auto same_snapshot = [&](ControlId saved, ControlId use) {
+    const auto owner = view.StageEntry(saved);
+    const auto covered = view.StageEntry(use);
+    if (owner.protocol != covered.protocol ||
+        graph.edges[owner.edge.value].target != graph.edges[covered.edge.value].target) return false;
+    const auto wanted = rows(use);
+    quota.Step(wanted.size());
+    return std::ranges::equal(rows(saved), wanted);
+  };
   for (const auto& member : members) {
     quota.Step();
     const auto& shared = groups[member.group];
@@ -793,15 +802,38 @@ void PlaceCloseStages(const ValueProgram& graph, const EvaluationPlan& evaluatio
     const auto first = before[read.value];
     const auto second = before[guard.value];
     if (!second || first->execution != read || second->execution != guard) continue;
-    const auto owner = view.StageEntry(first->unit);
-    const auto covered = view.StageEntry(second->unit);
-    if (owner.protocol != covered.protocol ||
-        graph.edges[owner.edge.value].target != graph.edges[covered.edge.value].target) continue;
-    const auto wanted = rows(second->unit);
-    quota.Step(wanted.size());
-    if (!std::ranges::equal(rows(first->unit), wanted)) continue;
+    if (!same_snapshot(first->unit, second->unit)) continue;
     shared_coverage.push_back({second->unit, first->unit, read});
     before[guard.value].reset();
+  }
+  if (!replaced.empty() && !emission.literal_close_owners.empty()) {
+    // A native literal emits its operands in the allocation's expression.
+    // The existing literal census supplies the enclosure and raw handler.
+    // Share only equal public saves on that close route. Verification checks
+    // the reaching assignment independently at every original throw point.
+    struct RelocatedStage { OpId operation; ForOfCloseStageCoverage save; };
+    std::pmr::vector<RelocatedStage> relocated(&quota.memory);
+    for (const auto& literal : emission.literal_close_owners) {
+      quota.Step();
+      const auto member = before[literal.operation.value];
+      const auto owner = before[literal.allocation.value];
+      if (!member || member->execution != literal.operation || !owner ||
+          owner->execution != literal.allocation || !same_snapshot(owner->unit, member->unit)) continue;
+      const ForOfCloseStageCoverage save{member->unit, owner->unit, literal.allocation};
+      shared_coverage.push_back(save);
+      relocated.push_back({literal.operation, save});
+      before[literal.operation.value].reset();
+    }
+    // Earlier coverage (for example, the guard of an absorbed module read)
+    // keeps its original unit and follows the moved physical save.
+    if (!relocated.empty()) for (auto& cover : shared_coverage) {
+      quota.Step();
+      const auto at = std::lower_bound(relocated.begin(), relocated.end(), cover.entry,
+          [&](const auto& literal, OpId entry) { quota.Step(); return literal.operation < entry; });
+      if (at == relocated.end() || at->operation != cover.entry || at->save.unit != cover.owner) continue;
+      cover.entry = at->save.entry;
+      cover.owner = at->save.owner;
+    }
   }
   // Acquisition has a source Before port. The other implicit iterator events
   // can reuse its save only with the same dispatch and qualified slot values.

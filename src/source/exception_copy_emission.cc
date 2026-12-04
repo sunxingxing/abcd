@@ -100,7 +100,7 @@ bool StagingBoundary(const ValueProgram& graph, const EvaluationPlan& plan, OpId
 // can host that save only if its handler and snapshot cover the entire literal.
 std::vector<std::optional<OpId>> LiteralStageOwners(const ValueProgram& graph,
     const EvaluationPlan& plan, std::vector<std::optional<std::uint32_t>>& snapshots,
-    TreeCheckBudget& budget) try {
+    std::vector<LiteralCloseOwner>& close_owners, TreeCheckBudget& budget) try {
   std::vector<std::optional<OpId>> owners;
   if (!plan.literals || plan.exceptions->slots.empty()) return owners;
   const auto active = budget.ActiveBytes();
@@ -133,15 +133,29 @@ std::vector<std::optional<OpId>> LiteralStageOwners(const ValueProgram& graph,
       save = throwing ? Save::kShared : Save::kInitializer;
       shared |= throwing;
     }
-    if (shared) {
-      snapshots = IndexExceptionSnapshots(graph, plan, budget);
+    if (shared) snapshots = IndexExceptionSnapshots(graph, plan, budget);
+    if (shared || plan.for_of) {
       for (const auto& event : literals.events) {
         budget.Step();
-        if (!event || !event->exception_exit || needed[event->allocation.value] != Save::kShared) continue;
+        if (!event || !event->exception_exit) continue;
         const auto& allocation = *literals.events[event->allocation.value];
-        if (!allocation.exception_exit || snapshots[allocation.operation.value] != snapshots[event->operation.value] ||
-            graph.exceptional_exits[*allocation.exception_exit].handler !=
-                graph.exceptional_exits[*event->exception_exit].handler) {
+        const bool same_handler = allocation.exception_exit &&
+            graph.exceptional_exits[*allocation.exception_exit].handler ==
+                graph.exceptional_exits[*event->exception_exit].handler;
+        // Raw catch copies can include iterator-private slots. Publish only
+        // the existing expression ownership; the close consumer compares
+        // its projected public rows and preserves every original Before.
+        if (plan.for_of && event->operation != allocation.operation && same_handler) {
+          if (close_owners.size() == close_owners.capacity()) {
+            const auto old = close_owners.capacity();
+            budget.Step(old);
+            Reserve(close_owners, std::max(std::size_t{1}, old * 2), budget);
+            budget.Release(old * sizeof(LiteralCloseOwner));
+          }
+          close_owners.push_back({event->operation, allocation.operation});
+        }
+        if (shared && needed[allocation.operation.value] == Save::kShared &&
+            (!same_handler || snapshots[allocation.operation.value] != snapshots[event->operation.value])) {
           needed[allocation.operation.value] = Save::kNone;
           --staged;
         }
@@ -157,7 +171,8 @@ std::vector<std::optional<OpId>> LiteralStageOwners(const ValueProgram& graph,
     }
   }
   budget.Release(budget.ActiveBytes() - active - owners.capacity() * sizeof(std::optional<OpId>) -
-      snapshots.capacity() * sizeof(std::optional<std::uint32_t>));
+      snapshots.capacity() * sizeof(std::optional<std::uint32_t>) -
+      close_owners.capacity() * sizeof(LiteralCloseOwner));
   return owners;
 } catch (LiteralEventError) {
   throw EvaluationError::kOwnership;
@@ -293,7 +308,7 @@ std::vector<OpId> Owners(const ValueProgram& graph, const EvaluationPlan& plan,
 
 std::size_t ExceptionCopyEmission::AllocatedBytes() const {
   return groups.capacity() * sizeof(StageGroup) + assignments.capacity() * sizeof(StageAssignment) +
-      coverage.capacity() * sizeof(StageCoverage) +
+      coverage.capacity() * sizeof(StageCoverage) + literal_close_owners.capacity() * sizeof(LiteralCloseOwner) +
       (bundles.capacity() + entries.capacity()) * sizeof(std::optional<std::uint32_t>);
 }
 namespace {
@@ -414,7 +429,7 @@ ExceptionCopyEmission BuildExceptionCopyEmission(const ValueProgram& graph,
   const bool uniform = plan.exception_stage_domain == ExceptionStageDomain::kUniform;
   const bool native = HasNativeSnapshot(plan, budget);
   std::vector<std::optional<std::uint32_t>> snapshots;
-  const auto literal_owners = LiteralStageOwners(graph, plan, snapshots, budget);
+  const auto literal_owners = LiteralStageOwners(graph, plan, snapshots, result.literal_close_owners, budget);
   if (!uniform && !native && literal_owners.empty()) return result;
   Require(plan.flow == EvaluationFlow::kPhased);
   std::vector<OpId> owners, tails;
@@ -622,7 +637,7 @@ void VerifyExceptionCopyEmission(const ValueProgram& graph, const EvaluationPlan
                                  TreeCheckBudget& budget) {
   const auto expected = BuildExceptionCopyEmission(graph, plan, budget);
   budget.Step(expected.groups.size() + expected.assignments.size() + expected.coverage.size() +
-      expected.bundles.size() + expected.entries.size());
+      expected.bundles.size() + expected.entries.size() + expected.literal_close_owners.size());
   Require(plan.exception_emission == expected);
 }
 }  // namespace abcd::source

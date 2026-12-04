@@ -36,6 +36,10 @@ struct StageCoverage {
   analysis::EdgeId edge;
   bool operator==(const StageCoverage&) const = default;
 };
+struct LiteralCloseOwner {
+  analysis::OpId operation, allocation;
+  bool operator==(const LiteralCloseOwner&) const = default;
+};
 // Original exceptional copies remain authoritative. Physical assignments have
 // one owner; coverage is a relation, never duplicated syntax or a removed exit.
 struct ExceptionCopyEmission {
@@ -44,6 +48,9 @@ struct ExceptionCopyEmission {
   std::vector<StageCoverage> coverage;
   std::vector<std::optional<std::uint32_t>> bundles;
   std::vector<std::optional<std::uint32_t>> entries;
+  // Throwing literal members with the allocation's original handler, in
+  // operation order. The close projection still owns the public snapshot.
+  std::vector<LiteralCloseOwner> literal_close_owners;
   bool operator==(const ExceptionCopyEmission&) const = default;
   [[nodiscard]] std::size_t AllocatedBytes() const;
 };
