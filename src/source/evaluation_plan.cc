@@ -1216,8 +1216,14 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       try {
         bool guarded_argument = false;
         {
-          const auto member_arguments = BuildPhaseSelectionOperands(graph, plan, selection_budget, guarded_argument,
+          const auto selected = BuildPhaseSelectionOperands(graph, plan, selection_budget, guarded_argument,
               repeated_immediates);
+          if (const auto* error = std::get_if<Error>(&selected)) {
+            step(selection_budget.Work());
+            measured = true;
+            return EvaluationFailure{*error, witness.Get()};
+          }
+          const auto& member_arguments = std::get<std::vector<std::uint32_t>>(selected);
           BuildStagedPhiArms(graph, plan, selection_budget, member_arguments);
           selection_budget.Release(member_arguments.capacity() * sizeof(std::uint32_t));
         }
