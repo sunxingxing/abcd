@@ -293,11 +293,19 @@ class OperandCheck {
           constants_.derived_protocol == phased_derived->Native() &&
           tree_.derived_protocol.has_value() == (phased_derived->Native() != nullptr) &&
           (!tree_.derived_protocol || *tree_.derived_protocol == *phased_derived->Native()), Error::kOperand);
-      const auto count = phased_derived->PropertyReceivers().size();
-      budget_.Admit(count, sizeof(OriginalSuperReceiver));
-      original_.super_receivers.reserve(count);
-      budget_.Admit(original_.super_receivers.capacity() - count, sizeof(OriginalSuperReceiver));
+      super_receivers_ = phased_derived->PropertyReceivers();
     } else RequireMeaning(!phased_derived, Error::kOperand);
+    if (const auto* receivers = constants_.derived_property_receivers) {
+      const auto* function = constants_.derived_constructor;
+      RequireMeaning(graph_.phases.empty() && tree_.callable == CallableKind::kDerivedConstructor &&
+          function && receivers->Matches(*function, graph_) &&
+          tree_.identity == function->input.Identity() && tree_.method == function->input.Method(), Error::kOperand);
+      super_receivers_ = receivers->Uses();
+    }
+    const auto receiver_count = super_receivers_.size();
+    budget_.Admit(receiver_count, sizeof(OriginalSuperReceiver));
+    original_.super_receivers.reserve(receiver_count);
+    budget_.Admit(original_.super_receivers.capacity() - receiver_count, sizeof(OriginalSuperReceiver));
     std::optional<DerivedValueStates> derived_states;
     for (std::size_t i = 0; !phased_derived && i < graph_.ops.size(); ++i) {
       budget_.Step();
@@ -1522,10 +1530,9 @@ class OperandCheck {
     // Only publish an occurrence after the normal operand check ties the
     // printed base to the original use. Capture/symbol identity alone is weaker.
     InputAt(0, base);
-    if (lookup != analysis::PropertyLookup::kSuper || !constants_.phased_derived) return;
+    if (lookup != analysis::PropertyLookup::kSuper || super_receivers_.empty()) return;
     const auto use = graph_.ops[current_.value].first_use;
-    const auto receivers = constants_.phased_derived->PropertyReceivers();
-    if (!std::binary_search(receivers.begin(), receivers.end(), use, [&](auto a, auto b) {
+    if (!std::binary_search(super_receivers_.begin(), super_receivers_.end(), use, [&](auto a, auto b) {
           budget_.Step();
           return a < b;
         })) return;
@@ -2514,6 +2521,7 @@ class OperandCheck {
   TreeCheckBudget& budget_;
   OriginalFlow& original_;
   OriginalInputBuilder& inputs_;
+  std::span<const analysis::UseId> super_receivers_;
   analysis::OpId current_;
   TreeOriginId origin_;
   InputPosition input_position_ = InputPosition::kOperand;

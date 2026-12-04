@@ -26,11 +26,13 @@ enum class CellBranch { kNone, kReceiver, kMixed };
 enum class CaptureScenario { kReceiver, kUndefined, kForwarded, kUninitializedGuard,
   kInitialUndefined, kEarlyCreation, kBranchInitialization, kBufferedMethod,
   kBufferedDescendant };
+enum class PropertyReceiver { kNone, kCaptured, kOverwritten };
 enum class Layout { kForward, kReversedCapture, kReversedInitialization };
 std::uint64_t Run(abc::ProfileId profile, std::size_t copies, Child child, bool print,
     CellBranch branch = CellBranch::kNone, bool literal = false, bool reference = false,
     CaptureScenario scenario = CaptureScenario::kReceiver, bool receiver_literal = false,
-    bool guarded = true, Layout layout = Layout::kForward) {
+    bool guarded = true, Layout layout = Layout::kForward,
+    PropertyReceiver property = PropertyReceiver::kNone) {
   // Pinned dynamic ISA fixture: actual derived class occurrence and closure,
   // receiver saved into local cell after super, read again after DEFINEFUNC.
   constexpr std::uint32_t kPool = 64, kOwner = 80, kLiteral = 128,
@@ -116,8 +118,19 @@ std::uint64_t Run(abc::ProfileId profile, std::size_t copies, Child child, bool 
   constructor.insert(constructor.end(), {
       static_cast<std::uint8_t>(abc::Opcode::kSTOBJBYNAME_IMM8_ID16_V8), 0, 3, 0, kReceiver});
   for (std::size_t i = 0; i < copies; ++i) constructor.insert(constructor.end(), {kLexLoad, 0, kStore, 3});
-  constructor.insert(constructor.end(), {kLexLoad, 0});
-  if (guarded) constructor.insert(constructor.end(), {kCheckPrefix, kSuperCheck, 0});
+  if (property == PropertyReceiver::kNone) {
+    constructor.insert(constructor.end(), {kLexLoad, 0});
+    if (guarded) constructor.insert(constructor.end(), {kCheckPrefix, kSuperCheck, 0});
+  } else {
+    // Overwriting the captured cell changes the property's receiver without
+    // changing the original receiver returned by the constructor.
+    if (property == PropertyReceiver::kOverwritten)
+      constructor.insert(constructor.end(), {kLoad, kArgument, kLexStore, 0});
+    constructor.insert(constructor.end(), {kLexLoad, 0, kStore, kSavedReceiver,
+        static_cast<std::uint8_t>(abc::Opcode::kLDAI_IMM32), 1, 0, 0, 0,
+        static_cast<std::uint8_t>(abc::Opcode::kLDSUPERBYVALUE_IMM8_V8), 0, kSavedReceiver,
+        kLoad, kReceiver});
+  }
   constructor.push_back(kReturn);
   if (layout != Layout::kForward) {
     Check((scenario == CaptureScenario::kInitialUndefined || scenario == CaptureScenario::kForwarded) &&
@@ -315,6 +328,23 @@ std::uint64_t Run(abc::ProfileId profile, std::size_t copies, Child child, bool 
   }
   const DerivedCaptureInput captures{file, header, index, lookup};
   const auto projected = ProjectDerivedConstructor(function, context, {}, &captures);
+  if (property != PropertyReceiver::kNone) {
+    Check(std::holds_alternative<DerivedProjection>(projected));
+    const auto& protocol = std::get<DerivedProjection>(projected);
+    Check(!VerifyDerivedProjection(function, context, protocol, {}, &captures));
+    const bool receiver = property == PropertyReceiver::kCaptured;
+    Check(protocol.property_receivers.has_value() == receiver);
+    if (receiver) {
+      Check(protocol.property_receivers->Matches(function, function.values.graph));
+      Check(protocol.property_receivers->Uses().size() == 1);
+      auto incomplete = protocol;
+      incomplete.property_receivers.reset();
+      Check(VerifyDerivedProjection(function, context, incomplete, {}, &captures) ==
+          DerivedProjectionError::kCoverage);
+    }
+    Check(!file.CheckUnchanged()); Check(unlink(path) == 0);
+    return 0;
+  }
   if (buffered_capture) {
     MethodConstants constants(file, header, index, context.Target(), {});
     const auto proof = std::get<CapturePreservations>(
@@ -659,6 +689,9 @@ int main(int argc, char** argv) {
     Run(profile, 1, Child::kReadOnly, false, CellBranch::kNone, false, true, CaptureScenario::kEarlyCreation);
     Run(profile, 1, Child::kReadOnly, false, CellBranch::kNone, false, true, CaptureScenario::kBranchInitialization);
     Run(profile, 1, Child::kReadOnly, false, CellBranch::kReceiver, false, true, CaptureScenario::kInitialUndefined);
+    for (const auto property : {PropertyReceiver::kCaptured, PropertyReceiver::kOverwritten})
+      Run(profile, 1, Child::kReadOnly, false, CellBranch::kNone, false, false,
+          CaptureScenario::kInitialUndefined, false, true, Layout::kForward, property);
     previous = 0;
     for (const auto count : {1U, 200U, 201U, 400U, 800U}) {
       const auto work = Run(profile, count, Child::kReadOnly, false, CellBranch::kNone, false, true,

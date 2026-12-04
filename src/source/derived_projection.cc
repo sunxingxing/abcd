@@ -14,6 +14,16 @@
 #include "effect_order.h"
 #include "implicit_constructor.h"
 namespace abcd::source {
+bool IsDerivedSuperProperty(const analysis::SemanticOperation& operation) {
+  using namespace analysis;
+  if (const auto* read = std::get_if<NamedRead>(&operation)) return read->lookup == PropertyLookup::kSuper;
+  if (const auto* write = std::get_if<NamedWrite>(&operation)) return write->lookup == PropertyLookup::kSuper;
+  if (const auto* write = std::get_if<ValueWrite>(&operation)) return write->lookup == PropertyLookup::kSuper;
+  const auto* assignment = std::get_if<ScalarAssignment>(&operation);
+  const auto* read = assignment ? std::get_if<PropertyRead>(&assignment->expression) : nullptr;
+  return read && read->lookup == PropertyLookup::kSuper;
+}
+
 namespace {
 using Error = DerivedProjectionError;
 void Require(bool condition, Error error) { if (!condition) throw error; }
@@ -374,12 +384,21 @@ std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
       const auto* special = std::get_if<SpecialValue>(&operand);
       return special && *special == SpecialValue::kUndefined ? State::kUndefined : State::kOther;
     };
-    std::size_t guard_count = 0;
-    for (const auto& original : input.instructions) { step(); guard_count += std::holds_alternative<SuperCheck>(original.operation); }
+    std::size_t guard_count = 0, property_count = 0;
+    for (const auto& original : input.instructions) {
+      step();
+      guard_count += std::holds_alternative<SuperCheck>(original.operation);
+      property_count += IsDerivedSuperProperty(original.operation);
+    }
     Require(guard_count <= budget.bytes / sizeof(OpId), Error::kResourceLimit);
     result.guards.reserve(guard_count);
     Require(result.guards.capacity() <= budget.bytes / sizeof(OpId), Error::kResourceLimit);
     budget.bytes -= result.guards.capacity() * sizeof(OpId);
+    std::vector<UseId> property_receivers;
+    Require(property_count <= budget.bytes / sizeof(UseId), Error::kResourceLimit);
+    property_receivers.reserve(property_count);
+    Require(property_receivers.capacity() <= budget.bytes / sizeof(UseId), Error::kResourceLimit);
+    budget.bytes -= property_receivers.capacity() * sizeof(UseId);
     if (captures && states.capture_writes_known && function.values.cells) {
       const auto& cells = *function.values.cells;
       Require(function.values.environments.has_value(), Error::kOrigin);
@@ -549,6 +568,24 @@ std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
       const auto* call = std::get_if<SuperRange>(&original.operation);
       const auto* spread_call = std::get_if<SuperSpread>(&original.operation);
       const auto* frame_call = std::get_if<SuperForward>(&original.operation);
+      if (IsDerivedSuperProperty(original.operation)) {
+        const auto id = graph.input.sites[i];
+        if (!id || id->value >= graph.ops.size()) continue;
+        const auto& op = graph.ops[id->value];
+        if (op.life != ValueLife::kLive || op.origin.value >= graph.origins.size() ||
+            !op.use_count || op.first_use.value >= graph.uses.size()) continue;
+        const auto& origin = graph.origins[op.origin.value];
+        const auto& use = graph.uses[op.first_use.value];
+        if (origin.site.value != i || origin.pc != original.pc || origin.original != original.origin ||
+            origin.disposition != OriginDisposition::kRetained || op.normal != original.effects.normal ||
+            op.before_throw != original.effects.before_throw || op.exceptional != original.effects.exceptional ||
+            op.exception_cause != original.effects.exception_cause || use.life != ValueLife::kLive || use.owner != decltype(use.owner){*id} ||
+            use.role != OperandRole::kBase || use.purpose != ReadPurpose::kOperand ||
+            !use.input || use.input->site.value != i || use.input->ordinal ||
+            classify(use.operand) != State::kSuper) continue;
+        property_receivers.push_back(op.first_use);
+        continue;
+      }
       if (!check && !call && !spread_call && !frame_call) continue;
       Require(graph.input.sites[i].has_value(), Error::kOrigin);
       const auto id = *graph.input.sites[i]; Require(id.value < graph.ops.size(), Error::kOrigin);
@@ -628,6 +665,15 @@ std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
         result.guards.push_back(id);
       }
     }
+    if (!property_receivers.empty()) {
+      std::sort(property_receivers.begin(), property_receivers.end(), [&](auto a, auto b) {
+        step();
+        return a < b;
+      });
+      result.property_receivers = DerivedPropertyReceivers{function, std::move(property_receivers)};
+    } else {
+      budget.bytes += property_receivers.capacity() * sizeof(UseId);
+    }
     result.allocated_bytes = initial.bytes - budget.bytes;
     result.work = initial.work - budget.work;
     return result;
@@ -643,6 +689,11 @@ std::optional<DerivedProjectionError> VerifyDerivedProjection(
   const auto checked = ProjectDerivedConstructor(function, owner, budget, captures, defaults);
   if (const auto* error = std::get_if<Error>(&checked)) return *error;
   const auto& expected = std::get<DerivedProjection>(checked);
+  const auto& receivers = projection.property_receivers;
+  if (receivers.has_value() != expected.property_receivers.has_value() ||
+      (receivers && (!receivers->Matches(function, function.values.graph) ||
+          !std::ranges::equal(receivers->Uses(), expected.property_receivers->Uses()))))
+    return Error::kCoverage;
   if (expected.form != projection.form ||
       expected.forwarding_calls != projection.forwarding_calls ||
       expected.call != projection.call || expected.calls != projection.calls ||

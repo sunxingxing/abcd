@@ -25,15 +25,6 @@ void Require(bool ok, Error error) {
   if (!ok) throw error;
 }
 
-bool IsSuperProperty(const SemanticOperation& operation) {
-  if (const auto* read = std::get_if<NamedRead>(&operation)) return read->lookup == PropertyLookup::kSuper;
-  if (const auto* write = std::get_if<NamedWrite>(&operation)) return write->lookup == PropertyLookup::kSuper;
-  if (const auto* write = std::get_if<ValueWrite>(&operation)) return write->lookup == PropertyLookup::kSuper;
-  const auto* assignment = std::get_if<ScalarAssignment>(&operation);
-  const auto* read = assignment ? std::get_if<PropertyRead>(&assignment->expression) : nullptr;
-  return read && read->lookup == PropertyLookup::kSuper;
-}
-
 void Reserve(auto& values, std::size_t count, TreeCheckBudget& budget) {
   using T = typename std::decay_t<decltype(values)>::value_type;
   budget.Admit(count, sizeof(T));
@@ -406,7 +397,7 @@ class ReceiverProof {
       forwards += std::holds_alternative<SuperForward>(instruction.operation);
       guards += std::holds_alternative<SuperCheck>(instruction.operation);
       returns += std::holds_alternative<ReturnOperation>(instruction.operation);
-      properties += IsSuperProperty(instruction.operation);
+      properties += IsDerivedSuperProperty(instruction.operation);
     }
     Require(calls != 0, Error::kForwardingMissing);
     std::vector<bool> frame_changes;
@@ -524,7 +515,7 @@ class ReceiverProof {
               ? states_[reads[0].value.value] == State::kUndefined
               : receiver_events_[before_[site]->value] == ReceiverEvent::kBindingCheck, Error::kOperand);
         result.guards.push_back(id);
-      } else if (before_[site] && IsSuperProperty(op)) {
+      } else if (before_[site] && IsDerivedSuperProperty(op)) {
         const auto reads = Reads(site);
         if (reads.empty() || states_[reads.front().value.value] != State::kSuper) continue;
         const auto id = retained(site);

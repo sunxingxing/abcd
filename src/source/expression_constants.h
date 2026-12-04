@@ -75,6 +75,7 @@ struct CarriedExpressionCells {
 using ExpressionConstant = std::variant<std::monostate, NameId, TextId, AggregateConstant, IterResultConstant, ModuleStoreConstant, SendableModuleReadConstant,
     std::shared_ptr<const ClassTree>, std::shared_ptr<const NamedTdzConstant>>;
 class PhasedDerivedProjection;
+class DerivedPropertyReceivers;
 struct ExpressionConstants {
   std::span<const ExpressionConstant> operations;
   std::size_t name_count = 0;
@@ -114,6 +115,7 @@ struct ExpressionConstants {
   // The family proved the receiver carrier across the actual arrow creation.
   // These original throwing checks keep their own source execution event.
   std::span<const analysis::OpId> lexical_receiver_checks;
+  const DerivedPropertyReceivers* derived_property_receivers = nullptr;
 };
 }  // namespace abcd::source
 #endif
