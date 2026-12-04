@@ -12415,3 +12415,26 @@ TDZ 行为或 marker 在下一次浅帧异常前已经复位。真实样例及
    of the same iteration. It changes no graph or scopes. Its proof excludes
    cases where a labelled continue would skip additional work or close a
    different iterator.
+
+## 分相选择臂内联操作的异常作用域（2026-12-05）
+
+1. `DeviceHelper` 的分相选择原值在 `try` 内，结果合流后的消费者在 `try`
+   外。选择臂末尾的严格等于没有抛出边，臂内的模块读取和属性读取仍可抛出。
+   旧版在求值阶段没有把这些内联事件算进移动证明。真实记录随后被独立的树流
+   校验拒绝，固定 SDK 的最小例则发布了会把 getter 异常漏出 `catch` 的源码。
+2. 行为测试使用两级 getter 和短路条件，分别从谓词、两个 getter 以及前置调用
+   注入异常，并覆盖短路跳过及正常完成。相同表达式在 `try` 内直接返回仍须
+   捕获异常，原本位于 `try` 外的 getter 仍须向外抛出。更广的语料和 Ark 运行
+   暂无复验。
+3. 已证明的内联所有者决定哪些抛出点随选择臂移动。无抛出点的臂仍由通常的值和
+   效果证明判定。存在抛出点时，实际消费者必须保留相同的异常调度及快照。
+   无法证明时使用原位置上的选择和合流值。纯消费者如果缺少可比较的异常事实，
+   也使用原位布局。
+4. 分相选择操作数的构建和独立重放共用此检查。首次查询含纯根的臂时按已有的
+   内联所有者归并原图抛出点，只保留每根的一个代表和是否存在分歧。每次构造
+   至多归并一次，复用 `PhaseCorridors::SameCatch`。无需重建控制流、支配、
+   SSA 或异常路径。树流校验仍独立检查原始源位置的保护作用域。
+
+[SDK 行为测试](../../../tests/integration/phase_selection_catch.mjs) ·
+[旧版行为反例](../../../artifacts/decompile/main-device-helper-before-test/test.log) ·
+[真实记录的旧版拒绝](../../../artifacts/decompile/main-contacts-dao-cast-device-helper-selection-owner/trace.log)
