@@ -35,7 +35,7 @@ try {
  let comparisons=0,mutants=0;
  for(const [label,flags] of [['default',[]],['source',['--language-source']]]) {
    const out=join(dir,label),abc=join(fixtures,'prefix.abc');
-   const p=spawnSync(structure,[abc,out,'--value-source',...flags],{encoding:'utf8',timeout:30000});assert.equal(p.status,0,p.stderr);
+   const p=spawnSync(structure,[abc,out,'--value-source','--workers','8',...flags],{encoding:'utf8',timeout:30000});assert.equal(p.status,0,p.stderr);
    const records=JSON.parse(readFileSync(join(out,'manifest.json'))).records.filter(r=>r.source_status!==2);
    assert.equal(records.length,1);assert.equal(records[0].source_status,0,JSON.stringify(records[0]));
    const file=join(out,records[0].source),text=readFileSync(file,'utf8');

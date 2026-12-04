@@ -5,6 +5,41 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态 ABC `429262ea` · 短路谓词的已核验快照（2026-12-04）
+
+- `160767/HttpUtil.mjs` 由拒绝转完整。`161027/makeRequest` 的
+  PC 472 开始共享短路链，PC 497 的后续谓词为 `Expr111`。发布树把已核验
+  的捕获快照 `Expr285` 放在该惰性条件前，生成 `Expr322`。独立 Commit
+  检查直接比较包装条件与原谓词，因而报 `TreeFlowError::kPlacement`。
+- 短路校验通过 `StageValue` 借用 `TreeEdgeFlow::EmbeddedStages` 已核验
+  的 `Expr322 → Expr111`。同一 Stage 证明保留原异常边、快照来源与顺序。
+  原谓词、执行分支和 Commit 出边上的 Phi 拷贝仍经独立校验。没有新增
+  拓扑、索引或求解。
+- `5e088207e` 与候选的实际 8 worker 整包对照中，301 条只恢复 `160767`。
+  291 份已有源码和两类位置、全部声明和元数据逐字节一致。现有 292
+  条完整、9 条仅结构。候选峰值 RSS 71,958,528 字节。关闭求解 95 次、
+  完成求解 2 次，均相同。控制规划 3,441 → 3,442，求值 2,930 → 2,933，
+  效果顺序 3,774 → 3,787，投影图 8,062 → 8,103。定向方法的效果顺序
+  查询仍是 20 次，控制、求值和树验证各一次。新增源码 6,519 字节，原样
+  通过 Node 语法检查。
+- API 13/18/24 O0/O2 的 144 个普通、async 和 static 邻例均与原有源码
+  和位置一致。当前编译出的邻例没有复现原记录的短路包装。现有独立
+  源码夹具通过 576 项 Node 差分，检出 10 个行为变更。快照单测覆盖单个、
+  多个、嵌套两臂、交换、提前执行及错原异常边。原版
+  `phased_decision_prefix_test:296` 已因保留前缀数量断言中止。
+- 主线 Release 通过 6 项定向 CTest。实际 8 worker 整包仅 `160767`
+  转完整，最终 292 条完整、9 条无独立模块，拒绝和部分恢复均为零。
+  墙钟 0.802 秒，峰值 RSS 75,464,704 字节。
+  [主线对照](../../../artifacts/decompile/main-http-predicate/verified-whole.log) ·
+  [主线回归](../../../artifacts/decompile/main-http-predicate/ctest.log)。
+- [首个失败](../../../artifacts/decompile/worker-429262ea-decision-trace/stderr) ·
+  [已核验快照证据](../../../artifacts/decompile/worker-429262ea-embedded-stage-candidate/stderr) ·
+  [8 worker 整包对照](../../../artifacts/decompile/worker-429262ea-release-check/summary.log) ·
+  [最终快照与差分测试](../../../artifacts/decompile/worker-429262ea-stage-origin-final/ctest.log) ·
+  [方法求解对照](../../../artifacts/decompile/worker-429262ea-stage-origin-final/summary.log) ·
+  [旧版单测](../../../artifacts/decompile/worker-429262ea-clean-unit-baseline/ctest.log) ·
+  [通用性检查](shape-restrictions-audit.md#checked-catch-saves-in-short-circuit-predicates-2026-12-04)。
+
 ## 仓内动态 ABC `3c6b0f57` · 选区保留值经纯副本进入 Phi（2026-12-04）
 
 - `1245768/D2dStateMachine.mjs` 完整恢复。方法 `1246428` 在原 PC 318

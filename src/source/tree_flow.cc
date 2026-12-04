@@ -1137,6 +1137,10 @@ class FlowCheck {
           next = *linear.next;
         }
       }
+      // EmbeddedStages has already checked a catch save on this predicate's
+      // expression. The Commit still owns the underlying condition and its
+      // distinct outgoing edge copies.
+      condition = StageValue(condition);
       if (copies) {
         const auto* choice = std::get_if<ConditionalExpr>(&tree_.expressions[condition.value].expression);
         Require(choice, Error::kControl);
