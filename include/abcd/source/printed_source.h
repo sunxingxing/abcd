@@ -70,12 +70,13 @@ struct FunctionSegment {
   GeneratedPosition begin;
   GeneratedPosition end;
 };
-enum class SpanOrigin : std::uint8_t { kInstruction, kAwaitProtocol };
+enum class SpanOrigin : std::uint8_t { kInstruction, kAwaitProtocol, kRecoveryGap };
 // Serialization only; engine decisions use SpanOrigin, never these labels.
 constexpr std::string_view SpanOriginName(SpanOrigin origin) {
   switch (origin) {
     case SpanOrigin::kInstruction: return "instruction";
     case SpanOrigin::kAwaitProtocol: return "await_protocol";
+    case SpanOrigin::kRecoveryGap: return "recovery_gap";
   }
   std::terminate();
 }
