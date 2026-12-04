@@ -32,6 +32,18 @@
   [位置核对](../../../artifacts/decompile/main-mms-joint-verification/positions.json) ·
   [定向测试和对照](../../../artifacts/decompile/main-mms-joint-verification/summary.json) ·
   [适用边界](shape-restrictions-audit.md#外层成员实参中共同提交的选择使用2026-12-05)
+- `741994/RcsDetailsChatbotActivity.ets` 已完整输出 64,524 字节。方法 `746179`
+  在 `substring` 的两个实参前，都读到已有初始化证明的同一词法绑定。首个拒绝在
+  PC 729，求值遍历在应用已有证明之前，把 VM 检查当成切断实参的事件。现在
+  前序与后续实参按同一规则处理已经证明的检查。源码位置仍保留 PC 729、788 的
+  零宽锚点，两个 `indexOf` 调用与外层调用依次映射到 PC 771、830、838。
+  [单条完成状态](../../../artifacts/decompile/main-contacts-dao-rcs-details-final/result/manifest.json) ·
+  [位置核对](../../../artifacts/decompile/main-rcs-details-verification/positions.json)
+- SDK O0/O2 的本地与传入捕获变体共 64 组行为一致，六项定向测试通过。
+  确实可能发生 TDZ 的 O0/O2 反例保留原拒绝及检查位置。普通参数和这个反例的
+  34 份制品前后逐字节一致。
+  [定向测试和对照](../../../artifacts/decompile/main-rcs-details-verification/summary.json) ·
+  [适用边界](shape-restrictions-audit.md#已初始化的词法检查保留实参连续性2026-12-05)
 
 ## 仓内动态 ABC `7acd63c8` 和 `8317a369` · 按记录推进（2026-12-05）
 
