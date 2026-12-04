@@ -28,8 +28,8 @@
 - 下一条 `4650833/MessageEventServiceExtAbility.mjs` 的方法 4651000
   在同一 try 内的不同分支上拥有槽 1 的首次写入（PC 2026）和闭包创建
   （PC 2965）。子方法 4651353 在 PC 56 读该槽，在 PC 60 检查 Hole。
-  共用比较值及跳转指向 switch 语义，分相布局却给声明与创建分配了
-  不相交的分支作用域。该记录仍未恢复。
+  共用比较值及跳转指向 switch 语义，初次分相布局给声明与创建分配了
+  不相交的分支作用域。
   [作用域跟踪](../../../artifacts/decompile/main-contacts-dao-message-event-ability-scope/trace.log)
 - 作用域校验失败时保留首次写入与闭包创建两个原始位置，发布已有的
   `kDeferredDeclaration` 义务。没有改变初始化、控制布局或源码准入。
@@ -40,6 +40,16 @@
   [诊断验证](../../../artifacts/decompile/main-deferred-capture-diagnostic-verification/summary.json) ·
   [定向测试](../../../artifacts/decompile/main-deferred-capture-diagnostic-verification/ctest.log) ·
   [共性与待补的证明](shape-restrictions-audit.md#deferred-captures-across-switch-clauses-2026-12-05)
+- 在该失败的位置证据上尝试一次前向布局。声明和创建继续使用原分相图，
+  排序约束只决定源码顺序，运行路径沿用原控制边。保留局部表达式的
+  原有区域，按原边、异常目的地及实际作用域重新验证。
+- Release 单条完整导出 24,799 字节，通过 Node 语法检查，PC 2026、
+  2965 均有非空源码范围。Ark SDK 原文回编在既有的带引号导出别名处
+  拒绝，仅把该别名改成标识符的验证副本通过 O0/O2。独立编译的受保护
+  switch 在 O0、O2 均完整，每版 12 组行为与原源码一致。真实应用未做
+  运行时对照。两项定向 CTest 通过。整包、批量和性能扫描继续暂停。
+  [完整导出与行为对照](../../../artifacts/decompile/main-switch-scope-release/summary.json) ·
+  [定向测试](../../../artifacts/decompile/main-switch-scope-tests/ctest.log)
 
 ## 仓内动态 ABC `3c6b0f57` · switch 回退中的独立选值臂（2026-12-05）
 

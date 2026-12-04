@@ -199,7 +199,8 @@ std::variant<ExceptionControl, ExceptionControlError, ExceptionControlFailure, E
     const PhasedValueInput& input, const ExceptionPlan& regions, SemanticBudget budget,
     const VerifiedProtocolRegionOwnership* protocols,
     std::shared_ptr<const IteratorContinuationProof> continuations,
-    std::shared_ptr<const SinglePassScopes> single_pass, TryExitMode exit_mode) {
+    std::shared_ptr<const SinglePassScopes> single_pass, TryExitMode exit_mode,
+    std::optional<ControlScopeDemand> scope) {
   const MethodPerformanceScope performance(MethodPhase::kControl);
   try {
     ControlQuota quota(budget);
@@ -230,6 +231,21 @@ std::variant<ExceptionControl, ExceptionControlError, ExceptionControlFailure, E
     ControlQuota skeleton_quota(quota.Remaining());
     auto skeleton = [&] {
       try {
+        if (scope) {
+          Require(!protocols && !single_pass && topology.loops.loops.empty(), Error::kStructure);
+          std::optional<analysis::WorkBlockId> declaration, capture;
+          for (std::uint32_t n = 0; n < topology.mapping.units.size(); ++n) {
+            skeleton_quota.Work();
+            if (const auto* phase = std::get_if<PhaseControlUnit>(&topology.mapping.units[n])) {
+              if (phase->block == scope->declaration) declaration = analysis::WorkBlockId{n};
+              if (phase->block == scope->capture) capture = analysis::WorkBlockId{n};
+            }
+          }
+          Require(declaration && capture, Error::kStructure);
+          const auto roots = Roots(topology, skeleton_quota);
+          return BuildScopedForwardControl(view, roots, topology.nested_transfers, skeleton_quota,
+              std::nullopt, ControlScopeDemand{*declaration, *capture});
+        }
         if (!topology.loops.loops.empty())
           return BuildLoopControl(view, topology.scoped_entries, std::move(topology.loops), skeleton_quota,
               fallback, topology.nested_transfers, topology.loop_exit_constraints);

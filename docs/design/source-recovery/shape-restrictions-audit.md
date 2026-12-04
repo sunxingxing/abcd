@@ -12121,7 +12121,7 @@ TDZ 行为或 marker 在下一次浅帧异常前已经复位。真实样例及
    [Real scope trace](../../../artifacts/decompile/main-contacts-dao-message-event-ability-scope/trace.log) ·
    [Protected fixture](../../../artifacts/decompile/main-concurrent-switch-capture-fixture/protected.mjs)
 2. **Nearby cases.** Removing `try` from the fixture reaches the ordinary
-   tree semantics verifier and fails a separate placement check. An earlier
+   tree semantics verifier and fails its structure check. An earlier
    returning branch with a declaration on the continuing path can require
    `ScopedFollow`. The real branches instead jump to the same continuation
    beyond the protected region. Also verify adjacent labels, actual
@@ -12133,16 +12133,28 @@ TDZ 行为或 marker 在下一次浅帧异常前已经复位。真实样例及
    enclosure. A loop re-entry rejection does not identify a pair. The stage
    test checks the pair and clears it on the next successful calculation.
    The source oracle checks an initialized value and an escaped closure that
-   still throws `ReferenceError`. A declaration moved before the case
-   selection changes that observable behavior.
+   still throws `ReferenceError`. The retry applies to acyclic phased control
+   without a certified iterator protocol. It may schedule the creation
+   before the declaration in the source layout only if no original path
+   requires the opposite order. The stage test checks both cases and compares
+   execution traces, including original edge identities, under both outcomes.
+   The O0 and O2 fixture compares synchronous and escaped captures, all three
+   clause choices, and initialization that succeeds or throws.
 4. **Owner and consumers.** `BuildPhasedCellLifetimes` reports the two operation
    identities from its existing enclosure check. The tree builder projects
-   them through the original operation locations. This adds no analysis or
-   graph storage. Recovery remains open. A shared switch declaration needs
-   the clause topology, the native switch scope, and independent proof of
-   case-test evaluation order, fallthrough, and exception ownership. The
-   ordinary switch proof should be reviewed for reuse on phased topology
-   before adding that representation.
+   them through the original operation locations. One fallback in the family
+   tree reuses the checked phased graph and exception regions. The existing
+   forward planner orders the two enclosing projected nodes and retains
+   local expression regions. A raw forward layout reaches the subsequent
+   member-reference refusal at PC 72 on the real method. The structured
+   forward plan preserves that earlier proof and recovers the full method.
+   Evaluation is rebuilt against the selected layout with the initial
+   premises, and the independent control, binding, and flow checks still
+   consume the original arcs. The current retry uses the first witnessed pair.
+   Independent escaping pairs, a pair internal to a contracted value region,
+   and loop or iterator-protocol layouts may still need a different placement.
+   [Raw forward probe](../../../artifacts/decompile/main-contacts-dao-switch-order-probe/result/manifest.json) ·
+   [Release witness and behavior](../../../artifacts/decompile/main-switch-scope-release/summary.json)
 
 ### Ordinary Catch bindings through implicit close (2026-12-04)
 

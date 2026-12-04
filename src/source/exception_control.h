@@ -130,7 +130,8 @@ struct ExceptionControlRegionFailure {
     const VerifiedProtocolRegionOwnership* protocols = nullptr,
     std::shared_ptr<const IteratorContinuationProof> continuations = {},
     std::shared_ptr<const SinglePassScopes> single_pass = {},
-    TryExitMode exit_mode = TryExitMode::kLexical);
+    TryExitMode exit_mode = TryExitMode::kLexical,
+    std::optional<ControlScopeDemand> scope = {});
 [[nodiscard]] std::variant<std::uint64_t, ExceptionControlError> VerifyExceptionControl(
     const abc::MethodBody& body, const analysis::ValueProgram& graph,
     const analysis::PhasedValueInput& input, const ExceptionPlan& regions,

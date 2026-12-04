@@ -27,7 +27,8 @@ struct ForwardRegions {
 // indices must be mapped by its owner before normal-source publication.
 [[nodiscard]] ControlPlan BuildForwardControlView(ControlGraphView graph,
     std::span<const ControlNodeId> entries,ControlQuota& quota,
-    std::span<const NestedForwardTransfer> transfers = {});
+    std::span<const NestedForwardTransfer> transfers = {},
+    std::optional<ControlScopeDemand> scope = {});
 void VerifyForwardControlView(ControlGraphView graph,std::span<const ControlNodeId> entries,
     const ControlPlan& plan,ControlQuota& quota,
     std::span<const NestedForwardTransfer> transfers = {});

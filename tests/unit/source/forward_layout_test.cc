@@ -109,6 +109,25 @@ void VerifyPlan(analysis::ValueProgram graph) {
   }
   if(!plan.edges.empty()){auto bad=plan;bad.edges[0].owner=plan.entry;reject(bad);}
 }
+void CaptureScopeOrdering() {
+  const auto graph = Graph({{1, 2}, {4, {}}, {3, {}}, {4, {}}, {}});
+  const ControlGraphView view(graph);
+  const ControlNodeId entry{0};
+  const ControlScopeDemand demand{{1}, {3}};
+  ControlQuota built({}), checked({});
+  const auto plan = BuildForwardControlView(view, {&entry, 1}, built, {}, demand);
+  const auto& order = plan.forward_regions->layout.order;
+  Check(std::ranges::find(order, ControlNodeId{3}) < std::ranges::find(order, ControlNodeId{1}));
+  Check(plan.edges.size() == graph.edges.size());
+  VerifyForwardControlView(view, {&entry, 1}, plan, checked);
+  ExecutePlan(graph, plan);
+
+  // An original path from declaration to capture must never be reversed.
+  ControlQuota cyclic({});
+  Refuses([&] {
+    (void)BuildForwardControlView(view, {&entry, 1}, cyclic, {}, ControlScopeDemand{{1}, {4}});
+  }, ControlError::kCycle);
+}
 std::uint64_t Verify(const std::vector<Targets>& targets) {
   const auto graph=Graph(targets);const ControlGraphView view(graph);
   VerifyPlan(graph);
@@ -556,6 +575,7 @@ std::uint64_t ValueRegions(std::uint32_t count, bool reverse) {
 
 }
 int main() {
+  CaptureScopeOrdering();
   ReadyCorridors();
   NestedLoopForward();
   SharedLoopContinuation();

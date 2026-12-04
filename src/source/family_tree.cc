@@ -865,23 +865,24 @@ class FamilyTrees {
       };
       // Destroy the evaluation before its temporary charge is refunded.
       MemberCharge evaluation_charge{left_.bytes};
-      auto evaluated =
-          phase
-              ? evaluation_result(CheckedPhasedEvaluation::Build(graph, left_,
-                                          i == 0 && !family.root_capture
-                                              ? IncomingCells::kReject
-                                              : IncomingCells::kConditional,
-                                          body_functions, module_evaluations,
-                                          demands, phase->Phases().Classes().initializers,
-                                          phase->Locals().writes,
-                                          array_source, guarded,
-                                          for_of ? &*for_of : nullptr,
-                                          phase->SelfOrder(),
-                                          phase->Phases().Classes().definitions, deferred[i], object_definitions, guards,
-                                          PhaseSelectionDomain{phase->Phases().ExceptionControlPlan(), phase->Phases().GeneratorMethodEntry()},
-                                          cell_coverage, receiver_uses,
-                                          &phase->Phases().ExceptionLayout(), phase->Phases().SendableEnvironments(), class_storage,
-                                          phased_derived ? phased_derived->Native() : nullptr))
+      const auto build_phased_evaluation = [&] {
+        return CheckedPhasedEvaluation::Build(graph, left_,
+            i == 0 && !family.root_capture
+                ? IncomingCells::kReject
+                : IncomingCells::kConditional,
+            body_functions, module_evaluations,
+            demands, phase->Phases().Classes().initializers,
+            phase->Locals().writes,
+            array_source, guarded,
+            for_of ? &*for_of : nullptr,
+            phase->SelfOrder(),
+            phase->Phases().Classes().definitions, deferred[i], object_definitions, guards,
+            PhaseSelectionDomain{phase->Phases().ExceptionControlPlan(), phase->Phases().GeneratorMethodEntry()},
+            cell_coverage, receiver_uses,
+            &phase->Phases().ExceptionLayout(), phase->Phases().SendableEnvironments(), class_storage,
+            phased_derived ? phased_derived->Native() : nullptr);
+      };
+      auto evaluated = phase ? evaluation_result(build_phased_evaluation())
               : [&] {
                   const ScopedNormalPlans selection_control(nullptr, &*normal_control);
                   return evaluation_result(CheckedNormalEvaluation::Build(
@@ -1006,9 +1007,39 @@ class FamilyTrees {
       }
       auto constructed = [&]() -> ConstructedFunction {
         if (phase) {
-          auto result = BuildExceptionFunctionDraft(graph, phase->Phases().TreeInput(phase->Body()),
-              evaluation, std::move(syntax.syntax), constants, left_, incoming ? &*incoming : nullptr,
-              &syntax.syntax, admitted_environments());
+          const auto build_draft = [&](FunctionSyntax* failed) {
+            return BuildExceptionFunctionDraft(graph, phase->Phases().TreeInput(phase->Body()),
+                evaluation, std::move(syntax.syntax), constants, left_, incoming ? &*incoming : nullptr,
+                failed, admitted_environments());
+          };
+          auto result = build_draft(&syntax.syntax);
+          if (const auto* failure = std::get_if<FunctionTreeFailure>(&result);
+              failure && failure->deferred_capture_escape && !for_of && control.loops.empty()) {
+            const auto pair = *failure->deferred_capture_escape;
+            const ControlScopeDemand scope{graph.ops[pair.declaration.value].block,
+                graph.ops[pair.creation.value].block};
+            auto budget = left_;
+            if (failure->work <= budget.work) {
+              budget.work -= failure->work;
+              MethodTiming::Checkpoint();
+              const auto before = phase->Phases().AllocatedBytes();
+              const auto retried = phase->RetryCaptureScope(scope, budget);
+              if (const auto* work = std::get_if<std::uint64_t>(&retried)) {
+                Step(failure->work); Step(*work);
+                Admit(phase->Phases().AllocatedBytes() - before, 1);
+                phased_check.reset();
+                array_source.names = syntax.syntax.names;
+                auto replacement = Take<CheckedPhasedEvaluation, EvaluationFailure>(build_phased_evaluation());
+                Account(replacement.Plan());
+                *checked_phased = std::move(replacement);
+                phased_check.emplace(*checked_phased, nullptr);
+                left_.bytes += evaluation_charge.bytes;
+                evaluation_charge.bytes = evaluation.allocated_bytes;
+                verify_deferred();
+                result = build_draft(nullptr);
+              }
+            }
+          }
           if (const auto* failure = std::get_if<FunctionTreeFailure>(&result);
               failure && failure->tree && failure->tree->census &&
               failure->tree->census->kind == TreeCensusError::kOrphanExpression) {
@@ -1046,11 +1077,8 @@ class FamilyTrees {
               left_.bytes += evaluation_charge.bytes;
               evaluation_charge.bytes = evaluation.allocated_bytes;
               verify_deferred();
-              // The semantic constant owner is unchanged; names/captures were
-              // moved back from the failed builder rather than copied eagerly.
-              result = BuildExceptionFunctionDraft(graph,phase->Phases().TreeInput(phase->Body()),
-                  evaluation, std::move(syntax.syntax), constants, left_, incoming ? &*incoming : nullptr,
-                  nullptr, admitted_environments());
+              // Names and captures return from the rejected draft intact.
+              result = build_draft(nullptr);
             }
           }
           auto draft = Take<ExceptionFunctionDraft,FunctionTreeFailure>(std::move(result));

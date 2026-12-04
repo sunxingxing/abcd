@@ -43,6 +43,16 @@ FilePhasedFunction::FilePhasedFunction(std::unique_ptr<Storage> storage) : stora
 FilePhasedFunction::FilePhasedFunction(FilePhasedFunction&&) noexcept = default;
 FilePhasedFunction& FilePhasedFunction::operator=(FilePhasedFunction&&) noexcept = default;
 FilePhasedFunction::~FilePhasedFunction() = default;
+std::variant<std::uint64_t, ExceptionControlError> FilePhasedFunction::RetryCaptureScope(
+    ControlScopeDemand scope, analysis::SemanticBudget budget) {
+  const auto bytes = storage_->phases.AllocatedBytes();
+  auto result = storage_->phases.RetryCaptureScope(Body(), scope, budget);
+  if (const auto* work = std::get_if<std::uint64_t>(&result)) {
+    storage_->bytes += storage_->phases.AllocatedBytes() - bytes;
+    storage_->work += *work;
+  }
+  return result;
+}
 std::variant<std::uint64_t, ForOfPlacementFailure> FilePhasedFunction::RetryIteratorContinuation(
     const TreeCensusFailure& census, analysis::SemanticBudget budget) {
   const auto bytes = storage_->phases.AllocatedBytes();

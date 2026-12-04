@@ -2,6 +2,7 @@
 #define ABCD_SOURCE_FUNCTION_TREE_H_
 
 #include "capture_tree.h"
+#include "cell_lifetime.h"
 #include "class_self_scope.h"
 #include "completion_plan.h"
 #include "control_plan.h"
@@ -34,6 +35,7 @@ struct FunctionTreeFailure {
   std::variant<std::monostate, ExpressionFailure, ControlError, ExceptionControlError, CompletionError,
       TreeFlowError, TreeStructureError, TreeSemanticFailure, EvaluationFailure> cause;
   std::optional<TreeFailureEvidence> tree;
+  std::optional<DeferredCaptureScopeEscape> deferred_capture_escape;
   std::optional<ForOfPlacementFailure> placement;
   FunctionTreeFailure(FunctionTreeError value) : kind(value) {}  // NOLINT: implicit kind.
   std::optional<abc::EntityOffset> method;

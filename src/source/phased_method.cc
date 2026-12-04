@@ -721,6 +721,29 @@ std::size_t PhasedParameterPrelude::AllocatedBytes() const { return storage_->by
 std::uint64_t PhasedParameterPrelude::Work() const { return storage_->work; }
 std::size_t PhasedBody::AllocatedBytes() const { return storage_->bytes + (continuation_ ? continuation_->bytes : 0); }
 std::uint64_t PhasedBody::Work() const { return storage_->work + (continuation_ ? continuation_->work : 0); }
+std::variant<std::uint64_t, ExceptionControlError> PhasedBody::RetryCaptureScope(
+    const abc::MethodBody& body, ControlScopeDemand scope, analysis::SemanticBudget budget) {
+  using Error = ExceptionControlError;
+  try {
+    if (continuation_ || storage_->protocols || !storage_->control.skeleton.loops.empty())
+      return Error::kStructure;
+    PhaseBudget quota(budget);
+    quota.Admit(sizeof(ContinuationRetry));
+    auto result = BuildExceptionControl(body, storage_->graph, storage_->Input(), storage_->regions,
+        quota.Remaining(), nullptr, {}, {}, TryExitMode::kLexical, scope);
+    if (const auto* error = std::get_if<Error>(&result)) return *error;
+    auto* control = std::get_if<ExceptionControl>(&result);
+    if (!control) return Error::kStructure;
+    quota.Admit(control->allocated_bytes);
+    quota.Step(control->work);
+    continuation_ = std::make_unique<ContinuationRetry>(ContinuationRetry{
+        std::move(*control), quota.Bytes(), quota.Work()});
+    return quota.Work();
+  } catch (PhasedMethodError error) {
+    return error == PhasedMethodError::kWorkLimit ? Error::kWorkLimit : Error::kResourceLimit;
+  } catch (const std::bad_alloc&) { return Error::kResourceLimit;
+  } catch (const std::length_error&) { return Error::kResourceLimit; }
+}
 std::variant<std::uint64_t, ForOfPlacementFailure> PhasedBody::RetryIteratorContinuation(
     const abc::MethodBody& body, const TreeCensusFailure& activation, analysis::SemanticBudget budget) {
   using E = ForOfPlacementError;
