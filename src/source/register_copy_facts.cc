@@ -9,6 +9,7 @@
 #include "abcd/abc/profile_capabilities.h"
 #include "abcd/analysis/coroutine.h"
 #include "abcd/analysis/exception_dispatch.h"
+#include "abcd/analysis/exception_ssa.h"
 #include "abcd/analysis/normal_flow.h"
 #include "abcd/analysis/raw_event_graph.h"
 #include "abcd/analysis/register_effect.h"
@@ -293,8 +294,10 @@ std::optional<RegisterSsa> AsyncStateSsa(const abc::MethodBody& body, abc::Profi
   return {};
 }
 
+template<class Ssa, class ReadBefore, class PhaseSite>
 std::pmr::vector<Origin> AsyncOrigins(const abc::MethodBody& body, std::uint32_t registers,
-                                     const RegisterSsa& ssa, SsaValueId seed,
+                                     const Ssa& ssa, SsaValueId seed,
+                                     ReadBefore read_before, PhaseSite phase_site,
                                      RawEventArena& arena) {
   const auto values = ssa.Values();
   auto resource = arena.Resource();
@@ -322,9 +325,9 @@ std::pmr::vector<Origin> AsyncOrigins(const abc::MethodBody& body, std::uint32_t
     } else {
       const auto* write = std::get_if<InstructionValue>(&value.origin);
       if (write) {
-        const auto index = write->instruction.value / kPhases;
-        if (write->instruction == Commit(index) && RegisterCopy(body.instructions[index], registers)) {
-          const auto reads = ssa.Reads(Before(index));
+        const auto index = phase_site(write->instruction, ExceptionPhase::kCommit);
+        if (index && RegisterCopy(body.instructions[*index], registers)) {
+          const auto reads = read_before(*index);
           if (reads.size() == 1) {
             link(reads.front().value, v);
             continue;
@@ -412,6 +415,142 @@ std::vector<std::uint8_t> ProveRedundantRegisterCopies(
   return redundant;
 }
 
+namespace {
+template <class Ssa, class ReadBefore, class PhaseSite, class Unreachable, class RegistersAt>
+std::optional<AsyncStateCopies> StateCopyFacts(const abc::MethodBody& body,
+    const abc::FrameLayout& frame, std::size_t enter, abc::RegisterId state,
+    const Ssa& ssa, std::optional<SsaValueId> seed, std::optional<SsaValueId> store,
+    ReadBefore read_before, PhaseSite phase_site, Unreachable unreachable, RegistersAt registers_at,
+    std::size_t bytes) {
+  if (!seed || !store) return {};
+  const auto size = body.instructions.size();
+  RawEventArena arena({bytes});
+  const auto origins = AsyncOrigins(body, frame.registers, ssa, *seed, read_before, phase_site, arena);
+  if (origins[store->value] != Origin::kAsync) return {};
+
+  AsyncStateCopies result;
+  if (size > arena.Available() / 2) throw std::bad_alloc{};
+  result.removed.resize(size);
+  result.operands.resize(size);
+  arena.Retain(result.removed.capacity() + result.operands.capacity());
+
+  // A pivot must be a local reserved for the async state throughout the
+  // method. A physical register may carry ordinary values at other sites;
+  // those writes and reads stay in the body and disqualify only that pivot.
+  struct Candidate { bool written = false; bool ordinary = false; };
+  std::pmr::map<abc::RegisterId, Candidate> candidates(arena.Resource());
+  const auto values = ssa.Values();
+  for (std::size_t v = 0; v < values.size(); ++v) {
+    MethodTiming::Poll();
+    const auto& value = values[v];
+    const auto* reg = std::get_if<abc::RegisterId>(&value.slot);
+    const auto* definition = std::get_if<InstructionValue>(&value.origin);
+    if (!reg || !definition) continue;
+    if (reg->value < frame.locals) {
+      auto& candidate = candidates[*reg];
+      candidate.written |= origins[v] == Origin::kAsync;
+      candidate.ordinary |= origins[v] != Origin::kAsync;
+    }
+    if (origins[v] != Origin::kAsync) continue;
+    const auto i = phase_site(definition->instruction, ExceptionPhase::kCommit);
+    if (!i) return {};
+    if (*i == enter + 1) continue;
+    // AsyncOrigins permits only the seed and pure copies to define an
+    // instruction value with this identity. The seed writes the accumulator.
+    result.removed[*i] = 1;
+  }
+  std::pmr::vector<std::uint8_t> demanded(values.size(), 0, arena.Resource());
+  std::pmr::vector<SsaValueId> pending(arena.Resource());
+  const auto demand = [&](SsaValueId id) {
+    if (!demanded[id.value]) {
+      demanded[id.value] = 1;
+      pending.push_back(id);
+    }
+  };
+  for (const auto& read : ssa.AllReads()) {
+    MethodTiming::Poll();
+    const auto at = phase_site(read.instruction, ExceptionPhase::kBefore);
+    if (!at) return {};
+    const auto i = *at;
+    const auto& value = values[read.value.value];
+    const auto origin = origins[read.value.value];
+    if (origin == Origin::kMixed) return {};
+    const auto* reg = std::get_if<abc::RegisterId>(&value.slot);
+    if (!reg) {
+      if (origin == Origin::kAsync && !result.removed[i]) demand(read.value);
+      continue;
+    }
+    if (origin != Origin::kAsync) {
+      if (const auto at = candidates.find(*reg); at != candidates.end())
+        at->second.ordinary = true;
+      continue;
+    }
+    if (result.removed[i]) continue;
+    const auto& site = body.instructions[i];
+    const auto lifted = registers_at(i);
+    const auto* effect = lifted ? &*lifted : nullptr;
+    if (!effect || (effect->range && read.ordinal >= effect->read_count)) return {};
+    std::uint8_t selected = 0;
+    for (std::size_t k = 0; k < site.decoded.operand_count; ++k) {
+      const auto& operand = site.decoded.operands[k];
+      if (operand.kind != abc::OperandKind::kRegister || operand.raw_bits != reg->value ||
+          operand.access == abc::OperandAccess::kWrite) continue;
+      if (operand.access != abc::OperandAccess::kRead) return {};
+      selected |= std::uint8_t{1} << k;
+    }
+    if (!selected) return {};
+    result.operands[i] |= selected;
+  }
+  // Retained accumulator observations still need their value, including
+  // resume/mode reads. A state load used solely to feed removed stores has
+  // no remaining consumers; phi edges preserve demand on each origin.
+  while (!pending.empty()) {
+    MethodTiming::Poll();
+    const auto id = pending.back();
+    pending.pop_back();
+    for (const auto& input : ssa.Inputs(id)) demand(input.value);
+  }
+  for (std::size_t v = 0; v < values.size(); ++v) {
+    MethodTiming::Poll();
+    if (v == seed->value || demanded[v] || origins[v] != Origin::kAsync ||
+        !std::holds_alternative<Accumulator>(values[v].slot)) continue;
+    const auto* definition = std::get_if<InstructionValue>(&values[v].origin);
+    if (!definition) continue;
+    const auto i = phase_site(definition->instruction, ExceptionPhase::kCommit);
+    if (!i) return {};
+    result.removed[*i] = 1;
+  }
+  const auto qualified = [](const auto& entry) {
+    const auto& candidate = entry.second;
+    return candidate.written && !candidate.ordinary;
+  };
+  auto pivot = candidates.find(state);
+  if (pivot == candidates.end() || !qualified(*pivot))
+    pivot = std::ranges::find_if(candidates, qualified);
+  if (pivot == candidates.end()) return {};
+  result.state = pivot->first;
+  // SSA has no definitions or reads for an unreachable handler or block.
+  // Its pure copies that touch the reserved state still have to disappear
+  // before the layout checker can reserve that register for the protocol.
+  // Reuse the original Before/Commit/Catch/Resume reachability for this
+  // decision. Normal entries, selected throws and resumes all count.
+  for (std::size_t i = 0; i < size; ++i) {
+    MethodTiming::Poll();
+    if (!unreachable(i)) continue;
+    const auto copy = RegisterCopy(body.instructions[i], frame.registers);
+    if (copy && (copy->source == result.state.value || copy->destination == result.state.value))
+      result.removed[i] = 1;
+  }
+  // The caller established the entry's single encoded register write.
+  result.operands[enter + 1] = 1;
+  return result;
+}
+
+bool Exhausted(const RawEventFailure& failure) {
+  return failure.kind == RawEventError::kResourceLimit || failure.kind == RawEventError::kWorkLimit;
+}
+}  // namespace
+
 std::optional<AsyncStateCopies> ProveAsyncStateCopies(
     const abc::MethodBody& body, abc::ProfileId profile, const abc::FrameLayout& frame,
     std::size_t enter, abc::RegisterId state, std::size_t bytes) {
@@ -426,127 +565,53 @@ std::optional<AsyncStateCopies> ProveAsyncStateCopies(
     unreachable.resize(size);
     const auto ssa = AsyncStateSsa(body, profile, frame, unreachable, storage.Remaining());
     if (!ssa) return {};
-    const auto seed = ssa->Write(Commit(enter));
-    const auto store = ssa->Write(Commit(enter + 1));
-    if (!seed || !store) return {};
-    RawEventArena arena({storage.Remaining()});
-    arena.Retain(ssa->AllocatedBytes());
-    const auto origins = AsyncOrigins(body, frame.registers, *ssa, *seed, arena);
-    if (origins[store->value] != Origin::kAsync) return {};
-
-    AsyncStateCopies result;
-    if (size > arena.Available() / 2) throw std::bad_alloc{};
-    result.removed.resize(size);
-    result.operands.resize(size);
-    arena.Retain(result.removed.capacity() + result.operands.capacity());
-
-    // A pivot must be a local reserved for the async state throughout the
-    // method. A physical register may carry ordinary values at other sites;
-    // those writes and reads stay in the body and disqualify only that pivot.
-    struct Candidate { bool written = false; bool ordinary = false; };
-    std::pmr::map<abc::RegisterId, Candidate> candidates(arena.Resource());
-    const auto values = ssa->Values();
-    for (std::size_t v = 0; v < values.size(); ++v) {
-      MethodTiming::Poll();
-      const auto& value = values[v];
-      const auto* reg = std::get_if<abc::RegisterId>(&value.slot);
-      const auto* definition = std::get_if<InstructionValue>(&value.origin);
-      if (!reg || !definition) continue;
-      if (reg->value < frame.locals) {
-        auto& candidate = candidates[*reg];
-        candidate.written |= origins[v] == Origin::kAsync;
-        candidate.ordinary |= origins[v] != Origin::kAsync;
-      }
-      const auto i = definition->instruction.value / kPhases;
-      if (i == enter + 1 || origins[v] != Origin::kAsync) continue;
-      // AsyncOrigins permits only the seed and pure copies to define an
-      // instruction value with this identity. The seed writes the accumulator.
-      result.removed[i] = 1;
-    }
-    std::pmr::vector<std::uint8_t> demanded(values.size(), 0, arena.Resource());
-    std::pmr::vector<SsaValueId> pending(arena.Resource());
-    const auto demand = [&](SsaValueId id) {
-      if (!demanded[id.value]) {
-        demanded[id.value] = 1;
-        pending.push_back(id);
-      }
-    };
-    for (const auto& read : ssa->AllReads()) {
-      MethodTiming::Poll();
-      const auto i = read.instruction.value / kPhases;
-      const auto& value = values[read.value.value];
-      const auto origin = origins[read.value.value];
-      if (origin == Origin::kMixed) return {};
-      const auto* reg = std::get_if<abc::RegisterId>(&value.slot);
-      if (!reg) {
-        if (origin == Origin::kAsync && !result.removed[i]) demand(read.value);
-        continue;
-      }
-      if (origin != Origin::kAsync) {
-        if (const auto at = candidates.find(*reg); at != candidates.end())
-          at->second.ordinary = true;
-        continue;
-      }
-      if (result.removed[i]) continue;
-      const auto& site = body.instructions[i];
-      const auto lifted = LiftRegisterEffect(site.decoded, frame.registers);
+    if (!storage.Admit(ssa->AllocatedBytes(), 1)) throw std::bad_alloc{};
+    const auto registers_at = [&](std::size_t i) -> std::optional<RegisterEffect> {
+      const auto lifted = LiftRegisterEffect(body.instructions[i].decoded, frame.registers);
       const auto* effect = std::get_if<RegisterEffect>(&lifted);
-      if (!effect || (effect->range && read.ordinal >= effect->read_count)) return {};
-      std::uint8_t selected = 0;
-      for (std::size_t k = 0; k < site.decoded.operand_count; ++k) {
-        const auto& operand = site.decoded.operands[k];
-        if (operand.kind != abc::OperandKind::kRegister || operand.raw_bits != reg->value ||
-            operand.access == abc::OperandAccess::kWrite) continue;
-        if (operand.access != abc::OperandAccess::kRead) return {};
-        selected |= std::uint8_t{1} << k;
-      }
-      if (!selected) return {};
-      result.operands[i] |= selected;
-    }
-    // Retained accumulator observations still need their value, including
-    // resume/mode reads. A state load used solely to feed removed stores has
-    // no remaining consumers; phi edges preserve demand on each origin.
-    while (!pending.empty()) {
-      MethodTiming::Poll();
-      const auto id = pending.back();
-      pending.pop_back();
-      for (const auto& input : ssa->Inputs(id)) demand(input.value);
-    }
-    for (std::size_t v = 0; v < values.size(); ++v) {
-      MethodTiming::Poll();
-      if (v == seed->value || demanded[v] || origins[v] != Origin::kAsync ||
-          !std::holds_alternative<Accumulator>(values[v].slot)) continue;
-      const auto* definition = std::get_if<InstructionValue>(&values[v].origin);
-      if (!definition) continue;
-      result.removed[definition->instruction.value / kPhases] = 1;
-    }
-    const auto qualified = [](const auto& entry) {
-      const auto& candidate = entry.second;
-      return candidate.written && !candidate.ordinary;
+      if (!effect) return {};
+      return *effect;
     };
-    auto pivot = candidates.find(state);
-    if (pivot == candidates.end() || !qualified(*pivot))
-      pivot = std::ranges::find_if(candidates, qualified);
-    if (pivot == candidates.end()) return {};
-    result.state = pivot->first;
-    // SSA has no definitions or reads for an unreachable handler or block.
-    // Its pure copies that touch the reserved state still have to disappear
-    // before the layout checker can reserve that register for the protocol.
-    // Reuse the original Before/Commit/Catch/Resume reachability for this
-    // decision. Normal entries, selected throws and resumes all count.
-    for (std::size_t i = 0; i < size; ++i) {
-      MethodTiming::Poll();
-      if (!unreachable[i]) continue;
-      const auto copy = RegisterCopy(body.instructions[i], frame.registers);
-      if (copy && (copy->source == result.state.value || copy->destination == result.state.value))
-        result.removed[i] = 1;
-    }
-    // The caller established the entry's single encoded register write.
-    result.operands[enter + 1] = 1;
-    return result;
+    const auto phase_site = [&](InstructionId site, ExceptionPhase phase) -> std::optional<std::size_t> {
+      const auto i = site.value / kPhases;
+      if (i >= size || site != (phase == ExceptionPhase::kBefore ? Before(i) : Commit(i))) return {};
+      return i;
+    };
+    return StateCopyFacts(body, frame, enter, state, *ssa,
+        ssa->Write(Commit(enter)), ssa->Write(Commit(enter + 1)),
+        [&](std::size_t i) { return ssa->Reads(Before(i)); }, phase_site,
+        [&](std::size_t i) { return unreachable[i] != 0; },
+        registers_at, storage.Remaining());
   } catch (const RawEventFailure& error) {
-    if (error.kind == RawEventError::kResourceLimit ||
-        error.kind == RawEventError::kWorkLimit) throw std::bad_alloc{};
+    if (Exhausted(error)) throw std::bad_alloc{};
+    return {};
+  }
+}
+
+std::optional<AsyncStateCopies> ProveAsyncStateCopies(
+    const abc::MethodBody& body, const abc::FrameLayout& frame, std::size_t enter,
+    abc::RegisterId state, const ExceptionFlow& flow, const ExceptionSsa& ssa,
+    std::size_t bytes) {
+  if (enter >= body.instructions.size() || body.instructions.size() - enter <= 1 ||
+      flow.instructions.size() != body.instructions.size()) return {};
+  const auto read = [&](std::size_t i) { return ssa.Reads({static_cast<std::uint32_t>(2 * i)}); };
+  const auto write = [&](std::size_t i) { return ssa.Write({static_cast<std::uint32_t>(2 * i + 1)}); };
+  const auto phase_site = [&](InstructionId site, ExceptionPhase phase) -> std::optional<std::size_t> {
+    if (site.value >= flow.nodes.size()) return {};
+    const auto& node = flow.nodes[site.value];
+    if (node.phase != phase || node.instruction.value >= flow.instructions.size()) return {};
+    return node.instruction.value;
+  };
+  const auto registers_at = [&](std::size_t i) -> std::optional<RegisterEffect> {
+    return flow.instructions[i].effects.normal_registers;
+  };
+  try {
+    // A real register copy always has a read and a commit in reachable SSA.
+    // Only such copies consult this test, so no second reachability walk is needed.
+    return StateCopyFacts(body, frame, enter, state, ssa, write(enter), write(enter + 1), read, phase_site,
+        [&](std::size_t i) { return read(i).empty() && !write(i); }, registers_at, bytes);
+  } catch (const RawEventFailure& error) {
+    if (Exhausted(error)) throw std::bad_alloc{};
     return {};
   }
 }

@@ -1,5 +1,30 @@
 # 按用户要求进行的恢复条件审计
 
+## Shared async state transport (2026-12-04)
+
+1. **共因。** 生成器布局将实际状态寄存器当成固定槽，真实方法在初次恢复
+   遇到第二个别名前缀。五种独立 O2 的生成器完成 catch 读取另一个实际持有
+   同一生成器的槽。两者都需要普通 async 已有的状态定义和所有原来边证明。
+   [实际诊断推进](../../../artifacts/decompile/worker-46efcc39-common-state-reuse-first/) ·
+   [五组近邻](../../../artifacts/decompile/worker-46efcc39-common-state-neighbors/summary.json)。
+2. **近邻。** 纯调用、带条件调用、finally、嵌套 finally 及不同 catch 的异常
+   路径均核对同一状态和原抛出对象。迭代器、委托、await 等组合可越过状态
+   恢复，但仍有各自的异常观察或完成义务。
+   [回归](../../../tests/integration/async_generator_initial_resume.mjs) ·
+   [独立行为](../../../artifacts/decompile/main-async-origin-reuse-review/behavior/summary.json)。
+3. **适用条件。** 只有所有原 SSA 路径都来自同一个成功创建的状态才允许
+   传输剥离或重写。真实语言值在同一物理槽的其他版本保留，混合的 catch
+   状态拒绝，状态进入普通源码动作仍需拒绝。编辑重用已有分支与 handler
+   重映射，原始来源映射与独立布局检查照常执行。
+   [状态原边与改写反例](../../../artifacts/decompile/worker-46efcc39-common-state-reuse-proof/)。
+4. **所有者。** `ProveAsyncStateCopies` 和 `AsyncOrigins` 在普通 async
+   与生成器共用。生成器适配器借原图的 Before、Commit、Catch 及 SSA，先
+   释放原图和临时事实，再按已验证编辑重建一次指令布局。输入原图与逻辑
+   源布局使用各自的 PC。实样本后续五条快照的观察仍依赖原 catch 来边，
+   不能按状态复制处理。
+   [普通调用原 PC](../../../artifacts/decompile/main-async-origin-reuse-review/behavior/original-positions.json) ·
+   [快照使用](../../../artifacts/decompile/main-async-origin-reuse-review/snapshot-uses.log)。
+
 ## Original async generator state (2026-12-04)
 
 1. **共因。** 原异常图无法观察异步生成器创建及结算。实样本和 SDK

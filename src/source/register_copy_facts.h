@@ -4,6 +4,11 @@
 #include "abcd/abc/method_body.h"
 #include "abcd/abc/frame_layout.h"
 
+namespace abcd::analysis {
+class ExceptionSsa;
+struct ExceptionFlow;
+}
+
 namespace abcd::source {
 // A selected scalar copy is redundant when its locations hold the same VM
 // value on every incoming normal, resume and exception path. An empty result
@@ -22,6 +27,12 @@ struct AsyncStateCopies {
 [[nodiscard]] std::optional<AsyncStateCopies> ProveAsyncStateCopies(
     const abc::MethodBody&, abc::ProfileId, const abc::FrameLayout&,
     std::size_t enter, abc::RegisterId state, std::size_t bytes);
+// Reuse the original capture topology and its verified SSA. The caller owns
+// the unchanged method, allocator occurrence and exact frame layout.
+[[nodiscard]] std::optional<AsyncStateCopies> ProveAsyncStateCopies(
+    const abc::MethodBody&, const abc::FrameLayout&, std::size_t enter,
+    abc::RegisterId state, const analysis::ExceptionFlow&,
+    const analysis::ExceptionSsa&, std::size_t bytes);
 }  // namespace abcd::source
 
 #endif  // ABCD_SOURCE_REGISTER_COPY_FACTS_H_
