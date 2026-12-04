@@ -11158,3 +11158,25 @@ TDZ 行为或 marker 在下一次浅帧异常前已经复位。真实样例及
    assignments and member updates. The existing Phi-input and arm-coverage
    proofs still validate the incoming edge and its ordered effects.
    [Equivalent cases and refusal](../../../artifacts/decompile/worker-object-tracking-phi-method/summary.log).
+
+### Checked catch saves in short-circuit predicates (2026-12-04)
+
+1. **Shared obligation.** Control replay must identify the original predicate
+   within an expression whose leading save has already been verified at its
+   original exceptional boundary. Logical values and selected expressions
+   already use that correspondence. Shared statement conditions omitted it.
+2. **Nearby uses.** Existing phased decision fixtures exercise one or two
+   saved values, copies, block splits, nested conditions and two independently
+   evaluated arms. A 144-entry SDK matrix exercises ordinary and async
+   conditions, optional reads, short circuits and class methods. The matrix
+   did not reproduce the exact embedded predicate wrapper.
+3. **Prerequisites and counterexamples.** The original Stage certificate must
+   identify the same edge, slot, value and execution position before the
+   consumer can use the raw predicate. Swapping or hoisting the save, using
+   another exceptional edge, or changing its value retains a typed refusal.
+   Independent predicate and outgoing Phi-copy checks remain in effect.
+4. **Owner and consumers.** `TreeEdgeFlow::EmbeddedStages` independently
+   validates the prefix and publishes the same `StageValue` mapping used by
+   operand and selection checks. The short-circuit verifier borrows that
+   mapping at Commit. No new graph or duplicate Stage replay is required.
+   [Exception-save validation](../../../artifacts/decompile/worker-429262ea-stage-origin-final/ctest.log).

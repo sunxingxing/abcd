@@ -175,7 +175,7 @@ std::uint64_t StagedDecision(unsigned count, bool copies, bool split, unsigned s
         std::holds_alternative<ThrowCopies>(evaluation.exceptions->placements[bundle])))
       for (const auto expression : copies.expressions) staged[expression.value] = 1;
   }
-  unsigned prefixes=0,hoisted_count=0;
+  unsigned prefixes=0,hoisted_count=0,foreign_edge_count=0;
   for(std::size_t i=0;i<draft.tree.expressions.size();++i) {
     const auto* sequence=std::get_if<SequenceExpr>(&draft.tree.expressions[i].expression);
     if(!sequence || !staged[sequence->left.value])continue;
@@ -183,6 +183,21 @@ std::uint64_t StagedDecision(unsigned count, bool copies, bool split, unsigned s
     if(count==1) {
       auto wrong=draft.tree;auto& comma=std::get<SequenceExpr>(wrong.expressions[i].expression);std::swap(comma.left,comma.right);
       Check(!std::holds_alternative<TreeSemantics>(VerifyExceptionTreeSemantics(graph,exceptions,evaluation,wrong,resolved)));
+      const auto origin = draft.tree.expressions[sequence->left.value].origin;
+      if (const auto* edge = std::get_if<EdgeOrigin>(&draft.tree.origins[origin.value])) {
+        for (const auto& placement : evaluation.exceptions->placements) {
+          const auto* other = std::get_if<ThrowCopies>(&placement);
+          if (!other || other->edge == edge->edge) continue;
+          wrong = draft.tree;
+          wrong.expressions[sequence->left.value].origin = {
+              static_cast<std::uint32_t>(wrong.origins.size())};
+          wrong.origins.push_back(EdgeOrigin{other->edge});
+          Check(!std::holds_alternative<TreeSemantics>(
+              VerifyExceptionTreeSemantics(graph, exceptions, evaluation, wrong, resolved)));
+          ++foreign_edge_count;
+          break;
+        }
+      }
       if(nested && !semantics.flow.staged_values.empty() && semantics.flow.staged_values[i]) {
         wrong=draft.tree;
         const auto saved_value=std::get<AssignmentExpr>(wrong.expressions[sequence->left.value].expression).value;
@@ -206,7 +221,7 @@ std::uint64_t StagedDecision(unsigned count, bool copies, bool split, unsigned s
     Check(prefixes>count*(multiple?2U:1U));
     Check(std::count_if(semantics.flow.staged_values.begin(),semantics.flow.staged_values.end(),[](const auto& value){return value.has_value();})>=count);
   } else Check(prefixes==count*(multiple?2U:1U));
-  if(count==1)Check(hoisted_count!=0);
+  if(count==1)Check(hoisted_count!=0 && foreign_edge_count!=0);
   if(count==1 && (multiple || (!copies && !split && saved==0))) {
     const auto build=[&](SemanticBudget budget){return BuildExceptionFunctionDraft(graph,exceptions,evaluation,syntax,resolved,budget);};
     Take<ExceptionFunctionDraft>(build({allowance.bytes,draft.work}));
@@ -363,6 +378,15 @@ int main(int argc,char** argv) {
         Run(1, copies, split, reverse, saved, false, true, DecisionCheck::kStorage);
     for (const unsigned count : {200U, 201U, 400U, 800U})
       Run(count, false, false, false, 0, false, false, DecisionCheck::kStorage);
+    return 0;
+  }
+  if (argc == 2 && std::string_view{argv[1]} == "--stages-only") {
+    for (bool copies : {false, true}) for (bool split : {false, true})
+      for (unsigned saved : {0U, 1U}) {
+        StagedDecision(1, copies, split, saved, true, false, true);
+        StagedDecision(1, copies, split, saved, false, true, true);
+      }
+    StagedDecision(1, true, true, 1, true, true);
     return 0;
   }
   for(bool copies:{false,true})for(bool split:{false,true})for(bool reverse:{false,true})for(unsigned saved:{0U,1U})Run(1,copies,split,reverse,saved,false,true);
