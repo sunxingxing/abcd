@@ -40,6 +40,46 @@
   [旧版单测](../../../artifacts/decompile/worker-429262ea-clean-unit-baseline/ctest.log) ·
   [通用性检查](shape-restrictions-audit.md#checked-catch-saves-in-short-circuit-predicates-2026-12-04)。
 
+## 仓内动态 ABC `3c6b0f57` · 关闭守卫的原始入边（2026-12-04）
+
+- `1249225/CallRingToneDownload.ets` 的 `1250021/downloadResource` 在原 PC 7454
+  从普通 TDZ 检查进入清理处理器。该异常边选择的状态经一处 Phi 合流，
+  旧证明把 Phi 的一个可能为假的静态输入用于所有路径。该输入在实际
+  对应的原始 PC 6571 真边上已被同一迭代器的关闭守卫证成，另外两条
+  可达输入均为真。旧版因此拒绝第六处关闭范围的清理派发。
+  [原始边与回放](../../../artifacts/decompile/worker-package37-4bcf-ringtone-dispatch/target.log)。
+- 关闭入口分析保留真实守卫的边序号和测试的原始 SSA 版本，合流逐条
+  使用实际输入边。透明拆边和纯副本借用原始前驱索引、阶段流与副本证明。
+  其他前驱、可能抛出的调用、Catch、重新进入定义和未知输入继续独立证明。
+  `close_entries_test` 使用原始分相流和 SSA 断言这些条件，其中副本覆盖
+  200、201、400 和 800 项。已有 O0/O2 `retained-cleanup` 继续校验同一
+  Catch 的不同入边和篡改后的关闭证明。
+- 现在六处关闭范围全部通过，记录仍因
+  `CompletionPortError::kTarget > ExceptionControlError::kCrossEntry` 拒绝。
+  独立编译的 `return-and-break-O0` 在同一 `SeparateCloseExit` 检查拒绝。
+  两份输入在自然循环和出口走廊扩展后，相关的关闭动作及目标均未被标为
+  循环成员。随后普通 try 的归属继承把二者置入同一个循环。后续修复需
+  保留原处理器覆盖和已验证的关闭续接，证明确切的 try 和循环归属。
+  [关闭证明与所有权](../../../artifacts/decompile/worker-package37-2d02-ringtone-edge-final/ownership.log) ·
+  [原始自然循环及出口归属](../../../artifacts/decompile/worker-package37-5e088-ringtone-cross-owners/)。
+- 同一 `2d02e8d99` Release 生产库的实际 8 worker 对照覆盖 4,239 条记录，
+  完整 4,166、部分 1、拒绝 30、无独立模块 42。20,980 个输出文件中只有
+  `manifest.json` 的 `1249225` 失败原因变化，源码、位置、声明和元数据均
+  逐字节一致。整包墙钟 22.86 → 21.95 秒，峰值 RSS 491,945,984 →
+  481,771,520 字节。单条诊断的线程 CPU 105.38 → 114.46 毫秒，墙钟
+  105.45 → 114.68 毫秒。关闭入口与完成端口调用仍是 4/2 次；到达新
+  义务后增加一次已有的关闭求解和控制投影，复用一次现有关系。整包
+  `projection_graph` 仍为 188,952 次，未增加 EdgeDominance 查询。
+  [整包基线](../../../artifacts/decompile/worker-package37-2d02-ringtone-transport/baseline.log) ·
+  [整包候选](../../../artifacts/decompile/worker-package37-2d02-ringtone-edge-final/whole.log) ·
+  [定向回归](../../../artifacts/decompile/worker-package37-2d02-ringtone-edge-final/unit.log)。
+- 主线 Release 通过 6 项关闭入口与完成端口 CTest。实际 8 worker 整包
+  只改变 `1249225` 的失败原因，4,166 份完整源码、一份部分源码、两类
+  位置、声明与元数据逐字节一致。总投影图仍为 188,952 次，峰值 RSS
+  473,579,520 字节，导出墙钟 21.768 秒。
+  [主线对照](../../../artifacts/decompile/main-close-guard-edges/verified-whole.log) ·
+  [主线回归](../../../artifacts/decompile/main-close-guard-edges/ctest.log)。
+
 ## 仓内动态 ABC `3c6b0f57` · 选区保留值经纯副本进入 Phi（2026-12-04）
 
 - `1245768/D2dStateMachine.mjs` 完整恢复。方法 `1246428` 在原 PC 318

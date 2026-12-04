@@ -1,5 +1,6 @@
 #include "../../../src/source/close_entries.h"
 #include "../../../src/source/close_completion.h"
+#include "../../../src/source/close_guard_edges.h"
 #include "abcd/corpus/abc_file.h"
 #include "analysis/ssa_fixture.h"
 #include <algorithm>
@@ -14,6 +15,137 @@ ExceptionNodeId Node(const ExceptionFlow& flow, unsigned pc, ExceptionPhase phas
   for(std::uint32_t n=0;n<flow.nodes.size();++n)
     if(flow.nodes[n].phase==phase && flow.instructions[flow.nodes[n].instruction.value].pc.value==pc) return {n};
   Check(false);return {};
+}
+enum class GuardTransport { kDirect, kCopies, kRedefined, kCatch, kReentry };
+void GuardedCloseInputs(GuardTransport variant, unsigned copies = 1) {
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  std::vector<std::uint8_t> bytes;
+  const auto here = [&] { return static_cast<unsigned>(bytes.size()); };
+  const auto emit = [&](Op op, std::initializer_list<std::uint8_t> operands = {}) {
+    const auto pc = here();
+    bytes.push_back(byte(op));
+    bytes.insert(bytes.end(), operands);
+    return pc;
+  };
+  const auto target = [&](unsigned from, unsigned to) {
+    const auto offset = std::uint32_t(to - from);
+    for (unsigned i = 0; i < 4; ++i)
+      bytes[from + 1 + i] = static_cast<std::uint8_t>(offset >> (i * 8));
+  };
+  emit(Op::kLDA_V8, {2});
+  const auto choice = emit(Op::kJEQZ_IMM32, {0, 0, 0, 0});
+  emit(Op::kLDTRUE);
+  emit(Op::kSTA_V8, {0});
+  const auto merge = emit(Op::kJMP_IMM32, {0, 0, 0, 0});
+  target(choice, here());
+  emit(Op::kLDFALSE);
+  emit(Op::kSTA_V8, {0});
+  const auto guard = emit(Op::kLDA_V8, {0});
+  target(merge, guard);
+  const auto bypass = emit(Op::kJNEZ_IMM32, {0, 0, 0, 0});
+  if (variant == GuardTransport::kCopies) emit(Op::kMOV_V8_V8, {1, 0});
+  const auto other = emit(Op::kJMP_IMM32, {0, 0, 0, 0});
+  std::vector<unsigned> copy_sites;
+  std::optional<unsigned> transport, catch_site, throws;
+  if (variant != GuardTransport::kDirect) {
+    target(bypass, here());
+    if (variant == GuardTransport::kCopies) {
+      std::uint8_t source = 0;
+      for (unsigned i = 0; i < copies; ++i) {
+        const std::uint8_t dest = i + 1 == copies ? 1 : (source == 3 ? 4 : 3);
+        copy_sites.push_back(emit(Op::kMOV_V8_V8, {dest, source}));
+        source = dest;
+      }
+    }
+    if (variant == GuardTransport::kRedefined || variant == GuardTransport::kReentry) {
+      emit(Op::kLDFALSE);
+      emit(Op::kSTA_V8, {0});
+    }
+    if (variant == GuardTransport::kCatch) {
+      emit(Op::kLDA_V8, {2});
+      throws = emit(Op::kCALLARG0_IMM8, {0});
+    }
+    transport = emit(Op::kJMP_IMM32, {0, 0, 0, 0});
+    target(*transport, variant == GuardTransport::kReentry ? guard : here());
+  } else target(bypass, here());
+  const auto result = emit(Op::kLDA_V8, {variant == GuardTransport::kCopies ? std::uint8_t{1} : std::uint8_t{0}});
+  target(other, result);
+  emit(Op::kRETURN);
+  if (throws) {
+    catch_site = emit(Op::kLDA_V8, {0});
+    emit(Op::kRETURN);
+  }
+  auto body = test::Body(bytes);
+  if (throws) {
+    abc::TryRegion region;
+    region.offset = {*throws};
+    region.length = *transport - *throws;
+    region.handler_count = 1;
+    body.tries.push_back(region);
+    abc::CatchHandler handler;
+    handler.offset = {*catch_site};
+    handler.length = here() - *catch_site;
+    body.handlers.push_back(handler);
+  }
+  constexpr auto kFrame = 5;
+  const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, abc::ProfileId::kDynamic1206, kFrame));
+  IdfQuota work{kDefaultSemanticWork};
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, kFrame, work));
+  const auto read = [&](unsigned pc) {
+    const auto uses = ssa.Reads(Node(flow, pc, ExceptionPhase::kBefore));
+    Check(uses.size() == 1);
+    return uses.front().value;
+  };
+  const auto tested = read(guard);
+  const auto phi = std::get<PhiValue>(ssa.Values()[tested.value].origin);
+  const auto edge = [&](unsigned pc, ExceptionPhase phase, ExceptionArcKind kind) {
+    const auto node = Node(flow, pc, phase);
+    const auto& source = flow.nodes[node.value];
+    for (std::uint8_t i = 0; i < source.successor_count; ++i)
+      if (source.successors[i].kind == kind) return CompletionEdge{node, i};
+    Check(false);
+    return CompletionEdge{};
+  };
+  std::vector<std::uint32_t> predecessors(flow.nodes.size() + 1);
+  for (const auto& node : flow.nodes)
+    for (std::uint8_t i = 0; i < node.successor_count; ++i)
+      ++predecessors[node.successors[i].target.value + 1];
+  for (std::size_t i = 1; i < predecessors.size(); ++i) predecessors[i] += predecessors[i - 1];
+  std::vector<std::optional<SsaValueId>> inputs(ssa.Values().size());
+  for (const auto pc : copy_sites) inputs[ssa.Write(Node(flow, pc, ExceptionPhase::kCommit))->value] = read(pc);
+  const auto yes = edge(bypass, ExceptionPhase::kCommit, ExceptionArcKind::kTaken);
+  const auto no = edge(bypass, ExceptionPhase::kCommit, ExceptionArcKind::kFallthrough);
+  std::size_t steps = 0;
+  CloseGuardEdges proof([&] { ++steps; }, std::pmr::get_default_resource());
+  Check(proof.Record(flow, predecessors, yes, tested, ExceptionNodeId{phi.block.value},
+      [&](auto node) { return ssa.Write(node); }, [&](auto value) { return inputs[value.value]; }));
+  Check(proof.ProvesTrue(tested, yes) && !proof.ProvesTrue(tested, no));
+  Check(!proof.ProvesTrue(tested, edge(other, ExceptionPhase::kCommit, ExceptionArcKind::kTaken)));
+  if (variant == GuardTransport::kDirect) {
+    Check(tested == read(result));
+  } else if (variant == GuardTransport::kCatch) {
+    const auto caught = edge(*throws, ExceptionPhase::kBefore, ExceptionArcKind::kException);
+    Check(tested == read(*catch_site));
+    Check(!proof.ProvesTrue(tested, caught));
+  } else {
+    const auto joined = variant == GuardTransport::kReentry ? tested : read(result);
+    const auto from_guard = edge(*transport, ExceptionPhase::kCommit, ExceptionArcKind::kTaken);
+    const auto arm = std::ranges::find_if(ssa.Inputs(joined), [&](const auto& input) {
+      const auto* site = std::get_if<SsaEdge>(&input.edge);
+      return site && site->source.value == from_guard.source.value && site->successor == from_guard.successor;
+    });
+    Check(arm != ssa.Inputs(joined).end());
+    const bool copies_value = variant == GuardTransport::kCopies;
+    Check(arm->value != tested && !proof.ProvesTrue(arm->value, yes));
+    Check(proof.ProvesTrue(arm->value, from_guard) == copies_value);
+    for (const auto& input : ssa.Inputs(joined)) {
+      if (&input == &*arm) continue;
+      const auto& original = std::get<SsaEdge>(input.edge);
+      Check(!proof.ProvesTrue(input.value, {{original.source.value}, original.successor}));
+    }
+    if (copies_value) Check(steps < 200 * copies + 100);
+  }
 }
 enum class Mutation { kNone,kInitiallyClosed,kReset,kReceiver,kInvertedDone,kRegisters,kSplitDone,kCycleExit,kCopyDone,kInitializeDone,kCopyState,kObserveCopiedState,kBackedgeGuard };
 enum class ConstantClose { kNone, kExecutes, kExecutesInverted, kBypasses };
@@ -369,6 +501,9 @@ void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned 
 }
 }
 int main(int argc,char** argv) {
+  for (const auto variant : {GuardTransport::kDirect, GuardTransport::kRedefined,
+           GuardTransport::kCatch, GuardTransport::kReentry}) GuardedCloseInputs(variant);
+  for (const unsigned copies : {1, 2, 200, 201, 400, 800}) GuardedCloseInputs(GuardTransport::kCopies, copies);
   Check(argc==2 || argc==3);
   const auto file=std::get<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(argv[1]));
   const auto hash=std::get<corpus::FileFingerprint>(file->Fingerprint());
