@@ -3386,6 +3386,7 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
   const auto* control = NormalSelectionControl(graph, plan, budget, owned_control);
   if (!control) return;
   auto joint_proposals = FindJointSelectionUses(graph, plan, *control, budget);
+  // Preserve the value-ordered census when filtering the local proposals.
   std::vector<JointReferenceObligation> joint_origins;
   budget.Array(joint_origins, joint_proposals.size());
   auto local = LocalJointDomains(graph, joint_proposals, budget, joint_origins, &plan);
@@ -3621,14 +3622,33 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
     RetainProjectedSnapshotInputs(graph, plan, budget, class_keys, regions);
     return;
   }
-  std::vector<std::uint8_t> pending_joint_calls;
+  std::vector<std::uint32_t> pending_joint_calls;
   if (!joint_origins.empty()) {
     budget.Array(pending_joint_calls, graph.ops.size());
     for (const auto& [value, call] : joint_origins) {
       budget.Step();
-      if (call && !locally_sealed(value)) pending_joint_calls[call->value] = 1;
+      if (call && !locally_sealed(value)) ++pending_joint_calls[call->value];
     }
   }
+  const auto closes_reference_joints = [&](OpId call) {
+    if (pending_joint_calls.empty() || !pending_joint_calls[call.value]) return true;
+    if (joint_values.empty()) return false;
+    std::size_t covered = 0;
+    for (const auto* region : route) {
+      budget.Step();
+      const auto joint = joint_values[region->merged.value];
+      if (!joint || locally_sealed(region->merged) ||
+          index.consumers[region->branch.value].keep != joint_proposals[*joint].keep) continue;
+      // The original value-ordered census includes obligations that local
+      // discovery could not admit. All of this call's pending uses must be
+      // covered before the outer route can claim the inner call's interval.
+      budget.Step(std::bit_width(joint_origins.size()) + 1);
+      const auto origin = std::ranges::lower_bound(joint_origins, region->merged, {},
+          &JointReferenceObligation::value);
+      if (origin != joint_origins.end() && origin->value == region->merged && origin->call == call) ++covered;
+    }
+    return covered == pending_joint_calls[call.value] && joint_closure(route);
+  };
   const ReferenceRouteIndex plain_references(graph, plan, regions, index, budget, ReferenceSelections::kKeepPrefixes);
   // An argument field can contain a selection whose consumer is another
   // member call. Its local interval may depend on the enclosing construction,
@@ -3655,8 +3675,7 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
     budget.Step(); if (static_cast<bool>(enclosing[i]) != containing) continue;
     const OpId call{static_cast<std::uint32_t>(i)};
     const auto property=MemberProperty(graph,plan,call);
-    if(!property || MemberReferenceInline(graph,plan,call,*property) ||
-        (!pending_joint_calls.empty() && pending_joint_calls[i])) continue;
+    if(!property || MemberReferenceInline(graph,plan,call,*property)) continue;
     // The plain consumer tree keeps every earlier decision; only when it fails
     // is the tree through a literal argument's fields tried.
     ConstructionMembers construction;
@@ -3672,7 +3691,7 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
       if (!std::all_of(independent.begin(), independent.end(), [&](const auto r) {
             budget.Step(); return !local_domains.empty() && local_domains[regions[r].merged.value] &&
                 plan.logical_values[regions[r].merged.value] == regions[r].branch;
-          })) continue;
+          }) || !closes_reference_joints(call)) continue;
       selected.clear();
       object = through ? ReferenceObject(graph,plan,index,references.Owners(call),construction,budget) : std::nullopt;
       if (through && !object) continue;
