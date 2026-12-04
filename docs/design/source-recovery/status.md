@@ -5,6 +5,41 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态 ABC `46efcc39` · 异步生成器初次恢复（2026-12-04）
+
+- `833676/common.mjs` 的 `834686/stream2lines` 仍拒绝，首个义务从
+  `kPrelude` 推进到 `kResumePrefix` 原 PC 12。PC 5 的第一条纯局部复制可以
+  位于首次挂起的准备段。PC 12 是恢复读取前的协程状态复制，后续还需证明它在
+  外层完成 catch 和内层迭代器快照中的真实来源和用途。
+- 初次挂起允许已验证的纯本地准备，并允许前端省去未使用的结果和模式写入。
+  准备段保留原局部写入，不借用被剥离 CREATE 的累加器。恢复后复用原有的
+  初值观察分析，检查被丢弃的模式累加器及实际存在的槽。最后一个已验证 await
+  可在隐式返回的 `ldundefined` 续接，yield 检查借用该隐式返回的起点限定真实
+  resolve 所属区间。正常、异常和源位置的现有检查继续执行。
+- 空异步生成器、同步回调、单 await、连续两次 await 四个独立 API 18 O2
+  样例由拒绝转完整，其 O0 版本保持通过。72 条 Node 对照覆盖首次 `.next`、
+  启动前 `.return` 和 `.throw`、回调与等待失败、thenable 和结果身份。两份
+  等长改写分别暴露被擦除的 CREATE 累加器和初次恢复模式，保留明确拒绝。
+  独立带活词法捕获的 O2 近邻亦完整，18 条行为一致。显式异步生成器返回和
+  默认参数等仍经各自已有义务校验。既有初次挂起、await、yield 及同步生成器
+  return 四项源码套件在冻结基线和候选上均通过。
+- 精确 `b02476bf0` 八 worker 对照保持 1,169 完整、4 拒绝、81 仅结构。
+  旧 1,169 份源码与两套位置、全部 1,254 份声明和元数据逐字节相同，仅
+  833676 的调试原因更精确。报告各阶段次数一致，墙钟 4.945 → 4.796 秒，
+  峰值 RSS 246,300,672 → 247,840,768 字节。
+- 后续源码需保留真实的异步迭代完成规则。真实方法的完成和关闭端口见原
+  PC 652、664、824。独立 SDK Ark O0/O2 在注入已兑现的 `.return()` 时跳过
+  关闭，而原生 Node `for await` 会关闭；同步 fallback 的 `next` 实参数也不同。
+  用显式迭代操作重建的 Node 参考与 SDK Ark 两档各 35 条轨迹一致，作为后续
+  恢复的对照。真实应用运行尚未验证。
+  [初次恢复回归](../../../artifacts/decompile/worker-46efcc39-common-async-entry-tests/source.log) ·
+  [既有套件](../../../artifacts/decompile/worker-46efcc39-common-async-entry-final/existing-tests.json) ·
+  [整包对照](../../../artifacts/decompile/worker-46efcc39-common-async-entry-final/summary.json) ·
+  [活捕获对照](../../../artifacts/decompile/main-async-generator-candidate-review/comparison.json) ·
+  [真实状态用途](../../../artifacts/decompile/main-stream-generator-review/state-flow.json) ·
+  [Ark 与 Node 完成轨迹](../../../artifacts/decompile/main-stream-generator-review/verification-summary.json) ·
+  [通用性复核](shape-restrictions-audit.md#initial-async-generator-resume-2026-12-04)。
+
 ## 仓内动态 ABC `46efcc39` · 核对迭代输入的原 ABI 身份（2026-12-04）
 
 - `775059/font_table.mjs` 由拒绝转完整。真实 getter `775303/MixedEncodings`

@@ -1,5 +1,31 @@
 # 按用户要求进行的恢复条件审计
 
+## Initial async generator resume (2026-12-04)
+
+1. **共因。** 旧异步入口把滞留的局部纯准备和结果写入按完整模板匹配。
+   SDK O2 可以保留准备值并省掉初次恢复的死槽。真实 `stream2lines` 和
+   独立 `for await` 探针还在初次状态协议内有非相邻复制。普通末尾 await
+   的续接处可以进入隐式返回，旧 yield 探测把该返回的 resolve 也收入。
+   [O0/O2 对照](../../../artifacts/decompile/worker-46efcc39-common-await-owner/summary.json)。
+2. **近邻。** 空生成器、回调、await 及连续 await 采用同一条证明。独立
+   活词法捕获与 O2 两次调用通过；显式 return、默认参数、委托 yield 及
+   需要保存异常状态的异步迭代形态仍有各自的完成或表示义务。同步和普通
+   async 使用其原协议。
+   [活捕获](../../../artifacts/decompile/main-async-generator-candidate-review/comparison.json)。
+3. **适用条件。** 首次挂起的准备须有无作用、不可抛的直线控制，只写入
+   私有局部或由本段确定的累加器。读取已擦除的 CREATE 或 mode 会在各自
+   的原指令处拒绝。await 仍有共用 `AwaitRegion` 及原异常路径证明，向后
+   续接可共享隐式返回的首个保留端口。yield 须先拥有隐式返回之前的实际
+   settlement，再执行完整的恢复和关闭校验。
+   [正反例](../../../tests/integration/async_generator_initial_resume.mjs)。
+4. **所有者。** 继续用 `NormalizeGenerator` 的帧准备、界限和初值观察，
+   借现有 await 区域与隐式退出的端口，无新增图或求解器。真实 833676 的
+   后续复制要交给可复用的原 SSA 状态等价与擦除见证。外层生成器标识和
+   内层真实 `done`、迭代器保存具有不同观察义务；异步关闭和 fallback
+   实参数也须使用原 VM 证明再选源语法。
+   [原状态与反例](../../../artifacts/decompile/main-stream-generator-review/state-flow.json) ·
+   [整包](../../../artifacts/decompile/worker-46efcc39-common-async-entry-final/summary.json)。
+
 ## Iterator inputs and native entry identity (2026-12-04)
 
 1. **共因。** `VerifyIterationPayload` 对原始接收者和具名 self 仍用仅接纳
