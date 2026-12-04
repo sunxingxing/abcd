@@ -96,9 +96,101 @@ async function observe(run, flags, length, fault, close) {
   return trace;
 }
 
+function observeCapturedPattern(run, length, fault, close) {
+  const trace = [];
+  const failure = new Error('iterator'), closeFailure = new Error('close');
+  let readers = [];
+  const read = get => {
+    try { return get(); }
+    catch (error) {
+      assert.equal(error.name, 'ReferenceError');
+      return 'uninitialized';
+    }
+  };
+  const note = site => {
+    trace.push([site, readers.map(read)]);
+    if (site === fault) throw failure;
+  };
+  let next = 0;
+  const iterator = {
+    get next() {
+      note('get-next');
+      return function () {
+        assert.equal(this, iterator);
+        const at = next++;
+        note(`next:${at}`);
+        return {
+          get done() { note(`done:${at}`); return at >= length; },
+          get value() { note(`value:${at}`); return at + 1; },
+        };
+      };
+    },
+    get return() {
+      note('get-return');
+      if (close === 'lookup') throw closeFailure;
+      if (close === 'missing') return undefined;
+      return function () {
+        assert.equal(this, iterator);
+        note('return');
+        if (close === 'call') throw closeFailure;
+        return close === 'primitive' ? 1 : {};
+      };
+    },
+  };
+  const input = {[Symbol.iterator]() { note('acquire'); return iterator; }};
+  const publish = (first, second) => { readers = [first, second]; note('publish'); };
+  const reason = error => error === failure ? 'iterator' : error === closeFailure ? 'close' : error.name;
+  try {
+    const value = run(input, publish, error => trace.push(['handler', reason(error)]));
+    trace.push(['result', value(), readers.map(read)]);
+  } catch (error) {
+    assert.notEqual(error.name, 'AssertionError');
+    trace.push(['throw', reason(error), readers.map(read)]);
+  }
+  return trace;
+}
+
+async function compareCapturedPatterns(directory) {
+  const cases = [
+    ['captured-let', `publish(() => first, () => second);
+      let [first, second] = input;
+      return () => [first, second];`],
+    ['captured-const-catch', `try {
+        publish(() => first, () => second);
+        const [first, second] = input;
+        return () => [first, second];
+      } catch (error) { handler(error); throw error; }`],
+  ];
+  let compared = 0;
+  for (const [name, body] of cases) {
+    const source = `export function run(input, publish, handler) { ${body} }`;
+    const input = join(directory, name + '.js');
+    writeFileSync(input, source);
+    const {run: original} = await import('data:text/javascript,' + encodeURIComponent(source));
+    for (const api of [18, 24]) {
+      const out = join(directory, `${name}-API${api}-O2`);
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
+        `--target-api-version=${api}`, '--opt-level=2', `--output=${out}.abc`, input]);
+      execFileSync(engine, [out + '.abc', out, '--workers', '8', '--debug-artifacts']);
+      const [record] = JSON.parse(readFileSync(join(out, 'manifest.json'))).records.filter(row => row.source_status !== 2);
+      assert.equal(record?.source_complete, true, out + ' ' + JSON.stringify(record?.source_failure ?? record?.source_printing));
+      const {run: actual} = await import(pathToFileURL(join(out, record.source)));
+      for (const length of [0, 1, 3])
+        for (const fault of [undefined, 'publish', 'acquire', 'get-next', 'next:0', 'value:0', 'next:1', 'value:1', 'get-return', 'return'])
+          for (const close of ['plain', 'missing', 'lookup', 'call', 'primitive']) {
+            assert.deepEqual(observeCapturedPattern(actual, length, fault, close),
+              observeCapturedPattern(original, length, fault, close), `${name}/API${api}/${length}/${fault}/${close}`);
+            compared++;
+          }
+    }
+  }
+  assert.equal(compared, 600);
+  return compared;
+}
+
 const directory = mkdtempSync(join(tmpdir(), 'abcd-array-pattern-decision-'));
 try {
-  let comparisons = 0;
+  let comparisons = await compareCapturedPatterns(directory);
   for (const [name, source] of Object.entries(fixtures)) {
     const file = join(directory, name + '.js');
     writeFileSync(file, source);

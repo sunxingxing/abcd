@@ -17,6 +17,26 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `616c48be` · 数组解构初始化捕获绑定（2026-12-05）
+
+- `344152/AppInfo.mjs` 由拒绝转完整。入口 `344332` 在 PC 55 获取迭代器，
+  在 PC 148、225 初始化被 `getTopThreeName` 捕获的两个绑定。旧版未识别
+  两个声明各自消费绑定计划保留的推进值，最终在数组模式节点打印时拒绝。
+  [首拒跟踪](../../../artifacts/decompile/main-contacts-dao-app-info-declarations/trace.log)
+- 数组模式打印规划复用已有绑定替换和迭代器证明。只有同一词法块中的同类
+  声明可以合并，拥有独立模块导出义务的声明保留原处理。恢复的 `let` 解构
+  按顺序初始化绑定，保留迭代器关闭、提前读取的 TDZ 和异常优先级。
+  [适用范围与反例](shape-restrictions-audit.md#数组解构初始化捕获绑定2026-12-05)
+- Release 单条输出 2,428 字节，保留 242 条源码位置，原 PC 55 指向解构。
+  三项定向 CTest 通过，包含新增的 600 组 SDK 夹具行为对照。真实模块基于
+  指令独立编写的 Node 对照通过 660 组。未在 Ark VM 跑原应用。整包、批量、
+  性能及 `big.abc` 回归仍暂停。
+  [单条验收](../../../artifacts/decompile/main-app-info-verified/summary.json) ·
+  [定向测试](../../../artifacts/decompile/main-app-info-targeted-tests/ctest.log)
+- 下一条 `349828/DevicePreferences.mjs` 已单独复现。入口方法 `350023`
+  在 `TreeSemanticError::kConstant` 拒绝。
+  [诊断](../../../artifacts/decompile/main-contacts-dao-device-preferences-current/result/manifest.json)
+
 ## 仓内动态 ABC `5a9bfb48` · 只在外层退出分支执行的内层关闭（2026-12-05）
 
 - `396249/l2.mjs` 从拒绝转完整。方法 `397247/isChangeLockTextColor`

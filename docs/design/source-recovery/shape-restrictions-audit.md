@@ -1,5 +1,28 @@
 # 按用户要求进行的恢复条件审计
 
+## 数组解构初始化捕获绑定（2026-12-05）
+
+1. `AppInfo` 的两个数组推进结果各由一个真实词法声明消费，绑定计划已将
+   声明初值准确对应到推进值。数组模式打印规划只读取表达式语句，未消费
+   声明对应的替换，打印器随后拒绝展开协议节点。旧版 SDK O2 的捕获 `let`
+   夹具同样拒绝。
+   [真实见证](../../../artifacts/decompile/main-contacts-dao-app-info-declarations/trace.log) ·
+   [旧版夹具](../../../artifacts/decompile/main-app-info-targeted-tests/baseline.log)
+2. 两个 SDK API 的独立编译用例覆盖捕获 `let` 及 try/catch 中的 `const`。
+   迭代推进、属性读取与关闭期间重入闭包，检查每个绑定初始化前后的值与 TDZ。
+   抛错、缺失关闭方法及关闭返回非对象都与独立源码比较。现有分支、循环与
+   rest 行为测试继续运行。临时 O0 变体和两个 O2 变体先在关闭入口的
+   `kLoop` 拒绝，仍待单独处理。
+   [行为用例](../../../tests/integration/array_pattern_decision.mjs) ·
+   [测试结果](../../../artifacts/decompile/main-app-info-targeted-tests/ctest.log)
+3. 声明初值必须直接对应协议推进值，或消费绑定计划已核对的替换。同块
+   声明必须使用同一声明种类，且其名字没有独立的模块声明输出义务。混入
+   其他声明重写的处理、关闭、顺序以及 rest 的原有检查继续生效。
+4. `PlanArrayPatternSurfaces` 让赋值和声明共用同一项已保留值查询。模块
+   声明检查使用已有每符号字节表的一位。沿用已有绑定计划、迭代器证明与
+   打印范围，无新增图或求解。
+   [真实模块行为与位置](../../../artifacts/decompile/main-app-info-verified/summary.json)
+
 ## 退出分支上的嵌套迭代器关闭（2026-12-05）
 
 1. `l2.mjs` 的 `isChangeLockTextColor` 在层叠关闭中止：PC 488
