@@ -76,6 +76,11 @@ TreeExpression ParameterEntryRead(const FunctionTree& tree, const ValueProgram& 
     Need(formal->index < tree.parameters.size());
     return SymbolExpr{tree.parameters[formal->index].symbol};
   }
+  if (std::holds_alternative<CallableEntry>(*entry)) {
+    Need(tree.self && tree.self_form == SelfForm::kCreationBinding &&
+        ParameterCallableInput(graph.values[value.value]));
+    return SymbolExpr{*tree.self};
+  }
   Need(!IsArrowCallable(tree.callable));
   if (std::holds_alternative<ReceiverEntry>(*entry)) {
     Need(tree.callable != CallableKind::kDerivedConstructor);
@@ -150,7 +155,7 @@ class ParameterTreeBuilder {
       if (values[v->value]) return *values[v->value];
       if (!formals[v->value]) {
         const auto& graph = source->Input();
-        Need(ParameterReceiverInput(graph.values[v->value]));
+        Need(ParameterReceiverInput(graph.values[v->value]) || source->Certificate().callable_entry == *v);
         return Add(ParameterEntryRead(tree, graph, *v), origin);
       }
       Need(*formals[v->value] < tree.parameters.size());
@@ -657,7 +662,7 @@ static void VerifyParameterExpressionTree(const FunctionTree& tree, TreeCheckBud
       Need(symbol && symbol->symbol == tree.parameters[ordinal].symbol);
       continue;
     }
-    if (ParameterReceiverInput(g.values[id->value])) {
+    if (ParameterReceiverInput(g.values[id->value]) || c.callable_entry == *id) {
       CheckParameterEntryRead(tree, g, *id, syntax);
       continue;
     }
@@ -685,7 +690,7 @@ static void VerifyParameterExpressionTree(const FunctionTree& tree, TreeCheckBud
       Need(op.use_count == 1);
       const auto& input = g.uses[op.first_use.value].operand;
       if (const auto* v = std::get_if<ValueId>(&input)) {
-        if (ParameterReceiverInput(g.values[v->value])) {
+        if (ParameterReceiverInput(g.values[v->value]) || c.callable_entry == *v) {
           CheckParameterEntryRead(tree, g, *v, syntax);
         } else {
           Need(formals[v->value] && *formals[v->value] < task.parameter);

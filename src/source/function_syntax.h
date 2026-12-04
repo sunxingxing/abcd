@@ -56,6 +56,7 @@ struct FunctionSyntax {
   std::optional<SendableDirective> sendable;
   analysis::ModuleDomain module_domain = analysis::ModuleDomain::kOrdinary;
   std::optional<abc::EntityOffset> script_record;
+  bool signature_uses_self = false;
 };
 }  // namespace abcd::source
 #endif

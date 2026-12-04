@@ -607,6 +607,7 @@ std::variant<DefaultBody, DefaultBodyError> DefaultBody::BuildExpressions(
     input->certificate.cfg_revision = cert.cfg_revision;
     input->certificate.formals = cert.formals;
     input->certificate.length = cert.length;
+    input->certificate.callable_entry = cert.callable_entry;
     const auto clone = [&](auto& to, const auto& from) {
       q.Array(to, from.size());
       std::copy(from.begin(), from.end(), to.begin());

@@ -234,6 +234,8 @@ class FamilyTrees {
       const ModuleAliases* aliases = phase ? phase->Phases().Modules() : nullptr;
       const auto* expression_defaults =
           function.Defaults() ? function.Defaults()->Expressions() : nullptr;
+      if (expression_defaults)
+        syntax.syntax.signature_uses_self = expression_defaults->Evidence().callable_entry.has_value();
       if (aliases || expression_defaults ||
           (!phase &&
            (!function.Normal().values.modules.pairs.empty() ||

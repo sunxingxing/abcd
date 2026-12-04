@@ -195,6 +195,12 @@ void Mutations() {
   };
   {
     auto x = c;
+    x.callable_entry = *p.formals[0].entry;
+    Check(std::get<ParameterExpressionFailure>(VerifyParameterExpressions(g, p, x)).kind ==
+        ParameterExpressionError::kScope);
+  }
+  {
+    auto x = c;
     x.events.pop_back();
     reject(g, x);
   }

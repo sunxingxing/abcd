@@ -108,6 +108,7 @@ struct Check {
   std::optional<CellPlan> cells;
   std::vector<std::optional<std::uint32_t>> cell_defaults;
   std::vector<std::uint32_t> region_order;
+  std::optional<ValueId> self;
   bool EntryOperation(OpId id) {
     if (region_order.empty() || id.value >= g.ops.size()) return false;
     const auto block = g.ops[id.value].block;
@@ -182,7 +183,8 @@ struct Check {
   }
   ParameterExpressionCost Run(std::vector<std::optional<ValueId>>* cell_reads = nullptr,
                               std::vector<ParameterObjectField>* object_fields = nullptr,
-                              ParameterObjectPlacement objects = ParameterObjectPlacement::kSignature) {
+                              ParameterObjectPlacement objects = ParameterObjectPlacement::kSignature,
+                              std::optional<ValueId>* callable_entry = nullptr) {
     Need(g.phases.empty(), E::kControl);
     Need(parameters.revision == g.revision &&
              parameters.cfg_revision == g.cfg_revision &&
@@ -610,6 +612,11 @@ struct Check {
         // The captured-formal signature has to initialize its private cells.
         // Keep the established arity-marker route for register-only defaults.
         if (has_cell_defaults && ParameterReceiverInput(g.values[v->value])) continue;
+        if (has_cell_defaults && ParameterCallableInput(g.values[v->value])) {
+          Need(!self || self == *v, E::kScope);
+          self = *v;
+          continue;
+        }
         std::optional<std::uint32_t> p;
         if (const auto* entry =
                 std::get_if<EntryDefinition>(&g.values[v->value].origin))
@@ -814,6 +821,8 @@ struct Check {
            E::kCatchState);
     }
     if (object_fields) *object_fields = std::move(fields);
+    if (callable_entry) *callable_entry = self;
+    else Need(c.callable_entry == self, E::kScope);
     return {q.Bytes(), q.Work()};
   }
 };
@@ -903,7 +912,7 @@ ParameterExpressionProof::Build(const ValueProgram& g,
     }
 
     const auto cost = Check{g, parameters, p.evidence_, TreeCheckBudget{q.Remaining()}}
-        .Run(&p.evidence_.cell_reads, &p.evidence_.object_fields, objects);
+        .Run(&p.evidence_.cell_reads, &p.evidence_.object_fields, objects, &p.evidence_.callable_entry);
     q.Admit(cost.allocated_bytes, 1);
     q.Step(cost.work);
     p.cost_ = {q.Bytes(), q.Work()};

@@ -128,6 +128,39 @@ function observe(mod, name, provided, value, fault) {
   }
 }
 
+function observeCallableDefault(make, args, mode) {
+  const events = [];
+  const callback = make();
+  const other = make();
+  const receiver = {audioDevice: 'wrong receiver'};
+  const failure = new RangeError('default getter');
+  const property = {
+    get() {
+      assert.equal(this, callback);
+      events.push('default');
+      if (mode === 'throw') throw failure;
+      return receiver;
+    },
+  };
+  if (mode === 'inherited') {
+    Object.setPrototypeOf(callback, Object.create(Function.prototype, {audioDevice: property}));
+  } else if (mode !== 'absent') {
+    Object.defineProperty(callback, 'audioDevice', property);
+  }
+  assert.notEqual(callback, other);
+  assert.equal(other()(), undefined);
+  const result = {name: callback.name, length: callback.length, events};
+  assert.throws(() => Reflect.construct(callback, [0]), TypeError);
+  try {
+    const captured = Reflect.apply(callback, receiver, args)();
+    result.value = captured === receiver ? 'getter result' : captured;
+  } catch (error) {
+    assert.equal(error, failure);
+    result.threw = true;
+  }
+  return result;
+}
+
 const scratch = mkdtempSync(join(tmpdir(), 'abcd-captured-parameter-expressions-'));
 try {
   let compared = 0;
@@ -297,6 +330,43 @@ try {
     assert.equal(actual.take().method(), 3);
     assert.notEqual(actual.take().method, actual.take().method);
   }
+  // These SDK arrow defaults load the callable entry, whereas the method
+  // variants above load the receiver. The oracle spells the bytecode's entry
+  // identity explicitly so a reconstruction using lexical/dynamic this fails.
+  const callableCases = [
+    ['returned-arrow', 'export function make() { return (value = this.audioDevice) => () => value; }',
+      mod => mod.make, ''],
+    ['instance-field', 'export class Widget { callback = (value = this.audioDevice) => () => value; }',
+      mod => () => new mod.Widget().callback, 'callback'],
+  ];
+  let callableChecks = 0;
+  for (const [name, source, factory, callableName] of callableCases) {
+    const input = join(scratch, `${name}.js`);
+    writeFileSync(input, source);
+    const expected = () => {
+      const fn = {[callableName]: (value = fn.audioDevice) => () => value}[callableName];
+      return fn;
+    };
+    for (const api of [18, 24]) for (const level of [0, 2]) {
+      const output = join(scratch, `${name}-API${api}-O${level}`);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--extension=js', '--module', '--merge-abc', `--target-api-version=${api}`,
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--debug-artifacts', '--workers', '8']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${name}/API${api}/O${level}: ${JSON.stringify(record?.source_failure)}`);
+      const actual = await import(pathToFileURL(join(output, record.source)));
+      for (const args of [[], [undefined], [null], [0]]) {
+        for (const mode of ['absent', 'own', 'inherited', 'throw']) {
+          assert.deepEqual(observeCallableDefault(factory(actual), args, mode),
+            observeCallableDefault(expected, args, mode), `${name}/API${api}/O${level}/${mode}`);
+          ++callableChecks;
+        }
+      }
+    }
+  }
+  console.log(JSON.stringify({callableChecks}));
   console.log(JSON.stringify({objectChecks}));
   console.log(JSON.stringify({derivedChecks}));
   console.log(JSON.stringify({compared}));

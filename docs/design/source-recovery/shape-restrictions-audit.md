@@ -1,5 +1,28 @@
 # 按用户要求进行的恢复条件审计
 
+## 捕获参数的默认值读取调用函数（2026-12-05）
+
+1. `AudioDeviceManager` 在缺省分支以帧的 function 槽为 `audioDevice`
+   的基值。旧单元证明把无法识别的生产者交给外部捕获检查，通用表达式证明
+   又没有为函数入口建立作用域。SDK O0/O2 生成的返回箭头、构造器赋值、
+   类字段和方法内箭头都复现该拒绝。普通函数使用自己的接收者，通过旧版。
+   [最小复现与 SDK 反汇编](../../../artifacts/decompile/main-audio-default-compiled-release/)
+2. 端到端覆盖纯箭头和类字段、缺省与显式 `undefined`、显式 `null` 或零、
+   自有或继承 getter、getter 抛错、不同调用接收者、独立创建和不可构造。
+   真实方法还对照解绑调用、换掉原对象属性及服务成功、同步抛错和 Promise
+   拒绝。签名自身读取与无缺省表达式的普通函数体绑定继续走各自的验证边界。
+   [编译与行为用例](../../../tests/integration/captured_parameter_expressions.mjs) ·
+   [实包行为](../../../artifacts/decompile/main-audio-device-verified/behavior.log)
+3. 只接受捕获参数的签名证明已拥有的缺省表达式中的、具有语言值域且唯一的
+   `CallableEntry`。参数、接收者和未知输入不得替代它。伪造入口的证书在
+   独立复验中拒绝。作用域、条件执行、事件顺序、使用闭合及异常出口仍验证。
+   [证书反例](../../../tests/unit/source/parameter_expression_test.cc)
+4. 通用 `ParameterExpressionProof` 在已有使用遍历中记录入口，构树复用
+   同一个自身符号和已有的保名包装，ABI 校验核对原入口与签名引用。
+   无图、索引或求解新增。保留仅寄存器默认值与分相路线的既有准入边界，
+   未扩大到由显式 `ldfunction` 产生的签名内部值。
+   [定向结果及已有输出比对](../../../artifacts/decompile/main-audio-device-verified/summary.json)
+
 ## 类初始化器的原始创建位置（2026-12-05）
 
 1. `DevicePreferences` 的索引记录静态初始化器创建在 PC 525。前面的数组

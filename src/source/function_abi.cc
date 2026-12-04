@@ -56,6 +56,8 @@ class AbiBuilder {
       TreeCheckBudget q(remaining_);
       VerifyParameterExpressionTree(tree_, q);
       remaining_ = q.Remaining();
+      if (tree_.parameter_expressions->Certificate().callable_entry)
+        Entry(analysis::CallableEntry{});
     }
     switch (tree_.invocation) {
       case InvocationForm::kDeclared: break;
@@ -213,8 +215,12 @@ class AbiBuilder {
     }
     for (std::size_t i = 0; i < tree_.expressions.size(); ++i) {
       Step();
-      if (!signature.empty() && signature[i]) continue;
       const auto& expression = tree_.expressions[i];
+      if (!signature.empty() && signature[i]) {
+        const auto* symbol = std::get_if<SymbolExpr>(&expression.expression);
+        if (symbol && tree_.self == symbol->symbol) Symbol(symbol->symbol, false);
+        continue;
+      }
       if (IsArrowCallable(tree_.callable) && std::holds_alternative<ThisExpr>(expression.expression)) {
         Require(std::get<ThisExpr>(expression.expression).owner == tree_.owner &&
             expression.origin.value < tree_.origins.size(), Error::kReceiver);
