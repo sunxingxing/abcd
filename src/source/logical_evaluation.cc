@@ -358,7 +358,7 @@ bool PrivateObjectUse(const ValueProgram& graph, const SelectionIndex& index,
   return (index.fields[owner.value] == allocation && id == graph.ops[owner.value].first_use) ||
       IsPrivateMemberReceiverUse(member_owners, owner, allocation, graph.uses[id.value].role);
 }
-std::optional<UseId> ObjectConsumer(const ValueProgram& graph, const ObjectInit& object,
+std::optional<UseId> ObjectConsumer(const ValueProgram& graph, const EvaluationPlan& plan, const ObjectInit& object,
     const LiteralPlan& literals, const SelectionIndex& index, const CanonicalUses& uses,
     std::span<const std::optional<OpId>> member_owners, TreeCheckBudget& budget) {
   if (!object.count) return {};
@@ -370,6 +370,9 @@ std::optional<UseId> ObjectConsumer(const ValueProgram& graph, const ObjectInit&
     if (use.life != ValueLife::kLive) continue;
     const auto* owner = std::get_if<OpId>(&use.owner);
     if (owner && PrivateObjectUse(graph, index, member_owners, object.allocation, *at, *owner)) continue;
+    // The member lookup owns the aggregate's evaluation. Its matching VM
+    // receiver belongs to the same source occurrence; other uses still escape.
+    if (IsMemberReceiver(graph, plan, use)) continue;
     if (external) return {};
     if (!owner) {
       const auto* phi=std::get_if<ValueId>(&use.owner);
@@ -527,7 +530,7 @@ void IndexObjectGroups(const ValueProgram& graph, const EvaluationPlan& plan,
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     budget.Step(); if (!index.objects[i]) continue;
     const auto& object = plan.literals->objects[*index.objects[i]];
-    const auto use = ObjectConsumer(graph, object, *plan.literals, index, uses, member_owners, budget);
+    const auto use = ObjectConsumer(graph, plan, object, *plan.literals, index, uses, member_owners, budget);
     index.object_consumers[i] = use; index.object_roots[i] = object.allocation;
     if (use) {
       const auto& occurrence = graph.uses[use->value]; const auto* owner = std::get_if<OpId>(&occurrence.owner);
