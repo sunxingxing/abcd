@@ -23,24 +23,67 @@ ExceptionNodeId Commit(std::size_t instruction) {
 SemanticFailure Resource() { return {SemanticError::kResourceLimit, {}}; }
 enum class FlowUse { kSource, kCapture };
 
+struct CoroutineObservation {
+  std::uint8_t register_reads;
+  bool reads_accumulator;
+  bool defines_accumulator;
+  SemanticEffects effects;
+};
+
+// These VM operations have no source equivalent. Register effects come from
+// the pinned ISA and the interpreter handlers, including the distinction
+// between the accumulator returned to the caller and the saved frame.
+std::optional<CoroutineObservation> InternalCoroutine(abc::Opcode opcode) {
+  using abc::Opcode;
+  using enum LanguageEffect;
+  constexpr auto settlement = kHeapWrite | kUserCode | kAllocation;
+  switch (opcode) {
+    case Opcode::kCREATEGENERATOROBJ_V8:
+    case Opcode::kCREATEASYNCGENERATOROBJ_V8:
+      return CoroutineObservation{1, false, true,
+          {{}, kAllocation, kNone, ExceptionalCompletion::kMayThrow}};
+    case Opcode::kASYNCGENERATORRESOLVE_V8_V8_V8:
+      // SaveFrameToContext precedes the settlement and its result. The
+      // continuation accumulator is deliberately opaque: the C interpreter
+      // saves the frame accumulator, not its current local accumulator.
+      return CoroutineObservation{3, false, true,
+          {{}, settlement | kSuspension, settlement, ExceptionalCompletion::kMayThrow}};
+    case Opcode::kASYNCGENERATORREJECT_V8:
+      return CoroutineObservation{1, true, true,
+          {{}, settlement, settlement, ExceptionalCompletion::kMayThrow}};
+    case Opcode::kDEPRECATED_ASYNCGENERATORREJECT_PREF_V8_V8:
+      return CoroutineObservation{2, false, true,
+          {{}, settlement, settlement, ExceptionalCompletion::kMayThrow}};
+    case Opcode::kSETGENERATORSTATE_IMM8:
+      // The handler preserves acc. RuntimeSetGeneratorState mutates the
+      // object and does not call out or execute an exception dispatch.
+      return CoroutineObservation{0, true, false, {{}, kHeapWrite}};
+    default:
+      return {};
+  }
+}
+
 std::optional<SemanticInstruction> ObserveCoroutine(
     const abc::BodyInstruction& site, std::uint64_t frame_size) {
-  if (site.decoded.opcode == abc::Opcode::kCREATEGENERATOROBJ_V8) {
-    // The pinned synchronous allocator reads the explicit function and
-    // commits a fresh object to acc. Observe it without publishing source IR.
+  if (auto observed = InternalCoroutine(site.decoded.opcode)) {
     const auto accesses = abc::GetRegisterAccesses(site.decoded, frame_size);
     const auto* known = std::get_if<abc::RegisterAccesses>(&accesses);
-    if (!known || known->count != 1 || known->windows[0].count != 1 ||
-        known->windows[0].access != abc::OperandAccess::kRead ||
-        known->accumulator_read || !known->accumulator_write) return {};
-    RegisterEffect registers;
-    registers.reads[0] = known->windows[0].first;
-    registers.read_count = 1;
-    registers.write = Accumulator{};
-    SemanticEffects effects{registers};
-    effects.exceptional = ExceptionalCompletion::kMayThrow;
-    effects.normal = LanguageEffect::kAllocation;
-    return SemanticInstruction{site.offset, NoOperation{}, effects};
+    if (!known || known->count != observed->register_reads ||
+        known->accumulator_read != observed->reads_accumulator ||
+        known->accumulator_write != observed->defines_accumulator) return {};
+    auto& registers = observed->effects.normal_registers;
+    for (std::size_t i = 0; i < known->count; ++i) {
+      const auto& window = known->windows[i];
+      if (window.count != 1 || window.access != abc::OperandAccess::kRead) return {};
+      registers.reads[registers.read_count++] = window.first;
+    }
+    // Keep a possible saved-accumulator dependency live even when the
+    // continuation's accumulator has no portable SSA identity.
+    if (known->accumulator_read ||
+        site.decoded.opcode == abc::Opcode::kASYNCGENERATORRESOLVE_V8_V8_V8)
+      registers.reads[registers.read_count++] = Accumulator{};
+    if (known->accumulator_write) registers.write = Accumulator{};
+    return SemanticInstruction{site.offset, NoOperation{}, observed->effects};
   }
   const auto coroutine = LiftCoroutineInstruction(site.decoded, frame_size);
   if (std::holds_alternative<CoroutineError>(coroutine)) return {};
