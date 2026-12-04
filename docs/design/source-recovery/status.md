@@ -30,7 +30,7 @@
   排除可观察的读取、异常和新对象身份，求值验证独立复核重复拼写，重试仍须在同一张
   值图上证实原成员引用、控制与异常顺序。没有新索引、构图或重试入口。
   [适用边界](shape-restrictions-audit.md)
-- 相对 `0bdc2c925`，8 worker 单条导出由拒绝转完整，277,631 字节的 ArkTS
+- 相对 `0bdc2c925`，指定 `--workers 8` 单条导出由拒绝转完整，277,631 字节的 ArkTS
   原文通过 SDK O0/O2 回编。最小用例 480 次 Node 对照覆盖普通实参与对象字段、
   短路与多次读取、成员 getter、接收者、异常身份，以及不能重复求值的下标 getter。
   同类长短路 O2 旧版拒绝，候选完整。长短路 O0 仍拒绝，短选择两档均完整。
@@ -38,6 +38,14 @@
   大包扫描与应用运行待恢复验证。
   [定向对照](../../../artifacts/decompile/main-contacts-dao-final/review.json) ·
   [编译用例](../../../tests/integration/phase_argument_immediate.mjs)
+
+- 下一条 `2103311/ContactsThreadDao.ets` 的方法 `2104215` 在原 PC 3159
+  遗留四个 `next()` 异常边的赋值。诊断确认 `PlanStepStages` 遇到正常结果暂存
+  就跳过整个迭代步骤规划。仅在诊断构建中越过该门槛，已有循环入口与回边证明接管
+  八个需求，首个未归属赋值移至原 PC 4302 的关闭后重抛。两处都须核对正常结果、
+  循环步骤和关闭路径对同一 `catch` 槽的写入。当前主线仍保留拒绝。
+  [主线复现](../../../artifacts/decompile/main-contacts-dao-next-step-census/trace.log) ·
+  [诊断构建](../../../artifacts/decompile/main-contacts-dao-next-step-probe/result/manifest.json)
 
 ## 仓内动态 ABC `3c6b0f57` · 异常暂存沿用已读绑定值（2026-12-04）
 
