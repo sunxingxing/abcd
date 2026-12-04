@@ -67,6 +67,32 @@
    交汇与执行区间，独立重放使用相同消费者普查。条件适配取决于真实引用，
    等价别名或改变字面量类型可直接复用该机制。
 
+## 2026-12-04 关闭守卫的原始边和纯转送
+
+1. **共因。** `CallRingToneDownload.ets` 原 PC 7454 的 Catch 输入取自上游
+   Phi；其中一个操作数的全局真值未知，但它经真实关闭守卫的真边进入
+   Phi。旧 `ProveClosedThrowEntries` 只缓存全局布尔值，忽略该入边约束，
+   导致原始关闭边界和完成端口错误地需要再执行关闭。
+   [原始 Catch 与关闭守卫](../../../artifacts/decompile/worker-package37-5e088-ringtone-guard/target.log)。
+2. **近邻。** `close_entries_test` 用实际分相流和 SSA 比较同一混合 Phi
+   的直接真边、等价拆边、长纯副本和独立入边，并检查途中存回 false、
+   可抛调用进入 Catch 以及回到同一静态 Phi 后重新选择 false。编译的
+   O0/O2 `retained-cleanup` 保留两种异常入口的原始 `closed_guard` 义务。
+   其他编译变体未命中新证明。已确认独立的 `return-and-break-O0` 和
+   实际记录共有后续的循环归属阻塞。
+   [阶段回归](../../../artifacts/decompile/worker-package37-2d02-ringtone-edge-regression/edge.log) ·
+   [独立编译近邻](../../../artifacts/decompile/worker-package37-5e088-ringtone-sources/)。
+3. **适用条件。** 原边必须是同一迭代器已验证的关闭守卫真边，并匹配其实际
+   SSA 输入。等价前驱可以经过具唯一原始入口的无副作用、不可抛传送，且
+   途中不能重新执行该 SSA 定义。额外入边、异常和循环迭代必须继续用其
+   自己的证明。`CloseGuardEdges` 保留副本在同一次传送中的次序，避免把
+   尚未执行的副本用于更早的边。正常关闭和异常去向照旧独立重放。
+4. **所有者。** `Derivation` 在同一次关闭入口证明中借用现有前驱表、
+   分相值路径和不可抛传送查询。稀疏证明只保存候选边及其纯副本。
+   每条传送最多匹配同一个入口，查询只读现有 SSA/Phi 及稀疏索引，
+   无新增图、拓扑解算或 EdgeDominance 查询。`CompletionPorts`、保护
+   范围和独立重放继续消费 `DerivedCloseEntry::closed_guard`。
+
 ## 2026-12-04 关闭异常续接中的已关闭证明
 
 1. **共因。** 外层 Return-close 抛出后，原始下一条关闭端口属于已经关闭的

@@ -1,5 +1,6 @@
 #include "close_entries.h"
 
+#include "close_guard_edges.h"
 #include "loop_forest.h"
 #include "protocol_performance.h"
 #include "../analysis/idf_scratch.h"
@@ -1412,6 +1413,38 @@ class Derivation {
     }
     if (demanded.empty()) return;
     const auto reachable = BooleanReachability();
+    CloseGuardEdges guard_edges([&] { q_.Step(); }, &q_.memory);
+    const auto write = [&](ExceptionNodeId node) { return Write(node); };
+    const auto pure_copy = [&](SsaValueId value) {
+      // Dependencies resets the root at every non-copy, potentially
+      // throwing copy or observable operation. Borrow the exact input.
+      return deps_[value.value].copy_root != value ? copy_[value.value] : std::nullopt;
+    };
+    for (const auto& close : entries.closes) {
+      q_.Step();
+      if (!demanded[close.protocol.value]) continue;
+      const auto read = g_.phases[g_.ops[close.read.value].block.value].input;
+      const auto& guard = guards_[read.value];
+      q_.Require(guard && guard->predicate == close.predicate, CloseEntryError::kGuard, read);
+      if (!guard->storage) continue;
+      const auto reads = Reads(guard->first);
+      q_.Require(reads.size() == 1, CloseEntryError::kGuard, guard->first);
+      const auto value = reads.front().value;
+      if (deps_[value.value].boolean.has_value()) continue;
+      // State() proved this exact SSA value Boolean and GuardFor() matched
+      // its true arm to the original bypass. Preserve that edge even where
+      // its target has other incoming paths to the same Phi.
+      const auto edge = close.guard_bypass;
+      if (!(reachable[edge.source.value].arcs & (std::uint8_t{1} << edge.successor))) continue;
+      const auto* phi = std::get_if<PhiValue>(&in_.ssa.Values()[value.value].origin);
+      q_.Require(guard_edges.Record(in_.flow, pred_offsets_, edge, value,
+          phi ? std::optional{ExceptionNodeId{phi->block.value}} : std::nullopt, write, pure_copy),
+          CloseEntryError::kGuard, edge.source);
+    }
+    const auto known_true = [&](SsaValueId value, CompletionEdge edge) {
+      if (deps_[value.value].boolean.has_value()) return *deps_[value.value].boolean;
+      return guard_edges.ProvesTrue(value, edge);
+    };
     enum class Truth : std::uint8_t { kUnseen, kVisiting, kUnproved, kTrue };
     struct Frame {
       SsaValueId value;
@@ -1453,6 +1486,7 @@ class Derivation {
         if (incoming && !(reachable[incoming->source.value].arcs & (std::uint8_t{1} << incoming->successor)))
           continue;
         frame.reached = true;
+        if (incoming && known_true(arm.value, {{incoming->source.value}, incoming->successor})) continue;
         frame.waiting = deps_[arm.value.value].copy_root;
         start(*frame.waiting);
       }
@@ -1478,7 +1512,7 @@ class Derivation {
         if (!entry.catcher) continue;
         const auto value = phi && phi->block.value == entry.catcher->value ?
             FindIncomingValue(root, entry.entry.edge) : std::optional{root};
-        entry.closed_guard = value && prove(*value);
+        entry.closed_guard = value && (prove(*value) || known_true(*value, entry.entry.edge));
       }
     }
   }
