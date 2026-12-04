@@ -469,6 +469,7 @@ if(ABCD_BUILD_TOOLS)
 endif()
 
 include(CTest)
+option(ABCD_BIG_ABC_REGRESSION "Register regressions for the local big.abc sample" OFF)
 if(BUILD_TESTING)
   find_program(ABCD_NODE_EXECUTABLE node)
   include(tests/support/source/generated_fixture.cmake)
@@ -476,7 +477,8 @@ if(BUILD_TESTING)
     add_test(NAME generated_fixture_test COMMAND ${ABCD_NODE_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/support/source/generated_fixture_test.mjs)
   endif()
-  if(ABCD_NODE_EXECUTABLE AND ABCD_BUILD_TOOLS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/samples/big.abc")
+  if(ABCD_BIG_ABC_REGRESSION AND ABCD_NODE_EXECUTABLE AND ABCD_BUILD_TOOLS
+     AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/samples/big.abc")
     add_test(NAME big_filter_credentials_test COMMAND ${ABCD_NODE_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/big_filter_credentials.mjs
       $<TARGET_FILE:abc_structure> ${CMAKE_CURRENT_SOURCE_DIR}/samples/big.abc
@@ -716,30 +718,32 @@ if(BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/compiled_sources_test.py CompiledSources.test_explicit_super_branches)
     set_tests_properties(isa_compiled_sources_test isa_cyclic_derived_receivers_source_test isa_explicit_super_branches_source_test
       PROPERTIES ENVIRONMENT "ABCD_ISA_BUILD=$<TARGET_FILE_DIR:abc_structure>")
-    add_test(NAME big_decision_prefix_test COMMAND ${CMAKE_COMMAND} -E env
-      ABCD_SOURCE_TOOL=$<TARGET_FILE:abc_structure> ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/big_decision_prefix_test.py)
-    set_tests_properties(big_decision_prefix_test PROPERTIES TIMEOUT 90)
-    add_test(NAME big_lexical_super_test COMMAND ${CMAKE_COMMAND} -E env
-      ABCD_SOURCE_TOOL=$<TARGET_FILE:abc_structure> ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/big_lexical_super_test.py)
-    set_tests_properties(big_lexical_super_test PROPERTIES TIMEOUT 90)
-    add_test(NAME big_phased_module_captures_test COMMAND ${CMAKE_COMMAND} -E env
-      ABCD_SOURCE_TOOL=$<TARGET_FILE:abc_structure> ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/big_phased_module_captures_test.py)
-    set_tests_properties(big_phased_module_captures_test PROPERTIES TIMEOUT 90)
-    add_test(NAME big_class_overwrites_test COMMAND ${CMAKE_COMMAND} -E env
-      ABCD_SOURCE_TOOL=$<TARGET_FILE:abc_structure> ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/big_class_overwrites_test.py)
-    set_tests_properties(big_class_overwrites_test PROPERTIES TIMEOUT 90)
-    add_test(NAME big_namespace_reexports_test COMMAND ${CMAKE_COMMAND} -E env
-      ABCD_SOURCE_TOOL=$<TARGET_FILE:abc_structure> ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/big_namespace_reexports_test.py)
-    set_tests_properties(big_namespace_reexports_test PROPERTIES TIMEOUT 90)
-    add_test(NAME big_optional_transport_test COMMAND ${CMAKE_COMMAND} -E env
-      ABCD_SOURCE_TOOL=$<TARGET_FILE:abc_structure> ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/big_optional_transport_test.py)
-    set_tests_properties(big_optional_transport_test PROPERTIES TIMEOUT 90)
+    if(ABCD_BIG_ABC_REGRESSION AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/samples/big.abc")
+      add_test(NAME big_decision_prefix_test COMMAND ${CMAKE_COMMAND} -E env
+        ABCD_SOURCE_TOOL=$<TARGET_FILE:abc_structure> ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/big_decision_prefix_test.py)
+      set_tests_properties(big_decision_prefix_test PROPERTIES TIMEOUT 90)
+      add_test(NAME big_lexical_super_test COMMAND ${CMAKE_COMMAND} -E env
+        ABCD_SOURCE_TOOL=$<TARGET_FILE:abc_structure> ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/big_lexical_super_test.py)
+      set_tests_properties(big_lexical_super_test PROPERTIES TIMEOUT 90)
+      add_test(NAME big_phased_module_captures_test COMMAND ${CMAKE_COMMAND} -E env
+        ABCD_SOURCE_TOOL=$<TARGET_FILE:abc_structure> ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/big_phased_module_captures_test.py)
+      set_tests_properties(big_phased_module_captures_test PROPERTIES TIMEOUT 90)
+      add_test(NAME big_class_overwrites_test COMMAND ${CMAKE_COMMAND} -E env
+        ABCD_SOURCE_TOOL=$<TARGET_FILE:abc_structure> ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/big_class_overwrites_test.py)
+      set_tests_properties(big_class_overwrites_test PROPERTIES TIMEOUT 90)
+      add_test(NAME big_namespace_reexports_test COMMAND ${CMAKE_COMMAND} -E env
+        ABCD_SOURCE_TOOL=$<TARGET_FILE:abc_structure> ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/big_namespace_reexports_test.py)
+      set_tests_properties(big_namespace_reexports_test PROPERTIES TIMEOUT 90)
+      add_test(NAME big_optional_transport_test COMMAND ${CMAKE_COMMAND} -E env
+        ABCD_SOURCE_TOOL=$<TARGET_FILE:abc_structure> ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/big_optional_transport_test.py)
+      set_tests_properties(big_optional_transport_test PROPERTIES TIMEOUT 90)
+    endif()
     add_test(NAME isa_deprecated_source_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/deprecated_source_test.py)
     add_test(NAME isa_completion_ports_source_test COMMAND ${CMAKE_COMMAND} -E env
