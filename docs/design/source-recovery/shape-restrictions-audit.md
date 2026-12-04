@@ -11371,3 +11371,28 @@ TDZ 行为或 marker 在下一次浅帧异常前已经复位。真实样例及
    are unchanged in the matched package.
    [Regressions](../../../artifacts/decompile/worker-package37-closed-return-ctest/ctest.log) ·
    [Package comparison](../../../artifacts/decompile/worker-package37-closed-return-whole/compare.json).
+
+### Original actions for hosted iterator operations (2026-12-04)
+
+1. **Shared obligation.** An original throwing operation covered by a Catch
+   save needs the Before and exceptional destination of its checked source
+   expression. The hosted acquire and object check already checked operands
+   but omitted action publication. Two O2 cases and the original sample
+   stopped on the missing acquire action before comparing dominance.
+2. **Nearby uses.** The same action correspondence applies to acquisition
+   with a result and result-free object checking. A hosted receiver call
+   already publishes its action through ordinary invocation verification.
+   Tests vary the primitive, operand, destination scope and presence of
+   the embedding's immutable capabilities.
+3. **Prerequisites and counterexamples.** The original opcode's normalized
+   operation, supported iterator mode, host operation kind and verified
+   operand must all match. An unrelated property read, saved expression
+   wrapper or capability of the wrong kind cannot supply this action.
+   The Catch verifier still checks the original edge, handler and save.
+4. **Owner and consumers.** `TreeOperands` publishes the same intrinsic
+   action evidence as for other checked expressions. `RecoveryFlow` and
+   Catch staging consume it through the existing maps. The explicit-mode
+   probe reuses the original graph and uses scoped capability bindings.
+   It does not change default iterator selection.
+   [Publication probe](../../../artifacts/decompile/worker-package37-effectful-hosted-event-post-fix/) ·
+   [First rejected obligations](../../../artifacts/decompile/worker-package37-effectful-hosted-catch-stage-trace/).
