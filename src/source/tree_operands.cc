@@ -1785,29 +1785,33 @@ class OperandCheck {
     for (std::size_t i = 0; i < flow_.copies.size(); ++i) {
       budget_.Step();
       const auto& copies = flow_.copies[i];
-      if (const auto* edge = std::get_if<analysis::EdgeId>(&copies.incoming);
-          edge && ((!flow_.enumeration_copy_placements.empty() &&
+      const auto* edge = std::get_if<analysis::EdgeId>(&copies.incoming);
+      const bool suppressed = edge && ((!flow_.enumeration_copy_placements.empty() &&
               flow_.enumeration_copy_placements[edge->value] != ForInCopyPlacement::kOriginal) ||
-              (original_.iterations && original_.iterations->view.exit_copies.Suppresses(*edge)))) {
+              (original_.iterations && original_.iterations->view.exit_copies.Suppresses(*edge)));
+      if (suppressed) {
         RequireMeaning(!copies.selected && !copies.embedded_stage && !copies.stage_group &&
             copies.expressions.empty() && copies.temporaries.empty(), Error::kOperand);
-        continue;
+        if (!flow_.result_stages) continue;
       }
-      if (evaluation_.exceptions &&
-          std::holds_alternative<ThrowCopies>(evaluation_.exceptions->placements[i])) {
+      const auto* stage = evaluation_.exceptions ?
+          std::get_if<ThrowCopies>(&evaluation_.exceptions->placements[i]) : nullptr;
+      if (stage) {
         const auto& bundle = evaluation_.phis->bundles[i];
         std::size_t prefix_count = 0;
+        // Native iteration can replace the physical prefixes for some slots
+        // of this edge. Result saves still owe a reaching write at this throw.
         for (std::size_t c = bundle.first; c < std::size_t(bundle.first) + bundle.count; ++c) {
           budget_.Step();
           if (result_copy(c)) {
             const auto id = *flow_.result_stages->copies[c];
             const auto& write = flow_.result_stages->writes[id.value];
-            const auto& stage = std::get<ThrowCopies>(evaluation_.exceptions->placements[i]);
             RequireMeaning(flow_.expressions[write.producer.value].has_value(), Error::kOperand);
             original_.exception_stages[covered++] = {flow_.result_assignments[id.value],
-                *flow_.expressions[write.producer.value], write.producer, stage.operation, stage.edge, stage.handler};
-          } else prefix_count += !ProtocolConsumedCopy(*evaluation_.exceptions, *evaluation_.phis, c);
+                *flow_.expressions[write.producer.value], write.producer, stage->operation, stage->edge, stage->handler};
+          } else if (!suppressed) prefix_count += !ProtocolConsumedCopy(*evaluation_.exceptions, *evaluation_.phis, c);
         }
+        if (suppressed) continue;
         if (!emission.bundles.empty() && emission.bundles[i]) {
           RequireMeaning(copies.stage_group == emission.bundles[i] && !copies.embedded_stage && copies.expressions.empty() && copies.temporaries.empty(), Error::kOperand);
           continue;
@@ -1827,14 +1831,14 @@ class OperandCheck {
             // A local prefix keeps its own original throw port. Publication
             // proves the same availability, reaching value and execution count
             // as a shared group; the expression wrapper is not that proof.
-            const auto& stage = std::get<ThrowCopies>(evaluation_.exceptions->placements[i]);
-            RequireMeaning(flow_.expressions[stage.operation.value].has_value(), Error::kOperand);
-            original_.exception_stages[covered++] = {root, *flow_.expressions[stage.operation.value],
-                stage.operation, stage.operation, stage.edge, stage.handler, copies.stage_after_operands};
+            RequireMeaning(flow_.expressions[stage->operation.value].has_value(), Error::kOperand);
+            original_.exception_stages[covered++] = {root, *flow_.expressions[stage->operation.value],
+                stage->operation, stage->operation, stage->edge, stage->handler, copies.stage_after_operands};
           }
         }
         continue;
       }
+      if (suppressed) continue;
       RequireMeaning(!copies.embedded_stage, Error::kOperand);
       const auto& schedule = evaluation_.phis->bundles[i].schedule;
       if (copies.selected) {

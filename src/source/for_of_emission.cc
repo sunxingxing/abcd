@@ -22,6 +22,10 @@ namespace abcd::source {
 namespace {
 using namespace analysis;
 using Error=ForOfIterationError;
+bool SavedByResult(const EvaluationPlan& evaluation, CatchSlotId slot) {
+  return evaluation.result_saved &&
+      evaluation.result_saved->stages.slots[slot.value] == ExceptionResultStageStatus::kProven;
+}
 struct Quota {
   detail::IdfScratch memory;std::uint64_t initial,left;
   ForOfIterationFailure witness{Error::kCorrespondence};
@@ -394,7 +398,7 @@ void IndexCloseStages(const ValueProgram& graph, const EvaluationPlan& evaluatio
     if (const auto* bundle = bundles[edge.value]) {
       for (std::size_t c = bundle->first; c < std::size_t(bundle->first) + bundle->count; ++c) {
         quota.Step();
-        if (const auto slot = exceptions.staging[c])
+        if (const auto slot = exceptions.staging[c]; slot && !SavedByResult(evaluation, *slot))
           pending.push_back({*slot, canonical(phis.copies[c].source)});
       }
     }
@@ -660,8 +664,7 @@ void PlaceCloseStages(const ValueProgram& graph, const EvaluationPlan& evaluatio
       if (member && member->role != ForOfRole::kAcquisition) {
         for (std::size_t i = bundle.first; i < std::size_t(bundle.first) + bundle.count; ++i) {
           quota.Step(); const auto slot = exceptions.staging[i];
-          if (slot && (!evaluation.result_saved ||
-              evaluation.result_saved->stages.slots[slot->value] != ExceptionResultStageStatus::kProven)) return;
+          if (slot && !SavedByResult(evaluation, *slot)) return;
         }
       }
     }
@@ -669,9 +672,13 @@ void PlaceCloseStages(const ValueProgram& graph, const EvaluationPlan& evaluatio
     bool needed = false, local_slots = true;
     for (std::size_t i = bundle.first; i < std::size_t(bundle.first) + bundle.count; ++i) {
       quota.Step(); const auto slot = exceptions.staging[i]; if (!slot) continue;
-      if (evaluation.result_saved &&
-          evaluation.result_saved->stages.slots[slot->value] == ExceptionResultStageStatus::kProven)
-        return; // The normal-Commit store retains its own coverage proof.
+      // A retained handler can read a normal-result save and a projected
+      // close save from the same original throw. Private handlers would
+      // lose the result slot's source binding during this projection.
+      if (SavedByResult(evaluation, *slot)) {
+        if (into_private) return;
+        continue;
+      }
       consumed[phis.inputs[i].value] = 1;
       needed = true;
       local_slots &= exceptions.slots[slot->value].block == edge.target;
@@ -996,10 +1003,7 @@ void IndexExitCopies(const ValueProgram& graph, const ForOfEvaluationInput& sour
     for (std::size_t i = copies.first; i < std::size_t(copies.first) + copies.count; ++i) {
       quota.Step();
       const auto slot = evaluation.exceptions->staging[i];
-      if (!slot) continue;
-      if (evaluation.result_saved &&
-          evaluation.result_saved->stages.slots[slot->value] == ExceptionResultStageStatus::kProven)
-        return false;
+      if (!slot || SavedByResult(evaluation, *slot)) continue;
       local_stage = true;
       if (refine && !*refine && !refine_this_bundle) {
         const auto source = ResolveEvaluationOperand(evaluation, phis.copies[i].source);
@@ -1483,7 +1487,7 @@ LoopStepStages PlanStepStages(const ValueProgram& graph, const EvaluationPlan& e
     ValueAvailability& availability, Quota& quota, std::pmr::vector<LoopStepSite>& sites,
     std::span<const std::optional<ForOfCloseStageSite>> close_sites, std::span<const EdgeId> replaced) {
   if (!evaluation.exceptions || !evaluation.phis ||
-      (evaluation.exception_emission.groups.empty() && sites.empty()) || evaluation.result_saved) return {};
+      (evaluation.exception_emission.groups.empty() && sites.empty())) return {};
   const auto& copies = *evaluation.phis;
   const auto& exceptions = *evaluation.exceptions;
   const auto& emission = evaluation.exception_emission;
@@ -1510,7 +1514,8 @@ LoopStepStages PlanStepStages(const ValueProgram& graph, const EvaluationPlan& e
     const auto& bundle = copies.bundles[b];
     for (std::uint32_t j = 0; j < bundle.count; ++j) {
       quota.Step(); const auto c = bundle.first + j;
-      const auto slot = exceptions.staging[c]; if (!slot) continue;
+      const auto slot = exceptions.staging[c];
+      if (!slot || SavedByResult(evaluation, *slot)) continue;
       const auto operand = canonical(copies.copies[c].source);
       const auto* value = std::get_if<ValueId>(&operand);
       if ((!emission.bundles.empty() && emission.bundles[b]) || view.exit_copies.Private(*slot) ||

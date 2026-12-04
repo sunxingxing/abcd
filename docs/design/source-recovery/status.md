@@ -17,6 +17,30 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `3c6b0f57` · 同一异常边上的正常结果与迭代暂存（2026-12-04）
+
+- `2103311/ContactsThreadDao.ets` 的方法 `2104215` 原先在 PC 3159 留下未归属的
+  `next()` 暂存。正常结果证明覆盖一个 `catch` 槽时，循环头及回边仍须为其他槽
+  保存迭代值。单独放开循环步骤规划后，PC 4302 的关闭后重抛暴露同一问题。
+  边 2230 同时读取正常提交保存的槽 0，以及仍需关闭规划的槽 1。
+  [原始拒绝](../../../artifacts/decompile/main-contacts-dao-next-step-census/trace.log) ·
+  [混合边探针](../../../artifacts/decompile/main-contacts-dao-next-exit-probe/trace.log)
+- `PlanStepStages`、`IndexCloseStages` 与 `PlaceCloseStages` 按已有的槽证明分配
+  实际写入。`TreeOperands` 在隐式迭代接管边上的局部写入后，仍把该边上每个正常
+  结果写入交给实际到达定义的独立验证。取消整方法、整边的冲突判据，保留私有
+  handler 及不同值版本的约束。沿用原图和现有暂存规划，无新图、路径索引或重试入口。
+  [适用条件](shape-restrictions-audit.md#normal-result-and-iterator-saves-on-one-exception-edge-2026-12-04)
+- 相对 `53c6e45af`，指定 `--workers 8` 的单条导出由拒绝转完整。92,967 字节的
+  ArkTS 原文通过 SDK O0/O2 回编。对象实参、数组实参和展开实参与单层或嵌套迭代
+  组合的 O0/O2 用例在旧版同类拒绝，候选全部恢复。336 次 Node 行为对照覆盖
+  提交前后、第二次推进、循环体抛错及关闭异常优先级。已有结果暂存夹具在新旧版各
+  1,600 次对照通过。`2099101/ContactsDao.ets` 单条六份产物逐字节一致。
+  [真实记录](../../../artifacts/decompile/main-contacts-dao-next-composed/result/manifest.json) ·
+  [SDK 回编及最小用例](../../../artifacts/decompile/main-contacts-thread-composition-fixtures/) ·
+  [前一记录](../../../artifacts/decompile/main-contacts-thread-validation/verification.json) ·
+  [既有结果暂存夹具](../../../artifacts/decompile/main-contacts-thread-prior-fixture/) ·
+  [行为对照](../../../tests/integration/for_of_mixed_catch_saves.mjs)
+
 ## 仓内动态 ABC `3c6b0f57` · 实参判定与取下标共用立即数（2026-12-04）
 
 - `2099101/ContactsDao.ets` 方法 `2100527` 原先在 PC 367 拒绝成员调用。
@@ -38,14 +62,6 @@
   大包扫描与应用运行待恢复验证。
   [定向对照](../../../artifacts/decompile/main-contacts-dao-final/review.json) ·
   [编译用例](../../../tests/integration/phase_argument_immediate.mjs)
-
-- 下一条 `2103311/ContactsThreadDao.ets` 的方法 `2104215` 在原 PC 3159
-  遗留四个 `next()` 异常边的赋值。诊断确认 `PlanStepStages` 遇到正常结果暂存
-  就跳过整个迭代步骤规划。仅在诊断构建中越过该门槛，已有循环入口与回边证明接管
-  八个需求，首个未归属赋值移至原 PC 4302 的关闭后重抛。两处都须核对正常结果、
-  循环步骤和关闭路径对同一 `catch` 槽的写入。当前主线仍保留拒绝。
-  [主线复现](../../../artifacts/decompile/main-contacts-dao-next-step-census/trace.log) ·
-  [诊断构建](../../../artifacts/decompile/main-contacts-dao-next-step-probe/result/manifest.json)
 
 ## 仓内动态 ABC `3c6b0f57` · 异常暂存沿用已读绑定值（2026-12-04）
 
