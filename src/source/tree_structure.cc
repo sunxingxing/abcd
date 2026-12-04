@@ -859,9 +859,13 @@ class StructureCheck {
           case ObjectPropertyKind::kMethod:
           case ObjectPropertyKind::kGetter:
           case ObjectPropertyKind::kSetter:
-            RequireTree(object->kind == AggregateKind::kObject && property.key &&
-                !property.computed_key && property.effect == ObjectPropertyEffect::kDefine &&
-                property.name_setting == analysis::PropertyNameSetting::kNone &&
+            RequireTree(object->kind == AggregateKind::kObject &&
+                property.effect == ObjectPropertyEffect::kDefine &&
+                ((property.key && !property.computed_key &&
+                  property.name_setting == analysis::PropertyNameSetting::kNone) ||
+                 (property.kind == ObjectPropertyKind::kMethod && property.computed_key && !property.key &&
+                  property.name_setting == analysis::PropertyNameSetting::kPropertyKey &&
+                  property.key_coercion == PropertyKeyCoercion::kBeforeValue)) &&
                 property.value.value < tree_.expressions.size() &&
                 std::holds_alternative<FunctionExpr>(tree_.expressions[property.value.value].expression),
                 Error::kUnsupportedSyntax);

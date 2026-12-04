@@ -71,9 +71,7 @@ class Reader {
     for (const auto& site : result.sites) {
       Step();
       allocations.push_back(site.creation);
-      const auto* named = std::get_if<abc::PoolIndex>(&site.key);
-      if (!named) Fail(Error::kInput);
-      slots.push_back(*named);
+      if (const auto* named = std::get_if<abc::PoolIndex>(&site.key)) slots.push_back(*named);
     }
     const auto field_slot = [&](const MemberDefinitionProjection::DataDefinition& field) {
       const auto* write = std::get_if<analysis::ValueOwnWrite>(&graph.ops[field.definition.value].operation);
@@ -164,6 +162,12 @@ class Reader {
     };
     for (const auto& site : result.sites) {
       Step();
+      if (const auto* computed = std::get_if<ComputedMemberKey>(&site.key)) {
+        const auto* method = std::get_if<MethodDefinition>(&site.members);
+        if (!method) Fail(Error::kInput);
+        updates.push_back({site.creation, {}, site.order, ComputedObjectMethod{*computed, *method}});
+        continue;
+      }
       const auto value = std::visit(
           [](const auto& member) -> ObjectDescriptorValue { return member; },
           site.members);

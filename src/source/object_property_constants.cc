@@ -82,17 +82,22 @@ void VerifyObjectPropertyConstants(const analysis::ValueProgram& graph,
             object->properties.count <=
                 tree.properties.size() - object->properties.first);
     seen[allocation.value] = 1;
+    const auto* computed = std::get_if<ComputedObjectMethod>(&event.value);
     const auto property = [&](ObjectPropertyKind kind,
         analysis::PropertyNameSetting naming = analysis::PropertyNameSetting::kNone) -> const DataProperty& {
       budget.Step();
       auto& cursor = cursors[allocation.value];
       Require(cursor < object->properties.count);
       const auto& actual = tree.properties[object->properties.first + cursor++];
-      Require(actual.kind == kind && actual.key && !actual.computed_key &&
+      Require(actual.kind == kind &&
               actual.effect == ObjectPropertyEffect::kDefine &&
               actual.name_setting == naming &&
-              actual.key->value < tree.names.size() &&
               actual.value.value < tree.expressions.size());
+      if (computed) {
+        Require(!actual.key && actual.computed_key.has_value());
+        return actual;
+      }
+      Require(actual.key && !actual.computed_key && actual.key->value < tree.names.size());
       const auto name = constants.object_keys[event.property.value];
       Require(name.value < constants.name_count &&
               name.value < tree.names.size());
@@ -103,7 +108,8 @@ void VerifyObjectPropertyConstants(const analysis::ValueProgram& graph,
       return actual;
     };
     const auto method = [&](analysis::OpId op, ObjectPropertyKind kind) {
-      const auto& actual = property(kind);
+      const auto& actual = property(kind, computed ? analysis::PropertyNameSetting::kPropertyKey :
+          analysis::PropertyNameSetting::kNone);
       Require(op.value < flow.expressions.size() &&
               flow.expressions[op.value] == actual.value);
       Require(std::holds_alternative<FunctionExpr>(
@@ -160,6 +166,8 @@ void VerifyObjectPropertyConstants(const analysis::ValueProgram& graph,
     } else if (const auto* value =
                    std::get_if<MethodDefinition>(&event.value)) {
       method(value->method, ObjectPropertyKind::kMethod);
+    } else if (computed) {
+      method(computed->method.method, ObjectPropertyKind::kMethod);
     } else if (const auto* data = std::get_if<ObjectDataWrite>(&event.value)) {
       Require(data->operation.value < graph.ops.size());
       const auto& operation = graph.ops[data->operation.value];

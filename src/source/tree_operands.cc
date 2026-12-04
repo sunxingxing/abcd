@@ -405,7 +405,10 @@ class OperandCheck {
       if ((!original_.enumeration_operations.empty() && original_.enumeration_operations[i]) ||
           (!original_.forwarded_operations.empty() && original_.forwarded_operations[i])) continue;
       if (evaluation_.operations[i].kind == EvaluationKind::kModulePrologue ||
-          evaluation_.operations[i].kind == EvaluationKind::kTemplateConstruction || evaluation_.operations[i].kind == EvaluationKind::kArrayCursor || evaluation_.operations[i].kind == EvaluationKind::kMemberProjection || IsAbsentHeritageTransport(graph_, evaluation_, op) || op.life != analysis::ValueLife::kLive ||
+          evaluation_.operations[i].kind == EvaluationKind::kTemplateConstruction || evaluation_.operations[i].kind == EvaluationKind::kArrayCursor ||
+          (evaluation_.operations[i].kind == EvaluationKind::kMemberProjection &&
+           !IsProjectedComputedObjectMethod(graph_, EvaluationMemberOwners(evaluation_), i)) ||
+          IsAbsentHeritageTransport(graph_, evaluation_, op) || op.life != analysis::ValueLife::kLive ||
           evaluation_.operations[i].kind == EvaluationKind::kElidedPure || evaluation_.operations[i].kind == EvaluationKind::kPostfixUpdate || evaluation_.operations[i].kind == EvaluationKind::kCellUpdate ||
           evaluation_.operations[i].kind == EvaluationKind::kAlias) continue;
       current_ = {static_cast<std::uint32_t>(i)};
@@ -1001,7 +1004,8 @@ class OperandCheck {
               initializer, Error::kUnsupportedOperation);
           const auto property_id = *initializer;
           const auto& property = tree_.properties[property_id.value];
-          RequireMeaning(property.kind == ObjectPropertyKind::kData, Error::kOperator);
+          const bool method = IsProjectedComputedObjectMethod(graph_, EvaluationMemberOwners(evaluation_), i);
+          RequireMeaning(property.kind == (method ? ObjectPropertyKind::kMethod : ObjectPropertyKind::kData), Error::kOperator);
           RequireMeaning(!property.key && property.computed_key && property.effect == ObjectPropertyEffect::kDefine &&
               property.name_setting == operation.name_setting, Error::kOperator);
           const bool late_key = HasLateComputedKey(evaluation_.literals ? &*evaluation_.literals : nullptr, current_);
@@ -1011,10 +1015,11 @@ class OperandCheck {
           RequireMeaning(property.key_coercion == coercion &&
               (!late_key || (definition && (native_key || ObjectSpreads(tree_.identity.contract)))),
               Error::kOperator);
-          original_.operations[i].intrinsic_property = property_id;
+          if (!method) original_.operations[i].intrinsic_property = property_id;
           const auto previous = input_position_;
           input_position_ = InputPosition::kInitializer;
-          InputAt(1, *property.computed_key); InputAt(2, property.value);
+          InputAt(1, *property.computed_key);
+          if (!method) InputAt(2, property.value);
           input_position_ = previous;
         } else if constexpr (std::is_same_v<T, analysis::ValueOwnWrite>) {
           if (IsStagedLiteral(evaluation_.literals ? &*evaluation_.literals : nullptr, current_) &&

@@ -13,8 +13,13 @@ struct ObjectDataWrite {
   analysis::OpId operation;
   bool operator==(const ObjectDataWrite&) const = default;
 };
+struct ComputedObjectMethod {
+  ComputedMemberKey key;
+  MethodDefinition method;
+  bool operator==(const ComputedObjectMethod&) const = default;
+};
 using ObjectDescriptorValue =
-    std::variant<BufferPropertyIndex, MethodDefinition, AccessorDefinition, ObjectDataWrite>;
+    std::variant<BufferPropertyIndex, MethodDefinition, AccessorDefinition, ObjectDataWrite, ComputedObjectMethod>;
 using ObjectDefinitionPosition =
     std::variant<BufferPropertyIndex, DefinitionOrder>;
 struct ObjectDescriptorUpdate {
@@ -28,6 +33,8 @@ struct ObjectDescriptorUpdate {
 struct ObjectDescriptor {
   analysis::OpId allocation;
   std::u16string key;
+  // Computed methods keep an occurrence here, not a known property name.
+  // Their runtime keys may collide with any other occurrence in this object.
   ObjectDefinitionPosition first;
   ObjectDescriptorValue value;
 };

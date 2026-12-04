@@ -2363,8 +2363,8 @@ class TreePrinter {
     Result().properties[id.value].begin = written_;
     if (property.kind != ObjectPropertyKind::kData) {
       const auto* function = std::get_if<FunctionExpr>(&Tree().expressions[property.value.value].expression);
-      if (!family_ || !function || cursor.kind != AggregateKind::kObject || !property.key ||
-          property.computed_key || property.effect != ObjectPropertyEffect::kDefine)
+      if (!family_ || !function || cursor.kind != AggregateKind::kObject ||
+          property.key.has_value() == property.computed_key.has_value() || property.effect != ObjectPropertyEffect::kDefine)
         throw Error::kUnsupportedContext;
       const auto child = std::lower_bound(owners_.begin(), owners_.end(), function->child,
           [&](const auto& item, FunctionOwnerId owner) { Step(); return item.owner < owner; });
@@ -2374,6 +2374,9 @@ class TreePrinter {
       const bool retain_name = property.kind == ObjectPropertyKind::kMethod && !native_names_[child->member];
       if (retain_name && property.name_setting != analysis::PropertyNameSetting::kNone)
         throw Error::kUnsupportedContext;
+      if (property.computed_key && (property.kind != ObjectPropertyKind::kMethod || retain_name ||
+          property.name_setting != analysis::PropertyNameSetting::kPropertyKey ||
+          property.key_coercion != PropertyKeyCoercion::kBeforeValue)) throw Error::kUnsupportedContext;
       // Native accessors are synchronous non-generator methods. Setter defaults
       // are legal; rest parameters and getter parameters are not.
       if (property.kind == ObjectPropertyKind::kGetter || property.kind == ObjectPropertyKind::kSetter) {
@@ -2389,6 +2392,15 @@ class TreePrinter {
         if (property.kind == ObjectPropertyKind::kSetter) Append("set ");
         if (callable == CallableKind::kAsyncMethod) Append("async ");
         if (callable == CallableKind::kGeneratorMethod) Append("*");
+      }
+      if (property.computed_key) {
+        Append("[");
+        const auto parent = current_; current_ = child->member;
+        Push(BeginFunction{false, std::nullopt, ObjectMethodForm::kShorthand});
+        current_ = parent;
+        Push(std::string_view("]"));
+        Push(ExpressionOperand{*property.computed_key, {ExpressionGrammar::kAssignmentValue}});
+        return;
       }
       const auto& name = Tree().names[property.key->value];
       Step(name.size());

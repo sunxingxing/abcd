@@ -1127,7 +1127,7 @@ class FlowBuilder {
         }
       }
     }
-    ProjectObjectInstallationActions(result, budget_);
+    ProjectObjectInstallationActions(tree_, result, budget_);
     const auto receiver_result = [&](const OriginalActionRegion& region) -> std::optional<FlowOriginalResult> {
       if (region.kind != OriginalReadKind::kInitializerReceiver) return {};
       const auto* receiver = std::get_if<ThisExpr>(&tree_.expressions[region.expression.value].expression);
@@ -1841,19 +1841,34 @@ class FlowBuilder {
       for(std::uint32_t i=aggregate->properties.count;i>0;--i) {
         budget_.Step();const auto property=aggregate->properties.first+i-1;
         RequireTree(property<tree_.properties.size()&&!result_.property_initializers[property],Error::kOwnership);
-        const bool spread=!tree_.properties[property].key && !tree_.properties[property].computed_key;
-        const bool prototype = tree_.properties[property].effect == ObjectPropertyEffect::kSetPrototype;
+        const auto& member = tree_.properties[property];
+        const bool spread=!member.key && !member.computed_key;
+        const bool prototype = member.effect == ObjectPropertyEffect::kSetPrototype;
         const auto define=action(prototype ? FlowEventKind::kObjectPrototype : spread ? FlowEventKind::kObjectSpread : FlowEventKind::kAggregateDefinition,next);
         // The pinned Ark definition converts the already evaluated key at
         // this action, after the value. Coercion may call user code or throw.
-        if (spread || CoercesKeyAfterValue(tree_.properties[property].key_coercion)) {
+        if (spread || CoercesKeyAfterValue(member.key_coercion)) {
           events_[define.value].effects=CallbackEffects();events_[define.value].effect=ExpressionEvaluation::kRequired;
           if(!required)Link(define,context.thrown,FlowCompletion::kThrow);
         }
         result_.property_initializers[property]=FlowAction{define,next,context.Exceptions()};
-        next=Expr(tree_.properties[property].value,context.Operand(define));
-        if (tree_.properties[property].computed_key)
-          next=Expr(*tree_.properties[property].computed_key,context.Operand(next));
+        next=Expr(member.value,context.Operand(define));
+        if (member.computed_key) {
+          if (member.kind == ObjectPropertyKind::kMethod) {
+            // The native key conversion may throw before method creation.
+            // Keep this callback separate from the private own definition.
+            const auto conversion = New({FlowEventKind::kEvaluation});
+            auto& event = events_[conversion.value];
+            event.effects = CallbackEffects();
+            event.effect = ExpressionEvaluation::kRequired;
+            event.discarded = context.discarded;
+            Link(conversion, next);
+            Link(conversion, context.thrown, FlowCompletion::kThrow);
+            if (context.discarded) discarded_[context.discarded->value].effect = ExpressionEvaluation::kRequired;
+            next = conversion;
+          }
+          next=Expr(*member.computed_key,context.Operand(next));
+        }
       }
       const auto allocation=action(FlowEventKind::kEvaluation,next);
       Append(result_.aggregates,FlowAggregate{at.id,allocation,next,context.next,aggregate->properties,context.Exceptions()});
@@ -3209,7 +3224,7 @@ std::variant<FlowRefinement,TreeStructureError> RefineRecoveryFlowEffects(
       if(flow.retired_edges!=prior_retired) ++flow.edge_activity_revision;
     }
     ResolveObjectInstallationActions(tree, flow, budget);
-    VerifyObjectInstallationActions(flow, budget);
+    VerifyObjectInstallationActions(tree, flow, budget);
     return FlowRefinement{budget.Bytes(),budget.Work()};
   }catch(Error error){return error;}catch(const std::bad_alloc&){return Error::kResourceLimit;}
   catch(const std::length_error&){return Error::kResourceLimit;}

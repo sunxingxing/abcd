@@ -323,9 +323,12 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       has_object_rest |= op.life == analysis::ValueLife::kLive && std::holds_alternative<analysis::ValueObjectRest>(op.operation);
       has_arguments |= shape && shape->NeedsArgumentFrame();
       has_spread |= op.life == analysis::ValueLife::kLive && std::holds_alternative<analysis::ValueArraySpread>(op.operation);
-      if (projected_op(i) && !class_keys.Definition({static_cast<std::uint32_t>(i)})) if (const auto failure = NameSettingRefusal(graph,
+      const bool projected = projected_op(i);
+      const bool computed_method = projected && ComputedFunctionNames(plan.call_spread_contract) &&
+          IsProjectedComputedObjectMethod(graph, EvaluationMemberOwners(plan), i);
+      if (projected && !computed_method && !class_keys.Definition({static_cast<std::uint32_t>(i)})) if (const auto failure = NameSettingRefusal(graph,
           {static_cast<std::uint32_t>(i)}, true)) return *failure;
-      step(); has_definitions |= !projected_op(i) && op.life == analysis::ValueLife::kLive &&
+      step(); has_definitions |= (!projected || computed_method) && op.life == analysis::ValueLife::kLive &&
           IsLiteralDefinition(op.operation);
       has_cells |= op.life == analysis::ValueLife::kLive && NeedsCellEvaluation(op.operation);
       if (op.life == analysis::ValueLife::kLive &&
@@ -333,7 +336,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         Require(next_function < functions.size() && functions[next_function].property == analysis::kNoLiteralProperty &&
             functions[next_function++].creation.value == i, Error::kOwnership);
       } else if (const auto* object = std::get_if<analysis::ValueObjectAllocation>(&op.operation);
-                 op.life == analysis::ValueLife::kLive && !projected_op(i) && object && object->literal) {
+                 op.life == analysis::ValueLife::kLive && !projected && object && object->literal) {
         // Zero or more object-literal methods, in key order.
         while (next_function < functions.size() && functions[next_function].creation.value == i) {
           step(); Require(functions[next_function++].property != analysis::kNoLiteralProperty, Error::kOwnership);

@@ -9,6 +9,34 @@ bool OrderingBarrier(const FlowEvent& event) {
   return ordering == ExpressionEvaluation::kRequired || event.read ||
          event.definition || event.ResetsScopeUnit() || event.ResetsLoopUnit();
 }
+bool VerifyComputedMethodKey(const DataProperty& property, const FlowAction& definition,
+                             const RecoveryFlow& flow, TreeCheckBudget& budget) {
+  const auto key = *property.computed_key;
+  if (property.kind != ObjectPropertyKind::kMethod || property.key ||
+      property.name_setting != analysis::PropertyNameSetting::kPropertyKey ||
+      property.key_coercion != PropertyKeyCoercion::kBeforeValue ||
+      key.value >= flow.normal_exits.size() || !flow.normal_exits[key.value] ||
+      property.value.value >= flow.expressions.size()) return false;
+  const auto conversion = *flow.normal_exits[key.value];
+  if (conversion.value >= flow.events.size()) return false;
+  const auto& event = flow.events[conversion.value];
+  const auto effects = CallbackEffects();
+  if (event.kind != FlowEventKind::kEvaluation || event.expression || !event.effects ||
+      event.effects->normal != effects.normal || event.effects->before_throw != effects.before_throw ||
+      event.effects->exceptional != effects.exceptional) return false;
+  bool normal = false, thrown = false;
+  for (auto e=event.outgoing;e;e=flow.edges[*e].outgoing) {
+    budget.Step();
+    const auto& edge = flow.edges[*e];
+    if (!edge.active) continue;
+    if (edge.completion == FlowCompletion::kNormal && edge.to == flow.expressions[property.value.value] && !normal)
+      normal = true;
+    else if (edge.completion == FlowCompletion::kThrow && edge.to == definition.exceptions.thrown && !thrown)
+      thrown = true;
+    else return false;
+  }
+  return normal && thrown;
+}
 }  // namespace
 void ResolveObjectInstallationActions(const FunctionTree& tree,
                                       RecoveryFlow& flow,
@@ -65,7 +93,7 @@ void ResolveObjectInstallationActions(const FunctionTree& tree,
       }
       const auto& property = tree.properties[id.value];
       const auto& action = *flow.property_initializers[id.value];
-      if (property.computed_key || !property.key ||
+      if ((property.computed_key ? port.count != 1 || !VerifyComputedMethodKey(property, action, flow, budget) : !property.key) ||
           property.kind == ObjectPropertyKind::kData ||
           property.effect != ObjectPropertyEffect::kDefine ||
           action.exceptions != aggregate.exceptions ||
@@ -172,7 +200,7 @@ void ResolveObjectInstallationActions(const FunctionTree& tree,
   }
 }
 namespace {
-FlowOriginalAction InstallationAction(const RecoveryFlow& flow, std::size_t i) {
+FlowOriginalAction InstallationAction(const FunctionTree& tree, const RecoveryFlow& flow, std::size_t i) {
   const auto& ports = flow.original->object_installations;
   const auto& port = ports.installations[i];
   RequireTree(i < flow.object_installation_contexts.size() &&
@@ -184,15 +212,20 @@ FlowOriginalAction InstallationAction(const RecoveryFlow& flow, std::size_t i) {
   const auto last = ports.properties[port.first + port.count - 1].value;
   RequireTree(first < flow.property_initializers.size() &&
                   last < flow.property_initializers.size() &&
+                  first < tree.properties.size() &&
                   flow.property_initializers[first] &&
                   flow.property_initializers[last],
               TreeStructureError::kOwnership);
-  return {flow.property_initializers[first]->before,
+  const auto key = tree.properties[first].computed_key;
+  RequireTree(!key || (key->value < flow.normal_exits.size() && flow.normal_exits[key->value]),
+              TreeStructureError::kOwnership);
+  const auto before = key ? *flow.normal_exits[key->value] : flow.property_initializers[first]->before;
+  return {before,
           flow.property_initializers[last]->normal,
           *flow.object_installation_contexts[i]};
 }
 }  // namespace
-void ProjectObjectInstallationActions(RecoveryFlow& flow,
+void ProjectObjectInstallationActions(const FunctionTree& tree, RecoveryFlow& flow,
                                       TreeCheckBudget& budget) {
   if (!flow.original) return;
   const auto& ports = flow.original->object_installations;
@@ -202,10 +235,10 @@ void ProjectObjectInstallationActions(RecoveryFlow& flow,
     RequireTree(definition < flow.original_actions.size() &&
                     !flow.original_actions[definition],
                 TreeStructureError::kOwnership);
-    flow.original_actions[definition] = InstallationAction(flow, i);
+    flow.original_actions[definition] = InstallationAction(tree, flow, i);
   }
 }
-void VerifyObjectInstallationActions(const RecoveryFlow& flow,
+void VerifyObjectInstallationActions(const FunctionTree& tree, const RecoveryFlow& flow,
                                      TreeCheckBudget& budget) {
   if (!flow.original) return;
   const auto& ports = flow.original->object_installations;
@@ -214,7 +247,7 @@ void VerifyObjectInstallationActions(const RecoveryFlow& flow,
     RequireTree(i < flow.object_installation_ordered.size() &&
                     flow.object_installation_ordered[i],
                 TreeStructureError::kOwnership);
-    const auto expected = InstallationAction(flow, i);
+    const auto expected = InstallationAction(tree, flow, i);
     const auto definition = ports.installations[i].definition.value;
     RequireTree(definition < flow.original_actions.size() &&
                     flow.original_actions[definition],
