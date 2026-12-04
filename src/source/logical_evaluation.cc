@@ -2897,6 +2897,7 @@ void RetainJointSelection(EvaluationPlan& plan, const JointSelectionUse& proof,
 
 std::vector<SelectionRegion> CompleteReferenceRoutes(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
     const ControlPlan& control, std::span<const std::uint8_t> local_domains,
+    std::span<const SelectionConsumer> local_consumers, std::vector<ValueId>& local_joints,
     std::span<const std::optional<OpId>> module_peers, std::span<const SelectionRegion> discovered,
     const ClosedPureOperands& closed_operands) {
   std::size_t unmet=0;
@@ -2935,10 +2936,14 @@ std::vector<SelectionRegion> CompleteReferenceRoutes(const ValueProgram& graph, 
   }
   for (std::size_t i = 0; i < regions.size(); ++i) {
     budget.Step(); const auto& region = regions[i];
+    const auto& local = local_consumers[region.branch.value];
+    const auto& current = index.consumers[region.branch.value];
     independent[i] = !local_domains.empty() && local_domains[region.merged.value] &&
         !reference_owned[region.branch.value] && !plan.logical_values.empty() &&
         plan.logical_values[region.merged.value] == region.branch &&
-        plan.operations[region.branch.value].kind == EvaluationKind::kLogicalValue;
+        plan.operations[region.branch.value].kind == EvaluationKind::kLogicalValue &&
+        local.InlineUse() == current.InlineUse() && local.keep == current.keep &&
+        local.saves_value == current.saves_value && local.ScopedKeep() == current.ScopedKeep();
   }
   const auto publish = [&](const SelectionRegion& region) {
     if (!region.constructions.empty() && !constructions[region.branch.value]) {
@@ -2956,7 +2961,9 @@ std::vector<SelectionRegion> CompleteReferenceRoutes(const ValueProgram& graph, 
   const auto route_capacity=previous_routes+unmet;
   budget.Admit(route_capacity,sizeof(LogicalReferenceRoute));plan.logical_reference_routes.reserve(route_capacity);
   budget.Admit(plan.logical_reference_routes.capacity()-route_capacity,sizeof(LogicalReferenceRoute));
-  std::vector<std::uint8_t> committed,owned_branches;budget.Array(committed,graph.values.size());budget.Array(owned_branches,graph.ops.size());
+  enum class JointCommit : std::uint8_t { kNone, kReference, kLocalPrefix };
+  std::vector<JointCommit> committed; budget.Array(committed, graph.values.size());
+  std::vector<std::uint8_t> owned_branches; budget.Array(owned_branches, graph.ops.size());
   const auto order = ReferenceSchedule(graph, regions, plain_references, literal_references,
       plain_prefixes, literal_prefixes, budget);
   for (const auto call : order) {
@@ -3034,7 +3041,9 @@ std::vector<SelectionRegion> CompleteReferenceRoutes(const ValueProgram& graph, 
     if(plan.logical_values.empty())budget.Array(plan.logical_values,graph.values.size());
     LogicalReferenceRoute proof{call,{},literal};budget.Array(proof.branches,route.size());
     for(std::size_t j=0;j<route.size();++j) {
-      budget.Step();const auto& region=*route[j];proof.branches[j]=region.branch;committed[region.merged.value]=1;owned_branches[region.branch.value]=1;
+      budget.Step(); const auto& region = *route[j]; proof.branches[j] = region.branch;
+      committed[region.merged.value] = JointCommit::kReference;
+      owned_branches[region.branch.value] = 1;
       plan.logical_values[region.merged.value]=region.branch;
       plan.operations[region.branch.value]={EvaluationKind::kLogicalValue,index.consumers[region.branch.value].InlineUse(),{}};
       publish(region);
@@ -3053,8 +3062,15 @@ std::vector<SelectionRegion> CompleteReferenceRoutes(const ValueProgram& graph, 
     for (const auto r : prefixes) {
       budget.Step(); const auto& prefix=regions[r];
       if (reference_owned[prefix.branch.value]) continue;
-      if (independent[r]) { proof.independent_prefixes[separate++] = prefix.branch; continue; }
-      proof.prefixes[owned++]=prefix.branch; committed[prefix.merged.value]=1; owned_branches[prefix.branch.value]=1;
+      if (independent[r]) {
+        proof.independent_prefixes[separate++] = prefix.branch;
+        if (committed[prefix.merged.value] == JointCommit::kNone)
+          committed[prefix.merged.value] = JointCommit::kLocalPrefix;
+        continue;
+      }
+      proof.prefixes[owned++] = prefix.branch;
+      committed[prefix.merged.value] = JointCommit::kReference;
+      owned_branches[prefix.branch.value] = 1;
       plan.logical_values[prefix.merged.value]=prefix.branch;
       plan.operations[prefix.branch.value]={EvaluationKind::kLogicalValue,index.consumers[prefix.branch.value].InlineUse(),{}};
       publish(prefix);
@@ -3089,10 +3105,32 @@ std::vector<SelectionRegion> CompleteReferenceRoutes(const ValueProgram& graph, 
   budget.Admit(plan.saved_selections.capacity() - saved_capacity, sizeof(ValueId));
   budget.Admit(joint_capacity,sizeof(JointSelectionUse));plan.joint_selection_uses.reserve(joint_capacity);
   budget.Admit(plan.joint_selection_uses.capacity()-joint_capacity,sizeof(JointSelectionUse));
-  for(const auto& proof:proposals) {
-    budget.Step();if(!committed[proof.value.value] || existing[proof.value.value])continue;
+  const auto previous_local = local_joints.size();
+  for (const auto& proof : proposals) {
+    budget.Step(); const auto owner = committed[proof.value.value];
+    if (owner == JointCommit::kNone || existing[proof.value.value]) continue;
     const auto branch = *plan.logical_values[proof.value.value];
-    RetainJointSelection(plan, proof, index.consumers[branch.value], budget);
+    const auto& consumer = index.consumers[branch.value];
+    if (owner == JointCommit::kLocalPrefix && consumer.keep != proof.keep) continue;
+    RetainJointSelection(plan, proof, consumer, budget);
+    if (owner == JointCommit::kLocalPrefix) {
+      // The enclosing route relied on this keep edge to rediscover its arm.
+      // Keep the already checked local interval and retain its original
+      // observations for the independent replay of both owners.
+      if (local_joints.size() == local_joints.capacity()) {
+        const auto capacity = local_joints.capacity();
+        const auto next = capacity ? capacity * 2 : 1;
+        budget.Admit(next, sizeof(ValueId));
+        local_joints.reserve(next);
+        budget.Admit(local_joints.capacity() - next, sizeof(ValueId));
+        budget.Release(capacity * sizeof(ValueId));
+      }
+      local_joints.push_back(proof.value);
+    }
+  }
+  if (local_joints.size() != previous_local) {
+    budget.Step(local_joints.size() * std::bit_width(local_joints.size()));
+    std::sort(local_joints.begin(), local_joints.end());
   }
   budget.Step(plan.joint_selection_uses.size() * std::bit_width(plan.joint_selection_uses.size()));
   std::sort(plan.joint_selection_uses.begin(), plan.joint_selection_uses.end(), [](const auto& a, const auto& b) { return a.value < b.value; });
@@ -3560,7 +3598,8 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
   publish_nested_constructions();
   retain_initial_joints(reference_owned);
   construction_dependencies.reset();
-  const auto completed = CompleteReferenceRoutes(graph, plan, budget, *control, local_domains, module_peers, regions, closed_operands);
+  const auto completed = CompleteReferenceRoutes(graph, plan, budget, *control, local_domains,
+      index.consumers, local_joint_values, module_peers, regions, closed_operands);
   std::sort(plan.logical_reference_routes.begin(), plan.logical_reference_routes.end(), [&](const auto& a, const auto& b) {
     budget.Step(); return a.call < b.call;
   });
