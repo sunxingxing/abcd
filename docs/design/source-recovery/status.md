@@ -13,6 +13,36 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `3c6b0f57` · 分相对象保持原根的临时值（2026-12-04）
+
+- `1965811` 和 `3598228` 的 `SubWindowUtils.mjs` 完整输出，两份源码逐字节
+  相同。方法 `1965962`、`3598376` 的 PC 110 在 `await` 成功后创建对象，
+  原 PC 153 写入 `compBackgroundEmphasize`，对象的可见用途只有一个跨区字段
+  定义。发布计划保持该分配的 `kRoot` 和 `kCrossRegionValue`，旧回放看到字段
+  末次定义后却强制采用 `kMultipleUses`，触发 `kTemporaryReason`。
+  `BeforeLogicalFusion` 保存仍在原根的放置，实际并入操作数的对象继续使用
+  既有恢复。原字段、用途、效果和异常仍各自完成核验，未新增图或求解。
+  [实际两份失败位置与源码摘要](../../../artifacts/decompile/worker-package37-sub-window-delta/review.json) ·
+  [同一计划的回放值](../../../artifacts/decompile/worker-package37-sub-window-reason-owner/sub-window.log) ·
+  [通用性核对](shape-restrictions-audit.md)。
+- SDK O0/O2 共 16 份同因拒绝转完整，12 份旧有直接返回、实参及后续可见使用
+  的近邻源码逐字节相同。七项定向 CTest 通过，更新后的正式用例覆盖 144 条
+  轨迹，包括 `await` 拒绝、getter 只在选中分支执行、异常对象身份和受保护
+  的后续效果。真实源码 4,025 字节，目标的 457 条位置都在文件内。Node 语法
+  检查通过。SDK 拒绝字符串命名的导出，验证副本使用等价标识符导出后 O0/O2
+  均回编成功。未运行整个应用。
+  [编译矩阵](../../../artifacts/decompile/worker-package37-sub-window-release-neighbors/summary.json) ·
+  [正式测试](../../../artifacts/decompile/worker-package37-sub-window-ctest/review.json) ·
+  [实际源码和位置核验](../../../artifacts/decompile/worker-package37-sub-window-published/review.json)。
+- `49f22a13f` 配对整包验证均为 8 worker。4,239 条中仅这两条转完整，
+  4,175 完整、21 拒绝、1 部分、42 仅结构。21,000 份旧制品逐字节一致。
+  定向对照将所有新增阶段调用归于两条新发布记录，投影构图和初始化各增加
+  42 次，求值 4 次，效果序 26 次，关闭和完成端口求解次数相同。峰值
+  RSS 481,214,464 → 484,032,512 字节。墙钟 35.03 → 35.33 秒，累计输出等待
+  56.29 → 62.78 秒，求值独占线程 CPU 21.78 → 21.49 秒。
+  [整包与定向计数](../../../artifacts/decompile/worker-package37-sub-window-delta/review.json) ·
+  [两份冻结 Release 的对象与指纹](../../../artifacts/decompile/worker-package37-sub-window-release-evidence/release.json)。
+
 ## 仓内动态 ABC `46efcc39` · 捕获槽越界的部分源码入口（2026-12-04）
 
 - 普通和分相创建者的 `ScopeFacts` 各自保留原 `kSlotRange`，仍用

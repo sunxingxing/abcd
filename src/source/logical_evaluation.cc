@@ -3231,8 +3231,12 @@ OpEvaluation BeforeLogicalFusion(const ValueProgram& graph, const EvaluationPlan
   if (placement.kind == EvaluationKind::kPredicateSnapshot) return {EvaluationKind::kRoot, {}, TemporaryReason::kMultipleUses};
   if (operation < plan.snapshot_operands.size() && plan.snapshot_operands[operation])
     return {EvaluationKind::kRoot, {}, TemporaryReason::kEffectSnapshot};
-  if (!plan.logical_objects.empty() && plan.logical_objects[operation])
+  if (!plan.logical_objects.empty() && plan.logical_objects[operation]) {
+    // Completing the private definitions may leave the allocation at its
+    // original root. Only an absorbed operand needs a reconstructed root.
+    if (placement.kind == EvaluationKind::kRoot) return placement;
     return {EvaluationKind::kRoot, {}, TemporaryReason::kMultipleUses};
+  }
   if (placement.kind == EvaluationKind::kInitializer &&
       IsStagedLiteral(plan.literals ? &*plan.literals : nullptr, OpId{static_cast<std::uint32_t>(operation)}) &&
       !ArrayOwnsStagedField(graph, plan, OpId{static_cast<std::uint32_t>(operation)}))
