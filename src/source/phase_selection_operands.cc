@@ -2597,6 +2597,10 @@ class OperandSelections {
     if (const auto call = CompletedReference(root)) return roots_[call->value];
     return root;
   }
+  bool DischargedCellGuard(OpId id) const {
+    return plan_.operations[id.value].kind == EvaluationKind::kCellGuard && plan_.cells &&
+        IsInitializedCellGuard(graph_, *plan_.cells, id);
+  }
   std::optional<CompletedCall> ReferenceCommit(OpId callee, OpId outer, WorkBlockId end,
       std::optional<EvaluationKind> expected) {
     const auto completed = CompletedReference(callee);
@@ -2683,6 +2687,12 @@ class OperandSelections {
       for (std::uint32_t i = 0; i < block.op_count; ++i) {
         budget_.Step(); const OpId id{block.first_op.value + i}; const auto& op = graph_.ops[id.value];
         if (op.life != ValueLife::kLive) continue;
+        // The original guard remains anchored, but an initialized cell
+        // supplies no event that could split a checked operand interval.
+        if (DischargedCellGuard(id)) {
+          if (corridors_.NeedsLocalStage(id)) return Refuse(call, CallRouteGate::kPrefixLocalStage, id);
+          continue;
+        }
         const auto site = InlineEvaluationSite(id);
         const auto root = roots_[site.value];
         // This selection's own branch leads to the phase where its prefix
@@ -2833,8 +2843,7 @@ class OperandSelections {
           completed_argument = inner->commit;
           break;
         }
-        if (site != id || kind == EvaluationKind::kInline || kind == EvaluationKind::kModuleGuard ||
-            kind == EvaluationKind::kCellGuard) continue;
+        if (site != id || kind == EvaluationKind::kInline || kind == EvaluationKind::kModuleGuard) continue;
         if (earlier_result == id && earlier_argument && id != *earlier_argument) {
           const auto& link = earlier_links_[id.value];
           if (link.argument != earlier_argument || !link.input || operands_.size() >= graph_.ops.size())
@@ -3038,6 +3047,7 @@ class OperandSelections {
         if (plan_.operations[id.value].kind == EvaluationKind::kReceiverGuard &&
             InitializedReceiverCheckInput(graph_, id)) continue;
         if (corridors_.NeedsLocalStage(id)) return Refuse(consumer, CallRouteGate::kLaterLocalStage, id);
+        if (DischargedCellGuard(id)) continue;
         if (const auto* field = CompletedFieldArgument(id, consumer); field && field->input > last) {
           if (pending_argument || !follows(field->input)) return Refuse(consumer, CallRouteGate::kLaterEvent, id);
           SaveLaterArgument(saved, id, field->input);
@@ -3152,8 +3162,6 @@ class OperandSelections {
           continue;
         }
         if (Pure(op) && pending_argument != id) continue;
-        if (plan_.operations[id.value].kind == EvaluationKind::kCellGuard && plan_.cells &&
-            IsInitializedCellGuard(graph_, *plan_.cells, id)) continue;
         if (EvaluationMayThrow(graph_, plan_, id) && !corridors_.SameCatch(id, dispatch))
           return Refuse(consumer, CallRouteGate::kLaterCatch, id);
         if (!pending_argument && OwnsLaterInput(site, consumer, last, occurrences)) {

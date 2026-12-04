@@ -12525,3 +12525,22 @@ TDZ 行为或 marker 在下一次浅帧异常前已经复位。真实样例及
 [定向验证](../../../artifacts/decompile/main-mms-joint-verification/summary.json) ·
 [真实记录位置](../../../artifacts/decompile/main-mms-joint-verification/positions.json) ·
 [最小行为夹具](../../../tests/integration/joint_literal_reference.mjs)
+
+## 已初始化的词法检查保留实参连续性（2026-12-05）
+
+1. `RcsDetailsChatbotActivity` 由 PC 719 保存 `substring`，依次求值两个实参。
+   PC 729 的 TDZ 检查已有从读取到初始化的证明。前序实参遍历在应用证明前
+   仍将原始操作视为可抛出效果，因而拒绝了间隔中的检查。后续实参已有同一
+   证明的消费点，但也在若干区间检查之后。
+2. 固定 SDK O0/O2 的闭包变体独立重现同一失败，同时验证本地存储与传入捕获。
+   替换原方法、空接收者、转换或 getter 抛错都进入行为对照。另有同一闭包在
+   真正初始化前执行的反例，仍保留对该检查的证据与拒绝。
+3. 仅复用 `IsInitializedCellGuard` 已证实的同一绑定与实际读取。必须独立暂存
+   的原始异常状态仍在同一位置检查。尚有 TDZ、接收者未初始化或其他潜在效果
+   的操作继续按原区间规则处理。
+4. `OperandSelections` 的前序及后续实参使用同一判断。原图、效果与源码位置
+   校验继续记录该检查的锚点。没有增加图、索引或新的数据流求解。
+
+[真实首拒](../../../artifacts/decompile/main-contacts-dao-rcs-details-trace/trace.log) ·
+[最小行为夹具](../../../tests/integration/initialized_cell_reference.mjs) ·
+[定向验证](../../../artifacts/decompile/main-rcs-details-verification/summary.json)
