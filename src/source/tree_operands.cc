@@ -41,6 +41,48 @@
 #include "object_descriptor_file.h"
 
 namespace abcd::source {
+std::optional<TreeSemanticError> CheckTreeReceiverOperand(FunctionOwnerId owner, const TreeExpression& syntax) {
+  const auto* receiver = std::get_if<ThisExpr>(&syntax);
+  if (!receiver) return TreeSemanticError::kOperator;
+  if (receiver->owner != owner) return TreeSemanticError::kOperand;
+  return {};
+}
+
+std::optional<TreeSemanticError> CheckTreeEntryOperand(const FunctionTree& tree,
+    const analysis::EntryDefinition& entry, analysis::ValueKinds domain, const TreeExpression& syntax) {
+  using Error = TreeSemanticError;
+  const auto symbol_is = [&](SymbolId expected) -> std::optional<Error> {
+    const auto* symbol = std::get_if<SymbolExpr>(&syntax);
+    if (!symbol) return Error::kOperator;
+    if (symbol->symbol != expected) return Error::kOperand;
+    return {};
+  };
+  if (const auto* parameter = std::get_if<analysis::ParameterEntry>(&entry)) {
+    if (parameter->index >= tree.parameters.size()) return Error::kOperand;
+    return symbol_is(tree.parameters[parameter->index].symbol);
+  }
+  if (std::holds_alternative<analysis::ReceiverEntry>(entry)) {
+    if (tree.callable != CallableKind::kDerivedConstructor) return CheckTreeReceiverOperand(tree.owner, syntax);
+    const auto* literal = std::get_if<TreeLiteral>(&syntax);
+    if (!literal) return Error::kOperator;
+    if (!std::holds_alternative<UndefinedLiteral>(*literal)) return Error::kOperand;
+    return {};
+  }
+  if (std::holds_alternative<analysis::CallableEntry>(entry)) {
+    if (!domain.IsLanguage() || !tree.self) return Error::kOperand;
+    return symbol_is(*tree.self);
+  }
+  if (std::holds_alternative<analysis::NewTargetEntry>(entry)) {
+    if (!NativeNewTarget(tree.identity.contract)) return Error::kNewTargetPremise;
+    if (IsArrowCallable(tree.callable)) return Error::kNewTargetOwner;
+    const auto* target = std::get_if<NewTargetExpr>(&syntax);
+    if (!target) return Error::kOperator;
+    if (target->owner != tree.owner || target->form != NewTargetForm::kAbiEntry) return Error::kNewTargetOwner;
+    return {};
+  }
+  return Error::kOperand;
+}
+
 namespace {
 using Error = TreeSemanticError;
 // Native literal fields consume original uses. A CFG copy only reads a value
@@ -2200,20 +2242,8 @@ class OperandCheck {
         const auto& definition = graph_.values[value.value];
         if (const auto* entry = std::get_if<analysis::EntryDefinition>(&definition.origin)) {
           LeafOrigin(expression);
-          if (const auto* parameter = std::get_if<analysis::ParameterEntry>(entry)) {
-            RequireMeaning(parameter->index < tree_.parameters.size() &&
-                Node<SymbolExpr>(expression).symbol == tree_.parameters[parameter->index].symbol, Error::kOperand);
-          } else if (std::holds_alternative<analysis::ReceiverEntry>(*entry)) {
-            if (tree_.callable == CallableKind::kDerivedConstructor) static_cast<void>(Literal<UndefinedLiteral>(expression));
-            else RequireMeaning(Node<ThisExpr>(expression).owner == tree_.owner, Error::kOperand);
-          } else if (std::holds_alternative<analysis::CallableEntry>(*entry)) {
-            RequireMeaning(definition.domain.IsLanguage() && tree_.self &&
-                Node<SymbolExpr>(expression).symbol == *tree_.self, Error::kOperand);
-          } else if (std::holds_alternative<analysis::NewTargetEntry>(*entry)) {
-            RequireMeaning(NativeNewTarget(tree_.identity.contract), Error::kNewTargetPremise);
-            RequireMeaning(!IsArrowCallable(tree_.callable) && Node<NewTargetExpr>(expression).owner == tree_.owner &&
-                Node<NewTargetExpr>(expression).form == NewTargetForm::kAbiEntry, Error::kNewTargetOwner);
-          } else throw Error::kOperand;
+          if (const auto failure = CheckTreeEntryOperand(tree_, *entry, definition.domain,
+                  tree_.expressions[expression.value].expression)) throw *failure;
           return;
         }
         if (std::holds_alternative<analysis::PhiDefinition>(definition.origin)) {
@@ -2269,7 +2299,8 @@ class OperandCheck {
             RequireMeaning(input_position_ != InputPosition::kEdgeCopy && flow_.expressions[result->op.value] == expression, Error::kOperand);
           } else {
             LeafOrigin(expression);
-            RequireMeaning(Node<ThisExpr>(expression).owner == tree_.owner, Error::kOperand);
+            if (const auto failure = CheckTreeReceiverOperand(tree_.owner,
+                    tree_.expressions[expression.value].expression)) throw *failure;
           }
           return;
         }

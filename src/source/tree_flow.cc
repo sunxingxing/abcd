@@ -34,6 +34,7 @@
 #include "switch_region.h"
 #include "switch_syntax.h"
 #include "tree_checks.h"
+#include "tree_correspondence.h"
 #include "recovery_scratch.h"
 #include "tree_edge_flow.h"
 
@@ -2197,14 +2198,24 @@ class FlowCheck {
         const auto* literal=std::get_if<TreeLiteral>(&tree_.expressions[id.value].expression);
         Require(literal && SameLiteral(*literal,source),Error::kPlacement);return;
       }
-      const auto* symbol=std::get_if<SymbolExpr>(&tree_.expressions[id.value].expression);Require(symbol,Error::kPlacement);
-      const auto& origin=graph_.values[value.value].origin;std::optional<SymbolId> binding;
-      if(const auto* result=std::get_if<analysis::OpResult>(&origin))binding=flow_.snapshots[result->op.value];
+      const auto& syntax = tree_.expressions[id.value].expression;
+      const auto& definition = graph_.values[value.value];
+      if (const auto* entry = std::get_if<analysis::EntryDefinition>(&definition.origin)) {
+        Require(!CheckTreeEntryOperand(tree_, *entry, definition.domain, syntax), Error::kPlacement);
+        return;
+      }
+      const auto* result = std::get_if<analysis::OpResult>(&definition.origin);
+      // A successful receiver operation has already been bound by the normal
+      // traversal. A raw derived receiver instead follows the ABI case above.
+      if (result && flow_.receivers[result->op.value] != ReceiverValue::kNone) {
+        Require(!CheckTreeReceiverOperand(tree_.owner, syntax), Error::kPlacement);
+        return;
+      }
+      const auto* symbol=std::get_if<SymbolExpr>(&syntax);Require(symbol,Error::kPlacement);
+      const auto& origin=definition.origin;std::optional<SymbolId> binding;
+      if (result) binding = flow_.snapshots[result->op.value];
       else if(std::holds_alternative<analysis::PhiDefinition>(origin))binding=flow_.phis[value.value];
       else if(std::holds_alternative<analysis::CatchDefinition>(origin))binding=flow_.catch_parameters[value.value];
-      else if(const auto* entry=std::get_if<analysis::EntryDefinition>(&origin))if(const auto* parameter=std::get_if<analysis::ParameterEntry>(entry)) {
-        Require(parameter->index<tree_.parameters.size(),Error::kPlacement);binding=tree_.parameters[parameter->index].symbol;
-      }
       Require(binding && *binding==symbol->symbol,Error::kPlacement);return;
     }
     const auto* literal=std::get_if<TreeLiteral>(&tree_.expressions[id.value].expression);Require(literal,Error::kPlacement);
