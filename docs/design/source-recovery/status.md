@@ -5,6 +5,45 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态 ABC `3c6b0f57` · 选区保留值经纯副本进入 Phi（2026-12-04）
+
+- `1245768/D2dStateMachine.mjs` 完整恢复。方法 `1246428` 在原 PC 318
+  获取成员引用，PC 480 调用。首实参的两个选区共用六条正常入边。假臂
+  的可选读取除参与两个空值测试，还经纯副本 PC 460 给保留臂提供同一值。
+  旧选择发现把这个用途当成竞争谓词，留下不完整的外层实参，
+  最终以 `CallReferenceError::kNotInline` 拒绝。
+- 当前通过现成的 inline 根定位实际 Phi 终端，借用单一用途的
+  `kInline`/`kPhiInput` 放置沿纯副本反查来源。发现期间按原 Phi
+  `UseId` 缓存结果，正向分组和反向边覆盖使用同一查询。不同终端
+  无法穿过同一个已证明副本，选区层保留原三条假臂和三条真臂。
+  提案及独立校验继续核对作用域、效果顺序、异常及实际参数。无新图、路径或求解。
+- SDK API 12/18 O2 的命名与计算成员用例从同类拒绝转完整。
+  额外观察、写改中间值和独立 Phi 三组反例在两种 API 下保持已有输出。
+  已提交选区组合回归
+  通过 2,696 组行为对照，覆盖空值、原接收者、成员改写和逐点异常。
+- 实际 8 worker 整包与保留的 `1c5d57f39` 输出相比只恢复 `1245768`。
+  4,239 条中 4,166 完整、42 无独立模块、1 部分、30 拒绝。原有 4,165
+  份源码、4,166 份各类位置及 4,239 份声明和元数据逐字节一致。
+  候选墙钟 21.073 秒、峰值 RSS 475,185,152 字节。它链接 `d4ce781aa`
+  的生产库，和同基线复建的 Mach-O 代码及数据匹配。整包墙钟包含两版
+  Overlay 及不同输出等待，不据此估计这次修复的性能收益。实际 8 worker
+  同基线定向对照覆盖目标和七条原完整记录，关闭入口、关闭求解和完成端口
+  次数仍为 3、2、0，效果顺序检查从 147 到 145。恢复继续进入原来的
+  构图、求值与树校验各增加 114、15 和 18 次。新增的 29,479 字节
+  源码通过 Node 语法检查。
+- 主线 Release 通过 4 项定向 CTest。实际 8 worker 整包复验仅 `1245768`
+  转完整，原有源码、部分源码、位置、声明和元数据逐字节一致。墙钟
+  20.602 秒，峰值 RSS 479,854,592 字节。
+  [主线对照](../../../artifacts/decompile/main-phi-copy-retention/verified-whole.log) ·
+  [主线回归](../../../artifacts/decompile/main-phi-copy-retention/ctest.log)。
+- 独立 O0 的真臂把已完成的子 Phi 转送至不同的外层 Phi，另有假臂
+  的多用途快照。分相发现仍缺子 phi 的交接证明，保留拒绝。
+  [原始失败与六条入边](../../../artifacts/decompile/worker-package37-0bbd-d2d-selection-trace/target.log) ·
+  [O0 不同 Phi](../../../artifacts/decompile/worker-package37-1c5d-d2d-copy-o0-trace/target.log) ·
+  [整包对照](../../../artifacts/decompile/worker-package37-1c5d-d2d-cached-whole/compare.log) ·
+  [同基线定向对照](../../../artifacts/decompile/worker-package37-d4ce-final-verification/compare.log) ·
+  [通用性检查](shape-restrictions-audit.md#2026-12-04-选区保留值经纯副本进入-phi)。
+
 ## 仓内动态 ABC `3c6b0f57` · 分相调用的早期实参（2026-12-04）
 
 - `1159578/HiCallManager.mjs` 的方法 `1160878` 在 PC 618 读取早期实参，
