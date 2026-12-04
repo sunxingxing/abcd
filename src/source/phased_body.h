@@ -15,6 +15,8 @@ namespace abcd::analysis { class ExceptionBindingView; class FramedValueProgram;
 namespace abcd::source {
 struct PhasedModuleBinding;
 struct ModuleAliases;
+struct PhasedParameterSource;
+class PhasedParameterPrelude;
 enum class PhasedMethodError : std::uint8_t {
   kInput, kSsa, kEnvironment, kValues, kImport, kRegion, kControl, kEvaluation,
   kResourceLimit, kWorkLimit, kContract, kModules, kCells
@@ -110,7 +112,8 @@ class PhasedBody {
   PhasedBody(PhasedBody&&) noexcept;
   PhasedBody& operator=(PhasedBody&&) noexcept;
   ~PhasedBody();
-  [[nodiscard]] static std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailure, PhasedModuleFailure, PhasedImportFailure, PhasedControlFailure> Build(
+  [[nodiscard]] static std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailure,
+      PhasedModuleFailure, PhasedImportFailure, PhasedControlFailure, std::shared_ptr<PhasedParameterPrelude>> Build(
       const FunctionContext& context, const abc::MethodBody& body,
       analysis::SemanticBudget budget = {}, const PhasedModuleBinding* modules = nullptr,
       analysis::CapturedValues captures = analysis::CapturedValues::kReject,
@@ -128,7 +131,7 @@ class PhasedBody {
       analysis::EntryFrameCount entry_frames = {},
       std::optional<abc::CodeOffset> generator_method_entry = {},
       std::span<const analysis::PrivateFieldSite> private_fields = {},
-      bool allow_caller_cleanup = false);
+      bool allow_caller_cleanup = false, bool prepare_parameter_prelude = false);
   // One certified placement transition before family publication. Raw owned
   // analyses stay immutable; every subsequent view selects the same retry.
   std::variant<std::uint64_t, ForOfPlacementFailure> RetryIteratorContinuation(
@@ -152,9 +155,11 @@ class PhasedBody {
   const CellPlan* Cells() const;
   std::optional<ForOfEvaluationInput> ForOfInput() const;
   ExceptionTreeInput TreeInput(const abc::MethodBody& body) const;
+  PhasedParameterSource ParameterSource() const;
   std::size_t AllocatedBytes() const;
   std::uint64_t Work() const;
  private:
+  friend class PhasedParameterPrelude;
   struct Storage;
   explicit PhasedBody(std::unique_ptr<const Storage> storage);
   std::unique_ptr<const Storage> storage_;

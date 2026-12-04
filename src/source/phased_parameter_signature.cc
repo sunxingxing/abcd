@@ -61,21 +61,10 @@ void Grow(std::vector<T>& v, std::size_t extra, TreeCheckBudget& q) {
   v.reserve(n);
   q.Admit(v.capacity() - n, sizeof(T));
 }
-void Proof(const FunctionTree& tree, TreeCheckBudget& q) {
-  Need(static_cast<bool>(tree.phased_defaults));
+void CheckOwner(const FunctionTree& tree) {
   const auto& owner = *tree.phased_defaults;
   Need(tree.identity == owner.Original().Identity() &&
        tree.method == owner.Original().Target());
-  auto verified = VerifyPhasedParameterDefaults(owner.Original(), owner.Body(),
-                                                owner.Frame(), owner.Evidence(),
-                                                q.Remaining());
-  if (const auto* e = std::get_if<PhasedParameterError>(&verified))
-    throw *e == PhasedParameterError::kWorkLimit
-        ? TreeStructureError::kWorkLimit
-    : *e == PhasedParameterError::kResourceLimit
-        ? TreeStructureError::kResourceLimit
-        : TreeStructureError::kOwnership;
-  q.Step(std::get<std::uint64_t>(verified));
 }
 }  // namespace
 void BuildPhasedDefaultSignature(
@@ -84,7 +73,7 @@ void BuildPhasedDefaultSignature(
     const ExpressionConstants& constants, TreeCheckBudget& q) {
   Need(owner && !tree.phased_defaults);
   tree.phased_defaults = std::move(owner);
-  Proof(tree, q);
+  CheckOwner(tree);
   const auto& c = tree.phased_defaults->Evidence();
   Need(tree.parameters.size() == c.formals);
   Grow(tree.expressions, c.defaults.size(), q);
@@ -115,7 +104,7 @@ void BuildPhasedDefaultSignature(
 void VerifyPhasedDefaultSignature(const FunctionTree& tree,
                                   TreeCheckBudget& q) {
   if (!tree.phased_defaults) return;
-  Proof(tree, q);
+  CheckOwner(tree);
   const auto& owner = *tree.phased_defaults;
   const auto& c = owner.Evidence();
   Need(tree.parameters.size() == c.formals);

@@ -68,9 +68,9 @@ int main(int argc, char** argv) {
     };
     const auto verified = Take<std::uint64_t>(check(good));
     if (iterator_defaults) {
-      const auto protocol = owner->Original().ForOfInput();
-      Check(protocol && &protocol->body == &owner->Body());
-      Check(good.defaults.size() == 3);
+      const auto protocol = input.Phases().ForOfInput();
+      Check(protocol && &protocol->body == &input.Body());
+      Check(!owner->Original().control && good.defaults.size() == 3);
       const auto replay = Take<PhasedParameterCertificate>(
           ProvePhasedParameterDefaults(owner->Original(), owner->Body(),
                                       owner->Frame(), good.length));
@@ -95,6 +95,9 @@ int main(int argc, char** argv) {
               {analysis::SemanticBudget{}.bytes, verified - 1})) ==
           PhasedParameterError::kWorkLimit);
     const auto residual = Take<PhasedParameterResidual>(owner->Residual());
+    const auto& original = owner->Body();
+    Check(residual.work == original.instructions.size() + original.tries.size() +
+        original.handlers.size() + good.defaults.size());
     for (const auto& d : good.defaults) {
       const auto& branch = residual.body.instructions[d.decision.value];
       const auto& immediate = branch.decoded.operands[0];
