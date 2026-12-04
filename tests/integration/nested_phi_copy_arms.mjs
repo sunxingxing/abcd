@@ -421,6 +421,109 @@ async function composedReferences() {
   return comparisons;
 }
 
+async function observeCatchBindings(run, path, fault) {
+  const events = [];
+  const faultValue = {name: 'fault'};
+  const step = (name, ...values) => {
+    events.push([name, ...values]);
+    if (name === fault) throw faultValue;
+  };
+  const makeFailure = name => ({
+    get code() { step(name + '-code'); return 7; },
+    get message() { step(name + '-message'); return 'failure'; },
+  });
+  const writeFailure = makeFailure('write');
+  const closeFailure = makeFailure('close');
+  const io = {
+    open(name) {
+      step('open', name, this === io);
+      return path === name ? -1 : name === 'first' ? 17 : 29;
+    },
+    bad(name) { step('bad', name, this === io); return name; },
+    async write(first, second) {
+      step('write', first, second, this === io);
+      if (path === 'write-error') throw writeFailure;
+      if (path === 'null-error') throw null;
+    },
+    close(name, value) {
+      step('close', name, value, this === io);
+      if (path === 'close-error' || path === 'write-error' || path === 'null-error') throw closeFailure;
+    },
+    get value() { step('value'); return 'written'; },
+    get code() { step('code-result'); return 'failed'; },
+  };
+  const log = {
+    get error() {
+      step('logger-get');
+      return function (tag, text) {
+        step('log', tag, text, this === log);
+      };
+    },
+  };
+  try {
+    return {events, result: await run(io, log, 'tag')};
+  } catch (error) {
+    return {events, thrown: error === faultValue ? 'fault' :
+      error === writeFailure ? 'write-error' : error === closeFailure ? 'close-error' : error?.name};
+  }
+}
+
+async function alternateCatchBindings() {
+  let comparisons = 0;
+  for (const wrapped of [false, true]) {
+    const core = `
+      try {
+        first = io.open("first");
+        if (first < 0) return io.bad("first");
+        second = io.open("second");
+        if (second < 0) return io.bad("second");
+        await io.write(first, second);
+        return io.value;
+      } catch (error) {
+        log.error(tag, "write: " + error?.code + ", message " + error?.message + "");
+        return io.code;
+      } finally {
+        if (first > 0) {
+          try { io.close("first", first); }
+          catch (error) { log.error(tag, "close first: " + error?.code + ", message " + error?.message + ""); }
+        }
+        if (second > 0) {
+          try { io.close("second", second); }
+          catch (error) { log.error(tag, "close second: " + error?.code + ", message " + error?.message + ""); }
+        }
+      }`;
+    const body = wrapped ? `try { ${core} } catch (error) {
+      log.error(tag, "outer: " + error?.code + ", message " + error?.message + "");
+      throw error;
+    }` : core;
+    const code = `export async function run(io, log, tag) { let first = -1, second = -1; ${body} }`;
+    const {run: original} = await import('data:text/javascript,' + encodeURIComponent(code));
+    for (const level of [0, 2]) {
+      const label = `alternate-catch-${wrapped}-O${level}`;
+      const source = join(root, label + '.mjs');
+      const abc = join(root, label + '.abc');
+      const output = join(root, label);
+      writeFileSync(source, code);
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=13',
+        `--opt-level=${level}`, `--output=${abc}`, source]);
+      execFileSync(structure, [abc, output, '--debug-artifacts', '--workers', '8']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.equal(record?.source_complete, true, `${label}: ${JSON.stringify(record?.source_failure)}`);
+      const {run: recovered} = await import(pathToFileURL(join(output, record.source)));
+      for (const path of ['normal', 'first', 'second', 'close-error', 'write-error', 'null-error']) {
+        for (const fault of ['none', 'open', 'write', 'value', 'bad', 'close', 'code-result',
+          'write-code', 'write-message']) {
+          assert.deepEqual(await observeCatchBindings(recovered, path, fault),
+            await observeCatchBindings(original, path, fault), `${label} ${path} ${fault}`);
+          comparisons++;
+        }
+      }
+    }
+  }
+  return comparisons;
+}
+
 let comparisons = 0;
 try {
   for (const test of cases) {
@@ -463,6 +566,7 @@ try {
   comparisons += await stagedReferences();
   comparisons += await retainedArmSnapshots();
   comparisons += await composedReferences();
+  comparisons += await alternateCatchBindings();
 } finally {
   rmSync(root, {recursive: true, force: true});
 }

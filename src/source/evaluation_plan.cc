@@ -1977,6 +1977,31 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
     return selected;
   };
 
+  const auto finish_with_reused_catch_bindings = [&](EvaluationPlan& prior, Reference earlier, Reference pending)
+      -> std::optional<EvaluationPlan> {
+    if (prior.allocated_bytes > budget.bytes || live > budget.bytes - prior.allocated_bytes)
+      return {};
+    const analysis::SemanticBudget allowance{
+        budget.bytes - prior.allocated_bytes - live, (budget.work - prior.work) / 2};
+    std::uint64_t spent = 0;
+    auto replacement = build_selected(allowance, ExceptionStageDomain::kUniform, aliases.values, &spent, nullptr,
+        CatchPhiBindings::kReuse);
+    const auto places = [&](const EvaluationPlan& plan, Reference reference) {
+      return MemberProperty(graph, plan, reference.call) == reference.property &&
+          represented(plan, reference.call, reference.property);
+    };
+    if (auto* proved = std::get_if<EvaluationPlan>(&replacement);
+        proved && places(*proved, earlier) && places(*proved, pending)) {
+      const auto before = proved->work;
+      proved->work += prior.work + before;
+      if (std::holds_alternative<std::monostate>(first_missing(*proved))) return std::move(*proved);
+      prior.work = proved->work;
+    } else {
+      prior.work += 2 * std::min(spent, allowance.work);
+    }
+    return {};
+  };
+
   std::optional<CatchPhiBindings> deferred_arms;
   std::optional<CatchPhiBindings> composed_arms;
   std::optional<Reference> next_missing;
@@ -2022,17 +2047,31 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
     }
     if (resolved) {
       alternate->work += existing->work;
-      if (!alternate->retained_copy_arms && alternate->phis &&
+      const bool compare_bindings = catch_bindings == CatchPhiBindings::kPreserve &&
+          aliases.has_catch_phi_candidate && receiver_uses == ReceiverUses::kMemberReference &&
+          alternate->phase_selection_placement != PhaseSelectionPlacement::kStatements;
+      const bool repair_arms = !alternate->retained_copy_arms && alternate->phis &&
           alternate->phase_prefix_domain == PhasePrefixDomain::kSelection &&
-          alternate->phase_selection_placement != PhaseSelectionPlacement::kStatements) {
+          alternate->phase_selection_placement != PhaseSelectionPlacement::kStatements;
+      if (repair_arms || compare_bindings) {
         // The alias proof may settle one call while exposing another call's
-        // retained arms. Use the same late repair on the accepted plan.
+        // retained arms. Keep this plan as the fallback for the next call.
+        // The previous arena can be released before any further proof.
         *existing = EvaluationPlan{};
-        decltype(aliases.values){}.swap(aliases.values);
-        const auto next = first_missing(*alternate);
-        if (const auto* unresolved = std::get_if<Reference>(&next))
-          extend_copy_arms(*alternate, *unresolved,
-              {budget.bytes - alternate->allocated_bytes, budget.work - alternate->work});
+        if (!compare_bindings) decltype(aliases.values){}.swap(aliases.values);
+        const auto retained = compare_bindings ? live : 0;
+        auto next = first_missing(*alternate);
+        if (const auto* pending = std::get_if<Reference>(&next); pending && repair_arms) {
+          const auto trial = extend_copy_arms(*alternate, *pending,
+              {budget.bytes - alternate->allocated_bytes - retained, budget.work - alternate->work});
+          if (compare_bindings && trial == RetainedArmTrial::kPublished) next = first_missing(*alternate);
+        }
+        // A successful first Reference alone does not choose the catch
+        // binding policy for the entire method. Try the other proved policy
+        // only if the established plan still lacks a Reference.
+        if (const auto* pending = std::get_if<Reference>(&next); compare_bindings && pending)
+          if (auto complete = finish_with_reused_catch_bindings(*alternate, *missing, *pending))
+            return std::move(*complete);
       }
       return alternative;
     }
