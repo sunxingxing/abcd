@@ -177,12 +177,14 @@ void Native(unsigned width, bool copies, bool repeat = false) {
   test::Check(rejected == 1 && evaluation.deferred[0] == store &&
               evaluation.allocated_bytes == merged_bytes);
   test::Check(VerifyDeferredCells(graph, evaluation, {}).has_value());
+  std::optional<DeferredCaptureScopeEscape> capture_escape;
   const auto build = [&](const CellPlan& cells, SemanticBudget budget = {}) {
     return BuildPhasedCellLifetimes(graph, *evaluation.environments, cells, exceptions, budget,
-        nullptr, nullptr, evaluation.deferred);
+        nullptr, nullptr, evaluation.deferred, &capture_escape);
   };
   if (repeat) {
     test::Check(std::get<CellLifetimeError>(build(evaluation.cells)) == CellLifetimeError::kScopeEscape);
+    test::Check(!capture_escape);
     return;
   }
   const auto mark = [&](SemanticBudget budget) {
@@ -213,6 +215,8 @@ void Native(unsigned width, bool copies, bool repeat = false) {
       evaluation.cells, {raw.body, input, regions, broken}, {}, nullptr, nullptr, evaluation.deferred)) == CellLifetimeError::kControl);
   auto external = evaluation.cells; external.demands[0].creation = outside;
   test::Check(std::get<CellLifetimeError>(build(external)) == CellLifetimeError::kScopeEscape);
+  test::Check(capture_escape == DeferredCaptureScopeEscape{store, outside});
+  test::Check(std::holds_alternative<CellLifetimes>(build(evaluation.cells)) && !capture_escape);
   auto wrong = evaluation; wrong.deferred[0] = creation;
   test::Check(!VerifyDeferredCells(graph, wrong, {}));
   // A native initializer on a different storage/store must never be accepted.
