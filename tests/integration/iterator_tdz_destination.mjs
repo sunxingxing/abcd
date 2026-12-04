@@ -1,0 +1,105 @@
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {join} from 'node:path';
+
+const [engine, compiler, build] = process.argv.slice(2);
+const directory = mkdtempSync(join(build, 'abcd-iterator-tdz-'));
+const load = source =>
+  import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+const nativeError = ReferenceError;
+const definiteRead = 'return waiting; let waiting;';
+const read = `export function check(visit) {
+  try { ${definiteRead} } catch (error) { return visit(error); }
+}`;
+const loop = (use, async = false) => `export ${async ? 'async ' : ''}function loop(items, hooks) {
+  for (const item of items) {
+    try {
+      if (hooks.stop(item)) break;
+      ${async ? 'await ' : ''}hooks.use(${use});
+    } catch (error) { hooks.caught(error); }
+  }
+  return hooks.done();
+}`;
+const cases = [
+  {name: 'tdzOnly', source: read, arkts: false},
+  {name: 'iteratorOnly', source: loop('item'), arkts: true},
+  {name: 'sibling', source: loop('item', true) + read, arkts: true},
+  {name: 'nested', source: loop(`() => { ${definiteRead} }`), arkts: true},
+];
+
+async function observe(module, stop, fault) {
+  const events = [];
+  const marker = new Error('injected');
+  const event = (label, value) => {
+    events.push([label, value]);
+    if (fault === label) throw marker;
+  };
+  const caught = error => {
+    if (error === marker) event('catch injected');
+    else {
+      assert.ok(error instanceof nativeError && error.message.includes("'waiting'"), String(error));
+      event('catch native TDZ');
+    }
+  };
+  if (module.check) module.check(caught);
+  if (module.loop) {
+    const items = {
+      *[Symbol.iterator]() {
+        try {
+          event('next', 1);
+          yield 1;
+          event('next', 2);
+          yield 2;
+        } finally { event('close'); }
+      },
+    };
+    await module.loop(items, {
+      stop(item) { event('stop', item); return stop === item; },
+      use(item) {
+        event('use', typeof item === 'function' ? 'closure' : item);
+        if (typeof item === 'function') item();
+      },
+      caught,
+      done() { event('done'); },
+    });
+  }
+  return events;
+}
+
+function compile(input, output, extension, opt) {
+  execFileSync(compiler, ['--module', '--merge-abc', `--extension=${extension}`, '--target-api-version=24',
+    `--opt-level=${opt}`, `--output=${output}`, input]);
+}
+
+try {
+  let comparisons = 0;
+  for (const {name, source, arkts} of cases) {
+    const input = join(directory, `${name}.js`);
+    writeFileSync(input, source);
+    const expected = await load(source);
+    for (const opt of [0, 2]) {
+      const output = join(directory, `${name}-O${opt}`);
+      const abc = output + '.abc';
+      compile(input, abc, 'js', opt);
+      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.equal(record?.source_status, 0, `${name}-O${opt} ${JSON.stringify(record)}`);
+      assert.equal(record.source.endsWith('.ets'), arkts);
+      const emitted = join(output, record.source);
+      if (arkts) compile(emitted, output + '-roundtrip.abc', 'ts', opt);
+      const recovered = await load(readFileSync(emitted, 'utf8'));
+      globalThis.ReferenceError = function () { throw new Error('unexpected ReferenceError constructor lookup'); };
+      for (const stop of [0, 1, 2]) for (const fault of ['', 'stop', 'use']) {
+        assert.deepEqual(await observe(recovered, stop, fault), await observe(expected, stop, fault),
+          `${name}-O${opt} stop=${stop} fault=${fault}`);
+        ++comparisons;
+      }
+    }
+  }
+  console.log(`${comparisons} iterator and named TDZ comparisons`);
+} finally {
+  globalThis.ReferenceError = nativeError;
+  rmSync(directory, {recursive: true, force: true});
+}
