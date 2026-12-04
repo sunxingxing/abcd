@@ -11,6 +11,11 @@ const cases = {
   selectedAfterUpdate: 'export function run(receiver, choose, arm) { return receiver.action(receiver.value++, choose() ? arm(1) : arm(0)); }',
   selectedBetweenUpdates: 'export function run(receiver, choose, arm, other) { return receiver.action(receiver.value++, choose() ? arm(1) : arm(0), --other.value); }',
   selectedBeforeUpdate: 'export function run(receiver, choose, arm) { return receiver.action(choose() ? arm(1) : arm(0), ++receiver.value); }',
+  selectedUpdateArm: 'export function run(receiver, choose, arm) { return receiver.action(choose() ? ++receiver.value : arm(0)); }',
+  selectedUpdateField: 'export function run(receiver, choose, arm, other) { return receiver.action({frame: choose() ? ++other.value : receiver.value--, done: arm(1)}); }',
+  selectedComputedUpdateField: "export function run(receiver, choose, arm, other) { return receiver.action({first: arm(0), frame: choose() ? (other[arm('value')] += arm(2)) : arm(3), last: arm(4)}); }",
+  selectedNestedUpdate: 'export function run(receiver, choose, arm, other) { return receiver.action(arm(0), choose() ? (arm(1) ? ++other.value : arm(2)) : receiver.value++); }',
+  selectedUpdateCatch: 'export function run(receiver, choose, arm, other) { let state; try { return receiver.action(choose() ? (state = 1, ++other.value) : arm(0)); } catch (error) { return arm(state, error); } }',
   capturedBase: `export function run(receiver, branch, report) {
     return async () => {
       try {
@@ -82,7 +87,7 @@ async function observe(module, name, value, fault, branch) {
     } else if (name === 'captured') pending = module.run(receiver)(factor);
     else if (name === 'live') { module.set(receiver); pending = module.run(factor); }
     else pending = module.run(receiver, receiver, factor, caught);
-  } catch (failure) { return {events, synchronous: failure === error}; }
+  } catch (failure) { return {events, synchronous: failure === error, kind: failure.constructor.name}; }
   assert(pending instanceof Promise);
   try { return {events, outcome: await pending}; }
   catch (failure) { return {events, rejected: failure === error, kind: failure.constructor.name}; }
@@ -112,6 +117,13 @@ try {
       }
       if (name === 'catchResult' && !record.source_complete) {
         // The additional assignment has its own result and abrupt exits.
+        assert(record.source_failure?.call_reference, label);
+        continue;
+      }
+      if (name === 'selectedUpdateCatch') {
+        // The original handler observes a different state from the callee
+        // getter and from the selected property update.
+        assert.equal(record.source_status, 3, label);
         assert(record.source_failure?.call_reference, label);
         continue;
       }

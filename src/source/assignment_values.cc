@@ -235,9 +235,8 @@ void VerifyAssignmentValues(const ValueProgram& graph, const EvaluationPlan& pla
     Require(item.Proposed() && item.consumer == UseId{static_cast<std::uint32_t>(u)} &&
         graph.uses[item.store->value].owner == decltype(OperandUse::owner){store});
     const auto& placement = plan.operations[store.value];
-    const bool phi = std::holds_alternative<ValueId>(graph.uses[u].owner);
     Require(plan.assignment_consumers[store.value] == item.consumer &&
-        placement.kind == (phi ? EvaluationKind::kPhiInput : EvaluationKind::kInline) &&
+        placement.kind == AssignmentResultKind(graph.uses[u]) &&
         placement.consumer == item.consumer && !placement.temporary);
     // The common schedule verifier must independently prove execution, effect
     // suffix, key/RHS boundary and (for phased IR) successful Commit/catch state.

@@ -11136,3 +11136,25 @@ TDZ 行为或 marker 在下一次浅帧异常前已经复位。真实样例及
    consumers reach the existing effect-order cache with the same owners.
    Direct expression verification still checks malformed forest claims.
    [View counts, including the disjoint control](../../../artifacts/decompile/worker-overlay-evidence-final/summary.log).
+
+### Member mutation results on selection edges (2026-12-04)
+
+1. **Shared obligation.** The original member write supplies an assignment
+   result to a specific Phi incoming use. Its proposal labeled that use as
+   an operation-owned inline input. Early selection projection and the final
+   inline verifier refused the same ownership mismatch. Direct arguments and
+   ordinary assignments already had the correct input ownership.
+2. **Nearby uses.** Frontend O0/O2 fixtures exercise prefix and postfix
+   updates, compound updates with computed keys, both selection arms,
+   nested selections and selections stored in object arguments. An already
+   evaluated selection and an unrelated update keep their ordinary ownership.
+3. **Prerequisites and counterexample.** The original Reference, mutation
+   events and result occurrence must still pass independent checks. A caught
+   exception that observes different state between the callee getter and an
+   update arm retains its refusal. Node compares evaluation and invocation
+   order, the chosen arm, mutation value and exception identity.
+4. **Owner and consumers.** The shared assignment producer resolves the
+   exact occurrence. The same placement classification serves ordinary
+   assignments and member updates. The existing Phi-input and arm-coverage
+   proofs still validate the incoming edge and its ordered effects.
+   [Equivalent cases and refusal](../../../artifacts/decompile/worker-object-tracking-phi-method/summary.log).

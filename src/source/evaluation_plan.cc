@@ -1270,9 +1270,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       step();
       const auto consumer = plan.assignment_consumers[i];
       if (!consumer) continue;
-      const bool phi = std::holds_alternative<analysis::ValueId>(graph.uses[consumer->value].owner);
       const auto& placement = plan.operations[i];
-      if (placement.kind != (phi ? EvaluationKind::kPhiInput : EvaluationKind::kInline) ||
+      if (placement.kind != AssignmentResultKind(graph.uses[consumer->value]) ||
           placement.consumer != consumer || placement.temporary) {
         if (assignment_proposal) *assignment_proposal = AssignmentProposal::kUnplaced;
         measured = true;
