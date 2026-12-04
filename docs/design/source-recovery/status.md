@@ -5,6 +5,14 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 暂停 `big.abc` 回归（2026-12-04）
+
+- 按用户要求暂停 `samples/big.abc` 的定向、整包及性能回归，直到当前恢复
+  范围内所有 ABC 均可完整反编译。其他语料继续验证。
+- `ABCD_BIG_ABC_REGRESSION` 默认关闭。仅枚举 CTest 清单进行验证，
+  默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
+  没有执行这些用例。
+
 ## 仓内动态 ABC `3c6b0f57` · 对象实参借用局部选择的合流依据（2026-12-04）
 
 - `1500507/ContactListComponent.ets` 完整输出。方法 `1514835` 的
