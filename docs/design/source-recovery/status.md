@@ -17,6 +17,25 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `3c6b0f57` · 选择之后的已保存实参（2026-12-05）
+
+- `2402211/MtsDownLoadHandler.ets` 的 `aiOriginDownload`（2403125）在原 PC
+  1105 和 1441 的两处调用都遇到同一个边界。前一个选择完成后，`contentType`
+  已读入临时值，后续实参还须等待 `ensureAccountId`。首处原 PC 1007 的
+  属性读取只有一个真实实参用处，原计划却只接纳已内联或自己包含选择的晚期值。
+  [首个失败与定位](../../../artifacts/decompile/main-contacts-dao-mts-next/trace.log) ·
+  [第二处短路验证](../../../artifacts/decompile/main-contacts-dao-mts-proposal/result/manifest.json)
+- 选择区间复用已有单一实参用处证明，并按原顺序访问该暂存根及已有内联子树。
+  每个可抛出点继续核对原捕获派发和暂存。走完根后才发布原来的实参用处。
+  区间发现和独立重放共用此检查。没有新建图或边索引。
+  [通用性核对](shape-restrictions-audit.md#saved-later-argument-after-a-selection-2026-12-05)
+- Release 单条导出完整，51,983 字节的原始 `.ets` 通过 Ark SDK O0/O2
+  原样回编，两个调用及真实读取保留源码位置。前一条 `AvatarModel.ets`
+  六份产物逐字节一致，两项定向 CTest 通过，其中实参夹具累计 972 组行为对照。
+  按顺序单独确认 `2456954/CommonRdbManager.ets` 完整。整包和性能扫描仍暂停。
+  [单条验收](../../../artifacts/decompile/main-mts-release-verify/summary.json) ·
+  [行为验证](../../../artifacts/decompile/main-mts-release-verify/ctest.log)
+
 ## 仓内动态 ABC `3c6b0f57` · 后续实参的表达式合成（2026-12-05）
 
 - `2382735/AvatarModel.ets` 的 `processOutputFile`（2383182）在原 PC 212
@@ -34,8 +53,7 @@
   原样回编。方法的原 PC 125、135、153、183、212 继续具备源码位置。
   前一条 `GroupDao.mjs` 的六份制品逐字节一致。两项定向 CTest 通过，新增
   468 组行为对照，覆盖参数、闭包、模块读取、计算成员、独立调用和常量对照。
-  下一条 `2402211/MtsDownLoadHandler.ets` 单条复现仍拒绝，方法 `2403125`、
-  原 PC 1105，未归因为同一原因。整包与性能扫描继续暂停。
+  整包与性能扫描继续暂停。
   [单条与回编验收](../../../artifacts/decompile/main-avatar-release-verify/summary.json) ·
   [行为验证](../../../artifacts/decompile/main-avatar-release-verify/ctest.log)
 

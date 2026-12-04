@@ -1,5 +1,24 @@
 # 按用户要求进行的恢复条件审计
 
+## Saved later argument after a selection (2026-12-05)
+
+1. **共因。** `MtsDownLoadHandler.ets/2403125` 的两次成员调用都保留了
+   先前条件之后、后续 await 之前读取的属性。原 `LaterOperands` 在首个
+   调用的 PC 1007 拒绝该属性。直接保存一个属性和通过另一 getter 获取
+   属性的 SDK O0/O2 变体都会触发相同检查。
+2. **近邻。** 夹具覆盖两处可选实参、嵌套 getter、到达 await 前的抛出、
+   await 拒绝、接收者与完成值。调用之前已经保存的左值仍保留原读取位置。
+   测试同时检查对象身份和读取一次，故意替换成员的 getter 仍只会在原成员
+   引用准备完成后运行。
+3. **适用条件。** 暂存必须拥有同一调用中唯一的原后续实参用处。区间沿正常
+   路径访问该根的已有内联子树，并检查实参次序、真实抛出点、catch 和复制。
+   走到根以前无法开始其他实参，根负责提交这一次观察。跨不可解释的控制、
+   异常暂存或多次观察继续由原约束拒绝。
+4. **所有者。** 选择回放借用 `SavedArgument` 的精确用处和同一份内联归属。
+   一次遍历期间保留当前根与本来就发布的实参行。无新建图、区域扫描或支配求解。
+   [定向夹具](../../../tests/integration/later_argument_composition.mjs) ·
+   [验收](../../../artifacts/decompile/main-mts-release-verify/summary.json)
+
 ## Later argument composition and member Reference (2026-12-05)
 
 1. **共因。** `AvatarModel.ets/2383182` 的前两个选择有独立区间。第三个实参
