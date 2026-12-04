@@ -5,6 +5,48 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内第 34 个动态 ABC · 嵌套调用实参的异常归属（2026-12-04）
+
+- `1462025/FilePreview.ets` 由拒绝转完整。方法 `1463685` 的原始 PC 116
+  读取成员，PC 141 读取可选实参属性，PC 149 保留原成员和接收者调用。三处
+  都进入原 Catch PC 202。作用域检查先前把实参 getter 与 PC 159 的严格相等
+  运算比较，后者没有异常状态，因而返回 `CallRouteGate::kScope`。
+- 已有 Reference 前缀证明核对调用的执行区间。外层根没有异常出口且调用有本地
+  Catch 时，实参臂改用该调用的异常状态，整个表达式仍由原来的外层根执行。
+  有明确前缀派发、外层根自身可能抛出异常、分开暂存或调用无本地 Catch 时，
+  沿用各自的原证明。发现与重放共用此规则，接收者、
+  getter 顺序、异常快照和表达式归属仍独立校验。没有新增图、索引或求解。
+- 六个原来同因拒绝的 es2abc O0/O2 夹具完整，涵盖条件语句、返回表达式和捕获
+  `this` 的异步类方法。普通实参 O0/O2 原输出逐字节一致。两种优化下，catch
+  可观察状态变化的独立反例保留 `kSplitCatch`。四项定向 CTest 通过，扩展的
+  行为回归通过 3,264 组 Node 对照。检查涵盖成员 getter、实参 getter 替换成员、
+  原接收者和原异常身份。
+- 实际 8 worker 下，7 条同包近邻和 9 条历史记录的旧源码、位置、声明及元数据
+  逐字节一致。两个选区峰值分别为 85,819,392 和 323,616,768 字节。
+  目标构建、控制、求值各维持 1 次，恢复后进入原有树校验一次。
+  完整源码 22,903 字节，用 Ark 前端 API 18 O0/O2 重编通过。
+- 主线第一版对 `big.abc` 的逐字节比较发现 `STWidgetListItem.aboutToAppear`
+  中没有本地 Catch 的可选链被提前拆成临时值。增加本地 Catch 前提后，该记录的
+  源码和位置恢复一致，并由 `big_await_selection_test` 对方法 `12917210` 的
+  原始 `await` PC 363 检查可选调用位置。主线七项定向 CTest 通过。
+- 主线基线 `7b29973f9`，Release 验证二进制 SHA-256 为
+  `30a598606b0620a2612023214ef8648ef9a896256f46da14f07eacb101c10679`。
+  两包均实际使用 8 worker。第 34 包 1,454 条记录中只有 `1462025` 从拒绝转完整，
+  原有 1,371 份源码及位置逐字节一致，峰值 RSS 442,597,376 字节。`big.abc`
+  的 13,974 条状态、13,965 份源码及位置逐字节一致，全部阶段调用次数相同，
+  峰值 RSS 602,521,600 字节。匹配调试导出墙钟由 57.212 秒变为 69.099 秒，
+  阶段累计线程 CPU 由 344.430 秒变为 343.705 秒，worker 累计输出等待由
+  54.718 秒变为 120.629 秒。此次未复现 60 秒。下一包 `35658de7` 的 2,521 条
+  记录中有 4 条拒绝，首条 `473656/WakeupWordsUploadFetcher.mjs` 停在迭代器
+  关闭证明的 `CloseEntryError::kLoop`。
+- [原始选区和首拒](../../../artifacts/decompile/worker-file-preview-dcb1/target/manifest.json) ·
+  [作用域证据](../../../artifacts/decompile/worker-file-preview-scope-trace/target.log) ·
+  [编译夹具和同包对照](../../../artifacts/decompile/worker-file-preview-reference-candidate/summary.log) ·
+  [回归与计数](../../../artifacts/decompile/worker-file-preview-reference-final/summary.log) ·
+  [主线整包对照](../../../artifacts/decompile/main-file-preview-final/summary.log) ·
+  [下一包的拒绝明细](../../../artifacts/decompile/main-next-35658/whole/manifest.json) ·
+  [通用性检查](shape-restrictions-audit.md#exceptional-owner-of-a-nested-call-argument-2026-12-04)。
+
 ## 仓内第 34 个动态 ABC · 派生构造器属性接收者（2026-12-04）
 
 - `742115/FileViewComp.mjs` 定向恢复完整。构造器 `742455` 在原始 PC 3492、

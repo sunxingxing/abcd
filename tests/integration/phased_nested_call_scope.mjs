@@ -9,7 +9,16 @@ const body = (argumentsText, tail = '[saved, id]') => `
   const saved = input.appId ?? "";
   const id = msg.id(${argumentsText});
   return ${tail};`;
+const compare = '!item || item && outer.check(item?.notificationType) === -1';
+const compared = (expression) => `export async function run(outer, input) {
+  try {
+    const item = await outer.prepare(input);
+    ${expression}
+  } catch (error) { return error; }
+}`;
 const cases = {
+  comparison: compared(`return ${compare};`),
+  comparisonBranch: compared(`if (${compare}) return input.backup;`),
   awaited: `export async function run(outer, input) { await outer.prepare(input); ${body(args)} }`,
   captured: `export async function run(outer, input) {
     await outer.prepare(input); ${body(args, '() => [saved, id, input.notificationType]')}
@@ -24,6 +33,12 @@ const cases = {
   }`,
 };
 const refusals = {
+  comparisonSnapshot: `export async function run(outer, input) {
+    let item = await outer.prepare(input);
+    const saved = item;
+    try { return !item || item && outer.check((item = null, saved?.notificationType)) === -1; }
+    catch (error) { return [item, error]; }
+  }`,
   snapshot: `export function run(outer, input) {
     let state = 0;
     try { ${body(args.replace('input.notificationType ?? 0', 'input.enabled ? (state = 1, input.notificationType) : 0'))} }
@@ -64,6 +79,10 @@ async function observe(run, values, fault, replace) {
   };
   const replacedCall = () => step('replacement id', 'replacement');
   const replacedGet = () => step('replacement get', 'replacement');
+  let check = function(value) {
+    trace.push(['checked key', value]);
+    return step(this === outer ? 'check' : 'wrong check receiver', enabled ? -1 : 0);
+  };
   const map = {get get() { return step('read get', get); }};
   let idReads = 0;
   const input = {
@@ -72,7 +91,10 @@ async function observe(run, values, fault, replace) {
       return step(`appId ${++idReads}`, idReads === 1 ? appId : nextId);
     },
     get notificationType() {
-      if (replace) Object.defineProperty(map, 'get', {value: replacedGet, configurable: true});
+      if (replace) {
+        Object.defineProperty(map, 'get', {value: replacedGet, configurable: true});
+        check = () => step('replacement check', 99);
+      }
       return step('notificationType', key);
     },
     get enabled() { return step('enabled', enabled); },
@@ -81,6 +103,7 @@ async function observe(run, values, fault, replace) {
   };
   const outer = {
     get map() { return step('read map', map); },
+    get check() { return step('read check', check); },
     get other() { return step('read other', {get: value => step('other get', value)}); },
     get prepare() {
       return step('read prepare', function(value) {
@@ -89,7 +112,7 @@ async function observe(run, values, fault, replace) {
             return step('read then', (resolve, reject) => {
               trace.push('then');
               if (fault === 'then') reject(failure);
-              else resolve();
+              else resolve(gate ? input : appId);
             });
           },
         });
@@ -139,7 +162,7 @@ try {
       const out = join(scratch, label);
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
         `--opt-level=${level}`, `--output=${out}.abc`, input]);
-      execFileSync(engine, [`${out}.abc`, out, '--debug-artifacts', '--workers', '1']);
+      execFileSync(engine, [`${out}.abc`, out, '--debug-artifacts', '--workers', '8']);
       const manifest = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
       const [record] = manifest.records.filter(row => row.source_status !== 2);
       if (name in refusals) {
@@ -162,6 +185,10 @@ try {
   const original = (await load(imports + cases.caught)).run;
   const detached = (await load(imports + cases.caught.replace('outer.map.get(', '(0, outer.map.get)('))).run;
   assert.notDeepEqual(await observe(detached, inputs[0]), await observe(original, inputs[0]));
+  const comparisonSnapshot = (await load(imports + refusals.comparisonSnapshot)).run;
+  assert.notEqual((await observe(comparisonSnapshot, inputs[0], 'read check')).output[0], null);
+  assert.deepEqual((await observe(comparisonSnapshot, inputs[0], 'notificationType')).output,
+    [null, 'original exception']);
   const snapshot = (await load(imports + refusals.snapshot)).run;
   assert.deepEqual((await observe(snapshot, inputs[0], 'notificationType')).output, [1, 'original exception']);
   assert.deepEqual((await observe(snapshot, inputs[0], 'read get')).output, [0, 'original exception']);

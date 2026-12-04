@@ -1323,8 +1323,15 @@ class OperandSelections {
                                &selected_operand);
     }
     if (!reference && corridors_.NeedsLocalStage(consumer)) return {};
-    const auto dispatch = reference && reference->separate_stages ? reference->reference.callee :
-        prefix_dispatch.value_or(execution);
+    auto dispatch = prefix_dispatch.value_or(execution);
+    if (reference) {
+      // The eager root owns execution. A checked nested Reference can supply
+      // its local catch state when the eager root has no exception exit.
+      if (reference->separate_stages) dispatch = reference->reference.callee;
+      else if (!prefix_dispatch && !EvaluationMayThrow(graph_, plan_, execution) &&
+               corridors_.HasLocalHandler(reference->reference.call))
+        dispatch = reference->reference.call;
+    }
     std::size_t prefix_count = 0;
     if (!reference) {
       inline_calls.clear();
