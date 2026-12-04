@@ -230,7 +230,11 @@ authorized. Linked specialist contracts remain binding.
 - Pause regression and benchmark runs using `samples/big.abc`, including
   direct invocations of its record-level tests, until all ABC inputs in the
   active recovery scope decompile completely. Keep `ABCD_BIG_ABC_REGRESSION`
-  off during the pause. Continue validation on the other inputs.
+  off during the pause.
+- While corpus regression scans are paused, use existing artifacts and limit
+  new runs to direct reproductions and minimal checks of the current repair.
+  Hold whole-package comparisons, batch exports for regression, and benchmarks
+  until corpus regression scans resume.
 - Include paired and batch corpora; actual local roots are currently
   `/Users/sun/abcd/samples/abc_with_code`, `/Users/sun/abcd/samples/abc`, and
   the external corpus under `/Users/sun/abc`. Keep confirmed dynamic and static
