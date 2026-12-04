@@ -8815,14 +8815,14 @@ govern all such variations.
 Repository sample 34, record 592014, retains the other verified members of
 `SearchPolymerFileUtil`. In method 592970 the cleanup handler at original
 PC 2829 receives both the active loop frame and the invocation-entry
-environment. The latter arrives from ordinary conversion or arithmetic
-failures after PC 2738 has popped the loop frame. The environment allocator
+environment. The latter arrives on provisional conversion or arithmetic
+exception ports after PC 2738 has popped the loop frame. The environment allocator
 also has a resource-only arrival that the existing source contract handles
 separately. Cleanup pops at PC 2837 and rethrows. The outer handler at PC
 3127 still observes a lexical ancestor through the load at PC 3148.
 
-The original frame solver records both arrivals and the creator proves two
-entry frames. The representative binding builder currently retains the
+The original frame solver recorded both arrivals and the creator proves two
+entry frames. The representative binding builder retained the
 shallower arrival at PC 2829, then fails at the later merge with ordinary
 outer-handler arrivals at PC 3127. A diagnostic experiment retaining the
 deeper arrivals instead finds a different conflict at PC 2829 between the
@@ -8832,18 +8832,49 @@ one renewal, one reset slot and one carried slot. When replaying all original
 arcs with the resulting topology, the alternative state reaches PC 2117
 with multiple parents through the outer handler and a backedge. The existing
 two-way frame selector needs a fixed parent on each side of the read.
-Recovery requires a binding-choice proof that follows repeated exceptional
-dispatch and frame activation through the original loop.
+
+The exact predecessors at the later join distinguish an ordinary catch
+from PC 2100 and a rethrow from PC 2840. The latter relies on the PC 2741
+conversion failure. The original scalar SSA proves that PC 2741 reads a
+non-NaN Number through the initial assignments and every loop phi input.
+The PC 2743 update has the same proof. Both inactive exception ports are
+therefore a value-domain issue upstream of frame binding. The existing
+phase preparation borrows the original value proof, including any already
+computed for named TDZ and physical frame preparation on the same graph.
+Only a remaining refusal after the established environment, renewal and
+representative-binding routes can open a numeric retry. It refines
+exception ports for the relevant handler in the owned
+working graph. The source, original successor ordinal and catch identity
+are retained. The register SSA is rebuilt once after the topology edit and
+the final source input verifies the operand and handler evidence. The frame
+and renewal owners run their usual checks on the working topology.
+If the operands fail the Number check, the refusal retains its original
+evidence. Both consumers share a single raw solve for the unchanged SSA and
+graph. A successful original environment or frame binding runs no numeric
+retry. Checking for candidate ports happens after the original routes refuse.
+The five changed complete modules from the earlier retry order retain their
+original source and position maps under this gate.
 
 An independently compiled async static method with an escaped capture
 from a counted loop, an enclosing `finally` that increments a parameter and
 an outer `catch` that reads a captured variable reproduces the frame-join
 refusal at O0 and O2. Moving the `finally` inside the loop body recovers
 both variants. Nesting a second copied `finally` around the return also
-reproduces the refusal. These variants separate live frame observations
-from the observer-free suffix case above. The record remains partial. The
-existing omission receipt carries the representative binding's later
-join as debug evidence, preserving the first refusal and the emitted text.
+reproduces the refusal. Replacing the incremented argument with a proved
+Number restores the O0/O2 variants with both direct and copied counter
+captures. Node compares successful completion, early return, synchronous
+throw and rejected promise, including escaped callback values. The original
+try tables put both an `inc` and an ordinary call on the same catch entry
+in each of these four builds. An object
+conversion that invokes `valueOf` keeps its original exception paths.
+A subsequent BigInt and Number addition remains outside this unary rule.
+The shared proof covers different scopes and static layouts when the raw
+operation sees a proven Number on every incoming path. A method with real
+varying parents or multiple dynamic frame activations still needs its
+separate binding and activation proofs.
+[Outer handler path witnesses](../../../artifacts/decompile/worker-search-polymer-pc3127/entry-paths.json) ·
+[Original numeric operand facts](../../../artifacts/decompile/worker-search-polymer-owner-facts/operand-facts.log) ·
+[Checked port probe](../../../artifacts/decompile/worker-search-polymer-proven-numeric/proved-numeric.log) ·
 [Original arrivals and representative-binding probe](../../../artifacts/decompile/worker-search-polymer-d318-view/trace.log) ·
 [Opposite representative and renewal probe](../../../artifacts/decompile/worker-search-polymer-d318-renewal/trace.log) ·
 [Original-edge transition probe](../../../artifacts/decompile/worker-search-polymer-d318-composition-checked/trace.log) ·
