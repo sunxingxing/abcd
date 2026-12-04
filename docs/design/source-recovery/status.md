@@ -17,6 +17,34 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `7acd63c8` 和 `8317a369` · 按记录推进（2026-12-05）
+
+- 使用 `4f8569447` 按旧拒绝清单逐条确认，`CloneRecoverBase.mjs` 后的
+  `198003/font_table`、`257413/common`、`260628/file_stream`、
+  `320898/OperationWorker`、`324920/CoreEngine` 均已完整。此处只更新这
+  五条记录的状态。
+  [首条单独导出](../../../artifacts/decompile/main-contacts-dao-mail-font-table-current/result/manifest.json) ·
+  [末条单独导出](../../../artifacts/decompile/main-contacts-dao-mail-core-engine-current/result/manifest.json)
+- 下一份 ABC 的 `148323/CastUtils.ets` 在方法 `148596` 的 PC 112 读取并保存
+  成员函数，保留接收者，再到 PC 614 才调用。其间有对象写入、其他调用和分支，
+  直接在调用处改用 `receiver.method(...)` 会把 getter 移到这些效果后面。
+  用既有的原始 realm 调用原语提供不可变绑定后，诊断构建能输出整条记录，并在
+  PC 614 使用提前保存的函数和接收者。默认 CLI 仍拒绝，该试验需要调用方提供
+  绑定，尚无可独立运行的等价输出。
+  [属性读取与调用位置](../../../artifacts/decompile/main-contacts-dao-cast-utils-reference-trace/trace.log) ·
+  [指定宿主绑定的诊断结果](../../../artifacts/decompile/main-contacts-dao-cast-utils-host-receiver/result/manifest.json)
+- `167106/CastDeviceManager.ets` 的方法 `167828` 曾报内存限制。首个失败
+  是选择区域的所有权检查，诊断时求值选择阶段峰值约 254 KB。分相控制移除了
+  缺少值证明的前缀后，父选择还持有对子选择的引用。现在沿现有前缀和嵌套
+  Phi 的所有者关系传递失效，再绑定剩余选择。只在确有失效时借用已有索引
+  类型并分配工作队列，无新增 CFG、SSA 或求解。树构建保留真实的结构错误。
+  [旧版所有权见证](../../../artifacts/decompile/main-contacts-dao-cast-device-manager-selection-children/trace.log)
+- Release 单条确认通过这一处选择检查。记录仍拒绝于方法 `168789` 的
+  PC 202，原因是原生字面量的暂存证明不足。两项包含嵌套引用和保留选择的
+  SDK 行为对照通过。未运行整包、批量或 `big.abc` 回归。
+  [单条导出的下一处拒绝](../../../artifacts/decompile/main-cast-selection-final/result/manifest.json) ·
+  [定向测试](../../../artifacts/decompile/main-cast-selection-final/ctest.log)
+
 ## 仓内动态 ABC `7acd63c8` · 捕获初始化证据传入异常路径校验（2026-12-05）
 
 - `183089/CloneRecoverBase.mjs` 的方法 `183543` 在 PC 4105 与先前

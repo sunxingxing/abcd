@@ -1384,10 +1384,39 @@ std::vector<SelectionRegion> FindPhasedSelections(const analysis::ValueProgram& 
   // Keep the ordinary statement regions if any child lacks its sealed value
   // certificate. The graph candidate alone never claims executable ownership.
   std::vector<std::uint8_t> unavailable; budget.Array(unavailable, graph.ops.size());
+  bool has_unavailable = false;
   for (const auto& region : regions) {
-    budget.Step(); if (region.prefix_parent &&
-        (unavailable[region.branch.value] || evaluation.operations[region.branch.value].kind != EvaluationKind::kLogicalValue))
+    budget.Step();
+    if (region.prefix_parent && evaluation.operations[region.branch.value].kind != EvaluationKind::kLogicalValue) {
       unavailable[region.prefix_parent->value] = 1;
+      has_unavailable = true;
+    }
+  }
+  if (has_unavailable) {
+    const auto retained_bytes = budget.ActiveBytes();
+    {
+      // A discarded prefix owner can itself supply a nested Phi arm. Close
+      // both dependencies before removing any rows the binding proof needs.
+      // Nested discovery can splice regions, so do not rely on their order.
+      const SelectionScopeIndex index(graph.ops.size(), regions, budget);
+      std::vector<SelectionScopeOrdinal> pending;
+      budget.Array(pending, regions.size());
+      pending.clear();
+      for (std::size_t i = 0; i < regions.size(); ++i) {
+        budget.Step();
+        if (unavailable[regions[i].branch.value]) pending.push_back(static_cast<SelectionScopeOrdinal>(i));
+      }
+      for (std::size_t i = 0; i < pending.size(); ++i) {
+        const auto& region = regions[pending[i]];
+        for (const auto owner : {region.parent, region.prefix_parent}) {
+          budget.Step();
+          if (!owner || unavailable[owner->value]) continue;
+          unavailable[owner->value] = 1;
+          if (const auto next = index.Find(*owner)) pending.push_back(*next);
+        }
+      }
+    }
+    budget.Release(budget.ActiveBytes() - retained_bytes);
   }
   std::size_t retained = 0;
   for (std::size_t i = 0; i < regions.size(); ++i) {
