@@ -1600,6 +1600,45 @@ class OperandSelections {
     });
     return reads;
   }
+  void ProposeSharedImmediate(const PhaseSelectionOperand& entry, OpId producer,
+      std::span<const SelectionScopeOwner> owned, SelectionScopeInterval interval) {
+    if (!repeat_candidates_ || plan_.phase_prefix_domain != PhasePrefixDomain::kSelection || !entry.input)
+      return;
+    const auto* reference = std::get_if<PhaseCallReference>(&entry.owner);
+    const auto placement = BeforeLogicalFusion(graph_, plan_, producer.value);
+    if (!reference || placement.kind != EvaluationKind::kRoot ||
+        placement.temporary != TemporaryReason::kMultipleUses || !ImmediateCopyOperand(graph_, producer))
+      return;
+    bool earlier = false, selected = false;
+    for (auto at = FirstUse(*graph_.ops[producer.value].result); at; at = NextUse(*at)) {
+      budget_.Step();
+      const auto* owner = std::get_if<OpId>(&graph_.uses[at->value].owner);
+      if (!owner) return;
+      const auto root = roots_[owner->value];
+      const auto execution = PhasePredicateExecutionRoot(graph_, plan_, roots_, root);
+      if (SelectionOwns(owned, execution, interval, budget_)) {
+        selected = true;
+        continue;
+      }
+      auto argument = EnclosingArgument(*owner, reference->call);
+      if (!argument && !completed_operands_.empty()) argument = completed_operands_[root.value];
+      if (!argument || *argument >= *entry.input) return;
+      const auto& use = graph_.uses[argument->value];
+      if (use.role != OperandRole::kArgument || use.owner != decltype(use.owner){reference->call}) return;
+      earlier = true;
+    }
+    if (!earlier || !selected) return;
+    auto& candidates = *repeat_candidates_;
+    if (candidates.size() == candidates.capacity()) {
+      const auto previous = candidates.capacity();
+      const auto next = previous ? 2 * previous : 1;
+      budget_.Admit(next, sizeof(PhaseArgumentOperand));
+      candidates.reserve(next);
+      budget_.Admit(candidates.capacity() - next, sizeof(PhaseArgumentOperand));
+      budget_.Release(previous * sizeof(PhaseArgumentOperand));
+    }
+    candidates.push_back({producer, *entry.input});
+  }
   bool ClosedScope(std::span<const PhaseSelectionOperand> selected, const SelectionScopeTree& scope,
       std::span<std::uint8_t> failures = {},
       std::span<const UseId> inputs = {}) {
@@ -1720,6 +1759,9 @@ class OperandSelections {
           if (execution && later_operand(entry, region.join, *execution, graph_.ops[owner->value].block))
             continue;
           if (failures.empty()) return false;
+          // Publish no moved prefix. A pure immediate can instead be
+          // replayed at its original uses by the existing Reference retry.
+          ProposeSharedImmediate(entry, prefix, owned, interval);
           failures[entry.branch.value] = 1; valid = false; break;
         }
       }
@@ -1859,6 +1901,9 @@ class OperandSelections {
   std::uint64_t UnchargedWork() const { return phase_budget_.Cost().work - accounted_work_; }
   void Account() { budget_.Step(UnchargedWork()); }
   void Record(std::vector<CallRouteNote>& refusals) { refusals_ = &refusals; }
+  void RetainImmediateCandidates(std::vector<PhaseArgumentOperand>& output) {
+    repeat_candidates_ = &output;
+  }
  private:
   // The canonical use list already distinguishes no, one and several uses.
   // Its filter belongs to operand selection, independently of corridor reads.
@@ -3195,6 +3240,7 @@ class OperandSelections {
   std::vector<std::optional<OpId>> literal_members_;
   std::vector<std::optional<FieldArgument>> field_arguments_;
   std::vector<CallRouteNote>* refusals_ = nullptr;
+  std::vector<PhaseArgumentOperand>* repeat_candidates_ = nullptr;
   std::vector<std::uint32_t> noted_refusals_;
   std::vector<SelectionBranch> selection_branches_;
   std::vector<std::uint8_t> chain_prefix_;
@@ -3386,7 +3432,7 @@ std::vector<OpId> ProposeRepeatedArgumentImmediates(const ValueProgram& graph, c
   const auto before = budget.ActiveBytes();
   std::vector<OpId> repeats;
   {
-    enum class Observation : std::uint8_t { kOther, kCandidate, kObserved, kEscapes };
+    enum class Observation : std::uint8_t { kOther, kCandidate, kObserved, kEscapes, kCheckedScope };
     std::vector<Observation> observations;
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       budget.Step();
@@ -3395,6 +3441,13 @@ std::vector<OpId> ProposeRepeatedArgumentImmediates(const ValueProgram& graph, c
       observations[i] = Observation::kCandidate;
     }
     if (observations.empty()) return {};
+    for (const auto& proposal : plan.repeated_argument_immediates) {
+      budget.Step();
+      const auto& argument = graph.uses[proposal.argument.value];
+      if (argument.owner == decltype(argument.owner){call} && argument.role == OperandRole::kArgument &&
+          observations[proposal.producer.value] == Observation::kCandidate)
+        observations[proposal.producer.value] = Observation::kCheckedScope;
+    }
     const ReferenceArguments references(graph, plan, budget);
     // Every real observation must feed the unresolved member's argument.
     // Alias wires carry the original identity. Read the canonical use stream
@@ -3412,13 +3465,16 @@ std::vector<OpId> ProposeRepeatedArgumentImmediates(const ValueProgram& graph, c
       if (observation == Observation::kCandidate || observation == Observation::kObserved)
         observation = references.ArgumentCall(use) == call ? Observation::kObserved : Observation::kEscapes;
     }
-    const auto count = std::count(observations.begin(), observations.end(), Observation::kObserved);
+    const auto admitted = [](Observation observation) {
+      return observation == Observation::kObserved || observation == Observation::kCheckedScope;
+    };
+    const auto count = std::count_if(observations.begin(), observations.end(), admitted);
     budget.Step(observations.size());
     budget.Array(repeats, static_cast<std::size_t>(count));
     auto at = repeats.begin();
     for (std::size_t i = 0; i < observations.size(); ++i) {
       budget.Step();
-      if (observations[i] == Observation::kObserved) *at++ = {static_cast<std::uint32_t>(i)};
+      if (admitted(observations[i])) *at++ = {static_cast<std::uint32_t>(i)};
     }
   }
   budget.Release(budget.ActiveBytes() - before - repeats.capacity() * sizeof(OpId));
@@ -3471,6 +3527,7 @@ std::vector<std::uint32_t> BuildPhaseSelectionOperands(const ValueProgram& graph
     if (!regions.empty()) {
       OperandSelections proof(graph, plan, budget, regions, arguments ? &*arguments : nullptr);
       proof.Record(plan.call_route_refusals);
+      proof.RetainImmediateCandidates(plan.repeated_argument_immediates);
       operands = proof.CheckAll(regions, arguments);
       guarded_argument = !operands.empty() && arguments && proof.HasGuardedArgument(*arguments);
       proof.Account();
@@ -3481,6 +3538,7 @@ std::vector<std::uint32_t> BuildPhaseSelectionOperands(const ValueProgram& graph
   // The expression composer runs after candidate indexes and rejected
   // selections die. Only the published rows and their diagnostics survive.
   retained += plan.call_route_refusals.capacity() * sizeof(CallRouteNote);
+  retained += plan.repeated_argument_immediates.capacity() * sizeof(PhaseArgumentOperand);
   retained += operands.capacity() * sizeof(PhaseSelectionOperand);
   retained += member_arguments.capacity() * sizeof(std::uint32_t);
   for (const auto& row : operands) {

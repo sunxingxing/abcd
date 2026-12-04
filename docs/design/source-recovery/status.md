@@ -5,6 +5,45 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态 ABC `3c6b0f57` · 多个实参共享的立即数（2026-12-04）
+
+- `1294574/ShareScreenManager.mjs` 完整输出。其 `cancelShare`
+  先在 PC 125 读成员，PC 131 载入 0，PC 140 产生较早的布尔实参，
+  PC 147、150 判断后续实参应当取未定义值还是原值，再由 PC 157 调用。
+  旧计划把共享的 0 归给后一个选区可移动的前缀。作用域核对发现前一个
+  实参仍读同一 SSA 定义，因此保留拒绝。真实记录有八处类似调用。
+  [首个作用域检查](../../../artifacts/decompile/worker-package37-sharescreen-gate-scope/share.log)。
+- 共享的 `ClosedScope` 在这个失败点利用已经检查过的实参发生点和
+  选区所有权，记录可重复拼写的纯立即数。每个真实读取都须归于该成员
+  的较早实参或当前选区；普通表达式、不同成员、异常路径读取不能
+  借该提案。原 retry 在同一图、同一原实参位置使用这项事实，仍
+  分别验证立即数、独立的比较、效果顺序、作用域和异常。
+  [旧祖先与选区祖先的对照](../../../artifacts/decompile/worker-package37-sharescreen-immediate-ancestry/share.log) ·
+  [通用性核对](shape-restrictions-audit.md)。
+- 固定 SDK O0/O2 六组共 1,152 条 Node 对照通过。同步、await、较早
+  的实参有副作用、以及两次 `==` 能观察到不同 `valueOf` 值，均
+  覆盖现有恢复与早先拒绝。不同常量和 getter 取得的共享值保持原语义。
+  先前拒绝的独立 O2 四组均完整；五项相关 CTest 和真实模块语法检查通过。
+  [编译样本验证](../../../artifacts/decompile/worker-package37-sharescreen-production-probe/summary.json) ·
+  [正式 CTest](../../../artifacts/decompile/worker-package37-sharescreen-exact-whole/focused-ctest.log)。
+- 8 worker 实包共 4,239 条，与原生产 `05e4138ee` 对照只有目标转完整。
+  4,170 完整、26 拒绝、1 部分、42 仅结构。20,988 份原有制品逐字节
+  一致，仅新增 23,732 字节目标源码及两份映射。所有额外阶段调用均归目标，
+  含投影/初始化各 131、效果序 165，关闭和端口求解不变。峰值 RSS
+  492,388,352 → 468,418,560 字节。
+  [全部变化与阶段次数](../../../artifacts/decompile/worker-package37-sharescreen-exact-whole/review.json)。
+- 两个冻结 Release 在均遇到外部 8 worker 编译的配对中，导出墙钟
+  46.157 → 46.087 秒，累计输出等待 85.95 → 92.12 秒。求值独占
+  线程 CPU 22.797 → 22.763 秒，构图 CPU 16.626 → 16.488 秒。
+  另对实际发布的 `cancelShare` 以外部调用替身做 80 条 Node 轨迹，
+  覆盖异常身份、原生调用状态和异常后的参数数目，未运行整个应用。
+  [同场性能测量](../../../artifacts/decompile/worker-package37-sharescreen-matched-candidate/review.json)。
+- `big.abc` 独立 8 worker 对照中 13,974 条记录状态和全部 69,843 份
+  制品逐字节一致。投影构图仍为 618,532 次，其余阶段调用计数也相同。
+  峰值 RSS 600,817,664 → 587,694,080 字节。两次导出墙钟为
+  60.26 和 62.03 秒，采集时段不同。
+  [主线独立对照](../../../artifacts/decompile/main-sharescreen-big-review/review.json)。
+
 ## 仓内动态 ABC `3c6b0f57` · 成员实参内多层选择的发生点（2026-12-04）
 
 - `1289076/CommonUtils.ets` 完整输出。方法 `1290178` 的 PC 856

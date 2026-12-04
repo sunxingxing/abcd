@@ -376,6 +376,9 @@ struct EvaluationPlan {
   std::vector<GuardedCallFailure> checked_failures; // Sorted by call; diagnostics only.
   // First refusal of the phased selection route per consumer, sorted by call.
   std::vector<CallRouteNote> call_route_refusals;
+  // Pure immediate occurrences whose surviving uses span an earlier
+  // argument and a checked selection of the same unresolved Reference.
+  std::vector<PhaseArgumentOperand> repeated_argument_immediates;
   // Original phi inputs certified by a private literal arm view. Independently
   // rederived before exempting these allocations from the phased root pin.
   std::vector<std::optional<analysis::UseId>> literal_arm_inputs;

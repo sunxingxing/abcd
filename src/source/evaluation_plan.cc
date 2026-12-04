@@ -1344,6 +1344,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
             sizeof(std::optional<analysis::UseId>) +
         plan.checked_failures.capacity() * sizeof(GuardedCallFailure) +
         plan.call_route_refusals.capacity() * sizeof(CallRouteNote) +
+        plan.repeated_argument_immediates.capacity() * sizeof(PhaseArgumentOperand) +
         plan.assignment_values.capacity() *
             sizeof(std::optional<analysis::OpId>) +
         plan.assignment_consumers.capacity() *
