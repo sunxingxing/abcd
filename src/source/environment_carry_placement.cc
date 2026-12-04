@@ -106,6 +106,10 @@ class PlacementBuilder {
           continue;
         }
         if (!proof_.current[i]) continue;
+        // The verified renewal proof can forget the frame in a closed suffix
+        // that only uses it for the remaining pops. The original flow still
+        // executes the suffix, but no path from it can observe a generation.
+        if (target.value < proof_.unobserved.size() && proof_.unobserved[target.value]) continue;
         Need(proof_.current[target.value].has_value(), Error::kInput,
              ExceptionNodeId{i});
         edges_[i][e].allowed = true;

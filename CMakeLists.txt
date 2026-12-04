@@ -546,6 +546,14 @@ if(BUILD_TESTING)
       $<TARGET_FILE:abc_structure> "${ABCD_CAST_UTILS_ABC}" "${CMAKE_CURRENT_BINARY_DIR}")
     set_tests_properties(cast_utils_awaited_field_source_test PROPERTIES TIMEOUT 30)
   endif()
+  set(ABCD_RELATIONAL_STORE_ABC
+      "${CMAKE_CURRENT_SOURCE_DIR}/samples/abc/dynamic/8a563da18926b77974f0f88479fb52f8.abc")
+  if(ABCD_NODE_EXECUTABLE AND ABCD_BUILD_TOOLS AND EXISTS "${ABCD_RELATIONAL_STORE_ABC}")
+    add_test(NAME relational_store_carried_environment_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/relational_store_carried_environment.mjs
+      $<TARGET_FILE:abc_structure> "${ABCD_RELATIONAL_STORE_ABC}" "${CMAKE_CURRENT_BINARY_DIR}")
+    set_tests_properties(relational_store_carried_environment_source_test PROPERTIES TIMEOUT 30)
+  endif()
   add_executable(snapshot_operands_test tests/unit/analysis/snapshot_operands_test.cc)
   target_include_directories(snapshot_operands_test PRIVATE src/analysis tests/support)
   target_link_libraries(snapshot_operands_test PRIVATE abcd_analysis)

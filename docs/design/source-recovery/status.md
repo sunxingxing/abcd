@@ -110,6 +110,22 @@
   [适用范围与反例](shape-restrictions-audit.md#成员实参字段中的无结果分支2026-12-05) ·
   [定向验证](../../../artifacts/decompile/main-historical-field-final-test/ctest.log)
 
+## 仓内动态 ABC `8a563da1` · 异常尾部无需当前词法环境（2026-12-05）
+
+- `108578/BaseRelationalStore.mjs` 已完整输出。方法 `108838/upgradeStore`
+  在 PC 599 等位置可以抛到 PC 2234 的公共异常处理。环境续期证明已确认
+  这一段尾部只需满足出栈条件。循环变量的生存期验证过去把没有环境令牌视为
+  输入缺失。现在用已有证明判断哪些边结束当前环境的观察，原始异常仍执行。
+  [最早拒绝](../../../artifacts/decompile/main-contacts-dao-relational-place/trace.log) ·
+  [单条正式导出](../../../artifacts/decompile/main-contacts-dao-relational-final/result/manifest.json) ·
+  [适用范围与反例](shape-restrictions-audit.md#循环捕获遇到无需词法环境的异常尾部2026-12-05)
+- 六项定向 CTest 通过。真实记录通过 Node 语法与 7 组方法轨迹对照，包括拒绝、
+  同步异常、迭代器关闭、原错误重抛及两次迭代的延迟闭包读取。两个 SDK 优化级别
+  的近邻各比较 6 组轨迹，两个版本每组的 10 份制品逐字节一致。
+  [测试日志](../../../artifacts/decompile/main-relational-carry-verification/ctest.log) ·
+  [旧版复现](../../../artifacts/decompile/main-relational-carry-baseline/baseline.log) ·
+  [编译器近邻](../../../artifacts/decompile/main-relational-carry-neighbor/summary.json)
+
 ## 仓内动态 ABC `7acd63c8` · 捕获初始化证据传入异常路径校验（2026-12-05）
 
 - `183089/CloneRecoverBase.mjs` 的方法 `183543` 在 PC 4105 与先前
