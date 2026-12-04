@@ -10,7 +10,13 @@
 - `585769/PhotoAccessUtil.ets` 的 `587809/getPhotoIncremental` 通过模块读取和
   TDZ 守卫的异常槽值比较。两条原始异常边的存值分别经过 Phi 和寄存器搬运，
   对应相同的已验证求值别名。新拒绝点位于同一方法原始 PC 14879，
-  `TreeCensusError::kOrphanExpression`。整条记录仍未发布。
+  `TreeCensusError::kOrphanExpression`。树中的无主表达式来自关闭代码内的
+  原始异常边 8072。更早的关闭快照规划在边 8091 首次发现覆盖缺口，
+  六条已关闭迭代器上的抛出入口可通过此边到达保留的外层 `catch`，而
+  当前只从执行关闭动作的入口为异常槽安排存值。下一步是从保留的抛出
+  位置验证这些槽值的可用性和路径覆盖。整条记录仍未发布。
+  [首次缺口](../../../artifacts/decompile/photo-access-orphan-coverage/orphan.trace) ·
+  [六条原始入口](../../../artifacts/decompile/photo-access-orphan-qualified/orphan.trace) ·
   [共性审计](shape-restrictions-audit.md#2026-12-04-模块守卫的等价异常槽值)。
 - [2 项定向 CTest](../../../artifacts/decompile/photo-access-tdz-tests/ctest.log)
   通过，覆盖三种字节码配置、不同异常槽值的反例和 18 个 Node 行为对照。
