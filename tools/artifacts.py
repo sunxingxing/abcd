@@ -166,7 +166,8 @@ def trim_decompile(root, *, newest=None, worktrees=(), limit=LIMITS["decompile"]
         trim(root, limit, newest=newest, worktrees=worktrees, scopes=locks)
 
 
-def run_and_trim(commands, locks, root, limit, target, worktrees, *, scope=None):
+def run_and_trim(commands, locks, root, limit, target, worktrees, *, scope=None,
+                 binary_lease=None):
     code = 1
     try:
         for command in commands:
@@ -174,6 +175,10 @@ def run_and_trim(commands, locks, root, limit, target, worktrees, *, scope=None)
             if code:
                 break
     finally:
+        # Once the exporter exits, cleanup only needs the output leases.
+        # Release its binary before the shared output quota walk.
+        if binary_lease is not None:
+            binary_lease.close()
         if target.is_dir() and not target.is_symlink():
             os.utime(target)
         if scope is None:
@@ -245,7 +250,7 @@ def main(argv):
         os.utime(tool.parent)  # Recent use protects this build from later eviction.
         return run_and_trim([[tool, args.input.resolve(strict=True), target, *extra]],
                             (build_lock, *output_locks), exports, LIMITS["decompile"], target, worktrees,
-                            scope=scope)
+                            scope=scope, binary_lease=build_lock)
 
 
 if __name__ == "__main__":

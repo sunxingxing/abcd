@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 SPEC = importlib.util.spec_from_file_location(
     "artifacts", Path(__file__).resolve().parents[3] / "tools" / "artifacts.py")
@@ -111,6 +112,43 @@ with artifacts.decompile_scope(root, "second") as (second, _):
             artifacts.trim_decompile(self.root, limit=limit)
         self.assertFalse(active.exists())
         self.assertLessEqual(self.usage(self.root), limit)
+
+    def test_export_releases_binary_before_scoped_cleanup(self):
+        builds = self.root
+        exports = builds.with_name("decompile")
+        with artifacts.lease(builds):
+            tool = self.record("release", 10) / "abc_structure"
+            tool.touch()
+        source = builds.parent.parent
+        input_path = source / "sample.abc"
+        input_path.touch()
+        build_lock = builds.with_name(".build.lock")
+        scope = exports / "worker"
+        target = scope / "current"
+        original_trim = artifacts.trim_decompile
+
+        def export(command, *, pass_fds):
+            self.assertEqual(command, [tool, input_path, target])
+            self.assertEqual(len(pass_fds), 3)
+            with self.assertRaises(BlockingIOError):
+                artifacts.file_lock(build_lock, nonblocking=True)
+            target.mkdir()
+            return subprocess.CompletedProcess(command, 0)
+
+        def cleanup(root, **options):
+            self.assertEqual(options["newest"], scope)
+            with artifacts.file_lock(build_lock, nonblocking=True):
+                with self.assertRaises(BlockingIOError):
+                    artifacts.scope_lock(artifacts.scope_locks(root), "worker", nonblocking=True)
+                original_trim(root, **options)
+
+        with patch.object(artifacts, "project_paths", return_value=(source, builds.parent, ())), \
+             patch.object(artifacts.subprocess, "run", side_effect=export), \
+             patch.object(artifacts, "trim_decompile", side_effect=cleanup) as trim:
+            self.assertEqual(artifacts.main([
+                "decompile", str(input_path), "current", "--scope", "worker"]), 0)
+            trim.assert_called_once()
+        self.assertTrue(target.is_dir())
 
 
 if __name__ == "__main__":
