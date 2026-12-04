@@ -1,5 +1,29 @@
 # 按用户要求进行的恢复条件审计
 
+## Private selection arms after switch recovery (2026-12-05)
+
+1. **共因。** `GroupInfoViewModel/3483578` 的可选实参在两个匹配边上
+   各有私有搬运，随后汇合到原实参 Phi。既有 switch 区分规则要求匹配
+   边抵达同一块，因此错误地把这项实参切成 switch 端口。独立 O0/O2
+   夹具在实际 switch 的前后都复现相同的成员引用拒绝。
+   [原始分类](../../../artifacts/decompile/main-contacts-dao-group-switch/trace.log) ·
+   [旧夹具](../../../artifacts/decompile/main-group-info-switch-tests/baseline.log)
+2. **近邻。** 验证涵盖单条可选链、更早的实参、getter 替换已读取方法、
+   字符串转换、副作用和抛出、两个真实 switch 以及 case 贯穿。带显式
+   不同值的匹配对照继续核对各分支输出。API 12/24 独立变体 16 份由拒绝
+   转完整，16 份旧完整源码字节相同。双层可选链的 8 份变体仍拒绝，
+   其首个失败条件待追踪。
+   [编译变体](../../../artifacts/decompile/main-group-switch-fixture-probe/summary.json) ·
+   [行为用例](../../../tests/integration/switch_suffix_reference.mjs)
+3. **适用条件。** 初始判别与以前一样支配原匹配臂，末尾未匹配边仍沿
+   私有路径进入活跃 Phi。不同匹配块的路径必须各自保持单入口并到达同一
+   Phi 合流。触发 switch 回退的冲突继续走原验证；较早的成员读取必须
+   已绑定该实参。普通控制和求值区间独立重查臂的效果与先后。
+4. **所有者。** switch 分类复用已有走廊摘要，按原判别测试顺序访问，
+   以现有普通控制、选择和成员引用为最终所有者。新增比较不构图、不求解
+   或复制 SSA，只查询每个边已有的私有终点。
+   [单条验收](../../../artifacts/decompile/main-group-info-release-verification/summary.json)
+
 ## Sole predicate use of a complete nested phi (2026-12-05)
 
 1. **共因。** `ChatDetailViewModel/3452894` 的内层条件 PC 202

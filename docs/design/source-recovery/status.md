@@ -17,6 +17,28 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `3c6b0f57` · switch 回退中的独立选值臂（2026-12-05）
+
+- `3483294/GroupInfoViewModel.mjs` 的回调 `3483578` 原在 PC 208
+  拒绝 `MsgHiLog.keyInfo` 的成员引用。方法后面的 switch 触发控制回退，
+  回退也为前面 PC 176/182 的可选值建了 switch 端口。两个空值臂的原始
+  搬运块不同，却都各自到达同一个 Phi 合流。已有区分规则只接纳共享块。
+  PC 155 的捕获读取检查已经由原有初始化证明处理。
+  [旧控制与实参](../../../artifacts/decompile/main-contacts-dao-group-index/trace.log) ·
+  [switch 分类](../../../artifacts/decompile/main-contacts-dao-group-switch/trace.log)
+- 复用 switch 控制已有的私有走廊和实参用途查询。若匹配臂在各自原边
+  上到达同一合流，且较早的成员读取仍等这个实参，则由普通控制和表达式
+  计划检查它。新规则沿用原图和全部 Phi 输入。
+  [通用性核对](shape-restrictions-audit.md#private-selection-arms-after-switch-recovery-2026-12-05)
+- Release 单条完整导出 18,668 字节，通过 Node 语法检查，PC 145、151、
+  166、176、189、208 均有非空源码位置。Ark SDK 原文回编在原有带引号的
+  导出别名处拒绝，仅把该别名换成标识符的验证副本通过 O0/O2。前一条
+  `ChatDetailViewModel.ets` 的六份产物逐字节一致。四项定向测试通过，
+  包含新增的 4,752 组可选臂行为对照。整包、批量和性能回归扫描仍暂停。
+  [验收](../../../artifacts/decompile/main-group-info-release-verification/summary.json) ·
+  [回编副本](../../../artifacts/decompile/main-group-info-sdk-identifier-check/summary.json) ·
+  [定向测试](../../../artifacts/decompile/main-group-info-switch-tests/ctest.log)
+
 ## 仓内动态 ABC `3c6b0f57` · 对象实参中的内层谓词（2026-12-05）
 
 - `3449143/ChatDetailViewModel.ets` 的 `SendEmptyMessage`（3452894）
