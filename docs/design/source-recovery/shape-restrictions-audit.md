@@ -12505,3 +12505,23 @@ TDZ 行为或 marker 在下一次浅帧异常前已经复位。真实样例及
 [原失败与到达点](../../../artifacts/decompile/main-contacts-dao-relational-place/trace.log) ·
 [真实记录对照](../../../tests/integration/relational_store_carried_environment.mjs) ·
 [SDK O0/O2 近邻](../../../artifacts/decompile/main-relational-carry-neighbor/summary.json)
+
+## 外层成员实参中共同提交的选择使用（2026-12-05）
+
+1. `getLocationContentData` 的外层对象实参包含一个成员调用和一次带 `||`、
+   `?.`、`??` 的构造。外层引用已有连续的候选区间，但首轮按调用整体推迟任何
+   有待验证合流的候选。内层引用先提交后，它的区间继续归内层所有，外层候选
+   无法再遍历这些选择。SDK O0/O2 的最小夹具均复现同一调用拒绝。
+2. 实参追踪核对两处成员 getter、构造、数值转换、空值默认值、字段和原接收者。
+   观察中会替换外层方法，且每个可抛出的阶段都可单独抛出。去掉 `??` 的近邻
+   和带独立分支的近邻均保留原源码与位置制品。
+3. 首轮候选只接受原始合流使用清单中的已匹配使用。每个待定值必须在同一
+   候选中由相同的保留边覆盖，并由 `joint_closure` 核对相关条件和合流。
+   任何缺失、异属或尚未闭合的使用继续交给后段。
+4. `BuildLogicalValues` 同时使用现有原始使用清单、选择索引和成员引用区间。
+   已验证的局部选择遵循原来的独立归属。`Domain` 与最终校验继续核对接收者、
+   求值区间和原始效果顺序。共享同一图、支配关系和去重索引。
+
+[定向验证](../../../artifacts/decompile/main-mms-joint-verification/summary.json) ·
+[真实记录位置](../../../artifacts/decompile/main-mms-joint-verification/positions.json) ·
+[最小行为夹具](../../../tests/integration/joint_literal_reference.mjs)

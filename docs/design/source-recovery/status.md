@@ -17,6 +17,22 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `92bb8aa4` · 保留外层成员调用的完整实参（2026-12-05）
+
+- `636353/mmsReceiveMain.ets` 已完整输出 59,496 字节。方法 `638729/getLocationContentData`
+  的外层 `push` 原先因待验证的合流使用被推迟。内层 `JSON.stringify` 先提交后，
+  外层候选没有可用的完整区间。现在首轮只在外层区间覆盖该调用的全部待定使用，
+  且通过已有的合流闭合与求值顺序证明时提交。
+  [单条完成状态](../../../artifacts/decompile/main-contacts-dao-mms-receive-joint-final/result/manifest.json) ·
+  [旧版拒绝和首轮证明](../../../artifacts/decompile/main-contacts-dao-mms-receive-joint/trace.log)
+- 原始 `push` 读取 PC 762、`stringify` 读取 PC 791、构造 PC 957、字段 PC 969
+  和外层调用 PC 976 均映射到同一个源码实参区间。SDK O0/O2 最小夹具共核对
+  192 组接收者、效果顺序、空值及异常轨迹。七项相关定向测试通过，四组邻近
+  导出的 40 份制品逐字节一致。
+  [位置核对](../../../artifacts/decompile/main-mms-joint-verification/positions.json) ·
+  [定向测试和对照](../../../artifacts/decompile/main-mms-joint-verification/summary.json) ·
+  [适用边界](shape-restrictions-audit.md#外层成员实参中共同提交的选择使用2026-12-05)
+
 ## 仓内动态 ABC `7acd63c8` 和 `8317a369` · 按记录推进（2026-12-05）
 
 - 使用 `4f8569447` 按旧拒绝清单逐条确认，`CloneRecoverBase.mjs` 后的
