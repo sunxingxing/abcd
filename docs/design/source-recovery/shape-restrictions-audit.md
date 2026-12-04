@@ -8903,6 +8903,41 @@ catch rejection, insufficient physical depth and equivalent graph splitting.
 The existing demand, original adjacency, and typed semantic effect checks
 govern all such variations.
 
+## Live frame selection on finalized exception ports (2026-12-04)
+
+`BatchOperation` has two async members with the same refusal after
+`EnvironmentFrames`, `ResolveFrameReads`, and `RecordCloseFrames::Prove`
+have already checked the two candidate declarations. A removed initialized
+guard has a typed exception route and a checked lexical read, with no separate
+action for the guard instruction. A module load and its guard can also share
+one checked `GetValue`. These facts apply to direct, forwarded and iterator
+exception routes. An await rejection then crosses the same concrete catch
+boundary via a resume-throw edge. Treating that edge as ordinary leaves the
+selector set with the wrong original state at an observed catch read.
+
+The existing `PlaceFrameMarkers` traversal uses the finalized projection's
+original route, evaluation occurrence, and active edges. A checked lexical
+read outside the affected frame observations can contribute its exact throw,
+or its proved initialized completion. If the read is itself an affected
+frame observation, neither cell supplies a proof for the other. Composed
+actions borrow the retained exception evaluation for that raw exit. A single
+ordered sweep rejects aliased native ports with differently selected original
+exits. The selector continues to check the same source owner, active path,
+and every observed `GetValue`. No new topology, persistent index, or solve
+is involved.
+
+`record_close_frames_test` checks synchronous and resume throws, direct and
+composed ports, a wrong exit ordinal, a wrong Before, different frame
+memberships for one port, and a guard with the wrong target. It preserves the
+earlier negative case where a reset leaves stale state at a later read.
+`lexical_close_reentry_test` covers prior O0/O2 control and capture cases.
+The [published-source oracle](../../../artifacts/decompile/worker-46efcc39-frame-release/oracle.log)
+checks actual synchronous and resumed failures through two async methods,
+and observes subsequent writes through an escaping closure. A guard whose
+operand is itself rewritten, a distinct `resume.return` transition, or a
+number conversion with an unproved selected operand still needs its own
+equivalence proof. No general claim is made for those cases.
+
 ## Observed parent frames after lexical renewal (2026-12-04)
 
 Repository sample 34, record 592014, retains the other verified members of

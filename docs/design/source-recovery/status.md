@@ -5,6 +5,46 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态 ABC `46efcc39` · 活词法帧的异常与拒绝恢复（2026-12-04）
+
+- `390584/BatchOperation.mjs` 从部分转完整，恢复 `390899/batchCommit`
+  和 `391042/updateDetailCommit`，源码 10,638 字节。两方法的帧选择、
+  原始读点与记录级授权已经通过。最终标志验证先在无独立源码 action 的
+  TDZ 守卫处拒绝（原 PC 313/561，working PC 304/312）。后续的跨模块
+  `GetValue` 把模块读取和守卫合成同一异常端口（原 PC 364/368 和
+  581/589），原有 `original_exception_evaluations` 已保存其位置。
+- `PlaceFrameMarkers` 使用最终投影的词法读取证明。如果读点仍会抛，
+  核对其实际事件与原异常目标。如果读点已初始化且没有活跃异常边，
+  无须为被消去的守卫放置标志。允许组合操作复用已验证的源码端口，并
+  一次核对该端口的全部原始来边是否选择同一帧。`kResumeThrow` 以已有
+  `Before` 和目标进入同一个路径验证，覆盖 await 拒绝经迭代器关闭到 catch
+  的路径。仍验证每个实际读取点上的帧选择，复用投影邻接，无新图或求解。
+- `2d02e8d99` 与此候选的实际 8 worker 整包均有 1,254 条。仅 `390584`
+  转完整，1,163 份已有完整源码及其位置、另一个部分结果和其他记录的声明、
+  元数据逐字节一致。现有 1,164 完整、1 部分、8 拒绝、81 仅结构。
+  RSS 254,476,288 → 254,656,512 字节，导出墙钟 6.837 → 5.317 秒。
+  投影图 48,367 → 48,318、恢复投影 48,044 → 47,995，两个方法完整后
+  无需重走部分打印。关闭查询 1,070 次（含验证 346 次），实际求解
+  782 次。完成端口求解 58 次，求值和效果顺序调用数也与基线相同。
+- 集成到 `6a73b57d8` 后，Release 主线实跑 8 worker 仍只有 `390584`
+  转完整。1,163 份旧完整源码、各 1,164 份未受影响的记录及方法位置映射、
+  另一个部分结果、全部 1,254 份声明及元数据逐字节一致。四项定向 CTest
+  全部通过。峰值 RSS 248,692,736 字节，墙钟 13.132 秒，构图与求解计数
+  和候选一致。并行开发期间的墙钟数据仅记录本次运行。
+  [主线整包](../../../artifacts/decompile/main-batch-frame-arrivals/verified-whole.log) ·
+  [主线 CTest](../../../artifacts/decompile/main-batch-frame-arrivals/ctest.log)。
+- 阶段回归覆盖同步 throw、await 拒绝、初始化与仍可抛出的 TDZ，及同端口
+  两条一致和两条具有不同帧的原边。旧词法关闭 O0/O2 回归通过。对完整发布
+  源码做了 19 组 Node 行为检查，涵盖同步抛出、Promise 拒绝、属性读取、
+  迭代器继续或关闭、提交失败以及逃逸回调观察同一个数组。用例隔离了外部
+  模块，未在设备上做原应用差分。
+- [首个失败](../../../artifacts/decompile/worker-46efcc39-frame-selected-routes/trace.stderr) ·
+  [拒绝路径](../../../artifacts/decompile/worker-46efcc39-frame-marker-path-exact/trace.stderr) ·
+  [8 worker 对照](../../../artifacts/decompile/worker-46efcc39-frame-release/summary.log) ·
+  [回归](../../../artifacts/decompile/worker-46efcc39-frame-release/ctest.log) ·
+  [发布源码行为](../../../artifacts/decompile/worker-46efcc39-frame-release/oracle.log) ·
+  [通用性检查](shape-restrictions-audit.md#live-frame-selection-on-finalized-exception-ports-2026-12-04)。
+
 ## 仓内动态 ABC `429262ea` · 短路谓词的已核验快照（2026-12-04）
 
 - `160767/HttpUtil.mjs` 由拒绝转完整。`161027/makeRequest` 的

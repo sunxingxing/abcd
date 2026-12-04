@@ -168,7 +168,9 @@ void OptionalMarkerBoundary() {
                             flow.events[to].incoming, flow.events[from].outgoing);
     flow.events[from].outgoing = flow.events[to].incoming = flow.edges.size() - 1;
   };
-  edge(0, 1); edge(1, 2); edge(1, 3); edge(2, 3); edge(2, 5, FlowCompletion::kThrow);
+  edge(0, 1); edge(1, 2); edge(1, 3); edge(2, 3);
+  const auto abrupt = flow.edges.size();
+  edge(2, 5, FlowCompletion::kThrow);
   edge(3, 1); edge(3, 4); edge(4, 5, FlowCompletion::kThrow);
   edge(5, 6); edge(5, 6, FlowCompletion::kThrow);
   NullishSyntax nullish;
@@ -180,6 +182,74 @@ void OptionalMarkerBoundary() {
   };
   const auto projected = place();
   Check(projected && projected->statements == std::vector<StmtId>{{0}});
+  // An await rejection has its own completion edge but preserves the same
+  // original throw arrival and marker lifetime as a synchronous action.
+  flow.events[2].kind = FlowEventKind::kSuspend;
+  flow.edges[abrupt].completion = FlowCompletion::kResumeThrow;
+  Check(place().has_value());
+  flow.events[2].kind = FlowEventKind::kControl;
+  flow.edges[abrupt].completion = FlowCompletion::kThrow;
+
+  // Two raw instructions can share the native read's Before and handler.
+  // Require their individual retained routes and the same frame on both.
+  const auto action = flow.original_actions[0];
+  flow.original_actions[0].reset();
+  flow.original_exception_evaluations = {FlowPoint{2}};
+  flow.original_exceptions[0] = FlowIterationException{{0}, 0, FlowPoint{2}, {5}};
+  Check(place().has_value());
+  std::get<FlowIterationException>(*flow.original_exceptions[0]).original_exit = 1;
+  Check(!place());
+  std::get<FlowIterationException>(*flow.original_exceptions[0]).original_exit = 0;
+  flow.original_exception_evaluations[0] = FlowPoint{1};
+  Check(!place());
+  flow.original_exception_evaluations[0] = FlowPoint{2};
+  original.exceptional_exits.push_back({{2}});
+  flow.original_exceptions.push_back(FlowIterationException{{0}, 1, FlowPoint{2}, {5}});
+  flow.original_exception_evaluations.push_back(FlowPoint{2});
+  Check(!place());
+  flow.original_actions[0] = action;
+  flow.original_exceptions[0] = FlowOriginalException{{2}, {5}};
+  Check(!place());
+  sites.exits.push_back(1);
+  Check(place().has_value());
+  sites.exits.pop_back();
+  original.exceptional_exits.pop_back();
+  flow.original_exceptions.pop_back();
+  flow.original_exception_evaluations.clear();
+
+  // A disappeared TDZ instruction has no action of its own. Its unchanged
+  // GetValue either supplies the actual throw or is proved initialized here.
+  original.operations.resize(3);
+  original.operations[0].life = original.operations[2].life = analysis::ValueLife::kLive;
+  original.operations[0].initialized_guard = OriginalInitializedGuard{{2}, {0}};
+  original.operations[2].result = analysis::ValueId{0};
+  original.operations[2].result_expression = ExprId{1};
+  original.values.push_back({analysis::OpResult{{2}}, analysis::ValueKinds::Language(), {}});
+  original.cells->references.push_back(OriginalCellReference{{0}, CellAccessKind::kLoad, {1}});
+  flow.original_cell_references.push_back(FlowReferenceId{1});
+  flow.references.push_back({{2}, {0}, FlowReferenceKind::kRead, ExprId{1}, {}, StmtId{1}});
+  flow.original_actions.resize(3);
+  flow.original_actions[2] = action;
+  flow.events[2].kind = FlowEventKind::kRead;
+  flow.events[2].expression = ExprId{1};
+  flow.original_actions[0].reset();
+  flow.original_exceptions[0] = FlowExcludedGuardFailure{{1}, {2}, {5}};
+  Check(place().has_value());
+  std::get<FlowExcludedGuardFailure>(*flow.original_exceptions[0]).target = FlowPoint{6};
+  Check(!place());
+  std::get<FlowExcludedGuardFailure>(*flow.original_exceptions[0]).target = FlowPoint{5};
+  flow.edges[abrupt].active = false;
+  Check(!place());
+  flow.events[2].read_completion = FlowReadCompletion::kInitialized;
+  const auto initialized = place();
+  Check(initialized && initialized->statements.empty());
+  flow.events[2].read_completion = FlowReadCompletion::kUnproved;
+  flow.events[2].expression.reset();
+  flow.events[2].kind = FlowEventKind::kControl;
+  flow.edges[abrupt].active = true;
+  flow.original_actions[0] = action;
+  flow.original_exceptions[0] = FlowOriginalException{{2}, {5}};
+
   // Missing the short-circuit exit leaves a stale selector for the next throw.
   flow.statement_semantics[0]->normal_exit = FlowPoint{6};
   Check(!place());
