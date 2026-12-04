@@ -5,6 +5,40 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态 ABC `46efcc39` · 核对挂起区间的等值快照（2026-12-04）
+
+- `833676/common.mjs` 的 `834686/stream2lines` 仍拒绝。六次原
+  await 区间已通过配对和抛出模式检查。下一处是原 PC 380 的
+  `kCatchInput`，handler PC 802 的 v15 仍缺所有路径的值观察证明。
+  旧诊断把这类失败归到 `kProjection`，并借用了最后一个 await 的 PC。
+- `RegisterCopies` 复用 `BuildCaptureFlow` 已构建的原始块拓扑、实际
+  Before 异常边及恢复寄存器效果。对原方法 34 条候选等值复制全部成立。
+  五条后续仍会被观察的定义与较早的快照相等，可省去重复写，观察到的
+  `done`、迭代器和异常值保持原版本关系。将状态复制与等值复制合并
+  成一次已有重映射。普通 async 使用同一等值求解。
+- 修改 PC 372、374、540、542、867 的任一早期快照为其他来源，仅使
+  对应的后续复制失去等值证明。原 v6 的八处模式读取都来自 PC 107 的
+  整数 1，改为 0 后八处读取均不满足 THROW 值约束。await 的模式求解借已有原始协程效果，
+  私有状态更新与结算保持无关局部寄存器的已知值。
+- 原基线所在工作树六项定向回归通过。合并 `2cdc82478` 后复跑普通
+  async、异步生成器入口、await 与 yield 四项均通过。实际 8 worker
+  整包对照，6,015 份产物逐字节一致，唯有 833676 的清单诊断改变。
+  所有已报告的构图、求解和校验次数一致。基线 SHA-256
+  `ee69d5f7d8f36535723f8e2745c8b95d81c4adbe89c02840d85cf10b9801475a`，
+  组合候选 SHA-256
+  `6be32d68284c6eb133a6baf492a61367af3a5b84b35aa76e29bda118377ba321`。
+  峰值 RSS 248,856,576 → 252,739,584 字节。墙钟 12.213 → 11.488 秒，
+  同期有编译，时间仅用于汇报本次执行。
+- 真实后续还需区分源码 await 与同一 async-yield 拥有的两次等待，
+  按原异常数据验证可观察的 v15 和其他临时值。
+  [原态与五个反例](../../../artifacts/decompile/main-async-origin-reuse-review/relative-copy-counterexamples.json) ·
+  [借用原图验证](../../../artifacts/decompile/worker-46efcc39-common-await-snapshots-proof/) ·
+  [精确异常输入](../../../artifacts/decompile/worker-46efcc39-common-await-catch-first/check.log) ·
+  [模式来源](../../../artifacts/decompile/main-await-mode-register-review/) ·
+  [组合整包](../../../artifacts/decompile/worker-46efcc39-common-await-snapshots-whole/whole-compare.json) ·
+  [组合回归](../../../artifacts/decompile/worker-46efcc39-common-await-snapshots-whole/merged-tests.json) ·
+  [通用性复核](shape-restrictions-audit.md#async-await-snapshot-equivalence-2026-12-04)。
+
 ## 仓内动态 ABC `3c6b0f57` · 隐式关闭复用原 Catch 绑定（2026-12-04）
 
 - `1249225/downloadResource` 的默认导出仍停在关闭续接的控制归属。在保留原

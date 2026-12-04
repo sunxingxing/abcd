@@ -788,23 +788,8 @@ std::optional<CoroutineLayout> DropEmptyTries(const abc::MethodBody& body, abc::
 // on adjacency to the await, spill slots, or the enclosing source construct.
 std::optional<CoroutineLayout> RemoveAwaitSpills(const abc::MethodBody& body, abc::ProfileId profile,
                                            std::uint32_t registers, std::size_t bytes) {
-  const auto& sites = body.instructions;
-  if (sites.size() > bytes) return std::nullopt;
-  std::vector<std::uint8_t> selected(sites.size());
-  if (selected.capacity() > bytes) return std::nullopt;
-  bool any = false;
-  std::size_t remaining = 0;
-  for (std::size_t i = 0; i < sites.size(); ++i) {
-    MethodTiming::Poll();
-    const auto lifted = analysis::LiftCoroutineInstruction(sites[i].decoded, registers);
-    const auto* transfer = std::get_if<analysis::CoroutineTransfer>(&lifted);
-    if (transfer && transfer->kind == analysis::CoroutineTransferKind::kAwait) {
-      remaining = analysis::kAwaitProtocolInstructions - 1;
-    } else if (remaining && RegisterMove(sites[i], registers)) {
-      selected[i] = 1; any = true;
-    } else if (remaining) --remaining;
-  }
-  if (!any) return std::nullopt;
+  const auto selected = SelectAwaitCopies(body, registers, bytes);
+  if (selected.empty()) return std::nullopt;
   const auto removed = ProveRedundantRegisterCopies(body, profile, registers, selected,
                                                      bytes - selected.capacity());
   if (std::ranges::none_of(removed, [](auto copy) { return copy != 0; })) return std::nullopt;
@@ -849,6 +834,30 @@ std::optional<CoroutineLayout> NormalizePromiseRegisters(
   return proof ? RewriteStateCopies(body, profile, *proof) : std::nullopt;
 }
 }  // namespace
+
+std::vector<std::uint8_t> SelectAwaitCopies(const abc::MethodBody& body, std::uint32_t registers,
+    std::size_t bytes, std::span<const std::uint8_t> removed) {
+  const auto& sites = body.instructions;
+  if (sites.size() > bytes || (!removed.empty() && removed.size() != sites.size())) return {};
+  std::vector<std::uint8_t> selected(sites.size());
+  if (selected.capacity() > bytes) return {};
+  bool any = false;
+  std::size_t remaining = 0;
+  for (std::size_t i = 0; i < sites.size(); ++i) {
+    MethodTiming::Poll();
+    if (!removed.empty() && removed[i]) continue;
+    const auto lifted = analysis::LiftCoroutineInstruction(sites[i].decoded, registers);
+    const auto* transfer = std::get_if<analysis::CoroutineTransfer>(&lifted);
+    if (transfer && transfer->kind == analysis::CoroutineTransferKind::kAwait) {
+      remaining = analysis::kAwaitProtocolInstructions - 1;
+    } else if (remaining && RegisterMove(sites[i], registers)) {
+      selected[i] = 1;
+      any = true;
+    } else if (remaining) --remaining;
+  }
+  if (!any) return {};
+  return selected;
+}
 
 abc::CodeOffset CoroutineLayout::Original(abc::CodeOffset pc) const {
   const auto it = std::ranges::lower_bound(body.instructions, pc, {}, &abc::BodyInstruction::offset);

@@ -7,6 +7,7 @@
 namespace abcd::analysis {
 class ExceptionSsa;
 struct ExceptionFlow;
+struct NormalFlow;
 }
 
 namespace abcd::source {
@@ -16,6 +17,11 @@ namespace abcd::source {
 [[nodiscard]] std::vector<std::uint8_t> ProveRedundantRegisterCopies(
     const abc::MethodBody&, abc::ProfileId, std::uint32_t registers,
     std::span<const std::uint8_t> selected, std::size_t bytes);
+// Borrow the unchanged original block and phase adjacency. Before exception
+// edges, saved resume effects, and Commit writes come from the original owner.
+[[nodiscard]] std::vector<std::uint8_t> ProveRedundantRegisterCopies(
+    const analysis::NormalFlow&, const analysis::ExceptionFlow&,
+    std::uint32_t registers, std::span<const std::uint8_t> selected, std::size_t bytes);
 
 struct AsyncStateCopies {
   abc::RegisterId state;

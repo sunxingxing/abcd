@@ -62,6 +62,7 @@ std::optional<CoroutineObservation> InternalCoroutine(abc::Opcode opcode) {
       return {};
   }
 }
+}  // namespace
 
 std::optional<SemanticInstruction> ObserveCoroutine(
     const abc::BodyInstruction& site, std::uint64_t frame_size) {
@@ -103,13 +104,15 @@ std::optional<SemanticInstruction> ObserveCoroutine(
   return SemanticInstruction{site.offset, NoOperation{}, effects};
 }
 
+namespace {
 ExceptionFlowResult Build(const abc::MethodBody& body,
     abc::ProfileId profile, std::uint64_t frame_size, ExceptionFlowBudget budget,
     std::span<const AwaitSite> awaits, const abc::FrameLayout* frame,
     std::span<const YieldSite> yields, std::span<const PatternSite> patterns,
     FlowUse use, PrivateNameUse private_names, ExceptionDispatch* retained_dispatch,
     std::span<const PrivateFieldSite> private_fields = {},
-    std::span<const PrivateInstallationSite> private_installations = {}) {
+    std::span<const PrivateInstallationSite> private_installations = {},
+    NormalFlow* retained_normal = nullptr) {
   if (frame && frame->registers != frame_size)
     return SemanticFailure{SemanticError::kMalformedInstruction, {}};
   auto normal = BuildNormalFlow(body, {budget.bytes});
@@ -249,6 +252,7 @@ ExceptionFlowResult Build(const abc::MethodBody& body,
         result.patterns.capacity() * sizeof(PatternSite);
     result.work_units = budget.graph_work - work;
     if (retained_dispatch) *retained_dispatch = std::move(dispatch);
+    if (retained_normal) *retained_normal = std::get<NormalFlow>(std::move(normal));
     return result;
   } catch (const WorkLimit&) {
     return SemanticFailure{SemanticError::kSsa, {}, SsaError::kWorkLimit};
@@ -271,7 +275,14 @@ ExceptionFlowResult BuildExceptionFlow(const abc::MethodBody& body,
 ExceptionFlowResult BuildCaptureFlow(const abc::MethodBody& body,
     abc::ProfileId profile, std::uint64_t frame_size, ExceptionFlowBudget budget,
     const abc::FrameLayout* frame, ExceptionDispatch* retained_dispatch, PrivateNameUse private_names) {
+  return BuildCaptureFlow(body, profile, frame_size, budget, frame, retained_dispatch, private_names, nullptr);
+}
+
+ExceptionFlowResult BuildCaptureFlow(const abc::MethodBody& body,
+    abc::ProfileId profile, std::uint64_t frame_size, ExceptionFlowBudget budget,
+    const abc::FrameLayout* frame, ExceptionDispatch* retained_dispatch, PrivateNameUse private_names,
+    NormalFlow* retained_normal) {
   return Build(body, profile, frame_size, budget, {}, frame, {}, {},
-               FlowUse::kCapture, private_names, retained_dispatch);
+               FlowUse::kCapture, private_names, retained_dispatch, {}, {}, retained_normal);
 }
 }  // namespace abcd::analysis

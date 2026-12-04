@@ -10,17 +10,29 @@ namespace abcd::analysis {
 [[nodiscard]] SemanticResult BuildCaptureSemanticMethod(
     const abc::MethodBody&, abc::ProfileId, std::uint64_t frame_size, SemanticBudget);
 
+// Raw frame effects for source-ineligible coroutine instructions. Proofs can
+// borrow these effects without admitting their placeholder as a source op.
+[[nodiscard]] std::optional<SemanticInstruction> ObserveCoroutine(
+    const abc::BodyInstruction&, std::uint64_t frame_size);
+
 // Private observation graph for lexical storage and raw register uses.
 // Raw coroutine sites carry their register effects and resume connectivity.
 // The placeholder operations in this projection are not source operations.
 // Opt-in private observation retains typed operations without admitting
 // private bindings or certifying captured lexical writes for the caller.
+// An optional normal output takes the existing topology used during lifting.
+// Its allocation is separate from the retained phased graph.
 [[nodiscard]] ExceptionFlowResult BuildCaptureFlow(
     const abc::MethodBody& body, abc::ProfileId profile,
     std::uint64_t frame_size, ExceptionFlowBudget budget,
     const abc::FrameLayout* frame = nullptr,
     ExceptionDispatch* retained_dispatch = nullptr,
     PrivateNameUse private_names = PrivateNameUse::kRejectUnproved);
+[[nodiscard]] ExceptionFlowResult BuildCaptureFlow(
+    const abc::MethodBody& body, abc::ProfileId profile,
+    std::uint64_t frame_size, ExceptionFlowBudget budget, const abc::FrameLayout* frame,
+    ExceptionDispatch* retained_dispatch, PrivateNameUse private_names,
+    NormalFlow* retained_normal);
 
 struct CaptureEnvironmentBindings {
   // In the demand projection, definitions describe layouts. Their IDs do
