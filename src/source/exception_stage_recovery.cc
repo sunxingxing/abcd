@@ -721,8 +721,8 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
     if (x && y && saved_receiver_read(left) && saved_receiver_read(right)) return true;
     const bool saved = x && y;
     // Prefix saves already have a raw operand correspondence. Distinct
-    // verified normal-result saves can share the same runtime value only
-    // through their exact reads and the binding-version proof below.
+    // normal-result saves need the same projected value or a preserved
+    // binding version after both result writes have been checked.
     if (saved) {
       const auto value = canonical(x->operand);
       if (!SameStageOperand(value, canonical(y->operand))) return false;
@@ -739,6 +739,12 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
         }
         if (!cycles->cyclic[flow.definitions[input->value].point.value]) return true;
       }
+    } else if (!normal_writes.empty() && normal_writes[a.value] && normal_writes[b.value] &&
+        left.value == left.original->input && right.value == right.original->input) {
+      // The projected operand of each checked result save can be the same
+      // primitive without requiring either operand to read a live binding.
+      const auto literal = input_literal(left);
+      if (literal && literal == input_literal(right)) return true;
     }
     // Original stages sharing a native action can be enumerated in either
     // order. Reaching writes still need the expected stage to dominate them.

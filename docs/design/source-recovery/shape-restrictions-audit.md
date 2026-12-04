@@ -1,5 +1,27 @@
 # 按用户要求进行的恢复条件审计
 
+## Projected literals in exception result saves (2026-12-04)
+
+1. **共因。** 两个原始操作分别保存其已完成结果，在同一物理抛点需要比较
+   两个保存的值。旧验证对这类保存查找实际绑定读取，但源码投影将两次
+   读取替换成同一个常量时，已没有可查询的读取事件。O2 终端 Catch
+   的两个定义均有独立的原结果和 Commit 证据。
+   [实际首失败](../../../artifacts/decompile/worker-package37-effectful-hosted-terminal-observed/trace.log)。
+2. **近邻。** 原生守卫、宿主迭代动作和普通可抛操作均能发起同一份暂存
+   检查。SDK 两档的终端 Catch、带正常汇合的 Catch 以及此前按绑定版本
+   比较的结果保存已对照。不同常量、缺失常量证据及替换了整个 RHS 的
+   定义均保留拒绝。
+   [阶段正反例](../../../tests/unit/source/exception_result_recovery_test.cc) ·
+   [Ark 对照](../../../artifacts/decompile/worker-package37-effectful-hosted-literal-traces/differences.json)。
+3. **适用条件。** 两次保存都必须独立匹配原结果、解释的表达式与支配
+   其写入的 Commit。写入的整个 RHS 必须就是原输入，两个精确投影
+   都要证明同一 `PrimitiveId`。实际异常目标、到达写入和逐次结果保存
+   数量仍分别验证。
+4. **所有者。** `VerifyExceptionStageRecovery` 复用原有 `normal_writes`
+   与 `LegacyFlowProjection::ReadLiteral`，与源码流程和打印使用同一份
+   发生点投影。此次比较只读取已验证的数据，未增加拓扑、支配或到达定义
+   求解。默认路径仍需证明 `kAfterClose` 的可抛清理和原 Catch 的重新进入。
+
 ## Native literal close snapshots (2026-12-04)
 
 1. **共因。** `LiteralPlan` 已把原字段和依赖覆盖到原生字面量内，关闭快照仍

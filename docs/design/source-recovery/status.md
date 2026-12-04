@@ -5,6 +5,32 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态 ABC `3c6b0f57` · Catch 结果暂存的常量投影（2026-12-04）
+
+- 独立 O2 终端 Catch 在同一异常动作处出现两个原始正常结果保存。两条
+  完成结果分别已验证，两个 `SymbolExpr` 又被现有源码投影替换为同一
+  常量，因此没有真实绑定读取可查询。`VerifyExceptionStageRecovery`
+  使用原有 Commit 证据和精确 RHS 的投影常量比较到达值，保留原抛点和
+  各次保存的独立数量校验。不同常量、缺少投影、不同 RHS 均拒绝。
+- 显式宿主探针的 O2 终端 Catch 转完整，两份 O2 发布模块的实际源码
+  在 Node 中各 105 路径，对两档 SDK 原字节码的共 420 条对照均一致。
+  Release 11 项中 10 项通过。`eager_snapshot_test` 在同一个测试对象
+  链接原版和候选时均在第 337 行的快照数量断言失败。原版阶段验证在
+  新增的等值正例失败，候选接受该例并拒绝三个反例。
+- `2ebfbbb30` 与候选在 3c6b 的实际 8 worker 对照中 20,983 份文件
+  全部逐字节一致。4,239 条记录为 4,167 完整、1 部分、29 拒绝和 42
+  仅结构。投影构图 189,223、关闭入口 2,807、关闭求解 2,022、完成
+  端口求解 132 次不变。峰值 RSS 480,968,704 → 497,123,328 字节。
+  两次墙钟 45.732 → 23.042 秒，worker 累计输出等待 86.428 → 23.962
+  秒，投影独占 CPU 16.356 → 14.863 秒。该对照未隔离系统负载。
+- `1249225/downloadResource` 的默认原生路由仍缺 PC 4308 可抛清理
+  与原 Catch 再入的证明。此次只修共享的结果暂存，不改变默认路由。
+  [首失败](../../../artifacts/decompile/worker-package37-effectful-hosted-terminal-observed/trace.log) ·
+  [Ark 对照](../../../artifacts/decompile/worker-package37-effectful-hosted-literal-traces/differences.json) ·
+  [实际八 worker 对照](../../../artifacts/decompile/worker-package37-result-literal-comparison/compare.json) ·
+  [Release CTest](../../../artifacts/decompile/worker-package37-result-literal-comparison/ctest.log) ·
+  [通用性审计](shape-restrictions-audit.md#projected-literals-in-exception-result-saves-2026-12-04)。
+
 ## 仓内动态 ABC `46efcc39` · 字面量中的迭代器关闭快照（2026-12-04）
 
 - `681910/BackupExtension.mjs` 由部分恢复转完整，补出静态异步方法
