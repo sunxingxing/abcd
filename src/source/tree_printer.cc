@@ -3684,6 +3684,8 @@ class TreePrinter {
       if (issue.end) { Append(".."); Numeric(issue.end->value); }
     }
     Append(" */");
+    if (node.exit_placeholder)
+      Push(ProjectedExpression{*node.exit_placeholder, written_, written_, GeneratedExtent::kBoundary});
   }
   void Run(Statement at) {
     depth_ = at.depth;

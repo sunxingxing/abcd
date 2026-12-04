@@ -768,6 +768,13 @@ class StructureCheck {
       Transfer(transfer->target, transfer->label, frame.loop, true);
     } else if (const auto* missing = std::get_if<UnrecoveredStmt>(&node.statement)) {
       RequireTree(missing->issue.value < tree_.recovery_issues.size(), Error::kRange);
+      if (const auto id = missing->exit_placeholder) {
+        RequireTree(id->value < tree_.expressions.size(), Error::kRange);
+        const auto& expression = tree_.expressions[id->value];
+        const auto* literal = std::get_if<TreeLiteral>(&expression.expression);
+        RequireTree(literal && std::holds_alternative<UndefinedLiteral>(*literal) &&
+            expression.origin == node.origin, Error::kOwnership);
+      }
     }
   }
   std::optional<SyntaxNode> Next(SyntaxFrame& frame) {
@@ -1006,6 +1013,7 @@ class StructureCheck {
         else if constexpr (std::is_same_v<T, IfStmt>) {
           add(node.condition); add(node.consequent); if (node.alternate) add(*node.alternate);
         } else if constexpr (std::is_same_v<T, ReturnStmt>) { if (node.value) add(*node.value); }
+        else if constexpr (std::is_same_v<T, UnrecoveredStmt>) { if (node.exit_placeholder) add(*node.exit_placeholder); }
         else if constexpr (std::is_same_v<T, ThrowStmt>) { add(node.value); }
         else if constexpr (std::is_same_v<T, TryStmt>) {
           add(node.body);
@@ -1018,7 +1026,7 @@ class StructureCheck {
         else if constexpr (std::is_same_v<T, ForInStmt>) { add(node.object); add(node.body); }
         else if constexpr (std::is_same_v<T, ForOfStmt>) { add(node.iterable); add(node.body); }
         else { static_assert(std::is_same_v<T, BlockStmt> || std::is_same_v<T, BreakStmt> ||
-                             std::is_same_v<T, DebuggerStmt> || std::is_same_v<T, UnrecoveredStmt> ||
+                             std::is_same_v<T, DebuggerStmt> ||
                              std::is_same_v<T, ContinueStmt>); }
       }, statement);
     }

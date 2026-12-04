@@ -17,6 +17,26 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `46efcc39` · 异常帧合流后的越界捕获读取（2026-12-05）
+
+- `437873/CloneRecoverBase.mjs` 从拒绝转为部分源码。方法 438321 在
+  PC 3972 合流后继续执行关闭与异常处理。PC 4105 的同一读取在普通帧
+  可解析，深帧只有一个槽。读取槽 1 越界。现有的帧到达分析为这个读取
+  提供了确切位置。
+- 只让抵达该读点的路径停在校验边界，独立重查保留部分的控制、异常、
+  捕获及子函数关系。原 catch 里的迭代器关闭查找、调用和最后的
+  `LogUtil.warn` getter 均保留。校验终点发布为 PC 4105 的
+  `UNRECOVERED` 注释，方法的完整流和 ABI 收据撤销。
+- Release 单条输出 29,669 字节，正式和调试源码逐字节相同，Node
+  语法检查通过。两项定向测试通过。新增 O0/O2 夹具核对了 16 条
+  保留轨迹和 6 条抵达缺口的副作用前缀。
+- 当前两类到达均在该读点截断。普通帧的有效后续仍待恢复，需要证明源码
+  能按原异常边精确区分这两类到达。真实应用运行时未做对照，整包及
+  性能回归扫描继续暂停。
+  [单条验收](../../../artifacts/decompile/main-clone-capture-gap-verification/summary.json) ·
+  [定向测试](../../../artifacts/decompile/main-clone-capture-gap-final-tests/ctest.log) ·
+  [适用范围与证明](shape-restrictions-audit.md#异常帧合流后越界读取的恢复边界2026-12-05)
+
 ## 仓内动态 ABC `3c6b0f57` · switch 共用词法作用域（2026-12-05）
 
 - 旧清单中的 `3508692/IdlContactsServiceImp.ets` 和

@@ -437,6 +437,7 @@ class FamilyTrees {
       FamilyId member;
       StmtId exit;
       RecoveryIssue issue;
+      std::optional<ExprId> retained_exit;
     };
     std::vector<CaptureGap> capture_gaps;
     bool incomplete = false;
@@ -1193,29 +1194,38 @@ class FamilyTrees {
       left_.bytes += std::exchange(availability_charge.bytes, 0);
       auto flow = std::move(*constructed.flow);
       const auto* prefix = phase ? nullptr : function.Normal().record_prefix_gap.get();
-      if (prefix && prefix->kind == PrefixGapKind::kCaptureSlot) {
-        Require((entry || recovery_ == RecoveryMode::kAllowPartial) && member.incoming && member.children.empty() &&
-            !carrying && !function.Defaults() && !constructed.tree.class_scope, FamilyTreeError::kContext);
+      const auto* phased_gap = phase ? phase->CaptureGap() : nullptr;
+      if (phased_gap || (prefix && prefix->kind == PrefixGapKind::kCaptureSlot)) {
+        Require((entry || recovery_ == RecoveryMode::kAllowPartial) && member.incoming &&
+            (phased_gap || member.children.empty()) && !carrying && !function.Defaults() &&
+            (!phase || !phase->ParameterDefaults()) && !constructed.tree.class_scope, FamilyTreeError::kContext);
+        const auto pc = phased_gap ? phased_gap->pc : prefix->begin;
         std::optional<StmtId> exit;
+        std::optional<ExprId> retained_exit;
         for (const auto& placement : constructed.tree.operations) {
           Step(1);
           const auto* statement = std::get_if<StmtId>(&placement.node);
           if (!statement) continue;
           const auto& node = constructed.tree.statements[statement->value];
           const auto* origin = std::get_if<OriginalSite>(&constructed.tree.origins[node.origin.value]);
-          if (!origin || origin->pc != prefix->begin) continue;
+          if (!origin || origin->original.value_or(origin->pc) != pc ||
+              (phased_gap && origin->pc != phased_gap->working_pc)) continue;
           const auto* returned = std::get_if<ReturnStmt>(&node.statement);
           Require(returned && returned->value && !exit && flow.statements[placement.operation.value] == *statement &&
               flow.expressions[placement.operation.value] == returned->value &&
-              returned->value->value + 1 == constructed.tree.expressions.size(), FamilyTreeError::kContext);
-          const auto* literal = std::get_if<TreeLiteral>(&constructed.tree.expressions.back().expression);
+              returned->value->value < constructed.tree.expressions.size() &&
+              (phased_gap || returned->value->value + 1 == constructed.tree.expressions.size()), FamilyTreeError::kContext);
+          const auto& value = constructed.tree.expressions[returned->value->value];
+          const auto* literal = std::get_if<TreeLiteral>(&value.expression);
           Require(literal && std::holds_alternative<UndefinedLiteral>(*literal), FamilyTreeError::kContext);
+          if (phased_gap) retained_exit = returned->value;
           exit = *statement;
         }
         Require(exit.has_value(), FamilyTreeError::kContext);
         if (capture_gaps.size() == capture_gaps.capacity())
           Reserve(capture_gaps, capture_gaps.capacity() * 2 + 1);
-        capture_gaps.push_back({member_, *exit, {RecoveryReason::kUnresolvedBinding, prefix->begin, prefix->end}});
+        capture_gaps.push_back({member_, *exit, {RecoveryReason::kUnresolvedBinding, pc,
+            prefix ? std::optional{prefix->end} : std::nullopt}, retained_exit});
       }
       if (phased_derived && !member.children.empty()) {
         if (phased_receivers.empty()) {
@@ -1348,9 +1358,9 @@ class FamilyTrees {
     for (const auto& gap : capture_gaps) {
       auto& child = result.members[gap.member.value];
       Admit(1, sizeof(RecoveryIssue));
-      child.tree.expressions.pop_back();
+      if (!gap.retained_exit) child.tree.expressions.pop_back();
       child.tree.recovery_issues.push_back(gap.issue);
-      child.tree.statements[gap.exit.value].statement = UnrecoveredStmt{{0}};
+      child.tree.statements[gap.exit.value].statement = UnrecoveredStmt{{0}, gap.retained_exit};
       child.flow = {};
       child.abi.reset();
       child.sources.reset();

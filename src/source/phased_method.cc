@@ -507,7 +507,7 @@ std::optional<analysis::ExceptionBindingView> BindCloseArrivals(
 
 std::optional<analysis::ExceptionBindingView> SelectFrameReads(const analysis::FramedValueInput& framed,
     analysis::ExceptionNodeId join, FrameReadArrivals& selection, PhaseBudget& quota,
-    std::optional<FrameBindingRefusal>& refusal) {
+    std::optional<FrameBindingRefusal>& refusal, std::optional<PhasedCaptureGap>* capture_gap) {
   using namespace analysis;
   auto grouped = framed.frames->NestedExceptionArrivals(framed.flow, join, quota.Remaining());
   auto* partition = std::get_if<EnvironmentFramePartition>(&grouped);
@@ -538,8 +538,7 @@ std::optional<analysis::ExceptionBindingView> SelectFrameReads(const analysis::F
     if (allocation.environment.value >= allocations.size() || allocations[allocation.environment.value]) return {};
     allocations[allocation.environment.value] = ExceptionNodeId{allocation.instruction};
   }
-  const auto declaration = [&](EnvironmentRef frame, LexicalAddress address) -> std::optional<FrameReadBinding> {
-    const auto resolved = view->Environments().Resolve(frame, address);
+  const auto declaration = [&](const auto& resolved) -> std::optional<FrameReadBinding> {
     const auto* storage = std::get_if<LexicalBinding>(&resolved);
     if (!storage) return {};
     FrameReadBinding result{*storage, {}};
@@ -569,8 +568,17 @@ std::optional<analysis::ExceptionBindingView> SelectFrameReads(const analysis::F
     // separate identity or assignment proofs on the selected physical frame.
     const auto* cell = std::get_if<EnvironmentFrameCellAccess>(&observations[i].operation);
     if (!cell || cell->kind != EnvironmentFrameAccessKind::kRead) return {};
-    const auto ordinary = declaration(*site.before, cell->address);
-    const auto nested = declaration(*site.after, cell->address);
+    const auto ordinary = declaration(view->Environments().Resolve(*site.before, cell->address));
+    const auto nested_storage = view->Environments().Resolve(*site.after, cell->address);
+    if (capture_gap && ordinary) {
+      const auto* error = std::get_if<EnvironmentError>(&nested_storage);
+      if (error && *error == EnvironmentError::kSlotRange) {
+        const auto& insn = framed.flow.instructions[framed.flow.nodes[site.phase.value].instruction.value];
+        *capture_gap = PhasedCaptureGap{insn.origin.value_or(insn.pc), insn.pc, cell->address};
+        return {};
+      }
+    }
+    const auto nested = declaration(nested_storage);
     if (!ordinary || !nested) return {};
     reads.push_back({site.phase, *ordinary, *nested});
   }
@@ -1021,14 +1029,16 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                       allowance = physical.Remaining();
                       const bool partial = lexical_bindings == LexicalBindingMode::kPartialMember &&
                           context.ClassContext() && !context.ClassContext()->Constructor() && failure.pc;
-                      if ((!failure.frame_close_arrivals.empty() || partial) && values->AllocatedBytes() <= allowance.bytes) {
+                      const bool partial_closure = lexical_bindings == LexicalBindingMode::kPartialClosure;
+                      if ((!failure.frame_close_arrivals.empty() || partial || partial_closure) &&
+                          values->AllocatedBytes() <= allowance.bytes) {
                         allowance.bytes -= values->AllocatedBytes();
                         PhaseBudget bindings(allowance);
                         try {
                           std::optional<FrameReadArrivals> reads;
                           auto candidate = failure.frame_close_arrivals.empty()
                               ? SelectFrameReads(framed, join->phase, reads.emplace(), bindings,
-                                                 failure.frame_binding_refusal)
+                                  failure.frame_binding_refusal, partial_closure ? &failure.capture_gap : nullptr)
                               : BindCloseArrivals(framed, failure.frame_close_arrivals, bindings,
                                                   failure.frame_binding_refusal);
                           if (candidate && !partial && lexical_bindings != LexicalBindingMode::kDraft) {

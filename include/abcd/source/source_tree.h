@@ -452,7 +452,11 @@ struct RecoveryIssue {
 };
 // A readable gap, never an executable stand-in for an unknown operation.
 // Builders must omit dependent statements rather than invent values across it.
-struct UnrecoveredStmt { RecoveryIssueId issue; };
+struct UnrecoveredStmt {
+  RecoveryIssueId issue;
+  // The checked projection's inert exit leaf can keep its arena identity.
+  std::optional<ExprId> exit_placeholder;
+};
 using TreeStatement = std::variant<BlockStmt, DeclarationStmt, ExpressionStmt, IfStmt, ReturnStmt,
                                    LoopStmt, BreakStmt, ContinueStmt, DebuggerStmt, ThrowStmt, TryStmt,
                                    UnrecoveredStmt, ForInStmt, ForOfStmt, SwitchStmt, SwitchCaseStmt>;

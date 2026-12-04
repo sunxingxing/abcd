@@ -1,5 +1,31 @@
 # 按用户要求进行的恢复条件审计
 
+## 异常帧合流后越界读取的恢复边界（2026-12-05）
+
+1. **共因。** `CloneRecoverBase` 的方法 438321 在 PC 3972 合流。
+   PC 4105 的 `ldlexvar` 在一类来边读取正常捕获槽，在另一类来边访问
+   已知较小帧中越界的槽。原始字节码和标准化后的工作图均确认同一读点。
+   这类缺口由读取实际到达的帧决定。
+   [原字节码观察](../../../artifacts/decompile/worker-46efcc39-captured-gap-stage/stage-report.json) ·
+   [工作图跟踪](../../../artifacts/decompile/main-contacts-dao-clone-read-probe/trace.log)
+2. **近邻。** SDK O0/O2 夹具用内层 catch 的退出改变帧到达，保留外层
+   catch 的调用、getter 和早先创建的闭包。未抵达缺口的完整路径可返回，
+   catch 回调和 getter 仍可抛出原值。循环反复更换帧的变体仍拒绝；
+   当前到达证明需要能解析的帧。普通直线捕获槽越界仍由原前缀规则处理。
+   [独立夹具](../../../tests/integration/captured_slot_prefix.mjs) ·
+   [重装帧对照](../../../artifacts/decompile/main-phased-slot-loop-gap-test/summary.json)
+3. **适用条件。** 模块创建的普通或异步闭包，且已有分析能解析普通到达、
+   证明另一到达的槽越界。只在原始及工作指令匹配地址的读点试一次投影。
+   对有形状的重入、无法证实槽容量或保留成员校验失败的输入，继续报告
+   已有拒绝。部分结果需通过独立的控制、效果与家族校验。保留同一
+   PC 的有效到达后续还需要原异常边与源码路径的对应证明。
+4. **所有者。** 复用现有的 `ExceptionBindingView`、原始帧到达划分与
+   `AnalyzeEnvironmentBindingTransitions`。工作投影保持所有其它
+   指令偏移和异常表。终止该读点会改变后继与可达性，因此只对带确切
+   缺口的失败方法重建一次现有分相与 SSA 分析。家族先校验保留区域并
+   消费原有的子体与捕获证书，再把校验用的终点变成 `UNRECOVERED`
+   注释。终点字面量仅保留 arena 中的身份，打印时只有零宽位置。
+
 ## Private selection arms after switch recovery (2026-12-05)
 
 1. **共因。** `GroupInfoViewModel/3483578` 的可选实参在两个匹配边上
