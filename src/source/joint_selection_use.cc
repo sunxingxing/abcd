@@ -321,7 +321,16 @@ static std::vector<JointSelectionUse> DeriveJointSelectionUses(const ValueProgra
       const bool phi=std::holds_alternative<PhiDefinition>(graph.values[i].origin);
       const bool joint=(phi || kept_root) && set.keep && !set.base && !set.receiver && set.predicates && !set.invalid;
       const bool guarded=phi && ((!set.keep && set.base && set.predicates && !set.invalid) || member_reference(set));
-      const auto use=eager_save(set)?set.save:joint?set.keep:guarded?set.base:!set.other?set.only:std::nullopt;if(!use)continue;
+      auto use = eager_save(set) ? set.save : joint ? set.keep : guarded ? set.base :
+          !set.other ? set.only : std::nullopt;
+      if (!use && produced) {
+        // A checked snapshot assigns the operation at one eager use. Its
+        // remaining reads observe that saved value, so follow the assignment
+        // to find the enclosing argument. This only proposes ancestry.
+        const auto& placement = plan.operations[produced->op.value];
+        if (placement.kind == EvaluationKind::kPredicateSnapshot) use = placement.consumer;
+      }
+      if (!use) continue;
       const auto& occurrence=graph.uses[use->value];
       if(const auto* phi=std::get_if<ValueId>(&occurrence.owner)) parents[i]=*phi;
       else {

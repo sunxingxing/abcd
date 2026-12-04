@@ -71,6 +71,24 @@
   [定向测试](../../../artifacts/decompile/main-conversation-acceptance/primary-ctest.log) ·
   [制品对照](../../../artifacts/decompile/main-conversation-acceptance/summary.json) ·
   [适用边界](shape-restrictions-audit.md#内层短路继承外层汇合点2026-12-05)
+- `1879286/e12.ets`、`1959384/e29.ets`、`1963942/m29.ets`、`1968819/z28.ets`、
+  `2015097/a27.ets` 和 `2017154/g30.ets` 均已完整输出。六条记录原来在 PC 222
+  拒绝 `px2vp` 的成员引用。第一个缺口在
+  可选臂发现，外层持有汇合点时，旧查询漏掉已经嵌套在内层实参里的字面量。
+  第二个缺口在联合值查询，`??` 的结果经过已验证的求值暂存后，原查询没有沿
+  暂存的首个赋值用途找到外层实参。两处分别复用内层选择结果和暂存的赋值位置，
+  走同一条引用区间验证。六条记录均核对了 PC 11 的方法读取、PC 17 的 `Number`
+  读取、可选臂的字面量、内部调用和 PC 222 的最终调用。
+  [首条源码位置](../../../artifacts/decompile/main-e12-verified/positions.json) ·
+  [三条呈现组件对照](../../../artifacts/decompile/main-e12-equivalent-records/summary.json) ·
+  [两条共享组件对照](../../../artifacts/decompile/main-e12-shared-equivalents/summary.json)
+- 四项定向测试通过。新增夹具在 SDK O0/O2 比较 350 组 Node 轨迹。34 个编译
+  近邻中 18 个由拒绝转完整，14 个已完整近邻的 140 份制品逐字节一致。两个只保留
+  第一个可选访问、后续连续普通访问的配置仍缺少从 `??` 输出到实参的归属证据。
+  [定向测试](../../../artifacts/decompile/main-e12-shared-equivalents/ctest.log) ·
+  [逐夹具验证](../../../artifacts/decompile/main-e12-verified/summary.json) ·
+  [适用边界](shape-restrictions-audit.md#可选臂内的字面量与已暂存的选择输入2026-12-05)
+- `2062971/p40.ets` 已单条确认完整输出。[完成状态](../../../artifacts/decompile/main-smartmms-p40-current/record/manifest.json)
 
 ## 仓内动态 ABC `7acd63c8` 和 `8317a369` · 按记录推进（2026-12-05）
 
