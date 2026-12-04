@@ -338,10 +338,11 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
       // Keep data writes and their inputs in LiteralPlan so it still owns
       // their operand, allocation, effect order and exception verification.
       std::size_t fields = 0;
-      const auto connect = [&](OpId current) {
+      const auto connect = [&](OpId current, std::optional<UseId> computed_key) {
         step();
         if (!HasOrderedEffect(graph.ops[current.value])) return;
         const auto allocation = *result.owners[current.value];
+        bool key_expression = false;
         while (const auto* predecessor = std::get_if<OpId>(&order->before[current.value])) {
           step();
           if (*predecessor == allocation || owner(predecessor->value)) break;
@@ -353,14 +354,18 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
             // candidate's exact receiver identity below.
             require(use.role == OperandRole::kBase && std::holds_alternative<ValueId>(use.operand), Error::kFlow);
             ++fields;
+            key_expression = false;
           } else {
-            require(op.result.has_value() && !private_stores.empty(), Error::kFlow);
+            require(op.result.has_value(), Error::kFlow);
             std::optional<OpId> consumer;
-            observe(*op.result, [&](UseId, const OperandUse& use) {
+            observe(*op.result, [&](UseId id, const OperandUse& use) {
               const auto* target = std::get_if<OpId>(&use.owner);
-              require(!consumer && target && private_stores[target->value] == allocation &&
-                  use.role != OperandRole::kBase && use.role != OperandRole::kHomeObject, Error::kFlow);
+              const bool key = id == computed_key && use.role == OperandRole::kKey;
+              const bool operand = target && !private_stores.empty() && private_stores[target->value] == allocation &&
+                  (use.role != OperandRole::kBase || key_expression) && use.role != OperandRole::kHomeObject;
+              require(!consumer && target && (key || operand), Error::kFlow);
               consumer = *target;
+              key_expression |= key;
             });
             require(consumer.has_value(), Error::kFlow);
           }
@@ -374,8 +379,10 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
         }
       };
       for (const auto& site : requested) {
-        connect(site.definition);
-        for (const auto& method : site.Methods()) if (method.operation) connect(*method.operation);
+        const auto* computed = std::get_if<ComputedMemberKey>(&site.key);
+        const auto key = computed ? std::optional{computed->use} : std::nullopt;
+        connect(site.definition, key);
+        for (const auto& method : site.Methods()) if (method.operation) connect(*method.operation, key);
       }
       if (fields) {
         admit(fields, sizeof(MemberDefinitionProjection::DataDefinition));

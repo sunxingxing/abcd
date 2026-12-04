@@ -222,19 +222,19 @@ void InstallationCompletionPorts() {
     fixture.flow.original_actions.resize(count + 1);
     fixture.Run();
     TreeCheckBudget budget({});
-    ProjectObjectInstallationActions(fixture.flow, budget);
-    VerifyObjectInstallationActions(fixture.flow, budget);
+    ProjectObjectInstallationActions(fixture.tree, fixture.flow, budget);
+    VerifyObjectInstallationActions(fixture.tree, fixture.flow, budget);
     Check(budget.Work() == 2 * count && budget.Bytes() == 0);
     fixture.flow.original_actions.assign(count + 1, {});
     TreeCheckBudget exact({0, 2 * count});
-    ProjectObjectInstallationActions(fixture.flow, exact);
-    VerifyObjectInstallationActions(fixture.flow, exact);
+    ProjectObjectInstallationActions(fixture.tree, fixture.flow, exact);
+    VerifyObjectInstallationActions(fixture.tree, fixture.flow, exact);
     fixture.flow.original_actions.assign(count + 1, {});
     TreeCheckBudget short_work({0, 2 * count - 1});
     bool exhausted = false;
     try {
-      ProjectObjectInstallationActions(fixture.flow, short_work);
-      VerifyObjectInstallationActions(fixture.flow, short_work);
+      ProjectObjectInstallationActions(fixture.tree, fixture.flow, short_work);
+      VerifyObjectInstallationActions(fixture.tree, fixture.flow, short_work);
     } catch (TreeStructureError e) {
       exhausted = e == TreeStructureError::kWorkLimit;
     }
@@ -246,7 +246,7 @@ void InstallationCompletionPorts() {
     }
     const auto reject = [&] {
       TreeCheckBudget checked({});
-      try { VerifyObjectInstallationActions(fixture.flow, checked); }
+      try { VerifyObjectInstallationActions(fixture.tree, fixture.flow, checked); }
       catch (TreeStructureError e) {
         Check(e == TreeStructureError::kOwnership); return;
       }
@@ -266,8 +266,51 @@ void InstallationCompletionPorts() {
     std::cout << count << " completion_work=" << budget.Work() << '\n';
   }
 }
+void ComputedMethodConversionPort() {
+  Fixture fixture(1);
+  auto& tree = fixture.tree;
+  auto& flow = fixture.flow;
+  auto& member = tree.properties[0];
+  member.kind = ObjectPropertyKind::kMethod;
+  member.key.reset();
+  member.computed_key = ExprId{3};
+  member.name_setting = analysis::PropertyNameSetting::kPropertyKey;
+  tree.expressions.push_back({TreeLiteral{BooleanLiteral{true}}, {3}});
+  fixture.original->object_installations.installations[0].count = 1;
+  flow.original_actions.resize(2);
+  const FlowPoint entry{7}, conversion{8};
+  flow.events.resize(9);
+  flow.expressions.push_back(entry);
+  flow.normal_exits.push_back(conversion);
+  auto& event = flow.events[conversion.value];
+  event.kind = FlowEventKind::kEvaluation;
+  event.effects = CallbackEffects();
+  const auto add = [&](FlowPoint before, FlowPoint after, FlowCompletion completion) {
+    flow.edges.emplace_back(before, after, completion, flow.events[after.value].incoming,
+        flow.events[before.value].outgoing);
+    flow.events[after.value].incoming = flow.events[before.value].outgoing = flow.edges.size() - 1;
+  };
+  add(entry, conversion, FlowCompletion::kNormal);
+  add(conversion, flow.expressions[member.value.value], FlowCompletion::kNormal);
+  add(conversion, flow.property_initializers[0]->exceptions.thrown, FlowCompletion::kThrow);
+  fixture.Run();
+  Check(flow.object_installation_contexts[0].has_value());
+  TreeCheckBudget budget({});
+  ProjectObjectInstallationActions(tree, flow, budget);
+  VerifyObjectInstallationActions(tree, flow, budget);
+  Check(flow.original_actions[1]->before == conversion);
+  Check(flow.original_actions[1]->normal == flow.property_initializers[0]->normal);
+  flow.edges.back().to = entry;
+  fixture.Run();
+  Check(!flow.object_installation_contexts[0]);
+  flow.edges.back().to = flow.property_initializers[0]->exceptions.thrown;
+  event.effects = SourceEffects{};
+  fixture.Run();
+  Check(!flow.object_installation_contexts[0]);
+}
 int main() {
   InstallationCompletionPorts();
+  ComputedMethodConversionPort();
   PathVariants();
   AnchorGraphs();
   std::uint64_t previous = 0;
@@ -292,8 +335,8 @@ int main() {
   Check(interleaved.flow.object_installation_ordered[1]);
   interleaved.flow.original_actions.resize(3);
   TreeCheckBudget completed({});
-  ProjectObjectInstallationActions(interleaved.flow, completed);
-  VerifyObjectInstallationActions(interleaved.flow, completed);
+  ProjectObjectInstallationActions(interleaved.tree, interleaved.flow, completed);
+  VerifyObjectInstallationActions(interleaved.tree, interleaved.flow, completed);
   Check(interleaved.flow.original_actions[1]->normal == FlowPoint{9});
   Check(interleaved.flow.original_actions[2]->normal == FlowPoint{12});
   interleaved.flow.events[4].effects = CallbackEffects();

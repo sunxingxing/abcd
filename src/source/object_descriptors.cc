@@ -40,6 +40,9 @@ FoldObjectDescriptors(std::span<const ObjectDescriptorUpdate> updates,
       if (std::holds_alternative<DefinitionOrder>(update.position) &&
           accessor && !accessor->getter && !accessor->setter)
         throw Error::kInput;
+      if (std::holds_alternative<ComputedObjectMethod>(update.value) &&
+          (!update.key.empty() || !std::holds_alternative<DefinitionOrder>(update.position)))
+        throw Error::kInput;
     }
     std::sort(order.begin(), order.end(), [&](auto a, auto b) {
       step();
@@ -64,6 +67,10 @@ FoldObjectDescriptors(std::span<const ObjectDescriptorUpdate> updates,
       const auto& right = updates[b];
       if (left.allocation != right.allocation)
         return left.allocation < right.allocation;
+      const bool left_computed = std::holds_alternative<ComputedObjectMethod>(left.value);
+      const bool right_computed = std::holds_alternative<ComputedObjectMethod>(right.value);
+      if (left_computed != right_computed) return !left_computed;
+      if (left_computed) return Position(left.position) < Position(right.position);
       const auto key = keys(left.key, right.key);
       return key ? key < 0 : Position(left.position) < Position(right.position);
     });
@@ -81,10 +88,12 @@ FoldObjectDescriptors(std::span<const ObjectDescriptorUpdate> updates,
       const auto& first = updates[order[begin]];
       auto value = first.value;
       auto end = begin + 1;
-      for (; end < order.size(); ++end) {
+      const bool computed = std::holds_alternative<ComputedObjectMethod>(first.value);
+      for (; !computed && end < order.size(); ++end) {
         step();
         const auto& next = updates[order[end]];
-        if (next.allocation != first.allocation || keys(next.key, first.key))
+        if (next.allocation != first.allocation || std::holds_alternative<ComputedObjectMethod>(next.value) ||
+            keys(next.key, first.key))
           break;
         if (const auto* update = std::get_if<AccessorDefinition>(&next.value)) {
           auto* accessor = std::get_if<AccessorDefinition>(&value);

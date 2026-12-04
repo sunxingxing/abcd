@@ -5,6 +5,39 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态 ABC `46efcc39` · 对象方法的计算键（2026-12-04）
+
+- `417113/FileBuffer.mjs` 由拒绝转完整。方法 417397 在 PC 192 用
+  `definemethod` 创建 417315，随后 PC 197 的 `stownbyvaluewithnameset`
+  以 `Symbol.asyncIterator` 的实际读取结果安装方法。旧字面量计划在 PC 197
+  报 `LiteralError::kNameSettingProof`，对象成员发现与家族准备均没有发表该
+  计算键方法的 home 和唯一定义证明。同一修复也完整恢复了 `836871/file_stream.mjs`。
+  其方法 837188 在 PC 41/46 以同一语义创建并安装 837050。
+- 对象成员发现仍查验私有分配、精确 home 与唯一定义。字面量复用已有
+  键值嵌套及效果闭合证明。提前求值的键保留真实使用点，并借已有临时绑定
+  存储源值。未知运行时键能覆盖任何静态键。对象描述符在同一事件序中
+  保留所有实际安装并独立复验次序。最终投影在求值键后保留独立 `ToPropertyKey`
+  正常和异常端口，消费原安装边。方法创建本身不执行方法体，捕获的 home、
+  环境和模块保持不变。没额外构图，没有为每个动态键求解支配关系。
+- 默认 V10 使用已批准的计算函数名语义。原 Ark 快路径可给数值键设置数值
+  `.name`，普通 JS 的属性名称求值给出字符串。其他键的求值和转换次数、顺序、
+  副作用、异常与描述符仍需各自通过验证。对象 `super` 保留原有使用点证明要求。
+- 基线 `149171dd2` 与候选的实际 8 worker 整包各 1,254 条，只有上述两条
+  转完整。1,164 份此前完整源码、1,165 份两类位置、1,254 份声明和元数据
+  及另一份部分源码逐字节一致。现有 1,166 完整、1 部分、6 拒绝、81 仅结构。
+  候选 10.324 秒，峰值 246,415,360 字节。投影图 48,318 → 48,482、
+  恢复投影 47,995 → 48,155、关闭求解 782 → 784，完成端口求解保持 58 次。
+  求值 28,307 → 28,342，效果顺序 24,493 → 24,576，两条记录继续进入原有发布阶段。
+- 5 项定向 CTest 通过。独立 O0/O2 材料覆盖直接和提前键、属性覆盖、空键、
+  `__proto__`、Symbol、转换回调和同一异常对象。另用两份实际发布源码运行
+  文本及 raw 流、结束与关闭、异步迭代器身份和属性次序。未在应用设备上运行。
+- [首个拒绝](../../../artifacts/decompile/worker-46efcc39-file-buffer-evidence/record-source.jsonl) ·
+  [实际 8 worker 对照](../../../artifacts/decompile/worker-46efcc39-file-buffer-release/summary.log) ·
+  [CTest](../../../artifacts/decompile/worker-46efcc39-file-buffer-release/ctest.log) ·
+  [编译邻例](../../../artifacts/decompile/worker-46efcc39-file-buffer-release/fixtures.log) ·
+  [实际发布行为](../../../artifacts/decompile/worker-46efcc39-file-buffer-release/real-behavior.log) ·
+  [通用性检查](shape-restrictions-audit.md#computed-object-methods-and-property-installation-order-2026-12-04)。
+
 ## 仓内动态 ABC `46efcc39` · 活词法帧的异常与拒绝恢复（2026-12-04）
 
 - `390584/BatchOperation.mjs` 从部分转完整，恢复 `390899/batchCommit`

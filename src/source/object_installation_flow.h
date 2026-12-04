@@ -10,7 +10,7 @@ void ResolveObjectInstallationActions(const FunctionTree&, RecoveryFlow&,
 // Structural candidate ports for the original installation. Source publication
 // must additionally pass VerifyObjectInstallationActions after common effect
 // refinement; initial conservative throw edges are not completion evidence.
-void ProjectObjectInstallationActions(RecoveryFlow&, TreeCheckBudget&);
-void VerifyObjectInstallationActions(const RecoveryFlow&, TreeCheckBudget&);
+void ProjectObjectInstallationActions(const FunctionTree&, RecoveryFlow&, TreeCheckBudget&);
+void VerifyObjectInstallationActions(const FunctionTree&, const RecoveryFlow&, TreeCheckBudget&);
 }  // namespace abcd::source
 #endif

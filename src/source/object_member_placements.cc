@@ -109,12 +109,16 @@ std::size_t IndexObjectMemberPlacements(const analysis::ValueProgram& graph,
               Error::kPlacement);
       const auto& site =
           evaluation.object_definitions[*definitions[binding->creation.value]];
+      const bool computed = std::holds_alternative<ComputedMemberKey>(site.key);
       Require(site.creation.value == i &&
                   property.origin.value ==
                       graph.ops[site.definition.value].origin.value &&
-                  property.key && !property.computed_key &&
                   property.effect == ObjectPropertyEffect::kDefine &&
-                  property.name_setting == analysis::PropertyNameSetting::kNone,
+                  (computed ? !property.key && property.computed_key &&
+                      property.kind == ObjectPropertyKind::kMethod &&
+                      property.name_setting == analysis::PropertyNameSetting::kPropertyKey :
+                    property.key && !property.computed_key &&
+                      property.name_setting == analysis::PropertyNameSetting::kNone),
               Error::kPlacement);
       std::optional<analysis::OpId> method;
       switch (property.kind) {
@@ -152,6 +156,7 @@ std::size_t IndexObjectMemberPlacements(const analysis::ValueProgram& graph,
       Require(!flow.defined_properties[p], Error::kPlacement);
       flow.defined_properties[p] = 1;
       flow.expressions[method->value] = property.value;
+      if (computed) flow.expressions[site.definition.value] = property.value;
       // Paired accessors need not be adjacent. This representative does not
       // replace the individual creation/expression correspondences above.
       if (!flow.Initializer(site.definition))

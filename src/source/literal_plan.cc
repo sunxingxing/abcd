@@ -751,6 +751,7 @@ void VerifyNesting(const analysis::ValueProgram& graph, const LiteralPlan& plan,
         std::size_t operand_end = last_write[stack[depth - 1].value];
         for (std::uint32_t ordinal = 1; ordinal < op.use_count; ++ordinal) {
           const analysis::UseId rhs{op.first_use.value + ordinal};
+          if (ordinal == StoredOrdinal(op) && IsProjectedComputedObjectMethod(graph, projected, i)) continue;
           const auto operand = path.Resolve(graph.uses[rhs.value].operand);
           if (RepeatedLiteralOperand(graph, &plan, operand)) continue;
           const auto* value = std::get_if<analysis::ValueId>(&operand);
@@ -1139,15 +1140,17 @@ std::variant<std::uint64_t, LiteralError> VerifyLiterals(
         const auto* value = std::get_if<analysis::ValueId>(&operand);
         const auto* result = value ? std::get_if<analysis::OpResult>(&graph.values[value->value].origin) : nullptr;
         const bool nested = result && !plan.nested.empty() && plan.nested[result->op.value] == rhs;
+        const bool method = IsProjectedComputedObjectMethod(graph, projected, id.value);
+        if (method) Require(result && projected[result->op.value] == object.allocation, Error::kNameSettingProof);
         if (NamesValue(op)) {
           // Native NamedEvaluation precedes definition. Only a private, unique
           // creation inside this construction makes that reordering unobservable.
           // VerifyNesting independently excludes aliases/escapes and preserves
           // the operand/member interval. Anonymous identity is checked with the
           // file-backed child/class tree before publication.
-          Require(nested && (std::holds_alternative<analysis::ValueFunctionCreation>(
+          Require(method || (nested && (std::holds_alternative<analysis::ValueFunctionCreation>(
               graph.ops[result->op.value].operation) ||
-              std::holds_alternative<analysis::ValueClassCreation>(graph.ops[result->op.value].operation)),
+              std::holds_alternative<analysis::ValueClassCreation>(graph.ops[result->op.value].operation))),
               Error::kNameSettingProof);
         }
         if (const auto* computed = std::get_if<analysis::ValueComputedOwnWrite>(&op.operation)) {
@@ -1165,7 +1168,7 @@ std::variant<std::uint64_t, LiteralError> VerifyLiterals(
             check_key_order |= nested && !CoercionPrimitive(graph, key);
           } else {
             Require(ComputedFunctionNames(contract) && computed->kind == analysis::OwnWriteKind::kStore &&
-                computed->name_setting == analysis::PropertyNameSetting::kPropertyKey && nested &&
+                computed->name_setting == analysis::PropertyNameSetting::kPropertyKey && (nested || method) &&
                 std::holds_alternative<analysis::ValueFunctionCreation>(graph.ops[result->op.value].operation), Error::kNameSettingProof);
             if (nested_key)
               Require(path.Before(graph.ops[key_origin->op.value], graph.ops[result->op.value]), Error::kDefinition);
@@ -1173,7 +1176,7 @@ std::variant<std::uint64_t, LiteralError> VerifyLiterals(
           if (!nested_key) EarlyValue(graph, plan, allocation, key, path, id, key_use, failure);
         }
         if (nested) Require(path.Before(allocation, graph.ops[result->op.value]), Error::kLateValue);
-        else EarlyValue(graph, plan, allocation, operand, path, id, rhs, failure);
+        else if (!method) EarlyValue(graph, plan, allocation, operand, path, id, rhs, failure);
         owners[id.value] = object.allocation;
       }
       Require(object.requires_native == requires_native, Error::kCoverage);
@@ -1183,7 +1186,8 @@ std::variant<std::uint64_t, LiteralError> VerifyLiterals(
             Error::kCoverage);
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       budget.Step();
-      const bool own = (projected.empty() || !projected[i]) && graph.ops[i].life == analysis::ValueLife::kLive && !path.ReceiverField(graph.ops[i]) &&
+      const bool own = (projected.empty() || !projected[i] || IsProjectedComputedObjectMethod(graph, projected, i)) &&
+          graph.ops[i].life == analysis::ValueLife::kLive && !path.ReceiverField(graph.ops[i]) &&
           IsLiteralDefinition(graph.ops[i].operation);
       Require(owners[i].has_value() == own && (!IsStagedLiteral(&plan, {static_cast<std::uint32_t>(i)}) || own), Error::kCoverage);
     }
@@ -1256,7 +1260,8 @@ std::variant<LiteralPlan, LiteralError> BuildLiterals(
     std::size_t count = 0;
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       budget.Step(); const auto& op = graph.ops[i];
-      count += (projected.empty() || !projected[i]) && op.life == analysis::ValueLife::kLive && !path.ReceiverField(op) && IsLiteralDefinition(op.operation);
+      count += (projected.empty() || !projected[i] || IsProjectedComputedObjectMethod(graph, projected, i)) &&
+          op.life == analysis::ValueLife::kLive && !path.ReceiverField(op) && IsLiteralDefinition(op.operation);
     }
     std::vector<FieldOwner> fields;
     LiteralPlan plan{graph.revision, graph.cfg_revision};
@@ -1266,7 +1271,8 @@ std::variant<LiteralPlan, LiteralError> BuildLiterals(
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       budget.Step();
       const auto& op = graph.ops[i];
-      if ((!projected.empty() && projected[i]) || op.life != analysis::ValueLife::kLive || path.ReceiverField(op) || !IsLiteralDefinition(op.operation)) continue;
+      if ((!projected.empty() && projected[i] && !IsProjectedComputedObjectMethod(graph, projected, i)) ||
+          op.life != analysis::ValueLife::kLive || path.ReceiverField(op) || !IsLiteralDefinition(op.operation)) continue;
       const analysis::OpId id{static_cast<std::uint32_t>(i)};
       fields[next++] = {Allocation(graph, id, path, false, failure), id};
     }

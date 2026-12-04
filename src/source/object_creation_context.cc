@@ -52,9 +52,7 @@ CreationTreeContext::ResolveObjectMembers(
     admit(keys.capacity() - definitions.size(), sizeof(Key));
     for (const auto& site : definitions) {
       step();
-      const auto* named = std::get_if<abc::PoolIndex>(&site.key);
-      require(named, Error::kSite);
-      keys.push_back({*named, {}});
+      if (const auto* named = std::get_if<abc::PoolIndex>(&site.key)) keys.push_back({*named, {}});
     }
     std::sort(keys.begin(), keys.end(), [&](const auto& a, const auto& b) {
       step();
@@ -94,13 +92,11 @@ CreationTreeContext::ResolveObjectMembers(
     result.members.reserve(count);
     admit(result.members.capacity() - count, sizeof(ObjectCreationMember));
     for (const auto& site : definitions) {
-      const auto slot = std::get<abc::PoolIndex>(site.key);
-      const auto key = std::lower_bound(keys.begin(), keys.end(), slot,
-                                        [&](const auto& key, auto slot) {
-                                          step();
-                                          return key.slot < slot;
-                                        });
-      require(key != keys.end() && key->slot == slot);
+      const auto* slot = std::get_if<abc::PoolIndex>(&site.key);
+      const auto key = slot ? std::lower_bound(keys.begin(), keys.end(), *slot,
+          [&](const auto& key, auto slot) { step(); return key.slot < slot; }) : keys.end();
+      require(slot ? key != keys.end() && key->slot == *slot :
+          ComputedFunctionNames(identity.contract) && std::holds_alternative<MethodDefinition>(site.members));
       for (const auto& member : site.Methods()) {
         step();
         if (!member.operation) continue;
@@ -143,8 +139,10 @@ CreationTreeContext::ResolveObjectMembers(
         auto context = std::get<CreationTreeContext>(std::move(resolved));
         admit(context.AllocatedBytes(), 1);
         step(context.Work());
-        step(key->name.size());
-        require(context.Name() == key->name, Error::kName);
+        if (slot) {
+          step(key->name.size());
+          require(context.Name() == key->name, Error::kName);
+        }
         std::u16string_view prefix;
         switch (member.kind) {
           case abc::ClassMethodKind::kOrdinary:
@@ -181,7 +179,7 @@ CreationTreeContext::ResolveObjectMembers(
         }
         context.object_ =
             ObjectDefinedMember{graph.revision,  site.creation, id,
-                                site.definition, slot,         member.kind};
+                                site.definition, site.key,     member.kind};
         result.members.push_back({id, std::move(context)});
       }
     }

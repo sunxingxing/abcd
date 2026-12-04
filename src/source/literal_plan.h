@@ -98,6 +98,13 @@ struct LiteralPlan {
   std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;
 };
+[[nodiscard]] inline bool IsProjectedComputedObjectMethod(const analysis::ValueProgram& graph,
+    std::span<const std::optional<analysis::OpId>> owners, std::size_t operation) {
+  if (owners.empty() || !owners[operation]) return false;
+  const auto* write = std::get_if<analysis::ValueComputedOwnWrite>(&graph.ops[operation].operation);
+  return write && write->name_setting == analysis::PropertyNameSetting::kPropertyKey &&
+      std::holds_alternative<analysis::ValueObjectAllocation>(graph.ops[owners[operation]->value].operation);
+}
 [[nodiscard]] std::optional<analysis::ValueOperand> RepeatedLiteralOperand(
     const analysis::ValueProgram&, const LiteralPlan*, const analysis::ValueOperand&);
 inline bool IsStagedLiteral(const LiteralPlan* plan, analysis::OpId id) {

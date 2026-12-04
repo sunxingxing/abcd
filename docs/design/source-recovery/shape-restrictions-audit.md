@@ -8903,6 +8903,47 @@ catch rejection, insufficient physical depth and equivalent graph splitting.
 The existing demand, original adjacency, and typed semantic effect checks
 govern all such variations.
 
+## Computed object methods and property installation order (2026-12-04)
+
+`FileBuffer` stops at the computed `stownbyvaluewithnameset` after a real
+`definemethod`. `file_stream` stops at the creation-context check for the
+same pair. The existing member discovery owns the fresh method's exact
+home and unique installation. Generic function-value naming proves its own
+computed keys, but a home-bound method cannot use that standalone function
+form. O0/O2 ordinary and buffered methods reproduce the common missing
+computed-key ownership. Named methods and ordinary computed function values
+serve as the baseline controls.
+
+The member site retains the original key use. The literal plan checks key
+availability, effect order, capture/handler context and the necessary nested
+operands. A key captured before allocation retains its normal SSA use and
+source binding. An unknown key can alias an empty or named key, an accessor,
+or another computed occurrence. The descriptor-order verifier therefore
+requires the real installation order on that whole object. Other objects
+keep their established named-property ordering rules. This extends the same
+descriptor events and source projection. It requires no extra graph solve.
+
+Native syntax converts the key before creating the method. The pinned
+`RuntimeDefineMethod` creates a private method, sets its length, and retains
+the proven home, lexical environment and module. It executes no user code.
+The existing name-setting store converts the key once before defining the own
+property. The finalized source graph gives that conversion its own throwing
+event and checks both outcomes and the native definition completion before
+replaying the bytecode installation. `computed_object_methods_source_test`
+varies property collisions, prototype-spelled keys, and exceptions from
+conversion with an identical payload. The saved-key variant changes a live
+source between the original read and conversion, so moving the former into
+the member syntax would fail. `object_property_order_test` rejects swapped
+events that would pass a per-static-key comparison, and
+`object_installation_flow_test` rejects an altered conversion target or effect.
+
+V10 retains the existing approved Ark numeric name difference. Arbitrary
+method homes and object `super` still require an independent receiver and
+home-object proof. Computed accessor pairs have a separate shared-conversion
+obligation and gain no permission here. The byte-for-byte [package comparison](../../../artifacts/decompile/worker-46efcc39-file-buffer-release/summary.log)
+and [published-source behavior](../../../artifacts/decompile/worker-46efcc39-file-buffer-release/real-behavior.log)
+cover the two recovered records and check older outputs on the same input.
+
 ## Live frame selection on finalized exception ports (2026-12-04)
 
 `BatchOperation` has two async members with the same refusal after

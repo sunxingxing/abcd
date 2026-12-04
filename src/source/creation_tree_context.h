@@ -10,7 +10,7 @@ struct ObjectCreationContexts;
 struct ObjectDefinedMember {
   analysis::IrRevision revision;
   analysis::OpId allocation, creation, definition;
-  abc::PoolIndex key;
+  MemberDefinitionKey key;
   abc::ClassMethodKind kind;
 };
 enum class CreationContextError : std::uint8_t {
@@ -36,7 +36,8 @@ class CreationTreeContext {
       analysis::FunctionSiteId site, RouteInputIdentity identity, analysis::SemanticBudget budget = {},
       CreationContextMode mode = CreationContextMode::kFunction);
   // Batch: original creation and the separately proved object installation.
-  // The resulting name is the post-install runtime name, not a guessed key.
+  // A named installation validates its runtime name. A computed installation
+  // retains the original key occurrence for the source literal to evaluate.
   [[nodiscard]] static std::variant<ObjectCreationContexts, CreationContextFailure> ResolveObjectMembers(
       const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
       const abc::MethodLookup&, const analysis::MethodRoleIndex&,

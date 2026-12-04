@@ -58,7 +58,8 @@ std::vector<EvaluationUses> IndexEvaluationUses(const analysis::ValueProgram& gr
           plan.operations[owner->value].kind == EvaluationKind::kElidedPure ||
           (plan.operations[owner->value].kind == EvaluationKind::kPostfixUpdate || plan.operations[owner->value].kind == EvaluationKind::kCellUpdate)) continue;
       if (IsPairedModuleGuard(graph, modules.peers, id, *owner)) continue;
-      if (!class_projection.empty() && class_projection[owner->value]) continue;
+      if (!class_projection.empty() && class_projection[owner->value] &&
+          !(use.role == OperandRole::kKey && IsProjectedComputedObjectMethod(graph, class_projection, owner->value))) continue;
       if (initialized_cells && IsInitializedCellGuard(graph,*initialized_cells,*owner)) continue;
       if (!receiver_guards.empty()) {
         budget.Step(std::bit_width(receiver_guards.size()));

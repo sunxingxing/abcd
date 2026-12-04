@@ -978,7 +978,8 @@ class ForestBuilder {
       const auto* parent = std::get_if<analysis::OpId>(&graph_.uses[use->value].owner);
       Require(parent && parent->value < graph_.ops.size(), Error::kOwnership);
       auto target = *parent;
-      if (evaluation_.operations[target.value].kind == EvaluationKind::kInitializer) {
+      if (evaluation_.operations[target.value].kind == EvaluationKind::kInitializer ||
+          IsProjectedComputedObjectMethod(graph_, EvaluationMemberOwners(evaluation_), target.value)) {
         if (const auto* arrays = ArrayInitializations(evaluation_); arrays && arrays->owners[target.value]) {
           target = *arrays->owners[target.value];
         } else {
@@ -1148,9 +1149,19 @@ class ForestBuilder {
       Require(found != object_sites_.end(), Error::kOwnership);
       const auto& site = plan.sites[*found];
       Require(std::pair(site.creation, site.order) == key, Error::kOwnership);
-      const auto expected = std::visit([](const auto& value) -> ObjectDescriptorValue { return value; }, site.members);
-      Require(expected == event.value, Error::kOwnership);
+      const auto* computed = std::get_if<ComputedObjectMethod>(&event.value);
       const TreeOriginId installed{graph_.ops[site.definition.value].origin.value};
+      std::optional<ExprId> computed_key;
+      if (computed) {
+        Require(site.key == MemberDefinitionKey{computed->key} &&
+            site.members == decltype(site.members){computed->method}, Error::kOwnership);
+        Require(!definitions.empty() && definitions.front() == site.definition, Error::kOwnership);
+        definitions = definitions.subspan(1);
+        computed_key = Use(computed->key.use, installed);
+      } else {
+        const auto expected = std::visit([](const auto& value) -> ObjectDescriptorValue { return value; }, site.members);
+        Require(expected == event.value, Error::kOwnership);
+      }
       forest_.initializers[site.definition.value] = PropertyId{static_cast<std::uint32_t>(forest_.properties.size())};
       for (const auto& method : site.Methods()) {
         Step(); if (!method.operation) continue;
@@ -1158,7 +1169,12 @@ class ForestBuilder {
         Require(!forest_.operations[id.value], Error::kOwnership);
         const auto value = Lower(id, op, {}, {op.origin.value}, constants_.operations[id.value]);
         Require(value.has_value(), Error::kOwnership); forest_.operations[id.value] = value;
-        DataProperty property{name, *value, installed};
+        DataProperty property{computed ? std::nullopt : std::optional{name}, *value, installed};
+        property.computed_key = computed_key;
+        if (computed) {
+          property.name_setting = analysis::PropertyNameSetting::kPropertyKey;
+          forest_.operations[site.definition.value] = value;
+        }
         switch (method.kind) {
           case abc::ClassMethodKind::kOrdinary: property.kind = ObjectPropertyKind::kMethod; break;
           case abc::ClassMethodKind::kGetter: property.kind = ObjectPropertyKind::kGetter; break;

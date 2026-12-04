@@ -92,6 +92,30 @@ void Cases() {
   test::Check(mixed_order.events == std::vector<ObjectDescriptorEventId>{{0}, {2}, {3}});
   test::Check(std::get<ObjectDataWrite>(mixed_state.properties.front().value).operation == analysis::OpId{21});
 }
+void ComputedMethodOrder() {
+  const std::array<ObjectDescriptorUpdate, 7> updates{{
+      {{1}, u"x", BufferPropertyIndex{0}, BufferPropertyIndex{0}},
+      {{1}, u"", BufferPropertyIndex{1}, BufferPropertyIndex{1}},
+      {{1}, {}, DefinitionOrder{0}, ComputedObjectMethod{{{1}}, {{30}}}},
+      {{1}, u"x", DefinitionOrder{1}, Setter(20)},
+      {{1}, {}, DefinitionOrder{2}, ComputedObjectMethod{{{2}}, {{31}}}},
+      {{1}, u"", DefinitionOrder{3}, Getter(21)},
+      {{2}, u"x", DefinitionOrder{0}, MethodDefinition{{32}}}}};
+  const auto state = Fold(updates);
+  const auto order = std::get<ObjectPropertyOrder>(OrderObjectProperties(state));
+  test::Check(order.events == std::vector<ObjectDescriptorEventId>{{0}, {1}, {2}, {3}, {4}, {5}, {6}});
+  test::Check(state.properties.size() == 5);
+  test::Check(state.events[1].property != state.events[2].property &&
+      state.events[2].property != state.events[4].property);
+  auto moved = order.events;
+  // The two occurrences could select the same runtime key, including the
+  // empty string. A per-static-key check would accept these swaps.
+  std::swap(moved[2], moved[3]);
+  test::Check(std::holds_alternative<ObjectDescriptorError>(VerifyObjectPropertyOrder(state, moved)));
+  moved = order.events;
+  std::swap(moved[4], moved[5]);
+  test::Check(std::holds_alternative<ObjectDescriptorError>(VerifyObjectPropertyOrder(state, moved)));
+}
 std::uint64_t Scale(unsigned n, bool mixed) {
   std::vector<std::u16string> names;
   names.reserve(n);
@@ -139,6 +163,7 @@ std::uint64_t Scale(unsigned n, bool mixed) {
 }  // namespace
 int main() {
   Cases();
+  ComputedMethodOrder();
   for (const bool mixed : {false, true}) {
     const auto a = Scale(200, mixed);
     Scale(201, mixed);

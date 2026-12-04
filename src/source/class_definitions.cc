@@ -66,9 +66,9 @@ static std::variant<MemberDefinitionSites, MemberDefinitionError> DiscoverMember
     };
     const auto computed_method = [&](const ValueOp& op) {
       const auto* own = std::get_if<ValueComputedOwnWrite>(&op.operation);
-      // Class homes go through the pinned slow path that normalizes numeric
-      // names. Ordinary object homes can take a different name-setting path.
-      return receiver == DefinitionReceiver::kClass && own && own->kind == OwnWriteKind::kStore &&
+      // Keep the exact key occurrence now. Native publication applies the
+      // contract for the object's fast-path numeric name separately.
+      return own && own->kind == OwnWriteKind::kStore &&
           own->name_setting == PropertyNameSetting::kPropertyKey;
     };
     const auto definition = [&](const ValueOp& op) {
