@@ -17,6 +17,26 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `5a9bfb48` · 迭代耗尽后离开外层循环（2026-12-05）
+
+- `389174/QuickMenuUtil.mjs` 和 `391207/SpeakerUtil.ets` 由拒绝转完整。
+  两个 `getServiceDataMap` 的匹配分支执行原生迭代，耗尽时跳到外层循环的
+  共享返回。QuickMenuUtil 原 PC 203 获取、PC 233 耗尽、PC 319 到达返回
+  前的取值。首个失败是外层出口布局将已归入内层循环的获取留在外层出口。
+- 退出走廊沿用迭代器协议已证明的获取阶段与循环头对应关系。获取与内层包装
+  必须处于同一激活。已证实的耗尽边如果跨出外层作用域，保留本地耗尽和离开
+  包装后的原跳转，继续校验真实边和关闭端口。仅修获取位置的诊断副本会在耗尽
+  后重入外层同一轮，已被有界行为对照检出。无新构图或数据流求解。
+- Release 定向导出 33,605 和 16,851 字节，目标方法分别保留 126 和 148 条
+  位置。四项定向 CTest 通过，新增 440 组 O0/O2 对照。两份真实方法片段各有
+  60 组基于原指令的 Node 对照。真实应用未运行，整包、批量和性能扫描保持暂停。
+  [实包与行为](../../../artifacts/decompile/main-quick-menu-release-verification/summary.json) ·
+  [定向测试](../../../artifacts/decompile/main-quick-menu-targeted-tests/ctest.log) ·
+  [原有迭代器保护用例](../../../artifacts/decompile/main-quick-menu-neighbor-tests/ctest.log)
+- 下一条 `396249/l2.mjs` 已单独复现。它在类初始化器的方法 397247、原 PC
+  134 报迭代器关闭入口拒绝。
+  [诊断](../../../artifacts/decompile/main-contacts-dao-widget-current/result/manifest.json)
+
 ## 仓内动态 ABC `46efcc39` · 异常帧合流后的越界捕获读取（2026-12-05）
 
 - `437873/CloneRecoverBase.mjs` 从拒绝转为部分源码。方法 438321 在

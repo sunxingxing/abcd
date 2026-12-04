@@ -122,7 +122,8 @@ class Composition {
     for (const auto& loop : forest.loops) {
       quota_.Work(); Require(loop.header.value < t_.blocks.size());
     }
-    t_.loops = {std::move(forest.loops), std::move(forest.owners)};
+    t_.loops.loops = std::move(forest.loops);
+    t_.loops.owners = std::move(forest.owners);
     // Both endpoints are real phases, whose node IDs survive compaction.
     if (t_.mapping.continuations) t_.loop_exit_constraints = IteratorContinuationConstraints(
         graph_, t_.mapping, *t_.mapping.continuations, quota_);

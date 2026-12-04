@@ -1,5 +1,29 @@
 # 按用户要求进行的恢复条件审计
 
+## 原生迭代耗尽跨外层循环（2026-12-05）
+
+1. QuickMenuUtil 和 SpeakerUtil 都先在循环出口归属失败。外层只有一条
+   分支获取并运行内层迭代器，内层的耗尽边和外层的普通退出抵达同一续接。
+   原获取标记无法表示它已经属于新的内层包装。仅放开该标记可通过当时的
+   树校验，但输出在耗尽后回到外层同一轮，漏掉真实出口。
+   [归属见证](../../../artifacts/decompile/main-contacts-dao-quick-menu-layout-owners/trace.log) ·
+   [真实方法的反例](../../../artifacts/decompile/main-quick-menu-release-verification/real-behavior.log)
+2. O0/O2 的普通获取与透明重抛近邻均复现失败。单测另覆盖直接到外层
+   循环头的耗尽边、无关的获取关联以及外部独立入口。旧有测试继续检查有
+   回边的内层循环、串行迭代器、外层关闭、捕获与悬挂。两个 O0 临时近邻
+   返回同一个未调用后处理的局部值时仍报 `kCrossEntry`，尚需独立定位。
+   [源码对照](../../../tests/integration/loop_exit_nesting.mjs) ·
+   [图级反例](../../../tests/unit/source/loop_exit_test.cc)
+3. 只有已证子循环的获取可越过当前走廊的获取边界。所有前驱仍须同意
+   归属，独立根与其他循环的获取仍保留原作用域。对于跨外层的耗尽，
+   只有协议所指的原始分支用于本地结束。原 `break` 或 `continue` 在原生
+   迭代单元后执行。普通突发退出走原边及 IteratorClose 验证。
+4. 协议投影保留两项稳定的阶段 ID，循环重排后仍借用所有者索引。耗尽重用
+   原退出约束和原邻接，只有跨外层的耗尽才分配按循环索引的表。每次投影
+   按获取点排序一次，每个获取查询的成本为 O(log P)，其中 P 为方法中的
+   原生迭代协议数。控制验证仍核对原边、包装与续接。未新建拓扑或求解器。
+   [实包与位置](../../../artifacts/decompile/main-quick-menu-release-verification/summary.json)
+
 ## 异常帧合流后越界读取的恢复边界（2026-12-05）
 
 1. **共因。** `CloneRecoverBase` 的方法 438321 在 PC 3972 合流。

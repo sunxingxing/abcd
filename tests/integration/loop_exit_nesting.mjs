@@ -362,12 +362,77 @@ async function compareIteratorEntries(directory) {
   return comparisons;
 }
 
+async function compareExhaustionLeavingOuterLoop(directory) {
+  const selectItems = {
+    plain: 'const items = select(value);',
+    rethrow: 'let items; try { items = select(value); } catch (error) { throw error; }',
+  };
+  const adapt = run => (limit, work, select, use, finish) => {
+    const input = new Proxy({length: limit}, {get(target, key) {
+      if (key === 'length') return target.length;
+      const sample = work(Number(key));
+      return sample === null ? null : sample.ready;
+    }});
+    return run(input, select, (result, item) => {
+      use(item);
+      result.push(item);
+    }, result => {
+      finish(result.length);
+      return result;
+    });
+  };
+  let comparisons = 0;
+  for (const [name, acquisition] of Object.entries(selectItems)) {
+    const text = `export function run(input, select, use, finish) {
+      const result = [];
+      for (let i = 0; i < input.length; i++) {
+        const value = input[i];
+        if (value === null) return result;
+        if (value) {
+          ${acquisition}
+          for (const item of items) { use(result, item); }
+          break;
+        }
+      }
+      return finish(result);
+    }`;
+    const original = (await import(`data:text/javascript,${encodeURIComponent(text)}`)).run;
+    const input = join(directory, `exhaustion-leaves-outer-${name}.js`);
+    writeFileSync(input, text);
+    for (const level of [0, 2]) {
+      const label = `exhaustion-leaves-outer-${name}-O${level}`;
+      const output = join(directory, label);
+      const abc = `${output}.abc`;
+      execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=24',
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.equal(record?.source_complete, true, `${label} ${JSON.stringify(record?.source_failure)}`);
+      const actual = (await import(pathToFileURL(join(output, record.source)))).run;
+      for (const [limit, ready, stop] of [[0, 0, -1], [3, -1, -1], [3, 1, 0], [3, 0, -1], [3, 1, -1]]) {
+        for (const items of [[], [1, 3]]) for (const fault of [
+          '', 'work', 'select', 'iterator:get', 'acquire', 'next:get', 'next', 'use', 'return:get', 'close', 'finish',
+        ]) {
+          const config = {limit, ready, stop, items, fault};
+          assert.deepEqual(observeIteratorEntry(adapt(actual), config), observeIteratorEntry(adapt(original), config),
+            `${label} ${JSON.stringify(config)}`);
+          ++comparisons;
+        }
+      }
+    }
+  }
+  assert.equal(comparisons, 440);
+  return comparisons;
+}
+
 const directory = mkdtempSync(join(tmpdir(), 'abcd-loop-exit-nesting-'));
 try {
   const source = join(directory, 'oracle.mjs');
   copyFileSync(fixture, source);
   const oracle = await import(pathToFileURL(source));
-  let comparisons = await compareIteratorEntries(directory);
+  let comparisons = await compareExhaustionLeavingOuterLoop(directory);
+  comparisons += await compareIteratorEntries(directory);
   comparisons += await compareNestedTerminals(directory);
   comparisons += await compareNestedExitPrefixes(directory);
   comparisons += await compareSiblingContinuations(directory);

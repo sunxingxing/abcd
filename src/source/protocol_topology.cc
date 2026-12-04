@@ -258,16 +258,29 @@ ProtocolTopology BuildProtocolTopology(const ValueProgram& g, const ExceptionPla
     q.Work();if(incoming[n]==0 && n!=phase[0]->value)t.entries[roots++]={n};
   }
   t.entries.resize(roots);
+  auto& iterator_entries = t.loops.iterator_entries;
+  std::size_t iterator_count = 0;
   for (std::size_t i = 0; i < candidates.size(); ++i) {
     q.Work();
-    if (!summary.iterations[i].loop_header) continue;
+    const auto header = summary.iterations[i].loop_header;
+    if (!header) continue;
     const auto acquisition = candidates[i].acquisition.before;
-    Require(acquisition.value < raw.size());
-    // This phase executes the iterable acquisition for the native wrapper.
-    // Keep it in that wrapper's activation when assigning exit corridors
-    // to other loops. Original phase edges still determine the exit route.
-    if (const auto entry = raw[acquisition.value])
-      t.blocks[entry->value].acquires_iterator = true;
+    Require(acquisition.value < raw.size() && header->value < raw.size());
+    // Keep the acquisition coupled to its own native wrapper while assigning
+    // exit corridors. The same proof identifies both original phases.
+    const auto entry = raw[acquisition.value];
+    if (!entry) continue;
+    t.blocks[entry->value].acquires_iterator = true;
+    if (const auto loop = raw[header->value]) {
+      if (iterator_count == 0) q.Size(iterator_entries, candidates.size());
+      iterator_entries[iterator_count++] = {{entry->value}, {loop->value}};
+    }
+  }
+  if (!iterator_entries.empty()) {
+    iterator_entries.resize(iterator_count);
+    std::ranges::sort(iterator_entries, [&](ControlNodeId a, ControlNodeId b) {
+      q.Work(); return a < b;
+    }, &IteratorLoopEntry::acquisition);
   }
   if (!t.mapping.continuations) {
     // The verified protocol already identifies normal exhaustion. Retain

@@ -600,6 +600,65 @@ void ProjectedExitLoopNesting() {
   test::Check(rejected);
 }
 
+// The acquisition and loop are entered only on one outer arm. Exhaustion
+// either joins the outer exit or reaches the enclosing header directly.
+void NestedIteratorExhaustion() {
+  enum class Entry { kMatched, kUnrelated, kShared };
+  using Kind = analysis::FlowEdgeKind;
+  constexpr ControlNodeId outer{0}, choose{1}, latch{2}, acquisition{3},
+      inner{4}, step{5}, finish{6}, sibling{7};
+  const std::array scoped{ScopedControlEntry{outer, {}}, ScopedControlEntry{sibling, {}}};
+  const std::array roots{outer, sibling};
+  const LoopExitConstraint exhausted{inner, inner, Kind::kFallthrough};
+  for (const bool continues : {false, true}) {
+    for (const auto entry : {Entry::kMatched, Entry::kUnrelated, Entry::kShared}) {
+      if (continues && entry != Entry::kMatched) continue;
+      const auto landing = continues ? outer : finish;
+      std::vector<ControlVertex> nodes{
+          {{0}, 2}, {{2}, 2}, {{4}, 1}, {{5}, 1}, {{6}, 2}, {{8}, 1},
+          {{9}, 0, ControlTermination::kAbrupt}, {{9}, 0, ControlTermination::kAbrupt}};
+      nodes[acquisition.value].acquires_iterator = true;
+      std::vector<ControlLink> arcs{
+          {outer, choose, Kind::kTaken, 0}, {outer, finish, Kind::kFallthrough, 1},
+          {choose, latch, Kind::kTaken, 0}, {choose, acquisition, Kind::kFallthrough, 1},
+          {latch, outer, Kind::kTaken, 0}, {acquisition, inner, Kind::kTaken, 0},
+          {inner, step, Kind::kTaken, 0}, {inner, landing, Kind::kFallthrough, 1},
+          {step, inner, Kind::kTaken, 0}};
+      if (entry == Entry::kShared) {
+        nodes[sibling.value].arc_count = 1;
+        nodes[sibling.value].termination = ControlTermination::kNormal;
+        arcs.push_back({sibling, acquisition, Kind::kTaken, 0});
+      }
+      const ControlGraphView view{ControlProjection{{}, {}, nodes, arcs}};
+      auto forest = std::get<LoopForest>(BuildLoopForest(view, roots));
+      ControlLoopLayout layout{std::move(forest.loops), std::move(forest.owners),
+          {{acquisition, entry == Entry::kUnrelated ? outer : inner}}};
+      if (continues) {
+        // The backedge discovery includes the inner exhaustion in the outer
+        // loop. Its original nearest owner remains the inner natural loop.
+        test::Check(layout.loops[layout.owners[inner.value]->value].parent.has_value());
+      }
+      ControlQuota quota{{}};
+      if (entry != Entry::kMatched) {
+        bool refused = false;
+        try { (void)BuildLoopControl(view, scoped, layout, quota, ControlFallback::kNone, {}, {&exhausted, 1}); }
+        catch (ControlError error) { refused = error == ControlError::kLoopExits; }
+        test::Check(refused);
+        continue;
+      }
+      const auto plan = BuildLoopControl(view, scoped, layout, quota, ControlFallback::kNone, {}, {&exhausted, 1});
+      VerifyScopedLoopControl(view, scoped, layout, plan, quota, {&exhausted, 1});
+      const auto child = std::ranges::find(plan.loops, analysis::WorkBlockId{inner.value}, &ControlLoop::header);
+      test::Check(child != plan.loops.end() && child->parent && child->exit == analysis::WorkBlockId{landing.value});
+      const auto after = plan.nodes[child->wrapper.value].next;
+      test::Check(after.has_value());
+      const auto* resume = std::get_if<LoopTransfer>(&plan.nodes[after->value].synthetic);
+      test::Check(resume && resume->loop == *child->parent &&
+          resume->kind == (continues ? LoopTransferKind::kContinue : LoopTransferKind::kBreak));
+    }
+  }
+}
+
 std::string EarlyTerminal(abc::ProfileId profile, bool raised) {
   const auto op = [](abc::Opcode code) { return static_cast<std::uint8_t>(code); };
   constexpr auto kThrow = static_cast<std::uint16_t>(abc::Opcode::kTHROW_PREF_NONE);
@@ -763,6 +822,7 @@ int main(int argc, char** argv) {
   PinnedExhaustionCrossingTwoLoops();
   DominatedExitLoopChain();
   ProjectedExitLoopNesting();
+  NestedIteratorExhaustion();
   const bool emit = argc == 2 && std::string_view(argv[1]) == "--emit";
   if (emit) std::cout << "export const functions = [\n";
   for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206, abc::ProfileId::kDynamic1301}) {

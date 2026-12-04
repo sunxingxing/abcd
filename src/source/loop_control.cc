@@ -122,6 +122,10 @@ class LoopControlBuilder {
     }
   }
   void ResolveLoopExits(std::span<const std::optional<LoopId>> backedges) {
+    ResolveExitOwners(backedges);
+    RetainNativeExhaustion();
+  }
+  void ResolveExitOwners(std::span<const std::optional<LoopId>> backedges) {
     IndexLoops();
     try { Exits(); }
     catch (Error error) {
@@ -493,6 +497,34 @@ class LoopControlBuilder {
         Exit(ExitOwner(*owner, edge.target), edge.target, conflicts);
     }
   }
+  void RetainNativeExhaustion() {
+    for (const auto& constraint : constraints_) {
+      quota_.Work();
+      Require(constraint.header.value < headers_.size() && constraint.source.value < graph_.NodeCount() &&
+          headers_[constraint.header.value], Error::kInvalidGraph);
+      const auto scope = *headers_[constraint.header.value];
+      const auto parent = forest_.loops[scope.value].parent;
+      if (!parent) continue;
+      const auto& source = graph_.Node(constraint.source);
+      for (std::uint8_t e = 0; e < source.arc_count; ++e) {
+        quota_.Work();
+        const ControlArcId id{source.first_arc.value + e};
+        const auto arc = graph_.Arc(id);
+        if (arc.kind != constraint.kind) continue;
+        const auto destination = headers_[arc.target.value];
+        const bool continues_enclosing = destination && Encloses(*destination, *parent);
+        if (!continues_enclosing && Inside(*parent, arc.target)) continue;
+        // Native iterator exhaustion reaches its wrapper's continuation. An
+        // enclosing break or continue executes there, after exhaustion.
+        Require(forest_.owners[arc.source.value] == scope &&
+            (!exits_[scope.value] || exits_[scope.value] == arc.target), Error::kLoopExits);
+        if (nested_exhaustions_.empty()) quota_.Size(nested_exhaustions_, forest_.loops.size());
+        Require(!nested_exhaustions_[scope.value], Error::kInvalidGraph);
+        nested_exhaustions_[scope.value] = id;
+        exits_[scope.value] = arc.target;
+      }
+    }
+  }
   ControlId Wrapper(LoopId loop) const {
     return {static_cast<std::uint32_t>(graph_.NodeCount() + loop.value)};
   }
@@ -505,6 +537,12 @@ class LoopControlBuilder {
   }
   ControlId Target(ControlNodeId block, std::optional<LoopId> scope,
       ControlTransferSource source) {
+    const auto* edge = std::get_if<analysis::EdgeId>(&source);
+    if (scope && edge && !nested_exhaustions_.empty() &&
+        nested_exhaustions_[scope->value] == ControlArcId{edge->value}) {
+      Require(exits_[scope->value] == block, Error::kInvalidGraph);
+      return Transfer(*scope, LoopTransferKind::kBreak, source);
+    }
     const auto header = headers_[block.value];
     if (scope && header && Inside(*header, forest_.loops[scope->value].header))
       return Transfer(*header, LoopTransferKind::kContinue, source);
@@ -596,6 +634,7 @@ class LoopControlBuilder {
   std::size_t levels_ = 0;
   std::vector<LoopVisit> visits_;
   std::vector<std::optional<ControlNodeId>> exits_;
+  std::vector<std::optional<ControlArcId>> nested_exhaustions_;
   std::vector<ControlSynthetic> synthetic_;
   std::vector<ControlId> entries_;
   std::uint32_t unit_count_ = 0;

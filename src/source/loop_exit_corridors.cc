@@ -1,5 +1,8 @@
 #include "control_skeleton.h"
 
+#include <algorithm>
+#include <iterator>
+
 namespace abcd::source {
 namespace {
 struct Interval {
@@ -132,6 +135,18 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
         !headers[cut.header.value] || constrained_sources[cut.source.value]) throw ControlError::kInvalidGraph;
     constrained_sources[cut.source.value] = c;
   }
+  const auto acquires_child = [&](LoopId loop, ControlNodeId target) {
+    const auto& entries = loops.iterator_entries;
+    const auto entry = std::ranges::lower_bound(entries, target, [&](ControlNodeId a, ControlNodeId b) {
+      quota.Work(); return a < b;
+    }, &IteratorLoopEntry::acquisition);
+    if (entry == entries.end() || entry->acquisition != target ||
+        (std::next(entry) != entries.end() && std::next(entry)->acquisition == target)) return false;
+    if (entry->header.value >= loops.owners.size()) throw ControlError::kInvalidGraph;
+    const auto child = loops.owners[entry->header.value];
+    return child && loops.loops[child->value].header == entry->header &&
+        loops.loops[child->value].parent == loop;
+  };
   std::size_t count = 0;
   const bool projected = graph.Kind() == ControlViewKind::kProjection;
   for (std::uint32_t e = 0; e < graph.ArcCount(); ++e) {
@@ -313,7 +328,9 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
       const auto& node = graph.Node(target);
       if (owner != loop || exits[l] < 2 ||
           !adoptable(loop, loops.owners[target.value]) || root[target.value] ||
-          (!fixed_exit && node.acquires_iterator) ||
+          // An outer loop can adopt the acquisition of its proved child.
+          // Without that relation, retain it at the next wrapper's boundary.
+          (!fixed_exit && node.acquires_iterator && !acquires_child(loop, target)) ||
           preserving[target.value] || (retained_exit && graph.Arc(*retained_exit).target == target) ||
           (node.arc_count == 0 && node.termination != ControlTermination::kAbrupt))
         continue;
