@@ -168,6 +168,134 @@ function checkStateWitnesses(input, assembly) {
   }
 }
 
+// The SDK assigns several coroutine roles to the same local in these O2
+// bodies. Awaited source calls, yield payloads and injected requests must
+// still keep their individual observables through each suspension.
+const yieldBodies = {
+  separate: `const first = yield await hooks.before();
+    await hooks.middle(first);
+    yield hooks.after();`,
+  captured: `const value = await hooks.before();
+    let latest = value;
+    hooks.capture(() => latest);
+    try { latest = yield hooks.first(value); }
+    catch (error) { hooks.catch(error, latest); }
+    yield hooks.last(latest);`,
+};
+
+async function yieldTrace(run, action, failure) {
+  const events = [];
+  const markers = Object.fromEntries(['before', 'first', 'after', 'last', 'injected',
+    'return', 'rejection', 'hook error', 'next'].map(name => [name, {}]));
+  const names = new Map(Object.entries(markers).map(([name, value]) => [value, name]));
+  const name = value => {
+    if (value === undefined) return 'undefined';
+    assert.ok(names.has(value));
+    return names.get(value);
+  };
+  const thenable = (operation, value, error) => ({get then() {
+    events.push(['get then', operation]);
+    return (resolve, reject) => {
+      events.push(['settle', operation]);
+      if (error) reject(error);
+      else resolve(value);
+    };
+  }});
+  let captured;
+  const hook = operation => (...values) => {
+    events.push(['call', operation, values.map(name)]);
+    return thenable(operation, markers[operation], operation === failure && markers['hook error']);
+  };
+  const iterator = run({before: hook('before'), middle: hook('middle'),
+    after: hook('after'), first: hook('first'), last: hook('last'),
+    capture(closure) { captured = closure; events.push(['capture', name(closure())]); },
+    catch(reason, prior) { events.push(['catch', name(reason), name(prior), name(captured())]); },
+  });
+  const observe = request => request.then(({value, done}) => [done, name(value)],
+    reason => [true, 'rejected', name(reason)]);
+  const results = [await observe(iterator.next())];
+  if (!results[0][0]) {
+    const request = action === 'next' ? iterator.next(markers.next) :
+      action === 'throw' ? iterator.throw(markers.injected) :
+      iterator.return(thenable('return', markers.return, action === 'reject-return' && markers.rejection));
+    results.push(await observe(request));
+  }
+  if (!results.at(-1)[0]) results.push(await observe(iterator.next()));
+  results.push(await observe(iterator.next()));
+  return {events, results, captured: captured && name(captured())};
+}
+
+function rejectFalseDone(input, label, assembly) {
+  const lines = assembly.split('\n');
+  const state = lines.findIndex(line => /^\s*setgeneratorstate 0x2\s/.test(line));
+  assert.ok(state >= 0 && /^\s*ldfalse\s/.test(lines[state + 1]));
+  const bytes = readFileSync(input);
+  const at = offset(lines[state + 1]);
+  assert.equal(bytes[at], 0x03); // LDFALSE: a yielded value is not a terminal result.
+  bytes[at] = 0x02; // LDTRUE: turns an observed yield into a completed settlement.
+  const corrupted = join(root, `${label}-settles-done.abc`);
+  writePatched(bytes, corrupted);
+  const rejected = record(corrupted, join(root, `${label}-settles-done`));
+  assert.equal(rejected.source_status, 3, JSON.stringify(rejected));
+  assert.ok(rejected.source_failure.causes.some(
+    cause => cause.domain.endsWith('GeneratorCompletionCheck') && cause.value === 10),
+  JSON.stringify(rejected.source_failure));
+}
+
+async function checkProtectedAwaitEndpoint() {
+  const source = `export async function* run(hooks, pick) {
+    if (pick) hooks.extra();
+    try { await hooks.before(); }
+    catch (error) { hooks.catch(error); }
+    hooks.after();
+  }`;
+  const label = 'protected-await-endpoint-O2';
+  const src = join(root, label + '.js'), abc = join(root, label + '.abc');
+  const output = join(root, label), assembly = join(root, label + '.asm');
+  writeFileSync(src, source);
+  execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
+    '--target-api-version=18', '--opt-level=2', `--output=${abc}`, src]);
+  const published = record(abc, output);
+  assert.ok(published?.source_complete, JSON.stringify(published?.source_failure));
+  const original = await import('data:text/javascript,' + encodeURIComponent(source));
+  const {run} = await import(pathToFileURL(join(output, published.source)));
+  async function observe(producer, pick, rejected) {
+    const events = [], reason = {};
+    const result = await producer({extra() { events.push('extra'); },
+      before() { events.push('before'); if (rejected) return Promise.reject(reason); },
+      catch(error) { assert.equal(error, reason); events.push('caught'); },
+      after() { events.push('after'); },
+    }, pick).next();
+    return {events, result};
+  }
+  for (const pick of [false, true])
+    for (const rejected of [false, true])
+      assert.deepEqual(await observe(run, pick, rejected), await observe(original.run, pick, rejected));
+
+  execFileSync(disassemble, ['--verbose', abc, assembly]);
+  const lines = readFileSync(assembly, 'utf8').split('\n');
+  const branch = lines.find(line => /^\s*jnez try_begin_label_\d+\s/.test(line));
+  assert.ok(branch);
+  const id = branch.match(/try_begin_label_(\d+)/)[1];
+  const end = lines.indexOf(`try_end_label_${id}:`);
+  assert.ok(end > 1 && /^\s*throw\s/.test(lines[end - 1]));
+  const bytes = readFileSync(abc), from = offset(branch);
+  assert.equal(bytes[from], 0x51); // JNEZ imm8, from outside the await's try.
+  for (const [boundary, target] of [['interior', lines[end - 1]], ['continuation', lines[end + 1]]]) {
+    const delta = offset(target) - from;
+    assert.ok(delta > 0 && delta < 128);
+    const mutant = Buffer.from(bytes);
+    mutant[from + 1] = delta;
+    const changed = join(root, `${label}-${boundary}.abc`);
+    writePatched(mutant, changed);
+    const rejected = record(changed, join(root, `${label}-${boundary}`));
+    assert.equal(rejected.source_status, 3, JSON.stringify(rejected));
+    assert.ok(rejected.source_failure.causes.some(
+      cause => cause.domain.endsWith('GeneratorCompletionCheck') && cause.value === 13),
+    JSON.stringify(rejected.source_failure));
+  }
+}
+
 let comparisons = 0;
 try {
   for (const [name, body] of Object.entries(sources)) {
@@ -228,6 +356,37 @@ try {
     }
   }
   console.log(`${checkedSettlements} O0/O2 async generator settlement traces and two retained-state witnesses`);
+  let checkedYields = 0;
+  for (const [name, body] of Object.entries(yieldBodies)) {
+    const code = `export async function* run(hooks) { ${body} }`;
+    const original = await import('data:text/javascript,' + encodeURIComponent(code));
+    const src = join(root, `yield-${name}.js`);
+    writeFileSync(src, code);
+    for (const opt of name === 'captured' ? [2] : [0, 2]) {
+      const label = `yield-${name}-O${opt}`;
+      const output = join(root, label);
+      const abc = `${output}.abc`;
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
+        '--target-api-version=18', `--opt-level=${opt}`, `--output=${abc}`, src]);
+      const published = record(abc, output);
+      assert.ok(published?.source_complete, `${label} ${JSON.stringify(published?.source_failure)}`);
+      const {run} = await import(pathToFileURL(join(output, published.source)));
+      for (const action of ['next', 'throw', 'return', 'reject-return'])
+        for (const failure of [undefined, 'before', 'first', 'middle', 'after', 'last']) {
+          assert.deepEqual(await yieldTrace(run, action, failure),
+            await yieldTrace(original.run, action, failure), `${label} ${action} ${failure}`);
+          ++checkedYields;
+        }
+      if (name === 'separate' && opt === 2) {
+        const assembly = `${output}.asm`;
+        execFileSync(disassemble, ['--verbose', abc, assembly]);
+        rejectFalseDone(abc, label, readFileSync(assembly, 'utf8'));
+      }
+    }
+  }
+  console.log(`${checkedYields} O0/O2 async generator yield traces and a wrong-settlement witness`);
+  await checkProtectedAwaitEndpoint();
+  console.log('four protected await traces and two rejected external branch targets');
 } finally {
   rmSync(root, {recursive: true, force: true});
 }

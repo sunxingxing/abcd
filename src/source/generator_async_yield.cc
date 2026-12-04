@@ -1,98 +1,189 @@
 #include "generator_async_yield.h"
 
-#include <limits>
-#include "abcd/analysis/branch_condition.h"
+#include <algorithm>
 #include "abcd/analysis/coroutine.h"
+#include "method_timing.h"
 
 namespace abcd::source {
 namespace {
 using abc::Opcode;
 using Error = FunctionEmitError;
 void Require(bool condition) { if (!condition) throw Error::kKind; }
-// Pinned OH7 AsyncGeneratorFunctionBuilder::Yield and FunctionBuilder::AsyncYield.
-// Five temporaries are allocated/reused inside nested RegScopes. No source
-// effect, finalizer, handler boundary or external entry may be erased here.
-enum Step : std::size_t {
-  kWait = 0, kSaveValue = analysis::kAwaitProtocolInstructions,
-  kState, kSuspendedYield, kFalse, kSaveDone, kResolve,
-  kResumeState, kResume, kSaveResult, kModeState, kMode, kSaveMode,
-  kReturnMode, kReturnEqual, kReturnBranch, kReturnValue, kReturnAwait,
-  kSaveExit = kReturnAwait + analysis::kAwaitProtocolInstructions,
-  kTrue, kSaveFlag, kExitState, kCompleted, kResolveReturn, kReturn,
-  kThrowMode, kThrowEqual, kThrowBranch, kThrowValue, kThrow, kContinuation, kSize
+class YieldReader {
+ public:
+  YieldReader(std::span<const abc::BodyInstruction> sites, const abc::FrameLayout& frame,
+      std::span<const abc::CodeOffset> redundant, std::size_t begin)
+      : sites_(sites), frame_(frame), redundant_(redundant), index_(Skip(begin)) {}
+
+  std::size_t Index() const { return index_; }
+  bool At(Opcode opcode) const {
+    const auto i = Index();
+    return i < sites_.size() && sites_[i].decoded.opcode == opcode;
+  }
+  const abc::BodyInstruction& Take(Opcode opcode) {
+    const auto i = Index();
+    Require(i < sites_.size() && sites_[i].decoded.opcode == opcode);
+    After(i);
+    return sites_[i];
+  }
+  void AtPc(abc::CodeOffset pc) const {
+    Require(AtTarget(pc) == Index());
+  }
+  std::size_t AtTarget(abc::CodeOffset pc) const {
+    const auto found = std::ranges::lower_bound(sites_, pc, {}, &abc::BodyInstruction::offset);
+    Require(found != sites_.end() && found->offset == pc);
+    return Skip(found - sites_.begin());
+  }
+  void After(std::size_t index) { index_ = Skip(index + 1); }
+
+  abc::RegisterId Reg(const abc::BodyInstruction& site, std::size_t operand = 0) const {
+    Require(operand < site.decoded.operand_count);
+    const auto& value = site.decoded.operands[operand];
+    Require(value.kind == abc::OperandKind::kRegister && value.raw_bits < frame_.locals);
+    return {static_cast<std::uint32_t>(value.raw_bits)};
+  }
+  void Load(abc::RegisterId reg) { Require(Reg(Take(Opcode::kLDA_V8)) == reg); }
+  abc::RegisterId Store() { return Reg(Take(Opcode::kSTA_V8)); }
+  void SetState(abc::RegisterId slot, analysis::GeneratorState state) {
+    Load(slot);
+    const auto& op = Take(Opcode::kSETGENERATORSTATE_IMM8).decoded;
+    Require(op.operand_count == 1 && op.operands[0].kind == abc::OperandKind::kImmediate &&
+        op.operands[0].raw_bits == static_cast<std::uint8_t>(state));
+  }
+  void Settle(abc::RegisterId state, abc::RegisterId value, abc::RegisterId done) {
+    const auto& op = Take(Opcode::kASYNCGENERATORRESOLVE_V8_V8_V8);
+    Require(state != value && state != done && value != done &&
+        Reg(op) == state && Reg(op, 1) == value && Reg(op, 2) == done);
+  }
+  abc::RegisterId Result(abc::RegisterId original) {
+    // A certified AwaitRegion writes its result. If its continuation
+    // materializes a different register, the only intervening effect is a
+    // load of and store from exactly that version.
+    if (!At(Opcode::kLDA_V8) || Reg(sites_[Index()]) != original) return original;
+    const auto i = Index();
+    if (const auto next = Skip(i + 1); next >= sites_.size() ||
+        sites_[next].decoded.opcode != Opcode::kSTA_V8) return original;
+    Load(original);
+    return Store();
+  }
+  void PrepareSettlement(abc::RegisterId state, abc::RegisterId payload, std::size_t limit) {
+    using namespace analysis;
+    while (Index() < limit) {
+      MethodTiming::Poll();
+      const auto i = Index();
+      const auto next = Skip(i + 1);
+      if (sites_[i].decoded.opcode == Opcode::kLDA_V8 &&
+          next < limit && sites_[next].decoded.opcode == Opcode::kSETGENERATORSTATE_IMM8 &&
+          Reg(sites_[i]) == state) return;
+      const auto lifted = LiftScalarInstruction(sites_[i].decoded, frame_.registers);
+      const auto* assignment = std::get_if<ScalarAssignment>(&lifted);
+      Require(assignment && assignment->completion == CompletionEffect::kNormal &&
+          std::holds_alternative<ScalarValue>(assignment->expression));
+      if (const auto* written = std::get_if<abc::RegisterId>(&assignment->destination))
+        Require(written->value < frame_.locals && *written != state && *written != payload);
+      After(i);
+    }
+    Require(false);
+  }
+ private:
+  std::size_t Skip(std::size_t i) const {
+    while (i < sites_.size() && std::ranges::binary_search(redundant_, sites_[i].offset)) {
+      MethodTiming::Poll();
+      ++i;
+    }
+    return i;
+  }
+  std::span<const abc::BodyInstruction> sites_;
+  const abc::FrameLayout& frame_;
+  std::span<const abc::CodeOffset> redundant_;
+  std::size_t index_;
 };
-static_assert(kReturnAwait == kAsyncYieldReturnAwait);
-enum Slot : std::uint32_t { kValue, kResumeMode, kResult, kDone, kAwaitResult, kSlots };
 }
-std::variant<AsyncGeneratorYield, FunctionEmitError> ParseAsyncGeneratorYield(
-    const abc::MethodBody& body, std::size_t begin, abc::RegisterId state,
+std::variant<std::monostate, AsyncGeneratorYield, FunctionEmitError>
+ReadAsyncGeneratorYield(const abc::MethodBody& body, std::size_t begin, abc::RegisterId state,
     const abc::FrameLayout& frame, const analysis::AwaitRegion& value,
-    const analysis::AwaitRegion& returned) {
+    const analysis::AwaitRegion& returned, std::span<const abc::CodeOffset> redundant) {
+  using namespace analysis;
+  const auto& code = body.instructions;
+  const auto index = [&](abc::CodeOffset pc) {
+    return static_cast<std::size_t>(std::ranges::lower_bound(code, pc, {}, &abc::BodyInstruction::offset) -
+        code.begin());
+  };
+  if (begin >= code.size() || code[begin].offset != value.await ||
+      value.continuation >= returned.await) return std::monostate{};
+  YieldReader sites{code, frame, redundant, index(value.continuation)};
+  auto anchored = false;
   try {
-    const auto& code = body.instructions;
-    Require(begin <= code.size() && kSize <= code.size() - begin);
-    const auto at = [&](std::size_t step) -> const auto& { return code[begin + step]; };
-    const auto op = [&](std::size_t step, Opcode opcode) { Require(at(step).decoded.opcode == opcode); };
-    const auto reg = [&](std::size_t step, std::size_t operand = 0) {
-      const auto& site = at(step).decoded;
-      Require(operand < site.operand_count && site.operands[operand].kind == abc::OperandKind::kRegister &&
-          site.operands[operand].raw_bits <= std::numeric_limits<std::uint32_t>::max());
-      return abc::RegisterId{static_cast<std::uint32_t>(site.operands[operand].raw_bits)};
-    };
-    op(kSaveValue, Opcode::kSTA_V8);
-    const auto first = reg(kSaveValue);
-    Require(first.value < frame.locals && kSlots <= frame.locals - first.value &&
-        (state.value < first.value || state.value - first.value >= kSlots));
-    const auto slot = [&](Slot offset) { return abc::RegisterId{first.value + offset}; };
-    const auto immediate = [&](std::size_t step, Opcode opcode, std::uint32_t expected) {
-      op(step, opcode); const auto& decoded = at(step).decoded;
-      Require(decoded.operand_count == 1 && decoded.operands[0].kind == abc::OperandKind::kImmediate &&
-          decoded.operands[0].raw_bits == expected);
-    };
-    const auto wait = [&](const analysis::AwaitRegion& region, std::size_t offset,
-        abc::RegisterId result, abc::RegisterId mode) {
-      Require(region.instructions && region.state == state && region.result == result && region.resume_mode == mode);
-      for (std::size_t step = 0; step < analysis::kAwaitProtocolInstructions; ++step)
-        Require((*region.instructions)[step] == at(offset + step).offset);
-    };
-    wait(value, kWait, slot(kAwaitResult), slot(kDone));
-    wait(returned, kReturnAwait, slot(kResult), slot(kResumeMode));
-    for (auto step : {kState, kResumeState, kModeState, kExitState}) {
-      op(step, Opcode::kLDA_V8); Require(reg(step) == state);
-    }
-    immediate(kSuspendedYield, Opcode::kSETGENERATORSTATE_IMM8, static_cast<std::uint32_t>(analysis::GeneratorState::kSuspendedYield));
-    immediate(kCompleted, Opcode::kSETGENERATORSTATE_IMM8, static_cast<std::uint32_t>(analysis::GeneratorState::kCompleted));
-    op(kFalse, Opcode::kLDFALSE); op(kSaveDone, Opcode::kSTA_V8); Require(reg(kSaveDone) == slot(kDone));
-    op(kResolve, Opcode::kASYNCGENERATORRESOLVE_V8_V8_V8);
-    Require(reg(kResolve) == state && reg(kResolve, 1) == slot(kValue) && reg(kResolve, 2) == slot(kDone));
-    op(kResume, Opcode::kRESUMEGENERATOR); op(kSaveResult, Opcode::kSTA_V8); Require(reg(kSaveResult) == slot(kResult));
-    op(kMode, Opcode::kGETRESUMEMODE); op(kSaveMode, Opcode::kSTA_V8); Require(reg(kSaveMode) == slot(kResumeMode));
-    immediate(kReturnMode, Opcode::kLDAI_IMM32, static_cast<std::uint32_t>(analysis::CoroutineResumeMode::kReturn));
-    immediate(kThrowMode, Opcode::kLDAI_IMM32, static_cast<std::uint32_t>(analysis::CoroutineResumeMode::kThrow));
-    for (auto step : {kReturnEqual, kThrowEqual}) {
-      op(step, Opcode::kEQ_IMM8_V8); Require(reg(step, 1) == slot(kResumeMode));
-    }
-    for (auto step : {kReturnBranch, kThrowBranch}) {
-      const auto lifted = analysis::LiftBranchCondition(at(step).decoded);
-      const auto* predicate = std::get_if<analysis::UnaryExpression>(&lifted);
-      Require(predicate && predicate->op == analysis::UnaryOperator::kFalseOrZero);
-    }
-    Require(at(kReturnBranch).branch_target == at(kThrowMode).offset && at(kThrowBranch).branch_target == at(kContinuation).offset);
-    for (auto step : {kReturnValue, kThrowValue, kContinuation}) {
-      op(step, Opcode::kLDA_V8); Require(reg(step) == slot(kResult));
-    }
-    op(kSaveExit, Opcode::kSTA_V8); Require(reg(kSaveExit) == slot(kDone));
-    op(kTrue, Opcode::kLDTRUE); op(kSaveFlag, Opcode::kSTA_V8); Require(reg(kSaveFlag) == slot(kAwaitResult));
-    op(kResolveReturn, Opcode::kASYNCGENERATORRESOLVE_V8_V8_V8);
-    Require(reg(kResolveReturn) == state && reg(kResolveReturn, 1) == slot(kDone) && reg(kResolveReturn, 2) == slot(kAwaitResult));
-    op(kReturn, Opcode::kRETURN); op(kThrow, Opcode::kTHROW_PREF_NONE);
-    analysis::YieldRegion origin{value.await, value.suspend, at(kResume).offset, at(kSaveResult).offset,
-        at(kMode).offset, at(kSaveMode).offset, at(kContinuation).offset, state, slot(kValue),
-        slot(kResult), slot(kResumeMode), at(kThrowBranch).offset, at(kThrow).offset};
-    origin.execution = analysis::YieldExecution::kAsynchronous;
-    origin.private_registers = analysis::YieldPrivateRegisters{first, kSlots};
-    origin.awaited_rejections = analysis::YieldAwaitRejections{value.reject, returned.reject};
-    return AsyncGeneratorYield{origin, begin, begin + kSize};
-  } catch (Error error) { return error; }
+    sites.AtPc(value.continuation);
+    Require(value.state == state && returned.state == state);
+    const auto payload = sites.Result(value.result);
+    const auto prepare = sites.Index();
+    sites.PrepareSettlement(state, payload, index(returned.await));
+    const auto end_prepare = sites.Index();
+    sites.SetState(state, GeneratorState::kSuspendedYield);
+    // The ordinary continuation must actually enter this settlement through
+    // the checked local value transport. A state update elsewhere in the gap
+    // contributes no ownership fact for these awaits.
+    anchored = true;
+    sites.Take(Opcode::kLDFALSE);
+    const auto done = sites.Store();
+    sites.Settle(state, payload, done);
+    sites.Load(state);
+    const auto resume = sites.Take(Opcode::kRESUMEGENERATOR).offset;
+    const auto result_store = sites.Index();
+    const auto result = sites.Store();
+    sites.Load(state);
+    const auto mode = sites.Take(Opcode::kGETRESUMEMODE).offset;
+    const auto mode_store = sites.Index();
+    const auto mode_slot = sites.Store();
+    Require(result != state && mode_slot != state && result != mode_slot);
+    const auto returns = ReadResumeModeTest(body, sites.Index(), result, mode_slot, frame,
+        CoroutineResumeMode::kReturn, redundant, state);
+    sites.After(returns.branch);
+    sites.Load(result);
+    sites.AtPc(returned.await);
+    YieldReader completion{code, frame, redundant, index(returned.continuation)};
+    completion.AtPc(returned.continuation);
+    const auto return_payload = completion.Result(returned.result);
+    completion.Take(Opcode::kLDTRUE);
+    const auto completed = completion.Store();
+    completion.SetState(state, GeneratorState::kCompleted);
+    completion.Settle(state, return_payload, completed);
+    completion.Take(Opcode::kRETURN);
+    completion.AtPc(*code[returns.branch].branch_target);
+    const auto throws = ReadResumeModeTest(body, completion.Index(), result, mode_slot, frame,
+        CoroutineResumeMode::kThrow, redundant, state);
+    completion.After(throws.branch);
+    completion.Load(result);
+    const auto reject = completion.Take(Opcode::kTHROW_PREF_NONE).offset;
+    const auto continuation = completion.AtTarget(*code[throws.branch].branch_target);
+    Require(continuation < code.size());
+    const auto ordinary = completion.Index();
+    const auto next_transfer = ordinary == continuation ? std::nullopt : std::optional{throws.branch};
+    Require(!next_transfer || continuation < begin || continuation >= ordinary);
+    // NEXT can reload the yielded value or overwrite the erased compare
+    // accumulator. The raw SSA separately proves any other incoming use.
+    YieldRegion origin{value.await, value.suspend, resume, code[result_store].offset,
+        mode, code[mode_store].offset, code[continuation].offset, state, payload, result,
+        mode_slot, code[throws.branch].offset, reject};
+    origin.execution = YieldExecution::kAsynchronous;
+    origin.private_registers = AsyncYieldRegisters{value.result, value.resume_mode, payload,
+        done, result, mode_slot, returned.result, returned.resume_mode, return_payload, completed};
+    origin.awaited_rejections = YieldAwaitRejections{value.reject, returned.reject};
+    // Immediate comparisons with no preparation have no erased frame
+    // writes. A continuation that immediately overwrites the accumulator
+    // without observing it discharges their remaining normal-edge obligation.
+    // Otherwise, use original SSA to check the actual reaching definitions.
+    const auto continuation_access = abc::GetRegisterAccesses(code[continuation].decoded, frame.registers);
+    const auto* accesses = std::get_if<abc::RegisterAccesses>(&continuation_access);
+    std::optional<AsyncYieldChecks> checks;
+    if (prepare != end_prepare || returns.value_proof || throws.value_proof || !accesses ||
+        accesses->accumulator_read || !accesses->accumulator_write)
+      checks = AsyncYieldChecks{{returns, throws}, {prepare, end_prepare}};
+    return AsyncGeneratorYield{origin, begin, next_transfer ? ordinary : continuation + 1, checks, next_transfer};
+  } catch (Error error) {
+    if (!anchored) return std::monostate{};
+    return error;
+  }
 }
 }
