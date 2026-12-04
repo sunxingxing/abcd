@@ -17,6 +17,28 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `92bb8aa4` · 短路实参中按合流边读取的寄存器拷贝（2026-12-05）
+
+- `2522428/Shortmsg.mjs` 已完整输出 26,344 字节。方法 `2522713` 在
+  PC 78 读取 `this.reject`，再求值 `response?.msg` 和备用文本。原求值计划
+  把 PC 113 的纯拷贝留作独立快照，导致实参前缀不能通过 PC 92 的判定。
+  现由原来的合流边输入计划接管该拷贝，保存值的证明使用合流边上的实际读取。
+  源码映射保留 PC 78、92、109、113、118 和 131。
+  [基线拒绝](../../../artifacts/decompile/main-shortmsg-current/record/manifest.json) ·
+  [单条完成状态](../../../artifacts/decompile/main-shortmsg-release/record/manifest.json) ·
+  [位置核对](../../../artifacts/decompile/main-shortmsg-release/positions.json)
+- 三项定向测试通过。分相调用测试共 1,728 组行为轨迹，其中 864 组是
+  本轮新增的 O0/O2 组合，检查属性读取、接收者、短路和异常顺序。
+  四个原已完整的近邻用 `--workers 8` 导出，48 份制品逐字节一致。
+  O0 的 `?.` 接 `??` 变体仍拒绝。
+  [定向 CTest](../../../artifacts/decompile/main-shortmsg-release/ctest.log) ·
+  [制品对照](../../../artifacts/decompile/main-shortmsg-release/verification.json) ·
+  [适用边界](shape-restrictions-audit.md#短路实参中按合流边读取的寄存器拷贝2026-12-05)
+- 发布原文通过 `node --check`。SDK O0/O2 在第 518 行拒绝现有的
+  字符串导出名拼写。仅把这一别名写成标识符的验证副本在两个优化级别均回编通过。
+  [发布原文的诊断](../../../artifacts/decompile/main-shortmsg-release/sdk-O0.log) ·
+  [回编对照](../../../artifacts/decompile/main-shortmsg-sdk-export-spelling/verification.json)
+
 ## 仓内动态 ABC `92bb8aa4` · 并发函数注解中的延迟导入（2026-12-05）
 
 - `2386170/UserPhotoUtil.ets` 已完整输出 5,756 字节。方法 `2386505/o724`

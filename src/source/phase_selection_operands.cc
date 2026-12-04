@@ -332,6 +332,12 @@ class OperandSelections {
     return false;
   }
 
+  std::optional<UseId> PhiCopyInput(OpId id, const OpEvaluation& placement) const {
+    if (placement.kind != EvaluationKind::kPhiInput) return {};
+    const auto& op = graph_.ops[id.value];
+    if (!std::holds_alternative<ValueCopy>(op.operation) || !CanErasePureOp(op)) return {};
+    return placement.consumer;
+  }
   bool ReadsAfterSave(ValueId observed, UseId saved_at, ValueId completed) {
     // A handler, incoming phi edge or earlier operand can bypass the save.
     // Use the original SSA completion point for every retained observation.
@@ -339,17 +345,22 @@ class OperandSelections {
     for (auto at = FirstUse(observed); at; at = NextUse(*at)) {
       budget_.Step();
       if (*at == saved_at) continue;
-      const auto& use = graph_.uses[at->value];
-      if (const auto* owner = std::get_if<OpId>(&use.owner)) {
+      const auto* use = &graph_.uses[at->value];
+      if (const auto* owner = std::get_if<OpId>(&use->owner)) {
         const auto& op = graph_.ops[owner->value];
-        if (!ValueAvailableAt(graph_, availability, completed, op.block, op.order)) return false;
-      } else {
-        const auto* edge = use.incoming ? std::get_if<EdgeId>(&*use.incoming) : nullptr;
-        if (!edge) return false;
-        const auto source = graph_.edges[edge->value].source;
-        if (!ValueAvailableAt(graph_, availability, completed, source, graph_.blocks[source.value].op_count))
-          return false;
+        const auto edge_read = PhiCopyInput(*owner, BeforeLogicalFusion(graph_, plan_, owner->value));
+        if (!edge_read) {
+          if (!ValueAvailableAt(graph_, availability, completed, op.block, op.order)) return false;
+          continue;
+        }
+        // This carrier's checked source placement reads on the edge.
+        use = &graph_.uses[edge_read->value];
       }
+      const auto* edge = use->incoming ? std::get_if<EdgeId>(&*use->incoming) : nullptr;
+      if (!edge) return false;
+      const auto source = graph_.edges[edge->value].source;
+      if (!ValueAvailableAt(graph_, availability, completed, source, graph_.blocks[source.value].op_count))
+        return false;
     }
     return true;
   }
@@ -2759,7 +2770,8 @@ class OperandSelections {
         if (inline_root == id) inline_root.reset();
         else if (inline_root && (!Pure(op) || child || child_prefix) &&
                  InlinePrefixOwner(site) != *inline_root) return Refuse(call, CallRouteGate::kPrefixEvent, id);
-        const auto kind = BeforeLogicalFusion(graph_, plan_, id.value).kind;
+        const auto placement = BeforeLogicalFusion(graph_, plan_, id.value);
+        const auto kind = placement.kind;
         if (!literal && limit && !earlier_result && !prefix_guard) {
           if (const auto* field = CompletedFieldArgument(id, call); field && field->input < *limit) {
             if (operands_.size() >= graph_.ops.size()) return Refuse(call, CallRouteGate::kPrefixEvent, id);
@@ -2837,6 +2849,9 @@ class OperandSelections {
         // retained, but it supplies no throwing event to the call prefix.
         if (kind == EvaluationKind::kReceiverGuard && InitializedReceiverCheckInput(graph_, id)) continue;
         if (corridors_.NeedsLocalStage(id)) return Refuse(call, CallRouteGate::kPrefixLocalStage, id);
+        // An edge-owned pure carrier contributes no action before the test.
+        if (PhiCopyInput(id, placement))
+          continue;
         if (kind == EvaluationKind::kAlias || kind == EvaluationKind::kElidedPure ||
             IsForOfTransport(graph_, plan_, id) || IsForInTransport(graph_, plan_, id) ||
             id == branch || TransportOwner(id) == call || std::holds_alternative<ValueJump>(op.operation) || std::holds_alternative<ValueNop>(op.operation)) {
