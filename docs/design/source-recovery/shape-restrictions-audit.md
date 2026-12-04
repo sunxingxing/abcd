@@ -1,5 +1,25 @@
 # 按用户要求进行的恢复条件审计
 
+## 已初始化捕获的异常完成（2026-12-05）
+
+1. `CloneRecoverBase` 的 PC 3252 和 3456 读同一已初始化的上层捕获槽。
+   旧源码流只有函数内声明的初始化起点，给这两个 `GetValue` 多留了抛出边，
+   使异常帧标记可能沿原字节码不存在的路径泄漏。问题属于初始化证据传递。
+   [旧投影见证](../../../artifacts/decompile/main-contacts-dao-clone-marker-origin/trace.log)
+2. 定向用例比较保留和撤销初始化依据后的抛出边，同一源码表达式改读另一个
+   绑定时也必须撤销依据。沿用原部分恢复用例检查提前读取的 TDZ，并以
+   `BatchOperation` 复核旧有的有效帧映射。原记录的深帧越界是独立的缺口。
+   [初始化断言](../../../tests/unit/source/recovery_projection_test.cc) ·
+   [定向 CTest](../../../artifacts/decompile/main-clone-initialization-final/ctest.log)
+3. 只有分相读取与原 `kLanguage` 捕获义务、当前创建关系和调用者本地单元
+   对应时，原位置可携带初始化事实。带守卫、允许早读的捕获和转发到更外层
+   的槽仍走原证明。源读取改绑、失去物理范围对应或超出词法作用域时不能借用。
+4. `TreeOperands` 借现有的文件捕获列表与创建边，沿 `OriginalFlow` 将
+   同一事实交给当前投影的初始化求解。调用和其他属性读取的异常边独立判定。
+   未新增拓扑、全图遍历或求解。真实诊断投影通过原来报错的两处边，恢复
+   普通帧尾部所需的 89 条异常来边标记。深帧需要单独截断，仍待接入正式输出。
+   [实际位置和路由](../../../artifacts/decompile/main-contacts-dao-mail-clone-exact-init/trace.log)
+
 ## 捕获参数的默认值读取调用函数（2026-12-05）
 
 1. `AudioDeviceManager` 在缺省分支以帧的 function 槽为 `audioDevice`

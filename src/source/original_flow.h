@@ -285,6 +285,8 @@ struct OriginalOperation {
   std::optional<OriginalInitializedGuard> initialized_guard;
   // The checked evaluation plan discharged this initialized, unobserved read.
   bool elided_carried_load = false;
+  // An unguarded read of this creation's initialized incoming lexical cell.
+  bool initialized_capture_read = false;
   std::optional<ExprId> derived_construction;
   std::optional<OriginalDerivedBindingRange> derived_binding;
   bool derived_return = false;

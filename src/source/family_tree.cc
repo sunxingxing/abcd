@@ -984,7 +984,10 @@ class FamilyTrees {
       constants.lexical_receiver_checks = lexical_receiver_checks;
       if (context.InitializerSite() && context.InitializerSite()->sendable_receiver)
         constants.invocation_owner = &context;
-      if (phase) constants.class_creator = *phase;
+      if (phase) {
+        constants.class_creator = *phase;
+        if (incoming) constants.incoming_capture_cells = &incoming->cells;
+      }
       if (derived && derived->native) {
         constants.derived_protocol = &*derived->native;
         constants.invocation_owner = &context;

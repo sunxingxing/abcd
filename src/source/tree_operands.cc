@@ -14,6 +14,7 @@
 #include "receiver_cell.h"
 #include "class_tree.h"
 #include "class_initializer_file.h"
+#include "capture_cells.h"
 #include "class_key_operands.h"
 #include "class_inner_scope.h"
 #include "derived_projection.h"
@@ -913,7 +914,10 @@ class OperandCheck {
             const OriginalActionRegionId region{static_cast<std::uint32_t>(next_capture++)};
             original_.action_regions[region.value] = {expression,current_,exit,current_,symbol,{},OriginalReadKind::kCapture};
             original_.action_region_members[i] = original_.action_region_members[exit.value] = region;
-          } else original_.operations[i].intrinsic_expression=expression;
+          } else {
+            original_.operations[i].intrinsic_expression = expression;
+            original_.operations[i].initialized_capture_read = InitializedCaptureRead();
+          }
         } else if constexpr (std::is_same_v<T, analysis::ValueLexicalStore>) {
           if (CarriedOperand(expression, next_capture)) return;
           if (const auto cell = DeferredCell()) {
@@ -1619,6 +1623,33 @@ class OperandCheck {
         !original_.cells->references[current_.value],Error::kOperand);
     original_.cells->references[current_.value]=OriginalCellReference{*cell,kind,expression};
     return *flow_.cells[cell->value];
+  }
+  bool InitializedCaptureRead() {
+    const auto* phase = constants_.class_creator.Phase();
+    const auto* capture = constants_.incoming_capture_cells;
+    if (!phase || !capture || capture->child != tree_.method || capture->identity != tree_.identity ||
+        capture->child_revision != graph_.revision || capture->child_cfg != graph_.cfg_revision ||
+        &phase->Phases().Graph() != &graph_) return false;
+    const auto& reference = *original_.cells->references[current_.value];
+    const auto& cell = original_.cells->bindings[reference.cell.value];
+    const auto* depth = std::get_if<analysis::CapturedDepth>(&cell.storage.environment);
+    if (!depth || tree_.symbols[cell.binding.value].kind != BindingKind::kCapture) return false;
+    const auto& operation = graph_.ops[current_.value];
+    if (!operation.result || !graph_.values[operation.result->value].domain.IsLanguage()) return false;
+    const auto site = graph_.origins[operation.origin.value].site;
+    const auto accesses = phase->CaptureAccesses();
+    budget_.Step(1 + std::bit_width(accesses.size()));
+    const auto found = std::ranges::lower_bound(accesses, analysis::InstructionId{site.value}, {}, &InputCaptureAccess::instruction);
+    if (found == accesses.end() || found->instruction.value != site.value || found->kind != analysis::LocalAccessKind::kLoad)
+      return false;
+    const auto ordinal = static_cast<std::size_t>(found - accesses.begin());
+    const auto uses = phase->Captures();
+    if (ordinal >= uses.size() || ordinal >= capture->input.bindings.size()) return false;
+    const auto& use = uses[ordinal];
+    const auto& bound = capture->input.bindings[ordinal];
+    return use.domain == analysis::CaptureDomain::kLanguage && bound.domain == use.domain &&
+        use.cell.depth == *depth && use.cell.slot.value == cell.storage.slot.value &&
+        !bound.deferred && std::holds_alternative<analysis::LocalCell>(bound.cell);
   }
   const CarriedAccess* CarriedAt(analysis::OpId operation) const {
     if (operation.value >= flow_.carried_accesses.size() || !flow_.carried_accesses[operation.value]) return nullptr;
