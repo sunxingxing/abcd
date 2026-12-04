@@ -35,6 +35,10 @@ struct ClassPrivateFieldSites {
     const ClassPrivateFieldScope&, abc::MethodPosition, analysis::SemanticBudget = {});
 using ClassInitializerReadFailure = std::variant<ClassInitializerError, CreationContextFailure,
     FunctionFileFailure, abc::MetadataError>;
+// Indexed creation sites belong to the original file. Projections can change
+// the working PC, but must preserve the original occurrence and its operands.
+[[nodiscard]] bool MatchesInitializerCreation(const analysis::ValueProgram&, analysis::OpId,
+    abc::EntityOffset creator, const analysis::FunctionCreationSite*);
 // Resolve the genuine occurrence without loading a body. Conditional family
 // evidence can use it without weakening or retrying the Closed reader below.
 [[nodiscard]] std::variant<FunctionContext, ClassInitializerReadFailure> ResolveClassInitializerContext(

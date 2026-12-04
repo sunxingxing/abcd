@@ -27,7 +27,7 @@ spec = importlib.util.spec_from_file_location('grouping', Path(__file__).parents
 sdk = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sdk)
 published = {'private_receiver', 'installed_accessors', 'inner_outer', 'reentry', 'outer_reassigned', 'instance_base', 'instance_defaults',
-             'instance_derived', 'mixed_owners', 'public_tdz', 'static_block'}
+             'instance_derived', 'mixed_owners', 'public_tdz', 'static_block', 'relocated_static'}
 refusals = {
     'computed': [('abcd::source::FunctionTreeError', 1), ('abcd::source::ExpressionError', 4)],
     'instance_effectful_default': [('abcd::source::InstanceInitializationError', 0)],
@@ -46,6 +46,24 @@ Object.defineProperty(globalThis,'seed',{configurable:true,get(){
     return [['a',7]];};
 }});
 globalThis.peek = read => {log.push('peek');return read();};
+globalThis.values = {
+  [Symbol.iterator]() {
+    log.push('iterator');
+    let index = 0;
+    return {
+      next() {
+        log.push('next-' + index);
+        if (mode === 'iterator-next-throw' && index === 1) throw new TypeError('next');
+        return {value: ++index * 7, done: mode === 'iterator-short' && index === 2};
+      },
+      return() {
+        log.push('close');
+        if (mode === 'iterator-close-throw') throw new RangeError('close');
+        return {};
+      }
+    };
+  }
+};
 if(mode==='map-throw')globalThis.Map=class {constructor(){log.push('map');throw new SyntaxError('map');}};
 if(mode==='setter')Object.defineProperty(Function.prototype,'more',{configurable:true,set(){log.push('inherited-set');}});
 let result;
@@ -58,6 +76,7 @@ try {
     more:C.more,context:C.context?[...C.context]:undefined,
     publicValue:module.originalClass?module.C:undefined,keys:Object.keys(C),descriptor:Object.getOwnPropertyDescriptor(C,'x')};
   if(result.descriptor && result.descriptor.value===C)result.descriptor.value='self';
+  if(module.Before) {result.before=module.Before.x;result.previous=module.previous;}
   if('read' in c){c.value=8;result.after=c.read();}
   if(module.Early && module.Access){
     const early=new module.Early(), later=new module.Access();
@@ -86,7 +105,7 @@ for source in sources:
         command.append(str(source))
         assert sdk.run(command, out/(mode+'.compile.log'))==0
         exported=out/(mode+'-export')
-        subprocess.run([engine,str(abc),str(exported),'--value-source','--language-source','--workers','8'],
+        subprocess.run([engine,str(abc),str(exported),'--debug-artifacts','--value-source','--language-source','--workers','8'],
                        check=True,capture_output=True)
         records=[r for r in json.loads((exported/'manifest.json').read_text())['records']
                  if r.get('source_status') in (0,3)]
@@ -104,13 +123,16 @@ for source in sources:
         assert result['published'],(name,record)
         emitted=exported/record['source']
         subprocess.run(['node','--check',str(emitted)],check=True,capture_output=True)
-        for scenario in ('plain','setter','seed-throw','event-throw','map-throw','seed-get-throw','event-get-throw','replace-map'):
+        scenarios = ('plain','setter','seed-throw','event-throw','map-throw','seed-get-throw','event-get-throw','replace-map')
+        if name == 'relocated_static':
+            scenarios += ('iterator-next-throw','iterator-short','iterator-close-throw')
+        for scenario in scenarios:
             values=[subprocess.run(['node','--input-type=module','-e',runner,str(s),scenario],
                                   check=True,capture_output=True,text=True).stdout
                     for s in (original,emitted)]
             assert values[0]==values[1],(name,mode,scenario,values)
             report['node_differentials']+=1
-        record_node(abc, exported, original, Path(__file__), 8, engine)
+        record_node(abc, exported, original, Path(__file__), len(scenarios), engine)
         adapted=out/(mode+'-emitted.js')
         adapted.write_text(re.sub(r' as "([A-Za-z_$][\w$]*)"',r' as \1',emitted.read_text()))
         newabc=out/(mode+'-emitted.abc')

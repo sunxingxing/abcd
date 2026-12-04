@@ -17,6 +17,33 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `616c48be` · 类初始化器的原始创建位置（2026-12-05）
+
+- `349828/DevicePreferences.mjs` 由拒绝转完整。模块入口 `350023` 的
+  数组解构压缩了工作指令，静态初始化器 `350240` 的工作 PC 变成 98，
+  文件索引和工作图的原始位置仍为 PC 525。旧树校验把工作位置用于索引比对。
+  [首拒跟踪](../../../artifacts/decompile/main-contacts-dao-device-preferences-pc/trace.log)
+- 初始化器读取、树校验、类自身初始化证明和家族写入覆盖共用创建位置比对。
+  使用保留的原始 PC，并核对创建者、模板、长度、home object 和 cache slot。
+  Release 单条源码 3,366 字节，保留 37 条入口和 335 条方法位置。四个静态
+  字段均对齐到初始化器各自的原始定义指令。
+  [单条与位置验收](../../../artifacts/decompile/main-device-preferences-verified-test/summary.json)
+- 两项定向 CTest 通过。夹具覆盖解构前后的两个类，SDK 两种编译模式下
+  22 组 Node 轨迹一致。回编副本沿用测试对导出名引号的兼容转换，均通过
+  SDK 回编。原记录的 80 组 Node 对照覆盖
+  初始化、迭代器异常与单例、设备 ID 及保存行为。真实 Ark 应用未执行。
+  三个已发布普通、分相和含私有字段的夹具，源码和其他制品逐字节一致。
+  整包、批量、性能及 `big.abc` 回归仍暂停。
+  [定向测试](../../../artifacts/decompile/main-device-preferences-unit/ctest.log) ·
+  [编译夹具](../../../artifacts/decompile/main-device-preferences-verified-test/fixture.log) ·
+  [原记录对照](../../../artifacts/decompile/main-device-preferences-verified-test/behavior.log) ·
+  [已有输出对照](../../../artifacts/decompile/main-device-preferences-byte-parity/summary.json)
+- 按旧拒绝清单逐条核对。`119369/Migrate.mjs` 在本修复前后均完整，全部
+  源码及调试制品一致。`230209/HttpUtil.mjs` 当前完整。下一条
+  `344534/AudioDeviceManager.mjs` 仍拒绝，方法 `344683` 的参数 0 在
+  PC 14 未能绑定默认值与捕获单元的初始化证明。
+  [下一条诊断](../../../artifacts/decompile/main-contacts-dao-audio-device-current/result/manifest.json)
+
 ## 仓内动态 ABC `616c48be` · 数组解构初始化捕获绑定（2026-12-05）
 
 - `344152/AppInfo.mjs` 由拒绝转完整。入口 `344332` 在 PC 55 获取迭代器，

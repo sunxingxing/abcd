@@ -34,11 +34,8 @@ std::variant<FunctionContext, ClassInitializerReadFailure> ResolveInitializer(
   if (!target) return ClassInitializerReadFailure{std::get<abc::MetadataError>(resolved)};
   const auto& origin = graph.origins[op.origin.value];
   const auto occurrence = sites.FindOccurrence(target->offset, parent.Method(), origin.original.value_or(origin.pc));
-  if (!occurrence) return ClassInitializerReadFailure{Error::kInput};
-  const auto* site = sites.At(*occurrence);
-  if (site->creation.kind != creation->kind || site->creation.method != creation->method ||
-      site->creation.length.value != creation->length || site->creation.home_object != creation->home_object ||
-      site->creation.cache_slot != creation->cache_slot) return ClassInitializerReadFailure{Error::kInput};
+  if (!occurrence || !MatchesInitializerCreation(graph, initializer.method, parent.Method(), sites.At(*occurrence)))
+    return ClassInitializerReadFailure{Error::kInput};
   auto resolved_context = CreationTreeContext::Resolve(file, header, index, lookup, roles, sites,
       *occurrence, parent.Identity(), budget, CreationContextMode::kMethodBody);
   if (const auto* failure = std::get_if<CreationContextFailure>(&resolved_context))
@@ -86,6 +83,19 @@ std::variant<ClassInitializerFunction, ClassInitializerReadFailure> ReadInitiali
   return ClassInitializerFunction{std::move(context), std::move(function), module_work};
 }
 }  // namespace
+
+bool MatchesInitializerCreation(const analysis::ValueProgram& graph, analysis::OpId method,
+    abc::EntityOffset creator, const analysis::FunctionCreationSite* site) {
+  if (!site || site->creator != creator || method.value >= graph.ops.size()) return false;
+  const auto& operation = graph.ops[method.value];
+  const auto* creation = std::get_if<analysis::ValueFunctionCreation>(&operation.operation);
+  if (!creation || operation.origin.value >= graph.origins.size()) return false;
+  const auto& origin = graph.origins[operation.origin.value];
+  const auto& indexed = site->creation;
+  return site->pc == origin.original.value_or(origin.pc) && indexed.kind == creation->kind &&
+      indexed.method == creation->method && indexed.length.value == creation->length &&
+      indexed.home_object == creation->home_object && indexed.cache_slot == creation->cache_slot;
+}
 
 std::variant<FunctionContext, ClassInitializerReadFailure> ResolveClassInitializerContext(
     const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,

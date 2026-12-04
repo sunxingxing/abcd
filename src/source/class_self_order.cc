@@ -81,19 +81,13 @@ std::variant<ClassSelfOrder, ClassSelfOrderError> ClassSelfOrder::Build(
       require(witness.call == call, Error::kInput);
       const auto& body = witness.function.function;
       const auto& context = witness.function.context;
-      const auto* site = context.CreationSite();
-      const auto& operation = graph.ops[call.method.value];
-      const auto* method = std::get_if<ValueFunctionCreation>(&operation.operation);
-      require(site && method && operation.origin.value < graph.origins.size() &&
-          context.Identity() == creator.Identity() && site->creator == creator.Method() &&
-          site->pc == graph.origins[operation.origin.value].original.value_or(graph.origins[operation.origin.value].pc) &&
+      require(MatchesInitializerCreation(graph, call.method, creator.Method(), context.CreationSite()) &&
+          context.Identity() == creator.Identity() &&
           context.Target() == body.input.Method() &&
           body.input.MatchesOwner(context) && body.input.Identity() == creator.Identity() &&
           body.input.Record() == creator.Record() &&
           body.values.identity == body.input.Identity() && body.values.method == body.input.Method(),Error::kOwner);
-      require(site->creation.kind == method->kind && site->creation.method == method->method &&
-          site->creation.length.value == method->length && site->creation.cache_slot == method->cache_slot &&
-          site->creation.home_object == method->home_object && context.Callable() == CallableKind::kMethod &&
+      require(context.Callable() == CallableKind::kMethod &&
           !context.Length() && !context.Frame().parameters && body.input.Captures().empty(),Error::kOwner);
       ClosedClassFieldCost attempt;
       auto checked = ClosedClassFields::Build(body.values.graph,budget, &attempt);

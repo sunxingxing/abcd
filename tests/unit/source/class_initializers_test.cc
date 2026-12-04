@@ -1,4 +1,5 @@
 #include "../../../src/source/class_initializers.h"
+#include "../../../src/source/class_initializer_file.h"
 #include "../../../src/source/class_self.h"
 #include "../../../src/source/class_definitions.h"
 #include "../../../src/source/class_key_operands.h"
@@ -22,6 +23,30 @@ using namespace abcd::source;
 enum class AccessorCase { kValid, kWrongHome, kEscape, kNameFlag, kClassEscape, kPrototypeEscape, kBarrier, kUsedResult, kLaterClassUse, kLaterPrototypeUse, kPair, kEnvironment, kLaterBlock, kLaterPhi, kLaterLoop, kSplitInstall, kPureDiamond, kEffectDiamond, kPureLoop, kRepeatedInstall, kConditionalInstall, kBalancedEffects, kComputedPair, kConvertedPair };
 enum class StaticTail { kNone, kValid, kSplit, kBarrier, kEscape, kWrongReceiver };
 enum class KeyCase { kValid, kCopies, kBranchEffects, kLoop, kReversed, kObserved, kShared, kImplicit, kBypass, kProtected };
+
+void InitializerCreationOrigin() {
+  const abc::EntityOffset creator{70};
+  const abc::CodeOffset original{61}, projected{25};
+  const ValueFunctionCreation method{
+      CreationKind::kMethod, {3}, 0, HomeObjectInput::kAccumulator, 2};
+  const FunctionCreationSite site{{91}, creator, original,
+      {method.kind, method.method, {method.length}, method.home_object, method.cache_slot}, {}};
+  ValueProgram graph;
+  graph.ops.push_back(ValueOp{.operation = method, .origin = {0}});
+  graph.origins.push_back({{0}, original, {}});
+  test::Check(MatchesInitializerCreation(graph, {0}, creator, &site));
+  graph.origins.front().pc = projected;
+  graph.origins.front().original = original;
+  test::Check(MatchesInitializerCreation(graph, {0}, creator, &site));
+
+  auto other = site;
+  other.pc = projected;
+  test::Check(!MatchesInitializerCreation(graph, {0}, creator, &other));
+  other = site;
+  other.creation.method = {4};
+  test::Check(!MatchesInitializerCreation(graph, {0}, creator, &other));
+  test::Check(!MatchesInitializerCreation(graph, {0}, abc::EntityOffset{71}, &site));
+}
 
 void InstanceInitializerResultUses() {
   using Op = abc::Opcode;
@@ -1101,6 +1126,7 @@ void Run(abc::ProfileId profile, unsigned count, Case kind, std::uint64_t* proje
 }
 int main(int argc, char** argv) {
   if (argc == 1) {
+    InitializerCreationOrigin();
     InstanceInitializerResultUses();
     BaseInitializerPrefixControl();
     for (const auto change : {SendableOrderCase::kDirect, SendableOrderCase::kCopies,
