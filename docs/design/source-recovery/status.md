@@ -38,6 +38,15 @@
   [真实记录](../../../artifacts/decompile/main-contacts-dao-next-config-candidate/result/manifest.json) ·
   [定向对照](../../../artifacts/decompile/main-config-verify/review.json) ·
   [行为对照](../../../artifacts/decompile/main-config-runtime-check/behavior.log)
+- 按记录顺序接着定向复验。`2347481/EmoticonDao.mjs` 与 `2349265/FragmentDao.mjs`
+  分别在旧版原 PC 222 和 148 报 `kCatchStaging`，用同一修复都转为完整。
+  两份源码分别为 9,121 和 7,030 字节，均通过 Node 语法检查。下一条
+  `2349589/GroupDao.mjs` 在 `2350026` 的原 PC 650 仍拒绝成员调用引用。
+  [EmoticonDao 旧版](../../../artifacts/decompile/main-contacts-dao-next-emoticon-before/result/manifest.json) ·
+  [EmoticonDao 候选](../../../artifacts/decompile/main-contacts-dao-next-emoticon/result/manifest.json) ·
+  [FragmentDao 旧版](../../../artifacts/decompile/main-contacts-dao-next-fragment-before/result/manifest.json) ·
+  [FragmentDao 候选](../../../artifacts/decompile/main-contacts-dao-next-fragment/result/manifest.json) ·
+  [GroupDao 拒绝](../../../artifacts/decompile/main-contacts-dao-next-group/result/manifest.json)
 
 ## 仓内动态 ABC `3c6b0f57` · 可选链沿用上游合流绑定（2026-12-04）
 
