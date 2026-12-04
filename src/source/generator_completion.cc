@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <iterator>
 #include <optional>
 #include <vector>
@@ -89,6 +90,65 @@ ResumeSlots ResumePrefix(const abc::MethodBody& body, std::size_t begin,
   failure = {Error::kKind, Check::kResumeSlots, at(kStoreMode).offset};
   Require(result != mode && result != state && (synchronous || mode != state) && result.value < frame.locals && mode.value < frame.locals);
   return {result, mode};
+}
+struct AsyncInitialResume {
+  std::size_t suspend, continuation;
+  std::array<std::optional<abc::RegisterId>, 2> slots;
+};
+AsyncInitialResume AsyncEntryResume(const abc::MethodBody& body, std::size_t begin,
+    abc::RegisterId state, const abc::FrameLayout& frame, abc::ProfileId profile,
+    GeneratorCompletionFailure& failure) {
+  using namespace analysis;
+  const auto& code = body.instructions;
+  auto suspend = begin;
+  bool local_accumulator = false, undefined = false;
+  for (; suspend < code.size() && !Op(code[suspend], Opcode::kSUSPENDGENERATOR_V8); ++suspend) {
+    MethodTiming::Poll();
+    const auto& site = code[suspend];
+    failure = {Error::kKind, Check::kPrelude, site.offset};
+    const auto lifted = LiftSemanticInstruction(site, profile, frame.registers, &frame);
+    const auto* operation = std::get_if<SemanticInstruction>(&lifted);
+    Require(operation && abc::GetControlTransfer(site.decoded.opcode) == abc::ControlTransfer::kFallthrough &&
+        operation->effects.normal == LanguageEffect::kNone &&
+        operation->effects.before_throw == LanguageEffect::kNone &&
+        operation->effects.exceptional == ExceptionalCompletion::kImpossible);
+    const auto& registers = operation->effects.normal_registers;
+    // The removed CREATE/STA leaves its private object in the accumulator.
+    // Retained frame preparation may use only an accumulator it defined.
+    if (!local_accumulator)
+      for (const auto& slot : std::span(registers.reads).first(registers.read_count))
+        Require(!std::holds_alternative<Accumulator>(slot));
+    const auto& write = registers.write;
+    if (!write) continue;
+    if (const auto* slot = std::get_if<abc::RegisterId>(&*write)) {
+      Require(slot->value < frame.locals && *slot != state);
+      continue;
+    }
+    local_accumulator = true;
+    const auto* assignment = std::get_if<ScalarAssignment>(&operation->operation);
+    const auto* scalar = assignment ? std::get_if<ScalarValue>(&assignment->expression) : nullptr;
+    const auto* special = scalar ? std::get_if<SpecialValue>(scalar) : nullptr;
+    undefined = special && *special == SpecialValue::kUndefined;
+  }
+  Require(suspend < code.size());
+  failure = {Error::kKind, Check::kResumePrefix, code[suspend].offset};
+  Require(undefined && Reg(code[suspend]) == state);
+  auto i = suspend + 1;
+  const auto read = [&](Opcode opcode) {
+    Require(i < code.size());
+    failure = {Error::kKind, Check::kResumePrefix, code[i].offset};
+    Require(Op(code[i], Opcode::kLDA_V8) && Reg(code[i]) == state);
+    ++i;
+    Require(i < code.size() && Op(code[i], opcode));
+    ++i;
+    if (i >= code.size() || !Op(code[i], Opcode::kSTA_V8)) return std::optional<abc::RegisterId>{};
+    const auto slot = Reg(code[i++]);
+    Require(slot.value < frame.locals && slot != state);
+    return std::optional{slot};
+  };
+  const auto result = read(Opcode::kRESUMEGENERATOR), mode = read(Opcode::kGETRESUMEMODE);
+  Require(!result || !mode || result != mode);
+  return {suspend, i, {result, mode}};
 }
 analysis::ExceptionNodeId OriginalNode(const analysis::ExceptionFlow& flow, std::size_t instruction,
                                       analysis::ExceptionPhase phase) {
@@ -549,21 +609,28 @@ std::vector<std::uint8_t> ValidateCleanup(const abc::MethodBody& body, std::size
   return retained;
 }
 // True when a path from `from` may read one of the entry resume slots before
-// overwriting it. Forward may-hold-initial masks (two bits) over normal
+// overwriting it. Forward may-hold-initial masks over normal
 // successors (a suspend resumes at the next instruction) and, for user
 // regions, catch handlers with the pre-instruction mask. Masks only grow, so
-// each instruction is processed at most three times.
+// each instruction is processed at most four times. Catch replaces the
+// accumulator with the thrown value even when it preserves the frame slots.
 bool InitialSlotsObserved(const abc::MethodBody& body, std::size_t from, std::size_t end,
-                          std::array<abc::RegisterId, 2> slots, const abc::FrameLayout& frame,
-                          std::size_t bytes) {
+                          std::array<std::optional<abc::RegisterId>, 2> slots, const abc::FrameLayout& frame,
+                          std::size_t bytes, GeneratorCompletionFailure& failure) {
   const auto& code = body.instructions;
-  // Mask byte plus at most three worklist entries per instruction, charged
-  // before allocation.
-  constexpr auto kPer = sizeof(std::uint8_t) + 3 * sizeof(std::size_t);
-  if (code.size() > bytes / kPer) throw Error::kResourceLimit;
+  constexpr std::uint8_t kAccumulator = 1u << 2;
+  constexpr std::uint8_t kSlots = kAccumulator - 1;
+  const auto first_access = abc::GetRegisterAccesses(code[from].decoded, frame.registers);
+  const auto* first = std::get_if<abc::RegisterAccesses>(&first_access);
+  Require(first && !first->accumulator_read);
+  const auto seed = static_cast<std::uint8_t>((first->accumulator_write ? 0u : kAccumulator) |
+      (slots[0] ? 1u : 0u) | (slots[1] ? 2u : 0u));
+  if (!seed) return false;
+  const auto visits = static_cast<std::size_t>(std::popcount(seed));
+  if (code.size() > bytes / (sizeof(std::uint8_t) + visits * sizeof(std::size_t))) throw Error::kResourceLimit;
   std::vector<std::uint8_t> mask(code.size(), 0);
   std::vector<std::size_t> pending;
-  pending.reserve(3 * code.size());
+  pending.reserve(visits * code.size());
   const auto index_of = [&](abc::CodeOffset pc) -> std::optional<std::size_t> {
     const auto found = std::lower_bound(code.begin(), code.end(), pc,
         [](const auto& site, auto value) { return site.offset < value; });
@@ -575,20 +642,27 @@ bool InitialSlotsObserved(const abc::MethodBody& body, std::size_t from, std::si
     if (*at >= end || (mask[*at] | bits) == mask[*at]) return;
     mask[*at] |= bits; pending.push_back(*at);
   };
-  push(from, 3);
+  push(from, seed);
+  bool observed = false;
   while (!pending.empty()) {
+    MethodTiming::Poll();
     const auto i = pending.back(); pending.pop_back();
     const auto in = mask[i];
     const auto access = abc::GetRegisterAccesses(code[i].decoded, frame.registers);
     const auto* known = std::get_if<abc::RegisterAccesses>(&access); Require(known != nullptr);
     std::uint8_t out = in;
+    if ((in & kAccumulator) && known->accumulator_read) {
+      failure.pc = code[i].offset;
+      throw Error::kKind;
+    }
+    if (known->accumulator_write) out &= static_cast<std::uint8_t>(~kAccumulator);
     for (std::size_t w = 0; w < known->count; ++w) {
       const auto& window = known->windows[w];
       for (std::size_t s = 0; s < slots.size(); ++s) {
-        const bool covered = slots[s].value >= window.first.value &&
-            slots[s].value - window.first.value < window.count;
+        const bool covered = slots[s] && slots[s]->value >= window.first.value &&
+            slots[s]->value - window.first.value < window.count;
         if (!covered) continue;
-        if (window.access != abc::OperandAccess::kWrite && (in & (1u << s))) return true;
+        if (window.access != abc::OperandAccess::kWrite && (in & (1u << s))) observed = true;
         if (window.access == abc::OperandAccess::kWrite) out &= static_cast<std::uint8_t>(~(1u << s));
       }
     }
@@ -597,7 +671,7 @@ bool InitialSlotsObserved(const abc::MethodBody& body, std::size_t from, std::si
       if (code[i].offset.value < region.offset.value ||
           code[i].offset.value - region.offset.value >= region.length) continue;
       for (std::uint32_t h = 0; h < region.handler_count; ++h)
-        push(index_of(body.handlers[region.first_handler + h].offset), in);
+        push(index_of(body.handlers[region.first_handler + h].offset), in & kSlots);
     }
     const auto control = abc::GetControlTransfer(code[i].decoded.opcode);
     Require(control.has_value());
@@ -612,7 +686,7 @@ bool InitialSlotsObserved(const abc::MethodBody& body, std::size_t from, std::si
       default: if (i + 1 < end) push(i + 1, out); break;
     }
   }
-  return false;
+  return observed;
 }
 }  // namespace
 bool HasRawGeneratorCreation(const abc::MethodBody& body) {
@@ -786,22 +860,23 @@ std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> Norm
     }
     Require(code.size() - enter > kEntryPrefix && frame.function &&
         Op(code[enter], asynchronous ? Opcode::kCREATEASYNCGENERATOROBJ_V8 : Opcode::kCREATEGENERATOROBJ_V8) &&
-        Op(code[enter + 1], Opcode::kSTA_V8) && Op(code[enter + 2], Opcode::kLDUNDEFINED));
+        Op(code[enter + 1], Opcode::kSTA_V8) && (asynchronous || Op(code[enter + 2], Opcode::kLDUNDEFINED)));
     const auto state = Reg(code[enter + 1]); Require(state.value < frame.locals);
     failure = {Error::kKind, Check::kResumePrefix, code[enter].offset};
-    ResumeSlots initial{};
+    std::optional<AsyncInitialResume> async_entry;
     std::optional<ResumeRegion> entry_resume;
     auto first = enter + kEntryPrefix + kDispatch;
     if (asynchronous) {
-      const auto slots = ResumePrefix(body, enter + kEntryPrefix, state, frame, failure);
-      initial = slots;
+      async_entry = AsyncEntryResume(body, enter + 2, state, frame, profile, failure);
+      first = async_entry->continuation;
     } else {
       entry_resume = Resume(body, enter + kEntryPrefix, state, frame, failure);
       Require(!entry_resume->cleanup && !entry_resume->next_transfer);
       first = enter + kEntryPrefix + entry_resume->protocol_size + entry_resume->continuation_reload.has_value();
-      initial = {entry_resume->origin.result, entry_resume->origin.resume_mode};
     }
     Require(first < code.size() - 1);
+    const auto initial_slots = async_entry ? async_entry->slots :
+        std::array<std::optional<abc::RegisterId>, 2>{entry_resume->origin.result, entry_resume->origin.resume_mode};
     failure = {Error::kKind, Check::kPrelude, code[enter].offset};
     const auto callee = Reg(code[enter]);
     bool same_function = callee == *frame.function;
@@ -809,7 +884,7 @@ std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> Norm
       const auto& copy = code[i];
       if (!is_frame_copy(copy)) { Require(is_cell_copy(i)); i += 2; continue; }
       Require(copy.decoded.operand_count == 2 && Reg(copy).value < frame.locals && Reg(copy) != state &&
-          Reg(copy) != initial.result && Reg(copy) != initial.mode &&
+          Reg(copy) != initial_slots[0] && Reg(copy) != initial_slots[1] &&
           Reg(copy, 1).value >= frame.locals && Reg(copy, 1).value < frame.registers);
       // FunctionRegScope binds the callee to a copied local. All admitted
       // sources are immutable ABI inputs; the last write decides its identity.
@@ -916,9 +991,12 @@ std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> Norm
     storage(delegates.capacity(), sizeof(GeneratorDelegate));
     std::vector<analysis::AwaitRegion> await_regions;
     if (asynchronous) {
+      const auto implicit_exit = handler - kAsyncExitSize;
       auto found = analysis::FindAwaitRegions(body, profile, frame.registers, bytes);
-      if (const auto* error = std::get_if<analysis::AwaitRegionFailure>(&found))
+      if (const auto* error = std::get_if<analysis::AwaitRegionFailure>(&found)) {
+        failure = {Error::kKind, Check::kProjection, error->pc};
         throw error->kind == analysis::AwaitRegionError::kResourceLimit ? Error::kResourceLimit : Error::kKind;
+      }
       await_regions = std::get<std::vector<analysis::AwaitRegion>>(std::move(found));
       storage(await_regions.capacity(), sizeof(analysis::AwaitRegion));
       result.awaits.reserve(await_regions.size()); storage(result.awaits.capacity(), sizeof(analysis::AwaitSite));
@@ -929,18 +1007,21 @@ std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> Norm
       std::size_t ordinary = 0;
       for (std::size_t r = 0; r < await_regions.size(); ++r) {
         const auto region = await_regions[r];
+        failure = {Error::kKind, Check::kProjection, region.await};
+        // The last await can resume directly at the retained implicit
+        // undefined return. Its normal continuation still has one owner.
         Require(region.state == state && region.result.value < frame.locals && region.resume_mode.value < frame.locals &&
-            region.await >= code[first].offset && region.continuation < code[handler - kAsyncExitSize].offset);
+            region.await >= code[first].offset && region.continuation <= code[implicit_exit].offset);
         const auto begin = std::lower_bound(code.begin() + first, code.begin() + handler, region.await,
             [](const auto& site, auto pc) { return site.offset < pc; });
         Require(begin != code.begin() + handler && begin->offset == region.await && region.instructions);
         const auto index = static_cast<std::size_t>(begin - code.begin());
-        Require(analysis::kAwaitProtocolInstructions <= handler - index);
+        Require(index < implicit_exit && analysis::kAwaitProtocolInstructions <= handler - index);
         // An intrinsic outbound wait is followed by AsyncYield settlement.
         // Its injected RETURN wait belongs to the same native yield. Keep
         // explicit source awaits in the common AwaitSite list independently.
         constexpr auto kAsyncYieldResolve = analysis::kAwaitProtocolInstructions + 5;
-        if (kAsyncYieldResolve < handler - index && Op(code[index + kAsyncYieldResolve], Opcode::kASYNCGENERATORRESOLVE_V8_V8_V8)) {
+        if (kAsyncYieldResolve < implicit_exit - index && Op(code[index + kAsyncYieldResolve], Opcode::kASYNCGENERATORRESOLVE_V8_V8_V8)) {
           Require(r + 1 < await_regions.size() && kAsyncYieldReturnAwait < handler - index &&
               await_regions[r + 1].await == code[index + kAsyncYieldReturnAwait].offset);
           auto parsed = ParseAsyncGeneratorYield(body, index, state, frame, region, await_regions[r + 1]);
@@ -1102,6 +1183,9 @@ std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> Norm
       }
     }
     std::fill(retained.begin() + enter, retained.begin() + first, 0);
+    const bool prepared = async_entry && async_entry->suspend > enter + kEntryPrefix;
+    if (prepared)
+      std::fill(retained.begin() + enter + 2, retained.begin() + async_entry->suspend, 1);
     std::fill(retained.begin() + handler, retained.end(), 0);
     for (auto& parsed : yields) {
       const auto i = parsed.prefix, suspend = parsed.suspend;
@@ -1169,8 +1253,9 @@ std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> Norm
         boundary(std::uint64_t(body.handlers[h].offset.value) + body.handlers[h].length);
       }
     }
-    const bool initial_observed = asynchronous &&
-        InitialSlotsObserved(body, first, handler, {initial.result, initial.mode}, frame, bytes);
+    failure = {Error::kKind, Check::kErasedDefinition, code[first].offset};
+    const bool initial_observed = async_entry &&
+        InitialSlotsObserved(body, first, handler, initial_slots, frame, bytes, failure);
     bool reused_state = false;
     bool needs_original = false;
     if (entry_resume) {
@@ -1199,8 +1284,8 @@ std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> Norm
             // Initial resumed values/mode have no source counterpart. Reuse
             // of these locals is admitted only when no path reads them before
             // an overwrite (InitialSlotsObserved); otherwise refuse.
-            for (const auto slot : {initial.result, initial.mode})
-              Require(slot.value < window.first.value || slot.value - window.first.value >= window.count);
+            for (const auto slot : initial_slots)
+              Require(!slot || slot->value < window.first.value || slot->value - window.first.value >= window.count);
           }
         }
         const auto control = abc::GetControlTransfer(code[i].decoded.opcode);
@@ -1337,13 +1422,13 @@ std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> Norm
           *site.branch_target >= route->cleanup && *site.branch_target <= route->payload;
       // A closed parameter-prefix edge enters Prepare, whose entire protocol
       // is owned here. Native entry continues at its first retained body port.
-      if (source < code[enter].offset && site.branch_target == code[enter].offset)
-        site.branch_target = code[first].offset;
+      const bool owned_entry = source < code[enter].offset && site.branch_target == code[enter].offset;
+      if (owned_entry) site.branch_target = code[prepared ? enter + 2 : first].offset;
       const auto target = *site.branch_target;
       const auto original = std::lower_bound(code.begin(), code.end(), target,
           [](const auto& instruction, auto offset) { return instruction.offset < offset; });
       Require(original != code.end() && original->offset == target &&
-          (owned_return || (owned_cleanup && (protocol[original - code.begin()] == ProtocolPart::kSource || target == route->payload)) ||
+          (owned_entry || owned_return || (owned_cleanup && (protocol[original - code.begin()] == ProtocolPart::kSource || target == route->payload)) ||
            !interior[original - code.begin()]));
       const auto found = std::lower_bound(result.source_pcs.begin(), result.source_pcs.end(), target);
       Require(found != result.source_pcs.end() && *found == target);
