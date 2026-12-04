@@ -17,6 +17,24 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `92c21481` · 数组解构中的已初始化接收者（2026-12-05）
+
+- `1045348/SCBSceneContainerSession.mjs` 已完整输出 108,180 字节并通过
+  `node --check`。方法 `1052091` 在 PC 355 开始数组解构，依次写入当前
+  接收者的 `clipWidth` 和 `clipHeight`。旧打印计划未消费已证实无效果的
+  `this` 读取，两个属性目标被拒后把内部迭代操作留给普通表达式打印。
+  现在使用现有表达式证明接管两个目标，位置映射把 PC 355 对应到解构语句。
+  [基线拒绝](../../../artifacts/decompile/main-scb-scene-current/record/manifest.json) ·
+  [恢复状态](../../../artifacts/decompile/main-scb-scene-candidate/record/manifest.json) ·
+  [解构位置](../../../artifacts/decompile/main-scb-scene-release/positions.json)
+- 两项定向 CTest 通过。SDK O0/O2 的方法、普通函数与计算属性新增
+  1,872 组行为对照，核对迭代步骤、属性键转换、setter、关闭顺序与异常。
+  普通参数的原有输出、getter 基值、箭头及 `super()` 前的拒绝产生的
+  78 份制品用 `--workers 8` 导出，逐字节一致。
+  [定向 CTest](../../../artifacts/decompile/main-scb-scene-release/ctest.log) ·
+  [制品对照](../../../artifacts/decompile/main-scb-scene-release/verification.json) ·
+  [适用边界](shape-restrictions-audit.md#数组解构中的已初始化接收者2026-12-05)
+
 ## 仓内动态 ABC `92bb8aa4` · 短路实参中按合流边读取的寄存器拷贝（2026-12-05）
 
 - `2522428/Shortmsg.mjs` 已完整输出 26,344 字节。方法 `2522713` 在
