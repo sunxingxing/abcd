@@ -1,5 +1,7 @@
 #include "completion_tree.h"
+#include "../analysis/phased_availability_scope.h"
 #include "statement_children.h"
+#include "tree_correspondence.h"
 
 #include <algorithm>
 #include <string_view>
@@ -37,7 +39,9 @@ void EditSequences(Lists& lists, std::vector<SequenceEdit>& edits,
                    TreeCheckBudget& budget) {
   std::sort(edits.begin(), edits.end(), [&](const auto& a, const auto& b) {
     budget.Step();
-    return a.block != b.block ? a.block < b.block : a.first < b.first;
+    if (a.block != b.block) return a.block < b.block;
+    if (a.first != b.first) return a.first < b.first;
+    return a.end < b.end;
   });
   // Rebuild each touched sibling sequence once, rather than shifting its
   // entire remaining suffix for every recovered try. O(C + R log R).
@@ -108,6 +112,10 @@ class StatementAncestry {
       Require(child->value < intervals_.size() && !intervals_[child->value].begin && depth < stack.size());
       intervals_[child->value].begin = clock++; stack[depth++] = {*child};
     }
+  }
+  std::size_t Before(StmtId statement) const {
+    Require(statement.value < intervals_.size() && intervals_[statement.value].begin);
+    return *intervals_[statement.value].begin;
   }
   bool Contains(StmtId parent, StmtId child) const {
     Require(parent.value < intervals_.size() && child.value < intervals_.size());
@@ -183,6 +191,100 @@ bool LeafCompletion(const FunctionTree& tree, StmtId id) {
   if (const auto* thrown = std::get_if<ThrowStmt>(&statement)) return Leaf(tree, thrown->value);
   return false;
 }
+struct RetainedReturnSite {
+  BlockBoundary close;
+  StmtId terminal;
+  analysis::OpId terminal_operation;
+  std::optional<analysis::TryId> region;
+  std::uint32_t end;
+  std::optional<StmtId> wrapper;
+};
+bool AvailableRetainedPayload(const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
+    const TreeFlow& flow, const FunctionTree& tree, const analysis::ValueOperand& payload,
+    ExprId expression, analysis::EdgeId edge) {
+  using namespace analysis;
+  const auto& syntax = tree.expressions[expression.value].expression;
+  const auto* value = std::get_if<ValueId>(&payload);
+  if (!value) {
+    const auto* literal = std::get_if<TreeLiteral>(&syntax);
+    return literal && SameLiteral(*literal, payload);
+  }
+  const auto source = graph.edges[edge.value].source;
+  const auto alias = evaluation.aliases.empty() ? *value : evaluation.aliases[value->value];
+  if (!MatchesTreeValue(graph, tree, flow, alias, syntax)) return false;
+  const auto& origin = graph.values[alias.value].origin;
+  if (std::holds_alternative<EntryDefinition>(origin)) return true;
+  std::optional<WorkBlockId> point;
+  if (const auto* result = std::get_if<OpResult>(&origin)) point = result->commit;
+  else if (const auto* phi = std::get_if<PhiDefinition>(&origin)) point = phi->block;
+  else if (const auto* caught = std::get_if<CatchDefinition>(&origin)) point = caught->block;
+  if (!point) return false;
+  // The source expression moves from after cleanup to the original close
+  // entry. Entry/Commit availability must apply on exceptional predecessors too.
+  const auto* dominance = PhasedAvailabilityScope::Dominators(graph);
+  return dominance && dominance->Dominates({point->value}, {source.value});
+}
+std::vector<RetainedReturnSite> BindRetainedReturns(const analysis::ValueProgram& graph,
+    const EvaluationPlan& evaluation, const CompletionPlan& plan,
+    const TreeFlow& flow, const FunctionTree& tree, const StatementAncestry& ancestry,
+    std::span<const std::optional<Position>> positions, TreeCheckBudget& budget) {
+  if (plan.retained_returns.empty()) return {};
+  Require(flow.for_of &&
+      flow.for_of->retained_close_sites.size() == plan.retained_returns.size());
+  std::vector<ForOfTreeFlow::RetainedCloseSite> sites;
+  budget.Array(sites, flow.for_of->retained_close_sites.size());
+  std::ranges::copy(flow.for_of->retained_close_sites, sites.begin());
+  std::sort(sites.begin(), sites.end(), [&](const auto& a, const auto& b) {
+    budget.Step(); return a.close < b.close;
+  });
+  std::vector<RetainedReturnSite> bound;
+  budget.Array(bound, sites.size());
+  for (std::size_t i = 0; i < sites.size(); ++i) {
+    budget.Step();
+    const auto& route = plan.retained_returns[i];
+    const auto& site = sites[i];
+    Require(route.close == site.close && route.terminal.value < flow.statements.size());
+    const auto terminal = flow.statements[route.terminal.value];
+    Require(terminal && terminal->value < positions.size() && positions[terminal->value] &&
+        std::holds_alternative<ReturnStmt>(tree.statements[terminal->value].statement) &&
+        LeafCompletion(tree, *terminal));
+    const auto* close = flow.for_of->view.closes[route.close.value];
+    const auto payload = flow.expressions[route.terminal.value];
+    Require(close && payload && AvailableRetainedPayload(graph, evaluation, flow, tree,
+        route.payload, *payload, close->edge));
+    std::optional<StmtId> wrapper;
+    std::optional<analysis::TryId> region;
+    if (route.finalizer) {
+      const auto& owner = plan.retained_handlers[*route.finalizer];
+      region = owner.region;
+      wrapper = flow.tries[owner.region.value];
+      const auto rethrow = flow.statements[owner.rethrow.value];
+      Require(wrapper && rethrow && std::holds_alternative<ThrowStmt>(tree.statements[rethrow->value].statement));
+      const auto* protected_region = std::get_if<TryStmt>(&tree.statements[wrapper->value].statement);
+      Require(protected_region && protected_region->handler && ancestry.Contains(protected_region->body, *terminal));
+      if (owner.placement == CleanupPlacement::kBodyTail)
+        Require(ancestry.Contains(protected_region->handler->body, *rethrow));
+      else {
+        Require(positions[wrapper->value].has_value());
+        const auto after = *positions[wrapper->value];
+        Require(ancestry.Contains(after.block, *rethrow) && !ancestry.Contains(*wrapper, *rethrow));
+      }
+    }
+    const auto end = *positions[terminal->value];
+    Require(end.block == site.boundary.block && site.boundary.index <= end.index);
+    for (const auto operation : route.cleanup) {
+      budget.Step();
+      Require(operation.value < flow.statements.size());
+      const auto statement = flow.statements[operation.value];
+      if (!statement) continue;
+      Require(statement->value < positions.size() && positions[statement->value]);
+      const auto position = *positions[statement->value];
+      Require(position.block == end.block && site.boundary.index <= position.index && position.index < end.index);
+    }
+    bound[i] = {site.boundary, *terminal, route.terminal, region, end.index, wrapper};
+  }
+  return bound;
+}
 bool Tail(const std::vector<StmtId>& children, std::size_t first,
           const std::vector<StmtId>& cleanup, StmtId exit) {
   return first + cleanup.size() + 1 == children.size() &&
@@ -237,19 +339,26 @@ bool SnapshotCopies(std::span<const StmtId> copies,
 }
 }  // namespace
 
-void RecoverFinalizers(const CompletionPlan& plan, const TreeFlow& flow,
+void RecoverFinalizers(const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
+                       const CompletionPlan& plan, const TreeFlow& flow,
                        FunctionTree& tree, TreeCheckBudget& budget) {
-  if (plan.finalizers.empty() && plan.yield_returns.empty()) return;
+  if (plan.finalizers.empty() && plan.yield_returns.empty() && plan.retained_returns.empty()) return;
   Require(tree.finalizers.empty() && tree.yield_returns.empty());
   const auto before = Children(tree, budget);
   auto lists = Children(tree, budget);
   const auto positions = Positions(before, budget);
+  std::optional<StatementAncestry> retained_ancestry;
+  std::vector<RetainedReturnSite> retained_returns;
+  if (!plan.retained_returns.empty()) {
+    retained_ancestry.emplace(tree, before, budget);
+    retained_returns = BindRetainedReturns(graph, evaluation, plan, flow, tree, *retained_ancestry, positions, budget);
+  }
   std::vector<std::size_t> cleanup_writes;
   budget.Array(cleanup_writes, tree.symbols.size());
   // Reserve before taking views: moving an SSO string invalidates its view.
   // Monotone suffixes keep generated names unique; only input names need an
   // index. Sorted lookup has no attacker-controlled hash collision behavior.
-  const auto new_names = plan.finalizers.size() + 2 * plan.yield_returns.size();
+  const auto new_names = plan.finalizers.size() + 2 * plan.yield_returns.size() + plan.retained_handlers.size();
   budget.Admit(tree.names.size() + new_names,
                sizeof(std::u16string));
   tree.names.reserve(tree.names.size() + new_names);
@@ -288,11 +397,129 @@ void RecoverFinalizers(const CompletionPlan& plan, const TreeFlow& flow,
     tree.expressions.push_back({std::move(value), origin});
     return id;
   };
+  const auto completion_symbol = [&](ScopeId owner) {
+    std::u16string name;
+    do {
+      name = u"$completion";
+      const auto digits = std::to_string(suffix++);
+      name.append(digits.begin(), digits.end());
+      budget.Step();
+    } while (std::binary_search(names.begin(), names.end(), name));
+    const NameId name_id{static_cast<std::uint32_t>(tree.names.size())};
+    const SymbolId flag{static_cast<std::uint32_t>(tree.symbols.size())};
+    budget.Admit(1, sizeof(TreeSymbol) + sizeof(std::u16string));
+    budget.Admit(name.size(), sizeof(char16_t));
+    tree.names.push_back(std::move(name));
+    tree.symbols.push_back({owner, name_id, BindingKind::kCompilerTemporary,
+        DeclarationKind::kLet, NameEvidence::kSynthesized, TemporaryReason::kPendingCompletion});
+    return flag;
+  };
+  const bool retained_edited = [&] {
+    if (retained_returns.empty()) return false;
+    // Until the inverse is checked together with the other completion edits,
+    // the provisional selected-finally syntax has one projection owner.
+    if (!plan.finalizers.empty() || !plan.yield_returns.empty()) return false;
+    const auto& ancestry = *retained_ancestry;
+    std::vector<const RetainedReturnSite*> sites;
+    budget.Admit(retained_returns.size(), sizeof(sites[0]));
+    sites.reserve(retained_returns.size());
+    for (const auto& site : retained_returns) {
+      budget.Step();
+      if (!site.wrapper || site.close.index == site.end) return false;
+      const auto& children = before[site.close.block.value];
+      for (const auto id : std::span(children).subspan(site.close.index, site.end - site.close.index)) {
+        budget.Step();
+        // Existing source bindings retain their original lexical declarations.
+        if (std::holds_alternative<DeclarationStmt>(tree.statements[id.value].statement)) return false;
+      }
+      sites.push_back(&site);
+    }
+    std::sort(sites.begin(), sites.end(), [&](const auto* a, const auto* b) {
+      budget.Step();
+      if (a->wrapper != b->wrapper) return ancestry.Before(*a->wrapper) < ancestry.Before(*b->wrapper);
+      return ancestry.Before(a->terminal) < ancestry.Before(b->terminal);
+    });
+    std::vector<SequenceEdit> edits;
+    budget.Admit(sites.size(), sizeof(SequenceEdit));
+    edits.reserve(sites.size());
+    StmtId previous;
+    for (std::size_t first = 0; first < sites.size();) {
+      const auto wrapper = *sites[first]->wrapper;
+      Require(first == 0 || !ancestry.Contains(previous, wrapper));
+      previous = wrapper;
+      const auto location = *positions[wrapper.value];
+      const auto origin = tree.statements[wrapper.value].origin;
+      const auto enclosure = block(scope(location.block), origin, {});
+      const auto body = block(scope(enclosure), origin, {wrapper});
+      const auto finalizer = block(scope(enclosure), origin, {});
+      Reparent(tree, wrapper, scope(body));
+      const auto flag = completion_symbol(scope(enclosure));
+      FinalizerComposition composition{*sites[first]->region, enclosure};
+      const auto literal = [&](std::int32_t value) { return expression(TreeLiteral{IntegerLiteral{value}}, origin); };
+      const auto assign = [&](std::int32_t value) {
+        return statement(ExpressionStmt{expression(AssignmentExpr{SymbolTarget{flag}, literal(value)}, origin)}, origin);
+      };
+      auto end = first;
+      while (end != sites.size() && sites[end]->wrapper == wrapper) {
+        budget.Step();
+        Require(end - first < static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max()));
+        const auto selector = static_cast<std::int32_t>(end - first + 1);
+        const auto& site = *sites[end++];
+        Require(site.region == composition.region);
+        budget.Admit(1, sizeof(FinalizerComposition::RetainedReturn));
+        composition.retained_returns.push_back({site.terminal_operation, site.terminal});
+        const auto& sequence = before[site.close.block.value];
+        budget.Admit(site.end - site.close.index, sizeof(StmtId));
+        const auto cleanup = block(scope(finalizer), origin,
+            {sequence.begin() + site.close.index, sequence.begin() + site.end});
+        for (const auto id : lists[cleanup.value]) {
+          budget.Step(); Reparent(tree, id, scope(cleanup));
+        }
+        const auto condition = expression(BinaryExpr{analysis::BinaryOperator::kStrictEqual,
+            expression(SymbolExpr{flag}, origin), literal(selector)}, origin);
+        const auto arm = statement(IfStmt{condition, cleanup, {}}, origin);
+        budget.Admit(1, sizeof(StmtId));
+        lists[finalizer.value].push_back(arm);
+        budget.Admit(1, sizeof(StmtId));
+        edits.push_back({site.close.block, site.close.index, site.end, {assign(selector)}});
+      }
+      std::vector<StmtId> pending{wrapper};
+      budget.Admit(1, sizeof(StmtId));
+      while (!pending.empty()) {
+        budget.Step(); const auto id = pending.back(); pending.pop_back();
+        const auto& syntax = tree.statements[id.value].statement;
+        if (const auto* nested = std::get_if<TryStmt>(&syntax); nested && nested->handler) {
+          const auto caught = nested->handler->body;
+          budget.Admit(1, sizeof(SequenceEdit) + sizeof(StmtId));
+          edits.push_back({caught, 0, 0, {assign(0)}});
+        }
+        // Inserting resets must not change which old source subtrees we visit.
+        const auto& original = tree.statements[id.value].statement;
+        for (std::size_t i = 0;; ++i) {
+          const auto child = StatementChild(original, i,
+              [&](const BlockStmt&) { return std::span<const StmtId>(before[id.value]); });
+          if (!child) break;
+          budget.Step(); budget.Admit(1, sizeof(StmtId)); pending.push_back(*child);
+        }
+      }
+      const auto outer = statement(TryStmt{body, {}, finalizer}, origin);
+      const TreeOriginId binding{static_cast<std::uint32_t>(tree.origins.size())};
+      budget.Admit(1, sizeof(TreeOrigin)); tree.origins.push_back(BindingOrigin{flag});
+      lists[enclosure.value] = {statement(DeclarationStmt{flag, literal(0)}, binding), outer};
+      lists[location.block.value][location.index] = enclosure;
+      budget.Admit(1, sizeof(FinalizerComposition));
+      tree.finalizers.push_back(std::move(composition));
+      first = end;
+    }
+    EditSequences(lists, edits, budget);
+    return true;
+  }();
   // Paired and shared shapes have different source sequences. Finish paired
   // edits first; shared edits then use fresh positions and batch sibling spans.
   std::vector<SequenceEdit> shared_edits;
   std::vector<std::optional<Position>> shared_positions;
   for (const bool shared_pass : {false, true}) {
+    if (plan.finalizers.empty()) break;
     if (shared_pass) shared_positions = Positions(lists, budget);
     for (const auto& region : plan.finalizers) {
       if (region.shared_guard.has_value() != shared_pass) continue;
@@ -430,22 +657,7 @@ void RecoverFinalizers(const CompletionPlan& plan, const TreeFlow& flow,
           block(scope(finalizer), origin, exceptional);
       tree.scopes[scope(inner.body).value].parent = scope(body);
       tree.scopes[scope(handler).value].parent = scope(body);
-      std::u16string name;
-      do {
-        name = u"$completion";
-        const auto digits = std::to_string(suffix++);
-        name.append(digits.begin(), digits.end());
-        budget.Step();
-      } while (std::binary_search(names.begin(), names.end(), name));
-      const NameId name_id{static_cast<std::uint32_t>(tree.names.size())};
-      const SymbolId flag{static_cast<std::uint32_t>(tree.symbols.size())};
-      budget.Admit(1, sizeof(TreeSymbol) + sizeof(std::u16string));
-      budget.Admit(name.size(), sizeof(char16_t));
-      tree.names.push_back(std::move(name));
-      tree.symbols.push_back({scope(enclosure), name_id,
-                              BindingKind::kCompilerTemporary,
-                              DeclarationKind::kLet, NameEvidence::kSynthesized,
-                              TemporaryReason::kPendingCompletion});
+      const auto flag = completion_symbol(scope(enclosure));
       const auto reset = expression(TreeLiteral{BooleanLiteral{false}}, origin);
       const auto set = expression(TreeLiteral{BooleanLiteral{true}}, origin);
       const auto assign =
@@ -476,8 +688,12 @@ void RecoverFinalizers(const CompletionPlan& plan, const TreeFlow& flow,
     }
   }
   EditSequences(lists, shared_edits, budget);
-  const auto yield_positions = Positions(lists, budget);
-  const StatementAncestry yield_ancestry(tree, lists, budget);
+  std::vector<std::optional<Position>> yield_positions;
+  std::optional<StatementAncestry> yield_ancestry;
+  if (!plan.yield_returns.empty()) {
+    yield_positions = Positions(lists, budget);
+    yield_ancestry.emplace(tree, lists, budget);
+  }
   std::vector<SequenceEdit> yield_edits;
   for (const auto& route : plan.yield_returns) {
     budget.Step();
@@ -509,7 +725,7 @@ void RecoverFinalizers(const CompletionPlan& plan, const TreeFlow& flow,
     std::vector<StmtId> cleanup;
     std::uint32_t cleanup_first = 0;
     if (return_arm && !lists[return_arm->value].empty()) {
-      if (completion) Require(yield_ancestry.Contains(*return_arm, *completion));
+      if (completion) Require(yield_ancestry->Contains(*return_arm, *completion));
       cleanup_arm = return_arm;
       auto& arm = lists[return_arm->value];
       cleanup = std::move(arm); arm = completion ? std::vector<StmtId>{*completion} : std::vector<StmtId>{};
@@ -524,8 +740,8 @@ void RecoverFinalizers(const CompletionPlan& plan, const TreeFlow& flow,
       // their preceding effects. The inverse projection restores every root.
       const Position end{guard_location.block, static_cast<std::uint32_t>(lists[guard_location.block.value].size())};
       Require(end.index > guard_location.index);
-      if (completion) Require(yield_ancestry.Contains(end.block, *completion) &&
-          (!next_arm || !yield_ancestry.Contains(*next_arm, *completion)));
+      if (completion) Require(yield_ancestry->Contains(end.block, *completion) &&
+          (!next_arm || !yield_ancestry->Contains(*next_arm, *completion)));
       const auto& following = lists[end.block.value];
       cleanup_first = guard_location.index + 1;
       cleanup.assign(following.begin() + cleanup_first, following.end());
@@ -595,7 +811,7 @@ void RecoverFinalizers(const CompletionPlan& plan, const TreeFlow& flow,
     tree.yield_returns.push_back({route.yield, enclosure, *branch, completion, placement, completion_block, preserving_exit, cleanup_arm});
   }
   EditSequences(lists, yield_edits, budget);
-  if (tree.finalizers.empty() && tree.yield_returns.empty()) return;
+  if (!retained_edited && tree.finalizers.empty() && tree.yield_returns.empty()) return;
   const auto after = Positions(lists, budget);
   for (auto& anchor : tree.anchors) {
     budget.Step();
@@ -663,12 +879,136 @@ CompletionTreeView::CompletionTreeView(const FunctionTree& tree,
             std::get<BooleanLiteral>(*literal).value == value &&
             tree.expressions[id.value].origin == origin);
   };
+  std::vector<SequenceEdit> retained_edits;
+  std::vector<const CompletionPlan::RetainedReturn*> retained_routes;
+  if (std::ranges::any_of(tree.finalizers, [](const auto& region) { return !region.retained_returns.empty(); })) {
+    budget.Array(retained_routes, plan.retained_returns.size());
+    for (std::size_t i = 0; i < retained_routes.size(); ++i) {
+      budget.Step(); retained_routes[i] = &plan.retained_returns[i];
+    }
+    std::sort(retained_routes.begin(), retained_routes.end(), [&](const auto* a, const auto* b) {
+      budget.Step(); return a->terminal < b->terminal;
+    });
+    budget.Array(retained_, retained_routes.size());
+  }
+  const auto restore_retained = [&](const FinalizerComposition& recovered) {
+    const auto enclosure = recovered.enclosure;
+    Require(enclosure.value < positions.size() && positions[enclosure.value] && lists[enclosure.value].size() == 2);
+    const auto declaration_id = lists[enclosure.value].front();
+    const auto outer_id = lists[enclosure.value].back();
+    const auto* declaration = std::get_if<DeclarationStmt>(&tree.statements[declaration_id.value].statement);
+    const auto* outer = std::get_if<TryStmt>(&tree.statements[outer_id.value].statement);
+    Require(declaration && declaration->initializer && outer && !outer->handler && outer->finalizer &&
+        lists[outer->body.value].size() == 1);
+    const auto flag = declaration->symbol;
+    const auto& symbol = tree.symbols[flag.value];
+    Require(symbol.scope == block(enclosure).scope && symbol.kind == BindingKind::kCompilerTemporary &&
+        symbol.declaration == DeclarationKind::kLet && symbol.temporary == TemporaryReason::kPendingCompletion);
+    const auto original = lists[outer->body.value].front();
+    const auto* inner = std::get_if<TryStmt>(&tree.statements[original.value].statement);
+    const auto* try_origin = std::get_if<TryOrigin>(&tree.origins[tree.statements[original.value].origin.value]);
+    Require(inner && inner->handler && !inner->finalizer && try_origin && try_origin->region == recovered.region);
+    const auto literal = [&](ExprId id, std::int32_t expected) {
+      const auto* value = std::get_if<TreeLiteral>(&tree.expressions[id.value].expression);
+      const auto* scalar = value ? std::get_if<IntegerLiteral>(value) : nullptr;
+      Require(scalar && scalar->value == expected);
+      budget.Admit(1, sizeof(ExprId)); expressions_.push_back(id);
+    };
+    const auto assignment = [&](StmtId id, std::int32_t expected) {
+      const auto* expression = std::get_if<ExpressionStmt>(&tree.statements[id.value].statement);
+      Require(expression != nullptr);
+      const auto* assign = std::get_if<AssignmentExpr>(&tree.expressions[expression->expression.value].expression);
+      const auto* target = assign ? std::get_if<SymbolTarget>(&assign->target) : nullptr;
+      Require(target && target->symbol == flag);
+      budget.Admit(1, sizeof(ExprId)); expressions_.push_back(expression->expression);
+      literal(assign->value, expected);
+    };
+    literal(*declaration->initializer, 0);
+    symbols_.push_back(flag);
+    const auto& cleanup_tests = lists[outer->finalizer->value];
+    Require(cleanup_tests.size() == recovered.retained_returns.size());
+    for (std::size_t i = 0; i < cleanup_tests.size(); ++i) {
+      budget.Step();
+      const auto& receipt = recovered.retained_returns[i];
+      Require(i < static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max()));
+      const auto selector = static_cast<std::int32_t>(i + 1);
+      const auto found = std::lower_bound(retained_routes.begin(), retained_routes.end(), receipt.terminal,
+          [&](const auto* candidate, auto value) { budget.Step(); return candidate->terminal < value; });
+      Require(found != retained_routes.end() && (*found)->terminal == receipt.terminal && (*found)->finalizer &&
+          plan.retained_handlers[*(*found)->finalizer].region == recovered.region);
+      auto& bound = retained_[found - retained_routes.begin()];
+      Require(!bound.plan && receipt.statement.value < positions.size() && positions[receipt.statement.value] &&
+          std::holds_alternative<ReturnStmt>(tree.statements[receipt.statement.value].statement) &&
+          LeafCompletion(tree, receipt.statement));
+      const auto* test = std::get_if<IfStmt>(&tree.statements[cleanup_tests[i].value].statement);
+      Require(test && !test->alternate);
+      const auto* compared = std::get_if<BinaryExpr>(&tree.expressions[test->condition.value].expression);
+      Require(compared && compared->operation == analysis::BinaryOperator::kStrictEqual);
+      const auto* read = std::get_if<SymbolExpr>(&tree.expressions[compared->left.value].expression);
+      Require(read && read->symbol == flag);
+      budget.Admit(2, sizeof(ExprId)); expressions_.push_back(test->condition); expressions_.push_back(compared->left);
+      literal(compared->right, selector);
+      const auto placement = *positions[receipt.statement.value];
+      Require(placement.index > 0);
+      assignment(before[placement.block.value][placement.index - 1], selector);
+      budget.Admit(1, sizeof(SequenceEdit));
+      retained_edits.push_back({placement.block, placement.index - 1, placement.index, std::move(lists[test->consequent.value])});
+      bound = {*found, recovered.region, original, outer_id, receipt.statement, cleanup_tests[i], test->consequent};
+    }
+    std::vector<StmtId> pending{original};
+    budget.Admit(1, sizeof(StmtId));
+    while (!pending.empty()) {
+      budget.Step(); const auto id = pending.back(); pending.pop_back();
+      const auto& syntax = tree.statements[id.value].statement;
+      if (const auto* nested = std::get_if<TryStmt>(&syntax); nested && nested->handler) {
+        const auto caught = nested->handler->body;
+        Require(!before[caught.value].empty());
+        assignment(before[caught.value].front(), 0);
+        budget.Admit(1, sizeof(SequenceEdit)); retained_edits.push_back({caught, 0, 1, {}});
+      }
+      for (std::size_t i = 0;; ++i) {
+        const auto child = StatementChild(syntax, i,
+            [&](const BlockStmt&) { return std::span<const StmtId>(before[id.value]); });
+        if (!child) break;
+        budget.Step(); budget.Admit(1, sizeof(StmtId)); pending.push_back(*child);
+      }
+    }
+    const auto location = *positions[enclosure.value];
+    lists[location.block.value][location.index] = original;
+    parents_[original.value] = block(outer->body).scope;
+    lists[enclosure.value].clear();
+    lists[outer->body.value].clear();
+    lists[outer->finalizer->value].clear();
+  };
+  for (const auto& recovered : tree.finalizers) {
+    budget.Step();
+    if (!recovered.retained_returns.empty()) restore_retained(recovered);
+  }
+  EditSequences(lists, retained_edits, budget);
+  std::size_t retained_effects = 0;
+  for (const auto& route : retained_) {
+    budget.Step(); Require(route.plan != nullptr);
+    retained_effects += route.plan->cleanup.size();
+  }
+  budget.Admit(retained_effects, sizeof(RetainedEffectScope));
+  retained_effects_.reserve(retained_effects);
+  for (const auto& route : retained_) {
+    budget.Step();
+    const auto cleanup_scope = block(route.cleanup).scope;
+    for (const auto operation : route.plan->cleanup) {
+      budget.Step(); retained_effects_.push_back({operation, cleanup_scope, route.plan->protection});
+    }
+  }
+  std::sort(retained_effects_.begin(), retained_effects_.end(), [&](const auto& a, const auto& b) {
+    budget.Step(); return a.operation < b.operation;
+  });
   std::vector<SequenceEdit> shared_edits;
   std::vector<std::optional<Position>> shared_positions;
   for (const bool shared_pass : {false, true}) {
     if (shared_pass) shared_positions = Positions(lists, budget);
     for (const auto& recovered : tree.finalizers) {
       budget.Step();
+      if (!recovered.retained_returns.empty()) continue;
       Require(recovered.region.value < regions.size() &&
               regions[recovered.region.value]);
       const auto* region = regions[recovered.region.value];
@@ -985,7 +1325,52 @@ const AnchorPosition& CompletionTreeView::Anchor(AnchorId id) const {
 ScopeId CompletionTreeView::TryParent(StmtId id, ScopeId parent) const {
   return parents_.empty() ? parent : parents_[id.value].value_or(parent);
 }
-void CompletionTreeView::Finish(TreeFlow& flow, TreeCheckBudget& budget) const {
+bool CompletionTreeView::RetainedProtection(analysis::OpId operation, ScopeId scope,
+    std::optional<analysis::CatchScope> expected, TreeCheckBudget& budget) const {
+  if (retained_effects_.empty() || !expected) return false;
+  const auto found = std::lower_bound(retained_effects_.begin(), retained_effects_.end(), operation,
+      [&](const auto& effect, analysis::OpId value) { budget.Step(); return effect.operation < value; });
+  if (found == retained_effects_.end() || found->operation != operation || found->source != scope ||
+      found->protection != *expected) return false;
+  const auto after = std::next(found);
+  return after == retained_effects_.end() || after->operation != operation;
+}
+void CompletionTreeView::Finish(const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
+    const ForOfEmissionView* iteration, TreeFlow& flow, TreeCheckBudget& budget) const {
+  if (!retained_.empty()) {
+    Require(iteration && flow.for_of && retained_.size() == flow.for_of->retained_close_sites.size());
+    auto& source = flow.for_of->retained_close_sites;
+    std::sort(source.begin(), source.end(), [&](const auto& a, const auto& b) {
+      budget.Step(); return a.close < b.close;
+    });
+    auto& returns = flow.for_of->retained_returns;
+    budget.Array(returns, retained_.size());
+    for (std::size_t i = 0; i < retained_.size(); ++i) {
+      budget.Step(); const auto& route = retained_[i];
+      Require(flow.statements[route.plan->terminal.value] == route.terminal && flow.tries[route.owner.value] == route.original);
+      const auto close = route.plan->close;
+      const auto site = std::lower_bound(source.begin(), source.end(), close,
+          [&](const auto& a, ControlId b) { budget.Step(); return a.close < b; });
+      Require(site != source.end() && site->close == close && !flow.for_of->closes[close.value]);
+      const auto* native = iteration->closes[close.value];
+      const auto expression = flow.expressions[route.plan->terminal.value];
+      Require(native && expression && AvailableRetainedPayload(graph, evaluation, flow, tree_,
+          route.plan->payload, *expression, native->edge));
+      const auto& origin = Block(site->boundary.block);
+      const auto& cleanup = std::get<BlockStmt>(tree_.statements[route.cleanup.value].statement);
+      Require(site->boundary.index < origin.child_count && cleanup.child_count < origin.child_count - site->boundary.index);
+      for (std::uint32_t j = 0; j < cleanup.child_count; ++j) {
+        budget.Step();
+        Require(Child(origin.first_child + site->boundary.index + j) == tree_.children[cleanup.first_child + j]);
+      }
+      Require(Child(origin.first_child + site->boundary.index + cleanup.child_count) == route.terminal);
+      flow.for_of->closes[close.value] = route.terminal;
+      returns[i] = {close, route.wrapper, route.terminal, route.guard, route.cleanup, route.plan->terminal};
+    }
+    std::sort(returns.begin(), returns.end(), [&](const auto& a, const auto& b) {
+      budget.Step(); return a.close < b.close;
+    });
+  }
   for (const auto& route : yield_routes_) {
     budget.Step();
     Require(flow.statements[route.plan.yield.value] == route.yielded &&

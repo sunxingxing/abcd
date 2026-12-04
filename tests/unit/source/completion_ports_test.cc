@@ -1,4 +1,5 @@
 #include "../../../src/source/completion_ports.h"
+#include "../../../src/source/completion_plan.h"
 #include "../../../src/source/for_of_evaluation.h"
 #include "../../../src/source/phased_body.h"
 #include "../../../src/source/phased_function_file.h"
@@ -82,6 +83,50 @@ int main(int argc, char** argv) {
       const PhasedModuleBinding binding{*file, header, index, context, {}};
       return read(owner, binding);
     };
+    if (mode == "retained-return" || mode == "replacement-return" || mode == "unproved-retained-return") {
+      const auto function = read_in_context([&](const FunctionContext& owner, const PhasedModuleBinding& binding) {
+        return Take<FilePhasedFunction>(FilePhasedFunction::Read(*file, header, index, owner, {}, &binding,
+            InputCaptureMode::kConditional));
+      });
+      const auto& phased = function.Phases();
+      const auto view = phased.ForOfInput();
+      Check(view.has_value());
+      const auto& graph = phased.Graph();
+      const auto evaluation = Take<EvaluationPlan>(BuildPhasedEvaluationPlan(graph, {}, IncomingCells::kConditional,
+          {}, {}, {}, {}, ClosureWrites::kUnknown, {}, {}, &*view));
+      const auto plan = Take<CompletionPlan>(BuildCompletionPlan(graph, view->regions, view->control, evaluation));
+      if (mode == "replacement-return") {
+        Check(plan.retained_returns.empty());
+      } else if (mode == "unproved-retained-return") {
+        // The successful early return has a physical path. The same cleanup
+        // also has a live Break continuation, so it lacks a proven handler arm.
+        Check(plan.retained_returns.size() == 1 && !plan.retained_returns.front().finalizer);
+        Check(plan.retained_handlers.empty());
+      } else {
+        Check(plan.retained_returns.size() == 2);
+        for (const auto& route : plan.retained_returns) {
+          const auto& close = std::get<ProtocolCloseUnit>(view->control.units[route.close.value]);
+          Check(close.continuation == CloseContinuationPlacement::kRequiresFinalizer &&
+              close.pending.kind == PendingCompletionKind::kBreak &&
+              std::holds_alternative<ValueReturn>(graph.ops[route.terminal.value].operation));
+          Check(!route.cleanup.empty());
+        }
+        auto changed = view->control;
+        const auto& route = plan.retained_returns.front();
+        auto& close = std::get<ProtocolCloseUnit>(changed.units[route.close.value]);
+        const auto witness = close.first_port;
+        Check(witness < changed.protocol_ports.size());
+        for (auto port = witness; port < witness + close.port_count; ++port)
+          if (changed.protocol_ports[port].pending.kind == PendingCompletionKind::kBreak) {
+            changed.protocol_ports[port].pending.target = CompletionCaller{};
+            break;
+          }
+        const auto mutated = Take<CompletionPlan>(BuildCompletionPlan(graph, view->regions, changed, evaluation));
+        Check(mutated.retained_returns.size() == 1 && mutated.retained_returns.front().close != route.close);
+      }
+      ++count;
+      continue;
+    }
     if (mode == "closed-return") {
       // Async methods must use the same normalized input as production.
       const auto function = read_in_context([&](const FunctionContext& owner, const PhasedModuleBinding& binding) {

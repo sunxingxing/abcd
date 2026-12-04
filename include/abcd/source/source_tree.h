@@ -509,6 +509,10 @@ struct SignaturePlacement {
 struct FinalizerComposition {
   analysis::TryId region;
   StmtId enclosure;
+  struct RetainedReturn { analysis::OpId terminal; StmtId statement; };
+  // Selector order of independently checked original close continuations.
+  // Empty for ordinary paired cleanup and shared rethrow compositions.
+  std::vector<RetainedReturn> retained_returns;
 };
 enum class YieldCleanupPlacement : std::uint8_t { kBranchArm, kFollowing };
 struct YieldReturnComposition {

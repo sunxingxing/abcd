@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -54,7 +55,7 @@ class CompletionPorts(unittest.TestCase):
     record=manifest_out['records'][-1]
     if 'refusal' in fixture:
      self.assertEqual(record['source_status'],3,record)
-     self.assertIn(fixture['refusal'],record['source_failure']['causes'])
+     self.assertIn(fixture['refusal'],record['source_failure']['causes'],fixture['path'])
      self.assertNotIn('source',record)
      continue
     self.assertEqual(record['source_status'],0,record)
@@ -62,6 +63,10 @@ class CompletionPorts(unittest.TestCase):
     text=emitted.read_text()
     self.assertNotRegex(text, r'\.\s*return\s*\(')
     self.assertIn(' of ', text)
+    if fixture.get('ark_qualified_cleanup'):
+     self.assertEqual(record['source_language'], 'arkts')
+     self.assert_qualified_cleanup(text)
+     continue
     executable = emitted
     if fixture.get('ark_recompile'):
      self.assertEqual(record['source_language'], 'arkts')
@@ -91,6 +96,18 @@ class CompletionPorts(unittest.TestCase):
    sample=os.environ.get('ABCD_COMPLETION_PORTS_CORPUS_SAMPLE')
    if sample:
     self.check_prior_closed_continuation(Path(sample),Path(temporary)/'closed-continuation')
+
+ def assert_qualified_cleanup(self,text):
+  # Ark inlines iterator close inside the protected return. A Node comparison
+  # would exercise different close-error and finally priorities. Here pin the
+  # default, reset and two published arms. The SDK runtime oracle checks behavior.
+  selector=re.search(r'let (\$completion\d+) = 0;',text)
+  self.assertIsNotNone(selector)
+  flag=re.escape(selector[1])
+  self.assertRegex(text,rf'catch \([^\n]+\) \{{\s*{flag} = 0;')
+  for choice in [1,2]:
+   self.assertRegex(text,rf'{flag} = {choice};\s*return ')
+   self.assertRegex(text,rf'if \({flag} === {choice}\)')
 
  def check_prior_closed_continuation(self,abc,out):
   self.assertEqual(sha(abc),'d35051cb52ddd6770c297fb8c3ee67666fe08a178a3c5a51576fc7cef41fa097')

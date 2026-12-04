@@ -2002,6 +2002,11 @@ class TreePrinter {
     }
   }
   void Run(BeginFunction start) {
+    // A qualified cleanup is emitted with Ark's inline iterator-close and
+    // finally semantics. ECMAScript may route a cleanup failure differently.
+    if (const auto* original = Original(); original && original->iterations &&
+        !original->iterations->retained_returns.empty())
+      Result().arkts = true;
     if (static_fields_ && family_ && family_->parents[current_] &&
         family_->parents[current_]->function == family_->root) {
       const auto child = current_;
@@ -3413,7 +3418,7 @@ class TreePrinter {
   void StatementNode(ForOfStmt node, Statement at) {
     if (node.binding != ForOfBinding::kAssignment) throw Error::kUnsupportedContext;
     if (node.lowering == ForOfLowering::kArkInlineClose) Result().arkts = true;
-    if (node.label) { Label(*node.label); Append(": "); }
+    if (node.label && !Variables().readable.omit_labels[at.id.value]) { Label(*node.label); Append(": "); }
     Append(node.mode == analysis::IteratorMode::kAsync ? "for await (" : "for (");
     // ECMA-262 ForInOfStatement forbids the unparenthesized identifier async
     // as the LHS of synchronous for-of. This is a spelling/grammar boundary.
@@ -3659,7 +3664,10 @@ class TreePrinter {
     Append(";");
   }
   void StatementNode(BreakStmt node, Statement at) { Transfer("break", Variables().readable.plain_breaks[at.id.value] ? std::nullopt : node.label); }
-  void StatementNode(ContinueStmt node, Statement) { Transfer("continue", node.label); }
+  void StatementNode(ContinueStmt node, Statement at) {
+    if (Variables().readable.plain_breaks[at.id.value]) Transfer("break", std::nullopt);
+    else Transfer("continue", node.label);
+  }
   void StatementNode(DebuggerStmt, Statement) { Append("debugger;"); }
   void StatementNode(UnrecoveredStmt node, Statement) {
     const auto& issue = Tree().recovery_issues[node.issue.value];

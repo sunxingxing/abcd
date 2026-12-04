@@ -528,6 +528,7 @@ class TreeBuilder {
     ReleaseStorage(drafts_, links_, tasks_, decision_path_, decision_roots_);
     LabelTree();
     if (class_input_) {
+      Require(!iteration_ || !iteration_->retained_close_count, Error::kControl);
       return {std::move(tree_),
               budget_.bytes - bytes_,
               budget_.work - work_,
@@ -536,17 +537,17 @@ class TreeBuilder {
               std::move(forest_.operations)};
     }
     ReleaseAssemblyStorage();
+    if (iteration_ && iteration_->retained_close_count) {
+      if (RecoverCompletions()) {
+        CheckIterationRecovery();
+        return FinishFunction();
+      }
+      // Physical continuations still need an independently recovered source action.
+      Fail(Error::kControl, CompletionError::kRetainedContinuation, TreeObligation::kCompletion);
+    }
     if(iteration_ && purpose_==TreeBuildPurpose::kFunction) {
       CheckSemantics();
-      WitnessScope witness(*this,TreeObligation::kForOfRecovery,At(evaluation_.for_of->identity.loops.front().acquisition));
-      auto verified=VerifyInitialForOfRecovery(tree_,*flow_->original,{bytes_,work_});
-      if(const auto* error=std::get_if<TreeStructureError>(&verified)) {
-        if(*error==TreeStructureError::kResourceLimit)throw Error::kResourceLimit;
-        if(*error==TreeStructureError::kWorkLimit)throw Error::kWorkLimit;
-        Fail(Error::kSemantics,*error,TreeObligation::kForOfRecovery);
-      }
-      // Initial recovery checks its own peak and retains no projection graph.
-      Step(std::get<TreeStorage>(verified).work);
+      CheckIterationRecovery();
       return FinishFunction();
     }
     if(iteration_) {
@@ -596,14 +597,14 @@ class TreeBuilder {
   }
 
  private:
-  TreeAssemblyFacts AssemblyFacts(bool transfer_protocols = false) {
+  TreeAssemblyFacts AssemblyFacts(bool transfer_protocols = false, const CompletionPlan* completions = nullptr) {
     auto* iteration = transfer_protocols && iteration_ ? &*iteration_ : nullptr;
     auto* enumeration = transfer_protocols && enumeration_ ? &*enumeration_ : nullptr;
     // The verifier admits the existing reservations before its own checks.
     // Transfer them once assembly has finished using the exact same views.
     if (iteration) bytes_ += iteration->allocated_bytes;
     if (enumeration) bytes_ += enumeration->RetainedBytes();
-    return TreeAssemblyFacts{graph_, control_, evaluation_, exceptions_, logicals_, iteration, enumeration};
+    return TreeAssemblyFacts{graph_, control_, evaluation_, exceptions_, logicals_, iteration, enumeration, completions};
   }
   void CompactTreeStorage() {
     // After the last structural edit, references use stable IDs. Recover
@@ -696,9 +697,9 @@ class TreeBuilder {
     throw failure;
   }
   mutable TreeFailureEvidence witness_{TreeObligation::kPlacement, {}};
-  void RecoverCompletions() {
+  bool RecoverCompletions() {
     WitnessScope witness(*this, TreeObligation::kCompletion, {});
-    if (!exceptions_) return;
+    if (!exceptions_) return false;
     auto result = BuildCompletionPlan(graph_, exceptions_->regions, exceptions_->control,
         evaluation_, {bytes_, work_});
     if (const auto* error = std::get_if<CompletionError>(&result)) {
@@ -707,11 +708,14 @@ class TreeBuilder {
       Fail(Error::kControl, *error, TreeObligation::kCompletion);
     }
     const auto& plan = std::get<CompletionPlan>(result);
-    if (plan.finalizers.empty() && plan.yield_returns.empty()) return;
-    auto assembly = AssemblyFacts();
-    const auto checked = VerifyExceptionTreeFlow(graph_, *exceptions_, evaluation_, tree_,
+    if (plan.finalizers.empty() && plan.yield_returns.empty() && plan.retained_returns.empty()) return false;
+    const auto retained_plan = plan.RetainedReturnBytes();
+    Admit(retained_plan, 1);
+    auto assembly = AssemblyFacts(iteration_.has_value());
+    auto checked = VerifyExceptionTreeFlow(graph_, *exceptions_, evaluation_, tree_,
         {bytes_, work_}, TreeControlCheck::kReuseInBuild, nullptr, nullptr, nullptr, &assembly);
-    const auto* flow = std::get_if<TreeFlow>(&checked);
+    iteration_.reset();
+    auto* flow = std::get_if<TreeFlow>(&checked);
     if (!flow) {
       const auto error = std::get<TreeFlowError>(checked);
       if (error == TreeFlowError::kWorkLimit) throw Error::kWorkLimit;
@@ -720,15 +724,35 @@ class TreeBuilder {
     }
     Step(flow->work); Admit(flow->allocated_bytes, 1);
     TreeCheckBudget recovery({bytes_, work_});
-    try { RecoverFinalizers(plan, *flow, tree_, recovery);
+    try { RecoverFinalizers(graph_, evaluation_, plan, *flow, tree_, recovery);
     } catch (TreeFlowError error) { Fail(Error::kSemantics, error, TreeObligation::kFlow);
     } catch (TreeStructureError error) {
       throw error == TreeStructureError::kWorkLimit ? Error::kWorkLimit : Error::kResourceLimit;
     }
     Step(recovery.Work()); Admit(recovery.Bytes(), 1);
+    if (flow->for_of && !flow->for_of->retained_close_sites.empty()) {
+      // The AST edit leaves the graph, protocol plan and original edges in
+      // place. Lend the same checked iterator view to inverse verification.
+      const auto retained = flow->for_of->view.allocated_bytes;
+      Require(retained <= flow->allocated_bytes, Error::kControl);
+      const auto released = flow->allocated_bytes - retained;
+      iteration_.emplace(std::move(flow->for_of->view));
+      checked = TreeFlowError::kControl;  // Release the old flow before crediting it.
+      bytes_ += released;
+    }
     // Completion projection introduces block exits and can move existing loop
     // transfers. Reassign labels from actual syntax ancestry before verification.
     LabelTree();
+    const bool retained = std::ranges::any_of(tree_.finalizers,
+        [](const auto& finalizer) { return !finalizer.retained_returns.empty(); });
+    if (retained) {
+      CheckSemantics(&plan);
+      // This certificate is destroyed before the draft is handed off.
+      released_bytes_ -= retained_plan;
+    }
+    result = CompletionError::kInput;
+    bytes_ += retained_plan;
+    return retained;
   }
   void LabelTree() {
     const auto capacity = tree_.labels.capacity();
@@ -2995,12 +3019,24 @@ class TreeBuilder {
       }
     }
   }
-  void CheckSemantics() {
+  void CheckIterationRecovery() {
+    WitnessScope witness(*this,TreeObligation::kForOfRecovery,At(evaluation_.for_of->identity.loops.front().acquisition));
+    auto verified=VerifyInitialForOfRecovery(tree_,*flow_->original,{bytes_,work_});
+    if(const auto* error=std::get_if<TreeStructureError>(&verified)) {
+      if(*error==TreeStructureError::kResourceLimit)throw Error::kResourceLimit;
+      if(*error==TreeStructureError::kWorkLimit)throw Error::kWorkLimit;
+      Fail(Error::kSemantics,*error,TreeObligation::kForOfRecovery);
+    }
+    // Initial recovery checks its own peak and retains no projection graph.
+    Step(std::get<TreeStorage>(verified).work);
+  }
+
+  void CheckSemantics(const CompletionPlan* completions = nullptr) {
     WitnessScope witness(*this, TreeObligation::kSemantics, {});
     CompactTreeStorage();
     // Verification borrows the completed syntax. Only the flow contributes
     // to the remaining legacy accounting after assembly.
-    auto assembly = AssemblyFacts(true);
+    auto assembly = AssemblyFacts(true, completions);
     released_bytes_ = budget_.bytes - bytes_;
     TreeSemanticFailure semantic_failure;
     auto checked = exceptions_

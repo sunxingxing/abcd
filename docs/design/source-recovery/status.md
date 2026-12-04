@@ -5,6 +5,42 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态 ABC `3c6b0f57` · 保留迭代器关闭后的返回与清理（2026-12-04）
+
+- `1249225/CallRingToneDownload.ets` 完整发布，方法 `1250021/downloadResource`
+  原先停在原 PC 3433 的关闭续接。五条关闭成功边各自保留已求值的返回载荷，
+  按原顺序执行原 PC 4308、7405、12154、17374、20958 开始的清理。关闭
+  getter、调用、结果检查和清理的实际异常仍走原 Catch。保持原回抛与 Hole 守卫。
+  Catch 重入重置私有选择变量。源码标为 ArkTS，21,043 字节。
+- `CompletionPlan` 共用原图、分相 SSA 和限定完成端口。正常物理 Break
+  的实际清理、原始保护和返回绑定独立核对。候选改写和逆向检查借用同一份
+  完成计划和迭代器证据。源码保留退出限定条件。只有已经使用这份 ArkTS
+  清理证明的函数才把经证实的尾部跨层 continue 写成普通内环 break，原
+  迭代的 `next` 顺序与作用域保持。若标签另有真实引用则保留。
+- 原样真实输出用固定 SDK O0/O2 均成功回编，5,975 条位置范围有效。
+  普通内层 Catch、捕获的清理函数和普通内层 `while` 的实际发布源码，从
+  O0/O2 输入分别再用两档回编后，在 Ark Previewer 共 1,080 条观测与原
+  ABC 一致。比较了异常对象、getter、调用、关闭次数以及清理和 Catch
+  先后。真实应用的外部依赖与设备端行为未运行。
+- `post_close_inner_catch` 两档各证明一个物理 close 到原 Return，但缺少
+  可匹配的原清理处理器，保留 `kRetainedContinuation`。覆盖源 Return 的
+  return/throw 反例也保持拒绝。既有 `reanchored_close_cleanup` 和
+  `terminal_close_reentry` 两档保持 CrossEntry。尚未证明同一函数中普通
+  或共享 finally、yield RETURN 与限定清理混合的逆向映射，也未支持嵌套
+  限定清理 wrapper、作用域会变化的声明和其它 completion 的重写。
+- 实际 8 worker 整包对照 `160165653`。4,239 条中仅 1249225 变完整，
+  当前 4,168 完整、28 拒绝、1 部分、42 仅结构。20,982 份现有制品全部
+  逐字节一致，新增源码和两份位置表。整包峰值 RSS 为 491,454,464 字节，
+  低于原 492,306,432 字节。整包墙钟 31.876 → 35.111 秒。定向原方法
+  墙钟 414.6 毫秒，线程 CPU 406.2 毫秒。投影构图 +119、初始化求解
+  +117、关闭求解 +2、完成端口求解不变。前述增量全部归因于一个记录
+  进入原有恢复与发布路径，前后其它记录的计数相同。
+- [整包独立对照](../../../artifacts/decompile/main-qualified-close-final-review/review-1af139046.json) ·
+  [完整阶段归因](../../../artifacts/decompile/main-qualified-close-final-review/counts-1af139046.json) ·
+  [真实源码与 Ark 行为](../../../artifacts/decompile/worker-package37-qualified-close-exact/summary.json) ·
+  [关闭反例阶段证明](../../../artifacts/decompile/worker-package37-qualified-close-refusal-proof/proof.log) ·
+  [通用性复核](shape-restrictions-audit.md#qualified-retaining-cleanup-after-iterator-close-2026-12-04)。
+
 ## 仓内动态 ABC `46efcc39` · 复用逐边相等的异常快照（2026-12-04）
 
 - `1324847/OperationWorker.mjs` 完整发布。方法 `1325260` 原 PC 649

@@ -362,6 +362,11 @@ struct OriginalIterationBinding {
   TreeOriginId origin;
   std::optional<StmtId> exhaustion_scope;
 };
+struct OriginalRetainedCloseReturn {
+  ControlId close;
+  StmtId wrapper, statement, guard, cleanup;
+  analysis::OpId terminal;
+};
 struct OriginalIterations {
   std::shared_ptr<const SinglePassScopes> single_pass_facts;
   std::optional<IteratorContinuationFacts> continuation_facts;
@@ -381,6 +386,7 @@ struct OriginalIterations {
   std::vector<StmtId> statements;
   std::vector<std::optional<StmtId>> closes;
   std::vector<OriginalEnclosingBreak> enclosing_breaks;
+  std::vector<OriginalRetainedCloseReturn> retained_returns;
   std::vector<OriginalIterationInput> inputs;
   std::vector<OriginalEnumerationExit> exits;
 };

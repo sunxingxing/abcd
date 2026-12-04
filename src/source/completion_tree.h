@@ -17,7 +17,8 @@ namespace abcd::source {
 // Inline generator RETURN uses a yield-local flag: NEXT and caught THROW clear
 // it, while native RETURN executes its original cleanup under the original
 // surrounding protection. No pending RETURN payload is synthesized/read.
-void RecoverFinalizers(const CompletionPlan& plan, const TreeFlow& flow,
+void RecoverFinalizers(const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
+                       const CompletionPlan& plan, const TreeFlow& flow,
                        FunctionTree& tree, TreeCheckBudget& budget);
 
 // A sequence projection only: borrows expressions, symbols and statements from
@@ -33,7 +34,11 @@ class CompletionTreeView {
   StmtId Child(std::uint32_t index) const;
   const AnchorPosition& Anchor(AnchorId anchor) const;
   ScopeId TryParent(StmtId statement, ScopeId parent) const;
-  void Finish(TreeFlow& flow, TreeCheckBudget& budget) const;
+  // Relocation of this exact original effect into a selected cleanup block.
+  // The original-flow verifier still checks its actual exception target.
+  bool RetainedProtection(analysis::OpId, ScopeId, std::optional<analysis::CatchScope>, TreeCheckBudget&) const;
+  void Finish(const analysis::ValueProgram&, const EvaluationPlan&, const ForOfEmissionView*,
+      TreeFlow&, TreeCheckBudget&) const;
   const std::vector<SymbolId>& Symbols() const { return symbols_; }
 
  private:
@@ -56,6 +61,14 @@ class CompletionTreeView {
     StmtId original;
   };
   std::vector<SharedCorridor> shared_;
+  struct RetainedCorridor {
+    const CompletionPlan::RetainedReturn* plan;
+    analysis::TryId owner;
+    StmtId original, wrapper, terminal, guard, cleanup;
+  };
+  std::vector<RetainedCorridor> retained_;
+  struct RetainedEffectScope { analysis::OpId operation; ScopeId source; analysis::CatchScope protection; };
+  std::vector<RetainedEffectScope> retained_effects_;
   struct YieldCorridor {
     CompletionPlan::YieldReturn plan;
     StmtId yielded, branch;

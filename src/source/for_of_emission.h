@@ -43,6 +43,7 @@ struct ForOfEmissionClose {
   std::optional<LoopId> enclosing_break;
   // The qualified entry preserves a Return without executing this close.
   bool closed_return = false;
+  bool requires_finalizer = false;
   bool operator==(const ForOfEmissionClose&) const = default;
 };
 // Keep the original control IDs available to every consumer. Ordinary units
@@ -213,6 +214,7 @@ struct ForOfEmissionView {
   ForOfEmissionCloses closes;
   std::vector<ForOfClosePort> ports;
   std::vector<std::uint8_t> close_blocks;
+  std::size_t retained_close_count = 0;
   // Port indexed. CompletionPorts already supplies the qualified routes for
   // methods with multiple activation contexts.
   std::vector<std::optional<ForOfThrowRoute>> throw_routes;

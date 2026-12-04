@@ -72,3 +72,14 @@ Run `python3 tests/isa/completion_ports_test.py` and
 mutates certificate edges, payloads, contexts, guards, closed routes, coverage and
 budgets, and rebuilds equivalent register/copy/block variations. An unrelated
 multi-exit ordinary try remains refused.
+
+`retained_close_return.js` preserves two pending returns. A successful native
+close reaches the expanded cleanup, and the original Catch still owns failures
+from the getter, invocation and result check. Both optimization levels prove
+that each physical normal port reaches its own cleanup and return. Retargeting
+one physical port invalidates only that route. The source test checks ArkTS
+publication, selector initialization and reset, and the two corresponding
+cleanup arms. `replaced_close_return.js` exercises two overriding finalizers,
+one returning a new value and one throwing it. Neither can use the preserving
+return proof. The earlier `post_close_inner_catch.js` now reports an unproved
+retained continuation. `terminal_close_reentry.js` still stops at CrossEntry.
