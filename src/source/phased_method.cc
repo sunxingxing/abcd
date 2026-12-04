@@ -45,6 +45,12 @@ bool RequiresHomeObject(const analysis::SemanticOperation& operation) {
     if (const auto* read = std::get_if<PropertyRead>(&assignment->expression)) return read->lookup == PropertyLookup::kSuper;
   return false;
 }
+struct NumericExceptionPort {
+  analysis::ExceptionNodeId before;
+  analysis::ExceptionNodeId catch_phase;
+  std::uint8_t ordinal;
+  analysis::ExceptionEdge original;
+};
 }  // namespace
 bool IsOmittablePhasedControl(const PhasedControlFailure& failure) {
   const auto* region = std::get_if<ExceptionControlRegionFailure>(&failure.cause);
@@ -171,25 +177,37 @@ class PhaseBudget {
  private:
   analysis::SemanticBudget initial_, remaining_;
 };
+const analysis::UnaryExpression* NumericOperation(const analysis::SemanticInstruction& instruction) {
+  using namespace analysis;
+  const auto* assignment = std::get_if<ScalarAssignment>(&instruction.operation);
+  const auto* unary = assignment ? std::get_if<UnaryExpression>(&assignment->expression) : nullptr;
+  if (!unary || (unary->op != UnaryOperator::kToNumeric && unary->op != UnaryOperator::kIncrement &&
+      unary->op != UnaryOperator::kDecrement)) return nullptr;
+  return unary;
+}
+
 // Prove completion on the original phase graph. The value solver follows
 // register copies and all reachable phi inputs. It gets no language, capture
 // or pending-exception premises for this proof.
 bool RefineNamedTdz(analysis::ExceptionFlow& flow, const analysis::ExceptionSsa& ssa,
-    PhaseBudget& quota) {
+    PhaseBudget& quota, std::optional<analysis::ExceptionValueFlow>& retained) {
   using namespace analysis;
   auto budget = quota.Remaining();
   if (ssa.AllocatedBytes() > budget.bytes) throw Error::kResourceLimit;
   budget.bytes -= ssa.AllocatedBytes();
   IdfQuota work{budget.work};
-  const auto facts = PhaseResult<ExceptionValueFlow>(ExceptionValueFlow::Build(
+  auto facts = PhaseResult<ExceptionValueFlow>(ExceptionValueFlow::Build(
       flow, ssa, {}, work, {budget.bytes}), Error::kValues);
   quota.Step(work.Consumed());
   bool changed = false;
+  bool has_numeric_handlers = false;
   for (const auto& read : ssa.AllReads()) {
     quota.Step();
-    if (facts.Facts()[read.value.value] != ValueKinds::Hole()) continue;
     auto& before = flow.nodes[read.instruction.value];
     auto& instruction = flow.instructions[before.instruction.value];
+    if (!has_numeric_handlers && before.exception && before.exception->target && NumericOperation(instruction))
+      has_numeric_handlers = true;
+    if (facts.Facts()[read.value.value] != ValueKinds::Hole()) continue;
     const auto* operation = std::get_if<HoleGuard>(&instruction.operation);
     if (!AccumulatorGuard(operation)) continue;
     if (read.ordinal != 0 || before.phase != ExceptionPhase::kBefore ||
@@ -210,7 +228,116 @@ bool RefineNamedTdz(analysis::ExceptionFlow& flow, const analysis::ExceptionSsa&
     if (before.successor_count) before.successors[0] = before.successors[1];
     changed = true;
   }
+  if (!changed && has_numeric_handlers) {
+    quota.Admit(facts.AllocatedBytes());
+    retained.emplace(std::move(facts));
+  }
   return changed;
+}
+
+bool InertNumberInput(const analysis::UnaryExpression& unary, analysis::ValueKinds input) {
+  // The pinned numeric conversion preserves a Number. Number updates require
+  // an ordinary tagged arithmetic result and never enter BigInt allocation.
+  return unary.op == analysis::UnaryOperator::kToNumeric ? input.IsNumber() : input.IsNonNaNNumber();
+}
+
+bool NumericCatch(const analysis::ExceptionFlow& flow, const analysis::ExceptionNode& node,
+    abc::CodeOffset handler) {
+  using namespace analysis;
+  return node.phase == ExceptionPhase::kBefore && node.exception && node.exception->target &&
+      node.exception->target->handler_pc == handler &&
+      node.exception->completion == ExceptionalCompletion::kMayThrow &&
+      NumericOperation(flow.instructions[node.instruction.value]);
+}
+
+std::optional<analysis::ExceptionValueFlow> BuildUnboundExceptionValues(const analysis::ExceptionFlow& flow,
+    const analysis::ExceptionSsa& ssa, PhaseBudget& quota) {
+  using namespace analysis;
+  const auto scratch = quota.Remaining();
+  IdfQuota work{scratch.work};
+  auto solved = ExceptionValueFlow::Build(flow, ssa, {}, work, {scratch.bytes});
+  quota.Step(work.Consumed());
+  if (auto* values = std::get_if<ExceptionValueFlow>(&solved)) return std::move(*values);
+  return {};
+}
+
+std::vector<NumericExceptionPort> RefineNumericExceptions(analysis::ExceptionFlow& flow,
+    const analysis::ExceptionSsa& ssa, abc::CodeOffset handler, PhaseBudget& quota,
+    std::optional<analysis::ExceptionValueFlow>& retained) {
+  using namespace analysis;
+  const auto count = static_cast<std::size_t>(std::ranges::count_if(flow.nodes, [&](const auto& node) {
+    quota.Step();
+    return NumericCatch(flow, node, handler);
+  }));
+  if (!count) return {};
+  // These facts use the original phase arcs and no assumptions about captured
+  // values or exception payloads. A Number stays a Number on the backedge.
+  if (!retained) {
+    retained = BuildUnboundExceptionValues(flow, ssa, quota);
+    if (!retained) return {};
+    quota.Admit(retained->AllocatedBytes());
+  }
+  const auto values = retained->Facts();
+  std::vector<NumericExceptionPort> inactive;
+  quota.Admit(count, sizeof(NumericExceptionPort));
+  inactive.reserve(count);
+  quota.Admit(inactive.capacity() - count, sizeof(NumericExceptionPort));
+  for (std::uint32_t n = 0; n < flow.nodes.size(); ++n) {
+    quota.Step();
+    auto& node = flow.nodes[n];
+    if (!NumericCatch(flow, node, handler)) continue;
+    auto& instruction = flow.instructions[node.instruction.value];
+    const auto reads = ssa.Reads({n});
+    if (reads.size() != 1 || reads.front().ordinal ||
+        !InertNumberInput(*NumericOperation(instruction), values[reads.front().value.value])) continue;
+    const auto arcs = std::span(node.successors).first(node.successor_count);
+    const auto edge = std::ranges::find(arcs, ExceptionArcKind::kException, &ExceptionArc::kind);
+    if (node.successor_count != 2 || edge == arcs.end()) throw Error::kInput;
+    const auto ordinal = static_cast<std::uint8_t>(edge - arcs.begin());
+    const auto normal = arcs[1 - ordinal];
+    if (normal.kind != ExceptionArcKind::kNormal ||
+        flow.nodes[normal.target.value].phase != ExceptionPhase::kCommit ||
+        flow.nodes[normal.target.value].instruction != node.instruction ||
+        flow.nodes[edge->target.value].phase != ExceptionPhase::kCatch) throw Error::kInput;
+    inactive.push_back({{n}, edge->target, ordinal, *node.exception});
+    node.successors[0] = normal;
+    node.successor_count = 1;
+    node.exception.reset();
+    instruction.effects.normal = instruction.effects.before_throw = LanguageEffect::kNone;
+    instruction.effects.exceptional = ExceptionalCompletion::kImpossible;
+    std::get<ScalarAssignment>(instruction.operation).completion = CompletionEffect::kNormal;
+  }
+  if (inactive.empty()) {
+    quota.Release(inactive.capacity() * sizeof(NumericExceptionPort));
+    return {};
+  }
+  return inactive;
+}
+
+void VerifyNumericExceptions(const analysis::ExceptionFlow& flow, const analysis::ExceptionSsa& ssa,
+    const analysis::EnvironmentFlow& environments, const analysis::ExceptionValueFlow& values,
+    std::span<const NumericExceptionPort> inactive, PhaseBudget& quota) {
+  using namespace analysis;
+  for (const auto& port : inactive) {
+    quota.Step();
+    const auto& before = flow.nodes[port.before.value];
+    const auto& instruction = flow.instructions[before.instruction.value];
+    const auto& caught = flow.nodes[port.catch_phase.value];
+    const auto& handler = flow.instructions[caught.instruction.value];
+    const auto* unary = NumericOperation(instruction);
+    if (!unary || port.ordinal >= 2 || before.phase != ExceptionPhase::kBefore || before.exception ||
+        before.successor_count != 1 || before.successors[0].kind != ExceptionArcKind::kNormal ||
+        caught.phase != ExceptionPhase::kCatch || !port.original.target ||
+        port.original.target->handler_pc != handler.pc || port.original.before != instruction.pc ||
+        port.original.completion != ExceptionalCompletion::kMayThrow) throw Error::kInput;
+    const auto& commit = flow.nodes[before.successors[0].target.value];
+    if (commit.phase != ExceptionPhase::kCommit || commit.instruction != before.instruction ||
+        instruction.effects.exceptional != ExceptionalCompletion::kImpossible) throw Error::kInput;
+    if (!environments.Reachable(port.before.value)) continue;
+    const auto reads = ssa.Reads(port.before);
+    if (reads.size() != 1 || reads.front().ordinal ||
+        !InertNumberInput(*unary, values.Facts()[reads.front().value.value])) throw Error::kInput;
+  }
 }
 // Delegated analysis scratch is destroyed on return. Transfer only its live
 // result buffers into the owner ledger; peak_bytes includes exclusive scratch
@@ -763,206 +890,257 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
       lifted.instructions[i].origin = source_pcs[i];
     }
     quota.Step(lifted.work_units);
-    const auto build_ssa = [&] {
+    const auto build_ssa = [&](const ExceptionFlow& phases) {
       IdfQuota work{quota.Remaining().work};
-      auto result = PhaseResult<ExceptionSsa>(ExceptionSsa::Build(lifted, frame.registers,
+      auto result = PhaseResult<ExceptionSsa>(ExceptionSsa::Build(phases, frame.registers,
           work, {quota.Remaining().bytes}), Error::kSsa);
       quota.Step(work.Consumed());
       return result;
     };
-    std::optional<ExceptionSsa> ssa_value{build_ssa()};
-    if (hole_marker && named_guard && RefineNamedTdz(lifted, *ssa_value, quota)) {
+    std::optional<ExceptionSsa> ssa_value{build_ssa(lifted)};
+    std::optional<ExceptionValueFlow> original_values;
+    if (hole_marker && named_guard && RefineNamedTdz(lifted, *ssa_value, quota, original_values)) {
       ssa_value.reset();
-      ssa_value.emplace(build_ssa());
+      ssa_value.emplace(build_ssa(lifted));
     }
-    auto flow_owner = quota.Shared<const ExceptionFlow>(std::move(lifted));
-    const auto& flow = *flow_owner;
+    auto working_flow = quota.Shared<ExceptionFlow>(std::move(lifted));
+    const auto& flow = *working_flow;
+    const auto ssa_begin = quota.Bytes();
     quota.Admit(ssa_value->AllocatedBytes());
     auto ssa_owner = quota.Shared<const ExceptionSsa>(std::move(*ssa_value));
-    const auto& ssa = *ssa_owner;
+    const auto ssa_bytes = quota.Bytes() - ssa_begin;
+    constexpr std::uint64_t kLegacyEnvironmentVisitBound =
+        4 + 2 * std::numeric_limits<std::uint32_t>::digits;
+    const auto release_original_values = [&] {
+      if (original_values) {
+        quota.Release(original_values->AllocatedBytes());
+        original_values.reset();
+      }
+    };
     std::shared_ptr<const ConditionalFrameBinding> conditional_binding_join;
     std::shared_ptr<const PhasedOmissionRefusal> frame_omission_refusal;
-    std::shared_ptr<const EnvironmentDemand> unresolved_demand;
-    auto environment_result = AnalyzeExceptionEnvironments(flow,
-        {quota.Remaining().bytes}, entry_frames, unresolved_demand);
-    if (const auto* failed =
-            std::get_if<EnvironmentFlowFailure>(&environment_result)) {
-      PhasedFlowFailure failure{PhaseError(*failed, Error::kEnvironment),
-                                *failed, context.Target(), failed->offset,
-                                failed->offset};
-      const auto original = std::lower_bound(
-          flow.instructions.begin(), flow.instructions.end(), failed->offset,
-          [](const auto& i, auto pc) { return i.pc < pc; });
-      if (original != flow.instructions.end() && original->pc == failed->offset)
-        failure.pc = original->origin.value_or(failed->offset);
-      if (failed->kind != EnvironmentFlowError::kAmbiguousJoin) return failure;
-      // The failed legacy scratch is gone; retain only its bounded census work
-      // alongside the already charged immutable flow/SSA during the retry.
-      constexpr std::uint64_t kLegacyEnvironmentVisitBound =
-          4 + 2 * std::numeric_limits<std::uint32_t>::digits;
-      if (flow.nodes.size() >
-          quota.Remaining().work / kLegacyEnvironmentVisitBound)
-        return Error::kWorkLimit;
-      quota.Step(flow.nodes.size() * kLegacyEnvironmentVisitBound);
-      const auto demand_bytes = unresolved_demand ? unresolved_demand->RetainedBytes() : 0;
-      quota.Admit(demand_bytes);
-      // Legacy-first, typed admission. All physical definitions and original
-      // exceptional ports remain in the owner-held, independently replayed
-      // proof.
-      auto renewed = ProveEnvironmentRenewal(
-          flow, ssa,
-          kSourceResourceFailures == ResourceFailureScope::kExcluded
-              ? EnvironmentRenewalResources::kExcluded
-              : EnvironmentRenewalResources::kObservable,
-          quota.Remaining(), std::move(unresolved_demand));
-      const auto* renewed_proof = std::get_if<EnvironmentRenewal>(&renewed);
-      if (!renewed_proof || !renewed_proof->pop_demand) quota.Release(demand_bytes);
-      if (const auto* error =
-              std::get_if<EnvironmentRenewalFailure>(&renewed)) {
-        failure.renewal = *error;
-        auto physical = PhaseBudget(quota.Remaining());
-        if (const auto& join = error->frame_join) {
-          physical.Admit(join->allocated_bytes);
-          physical.Step(join->work);
-          const auto& where = flow.instructions[flow.nodes[join->phase.value].instruction.value];
-          failure.pc = where.origin.value_or(where.pc);
-          failure.working_pc = where.pc;
-          // Import the original scalar operations and frame selectors together
-          // without granting any source binding or lexical value-domain premise.
-          IdfQuota frame_work{physical.Remaining().work};
-          auto facts = ExceptionValueFlow::Build(flow, ssa, {}, frame_work, {physical.Remaining().bytes});
-          physical.Step(frame_work.Consumed());
-          if (const auto* values = std::get_if<ExceptionValueFlow>(&facts)) {
-            auto remaining = physical.Remaining();
-            if (values->AllocatedBytes() <= remaining.bytes) {
-              remaining.bytes -= values->AllocatedBytes();
-              const FramedValueInput framed{flow, ssa, *values, frame, join->frames};
-              auto imported = BuildFramedValues(framed, remaining);
-              if (auto* projected = std::get_if<FramedValueProgram>(&imported)) {
-                physical.Admit(projected->AllocatedBytes());
-                physical.Step(projected->Work());
-                if (binding) {
-                  // The unbound value facts remain live with the projected
-                  // graph while the close relation is checked.
-                  auto allowance = physical.Remaining();
-                  if (values->AllocatedBytes() <= allowance.bytes) {
-                    allowance.bytes -= values->AllocatedBytes();
-                    PhaseBudget close(allowance);
-                    try {
-                      failure.frame_close_arrivals = CloseArrivals(body, *binding, context.Target(),
-                          context.Identity().contract, framed, *projected, join->phase, close);
-                      physical.Admit(close.Bytes()); physical.Step(close.Work());
-                    } catch (Error error) {
-                      if (error != Error::kResourceLimit && error != Error::kWorkLimit) throw;
-                    }
-                    allowance = physical.Remaining();
-                    const bool partial = lexical_bindings == LexicalBindingMode::kPartialMember &&
-                        context.ClassContext() && !context.ClassContext()->Constructor() && failure.pc;
-                    if ((!failure.frame_close_arrivals.empty() || partial) && values->AllocatedBytes() <= allowance.bytes) {
+    const auto prepare_environments = [&]() -> std::variant<EnvironmentFlow, PhasedFlowFailure> {
+      const auto& ssa = *ssa_owner;
+      std::shared_ptr<const EnvironmentDemand> unresolved_demand;
+      auto environment_result = AnalyzeExceptionEnvironments(flow,
+          {quota.Remaining().bytes}, entry_frames, unresolved_demand);
+      if (const auto* failed =
+              std::get_if<EnvironmentFlowFailure>(&environment_result)) {
+        PhasedFlowFailure failure{PhaseError(*failed, Error::kEnvironment),
+                                  *failed, context.Target(), failed->offset,
+                                  failed->offset};
+        const auto original = std::lower_bound(
+            flow.instructions.begin(), flow.instructions.end(), failed->offset,
+            [](const auto& i, auto pc) { return i.pc < pc; });
+        if (original != flow.instructions.end() && original->pc == failed->offset)
+          failure.pc = original->origin.value_or(failed->offset);
+        if (failed->kind != EnvironmentFlowError::kAmbiguousJoin) return failure;
+        // The failed legacy scratch is gone; retain only its bounded census work
+        // alongside the already charged immutable flow/SSA during the retry.
+        if (flow.nodes.size() >
+            quota.Remaining().work / kLegacyEnvironmentVisitBound)
+          throw Error::kWorkLimit;
+        quota.Step(flow.nodes.size() * kLegacyEnvironmentVisitBound);
+        const auto demand_bytes = unresolved_demand ? unresolved_demand->RetainedBytes() : 0;
+        quota.Admit(demand_bytes);
+        // Legacy-first, typed admission. All physical definitions and original
+        // exceptional ports remain in the owner-held, independently replayed
+        // proof.
+        auto renewed = ProveEnvironmentRenewal(
+            flow, ssa,
+            kSourceResourceFailures == ResourceFailureScope::kExcluded
+                ? EnvironmentRenewalResources::kExcluded
+                : EnvironmentRenewalResources::kObservable,
+            quota.Remaining(), std::move(unresolved_demand));
+        const auto* renewed_proof = std::get_if<EnvironmentRenewal>(&renewed);
+        if (!renewed_proof || !renewed_proof->pop_demand) quota.Release(demand_bytes);
+        if (const auto* error =
+                std::get_if<EnvironmentRenewalFailure>(&renewed)) {
+          failure.renewal = *error;
+          // An unchanged flow/SSA can lend its raw facts to frame selection.
+          // This scratch scope accounts for the table while importing values.
+          auto values = std::move(original_values);
+          original_values.reset();
+          if (values) quota.Release(values->AllocatedBytes());
+          auto physical = PhaseBudget(quota.Remaining());
+          if (const auto& join = error->frame_join) {
+            physical.Admit(join->allocated_bytes);
+            physical.Step(join->work);
+            const auto& where = flow.instructions[flow.nodes[join->phase.value].instruction.value];
+            failure.pc = where.origin.value_or(where.pc);
+            failure.working_pc = where.pc;
+            // Import the original scalar operations and frame selectors together
+            // without granting any source binding or lexical value-domain premise.
+            if (!values) values = BuildUnboundExceptionValues(flow, ssa, physical);
+            if (values) {
+              auto remaining = physical.Remaining();
+              if (values->AllocatedBytes() <= remaining.bytes) {
+                remaining.bytes -= values->AllocatedBytes();
+                const FramedValueInput framed{flow, ssa, *values, frame, join->frames};
+                auto imported = BuildFramedValues(framed, remaining);
+                if (auto* projected = std::get_if<FramedValueProgram>(&imported)) {
+                  physical.Admit(projected->AllocatedBytes());
+                  physical.Step(projected->Work());
+                  if (binding) {
+                    // The unbound value facts remain live with the projected
+                    // graph while the close relation is checked.
+                    auto allowance = physical.Remaining();
+                    if (values->AllocatedBytes() <= allowance.bytes) {
                       allowance.bytes -= values->AllocatedBytes();
-                      PhaseBudget bindings(allowance);
+                      PhaseBudget close(allowance);
                       try {
-                        std::optional<FrameReadArrivals> reads;
-                        auto candidate = failure.frame_close_arrivals.empty()
-                            ? SelectFrameReads(framed, join->phase, reads.emplace(), bindings,
-                                               failure.frame_binding_refusal)
-                            : BindCloseArrivals(framed, failure.frame_close_arrivals, bindings,
-                                                failure.frame_binding_refusal);
-                        if (candidate && !partial && lexical_bindings != LexicalBindingMode::kDraft) {
-                          failure.frame_bindings = bindings.Shared<const ExceptionBindingView>(std::move(*candidate));
-                          if (context.CreationSite() && !context.ClassContext()) {
-                            try {
-                              failure.close_capture_demands = CloseCaptureDemands(framed.flow, *failure.frame_bindings,
-                                  failure.frame_close_arrivals, bindings);
-                            } catch (Error error) {
-                              if (error != Error::kResourceLimit && error != Error::kWorkLimit) throw;
-                            }
-                          }
-                        }
-                        physical.Admit(bindings.Bytes()); physical.Step(bindings.Work());
-                        if (candidate && (partial || lexical_bindings == LexicalBindingMode::kDraft)) {
-                          if (partial) conditional_binding_join = physical.Shared<const ConditionalFrameBinding>(
-                              ConditionalFrameBinding{context.Target(), *failure.pc, candidate->Bindings().size(),
-                                  // A live choice names each already bound cell directly. The legacy
-                                  // close proof instead needs the creator's entire physical chain.
-                                  !reads && candidate->CaptureAncestry() == EnvironmentCaptureAncestry::kPreserveChain,
-                                  std::move(failure.frame_close_arrivals), std::move(reads)});
-                          environment_result = std::move(candidate->bindings_);
-                        }
+                        failure.frame_close_arrivals = CloseArrivals(body, *binding, context.Target(),
+                            context.Identity().contract, framed, *projected, join->phase, close);
+                        physical.Admit(close.Bytes()); physical.Step(close.Work());
                       } catch (Error error) {
                         if (error != Error::kResourceLimit && error != Error::kWorkLimit) throw;
                       }
+                      allowance = physical.Remaining();
+                      const bool partial = lexical_bindings == LexicalBindingMode::kPartialMember &&
+                          context.ClassContext() && !context.ClassContext()->Constructor() && failure.pc;
+                      if ((!failure.frame_close_arrivals.empty() || partial) && values->AllocatedBytes() <= allowance.bytes) {
+                        allowance.bytes -= values->AllocatedBytes();
+                        PhaseBudget bindings(allowance);
+                        try {
+                          std::optional<FrameReadArrivals> reads;
+                          auto candidate = failure.frame_close_arrivals.empty()
+                              ? SelectFrameReads(framed, join->phase, reads.emplace(), bindings,
+                                                 failure.frame_binding_refusal)
+                              : BindCloseArrivals(framed, failure.frame_close_arrivals, bindings,
+                                                  failure.frame_binding_refusal);
+                          if (candidate && !partial && lexical_bindings != LexicalBindingMode::kDraft) {
+                            failure.frame_bindings = bindings.Shared<const ExceptionBindingView>(std::move(*candidate));
+                            if (context.CreationSite() && !context.ClassContext()) {
+                              try {
+                                failure.close_capture_demands = CloseCaptureDemands(framed.flow, *failure.frame_bindings,
+                                    failure.frame_close_arrivals, bindings);
+                              } catch (Error error) {
+                                if (error != Error::kResourceLimit && error != Error::kWorkLimit) throw;
+                              }
+                            }
+                          }
+                          physical.Admit(bindings.Bytes()); physical.Step(bindings.Work());
+                          if (candidate && (partial || lexical_bindings == LexicalBindingMode::kDraft)) {
+                            if (partial) conditional_binding_join = physical.Shared<const ConditionalFrameBinding>(
+                                ConditionalFrameBinding{context.Target(), *failure.pc, candidate->Bindings().size(),
+                                    // A live choice names each already bound cell directly. The legacy
+                                    // close proof instead needs the creator's entire physical chain.
+                                    !reads && candidate->CaptureAncestry() == EnvironmentCaptureAncestry::kPreserveChain,
+                                    std::move(failure.frame_close_arrivals), std::move(reads)});
+                            environment_result = std::move(candidate->bindings_);
+                          }
+                        } catch (Error error) {
+                          if (error != Error::kResourceLimit && error != Error::kWorkLimit) throw;
+                        }
+                      }
                     }
                   }
+                  if (!std::holds_alternative<EnvironmentFlow>(environment_result))
+                    failure.framed_values = physical.Shared<const FramedValueProgram>(std::move(*projected));
                 }
-                if (!std::holds_alternative<EnvironmentFlow>(environment_result))
-                  failure.framed_values = physical.Shared<const FramedValueProgram>(std::move(*projected));
               }
             }
           }
-        }
-        if (const auto* draft = std::get_if<EnvironmentFlow>(&environment_result)) {
-          if (conditional_binding_join && error->frame_join) {
-            failure.allocated_bytes = quota.Bytes() + physical.Bytes();
-            failure.work = quota.Work() + physical.Work();
-            if (IsOmittablePhasedFrame(failure)) {
-              // Preserve the already-checked frame omission for this member.
-              // The conditional import has no source lifetime proof yet.
-              const auto before = physical.Bytes();
-              frame_omission_refusal = physical.Shared<const PhasedOmissionRefusal>(std::move(failure));
-              quota.Admit(error->frame_join->allocated_bytes + physical.Bytes() - before);
+          if (const auto* draft = std::get_if<EnvironmentFlow>(&environment_result)) {
+            if (conditional_binding_join && error->frame_join) {
+              failure.allocated_bytes = quota.Bytes() + physical.Bytes();
+              failure.work = quota.Work() + physical.Work();
+              if (IsOmittablePhasedFrame(failure)) {
+                // Preserve the already-checked frame omission for this member.
+                // The conditional import has no source lifetime proof yet.
+                const auto before = physical.Bytes();
+                frame_omission_refusal = physical.Shared<const PhasedOmissionRefusal>(std::move(failure));
+                quota.Admit(error->frame_join->allocated_bytes + physical.Bytes() - before);
+              }
             }
+            // Frame discovery ends here. The original flow/SSA and draft binding
+            // tables survive; the unbound import and its scratch are released.
+            quota.Step(physical.Work() - draft->instruction_visits);
+          } else {
+            quota.Admit(physical.Bytes()); quota.Step(physical.Work());
+            if (error->frame_join) {
+              failure.allocated_bytes = quota.Bytes();
+              failure.work = quota.Work();
+            }
+            // The original frame and SSA identities still match here. Keep
+            // the unbound value result for a possible numeric-port retry.
+            if (values && values->AllocatedBytes() <= quota.Remaining().bytes) {
+              quota.Admit(values->AllocatedBytes());
+              original_values = std::move(values);
+            }
+            return failure;
           }
-          // Frame discovery ends here. The original flow/SSA and draft binding
-          // tables survive; the unbound import and its scratch are released.
-          quota.Step(physical.Work() - draft->instruction_visits);
         } else {
-          quota.Admit(physical.Bytes()); quota.Step(physical.Work());
-          if (error->frame_join) {
-            failure.allocated_bytes = quota.Bytes();
-            failure.work = quota.Work();
+          release_original_values();
+          auto proof = std::get<EnvironmentRenewal>(std::move(renewed));
+          quota.Admit(proof.allocated_bytes);
+          quota.Step(proof.work);
+          if (carry == EnvironmentCarryMode::kTopologyOnly && !proof.carries.empty()) {
+            auto checked = EnvironmentRenewalEvidence::PrepareCarry(
+                working_flow, ssa_owner, std::move(proof), quota.Remaining());
+            if (const auto* error = std::get_if<EnvironmentRenewalFailure>(&checked)) {
+              failure.renewal = *error;
+              return failure;
+            }
+            auto sealed = std::get<EnvironmentRenewalEvidence>(std::move(checked));
+            quota.Admit(sealed.CarriedTopology()->allocated_bytes);
+            quota.Step(sealed.CarriedTopology()->work);
+            auto evidence = quota.Shared<const EnvironmentRenewalEvidence>(std::move(sealed));
+            auto projected = evidence->CopyCarriedTopology(quota.Remaining());
+            if (const auto* error = std::get_if<EnvironmentRenewalFailure>(&projected)) {
+              failure.renewal = *error;
+              return failure;
+            }
+            auto value = std::get<EnvironmentFlow>(std::move(projected));
+            value.renewal = std::move(evidence);
+            environment_result = std::move(value);
+          } else {
+            auto projected = ProjectRenewedEnvironments(flow, ssa, proof, quota.Remaining());
+            if (const auto* error = std::get_if<EnvironmentRenewalFailure>(&projected)) {
+              failure.renewal = *error;
+              return failure;
+            }
+            auto evidence = quota.Shared<const EnvironmentRenewalEvidence>(
+                working_flow, ssa_owner, std::move(proof));
+            auto value = std::get<EnvironmentFlow>(std::move(projected));
+            value.renewal = std::move(evidence);
+            environment_result = std::move(value);
           }
-          return failure;
-        }
-      } else {
-        auto proof = std::get<EnvironmentRenewal>(std::move(renewed));
-        quota.Admit(proof.allocated_bytes);
-        quota.Step(proof.work);
-        if (carry == EnvironmentCarryMode::kTopologyOnly && !proof.carries.empty()) {
-          auto checked = EnvironmentRenewalEvidence::PrepareCarry(
-              flow_owner, ssa_owner, std::move(proof), quota.Remaining());
-          if (const auto* error = std::get_if<EnvironmentRenewalFailure>(&checked)) {
-            failure.renewal = *error;
-            return failure;
-          }
-          auto sealed = std::get<EnvironmentRenewalEvidence>(std::move(checked));
-          quota.Admit(sealed.CarriedTopology()->allocated_bytes);
-          quota.Step(sealed.CarriedTopology()->work);
-          auto evidence = quota.Shared<const EnvironmentRenewalEvidence>(std::move(sealed));
-          auto projected = evidence->CopyCarriedTopology(quota.Remaining());
-          if (const auto* error = std::get_if<EnvironmentRenewalFailure>(&projected)) {
-            failure.renewal = *error;
-            return failure;
-          }
-          auto value = std::get<EnvironmentFlow>(std::move(projected));
-          value.renewal = std::move(evidence);
-          environment_result = std::move(value);
-        } else {
-          auto projected = ProjectRenewedEnvironments(flow, ssa, proof, quota.Remaining());
-          if (const auto* error = std::get_if<EnvironmentRenewalFailure>(&projected)) {
-            failure.renewal = *error;
-            return failure;
-          }
-          auto evidence = quota.Shared<const EnvironmentRenewalEvidence>(
-              flow_owner, ssa_owner, std::move(proof));
-          auto value = std::get<EnvironmentFlow>(std::move(projected));
-          value.renewal = std::move(evidence);
-          environment_result = std::move(value);
         }
       }
+      return std::get<EnvironmentFlow>(std::move(environment_result));
+    };
+    auto environment_result = prepare_environments();
+    std::vector<NumericExceptionPort> inactive_numeric_exceptions;
+    if (const auto* refused = std::get_if<PhasedFlowFailure>(&environment_result);
+        refused && IsOmittablePhasedFrame(*refused)) {
+      // Any successful original binding route keeps its established shape.
+      // Only after actual refusal can proved inactive numeric ports change
+      // the private working graph and invalidate its register SSA.
+      const auto handler = std::get<EnvironmentFlowFailure>(refused->cause).offset;
+      try {
+        inactive_numeric_exceptions = RefineNumericExceptions(*working_flow, *ssa_owner, handler, quota,
+            original_values);
+        if (!inactive_numeric_exceptions.empty()) {
+          release_original_values();
+          quota.Release(ssa_bytes);
+          ssa_owner.reset();
+          auto rebuilt = build_ssa(flow);
+          quota.Admit(rebuilt.AllocatedBytes());
+          ssa_owner = quota.Shared<const ExceptionSsa>(std::move(rebuilt));
+          auto retried = prepare_environments();
+          if (std::holds_alternative<EnvironmentFlow>(retried)) environment_result = std::move(retried);
+        }
+      } catch (Error error) {
+        if (error != Error::kResourceLimit && error != Error::kWorkLimit) throw;
+        return std::move(*refused);
+      }
     }
-    auto environments =
-        std::get<EnvironmentFlow>(std::move(environment_result));
+    if (auto* failed = std::get_if<PhasedFlowFailure>(&environment_result)) return std::move(*failed);
+    release_original_values();
+    auto flow_owner = std::shared_ptr<const ExceptionFlow>{std::move(working_flow)};
+    const auto& ssa = *ssa_owner;
+    auto environments = std::get<EnvironmentFlow>(std::move(environment_result));
     quota.Admit(environments.allocated_bytes); quota.Step(environments.instruction_visits);
     quota.Admit(initialized_modules.size(), sizeof(LanguageLoadFact));
     std::vector<LanguageLoadFact> initialized(initialized_modules.begin(), initialized_modules.end());
@@ -1103,6 +1281,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
           ? ExceptionThrowRefinement::kGuardedCatchPayload : ExceptionThrowRefinement::kNone, value_work),
           Error::kValues);
       quota.Admit(values.AllocatedBytes()); quota.Step(value_work.Consumed());
+      VerifyNumericExceptions(flow, ssa, environments, values, inactive_numeric_exceptions, quota);
       const auto arguments = frame.extra_arguments ? std::optional{ArgumentFrameFact{frame}} : std::nullopt;
       const auto verify_inputs = [&] {
         return VerifyExceptionInputs(flow, ssa, environments, values, quota.Remaining().work,

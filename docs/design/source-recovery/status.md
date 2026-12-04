@@ -119,35 +119,41 @@
   份源码和对应产物逐字节一致，图构建和求解次数相同，峰值 RSS
   598,360,064 字节，本次墙钟 54.635 秒。
 
-## 仓内第 34 个动态 ABC · 循环帧更新后的父帧选择（2026-12-04）
+## 仓内第 34 个动态 ABC · 数字证明排除循环帧合流的假异常（2026-12-04）
 
-- `592014/SearchPolymerFileUtil.ets` 定向复现为部分源码，缺失成员
-  `592970/searchPolymerFile`。原始 PC 2829 的清理处理器同时接收弹出迭代帧
-  前后的异常。PC 2837 再弹一次后，外层处理器的 PC 3148 仍读取词法祖先，
-  该读取需要区分实际到达。代表路径当前停在原始 PC 3127 的外层合流。
-  [现有输出](../../../artifacts/decompile/worker-search-polymer-d318/baseline/manifest.json) ·
-  [失败条件和独立编译变体](shape-restrictions-audit.md#observed-parent-frames-after-lexical-renewal-2026-12-04)。
-- 反向选择代表路径的探针在内层处理器定位到循环帧更新。现有 renewal 求解器
-  在该代表约束下独立得到一次帧更新、一个 reset 槽与一个 carried 槽。
-  原始边重放继续在 PC 2117 发现备用状态的父帧随回边变化，仍需证明
-  重复异常到达下的绑定选择与循环激活。调试清单在既有 `later_failure`
-  字段中记录代表绑定的失败位置，保留原始遗漏原因。
-  [阶段证据](../../../artifacts/decompile/worker-search-polymer-d318-renewal/trace.log) ·
-  [原边重放](../../../artifacts/decompile/worker-search-polymer-d318-composition-checked/trace.log)。
-- Release 运行 `ctest --test-dir <build> -R '^renewed_frame_join_source_test$' --output-on-failure`，
-  独立编译的 O0/O2 两组自然到达和异常清理夹具通过。真实记录用
-  `abc_structure <ABC> <OUT> --workers 8 --entities <592014 列表>` 分别在正式和
-  `--debug-artifacts` 模式对照冻结的 `d318dc613`。单实体自动收缩为一个有效 worker。
-  正式源码 49,612 字节、部分状态和调试的源码、声明、位置表与结构数据均逐字节一致。
-  新调试字段是 `EnvironmentFlowError::kAmbiguousJoin`，原始 PC 3127，工作 PC 3034。
-  [测试日志](../../../artifacts/decompile/worker-search-polymer-validation/ctest.log) ·
-  [状态和文件摘要对照](../../../artifacts/decompile/worker-search-polymer-validation/comparison.json)。
-
-- 首轮数字端口候选 `964ab9562` 在仓内第 34 包实际 8 worker 使 `592014`
-  由部分转完整。整包 `modules.abc` 中 6808990、8152478、9454029、13170412、
-  13171187 的既有源码或位置发生变化，候选暂缓合入。后续核对原有可恢复路线的
-  优先级，并用这五条记录及目标记录做配对复验。
-  [候选主线对照](../../../artifacts/decompile/main-renewed-numeric-review/summary.log)。
+- `592014/SearchPolymerFileUtil.ets` 恢复完整，发布了此前省略的异步成员
+  `592970/searchPolymerFile`。原始 PC 2829 的帧合流把 PC 2741 的
+  `tonumeric` 和 PC 2743 的 `inc` 当成弹帧后仍能抛错的操作。
+  原始 SSA 沿初始化、复制及所有回边证明两处输入均为非 NaN 的 Number。
+  工作相位图只排除这类已证不可执行的异常端口。闭包、环境更新和后续源码
+  继续通过原有验证。 [原始来边](../../../artifacts/decompile/worker-search-polymer-pc3127/entry-paths.json) ·
+  [原始 SSA 事实](../../../artifacts/decompile/worker-search-polymer-owner-facts/operand-facts.log)。
+- 旧环境、renewal 和代表绑定路径均拒绝，且相同处理器存在适用操作时才尝试。
+  相位准备复用已有数值事实，保留原异常位置与后继身份直到终验。工作图原地更新，变更后重算一次
+  依赖其入边的寄存器 SSA，并在最终值流中复核。O0/O2 的寄存器复制及直接捕获
+  计数夹具均恢复，验证了逃逸闭包、自然结束、提前返回、同步抛错和拒绝。
+  对象的 `valueOf` 及相邻 BigInt/Number 运算仍保留异常路径。相位图未改时，
+  代表帧准备继续借同一份原始值流。
+  [通用性审计](shape-restrictions-audit.md#observed-parent-frames-after-lexical-renewal-2026-12-04) ·
+  [独立编译回归](../../../tests/integration/renewed_frame_join.mjs)。
+- Release 以 `--workers 8 --entities <592014 列表>` 定向复验，单实体由引擎
+  自动收缩为一个有效 worker。状态从部分转为完整，正式与调试源码各
+  59,774 字节并逐字节一致，原有结构声明与 `bd7586a26` 一致。
+  [正式与调试对照](../../../artifacts/decompile/worker-search-polymer-number-release/report.json) ·
+  [定向 CTest](../../../artifacts/decompile/worker-search-polymer-number-release/ctest.log) ·
+  [旧关闭帧回归](../../../artifacts/decompile/worker-search-polymer-number-release/lexical-close-reentry.log)。
+- 首版 `964ab9562` 重试早于 renewal 和代表绑定，导致 `modules.abc` 的
+  6808990、8152478、9454029、13170412、13171187 五条已完整记录输出变化。
+  调整顺序后，8 worker 定向对照覆盖这五条与三条原有完整记录，源码、入口与方法
+  位置表、声明及结构全部逐字节一致。592014 仍完整，输出与前一版恢复逐字节一致。
+  [首版主线对照](../../../artifacts/decompile/main-renewed-numeric-review/summary.log) ·
+  [旧路径优先的 8 worker 对照](../../../artifacts/decompile/worker-search-polymer-numeric-legacy-first/report.json)。
+- 与分相默认参数前缀优化集成后，[主线定向 CTest](../../../artifacts/decompile/main-renewed-numeric-legacy-first/ctest.log)
+  13 项通过。第 34 包实际 8 worker 的 1,454 条记录仅 `592014` 由部分转完整。
+  投影图 59,164→59,204，求值及控制规划各增 4 次，关闭和完成求解次数一致。
+  `modules.abc` 的 13,965 份源码及位置逐字节一致，图构建与求解次数一致，
+  单轮墙钟 60.639 秒，峰值 RSS 595,804,160 字节。
+  [主线整包对照](../../../artifacts/decompile/main-renewed-numeric-legacy-first/summary.log)。
 
 ## 并行验证的制品锁（2026-12-04）
 
