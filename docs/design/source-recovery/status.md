@@ -15,6 +15,45 @@
 - 外部输入保持只读。此次复用清单的格式判断，只校验内容身份，未重新运行源码导出。
   动态 record 的状态仍以各次指定引擎和样本范围的对照为准。
 
+## 仓内第 34 个动态 ABC · 关闭异常续接（2026-12-04）
+
+- `585769/PhotoAccessUtil.ets` 定向完整导出，`587059/getPhotoAlbums`
+  的省略解除。外层 Return-close 失败的原始 PC 18126 和 18272 进入内层
+  迭代器私有处理器。原始入口 SSA 已在这两条边证明内层关闭守卫取真。
+  完成端口资格判定现复用该事实，只走保留原异常的守卫跳过臂，再抵达
+  PC 45926 的普通 `catch`。真实可执行的关闭和正常返回仍分别检查。
+  [原始路径](../../../artifacts/decompile/worker-photo-access-bd7586-native-dispatch-transitions/photo.trace) ·
+  [SSA 证据](../../../artifacts/decompile/worker-photo-access-bd7586-native-dispatch-guard/photo.trace)。
+- [定向 Release 对照](../../../artifacts/decompile/worker-photo-access-bd7586-native-dispatch-final/summary.log)
+  请求 8 worker，实际单记录使用 1 个 worker。方法墙钟 1.450 秒，线程 CPU
+  1.449 秒，保留基线 1.421 秒及 1.419 秒，整个定向导出峰值 RSS 305,659,904
+  字节。投影图 1、求值 1、关闭入口 6、关闭求解 8、完成求解 4、控制 8 次相同。
+  通过原拒绝后，多执行一次树校验。
+- 独立嵌套遍历的 O0/O2 源码对照覆盖内层在打开时抛出、已关闭后外层失败、
+  原异常身份及下一轮重新获取迭代器。Ark 重新编译各通过 450 组行为检查。
+  [Ark 行为对照](../../../artifacts/build/worker-photo-access-d318/native-dispatch-behavior.log)。
+  三个夹具的候选输出与基线逐字节一致。Node 在 O0/O2 各 6 组外层 catch 观察到
+  既有局部值差异（旧值 0 和新值 12），Ark 中两种源码轨迹均相同。
+- `completion_ports_test` 在同一 Catch 的打开与关闭入口之间交换已关闭标记，
+  两种优化均被独立重放以 `kEntry` 拒绝。
+  [主线 12 项完成端口测试](../../../artifacts/decompile/main-closed-continuation-review-modules/ctest.log)通过。
+  `completion_ports_test.py` 可用 `ABCD_COMPLETION_PORTS_CORPUS_SAMPLE`
+  跑原始样本断言，检查完整源码和两个异常出口的位置保留。
+  [样本断言](../../../artifacts/decompile/worker-photo-access-bd7586-native-dispatch-pinned-test/candidate.log)。
+- 主线整包 8 worker 在当时负载下仍报告 `587059` 超时。定向验证只证明语义
+  已恢复，整包的耗时余量仍需改善。
+  [整包性能追踪](../../../artifacts/decompile/main-closed-continuation-profile/profile.stderr)。
+- 主线 Release 实际 8 worker 导出第 34 包，1,454 条记录状态、源码和位置表一致。
+  候选仍以部分形式发布目标记录。整包方法追踪测得墙钟 2.095 秒、线程 CPU
+  1.806 秒，约 289 毫秒未在该线程计为 CPU。独占 CPU 主要为准备 620 毫秒、
+  关闭求解 505 毫秒、关闭入口 307 毫秒和读取 250 毫秒。
+  [样本对照](../../../artifacts/decompile/main-closed-continuation-review/summary.log)。
+- 同一候选的 `modules.abc` 8 worker 整包 13,965 份源码和两类位置表逐字节一致，
+  13,974 条记录状态稳定，投影、控制、关闭和完成求解次数相同。候选墙钟
+  61.481 秒，峰值 RSS 610,942,976 字节。候选与基线在不同主机负载下单次采样，
+  本轮保留原始数据用于对照，不据此估算性能变化。
+  [整包对照](../../../artifacts/decompile/main-closed-continuation-review-modules/summary.log)。
+
 ## 仓内第 34 个动态 ABC · 选择表达式中的关闭快照（2026-12-04）
 
 - `585769/PhotoAccessUtil.ets` 的 `587059/getPhotoAlbums` 通过原始

@@ -320,7 +320,18 @@ int main(int argc, char** argv) {
       auto changed = ports;
       const auto entry = std::ranges::find(changed.entries, CompletionPortDisposition::kClosedThrow,
           &CompletionPortEntry::disposition);
-      Check(entry != changed.entries.end());
+      Check(entry != changed.entries.end() && entry->closed_guard);
+      const auto fresh = std::ranges::find_if(changed.entries, [&](const auto& candidate) {
+        return candidate.protocol == entry->protocol && candidate.catcher == entry->catcher &&
+            candidate.disposition == CompletionPortDisposition::kAction && !candidate.closed_guard;
+      });
+      Check(fresh != changed.entries.end());
+      // A shared Catch does not make its two original predecessors equivalent.
+      // Replay checks which edge actually proved the guard, even if the roots
+      // and their previously verified close outcomes stay in the certificate.
+      std::swap(entry->closed_guard, fresh->closed_guard);
+      Check(std::get<CompletionPortFailure>(verify(changed)).kind == CompletionPortError::kEntry);
+      std::swap(entry->closed_guard, fresh->closed_guard);
       entry->disposition = CompletionPortDisposition::kAction;
       Check(std::get<CompletionPortFailure>(verify(changed)).kind == CompletionPortError::kEntry);
     }

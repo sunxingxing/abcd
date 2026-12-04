@@ -67,6 +67,30 @@ class CompletionPorts(unittest.TestCase):
     if fixture.get('fresh_entry'):
      self.check_fresh_entry(abc,out)
 
+   sample=os.environ.get('ABCD_COMPLETION_PORTS_CORPUS_SAMPLE')
+   if sample:
+    self.check_prior_closed_continuation(Path(sample),Path(temporary)/'closed-continuation')
+
+ def check_prior_closed_continuation(self,abc,out):
+  self.assertEqual(sha(abc),'d35051cb52ddd6770c297fb8c3ee67666fe08a178a3c5a51576fc7cef41fa097')
+  entities=out.with_suffix('.entities')
+  entities.write_text('585769\n')
+  subprocess.run([ENGINE,abc,out,'--debug-artifacts','--workers','8','--entities',entities],
+                 check=True,capture_output=True)
+  records=json.loads((out/'manifest.json').read_text())['records']
+  self.assertEqual([record['entity'] for record in records],[585769])
+  record=records[0]
+  self.assertEqual(record['source_status'],0,record)
+  self.assertFalse(record.get('source_omitted_members'),record)
+  positions=json.loads((out/record['method_positions']).read_text())['positions']
+  method=[position for position in positions if position.get('method')==587059]
+  # Retain both original failed outer-close edges and the private inner
+  # handler in the body that passed independent native target verification.
+  outer={1195,16676,18126,18272,18710}
+  inner={8050,44746,45091}
+  included={position['pc'] for position in method if position.get('origin_kind')=='instruction'}
+  self.assertLessEqual(outer|inner,included)
+
  def check_fresh_entry(self,abc,out):
   raw=abc.read_bytes()
   # SDK API18 O0. Retarget the body condition at PC 102 directly to the

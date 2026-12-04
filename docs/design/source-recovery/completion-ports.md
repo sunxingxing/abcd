@@ -44,6 +44,17 @@ compiler handler, only the proven guard-infeasible-close transport path is legal
 it contributes zero additional native close events. Physical SSA/storage identities
 are not merged to make that path work.
 
+A continuation can reach a handler whose iterator was already closed before
+the chain's entry. The entry retains the independently verified raw guard
+fact for its selected Catch predecessor. Qualification seeds that protocol in
+the existing closed set only on a continuation with this proof. It checks
+the bypass outcome and preserves the pending throw on the original edge.
+Direct successors follow verified close outcomes. Relay blocks must forward
+the same exception without effects. A retained catch terminates qualification
+before ordinary code can acquire a new iterator. Source recovery still
+compares its independently derived exceptional target with the qualified
+original target.
+
 A route consists of an entry plus its closed-set root and selected transitions.
 Routes and persistent set additions are memoized. Return/break/continue payloads
 and targets remain distinct. Close order is inside-out; a throw keeps the pending
