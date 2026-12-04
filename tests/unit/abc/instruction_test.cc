@@ -1,8 +1,9 @@
-#include "abcd/abc/instruction.h"
+#include "abcd/abc/branch_encoding.h"
 
 #include <array>
 #include <cstdint>
 #include <cstdlib>
+#include <limits>
 #include <span>
 #include <variant>
 
@@ -25,6 +26,43 @@ abcd::abc::InstructionResult Decode(const std::array<std::uint8_t, N>& bytes) {
                                       abcd::abc::ProfileId::kDynamic1206);
 }
 
+void CheckBranchEncodings() {
+  using namespace abcd::abc;
+  using enum Opcode;
+  using enum ProfileId;
+  for (const auto [narrow, medium, wide] : {
+      std::array{kJMP_IMM8, kJMP_IMM16, kJMP_IMM32},
+      std::array{kJEQZ_IMM8, kJEQZ_IMM16, kJEQZ_IMM32},
+      std::array{kJNEZ_IMM8, kJNEZ_IMM16, kJNEZ_IMM32}}) {
+    auto original = std::get<DecodedInstruction>(Decode(
+        std::array<std::uint8_t, 2>{static_cast<std::uint8_t>(narrow), 0x80}));
+    Check(original.branch_delta == -128);
+    Check(SetRelativeBranchOffset(original, 127));
+    Check(!SetRelativeBranchOffset(original, 128) && original.branch_delta == 127);
+    Check(!SetRelativeBranchOffset(original, -129) && original.operands[0].raw_bits == 127);
+    auto grown = WidenRelativeBranch(original, kDynamic1206);
+    Check(grown && grown->opcode == medium && grown->size == 3);
+    Check(grown->branch_delta == original.branch_delta &&
+        grown->conditional == original.conditional && grown->accumulator_read == original.accumulator_read);
+    Check(SetRelativeBranchOffset(*grown, -32768) && grown->operands[0].raw_bits == 32768);
+    Check(!SetRelativeBranchOffset(*grown, -32769));
+    grown = WidenRelativeBranch(*grown, kDynamic1206);
+    Check(grown && grown->opcode == wide && grown->size == 5 && grown->branch_delta == -32768);
+    Check(SetRelativeBranchOffset(*grown, std::numeric_limits<std::int32_t>::max()));
+    Check(!SetRelativeBranchOffset(*grown, std::int64_t{std::numeric_limits<std::int32_t>::max()} + 1));
+    Check(!WidenRelativeBranch(*grown, kDynamic1206));
+    Check(!WidenRelativeBranch(original, kStatic0107));
+  }
+  auto binary = std::get<DecodedInstruction>(Decode(
+      std::array<std::uint8_t, 3>{static_cast<std::uint8_t>(kJSTRICTEQ_V8_IMM8), 234, 0xfc}));
+  auto grown = WidenRelativeBranch(binary, kDynamic9);
+  Check(grown && grown->opcode == kJSTRICTEQ_V8_IMM16 && grown->operands[0].raw_bits == 234 &&
+      grown->operands[0].width_bits == 8 && grown->operands[1].width_bits == 16 && grown->branch_delta == -4);
+  Check(!WidenRelativeBranch(*grown, kDynamic9));
+  Check(!SetRelativeBranchOffset(*grown, 32768) && !SetRelativeBranchOffset(*grown, -32769));
+  Check(grown->branch_delta == -4 && grown->operands[0].raw_bits == 234);
+}
+
 }  // namespace
 
 int main() {
@@ -33,6 +71,7 @@ int main() {
   using abcd::abc::OperandKind;
   using abcd::abc::Opcode;
   using abcd::abc::ProfileId;
+  CheckBranchEncodings();
   const auto no_operands = Decode(std::array<std::uint8_t, 1>{0x00});
   Check(std::holds_alternative<DecodedInstruction>(no_operands));
   Check(std::get<DecodedInstruction>(no_operands).size == 1);

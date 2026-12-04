@@ -8,6 +8,23 @@ roles = {
 instructions = Panda.instructions
 max_operands = instructions.map { |instruction| instruction.operands.size }.max
 raise 'operand count changed between templates' unless max_operands > 0
+wider_branches = Array.new(instructions.size, 'kInvalidInstructionOrdinal')
+branches = instructions.each_with_index.select { |instruction, _| instruction.jump? }
+branches.group_by { |instruction, _| [instruction.namespace, instruction.sig, instruction.prefix&.name] }
+        .each_value do |variants|
+  offset = variants.first.first.operands.index { |operand| operand.is_signed_imm? }
+  raise 'relative branch has no signed immediate' unless offset
+  variants.sort_by { |instruction, _| instruction.operands[offset].width }.each_cons(2) do |left, right|
+    original, first = left
+    wider, next_ordinal = right
+    same = original.operands.each_index.all? do |i|
+      a, b = original.operands[i], wider.operands[i]
+      i == offset ? a.width < b.width : a.width == b.width
+    end
+    raise 'incompatible relative branch encodings' unless same && original.format.size < wider.format.size
+    wider_branches[first] = next_ordinal.to_s
+  end
+end
 primary_ordinals = Array.new(256, 'kInvalidInstructionOrdinal')
 prefixes = Panda.prefixes
 prefix_groups = Array.new(256, 'kInvalidPrefixGroup')
@@ -29,7 +46,7 @@ end
 %>
 inline constexpr std::array<InstructionSpec, <%= instructions.size %>>
     kInstructionSpecs = {{
-<% instructions.each do |instruction| %>
+<% instructions.each_with_index do |instruction, ordinal| %>
       {Opcode::k<%= instruction.opcode.upcase %>,
        <%= instruction.format.size %>, <%= instruction.operands.size %>,
        std::array<OperandSpec, kMaxInstructionOperands>{
@@ -42,7 +59,7 @@ inline constexpr std::array<InstructionSpec, <%= instructions.size %>>
 <% end %>
        },
        <%= instruction.jump? %>, <%= instruction.conditional? %>,
-       <%= instruction.acc_read? %>, <%= instruction.acc_write? %>},
+       <%= instruction.acc_read? %>, <%= instruction.acc_write? %>, <%= wider_branches[ordinal] %>},
 <% end %>
     }};
 

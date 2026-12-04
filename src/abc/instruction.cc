@@ -1,4 +1,4 @@
-#include "abcd/abc/instruction.h"
+#include "abcd/abc/branch_encoding.h"
 
 #include <array>
 #include <bit>
@@ -34,6 +34,7 @@ struct InstructionSpec {
   bool conditional;
   bool accumulator_read;
   bool accumulator_write;
+  std::uint16_t wider_branch;
 };
 
 // Generated from pinned runtime_core isa.yaml through isapi.rb. Never infer
@@ -54,6 +55,13 @@ bool IsSupported(ProfileId profile) {
       return false;
   }
   return false;
+}
+
+std::uint16_t InstructionOrdinal(std::uint16_t opcode) {
+  const auto primary = std::uint8_t(opcode);
+  const auto prefix = kPrefixGroups[primary];
+  if (prefix != kInvalidPrefixGroup) return kPrefixedOrdinals[prefix][opcode >> kBitsPerByte];
+  return opcode == primary ? kPrimaryOrdinals[primary] : kInvalidInstructionOrdinal;
 }
 
 // The v3.2/v4.0 and v4.1 ISAs are subsets of the pinned operand table.
@@ -178,6 +186,51 @@ InstructionResult DecodeInstruction(std::span<const std::uint8_t> remaining,
     }
   }
   return decoded;
+}
+
+bool SetRelativeBranchOffset(DecodedInstruction& instruction, std::int64_t displacement) {
+  if (!instruction.jump || !instruction.branch_delta ||
+      instruction.operand_count > instruction.operands.size()) return false;
+  for (auto& operand : std::span{instruction.operands}.first(instruction.operand_count)) {
+    if (operand.kind != OperandKind::kImmediate || !operand.is_signed || operand.is_float) continue;
+    const auto width = operand.width_bits;
+    if (!width || width > sizeof(std::int32_t) * kBitsPerByte) return false;
+    const auto bound = std::int64_t{1} << (width - 1);
+    if (displacement < -bound || displacement >= bound) return false;
+    operand.raw_bits = static_cast<std::uint64_t>(displacement) & ((std::uint64_t{1} << width) - 1);
+    instruction.branch_delta = displacement;
+    return true;
+  }
+  return false;
+}
+
+std::optional<DecodedInstruction> WidenRelativeBranch(const DecodedInstruction& original,
+    ProfileId profile) {
+  if (!original.jump || !original.branch_delta || !IsSupported(profile)) return {};
+  const auto ordinal = InstructionOrdinal(static_cast<std::uint16_t>(original.opcode));
+  if (ordinal == kInvalidInstructionOrdinal) return {};
+  const auto wider = kInstructionSpecs[ordinal].wider_branch;
+  if (wider == kInvalidInstructionOrdinal) return {};
+  const auto& spec = kInstructionSpecs[wider];
+  if (!spec.jump || spec.operand_count != original.operand_count || spec.conditional != original.conditional ||
+      spec.accumulator_read != original.accumulator_read ||
+      spec.accumulator_write != original.accumulator_write ||
+      ((profile == ProfileId::kDynamic9 || profile == ProfileId::kDynamic1102) &&
+       !IsHistoricalEncoding(profile, spec.opcode))) return {};
+  auto result = original;
+  result.opcode = spec.opcode;
+  result.size = spec.size;
+  for (std::size_t i = 0; i < spec.operand_count; ++i) {
+    const auto& from = original.operands[i];
+    const auto& to = spec.operands[i];
+    if (from.kind != to.kind || from.access != to.access || from.is_signed != to.is_signed ||
+        from.is_float != to.is_float) return {};
+    if (from.width_bits == to.width_bits) continue;
+    if (from.kind != OperandKind::kImmediate || !from.is_signed || from.width_bits >= to.width_bits)
+      return {};
+    result.operands[i].width_bits = to.width_bits;
+  }
+  return SetRelativeBranchOffset(result, *original.branch_delta) ? std::optional{result} : std::nullopt;
 }
 
 }  // namespace abcd::abc
