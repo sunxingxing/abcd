@@ -154,7 +154,8 @@ void ProtocolLoopLayout(const ValueProgram& graph, ControlGraphView view,
   quota.Work(forest.work);
   quota.Admit(forest.allocated_bytes, 1);
   if (forest.loops.empty()) return;
-  topology.loops = {std::move(forest.loops), std::move(forest.owners)};
+  topology.loops.loops = std::move(forest.loops);
+  topology.loops.owners = std::move(forest.owners);
   if (continuations) topology.loop_exit_constraints = IteratorContinuationConstraints(
       graph, topology.mapping, *continuations, quota);
   ExtendLoopExitCorridors(view, roots, topology.loops, quota, topology.loop_exit_constraints);
