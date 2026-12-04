@@ -1,5 +1,25 @@
 # 按用户要求进行的恢复条件审计
 
+## 退出分支上的嵌套迭代器关闭（2026-12-05）
+
+1. `l2.mjs` 的 `isChangeLockTextColor` 在层叠关闭中止：PC 488
+   已从内层关闭走到外层守卫，原始自然循环记录为兄弟。内层能继续自身，
+   但无边回外层推进点。SDK O0/O2 的直接返回及带透明重抛的内层均复现
+   此类拒绝。[真实见证](../../../artifacts/decompile/main-contacts-dao-widget-continuation-detail/trace.log) ·
+   [旧版夹具](../../../artifacts/decompile/main-widget-first-refusal-and-native/baseline.log)
+2. 近邻覆盖外层跳过首项、内层完全耗尽、返回前的读取抛错、同一次返回的
+   双重关闭优先级，以及 `return` 缺失、为 null、返回非对象或抛出。既有
+   自然嵌套、外部进入、错误接收者和循环续接用例重复验证。
+   [源码行为用例](../../../tests/integration/iterator_close_transport.mjs) ·
+   [阶段检查](../../../artifacts/decompile/main-widget-first-refusal-and-native/ctest.log)
+3. 内层获取必须由外层成功取值提交支配，获取的原指令还必须在已验证的
+   外层保护范围内。只有多协议完成回放接受这个依据。仍检查两次关闭是
+   不同协议、原始操作与回放端口对应、传递的完成值和异常优先级。
+4. `close_entries.cc` 让既有保护区查询同时覆盖无内层回边和有内层回边的
+   情况。自然循环嵌套仍直接用已有区间。按需建一次保护区索引，沿用现有
+   图、支配和协议事实，未新增图、固定形状或完成求解。
+   [真实方法行为](../../../artifacts/decompile/main-widget-release-verification/behavior.log)
+
 ## 原生迭代耗尽跨外层循环（2026-12-05）
 
 1. QuickMenuUtil 和 SpeakerUtil 都先在循环出口归属失败。外层只有一条
