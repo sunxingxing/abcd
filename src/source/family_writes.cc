@@ -11,6 +11,7 @@
 
 #include "abcd/abc/profile_capabilities.h"
 #include "class_tree.h"
+#include "class_initializer_file.h"
 #include "environment_renewal_binding.h"
 #include "lexical_stores.h"
 #include "phased_parameter_defaults.h"
@@ -297,17 +298,11 @@ class WriteCheck {
         const auto& call = initializer.call;
         Require(definition.initializer_site == call && call.creation == creation &&
             call.method.value < owners.size() && !owners[call.method.value], Error::kCoverage);
-        const auto& operation = graph.ops[call.method.value];
-        const auto* method = std::get_if<analysis::ValueFunctionCreation>(&operation.operation);
         const auto* site = initializer.context.CreationSite();
         // The prepared same-file initializer owns its original method barrier,
         // just as a defined member does. Invocation/body projection is proved
         // by the shared evaluation/tree pipeline, never inferred from layout.
-        Require(method && site && operation.origin.value < graph.origins.size() &&
-            site->creator == target.tree.method && site->pc == graph.origins[operation.origin.value].pc &&
-            site->creation.kind == method->kind && site->creation.method == method->method &&
-            site->creation.length.value == method->length && site->creation.home_object == method->home_object &&
-            site->creation.cache_slot == method->cache_slot &&
+        Require(MatchesInitializerCreation(graph, call.method, target.tree.method, site) &&
             initializer.context.Identity() == target.tree.identity && initializer.Tree().identity == target.tree.identity &&
             initializer.Tree().method == initializer.context.Target(), Error::kCoverage);
         owners[call.method.value] = creation;

@@ -13,6 +13,7 @@
 #include "carried_slot.h"
 #include "receiver_cell.h"
 #include "class_tree.h"
+#include "class_initializer_file.h"
 #include "class_key_operands.h"
 #include "class_inner_scope.h"
 #include "derived_projection.h"
@@ -172,11 +173,9 @@ class OperandCheck {
       RequireMeaning((*definition)->initializer && (*definition)->initializer->call == call, Error::kConstant);
       const auto& fields = *(*definition)->initializer;
       const auto* site = fields.context.CreationSite();
-      const auto* method = std::get_if<analysis::ValueFunctionCreation>(&graph_.ops[call.method.value].operation);
-      RequireMeaning(site && method && fields.Tree().identity == tree_.identity &&
-          fields.Tree().method == site->target && site->creator == tree_.method &&
-          site->pc == graph_.origins[graph_.ops[call.method.value].origin.value].pc &&
-          site->creation.method == method->method, Error::kConstant);
+      RequireMeaning(MatchesInitializerCreation(graph_, call.method, tree_.method, site) &&
+          fields.Tree().identity == tree_.identity && fields.Tree().method == site->target,
+          Error::kConstant);
     }
     if (!evaluation_.class_projection.owners.empty()) {
       for (const auto& exit : graph_.exceptional_exits) {
@@ -1522,15 +1521,11 @@ class OperandCheck {
       const auto method_id = fields.site.method;
       RequireMeaning(method_id.value < owners.size() && owners[method_id.value] == creation &&
           method_id.value < graph_.ops.size(), Error::kConstant);
-      const auto& method = graph_.ops[method_id.value];
-      const auto* created = std::get_if<analysis::ValueFunctionCreation>(&method.operation);
       RequireMeaning(fields.site.creation == creation && fields.site.store == store &&
           occurrence && occurrence->kind == ClassInitializerKind::kInstance &&
           occurrence->creation == creation && occurrence->method == method_id &&
           occurrence->private_class == pc && occurrence->private_field_count == window->fields &&
-          site && site->creator == tree_.method && created && site->creation.method == created->method &&
-          method.origin.value < graph_.origins.size() &&
-          site->pc == graph_.origins[method.origin.value].original.value_or(graph_.origins[method.origin.value].pc) &&
+          MatchesInitializerCreation(graph_, method_id, tree_.method, site) &&
           fields.Tree().identity == tree_.identity && fields.Tree().method == site->target &&
           fields.Flow().original, Error::kConstant);
       if (tree.initializer) {

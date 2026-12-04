@@ -1,5 +1,28 @@
 # 按用户要求进行的恢复条件审计
 
+## 类初始化器的原始创建位置（2026-12-05）
+
+1. `DevicePreferences` 的索引记录静态初始化器创建在 PC 525。前面的数组
+   解构压缩了工作指令，工作 PC 是 98。读取已用原 PC 查得正确模板，树校验
+   与家族写入覆盖各自使用工作 PC。SDK 编译的双类夹具在解构后复现同一树
+   常量拒绝，解构前的第一个初始化器位置未移动。
+   [原记录位置跟踪](../../../artifacts/decompile/main-contacts-dao-device-preferences-pc/trace.log) ·
+   [旧版夹具](../../../artifacts/decompile/main-device-preferences-verified-test/baseline.log)
+2. 还验证了无重定位、前置异常处理、含私有实例字段的类。双类夹具检查
+   两次静态初始化与推进、耗尽及关闭的次序，推进或关闭抛错必须阻止后一个
+   类初始化。含捕获解构的一种 O0 近邻先在迭代器关闭入口 `kLoop` 拒绝，
+   尚未抵达本校验。
+   [编译夹具](../../../tests/integration/fixtures/class_initializer_composition/relocated_static.js) ·
+   [已有输出对照](../../../artifacts/decompile/main-device-preferences-byte-parity/summary.json)
+3. 只有指定创建者、原始位置和全部模板操作数对应的创建点才可消费。普通
+   图使用未重定位的 PC。单测保留错把工作位置当原位置、错误创建者、错误
+   模板三个反例。调用归属、初始化顺序和字段发布的其他校验继续执行。
+   [单测](../../../tests/unit/source/class_initializers_test.cc) ·
+   [测试结果](../../../artifacts/decompile/main-device-preferences-unit/ctest.log)
+4. `MatchesInitializerCreation` 复用初始化器读取时已有的来源映射与文件索引。
+   静态与私有实例树校验、类自身初始化见证及家族写入使用同一项常数时间
+   比对，各自继续核对其上下文。无新增图、索引或拓扑求解。
+
 ## 数组解构初始化捕获绑定（2026-12-05）
 
 1. `AppInfo` 的两个数组推进结果各由一个真实词法声明消费，绑定计划已将
