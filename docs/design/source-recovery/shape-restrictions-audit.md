@@ -1,5 +1,29 @@
 # 按用户要求进行的恢复条件审计
 
+## 并发函数注解中的延迟导入（2026-12-05）
+
+1. **共因。** `UserPhotoUtil.ets/2386505` 的方法注解包含请求 7，但它
+   在函数体里已没有实际读取。普通和分相打印都依赖 `NamePlan` 在这种
+   情况下查找可见的导入别名。此前的索引只纳入 eager 导入。SDK 18/24
+   的 O0/O2 中，在 return 后引用具名或默认 lazy 导入复现相同拒绝。
+   [真实请求与别名](../../../artifacts/decompile/main-user-photo-request-trace/trace.log) ·
+   [旧版编译变体](../../../artifacts/decompile/main-user-photo-lazy-unreachable/summary.json)
+2. **近邻。** 同步与异步函数均可恢复。普通导入仍通过原检查。形参遮蔽
+   同名导入、只有副作用导入或命名空间导入时仍拒绝。Node 仅对照把
+   lazy 拼写替为普通导入的副本的函数执行。实际发布原文由 SDK 回编检查。
+   [定向用例](../../../tests/integration/concurrent_functions.mjs)
+3. **适用条件。** 缺失请求在现有导入表中有可见且未遮蔽的默认或具名
+   绑定。锁定前端在清除死代码前按绑定身份收集并发请求，运行时按注解
+   索引访问原请求表。生成的常量假分支保留绑定引用且不会求值，
+   原有 `import lazy` 与请求加载阶段照常保留。
+   [前端请求收集](../../../references/openharmony/arkcompiler/ets_frontend/es2panda/util/concurrent.cpp#L61) ·
+   [运行时请求读取](../../../references/openharmony/arkcompiler/ets_runtime/ecmascript/module/js_module_source_text.cpp#L1222)
+4. **所有者。** `NamePlan` 扩展原有排序索引的候选范围，原名称绑定与
+   `ConcurrentReferenceProof` 的请求校验仍负责身份和归属。沿用同一个
+   索引和既有语法生成路径，复杂度保持不变。真实源码的 O0/O2 回编
+   都复现原始请求阶段和并发请求集合。Ark Taskpool 执行仍待验证。
+   [真实记录回编对照](../../../artifacts/decompile/main-user-photo-request-parity/comparison.json)
+
 ## 分相判定中的嵌套调用（2026-12-05）
 
 1. **共因。** `ConversationModel.ets/2281470` 在分相求值的备选计划中，
