@@ -17,6 +17,26 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `3c6b0f57` · 异常暂存沿用已读绑定值（2026-12-04）
+
+- `2065170/ContactsCapabilityDiscoveryDao.ets` 的方法 `2066476` 原先在变量投影的
+  `VerifyExceptionStageCounts` 拒绝。`BindingValues` 把已经读出的临时值换成新的一次
+  模块绑定读取。新读取没有当前位置的初始化与完成证明，额外的异常边绕过原暂存
+  链。源码投影保留模块与外层捕获的已读值，继续对整个投影独立验证异常路径。
+  该检查复用目标绑定类别，耗时随替换候选数线性变化，无额外的图、索引或求解。
+  [替换和两条完成路径的探针](../../../artifacts/decompile/main-capability-binding-value/trace.log)
+- 以 `e00005c6e` 作基线，单条对照从拒绝转完整，69,525 字节的 `.ets` 源码原文在
+  SDK TypeScript 前端 O0 和 O2 回编通过。独立 SDK 用例覆盖模块导入、闭包捕获与
+  普通参数。两档优化下，旧版会在异常区内再次读取模块导入与闭包捕获，候选沿用
+  暂存值。普通参数两档输出逐字节一致。新用例 96 组行为对照通过，包含修改活动
+  导入、正常等待完成、异常身份以及跳过迭代。真实应用运行仍待验证。
+  [真实记录](../../../artifacts/decompile/main-capability-binding-candidate/result/manifest.json) ·
+  [行为用例](../../../tests/integration/exception_snapshot_binding.mjs)
+- 单条复验 `2056181/CommonRdbManager.ets` 仍完整。8 处旧的重复 `DB_OPERATE_SUC_CODE`
+  读取改为一次读取并使用临时值。源码及两份位置文件随之更新，清单、声明和元数据
+  逐字节一致。
+  [站点对照](../../../artifacts/decompile/main-capability-binding-neighbor/review.json)
+
 ## 仓内动态 ABC `3c6b0f57` · 保留迭代器关闭后的操作数（2026-12-04）
 
 - `2056181/CommonRdbManager.ets` 方法 `2057652` 原先只看到
