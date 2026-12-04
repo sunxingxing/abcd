@@ -12486,3 +12486,22 @@ TDZ 行为或 marker 在下一次浅帧异常前已经复位。真实样例及
 [原求值顺序与后段字段拒绝](../../../artifacts/decompile/main-contacts-dao-cast-await-reject-148323/trace.log) ·
 [PC 位置及行为验证](../../../tests/integration/cast_utils_awaited_field.mjs) ·
 [既有字面量字段夹具](../../../tests/integration/literal_field_forests.mjs)
+
+## 循环捕获遇到无需词法环境的异常尾部（2026-12-05）
+
+1. `upgradeStore` 的循环携带证明曾拒绝 PC 599 至 PC 2234 的异常边。
+   目标尾部从不同深度抵达，环境续期证明已从这些路径移除当前环境令牌。
+   闭包携带分析过去把该事实当作缺失的输入。原异常控制是完整的。
+2. 真实记录同时覆盖普通推进、SQL 迭代内抛出、迭代器关闭和异常重抛。
+   SDK O0/O2 的近邻同时含有闭包和 `await`，一个处理器只观察错误，另一个
+   还观察当前迭代的 `i`。真实记录复现携带检查的失败，两个编译近邻在旧版已通过。
+3. 仅使用上游已经验证的 `EnvironmentRenewal::unobserved`。其中每个后继
+   都不能读取、保存或捕获当前环境，且每条入边都有足够的环境出栈深度。
+   捕获、词法读写和其他可观察路径仍需要原来精确的帧和携带关系。
+4. `ProveCarryLoopPlacement` 复验环境续期，再把已被证明无需环境的尾部按
+   携带区间的出口处理。原始异常边、闭包观察点和源码投影继续各自校验。
+   延迟回调测试验证两个迭代分别保有自己的版本值。无需新建图或索引。
+
+[原失败与到达点](../../../artifacts/decompile/main-contacts-dao-relational-place/trace.log) ·
+[真实记录对照](../../../tests/integration/relational_store_carried_environment.mjs) ·
+[SDK O0/O2 近邻](../../../artifacts/decompile/main-relational-carry-neighbor/summary.json)
