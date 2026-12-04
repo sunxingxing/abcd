@@ -2347,7 +2347,10 @@ class FlowBuilder {
             const auto& clause=std::get<SwitchCaseStmt>(tree_.statements[tree_.children[node.first_child+c].value].statement);
             if(!clause.condition)continue;
             const auto branch=New({FlowEventKind::kTruthBranch,{},{},*clause.condition});
-            Link(branch,bodies[c],FlowCompletion::kTaken);Link(branch,continuation,FlowCompletion::kNotTaken);
+            const auto matched = clause.matched ? Expr(*clause.matched, context.Operand(bodies[c])) : bodies[c];
+            const auto missed = clause.missed ? Expr(*clause.missed, context.Operand(continuation)) : continuation;
+            Link(branch, matched, FlowCompletion::kTaken);
+            Link(branch, missed, FlowCompletion::kNotTaken);
             continuation=Expr(*clause.condition,context.Operand(branch));
           }
           Link(entered,continuation);Link(start,entered);return;

@@ -778,9 +778,9 @@ class StructureCheck {
     }
   }
   std::optional<SyntaxNode> Next(SyntaxFrame& frame) {
-    // At most three fixed children (computed assignment base/key/value). Blocks
+    // A case can own its predicate, two edge programs and a body. Blocks
     // stream their child slice instead of pushing an unbounded sibling list.
-    constexpr std::size_t kMaximumFixedChildren = 3;
+    constexpr std::size_t kMaximumFixedChildren = 4;
     std::array<SyntaxNode, kMaximumFixedChildren> children;
     std::size_t count = 0;
     const auto add = [&](auto id) { children[count++] = id; };
@@ -1021,7 +1021,11 @@ class StructureCheck {
           if (node.finalizer) add(*node.finalizer);
         }
         else if constexpr (std::is_same_v<T, SwitchStmt>) add(node.body);
-        else if constexpr (std::is_same_v<T, SwitchCaseStmt>) { if (node.condition) add(*node.condition); add(node.body); }
+        else if constexpr (std::is_same_v<T, SwitchCaseStmt>) {
+          for (const auto expression : {node.condition, node.matched, node.missed})
+            if (expression) add(*expression);
+          add(node.body);
+        }
         else if constexpr (std::is_same_v<T, LoopStmt>) add(node.body);
         else if constexpr (std::is_same_v<T, ForInStmt>) { add(node.object); add(node.body); }
         else if constexpr (std::is_same_v<T, ForOfStmt>) { add(node.iterable); add(node.body); }

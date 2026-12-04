@@ -125,6 +125,7 @@ ReadableStatements BuildReadableStatements(const FunctionTree& tree,
       // and every additional read/write keep the original snapshot.
       if(j && std::holds_alternative<SwitchStmt>(tree.statements[child.value].statement)) {
         const auto& sw=std::get<SwitchStmt>(tree.statements[child.value].statement);
+        if (sw.predicate_cases) continue;
         const auto syntax=VerifySwitchSyntax(tree,sw,budget);
         const auto previous=tree.children[block->first_child+j-1];
         std::optional<ExprId> value;std::optional<SymbolId> target;

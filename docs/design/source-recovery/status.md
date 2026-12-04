@@ -17,6 +17,25 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `92bb8aa4` · switch 匹配边赋值（2026-12-05）
+
+- `2212371/protobuf.mjs` 已完整输出 161,470 字节，通过 `node --check`。
+  方法 `2222471` 中，直接匹配 `int64` 等多个标签和从 `uint64` 落入
+  同一分支体时，必须保留不同的 Phi 输入。原树构建在匹配边 49 拒绝。
+  树现在把有拷贝的匹配和未匹配端口接到对应的 `case` 判定，
+  沿用已验证的边拷贝顺序和共享分支体。
+  [拒绝证据](../../../artifacts/decompile/main-protobuf-switch-witness/trace.log) ·
+  [单条完成状态](../../../artifacts/decompile/main-protobuf-release/record/manifest.json)
+- SDK O0/O2 夹具覆盖分组标签、同时带入两个值、有副作用或会抛出的标签，
+  以及无落入对照。3,456 组 Node 行为对照和七项定向测试通过。无落入
+  O0/O2 对照的 20 份产物以 8 worker 出口逐字节一致。目标的 PC 484
+  仍映射到 `"int64"`，PC 487、490 映射到其判定，PC 608 映射到共享
+  分支体首个调用的实参。
+  [验证记录](../../../artifacts/decompile/main-protobuf-release/verification.json) ·
+  [CTest](../../../artifacts/decompile/main-protobuf-release/ctest.log) ·
+  [字节码位置核对](../../../artifacts/decompile/main-protobuf-release/positions.json) ·
+  [适用边界](shape-restrictions-audit.md#switch-判定与分支落入各自的边赋值2026-12-05)
+
 ## 仓内动态 ABC `92bb8aa4` · 保留外层成员调用的完整实参（2026-12-05）
 
 - `636353/mmsReceiveMain.ets` 已完整输出 59,496 字节。方法 `638729/getLocationContentData`

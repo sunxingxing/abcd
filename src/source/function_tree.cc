@@ -2509,12 +2509,7 @@ class TreeBuilder {
       // The last test can miss directly to the follow without a default body.
       // Its edge program belongs to that outcome, before the shared follow.
       if (test && region.follow == next && HasCopies(edge)) default_exit = edge;
-      for (std::uint8_t e = 0; e < source.edge_count; ++e) {
-        const analysis::EdgeId incoming{source.first_edge.value + e};
-        if (default_exit == incoming) continue;
-        if (!test || !proof.clauses[*test].entry_break ||
-            proof.clauses[*test].test->match != incoming) RequireNoCopies(incoming);
-      }
+      if (!test) RequireNoCopies(edge);
       if (!proof.blocks[next.value] ||
           proof.blocks[next.value]->region != index ||
           proof.blocks[next.value]->clause)
@@ -2527,6 +2522,7 @@ class TreeBuilder {
       PushSyntax(tree_.scopes, {ScopeKind::kBlock, scope});
       return Block(child_scope, here);
     };
+    bool predicate_cases = false;
     for (std::uint32_t c = region.first_clause;
          c < region.first_clause + region.clause_count; ++c) {
       Step();
@@ -2539,15 +2535,23 @@ class TreeBuilder {
           static_cast<std::uint32_t>(tree_.scopes.size())};
       PushSyntax(tree_.scopes, {ScopeKind::kBlock, scope});
       const auto child = Block(child_scope, here);
-      std::optional<ExprId> condition;
+      std::optional<ExprId> condition, matched, missed;
       if (clause.test) {
-        Require(clause.test->discriminant_on_left, Error::kControl);
-        condition = forest_.operations[clause.test->branch.value];
+        const auto& test = *clause.test;
+        Require(test.discriminant_on_left, Error::kControl);
+        condition = forest_.operations[test.branch.value];
         Require(condition.has_value(), Error::kOwnership);
+        // A case expression runs during dispatch only. Its match program
+        // must not run when an earlier case falls into the same body.
+        if (!clause.entry_break && HasCopies(test.match))
+          matched = DecisionEdge(test.match, true, here);
+        if (default_exit != test.miss && HasCopies(test.miss))
+          missed = DecisionEdge(test.miss, false, here);
+        predicate_cases |= matched.has_value() || missed.has_value();
       }
       Append(
           body,
-          Statement(SwitchCaseStmt{condition, drafts_[child].statement}, here));
+          Statement(SwitchCaseStmt{condition, drafts_[child].statement, matched, missed}, here));
       if (const auto entry = SwitchClauseEntry(clause, graph_.blocks.size()))
         PushSyntax(tasks_, {*entry, child});
     }
@@ -2556,6 +2560,8 @@ class TreeBuilder {
       EmitEdge(*default_exit, child);
       Append(body, Statement(SwitchCaseStmt{{}, drafts_[child].statement}, origin));
     }
+    std::get<SwitchStmt>(tree_.statements[statement.value].statement)
+        .predicate_cases = predicate_cases;
   }
   void EmitExceptionUnit(ControlId id, std::size_t draft) {
     const auto& unit = exceptions_->control.units[id.value];
