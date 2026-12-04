@@ -498,7 +498,7 @@ class FlowBuilder {
     // An enumeration can enter a surrounding iterator's close directly or
     // through a transparent handler. Verify those destinations before their
     // enumeration consumer. The original actions already include its ports.
-    VerifyForOfRecovery(tree_,result,budget_);
+    VerifyForOfRecovery(tree_,result,budget_,statement_actions_);
     VerifyProtocolForwardingRecovery(tree_,result,budget_);
     VerifyForInRecovery(tree_, result, budget_);
     IndexOriginalEvaluationDemand(result,budget_);

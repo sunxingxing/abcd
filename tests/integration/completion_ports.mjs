@@ -9,7 +9,7 @@ const hasLeadingTry=name=>name==='nestedSiblingBefore'||name==='nestedOuterBreak
   name==='singleReturnSibling'||name==='singleBreakSibling'||name==='singleThrowSibling'||name==='linkedReentry';
 const hasSiblingCatch=name=>name==='ordinaryBefore'||name==='ordinaryAfter'||hasLeadingTry(name);
 const hasRetainedFinally=name=>['retainedFinallyAsync','retainedFinallyType','retainedFinallySync'].includes(name);
-const hasNestedCloseAnchor=name=>name==='exitFromFor'||name==='exitFromWhile';
+const hasNestedCloseAnchor=name=>['exitFromFor','exitFromWhile','overrideFromFor','overrideFromWhile'].includes(name);
 // es2abc emits the return-path copy of cleanup inside the protected region
 // and the ordinary cleanup after its handler. A throw in that first copy
 // reaches the handler's cleanup. This oracle follows the emitted try ranges.

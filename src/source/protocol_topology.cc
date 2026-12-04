@@ -158,12 +158,18 @@ ProtocolTopology BuildProtocolTopology(const ValueProgram& g, const ExceptionPla
       const auto root=*proof->roots[index];
       Require(root<proof->qualified.size());
       const auto& route=proof->qualified[root];
-      Require(route.position==CompletionPosition{CompletionEntryIndex{index}} && route.executes && route.first<=proof->transitions.size() &&
+      const bool closed_return = found->disposition == CompletionPortDisposition::kClosedReturn;
+      // A closed Return still owns its real source action and payload.
+      Require(route.position==CompletionPosition{CompletionEntryIndex{index}} &&
+          route.executes != closed_return && route.first<=proof->transitions.size() &&
           route.count<=proof->transitions.size()-route.first);
       for(auto p=route.first;p<route.first+route.count;++p) {
         const auto exit=proof->transitions[p].CloseExit();
         Require(exit && *exit<proof->exits.size() && proof->exits[*exit].entry==index);
-        append(proof->exits[*exit].original);
+        const auto& outcome = proof->exits[*exit].original;
+        Require(!closed_return || (outcome.outcome.BypassesGuard() && outcome.pending == unit.pending &&
+            !proof->transitions[p].next));
+        append(outcome);
       }
     } else {
       auto p=std::lower_bound(ordered_ports.begin(),ordered_ports.end(),local,

@@ -41,6 +41,8 @@ struct ForOfEmissionClose {
   // A terminal break through an ordinary enclosing loop. Its verified
   // transfer remains relevant when there are no staged exit copies.
   std::optional<LoopId> enclosing_break;
+  // The qualified entry preserves a Return without executing this close.
+  bool closed_return = false;
   bool operator==(const ForOfEmissionClose&) const = default;
 };
 // Keep the original control IDs available to every consumer. Ordinary units

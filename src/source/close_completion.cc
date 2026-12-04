@@ -763,9 +763,9 @@ std::optional<ClosePriorityReason> ClosePriorityMismatch(const analysis::Pending
       ClosePriorityReason::kSentinelPath:ClosePriorityReason::kOutcomeUnproved;
   switch(outcome.kind) {
     case CloseOutcomeKind::kGuardBypass:
-      // A raw guard arm can be present before we know whether this close
-      // already ran. The full port graph rejects a reachable non-throw
-      // bypass; standalone recovery still has no such activation proof.
+      // A raw guard arm can exist before activation is known. The full
+      // port proof qualifies that edge, and Ark inline close models it
+      // directly. Standalone recovery has neither proof.
       if(activation==CloseActivationProof::kStandalone || !outcome.BypassesGuard())
         return ClosePriorityReason::kGuardBypass;
       return leaving.pending==entry?std::nullopt:std::optional{ClosePriorityReason::kExpectedOriginal};

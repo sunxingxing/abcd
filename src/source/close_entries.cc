@@ -157,7 +157,7 @@ class Derivation {
       }
       out.closes.push_back(Close(region, out.iterations[region.protocol.value], known));
     }
-    if (replay_ == CompletionReplay::kAllProtocols) ProveClosedThrowEntries(out);
+    if (replay_ == CompletionReplay::kAllProtocols) ProveClosedEntries(out);
     VerifyUnclosedIterations(out);
     VerifyArkClosedState();
     if(reverse)std::reverse(out.closes.begin(),out.closes.end());
@@ -1400,7 +1400,7 @@ class Derivation {
     }
     return reachable;
   }
-  void ProveClosedThrowEntries(CloseEntries& entries) {
+  void ProveClosedEntries(CloseEntries& entries) {
     std::pmr::vector<bool> demanded(&q_.memory);
     for (const auto& close : entries.closes) {
       q_.Step();
@@ -1494,7 +1494,9 @@ class Derivation {
     };
     for (auto& close : entries.closes) {
       q_.Step();
-      if (!demanded[close.protocol.value] || !close.entries.front().catcher) continue;
+      if (!demanded[close.protocol.value]) continue;
+      const auto& first = close.entries.front();
+      if (!first.catcher && first.entry.pending.kind != PendingCompletionKind::kReturn) continue;
       const auto read = g_.phases[g_.ops[close.read.value].block.value].input;
       const auto& guard = guards_[read.value];
       q_.Require(guard && guard->predicate == close.predicate, CloseEntryError::kGuard, read);
@@ -1503,14 +1505,13 @@ class Derivation {
       q_.Require(reads.size() == 1, CloseEntryError::kGuard, guard->first);
       const auto root = deps_[reads.front().value.value].copy_root;
       const auto* phi = std::get_if<PhiValue>(&in_.ssa.Values()[root.value].origin);
-      // The handler can be entered before or after an earlier close.
-      // Select the input of THIS original exception edge before checking
-      // copies and other Phis. Static branch facts exclude only their own
-      // impossible edges. Unknown operands or cycles keep the old proof.
+      // Select the Phi operand on this original edge. A Catch or the
+      // normal guard entry can be reached before or after an earlier close.
+      // Static branch facts exclude only their own impossible edges.
       for (auto& entry : close.entries) {
         q_.Step();
-        if (!entry.catcher) continue;
-        const auto value = phi && phi->block.value == entry.catcher->value ?
+        const auto boundary = entry.catcher.value_or(guard->first);
+        const auto value = phi && phi->block.value == boundary.value ?
             FindIncomingValue(root, entry.entry.edge) : std::optional{root};
         entry.closed_guard = value && (prove(*value) || known_true(*value, entry.entry.edge));
       }

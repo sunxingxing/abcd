@@ -1793,7 +1793,16 @@ ForOfEmissionView Build(const ValueProgram& g,const ForOfEvaluationInput& source
     q.Step();const auto* unit=std::get_if<ProtocolCloseUnit>(&control.units[n]);if(!unit)continue;
     q.Require(unit->protocol.value<out.loops.size());
     const auto first=count;
-    for(std::uint32_t p=0;p<unit->port_count;++p){q.Step();q.Require(count<out.ports.size());const auto& port=plan.events.ports[count];q.Require(port.unit==ControlNodeId{n} && port.protocol==unit->protocol && port.entry==unit->entry && port.pending==unit->pending);out.ports[count++]=port;}
+    bool closed_return = out.completion_ports && unit->pending.kind == PendingCompletionKind::kReturn;
+    for (std::uint32_t p = 0; p < unit->port_count; ++p) {
+      q.Step();
+      q.Require(count < out.ports.size());
+      const auto& port = plan.events.ports[count];
+      q.Require(port.unit == ControlNodeId{n} && port.protocol == unit->protocol &&
+          port.entry == unit->entry && port.pending == unit->pending);
+      closed_return &= port.outcome.outcome.BypassesGuard();
+      out.ports[count++] = port;
+    }
     q.Require(count>first);
     q.Require(unit->entry.source.value<raw_blocks.size() && raw_blocks[unit->entry.source.value]);
     const auto& block=g.blocks[raw_blocks[unit->entry.source.value]->value];std::optional<EdgeId> edge;
@@ -1804,6 +1813,7 @@ ForOfEmissionView Build(const ValueProgram& g,const ForOfEvaluationInput& source
     auto* placed=out.closes.Place({n},close_row++,{unit->protocol,unit->entry,unit->pending,first,count-first,*edge,payload});
     q.Require(placed);
     auto& close=*placed;
+    close.closed_return = closed_return;
     if (unit->pending.kind==PendingCompletionKind::kBreak &&
         unit->pending.target!=CompletionTarget{source.ownership.Summary().iterations[unit->protocol.value].exit}) {
       const auto next = control.skeleton.nodes[n].next;

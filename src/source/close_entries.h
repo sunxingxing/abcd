@@ -41,8 +41,7 @@ struct DerivedCloseEntry {
   analysis::ExceptionNodeId origin;
   std::optional<analysis::ExceptionNodeId> catcher;
   std::optional<analysis::CompletionEdge> transfer;
-  // At this original exceptional entry the precise Catch-phi input makes
-  // the return-method guard take its closed arm.
+  // This original entry's guard operand takes the already-closed arm.
   bool closed_guard = false;
   // Successful close reaches an ordinary continuation rather than consuming
   // its first original action as part of the close protocol.

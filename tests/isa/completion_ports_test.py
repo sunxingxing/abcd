@@ -19,6 +19,27 @@ FIX=ROOT/'tests/fixtures/isa/completion_ports'
 HARNESS=ROOT/'tests/integration/completion_ports.mjs'
 
 class CompletionPorts(unittest.TestCase):
+ def test_mixed_terminal_guard(self):
+  raw=(FIX/'terminal_close_return-O0.abc').read_bytes()
+  # SDK API18 O0. Let the body condition also reach the same terminal
+  # guard and Return value while the iterator is still open.
+  original=bytes.fromhex('fb14129bdd006004')
+  modified=bytes.fromhex('fb14129b86006004')
+  self.assertEqual(raw.count(original),1)
+  branch=raw.index(original)+3
+  self.assertEqual(raw[branch+0x86:branch+0x86+9],bytes.fromhex('622a00000061146115'))
+  self.assertEqual(int.from_bytes(raw[8:12],'little'),zlib.adler32(raw[12:]))
+  patched=raw.replace(original,modified)
+  patched=patched[:8]+zlib.adler32(patched[12:]).to_bytes(4,'little')+patched[12:]
+  with tempfile.TemporaryDirectory() as temporary:
+   mutant=Path(temporary)/'mixed-guard.abc'
+   mutant.write_bytes(patched)
+   out=Path(temporary)/'output'
+   subprocess.run([ENGINE,mutant,out,'--debug-artifacts','--workers','8'],check=True,capture_output=True)
+   result=json.loads((out/'manifest.json').read_text())['records'][-1]
+   self.assertEqual(result['source_status'],3,result)
+   self.assertNotIn('source',result)
+
  def test_sources(self):
   manifest=json.loads((FIX/'manifest.json').read_text())
   with tempfile.TemporaryDirectory() as temporary:
