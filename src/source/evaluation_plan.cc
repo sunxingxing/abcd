@@ -1337,6 +1337,9 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     plan.allocated_bytes = (plan.member_updates ? plan.member_updates->allocated_bytes : 0) +
         plan.literal_fields.objects.capacity()*sizeof(LiteralFieldObject) +
         plan.literal_fields.fields.capacity()*sizeof(LiteralFieldRange) +
+        plan.literal_fields.selections.capacity()*sizeof(LiteralFieldSelection) +
+        plan.literal_fields.branches.capacity()*sizeof(std::size_t) +
+        plan.literal_fields.selection_roots.capacity()*sizeof(analysis::OpId) +
         plan.argument_prefixes.RetainedBytes() +
         (plan.literal_fields.prefixes.capacity()+plan.literal_fields.nested.capacity())*sizeof(analysis::OpId) +
         (plan.literal_fields.prefix_fields.capacity()+plan.literal_fields.members.capacity()+plan.literal_fields.commits.capacity())*sizeof(std::optional<analysis::OpId>) +
@@ -1429,6 +1432,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       step(); plan.allocated_bytes += function.captures.capacity() * sizeof(CellId);
     }
     for (const auto& proof : plan.joint_selection_uses) plan.allocated_bytes += proof.predicates.capacity()*sizeof(analysis::UseId);
+    for (const auto& row : plan.literal_fields.selections)
+      for (const auto& arm : row.selection.arms) plan.allocated_bytes += arm.roots.capacity()*sizeof(analysis::OpId);
     for (const auto& route : plan.logical_reference_routes) {
       step(); plan.allocated_bytes += (route.branches.capacity() + route.prefixes.capacity() +
           route.independent_prefixes.capacity()) * sizeof(analysis::OpId);

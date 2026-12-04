@@ -1240,6 +1240,31 @@ class ForestBuilder {
     const auto computed_key = computed
         ? std::optional{Use({op.first_use.value + 1}, field_origin)} : std::nullopt;
     auto value = Use({op.first_use.value + (computed ? 2U : 1U)}, field_origin);
+    const auto effects = LiteralSelectionsForField(evaluation_, id);
+    for (auto effect = effects.rbegin(); effect != effects.rend(); ++effect) {
+      Step(); const auto& selection = effect->selection;
+      const auto branch = selection.branch;
+      const TreeOriginId origin{graph_.ops[branch.value].origin.value};
+      Require(forest_.operations[branch.value].has_value(), Error::kOwnership);
+      const auto condition = *forest_.operations[branch.value];
+      const bool reversed = !polarity_.empty() && polarity_[branch.value] == BranchPolarity::kFallthrough;
+      const auto arm = [&](const DiscardedSelectionArm& path) -> std::optional<ExprId> {
+        std::optional<ExprId> tail;
+        for (auto root = path.roots.rbegin(); root != path.roots.rend(); ++root) {
+          Step(); const auto expression = forest_.operations[root->value];
+          Require(expression.has_value(), Error::kOwnership);
+          tail = tail ? Add(SequenceExpr{*expression, *tail}, origin) : *expression;
+        }
+        return tail;
+      };
+      const auto yes = arm(selection.arms[reversed ? 1 : 0]);
+      const auto no = arm(selection.arms[reversed ? 0 : 1]);
+      Require(yes || no, Error::kOwnership);
+      const auto prefix = yes && no ? Add(ConditionalExpr{condition, *yes, *no}, origin)
+          : yes ? Add(LogicalExpr{TreeLogical::kAnd, condition, *yes}, origin)
+                : Add(LogicalExpr{TreeLogical::kOr, condition, *no}, origin);
+      value = Add(SequenceExpr{prefix, value}, field_origin);
+    }
     if (id.value < evaluation_.literal_fields.fields.size()) {
       const auto range = evaluation_.literal_fields.fields[id.value];
       for (std::size_t p = range.count; p; --p) {

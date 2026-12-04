@@ -731,6 +731,56 @@ bool NormalLiteralPrefixField(const ValueOp& op) {
   return !std::holds_alternative<ValueComputedOwnWrite>(op.operation) &&
       (!named || named->name_setting == PropertyNameSetting::kNone);
 }
+void IndexLiteralFieldSelections(LiteralFields& fields, TreeCheckBudget& budget) {
+  if (fields.selections.empty()) return;
+  std::sort(fields.selections.begin(), fields.selections.end(), [&](const auto& a, const auto& b) {
+    budget.Step(); return std::pair{a.field, a.ordinal} < std::pair{b.field, b.ordinal};
+  });
+  budget.Array(fields.branches, fields.selections.size());
+  std::size_t count = 0;
+  for (std::size_t i = 0; i < fields.selections.size(); ++i) {
+    budget.Step(); fields.branches[i] = i;
+    for (const auto& arm : fields.selections[i].selection.arms) count += arm.roots.size();
+  }
+  std::sort(fields.branches.begin(), fields.branches.end(), [&](std::size_t a, std::size_t b) {
+    budget.Step(); return fields.selections[a].selection.branch < fields.selections[b].selection.branch;
+  });
+  budget.Array(fields.selection_roots, count);
+  std::size_t at = 0;
+  for (const auto& row : fields.selections) for (const auto& arm : row.selection.arms) for (const auto root : arm.roots) {
+    budget.Step(); fields.selection_roots[at++] = root;
+  }
+  std::sort(fields.selection_roots.begin(), fields.selection_roots.end(), [&](OpId a, OpId b) {
+    budget.Step(); return a < b;
+  });
+}
+void VerifyLiteralFieldSelectionIndex(const LiteralFields& fields, TreeCheckBudget& budget) {
+  Require(fields.branches.size() == fields.selections.size());
+  std::optional<OpId> branch, field;
+  const auto before = budget.ActiveBytes();
+  std::vector<std::uint8_t> seen;
+  budget.Array(seen, fields.selection_roots.size());
+  for (std::size_t i = 1; i < seen.size(); ++i) {
+    budget.Step(); Require(fields.selection_roots[i - 1] < fields.selection_roots[i]);
+  }
+  std::size_t ordinal = 0, count = 0;
+  for (std::size_t i = 0; i < fields.selections.size(); ++i) {
+    budget.Step(); const auto& row = fields.selections[i];
+    if (row.field != field) { Require(!field || *field < row.field); field = row.field; ordinal = 0; }
+    Require(row.ordinal == ordinal++ && fields.branches[i] < fields.selections.size());
+    const auto id = fields.selections[fields.branches[i]].selection.branch;
+    Require(!branch || *branch < id); branch = id;
+    for (const auto& arm : row.selection.arms) for (const auto root : arm.roots) {
+      ++count;
+      const auto found = std::lower_bound(fields.selection_roots.begin(), fields.selection_roots.end(), root,
+          [&](OpId a, OpId b) { budget.Step(); return a < b; });
+      Require(found != fields.selection_roots.end() && *found == root && !seen[found - fields.selection_roots.begin()]++);
+    }
+  }
+  Require(count == fields.selection_roots.size());
+  std::vector<std::uint8_t>{}.swap(seen);
+  budget.Release(budget.ActiveBytes() - before);
+}
 NormalLiteralReplay IndexNormalLiteralPrefixes(const ValueProgram& graph,
     const EvaluationPlan& plan, const EvaluationSequence& sequence, TreeCheckBudget& budget) {
   const auto& fields = plan.literal_fields;

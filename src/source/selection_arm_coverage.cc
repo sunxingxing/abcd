@@ -171,6 +171,21 @@ void SelectionArmCoverage::Build(const EvaluationPlan& plan,
           parents[field.value] = allocation.value;
       }
     }
+    // A sealed field owns its test and both discarded arms. The leaves keep
+    // their own operand subtrees, so replay can still check each original
+    // path independently of the enclosing literal's event census.
+    for (const auto& field : plan.literal_fields.selections) {
+      budget.Step();
+      RequireTree(field.field.value < graph.ops.size() &&
+          plan.operations[field.field.value].kind == EvaluationKind::kInitializer, TreeStructureError::kOwnership);
+      const auto attach_effect = [&](OpId root) {
+        budget.Step();
+        RequireTree(root.value < graph.ops.size() && !parents[root.value], TreeStructureError::kOwnership);
+        parents[root.value] = field.field.value;
+      };
+      attach_effect(field.selection.branch);
+      for (const auto& arm : field.selection.arms) for (const auto root : arm.roots) attach_effect(root);
+    }
     // The array proof owns the original spread, writes and private cursor
     // steps. Their operand placements above already lead to those steps.
     if (const auto* arrays = ArrayInitializations(plan)) for (const auto& array : arrays->arrays) {

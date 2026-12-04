@@ -1,5 +1,6 @@
 #include "phase_composition.h"
 #include "logical_evaluation.h"
+#include "literal_field_forest.h"
 #include "array_allocation_motion.h"
 #include "assignment_values.h"
 #include "construction_dependencies.h"
@@ -149,11 +150,13 @@ const ControlPlan* NormalSelectionControl(const ValueProgram& graph,
   owned = std::get<ControlPlan>(std::move(built));
   return &*owned;
 }
-std::vector<SelectionRegion> Regions(const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget) {
+std::vector<SelectionRegion> Regions(const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget,
+    std::vector<DiscardedSelection>* discarded = nullptr) {
   std::optional<ControlPlan> owned;
   const auto* control = NormalSelectionControl(graph, plan, budget, owned);
   if (!control) return {};
-  auto regions = FindSelectionExpressions(graph, *control, plan, budget);
+  auto regions = FindSelectionExpressions(graph, *control, plan, budget, nullptr, {}, true,
+      ConstructionArmDiscovery::kPublished, discarded);
   if (owned) {
     const auto bytes = owned->allocated_bytes;
     owned.reset();
@@ -1502,6 +1505,7 @@ struct ReferenceOperandReplay {
     if (!verified.empty() && reference) verified[operation.value] = reference;
   }
 };
+struct BoundFieldSelection { OpId field; const DiscardedSelection* selection; };
 
 class Domain {
  public:
@@ -1515,9 +1519,10 @@ class Domain {
       DomainIndex& index, const std::vector<SelectionBlock>& used, TreeCheckBudget& budget,
       std::optional<SelectedObject> object = {}, std::span<const OpId> reference_owners = {},
       std::optional<OpId> reference = {}, std::optional<OpId> linear_start = {}, const ArrayInitialization* array = nullptr,
-      std::optional<WorkBlockId> arm_entry = {})
+      std::optional<WorkBlockId> arm_entry = {}, std::span<const WorkBlockId> arm_path = {},
+      std::span<const BoundFieldSelection> effects = {})
       : graph_(graph), plan_(plan), selections_(selections), route_(route), intervals_(intervals),
-        index_(index), budget_(budget), object_(object), array_(array),
+        index_(index), budget_(budget), object_(object), array_(array), field_selections_(effects),
         last_owner_(reference ? *reference : object ? ObjectTail(graph, *object) : array ? ArrayTail(plan, *array) :
             LogicalOwner(graph, plan, selections.consumers[route.back()->branch.value].InlineUse(), route.back()->branch)),
         linear_(linear_start.has_value()) {
@@ -1537,7 +1542,13 @@ class Domain {
     }
     // A saved member uses its original read as the lower bound. A selection
     // includes its unconsumed prefix and restores its verified join corridor.
-    if (linear_start) {
+    if (!arm_path.empty()) {
+      Require(arm_entry && arm_path.front() == arm_entry && arm_path.back() == owner_block &&
+          arm_path.size() <= index_.blocks.size());
+      for (const auto block : arm_path) {
+        budget_.Step(); index_.order.push_back(block); index_.starts[block.value] = 0;
+      }
+    } else if (linear_start) {
       const auto& first = graph.ops[linear_start->value];
       Require(index.Follows(first.block, owner_block));
       AppendCorridor(first.block, owner_block);
@@ -1611,6 +1622,7 @@ class Domain {
   bool Build(std::vector<std::pair<OpId, UseId>>& selected, std::optional<ValueId> enclosed_keep = {}) {
     if (!OwnsConstructionConsumers() || !OwnsKeepEdges(enclosed_keep)) return false;
     std::size_t serial = 0, definition = 0, objects_consumed = 0, selections_consumed = 0, array_members = 0, expected_array_members = 0;
+    std::size_t next_effect = 0;
     for (std::size_t b = 0; b < index_.order.size(); ++b) {
       const auto& range = Block(b);
       for (auto j = Start(b); j < Count(b); ++j) {
@@ -1633,6 +1645,7 @@ class Domain {
           continue;
         }
         const bool field = object_ && definition < object_->definitions.size() && id == object_->definitions[definition];
+        const auto field_effects = field ? FieldEffects(id, next_effect) : std::span<const BoundFieldSelection>{};
         const auto count = Event(id); intervals_[id.value] = {count, serial + count};
         if (!index_.needed[id.value]) { serial += count; continue; }
         auto expected = serial;
@@ -1672,6 +1685,12 @@ class Domain {
             if (Inside(*prefix) && (!intervals_[prefix->value].count || !consume(intervals_[prefix->value])))
               return false;
           }
+          if (occurrence.role == OperandRole::kStoredValue) {
+            for (auto effect = field_effects.rbegin(); effect != field_effects.rend(); ++effect) {
+              budget_.Step(); const auto branch = effect->selection->branch;
+              if (!intervals_[branch.value].count || !consume(intervals_[branch.value])) return false;
+            }
+          }
         }
         if (field) { intervals_[selections_.fields[id.value]->value] = intervals_[id.value]; ++definition; }
         if (const auto array = ArraySelection(id)) {
@@ -1690,13 +1709,14 @@ class Domain {
       if(!Inside(object_->allocation) || intervals_[object_->allocation.value].end!=serial)return false;
       ++objects_consumed;
     }
-    return selections_consumed == route_.size() && ArrayCovers(serial, array_members, expected_array_members) &&
+    return next_effect == field_selections_.size() && selections_consumed == route_.size() && ArrayCovers(serial, array_members, expected_array_members) &&
         (!object_ || (objects_consumed == object_->allocations.size() && definition == object_->definitions.size()));
   }
   void Verify(std::vector<std::uint8_t>& consumed, std::optional<ValueId> enclosed_keep = {},
               ReferenceOperandReplay references = {}) {
     Require(OwnsConstructionConsumers() && OwnsKeepEdges(enclosed_keep));
     std::size_t serial = 0, definition = 0, array_members = 0, expected_array_members = 0;
+    std::size_t next_effect = 0;
     for (std::size_t b = 0; b < index_.order.size(); ++b) {
       const auto& range = Block(b);
       for (auto j = Start(b); j < Count(b); ++j) {
@@ -1722,6 +1742,7 @@ class Domain {
           continue;
         }
         const bool field = object_ && definition < object_->definitions.size() && id == object_->definitions[definition];
+        const auto field_effects = field ? FieldEffects(id, next_effect) : std::span<const BoundFieldSelection>{};
         const auto count = Event(id); intervals_[id.value] = {count, serial + count};
         if (!index_.needed[id.value]) { serial += count; continue; }
         std::optional<Interval> children;
@@ -1736,6 +1757,11 @@ class Domain {
         for (std::uint32_t ordinal = 0; HasInputs(id, field) && ordinal < op.use_count; ++ordinal) {
           budget_.Step(); const UseId use{op.first_use.value + ordinal}; const auto& occurrence = graph_.uses[use.value];
           if (IsMemberReceiver(graph_, plan_, occurrence)) continue;
+          if (occurrence.role == OperandRole::kStoredValue) for (const auto& effect : field_effects) {
+            budget_.Step(); const auto branch = effect.selection->branch;
+            Require(intervals_[branch.value].count != 0 && !consumed[branch.value]);
+            append(intervals_[branch.value]); consumed[branch.value] = 1;
+          }
           for (const auto prefix : plan_.argument_prefixes.For(use)) {
             budget_.Step();
             Require(prefix.value < graph_.ops.size() && plan_.argument_prefixes.Owns(prefix) &&
@@ -1789,7 +1815,7 @@ class Domain {
         serial += count;
       }
     }
-    Require(ArrayCovers(serial, array_members, expected_array_members));
+    Require(next_effect == field_selections_.size() && ArrayCovers(serial, array_members, expected_array_members));
     Require(!object_ || definition == object_->definitions.size());
     if (object_ && (!object_->consumer || std::holds_alternative<EdgeId>(object_->exit))) {
       const auto allocation=object_->allocation;
@@ -1802,6 +1828,11 @@ class Domain {
     }
   }
  private:
+  std::span<const BoundFieldSelection> FieldEffects(OpId field, std::size_t& next) const {
+    const auto start = next;
+    while (next < field_selections_.size() && field_selections_[next].field == field) { budget_.Step(); ++next; }
+    return field_selections_.subspan(start, next - start);
+  }
   EvaluationEvidence witness_;
   void Require(bool ok) const { if (!ok) throw EvaluationFailure{EvaluationError::kOwnership, witness_}; }
   bool OwnsKeepEdges(std::optional<ValueId> enclosed_keep) {
@@ -1961,6 +1992,7 @@ class Domain {
   }
   void Dependencies(bool local) {
     Needed(last_owner_);
+    for (const auto& effect : field_selections_) { budget_.Step(); Needed(effect.selection->branch); }
     for (std::size_t i = 0; i < route_.size(); ++i) {
       budget_.Step(); const auto& region = *route_[i]; Needed(region.branch);
       if (!local || i + 1 == route_.size() || !selections_.IsScopedContinuation(region.branch)) continue;
@@ -2097,6 +2129,7 @@ class Domain {
   std::span<const SelectionRegion* const> route_; std::vector<Interval>& intervals_;
   DomainIndex& index_; TreeCheckBudget& budget_; std::optional<SelectedObject> object_;
   const ArrayInitialization* array_;
+  std::span<const BoundFieldSelection> field_selections_;
   OpId last_owner_;
   bool linear_;
   bool reference_arrays_ = false;
@@ -2121,6 +2154,8 @@ struct ConstructionArmRoute {
   OpId tail;
   std::vector<const SelectionRegion*> selections;
   std::vector<OpId> owners;
+  std::vector<WorkBlockId> path;
+  std::vector<const DiscardedSelection*> effects;
 };
 
 bool MemberReferencesReady(const ValueProgram& graph, const EvaluationPlan& plan,
@@ -2135,8 +2170,9 @@ bool MemberReferencesReady(const ValueProgram& graph, const EvaluationPlan& plan
 std::optional<ConstructionArmRoute> FindConstructionArmRoute(const ValueProgram& graph,
     const EvaluationPlan& plan, const SelectionIndex& index, const DomainIndex& domain,
     std::span<const SelectionRegion> regions, const SelectionRegion& scope,
-    const SelectionConstructionArm& arm, TreeCheckBudget& budget, bool allow_unpublished = false) {
-  ConstructionArmRoute route{graph.edges[arm.entry.value].target, arm.producer, {}, {}};
+    const SelectionConstructionArm& arm, TreeCheckBudget& budget, bool allow_unpublished = false,
+    std::span<const DiscardedSelection> effects = {}) {
+  ConstructionArmRoute route{graph.edges[arm.entry.value].target, arm.producer};
   // An object may be the published phi input well after its allocation.
   // Keep the same arm/operand proof and finish at its original edge.
   if (LiteralAllocation(graph, plan, index, arm.producer, &arm)) {
@@ -2151,8 +2187,10 @@ std::optional<ConstructionArmRoute> FindConstructionArmRoute(const ValueProgram&
   const auto append = [&](WorkBlockId end) {
     // SelectionCorridors already owns the original single-entry/successor
     // relation. A selected subexpression is one event in this outer interval.
+    const auto start = route.path.size();
     for (auto block = end;; block = *domain.previous[block.value]) {
       budget.Step();
+      if (!effects.empty()) AppendArmScratch(route.path, block, budget);
       const auto& row = graph.blocks[block.value];
       for (std::uint32_t i = 0; i < row.op_count; ++i) {
         budget.Step(); const OpId id{row.first_op.value + i};
@@ -2161,11 +2199,13 @@ std::optional<ConstructionArmRoute> FindConstructionArmRoute(const ValueProgram&
       }
       if (block == at) break;
     }
+    budget.Step(route.path.size() - start);
+    std::reverse(route.path.begin() + start, route.path.end());
   };
-  for (std::size_t visited = 0; visited <= regions.size(); ++visited) {
+  for (std::size_t visited = 0; visited <= regions.size() + effects.size(); ++visited) {
     budget.Step();
     if (domain.Follows(at, finish)) {
-      if (route.selections.empty()) return {};
+      if (route.selections.empty() && route.effects.empty()) return {};
       append(finish);
       budget.Step(route.owners.size() * (std::bit_width(route.owners.size()) + 1));
       std::sort(route.owners.begin(), route.owners.end());
@@ -2174,7 +2214,19 @@ std::optional<ConstructionArmRoute> FindConstructionArmRoute(const ValueProgram&
     }
     const auto tail = CorridorTail(domain, at);
     const auto choice = index.headers[tail.value];
-    if (!choice || !domain.Follows(at, tail)) return {};
+    if (!domain.Follows(at, tail)) return {};
+    if (!choice) {
+      const auto& block = graph.blocks[tail.value];
+      if (effects.empty() || !block.op_count) return {};
+      const OpId branch{block.first_op.value + block.op_count - 1};
+      const auto effect = std::lower_bound(effects.begin(), effects.end(), branch,
+          [&](const DiscardedSelection& row, OpId key) { budget.Step(); return row.branch < key; });
+      if (effect == effects.end() || effect->branch != branch) return {};
+      append(tail);
+      AppendArmScratch(route.effects, &*effect, budget);
+      at = effect->join;
+      continue;
+    }
     const auto& selection = regions[*choice];
     const auto& consumer = index.consumers[selection.branch.value];
     if (selection.prefix_parent != scope.branch || !selection.complete_phi ||
@@ -2188,6 +2240,31 @@ std::optional<ConstructionArmRoute> FindConstructionArmRoute(const ValueProgram&
     at = selection.join;
   }
   return {};
+}
+
+bool BindDiscardedFields(const ValueProgram& graph, const EvaluationPlan& plan,
+    const ConstructionArmRoute& route, const std::optional<SelectedObject>& object,
+    std::vector<BoundFieldSelection>& bound, TreeCheckBudget& budget) {
+  if (route.effects.empty()) return true;
+  if (!object) return false;
+  budget.Array(bound, route.effects.size());
+  std::size_t branch = 0, field = 0, placed = 0;
+  for (const auto block : route.path) {
+    const auto& row = graph.blocks[block.value];
+    for (std::uint32_t i = 0; i < row.op_count; ++i) {
+      budget.Step(); const OpId id{row.first_op.value + i};
+      if (branch < route.effects.size() && id == route.effects[branch]->branch) ++branch;
+      if (field == object->definitions.size() || id != object->definitions[field]) continue;
+      ++field;
+      if (placed == branch) continue;
+      if (!NormalLiteralPrefixField(graph.ops[id.value]) ||
+          (id.value < plan.literal_fields.fields.size() && plan.literal_fields.fields[id.value].count)) return false;
+      for (; placed < branch; ++placed) {
+        budget.Step(); bound[placed] = {id, route.effects[placed]};
+      }
+    }
+  }
+  return placed == route.effects.size();
 }
 
 // The one-consumer forest is a proposal, not movement permission. The
@@ -2766,24 +2843,28 @@ ConstructionSelection SealConstruction(const SelectionRegion& region, TreeCheckB
 class ConstructionArmTrial {
  public:
   ConstructionArmTrial(EvaluationPlan& plan, ConstructionDependencies* dependencies, TreeCheckBudget& budget,
-      std::span<const SelectionRegion> regions, std::span<std::uint8_t> independent)
-      : plan_(plan), dependencies_(dependencies), budget_(budget), regions_(regions), independent_(independent) {}
+      std::span<const SelectionRegion> regions, std::span<std::uint8_t> independent,
+      std::span<const DiscardedSelection> effects)
+      : plan_(plan), dependencies_(dependencies), budget_(budget), regions_(regions), independent_(independent), effects_(effects) {}
 
   bool Ready(const ValueProgram& graph, const SelectionIndex& index, DomainIndex& domain,
       const SelectionRegion& selection, std::vector<Interval>& intervals, const std::vector<SelectionBlock>& used) {
     if (!dependencies_ || dependencies_->Ready(selection)) return true;
-    const auto required = dependencies_->CoveredArms(selection);
+    const auto covered = dependencies_->CoveredArms(selection);
+    const auto required = covered.empty() && !effects_.empty() ? dependencies_->CandidateArms(selection) : covered;
     if (required.empty()) return false;
     for (const auto& arm : required) {
-      if (dependencies_->Ready(arm)) continue;
+      if (dependencies_->Ready(arm) && (!covered.empty() || dependencies_->Covers(arm, {}))) continue;
       bool admitted = false;
       {
         TreeCheckBudget scratch(budget_.Remaining());
-        auto route = FindConstructionArmRoute(graph, plan_, index, domain, regions_, *arm.selection, *arm.construction, scratch, true);
+        auto route = FindConstructionArmRoute(graph, plan_, index, domain, regions_, *arm.selection, *arm.construction, scratch, true, effects_);
         ConstructionMembers members;
         std::vector<std::pair<OpId, UseId>> selected;
         std::optional<SelectedObject> object;
-        if (route && std::all_of(route->selections.begin(), route->selections.end(), [&](const auto* member) {
+        std::vector<BoundFieldSelection> bound;
+        if (route && ((!covered.empty() && route->effects.empty()) || dependencies_->Covers(arm, route->effects)) &&
+            std::all_of(route->selections.begin(), route->selections.end(), [&](const auto* member) {
               scratch.Step();
               return plan_.logical_values[member->merged.value].has_value() ||
                   (MemberReferencesReady(graph, plan_, *member, scratch) && dependencies_->Ready(*member));
@@ -2791,8 +2872,9 @@ class ConstructionArmTrial {
           object = ReferenceObject(graph, plan_, index, route->owners, members, scratch, arm.construction);
           scratch.Array(selected, route->owners.size());
           selected.clear();
-          admitted = Domain(graph, plan_, index, route->selections, intervals, domain, used, scratch,
-              object, route->owners, route->tail, {}, nullptr, route->entry).Build(selected);
+          admitted = BindDiscardedFields(graph, plan_, *route, object, bound, scratch) &&
+              Domain(graph, plan_, index, route->selections, intervals, domain, used, scratch,
+                object, route->owners, route->tail, {}, nullptr, route->entry, route->path, bound).Build(selected);
         }
         budget_.Step(scratch.Work());
         const auto bytes = scratch.Bytes();
@@ -2826,7 +2908,10 @@ class ConstructionArmTrial {
             dependencies_->Refresh(member->merged);
           }
           admitted = dependencies_->Ready(arm);
-          if (admitted) AppendArmScratch(arms_, arm, budget_);
+          if (admitted) {
+            AppendArmScratch(arms_, arm, budget_);
+            for (const auto& effect : bound) { budget_.Step(); AppendArmScratch(bound_, effect, budget_); }
+          }
         }
         budget_.Release(bytes);
       }
@@ -2836,6 +2921,18 @@ class ConstructionArmTrial {
   }
 
   std::span<const ConstructionDependencies::Arm> Arms() const { return arms_; }
+  void PublishEffects() {
+    std::optional<OpId> field;
+    std::size_t ordinal = 0;
+    for (const auto& row : bound_) {
+      budget_.Step();
+      if (field != row.field) { field = row.field; ordinal = 0; }
+      for (const auto& arm : row.selection->arms) {
+        budget_.Admit(arm.roots.size(), sizeof(OpId)); budget_.Step(arm.roots.size());
+      }
+      AppendArmScratch(plan_.literal_fields.selections, LiteralFieldSelection{row.field, ordinal++, *row.selection}, budget_);
+    }
+  }
 
   void RollBack() {
     for (auto row = original_.rbegin(); row != original_.rend(); ++row) {
@@ -2856,13 +2953,15 @@ class ConstructionArmTrial {
       budget_.Release(bytes);
       new_objects_ = false;
     }
-    original_.clear(); arms_.clear();
+    original_.clear(); arms_.clear(); bound_.clear();
   }
 
   void Release() {
-    const auto bytes = original_.capacity() * sizeof(Change) + arms_.capacity() * sizeof(ConstructionDependencies::Arm);
+    const auto bytes = original_.capacity() * sizeof(Change) + arms_.capacity() * sizeof(ConstructionDependencies::Arm) +
+        bound_.capacity() * sizeof(BoundFieldSelection);
     std::vector<Change>{}.swap(original_);
     std::vector<ConstructionDependencies::Arm>{}.swap(arms_);
+    std::vector<BoundFieldSelection>{}.swap(bound_);
     budget_.Release(bytes);
   }
 
@@ -2889,8 +2988,10 @@ class ConstructionArmTrial {
   TreeCheckBudget& budget_;
   std::span<const SelectionRegion> regions_;
   std::span<std::uint8_t> independent_;
+  std::span<const DiscardedSelection> effects_;
   std::vector<Change> original_;
   std::vector<ConstructionDependencies::Arm> arms_;
+  std::vector<BoundFieldSelection> bound_;
   bool new_objects_ = false;
 };
 
@@ -2918,8 +3019,9 @@ std::vector<SelectionRegion> CompleteReferenceRoutes(const ValueProgram& graph, 
   // Reference argument even when no phi has a joint predicate/keep use.
   // Discover on the updated placements once, with either source of evidence.
   if (proposals.empty() && local_domains.empty()) return {};
+  std::vector<DiscardedSelection> effects;
   auto regions = FindSelectionExpressions(graph, control, plan, budget, nullptr,
-      proposals, true, ConstructionArmDiscovery::kPendingReferences);
+      proposals, true, ConstructionArmDiscovery::kPendingReferences, &effects);
   DomainIndex domain_index(graph,budget);
   const auto index=IndexSelections(graph,plan,regions,budget,domain_index,proposals);
   const ReferenceRouteIndex plain_references(graph, plan, regions, index, budget, ReferenceSelections::kCandidates);
@@ -2979,7 +3081,7 @@ std::vector<SelectionRegion> CompleteReferenceRoutes(const ValueProgram& graph, 
     if(!property || MemberReferenceInline(graph,plan,call,*property))continue;
     ConstructionMembers construction;
     std::optional<SelectedObject> object; bool literal=false; bool found=false;
-    ConstructionArmTrial arm_trial(plan, dependencies ? &*dependencies : nullptr, budget, regions, independent);
+    ConstructionArmTrial arm_trial(plan, dependencies ? &*dependencies : nullptr, budget, regions, independent, effects);
     for(const bool through:{false,true}) {
       const auto& references=through?literal_references:plain_references;
       if(references.roots[i]!=call || !ReferenceRoute(graph,regions,references,domain_index,call,route,budget))continue;
@@ -3034,6 +3136,7 @@ std::vector<SelectionRegion> CompleteReferenceRoutes(const ValueProgram& graph, 
       Require(mark != selection.arms.end());
       *mark = ConstructionArmInterval{{owned.construction->entry, owned.construction->input}};
     }
+    if (found) arm_trial.PublishEffects();
     arm_trial.Release();
     if(!found)continue;
     if (object) {
@@ -3143,7 +3246,11 @@ std::vector<SelectionRegion> CompleteReferenceRoutes(const ValueProgram& graph, 
   std::sort(plan.joint_selection_uses.begin(), plan.joint_selection_uses.end(), [](const auto& a, const auto& b) { return a.value < b.value; });
   budget.Step(plan.saved_selections.size() * std::bit_width(plan.saved_selections.size()));
   std::sort(plan.saved_selections.begin(), plan.saved_selections.end());
+  const auto effect_bytes = DiscardedSelectionsBytes(effects, budget);
+  std::vector<DiscardedSelection>{}.swap(effects);
+  budget.Release(effect_bytes);
   if (plan.logical_reference_routes.size() == previous_routes) return {};
+  IndexLiteralFieldSelections(plan.literal_fields, budget);
   return regions;
 }
 
@@ -3892,6 +3999,7 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
   Require(plan.linear_reference_operands.empty() || (plan.flow == EvaluationFlow::kNormal &&
       plan.linear_reference_operands.size() == graph.ops.size() && !plan.logical_reference_routes.empty()));
   Require(plan.logical_objects.empty() || plan.logical_objects.size() == graph.ops.size());
+  VerifyLiteralFieldSelectionIndex(plan.literal_fields, budget);
   if (plan.flow == EvaluationFlow::kNormal || !plan.retained_array_definitions.empty()) {
     const auto active = budget.ActiveBytes();
     const auto definitions = IndexRetainedArrayCommits(graph, plan, budget, phased_dominators);
@@ -3914,7 +4022,7 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
   if (plan.flow == EvaluationFlow::kPhased) {
     VerifyPredicateSnapshots(graph, plan, budget, class_keys);
     Require(plan.logical_reference_routes.empty() && plan.joint_selection_uses.empty() &&
-        plan.construction_selections.empty());
+        plan.construction_selections.empty() && plan.literal_fields.selections.empty());
     VerifyPhaseSelectionOperands(graph, plan, budget);
     VerifyPhasedObjectOperands(graph, plan, budget); return;
   }
@@ -3941,7 +4049,7 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
   if (plan.logical_values.empty()) {
     VerifyPredicateSnapshots(graph, plan, budget, class_keys);
     Require(plan.construction_selections.empty() && plan.logical_reference_routes.empty() &&
-        plan.joint_selection_uses.empty() && plan.saved_selections.empty());
+        plan.joint_selection_uses.empty() && plan.saved_selections.empty() && plan.literal_fields.selections.empty());
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       budget.Step(); const OpId id{static_cast<std::uint32_t>(i)};
       if ((!plan.logical_objects.empty() && plan.logical_objects[i] && !RetainedArrayAllocation(plan, id)) ||
@@ -3963,7 +4071,9 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
   });
   const auto local_eligible = has_local ? LocalJointDomains(graph, plan.joint_selection_uses, budget) :
       std::vector<std::uint8_t>{};
-  const auto regions = Regions(graph, plan, budget); DomainIndex domain_index(graph, budget);
+  std::vector<DiscardedSelection> effects;
+  const auto regions = Regions(graph, plan, budget, plan.literal_fields.selections.empty() ? nullptr : &effects);
+  DomainIndex domain_index(graph, budget);
   const auto index = IndexSelections(graph, plan, regions, budget, domain_index, plan.joint_selection_uses,
       ConstructionArmDiscovery::kPublished);
   SelectionDependencies prefix_domains(graph, regions, budget);
@@ -4122,6 +4232,8 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
     bool checked = false;
   };
   std::vector<ArmReplay> replay_arms;
+  std::vector<std::uint8_t> field_effects;
+  if (!plan.literal_fields.selections.empty()) budget.Array(field_effects, plan.literal_fields.selections.size());
   std::vector<std::optional<std::size_t>> arm_owners;
   if (eager_arms) {
     budget.Array(replay_arms, eager_arms);
@@ -4142,7 +4254,7 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
           return candidate.entry == proof->input.entry && candidate.input == proof->input.input;
         });
         Require(arm != region.constructions.end() && next < replay_arms.size());
-        auto actual = FindConstructionArmRoute(graph, plan, index, domain_index, regions, region, *arm, budget);
+        auto actual = FindConstructionArmRoute(graph, plan, index, domain_index, regions, region, *arm, budget, false, effects);
         Require(actual.has_value());
         for (const auto* member : actual->selections) {
           budget.Step(); auto& owner = arm_owners[member->branch.value];
@@ -4170,6 +4282,20 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
     {
       ConstructionMembers members;
       const auto object = ReferenceObject(graph, plan, index, actual.owners, members, budget, arm.arm);
+      std::vector<BoundFieldSelection> bound;
+      Require(BindDiscardedFields(graph, plan, actual, object, bound, budget));
+      std::optional<OpId> preceding_field;
+      std::size_t ordinal = 0;
+      for (const auto& effect : bound) {
+        budget.Step();
+        if (effect.field != preceding_field) { preceding_field = effect.field; ordinal = 0; }
+        const auto rows = LiteralSelectionsForField(plan, effect.field);
+        Require(ordinal < rows.size());
+        const auto& row = rows[ordinal];
+        const auto offset = static_cast<std::size_t>(&row - plan.literal_fields.selections.data());
+        Require(row.ordinal == ordinal++ && row.selection == *effect.selection && !field_effects[offset]);
+        field_effects[offset] = 1;
+      }
       if (object) {
         for (const auto allocation : object->allocations) {
           budget.Step();
@@ -4186,7 +4312,7 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
         }
       }
       Domain(graph, plan, index, actual.selections, intervals, domain_index, used, budget, object, actual.owners,
-          actual.tail, {}, nullptr, actual.entry).Verify(consumed, {}, references);
+          actual.tail, {}, nullptr, actual.entry, actual.path, bound).Verify(consumed, {}, references);
     }
     budget.Release(budget.ActiveBytes() - scratch);
     for (const auto* member : actual.selections) {
@@ -4352,6 +4478,7 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
     if (i < plan.linear_reference_operands.size() && plan.linear_reference_operands[i])
       require_consumer(plan.operations[i] == OpEvaluation{EvaluationKind::kInline, plan.linear_reference_operands[i], {}} && consumed[i]);
   }
+  for (const auto covered : field_effects) { budget.Step(); Require(covered); }
   VerifyPredicateSnapshots(graph, plan, budget, class_keys, regions);
 }
 }

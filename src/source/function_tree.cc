@@ -1418,7 +1418,7 @@ class TreeBuilder {
     // Operand proofs own these original events inside their native
     // expression. Every block emitter must preserve that ownership, including
     // a block nested in a lazy decision RHS; a second root repeats evaluation.
-    return LiteralFieldPrefix(evaluation_, id) || evaluation_.argument_prefixes.Owns(id) ||
+    return LiteralFieldPrefix(evaluation_, id) || LiteralSelectionRoot(evaluation_, id) || evaluation_.argument_prefixes.Owns(id) ||
         (!original_prefixes_.empty() && original_prefixes_[id.value]) ||
         (id.value < evaluation_.phase_prefixes.size() && evaluation_.phase_prefixes[id.value]);
   }
@@ -2373,6 +2373,28 @@ class TreeBuilder {
     const TreeOriginId origin{graph_.ops[op.value].origin.value};
     const auto expression = forest_.operations[op.value];
     Require(expression.has_value(), Error::kOwnership);
+    if (const auto* selection = FindLiteralFieldSelection(evaluation_, op)) {
+      Require(!node.decision && node.next && SourceBlock(control_.nodes[node.next->value]) == selection->join,
+          Error::kControl);
+      std::size_t index = 0;
+      for (auto at : {node.arms->taken, node.arms->fallthrough}) {
+        const auto& arm = selection->arms[index++];
+        Require(!HasCopies(arm.entry), Error::kOwnership);
+        auto edge = arm.entry;
+        while (at) {
+          Step(); const auto& part = control_.nodes[at->value];
+          const auto block = SourceBlock(part);
+          const auto& row = graph_.blocks[block.value];
+          Require(!part.arms && !part.decision && graph_.edges[edge.value].target == block &&
+              row.edge_count == 1 && !HasCopies(row.first_edge), Error::kControl);
+          EmitBlock(part, draft);
+          edge = row.first_edge; at = part.next;
+        }
+        Require(edge == arm.exit, Error::kControl);
+      }
+      tree_.operations.push_back({op, *expression});
+      return;
+    }
     if (!logical_branches_.empty() && logical_branches_[op.value]) {
       const auto& logical = logicals_[*logical_branches_[op.value]];
       if (logical.parent || logical.prefix_parent) { tree_.operations.push_back({op, *expression}); return; }
@@ -2397,6 +2419,11 @@ class TreeBuilder {
         EmitBlock(part, draft);
         if (part.arms) {
           const auto branch = DecisionPredicate(part);
+          if (FindLiteralFieldSelection(evaluation_, branch)) {
+            Require(part.next.has_value(), Error::kControl);
+            selection_paths_.push_back({part.next, path.terminal, path.include_terminal});
+            continue;
+          }
           // Phased predicates execute at Commit, whose operation range is
           // empty. Use the actual control adapter and retain one placement;
           // never infer a branch from the preceding physical operation.

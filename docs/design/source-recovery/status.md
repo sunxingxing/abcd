@@ -71,20 +71,26 @@
   [单条导出](../../../artifacts/decompile/main-contacts-dao-cast-device-helper-catch-final/result/manifest.json) ·
   [定向测试](../../../artifacts/decompile/main-device-helper-final-test/ctest.log) ·
   [旧版行为反例](../../../artifacts/decompile/main-device-helper-before-test/test.log)
-- `230492/HistoricalListCard.mjs` 仍停在方法 `230953` 的 PC 274。成员
+- `230492/HistoricalListCard.mjs` 原先停在方法 `230953` 的 PC 274。成员
   引用在实参求值前建立。对象实参内有结果被丢弃的短路求值，其中的属性读取和
   比较仍须执行。SDK O0/O2 复现同一拒绝，去掉这段求值的对照可完整输出。
-  后续需要证明无合流值的分支效果归属于字段表达式，并保留成员引用的求值顺序。
   [单条拒绝](../../../artifacts/decompile/main-contacts-dao-cast-historical-list-current/result/manifest.json) ·
   [最小例](../../../artifacts/decompile/main-historical-list-fixture/discarded.js) ·
   [分相选择诊断](../../../artifacts/decompile/main-contacts-dao-historical-list-arm-route/trace.log)
 - `SelectionArmCoverage` 现在用同一份操作所有权和入边索引，验证线性分支从原始
   入口到精确出口的表达式顺序。既有值选择已使用这项校验。没有合流值的分支可
   独立通过此项证明，真实 PC 240 的空臂及 PC 256 比较所在的执行臂均已通过。
-  定向用例覆盖拆块、变更块布局、调换副作用顺序及替换出口。尚未把该分支接入
-  字段与成员调用的求值计划，因此 `230492` 仍未恢复。
+  定向用例覆盖拆块、变更块布局、调换副作用顺序及替换出口。
   [真实分支证明](../../../artifacts/decompile/main-contacts-dao-cast-historical-list-effect-proof/trace.log) ·
   [定向验证](../../../artifacts/decompile/main-historical-list-arm-validation/verify.log)
+- Release 单条完整输出 `230492`，65,682 字节，Node 语法检查通过。
+  PC 121 的 `Column.padding` 成员读取位于实参前，PC 240 至 256 的短路比较留在
+  `right` 的值表达式中，PC 267 定义字段后在 PC 274 调用原接收者。O0/O2
+  覆盖单臂、双臂和同一字段的连续分支，432 组行为对照核对 getter 顺序、
+  实参中更换方法、原接收者以及抛出路径。未运行批量、整包或 `big.abc` 回归。
+  [单条导出](../../../artifacts/decompile/main-contacts-dao-historical-discarded-field-final/result/manifest.json) ·
+  [适用范围与反例](shape-restrictions-audit.md#成员实参字段中的无结果分支2026-12-05) ·
+  [定向验证](../../../artifacts/decompile/main-historical-field-final-test/ctest.log)
 
 ## 仓内动态 ABC `7acd63c8` · 捕获初始化证据传入异常路径校验（2026-12-05）
 
