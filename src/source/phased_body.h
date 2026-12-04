@@ -23,6 +23,10 @@ struct CloseCaptureDemand {
   abc::CodeOffset pc;
   analysis::CapturedSlot selection;
 };
+struct FrameBindingRefusal {
+  analysis::EnvironmentFlowFailure cause;
+  std::optional<abc::CodeOffset> pc;
+};
 // Preserve the exact failed input proof and consumed analysis work. A checked
 // frame selection can explain an omission; it does not certify a source body.
 struct PhasedFlowFailure {
@@ -40,6 +44,7 @@ struct PhasedFlowFailure {
   std::shared_ptr<const analysis::ExceptionBindingView> frame_bindings;
   std::vector<CloseCaptureDemand> close_capture_demands;
   std::optional<FrameSlotRangeEvidence> frame_slot_range;
+  std::optional<FrameBindingRefusal> frame_binding_refusal;
   [[nodiscard]] const analysis::SemanticFailure* UnnormalizedGeneratorEntry() const {
     const auto* failure = std::get_if<analysis::SemanticFailure>(&cause);
     return failure && failure->kind == analysis::SemanticError::kUnnormalizedGeneratorEntry ? failure : nullptr;

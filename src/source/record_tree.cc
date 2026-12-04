@@ -1295,17 +1295,27 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
               append_causes(*proof->completion_ports_failure);
             }
           }
+          const auto append_later = [&](auto collect) {
+            auto causes = std::make_shared<FailureCauseChain>();
+            collect(*causes);
+            if (omission_causes.size() >= UINT32_MAX) throw fail(Error::kResourceLimit);
+            item.later_causes = OmissionCauseId{static_cast<std::uint32_t>(omission_causes.size())};
+            omission_causes.push_back(std::move(causes));
+          };
           if(gap.later_body && !item.elapsed) {
             // The published gap stays stable. A failed refinement is separate
             // diagnostic evidence, not a replacement for verified partial text.
             const auto later=FamilyRouteFailure(*gap.later_body);
-            auto causes = std::make_shared<FailureCauseChain>();
-            causes->Extend(later.causes);
-            if(omission_causes.size()>=UINT32_MAX)throw fail(Error::kResourceLimit);
-            item.later_causes=OmissionCauseId{static_cast<std::uint32_t>(omission_causes.size())};
-            omission_causes.push_back(std::move(causes));
+            append_later([&](auto& causes) { causes.Extend(later.causes); });
             item.later_location=TreeLocation{.method=later.method,.pc=later.pc,.working_pc=later.working_pc};
             item.later_reference=later.call_reference;
+          } else if (const auto* frame = std::get_if<PhasedFlowFailure>(&gap.failure);
+                     !item.elapsed && position_output == RecordPositionOutput::kInclude &&
+                     frame && frame->frame_binding_refusal) {
+            const auto& later = *frame->frame_binding_refusal;
+            append_later([&](auto& causes) { CollectFailureCauses(later.cause, causes); });
+            item.later_location = TreeLocation{.method = frame->method, .pc = later.pc,
+                .working_pc = later.cause.offset};
           }
           omitted_members.push_back(std::move(item));
         };

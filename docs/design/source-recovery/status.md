@@ -5,6 +5,30 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内第 34 个动态 ABC · 循环帧更新后的父帧选择（2026-12-04）
+
+- `592014/SearchPolymerFileUtil.ets` 定向复现为部分源码，缺失成员
+  `592970/searchPolymerFile`。原始 PC 2829 的清理处理器同时接收弹出迭代帧
+  前后的异常。PC 2837 再弹一次后，外层处理器的 PC 3148 仍读取词法祖先，
+  该读取需要区分实际到达。代表路径当前停在原始 PC 3127 的外层合流。
+  [现有输出](../../../artifacts/decompile/worker-search-polymer-d318/baseline/manifest.json) ·
+  [失败条件和独立编译变体](shape-restrictions-audit.md#observed-parent-frames-after-lexical-renewal-2026-12-04)。
+- 反向选择代表路径的探针在内层处理器定位到循环帧更新。现有 renewal 求解器
+  在该代表约束下独立得到一次帧更新、一个 reset 槽与一个 carried 槽。
+  原始边重放继续在 PC 2117 发现备用状态的父帧随回边变化，仍需证明
+  重复异常到达下的绑定选择与循环激活。调试清单在既有 `later_failure`
+  字段中记录代表绑定的失败位置，保留原始遗漏原因。
+  [阶段证据](../../../artifacts/decompile/worker-search-polymer-d318-renewal/trace.log) ·
+  [原边重放](../../../artifacts/decompile/worker-search-polymer-d318-composition-checked/trace.log)。
+- Release 运行 `ctest --test-dir <build> -R '^renewed_frame_join_source_test$' --output-on-failure`，
+  独立编译的 O0/O2 两组自然到达和异常清理夹具通过。真实记录用
+  `abc_structure <ABC> <OUT> --workers 8 --entities <592014 列表>` 分别在正式和
+  `--debug-artifacts` 模式对照冻结的 `d318dc613`。单实体自动收缩为一个有效 worker。
+  正式源码 49,612 字节、部分状态和调试的源码、声明、位置表与结构数据均逐字节一致。
+  新调试字段是 `EnvironmentFlowError::kAmbiguousJoin`，原始 PC 3127，工作 PC 3034。
+  [测试日志](../../../artifacts/decompile/worker-search-polymer-validation/ctest.log) ·
+  [状态和文件摘要对照](../../../artifacts/decompile/worker-search-polymer-validation/comparison.json)。
+
 ## 并行验证的制品锁（2026-12-04）
 
 - 导出进程退出后先释放构建目录读锁，再检查反编译制品配额。导出作用域
