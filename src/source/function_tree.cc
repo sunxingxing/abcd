@@ -1129,7 +1129,7 @@ class TreeBuilder {
       // signature expressions, which have not been built at this point.
       if (syntax_.signature_uses_self || !CanNameSelf(*tree_.inferred_name))
         tree_.self_form = SelfForm::kCreationBinding;
-      tree_.self = forest_.bindings.self.value_or(SymbolId{static_cast<std::uint32_t>(forest_.bindings.symbols.size())});
+      tree_.self = forest_.bindings.self;
       self_scope = ScopeId{static_cast<std::uint32_t>(tree_.scopes.size())};
       PushSyntax(tree_.scopes, {ScopeKind::kFunctionSelf, tree_.scopes[kParameterScope.value].parent});
       tree_.scopes[kParameterScope.value].parent = self_scope;
@@ -1281,7 +1281,6 @@ class TreeBuilder {
           BindingKind::kCompilerTemporary, tree_.hole == SymbolId{static_cast<std::uint32_t>(i)} ? DeclarationKind::kConst : DeclarationKind::kLet,
           NameEvidence::kSynthesized, reason});
     }
-    if (syntax_.signature_uses_self && !forest_.bindings.self) add_self(tree_.symbols.size());
     Require(next_capture == syntax_.captures.size(), Error::kBinding);
     for (const auto& alias : syntax_.modules) {
       Step();
@@ -1303,6 +1302,11 @@ class TreeBuilder {
       constants_.sendable_class_scope->DeclareSendable(tree_, constants_.sendable_class_name, q);
       tree_.class_scope = constants_.sendable_class_scope;
       Admit(q.Bytes(), 1); Step(q.Work());
+    }
+    if (syntax_.signature_uses_self && !forest_.bindings.self) {
+      // The residual forest has already assigned the module/class symbol IDs.
+      tree_.self = SymbolId{static_cast<std::uint32_t>(tree_.symbols.size())};
+      add_self(tree_.symbols.size());
     }
   }
   TreeOriginId BodyOrigin() {
