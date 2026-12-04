@@ -2474,7 +2474,10 @@ class Initializers {
         // Keep its existing declaration until native binding projection has
         // separately proved scope, zero-iteration state and activation.
         uses_[syntax.key.value].outside_body = true;
-      } else if constexpr (std::is_same_v<T, SwitchCaseStmt>) { if(syntax.condition) Scan(*syntax.condition, visit.lexical, visit.projector); }
+      } else if constexpr (std::is_same_v<T, SwitchCaseStmt>) {
+        for (const auto expression : {syntax.condition, syntax.matched, syntax.missed})
+          if (expression) Scan(*expression, visit.lexical, visit.projector);
+      }
       else if constexpr (std::is_same_v<T, IfStmt>) Scan(syntax.condition, visit.lexical, visit.projector);
       else if constexpr (std::is_same_v<T, ReturnStmt>) { if (syntax.value) Scan(*syntax.value, visit.lexical, visit.projector); }
       else if constexpr (std::is_same_v<T, ThrowStmt>) Scan(syntax.value, visit.lexical, visit.projector);

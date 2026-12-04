@@ -194,6 +194,7 @@ struct Statement {
   std::size_t depth;
   BlockForm block = BlockForm::kBraced;
   bool list_item = false;
+  bool predicate_cases = false;
 };
 struct EndStatement { StmtId id; };
 struct ArkAsyncIteratorBody { Statement body; };
@@ -211,7 +212,13 @@ struct LoopDeclarationCursor { std::uint32_t index; std::uint32_t end; bool emit
 struct LoopKeyword { std::optional<LabelId> label; };
 struct ElideStatement { StmtId id; };
 struct LoopBody { StmtId block; LoopConditionSyntax syntax; std::size_t depth; };
-struct BlockCursor { StmtId id; std::uint32_t index; std::size_t depth; BlockForm form = BlockForm::kBraced; };
+struct BlockCursor {
+  StmtId id;
+  std::uint32_t index;
+  std::size_t depth;
+  BlockForm form = BlockForm::kBraced;
+  bool predicate_cases = false;
+};
 struct Indent { std::size_t depth; };
 struct PropertyKey { NameId id; bool optional = false; };
 struct PrivateFieldName { std::uint16_t ordinal; };
@@ -3003,7 +3010,7 @@ class TreePrinter {
         if (at.id != Tree().body) ++at.depth;
       }
     }
-    Push(BlockCursor{at.id, 0, at.depth});
+    Push(BlockCursor{at.id, 0, at.depth, at.block, at.predicate_cases});
   }
   void StatementNode(const DeclarationStmt& node, Statement at) {
     if (Tree().symbols[node.symbol.value].temporary == TemporaryReason::kEnvironmentCarry &&
@@ -3299,6 +3306,15 @@ class TreePrinter {
     Push(ExpressionOperand{node.condition, {ExpressionGrammar::kExpression}, {}, ExpressionObservation::kTruthiness});
   }
   void StatementNode(const SwitchStmt& node, Statement at) {
+    if (node.label && !Variables().readable.omit_labels[at.id.value]) {
+      Label(*node.label);
+      Append(": ");
+    }
+    if (node.predicate_cases) {
+      Append("switch (true) ");
+      Push(Statement{node.body, at.depth, BlockForm::kBraced, false, true});
+      return;
+    }
     const auto& body =
         std::get<BlockStmt>(Tree().statements[node.body.value].statement);
     std::optional<ExprId> discriminant;
@@ -3315,19 +3331,54 @@ class TreePrinter {
     }
     if (!discriminant) throw Error::kUnsupportedContext;
     if(const auto value=Variables().readable.switch_values[at.id.value])discriminant=value;
-    if (node.label && !Variables().readable.omit_labels[at.id.value]) {
-      Label(*node.label);
-      Append(": ");
-    }
     Append("switch (");
     Push(Statement{node.body, at.depth});
     Push(std::string_view(") "));
     Push(ExpressionOperand{*discriminant, {ExpressionGrammar::kExpression}});
   }
+  bool EmptyCaseEdge(std::optional<ExprId> edge, bool result) {
+    if (!edge) return true;
+    auto id = *edge;
+    for (;;) {
+      Step();
+      if ((!Nullish().projections.empty() && Nullish().projections[id.value]) ||
+          Initializers().transports[id.value])
+        return false;
+      const auto replacement = Initializers().replacements[id.value];
+      if (!replacement) return BooleanLiteralValue(id) == result;
+      const auto* sequence =
+          std::get_if<SequenceExpr>(&Tree().expressions[id.value].expression);
+      // Only follow removals of earlier operands in this owned edge program.
+      if (!sequence || sequence->right != replacement) return false;
+      id = *replacement;
+    }
+  }
   void StatementNode(const SwitchCaseStmt& node, Statement at) {
     Push(Statement{node.body, at.depth});
     if (!node.condition) {
       Append("default: ");
+      return;
+    }
+    if (at.predicate_cases) {
+      Append("case ");
+      Push(std::string_view(": "));
+      if (!EmptyCaseEdge(node.matched, true) || !EmptyCaseEdge(node.missed, false)) {
+        if (node.missed)
+          Push(ExpressionOperand{*node.missed, {ExpressionGrammar::kAssignmentValue}});
+        else
+          Push(std::string_view("false"));
+        Push(std::string_view(" : "));
+        if (node.matched)
+          Push(ExpressionOperand{*node.matched, {ExpressionGrammar::kAssignmentValue}});
+        else
+          Push(std::string_view("true"));
+        Push(std::string_view(" ? "));
+        Push(ExpressionOperand{*node.condition, {ExpressionGrammar::kConditionalTest}});
+      } else {
+        Push(ExpressionOperand{*node.condition, {ExpressionGrammar::kExpression}});
+        for (const auto edge : {node.matched, node.missed})
+          if (edge) Push(ProjectedExpression{*edge, written_, written_, GeneratedExtent::kBoundary});
+      }
       return;
     }
     const auto& comparison = SwitchComparison(Tree(), node);
@@ -3743,7 +3794,7 @@ class TreePrinter {
       if (!root) { Run(Indent{at.depth}); Append("}"); }
       return;
     }
-    Push(BlockCursor{at.id, at.index + 1, at.depth, at.form});
+    Push(BlockCursor{at.id, at.index + 1, at.depth, at.form, at.predicate_cases});
     if (relocated) return;
     if (!(script_body_ && ProgramBody()) && at.id == Tree().body && at.index + 1 == block.child_count) {
       if (const auto completion = ImplicitTailCompletion(Tree())) {
@@ -3806,7 +3857,7 @@ class TreePrinter {
       Push(Statement{child,depth,BlockForm::kList});return;
     }
     Push(std::string_view("\n"));
-    Push(Statement{Tree().children[block.first_child + at.index], depth, BlockForm::kBraced, true});
+    Push(Statement{child, depth, BlockForm::kBraced, true, at.predicate_cases});
     Push(Indent{depth});
   }
   void StaticScope(std::optional<StmtId> scope,std::size_t depth) {

@@ -392,10 +392,19 @@ struct DeclarationStmt { SymbolId symbol; std::optional<ExprId> initializer; };
 struct ExpressionStmt { ExprId expression; };
 struct IfStmt { ExprId condition; StmtId consequent; std::optional<StmtId> alternate; };
 // Canonical comparisons retain the original predicate ExprIds. The verified
-// switch projection prints their shared discriminant once and each RHS as a
-// lazy case test (like LoopSyntax retains its original predicate program).
-struct SwitchStmt { StmtId body; std::optional<LabelId> label; };
-struct SwitchCaseStmt { std::optional<ExprId> condition; StmtId body; };
+// switch projection normally prints a shared discriminant and lazy case keys.
+// Cases with edge programs instead print their full Boolean predicates.
+struct SwitchStmt {
+  StmtId body;
+  std::optional<LabelId> label;
+  bool predicate_cases = false;
+};
+struct SwitchCaseStmt {
+  std::optional<ExprId> condition;
+  StmtId body;
+  // Edge programs belong to dispatch. Falling through to the body skips them.
+  std::optional<ExprId> matched{}, missed{};
+};
 struct ReturnStmt { std::optional<ExprId> value; };
 struct ThrowStmt { ExprId value; };
 struct CatchClause { SymbolId parameter; StmtId body; };

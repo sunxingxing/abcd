@@ -772,13 +772,21 @@ class FlowCheck {
                 : BranchPolarity::kFallthrough;
         // Direct exits execute the matched edge program in their case body.
         std::uint32_t empty = 0;
-        if (!expected.entry_break) edges_->Consume(t.match, BlockStmt{}, empty);
-        if (region.follow == graph_.edges[t.miss.value].target && edges_->HasCopies(t.miss))
+        const bool match_in_test = !expected.entry_break && edges_->HasCopies(t.match);
+        const bool miss_in_default = region.follow == graph_.edges[t.miss.value].target &&
+                                     edges_->HasCopies(t.miss);
+        Require(clause->matched.has_value() == match_in_test &&
+                    clause->missed.has_value() == (!miss_in_default && edges_->HasCopies(t.miss)),
+                Error::kPlacement);
+        if (clause->matched) edges_->Decision(t.match, *clause->matched, true);
+        else if (!expected.entry_break) edges_->Consume(t.match, BlockStmt{}, empty);
+        if (miss_in_default)
           default_exit = t.miss;
+        else if (clause->missed) edges_->Decision(t.miss, *clause->missed, false);
         else edges_->Consume(t.miss, BlockStmt{}, empty);
         const auto& cmp = SwitchComparison(tree_, *clause);
         (void)cmp;
-      }
+      } else Require(!clause->matched && !clause->missed, Error::kPlacement);
       if (const auto entry = SwitchClauseEntry(expected, graph_.blocks.size())) {
         Require(pending < tasks_.size(), Error::kResourceLimit);
         tasks_[pending++] = {*entry, clause->body, 0};
@@ -817,7 +825,7 @@ class FlowCheck {
       const auto id = sequences_.Child(clauses.first_child + region.clause_count);
       const auto& statement = tree_.statements[id.value];
       const auto* clause = std::get_if<SwitchCaseStmt>(&statement.statement);
-      Require(clause && !clause->condition &&
+      Require(clause && !clause->condition && !clause->matched && !clause->missed &&
               statement.origin == tree_.statements[syntax->body.value].origin, Error::kPlacement);
       const auto& body = sequences_.Block(clause->body);
       Require(tree_.scopes[body.scope.value].parent == clauses.scope &&

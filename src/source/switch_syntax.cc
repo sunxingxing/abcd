@@ -35,7 +35,7 @@ SwitchSyntax VerifySwitchSyntax(const FunctionTree& tree,
                   body->child_count <= tree.children.size() - body->first_child,
               TreeStructureError::kRange);
   std::optional<SwitchSyntax> syntax;
-  bool seen_default = false;
+  bool seen_default = false, predicate_cases = false;
   for (std::uint32_t i = 0; i < body->child_count; ++i) {
     budget.Step();
     const auto s = tree.children[body->first_child + i];
@@ -44,10 +44,12 @@ SwitchSyntax VerifySwitchSyntax(const FunctionTree& tree,
         std::get_if<SwitchCaseStmt>(&tree.statements[s.value].statement);
     RequireTree(c, TreeStructureError::kUnsupportedSyntax);
     if (!c->condition) {
-      RequireTree(!seen_default, TreeStructureError::kUnsupportedSyntax);
+      RequireTree(!seen_default && !c->matched && !c->missed,
+                  TreeStructureError::kUnsupportedSyntax);
       seen_default = true;
       continue;
     }
+    predicate_cases |= c->matched.has_value() || c->missed.has_value();
     const auto& cmp = SwitchComparison(tree, *c);
     RequireTree(cmp.left.value < tree.expressions.size(),
                 TreeStructureError::kRange);
@@ -70,7 +72,8 @@ SwitchSyntax VerifySwitchSyntax(const FunctionTree& tree,
     else
       RequireTree(syntax->cache == *cache, TreeStructureError::kBinding);
   }
-  RequireTree(syntax.has_value() && tree.strictness == Strictness::kStrict,
+  RequireTree(syntax.has_value() && tree.strictness == Strictness::kStrict &&
+                  node.predicate_cases == predicate_cases,
               TreeStructureError::kUnsupportedSyntax);
   // This check is shared once by structure and recovery. A cache is never a
   // mutable outer binding or observable property; capture could expose writes.
@@ -116,10 +119,11 @@ void VerifyAllSwitchSyntax(const FunctionTree& tree, TreeCheckBudget& budget) {
         owned_clauses[id.value] = 1;
         const auto& clause =
             std::get<SwitchCaseStmt>(tree.statements[id.value].statement);
-        if (clause.condition) {
-          RequireTree(size < stack.size(), TreeStructureError::kOwnership);
-          stack[size++] = {*clause.condition, syntax.cache};
-        }
+        for (const auto expression : {clause.condition, clause.matched, clause.missed})
+          if (expression) {
+            RequireTree(size < stack.size(), TreeStructureError::kOwnership);
+            stack[size++] = {*expression, syntax.cache};
+          }
       }
       while (size) {
         budget.Step();
