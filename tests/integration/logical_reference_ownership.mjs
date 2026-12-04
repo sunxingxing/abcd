@@ -1183,7 +1183,88 @@ async function checkPriorJointOperands() {
   return comparisons;
 }
 
+async function checkDiscardedNestedArgument() {
+  const forms = {
+    comma: '(view.isTouchStyle, 8)',
+    twoPrefixes: '(view.isTouchStyle, view.secondStyle, 8)',
+    equalBranches: 'view.isTouchStyle ? 8 : 8',
+    ordinaryArgument: 'view.isTouchStyle ? 8 : 16',
+  };
+  const observe = (run, condition, fault) => {
+    const events = [];
+    const marker = {};
+    let reads = 0;
+    const at = (label, value) => {
+      events.push(label);
+      if (label === fault) throw marker;
+      return value;
+    };
+    const target = {get padding() {
+      return at('outer lookup', function (options) {
+        assert.equal(this, target);
+        return at('outer call', options);
+      });
+    }};
+    const metrics = {get vp() {
+      const snapshot = reads;
+      return at('inner lookup ' + snapshot, function (value) {
+        assert.equal(this, metrics);
+        return at('inner call ' + snapshot, snapshot * 32 + value);
+      });
+    }};
+    const readStyle = () => {
+      Object.defineProperty(target, 'padding', {value() { assert.fail('reloaded outer callee'); }});
+      return at('condition ' + ++reads, condition);
+    };
+    const view = {get isTouchStyle() { return readStyle(); }, get secondStyle() { return readStyle(); }};
+    try {
+      return {events, value: run(target, metrics, view)};
+    } catch (error) {
+      assert.equal(error, marker);
+      return {events, fault};
+    }
+  };
+  let comparisons = 0;
+  const load = text => import('data:text/javascript,' + encodeURIComponent(text));
+  for (const [name, argument] of Object.entries(forms)) {
+    const source = `export function render(target, metrics, view) {
+      return target.padding({start: metrics.vp(view.isTouchStyle ? 9 : 4), end: metrics.vp(${argument})});
+    }`;
+    const original = (await load(source)).render;
+    if (name === 'comma') {
+      for (const replacement of ['end: metrics.vp(8)', 'end: (view.isTouchStyle, metrics.vp(8))']) {
+        const changed = source.replace('end: metrics.vp((view.isTouchStyle, 8))', replacement);
+        assert.notEqual(changed, source);
+        assert.notDeepEqual(observe((await load(changed)).render, true, null), observe(original, true, null));
+      }
+    }
+    const input = join(root, `discarded-nested-${name}.js`);
+    writeFileSync(input, source);
+    for (const opt of [0, 2]) {
+      const output = join(root, `discarded-nested-${name}-O${opt}`);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=18',
+        `--opt-level=${opt}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--debug-artifacts', '--workers', '8']);
+      const records = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8')).records;
+      const record = records.find(item => item.source_status !== 2);
+      assert.ok(record?.source_complete, `${name}-O${opt} ${JSON.stringify(record?.source_failure)}`);
+      const recovered = (await load(readFileSync(join(output, record.source), 'utf8'))).render;
+      for (const condition of [false, true]) {
+        const expected = observe(original, condition, null);
+        for (const fault of [null, ...expected.events]) {
+          assert.deepEqual(observe(recovered, condition, fault), observe(original, condition, fault),
+            `${name}-O${opt}/${condition}/${fault}`);
+          ++comparisons;
+        }
+      }
+    }
+  }
+  return comparisons;
+}
+
 try {
+  const discardedNestedArgumentCases = await checkDiscardedNestedArgument();
   let cases = 0;
   for (const [name, body] of Object.entries(variants)) {
     const imported = name === 'sharedJoinModule';
@@ -1231,7 +1312,7 @@ try {
           }
     }
   }
-  console.log(JSON.stringify({cases, objectMemberCases: await checkObjectMemberReference(), siblingCases: await checkSiblingOperands(),
+  console.log(JSON.stringify({cases, discardedNestedArgumentCases, objectMemberCases: await checkObjectMemberReference(), siblingCases: await checkSiblingOperands(),
     publishedSiblingCases: await checkPublishedSiblingOperands(),
     phasedGuardedArguments: await checkPhasedGuardedArguments(), nestedFallbackOperands: await checkNestedFallbackOperands(),
     composedEarlierArguments: await checkComposedEarlierArguments(), earlierSelections: await checkEarlierSelections(),

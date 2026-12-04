@@ -5,6 +5,47 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态 ABC `46efcc39` · 对象实参中的丢弃求值（2026-12-04）
+
+- `452493/EmailAddressChip.mjs` 由拒绝转完整。方法 452890 在 PC 58 保存
+  `Button.padding`。对象的 `start` 字段将条件结果传给第一个 `LengthMetrics.vp`，
+  `end` 字段在保存第二个 `vp` 后还执行 PC 135 的 `isTouchStyle` getter，随后
+  将常量作为实参。PC 144 已拥有该 getter，外层区间重放只看实参值的生产者，
+  遇到无生产者的常量便漏掉这个前缀。外层实际调用 PC 155 因而报
+  `CallReferenceError::kNotInline → kCrossRegionValue`。
+- 普通 `Domain` 借本地计划已有的 `ArgumentPrefixes` 查询精确实参。候选按
+  反向顺序先消费实参值、再消费它前面的副作用，独立验证按源码顺序重新拼接
+  两者。依赖扫描同时访问该前缀的原有子表达式。整个区间仍核对每个事件的原始
+  顺序、唯一实参、保存的成员和接收者，区间外的表达式仍交给原调度检查。
+  复用已有值图、归属与区间表，未新增构图或求解。
+- API 18 O0/O2 的精确行为回归覆盖一个或多个丢弃 getter、两臂同值的条件，
+  以及两臂实际提供不同实参。改写反例分别删除第二次观察和将它移到内层方法
+  读取之前，Node 轨迹均可区别。`logical_reference_ownership_source_test` 和
+  `logical_reference_routes_source_test` 通过，含新增 148 组行为对照。两份独立 O0/O2 发布片段各
+  6 组对照通过。实际 `Button.padding` 发布表达式按原始指令独立重建基线，
+  36 组 Node 轨迹一致，完整模块 11,053 字节并通过 Node 语法检查。Ark API 18
+  前端的验证副本把同名字符串导出改为标识符后，O0 和 O2 均通过编译。
+- 与 `03117d612` 的精确 Release 基线实际 8 worker 对照，只有 452493 转完整。
+  1,166 份既有完整源码、各 1,167 份位置、1,254 份声明和元数据及原部分源码
+  逐字节一致。现在 1,167 条完整、1 条部分、5 条拒绝、81 条仅结构。基线和
+  候选墙钟实测 6.059 和 7.731 秒，峰值 RSS 249,118,720 和 243,220,480 字节。
+  每类阶段计数的变化均来自 452493 后续正常发布，投影构图 +55、求值 +26、
+  效果顺序 +15。关闭求解保持 784 次，完成端口求解保持 58 次。
+- `nested_literal_call_reference_source_test` 已有的
+  `staged-copy-different-catch-state-O0` 状态断言仍失败。同一冻结基线和候选
+  输出 10 份该组源码，字节全部一致，各有 128 组行为与原始源码一致。
+  `logical_reference_routes_test` 的宽字段断言在同一测试对象分别链接基线和
+  候选时均于第 93 行失败。
+  [首个失败](../../../artifacts/decompile/worker-46efcc39-email-address-chip-trace/diagnostic.stderr) ·
+  [整包对照](../../../artifacts/decompile/worker-46efcc39-email-address-chip-candidate/summary.log) ·
+  [阶段计数](../../../artifacts/decompile/worker-46efcc39-email-address-chip-verification/phase-counts.log) ·
+  [源码回归](../../../artifacts/decompile/worker-46efcc39-email-address-chip-verification/ctest.log) ·
+  [实际发布行为](../../../artifacts/decompile/worker-46efcc39-email-address-chip-runtime/oracle.log) ·
+  [旧 catch 对照](../../../artifacts/decompile/main-email-padding-review/staged-copy-check/parity.log) ·
+  [旧宽字段断言](../../../artifacts/decompile/worker-46efcc39-email-address-chip-baseline-tests/summary.log) ·
+  [SDK 重编译](../../../artifacts/decompile/worker-46efcc39-email-address-chip-sdk-roundtrip/sdk.log) ·
+  [通用性检查](shape-restrictions-audit.md#owned-argument-prefixes-in-normal-reference-intervals-2026-12-04)。
+
 ## 仓内动态 ABC `3c6b0f57` · 关闭后保留原返回（2026-12-04）
 
 - SDK O0/O2 在嵌套普通 `for` 或 `while` 的提前返回后可再次发出
