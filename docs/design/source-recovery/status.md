@@ -1,6 +1,6 @@
 # 当前状态
 
-更新时间 2026-12-04。本页只记录当前事实、阻塞项和证据索引。
+更新时间 2026-12-05。本页只记录当前事实、阻塞项和证据索引。
 2026-09-25 至 2026-10-12 的流水记录原样归档于
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
@@ -16,6 +16,26 @@
 - `ABCD_BIG_ABC_REGRESSION` 默认关闭。仅枚举 CTest 清单进行验证，
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
+
+## 仓内动态 ABC `3c6b0f57` · 后续成员调用沿用等价 Phi（2026-12-05）
+
+- `2710364/ForwardMsgHandler.ets` 的 `forwardingIndividualMessage`（2711470）
+  由部分恢复转为完整。原输入诊断中的 Hole 已由原有守卫证明排除。随后
+  PC 1955 的属性读取和 PC 1989 的调用进入同一处理器，只有一个暂存槽的
+  值身份不同。复用 catch 绑定仍保留了普通合流版本，现有等价 Phi 证明能
+  将它与调用处的纯搬运值归到同一来源。
+  [守卫定位](../../../artifacts/decompile/main-contacts-dao-forward-guard/trace.log) ·
+  [暂存对照](../../../artifacts/decompile/main-contacts-dao-forward-equivalent/trace.log)
+- 保留先前的候选顺序。若已接受的方案仍缺少成员引用，且已有普通 Phi
+  等价候选，使用同一工作图、支配关系和已计算别名尝试该绑定方式。仅在
+  原调用、原属性及方法全部成员引用均满足独立核对时替换现有方案。
+  [通用性核对](shape-restrictions-audit.md#forwarded-phi-snapshots-after-a-reference-repair-2026-12-05)
+- Release 单条导出 35,929 字节，PC 1955 和 1989 均有非空源码位置，
+  发布原文通过 Ark SDK O0/O2 回编。前一条 `LivePhotoFileUtils.mjs`
+  的六份产物逐字节一致，三个定向用例通过。真实应用未做运行时对照。
+  整包、批量、性能回归扫描仍暂停。
+  [单条验收](../../../artifacts/decompile/main-forward-release-verify/summary.json) ·
+  [定向测试](../../../artifacts/decompile/main-forward-release-verify/ctest.log)
 
 ## 仓内动态 ABC `3c6b0f57` · 保留后续成员调用的 catch 绑定选择（2026-12-05）
 

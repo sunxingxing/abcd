@@ -1977,15 +1977,16 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
     return selected;
   };
 
-  const auto finish_with_reused_catch_bindings = [&](EvaluationPlan& prior, Reference earlier, Reference pending)
-      -> std::optional<EvaluationPlan> {
-    if (prior.allocated_bytes > budget.bytes || live > budget.bytes - prior.allocated_bytes)
+  const auto finish_with_catch_bindings = [&](EvaluationPlan& prior, Reference earlier, Reference pending,
+                                             CatchPhiBindings bindings) -> std::optional<EvaluationPlan> {
+    if (prior.allocated_bytes > budget.bytes || live > budget.bytes - prior.allocated_bytes ||
+        prior.work >= budget.work)
       return {};
     const analysis::SemanticBudget allowance{
         budget.bytes - prior.allocated_bytes - live, (budget.work - prior.work) / 2};
     std::uint64_t spent = 0;
     auto replacement = build_selected(allowance, ExceptionStageDomain::kUniform, aliases.values, &spent, nullptr,
-        CatchPhiBindings::kReuse);
+        bindings);
     const auto places = [&](const EvaluationPlan& plan, Reference reference) {
       return MemberProperty(graph, plan, reference.call) == reference.property &&
           represented(plan, reference.call, reference.property);
@@ -2047,9 +2048,12 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
     }
     if (resolved) {
       alternate->work += existing->work;
-      const bool compare_bindings = catch_bindings == CatchPhiBindings::kPreserve &&
-          aliases.has_catch_phi_candidate && receiver_uses == ReceiverUses::kMemberReference &&
+      const bool can_compare = receiver_uses == ReceiverUses::kMemberReference &&
           alternate->phase_selection_placement != PhaseSelectionPlacement::kStatements;
+      const bool can_reuse_catch = can_compare && catch_bindings == CatchPhiBindings::kPreserve &&
+          aliases.has_catch_phi_candidate;
+      const bool can_reuse_equivalent = can_compare && aliases.has_equivalent_phi_candidate;
+      const bool compare_bindings = can_reuse_catch || can_reuse_equivalent;
       const bool repair_arms = !alternate->retained_copy_arms && alternate->phis &&
           alternate->phase_prefix_domain == PhasePrefixDomain::kSelection &&
           alternate->phase_selection_placement != PhaseSelectionPlacement::kStatements;
@@ -2066,12 +2070,18 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
               {budget.bytes - alternate->allocated_bytes - retained, budget.work - alternate->work});
           if (compare_bindings && trial == RetainedArmTrial::kPublished) next = first_missing(*alternate);
         }
-        // A successful first Reference alone does not choose the catch
-        // binding policy for the entire method. Try the other proved policy
-        // only if the established plan still lacks a Reference.
-        if (const auto* pending = std::get_if<Reference>(&next); compare_bindings && pending)
-          if (auto complete = finish_with_reused_catch_bindings(*alternate, *missing, *pending))
-            return std::move(*complete);
+        // A later Reference can need a forwarded ordinary phi even when
+        // the first Reference already has compatible catch bindings.
+        // Keep the established plan unless a checked alternative places both
+        // References and leaves no unresolved Reference in the method.
+        if (const auto* pending = std::get_if<Reference>(&next); compare_bindings && pending) {
+          if (can_reuse_catch)
+            if (auto complete = finish_with_catch_bindings(*alternate, *missing, *pending, CatchPhiBindings::kReuse))
+              return std::move(*complete);
+          if (can_reuse_equivalent)
+            if (auto complete = finish_with_catch_bindings(*alternate, *missing, *pending, CatchPhiBindings::kEquivalent))
+              return std::move(*complete);
+        }
       }
       return alternative;
     }
