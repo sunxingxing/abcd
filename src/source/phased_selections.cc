@@ -346,6 +346,48 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     if (std::holds_alternative<ValueBranch>(graph.ops[root.value].operation)) return root;
     return prefix_owner.empty() ? std::nullopt : prefix_owner[root.value];
   };
+  const auto is_forwarded_input = [&](UseId at) {
+    const auto& use = graph.uses[at.value];
+    const auto* edge = use.incoming ? std::get_if<EdgeId>(&*use.incoming) : nullptr;
+    return use.role == OperandRole::kPhiInput && edge &&
+        graph.edges[edge->value].kind != FlowEdgeKind::kException && inputs[edge->value] == at;
+  };
+  const auto copy_input = [&](UseId output) -> std::optional<UseId> {
+    const auto* value = std::get_if<ValueId>(&graph.uses[output.value].operand);
+    const auto* result = value ? std::get_if<OpResult>(&graph.values[value->value].origin) : nullptr;
+    if (!result) return {};
+    const auto& copy = graph.ops[result->op.value];
+    if (copy.life != ValueLife::kLive || !std::holds_alternative<ValueCopy>(copy.operation) ||
+        !CanErasePureOp(copy) || copy.result != *value || copy.use_count != 1) return {};
+    const auto placement = BeforeLogicalFusion(graph, evaluation, result->op.value);
+    if ((placement.kind != EvaluationKind::kInline && placement.kind != EvaluationKind::kPhiInput) ||
+        placement.consumer != output) return {};
+    return copy.first_use;
+  };
+  const auto by_use = [&](UseId left, UseId right) { budget.Step(); return left < right; };
+  std::pmr::map<UseId, UseId, decltype(by_use)> copied_forwarding(by_use, &arm_scratch);
+  const auto forwarding_origin = [&](UseId leaf) {
+    auto input = copy_input(leaf);
+    if (!input) return leaf;
+    // The exact consumer is part of each hop, so distinct leaves cannot
+    // traverse the same copy. Repeated candidates borrow the same terminal
+    // proof while this graph and its placements remain fixed.
+    const auto [entry, fresh] = copied_forwarding.try_emplace(leaf, leaf);
+    if (fresh) {
+      for (std::size_t n = 0; input && n < graph.ops.size(); ++n) {
+        budget.Step();
+        const auto next = copy_input(*input);
+        if (!next) entry->second = *input;
+        input = next;
+      }
+    }
+    return entry->second;
+  };
+  const auto copied_forwarded_input = [&](UseId first, OpId copy) {
+    const auto placement = BeforeLogicalFusion(graph, evaluation, roots[copy.value].value);
+    return placement.kind == EvaluationKind::kPhiInput && placement.consumer &&
+        is_forwarded_input(*placement.consumer) && forwarding_origin(*placement.consumer) == first;
+  };
   struct PredicateConsumer { OpId branch; std::size_t forwarded; };
   // Find the original test. A retained arm can also forward its tested
   // value. Its owner must account for all those exact phi occurrences.
@@ -357,6 +399,13 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
       budget.Step(); const auto& use = graph.uses[at->value];
       if (use.life != ValueLife::kLive) continue;
       if (const auto* owner = std::get_if<OpId>(&use.owner)) {
+        // A copy owned by a phi observation preserves that same original
+        // edge. It is not a competing predicate reading the saved value.
+        if (permit_forwarding && std::holds_alternative<ValueCopy>(graph.ops[owner->value].operation) &&
+            copied_forwarded_input(*at, *owner)) {
+          ++forwarded;
+          continue;
+        }
         if (!consumer) {
           consumer = *owner;
           continue;
@@ -370,9 +419,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
         if (!shared_owner || condition_owner(*next) != shared_owner) return {};
         continue;
       }
-      const auto* edge = use.incoming ? std::get_if<EdgeId>(&*use.incoming) : nullptr;
-      if (!permit_forwarding || use.role != OperandRole::kPhiInput || !edge ||
-          graph.edges[edge->value].kind == FlowEdgeKind::kException || inputs[edge->value] != at) return {};
+      if (!permit_forwarding || !is_forwarded_input(*at)) return {};
       ++forwarded;
     }
     if (shared_owner) return PredicateConsumer{*shared_owner, forwarded};
@@ -383,8 +430,8 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
   const auto owns_forwarding = [&](const SelectionRegion& test, ValueId value, std::size_t expected) {
     const auto exact_input = [&](std::optional<EdgeId> edge) {
       if (!edge || !inputs[edge->value]) return false;
-      const auto& input = graph.uses[inputs[edge->value]->value];
-      const auto* source = std::get_if<ValueId>(&input.operand);
+      const auto origin = forwarding_origin(*inputs[edge->value]);
+      const auto* source = std::get_if<ValueId>(&graph.uses[origin.value].operand);
       return source && *source == value;
     };
     std::size_t count = exact_input(test.keep_input) + exact_input(test.evaluate_input);
@@ -1160,6 +1207,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
   retire(pending_prefixes);
   condition_owners.reset();
   exception_consumers.clear();
+  copied_forwarding.clear();
   decltype(links){&arm_scratch}.swap(links);
   decltype(condition_effects){&arm_scratch}.swap(condition_effects);
   decltype(pending_effects){&arm_scratch}.swap(pending_effects);

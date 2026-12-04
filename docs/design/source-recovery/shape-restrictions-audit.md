@@ -1,5 +1,28 @@
 # 按用户要求进行的恢复条件审计
 
+## 2026-12-04 选区保留值经纯副本进入 Phi
+
+1. **共因。** 分相选区发现需要把前缀的测试用途和保留臂上的实际 Phi
+   用途交给同一个随后选区。真实方法和 es2abc O2 变体均因透明副本的
+   原用途没有归入保留臂，失去外层选区及成员实参证明。
+   [首个事实](../../../artifacts/decompile/worker-package37-1c5d-d2d-path-trace/target.log)。
+2. **近邻。** 测试覆盖普通和可选的外层调用、命名和计算成员、单独
+   的后续读取及写改后的值。两种 API 的反例额外观察、写改中间值及
+   独立 Phi 均保留自己的证据。独立 O0 中完整子选择先产生一个 Phi，
+   再把它送给不同的外层 Phi，假臂还保留另一个供多个用途的快照。
+   分相缺普通 `SelectionRegion::forwarded` 对应的完整交接。
+   [源行为回归](../../../tests/integration/committed_selection_composition.mjs) ·
+   [O0 前端语义边界](../../../artifacts/decompile/worker-package37-1c5d-d2d-copy-o0-trace/target.log)。
+3. **适用条件。** 每个副本无效果与抛出且既有放置消费精确的唯一
+   `UseId`，最后一个用途必须是所选原始正常 Phi 边。只有两个查询
+   指向同一原始读取，才能归到同一测试和保留臂。复用之后，组合与
+   选区验证仍负责各入口覆盖与作用域、效果、异常。
+4. **所有者。** `DiscoverPhasedPhiSelections` 复用 `IndexPhaseInlineRoots`
+   定位终端，只给确有副本的原 Phi 用途缓存其来源。缓存范围是一
+   次发现及其不可变放置。查询给每条路径至多一次反查，不同终端
+   的路径不会共用已占有同一精确用途的副本。
+   [实际八 worker 对照](../../../artifacts/decompile/worker-package37-1c5d-d2d-cached-whole/compare.log)。
+
 ## 2026-12-04 分相调用的早期实参
 
 1. **共因。** 分相调用在组合后还会登记选区所需的早期实参。登记的

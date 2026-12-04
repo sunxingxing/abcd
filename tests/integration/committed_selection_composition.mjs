@@ -219,6 +219,43 @@ const nestedReferences = {
       catch (error) { return error; }
     };
   }`,
+  choiceFallback: `export function make(service, value) {
+    return () => {
+      try { return service.send(value?.flag ? value?.branch?.left : value?.right ?? 0, value?.tail); }
+      catch (error) { return error; }
+    };
+  }`,
+  choiceComputed: `export function make(service, value) {
+    return () => {
+      try { return service[value?.method](value?.flag ? value?.branch?.left : value?.right ?? 0, value?.tail); }
+      catch (error) { return error; }
+    };
+  }`,
+  sharedObservation: `export function make(service, value) {
+    return () => {
+      try {
+        const retained = value?.right;
+        return [service.send(value?.flag ? value?.branch?.left : retained ?? 0, value?.tail), retained];
+      } catch (error) { return error; }
+    };
+  }`,
+  overwritten: `export function make(service, value) {
+    return () => {
+      try {
+        let retained = value?.right;
+        if (value?.flag) retained = value?.replacement;
+        return service.send(retained ?? 0, value?.tail);
+      } catch (error) { return error; }
+    };
+  }`,
+  separatePhi: `export function make(service, value) {
+    return () => {
+      try {
+        const retained = value?.flag ? value?.right : value?.replacement;
+        return service.send(value?.flag ? value?.branch?.left : retained ?? 0, value?.tail);
+      } catch (error) { return error; }
+    };
+  }`,
   awaited: `export function make(service, value, prepare) {
     return async () => {
       try {
@@ -244,6 +281,12 @@ async function observeNestedReference(make, mode, fault) {
   let reads = 0;
   const value = {
     get flag() { return record('flag', mode === 'left'); },
+    get method() { return record('key', 'send'); },
+    get right() {
+      const value = mode === 'falsy' ? 0 : mode === 'empty' ? undefined : mode === 'fallback' ? null : 29;
+      return record('fallback input', value);
+    },
+    get replacement() { return record('replacement', 59); },
     get branch() {
       // Changes after the call's lookup and between the two optional chains
       // expose either a reacquired callee or a wrongly shared branch getter.
@@ -377,13 +420,14 @@ try {
       const out = join(scratch, `nested-${name}-api${api}`);
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
         '--opt-level=2', `--output=${out}.abc`, input]);
-      execFileSync(engine, [`${out}.abc`, out, '--value-source']);
+      execFileSync(engine, [`${out}.abc`, out, '--workers', '8', '--debug-artifacts']);
       const {records} = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
       const record = records.find(row => row.source_status !== 2);
       assert.ok(record?.source_complete, `nested-${name}/API${api} ${JSON.stringify(record?.source_failure)}`);
       const actual = (await import(pathToFileURL(join(out, record.source)))).make;
       for (const mode of ['left', 'falsy', 'fallback', 'changing', 'empty', 'absent']) {
-        for (const fault of [undefined, 'lookup', 'flag', 'branch', 'left', 'right', 'tail', 'prepare', 'call', 'noncallable']) {
+        for (const fault of [undefined, 'lookup', 'key', 'flag', 'branch', 'left', 'right',
+          'fallback input', 'replacement', 'tail', 'prepare', 'call', 'noncallable']) {
           assert.deepEqual(await observeNestedReference(actual, mode, fault),
             await observeNestedReference(expected, mode, fault), `nested-${name}/API${api} ${mode} ${fault}`);
           compared++;
