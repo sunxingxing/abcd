@@ -166,6 +166,38 @@ void EquivalentResultReads() {
     test::Check(accepted == (!changed && direct));
   }
 }
+void EquivalentResultLiterals() {
+  enum class Change { kNone, kOtherLiteral, kMissingLiteral, kOtherValue };
+  for (const auto change : {Change::kNone, Change::kOtherLiteral,
+                            Change::kMissingLiteral, Change::kOtherValue}) {
+    Fixture fixture(2, false);
+    const SymbolId saved{0}, input{1};
+    const ExprId first{0}, second{1};
+    fixture.original.definitions.Find(ExprId{3})->binding = saved;
+    fixture.flow.definitions[1].binding = saved;
+    fixture.flow.original_actions[1]->before = fixture.flow.original_actions[3]->before;
+    // The inputs are exact result expressions, but source projection has
+    // replaced both symbol reads with literals. The shared action encounters
+    // the second save, while the first raw exception stage still demands its
+    // own operand.
+    FunctionTree tree{};
+    tree.expressions = {{SymbolExpr{input}, {}}, {SymbolExpr{input}, {}}};
+    std::vector<std::optional<PrimitiveId>> read_literals{PrimitiveId{0}, PrimitiveId{0}};
+    if (change == Change::kOtherLiteral) read_literals[second.value] = PrimitiveId{1};
+    if (change == Change::kMissingLiteral) read_literals[second.value].reset();
+    if (change == Change::kOtherValue) fixture.flow.definitions[1].value = first;
+    const std::vector<std::optional<PrimitiveId>> binding_literals(fixture.flow.bindings.size());
+    const LegacyFlowProjection projection{.literals = binding_literals, .read_literals = read_literals};
+    bool accepted = false;
+    try {
+      TreeCheckBudget budget({});
+      test::Check(VerifyExceptionStageRecovery(fixture.flow, budget, &tree, &projection).empty());
+      VerifyExceptionStageCounts(fixture.flow, budget);
+      accepted = true;
+    } catch (TreeStructureError error) { test::Check(error == TreeStructureError::kOwnership); }
+    test::Check(accepted == (change == Change::kNone));
+  }
+}
 void EquivalentReceiverSnapshots() {
   enum class Change { kNone, kMissingTree, kForeignOwner, kOtherEvaluation,
                       kBypassNormalRead, kExceptionToLaterRead };
@@ -369,6 +401,7 @@ int main() {
   ConservativeCompletion();
   SharedResult();
   EquivalentResultReads();
+  EquivalentResultLiterals();
   EquivalentReceiverSnapshots();
   RetainedWrites();
   InitializedGuardExclusion();
