@@ -35,6 +35,10 @@
   [单条和位置](../../../artifacts/decompile/main-audio-device-verified/summary.json) ·
   [定向测试](../../../artifacts/decompile/main-audio-device-verified/ctest.log) ·
   [原记录对照](../../../artifacts/decompile/main-audio-device-verified/behavior.log)
+- 签名专用的自身符号追加在普通体的模块与类绑定之后，沿用求值森林已分配
+  的符号编号。加入函数体读取模块绑定的对照后，定向用例共 192 组自身读取
+  行为对照通过。真实记录及四个已发布夹具的制品逐字节一致。
+  [补充验证](../../../artifacts/decompile/main-audio-device-binding-parity/ctest.log)
 - 下一份样本 `7acd63c8` 的 `139037/BatchOperation.mjs` 和
   `162279/FileBuffer.mjs` 当前均完整。`183089/CloneRecoverBase.mjs`
   仍发布部分源码，原 PC 4105 的闭包读取缺口仍然存在。

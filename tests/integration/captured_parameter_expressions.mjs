@@ -338,6 +338,13 @@ try {
       mod => mod.make, ''],
     ['instance-field', 'export class Widget { callback = (value = this.audioDevice) => () => value; }',
       mod => () => new mod.Widget().callback, 'callback'],
+    ['module-cell', `export let marker = 37;
+      export function make() {
+        return (value = this.audioDevice) => {
+          if (marker === 37) return () => value;
+          return () => null;
+        };
+      }`, mod => mod.make, ''],
   ];
   let callableChecks = 0;
   for (const [name, source, factory, callableName] of callableCases) {
