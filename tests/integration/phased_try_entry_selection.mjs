@@ -25,6 +25,34 @@ const cases = {
   handler: `try { source.start(); return source.dark(); } catch (e) { ${select} ${branch} }`,
 };
 const asModule = (body) => `export function run(source) { ${body} }\n`;
+const store = `const selected = source.read() ?? fallback;
+  try { source.result = selected?.open(source.argument()); }
+  catch (error) { return source.caught(error); }`;
+const cellCases = {
+  localCell: `export function run(source, value) {
+    let fallback = value;
+    source.keep(() => fallback);
+    ${store}
+  }`,
+  moduleCell: `let fallback;
+  export function run(source, value) {
+    fallback = value;
+    ${store}
+  }`,
+  cellTdz: `export function run(source, value, early) {
+    class Target {
+      run(source, value) {
+        const opts = {key: 1};
+        const selected = source.context().read('key') ?? fallback;
+        try { this.result = selected?.open(opts, {callback() { return value; }}); }
+        catch (error) { return source.caught(error); }
+      }
+    }
+    if (early) return new Target().run(source, value);
+    let fallback = value;
+    return new Target().run(source, value);
+  }`,
+};
 
 function observe(run, input, failure, flag) {
   const events = [];
@@ -54,11 +82,51 @@ function observe(run, input, failure, flag) {
   catch (error) { assert.equal(error, marker); return {events, thrown: true}; }
 }
 
+function observeCell(run, input, failure, hasFallback, early) {
+  const events = [];
+  const marker = {};
+  const hit = (name, value) => {
+    events.push(name);
+    if (name === failure) throw marker;
+    return value;
+  };
+  const receiver = (label) => ({
+    get open() {
+      return hit(`get ${label}`, function (arg, opts) {
+        assert.equal(this, obj[label]);
+        hit(`call ${label}`);
+        events.push(['args', arg, opts?.callback() === obj.fallback]);
+        return label;
+      });
+    },
+  });
+  const obj = {primary: receiver('primary'), fallback: hasFallback ? receiver('fallback') : null};
+  const source = {
+    get read() { return hit('get read', () => hit('call read', input ? obj.primary : null)); },
+    context() { return hit('context', this); },
+    keep(callback) { hit('keep'); assert.equal(callback(), obj.fallback); },
+    argument() { return hit('argument', 17); },
+    set result(value) { hit('store'); events.push(['result', value]); },
+    caught(error) {
+      if (error instanceof ReferenceError) return hit('caught TDZ', 'caught TDZ');
+      assert.equal(error, marker);
+      return hit('caught', 'caught');
+    },
+  };
+  try { return {events, value: run(source, obj.fallback, early)}; }
+  catch (error) {
+    if (error instanceof ReferenceError) return {events, thrown: 'TDZ'};
+    assert.equal(error, marker);
+    return {events, thrown: 'marker'};
+  }
+}
+
 try {
   const original = {};
-  for (const [name, body] of Object.entries(cases)) {
+  const modules = {...Object.fromEntries(Object.entries(cases).map(([name, body]) => [name, asModule(body)])),
+    ...cellCases};
+  for (const [name, source] of Object.entries(modules)) {
     const input = join(directory, `${name}.js`);
-    const source = asModule(body);
     writeFileSync(input, source);
     original[name] = (await import('data:text/javascript,' + encodeURIComponent(source))).run;
   }
@@ -67,7 +135,7 @@ try {
   let comparisons = 0;
   for (const level of [0, 2]) {
     const protos = [];
-    for (const name of Object.keys(cases)) {
+    for (const name of Object.keys(modules)) {
       const proto = join(directory, `${name}-O${level}.protoBin`);
       execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=24',
         `--opt-level=${level}`, `--record-name=&fixture/${name}&1.0.0`, `--source-file=${name}.js`,
@@ -92,6 +160,24 @@ try {
       found.add(name);
       assert.equal(record.source_status, 0, `O${level}/${name}: ${JSON.stringify(record.source_failure)}`);
       const {run} = await import(pathToFileURL(join(target, record.source)));
+      if (Object.hasOwn(cellCases, name)) {
+        const cellFailures = [undefined, 'get read', 'call read', 'argument', 'get primary', 'get fallback',
+          'call primary', 'call fallback', 'store'];
+        for (const input of [false, true]) for (const hasFallback of [false, true]) {
+          for (const failure of cellFailures) for (const early of name === 'cellTdz' ? [false, true] : [false]) {
+            assert.deepEqual(observeCell(run, input, failure, hasFallback, early),
+              observeCell(original[name], input, failure, hasFallback, early),
+              `O${level}/${name}/${input}/${hasFallback}/${failure}/${early}`);
+            ++comparisons;
+          }
+        }
+        if (name === 'cellTdz') {
+          const {events, thrown} = observeCell(run, false, undefined, true, true);
+          assert.equal(thrown, 'TDZ');
+          assert.deepEqual(events, ['context', 'get read', 'call read']);
+        }
+        continue;
+      }
       for (const value of values) for (const failure of failures) for (const flag of [false, true]) {
         assert.deepEqual(observe(run, value, failure, flag), observe(original[name], value, failure, flag),
           `O${level}/${name}/${String(value)}/${failure}/${flag}`);
@@ -103,7 +189,7 @@ try {
         assert.deepEqual(actual, expected, `${name}/${failure}: ${events}`);
       }
     }
-    assert.equal(found.size, Object.keys(cases).length);
+    assert.equal(found.size, Object.keys(modules).length);
   }
   console.log(`${comparisons} protected-entry selection behavior comparisons`);
 } finally {

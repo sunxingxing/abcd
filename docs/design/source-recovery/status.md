@@ -44,6 +44,18 @@
   34 份制品前后逐字节一致。
   [定向测试和对照](../../../artifacts/decompile/main-rcs-details-verification/summary.json) ·
   [适用边界](shape-restrictions-audit.md#已初始化的词法检查保留实参连续性2026-12-05)
+- `781884/DeskDialogConnection.ets` 已完整输出 3,485 字节。方法 `782272/bannerStart`
+  原来拒绝于 PC 64 的词法读取。选择表达式合入 `try` 后，树校验把这个已有初始化
+  证明的读取当成了需要匹配异常处理器的事件。现在校验复用该证明。上下文读取
+  PC 46 仍在 `try` 前，词法读取 PC 64 与守卫 PC 68 保留原始位置锚点，成员读取
+  PC 89 和调用 PC 103 仍在 `try` 内。
+  [单条完成状态](../../../artifacts/decompile/main-contacts-dao-desk-dialog-final/result/manifest.json) ·
+  [位置核对](../../../artifacts/decompile/main-desk-dialog-verification/positions.json)
+- SDK O0/O2 复现同一拒绝。三个定向测试通过。其中 `phased_try_entry_selection`
+  共核对 4,608 组 Node 行为，覆盖初始化绑定、真正的 TDZ 和 `try` 内外的抛出路径。
+  六个 O0/O2 近邻的 60 份制品逐字节一致。未运行整包、批量或 `big.abc` 回归。
+  [定向验证](../../../artifacts/decompile/main-desk-dialog-verification/summary.json) ·
+  [适用边界](shape-restrictions-audit.md#选择臂中的已初始化读取与异常作用域2026-12-05)
 
 ## 仓内动态 ABC `7acd63c8` 和 `8317a369` · 按记录推进（2026-12-05）
 
