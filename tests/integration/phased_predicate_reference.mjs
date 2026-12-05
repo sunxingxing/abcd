@@ -138,6 +138,47 @@ function observeShortCircuit(module, responseKind, result, failure) {
 
 const scratch = mkdtempSync(join(tmpdir(), 'abcd-phased-predicate-reference-'));
 const compiled = mkdtempSync(join(dirname(engine), 'phased-predicate-reference-'));
+function observeNestedOptional(run, initial, later, mode, fault) {
+    const events = [];
+    const marker = {};
+    const track = event => {
+        events.push(event);
+        if (event === fault) throw marker;
+    };
+    const receiver = {get inner() {
+        track('inner lookup');
+        if (mode === 'noncallable') return 3;
+        return function(index, value) {
+            assert.equal(this, receiver);
+            assert.equal(index, 0);
+            track('inner call');
+            return [index, value];
+        };
+    }};
+    const api = {get outer() {
+        track('outer lookup');
+        return function(value) {
+            assert.equal(this, api);
+            track('outer call');
+            return value;
+        };
+    }};
+    let count = 0;
+    const input = initial === 'absent' ? null : {get a() {
+        if (++count === 1) {
+            track('first getter');
+            Object.defineProperty(api, 'outer', {value() { track('replacement call'); }});
+            return initial === 'empty' ? undefined : receiver;
+        }
+        track('second getter');
+        return later === 'empty' ? null : {get b() { track('argument getter'); return false; }};
+    }};
+    const result = run(api, input, error => {
+        events.push('catch');
+        return error === marker ? 'marker' : error.name;
+    });
+    return {result, events};
+}
 async function recover(variant, api, level, input) {
     const name = variant + '-O' + level;
     const destination = join(scratch, name);
@@ -150,8 +191,35 @@ async function recover(variant, api, level, input) {
     assert.ok(record?.source_complete, `${variant}/O${level}: ${JSON.stringify(record?.source_failure)}`);
     return import(pathToFileURL(join(destination, record.source)));
 }
-try {
+async function checkNestedOptional() {
+    const code = `export function run(api, input, fail) {
+        try { return api.outer(input?.a?.inner(0, input?.a?.b)); }
+        catch (error) { return fail(error); }
+    }`;
+    const variant = 'nestedOptionalArgument';
+    const original = await import('data:text/javascript,' + encodeURIComponent(code));
+    const input = join(compiled, variant + '.js');
+    writeFileSync(input, code);
     let scenarios = 0;
+    for (const level of [0, 2]) {
+        const restored = await recover(variant, 18, level, input);
+        for (const initial of ['absent', 'empty', 'present'])
+            for (const later of ['empty', 'present'])
+                for (const mode of ['valid', 'noncallable']) {
+                    const {events} = observeNestedOptional(original.run, initial, later, mode);
+                    assert.equal(events[0], 'outer lookup');
+                    assert.ok(!events.includes('replacement call'));
+                    for (const fault of [undefined, ...events.filter(event => event !== 'catch')]) {
+                        assert.deepEqual(observeNestedOptional(restored.run, initial, later, mode, fault),
+                            observeNestedOptional(original.run, initial, later, mode, fault));
+                        ++scenarios;
+                    }
+                }
+    }
+    return scenarios;
+}
+try {
+    let scenarios = await checkNestedOptional();
     for (const variant of ['catchLocal', 'catchReceiver', 'ignoreCatchState']) {
         const code = source(variant);
         const original = await import('data:text/javascript,' + encodeURIComponent(code));

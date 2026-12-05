@@ -17,6 +17,27 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d0de4fe4` · 可选分支内调用的成员读取归属（2026-12-05）
+
+- `5110284/ImageUtils.mjs` 在 `dbe38e04f` 拒绝，现完整发布 6,731
+  字节。方法 `5110477` 的 PC 11、37/87、62、112、127、136 分别保留
+  外层查找、两次 `buffer` 读取、内层查找、长度读取和调用位置。
+  源码通过 Node 语法检查。SDK 原文仍因为已有的带引号导出名拒绝，
+  只改写导出标识符的副本通过 O0/O2 回编。
+  [导出与位置](../../../artifacts/decompile/main-imageutils-arm-reference-acceptance/verification.json) ·
+  [SDK 回编](../../../artifacts/decompile/main-imageutils-arm-reference-roundtrip/verification.json)
+- SDK O0/O2 复现旧版拒绝。新增 108 组行为对照，覆盖重复 getter、接收者、
+  空值跳过、非函数和抛错，相关定向测试合计通过 1,836 组。四份已完整的
+  近邻和上一条 `TextAreaBuilder.mjs` 以 `--workers 8` 核对，全部制品
+  逐字节一致。
+  [旧版复现](../../../artifacts/decompile/main-imageutils-arm-reference-acceptance/fixture-baseline.log) ·
+  [行为对照](../../../artifacts/decompile/main-imageutils-phased-reference-tests/phased-reference.log) ·
+  [通用性审计](shape-restrictions-audit.md#可选分支内调用的成员读取归属2026-12-05)
+- 按既有失败清单顺序确认 `4001488/VoiceItemView.mjs`、
+  `4367247/VoiceSettingSwitchCard.ets`、`4376222/LuoShuChatPageVM.ets`
+  和 `5050683/TextAreaBuilder.mjs` 在该修复之前已完整。两条 `.mjs`
+  通过 Node 语法检查。
+
 ## 仓内动态 ABC `d0de4fe4` · 默认参数里的非有限数值（2026-12-05）
 
 - `3711041/MathUtils.mjs` 在 `3241b8793` 拒绝，现完整发布 1,364
