@@ -25,6 +25,20 @@
    [分相发现](../../../src/source/phased_selections.cc) ·
    [发布与复验](../../../src/source/phase_selection_operands.cc)
 
+### 决策内的 Phi 边输入
+
+1. PC 72822 已有 `kPhiInput` 证明。线性树构建消费这个计划，分相共享
+   决策的路径却尝试将它作为语句根。当前真实记录已跨过该构建阶段。
+2. 任何已经把值交给边的操作都可能出现在短路决策的条件路径。用 SDK O0/O2
+   编译的共享条件、前置分支、结果赋值、附加条件与带调用的条件，其输出字节均
+   保持一致。这些近邻没有复现相同的边输入布局。
+3. 两处树构建都使用已校验的 `kPhiInput` 归属。决策路径仍原样验证异常
+   区域、阶段保存和条件边赋值。表达式验证仍检查边输入的实际值与所有者。
+4. 求值计划和边调度继续各自负责归属与执行，树构建只提供操作的源码位置。
+   [原拒绝](../../../artifacts/decompile/main-echarts-forwarded-phi-verified/record/manifest.json) ·
+   [近邻对照](../../../artifacts/decompile/main-echarts-decision-phi-compare/) ·
+   [真实记录进展](../../../artifacts/decompile/main-echarts-edge-owned-decision-candidate/record/manifest.json)
+
 ## 保留计算属性的求值点（2026-12-06）
 
 1. **是否共因。** `5460468/5460813` 的 `LiteralPlan` 已证明对象在

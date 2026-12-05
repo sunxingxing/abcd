@@ -22,14 +22,18 @@
 - `5505342/echarts.esm.cjs` 的历史超时方法 `5505537` 在本次单条复现
   完成求值并拒绝 PC 85181 的成员调用。PC 84956 的外层短路原先没有选区，
   因为 PC 84993 的子选区先汇入独立 Phi，再通过惰性路径把该值交给外层
-  Phi。现在用已有的选区转送表示保留真实边和精确读值点。调用验证已通过，
-  当前记录仍在 PC 72822 的决策内 `kPhiInput` 处拒绝。
+  Phi。现在用已有的选区转送表示保留真实边和精确读值点。记录随后在
+  PC 72822 拒绝决策内 `kPhiInput`。树构建现在沿用原边的表达式所有权，
+  该操作只映射位置，边调度仍在选择该边时执行。方法 `5505537` 已越过两处
+  拒绝，当前记录在方法 `5669184` 的 PC 5 数组字面量处拒绝。
   [原拒绝](../../../artifacts/decompile/main-echarts-ordered-timing/record/manifest.json) ·
-  [新阻塞](../../../artifacts/decompile/main-echarts-forwarded-phi-verified/record/manifest.json)
+  [决策内拒绝](../../../artifacts/decompile/main-echarts-forwarded-phi-verified/record/manifest.json) ·
+  [当前阻塞](../../../artifacts/decompile/main-echarts-edge-owned-decision-candidate/record/manifest.json)
 - O0 的 `try/catch` 和 async 夹具复现旧拒绝。O0/O2 夹具共通过
   1,440 组行为对照，覆盖保存的成员目标与接收者、短路、异常和独立的
   Phi 观察。上一条 `NestedReverseBack.ets` 的 6 份制品逐字节一致。
-  只检查当前记录和夹具，继续跟进同一记录的树归属。
+  决策构树修复前后，20 个相邻 SDK O0/O2 夹具的全部制品逐字节一致。
+  这些夹具未出现此次字节码中的边输入位置，修复效果由真实记录复现。
   [夹具证据](../../../artifacts/decompile/main-echarts-forwarded-argument-tests/candidate.log) ·
   [通用性审计](shape-restrictions-audit.md#分相短路值跨-phi-转送2026-12-06)
 
