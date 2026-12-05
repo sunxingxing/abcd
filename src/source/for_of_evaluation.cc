@@ -268,10 +268,30 @@ std::optional<UseId> CloseCopySource(const ValueProgram& graph,
 }
 void IndexCloseCopySources(const ValueProgram& graph, const ForOfEvaluationInput& source,
     ForOfEvaluationPlan& plan, Quota& quota) {
+  const auto& regions = source.ownership.Summary().regions;
+  constexpr std::uint8_t kCloseMember = 1U << kMaxNormalSuccessors;
   std::pmr::vector<std::uint8_t> close(source.input.flow.nodes.size(), 0, &quota.memory);
   quota.Step(close.size());
-  for (const auto& region : source.ownership.Summary().regions) for (const auto& member : region.members) {
-    quota.Step(); quota.Require(member.node.value < close.size()); close[member.node.value] = 1;
+  for (const auto& region : regions) for (const auto& member : region.members) {
+    quota.Step(); quota.Require(member.node.value < close.size()); close[member.node.value] = kCloseMember;
+  }
+  // A normal edge retained by the source control can store the entry phi
+  // before the native close. Only copies without that placement are private
+  // to the close. Reuse the raw-node flags to mark the retained successors.
+  const auto arcs = regions.empty() ? std::span<const ControlArc>{} : std::span{source.control.arcs};
+  for (const auto& arc : arcs) {
+    quota.Step();
+    if (!arc.edge) continue;
+    quota.Require(arc.edge->value < graph.edges.size());
+    const auto& edge = graph.edges[arc.edge->value];
+    if (edge.kind == FlowEdgeKind::kException) continue;
+    quota.Require(edge.source.value < graph.phases.size() && edge.target.value < graph.phases.size() &&
+        edge.successor < kMaxNormalSuccessors);
+    const auto from = graph.phases[edge.source.value].input;
+    const auto to = graph.phases[edge.target.value].input;
+    quota.Require(from.value < close.size() && to.value < close.size());
+    if (!(close[from.value] & kCloseMember) && (close[to.value] & kCloseMember))
+      close[from.value] |= 1U << edge.successor;
   }
   std::pmr::vector<std::optional<UseId>> resolved(&quota.memory);
   std::pmr::vector<ValueId> path(&quota.memory);
@@ -284,7 +304,20 @@ void IndexCloseCopySources(const ValueProgram& graph, const ForOfEvaluationInput
     quota.Require(phi && phi->block.value < graph.phases.size());
     const auto node = graph.phases[phi->block.value].input;
     quota.Require(node.value < close.size());
-    plan.uses[i].implicit_close = close[node.value];
+    if (close[node.value] & kCloseMember) {
+      plan.uses[i].implicit_close = true;
+      if (const auto* incoming = use.incoming ? std::get_if<EdgeId>(&*use.incoming) : nullptr) {
+        quota.Require(incoming->value < graph.edges.size());
+        const auto& edge = graph.edges[incoming->value];
+        if (edge.kind != FlowEdgeKind::kException) {
+          quota.Require(edge.target == phi->block && edge.source.value < graph.phases.size() &&
+              edge.successor < kMaxNormalSuccessors);
+          const auto from = graph.phases[edge.source.value].input;
+          quota.Require(from.value < close.size());
+          plan.uses[i].implicit_close = !(close[from.value] & (1U << edge.successor));
+        }
+      }
+    }
     if (plan.uses[i].protocol) continue;
     const auto* value = std::get_if<ValueId>(&use.operand);
     if (!value) continue;

@@ -42,8 +42,8 @@ struct ForOfUseDisposition {
   // Retained phi input. The original use still names its incoming edge; this
   // occurrence supplies its value through erased, verified register copies.
   std::optional<analysis::UseId> transport_source;
-  // The original phi is defined inside the projected native close. Its
-  // incoming copies have no independent source placement in that region.
+  // This incoming copy lies inside the native close without a source
+  // placement. A retained normal entry edge can write its phi before close.
   bool implicit_close = false;
   bool operator==(const ForOfUseDisposition&) const = default;
 };

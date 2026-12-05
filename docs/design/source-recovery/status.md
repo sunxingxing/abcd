@@ -17,6 +17,21 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `b16709c4` · 迭代器关闭入口的合流值（2026-12-05）
+
+- `1442135/GradeMemberPrivilege.mjs` 从拒绝转为完整，输出 3,339 字节。
+  方法 `1442377/getGradeCodeLevel` 在关闭前的原始入口边保存合流值，关闭
+  内部的传递复用该值。PC 403、423、485、502、516 均映射到内层
+  `for…of`。Node 语法检查通过。
+  [实包源码与位置证据](../../../artifacts/decompile/main-grade-member-verified/verification.json) ·
+  [通用性审计](shape-restrictions-audit.md#迭代器关闭入口的合流值2026-12-05)
+- 两项定向 CTest 通过。Node 对发布方法核对 160 组轨迹，对 O0/O2 编译
+  近邻核对 320 组轨迹，包含关闭失败和同时抛错。以 `--workers 8` 定向
+  导出，三条已验证实包记录的源码、声明、元数据和两份位置文件逐字节一致。
+  较宽的 `exception_copies_test` 在基线和候选中均在精确预算断言处失败。
+  [定向 CTest](../../../artifacts/decompile/main-grade-member-verified/targeted-ctest.log) ·
+  [Node 对照](../../../artifacts/decompile/main-grade-member-verified/behavior.json)
+
 ## 仓内动态 ABC `b16709c4` · 普通函数的迭代器关闭帧合流（2026-12-05）
 
 - `1378587/LogoutManager.ets` 从拒绝转为带条件绑定的部分恢复，输出 7,560
