@@ -1,5 +1,29 @@
 # 按用户要求进行的恢复条件审计
 
+## 短路条件中的成员调用实参（2026-12-06）
+
+1. **是否共因。** 外层短路条件的下一项测试要执行带可选实参的方法。
+   可选实参属于内层预测，其前面的成员读取属于下一项测试的调用。
+   旧发现要求测试之前的事件都能从已有谓词归属索引直接追到相应分支，
+   因此丢失独立保留的成员引用。原样本与 O2 独立编译夹具均拒绝外层调用。
+   [实包追踪](../../../artifacts/decompile/main-photo-detail-prefix-callee/trace.log) ·
+   [旧夹具](../../../artifacts/decompile/main-photo-detail-predicate-reference-baseline/harness.log)
+2. **还会在哪里发生。** 在短路决定与三元实参组合中，较早实参、副作用
+   和较晚的嵌套成员调用都可能跨可选实参。同步和异步的 O2 已验证。
+   O0 和两层可选实参的近邻仍有独立拒绝。普通路线的对象参数也可使同一
+   最终签名拒绝，其对象消费义务另查。
+   [编译近邻](../../../artifacts/decompile/main-photo-detail-operand-fixtures-proposed)
+3. **什么可以复用。** 可选实参的唯一消费者须属于实际后续谓词，并能从
+   原调用取得确切成员引用。测试在读取后替换方法，复验旧引用、真实
+   接收者、短路、空值及两次调用与 catch 的顺序。
+   [行为测试](../../../tests/integration/phased_predicate_reference.mjs)
+4. **是否统一。** 条件发现复用原谓词消费者和 `MemberProperty`。
+   相同的所有权与区间检查处理同步和跨 await 的形态。选区组沿用
+   原有的调用、作用域及异常依赖验证。两类近邻与上一条已验证记录的
+   字节对照保持一致。
+   [谓词归属](../../../src/source/phased_selections.cc) ·
+   [发布与依赖闭合](../../../src/source/phase_selection_operands.cc)
+
 ## 转抛时的迭代器关闭状态（2026-12-06）
 
 1. **是否共因。** 同一个物理转抛的关闭位在较早的 catch 合流。旧

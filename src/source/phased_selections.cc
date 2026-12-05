@@ -390,7 +390,11 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     return placement.kind == EvaluationKind::kPhiInput && placement.consumer &&
         is_forwarded_input(*placement.consumer) && forwarding_origin(*placement.consumer) == first;
   };
-  struct PredicateConsumer { OpId branch; std::size_t forwarded; };
+  struct PredicateConsumer {
+    OpId branch;
+    std::size_t forwarded;
+    std::optional<OpId> consumer;
+  };
   // Find the original test. A retained arm can also forward its tested
   // value. Its owner must account for all those exact phi occurrences.
   const auto predicate_consumer = [&](ValueId value, bool permit_forwarding)
@@ -424,9 +428,9 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
       if (!permit_forwarding || !is_forwarded_input(*at)) return {};
       ++forwarded;
     }
-    if (shared_owner) return PredicateConsumer{*shared_owner, forwarded};
+    if (shared_owner) return PredicateConsumer{*shared_owner, forwarded, {}};
     if (consumer && !first_branch)
-      if (const auto branch = predicate_branch(*consumer)) return PredicateConsumer{*branch, forwarded};
+      if (const auto branch = predicate_branch(*consumer)) return PredicateConsumer{*branch, forwarded, consumer};
     return {};
   };
   const auto owns_forwarding = [&](const SelectionRegion& test, ValueId value, std::size_t expected) {
@@ -919,7 +923,8 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     bool joined = false;
     std::optional<OpId> expected;
     std::optional<std::pair<ValueId, std::size_t>> expected_forwarding;
-    const auto owned = [&](OpId branch, std::optional<OpId> continuation = {}) {
+    const auto owned = [&](OpId branch, std::optional<OpId> continuation = {},
+                           std::optional<OpId> continuation_callee = {}) {
       DiscardedPhaseOrder discard_order;
       for (; checked < count; ++checked) {
         const auto& path = graph.blocks[scratch[checked].value];
@@ -956,7 +961,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
           // An eager continuation can start before its selected input. The
           // callee read, for example, belongs to the invocation producing the
           // outer test, while the argument's predicate owns its own reads.
-          if (test_value || scalar_prefix() || prefix == branch ||
+          if (test_value || scalar_prefix() || prefix == branch || root == continuation_callee ||
               (continuation && prefix == continuation)) continue;
           if (!composed || !repeated_immediates || kind != EvaluationKind::kRoot ||
               placement.temporary != TemporaryReason::kMultipleUses || !ImmediateCopyOperand(graph, id)) return false;
@@ -990,8 +995,13 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
           if (expected_forwarding &&
               !owns_forwarding(inner, expected_forwarding->first, expected_forwarding->second)) return {};
           const auto target = predicate_consumer(inner.merged, expanded_prefix);
+          std::optional<OpId> callee;
+          // The exact Reference lookup can precede the selected argument
+          // of the next test. Discovery retains its original owner and
+          // leaves publication to the operand interval and dependency proofs.
+          if (target && target->consumer) callee = MemberProperty(graph, evaluation, *target->consumer);
           if (!target || target->branch == inner.branch || (expected && expected != inner.branch) ||
-              !owned(inner.branch, target->branch) || !pending_effects.empty()) return {};
+              !owned(inner.branch, target->branch, callee) || !pending_effects.empty()) return {};
           expected_forwarding = target->forwarded
               ? std::optional{std::pair{inner.merged, target->forwarded}} : std::nullopt;
           expected = target->branch; pending_prefixes.push_back(index);
