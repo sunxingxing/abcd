@@ -13,9 +13,9 @@ namespace abcd::source {
 // A call result can feed another argument after its own Reference has already
 // completed. Availability at the outer callee read separates the intervals;
 // an actual nested call continues to share the enclosing operand forest.
-class CallCompletionOrder {
+class ReferenceCompletionOrder {
  public:
-  CallCompletionOrder(const analysis::ValueProgram& graph, const EvaluationPlan& plan,
+  ReferenceCompletionOrder(const analysis::ValueProgram& graph, const EvaluationPlan& plan,
       TreeCheckBudget& budget) : graph_(graph), plan_(plan), budget_(budget) {}
 
   bool BeforeReference(analysis::OpId call, analysis::OpId enclosing) {
@@ -30,6 +30,19 @@ class CallCompletionOrder {
     if ((result->commit || invoke.block != read.block) && !borrowed_ && dominance_.nodes.empty())
       IndexDominators();
     return ValueAvailableAt(graph_, borrowed_ ? *borrowed_ : dominance_, *invoke.result, read.block, read.order);
+  }
+
+  // Normal evaluation reaches a dominated operation only after the preceding
+  // operation has completed. Phased reads must use explicit Commit sites.
+  bool NormalCompletionBefore(analysis::OpId operation, analysis::OpId property) {
+    using namespace analysis;
+    budget_.Step();
+    RequireTree(graph_.phases.empty(), TreeStructureError::kOwnership);
+    const auto& before = graph_.ops[operation.value];
+    const auto& read = graph_.ops[property.value];
+    if (before.block == read.block) return before.order < read.order;
+    if (!borrowed_ && dominance_.nodes.empty()) IndexDominators();
+    return (borrowed_ ? *borrowed_ : dominance_).Dominates({before.block.value}, {read.block.value});
   }
 
  private:
@@ -222,7 +235,7 @@ struct ReferenceArguments {
         }
       }
       budget.Release(budget.ActiveBytes() - forest_bytes);
-      CallCompletionOrder order(graph, evaluation, budget);
+      ReferenceCompletionOrder order(graph, evaluation, budget);
       enum class Visit : std::uint8_t { kUnseen, kActive, kDone };
       std::vector<Visit> op_state, value_state;
       budget.Array(op_state, graph.ops.size());
