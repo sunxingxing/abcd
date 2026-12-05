@@ -487,23 +487,64 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
       charge(); if (!live_indexed) live[i] += live[i-1];
       nonthrowing[i] += nonthrowing[i-1]; throwing[i] += throwing[i-1];
     }
+    const auto mark_inactive = [&](TryId id, std::optional<TryId> shared = {}) {
+      auto& region = result.regions[id.value];
+      const auto first = region.body.begin.value, last = region.body.end.value;
+      const auto pure = nonthrowing[last] - nonthrowing[first];
+      const auto other = throwing[last] - throwing[first];
+      if (pure + other > last - first) throw fail(Error::kInvalidFlow);
+      region.inactive = InactiveExceptionRegion{id, region.body, region.handler,
+          pure, other, last - first - pure - other, shared};
+    };
+    bool shared_entry_possible = false;
     std::size_t active = 0;
     for (std::uint32_t r = 0; r < result.regions.size(); ++r) {
-      charge(); auto& region = result.regions[r];
-      const auto first = region.body.begin.value, last = region.body.end.value;
-      if (entered[r] == 0 && live[region.handler.end.value] == live[region.handler.begin.value]) {
-        const auto pure = nonthrowing[last] - nonthrowing[first];
-        const auto other = throwing[last] - throwing[first];
-        if (pure + other > last - first) return fail(Error::kInvalidFlow);
-        region.inactive = InactiveExceptionRegion{{r}, region.body, region.handler,
-            pure, other, last - first - pure - other};
-      } else {
-        // An empty protected range is only meaningful as an inactive region.
-        if (first == last) return fail(Error::kHandlerShape, abc::CodeOffset{}, TryId{r});
-        order[active++] = {r};
+      charge();
+      const auto& region = result.regions[r];
+      if (!entered[r]) {
+        if (live[region.handler.end.value] == live[region.handler.begin.value]) {
+          mark_inactive({r});
+          continue;
+        }
+        shared_entry_possible = true;
       }
+      if (entered[r] && region.body.begin == region.body.end)
+        return fail(Error::kHandlerShape, abc::CodeOffset{}, TryId{r});
+      order[active++] = {r};
     }
     order.resize(active);
+    if (shared_entry_possible) {
+      // One VM Catch phase can serve multiple encoded rows. Reuse the order
+      // buffer to find a unique live owner without changing any raw edge or
+      // inferring ownership from matching handler offsets alone.
+      const auto entry = [&](TryId id) { return result.regions[id.value].handler.begin; };
+      std::ranges::sort(order, [&](TryId a, TryId b) { charge(); return entry(a) < entry(b); });
+      active = 0;
+      for (std::size_t first = 0; first < order.size();) {
+        const auto start = entry(order[first]);
+        auto end = first;
+        std::optional<TryId> owner;
+        bool unique = true;
+        for (; end < order.size() && entry(order[end]) == start; ++end) {
+          charge(); const auto id = order[end];
+          if (!entered[id.value]) continue;
+          unique &= !owner.has_value();
+          owner = id;
+        }
+        for (auto i = first; i < end; ++i) {
+          charge(); const auto id = order[i];
+          if (owner && unique && !entered[id.value]) {
+            mark_inactive(id, owner);
+            continue;
+          }
+          const auto& region = result.regions[id.value];
+          if (region.body.begin == region.body.end) return fail(Error::kHandlerShape, abc::CodeOffset{}, id);
+          order[active++] = id;
+        }
+        first = end;
+      }
+      order.resize(active);
+    }
     std::sort(order.begin(), order.end(), [&](TryId a, TryId b) {
       charge();
       const auto& left = result.regions[a.value];

@@ -109,6 +109,64 @@ void ActiveAndShadow() {
         CatchScope{{0}, CatchPart::kProtected}});
   });
 }
+void SharedCatchEntry(bool inferred, bool two_live) {
+  constexpr auto kGlobal = static_cast<std::uint8_t>(abc::Opcode::kTRYLDGLOBALBYNAME_IMM8_ID16);
+  constexpr unsigned kFirstBody = 0, kSecondBody = 4, kCatch = 10;
+  // Two table rows reference the same handler. In the one-live case the
+  // first body is ordinary transport, so only the second row supplies a
+  // Catch payload. A second live throw must never be hidden as an alias.
+  std::vector<std::uint8_t> bytes{U, U, U, U, kGlobal, 0, 0, 0, J, 4, T, R, T, R};
+  if (two_live) {
+    bytes[0] = kGlobal;
+    bytes[1] = bytes[2] = bytes[3] = 0;
+  }
+  auto body = test::Body(bytes);
+  Region(body, kFirstBody, kSecondBody - kFirstBody, kCatch, inferred ? 0 : 2);
+  Region(body, kSecondBody, 4, kCatch, inferred ? 0 : 2);
+  With(body, [&](const auto&, const auto& graph, const auto& input) {
+    const auto built = BuildExceptionPlan(body, graph, input);
+    if (two_live) {
+      test::Check(!std::holds_alternative<ExceptionPlan>(built));
+      return;
+    }
+    const auto* plan = std::get_if<ExceptionPlan>(&built);
+    test::Check(plan && plan->layout.source_order == std::vector{TryId{1}});
+    const auto& omitted = plan->layout.regions[0].inactive;
+    test::Check(omitted && omitted->nonthrowing == 4 && omitted->dispatched_elsewhere == 0 &&
+        omitted->shared_handler == TryId{1});
+    test::Check(!plan->regions[0].binding && plan->regions[1].binding &&
+        plan->regions[0].handler == plan->regions[1].handler);
+    test::Check(std::holds_alternative<ExceptionControl>(BuildExceptionControl(body, graph, input, *plan)));
+    auto forged = *plan;
+    forged.regions[0].binding = forged.regions[1].binding;
+    test::Check(std::holds_alternative<ExceptionPlanError>(VerifyExceptionPlan(body, graph, input, forged)));
+
+    OriginalFlow original;
+    original.blocks = graph.blocks;
+    original.edges = graph.edges;
+    original.phases = graph.phases;
+    original.exceptional_exits = graph.exceptional_exits;
+    original.operations.resize(graph.ops.size());
+    for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+      original.operations[i].block = graph.ops[i].block;
+      original.operations[i].exceptional = graph.ops[i].exceptional;
+    }
+    for (const auto& region : plan->layout.regions)
+      original.exception_regions.push_back({region.body, region.handler});
+    original.inactive_regions.push_back(*omitted);
+    TreeCheckBudget budget({});
+    VerifyInactiveOriginalRegions(original, budget);
+    original.inactive_regions[0].shared_handler = TryId{0};
+    TreeCheckBudget replay({});
+    bool rejected = false;
+    try {
+      VerifyInactiveOriginalRegions(original, replay);
+    } catch (TreeStructureError error) {
+      rejected = error == TreeStructureError::kOwnership;
+    }
+    test::Check(rejected);
+  });
+}
 }
 void Fixture(const char* path) {
   const auto file=std::get<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(path));
@@ -139,6 +197,8 @@ void Fixture(const char* path) {
   test::Check((inactive==2&&active==1&&unknown_extent==0)||(inactive==0&&active==0&&unknown_extent==3));
 }
 int main(int argc,char**argv){if(argc>1){for(int i=1;i<argc;++i)Fixture(argv[i]);return 0;}ActiveAndShadow();CopiesAndSplit();Inactive(1,true);for(unsigned n:{200,201,400,800})Inactive(n,false);
+  for (const bool inferred : {false, true}) for (const bool two_live : {false, true})
+    SharedCatchEntry(inferred, two_live);
   ExceptionRegionEvidence e{{0},abc::CodeOffset{0},{},{12},{15}};
   test::Check(ParseExceptionRegionJson(ExceptionRegionJson(e))==e);
   e.layout = ExceptionLayoutEvidence{abc::CodeOffset{0}, {21}, CatchScope{{1}, CatchPart::kHandler}};

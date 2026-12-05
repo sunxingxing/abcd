@@ -1,5 +1,27 @@
 # 按用户要求进行的恢复条件审计
 
+## 共用 catch 入口的唯一活跃归属（2026-12-05）
+
+1. 共享原因。区域分析把“这行表项没有异常分派”和“handler 代码不执行”
+   同时作为不活跃条件。文件可有两行指向同一 Catch phase，活跃行使
+   handler 代码可达，进而错误保留零分派的行。`RegionIndex` 又为两行索取
+   同一个 catch 绑定。显式长度和推断长度的测试都检查该归属不受编码方式影响。
+   [旧版定向测试](../../../artifacts/decompile/main-backup-shared-catch/baseline.log)
+2. 相近情况。一个共享入口有两个活跃分派时，不能把任意一方标成不活跃。
+   `BackupReportInfo.ets` 的构造器和 O0/O2 夹具属于后一类，仍由原拒绝保留。
+   后续若在返回完成中表示守卫，必须保留其抛错去向。构造器中裸 `return`
+   的接收者检查可以在用户 catch 之外发生，而 `return this` 的显式读取会
+   在其内抛错。
+   [运行对照](../../../artifacts/decompile/main-backup-shared-catch/return-observation.json)
+3. 复用范围。原始异常边只能选中同入口的一行，另一行才可以共享该活跃
+   handler 的地址而没有词法作用域或绑定。无共享者的正常进入仍由原入口
+   校验负责。测试用伪造的绑定和活跃所有者核对下游独立校验会拒绝。
+   [测试结果](../../../artifacts/decompile/main-backup-shared-catch/ctest.log)
+4. 统一机制。`BuildExceptionRegions` 保留原始分派计数，仅在活代码对应
+   零分派行时复用已分配的区域次序缓冲查找唯一所有者。`RegionIndex` 消费
+   不活跃证明。原始事件复验用已分配的可达性标记缓冲独立核对分派。无需
+   复制或重建控制图，也不重复求解寄存器值流。
+
 ## 外置控制转移返回 catch（2026-12-05）
 
 1. 共享原因。`BuildExceptionRegions` 先确认 catch 的私有路径，再按外层保护

@@ -150,15 +150,15 @@ void VerifyInactiveOriginalRegions(const OriginalFlow& original, TreeCheckBudget
   if (original.inactive_regions.empty() && original.exception_regions.empty()) return;
   constexpr auto error = TreeStructureError::kOwnership;
   RequireTree(original.phases.size()==original.blocks.size()&&!original.blocks.empty(),error);
-  std::vector<std::uint8_t> reachable; std::vector<WorkBlockId> pending;
-  budget.Array(reachable,original.blocks.size()); budget.Array(pending,original.blocks.size());
-  std::size_t end=1; pending[0]={0}; reachable[0]=1;
+  std::vector<std::uint8_t> marks; std::vector<WorkBlockId> pending;
+  budget.Array(marks,original.blocks.size()); budget.Array(pending,original.blocks.size());
+  std::size_t end=1; pending[0]={0}; marks[0]=1;
   for(std::size_t head=0;head<end;++head) {
     budget.Step();const auto b=pending[head];const auto& block=original.blocks[b.value];
     RequireTree(block.first_edge.value<=original.edges.size()&&block.edge_count<=original.edges.size()-block.first_edge.value,error);
     for(std::size_t e=block.first_edge.value;e<block.first_edge.value+block.edge_count;++e) {
-      budget.Step();const auto& edge=original.edges[e];RequireTree(edge.source==b&&edge.target.value<reachable.size(),error);
-      if(!reachable[edge.target.value]){reachable[edge.target.value]=1;pending[end++]=edge.target;}
+      budget.Step();const auto& edge=original.edges[e];RequireTree(edge.source==b&&edge.target.value<marks.size(),error);
+      if(!marks[edge.target.value]){marks[edge.target.value]=1;pending[end++]=edge.target;}
     }
   }
   std::size_t count=0;
@@ -169,8 +169,8 @@ void VerifyInactiveOriginalRegions(const OriginalFlow& original, TreeCheckBudget
   budget.Array(live,count+1);budget.Array(pure,count+1);budget.Array(throwing,count+1);
   for(std::size_t b=0;b<original.phases.size();++b) {
     budget.Step();const auto& phase=original.phases[b];
-    RequireTree(bool(reachable[b])==(phase.reachability==PhaseReachability::kReachable),error);
-    if(!reachable[b])continue;
+    RequireTree(bool(marks[b])==(phase.reachability==PhaseReachability::kReachable),error);
+    if(!marks[b])continue;
     const auto i=phase.instruction.value;live[i+1]=1;
     if(phase.phase!=ExceptionPhase::kBefore)continue;
     RequireTree(phase.operation&&phase.operation->value<original.operations.size(),error);
@@ -185,6 +185,21 @@ void VerifyInactiveOriginalRegions(const OriginalFlow& original, TreeCheckBudget
     const auto r=exit.handler->dispatch.region.value;
     RequireTree(r<entered.size(),error);++entered[r];
   }
+  const bool has_shared = std::ranges::any_of(original.inactive_regions, [&](const auto& region) {
+    budget.Step(); return region.shared_handler.has_value();
+  });
+  if (has_shared) {
+    // The per-phase reachability marks are dead. Reuse their storage for a
+    // saturated count of the distinct entered region IDs at each catch PC.
+    budget.Step(count); std::fill_n(marks.begin(), count, 0);
+    for (std::size_t r = 0; r < entered.size(); ++r) {
+      budget.Step();
+      if (!entered[r]) continue;
+      const auto start = original.exception_regions[r].handler.begin.value;
+      RequireTree(start < count, error);
+      if (marks[start] < 2) ++marks[start];
+    }
+  }
   std::size_t inactive=0;
   for(std::uint32_t id=0;id<original.exception_regions.size();++id) {
     budget.Step();const auto& region=original.exception_regions[id];
@@ -192,13 +207,23 @@ void VerifyInactiveOriginalRegions(const OriginalFlow& original, TreeCheckBudget
     // An empty catch at its join is [h, h), and a zero-length protected range
     // is admitted only as an inactive region (checked below).
     RequireTree(a<=z&&z<=h&&h<=t&&t<=count,error);
-    RequireTree(a<z||(!entered[id]&&live[t]==live[h]),error);
-    if(entered[id]||live[t]!=live[h])continue;
-    RequireTree(inactive<original.inactive_regions.size(),error);
-    const auto& r=original.inactive_regions[inactive++];
-    RequireTree(r.region==TryId{id}&&r.body==region.body&&r.handler==region.handler&&
-        r.nonthrowing==pure[z]-pure[a]&&r.dispatched_elsewhere==throwing[z]-throwing[a]&&
-        r.unreachable==z-a-r.nonthrowing-r.dispatched_elsewhere,error);
+    const bool omitted = inactive < original.inactive_regions.size() &&
+        original.inactive_regions[inactive].region == TryId{id};
+    if (!omitted) {
+      RequireTree(a < z && (entered[id] || live[t] != live[h]), error);
+      continue;
+    }
+    const auto& r = original.inactive_regions[inactive++];
+    RequireTree(!entered[id] && r.body == region.body && r.handler == region.handler &&
+        r.nonthrowing == pure[z] - pure[a] && r.dispatched_elsewhere == throwing[z] - throwing[a] &&
+        r.unreachable == z - a - r.nonthrowing - r.dispatched_elsewhere, error);
+    if (live[t] == live[h]) {
+      RequireTree(!r.shared_handler, error);
+      continue;
+    }
+    RequireTree(r.shared_handler && h < count && marks[h] == 1 && r.shared_handler->value < entered.size() &&
+        entered[r.shared_handler->value] &&
+        original.exception_regions[r.shared_handler->value].handler.begin == region.handler.begin, error);
   }
   RequireTree(inactive==original.inactive_regions.size(),error);
 }
