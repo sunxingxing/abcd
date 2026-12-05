@@ -1,5 +1,32 @@
 # 按用户要求进行的恢复条件审计
 
+## 多级可选链作为数组展开实参（2026-12-05）
+
+1. **是否共因。** `882018/882755` 的数组计划已登记 PC 525 的展开
+   源。该源的三条正常路径合流，但发现外层选值时缺少内层谓词对中间属性
+   读取的归属，区间复核因此报 `kOrder`。API 17 的 O0/O2 对
+   `[...data?.a?.b]` 复现同一失败。小夹具也验证了只有一个不完整
+   子选区时需要在现有的嵌套遍历前取得归属。
+   [真实合流追踪](../../../artifacts/decompile/main-r30-merge-trace/real.log) ·
+   [小夹具的首个拒绝](../../../artifacts/decompile/main-r30-small-region-trace/trace.log)
+2. **还会在哪里发生。** 数组元素的选值可直接形成独立数组，也可位于
+   普通或可选成员调用的展开实参中。行为夹具各自覆盖这些入口以及 await
+   后继续求值。现有条件展开和嵌套数组夹具同轮通过。具有不同异常处理
+   目标的展开表达式仍由原校验处理，本轮覆盖的是同一 try 域中的展开。
+   [编译与行为夹具](../../../tests/integration/phased_optional_array_spread.mjs) ·
+   [定向验证](../../../artifacts/decompile/main-r30-release-verify/ctest.log)
+3. **什么可以复用。** 数组计划给出原展开操作数后，发现和独立复核使用
+   同一选值归属前提。仍须检查汇合边、取值、迭代及捕获异常的顺序。
+   可选接收者为空时跳过展开。接收者有效而展开值为 `undefined` 时
+   仍抛 `TypeError`。夹具验证 getter 替换的成员不会代替已经取得的函数，
+   并逐项核对迭代和调用的异常。
+   [新旧夹具](../../../artifacts/decompile/main-r30-release-verify/fixture-base.log) ·
+   [发布源码位置](../../../artifacts/decompile/main-r30-release-verify/verification.json)
+4. **是否统一。** [谓词归属前提](../../../src/source/phase_predicate_prefix.h)
+   供选区发现和操作数复核共用。复用原相位图和归属求解。发现阶段在选区
+   集合保持不变时复用已有索引，集合新增选区时更新，原有的数组区间及异常
+   独立复核仍然执行。
+
 ## 计算属性读取已保存的输入（2026-12-05）
 
 1. **是否共因。** `865301/865810` 中 PC 49 开始的选值已独立完成，

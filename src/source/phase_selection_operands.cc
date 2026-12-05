@@ -76,19 +76,6 @@ bool Pure(const ValueOp& op) {
   return op.normal == LanguageEffect::kNone && op.before_throw == LanguageEffect::kNone &&
       op.exceptional == ExceptionalCompletion::kImpossible;
 }
-std::span<const SelectionRegion> PrefixRegions(const EvaluationPlan& plan,
-    std::span<const SelectionRegion> regions) {
-  switch (plan.phase_prefix_domain) {
-    case PhasePrefixDomain::kPredicate:
-      // A late array operand's complete selection owns the value tested by
-      // its predicates and forwarded on its keep edge. Reuse that enclosure
-      // before replaying the array interval. Scope, order and catch checks
-      // still decide if each producer can leave its original root.
-      return HasArraySelections(plan) ? regions : std::span<const SelectionRegion>{};
-    case PhasePrefixDomain::kSelection: return regions;
-  }
-  throw EvaluationError::kOwnership;
-}
 class OperandSelections {
  public:
   enum class Mode { kDiscover, kReplay };
@@ -100,7 +87,8 @@ class OperandSelections {
           argument_inputs_.resize(graph.ops.size());
           return IndexPhaseInlineRoots(graph, plan, budget, root_inputs_, argument_inputs_);
         }()),
-        predicates_(IndexPhasePredicatePrefixes(graph, plan, roots_, budget, PrefixRegions(plan, regions), arguments,
+        predicates_(IndexPhasePredicatePrefixes(graph, plan, roots_, budget,
+            UsesPhasePredicateEnclosures(plan) ? regions : std::span<const SelectionRegion>{}, arguments,
             PhasePredicateOwnerIndex::kRetain, PhasedAvailabilityScope::Dominators(graph))),
         phase_budget_(budget.Remaining()),
         corridors_(graph, plan, phase_budget_) {
