@@ -2569,9 +2569,11 @@ class OperandSelections {
     }
   }
   struct LiteralPrefix {
-    OpId allocation, argument;
+    enum class Owner { kEarlierOperand, kPrefixRoot };
+    OpId allocation, root;
     const LiteralReferenceView* view;
     std::size_t remaining_events;
+    Owner owner;
   };
   void IndexLiteralArguments() {
     if (!literal_arguments_ && plan_.literals &&
@@ -2584,25 +2586,29 @@ class OperandSelections {
       budget_.Release(budget_.ActiveBytes() - before - retained);
     }
   }
-  std::optional<LiteralPrefix> LiteralArgument(OpId allocation, OpId call, UseId limit, EvaluationKind kind) {
+  std::optional<LiteralPrefix> LiteralPrefixAt(OpId allocation, OpId call, UseId limit, EvaluationKind kind) {
     IndexLiteralArguments();
     if (!literal_arguments_ || literal_arguments_->empty()) return {};
     const auto& literal = (*literal_arguments_)[allocation.value];
     if (!literal || !literal->input || !literal->ordered_events) return {};
-    auto argument = allocation;
+    auto root = allocation;
+    auto owner = LiteralPrefix::Owner::kEarlierOperand;
     if (kind == EvaluationKind::kInline) {
-      // A native literal's exact use can feed an earlier operand through an
-      // already owned eager expression, such as a constructor. Replay the
-      // literal's original events before recording that operand's root.
+      // The exact inline use can feed an earlier operand or a prefix root.
+      // Walk the native literal's events before continuing to that root.
       if (BeforeLogicalFusion(graph_, plan_, allocation.value).consumer != literal->input) return {};
-      argument = roots_[allocation.value];
-      if (!EarlierOperand(argument, call, limit, true)) return {};
+      root = roots_[allocation.value];
+      if (!EarlierOperand(root, call, limit, true)) {
+        if (root == allocation || BeforeLogicalFusion(graph_, plan_, root.value).kind != EvaluationKind::kRoot)
+          return {};
+        owner = LiteralPrefix::Owner::kPrefixRoot;
+      }
     } else {
       const auto& occurrence = graph_.uses[literal->input->value];
       if (occurrence.owner != decltype(OperandUse::owner){call} ||
           occurrence.role != OperandRole::kArgument || *literal->input >= limit) return {};
     }
-    return LiteralPrefix{allocation, argument, &*literal, *literal->ordered_events};
+    return LiteralPrefix{allocation, root, &*literal, *literal->ordered_events, owner};
   }
   struct FieldArgument { UseId input; WorkBlockId commit; };
   const FieldArgument* CompletedFieldArgument(OpId first, OpId call) {
@@ -2782,8 +2788,9 @@ class OperandSelections {
         }
         if (!literal && limit && (kind == EvaluationKind::kRoot || kind == EvaluationKind::kInline) &&
             PhaseCorridors::Aggregate(op.operation)) {
-          literal = LiteralArgument(id, call, *limit, kind);
-          if (literal && earlier_result && *earlier_result != literal->argument)
+          literal = LiteralPrefixAt(id, call, *limit, kind);
+          if (literal && earlier_result && (*earlier_result != literal->root ||
+              literal->owner != LiteralPrefix::Owner::kEarlierOperand))
             return Refuse(call, CallRouteGate::kPrefixEvent, id);
         }
         if (literal) {
@@ -2801,8 +2808,13 @@ class OperandSelections {
             if (id == literal->view->last) {
               if (literal->remaining_events || operands_.size() >= graph_.ops.size())
                 return Refuse(call, CallRouteGate::kPrefixEvent, id);
-              if (literal->argument == literal->allocation) record(literal->allocation, *literal->view->input, true);
-              else earlier_result = literal->argument;
+              if (literal->owner == LiteralPrefix::Owner::kPrefixRoot) {
+                if (inline_root && inline_root != literal->root)
+                  return Refuse(call, CallRouteGate::kPrefixEvent, id);
+                inline_root = literal->root;
+              } else if (literal->root == literal->allocation) {
+                record(literal->allocation, *literal->view->input, true);
+              } else earlier_result = literal->root;
               literal.reset();
             }
           } else if (event || child || child_prefix) {

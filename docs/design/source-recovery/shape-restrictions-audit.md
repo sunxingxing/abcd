@@ -13195,3 +13195,22 @@ TDZ 行为或 marker 在下一次浅帧异常前已经复位。真实样例及
 
 [定向复验](../../../artifacts/decompile/main-a6fe-duplicate-source-identity-final/verification.json) ·
 [路径反例](../../../tests/unit/structure/record_path_test.cc)
+
+## 选择前序表达式中的字面量（2026-12-05）
+
+1. 实包 PC 404 和 SDK O0/O2 夹具均在同一个 `kPrefixEvent` 拒绝。
+   字面量的嵌套分配已经由 `LiteralPlan` 绑定到原始字段，但 `Prefix`
+   只把完整字面量区间用于更早的实参。这里它是当前空值选择前的调用操作数。
+2. O0/O2 夹具覆盖普通接收者、链式接收者、调用后字段写入和先保存实参值。
+   getter 在求值时替换外层成员，提早计算实参会改变实际调用目标与事件顺序。
+   对照验证空值、假值、零、查找异常、调用异常和 setter 异常。需要跨不同
+   catch 或分相暂存的字面量继续由现有检查处理。
+3. 只有完整字面量区间、它的确切内联读取及已有表达式根均成立时，才继续
+   到该根。遍历仍检查每个事件的归属、顺序和异常。经过最后写入后，必须
+   沿已验证的内联根抵达同一个表达式，根仍由原前序规则安排并独立复验。
+4. `OperandSelections::Prefix` 复用已建立的字面量事件索引和 `roots_`。
+   定位和复验同走该入口，未新增图、索引或重试。
+
+[旧版事件轨迹](../../../artifacts/decompile/main-earphone-device-item-order-trace/trace.log) ·
+[行为和反例](../../../tests/integration/predicate_literal_prefix.mjs) ·
+[验证](../../../artifacts/decompile/main-earphone-device-item-final/verification.json)
