@@ -1696,7 +1696,10 @@ class TreeBuilder {
       // RHS, just as it does in a linear block. It must not become a root.
       const bool nested_literal = placement.kind == EvaluationKind::kNestedLiteral &&
           placement.consumer && placement.consumer == NestedLiteralUse(evaluation_, id);
+      // A phi operand belongs to its original edge expression. Record its
+      // syntax here as in a linear block and let the edge owner evaluate it.
       if (!nested_literal && !OwnedExpressionPrefix(id) && placement.kind != EvaluationKind::kInline &&
+          placement.kind != EvaluationKind::kPhiInput &&
           !UseSiteSnapshot(id) && placement.kind != EvaluationKind::kModuleGuard) {
         // A lowered root may be sequenced for its effects without offering
         // a value to the operand schedule. Its result is discarded here.
