@@ -509,7 +509,9 @@ std::vector<Candidate> Candidates(const ValueProgram& graph,
     else if (shape->inputs != InputEvaluation::kEager) evidence.reason = Reason::kProducerInputs;
     else if (!consumer_shape) evidence.reason = Reason::kConsumerShape;
     else if (consumer_shape->inputs != InputEvaluation::kEager) evidence.reason = Reason::kConsumerInputs;
-    else if (consumer_shape->NeedsSnapshot(plan, owner, graph.uses[candidate.consumer->value].role)) evidence.reason = Reason::kSnapshotRole;
+    else if (const auto role = graph.uses[candidate.consumer->value].role;
+        !consumer_shape->CanEmbedOperandEvaluation(role) ||
+        consumer_shape->NeedsSnapshot(plan, owner, role)) evidence.reason = Reason::kSnapshotRole;
     else if (PredicateSnapshot(graph, consumer, graph.uses[candidate.consumer->value].operand)) evidence.reason = Reason::kPredicateInput;
     else if (placement.kind != EvaluationKind::kRoot && placement.kind != EvaluationKind::kInline) evidence.reason = Reason::kConsumerPlacement;
     if (evidence.reason != Reason::kEligible) candidate.consumer.reset();
@@ -539,7 +541,9 @@ bool Reownable(const ValueProgram& graph, const EvaluationPlan& plan, OpId produ
       graph.ops[owner->value].block != op.block)
     return false;
   const auto consumer = DescribeEvaluation(graph.ops[owner->value].operation);
-  if (!consumer || consumer->NeedsSnapshot(plan, *owner, graph.uses[use.value].role)) return false;
+  const auto role = graph.uses[use.value].role;
+  if (!consumer || !consumer->CanEmbedOperandEvaluation(role) ||
+      consumer->NeedsSnapshot(plan, *owner, role)) return false;
   std::size_t live = 0;
   for (auto at = graph.values[op.result->value].first_use; at; at = graph.uses[at->value].next) {
     if (graph.uses[at->value].life != ValueLife::kLive) continue;

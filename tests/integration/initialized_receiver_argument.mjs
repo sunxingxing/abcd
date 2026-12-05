@@ -9,6 +9,10 @@ const fixtures = [
   ['assignment', 'super(); this.callback = () => { this.title = api.emit(this?.first?.second); };'],
   ['return', 'super(); this.callback = () => api.emit(this?.first?.second?.third);'],
   ['before_super', 'super(() => api.emit(this?.first?.second));'],
+  ['super_call', 'super(); super.observe(api);', true],
+  ['super_computed_call', 'super(); super[17](api);', true],
+  ['super_store', 'super(); super.observe = api;', true],
+  ['super_computed_store', 'super(); super[17] = api;', true],
 ];
 const load = async source => (await import(`data:text/javascript,${encodeURIComponent(source)}`)).extend;
 
@@ -48,9 +52,54 @@ function observe(extend, depth, fail) {
   return {events, result, saved: instance.saved};
 }
 
+function observeSuper(extend, replacement, fail) {
+  const events = [];
+  const fault = {};
+  const argument = {};
+  let receiver;
+  const event = label => {
+    events.push(label);
+    if (label === fail) throw fault;
+  };
+  class Base {
+    constructor() { receiver = this; event('construct'); }
+  }
+  const View = extend(Base);
+  const home = replacement ? Object.create(Base.prototype) : Base.prototype;
+  const owner = replacement ? 'replacement' : 'base';
+  for (const key of ['observe', '17']) {
+    Object.defineProperty(home, key, {
+      get() {
+        assert.equal(this, receiver);
+        event(`get ${owner}/${key}`);
+        return function(value) {
+          assert.equal(this, receiver);
+          assert.equal(value, argument);
+          event('call');
+        };
+      },
+      set(value) {
+        assert.equal(this, receiver);
+        assert.equal(value, argument);
+        event(`set ${owner}/${key}`);
+      },
+    });
+  }
+  if (replacement) Object.setPrototypeOf(View.prototype, home);
+  try {
+    const value = new View(argument);
+    assert.equal(value, receiver);
+    return {events, threw: false};
+  } catch (error) {
+    assert.equal(error, fault);
+    return {events, threw: true};
+  }
+}
+
 let comparisons = 0;
+let superComparisons = 0;
 try {
-  for (const [name, body] of fixtures) {
+  for (const [name, body, implicitSuper] of fixtures) {
     const source = `export function extend(Base) {
       return class Box extends Base { constructor(api) { ${body} } };
     }`;
@@ -79,6 +128,17 @@ try {
       }
       assert.equal(record.source_complete, true, `${output}: ${JSON.stringify(record.source_failure)}`);
       const recovered = await load(readFileSync(join(output, record.source), 'utf8'));
+      if (implicitSuper) {
+        for (const replacement of [false, true]) {
+          const {events} = observeSuper(original, replacement);
+          for (const fail of [undefined, ...events]) {
+            assert.deepEqual(observeSuper(recovered, replacement, fail),
+              observeSuper(original, replacement, fail), `${name}/O${opt}/${replacement}/${fail}`);
+            ++superComparisons;
+          }
+        }
+        continue;
+      }
       for (const depth of [0, 1, 2]) {
         const {events} = observe(original, depth);
         assert.deepEqual(events.slice(0, 2), ['get emit', 'first']);
@@ -91,6 +151,7 @@ try {
     }
   }
   console.log(`Initialized receiver arguments: ${comparisons} behavioral comparisons`);
+  console.log(`Implicit super receivers: ${superComparisons} behavioral comparisons`);
 } finally {
   rmSync(work, {recursive: true, force: true});
 }
