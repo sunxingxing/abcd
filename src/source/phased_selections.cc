@@ -182,7 +182,8 @@ std::vector<std::uint8_t> SelectionDependencies(const analysis::ValueProgram& gr
 }  // namespace
 static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::ValueProgram& graph,
     const EvaluationPlan& evaluation, TreeCheckBudget& budget,
-    std::optional<ReferenceArguments>* arguments, std::vector<std::uint8_t>* repeated_immediates) {
+    std::optional<ReferenceArguments>* arguments, std::vector<std::uint8_t>* repeated_immediates,
+    std::vector<analysis::OpId>* literal_roots) {
   using namespace analysis;
   std::vector<SelectionRegion> result;
   if (!evaluation.phis || evaluation.phis->flow != PhiFlow::kPhased) return result;
@@ -269,7 +270,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
       (!native_arms || (!evaluation.logical_objects.empty() &&
         std::any_of(evaluation.literals->objects.begin(), evaluation.literals->objects.end(),
             [&](const auto& object) { budget.Step(); return staged_phi_arm(object.allocation); })));
-  const auto roots = borrow_literals ? IndexPhaseInlineRootsWithLiteralFields(graph, evaluation, budget) :
+  auto roots = borrow_literals ? IndexPhaseInlineRootsWithLiteralFields(graph, evaluation, budget) :
       IndexPhaseInlineRoots(graph, evaluation, budget);
   if (evaluation.exceptions && evaluation.exception_stage_domain == ExceptionStageDomain::kOriginal) for (std::size_t i = 0; i < evaluation.exceptions->placements.size(); ++i) {
     budget.Step();
@@ -596,7 +597,13 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
           // proof may own it, and every use is the inner tests or its arm.
           // The operand proof's own prefix index must place it before the
           // inner predicate, or it would stay a separate statement.
-          if (prefix_owner.empty() || prefix_owner[id.value] != inner.branch) return {};
+          const auto kind = evaluation.operations[id.value].kind;
+          // Literal field operations inherit their allocation's exact eager
+          // owner. The child prefix still has to prove that owner and order.
+          const auto owner = borrow_literals && evaluation.phase_prefix_domain == PhasePrefixDomain::kSelection &&
+              (kind == EvaluationKind::kInitializer || kind == EvaluationKind::kNestedLiteral) ? roots[id.value] : id;
+          if (prefix_owner.empty() || (prefix_owner[id.value] != inner.branch &&
+              prefix_owner[owner.value] != inner.branch)) return {};
         }
         if ((consumer && *consumer != inner.branch && !expected_producer &&
             (!expected_predicate || expected_predicate == inner.branch || expected_predicate == consumer)) ||
@@ -1320,6 +1327,9 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
   }
   if (arguments && evaluation.phase_prefix_domain == PhasePrefixDomain::kSelection)
     *arguments = std::move(reference_inputs);
+  if (literal_roots && borrow_literals && !result.empty() &&
+      evaluation.phase_prefix_domain == PhasePrefixDomain::kSelection)
+    *literal_roots = std::move(roots);
   return result;
 }
 namespace {
@@ -1343,13 +1353,15 @@ std::size_t SelectionRegionsBytes(const std::vector<SelectionRegion>& regions, T
 }
 std::vector<SelectionRegion> FindPhasedPhiSelections(const analysis::ValueProgram& graph,
     const EvaluationPlan& evaluation, TreeCheckBudget& budget,
-    std::optional<ReferenceArguments>* arguments, std::vector<std::uint8_t>* repeated_immediates) {
+    std::optional<ReferenceArguments>* arguments, std::vector<std::uint8_t>* repeated_immediates,
+    std::vector<analysis::OpId>* literal_roots) {
   const auto before = budget.ActiveBytes();
   std::optional<ReferenceArguments> discovered_arguments;
   auto regions = DiscoverPhasedPhiSelections(graph, evaluation, budget,
-      arguments ? &discovered_arguments : nullptr, repeated_immediates);
+      arguments ? &discovered_arguments : nullptr, repeated_immediates, literal_roots);
   auto retained = SelectionRegionsBytes(regions, budget) +
-      (repeated_immediates ? VectorBytes(*repeated_immediates) : 0);
+      (repeated_immediates ? VectorBytes(*repeated_immediates) : 0) +
+      (literal_roots ? VectorBytes(*literal_roots) : 0);
   if (discovered_arguments) {
     retained += VectorBytes(discovered_arguments->calls) + VectorBytes(discovered_arguments->arguments) +
         VectorBytes(discovered_arguments->value_roots);
@@ -1395,7 +1407,8 @@ std::vector<SelectionRegion> FindPhasedSelections(const analysis::ValueProgram& 
         ExceptionNodeBlock(*exceptions, {next.value}) == selection.join;
   };
   using namespace analysis;
-  auto regions = FindPhasedPhiSelections(graph, evaluation, budget);
+  std::vector<OpId> literal_roots;
+  auto regions = FindPhasedPhiSelections(graph, evaluation, budget, nullptr, nullptr, &literal_roots);
   // A retained phi binding cannot stand in for an expression-valued prefix.
   // Keep the ordinary statement regions if any child lacks its sealed value
   // certificate. The graph candidate alone never claims executable ownership.
@@ -1443,7 +1456,10 @@ std::vector<SelectionRegion> FindPhasedSelections(const analysis::ValueProgram& 
     ++retained;
   }
   regions.resize(retained);
-  auto bindings = FindPhaseSelectionBindings(graph, evaluation, regions, budget);
+  auto bindings = FindPhaseSelectionBindings(graph, evaluation, regions, budget, literal_roots);
+  const auto literal_root_bytes = VectorBytes(literal_roots);
+  std::vector<OpId>{}.swap(literal_roots);
+  budget.Release(literal_root_bytes);
   std::vector<std::optional<std::size_t>> binding_indices;
   budget.Array(binding_indices, graph.ops.size());
   for (std::size_t i = 0; i < bindings.size(); ++i) {

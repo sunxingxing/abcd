@@ -190,10 +190,13 @@ void ProjectSelectionLogicals(const analysis::ValueProgram& graph, const Control
 // empty until FindPhasedSelections binds the actual control owner.
 // When requested by the builder, record the immediate copies that block an
 // otherwise complete composed predicate. Replay uses their published placement.
+// Operand proof callers can take the literal-aware predicate roots from this
+// discovery pass. These roots describe the current evaluation placements.
 [[nodiscard]] std::vector<SelectionRegion> FindPhasedPhiSelections(
     const analysis::ValueProgram& graph, const EvaluationPlan& evaluation, TreeCheckBudget& budget,
     std::optional<ReferenceArguments>* arguments = nullptr,
-    std::vector<std::uint8_t>* repeated_immediates = nullptr);
+    std::vector<std::uint8_t>* repeated_immediates = nullptr,
+    std::vector<analysis::OpId>* literal_roots = nullptr);
 // Phased adapter for the same SelectionRegion/AST path. Requires verified
 // control/evaluation. Original phase blocks, phi occurrences and catch edges stay
 // authoritative. Selected expression arms cannot require pre-throw copies.

@@ -126,7 +126,8 @@ const PhaseSelectionOperand* FindPhaseSelectionOperand(const analysis::ValueProg
 // Candidates for original-site phi assignments. Source control must bind the
 // whole family before owning any prefixes; the AST independently checks scope.
 std::vector<PhaseSelectionOperand> FindPhaseSelectionBindings(const analysis::ValueProgram&,
-    const EvaluationPlan&, std::span<const SelectionRegion>, TreeCheckBudget&);
+    const EvaluationPlan&, std::span<const SelectionRegion>, TreeCheckBudget&,
+    std::span<const analysis::OpId> literal_roots = {});
 // Only after fresh evaluation verification, which checks the contracted
 // diamond's effect intervals and its exclusively owned incoming values.
 bool CrossLogicalInline(const analysis::ValueProgram& graph, const EvaluationPlan& plan, analysis::OpId producer);
