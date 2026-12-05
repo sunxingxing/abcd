@@ -1,0 +1,22 @@
+{
+  "compiler": "DevEco Studio es2abc",
+  "bytecode_version": "24.0.0.0",
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "options": [
+    "--module",
+    "--merge-abc",
+    "--target-api-version=24",
+    "--source-file=delegate.js"
+  ],
+  "source": {
+    "path": "delegate.js",
+    "sha256": "86f7e8542e8ecf26098dcd73ba8985cdbd31f92149f3b50ee871dd5ed29dc9f2"
+  },
+  "outputs": [
+    {
+      "opt_level": 0,
+      "path": "delegate-o0.abc",
+      "sha256": "3ea4f95427b2c18914dffd4d5f15fb809e665ee890fdcfbefec8b6086825b43a"
+    }
+  ]
+}

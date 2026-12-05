@@ -540,9 +540,13 @@ std::variant<AwaitCatchProof, AwaitCatchFailure> ProveYieldCatchInputsWithOrigin
   for (const auto& site : regions) {
     const auto& origin = site.origin;
     const bool asynchronous = origin.execution == YieldExecution::kAsynchronous;
-    if (origin.form != YieldForm::kDirect || asynchronous != implicit_exit.has_value() ||
-        (asynchronous ? !origin.private_registers || !origin.awaited_rejections :
-                        origin.private_registers.has_value()))
+    const bool delegate = origin.form == YieldForm::kDelegate;
+    const bool has_delegate_range = origin.private_registers &&
+        std::holds_alternative<YieldPrivateRegisterRange>(*origin.private_registers);
+    if (asynchronous != implicit_exit.has_value() ||
+        (delegate ? asynchronous || !has_delegate_range || origin.awaited_rejections.has_value() :
+          asynchronous ? !origin.private_registers || !origin.awaited_rejections :
+                         origin.private_registers.has_value()))
       return AwaitCatchFailure{AwaitCatchError::kRegion, origin.create};
   }
   // Only fast-unknown probes borrow this topology. The same path walk

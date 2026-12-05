@@ -1,6 +1,7 @@
 #include "generator_delegate.h"
 
 #include <array>
+#include <bitset>
 #include <limits>
 #include <new>
 #include <string_view>
@@ -8,6 +9,7 @@
 #include "abcd/abc/string_entity.h"
 #include "abcd/analysis/coroutine.h"
 #include "abcd/analysis/scalar.h"
+#include "method_timing.h"
 
 namespace abcd::source {
 namespace {
@@ -63,7 +65,7 @@ class DelegateParser {
     const auto reject = Pc(); Expect(Opcode::kTHROW_NOTEXISTS_PREF_NONE);
     Mark(Label::kReturn); Constant(Opcode::kLDTRUE, kExitReturn); Name(kIterator, u"return"); Store(kMethod); Store(kCompletion);
     Expect(Opcode::kLDUNDEFINED); Equal(false, kCompletion); Branch(Route::kCallReturn, Label::kCall);
-    Load(kResult); Expect(Opcode::kRETURN);
+    ReturnValue(kResult);
     Mark(Label::kCall); Call(true); Store(kResult); Guard(kResult); Name(kResult, u"done"); Boolean(true);
     Branch(Route::kComplete, Label::kComplete, true); Load(kResult);
     const auto suspend = Pc(); Register(Opcode::kSUSPENDGENERATOR_V8, state_); Register(Opcode::kLDA_V8, state_);
@@ -71,7 +73,7 @@ class DelegateParser {
     Register(Opcode::kLDA_V8, state_); const auto mode = Pc(); Expect(Opcode::kGETRESUMEMODE);
     const auto mode_store = Pc(); Store(kMode); const auto branch = Pc(); Jump(Route::kResume, Label::kLoop);
     Mark(Label::kComplete); Load(kExitReturn); Boolean(false); Branch(Route::kNormal, Label::kNormal, true);
-    Name(kResult, u"value"); Expect(Opcode::kRETURN); Mark(Label::kNormal); Name(kResult, u"value");
+    Name(kResult, u"value"); ReturnValue(std::nullopt); Mark(Label::kNormal); Name(kResult, u"value");
     const auto continuation = Pc();
     for (const auto& edge : edges_) Require(edge.destination == labels_[static_cast<std::size_t>(edge.label)]);
     analysis::YieldRegion origin{create.offset, suspend, resume, result_store, mode, mode_store,
@@ -98,6 +100,39 @@ class DelegateParser {
     const auto& site = Next();
     Require(site.decoded.opcode == Opcode::kMOV_V4_V4 || site.decoded.opcode == Opcode::kMOV_V8_V8 || site.decoded.opcode == Opcode::kMOV_V16_V16);
     Require(Operand(site) == Reg(destination) && Operand(site, 1) == Reg(source));
+  }
+  void ReturnValue(std::optional<Slot> carried) {
+    // The RETURN edge transfers the selected payload. A compiler can preserve
+    // it through private copies after reading iterator.value or reloading a
+    // resume result. No store outside the certified dead-register range can
+    // disappear with the delegate.
+    std::bitset<kSlotCount> values;
+    if (carried) values.set(*carried);
+    bool accumulator = !carried;
+    const auto private_slot = [&](abc::RegisterId reg) {
+      Require(reg.value >= first_.value && reg.value - first_.value < kSlotCount);
+      return reg.value - first_.value;
+    };
+    while (true) {
+      MethodTiming::Poll();
+      const auto& site = Next();
+      if (site.decoded.opcode == Opcode::kRETURN) {
+        Require(accumulator);
+        return;
+      }
+      const auto lifted = analysis::LiftScalarInstruction(site.decoded, frame_.registers);
+      const auto* copy = std::get_if<analysis::ScalarAssignment>(&lifted);
+      Require(copy && copy->completion == analysis::CompletionEffect::kNormal);
+      const auto* source = std::get_if<analysis::ScalarValue>(&copy->expression);
+      Require(source != nullptr);
+      const auto* reg = std::get_if<abc::RegisterId>(source);
+      Require(reg || std::holds_alternative<analysis::Accumulator>(*source));
+      const bool preserves = reg ? values.test(private_slot(*reg)) : accumulator;
+      if (const auto* target = std::get_if<abc::RegisterId>(&copy->destination))
+        values.set(private_slot(*target), preserves);
+      else
+        accumulator = preserves;
+    }
   }
   void Constant(Opcode opcode, Slot slot) { Expect(opcode); Store(slot); }
   void Mode(analysis::CoroutineResumeMode mode) {

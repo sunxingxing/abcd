@@ -17,6 +17,30 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 生成器委托的返回载荷与捕获续接（2026-12-05）
+
+- 在排查 `429491/DenseMatrix.mjs` 时，独立编译的 O0 `try { yield* iterable; }`
+  夹具暴露了两个较小的拒绝。其委托 RETURN 路径先把 `iterator.value` 存入私有
+  槽再读回。现证明原载荷通过任意数量的私有复制抵达 RETURN。普通续接跳过
+  catch 时，快速首读检查只看到后面的读写，不能证明对应路径。只在快速检查
+  缺少路径证据时复用原始异常流上的未观察证明，已有实际读取继续拒绝。
+  [旧版 RETURN 证据](../../../artifacts/decompile/main-mathjs-delegate-catch-checked/trace.log) ·
+  [原始续接证据](../../../artifacts/decompile/main-mathjs-delegate-catch-observation/trace.log) ·
+  [通用性审计](shape-restrictions-audit.md#生成器委托的返回载荷与捕获续接2026-12-05)
+- 夹具完整恢复，28 组行为对照和 3 项定向 CTest 通过。原先完整的无 catch
+  委托夹具和前一条 `simplify.mjs` 共 10 份定向制品用 `--workers 8` 对照
+  逐字节一致。恢复夹具的位置表为 `partial_methods`，PC 63 和 PC 313
+  分别指向 `yield*` 与 catch 中的调用。
+  [测试](../../../artifacts/decompile/main-mathjs-generator-catch-final/ctest.log) ·
+  [位置与制品](../../../artifacts/decompile/main-mathjs-generator-catch-final/verification.json)
+- `DenseMatrix.mjs` 仍在方法 `430086` 的 PC 257 以 `kProjection` 拒绝。
+  最小 O2 夹具和真实样本都复用委托寄存器，分派经不同边上的复制保留迭代器方法
+  和恢复模式。`ParseGeneratorDelegate` 的连续寄存器前提仍早于 RETURN
+  和捕获校验。接下来的证明需要追踪模式、接收者与传入值的实际定义，并核对所有
+  `next`、`throw`、`return` 和关闭路径。该问题尚未恢复。
+  [真实样本当前输出](../../../artifacts/decompile/main-mathjs-generator-catch-final/dense-matrix/manifest.json) ·
+  [O2 最小复现](../../../artifacts/decompile/main-mathjs-dense-generator-repro/statement-o2/manifest.json)
+
 ## 仓内动态 ABC `9b4510e9` · 循环内 switch 的终结分派（2026-12-05）
 
 - `331926/mathjs/lib/esm/function/algebra/simplify.mjs` 完整输出 27,376 字节，
