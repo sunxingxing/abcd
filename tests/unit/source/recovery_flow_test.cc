@@ -917,7 +917,7 @@ void SmallGraphs() {
       Check(hinted.affinities.size()==1&&hinted.affinities[0].interference==expected.interference);
       Check(hinted.conflicts==facts.conflicts);
       for(unsigned point=0;point<vertices;++point)for(unsigned binding=0;binding<2;++binding)
-        Check(std::binary_search(live.live_in.begin(),live.live_in.end(),LiveBinding{{point},{binding}})==expected.live[point][binding]);
+        Check(live.live_in.Contains({{point},{binding}})==expected.live[point][binding]);
       // Independent forward fixed point without production liveness pruning.
       std::array<std::array<bool,3>,3> reaching{};bool changed=true;
       while(changed){changed=false;for(const auto& edge:graph.edges){
@@ -2463,6 +2463,42 @@ void ReadConstants() {
     }
     ++cases;
   }
+  // The same known reads must survive a dense bitmap and a sparse selection
+  // from the liveness relation. Proof-only roots never supply a value.
+  constexpr std::uint32_t point_count = 130;
+  for (std::uint32_t bindings : {2U, 22U}) for (const bool bypass : {false, true}) {
+    RecoveryFlow flow{};
+    flow.events.resize(point_count);
+    flow.bindings.resize(bindings);
+    flow.bindings[0].exposure = FlowBindingExposure::kPrivate;
+    std::vector<FlowValueEquation> equations(point_count, FlowBindingValue{{0}});
+    std::vector<std::uint8_t> completed_reads(point_count, 1);
+    for (std::uint32_t point = 0; point < point_count; ++point) {
+      flow.events[point].read = SymbolId{0};
+      flow.references.push_back({{point}, {0}, FlowReferenceKind::kRead, ExprId{point}});
+      if (point) Link(flow, point - 1, point);
+    }
+    flow.events[0].definition = FlowDefinitionId{0};
+    flow.events[64].definition = FlowDefinitionId{1};
+    flow.definitions = {{{0}, {0}, FlowDefinitionKind::kAssignment},
+                        {{64}, {0}, FlowDefinitionKind::kAssignment}};
+    if (bypass) Link(flow, 63, 65);
+    const std::array<FlowDefinitionValue, 2> definitions{
+        FlowPrimitiveValue{primitives[0], PrimitiveId{0}},
+        FlowPrimitiveValue{primitives[1], PrimitiveId{1}}};
+    std::vector<LiveBinding> proof_queries;
+    for (std::uint32_t binding = 1; binding < bindings; ++binding)
+      proof_queries.push_back({{point_count - 1}, {binding}});
+    const auto live = std::get<FlowLiveness>(AnalyzeFlowLiveness(flow, analysis::SemanticBudget{}, proof_queries));
+    const auto result = std::get<FlowConstants>(AnalyzeFlowConstants(flow, live, definitions,
+        FlowValueEquations{equations, {}, {}, completed_reads, {}}, primitives, {}));
+    const auto known = bypass ? 64U : point_count - 1;
+    Check(result.reads.size() == known);
+    for (std::uint32_t i = 0; i < known; ++i) {
+      Check(result.reads[i].expression == ExprId{i + 1});
+      Check(result.reads[i].primitive == PrimitiveId{i >= 64 ? 1U : 0U});
+    }
+  }
   std::cout<<"independent per-read normal values "<<cases<<'\n';
 }
 void InitializedRepresentatives() {
@@ -2824,7 +2860,7 @@ void TransitiveCopyOracle() {
   query.definitions={{{0},{0},FlowDefinitionKind::kAssignment,SymbolId{2}},{{1},{1},FlowDefinitionKind::kAssignment,SymbolId{0}}};
   query.events[0].definition=FlowDefinitionId{0};query.events[1].definition=FlowDefinitionId{1};
   const auto live=std::get<FlowLiveness>(AnalyzeFlowLiveness(query));
-  Check(std::binary_search(live.live_in.begin(),live.live_in.end(),LiveBinding{{1},{0}}));Check(live.live_definitions[0]);
+  Check(live.live_in.Contains({{1},{0}}));Check(live.live_definitions[0]);
   const auto demand=std::get<FlowDemand>(AnalyzeFlowDemand(query));Check(demand.definitions==std::vector<std::uint8_t>({0,0}));
   auto invalid=query;invalid.definitions[0].copy=SymbolId{3};Check(std::get<TreeStructureError>(AnalyzeFlowLiveness(invalid))==TreeStructureError::kOwnership);
   invalid=query;invalid.definitions[0].point=FlowPoint{3};Check(std::get<TreeStructureError>(AnalyzeFlowLiveness(invalid))==TreeStructureError::kOwnership);
@@ -4014,6 +4050,51 @@ static void BindingWordRows() {
   Check(facts.Insert(expected.back()));
   facts.Publish(published);
   Check(published == std::vector{expected.back()});
+
+  TreeCheckBudget mixed_budget({128 * 1024, 100'000});
+  LiveBindings mixed(mixed_budget, 2 * points, wide_bindings);
+  expected.resize(expected.size() - wide_bindings / 64);
+  expected.push_back({{2 * points - 1}, {wide_bindings - 1}});
+  for (auto fact = expected.rbegin(); fact != expected.rend(); ++fact)
+    Check(mixed.Insert(*fact));
+  LiveBindingFacts mixed_publication;
+  mixed.Publish(mixed_publication);
+  Check(std::equal(expected.begin(), expected.end(), mixed_publication.begin(), mixed_publication.end()));
+  Check(mixed.Size() == 0);
+
+  // Exercise sample and row boundaries, including a row that crosses several
+  // samples and a gap with no live facts.
+  expected.clear();
+  constexpr std::size_t row_points = 48;
+  for (std::uint32_t point = 0; point < row_points; ++point) {
+    if (point >= 14 && point < 21) continue;
+    for (std::uint32_t binding = 0; binding < point * 3 + 1; ++binding)
+      expected.push_back({{point}, {binding}});
+  }
+  LiveBindings row_facts(mixed_budget, row_points, wide_bindings);
+  for (auto fact = expected.rbegin(); fact != expected.rend(); ++fact)
+    Check(row_facts.Insert(*fact));
+  LiveBindingFacts rows;
+  row_facts.Publish(rows);
+  Check(std::equal(expected.begin(), expected.end(), rows.begin(), rows.end()));
+  Check(rows.StorageBytes() < rows.size() * sizeof(std::uint32_t));
+  Check(rows.Contains(expected[127]) && rows.Contains(expected[128]));
+  Check(!rows.Contains({{14}, {0}}));
+
+  constexpr std::size_t binding_count = 4096;
+  for (const std::uint32_t point_count : {1U << 20U, (1U << 20U) + 1U}) {
+    LiveBindingFacts relation;
+    TreeCheckBudget storage({128, 100});
+    relation.Prepare(2, point_count, binding_count, storage);
+    const LiveBinding first{{0}, {1}};
+    const LiveBinding last{{point_count - 1}, {binding_count - 1}};
+    relation.push_back(first);
+    relation.push_back(last);
+    Check(relation[0] == first && relation[1] == last);
+    Check(relation.Contains(first) && relation.Contains(last) && !relation.Contains({{1}, {0}}));
+    const auto element_bytes = point_count == (1U << 20U) ? sizeof(std::uint32_t) : sizeof(LiveBinding);
+    Check(relation.StorageBytes() == 2 * element_bytes);
+  }
 }
 
 int main(int argc,char** argv){

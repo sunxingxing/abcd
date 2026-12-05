@@ -8,10 +8,10 @@
 namespace abcd::source {
 // A borrowed index over one unchanged, point-ordered fact table. Validate
 // ordering once, then restrict each lookup to the requested point's row.
-template <class Fact, class Key>
+template <class Facts, class Key>
 class PointBindingIndex {
  public:
-  PointBindingIndex(std::span<const Fact> facts, std::size_t points,
+  PointBindingIndex(Facts facts, std::size_t points,
                     std::size_t bindings, Key key, TreeCheckBudget& budget)
       : facts_(facts), key_(key), budget_(budget) {
     if (facts.empty()) return;
@@ -20,9 +20,9 @@ class PointBindingIndex {
     budget_.Step(points + 1);
     offsets_.resize(points + 1);
     std::optional<LiveBinding> previous;
-    for (const auto& entry : facts) {
+    for (std::size_t i = 0; i < facts.size(); ++i) {
       budget_.Step();
-      const LiveBinding fact = key_(entry);
+      const LiveBinding fact = key_(facts[i]);
       RequireTree(fact.point.value < points && fact.binding.value < bindings &&
                       (!previous || *previous < fact),
                   TreeStructureError::kOwnership);
@@ -52,7 +52,7 @@ class PointBindingIndex {
   }
 
  private:
-  std::span<const Fact> facts_;
+  Facts facts_;
   Key key_;
   TreeCheckBudget& budget_;
 

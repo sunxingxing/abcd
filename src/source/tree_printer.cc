@@ -550,9 +550,11 @@ class TreePrinter {
   PrintedFamilyDraft Draft(std::size_t indent = 0, bool module = false,
       std::optional<ModuleDefaultExport> default_export = {}, bool script = false, bool fields = false,
       bool instance = false, bool initializer_captures = false,
-      const analysis::IndexedSendableLiteral* static_types = nullptr) {
+      const analysis::IndexedSendableLiteral* static_types = nullptr,
+      FamilyPositionRetention positions = FamilyPositionRetention::kRetain) {
     default_export_ = default_export;
     script_body_ = script;
+    retain_family_positions_ = !script && positions == FamilyPositionRetention::kRetain;
     static_fields_ = fields;
     static_field_types_ = static_types;
     if (static_types) static_type_names_ = enclosing_names_;
@@ -605,11 +607,11 @@ class TreePrinter {
         Result().module_binding = PrintedFunction::ModuleBinding{
             *family_->members[i].record, scope_->module_enclosure->Owner()};
       }
-      // A record script never returns positions. Active scopes still need their
-      // ranges during emission, including nested function and class-key actions.
-      if (!script_body_) PreparePositionTables();
+      // Active scopes need ranges during emission, including nested functions
+      // and class keys. Text-only publication can release each closed scope.
+      if (retain_family_positions_) PreparePositionTables();
       PrepareVariables();
-      if (!script_body_) PrepareLocations();
+      if (retain_family_positions_) PrepareLocations();
       if (script_body_ && ProgramBody()) CheckPrivateScriptScope();
       for (const auto& node : Tree().expressions) {
         Step();
@@ -655,7 +657,7 @@ class TreePrinter {
     draft_.retained_bytes = draft_.members.capacity() * sizeof(PrintedFunction) +
         draft_.functions.capacity() * sizeof(GeneratedRange);
     for (std::size_t i = 0; i < family_->members.size(); ++i) {
-      current_ = i; if (!script_body_) FinalizeNullishRanges();
+      current_ = i; if (retain_family_positions_) FinalizeNullishRanges();
       draft_.host_operations.Merge(Result().host_operations);
       draft_.retained_bytes += Result().retained_bytes;
     }
@@ -2078,7 +2080,7 @@ class TreePrinter {
       if (printed_[current_]) throw Error::kUnsupportedContext;
       printed_[current_] = true; draft_.functions[current_].begin = written_;
     }
-    if (script_body_) {
+    if (!retain_family_positions_) {
       PreparePositionTables();
       PrepareLocations();
     }
@@ -2327,7 +2329,7 @@ class TreePrinter {
     if (family_) {
       draft_.functions[current_].end = written_;
       Result().bytes = written_ - draft_.functions[current_].begin;
-      if (script_body_) RetirePositions();
+      if (!retain_family_positions_) RetirePositions();
     }
   }
   void Run(ParameterCursor cursor) {
@@ -4247,6 +4249,7 @@ class TreePrinter {
   ScriptPrivateBlocks script_private_;
   std::size_t script_block_ = 0, script_move_ = 0;
   bool script_body_ = false;
+  bool retain_family_positions_ = true;
   bool module_body_ = false;
   std::optional<ModuleDefaultExport> default_export_;
   bool static_fields_ = false;
@@ -4396,9 +4399,12 @@ std::variant<PrintedFunction, TreePrintFailure> PrintModuleTree(
 }
 
 std::variant<PrintedFamilyDraft, TreePrintFailure> PrintFamilyDraft(const ConstructedFamily& family,
-    std::ostream& output, EmitBudget limit, analysis::SemanticBudget scratch, const GlobalScope* scope) {
+    std::ostream& output, EmitBudget limit, analysis::SemanticBudget scratch, const GlobalScope* scope,
+    FamilyPositionRetention positions) {
   TreePrintTrace trace;
-  try { return TreePrinter(family, output, limit, scratch, nullptr, scope).Draft();
+  try {
+    return TreePrinter(family, output, limit, scratch, nullptr, scope)
+        .Draft(0, false, {}, false, false, false, false, nullptr, positions);
   } catch (const TreePrintFailure& failure) { return failure;
   } catch (Error error) { return trace.Capture(error);
   } catch (const std::bad_alloc&) { PrintCharge(TreePrintBudgetKind::kHostAllocation,{},0,0); return trace.Capture(Error::kResourceLimit);

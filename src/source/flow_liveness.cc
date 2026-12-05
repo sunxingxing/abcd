@@ -5,6 +5,40 @@
 #include <algorithm>
 #include <stdexcept>
 namespace abcd::source {
+void LiveBindingFacts::Prepare(std::size_t count, std::size_t points,
+    std::optional<std::size_t> bindings, TreeCheckBudget& budget) {
+  const auto reserve = [&]<class T>(std::vector<T>& target, std::size_t size) {
+    budget.Admit(size, sizeof(T));
+    budget.Step(size);
+    target.reserve(size);
+    budget.Admit(target.capacity() - size, sizeof(T));
+  };
+  if (bindings && *bindings && *bindings - 1 <= std::numeric_limits<std::uint16_t>::max() &&
+      count <= std::numeric_limits<std::uint32_t>::max() && count) {
+    const auto samples = (count - 1) / LiveBindingView::kFactsPerSample + 1;
+    // The row IDs and samples must fit within the actual one-word savings,
+    // including a conservative upper bound of one row per input point.
+    if (points && samples <= count / 2 &&
+        points <= (std::uint64_t{count} * sizeof(std::uint16_t) -
+            std::uint64_t{samples} * sizeof(std::uint32_t)) / sizeof(LiveBindingRow)) {
+      auto& rows = facts_.emplace<Rows>();
+      reserve(rows.bindings, count);
+      reserve(rows.rows, points);
+      reserve(rows.samples, samples);
+      return;
+    }
+  }
+  if (bindings && *bindings && points) {
+    const auto shift = std::bit_width(*bindings - 1);
+    if (shift + std::bit_width(points - 1) <= std::numeric_limits<std::uint32_t>::digits) {
+      const auto mask = static_cast<std::uint32_t>((std::uint64_t{1} << shift) - 1);
+      auto& packed = facts_.emplace<Packed>(Packed{{}, static_cast<unsigned>(shift), mask});
+      reserve(packed.words, count);
+      return;
+    }
+  }
+  reserve(facts_.emplace<std::vector<LiveBinding>>(), count);
+}
 namespace {
 enum class Roots { kAllReads, kObservable };
 struct LivenessResult { FlowLiveness liveness; std::vector<std::uint8_t> retained; };

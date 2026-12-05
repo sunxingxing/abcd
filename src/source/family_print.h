@@ -36,6 +36,7 @@ struct PrintedFamilyDraft {
   std::uint64_t work = 0;
   HostOperationSet host_operations;
 };
+enum class FamilyPositionRetention { kRetain, kWhilePrinting };
 // Internal diagnostic syntax only, NOT executable publication. Requires fresh
 // unchanged shared family/tree/capture products. Root/global/module enclosure,
 // strictness and transitive premises remain unresolved. Inferred names use
@@ -49,7 +50,8 @@ struct PrintedFamilyDraft {
 [[nodiscard]] std::variant<PrintedFamilyDraft, TreePrintFailure> PrintFamilyDraft(
     const ConstructedFamily& family, std::ostream& output,
     EmitBudget output_budget = {}, analysis::SemanticBudget scratch = {},
-    const GlobalScope* scope = nullptr);
+    const GlobalScope* scope = nullptr,
+    FamilyPositionRetention positions = FamilyPositionRetention::kRetain);
 // Print an entry body in native module scope, with actual nested functions.
 // Only the root drops its synthetic module block. Native callable tails may
 // omit pure undefined completion; other returns/receiver/coroutines remain.

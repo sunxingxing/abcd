@@ -13,7 +13,7 @@
 namespace abcd::source {
 namespace {
 struct ValueStateView {
-  std::span<const LiveBinding> live_in;
+  LiveBindingView live_in;
   std::span<const std::uint8_t> reachable;
   std::span<const FlowPoint> canonical;
 };
@@ -873,7 +873,7 @@ std::variant<FlowNormalKinds,TreeStructureError> AnalyzeFlowNormalKinds(
     const FunctionTree& tree,const RecoveryFlow& flow,const FlowLiveness& live,
     const RecoveryExpressionInput& input,analysis::SemanticBudget allowance,
     const FlowEffectInput* completion,const FlowInitializationProgram* initialization) {
-  return SolveFlowNormalKinds(tree,flow,{live.live_in,live.reachable,{}},input,allowance,completion,initialization);
+  return SolveFlowNormalKinds(tree,flow,{live.live_in.View(),live.reachable,{}},input,allowance,completion,initialization);
 }
 std::variant<FlowNormalKinds,TreeStructureError> AnalyzeFlowNormalKinds(
     const FunctionTree& tree,const RecoveryFlow& flow,const FlowValueStates& states,
@@ -881,6 +881,6 @@ std::variant<FlowNormalKinds,TreeStructureError> AnalyzeFlowNormalKinds(
     const FlowEffectInput* completion,const FlowInitializationProgram* initialization) {
   if(states.owner!=&flow||states.topology!=flow.TopologyStamp()||
       states.canonical.size()!=states.states.size())return TreeStructureError::kOwnership;
-  return SolveFlowNormalKinds(tree,flow,{states.states,states.reachable,states.canonical},input,allowance,completion,initialization);
+  return SolveFlowNormalKinds(tree,flow,{LiveBindingView{states.states},states.reachable,states.canonical},input,allowance,completion,initialization);
 }
 }  // namespace abcd::source
