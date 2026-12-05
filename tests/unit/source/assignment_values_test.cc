@@ -181,14 +181,20 @@ void MultipleArguments(bool reversed) {
      {OperandRole::kArgument,ValueId{2}},{OperandRole::kArgument,ValueId{3}}});
   const auto plan=fixture.Evaluation();
   const auto calls=BuildCallPlan(fixture.graph,plan);
+  const UseId first{fixture.graph.ops[call.value].first_use.value + 2};
+  const UseId second{first.value + 1};
   if(reversed) {
+    // The earlier [[Set]] cannot cross the later one or the saved callee.
+    // Keep the independently placed first argument; the call still refuses.
     Check(std::holds_alternative<CallPlanFailure>(calls));
-    Check(plan.assignment_values.empty());
+    Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(fixture.graph, plan)));
+    Check(AssignmentProducer(plan, first) == OpId{2});
+    Check(!AssignmentProducer(plan, second));
+    Check(plan.operations[1].kind == EvaluationKind::kRoot);
   } else {
     Check(std::holds_alternative<CallPlan>(calls));
     auto forged=plan;
-    const auto first=fixture.graph.ops[call.value].first_use.value+2;
-    std::swap(forged.assignment_values[first],forged.assignment_values[first+1]);
+    std::swap(forged.assignment_values[first.value],forged.assignment_values[second.value]);
     Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(fixture.graph,forged)));
   }
 }

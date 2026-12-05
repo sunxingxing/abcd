@@ -17,6 +17,20 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `9b4510e9` · 独立赋值的求值重试（2026-12-05）
+
+- `455293/lruQueue.mjs` 完整输出 1,861 字节，通过 `node --check`。
+  方法 `455459` 先在 PC 25 写入下标，再在 PC 148 的成员调用实参中更新捕获变量。
+  PC 25 的赋值值无法归入另一处表达式。旧回退同时撤掉了已经排入调用的 PC 144
+  写入。现复用原始值图，重试时排除确实排不进原效果顺序的赋值用点。
+  [旧版求值轨迹](../../../artifacts/decompile/main-mathjs-lru-predicate-assignment/trace.log) ·
+  [通用性审计](shape-restrictions-audit.md#独立赋值的求值重试2026-12-05)
+- 命名与计算属性两组 O0/O2 夹具通过 92 组行为对照，覆盖接收者、访问顺序、
+  提前退出和抛错。反向安排两个 setter 的单测保留不可移动的写入及调用拒绝。
+  前一条 `SparseMatrix.mjs` 的五份制品用 `--workers 8` 对照逐字节一致。
+  [定向验证](../../../artifacts/decompile/main-mathjs-lru-selective-final/verification.json) ·
+  [CTest](../../../artifacts/decompile/main-mathjs-lru-selective-final/ctest.log)
+
 ## 仓内动态 ABC `9b4510e9` · 初次恢复与源码共享的定义（2026-12-05）
 
 - `434992/SparseMatrix.mjs` 完整输出 35,486 字节，通过 `node --check`。
