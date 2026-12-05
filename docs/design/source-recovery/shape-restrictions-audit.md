@@ -1,5 +1,27 @@
 # 按用户要求进行的恢复条件审计
 
+## switch 回退中的谓词选值（2026-12-05）
+
+1. **共因。** `SearchContentSmartCard.mjs/4168658` 的两次判空分别汇合
+   为后续谓词的输入。switch 回退的合流用途查询原来只向前找成员实参，
+   遇到无结果的分支就停，因而遗漏了这两个已确定的条件用途。SDK O0 的
+   嵌套对象夹具也报成员引用拒绝。
+   [控制和 Phi 跟踪](../../../artifacts/decompile/main-search-content-smart-card-block-facts/trace.log) ·
+   [夹具基线](../../../artifacts/decompile/main-search-content-smart-card-final/baseline-test.log)
+2. **近邻。** 两个字段分别使用独立的判空、早先已保存的对象和另一臂的 getter。
+   O0/O2 对照验证 null、undefined、各类假值、对象身份、接收者、方法替换
+   与异常顺序。原独立 switch、贯穿和默认臂仍由既有对照覆盖。多个用户读取
+   同一合流值的条件以及需要另一个控制所有权冲突的分派仍按原规则处理。
+   [编译夹具](../../../tests/integration/switch_suffix_reference.mjs) ·
+   [定向测试](../../../artifacts/decompile/main-search-content-smart-card-final/ctest.log)
+3. **适用条件。** 原各臂必须已由分派走廊证明到达同一 Phi 合流，分派自身
+   不包含触发回退的冲突。合流值的唯一原始操作数用途经已有 eager 链进入
+   后续分支的条件。普通控制构建、选区及成员引用仍分别复验作用域和效果。
+4. **所有者。** `IndexJoinUses` 在现有的 缓存原始用途的查询中同时记录
+   谓词和成员实参。规划器和其复验共享同一发现规则，依然从原控制流和
+   Phi 边取证。本次没有新建图、复制原边或增加求解。
+   [实现](../../../src/source/switch_region.cc)
+
 ## 构造实参中的选择、捕获守卫与较早成员更新（2026-12-05）
 
 1. **共因。** `SelectContentHandler.mjs/4128585` 的最终校验在外层

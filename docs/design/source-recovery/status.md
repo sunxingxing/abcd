@@ -17,6 +17,29 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `951674b3` · switch 回退中的谓词选值（2026-12-05）
+
+- `4165166/SearchContentSmartCard.mjs` 完整输出 54,528 字节，通过
+  `node --check`。方法 `4168658` 先在 PC 171 读取调用成员，再构造
+  参数对象。两段判空都先产出值供后续谓词消费。之前的共享尾部触发 switch
+  回退，两段判空也被分配到 switch 端口，断开对象实参到 PC 382 调用的证明。
+  现复用已有合流用途索引，将确有后续谓词用途的选值交给原普通控制规划。
+  原 switch、两次判空、对象字段及其原调用都可在输出中核对。
+  [原拒绝](../../../artifacts/decompile/main-search-content-smart-card-current/record/manifest.json) ·
+  [断开的实参区间](../../../artifacts/decompile/main-search-content-smart-card-route/trace.log) ·
+  [通用性审计](shape-restrictions-audit.md#switch-回退中的谓词选值2026-12-05) ·
+  [完整输出](../../../artifacts/decompile/main-search-content-smart-card-final/record/manifest.json)
+- SDK O0/O2 的嵌套对象变体新增 1,584 组行为对照，4 项定向 CTest 通过。
+  单条 `4133549/SearchFrame.mjs` 在本次变更之前已可完整导出，69,862 字节，
+  通过 `node --check`。用 `--workers 8` 验证它和上一条
+  `SelectContentHandler.mjs` 的源码及位置等制品逐字节一致，连同
+  `SearchContentSmartCard.mjs` 的声明和元数据共 12 份。新记录的调用和
+  选值分别映射到第 977 和 979 行，记录级位置表仍为 `partial_methods`。
+  [夹具基线](../../../artifacts/decompile/main-search-content-smart-card-final/baseline-test.log) ·
+  [定向测试](../../../artifacts/decompile/main-search-content-smart-card-final/ctest.log) ·
+  [位置与对照](../../../artifacts/decompile/main-search-content-smart-card-final/verification.json) ·
+  [SearchFrame 单条](../../../artifacts/decompile/main-search-frame-current/record/manifest.json)
+
 ## 仓内动态 ABC `951674b3` · 构造实参的读取与 TDZ 守卫（2026-12-05）
 
 - `4128188/SelectContentHandler.mjs` 完整输出 12,172 字节，原文通过
