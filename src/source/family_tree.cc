@@ -2636,7 +2636,13 @@ std::variant<ConstructedFamily, FamilyTreeFailure> BuildFileFamilyTrees(
     builder.Prepare(family, &root,
                     external ? external->creator : ClassCreator{},
                     external ? external->storage : nullptr, globals, false);
-    return builder.Build(family, &root, {}, external, globals);
+    // A CommonJS bundle can keep thousands of input graphs live while it
+    // accumulates verified trees. The incremental write verifier releases a
+    // subtree's private input once all its descendants have been checked.
+    const auto* entry = root.EntryContext();
+    const bool retire_inputs = recovery == RecoveryMode::kCompleteOnly &&
+        entry && entry->Kind() == RecordEntryKind::kCommonJs;
+    return builder.Build(family, &root, {}, external, globals, nullptr, nullptr, {}, retire_inputs);
   } catch (const FamilyTreeFailure& error) {
     auto located = error;
     const auto member = std::get_if<FamilyWriteFailure>(&error.cause)
