@@ -1449,7 +1449,7 @@ class OperandSelections {
       budget_.Array(selected.ancestors, 1);
       selected.ancestors.front() = reference->reference;
     }
-    if (!ConditionPrefixes(region, selected, Placement::kConsumer, dispatch)) return {};
+    if (!ConditionPrefixes(region, selected, Placement::kConsumer, dispatch, &inline_calls)) return {};
     return selected;
   }
   bool TrailingDefinitions(WorkBlockId at, OpId call, PhaseSelectionOperand& selected) {
@@ -1957,7 +1957,7 @@ class OperandSelections {
   // common effect-order index proves its once-only order; original staging
   // and final catch dispatch must remain representable at that same test.
   bool ConditionPrefixes(const SelectionRegion& region, PhaseSelectionOperand& selected, Placement placement,
-      std::optional<OpId> dispatch = {}) {
+      std::optional<OpId> dispatch = {}, InlineReferences* inline_calls = nullptr) {
     std::size_t count = 0;
     for (std::size_t c = 1; c < region.conditions.size(); ++c) {
       budget_.Step(); count += predicates_.ranges[region.conditions[c].branch.value].count;
@@ -1971,12 +1971,23 @@ class OperandSelections {
         budget_.Step(); const auto id = predicates_.operations[range.first + p];
         if (OwnsTransport(branch, id)) continue;
         const auto next = p + 1 == range.count ? branch : predicates_.operations[range.first + p + 1];
-        if (predicates_.order->after[id.value] != next ||
-            predicates_.order->before[next.value] != EffectPredecessor{id} ||
-            !predicates_.order.Before(graph_, id, graph_.ops[branch.value].block, graph_.ops[branch.value].order) ||
+        const auto execution = placement == Placement::kOriginal ? branch : dispatch.value_or(selected.execution);
+        const auto& predicate = graph_.ops[branch.value];
+        if (!predicates_.order.Before(graph_, id, predicate.block, predicate.order) ||
             corridors_.NeedsLocalStage(id) ||
-            (EvaluationMayThrow(graph_, plan_, id) &&
-             !corridors_.SameCatch(id, placement == Placement::kOriginal ? branch : dispatch.value_or(selected.execution)))) return false;
+            (EvaluationMayThrow(graph_, plan_, id) && !corridors_.SameCatch(id, execution))) return false;
+        if (predicates_.order->after[id.value] != next ||
+            predicates_.order->before[next.value] != EffectPredecessor{id}) {
+          // An invocation can own this callee read and the intervening
+          // selected arguments. Its original interval must publish in this
+          // dependency family. An independent prefix cannot move ahead of it.
+          if (!inline_calls || inline_calls->groups.empty() || !inline_calls->groups[next.value]) return false;
+          const auto reference = ReferenceCommit(id, execution, predicate.block,
+              EvaluationKind::kRoot, inline_calls->groups);
+          if (!reference || reference->call != next) return false;
+          inline_calls->used.push_back({id, reference->call});
+          continue;
+        }
         if (OwnsGuardedPredicate(branch, id)) continue;
         const ConditionPrefix prefix{id, branch};
         selected.condition_prefixes[count++] = prefix;
@@ -2687,7 +2698,7 @@ class OperandSelections {
         const auto& use = graph_.uses[input->value];
         const auto* call = std::get_if<OpId>(&use.owner);
         if (call && use.role == OperandRole::kCallee && pending[call->value] &&
-            BeforeLogicalFusion(graph_, plan_, call->value).kind == EvaluationKind::kInline)
+            BeforeLogicalFusion(graph_, plan_, call->value).kind == expected.value_or(EvaluationKind::kInline))
           completed = *call;
       }
     }
