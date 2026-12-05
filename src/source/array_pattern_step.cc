@@ -65,18 +65,12 @@ class StepReplay {
     // The write alone may run user code after a successful step. A throw
     // from this operation closes the still-unexhausted iterator.
     Replay({false, false, Event::kStore});
-    memory_.Observe(2 * slots_.size() * sizeof(ArrayPatternAlias));
-    ArrayRestStepProof result{std::move(proof), {}, {}, result_store_};
-    for (const auto& [reg, slot] : slots_) {
-      if (slot.value == Kind::kFalse || slot.value == Kind::kFalsyDone)
-        result.unexhausted_on_throw.push_back(reg);
-    }
+    std::optional<ArrayWriteFailure> failure;
+    RecordWriteFailure(failure, false);
     // A slot changed in any earlier iteration cannot inherit an incoming
     // frame alias. The common exit-liveness check still sees that write.
-    for (const auto& [reg, slot] : slots_) {
-      if (slot.value == Kind::kExternal && slot.value.origin != reg &&
-          !writes_.contains(slot.value.origin)) result.store_failure_aliases.push_back({reg, slot.value.origin});
-    }
+    std::erase_if(failure->aliases, [&](const auto& alias) { return writes_.contains(alias.origin); });
+    ArrayRestStepProof result{std::move(proof), std::move(*failure), result_store_};
     result.step.removed_writes.assign(writes_.begin(), writes_.end());
     return result;
   }
@@ -87,7 +81,7 @@ class StepReplay {
     // undefined. An exhausted iteration has the same value, but no value read.
     Replay({false, false, {}});
     ArrayStepProof proof;
-    if (!input_.member_inputs.empty()) RecordMemberFailure(proof.active_write_failure, false);
+    if (!input_.member_inputs.empty()) RecordWriteFailure(proof.active_write_failure, false);
     const auto parameter = parameter_write_;
     bool accumulator_value = acc_ == Kind::kElement;
     struct BindingSites {
@@ -104,7 +98,7 @@ class StepReplay {
     for (const Scenario done : {Scenario{false, true, {}}, Scenario{true, true, {}}, Scenario{false, false, {}, true}}) {
       if (done.undefined_element && !undefined_partition_) continue;
       Replay(done);
-      if (!input_.member_inputs.empty()) RecordMemberFailure(
+      if (!input_.member_inputs.empty()) RecordWriteFailure(
           done.finishes ? proof.exhausted_write_failure : proof.active_write_failure, done.finishes);
       Require(parameter_write_ == parameter);
       accumulator_value &= acc_ == Kind::kUndefined;
@@ -199,7 +193,7 @@ class StepReplay {
     return proof;
   }
 
-  void RecordMemberFailure(std::optional<ArrayWriteFailure>& facts, bool exhausted) {
+  void RecordWriteFailure(std::optional<ArrayWriteFailure>& facts, bool exhausted) {
     for (const auto reg : input_.member_inputs) Require(Read(reg) == Incoming(reg));
     const auto done = [&](Value value) {
       return exhausted ? value == Kind::kTrue || value == Kind::kTruthyDone :
@@ -207,15 +201,17 @@ class StepReplay {
     };
     if (facts) {
       std::erase_if(facts->done_slots, [&](auto reg) { return !done(Read(reg)); });
+      std::erase_if(facts->iterator_slots, [&](auto reg) { return Read(reg) != Kind::kIterator; });
       std::erase_if(facts->aliases, [&](const auto& alias) {
         return Read(alias.slot) != Value{Kind::kExternal, alias.origin};
       });
       return;
     }
-    memory_.Observe(slots_.size() * (sizeof(abc::RegisterId) + sizeof(ArrayPatternAlias)));
+    memory_.Observe(slots_.size() * (2 * sizeof(abc::RegisterId) + sizeof(ArrayPatternAlias)));
     facts.emplace();
     for (const auto& [reg, state] : slots_) {
       if (done(state.value)) facts->done_slots.push_back(reg);
+      if (reg != input_.iterator && state.value == Kind::kIterator) facts->iterator_slots.push_back(reg);
       if (state.value == Kind::kExternal && state.value.origin != reg)
         facts->aliases.push_back({reg, state.value.origin});
     }

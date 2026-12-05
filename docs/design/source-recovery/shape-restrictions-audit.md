@@ -1,5 +1,29 @@
 # 按用户要求进行的恢复条件审计
 
+## 数组解构写入失败时的迭代器身份（2026-12-05）
+
+1. **共因。** `SCBScreenSessionManager.mjs/1080377` 的 Step 回放认识原
+   迭代器的拷贝，写入失败快照没有传出拷贝身份，Close 因此无法证明
+   `return` 的接收者。编译夹具改用拷贝关闭迭代器后，关闭阶段禁用
+   快照事实可复现拒绝。
+   [实包跟踪](../../../artifacts/decompile/main-scb-screen-manager-receiver-trace/record.log) ·
+   [定向对照](../../../artifacts/build/main-recovery-release/scb-close-without-iterator-fact/expected-failure.log)
+2. **近邻。** 直接拷贝、经另一局部槽的拷贝链和共享两个 setter 的异常入口
+   均使用相同的身份回放。任一写入路径把接收者保存成其他对象时仍拒绝折叠。
+   普通关闭、耗尽和 rest 收集路径通过既有定向对照。仍待验证的变体包括
+   在目标求值前保存别名，以及使用迭代器副本关闭 rest 收集的专门夹具。
+   [回放测试](../../../tests/unit/source/array_pattern_acquisition_test.cc) ·
+   [定向 CTest](../../../artifacts/decompile/main-scb-manager-release/ctest.log)
+3. **适用条件。** 仅将现有回放已经证明携带当前激活的迭代器身份的寄存器
+   带入快照。按活跃与耗尽分开，对同一异常入口的写入路径取交集。
+   Close 仍核对原异常的优先级、`return` 查找与调用的接收者和耗尽时的
+   直接重抛。用已有活跃性验证检查移除的寄存器写入。
+4. **所有者。** Step 发布写入失败快照，数组模式归一化合并同一处理器的
+   前驱，Close 借用排序后的槽列表。成员 Set 与 rest 收集共用快照
+   采集逻辑。继续复用原指令、异常派发和回放，无新增图、图复制或求解。
+   [数组模式设计](array-patterns.md#retained-member-assignment-targets) ·
+   [实包映射和对照](../../../artifacts/decompile/main-scb-manager-release/verification.json)
+
 ## 数组解构推进前的属性目标（2026-12-05）
 
 1. **共因。** `SCBScreenSession.mjs/1078260` 在获取迭代器后先求出赋值

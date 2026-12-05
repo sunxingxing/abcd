@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 
-const [engine, compiler] = process.argv.slice(2);
+const [engine, compiler, replayTest] = process.argv.slice(2);
 const fixtures = {
   guarded: `export async function run(o, load, test, other) {
     if (o.enable && !o.skip && o.force) {
@@ -242,6 +242,15 @@ async function compareReceiverPatterns(directory) {
 
 const directory = mkdtempSync(join(tmpdir(), 'abcd-array-pattern-decision-'));
 try {
+  if (replayTest) {
+    const input = join(directory, 'setter-close.js');
+    const binary = join(directory, 'setter-close.abc');
+    writeFileSync(input, 'export function run(input, target) { [target.left, target.right] = input; }');
+    execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+      '--opt-level=0', `--output=${binary}`, input]);
+    execFileSync(replayTest, [binary], {stdio: 'inherit'});
+  }
+
   let comparisons = await compareCapturedPatterns(directory);
   comparisons += await compareReceiverPatterns(directory);
   for (const [name, source] of Object.entries(fixtures)) {

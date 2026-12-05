@@ -65,8 +65,7 @@ struct ArrayRestStepInput {
 };
 struct ArrayRestStepProof {
   ArrayStepProof step;
-  std::vector<abc::RegisterId> unexhausted_on_throw;
-  std::vector<ArrayPatternAlias> store_failure_aliases;
+  ArrayWriteFailure store_failure;
   std::optional<std::size_t> result_store;
 };
 [[nodiscard]] std::optional<ArrayRestStepProof> ProveArrayPatternRestStep(

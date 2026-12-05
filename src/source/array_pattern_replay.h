@@ -25,8 +25,11 @@ struct ArrayWriteFailure {
   // this failure (false while active, true after exhaustion).
   std::vector<abc::RegisterId> done_slots;
   std::vector<ArrayPatternAlias> aliases;
+  // Registers proven to carry this activation's acquired iterator.
+  std::vector<abc::RegisterId> iterator_slots;
   std::size_t Bytes() const noexcept {
-    return done_slots.capacity() * sizeof(abc::RegisterId) + aliases.capacity() * sizeof(ArrayPatternAlias);
+    return (done_slots.capacity() + iterator_slots.capacity()) * sizeof(abc::RegisterId) +
+        aliases.capacity() * sizeof(ArrayPatternAlias);
   }
 };
 
