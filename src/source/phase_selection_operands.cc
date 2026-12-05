@@ -2058,9 +2058,15 @@ class OperandSelections {
     budget_.Step();
     operands_.push_back(operand);
   }
-  bool ChildPrefix(OpId branch, OpId operation) const {
-    return !chain_prefix_.empty() && chain_prefix_[operation.value] && predicates_.Owner(operation) != branch &&
-        !OwnsTransport(branch, operation);
+  bool ChildPrefix(OpId branch, OpId operation, WorkBlockId end) const {
+    if (chain_prefix_.empty() || !chain_prefix_[operation.value] || OwnsTransport(branch, operation))
+      return false;
+    const auto owner = predicates_.Owner(operation);
+    // A retained operand can feed a later test through its enclosing call.
+    // That test cannot account for an event in a corridor that ends before
+    // reaching it. The corridor still checks the operand at its exact use.
+    return !owner || (*owner != branch &&
+        predicates_.order->Dominators().Dominates({graph_.ops[owner->value].block.value}, {end.value}));
   }
   const ChainedSelection* Chain(OpId branch) {
     const auto row = std::lower_bound(chained_.begin(), chained_.end(), branch,
@@ -2772,7 +2778,7 @@ class OperandSelections {
         // ends. A completed child can advance to its join; a later use of
         // this same selection cannot advance this prefix past its boundary.
         const auto* child = id == branch ? nullptr : Chain(id);
-        const bool child_prefix = ChildPrefix(branch, id);
+        const bool child_prefix = ChildPrefix(branch, id, end);
         if (inline_root == id) inline_root.reset();
         else if (inline_root && (!Pure(op) || child || child_prefix) &&
                  InlinePrefixOwner(site) != *inline_root) return Refuse(call, CallRouteGate::kPrefixEvent, id);
@@ -2919,7 +2925,7 @@ class OperandSelections {
           // exact earlier operand and the same order check as other roots.
           if (const auto input = earlier(inner->call, true)) {
             record(inner->call, *input, true);
-          } else if (!ChildPrefix(branch, inner->call)) {
+          } else if (!ChildPrefix(branch, inner->call, end)) {
             // Jumping over a proved call still uses the prefix ownership
             // that would apply if this walk reached the call itself.
             if (!add_prefix(inner->call)) return Refuse(call, CallRouteGate::kPrefixEvent, inner->call);
