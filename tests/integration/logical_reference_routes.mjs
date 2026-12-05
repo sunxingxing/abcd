@@ -40,7 +40,7 @@ for(const mode of ['normal','callee-throw','noncallable','prefix-throw','middle-
 console.log(JSON.stringify({count,trace}));`);
   const expected=run(process.execPath,[runner,original]);assert.equal(JSON.parse(expected).count,1728);
   for(const abc of ['calls.abc','default.abc']) {
-    const output=join(temp,abc);run(engine,[join(fixture,abc),output,'--value-source','--language-source']);
+    const output=join(temp,abc);run(engine,[join(fixture,abc),output,'--debug-artifacts','--workers','8']);
     const record=JSON.parse(readFileSync(join(output,'manifest.json'))).records.find(r=>r.source_status===0);
     assert.ok(record,abc);const source=join(output,record.source);run(process.execPath,['--check',source]);
     assert.equal(run(process.execPath,[runner,source]),expected,abc);
@@ -53,7 +53,7 @@ console.log(JSON.stringify({count,trace}));`);
   }
   // Sibling retained selections inside one argument expression: the Reference
   // stays native and every coercion and getter keeps its original order.
-  const retained=join(temp,'retained');run(engine,[join(fixture,'retained.abc'),retained,'--value-source','--language-source']);
+  const retained=join(temp,'retained');run(engine,[join(fixture,'retained.abc'),retained,'--debug-artifacts','--workers','8']);
   const published=JSON.parse(readFileSync(join(retained,'manifest.json'))).records.find(r=>r.source_status===0);
   assert.ok(published);
   const siblings=join(temp,'siblings.mjs');

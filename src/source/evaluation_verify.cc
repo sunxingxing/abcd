@@ -603,7 +603,11 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       std::size_t count = 0;
       for (std::size_t i = 0; i < graph.uses.size(); ++i) {
         sequence_budget.Step(); const auto range = argument_prefixes.operands[i];
-        if (!range.count) continue;
+        if (!range.count) {
+          Require(!range.logical_reference, Error::kOwnership);
+          continue;
+        }
+        Require(!range.logical_reference || flow == EvaluationFlow::kNormal, Error::kOwnership);
         Require(range.first <= argument_prefixes.roots.size() &&
             range.count <= argument_prefixes.roots.size() - range.first, Error::kOwnership);
         const auto& use = graph.uses[i];
@@ -615,8 +619,10 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
           sequence_budget.Step();
           Require(prefix.value < graph.ops.size() &&
               argument_prefixes.owners[prefix.value] == analysis::UseId{static_cast<std::uint32_t>(i)} &&
-              NormalDiscardedExpression(graph.ops[prefix.value], plan.operations[prefix.value]) &&
+              (range.logical_reference ? DiscardedArgumentEffect(graph.ops[prefix.value], plan.operations[prefix.value]) :
+                  NormalDiscardedExpression(graph.ops[prefix.value], plan.operations[prefix.value])) &&
               !LiteralFieldPrefix(plan, prefix) && (flow == EvaluationFlow::kPhased ||
+                  range.logical_reference ||
                   (sequence.Before(*before, prefix) && sequence.Before(prefix, *owner))), Error::kOrder);
           before = prefix; ++count;
         }
@@ -927,7 +933,8 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       for (auto cursor = next_op; cursor < end; ++cursor) {
         step(); const auto i = sequence.At(cursor).value;
         if ((!literal_prefixes.next.empty() && LiteralFieldPrefix(plan, {i})) ||
-            (flow == EvaluationFlow::kNormal && argument_prefixes.Owns({i}))) continue;
+            (flow == EvaluationFlow::kNormal && argument_prefixes.Owns({i}) &&
+                !argument_prefixes.InLogicalReference(*argument_prefixes.owners[i]))) continue;
         // The phi root moves only across inert trailing control, proved above.
         // Expanding it here checks its subtree's original effect order exactly.
         if (BeforeLogicalFusion(graph, plan, i).kind != EvaluationKind::kRoot &&
@@ -945,7 +952,10 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
           const auto keys = class_keys.ForClass(frame.op);
           if (frame.next_operand < operands.Size()) {
             const auto use_id = operands[frame.next_operand];
-            const auto prefixes = flow == EvaluationFlow::kNormal ? argument_prefixes.For(use_id) : std::span<const analysis::OpId>{};
+            // Logical reference replay already checked the relocation. The
+            // local walk still checks the store's original operand forest.
+            const auto prefixes = flow == EvaluationFlow::kNormal && !argument_prefixes.InLogicalReference(use_id)
+                ? argument_prefixes.For(use_id) : std::span<const analysis::OpId>{};
             if (frame.argument_prefix < prefixes.size()) {
               const auto prefix = prefixes[frame.argument_prefix++];
               Require(visits[prefix.value] == EvaluationVisit::kUnseen && depth < stack.size(), Error::kOwnership);

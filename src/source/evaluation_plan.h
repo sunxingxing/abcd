@@ -82,7 +82,12 @@ struct OpEvaluation {
 // Ordered roots whose values are discarded before an exact eager argument.
 // The roots keep their original placements and have no source binding.
 struct ArgumentPrefixes {
-  struct Range { std::size_t first = 0, count = 0; };
+  struct Range {
+    std::size_t first = 0, count = 0;
+    // The local replay retains these roots at their original sites. The
+    // Reference interval independently checks their placement in the argument.
+    bool logical_reference = false;
+  };
   std::vector<Range> operands;
   std::vector<analysis::OpId> roots;
   std::vector<std::optional<analysis::UseId>> owners;
@@ -99,6 +104,9 @@ struct ArgumentPrefixes {
   }
   bool Owns(analysis::OpId op) const {
     return op.value < owners.size() && owners[op.value].has_value();
+  }
+  bool InLogicalReference(analysis::UseId use) const {
+    return use.value < operands.size() && operands[use.value].logical_reference;
   }
 };
 struct ResultSavedOperand { analysis::OpId producer; OpEvaluation placement; };
