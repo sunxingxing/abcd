@@ -2549,6 +2549,7 @@ if(BUILD_TESTING)
   target_include_directories(rest_ownership_test PRIVATE tests/support)
   target_link_libraries(rest_ownership_test PRIVATE abcd_source)
   add_test(NAME rest_ownership_test COMMAND rest_ownership_test)
+  add_test(NAME rest_prefix_read_test COMMAND rest_ownership_test --prefix-read)
   add_executable(phased_initialized_module_test tests/unit/source/phased_initialized_module_test.cc)
   target_include_directories(phased_initialized_module_test PRIVATE tests/support)
   target_link_libraries(phased_initialized_module_test PRIVATE abcd_source)
@@ -3599,6 +3600,10 @@ if(BUILD_TESTING)
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/rest_declarations.mjs
         $<TARGET_FILE:abc_structure> $<TARGET_FILE:abc_semantic>
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/rest_declarations --round-trip)
+      add_test(NAME captured_defaults_with_rest_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/captured_defaults_with_rest.mjs
+        $<TARGET_FILE:abc_structure>
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
     endif()
     add_test(NAME lexical_cell_correspondence_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/lexical_cell_correspondence.mjs

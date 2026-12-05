@@ -1,6 +1,7 @@
 #include "../../../src/source/rest_ownership.h"
 #include "../../../src/source/function_values.h"
 #include "analysis/ssa_fixture.h"
+#include <string_view>
 namespace {
 using namespace abcd; using namespace abcd::source; using namespace abcd::analysis;
 void Run(std::size_t gap, bool physical = false, bool observable = false) {
@@ -48,7 +49,7 @@ void ProjectedPrefix(bool writes_argument) {
   else
     test::Check(std::holds_alternative<RestOwnership>(proof));
 }
-enum class Change { kNone, kInvoke, kEscape, kArgument, kRead, kExit };
+enum class Change { kNone, kInvoke, kEscape, kArgument, kIncomingRead, kExit };
 void Declarations(std::size_t count, Change change = Change::kNone, bool split = false) {
   const auto op = [](abc::Opcode value) {
     return static_cast<std::uint8_t>(value);
@@ -78,8 +79,8 @@ void Declarations(std::size_t count, Change change = Change::kNone, bool split =
     case Change::kArgument:
       bytes.insert(bytes.end(), {op(abc::Opcode::kMOV_V8_V8), 6, 0});
       break;
-    case Change::kRead:
-      bytes.insert(bytes.end(), {op(abc::Opcode::kLDLEXVAR_IMM4_IMM4), 0});
+    case Change::kIncomingRead:
+      bytes.insert(bytes.end(), {op(abc::Opcode::kLDLEXVAR_IMM8_IMM8), 1, 0});
       break;
     case Change::kExit:
       bytes.insert(bytes.end(),
@@ -158,7 +159,9 @@ void Declarations(std::size_t count, Change change = Change::kNone, bool split =
           values.graph, body, frame, 1, {cost.allocated_bytes, cost.work - 1},
           nullptr, &*values.environments)) == RestOwnershipError::kWorkLimit);
 }
-enum class OverwriteChange { kNone, kRead, kEscape, kWrongCell, kWrongValue, kMissing, kBypass };
+enum class OverwriteChange {
+  kNone, kOtherPrefixRead, kRestPrefixRead, kRead, kEscape, kWrongCell, kWrongValue, kMissing, kBypass
+};
 void Overwrites(std::size_t count, bool split = false,
                 OverwriteChange change = OverwriteChange::kNone) {
   const auto op = [](abc::Opcode value) { return static_cast<std::uint8_t>(value); };
@@ -171,6 +174,13 @@ void Overwrites(std::size_t count, bool split = false,
         op(abc::Opcode::kSTA_V8), saved, op(abc::Opcode::kLDA_V8), saved,
         op(abc::Opcode::kSTLEXVAR_IMM8_IMM8), 0, 0});
     if (split) bytes.insert(bytes.end(), {op(abc::Opcode::kJMP_IMM8), 2});
+  }
+  if (change == OverwriteChange::kOtherPrefixRead || change == OverwriteChange::kRestPrefixRead) {
+    bytes.insert(bytes.end(), {op(abc::Opcode::kLDA_V8), 5,
+                               op(abc::Opcode::kSTLEXVAR_IMM8_IMM8), 0, 1,
+                               op(abc::Opcode::kLDLEXVAR_IMM8_IMM8), 0,
+                               static_cast<std::uint8_t>(change == OverwriteChange::kOtherPrefixRead ? 1 : 0),
+                               op(abc::Opcode::kSTA_V8), static_cast<std::uint8_t>(1 - saved)});
   }
   bytes.insert(bytes.end(), {op(abc::Opcode::kCOPYRESTARGS_IMM8), 1,
                              op(abc::Opcode::kSTA_V8), saved});
@@ -187,8 +197,11 @@ void Overwrites(std::size_t count, bool split = false,
   if (change != OverwriteChange::kMissing)
     bytes.insert(bytes.end(), {op(abc::Opcode::kSTLEXVAR_IMM8_IMM8), 0,
       static_cast<std::uint8_t>(change == OverwriteChange::kWrongCell ? 1 : 0)});
-  bytes.insert(bytes.end(), {op(abc::Opcode::kLDLEXVAR_IMM8_IMM8), 0, 0,
-                             op(abc::Opcode::kRETURN)});
+  if (change == OverwriteChange::kRestPrefixRead)
+    bytes.insert(bytes.end(), {op(abc::Opcode::kLDA_V8), static_cast<std::uint8_t>(1 - saved)});
+  else
+    bytes.insert(bytes.end(), {op(abc::Opcode::kLDLEXVAR_IMM8_IMM8), 0, 0});
+  bytes.push_back(op(abc::Opcode::kRETURN));
   const auto body = test::Body(bytes);
   RouteInputIdentity identity{}; identity.profile = abc::ProfileId::kDynamic1206;
   const auto input = std::get<FunctionInput>(FunctionInput::Build(
@@ -198,22 +211,49 @@ void Overwrites(std::size_t count, bool split = false,
     return ProveRestOwnership(values.graph, body, frame, 1, budget, nullptr, &*values.environments);
   };
   const auto result = prove();
-  if (change != OverwriteChange::kNone) {
+  if (change == OverwriteChange::kRestPrefixRead) {
+    test::Check(std::get<RestOwnershipError>(result) == RestOwnershipError::kArgumentUse);
+    return;
+  }
+  if (change != OverwriteChange::kNone &&
+      change != OverwriteChange::kOtherPrefixRead) {
     test::Check(std::holds_alternative<RestOwnershipError>(result));
     return;
   }
   test::Check(std::holds_alternative<RestOwnership>(result));
   const auto& cost = std::get<RestOwnership>(result);
+  const auto verify = [&](const RestOwnership& proof) {
+    return VerifyRestOwnership(values.graph, body, frame, 1, proof, {}, &*values.environments);
+  };
+  test::Check(std::holds_alternative<RestOwnership>(verify(cost)));
+  if (change == OverwriteChange::kOtherPrefixRead) {
+    auto forged = cost;
+    auto read = std::find_if(forged.declarations.begin(), forged.declarations.end(),
+                            [](const auto& event) { return event.role == RestDeclarationRole::kCellLoad; });
+    test::Check(read != forged.declarations.end());
+    forged.declarations.erase(read);
+    test::Check(std::get<RestOwnershipError>(verify(forged)) == RestOwnershipError::kOrder);
+    return;
+  }
   std::cout << "overwrites=" << count << " split=" << split << " bytes="
             << cost.allocated_bytes << " work=" << cost.work << '\n';
   test::Check(std::holds_alternative<RestOwnership>(prove({cost.allocated_bytes, cost.work})));
   test::Check(std::get<RestOwnershipError>(prove({cost.allocated_bytes - 1, cost.work})) == RestOwnershipError::kResourceLimit);
   test::Check(std::get<RestOwnershipError>(prove({cost.allocated_bytes, cost.work - 1})) == RestOwnershipError::kWorkLimit);
-  test::Check(std::holds_alternative<RestOwnership>(VerifyRestOwnership(
-      values.graph, body, frame, 1, cost, {}, &*values.environments)));
+}
+void PrefixReads() {
+  for (const bool split : {false, true}) {
+    Overwrites(1, split, OverwriteChange::kOtherPrefixRead);
+    Overwrites(1, split, OverwriteChange::kRestPrefixRead);
+  }
+  Declarations(1, Change::kIncomingRead);
 }
 }  // namespace
-int main() {
+int main(int argc, char** argv) {
+  if (argc == 2 && std::string_view(argv[1]) == "--prefix-read") {
+    PrefixReads();
+    return 0;
+  }
   ProjectedPrefix(false);
   ProjectedPrefix(true);
   for (auto count : {1U, 200U, 201U, 400U, 800U}) {
@@ -223,12 +263,12 @@ int main() {
   for (auto change : {OverwriteChange::kRead, OverwriteChange::kEscape,
       OverwriteChange::kWrongCell, OverwriteChange::kWrongValue,
       OverwriteChange::kMissing, OverwriteChange::kBypass}) Overwrites(1, false, change);
+  PrefixReads();
   for (auto gap : {0U, 1U, 200U, 201U, 400U, 800U}) Run(gap);
   Run(1, true);
   Run(1, false, true);
   for (auto count : {1U, 200U, 201U, 400U, 800U}) Declarations(count);
   Declarations(201, Change::kNone, true);
-  for (auto change : {Change::kInvoke, Change::kEscape, Change::kArgument,
-                      Change::kRead, Change::kExit})
+  for (auto change : {Change::kInvoke, Change::kEscape, Change::kArgument, Change::kExit})
     Declarations(1, change);
 }

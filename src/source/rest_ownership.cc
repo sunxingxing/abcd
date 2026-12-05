@@ -162,18 +162,20 @@ std::variant<RestOwnership, RestOwnershipError> ProveRestOwnership(
           declarations.push_back({id, RestDeclarationRole::kFunction});
           continue;
         }
-        if (const auto* store = std::get_if<ValueLexicalStore>(&op.operation)) {
-          constexpr auto effects =
-              LanguageEffect::kEnvironmentRead | LanguageEffect::kLexicalWrite;
+        const auto* store = std::get_if<ValueLexicalStore>(&op.operation);
+        const auto* load = std::get_if<ValueLexicalLoad>(&op.operation);
+        if (store || load) {
+          const auto effects = LanguageEffect::kEnvironmentRead |
+              (store ? LanguageEffect::kLexicalWrite : LanguageEffect::kLexicalRead);
           if (op.normal != effects ||
               op.before_throw != LanguageEffect::kNone ||
               op.exceptional != ExceptionalCompletion::kImpossible ||
-              op.use_count != 1 || i >= environments->flow.before.size() ||
+              op.use_count != (store ? 1 : 0) || i >= environments->flow.before.size() ||
               !environments->flow.before[i])
             refuse(Error::kOrder, id);
           step(std::numeric_limits<std::uint32_t>::digits);
           const auto resolved = environments->flow.environments.Resolve(
-              *environments->flow.before[i], store->address);
+              *environments->flow.before[i], store ? store->address : load->address);
           const auto* binding = std::get_if<LexicalBinding>(&resolved);
           const auto* local =
               binding ? std::get_if<EnvironmentId>(&binding->environment)
@@ -181,6 +183,14 @@ std::variant<RestOwnership, RestOwnershipError> ProveRestOwnership(
           if (!local || local->value >= allocated.size() ||
               !allocated[local->value])
             refuse(Error::kOrder, id);
+          if (load) {
+            // A raw read of this private cell executes in place. It has no
+            // getter or guard and cannot observe the fresh rest array.
+            if (!op.result || !graph.values[op.result->value].domain.IsLanguage())
+              refuse(Error::kOrder, id);
+            declarations.push_back({id, RestDeclarationRole::kCellLoad});
+            continue;
+          }
           const auto& use = graph.uses[op.first_use.value];
           const auto* value = std::get_if<ValueId>(&use.operand);
           if (use.role != OperandRole::kStoredValue ||
@@ -324,15 +334,23 @@ std::variant<RestOwnership, RestOwnershipError> ProveRestOwnership(
         low = std::min(low, node.begin); high = std::max(high, node.begin);
         earliest[op.block.value] = std::min(earliest[op.block.value], op.order);
       }
-      admit(cells.cells.size(), sizeof(std::uint8_t));
-      std::vector<std::uint8_t> replaced(cells.cells.size());
+      enum class Overwrite : std::uint8_t { kUnproved, kBeforeObservation, kPrefixRead };
+      admit(cells.cells.size(), sizeof(Overwrite));
+      std::vector<Overwrite> replaced(cells.cells.size());
       for (std::size_t i = 0; i < graph.ops.size(); ++i) {
         step(); const auto& op = graph.ops[i];
-        if (op.life != ValueLife::kLive || prefix(op) ||
-            !std::holds_alternative<ValueLexicalStore>(op.operation) ||
-            op.use_count != 1 || !cells.operations[i] ||
-            op.exceptional != ExceptionalCompletion::kImpossible) continue;
+        if (op.life != ValueLife::kLive || !cells.operations[i]) continue;
         const auto cell = *cells.operations[i];
+        if (prefix(op)) {
+          // Replacing the rest scalar after allocation cannot erase a
+          // read that may already have observed it in the same cell.
+          if (std::holds_alternative<ValueLexicalLoad>(op.operation))
+            replaced[cell.value] = Overwrite::kPrefixRead;
+          continue;
+        }
+        if (!std::holds_alternative<ValueLexicalStore>(op.operation) ||
+            op.use_count != 1 || replaced[cell.value] == Overwrite::kPrefixRead ||
+            op.exceptional != ExceptionalCompletion::kImpossible) continue;
         const auto* local = std::get_if<AllocatedCell>(&cells.cells[cell.value].storage);
         if (!local || !prefix(graph.ops[local->allocation.value])) continue;
         const auto& use = graph.uses[op.first_use.value];
@@ -342,13 +360,15 @@ std::variant<RestOwnership, RestOwnershipError> ProveRestOwnership(
           continue;
         const auto& node = dominators.nodes[op.block.value];
         if (node.begin && node.begin <= low && high < node.end &&
-            op.order <= earliest[op.block.value]) replaced[cell.value] = 1;
+            op.order <= earliest[op.block.value])
+          replaced[cell.value] = Overwrite::kBeforeObservation;
       }
       for (const auto& event : declarations) {
         step();
         if (event.role == RestDeclarationRole::kCellStore &&
             cells.operations[event.operation.value] &&
-            replaced[cells.operations[event.operation.value]->value])
+            replaced[cells.operations[event.operation.value]->value] ==
+                Overwrite::kBeforeObservation)
           (*overwritten)[event.operation.value] = 1;
       }
       return *overwritten;
