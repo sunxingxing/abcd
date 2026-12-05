@@ -17,6 +17,27 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · 谓词与并行边复制（2026-12-06）
+
+- `3825896/index_taro_comp.mjs` 的方法 `3846693` 越过 PC 2263 的成员调用拒绝。
+  工作 PC 1485 的条件分支汇合时，并行复制计划保存判断结果及其关联的属性值。
+  旧候选依赖实参归属；判断结果先进入字段的条件链，属性读取
+  因而留在字段前的分支中，切断了字面量区间。分相候选现在可以由同一个原始
+  谓词的读取提出该并行复制计划；后续读取继续使用原属性快照。
+  [旧计划的来边](../../../artifacts/decompile/main-d16-taro-phi-census-final/record.log) ·
+  [求值域](../../../artifacts/decompile/main-d16-taro-phase-domain-probe/record.log)
+- 候选借用已有表达式归属索引，按值记住谓词检查。在原作用域和异常证明下，
+  原来边先执行已验证的 RHS，再执行完整的并行复制。没有引入新图、求解或重试。
+  O0/O2 的比较变体与 O2 的显式保存变体通过 216 组行为对照，包含 getter、
+  原接收者、实参求值中替换成员和抛错。六项定向 CTest 四项通过，另外两项
+  的失败在精确 `8c84a4dc1` 基线上复现。其他四条近邻记录的 20 份源码和映射
+  等制品逐字节一致。记录仍拒绝于方法 `3863248` 的 PC 386。该方法走普通路线，
+  调用前同样有连续的条件合流与保留属性值，需核对普通选择分析的复制归属。
+  [通用性审计](shape-restrictions-audit.md#谓词与并行边复制2026-12-06) ·
+  [正式定向对照](../../../artifacts/decompile/main-d16-taro-predicate-copies-final/verification.json) ·
+  [定向测试](../../../artifacts/decompile/main-d16-taro-predicate-copies-final/ctest.log) ·
+  [下一方法的求值](../../../artifacts/decompile/main-d16-taro-third-call-trace/trace.log)
+
 ## 外部动态 ABC · 字面量的条件实参与边复制（2026-12-06）
 
 - 通义 `5741512/ViralRemakeMediaAdapter.mjs` 完整导出 29,081 字节并通过

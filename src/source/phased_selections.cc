@@ -197,6 +197,17 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
         ReferenceArgumentCalls::kAllMembers);
     return *reference_inputs;
   };
+  const bool native_arms = !evaluation.literal_arm_inputs.empty() || ArrayInitializations(evaluation);
+  const auto staged_phi_arm = [&](OpId id) {
+    return !evaluation.logical_objects.empty() && evaluation.logical_objects[id.value] &&
+        evaluation.operations[id.value].kind == EvaluationKind::kPhiInput;
+  };
+  const bool borrow_literals = evaluation.literals && !evaluation.literals->objects.empty() &&
+      (!native_arms || (!evaluation.logical_objects.empty() &&
+        std::any_of(evaluation.literals->objects.begin(), evaluation.literals->objects.end(),
+            [&](const auto& object) { budget.Step(); return staged_phi_arm(object.allocation); })));
+  auto roots = borrow_literals ? IndexPhaseInlineRootsWithLiteralFields(graph, evaluation, budget) :
+      IndexPhaseInlineRoots(graph, evaluation, budget);
   budget.Array(inputs, graph.edges.size()); budget.Array(copies, graph.edges.size());
   budget.Array(uses, graph.values.size()); budget.Array(incoming, graph.blocks.size());
   for (const auto& edge : graph.edges) {
@@ -220,6 +231,30 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     }
     memo->second = seen;
     return seen;
+  };
+  std::pmr::map<ValueId, bool, decltype(by_value)> predicate_consumers(by_value, &arm_scratch);
+  const auto reads_predicate = [&](ValueId value) {
+    const auto [memo, fresh] = predicate_consumers.try_emplace(value, false);
+    if (!fresh) return memo->second;
+    std::optional<OpId> test;
+    for (auto at = graph.values[value.value].first_use; at; at = graph.uses[at->value].next) {
+      budget.Step();
+      const auto& use = graph.uses[at->value];
+      if (use.life != ValueLife::kLive) continue;
+      const auto* owner = std::get_if<OpId>(&use.owner);
+      if (!owner) {
+        const auto* edge = use.incoming ? std::get_if<EdgeId>(&*use.incoming) : nullptr;
+        if (use.role != OperandRole::kPhiInput || !edge ||
+            graph.edges[edge->value].kind == FlowEdgeKind::kException) return false;
+        continue;
+      }
+      const auto root = roots[owner->value];
+      if (!std::holds_alternative<ValueBranch>(graph.ops[root.value].operation) || (test && *test != root))
+        return false;
+      test = root;
+    }
+    memo->second = test.has_value();
+    return memo->second;
   };
   for (const auto& bundle : evaluation.phis->bundles) {
     budget.Step(); const auto* edge = std::get_if<EdgeId>(&bundle.incoming);
@@ -249,6 +284,19 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     };
     const auto [selected, conflict] = choose(false);
     inputs[edge->value] = conflict ? choose(true).first : selected;
+    if (!selected && !conflict) {
+      // The immediate consumer can be a predicate in a later field or call
+      // expression. Keep every sibling in the same original copy schedule.
+      std::optional<UseId> predicate;
+      for (std::size_t i = bundle.first; i < std::size_t(bundle.first) + bundle.count; ++i) {
+        budget.Step();
+        if (evaluation.phis->projection[i] != PhiCopyUse::kRetained ||
+            !reads_predicate(evaluation.phis->copies[i].destination)) continue;
+        if (predicate) { predicate.reset(); break; }
+        predicate = evaluation.phis->inputs[i];
+      }
+      inputs[edge->value] = predicate;
+    }
     if (inputs[edge->value]) {
       const auto value = std::get<ValueId>(graph.uses[inputs[edge->value]->value].owner);
       const auto writes = std::any_of(bundle.schedule.steps.begin(), bundle.schedule.steps.end(),
@@ -263,17 +311,6 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
   }
   std::vector<std::uint8_t> staged;
   budget.Array(staged, graph.ops.size());
-  const bool native_arms = !evaluation.literal_arm_inputs.empty() || ArrayInitializations(evaluation);
-  const auto staged_phi_arm = [&](OpId id) {
-    return !evaluation.logical_objects.empty() && evaluation.logical_objects[id.value] &&
-        evaluation.operations[id.value].kind == EvaluationKind::kPhiInput;
-  };
-  const bool borrow_literals = evaluation.literals && !evaluation.literals->objects.empty() &&
-      (!native_arms || (!evaluation.logical_objects.empty() &&
-        std::any_of(evaluation.literals->objects.begin(), evaluation.literals->objects.end(),
-            [&](const auto& object) { budget.Step(); return staged_phi_arm(object.allocation); })));
-  auto roots = borrow_literals ? IndexPhaseInlineRootsWithLiteralFields(graph, evaluation, budget) :
-      IndexPhaseInlineRoots(graph, evaluation, budget);
   if (evaluation.exceptions && evaluation.exception_stage_domain == ExceptionStageDomain::kOriginal) for (std::size_t i = 0; i < evaluation.exceptions->placements.size(); ++i) {
     budget.Step();
     const auto* stage = std::get_if<ThrowCopies>(&evaluation.exceptions->placements[i]);
@@ -588,7 +625,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     bool from_join = false;
     bool pure = true;
     const auto first_effect = arm_effects.size();
-    const bool retained_copies = !nest && evaluation.retained_copy_arms;
+    const bool retained_copies = !nest && expanded_prefix;
     bool retained_effect = false;
     bool borrowed_literal = false;
     DiscardedPhaseOrder discard_order;
@@ -818,6 +855,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
         if (borrowed_literal && !blocked_argument(*merged)) return {};
         if (copies[edge.value] > 1) {
           if (!pure || !pending.empty()) return {};
+          if (retained_effect && !evaluation.retained_copy_arms && !reads_predicate(*merged)) return {};
           if (arm_effects.size() != first_effect && (!retained_effect || !copy_arm_effects(edge, first_effect)))
             return {};
           // Every operation from this path has a placement in the existing
@@ -1171,12 +1209,13 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     };
     region.copy_arms = copies_arm(*yes) || copies_arm(*no);
     if (region.copy_arms && (!yes->pure || !no->pure || yes_leaves != yes->leaves)) return;
-    // A saved argument's own dependency closure can contain a candidate
-    // selection with discarded effects. General field/argument reachability
-    // does not identify this first-use route or justify changing its placement.
+    // A saved argument's dependency or a specific predicate observation can
+    // propose the original arm effects. Publication still checks the exact
+    // consuming occurrence, evaluation order and exceptional dispatch.
     if ((!arm_effects.empty() || effect_count) &&
         ((region.copy_arms && effect_count) || uses[yes->merged.value] != leaves ||
-         (!blocked_argument(region.merged) && !argument_dependency(region.merged, kRetainedArgument)))) return;
+         (!blocked_argument(region.merged) && !argument_dependency(region.merged, kRetainedArgument) &&
+          !(region.copy_arms && reads_predicate(region.merged))))) return;
     if (!arm_effects.empty()) {
       budget.Array(region.arm_effects, arm_effects.size());
       std::copy(arm_effects.begin(), arm_effects.end(), region.arm_effects.begin());

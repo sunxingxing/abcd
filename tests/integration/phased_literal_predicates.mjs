@@ -3,7 +3,7 @@ import {execFileSync} from 'node:child_process';
 import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 
-const [engine, compiler] = process.argv.slice(2);
+const [engine, compiler, mode] = process.argv.slice(2);
 const work = mkdtempSync(join(process.cwd(), 'abcd-phased-literal-predicates-'));
 const fixtures = [
   ['nested_object', 'receiver?.a?.set', '{data: {items: []}}'],
@@ -75,8 +75,87 @@ async function observe(run, absent, fault, replace) {
   return {events, value};
 }
 
-let comparisons = 0;
-try {
+function observeSavedPredicate(run, input, failure, replace) {
+  const events = [];
+  const token = {};
+  const event = (name, value) => {
+    events.push(name);
+    if (name === failure) throw token;
+    return value;
+  };
+  const owner = {
+    get member() {
+      return event('get member', function(first, payload) {
+        assert.equal(this, owner);
+        return event('member', {first, payload});
+      });
+    },
+    get before() { return event('before', 11); },
+    get after() { return event('after', 13); },
+  };
+  const child = {get value() { return event('value', input === 'truthy' ? 17 : 0); }};
+  const config = input === 'absent' ? null : input === 'undefined' ? undefined : {
+    get child() {
+      if (replace) Object.defineProperty(owner, 'member', {value() { return event('replacement'); }});
+      return event('child', input === 'null-child' ? null : input === 'undefined-child' ? undefined : child);
+    },
+  };
+  const result = run(owner, 9, config, 19, 23, error => {
+    assert.equal(error, token);
+    return event('caught', error);
+  });
+  return {events, result: result === token ? 'caught' : result};
+}
+
+async function checkSavedPredicates() {
+  // In these predicates one incoming edge carries both the test value and
+  // the saved property. Skipping that edge must skip the getter as well.
+  const present = '(config !== null && config !== void 0)';
+  const save = '((saved = config.child) !== null)';
+  const variants = [
+    ['compared', [0, 2], `(((${present} && ${save}) === false) || (saved === void 0) ? no : (saved.value ? yes : no))`],
+    ['saved', [2], `(ok = ${present}, ok = ok && ${save}, ok = ok && (saved !== void 0), ok && saved.value ? yes : no)`],
+  ];
+  let comparisons = 0;
+  for (const [name, levels, predicate] of variants) {
+    const source = `export function run(owner, first, config, yes, no, fail) {
+      let saved, ok;
+      try { return owner.member(first, {before: owner.before, selection: ${predicate}, after: owner.after}); }
+      catch (error) { return fail(error); }
+    }`;
+    const input = join(work, name + '.js');
+    writeFileSync(input, source);
+    const original = await load(source);
+    for (const level of levels) {
+      const output = join(work, `${name}-O${level}`);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.equal(record?.source_complete, true, `${name}/O${level}: ${JSON.stringify(record?.source_failure)}`);
+      const recovered = await load(readFileSync(join(output, record.source), 'utf8'));
+      for (const input of ['absent', 'undefined', 'null-child', 'undefined-child', 'falsy', 'truthy']) {
+        for (const replace of [false, true]) {
+          const {events, result} = observeSavedPredicate(original, input, undefined, replace);
+          assert.equal(events.filter(name => name === 'child').length, Number(!['absent', 'undefined'].includes(input)));
+          assert.equal(events.includes('replacement'), false);
+          assert.equal(result.payload.selection, input === 'truthy' ? 19 : 23);
+          for (const failure of [undefined, ...events]) {
+            assert.deepEqual(observeSavedPredicate(recovered, input, failure, replace),
+              observeSavedPredicate(original, input, failure, replace), `${name}/O${level}/${input}/${replace}/${failure}`);
+            ++comparisons;
+          }
+        }
+      }
+    }
+  }
+  console.log(`Saved predicates and parallel copies: ${comparisons} behavioral comparisons`);
+}
+
+async function checkLiteralPredicates() {
+  let comparisons = 0;
   for (const [name, callee, literal] of fixtures) {
     const source = `export async function run(receiver, data, fallback, mark, input) {
       try { return ${callee}(Boolean(data?.a?.make().build(${literal}).result?.get()) || fallback); }
@@ -117,6 +196,11 @@ try {
     }
   }
   console.log(`Phased literal predicates: ${comparisons} behavioral comparisons`);
+}
+
+try {
+  if (mode === 'saved-predicate') await checkSavedPredicates();
+  else await checkLiteralPredicates();
 } finally {
   rmSync(work, {recursive: true, force: true});
 }
