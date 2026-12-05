@@ -193,19 +193,23 @@ std::optional<analysis::OpId> ProveNativeModuleStorage(const analysis::ValueProg
       }
     }
   }
-  std::vector<std::uint8_t> slots, classes;
+  std::vector<std::uint8_t> slots;
   budget.Array(slots, stores.size());
-  budget.Array(classes, graph.ops.size());
+  const SendableClassStore* previous = nullptr;
   for (const auto& store : stores) {
     budget.Step();
     const auto& creation = graph.ops[store.creation.value];
+    // Different slots can carry the same class as part of one native
+    // initialization. The family still checks their observable names.
+    const auto predecessor = previous && previous->creation == store.creation
+        ? previous->store : store.creation;
     if (store.environment != allocation.environment || store.slot.value >= slots.size() ||
-        slots[store.slot.value] || classes[store.creation.value] ||
+        slots[store.slot.value] ||
         !order.Before(graph, push, creation.block, creation.order) ||
-        order->before[store.store.value] != EffectPredecessor{store.creation} ||
-        order->after[store.creation.value] != store.store) return {};
+        order->before[store.store.value] != EffectPredecessor{predecessor} ||
+        order->after[predecessor.value] != store.store) return {};
     slots[store.slot.value] = 1;
-    classes[store.creation.value] = 1;
+    previous = &store;
   }
   return push;
 }

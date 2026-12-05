@@ -1117,13 +1117,30 @@ class FamilyTrees {
             if (task.tree && (task.tree->sendable_needs_name || task.tree->sendable_module_declaration)) ++native_names;
           }
           const auto& stores = evaluation.class_projection.sendable_stores;
-          Require(native_names == stores.size(), FamilyTreeError::kContext);
+          const auto* census = family.sendable_slots ? family.sendable_slots->readers.get() : nullptr;
+          std::size_t native_classes = 0;
+          std::optional<analysis::OpId> current;
+          bool observed = false;
           for (const auto& store : stores) {
             Step(1);
+            const bool read = census && store.slot.value < census->slots.size() && census->slots[store.slot.value];
+            if (current == store.creation) {
+              // Consecutive writes of the same class may provide one source
+              // binding only when the complete module census establishes
+              // that at most one of the slots can be read.
+              Require(census && store.slot.value < census->slots.size() && !(observed && read),
+                  FamilyTreeError::kContext);
+              observed |= read;
+              continue;
+            }
+            current = store.creation;
+            observed = read;
+            ++native_classes;
             const auto* definition = std::get_if<std::shared_ptr<const ClassTree>>(&constants.operations[store.creation.value]);
             Require(definition && *definition && ((*definition)->sendable_needs_name || (*definition)->sendable_module_declaration) &&
                 (*definition)->BodiesPrepared(), FamilyTreeError::kContext);
           }
+          Require(native_names == native_classes, FamilyTreeError::kContext);
         }
         RetireTreeProof(constructed);
         auto checked = Take<TreeSemantics, TreeSemanticError>(

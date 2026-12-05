@@ -17,6 +17,20 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `cd2489b7` · Sendable 类的连续别名槽（2026-12-05）
+
+- `1404251/SysIntegrityCheck.ets` 在基线 `b50b19726` 拒绝，现完整
+  发布 2,399 字节，SDK O0/O2 都能直接回编。入口 `1404556` 的 PC 50
+  保留类声明映射。环境分配和 PC 63/68 的两个私有槽写入保留零宽映射。
+  读取槽 0 的闭包仍解析到同一个类。隔离替身验证了九个构造器身份、参数
+  和异常分支用例。
+  [位置与行为核验](../../../artifacts/decompile/main-sys-integrity-sendable-release/verification.json)
+- 类初始化定向测试通过，覆盖两个槽的交换顺序、重复写同一槽和写入间的
+  外部读取。以 `--workers 8` 对照，上一条 `PageInfoUtil.mjs` 与
+  四份 SDK O0/O2 的现有完整近邻五类制品逐字节一致。
+  [定向测试](../../../artifacts/decompile/main-sys-integrity-sendable-release/ctest.log) ·
+  [通用性审计](shape-restrictions-audit.md#sendable-类的连续别名槽2026-12-05)
+
 ## 仓内动态 ABC `cd2489b7` · 并行合流读取已保存的条件值（2026-12-05）
 
 - `1245936/PageInfoUtil.mjs` 在基线 `a9bcae798` 拒绝，现完整发布
