@@ -17,6 +17,27 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · 关闭保护范围中的不活跃异常表项（2026-12-06）
+
+- `2746742/MultiFormatUPCEANReader.ets` 从拒绝转完整，发布 4,624
+  字节。方法 `2746973/decodeRow` 的 PC 448–549 属于一次提前返回时的
+  迭代器关闭。关闭边界曾把范围重叠但经原始派发证明不活跃的第 5 条
+  异常表项登记为普通处理器。异常转发因此要求一个该表项没有的 Catch
+  绑定。边界构建现在复用异常计划的不活跃证明，活跃处理器和关闭端口
+  仍由原有的覆盖、状态与派发校验负责。
+  [失败见证](../../../artifacts/decompile/main-d16-upcean-inactive-check/trace.log) ·
+  [完整清单](../../../artifacts/decompile/main-d16-upcean-validation/upcean/manifest.json) ·
+  [源码位置](../../../artifacts/decompile/main-d16-upcean-validation/positions.json)
+- 源码原文通过 SDK O0/O2 回编和 Node 语法检查，恢复出的 `decodeRow`
+  与按原操作顺序编写的模型通过 418 组 Node 行为对照。11 项定向 CTest
+  通过，三条已完整记录的 18 份制品逐字节一致。下一条历史失败
+  `3024526/Util.mjs` 仍拒绝于 `for...in` 的结束判断，方法
+  `3024883`，PC 42。整包扫描继续暂停。
+  [行为对照](../../../artifacts/decompile/main-d16-upcean-behavior/behavior.log) ·
+  [定向测试](../../../artifacts/decompile/main-d16-upcean-validation/ctest.log) ·
+  [制品对照](../../../artifacts/decompile/main-d16-upcean-validation/parity.json) ·
+  [通用性审计](shape-restrictions-audit.md#关闭保护范围中的不活跃异常表项2026-12-06)
+
 ## 仓内动态 ABC `d16ea822` · 暂存字面量作为成员基值（2026-12-06）
 
 - `2275956/j1.mjs` 从拒绝转完整，发布 3,326 字节。方法 `2276214`

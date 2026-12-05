@@ -1,5 +1,32 @@
 # 按用户要求进行的恢复条件审计
 
+## 关闭保护范围中的不活跃异常表项（2026-12-06）
+
+1. **是否共因。** `decodeRow` 的异常计划在同一保护范围内识别出活跃
+   表项 2 和不活跃表项 5。关闭范围重叠使后者被错误地登记为需要保留的
+   普通处理器。转发证明接到没有 Catch 绑定的记录，拒绝于对应性检查。
+   原始边界单测也把纯指令保护范围登记成了处理器，更新断言后在旧版复现。
+   [真实方法跟踪](../../../artifacts/decompile/main-d16-upcean-inactive-check/trace.log) ·
+   [旧版边界测试](../../../artifacts/decompile/main-d16-upcean-validation/boundary-baseline.log)
+2. **还会在哪里发生。** 任意已证明无派发的表项都可能与关闭范围重叠，
+   包括保护区内无可抛指令、异常派发给另一条表项、共享处理器的非所有者。
+   同一边界遍历可处理这些证据。单测验证无派发保护区，真实方法验证与活跃
+   表项重叠的情况，共享处理器的不活跃证明由既有异常计划测试覆盖。
+   [边界单测](../../../tests/unit/source/close_boundary_test.cc) ·
+   [共享处理器测试](../../../tests/unit/source/inactive_exception_test.cc)
+3. **什么可以复用。** 仅经原始异常计划证明不活跃的表项退出关闭范围归属。
+   即使活跃表项与关闭代码重叠，也仍需证明端口、寄存器和派发；活跃用户
+   处理器的反例保留拒绝。真实方法的提前返回、迭代器关闭、处理器继续循环
+   和错误传播通过 Node 行为对照。该对照不执行原始 ABC。
+   [行为与反例](../../../artifacts/decompile/main-d16-upcean-behavior/behavior.log) ·
+   [定向测试](../../../artifacts/decompile/main-d16-upcean-validation/ctest.log)
+4. **是否统一。** [关闭边界构建](../../../src/source/close_boundary.cc)
+   直接消费 [异常计划](../../../src/source/exception_plan.cc) 的同一份
+   不活跃事实。原始异常表继续参与独立校验，转发校验仍要求每个活跃处理器
+   具备对应绑定。没有新增图、索引、求解或重试。
+   [原始位置对应](../../../artifacts/decompile/main-d16-upcean-validation/positions.json) ·
+   [制品对照](../../../artifacts/decompile/main-d16-upcean-validation/parity.json)
+
 ## 暂存字面量作为成员基值（2026-12-06）
 
 1. **是否共因。** `j1` 的条件值已经由选区绑定给三条原始数组定义。

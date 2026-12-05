@@ -34,13 +34,20 @@ void Case(unsigned padding,Change change,bool relocated_tail=false) {
   };
   if(relocated_tail) {
     Check(wrapped);
-    entry_pc=emit_jump();
+    const auto start=emit_jump();
     early_tail_pc=static_cast<unsigned>(bytes.size());
     bytes.insert(bytes.end(),{0x44,0x21});
     effect_pc=static_cast<unsigned>(bytes.size());
     if(change==Change::kWrapperEffect)bytes.insert(bytes.end(),{0x29,0});
     early_exit_pc=emit_jump();
-    target(entry_pc,static_cast<unsigned>(bytes.size()));
+    target(start,static_cast<unsigned>(bytes.size()));
+  }
+  const auto protection_start=static_cast<unsigned>(bytes.size());
+  if (wrapped) {
+    // A live dispatch outside the close gives this wrapper a real handler.
+    bytes.insert(bytes.end(),{static_cast<std::uint8_t>(abc::Opcode::kCALLARG0_IMM8),0});
+    entry_pc=static_cast<unsigned>(bytes.size());
+    bytes.push_back(0xd5);
   }
   auto first_pc=static_cast<unsigned>(bytes.size());
   if(change==Change::kUserTryObservation)
@@ -73,8 +80,8 @@ void Case(unsigned padding,Change change,bool relocated_tail=false) {
   if(protected_body)bytes.insert(bytes.end(),{0x61,1,0x65});
   auto body=test::Body(bytes);
   if(protected_body) {
-    abc::TryRegion user;user.offset={first_pc};
-    user.length=wrapped?boundary_pc-first_pc:change==Change::kUserTryObservation?observation_end-first_pc:1;
+    abc::TryRegion user;user.offset={wrapped?protection_start:first_pc};
+    user.length=wrapped?boundary_pc-protection_start:change==Change::kUserTryObservation?observation_end-first_pc:1;
     user.handler_count=1;
     abc::CatchHandler handler;handler.offset={handler_pc};handler.length=3;
     body.tries.push_back(user);body.handlers.push_back(handler);
@@ -156,17 +163,19 @@ void Case(unsigned padding,Change change,bool relocated_tail=false) {
     Check(proof.missing==std::get<CloseBoundaryProof>(run({},true)).missing);
     return;
   }
-  if(change==Change::kLiveCopyChain || change==Change::kLiveOut || change==Change::kAccLiveOut || change==Change::kUserTryObservation || change==Change::kForgedUserTry || change==Change::kExternalEntry) {
+  if(change==Change::kLiveCopyChain || change==Change::kLiveOut || change==Change::kAccLiveOut || change==Change::kUserTryObservation || change==Change::kExternalEntry) {
     Check(proof.missing.has_value());
     if(change==Change::kLiveCopyChain || change==Change::kLiveOut || change==Change::kAccLiveOut)Check(proof.missing->ownership_gap==CloseOwnershipGap::kLiveOut);
-    if(change==Change::kUserTryObservation || change==Change::kForgedUserTry)Check(proof.missing->ownership_gap==CloseOwnershipGap::kUserTry);
+    if(change==Change::kUserTryObservation)Check(proof.missing->ownership_gap==CloseOwnershipGap::kUserTry);
     if(change==Change::kExternalEntry)Check(proof.missing->kind==CloseCompletionError::kExternalEntry);
   } else Check(!proof.missing);
   Check(proof.entry_coverage==(change==Change::kExternalEntry?CloseProofState::kMissing:CloseProofState::kVerified));
   Check(proof.port_coverage==CloseProofState::kVerified);
   Check(proof.private_state==((change==Change::kLiveCopyChain || change==Change::kLiveOut || change==Change::kAccLiveOut)?CloseProofState::kMissing:CloseProofState::kVerified));
-  if(change==Change::kUserTry) {
-    Check(proof.regions.empty() && proof.enclosures==std::vector<TryId>{{0}});
+  if(change==Change::kUserTry || change==Change::kForgedUserTry) {
+    Check(plan.layout.regions[0].inactive.has_value());
+    Check(proof.regions.empty() && proof.enclosures.empty() &&
+          proof.forwarding_enclosures.empty() && proof.protected_ranges.empty());
     Check(proof.region_coverage==CloseProofState::kVerified);
   }
   const auto reversed=std::get<CloseBoundaryProof>(run({},true));
