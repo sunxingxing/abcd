@@ -1,4 +1,5 @@
 #include "assignment_values.h"
+#include "evaluation_liveness.h"
 #include "expression_copies.h"
 #include "exception_result_stages.h"
 #include "for_of_emission.h"
@@ -167,6 +168,8 @@ class CopyExpressions {
   ExprId Operand(const analysis::ValueOperand& operand, TreeOriginId origin) {
     // Most inputs read existing bindings. A checked sole-use tail expression
     // instead transfers ownership to this assignment without a snapshot.
+    const auto resolved = ResolveEvaluationOperand(evaluation_, operand);
+    const auto repeated = RepeatedEvaluationOperand(graph_, evaluation_, resolved);
     return std::visit([&](const auto& value) -> ExprId {
       using T = std::decay_t<decltype(value)>;
       if constexpr (std::is_same_v<T, analysis::ValueId>) {
@@ -214,7 +217,7 @@ class CopyExpressions {
         }
         throw Error::kUnsupportedOperation;
       }
-    }, ResolveEvaluationOperand(evaluation_, operand));
+    }, repeated.value_or(resolved));
   }
   void SharedStage(const StageGroup& group) {
     const auto& original = std::get<ThrowCopies>(evaluation_.exceptions->placements[group.bundle]);

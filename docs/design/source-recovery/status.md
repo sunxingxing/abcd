@@ -17,6 +17,30 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 外部动态 ABC · 字面量的条件实参与边复制（2026-12-06）
+
+- 通义 `5741512/ViralRemakeMediaAdapter.mjs` 完整导出 29,081 字节并通过
+  Node 语法检查。方法 `5741838` 的原拒绝报 `kWorkLimit`。实参重试在
+  字面量复验中以 `kOrder` 失败，未报告完整工作量，调用方遂把预留额度
+  记为已用。实际冲突是工作 PC 368 的条件臂调用和外层对象都涵盖工作 PC 297 的
+  词法读取。两处覆盖属于同一字面量，并共享已经独立复验的合流前求值。
+  [原始覆盖冲突](../../../artifacts/decompile/main-dynamic-5741512-nested-ownership/trace.log) ·
+  [正式清单](../../../artifacts/decompile/main-receiver-snapshot-selected-arm-final/qwen/manifest.json)
+- 组合校验借用已复验条件臂及其字面量所有权。边复制借用常规操作数的
+  重复常量证明，独立对应校验仍核对每条原始来边和实际字面量。没有新增图、
+  索引、求解或重试。对象、数组 O0/O2 共通过 128 组行为对照，覆盖 getter、
+  接收者、数值转换、任意已执行事件抛错和未选臂。四项定向 CTest 通过三项，
+  `nested_literal_call_reference_source_test` 在既有的
+  `staged-copy-different-catch-state-O0` 断言失败，冻结基线同样失败。
+  [通用性审计](shape-restrictions-audit.md#字面量的条件臂与边复制2026-12-06) ·
+  [定向测试](../../../artifacts/decompile/main-dynamic-5741512-targeted-tests/ctest.log) ·
+  [基线失败](../../../artifacts/decompile/main-d16-taro-frozen-tests/nested_literal_call_reference.log)
+- `a9bcae798` 的三个接收者探针本次均复现原拒绝。当前主线四条接收者代表
+  记录均完整，通过语法检查。此次提交前后在同样的 8 worker 选择上，三组
+  输出目录共 23 份制品逐字节一致。144 条集合、`big.abc` 和整包扫描继续暂停。
+  [原版本探针](../../../artifacts/decompile/main-receiver-snapshot-reported) ·
+  [当前探针](../../../artifacts/decompile/main-receiver-snapshot-selected-arm-final)
+
 ## 仓内动态 ABC `d16ea822` · 普通调用包装的成员实参（2026-12-06）
 
 - `3825896/index_taro_comp.mjs` 的 `3863741` 已越过 PC 314 的
@@ -142,7 +166,7 @@
 ## 外部动态 ABC · 原生 super 接收者的快照回归（2026-12-06）
 
 - 独立验证在 `a9bcae798` 上报告 `5d0b679e1` 引入的 144 条回归。
-  当前主线在三条二分探针复现同一个结构失败。以 `60655` 为例，构造结果
+  修复前三条二分探针复现同一个结构失败。以 `60655` 为例，构造结果
   在 PC 5 定义，PC 18 和 33 的接收者检查已受原有证明保护。快照调度
   忽略这些检查后，把保存赋值移动到 PC 23 的 `super` 接收者操作数。
   原生成员语法只有隐式接收者，无法执行这条赋值。快照调度和独立复验
@@ -158,13 +182,12 @@
   [旧版夹具](../../../artifacts/decompile/main-receiver-snapshot-direct-super/fixture-baseline.log) ·
   [定向测试](../../../artifacts/decompile/main-receiver-snapshot-direct-super/ctest.log) ·
   [制品对照](../../../artifacts/decompile/main-receiver-snapshot-checked-parity/parity.json)
-- 按暂停约定未重扫 144 条集合。独立报告中的其余 50 条回归和 19 个
-  文件级内存中止仍待处理，其中 3 个为相对上一轮新增中止。
+- 按暂停约定未重扫 144 条集合。独立报告另外列出 50 条回归和 19 个
+  文件级内存中止，其中 3 个为相对上一轮新增中止。
 
 - 在主线 `23e625043` 上再次定向核对上述四条记录，完整导出、Node 语法
-  检查通过，24 份制品与修复时逐字节一致。报告其余回归中，按文件及记录
-  顺序的 `5741512/ViralRemakeMediaAdapter.mjs` 仍在方法 `5741838`
-  报 `FunctionTreeError::kWorkLimit`。
+  检查通过，24 份制品与修复时逐字节一致。`5741512` 的 `kWorkLimit`
+  后续已按顺序修复，见本页字面量的条件实参与边复制一节。
   [四条复核](../../../artifacts/decompile/main-a9bcae798-super-regression-head) ·
   [剩余回归复现](../../../artifacts/decompile/main-dynamic-regression-5741512/record/manifest.json)
 

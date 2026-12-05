@@ -1,5 +1,30 @@
 # 按用户要求进行的恢复条件审计
 
+## 字面量的条件臂与边复制（2026-12-06）
+
+1. **是否共因。** `5741838` 的可选实参重试已为条件臂和外层对象复验求值，
+   共享覆盖只承认暂存字段根，未承认已经验证的条件臂。固定 SDK 的对象、
+   数组 O0/O2 均复现同一覆盖检查。真实方法还通过并行边复制读取已证明可
+   重复的立即数，旧复制构造仍要求源码变量。
+   [原始覆盖冲突](../../../artifacts/decompile/main-dynamic-5741512-nested-ownership/trace.log) ·
+   [复制拒绝](../../../artifacts/decompile/main-dynamic-5741512-selected-arm-forest/trace.log) ·
+   [基线变体](../../../artifacts/decompile/main-dynamic-5741512-compiled-variants)
+2. **还会在哪里发生。** 内层选择、成员调用、普通对象属性和数组元素共享
+   此覆盖检查。变体涵盖未选臂、前后效果、getter、原接收者和抛错；异常
+   暂存、循环转移的复制也通过共同的 `CopyExpressions::Operand` 构造，
+   其时间点继续由相应校验约束，本轮只定向确认了当前记录和普通合流。
+   [编译夹具](../../../tests/integration/phase_argument_immediate.mjs)
+3. **什么可以复用。** 复用要求组合已经独立验证该条件臂、原 Phi 来边仍属于
+   已提交选择、覆盖事件和语法根属于同一字面量。边复制只使用现有证明接受的
+   立即数。行为对照逐点在实际 getter、数值转换和调用抛错，核对未选臂未执行。
+   [定向测试](../../../artifacts/decompile/main-dynamic-5741512-targeted-tests/ctest.log)
+4. **是否统一。** `VerifyPhaseCompositions` 继续拥有组合覆盖，
+   `RepeatedEvaluationOperand` 同时供操作数和边复制构造使用，值对应校验
+   继续独立核对字面量。保留原始边和例外位置，复用现有成员与覆盖列。
+   [组合校验](../../../src/source/phase_composition.cc) ·
+   [边复制构造](../../../src/source/expression_copies.cc) ·
+   [真实记录](../../../artifacts/decompile/main-receiver-snapshot-selected-arm-final/qwen/manifest.json)
+
 ## 普通调用包装的成员实参（2026-12-06）
 
 1. **是否共因。** 成员引用的实参可以由另一个调用返回。旧字段候选把

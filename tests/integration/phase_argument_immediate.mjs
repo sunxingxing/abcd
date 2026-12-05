@@ -59,6 +59,74 @@ async function observe(run, kind, fail) {
   return {result: await run(receiver, item, inputs), events};
 }
 
+function observeSelectedArm(run, enabled, existing, fail) {
+  const events = [];
+  const fault = {};
+  const event = (name, value) => {
+    events.push(name);
+    if (name === fail) throw fault;
+    return value;
+  };
+  const target = {get send() {
+    return event('get send', function (value) {
+      assert.equal(this, target);
+      return event('send', value);
+    });
+  }};
+  const p = {
+    get value() { return event('before', 3); },
+    get enabled() { return event('enabled', enabled); },
+    get existing() { return event('existing', existing); },
+    get list() {
+      return event('list', [{ready: false}, {ready: true, get len() { return event('len', 5); }}]);
+    },
+    get base() { return event('base', 7); },
+    get after() { return event('after', 11); },
+    fail(error) { assert.equal(error, fault); return event('catch', 'caught'); },
+  };
+  const prior = {valueOf() { return event('max', 2); }};
+  const result = run(target, p, prior);
+  return {events, result};
+}
+
+async function checkSelectedLiteralArms() {
+  // The shared constant is also an incoming edge value. The selected member
+  // call and its enclosing literal must account for the same original reads.
+  const choice = 'p.enabled ? Math.max(prior, (p.existing ? offset : p.list.find(x => x.ready).len) + p.base) : offset';
+  const literals = {object: `{ before: p.value, length: ${choice}, after: p.after }`,
+    array: `[p.value, ${choice}, p.after]`};
+  let comparisons = 0;
+  for (const [kind, literal] of Object.entries(literals)) {
+    const input = join(work, `selected-arm-${kind}.mjs`);
+    writeFileSync(input, `export function run(target, p, prior) {
+      try { let offset = 0; return target.send(${literal}); }
+      catch (e) { return p.fail(e); }
+    }`);
+    const original = (await import(pathToFileURL(input))).run;
+    for (const level of [0, 2]) {
+      const out = join(work, `selected-arm-${kind}-O${level}`);
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
+        `--opt-level=${level}`, `--output=${out}.abc`, input]);
+      execFileSync(engine, [`${out}.abc`, out, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.equal(record?.source_complete, true, `${kind} O${level} ${JSON.stringify(record?.source_failure)}`);
+      const recovered = (await import(pathToFileURL(join(out, record.source)))).run;
+      for (const enabled of [false, true]) for (const existing of [false, true]) {
+        const {events} = observeSelectedArm(original, enabled, existing);
+        assert.equal(events.includes('list'), enabled && !existing);
+        assert.deepEqual(events.slice(0, 2), ['get send', 'before']);
+        for (const fail of [undefined, ...events]) {
+          assert.deepEqual(observeSelectedArm(recovered, enabled, existing, fail),
+            observeSelectedArm(original, enabled, existing, fail), JSON.stringify({kind, level, enabled, existing, fail}));
+          ++comparisons;
+        }
+      }
+    }
+  }
+  console.log(`Selected literal arms: ${comparisons} behavioral comparisons`);
+}
+
 try {
   for (const {name, level, result, before = ''} of shapes) {
     const input = join(work, `${name}-O${level}.mjs`);
@@ -85,6 +153,7 @@ try {
       }
     }
   }
+  await checkSelectedLiteralArms();
 } finally {
   rmSync(work, {recursive: true, force: true});
 }
