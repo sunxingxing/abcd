@@ -427,6 +427,10 @@ if(BUILD_TESTING AND ABCD_BUILD_TOOLS AND ABCD_NODE_EXECUTABLE AND
       "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/toolchains/ark_disasm"
       ${CMAKE_CURRENT_BINARY_DIR})
   endif()
+  add_test(NAME for_in_body_comparison_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/for_in_source_tests.mjs $<TARGET_FILE:abc_structure>
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+    ${CMAKE_CURRENT_BINARY_DIR})
   add_test(NAME for_in_protected_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/for_in_protected.mjs $<TARGET_FILE:abc_structure>
     "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")

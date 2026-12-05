@@ -17,6 +17,28 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · 枚举键在循环体内的比较（2026-12-06）
+
+- `3024526/Util.mjs` 从拒绝转完整，发布 1,299 字节。方法
+  `3024883/parseObject` 在 PC 22 根据原始比较结束枚举，在 PC 42
+  对已绑定的键进行另一项空值比较，决定是否调用其 `toString`。
+  原计划将两项比较都归入枚举结束协议。计划现在从已验证的结束分支
+  沿原始 def-use 标记它自己的依赖，循环体内的比较通过已有键绑定和
+  支配证明作为普通源码恢复。
+  [原始拒绝](../../../artifacts/decompile/main-d16-ordered-first/record/manifest.json) ·
+  [完整清单](../../../artifacts/decompile/main-d16-util-release-validation/util/manifest.json) ·
+  [源码位置](../../../artifacts/decompile/main-d16-util-release-validation/positions.json)
+- SDK O0/O2 的循环体分支和比较结果作为实参均复现旧拒绝，候选 96 组
+  编译夹具行为对照、108 组真实方法行为对照和 14 项定向 CTest 通过。
+  两条既有记录及两个已完整的 SDK 对照共 36 份制品逐字节一致。
+  原文通过 Node 语法检查，导出标识符去掉引号的验证副本通过 SDK
+  O0/O2 回编。
+  [旧版夹具](../../../artifacts/decompile/main-d16-util-for-in-evidence) ·
+  [真实方法行为](../../../artifacts/decompile/main-d16-util-real-behavior/behavior.log) ·
+  [定向测试](../../../artifacts/decompile/main-d16-util-release-validation/ctest.log) ·
+  [制品对照](../../../artifacts/decompile/main-d16-util-release-validation/parity.json) ·
+  [通用性审计](shape-restrictions-audit.md#枚举键在循环体内的比较2026-12-06)
+
 ## 仓内动态 ABC `d16ea822` · 关闭保护范围中的不活跃异常表项（2026-12-06）
 
 - `2746742/MultiFormatUPCEANReader.ets` 从拒绝转完整，发布 4,624
@@ -30,9 +52,8 @@
   [源码位置](../../../artifacts/decompile/main-d16-upcean-validation/positions.json)
 - 源码原文通过 SDK O0/O2 回编和 Node 语法检查，恢复出的 `decodeRow`
   与按原操作顺序编写的模型通过 418 组 Node 行为对照。11 项定向 CTest
-  通过，三条已完整记录的 18 份制品逐字节一致。下一条历史失败
-  `3024526/Util.mjs` 仍拒绝于 `for...in` 的结束判断，方法
-  `3024883`，PC 42。整包扫描继续暂停。
+  通过，三条已完整记录的 18 份制品逐字节一致。后续
+  `3024526/Util.mjs` 的恢复见上一节。整包扫描继续暂停。
   [行为对照](../../../artifacts/decompile/main-d16-upcean-behavior/behavior.log) ·
   [定向测试](../../../artifacts/decompile/main-d16-upcean-validation/ctest.log) ·
   [制品对照](../../../artifacts/decompile/main-d16-upcean-validation/parity.json) ·
