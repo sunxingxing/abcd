@@ -3853,8 +3853,16 @@ class TreePrinter {
         return;
       }
     }
-    if ((!Variables().object_rest_fields.empty()&&Variables().object_rest_fields[child.value]) ||
-        Initializers().omitted[child.value] || Variables().readable.omit_snapshots[child.value] || Variables().readable.omit_continues[child.value] || Variables().readable.guards[child.value]==ReadableGuard::kRemove) {
+    if (!Variables().object_rest_elisions.empty()) {
+      if (const auto expression = Variables().object_rest_elisions[child.value]) {
+        const auto retained = Result().expression_extents[expression->value] == GeneratedExtent::kSpan
+            ? expression : std::nullopt;
+        Push(ElideStatement{child, retained});
+        return;
+      }
+    }
+    if (Initializers().omitted[child.value] || Variables().readable.omit_snapshots[child.value] ||
+        Variables().readable.omit_continues[child.value] || Variables().readable.guards[child.value] == ReadableGuard::kRemove) {
       Push(ElideStatement{child}); return;
     }
     if (StaticBody() && !static_declarations_.empty() && static_declarations_[child.value]) return;

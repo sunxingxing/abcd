@@ -13,6 +13,8 @@ struct ObjectRestSurface {
   StmtId statement; ExprId expression; SymbolId target;
   std::vector<ObjectRestSurfaceField> fields;
   ExprId source; ArgumentRange keys;
+  bool at_first_read = false;
+  [[nodiscard]] StmtId Anchor() const { return at_first_read ? fields.front().statement : statement; }
 };
 void RetainObjectRests(const ObjectRestPlan&,const FunctionTree&,OriginalFlow&,TreeCheckBudget&);
 // Recheck actual syntax against retained original result/operand commits. Every

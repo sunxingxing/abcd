@@ -19,7 +19,7 @@ struct SourceVariables {
   BindingInitializers bindings;
   BracePlan braces;
   std::vector<std::optional<std::uint32_t>> object_rests;
-  std::vector<std::uint8_t> object_rest_fields;
+  std::vector<std::optional<ExprId>> object_rest_elisions;
   ReadableStatements readable;
   ArrayPatternSurfaces array_patterns;
   std::vector<std::optional<ExprId>> readable_equalities;
