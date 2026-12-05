@@ -17,6 +17,19 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d0de4fe4` · 派生构造器的尾部 `super()`（2026-12-05）
+
+- `2788091/PaymentActionGroup.ets` 已可直接通过 SDK O0/O2 回编。
+  构造器 `2788755` 最后一条 `return super(...args)` 投影为 `super(...args)`
+  后自然完成。字段初始化仍发生在 `super()`，返回对象身份保持一致。
+  源码只变化这一个语句，PC 24 仍映射到该语句。其他映射的文本范围对应一致。
+  上一条 `SysIntegrityCheck.ets` 的五类制品以 `--workers 8` 对照逐字节一致。
+  构造器夹具通过 10,260 组行为对照，其中 1,620 组覆盖直接返回 `super()`、
+  提前返回及 `finally` 内返回。
+  [回编与位置核验](../../../artifacts/decompile/main-payment-derived-tail-acceptance/verification.json) ·
+  [行为对照](../../../artifacts/decompile/main-payment-derived-tail-fields/constructor-tail.log) ·
+  [通用性审计](shape-restrictions-audit.md#派生构造器的尾部-super2026-12-05)
+
 ## 仓内动态 ABC `d0de4fe4` · 嵌套迭代器关闭的返回值交接（2026-12-05）
 
 - `2788091/PaymentActionGroup.ets` 在 `dfb94e7aa` 的关闭出口证明拒绝，现
@@ -28,7 +41,7 @@
   [定向测试](../../../artifacts/decompile/main-payment-return-verifier-v2/ctest.log) ·
   [通用性审计](shape-restrictions-audit.md#嵌套迭代器关闭的返回值交接2026-12-05)
 - 目标方法经 SDK O0/O2 单独回编，通过 315 组基于原字节码分支的 Node
-  行为对照。整份源码回编仍被派生构造器中的 `return super(...)` 拒绝。
+  行为对照。首次整份源码回编被派生构造器拒绝，后续修复见上一节。
   以上一条 `SysIntegrityCheck.ets` 和 `catch`、`finally` 各两种 SDK
   优化级别为对照，`--workers 8` 的五类制品逐字节一致。没有执行批量扫描。
   [行为对照](../../../artifacts/decompile/main-payment-return-behavior/behavior.log) ·

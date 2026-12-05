@@ -1,5 +1,28 @@
 # 按用户要求进行的恢复条件审计
 
+## 派生构造器的尾部 `super()`（2026-12-05）
+
+1. **是否共因。** `2788091/2788755` 的构造器把直接位于函数体尾部的
+   `super(...args)` 作为返回操作数。旧打印合法 ECMAScript，但 SDK
+   对带字段初始值的派生类要求 `super()` 处在根语句位置。原始整份
+   发布文本在 SDK O0/O2 都复现该语法错误。
+   [旧版回编诊断](../../../artifacts/decompile/main-payment-return-census/sdk-O0.log)
+2. **还会在哪里发生。** 返回显式 `super(value)` 和转发构造参数都走
+   同一尾部打印；基类、先返回后有语句、以及 `try/finally` 内返回的
+   近邻在原有构造器夹具中保留各自完成语义。嵌套 `super()` 在这些
+   SDK 目标中的可打印性仍取决于其独立的函数体结构。
+   [构造器夹具](../../../tests/integration/constructor_tail_syntax.cc)
+3. **什么可以复用。** 仅对已验证的派生构造器函数体尾部直接 `SuperCallExpr`。
+   `super()` 初始化并绑定接收者，随后自然完成会返回同一对象。对替换
+   接收者的父类、父类或字段初始化抛错、不同 new.target 的行为进行对照。
+   提前返回和受 `finally` 保护的返回仍有显式 `return`。
+   [行为与映射断言](../../../tests/integration/constructor_tail_completion.mjs)
+4. **是否统一。** 共享的尾部查询同时服务隐式返回和派生构造器的投影。
+   打印器保留原 `super()` 表达式与语句的跨度，未做额外的分析或控制重写。
+   真实记录的发布原文已通过 SDK O0/O2 回编。
+   [尾部查询](../../../src/source/tail_completion.h) ·
+   [编译证据](../../../artifacts/decompile/main-payment-derived-tail-acceptance/verification.json)
+
 ## 嵌套迭代器关闭的返回值交接（2026-12-05）
 
 1. **是否共因。** `2788091/2788865` 的内层关闭记录了原入边选中的

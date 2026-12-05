@@ -11,7 +11,8 @@ using namespace abcd;
 using namespace abcd::source;
 namespace {
 enum class TailCase { kDirect, kEvent, kMissingSuper, kValue, kCall, kSequence,
-    kEarly, kNested, kCatchBeforeSuper, kFinally, kAlias, kMember };
+    kEarly, kNested, kCatchBeforeSuper, kFinally, kAlias, kMember, kReturnSuper,
+    kEarlySuper, kProtectedSuper };
 std::string_view Label(TailCase kind) {
   switch (kind) {
     case TailCase::kDirect: return "direct";
@@ -26,6 +27,9 @@ std::string_view Label(TailCase kind) {
     case TailCase::kFinally: return "finally";
     case TailCase::kAlias: return "alias";
     case TailCase::kMember: return "member";
+    case TailCase::kReturnSuper: return "return-super";
+    case TailCase::kEarlySuper: return "early-super";
+    case TailCase::kProtectedSuper: return "protected-super";
   }
   std::abort();
 }
@@ -72,16 +76,23 @@ void ConstructorTailSyntax(const ClassTreeContext& context) {
   const bool derived = context.Callable() == CallableKind::kDerivedConstructor;
   for (const auto kind : {TailCase::kDirect, TailCase::kEvent, TailCase::kMissingSuper,
       TailCase::kValue, TailCase::kCall, TailCase::kSequence, TailCase::kEarly,
-      TailCase::kNested, TailCase::kCatchBeforeSuper, TailCase::kFinally, TailCase::kAlias, TailCase::kMember}) {
+      TailCase::kNested, TailCase::kCatchBeforeSuper, TailCase::kFinally, TailCase::kAlias, TailCase::kMember,
+      TailCase::kReturnSuper, TailCase::kEarlySuper, TailCase::kProtectedSuper}) {
+    const bool returns_super = kind == TailCase::kReturnSuper || kind == TailCase::kEarlySuper ||
+        kind == TailCase::kProtectedSuper;
+    if (returns_super && !derived) continue;
     Syntax syntax(context); auto& tree = syntax.tree;
     std::vector<StmtId> children;
-    if (derived && kind != TailCase::kMissingSuper && kind != TailCase::kCatchBeforeSuper) {
+    if (derived && !returns_super && kind != TailCase::kMissingSuper && kind != TailCase::kCatchBeforeSuper) {
       tree.arguments.push_back(syntax.Value());
       children.push_back(syntax.Stmt(ExpressionStmt{syntax.Expr(SuperCallExpr{ArgumentRange{0, 1}})}));
     }
     if (kind == TailCase::kEvent) children.push_back(syntax.Stmt(ExpressionStmt{syntax.Event()}));
     ExprId result;
-    if (kind == TailCase::kValue) result = syntax.Value();
+    if (returns_super) {
+      tree.arguments.push_back(syntax.Value());
+      result = syntax.Expr(SuperCallExpr{ArgumentRange{0, 1}});
+    } else if (kind == TailCase::kValue) result = syntax.Value();
     else if (kind == TailCase::kCall) result = syntax.Event();
     else if (kind == TailCase::kSequence) result = syntax.Expr(SequenceExpr{syntax.Event(), syntax.Receiver()});
     else if (kind == TailCase::kMember) result = syntax.Expr(MemberExpr{syntax.Receiver(), NameId{1}});
@@ -100,12 +111,12 @@ void ConstructorTailSyntax(const ClassTreeContext& context) {
       const auto caught = syntax.Stmt(syntax.Block(scope, {
           syntax.Stmt(ExpressionStmt{syntax.Event()}), syntax.Stmt(ReturnStmt{syntax.Value()})}));
       children.push_back(syntax.Stmt(TryStmt{body, CatchClause{{2}, caught}, {}}));
-    } else if (kind == TailCase::kFinally) {
+    } else if (kind == TailCase::kFinally || kind == TailCase::kProtectedSuper) {
       const auto body = syntax.Stmt(syntax.Block(syntax.Scope(ScopeKind::kBlock), {returned}));
       const auto finalizer = syntax.Stmt(syntax.Block(syntax.Scope(ScopeKind::kBlock), {syntax.Stmt(ExpressionStmt{syntax.Event()})}));
       children.push_back(syntax.Stmt(TryStmt{body, {}, finalizer}));
     } else children.push_back(returned);
-    if (kind == TailCase::kEarly || kind == TailCase::kNested)
+    if (kind == TailCase::kEarly || kind == TailCase::kNested || kind == TailCase::kEarlySuper)
       children.push_back(syntax.Stmt(ExpressionStmt{syntax.Event()}));
     tree.statements[0].statement = syntax.Block(tree.body_scope, children);
     ConstructedFamily family; family.root = {0}; family.members = {{tree, {}, {}}};
