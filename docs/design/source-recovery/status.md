@@ -46,6 +46,10 @@
   优化级别为对照，`--workers 8` 的五类制品逐字节一致。没有执行批量扫描。
   [行为对照](../../../artifacts/decompile/main-payment-return-behavior/behavior.log) ·
   [整份源码回编诊断](../../../artifacts/decompile/main-payment-return-census/sdk-O0.log)
+- 同一修复也恢复 `2789193/QueryUGDataActionGroup.ets`，完整发布 25,867
+  字节。方法 `2790281` 的独立端口验证确认两个返回值共用原交接边，交换
+  其中一路的值仍被拒绝。整份发布源码直接通过 SDK O0/O2 回编。
+  [定向证据](../../../artifacts/decompile/main-d0de4fe4-query-acceptance/verification.json)
 
 ## 仓内动态 ABC `cd2489b7` · Sendable 类的连续别名槽（2026-12-05）
 
