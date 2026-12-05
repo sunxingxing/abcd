@@ -7,7 +7,10 @@ namespace abcd::source {
 struct EvaluationSequence;
 struct LiteralFieldCandidates {
   std::vector<LiteralFieldObject> objects;
-  std::vector<std::optional<analysis::OpId>> executions, roots, children;
+  std::vector<std::optional<analysis::OpId>> executions, roots;
+  // Indexed by field definition. The occurrence identifies the child and is
+  // the exact input used by both candidate discovery and composition.
+  std::vector<std::optional<analysis::UseId>> child_inputs;
 };
 // A private-construction/call census, NOT relocation permission. In particular
 // it supplies the real throwing execution scope for pure definition consumers.

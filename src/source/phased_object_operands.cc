@@ -229,7 +229,7 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
     // A native Reference's paired receiver consumes the same object already
     // evaluated at the property base. Other live observations still block
     // moving the construction into that operand.
-    if (index_members && IsMemberReceiver(graph, plan, use)) continue;
+    if (IsMemberReceiver(graph, plan, use)) continue;
     auto& input = result.operands[child->value];
     if (input) multiple[child->value] = 1;
     else input = UseId{static_cast<std::uint32_t>(u)};
@@ -325,7 +325,7 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
     } else owner = root_of(std::get<ValueId>(use.owner));
     if (!owner) continue;
     const auto allocation = event_owner(*owner);
-    if (!allocation) continue;
+    if (!allocation || IsMemberReceiver(graph, plan, use)) continue;
     const auto operand = ResolveEvaluationOperand(plan, use.operand);
     const auto* value = std::get_if<ValueId>(&operand);
     if (!value) continue;

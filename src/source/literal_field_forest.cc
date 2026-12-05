@@ -10,6 +10,7 @@
 #include "literal_event_view.h"
 #include "logical_evaluation.h"
 #include "logical_regions.h"
+#include "phase_composition.h"
 #include "phase_corridor.h"
 #include "phase_predicate_prefix.h"
 
@@ -351,17 +352,19 @@ LiteralFields Derive(const ValueProgram& graph, const EvaluationPlan& plan,
       auto& cursor = stack[depth - 1];
       if (cursor.field == cursor.object->count) { --depth; continue; }
       const auto definition = plan.literals->definitions[cursor.object->first + cursor.field];
-      const auto child = candidates.children[definition.value];
+      const auto child = candidates.child_inputs[definition.value];
       if (child && !cursor.child_finished) {
-        complete = reach(*child, definition, true);
+        const auto allocation = EvaluationProducer(graph, plan, *child);
+        Require(allocation.has_value());
+        complete = reach(*allocation, definition, true);
         if (!complete) break;
         // The child is the exact original RHS. Evaluate its full initializer
         // once at this prefix, then read its existing retained binding.
-        root_fields[child->value] = definition;
-        result.prefixes.push_back(*child);
+        root_fields[allocation->value] = definition;
+        result.prefixes.push_back(*allocation);
         cursor.child_finished = true;
-        Require(depth < stack.size() && object_indices[child->value]);
-        stack[depth++] = {&plan.literals->objects[*object_indices[child->value]]};
+        Require(depth < stack.size() && object_indices[allocation->value]);
+        stack[depth++] = {&plan.literals->objects[*object_indices[allocation->value]]};
         continue;
       }
       // A stored child must be the entire RHS. Any following effect before
@@ -625,7 +628,7 @@ LiteralFieldCandidates IndexLiteralFieldCandidates(const ValueProgram& graph,
   }
   budget.Array(result.executions, graph.ops.size());
   budget.Array(result.roots, graph.ops.size());
-  budget.Array(result.children, graph.ops.size());
+  budget.Array(result.child_inputs, graph.ops.size());
   budget.Admit(plan.literals->objects.size(), sizeof(LiteralFieldObject));
   result.objects.reserve(plan.literals->objects.size());
   budget.Admit(result.objects.capacity() - plan.literals->objects.size(),
@@ -652,6 +655,39 @@ LiteralFieldCandidates IndexLiteralFieldCandidates(const ValueProgram& graph,
     const auto& site = graph.ops[child.value];
     return ValueAvailableAt(graph, *dominators, *allocation.result, site.block, site.order);
   };
+  enum class Visit : std::uint8_t { kUnseen, kActive, kDone };
+  struct ArgumentOwner { Visit state = Visit::kUnseen; std::optional<OpId> link; };
+  std::vector<ArgumentOwner> argument_owners;
+  const auto enclosing_reference = [&](OpId consumer) -> std::optional<OpId> {
+    if (MemberProperty(graph, plan, consumer)) return consumer;
+    auto next = PublishedEagerOwner(graph, plan, consumer, true);
+    if (!next) return {};
+    if (argument_owners.empty()) budget.Array(argument_owners, graph.ops.size());
+    std::optional<OpId> path, reference;
+    // Follow only already owned argument occurrences. Reverse this temporary
+    // path in its own memo so shared wrappers are visited at most once.
+    while (next) {
+      budget.Step();
+      auto& item = argument_owners[next->value];
+      if (item.state == Visit::kDone) { reference = item.link; break; }
+      Require(item.state == Visit::kUnseen);
+      if (MemberProperty(graph, plan, *next)) {
+        reference = next;
+        item = {Visit::kDone, reference};
+        break;
+      }
+      item = {Visit::kActive, path};
+      path = next;
+      next = PublishedEagerOwner(graph, plan, *next, true);
+    }
+    while (path) {
+      budget.Step();
+      auto& item = argument_owners[path->value];
+      path = item.link;
+      item = {Visit::kDone, reference};
+    }
+    return reference;
+  };
   for (const auto& object : plan.literals->objects) {
     budget.Step();
     const auto a = object.allocation;
@@ -659,8 +695,9 @@ LiteralFieldCandidates IndexLiteralFieldCandidates(const ValueProgram& graph,
       continue;
     const auto use = *external[a.value];
     const auto& occurrence = graph.uses[use.value];
-    const auto* call = std::get_if<OpId>(&occurrence.owner);
-    if (!call) continue;
+    const auto* consumer = std::get_if<OpId>(&occurrence.owner);
+    if (!consumer) continue;
+    const auto last = plan.literals->definitions[object.first + object.count - 1];
     const auto& placement = plan.operations[a.value];
     const bool retained = placement.kind == EvaluationKind::kRoot && placement.temporary;
     const bool placed_child = PhasedLiteralOperand(graph, plan, a) && placement.consumer == use &&
@@ -670,13 +707,15 @@ LiteralFieldCandidates IndexLiteralFieldCandidates(const ValueProgram& graph,
     // and let the effect replay check all events inside the parent interval.
     // A child already certified at this exact field contributes its original
     // allocation and definitions to the enclosing replay as well.
-    if (occurrence.role == OperandRole::kStoredValue && fields[call->value] &&
+    if (occurrence.role == OperandRole::kStoredValue && fields[consumer->value] &&
         (retained || placed_child) &&
-        starts_inside(a, *fields[call->value])) {
-      Require(!result.children[call->value]);
-      result.children[call->value] = a;
+        starts_inside(a, *fields[consumer->value])) {
+      Require(!result.child_inputs[consumer->value]);
+      result.child_inputs[consumer->value] = use;
     }
     if (occurrence.role != OperandRole::kArgument) continue;
+    const auto call = enclosing_reference(*consumer);
+    if (!call) continue;
     const auto callee = MemberProperty(graph, plan, *call);
     if (!callee) continue;
     const auto saved = plan.operations[callee->value];
@@ -690,8 +729,6 @@ LiteralFieldCandidates IndexLiteralFieldCandidates(const ValueProgram& graph,
     if (!proposed && (saved.kind != EvaluationKind::kRoot ||
                       saved.temporary != TemporaryReason::kCrossRegionValue))
       continue;
-    const auto last =
-        plan.literals->definitions[object.first + object.count - 1];
     result.objects.push_back({a, last, *call, *callee, use});
   }
   std::vector<OpId> stack;
@@ -710,7 +747,9 @@ LiteralFieldCandidates IndexLiteralFieldCandidates(const ValueProgram& graph,
         budget.Step();
         const auto definition = plan.literals->definitions[object.first + i];
         result.executions[definition.value] = candidate.call;
-        if (const auto child = result.children[definition.value]) {
+        if (const auto input = result.child_inputs[definition.value]) {
+          const auto child = EvaluationProducer(graph, plan, *input);
+          Require(child.has_value());
           Require(count < stack.size());
           stack[count++] = *child;
         }

@@ -1,5 +1,29 @@
 # 按用户要求进行的恢复条件审计
 
+## 普通调用包装的成员实参（2026-12-06）
+
+1. **是否共因。** 成员引用的实参可以由另一个调用返回。旧字段候选把
+   字面量的直接消费者当作唯一成员调用，导致已属于外层实参的构造无法参加
+   原顺序证明。真实方法与 SDK O0/O2 编译的分相夹具均复现外层引用拒绝。
+   [真实求值](../../../artifacts/decompile/main-d16-taro-component-call-trace/trace.log) ·
+   [基线夹具](../../../artifacts/decompile/main-d16-taro-frozen-tests/staged_literal_receiver.log)
+2. **还会在哪里发生。** 多层普通实参包装、嵌套对象、条件数组和把数组用作
+   成员基值均能触发。测试覆盖一次和两次普通调用、条件两臂、getter、接收者
+   以及单独观察原数组。非实参包装和当前记录后续 13 字段调用仍需各自验证。
+   [编译夹具](../../../tests/integration/staged_literal_receiver.mjs) ·
+   [后续调用](../../../artifacts/decompile/main-d16-taro-second-call-trace/trace.log)
+3. **什么可以复用。** 字面量须有唯一源码消费，包装边须为已发布的精确
+   eager 实参，子对象须在父对象分配成功后构造。条件、getter 和嵌套调用在
+   原始端口执行，实参期间替换同名成员仍应调用先前读取的原成员。数组提前
+   被另一个调用观察时仍需保留同一个数组实例。
+   [定向行为](../../../artifacts/decompile/main-d16-taro-final/ctest.log)
+4. **是否统一。** [字段候选](../../../src/source/literal_field_forest.cc)
+   复用已发布 eager 归属和子字段 `UseId`。只有直接消费者无成员引用且有已
+   发布上级时才缓存祖先查询，每条已访问的归属边只解析一次。
+   [分相合成](../../../src/source/phase_composition.cc) 与
+   [字面量校验](../../../src/source/phased_object_operands.cc) 沿用独立
+   的可用性、顺序、异常及绑定检查。没有新增控制流图或跳转路径重放。
+
 ## 多个关闭处理器的词法绑定（2026-12-06）
 
 1. **是否共因。** 一个方法内的多个 catch 可各自收到普通异常帧和
