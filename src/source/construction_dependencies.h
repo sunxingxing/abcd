@@ -23,6 +23,9 @@ class ConstructionDependencies {
   ConstructionDependencies& operator=(const ConstructionDependencies&) = delete;
   [[nodiscard]] bool Ready(const SelectionRegion&) const;
   [[nodiscard]] bool Ready(const Arm&) const;
+  // After an ordered arm trial, count its published parallel copies as
+  // native dependencies at the original edges.
+  [[nodiscard]] bool ReadyAfterArmTrial(const Arm&, std::span<const SelectionRegion* const>) const;
   // Full arm entry and event coverage precedes every proposed operand move.
   // The group includes same-Phi descendants whose own branch may be absent
   // from the enclosing Reference route.

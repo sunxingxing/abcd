@@ -3,6 +3,7 @@
 #include "evaluation_liveness.h"
 #include "evaluation_plan.h"
 #include "module_evaluation.h"
+#include "phi_copy_checks.h"
 #include "selection_arm_coverage.h"
 #include "tree_checks.h"
 #include "../analysis/value_flow.h"
@@ -385,6 +386,85 @@ struct ConstructionDependencies::Impl {
     budget.Step(); const auto root = arm.construction->producer;
     return Sum(end[root.value]) == Sum(begin[root.value]);
   }
+  bool ReadyAfterArmTrial(const ConstructionDependencies::Arm& arm,
+      std::span<const SelectionRegion* const> selections) const {
+    budget.Step(); const auto root = arm.construction->producer.value;
+    const auto pending = Sum(end[root]) - Sum(begin[root]);
+    if (!pending || !plan.phis) return pending == 0;
+    // The ordinary readiness index classifies individual operands. An
+    // already-checked selection can also own executable copy RHSs and
+    // produce retained sibling bindings without inlining their reads.
+    // Credit only events within this construction's own dependency range.
+    const auto retained = budget.ActiveBytes();
+    std::size_t credited = 0;
+    {
+      std::vector<std::size_t> members;
+      const auto credit = [&](std::size_t slot) {
+        budget.Step();
+        if (!bad[slot] || !Inside(root, slot)) return;
+        if (members.size() == members.capacity()) {
+          const auto old = members.capacity();
+          const auto next = old + old / 2 + 1;
+          budget.Admit(next, sizeof(std::size_t)); members.reserve(next);
+          budget.Admit(members.capacity() - next, sizeof(std::size_t));
+          budget.Release(old * sizeof(std::size_t));
+        }
+        members.push_back(slot);
+      };
+      const auto bundle_for = [&](EdgeId edge) -> const PhiBundle* {
+        const auto& bundles = plan.phis->bundles;
+        const IncomingKey incoming{edge};
+        const auto at = std::lower_bound(bundles.begin(), bundles.end(), incoming,
+            [&](const PhiBundle& bundle, const IncomingKey& key) {
+              budget.Step(); return IncomingLess(bundle.incoming, key);
+            });
+        return at != bundles.end() && SameIncoming(at->incoming, incoming) ? &*at : nullptr;
+      };
+      for (const auto* selection : selections) {
+        budget.Step();
+        if (!selection->copy_arms || !selection->complete_phi || selection->logical ||
+            !selection->keep_input || !selection->evaluate_input || selection->HasSharedInputs() ||
+            plan.logical_values[selection->merged.value] != selection->branch ||
+            !SelectionCopyBinding(plan, selection->merged)) continue;
+        const auto* keep = bundle_for(*selection->keep_input);
+        const auto* evaluate = bundle_for(*selection->evaluate_input);
+        if (!keep || !evaluate || keep == evaluate) continue;
+        for (const auto effect : selection->arm_effects) {
+          budget.Step(); const auto& placement = plan.operations[effect.value];
+          if (placement.kind == EvaluationKind::kRoot && placement.temporary) credit(effect.value);
+        }
+        // Both original exits must write this sibling. Scratch destinations,
+        // aliases and bindings supplied by another exit confer no credit.
+        std::size_t destinations_bytes;
+        {
+          std::vector<ValueId> destinations;
+          budget.Array(destinations, keep->schedule.steps.size());
+          destinations_bytes = destinations.capacity() * sizeof(ValueId);
+          std::size_t count = 0;
+          for (const auto& copy : keep->schedule.steps) {
+            budget.Step();
+            if (const auto* value = std::get_if<ValueId>(&copy.destination)) destinations[count++] = *value;
+          }
+          const auto less = [&](ValueId first, ValueId second) { budget.Step(); return first < second; };
+          const auto writes = std::span(destinations).first(count);
+          std::sort(writes.begin(), writes.end(), less);
+          for (const auto& copy : evaluate->schedule.steps) {
+            budget.Step(); const auto* value = std::get_if<ValueId>(&copy.destination);
+            if (!value || !std::binary_search(writes.begin(), writes.end(), *value, less)) continue;
+            const auto* phi = std::get_if<PhiDefinition>(&graph.values[value->value].origin);
+            if (phi && phi->block == selection->join) credit(Slot(*value));
+          }
+        }
+        budget.Release(destinations_bytes);
+      }
+      const auto less = [&](std::size_t first, std::size_t second) { budget.Step(); return first < second; };
+      std::sort(members.begin(), members.end(), less);
+      budget.Step(members.size());
+      credited = std::unique(members.begin(), members.end()) - members.begin();
+    }
+    budget.Release(budget.ActiveBytes() - retained);
+    return credited == pending;
+  }
   std::span<const ConstructionDependencies::Arm> CoveredArms(const SelectionRegion& region) const {
     budget.Step(); const auto& group = groups[group_for_branch[region.branch.value]];
     if (!group.covered) return {};
@@ -407,6 +487,10 @@ ConstructionDependencies::ConstructionDependencies(const ValueProgram& graph, co
 ConstructionDependencies::~ConstructionDependencies() { impl_.reset(); budget_.Release(bytes_); }
 bool ConstructionDependencies::Ready(const SelectionRegion& region) const { return impl_->Ready(region); }
 bool ConstructionDependencies::Ready(const Arm& arm) const { return impl_->Ready(arm); }
+bool ConstructionDependencies::ReadyAfterArmTrial(const Arm& arm,
+    std::span<const SelectionRegion* const> selections) const {
+  return impl_->ReadyAfterArmTrial(arm, selections);
+}
 std::span<const ConstructionDependencies::Arm> ConstructionDependencies::CoveredArms(const SelectionRegion& region) const {
   return impl_->CoveredArms(region);
 }
