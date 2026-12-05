@@ -697,24 +697,35 @@ View Derive(const ValueProgram& g, const ControlFailure& seed,
   q.Size(v.nodes, n + port_count);
   q.Size(v.arcs, g.edges.size() + continuation_count);
   const ControlGraphView normal(g);
+  q.Size(v.loops.owners, n + port_count);
+  v.loops.loops = std::move(forest.loops);
   for (std::uint32_t b = 0; b < n; ++b) {
     q.Work();
     v.nodes[b] = normal.Node({b});
+    auto scope = forest.owners[b];
+    if (const auto owner = v.proof.blocks[b]; owner && !owner->clause) {
+      const auto entry = v.proof.regions[owner->region].entry;
+      if (b != entry.value) {
+        // Dispatch executes inside the switch entry's lexical loop. A miss
+        // leading only to a throw or return need not reach a natural backedge.
+        // Cutting its case edge must not expose the dispatch port as a loop exit.
+        Require(!scope || v.loops.loops[scope->value].header.value != b);
+        scope = forest.owners[entry.value];
+      }
+    }
+    v.loops.owners[b] = scope;
   }
   for (std::uint32_t e = 0; e < g.edges.size(); ++e) {
     q.Work();
     v.arcs[e] = normal.Arc({e});
   }
-  q.Size(v.loops.owners, n + port_count);
-  v.loops.loops = std::move(forest.loops);
-  std::copy(forest.owners.begin(), forest.owners.end(), v.loops.owners.begin());
   auto continuation = static_cast<std::uint32_t>(g.edges.size());
   for (std::uint32_t p = 0; p < port_count; ++p) {
     q.Work();
     const auto& port = v.proof.ports[p];
     auto& arc = v.arcs[port.edge.value];
     const auto id = n + p;
-    v.loops.owners[id] = forest.owners[arc.source.value];
+    v.loops.owners[id] = v.loops.owners[arc.source.value];
     arc.target = {id};
     if (joins_outer(port)) {
       const auto follow = *v.proof.regions[port.region].follow;
