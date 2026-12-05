@@ -79,9 +79,27 @@
   [字节对照](../../../artifacts/decompile/main-common-config-final-validation/verification.json) ·
   [O0 读取跟踪](../../../artifacts/decompile/main-common-config-o0-copy-evidence/trace.log) ·
   [通用性审计](shape-restrictions-audit.md#数组实参内的条件调用2026-12-06)
-- 顺序上的下一条 `10859595/util.mjs` 拒绝于方法 `10860747` 的 PC 89。
-  位置证据指向 PC 42 的读取及 PC 46 的守卫尚无法作为调用的原实参求值。
-  [定向清单](../../../artifacts/decompile/main-common-config-final-validation/10859595/manifest.json)
+
+## 仓内动态 ABC `d0de4fe4` · 先于可选实参的受守卫读取（2026-12-06）
+
+- `10859595/util.mjs` 完整导出 57,757 字节，通过 Node 语法解析。方法
+  `10860747` 的调用计划曾采纳 PC 42 读取作为第一个实参，随后在 PC 46
+  遇到原 TDZ 守卫时把它判为独立事件。分相调用规划现在借用原有配对证明，
+  在守卫原位置核对异常处理与暂存，再继续处理后续可选链实参。位置表将两处
+  指令映射到同一个实参。没有新增分析图或求解过程。
+  [首个失败点](../../../artifacts/decompile/main-util-call-order-trace/trace.log) ·
+  [完整清单](../../../artifacts/decompile/main-util-guarded-reference-parity/10859595/manifest.json)
+- 实样定向测试在旧版重现拒绝，新版通过 60 组调用行为对照。九项相关 CTest
+  通过。32 份 O0/O2 编译近邻共有 432 份制品逐字节一致，已恢复的
+  `CommonConfigManager.mjs` 六份制品一致。固定 SDK 的近邻可以沿既有路径
+  完整恢复，实际拒绝通过本地原 ABC 做回归。
+  [定向测试](../../../artifacts/decompile/main-util-guarded-reference-tests/ctest.log) ·
+  [制品对照](../../../artifacts/decompile/main-util-guarded-reference-parity/verification.json) ·
+  [通用性审计](shape-restrictions-audit.md#先于可选实参的受守卫读取2026-12-06)
+- `10893510/ImageProcessor.mjs` 原已完整，六份制品逐字节一致。下一条
+  `11020785/ChatView.mjs` 仍拒绝于方法 `11022350` 原 PC 822 的源码流
+  放置校验。
+  [顺序对照](../../../artifacts/decompile/main-util-next-record-check/verification.json)
 
 ## 仓内动态 ABC `d0de4fe4` · 异步迭代步骤的异常暂存（2026-12-06）
 

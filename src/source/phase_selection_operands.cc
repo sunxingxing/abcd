@@ -2991,12 +2991,21 @@ class OperandSelections {
           composed_prefix = true;
           continue;
         }
-        // Module loads, including the paired guard when present, must stay
-        // among the earlier arguments in their original evaluation order.
-        const bool checked = earlier_result == id || checked_root(id) || std::holds_alternative<ValueModuleRead>(op.operation);
+        // Earlier arguments, including guarded reads, keep their original
+        // order before the selected operand.
+        const bool guarded = GuardedInput(plan_, id);
+        const bool checked = guarded || earlier_result == id || checked_root(id) ||
+            std::holds_alternative<ValueModuleRead>(op.operation);
         if (const auto input = earlier(id, checked)) {
           if ((earlier_result && earlier_result != id) || (earlier_argument && earlier_argument != id))
             return Refuse(call, CallRouteGate::kPrefixEvent, id);
+          // The selected call owns one operand. Its read and guard still
+          // occupy two original sites, with catch and staging checked at the
+          // guard before the walk can advance past it.
+          if (guarded) {
+            if (prefix_guard) return Refuse(call, CallRouteGate::kPrefixEvent, id);
+            prefix_guard = GuardedPeer(plan_, id);
+          }
           earlier_result.reset();
           earlier_argument.reset();
           record(id, *input, checked, composed_prefix);

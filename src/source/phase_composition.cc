@@ -2074,7 +2074,12 @@ std::vector<std::uint8_t> VerifyPhaseCompositions(const ValueProgram& graph, con
   }
   for (const auto& pair : plan.guarded_reads) {
     budget.Step();
-    if (plan.operations[pair.read.value].kind == EvaluationKind::kInline) Require(mask[pair.read.value] && mask[pair.guard.value]);
+    const auto owner = CheckedReadPlacement(plan, pair.read);
+    if (owner == CheckedReadOwner::kComposition) Require(mask[pair.read.value] && mask[pair.guard.value]);
+    // VerifyPhaseSelectionOperands replays exact Reference operands and their
+    // guards. A separate composition may cover the pair, but never half of it.
+    if (owner == CheckedReadOwner::kReference)
+      Require(bool(mask[pair.read.value]) == bool(mask[pair.guard.value]));
   }
   const auto saved = VerifyResultSavedEvaluation(graph, plan, budget);
   if (!saved.empty()) for (std::size_t i = 0; i < mask.size(); ++i) {

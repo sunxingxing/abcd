@@ -2,7 +2,7 @@
 #define ABCD_SOURCE_CHECKED_READ_EVENT_H_
 #include "evaluation_plan.h"
 namespace abcd::source {
-enum class CheckedReadOwner { kRoot, kComposition, kLiteral, kPhiInput };
+enum class CheckedReadOwner { kRoot, kReference, kComposition, kLiteral, kPhiInput };
 
 // A pair's source owner is the load's placement. Only the guard is a throwing
 // event. Each embedded placement still needs the enclosing owner's proof.
@@ -14,8 +14,11 @@ inline std::optional<CheckedReadOwner> CheckedReadPlacement(const EvaluationPlan
       placement.temporary == TemporaryReason::kCrossRegionValue) return CheckedReadOwner::kRoot;
   if (!placement.consumer || placement.temporary) return {};
   if (placement.kind == EvaluationKind::kPhiInput) return CheckedReadOwner::kPhiInput;
-  if (placement.kind == EvaluationKind::kInline && !plan.checked_compositions.empty())
-    return CheckedReadOwner::kComposition;
+  if (placement.kind == EvaluationKind::kInline) {
+    if (read.value < plan.phase_references.size() && plan.phase_references[read.value] == placement.consumer)
+      return CheckedReadOwner::kReference;
+    if (!plan.checked_compositions.empty()) return CheckedReadOwner::kComposition;
+  }
   if (placement.kind != EvaluationKind::kNestedLiteral ||
       placement.consumer != NestedLiteralUse(plan, read)) return {};
   if (const auto* arrays = ArrayInitializations(plan);
