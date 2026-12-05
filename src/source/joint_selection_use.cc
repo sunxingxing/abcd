@@ -320,7 +320,11 @@ static std::vector<JointSelectionUse> DeriveJointSelectionUses(const ValueProgra
       const bool kept_root=produced && Kept(BeforeLogicalFusion(graph,plan,produced->op.value));
       const bool phi=std::holds_alternative<PhiDefinition>(graph.values[i].origin);
       const bool joint=(phi || kept_root) && set.keep && !set.base && !set.receiver && set.predicates && !set.invalid;
-      const bool guarded=phi && ((!set.keep && set.base && set.predicates && !set.invalid) || member_reference(set));
+      // An intermediate call result can be the next Reference's base and
+      // receiver. Follow that same source occurrence for operation results
+      // so an earlier guarded selection reaches the enclosing consumer.
+      const bool guarded = (phi && !set.keep && set.base && set.predicates && !set.invalid) ||
+          member_reference(set);
       auto use = eager_save(set) ? set.save : joint ? set.keep : guarded ? set.base :
           !set.other ? set.only : std::nullopt;
       if (!use && produced) {

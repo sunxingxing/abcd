@@ -7,6 +7,8 @@ import {pathToFileURL} from 'node:url';
 const [engine, compiler, buildDirectory] = process.argv.slice(2);
 const root = mkdtempSync(join(buildDirectory, 'abcd-logical-reference-ownership-'));
 const chained = `chain.add('left', state.first?.head ?? '0').add('right', state.table?.[key]?.selected?.code ?? '1')`;
+const guardedBase = 'state.chainHead || state.chainTail';
+const guardedSpine = `(${guardedBase})?.add('guarded first', key).add('second', state.lookupKey) || 'fallback'`;
 const selectedCode = 'state.table?.entry?.selected?.code';
 const modeModule = `export default { kind: 'head', code: 'ok' };`;
 const variants = {
@@ -29,6 +31,10 @@ const variants = {
       chain.add('inner', left ?? 0, key, right ?? 0, select('inner')), key);`,
   chained: `return target.emit(${chained});`,
   chainedField: `return {output: target.emit(${chained}), handler: () => state};`,
+  guardedMemberSpine: `return target.emit(${guardedSpine}, key);`,
+  guardedComputedSpine: `return target.emit(${guardedSpine.replace('?.add', '?.[state.methodKey]')}, key);`,
+  guardedObservedSpine: `const saved = ${guardedBase}; select(saved);
+    return target.emit(${guardedSpine.replace(`(${guardedBase})`, 'saved')}, key);`,
   chainedThree: `return target.emit(${chained}.add('tail', state.last?.label ?? '2'));`,
   fallback: `return target.emit(state.first?.head, state.table?.[key]?.selected?.code || '0', key);`,
   nullish: `return target.emit(state.first?.head, state.table?.[key]?.selected?.code ?? '0', key);`,
@@ -160,6 +166,12 @@ function observe(send, shape, code, fault) {
       return at('first', shape === 'no first' ? null : first);
     },
     get table() { return at('table', shape === 'no table' ? null : table); },
+    get chainHead() {
+      if (fault === 'replace member') Object.defineProperty(target, 'emit', {value: () => at('replacement emit')});
+      return at('chain head', shape === 'no first' || shape === 'no table' ? null : receivers[0]);
+    },
+    get chainTail() { return at('chain tail', shape === 'no table' ? null : receivers[0]); },
+    get methodKey() { return at('method key', 'add'); },
     get last() { return at('last', {get label() { return at('label', 'last'); }}); },
     get index() { return at('index', index); },
     get dark() { return at('dark', shape === 'all present' || shape === 'no table'); },
@@ -192,8 +204,9 @@ function observe(send, shape, code, fault) {
   const receivers = Array.from({length: 3}, (_, index) => ({
     get add() {
       return at(`add getter ${index}`, function (label, value, ...rest) {
-        events.push(['add', index, this === receivers[index], label, value, ...rest.map(describe)]);
-        return at(`add call ${index}`, receivers[index + 1] ?? label);
+        events.push(['add', index, this === receivers[index], label, describe(value), ...rest.map(describe)]);
+        const next = label === 'guarded first' && shape === 'no selected' ? null : receivers[index + 1] ?? label;
+        return at(`add call ${index}`, next);
       });
     },
     [Symbol.toPrimitive]() { return at('saved conversion', `receiver ${index}`); },
@@ -1274,6 +1287,15 @@ try {
     writeFileSync(original, source);
     if (imported) writeFileSync(join(root, 'modes.mjs'), modeModule);
     const expected = (await import(pathToFileURL(original))).send;
+    if (name === 'guardedMemberSpine') {
+      const load = async text => (await import('data:text/javascript,' + encodeURIComponent(text))).send;
+      const lateLookup = await load(source.replace(body, `const value = ${guardedSpine}; return target.emit(value, key);`));
+      const extraGuard = await load(source.replace(".add('second'", "?.add('second'"));
+      assert.notDeepEqual(observe(lateLookup, 'all present', 'ok', 'replace member'),
+        observe(expected, 'all present', 'ok', 'replace member'));
+      assert.notDeepEqual(observe(extraGuard, 'no selected', 'ok', null),
+        observe(expected, 'no selected', 'ok', null));
+    }
     const input = join(root, name + '.js');
     writeFileSync(input, source);
     for (const optimization of [0, 2]) {
@@ -1292,6 +1314,8 @@ try {
         [null, 'lookup key', 'active', 'add getter 0', 'add call 0', 'select', 'enabled', 'emit', 'saved conversion', 'replace', 'call'] :
         name === 'retainedArm' ? [null, 'enabled', 'image', 'indexOf getter', 'indexOf',
         'split getter', 'split', 'split item', 'image conversion', 'prefix', 'last', 'label'] :
+        name.startsWith('guarded') ? [null, 'emit', 'chain head', 'chain tail', 'method key',
+          'add getter 0', 'add call 0', 'add getter 1', 'add call 1', 'lookup key', 'replace member', 'call'] :
         name.startsWith('computedOptional') ? [null, 'emit', 'table', 'entry', 'selected', 'lookup key',
         'key', 'replace member', 'computed entry', 'computed present', 'select', 'call'] :
         name.startsWith('predicatePrefix') ? [null, 'emit', 'enabled', 'index', 'lookup getter', 'lookup key',
