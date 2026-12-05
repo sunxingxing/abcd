@@ -247,7 +247,7 @@ class Composition {
   // root child is absorbed when it fits, otherwise it keeps its snapshot.
   // Returns whether the node has a proved span (kVerify throws instead).
   bool Compose(OpId consumer, Mode mode, std::span<std::optional<WorkBlockId>> argument_joins = {},
-      bool direct_reference_root = false) {
+      bool replay_complete_tree = false) {
     budget_.Step();
     const auto& op = graph_.ops[consumer.value];
     const bool may_throw = EvaluationMayThrow(graph_, plan_, consumer);
@@ -398,7 +398,7 @@ class Composition {
         }
       }
       if ((!MemberUpdateAt(plan_,producer) && !LiteralAtom(producer) && excluded_[producer.value]) ||
-          Owned(producer, use, direct_reference_root ? std::optional{consumer} : std::nullopt) ||
+          Owned(producer, use, replay_complete_tree ? std::optional{consumer} : std::nullopt) ||
           !valid_[producer.value] ||
           (!MemberUpdateAt(plan_,producer) && !LiteralAtom(producer) && !Transport(producer) &&
            !Fusable(producer, consumer, use))) {
@@ -699,11 +699,11 @@ class Composition {
       Require(!valid_[link.producer->value] && stack_.size() < stack_.capacity());
       stack_.push_back({*link.producer});
     }
+    const bool replay_complete_tree = reference == ReferenceProof::kComplete &&
+        transitive_ && !checked_mode_ && !prefix_end;
     for (const auto node : nodes_) {
-      const bool direct_reference = node == root && reference == ReferenceProof::kComplete &&
-          transitive_ && !checked_mode_ && !prefix_end;
       Compose(node, Mode::kVerify, node == root ? argument_joins :
-          std::span<std::optional<WorkBlockId>>{}, direct_reference);
+          std::span<std::optional<WorkBlockId>>{}, replay_complete_tree);
     }
     prefix_root_.reset();
     if (reference == ReferenceProof::kArgumentSuffix) {
@@ -1062,7 +1062,7 @@ class Composition {
   // replay a sealed Reference at that exact use, subject to the same ordered
   // event and catch checks as any other operand. Prefix roots still execute
   // under the selection that owns them.
-  bool Owned(OpId producer, std::optional<UseId> input = {}, std::optional<OpId> direct_reference = {}) const {
+  bool Owned(OpId producer, std::optional<UseId> input = {}, std::optional<OpId> local_reference = {}) const {
     if (producer.value < plan_.phase_prefixes.size() && plan_.phase_prefixes[producer.value]) return true;
     if (producer.value >= plan_.phase_references.size() || !plan_.phase_references[producer.value]) return false;
     if (plan_.phase_references[producer.value] != input) return true;
@@ -1080,16 +1080,16 @@ class Composition {
     // same use preserves one evaluation and its original event boundaries.
     const auto* literal = LiteralAtom(producer);
     if (literal && literal->input == input) return false;
-    // Selection publication can seal the callee and earlier arguments after
-    // the ordinary call was composed. Replay its exact sealed input only
-    // at the complete call, leaving nested References and cuts independent.
-    if (!direct_reference || !input) return true;
-    const auto property = MemberProperty(graph_, plan_, *direct_reference);
-    if (!property || !MemberReferenceInline(graph_, plan_, *direct_reference, *property)) return true;
-    if (graph_.ops[direct_reference->value].first_use == input) return *property != producer;
+    // Selection publication can seal inputs after a call was composed.
+    // A complete replay visits each nested call at its own occurrences.
+    // Borrow only this call's exact sealed inputs and recheck their interval.
+    if (!local_reference || !input) return true;
+    const auto property = MemberProperty(graph_, plan_, *local_reference);
+    if (!property || !MemberReferenceInline(graph_, plan_, *local_reference, *property)) return true;
+    if (graph_.ops[local_reference->value].first_use == input) return *property != producer;
     const auto& occurrence = graph_.uses[input->value];
     const auto* call = std::get_if<OpId>(&occurrence.owner);
-    return !call || *call != *direct_reference || occurrence.role != OperandRole::kArgument;
+    return !call || *call != *local_reference || occurrence.role != OperandRole::kArgument;
   }
   bool Transport(OpId producer) const {
     return producer.value < plan_.phase_transports.size() && plan_.phase_transports[producer.value];
