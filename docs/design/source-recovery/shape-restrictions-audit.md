@@ -1,5 +1,32 @@
 # 按用户要求进行的恢复条件审计
 
+## 多个关闭处理器的词法绑定（2026-12-06）
+
+1. **是否共因。** 一个方法内的多个 catch 可各自收到普通异常帧和
+   关闭迭代器后的帧。只为一个处理器选代表时，另一个处理器仍能让
+   声明绑定求解拒绝。样本有两处读取词法槽的处理器。API 18 O0/O2
+   编译的两个独立循环也从同一阶段报告合流失败并省略方法。
+   [真实帧事实](../../../artifacts/decompile/main-d16-shop-cart-frame-choices/trace.log) ·
+   [夹具基线](../../../artifacts/decompile/main-d16-shop-cart-baseline-tests/terminal_close_frame.log)
+2. **还会在哪里发生。** 不同迭代器、同一迭代器的多个关闭点和
+   清理后再次进入循环均可能保留不同帧。真实样本含同一处理器多个
+   关闭来源，夹具覆盖两个独立处理器、作用域内闭包与正常抛错。
+   关闭失败后重复弹栈、重新捕获或写入的路径仍需运行时帧证明。
+   [编译夹具](../../../tests/integration/terminal_close_frame.mjs) ·
+   [循环重入观察](../../../artifacts/decompile/main-d16-shop-cart-publish-trace/trace.log)
+3. **什么可以复用。** 附加来边必须来自已验证的关闭区域，具有原始
+   边身份且进入拥有自身帧 Phi 的处理器。代表绑定仍验证整个方法的
+   可达性。追加来边不继承单处理器的终止证明，输出仍要经过独立选择
+   检查。编译夹具保留超出模块词法链的反例及其确切访问位置。
+   [候选清单与测试](../../../artifacts/decompile/main-d16-shop-cart-tests/ctest.log) ·
+   [真实记录制品](../../../artifacts/decompile/main-d16-shop-cart-final/parity.json)
+4. **是否统一。** [关闭完成分析](../../../src/source/close_completion.cc)
+   复用同一份区域、异常边和端口结果，至多按来边排序一次。只有单一
+   代表绑定因合流失败时，[分相读取](../../../src/source/phased_method.cc)
+   才用合并后的边再求解一次。没有重建拓扑或再次求解关闭协议。
+   [发表时的独立帧选择](../../../src/source/close_frame_selection.cc) 保留原始
+   异常边，仍负责证明每个实际读取所选的绑定。
+
 ## 枚举键在循环体内的比较（2026-12-06）
 
 1. **是否共因。** `parseObject` 的枚举终止分支和循环体内的空值

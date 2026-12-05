@@ -159,6 +159,9 @@ struct CloseFrameArrivals {
   // Qualified by the original close-failure edges and their frame at entry.
   // The caller must still prove that invocation entry is the module GlobalEnv.
   bool terminal_scope_exit = false;
+  // Other conflicting handlers can consume the same checked close outcomes.
+  // These arrivals alone do not certify terminal scope exit.
+  std::vector<FrameCloseArrival> other_arrivals;
 };
 // Built and independently checked against the same frozen original inputs.
 // Port projection borrows the summary; the matched port certificate keeps

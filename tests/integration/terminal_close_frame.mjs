@@ -23,6 +23,19 @@ const observedClosure = isAsync => `let tag = 'initial';
   export ${isAsync ? 'async ' : ''}function test(left, right, observe) {
     try { ${body} } catch (error) { observe(tag, error); }
   }`;
+const caughtLoop = (items, result) => `for (const row of ${items}) {
+  try {
+    const other = right.find(value => value.id === row.id);
+    if (!other) return ${result};
+  } catch (error) { observe(error, row); }
+}`;
+const independentHandlers = `export class Subject {
+  test(left, second, right, observe) {
+    ${caughtLoop('left', 1)}
+    ${caughtLoop('second', 2)}
+    return 0;
+  }
+}`;
 
 function exportRecord(name, text, api, level) {
   const input = join(directory, name + '.js');
@@ -78,8 +91,43 @@ async function trace(invoke, mode, mismatch) {
   }
 }
 
+function traceIndependentHandlers(Subject, modes) {
+  const events = [];
+  const sentinel = {};
+  const items = modes.map((_, id) => ({
+    [Symbol.iterator]() {
+      let started = false;
+      return {
+        next() {
+          events.push(['next', id]);
+          if (started) return {done: true};
+          started = true;
+          return {done: false, value: {id}};
+        },
+        return() {
+          events.push(['close', id]);
+          return {};
+        },
+      };
+    },
+  }));
+  const right = {find(matches) {
+    const id = modes.findIndex((_, id) => matches({id}));
+    assert.notEqual(id, -1);
+    events.push(['find', id]);
+    if (modes[id] === 'throw') throw sentinel;
+    return modes[id] === 'miss' ? undefined : {id};
+  }};
+  const result = new Subject().test(...items, right, (error, row) => {
+    assert.equal(error, sentinel);
+    events.push(['caught', row.id]);
+  });
+  return {result, events};
+}
+
 let comparisons = 0;
 let closureComparisons = 0;
+let handlerComparisons = 0;
 try {
   const original = (await load(source)).Subject;
   for (const api of [18, 24]) for (const level of [0, 2]) {
@@ -123,8 +171,30 @@ try {
       }
     }
   }
+  const independent = (await load(independentHandlers)).Subject;
+  for (const level of [0, 2]) {
+    const name = 'independent-handlers';
+    const {out, record} = exportRecord(name, independentHandlers, 18, level);
+    assert.equal(record.source_complete, false);
+    assert.ok(record.incomplete_source && !record.source && !record.source_omitted_members);
+    const [conditional, ...extra] = record.source_conditional_bindings ?? [];
+    assert.ok(conditional && !extra.length);
+    assert.ok(conditional.frame_entry_access_pc > conditional.pc);
+    assert.ok(conditional.frame_close_arrivals.filter(row => row.kind === 'close_failure').length >= 4);
+    const content = readFileSync(join(out, record.incomplete_source), 'utf8');
+    assert.match(content, /INCOMPLETE: lexical binding after caught iterator close/);
+    assert.match(content, /accesses the module entry environment/);
+    const recovered = (await load(content)).Subject;
+    for (const a of ['match', 'miss', 'throw']) for (const b of ['match', 'miss', 'throw']) {
+      const modes = [a, b];
+      assert.deepEqual(traceIndependentHandlers(recovered, modes), traceIndependentHandlers(independent, modes),
+        `${name} O${level} ${modes}`);
+      ++handlerComparisons;
+    }
+  }
   console.log(`${comparisons} terminal-close and ${closureComparisons} checked closure-path comparisons, ` +
-    'four class observer counterexamples and eight conditional closure outputs');
+    `${handlerComparisons} independent-handler comparisons, four class observer counterexamples ` +
+    'and eight conditional closure outputs');
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }

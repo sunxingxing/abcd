@@ -226,8 +226,21 @@ class Proof {
     }
     if (arrivals.empty()) return;
     std::sort(arrivals.begin(), arrivals.end(), [&](auto a, auto b) { q_.Step(); return a.edge < b.edge; });
+    std::pmr::vector<Arrival> other(&q_.memory);
     const auto classify = [&](CompletionEdge edge, FrameCloseArrivalKind kind) {
       q_.Step();
+      const auto& source = in_.flow.nodes[edge.source.value];
+      const auto& arc = source.successors[edge.successor];
+      if (arc.target != query.join) {
+        if (arc.kind != ExceptionArcKind::kException || !query.frames.After(edge.source) ||
+            in_.flow.nodes[arc.target.value].phase != ExceptionPhase::kCatch) return true;
+        const auto frame = query.frames.Before(arc.target);
+        if (!frame) return true;
+        const auto* phi = std::get_if<EnvironmentFramePhi>(&query.frames.Definition(*frame));
+        if (phi && phi->phase == arc.target && query.frames.Inputs(*frame).size() > 1)
+          other.push_back({edge, kind});
+        return true;
+      }
       const auto found = std::lower_bound(arrivals.begin(), arrivals.end(), edge,
           [&](const auto& a, auto b) { q_.Step(); return a.edge < b; });
       if (found == arrivals.end() || found->edge != edge) return true;
@@ -259,11 +272,25 @@ class Proof {
     const auto count = std::ranges::count_if(arrivals, [&](const auto& arrival) { q_.Step(); return arrival.kind.has_value(); });
     auto& result = query.arrivals;
     q_.Reserve(result, count);
-    for (const auto& arrival : arrivals) {
+    const auto append = [&](auto& target, const auto& arrival) {
       q_.Step();
-      if (!arrival.kind) continue;
+      if (!arrival.kind) return;
       const auto& site = in_.flow.instructions[in_.flow.nodes[arrival.edge.source.value].instruction.value];
-      result.push_back({site.origin.value_or(site.pc), *arrival.kind, arrival.edge.source, arrival.edge.successor});
+      target.push_back({site.origin.value_or(site.pc), *arrival.kind, arrival.edge.source, arrival.edge.successor});
+    };
+    for (const auto& arrival : arrivals) append(result, arrival);
+    // Keep the primary result even if another handler has conflicting roles.
+    std::sort(other.begin(), other.end(), [&](auto a, auto b) { q_.Step(); return a.edge < b.edge; });
+    const auto distinct = std::unique(other.begin(), other.end(), [&](auto a, auto b) {
+      q_.Step(); return a.edge == b.edge && a.kind == b.kind;
+    });
+    other.erase(distinct, other.end());
+    const auto conflict = std::adjacent_find(other.begin(), other.end(), [&](auto a, auto b) {
+      q_.Step(); return a.edge == b.edge;
+    });
+    if (conflict == other.end()) {
+      q_.Reserve(query.other_arrivals, other.size());
+      for (const auto& arrival : other) append(query.other_arrivals, arrival);
     }
     if (!inputs) return;
     std::pmr::vector<CompletionEntry> entries(&q_.memory);
