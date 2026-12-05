@@ -108,13 +108,8 @@ std::vector<Observations> Census(const ValueProgram& graph, const EvaluationPlan
           use.role == OperandRole::kPhiInput && use.incoming && std::holds_alternative<EdgeId>(*use.incoming)
               ? ObservationKind::kConsumer : ObservationKind::kOther};
       const auto& op = graph.ops[owner->value]; const auto shape = DescribeEvaluation(op.operation);
-      bool declaration = false;
-      if (std::holds_alternative<ValueLexicalStore>(op.operation)) {
-        const auto cell = plan.cells && owner->value < plan.cells->cells.operations.size()
-            ? plan.cells->cells.operations[owner->value] : std::nullopt;
-        declaration = !cell || (cell->value < plan.cells->deferred.size() &&
-            plan.cells->deferred[cell->value] == *owner);
-      }
+      const bool declaration = std::holds_alternative<ValueLexicalStore>(op.operation) &&
+          !IsLexicalAssignment(plan, *owner);
       const bool stored = !declaration && shape && shape->assignment_result == use.role && !op.result &&
           use.purpose == ReadPurpose::kOperand;
       const bool copy = plan.flow == EvaluationFlow::kPhased &&
@@ -175,6 +170,12 @@ std::vector<Observations> Census(const ValueProgram& graph, const EvaluationPlan
   budget.Release(budget.ActiveBytes() - retained - (order ? order->allocated_bytes : 0));
   return counts;
 }
+}
+bool IsLexicalAssignment(const EvaluationPlan& plan, analysis::OpId operation) {
+  if (!plan.cells || operation.value >= plan.cells->cells.operations.size()) return false;
+  const auto cell = plan.cells->cells.operations[operation.value];
+  const auto& deferred = plan.cells->deferred;
+  return cell && (cell->value >= deferred.size() || deferred[cell->value] != operation);
 }
 std::optional<analysis::OpId> AssignmentProducer(const EvaluationPlan& plan, analysis::UseId use) {
   if(use.value<MemberUpdates(plan).results.size() && MemberUpdates(plan).results[use.value])return MemberUpdates(plan).results[use.value];

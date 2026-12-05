@@ -17,6 +17,22 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d0de4fe4` · 条件实参中的闭包写入（2026-12-06）
+
+- `5505342/echarts.esm.cjs` 方法 `5678174` 的 PC 96 调用先读取
+  `set`，第二个实参的备用路径在 PC 49 写入闭包变量，再调用工厂。
+  现在选区以现有单臂覆盖证明接纳普通赋值表达式，并把其中的原始
+  写入和调用留在原分支。声明所需的首次存储由原词法规则校验。
+  [基线](../../../artifacts/decompile/main-echarts-linear-set-final/record/manifest.json) ·
+  [首个拒绝点](../../../artifacts/decompile/main-echarts-cond-lexical-trace/trace.log)
+- 560 组 O0/O2 行为对照通过，另有四个编译对照的 48 份制品逐字节一致。
+  真实记录直接导出触发 1 GB 进程上限。使用现有输入释放机制的诊断
+  构建验证该方法通过，继续到方法 `5574470` 的求值顺序拒绝。
+  [行为对照](../../../artifacts/decompile/main-echarts-conditional-arm-behavior/candidate.log) ·
+  [资源拒绝](../../../artifacts/decompile/main-echarts-conditional-arm-real/export.log) ·
+  [诊断构建](../../../artifacts/decompile/main-echarts-conditional-input-retirement/record/manifest.json) ·
+  [通用性审计](shape-restrictions-audit.md#条件实参中的闭包写入2026-12-06)
+
 ## 仓内动态 ABC `d0de4fe4` · 成员调用实参中的写入和存值（2026-12-06）
 
 - `5505342/echarts.esm.cjs` 方法 `5654568` 在 PC 4 读取成员函数，
