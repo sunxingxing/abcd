@@ -1,5 +1,25 @@
 # 按用户要求进行的恢复条件审计
 
+## 实参前缀的快照归属（2026-12-06）
+
+1. **是否共因。** 前缀保存了 PC 79 的数值转换，独立的首次读值
+   优化仍从普通根提出快照，重写后与实参前缀归属冲突。命名和计算
+   属性后缀自增在 O0/O2 都复现此顺序拒绝。
+   [拒绝点](../../../artifacts/decompile/main-echarts-5574470-evaluation-trace/trace.log) ·
+   [编译基线](../../../artifacts/decompile/main-echarts-snapshot-ownership-fixtures/results.log)
+2. **还会在哪里发生。** 原始值被前缀和后续实参共同使用时，首次
+   读取的快照和单次使用的重安排依赖同一归属。夹具覆盖条件臂、
+   调用后观察、相邻实参、前置自增和先独立保存的近邻。
+   [行为夹具](../../../tests/integration/argument_snapshot_owner.mjs)
+3. **什么可以复用。** `ArgumentPrefixes` 已拥有实际求值根，
+   树流会核对对应的存值和后续读取。原始计算键的两次转换、一次
+   数值转换和同一成员调用的接收者仍须精确匹配。夹具用两次返回
+   不同键、Proxy 拒绝写入及可抛数值转换检查这些区别。
+   [行为对照](../../../artifacts/decompile/main-echarts-snapshot-ownership-proof/candidate.log)
+4. **是否统一。** 快照提议、重安排与独立检查共用原有的前缀归属
+   查询；没有为数值转换添加专门的匹配规则或建立新图。
+   [快照计划](../../../src/source/predicate_snapshots.cc)
+
 ## CommonJS 已验证的子树输入释放（2026-12-06）
 
 1. **是否共因。** CommonJS 的完整家族在提交成员树后仍保留所有原始

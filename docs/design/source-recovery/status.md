@@ -17,6 +17,20 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d0de4fe4` · 实参前缀的快照归属（2026-12-06）
+
+- `5505342/echarts.esm.cjs` 方法 `5574470` 的 PC 79 数值转换
+  已由成员调用实参前缀保存，随后首次读取又把它标成读点快照，导致
+  顺序复验发现两个拥有者。快照规划现在沿用实参前缀登记的定义。
+  [拒绝点](../../../artifacts/decompile/main-echarts-5574470-evaluation-trace/trace.log)
+- 1,232 组 O0/O2 行为对照通过，覆盖后缀自增、动态键、BigInt、
+  数值转换异常、拒绝写入与两侧实参顺序。前置自增和独立语句的
+  48 份对照制品逐字节一致。真实记录的 7,015 个方法已通过家族树构建，
+  导出随后在打印阶段触发进程内存上限。
+  [行为证据](../../../artifacts/decompile/main-echarts-snapshot-ownership-proof/candidate.log) ·
+  [构建阶段](../../../artifacts/decompile/main-echarts-post-snapshot-memory-trace/trace.log) ·
+  [通用性审计](shape-restrictions-audit.md#实参前缀的快照归属2026-12-06)
+
 ## CommonJS · 已验证的子树输入释放（2026-12-06）
 
 - `5505342/echarts.esm.cjs` 读入 7,015 个方法后，旧 CommonJS

@@ -486,7 +486,10 @@ std::vector<Candidate> Candidates(const ValueProgram& graph,
     if (plan.operations[owner->value].kind == EvaluationKind::kAlias) { evidence.reason = Reason::kAliasOwner; continue; }
     if (DischargedInitializationGuard(graph, plan, *owner)) { evidence.reason = Reason::kInitializedGuard; continue; }
     const auto placement = BeforeLogicalFusion(graph, plan, source->op.value);
-    if ((!retained.empty() && retained[source->op.value]) ||
+    // An argument prefix already specifies where its snapshot is saved.
+    // The first scalar read can use that binding without taking ownership.
+    if (plan.argument_prefixes.Owns(source->op) ||
+        (!retained.empty() && retained[source->op.value]) ||
         placement.kind != EvaluationKind::kRoot || placement.temporary != TemporaryReason::kMultipleUses) {
       evidence.reason = Reason::kProducerPlacement; continue;
     }
@@ -524,7 +527,8 @@ bool Reownable(const ValueProgram& graph, const EvaluationPlan& plan, OpId produ
   // original root; anything else re-owned or retained there is refused.
   const auto placement = BeforeLogicalFusion(graph, plan, producer.value);
   const auto actual = plan.operations[producer.value].kind;
-  if (placement.kind != EvaluationKind::kRoot || placement.temporary != TemporaryReason::kEffectSnapshot ||
+  if (plan.argument_prefixes.Owns(producer) ||
+      placement.kind != EvaluationKind::kRoot || placement.temporary != TemporaryReason::kEffectSnapshot ||
       (actual != EvaluationKind::kRoot && !Reowned(plan, producer)) ||
       (!retained.empty() && retained[producer.value]))
     return false;
