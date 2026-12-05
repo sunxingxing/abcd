@@ -745,9 +745,10 @@ void VerifyLiteralFieldForests(const ValueProgram& graph,
 }
 
 bool NormalExpressionRoot(const ValueOp& op, const OpEvaluation& placement) {
+  if (op.life != ValueLife::kLive || !op.result || placement.kind != EvaluationKind::kRoot ||
+      placement.consumer) return false;
   const auto shape = DescribeEvaluation(op.operation);
-  return op.life == ValueLife::kLive && op.result && placement.kind == EvaluationKind::kRoot &&
-      !placement.consumer && shape && shape->expression &&
+  return shape && shape->expression &&
       shape->control == ControlEvaluation::kNone && shape->source != SourceEvaluation::kUnsupported;
 }
 bool NormalDiscardedExpression(const ValueOp& op, const OpEvaluation& placement) {
@@ -763,6 +764,9 @@ bool DiscardedArgumentEffect(const ValueOp& op, const OpEvaluation& placement) {
   if (const auto* write = std::get_if<ValuePropertyWrite>(&op.operation))
     return write->lookup == PropertyLookup::kObject;
   return false;
+}
+bool LinearArgumentEffect(const ValueOp& op, const OpEvaluation& placement) {
+  return op.result ? NormalExpressionRoot(op, placement) : DiscardedArgumentEffect(op, placement);
 }
 bool NormalLiteralPrefixField(const ValueOp& op) {
   // Computed property coercion and inferred function naming have their own

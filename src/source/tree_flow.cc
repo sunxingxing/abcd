@@ -618,6 +618,7 @@ class FlowCheck {
     }
     Arrays();
     Objects();
+    ArgumentSnapshots();
     ExpressionScopes();
     NumericUpdates();
     PrivateBindingUses(TemporaryReason::kEnvironmentCarry, carry_pending_uses_);
@@ -3263,6 +3264,40 @@ class FlowCheck {
       return std::nullopt;
     Require(!written_[read->symbol.value], Error::kSnapshot);
     return read->symbol;
+  }
+  void ArgumentSnapshots() {
+    const auto& prefixes = evaluation_.argument_prefixes;
+    for (const auto root : prefixes.roots) {
+      budget_.Step();
+      const auto use = *prefixes.owners[root.value];
+      const auto roots = prefixes.For(use);
+      if (roots.front() != root) continue;
+      if (std::ranges::none_of(roots, [&](analysis::OpId prefix) {
+        budget_.Step(); return evaluation_.operations[prefix.value].temporary.has_value();
+      })) continue;
+      const auto owner = std::get<analysis::OpId>(graph_.uses[use.value].owner);
+      Require(flow_.expressions[owner.value].has_value(), Error::kPlacement);
+      const auto& invocation = tree_.expressions[flow_.expressions[owner.value]->value].expression;
+      const auto* call = std::get_if<CallExpr>(&invocation);
+      const auto* hosted = std::get_if<HostReceiverCallExpr>(&invocation);
+      Require(call || hosted, Error::kPlacement);
+      const auto arguments = call ? call->arguments : hosted->arguments;
+      const auto& operation = graph_.ops[owner.value];
+      const auto ordinal = use.value - operation.first_use.value;
+      Require(arguments.first <= tree_.arguments.size() &&
+          arguments.count <= tree_.arguments.size() - arguments.first &&
+          arguments.count <= operation.use_count && ordinal < operation.use_count &&
+          ordinal >= operation.use_count - arguments.count, Error::kPlacement);
+      auto at = tree_.arguments[arguments.first + ordinal - (operation.use_count - arguments.count)];
+      for (const auto prefix : roots) {
+        budget_.Step();
+        const auto& node = tree_.expressions[at.value];
+        const auto* sequence = std::get_if<SequenceExpr>(&node.expression);
+        Require(sequence && node.origin.value == operation.origin.value, Error::kPlacement);
+        RootExpression(prefix, sequence->left);
+        at = sequence->right;
+      }
+    }
   }
   void RootExpression(analysis::OpId id, ExprId expression) {
     expression = StageValue(expression);

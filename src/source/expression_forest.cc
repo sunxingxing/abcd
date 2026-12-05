@@ -1274,16 +1274,7 @@ class ForestBuilder {
       for (std::size_t p = range.count; p; --p) {
         Step();
         const auto root = evaluation_.literal_fields.prefixes[range.first + p - 1];
-        Require(forest_.operations[root.value].has_value(), Error::kOwnership);
-        auto prefix = *forest_.operations[root.value];
-        const auto& operation = graph_.ops[root.value];
-        if (evaluation_.operations[root.value].temporary) {
-          Require(operation.result.has_value(), Error::kBinding);
-          const auto* symbol = std::get_if<SymbolId>(&forest_.bindings.values[operation.result->value]);
-          Require(symbol, Error::kBinding);
-          prefix = Add(AssignmentExpr{SymbolTarget{*symbol}, prefix}, {operation.origin.value});
-        }
-        value = Add(SequenceExpr{prefix, value}, field_origin);
+        value = Add(SequenceExpr{PrefixExpression(root), value}, field_origin);
       }
     }
     Require(forest_.properties.size() < forest_.properties.capacity(), Error::kResourceLimit);
@@ -1482,9 +1473,8 @@ class ForestBuilder {
       auto value = Use(use, origin);
       const auto prefixes = evaluation_.argument_prefixes.For(use);
       for (auto it = prefixes.rbegin(); it != prefixes.rend(); ++it) {
-        Step(); const auto prefix = forest_.operations[it->value];
-        Require(prefix.has_value(), Error::kOwnership);
-        value = Add(SequenceExpr{*prefix, value}, origin);
+        Step();
+        value = Add(SequenceExpr{PrefixExpression(*it), value}, origin);
       }
       forest_.arguments.push_back(value);
     }
@@ -1492,6 +1482,19 @@ class ForestBuilder {
       return Add(ConstructExpr{callee, arguments}, origin);
     if (receiver) return Add(HostReceiverCallExpr{callee, *receiver, arguments}, origin);
     return Add(CallExpr{callee, arguments, reference}, origin);
+  }
+  ExprId PrefixExpression(analysis::OpId root) {
+    const auto expression = forest_.operations[root.value];
+    Require(expression.has_value(), Error::kOwnership);
+    if (!evaluation_.operations[root.value].temporary) return *expression;
+    const auto& operation = graph_.ops[root.value];
+    Require(operation.result.has_value(), Error::kBinding);
+    const auto& binding = forest_.bindings.values[operation.result->value];
+    if (std::holds_alternative<NativeReceiverBinding>(binding)) return *expression;
+    const auto* symbol = std::get_if<SymbolId>(&binding);
+    Require(symbol, Error::kBinding);
+    if (IsInvocationBinding(forest_.bindings.symbols[symbol->value])) return *expression;
+    return Add(AssignmentExpr{SymbolTarget{*symbol}, *expression}, {operation.origin.value});
   }
   void Step(std::uint64_t count = 1) {
     Require(count <= work_, Error::kWorkLimit);
