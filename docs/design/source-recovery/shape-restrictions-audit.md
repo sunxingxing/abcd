@@ -1,5 +1,25 @@
 # 按用户要求进行的恢复条件审计
 
+## 异步迭代步骤的异常暂存（2026-12-06）
+
+1. **是否共因。** 真实方法与 SDK O0 空循环都在异常保存组中检查隐式 await
+   的值。原检查把组的获取操作当成消费点，获取发生在值的成功恢复之前。
+   [实样跟踪](../../../artifacts/decompile/main-index-refresh-availability-trace/trace.log) ·
+   [旧版夹具](../../../artifacts/decompile/main-index-refresh-native-await-fixtures/baseline-test.log)
+2. **还会在哪里发生。** 任何在分相迭代步骤中共享异常状态的原生异步循环
+   都可能触发。更新 catch 状态的回边保留它自身的保存点，循环体的显式
+   await 继续使用原有表达式消费点。空循环 O2 仍有上游 await 区域识别缺口。
+   [变体对照](../../../artifacts/decompile/main-index-refresh-native-await-fixtures/parity.json)
+3. **什么可以复用。** 保存组的根必须是同一原生迭代器的获取，待检查的 await
+   和值由该迭代器的已验证步骤给出。源流继续复核成功恢复、拒绝、异常
+   暂存和接收者。对照覆盖 then getter、拒绝、结果对象属性访问及回边更新。
+   [行为测试](../../../tests/integration/for_of_native_snapshot.mjs)
+4. **是否统一。** 消费点来自原有原生迭代身份和次序证明，异常发射沿用已有
+   支配关系及快照比对。这个分支只核对已验证的隐式步骤，真实记录的后续树
+   恢复所有权另行复核。
+   [异常发射](../../../src/source/exception_copy_emission.cc) ·
+   [迭代身份](../../../src/source/for_of_identity.cc)
+
 ## Switch 分支内的可选成员调用（2026-12-06）
 
 1. **是否共因。** 真实方法和 SDK O0/O2 样本的空值与调用路径均有共同的
