@@ -35,7 +35,8 @@
 2. **还会在哪里发生。** 多层同步关闭间传递分支返回值时可以出现同样的
    差异。SDK 的双层、三层、`catch` 和 `finally` 近邻在旧版已完整，
    其中 `catch` 和 `finally` 的 O0/O2 制品在候选中逐字节一致。当前
-   只有真实样本复现原合流交接，尚无异步的等价失败夹具。
+   两条真实记录 `2788091` 和 `2789193` 复现原合流交接，尚无异步的
+   等价失败夹具。两条记录均通过独立端口复验。
    [编译近邻](../../../artifacts/decompile/main-payment-return-nearby) ·
    [制品对照](../../../artifacts/decompile/main-payment-return-acceptance/verification.json)
 3. **什么可以复用。** 相同类型的 Return、相同目的地、原来边保留的值、
