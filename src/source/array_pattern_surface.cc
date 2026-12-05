@@ -182,6 +182,7 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
       bool strict_rest = false;
       bool member_targets = false;
       bool private_initialization = true;
+      bool stageable_initialization = true;
       std::uint32_t discard_count = 0;
       std::uint32_t j = next_member(i + 1);
       for (; j < block->child_count; j = next_member(j + 1)) {
@@ -304,14 +305,20 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
             constant_binding |= current->declaration == DeclarationKind::kConst;
             if (current->declaration) {
               const auto use = At(bindings.scope_uses, storage.value);
-              private_initialization &= use.private_temporary && !use.unlocated && use.first == member;
+              const bool private_storage = use.private_temporary && !use.unlocated && use.first == member;
+              private_initialization &= private_storage;
+              const auto& symbol = tree.symbols[storage.value];
+              stageable_initialization &= private_storage ||
+                  (bindings.rest_capture_uses_complete && !use.capture_at_or_before_first_use &&
+                   !use.unlocated && use.first == member && symbol.kind == BindingKind::kLocal &&
+                   symbol.scope == block->scope);
             }
             distinct &= !bound[storage.value].pattern_target;
             bound[storage.value].pattern_target = true;
           } else if (current->member_assignment) {
             member_targets = assigned = true;
           } else if (!rest) ++discard_count;
-          out.targets.push_back({member, current->target, current->declaration.has_value(),
+          out.targets.push_back({member, current->target, current->declaration,
               current->member_assignment, member_step, base, key});
           if (rest) {
             close = member;
@@ -332,16 +339,22 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
       // private storage in the same block only if its first direct use is
       // the original Step. Iterator effects cannot observe that storage.
       const bool mixed = declared && assigned;
+      // The strict collector performs user-observable indexed writes. New
+      // declarations may receive staged results only if all of their reads
+      // and closure creations follow the run, in the same lexical activation.
+      const bool stage_rest = strict_rest && declared && !private_initialization &&
+          stageable_initialization;
       // Ordinary indexed assignment requires the same strict Set operation.
-      if (!close || (declared && !distinct) || (lexical_declarations && mutable_binding && constant_binding) ||
-          ((mixed || strict_rest) && !private_initialization) ||
+      if (!close || (declared && !distinct) ||
+          (lexical_declarations && mutable_binding && constant_binding && !stage_rest) ||
+          ((mixed || strict_rest) && !private_initialization && !stage_rest) ||
           (strict_rest && (member_targets || tree.strictness != Strictness::kStrict))) {
         out.targets.resize(first);
         continue;
       }
       ArrayPatternSurface surface{acquire, *close, acquisition->operand, first,
           static_cast<std::uint32_t>(out.targets.size() - first), discard_count, {},
-          mixed || (strict_rest && declared), strict_rest};
+          !stage_rest && (mixed || (strict_rest && declared)), strict_rest, stage_rest};
       if (!strict_rest) {
         if (declared && !mixed) surface.declaration = mutable_binding ? DeclarationKind::kLet : DeclarationKind::kConst;
         else if (discard_count && !assigned) surface.declaration = DeclarationKind::kConst;

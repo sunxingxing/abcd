@@ -1,0 +1,112 @@
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {join} from 'node:path';
+import {pathToFileURL} from 'node:url';
+
+const [engine, compiler] = process.argv.slice(2);
+const scratch = mkdtempSync(join(process.cwd(), 'abcd-array-captured-rest-'));
+const fixtures = {
+  late: `const [first, second, ...rest] = values;
+    capture(() => first, () => second);
+    return rest;`,
+  early: `capture(() => first);
+    const [first, second, ...rest] = values;
+    capture(() => second);
+    return rest;`,
+};
+const abrupt = new Error('iterator or setter failed');
+
+function collect(values, capture) {
+  let first, second, seen = 0, index = 0;
+  const rest = [];
+  for (const value of values) {
+    if (seen === 0) { first = value; ++seen; }
+    else if (seen === 1) { second = value; ++seen; }
+    else rest[index++] = value;
+  }
+  capture(() => first, () => second);
+  return rest;
+}
+
+function observe(run, length, fail, at, setter) {
+  let trace = '';
+  let readers, rest, error;
+  const values = {
+    [Symbol.iterator]() {
+      trace += 'iterator;';
+      let index = 0;
+      return {
+        get next() {
+          trace += 'next getter;';
+          return function() {
+            const step = index++;
+            trace += `next ${step};`;
+            if (step === at && fail === 'next') throw abrupt;
+            return {
+              get done() {
+                trace += `done ${step};`;
+                if (step === at && fail === 'done') throw abrupt;
+                return step >= length;
+              },
+              get value() {
+                trace += `value ${step};`;
+                if (step === at && fail === 'value') throw abrupt;
+                return step === 1 ? undefined : step + 10;
+              },
+            };
+          };
+        },
+        get return() {
+          trace += 'return getter;';
+          return () => { trace += 'return call;'; return {}; };
+        },
+      };
+    },
+  };
+  if (setter) Object.defineProperty(Array.prototype, '0', {
+    configurable: true,
+    set(value) {
+      trace += `set ${value};`;
+      if (setter === 'throw') throw abrupt;
+    },
+  });
+  try {
+    rest = run(values, (...captures) => { trace += 'capture;'; readers = captures; });
+  } catch (cause) {
+    error = cause;
+  } finally {
+    if (setter) delete Array.prototype[0];
+  }
+  return {trace, error, fixed: readers?.map(read => read()), rest};
+}
+
+try {
+  let comparisons = 0;
+  for (const [name, body] of Object.entries(fixtures)) {
+    const input = join(scratch, `${name}.js`);
+    const output = join(scratch, name);
+    writeFileSync(input, `export function run(values, capture) { ${body} }\n`);
+    execFileSync(compiler, ['--extension=js', '--module', '--merge-abc', '--target-api-version=18',
+      '--opt-level=2', `--output=${output}.abc`, input]);
+    execFileSync(engine, [`${output}.abc`, output, '--debug-artifacts', '--workers', '8']);
+    const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+    const [record] = manifest.records.filter(row => row.source_status !== 2);
+    if (name === 'early') {
+      assert.equal(record.source_status, 3, 'a closure created before acquisition can observe the prefix during rest');
+      assert.deepEqual(record.source_causes.at(-1), {domain: 'abcd::source::TreePrintError', value: 0});
+      continue;
+    }
+    assert.equal(record.source_complete, true, JSON.stringify(record));
+    const recovered = await import(pathToFileURL(join(output, record.source)).href);
+    for (const length of [0, 1, 2, 4]) for (const fail of [undefined, 'next', 'done', 'value'])
+      for (const at of [0, 1, 2]) for (const setter of [undefined, 'ignore', 'throw']) {
+        const args = [length, fail, at, setter];
+        assert.deepEqual(observe(recovered.run, ...args), observe(collect, ...args), JSON.stringify(args));
+        ++comparisons;
+      }
+  }
+  console.log(`${comparisons} captured array rest behavior comparisons`);
+} finally {
+  rmSync(scratch, {recursive: true, force: true});
+}

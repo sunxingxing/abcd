@@ -43,6 +43,7 @@ struct BindingScopeUse {
   std::optional<StmtId> declaration,first,last;
   bool unlocated=false;
   bool private_temporary=false;
+  bool capture_at_or_before_first_use=false;
   // A third effective reference rules out an isolated definition/read pair.
   static constexpr std::uint8_t kDefinitionReadReferences = 2;
   static constexpr std::uint8_t kReferenceSaturation = kDefinitionReadReferences + 1;
@@ -53,6 +54,7 @@ struct BindingScopeUse {
 };
 struct BindingInitializers {
   std::vector<BindingScopeUse> scope_uses;
+  bool rest_capture_uses_complete = false;
   // Issued once after the final projection commits. The printer must still
   // witness a real emitted statement boundary and catch read for each site.
   std::vector<StmtId> frame_markers;

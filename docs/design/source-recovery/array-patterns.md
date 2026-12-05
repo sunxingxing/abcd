@@ -292,6 +292,16 @@ instructions. Enclosing exception liveness still rejects an observable
 removed write. An entry value used solely to prove a cursor cannot supply
 an unproved retained copy.
 
+Independent integer setup can also occur in a fixed Step's normal
+continuation before its lexical or member binding. The continuation replay
+proves the element after the original save and reload, including exhausted
+and undefined outcomes. A setup write can survive when normal exit liveness
+requires that slot and the original predecessors agree on the same integer
+at the exit. The original save, setup and reload retain their physical order.
+Other retained operations may neither use that register nor run between the
+save and reload. The existing abrupt-exit check also applies. The retained
+instruction effect check runs only for folds with live values left to prove.
+
 The rest surface uses a native `for…of` and explicit indexed assignment in
 a strict context. Native rest would define own properties on other language
 runtimes. Earlier fixed elements still read `value`, including elisions, and
@@ -301,6 +311,13 @@ the loop. Their committed scope/exposure facts exclude callbacks that can
 observe the earlier initialization. The binding planner keeps the collection
 and its iterator-record producer at their statement owners. The existing
 family name reservation covers the collector, cursor, and element names.
+When a lexical declaration is first used at its own binding inside the
+contiguous run, its result can also be staged until the collector exits.
+The declaration keeps its original block and kind. The final binding plan
+must know the closure creations and prove none can expose the binding
+before or during the run. Unlocated references and early captures prevent
+staging. The staged results have independent generated names. Existing
+assignment targets still receive their writes at the original steps.
 The binding plan can remove a private constant store between fixed steps and
 collection. The pattern surface can cross the omitted statement only when
 its effective evaluation is also proved inert. An omitted effectful value
@@ -310,7 +327,7 @@ loop and strict indexed writes. It only omits the final result assignment.
 
 Current replay requires a single collector storage and an explicit original
 result store in the bytecode. Multiple live alias carriers, effectful targets
-and captured initialization require an additional occurrence proof. The rest loop creates
+and initialization observable by an early capture require another proof. The rest loop creates
 no independent graph and adds a bounded set of replay outcomes per admitted
 collector. Backward queries account for their visited instruction/slot states
 with the existing memory and timing guards. The integration regression compares
