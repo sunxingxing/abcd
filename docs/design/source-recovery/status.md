@@ -17,6 +17,26 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `9b4510e9` · 优化后的同步生成器委托（2026-12-05）
+
+- `429491/DenseMatrix.mjs` 完整输出 21,073 字节，通过 `node --check`。
+  在方法 `430086` 与 `431038` 中，优化器在请求切换时重用同一批寄存器，
+  另以边上的复制传递方法、原接收者和请求值。旧解析器要求连续的私有槽。
+  现检查实际分派、调用、关闭、反馈和异常发生点。原始 SSA 核对被折叠的
+  定义没有改变保留代码，只有确实逃逸的复制才查询已有寄存器等价证明。
+  [首个旧拒绝](../../../artifacts/decompile/main-mathjs-dense-matrix-delegate/trace.log) ·
+  [优化值流](../../../artifacts/decompile/main-mathjs-dense-delegate-values/trace.log) ·
+  [完整输出](../../../artifacts/decompile/main-mathjs-optimized-delegate-final/dense/manifest.json) ·
+  [通用性审计](shape-restrictions-audit.md#优化后的同步生成器委托2026-12-05)
+- O0/O2 夹具共 72 组 Node 行为对照，3 份修改过的 O2 字节码分别因错误接收者、
+  错误模式和会改变用户 catch 输入的写入被拒绝。3 项定向 CTest 通过。前一条
+  `simplify.mjs` 和已有 O0 委托夹具的 10 份制品用 `--workers 8` 导出后逐字节
+  一致。两个 `yield*` 锚点分别映射到第 416、422 行，位置表为 `partial_methods`。
+  [验证](../../../artifacts/decompile/main-mathjs-optimized-delegate-final/verification.json)
+- 下一条 `434992/SparseMatrix.mjs` 的首次定向复现仍拒绝，当前首个失败点是
+  方法 `435616` 的 PC 82。这次是构造异常对象的分支复用了生成器状态槽。
+  [单条复现](../../../artifacts/decompile/main-mathjs-sparse-delegate-check/record/manifest.json)
+
 ## 生成器委托的返回载荷与捕获续接（2026-12-05）
 
 - 在排查 `429491/DenseMatrix.mjs` 时，独立编译的 O0 `try { yield* iterable; }`
@@ -33,13 +53,6 @@
   分别指向 `yield*` 与 catch 中的调用。
   [测试](../../../artifacts/decompile/main-mathjs-generator-catch-final/ctest.log) ·
   [位置与制品](../../../artifacts/decompile/main-mathjs-generator-catch-final/verification.json)
-- `DenseMatrix.mjs` 仍在方法 `430086` 的 PC 257 以 `kProjection` 拒绝。
-  最小 O2 夹具和真实样本都复用委托寄存器，分派经不同边上的复制保留迭代器方法
-  和恢复模式。`ParseGeneratorDelegate` 的连续寄存器前提仍早于 RETURN
-  和捕获校验。接下来的证明需要追踪模式、接收者与传入值的实际定义，并核对所有
-  `next`、`throw`、`return` 和关闭路径。该问题尚未恢复。
-  [真实样本当前输出](../../../artifacts/decompile/main-mathjs-generator-catch-final/dense-matrix/manifest.json) ·
-  [O2 最小复现](../../../artifacts/decompile/main-mathjs-dense-generator-repro/statement-o2/manifest.json)
 
 ## 仓内动态 ABC `9b4510e9` · 循环内 switch 的终结分派（2026-12-05）
 

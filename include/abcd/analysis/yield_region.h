@@ -30,7 +30,12 @@ enum class AsyncYieldRole : std::size_t {
   kReturnResult, kReturnMode, kReturnValue, kReturnDone, kCount
 };
 using AsyncYieldRegisters = std::array<abc::RegisterId, static_cast<std::size_t>(AsyncYieldRole::kCount)>;
-using YieldPrivateRegisters = std::variant<YieldPrivateRegisterRange, AsyncYieldRegisters>;
+// These delegates use original SSA to verify that removed definitions
+// cannot be observed in normal continuations or user handlers.
+struct DelegateErasedDefinitions {
+  bool operator==(const DelegateErasedDefinitions&) const = default;
+};
+using YieldPrivateRegisters = std::variant<YieldPrivateRegisterRange, AsyncYieldRegisters, DelegateErasedDefinitions>;
 enum class YieldForm : std::uint8_t { kDirect, kDelegate };
 enum class YieldExecution : std::uint8_t { kSynchronous, kAsynchronous };
 struct YieldAwaitRejections {

@@ -175,7 +175,16 @@ std::variant<AwaitCatchProof, AwaitCatchFailure> ProveCatchInputs(
       if constexpr (std::is_same_v<Certificate, YieldSite>) {
         if (const auto& registers = Region(certificate).private_registers) {
           const auto* range = std::get_if<YieldPrivateRegisterRange>(&*registers);
-          count = 2 * (range ? std::size_t(range->count) : AsyncYieldRegisters{}.size());
+          if (std::holds_alternative<DelegateErasedDefinitions>(*registers)) {
+            // Only generator normalization, which verifies the original SSA
+            // before issuing these certificates, supplies the original graph.
+            if (!original) return fail(AwaitCatchError::kRegion, Start(certificate.origin));
+            count = 0;
+          } else {
+            const auto slots = range ? std::size_t(range->count) : AsyncYieldRegisters{}.size();
+            if (slots > budget.bytes / sizeof(CatchProbe) / 2) throw std::bad_alloc{};
+            count = 2 * slots;
+          }
         }
       }
       if (count > budget.bytes / sizeof(CatchProbe) - probe_count) throw std::bad_alloc{};
@@ -203,6 +212,7 @@ std::variant<AwaitCatchProof, AwaitCatchFailure> ProveCatchInputs(
             (target != target_at(region.awaited_rejections->value) || target != target_at(region.awaited_rejections->returned)))
           return fail(AwaitCatchError::kRegion, Start(region));
         if (region.private_registers) {
+          if (std::holds_alternative<DelegateErasedDefinitions>(*region.private_registers)) continue;
           const auto probe = [&](abc::RegisterId slot, bool written_on_next) {
             charge();
             // Only result and mode commits survive async NEXT. The omitted
@@ -541,10 +551,11 @@ std::variant<AwaitCatchProof, AwaitCatchFailure> ProveYieldCatchInputsWithOrigin
     const auto& origin = site.origin;
     const bool asynchronous = origin.execution == YieldExecution::kAsynchronous;
     const bool delegate = origin.form == YieldForm::kDelegate;
-    const bool has_delegate_range = origin.private_registers &&
-        std::holds_alternative<YieldPrivateRegisterRange>(*origin.private_registers);
+    const bool has_delegate_registers = origin.private_registers &&
+        (std::holds_alternative<YieldPrivateRegisterRange>(*origin.private_registers) ||
+         std::holds_alternative<DelegateErasedDefinitions>(*origin.private_registers));
     if (asynchronous != implicit_exit.has_value() ||
-        (delegate ? asynchronous || !has_delegate_range || origin.awaited_rejections.has_value() :
+        (delegate ? asynchronous || !has_delegate_registers || origin.awaited_rejections.has_value() :
           asynchronous ? !origin.private_registers || !origin.awaited_rejections :
                          origin.private_registers.has_value()))
       return AwaitCatchFailure{AwaitCatchError::kRegion, origin.create};

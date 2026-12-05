@@ -13072,3 +13072,28 @@ TDZ 行为或 marker 在下一次浅帧异常前已经复位。真实样例及
 [行为对照](../../../tests/integration/generator_delegate_catch.mjs) ·
 [旧版拒绝](../../../artifacts/decompile/main-mathjs-generator-catch-final/baseline-test.log) ·
 [验证证据](../../../artifacts/decompile/main-mathjs-generator-catch-final/verification.json)
+
+## 优化后的同步生成器委托（2026-12-05）
+
+1. `DenseMatrix.mjs` 和独立 O2 夹具的首个拒绝来自连续槽条件。同一寄存器
+   在迭代器方法、恢复模式和结果之间复用。O2 先进入分派的私有复制再汇合调用，
+   普通循环续接还会再进入下一轮委托。原始 SSA 显示三条调用的不同方法值、
+   统一接收者和原请求值。旧的槽范围无法说明这些值的身份。
+2. 对照包含普通 `yield*`、有用户 catch 的委托，以及原样本中循环内的嵌套
+   委托。定向夹具核对缺失方法、null、关闭查找或调用抛错、关闭结果不是对象、
+   已完成和继续挂起的返回等行为。修改真实夹具的接收者、恢复模式和捕获输入
+   均拒绝。异步委托、注入 finally 清理和覆盖不连续所有权的委托待验证。
+3. 需要完整匹配同步委托的可观测动作、实际控制边和异常处理器，反馈边只保留
+   能在下一次请求读取的稳定值。折叠仍要求一个连续的已验证指令区间。闭包外
+   进入区间、不同捕获目标和可见的被删定义继续拒绝。复制写入确实达到保留使用
+   时，必须证明原始位置始终等价，并沿其读值继续核对。无样本名、固定槽或 PC
+   分支。
+4. `ProveGeneratorDelegateFlow` 使用已有原始异常图、指令语意和寄存器 SSA，
+   只记录候选的访问点和值，模式常量查询按 SSA 值在同一方法内复用。原始异常图
+   和 SSA 各至多构建一次，原始普通邻接来自同一次构建。只有保留使用需要判定
+   被删复制时才调用已有等价求解器。既有精确证明成功的路径无需此项分析。
+   整包性能对照仍暂停。
+
+[原始值流](../../../artifacts/decompile/main-mathjs-dense-delegate-values/trace.log) ·
+[行为对照和反例](../../../tests/integration/generator_delegate_catch.mjs) ·
+[验证证据](../../../artifacts/decompile/main-mathjs-optimized-delegate-final/verification.json)
