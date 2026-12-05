@@ -116,6 +116,7 @@ struct PhasedBody::Storage {
   std::size_t bytes;
   std::uint64_t work;
   std::optional<abc::CodeOffset> generator_method_entry;
+  std::vector<ConstructorReturnPort> constructor_returns;
   analysis::PhasedValueInput Input() const {
     return {*flow, *ssa, environments, values, proof, frame};
   }
@@ -685,6 +686,7 @@ const ExceptionControl& PhasedBody::ExceptionControlPlan() const {
   return continuation_ ? continuation_->control : storage_->control;
 }
 const analysis::ExceptionRegions& PhasedBody::ExceptionLayout() const { return storage_->regions.layout; }
+std::span<const ConstructorReturnPort> PhasedBody::ConstructorReturns() const { return storage_->constructor_returns; }
 ReceiverUses PhasedBody::InvocationReceiverUses() const { return storage_->receiver_uses; }
 const ModuleAliases* PhasedBody::Modules() const { return storage_->aliases ? &*storage_->aliases : nullptr; }
 const analysis::ValueEnvironments* PhasedBody::CellEnvironments() const {
@@ -799,7 +801,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
     LexicalBindingMode lexical_bindings, std::optional<std::uint16_t> sendable_class_slots,
     analysis::EntryFrameCount entry_frames, std::optional<abc::CodeOffset> generator_method_entry,
     std::span<const analysis::PrivateFieldSite> private_fields, bool allow_caller_cleanup,
-    bool prepare_parameter_prelude) {
+    bool prepare_parameter_prelude, ConstructorReturnRetry* constructor_returns) {
   MethodPerformanceScope performance(MethodPhase::kPrepare);
   using namespace analysis;
   try {
@@ -855,7 +857,12 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
       }
     }
     const bool remapped_fields = !projected_fields.empty();
-    auto flow_result = BuildExceptionFlow(body, context.Identity().profile,
+    if (constructor_returns && (!constructor_returns->unpublished_flow ||
+        constructor_returns->unpublished_flow.use_count() != 1 ||
+        context.Callable() != CallableKind::kDerivedConstructor)) return Error::kInput;
+    auto flow_result = constructor_returns
+        ? ExceptionFlowResult{std::move(*constructor_returns->unpublished_flow)}
+        : BuildExceptionFlow(body, context.Identity().profile,
         frame.registers, {quota.Remaining().bytes, quota.Remaining().work}, awaits, &frame, yields, patterns,
         PrivateNameUse::kRejectUnproved, nullptr,
         remapped_fields ? std::span<const PrivateFieldSite>{projected_fields} : private_fields);
@@ -893,6 +900,39 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
     }
     quota.Admit(std::get<ExceptionFlow>(flow_result).allocated_bytes);
     auto lifted = std::get<ExceptionFlow>(std::move(flow_result));
+    if (constructor_returns) {
+      if (lifted.frame != std::optional{frame} || lifted.instructions.size() != body.instructions.size())
+        return Error::kInput;
+      quota.Admit(constructor_returns->ports.capacity(), sizeof(ConstructorReturnPort));
+      for (const auto& port : constructor_returns->ports) {
+        quota.Step();
+        if (port.guard.value >= lifted.nodes.size() || port.completion.value >= lifted.nodes.size())
+          return Error::kInput;
+        auto& guard = lifted.nodes[port.guard.value];
+        const auto& completion = lifted.nodes[port.completion.value];
+        auto& instruction = lifted.instructions[guard.instruction.value];
+        const auto* check = std::get_if<SuperCheck>(&instruction.operation);
+        if (!check || check->kind != SuperCheckKind::kRequireInitialized ||
+            guard.phase != ExceptionPhase::kBefore || completion.phase != ExceptionPhase::kBefore ||
+            !std::holds_alternative<ReturnOperation>(lifted.instructions[completion.instruction.value].operation) ||
+            !guard.exception || guard.exception->target != std::optional{port.original} ||
+            guard.exception->completion != ExceptionalCompletion::kMayThrow || guard.successor_count != 2)
+          return Error::kInput;
+        const auto edges = std::span(guard.successors).first(guard.successor_count);
+        const auto normal = std::ranges::find(edges, ExceptionArcKind::kNormal, &ExceptionArc::kind);
+        const auto raised = std::ranges::find(edges, ExceptionArcKind::kException, &ExceptionArc::kind);
+        if (normal == edges.end() || raised == edges.end()) return Error::kInput;
+        // Its failed check becomes the native constructor's abrupt completion
+        // on return. Keep the instruction as a receiver proof anchor; the
+        // constructor's later projection owns the mandatory bare return.
+        guard.successors[0] = *normal;
+        guard.successor_count = 1;
+        guard.exception.reset();
+        instruction.effects.exceptional = ExceptionalCompletion::kImpossible;
+      }
+      // File preparation already paid for the unchanged topology on attempt one.
+      lifted.work_units = 0;
+    }
     bool hole_marker = false, named_guard = false;
     for(std::size_t i=0;i<lifted.instructions.size();++i) {
       quota.Step();const auto& instruction=lifted.instructions[i];
@@ -1171,7 +1211,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
     }
     if (auto* failed = std::get_if<PhasedFlowFailure>(&environment_result)) return std::move(*failed);
     release_original_values();
-    auto flow_owner = std::shared_ptr<const ExceptionFlow>{std::move(working_flow)};
+    auto flow_owner = std::move(working_flow);
     const auto& ssa = *ssa_owner;
     auto environments = std::get<EnvironmentFlow>(std::move(environment_result));
     quota.Admit(environments.allocated_bytes); quota.Step(environments.instruction_visits);
@@ -1491,11 +1531,38 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
           // imported every live exception edge. Reuse it to prove caller
           // propagation before the file owner changes the working dispatch.
           auto grant = quota.Remaining();
+          const auto original_work = grant.work;
           try {
-            CallerExits exits(imported.graph);
+            const bool receiver_returns = crossing && context.Callable() == CallableKind::kDerivedConstructor &&
+                inactive_numeric_exceptions.empty() && failure->cause.region.has_value();
+            CallerExits exits(imported.graph, receiver_returns ? ForwardingReturns::kReceiverChecks :
+                ForwardingReturns::kIgnore);
             if (crossing) stopped.caller_cleanup_regions = exits.CallerCleanupRegions(body, grant);
             if (crossing ? !stopped.caller_cleanup_regions.empty() : exits.AllLocalHandlersForward(grant))
               stopped.caller_cleanup_work = quota.Work() + (quota.Remaining().work - grant.work);
+            if (receiver_returns && stopped.caller_cleanup_regions.empty()) {
+              const auto ports = exits.CallerReceiverReturns(grant);
+              const auto matches = [&](const CallerReceiverReturn& port) {
+                return port.dispatch.region == *failure->cause.region;
+              };
+              if (std::ranges::any_of(ports, matches)) {
+                auto resume = quota.Shared<ConstructorReturnRetry>();
+                quota.Admit(ports.size(), sizeof(ConstructorReturnPort));
+                resume->ports.reserve(ports.size());
+                quota.Admit(resume->ports.capacity() - ports.size(), sizeof(ConstructorReturnPort));
+                for (const auto& port : ports) {
+                  quota.Step();
+                  const auto& graph = imported.graph;
+                  const auto guard = graph.phases[graph.ops[port.sites.guard.value].block.value].input;
+                  const auto completion = graph.phases[graph.ops[port.sites.completion.value].block.value].input;
+                  resume->ports.push_back({guard, completion, port.dispatch});
+                }
+                resume->unpublished_flow = std::move(flow_owner);
+                resume->work = quota.Work() + (original_work - grant.work);
+                stopped.constructor_returns = std::move(resume);
+                return stopped;
+              }
+            }
           } catch (const ForInFailure& error) {
             if (error.kind == ForInError::kWorkLimit) return Error::kWorkLimit;
             if (error.kind == ForInError::kResourceLimit) return Error::kResourceLimit;
@@ -1549,7 +1616,9 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                                               std::move(omission_refusal),
                                               peak_bytes(),
                                               quota.Work(),
-                                              generator_method_entry});
+                                              generator_method_entry,
+                                              constructor_returns ? std::move(constructor_returns->ports) :
+                                                  std::vector<ConstructorReturnPort>{}});
       };
       if (prepare_parameter_prelude && context.Length() < frame.parameters &&
           !input_gap && !frame_omission_refusal && !conditional_binding_join) {

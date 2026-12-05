@@ -224,6 +224,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       copy(plan.derived_protocol->returns, derived->returns);
       copy(plan.derived_protocol->reads, derived->reads);
       copy(plan.derived_protocol->bindings, derived->bindings);
+      copy(plan.derived_protocol->implicit_returns, derived->implicit_returns);
     }
     plan.closure_writes = closure_writes;
     plan.arguments = graph.arguments;

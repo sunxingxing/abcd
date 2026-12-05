@@ -255,9 +255,10 @@ struct DerivedBindingCheck {
 struct DerivedNativeProtocol {
   std::vector<analysis::OpId> calls, returns, reads;
   std::vector<DerivedBindingCheck> bindings;
+  std::vector<analysis::OpId> implicit_returns;
   bool operator==(const DerivedNativeProtocol&) const = default;
   std::size_t AllocatedBytes() const {
-    return (calls.capacity() + returns.capacity() + reads.capacity()) *
+    return (calls.capacity() + returns.capacity() + reads.capacity() + implicit_returns.capacity()) *
                sizeof(analysis::OpId) +
            bindings.capacity() * sizeof(DerivedBindingCheck);
   }
@@ -405,7 +406,9 @@ struct SwitchCaseStmt {
   // Edge programs belong to dispatch. Falling through to the body skips them.
   std::optional<ExprId> matched{}, missed{};
 };
-struct ReturnStmt { std::optional<ExprId> value; };
+// A constructor's bare return reads the receiver at function completion.
+// Retain the original result expression for operand and position validation.
+struct ReturnStmt { std::optional<ExprId> value; bool implicit_receiver = false; };
 struct ThrowStmt { ExprId value; };
 struct CatchClause { SymbolId parameter; StmtId body; };
 // All regions own block statements. The handler's catch scope alone binds its

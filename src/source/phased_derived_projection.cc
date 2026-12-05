@@ -387,7 +387,8 @@ class ReceiverProof {
   }
 
   DerivedProjection Check(const FunctionContext& owner, std::vector<ReceiverCapture>& receiver_captures,
-                          std::vector<UseId>& property_receivers) {
+                          std::vector<UseId>& property_receivers,
+                          std::span<const ConstructorReturnPort> return_ports) {
     const auto& flow = input_.flow;
     DerivedProjection result{graph_.revision, graph_.cfg_revision, {}};
     std::size_t calls = 0, forwards = 0, guards = 0, returns = 0, properties = 0;
@@ -524,7 +525,41 @@ class ReceiverProof {
           property_receivers.push_back(graph_.ops[id->value].first_use);
       }
     }
-    ProvePaths(result, receiver_captures, returns, frame_changes, canonical.canonical);
+    std::vector<OpId> implicit_guards;
+    if (!return_ports.empty()) {
+      result.native.emplace();
+      Reserve(implicit_guards, return_ports.size(), budget_);
+      Reserve(result.native->implicit_returns, return_ports.size(), budget_);
+      const auto at = [&](ExceptionNodeId node) {
+        Require(node.value < flow.nodes.size() && flow.nodes[node.value].phase == ExceptionPhase::kBefore,
+            Error::kOrigin);
+        return actual(flow.nodes[node.value].instruction.value);
+      };
+      const auto input = [&](OpId id, OperandRole role) {
+        const auto& op = graph_.ops[id.value];
+        Require(op.use_count == 1 && op.first_use.value < graph_.uses.size(), Error::kOperand);
+        const auto& use = graph_.uses[op.first_use.value];
+        const auto* value = std::get_if<ValueId>(&use.operand);
+        Require(use.owner == decltype(use.owner){id} && use.role == role && value &&
+            value->value < canonical.canonical.size(), Error::kOperand);
+        return canonical.canonical[value->value];
+      };
+      for (const auto& port : return_ports) {
+        budget_.Step();
+        const auto guard = at(port.guard), completion = at(port.completion);
+        const auto* check = std::get_if<ValueSuperCheck>(&graph_.ops[guard.value].operation);
+        Require(check && check->kind == SuperCheckKind::kRequireInitialized &&
+            std::holds_alternative<ValueReturn>(graph_.ops[completion.value].operation) &&
+            !flow.nodes[port.guard.value].exception &&
+            input(guard, OperandRole::kGuardValue) == input(completion, OperandRole::kReturnValue), Error::kOperand);
+        implicit_guards.push_back(guard);
+        result.native->implicit_returns.push_back(completion);
+      }
+      const auto less = [&](auto a, auto b) { budget_.Step(); return a < b; };
+      std::ranges::sort(implicit_guards, less);
+      std::ranges::sort(result.native->implicit_returns, less);
+    }
+    ProvePaths(result, receiver_captures, returns, frame_changes, canonical.canonical, implicit_guards);
     std::sort(result.calls.begin(), result.calls.end(), [&](auto a, auto b) { budget_.Step(); return a < b; });
     std::sort(result.guards.begin(), result.guards.end(), [&](auto a, auto b) { budget_.Step(); return a < b; });
     std::sort(property_receivers.begin(), property_receivers.end(), [&](auto a, auto b) { budget_.Step(); return a < b; });
@@ -782,7 +817,7 @@ class ReceiverProof {
 
   void ProvePaths(DerivedProjection& result, std::vector<ReceiverCapture>& receiver_captures,
                   std::size_t returns, const std::vector<bool>& frame_changes,
-                  std::span<const ValueId> canonical) const {
+                  std::span<const ValueId> canonical, std::span<const OpId> implicit_guards) const {
     constexpr auto before = static_cast<std::uint8_t>(ReceiverState::kUninitialized);
     constexpr auto after = static_cast<std::uint8_t>(ReceiverState::kInitialized);
     enum NewTargetState : std::uint8_t { kOriginal = 1, kReplaced = 2 };
@@ -916,8 +951,8 @@ class ReceiverProof {
       }
       demands.push_back({id, receiver, kind});
     };
-    if (!lexical_bindings_.empty()) {
-      result.native.emplace();
+    if (!lexical_bindings_.empty() || !implicit_guards.empty()) {
+      if (!result.native) result.native.emplace();
       Reserve(result.native->reads, result.guards.size(), budget_);
       Reserve(result.native->bindings, lexical_bindings_.size(), budget_);
       result.native->bindings.assign(lexical_bindings_.begin(), lexical_bindings_.end());
@@ -936,19 +971,28 @@ class ReceiverProof {
         const auto value = Reads(site).front().value;
         if (!CurrentLexicalReceiver(value, *before_[site]))
           require_value(value, receiver, reached.commit_after_join, DemandKind::kReceiver, *before_[site]);
-        if (receiver & before) {
+        const auto guard = *graph_.input.sites[site];
+        budget_.Step(1 + std::bit_width(implicit_guards.size()));
+        if ((receiver & before) && !std::ranges::binary_search(implicit_guards, guard)) {
           if (!result.native) {
             result.native.emplace();
             Reserve(result.native->reads, result.guards.size(), budget_);
           }
-          result.native->reads.push_back(*graph_.input.sites[site]);
+          result.native->reads.push_back(guard);
         }
       } else if (const auto* returned = std::get_if<ReturnOperation>(&operation)) {
         Require(receiver == after, Error::kForwardingMissing);
         const auto reads = Reads(site);
         Require(RegisterOperand(returned->value) && reads.size() == 1, Error::kForwardingReturn);
-        if (!CurrentLexicalReceiver(reads.front().value, *before_[site]))
-          require_value(reads.front().value, after, reached.commit_after_join, DemandKind::kExplicitResult, *before_[site]);
+        if (!CurrentLexicalReceiver(reads.front().value, *before_[site])) {
+          bool implicit = false;
+          if (result.native && !result.native->implicit_returns.empty()) {
+            budget_.Step(1 + std::bit_width(result.native->implicit_returns.size()));
+            implicit = std::ranges::binary_search(result.native->implicit_returns, *graph_.input.sites[site]);
+          }
+          require_value(reads.front().value, after, reached.commit_after_join,
+              implicit ? DemandKind::kReceiver : DemandKind::kExplicitResult, *before_[site]);
+        }
       }
     }
     for (std::size_t i = 0; i < demands.size(); ++i) {
@@ -1095,7 +1139,7 @@ std::variant<PhasedDerivedProjection, DerivedProjectionError> PhasedDerivedProje
     proof.Index(preserved.sites, cells, children);
     std::vector<ReceiverCapture> receivers;
     std::vector<UseId> property_receivers;
-    auto result = proof.Check(owner, receivers, property_receivers);
+    auto result = proof.Check(owner, receivers, property_receivers, function.Phases().ConstructorReturns());
     result.work = budget.Work();
     return PhasedDerivedProjection(function, std::move(result), std::move(receivers), std::move(property_receivers));
   } catch (Error error) { return error; }

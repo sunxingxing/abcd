@@ -113,7 +113,7 @@ std::optional<ForwardedException> ExceptionForwarding::ForCatch(
 }
 std::variant<ExceptionForwarding, ForInFailure> AnalyzeExceptionForwarding(
     const ValueProgram& graph, SemanticBudget budget, std::span<const ValueId> canonical,
-    ForwardingFrames frames) {
+    ForwardingFrames frames, ForwardingReturns returns) {
   detail::ForInQuota quota{budget};
   try {
     std::optional<ValueIdentities> owned;
@@ -130,6 +130,12 @@ std::variant<ExceptionForwarding, ForInFailure> AnalyzeExceptionForwarding(
     const auto count = graph.blocks.size();
     ExceptionForwarding result;
     quota.Reserve(result.blocks, count); result.blocks.resize(count);
+    const bool track_returns = returns == ForwardingReturns::kReceiverChecks;
+    std::pmr::vector<std::optional<OpId>> returned(&quota.memory);
+    if (track_returns) {
+      quota.Require(graph.phases.size() == count);
+      returned.resize(count);
+    }
     struct Pops {
       std::uint32_t local = 0;
       std::optional<std::uint32_t> tail;
@@ -167,26 +173,35 @@ std::variant<ExceptionForwarding, ForInFailure> AnalyzeExceptionForwarding(
     for (const auto& edge : graph.edges) {
       quota.Step(); if (edge.kind != FlowEdgeKind::kException) predecessors[cursor[edge.target.value]++] = edge.source;
     }
+    std::size_t receiver_checks = 0;
     for (std::uint32_t b = 0; b < count; ++b) {
       quota.Step(); const auto& block = graph.blocks[b];
       quota.Require(block.first_op.value <= graph.ops.size() && block.op_count <= graph.ops.size() - block.first_op.value);
       for (std::uint32_t n = 0; n < block.op_count; ++n) {
         quota.Step(); const OpId id{block.first_op.value + n}; const auto& op = graph.ops[id.value];
         if (op.life == ValueLife::kRemoved) continue;
+        receiver_checks += track_returns && std::holds_alternative<ValueSuperCheck>(op.operation);
         if (const auto* thrown=std::get_if<ValueThrow>(&op.operation);thrown&&thrown->kind==ThrowKind::kValue) {
           quota.Require(op.use_count == 1 && op.first_use.value < graph.uses.size());
           const auto& use = graph.uses[op.first_use.value];
           const auto* value = std::get_if<ValueId>(&use.operand);
           if (value && value->value < canonical.size() && exits[id.value] && use.role == OperandRole::kThrownValue &&
               op.exceptional == ExceptionalCompletion::kAlwaysThrow &&
-              op.normal == LanguageEffect::kNone && op.before_throw == LanguageEffect::kNone) {
+              op.normal == LanguageEffect::kNone && op.before_throw == LanguageEffect::kNone && !terminal[b]) {
             result.blocks[b] = ForwardedException{canonical[value->value], exits[id.value]->handler};
             terminal[b] = 1;
           } else possible[b] = 0;
+        } else if (track_returns && std::holds_alternative<ValueReturn>(op.operation)) {
+          if (terminal[b] || op.exceptional != ExceptionalCompletion::kImpossible ||
+              op.normal != LanguageEffect::kNone || op.before_throw != LanguageEffect::kNone) possible[b] = 0;
+          else { returned[b] = id; terminal[b] = 1; }
         } else if (!(detail::Inert(op) || ScopePop(op)) || terminal[b]) possible[b] = 0;
         else if (count_frames && ScopePop(op)) ++pops[b].local;
       }
-      if (!possible[b]) result.blocks[b].reset();
+      if (!possible[b]) {
+        result.blocks[b].reset();
+        if (track_returns) returned[b].reset();
+      }
       if (terminal[b] || pending[b] == 0) {
         finish_pops(b);
         queue.push_back({b});
@@ -200,7 +215,10 @@ std::variant<ExceptionForwarding, ForInFailure> AnalyzeExceptionForwarding(
         quota.Step(); const auto pred = predecessors[p].value;
         if (terminal[pred]) continue;
         quota.Require(pending[pred] != 0);
-        if (!result.blocks[b]) possible[pred] = 0;
+        if (track_returns && returned[b]) {
+          if (result.blocks[pred] || (returned[pred] && returned[pred] != returned[b])) possible[pred] = 0;
+          else returned[pred] = returned[b];
+        } else if (!result.blocks[b] || (track_returns && returned[pred])) possible[pred] = 0;
         else if (result.blocks[pred] && result.blocks[pred] != result.blocks[b]) possible[pred] = 0;
         else result.blocks[pred] = result.blocks[b];
         if (count_frames) {
@@ -210,14 +228,63 @@ std::variant<ExceptionForwarding, ForInFailure> AnalyzeExceptionForwarding(
           else summary.tail = tail;
         }
         if (--pending[pred] == 0) {
-          if (!possible[pred]) result.blocks[pred].reset();
+          if (!possible[pred]) {
+            result.blocks[pred].reset();
+            if (track_returns) returned[pred].reset();
+          }
           finish_pops(pred);
           queue.push_back({pred});
         }
       }
     }
     for (std::size_t b = 0; b < count; ++b) {
-      quota.Step(); if (pending[b] && !terminal[b]) result.blocks[b].reset();
+      quota.Step();
+      if (pending[b] && !terminal[b]) {
+        result.blocks[b].reset();
+        if (track_returns) returned[b].reset();
+      }
+    }
+    if (track_returns) {
+      // Count live ingress into each terminating suffix, including any
+      // exception edges. A return shared with a bypass does not belong to
+      // the guard. Reuse the completed successor census for the counts.
+      std::fill(pending.begin(), pending.end(), 0);
+      quota.Step(count);
+      if (!returned.empty() && returned[0]) ++pending[graph.ops[returned[0]->value].block.value];
+      for (const auto& edge : graph.edges) {
+        quota.Step();
+        if (graph.phases[edge.source.value].reachability != PhaseReachability::kReachable) continue;
+        const auto completion = returned[edge.target.value];
+        if (completion && (completion != returned[edge.source.value] || edge.kind == FlowEdgeKind::kException))
+          ++pending[graph.ops[completion->value].block.value];
+      }
+      const auto operand = [&](const ValueOp& op, OperandRole role) -> std::optional<ValueId> {
+        if (op.use_count != 1 || op.first_use.value >= graph.uses.size()) return {};
+        const auto& input = graph.uses[op.first_use.value];
+        const auto* value = std::get_if<ValueId>(&input.operand);
+        if (input.role != role || input.life != ValueLife::kLive || !value || value->value >= canonical.size()) return {};
+        return canonical[value->value];
+      };
+      quota.Reserve(result.receiver_returns, receiver_checks);
+      for (std::uint32_t i = 0; i < graph.ops.size(); ++i) {
+        quota.Step();
+        const auto& guard = graph.ops[i];
+        const auto* check = std::get_if<ValueSuperCheck>(&guard.operation);
+        if (guard.life != ValueLife::kLive || !check || check->kind != SuperCheckKind::kRequireInitialized ||
+            guard.exceptional != ExceptionalCompletion::kMayThrow || !exits[i]) continue;
+        const auto value = operand(guard, OperandRole::kGuardValue);
+        if (!value) continue;
+        const auto& block = graph.blocks[guard.block.value];
+        for (const auto& edge : std::span{graph.edges}.subspan(block.first_edge.value, block.edge_count)) {
+          quota.Step();
+          if (edge.kind == FlowEdgeKind::kException) continue;
+          if (const auto completion = returned[edge.target.value]) {
+            const auto& ret = graph.ops[completion->value];
+            if (pending[ret.block.value] == 1 && operand(ret, OperandRole::kReturnValue) == value)
+              result.receiver_returns.push_back({{i}, *completion});
+          }
+        }
+      }
     }
     result.allocated_bytes = quota.memory.Peak(); result.work = quota.initial - quota.remaining;
     return result;

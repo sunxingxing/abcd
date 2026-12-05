@@ -39,6 +39,25 @@ bool CallerExits::AllLocalHandlersForward(SemanticBudget& budget) {
   return true;
 }
 
+std::vector<CallerReceiverReturn> CallerExits::CallerReceiverReturns(SemanticBudget& budget) {
+  std::vector<CallerReceiverReturn> result;
+  if (returns_ != ForwardingReturns::kReceiverChecks) return result;
+  for (const auto& exit : graph_.exceptional_exits) {
+    Step(budget, 1);
+    if (!exit.handler || !std::holds_alternative<ValueSuperCheck>(graph_.ops[exit.op.value].operation)) continue;
+    (void)ForHandler(*exit.handler, budget);
+    break;
+  }
+  if (!forwarding_) return result;
+  Reserve(result, forwarding_->receiver_returns.size(), budget);
+  for (const auto& port : forwarding_->receiver_returns) {
+    Step(budget, 1);
+    if (const auto* handler = LocalHandler(port.guard, budget); handler && ForHandler(*handler, budget))
+      result.push_back({port, handler->dispatch});
+  }
+  return result;
+}
+
 std::vector<TryId> CallerExits::CallerCleanupRegions(const abc::MethodBody& body,
                                                     SemanticBudget& budget) {
   enum class HandlerRoute : std::uint8_t { kUnknown, kCaller, kRetained };
@@ -114,7 +133,7 @@ bool CallerExits::ForHandler(const ValueHandler& handler, SemanticBudget& budget
     budget.bytes -= count * width;
   };
   if (!forwarding_) {
-    auto built = AnalyzeExceptionForwarding(graph_, budget);
+    auto built = AnalyzeExceptionForwarding(graph_, budget, {}, ForwardingFrames::kIgnore, returns_);
     if (const auto* failure = std::get_if<ForInFailure>(&built)) throw *failure;
     forwarding_ = std::get<ExceptionForwarding>(std::move(built));
     admit(forwarding_->allocated_bytes, 1); Step(budget, forwarding_->work);
