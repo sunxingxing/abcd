@@ -496,7 +496,79 @@ async function checkBufferedMemberSpread() {
   console.log(`Buffered member spreads: ${comparisons} behavior comparisons passed`);
 }
 
+async function checkDecisionCursors() {
+  const variants = {
+    unionSize: ['gate || new Set([...left, ...right]).size > input.length', true],
+    guardedSize: ['gate && new Set([...left, ...right]).size > input.length', false],
+    resultLength: ['gate || [...left, ...right].length > input.length', true],
+    spacedSpreads: ['gate || input.test([...left, input.value, ...right, input.last])', true],
+    threeSpreads: ['gate || input.test([...left, ...right, ...input.last])', true],
+  };
+  const faults = [null, ...['left', 'right', 'last'].flatMap(name =>
+    ['iterator', 'next', 'done', 'value'].map(step => `${name} ${step}`)),
+    'length', 'value', 'last', 'test getter', 'test call'];
+  async function observeDecision(run, gate, threshold, fault) {
+    const events = [];
+    const marker = {};
+    function event(name) {
+      events.push(name);
+      if (name === fault) throw marker;
+    }
+    const spread = (name, values) => ({
+      [Symbol.iterator]() {
+        event(`${name} iterator`);
+        let index = 0;
+        return { next() {
+          event(`${name} next`);
+          const current = index++;
+          return {
+            get done() { event(`${name} done`); return current === values.length; },
+            get value() { event(`${name} value`); return values[current]; },
+          };
+        } };
+      },
+    });
+    const input = {
+      get length() { event('length'); return threshold; },
+      get value() { event('value'); return 4; },
+      get last() { event('last'); return spread('last', [5, 6]); },
+      get test() {
+        event('test getter');
+        return function (values) {
+          assert.equal(this, input);
+          const ordered = Array.from(values, value => typeof value === 'number' ? value : 'last');
+          event('test call');
+          events.push(ordered);
+          return values.length > threshold;
+        };
+      },
+    };
+    const result = await run(gate, spread('left', [1, 2]), spread('right', [2, 3]), input);
+    return { events, result: result === marker ? 'caught' : result };
+  }
+  let comparisons = 0;
+  for (const [name, [condition, shortCircuit]] of Object.entries(variants)) {
+    const source = join(directory, `${name}.mjs`);
+    writeFileSync(source, `export async function run(gate, left, right, input) {
+      try { if (${condition}) return 1; return 0; } catch (error) { return error; }
+    }`);
+    const original = (await import(pathToFileURL(source))).run;
+    for (const level of [0, 2]) {
+      const emitted = await decompile(source, name, level, 18);
+      for (const gate of [false, true]) for (const threshold of [0, 3, 4]) for (const fault of faults) {
+        const expected = await observeDecision(original, gate, threshold, fault);
+        if (gate === shortCircuit) assert.deepEqual(expected.events, []);
+        assert.deepEqual(await observeDecision(emitted, gate, threshold, fault), expected,
+          `${name}-O${level}/${gate}/${threshold}/${fault}`);
+        ++comparisons;
+      }
+    }
+  }
+  console.log(`Array decision cursors: ${comparisons} behavior comparisons passed`);
+}
+
 try {
+  await checkDecisionCursors();
   await testLiteralReferences();
   await checkArrayPredicateContinuations();
   await checkBufferedMemberSpread();

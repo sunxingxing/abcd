@@ -20,10 +20,11 @@ constexpr EvaluationDisposition Disposition(EvaluationKind kind) {
     case EvaluationKind::kAlias:
     case EvaluationKind::kElidedPure:
     case EvaluationKind::kPostfixUpdate: case EvaluationKind::kCellUpdate: return EvaluationDisposition::kAnchor;
+    // A verified private array cursor carries only a source boundary.
+    case EvaluationKind::kArrayCursor: return EvaluationDisposition::kAnchor;
     case EvaluationKind::kTemplateConstruction:
     case EvaluationKind::kModulePrologue:
-    case EvaluationKind::kMemberProjection:
-    case EvaluationKind::kArrayCursor: return EvaluationDisposition::kEnclosingAnchor;
+    case EvaluationKind::kMemberProjection: return EvaluationDisposition::kEnclosingAnchor;
     case EvaluationKind::kEnvironment: return EvaluationDisposition::kEnvironment;
     case EvaluationKind::kInitializer: return EvaluationDisposition::kInitializer;
     case EvaluationKind::kGuardedCellRead: return EvaluationDisposition::kCheckedRead;

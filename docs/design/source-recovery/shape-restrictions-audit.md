@@ -1,5 +1,30 @@
 # 按用户要求进行的恢复条件审计
 
+## 条件中的数组展开位置（2026-12-05）
+
+1. **是否共因。** `1427770/1428180` 的 PC 1268 已被验证为私有数组展开的
+   位置计算。表达式阶段按证明省略该表达式，旧的短路条件构建仍要求它拥有独立
+   表达式，报 `kMissingExpression`。独立编译的析取、合取、带成员调用的条件和
+   三次展开在 O0/O2 下复现同一义务。
+   [旧版与位置证据](../../../artifacts/decompile/main-realname-cursor-release-verify/verification.json) ·
+   [等价编译变体](../../../artifacts/decompile/main-realname-cursor-fixtures)
+2. **还会在哪里发生。** 短路右侧的调用实参、长度比较和多次展开都可包含该
+   计算。普通语句与短路取值的近邻原先已通过。夹具保留结果数组的可观察
+   `.length` 及输入对象的 `length` getter，验证短路时不取迭代器，执行时
+   逐步对照取值和异常顺序。具有动态作用域的组合未单独验证。
+   [行为夹具](../../../tests/integration/phased_array_spread_selections.mjs) ·
+   [近邻导出](../../../artifacts/decompile/main-realname-cursor-fixtures)
+3. **什么可以复用。** 只有数组初始化已证明为私有位置计算，且求值校验核对
+   了 `kArrayCursor` 的操作和归属时，条件树才按边界锚点接收。位置计算
+   在真实记录中保留零宽映射，原本可观察的读取继续拥有可执行的源码映射。
+   [求值校验](../../../src/source/evaluation_verify.cc) ·
+   [行为对照](../../../artifacts/decompile/main-realname-cursor-release-verify/ctest.log)
+4. **是否统一。** 数组初始化继续拥有位置证明。普通块与条件树使用同一张
+   求值类别表，普通块的消费行为与修复前一致。没有增加图、索引或求解，
+   上一份已恢复源码及配套制品逐字节一致。
+   [求值类别表](../../../src/source/evaluation_disposition.h) ·
+   [发布核验](../../../artifacts/decompile/main-realname-cursor-release-verify/verification.json)
+
 ## 嵌套调用的未捕获异常（2026-12-05）
 
 1. **是否共因。** `1139083/1139487` 的可选属性读取 PC 117 与调用

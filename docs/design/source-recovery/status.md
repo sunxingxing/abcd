@@ -17,6 +17,20 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `c2d47a40` · 条件中的数组展开位置（2026-12-05）
+
+- `1427770/RealNameRequestProcessor.mjs` 在基线 `29f83c338` 拒绝，修复后
+  完整发布 8,445 字节并通过 Node 语法检查。方法 `1428180` 保留两个展开、
+  `Set` 构造、实际的 `.length` 读取和比较的位置映射。两条私有展开位置
+  计算留有零宽映射。使用相同 `--workers 8` 参数，`1139083/u21.mjs`
+  的源码、声明、元数据和两份位置映射与保留基线逐字节一致。
+  [导出与位置核验](../../../artifacts/decompile/main-realname-cursor-release-verify/verification.json)
+- Release 构建和两项定向 CTest 通过。独立编译的短路夹具在 API 18 的
+  O0/O2 下完成 1,080 组行为对照，覆盖两个与三个展开、展开间的取值、
+  可观察的长度、调用接收者及迭代抛错。整包和性能扫描继续暂停。
+  [定向验证](../../../artifacts/decompile/main-realname-cursor-release-verify/ctest.log) ·
+  [通用性审计](shape-restrictions-audit.md#条件中的数组展开位置2026-12-05)
+
 ## 仓内动态 ABC `c2d47a40` · 嵌套调用的未捕获异常（2026-12-05）
 
 - `1139083/u21.mjs` 在基线 `f93c41400` 拒绝，修复后完整发布
