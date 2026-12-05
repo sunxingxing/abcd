@@ -243,6 +243,14 @@ void NativePhiAliasActivation() {
     if (flow == Flow::kSingle) test::Check(close.size() == graph.values.size() && close[alias.value] == root);
     else test::Check(close.empty());
 
+    // A single unplaced close input also disqualifies an otherwise
+    // source-placed anchor. Its slot would miss the hidden assignment.
+    graph.uses.push_back(graph.uses.front());
+    const std::array mixed{uses[0], uses[1], uses[1]};
+    TreeCheckBudget mixed_budget({});
+    test::Check(IndexPhasedPhiAliases(graph, identities, order, mixed_budget, has_binding_roots, mixed).empty());
+    graph.uses.pop_back();
+
     uses[0].implicit_close = true;
     TreeCheckBudget hidden_anchor_budget({});
     test::Check(IndexPhasedPhiAliases(graph, identities, order, hidden_anchor_budget, has_binding_roots, uses).empty());
