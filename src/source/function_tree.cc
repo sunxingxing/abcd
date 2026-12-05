@@ -2120,8 +2120,24 @@ class TreeBuilder {
     // roots and lexical declarations retain their conditional statement scope.
     // No opcode/layout admission; expression/anchor placement stays shared.
     const bool has_array_pattern = exceptions_ && !exceptions_->input.flow.patterns.empty();
+    const auto* iteration_steps = iteration_ && !iteration_->step_stages.edges.empty()
+        ? &iteration_->step_stages : nullptr;
+    const auto* enumeration_steps = enumeration_ && !enumeration_->step_stages.edges.empty()
+        ? &enumeration_->step_stages : nullptr;
     const auto* part = &root;
-    while (part->decision) {
+    for (;;) {
+      // A throw from the next implicit step must see the write from this
+      // exact repeat edge. Keep the edge program with its taken statement
+      // path instead of joining the writes before retesting a Boolean result.
+      if (iteration_steps || enumeration_steps) {
+        const auto first = DecisionBlock(*part).first_edge;
+        const auto second = analysis::EdgeId{first.value + 1};
+        const auto writes = [&](const LoopStepStages* steps) {
+          return steps && (steps->At(first).count || steps->At(second).count);
+        };
+        if (writes(iteration_steps) || writes(enumeration_steps)) return true;
+      }
+      if (!part->decision) return false;
       Step(); auto next = part->decision->evaluate;
       const auto predicate = part->decision->predicate.value_or(next);
       if (part->decision->declaration) return true;
@@ -2174,7 +2190,6 @@ class TreeBuilder {
       }
       part = &control_.nodes[predicate.value];
     }
-    return false;
   }
   ExprId AddExpression(TreeExpression expression, TreeOriginId origin) {
     const ExprId id{static_cast<std::uint32_t>(tree_.expressions.size())};
