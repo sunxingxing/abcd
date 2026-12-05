@@ -82,6 +82,9 @@ struct DerivedClose {
   CloseEntryPrecision precision = CloseEntryPrecision::kConservativeSentinelValues;
   analysis::CompletionEdge guard_bypass{};
   std::optional<analysis::ExceptionNodeId> await;
+  // A return value selected at the close's entry. Each entry keeps the
+  // selected operand; a later close may observe the merged SSA value.
+  std::optional<analysis::SsaValueId> return_merge;
 };
 struct CloseEntries {
   std::vector<DerivedClose> closes;

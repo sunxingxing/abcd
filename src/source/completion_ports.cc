@@ -528,33 +528,59 @@ CompletionPorts Project(const abc::MethodBody& body, abc::ProfileId profile,
     }
   }
   Need(needs_ports || summary.has_nested_acquisition, Error::kCoverage);
-  for (const auto& r : summary.regions) for (const auto& p : r.outcomes->leaving) {
-    q.Step(); const auto source = std::visit([](const auto& x) { return x.source; }, p.exit);
-    CompletionPortExit port{r.protocol, r.read, p, out.contexts[source.value], {0}};
-    if (const auto* edge = std::get_if<CompletionEdge>(&p.exit)) {
-      const auto& n = input.flow.nodes[edge->source.value];
-      Need(edge->successor < n.successor_count, Error::kEntry);
-      port.target = out.contexts[n.successors[edge->successor].target.value];
-      const auto next = std::lower_bound(out.entries.begin(), out.entries.end(), *edge,
-          [&](const auto& a, auto b) { q.Step(); return a.original.edge < b; });
-      if (next != out.entries.end() && next->original.edge == *edge) {
-        Need(next->protocol != r.protocol || next->read != r.read, Error::kOrder);
-        if(next->original.pending.kind!=p.pending.kind)throw CompletionPortFailure{Error::kPayload,*edge};
-        // Return values retain their exact SSA identity. For a Throw, both
-        // independently derived tables refer to the SAME physical exception
-        // edge; Catch defines its transported payload only after that edge.
-        if (p.pending.kind != PendingCompletionKind::kThrow && next->original.pending.payload != p.pending.payload) {
-          throw CompletionPortFailure{Error::kPayload,*edge};
+  Need(summary.regions.size() == closes.closes.size(), Error::kCorrespondence);
+  for (std::size_t index = 0; index < summary.regions.size(); ++index) {
+    q.Step();
+    const auto& r = summary.regions[index];
+    const auto& close = closes.closes[index];
+    Need(close.protocol == r.protocol && close.read == r.read, Error::kCorrespondence);
+    std::optional<bool> returns_keep_selection;
+    for (const auto& p : r.outcomes->leaving) {
+      q.Step(); const auto source = std::visit([](const auto& x) { return x.source; }, p.exit);
+      CompletionPortExit port{r.protocol, r.read, p, out.contexts[source.value], {0}};
+      if (const auto* edge = std::get_if<CompletionEdge>(&p.exit)) {
+        const auto& n = input.flow.nodes[edge->source.value];
+        Need(edge->successor < n.successor_count, Error::kEntry);
+        port.target = out.contexts[n.successors[edge->successor].target.value];
+        const auto next = std::lower_bound(out.entries.begin(), out.entries.end(), *edge,
+            [&](const auto& a, auto b) { q.Step(); return a.original.edge < b; });
+        if (next != out.entries.end() && next->original.edge == *edge) {
+          Need(next->protocol != r.protocol || next->read != r.read, Error::kOrder);
+          if(next->original.pending.kind!=p.pending.kind)throw CompletionPortFailure{Error::kPayload,*edge};
+          // For a Throw both tables name the same physical exceptional edge;
+          // Catch defines its transported payload on the other side.
+          if (p.pending.kind != PendingCompletionKind::kThrow && next->original.pending.payload != p.pending.payload) {
+            // The outer close can retain the merge whose exact incoming arm
+            // was selected at the inner close's entry. No member edge may
+            // re-enter that merge between the two ports.
+            if (p.pending.kind != PendingCompletionKind::kReturn || !close.return_merge ||
+                next->original.pending.payload != CompletionPayload{*close.return_merge} ||
+                close.continuation != n.successors[edge->successor].target ||
+                p.entry >= close.entries.size() || close.entries[p.entry].entry.pending != p.pending ||
+                next->original.pending.target != p.pending.target)
+              throw CompletionPortFailure{Error::kPayload, *edge};
+            if (!returns_keep_selection) {
+              Need(close.return_merge->value < input.ssa.Values().size(), Error::kCorrespondence);
+              const auto& origin = input.ssa.Values()[close.return_merge->value].origin;
+              const auto* phi = std::get_if<PhiValue>(&origin);
+              Need(phi != nullptr, Error::kCorrespondence);
+              returns_keep_selection = std::ranges::none_of(r.edges, [&](CompletionEdge local) {
+                q.Step();
+                return input.flow.nodes[local.source.value].successors[local.successor].target.value == phi->block.value;
+              });
+            }
+            if (!*returns_keep_selection) throw CompletionPortFailure{Error::kPayload, *edge};
+          }
+          const auto& op = input.flow.instructions[n.instruction.value].operation;
+          if (std::holds_alternative<ThrowOperation>(op)) {
+            const auto reads = input.ssa.Reads(edge->source);
+            Need(reads.size() == 1, Error::kPayload); port.binding = reads[0].value;
+          }
+          port.next_entry = static_cast<std::uint32_t>(next - out.entries.begin());
         }
-        const auto& op = input.flow.instructions[n.instruction.value].operation;
-        if (std::holds_alternative<ThrowOperation>(op)) {
-          const auto reads = input.ssa.Reads(edge->source);
-          Need(reads.size() == 1, Error::kPayload); port.binding = reads[0].value;
-        }
-        port.next_entry = static_cast<std::uint32_t>(next - out.entries.begin());
       }
+      out.exits.push_back(port);
     }
-    out.exits.push_back(port);
   }
   RelayGraph relay(graph, input, plan, summary, out, q);
   std::vector<std::uint32_t> incoming;

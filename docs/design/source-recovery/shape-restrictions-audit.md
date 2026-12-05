@@ -1,5 +1,35 @@
 # 按用户要求进行的恢复条件审计
 
+## 嵌套迭代器关闭的返回值交接（2026-12-05）
+
+1. **是否共因。** `2788091/2788865` 的内层关闭记录了原入边选中的
+   返回值，外层关闭在同一条交接边记录了该合流对应的 SSA 值。首次
+   拒绝在 PC 542 → 544，比对返回值身份时没有保留入边关系。修复后
+   求值的独立校验发现一个值同时被原始 Phi 输入和已证明的关闭返回读取，
+   原 Phi 输入放置漏看后一个读取。真实方法和阶段追踪覆盖这两个义务。
+   [原出口](../../../artifacts/decompile/main-d0de4fe4-payment-payload-origins/trace.log) ·
+   [求值追踪](../../../artifacts/decompile/main-d0de4fe4-payment-verified-ports/trace.log)
+2. **还会在哪里发生。** 多层同步关闭间传递分支返回值时可以出现同样的
+   差异。SDK 的双层、三层、`catch` 和 `finally` 近邻在旧版已完整，
+   其中 `catch` 和 `finally` 的 O0/O2 制品在候选中逐字节一致。当前
+   只有真实样本复现原合流交接，尚无异步的等价失败夹具。
+   [编译近邻](../../../artifacts/decompile/main-payment-return-nearby) ·
+   [制品对照](../../../artifacts/decompile/main-payment-return-acceptance/verification.json)
+3. **什么可以复用。** 相同类型的 Return、相同目的地、原来边保留的值、
+   同一个已证明的后继关闭，且关闭区内的原边不能重入合流。因两路值可以
+   不同，逐边的区别在投影中保留。定向 `completion_ports_test` 选择此
+   方法的 `selected-return` 模式，重放两路值并验证交换其中一路会得到
+   `kPayload`。原 Throw 处理与已有关闭优先级检查继续有效。
+   [事实复验](../../../tests/unit/source/completion_ports_test.cc) ·
+   [关闭来源](../../../src/source/close_entries.cc) ·
+   [端口验证](../../../src/source/completion_ports.cc)
+4. **是否统一。** 关闭入口分析拥有入边上的值、原合流和精确继续点。
+   端口投影借用已验证的成员边，只在确有身份差异时检查同区重入，
+   每区至多扫描一次。求值构建与独立校验均使用已有的可观察用途索引。
+   两处都复用原有图与已计算事实。目标方法单独回编和行为对照通过。
+   [求值索引使用](../../../src/source/evaluation_plan.cc) ·
+   [行为对照](../../../artifacts/decompile/main-payment-return-behavior/behavior.log)
+
 ## Sendable 类的连续别名槽（2026-12-05）
 
 1. **是否共因。** `1404251/1404556` 的类在 PC 50 创建，PC 63/68
