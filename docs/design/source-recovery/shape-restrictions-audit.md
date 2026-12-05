@@ -49,6 +49,31 @@
    [边校验](../../../src/source/tree_flow.cc) ·
    [暂存校验](../../../src/source/exception_stage_recovery.cc)
 
+## 数组实参内的条件调用（2026-12-06）
+
+1. **是否共因。** 真实方法的第一个数组字段由条件合流值提供。此前读取的
+   内层成员方法属于内层调用的引用计划，分相选择发现遍历外层分支时未消费这份
+   所有权，于是缺少字段值的选择。带和不带捕获处理器的 O0/O2 夹具都复现最终
+   的 `kNotInline > kRoot > kCrossRegionValue`，尚需逐个对照首个失败点。
+   [分支拒绝跟踪](../../../artifacts/decompile/main-common-config-arm-prefix/trace.log) ·
+   [夹具与基线](../../../artifacts/decompile/main-common-config-array-fixtures/)
+2. **还会在哪里发生。** 在对象字段、调用实参、赋值 RHS 中，条件分支也可以包含
+   先取成员方法、再计算多个实参的内层调用。已有数组直线调用、单独可选链和
+   把同一个条件移出实参的编译对照仍完整。对象字段和多个判断组合仍待验证。
+   [对照清单](../../../artifacts/decompile/main-common-config-array-fixtures/)
+3. **什么可以复用。** 原分支必须能够沿确切的实参消费点走到同一个调用结果，
+   两条分支分别覆盖原始合流输入。成员查找、实参及调用的求值次序和捕获状态必须
+   有原位置的证明。后续用带副作用及可抛出的 getter 和实参区分独立求值与误迁移，
+   并核对调用接收者。
+   [引用跟踪](../../../artifacts/decompile/main-common-config-callee-plan/trace.log) ·
+   [原始指令](../../../artifacts/decompile/main-common-config-raw/instructions.log)
+4. **是否统一。** 已有 `PhaseCallReference` 提供精确的被调用值和实参消费点。
+   局部试验复用该证明后找到两条原始边。仍需明确发现与复验对已验证内层引用的
+   依赖关系，并确保组合后每个求值事件仍只有一个所有者。目前没有合入恢复改动。
+   [选择发现](../../../src/source/phased_selections.cc) ·
+   [引用规划和复验](../../../src/source/phase_selection_operands.cc) ·
+   [试验跟踪](../../../artifacts/decompile/main-common-config-reference-joined-probe/trace.log)
+
 ## 异步迭代步骤的异常暂存（2026-12-06）
 
 1. **是否共因。** 真实方法与 SDK O0 空循环都在异常保存组中检查隐式 await
