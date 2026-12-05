@@ -184,9 +184,10 @@ std::variant<ResolvedSyntax, SyntaxResolutionFailure> ResolveFunctionSyntax(
       // The ABI verifies source length after default initializers are attached.
       RestOwnershipFailure location;
       const auto* guarded = phases ? &phases->GuardedReads() : nullptr;
+      const RestFrameEvidence frame_evidence{syntax.strictness, cells};
       const auto ownership =
           ProveRestOwnership(graph, body, frame, *rest_argument, {bytes, work},
-                             &location, environments, guarded);
+                             &location, environments, guarded, frame_evidence);
       if (const auto* error = std::get_if<RestOwnershipError>(&ownership)) {
         if (*error == RestOwnershipError::kResourceLimit) throw Error::kResourceLimit;
         if (*error == RestOwnershipError::kWorkLimit) throw Error::kWorkLimit;
@@ -197,7 +198,7 @@ std::variant<ResolvedSyntax, SyntaxResolutionFailure> ResolveFunctionSyntax(
       if (!proof.declarations.empty()) {
         const auto verified =
             VerifyRestOwnership(graph, body, frame, *rest_argument, proof,
-                                {bytes, work}, environments, guarded);
+                                {bytes, work}, environments, guarded, frame_evidence);
         if (const auto* error = std::get_if<RestOwnershipError>(&verified)) {
           if (*error == RestOwnershipError::kResourceLimit)
             throw Error::kResourceLimit;

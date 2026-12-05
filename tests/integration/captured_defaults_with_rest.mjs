@@ -18,6 +18,20 @@ const cases = [
 const userCodeDefault = `export async function run(a, b = a.make(), ...tail) {
   return new Promise(resolve => resolve([a, b, tail]));
 }`;
+const callbackCases = [
+  ['named-default', `export function factory(options) {
+    return async function run(a = '', b = options.make, c = options.count, ...tail) {
+      return new Promise(resolve => resolve([b, c, tail]));
+    };
+  }`, 0],
+  ['computed-default', `export async function run(a, key, b = a[key], ...tail) {
+    return new Promise(resolve => resolve([b, key, tail]));
+  }`, 2],
+  ['call-default', userCodeDefault, 1],
+];
+const exposedTail = `export async function run(inspect, value = inspect(() => tail), ...tail) {
+  return new Promise(resolve => resolve([value, tail]));
+}`;
 const guardedFactory = (isAsync, fallback = 'later') => `export function factory(early) {
   const run = ${isAsync ? 'async ' : ''}function run(a, b, c, d = ${fallback}, ...tail) {
     ${isAsync ? 'return new Promise(resolve => resolve([a, b, c, d, tail]));'
@@ -86,8 +100,60 @@ async function observeGuarded(module, early, args) {
   return events;
 }
 
+async function observeCallback(module, label, length, mode) {
+  const effects = [];
+  const marker = {touched: 0};
+  const failure = new Error('before rest');
+  const read = receiver => {
+    effects.push(['read', receiver === options]);
+    marker.touched++;
+    if (mode === 'throw') throw failure;
+    return marker;
+  };
+  const base = {
+    get make() {
+      if (label === 'call-default') {
+        effects.push(['resolve method', this === options]);
+        return function() { return read(this); };
+      }
+      return read(this);
+    },
+    get count() { effects.push(['count']); return marker.touched; },
+  };
+  const options = label === 'computed-default' ? new Proxy(base, {
+    get(target, name, receiver) {
+      effects.push(['proxy', name]);
+      return Reflect.get(target, name, receiver);
+    },
+  }) : base;
+  const run = module.factory ? module.factory(options) : module.run;
+  assert.equal(run.length, length);
+  const provided = mode === 'provided' ? null : undefined;
+  const key = {[Symbol.toPrimitive]() {
+    effects.push(['key']);
+    return 'make';
+  }};
+  const args = label === 'named-default' ? [undefined, provided, undefined] :
+    label === 'computed-default' ? [options, key, provided] : [options, provided];
+  const tail = mode === 'empty' ? [] : [marker, 7];
+  const pending = run(...args, ...tail);
+  if (mode === 'throw') {
+    await assert.rejects(pending, error => error === failure);
+    assert.ok(!effects.some(([kind]) => kind === 'count'));
+    return effects;
+  }
+  const result = await pending;
+  assert.equal(result[label === 'call-default' ? 1 : 0], mode === 'provided' ? null : marker);
+  if (label === 'computed-default') assert.equal(result[1], key);
+  assert.deepEqual(result[2], tail);
+  if (tail.length) assert.equal(result[2][0], marker);
+  if (mode === 'provided') assert.equal(marker.touched, 0);
+  return effects;
+}
+
 let comparisons = 0;
 let guardedComparisons = 0;
+let callbackComparisons = 0;
 try {
   const marker = {};
   for (const [label, source, length] of cases) {
@@ -131,16 +197,30 @@ try {
         }
       }
     }
-    for (const [label, source] of [
-      ['effectful', userCodeDefault], ['guarded-effectful', guardedFactory(true, 'later()')],
-    ]) {
-      const {record} = exportRecord(label, source, opt);
-      assert.equal(record.source_status, 3, JSON.stringify(record));
-      assert.ok(record.source_failure.causes.some(cause =>
-        cause.domain === 'abcd::source::RestOwnershipError' && cause.value === 3));
+    for (const [label, source, length] of callbackCases) {
+      const original = await load(source);
+      const {output, record} = exportRecord(label, source, opt);
+      assert.ok(record.source_complete, `${label} O${opt} ${JSON.stringify(record.source_failure)}`);
+      const recovered = await load(readFileSync(join(output, record.source), 'utf8'));
+      for (const mode of ['default', 'empty', 'provided', 'throw']) {
+        assert.deepEqual(await observeCallback(recovered, label, length, mode),
+          await observeCallback(original, label, length, mode));
+        ++callbackComparisons;
+      }
     }
+    const original = await load(exposedTail);
+    const result = await original.run(readTail => {
+      assert.throws(readTail, ReferenceError);
+      return 'still uninitialized';
+    }, undefined, marker);
+    assert.deepEqual(result, ['still uninitialized', [marker]]);
+    const {record} = exportRecord('exposed-tail', exposedTail, opt);
+    assert.equal(record.source_status, 3, JSON.stringify(record));
+    assert.ok(record.source_failure.causes.some(cause =>
+      cause.domain === 'abcd::source::RestOwnershipError' && cause.value === 3));
   }
-  console.log(`${comparisons} captured-default/rest and ${guardedComparisons} TDZ behavior comparisons, four user-code refusals`);
+  console.log(`${comparisons} captured-default/rest, ${guardedComparisons} TDZ, ` +
+    `${callbackComparisons} callback comparisons and two early-closure refusals`);
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }

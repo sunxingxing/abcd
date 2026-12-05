@@ -13,9 +13,10 @@ access must resolve to an allocation in this prefix and read or store a Language
 value. The source keeps the order of both loads and stores. An earlier read of
 the raw rest scalar's cell blocks the separate overwrite proof. The phased
 route can also cross a proved lexical read and its uncaught TDZ check as
-described below. Other incoming cell accesses, unproved guards, calls, and
-externally observable accesses or writes fail the prefix proof. The closed
-reverse CFG cut rules out outgoing side
+described below. A strict frame can also admit evaluation that has no access
+to its new rest array or synthetic parameter storage. Unproved guards and
+frame-observing evaluation fail the prefix proof. The closed reverse CFG cut
+rules out outgoing side
 paths before rest, including early return or escape. The proof also checks
 repeated allocation, physical writes to the argument window and all uses of
 the original scalar entry.
@@ -111,6 +112,44 @@ dominators or CFG to verify the pair.
 copies and a block split, an actual user handler, and a stale proof revision.
 `captured_defaults_with_rest_source_test` covers sync and async closures, a
 module-level captured binding, caller-visible throw versus rejection, explicit
-argument bypass, promise scheduling, and refusal when the default calls user
-code. Phased non-lexical guards and user handlers before rest remain outside
-this rule.
+argument bypass and promise scheduling. Phased non-lexical guards and user
+handlers before rest remain outside the guarded-read rule.
+
+## Frame isolation during callbacks before rest
+
+Calling a getter or another function during a default can change heap state
+and throw. The generated body keeps that evaluation at its original position.
+Only the creation of the fresh rest array moves to parameter binding. This
+commutes with the callback when the array and the staged parameter cells are
+inaccessible to it, and the source and VM rest operations copy the same raw
+invocation slots. Even an object shared with the getter retains its identity
+in the copied argument list. Pinned `RuntimeCopyRestArgs` builds a fresh array
+using `CreateArrayFromList` and writes the elements from the argument window.
+It has no property access or species lookup.
+
+The existing prefix census checks the strict callable premise and the
+absence of local function creation before rest. The accepted evaluation
+effects are heap, global and allocation effects that can call user code.
+Frame access, suspension and debugger effects need their existing independent
+proofs. Stores still target only the newly allocated private cells. Raw
+reads of enclosing lexical slots keep the binding proof and require a Language
+value. Family and call verification still check binding identity and
+indirect invocation. No admitted operation passes a current frame handle to
+the callback. Source and ABI checks retain the original argument-window,
+scalar-overwrite, and exception obligations. The existing rest resource
+failure policy covers the change in allocation timing.
+
+The absence of an early closure is conservative while this proof lacks an
+early publication analysis. A callback receiving a closure that reads the
+later rest parameter can observe TDZ before allocation. O0/O2 fixtures for
+that case still fail. Narrowing the closure restriction requires either a
+proof that the callback cannot reach the closure or a native initializer
+projection that preserves TDZ. Strictness is also required for callback
+isolation, and the unit test rejects a physical rest-argument write even
+with the strict premise.
+
+No graph or solve is added for callback isolation. The ownership verifier
+reuses its existing prefix census and event storage. The scalar-overwrite
+proof borrows the syntax or ABI owner's same-revision cell plan when
+available. Its direct callers retain the existing fallback when they have
+no plan.
