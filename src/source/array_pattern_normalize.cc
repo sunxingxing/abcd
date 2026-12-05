@@ -730,14 +730,18 @@ class PatternParser {
     const auto write_view = [&](std::optional<ArrayWriteFailure>& facts) -> std::optional<ArrayWriteFailureView> {
       if (!facts) return {};
       std::erase_if(facts->aliases, [&](const auto& alias) { return normal.Invalidated(alias.origin); });
-      return ArrayWriteFailureView{facts->done_slots, facts->aliases};
+      return ArrayWriteFailureView{facts->done_slots, facts->aliases, facts->iterator_slots};
     };
     Require(!rest_proof_ || !active_write_failure_);
     input.active_write_failure = write_view(active_write_failure_);
     input.exhausted_write_failure = write_view(exhausted_write_failure_);
-    auto proof = rest_proof_ ? ProveArrayPatternRestClose(body_, frame_, names_, dispatch,
-        {input,rest_proof_->unexhausted_on_throw,rest_proof_->store_failure_aliases},replay_->memory.Available()) :
-        ProveArrayPatternClose(body_, frame_, names_, dispatch,input,replay_->memory.Available());
+    if (rest_proof_) {
+      const auto& facts = rest_proof_->store_failure;
+      input.active_write_failure = ArrayWriteFailureView{facts.done_slots, facts.aliases, facts.iterator_slots};
+    }
+    auto proof = rest_proof_ ? ProveArrayPatternRestClose(body_, frame_, names_, dispatch, input,
+        replay_->memory.Available()) :
+        ProveArrayPatternClose(body_, frame_, names_, dispatch, input, replay_->memory.Available());
     Require(proof.has_value());
     for (const auto reg : proof->removed_writes) Use(reg);
     NormalWrites(match, proof->normal_writes);
@@ -954,6 +958,9 @@ class PatternParser {
     }
     std::erase_if(combined->done_slots, [&](auto reg) {
       return !std::binary_search(facts.done_slots.begin(), facts.done_slots.end(), reg);
+    });
+    std::erase_if(combined->iterator_slots, [&](auto reg) {
+      return !std::ranges::binary_search(facts.iterator_slots, reg);
     });
     std::erase_if(combined->aliases, [&](const auto& alias) {
       return ArrayPatternAliasOrigin(facts.aliases, alias.slot) != alias.origin;

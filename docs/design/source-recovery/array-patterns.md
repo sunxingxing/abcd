@@ -130,11 +130,13 @@ the verified step boundary. Replay checks that its receiver and register key
 retain their incoming values on each outcome, and that the raw write dispatches
 to the same array context. Pure target preparations can remain at their original
 positions ahead of the step. The replay publishes the frame facts at the write
-for both active and exhausted iterators. Across touches to the shared handler,
-each partition keeps only facts common to all matching writes. The existing
-close replay checks the original pending exception and return lookup and call
-in each active case, and the direct rethrow when exhausted. The strict rest
-collector uses the same abrupt-close replay for its active write.
+for both active and exhausted iterators. These facts include register copies
+of the iterator acquired by this activation. Across routes to the shared
+handler, each partition keeps only identities common to every matching write.
+The existing close replay checks the original pending exception and the
+receiver of both the return lookup and call in each active case. The
+exhausted case must rethrow directly. The strict rest collector uses the same
+write-failure snapshot and abrupt-close replay for its active write.
 
 Final printing borrows the original assignment's member target. Inert base
 and key reads can occur before the step in native destructuring. A retained

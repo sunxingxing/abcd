@@ -153,6 +153,7 @@ class CloseReplay {
     if (reg == input_.iterator) return {Kind::kIterator};
     if (reg == input_.closed) return {Kind::kFalse};
     if (write_failure_) {
+      if (std::ranges::binary_search(write_failure_->iterator_slots, reg)) return {Kind::kIterator};
       if (std::binary_search(write_failure_->done_slots.begin(), write_failure_->done_slots.end(), reg))
         return {route == Route::kStepError ? Kind::kTruthy : Kind::kFalsy};
       const auto origin = ArrayPatternAliasOrigin(write_failure_->aliases, reg);
@@ -504,10 +505,10 @@ std::optional<ArrayCloseProof> ProveArrayPatternClose(const abc::MethodBody& bod
 }
 std::optional<ArrayCloseProof> ProveArrayPatternRestClose(const abc::MethodBody& body,
     const abc::FrameLayout& frame, const GeneratorNames& names,
-    const analysis::ExceptionDispatch& dispatch, ArrayRestCloseInput input, std::size_t bytes) {
+    const analysis::ExceptionDispatch& dispatch, ArrayCloseInput input, std::size_t bytes) {
   try {
-    input.close.active_write_failure = ArrayWriteFailureView{input.unexhausted_on_throw, input.store_failure_aliases};
-    return CloseReplay(body, frame, names, dispatch, input.close, bytes, true).Prove();
+    Require(input.active_write_failure.has_value() && !input.exhausted_write_failure);
+    return CloseReplay(body, frame, names, dispatch, input, bytes, true).Prove();
   } catch (const Unproved&) { return {}; }
 }
 

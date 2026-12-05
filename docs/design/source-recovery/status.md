@@ -17,6 +17,29 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `92c21481` · 数组解构写入失败时的迭代器身份（2026-12-05）
+
+- `1078584/SCBScreenSessionManager.mjs` 已完整输出 29,050 字节。方法
+  `1080377` 的解构 setter 抛错时，处理器经 `v22` 访问当前迭代器的
+  `return`（原始 PC 2442）。两次写入前均把迭代器从 `v14` 复制到
+  `v22`，原回放在阶段交接丢失这一身份。Step 现将已验证的迭代器别名
+  纳入写入失败快照，Close 分别验证 `return` 读取与调用的接收者。
+  [基线拒绝](../../../artifacts/decompile/main-scb-screen-manager-current/record/manifest.json) ·
+  [原指令与回放跟踪](../../../artifacts/decompile/main-scb-screen-manager-receiver-trace/record.log) ·
+  [完整输出](../../../artifacts/decompile/main-scb-manager-release/1078584/manifest.json)
+- 4 项定向 CTest 通过。编译夹具的直接拷贝和两级拷贝均能折叠；任一
+  setter 保存不同对象时保留原路径。关闭阶段禁用新快照事实的对照在
+  正向断言处失败。同样用 `--workers 8` 定向回放上一条
+  `1076776/SCBScreenSession.mjs`，六份制品逐字节一致。
+  [定向 CTest](../../../artifacts/decompile/main-scb-manager-release/ctest.log) ·
+  [夹具对照](../../../artifacts/build/main-recovery-release/scb-close-without-iterator-fact/expected-failure.log) ·
+  [验证摘要](../../../artifacts/decompile/main-scb-manager-release/verification.json)
+- 原始 PC 765 映射到第 403 行的解构赋值。引擎发布原文通过
+  `node --check`；SDK O0/O2 在已有字符串导出名处拒绝，只调整导出
+  拼写的验证副本可回编。保留整包、语料回归及性能扫描的暂停状态。
+  [源码位置](../../../artifacts/decompile/main-scb-manager-release/positions.json) ·
+  [SDK 原文诊断](../../../artifacts/decompile/main-scb-manager-release/sdk-published-O0.log)
+
 ## 仓内动态 ABC `92c21481` · 数组解构推进前的属性目标（2026-12-05）
 
 - `1076776/SCBScreenSession.mjs` 已完整输出 29,908 字节，通过

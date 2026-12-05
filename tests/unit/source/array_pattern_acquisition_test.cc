@@ -6,6 +6,7 @@
 #include "abcd/source/async_completion.h"
 
 #include <algorithm>
+#include <ranges>
 
 using namespace abcd;
 using test::Check;
@@ -627,7 +628,77 @@ void MixedBindingSurface() {
   Check(project().patterns.empty());
 }
 
+void WriteFailureIterator(const char* path) {
+  auto file = std::get<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(path));
+  const auto hash = std::get<corpus::FileFingerprint>(file->Fingerprint());
+  const auto header = std::get<abc::Header>(abc::ParseHeader(std::span(hash.prefix).first(hash.prefix_size), hash.size));
+  const auto index = std::get<abc::MetadataIndex>(abc::BuildMetadataIndex(*file, header));
+  const auto method = std::ranges::find_if(index.methods,
+      [](const auto& candidate) { return candidate.name.ends_with("run"); });
+  Check(method != index.methods.end() && method->code.has_value());
+  const auto type = std::get<abc::CallType>(abc::ReadCallType(*file, header, index, method->annotations));
+  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(method->code->registers,
+      method->code->arguments, abc::DecodeCallFlags(type.value)));
+  const auto original = std::get<abc::MethodBody>(abc::DecodeMethodBody(*file, header.profile, *method->code));
+  const source::GeneratorNames names{*file, header, index, method->offset};
+  const auto fold = [&](const abc::MethodBody& body) {
+    return source::NormalizeArrayPatterns(body, {}, frame, names, analysis::SemanticBudget{}.bytes);
+  };
+  const auto baseline = std::get<source::ArrayPatternBody>(fold(original));
+  Check(baseline.folds.size() == 1 && baseline.sites.size() == 4);
+
+  constexpr std::uint8_t kAlias = 5, kTarget = 4, kIterator = 9;
+  constexpr auto kMove = static_cast<std::uint8_t>(abc::Opcode::kMOV_V8_V8);
+  std::vector<abc::CodeOffset> setters;
+  for (const auto& site : original.instructions)
+    if (site.decoded.opcode == abc::Opcode::kSTOBJBYNAME_IMM8_ID16_V8) setters.push_back(site.offset);
+  Check(setters.size() == 2);
+
+  for (const bool copy_chain : {false, true}) {
+    auto body = original;
+    const auto alias = copy_chain ? test::Body({kMove, 0, kIterator, kMove, kAlias, 0})
+                                  : test::Body({kMove, kAlias, kIterator});
+    for (auto setter = setters.rbegin(); setter != setters.rend(); ++setter)
+      InsertStepJoin(body, *setter, alias);
+
+    // Keep the normal close on the canonical register. The last call and
+    // named read belong to the shared handler for the two retained setters.
+    const auto last = [&](abc::Opcode opcode) {
+      const auto at = std::ranges::find_if(body.instructions | std::views::reverse,
+          [&](const auto& site) { return site.decoded.opcode == opcode; });
+      Check(at != body.instructions.rend());
+      return at.base() - 1;
+    };
+    const auto lookup = last(abc::Opcode::kLDOBJBYNAME_IMM8_ID16);
+    const auto call = last(abc::Opcode::kCALLTHIS0_IMM8_V8);
+    Check(lookup > body.instructions.begin() && call > lookup);
+    auto& load = (lookup - 1)->decoded;
+    Check(load.opcode == abc::Opcode::kLDA_V8 && load.operands[0].raw_bits == kIterator);
+    Check(call->decoded.operands[1].raw_bits == kIterator);
+    load.operands[0].raw_bits = kAlias;
+    call->decoded.operands[1].raw_bits = kAlias;
+    const auto replayed = fold(body);
+    const auto* result = std::get_if<source::ArrayPatternBody>(&replayed);
+    Check(result && result->folds.size() == 1 && result->sites.size() == 4);
+
+    // One successful predecessor must never establish the handler's receiver.
+    for (auto setter = body.instructions.begin() + 1; setter != body.instructions.end(); ++setter) {
+      if (setter->decoded.opcode != abc::Opcode::kSTOBJBYNAME_IMM8_ID16_V8) continue;
+      auto& save = (setter - 1)->decoded;
+      Check(save.opcode == abc::Opcode::kMOV_V8_V8 && save.operands[0].raw_bits == kAlias);
+      const auto original_source = save.operands[1].raw_bits;
+      save.operands[1].raw_bits = kTarget;
+      Check(std::holds_alternative<source::NoArrayPatternFold>(fold(body)));
+      save.operands[1].raw_bits = original_source;
+    }
+  }
+}
+
 int main(int argc, char** argv) {
+  if (argc == 2) {
+    WriteFailureIterator(argv[1]);
+    return 0;
+  }
   Check(argc == 5);
   Acquisition(argv[1]);
   AsyncSnapshot(argv[2]);
