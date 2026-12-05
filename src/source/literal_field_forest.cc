@@ -203,9 +203,16 @@ LiteralFields Derive(const ValueProgram& graph, const EvaluationPlan& plan,
   const auto candidates = IndexLiteralFieldCandidates(graph, plan, budget);
   if (candidates.objects.empty()) return result;
   if (candidate_found) *candidate_found = true;
-  const auto regions = FindPhasedPhiSelections(graph, plan, budget);
-  const auto bindings =
-      FindPhaseSelectionBindings(graph, plan, regions, budget);
+  std::vector<PhaseSelectionOperand> bindings;
+  const auto regions = [&] {
+    std::vector<OpId> literal_roots;
+    auto discovered = FindPhasedPhiSelections(graph, plan, budget, nullptr, nullptr, &literal_roots);
+    bindings = FindPhaseSelectionBindings(graph, plan, discovered, budget, literal_roots);
+    const auto bytes = literal_roots.capacity() * sizeof(OpId);
+    std::vector<OpId>{}.swap(literal_roots);
+    budget.Release(bytes);
+    return discovered;
+  }();
   std::vector<FieldComposition> compositions;
   budget.Array(compositions, graph.ops.size());
   for (const auto roots : {std::span(plan.phase_compositions), std::span(plan.checked_compositions)})

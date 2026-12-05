@@ -80,14 +80,18 @@ class OperandSelections {
  public:
   enum class Mode { kDiscover, kReplay };
   OperandSelections(const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget,
-      std::span<const SelectionRegion> regions, const ReferenceArguments* arguments = nullptr)
+      std::span<const SelectionRegion> regions, std::span<const OpId> literal_roots,
+      const ReferenceArguments* arguments = nullptr)
       : graph_(graph), plan_(plan), budget_(budget),
         roots_([&] {
           root_inputs_.resize(graph.ops.size());
           argument_inputs_.resize(graph.ops.size());
           return IndexPhaseInlineRoots(graph, plan, budget, root_inputs_, argument_inputs_);
         }()),
-        predicates_(IndexPhasePredicatePrefixes(graph, plan, roots_, budget,
+        // Predicate ownership follows a proved literal's whole interval.
+        // Keep original inline roots for callee and argument occurrences.
+        predicates_(IndexPhasePredicatePrefixes(graph, plan,
+            literal_roots.empty() ? std::span<const OpId>{roots_} : literal_roots, budget,
             UsesPhasePredicateEnclosures(plan) ? regions : std::span<const SelectionRegion>{}, arguments,
             PhasePredicateOwnerIndex::kRetain, PhasedAvailabilityScope::Dominators(graph))),
         phase_budget_(budget.Remaining()),
@@ -3406,7 +3410,8 @@ class OperandSelections {
 };
 }
 std::vector<PhaseSelectionOperand> FindPhaseSelectionBindings(const ValueProgram& graph,
-    const EvaluationPlan& plan, std::span<const SelectionRegion> regions, TreeCheckBudget& budget) {
+    const EvaluationPlan& plan, std::span<const SelectionRegion> regions, TreeCheckBudget& budget,
+    std::span<const OpId> literal_roots) {
   bool needed = false;
   for (const auto& region : regions) {
     budget.Step();
@@ -3415,7 +3420,7 @@ std::vector<PhaseSelectionOperand> FindPhaseSelectionBindings(const ValueProgram
         plan.operations[region.branch.value].kind != EvaluationKind::kLogicalValue;
   }
   if (!needed) return {};
-  OperandSelections proof(graph, plan, budget, regions);
+  OperandSelections proof(graph, plan, budget, regions, literal_roots);
   auto bindings = proof.Bindings(regions); proof.Account(); return bindings;
 }
 namespace {
@@ -3651,11 +3656,12 @@ std::variant<std::vector<std::uint32_t>, EvaluationError> BuildPhaseSelectionOpe
   std::vector<std::uint32_t> member_arguments;
   {
     std::optional<ReferenceArguments> arguments;
+    std::vector<OpId> literal_roots;
     std::vector<std::uint8_t> repeated;
     const bool staged_fields = plan.phase_prefix_domain == PhasePrefixDomain::kSelection &&
         plan.literals && !plan.literals->staged.empty();
     const auto regions = FindPhasedPhiSelections(graph, plan, budget, &arguments,
-        staged_fields ? &repeated : nullptr);
+        staged_fields ? &repeated : nullptr, &literal_roots);
     if (!repeated.empty()) {
       // Discovery found an otherwise blocked predicate corridor. Publish
       // only those immediate operands through the existing literal plan.
@@ -3678,9 +3684,17 @@ std::variant<std::vector<std::uint32_t>, EvaluationError> BuildPhaseSelectionOpe
         literals.allocated_bytes += repeated.capacity();
         literals.repeated_immediates = std::move(repeated);
       }
+      if (!literal_roots.empty()) {
+        // Removing a retained immediate also removes its former ownership.
+        // Re-index only this edited plan before checking the region proposal.
+        const auto bytes = literal_roots.capacity() * sizeof(OpId);
+        std::vector<OpId>{}.swap(literal_roots);
+        budget.Release(bytes);
+        literal_roots = IndexPhaseInlineRootsWithLiteralFields(graph, plan, budget);
+      }
     }
     if (!regions.empty()) {
-      OperandSelections proof(graph, plan, budget, regions, arguments ? &*arguments : nullptr);
+      OperandSelections proof(graph, plan, budget, regions, literal_roots, arguments ? &*arguments : nullptr);
       proof.Record(plan.call_route_refusals);
       proof.RetainImmediateCandidates(plan.repeated_argument_immediates);
       operands = proof.CheckAll(regions, arguments);
@@ -3729,8 +3743,9 @@ bool AdoptComposedSelectionOperands(const ValueProgram& graph, EvaluationPlan& p
   Require(!joins.empty());
   IncludeSealedJoins(plan, joins, budget);
   std::optional<ReferenceArguments> arguments;
-  const auto regions = FindPhasedPhiSelections(graph, plan, budget, &arguments);
-  OperandSelections proof(graph, plan, budget, regions, arguments ? &*arguments : nullptr);
+  std::vector<OpId> literal_roots;
+  const auto regions = FindPhasedPhiSelections(graph, plan, budget, &arguments, nullptr, &literal_roots);
+  OperandSelections proof(graph, plan, budget, regions, literal_roots, arguments ? &*arguments : nullptr);
   auto operands = proof.CheckAll(regions, arguments, joins);
   proof.Account();
   if (operands.size() <= plan.phase_selections.size()) return false;
@@ -3817,7 +3832,8 @@ bool RefreshPhaseSelectionExecutions(const ValueProgram& graph, EvaluationPlan& 
     return plan.phase_selections.empty();
   if (plan.phase_selections.empty() && !discover) return true;
   std::optional<ReferenceArguments> arguments;
-  const auto regions = FindPhasedPhiSelections(graph, plan, budget, &arguments);
+  std::vector<OpId> literal_roots;
+  const auto regions = FindPhasedPhiSelections(graph, plan, budget, &arguments, nullptr, &literal_roots);
   std::vector<std::optional<WorkBlockId>> joins;
   for (const auto& selected : plan.phase_selections) {
     budget.Step(); if (!selected.composed_join) continue;
@@ -3826,7 +3842,7 @@ bool RefreshPhaseSelectionExecutions(const ValueProgram& graph, EvaluationPlan& 
     break;
   }
   const auto replay = [&](OperandSelections::Mode mode) {
-    OperandSelections proof(graph, plan, budget, regions, arguments ? &*arguments : nullptr);
+    OperandSelections proof(graph, plan, budget, regions, literal_roots, arguments ? &*arguments : nullptr);
     auto candidates = proof.CheckAll(regions, arguments, joins, mode);
     proof.Account();
     return candidates;
@@ -3979,7 +3995,8 @@ bool TryResultSavedSelections(const ValueProgram& graph, EvaluationPlan& plan, T
   std::vector<PhaseSelectionOperand> operands;
   {
     std::optional<ReferenceArguments> arguments;
-    const auto regions = FindPhasedPhiSelections(graph, plan, budget, &arguments);
+    std::vector<OpId> literal_roots;
+    const auto regions = FindPhasedPhiSelections(graph, plan, budget, &arguments, nullptr, &literal_roots);
     if (regions.empty()) return false;
     std::vector<std::optional<WorkBlockId>> joins;
     for (const auto& row : plan.phase_selections) {
@@ -3989,7 +4006,7 @@ bool TryResultSavedSelections(const ValueProgram& graph, EvaluationPlan& plan, T
       IncludeSealedJoins(plan, joins, budget);
       break;
     }
-    OperandSelections proof(graph, plan, budget, regions, arguments ? &*arguments : nullptr);
+    OperandSelections proof(graph, plan, budget, regions, literal_roots, arguments ? &*arguments : nullptr);
     operands = proof.CheckAll(regions, arguments, joins);
     proof.Account();
   }
@@ -4059,7 +4076,8 @@ RetainedArmTrial TryRetainedCopyArms(const ValueProgram& graph, EvaluationPlan& 
   std::vector<PhaseSelectionOperand> operands;
   {
     std::optional<ReferenceArguments> arguments;
-    const auto regions = FindPhasedPhiSelections(graph, plan, budget, &arguments);
+    std::vector<OpId> literal_roots;
+    const auto regions = FindPhasedPhiSelections(graph, plan, budget, &arguments, nullptr, &literal_roots);
     if (std::none_of(regions.begin(), regions.end(), [&](const SelectionRegion& region) {
           budget.Step(); return region.copy_arms && !region.arm_effects.empty();
         })) return RetainedArmTrial::kRefused;
@@ -4070,7 +4088,7 @@ RetainedArmTrial TryRetainedCopyArms(const ValueProgram& graph, EvaluationPlan& 
       IncludeSealedJoins(plan, joins, budget);
       break;
     }
-    OperandSelections proof(graph, plan, budget, regions, arguments ? &*arguments : nullptr);
+    OperandSelections proof(graph, plan, budget, regions, literal_roots, arguments ? &*arguments : nullptr);
     operands = proof.CheckAll(regions, arguments, joins, OperandSelections::Mode::kDiscover, staged);
     proof.Account();
   }
@@ -4238,7 +4256,8 @@ void VerifyPhaseSelectionOperands(const ValueProgram& graph, const EvaluationPla
   std::vector<PhaseSelectionOperand> expected_operands;
   {
     std::optional<ReferenceArguments> arguments;
-    const auto regions = FindPhasedPhiSelections(graph, plan, budget, &arguments);
+    std::vector<OpId> literal_roots;
+    const auto regions = FindPhasedPhiSelections(graph, plan, budget, &arguments, nullptr, &literal_roots);
     std::vector<std::optional<WorkBlockId>> joins;
     for (const auto& selected : plan.phase_selections) {
       budget.Step(); if (!selected.composed_join) continue;
@@ -4248,7 +4267,7 @@ void VerifyPhaseSelectionOperands(const ValueProgram& graph, const EvaluationPla
       Require(!joins[selected.input->value]);
       joins[selected.input->value] = selected.composed_join;
     }
-    OperandSelections proof(graph, plan, budget, regions, arguments ? &*arguments : nullptr);
+    OperandSelections proof(graph, plan, budget, regions, literal_roots, arguments ? &*arguments : nullptr);
     expected_operands = proof.CheckAll(regions, arguments, joins, OperandSelections::Mode::kReplay);
     Require(RetainSealedSelections(plan, expected_operands, budget, &retained));
     uncharged_work = proof.UnchargedWork();
