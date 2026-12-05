@@ -12,7 +12,7 @@ struct ArrayPatternTarget {
   // With neither destination the printer supplies private storage to
   // preserve IteratorValue.
   std::optional<SymbolId> symbol;
-  bool introduces_binding = false;
+  std::optional<DeclarationKind> declaration;
   std::optional<ExprId> member_assignment;
   std::optional<StmtId> member_step;
   std::optional<ArrayTargetPreparation> base, key;
@@ -30,6 +30,7 @@ struct ArrayPatternSurface {
   std::optional<DeclarationKind> declaration;
   bool initialize_private_targets = false;
   bool strict_rest = false;
+  bool stage_rest_declarations = false;
 };
 struct FoldedArrayPatternMember {};
 // A preparation's value is printed inside its target at the acquisition.

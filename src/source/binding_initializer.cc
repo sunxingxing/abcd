@@ -2263,18 +2263,22 @@ class Initializers {
         ++use.references;
       observe(use, reference.owner);
     }
-    if (tree_.script_scope) {
-      // Captured uses start when a closure is created in this script. Future
-      // calls observe the retained cell through that closure, not a new scope.
+    plan_.rest_capture_uses_complete = !rest_record_reads_.empty() && cells_.captures_complete;
+    if (tree_.script_scope || plan_.rest_capture_uses_complete) {
+      // A caller can observe a cell as soon as its closure is created.
       for (const auto& capture : cells_.captures) {
         budget_.Step();
         const auto binding = plan_.Storage(capture.binding);
-        if (tree_.symbols[binding.value].scope != tree_.body_scope) continue;
         auto& use = plan_.scope_uses[binding.value];
-        observe(use, capture.creation.value < flow.expression_owners.size()
-            ? flow.expression_owners[capture.creation.value] : std::nullopt);
+        const auto owner = capture.creation.value < flow.expression_owners.size()
+            ? flow.expression_owners[capture.creation.value] : std::nullopt;
+        if (plan_.rest_capture_uses_complete &&
+            (!owner || !use.first || order[owner->value] <= order[use.first->value]))
+          use.capture_at_or_before_first_use = true;
+        if (tree_.script_scope && tree_.symbols[binding.value].scope == tree_.body_scope)
+          observe(use, owner);
       }
-      if (!cells_.captures_complete) for (std::size_t i = 0; i < tree_.symbols.size(); ++i) {
+      if (tree_.script_scope && !cells_.captures_complete) for (std::size_t i = 0; i < tree_.symbols.size(); ++i) {
         budget_.Step();
         if (tree_.symbols[i].scope == tree_.body_scope) plan_.scope_uses[i].unlocated = true;
       }

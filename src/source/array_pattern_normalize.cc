@@ -61,9 +61,20 @@ struct ResultBinding {
   abc::RegisterId slot;
   std::size_t copy;
 };
+struct ScalarSeed {
+  abc::RegisterId slot;
+  std::int32_t value;
+  std::size_t load, store;
+  struct ResultTransport {
+    std::size_t save, reload;
+    abc::RegisterId slot;
+  };
+  std::optional<ResultTransport> result_transport;
+};
 struct PatternMatch {
   explicit PatternMatch(std::pmr::memory_resource* memory)
-      : register_positions(memory), result_copies(memory), live_result_candidates(memory) {}
+      : register_positions(memory), result_copies(memory), live_result_candidates(memory),
+        scalar_seeds(memory) {}
   std::size_t begin = 0, end = 0;  // [begin, end) instruction indices.
   abc::RegisterId iterator{};
   std::vector<StepMatch> steps;
@@ -79,6 +90,7 @@ struct PatternMatch {
   std::vector<ArrayCloseExitDifference> close_exit_differences;
   std::size_t close = 0;
   std::optional<std::size_t> continuation;
+  std::pmr::vector<ScalarSeed> scalar_seeds;
   std::optional<std::size_t> rest;
 
   std::size_t RegisterIndex(abc::RegisterId reg) const {
@@ -793,7 +805,11 @@ class PatternParser {
       match.result_copies.push_back({copy.instruction, source});
     }
   }
-  std::size_t StepBindingEntry(std::size_t entry, std::size_t limit) {
+  std::size_t StepBindingEntry(std::size_t entry, std::size_t limit,
+      std::pmr::vector<ScalarSeed>& seeds,
+      std::optional<std::pair<std::size_t, abc::RegisterId>>& reload) {
+    bool independent_accumulator = false;
+    std::optional<std::pair<std::int32_t, std::size_t>> integer;
     for (auto i = entry; i < limit; ++i) {
       MethodTiming::Poll();
       if (ProtectedStepAt(body_.instructions[i].offset)) return i;
@@ -808,12 +824,23 @@ class PatternParser {
       const auto* assignment = std::get_if<analysis::ScalarAssignment>(&instruction->operation);
       if (!assignment) break;
       const auto* source = std::get_if<analysis::ScalarValue>(&assignment->expression);
-      if (!source) break;
-      if (std::holds_alternative<analysis::Accumulator>(*source) &&
-          std::holds_alternative<abc::RegisterId>(assignment->destination)) return i;
-      if (!std::holds_alternative<abc::RegisterId>(*source) ||
-          instruction->effects.normal != analysis::LanguageEffect::kNone ||
+      if (!source || instruction->effects.normal != analysis::LanguageEffect::kNone ||
           instruction->effects.exceptional != analysis::ExceptionalCompletion::kImpossible) break;
+      const bool reads_accumulator = std::holds_alternative<analysis::Accumulator>(*source);
+      if (const auto* slot = std::get_if<abc::RegisterId>(&assignment->destination)) {
+        // A setup value can be parked while the actual element waits in a
+        // register. Boundary discovery still leaves every copy to Step replay.
+        if (reads_accumulator && !independent_accumulator) return i;
+        if (reads_accumulator && integer && slot->value < frame_.locals)
+          seeds.push_back({*slot, integer->first, integer->second, i});
+      } else if (!reads_accumulator) {
+        const auto* reg = std::get_if<abc::RegisterId>(source);
+        independent_accumulator = !reg;
+        reload = reg ? std::optional{std::pair{i, *reg}} : std::nullopt;
+        if (const auto* literal = std::get_if<analysis::IntegerLiteral>(source))
+          integer = std::pair{literal->value, i};
+        else integer.reset();
+      }
     }
     return entry;
   }
@@ -1019,8 +1046,10 @@ class PatternParser {
     // Replay the same routes through those copies, including the resulting
     // accumulator and removed writes, before committing to a new boundary.
     const auto context_end = Site(outer_.end);
+    const auto first_seed = match.scalar_seeds.size();
+    std::optional<std::pair<std::size_t, abc::RegisterId>> reload;
     if (!next_step && end != context_end) {
-      end = StepBindingEntry(end, context_end);
+      end = StepBindingEntry(end, context_end, match.scalar_seeds, reload);
       next_step = ProtectedStepAt(body_.instructions[end].offset).has_value();
       if (!next_step) rest_prelude_ = RestPreludeAt(end);
     }
@@ -1063,6 +1092,17 @@ class PatternParser {
     if (!proof) proof = replay(end, next_step);
     if (!proof && extension && !extension->branched && extension->index != end) proof = replay_extension();
     Require(proof.has_value());
+    while (match.scalar_seeds.size() > first_seed && match.scalar_seeds.back().store >= end)
+      match.scalar_seeds.pop_back();
+    if (reload && proof->accumulator_value && reload->first < end && proof->binding &&
+        body_.instructions[*proof->binding].decoded.opcode == Opcode::kSTA_V8 &&
+        reload->second == BindingOperand(body_.instructions[*proof->binding])) {
+      for (auto& seed : std::span(match.scalar_seeds).subspan(first_seed)) {
+        MethodTiming::Poll();
+        if (seed.slot != reload->second && *proof->binding < seed.load && seed.store < reload->first)
+          seed.result_transport = ScalarSeed::ResultTransport{*proof->binding, reload->first, reload->second};
+      }
+    }
     for (const auto reg : proof->removed_writes) Use(reg);
     NormalWrites(match, proof->normal_writes);
     // The context catch is shared by every step. It may only rely on
@@ -1360,6 +1400,67 @@ void RetainLiveResultCopies(PatternMatch& match, std::span<LiveWord> remaining,
 bool Inside(abc::CodeOffset pc, abc::CodeOffset begin, abc::CodeOffset end) {
   return pc.value > begin.value && pc.value < end.value;
 }
+
+// Keep an independent setup write at its original position when the register
+// is live outside the pattern. A checked save and reload preserve the element
+// across the accumulator use by the setup write.
+void RestoreLiveScalarSeeds(const abc::MethodBody& body, const abc::FrameLayout& frame,
+    PatternMatch& match, std::span<LiveWord> remaining, ReplayTopology& topology) {
+  if (!AnyLive(remaining) || match.scalar_seeds.empty()) return;
+  // A surviving operation must not see the setup write in place of a
+  // different version that existed only in the original protocol.
+  struct RegisterRange { std::uint64_t first, end; };
+  std::pmr::vector<RegisterRange> accesses(match.scalar_seeds.get_allocator().resource());
+  const auto add = [&](abc::RegisterId first, std::uint32_t count) {
+    accesses.push_back({first.value, static_cast<std::uint64_t>(first.value) + count});
+  };
+  const auto add_slot = [&](const auto& slot) {
+    if (const auto* reg = std::get_if<abc::RegisterId>(&slot)) add(*reg, 1);
+  };
+  add(match.iterator, 1);
+  for (const auto& seed : match.scalar_seeds)
+    if (seed.result_transport) add(seed.result_transport->slot, 1);
+  for (const auto at : match.kept) {
+    MethodTiming::Poll();
+    const auto lifted = analysis::LiftRegisterEffect(body.instructions[at].decoded, frame.registers);
+    const auto* effect = std::get_if<analysis::RegisterEffect>(&lifted);
+    if (!effect) return;
+    for (const auto& read : std::span(effect->reads).first(effect->read_count)) add_slot(read);
+    if (effect->range) add(effect->range->first, effect->range->count);
+    if (effect->write) add_slot(*effect->write);
+  }
+  std::ranges::sort(accesses, {}, &RegisterRange::first);
+  std::ranges::sort(match.kept);
+  const auto kept_count = match.kept.size();
+  std::ranges::sort(match.scalar_seeds, [](const auto& a, const auto& b) {
+    return a.slot != b.slot ? a.slot < b.slot : a.store > b.store;
+  });
+  std::optional<abc::RegisterId> previous;
+  auto access = accesses.begin();
+  std::uint64_t accessed_end = 0;
+  for (const auto& seed : match.scalar_seeds) {
+    MethodTiming::Poll();
+    if (previous == seed.slot) continue;
+    previous = seed.slot;
+    if (!seed.result_transport) continue;
+    const auto slot = match.RegisterIndex(seed.slot);
+    auto& live = remaining[slot / kLiveWordBits];
+    if (!(live & LiveBit(slot))) continue;
+    while (access != accesses.end() && access->first <= seed.slot.value) {
+      MethodTiming::Poll();
+      accessed_end = std::max(accessed_end, access++->end);
+    }
+    if (seed.slot.value < accessed_end) continue;
+    const auto save = seed.result_transport->save;
+    const auto reload = seed.result_transport->reload;
+    const auto kept = std::span(match.kept).first(kept_count);
+    const auto next = std::ranges::upper_bound(kept, save);
+    if (next != kept.end() && *next < reload) continue;
+    if (!topology.IntegerAt(match.continuation.value_or(match.end), seed.slot, seed.value)) continue;
+    match.kept.insert(match.kept.end(), {save, seed.load, seed.store, reload});
+    live &= ~LiveBit(slot);
+  }
+}
 }  // namespace
 
 std::variant<NoArrayPatternFold, ArrayPatternBody, abc::MetadataError> NormalizeArrayPatterns(
@@ -1433,6 +1534,9 @@ std::variant<NoArrayPatternFold, ArrayPatternBody, abc::MetadataError> Normalize
           }
         }
         RetainLiveResultCopies(match, remaining_live, &replay.memory);
+        if (checked_replay && AnyLive(remaining_live) && !match.scalar_seeds.empty())
+          RestoreLiveScalarSeeds(body, frame, match, remaining_live,
+              replay.Flow(body, frame, names.header.profile));
         if (AnyLive(remaining_live)) continue;
         const bool mixed_exit = std::any_of(match.close_exit_differences.begin(), match.close_exit_differences.end(),
             [&](const auto& difference) {

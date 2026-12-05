@@ -3082,6 +3082,15 @@ class TreePrinter {
     Append("_rest");
     Append(role);
   }
+  void ArrayRestTarget(const ArrayPatternSurface& pattern, const ArrayPatternTarget& target,
+      std::uint32_t index) {
+    if (pattern.stage_rest_declarations && target.declaration) {
+      ArrayRestName(pattern, "Value");
+      Numeric(index);
+    } else {
+      Name(*target.symbol);
+    }
+  }
   void Run(ArrayPatternCursor at) {
     if (at.index == at.pattern->target_count) return;
     if (at.index) Append(", ");
@@ -3109,9 +3118,10 @@ class TreePrinter {
         Step();
         line(3);
         Append("case "); Numeric(i); Append(":");
-        if (const auto binding = prefix[i].symbol) {
+        if (prefix[i].symbol) {
           line(4);
-          Name(*binding); Append(" = "); ArrayRestName(pattern, "Item"); Append(";");
+          ArrayRestTarget(pattern, prefix[i], i);
+          Append(" = "); ArrayRestName(pattern, "Item"); Append(";");
         }
         line(4);
         ArrayRestName(pattern, "Prefix"); Append(" += 1;");
@@ -3135,14 +3145,26 @@ class TreePrinter {
       if (!prefix[i].symbol) continue;
       line(1);
       Append("if ("); ArrayRestName(pattern, "Prefix"); Append(" <= "); Numeric(i); Append(") ");
-      Name(*prefix[i].symbol); Append(" = void 0;");
+      ArrayRestTarget(pattern, prefix[i], i); Append(" = void 0;");
     }
-    if (const auto binding = targets.back().symbol) {
+    if (targets.back().symbol) {
       line(1);
-      Name(*binding); Append(" = "); ArrayRestName(pattern, "Array"); Append(";");
+      ArrayRestTarget(pattern, targets.back(), pattern.target_count - 1);
+      Append(" = "); ArrayRestName(pattern, "Array"); Append(";");
     }
     line(0);
     Append("}");
+    if (pattern.stage_rest_declarations) {
+      for (std::uint32_t i = 0; i < targets.size(); ++i) {
+        Step();
+        const auto& target = targets[i];
+        if (!target.declaration) continue;
+        line(0);
+        Append(*target.declaration == DeclarationKind::kConst ? "const " : "let ");
+        Name(*target.symbol); Append(" = ");
+        ArrayRestTarget(pattern, target, i); Append(";");
+      }
+    }
   }
   void StatementNode(ExpressionStmt node, Statement at) {
     if (const auto* created = std::get_if<ClassExpr>(&Tree().expressions[node.expression.value].expression);
@@ -3159,7 +3181,7 @@ class TreePrinter {
         bool first = true;
         for (const auto& target : std::span(patterns.targets).subspan(pattern.first_target, pattern.target_count)) {
           Step();
-          if (!target.introduces_binding) continue;
+          if (!target.declaration) continue;
           if (!first) Append(", ");
           Name(*target.symbol);
           first = false;
@@ -3170,6 +3192,19 @@ class TreePrinter {
         BeginExpression(node.expression);
         if (const auto* assignment = std::get_if<AssignmentExpr>(&Tree().expressions[node.expression.value].expression))
           BeginExpression(assignment->value);
+        if (pattern.stage_rest_declarations) {
+          const auto targets = std::span(patterns.targets).subspan(pattern.first_target, pattern.target_count);
+          Append("let ");
+          bool first = true;
+          for (std::uint32_t i = 0; i < targets.size(); ++i) {
+            Step();
+            if (!targets[i].declaration) continue;
+            if (!first) Append(", ");
+            ArrayRestTarget(pattern, targets[i], i);
+            first = false;
+          }
+          Append("; ");
+        }
         Append("{\n");
         Run(Indent{depth_ + 1});
         Append("const "); ArrayRestName(pattern, "Array"); Append(" = [];\n");

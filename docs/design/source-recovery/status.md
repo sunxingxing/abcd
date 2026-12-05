@@ -17,6 +17,26 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d0de4fe4` · 数组剩余项与闭包绑定（2026-12-05）
+
+- `5125073/TranscribeAudioWrapper.mjs` 在 `24fb7de6c` 拒绝，现完整
+  发布 2,774 字节。方法 `5125321` 的第二个固定元素经过整数准备和元素重读
+  后写入捕获变量，其中零值还被后续展开读取。数组解构沿原顺序保留经过验证的
+  保存、整数写入和重读，复用原前驱查询及正常、异常活跃性证明。
+  [原始失败](../../../artifacts/decompile/main-d0de4fe4-transcribe-ordered/record/manifest.json) ·
+  [定向导出](../../../artifacts/decompile/main-d0de4fe4-transcribe-staged/record/manifest.json)
+- 打印保留剩余项的严格索引写入。仅在同一词法作用域中无法提前观察到绑定时，
+  才在收集结束后按原声明种类提交已暂存的值。SDK O2 近邻通过 144 组迭代、
+  getter、setter、抛错、提前耗尽和闭包读取对照。预先创建闭包的反例仍在
+  打印阶段拒绝。SDK O0 的另一种固定项边界仍未恢复。
+  [测试](../../../tests/integration/array_pattern_captured_rest.mjs) ·
+  [通用性审计](shape-restrictions-audit.md#数组剩余项与闭包绑定2026-12-05)
+- 真实源码通过 Node 语法检查和 72 组业务调用对照。SDK 原文仍因已有的
+  带引号导出名拒绝，改写该导出名的副本通过 O0/O2 回编。上一条
+  `ImageUtils.mjs` 的五份制品逐字节一致。整包、批量与性能扫描仍暂停。
+  [SDK 回编](../../../artifacts/decompile/main-transcribe-final-acceptance/verification.json) ·
+  [真实行为对照](../../../artifacts/decompile/main-transcribe-record-behavior/behavior.log)
+
 ## 仓内动态 ABC `d0de4fe4` · 可选分支内调用的成员读取归属（2026-12-05）
 
 - `5110284/ImageUtils.mjs` 在 `dbe38e04f` 拒绝，现完整发布 6,731
