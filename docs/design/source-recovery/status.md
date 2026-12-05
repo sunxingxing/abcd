@@ -17,6 +17,23 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d0de4fe4` · 数组剩余项写入闭包绑定（2026-12-06）
+
+- `5342645/ClientMatchUtils.mjs` 从拒绝转为完整，发布 29,929 字节。
+  方法 `5344074/setQuestionMarkValue` 从 PC 36 取得迭代器，收集后的数组
+  经 PC 221 写入原词法单元。原重放在这个词法写入拒绝。现在正好耗尽与
+  此前已耗尽的路径都必须把原 collector 交给同一个写入，O0 中间寄存器
+  仍由原有退出活跃性证明检查。
+  [原始事件](../../../artifacts/decompile/main-client-match-rest-events/trace.log) ·
+  [定位](../../../artifacts/decompile/main-client-match-acceptance/positions.json)
+- SDK O0/O2 夹具覆盖无固定项、固定项保留或省略、预先创建闭包以及外层
+  `try/catch`。相关用例通过 1,584 组行为对照，真实方法通过 105 组。
+  更换词法写入值的夹具仍拒绝。上一条 `MeetingViewModel.ets` 的五份制品
+  逐字节一致。Node 语法检查通过，SDK 原文仍因带引号导出名拒绝，改写导出名
+  的副本通过 O0/O2 回编。整包回归保持暂停。
+  [验证证据](../../../artifacts/decompile/main-client-match-acceptance/verification.json) ·
+  [通用性审计](shape-restrictions-audit.md#数组剩余项写入闭包绑定2026-12-06)
+
 ## 仓内动态 ABC `d0de4fe4` · 短路实参中的属性写入（2026-12-06）
 
 - `5291435/MeetingViewModel.ets` 已完整发布 38,036 字节，原文通过 SDK

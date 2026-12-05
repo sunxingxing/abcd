@@ -63,10 +63,17 @@ struct ArrayRestStepInput {
   std::function<bool(abc::RegisterId)> is_unit;
   std::function<bool(abc::RegisterId)> is_zero;
 };
+struct ArrayRestBinding {
+  std::size_t instruction;
+  // A lexical store keeps its original environment address in the body.
+  // Register stores also publish their retained slot for exit liveness.
+  std::optional<abc::RegisterId> register_slot;
+  bool operator==(const ArrayRestBinding&) const = default;
+};
 struct ArrayRestStepProof {
   ArrayStepProof step;
   ArrayWriteFailure store_failure;
-  std::optional<std::size_t> result_store;
+  std::optional<ArrayRestBinding> result_binding;
 };
 [[nodiscard]] std::optional<ArrayRestStepProof> ProveArrayPatternRestStep(
     const abc::MethodBody&, const abc::FrameLayout&, const GeneratorNames&,

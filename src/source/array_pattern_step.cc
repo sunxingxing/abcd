@@ -70,7 +70,7 @@ class StepReplay {
     // A slot changed in any earlier iteration cannot inherit an incoming
     // frame alias. The common exit-liveness check still sees that write.
     std::erase_if(failure->aliases, [&](const auto& alias) { return writes_.contains(alias.origin); });
-    ArrayRestStepProof result{std::move(proof), std::move(*failure), result_store_};
+    ArrayRestStepProof result{std::move(proof), std::move(*failure), result_binding_};
     result.step.removed_writes.assign(writes_.begin(), writes_.end());
     return result;
   }
@@ -103,19 +103,23 @@ class StepReplay {
       Require(parameter_write_ == parameter);
       accumulator_value &= acc_ == Kind::kUndefined;
       if (rest_ && !done.undefined_element) {
-        // A final result transport is optional in optimized bytecode. When
-        // present both exhaustion routes must perform the same pure copy.
-        const auto store = [&]() -> std::optional<std::size_t> {
-          std::optional<std::size_t> found;
+        // Both exhaustion routes must deliver the array to the same
+        // original binding. The collector can otherwise stay in its slot.
+        const auto binding = [&]() -> std::optional<ArrayRestBinding> {
+          // A temporary register may carry the collector to a lexical store.
+          // The lexical effect must survive. Exit liveness checks that the
+          // removed register transports have no independent observer.
+          if (lexical_result_) return lexical_result_;
+          std::optional<ArrayRestBinding> found;
           for (const auto& [reg, slot] : slots_) {
             if (reg == rest_->array || slot.value != Kind::kCollector || !slot.store || slot.copy_source) continue;
             Require(!found);
-            found = slot.store;
+            found = ArrayRestBinding{*slot.store, reg};
           }
           return found;
         }();
-        if (done.already_done) Require(result_store_ == store);
-        else result_store_ = store;
+        if (done.already_done) Require(result_binding_ == binding);
+        else result_binding_ = binding;
       }
       std::erase_if(bindings, [&](const auto& binding) { return Read(binding.first) != Kind::kUndefined; });
       for (auto& [reg, sites] : bindings) {
@@ -317,6 +321,7 @@ class StepReplay {
   void Replay(Scenario scenario) {
     slots_.clear(); seen_.clear(); acc_ = {Kind::kUnknown};
     parameter_write_.reset();
+    lexical_result_.reset();
     slots_.emplace(input_.iterator, Slot{{Kind::kIterator}, {}});
     slots_.emplace(input_.next, Slot{{Kind::kNext}, {}});
     const Value incoming_done{scenario.already_done ? Kind::kTruthyDone : Kind::kFalsyDone};
@@ -390,6 +395,14 @@ class StepReplay {
           slots_.insert_or_assign(*dest, Slot{result, from_acc || copy ? std::optional{i} : std::nullopt, true,
               copy ? std::optional{*copy} : std::nullopt});
         } else acc_ = result;
+      } else if (const auto* store = std::get_if<LexicalStore>(&op)) {
+        // The original lexical store remains after collection. Only exact
+        // normal exhaustion can enter it, including an already-done iterator.
+        Require(rest_ && !raised && !scenario.fails && scenario.finishes && *event == expected &&
+            !lexical_result_ && Truth(Read(input_.done)) &&
+            std::holds_alternative<Accumulator>(store->value) && acc_ == Kind::kCollector &&
+            value->effects.exceptional == ExceptionalCompletion::kImpossible);
+        lexical_result_ = ArrayRestBinding{i, std::nullopt};
       } else if (const auto* thrown = std::get_if<ThrowOperation>(&op)) {
         Require(raised && thrown->kind == ThrowKind::kValue && Read(thrown->value) == Kind::kException &&
             dispatch_.Find(site.offset) == input_.context_handler && Read(input_.closed) == Kind::kFalse);
@@ -455,7 +468,7 @@ class StepReplay {
   ArrayStepInput input_;
   std::optional<ArrayRestStepInput> rest_;
   std::optional<abc::RegisterId> rest_index_;
-  std::optional<std::size_t> result_store_;
+  std::optional<ArrayRestBinding> result_binding_, lexical_result_;
   bool undefined_partition_ = false;
   detail::IdfScratch memory_;
   std::pmr::map<abc::RegisterId, Slot> slots_;
