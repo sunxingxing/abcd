@@ -437,21 +437,29 @@ class OperandSelections {
       input = *following;
     }
   }
-  bool RetainedBeforeReference(const SelectionRegion& region, OpId consumer,
-      std::optional<OpId> local_owner = {}) {
+  std::optional<OpId> ReferenceLookup(OpId consumer) const {
     const auto& operation = graph_.ops[consumer.value];
-    if (!std::holds_alternative<ValueInvoke>(operation.operation) ||
-        !HasRetainedEvaluationValue(graph_, plan_, region.merged)) return false;
+    if (!std::holds_alternative<ValueInvoke>(operation.operation)) return {};
     const auto callee = ResolveEvaluationOperand(plan_, graph_.uses[operation.first_use.value].operand);
     const auto* value = std::get_if<ValueId>(&callee);
     const auto* read = value ? std::get_if<OpResult>(&graph_.values[value->value].origin) : nullptr;
-    if (!read) return false;
-    const auto& at = graph_.ops[read->op.value];
+    return read ? std::optional{read->op} : std::nullopt;
+  }
+  bool ExecutionBeforeLookup(OpId execution, OpId lookup) const {
+    const auto& at = graph_.ops[lookup.value];
+    return !predicates_.order->Dominators().nodes.empty() &&
+        predicates_.order.Before(graph_, execution, at.block, at.order);
+  }
+  bool RetainedBeforeReference(const SelectionRegion& region, OpId consumer,
+      std::optional<OpId> local_owner = {}) {
+    if (!HasRetainedEvaluationValue(graph_, plan_, region.merged)) return false;
+    const auto lookup = ReferenceLookup(consumer);
+    if (!lookup) return false;
     // Argument ancestry can reach a future call through an expression that
     // already completed before its Reference. That expression can own the
     // selection locally, subject to the same interval and exception proof.
-    if (local_owner && !predicates_.order->Dominators().nodes.empty() &&
-        predicates_.order.Before(graph_, *local_owner, at.block, at.order)) return false;
+    if (local_owner && ExecutionBeforeLookup(*local_owner, *lookup)) return false;
+    const auto& at = graph_.ops[lookup->value];
     return ValueAvailableAt(graph_, Availability(), region.merged, at.block, at.order);
   }
   bool HasOriginalReferenceInput(const SelectionRegion& region, OpId test, OpId consumer,
@@ -744,6 +752,10 @@ class OperandSelections {
       }
     }
     std::size_t begin = 0, finish = 0;
+    const auto own_execution = [&](const Group& group, OpId reference) {
+      const auto lookup = ReferenceLookup(reference);
+      return lookup && ExecutionBeforeLookup(roots_[operands[group.first].consumer.value], *lookup);
+    };
     for (std::size_t i = 0; i < groups.size(); ++i) {
       budget_.Step(); auto& group = groups[i];
       group.parent = branches[OperandOwner(operands[group.first]).value];
@@ -758,6 +770,10 @@ class OperandSelections {
               budget_.Step(); return RetainedBeforeReference(regions[item.region], consumer);
             })) {
           group.parent.reset();
+          // If the local consumer itself already completed before the later
+          // lookup, recheck its own interval without the enclosing claim.
+          // Retaining a value alone is insufficient to move its execution.
+          if (own_execution(group, consumer)) queue[finish++] = i;
           continue;
         }
         group.sibling = parent.child; parent.child = i;
@@ -789,7 +805,7 @@ class OperandSelections {
     while (begin < finish) {
       budget_.Step(); const auto group_index = queue[begin++]; auto& group = groups[group_index];
       const auto first = group.first, end = group.end;
-      const auto reference_boundary = group.parent ? groups[*group.parent].enclosing_reference : std::nullopt;
+      auto reference_boundary = group.parent ? groups[*group.parent].enclosing_reference : std::nullopt;
       if (reference_boundary && std::all_of(operands.begin() + first, operands.begin() + end, [&](const auto& item) {
             budget_.Step();
             return RetainedBeforeReference(regions[item.region], *reference_boundary);
@@ -798,7 +814,8 @@ class OperandSelections {
         // at its original phi. A later predicate may read it without owning
         // its evaluation or adding it to the argument's dependency closure.
         group.parent.reset();
-        continue;
+        if (!own_execution(group, *reference_boundary)) continue;
+        reference_boundary.reset();
       }
       group.enclosing_reference = reference_boundary;
       const auto execution = group.parent ? groups[*group.parent].execution :

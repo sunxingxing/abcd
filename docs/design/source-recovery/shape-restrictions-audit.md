@@ -1,5 +1,25 @@
 # 按用户要求进行的恢复条件审计
 
+## 后续成员读取前完成的分相选区（2026-12-06）
+
+1. **是否共因。** `AbilityRouter` 早一次调用在旧的独立选区规划中得到
+   证明，启用实参祖先后，归属索引把这一组识别为后续选区的子组。
+   解除父关系时没有继续验证子组。SDK O2 的直接与计算成员调用，
+   以及接普通函数的近邻，在相同的第一个调用处拒绝。
+   [原样本追踪](../../../artifacts/decompile/main-ability-router-enclosing-owner/trace.log) ·
+   [目录内的旧版夹具](../../../artifacts/decompile/main-ability-router-continuation-replay)
+2. **还会在哪里发生。** 已完成的执行可跨普通边、恢复边并进入后续成员
+   或无接收者调用。组合夹具的 O0 已通过原调用仍在后续检查拒绝。
+   [独立夹具](../../../tests/integration/phased_predicate_reference.mjs)
+3. **什么可以复用。** 合并值的原绑定和本地执行根均须证明在后续 callee
+   读取前可用。外层 callee 先读取、内层随后 await 的反例须保留读取顺序。
+   行为测试覆盖可选值缺席、方法重新赋值、接收者、逐效果同步抛错及 await
+   拒绝。简化形态的 48 份八 worker 制品字节一致。
+   [运行结果](../../../artifacts/decompile/main-ability-router-independent-tests/ctest.log)
+4. **是否统一。** 两个解除父关系的边界复用分相效果顺序的成功完成事实，
+   独立组沿用现有前缀、catch、选区归属与发布复验。没有新增图与求解。
+   [选区归属与完成顺序](../../../src/source/phase_selection_operands.cc)
+
 ## 成员读取之前完成的对象参数（2026-12-06）
 
 1. **是否共因。** 调用区间原先从实参的唯一消费关系推得对象归属，

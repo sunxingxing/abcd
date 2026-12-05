@@ -17,6 +17,28 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d0de4fe4` · 后续成员读取前完成的分相选区（2026-12-06）
+
+- `8424374/AbilityRouter.mjs` 已完整恢复，29,112 字节，通过 Node
+  语法检查。方法 `8425211` 中 PC 3224 的 `query` 平常能证明自己的
+  可选实参，扩展选区却把这组证明挂到恢复后的调用下。发现原值已在
+  后续成员读取前存在时，旧逻辑解除父链接并失去这组证明。现在通过
+  原先的分相完成顺序确认本地执行也已完成，独立复验其完整调用区间。
+  [旧归属追踪](../../../artifacts/decompile/main-ability-router-enclosing-owner/trace.log) ·
+  [完整清单](../../../artifacts/decompile/main-ability-router-independent-candidate/record/manifest.json)
+- SDK O2 夹具覆盖成员、计算键、普通后续调用及成员读取本来就在 await 之前
+  的反例。新测试共 192 组行为对照，连同两项相邻定向测试均通过。
+  简化 O0/O2 对照的 48 份八 worker 制品逐字节一致。O0 的组合夹具已越过
+  原来的调用，在后续短路实参的独立检查处仍拒绝。
+  [定向结果](../../../artifacts/decompile/main-ability-router-independent-tests/ctest.log) ·
+  [旧版拒绝](../../../artifacts/decompile/main-ability-router-independent-tests/baseline.log) ·
+  [通用性审计](shape-restrictions-audit.md#后续成员读取前完成的分相选区2026-12-06)
+- `8644632/MusicCard.mjs` 原已完整，本次前后的六份制品逐字节一致，
+  源码通过 Node 语法检查。下一条 `9427230/KitModelMain.ets` 的首个拒绝
+  落在方法 `9430210`，清单只给出输入阶段的求值义务。
+  [MusicCard 清单](../../../artifacts/decompile/main-music-card-first/record/manifest.json) ·
+  [KitModelMain 清单](../../../artifacts/decompile/main-kit-model-first/record/manifest.json)
+
 ## 仓内动态 ABC `d0de4fe4` · 成员读取之前完成的对象参数（2026-12-06）
 
 - `8154487/PhotoDetailPage.ets` 已完整恢复，发布 105,182 字节并通过
