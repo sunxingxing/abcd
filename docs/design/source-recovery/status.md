@@ -17,6 +17,20 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `b16709c4` · rest 前的默认参数回调（2026-12-05）
+
+- `1277102/retry.mjs` 完整输出 3,608 字节，通过 Node 语法检查。
+  `1277359/retry` 的 PC 65、91 分别映射为 `DEFAULT_RETRY_TIME`、
+  `DEFAULT_DELAY`，两个 getter 保留原顺序。PC 110 的 rest 指令没有单独
+  方法位置条目。用 Node 和替代依赖执行发布源码，六条业务及异常轨迹通过。
+  [实包源码与位置证据](../../../artifacts/decompile/main-retry-utility-verified/verification.json) ·
+  [发布源码执行轨迹](../../../artifacts/decompile/main-retry-utility-verified/source-runtime.json)
+- 四项定向 CTest 通过。O0/O2 有 24 组 getter、代理、属性键转换与调用
+  对照，两条能提前看到 `tail` 的闭包反例保留拒绝。`RetryDecoratorUtil.mjs`
+  和 `DebounceUtil.mjs` 各五份产物在 `--workers 8` 下逐字节一致。
+  [定向测试](../../../artifacts/decompile/main-retry-utility-current/ctest.log) ·
+  [通用性审计](shape-restrictions-audit.md#rest-前的默认参数回调2026-12-05)
+
 ## 仓内动态 ABC `b16709c4` · rest 前的默认参数 TDZ 检查（2026-12-05）
 
 - `1162032/RetryDecoratorUtil.mjs` 完整输出 4,653 字节，通过 Node

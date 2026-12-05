@@ -283,7 +283,8 @@ class AbiBuilder {
           // before observation; source reference counts alone cannot do so.
           auto checked = ProveRestOwnership(graph_, rest_->body, frame_,
               static_cast<std::uint16_t>(i), remaining_, nullptr,
-              rest_->environments, rest_->guarded_reads);
+              rest_->environments, rest_->guarded_reads,
+              {tree_.strictness, evaluation_ && evaluation_->cells ? &evaluation_->cells->cells : nullptr});
           if (const auto* error = std::get_if<RestOwnershipError>(&checked)) {
             if (*error == RestOwnershipError::kWorkLimit) throw Error::kWorkLimit;
             if (*error == RestOwnershipError::kResourceLimit) throw Error::kResourceLimit;

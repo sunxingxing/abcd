@@ -18,7 +18,7 @@ std::variant<RestOwnership, RestOwnershipError> ProveRestOwnership(
     const abc::FrameLayout& frame, std::uint16_t first,
     analysis::SemanticBudget budget, RestOwnershipFailure* failure,
     const analysis::ValueEnvironments* environments,
-    const analysis::GuardedReads* guarded_reads) {
+    const analysis::GuardedReads* guarded_reads, RestFrameEvidence frame_evidence) {
   using namespace analysis; using Error = RestOwnershipError;
   if (failure) *failure = {};
   try {
@@ -90,10 +90,12 @@ std::variant<RestOwnership, RestOwnershipError> ProveRestOwnership(
       return prefix(op) && !std::holds_alternative<ValueArgumentSnapshot>(op.operation);
     };
     bool private_prefix = false;
+    bool early_closure = false;
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       step();
       const auto& op = graph.ops[i];
       if (!declaration_prefix(op)) continue;
+      early_closure |= std::holds_alternative<ValueFunctionCreation>(op.operation);
       private_prefix |= op.normal != LanguageEffect::kNone ||
                         op.before_throw != LanguageEffect::kNone ||
                         op.exceptional != ExceptionalCompletion::kImpossible;
@@ -110,21 +112,32 @@ std::variant<RestOwnership, RestOwnershipError> ProveRestOwnership(
       }
       // Borrow the same immutable topology already verified by the input owner;
       // do not allocate/redecode a second environment tree per rest proof.
-      if (!environments || environments->revision != graph.revision ||
-          environments->cfg_revision != graph.cfg_revision)
+      if (environments && (environments->revision != graph.revision ||
+                           environments->cfg_revision != graph.cfg_revision))
         refuse(Error::kOrder, allocation);
-      admit(environments->flow.environments.Size(),
-            sizeof(std::optional<OpId>));
-      std::vector<std::optional<OpId>> allocated(
-          environments->flow.environments.Size());
-      for (const auto& entry : environments->flow.allocations) {
-        step();
-        if (entry.environment.value >= allocated.size() ||
-            entry.instruction >= graph.ops.size())
-          refuse(Error::kOrder, allocation);
-        if (prefix(graph.ops[entry.instruction]))
-          allocated[entry.environment.value] = OpId{entry.instruction};
+      std::vector<std::optional<OpId>> allocated;
+      if (environments) {
+        const auto count = environments->flow.environments.Size();
+        admit(count, sizeof(std::optional<OpId>));
+        allocated.resize(count);
+        for (const auto& entry : environments->flow.allocations) {
+          step();
+          if (entry.environment.value >= allocated.size() ||
+              entry.instruction >= graph.ops.size())
+            refuse(Error::kOrder, allocation);
+          if (prefix(graph.ops[entry.instruction]))
+            allocated[entry.environment.value] = OpId{entry.instruction};
+        }
       }
+      // Indirect calls and heap operations cannot access a strict invocation's
+      // unmapped slots or private frame unless a local closure can provide it.
+      // The declaration cases below own every admitted environment access and
+      // no other admitted instruction creates or passes a local frame handle.
+      // Source call verification independently excludes direct eval.
+      const bool isolated_frame = frame_evidence.strictness == Strictness::kStrict && !early_closure;
+      constexpr auto callback_effects = LanguageEffect::kHeapRead |
+          LanguageEffect::kHeapWrite | LanguageEffect::kGlobalAccess |
+          LanguageEffect::kAllocation | LanguageEffect::kUserCode;
       admit(graph.ops.size(), sizeof(RestDeclarationEvent));
       declarations.reserve(graph.ops.size());
       admit(declarations.capacity() - graph.ops.size(),
@@ -193,7 +206,7 @@ std::variant<RestOwnership, RestOwnershipError> ProveRestOwnership(
         if (store || load) {
           const auto effects = LanguageEffect::kEnvironmentRead |
               (store ? LanguageEffect::kLexicalWrite : LanguageEffect::kLexicalRead);
-          if (op.normal != effects ||
+          if (!environments || op.normal != effects ||
               op.before_throw != LanguageEffect::kNone ||
               op.exceptional != ExceptionalCompletion::kImpossible ||
               op.use_count != (store ? 1 : 0) || i >= environments->flow.before.size() ||
@@ -206,17 +219,21 @@ std::variant<RestOwnership, RestOwnershipError> ProveRestOwnership(
           const auto* local =
               binding ? std::get_if<EnvironmentId>(&binding->environment)
                       : nullptr;
-          if (!local || local->value >= allocated.size() ||
-              !allocated[local->value])
-            refuse(Error::kOrder, id);
+          const bool private_cell = local && local->value < allocated.size() &&
+              allocated[local->value];
           if (load) {
-            // A raw read of this private cell executes in place. It has no
-            // getter or guard and cannot observe the fresh rest array.
-            if (!op.result || !graph.values[op.result->value].domain.IsLanguage())
+            // A Language-valued load of a real enclosing binding can stay
+            // in place too. Its slot belongs to an earlier activation, so
+            // this method's rest allocation does not change the binding.
+            const bool enclosing_cell = isolated_frame && binding &&
+                std::holds_alternative<CapturedDepth>(binding->environment);
+            if ((!private_cell && !enclosing_cell) || !op.result ||
+                !graph.values[op.result->value].domain.IsLanguage())
               refuse(Error::kOrder, id);
             declarations.push_back({id, RestDeclarationRole::kCellLoad});
             continue;
           }
+          if (!private_cell) refuse(Error::kOrder, id);
           const auto& use = graph.uses[op.first_use.value];
           const auto* value = std::get_if<ValueId>(&use.operand);
           if (use.role != OperandRole::kStoredValue ||
@@ -225,8 +242,14 @@ std::variant<RestOwnership, RestOwnershipError> ProveRestOwnership(
           declarations.push_back({id, RestDeclarationRole::kCellStore});
           continue;
         }
-        // Calls, external writes, unproved guards and effectful class heritage can
-        // expose or interrupt initialization of these private cells.
+        const auto observed = static_cast<std::uint16_t>(op.normal | op.before_throw);
+        if (isolated_frame && (observed & static_cast<std::uint16_t>(LanguageEffect::kUserCode)) &&
+            (observed & ~static_cast<std::uint16_t>(callback_effects)) == 0) {
+          declarations.push_back({id, RestDeclarationRole::kIsolatedEvaluation});
+          continue;
+        }
+        // Unproved guards, class creation and frame-observing evaluations
+        // can expose or interrupt initialization of these private cells.
         refuse(Error::kOrder, id);
       }
     }
@@ -307,16 +330,24 @@ std::variant<RestOwnership, RestOwnershipError> ProveRestOwnership(
       // Actual cells and immutable value identities, not lexical depth/slot or
       // instruction adjacency. Every scalar store admitted below is already in
       // the closed, private declaration prefix proved above.
-      auto cells_result = graph.phases.empty()
-          ? BuildCellPlan(graph, *environments, budget)
-          : BuildPhasedCellPlan(graph, *environments, budget);
-      if (const auto* error = std::get_if<CellError>(&cells_result)) {
-        if (*error == CellError::kResourceLimit) throw Error::kResourceLimit;
-        if (*error == CellError::kWorkLimit) throw Error::kWorkLimit;
-        throw Error::kOrder;
+      std::optional<CellPlan> owned_cells;
+      if (!frame_evidence.cells) {
+        auto cells_result = graph.phases.empty()
+            ? BuildCellPlan(graph, *environments, budget)
+            : BuildPhasedCellPlan(graph, *environments, budget);
+        if (const auto* error = std::get_if<CellError>(&cells_result)) {
+          if (*error == CellError::kResourceLimit) throw Error::kResourceLimit;
+          if (*error == CellError::kWorkLimit) throw Error::kWorkLimit;
+          throw Error::kOrder;
+        }
+        owned_cells = std::get<CellPlan>(std::move(cells_result));
+        admit(owned_cells->allocated_bytes, 1);
+        step(owned_cells->work);
       }
-      const auto& cells = std::get<CellPlan>(cells_result);
-      admit(cells.allocated_bytes, 1); step(cells.work);
+      const auto& cells = frame_evidence.cells ? *frame_evidence.cells : *owned_cells;
+      if (cells.revision != graph.revision || cells.cfg_revision != graph.cfg_revision ||
+          cells.operations.size() != graph.ops.size())
+        throw Error::kOrder;
       DominatorTree dominators;
       const auto flow = [&](auto checked) {
         if (const auto* error = std::get_if<ValueAvailabilityError>(&checked)) {
@@ -432,9 +463,9 @@ std::variant<RestOwnership, RestOwnershipError> VerifyRestOwnership(
     const abc::FrameLayout& frame, std::uint16_t first,
     const RestOwnership& candidate, analysis::SemanticBudget budget,
     const analysis::ValueEnvironments* environments,
-    const analysis::GuardedReads* guarded_reads) {
+    const analysis::GuardedReads* guarded_reads, RestFrameEvidence frame_evidence) {
   auto actual = ProveRestOwnership(graph, body, frame, first, budget, nullptr,
-                                   environments, guarded_reads);
+                                   environments, guarded_reads, frame_evidence);
   if (auto* proof = std::get_if<RestOwnership>(&actual)) {
     if (proof->declarations.size() != candidate.declarations.size())
       return RestOwnershipError::kOrder;

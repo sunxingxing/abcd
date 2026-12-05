@@ -243,12 +243,51 @@ void Overwrites(std::size_t count, bool split = false,
   test::Check(std::get<RestOwnershipError>(prove({cost.allocated_bytes - 1, cost.work})) == RestOwnershipError::kResourceLimit);
   test::Check(std::get<RestOwnershipError>(prove({cost.allocated_bytes, cost.work - 1})) == RestOwnershipError::kWorkLimit);
 }
+void IsolatedPrefix(bool writes_argument) {
+  const auto wire = [](abc::Opcode opcode) { return static_cast<std::uint8_t>(opcode); };
+  const auto frame = std::get<abc::FrameLayout>(
+      abc::BuildFrameLayout(2, 5, {true, true, true, true}));
+  std::vector<std::uint8_t> bytes{
+      wire(abc::Opcode::kLDA_V8), static_cast<std::uint8_t>(frame.first_parameter.value),
+      wire(abc::Opcode::kLDOBJBYNAME_IMM8_ID16), 0, 0, 0};
+  if (writes_argument) bytes.insert(bytes.end(), {wire(abc::Opcode::kSTA_V8),
+      static_cast<std::uint8_t>(frame.first_parameter.value + 1)});
+  bytes.insert(bytes.end(), {wire(abc::Opcode::kCOPYRESTARGS_IMM8), 1,
+      wire(abc::Opcode::kRETURN)});
+  const auto body = test::Body(bytes);
+  RouteInputIdentity identity;
+  identity.profile = abc::ProfileId::kDynamic1206;
+  const auto input = std::get<FunctionInput>(FunctionInput::Build(
+      identity, {}, {}, body, frame, InputCaptureMode::kClosed));
+  const auto values = std::get<FunctionValues>(BuildFunctionValues(input, body, frame));
+  const auto prove = [&](Strictness strictness) {
+    return ProveRestOwnership(values.graph, body, frame, 1, {}, nullptr,
+        nullptr, nullptr, {strictness});
+  };
+  const auto unproved = prove(Strictness::kSloppy);
+  test::Check(std::holds_alternative<RestOwnershipError>(unproved));
+  test::Check(std::get<RestOwnershipError>(unproved) == RestOwnershipError::kOrder);
+  const auto proof = prove(Strictness::kStrict);
+  if (writes_argument) {
+    test::Check(std::holds_alternative<RestOwnershipError>(proof));
+    test::Check(std::get<RestOwnershipError>(proof) == RestOwnershipError::kArgumentUse);
+  } else {
+    test::Check(std::holds_alternative<RestOwnership>(proof));
+    const auto& result = std::get<RestOwnership>(proof);
+    test::Check(result.declarations.size() == 1 &&
+        result.declarations.front().role == RestDeclarationRole::kIsolatedEvaluation);
+    test::Check(std::holds_alternative<RestOwnership>(VerifyRestOwnership(
+        values.graph, body, frame, 1, result, {}, nullptr, nullptr, {Strictness::kStrict})));
+  }
+}
 void PrefixReads() {
   for (const bool split : {false, true}) {
     Overwrites(1, split, OverwriteChange::kOtherPrefixRead);
     Overwrites(1, split, OverwriteChange::kRestPrefixRead);
   }
   Declarations(1, Change::kIncomingRead);
+  IsolatedPrefix(false);
+  IsolatedPrefix(true);
 }
 void GuardedPrefix(bool caught, bool transport) {
   const auto frame = std::get<abc::FrameLayout>(

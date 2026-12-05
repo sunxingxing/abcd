@@ -3,7 +3,9 @@
 #include "../analysis/guarded_reads.h"
 #include "abcd/analysis/value_environment.h"
 #include "abcd/analysis/value_ir.h"
+#include "abcd/source/source_tree.h"
 namespace abcd::source {
+struct CellPlan;
 enum class RestOwnershipError : std::uint8_t { kFrame, kAllocation, kArgumentUse, kOrder, kResourceLimit, kWorkLimit };
 enum class RestDeclarationRole : std::uint8_t {
   kEnvironment,
@@ -11,7 +13,8 @@ enum class RestDeclarationRole : std::uint8_t {
   kCellStore,
   kCellLoad,
   kGuardedCellLoad,
-  kCellGuard
+  kCellGuard,
+  kIsolatedEvaluation
 };
 struct RestDeclarationEvent {
   analysis::OpId operation;
@@ -28,13 +31,19 @@ struct RestOwnership {
   std::uint64_t work;
   std::vector<RestDeclarationEvent> declarations;
 };
+struct RestFrameEvidence {
+  Strictness strictness = Strictness::kSloppy;
+  const CellPlan* cells = nullptr;
+};
 // Verified normal or phased IR and its original body/frame. Use the graph's
 // original-site provenance to check physical writes across normalization.
 // Native rest hoists one allocation across unobservable argument transport or
 // verified private declaration instantiation and binding reads whose checked
 // TDZ failure escapes the method. The guarded reads are borrowed from the
-// same phased input. Residual order is unchanged. Private scalar stores require same-cell rest overwrite before
-// observation. Argument snapshots read the checked original scalar slot and
+// same phased input. Strict frames without an early closure also permit user
+// evaluation isolated from the invocation slots and private cells. Residual
+// order is unchanged. Private scalar stores require same-cell rest overwrite
+// before observation. Argument snapshots read the checked original scalar slot and
 // still need their own native-source proof. Ordinary scalar uses, slot writes
 // and repeated allocation stay distinct. The optional environment owner is already
 // verified for this graph and remains alive/charged through the call. It is
@@ -46,7 +55,8 @@ ProveRestOwnership(const analysis::ValueProgram&, const abc::MethodBody&,
                    analysis::SemanticBudget = {},
                    RestOwnershipFailure* = nullptr,
                    const analysis::ValueEnvironments* = nullptr,
-                   const analysis::GuardedReads* = nullptr);
+                   const analysis::GuardedReads* = nullptr,
+                   RestFrameEvidence = {});
 // Re-derive declaration membership, storage and frame ownership from immutable
 // inputs, not the candidate event labels. Scratch is bounded by the same proof.
 [[nodiscard]] std::variant<RestOwnership, RestOwnershipError>
@@ -54,6 +64,7 @@ VerifyRestOwnership(const analysis::ValueProgram&, const abc::MethodBody&,
                     const abc::FrameLayout&, std::uint16_t first,
                     const RestOwnership&, analysis::SemanticBudget = {},
                     const analysis::ValueEnvironments* = nullptr,
-                    const analysis::GuardedReads* = nullptr);
+                    const analysis::GuardedReads* = nullptr,
+                    RestFrameEvidence = {});
 }
 #endif
