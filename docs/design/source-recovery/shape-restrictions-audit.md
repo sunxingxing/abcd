@@ -1,5 +1,29 @@
 # 按用户要求进行的恢复条件审计
 
+## 条件实参中的闭包写入（2026-12-06）
+
+1. **是否共因。** 备用臂已经拥有原始 SSA 合流输入，旧臂覆盖只识别
+   产生且丢弃结果的表达式根。闭包写入在字节码上没有结果，因此选区
+   丢失，成员读取保持跨区快照。真实方法和去掉对象构建、只保留一个
+   短路判断的 O0/O2 近邻均拒绝，去掉写入后保持完整。
+   [编译基线](../../../artifacts/decompile/main-echarts-conditional-member-fixtures/results.log) ·
+   [首个拒绝点](../../../artifacts/decompile/main-echarts-cond-lexical-trace/trace.log)
+2. **还会在哪里发生。** 同一模型覆盖 `&&`、`||`、空值合并、条件
+   表达式、嵌套短路及普通属性赋值。保留分支和工厂分支分别对照
+   getter、原接收者和抛错位置。把写入提前是反例，保留臂观察到的
+   闭包值随之改变。
+   [夹具和反例](../../../tests/integration/selected_argument_write.mjs)
+3. **什么可以复用。** 普通绑定赋值必须有已核对的词法槽，当次写入
+   不承担声明。单臂覆盖检查每个原始事件、原出口与合流输入。
+   跨异常处理器或缺少可打印存储的臂仍需自己的对应证明。
+   [行为对照](../../../artifacts/decompile/main-echarts-conditional-arm-behavior/candidate.log)
+4. **是否统一。** 选区与赋值结果计划共用 `IsLexicalAssignment`；
+   源码生成和树流继续消费已有臂前缀。发现阶段已经证实完整臂事件序列
+   时，成员引用复用该结果；它仍独立核对整体实参和调用顺序。未增加
+   复制图、求解入口或重试。
+   [选择发现](../../../src/source/logical_regions.cc) ·
+   [赋值前提](../../../src/source/assignment_values.cc)
+
 ## 成员调用实参中的写入和存值（2026-12-06）
 
 1. **是否共因。** 原始成员读取必须先于实参内的写入和工厂调用。普通

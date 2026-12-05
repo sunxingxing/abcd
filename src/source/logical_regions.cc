@@ -988,11 +988,6 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
         !(Pure(op) && (std::holds_alternative<ValueJump>(op.operation) || std::holds_alternative<ValueNop>(op.operation))) &&
         !(evaluation.cells && IsInitializedCellGuard(graph, *evaluation.cells, id)) && OrderedEvaluation(op);
   };
-  const auto discarded = [&](OpId id) {
-    const auto& op = graph.ops[id.value];
-    return NormalDiscardedExpression(op, evaluation.operations[id.value]) &&
-        graph.values[op.result->value].domain.IsLanguage() && ordered_event(id);
-  };
   const auto condition_root = [&](OpId id) {
     const auto& op = graph.ops[id.value];
     // The scalar condition emits a retained root as an assignment before
@@ -1004,7 +999,13 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     const auto& placement = evaluation.operations[id.value];
     if (placement.kind != EvaluationKind::kRoot || !ordered_event(id) ||
         evaluation.argument_prefixes.Owns(id)) return true;
-    if (!discarded(id)) return false;
+    const auto& op = graph.ops[id.value];
+    const bool discarded = op.result ? NormalDiscardedExpression(op, placement) &&
+        graph.values[op.result->value].domain.IsLanguage() :
+        DiscardedArgumentEffect(op, placement) ||
+        (placement == OpEvaluation{EvaluationKind::kRoot} &&
+         std::holds_alternative<ValueLexicalStore>(op.operation) && IsLexicalAssignment(evaluation, id));
+    if (!discarded) return false;
     append(id);
     return true;
   };
@@ -1405,14 +1406,17 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
           // edges. Each non-retained arm must own its entire expression forest;
           // the normal interval proof then composes the saved callee, this
           // conditional event and the invocation. No joint keep-edge admission.
-          if (evaluation.literals && !literal_arms) {
-            try { literal_arms.emplace(graph, evaluation, budget); }
-            catch (LiteralEventError) { throw EvaluationError::kOwnership; }
-          }
-          const auto proven = [&](const Path& arm, const SelectionOperand& value) {
-            if (self_proved(value)) return true;
+          const auto proven = [&](const Path& arm, const SelectionOperand& value, bool complete_sequence) {
+            // operand() already checked every original event and the exit
+            // of an arm with a recorded prefix. Its final result alone does
+            // not own the earlier statements in that sequence.
+            if (self_proved(value) || complete_sequence) return true;
             if (!arm.incoming || !edge_inputs[arm.incoming->value]) return false;
             const auto input = *edge_inputs[arm.incoming->value];
+            if (evaluation.literals && !literal_arms) {
+              try { literal_arms.emplace(graph, evaluation, budget); }
+              catch (LiteralEventError) { throw EvaluationError::kOwnership; }
+            }
             if (literal_arms && std::holds_alternative<LiteralArmView>(literal_arms->Prove(arm.entry, input))) return true;
             // The ordinary operand forest is indexed once, independently of
             // discovery order. Candidate child selections retain their own
@@ -1430,7 +1434,8 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
             return arm.suffix && arm.block ? coverage.CoversSuffix(arm.entry, *arm.block, root, shared_entries(arm.entry))
                 : coverage.Covers(arm.entry, root, shared_entries(arm.entry));
           };
-          if (!proven(yes, *consequent) || !proven(no, *alternate)) continue;
+          if (!proven(yes, *consequent, consequent_effects != 0) ||
+              !proven(no, *alternate, arm_effects.size() != consequent_effects)) continue;
         }
       }
     }

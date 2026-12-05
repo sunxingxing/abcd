@@ -9,6 +9,9 @@ struct EvaluationSequence;
 // have to consume the complete reference/RHS/write subtree at that occurrence.
 std::optional<analysis::OpId> AssignmentProducer(const EvaluationPlan&, analysis::UseId);
 std::optional<analysis::OpId> EvaluationProducer(const analysis::ValueProgram&, const EvaluationPlan&, analysis::UseId);
+// A deferred first store declares the cell. Only other stores can be
+// expressed as assignments inside an enclosing expression.
+[[nodiscard]] bool IsLexicalAssignment(const EvaluationPlan&, analysis::OpId);
 [[nodiscard]] inline EvaluationKind AssignmentResultKind(const analysis::OperandUse& use) {
   return std::holds_alternative<analysis::ValueId>(use.owner)
       ? EvaluationKind::kPhiInput : EvaluationKind::kInline;
