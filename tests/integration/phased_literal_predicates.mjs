@@ -158,6 +158,86 @@ async function checkNormalParallelCopies() {
   console.log(`Normal parallel copies: ${comparisons} behavioral comparisons`);
 }
 
+function observeArmCopies(run, scenario, fault, replace, object) {
+  const events = [];
+  const token = {};
+  const event = (name, result) => {
+    events.push(name);
+    if (name === fault) throw token;
+    return result;
+  };
+  const owner = {get member() {
+    return event('member getter', function(value) {
+      assert.equal(this, owner);
+      return event('original member', value);
+    });
+  }};
+  const outer = scenario === 'no outer' ? null : {get child() {
+    return event('outer child', scenario === 'no outer child' ? undefined : {get value() {
+      return event('outer value', 1);
+    }});
+  }};
+  const guard = {get truth() { return event('guard', scenario !== 'guard false'); }};
+  const inner = scenario === 'no inner' ? null : {get child() {
+    if (replace) Object.defineProperty(owner, 'member', {
+      value() { return event('replacement member', -1); },
+    });
+    return event('inner child', scenario === 'no inner child' ? null : {get value() {
+      return event('inner value', 7);
+    }});
+  }};
+  const effects = {
+    get prefix() {
+      return event('prefix', object ? 2 : {
+        [Symbol.toPrimitive]() { return event('prefix conversion', 2); },
+      });
+    },
+    get suffix() { return event('suffix', 3); },
+  };
+  try { return {events, result: run(owner, outer, inner, guard, effects, 13)}; }
+  catch (error) { assert.equal(error, token); return {events, result: 'threw'}; }
+}
+
+async function checkConstructionArmCopies() {
+  const outer = '((outer !== null && outer !== void 0) && ((saved = outer.child) !== null) && saved !== void 0 ? saved.value : void 0)';
+  const inner = '((inner !== null && inner !== void 0) && ((second = inner.child) !== null) && second !== void 0 ? second.value : no)';
+  const variants = [
+    ['sum', outer, `effects.prefix + ${inner} + effects.suffix`, false],
+    ['object', 'outer?.child?.value', `{before: effects.prefix, value: ${inner}, after: effects.suffix}`, true],
+    ['optional', 'outer?.child?.value', 'effects.prefix + (inner?.child?.value || no) + effects.suffix', false],
+  ];
+  let comparisons = 0;
+  for (const [name, condition, arm, object] of variants) {
+    const source = `export function run(owner, outer, inner, guard, effects, no) {
+      let saved, second;
+      return owner.member((${condition} && guard.truth) ? ${arm} : no);
+    }`;
+    const input = join(work, name + '.js');
+    writeFileSync(input, source);
+    const original = await load(source);
+    for (const level of [0, 2]) {
+      const recovered = await recoverSavedPredicate(input, name, level);
+      for (const scenario of ['no outer', 'no outer child', 'guard false', 'no inner', 'no inner child', 'present']) {
+        for (const replace of [false, true]) {
+          const {events} = observeArmCopies(original, scenario, undefined, replace, object);
+          assert.equal(events[0], 'member getter');
+          assert.equal(events.at(-1), 'original member');
+          assert.equal(events.filter(event => event === 'inner child').length,
+            Number(scenario === 'no inner child' || scenario === 'present'));
+          if (!object && scenario === 'present')
+            assert.ok(events.indexOf('inner value') < events.indexOf('prefix conversion'));
+          for (const fault of [undefined, ...events]) {
+            assert.deepEqual(observeArmCopies(recovered, scenario, fault, replace, object),
+              observeArmCopies(original, scenario, fault, replace, object), `${name}/O${level}/${scenario}/${fault}`);
+            ++comparisons;
+          }
+        }
+      }
+    }
+  }
+  console.log(`Parallel copies inside construction arms: ${comparisons} behavioral comparisons`);
+}
+
 async function checkSavedPredicates() {
   // In these predicates one incoming edge carries both the test value and
   // the saved property. Skipping that edge must skip the getter as well.
@@ -244,6 +324,7 @@ async function checkLiteralPredicates() {
 try {
   if (mode === 'saved-predicate') await checkSavedPredicates();
   else if (mode === 'normal-parallel') await checkNormalParallelCopies();
+  else if (mode === 'construction-arm-copies') await checkConstructionArmCopies();
   else await checkLiteralPredicates();
 } finally {
   rmSync(work, {recursive: true, force: true});

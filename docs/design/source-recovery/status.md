@@ -17,6 +17,26 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · 构造臂中的并行边复制（2026-12-06）
+
+- `3825896/index_taro_comp.mjs` 越过方法 `3873877` 的 PC 2557。成员在
+  PC 2365 读取，实参经四段条件才求完。其中一个条件臂的有序区间已通过，
+  但构造依赖检查仍把两项原边的求值和一个未被内联的兄弟 Phi 视为未安排。
+  [区间与依赖跟踪](../../../artifacts/decompile/main-d16-taro-final-call-bad-deps/trace.log)
+- 构造臂试排保留原并行复制标记。依赖检验只认可已经通过本臂区间校验的
+  选择，以及原来边中实际执行的求值和两侧均写入的保留绑定。计入后仍要求
+  覆盖本臂的全部待满足依赖。独立重放继续核对区间、复制和所有权。
+  没有新增图、求解或重试。
+  [通用性审计](shape-restrictions-audit.md#构造臂中的并行边复制2026-12-06)
+- O0/O2 的算术、对象和可选链变体通过 504 组行为对照。8 项定向检查通过
+  7 项，`nested_literal_call_reference_source_test` 在精确 `32167fb07`
+  基线同样触发 `staged-copy-different-catch-state-O0`。8 worker 对照中
+  四条近邻的 20 份源码、映射和声明等制品逐字节一致。记录的首处拒绝转到
+  方法 `3851599` 的 PC 376。
+  [正式对照](../../../artifacts/decompile/main-d16-taro-arm-copy-final/verification.json) ·
+  [定向检查](../../../artifacts/decompile/main-d16-taro-arm-copy-tests-final/status.json) ·
+  [下一方法跟踪](../../../artifacts/decompile/main-d16-taro-after-construction-arm-copy-trace/trace.log)
+
 ## 仓内动态 ABC `d16ea822` · 普通条件的并行边复制（2026-12-06）
 
 - `3825896/index_taro_comp.mjs` 越过方法 `3863248` 的 PC 386。普通选择
@@ -33,8 +53,8 @@
 - 保存属性值的 O2 夹具及 O0/O2 可选链护栏通过 144 组行为对照。七项
   定向测试通过六项，`nested_literal_call_reference_source_test` 在
   `bb6fef2f5` 冻结基线同样触发 `staged-copy-different-catch-state-O0`。
-  四条近邻记录的 20 份源码和映射等制品逐字节一致。整条记录仍拒绝于
-  `3873877` 的 PC 2557，原成员读位于 PC 2365。
+  四条近邻记录的 20 份源码和映射等制品逐字节一致。随后暴露的
+  `3873877` PC 2557 已在构造臂的并行边复制中处理。
   [正式对照](../../../artifacts/decompile/main-d16-normal-parallel-final/verification.json) ·
   [定向测试](../../../artifacts/decompile/main-d16-normal-parallel-tests/status.json) ·
   [下一方法求值](../../../artifacts/decompile/main-d16-taro-after-normal-parallel-call-trace/trace.log)

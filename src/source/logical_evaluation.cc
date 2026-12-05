@@ -2957,13 +2957,15 @@ class ConstructionArmTrial {
             budget_.Step();
             if (plan_.logical_values[member->merged.value]) continue;
             const auto ordinal = static_cast<std::size_t>(member - regions_.data());
-            Place(member->branch, {EvaluationKind::kLogicalValue, index.consumers[member->branch.value].InlineUse(), {}});
+            OpEvaluation placement{EvaluationKind::kLogicalValue, index.consumers[member->branch.value].InlineUse(), {}};
+            placement.copies_selection_arms = member->copy_arms;
+            Place(member->branch, placement);
             original_.back().selection = ordinal;
             independent_[ordinal] = 1;
             plan_.logical_values[member->merged.value] = member->branch;
             dependencies_->Refresh(member->merged);
           }
-          admitted = dependencies_->Ready(arm);
+          admitted = dependencies_->ReadyAfterArmTrial(arm, route->selections);
           if (admitted) {
             AppendScratch(arms_, arm, budget_);
             for (const auto& effect : bound) { budget_.Step(); AppendScratch(bound_, effect, budget_); }
