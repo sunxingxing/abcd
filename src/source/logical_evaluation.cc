@@ -2243,9 +2243,10 @@ std::optional<ConstructionArmRoute> FindConstructionArmRoute(const ValueProgram&
     if (selection.prefix_parent != scope.branch || !selection.complete_phi ||
         !consumer.InlineUse() || plan.logical_values.empty()) return {};
     const auto published = plan.logical_values[selection.merged.value];
-    // A proposal has one original eager observation. Predicate/keep uses
-    // still require their own separately checked placement before this arm.
-    if (published ? published != selection.branch : !allow_unpublished || consumer.keep) return {};
+    // The complete arm can place a tested-and-kept selection and its
+    // continuation together. Domain checks the exact keep edge as well as
+    // the eager observation before publishing either member.
+    if (published ? published != selection.branch : !allow_unpublished) return {};
     append(tail);
     AppendArmScratch(route.selections, &selection, budget);
     at = selection.join;
