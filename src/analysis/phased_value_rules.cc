@@ -13,20 +13,14 @@ FlowEdgeKind PhaseEdgeKind(ExceptionArcKind kind) {
   }
   throw ValueImportFailure{PhaseError::kInputMismatch, {}};
 }
-const EnvironmentRenewal* ResetProjection(const PhasedValueInput& input, PhaseQuota& quota) {
+const EnvironmentRenewal* ResetProjection(const PhasedValueInput& input) {
   if (!input.environments.renewal) return nullptr;
   const auto& proof = input.environments.renewal->proof;
   if (proof.reset_values.empty()) return nullptr;
-  const auto facts = input.values.Facts();
-  RequirePhase(proof.reset_values.size() == facts.size(), PhaseError::kInputMismatch);
-  // The retained language-only route already owns representable cell reads.
-  // Hole-valued transport needs a source projection. Use the whole verified
-  // reset family, so a joined or sibling transfer cannot acquire a fake read.
-  for (std::size_t v = 0; v < facts.size(); ++v) {
-    quota.Work();
-    if (proof.reset_values[v] && facts[v].Contains(VmValueKind::kHole)) return &proof;
-  }
-  return nullptr;
+  RequirePhase(proof.reset_values.size() == input.ssa.Values().size(), PhaseError::kInputMismatch);
+  // Renewal proves the reset values are used only by the closed transport.
+  // Treat each certified family uniformly, including its joined SSA values.
+  return &proof;
 }
 OperandView PhaseOperands(const SemanticInstruction& instruction, PhaseQuota& quota) {
   auto built = OperandView::Build(instruction, quota.Remaining());

@@ -226,7 +226,7 @@ std::variant<PhasedImportProof, ValueImportFailure> detail::VerifyPhaseGraph(
   try {
     PhaseQuota quota{budget};
     const auto reachable = CheckPhaseInput(input, quota);
-    const auto* reset = input.bound ? ResetProjection(*input.bound, quota) : nullptr;
+    const auto* reset = input.bound ? ResetProjection(*input.bound) : nullptr;
     if (const auto* bound = input.bound) {
       RequirePhase(graph.environment_renewal == bound->environments.renewal &&
           graph.environment_demand == bound->environments.demand &&

@@ -17,6 +17,22 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `cb45f742` · 循环绑定的私有搬运（2026-12-05）
+
+- `229998/UploadFileAction.mjs` 在基线 `cf07c848d` 拒绝。修复后完整发布
+  4,806 字节并通过 Node 语法检查。方法 `230259` 保留声明、闭包捕获、真实
+  读取和步进的位置映射。环境更新已证明不可观察的搬运不再生成源码映射。
+  使用 `--workers 8` 定向核对，`1427770/RealNameRequestProcessor.mjs` 的
+  源码、声明、元数据和两份位置映射与保留基线逐字节一致。
+  [导出与位置核验](../../../artifacts/decompile/main-cb45f742-upload-reset-verified/verification.json)
+- Release 构建和环境更新的三项定向测试通过。三个内层 `try` 变体在 API
+  12/18/24 的 O0/O2 均复现原拒绝，修复后通过 360 组行为对照。覆盖闭包同步
+  和延迟读取、`undefined`、提前返回、正常续接和异步拒绝。普通循环近邻
+  仍完整，合成绑定编号随工作图中的搬运删除而变化。整包扫描继续暂停。
+  [旧版复现](../../../artifacts/decompile/main-cb45f742-upload-reset-verified/fixture-baseline.log) ·
+  [定向验证](../../../artifacts/decompile/main-cb45f742-upload-reset-verified/fixture-candidate.log) ·
+  [通用性审计](shape-restrictions-audit.md#循环绑定的私有搬运2026-12-05)
+
 ## 仓内动态 ABC `c2d47a40` · 条件中的数组展开位置（2026-12-05）
 
 - `1427770/RealNameRequestProcessor.mjs` 在基线 `29f83c338` 拒绝，修复后

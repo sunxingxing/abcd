@@ -99,9 +99,11 @@ checks both directions:
 The source emitter uses the existing deferred-declaration mechanism to emit
 `let x = init` at the actual initializer inside the loop body. The renewal
 certificate authorizes crossing the old allocation's loop boundary; ordinary
-deferral still forbids that move. Existing slot-stable copy operations retain
-their checked IR/cell correspondence, and ordinary identity-write elimination
-can omit their source self-assignments. No arbitrary effect is made pure.
+deferral still forbids that move. Phased import projects the certified reset
+snapshots, restores and scalar copies from the live working IR. Original
+instruction and phase identities remain available to independent verification.
+The same closed-use proof applies to ordinary values, `undefined` and Hole.
+Actual accesses and observable carries keep their binding obligations.
 Cross-layout slot transfers whose native storage correspondence does not close
 remain typed `kSlotMap` refusals; coherent scope-wide renumbering is tested.
 
