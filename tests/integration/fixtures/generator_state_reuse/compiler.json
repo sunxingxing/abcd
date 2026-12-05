@@ -1,0 +1,27 @@
+{
+  "compiler": "DevEco Studio es2abc",
+  "bytecode_version": "24.0.0.0",
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "options": [
+    "--module",
+    "--merge-abc",
+    "--target-api-version=24",
+    "--source-file=reuse.js"
+  ],
+  "source": {
+    "path": "reuse.js",
+    "sha256": "e1b2052414b6a52330d377cdaa7937cbab46ba0f23996c80175a1c8e0c994097"
+  },
+  "outputs": [
+    {
+      "opt_level": 0,
+      "path": "reuse-o0.abc",
+      "sha256": "a61fb695900360be5d12a79f0b67e7d3e8670b0969f77350212a99152b4c83a4"
+    },
+    {
+      "opt_level": 2,
+      "path": "reuse-o2.abc",
+      "sha256": "0f6422500a3d733aff5b89f24cc4f258d8e4dbdb70c41c0f4408eeca562fdebe"
+    }
+  ]
+}
