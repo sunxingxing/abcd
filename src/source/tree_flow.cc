@@ -988,8 +988,8 @@ class FlowCheck {
       budget_.Step(); Require(tree_.symbols[symbol.value].temporary != reason, Error::kSnapshot);
     }
   }
-  bool RetainedArrayStatement(analysis::OpId id, const BlockStmt& block, std::uint32_t& child) {
-    const auto owner = RetainedArrayCommitOwner(evaluation_, id);
+  bool RetainedLiteralStatement(analysis::OpId id, const BlockStmt& block, std::uint32_t& child) {
+    const auto owner = RetainedLiteralCommitOwner(evaluation_, id);
     if (!owner) return false;
     Require(child < block.child_count, Error::kSequence);
     const auto statement = sequences_.Child(block.first_child + child++);
@@ -2572,8 +2572,8 @@ class FlowCheck {
           }
           if (exceptions_ && op.life == analysis::ValueLife::kLive)
             edges_->Stage(id, block, child);
-          if (op.life != analysis::ValueLife::kLive || RetainedArrayAllocation(evaluation_, id) ||
-              RetainedArrayStatement(id, block, child) ||
+          if (op.life != analysis::ValueLife::kLive || RetainedLiteralAllocation(evaluation_, id) ||
+              RetainedLiteralStatement(id, block, child) ||
               evaluation_.argument_prefixes.Owns(id) ||
               LiteralSelectionRoot(evaluation_, id) ||
               (LiteralFieldPrefix(evaluation_, id) && !std::holds_alternative<analysis::ValueBranch>(op.operation)) ||

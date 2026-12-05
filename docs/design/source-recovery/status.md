@@ -17,6 +17,25 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d0de4fe4` · 保留计算属性的求值点（2026-12-06）
+
+- `5460468/NestedReverseBack.ets` 从拒绝转为完整，发布 4,679 字节。
+  方法 `5460813/build` 的私有对象在 PC 83 分配，保存读取值后在 PC 123
+  定义计算属性。原来的字面量计划通过了私有存储与生命周期检查，源码投影
+  缺少在最后一次属性定义处生成对象的路线。对象与数组现在共用已有的
+  延后构造机制。位置映射保留 PC 100 的闭包更新、PC 120 的取值、
+  PC 123 的自有属性定义和 PC 130 的返回。
+  [基线拒绝](../../../artifacts/decompile/main-d0de4fe4-nested-reverse-ordered/record/manifest.json) ·
+  [通用性审计](shape-restrictions-audit.md#保留计算属性的求值点2026-12-06)
+- O0/O2 夹具基线复现，候选通过 480 组行为对照，真实方法通过 504 组
+  独立对照。真实输出通过 Node 语法检查和 SDK 原文 O0/O2 回编。
+  上一条 `5446292/DpCpUtil.mjs` 的 6 份制品逐字节一致。该记录在
+  `5e8e5804b` 上也复现了方法 `5446745` 的数组剩余项词法写入拒绝，
+  在 `b16a64f0d` 上已完整发布 13,425 字节。仅执行定向验证。
+  [编译和字节对照](../../../artifacts/decompile/main-nested-reverse-verified/verification.json) ·
+  [真实方法对照](../../../artifacts/decompile/main-nested-reverse-real-behavior/behavior.log) ·
+  [DpCpUtil 旧版证据](../../../artifacts/decompile/main-dpcputil-lexical-baseline/record/manifest.json)
+
 ## 仓内动态 ABC `d0de4fe4` · 数组剩余项写入闭包绑定（2026-12-06）
 
 - `5342645/ClientMatchUtils.mjs` 从拒绝转为完整，发布 29,929 字节。

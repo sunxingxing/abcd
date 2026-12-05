@@ -1038,7 +1038,7 @@ class Composition {
     const auto& placement = BeforeResultComposition(plan_, id.value);
     return op.life == ValueLife::kLive &&
         (placement.kind == EvaluationKind::kRoot || placement.kind == EvaluationKind::kPhiInput ||
-         (placement.kind == EvaluationKind::kInitializer && (NativeField(id) || CheckedField(id) || RetainedArrayCommitOwner(plan_, id) ||
+         (placement.kind == EvaluationKind::kInitializer && (NativeField(id) || CheckedField(id) || RetainedLiteralCommitOwner(plan_, id) ||
           (LiteralOwner(id) && IsStagedLiteral(plan_.literals ? &*plan_.literals : nullptr, id)) ||
           (id.value < plan_.literal_fields.members.size() && plan_.literal_fields.members[id.value] &&
            IsStagedLiteral(plan_.literals ? &*plan_.literals : nullptr,id)) ||

@@ -68,7 +68,7 @@ void VerifyPredicateSnapshots(const analysis::ValueProgram&, const EvaluationPla
 // local forest, conditional arms and all incoming copies remain checked too.
 void BuildLogicalValues(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&,
     std::span<const std::optional<analysis::OpId>> module_peers, const ClassKeyOperands&, const ClosedPureOperands&);
-void BuildRetainedArrayCommits(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&,
+void BuildRetainedLiteralCommits(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&,
     std::span<const EvaluationUses>, const analysis::DominatorTree* = nullptr,
     const ClassKeyOperands* = nullptr);
 void VerifyLogicalValues(const analysis::ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget,

@@ -1516,7 +1516,7 @@ class TreeBuilder {
       if (evaluation.kind == EvaluationKind::kInitializer) {
         MapLiteralInitializer(id, expression);
         if (IsArrayInitialization(evaluation_, id)) continue;
-        if (const auto owner = RetainedArrayCommitOwner(evaluation_, id)) {
+        if (const auto owner = RetainedLiteralCommitOwner(evaluation_, id)) {
           Require(forest_.operations[owner->value].has_value(), Error::kOwnership);
           const auto expression = RootExpression(*owner, *forest_.operations[owner->value]);
           Append(draft, Statement(ExpressionStmt{expression}, {graph_.ops[owner->value].origin.value}));
@@ -1575,7 +1575,7 @@ class TreeBuilder {
         tree_.operations.push_back({id, statement});
       } else {
         tree_.operations.push_back({id, *expression});
-        if (RetainedArrayAllocation(evaluation_, id) || OwnedExpressionPrefix(id) ||
+        if (RetainedLiteralAllocation(evaluation_, id) || OwnedExpressionPrefix(id) ||
             evaluation.kind == EvaluationKind::kInline || UseSiteSnapshot(id) ||
             evaluation.kind == EvaluationKind::kNestedLiteral ||
             evaluation.kind == EvaluationKind::kPhiInput ||
@@ -1677,7 +1677,7 @@ class TreeBuilder {
       if (placement.kind == EvaluationKind::kInitializer) {
         // A retained allocation needs a separate commit statement. This arm
         // can map initializers whose commit already belongs to literal syntax.
-        Require(!RetainedArrayCommitOwner(evaluation_, id), Error::kOwnership);
+        Require(!RetainedLiteralCommitOwner(evaluation_, id), Error::kOwnership);
         MapLiteralInitializer(id, expression);
         continue;
       }

@@ -1298,7 +1298,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         ComposeNativeLiteralFields(graph, plan, selection_budget);
         // Try the established native interval in both proof domains before
         // moving a private array's materialization to its final own write.
-        if (retain_arrays) BuildRetainedArrayCommits(graph, plan, selection_budget, visible, phased_dominators.Get());
+        if (retain_arrays) BuildRetainedLiteralCommits(graph, plan, selection_budget, visible, phased_dominators.Get());
         try {
           plan.exception_emission = BuildExceptionCopyEmission(graph, plan, selection_budget);
         } catch (Error error) {
@@ -1366,9 +1366,9 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       }
     }
     if (flow == EvaluationFlow::kNormal && plan.literals) {
-      TreeCheckBudget arrays_budget({bytes, work});
-      BuildRetainedArrayCommits(graph, plan, arrays_budget, visible, nullptr, &class_keys);
-      admit(arrays_budget.Bytes(), 1); step(arrays_budget.Work());
+      TreeCheckBudget literal_budget({bytes, work});
+      BuildRetainedLiteralCommits(graph, plan, literal_budget, visible, nullptr, &class_keys);
+      admit(literal_budget.Bytes(), 1); step(literal_budget.Work());
     }
     if (plan.literals) {
       // Both flow domains have finished projecting native definitions.
@@ -1443,7 +1443,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         plan.construction_selections.capacity() * sizeof(ConstructionSelection) +
         plan.logical_objects.capacity() *
             sizeof(std::optional<analysis::OpId>) +
-        plan.retained_array_definitions.capacity() * sizeof(std::optional<analysis::OpId>) +
+        plan.retained_literal_definitions.capacity() * sizeof(std::optional<analysis::OpId>) +
         plan.snapshot_operands.capacity() +
         plan.aliases.capacity() * sizeof(analysis::ValueId) +
         plan.functions.capacity() * sizeof(FunctionBinding) +

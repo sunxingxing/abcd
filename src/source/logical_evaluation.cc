@@ -8,6 +8,7 @@
 #include "selection_dependencies.h"
 #include "evaluation_failure.h"
 #include "evaluation_aliases.h"
+#include "expression_observation.h"
 #include "logical_regions.h"
 #include "literal_event_view.h"
 #include "selection_consumer.h"
@@ -393,7 +394,7 @@ std::optional<UseId> ObjectConsumer(const ValueProgram& graph, const EvaluationP
   }
   return external;
 }
-template <typename T> void AppendArmScratch(std::vector<T>& values, T value, TreeCheckBudget& budget);
+template <typename T> void AppendScratch(std::vector<T>& values, T value, TreeCheckBudget& budget);
 
 // A literal can be evaluated once as the left operand of a native logical
 // expression. Count the checked pure tests and the exact keep edge together.
@@ -461,7 +462,7 @@ void IndexLogicalObjectConsumers(const ValueProgram& graph, const EvaluationPlan
       tests.clear();
       for (const auto test : region.logical->truths) {
         budget.Step();
-        AppendArmScratch(tests, test, budget);
+        AppendScratch(tests, test, budget);
       }
       budget.Step(tests.size() * std::bit_width(tests.size()));
       std::ranges::sort(tests);
@@ -1221,7 +1222,7 @@ std::optional<SelectedObject> ObjectRoute(const ValueProgram& graph, const Evalu
   // The retained array owns only its indexed definitions at the final
   // commit. Its element expressions keep their independently proved
   // selections. A later retained commit cannot publish an object route.
-  if (RetainedArrayAllocation(plan, allocation)) return {};
+  if (RetainedLiteralAllocation(plan, allocation)) return {};
   const auto& group = index.groups[allocation.value];
   const auto definitions = std::span(index.group_fields).subspan(group.first_field, group.field_count);
   const auto allocations = std::span(index.group_objects).subspan(group.first_object, group.object_count);
@@ -2077,7 +2078,7 @@ class Domain {
     // A retained array's final own definition still executes its inline RHS.
     // Replaying a logical expression ending here must account for that same
     // operand even after the outer projection publishes the definition.
-    return field || Inputs(plan_.operations[id.value].kind) || RetainedArrayCommitOwner(plan_, id).has_value();
+    return field || Inputs(plan_.operations[id.value].kind) || RetainedLiteralCommitOwner(plan_, id).has_value();
   }
   std::optional<OpId> ObjectMemberOwner(OpId id) const {
     if (plan_.object_definitions.empty() || plan_.operations[id.value].kind != EvaluationKind::kMemberProjection) return {};
@@ -2163,7 +2164,7 @@ class Domain {
   std::vector<OpId> chain_;
 };
 
-template <typename T> void AppendArmScratch(std::vector<T>& values, T value, TreeCheckBudget& budget) {
+template <typename T> void AppendScratch(std::vector<T>& values, T value, TreeCheckBudget& budget) {
   if (values.size() == values.capacity()) {
     const auto previous = values.capacity();
     const auto capacity = previous + previous / 2 + 1;
@@ -2216,12 +2217,12 @@ std::optional<ConstructionArmRoute> FindConstructionArmRoute(const ValueProgram&
     const auto start = route.path.size();
     for (auto block = end;; block = *domain.previous[block.value]) {
       budget.Step();
-      if (!effects.empty()) AppendArmScratch(route.path, block, budget);
+      if (!effects.empty()) AppendScratch(route.path, block, budget);
       const auto& row = graph.blocks[block.value];
       for (std::uint32_t i = 0; i < row.op_count; ++i) {
         budget.Step(); const OpId id{row.first_op.value + i};
         if (graph.ops[id.value].life == ValueLife::kLive && (block != finish || id <= route.tail))
-          AppendArmScratch(route.owners, id, budget);
+          AppendScratch(route.owners, id, budget);
       }
       if (block == at) break;
     }
@@ -2249,7 +2250,7 @@ std::optional<ConstructionArmRoute> FindConstructionArmRoute(const ValueProgram&
           [&](const DiscardedSelection& row, OpId key) { budget.Step(); return row.branch < key; });
       if (effect == effects.end() || effect->branch != branch) return {};
       append(tail);
-      AppendArmScratch(route.effects, &*effect, budget);
+      AppendScratch(route.effects, &*effect, budget);
       at = effect->join;
       continue;
     }
@@ -2263,7 +2264,7 @@ std::optional<ConstructionArmRoute> FindConstructionArmRoute(const ValueProgram&
     // the eager observation before publishing either member.
     if (published ? published != selection.branch : !allow_unpublished) return {};
     append(tail);
-    AppendArmScratch(route.selections, &selection, budget);
+    AppendScratch(route.selections, &selection, budget);
     at = selection.join;
   }
   return {};
@@ -2816,7 +2817,7 @@ std::vector<std::uint8_t> LocalJointDomains(const ValueProgram& graph,
         budget.Step();
         if (proof.snapshot) continue;
         if (const auto* reference = std::get_if<JointReferenceOwner>(&proof.owner))
-          AppendArmScratch(keep_calls, reference->call, budget);
+          AppendScratch(keep_calls, reference->call, budget);
       }
       budget.Step(keep_calls.size() * std::bit_width(keep_calls.size()));
       std::sort(keep_calls.begin(), keep_calls.end());
@@ -2945,8 +2946,8 @@ class ConstructionArmTrial {
           }
           admitted = dependencies_->Ready(arm);
           if (admitted) {
-            AppendArmScratch(arms_, arm, budget_);
-            for (const auto& effect : bound) { budget_.Step(); AppendArmScratch(bound_, effect, budget_); }
+            AppendScratch(arms_, arm, budget_);
+            for (const auto& effect : bound) { budget_.Step(); AppendScratch(bound_, effect, budget_); }
           }
         }
         budget_.Release(bytes);
@@ -2966,7 +2967,7 @@ class ConstructionArmTrial {
       for (const auto& arm : row.selection->arms) {
         budget_.Admit(arm.roots.size(), sizeof(OpId)); budget_.Step(arm.roots.size());
       }
-      AppendArmScratch(plan_.literal_fields.selections, LiteralFieldSelection{row.field, ordinal++, *row.selection}, budget_);
+      AppendScratch(plan_.literal_fields.selections, LiteralFieldSelection{row.field, ordinal++, *row.selection}, budget_);
     }
   }
 
@@ -3012,7 +3013,7 @@ class ConstructionArmTrial {
 
   void Place(OpId op, OpEvaluation placement, std::optional<OpId> literal_end = {}) {
     auto& previous = plan_.operations[op.value];
-    AppendArmScratch(original_, Change{op, previous, literal_end.has_value(),
+    AppendScratch(original_, Change{op, previous, literal_end.has_value(),
         literal_end ? plan_.logical_objects[op.value] : std::nullopt}, budget_);
     previous = placement;
     if (literal_end) plan_.logical_objects[op.value] = literal_end;
@@ -3072,7 +3073,7 @@ class ReferenceArgumentPrefixTrial {
       }
       prefixes_.operands[argument->value] = {prefixes_.roots.size(), 1, true};
       prefixes_.owners[root->value] = argument;
-      AppendArmScratch(prefixes_.roots, *root, budget_);
+      AppendScratch(prefixes_.roots, *root, budget_);
     }
   }
   bool Changed() const { return prefixes_.roots.size() != start_; }
@@ -3855,65 +3856,81 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
   RetainProjectedSnapshotInputs(graph, plan, budget, class_keys, regions, completed);
 }
 namespace {
-std::optional<OpId> IndexedElementProducer(const ValueProgram& graph, const EvaluationPlan& plan,
-    const ArrayInitializationStep& step) {
-  const auto operand = ResolveEvaluationOperand(plan, graph.uses[step.value->value].operand);
+std::optional<OpId> RetainedOperandProducer(const ValueProgram& graph, const EvaluationPlan& plan,
+    UseId use) {
+  const auto operand = ResolveEvaluationOperand(plan, graph.uses[use.value].operand);
   const auto* value = std::get_if<ValueId>(&operand);
   const auto* result = value ? std::get_if<OpResult>(&graph.values[value->value].origin) : nullptr;
   return result ? std::optional{result->op} : std::nullopt;
 }
-std::optional<TemporaryReason> RetainIndexedElement(const ValueProgram& graph, const EvaluationPlan& plan,
-    const ArrayInitializationStep& step, OpId producer) {
+std::optional<TemporaryReason> RetainLiteralInput(const ValueProgram& graph, const EvaluationPlan& plan,
+    OpId definition, UseId use, OpId producer) {
   const auto& placement = plan.operations[producer.value];
-  if (!placement.consumer || AssignmentProducer(plan, *step.value) ||
+  if (!placement.consumer || AssignmentProducer(plan, use) ||
       CrossLogicalInline(graph, plan, producer)) return {};
   if (plan.flow == EvaluationFlow::kNormal && placement.kind == EvaluationKind::kPredicateSnapshot &&
       placement.consumer->value < graph.uses.size()) {
     const auto* observer = std::get_if<OpId>(&graph.uses[placement.consumer->value].owner);
-    // An indexed write moved into the retained literal cannot provide its
+    // A write moved into the retained literal cannot provide its
     // own earlier save. A staged field of a nested value also has no
     // independent save here. Restore the original definition in either case.
-    if (placement.consumer == step.value || (observer && IsStagedLiteral(&*plan.literals, *observer)))
+    if (placement.consumer == use || (observer && IsStagedLiteral(&*plan.literals, *observer)))
       return TemporaryReason::kMultipleUses;
   }
-  if (placement.consumer != step.value) return {};
+  if (placement.consumer != use) return {};
   if (placement.kind != EvaluationKind::kInline) return {};
   // The verified private definition gives this RHS its original operand
   // occurrence. A native delayed literal may read the value from its original
   // evaluation point. The ordinary operand/effect verifier still checks the
   // restored root and all of its nested inputs.
-  return graph.ops[producer.value].block == graph.ops[step.operation.value].block ?
+  return graph.ops[producer.value].block == graph.ops[definition.value].block ?
       TemporaryReason::kEffectSnapshot : TemporaryReason::kCrossRegionValue;
 }
-bool KeepsFinalIndexedOperand(const ValueProgram& graph, const EvaluationPlan& plan,
-    const ArrayInitializationStep& step, OpId last, OpId producer) {
+bool KeepsFinalLiteralInput(const ValueProgram& graph, const EvaluationPlan& plan,
+    OpId definition, UseId use, OpId last, OpId producer) {
   const auto& placement = plan.operations[producer.value];
   // A phased expression or a logical domain owns the original final operand.
   // Keep that interval intact. Independent ordinary operands can be saved.
-  return step.operation == last && placement.kind == EvaluationKind::kInline && placement.consumer == step.value &&
+  return definition == last && placement.kind == EvaluationKind::kInline && placement.consumer == use &&
       (plan.flow == EvaluationFlow::kPhased || CrossLogicalInline(graph, plan, producer));
 }
 
-// LiteralPlan has already checked the dense own-index equations and the full
-// activation lifetime, including observations via copies, phis and exceptions.
-// The original allocation and private own definitions can be represented by
-// one native array literal at completion. Retain independent operand roots at
-// their original sites, so a shared coercion or update need not be moved or
-// evaluated again. A fresh dense own-index definition cannot invoke a setter
-// or fail on the array-length update. In phased flow, ordered operand roots
-// retain their original handlers and every earlier definition must Commit.
-std::vector<std::optional<OpId>> IndexRetainedArrayCommits(
+// LiteralPlan checked private storage and activation lifetime, including uses
+// via copies, phis and exceptions. A retained literal materializes at its last
+// definition. Independent operand roots keep their original order. Earlier
+// writes must have no observable effects once their operands are saved.
+std::vector<std::optional<OpId>> IndexRetainedLiteralCommits(
     const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget,
     const DominatorTree* phased_dominators, bool may_retain = false) {
   std::vector<std::optional<OpId>> definitions;
   if (!plan.literals) return definitions;
   const bool phased = plan.flow == EvaluationFlow::kPhased;
+  const auto native_object = [&](const ObjectInit& object) {
+    if (phased || object.form != LiteralForm::kStatements || !object.requires_native) return false;
+    const auto* allocation =
+        std::get_if<ValueObjectAllocation>(&graph.ops[object.allocation.value].operation);
+    return allocation && !allocation->literal;
+  };
   const auto candidate = [&](const ObjectInit& object) {
     const auto& placement = plan.operations[object.allocation.value];
-    return object.indexed_first && placement.kind == EvaluationKind::kRoot &&
-        placement.temporary && !placement.consumer &&
-        (plan.logical_objects.empty() || !plan.logical_objects[object.allocation.value] ||
-         RetainedArrayAllocation(plan, object.allocation));
+    const bool ordinary = native_object(object);
+    if ((!object.indexed_first && !ordinary) ||
+        (!plan.logical_objects.empty() && plan.logical_objects[object.allocation.value] &&
+         !RetainedLiteralAllocation(plan, object.allocation))) return false;
+    if (placement.kind == EvaluationKind::kRoot) return placement.temporary && !placement.consumer;
+    if (!ordinary || !may_retain || placement.kind != EvaluationKind::kPredicateSnapshot ||
+        !placement.consumer) return false;
+    // The first private write may host the allocation's initial save. Once
+    // the construction moves to its last definition, that save is replaced
+    // by the already verified retained construction binding.
+    const auto& occurrence = graph.uses[placement.consumer->value];
+    const auto* owner = std::get_if<OpId>(&occurrence.owner);
+    if (!owner || occurrence.role != OperandRole::kBase) return false;
+    for (const auto definition : std::span(plan.literals->definitions).subspan(object.first, object.count)) {
+      budget.Step();
+      if (definition == *owner) return true;
+    }
+    return false;
   };
   bool any = false;
   for (const auto& object : plan.literals->objects) {
@@ -3930,7 +3947,7 @@ std::vector<std::optional<OpId>> IndexRetainedArrayCommits(
   else budget.Array(caught, graph.ops.size());
   for (const auto& object : plan.literals->objects) {
     budget.Step();
-    if (object.indexed_first)
+    if (object.indexed_first || native_object(object))
       completed[object.allocation.value] = plan.literals->definitions[object.first + object.count - 1];
   }
   DominatorTree normal_dominators;
@@ -3983,57 +4000,88 @@ std::vector<std::optional<OpId>> IndexRetainedArrayCommits(
     }
     return true;
   };
+  const auto movable_object_allocation = [&](OpId id) {
+    const auto& op = graph.ops[id.value];
+    // The pinned CREATEEMPTYOBJECT constructs a fresh ordinary object. Its
+    // only possible failure is allocation, outside the source contract.
+    return !caught[id.value] && IsSourceContract(plan.call_spread_contract) &&
+        kSourceResourceFailures == ResourceFailureScope::kExcluded &&
+        op.normal == LanguageEffect::kAllocation &&
+        (op.before_throw == LanguageEffect::kNone || op.before_throw == LanguageEffect::kAllocation) &&
+        op.exceptional != ExceptionalCompletion::kAlwaysThrow;
+  };
   for (const auto& object : plan.literals->objects) {
     budget.Step();
-    if (!candidate(object) || !movable_allocation(object.allocation)) continue;
+    if (!candidate(object) || !(object.indexed_first ? movable_allocation(object.allocation)
+                                                    : movable_object_allocation(object.allocation))) continue;
     const auto last = *completed[object.allocation.value];
     const auto& commit = graph.ops[last.value];
     bool valid = true;
     auto prior = object.allocation;
-    for (std::uint32_t i = 0; i < object.count; ++i) {
-      budget.Step();
-      const auto& step = plan.literals->indexed_commits[*object.indexed_first + i];
-      const auto id = step.operation;
-      if ((!phased && caught[id.value]) || step.after.offset > kMaximumArrayLength ||
-          !earlier(prior, graph.ops[id.value])) { valid = false; break; }
-      prior = id;
-      if (phased && id != last && AssignmentProducer(plan, *step.value)) { valid = false; break; }
-      const auto operand = ResolveEvaluationOperand(plan, graph.uses[step.value->value].operand);
+    const auto input_available = [&](OpId id, UseId use) {
+      if ((!object.indexed_first || (phased && id != last)) &&
+          AssignmentProducer(plan, use)) return false;
+      const auto operand = ResolveEvaluationOperand(plan, graph.uses[use.value].operand);
       const auto* value = std::get_if<ValueId>(&operand);
-      if (!value) continue;
-      if (!ValueAvailableAt(graph, dominators, *value, commit.block, commit.order)) {
-        valid = false; break;
-      }
-      if (id != last && value->value < plan.logical_values.size() && plan.logical_values[value->value]) {
+      if (!value) return true;
+      if (!ValueAvailableAt(graph, dominators, *value, commit.block, commit.order)) return false;
+      if ((!object.indexed_first || id != last) &&
+          value->value < plan.logical_values.size() && plan.logical_values[value->value]) {
         const auto branch = *plan.logical_values[value->value];
-        if (!SavedSelection(plan, *value) || plan.operations[branch.value].consumer == step.value) {
-          valid = false; break;
-        }
+        if (!SavedSelection(plan, *value) || plan.operations[branch.value].consumer == use) return false;
       }
       if (const auto* result = std::get_if<OpResult>(&graph.values[value->value].origin)) {
         const auto& placement = plan.operations[result->op.value];
-        if (completed[result->op.value] && !earlier(*completed[result->op.value], commit)) {
-          valid = false; break;
-        }
+        if (completed[result->op.value] && !earlier(*completed[result->op.value], commit)) return false;
         // The final definition keeps its existing expression owner and
         // exception corridor. Only operands of earlier definitions must
         // already have a retained binding when this statement executes.
-        if (KeepsFinalIndexedOperand(graph, plan, step, last, result->op)) continue;
+        if (object.indexed_first && KeepsFinalLiteralInput(graph, plan, id, use, last, result->op)) return true;
         bool saved = placement.kind == EvaluationKind::kRoot;
         if (placement.kind == EvaluationKind::kPredicateSnapshot && placement.consumer &&
             placement.consumer->value < graph.uses.size()) {
           // The snapshot proof owns the assignment at its first operand use.
           // Here that consumer must still be an independent preceding root.
           const auto* owner = std::get_if<OpId>(&graph.uses[placement.consumer->value].owner);
-          saved = placement.consumer != step.value && owner && owner->value < graph.ops.size() &&
+          saved = placement.consumer != use && owner && owner->value < graph.ops.size() &&
               plan.operations[owner->value].kind == EvaluationKind::kRoot &&
               !IsStagedLiteral(&*plan.literals, *owner) && earlier(*owner, commit);
         }
-        const bool retain = may_retain && RetainIndexedElement(graph, plan, step, result->op).has_value();
-        if (!retain && (!saved || !placement.temporary)) {
-          valid = false; break;
-        }
+        const bool retain = may_retain && RetainLiteralInput(graph, plan, id, use, result->op).has_value();
+        if (!retain && (!saved || !placement.temporary)) return false;
       }
+      return true;
+    };
+    for (std::uint32_t i = 0; i < object.count; ++i) {
+      budget.Step();
+      const auto id = plan.literals->definitions[object.first + i];
+      const auto& op = graph.ops[id.value];
+      if ((!phased && caught[id.value]) || !earlier(prior, op)) { valid = false; break; }
+      prior = id;
+      if (object.indexed_first) {
+        const auto& step = plan.literals->indexed_commits[*object.indexed_first + i];
+        if (step.after.offset > kMaximumArrayLength || !input_available(id, *step.value)) {
+          valid = false;
+          break;
+        }
+        continue;
+      }
+      if (const auto* computed = std::get_if<ValueComputedOwnWrite>(&op.operation)) {
+        const UseId key{op.first_use.value + 1};
+        // Unknown keys can call user code during coercion. The final
+        // definition keeps that coercion at its original site.
+        if (computed->kind != OwnWriteKind::kDefineField ||
+            computed->name_setting != PropertyNameSetting::kNone ||
+            (id != last && !CoercionPrimitive(graph, ResolveEvaluationOperand(plan, graph.uses[key.value].operand))) ||
+            !input_available(id, key)) { valid = false; break; }
+      } else {
+        // RuntimeStOwnByName and RuntimeDefineField both install an enumerable,
+        // writable, configurable own data property on this ordinary object.
+        const auto* named = std::get_if<ValueOwnWrite>(&op.operation);
+        if (!named || (named->kind != OwnWriteKind::kDefineField && named->kind != OwnWriteKind::kStore) ||
+            named->name_setting != PropertyNameSetting::kNone) { valid = false; break; }
+      }
+      if (!input_available(id, UseId{op.first_use.value + op.use_count - 1})) { valid = false; break; }
     }
     if (!valid) continue;
     if (definitions.empty()) budget.Array(definitions, graph.ops.size());
@@ -4047,12 +4095,12 @@ std::vector<std::optional<OpId>> IndexRetainedArrayCommits(
 }
 }  // namespace
 
-void BuildRetainedArrayCommits(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
+void BuildRetainedLiteralCommits(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
     std::span<const EvaluationUses> visible, const DominatorTree* phased_dominators,
     const ClassKeyOperands* class_keys) {
   if (plan.flow == EvaluationFlow::kNormal) BuildLinearLiteralReferences(graph, plan, budget);
-  plan.retained_array_definitions = IndexRetainedArrayCommits(graph, plan, budget, phased_dominators, true);
-  if (plan.retained_array_definitions.empty()) return;
+  plan.retained_literal_definitions = IndexRetainedLiteralCommits(graph, plan, budget, phased_dominators, true);
+  if (plan.retained_literal_definitions.empty()) return;
   if (plan.logical_objects.empty()) budget.Array(plan.logical_objects, graph.ops.size());
   const bool phased = plan.flow == EvaluationFlow::kPhased;
   std::vector<std::optional<OpId>> operand_roots;
@@ -4060,23 +4108,23 @@ void BuildRetainedArrayCommits(const ValueProgram& graph, EvaluationPlan& plan, 
   for (const auto& object : plan.literals->objects) {
     budget.Step();
     const auto last = plan.literals->definitions[object.first + object.count - 1];
-    if (RetainedArrayOwner(plan, last) != object.allocation) continue;
+    if (RetainedLiteralOwner(plan, last) != object.allocation) continue;
     Require(!plan.logical_objects[object.allocation.value]);
     plan.logical_objects[object.allocation.value] = last;
+    if (plan.operations[object.allocation.value].kind == EvaluationKind::kPredicateSnapshot)
+      AppendScratch(snapshots, object.allocation, budget);
     for (std::uint32_t i = 0; i < object.count; ++i) {
       budget.Step();
-      const auto& step = plan.literals->indexed_commits[*object.indexed_first + i];
-      const auto producer = IndexedElementProducer(graph, plan, step);
-      if (producer && !KeepsFinalIndexedOperand(graph, plan, step, last, *producer)) {
-        if (const auto temporary = RetainIndexedElement(graph, plan, step, *producer)) {
+      const auto definition = plan.literals->definitions[object.first + i];
+      const auto& op = graph.ops[definition.value];
+      const auto retain = [&](UseId use) {
+        const auto producer = RetainedOperandProducer(graph, plan, use);
+        if (!producer || (object.indexed_first &&
+            KeepsFinalLiteralInput(graph, plan, definition, use, last, *producer))) return;
+        if (const auto temporary = RetainLiteralInput(graph, plan, definition, use, *producer)) {
           const auto id = producer->value;
           if (plan.operations[id].kind == EvaluationKind::kPredicateSnapshot) {
-            if (snapshots.empty()) {
-              const auto count = plan.literals->indexed_commits.size();
-              budget.Admit(count, sizeof(OpId)); snapshots.reserve(count);
-              budget.Admit(snapshots.capacity() - count, sizeof(OpId));
-            }
-            snapshots.push_back(*producer);
+            AppendScratch(snapshots, *producer, budget);
           } else {
             const auto reason = phased ? RootTemporaryReason(graph, plan, *producer, visible[id]) : temporary;
             Require(reason.has_value());
@@ -4086,12 +4134,20 @@ void BuildRetainedArrayCommits(const ValueProgram& graph, EvaluationPlan& plan, 
             if (!plan.snapshot_operands.empty()) plan.snapshot_operands[id] = 0;
             if (phased) {
               if (operand_roots.empty()) budget.Array(operand_roots, graph.ops.size());
-              operand_roots[step.operation.value] = *producer;
+              operand_roots[definition.value] = *producer;
             }
           }
         }
+      };
+      if (object.indexed_first) {
+        retain(*plan.literals->indexed_commits[*object.indexed_first + i].value);
+      } else {
+        for (std::uint32_t ordinal = 1; ordinal < op.use_count; ++ordinal) {
+          budget.Step();
+          retain(UseId{op.first_use.value + ordinal});
+        }
       }
-      plan.operations[step.operation.value] = {EvaluationKind::kInitializer, {}, {}};
+      plan.operations[definition.value] = {EvaluationKind::kInitializer, {}, {}};
     }
   }
   if (!snapshots.empty()) {
@@ -4127,10 +4183,10 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
       plan.linear_reference_operands.size() == graph.ops.size() && !plan.logical_reference_routes.empty()));
   Require(plan.logical_objects.empty() || plan.logical_objects.size() == graph.ops.size());
   VerifyLiteralFieldSelectionIndex(plan.literal_fields, budget);
-  if (plan.flow == EvaluationFlow::kNormal || !plan.retained_array_definitions.empty()) {
+  if (plan.flow == EvaluationFlow::kNormal || !plan.retained_literal_definitions.empty()) {
     const auto active = budget.ActiveBytes();
-    const auto definitions = IndexRetainedArrayCommits(graph, plan, budget, phased_dominators);
-    Require(definitions == plan.retained_array_definitions);
+    const auto definitions = IndexRetainedLiteralCommits(graph, plan, budget, phased_dominators);
+    Require(definitions == plan.retained_literal_definitions);
     for (std::size_t i = 0; i < definitions.size(); ++i) {
       budget.Step();
       const auto owner = definitions[i];
@@ -4179,13 +4235,13 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
         plan.joint_selection_uses.empty() && plan.saved_selections.empty() && plan.literal_fields.selections.empty());
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       budget.Step(); const OpId id{static_cast<std::uint32_t>(i)};
-      if ((!plan.logical_objects.empty() && plan.logical_objects[i] && !RetainedArrayAllocation(plan, id)) ||
+      if ((!plan.logical_objects.empty() && plan.logical_objects[i] && !RetainedLiteralAllocation(plan, id)) ||
           (plan.argument_prefixes.Owns(id) &&
               plan.argument_prefixes.InLogicalReference(*plan.argument_prefixes.owners[i])) ||
           plan.operations[i].kind == EvaluationKind::kLogicalValue ||
           (plan.operations[i].kind == EvaluationKind::kInitializer &&
             IsStagedLiteral(plan.literals ? &*plan.literals : nullptr, id) &&
-            !RetainedArrayOwner(plan, id) && !ArrayOwnsStagedField(graph, plan, id)) ||
+            !RetainedLiteralOwner(plan, id) && !ArrayOwnsStagedField(graph, plan, id)) ||
           FieldValue(graph, plan, id) || CrossLogicalInline(graph, plan, id))
         throw EvaluationFailure{EvaluationError::kOwnership,
             EvaluationAt(graph, plan, id, EvaluationObligation::kLogicalCoverage)};
@@ -4595,12 +4651,12 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
       throw EvaluationFailure{EvaluationError::kOwnership, evidence};
     };
     if (!plan.logical_objects.empty() && plan.logical_objects[i]) {
-      require_consumer(RetainedArrayAllocation(plan, id) ||
+      require_consumer(RetainedLiteralAllocation(plan, id) ||
           (objects[i] && consumed[i] && plan.logical_objects[i]->value < graph.ops.size() && consumed[plan.logical_objects[i]->value]));
     }
     if (IsStagedLiteral(plan.literals ? &*plan.literals : nullptr, id) &&
         plan.operations[i].kind == EvaluationKind::kInitializer &&
-        !RetainedArrayOwner(plan, id) && !ArrayOwnsStagedField(graph, plan, id))
+        !RetainedLiteralOwner(plan, id) && !ArrayOwnsStagedField(graph, plan, id))
       require_consumer(consumed[i]);
     if (plan.operations[i].kind == EvaluationKind::kLogicalValue ||
         FieldValue(graph, plan, id) || CrossLogicalInline(graph, plan, id)) require_consumer(consumed[i]);

@@ -401,7 +401,7 @@ struct EvaluationPlan {
   std::vector<std::optional<analysis::OpId>> logical_objects;
   // Own-index definitions materialized together at the last commit. Unlike
   // selection-owned literals, their already evaluated operands stay roots.
-  std::vector<std::optional<analysis::OpId>> retained_array_definitions;
+  std::vector<std::optional<analysis::OpId>> retained_literal_definitions;
   // Replay each published construction arm at its original entry and phi use.
   // Recheck the whole arm after placement, even if it now also looks ordinary.
   std::vector<ConstructionSelection> construction_selections;
@@ -415,20 +415,20 @@ struct EvaluationPlan {
   std::vector<NaNProjection> integer_nans;
   std::optional<ClassSelfOrder> self_order;
 };
-inline std::optional<analysis::OpId> RetainedArrayOwner(
+inline std::optional<analysis::OpId> RetainedLiteralOwner(
     const EvaluationPlan& plan, analysis::OpId id) {
-  return id.value < plan.retained_array_definitions.size() ?
-      plan.retained_array_definitions[id.value] : std::nullopt;
+  return id.value < plan.retained_literal_definitions.size() ?
+      plan.retained_literal_definitions[id.value] : std::nullopt;
 }
-inline std::optional<analysis::OpId> RetainedArrayCommitOwner(
+inline std::optional<analysis::OpId> RetainedLiteralCommitOwner(
     const EvaluationPlan& plan, analysis::OpId id) {
-  const auto owner = RetainedArrayOwner(plan, id);
+  const auto owner = RetainedLiteralOwner(plan, id);
   return owner && owner->value < plan.logical_objects.size() &&
       plan.logical_objects[owner->value] == id ? owner : std::nullopt;
 }
-inline bool RetainedArrayAllocation(const EvaluationPlan& plan, analysis::OpId id) {
+inline bool RetainedLiteralAllocation(const EvaluationPlan& plan, analysis::OpId id) {
   return id.value < plan.logical_objects.size() && plan.logical_objects[id.value] &&
-      RetainedArrayOwner(plan, *plan.logical_objects[id.value]) == id;
+      RetainedLiteralOwner(plan, *plan.logical_objects[id.value]) == id;
 }
 // A selection phi saved by its first test (`($v = a || b)?.c`): the selection
 // stays one expression and the other occurrences read its symbol.

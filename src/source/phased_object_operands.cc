@@ -175,7 +175,7 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
   for (const auto& object : plan.literals->objects) {
     budget.Step();
     const auto allocation = object.allocation.value;
-    if (RetainedArrayAllocation(plan, object.allocation) || ArrayOwnsStagedObject(*plan.literals, object) ||
+    if (RetainedLiteralAllocation(plan, object.allocation) || ArrayOwnsStagedObject(*plan.literals, object) ||
         (mode != ObjectMode::kDiscover && !plan.logical_objects[allocation])) continue;
     if (object.form == LiteralForm::kExpression) {
       // An independently proved expression already projects onto its own
@@ -985,7 +985,7 @@ void VerifyPhasedObjectOperands(const ValueProgram& graph, const EvaluationPlan&
   if (plan.literals) for (const auto& object : plan.literals->objects) {
     budget.Step();
     const auto allocation = object.allocation;
-    if (RetainedArrayAllocation(plan, allocation)) continue;
+    if (RetainedLiteralAllocation(plan, allocation)) continue;
     const bool published = (!plan.logical_objects.empty() && plan.logical_objects[allocation.value]) ||
         ArrayOwnsStagedObject(*plan.literals, object);
     if (!published && object.form != LiteralForm::kStatements) continue;
@@ -1002,7 +1002,7 @@ void VerifyPhasedObjectOperands(const ValueProgram& graph, const EvaluationPlan&
   // Later composition can make an unclaimed literal eligible. Replay only
   // published claims, leaving independently valid statement plans intact.
   const auto published = [&](std::size_t i) {
-    return plan.logical_objects[i] && !RetainedArrayAllocation(plan, {static_cast<std::uint32_t>(i)});
+    return plan.logical_objects[i] && !RetainedLiteralAllocation(plan, {static_cast<std::uint32_t>(i)});
   };
   std::size_t first = 0;
   for (; first < plan.logical_objects.size(); ++first) {
