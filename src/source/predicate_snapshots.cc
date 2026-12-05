@@ -2,6 +2,7 @@
 #include "logical_evaluation.h"
 #include "evaluation_failure.h"
 #include "cell_evaluation.h"
+#include "derived_native_protocol.h"
 #include "class_key_operands.h"
 #include "assignment_values.h"
 #include "call_plan.h"
@@ -15,6 +16,13 @@ namespace abcd::source {
 namespace {
 using namespace analysis;
 void Require(bool value) { if (!value) throw EvaluationError::kOwnership; }
+bool DischargedInitializationGuard(const ValueProgram& graph, const EvaluationPlan& plan, OpId owner) {
+  // A proven initialization check consumes the VM value without reading its
+  // source snapshot. A receiver read that can still throw keeps its placement.
+  return (plan.cells && IsInitializedCellGuard(graph, *plan.cells, owner)) ||
+      (plan.operations[owner.value].kind == EvaluationKind::kReceiverGuard &&
+       InitializedReceiverCheckInput(graph, owner).has_value());
+}
 enum class TestOwner : std::uint8_t { kUnseen, kPending, kOther, kCondition };
 struct Interval {
   std::size_t count = 0, end = 0;
@@ -279,7 +287,7 @@ class SnapshotReads {
       const auto* owner = std::get_if<OpId>(&occurrence.owner);
       if (occurrence.life != ValueLife::kLive || !owner ||
           plan.operations[owner->value].kind == EvaluationKind::kAlias ||
-          (plan.cells && IsInitializedCellGuard(graph, *plan.cells, *owner))) continue;
+          DischargedInitializationGuard(graph, plan, *owner)) continue;
       nodes_[use.value].position = i + 1;
       const auto* value = std::get_if<ValueId>(&occurrence.operand);
       const auto* source = value ? std::get_if<OpResult>(&graph.values[ResolveEvaluationValue(plan, *value).value].origin) : nullptr;
@@ -476,7 +484,7 @@ std::vector<Candidate> Candidates(const ValueProgram& graph,
       if (!candidate.corridor) { evidence.reason = Reason::kCrossBlock; continue; }
     } else if (plan.flow == EvaluationFlow::kPhased) { evidence.reason = Reason::kCrossBlock; continue; }
     if (plan.operations[owner->value].kind == EvaluationKind::kAlias) { evidence.reason = Reason::kAliasOwner; continue; }
-    if (plan.cells && IsInitializedCellGuard(graph, *plan.cells, *owner)) { evidence.reason = Reason::kInitializedGuard; continue; }
+    if (DischargedInitializationGuard(graph, plan, *owner)) { evidence.reason = Reason::kInitializedGuard; continue; }
     const auto placement = BeforeLogicalFusion(graph, plan, source->op.value);
     if ((!retained.empty() && retained[source->op.value]) ||
         placement.kind != EvaluationKind::kRoot || placement.temporary != TemporaryReason::kMultipleUses) {
@@ -546,7 +554,7 @@ std::vector<OpId> UninitializedSnapshots(const ValueProgram& graph,
     const auto* owner = std::get_if<OpId>(&occurrence.owner);
     if (occurrence.life != ValueLife::kLive || !owner ||
         plan.operations[owner->value].kind == EvaluationKind::kAlias ||
-        (plan.cells && IsInitializedCellGuard(graph, *plan.cells, *owner))) continue;
+        DischargedInitializationGuard(graph, plan, *owner)) continue;
     const auto* value = std::get_if<ValueId>(&occurrence.operand);
     const auto* source = value ? std::get_if<OpResult>(&graph.values[ResolveEvaluationValue(plan, *value).value].origin) : nullptr;
     if (source && plan.operations[source->op.value].kind == EvaluationKind::kPredicateSnapshot &&
