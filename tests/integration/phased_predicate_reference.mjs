@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 
-const [engine, compiler] = process.argv.slice(2);
+const [engine, compiler, mode] = process.argv.slice(2);
 function source(variant) {
     const method = variant === 'catchReceiver';
     const start = method ? 'export class Runner { async run(hooks, arg) {'
@@ -399,7 +399,101 @@ async function checkConditionalArgumentPrefix() {
     return scenarios;
 }
 
+async function checkCompletedBeforeLookup() {
+    const shapes = [
+        ['awaitedArgument', 'await api.db().query(value?.uuid)', 'api.parse(result?.content)', false],
+        ['computedAwaitedArgument', 'await api.db()[api.key](value?.uuid)', 'api.parse(result?.content)', false],
+        ['plainAfterAwait', 'await api.db().query(value?.uuid)', 'parser(result?.content)', false],
+        ['lookupBeforeAwait', 'await api.parse((await api.db().query(value?.uuid))?.content)', 'result', true],
+    ];
+    const observe = async (module, present, emptyResult, failure, rejects) => {
+        const events = [];
+        const marker = Symbol('phase failure');
+        const at = (name, result) => {
+            events.push(name);
+            if (events.length === failure) throw marker;
+            return result;
+        };
+        const replaced = () => assert.fail('The Reference was evaluated twice');
+        const row = emptyResult ? null : {get content() {
+            Object.defineProperty(api, 'parse', {value: replaced});
+            return at('content', 'row');
+        }};
+        const receiver = {get query() {
+            return at('query lookup', async function (key) {
+                assert.equal(this, receiver);
+                at('query call');
+                assert.equal(key, present ? 'id' : undefined);
+                await 0;
+                if (rejects) throw marker;
+                return at('query completed', row);
+            });
+        }};
+        const parse = value => at('parse call', value);
+        const api = {
+            db() { assert.equal(this, api); return at('open database', receiver); },
+            get key() { return at('key', 'query'); },
+            get parse() {
+                return at('parse lookup', function (value) { assert.equal(this, api); return parse(value); });
+            },
+            write(_input, value, tone) { assert.equal(this, api); return at('write', [value, tone]); },
+            force: false,
+            chooser: {select(value) { return at('select', value); }},
+            source: {get() { return at('source', {tone: 'warm'}); }},
+            high: {tone: 'high'}, low: {tone: 'low'},
+            handle(error) { assert.equal(error, marker); events.push('catch'); return 'caught'; },
+        };
+        const value = present ? {get uuid() {
+            Object.defineProperty(receiver, 'query', {value: replaced});
+            return at('uuid', 'id');
+        }} : null;
+        const result = await module.make(undefined, parse)(api, value);
+        return {events, result};
+    };
+    let comparisons = 0;
+    for (const [variant, first, second, nested] of shapes) {
+        const code = `export function make(db, parser) {
+            return async function run(api, value) {
+                try {
+                    const result = ${first};
+                    const reported = ${second};
+                    return api.write(String(value), reported,
+                        api.force || api.chooser.select(api.source.get(value)?.tone) !== "warm"
+                            ? api.high.tone : api.low.tone);
+                } catch (error) { return api.handle(error); }
+            };
+        }`;
+        const original = await import('data:text/javascript,' + encodeURIComponent(code));
+        const input = join(compiled, variant + '.js');
+        writeFileSync(input, code);
+        const restored = await recover(variant, 18, 2, input);
+        for (const present of [false, true]) for (const emptyResult of [false, true]) {
+            const {events} = await observe(original, present, emptyResult, 0, false);
+            if (events.includes('parse lookup'))
+                assert.equal(events.indexOf('parse lookup') < events.indexOf('query completed'), nested);
+            for (let failure = 0; failure <= events.length; ++failure) {
+                assert.deepEqual(await observe(restored, present, emptyResult, failure, false),
+                    await observe(original, present, emptyResult, failure, false), variant);
+                ++comparisons;
+            }
+            assert.deepEqual(await observe(restored, present, emptyResult, 0, true),
+                await observe(original, present, emptyResult, 0, true), variant);
+            ++comparisons;
+        }
+    }
+    return comparisons;
+}
+
 try {
+    if (mode === 'completed-before-lookup') {
+        console.log(`${await checkCompletedBeforeLookup()} completed-before-lookup Reference traces`);
+    } else await checkPhasedPredicates();
+} finally {
+    rmSync(compiled, {recursive: true, force: true});
+    rmSync(scratch, {recursive: true, force: true});
+}
+
+async function checkPhasedPredicates() {
     let scenarios = await checkConditionalArgumentPrefix();
     scenarios += await checkNestedOptional();
     scenarios += await checkNestedPredicateReference();
@@ -454,7 +548,4 @@ try {
         }
     }
     console.log(`${scenarios} phased predicate Reference traces`);
-} finally {
-    rmSync(compiled, {recursive: true, force: true});
-    rmSync(scratch, {recursive: true, force: true});
 }
