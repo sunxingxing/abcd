@@ -17,6 +17,15 @@ const cases = {
   fallback: `const dark = source.read() ?? source.fallback(); ${handled(branch)}`,
   explicit: `let dark = source.read(); if (dark === null || dark === undefined) dark = false; ${handled(branch)}`,
   terminal: `${select} ${handled('if (dark) { source.dark(); return; } source.light();')}`,
+  terminalValue: `let value = 1;
+    try { value = source.read(); source.observe(value); return value ?? 1; }
+    catch (e) { source.caught(e); return value; }`,
+  terminalExplicit: `let value = 1;
+    try {
+      value = source.read(); source.observe(value);
+      if (value !== undefined && value !== null) return value;
+      return 1;
+    } catch (e) { source.caught(e); return value; }`,
   conditional: `${select} ${handled(`if (dark) { if (source.flag()) return source.dark(); return source.light(); }
     if (source.flag()) return source.light(); return source.dark();`)}`,
   captured: `${select} ${handled('if (dark) return source.dark(() => dark); return source.light(() => dark);')}`,

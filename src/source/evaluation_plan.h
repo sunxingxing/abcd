@@ -175,8 +175,10 @@ struct PhaseSelectionDomain {
   std::optional<abc::CodeOffset> invocation_end;
 };
 struct PhaseSelectionControl {
+  analysis::WorkBlockId header;
   // A nested arm can terminate at its parent's original join.
   std::optional<analysis::WorkBlockId> join;
+  bool operator==(const PhaseSelectionControl&) const = default;
 };
 // An explicit-call surface may need the saved receiver after the property
 // read. Keep that use in the common evaluation census from the start.
@@ -339,8 +341,10 @@ struct EvaluationPlan {
   // A late selection can retain the original producers of a parallel copy
   // arm. Keep that admission available to independent source replay.
   bool retained_copy_arms = false;
-  // Original phase-block indexed branch owners in checked forward value regions.
-  std::vector<std::optional<PhaseSelectionControl>> phase_selection_controls;
+  // Sorted by original header. A forward value region lists its allowed
+  // branch owners. Other projections list terminal branches that cannot own
+  // a root expression followed by its consumer.
+  std::vector<PhaseSelectionControl> phase_selection_controls;
   std::optional<abc::CodeOffset> invocation_end;
   ReceiverUses receiver_uses = ReceiverUses::kMemberReference;
   std::vector<std::optional<analysis::OpId>> phase_children;

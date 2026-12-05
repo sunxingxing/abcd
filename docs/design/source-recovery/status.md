@@ -17,6 +17,19 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `b16709c4` · 终结分支的分相选值（2026-12-05）
+
+- `3337277/SuspendedDialog.mjs` 从拒绝转为完整，输出 20,447 字节。
+  方法 `3338400/getFontSize` 保留 PC 87 和 96 的判空分支、PC 140
+  的异常日志及 PC 150、152 的返回值位置。源码通过 Node 语法检查。
+  [实包源码及位置证据](../../../artifacts/decompile/main-suspended-dialog-verified/verification.json) ·
+  [通用性审计](shape-restrictions-audit.md#终结分支的分相选值2026-12-05)
+- 两项定向 CTest 通过。发布方法在 Node 中通过 84 组返回值与异常轨迹
+  对照，O0/O2 的空值与显式分支近邻通过 336 组对照。以 `--workers 8`
+  导出的三条实包记录和四个夹具，各五份制品逐字节一致。
+  [定向 CTest](../../../artifacts/decompile/main-suspended-dialog-fixtures/ctest.log) ·
+  [Node 对照](../../../artifacts/decompile/main-suspended-dialog-verified/behavior.json)
+
 ## 仓内动态 ABC `b16709c4` · 迭代器关闭入口的合流值（2026-12-05）
 
 - `1442135/GradeMemberPrivilege.mjs` 从拒绝转为完整，输出 3,339 字节。

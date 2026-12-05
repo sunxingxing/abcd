@@ -474,9 +474,13 @@ class OperandSelections {
     return reference && RetainedBeforeReference(region, *reference, roots_[consumer.value]);
   }
   bool ControlOwns(const SelectionRegion& region) const {
-    if (plan_.phase_selection_placement != PhaseSelectionPlacement::kValueRegions) return true;
-    const auto& control = plan_.phase_selection_controls[region.header.value];
-    return control && (control->join == region.join || (region.parent && !control->join));
+    const auto& controls = plan_.phase_selection_controls;
+    const auto control = std::lower_bound(controls.begin(), controls.end(), region.header,
+        [&](const auto& entry, const auto header) { budget_.Step(); return entry.header < header; });
+    const bool found = control != controls.end() && control->header == region.header;
+    if (plan_.phase_selection_placement == PhaseSelectionPlacement::kValueRegions)
+      return found && (control->join == region.join || (region.parent && !control->join));
+    return region.parent.has_value() || !found;
   }
   bool CrossesInvocation(OpId producer, OpId consumer) const {
     if (!plan_.invocation_end) return false;
@@ -4196,9 +4200,16 @@ static void VerifySelectionPlacement(const ValueProgram& graph, const Evaluation
   }
 }
 void VerifyPhaseSelectionOperands(const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget) {
-  Require(plan.phase_selection_placement != PhaseSelectionPlacement::kStatements || plan.phase_selections.empty());
-  Require(plan.phase_selection_placement == PhaseSelectionPlacement::kValueRegions ?
-      plan.phase_selection_controls.size() == graph.blocks.size() : plan.phase_selection_controls.empty());
+  Require(plan.phase_selection_placement != PhaseSelectionPlacement::kStatements ||
+      (plan.phase_selections.empty() && plan.phase_selection_controls.empty()));
+  std::optional<WorkBlockId> previous;
+  for (const auto& control : plan.phase_selection_controls) {
+    budget.Step();
+    Require(control.header.value < graph.blocks.size() && (!previous || *previous < control.header));
+    Require(!control.join || (plan.phase_selection_placement == PhaseSelectionPlacement::kValueRegions &&
+        control.join->value < graph.blocks.size()));
+    previous = control.header;
+  }
   Require(plan.logical_values.empty() || plan.logical_values.size() == graph.values.size());
   {
     std::vector<ValueId> saved;
