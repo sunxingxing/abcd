@@ -1,5 +1,31 @@
 # 按用户要求进行的恢复条件审计
 
+## 嵌套调用的未捕获异常（2026-12-05）
+
+1. **是否共因。** `1139083/1139487` 的可选属性读取 PC 117 与调用
+   PC 125 都能抛出，且没有本地处理器或异常存储差异。外层 PC 145
+   的严格相等比较自身无异常出口。旧实现只让有本地处理器的调用提供
+   派发见证，导致选择臂的异常检查和非抛比较做了对照。独立异步和
+   生成器夹具在 O0/O2 均复现 `kNotInline` 的作用域拒绝。
+   [派发追踪](../../../artifacts/decompile/main-account-u21-dispatch-probe/before.log) ·
+   [旧版夹具](../../../artifacts/decompile/main-account-u21-release-verify/fixture-base.log)
+2. **还会在哪里发生。** 条件短路、三元选值或生成器恢复都能把调用
+   结果交给一个自身不抛出的比较。近邻实验包含有本地 catch 的同形比较，
+   其 O0/O2 源码逐字节一致。具有外部读取副作用的右操作数在实参
+   与调用成功后才执行。异常快照不同的近邻保留原拒绝。
+   [近邻实验](../../../artifacts/decompile/main-account-u21-dispatch-fixtures) ·
+   [行为夹具](../../../tests/integration/phased_nested_call_scope.mjs)
+3. **什么可以复用。** 不抛出的求值根可以使用已证明的调用引用的
+   原调用作为派发对照，包含没有本地 Catch 的调用。检查仍独立比较
+   每个臂的原异常出口、实际处理器及 Before 快照，已指定的外层派发
+   和分阶段保存继续优先。夹具逐点注入异常，并在属性读取时替换已取得
+   的方法，检查短路、接收者、异常身份及后续属性读取顺序。
+   [行为核对](../../../artifacts/decompile/main-account-u21-release-verify/ctest.log)
+4. **是否统一。** [分相操作数证明](../../../src/source/phase_selection_operands.cc)
+   复用同一个调用引用和既有的 `SameCatch` 校验。已有的本地处理器和
+   未捕获退出都走相同规则，不新增图、依赖索引或求解。
+   [发布验证](../../../artifacts/decompile/main-account-u21-release-verify/verification.json)
+
 ## 单次迭代关闭接管循环跳转（2026-12-05）
 
 1. **是否共因。** `1027359/1030893` 已证明单次迭代关闭，重排把

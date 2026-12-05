@@ -19,6 +19,18 @@ const compared = (expression) => `export async function run(outer, input) {
 const cases = {
   comparison: compared(`return ${compare};`),
   comparisonBranch: compared(`if (${compare}) return input.backup;`),
+  comparisonUncaught: `export async function run(outer, input) {
+    const item = await outer.prepare(input);
+    return !item || item && outer.check(item?.notificationType) === outer.expected;
+  }`,
+  ternaryUncaught: `export async function run(outer, input) {
+    await outer.prepare(input);
+    return input.appId != null ? outer.check(input.raw?.notificationType) === outer.expected : false;
+  }`,
+  generatorUncaught: `export function* run(outer, input) {
+    const item = yield input;
+    return !item || item && outer.check(item?.notificationType) === outer.expected;
+  }`,
   awaited: `export async function run(outer, input) { await outer.prepare(input); ${body(args)} }`,
   captured: `export async function run(outer, input) {
     await outer.prepare(input); ${body(args, '() => [saved, id, input.notificationType]')}
@@ -56,6 +68,16 @@ const moduleKey = 'abcd.phasedNestedCallScope';
 const support = dataUrl(`const {msg, scene} = globalThis[Symbol.for(${JSON.stringify(moduleKey)})]; export {msg, scene};`);
 const imports = 'import {msg, scene} from "./support.js";\n';
 const load = text => import(dataUrl(text.replaceAll('"./support.js"', JSON.stringify(support))));
+const runCase = (name, run) => {
+  if (name !== 'generatorUncaught') return run;
+  return (outer, input) => {
+    const iterator = run(outer, input);
+    assert.deepEqual(iterator.next(), {value: input, done: false});
+    const returned = iterator.next(input);
+    assert.equal(returned.done, true);
+    return returned.value;
+  };
+};
 let current;
 const msg = {get id() { return current.property(this); }};
 const scene = {get ids() { return current.ids; }};
@@ -97,6 +119,7 @@ async function observe(run, values, fault, replace) {
       }
       return step('notificationType', key);
     },
+    get raw() { return step('raw', enabled ? input : undefined); },
     get enabled() { return step('enabled', enabled); },
     get gate() { return step('gate', gate); },
     get backup() { return step('backup', 'backup'); },
@@ -104,6 +127,7 @@ async function observe(run, values, fault, replace) {
   const outer = {
     get map() { return step('read map', map); },
     get check() { return step('read check', check); },
+    get expected() { return step('read expected', -1); },
     get other() { return step('read other', {get: value => step('other get', value)}); },
     get prepare() {
       return step('read prepare', function(value) {
@@ -155,7 +179,7 @@ try {
     const source = imports + bodyText;
     const input = join(scratch, `${name}.js`);
     writeFileSync(input, source);
-    const original = (await load(source)).run;
+    const original = runCase(name, (await load(source)).run);
     const configs = name in refusals ? [[18, 2]] : [[12, 0], [12, 2], [18, 0], [18, 2]];
     for (const [api, level] of configs) {
       const label = `${name}-api${api}-O${level}`;
@@ -171,7 +195,7 @@ try {
         continue;
       }
       assert.equal(record.source_complete, true, `${label}: ${JSON.stringify(record.source_failure)}`);
-      const recovered = (await load(readFileSync(join(out, record.source), 'utf8'))).run;
+      const recovered = runCase(name, (await load(readFileSync(join(out, record.source), 'utf8'))).run);
       for (const values of inputs) for (const replace of [false, true]) {
         const expected = await observe(original, values, undefined, replace);
         for (const fault of [undefined, ...new Set(expected.trace.filter(site => typeof site === 'string'))]) {

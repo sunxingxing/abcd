@@ -1398,11 +1398,12 @@ class OperandSelections {
     if (!reference && corridors_.NeedsLocalStage(consumer)) return {};
     auto dispatch = prefix_dispatch.value_or(execution);
     if (reference) {
-      // The eager root owns execution. A checked nested Reference can supply
-      // its local catch state when the eager root has no exception exit.
+      // A nonthrowing eager root has no exception exit. The checked nested
+      // Reference supplies its invocation's dispatch, including propagation
+      // out of the function. ArmScope still checks each original throw.
       if (reference->separate_stages) dispatch = reference->reference.callee;
       else if (!prefix_dispatch && !EvaluationMayThrow(graph_, plan_, execution) &&
-               corridors_.HasLocalHandler(reference->reference.call))
+               EvaluationMayThrow(graph_, plan_, reference->reference.call))
         dispatch = reference->reference.call;
     }
     std::size_t prefix_count = 0;
