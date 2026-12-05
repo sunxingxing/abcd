@@ -17,6 +17,25 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `951674b3` · 嵌套调用的选区前缀归属（2026-12-05）
+
+- `3998518/TitleBar.mjs` 完整输出 184,911 字节，原文通过 `node --check`。
+  方法 `4001151` 的 PC 1018 成员调用位于 PC 1120 调用的条件实参内。选区
+  前缀索引将其内部 PC 882 的短路分支记给外层调用，导致 PC 1018 的独立
+  回放找不到完整参数。现在外层仍核对内层调用在外层实参中的位置，内层调用
+  使用自己所拥有的所有前缀。PC 882 和 1018 均保留原指令位置，记录级方法
+  映射仍标为 `partial_methods`。
+  [旧版前缀归属](../../../artifacts/decompile/main-title-bar-prefix-index-facts/trace.log) ·
+  [完整输出](../../../artifacts/decompile/main-title-bar-final/record/manifest.json)
+- 三种 O2 夹具共通过 165 组行为对照，覆盖两层接收者、两个调用的先读后换、
+  短路、构造、副作用和抛出。五个近邻各以 O0/O2 编译，与上一条实包一起共
+  126 份制品逐字节一致，导出均用 `--workers 8`。O0 嵌套同形已通过本次
+  逻辑归属检查，仍拒绝外层调用引用。
+  [定向用例](../../../tests/integration/nested_reference_prefix_ownership.mjs) ·
+  [原版用例](../../../artifacts/decompile/main-title-bar-final/baseline-test.log) ·
+  [CTest](../../../artifacts/decompile/main-title-bar-final/candidate-test.log) ·
+  [制品和位置](../../../artifacts/decompile/main-title-bar-final/verification.json)
+
 ## 仓内动态 ABC `951674b3` · 条件实参臂内的短路保留边（2026-12-05）
 
 - `1489655/WatchDownloadCard.ets` 完整输出 200,594 字节。方法 `1495342`

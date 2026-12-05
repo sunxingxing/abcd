@@ -12937,3 +12937,22 @@ TDZ 行为或 marker 在下一次浅帧异常前已经复位。真实样例及
 [旧版首个拒绝](../../../artifacts/decompile/main-watch-download-card-arm-trace/trace.log) ·
 [完整臂试验](../../../artifacts/decompile/main-watch-download-card-keep-trial/trace.log) ·
 [定向行为](../../../tests/integration/conditional_argument_keep_edges.mjs)
+
+## 嵌套成员调用内选区前缀的归属（2026-12-05）
+
+1. `TitleBar.mjs` 在 PC 1018 调用内层成员，PC 1120 调用外层成员。完成
+   引用时已有内层选区的区间，前缀索引却将嵌套短路归给外层调用。PC 1018
+   的候选缺少局部前缀，独立重放无法恢复完整实参。独立 O0/O2
+   编译的嵌套字面量复现同一拒绝。
+2. 测试组合成员调用嵌套、资源对象、数组选择、短路与可选读取。无结果的
+   控制臂不会触发内层调用。测试在读完成员后替换方法，并逐项注入 getter、
+   构造、值转换和调用异常。外层 O0 调用仍有自己的引用义务。
+3. 已有区间索引能在原始包含关系内找到内层引用时，后代前缀继承最近的引用
+   区间。包含关系仍记录该内层前缀是外层调用的一次观察。独立验证重放同一
+   区间组合，继续核对消费、顺序、接收者和唯一事件归属。
+4. `ReferencePrefixIndex` 复用已有包含顺序和引用区间索引，把原来的继承列
+   并入现有 `routed` 查询。没有额外遍历图、构建图或求解。
+
+[原版归属](../../../artifacts/decompile/main-title-bar-prefix-index-facts/trace.log) ·
+[定向行为](../../../tests/integration/nested_reference_prefix_ownership.mjs) ·
+[位置与制品](../../../artifacts/decompile/main-title-bar-final/verification.json)
