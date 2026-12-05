@@ -57,6 +57,17 @@ struct DeferredArgumentReferences {
 };
 enum class CompositionCoverage : std::uint8_t { kNone, kRoot, kDeferred };
 struct NativeLiteralField { OpId allocation, last; };
+// Both regular and checked compositions can consume the same independently
+// verified update as one operand. Cover its internal events only after the
+// owning composition has been verified.
+void MaskMemberUpdates(const EvaluationPlan& plan, std::span<std::uint8_t> mask,
+    TreeCheckBudget& budget) {
+  const auto& owners = MemberUpdates(plan).owned;
+  for (std::size_t i = 0; i < owners.size(); ++i) {
+    budget.Step();
+    if (owners[i] && mask[owners[i]->value]) mask[i] = 1;
+  }
+}
 void MarkCellPostfixMembers(const ValueProgram& graph, const EvaluationPlan& plan, OpId carrier,
     std::span<std::uint8_t> coverage, TreeCheckBudget& budget, bool allow_overlap = false) {
   const auto cell = AbsorbedCellPostfix(graph, plan, carrier);
@@ -748,7 +759,6 @@ class Composition {
     // Only forests reached from independently verified composition roots may
     // replace interval equations. Include their full original event membership,
     // especially implicit definition-base uses, not just the allocation token.
-    for(std::size_t i=0;i<MemberUpdates(plan_).owned.size();++i){budget_.Step();if(MemberUpdates(plan_).owned[i]&&mask[MemberUpdates(plan_).owned[i]->value])mask[i]=1;}
     std::vector<OpId> inline_roots;
     for (std::size_t i = 0; i < literal_members_.size(); ++i) {
       budget_.Step();
@@ -1057,6 +1067,14 @@ class Composition {
     if (producer.value >= plan_.phase_references.size() || !plan_.phase_references[producer.value]) return false;
     if (plan_.phase_references[producer.value] != input) return true;
     if (replay_references_ || snapshot_reads_) return false;
+    if (transitive_ && input) {
+      const auto& occurrence = graph_.uses[input->value];
+      const auto* consumer = std::get_if<OpId>(&occurrence.owner);
+      // An eager consumer such as a constructor can own a selection's
+      // trailing arguments. Recheck their order at their sealed occurrence.
+      if (consumer && occurrence.role == OperandRole::kArgument &&
+          !std::holds_alternative<ValueInvoke>(graph_.ops[consumer->value].operation)) return false;
+    }
     // An argument selection may seal a literal after the composition has
     // proved its private interval. Replaying the atomic literal at that
     // same use preserves one evaluation and its original event boundaries.
@@ -1513,6 +1531,7 @@ std::vector<std::uint8_t> VerifyResultSavedExpressions(const ValueProgram& graph
   for (const auto& operand : proposal.operands) { budget.Step(); Require(covered[operand.producer.value]); }
   // The saved-call replay can consume the same complete literal interval as
   // regular composition. Keep its separately verified members in the mask.
+  MaskMemberUpdates(plan, covered, budget);
   proof.MaskLiteralMembers(covered);
   proof.Account(); return covered;
 }
@@ -1998,6 +2017,7 @@ std::vector<std::uint8_t> VerifyPhaseCompositions(const ValueProgram& graph, con
     }
   }
   proof.VerifyArraySpans();
+  if (!plan.phase_compositions.empty()) MaskMemberUpdates(plan, mask, budget);
   proof.MaskLiteralMembers(mask);
   verify_earlier_arguments([&](OpId root) { proof.VerifyEarlierArgument(root, prefix_ends); });
   proof.Account();
@@ -2011,6 +2031,8 @@ std::vector<std::uint8_t> VerifyPhaseCompositions(const ValueProgram& graph, con
         });
     Composition checked(graph, plan, budget, true, true, nullptr, false, checked_staged_arguments);
     replay = plan.phase_reference_replays.begin();
+    const auto& member_owners = MemberUpdates(plan).owned;
+    bool covers_update = false;
     for (std::size_t i = 0; i < plan.checked_compositions.size(); ++i) {
       budget.Step(); const auto root = plan.checked_compositions[i];
       Require(root.value < graph.ops.size() && (!i || plan.checked_compositions[i - 1] < root));
@@ -2030,6 +2052,7 @@ std::vector<std::uint8_t> VerifyPhaseCompositions(const ValueProgram& graph, con
             (covered(node) || (enclosing && mask[enclosing->value]))));
         mask[node.value] = 1;
         MarkCellPostfixMembers(graph, plan, node, mask, budget, overlap);
+        covers_update |= node.value < member_owners.size() && member_owners[node.value] == node;
         if (GuardedInput(plan, node)) {
           const auto guard = *GuardedPeer(plan, node);
           Require(!mask[guard.value] || covered(guard) ||
@@ -2038,6 +2061,7 @@ std::vector<std::uint8_t> VerifyPhaseCompositions(const ValueProgram& graph, con
         }
       }
     }
+    if (covers_update) MaskMemberUpdates(plan, mask, budget);
     checked.Account();
   }
   for (const auto& selected : plan.phase_selections) {

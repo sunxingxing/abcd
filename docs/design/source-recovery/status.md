@@ -17,6 +17,31 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `951674b3` · 构造实参的读取与 TDZ 守卫（2026-12-05）
+
+- `4128188/SelectContentHandler.mjs` 完整输出 12,172 字节，原文通过
+  `node --check`。方法 `4128585` 的两个成员调用都先写回计数器，再构造
+  实参。构造内部的选择先于后续的捕获读取。旧实现只能把这类后续实参
+  交回普通调用，未能把 PC 196 的读取交回 PC 226 的构造。PC 200 的
+  捕获读取还需要等 PC 204 的 TDZ 守卫执行后，才能交回它的原消费点。
+  [原始拒绝](../../../artifacts/decompile/main-select-content-handler-current/record/manifest.json) ·
+  [构造参数跟踪](../../../artifacts/decompile/main-select-content-refusal-detail/trace.log) ·
+  [完整输出](../../../artifacts/decompile/main-select-content-final-r2/record/manifest.json)
+- 选择与普通实参共用已有的使用点和顺序证明。合成重放使用同一个守卫配对、
+  选择区间和成员更新证书，仍独立检查原顺序、异常状态和调用引用。两条分支的
+  更新、守卫、构造与调用映射到源码第 79 和 76 行，记录级映射仍为
+  `partial_methods`。
+  [通用性审计](shape-restrictions-audit.md#构造实参中的选择捕获守卫与较早成员更新2026-12-05) ·
+  [位置与制品](../../../artifacts/decompile/main-select-content-final-r2/verification.json)
+- 三种 O0/O2 夹具共通过 432 组行为对照，另有 6 处移除 TDZ 的变异反例。
+  4 项定向 CTest 通过。`--workers 8` 定向导出中，上一条
+  `TitleBar.mjs` 的源码及位置等 5 份制品与基线逐字节一致，本条的新旧
+  声明和元数据也逐字节一致。批量回归仍暂停。带局部 catch 的闭包中，
+  另一种短路实参形态仍有独立拒绝，见通用性审计。
+  [夹具](../../../tests/integration/selected_constructor_suffix.mjs) ·
+  [旧版复现](../../../artifacts/decompile/main-select-content-final-r2/baseline-test.log) ·
+  [CTest](../../../artifacts/decompile/main-select-content-final-r2/ctest.log)
+
 ## 仓内动态 ABC `951674b3` · 嵌套调用的选区前缀归属（2026-12-05）
 
 - `3998518/TitleBar.mjs` 完整输出 184,911 字节，原文通过 `node --check`。

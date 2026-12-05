@@ -1230,8 +1230,21 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         witness.Reset(); witness.Obligation(EvaluationObligation::kProjection);
         ComposePhaseExpressions(graph, plan, selection_budget);
         witness.Reset(); witness.Obligation(EvaluationObligation::kProjection);
+        // A guarded suffix of an eager argument needs the checked composer
+        // to replay the whole call, including the original earlier mutation.
+        const bool checked_suffix = !plan.phase_references.empty() &&
+            std::any_of(plan.guarded_reads.begin(), plan.guarded_reads.end(), [&](const auto& pair) {
+              selection_budget.Step();
+              const auto use = plan.phase_references[pair.read.value];
+              if (!use) return false;
+              const auto& occurrence = graph.uses[use->value];
+              const auto* owner = std::get_if<analysis::OpId>(&occurrence.owner);
+              return owner && occurrence.role == analysis::OperandRole::kArgument &&
+                  !std::holds_alternative<analysis::ValueInvoke>(graph.ops[owner->value].operation);
+            });
+        if (checked_suffix) BuildMemberUpdates(graph, plan, selection_budget);
         ComposeCheckedCalls(graph, plan, selection_budget);
-        BuildMemberUpdates(graph, plan, selection_budget);
+        if (!checked_suffix) BuildMemberUpdates(graph, plan, selection_budget);
         if (!MemberUpdates(plan).updates.empty()) ComposePhaseExpressions(graph, plan, selection_budget);
         const bool unplaced_fields = BuildLiteralFieldForests(graph, plan, selection_budget);
         const auto compose_fields = [&] {
