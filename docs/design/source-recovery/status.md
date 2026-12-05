@@ -17,6 +17,55 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d0de4fe4` · 短路条件中的成员调用实参（2026-12-06）
+
+- `8154487/PhotoDetailPage.ets` 的方法 `8155995` 越过 PC 362 的
+  成员引用检查。较早的短路条件继续到一次调用，其成员查找在 PC 238，
+  可选实参在 PC 278 分支，调用在 PC 301。条件发现沿用原调用的成员
+  引用关系，实参验证仍核对原始顺序、异常派发及内外选区依赖。
+  [旧版选区追踪](../../../artifacts/decompile/main-photo-detail-condition-discovery/trace.log)
+- SDK O2 的同步与异步夹具由相同引用拒绝转完整。定向测试共核对
+  2,093 组行为，包含短路跳过、空值、两种成员引用取得后被改写和
+  各效果抛错。O0 的组合近邻仍拒绝。去掉短路或可选链的四组对照共
+  48 份制品和 `DetailsPage` 的六份制品在八 worker 导出中逐字节一致。
+  [旧版夹具拒绝](../../../artifacts/decompile/main-photo-detail-predicate-reference-baseline/harness.log) ·
+  [定向测试](../../../artifacts/decompile/main-photo-detail-predicate-reference-tests/ctest.log) ·
+  [通用性审计](shape-restrictions-audit.md#短路条件中的成员调用实参2026-12-06)
+- 该记录仍拒绝。当前首个失败为普通路线方法 `8156082` PC 322。
+  其参数含嵌套对象字面量，选区和六个成员定义已验证，三个对象中
+  有一个缺少消费对应。该事实与上面的分相条件不同。
+  [候选清单](../../../artifacts/decompile/main-photo-detail-predicate-reference-verified/record/manifest.json) ·
+  [普通路线区间](../../../artifacts/decompile/main-photo-detail-normal-reference-domain/trace.log)
+
+## 仓内动态 ABC `d0de4fe4` · 多个异常合流的帧选择（2026-12-06）
+
+- `6753416/RecentActivityListController.mjs` 的方法 `6755845` 仍部分
+  输出。PC 92279 的 117 条原始异常来边携带六种帧 SSA 值。逐一指定
+  其中一种作为代表仍会在 PC 84214 或 PC 92394 拒绝。PC 92923 的写入
+  在原始 SSA 上选择同一局部分配，PC 98017 的读取可选择三个不同的入口
+  相对深度。后者仍需按实际路径证明，不可用整个方法一个代表帧解释。
+  [原始观察](../../../artifacts/decompile/main-journal-recent-activity-cell-alternatives/trace.log) ·
+  [单条清单](../../../artifacts/decompile/main-journal-recent-activity-6753416-first/record/manifest.json)
+- 普通关闭求解在 PC 9210 的词法读处仍把后续代码当关闭的一部分。
+  诊断构建沿用完整端口求解后识别出六条来边，移除这些来边的代表绑定仍
+  在 PC 92279 合流。该实验未改变默认路线。下一步需同时关联多个合流
+  点的帧选择，以及关闭前后的读、写和再入。
+  [代表帧对照](../../../artifacts/decompile/main-journal-recent-activity-frame-projection/trace.log) ·
+  [关闭端口诊断](../../../artifacts/decompile/main-journal-recent-activity-all-close-ports/trace.log)
+- `6920214/LLMClient.mjs` 的方法 `6921037` 仍部分输出。PC 27822
+  有七种原始帧 SSA 值，已验证的关闭来边共 16 条。逐一保留一种仍在
+  PC 18118 或 PC 27912 合流拒绝。需用同一套跨处理器的选择证明，
+  后续按每个真实观察点核对，保留这两条记录的独立证据。
+  [代表帧对照](../../../artifacts/decompile/main-journal-llm-client-frame-projection/trace.log) ·
+  [单条清单](../../../artifacts/decompile/main-journal-llm-client-6920214-first/record/manifest.json)
+- 退出旧清单中的已完成项。定向导出的
+  [ActivityItem](../../../artifacts/decompile/main-journal-activity-item-6730314-first/record/manifest.json)、
+  [GestureHandler](../../../artifacts/decompile/main-gesture-handler-7679976-first/record/manifest.json)、
+  [LongPressGestureHandler](../../../artifacts/decompile/main-gesture-long-press-7690400-first/record/manifest.json)、
+  [PinchGestureHandler](../../../artifacts/decompile/main-gesture-pinch-7693241-first/record/manifest.json)
+  和 [DocumentPickerUtils](../../../artifacts/decompile/main-voice-document-picker-8068161-first/record/manifest.json)
+  均完整，`ActivityItem` 在 `aec8ce25e` 前后的六份制品逐字节一致。
+
 ## 仓内动态 ABC `d0de4fe4` · 转抛时的迭代器关闭状态（2026-12-06）
 
 - `6719920/ActivityListController.mjs` 的方法 `6721264` 越过关闭

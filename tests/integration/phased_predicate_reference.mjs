@@ -219,6 +219,99 @@ async function checkNestedOptional() {
     return scenarios;
 }
 
+async function observeNestedPredicate(module, options, failure) {
+    const events = [];
+    const marker = {};
+    const track = event => {
+        events.push(event);
+        if (events.length === failure) throw marker;
+    };
+    const stable = {};
+    const replacement = () => { throw new Error('Reevaluated member Reference'); };
+    const output = {get write() {
+        track('outer lookup');
+        return function(...args) {
+            assert.equal(this, output);
+            assert.equal(args[1], stable);
+            track('outer call');
+            return [args[0], args[2]];
+        };
+    }};
+    const chooser = {get select() {
+        track('inner lookup');
+        return function(value) {
+            assert.equal(this, chooser);
+            track('inner call');
+            return value;
+        };
+    }};
+    const source = {get(state) {
+        assert.equal(this, source);
+        assert.equal(state, input);
+        track('read optional base');
+        Object.defineProperty(output, 'write', {value: replacement});
+        Object.defineProperty(chooser, 'select', {value: replacement});
+        if (options.absent) return null;
+        return {get tone() { track('read optional field'); return options.tone; }};
+    }};
+    const input = {
+        get force() { track('short-circuit input'); return options.force; },
+        get chooser() { track('read inner receiver'); return chooser; },
+        get source() { track('read optional receiver'); return source; },
+        toString() { track('convert earlier argument'); return 'input'; },
+    };
+    const colours = {};
+    for (const key of ['high', 'low']) {
+        Object.defineProperty(colours, key, {get() {
+            track('select ' + key);
+            return {get tone() { track('read ' + key); return key; }};
+        }});
+    }
+    const result = await module.make(input)(output, () => {
+        track('load');
+        return stable;
+    }, colours, error => {
+        assert.equal(error, marker);
+        events.push('catch');
+        return 'handled';
+    });
+    return {events, result};
+}
+
+async function checkNestedPredicateReference() {
+    let scenarios = 0;
+    for (const async of [false, true]) {
+        const variant = async ? 'awaitedNestedPredicate' : 'nestedPredicate';
+        const code = `export function make(state) {
+            return ${async ? 'async ' : ''}function run(output, load, colours, errors) {
+                try {
+                    const value = ${async ? 'await ' : ''}load();
+                    return output.write(String(state), value,
+                        state.force || state.chooser.select(state.source.get(state)?.tone) !== "warm"
+                            ? colours.high.tone : colours.low.tone);
+                } catch (error) { return errors(error); }
+            };
+        }`;
+        const original = await import('data:text/javascript,' + encodeURIComponent(code));
+        const input = join(compiled, variant + '.js');
+        writeFileSync(input, code);
+        const restored = await recover(variant, 18, 2, input);
+        for (const force of [false, true]) for (const absent of [false, true]) for (const tone of ['warm', 'cold']) {
+            const options = {force, absent, tone};
+            const normal = await observeNestedPredicate(original, options, 0);
+            assert.ok(normal.events.indexOf('outer lookup') < normal.events.indexOf('convert earlier argument'));
+            assert.equal(normal.events.includes('inner lookup'), !force);
+            assert.equal(normal.events.includes('read optional field'), !force && !absent);
+            for (let failure = 0; failure <= normal.events.length; ++failure) {
+                assert.deepEqual(await observeNestedPredicate(restored, options, failure),
+                    await observeNestedPredicate(original, options, failure));
+                ++scenarios;
+            }
+        }
+    }
+    return scenarios;
+}
+
 function observeConditionalArgument(run, flag, argument, key, failure) {
     const events = [];
     const marker = new Error('conditional argument failed');
@@ -309,6 +402,7 @@ async function checkConditionalArgumentPrefix() {
 try {
     let scenarios = await checkConditionalArgumentPrefix();
     scenarios += await checkNestedOptional();
+    scenarios += await checkNestedPredicateReference();
     for (const variant of ['catchLocal', 'catchReceiver', 'ignoreCatchState']) {
         const code = source(variant);
         const original = await import('data:text/javascript,' + encodeURIComponent(code));
