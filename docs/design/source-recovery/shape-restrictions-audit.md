@@ -1,5 +1,31 @@
 # 按用户要求进行的恢复条件审计
 
+## 可选链中的连续成员调用（2026-12-05）
+
+1. **是否共因。** `984440/984622` 的 `split` 结果随后被用作
+   `join` 的属性基值和 VM 接收者。共同选值分析已识别这些操作属于
+   同一个成员 Reference，但只为 Phi 值跟踪这条边。原始选值脱离
+   `Span.create` 的实参区间，提前读取的 `Span.create` 在 PC 126
+   因此缺少完整的调用证明。O0/O2 双调用复现同一拒绝；单调用能保留
+   选值归属，去掉左侧选值后也能输出。
+   [实包区间追踪](../../../artifacts/decompile/main-textarea-builder-trace/real.log) ·
+   [双调用](../../../artifacts/decompile/main-textarea-joint-trace/full.log) ·
+   [单调用](../../../artifacts/decompile/main-textarea-joint-trace/single-call.log)
+2. **还会在哪里发生。** 链式调用的任意中间值都可能同时供下一次
+   属性查询和 receiver 使用。夹具覆盖命名和计算属性、短路和显式保存，
+   并在先前读值会替换被调函数时验证原来的求值顺序。旧的独立调用和
+   复合实参证明由相同定向套件复核。
+3. **什么可以复用。** 基值必须属于真实被调属性的首个输入，receiver
+   必须与之同一。已有普遍读取、重复接收者及保留边的条件继续限制候选。
+   提前求实参会改用被替换的函数，额外添加可选守卫会吞掉中间结果为空
+   引起的 TypeError。行为对照分别验证了这两个反例。
+   [夹具及反例](../../../tests/integration/logical_reference_ownership.mjs)
+4. **是否统一。** [共同选值证明](../../../src/source/joint_selection_use.cc)
+   为 Phi 和操作结果复用同一个成员 Reference 判定和原有用点关系。
+   已有的区间校验继续独立证明原始调用、receiver、顺序及效果。这项
+   修复没有新建图、索引或重试。
+   [实包位置及既有记录对照](../../../artifacts/decompile/main-textarea-builder-verified/verification.json)
+
 ## 展开实参中的导入调用（2026-12-05）
 
 1. **是否共因。** `640589/643346` 的 PC 63、133 各读取一次导入

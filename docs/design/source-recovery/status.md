@@ -17,6 +17,22 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `b58b037a` · 可选链中的连续成员调用（2026-12-05）
+
+- `984440/TextAreaBuilder.mjs` 从拒绝转为完整，输出 40,211 字节。
+  `984622` 在 PC 126 恢复 `Span.create` 的原始实参，包括 PC 41 的
+  回退选值、PC 87 的 `split`、PC 106 的 `join` 和 PC 117 的空文本
+  回退。源码通过 Node 语法检查，调用和读值保留各自的源码位置。
+  [实包位置和字节对照](../../../artifacts/decompile/main-textarea-builder-verified/verification.json) ·
+  [通用性审计](shape-restrictions-audit.md#可选链中的连续成员调用2026-12-05)
+- Release 构建和三项定向 CTest 通过。新增 O0/O2 夹具完成 2,160 组
+  行为对照，覆盖命名和计算成员、空接收者、方法抛错以及已有保存值被
+  外部访问。与 `4082deb3e` 的 8 worker 对照中，
+  `SearchState.mjs`、`ContactService.mjs`、`CeliaConverse.mjs`
+  各五份制品逐字节一致。
+  [定向测试](../../../artifacts/decompile/main-textarea-builder-tests/targeted-ctest.log) ·
+  [行为对照](../../../artifacts/decompile/main-textarea-builder-tests/behavior.log)
+
 ## 仓内动态 ABC `b58b037a` · AppHistoryDataUtil 的异常帧缺口（2026-12-05）
 
 - `706882/AppHistoryDataUtil.mjs` 保留部分源码，`707235/queryFusionSearch`
