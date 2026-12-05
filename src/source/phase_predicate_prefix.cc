@@ -293,6 +293,7 @@ static PhasePredicatePrefixes IndexPhasePredicate(const analysis::ValueProgram& 
         const auto* value = std::get_if<ValueId>(&operand);
         return value ? std::get_if<OpResult>(&graph.values[value->value].origin) : nullptr;
       };
+      const auto* dominators = admitted_dominators ? admitted_dominators : PhasedAvailabilityScope::Dominators(graph);
       for (std::size_t i = 0; i < graph.uses.size(); ++i) {
         budget.Step(); const auto& use = graph.uses[i];
         if (use.life != ValueLife::kLive || IsIdentityPhiInput(plan, use) ||
@@ -332,13 +333,26 @@ static PhasePredicatePrefixes IndexPhasePredicate(const analysis::ValueProgram& 
           // When the call is already an arm of its own selection, a containing
           // selection can supply the eager argument. The original lookup still
           // belongs to the inner guard's prefix, not the enclosing predicate.
-          const bool selected_arm = call && arguments && !enclosures.empty() &&
+          const bool selected_arm = call && !enclosures.empty() &&
               enclosures[roots[owner->value].value] == target;
-          const bool guarded = call && (demands[target->value] == Demand::kArgument || selected_arm) &&
+          const bool guarded = call && (demands[target->value] == Demand::kArgument || (arguments && selected_arm)) &&
               call->receiver == InvokeReceiver::kExplicit &&
               *target == PhasePredicateExecutionRoot(graph, plan, roots, result->op) &&
               PhasedGuardedCallee(graph, plan, result->op, *owner);
-          if (!call || (call->receiver == InvokeReceiver::kExplicit && !guarded)) foreign[source.value] = 1;
+          if (!call) foreign[source.value] = 1;
+          else if (call->receiver == InvokeReceiver::kExplicit && !guarded) {
+            const auto& branch = graph.ops[target->value];
+            const auto& read = graph.ops[result->op.value];
+            // Carry the arm's ownership through its exact member lookup to
+            // earlier dependencies. The lookup itself stays after the test;
+            // the availability check below keeps it out of the prefix.
+            const bool inside_arm = selected_arm && dominators &&
+                std::holds_alternative<ValueBranch>(branch.operation) &&
+                MemberProperty(graph, plan, *owner) == result->op &&
+                dominators->Dominates(BlockId{branch.block.value}, BlockId{read.block.value}) &&
+                !ValueAvailableAt(graph, *dominators, *read.result, branch.block, branch.order);
+            if (!inside_arm) foreign[source.value] = 1;
+          }
         }
         // A projected consumer may differ from the encoded use owner. Link
         // the original occurrence here and read its defining root from the
@@ -429,7 +443,6 @@ static PhasePredicatePrefixes IndexPhasePredicate(const analysis::ValueProgram& 
         if (region.copy_arms && !region.complete_phi) demands[region.branch.value] = Demand::kOrdered;
       }
       bool has_argument_arms = false;
-      const auto* dominators = admitted_dominators ? admitted_dominators : PhasedAvailabilityScope::Dominators(graph);
       for (std::size_t i = 0; i < graph.ops.size(); ++i) {
         if (arguments && !enclosures.empty() && enclosures[i]) {
           const auto candidate = *enclosures[i];
