@@ -473,9 +473,8 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
       selection_dependencies = SelectionDependencies(graph, evaluation, references(), result, budget);
     return ((*selection_dependencies)[value.value] & demand) != 0;
   };
-  // An arm can forward an original available binding. Resolve verified
-  // copy aliases once; preserve the first phi/catch materialization and
-  // all authoritative exception edges instead of replaying its producer.
+  // An arm can forward an original available binding or immediate. Resolve
+  // verified copy aliases once and keep the exact phi and exception edges.
   const auto forwarded = [&](std::optional<WorkBlockId> tail, EdgeId edge,
                              bool pure = true) -> std::optional<Arm> {
     if (!inputs[edge.value]) return {};
@@ -484,7 +483,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     const auto resolved = ResolveEvaluationOperand(evaluation, use.operand);
     const auto* retained = std::get_if<ValueId>(&resolved);
     if (!merged || !retained) return {};
-    if (HasRetainedEvaluationValue(graph, evaluation, *retained))
+    if (HasForwardableSelectionValue(graph, evaluation, *retained))
       return Arm{tail, edge, SelectionSnapshot{*retained}, *merged, {}, 1, pure};
     if (const auto* result = std::get_if<OpResult>(&graph.values[retained->value].origin)) {
       const auto& carrier = graph.ops[result->op.value];

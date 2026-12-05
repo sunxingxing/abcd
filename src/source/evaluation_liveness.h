@@ -26,6 +26,10 @@ enum class EvaluationStorageLifetime : std::uint8_t { kInvocation, kHandler, kIt
     const EvaluationPlan&, analysis::OpId);
 [[nodiscard]] std::optional<analysis::ValueOperand> RepeatedEvaluationOperand(
     const analysis::ValueProgram&, const EvaluationPlan&, const analysis::ValueOperand&);
+// An original phi edge can forward retained storage or a verified repeatable
+// immediate. The selection still owns that exact input and its control edge.
+[[nodiscard]] bool HasForwardableSelectionValue(const analysis::ValueProgram&,
+    const EvaluationPlan&, analysis::ValueId);
 // A verified array construction checks this cursor internally; it is absent
 // from the native array expression's source operands.
 [[nodiscard]] bool IsArrayCursorInput(const analysis::ValueProgram&,

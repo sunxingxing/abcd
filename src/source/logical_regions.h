@@ -24,6 +24,8 @@ std::optional<analysis::WorkBlockId> SelectionDecisionJoin(
 // and preserve the order of every surrounding call/reference before emission.
 struct SelectionChild { analysis::OpId branch; };
 // A dominating entry/private snapshot, read again without replaying its producer.
+// Forwarded from the original incoming edge, without owning the producer.
+// Source can read a retained binding or spell an independently proved immediate.
 struct SelectionSnapshot { analysis::ValueId value; };
 // The original phi occurrence observes the RHS after its proved assignment.
 // No synthetic SSA value: the assignment certificate retains the exact use.

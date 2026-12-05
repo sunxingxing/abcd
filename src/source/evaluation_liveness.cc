@@ -161,6 +161,12 @@ std::optional<analysis::ValueOperand> RepeatedEvaluationOperand(const analysis::
   return RepeatedLiteralOperand(graph, plan.literals ? &*plan.literals : nullptr, operand);
 }
 
+bool HasForwardableSelectionValue(const analysis::ValueProgram& graph,
+    const EvaluationPlan& plan, analysis::ValueId value) {
+  return HasRetainedEvaluationValue(graph, plan, value) ||
+      RepeatedEvaluationOperand(graph, plan, value).has_value();
+}
+
 bool CanElideEvaluation(const analysis::ValueProgram& graph,
     const EvaluationPlan& plan, analysis::OpId id) {
   using namespace analysis;

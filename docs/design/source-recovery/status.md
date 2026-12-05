@@ -17,6 +17,20 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `a6fe0394` · 选择边转发重复标量（2026-12-05）
+
+- `1088464/CeliaCallUtils.mjs` 完整输出 9,394 字节，通过 `node --check`。
+  方法 `1088922` 在 PC 79 定义的整数 1 由数组元素和原合流边共同读取。
+  字面量恢复证明可在读取处直接写该值。选择发现和复验现在使用同一个
+  常量证明，语法树仍在每条原始合流边核对值。数组构造对应第 104 行，
+  后续两次调用分别对应第 105 和 106 行。
+  [旧版所有权轨迹](../../../artifacts/decompile/main-celia-call-forwarded-trace/trace.log) ·
+  [通用性审计](shape-restrictions-audit.md#选择边转发重复标量2026-12-05)
+- 同步和异步 O0/O2 夹具完成 280 组行为对照，包含 getter 必须求值一次的反例。
+  用 `--workers 8` 对照上一条 `CompanionDeviceAuthManager.mjs` 的五份制品。
+  [验证](../../../artifacts/decompile/main-celia-call-final/verification.json) ·
+  [CTest](../../../artifacts/decompile/main-celia-call-final/ctest.log)
+
 ## 仓内动态 ABC `a6fe0394` · 选择前序表达式中的字面量（2026-12-05）
 
 - `1049909/EarphoneDeviceItem.mjs` 完整输出 56,647 字节，通过 `node --check`。

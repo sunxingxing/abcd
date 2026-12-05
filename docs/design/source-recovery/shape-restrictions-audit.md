@@ -13214,3 +13214,23 @@ TDZ 行为或 marker 在下一次浅帧异常前已经复位。真实样例及
 [旧版事件轨迹](../../../artifacts/decompile/main-earphone-device-item-order-trace/trace.log) ·
 [行为和反例](../../../tests/integration/predicate_literal_prefix.mjs) ·
 [验证](../../../artifacts/decompile/main-earphone-device-item-final/verification.json)
+
+## 选择边转发重复标量（2026-12-05）
+
+1. `CeliaCallUtils.mjs` 首次发布的选择包含数组尾部的合流。原始 SSA 的
+   整数复制可重复拼写。发布数组后，该复制被标为可擦除的纯操作。旧版的
+   选择复验只查保留绑定，于是丢失同一条转发边。同步和异步 O2 夹具都
+   复现该所有权拒绝。
+2. O0 同样源码、预先保存选择及使用同一 getter 结果的夹具覆盖近邻路径。
+   把 getter 重复调用、交换常量所在分支都会改变观察结果。另一个 O2
+   动态数组探针仍停在较早的字面量存储投影，单独保留该缺口。
+3. 允许转发已验证的可用绑定或已验证的可重复纯立即值。直达合流边和带
+   搬运的前驱都保留原始输入。编译器选择何种寄存器和复制布局不决定
+   准入。树流检查常量的节点类型，边操作数校验核对精确值与所属边。
+4. `HasForwardableSelectionValue` 复用 `RepeatedEvaluationOperand` 和原
+   可用绑定证明，供普通分相选择发现和嵌套路径发现共用。表达式生成和
+   边校验继续用同一个常量查询。无额外构图、索引、求解或重试。
+
+[旧版拒绝](../../../artifacts/decompile/main-celia-call-final/baseline-test.log) ·
+[行为与反例](../../../tests/integration/phased_forwarded_immediate.mjs) ·
+[定向验证](../../../artifacts/decompile/main-celia-call-final/verification.json)
