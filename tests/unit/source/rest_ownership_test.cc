@@ -1,5 +1,7 @@
 #include "../../../src/source/rest_ownership.h"
 #include "../../../src/source/function_values.h"
+#include "../../../src/analysis/phased_value_import.h"
+#include "abcd/analysis/exception_captures.h"
 #include "analysis/ssa_fixture.h"
 #include <string_view>
 namespace {
@@ -248,10 +250,87 @@ void PrefixReads() {
   }
   Declarations(1, Change::kIncomingRead);
 }
+void GuardedPrefix(bool caught, bool transport) {
+  const auto frame = std::get<abc::FrameLayout>(
+      abc::BuildFrameLayout(1, 4, {true, true, true, true}));
+  std::vector<std::uint8_t> code;
+  const auto write = [&](abc::Opcode opcode,
+                         std::initializer_list<std::uint8_t> operands = {}) {
+    const auto value = static_cast<std::uint16_t>(opcode);
+    code.push_back(static_cast<std::uint8_t>(value));
+    if (value > UINT8_MAX) code.push_back(static_cast<std::uint8_t>(value >> 8));
+    code.insert(code.end(), operands);
+  };
+  write(abc::Opcode::kLDLEXVAR_IMM4_IMM4, {0});
+  if (transport) {
+    write(abc::Opcode::kSTA_V8, {0});
+    write(abc::Opcode::kJMP_IMM8, {2});
+    write(abc::Opcode::kLDA_V8, {0});
+  }
+  write(abc::Opcode::kTHROW_UNDEFINEDIFHOLEWITHNAME_PREF_ID16, {0, 0});
+  const auto after_guard = static_cast<std::uint32_t>(code.size());
+  write(abc::Opcode::kCOPYRESTARGS_IMM8, {0});
+  write(abc::Opcode::kRETURN);
+  const auto handler_pc = static_cast<std::uint32_t>(code.size());
+  if (caught) write(abc::Opcode::kRETURNUNDEFINED);
+  auto body = test::Body(code);
+  if (caught) {
+    abc::TryRegion region;
+    region.length = after_guard;
+    region.handler_count = 1;
+    body.tries.push_back(region);
+    abc::CatchHandler handler;
+    handler.offset = {handler_pc};
+    handler.length = 1;
+    body.handlers.push_back(handler);
+  }
+  const auto flow = std::get<ExceptionFlow>(
+      BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, frame.registers, {}, {}, &frame));
+  IdfQuota ssa_work{kDefaultSemanticWork};
+  const auto ssa = std::get<ExceptionSsa>(
+      ExceptionSsa::Build(flow, frame.registers, ssa_work));
+  const auto environments = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
+  const auto captures = std::get<ExceptionCaptures>(PlanExceptionCaptures(flow, environments));
+  IdfQuota value_work{kDefaultSemanticWork};
+  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(
+      flow, ssa, {}, value_work, {}, PendingExceptionValues::kLanguage,
+      captures.loads, {}, CallResultValues::kLanguage));
+  const auto inputs = std::get<ExceptionInputProof>(
+      VerifyExceptionInputs(flow, ssa, environments, values));
+  const auto graph = std::get<ValueProgram>(
+      ImportPhasedValues(PhasedValueInput{flow, ssa, environments, values, inputs, frame}));
+  const auto cells = std::get<ValueEnvironments>(BuildPhasedValueEnvironments(graph));
+  const auto guarded = std::get<GuardedReads>(ProveGuardedReads(graph));
+  test::Check(guarded.reads.size() == 1 && guarded.reads.front().handler.has_value() == caught);
+  const auto prove = [&](const GuardedReads* reads) {
+    return ProveRestOwnership(graph, body, frame, 0, {}, nullptr, &cells, reads);
+  };
+  test::Check(std::get<RestOwnershipError>(prove(nullptr)) == RestOwnershipError::kOrder);
+  const auto proof = prove(&guarded);
+  if (caught) {
+    test::Check(std::get<RestOwnershipError>(proof) == RestOwnershipError::kOrder);
+    return;
+  }
+  const auto& result = std::get<RestOwnership>(proof);
+  const auto& pair = guarded.reads.front();
+  test::Check(result.declarations == std::vector<RestDeclarationEvent>{
+      {pair.read, RestDeclarationRole::kGuardedCellLoad}, {pair.guard, RestDeclarationRole::kCellGuard}});
+  test::Check(std::holds_alternative<RestOwnership>(VerifyRestOwnership(
+      graph, body, frame, 0, result, {}, &cells, &guarded)));
+  auto stale = guarded;
+  ++stale.revision.value;
+  test::Check(std::get<RestOwnershipError>(prove(&stale)) == RestOwnershipError::kOrder);
+}
 }  // namespace
 int main(int argc, char** argv) {
   if (argc == 2 && std::string_view(argv[1]) == "--prefix-read") {
     PrefixReads();
+    return 0;
+  }
+  if (argc == 2 && std::string_view(argv[1]) == "--guarded-prefix") {
+    GuardedPrefix(false, false);
+    GuardedPrefix(false, true);
+    GuardedPrefix(true, true);
     return 0;
   }
   ProjectedPrefix(false);

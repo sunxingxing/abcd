@@ -1,5 +1,6 @@
 #ifndef ABCD_SOURCE_REST_OWNERSHIP_H_
 #define ABCD_SOURCE_REST_OWNERSHIP_H_
+#include "../analysis/guarded_reads.h"
 #include "abcd/analysis/value_environment.h"
 #include "abcd/analysis/value_ir.h"
 namespace abcd::source {
@@ -8,7 +9,9 @@ enum class RestDeclarationRole : std::uint8_t {
   kEnvironment,
   kFunction,
   kCellStore,
-  kCellLoad
+  kCellLoad,
+  kGuardedCellLoad,
+  kCellGuard
 };
 struct RestDeclarationEvent {
   analysis::OpId operation;
@@ -28,8 +31,9 @@ struct RestOwnership {
 // Verified normal or phased IR and its original body/frame. Use the graph's
 // original-site provenance to check physical writes across normalization.
 // Native rest hoists one allocation across unobservable argument transport or
-// verified private declaration instantiation and nonthrowing reads. Residual order is
-// unchanged. Private scalar stores require same-cell rest overwrite before
+// verified private declaration instantiation and binding reads whose checked
+// TDZ failure escapes the method. The guarded reads are borrowed from the
+// same phased input. Residual order is unchanged. Private scalar stores require same-cell rest overwrite before
 // observation. Argument snapshots read the checked original scalar slot and
 // still need their own native-source proof. Ordinary scalar uses, slot writes
 // and repeated allocation stay distinct. The optional environment owner is already
@@ -41,13 +45,15 @@ ProveRestOwnership(const analysis::ValueProgram&, const abc::MethodBody&,
                    const abc::FrameLayout&, std::uint16_t first,
                    analysis::SemanticBudget = {},
                    RestOwnershipFailure* = nullptr,
-                   const analysis::ValueEnvironments* = nullptr);
+                   const analysis::ValueEnvironments* = nullptr,
+                   const analysis::GuardedReads* = nullptr);
 // Re-derive declaration membership, storage and frame ownership from immutable
 // inputs, not the candidate event labels. Scratch is bounded by the same proof.
 [[nodiscard]] std::variant<RestOwnership, RestOwnershipError>
 VerifyRestOwnership(const analysis::ValueProgram&, const abc::MethodBody&,
                     const abc::FrameLayout&, std::uint16_t first,
                     const RestOwnership&, analysis::SemanticBudget = {},
-                    const analysis::ValueEnvironments* = nullptr);
+                    const analysis::ValueEnvironments* = nullptr,
+                    const analysis::GuardedReads* = nullptr);
 }
 #endif

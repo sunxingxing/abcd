@@ -4,12 +4,14 @@
 #include "abcd/source/function_abi.h"
 #include "abcd/analysis/value_environment.h"
 
+namespace abcd::analysis { struct GuardedReads; }
 namespace abcd::source {
 // Original frame input and verified environment topology for re-deriving native
 // rest ownership when a private, overwritten scalar initialization remains.
 struct RestAbiInput {
   const abc::MethodBody& body;
   const analysis::ValueEnvironments* environments;
+  const analysis::GuardedReads* guarded_reads = nullptr;
 };
 struct EvaluationPlan;
 struct ForOfEvaluationInput;
