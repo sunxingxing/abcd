@@ -1790,6 +1790,10 @@ class Domain {
                 plan_.argument_prefixes.owners[prefix.value] == use);
             if (!Inside(prefix)) continue;
             Require(intervals_[prefix.value].count != 0);
+            if (plan_.argument_prefixes.InLogicalReference(use) && references.reference == id) {
+              Require(!linear_ && !consumed[prefix.value]);
+              consumed[prefix.value] = 1;
+            }
             append(intervals_[prefix.value]);
           }
           const auto producer = Producer(use); if (!producer || !Inside(*producer)) continue;
@@ -3035,6 +3039,64 @@ void RetainJointSelection(EvaluationPlan& plan, const JointSelectionUse& proof,
   if (consumer.saves_value) plan.saved_selections.push_back(proof.value);
 }
 
+// A store can be the original first consumer of the value later tested by
+// a short-circuit argument. The test reads the existing predicate snapshot.
+// Offer the entire store expression as the argument prefix so the reference
+// interval can prove the original getter, RHS and write in their exact order.
+class ReferenceArgumentPrefixTrial {
+ public:
+  ReferenceArgumentPrefixTrial(const ValueProgram& graph, EvaluationPlan& plan, OpId call,
+      std::span<const SelectionRegion* const> route, const SelectionIndex& index, TreeCheckBudget& budget)
+      : prefixes_(plan.argument_prefixes), budget_(budget), start_(prefixes_.roots.size()) {
+    for (const auto* region : route) {
+      budget_.Step();
+      const auto argument = index.consumers[region->branch.value].InlineUse();
+      if (!argument || graph.uses[argument->value].owner != decltype(OperandUse::owner){call} ||
+          !EagerCallArgument(graph.ops[call.value], graph.uses[argument->value]) ||
+          !prefixes_.For(*argument).empty()) continue;
+      if (!region->logical && region->consequent) continue;
+      const auto test = region->logical ? region->logical->input : graph.ops[region->boolean.value].first_use;
+      const auto source = EvaluationProducer(graph, plan, test);
+      if (!source) continue;
+      const auto& placement = plan.operations[source->value];
+      if (placement.kind != EvaluationKind::kPredicateSnapshot || !placement.consumer) continue;
+      const auto& stored = graph.uses[placement.consumer->value];
+      const auto* root = std::get_if<OpId>(&stored.owner);
+      if (stored.role != OperandRole::kStoredValue || !root || prefixes_.Owns(*root) ||
+          LiteralFieldPrefix(plan, *root) ||
+          !DiscardedArgumentEffect(graph.ops[root->value], plan.operations[root->value])) continue;
+      if (prefixes_.operands.empty()) {
+        budget_.Array(prefixes_.operands, graph.uses.size());
+        budget_.Array(prefixes_.owners, graph.ops.size());
+        created_ = true;
+      }
+      prefixes_.operands[argument->value] = {prefixes_.roots.size(), 1, true};
+      prefixes_.owners[root->value] = argument;
+      AppendArmScratch(prefixes_.roots, *root, budget_);
+    }
+  }
+  bool Changed() const { return prefixes_.roots.size() != start_; }
+  void RollBack() {
+    for (const auto root : std::span(prefixes_.roots).subspan(start_)) {
+      budget_.Step();
+      auto& owner = prefixes_.owners[root.value];
+      prefixes_.operands[owner->value] = {};
+      owner.reset();
+    }
+    prefixes_.roots.resize(start_);
+    if (created_) {
+      const auto bytes = prefixes_.RetainedBytes();
+      prefixes_ = {};
+      budget_.Release(bytes);
+    }
+  }
+ private:
+  ArgumentPrefixes& prefixes_;
+  TreeCheckBudget& budget_;
+  std::size_t start_;
+  bool created_ = false;
+};
+
 std::vector<SelectionRegion> CompleteReferenceRoutes(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
     const ControlPlan& control, std::span<const std::uint8_t> local_domains,
     std::span<const SelectionConsumer> local_consumers, std::vector<ValueId>& local_joints,
@@ -3730,8 +3792,19 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
       selected.clear();
       object = through ? ReferenceObject(graph,plan,index,references.Owners(call),construction,budget) : std::nullopt;
       if (through && !object) continue;
-      if(!Domain(graph,plan,index,route,intervals,domain_index,empty_used,budget,object,references.Owners(call),call).Build(selected)) continue;
-      if(std::none_of(selected.begin(),selected.end(),[&](const auto& item){return item.first==*property && item.second==graph.ops[i].first_use;})) continue;
+      const auto closed = [&] {
+        selected.clear();
+        return Domain(graph,plan,index,route,intervals,domain_index,empty_used,budget,
+                   object,references.Owners(call),call).Build(selected) &&
+            std::ranges::any_of(selected, [&](const auto& item) {
+              budget.Step();
+              return item.first == *property && item.second == graph.ops[i].first_use;
+            });
+      };
+      if (!closed()) {
+        ReferenceArgumentPrefixTrial trial(graph, plan, call, route, index, budget);
+        if (!trial.Changed() || !closed()) { trial.RollBack(); continue; }
+      }
       literal = through; found = true; break;
     }
     if (!found) continue;
@@ -4107,6 +4180,8 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       budget.Step(); const OpId id{static_cast<std::uint32_t>(i)};
       if ((!plan.logical_objects.empty() && plan.logical_objects[i] && !RetainedArrayAllocation(plan, id)) ||
+          (plan.argument_prefixes.Owns(id) &&
+              plan.argument_prefixes.InLogicalReference(*plan.argument_prefixes.owners[i])) ||
           plan.operations[i].kind == EvaluationKind::kLogicalValue ||
           (plan.operations[i].kind == EvaluationKind::kInitializer &&
             IsStagedLiteral(plan.literals ? &*plan.literals : nullptr, id) &&
@@ -4529,6 +4604,9 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
       require_consumer(consumed[i]);
     if (plan.operations[i].kind == EvaluationKind::kLogicalValue ||
         FieldValue(graph, plan, id) || CrossLogicalInline(graph, plan, id)) require_consumer(consumed[i]);
+    if (plan.argument_prefixes.Owns(id) &&
+        plan.argument_prefixes.InLogicalReference(*plan.argument_prefixes.owners[i]))
+      require_consumer(consumed[i]);
     if (i < plan.linear_reference_operands.size() && plan.linear_reference_operands[i])
       require_consumer(plan.operations[i] == OpEvaluation{EvaluationKind::kInline, plan.linear_reference_operands[i], {}} && consumed[i]);
   }

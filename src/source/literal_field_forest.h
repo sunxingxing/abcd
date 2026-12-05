@@ -20,6 +20,7 @@ void VerifyLiteralFieldForests(const analysis::ValueProgram&,
                                const EvaluationPlan&, TreeCheckBudget&);
 bool NormalExpressionRoot(const analysis::ValueOp&, const OpEvaluation&);
 bool NormalDiscardedExpression(const analysis::ValueOp&, const OpEvaluation&);
+bool DiscardedArgumentEffect(const analysis::ValueOp&, const OpEvaluation&);
 inline bool EagerCallArgument(const analysis::ValueOp& operation, const analysis::OperandUse& use) {
   const auto* invoke = std::get_if<analysis::ValueInvoke>(&operation.operation);
   return invoke && invoke->form == analysis::CallArgumentForm::kRegisters &&

@@ -753,6 +753,17 @@ bool NormalExpressionRoot(const ValueOp& op, const OpEvaluation& placement) {
 bool NormalDiscardedExpression(const ValueOp& op, const OpEvaluation& placement) {
   return !placement.temporary && NormalExpressionRoot(op, placement);
 }
+bool DiscardedArgumentEffect(const ValueOp& op, const OpEvaluation& placement) {
+  if (NormalDiscardedExpression(op, placement)) return true;
+  // Regular property writes print as expressions even when their ISA form
+  // has no result. Lexical initialization and super writes have other rules.
+  if (op.life != ValueLife::kLive || op.result || placement != OpEvaluation{EvaluationKind::kRoot}) return false;
+  if (const auto* write = std::get_if<ValueNamedWrite>(&op.operation))
+    return write->lookup == PropertyLookup::kObject;
+  if (const auto* write = std::get_if<ValuePropertyWrite>(&op.operation))
+    return write->lookup == PropertyLookup::kObject;
+  return false;
+}
 bool NormalLiteralPrefixField(const ValueOp& op) {
   // Computed property coercion and inferred function naming have their own
   // evaluation points. A field prefix requires the ordinary RHS position.

@@ -1,5 +1,31 @@
 # 按用户要求进行的恢复条件审计
 
+## 短路实参中的属性写入（2026-12-06）
+
+1. **是否共因。** `5291435/5293117` 的短路输入由成功的属性写入和保留
+   谓词快照共同提供。原值选择已成立，成员引用区间缺少两者之间的写入
+   所有权。SDK 的有无外层可选保护两种形态在 O0/O2 都复现同一跨区成员
+   读取拒绝。EmailAddressChip 的丢弃调用实参已经由早期的线性参数计划
+   登记，此处的写入仍缺少跨短路选择的归属。
+   [原始归属](../../../artifacts/decompile/main-meeting-viewmodel-reference-consumers/trace.log) ·
+   [精确区间缺口](../../../artifacts/decompile/main-meeting-viewmodel-domain-trace/trace.log)
+2. **还会在哪里发生。** `||`、`&&`、`??`、计算键调用目标和连续
+   两个实参都可使用同一闭合区间。移到成员读取之前的写入，以及普通
+   本地变量赋值，沿已有路径。计算键写入和分相 `try/catch` 的近邻仍
+   拒绝，分别保留其原有写入调度与异常区间义务。
+   [前后形态](../../../artifacts/decompile/main-meeting-viewmodel-prefix-candidate/results.json)
+3. **什么可以复用。** 原计划必须已证明谓词快照及其第一处存值读取，
+   精确的短路结果必须是当前成员实参。反向试算和独立正向重放都必须能
+   拼接完整事件。setter 替换方法、getter 抛错、不可调用值、空接收者
+   和短路未求值的分支均由独立行为对照约束。
+   [SDK 行为夹具](../../../tests/integration/short_circuit_argument_stores.mjs)
+4. **是否统一。** 原 `ArgumentPrefixes` 负责根和精确 `UseId`，
+   原 Reference 区间负责分支及求值次序。源码构造和对应校验沿用已有
+   逗号表达式，普通局部验证仍检查写入在原位置的操作数。只在已有
+   成员区间无法闭合且找到快照写入时重试同一局部区间，复用正常值图、
+   区间索引和作用域。
+   [候选和独立重放](../../../src/source/logical_evaluation.cc)
+
 ## 对象展开与简写方法（2026-12-05）
 
 1. **是否共因。** `5288206/5288587` 的方法以对象作为 home object。

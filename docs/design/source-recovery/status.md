@@ -1,6 +1,6 @@
 # 当前状态
 
-更新时间 2026-12-05。本页只记录当前事实、阻塞项和证据索引。
+更新时间 2026-12-06。本页只记录当前事实、阻塞项和证据索引。
 2026-09-25 至 2026-10-12 的流水记录原样归档于
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
@@ -16,6 +16,26 @@
 - `ABCD_BIG_ABC_REGRESSION` 默认关闭。仅枚举 CTest 清单进行验证，
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
+
+## 仓内动态 ABC `d0de4fe4` · 短路实参中的属性写入（2026-12-06）
+
+- `5291435/MeetingViewModel.ets` 已完整发布 38,036 字节，原文通过 SDK
+  O0/O2 回编。方法 `5293117/handleSaveSuccess` 在 PC 390 读取
+  `handleSaveSuccess`，412 得到状态字符串，417 写入 `errorInfo`，
+  447 执行调用。旧版在调用处拒绝保存的成员读取。源码保留四处原始位置。
+  [基线拒绝](../../../artifacts/decompile/main-d0de4fe4-meeting-viewmodel-ordered/record/manifest.json) ·
+  [位置](../../../artifacts/decompile/main-meeting-viewmodel-record-behavior/positions.json)
+- 实参前缀复用已有的 `ArgumentPrefixes`，在保留的谓词快照第一次由普通
+  属性写入消费时提出完整的写表达式。成员调用的原区间校验继续核对成员查找、
+  接收者、写入和短路值的顺序。失败提议回退，局部调度仍复验原语句内的操作数。
+  [边界审计](shape-restrictions-audit.md#短路实参中的属性写入2026-12-06)
+- SDK O0/O2 的六种形态通过 2,160 组行为对照。真实方法通过 36 组替身
+  对照。旧的逻辑引用路由与丢弃实参所有权夹具通过。四种既有近邻 O0/O2
+  和上一条 `ReportConst.mjs` 的五份制品均逐字节一致。计算键写入与带捕获
+  处理器的分相夹具仍保留原拒绝，整包及性能扫描保持暂停。
+  [行为对照](../../../artifacts/decompile/main-meeting-viewmodel-final-fixtures/verification.json) ·
+  [真实方法对照](../../../artifacts/decompile/main-meeting-viewmodel-record-behavior/behavior.log) ·
+  [回编和制品对照](../../../artifacts/decompile/main-meeting-viewmodel-prefix-acceptance/verification.json)
 
 ## 仓内动态 ABC `d0de4fe4` · 对象展开与简写方法（2026-12-05）
 
