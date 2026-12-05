@@ -116,15 +116,17 @@ StatementProgram BuildStatementProgram(const FunctionTree& tree, TreeCheckBudget
     else if(const auto* loop=std::get_if<ForOfStmt>(&statement))body=loop->body;
     if (body) {
       root_body(*body, StatementTransfer{StatementTransferKind::kContinue, StmtId{static_cast<std::uint32_t>(i)}});
+    } else if (const auto* clause = std::get_if<SwitchCaseStmt>(&statement)) {
+      // Dispatch and fallthrough can enter each case independently. Model
+      // transfers within its body and stop before the next case.
+      root_body(clause->body, StatementStop{});
     } else if (follow_labels) {
       // Independent roots prevent a forward region from crossing a handler,
-      // finalizer, iteration protocol or switch-case boundary.
+      // finalizer or iteration protocol.
       if (const auto* guarded = std::get_if<TryStmt>(&statement)) {
         root_body(guarded->body, StatementStop{});
         if (guarded->handler) root_body(guarded->handler->body, StatementStop{});
         if (guarded->finalizer) root_body(*guarded->finalizer, StatementStop{});
-      } else if (const auto* clause = std::get_if<SwitchCaseStmt>(&statement)) {
-        root_body(clause->body, StatementStop{});
       }
     }
   }
