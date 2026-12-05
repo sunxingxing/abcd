@@ -660,6 +660,9 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       Require(published.logical_observations == LogicalObservations::kOrdinary ||
           (published.logical_observations == LogicalObservations::kJoint && flow == EvaluationFlow::kNormal &&
            !plan.logical_values.empty() && published.kind == EvaluationKind::kLogicalValue), Error::kOwnership);
+      Require(!published.copies_selection_arms ||
+          (flow == EvaluationFlow::kNormal && published.kind == EvaluationKind::kLogicalValue &&
+           !plan.logical_values.empty() && plan.phis), Error::kOwnership);
       const auto placement = BeforeLogicalFusion(graph, plan, i);
       const bool literal_repeated = plan.literals && i < plan.literals->repeated_immediates.size() &&
           plan.literals->repeated_immediates[i];

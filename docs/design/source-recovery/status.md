@@ -17,6 +17,28 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · 普通条件的并行边复制（2026-12-06）
+
+- `3825896/index_taro_comp.mjs` 越过方法 `3863248` 的 PC 386。普通选择
+  发现看到合流点有多个活跃 Phi 时，即使已有完整的边复制计划也不能选出
+  会被后续谓词消费的结果。两个合流点都同时传递短路判断和已经执行的 getter
+  结果。调用尚缺原生 Reference 时，从已有谓词读取证明提出一个结果，
+  其余值与原来一样保存在完整的并行复制计划里。
+  [原始并行复制](../../../artifacts/decompile/main-d16-taro-third-edge-census/trace.log) ·
+  [旧版选择](../../../artifacts/decompile/main-d16-taro-third-normal-selection-trace/trace.log)
+- 普通路线借用线性臂的原有事件覆盖和边复制校验。读取已由另一个复制源的
+  谓词保存时，复验按完整谓词归属该读取。纯常量语法节点可以先构造，该赋值
+  仍位于原边。原复制计划、接收者与顺序继续由独立校验核对。没有新建图或求解。
+  [通用性审计](shape-restrictions-audit.md#普通条件的并行边复制2026-12-06)
+- 保存属性值的 O2 夹具及 O0/O2 可选链护栏通过 144 组行为对照。七项
+  定向测试通过六项，`nested_literal_call_reference_source_test` 在
+  `bb6fef2f5` 冻结基线同样触发 `staged-copy-different-catch-state-O0`。
+  四条近邻记录的 20 份源码和映射等制品逐字节一致。整条记录仍拒绝于
+  `3873877` 的 PC 2557，原成员读位于 PC 2365。
+  [正式对照](../../../artifacts/decompile/main-d16-normal-parallel-final/verification.json) ·
+  [定向测试](../../../artifacts/decompile/main-d16-normal-parallel-tests/status.json) ·
+  [下一方法求值](../../../artifacts/decompile/main-d16-taro-after-normal-parallel-call-trace/trace.log)
+
 ## 仓内动态 ABC `d16ea822` · 谓词与并行边复制（2026-12-06）
 
 - `3825896/index_taro_comp.mjs` 的方法 `3846693` 越过 PC 2263 的成员调用拒绝。
@@ -31,8 +53,7 @@
   O0/O2 的比较变体与 O2 的显式保存变体通过 216 组行为对照，包含 getter、
   原接收者、实参求值中替换成员和抛错。六项定向 CTest 四项通过，另外两项
   的失败在精确 `8c84a4dc1` 基线上复现。其他四条近邻记录的 20 份源码和映射
-  等制品逐字节一致。记录仍拒绝于方法 `3863248` 的 PC 386。该方法走普通路线，
-  调用前同样有连续的条件合流与保留属性值，需核对普通选择分析的复制归属。
+  等制品逐字节一致。随后暴露的方法 `3863248` 已在普通条件的并行边复制中处理。
   [通用性审计](shape-restrictions-audit.md#谓词与并行边复制2026-12-06) ·
   [正式定向对照](../../../artifacts/decompile/main-d16-taro-predicate-copies-final/verification.json) ·
   [定向测试](../../../artifacts/decompile/main-d16-taro-predicate-copies-final/ctest.log) ·

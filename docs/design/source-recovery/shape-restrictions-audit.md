@@ -1,5 +1,32 @@
 # 按用户要求进行的恢复条件审计
 
+## 普通条件的并行边复制（2026-12-06）
+
+1. **是否共因。** `3863248` 的工作 PC 293 和 327 都汇合到包含两个复制
+   目的地的原边。普通条件发现因合流处有多个 Phi 而拒绝该臂，后续调用只能
+   保留跨区成员快照。与分相路线共享的义务是先保存沿原边得到的值，再执行原
+   并行复制。独立 O2 夹具复现了原成员引用拒绝。
+   [原边与用途](../../../artifacts/decompile/main-d16-taro-third-edge-census/trace.log) ·
+   [旧版夹具](../../../artifacts/decompile/main-d16-normal-parallel-tests/normal_parallel_phi_reference_source_test-before/test.log)
+2. **还会在哪里发生。** 普通条件、连续的空值测试及条件内 getter 可以同时
+   产生判断和保存的值。行为对照覆盖空属性、短路、抛出和替换已取得的调用成员，
+   两种优化级别的可选链护栏仍完整。显式保存夹具 O0 仍停在原成员引用拒绝，
+   多条直接来边各自携带复制的共享臂仍需各自的语法所有权证明。
+   [编译变体](../../../artifacts/decompile/main-d16-taro-normal-compiled-verified) ·
+   [行为夹具](../../../tests/integration/phased_literal_predicates.mjs)
+3. **什么可以复用。** 原调用尚缺 Reference，且并行复制中有一个可由谓词
+   识别的结果。每个需要执行的保存必须对应原复制源，既有线性臂覆盖校验要
+   核对全部事件。语法先执行这些保存，再执行完整的边复制；复制 RHS 中只
+   可延后已经证明纯的常量叶。先构造语法节点不改变赋值执行点。
+   [普通选择分析](../../../src/source/logical_regions.cc) ·
+   [语法构造](../../../src/source/expression_forest.cc)
+4. **是否统一。** 普通和分相都将同一份已验证边复制计划交给现有的
+   `SelectionRegion::copy_arms`、绑定、语法与流校验。普通路线只在引用完成
+   阶段提出候选，并在发布复验中重得相同选择；未被选为表达式的区域保留
+   其原有语句。没有添加图或第二次求解。
+   [既有发布与复验](../../../src/source/logical_evaluation.cc) ·
+   [真实记录对照](../../../artifacts/decompile/main-d16-normal-parallel-final/verification.json)
+
 ## 谓词与并行边复制（2026-12-06）
 
 1. **是否共因。** 真实方法在条件边同时产生谓词和被保留的成员值。旧来边
