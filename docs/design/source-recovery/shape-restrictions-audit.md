@@ -13115,3 +13115,23 @@ TDZ 行为或 marker 在下一次浅帧异常前已经复位。真实样例及
 [旧版拒绝](../../../artifacts/decompile/main-mathjs-sparse-state-verified/baseline-test.log) ·
 [对照和反例](../../../tests/integration/generator_state_reuse.mjs) ·
 [验证](../../../artifacts/decompile/main-mathjs-sparse-state-verified/verification.json)
+
+## 初次恢复与源码共享的定义（2026-12-05）
+
+1. `SparseMatrix.mjs` 与独立 O2 夹具的共享整数定义都被标成可擦除握手输入。
+   原始 SSA 从保留源码的下标计算追到这份定义，报 `kErasedDefinition`。
+   O0 夹具把下标整数留在普通代码中，原先已经完整。
+2. 同一问题可以出现在初次 RETURN 或 THROW 判断前，也可出现在之后含循环、
+   构造或捕获的函数体。定向夹具覆盖普通及带 catch 的循环、getter 错误以及
+   初次和后续的 next、throw、return。测试让保留源码读取 VM 恢复模式，
+   验证这份不同来源不能冒充共享整数。异步入口和挂起后的判别准备仍用各自证明。
+3. 只有已证实在初次 NEXT 上直线执行的标量准备可以进入投影。每个保留定义的
+   输入仍沿原始读取追溯，待删 VM 定义和把 suspended-start THROW 导向用户
+   catch 的候选继续拒绝。既有入口控制边重定位到首个保留的准备指令。
+4. `VerifyResumeRegisters` 和 `VerifyRetainedRegisterUses` 共用原始异常 SSA；
+   同一次用值遍历挑出需要保留的准备，没有额外构图、求支配或 SSA 构造。
+   模式准备不承载源码值的已发布方法依旧折叠原握手。
+
+[旧版夹具拒绝](../../../artifacts/decompile/main-mathjs-sparse-constants-final/baseline-test.log) ·
+[行为与反例](../../../tests/integration/generator_entry_constants.mjs) ·
+[位置与制品](../../../artifacts/decompile/main-mathjs-sparse-constants-final/verification.json)

@@ -1,0 +1,48 @@
+{
+  "compiler": "DevEco Studio es2abc",
+  "bytecode_version": "24.0.0.0",
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "options": [
+    "--module",
+    "--merge-abc",
+    "--target-api-version=24"
+  ],
+  "cases": [
+    {
+      "source": {
+        "path": "offset.js",
+        "sha256": "f851736f69b819151bd9270d4234a6ef7fde2e88095a2a6ad2ed5e57ced0263a"
+      },
+      "outputs": [
+        {
+          "opt_level": 0,
+          "path": "offset-o0.abc",
+          "sha256": "c4d492f4373c18899a03680439d7758a12acd60712231952b96ea684cce0d654"
+        },
+        {
+          "opt_level": 2,
+          "path": "offset-o2.abc",
+          "sha256": "95854b3ba8ba89525bfef26b4c618772f54a9ca93e4d924203aa2197281eb2eb"
+        }
+      ]
+    },
+    {
+      "source": {
+        "path": "offset_catch.js",
+        "sha256": "bd39cc0f61f1a8fbb1b62a99e359d686ad93b48b60637feffaa62fbd0a6dea7c"
+      },
+      "outputs": [
+        {
+          "opt_level": 0,
+          "path": "offset_catch-o0.abc",
+          "sha256": "48cbb21b4439ef5c76fd047e6b415926639dbb171ed1aab13dc7ead34c491b86"
+        },
+        {
+          "opt_level": 2,
+          "path": "offset_catch-o2.abc",
+          "sha256": "eb4bf1b16663c79ab3240e8b2641af48c019f291e9be4db5bee8a24696b8f4f1"
+        }
+      ]
+    }
+  ]
+}
