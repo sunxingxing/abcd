@@ -10,14 +10,15 @@
 
 namespace abcd::analysis {
 namespace {
-static_assert(kMaxNormalSuccessors <= std::numeric_limits<std::uint8_t>::digits);
+static_assert(std::tuple_size_v<decltype(ExceptionNode::successors)> <=
+              std::numeric_limits<std::uint8_t>::digits);
 
 // Iterative Tarjan on the unchanged phased graph. Components finish in
 // reverse topological order. Neutral cycles share their exit demand. A cycle
 // containing a pop has no finite frame-availability bound. An observer
 // requires exact state for both capture writes and source binding.
 std::size_t ComputeDemand(std::span<const EnvironmentSite> sites,
-                          const NormalFlow& graph, EnvironmentDemand& demand,
+                          detail::EnvironmentGraph graph, EnvironmentDemand& demand,
                           std::size_t bytes, detail::EnvironmentPopCheck pop_check) {
   struct Visit {
     std::uint32_t number = UINT32_MAX;
@@ -49,9 +50,10 @@ std::size_t ComputeDemand(std::span<const EnvironmentSite> sites,
     while (!dfs.empty()) {
       const auto n = dfs.back();
       auto& visit = visits[n];
-      const auto& block = graph.blocks[n];
-      if (visit.edge < block.successor_count) {
-        const auto target = block.successors[visit.edge++].target.value;
+      if (visit.edge < graph.EdgeCount(n)) {
+        const auto edge = graph.Edge(n, visit.edge++);
+        if (!edge) continue;
+        const auto target = edge->target.value;
         const auto& successor = visits[target];
         if (successor.number == UINT32_MAX) enter(target);
         else if (successor.component == UINT32_MAX)
@@ -73,15 +75,16 @@ std::size_t ComputeDemand(std::span<const EnvironmentSite> sites,
         const auto& site = sites[member];
         const bool pop = std::holds_alternative<PopEnvironment>(site.operation);
         const bool consumes_frame = pop && pop_check == detail::EnvironmentPopCheck::kRequireFrame;
-        const auto& source = graph.blocks[member];
         if (site.observes_environment ||
             (!pop && !std::holds_alternative<std::monostate>(site.operation))) {
           finite = false;
           break;
         }
         std::uint32_t after = 0;
-        for (std::size_t i = 0; i < source.successor_count; ++i) {
-          const auto target = source.successors[i].target.value;
+        for (std::size_t i = 0; i < graph.EdgeCount(member); ++i) {
+          const auto edge = graph.Edge(member, i);
+          if (!edge) continue;
+          const auto target = edge->target.value;
           if (visits[target].component == n) {
             if (consumes_frame) finite = false;
           } else if (const auto next = demand.local_pops[target]) {
@@ -111,16 +114,13 @@ AnalyzeBindings(const ExceptionFlow& flow, EnvironmentBudget budget,
                 detail::EnvironmentPopCheck pop_check = detail::EnvironmentPopCheck::kRequireFrame,
                 std::shared_ptr<const EnvironmentDemand>* unresolved_demand = nullptr) {
   const auto count = flow.nodes.size();
-  constexpr auto kSiteBytes = sizeof(EnvironmentSite) + sizeof(FlowBlock);
-  if (count > UINT32_MAX || count > budget.bytes / kSiteBytes)
+  if (count > UINT32_MAX || count > budget.bytes / sizeof(EnvironmentSite))
     return EnvironmentFlowFailure{EnvironmentFlowError::kResourceLimit, {}};
   try {
     auto pending_arrivals = alternative_arrivals;
     std::vector<EnvironmentSite> sites;
-    NormalFlow graph;
     sites.reserve(count);
-    graph.blocks.reserve(count);
-    if (sites.capacity() > count || graph.blocks.capacity() > count)
+    if (sites.capacity() > count)
       return EnvironmentFlowFailure{EnvironmentFlowError::kResourceLimit, {}};
     for (std::size_t i = 0; i < count; ++i) {
       const auto& node = flow.nodes[i];
@@ -149,34 +149,24 @@ AnalyzeBindings(const ExceptionFlow& flow, EnvironmentBudget budget,
           break;
       }
       sites.push_back({instruction.pc, operation});
-      FlowBlock block;
-      block.begin = instruction.pc;
-      block.end = instruction.pc;
-      block.first_instruction = static_cast<std::uint32_t>(i);
-      block.instruction_count = 1;
-      for (std::uint8_t e = 0; e < node.successor_count; ++e) {
-        const auto& arc = node.successors[e];
-        if (arc.target.value >= count)
+      while (!pending_arrivals.empty() && pending_arrivals.front().source.value == i) {
+        const auto arrival = pending_arrivals.front();
+        if (arrival.ordinal >= node.successor_count)
           return EnvironmentFlowFailure{EnvironmentFlowError::kInvalidGraph, instruction.pc};
-        if (!pending_arrivals.empty() && pending_arrivals.front().source.value == i &&
-            pending_arrivals.front().ordinal == e) {
-          if (arc.kind != ExceptionArcKind::kException ||
-              pending_arrivals.front().kind != arc.kind || node.phase != ExceptionPhase::kBefore ||
-              flow.nodes[arc.target.value].phase != ExceptionPhase::kCatch)
-            return EnvironmentFlowFailure{EnvironmentFlowError::kInvalidGraph, instruction.pc};
-          pending_arrivals = pending_arrivals.subspan(1);
-          continue;
-        }
-        block.successors[block.successor_count++] = {BlockId{arc.target.value},
-            arc.kind == ExceptionArcKind::kFallthrough
-                ? FlowEdgeKind::kFallthrough : FlowEdgeKind::kTaken};
+        const auto& arc = node.successors[arrival.ordinal];
+        if (arc.target.value >= count || arc.kind != ExceptionArcKind::kException ||
+            arrival.kind != arc.kind || node.phase != ExceptionPhase::kBefore ||
+            flow.nodes[arc.target.value].phase != ExceptionPhase::kCatch)
+          return EnvironmentFlowFailure{EnvironmentFlowError::kInvalidGraph, instruction.pc};
+        pending_arrivals = pending_arrivals.subspan(1);
+        if (!pending_arrivals.empty() && pending_arrivals.front().source == arrival.source &&
+            pending_arrivals.front().ordinal <= arrival.ordinal)
+          return EnvironmentFlowFailure{EnvironmentFlowError::kInvalidGraph, instruction.pc};
       }
-      graph.blocks.push_back(block);
     }
     if (!pending_arrivals.empty())
       return EnvironmentFlowFailure{EnvironmentFlowError::kInvalidGraph, {}};
-    auto retained = sites.capacity() * sizeof(EnvironmentSite) +
-        graph.blocks.capacity() * sizeof(FlowBlock);
+    auto retained = sites.capacity() * sizeof(EnvironmentSite);
     std::shared_ptr<EnvironmentDemand> demand;
     const auto init_demand = [&] {
       if (budget.bytes - retained < sizeof(EnvironmentDemand)) throw std::bad_alloc{};
@@ -193,7 +183,10 @@ AnalyzeBindings(const ExceptionFlow& flow, EnvironmentBudget budget,
       for (const auto& arrival : alternative_arrivals)
         demand->alternative_arrivals[arrival.source.value] |= std::uint8_t{1} << arrival.ordinal;
     }
-    auto result = AnalyzeEnvironmentSites(sites, graph, {budget.bytes - retained});
+    const detail::EnvironmentGraph graph(flow, demand ? std::span(demand->alternative_arrivals) :
+        std::span<std::uint8_t>{});
+    auto result = detail::AnalyzeEnvironmentGraph(sites, graph, {budget.bytes - retained},
+        nullptr, detail::EnvironmentPopCheck::kRequireFrame);
     const auto* failure = std::get_if<EnvironmentFlowFailure>(&result);
     if (use == ExceptionEnvironmentUse::kSource && failure &&
         failure->kind == EnvironmentFlowError::kAmbiguousJoin) {
@@ -205,9 +198,7 @@ AnalyzeBindings(const ExceptionFlow& flow, EnvironmentBudget budget,
       }
       const auto bytes = ComputeDemand(sites, graph, *demand, budget.bytes - retained, pop_check);
       const auto remaining = budget.bytes - retained - bytes;
-      auto projected = pop_check == detail::EnvironmentPopCheck::kRequireFrame
-          ? AnalyzeEnvironmentSites(sites, graph, {remaining}, demand.get())
-          : detail::AnalyzeCaptureEnvironmentSites(sites, graph, {remaining}, *demand);
+      auto projected = detail::AnalyzeEnvironmentGraph(sites, graph, {remaining}, demand.get(), pop_check);
       if (auto* proof = std::get_if<EnvironmentFlow>(&projected)) {
         proof->allocated_bytes += bytes;
         // Each DFS node/edge and each component member is visited a bounded

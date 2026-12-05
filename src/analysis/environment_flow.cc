@@ -9,43 +9,43 @@
 #include <utility>
 
 namespace abcd::analysis {
-static std::variant<EnvironmentFlow, EnvironmentFlowFailure> AnalyzeSites(
-    std::span<const EnvironmentSite> sites, const NormalFlow& graph,
+std::variant<EnvironmentFlow, EnvironmentFlowFailure> detail::AnalyzeEnvironmentGraph(
+    std::span<const EnvironmentSite> sites, EnvironmentGraph graph,
     EnvironmentBudget budget, const EnvironmentDemand* demand, detail::EnvironmentPopCheck pop_check) {
   if (sites.size() > UINT32_MAX)
     return EnvironmentFlowFailure{EnvironmentFlowError::kResourceLimit, {}};
   std::size_t covered = 0;
-  for (const auto& block : graph.blocks) {
-    if (block.first_instruction != covered || block.instruction_count == 0 ||
-        block.instruction_count > sites.size() - covered)
-      return EnvironmentFlowFailure{EnvironmentFlowError::kInvalidGraph,
-                                    block.begin};
-    covered += block.instruction_count;
-    if (block.successor_count > block.successors.size())
-      return EnvironmentFlowFailure{EnvironmentFlowError::kInvalidGraph,
-                                    block.begin};
-    for (std::size_t i = 0; i < block.successor_count; ++i) {
-      const auto edge = block.successors[i];
-      if (edge.target.value >= graph.blocks.size())
+  for (std::size_t block = 0; block < graph.Size(); ++block) {
+    const auto count = graph.InstructionCount(block);
+    if (!graph.ValidBlock(block))
+      return EnvironmentFlowFailure{EnvironmentFlowError::kInvalidGraph, graph.Begin(block)};
+    const auto pc = graph.Begin(block);
+    if (graph.First(block) != covered || count == 0 || count > sites.size() - covered)
+      return EnvironmentFlowFailure{EnvironmentFlowError::kInvalidGraph, pc};
+    covered += count;
+    for (std::size_t i = 0; i < graph.EdgeCount(block); ++i) {
+      const auto edge = graph.Edge(block, i);
+      if (!edge) continue;
+      if (edge->target.value >= graph.Size())
         return EnvironmentFlowFailure{EnvironmentFlowError::kInvalidGraph,
-                                      block.begin};
-      switch (edge.kind) {
+                                      pc};
+      switch (edge->kind) {
         case FlowEdgeKind::kTaken:
         case FlowEdgeKind::kFallthrough:
           break;
         case FlowEdgeKind::kResume:
           return EnvironmentFlowFailure{EnvironmentFlowError::kResumeEdge,
-                                        block.begin};
+                                        pc};
         default:
           return EnvironmentFlowFailure{EnvironmentFlowError::kInvalidGraph,
-                                        block.begin};
+                                        pc};
       }
     }
   }
-  if (graph.blocks.empty() || covered != sites.size())
+  if (graph.Size() == 0 || covered != sites.size())
     return EnvironmentFlowFailure{EnvironmentFlowError::kInvalidGraph, {}};
   if (demand && (demand->local_pops.size() != sites.size() ||
-                 graph.blocks.size() != sites.size()))
+                 graph.Size() != sites.size()))
     return EnvironmentFlowFailure{EnvironmentFlowError::kInvalidGraph, {}};
   try {
     std::size_t spent = 0;
@@ -79,15 +79,15 @@ static std::variant<EnvironmentFlow, EnvironmentFlowFailure> AnalyzeSites(
       spent += storage.capacity() * sizeof(T);
       return true;
     };
-    if (!reserve(entries, graph.blocks.size()) ||
-        !reserve(pending, graph.blocks.size()) ||
+    if (!reserve(entries, graph.Size()) ||
+        !reserve(pending, graph.Size()) ||
         !reserve(before, sites.size()) ||
         !reserve(definitions, pushes) || !reserve(bindings, accesses) ||
         (!capture_layout && !reserve(allocations, pushes)) ||
         (demand && (!reserve(available_depth, pushes) ||
                     !reserve(unobserved, sites.size()))))
       return EnvironmentFlowFailure{EnvironmentFlowError::kResourceLimit, {}};
-    entries.resize(graph.blocks.size());
+    entries.resize(graph.Size());
     before.resize(sites.size());
     if (demand) unobserved.resize(sites.size());
     if (demand && demand->local_pops[0] == 0) unobserved[0] = true;
@@ -114,7 +114,6 @@ static std::variant<EnvironmentFlow, EnvironmentFlowFailure> AnalyzeSites(
     // result. Only capture analysis uses layout IDs in place of physical IDs.
     for (std::size_t cursor = 0; cursor < pending.size(); ++cursor) {
       const auto id = pending[cursor];
-      const auto& block = graph.blocks[id.value];
       if (demand && unobserved[id.value]) {
         ++visits;
         const auto bound = *demand->local_pops[id.value];
@@ -127,15 +126,17 @@ static std::variant<EnvironmentFlow, EnvironmentFlowFailure> AnalyzeSites(
             (!pop && !std::holds_alternative<std::monostate>(site.operation)) ||
             bound < consumes_frame)
           return EnvironmentFlowFailure{EnvironmentFlowError::kInvalidGraph, site.pc};
-        for (std::size_t i = 0; i < block.successor_count; ++i) {
-          const auto target = block.successors[i].target;
+        for (std::size_t i = 0; i < graph.EdgeCount(id.value); ++i) {
+          const auto edge = graph.Edge(id.value, i);
+          if (!edge) continue;
+          const auto target = edge->target;
           const auto next = demand->local_pops[target.value];
           if (!next || *next > bound - consumes_frame)
             return EnvironmentFlowFailure{EnvironmentFlowError::kInvalidGraph, site.pc};
           if (!unobserved[target.value]) {
             if (entries[target.value])
               return EnvironmentFlowFailure{EnvironmentFlowError::kAmbiguousJoin,
-                                            graph.blocks[target.value].begin};
+                                            graph.Begin(target.value)};
             unobserved[target.value] = true;
             pending.push_back(target);
           }
@@ -143,9 +144,9 @@ static std::variant<EnvironmentFlow, EnvironmentFlowFailure> AnalyzeSites(
         continue;
       }
       auto current = *entries[id.value];
-      for (std::size_t i = block.first_instruction;
-           i < std::size_t(block.first_instruction) + block.instruction_count;
-           ++i) {
+      const auto first = graph.First(id.value);
+      const auto end = first + graph.InstructionCount(id.value);
+      for (std::size_t i = first; i < end; ++i) {
         ++visits;
         const auto& instruction = sites[i];
         before[i] = current;
@@ -180,14 +181,16 @@ static std::variant<EnvironmentFlow, EnvironmentFlowFailure> AnalyzeSites(
           }
         }
       }
-      for (std::size_t i = 0; i < block.successor_count; ++i) {
-        const auto target = block.successors[i].target;
+      for (std::size_t i = 0; i < graph.EdgeCount(id.value); ++i) {
+        const auto edge = graph.Edge(id.value, i);
+        if (!edge) continue;
+        const auto target = edge->target;
         auto& entry = entries[target.value];
         if (demand && demand->local_pops[target.value]) {
           const bool can_project = available(current) >= *demand->local_pops[target.value];
           if (can_project ? entry.has_value() : unobserved[target.value])
             return EnvironmentFlowFailure{EnvironmentFlowError::kAmbiguousJoin,
-                                          graph.blocks[target.value].begin};
+                                          graph.Begin(target.value)};
           if (can_project) {
             if (!unobserved[target.value]) {
               unobserved[target.value] = true;
@@ -200,7 +203,7 @@ static std::variant<EnvironmentFlow, EnvironmentFlowFailure> AnalyzeSites(
         // view needs only agreeing sender-relative ancestry and true slot bounds.
         if (entry && *entry != current)
           return EnvironmentFlowFailure{EnvironmentFlowError::kAmbiguousJoin,
-                                        graph.blocks[target.value].begin};
+                                        graph.Begin(target.value)};
         if (!entry) {
           entry = current;
           pending.push_back(target);
@@ -250,13 +253,8 @@ static std::variant<EnvironmentFlow, EnvironmentFlowFailure> AnalyzeSites(
 std::variant<EnvironmentFlow, EnvironmentFlowFailure> AnalyzeEnvironmentSites(
     std::span<const EnvironmentSite> sites, const NormalFlow& graph,
     EnvironmentBudget budget, const EnvironmentDemand* demand) {
-  return AnalyzeSites(sites, graph, budget, demand, detail::EnvironmentPopCheck::kRequireFrame);
-}
-
-std::variant<EnvironmentFlow, EnvironmentFlowFailure> detail::AnalyzeCaptureEnvironmentSites(
-    std::span<const EnvironmentSite> sites, const NormalFlow& graph,
-    EnvironmentBudget budget, const EnvironmentDemand& demand) {
-  return AnalyzeSites(sites, graph, budget, &demand, EnvironmentPopCheck::kIgnoreUnobservedFrame);
+  return detail::AnalyzeEnvironmentGraph(sites, detail::EnvironmentGraph(graph),
+      budget, demand, detail::EnvironmentPopCheck::kRequireFrame);
 }
 
 std::variant<EnvironmentFlow, EnvironmentFlowFailure> AnalyzeEnvironments(

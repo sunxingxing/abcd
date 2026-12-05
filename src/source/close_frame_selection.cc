@@ -469,12 +469,12 @@ bool ResolveFrameReads(const FilePhasedFunction& method, const FunctionTree& tre
     if (!op || op->value >= original.cells->references.size()) return false;
     const auto& use = original.cells->references[op->value];
     const auto ordinary = cell(choice.ordinary);
-    const auto nested = cell(choice.nested);
-    if (!use || !ordinary || !nested || use->cell != *ordinary || use->kind != CellAccessKind::kLoad ||
+    const auto alternate = cell(choice.alternate);
+    if (!use || !ordinary || !alternate || use->cell != *ordinary || use->kind != CellAccessKind::kLoad ||
         use->expression.value >= tree.expressions.size()) return false;
     const auto* symbol = std::get_if<SymbolExpr>(&tree.expressions[use->expression.value].expression);
     if (!symbol || symbol->symbol != original.cells->bindings[ordinary->value].binding) return false;
-    result.reads.push_back({*op, use->expression, *ordinary, *nested, original.cells->bindings[nested->value].binding});
+    result.reads.push_back({*op, use->expression, *ordinary, *alternate, original.cells->bindings[alternate->value].binding});
   }
   std::sort(result.reads.begin(), result.reads.end(), [&](const auto& a, const auto& b) {
     budget.Step(); return a.expression < b.expression;
@@ -483,8 +483,8 @@ bool ResolveFrameReads(const FilePhasedFunction& method, const FunctionTree& tre
     budget.Step();
     if (result.reads[i-1].expression == result.reads[i].expression) return false;
   }
-  Reserve(result.exits, selection.nested.size(), budget);
-  for (const auto& edge : selection.nested) {
+  Reserve(result.exits, selection.alternatives.size(), budget);
+  for (const auto& edge : selection.alternatives) {
     budget.Step();
     const auto op = at(edge.source, ExceptionPhase::kBefore);
     if (!op) return false;

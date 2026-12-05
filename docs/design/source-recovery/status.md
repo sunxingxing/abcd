@@ -17,6 +17,27 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d0de4fe4` · catch 的代表词法环境（2026-12-06）
+
+- `6719920/ActivityListController.mjs` 的方法 `6721264` 有 355 条
+  异常边进入 PC 29763 的处理器。旧代表路径保留较浅的 17 条边，
+  处理器弹出一层并重抛后，在 PC 29850 与独立到达的外层环境冲突。
+  现在只在旧代表路径因环境合流拒绝时，复用原分组尝试另一侧。
+  词法绑定求解与活跃帧需求直接读取原分相图的后继，按原序号屏蔽
+  已证明的代表边。原始边仍保留在各自验证的输入中。
+  [真实入口](../../../artifacts/decompile/main-journal-activity-list-frame-trace/trace.log) ·
+  [反向投影](../../../artifacts/decompile/main-journal-activity-deeper-view/trace.log)
+- 目标目前仍部分输出。它已越过词法绑定导入，进入迭代器内的透明
+  转发验证。PC 4583 的一个模块动作在源码图中通往另一异常目的地，
+  需核对它与已完成关闭的关系。单测用转发后弹出环境和独立到达路径
+  的组合检查两侧绑定，环境流、分相环境和记录关闭三项定向单测通过。
+  目标除了清单里的拒绝位置，其余五份制品逐字节一致，上一条
+  `DetailsPage.mjs` 的六份制品逐字节一致。
+  [转发拒绝](../../../artifacts/decompile/main-journal-activity-forwarding-fact/trace.log) ·
+  [当前记录](../../../artifacts/decompile/main-journal-activity-borrowed-env/record/manifest.json) ·
+  [单测](../../../tests/unit/analysis/phased_environment_test.cc) ·
+  [通用性审计](shape-restrictions-audit.md#catch-的代表词法环境2026-12-06)
+
 ## 仓内动态 ABC `d0de4fe4` · 条件臂内调用的实参（2026-12-06）
 
 - `6622277/DetailsPage.mjs` 完整导出。方法 `6626824` 在 PC 558

@@ -30,10 +30,10 @@ struct FrameReadBinding {
 };
 struct FrameReadChoice {
   analysis::ExceptionNodeId observation;
-  FrameReadBinding ordinary, nested;
+  FrameReadBinding ordinary, alternate;
 };
 struct FrameReadArrivals {
-  std::vector<analysis::EnvironmentFrameEdge> nested;
+  std::vector<analysis::EnvironmentFrameEdge> alternatives;
   std::vector<FrameReadChoice> reads;
 };
 struct ConditionalFrameBinding {
