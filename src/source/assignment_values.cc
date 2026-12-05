@@ -191,7 +191,7 @@ std::optional<analysis::OpId> EvaluationProducer(const analysis::ValueProgram& g
 }
 void BuildAssignmentValues(const ValueProgram& graph, EvaluationPlan& plan,
     std::span<const std::optional<OpId>> module_peers, const EvaluationSequence& sequence,
-    TreeCheckBudget& budget) {
+    TreeCheckBudget& budget, std::span<const std::optional<UseId>> rejected) {
   bool needed = false;
   for (const auto& op : graph.ops) {
     budget.Step(); const auto shape = DescribeEvaluation(op.operation);
@@ -203,6 +203,7 @@ void BuildAssignmentValues(const ValueProgram& graph, EvaluationPlan& plan,
   for (std::uint32_t v = 0; v < counts.size(); ++v) {
     budget.Step(); const auto& item = counts[v]; if (!item.Proposed()) continue;
     const auto store = std::get<OpId>(graph.uses[item.store->value].owner);
+    if (!rejected.empty() && rejected[store.value] == item.consumer) continue;
     const auto* consumer = std::get_if<OpId>(&graph.uses[item.consumer->value].owner);
     if (plan.flow == EvaluationFlow::kNormal && consumer && InvocationInput(graph, plan, {v})) {
       // A captured store can dominate a conditional read of its input. It

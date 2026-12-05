@@ -13135,3 +13135,25 @@ TDZ 行为或 marker 在下一次浅帧异常前已经复位。真实样例及
 [旧版夹具拒绝](../../../artifacts/decompile/main-mathjs-sparse-constants-final/baseline-test.log) ·
 [行为与反例](../../../tests/integration/generator_entry_constants.mjs) ·
 [位置与制品](../../../artifacts/decompile/main-mathjs-sparse-constants-final/verification.json)
+
+## 独立赋值的求值重试（2026-12-05）
+
+1. `lruQueue.mjs` 首次求值时，循环调用中的前缀更新已经落入实参。
+   函数前面的 PC 25 写入无法进入另一处表达式，旧版放弃全部赋值提案。循环里
+   的写入因此变成独立效果，原成员引用最终以 `kNotInline` 拒绝。固定 SDK
+   生成的 O0/O2 命名成员夹具复现同一调用拒绝。
+2. 同一回退作用于独立语句、分支、循环和同一调用的多个操作数。命名及计算
+   成员夹具核对接收者、访问器、setter、守卫分支与异常顺序。颠倒 setter
+   顺序的单测保留不能移动的写入和原调用拒绝。含跨异常阶段的选择性重试尚无
+   独立实包验证。
+3. 只有同时存在已放置和未放置的提案，才尝试仅排除未放置的写入与消费点对。
+   旧排程的成功提案仍须在新排程中通过所有权、效果顺序、异常和成员引用的
+   独立检查。测试把前缀更新改为后缀，原可观察轨迹确实改变。
+4. `BuildEvaluationAttempt` 从失败计划复用现有写入到消费点列，重试共用同一
+   `ValueProgram` 和调度器。调整将改变定义的使用者与效果后缀，须重跑排程；
+   逐条修改既有放置缺少这两项证明。选择性重试至多一次，成功首轮不增加重试。
+   失败时使用现有回退，在本次既有工作额度内完成。未新增 CFG 或 SSA 表。
+
+[旧版轨迹](../../../artifacts/decompile/main-mathjs-lru-predicate-assignment/trace.log) ·
+[行为与反例](../../../tests/integration/independent_assignment_retry.mjs) ·
+[位置与制品](../../../artifacts/decompile/main-mathjs-lru-selective-final/verification.json)

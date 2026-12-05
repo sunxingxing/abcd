@@ -73,7 +73,9 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     ClassStorageSource class_storage = ClassStorageSource::kExplicit,
     CatchPhiBindings catch_bindings = CatchPhiBindings::kPreserve,
     bool* literal_catch_retry = nullptr, const EvaluationClassInput& class_input = {},
-    std::span<const analysis::OpId> repeated_immediates = {}) {
+    std::span<const analysis::OpId> repeated_immediates = {},
+    std::span<const std::optional<analysis::UseId>> rejected_assignments = {},
+    std::vector<std::optional<analysis::UseId>>* unplaced_assignments = nullptr) {
   EvaluationDiagnostic witness(graph);
   const auto Require = [&](bool condition, Error error) { if (!condition) throw EvaluationFailure{error, witness.Get()}; };
   auto work = budget.work; auto bytes = budget.bytes;
@@ -654,7 +656,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     admit(sequence_budget.Bytes(), 1); step(sequence_budget.Work());
     if (assignments) {
       TreeCheckBudget assignment_budget({bytes, work});
-      BuildAssignmentValues(graph, plan, module_index.peers, sequence, assignment_budget);
+      BuildAssignmentValues(graph, plan, module_index.peers, sequence, assignment_budget, rejected_assignments);
       // The availability proof and observation census have ended. Only
       // the two published use/producer columns survive into scheduling.
       admit(plan.assignment_values.capacity(), sizeof(std::optional<analysis::OpId>));
@@ -1299,13 +1301,26 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     // failure charged as its entire allowance. All preceding passes succeeded,
     // so this census can report exact work without hiding failed subpass work.
     // VerifyAssignmentValues independently repeats this placement obligation.
+    const auto assignment_placed = [&](std::size_t store, analysis::UseId consumer) {
+      const auto& placement = plan.operations[store];
+      return placement.kind == AssignmentResultKind(graph.uses[consumer.value]) &&
+          placement.consumer == consumer && !placement.temporary;
+    };
     for (std::size_t i = 0; i < plan.assignment_consumers.size(); ++i) {
       step();
       const auto consumer = plan.assignment_consumers[i];
-      if (!consumer) continue;
-      const auto& placement = plan.operations[i];
-      if (placement.kind != AssignmentResultKind(graph.uses[consumer->value]) ||
-          placement.consumer != consumer || placement.temporary) {
+      if (consumer && !assignment_placed(i, *consumer)) {
+        if (unplaced_assignments && plan.assignment_consumers.size() <= work) {
+          // The attempt is already rejected. Reuse its assignment column to
+          // carry exact exclusions, and retry only if some placements survived.
+          bool has_placed = false;
+          for (std::size_t store = 0; store < plan.assignment_consumers.size(); ++store) {
+            step();
+            auto& use = plan.assignment_consumers[store];
+            if (use && assignment_placed(store, *use)) { use.reset(); has_placed = true; }
+          }
+          if (has_placed) *unplaced_assignments = std::move(plan.assignment_consumers);
+        }
         if (assignment_proposal) *assignment_proposal = AssignmentProposal::kUnplaced;
         measured = true;
         return EvaluationFailure{Error::kOwnership, witness.Get()};
@@ -1565,13 +1580,46 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
   std::uint64_t cost = 0;
   bool precise = false;
   std::vector<analysis::OpId> unplaced;
-  auto result = BuildEvaluationAttempt(
-      graph, declarations, object_definitions, {budget.bytes, allowance}, incoming, functions, modules, flow,
-      demands, initializers, closure_writes, definitions, receiver_guards,
-      entry_demands, binding_demands, self_order, prototype_reads, array_source, assignments,
-      &assignment_proposal, guarded, for_of, derived, phased_prefixes, selection_placement, staging,
-      &cost, &precise, postfix, &marked, {}, &unplaced, catch_snapshots, cell_coverage, receiver_uses, exception_regions,
-      iterator_proof, sendable_environments, class_storage, catch_bindings, literal_catch_retry, class_input, repeated_immediates);
+  bool retried_assignments = false;
+  const auto attempt = [&](bool try_postfix, std::span<const analysis::OpId> skip_postfixes,
+                           std::vector<analysis::OpId>* unplaced_postfixes) {
+    const auto build = [&](analysis::SemanticBudget limit, std::span<const std::optional<analysis::UseId>> skip,
+                          std::vector<std::optional<analysis::UseId>>* rejected) {
+      return BuildEvaluationAttempt(
+          graph, declarations, object_definitions, limit, incoming, functions, modules, flow,
+          demands, initializers, closure_writes, definitions, receiver_guards,
+          entry_demands, binding_demands, self_order, prototype_reads, array_source, assignments,
+          &assignment_proposal, guarded, for_of, derived, phased_prefixes, selection_placement, staging,
+          &cost, &precise, try_postfix, try_postfix ? &marked : nullptr, skip_postfixes, unplaced_postfixes,
+          catch_snapshots, cell_coverage, receiver_uses, exception_regions, iterator_proof, sendable_environments,
+          class_storage, catch_bindings, literal_catch_retry, class_input, repeated_immediates, skip, rejected);
+    };
+    std::vector<std::optional<analysis::UseId>> rejected;
+    auto result = build({budget.bytes, allowance}, {}, retried_assignments ? nullptr : &rejected);
+    if (rejected.empty() || !precise || cost >= allowance) return result;
+    const auto retained = rejected.capacity() * sizeof(rejected.front());
+    if (retained >= budget.bytes) return result;
+    // Recompute use ownership and effect suffixes with the original SSA and
+    // only the failed proposals removed. Spend the unused part of this share;
+    // the existing full fallback still has its allowance if this cannot prove.
+    retried_assignments = true;
+    const auto original_cost = cost;
+    const bool original_marked = marked;
+    assignment_proposal = AssignmentProposal::kNone;
+    marked = false;
+    auto selective = build({budget.bytes - retained, allowance - original_cost}, rejected, nullptr);
+    cost += original_cost;
+    if (auto* plan = std::get_if<EvaluationPlan>(&selective)) {
+      plan->work += original_cost;
+      return selective;
+    }
+    assignment_proposal = AssignmentProposal::kUnplaced;
+    marked = original_marked;
+    if (unplaced_postfixes) unplaced_postfixes->clear();
+    if (literal_catch_retry) *literal_catch_retry = false;
+    return result;
+  };
+  auto result = attempt(postfix, {}, &unplaced);
   std::uint64_t used = 0, attempts = 1;
   for (bool selected_postfixes = false; std::holds_alternative<EvaluationFailure>(result) && marked;) {
     const auto error = std::get<EvaluationFailure>(result);
@@ -1597,15 +1645,9 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
       selected_postfixes = true;
     }
     const bool retry_postfixes = discard_assignments || discard_unplaced_postfixes;
-    result = BuildEvaluationAttempt(
-        graph, declarations, object_definitions, {budget.bytes, allowance}, incoming, functions, modules, flow,
-        demands, initializers, closure_writes, definitions, receiver_guards,
-        entry_demands, binding_demands, self_order, prototype_reads, array_source, assignments,
-        &assignment_proposal, guarded, for_of, derived, phased_prefixes, selection_placement, staging, &cost, &precise,
-        retry_postfixes, retry_postfixes ? &marked : nullptr,
+    result = attempt(retry_postfixes,
         retry_postfixes && selected_postfixes ? std::span<const analysis::OpId>(unplaced) : std::span<const analysis::OpId>{},
-        retry_postfixes && !selected_postfixes ? &unplaced : nullptr, catch_snapshots, cell_coverage, receiver_uses, exception_regions, iterator_proof,
-        sendable_environments, class_storage, catch_bindings, literal_catch_retry, class_input, repeated_immediates);
+        retry_postfixes && !selected_postfixes ? &unplaced : nullptr);
     if (!retry_postfixes) break;
   }
   const std::uint64_t left = shares - attempts + 1;
