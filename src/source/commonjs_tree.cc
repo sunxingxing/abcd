@@ -124,7 +124,7 @@ RecordSourceResult BuildCommonJsTree(
     }
     std::ostringstream output;
     output << kPrefix;
-    auto result = PrintFamilyDraft(tree, output, {}, {}, &globals);
+    auto result = PrintFamilyDraft(tree, output, {}, {}, &globals, FamilyPositionRetention::kWhilePrinting);
     if (const auto* error = std::get_if<TreePrintFailure>(&result)) throw *error;
     const auto& printed = std::get<PrintedFamilyDraft>(result);
     PrintedSource source;

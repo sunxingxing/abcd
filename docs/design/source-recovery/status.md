@@ -17,6 +17,26 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d0de4fe4` · ECharts 完整发布（2026-12-06）
+
+- `5505342/echarts.esm.cjs` 完整导出 7,015 个方法。活跃分析按点区间
+  转换稀疏与稠密存储，按原顺序移交事实并释放已消费的区间。宽结果
+  按行共享点编号，常量查询以位表复用密集选区中的活跃事实编号，
+  CommonJS 文本输出按作用域释放打印位置。
+- 同一普通构建两次单条导出的进程峰值 RSS 分别为 999,309,312 和
+  959,496,192 字节。使用 `--workers 8`，选中一条记录由一个
+  worker 执行。较高的一次距离 1 GB 上限约 0.69 MB，整包负载未测。
+  3,473,109 字节的
+  源码通过 `node --check`。源码、元数据、声明、两份位置和 manifest
+  条目与前一版可完整导出的诊断构建一致。
+  [第一次导出](../../../artifacts/decompile/main-echarts-shared-constant-facts/export.log) ·
+  [第二次导出](../../../artifacts/decompile/main-echarts-shared-constant-repeat/export.log) ·
+  [记录清单](../../../artifacts/decompile/main-echarts-shared-constant-facts/record/manifest.json)
+- `recovery_flow_test` 和 `recovery_projection_test` 通过。10 个
+  CommonJS 编译对照的 120 份制品逐字节一致。
+  [制品对照](../../../artifacts/decompile/main-commonjs-shared-constant-parity/parity.json) ·
+  [通用性审计](shape-restrictions-audit.md#活跃事实的分块存储与发布2026-12-06)
+
 ## 仓内动态 ABC `d0de4fe4` · 打印求值的存储压缩（2026-12-06）
 
 - ECharts 方法 `5505537` 的打印变量计划先为可达活跃事实建立值状态，

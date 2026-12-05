@@ -48,13 +48,11 @@ static std::variant<FlowDefinitions,TreeStructureError> SolveDefinitions(
     std::sort(observed.begin(), observed.end(), query_less);
     for (const auto query : observed) {
       budget.Step(); RequireTree(query.point.value < flow.events.size() && query.binding.value < flow.bindings.size(), Error::kOwnership);
-      RequireTree(std::binary_search(live.live_in.begin(), live.live_in.end(), query, query_less), Error::kOwnership);
+      RequireTree(live.live_in.Contains(query, query_less), Error::kOwnership);
     }
     const auto add=[&](ReachingDefinition fact) {
       const LiveBinding key{fact.point,flow.definitions[fact.definition.value].binding};
-      const auto found=std::lower_bound(live.live_in.begin(),live.live_in.end(),key,
-          [&](auto a,auto b){budget.Step();return a<b;});
-      if(found!=live.live_in.end()&&*found==key&&facts.insert(fact).second)pending.push_back(fact);
+      if(live.live_in.Contains(key,query_less)&&facts.insert(fact).second)pending.push_back(fact);
     };
     for(std::size_t i=0;i<flow.definitions.size();++i) {
       budget.Step();if(!live.live_definitions[i])continue;

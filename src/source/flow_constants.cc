@@ -2,6 +2,7 @@
 #include "point_binding_index.h"
 #include "primitive_value.h"
 #include "recovery_scratch.h"
+#include <bit>
 #include <limits>
 #include <algorithm>
 #include <stdexcept>
@@ -173,29 +174,79 @@ std::variant<FlowConstants,TreeStructureError> SolveConstants(
         read_bindings[definition.input->binding.value]=1;occurrence_values=true;
       }
     }
-    struct LiveFactId {std::uint32_t value;};
-    std::vector<LiveFactId> fact_ids;
+    const auto live_facts = live.live_in.View();
+    constexpr auto word_bits = std::numeric_limits<std::uint64_t>::digits;
+    struct FactWord { std::uint64_t mask = 0; std::uint32_t before = 0; };
+    std::vector<FactWord> selected_facts;
+    std::vector<std::uint32_t> fact_ids;
+    std::size_t fact_count = 0;
+    const auto selected = [&](LiveBinding fact) { return read_bindings[fact.binding.value] && reachable(fact.point); };
     if(occurrence_values) {
-      RequireTree(live.live_in.size()<=std::numeric_limits<std::uint32_t>::max(),TreeStructureError::kResourceLimit);
-      std::size_t count=0;std::optional<LiveBinding> previous;
+      RequireTree(live_facts.size() <= std::numeric_limits<std::uint32_t>::max(), TreeStructureError::kResourceLimit);
+      std::optional<LiveBinding> previous;
       for(const auto& fact:live.live_in) {
         budget.Step();RequireTree(fact.binding.value<bindings&&fact.point.value<flow.events.size()&&(!previous||*previous<fact),TreeStructureError::kOwnership);
-        previous=fact;count+=read_bindings[fact.binding.value]&&reachable(fact.point);
+        previous = fact;
+        fact_count += selected(fact);
       }
-      budget.Array(fact_ids,count);std::size_t next=0;
-      for(std::size_t i=0;i<live.live_in.size();++i){budget.Step();if(read_bindings[live.live_in[i].binding.value]&&reachable(live.live_in[i].point))fact_ids[next++]={static_cast<std::uint32_t>(i)};}
+      const auto words = live_facts.size() / word_bits + (live_facts.size() % word_bits != 0);
+      // A dense selection shares the original fact numbers. The word
+      // prefix maps them to lattice numbers without copying selected IDs.
+      if (fact_count && std::uint64_t{words} * sizeof(FactWord) <=
+              std::uint64_t{fact_count} * sizeof(std::uint32_t))
+        budget.Array(selected_facts, words);
+      else budget.Array(fact_ids, fact_count);
+      if (fact_count) {
+        std::uint32_t next = 0, i = 0;
+        for (const auto fact : live.live_in) {
+          budget.Step();
+          if (selected_facts.empty()) {
+            if (selected(fact)) fact_ids[next++] = i;
+          } else {
+            auto& word = selected_facts[i / word_bits];
+            const auto bit = i % word_bits;
+            if (bit == 0) word.before = next;
+            if (selected(fact)) { word.mask |= std::uint64_t{1} << bit; ++next; }
+          }
+          ++i;
+        }
+      }
     }
-    const PointBindingIndex facts_by_point(std::span<const LiveFactId>{fact_ids},
-        flow.events.size(), bindings, [&](LiveFactId id) { return live.live_in[id.value]; }, budget);
+    const PointBindingIndex facts_by_point(std::span<const std::uint32_t>{fact_ids},
+        flow.events.size(), bindings, [&](std::uint32_t id) { return live_facts[id]; }, budget);
+    const auto find_fact = [&](LiveBinding fact) -> std::optional<std::size_t> {
+      if (selected_facts.empty()) return facts_by_point.Find(fact);
+      const auto found = live_facts.Find(fact, [&](LiveBinding left, LiveBinding right) {
+        budget.Step(); return left < right;
+      });
+      if (!found) return {};
+      const auto& word = selected_facts[*found / word_bits];
+      const auto bit = std::uint64_t{1} << (*found % word_bits);
+      if (!(word.mask & bit)) return {};
+      return word.before + std::popcount(word.mask & (bit - 1));
+    };
+    const auto visit_facts = [&](const auto& visit) {
+      if (selected_facts.empty()) {
+        for (std::uint32_t i = 0; i < fact_ids.size(); ++i) visit(i, fact_ids[i]);
+        return;
+      }
+      for (std::size_t i = 0; i < selected_facts.size(); ++i) {
+        budget.Step();
+        const auto& word = selected_facts[i];
+        auto id = word.before;
+        for (auto bits = word.mask; bits; bits &= bits - 1)
+          visit(id++, i * word_bits + std::countr_zero(bits));
+      }
+    };
     // A single preserved incoming value with no definition is an equality.
     // Contract those edges before allocating lattice states and dependencies.
     // A join, a storage reset, a definition and the entry keep their own
     // equation. An unseeded cycle keeps one equation so it still becomes
     // unknown at the same fixed point.
     constexpr auto representative_bit = std::uint32_t{1} << (std::numeric_limits<std::uint32_t>::digits - 1);
-    RequireTree(fact_ids.size() < representative_bit, TreeStructureError::kResourceLimit);
+    RequireTree(fact_count < representative_bit, TreeStructureError::kResourceLimit);
     std::vector<std::uint32_t> fact_states;
-    budget.Array(fact_states, fact_ids.size());
+    budget.Array(fact_states, fact_count);
     for (std::uint32_t i = 0; i < fact_states.size(); ++i) { budget.Step(); fact_states[i] = i; }
     const auto representative = [&](std::uint32_t at) {
       auto root = at;
@@ -208,10 +259,10 @@ std::variant<FlowConstants,TreeStructureError> SolveConstants(
       }
       return root;
     };
-    for (std::uint32_t i = 0; i < fact_ids.size(); ++i) {
+    visit_facts([&](std::uint32_t i, std::size_t live_id) {
       budget.Step();
-      const auto fact = live.live_in[fact_ids[i].value];
-      if (fact.point == flow.entry) continue;
+      const auto fact = live_facts[live_id];
+      if (fact.point == flow.entry) return;
       const FlowEdge* incoming = nullptr;
       for (auto link = flow.events[fact.point.value].incoming; link; link = flow.edges[*link].incoming) {
         budget.Step();
@@ -220,13 +271,13 @@ std::variant<FlowConstants,TreeStructureError> SolveConstants(
         if (incoming) { incoming = nullptr; break; }
         incoming = &edge;
       }
-      if (!incoming) continue;
+      if (!incoming) return;
       const auto defined = flow.events[incoming->from.value].definition;
       if ((defined && flow.definitions[defined->value].binding == fact.binding) ||
-          flow.TransferBinding(fact.binding, *incoming) != FlowUnitTransfer::kPreserved) continue;
-      if (const auto source = facts_by_point.Find({incoming->from, fact.binding}))
+          flow.TransferBinding(fact.binding, *incoming) != FlowUnitTransfer::kPreserved) return;
+      if (const auto source = find_fact({incoming->from, fact.binding}))
         fact_states[i] = representative(static_cast<std::uint32_t>(*source));
-    }
+    });
     for (std::uint32_t i = 0; i < fact_states.size(); ++i) {
       budget.Step(); fact_states[i] = representative(i);
     }
@@ -251,12 +302,12 @@ std::variant<FlowConstants,TreeStructureError> SolveConstants(
       }
     }
     const auto fact_node=[&](LiveBinding fact)->std::optional<ValueId> {
-      const auto found = facts_by_point.Find(fact);
+      const auto found = find_fact(fact);
       if (!found) return {};
       return ValueId{static_cast<std::uint32_t>(fact_begin + (fact_states[*found] & ~representative_bit))};
     };
-    const auto fact_inputs=[&](LiveFactId id,const auto& node,const auto& definition) {
-      const auto& fact=live.live_in[id.value];const auto& event=flow.events[fact.point.value];
+    const auto fact_inputs=[&](std::size_t id,const auto& node,const auto& definition) {
+      const auto fact=live_facts[id];const auto& event=flow.events[fact.point.value];
       if(fact.point==flow.entry||!event.incoming)node(std::optional<ValueId>{});
       for(auto edge=event.incoming;edge;edge=flow.edges[*edge].incoming) {
         budget.Step();const auto predecessor=flow.edges[*edge].from;if(!reachable(predecessor))continue;const auto defined=flow.events[predecessor.value].definition;
@@ -285,11 +336,11 @@ std::variant<FlowConstants,TreeStructureError> SolveConstants(
     const auto count_input=[&](std::optional<ValueId> id){budget.Step();count+=id.has_value();};
     for(std::size_t i=0;i<values.size();++i){budget.Step();if(retained(i))inputs(values[i],count_input);}
     for(const auto id:equations){budget.Step();inputs(expressions[id.value],count_input);}
-    for(std::size_t i=0;i<fact_ids.size();++i) {
+    visit_facts([&](std::uint32_t i, std::size_t live_id) {
       budget.Step();
       if(fact_states[i]&representative_bit)
-        fact_inputs(fact_ids[i],count_input,[&](const auto& value){inputs(value,count_input);});
-    }
+        fact_inputs(live_id,count_input,[&](const auto& value){inputs(value,count_input);});
+    });
     for(const auto& reference:flow.references){budget.Step();if(read_site(reference))count_input(fact_node({reference.point,reference.binding}));}
     RequireTree(count<=std::numeric_limits<std::uint32_t>::max(),TreeStructureError::kResourceLimit);
     budget.Array(dependencies,count);std::size_t next=0,ready=0;
@@ -331,13 +382,13 @@ std::variant<FlowConstants,TreeStructureError> SolveConstants(
     };
     for(std::size_t i=0;i<bindings;++i){budget.Step();if(stable[i])update(binding({static_cast<std::uint32_t>(i)}),{ValueKind::kBinding,nullptr,{},SymbolId{static_cast<std::uint32_t>(i)}});}
     for(std::size_t i=0;i<values.size();++i){budget.Step();if(retained(i)&&!stable[flow.definitions[i].binding.value])connect_value(values[i],binding(flow.definitions[i].binding));}
-    for(std::size_t i=0;i<fact_ids.size();++i) {
+    visit_facts([&](std::uint32_t i, std::size_t live_id) {
       budget.Step();
-      if(!(fact_states[i]&representative_bit))continue;
+      if(!(fact_states[i]&representative_bit))return;
       const ValueId target{static_cast<std::uint32_t>(fact_begin+(fact_states[i]&~representative_bit))};
-      fact_inputs(fact_ids[i],[&](std::optional<ValueId> source){if(source)depend(*source,target);else update(target,unknown);},
+      fact_inputs(live_id,[&](std::optional<ValueId> source){if(source)depend(*source,target);else update(target,unknown);},
           [&](const FlowDefinitionValue& value){connect_value(value,target);});
-    }
+    });
     for(const auto& reference:flow.references) {
       budget.Step();if(const auto id=read_site(reference)) {
         const auto target=*expression(*id);const auto source=fact_node({reference.point,reference.binding});
