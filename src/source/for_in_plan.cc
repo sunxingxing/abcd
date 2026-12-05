@@ -15,7 +15,7 @@ using Error = ForInError;
 // A next result is Undefined or a property key, which may include the pinned
 // Proxy Symbol path. Key truthiness is deliberately unknown ("" is a key).
 constexpr std::uint8_t kDone = 1, kKey = 2, kAll = kDone | kKey;
-enum class FactKind : std::uint8_t { kUnknown, kConstant, kKey, kTest };
+enum class FactKind : std::uint8_t { kUnknown, kConstant, kKey, kTest, kCompletionTest };
 struct Fact {
   FactKind kind = FactKind::kUnknown;
   SpecialValue constant = SpecialValue::kUndefined;
@@ -354,6 +354,7 @@ class Proof {
       }
       q.Require(Inside(*natural, loop.body) && !Inside(*natural, loop.exit), Error::kExit);
       q.Require(Dominates(Success(loop.advance), branch_op.block), Error::kAdvance);
+      MarkCompletionTest(loop);
     }
     for (std::uint32_t e = 0; e < arcs.size(); ++e) {
       q.Step(); if (!loops.backedges[e] || !owners[loops.backedges[e]->value]) continue;
@@ -391,6 +392,37 @@ class Proof {
       plan.step_transports[i] = *input;
     }
   }
+  void MarkCompletionTest(const ForInLoop& loop) {
+    // Truths computes every nullish comparison of the next result. Only
+    // dependencies of the proved exit decision belong to the protocol.
+    // Other post-binding comparisons use the language key in source.
+    q.witness = {Error::kDone, loop.acquisition, loop.decision};
+    const auto& condition = g.uses[g.ops[loop.decision.value].first_use.value].operand;
+    const auto* first = std::get_if<ValueId>(&condition);
+    q.Require(first, Error::kDone);
+    auto pending = std::optional{Canon(*first)};
+    while (pending) {
+      q.Step();
+      const auto value = *pending;
+      pending.reset();
+      auto& fact = facts[value.value];
+      if (fact.kind != FactKind::kTest) break;
+      q.Require(fact.advance == loop.advance, Error::kDone);
+      fact.kind = FactKind::kCompletionTest;
+      const auto* origin = std::get_if<OpResult>(&g.values[value.value].origin);
+      q.Require(origin, Error::kDone);
+      const auto& op = g.ops[origin->op.value];
+      for (const auto& use : std::span(g.uses).subspan(op.first_use.value, op.use_count)) {
+        q.Step();
+        const auto* input = std::get_if<ValueId>(&use.operand);
+        if (!input) continue;
+        const auto root = Canon(*input);
+        if (facts[root.value].kind != FactKind::kTest) continue;
+        q.Require(!pending, Error::kDone);
+        pending = root;
+      }
+    }
+  }
   void Uses(ForInPlan& plan) {
     for (std::uint32_t u = 0; u < g.uses.size(); ++u) {
       q.Step(); const auto& use = g.uses[u]; const auto* raw = std::get_if<ValueId>(&use.operand);
@@ -425,13 +457,17 @@ class Proof {
         q.Require(owner == loop.advance && use.role == OperandRole::kInput && use.purpose == ReadPurpose::kProtocol, Error::kEscape);
       } else if (result && key_loop[result->op.value]) {
         const auto slot = *key_loop[result->op.value]; const auto& loop = plan.loops[slot]; q.witness.acquisition = loop.acquisition;
-        if (inert_tests[owner.value] && op.result && facts[Canon(*op.result).value].advance == loop.advance) continue;
+        if (inert_tests[owner.value] && op.result) {
+          const auto& test = facts[Canon(*op.result).value];
+          if (test.kind == FactKind::kCompletionTest && test.advance == loop.advance) continue;
+        }
         q.Require(Dominates(loop.body, op.block), Error::kKeyBinding);
         plan.keys.push_back({slot, {u}});
-      } else if (facts[value.value].kind == FactKind::kTest && key_loop[facts[value.value].advance.value]) {
+      } else if (facts[value.value].kind == FactKind::kCompletionTest && key_loop[facts[value.value].advance.value]) {
         const auto& loop = plan.loops[*key_loop[facts[value.value].advance.value]];
         q.witness.acquisition = loop.acquisition;
-        q.Require(owner == loop.decision || inert_tests[owner.value], Error::kDone);
+        q.Require(owner == loop.decision || (inert_tests[owner.value] && op.result &&
+          facts[Canon(*op.result).value].kind == FactKind::kCompletionTest), Error::kDone);
       }
     }
   }
@@ -447,7 +483,7 @@ class Proof {
         plan.values[v] = ForInMember{*acquired[result->op.value], ForInRole::kEnumerator};
       else if (result && key_loop[result->op.value])
         plan.values[v] = ForInMember{*key_loop[result->op.value], ForInRole::kNextResult};
-      else if (facts[root.value].kind == FactKind::kTest && key_loop[facts[root.value].advance.value])
+      else if (facts[root.value].kind == FactKind::kCompletionTest && key_loop[facts[root.value].advance.value])
         plan.values[v] = ForInMember{*key_loop[facts[root.value].advance.value], ForInRole::kDoneTest};
     }
     for (std::uint32_t o = 0; o < g.ops.size(); ++o) {

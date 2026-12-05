@@ -1,5 +1,30 @@
 # 按用户要求进行的恢复条件审计
 
+## 枚举键在循环体内的比较（2026-12-06）
+
+1. **是否共因。** `parseObject` 的枚举终止分支和循环体内的空值
+   比较都从同一个推进结果导出。旧计划按值域识别出两项测试，却把两项都
+   算作协议事件。SDK O0/O2 都复现用户分支和普通实参消费引起的
+   `ForInError::kDone`。
+   [旧版真实记录](../../../artifacts/decompile/main-d16-ordered-first/record/manifest.json) ·
+   [旧版夹具](../../../artifacts/decompile/main-d16-util-for-in-evidence)
+2. **还会在哪里发生。** 已绑定键的严格或非严格空值比较、布尔反转与
+   嵌套运算，均可出现在循环体的普通分支和实参。夹具覆盖这些消费位置、
+   空字符串键和原型链键。真实方法还验证了键转换和属性读取的先后。
+   [编译夹具](../../../tests/integration/for_in_source_tests.mjs) ·
+   [真实方法行为](../../../artifacts/decompile/main-d16-util-real-behavior/behavior.log)
+3. **什么可以复用。** 结束判断的原始依赖必须符合协议。其他使用必须由
+   成功绑定键的分支支配。非布尔终止谓词、用原始键直接结束循环以及绑定前
+   读取原始结果仍由已有反例拒绝。空字符串键的普通布尔判断保留。
+   [原始协议反例](../../../tests/unit/source/for_in_plan_test.cc) ·
+   [定向测试](../../../artifacts/decompile/main-d16-util-release-validation/ctest.log)
+4. **是否统一。** [枚举计划](../../../src/source/for_in_plan.cc) 复用
+   同一份值域、规范值和支配关系。只沿已验证分支的 def-use 标记协议
+   依赖，单个事实至多标记一次。求值和源码流按原有成员与键使用表独立
+   验证。没有新增图、邻接、副本、求解或重试。
+   [原始位置](../../../artifacts/decompile/main-d16-util-release-validation/positions.json) ·
+   [制品对照](../../../artifacts/decompile/main-d16-util-release-validation/parity.json)
+
 ## 关闭保护范围中的不活跃异常表项（2026-12-06）
 
 1. **是否共因。** `decodeRow` 的异常计划在同一保护范围内识别出活跃
