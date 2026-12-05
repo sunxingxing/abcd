@@ -38,6 +38,7 @@ std::variant<FlowCopies,TreeStructureError> AnalyzeFlowCopies(
           flow.BindingUnit(id)==FlowUnitCapability::kCurrent;
     };
     std::vector<std::optional<SymbolId>> writes;budget.Array(writes,flow.events.size());
+    std::vector<std::uint8_t> has_copy;budget.Array(has_copy,flow.bindings.size());
     bool seed=false;
     for(std::size_t i=0;i<flow.definitions.size();++i) {
       budget.Step();const auto& definition=flow.definitions[i];
@@ -46,7 +47,10 @@ std::variant<FlowCopies,TreeStructureError> AnalyzeFlowCopies(
       writes[definition.point.value]=definition.binding;
       if(definition.copy){
         RequireTree(definition.copy->value<flow.bindings.size(),TreeStructureError::kBinding);
-        seed|=root_binding(*definition.copy);
+        if(definition.kind==FlowDefinitionKind::kAssignment||definition.kind==FlowDefinitionKind::kInitializer) {
+          has_copy[definition.binding.value]=1;
+          seed|=root_binding(*definition.copy);
+        }
       }
     }
     // A typed write reference may accompany the normal definition. Never
@@ -68,11 +72,11 @@ std::variant<FlowCopies,TreeStructureError> AnalyzeFlowCopies(
       const auto equation=expressions[expression->value];
       const auto* read=std::get_if<FlowBindingValue>(&equation);if(!read)return {};
       RequireTree(read->binding==reference.binding,TreeStructureError::kOwnership);
-      return *expression;
+      return has_copy[reference.binding.value] ? std::optional{*expression} : std::nullopt;
     };
     std::vector<std::uint8_t> selected;budget.Array(selected,flow.bindings.size());
     for(const auto& reference:flow.references){budget.Step();if(read_site(reference))selected[reference.binding.value]=1;}
-    for(const auto& definition:flow.definitions){budget.Step();if(definition.copy&&
+    for(const auto& definition:flow.definitions){budget.Step();if(definition.copy&&has_copy[definition.copy->value]&&
         flow.bindings[definition.copy->value].exposure==FlowBindingExposure::kPrivate)selected[definition.copy->value]=1;}
     struct FactId {std::uint32_t value;};
     std::vector<std::uint32_t> facts;std::size_t count=0;std::optional<LiveBinding> previous;
@@ -90,13 +94,20 @@ std::variant<FlowCopies,TreeStructureError> AnalyzeFlowCopies(
       if (!found) return {};
       return FactId{static_cast<std::uint32_t>(*found)};
     };
-    enum class Kind : std::uint8_t {kUnresolved,kCopy,kUnknown};
-    struct Value {Kind kind=Kind::kUnresolved;std::optional<SymbolId> source;};
+    struct Value {
+      static constexpr std::uint32_t Unresolved() { return std::numeric_limits<std::uint32_t>::max(); }
+      static constexpr std::uint32_t Unknown() { return Unresolved() - 1; }
+      std::uint32_t source = Unresolved();
+      bool IsCopy() const { return source < Unknown(); }
+      bool operator==(const Value&) const = default;
+    };
+    RequireTree(flow.bindings.size() <= Value::Unknown(), TreeStructureError::kResourceLimit);
     struct EdgeIndex {std::uint32_t value;};
-    const Value unknown{Kind::kUnknown,{}};
+    const Value unknown{Value::Unknown()};
     const auto transfer=[&](Value value,EdgeIndex index,SymbolId target) {
-      if(value.kind!=Kind::kCopy)return value;
-      const auto root=*value.source;const auto& edge=flow.edges[index.value];
+      if(!value.IsCopy())return value;
+      const SymbolId root{value.source};
+      const auto& edge=flow.edges[index.value];
       if(flow.TransferBinding(root,edge)!=FlowUnitTransfer::kPreserved)return unknown;
       const auto& event=flow.events[edge.from.value];
       // A generated copy owns its successful new value; unrelated source
@@ -111,7 +122,7 @@ std::variant<FlowCopies,TreeStructureError> AnalyzeFlowCopies(
       switch(definition.kind) {
         case FlowDefinitionKind::kAssignment:case FlowDefinitionKind::kInitializer:
           if(definition.copy) {
-            if(root_binding(*definition.copy)){constant(Value{Kind::kCopy,definition.copy});return;}
+            if(root_binding(*definition.copy)){constant(Value{definition.copy->value});return;}
             if(flow.bindings[definition.copy->value].exposure==FlowBindingExposure::kPrivate)
               if(const auto source=find({definition.point,*definition.copy})){dependency(*source);return;}
           }
@@ -152,52 +163,60 @@ std::variant<FlowCopies,TreeStructureError> AnalyzeFlowCopies(
         else constant(unknown);
       }
     };
-    struct Dependency {FactId target;EdgeIndex edge;std::optional<std::uint32_t> next;};
     std::vector<Value> values;std::vector<std::uint8_t> queued;
-    std::vector<FactId> pending;std::vector<std::optional<std::uint32_t>> heads;
-    budget.Array(values,count);budget.Array(queued,count);budget.Array(pending,count);budget.Array(heads,count);
-    std::size_t edges=0;
-    for(std::size_t i=0;i<count;++i){budget.Step();inputs(i,[](Value){},[&](FactId,EdgeIndex){++edges;});}
-    RequireTree(edges<=std::numeric_limits<std::uint32_t>::max(),TreeStructureError::kResourceLimit);
-    std::vector<Dependency> dependencies;budget.Array(dependencies,edges);next=0;std::size_t ready=0;
+    std::vector<FactId> pending;
+    budget.Array(values,count);budget.Array(queued,count);budget.Array(pending,count);
+    std::size_t ready=0;
     const auto join=[&](Value left,Value right) {
-      if(left.kind==Kind::kUnknown||right.kind==Kind::kUnresolved)return left;
-      if(right.kind==Kind::kUnknown)return unknown;
-      if(left.kind==Kind::kUnresolved)return right;
-      return left.source==right.source?left:unknown;
+      if(left==unknown||right.source==Value::Unresolved())return left;
+      if(left.source==Value::Unresolved())return right;
+      return left==right?left:unknown;
     };
     const auto update=[&](FactId target,Value incoming) {
       budget.Step();auto& value=values[target.value];const auto merged=join(value,incoming);
-      if(value.kind==merged.kind&&value.source==merged.source)return;
+      if(value==merged)return;
       value=merged;if(!queued[target.value]){queued[target.value]=1;pending[ready++]=target;}
     };
     for(std::size_t i=0;i<count;++i) {
       budget.Step();const FactId target{static_cast<std::uint32_t>(i)};
-      inputs(i,[&](Value value){update(target,value);},[&](FactId source,EdgeIndex edge){
-        const auto id=static_cast<std::uint32_t>(next++);dependencies[id]={target,edge,heads[source.value]};heads[source.value]=id;
-      });
+      inputs(i,[&](Value value){update(target,value);},[](FactId,EdgeIndex){});
     }
+    // Each dependency uses an existing flow edge. Replay that edge from
+    // a changed fact, including a copy generated at its predecessor, instead
+    // of retaining a second set of edges for every live binding.
     const auto solve=[&] {
       while(ready) {
         budget.Step();const auto source=pending[--ready];queued[source.value]=0;
-        for(auto edge=heads[source.value];edge;edge=dependencies[*edge].next){
-          budget.Step();const auto& dependency=dependencies[*edge];const auto value=values[source.value];
-          const auto binding=live.live_in[facts[dependency.target.value]].binding;
-          update(dependency.target,transfer(value,dependency.edge,binding));
+        const auto fact=live.live_in[facts[source.value]];
+        const auto& event=flow.events[fact.point.value];
+        const auto* definition=event.definition?&flow.definitions[event.definition->value]:nullptr;
+        const auto value=values[source.value];
+        const bool carries=!definition||definition->binding!=fact.binding;
+        const bool copies=definition&&definition->copy==fact.binding&&!root_binding(fact.binding)&&
+            flow.bindings[fact.binding.value].exposure==FlowBindingExposure::kPrivate&&
+            (definition->kind==FlowDefinitionKind::kInitializer||definition->kind==FlowDefinitionKind::kAssignment);
+        for(auto link=event.outgoing;link;link=flow.edges[*link].outgoing) {
+          budget.Step();const auto& edge=flow.edges[*link];
+          const auto send=[&](SymbolId binding) {
+            if(flow.TransferBinding(binding,edge)!=FlowUnitTransfer::kPreserved)return;
+            if(const auto target=find({edge.to,binding}))update(*target,transfer(value,{*link},binding));
+          };
+          if(carries&&writes[fact.point.value]!=fact.binding)send(fact.binding);
+          if(copies)send(definition->binding);
         }
       }
     };
     solve();
-    for(std::size_t i=0;i<count;++i){budget.Step();if(values[i].kind==Kind::kUnresolved)update({static_cast<std::uint32_t>(i)},unknown);}
+    for(std::size_t i=0;i<count;++i){budget.Step();if(values[i].source==Value::Unresolved())update({static_cast<std::uint32_t>(i)},unknown);}
     solve();
     std::vector<Value> reads;budget.Array(reads,completed.size());
     for(const auto& reference:flow.references){budget.Step();if(const auto expression=read_site(reference)){
       const auto fact=find({reference.point,reference.binding});
       reads[expression->value]=join(reads[expression->value],fact?values[fact->value]:unknown);
     }}
-    std::size_t output=0;for(const auto& read:reads){budget.Step();output+=read.kind==Kind::kCopy;}
+    std::size_t output=0;for(const auto& read:reads){budget.Step();output+=read.IsCopy();}
     budget.Array(result.reads,output);next=0;
-    for(std::size_t i=0;i<reads.size();++i){budget.Step();if(reads[i].kind==Kind::kCopy)result.reads[next++]={{static_cast<std::uint32_t>(i)},*reads[i].source};}
+    for(std::size_t i=0;i<reads.size();++i){budget.Step();if(reads[i].IsCopy())result.reads[next++]={{static_cast<std::uint32_t>(i)},SymbolId{reads[i].source}};}
     result.allocated_bytes=budget.Bytes();result.work=budget.Work();return result;
   }catch(TreeStructureError error){return error;}
   catch(const std::bad_alloc&){return TreeStructureError::kResourceLimit;}

@@ -1,5 +1,30 @@
 # 按用户要求进行的恢复条件审计
 
+## 打印求值的存储压缩（2026-12-06）
+
+1. **是否共因。** ECharts 家族构建已通过，进程峰值在打印方法
+   `5505537` 时从约 885 MB 升到 1.55 GB。变量规划中的主要峰值
+   出现在常量和复制两次传播。两者此前都为各自的活跃点和值对
+   保存依赖，且会尝试始终无法产生该类值的绑定。
+   [分阶段记录](../../../artifacts/decompile/main-echarts-variable-plan-memory/trace.log) ·
+   [传播阶段](../../../artifacts/decompile/main-echarts-binding-pass-memory/trace.log)
+2. **还会在哪里发生。** 控制流长、同时活跃的临时值多的源码都会
+   放大该乘积，与 CommonJS 包装或样本名无关。已有穷举测试覆盖重复
+   分支、环、异常完成、不同顺序排列以及无已知初始值的环。
+   [独立预期与规模测试](../../../tests/unit/source/recovery_flow_test.cc)
+3. **什么可以复用。** 常量只合并惟一可达入边上保持同一绑定、
+   且前驱没有该绑定定义的节点。复制必须在每条原始边上核对源
+   与目标的生命周期、源写入和用户调用。稀疏集合只有在占用足以
+   覆盖位表时才转化，已有事实仍按原来的顺序发布。
+   [常量等式](../../../src/source/flow_constants.cc) ·
+   [复制传递](../../../src/source/flow_copies.cc) ·
+   [活跃集合](../../../src/source/live_bindings.h)
+4. **是否统一。** 两种求解共用原 `RecoveryFlow` 的边、作用域
+   传递和点绑定索引，各自保留值语义。CommonJS 打印仍借用已验
+   的原始对应，已完成的家族和位置检查无需重复构造。单条峰值已
+   降低，打印仍未达到 1 GB，需继续核对同时存活的求解数据。
+   [候选峰值](../../../artifacts/decompile/main-echarts-sparse-values-packed/export.log)
+
 ## 实参前缀的快照归属（2026-12-06）
 
 1. **是否共因。** 前缀保存了 PC 79 的数值转换，独立的首次读值

@@ -7,6 +7,7 @@
 #include <bit>
 #include <limits>
 #include <map>
+#include <memory_resource>
 #include <optional>
 
 namespace abcd::source {
@@ -17,7 +18,8 @@ class LiveBindings {
  public:
   LiveBindings(TreeCheckBudget& budget,
                std::size_t points, std::optional<std::size_t> bindings)
-      : budget_(budget), points_(points), bindings_(bindings), row_words_(IndexedWords(points, bindings)) {}
+      : budget_(budget), points_(points), bindings_(bindings), row_words_(IndexedWords(points, bindings)),
+        promotion_words_(row_words_ ? 0 : PromotionWords(points, bindings)) {}
   LiveBindings(const LiveBindings&) = delete;
   LiveBindings& operator=(const LiveBindings&) = delete;
   bool Insert(LiveBinding fact) {
@@ -57,7 +59,7 @@ class LiveBindings {
   }
   void Clear() {
     std::vector<std::uint64_t>{}.swap(rows_);
-    words_.clear();
+    ClearWords();
     size_ = 0;
   }
  private:
@@ -67,7 +69,7 @@ class LiveBindings {
   static std::size_t IndexedWords(std::size_t points, std::optional<std::size_t> bindings) {
     if (!bindings) return 0;
     if (*bindings <= kWordBits) return 1;
-    const auto width = *bindings / kWordBits + (*bindings % kWordBits != 0);
+    const auto width = WordWidth(*bindings);
     if (width > kMaxIndexedRowWords || points > kMaxWideIndexBytes / sizeof(std::uint64_t) / width)
       return 0;
     return width;
@@ -78,6 +80,23 @@ class LiveBindings {
       return left.point < right.point || (left.point == right.point && left.index < right.index);
     }
   };
+  using SparseWords = std::pmr::map<Word, std::uint64_t, WordLess>;
+  static std::size_t WordWidth(std::size_t bindings) {
+    return bindings / kWordBits + (bindings % kWordBits != 0);
+  }
+  static std::size_t PromotionWords(std::size_t points, std::optional<std::size_t> bindings) {
+    if (!bindings || !*bindings || !points) return 0;
+    const auto width = WordWidth(*bindings);
+    if (points > std::vector<std::uint64_t>{}.max_size() / width) return 0;
+    constexpr auto payload_words = sizeof(SparseWords::value_type) / sizeof(std::uint64_t);
+    // Promote only when the occupied sparse keys and values already cost as
+    // much as the bitmap. Sparse methods never allocate the Cartesian table.
+    return (points * width - 1) / payload_words + 1;
+  }
+  void ClearWords() {
+    words_.clear();
+    word_storage_.release();
+  }
   std::uint64_t& Bits(Word word) {
     if (row_words_ && rows_.empty()) {
       // IndexedWords bounds wide rows independently of earlier analyses.
@@ -88,14 +107,27 @@ class LiveBindings {
       return rows_[word.point.value * row_words_ + word.index];
     }
     budget_.Step();
-    return words_.try_emplace(word, 0).first->second;
+    const auto [entry, inserted] = words_.try_emplace(word, 0);
+    if (!inserted || !promotion_words_ || words_.size() < promotion_words_) return entry->second;
+    row_words_ = WordWidth(*bindings_);
+    rows_.resize(points_ * row_words_);
+    for (const auto& [indexed, value] : words_) {
+      budget_.Step();
+      rows_[indexed.point.value * row_words_ + indexed.index] = value;
+    }
+    ClearWords();
+    return rows_[word.point.value * row_words_ + word.index];
   }
   TreeCheckBudget& budget_;
   std::size_t points_;
   std::optional<std::size_t> bindings_;
   std::vector<std::uint64_t> rows_;
-  std::map<Word, std::uint64_t, WordLess> words_;
+  // Sparse words stay live until publishing the whole relation. Slab
+  // allocation releases their storage together before the next analysis.
+  std::pmr::monotonic_buffer_resource word_storage_;
+  SparseWords words_{&word_storage_};
   std::size_t row_words_;
+  std::size_t promotion_words_;
   std::size_t size_ = 0;
 };
 }  // namespace abcd::source
