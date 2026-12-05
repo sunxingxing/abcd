@@ -17,6 +17,22 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `b16709c4` · 外置控制转移返回 catch（2026-12-05）
+
+- `982396/AlbumProtocol.ets` 完整输出 291,454 字节，原文通过 SDK 的 TS
+  语法检查。方法 `983544` 从 catch 内 PC 15286 跳到外层保护范围末端的
+  PC 15837，再返回 catch 内 PC 14472。布局现在用原异常流确认这段跳板由
+  catch 独占，并沿用无副作用范围与原始异常分派的校验。PC 15286 与 PC 15837
+  均映射到恢复源码第 5688 行。
+  [原拒绝](../../../artifacts/decompile/main-album-protocol-current/record/manifest.json) ·
+  [完整输出](../../../artifacts/decompile/main-album-protocol-final/record/manifest.json) ·
+  [通用性审计](shape-restrictions-audit.md#外置控制转移返回-catch2026-12-05)
+- 三项定向 CTest 通过。区域夹具核对三个动态 ISA 的原始与显式范围、单向
+  出口、拆块和寄存器拷贝，保留共享入口及有副作用的反例。用 `--workers 8`
+  定向对照 `LiveViewCapsule.mjs` 的五份制品，逐字节一致。
+  [CTest](../../../artifacts/decompile/main-album-protocol-final/ctest.log) ·
+  [位置与制品](../../../artifacts/decompile/main-album-protocol-final/verification.json)
+
 ## 仓内动态 ABC `a6fe0394` · 条件字面量的异常快照（2026-12-05）
 
 - `1293460/LiveViewCapsule.mjs` 完整输出 22,652 字节，通过 `node --check`。

@@ -83,6 +83,54 @@ void NestedHandlerExit(abc::ProfileId profile, bool split, bool written_extent, 
     test::Check(scope && scope->region == TryId{0} && scope->part == CatchPart::kHandler);
   }
 }
+void OutlinedHandlerReentry(abc::ProfileId profile, bool split, bool reenters,
+                           bool observable, bool shared) {
+  // Both the catch and its local continuation are inside the outer try. One
+  // catch arm goes through an outlined transfer beyond the protected range.
+  // The other arm enters the continuation without using that transfer.
+  constexpr unsigned kHandler = 6, kContinuation = 11, kTransfer = 17;
+  constexpr unsigned kReturnJump = 21, kOuterHandler = 23, kFollow = 25;
+  std::vector<std::uint8_t> bytes{G, 0, 0, 0, J, kFollow - 4,
+      S, 0, T, B, kTransfer - 9, G, 0, 0, 0, J, kFollow - 15,
+      N, N, N, N, J, static_cast<std::uint8_t>((reenters ? kContinuation : kFollow) - kReturnJump),
+      U, R, U, R};
+  if (split) {
+    bytes[kTransfer] = J;
+    bytes[kTransfer + 1] = 2;
+    bytes[kTransfer + 2] = S;
+    bytes[kTransfer + 3] = 0;
+  }
+  if (observable) {
+    bytes[kTransfer] = G;
+    bytes[kTransfer + 1] = bytes[kTransfer + 2] = bytes[kTransfer + 3] = 0;
+  }
+  if (shared) {
+    bytes[kOuterHandler] = J;
+    bytes[kOuterHandler + 1] = static_cast<std::uint8_t>(kTransfer - kOuterHandler);
+  }
+  auto inferred = test::Body(bytes);
+  Region(inferred, 0, 4, kHandler, 0);
+  Region(inferred, 0, kTransfer, kOuterHandler, 0);
+  const auto actual = InferRegions(inferred, profile);
+  if (observable || shared) {
+    const auto* failure = std::get_if<CatchRegionFailure>(&actual);
+    test::Check(failure && failure->kind == CatchRegionError::kNormalEntry &&
+        failure->pc == abc::CodeOffset{kReturnJump} && failure->region == TryId{0});
+    return;
+  }
+  const auto* layout = std::get_if<ExceptionRegions>(&actual);
+  test::Check(layout && !layout->requires_forwarding);
+  const auto& handler = layout->regions[0];
+  const auto& outer = layout->regions[1];
+  const auto expected_end = reenters ? kOuterHandler : kTransfer;
+  test::Check(inferred.instructions[handler.handler.end.value].offset == abc::CodeOffset{expected_end});
+  test::Check(outer.body.end == handler.handler.end && handler.outer_dispatch == TryId{1});
+  for (unsigned i = handler.handler.begin.value; i < handler.handler.end.value; ++i)
+    test::Check(layout->scopes[i] == CatchScope{{0}, CatchPart::kHandler});
+  auto recorded = inferred;
+  recorded.handlers[0].length = expected_end - kHandler;
+  Same(*layout, std::get<ExceptionRegions>(InferRegions(recorded, profile)));
+}
 void ForwardingTail(abc::ProfileId profile, bool split, bool outer) {
   constexpr auto kThrow = static_cast<std::uint16_t>(abc::Opcode::kTHROW_PREF_NONE);
   constexpr unsigned kParentBody = 1, kChildBody = 5, kChildHandler = 12;
@@ -159,6 +207,12 @@ void ThreeExceptionalArrivals() {
   Region(recorded, 0, 10, 12, 4);
   Region(recorded, 0, 16, 18, 2);
   for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206, abc::ProfileId::kDynamic1301}) {
+    for (const bool split : {false, true}) {
+      OutlinedHandlerReentry(profile, split, true, false, false);
+      OutlinedHandlerReentry(profile, split, false, false, false);
+    }
+    OutlinedHandlerReentry(profile, false, true, true, false);
+    OutlinedHandlerReentry(profile, false, true, false, true);
     const auto actual = InferRegions(inferred, profile);
     const auto expected = InferRegions(recorded, profile);
     test::Check(std::holds_alternative<ExceptionRegions>(actual) && std::holds_alternative<ExceptionRegions>(expected));

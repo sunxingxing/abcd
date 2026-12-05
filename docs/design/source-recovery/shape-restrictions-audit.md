@@ -1,5 +1,26 @@
 # 按用户要求进行的恢复条件审计
 
+## 外置控制转移返回 catch（2026-12-05）
+
+1. 共享原因。`BuildExceptionRegions` 先确认 catch 的私有路径，再按外层保护
+   范围截断 handler。若被截掉的路径又返回原 handler，校验就会把同一条私有
+   路径误判为外部进入。`AlbumProtocol.ets` 和未写 handler 长度的夹具都在
+   `kNormalEntry` 停止。
+   [真实路径](../../../artifacts/decompile/main-album-scope-trace/trace.log) ·
+   [夹具旧版](../../../artifacts/decompile/main-album-protocol-final/baseline-test.log)
+2. 相近情况。`OutlinedHandlerReentry` 比较单独跳转、跳转拆块并携带寄存器拷贝、
+   单向退出、带副作用的路径以及另一个 handler 也能进入的路径。已有
+   `NestedHandlerExit` 和 `OutlinedHandlerCopies` 同跑。跨过真实效果的转移
+   需要单独的派发证明。若物理位置更远的转移跳回桥内，超出已纳入范围的路径
+   仍由原入口检查拒绝，这类布局尚待验证。
+3. 复用范围。未记录长度的内层 catch 可以纳入私有的返回边及其所在的无效果
+   区间。已记录长度仍做独立校验。夹具在三个 ISA 版本对比显式范围，验证
+   原始保护与 handler 归属已一致。真实记录完整恢复并通过 TS 语法检查。
+   [定向证据](../../../artifacts/decompile/main-album-protocol-final/verification.json)
+4. 统一机制。异常区域分析复用已验证的 `ExceptionFlow`、已标记的私有路径和
+   同一份惰性效果前缀表。仅在原范围截断已到达的路径时检查返回边。没有
+   新图或另一次求解，原正常入口、异常分派与下游值验证继续检查各自义务。
+
 ## 参数快照与捕获初始化（2026-12-05）
 
 1. **共因。** 真实方法在捕获槽首次写入前复制自己的帧参数。分相私有前缀

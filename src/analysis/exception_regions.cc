@@ -218,8 +218,8 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
       std::ranges::sort(nested, [&](const auto& a, const auto& b) {
         charge(); return std::pair{begin(a), a.handler} < std::pair{begin(b), b.handler};
       });
-      // An inferred handler starting inside an enclosing protected range
-      // can leave it normally, but its source scope ends at that boundary.
+      // Normal completion may leave an enclosing protected range. Its end
+      // is the initial bound for the handler's inferred source scope.
       // Sweep starts once and query the nearest enclosing end by position;
       // simultaneous starts are all visible, regardless of try-table order.
       detail::IdfScratch scratch{budget.bytes - spent};
@@ -243,6 +243,23 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
       charge(1 + std::bit_width(nested.size()));
       return std::ranges::lower_bound(nested, entry, {},
           [](const auto& region) { return region.body.begin; });
+    };
+    std::vector<std::uint32_t> ordered;
+    const auto inert = [&](InstructionId first, InstructionId end) {
+      // Both inferred reentries and lexical nesting use the same effect query.
+      // Build it only when a protected boundary cuts a nested handler's tail.
+      if (ordered.empty()) {
+        reserve(ordered, count + 1);
+        ordered.resize(count + 1);
+        for (std::size_t i = 0; i < count; ++i) {
+          charge();
+          const auto& effects = flow.instructions[i].effects;
+          ordered[i + 1] = ordered[i] + (effects.normal != LanguageEffect::kNone ||
+              effects.before_throw != LanguageEffect::kNone ||
+              effects.exceptional != ExceptionalCompletion::kImpossible);
+        }
+      }
+      return ordered[first.value] == ordered[end.value];
     };
     const auto handler_extent = [&](TryId region, InstructionId begin, InstructionRange protect) -> std::uint32_t {
       ++generation;
@@ -348,7 +365,30 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
         if (!next || mark[next->value] != generation || (cut && own[next->value] != generation)) break;
         ++required_end;
       }
-      const auto finish = std::min(required_end, enclosing_end[region.value].value);
+      const auto limit = enclosing_end[region.value].value;
+      auto finish = std::min(required_end, limit);
+      if (required_end > limit) {
+        // An exclusively handler-owned path can leave the encoded protection
+        // and return to the handler. Keep only the inert bridge needed for
+        // those reentries. The same layout still replays real dispatch and
+        // rejects live normal entries from outside the handler.
+        auto bridge_end = limit;
+        for (const auto id : pending) {
+          charge();
+          const auto& source = flow.nodes[id.value];
+          if (!reachable[id.value] || source.phase != ExceptionPhase::kCommit ||
+              source.instruction.value < limit || source.instruction.value >= required_end) continue;
+          for (const auto& arc : std::span(source.successors).first(source.successor_count)) {
+            charge();
+            const auto target = arc.target.value;
+            if (arc.kind == ExceptionArcKind::kException || mark[target] != generation ||
+                (cut && own[target] != generation)) continue;
+            if (flow.nodes[target].instruction < InstructionId{limit})
+              bridge_end = std::max(bridge_end, source.instruction.value + 1);
+          }
+        }
+        if (limit < bridge_end && inert({limit}, {bridge_end})) finish = bridge_end;
+      }
       if (finish == begin.value || (finish == end && members == finish - begin.value)) return finish;
       // Only a live instruction outside the handler's actual closure makes
       // a hole. Keep the ordinary dense layout when the gaps are dead code.
@@ -494,23 +534,6 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
       if (handler_parts.empty()) return Contains(range(scope), instruction);
       return covers(scope, {{static_cast<std::uint32_t>(instruction)},
                             {static_cast<std::uint32_t>(instruction + 1)}});
-    };
-    std::vector<std::uint32_t> ordered;
-    const auto inert = [&](InstructionId first, InstructionId end) {
-      // Build only when the encoded protected boundary cuts a nested
-      // handler's tail. Nested queries must not rescan the same gap.
-      if (ordered.empty()) {
-        reserve(ordered, count + 1);
-        ordered.resize(count + 1);
-        for (std::size_t i = 0; i < count; ++i) {
-          charge();
-          const auto& effects = flow.instructions[i].effects;
-          ordered[i + 1] = ordered[i] + (effects.normal != LanguageEffect::kNone ||
-              effects.before_throw != LanguageEffect::kNone ||
-              effects.exceptional != ExceptionalCompletion::kImpossible);
-        }
-      }
-      return ordered[first.value] == ordered[end.value];
     };
     for (const auto id : order) {
       charge();
