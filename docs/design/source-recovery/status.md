@@ -17,6 +17,25 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `cd2489b7` · 并行合流读取已保存的条件值（2026-12-05）
+
+- `1245936/PageInfoUtil.mjs` 在基线 `a9bcae798` 拒绝，现完整发布
+  3,539 字节并通过 Node 语法检查。方法 `1246300/getSubPageIdFromPageInfo`
+  保留可选读取、循环条件、提前退出及步进的源码映射。PC 436/438 的
+  私有寄存器搬运由现有绑定覆盖。以 `--workers 8` 核对，
+  `1026609/PinchGestureHandler.mjs` 和三份已完整的 SDK 夹具，其源码、
+  声明、元数据及两份位置映射逐字节一致。
+  [行为与一致性核验](../../../artifacts/decompile/main-page-info-phi-acceptance/verification.json)
+- 独立 IR 用例在旧版复现保存值误拒，验证候选允许后续读取并继续拒绝
+  未保存的表达式和保存动作本身。真实输出用隔离的导入替身检查了 68 个行为
+  用例，覆盖取到首个符合条件的项及索引、避免重复读取、缺省返回和异常处理。
+  SDK 编译的相邻循环在旧版已通过，最小语义回归在求值索引阶段验证。
+  [旧版用例](../../../artifacts/decompile/main-page-phi-unit-frozen/baseline.log) ·
+  [通用性审计](shape-restrictions-audit.md#并行合流读取已保存的条件值2026-12-05)
+- 按记录顺序确认 `1081232/WebViewTurboModule.ets` 在 `48303f32f` 已完整。
+  最新导出五类制品逐字节一致，发布文本通过 SDK 前端编译。
+  [定向导出](../../../artifacts/decompile/main-cd2489b7-webview-ordered/record/manifest.json)
+
 ## 仓内动态 ABC `cd2489b7` · 对象剩余解构中的默认值（2026-12-05）
 
 - `1023900/LongPressGestureHandler.mjs` 在基线 `48303f32f` 拒绝，现完整
@@ -25,6 +44,11 @@
   条 `1013862/GestureHandler.mjs` 及无默认值近邻 O0/O2 的源码、声明、
   元数据和两份位置映射以 `--workers 8` 核对后逐字节一致。
   [位置与一致性核验](../../../artifacts/decompile/main-longpress-rest-parity/verification.json)
+- 同一修复也恢复了 `1026609/PinchGestureHandler.mjs`，完整发布
+  4,387 字节。旧版方法 `1027172` 在相同读取与默认值链上失败，
+  新输出通过 Node 语法检查并保留三处相关映射。
+  [旧版追踪](../../../artifacts/decompile/main-cd2489b7-pinch-baseline/export.log) ·
+  [位置核验](../../../artifacts/decompile/main-cd2489b7-webview-ordered/pinch-verification.json)
 - API 12 和 18 的 O0/O2 夹具通过 832 组行为对照，覆盖多个默认值、
   循环和解构后的合流输入。调用默认值和 `catch` 能观察到改值的反例
   保持拒绝。计算属性近邻仍缺证明，既有 Ark 与 JS 的对象剩余操作差异

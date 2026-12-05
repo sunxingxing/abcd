@@ -307,17 +307,22 @@ std::vector<std::optional<analysis::UseId>> IndexPhiInputs(
           (!literal_ends.empty() && literal_ends[id.value])) return;
       for (std::uint32_t i = 0; i < op.use_count; ++i) {
         budget.Step();
-        const auto& read = graph.uses[op.first_use.value + i];
+        const UseId read_id{op.first_use.value + i};
+        const auto& read = graph.uses[read_id.value];
         const auto operand = ResolveEvaluationOperand(*source, read.operand);
         const auto* value = std::get_if<ValueId>(&operand);
         if (!value) continue;
         const auto& origin = graph.values[value->value].origin;
         const auto* phi = std::get_if<PhiDefinition>(&origin);
-        // Fused values do not denote stable storage, even if their original
-        // definition looks like an ordinary register phi.
-        if ((phi && (phi->block == *parallel_join ||
-                     (!source->logical_values.empty() && source->logical_values[value->value]))) ||
-            !HasRetainedEvaluationValue(graph, *source, *value)) return;
+        if (!HasRetainedEvaluationValue(graph, *source, *value)) return;
+        if (!phi) continue;
+        if (phi->block == *parallel_join) return;
+        const auto branch = source->logical_values.empty() ? std::nullopt : source->logical_values[value->value];
+        // A saved selection has storage after its exact saving occurrence.
+        // The selection replay proves that this edge read follows the save.
+        // Its assignment itself cannot run inside a parallel schedule.
+        if (branch && (branch->value >= source->operations.size() ||
+            !SavedSelection(*source, *value) || source->operations[branch->value].consumer == read_id)) return;
       }
     }
     auto last = paired_guard(id).value_or(id);

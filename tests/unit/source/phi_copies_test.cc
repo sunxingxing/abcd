@@ -505,6 +505,91 @@ void PhiExpressionTails() {
     previous_work = budget.Work();
   }
 }
+void SavedSelectionParallelCopy() {
+  ValueProgram graph;
+  const auto pure = LanguageEffect::kNone;
+  const auto cannot_throw = ExceptionalCompletion::kImpossible;
+  constexpr ValueId first{0}, second{1}, selected{2}, condition{3}, copied{4}, left{5}, right{6};
+  constexpr ValueId equal{7};
+  constexpr OpId selection{0}, test{3}, carrier{5}, join{7};
+  const auto before = [](OpId op) { return WorkBlockId{2 * op.value}; };
+  const auto commit = [](OpId op) { return WorkBlockId{2 * op.value + 1}; };
+  const auto add = [&](const ValueOperation& operation, UseId input, unsigned count,
+                       std::optional<ValueId> result, std::initializer_list<OpId> successors) {
+    const OpId id{static_cast<std::uint32_t>(graph.ops.size())};
+    const EdgeId start{static_cast<std::uint32_t>(graph.edges.size())};
+    graph.ops.push_back({operation, before(id), 0, input, count, result, pure, pure, cannot_throw, {id.value}});
+    graph.origins.push_back({{id.value}, {id.value}, {}});
+    graph.blocks.push_back({id, 1, start, 1});
+    graph.phases.push_back({{before(id).value}, {id.value}, ExceptionPhase::kBefore, id});
+    graph.edges.push_back({before(id), commit(id), FlowEdgeKind::kFallthrough, 0});
+    graph.blocks.push_back({{id.value + 1}, 0, {start.value + 1}, static_cast<std::uint8_t>(successors.size())});
+    graph.phases.push_back({{commit(id).value}, {id.value}, ExceptionPhase::kCommit, id});
+    for (const auto next : successors) {
+      const auto ordinal = static_cast<std::uint8_t>(graph.edges.size() - start.value - 1);
+      const bool taken = !ordinal && (successors.size() == 2 || std::holds_alternative<ValueJump>(operation));
+      const auto kind = taken ? FlowEdgeKind::kTaken : FlowEdgeKind::kFallthrough;
+      graph.edges.push_back({commit(id), before(next), kind, ordinal});
+    }
+    return EdgeId{start.value + 1};
+  };
+  add(ValueBranch{UnaryOperator::kToBoolean}, {0}, 1, {}, {{1}, {2}});
+  const auto select_first = add(ValueJump{}, {1}, 0, {}, {test});
+  const auto select_second = add(ValueJump{}, {1}, 0, {}, {test});
+  add(ValueUnary{UnaryOperator::kToBoolean}, {1}, 1, condition, {{4}});
+  add(ValueBranch{UnaryOperator::kToBoolean}, {2}, 1, {}, {carrier, {6}});
+  const auto take = add(ValueCopy{}, {3}, 1, copied, {join});
+  const auto bypass = add(ValueJump{}, {4}, 0, {}, {join});
+  add(ValueBinary{BinaryOperator::kStrictEqual}, {4}, 2, equal, {{8}});
+  add(ValueReturn{}, {6}, 1, {}, {});
+  graph.values = {{EntryDefinition{ParameterEntry{0}}, ValueKinds::Language(), {}},
+      {EntryDefinition{ParameterEntry{1}}, ValueKinds::Language(), {}},
+      {PhiDefinition{before(test)}, ValueKinds::Language(), {}},
+      {OpResult{test, commit(test)}, ValueKinds::Language(), {}},
+      {OpResult{carrier, commit(carrier)}, ValueKinds::Language(), {}},
+      {PhiDefinition{before(join)}, ValueKinds::Language(), {}},
+      {PhiDefinition{before(join)}, ValueKinds::Language(), {}},
+      {OpResult{join, commit(join)}, ValueKinds::Boolean(), {}}};
+  const auto read = [&](OpId owner, ValueId value, OperandRole role = OperandRole::kInput) {
+    Append(graph, {owner, role, ReadPurpose::kOperand, value});
+  };
+  const auto input = [&](ValueId owner, ValueId value, EdgeId edge) {
+    Append(graph, {owner, OperandRole::kPhiInput, ReadPurpose::kOperand, value, IncomingKey{edge}});
+  };
+  read(selection, first, OperandRole::kCondition);
+  read(test, selected);
+  read({4}, condition, OperandRole::kCondition);
+  read(carrier, selected);
+  read(join, left, OperandRole::kLeft);
+  read(join, right, OperandRole::kRight);
+  read({8}, equal, OperandRole::kReturnValue);
+  input(selected, first, select_first);
+  input(selected, second, select_second);
+  const UseId carrier_input{static_cast<std::uint32_t>(graph.uses.size())};
+  input(left, copied, take);
+  input(left, first, bypass);
+  input(right, second, take);
+  input(right, first, bypass);
+  EvaluationPlan evaluation;
+  evaluation.phase_prefix_domain = PhasePrefixDomain::kSelection;
+  evaluation.operations.resize(graph.ops.size(), {EvaluationKind::kRoot});
+  auto built = BuildPhasedPhiCopies(graph);
+  Check(std::holds_alternative<PhiCopies>(built));
+  evaluation.phis = std::get<PhiCopies>(std::move(built));
+  const auto candidate = [&] {
+    TreeCheckBudget budget({});
+    return IndexPhiExpressionInputs(graph, *evaluation.phis, {}, {}, budget, {}, &evaluation)[carrier.value];
+  };
+  Check(candidate() == carrier_input);
+  evaluation.logical_values.resize(graph.values.size());
+  evaluation.logical_values[selected.value] = selection;
+  evaluation.operations[selection.value] = {EvaluationKind::kLogicalValue, graph.ops[test.value].first_use};
+  Check(!candidate());
+  evaluation.saved_selections.push_back(selected);
+  Check(candidate() == carrier_input);
+  evaluation.operations[selection.value].consumer = graph.ops[carrier.value].first_use;
+  Check(!candidate());
+}
 void EdgeSyntax() {
   for (const std::uint32_t count : {1U, 2U, 200U, 201U, 4096U}) {
     auto graph = Graph(count, false);
@@ -684,4 +769,4 @@ void DiamondSyntax() {
       changed, {constants, 2})) == TreeSemanticError::kFlow);
 }
 }  // namespace
-int main() { Mutations(); EntryAndScaling(); IdentityReadLiveness(); PhiInputSnapshot(); EdgeSyntax(); EmptyCopyPlacement(); DiamondSyntax(); }
+int main() { Mutations(); EntryAndScaling(); IdentityReadLiveness(); PhiInputSnapshot(); SavedSelectionParallelCopy(); EdgeSyntax(); EmptyCopyPlacement(); DiamondSyntax(); }
