@@ -17,6 +17,26 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `951674b3` · 分相字面量内层区间（2026-12-05）
+
+- `936229/WallpaperToolbarCard.ets` 完整输出 59,440 字节。方法
+  `940504` 在 PC 869 的对象构造作为 PC 884 属性读取的基值。外层字段
+  获得这些字面量事件的归属之后，独立组合重放原来会丢掉内层区间，报
+  `EvaluationError::kOrder`。现在仍由外层构造拥有这些事件。组合重放可沿
+  内层构造已发布的唯一 eager 操作数核对原始区间、异常派发和顺序。
+  [原拒绝与归属追踪](../../../artifacts/decompile/main-wallpaper-toolbar-card-forest-ownership/trace.log) ·
+  [完整输出](../../../artifacts/decompile/main-wallpaper-toolbar-card-final/record/manifest.json)
+- 独立 O2 编译的两种嵌套字段形态恢复完整，普通参数作对照。90 组 Node
+  行为测试覆盖成员接收者、求值中替换被调用方法、短路、异步恢复和原抛出值身份。
+  五个 O0 近邻仍停在各自的 `CallReferenceError::kNotInline`，现有普通 O2
+  输出与上一条恢复记录一起，共 63 份制品逐字节一致，导出均传 `--workers 8`。
+  PC 863–1039 的相关指令保留在源码第 800 行，后续挂起的指令映射到第 801 行。
+  记录级方法映射仍标为 `partial_methods`。
+  [定向用例](../../../tests/integration/phased_nested_literal_interval.mjs) ·
+  [旧版用例](../../../artifacts/decompile/main-wallpaper-toolbar-card-final/baseline-test.log) ·
+  [CTest](../../../artifacts/decompile/main-wallpaper-toolbar-card-final/candidate-test.log) ·
+  [制品和位置](../../../artifacts/decompile/main-wallpaper-toolbar-card-final/verification.json)
+
 ## 仓内动态 ABC `951674b3` · 字面量字段间的选择重放顺序（2026-12-05）
 
 - `909265/ResourceTitleCard.ets` 完整输出 31,078 字节。方法 `909707`

@@ -12879,3 +12879,25 @@ TDZ 行为或 marker 在下一次浅帧异常前已经复位。真实样例及
 [旧版重放顺序](../../../artifacts/decompile/main-resource-title-card-order-facts/trace.log) ·
 [定向行为](../../../tests/integration/literal_selection_order.mjs) ·
 [位置与制品](../../../artifacts/decompile/main-resource-title-card-final/verification.json)
+
+## 已发布外层字面量中的内层求值区间（2026-12-05）
+
+1. `WallpaperToolbarCard.ets` 的内层 `{id, params: []}.id` 已是属性读取
+   的操作数，其原始事件随后被纳入外层暂存字面量。`IndexExpressionLiteralReferences`
+   把同一组事件的外层归属当成内层区间不可用，`Composition::Verify` 因此拒绝
+   重放。独立 O2 编译的嵌套字面量和多字段例复现同一义务。
+2. 相关组合包括外层对象为调用参数、内层作为属性基值、后继实参的短路和同一对象
+   的后续字段挂起。行为对照覆盖接收者、先保存后替换方法、分支跳过、挂起及抛出。
+   普通非嵌套参数保持原样。独立 O0 例停在更早的成员引用义务。尚未验证有选择
+   输入的内层数组和真实 Ark 执行。
+3. 内层必须有一个已发布的 eager 操作数，且其全体原始事件必须归于同一个
+   已验证的外层构造。既有区间证明仍逐个检查原事件、执行顺序及异常状态。
+   选择型数组继续沿自己的区间证明。
+4. `IndexLiteralReferences` 从同一次 `BuildLiteralEventView` 拿到内层事件
+   归属。外层成员索引仍供覆盖核对，组合重放只在确有嵌套时保留原始事件到内层
+   区间的成员映射。没有新建或重建控制流图，也没有增加求解。没有冲突的内层
+   区间沿原有成员索引核对。
+
+[原始归属追踪](../../../artifacts/decompile/main-wallpaper-toolbar-card-forest-ownership/trace.log) ·
+[定向行为](../../../tests/integration/phased_nested_literal_interval.mjs) ·
+[位置与制品](../../../artifacts/decompile/main-wallpaper-toolbar-card-final/verification.json)
