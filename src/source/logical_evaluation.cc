@@ -1227,7 +1227,18 @@ std::optional<SelectedObject> ObjectRoute(const ValueProgram& graph, const Evalu
   const auto allocations = std::span(index.group_objects).subspan(group.first_object, group.object_count);
   // Domain owns availability, execution count and effect order, including the
   // common linear prefix. Allocation/header block identity proves none of them.
-  if (definitions.empty() || index.first_selections[allocation.value] != route.front()->branch) return {};
+  if (definitions.empty()) return {};
+  const auto first_selection = index.first_selections[allocation.value];
+  if (first_selection != route.front()->branch) {
+    // A far key or value can be a candidate for this construction without
+    // fitting its interval. If it stayed materialized, the first decision in
+    // the allocation's own corridor can still carry the native definitions.
+    // That corridor has at most one branching header. Domain will replay the
+    // original definitions and their reads from the unmodified snapshots.
+    if (!first_selection || !index.RequiresConstruction(*first_selection) ||
+        (!plan.logical_objects.empty() && plan.logical_objects[allocation.value]) ||
+        !CorridorAfter(domain_index, graph.ops[allocation.value].block, route.front()->header)) return {};
+  }
   const auto storage = [&](OpId id) {
     const auto* object =
         std::get_if<ValueObjectAllocation>(&graph.ops[id.value].operation);
@@ -3538,12 +3549,15 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
         object.reset();
     }
     if (!object && !array) {
+      // A construction-only use has no independent selection interval.
+      if (index.RequiresConstruction(region.branch)) continue;
       selected.clear(); route.resize(1);
       if (!attempted_chains[region.branch.value]) {
         attempted_chains[region.branch.value] = 1;
         while (const auto next = index.continuations[route.back()->branch.value]) {
           budget.Step(); const auto& following = regions[*next];
-          if (!index.consumers[following.branch.value].InlineUse() ||
+          if (index.RequiresConstruction(following.branch) ||
+              !index.consumers[following.branch.value].InlineUse() ||
               (index.consumers[following.branch.value].reference_only && !index.IsScopedContinuation(route.back()->branch)) ||
               attempted_chains[following.branch.value] || !Available(graph, following, used) || !construction_ready(following)) break;
           attempted_chains[following.branch.value] = 1; route.push_back(&following);
