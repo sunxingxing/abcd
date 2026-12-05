@@ -11,9 +11,11 @@ order condition does the new proof classify private declaration events. It
 borrows the input owner's verified `ValueEnvironments`. An admitted lexical
 access must resolve to an allocation in this prefix and read or store a Language
 value. The source keeps the order of both loads and stores. An earlier read of
-the raw rest scalar's cell blocks the separate overwrite proof. Incoming cell
-accesses, guards, calls, and externally observable accesses or writes still
-fail the prefix proof. The closed reverse CFG cut rules out outgoing side
+the raw rest scalar's cell blocks the separate overwrite proof. The phased
+route can also cross a proved lexical read and its uncaught TDZ check as
+described below. Other incoming cell accesses, unproved guards, calls, and
+externally observable accesses or writes fail the prefix proof. The closed
+reverse CFG cut rules out outgoing side
 paths before rest, including early return or escape. The proof also checks
 repeated allocation, physical writes to the argument window and all uses of
 the original scalar entry.
@@ -82,3 +84,33 @@ leaf per contract (array contract in the helper versus enclosure structure),
 rather than the old syntax/rest-order refusal. Both paths still require
 manifest/`abc_semantic --record-source` equality; no source or status assertion
 was relaxed.
+
+## Guarded lexical defaults before rest
+
+The phased file input already proves a raw lexical load and named TDZ guard
+with `ProveGuardedReads`. The proof covers their shared value, effect order,
+guard success dominance over later observations, and actual exception
+dispatch. Syntax resolution and ABI verification borrow that certificate with
+the graph and CFG revisions checked. Rest ownership admits both events only
+inside the reverse prefix cut and with the guard failure escaping the current
+method. A synchronous caller sees the original throw, and the async route
+keeps the original rejection. The actual default body and native binding
+still pass the existing capture, parameter, exception and tree verifiers.
+
+The array reads the original invocation window once. Neither the raw read nor
+the uncaught guard can access the array, run application code, or reach a
+handler that observes the private parameter cells. Guard failure can therefore
+cross the same allocation-only timing boundary as the existing rest proof,
+with resource failure subject to the existing policy. The requirement for
+an unobserved scalar overwrite remains. Sorting the guarded prefix events
+takes `O(G log G)` comparisons for `G` events and uses the existing rest
+certificate arena. The rest check does not rebuild the guarded-read solve,
+dominators or CFG to verify the pair.
+
+`rest_guarded_prefix_test` checks an uncaught guard with and without register
+copies and a block split, an actual user handler, and a stale proof revision.
+`captured_defaults_with_rest_source_test` covers sync and async closures, a
+module-level captured binding, caller-visible throw versus rejection, explicit
+argument bypass, promise scheduling, and refusal when the default calls user
+code. Phased non-lexical guards and user handlers before rest remain outside
+this rule.

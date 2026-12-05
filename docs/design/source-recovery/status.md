@@ -17,6 +17,19 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `b16709c4` · rest 前的默认参数 TDZ 检查（2026-12-05）
+
+- `1162032/RetryDecoratorUtil.mjs` 完整输出 4,653 字节，通过 Node
+  语法检查。方法 `1162313/retryExecute` 在默认参数分支保留 PC 36 的
+  词法读取和 PC 40 的检查语义。PC 40 在同一源码行保留零宽位置，PC 48
+  的原生 rest 收集没有单独的方法位置条目，参数表含 `...$arg4`。
+  [导出验证](../../../artifacts/decompile/main-retry-decorator-verified/verification.json)
+- 四项定向 CTest 通过，包含 O0/O2 的 30 组 TDZ 行为对照和四个会调用用户
+  代码的反例。实际 `catch`、不同图版本、寄存器复制和分块另有单元覆盖。
+  用 `--workers 8` 导出的上一条 `DataSource.mjs` 五份制品逐字节一致。
+  [定向测试](../../../artifacts/decompile/main-retry-decorator-current/ctest.log) ·
+  [通用性审计](shape-restrictions-audit.md#rest-前的默认参数-tdz-检查2026-12-05)
+
 ## 仓内动态 ABC `b16709c4` · 迭代器关闭失败后的无观察出栈（2026-12-05）
 
 - `1131151/DataSource.mjs` 完整输出 1,933 字节，通过 Node 语法检查。

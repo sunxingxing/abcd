@@ -9,6 +9,7 @@
 #include "parameter_names.h"
 #include "parameter_cell_names.h"
 #include "cell_names.h"
+#include "phased_function_file.h"
 #include "abcd/analysis/rest_arguments.h"
 #include "abcd/corpus/abc_file.h"
 
@@ -182,9 +183,10 @@ std::variant<ResolvedSyntax, SyntaxResolutionFailure> ResolveFunctionSyntax(
       // do not define native rest. Independent arrays/scalar slots stay distinct.
       // The ABI verifies source length after default initializers are attached.
       RestOwnershipFailure location;
+      const auto* guarded = phases ? &phases->GuardedReads() : nullptr;
       const auto ownership =
           ProveRestOwnership(graph, body, frame, *rest_argument, {bytes, work},
-                             &location, environments);
+                             &location, environments, guarded);
       if (const auto* error = std::get_if<RestOwnershipError>(&ownership)) {
         if (*error == RestOwnershipError::kResourceLimit) throw Error::kResourceLimit;
         if (*error == RestOwnershipError::kWorkLimit) throw Error::kWorkLimit;
@@ -195,7 +197,7 @@ std::variant<ResolvedSyntax, SyntaxResolutionFailure> ResolveFunctionSyntax(
       if (!proof.declarations.empty()) {
         const auto verified =
             VerifyRestOwnership(graph, body, frame, *rest_argument, proof,
-                                {bytes, work}, environments);
+                                {bytes, work}, environments, guarded);
         if (const auto* error = std::get_if<RestOwnershipError>(&verified)) {
           if (*error == RestOwnershipError::kResourceLimit)
             throw Error::kResourceLimit;

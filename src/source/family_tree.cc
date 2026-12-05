@@ -1243,7 +1243,8 @@ class FamilyTrees {
           VerifyModuleAliasTree(*aliases, evaluation, constructed.tree, left_, additional_aliases)));
       const RestAbiInput rest_input{phase ? phase->OriginalBody() : function.Body(),
           phase ? phase->Phases().CellEnvironments() :
-          (function.Normal().values.environments ? &*function.Normal().values.environments : nullptr)};
+          (function.Normal().values.environments ? &*function.Normal().values.environments : nullptr),
+          phase ? &phase->GuardedReads() : nullptr};
       auto abi_result = phase ? BuildPhasedFunctionAbi(graph, evaluation, constructed.tree,
           context.Frame(), context.Length(), left_, for_of ? &*for_of : nullptr, &rest_input, lexical_receiver_checks) :
           BuildFunctionAbi(graph, constructed.tree, context.Frame(), context.Length(), left_, &rest_input,

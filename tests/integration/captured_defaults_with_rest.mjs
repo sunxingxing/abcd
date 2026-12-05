@@ -18,6 +18,19 @@ const cases = [
 const userCodeDefault = `export async function run(a, b = a.make(), ...tail) {
   return new Promise(resolve => resolve([a, b, tail]));
 }`;
+const guardedFactory = (isAsync, fallback = 'later') => `export function factory(early) {
+  const run = ${isAsync ? 'async ' : ''}function run(a, b, c, d = ${fallback}, ...tail) {
+    ${isAsync ? 'return new Promise(resolve => resolve([a, b, c, d, tail]));'
+    : 'return () => [a, b, c, d, tail];'}
+  };
+  if (early) return run;
+  let later = 'ready';
+  return run;
+}`;
+const guardedModule = `export async function run(a, b, c, d = later, ...tail) {
+  return new Promise(resolve => resolve([a, b, c, d, tail]));
+}
+let later = 'ready';`;
 
 function exportRecord(label, source, opt) {
   const input = join(directory, label + '.js');
@@ -51,7 +64,30 @@ async function observe(module, label, length, args) {
   return {a, b, c, rest: other};
 }
 
+async function observeGuarded(module, early, args) {
+  const run = module.factory ? module.factory(early) : module.run;
+  assert.equal(run.length, 3);
+  const events = [];
+  let settled;
+  try {
+    const value = run(...args);
+    if (typeof value === 'function') {
+      events.push(['return', value()]);
+    } else {
+      settled = value.then(value => events.push(['resolve', value]),
+        error => events.push(['reject', error.name]));
+      events.push(['promise']);
+    }
+  } catch (error) {
+    events.push(['throw', error.name]);
+  }
+  queueMicrotask(() => events.push(['tick']));
+  await settled;
+  return events;
+}
+
 let comparisons = 0;
+let guardedComparisons = 0;
 try {
   const marker = {};
   for (const [label, source, length] of cases) {
@@ -69,12 +105,42 @@ try {
     }
   }
   for (const opt of [0, 2]) {
-    const {record} = exportRecord('effectful', userCodeDefault, opt);
-    assert.equal(record.source_status, 3, JSON.stringify(record));
-    assert.ok(record.source_failure.causes.some(cause =>
-      cause.domain === 'abcd::source::RestOwnershipError' && cause.value === 3));
+    for (const [label, source, async, canSkipInitialization] of [
+      ['guarded-async', guardedFactory(true), true, true],
+      ['guarded-sync', guardedFactory(false), false, true],
+      ['guarded-module', guardedModule, true, false],
+    ]) {
+      const original = await load(source);
+      const {output, record} = exportRecord(label, source, opt);
+      assert.ok(record.source_complete, `${label} O${opt} ${JSON.stringify(record.source_failure)}`);
+      const recovered = await load(readFileSync(join(output, record.source), 'utf8'));
+      for (const early of canSkipInitialization ? [false, true] : [false]) {
+        for (const args of [[], [1, 2, 3, undefined, marker], [1, 2, 3, null, marker, 5]]) {
+          const expected = await observeGuarded(original, early, args);
+          const actual = await observeGuarded(recovered, early, args);
+          assert.deepEqual(actual, expected);
+          const completion = actual.find(([kind]) => kind !== 'promise' && kind !== 'tick');
+          if (early && args[3] === undefined) {
+            assert.deepEqual(completion, [async ? 'reject' : 'throw', 'ReferenceError']);
+          } else {
+            assert.equal(completion[0], async ? 'resolve' : 'return');
+            assert.equal(completion[1][3], args[3] === undefined ? 'ready' : args[3]);
+            assert.deepEqual(completion[1][4], args.slice(4));
+          }
+          ++guardedComparisons;
+        }
+      }
+    }
+    for (const [label, source] of [
+      ['effectful', userCodeDefault], ['guarded-effectful', guardedFactory(true, 'later()')],
+    ]) {
+      const {record} = exportRecord(label, source, opt);
+      assert.equal(record.source_status, 3, JSON.stringify(record));
+      assert.ok(record.source_failure.causes.some(cause =>
+        cause.domain === 'abcd::source::RestOwnershipError' && cause.value === 3));
+    }
   }
-  console.log(`${comparisons} captured-default/rest behavior comparisons and two user-code refusals`);
+  console.log(`${comparisons} captured-default/rest and ${guardedComparisons} TDZ behavior comparisons, four user-code refusals`);
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }

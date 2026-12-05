@@ -17,7 +17,8 @@ std::variant<RestOwnership, RestOwnershipError> ProveRestOwnership(
     const analysis::ValueProgram& graph, const abc::MethodBody& body,
     const abc::FrameLayout& frame, std::uint16_t first,
     analysis::SemanticBudget budget, RestOwnershipFailure* failure,
-    const analysis::ValueEnvironments* environments) {
+    const analysis::ValueEnvironments* environments,
+    const analysis::GuardedReads* guarded_reads) {
   using namespace analysis; using Error = RestOwnershipError;
   if (failure) *failure = {};
   try {
@@ -128,11 +129,36 @@ std::variant<RestOwnership, RestOwnershipError> ProveRestOwnership(
       declarations.reserve(graph.ops.size());
       admit(declarations.capacity() - graph.ops.size(),
             sizeof(RestDeclarationEvent));
+      if (guarded_reads && guarded_reads->revision == graph.revision &&
+          guarded_reads->cfg_revision == graph.cfg_revision) {
+        // The file input proved the raw read, guard and every value use.
+        // Its uncaught failure cannot observe the newly allocated rest array.
+        // Both events stay at their original sites in the recovered method.
+        for (const auto& pair : guarded_reads->reads) {
+          step();
+          if (pair.handler || !prefix(graph.ops[pair.read.value]) ||
+              !prefix(graph.ops[pair.guard.value]) ||
+              !std::holds_alternative<ValueLexicalLoad>(
+                  graph.ops[pair.read.value].operation)) continue;
+          declarations.push_back({pair.read, RestDeclarationRole::kGuardedCellLoad});
+          declarations.push_back({pair.guard, RestDeclarationRole::kCellGuard});
+        }
+        std::sort(declarations.begin(), declarations.end(), [&](const auto& a, const auto& b) {
+          step();
+          return a.operation < b.operation;
+        });
+      }
+      const auto guarded_count = declarations.size();
+      std::size_t next_guarded = 0;
       for (std::size_t i = 0; i < graph.ops.size(); ++i) {
         step();
         const auto& op = graph.ops[i];
         if (!declaration_prefix(op)) continue;
         const OpId id{static_cast<std::uint32_t>(i)};
+        if (next_guarded < guarded_count && declarations[next_guarded].operation == id) {
+          ++next_guarded;
+          continue;
+        }
         if (op.normal == LanguageEffect::kNone &&
             op.before_throw == LanguageEffect::kNone &&
             op.exceptional == ExceptionalCompletion::kImpossible)
@@ -199,7 +225,7 @@ std::variant<RestOwnership, RestOwnershipError> ProveRestOwnership(
           declarations.push_back({id, RestDeclarationRole::kCellStore});
           continue;
         }
-        // Calls, external writes, guards and effectful class heritage can
+        // Calls, external writes, unproved guards and effectful class heritage can
         // expose or interrupt initialization of these private cells.
         refuse(Error::kOrder, id);
       }
@@ -405,9 +431,10 @@ std::variant<RestOwnership, RestOwnershipError> VerifyRestOwnership(
     const analysis::ValueProgram& graph, const abc::MethodBody& body,
     const abc::FrameLayout& frame, std::uint16_t first,
     const RestOwnership& candidate, analysis::SemanticBudget budget,
-    const analysis::ValueEnvironments* environments) {
+    const analysis::ValueEnvironments* environments,
+    const analysis::GuardedReads* guarded_reads) {
   auto actual = ProveRestOwnership(graph, body, frame, first, budget, nullptr,
-                                   environments);
+                                   environments, guarded_reads);
   if (auto* proof = std::get_if<RestOwnership>(&actual)) {
     if (proof->declarations.size() != candidate.declarations.size())
       return RestOwnershipError::kOrder;
