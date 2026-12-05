@@ -132,34 +132,51 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     plan.phase_prefix_domain = phased_prefixes;
     plan.phase_selection_placement = selection_placement.placement;
     plan.invocation_end = selection_placement.invocation_end;
-    if (const auto* projection = selection_placement.projection;
-        projection && projection->skeleton.forward_regions) {
+    if (const auto* projection = selection_placement.projection; projection) {
       const auto& skeleton = projection->skeleton;
-      const auto local = LocalForwardValueRegions(*skeleton.forward_regions);
-      plan.phase_selection_placement = local.empty() ?
-          PhaseSelectionPlacement::kStatements : PhaseSelectionPlacement::kValueRegions;
-      if (!local.empty()) {
-        const auto phase_block = [&](ControlId id) -> std::optional<analysis::WorkBlockId> {
-          if (id.value >= projection->units.size() ||
-              !std::holds_alternative<std::monostate>(skeleton.nodes[id.value].synthetic)) return {};
-          const auto* unit = std::get_if<PhaseControlUnit>(&projection->units[id.value]);
-          return unit ? std::optional{unit->block} : std::nullopt;
-        };
-        auto& placements = plan.phase_selection_controls;
-        admit(graph.blocks.size(), sizeof(placements[0]));
-        step(graph.blocks.size());
-        placements.resize(graph.blocks.size());
-        admit(placements.capacity() - placements.size(), sizeof(placements[0]));
+      const auto phase_block = [&](ControlId id) -> std::optional<analysis::WorkBlockId> {
+        if (id.value >= projection->units.size() || id.value >= skeleton.nodes.size() ||
+            !std::holds_alternative<std::monostate>(skeleton.nodes[id.value].synthetic)) return {};
+        const auto* unit = std::get_if<PhaseControlUnit>(&projection->units[id.value]);
+        return unit ? std::optional{unit->block} : std::nullopt;
+      };
+      auto& placements = plan.phase_selection_controls;
+      const auto record = [&](analysis::WorkBlockId block, std::optional<analysis::WorkBlockId> join) {
+        Require(GrowSyntax(placements, 1, bytes), Error::kResourceLimit);
+        placements.push_back({block, join});
+      };
+      if (skeleton.forward_regions) {
+        const auto local = LocalForwardValueRegions(*skeleton.forward_regions);
+        plan.phase_selection_placement = local.empty() ?
+            PhaseSelectionPlacement::kStatements : PhaseSelectionPlacement::kValueRegions;
         for (const auto& region : local) for (const auto original : std::span(region.blocks).first(region.blocks.size() - 1)) {
           step();
           const ControlId id{original.value};
           const auto block = phase_block(id);
+          if (!block) continue;
           const auto& node = skeleton.nodes[id.value];
-          if (!block || !node.arms) continue;
+          if (!node.arms) continue;
           const auto join = node.next ? phase_block(*node.next) : std::nullopt;
-          if (!node.next || join) placements[block->value] = PhaseSelectionControl{join};
+          if (!node.next || join) record(*block, join);
+        }
+      } else if (has_phi) {
+        // A projected decision can own both terminal arms even when original
+        // SSA reports a join. A root expression would consume those arms
+        // without a source continuation for its consumer. Keep the original
+        // assignments and transfers in that layout.
+        for (std::uint32_t i = 0; i < skeleton.nodes.size(); ++i) {
+          step();
+          const auto& node = skeleton.nodes[i];
+          if (!node.arms || node.next) continue;
+          if (const auto block = phase_block({i})) record(*block, {});
         }
       }
+      std::sort(placements.begin(), placements.end(), [&](const auto& a, const auto& b) {
+        step(); return a.header < b.header;
+      });
+      placements.erase(std::unique(placements.begin(), placements.end(), [&](const auto& a, const auto& b) {
+        step(); return a == b;
+      }), placements.end());
     }
     plan.receiver_uses = receiver_uses;
     plan.exception_stage_domain = staging;
@@ -1399,7 +1416,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         plan.assignment_consumers.capacity() *
             sizeof(std::optional<analysis::UseId>) +
         plan.phase_children.capacity() * sizeof(std::optional<analysis::OpId>) +
-        plan.phase_selection_controls.capacity() * sizeof(std::optional<PhaseSelectionControl>) +
+        plan.phase_selection_controls.capacity() * sizeof(PhaseSelectionControl) +
         plan.normal_expressions.capacity() * sizeof(std::optional<analysis::UseId>) +
         plan.closed_expressions.capacity() *
             sizeof(std::optional<analysis::UseId>) +
