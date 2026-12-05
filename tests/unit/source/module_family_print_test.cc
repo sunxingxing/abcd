@@ -493,6 +493,25 @@ int main(int argc, char** argv) {
   std::ostringstream denied;
   invalid = family; invalid.members[2].tree.statements[1].statement = ReturnStmt{ExprId{0}};
   Check(std::get<TreePrintFailure>(PrintModuleFamilyDraft(invalid, denied)) == TreePrintError::kUnsupportedContext);
+  {
+    auto entry = Base(99);
+    entry.scopes.push_back({ScopeKind::kBlock, ScopeId{1}});
+    entry.scopes.push_back({ScopeKind::kBlock, ScopeId{1}});
+    entry.expressions = {{TreeLiteral{IntegerLiteral{42}}, {0}}};
+    entry.statements = {{BlockStmt{{1}, 0, 1}, {0}}, {TryStmt{{2}, {}, StmtId{4}}, {0}},
+        {BlockStmt{{2}, 1, 1}, {0}}, {ReturnStmt{}, {0}},
+        {BlockStmt{{3}, 2, 1}, {0}}, {ThrowStmt{ExprId{0}}, {0}}};
+    entry.children = {{1}, {3}, {5}};
+    ConstructedFamily completion; completion.root = {0};
+    completion.members = {{std::move(entry), {}, {}}};
+    std::ostringstream printed;
+    Check(std::holds_alternative<PrintedFamilyDraft>(PrintModuleFamilyDraft(completion, printed)));
+    Check(printed.str().find("throw 42;") != std::string::npos);
+    auto& statements = completion.members[0].tree.statements;
+    std::swap(statements[3], statements[5]);
+    // The pending throw would survive if the finalizer's return fell through.
+    Check(std::get<TreePrintFailure>(PrintModuleFamilyDraft(completion, denied)) == TreePrintError::kUnsupportedContext);
+  }
   invalid = family; invalid.members.erase(invalid.members.begin()); invalid.root = {1};
   Check(std::get<TreePrintFailure>(PrintModuleFamilyDraft(invalid, denied)) == TreePrintError::kUnsupportedContext);
   Check(std::get<TreePrintFailure>(PrintModuleFamilyDraft(family, denied, {0})) == TreePrintError::kOutputLimit);

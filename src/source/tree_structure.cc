@@ -40,6 +40,7 @@ struct SyntaxFrame {
   std::optional<SymbolId> catch_parameter;
   std::optional<StmtId> breakable;
   bool prototype = false;
+  bool module_tail = false;
   std::uint32_t elisions = 0;
 };
 bool ValidUnary(TreeUnary operation) {
@@ -139,13 +140,13 @@ class StructureCheck {
  public:
   StructureCheck(const FunctionTree& tree, TreeCheckBudget& budget,
                  std::vector<ScopeId>& expression_scopes,
-                 const GlobalScope* destination, bool class_draft = false, TreeCensusFailure* census = nullptr)
+                 const GlobalScope* destination, bool class_draft, TreeCensusFailure* census, bool module_entry)
       : tree_(tree),
         budget_(budget),
         scopes_(tree, budget),
         expression_scopes_(expression_scopes),
         destination_(destination),
-        class_draft_(class_draft), census_(census) {
+        class_draft_(class_draft), census_(census), module_entry_(module_entry) {
     budget.Array(expression_scopes_, tree.expressions.size());
     budget.Array(expressions_, tree.expressions.size());
     budget.Array(array_elements_, tree.expressions.size());
@@ -324,6 +325,7 @@ class StructureCheck {
     std::size_t depth = 1;
     std::size_t maximum_depth = depth;
     stack_[0] = {tree_.body, tree_.parameter_scope, 0, false};
+    stack_[0].module_tail = module_entry_;
     while (depth != 0) {
       budget_.Step();
       auto& frame = stack_[depth - 1];
@@ -332,13 +334,29 @@ class StructureCheck {
       if (child) {
         RequireTree(depth < stack_.size(), Error::kOwnership);
         std::optional<SymbolId> caught;
+        bool module_tail = false;
         if (const auto* parent = std::get_if<StmtId>(&frame.node)) {
-          const auto* region = std::get_if<TryStmt>(&tree_.statements[parent->value].statement);
+          const auto& owner = tree_.statements[parent->value].statement;
+          const auto* region = std::get_if<TryStmt>(&owner);
           const auto* statement = std::get_if<StmtId>(&*child);
           if (region && region->handler && statement && *statement == region->handler->body)
             caught = region->handler->parameter;
+          if (frame.module_tail && statement) {
+            // A block's remaining statements may have effects. Loop bodies
+            // have a back edge. A finalizer's return can replace a pending
+            // abrupt completion, even when the try statement is at the tail.
+            if (const auto* block = std::get_if<BlockStmt>(&owner))
+              module_tail = frame.next_child == block->child_count;
+            else if (region)
+              module_tail = *statement != region->finalizer;
+            else
+              module_tail = std::holds_alternative<IfStmt>(owner) ||
+                  std::holds_alternative<SwitchStmt>(owner) ||
+                  std::holds_alternative<SwitchCaseStmt>(owner);
+          }
         }
         stack_[depth++] = {*child, frame.scope, 0, false, frame.loop, caught, frame.breakable};
+        stack_[depth - 1].module_tail = module_tail;
         maximum_depth = std::max(depth, maximum_depth);
       } else {
         if (const auto* statement = std::get_if<StmtId>(&frame.node)) {
@@ -703,6 +721,8 @@ class StructureCheck {
     statements_[id.value] = 1;
     const auto& node = tree_.statements[id.value];
     RequireTree(node.origin.value < tree_.origins.size(), Error::kOrigin);
+    if (module_entry_ && std::holds_alternative<ReturnStmt>(node.statement))
+      RequireTree(frame.module_tail, Error::kUnsupportedSyntax);
     if (const auto* block = std::get_if<BlockStmt>(&node.statement)) {
       if (block->label) RequireTree(block->label->value < tree_.labels.size() &&
           tree_.labels[block->label->value] == id, Error::kTarget);
@@ -1147,6 +1167,7 @@ class StructureCheck {
   const GlobalScope* destination_;
   bool class_draft_ = false;
   TreeCensusFailure* census_;
+  bool module_entry_;
   std::vector<std::uint8_t> expressions_;
   std::vector<std::uint8_t> statements_;
   std::vector<std::uint8_t> children_;
@@ -1163,7 +1184,8 @@ class StructureCheck {
 
 static std::variant<TreeStructure, TreeStructureError> VerifyStructure(
     const FunctionTree& tree, analysis::SemanticBudget budget,
-    const GlobalScope* destination, bool class_draft, TreeCensusFailure* census = nullptr) {
+    const GlobalScope* destination, bool class_draft, TreeCensusFailure* census = nullptr,
+    bool module_entry = false) {
   if (census) *census = {};
   TreePrintTrace trace(true);
   TreePrintSiteScope site(TreePrintSite::kStructureVerification);
@@ -1192,7 +1214,7 @@ static std::variant<TreeStructure, TreeStructureError> VerifyStructure(
     TreeStructure result{tree.value_revision, tree.cfg_revision};
     result.maximum_depth =
         StructureCheck(tree, checked, result.expression_scopes, destination,
-                       class_draft, census)
+                       class_draft, census, module_entry)
             .Run();
     CheckTreeOrigins(tree, checked);
     result.allocated_bytes = checked.Bytes(); result.work = checked.Work();
@@ -1206,6 +1228,10 @@ std::variant<TreeStructure, TreeStructureError> VerifyTreeStructure(
     const FunctionTree& tree, analysis::SemanticBudget budget,
     const GlobalScope* destination, TreeCensusFailure* census) {
   return VerifyStructure(tree, budget, destination, false, census);
+}
+std::variant<TreeStructure, TreeStructureError> VerifyModuleTreeStructure(
+    const FunctionTree& tree, analysis::SemanticBudget budget, const GlobalScope* destination) {
+  return VerifyStructure(tree, budget, destination, false, nullptr, true);
 }
 std::variant<TreeStructure, TreeStructureError> VerifyClassInitializerStructure(
     const FunctionTree& tree, analysis::SemanticBudget budget) {

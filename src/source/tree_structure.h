@@ -28,6 +28,11 @@ struct TreeStructure {
 [[nodiscard]] std::variant<TreeStructure, TreeStructureError>
 VerifyTreeStructure(const FunctionTree& tree,
                     analysis::SemanticBudget budget = {}, const GlobalScope* destination = nullptr, TreeCensusFailure* census = nullptr);
+// Module completion can use native fallthrough only where it does not resume
+// work a return would have skipped or retain a pending abrupt completion.
+[[nodiscard]] std::variant<TreeStructure, TreeStructureError>
+VerifyModuleTreeStructure(const FunctionTree& tree,
+                          analysis::SemanticBudget budget, const GlobalScope* destination);
 // Conditional syntax only. Ordinary verification/printing rejects this class
 // draft until actual creator enclosure and recovery ports have been checked.
 [[nodiscard]] std::variant<TreeStructure, TreeStructureError>

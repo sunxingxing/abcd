@@ -1,5 +1,29 @@
 # 按用户要求进行的恢复条件审计
 
+## 模块顶层的正常与异常结束（2026-12-05）
+
+1. **是否共因。** `325746/326062` 的入口树检查要求最末子语句直接为
+   `ReturnStmt`，并逐条拒绝任何其他位置的返回。PC 779 分支到 PC 799
+   正常结束，另一臂在 PC 797 抛错；两条路径都由已校验的末尾 `if` 表达。
+   旧实现也在独立编译的直接抛错模块上拒绝。
+   [字节码](../../../artifacts/decompile/main-next-bc90266-diagnosis/instructions.out) ·
+   [基线复现](../../../artifacts/decompile/main-module-abrupt-final/baseline-fixture.log)
+2. **还会在哪里发生。** 末尾分支可双臂抛错，也可一臂抛错、另一臂自然
+   结束。受保护代码和捕获处理结束后可以经过共同的 `finally`。
+   O0/O2 夹具覆盖这些路径、普通完成和函数内部的显式返回。末尾 `switch`
+   的最后一臂复用相同规则，本轮还没有旧版实包对照。
+   [编译夹具](../../../tests/integration/module_abrupt_completion.mjs)
+3. **什么可以复用。** 只有普通完成与返回会到达同一模块出口，并经过
+   相同的清理时，才保留返回操作数的求值并用源码自然完成。会跳过后续
+   语句、直接离开循环或覆盖待处理异常的返回继续拒绝。单元检查覆盖
+   `try` 中的尾返回及能覆盖异常的 `finally` 返回。
+   [反例](../../../tests/unit/source/module_family_print_test.cc)
+4. **是否统一。** [语法所有权校验](../../../src/source/tree_structure.cc)
+   在同一次遍历中通过已有语句栈传递尾位置，供模块打印校验消费。
+   没有新建图、另存语句表或重试；模块打印去掉了逐语句扫描返回的旧检查。
+   原输入对应与异常校验仍独立运行。
+   [实包位置及既有记录对照](../../../artifacts/decompile/main-module-abrupt-confirmed/verification.json)
+
 ## 旧版本 Sendable 的模块读取（2026-12-05）
 
 1. **是否共因。** `1264548/1264727` 首先在输入阶段报 `kModuleOwner`。
