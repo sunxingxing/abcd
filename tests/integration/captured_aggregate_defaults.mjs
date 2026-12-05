@@ -31,6 +31,12 @@ export function buffered(head, first = ["same", "same", null, true, 2.75], secon
 export function plain(head, array = ["same"]) {
   return array;
 }
+export function nested(head, array = [{ id: 5, params: [], name: "child" }]) {
+  return () => [head, array];
+}
+export function ordered(read, array = [1, 2, read("first"), { params: [read("inner")] }, read("last")]) {
+  return () => array;
+}
 export function conditional(head, array = ["same"]) {
   if ([head()]) return array;
   return null;
@@ -40,7 +46,7 @@ export function scalar(callback = () => 2, flag = false, count = 2.75, label = "
 }
 `;
 
-function verify({ open, make, scalar, buffered, plain, conditional }) {
+function verify({ open, make, scalar, buffered, plain, conditional, nested, ordered }) {
   assert.equal(open.length, 1);
   const head = {};
   const first = open(head);
@@ -106,6 +112,33 @@ function verify({ open, make, scalar, buffered, plain, conditional }) {
   assert.notEqual(plain(head), plain(head));
   assert.equal(plain(head, given), given);
   assert.equal(plain(head, null), null);
+  assert.equal(nested.length, 1);
+  const [_, outer] = nested(head)();
+  const [label, againOuter] = nested(head, undefined)();
+  assert.equal(label, head);
+  assert.deepEqual(outer, [{ id: 5, params: [], name: "child" }]);
+  assert.notEqual(outer, againOuter);
+  assert.notEqual(outer[0], againOuter[0]);
+  assert.notEqual(outer[0].params, againOuter[0].params);
+  outer[0].params.push(head);
+  assert.deepEqual(againOuter[0].params, []);
+  assert.equal(nested(head, given)()[1], given);
+  assert.equal(nested(head, null)()[1], null);
+  assert.equal(ordered.length, 1);
+  const order = [];
+  const read = name => { order.push(name); return name; };
+  assert.deepEqual(ordered(read)(), [1, 2, "first", { params: ["inner"] }, "last"]);
+  assert.deepEqual(order, ["first", "inner", "last"]);
+  order.length = 0;
+  assert.equal(ordered(read, given)(), given);
+  assert.deepEqual(order, []);
+  const marker = new Error("initializer");
+  assert.throws(() => ordered(name => {
+    order.push(name);
+    if (name === "inner") throw marker;
+    return name;
+  }), error => error === marker);
+  assert.deepEqual(order, ["first", "inner"]);
   const trace = [];
   const effect = () => trace.push("body");
   assert.equal(conditional.length, 1);

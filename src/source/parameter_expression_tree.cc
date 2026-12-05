@@ -4,6 +4,7 @@
 
 #include <bit>
 
+#include "array_initialization.h"
 #include "default_signature.h"
 #include "module_aliases.h"
 #include "recovery_scratch.h"
@@ -185,7 +186,7 @@ class ParameterTreeBuilder {
   }
 
   TreeExpression ObjectLiteral(OpId operation, OriginId origin, bool buffered) {
-    const auto fields = source->Certificate().ObjectFields(operation);
+    const auto fields = source->Certificate().LiteralDefinitions(operation);
     if (!buffered && fields.empty()) return EmptyObjectExpr{};
     const auto start = tree.properties.size();
     const auto* buffer = buffered ? &Buffer(operation, AggregateKind::kObject) : nullptr;
@@ -200,6 +201,8 @@ class ParameterTreeBuilder {
       Need(literal && entry.key.value < tree.names.size());
       tree.properties.push_back({entry.key, Add(*literal, origin), {origin.value}});
     }
+    if (!fields.empty() && source->fields_.empty())
+      q.Array(source->fields_, source->Input().ops.size());
     for (const auto& field : fields) {
       q.Step();
       source->fields_[field.definition.value] = PropertyId{static_cast<std::uint32_t>(tree.properties.size())};
@@ -209,20 +212,36 @@ class ParameterTreeBuilder {
                       AggregateKind::kObject, prefix};
   }
 
-  TreeExpression ArrayLiteral(OpId operation, OriginId origin) {
-    const auto* buffer = &Buffer(operation, AggregateKind::kArray);
-    const auto& constants = *context.constants;
-    Need(tree.arguments.size() <= UINT32_MAX && buffer->count <= UINT32_MAX - tree.arguments.size());
-    const ArgumentRange elements{static_cast<std::uint32_t>(tree.arguments.size()), buffer->count};
-    Reserve(tree.arguments, tree.arguments.size() + buffer->count, q);
-    for (std::uint32_t i = 0; i < buffer->count; ++i) {
+  TreeExpression ArrayLiteral(OpId operation, OriginId origin, bool buffered) {
+    const auto definitions = source->Certificate().LiteralDefinitions(operation);
+    if (!buffered && definitions.empty()) return EmptyArrayExpr{};
+    const auto* buffer = buffered ? &Buffer(operation, AggregateKind::kArray) : nullptr;
+    const auto prefix = buffer ? buffer->count : 0;
+    const auto count = static_cast<std::size_t>(prefix) + definitions.size();
+    Need(tree.arguments.size() <= UINT32_MAX && count <= UINT32_MAX - tree.arguments.size());
+    const ArgumentRange elements{static_cast<std::uint32_t>(tree.arguments.size()),
+                                 static_cast<std::uint32_t>(count)};
+    Reserve(tree.arguments, tree.arguments.size() + count, q);
+    for (std::uint32_t i = 0; i < prefix; ++i) {
       q.Step();
-      const auto* value = std::get_if<TreeLiteral>(&constants.properties[buffer->first + i].value);
+      const auto* value = std::get_if<TreeLiteral>(&context.constants->properties[buffer->first + i].value);
       Need(value);
       const auto child = Add(*value, origin);
       tree.arguments.push_back(Add(ArrayElement{ArrayValueElement{child}}, origin));
     }
-    return ArrayExpr{elements, buffer->count};
+    const auto& graph = source->Input();
+    ArrayCursor cursor{{}, prefix};
+    for (const auto& definition : definitions) {
+      q.Step();
+      const auto step = IndexedArrayElement(graph, definition.definition, cursor);
+      const auto* element = std::get_if<ArrayInitializationStep>(&step);
+      Need(element != nullptr);
+      cursor = element->after;
+      const auto id = Add(ArrayElement{ArrayElision{}}, graph.ops[definition.definition.value].origin);
+      source->operations_[definition.definition.value] = id;
+      tree.arguments.push_back(id);
+    }
+    return ArrayExpr{elements, prefix};
   }
 
   void RetainBuffers() {
@@ -308,7 +327,6 @@ class ParameterTreeBuilder {
     const auto cost = std::get<ParameterExpressionCost>(verified);
     q.Admit(cost.allocated_bytes, 1);
     q.Step(cost.work);
-    if (!c.object_fields.empty()) q.Array(source->fields_, g.ops.size());
     q.Array(source->operations_, g.ops.size());
     q.Array(source->roots_, tree.parameters.size());
     q.Array(source->names_, g.ops.size());
@@ -393,6 +411,13 @@ class ParameterTreeBuilder {
         tree.properties[field.value] = {Name(e.operation), Operand(use(1), op.origin), {op.origin.value}};
         continue;
       }
+      if (std::holds_alternative<ValueIndexedWrite>(op.operation)) {
+        const auto element = source->operations_[e.operation.value];
+        Need(element);
+        const auto value = Operand(use(1), op.origin);
+        std::get<ArrayElement>(tree.expressions[element->value].expression).element = ArrayValueElement{value};
+        continue;
+      }
       TreeExpression node;
       if (std::holds_alternative<ValueCopy>(op.operation)) {
         source->operations_[e.operation.value] = Operand(use(0), op.origin);
@@ -425,7 +450,7 @@ class ParameterTreeBuilder {
       else if (const auto* object = std::get_if<ValueObjectAllocation>(&op.operation)) {
         node = ObjectLiteral(e.operation, op.origin, object->literal.has_value());
       } else if (const auto* array = std::get_if<ValueArrayAllocation>(&op.operation)) {
-        node = array->literal ? ArrayLiteral(e.operation, op.origin) : TreeExpression{EmptyArrayExpr{}};
+        node = ArrayLiteral(e.operation, op.origin, array->literal.has_value());
       } else if (const auto* module =
                    std::get_if<ValueModuleRead>(&op.operation)) {
         Need(context.modules);
@@ -544,7 +569,7 @@ static void VerifyParameterExpressionTree(const FunctionTree& tree, TreeCheckBud
        s.Names().size() == g.ops.size() &&
        s.Bindings().size() == g.ops.size() &&
        tree.signature.size() == c.events.size() &&
-       s.Fields().size() == (c.object_fields.empty() ? 0 : g.ops.size()));
+       (s.Fields().empty() || s.Fields().size() == g.ops.size()));
   const auto same_buffer_value = [&](const TreeLiteral& value, const ParameterBufferValue& expected) {
     if (const auto* text = std::get_if<std::u16string>(&expected)) {
       const auto* id = std::get_if<TextId>(&value);
@@ -607,9 +632,9 @@ static void VerifyParameterExpressionTree(const FunctionTree& tree, TreeCheckBud
     std::optional<OpId> emit = {};
   };
   std::vector<Task> tasks;
-  Need(c.object_fields.size() <= SIZE_MAX - c.defaults.size() &&
-       tree.expressions.size() <= (SIZE_MAX - c.defaults.size() - c.object_fields.size()) / 2);
-  Reserve(tasks, tree.expressions.size() * 2 + c.defaults.size() + c.object_fields.size(), q);
+  Need(c.literal_definitions.size() <= SIZE_MAX - c.defaults.size() &&
+       tree.expressions.size() <= (SIZE_MAX - c.defaults.size() - c.literal_definitions.size()) / 2);
+  Reserve(tasks, tree.expressions.size() * 2 + c.defaults.size() + c.literal_definitions.size(), q);
   std::vector<std::uint8_t> seen;
   q.Array(seen, tree.expressions.size());
   std::vector<std::optional<ExprId>> observed;
@@ -735,7 +760,7 @@ static void VerifyParameterExpressionTree(const FunctionTree& tree, TreeCheckBud
     } else if (std::holds_alternative<ValueGlobalObject>(op.operation))
       Need(std::holds_alternative<RealmObjectExpr>(syntax));
     else if (const auto* object = std::get_if<ValueObjectAllocation>(&op.operation)) {
-      const auto fields = c.ObjectFields(opid);
+      const auto fields = c.LiteralDefinitions(opid);
       Need(op.use_count == 0);
       if (!object->literal && fields.empty()) {
         Need(std::holds_alternative<EmptyObjectExpr>(syntax));
@@ -780,7 +805,7 @@ static void VerifyParameterExpressionTree(const FunctionTree& tree, TreeCheckBud
         const auto id = field.definition;
         const auto& definition = g.ops[id.value];
         const auto& entry = property(index, definition.origin);
-        Need(s.Fields()[id.value] == PropertyId{actual->properties.first + index} &&
+        Need(!s.Fields().empty() && s.Fields()[id.value] == PropertyId{actual->properties.first + index} &&
             s.Names()[id.value] && tasks.capacity() - tasks.size() >= 2);
         q.Step(tree.names[entry.key->value].size());
         Need(tree.names[entry.key->value] == *s.Names()[id.value]);
@@ -794,29 +819,53 @@ static void VerifyParameterExpressionTree(const FunctionTree& tree, TreeCheckBud
       }
     }
     else if (const auto* array = std::get_if<ValueArrayAllocation>(&op.operation)) {
+      const auto definitions = c.LiteralDefinitions(opid);
       Need(op.use_count == 0);
-      if (!array->literal) Need(std::holds_alternative<EmptyArrayExpr>(syntax));
-      else {
-        const auto& buffer = buffer_for(opid, AggregateKind::kArray);
-        Need(buffer.keys.empty());
-        const auto* actual = std::get_if<ArrayExpr>(&syntax);
-        Need(actual && actual->elements.count == buffer.values.size() &&
-            actual->buffered == actual->elements.count && actual->elements.first <= tree.arguments.size() &&
-            actual->elements.count <= tree.arguments.size() - actual->elements.first);
-        const auto leaf = [&](ExprId expression) -> const TreeExpression& {
-          Need(expression.value < tree.expressions.size() && !seen[expression.value] &&
-              tree.expressions[expression.value].origin == node.origin);
-          seen[expression.value] = 1;
-          return tree.expressions[expression.value].expression;
-        };
-        for (std::uint32_t i = 0; i < actual->elements.count; ++i) {
-          q.Step();
-          const auto* element = std::get_if<ArrayElement>(&leaf(tree.arguments[actual->elements.first + i]));
-          const auto* child = element ? std::get_if<ArrayValueElement>(&element->element) : nullptr;
-          Need(child);
-          const auto* value = std::get_if<TreeLiteral>(&leaf(child->value));
-          Need(value && same_buffer_value(*value, buffer.values[i]));
-        }
+      if (!array->literal && definitions.empty()) {
+        Need(std::holds_alternative<EmptyArrayExpr>(syntax));
+        continue;
+      }
+      const auto* buffer = array->literal ? &buffer_for(opid, AggregateKind::kArray) : nullptr;
+      Need(!buffer || buffer->keys.empty());
+      const auto prefix = buffer ? buffer->values.size() : 0;
+      const auto* actual = std::get_if<ArrayExpr>(&syntax);
+      Need(actual && actual->elements.count == prefix + definitions.size() &&
+          actual->buffered == prefix && actual->elements.first <= tree.arguments.size() &&
+          actual->elements.count <= tree.arguments.size() - actual->elements.first);
+      const auto leaf = [&](ExprId expression, OriginId origin) -> const TreeExpression& {
+        Need(expression.value < tree.expressions.size() && !seen[expression.value] &&
+            tree.expressions[expression.value].origin.value == origin.value);
+        seen[expression.value] = 1;
+        return tree.expressions[expression.value].expression;
+      };
+      const auto element_value = [&](ExprId expression, OriginId origin) {
+        const auto* element = std::get_if<ArrayElement>(&leaf(expression, origin));
+        const auto* value = element ? std::get_if<ArrayValueElement>(&element->element) : nullptr;
+        Need(value != nullptr);
+        return value->value;
+      };
+      for (std::uint32_t i = 0; i < prefix; ++i) {
+        q.Step();
+        const auto value = element_value(tree.arguments[actual->elements.first + i], op.origin);
+        const auto* literal = std::get_if<TreeLiteral>(&leaf(value, op.origin));
+        Need(literal && same_buffer_value(*literal, buffer->values[i]));
+      }
+      tasks.pop_back();
+      order.push_back(opid);
+      auto index = actual->elements.count;
+      for (const auto& definition : definitions | std::views::reverse) {
+        q.Step();
+        --index;
+        const auto id = definition.definition;
+        const auto step = IndexedArrayElement(g, id, {{}, index});
+        const auto* element = std::get_if<ArrayInitializationStep>(&step);
+        const auto syntax = tree.arguments[actual->elements.first + index];
+        Need(element && element->value && s.Operations()[id.value] == syntax &&
+            !observed[id.value] && tasks.capacity() - tasks.size() >= 2);
+        const auto value = element_value(syntax, g.ops[id.value].origin);
+        observed[id.value] = syntax;
+        tasks.push_back({SpecialValue::kUndefined, syntax, task.parameter, id});
+        tasks.push_back({g.uses[element->value->value].operand, value, task.parameter});
       }
     }
     else if (std::holds_alternative<ValueLexicalLoad>(op.operation) &&

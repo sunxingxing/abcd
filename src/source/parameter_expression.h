@@ -24,10 +24,10 @@ struct ParameterExpressionFailure {
   std::optional<analysis::OpId> operation;
 };
 enum class ParameterObjectPlacement : std::uint8_t { kSignature, kKeepInBody };
-struct ParameterObjectField {
+struct ParameterLiteralDefinition {
   analysis::OpId allocation;
   analysis::OpId definition;
-  bool operator==(const ParameterObjectField&) const = default;
+  bool operator==(const ParameterLiteralDefinition&) const = default;
 };
 struct ParameterExpressionCertificate {
   analysis::IrRevision revision;
@@ -37,9 +37,9 @@ struct ParameterExpressionCertificate {
   std::vector<DefaultOpPlacement> events;
   std::vector<analysis::ValueExceptionalExit> exceptions;
   // Grouped by allocation and ordered by the original commit within each group.
-  std::vector<ParameterObjectField> object_fields;
-  auto ObjectFields(analysis::OpId allocation) const {
-    return std::ranges::equal_range(object_fields, allocation, {}, &ParameterObjectField::allocation);
+  std::vector<ParameterLiteralDefinition> literal_definitions;
+  auto LiteralDefinitions(analysis::OpId allocation) const {
+    return std::ranges::equal_range(literal_definitions, allocation, {}, &ParameterLiteralDefinition::allocation);
   }
   // Original lexical read -> private entry binding, indexed by operation
   // when a default uses the allocated-cell protocol. Incoming cells keep
