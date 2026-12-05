@@ -1,5 +1,25 @@
 # 按用户要求进行的恢复条件审计
 
+## 数组读取嵌套表达式保存的值（2026-12-06）
+
+1. **是否共因。** 数组最后定义处经过既有私有存储和生命周期证明。旧版用
+   快照的直接消费者判断可用性，遗漏了在闭包写入里的自增表达式已经保存的值。
+   O0/O2 的相同闭包自增在回退前都拒绝同一投影义务。
+   [真实方法位置](../../../artifacts/decompile/main-echarts-array-postfix-trace/trace.log) ·
+   [SDK 基线](../../../artifacts/decompile/main-echarts-array-snapshot-verification/baseline.log)
+2. **还会在哪里发生。** 数组随即被读取或交给用户代码时可以复用同一证明。
+   自增成为中间元素时，之后的调用仍须在原位置并可抛错。前置自增走已有的新值
+   路线。带本地处理器的数组仍需证明原异常归属。
+   [夹具](../../../tests/integration/retained_literal_snapshot.mjs)
+3. **什么可以复用。** 快照的首次观测属于独立根，该根在最终定义前成功执行。
+   其他聚合投影、字段前缀、选区或成员更新的内部根不能用原位置代替其实际
+   拥有者。两次闭包调用、可抛的数值转换和数组外部观察分别核对。
+   [行为证据](../../../artifacts/decompile/main-echarts-array-snapshot-verification/candidate.log)
+4. **是否统一。** 数组和对象继续共用 `IndexRetainedLiteralCommits`。
+   遇到嵌套首次消费时复用已有根索引，并在同一次检查中供其余候选复用。
+   此索引读取原求值计划，原支配、生命周期、操作数和异常校验各自保留。
+   [共享实现](../../../src/source/logical_evaluation.cc)
+
 ## 分相短路值跨 Phi 转送（2026-12-06）
 
 1. **是否共因。** `5505342/5505537` 的成员调用前缀在 PC 84956
