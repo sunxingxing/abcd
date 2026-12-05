@@ -1298,6 +1298,15 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         ComposeCheckedCalls(graph, plan, selection_budget);
         if (!checked_suffix) BuildMemberUpdates(graph, plan, selection_budget);
         if (!MemberUpdates(plan).updates.empty()) ComposePhaseExpressions(graph, plan, selection_budget);
+        const auto compose_references = [&] {
+          BuildComposedSelectionOperands(graph, plan, selection_budget);
+          if (!ComposeNestedPhaseReferences(graph, plan, selection_budget, guarded_argument)) return false;
+          BuildComposedSelectionOperands(graph, plan, selection_budget);
+          return true;
+        };
+        // Close provable nested calls before a field forest retains their
+        // separate callee and argument saves as statement prefixes.
+        compose_references();
         const bool unplaced_fields = BuildLiteralFieldForests(graph, plan, selection_budget);
         const auto compose_fields = [&] {
           BuildPhasedObjectOperands(graph, plan, selection_budget);
@@ -1310,13 +1319,10 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
               selection_budget.Step();
               return IsStagedLiteral(plan.literals ? &*plan.literals : nullptr, root);
             });
-        if (!plan.literal_fields.objects.empty() || checked_fields) compose_fields();
-        BuildComposedSelectionOperands(graph, plan, selection_budget);
-        if (ComposeNestedPhaseReferences(graph, plan, selection_budget, guarded_argument)) {
-          BuildComposedSelectionOperands(graph, plan, selection_budget);
-          // Closing a nested Reference can make a formerly unplaced field
-          // selection complete. Replay only when both facts are present.
-          if (unplaced_fields) {
+        if (!plan.literal_fields.objects.empty() || checked_fields) {
+          compose_fields();
+          // New field ownership can expose another Reference interval.
+          if (compose_references() && unplaced_fields) {
             BuildLiteralFieldForests(graph, plan, selection_budget);
             if (!plan.literal_fields.objects.empty()) {
               compose_fields();

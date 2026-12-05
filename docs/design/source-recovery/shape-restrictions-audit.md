@@ -51,28 +51,33 @@
 
 ## 数组实参内的条件调用（2026-12-06）
 
-1. **是否共因。** 真实方法的第一个数组字段由条件合流值提供。此前读取的
-   内层成员方法属于内层调用的引用计划，分相选择发现遍历外层分支时未消费这份
-   所有权，于是缺少字段值的选择。带和不带捕获处理器的 O0/O2 夹具都复现最终
-   的 `kNotInline > kRoot > kCrossRegionValue`，尚需逐个对照首个失败点。
+1. **是否共因。** 真实方法及 O2 夹具的字段值由条件合流提供。进入内层条件前的
+   成员读取和实参可能已归属于该调用，原分相选择忽略已验证的引用，或遇到提前
+   标注的同一结果生产者时中止。两种情况下都丢失了外层选择。O0 变体还包含
+   合流处的纯搬运，分相发现目前没有把它和原条件读取统一识别。
    [分支拒绝跟踪](../../../artifacts/decompile/main-common-config-arm-prefix/trace.log) ·
-   [夹具与基线](../../../artifacts/decompile/main-common-config-array-fixtures/)
-2. **还会在哪里发生。** 在对象字段、调用实参、赋值 RHS 中，条件分支也可以包含
-   先取成员方法、再计算多个实参的内层调用。已有数组直线调用、单独可选链和
-   把同一个条件移出实参的编译对照仍完整。对象字段和多个判断组合仍待验证。
-   [对照清单](../../../artifacts/decompile/main-common-config-array-fixtures/)
+   [O0 对照](../../../artifacts/decompile/main-common-config-o0-copy-evidence/trace.log)
+2. **还会在哪里发生。** 数组元素和对象字段都可以在条件分支中保存一个成员引用，
+   再计算含可选链或类型转换的实参。O2 夹具覆盖两种字段及 `try/catch`，并对照
+   getter 替换前后的实际调用与接收者。数组直线调用、单独可选链和把同一条件
+   移出实参的对照保持已发布制品。其他保存式 O0 低阶形态仍待验证。
+   [行为夹具](../../../tests/integration/literal_field_values.mjs) ·
+   [制品对照](../../../artifacts/decompile/main-common-config-final-validation/verification.json)
 3. **什么可以复用。** 原分支必须能够沿确切的实参消费点走到同一个调用结果，
    两条分支分别覆盖原始合流输入。成员查找、实参及调用的求值次序和捕获状态必须
-   有原位置的证明。后续用带副作用及可抛出的 getter 和实参区分独立求值与误迁移，
-   并核对调用接收者。
+   有原位置的证明。字段末尾的前缀可以转为同一字段的精确存储操作数，前面
+   的前缀继续保持原次序。测试在每个可抛出点对照异常身份，在类型转换和 getter
+   替换调用方法时核对读取次序和接收者。
    [引用跟踪](../../../artifacts/decompile/main-common-config-callee-plan/trace.log) ·
    [原始指令](../../../artifacts/decompile/main-common-config-raw/instructions.log)
-4. **是否统一。** 已有 `PhaseCallReference` 提供精确的被调用值和实参消费点。
-   局部试验复用该证明后找到两条原始边。仍需明确发现与复验对已验证内层引用的
-   依赖关系，并确保组合后每个求值事件仍只有一个所有者。目前没有合入恢复改动。
+4. **是否统一。** 发现和复验共用 `PhaseCallReference` 及原始消费点，字段迁移
+   复用已登记的前缀、字段和成员列。最初的试验只增加选择导致字段还把它当作
+   前缀复验。采纳时现在删去旧登记，字段和调用复验仍各自重放其顺序证明。
+   内层引用复用既有遍历先于字段登记，只在字段求值计划发生变化时再处理
+   新暴露的引用。没有新增拓扑或复制邻接表。
    [选择发现](../../../src/source/phased_selections.cc) ·
    [引用规划和复验](../../../src/source/phase_selection_operands.cc) ·
-   [试验跟踪](../../../artifacts/decompile/main-common-config-reference-joined-probe/trace.log)
+   [旧字段登记跟踪](../../../artifacts/decompile/main-common-config-field-replay-sites/trace.log)
 
 ## 异步迭代步骤的异常暂存（2026-12-06）
 

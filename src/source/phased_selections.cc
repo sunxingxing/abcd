@@ -623,11 +623,23 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
         const auto consumer = predicate ? std::optional{predicate->branch} : std::nullopt;
         const auto eager = !consumer && inner.complete_phi && evaluation.phase_prefix_domain == PhasePrefixDomain::kSelection
             ? phi_producer(inner.merged) : std::nullopt;
-        // Earlier operands can already name the arm's producer through their
-        // inline roots. That producer still needs the inner phi when its sole
-        // observation belongs to the same eager expression.
-        if (producer && producer != eager) return {};
+        // Earlier operands may already identify the arm's producer before an
+        // intermediate predicate. Keep that obligation until its actual
+        // consumer is reached. It cannot terminate at a different Phi.
+        if (producer && !consumer && producer != eager) return {};
         const auto callee = eager ? MemberProperty(graph, evaluation, *eager) : std::nullopt;
+        const auto* continuation = consumer && !pending.empty()
+            ? FindPhaseSelectionOperand(graph, evaluation, *consumer) : nullptr;
+        const auto* reference = continuation ? std::get_if<PhaseCallReference>(&continuation->owner) : nullptr;
+        const auto reference_prefix = [&](OpId id) {
+          if (!reference) return false;
+          if (evaluation.phase_prefixes[id.value] == consumer) return true;
+          if (const auto input = evaluation.phase_references[id.value]) {
+            const auto& use = graph.uses[input->value];
+            return use.owner == decltype(use.owner){reference->call};
+          }
+          return false;
+        };
         const auto decides = [&](OpId id) {
           if (id == inner.branch) return true;
           for (const auto& condition : inner.conditions) { budget.Step(); if (id == condition.branch) return true; }
@@ -654,14 +666,16 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
           const auto owns_prefix = [&](OpId branch) {
             return prefix_owner[id.value] == branch || prefix_owner[owner.value] == branch;
           };
-          // An earlier eager operand of the continuation keeps its own
-          // order, just as on the shared-condition path. Following the
-          // child requires this exact predicate to consume it at the join.
-          if (!owns_prefix(inner.branch) && !(consumer && owns_prefix(*consumer))) return {};
+          // A sealed call already owns its earlier callee and operand reads.
+          // Borrow those exact uses to cross its predicate, leaving the
+          // call's evaluation and exception order to its independent proof.
+          if (!owns_prefix(inner.branch) && !(consumer && owns_prefix(*consumer)) &&
+              !reference_prefix(id) && !reference_prefix(roots[id.value])) return {};
         }
+        const bool reached_predicate = !expected_predicate || expected_predicate == inner.branch;
         if ((consumer && *consumer != inner.branch && !expected_producer &&
-            (!expected_predicate || expected_predicate == inner.branch || expected_predicate == consumer)) ||
-            (eager && !expected_predicate && (!expected_producer || expected_producer == eager))) {
+            (reached_predicate || expected_predicate == consumer)) ||
+            (eager && reached_predicate && (!expected_producer || expected_producer == eager))) {
           if (prefix_visits.empty()) budget.Array(prefix_visits, result.capacity());
           if (prefix_visits[index] == prefix_epoch) return {};
           prefix_visits[index] = prefix_epoch;
@@ -679,7 +693,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
           expected_producer = eager;
           pending.clear(); at = inner.join; from_join = true; continue;
         }
-        if (expected_producer || (expected_predicate && expected_predicate != inner.branch)) return {};
+        if (producer || expected_producer || !reached_predicate) return {};
         if (const auto transfer = child_transfer(inner)) {
           const auto& use = graph.uses[transfer->value];
           return Arm{at, std::get<EdgeId>(*use.incoming), SelectionChild{inner.branch},
