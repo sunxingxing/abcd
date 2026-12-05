@@ -1,5 +1,26 @@
 # 按用户要求进行的恢复条件审计
 
+## 参数快照与捕获初始化（2026-12-05）
+
+1. **共因。** 真实方法在捕获槽首次写入前复制自己的帧参数。分相私有前缀
+   将该复制计为可能观察捕获槽的事件，导致后续闭包的语言值前提失败。
+   含异常处理的独立互递归夹具加一次 `arguments` 读取，旧版也在同一
+   捕获初始化检查拒绝。
+   [真实记录](../../../artifacts/decompile/main-mathjs-import-current/record/manifest.json) ·
+   [SDK 复现](../../../artifacts/decompile/main-mathjs-import-final/baseline-test.log)
+2. **近邻。** 当闭包确实在初始化前执行时，O0/O2 夹具仍观察到原
+   `ReferenceError`。已有覆盖保留不同调用各自的闭包环境、局部 catch、
+   回退抛出和过早将函数交给回调。适用的帧内动作还包括同效果域的 rest
+   参数副本，实包验收覆盖 `arguments` 路线。
+   [行为对照](../../../tests/integration/phased_capture_prefix.mjs)
+3. **适用条件。** 原操作的正常及抛出前效果限于帧参数读取与私有分配。
+   初始化 Commit 仍需覆盖原观察点，异常处理器仍在原可达性检查中。
+   这份证据只用于闭包将来的语言读取，不让创建位置本身获得初始化值，
+   也不授予 Defined 前提。
+4. **所有者。** `BuildPhasedCapturePrefixes` 使用已有语义效果和原有
+   支配区间，`ExceptionScopeFacts::Rebase` 按原规则消费证据。无新增图、
+   索引或求解。[分相初始化证明](../../../src/source/phased_capture_prefix.cc)
+
 ## switch 回退中的谓词选值（2026-12-05）
 
 1. **共因。** `SearchContentSmartCard.mjs/4168658` 的两次判空分别汇合
