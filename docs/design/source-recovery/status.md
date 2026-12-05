@@ -58,6 +58,23 @@
 - 下一条 `10778586/OnAppCollectManager.mjs` 原已完整，六份制品逐字节一致。
   [定向清单](../../../artifacts/decompile/main-on-app-collect-manager-first/record/manifest.json)
 
+## 仓内动态 ABC `d0de4fe4` · 数组实参内的条件调用（2026-12-06）
+
+- 下一条 `10782529/CommonConfigManager.mjs` 的方法 `10783223` 仍拒绝。
+  PC 437 已读取外层方法，PC 925 在数组元素求值之后调用。数组第一项的
+  条件分支内还嵌有成员读取、可选链和另一次调用。分相选择发现遗漏这个
+  外层条件的完整合流，导致数组无法以原求值次序作为外层调用的实参，
+  最后报告 `kNotInline > kRoot > kCrossRegionValue`。
+  [原清单](../../../artifacts/decompile/main-common-config-manager-first/record/manifest.json) ·
+  [求值跟踪](../../../artifacts/decompile/main-common-config-first-selection/trace.log) ·
+  [数组字段跟踪](../../../artifacts/decompile/main-common-config-literal-boundary/trace.log)
+- 固定 SDK 编译的普通和 `try/catch` 变体都在 O0/O2 复现同一拒绝链，
+  其他 16 个就近编译对照原已完整。局部试验沿已验证的内层引用找到两个
+  指向同一数组字段值的原始边，尚未通过求值所有权复验。生产实现未更改。
+  [夹具与基线](../../../artifacts/decompile/main-common-config-array-fixtures/) ·
+  [到达合流的跟踪](../../../artifacts/decompile/main-common-config-reference-joined-probe/trace.log) ·
+  [通用性审计](shape-restrictions-audit.md#数组实参内的条件调用2026-12-06)
+
 ## 仓内动态 ABC `d0de4fe4` · 异步迭代步骤的异常暂存（2026-12-06）
 
 - `10704821/IndexRefreshTasks.mjs` 的方法 `10705041` 越过求值阶段的
