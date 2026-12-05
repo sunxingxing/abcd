@@ -142,7 +142,8 @@ class Composition {
     }
     for (const auto& selected : plan.phase_selections) {
       budget.Step();
-      if (!selected.input || !region_of_[selected.branch.value]) continue;
+      if (!selected.input || std::holds_alternative<PhaseSelectionArm>(selected.owner) ||
+          !region_of_[selected.branch.value]) continue;
       // A selected argument inherits its checked call's predicate owner,
       // just as a directly inlined comparison inherits its enclosing test.
       auto root = roots[selected.Consumer().value];

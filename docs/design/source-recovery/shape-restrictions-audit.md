@@ -1,5 +1,30 @@
 # 按用户要求进行的恢复条件审计
 
+## 分相短路值跨 Phi 转送（2026-12-06）
+
+1. **是否共因。** `5505342/5505537` 的成员调用前缀在 PC 84956
+   遇到未归属分支。PC 84993 的子选区已覆盖内层 Phi，惟一读取是
+   通往另一 Phi 的正常边，旧分相发现检查要求两臂直接合到同一个 Phi。
+   固定 SDK 的 O0 `try/catch` 和 async 降级复现同一拒绝。
+   [拒绝轨迹](../../../artifacts/decompile/main-echarts-region-proof/trace.log) ·
+   [独立夹具的两张 Phi](../../../artifacts/decompile/main-echarts-distinct-phi-trace/trace.log)
+2. **还会在哪里发生。** 普通路线已经证明独立 Phi 的转送。分相夹具对照
+   了 O0/O2、直接调用、捕获和 async。独立读取消费者仍需保留原先的绑定，
+   夹具用一次可观察调用和额外读取覆盖。边上有其他并行赋值或路径有有效果
+   操作时仍需相应的所有权证明。
+   [等价和反例](../../../tests/integration/forwarded_selection_argument.mjs)
+3. **什么可以复用。** 子选区必须覆盖它自己的全部输入。子 Phi 的惟一
+   活跃读取必须是父 Phi 的真实边输入。通过原图验证独占的惰性路径、唯一
+   正常出口和该边单独转送的值。getter 改写成员和 getter 抛错仍须保留
+   原成员调用和两臂效果。真实方法跨过此检查，树阶段仍有后续阻塞。
+   [恢复结果](../../../artifacts/decompile/main-echarts-forwarded-phi-verified/record/manifest.json)
+4. **是否统一。** 分相选区沿用普通路线已有的 `SelectionRegion::forwarded`
+   和两层真实 Phi 的源树复验。候选缓存惟一读值点与原图路径的证明，
+   复用转送路线而不新增拓扑或求解。完整的分相实参证明仍单独验证
+   求值顺序、条件分支、作用域和异常。
+   [分相发现](../../../src/source/phased_selections.cc) ·
+   [发布与复验](../../../src/source/phase_selection_operands.cc)
+
 ## 保留计算属性的求值点（2026-12-06）
 
 1. **是否共因。** `5460468/5460813` 的 `LiteralPlan` 已证明对象在

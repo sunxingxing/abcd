@@ -287,7 +287,8 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
   if (native_arms) literal_events = BuildLiteralEventView(graph, evaluation, budget);
   // tail is absent for a bare arm: the branch edge enters the join directly.
   struct Arm { std::optional<WorkBlockId> tail; EdgeId edge; SelectionOperand value; ValueId merged;
-               std::optional<std::size_t> child = {}; std::size_t leaves = 1; bool pure = true; };
+               std::optional<std::size_t> child = {}; std::size_t leaves = 1; bool pure = true;
+               std::optional<UseId> transfer = {}; };
   const auto Undefined = [&](const SelectionOperand& value) {
     auto operand = std::visit([](const auto& v) -> std::optional<ValueOperand> {
       if constexpr (std::is_same_v<std::decay_t<decltype(v)>, ValueId> || std::is_same_v<std::decay_t<decltype(v)>, SpecialValue>)
@@ -529,6 +530,49 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     }
     return true;
   };
+  std::pmr::map<ValueId, std::optional<UseId>, decltype(by_value)> child_transfers(by_value, &arm_scratch);
+  const auto child_transfer = [&](const SelectionRegion& inner) -> std::optional<UseId> {
+    if (!inner.complete_phi || inner.copy_arms) return {};
+    const auto [cached, fresh] = child_transfers.try_emplace(inner.merged);
+    if (!fresh) return cached->second;
+    std::optional<UseId> input;
+    for (auto at = graph.values[inner.merged.value].first_use; at; at = graph.uses[at->value].next) {
+      budget.Step();
+      const auto& use = graph.uses[at->value];
+      if (use.life != ValueLife::kLive) continue;
+      if (input || !is_forwarded_input(*at) || !std::holds_alternative<ValueId>(use.owner)) return {};
+      input = *at;
+    }
+    if (!input) return {};
+    const auto outgoing = std::get<EdgeId>(*graph.uses[input->value].incoming);
+    if (copies[outgoing.value] != 1) return {};
+    // The distinct child phi only forwards to the enclosing phi. Between
+    // them, the original join must reach the copy once through inert phases.
+    // Reject a second entry so different joins cannot rescan a common tail.
+    for (auto at = inner.join;;) {
+      budget.Step();
+      const auto& block = graph.blocks[at.value];
+      if (block.edge_count != 1 || graph.phases[at.value].phase == ExceptionPhase::kCatch)
+        return {};
+      for (std::uint32_t i = 0; i < block.op_count; ++i) {
+        budget.Step();
+        const OpId id{block.first_op.value + i};
+        const auto& op = graph.ops[id.value];
+        if (op.life != ValueLife::kLive) continue;
+        const auto placement = BeforeLogicalFusion(graph, evaluation, id.value).kind;
+        if (staged[id.value] || HasOrderedEffect(op) ||
+            (placement != EvaluationKind::kAlias && placement != EvaluationKind::kElidedPure &&
+             !std::holds_alternative<ValueJump>(op.operation) &&
+             !std::holds_alternative<ValueNop>(op.operation))) return {};
+      }
+      const auto edge = block.first_edge;
+      const auto& link = graph.edges[edge.value];
+      if (link.kind == FlowEdgeKind::kException) return {};
+      if (edge == outgoing) return cached->second = input;
+      if (copies[edge.value] || link.target == inner.join || incoming[link.target.value] != 1) return {};
+      at = link.target;
+    }
+  };
   const auto arm = [&](EdgeId entry, std::size_t first_incoming, bool nest,
                        std::vector<std::size_t>& prefixes, bool& forwarded_prefix) -> std::optional<Arm> {
     auto at = graph.edges[entry.value].target;
@@ -626,6 +670,11 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
           pending.clear(); at = inner.join; from_join = true; continue;
         }
         if (expected_producer || (expected_predicate && expected_predicate != inner.branch)) return {};
+        if (const auto transfer = child_transfer(inner)) {
+          const auto& use = graph.uses[transfer->value];
+          return Arm{at, std::get<EdgeId>(*use.incoming), SelectionChild{inner.branch},
+              std::get<ValueId>(use.owner), index, 1, true, transfer};
+        }
         return Arm{at, *into, SelectionChild{inner.branch}, inner.merged, index, region_leaves[index]};
       }
       std::optional<EdgeId> normal;
@@ -1105,7 +1154,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     // semantics), rather than assuming JavaScript truthiness from source style.
     region.conditions = std::move(conditions); region.condition_phases = std::move(phases);
     // A nested child supplies the shared join's remaining phi inputs.
-    for (const auto* side : {&*yes, &*no}) if (side->child) {
+    for (const auto* side : {&*yes, &*no}) if (side->child && !side->transfer) {
       if (side == &*yes) region.keep_input.reset(); else region.evaluate_input.reset();
     }
     // A link of `a?.b?.c` covers only part of the shared join; it stands only
@@ -1132,7 +1181,10 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     region_leaves.push_back(leaves);
     if (condition_owners) index_conditions(region);
     result.push_back(std::move(region));
-    for (const auto* side : {&*yes, &*no}) if (side->child) result[*side->child].parent = branch;
+    for (const auto* side : {&*yes, &*no}) if (side->child) {
+      result[*side->child].parent = branch;
+      result[*side->child].forwarded = side->transfer;
+    }
     for (const auto* link = first_link; link; link = link_at(link->next.value)) {
       budget.Step();
       for (const auto index : link->prefixes) { budget.Step(); result[index].prefix_parent = branch; }
@@ -1248,6 +1300,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
   condition_owners.reset();
   exception_consumers.clear();
   copied_forwarding.clear();
+  child_transfers.clear();
   decltype(links){&arm_scratch}.swap(links);
   decltype(condition_effects){&arm_scratch}.swap(condition_effects);
   decltype(pending_effects){&arm_scratch}.swap(pending_effects);

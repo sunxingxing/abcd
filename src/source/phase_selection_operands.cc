@@ -1796,7 +1796,7 @@ class OperandSelections {
     std::optional<std::vector<OperandRead>> operand_reads;
     const auto later_operand = [&](const PhaseSelectionOperand& entry, WorkBlockId join,
         SelectionScopeRead reader, WorkBlockId observation) {
-      if (inputs.empty() || !entry.input ||
+      if (inputs.empty() || !entry.input || std::holds_alternative<PhaseSelectionArm>(entry.owner) ||
           !Availability().Dominates(BlockId{join.value}, BlockId{observation.value})) return false;
       if (!operand_reads) operand_reads = IndexOperandReads(selected, inputs, scope, owned);
       const auto consumer = entry.Consumer();
@@ -1936,10 +1936,14 @@ class OperandSelections {
   std::optional<PhaseSelectionOperand> Child(const SelectionRegion& region, OpId execution, Placement placement = Placement::kConsumer,
       std::optional<OpId> dispatch = {}) {
     Require(region.parent.has_value());
+    // A forward edge can be represented as an expression only after the
+    // enclosing operand proof has reserved both original phi schedules.
+    if (region.forwarded && placement == Placement::kOriginal) return {};
     if (placement == Placement::kConsumer && !ControlOwns(region)) return {};
     const auto count = PredicatePrefix(region, execution, placement, dispatch);
     if (!count || !ArmScope(region, dispatch.value_or(execution), placement)) return {};
-    PhaseSelectionOperand result{PhaseSelectionArm{*region.parent}, region.branch, region.merged, {}, {}, execution};
+    PhaseSelectionOperand result{PhaseSelectionArm{*region.parent}, region.branch, region.merged,
+        region.forwarded, {}, execution};
     result.copy_arms = region.copy_arms;
     result.prefix_dispatch = dispatch;
     budget_.Array(result.prefix, *count); std::copy_n(prefix_.begin(), *count, result.prefix.begin());
@@ -3555,9 +3559,10 @@ static void ApplyPhaseSelections(const ValueProgram& graph, EvaluationPlan& plan
       assign(plan.phase_prefixes[id], prefix.branch);
     }
     if (const auto* arm = std::get_if<PhaseSelectionArm>(&selected.owner)) {
-      Require(!selected.input && !selected.transport && !plan.phase_children[selected.branch.value]);
+      Require(!selected.transport && !plan.phase_children[selected.branch.value]);
       assign(plan.phase_children[selected.branch.value], arm->parent);
-      continue;
+      if (!selected.input) continue;
+      Require(graph.uses[selected.input->value].role == OperandRole::kPhiInput);
     }
     Require(selected.input && !plan.logical_values[selected.value.value]);
     assign(plan.logical_values[selected.value.value], selected.branch);
@@ -4148,7 +4153,7 @@ RetainedArmTrial TryRetainedCopyArms(const ValueProgram& graph, EvaluationPlan& 
 static void VerifySelectionPlacement(const ValueProgram& graph, const EvaluationPlan& plan,
     std::span<const PhaseSelectionOperand> expected_operands, std::uint64_t uncharged_work,
     TreeCheckBudget& budget) {
-  enum class BranchPlacement : std::uint8_t { kNone, kValue, kArm };
+  enum class BranchPlacement : std::uint8_t { kNone, kValue, kArm, kForwardedArm };
   std::vector<BranchPlacement> branches;
   std::vector<std::uint8_t> values, transports, prefixes;
   budget.Array(values, graph.values.size());
@@ -4177,13 +4182,14 @@ static void VerifySelectionPlacement(const ValueProgram& graph, const Evaluation
       references[id] = 1;
     }
     const auto* arm = std::get_if<PhaseSelectionArm>(&expected->owner);
-    if (!arm) {
+    if (expected->input) {
       Require(!values[expected->value.value]); values[expected->value.value] = 1;
-      Require(plan.logical_values[expected->value.value] == expected->branch && expected->input);
+      Require(plan.logical_values[expected->value.value] == expected->branch);
     }
     const auto& branch = plan.operations[expected->branch.value];
     const auto input = expected->transport ? graph.ops[expected->transport->value].first_use : expected->input;
-    branches[expected->branch.value] = arm ? BranchPlacement::kArm : BranchPlacement::kValue;
+    branches[expected->branch.value] = arm
+        ? (input ? BranchPlacement::kForwardedArm : BranchPlacement::kArm) : BranchPlacement::kValue;
     for (const auto prefix : expected->prefix) {
       budget.Step(); Require(!prefixes[prefix.value] && plan.phase_prefixes[prefix.value] == expected->branch &&
           plan.operations[prefix.value].kind == EvaluationKind::kRoot);
@@ -4206,10 +4212,10 @@ static void VerifySelectionPlacement(const ValueProgram& graph, const Evaluation
           plan.operations[op].consumer == expected->input && !plan.operations[op].temporary);
       transports[op] = 1;
     }
-    if (arm) Require(plan.phase_children[expected->branch.value] == arm->parent &&
-        !expected->input && !expected->transport && branch.kind == EvaluationKind::kRoot && !branch.consumer);
-    else Require(!plan.phase_children[expected->branch.value] &&
-        branch.kind == EvaluationKind::kLogicalValue && branch.consumer == input && !branch.temporary);
+    if (arm) Require(plan.phase_children[expected->branch.value] == arm->parent && !expected->transport);
+    else Require(!plan.phase_children[expected->branch.value] && input);
+    Require(branch.kind == (input ? EvaluationKind::kLogicalValue : EvaluationKind::kRoot) &&
+        branch.consumer == input && !branch.temporary);
   }
   budget.Step(uncharged_work);
   for (std::size_t i = 0; i < values.size(); ++i) { budget.Step(); Require(plan.logical_values[i].has_value() == (values[i] != 0)); }
@@ -4217,8 +4223,10 @@ static void VerifySelectionPlacement(const ValueProgram& graph, const Evaluation
     budget.Step(); Require(plan.phase_transports[i].has_value() == (transports[i] != 0));
     Require(plan.phase_prefixes[i].has_value() == (prefixes[i] != 0));
     Require(plan.phase_references[i].has_value() == (references[i] != 0));
-    Require((plan.operations[i].kind == EvaluationKind::kLogicalValue) == (branches[i] == BranchPlacement::kValue));
-    Require(plan.phase_children[i].has_value() == (branches[i] == BranchPlacement::kArm));
+    const bool forwarded = branches[i] == BranchPlacement::kForwardedArm;
+    Require((plan.operations[i].kind == EvaluationKind::kLogicalValue) ==
+        (forwarded || branches[i] == BranchPlacement::kValue));
+    Require(plan.phase_children[i].has_value() == (forwarded || branches[i] == BranchPlacement::kArm));
   }
 }
 void VerifyPhaseSelectionOperands(const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget) {

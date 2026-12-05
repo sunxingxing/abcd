@@ -17,6 +17,22 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d0de4fe4` · 分相短路值跨 Phi 转送（2026-12-06）
+
+- `5505342/echarts.esm.cjs` 的历史超时方法 `5505537` 在本次单条复现
+  完成求值并拒绝 PC 85181 的成员调用。PC 84956 的外层短路原先没有选区，
+  因为 PC 84993 的子选区先汇入独立 Phi，再通过惰性路径把该值交给外层
+  Phi。现在用已有的选区转送表示保留真实边和精确读值点。调用验证已通过，
+  当前记录仍在 PC 72822 的决策内 `kPhiInput` 处拒绝。
+  [原拒绝](../../../artifacts/decompile/main-echarts-ordered-timing/record/manifest.json) ·
+  [新阻塞](../../../artifacts/decompile/main-echarts-forwarded-phi-verified/record/manifest.json)
+- O0 的 `try/catch` 和 async 夹具复现旧拒绝。O0/O2 夹具共通过
+  1,440 组行为对照，覆盖保存的成员目标与接收者、短路、异常和独立的
+  Phi 观察。上一条 `NestedReverseBack.ets` 的 6 份制品逐字节一致。
+  只检查当前记录和夹具，继续跟进同一记录的树归属。
+  [夹具证据](../../../artifacts/decompile/main-echarts-forwarded-argument-tests/candidate.log) ·
+  [通用性审计](shape-restrictions-audit.md#分相短路值跨-phi-转送2026-12-06)
+
 ## 仓内动态 ABC `d0de4fe4` · 保留计算属性的求值点（2026-12-06）
 
 - `5460468/NestedReverseBack.ets` 从拒绝转为完整，发布 4,679 字节。

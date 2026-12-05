@@ -198,8 +198,8 @@ inline ReceiverUses SelectReceiverUses(HostOperationSet host,
 struct PhaseSelectionOperand {
   // Direct eager operands and member arguments share control ownership. A
   // member Reference additionally retains its original callee/receiver order.
-  // Control children have a typed parent and no eager input UseId; they share
-  // original phi inputs and never claim a fabricated intermediate value.
+  // Control children have a typed parent. Their optional input is the exact
+  // phi-edge occurrence forwarding a distinct child result to that parent.
   std::variant<analysis::OpId, PhaseCallReference, PhaseSelectionArm, PhaseSelectionBinding> owner;
   analysis::OpId branch;
   analysis::ValueId value;
