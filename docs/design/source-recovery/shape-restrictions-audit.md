@@ -1,5 +1,30 @@
 # 按用户要求进行的恢复条件审计
 
+## 条件臂内调用的实参（2026-12-06）
+
+1. **是否共因。** 实参使用一个分相条件臂的结果。臂内的调用先取
+   可调用值，再求一个可选实参。候选发现已知该读取属于可选实参
+   完成后执行的谓词，却只接纳属于内部可选链自身的前缀。随后，
+   子谓词的前缀验证也只接纳连续的隐式动作或先于外层引用的存值。
+   [前缀追踪](../../../artifacts/decompile/main-journal-details-arm-owner/trace.log) ·
+   [子谓词追踪](../../../artifacts/decompile/main-journal-details-child-events/trace.log)
+2. **还会在哪里发生。** 条件臂、短路测试和嵌套调用都可能先取得
+   可调用值，再执行它的条件实参。SDK O2 的独立夹具复现此组合。
+   O0 候选的更早拒绝仍待处理。有独立观察、非原调用、不同 catch
+   或原接收者改变的情况仍需分别证明。
+   [独立编译复现](../../../artifacts/decompile/main-journal-details-reference-behavior/baseline.log) ·
+   [O0/O2 近邻](../../../artifacts/decompile/main-journal-details-child-reference-fixtures)
+3. **什么可以复用。** 前缀所有者必须是实际后续谓词，选区须到达
+   它的消费点。子谓词只借用已有的引用区间，按原顺序验证读取和实
+   参，调用 Commit 须覆盖谓词入口。夹具记录接收者、外层取值后被
+   替换、内层取值与实参读取的次序，以及逐点抛出后的 catch。
+   [行为对照](../../../tests/integration/phased_predicate_reference.mjs)
+4. **是否统一。** 两种谓词前缀用同一个引用区间检查。分组闭合只
+   接纳已有的引用组及真实调用，继续执行独立的效果、异常和作用域
+   校验。候选和复验复用原图、前缀归属和调用索引。
+   [候选发现](../../../src/source/phased_selections.cc) ·
+   [引用核对](../../../src/source/phase_selection_operands.cc)
+
 ## 活跃事实的分块存储与发布（2026-12-06）
 
 1. **是否共因。** 长方法的打印变量规划与表达式对照都使用同一个

@@ -602,8 +602,8 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
       from_join = false;
       if (nest && header_regions[at.value]) {
         if (discard_order.open || arm_effects.size() != first_effect) return {};
-        // Everything before the nested selection is that selection's
-        // predicate prefix (its tested value), executed exactly once here.
+        // An arm may start evaluating the enclosing predicate before this
+        // selection supplies an operand of it.
         const auto index = header_regions[at.value] - 1; const auto& inner = result[index];
         const auto into = inner.evaluate_input ? inner.evaluate_input : inner.keep_input;
         if (inner.parent || inner.prefix_parent || !into) return {};
@@ -646,8 +646,14 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
           // owner. The child prefix still has to prove that owner and order.
           const auto owner = borrow_literals && evaluation.phase_prefix_domain == PhasePrefixDomain::kSelection &&
               (kind == EvaluationKind::kInitializer || kind == EvaluationKind::kNestedLiteral) ? roots[id.value] : id;
-          if (prefix_owner.empty() || (prefix_owner[id.value] != inner.branch &&
-              prefix_owner[owner.value] != inner.branch)) return {};
+          if (prefix_owner.empty()) return {};
+          const auto owns_prefix = [&](OpId branch) {
+            return prefix_owner[id.value] == branch || prefix_owner[owner.value] == branch;
+          };
+          // An earlier eager operand of the continuation keeps its own
+          // order, just as on the shared-condition path. Following the
+          // child requires this exact predicate to consume it at the join.
+          if (!owns_prefix(inner.branch) && !(consumer && owns_prefix(*consumer))) return {};
         }
         if ((consumer && *consumer != inner.branch && !expected_producer &&
             (!expected_predicate || expected_predicate == inner.branch || expected_predicate == consumer)) ||
