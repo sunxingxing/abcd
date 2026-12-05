@@ -3774,6 +3774,43 @@ static void IncludeSealedJoins(const EvaluationPlan& plan, std::span<std::option
     joins[selected.input->value] = selected.composed_join;
   }
 }
+// When a field's last prefix becomes its exact RHS, its evaluation keeps the
+// same position and forest membership. Remove the old statement occurrence
+// before publishing the selection. Earlier prefixes must keep their order.
+static bool AdoptLiteralFieldSelections(const ValueProgram& graph, LiteralFields& fields,
+    std::span<const PhaseSelectionOperand> selections, TreeCheckBudget& budget) {
+  if (fields.prefixes.empty()) return true;
+  bool transferred = false;
+  for (const auto& selection : selections) {
+    budget.Step();
+    const auto field = fields.prefix_fields[selection.branch.value];
+    if (!field) continue;
+    if (!selection.input) return false;
+    const auto& use = graph.uses[selection.input->value];
+    const auto range = fields.fields[field->value];
+    if (use.role != OperandRole::kStoredValue || use.owner != decltype(use.owner){*field} ||
+        !range.count || fields.prefixes[range.first + range.count - 1] != selection.branch) return false;
+    transferred = true;
+  }
+  if (!transferred) return true;
+  for (const auto& selection : selections) {
+    budget.Step(); fields.prefix_fields[selection.branch.value].reset();
+  }
+  budget.Step(fields.fields.size());
+  std::ranges::fill(fields.fields, LiteralFieldRange{});
+  std::size_t retained = 0;
+  for (const auto prefix : fields.prefixes) {
+    budget.Step();
+    const auto field = fields.prefix_fields[prefix.value];
+    if (!field) continue;
+    auto& range = fields.fields[field->value];
+    if (!range.count) range.first = retained;
+    ++range.count;
+    fields.prefixes[retained++] = prefix;
+  }
+  fields.prefixes.resize(retained);
+  return true;
+}
 bool AdoptComposedSelectionOperands(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
     std::span<std::optional<WorkBlockId>> joins, std::span<const OpId> suffix_calls,
     std::span<const OpId> earlier_operands) {
@@ -3810,6 +3847,7 @@ bool AdoptComposedSelectionOperands(const ValueProgram& graph, EvaluationPlan& p
   if ((!adopted && earlier_operands.empty()) || existing != plan.phase_selections.end()) return false;
   for (const auto call : suffix_calls) { budget.Step(); if (!sealed[call.value].suffix) return false; }
   for (const auto root : earlier_operands) { budget.Step(); if (!sealed[root.value].earlier) return false; }
+  if (!AdoptLiteralFieldSelections(graph, plan.literal_fields, operands, budget)) return false;
   ApplyPhaseSelections(graph, plan, std::move(operands), budget);
   return true;
 }
@@ -3968,7 +4006,8 @@ bool RefreshPhaseSelectionExecutions(const ValueProgram& graph, EvaluationPlan& 
     const auto retained = budget.ActiveBytes();
     {
       auto operands = replay(OperandSelections::Mode::kDiscover);
-      if (keeps_sealed(operands) && covers_arms(operands) && covers_references(operands)) {
+      if (keeps_sealed(operands) && covers_arms(operands) && covers_references(operands) &&
+          AdoptLiteralFieldSelections(graph, plan.literal_fields, operands, budget)) {
         // Publish the newly complete phi arms together with the refreshed
         // sealed executions from the same replay.
         if (operands.size() > plan.phase_selections.size()) {

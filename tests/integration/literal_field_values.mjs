@@ -203,6 +203,82 @@ async function compareRetainedLiteralInputs() {
   return cases;
 }
 
+async function compareNestedFieldCalls() {
+  const selected = `first ? api.make('a', first?.id || '', tag) : ''`;
+  const bodies = {
+    array: `await client.submit([${selected}, api.make('b', Number(second?.id), tag), api.make('c', other?.id, tag)]);`,
+    object: `try { return await client.submit({a: ${selected}, b: api.make('b', second?.id, tag)}); }
+      catch (error) { return error; }`,
+  };
+  const load = text => import('data:text/javascript,' + encodeURIComponent(text));
+  async function observe(run, enabled, value, fault, replace) {
+    const trace = [];
+    const failure = new Error('original fault');
+    const event = (name, result) => {
+      trace.push(name);
+      if (name === fault) throw failure;
+      return result;
+    };
+    const make = function (label, id, tag) {
+      assert.equal(this, api);
+      return event(`make ${label}`, [label, id, tag]);
+    };
+    const api = {get make() { return event('read make', make); }};
+    const client = {get submit() {
+      return event('read submit', async function (argument) {
+        assert.equal(this, client);
+        return event('submit', argument);
+      });
+    }};
+    const first = enabled ? {get id() {
+      if (replace) {
+        Object.defineProperty(client, 'submit', {value: () => assert.fail('late submit lookup')});
+        Object.defineProperty(api, 'make', {value: function (label, id, tag) {
+          assert.notEqual(label, 'a', 'late first make lookup');
+          return make.call(this, label, id, tag);
+        }});
+      }
+      return event('first id', value);
+    }} : null;
+    const second = {get id() {
+      return event('second id', {valueOf() { return event('coerce second id', 12); }});
+    }};
+    const other = {get id() { return event('other id', 17); }};
+    try {
+      const result = await run(client, api, first, second, other, 'tag');
+      return {trace, result: result === failure ? 'caught' : JSON.stringify(result)};
+    } catch (error) {
+      assert.equal(error, failure);
+      return {trace, rejected: true};
+    }
+  }
+  let comparisons = 0;
+  for (const [name, body] of Object.entries(bodies)) {
+    const source = `export async function run(client,api,first,second,other,tag) { ${body} }`;
+    const expected = (await load(source)).run;
+    const output = join(root, `nested-field-${name}`);
+    const input = output + '.js';
+    const abc = output + '.abc';
+    writeFileSync(input, source);
+    execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=24',
+      '--opt-level=2', `--output=${abc}`, input]);
+    execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+    const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+    const record = records.find(item => item.source_status !== 2);
+    assert.ok(record?.source_complete, `${name} ${JSON.stringify(record?.source_failure)}`);
+    const actual = (await load(readFileSync(join(output, record.source), 'utf8'))).run;
+    for (const enabled of [false, true]) for (const value of ['', 'chosen']) for (const replace of [false, true]) {
+      const {trace} = await observe(expected, enabled, value, null, replace);
+      for (const fault of [null, ...new Set(trace)]) {
+        assert.deepEqual(await observe(actual, enabled, value, fault, replace),
+          await observe(expected, enabled, value, fault, replace), `${name}/${enabled}/${value}/${replace}/${fault}`);
+        ++comparisons;
+      }
+    }
+  }
+  return comparisons;
+}
+
 try {
   let checked = 0;
   for (const [name, body] of Object.entries(cases)) {
@@ -229,7 +305,7 @@ try {
     }
   }
   console.log(JSON.stringify({cases: checked, staged: await compareStagedObjects(),
-    retained: await compareRetainedLiteralInputs()}));
+    retained: await compareRetainedLiteralInputs(), nestedFieldCalls: await compareNestedFieldCalls()}));
 } finally {
   rmSync(root, {recursive: true, force: true});
 }

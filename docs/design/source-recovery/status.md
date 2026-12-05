@@ -60,20 +60,28 @@
 
 ## 仓内动态 ABC `d0de4fe4` · 数组实参内的条件调用（2026-12-06）
 
-- 下一条 `10782529/CommonConfigManager.mjs` 的方法 `10783223` 仍拒绝。
+- `10782529/CommonConfigManager.mjs` 已完整导出 6,999 字节，通过 Node
+  语法解析。方法 `10783223` 的原 PC 437、517、603、925 分别映射到外层方法
+  查找、前两个内部调用和外层调用。
   PC 437 已读取外层方法，PC 925 在数组元素求值之后调用。数组第一项的
-  条件分支内还嵌有成员读取、可选链和另一次调用。分相选择发现遗漏这个
-  外层条件的完整合流，导致数组无法以原求值次序作为外层调用的实参，
-  最后报告 `kNotInline > kRoot > kCrossRegionValue`。
+  条件分支内还嵌有成员读取、可选链和另一次调用。分相发现复用已验证的
+  内层调用引用，跟踪两个原始合流输入。字段接受同一值作为 RHS 时移除原前缀
+  登记。依次证明内层引用和字段区间，继续独立复验原始求值及异常次序。
   [原清单](../../../artifacts/decompile/main-common-config-manager-first/record/manifest.json) ·
-  [求值跟踪](../../../artifacts/decompile/main-common-config-first-selection/trace.log) ·
-  [数组字段跟踪](../../../artifacts/decompile/main-common-config-literal-boundary/trace.log)
-- 固定 SDK 编译的普通和 `try/catch` 变体都在 O0/O2 复现同一拒绝链，
-  其他 16 个就近编译对照原已完整。局部试验沿已验证的内层引用找到两个
-  指向同一数组字段值的原始边，尚未通过求值所有权复验。生产实现未更改。
-  [夹具与基线](../../../artifacts/decompile/main-common-config-array-fixtures/) ·
-  [到达合流的跟踪](../../../artifacts/decompile/main-common-config-reference-joined-probe/trace.log) ·
+  [完整清单](../../../artifacts/decompile/main-common-config-release-check/record/manifest.json) ·
+  [方法位置](../../../artifacts/decompile/main-common-config-release-check/method-position-evidence.json) ·
+  [字段归属复验](../../../artifacts/decompile/main-common-config-field-replay-sites/trace.log)
+- 11 项定向 CTest 通过，含 O2 数组和对象两种独立编译路径的 136 组行为对照。
+  16 个 O0/O2 已完整近邻和两条既有实样共 204 份制品逐字节一致。新增测试
+  核对分支、getter 替换方法、接收者、实参转换与每个可抛出点。
+  O0 近似夹具仍拒绝，其内层合流多一条寄存器搬运，下一层条件配对未识别此读取。
+  [定向测试](../../../artifacts/decompile/main-common-config-release-check/ctest.log) ·
+  [字节对照](../../../artifacts/decompile/main-common-config-final-validation/verification.json) ·
+  [O0 读取跟踪](../../../artifacts/decompile/main-common-config-o0-copy-evidence/trace.log) ·
   [通用性审计](shape-restrictions-audit.md#数组实参内的条件调用2026-12-06)
+- 顺序上的下一条 `10859595/util.mjs` 拒绝于方法 `10860747` 的 PC 89。
+  位置证据指向 PC 42 的读取及 PC 46 的守卫尚无法作为调用的原实参求值。
+  [定向清单](../../../artifacts/decompile/main-common-config-final-validation/10859595/manifest.json)
 
 ## 仓内动态 ABC `d0de4fe4` · 异步迭代步骤的异常暂存（2026-12-06）
 
