@@ -17,6 +17,25 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `951674b3` · 条件实参内字面量的模块守卫（2026-12-05）
+
+- `1220767/RecordCard.mjs` 完整输出 67,006 字节并通过 `node --check`。
+  方法 `1223438` 的条件实参在 PC 140 遇到模块守卫。数组已拥有读值，
+  选择发现仍把配对守卫当作独立语句，导致 PC 248 的调用引用没有实参区间。
+  现在通过已有的模块配对查询读取的字面量归属，并由原来的区间证明核对求值。
+  本次方法的 PC 88、136–169 和 248 均映射到源码第 891 行。记录级方法
+  映射仍标为 `partial_methods`。
+  [原拒绝点](../../../artifacts/decompile/main-record-card-discovery-trace/trace.log) ·
+  [完整输出](../../../artifacts/decompile/main-record-card-final/record/manifest.json)
+- O0/O2 的普通函数和捕获闭包共通过 216 组行为对照。循环依赖中，未初始化
+  的导入在取颜色的控制臂仍抛出，另一臂照常完成。也核对成员读取顺序、接收者
+  和抛出值身份。上条记录及 12 份普通近邻编译的 150 份制品逐字节一致，均用
+  `--workers 8`。带 `try` 的分相近邻仍报调用引用拒绝。
+  [定向用例](../../../tests/integration/conditional_argument_module_guard.mjs) ·
+  [原版用例](../../../artifacts/decompile/main-record-card-final/baseline-test.log) ·
+  [CTest](../../../artifacts/decompile/main-record-card-final/candidate-test.log) ·
+  [制品和位置](../../../artifacts/decompile/main-record-card-final/verification.json)
+
 ## 仓内动态 ABC `951674b3` · 分相字面量内层区间（2026-12-05）
 
 - `936229/WallpaperToolbarCard.ets` 完整输出 59,440 字节。方法

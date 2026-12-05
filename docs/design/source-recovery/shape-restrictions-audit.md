@@ -12901,3 +12901,21 @@ TDZ 行为或 marker 在下一次浅帧异常前已经复位。真实样例及
 [原始归属追踪](../../../artifacts/decompile/main-wallpaper-toolbar-card-forest-ownership/trace.log) ·
 [定向行为](../../../tests/integration/phased_nested_literal_interval.mjs) ·
 [位置与制品](../../../artifacts/decompile/main-wallpaper-toolbar-card-final/verification.json)
+
+## 条件实参内的模块读取守卫归属（2026-12-05）
+
+1. `RecordCard.mjs` 的正常控制路径上，`FindConditionalExpressions` 在 PC 140
+   拒绝了条件实参的控制臂。守卫的读值已属于私有数组表达式，但发现层只看守卫
+   的操作分类，遗漏字面量归属。外层成员引用随后因没有可用的实参区间而拒绝。
+2. O0/O2 的普通函数和捕获闭包复现同一拒绝，改成参数读取的近邻原本完整。
+   循环依赖检验未初始化读值及保护臂跳过，其他用例核对数组元素读取和成员
+   getter 的原始顺序。带 `try` 的分相近邻继续由分相证明处理，当前仍失败。
+3. 只有已验证模块守卫的读取属于现有字面量，并且该字面量用于原来的条件
+   实参时，候选发现才继承它的归属。`SelectionArmCoverage` 和字面量校验继续
+   核对读值与守卫各自的事件和异常语义。
+4. 发现阶段查询现有 `ModuleEvaluationIndex::peers`，由原来的字面量归属
+   和条件实参证明消费。每个检查只增加常数次查询，无新增图或求解。
+
+[原始拒绝点](../../../artifacts/decompile/main-record-card-discovery-trace/trace.log) ·
+[定向行为](../../../tests/integration/conditional_argument_module_guard.mjs) ·
+[位置与制品](../../../artifacts/decompile/main-record-card-final/verification.json)

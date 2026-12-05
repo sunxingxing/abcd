@@ -771,9 +771,12 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     return reaches_argument;
   };
   const auto argument_literal_member = [&](OpId id, std::optional<ValueId> enclosing_value) {
-    // The existing argument route needs the whole conditional expression to
-    // retain its saved callee. Keep the established lowering elsewhere.
-    return LocalLiteralMember(evaluation, id) && enclosing_value && nested_argument(*enclosing_value);
+    // A checked import guard belongs to the same literal operand as its read.
+    // Use the verified pair to recognize that occurrence in a conditional
+    // argument; the literal and enclosing interval still own its evaluation.
+    const auto member = evaluation.operations[id.value].kind == EvaluationKind::kModuleGuard &&
+        !modules.peers.empty() ? modules.peers[id.value] : std::optional{id};
+    return member && LocalLiteralMember(evaluation, *member) && enclosing_value && nested_argument(*enclosing_value);
   };
   const auto path = [&](std::optional<ControlId> at, EdgeId entry,
                         std::optional<ValueId> enclosing_value) -> std::optional<Path> {
