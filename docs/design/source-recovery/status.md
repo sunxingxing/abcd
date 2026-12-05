@@ -17,6 +17,28 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d0de4fe4` · 分相字面量的已验证子项（2026-12-06）
+
+- `9427230/KitModelMain.ets` 已完整导出 278 个方法，源码 117,411 字节，
+  通过 DevEco es2abc 的 ArkTS 语法解析。方法 `9432153` 的调用实参以
+  对象和数组嵌套构成。PC 444 的子对象已绑定到 PC 478 的数组写入，旧外层
+  规划丢失已绑定的子项，PC 471 的字段定义成为未纳入的效果。外层现在按原
+  使用点消费已验证的字面量终点，再复验整个调用与 catch 的顺序。
+  [原始子项归属](../../../artifacts/decompile/main-kit-model-literal-exact-child/trace.log) ·
+  [完整清单](../../../artifacts/decompile/main-kit-model-full-child-candidate/record/manifest.json)
+- SDK O0/O2 两个组合夹具转完整，新增 100 组行为对照。三项定向 CTest
+  通过，已完整的六份 O0/O2 对照共 72 份制品逐字节一致。稀疏数组与 spread
+  近邻保留各自的拒绝。
+  [定向测试](../../../artifacts/decompile/main-kit-model-nested-child-tests/ctest.log) ·
+  [旧版失败](../../../artifacts/decompile/main-kit-model-nested-child-tests/baseline.log) ·
+  [制品对照](../../../artifacts/decompile/main-kit-model-nested-child-tests/parity.json) ·
+  [通用性审计](shape-restrictions-audit.md#分相字面量中的已验证子项2026-12-06)
+- 下一条 `9439158/AppOperationHandler.ets` 原已完整，六份制品逐字节一致，
+  通过 DevEco es2abc 解析。`9490636/AppCtrlTaskUtils.ets` 仍在方法
+  `9491000` 的打印阶段拒绝。
+  [下一条完整清单](../../../artifacts/decompile/main-app-operation-first/record/manifest.json) ·
+  [打印拒绝清单](../../../artifacts/decompile/main-app-control-task-first/record/manifest.json)
+
 ## 仓内动态 ABC `d0de4fe4` · 对象剩余解构与私有存储（2026-12-06）
 
 - `9427230/KitModelMain.ets` 的方法 `9430210` 已越过对象剩余解构。PC 68
@@ -34,8 +56,8 @@
   [已有边界](../../../artifacts/decompile/main-kit-model-private-rest-rechecked/isa-boundaries.log) ·
   [制品对照](../../../artifacts/decompile/main-kit-model-private-rest-parity/verification.json) ·
   [通用性审计](shape-restrictions-audit.md#对象剩余解构中的私有存储2026-12-06)
-- 记录仍拒绝。首个阻塞现为方法 `9432153` PC 518 的成员调用引用。实参含
-  多层对象和数组定义，最后一个可选字段在 PC 471 写入。
+- 应用这项改动后曾在方法 `9432153` PC 518 停止，见上方字面量条目。
+  最后一个可选字段在 PC 471 写入。
   [候选清单](../../../artifacts/decompile/main-kit-model-rest-schedule-candidate/record/manifest.json)
 
 ## 仓内动态 ABC `d0de4fe4` · 后续成员读取前完成的分相选区（2026-12-06）

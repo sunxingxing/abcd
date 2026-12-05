@@ -3399,6 +3399,11 @@ if(BUILD_TESTING)
         $<TARGET_FILE:abc_structure>
         "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
         ${CMAKE_CURRENT_BINARY_DIR} completed-literals)
+      add_test(NAME phased_literal_children_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/nested_literal_call_reference.mjs
+        $<TARGET_FILE:abc_structure>
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        ${CMAKE_CURRENT_BINARY_DIR} phased-children)
       add_test(NAME literal_member_receiver_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/literal_member_receiver.mjs
         $<TARGET_FILE:abc_structure>

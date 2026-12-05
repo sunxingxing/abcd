@@ -1,5 +1,26 @@
 # 按用户要求进行的恢复条件审计
 
+## 分相字面量中的已验证子项（2026-12-06）
+
+1. **是否共因。** 多层对象、数组和两个独立可选字段组成实参。旧索引只登记
+   待物化子对象，丢掉了已经绑定到对应字段的子对象。真实方法和 O0/O2
+   组合夹具均因此放弃外层成员调用引用。
+   [实样跟踪](../../../artifacts/decompile/main-kit-model-literal-child-route/trace.log) ·
+   [旧版复现](../../../artifacts/decompile/main-kit-model-nested-child-tests/baseline.log)
+2. **还会在哪里发生。** 任意层级均可混有已验证子项、待验证子项和已在实参外
+   完成的值。测试涵盖两个兄弟分支的对象数组、await、嵌套调用及调用前语句。
+   稀疏和 spread 数组近邻仍需其各自的边界检查。
+   [行为夹具](../../../tests/integration/nested_literal_call_reference.mjs)
+3. **什么可以复用。** 已验证子项必须在父分配之后开始，恰好用于同一个字段
+   的唯一 RHS，证书终点与原始最后定义一致。逐效果抛错、异步拒绝、取得
+   方法后替换属性及原始接收者都经过调用对照。
+   [运行结果](../../../artifacts/decompile/main-kit-model-nested-child-tests/ctest.log)
+4. **是否统一。** 字面量字段归属复用现有子项、字段和原始效果顺序索引，
+   父证书继续复核每层分配、消费与异常目标。比较原先已完整的 72 份制品时
+   源码和位置映射保持逐字节一致。
+   [字段归属](../../../src/source/literal_field_forest.cc) ·
+   [对照](../../../artifacts/decompile/main-kit-model-nested-child-tests/parity.json)
+
 ## 对象剩余解构中的私有存储（2026-12-06）
 
 1. **是否共因。** 剩余复制之前的最后一次效果是局部词法槽写入，旧版
