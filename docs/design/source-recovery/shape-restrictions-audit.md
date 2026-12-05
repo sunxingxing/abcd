@@ -13027,3 +13027,26 @@ TDZ 行为或 marker 在下一次浅帧异常前已经复位。真实样例及
 [原版归属](../../../artifacts/decompile/main-title-bar-prefix-index-facts/trace.log) ·
 [定向行为](../../../tests/integration/nested_reference_prefix_ownership.mjs) ·
 [位置与制品](../../../artifacts/decompile/main-title-bar-final/verification.json)
+
+## 循环内 switch 的终结分派（2026-12-05）
+
+1. `simplify.mjs` 的普通控制投影把进入抛错 default 的分派端口当成
+   循环出口。自然循环只拥有能回到回边的块，遗漏了只进入异常终点的
+   分派走廊。树构建在循环之后遇到只能由 switch 消费的端口而拒绝。
+   独立编译的 O0/O2 夹具用抛错和直接返回复现同一义务。
+2. 同一义务适用于有多个 case 共享末尾、case 落空与直接匹配，以及分派
+   表达式中可能抛出的成员调用。定向对照还检查显式外层 break 继续执行
+   循环后的代码。嵌套循环的近邻已对照恢复状态，真实 Ark 执行和更复杂的
+   分相嵌套组合待验证。
+3. 修复只消费已验证的 switch 分派成员。原始循环头仍由循环规划持有，
+   case bodies、原始转移边和消耗复制的时点继续由现有验证器检查。定向
+   行为对照分别观测抛错、提前返回及显式离开循环时后续调用的执行情况。
+4. `BuildSwitchControl` 和 `VerifySwitchControl` 复用 `Derive` 已有的
+   switch 块归属及自然循环索引，在填充现有投影时传递作用域。每原始块和
+   每端口只增加常数工作，无新增图、索引或求解。`VerifyControlRegions`
+   与树验证仍核对结构、边和实际语句位置。
+
+[旧版分派端口](../../../artifacts/decompile/main-mathjs-simplify-layout/trace.log) ·
+[夹具](../../../tests/integration/fixtures/switch_loop_exit/dispatch.js) ·
+[行为对照](../../../tests/integration/switch_loop_exit.mjs) ·
+[位置与制品](../../../artifacts/decompile/main-mathjs-simplify-final/verification.json)

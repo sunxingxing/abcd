@@ -1,0 +1,27 @@
+{
+  "compiler": "DevEco Studio es2abc",
+  "bytecode_version": "24.0.0.0",
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "options": [
+    "--module",
+    "--merge-abc",
+    "--target-api-version=24",
+    "--source-file=dispatch.js"
+  ],
+  "source": {
+    "path": "dispatch.js",
+    "sha256": "9b1d3be95245f1e33fec05f5c07149a26716688df3fb622b8175d0bef664205a"
+  },
+  "outputs": [
+    {
+      "opt_level": 0,
+      "path": "dispatch-o0.abc",
+      "sha256": "7ad73121f5471db606fbf64ba93ce492756157ec8dfaf8c7cace0bf45f2c425f"
+    },
+    {
+      "opt_level": 2,
+      "path": "dispatch-o2.abc",
+      "sha256": "da2514b2e2454e1f34bc2045fa81de94431da43f4715f419c7cea2042cd88b46"
+    }
+  ]
+}

@@ -17,6 +17,24 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `9b4510e9` · 循环内 switch 的终结分派（2026-12-05）
+
+- `331926/mathjs/lib/esm/function/algebra/simplify.mjs` 完整输出 27,376 字节，
+  原文通过 `node --check`。方法 `332495` 的 `default` 在 PC 108 抛错，
+  因此其分派走廊不会经过自然循环回边。旧投影把走廊的端口误作循环续接，
+  树构建以 `kControl > kPlacement` 拒绝。现由 switch 的已验证分派归属
+  决定走廊和端口的循环作用域。真正的抛错、迭代尾部和循环后的返回仍分别
+  映射到恢复源码第 581、584 和 586 行。
+  [旧版控制布局](../../../artifacts/decompile/main-mathjs-simplify-layout/trace.log) ·
+  [完整输出](../../../artifacts/decompile/main-mathjs-simplify-final/record/manifest.json) ·
+  [通用性审计](shape-restrictions-audit.md#循环内-switch-的终结分派2026-12-05)
+- O0/O2 夹具共 180 组行为对照，覆盖分派后抛错、返回以及真实的外层
+  `break`。两个夹具重新编译逐字节一致，四项定向 CTest 通过。用
+  `--workers 8` 对照前一条 `import.ets` 的五份制品，逐字节一致。
+  本记录的声明和元数据也与旧版相同。源码位置表依旧为 `partial_methods`。
+  [定向 CTest](../../../artifacts/decompile/main-mathjs-simplify-final/ctest.log) ·
+  [位置与制品](../../../artifacts/decompile/main-mathjs-simplify-final/verification.json)
+
 ## 仓内动态 ABC `9b4510e9` · 参数快照与捕获初始化（2026-12-05）
 
 - `158036/mathjs/lib/esm/core/function/import.ets` 完整输出 10,767 字节，
