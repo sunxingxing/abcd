@@ -304,6 +304,45 @@ std::uint64_t SendableClassStoreScale(std::uint16_t count, bool early_read = fal
   }
   return projection.work;
 }
+void NativeSendableClassAliases() {
+  enum class Alias { kAdjacent, kReordered, kObservedBetween, kOverwrite };
+  for (const auto form : {Alias::kAdjacent, Alias::kReordered, Alias::kObservedBetween, Alias::kOverwrite}) {
+    std::vector<std::uint8_t> bytes;
+    const auto emit = [&](abc::Opcode code, std::initializer_list<std::uint8_t> args = {}) {
+      const auto wire = static_cast<std::uint16_t>(code);
+      bytes.push_back(static_cast<std::uint8_t>(wire));
+      if (wire > UINT8_MAX) bytes.push_back(static_cast<std::uint8_t>(wire >> 8));
+      bytes.insert(bytes.end(), args);
+    };
+    const std::uint8_t first = form == Alias::kReordered ? 0 : 0x10;
+    const std::uint8_t last = form == Alias::kOverwrite ? first : first ^ 0x10;
+    emit(abc::Opcode::kCALLRUNTIME_NEWSENDABLEENV_PREF_IMM8, {2});
+    emit(abc::Opcode::kLDHOLE);
+    emit(abc::Opcode::kSTA_V8, {0});
+    emit(abc::Opcode::kCALLRUNTIME_DEFINESENDABLECLASS_PREF_IMM16_ID16_ID16_IMM16_V8,
+        {0, 0, 9, 0, 10, 0, 0, 0, 0});
+    emit(abc::Opcode::kSTA_V8, {1});
+    emit(abc::Opcode::kCALLRUNTIME_STSENDABLEVAR_PREF_IMM4_IMM4, {first});
+    if (form == Alias::kObservedBetween)
+      emit(abc::Opcode::kTRYLDGLOBALBYNAME_IMM8_ID16, {0, 11, 0});
+    emit(abc::Opcode::kLDA_V8, {1});
+    emit(abc::Opcode::kCALLRUNTIME_STSENDABLEVAR_PREF_IMM4_IMM4, {last});
+    emit(abc::Opcode::kRETURNUNDEFINED);
+    const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(2, 0, {}));
+    const auto graph = ImportKeyPhases(test::Body(bytes), abc::ProfileId::kDynamic1206, frame);
+    const auto topology = std::get<ValueEnvironments>(BuildPhasedSendableEnvironments(graph));
+    const auto projection = std::get<ClassProjection>(ProjectClassMembers(graph, {}, {}, {}, nullptr, {},
+        &topology, ClassStorageSource::kModulePrologue));
+    const bool admitted = form == Alias::kAdjacent || form == Alias::kReordered;
+    test::Check(projection.sendable_stores.size() == 2);
+    test::Check(projection.sendable_allocation.has_value() == admitted);
+    if (!admitted) continue;
+    const auto& a = projection.sendable_stores.front();
+    const auto& b = projection.sendable_stores.back();
+    test::Check(a.creation == b.creation && a.store != b.store && a.slot != b.slot);
+    test::Check(projection.owners[a.store.value] == a.creation && projection.owners[b.store.value] == b.creation);
+  }
+}
 void SendableReadSchedule() {
   const auto byte = [](abc::Opcode code) { return static_cast<std::uint8_t>(code); };
   constexpr auto slot_load = static_cast<std::uint16_t>(abc::Opcode::kCALLRUNTIME_LDSENDABLEVAR_PREF_IMM4_IMM4);
@@ -1138,6 +1177,7 @@ int main(int argc, char** argv) {
     SendableClassStoreScale(1, true);
     test::Check(SendableClassStoreScale(201) < 2 * sendable_store_work);
     test::Check(SendableClassStoreScale(402) < 3 * sendable_store_work);
+    NativeSendableClassAliases();
     SendableReadSchedule();
     PhasedPrototypeObservations();
     for (const auto change : {KeyCase::kCopies, KeyCase::kBranchEffects, KeyCase::kLoop, KeyCase::kReversed,
