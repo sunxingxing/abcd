@@ -17,6 +17,23 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d0de4fe4` · 打印求值的存储压缩（2026-12-06）
+
+- ECharts 方法 `5505537` 的打印变量计划先为可达活跃事实建立值状态，
+  复制等式还建立了逐事实的边集合。常量求解现在合并无定义、无作用域
+  变化的单输入等式。复制求解沿已有出边传播，值状态使用紧凑编号。
+  宽活跃集合的稀疏存储按占用选择位表。CommonJS 在包围检查结束后
+  释放打印阶段未使用的对应和指令位置数据。
+  [打印阶段定位](../../../artifacts/decompile/main-echarts-late-resource-stage/trace.log) ·
+  [变量计划定位](../../../artifacts/decompile/main-echarts-binding-pass-memory/trace.log)
+- 单条导出峰值从 1,554,300,928 字节降到 1,142,128,640 字节，仍触发
+  1 GB 上限。`recovery_flow_test` 通过，含独立常量与复制对照以及宽
+  位表转化。10 个同输入的 CommonJS 夹具中，120 份制品逐字节一致。
+  [单条前后](../../../artifacts/decompile/main-echarts-snapshot-ownership-real/export.log) ·
+  [候选峰值](../../../artifacts/decompile/main-echarts-sparse-values-packed/export.log) ·
+  [制品对照](../../../artifacts/decompile/main-commonjs-values-parity/parity.json) ·
+  [通用性审计](shape-restrictions-audit.md#打印求值的存储压缩2026-12-06)
+
 ## 仓内动态 ABC `d0de4fe4` · 实参前缀的快照归属（2026-12-06）
 
 - `5505342/echarts.esm.cjs` 方法 `5574470` 的 PC 79 数值转换

@@ -3995,6 +3995,25 @@ static void BindingWordRows() {
       Check(budget.ActiveBytes() == published.capacity() * sizeof(LiveBinding));
     }
   }
+  // Wide rows start sparse. Filling more words than the indexed bitmap
+  // would use promotes them while the set still contains live facts.
+  constexpr std::size_t wide_bindings = 384;
+  TreeCheckBudget budget({128 * 1024, 100'000});
+  LiveBindings facts(budget, points, wide_bindings);
+  std::vector<LiveBinding> expected;
+  for (std::uint32_t point = 0; point < points; ++point)
+    for (std::uint32_t binding = 0; binding < wide_bindings; binding += 64)
+      expected.push_back({{point}, {binding}});
+  for (auto fact = expected.rbegin(); fact != expected.rend(); ++fact) {
+    Check(facts.Insert(*fact));
+    Check(!facts.Insert(*fact));
+  }
+  std::vector<LiveBinding> published;
+  facts.Publish(published);
+  Check(published == expected && facts.Size() == 0);
+  Check(facts.Insert(expected.back()));
+  facts.Publish(published);
+  Check(published == std::vector{expected.back()});
 }
 
 int main(int argc,char** argv){
