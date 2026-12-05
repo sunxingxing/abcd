@@ -12,6 +12,11 @@ from builder import Module,FunctionCode,Profile,Label,Instruction,build
 BUILD=ROOT/'build/regression';FIX=ROOT/'tests/fixtures/isa/object_rest'
 SDK=Path('/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony')
 COMPILER=SDK/'ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc';DISASM=SDK/'toolchains/ark_disasm'
+def export_fixture(abc, out):
+ subprocess.run([BUILD/'abc_structure', abc, out, '--debug-artifacts', '--workers', '8'],
+     check=True, capture_output=True)
+ return next(row for row in json.loads((out/'manifest.json').read_text())['records']
+     if row.get('source_status') != 2)
 def specimen(name,profile,guard=True):
  c=catalog();op=lambda n,args=():encode(c[n],args)
  branch=lambda:Instruction(c['JEQZ_IMM8']['opcode'],target=Label(0),delta_width=1)
@@ -58,18 +63,18 @@ class ObjectRest(unittest.TestCase):
       command=[('--output='+str(root/'compiled.abc')) if a.startswith('--output=') else a for a in e['command']];subprocess.run(command,check=True,cwd=ROOT);self.assertEqual(sha(root/'compiled.abc'),e['sha256'])
      subprocess.run([DISASM,abc,root/'decoded.pa'],check=True,capture_output=True)
      hits=[r for r in probe(abc) if r['encoding']['opcode'] in e['opcodes']];self.assertTrue(hits);self.assertTrue(all(r['lift']['status']=='ok' for r in hits))
-     out=root/str(i);subprocess.run([BUILD/'abc_structure',abc,out,'--value-source','--language-source'],check=True,capture_output=True);record=next(r for r in json.loads((out/'manifest.json').read_text())['records'] if r.get('source_status')!=2);self.assertEqual(record['source_status'],0,record)
+     out=root/str(i);record=export_fixture(abc, out);self.assertEqual(record['source_status'],0,record)
      emitted=out/record['source'];self.assertIn('...',emitted.read_text());subprocess.run(['node','--check',emitted],check=True,capture_output=True)
      result=json.loads(subprocess.check_output(['node',ROOT/'tests/integration/isa_object_rest.mjs',source,emitted],text=True))
      if e.get('kind')=='dynamic':
-      trip=root/(str(i)+'-trip');trip.mkdir();round_trip(trip,abc,out,emitted,BUILD/'abc_structure',BUILD/'isa_coverage_probe');self.assertTrue((trip/'recompiled.abc').exists());recert=root/(str(i)+'-recert');subprocess.run([BUILD/'abc_structure',trip/'recompiled.abc',recert,'--value-source','--language-source'],check=True,capture_output=True);again=next(r for r in json.loads((recert/'manifest.json').read_text())['records'] if r.get('source_status')!=2);self.assertEqual(again['source_status'],0,again);subprocess.run(['node',ROOT/'tests/integration/isa_object_rest.mjs',source,recert/again['source']],check=True,capture_output=True);default_abc=trip/'default.abc';subprocess.run([COMPILER,'--module','--merge-abc','--extension=js','--record-name=isaOracle','--source-file=input.js','--output='+str(default_abc),trip/'input.js'],check=True,capture_output=True);default_recert=root/(str(i)+'-default-recert');subprocess.run([BUILD/'abc_structure',default_abc,default_recert,'--value-source','--language-source'],check=True,capture_output=True);default_record=next(r for r in json.loads((default_recert/'manifest.json').read_text())['records'] if r.get('source_status')!=2);self.assertEqual(default_record['source_status'],0,default_record);subprocess.run(['node',ROOT/'tests/integration/isa_object_rest.mjs',source,default_recert/default_record['source']],check=True,capture_output=True)
+      trip=root/(str(i)+'-trip');trip.mkdir();round_trip(trip,abc,out,emitted,BUILD/'abc_structure',BUILD/'isa_coverage_probe');self.assertTrue((trip/'recompiled.abc').exists());recert=root/(str(i)+'-recert');again=export_fixture(trip/'recompiled.abc', recert);self.assertEqual(again['source_status'],0,again);subprocess.run(['node',ROOT/'tests/integration/isa_object_rest.mjs',source,recert/again['source']],check=True,capture_output=True);default_abc=trip/'default.abc';subprocess.run([COMPILER,'--module','--merge-abc','--extension=js','--record-name=isaOracle','--source-file=input.js','--output='+str(default_abc),trip/'input.js'],check=True,capture_output=True);default_recert=root/(str(i)+'-default-recert');default_record=export_fixture(default_abc, default_recert);self.assertEqual(default_record['source_status'],0,default_record);subprocess.run(['node',ROOT/'tests/integration/isa_object_rest.mjs',source,default_recert/default_record['source']],check=True,capture_output=True)
      record_node(abc,out,source,__file__,result['cases'],BUILD/'abc_structure',exclusions=['V7 rest uses Set instead of CreateDataProperty and unwraps Proxy sources before copying. Node compares the two native sources; these two Ark observations are excluded.'])
  def test_scale_source(self):
   with tempfile.TemporaryDirectory() as d:
    root=Path(d)
    for count in [200,201,400,800]:
     keys=[f'k{i}' for i in range(count)];source=root/f'scale{count}.js';source.write_text('export function wide(o){const {'+','.join(keys)+',...rest}=o;return [rest,'+','.join(keys)+'];}\n');abc=root/f'{count}.abc';subprocess.run([COMPILER,'--module','--merge-abc',source,'--output='+str(abc)],check=True,capture_output=True)
-    out=root/str(count);subprocess.run([BUILD/'abc_structure',abc,out,'--value-source','--language-source'],check=True,capture_output=True);record=next(r for r in json.loads((out/'manifest.json').read_text())['records'] if r.get('source_status')!=2);self.assertEqual(record['source_status'],0,record)
+    out=root/str(count);record=export_fixture(abc, out);self.assertEqual(record['source_status'],0,record)
     subprocess.run(['node','--check',out/record['source']],check=True,capture_output=True);subprocess.run(['node',ROOT/'tests/integration/isa_object_rest.mjs',source,out/record['source']],check=True,capture_output=True)
  def test_discarded_pattern_values(self):
   with tempfile.TemporaryDirectory() as d:
@@ -94,18 +99,77 @@ export function noResult(input) {
       out=root/f'api{api}-O{level}';abc=out.with_suffix('.abc')
       subprocess.run([COMPILER,'--module','--merge-abc','--extension=js',
           f'--target-api-version={api}',f'--opt-level={level}',f'--output={abc}',source],check=True)
-      subprocess.run([BUILD/'abc_structure',abc,out,'--value-source'],check=True,capture_output=True)
-      record=next(r for r in json.loads((out/'manifest.json').read_text())['records'] if r['source_status']!=2)
+      record = export_fixture(abc, out)
       self.assertEqual(record['source_status'],0,record)
       subprocess.run(['node',ROOT/'tests/integration/isa_object_rest.mjs',source,out/record['source']],check=True)
+ def test_default_values_and_phi_inputs(self):
+  with tempfile.TemporaryDirectory() as d:
+   root = Path(d)
+   source = root / 'defaults.js'
+   source.write_text('''
+export function defaults(o) {
+  const {first = true, ...rest} = o;
+  return [first, rest];
+}
+export function twoDefaults(o) {
+  const {first = 7, second = 9, ...rest} = o;
+  return [first, second, rest];
+}
+export function afterRest(o) {
+  const {first, ...rest} = o;
+  return [first === undefined ? 7 : first, rest];
+}
+export function loop(o) {
+  let count = 0;
+  for (let i = 0; i < 2; ++i) {
+    const {first = 7, ...rest} = o;
+    count += first + rest.tail;
+  }
+  return count;
+}
+''')
+   effectful = root / 'effectful.js'
+   effectful.write_text('''
+export function defaults(o, effect) {
+  const {first = effect(), ...rest} = o;
+  return [first, rest];
+}
+''')
+   handler = root / 'handler.js'
+   handler.write_text('''
+export function run(o) {
+  let saved = 1;
+  try {
+    const {first = (saved = 7), ...rest} = o;
+    return [first, rest];
+  } catch (error) {
+    return saved;
+  }
+}
+''')
+   for api in [12, 18]:
+    for level in [0, 2]:
+     for input_path in [source, effectful, handler]:
+      with self.subTest(api=api, level=level, source=input_path.name):
+       out = root / f'{input_path.stem}-{api}-O{level}'
+       abc = out.with_suffix('.abc')
+       subprocess.run([COMPILER, '--module', '--merge-abc', '--extension=js',
+           f'--target-api-version={api}', f'--opt-level={level}', f'--output={abc}', input_path], check=True)
+       record = export_fixture(abc, out)
+       if input_path != source:
+        self.assertNotEqual(record['source_status'], 0, record)
+       else:
+        self.assertEqual(record['source_status'], 0, record)
+        subprocess.run(['node', ROOT/'tests/integration/isa_object_rest.mjs', source,
+            out/record['source'], effectful, handler], check=True)
  def test_refusals(self):
   with tempfile.TemporaryDirectory() as d:
    root=Path(d)
    for i,source in enumerate(['export function f(o,k){const {[k]:v,...rest}=o;return [v,rest];}','export function f(o,k){const {[k()]:v,...rest}=o;return [v,rest];}']):
     js=root/f'{i}.js';js.write_text(source);abc=root/f'{i}.abc';subprocess.run([COMPILER,'--module','--merge-abc',js,'--output='+str(abc)],check=True,capture_output=True)
-    out=root/f'bad{i}';subprocess.run([BUILD/'abc_structure',abc,out,'--value-source','--language-source'],check=True,capture_output=True);record=next(r for r in json.loads((out/'manifest.json').read_text())['records'] if r.get('source_status')!=2);self.assertNotEqual(record['source_status'],0);self.assertTrue(record.get('source_failure') or record.get('source_causes'))
+    out=root/f'bad{i}';record=export_fixture(abc, out);self.assertNotEqual(record['source_status'],0);self.assertTrue(record.get('source_failure') or record.get('source_causes'))
    for profile in [Profile.DYNAMIC1206,Profile.DYNAMIC2400]:
-    abc=root/('unguarded-'+profile.name+'.abc');abc.write_bytes(build(specimen('CREATEOBJECTWITHEXCLUDEDKEYS_IMM8_V8_V8',profile,False))[0]);out=root/('unguarded-'+profile.name);subprocess.run([BUILD/'abc_structure',abc,out,'--value-source','--language-source'],check=True,capture_output=True);record=next(r for r in json.loads((out/'manifest.json').read_text())['records'] if r.get('source_status')!=2);self.assertNotEqual(record['source_status'],0)
+    abc=root/('unguarded-'+profile.name+'.abc');abc.write_bytes(build(specimen('CREATEOBJECTWITHEXCLUDEDKEYS_IMM8_V8_V8',profile,False))[0]);out=root/('unguarded-'+profile.name);record=export_fixture(abc, out);self.assertNotEqual(record['source_status'],0)
 if __name__=='__main__':
  if '--generate' in sys.argv:generate()
  else:unittest.main()

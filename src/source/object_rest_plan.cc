@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <bit>
 #include <array>
+#include <limits>
 namespace abcd::source {
 namespace {
 using namespace analysis;
@@ -23,16 +24,13 @@ std::optional<SpecialValue> Special(const ValueProgram& g,const EvaluationPlan& 
 struct Fact {ValueId source;std::uint8_t mask=0;};
 // A guard edge contributes its fact to the target's subtree only when
 // every path into that subtree crosses the edge. Exceptional arcs remain.
-std::vector<std::uint8_t> NonNull(const ValueProgram& g,const EvaluationPlan& p,TreeCheckBudget& b) {
+std::vector<std::uint8_t> NonNull(const ValueProgram& g, const EvaluationPlan& p,
+    const DominatorTree& dom, TreeCheckBudget& b) {
   const auto n=g.blocks.size(), e=g.edges.size();
   const auto require = [](DominatorError error) {
     throw error == DominatorError::kWorkLimit ? TreeStructureError::kWorkLimit :
         error == DominatorError::kResourceLimit ? TreeStructureError::kResourceLimit : kProof;
   };
-  auto built=BuildValueDominators(g, {}, {b.Remaining().bytes,b.Remaining().work});
-  if(const auto* error=std::get_if<DominatorError>(&built)) require(*error);
-  auto dom=std::get<DominatorTree>(std::move(built));b.Admit(dom.work.allocated_bytes,1);b.Step(dom.work.steps);
-  b.Release(dom.work.allocated_bytes - dom.nodes.capacity()*sizeof(DominatorNode));
   auto indexed=BuildValueEdgeDominance(g, dom, {}, {b.Remaining().bytes,b.Remaining().work});
   if(const auto* error=std::get_if<DominatorError>(&indexed)) require(*error);
   const auto& edge_order=std::get<EdgeDominance>(indexed);
@@ -74,6 +72,19 @@ std::vector<std::uint8_t> NonNull(const ValueProgram& g,const EvaluationPlan& p,
   }
   return result;
 }
+
+bool BeforeUse(const ValueProgram& graph, const EffectOrder& order, OpId operation,
+    const OperandUse& use) {
+  if (const auto* consumer = std::get_if<OpId>(&use.owner)) {
+    const auto& at = graph.ops[consumer->value];
+    return order.Before(graph, operation, at.block, at.order);
+  }
+  const auto* incoming = use.incoming ? std::get_if<EdgeId>(&*use.incoming) : nullptr;
+  if (!incoming) return false;
+  const auto& edge = graph.edges[incoming->value];
+  return edge.kind != FlowEdgeKind::kException &&
+      order.Before(graph, operation, edge.source, std::numeric_limits<std::uint32_t>::max());
+}
 }
 void PinObjectRests(const analysis::ValueProgram& g,const EvaluationPlan& p,std::span<std::uint8_t> pinned,TreeCheckBudget& b){
   bool found=false;for(const auto& op:g.ops){b.Step();found|=op.life==ValueLife::kLive&&std::holds_alternative<ValueObjectRest>(op.operation);}if(!found)return;
@@ -87,7 +98,18 @@ void PinObjectRests(const analysis::ValueProgram& g,const EvaluationPlan& p,std:
 }
 ObjectRestPlan BuildObjectRests(const ValueProgram& g,const EvaluationPlan& p,TreeCheckBudget& b){
   ObjectRestPlan result;std::size_t count=0;for(const auto& op:g.ops){b.Step();count+=op.life==ValueLife::kLive&&std::holds_alternative<ValueObjectRest>(op.operation);}if(!count)return result;
-  b.Array(result.entries,count);auto nonnull=NonNull(g,p,b);auto built=BuildEffectOrder(g,b.Remaining());if(const auto* error=std::get_if<ValueAvailabilityError>(&built))throw *error==ValueAvailabilityError::kWorkLimit?TreeStructureError::kWorkLimit:*error==ValueAvailabilityError::kResourceLimit?TreeStructureError::kResourceLimit:kProof;auto order=std::get<EffectOrder>(std::move(built));b.Admit(order.allocated_bytes,1);b.Step(order.work);
+  b.Array(result.entries, count);
+  auto built = BuildEffectOrder(g, b.Remaining());
+  if (const auto* error = std::get_if<ValueAvailabilityError>(&built)) {
+    if (*error == ValueAvailabilityError::kWorkLimit) throw TreeStructureError::kWorkLimit;
+    if (*error == ValueAvailabilityError::kResourceLimit) throw TreeStructureError::kResourceLimit;
+    throw kProof;
+  }
+  const auto order = std::get<EffectOrder>(std::move(built));
+  b.Admit(order.allocated_bytes, 1);
+  b.Step(order.work);
+  b.Release(order.allocated_bytes - order.RetainedBytes());
+  auto nonnull = NonNull(g, p, order->Dominators(), b);
   std::vector<std::uint8_t> owned;b.Array(owned,g.ops.size());std::size_t next=0;
   std::vector<std::optional<UseId>> heads,links;b.Array(heads,g.values.size());b.Array(links,g.uses.size());
   for(std::uint32_t u=0;u<g.uses.size();++u){b.Step();const auto& use=g.uses[u];if(use.life!=ValueLife::kLive)continue;const auto input=Canonical(p,use.operand);const auto* value=std::get_if<ValueId>(&input);if(!value)continue;if(const auto* owner=std::get_if<OpId>(&use.owner);owner&&(p.operations[owner->value].kind==EvaluationKind::kAlias||p.operations[owner->value].kind==EvaluationKind::kElidedPure))continue;links[u]=heads[value->value];heads[value->value]=UseId{u};}
@@ -102,8 +124,31 @@ ObjectRestPlan BuildObjectRests(const ValueProgram& g,const EvaluationPlan& p,Tr
       if(const auto* named=std::get_if<ValueNamedRead>(&read.operation)){RequireTree(named->lookup==PropertyLookup::kObject,kProof);const auto* key_id=std::get_if<ValueId>(&key);RequireTree(key_id,kProof);const auto* def=std::get_if<OpResult>(&g.values[key_id->value].origin);RequireTree(def,kProof);const auto* string=std::get_if<ValueString>(&g.ops[def->op.value].operation);RequireTree(string&&string->kind==PoolTextKind::kString&&string->string.value==named->name.value,kProof);}
       else {const auto* computed=std::get_if<ValuePropertyRead>(&read.operation);RequireTree(computed&&computed->lookup==PropertyLookup::kObject&&SameKey(g,Input(g,p,cursor,1),key),kProof);const auto* key_id=std::get_if<ValueId>(&key);RequireTree(key_id&&g.values[key_id->value].domain.IsString(),kProof);}
       RequireTree(order->after[cursor.value].has_value()&&exits[cursor.value]&&handlers[cursor.value]==handlers[i],kProof);
-      for(auto use=heads[std::get<ValueId>(Canonical(p,*read.result)).value];use;use=links[use->value]){b.Step();const auto& occurrence=g.uses[use->value];if(occurrence.life!=ValueLife::kLive)continue;const auto* consumer=std::get_if<OpId>(&occurrence.owner);RequireTree(consumer,kProof);if(p.operations[consumer->value].kind==EvaluationKind::kAlias||p.operations[consumer->value].kind==EvaluationKind::kElidedPure)continue;const auto& at=g.ops[consumer->value];RequireTree(order.Before(g,{i},at.block,at.order),kProof);}
+      for (auto use = heads[std::get<ValueId>(Canonical(p, *read.result)).value]; use; use = links[use->value]) {
+        b.Step();
+        const auto& occurrence = g.uses[use->value];
+        if (BeforeUse(g, order, {i}, occurrence)) continue;
+        RequireTree(BeforeUse(g, order, cursor, occurrence), kProof);
+        entry.at_first_read = true;
+      }
       entry.fields[k-1]={cursor,key};owned[cursor.value]=1;
+    }
+    if (entry.at_first_read) {
+      // The pattern can precede pure local computations only when every
+      // normal route reaches the same next field/copy and no local handler
+      // can observe an earlier throw. A computed key must already exist.
+      RequireTree(!handlers[i], kProof);
+      const auto& anchor = g.ops[entry.fields.front().read.value];
+      for (std::size_t k = 0; k < entry.fields.size(); ++k) {
+        b.Step();
+        const auto& field = entry.fields[k];
+        const auto next_effect = k + 1 == entry.fields.size() ? entry.copy : entry.fields[k + 1].read;
+        RequireTree(order->after[field.read.value] == next_effect, kProof);
+        if (std::holds_alternative<ValuePropertyRead>(g.ops[field.read.value].operation)) {
+          const auto* key = std::get_if<ValueId>(&field.key);
+          RequireTree(key && ValueAvailableAt(g, order->Dominators(), *key, anchor.block, anchor.order), kProof);
+        }
+      }
     }
   }
   result.targets = std::move(owned);
@@ -128,6 +173,7 @@ bool VerifyObjectRests(const ValueProgram& graph, const EvaluationPlan& evaluati
     const auto& expected = actual.entries[i];
     const auto& entry = proposed.entries[i];
     if (expected.copy != entry.copy || expected.source != entry.source ||
+        expected.at_first_read != entry.at_first_read ||
         expected.fields.size() != entry.fields.size())
       return false;
     for (std::size_t k = 0; k < expected.fields.size(); ++k) {

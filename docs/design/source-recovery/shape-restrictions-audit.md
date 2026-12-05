@@ -1,5 +1,31 @@
 # 按用户要求进行的恢复条件审计
 
+## 对象剩余解构中的默认值（2026-12-05）
+
+1. **是否共因。** `1023900/1024411` 在 PC 21 读 `enabled`。PC 28
+   判断是否为 `undefined`，默认值为 `true`，PC 40 复制剩余对象。
+   旧证明要求属性值首次使用在复制之后，也未把 Phi 操作数定位到真实来边。
+   独立编译的默认值、循环和解构后合流均复现拒绝。
+   [真实记录追踪](../../../artifacts/decompile/main-cd2489b7-longpress-rest/trace.log) ·
+   [旧版夹具](../../../artifacts/decompile/main-longpress-rest-fixtures)
+2. **还会在哪里发生。** 单个和多个命名字段、循环内解构，以及解构后的
+   条件回读都能遇到这两项义务。计算字段的 SDK 近邻仍拒绝，需核对其
+   排除键证据。局部异常处理器观察默认值的例子保留原拒绝。
+   [边界探针](../../../artifacts/decompile/main-longpress-rest-boundaries) ·
+   [行为夹具](../../../tests/integration/isa_object_rest.mjs)
+3. **什么可以复用。** 直接使用检查消费点，Phi 使用检查其正常来边。
+   需要提前发布时，从首个属性读到复制的每个相邻效果都须在所有正常
+   路径上必达，中间只能跨越纯计算。查询基对象和计算键的可用性，
+   核对目标绑定的词法解析；只有无本地处理器时才提前发布。逐点抛错
+   检查顺序，另用可见调用和异常状态验证拒绝边界。
+   [求值证明](../../../src/source/object_rest_plan.cc) ·
+   [语法验证](../../../src/source/object_rest_surface.cc)
+4. **是否统一。** 复用原有效果顺序中的相邻效果、可用性和支配树，
+   空值前提也借用同一份支配树。对象剩余计划记录发布位置，独立回放
+   核对证书，打印只消费该证书及既有源码位置。
+   [定向行为验证](../../../artifacts/decompile/main-longpress-rest-acceptance/fixture.log) ·
+   [位置与一致性核验](../../../artifacts/decompile/main-longpress-rest-parity/verification.json)
+
 ## 展开对象中的条件字段（2026-12-05）
 
 1. **是否共因。** `1013862/1015353` 的最后一个命名字段消费汇合值，

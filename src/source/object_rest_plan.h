@@ -14,6 +14,7 @@ struct ObjectRestEntry {
   analysis::OpId copy;
   analysis::ValueId source;
   std::vector<ObjectRestField> fields;
+  bool at_first_read = false;
 };
 struct ObjectRestPlan {
   std::vector<ObjectRestEntry> entries;

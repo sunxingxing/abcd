@@ -17,6 +17,21 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `cd2489b7` · 对象剩余解构中的默认值（2026-12-05）
+
+- `1023900/LongPressGestureHandler.mjs` 在基线 `48303f32f` 拒绝，现完整
+  发布 3,195 字节并通过 Node 语法检查。方法 `1024411/updateGestureConfig`
+  保留属性读取、默认值判断、剩余对象复制和 `super` 调用的位置映射。上一
+  条 `1013862/GestureHandler.mjs` 及无默认值近邻 O0/O2 的源码、声明、
+  元数据和两份位置映射以 `--workers 8` 核对后逐字节一致。
+  [位置与一致性核验](../../../artifacts/decompile/main-longpress-rest-parity/verification.json)
+- API 12 和 18 的 O0/O2 夹具通过 832 组行为对照，覆盖多个默认值、
+  循环和解构后的合流输入。调用默认值和 `catch` 能观察到改值的反例
+  保持拒绝。计算属性近邻仍缺证明，既有 Ark 与 JS 的对象剩余操作差异
+  仍以原测试边界为准。本轮仅做定向验证。
+  [行为验证](../../../artifacts/decompile/main-longpress-rest-acceptance/fixture.log) ·
+  [通用性审计](shape-restrictions-audit.md#对象剩余解构中的默认值2026-12-05)
+
 ## 仓内动态 ABC `cd2489b7` · 展开对象中的条件字段（2026-12-05）
 
 - `1013862/GestureHandler.mjs` 在基线 `46f532d84` 拒绝，现完整发布

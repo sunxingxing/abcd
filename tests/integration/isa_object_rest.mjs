@@ -1,7 +1,52 @@
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 const load=async p=>import('data:text/javascript;base64,'+Buffer.from(await readFile(p,'utf8')).toString('base64'));
-const [old,now]=await Promise.all(process.argv.slice(2).map(load));
+const [old, now, effectful, handler] = await Promise.all(process.argv.slice(2).map(load));
+if ('twoDefaults' in old) {
+ const marker = {};
+ const key = Symbol('rest');
+ function observe(run, first, second, fault, effect) {
+  const trace = [];
+  const source = {};
+  for (const [name, value] of [['first', first], ['second', second], ['tail', 8], [key, 9]]) {
+   Object.defineProperty(source, name, {enumerable: true, get() {
+    assert.equal(this, source);
+    trace.push(name);
+    if (name === fault) throw marker;
+    return value;
+   }});
+  }
+  try { return {trace, output: run(source, () => { trace.push('default'); return effect; })}; }
+  catch (error) { assert.equal(error, marker); return {trace, threw: true}; }
+ }
+ let cases = 0;
+ for (const name of ['defaults', 'twoDefaults', 'afterRest', 'loop']) {
+  for (const first of [undefined, null, false, 0, 'present']) {
+   for (const second of [undefined, 2]) {
+    for (const fault of [null, 'first', 'second', 'tail', key]) {
+     assert.deepEqual(observe(now[name], first, second, fault), observe(old[name], first, second, fault), name);
+     ++cases;
+    }
+   }
+  }
+  for (const value of [null, undefined]) {
+   for (const module of [old, now]) assert.throws(() => module[name](value), TypeError);
+   ++cases;
+  }
+ }
+ function moved(source, effect) {
+  const {first, ...rest} = source;
+  return [first === undefined ? effect() : first, rest];
+ }
+ assert.deepEqual(observe(effectful.defaults, undefined, 1, 'tail', 3).trace,
+   ['first', 'default', 'second', 'tail']);
+ assert.notDeepEqual(observe(moved, undefined, 1, 'tail', 3),
+   observe(effectful.defaults, undefined, 1, 'tail', 3));
+ assert.equal(handler.run({get tail() { throw marker; }}), 7);
+ assert.equal(handler.run({first: 2, get tail() { throw marker; }}), 1);
+ console.log(JSON.stringify({cases}));
+ process.exit(0);
+}
 if('dynamic' in old){
  function run(module){const trace=[];const source={get a(){trace.push('get:a');return 1;},get b(){trace.push('get:b');return 2;},'undefined':9};const result=module.dynamic(source,()=>{trace.push('hook');return {[Symbol.toPrimitive](hint){trace.push('key:'+hint);return 'a';}};});return {result,trace};}
  assert.deepEqual(run(now),run(old));

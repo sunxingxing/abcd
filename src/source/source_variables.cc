@@ -160,8 +160,19 @@ std::variant<SourceVariables,TreeStructureError> PrepareSourceVariables(
     budget.Release(result.bindings.allocated_bytes-binding_storage);
     if(original&&!original->object_rests.empty()) {
       VerifyObjectRestSurface(tree,*original,budget);
-      budget.Array(result.object_rests,tree.statements.size());budget.Array(result.object_rest_fields,tree.statements.size());
-      for(std::uint32_t i=0;i<original->object_rests.size();++i) {budget.Step();const auto& pattern=original->object_rests[i];result.object_rests[pattern.statement.value]=i;for(const auto& field:pattern.fields){budget.Step();result.object_rest_fields[field.statement.value]=1;}}
+      budget.Array(result.object_rests, tree.statements.size());
+      budget.Array(result.object_rest_elisions, tree.statements.size());
+      for (std::uint32_t i = 0; i < original->object_rests.size(); ++i) {
+        budget.Step();
+        const auto& pattern = original->object_rests[i];
+        const auto anchor = pattern.Anchor();
+        result.object_rests[anchor.value] = i;
+        if (pattern.at_first_read) result.object_rest_elisions[pattern.statement.value] = pattern.expression;
+        for (const auto& field : pattern.fields) {
+          budget.Step();
+          if (field.statement != anchor) result.object_rest_elisions[field.statement.value] = field.expression;
+        }
+      }
     }
     result.braces=BuildBracePlan(tree,result.bindings,result.nullish,result.loops,budget);
     // Publish the plan built against these immutable inputs. The comparison
