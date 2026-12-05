@@ -1,5 +1,30 @@
 # 按用户要求进行的恢复条件审计
 
+## 旧版本 Sendable 的模块读取（2026-12-05）
+
+1. **是否共因。** `1264548/1264727` 首先在输入阶段报 `kModuleOwner`。
+   旧的归属检查把 Sendable 函数中的所有模块读限定为 Sendable 编码。
+   固定前端在 API 12、17 生成普通本地读取。旧实现拒绝独立编译的
+   版本，API 18 起的专用编码可以直接进入既有证明。
+   [旧版夹具](../../../artifacts/decompile/main-model-tests/baseline-fixture.log) ·
+   [输入与回编事实](../../../artifacts/decompile/main-model-real-recompile/verification.json)
+2. **还会在哪里发生。** 构造器、该类的普通方法和带 `try/catch` 的方法
+   可以读取同模块绑定。夹具用同一读取覆盖三种用途，按四种目标 API
+   和 O0/O2 核对读取域、槽目标、守卫及成功和异常行为。宽槽复用同一
+   ISA 提升，本轮未独立验证旧 profile 的宽槽实包或跨线程执行。
+   [编译夹具](../../../tests/integration/sendable_legacy_locals.mjs)
+3. **什么可以复用。** 旧 profile 的 Sendable owner、普通编码与本地槽
+   同时成立时可沿用现有模块绑定证明。现代 profile、外部槽及普通
+   owner 中的 Sendable 编码有独立反例。普通和专用编码分别按原 profile
+   回编，槽目标与守卫也各自检查。
+   [归属反例](../../../tests/unit/source/sendable_module_reads_test.cc)
+4. **是否统一。** [共用归属检查](../../../src/source/module_reads.h) 读取
+   profile 能力，供普通输入、分相输入和输出校验共用。发布校验通过
+   既有模块别名目标核对本地性，旧 profile 下至多分配一份符号标记，
+   沿用既有别名与表达式遍历，没有新增图与求解。
+   [发布校验](../../../src/source/module_enclosure.cc) ·
+   [公开源码及既有记录对照](../../../artifacts/decompile/main-model-verified/verification.json)
+
 ## 同一保护区域内的循环跳转（2026-12-05）
 
 1. **是否共因。** `1248052/1248485` 的旧源码流图把保护区内的

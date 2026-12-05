@@ -1,4 +1,5 @@
 #include "function_input.h"
+#include "module_reads.h"
 
 #include <new>
 #include <stdexcept>
@@ -230,14 +231,13 @@ std::variant<FunctionInput, FunctionInputFailure> FunctionInput::BuildInput(
     for (const auto& instruction : input->instructions) {
       quota.Step();
       module_stores |= std::holds_alternative<analysis::ModuleStore>(instruction.operation);
-      // Local and external module loads alike: a sendable owner's loads are the
-      // sendable variants and a sendable load needs a sendable owner. This is
-      // the sendable-local proof the module enclosure relies on.
+      // The module enclosure rechecks the encoded domain and its owner.
+      // The frontend profile controls the local form inside a Sendable owner.
       if (const auto* load = std::get_if<analysis::ModuleLoad>(&instruction.operation);
           load && (load->domain == analysis::ModuleDomain::kSendable || (owner && owner->ModuleDomain()==analysis::ModuleDomain::kSendable))) {
         if (SendableOutput(identity.contract) != SendableOutputPolicy::kArkDirectiveV1)
           return FunctionInputFailure{analysis::SemanticFailure{analysis::SemanticError::kUnsupportedInstruction, instruction.pc}, method, instruction.pc};
-        if (!owner || owner->ModuleDomain() != load->domain)
+        if (!owner || !MatchesModuleReadOwner(identity.profile, owner->ModuleDomain(), load->space, load->domain))
           return FunctionInputFailure{FunctionInputError::kModuleOwner, method, instruction.pc};
       }
     }

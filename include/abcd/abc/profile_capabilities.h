@@ -32,15 +32,19 @@ struct ProfileCapabilities {
   bool pinned_runtime_semantics = false;
   // Literal arrays referenced from the file header (<= 12.0.6.0).
   bool literal_arrays_in_header = false;
+  // PandaGen::LoadLocalModuleVariable used the ordinary opcode inside
+  // Sendable code before API 18 (including API 12's 12.0.2.0 output).
+  bool legacy_sendable_local_reads = false;
 };
 
 constexpr ProfileCapabilities CapabilitiesOf(ProfileId profile) {
   switch (profile) {
     case ProfileId::kDynamic9:
     case ProfileId::kDynamic1102:
+      return {true, true, true};
     case ProfileId::kDynamic1202:
     case ProfileId::kDynamic1206:
-      return {true, true, true};
+      return {true, true, true, true};
     case ProfileId::kDynamic1301:
     case ProfileId::kDynamic2400:
       return {true, true, false};

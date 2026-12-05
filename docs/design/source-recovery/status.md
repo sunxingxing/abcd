@@ -17,6 +17,23 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `b58b037a` · 旧版本 Sendable 的模块读取（2026-12-05）
+
+- `1264548/Model.ets` 由拒绝转为完整，输出 1,048 字节。
+  方法 `1264727/SendableMessage` 在 PC 35 保留模块绑定读取，PC 39
+  保留对应的 Hole 守卫来源，PC 45 恢复 `new BaseSendableObject()`。
+  发布源码在 API 17 的 O0、O2 下回编通过，三组类字面量、字段类型掩码、
+  构造器写入顺序和模块读取槽与输入一致。原始 `GENERIC` 注解的名字仍不可恢复。
+  [实包导出](../../../artifacts/decompile/main-model-verified/verification.json) ·
+  [回编和源码位置](../../../artifacts/decompile/main-model-real-recompile/verification.json)
+- Release 和两项定向 CTest 通过。编译夹具覆盖 API 12、17、18、24 的
+  O0/O2，逐一回编发布源码，Node 对比构造器、普通成员和带 `try/catch`
+  成员的成功、抛错及捕获结果，共 24 组。`CeliaConverse.mjs`、
+  `TextAreaBuilder.mjs`、`DbCache.ets` 各五份制品以 `--workers 8`
+  与 `6d2cbc418` 逐字节一致。未运行 Ark 设备上的共享堆行为。
+  [定向验证](../../../artifacts/decompile/main-model-tests/targeted-ctest.log) ·
+  [通用性审计](shape-restrictions-audit.md#旧版本-sendable-的模块读取2026-12-05)
+
 ## 仓内动态 ABC `b58b037a` · 同一保护区域内的循环跳转（2026-12-05）
 
 - `1248052/DbCache.ets` 由拒绝转为完整，输出 7,524 字节。

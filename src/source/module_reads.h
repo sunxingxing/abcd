@@ -3,9 +3,19 @@
 
 #include "abcd/analysis/value_ir.h"
 #include "abcd/abc/module_info.h"
+#include "abcd/abc/profile_capabilities.h"
 #include "abcd/source/source_contract.h"
 
 namespace abcd::source {
+// Keep the encoded load domain. On the older frontend the ordinary local
+// instruction was the source spelling in a Sendable module owner. Its
+// interpreter path resolves the current Sendable wrapper's original module.
+constexpr bool MatchesModuleReadOwner(abc::ProfileId profile, analysis::ModuleDomain owner,
+    analysis::ModuleSpace space, analysis::ModuleDomain read) {
+  return owner == read || (owner == analysis::ModuleDomain::kSendable &&
+      read == analysis::ModuleDomain::kOrdinary && space == analysis::ModuleSpace::kLocal &&
+      abc::CapabilitiesOf(profile).legacy_sendable_local_reads);
+}
 struct ImportedModuleBinding {
   abc::ModuleRequestId request;
   abc::EntityOffset specifier;
