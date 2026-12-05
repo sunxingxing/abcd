@@ -2319,6 +2319,22 @@ std::pair<std::uint64_t,std::size_t> RawProjectionClosure(bool changed,RawClosur
   }
   if(edit==RawClosureEdit::kNone&&copies==1) {
     Check(model.flow.original_exceptions.size()==(resource?2:1)&&model.flow.original_exceptions[0]);
+    if (!changed && !reverse && !resource) {
+      // An unfinished child makes closure observations incomplete. The
+      // catch still uses its own lexical unit and dispatch port.
+      TreeCheckBudget budget({});
+      auto cells = AnalyzeSourceCells(t, budget);
+      cells.captures_complete = false;
+      cells.access[2] = CellVisibility::kUnmodeled;
+      auto incomplete = projection;
+      incomplete.cells = &cells;
+      incomplete.evaluations = model.expressions.evaluations;
+      incomplete.normal_stores = model.expressions.normal_stores;
+      const auto flow = std::get<RecoveryFlow>(BuildRecoveryFlow(t, incomplete, {}));
+      Check(!flow.unit_captures_complete);
+      Check(FindOriginalPhase(flow, {2}, analysis::ExceptionPhase::kCatch).has_value());
+      Check(flow.original_exceptions[0].has_value());
+    }
     auto gap=f.original;gap.operations[1].statement_kind.reset();
     const RecoveryExpressionInput incomplete{f.plan,f.equations,f.order,&gap};
     const auto unknown=std::get<RecoveryProjection>(PrepareRecoveryProjection(t,projection,incomplete));

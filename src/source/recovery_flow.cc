@@ -787,7 +787,12 @@ class FlowBuilder {
       RequireTree(caught.body.value<tree_.statements.size()&&definition.catch_entry.has_value(),Error::kOwnership);
       const auto* body=std::get_if<BlockStmt>(&tree_.statements[caught.body.value].statement);
       RequireTree(body!=nullptr,Error::kOwnership);
-      queries.push_back({body->scope,definition.binding,definition.catch_entry});definitions.push_back(i);
+      // Build(BlockStmt) enters this catch's scope before initializing its
+      // parameter. The handler entry is its dispatch port, not a separate
+      // lexical allocation. Compare against the scope's resets so an
+      // unchanged lifetime can be proved without a complete capture census.
+      queries.push_back({body->scope, definition.binding, {}});
+      definitions.push_back(i);
     }
     auto analyzed=AnalyzeFlowUnits(result,queries,budget_.Remaining());
     if(const auto* error=std::get_if<Error>(&analyzed))throw *error;

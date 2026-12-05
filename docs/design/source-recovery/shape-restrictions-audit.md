@@ -1,5 +1,32 @@
 # 按用户要求进行的恢复条件审计
 
+## 迭代器关闭后的 catch 绑定（2026-12-05）
+
+1. **共因。** `ThemeResourceController.mjs/1957623` 和类尚未准备的 O0/O2
+   夹具都在解析关闭后的原异常目的地时发现 Catch 映射缺失。前一阶段有
+   原 Catch 与语法绑定的对应，动态单元检查因捕获普查未完成将其撤销。
+   去除关闭协议的源码投影单测也核对了同一阶段交接，覆盖普通 throw。
+   [旧版跟踪](../../../artifacts/decompile/main-theme-resource-controller-reset-trace/record.log)
+2. **近邻。** 类可位于 try 之前或 catch 中，原异常可来自迭代器方法或
+   循环体，返回的关闭异常也可进入同一处理器。保留到方法退出后的类成员
+   捕获可继续区分多次 catch，各次绑定共享的变异能被检测到。更复杂的
+   累计写入加类声明夹具已保留 Catch 映射，仍有待定位的树校验拒绝。
+   [编译变体](../../../artifacts/decompile/main-theme-resource-catch-variants) ·
+   [后续拒绝证据](../../../artifacts/decompile/main-theme-resource-catch-candidate-trace)
+3. **适用条件。** 语法 catch 的参数和块必须与原处理器一一对应。进入
+   处理器时先进入块的作用域，再初始化参数。共同生命周期检查在同一
+   作用域和分配事件时直接确认重置等价。绑定已移动、分配点改变或异常
+   先到 `finally` 时，沿用动态单元与派发检查。验证未覆盖含更复杂
+   作用域改写的多级嵌套捕获。
+   [投影单测](../../../tests/unit/source/recovery_projection_test.cc) ·
+   [行为对照](../../../tests/integration/for_of_mixed_catch_saves.mjs)
+4. **所有者。** `ProjectOriginalCatchUnits` 把原捕获块交给
+   `AnalyzeFlowUnits`，后者使用已有作用域生命周期与分配事实。
+   原完成端口校验借用该 Catch 对应，继续核对异常身份和原派发边。
+   没有新增图、复制或求解，未更改寿命的 catch 避免了额外支配和
+   强连通分量查询。
+   [原始产物对照](../../../artifacts/decompile/main-theme-resource-controller-release/verification.json)
+
 ## 外层实参中的可选调用（2026-12-05）
 
 1. **共因。** `ThemeCardGallery.mjs/1900121` 和 O0/O2 夹具均在外层

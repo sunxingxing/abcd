@@ -17,6 +17,32 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `92c21481` · 迭代器关闭后的 catch 绑定（2026-12-05）
+
+- `1957153/ThemeResourceController.mjs` 已完整输出 5,150 字节。方法
+  `1957623` 的迭代器关闭后把异常送到原 PC 471 的处理器。树已保留该
+  处理器，但旧的动态绑定核对把处理器入口当作独立的分配点。此时类成员
+  尚未完成准备，捕获普查缺项，核对撤销了原 Catch 映射并报
+  `TreeObligation::kForOfRecovery`。现沿用已匹配的 catch 块作用域，
+  将作用域进入与离开作为该绑定的生命周期，原入口仍供异常派发。
+  [旧版拒绝](../../../artifacts/decompile/main-theme-resource-controller-recovery-trace/record/manifest.json) ·
+  [绑定与入口证据](../../../artifacts/decompile/main-theme-resource-controller-reset-trace/record.log) ·
+  [完整输出](../../../artifacts/decompile/main-theme-resource-controller-release/record/manifest.json)
+- 定向验证通过 3 项。新增 O0/O2 夹具对比了 480 组行为，覆盖异常
+  身份、获取和推进失败、关闭 getter 与调用抛错、返回途中关闭和同一
+  catch 多次进入时各自的捕获。把两次捕获改成共享同一绑定的变异被检测到。
+  `for_of_user_try_source_test` 的 `finally` 拒绝断言在旧版和候选
+  均失败，实际均能输出源码。上一条实包和三个近邻导出共 42 份制品逐
+  字节一致。
+  [定向测试](../../../artifacts/decompile/main-theme-resource-controller-release/ctest.log) ·
+  [新夹具基线](../../../artifacts/decompile/main-theme-resource-controller-release/baseline-fixture.log) ·
+  [既有失败基线](../../../artifacts/decompile/main-theme-resource-finally-baseline/test.log) ·
+  [验证摘要](../../../artifacts/decompile/main-theme-resource-controller-release/verification.json)
+- 原 PC 266 映射到第 105 行的迭代入口，循环体调用和 catch
+  中的成员调用保留各自的指令位置。原文通过 `node --check`，SDK O0/O2
+  在字符串导出名处拒绝，调整导出拼写的验证副本可回编。
+  [源码位置](../../../artifacts/decompile/main-theme-resource-controller-release/positions.json)
+
 ## 仓内动态 ABC `92c21481` · 外层实参中的可选调用（2026-12-05）
 
 - `1899510/ThemeCardGallery.mjs` 已完整输出 171,624 字节。方法

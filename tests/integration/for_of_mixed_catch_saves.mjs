@@ -66,7 +66,123 @@ function observe(run, nested, failure, closeFailure) {
     committed: saved === committed, carried};
 }
 
+const escapingCatch = `
+  catch (error) {
+    class Local { item() { return error; } }
+    recover(error, Local);
+  }
+`;
+const repeatedCatch = `for (const item of make()) {
+  try { visit(item); } ${escapingCatch}
+}`;
+const catchLifetimes = {
+  'captured-catch': `try { for (const item of make()) visit(item); } ${escapingCatch}`,
+  'return-through-close': `
+    class Local { item() { return 1; } }
+    try { for (const item of make(Local)) { if (visit(item)) return 1; } }
+    catch (error) { recover(error, Local); }
+  `,
+  'repeated-catch': repeatedCatch,
+};
+
+function observeCatchLifetime(run, fault, closing, returning) {
+  const events = [], saved = [];
+  const failures = Object.fromEntries(['make', 'acquire', 'next', 'first', 'second', 'recover', 'close']
+    .map(name => [name, new Error(name)]));
+  const identify = value => {
+    if (!(value instanceof Error)) return value;
+    return Object.keys(failures).find(name => failures[name] === value) ?? value.name;
+  };
+  const make = Local => {
+    events.push(['make', Local ? new Local().item() : undefined]);
+    if (fault === 'make') throw failures.make;
+    const iterable = {[Symbol.iterator]() {
+      assert.equal(this, iterable);
+      events.push('acquire');
+      if (fault === 'acquire') throw failures.acquire;
+      let at = 0;
+      const iterator = {
+        next() {
+          assert.equal(this, iterator);
+          events.push(['next', at]);
+          if (fault === 'next') throw failures.next;
+          return at < 2 ? {value: at++, done: false} : {done: true};
+        },
+        get return() {
+          events.push('read return');
+          if (closing === 'getter') throw failures.close;
+          if (closing === 'missing') return undefined;
+          return function () {
+            assert.equal(this, iterator);
+            events.push('close');
+            if (closing === 'call') throw failures.close;
+            return closing === 'primitive' ? 1 : {};
+          };
+        },
+      };
+      return iterator;
+    }};
+    return iterable;
+  };
+  const visit = item => {
+    events.push(['visit', item]);
+    if (fault === 'both' || fault === 'recover' || fault === (item ? 'second' : 'first'))
+      throw failures[item ? 'second' : 'first'];
+    return returning;
+  };
+  const recover = (error, Local) => {
+    events.push(['recover', identify(error)]);
+    saved.push(new Local());
+    if (fault === 'recover') throw failures.recover;
+  };
+  let completion;
+  try { completion = ['return', run(make, visit, recover)]; }
+  catch (error) {
+    if (error instanceof assert.AssertionError) throw error;
+    completion = ['throw', identify(error)];
+  }
+  return {events, completion, captured: saved.map(value => identify(value.item()))};
+}
+
+async function compareCatchLifetimes() {
+  const wrap = body => `export function run(make, visit, recover) { ${body} }`;
+  const load = source => import('data:text/javascript,' + encodeURIComponent(source));
+  let comparisons = 0;
+  for (const [name, body] of Object.entries(catchLifetimes)) {
+    const source = wrap(body);
+    const input = join(work, name + '.mjs');
+    writeFileSync(input, source);
+    const {run: original} = await load(source);
+    for (const level of [0, 2]) {
+      const output = join(work, `${name}-O${level}`);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${name} O${level}: ${JSON.stringify(record?.source_failure)}`);
+      const {run} = await import(pathToFileURL(join(output, record.source)));
+      for (const fault of ['none', 'make', 'acquire', 'next', 'first', 'second', 'both', 'recover'])
+        for (const closing of ['normal', 'missing', 'getter', 'call', 'primitive'])
+          for (const returning of [false, true]) {
+            assert.deepEqual(observeCatchLifetime(run, fault, closing, returning),
+              observeCatchLifetime(original, fault, closing, returning), `${name} O${level} ${fault}/${closing}/${returning}`);
+            ++comparisons;
+          }
+    }
+  }
+  const {run: original} = await load(wrap(repeatedCatch));
+  const merged = 'let shared; ' + repeatedCatch.replace('class Local', 'shared = error; class Local')
+    .replace('return error;', 'return shared;');
+  const {run: mutated} = await load(wrap(merged));
+  const observe = run => observeCatchLifetime(run, 'both', 'normal', false);
+  assert.notDeepEqual(observe(mutated), observe(original));
+  console.log(JSON.stringify({catchLifetimeComparisons: comparisons, detectedMutations: 1}));
+}
+
 try {
+  await compareCatchLifetimes();
   for (const {name, value, nested} of forms) {
     const body = `for (const value of ${nested ? 'group' : 'items'}) {
       carried = visit(carried, value);
