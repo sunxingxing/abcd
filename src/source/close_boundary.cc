@@ -240,7 +240,9 @@ class Boundary {
     };
     for(std::uint32_t t=0;t<plan_.layout.regions.size();++t) {
       arena_.Step();const auto& region=plan_.layout.regions[t];
-      if(!overlaps(region.body) && !overlaps(region.handler))continue;
+      // The exception plan proves that inactive rows receive no dispatch.
+      // Their raw ranges may overlap close code, but they own no live handler.
+      if (region.inactive || (!overlaps(region.body) && !overlaps(region.handler))) continue;
       bool role=false;std::optional<IteratorRegionRole> selected;
       const bool associated_here=associated[t]==Association::kCurrentClose;
       if(associated_here)for(const auto& candidate:scan_.regions) {
