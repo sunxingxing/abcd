@@ -86,6 +86,17 @@ struct DerivedClose {
   // selected operand; a later close may observe the merged SSA value.
   std::optional<analysis::SsaValueId> return_merge;
 };
+struct ClosedGateSelection {
+  analysis::CompletionEdge dispatch;
+  analysis::SsaValueId selector;
+  analysis::ExceptionNodeId catcher;
+  auto operator<=>(const ClosedGateSelection&) const = default;
+};
+struct ClosedGateArrival {
+  analysis::SsaValueId selector;
+  analysis::CompletionEdge edge;
+  auto operator<=>(const ClosedGateArrival&) const = default;
+};
 struct CloseEntries {
   std::vector<DerivedClose> closes;
   // Indexed by IteratorProtocolId. Iteration events exist independently of
@@ -97,6 +108,11 @@ struct CloseEntries {
   std::size_t peak_bytes = 0;
   std::uint64_t work = 0;
   std::vector<MixedIteratorAdvance> mixed_advances;
+  // A rethrow may carry a guard operand merged by an earlier Catch. Record
+  // the dispatch's selector and its true incoming arms separately. Only a
+  // verified transparent forwarding route can compose them.
+  std::vector<ClosedGateSelection> closed_gate_selections;
+  std::vector<ClosedGateArrival> closed_gate_arrivals;
 };
 // Standalone original-input analysis. There are NO caller-supplied
 // arrivals or completions. Revalidates the candidate scan and immutable import,

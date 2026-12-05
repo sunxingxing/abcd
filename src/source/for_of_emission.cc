@@ -283,6 +283,7 @@ std::size_t IndexQualifiedCloseStages(const ValueProgram& graph,
   // An unplaced occurrence prevents omission of that physical edge's copies.
   for (auto at = ports.order.rbegin(); at != ports.order.rend(); ++at) {
     quota.Step(); const auto id = *at;
+    if (id >= ports.ordinary_qualified_count) continue;
     const auto& state = ports.qualified[id];
     if (!hidden(state.position)) continue;
     pending.clear();

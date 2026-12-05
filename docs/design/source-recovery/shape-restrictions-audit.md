@@ -1,5 +1,34 @@
 # 按用户要求进行的恢复条件审计
 
+## 转抛时的迭代器关闭状态（2026-12-06）
+
+1. **是否共因。** 同一个物理转抛的关闭位在较早的 catch 合流。旧
+   端口只选择转抛到关闭处理器这一条边上的操作数。真实方法在 PC 4583
+   的输入能证明已关闭，同一较早处理器也有多条输入取 false。旧源码
+   验证按整个处理器共享的目的地强制再次关闭。
+   [原始 SSA](../../../artifacts/decompile/main-journal-activity-closed-guard-trace/trace.log) ·
+   [旧源码异常目的地](../../../artifacts/decompile/main-journal-activity-terminal-exits/trace.log)
+2. **还会在哪里发生。** 提前返回与退出、普通异常和关闭后的清理可以
+   共同进入转抛。O0/O2 夹具核对有两条转抛输出的同一异常分组。临时近邻
+   还覆盖拷贝、双层转抛和嵌套迭代器的端口发现。含用户调用的处理器
+   保留原语义，条件之间相互依赖的多个关闭位以及树覆盖仍需单独证明。
+   [固定夹具](../../../tests/fixtures/isa/completion_ports/relay_closed_gate.js) ·
+   [近邻端口证据](../../../artifacts/decompile/main-journal-activity-relay-gate-variants)
+3. **什么可以复用。** 关闭守卫必须使用可核对到较早 catch 的 SSA 合流值，
+   且来边被证明为 true。原异常负载、处理器归属和所有转抛目的地须独立一致。
+   候选在多出口夹具的端口阶段通过，伪造较早的处理器或把其他来边标为
+   已关闭均被独立复验拒绝。实际记录仍有跨到 `GlobalEnv` 的绑定缺口。
+   [端口复验](../../../tests/unit/source/completion_ports_test.cc) ·
+   [剩余缺口](../../../artifacts/decompile/main-journal-activity-relay-frame-final/record/manifest.json)
+4. **是否统一。** 关闭入口分析借用原 SSA 的操作数和已有布尔真值证明，
+   每个被查询的合流值只枚举一次来边。端口继续共用同一套关闭状态和
+   后续状态，条件状态只在存在透明处理器时创建。已有投影与边索引均被
+   继续使用。源码验证检查原始异常边及最终动作的实际目的地，复制覆盖
+   保持由普通关闭根证明。
+   [关闭入口](../../../src/source/close_entries.cc) ·
+   [端口](../../../src/source/completion_ports.cc) ·
+   [转抛核对](../../../src/source/protocol_forwarding_recovery.cc)
+
 ## catch 的代表词法环境（2026-12-06）
 
 1. **是否共因。** 一个 catch 可接到不同词法深度的真实异常边。

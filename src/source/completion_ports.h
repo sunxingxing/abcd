@@ -147,6 +147,11 @@ struct OriginalCloseOutcome {
   analysis::OpId read, call;
   analysis::CloseOutcomeRelation relation;
 };
+struct CompletionRelayGate {
+  ClosedGateSelection guard;
+  std::uint32_t root;
+  bool operator==(const CompletionRelayGate&) const = default;
+};
 // Local outcome proofs and original edge identity establish transitions.
 // This certificate grants no source placement. Control planning owns the
 // single initiating native action and its enclosing iterator route.
@@ -172,8 +177,16 @@ struct CompletionPorts {
   std::vector<CompletionGate> gates;
   std::vector<CompletionClosedNode> closed;
   std::vector<CompletionQualifiedPort> qualified;
+  // Relay premises qualify destinations only. States reached from ordinary
+  // completion roots still own the close-copy coverage claims.
+  std::size_t ordinary_qualified_count = 0;
   std::vector<CompletionQualifiedTransition> transitions;
   std::vector<std::optional<std::uint32_t>> roots;
+  // Alternative roots for a closed state selected by an earlier Catch.
+  // Source recovery must independently match the original forwarding route
+  // and select an incoming arm covered by this guard.
+  std::vector<CompletionRelayGate> relay_gates;
+  std::vector<ClosedGateArrival> closed_gate_arrivals;
   // Presence by TryId. An enclosing handler can serve several protocols;
   // each close retains its protocol and original entry independently.
   std::vector<std::uint8_t> enclosing_handlers;

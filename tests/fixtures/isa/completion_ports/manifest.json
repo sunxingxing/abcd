@@ -668,6 +668,52 @@
     "domain": "abcd::source::CompletionError",
     "value": 3
    }
+  },
+  {
+   "source": "tests/fixtures/isa/completion_ports/relay_closed_gate.js",
+   "path": "tests/fixtures/isa/completion_ports/relay_closed_gate-O0.abc",
+   "source_sha256": "2bad0f0394d275b0985889079971115f145777417a57bb2dc3d6d7520dd85ae4",
+   "sha256": "16638d671d71c07fb62986a5d3df88d672923e1b20225a1d7cf786e4dd82a656",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--target-api-version=18",
+    "--record-name=completion_ports_relay_closed_gate",
+    "--source-file=relay_closed_gate.js",
+    "--output=tests/fixtures/isa/completion_ports/relay_closed_gate-O0.abc",
+    "--opt-level=0",
+    "tests/fixtures/isa/completion_ports/relay_closed_gate.js"
+   ],
+   "profile": 6,
+   "refusal": {
+    "domain": "abcd::source::TreeCensusError",
+    "value": 1
+   }
+  },
+  {
+   "source": "tests/fixtures/isa/completion_ports/relay_closed_gate.js",
+   "path": "tests/fixtures/isa/completion_ports/relay_closed_gate-O2.abc",
+   "source_sha256": "2bad0f0394d275b0985889079971115f145777417a57bb2dc3d6d7520dd85ae4",
+   "sha256": "65d921280ca72bb9637111dcd54967dbc71f2efe3f8ff3cd3a4e7077d5f2435c",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--target-api-version=18",
+    "--record-name=completion_ports_relay_closed_gate",
+    "--source-file=relay_closed_gate.js",
+    "--output=tests/fixtures/isa/completion_ports/relay_closed_gate-O2.abc",
+    "--opt-level=2",
+    "tests/fixtures/isa/completion_ports/relay_closed_gate.js"
+   ],
+   "profile": 6,
+   "refusal": {
+    "domain": "abcd::source::TreeCensusError",
+    "value": 1
+   }
   }
  ],
  "note": "Synchronous nested completion ports; async bodies retain synchronous iteration."

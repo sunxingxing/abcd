@@ -67,7 +67,7 @@ class RelayGraph {
  public:
   RelayGraph(const ValueProgram& graph, const PhasedValueInput& input,
       const ExceptionPlan& plan, const CloseCompletionSummary& summary,
-      const CompletionPorts& out, Quota& quota)
+      const CompletionPorts& out, bool has_relay_guards, Quota& quota)
       : graph_(graph), flow_(input.flow), out_(out), q_(quota) {
     std::vector<std::uint8_t> excluded, close;
     q_.Size(excluded, plan.regions.size());
@@ -84,7 +84,7 @@ class RelayGraph {
       const auto node = graph.phases[binding->block.value].input;
       if (!close[node.value]) catches_[node.value] = binding->block;
     }
-    bool has_candidates = false;
+    bool has_candidates = has_relay_guards;
     for (const auto& exit : out.exits) { q_.Step(); has_candidates |= Catch(exit).has_value(); }
     if (!has_candidates) return;
 
@@ -165,6 +165,9 @@ class RelayGraph {
   bool OnlyContinuation(std::uint32_t entry) const {
     return !relayed_.empty() && relayed_[entry] && !independent_[entry];
   }
+  bool Forwards(ExceptionNodeId catcher) const {
+    return catches_[catcher.value].has_value();
+  }
   const std::optional<CompletionPosition>& Next(const WorkEdge& edge) const {
     return next_[&edge - graph_.edges.data()];
   }
@@ -199,7 +202,8 @@ bool ClosedReturn(const CompletionPortEntry& entry) {
       entry.original.pending.kind == PendingCompletionKind::kReturn &&
       std::holds_alternative<CompletionCaller>(entry.original.pending.target);
 }
-void Qualify(CompletionPorts& out, std::size_t protocols, RelayGraph& relay, Quota& q) {
+void Qualify(CompletionPorts& out, std::size_t protocols, RelayGraph& relay,
+    std::span<const ClosedGateSelection> gates, std::span<const ClosedGateArrival> arrivals, Quota& q) {
   using Pair=std::pair<std::uint32_t,std::uint32_t>;
   using Item=std::pair<const Pair,std::uint32_t>;
   std::map<Pair,std::uint32_t,PortPairLess,PortAllocator<Item>> additions{PortPairLess{&q},PortAllocator<Item>{q}};
@@ -262,60 +266,102 @@ void Qualify(CompletionPorts& out, std::size_t protocols, RelayGraph& relay, Quo
       out.roots[e] = state(CompletionEntryIndex{e}, add(0, entry.protocol.value));
     }
   }
-  for(std::size_t at=0;at<out.qualified.size();++at) {
-    q.Step();const auto route=out.qualified[at];
-    const auto append = [&](CompletionQualifiedTransition transition) {
-      Need(out.transitions.size()<UINT32_MAX,Error::kResourceLimit);
-      q.Push(out.transitions, transition); ++out.qualified[at].count;
-    };
-    out.qualified[at].first=static_cast<std::uint32_t>(out.transitions.size());
-    if (const auto* block = std::get_if<WorkBlockId>(&route.position)) {
-      const auto edges = relay.Edges(*block);
-      const auto node = relay.Node(*block);
-      if (edges.empty()) append({CompletionCallerExit{node}, {}});
-      for (const auto& edge : edges) {
-        q.Step(); std::optional<std::uint32_t> next;
-        if (const auto position = relay.Next(edge)) next = state(*position, route.closed);
-        append({CompletionEdge{node, edge.successor}, next});
+  const auto expand = [&](std::size_t first) {
+    for(std::size_t at=first;at<out.qualified.size();++at) {
+      q.Step();const auto route=out.qualified[at];
+      const auto append = [&](CompletionQualifiedTransition transition) {
+        Need(out.transitions.size()<UINT32_MAX,Error::kResourceLimit);
+        q.Push(out.transitions, transition); ++out.qualified[at].count;
+      };
+      out.qualified[at].first=static_cast<std::uint32_t>(out.transitions.size());
+      if (const auto* block = std::get_if<WorkBlockId>(&route.position)) {
+        const auto edges = relay.Edges(*block);
+        const auto node = relay.Node(*block);
+        if (edges.empty()) append({CompletionCallerExit{node}, {}});
+        for (const auto& edge : edges) {
+          q.Step(); std::optional<std::uint32_t> next;
+          if (const auto position = relay.Next(edge)) next = state(*position, route.closed);
+          append({CompletionEdge{node, edge.successor}, next});
+        }
+        continue;
       }
-      continue;
-    }
-    const auto index = std::get<CompletionEntryIndex>(route.position).value;
-    const auto& entry=out.entries[index];
-    const auto closed=route.executes?add(route.closed,entry.protocol.value):route.closed;
-    const bool closed_return = !route.executes && ClosedReturn(entry);
-    Need(route.executes || closed_return || entry.original.pending.kind == PendingCompletionKind::kThrow,
-        Error::kActivation);
-    for(auto p=out.first_exit[index];p<out.first_exit[index+1];++p) {
-      q.Step();const auto& exit=out.exits[p];const auto& outcome=exit.original.outcome;
-      const bool bypass=outcome.BypassesGuard();
-      Need(bypass || (outcome.kind!=CloseOutcomeKind::kUnproved && outcome.kind!=CloseOutcomeKind::kGuardBypass),
+      const auto index = std::get<CompletionEntryIndex>(route.position).value;
+      const auto& entry=out.entries[index];
+      const auto closed=route.executes?add(route.closed,entry.protocol.value):route.closed;
+      const bool closed_return = !route.executes && ClosedReturn(entry);
+      Need(route.executes || closed_return || entry.original.pending.kind == PendingCompletionKind::kThrow,
           Error::kActivation);
-      if(bypass==route.executes)continue;
-      if(bypass)Need(exit.original.pending==entry.original.pending,Error::kActivation);
-      if (closed_return)
-        Need(!exit.next_entry && std::holds_alternative<CompletionCaller>(exit.original.pending.target),
+      for(auto p=out.first_exit[index];p<out.first_exit[index+1];++p) {
+        q.Step();const auto& exit=out.exits[p];const auto& outcome=exit.original.outcome;
+        const bool bypass=outcome.BypassesGuard();
+        Need(bypass || (outcome.kind!=CloseOutcomeKind::kUnproved && outcome.kind!=CloseOutcomeKind::kGuardBypass),
             Error::kActivation);
-      std::optional<std::uint32_t> next;
-      if(exit.next_entry)next=state(CompletionEntryIndex{*exit.next_entry},closed);
-      else if (const auto block = relay.Catch(exit)) next = state(*block, closed);
-      append({CompletionExitIndex{p}, next});
+        if(bypass==route.executes)continue;
+        if(bypass)Need(exit.original.pending==entry.original.pending,Error::kActivation);
+        if (closed_return)
+          Need(!exit.next_entry && std::holds_alternative<CompletionCaller>(exit.original.pending.target),
+              Error::kActivation);
+        std::optional<std::uint32_t> next;
+        if(exit.next_entry)next=state(CompletionEntryIndex{*exit.next_entry},closed);
+        else if (const auto block = relay.Catch(exit)) next = state(*block, closed);
+        append({CompletionExitIndex{p}, next});
+      }
+      Need(out.qualified[at].count!=0,Error::kCoverage);
     }
-    Need(out.qualified[at].count!=0,Error::kCoverage);
+  };
+  expand(0);
+  out.ordinary_qualified_count = out.qualified.size();
+  for (const auto& gate : gates) {
+    if (!relay.Forwards(gate.catcher)) continue;
+    const auto arrival = std::lower_bound(arrivals.begin(), arrivals.end(), gate.selector,
+        [&](const auto& arm, auto selector) { q.Step(); return arm.selector < selector; });
+    if (arrival == arrivals.end() || arrival->selector != gate.selector) continue;
+    const auto entry = std::lower_bound(out.entries.begin(), out.entries.end(), gate.dispatch,
+        [&](const auto& row, auto edge) { q.Step(); return row.original.edge < edge; });
+    Need(entry != out.entries.end() && entry->original.edge == gate.dispatch && entry->catcher &&
+        entry->original.pending.kind == PendingCompletionKind::kThrow, Error::kEntry);
+    if (entry->disposition != CompletionPortDisposition::kAction &&
+        entry->disposition != CompletionPortDisposition::kContinuation) continue;
+    const auto index = static_cast<std::uint32_t>(entry - out.entries.begin());
+    const auto root = state(CompletionEntryIndex{index}, add(0, entry->protocol.value));
+    q.Push(out.relay_gates, CompletionRelayGate{gate, root});
+  }
+  expand(out.ordinary_qualified_count);
+  if (!out.relay_gates.empty()) {
+    q.Reserve(out.closed_gate_arrivals, arrivals.size());
+    out.closed_gate_arrivals.assign(arrivals.begin(), arrivals.end());
+    q.Step(arrivals.size());
   }
   std::vector<std::uint32_t> incoming;
   q.Size(incoming, out.qualified.size());
-  for (const auto& transition : out.transitions) {
-    q.Step(); if (transition.next) ++incoming[*transition.next];
-  }
   q.Reserve(out.order, out.qualified.size());
-  for (std::uint32_t i = 0; i < incoming.size(); ++i) { q.Step(); if (!incoming[i]) out.order.push_back(i); }
-  for (std::size_t i = 0; i < out.order.size(); ++i) {
-    q.Step(); const auto& route = out.qualified[out.order[i]];
-    for (auto a = route.first; a < route.first + route.count; ++a) {
-      q.Step(); if (const auto next = out.transitions[a].next; next && !--incoming[*next]) out.order.push_back(*next);
+  const auto order = [&](std::uint32_t first, std::uint32_t end) {
+    for (auto id = first; id < end; ++id) {
+      q.Step(); const auto& route = out.qualified[id];
+      for (auto a = route.first; a < route.first + route.count; ++a) {
+        q.Step();
+        if (const auto next = out.transitions[a].next; next && *next >= first && *next < end) ++incoming[*next];
+      }
     }
-  }
+    const auto offset = out.order.size();
+    for (auto id = first; id < end; ++id) {
+      q.Step(); if (!incoming[id]) out.order.push_back(id);
+    }
+    for (auto i = offset; i < out.order.size(); ++i) {
+      q.Step(); const auto& route = out.qualified[out.order[i]];
+      for (auto a = route.first; a < route.first + route.count; ++a) {
+        q.Step();
+        if (const auto next = out.transitions[a].next; next && *next >= first && *next < end && !--incoming[*next])
+          out.order.push_back(*next);
+      }
+    }
+  };
+  // A relay-only state can share an ordinary suffix. Order that suffix as
+  // before so its independent copy proof visits the same ordinary routes.
+  const auto split = static_cast<std::uint32_t>(out.ordinary_qualified_count);
+  const auto end = static_cast<std::uint32_t>(out.qualified.size());
+  if (split != end) order(split, end);
+  order(0, split);
   Need(out.order.size() == out.qualified.size(), Error::kOrder);
 }
 template<class T>std::optional<Error> LimitCause(const T& failure) {
@@ -582,7 +628,7 @@ CompletionPorts Project(const abc::MethodBody& body, abc::ProfileId profile,
       out.exits.push_back(port);
     }
   }
-  RelayGraph relay(graph, input, plan, summary, out, q);
+  RelayGraph relay(graph, input, plan, summary, out, !closes.closed_gate_arrivals.empty(), q);
   std::vector<std::uint32_t> incoming;
   q.Size(incoming,out.entries.size());
   for(const auto& p:out.exits)if(p.next_entry){q.Step();++incoming[*p.next_entry];}
@@ -639,7 +685,7 @@ CompletionPorts Project(const abc::MethodBody& body, abc::ProfileId profile,
     Need(slot!=nullptr,Error::kActivation);
     out.gates.push_back({close.protocol,close.read,close.predicate,close.state_write,*definition,*slot});
   }
-  Qualify(out, scan.candidates.size(), relay, q);
+  Qualify(out, scan.candidates.size(), relay, closes.closed_gate_selections, closes.closed_gate_arrivals, q);
   // One sparse def-use closure for all payloads. A phi input keeps its real
   // predecessor; no canonical value is equated across dynamic loop executions.
   std::vector<std::uint8_t> seen;
@@ -715,7 +761,8 @@ CompletionPorts Project(const abc::MethodBody& body, abc::ProfileId profile,
   }
   const auto bytes = [](const auto& v) { return v.capacity() * sizeof(typename std::decay_t<decltype(v)>::value_type); };
   out.allocated_bytes = bytes(out.protection) + bytes(out.contexts) + bytes(out.entries) +
-      bytes(out.range_members) + bytes(out.exits) + bytes(out.resumes) + bytes(out.enclosing_handlers) + bytes(out.members) + bytes(out.definitions) + bytes(out.payloads) + bytes(out.first_exit) + bytes(out.order) + bytes(out.gates) + bytes(out.closed) + bytes(out.qualified) + bytes(out.transitions) + bytes(out.roots);
+      bytes(out.range_members) + bytes(out.exits) + bytes(out.resumes) + bytes(out.enclosing_handlers) + bytes(out.members) + bytes(out.definitions) + bytes(out.payloads) + bytes(out.first_exit) + bytes(out.order) + bytes(out.gates) + bytes(out.closed) + bytes(out.qualified) + bytes(out.transitions) + bytes(out.roots) +
+      bytes(out.relay_gates) + bytes(out.closed_gate_arrivals);
   out.work = q.Work();
   performance.Measure({}, out.allocated_bytes, out.work);
   return out;
@@ -746,7 +793,8 @@ std::variant<std::uint64_t, CompletionPortFailure> VerifyProjection(const Comple
     const CompletionPorts& expected, SemanticBudget budget) {
   const auto fail = [](Error e) { return CompletionPortFailure{e}; };
   const auto cost = supplied.protection.size() + supplied.contexts.size() + supplied.enclosing_handlers.size() +
-      supplied.range_members.size()+supplied.entries.size() + supplied.exits.size() + supplied.resumes.size() + supplied.members.size() + supplied.definitions.size() + supplied.payloads.size()+supplied.first_exit.size()+supplied.order.size()+supplied.gates.size()+supplied.closed.size()+supplied.qualified.size()+supplied.transitions.size()+supplied.roots.size();
+      supplied.range_members.size()+supplied.entries.size() + supplied.exits.size() + supplied.resumes.size() + supplied.members.size() + supplied.definitions.size() + supplied.payloads.size()+supplied.first_exit.size()+supplied.order.size()+supplied.gates.size()+supplied.closed.size()+supplied.qualified.size()+supplied.transitions.size()+supplied.roots.size() +
+      supplied.relay_gates.size() + supplied.closed_gate_arrivals.size();
   if (cost > budget.work - expected.work) return fail(Error::kWorkLimit);
   if (supplied.method != expected.method || supplied.revision != expected.revision ||
       supplied.cfg_revision != expected.cfg_revision || supplied.activation!=expected.activation) return fail(Error::kInput);
@@ -756,7 +804,10 @@ std::variant<std::uint64_t, CompletionPortFailure> VerifyProjection(const Comple
   if (supplied.exits != expected.exits) return fail(Error::kPayload);
   if (supplied.definitions != expected.definitions || supplied.payloads != expected.payloads) return fail(Error::kPayload);
   if(supplied.gates!=expected.gates)return fail(Error::kActivation);
+  if (supplied.relay_gates != expected.relay_gates ||
+      supplied.closed_gate_arrivals != expected.closed_gate_arrivals) return fail(Error::kActivation);
   if(supplied.first_exit!=expected.first_exit || supplied.order!=expected.order || supplied.closed!=expected.closed || supplied.qualified!=expected.qualified || supplied.transitions!=expected.transitions || supplied.roots!=expected.roots)return fail(Error::kOrder);
+  if (supplied.ordinary_qualified_count != expected.ordinary_qualified_count) return fail(Error::kOrder);
   if (supplied.resumes != expected.resumes || supplied.members != expected.members || supplied.range_members!=expected.range_members) return fail(Error::kCoverage);
   return expected.work + cost;
 }
