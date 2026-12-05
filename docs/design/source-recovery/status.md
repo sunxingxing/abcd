@@ -17,6 +17,21 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `b16709c4` · 普通函数的迭代器关闭帧合流（2026-12-05）
+
+- `1378587/LogoutManager.ets` 从拒绝转为带条件绑定的部分恢复，输出 7,560
+  字节。`1379323/getAccountLogoutMetaVersion` 的普通来边在 PC 772 保留
+  循环帧。PC 710、712 的关闭失败来边已经出栈，PC 685 的比较异常被现有
+  关闭证明排除。进一步出栈后，PC 904 可能读取到 `GlobalEnv` 的槽，源码
+  用条件绑定缺口标记这个差异。其余可靠的函数体已输出。
+  [实包源码及位置证据](../../../artifacts/decompile/main-logout-manager-verified/verification.json)
+- 三项定向 CTest 通过，含 40 组已验证的普通函数路径对照和八份保持缺口
+  的输出。Ark Previewer 上 O0/O2 近邻的五种轨迹一致，关闭失败时日志首参
+  观察到 `SharedFunction`，循环体异常时仍为词法绑定的字符串。
+  `DataSource.mjs` 和 `retry.mjs` 在 `--workers 8` 下各五份产物逐字节一致。
+  [定向测试](../../../artifacts/decompile/main-logout-manager-current/ctest.log) ·
+  [Ark 夹具轨迹](../../../artifacts/decompile/main-logout-manager-verified/ark-frames.json)
+
 ## 仓内动态 ABC `b16709c4` · rest 前的默认参数回调（2026-12-05）
 
 - `1277102/retry.mjs` 完整输出 3,608 字节，通过 Node 语法检查。
