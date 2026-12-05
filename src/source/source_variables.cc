@@ -175,7 +175,7 @@ std::variant<SourceVariables,TreeStructureError> PrepareSourceVariables(
     const auto readable_charge = budget.ActiveBytes() - before_readable;
     RequireTree(readable_storage <= readable_charge, TreeStructureError::kOwnership);
     budget.Release(readable_charge - readable_storage);
-    result.array_patterns=PlanArrayPatternSurfaces(tree,result.bindings,result.loops,result.readable,budget);
+    result.array_patterns=PlanArrayPatternSurfaces(tree,result.bindings,result.loops,result.readable,budget,original);
     result.readable_equalities=BuildReadableEqualityTargets(tree,result.bindings.replacements,budget);
     result.retained_bytes=budget.ActiveBytes();
     result.allocated_bytes=budget.Bytes();result.work=budget.Work();return result;

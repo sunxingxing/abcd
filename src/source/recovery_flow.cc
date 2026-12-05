@@ -138,6 +138,7 @@ class FlowBuilder {
     discarded_=std::move(result_.discarded);discarded_.clear();
     decltype(result_.stage_boundaries){}.swap(result_.stage_boundaries);
     decltype(result_.result_stage_boundaries){}.swap(result_.result_stage_boundaries);
+    decltype(result_.repeated_pattern_saves){}.swap(result_.repeated_pattern_saves);
     result_.properties.clear();
     result_.class_initializations.clear();
     result_.derived_constructions.clear();
@@ -581,6 +582,7 @@ class FlowBuilder {
     // here; original evidence is borrowed and scopes are charged separately.
     add(flow.enumerations);add(flow.iterations);add(flow.iteration_closes);add(flow.parameter_defaults);add(flow.parameter_expression_events);add(flow.parameter_guards);
     add(flow.stage_boundaries);add(flow.result_stage_boundaries);add(flow.class_initializations);
+    add(flow.repeated_pattern_saves);
     add(flow.derived_constructions);
     add(flow.derived_bindings);
     add(flow.member_updates);

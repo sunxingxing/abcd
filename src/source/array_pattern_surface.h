@@ -5,6 +5,7 @@
 #include "readable_statements.h"
 namespace abcd::source {
 class TreeCheckBudget;
+struct OriginalFlow;
 struct ArrayTargetPreparation { StmtId statement; ExprId value; };
 struct ArrayPatternTarget {
   StmtId statement;
@@ -43,8 +44,9 @@ struct ArrayPatternSurfaces {
 };
 // Printer-only projection over the final binding/readable plans. Runs that do
 // not match exactly are left out; their ArrayPatternExpr nodes then refuse to
-// print. O(S + E) for S statements and E expressions.
+// print. The O(S + E) traversal additionally looks up certified save IDs.
 [[nodiscard]] ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree&,
-    const BindingInitializers&, const LoopSyntax&, const ReadableStatements&, TreeCheckBudget&);
+    const BindingInitializers&, const LoopSyntax&, const ReadableStatements&, TreeCheckBudget&,
+    const OriginalFlow* = nullptr);
 }  // namespace abcd::source
 #endif  // ABCD_SOURCE_ARRAY_PATTERN_SURFACE_H_

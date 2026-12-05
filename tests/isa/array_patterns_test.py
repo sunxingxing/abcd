@@ -64,6 +64,94 @@ class ArrayPatterns(unittest.TestCase):
    self.assertEqual(observed['cases'],98)
    record_node(abc,out,source,__file__,observed['cases'],ABC_STRUCTURE,dependencies=[CAPTURE_HARNESS])
 
+ @unittest.skipUnless(COMPILER.is_file(), 'DevEco compiler required')
+ def test_interleaved_exception_saves(self):
+  fixtures = {
+   'sync': '''export function run(o) {
+     let state = 0;
+     try { state = o.begin(); const [a, b] = o.values(); return o.finish(a, b); }
+     catch (error) { return o.caught(state, error); }
+   }''',
+   'async': '''export async function run(o) {
+     let state = 0;
+     try { state = await o.begin(); const [a, b] = o.values(); return o.finish(a, b); }
+     catch (error) { return o.caught(state, error); }
+   }''',
+   'changed': '''export async function run(o) {
+     let state = 0, b;
+     try { const source = await o.begin(); [state, b] = source; return o.finish(state, b); }
+     catch (error) { return o.caught(state, error); }
+   }''',
+  }
+  behavior = '''
+    import assert from 'node:assert/strict';
+    import {pathToFileURL} from 'node:url';
+    const [source, emitted, mode] = process.argv.slice(1);
+    const original = (await import(pathToFileURL(source))).run;
+    const recovered = emitted === '-' ? null : (await import(pathToFileURL(emitted))).run;
+    async function trace(run, count, fault) {
+      const events = [], error = {}, initial = {};
+      const value = x => x === initial ? 'initialized' : x;
+      const step = name => { events.push(name); if (name === fault) throw error; };
+      let next = 0;
+      const input = { [Symbol.iterator]() {
+        step('iterator');
+        return {
+          get next() {
+            step('get next');
+            return () => {
+              const at = next++;
+              step('next ' + at);
+              return {
+                get done() { step('done ' + at); return at >= count; },
+                get value() { step('value ' + at); return at === 0 ? 42 : undefined; },
+              };
+            };
+          },
+          get return() { step('get return'); return () => { step('return'); return {}; }; },
+        };
+      } };
+      const o = {
+        begin() {
+          if (mode === 'async' && fault === 'begin') return Promise.reject(error);
+          step('begin');
+          return mode === 'changed' ? input : initial;
+        },
+        values() { step('values'); return input; },
+        finish(a, b) { step('finish'); return [a, b]; },
+        caught(state, failure) { assert.equal(failure, error); return ['caught', value(state)]; },
+      };
+      return [await run(o), events];
+    }
+    if (mode === 'changed') {
+      assert.deepEqual((await trace(original, 2, 'next 0'))[0], ['caught', 0]);
+      assert.deepEqual((await trace(original, 2, 'next 1'))[0], ['caught', 42]);
+    }
+    if (recovered) for (const n of [0, 1, 2, 3]) {
+      for (const fault of [null, 'begin', 'values', 'iterator', 'get next', 'next 0', 'next 1',
+        'done 0', 'done 1', 'value 0', 'value 1', 'get return', 'return', 'finish']) {
+        assert.deepEqual(await trace(recovered, n, fault), await trace(original, n, fault));
+      }
+    }
+  '''
+  for name, body in fixtures.items():
+   for level in (0, 2):
+    with self.subTest(target=name, level=level), tempfile.TemporaryDirectory() as directory:
+     root = Path(directory)
+     source, abc, out = root/'entry.mjs', root/'entry.abc', root/'recovered'
+     source.write_text(body)
+     subprocess.run([COMPILER, '--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+                     f'--opt-level={level}', f'--output={abc}', source], check=True, capture_output=True)
+     subprocess.run([ABC_STRUCTURE, abc, out, '--debug-artifacts', '--workers', '8'], check=True, capture_output=True)
+     rows = json.loads((out/'manifest.json').read_text())['records']
+     record = next(row for row in rows if row['source_status'] not in (2, 4))
+     emitted = out/record['source'] if record['source_complete'] else '-'
+     if name != 'changed':
+      self.assertTrue(record['source_complete'], record)
+     if emitted != '-':
+      self.assertRegex(emitted.read_text(), r'\[[^\]\n]+, [^\]\n]+\] = ')
+     subprocess.run(['node', '--input-type=module', '-e', behavior, source, emitted, name], check=True)
+
  def test_parameter_targets(self):
   for fixture in json.loads((FIX/'manifest.json').read_text())['parameters']:
    with self.subTest(fixture=fixture['path']), tempfile.TemporaryDirectory() as directory:

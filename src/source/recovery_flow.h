@@ -834,6 +834,8 @@ struct RecoveryFlow {
   // solved completions before a RecoveryProjection can be published.
   std::vector<FlowStageBoundary> stage_boundaries;
   std::vector<FlowResultStageBoundary> result_stage_boundaries;
+  // Sorted save expressions whose private slot has the same reaching value.
+  std::vector<ExprId> repeated_pattern_saves;
   std::vector<FlowEvent> events;
   // Array indices are physical edge identities. Retiring a completion
   // removes it from both adjacency lists without renumbering other edges.

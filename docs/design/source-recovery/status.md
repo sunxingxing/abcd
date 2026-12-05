@@ -17,6 +17,21 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `cd222b78` · 数组解构中的异常快照（2026-12-05）
+
+- `174529/PrivacyUtil.mjs` 在基线 `d1602b242` 的打印阶段拒绝。修复后完整
+  发布 35,160 字节，通过 Node 语法检查。方法 `175288/checkPrivacyUpdate`
+  保留 PC 366 的 `await` 和 PC 393 的原生解构位置。使用 `--workers 8`，
+  `229998/UploadFileAction.mjs` 的源码、声明、元数据和两份位置映射逐字节一致。
+  [导出与位置核验](../../../artifacts/decompile/main-cd222b78-privacy-save-release-verify/verification.json)
+- Release 构建和三项定向测试通过。同步和异步 O0/O2 均复现原拒绝，修复后
+  与改变异常快照的 O0 变体共通过 280 组行为对照。变值反例对第一、第二个
+  `next()` 的抛错分别观察旧状态和新状态。该反例的 O2 仍在前置关闭入口证明
+  拒绝。语料扫描保持暂停。
+  [旧版复现](../../../artifacts/decompile/main-cd222b78-privacy-save-release-verify/fixture-baseline.log) ·
+  [定向验证](../../../artifacts/decompile/main-cd222b78-privacy-save-release-verify/fixture-candidate.log) ·
+  [通用性审计](shape-restrictions-audit.md#数组解构中的异常快照2026-12-05)
+
 ## 仓内动态 ABC `cb45f742` · 循环绑定的私有搬运（2026-12-05）
 
 - `229998/UploadFileAction.mjs` 在基线 `cf07c848d` 拒绝。修复后完整发布
