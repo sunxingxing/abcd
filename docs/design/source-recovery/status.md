@@ -17,6 +17,21 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `c2d47a40` · 嵌套调用的未捕获异常（2026-12-05）
+
+- `1139083/u21.mjs` 在基线 `f93c41400` 拒绝，修复后完整发布
+  7,730 字节并通过 Node 语法检查。方法 `1139487` 的位置映射保留
+  PC 84 的成员读取、PC 117 的可选属性读取、PC 125 的调用和
+  PC 141/145 的枚举读取与严格相等比较。使用相同 `--workers 8`
+  参数，`1027359/AccountbindNewPhone.mjs` 的源码、声明、元数据和
+  两份位置映射与保留基线逐字节一致。
+  [导出与位置核验](../../../artifacts/decompile/main-account-u21-release-verify/verification.json)
+- Release 构建和三项定向 CTest 通过。嵌套调用套件在 API 12/18
+  的 O0/O2 下完成 4,168 组行为对照，覆盖异步恢复、生成器、三元分支、
+  本地捕获及向外传播异常，并保留异常快照冲突的既有拒绝。
+  [定向测试](../../../artifacts/decompile/main-account-u21-release-verify/ctest.log) ·
+  [通用性审计](shape-restrictions-audit.md#嵌套调用的未捕获异常2026-12-05)
+
 ## 仓内动态 ABC `c2d47a40` · 单次迭代关闭接管循环跳转（2026-12-05）
 
 - `1027359/AccountbindNewPhone.mjs` 在基线 `08db2e703` 拒绝，修复后
