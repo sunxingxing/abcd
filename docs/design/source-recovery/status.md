@@ -17,6 +17,21 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `b58b037a` · 短路分支入口的异常快照（2026-12-05）
+
+- `574443/ContactService.mjs` 从拒绝转为完整，输出 9,186 字节。
+  `575046/doesContactIdExist` 的分支入口先校验共享异常快照。PC 308
+  和 323 对应可选属性读取，PC 331 对应比较，PC 377 和 510 对应各自
+  分支的关闭调用。源码通过 Node 语法检查。
+  [实包位置、基线与字节对照](../../../artifacts/decompile/main-contact-service-verified/verification.json) ·
+  [通用性审计](shape-restrictions-audit.md#短路分支入口的异常快照2026-12-05)
+- 三项定向 CTest 通过。Node 通过发布方法的 88 组替代依赖对照，
+  包含拒绝的异步查询、比较异常、已关闭行集和日志二次抛错。
+  `SearchState.mjs` 和 `AISearchTitle.mjs` 的五份产物在
+  `--workers 8` 下各自逐字节一致。
+  [定向测试](../../../artifacts/decompile/main-contact-service-verified/targeted-ctest.log) ·
+  [Node 对照](../../../artifacts/decompile/main-contact-service-verified/runtime.json)
+
 ## 仓内动态 ABC `b58b037a` · 捕获参数默认值中的数组元素（2026-12-05）
 
 - `478933/SearchState.mjs` 从拒绝转为完整，输出 8,092 字节。方法

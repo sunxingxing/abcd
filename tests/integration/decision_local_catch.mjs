@@ -12,6 +12,7 @@ const predicates = {
   not: 'flag || !o.right',
   call: 'flag || o.right()',
   reference: 'flag || o.target.right',
+  optionalComparison: 'flag && o.target?.count > 0',
   three: 'flag || o.right || o.again',
   nested: 'flag && (o.right || o.again)',
   firstget: 'o.first || o.right',
@@ -30,7 +31,10 @@ async function execute(run, name, suspends) {
             trace.push([name, value]);
             if (name === fail) throw fault;
           }
-          const target = {get right() { observe('right'); return right; }};
+          const target = {
+            get right() { observe('right'); return right; },
+            get count() { observe('right'); return right ? 1 : 0; },
+          };
           const object = {
             start() {
               assert.equal(this, object);
