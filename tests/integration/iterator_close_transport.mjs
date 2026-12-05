@@ -59,6 +59,15 @@ const variants = {
     } catch (failure) { return failure; }
     return 0;
   }`,
+  returnBigInt: `export function select(values, check) {
+    try {
+      for (const item of values) {
+        const mask = 18446744073709551615n;
+        if (check(item, mask)) return mask;
+      }
+    } catch (failure) { return failure; }
+    return 0n;
+  }`,
 };
 
 // The O2 exhaustion edge reads a materialized loop-carried value before

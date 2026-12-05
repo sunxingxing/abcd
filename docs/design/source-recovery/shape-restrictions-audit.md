@@ -1,5 +1,28 @@
 # 按用户要求进行的恢复条件审计
 
+## 循环保护区内的 BigInt 字面量（2026-12-05）
+
+1. **是否共因。** `3093650/3093880` 的字面量保留了原始值，但操作的
+   成功和抛错点未交给源码流。迭代器关闭验证拒绝第一条无法定位的抛错边。
+   O0/O2 夹具在旧版重现同一 `kForOfRecovery` 检查拒绝。
+   [原始操作追踪](../../../artifacts/decompile/main-d0de4fe4-simhash-expression-trace/trace.log) ·
+   [SDK 近邻](../../../artifacts/decompile/main-simhash-literal-nearby)
+2. **还会在哪里发生。** 原生正则创建也是带分配效果的字面量，现由同一个
+   操作所有者发布结果与效果位置。SDK 把正则降为构造调用，因此其源码近邻
+   旧版已完整。原生正则已有无保护区的独立 ISA 夹具对照，带关闭区的等价
+   编译输入仍待覆盖。普通字符串读取沿用无分配的值对应。
+   [类型化效果](../../../src/analysis/semantic_ir.cc) ·
+   [原生正则夹具](../../../tests/fixtures/isa/regexp/manifest.json)
+3. **什么可以复用。** 已经通过结构和原始常量校验的分配字面量可以给出
+   原表达式的求值位置。保留原始异常边，既有检查仍要求该位置的异常后继
+   抵达相同关闭入口。无效 BigInt 池文本继续在结构校验拒绝。
+   [结构测试](../../../artifacts/decompile/main-simhash-literal-structure/ctest.log)
+4. **是否统一。** 源码操作验证登记现有表达式，`RecoveryFlow` 从同一
+   表达式生成对应关系，关闭验证复用它。没有复制图、创建额外索引或枚举
+   新路径。夹具以 O0/O2 比较返回值和关闭顺序，真实源码通过 Node 对照。
+   [操作验证](../../../src/source/tree_operands.cc) ·
+   [行为夹具](../../../tests/integration/iterator_close_transport.mjs)
+
 ## 派生构造器的尾部 `super()`（2026-12-05）
 
 1. **是否共因。** `2788091/2788755` 的构造器把直接位于函数体尾部的

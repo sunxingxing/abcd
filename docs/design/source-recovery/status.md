@@ -17,6 +17,28 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d0de4fe4` · 循环保护区内的 BigInt 字面量（2026-12-05）
+
+- `3093650/SimHashUtils.mjs` 在 `98f01029b` 拒绝，现完整发布 1,925
+  字节。方法 `3093880` 的 PC 282、321、497、543 分别保留到对应的
+  BigInt 字面量。源码通过 Node 语法检查和 203 组独立算法对照。
+  原文 SDK 回编卡在已有的带引号导出名，去掉该标识符的引号后 O0/O2
+  均能回编。
+  [导出与一致性核验](../../../artifacts/decompile/main-simhash-literal-acceptance/verification.json) ·
+  [行为对照](../../../artifacts/decompile/main-simhash-literal-behavior/behavior.log)
+- SDK 夹具在 O0/O2 复现旧拒绝，候选通过 576 组返回值和关闭顺序对照。
+  BigInt ISA 与无效字面量定向测试通过。普通字符串 O0/O2、原生正则夹具和
+  上一条 `PointOfIntentionResultRecord.ets` 以 `--workers 8` 核对全部制品，
+  逐字节一致。
+  [旧版夹具](../../../artifacts/decompile/main-simhash-literal-acceptance/fixture-baseline.log) ·
+  [候选夹具](../../../artifacts/decompile/main-simhash-literal-acceptance/fixture-candidate.log) ·
+  [通用性审计](shape-restrictions-audit.md#循环保护区内的-bigint-字面量2026-12-05)
+- 按既有失败清单顺序确认 `2791894/TimeManagerSkillActionGroup.mjs`
+  和 `2962470/PointOfIntentionResultRecord.ets` 在该修复之前已完整。
+  前者通过 Node 语法检查，后者发布源码通过 SDK O0/O2 回编。
+  [TimeManager 定向导出](../../../artifacts/decompile/main-d0de4fe4-time-ordered/record/manifest.json) ·
+  [Point 回编](../../../artifacts/decompile/main-d0de4fe4-point-acceptance/verification.json)
+
 ## 仓内动态 ABC `d0de4fe4` · 派生构造器的尾部 `super()`（2026-12-05）
 
 - `2788091/PaymentActionGroup.ets` 已可直接通过 SDK O0/O2 回编。
