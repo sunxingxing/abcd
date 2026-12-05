@@ -20,6 +20,10 @@ std::vector<std::uint8_t> VerifyResultSavedExpressions(const analysis::ValueProg
 void ApplyResultSavedExpressions(const analysis::ValueProgram&, EvaluationPlan&,
     const ExceptionResultStages&, const ResultSavedComposition&, TreeCheckBudget&);
 OpEvaluation BeforeResultComposition(const EvaluationPlan&, std::size_t operation);
+// An existing, exact eager operand. Discovery can follow the owner without
+// moving any event or assigning the producer a second source occurrence.
+std::optional<analysis::OpId> PublishedEagerOwner(const analysis::ValueProgram&,
+    const EvaluationPlan&, analysis::OpId producer, bool argument = false);
 std::vector<std::uint8_t> VerifyResultSavedEvaluation(const analysis::ValueProgram&,
     const EvaluationPlan&, TreeCheckBudget&);
 // Phased expression composition across committed selections

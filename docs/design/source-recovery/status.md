@@ -17,6 +17,30 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · 普通调用包装的成员实参（2026-12-06）
+
+- `3825896/index_taro_comp.mjs` 的 `3863741` 已越过 PC 314 的
+  `CallReferenceError::kNotInline`。PC 151 保存成员，PC 162 开始初始化
+  作为普通调用实参的对象。对象字段内的数组在 PC 220 求条件元素，
+  在 PC 260/273 读取并调用 `join`。既有求值已验证数组和条件，字段候选
+  却只检查字面量的直接调用。分相合成也只登记了最外层对象的字段。
+  [旧版求值](../../../artifacts/decompile/main-d16-taro-component-call-trace/trace.log) ·
+  [原始指令](../../../artifacts/decompile/main-d16-taro-component-instructions/instructions.log)
+- 字段候选现在沿已发布的精确实参归属查找外层成员调用。子字段保留原始
+  `UseId`，分相合成按原有规则封闭子对象之后才使用其区间。字面量校验
+  与独立重放都将已匹配接收者视为成员基值的一次读。原始实参、字段、异常
+  顺序和多次观察检查继续生效。没有新增图或关闭求解。
+  [复用范围和反例](shape-restrictions-audit.md#普通调用包装的成员实参2026-12-06)
+- 记录继续拒绝于另一个方法 `3846693` 的 PC 2263，成员在 PC 1375
+  读取，最后一个实参有 13 个字段。8 worker 参数定向复验的其他四条记录
+  共 20 份源码、位置映射及元数据制品逐字节一致。API 18 O0/O2 的直接与
+  两层包装通过 112 组行为对照。6 项定向测试通过 3 项，其他 3 项在
+  `3fe962c7b` 以同一断言失败。
+  [正式对照](../../../artifacts/decompile/main-d16-taro-final/parity.json) ·
+  [定向测试](../../../artifacts/decompile/main-d16-taro-final/ctest.log) ·
+  [冻结基线](../../../artifacts/decompile/main-d16-taro-frozen-tests) ·
+  [下一方法的求值](../../../artifacts/decompile/main-d16-taro-second-call-trace/trace.log)
+
 ## 仓内动态 ABC `d16ea822` · 多个关闭处理器的词法绑定（2026-12-06）
 
 - `3816779/SCShopCartConfigManager` 的 `3817230/isHitBlack` 原先整段省略。

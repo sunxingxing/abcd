@@ -624,7 +624,7 @@ class Composition {
     if (!staged_objects_.empty()) for (const auto& [producer, use] : edges) {
       budget_.Step();
       const auto& object = staged_objects_[producer.value];
-      if (object && valid_[producer.value] && object->argument == use) append(producer, object->last);
+      if (object && valid_[producer.value] && object->input == use) append(producer, object->last);
     }
     if (!native_fields_.empty()) {
       for (const auto root : roots) {
@@ -842,6 +842,7 @@ class Composition {
     return !native_fields_.empty() && native_fields_[id.value].has_value();
   }
   struct StagedField { OpId allocation, previous; };
+  struct StagedOperand { OpId last; UseId input; };
   void PrepareStagedFields() {
     if (!transitive_ || checked_mode_ || snapshot_reads_ || !plan_.literals ||
         std::none_of(seed_.begin(), seed_.end(), [&](const auto& seed) { budget_.Step(); return seed.has_value(); })) return;
@@ -858,7 +859,17 @@ class Composition {
           budget_.Array(staged_objects_, graph_.ops.size());
           if (literal_atoms_.empty()) budget_.Array(literal_atoms_, graph_.ops.size());
         }
-        staged_objects_[candidate.allocation.value] = candidate;
+        staged_objects_[candidate.allocation.value] = StagedOperand{candidate.last, candidate.argument};
+        ++staged_count_;
+      }
+      if (!staged_objects_.empty()) for (const auto child : candidates.child_inputs) {
+        budget_.Step();
+        if (!child) continue;
+        const auto allocation = EvaluationProducer(graph_, plan_, *child);
+        Require(allocation.has_value());
+        const auto root = candidates.roots[allocation->value];
+        if (!root || !staged_objects_[root->value] || LiteralAtom(*allocation)) continue;
+        staged_objects_[allocation->value] = StagedOperand{{}, *child};
         ++staged_count_;
       }
     }
@@ -866,7 +877,9 @@ class Composition {
     if (staged_objects_.empty()) return;
     for (const auto& object : plan_.literals->objects) {
       budget_.Step();
-      if (!staged_objects_[object.allocation.value]) continue;
+      auto& staged = staged_objects_[object.allocation.value];
+      if (!staged) continue;
+      staged->last = plan_.literals->definitions[object.first + object.count - 1];
       auto previous = object.allocation;
       for (const auto field : std::span(plan_.literals->definitions).subspan(object.first, object.count)) {
         budget_.Step(); staged_fields_[field.value] = StagedField{object.allocation, previous};
@@ -894,7 +907,7 @@ class Composition {
     if (object->last != field) return;
     const auto id = staged.allocation;
     const auto& allocation = graph_.ops[id.value];
-    literal_atoms_[id.value] = LiteralReferenceView{field, object->argument, signature};
+    literal_atoms_[id.value] = LiteralReferenceView{field, object->input, signature};
     valid_[id.value] = events_[id.value] = selection_[id.value] = 1;
     begin_[id.value] = {allocation.block, allocation.order};
     last_[id.value] = field;
@@ -1435,7 +1448,7 @@ class Composition {
   std::vector<std::optional<LiteralReferenceView>> literal_atoms_;
   std::vector<std::optional<NativeLiteralField>> native_fields_;
   std::vector<std::optional<StagedField>> staged_fields_;
-  std::vector<std::optional<LiteralFieldObject>> staged_objects_;
+  std::vector<std::optional<StagedOperand>> staged_objects_;
   std::size_t staged_count_ = 0;
   std::vector<std::optional<OpId>> literal_members_, nested_literal_intervals_;
   std::vector<std::optional<std::size_t>> region_of_, join_of_, predicate_parent_;
@@ -1742,8 +1755,8 @@ static bool ComposeCheckedPass(const ValueProgram& graph, EvaluationPlan& plan, 
 
 // Demand for a checked staged argument follows only already published eager
 // ownership. A guarded read in another expression cannot trigger this pass.
-static std::optional<OpId> PublishedEagerOwner(const ValueProgram& graph,
-    const EvaluationPlan& plan, OpId producer, bool argument = false) {
+std::optional<OpId> PublishedEagerOwner(const ValueProgram& graph,
+    const EvaluationPlan& plan, OpId producer, bool argument) {
   const auto placement = BeforeResultComposition(plan, producer.value);
   if (placement.kind != EvaluationKind::kInline || !placement.consumer ||
       placement.consumer->value >= graph.uses.size()) return {};
