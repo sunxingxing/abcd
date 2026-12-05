@@ -17,6 +17,24 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `b58b037a` · 同一保护区域内的循环跳转（2026-12-05）
+
+- `1248052/DbCache.ets` 由拒绝转为完整，输出 7,524 字节。
+  `1248485/getIconResource` 在 PC 850 恢复关闭属性读取及其原异常
+  快照。PC 463、856、914、960 分别保留迭代、首次关闭、异常日志
+  与清理关闭的位置。完整文本通过 Node 语法检查。
+  [源码位置和字节对照](../../../artifacts/decompile/main-dbcache-verified/verification.json) ·
+  [通用性审计](shape-restrictions-audit.md#同一保护区域内的循环跳转2026-12-05)
+- Release 构建及三项定向 CTest 通过。新增四个流级对照覆盖
+  `break`、`continue` 在同一保护区域内与跨出保护区域的差异，
+  旧实现可复现失败。实包方法通过 159 组 Node 替代依赖对照，
+  覆盖空结果、关闭失败、异常日志再次抛错及清理覆盖先前异常。
+  `ContactService.mjs`、`CeliaConverse.mjs` 和 `TextAreaBuilder.mjs`
+  各五份制品以 `--workers 8` 与 `6071fb9c6` 逐字节一致。
+  [定向测试](../../../artifacts/decompile/main-dbcache-targeted-tests/targeted-ctest.log) ·
+  [旧版与候选](../../../artifacts/decompile/main-dbcache-cleanup-unit/comparison.log) ·
+  [实包行为](../../../artifacts/decompile/main-dbcache-runtime/runtime.log)
+
 ## 仓内动态 ABC `b58b037a` · 可选链中的连续成员调用（2026-12-05）
 
 - `984440/TextAreaBuilder.mjs` 从拒绝转为完整，输出 40,211 字节。

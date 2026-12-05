@@ -3799,6 +3799,67 @@ void CatchBeforeCleanup() {
     const auto outside=exceptions(final_read.second);Check(!outside.finalizer&&outside.thrown==flow.terminal);
   }
 }
+void LoopJumpsThroughCleanup() {
+  for (const bool leaves : {false, true}) for (const bool repeats : {false, true}) {
+    FunctionTree tree{};
+    tree.callable = CallableKind::kFunction;
+    tree.strictness = Strictness::kStrict;
+    tree.parameter_scope = {0};
+    tree.origins = {OriginalSite{{0}, {0}}};
+    tree.scopes = {{ScopeKind::kParameters, {}}};
+    const auto statement = [&](auto node) {
+      const StmtId id{static_cast<std::uint32_t>(tree.statements.size())};
+      tree.statements.push_back({node, {0}});
+      return id;
+    };
+    const auto append_block = [&](ScopeId parent, ScopeKind kind = ScopeKind::kBlock) {
+      const ScopeId scope{static_cast<std::uint32_t>(tree.scopes.size())};
+      tree.scopes.push_back({kind, parent});
+      return statement(BlockStmt{scope, 0, 0});
+    };
+    const auto block = [&](StmtId id) -> BlockStmt& {
+      return std::get<BlockStmt>(tree.statements[id.value].statement);
+    };
+    const auto children = [&](StmtId id, std::initializer_list<StmtId> list) {
+      block(id).first_child = tree.children.size();
+      block(id).child_count = list.size();
+      tree.children.insert(tree.children.end(), list);
+    };
+    tree.body = append_block({0}, ScopeKind::kFunctionBody);
+    tree.body_scope = block(tree.body).scope;
+    const auto container = append_block(tree.body_scope);
+    const auto body = append_block(block(container).scope);
+    const auto cleanup = append_block(leaves ? block(container).scope : tree.body_scope);
+    const auto loop = statement(LoopStmt{leaves ? container : body, {}});
+    const auto guard = statement(TryStmt{leaves ? body : container, {}, cleanup});
+    const auto jump = repeats ? statement(ContinueStmt{loop, {}}) : statement(BreakStmt{loop, {}});
+    const auto next = statement(DebuggerStmt{});
+    children(body, {jump});
+    children(cleanup, {statement(DebuggerStmt{})});
+    if (leaves) {
+      children(tree.body, {loop, next});
+      children(container, {guard});
+    } else {
+      children(tree.body, {guard});
+      children(container, {loop, next});
+    }
+    Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(tree)));
+    const std::vector<std::uint8_t> omitted(tree.statements.size());
+    const auto flow = std::get<RecoveryFlow>(BuildRecoveryFlow(tree, {{}, {}, {}, omitted, {}, {}}));
+    const auto source = flow.statements[jump.value];
+    const auto target = flow.statements[(repeats ? loop : next).value];
+    const auto finalizer = flow.statements[cleanup.value];
+    const auto has = [&](FlowPoint to, FlowCompletion completion) {
+      for (auto at = flow.events[source.value].outgoing; at; at = flow.edges[*at].outgoing) {
+        const auto& edge = flow.edges[*at];
+        if (edge.active && edge.to == to && edge.completion == completion) return true;
+      }
+      return false;
+    };
+    Check(has(target, FlowCompletion::kJump));
+    Check(has(finalizer, FlowCompletion::kConservativeCleanup) == leaves);
+  }
+}
 void CatchActivationOrder() {
   FunctionTree tree{};tree.callable=CallableKind::kFunction;tree.parameter_scope={0};tree.body_scope={1};tree.body={0};
   tree.scopes={{ScopeKind::kParameters,{}},{ScopeKind::kFunctionBody,ScopeId{0}},
@@ -3941,7 +4002,12 @@ int main(int argc,char** argv){
   BindingWordRows();
   DefinitionQueries();
   if(argc==2&&std::string_view(argv[1])=="--definition-queries")return 0;
+  if (argc == 2 && std::string_view(argv[1]) == "--cleanup-jumps") {
+    LoopJumpsThroughCleanup();
+    return 0;
+  }
   CatchBeforeCleanup();
+  LoopJumpsThroughCleanup();
   if(argc==2&&std::string_view(argv[1])=="--prerequisites"){PassPrerequisites();StablePassAttempts();return 0;}
   InitializationUnitCapability();
   if(argc==2&&std::string_view(argv[1])=="--initialization"){InitializationOracle();ScopedInitializationOracle();EnclosingCleanup();BindingActivationScaling();return 0;}

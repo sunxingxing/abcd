@@ -1742,7 +1742,12 @@ class FlowBuilder {
       }
     }
     Link(point,target,completion); // Bypass is a may-path, never evidence that cleanup is absent.
-    if(context.finalizer){Link(point,*context.finalizer,FlowCompletion::kConservativeCleanup);Link(dispatch_,target,FlowCompletion::kConservativeCleanup);}
+    // Break and continue within the same protected region do not run its
+    // finally. The target's enclosing statement was visited before this jump.
+    if (context.finalizer && (!destination || statement_finalizers_[destination->value] != context.finalizer)) {
+      Link(point, *context.finalizer, FlowCompletion::kConservativeCleanup);
+      Link(dispatch_, target, FlowCompletion::kConservativeCleanup);
+    }
   }
   bool IsRetainedSelector(SymbolId symbol) const {
     return !retained_syntax_.empty() && tree_.symbols[symbol.value].temporary == TemporaryReason::kPendingCompletion;
@@ -2270,6 +2275,10 @@ class FlowBuilder {
     if(native_scopes_)loop_scope_events_[start.value]={current_loop_,current_loop_};
     current_owner_=at.id;current_entry_evaluation_=false;events_[start.value].owner=at.id;
     exits_[at.id.value]=context.next;
+    if (context.finalizer) {
+      if (statement_finalizers_.empty()) budget_.Array(statement_finalizers_, tree_.statements.size());
+      statement_finalizers_[at.id.value] = context.finalizer;
+    }
     const auto projected=[&](const auto& values){return !values.empty()&&bool(values[at.id.value]);};
     if(projected(projection_.initializers)||projected(projection_.forwarded_values)||projected(projection_.loop_declarations))
       events_[start.value].provenance=FlowProvenance::kChanged;
@@ -2703,6 +2712,7 @@ class FlowBuilder {
   std::vector<std::optional<FlowStatementAction>> statement_actions_;
   std::vector<std::optional<FlowOriginalAction>> statement_notifications_;
   std::pmr::vector<Point> exits_;std::pmr::vector<Task> tasks_;
+  std::vector<FlowOptionalId<Point>> statement_finalizers_;
   std::pmr::vector<ExprId> child_scratch_;
   struct RetainedSyntax {
     std::optional<std::size_t> returns, guard;
