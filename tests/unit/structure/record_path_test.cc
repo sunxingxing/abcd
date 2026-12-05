@@ -165,8 +165,7 @@ void EmbeddedPaths() {
   missing.index.methods.push_back({});
   Check(std::get<PathError>(missing.Plan()) == PathError::kSourceEvidence);
 
-  for (const auto& other : {u"app|lib|v|src/Foo.ts", u"app|lib|v|src/foo.ts",
-                            u"app|lib|v|src/Foo.js"}) {
+  for (const auto& other : {u"app|lib|v|src/foo.ts", u"app|lib|v|src/Foo.js"}) {
     SourceFile collision{u"app|lib|v|src/Foo.ts", other};
     Check(std::get<PathError>(collision.Plan()) == PathError::kCollision);
   }
@@ -189,6 +188,39 @@ void EmbeddedPaths() {
   Check(std::get<PathError>(set[1]) == PathError::kCollision);
   Check(std::get<RecordPath>(set[2]).stem == "lib/src/Bar");
   Check(std::get<PathError>(set[3]) == PathError::kSourceEvidence);
+
+  // Byte-identical debug filenames can name different modules. Descriptors
+  // may qualify each record only if they remain unique against the full plan.
+  SourceFile repeated{u"app|lib|v|src/Foo.ts", u"app|lib|v|src/Foo.ts",
+                      u"app|lib|v|src/Foo.ts", u"app|lib|v|src/Bar.ts"};
+  auto repeated_paths = std::get<std::vector<RecordPath>>(repeated.Plan());
+  for (std::size_t i = 0; i < 3; ++i) {
+    Check(repeated_paths[i].stem == "fallback/r" + std::to_string(i));
+    Check(repeated_paths[i].origin == SourcePathOrigin::kRecordDescriptor);
+  }
+  Check(repeated_paths[3].stem == "lib/src/Bar");
+  repeated.index.records[0].descriptor = "Llib/src/bar;";
+  repeated.index.records[1].descriptor = repeated.index.records[2].descriptor;
+  const auto require_isolation = [&] {
+    const auto checked = std::get<std::vector<structure::RecordSourcePath>>(repeated.PlanSet());
+    for (std::size_t i = 0; i < checked.size(); ++i) {
+      if (repeated.index.records[i].descriptor == "Lfallback/r3;")
+        Check(std::get<RecordPath>(checked[i]).stem == "lib/src/Bar");
+      else Check(std::get<PathError>(checked[i]) == PathError::kCollision);
+    }
+  };
+  require_isolation();
+  std::reverse(repeated.index.records.begin(), repeated.index.records.end());
+  require_isolation();
+
+  for (const std::size_t count : {200U, 201U, 400U, 800U}) {
+    SourceFile aliases(std::vector<std::u16string>(count, u"app|lib|v|src/Foo.ts"));
+    const auto paths = std::get<std::vector<RecordPath>>(aliases.Plan());
+    Check(paths.size() == count);
+    for (std::size_t i = 0; i < count; ++i)
+      Check(paths[i].stem == "fallback/r" + std::to_string(i));
+  }
+
   SourceFile component_limit{u"app|lib|v|src/" + std::u16string(23, u'\u5305') +
                              u".ts"};
   Check(std::get<PathError>(component_limit.Plan()) ==

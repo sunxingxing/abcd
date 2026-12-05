@@ -35,8 +35,9 @@ PlanRecordSourcePaths(std::span<const abc::RecordInfo> records);
 // Prefers unique ABC-embedded package filename identities under the pinned
 // build-tool format. Multiple entry/version namespaces stay distinct; Unicode
 // scalar filenames use reversible UTF-8 percent encoding. Unsupported
-// identities retain descriptor paths; conflicting names never become path
-// authority. No sidecar input is read.
+// identities retain descriptor paths. A shared exact package filename falls
+// back to each descriptor if it can be published without collision. No
+// sidecar input is read.
 [[nodiscard]] std::variant<std::vector<RecordPath>, PathError>
 PlanRecordSourcePaths(const corpus::AbcFile& file, const abc::Header& header,
                       const abc::MetadataIndex& index);

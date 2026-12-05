@@ -13178,3 +13178,20 @@ TDZ 行为或 marker 在下一次浅帧异常前已经复位。真实样例及
 [旧版夹具拒绝](../../../artifacts/decompile/main-offline-find-device-final/baseline-test.log) ·
 [行为与反例](../../../tests/integration/phased_nested_array_selection.mjs) ·
 [位置与制品](../../../artifacts/decompile/main-offline-find-device-final/verification.json)
+
+## 重复调试文件名（2026-12-05）
+
+1. 两个独立的模块描述符共用逐字相同的嵌入包文件名。路径规划在执行任何
+   反编译前以 `kCollision` 拒绝。调试元数据和两个不同的本地导出表证明两条
+   记录都需要独立源码路径。
+2. 同样的歧义可覆盖任意多个模块；单测验证三条共享身份及超过 200 条的批次。
+   仅大小写或扩展名不同、命名空间限定后才碰撞以及重复描述符是独立反例。
+3. 逐字相同且已经过路径验证的包文件名发生冲突时，全组使用各自描述符。
+   继续核对全局输出路径的大小写折叠唯一性。回退路径竞争时保留先前已经
+   唯一的路径，拒绝相互冲突的回退，不依赖记录顺序。
+4. `PlanRecordSourcePathSet` 复用现有文件级路径表、描述符编码和排序索引。
+   只有成功生成回退路径的文件才做第二次排序，复杂度保持 O(N log N)，
+   无额外的逐记录文件读取。
+
+[定向复验](../../../artifacts/decompile/main-a6fe-duplicate-source-identity-final/verification.json) ·
+[路径反例](../../../tests/unit/structure/record_path_test.cc)
