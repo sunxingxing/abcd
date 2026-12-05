@@ -21,6 +21,11 @@ std::vector<analysis::OpId> IndexPhaseInlineRootsWithLiteralFields(const analysi
 analysis::OpId PhasePredicateExecutionRoot(const analysis::ValueProgram&,
     const EvaluationPlan&, std::span<const analysis::OpId> roots, analysis::OpId);
 struct ReferenceArguments;
+// Discovery and operand replay both need the enclosure when a selection is
+// an eager array operand, even in the predicate-only Reference schedule.
+inline bool UsesPhasePredicateEnclosures(const EvaluationPlan& plan) {
+  return plan.phase_prefix_domain == PhasePrefixDomain::kSelection || HasArraySelections(plan);
+}
 enum class PhasePredicateOwnerIndex { kDiscard, kRetain };
 struct PhasePredicatePrefixes {
   struct Range { std::uint32_t first = 0, count = 0; };
