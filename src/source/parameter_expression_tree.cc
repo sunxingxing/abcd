@@ -7,6 +7,7 @@
 #include "array_initialization.h"
 #include "default_signature.h"
 #include "module_aliases.h"
+#include "operand_literal.h"
 #include "recovery_scratch.h"
 #include "tree_checks.h"
 #include "tree_flow.h"
@@ -30,25 +31,9 @@ void Result(const std::variant<T, E>& value, E resource, E work) {
                          : TreeStructureError::kOwnership;
 }
 TreeLiteral Literal(const ValueOperand& v) {
-  if (const auto* n = std::get_if<analysis::IntegerLiteral>(&v))
-    return IntegerLiteral{n->value};
-  if (const auto* n = std::get_if<Float64Bits>(&v))
-    return NumberLiteral{n->value};
-  const auto* s = std::get_if<SpecialValue>(&v);
-  Need(s);
-  switch (*s) {
-    case SpecialValue::kUndefined:
-      return UndefinedLiteral{};
-    case SpecialValue::kNull:
-      return NullLiteral{};
-    case SpecialValue::kTrue:
-      return BooleanLiteral{true};
-    case SpecialValue::kFalse:
-      return BooleanLiteral{false};
-    default:
-      Need(false);
-      return UndefinedLiteral{};
-  }
+  const auto literal = OperandLiteral(v);
+  Need(literal);
+  return *literal;
 }
 bool SameLiteral(const TreeLiteral& actual, const TreeLiteral& expected) {
   if (actual.index() != expected.index()) return false;

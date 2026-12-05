@@ -17,6 +17,22 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d0de4fe4` · 默认参数里的非有限数值（2026-12-05）
+
+- `3711041/MathUtils.mjs` 在 `3241b8793` 拒绝，现完整发布 1,364
+  字节，通过 Node 语法检查和 92 组独立行为对照。`clamp` 和 `isBetween`
+  保留默认上下界、函数长度和调用时的转换顺序。SDK 原文回编仍因已有的
+  带引号导出名失败，改写该导出名的副本通过 O0/O2 回编。
+  [导出与回编核验](../../../artifacts/decompile/main-math-nonfinite-acceptance/verification.json) ·
+  [行为验证](../../../artifacts/decompile/main-math-nonfinite-behavior/behavior.log)
+- SDK 夹具在 O0/O2 复现名称解析前的默认值拒绝，候选通过 46 组方法及
+  普通函数对照。覆盖同名参数、显式传参和负零。分相 `try/catch` 近邻
+  两种优化级别及上一条 `SimHashUtils.mjs` 以 `--workers 8` 核对，全部
+  制品逐字节一致。
+  [旧版复现](../../../artifacts/decompile/main-math-nonfinite-acceptance/baseline.log) ·
+  [候选夹具](../../../artifacts/decompile/main-math-nonfinite-acceptance/candidate.log) ·
+  [通用性审计](shape-restrictions-audit.md#默认参数里的非有限数值2026-12-05)
+
 ## 仓内动态 ABC `d0de4fe4` · 循环保护区内的 BigInt 字面量（2026-12-05）
 
 - `3093650/SimHashUtils.mjs` 在 `98f01029b` 拒绝，现完整发布 1,925

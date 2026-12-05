@@ -2,6 +2,7 @@
 #include "assignment_values.h"
 #include "for_in_emission.h"
 #include "integer_nan.h"
+#include "operand_literal.h"
 #include "staged_literal_names.h"
 #include "expression_forest.h"
 #include "evaluation_sequence.h"
@@ -1544,25 +1545,11 @@ class ForestBuilder {
     const auto repeated = RepeatedEvaluationOperand(graph_, evaluation_, resolved);
     return std::visit([&](const auto& value) -> ExprId {
       using T = std::decay_t<decltype(value)>;
-      if constexpr (std::is_same_v<T, analysis::IntegerLiteral>)
-        return Literal(IntegerLiteral{value.value}, origin);
-      else if constexpr (std::is_same_v<T, analysis::Float64Bits>)
-        return Literal(NumberLiteral{value.value}, origin);
-      else if constexpr (std::is_same_v<T, analysis::SpecialValue>) {
-        using S = analysis::SpecialValue;
-        switch (value) {
-          case S::kUndefined: return Literal(UndefinedLiteral{}, origin);
-          case S::kNull: return Literal(NullLiteral{}, origin);
-          case S::kTrue: return Literal(BooleanLiteral{true}, origin);
-          case S::kFalse: return Literal(BooleanLiteral{false}, origin);
-          case S::kNaN: return Literal(NumberLiteral{std::bit_cast<std::uint64_t>(
-              std::numeric_limits<double>::quiet_NaN())}, origin);
-          case S::kInfinity: return Literal(NumberLiteral{std::bit_cast<std::uint64_t>(
-              std::numeric_limits<double>::infinity())}, origin);
-        }
-        throw Error::kUnsupportedOperation;
+      if constexpr (!std::is_same_v<T, analysis::ValueId>) {
+        const auto literal = OperandLiteral(value);
+        Require(literal.has_value(), Error::kUnsupportedOperation);
+        return Literal(*literal, origin);
       } else {
-        static_assert(std::is_same_v<T, analysis::ValueId>);
         Require(value.value < forest_.bindings.values.size(), Error::kBinding);
         if (const auto saved = SavedTransport(graph_, evaluation_, value)) {
           const auto* symbol = std::get_if<SymbolId>(&forest_.bindings.values[saved->value]);

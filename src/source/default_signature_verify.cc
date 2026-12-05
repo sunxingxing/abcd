@@ -4,6 +4,7 @@
 
 #include "default_signature.h"
 #include "default_functions.h"
+#include "operand_literal.h"
 #include "parameter_expression_tree.h"
 #include "tree_checks.h"
 #include "tree_flow.h"
@@ -137,6 +138,11 @@ class SignatureCheck {
       } else if (body_.Capture() && body_.Capture()->candidate.shape.parameter == i) {
         const auto* symbol = std::get_if<SymbolExpr>(&node.expression);
         Require(symbol && expected_capture == symbol->symbol, Error::kContext);
+      } else if (const auto* expected = std::get_if<analysis::SpecialValue>(&formals[i]->fallback);
+          expected && (*expected == analysis::SpecialValue::kNaN || *expected == analysis::SpecialValue::kInfinity)) {
+        const auto canonical = OperandLiteral(*expected);
+        const auto* number = literal ? std::get_if<NumberLiteral>(literal) : nullptr;
+        Require(number && number->bits == std::get<NumberLiteral>(*canonical).bits, Error::kLiteral);
       } else Require(literal && SameLiteral(*literal, formals[i]->fallback), Error::kLiteral);
       Require(formals[i]->initializer.value < graph.ops.size() &&
           node.origin.value == graph.ops[formals[i]->initializer.value].origin.value, Error::kOrigin);
