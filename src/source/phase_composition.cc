@@ -778,8 +778,11 @@ class Composition {
           Require(consumer);
           field = inline_roots[consumer->value];
         }
-        Require(LiteralOwner(field) == owner && IsStagedLiteral(plan_.literals ? &*plan_.literals : nullptr, field) &&
-            StatementRoot(field));
+        // A verified selected arm can own a field's RHS up to its incoming
+        // edge. Its events are still part of this same literal interval.
+        const bool verified_arm = mask[field.value] && valid_[field.value] && SelectedArm(field);
+        Require(LiteralOwner(field) == owner && StatementRoot(field) &&
+            (IsStagedLiteral(plan_.literals ? &*plan_.literals : nullptr, field) || verified_arm));
       }
       mask[i] = 1;
     }
