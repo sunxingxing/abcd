@@ -17,6 +17,29 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `92c21481` · 外层实参中的可选调用（2026-12-05）
+
+- `1899510/ThemeCardGallery.mjs` 已完整输出 171,624 字节。方法
+  `1900121` 在 PC 528 读取 `Log.info`，在 PC 562 取可选调用的成员，
+  经过两次拼接后在 PC 603 调用先前保存的 `Log.info`。求值计划已
+  记录可选成员由第一个空值测试持有，原组合遗漏了这个读取。现将首
+  测试的读取及其依赖纳入同一原始效果区间，外层引用继续独立复验。
+  [主线基线](../../../artifacts/decompile/main-theme-card-ref-trace/record/manifest.json) ·
+  [首个区间拒绝](../../../artifacts/decompile/main-theme-card-composition-detail/fixture.log) ·
+  [完整输出](../../../artifacts/decompile/main-theme-card-composition-release/record/manifest.json)
+- 3 项定向 CTest 通过。引用前缀测试在 API 18、24 的 O0/O2 共发布
+  34 份夹具，26,920 组行为对照捕捉到两种提前求值变异，包含内外层
+  getter、`this`、空值、非函数、字符串转换和各效果点的异常路径。
+  去掉修复的 O0 夹具在同一调用引用处拒绝。上一条实包 record 与
+  三个近邻夹具用 `--workers 8` 对照，共 42 份制品逐字节一致。
+  [定向 CTest](../../../artifacts/decompile/main-theme-card-composition-release/ctest.log) ·
+  [夹具基线](../../../artifacts/decompile/main-theme-card-composition-release/baseline-fixture.log) ·
+  [验证摘要](../../../artifacts/decompile/main-theme-card-composition-release/verification.json)
+- 第 511 行的位置映射分别保留外层成员、内层成员和调用、两次拼接及
+  外层调用。原文通过 `node --check`。SDK O0/O2 在字符串导出名处
+  拒绝，调整导出拼写的验证副本可回编。
+  [源码位置](../../../artifacts/decompile/main-theme-card-composition-release/positions.json)
+
 ## 仓内动态 ABC `92c21481` · 数组解构写入失败时的迭代器身份（2026-12-05）
 
 - `1078584/SCBScreenSessionManager.mjs` 已完整输出 29,050 字节。方法

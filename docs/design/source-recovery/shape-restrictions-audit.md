@@ -1,5 +1,28 @@
 # 按用户要求进行的恢复条件审计
 
+## 外层实参中的可选调用（2026-12-05）
+
+1. **共因。** `ThemeCardGallery.mjs/1900121` 和 O0/O2 夹具均在外层
+   调用报 `kNotInline`。组合跟踪显示内层选择已通过，扫描到首个空值
+   测试持有的属性读取时却误判为外部效果，无法接回先前的外层成员。
+   [原始拒绝](../../../artifacts/decompile/main-theme-card-ref-trace/record/manifest.json) ·
+   [区间跟踪](../../../artifacts/decompile/main-theme-card-composition-detail/fixture.log)
+2. **近邻。** 可选成员直接作实参、可选接收者经拼接作实参和仅返回拼接
+   在原实现均可恢复，候选输出逐字节一致。新增夹具使较早实参、
+   可选成员求值和结果转换都能抛错。把可选调用移到外层 getter 之前的
+   变异可由事件序列检测。含另一条未证明前驱或不兼容异常状态的特定
+   编译形态仍需按各自的原有效果或异常条件核对。
+   [夹具与反例](../../../tests/integration/phased_reference_prefix_boundary.mjs) ·
+   [对照验证](../../../artifacts/decompile/main-theme-card-composition-release/verification.json)
+3. **适用条件。** 首次观察必须带有现有的谓词保存证明，并属于已提交
+   选择区域的测试。组合仍核对每个前置事件的原顺序和异常状态。提前求
+   值会改变接收者和调用事件的次序，反例保持可观测。
+4. **所有者。** `PhasePredicateExecutionRoot` 以首次观察的
+   `UseId` 提供归属，分相组合使用已有测试到选择区域的映射。相同映射
+   供构建和独立复验使用，CallPlan 另查接收者及调用身份。没有新增图、
+   数据结构或求解。
+   [分相成员引用](phased-call-references.md#可选调用作为更大表达式的操作数)
+
 ## 数组解构写入失败时的迭代器身份（2026-12-05）
 
 1. **共因。** `SCBScreenSessionManager.mjs/1080377` 的 Step 回放认识原

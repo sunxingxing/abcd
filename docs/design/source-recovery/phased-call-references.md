@@ -28,3 +28,12 @@ ancestor 前缀按严格递减 getter OpId 分段，彼此不重叠。索引、�
 先执行、callee 改写、两级 receiver、条件短路及各处异常。配对 Push 验收仅检查
 registration methods 和 callbacks，以 prototype 调用隔离未恢复 constructor；
 这不能代替整个 record 或平台运行验证。
+
+## 可选调用作为更大表达式的操作数
+
+可选调用的属性读取可能同时供空值测试和有值分支中的调用使用。求值
+计划在第一个测试保留这一读取，并通过原 `UseId` 记录该测试。分相
+表达式组合通过 `PhasePredicateExecutionRoot` 获取该归属。若首个测试属于
+已经验证的选择区域，同一读取及其内联依赖也纳入该区域的有序区间。
+组合继续逐项检查原效果顺序、异常去向和待复制的状态。外层调用的
+接收者和已保存成员继续由既有 CallPlan 独立核对。
