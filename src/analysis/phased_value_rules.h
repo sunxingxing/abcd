@@ -56,7 +56,7 @@ struct PhaseImportInput {
 // Traverses every kind of successor from entry; environment absence is checked
 // against this topology, never used as a reachability oracle.
 std::vector<PhaseReachability> CheckPhaseInput(const PhaseImportInput& input, PhaseQuota& quota);
-const EnvironmentRenewal* ResetProjection(const PhasedValueInput& input, PhaseQuota& quota);
+const EnvironmentRenewal* ResetProjection(const PhasedValueInput& input);
 [[nodiscard]] std::variant<PhasedImportProof, ValueImportFailure> VerifyPhaseGraph(
     const ValueProgram&, const PhaseImportInput&, SemanticBudget);
 ValueOperand PhaseLiteral(const ScalarValue& value);

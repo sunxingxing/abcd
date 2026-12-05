@@ -187,6 +187,18 @@ class EnvironmentRenewal(unittest.TestCase):
     }
     return await o.finish();
   '''
+  # The next-generation copy can execute after leaving the try that owns value.
+  protected_loop = '''
+    for (let i = 0; i < n; i++) {
+      try {
+        let value = o.make(i);
+        o.keep(() => value);
+        %s
+      } catch (error) { return o.caught(error); }
+      %s
+    }
+    return await o.finish();
+  '''
   behavior = '''
     import assert from 'node:assert/strict';
     import {pathToFileURL} from 'node:url';
@@ -202,10 +214,11 @@ class EnvironmentRenewal(unittest.TestCase):
       const o = {
         first: i => step('first', i, skips && i === 0),
         ready: i => step('ready', i, !skips || i !== 1),
-        make: i => step('make', i, 10 + i),
+        make: i => step('make', i, skips && i === 3 ? undefined : 10 + i),
         accept: v => step('accept', v, !skips || (v !== 12 && v !== 2)),
         keep(f) { callbacks.push(f); step('keep', f()); },
         done: v => step('done', v, skips && v === 14),
+        decide: async v => step('decide', v, skips && v === 14),
         finish: async () => step('finish', null, -1),
         caught(e) { assert.equal(e, failure); return step('caught', null, -2); },
         after: i => step('after', i),
@@ -216,7 +229,7 @@ class EnvironmentRenewal(unittest.TestCase):
       return [result, log, callbacks.map(f => f())];
     }
     for (const skips of [false, true])
-      for (const fault of [null, 'first', 'ready', 'make', 'accept', 'keep', 'done', 'after', 'finish'])
+      for (const fault of [null, 'first', 'ready', 'make', 'accept', 'keep', 'done', 'decide', 'after', 'finish'])
         assert.deepEqual(await trace(emitted.run, skips, fault), await trace(original.run, skips, fault));
   '''
   variants = [
@@ -224,6 +237,9 @@ class EnvironmentRenewal(unittest.TestCase):
    ('next-generation', renewed),
    ('caught', 'try {' + initialized + '} catch (error) { return o.caught(error); }'),
    ('normal-join', normal_join),
+   ('protected-stop', protected_loop % ('if (o.done(value)) return value;', '')),
+   ('protected-await', protected_loop % ('if (await o.decide(value)) return value;', '')),
+   ('protected-follow', protected_loop % ('o.done(value);', 'o.after(i);')),
   ]
   with tempfile.TemporaryDirectory() as temporary:
    directory = Path(temporary)
@@ -243,6 +259,6 @@ class EnvironmentRenewal(unittest.TestCase):
        self.assertEqual(record['source_status'], 0, record)
        emitted = out / record['source']
        subprocess.run(['node', '--input-type=module', '-e', behavior, source, emitted], check=True)
-       record_node(abc, out, source, __file__, 18, STRUCTURE)
+       record_node(abc, out, source, __file__, 20, STRUCTURE)
 
 if __name__ == '__main__': unittest.main()

@@ -26,7 +26,7 @@ static std::variant<ImportedPhases, ValueImportFailure> BuildPhaseGraph(
   try {
     PhaseQuota quota{budget};
     const auto reachable = CheckPhaseInput(input, quota);
-    const auto* reset = input.bound ? ResetProjection(*input.bound, quota) : nullptr;
+    const auto* reset = input.bound ? ResetProjection(*input.bound) : nullptr;
     const auto& flow = input.flow;
     const auto values = input.ssa.Values();
     RequirePhase(!flow.instructions.empty(), Error::kInvalidGraph);

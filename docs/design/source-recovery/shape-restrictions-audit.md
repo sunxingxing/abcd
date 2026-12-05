@@ -1,5 +1,32 @@
 # 按用户要求进行的恢复条件审计
 
+## 循环绑定的私有搬运（2026-12-05）
+
+1. **是否共因。** `229998/230259` 在 PC 231 初始化绑定。环境更新已证明
+   PC 668 到 PC 677 的读、复制和恢复只服务于下一物理环境的私有搬运。旧
+   导入以可能包含 `Hole` 为启用条件，普通值的搬运仍进入词法访问计划，
+   让外层读取误触发内层 `try` 的作用域检查。三个独立编译的异常结构在
+   O0/O2 均复现同一义务。
+   [环境更新追踪](../../../artifacts/decompile/main-cb45f742-upload-file-renewal-trace/trace.log) ·
+   [旧版夹具](../../../artifacts/decompile/main-cb45f742-upload-reset-verified/fixture-baseline.log)
+2. **还会在哪里发生。** 声明处于 `try`、循环更新处于外层容器时，正常续接、
+   异步恢复和提前退出均会影响搬运是否跨过源码作用域。普通循环近邻在
+   旧版已完整，其合成名称会随暂存项删除发生编号变化。早期捕获和有写入
+   的逃逸闭包仍用可观察搬运的既有测试验证。外部语料覆盖未统计。
+   [独立编译探针](../../../artifacts/decompile/main-cb45f742-upload-reset-probe) ·
+   [行为夹具](../../../tests/isa/environment_renewal_test.py)
+3. **什么可以复用。** 环境更新须证明每个世代的声明执行、源绑定恢复以及
+   搬运的闭合用途，才能省略它标记的快照、恢复和标量复制。`undefined`
+   及其它普通值适用同一规则。真实读取与捕获保留，已证可观察的跨迭代
+   状态仍由既有搬运路径处理。行为对照包含捕获旧世代及用户异常身份。
+   [闭合用途证明](../../../src/analysis/environment_renewal.cc) ·
+   [行为对照](../../../artifacts/decompile/main-cb45f742-upload-reset-verified/fixture-candidate.log)
+4. **是否统一。** 分相图导入和独立校验共用 `ResetProjection`，读取同一
+   `EnvironmentRenewal` 的操作和 SSA 标记。移除用于选择导入路径的值域
+   扫描，复用原有图、索引和证明，保持作用域及异常验收条件。
+   [分相导入规则](../../../src/analysis/phased_value_rules.cc) ·
+   [发布验证](../../../artifacts/decompile/main-cb45f742-upload-reset-verified/verification.json)
+
 ## 条件中的数组展开位置（2026-12-05）
 
 1. **是否共因。** `1427770/1428180` 的 PC 1268 已被验证为私有数组展开的
