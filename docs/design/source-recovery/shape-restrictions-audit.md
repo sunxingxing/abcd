@@ -24,6 +24,31 @@
    [快照规划](../../../src/source/predicate_snapshots.cc) ·
    [制品对照](../../../artifacts/decompile/main-receiver-snapshot-checked-parity/parity.json)
 
+## 短路条件中的循环快照刷新（2026-12-06）
+
+1. **是否共因。** 真实方法的 PC 15512 回边有已登记的刷新写入。短路条件
+   的表达式布局在 Boolean 合流后丢失到达路径，独立的暂存核对因而接受
+   了绕过写入的路径作为可能路径。两个 O2 夹具在旧版均到达同一失败检查。
+   [原边跟踪](../../../artifacts/decompile/main-index-refresh-repeat-edge-provenance/trace.log) ·
+   [夹具复现](../../../artifacts/decompile/main-index-refresh-repeat-parity/and-O2-traced.log)
+2. **还会在哪里发生。** `&&` 和 `||` 共用短路条件布局，组合条件可以
+   在首段或后段跳过循环体，也可以先更新随后由 catch 观察的值。本轮对照
+   包括嵌套条件、多个判断和不同更新位置。`for…in` 复用同一快照边检查，
+   现有枚举行为对照通过，尚无同一失败的独立枚举夹具。
+   [行为夹具](../../../tests/integration/for_of_caught_iteration.mjs) ·
+   [对照结果](../../../artifacts/decompile/main-index-refresh-repeat-parity/verification.json)
+3. **什么可以复用。** 短路条件有一条原始分支边已被迭代步骤证明指定
+   刷新写入时，整条条件链使用语句布局，写入先于原转移。没有该写入的
+   分支继续使用现有的布局和校验。回归分别在判断、推进与循环体抛错，
+   核对捕获对象身份与 catch 所见的值。
+   [定向测试](../../../artifacts/decompile/main-index-refresh-conditional-repeat-verified/ctest-final.log)
+4. **是否统一。** `PlaceLoopStepStages` 保留放置所有权，树构建消费原来
+   的边计划。已有语句布局和边副本校验保持每条到达路径，暂存校验继续
+   对照实际的每一个到达写入。没有增加构图、图复制或求解。
+   [树构建](../../../src/source/function_tree.cc) ·
+   [边校验](../../../src/source/tree_flow.cc) ·
+   [暂存校验](../../../src/source/exception_stage_recovery.cc)
+
 ## 异步迭代步骤的异常暂存（2026-12-06）
 
 1. **是否共因。** 真实方法与 SDK O0 空循环都在异常保存组中检查隐式 await

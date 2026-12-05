@@ -233,11 +233,89 @@ async function checkOptionalLoop(directory) {
   return comparisons;
 }
 
+async function checkConditionalRepeat(directory) {
+  function observe(run, routes, fault) {
+    const events = [];
+    const marker = {};
+    const event = (name, value) => {
+      events.push(name);
+      if (name === fault) throw marker;
+      return value;
+    };
+    const iterable = {[Symbol.iterator]() {
+      let index = 0;
+      return {
+        next() {
+          const item = index++;
+          event(`next:${item}`);
+          return {
+            get done() { return event(`done:${item}`, item === routes.length); },
+            get value() {
+              event(`value:${item}`);
+              return {
+                item,
+                get first() { return event(`first:${item}`, routes[item][0]); },
+                get second() { return event(`second:${item}`, routes[item][1]); },
+              };
+            },
+          };
+        },
+        return() { return event('close', {}); },
+      };
+    }};
+    let visits = 0;
+    const [carried, error] = run(iterable, (previous, value) =>
+      event(`visit:${visits++}`, previous + value.item + 1));
+    assert.ok(error === undefined || error === marker);
+    return {events, carried, caught: error === marker};
+  }
+
+  let comparisons = 0;
+  for (const [name, operator, updateEarly] of [
+    ['and', '&&', false], ['and-updated', '&&', true], ['or', '||', false],
+  ]) {
+    const text = `export function run(items, visit) {
+      let carried = 0;
+      try {
+        for (const value of items) {
+          ${updateEarly ? 'carried = visit(carried, value);' : ''}
+          if (value.first ${operator} value.second) continue;
+          carried = visit(carried, value);
+        }
+      } catch (error) { return [carried, error]; }
+      return [carried];
+    }`;
+    const input = join(directory, `repeat-${name}.js`);
+    writeFileSync(input, text);
+    const {run: original} = await import('data:text/javascript,' + encodeURIComponent(text));
+    for (const level of [0, 2]) {
+      const label = `repeat-${name}-O${level}`, output = join(directory, label), abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+        `--opt-level=${level}`, '--output', abc, input]);
+      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = manifest.records.find(entry => entry.source_status !== 2);
+      assert.ok(record?.source_complete, `${label}: ${JSON.stringify(record?.source_failure)}`);
+      const {run} = await import(pathToFileURL(join(output, record.source)));
+      for (const routes of [[], [[true, true], [false, true], [true, false]],
+        [[false, false], [true, true], [false, true]], [[true, false], [false, false], [true, true]]]) {
+        const {events} = observe(original, routes);
+        for (const fault of [undefined, ...events]) {
+          assert.deepEqual(observe(run, routes, fault), observe(original, routes, fault), `${label}/${fault}`);
+          ++comparisons;
+        }
+      }
+    }
+  }
+  return comparisons;
+}
+
 const temporary = mkdtempSync(join(tmpdir(), 'abcd-for-of-caught-iteration-'));
 try {
   const oracle = join(temporary, 'oracle.mjs');
   copyFileSync(source, oracle);
   const expected = await import(pathToFileURL(oracle));
+  console.log(`${await checkConditionalRepeat(temporary)} conditional repeat comparisons`);
   let comparisons = await checkOptionalLoop(temporary);
   for (const level of [0, 2]) {
     const abc = join(temporary, `O${level}.abc`);

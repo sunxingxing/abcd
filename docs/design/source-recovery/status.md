@@ -39,6 +39,25 @@
 - 按暂停约定未重扫 144 条集合。独立报告中的其余 50 条回归和 19 个
   文件级内存中止仍待处理，其中 3 个为相对上一轮新增中止。
 
+## 仓内动态 ABC `d0de4fe4` · 短路条件中的循环快照刷新（2026-12-06）
+
+- `10704821/IndexRefreshTasks.ets` 已完整导出 17,976 字节，通过 DevEco
+  es2abc 语法解析。方法 `10705041` 的回边从原 PC 15512 到 12590，快照
+  放置已为它安排写入。旧表达式布局把各边的 Boolean 结果先合流再测试，
+  源码流校验由此看到一条绕过写入的路径。有迭代步骤刷新写入的短路分支复用
+  现有语句布局，在离开条件前执行原边写入。原始控制、异常暂存及源码流仍独立复核。
+  [回边与所有权](../../../artifacts/decompile/main-index-refresh-repeat-edge-provenance/trace.log) ·
+  [完整清单](../../../artifacts/decompile/main-index-refresh-repeat-statement-candidate/record/manifest.json)
+- 两个 SDK O2 夹具在旧版同一个快照校验点失败，新版均完整。六项
+  定向 CTest 通过，含 362 组新增行为对照，检查不同首存、短路、重复推进及
+  getter、循环体和推进抛错时 catch 看到的值。26 个已完整的 O0/O2 近邻使用
+  同一份 ABC 逐字节对照，共 312 份制品一致。
+  [定向测试](../../../artifacts/decompile/main-index-refresh-conditional-repeat-verified/ctest-final.log) ·
+  [制品对照](../../../artifacts/decompile/main-index-refresh-repeat-parity/verification.json) ·
+  [通用性审计](shape-restrictions-audit.md#短路条件中的循环快照刷新2026-12-06)
+- 下一条 `10778586/OnAppCollectManager.mjs` 原已完整，六份制品逐字节一致。
+  [定向清单](../../../artifacts/decompile/main-on-app-collect-manager-first/record/manifest.json)
+
 ## 仓内动态 ABC `d0de4fe4` · 异步迭代步骤的异常暂存（2026-12-06）
 
 - `10704821/IndexRefreshTasks.mjs` 的方法 `10705041` 越过求值阶段的
@@ -54,10 +73,11 @@
   [行为对照](../../../artifacts/decompile/main-index-refresh-native-await-fixtures/ctest.log) ·
   [字节对照](../../../artifacts/decompile/main-index-refresh-native-await-fixtures/parity.json) ·
   [通用性审计](shape-restrictions-audit.md#异步迭代步骤的异常暂存2026-12-06)
-- 真实记录仍停在分相树的迭代器恢复检查，报告位置为迭代器的原 PC 3149。
+- 通过此阶段后，真实记录曾停在分相树的迭代器恢复检查，报告位置为迭代器的原 PC 3149。
   路径跟踪显示，PC 14817 的普通异常暂存可以沿 PC 15227 的分支直接
   `continue`，把上一次保存带进 `next()`。它和回边刷新引用同一个
-  原始 Phi，但这个读取并不支配 `next()`，尚未证明该路径上的动态值相同。
+  原始 Phi，但这个读取并不支配 `next()`。随后在上面的短路条件修复中查明，
+  合流后的再次取分支让校验看到了绕过已安排快照刷新的路径。
   直线与嵌套的 O0/O2 对照都保留各自的回边保存，已有 48 份产物不变。
   [当前清单](../../../artifacts/decompile/main-index-refresh-native-await-candidate/record/manifest.json) ·
   [continue 到达路径](../../../artifacts/decompile/main-index-refresh-stage-bypass-path/trace.log) ·
