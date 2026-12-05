@@ -1,5 +1,28 @@
 # 按用户要求进行的恢复条件审计
 
+## 对象剩余解构中的私有存储（2026-12-06）
+
+1. **是否共因。** 剩余复制之前的最后一次效果是局部词法槽写入，旧版
+   直接将该事件当成对应的属性 Get，触发没有位置的求值拒绝。同步及
+   分相 O0/O2 上都复现，分相随后还会尝试把排除键内联到复制。
+   [实样旧追踪](../../../artifacts/decompile/main-kit-model-object-rest-trace/trace.log) ·
+   [旧夹具](../../../artifacts/decompile/main-kit-model-private-rest-tests/baseline.log)
+2. **还会在哪里发生。** 捕获默认参数、多个字段以及 await 之前的局部写入
+   都可能在同一段解构中出现。循环中存活的捕获可能来自较早执行，该情形
+   需要额外的激活证明。
+   [等价形态](../../../tests/integration/isa_object_rest.mjs)
+3. **什么可以复用。** 延后的写入须是无异常的本地已分配槽，成功复制先于
+   所有原始读和捕获。每一段前后效果必须精确相接，提前复制期间不能有本地
+   catch 或观察旧槽的回调。正例比较默认值、getter、符号键及抛错顺序；反例
+   在复制期间通过已逃逸闭包读取原值。
+   [定向结果](../../../artifacts/decompile/main-kit-model-private-rest-rechecked/ctest.log)
+4. **是否统一。** 剩余解构的普通和分相证明共用槽观察边界，延用原始
+   效果顺序和支配树，并由求值验证器独立复算。分相求值消费已认证的目标
+   和物化输入规则，打印继续复用早先的对象剩余表面。
+   [求值证明](../../../src/source/object_rest_plan.cc) ·
+   [分相求值](../../../src/source/phase_corridor.cc) ·
+   [制品对照](../../../artifacts/decompile/main-kit-model-private-rest-parity/verification.json)
+
 ## 后续成员读取前完成的分相选区（2026-12-06）
 
 1. **是否共因。** `AbilityRouter` 早一次调用在旧的独立选区规划中得到

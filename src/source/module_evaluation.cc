@@ -19,7 +19,7 @@ std::optional<TemporaryReason> RootTemporaryReason(const analysis::ValueProgram&
   if (!uses.first) {
     // Object destructuring has a destination for every Get and rest copy,
     // including operations whose result the bytecode never reads again.
-    if (plan.object_rest && plan.object_rest->targets[producer.value])
+    if (IsObjectRestTarget(plan, producer))
       return TemporaryReason::kEffectSnapshot;
     return {};
   }

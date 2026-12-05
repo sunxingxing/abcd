@@ -56,7 +56,13 @@ std::optional<EvaluationShape> DescribeEvaluation(const analysis::ValueOperation
       if (op.action != analysis::PatternAction::kAcquire) shape.inputs = InputEvaluation::kPatternRecord;
       return shape;
     }
-    else if constexpr (std::is_same_v<T, analysis::ValueObjectRest>) return EvaluationShape{kNamedRead,true,op.keys};
+    else if constexpr (std::is_same_v<T, analysis::ValueObjectRest>) {
+      // The native pattern consumes earlier observations and key snapshots.
+      // Its source surface owns the Get and copy statements separately.
+      EvaluationShape shape{kNamedRead, true, op.keys};
+      shape.inputs = InputEvaluation::kMaterialized;
+      return shape;
+    }
     else if constexpr (std::is_same_v<T, analysis::ValueCopyProperties>) {
       switch (op.kind) {
         case analysis::ObjectMutationKind::kCopyProperties:
