@@ -1,5 +1,8 @@
 #include "array_pattern_surface.h"
 
+#include <array>
+#include <bit>
+
 #include "tree_checks.h"
 
 namespace abcd::source {
@@ -154,6 +157,26 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
         budget.Step();
         auto member = tree.children[block->first_child + j];
         auto current = form(member);
+        struct Preparation { SymbolId binding; ArrayTargetPreparation source; };
+        // A Reference consumes at most one base and one computed key.
+        // Their retained roots can contain independently checked expression
+        // subtrees, but no other statement may run between the preparations
+        // and the iterator step.
+        std::array<Preparation, 2> preparations{};
+        std::size_t prepared = 0;
+        while (current && current->target && !Pattern(tree, current->value) &&
+               prepared < preparations.size() && j + 1 < block->child_count) {
+          budget.Step();
+          const auto storage = bindings.Storage(*current->target);
+          const auto use = At(bindings.scope_uses, storage.value);
+          if (!use.IsolatedDefinitionRead() || use.first != member ||
+              bound[storage.value].module_declaration) break;
+          budget.Step(std::bit_width(bindings.frame_markers.size()));
+          if (std::ranges::binary_search(bindings.frame_markers, member)) break;
+          preparations[prepared++] = {storage, {member, current->value}};
+          member = tree.children[block->first_child + ++j];
+          current = form(member);
+        }
         std::optional<StmtId> member_step;
         if (!current && At(bindings.omitted, member.value) && j + 1 < block->child_count) {
           // The binding plan may remove a private result slot and transfer the
@@ -207,6 +230,29 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
         if (step && (step->action == PatternAction::kStep || step->action == PatternAction::kCollectRest)) {
           const bool rest = step->action == PatternAction::kCollectRest;
           if (!ReadsRecord(tree, step->operand, record)) break;
+          std::optional<ArrayTargetPreparation> base, key;
+          if (prepared) {
+            if (rest || !current->member_assignment) break;
+            const auto& assignment = std::get<AssignmentExpr>(tree.expressions[current->member_assignment->value].expression);
+            const auto& target = std::get<MemberTarget>(assignment.target);
+            const auto* computed = std::get_if<ComputedKey>(&target.key);
+            const auto base_binding = binding_read(target.base);
+            const auto key_binding = computed ? binding_read(computed->expression) : std::nullopt;
+            bool matched = true;
+            for (const auto& preparation : std::span(preparations).first(prepared)) {
+              budget.Step();
+              const auto use = At(bindings.scope_uses, preparation.binding.value);
+              if (use.last != member) { matched = false; break; }
+              if (base_binding == preparation.binding && !key && !base)
+                base = preparation.source;
+              else if (key_binding == preparation.binding && !key)
+                key = preparation.source;
+              else { matched = false; break; }
+            }
+            // An unprepared base must be stable across the prepared key.
+            if (!matched || (key && !base && base_binding &&
+                !At(bindings.scope_uses, base_binding->value).private_temporary)) break;
+          }
           if (current->target) {
             const auto storage = bindings.Storage(*current->target);
             if (std::holds_alternative<DeclarationStmt>(tree.statements[member.value].statement)) {
@@ -227,7 +273,7 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
             member_targets = assigned = true;
           } else if (!rest) ++discard_count;
           out.targets.push_back({member, current->target, current->declaration.has_value(),
-              current->member_assignment, member_step});
+              current->member_assignment, member_step, base, key});
           if (rest) {
             close = member;
             strict_rest = true;
@@ -265,10 +311,12 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
       out.statements[acquire.value] = static_cast<std::uint32_t>(out.patterns.size());
       out.patterns.push_back(surface);
       for (std::uint32_t k = first; k < out.targets.size(); ++k) {
-        budget.Step(); out.members[out.targets[k].statement.value] = 1;
-        if (const auto step = out.targets[k].member_step) out.members[step->value] = 1;
+        budget.Step(); out.members[out.targets[k].statement.value] = FoldedArrayPatternMember{};
+        if (const auto step = out.targets[k].member_step) out.members[step->value] = FoldedArrayPatternMember{};
+        if (const auto& base = out.targets[k].base) out.members[base->statement.value] = base->value;
+        if (const auto& key = out.targets[k].key) out.members[key->statement.value] = key->value;
       }
-      out.members[close->value] = 1;
+      out.members[close->value] = FoldedArrayPatternMember{};
       i = j;
     }
   }

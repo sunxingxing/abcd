@@ -331,7 +331,8 @@ class PatternParser {
       : body_(body), next_(begin), begin_(begin), frame_(frame), names_(names), bytes_(bytes), replay_(replay),
         abrupt_aliases_(replay ? &replay->memory : std::pmr::get_default_resource()),
         register_positions_(abrupt_aliases_.get_allocator().resource()),
-        retained_writes_(abrupt_aliases_.get_allocator().resource()) {}
+        retained_writes_(abrupt_aliases_.get_allocator().resource()),
+        target_done_(abrupt_aliases_.get_allocator().resource()) {}
   ~PatternParser() {
     if (active_write_failure_) replay_->memory.Release(active_write_failure_->Bytes());
     if (exhausted_write_failure_) replay_->memory.Release(exhausted_write_failure_->Bytes());
@@ -390,8 +391,10 @@ class PatternParser {
       const auto step = prepared ? *prepared : *found;
       Require(context_end && step.index != outer_.index);
       match.steps.push_back({next_}); Keep(match, next_);
-      if (replay_) ReplayStep(step, match);
-      else Step(step, match);
+      if (replay_) {
+        if (!prepared) target_done_.clear();
+        ReplayStep(step, match);
+      } else Step(step, match);
       if (prepares_target) Require(member_binding_ == next_);
       if (next_ < body_.instructions.size() && Pc() != *context_end && !StepStart(Pc()) && !rest_prelude_) {
         const auto& binding = Next();
@@ -642,25 +645,70 @@ class PatternParser {
     return Region{target->region.value, region.offset, {region.offset.value + region.length}, target->handler_pc};
   }
   std::optional<Region> PrepareMemberStep(PatternMatch& match) {
-    // A target may copy its already evaluated receiver/key before entering
-    // the protected iterator step. Retain those copies and their positions.
-    // No call, lookup, protocol read or unproved accumulator transport moves.
+    // The preceding member Set leaves the register file unchanged.
+    // Carry its shared active/exhausted flag slots to this preparation.
+    std::pmr::set<abc::RegisterId> done_slots(target_done_.begin(), target_done_.end(), &replay_->memory);
+    done_slots.insert(done_);
+    std::optional<std::pmr::set<abc::RegisterId>> throwing_done;
     bool has_accumulator = false;
     while (Pc() < outer_.end) {
       MethodTiming::Poll();
-      if (auto step = ProtectedStepAt(Pc())) return step;
-      const auto lifted = analysis::LiftScalarInstruction(body_.instructions[next_].decoded, frame_.registers);
-      const auto* copy = std::get_if<analysis::ScalarAssignment>(&lifted);
+      if (auto step = ProtectedStepAt(Pc())) {
+        target_done_.assign(done_slots.begin(), done_slots.end());
+        if (throwing_done) {
+          // The first element cannot start exhausted. Later targets still
+          // execute after exhaustion, but their failure then skips close.
+          ArrayWriteFailure failure;
+          failure.done_slots.assign(throwing_done->begin(), throwing_done->end());
+          if (!match.steps.empty()) RecordWriteFailure(exhausted_write_failure_, failure);
+          RecordWriteFailure(active_write_failure_, std::move(failure));
+        }
+        return step;
+      }
+      const auto& site = body_.instructions[next_];
+      const auto lifted = analysis::LiftSemanticInstruction(site, names_.header.profile, frame_.registers, &frame_);
+      const auto* instruction = std::get_if<analysis::SemanticInstruction>(&lifted);
+      if (!instruction || abc::GetControlTransfer(site.decoded.opcode) != abc::ControlTransfer::kFallthrough)
+        return {};
+      const auto& effects = instruction->effects;
+      const auto& registers = effects.normal_registers;
+      const auto* copy = std::get_if<analysis::ScalarAssignment>(&instruction->operation);
       const auto* value = copy ? std::get_if<analysis::ScalarValue>(&copy->expression) : nullptr;
-      if (!value || copy->completion != analysis::CompletionEffect::kNormal) return {};
-      if (const auto* reg = std::get_if<abc::RegisterId>(value)) {
-        if (Protocol(*reg) || std::ranges::find(match.normal_writes, *reg) != match.normal_writes.end()) return {};
-      } else if (!has_accumulator || !std::holds_alternative<analysis::Accumulator>(*value)) return {};
-      if (const auto* dest = std::get_if<abc::RegisterId>(&copy->destination)) {
-        if (dest->value >= frame_.locals || Protocol(*dest)) return {};
-        std::erase(match.normal_writes, *dest);
-        std::erase(match.normal_bindings, *dest);
-        std::erase_if(match.live_result_candidates, [&](const auto& binding) { return binding.slot == *dest; });
+      const auto* source = value ? std::get_if<abc::RegisterId>(value) : nullptr;
+      const auto* dest = registers.write ? std::get_if<abc::RegisterId>(&*registers.write) : nullptr;
+      // A copy of the current done flag belongs to the protocol. Its
+      // original value survives in the proof, not as a source-language read.
+      if (source && dest && done_slots.contains(*source) &&
+          copy->completion == analysis::CompletionEffect::kNormal &&
+          effects.normal == analysis::LanguageEffect::kNone &&
+          effects.before_throw == analysis::LanguageEffect::kNone &&
+          effects.exceptional == analysis::ExceptionalCompletion::kImpossible) {
+        if (*dest == iterator() || *dest == method_ || *dest == closed_ || dest->value >= frame_.locals)
+          return {};
+        done_slots.insert(*dest);
+        Use(*dest);
+        match.normal_writes.push_back(*dest);
+        ++next_;
+        continue;
+      }
+      if (!registers.write || registers.range || effects.exceptional == analysis::ExceptionalCompletion::kAlwaysThrow)
+        return {};
+      for (const auto& input : std::span(registers.reads).first(registers.read_count)) {
+        if (const auto* reg = std::get_if<abc::RegisterId>(&input)) {
+          if (Protocol(*reg) || done_slots.contains(*reg)) return {};
+        } else if (!has_accumulator) return {};
+      }
+      if (dest && (dest->value >= frame_.locals || Protocol(*dest))) return {};
+      if (effects.exceptional == analysis::ExceptionalCompletion::kMayThrow) {
+        if (Dispatch().Find(site.offset) != Target(outer_)) return {};
+        if (!throwing_done)
+          throwing_done.emplace(done_slots.begin(), done_slots.end(), &replay_->memory);
+      }
+      if (dest) {
+        done_slots.erase(*dest);
+        // Account for every potentially observed completion without copying
+        // the flag set at each throwing operation.
+        if (throwing_done) throwing_done->erase(*dest);
         retained_writes_.insert(*dest);
       } else has_accumulator = true;
       Keep(match, next_++);
@@ -990,7 +1038,7 @@ class PatternParser {
       }
       return ProveArrayPatternStep(body_, frame_, names_, dispatch,
           {next_, boundary, Target(region), Target(outer_), iterator(), method_, done_, closed_,
-              needs_next, aliases, initialized, std::span(inputs).first(count)}, replay_->memory.Available());
+              needs_next, aliases, initialized, std::span(inputs).first(count), target_done_}, replay_->memory.Available());
     };
     auto extension = !next_step && !rest_prelude_ && end < context_end ?
         ExtendedStepContinuation(end, context_end) : std::nullopt;
@@ -1013,9 +1061,12 @@ class PatternParser {
     // The context catch is shared by every step. It may only rely on
     // a snapshot fact common to all of their original exceptional exits.
     RecordStepExits(*proof,match.steps.size()==1);
+    target_done_.clear();
     if (proof->active_write_failure) {
       Require(proof->accumulator_value && proof->exhausted_write_failure.has_value());
       member_binding_ = end;
+      std::ranges::set_intersection(proof->active_write_failure->done_slots,
+          proof->exhausted_write_failure->done_slots, std::back_inserter(target_done_));
       RecordWriteFailure(active_write_failure_, std::move(*proof->active_write_failure));
       RecordWriteFailure(exhausted_write_failure_, std::move(*proof->exhausted_write_failure));
     }
@@ -1096,6 +1147,7 @@ class PatternParser {
   std::pmr::vector<ArrayPatternAlias> abrupt_aliases_;
   std::pmr::vector<std::uint32_t> register_positions_;
   std::pmr::set<abc::RegisterId> retained_writes_;
+  std::pmr::vector<abc::RegisterId> target_done_;
   std::optional<abc::RegisterId> initialized_undefined_;
   std::optional<std::size_t> member_binding_;
   std::optional<ArrayWriteFailure> active_write_failure_, exhausted_write_failure_;

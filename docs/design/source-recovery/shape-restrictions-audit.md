@@ -1,5 +1,29 @@
 # 按用户要求进行的恢复条件审计
 
+## 数组解构推进前的属性目标（2026-12-05）
+
+1. **共因。** `SCBScreenSession.mjs/1078260` 在获取迭代器后先求出赋值
+   目标的接收者。原解构识别只认可透明拷贝，O0/O2 的属性 getter 变体复现
+   同一拒绝。普通迭代分析后报第二次推进缺少循环证明，属于下游结果。
+   [实包首拒](../../../artifacts/decompile/main-scb-screen-session-close-trace/record.log) ·
+   [编译基线](../../../artifacts/decompile/main-scb-screen-session-close-trace/getterBase-O2.log)
+2. **近邻。** 定向回归覆盖普通函数和方法的接收者、getter、计算键、
+   返回成员接收者的调用、提前耗尽、单次和重复目标读取及异常优先级。
+   派生构造器在 `super()` 前读取接收者的 O0/O2 反例仍拒绝。
+   [对照代码](../../../tests/integration/array_pattern_decision.mjs) ·
+   [验证结果](../../../artifacts/decompile/main-scb-screen-session-release/verification.json)
+3. **适用条件。** 读取准备在原受保护的顺行区间执行，写入限于原可保留
+   的局部结果，抛出边必须通向原解构处理器。已有 Step 和 Close 证明
+   分别核对仍可推进与已耗尽时的完成标志。发射只采用匹配属性目标
+   基值或键的私有定义及唯一读取，保留两者原顺序与独立的属性写入。
+   含控制转移的目标准备、范围调用和 rest 成员目标仍待相应证明。
+4. **所有者。** 字节码归一化借用原派发、Step 和 Close 回放来证明
+   原异常路径，保留目标指令。源码发射查询现有绑定普查与数组模式成员
+   索引，把准备表达式放回同一原生目标。沿用原拓扑和活跃性检查。
+   只在有数组步进的方法记录私有定义的使用次数。没有新增图、图复制或求解。
+   [数组模式设计](array-patterns.md#retained-member-assignment-targets) ·
+   [源码映射](../../../artifacts/decompile/main-scb-screen-session-release/positions.json)
+
 ## 数组解构中的已初始化接收者（2026-12-05）
 
 1. **共因。** `SCBSceneContainerSession.mjs/1052091` 的树已包含

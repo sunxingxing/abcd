@@ -22,6 +22,9 @@ struct ArrayStepInput {
   // A retained strict member Set follows this boundary. Its receiver and
   // register key must still have their incoming values on every outcome.
   std::span<const abc::RegisterId> member_inputs = {};
+  // Copies omitted from the retained target preparation carry the current
+  // completion flag at the original protected step entry.
+  std::span<const abc::RegisterId> prepared_done = {};
 };
 
 struct ArrayStepResultCopy {
