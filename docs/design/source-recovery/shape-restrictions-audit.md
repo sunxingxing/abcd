@@ -1,5 +1,33 @@
 # 按用户要求进行的恢复条件审计
 
+## 保留计算属性的求值点（2026-12-06）
+
+1. **是否共因。** `5460468/5460813` 的 `LiteralPlan` 已证明对象在
+   初始化完成前保持私有。求值计划随后因没有可发布的构造而拒绝。O0/O2
+   的闭包更新、先计算其他字段、循环和独立调用均复现该义务。数组已有
+   `BuildRetainedLiteralCommits` 的原型，之前只处理稠密索引写入。
+   [真实抛出位置](../../../artifacts/decompile/main-nested-reverse-literal-trace/trace.log) ·
+   [夹具基线](../../../artifacts/decompile/main-nested-reverse-verified/baseline.log)
+2. **还会在哪里发生。** 循环中的新对象、前置纯键的独立计算、最后写入命名
+   属性都可复用。前面的动态键仍可触发用户代码，缓冲对象可能在分配时生成
+   方法，带异常处理器的布局还要验证处理器入口状态。这三类保持明确的暂未
+   覆盖边界。
+   [夹具和反例](../../../tests/integration/retained_computed_literal.mjs)
+3. **什么可以复用。** 对象必须是私有普通对象。属性只能执行自有数据属性
+   定义，来到最终定义前必须已取得原操作数。原先在最终定义前转换的键必须
+   可证明没有可观察的转换效果。旧的属性存储与 `RuntimeDefineField` 在该接收者上
+   都建立可写、可枚举、可配置的自有属性。最终键仍在原计算和更新之后转换。
+   回归覆盖两路异常先后、键转换次数、符号、继承 setter、同名覆盖和每轮对象
+   身份。
+   [运行时定义](../../../references/openharmony/arkcompiler/ets_runtime/ecmascript/stubs/runtime_stubs-inl.h) ·
+   [行为证据](../../../artifacts/decompile/main-nested-reverse-verified/candidate.log)
+4. **是否统一。** 复用字面量的私有存储、既有值流支配、保留值绑定、
+   最终定义登记以及独立树校验。普通数据对象和数组都只在出现候选时运行
+   此机制已有的支配校验，再用各自的分配与属性效果检查决定是否发布。
+   没有新增拓扑、邻接表或求解入口。
+   分相对象的候选保持原准入。
+   [共享发布及复验](../../../src/source/logical_evaluation.cc)
+
 ## 数组剩余项写入闭包绑定（2026-12-06）
 
 1. **是否共因。** `5342645/5344074` 的剩余项回边已通过，重放拒绝了两条

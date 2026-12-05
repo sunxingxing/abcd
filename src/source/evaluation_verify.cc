@@ -200,7 +200,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     }
     EvaluationFlowOrder dominators;
     const bool needs_order = plan.for_of || plan.exception_stage_domain == ExceptionStageDomain::kUniform ||
-        !plan.retained_array_definitions.empty() || (plan.phis && plan.phis->has_phi_binding_roots);
+        !plan.retained_literal_definitions.empty() || (plan.phis && plan.phis->has_phi_binding_roots);
     const auto availability = CheckEvaluationFlow(graph, flow, {bytes, work}, needs_order ? &dominators : nullptr);
     if (const auto* error = std::get_if<EvaluationFailure>(&availability)) return *error;
     step(std::get<std::uint64_t>(availability));
@@ -392,7 +392,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       bytes += dominators.Bytes();
       dominators = {};
     };
-    if (plan.retained_array_definitions.empty()) release_order();
+    if (plan.retained_literal_definitions.empty()) release_order();
     const auto normalized = VerifyIntegerNaNs(graph, plan, {bytes, work});
     if (const auto* error = std::get_if<EvaluationFailure>(&normalized)) return *error;
     step(std::get<std::uint64_t>(normalized));

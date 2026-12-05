@@ -1529,7 +1529,7 @@ std::vector<SelectionRegion> FindPhasedSelections(const analysis::ValueProgram& 
         if (op.life != ValueLife::kLive) continue;
         if (track_close_guards) note_guard(id, owner);
         if (!check_prefixes) continue;
-        if (RetainedArrayCommitOwner(evaluation, id)) return false;
+        if (RetainedLiteralCommitOwner(evaluation, id)) return false;
         if (!child_prefix.empty() && child_prefix.front() == id) {
           child_prefix = child_prefix.subspan(1);
           continue;
@@ -1541,7 +1541,7 @@ std::vector<SelectionRegion> FindPhasedSelections(const analysis::ValueProgram& 
         if (evaluation.operations[id.value].kind != EvaluationKind::kRoot ||
             std::holds_alternative<ValueBranch>(op.operation) ||
             std::holds_alternative<ValueJump>(op.operation) ||
-            RetainedArrayAllocation(evaluation, id) || LiteralFieldPrefix(evaluation, id) ||
+            RetainedLiteralAllocation(evaluation, id) || LiteralFieldPrefix(evaluation, id) ||
             evaluation.argument_prefixes.Owns(id) ||
             (id.value < evaluation.phase_prefixes.size() && evaluation.phase_prefixes[id.value])) continue;
         return false;
