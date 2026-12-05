@@ -215,7 +215,8 @@ class ClosedThrowTargets {
 };
 }
 void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudget& budget,
-    std::span<const std::optional<FlowStatementAction>> statement_actions){
+    std::span<const std::optional<FlowStatementAction>> statement_actions,
+    std::span<std::optional<FlowPoint>> relay_targets){
   if(!f.original||!f.original->iterations)return;
   const auto& raw=*f.original;const auto& native=*raw.iterations;
   Need(native.view.close_blocks.size()==raw.blocks.size()&&raw.phases.size()==raw.blocks.size()&&native.operations.size()==raw.operations.size()&&native.values.size()==raw.values.size()&&native.loops.size()==native.statements.size()&&native.view.loops.size()==native.loops.size());
@@ -574,6 +575,15 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
         Need(!destination || destination==target);destination=target;
       }
       routes[id]=destination;
+    }
+    if (!relay_targets.empty()) {
+      Need(relay_targets.size() == certificate->relay_gates.size());
+      for (std::size_t i = 0; i < relay_targets.size(); ++i) {
+        budget.Step();
+        const auto root = certificate->relay_gates[i].root;
+        Need(root < routes.size() && !certificate->qualified[root].executes);
+        relay_targets[i] = routes[root];
+      }
     }
   }
   // B's immutable entry-qualified ports must agree with the standard native

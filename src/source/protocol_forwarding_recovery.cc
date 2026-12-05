@@ -1,4 +1,5 @@
 #include "recovery_flow.h"
+#include "completion_ports.h"
 #include "forwarded_exclusion.h"
 #include "recovery_scratch.h"
 #include <algorithm>
@@ -6,13 +7,31 @@ namespace abcd::source {
 namespace {
 using namespace analysis;
 template<class T>void Need(const T& v){RequireTree(bool(v),TreeStructureError::kOwnership);}
+struct RelayTarget {
+  SsaValueId selector;
+  ExceptionNodeId catcher;
+  FlowPoint target;
+  bool operator==(const RelayTarget&) const = default;
+};
+struct RelayExits {
+  std::optional<RelayTarget> closed;
+  bool seen = false;
+  void Add(std::optional<RelayTarget> target) {
+    if (!seen) closed = target;
+    else if (closed != target) closed.reset();
+    seen = true;
+  }
+};
 }
 // Same universal forwarding proof as for-in, with every original throw entry
 // retained (ordinary RHS/body actions as well as native iterator events).
-void VerifyProtocolForwardingRecovery(const FunctionTree&,RecoveryFlow& flow,TreeCheckBudget& budget){
+void VerifyProtocolForwardingRecovery(const FunctionTree&,RecoveryFlow& flow,TreeCheckBudget& budget,
+    std::span<const std::optional<FlowPoint>> relay_targets){
   if(!flow.original || !flow.original->iterations)return;
   const auto& raw=*flow.original;const auto& f=raw.iterations->view.forwarding;
   if(f.regions.empty())return;
+  const auto& ports = raw.iterations->view.completion_ports;
+  Need(relay_targets.empty() || (ports && relay_targets.size() == ports->relay_gates.size()));
   Need(f.blocks.size()==raw.blocks.size() && f.operations.size()==raw.operations.size() && f.exits.size()==raw.exceptional_exits.size());
   auto& memory = *std::pmr::new_delete_resource();
   std::pmr::vector<std::optional<std::uint32_t>> exits(raw.operations.size(),{},&memory);
@@ -50,10 +69,25 @@ void VerifyProtocolForwardingRecovery(const FunctionTree&,RecoveryFlow& flow,Tre
   }
   for(std::size_t o=0;o<raw.operations.size();++o){budget.Step();Need(raw.operations[o].block.value<f.blocks.size() && f.operations[o]==f.blocks[raw.operations[o].block.value]);}
   std::pmr::vector<std::uint8_t> incoming(raw.exceptional_exits.size(),0,&memory);
+  const auto relay_count = relay_targets.empty() ? 0 : f.regions.size();
+  std::pmr::vector<RelayExits> relay_exits(relay_count, {}, &memory);
   for(const auto& edge:raw.edges){budget.Step();const auto a=f.blocks[edge.source.value],b=f.blocks[edge.target.value];if(!a&&!b)continue;
     if(edge.kind==FlowEdgeKind::kException){
       if(a && !b) {
         Need(terminal[edge.source.value] && f.regions[a->value]->destination && f.regions[a->value]->destination->entry==edge.target);
+        if (relay_count) {
+          const CompletionEdge dispatch{raw.phases[edge.source.value].input, edge.successor};
+          const auto gate = std::lower_bound(ports->relay_gates.begin(), ports->relay_gates.end(), dispatch,
+              [&](const auto& item, auto key) { budget.Step(); return item.guard.dispatch < key; });
+          std::optional<RelayTarget> closed;
+          if (gate != ports->relay_gates.end() && gate->guard.dispatch == dispatch) {
+            const auto target = relay_targets[gate - ports->relay_gates.begin()];
+            if (target) closed = RelayTarget{gate->guard.selector, gate->guard.catcher, *target};
+          }
+          // A handler can rethrow from more than one site. The alternate
+          // destination must follow from the same premise on every path.
+          relay_exits[a->value].Add(closed);
+        }
         continue; // Original same-payload terminal dispatch to an ordinary catch.
       }
       Need(b);const auto o=raw.phases[edge.source.value].operation;Need(o && exits[o->value] && f.exits[*exits[o->value]]);const auto& exit=raw.exceptional_exits[*exits[o->value]];Need(exit.handler && exit.handler->entry==edge.target && !incoming[*exits[o->value]]);incoming[*exits[o->value]]=1;continue;}
@@ -68,10 +102,16 @@ void VerifyProtocolForwardingRecovery(const FunctionTree&,RecoveryFlow& flow,Tre
   // Resolve the enclosing transparent routes independently. Each rethrow keeps
   // its incoming payload even though the next Catch has a different SSA id.
   std::pmr::vector<std::optional<TryId>> handlers(raw.blocks.size(),{},&memory);
+  std::pmr::vector<std::optional<TryId>> owners(relay_count, {}, &memory);
   for(std::uint32_t e=0;e<raw.exceptional_exits.size();++e){budget.Step();if(!f.exits[e])continue;const auto r=*f.exits[e];Need(r.value<f.regions.size() && f.regions[r.value]);const auto& exit=raw.exceptional_exits[e];Need(exit.handler);const auto h=exit.handler->entry;Need(h.value<f.blocks.size() && f.blocks[h.value] && f.regions[f.blocks[h.value]->value]==f.regions[r.value]);
     Need(f.regions[r.value]->payload.value<raw.values.size());const auto& payload=raw.values[f.regions[r.value]->payload.value];const auto* caught=std::get_if<CatchDefinition>(&payload.origin);Need(caught && caught->block==h);handlers[h.value]=r;
+    if (relay_count) {
+      Need(!owners[r.value] || owners[r.value] == f.blocks[h.value]);
+      owners[r.value] = f.blocks[h.value];
+    }
   }
   std::pmr::vector<std::optional<FlowPoint>> ordinary(raw.blocks.size(),{},&memory),targets(f.regions.size(),{},&memory);
+  std::pmr::vector<std::optional<RelayTarget>> closed_targets(relay_count, {}, &memory);
   for(const auto& c:raw.catches){budget.Step();if(c && !f.blocks[c->handler.value]){
     Need(c->handler.value<ordinary.size());
     // Only a catch reached by a forwarded route must supply a port here.
@@ -91,6 +131,7 @@ void VerifyProtocolForwardingRecovery(const FunctionTree&,RecoveryFlow& flow,Tre
         Need(owner.value<raw.iterations->statements.size());const auto statement=raw.iterations->statements[owner.value];
         Need(statement.value<flow.iterations.size() && flow.iterations[statement.value]);const auto& port=*flow.iterations[statement.value];
         Need(port.throw_close<flow.iteration_closes.size());targets[r]=flow.iteration_closes[port.throw_close].entry;ready.push_back(r);
+        if (relay_count && owners[r]) closed_targets[r] = relay_exits[owners[r]->value].closed;
       }
       else {Need(ordinary[d->entry.value]);targets[r]=ordinary[d->entry.value];ready.push_back(r);}
     }else {targets[r]=flow.terminal;ready.push_back(r);}}
@@ -98,7 +139,9 @@ void VerifyProtocolForwardingRecovery(const FunctionTree&,RecoveryFlow& flow,Tre
   for(std::size_t r=1;r<parents.size();++r){budget.Step();parents[r]+=parents[r-1];}
   auto insert=std::pmr::vector<std::uint32_t>(parents,&memory);
   for(std::uint32_t r=0;r<f.regions.size();++r){budget.Step();if(f.regions[r] && f.regions[r]->destination && handlers[f.regions[r]->destination->entry.value])children[insert[handlers[f.regions[r]->destination->entry.value]->value]++]=r;}
-  for(std::size_t i=0;i<ready.size();++i)for(auto p=parents[ready[i]];p<parents[ready[i]+1];++p){budget.Step();degrees[children[p]]=0;targets[children[p]]=targets[ready[i]];ready.push_back(children[p]);}
+  for(std::size_t i=0;i<ready.size();++i)for(auto p=parents[ready[i]];p<parents[ready[i]+1];++p){budget.Step();degrees[children[p]]=0;targets[children[p]]=targets[ready[i]];
+    if (relay_count) closed_targets[children[p]] = closed_targets[ready[i]];
+    ready.push_back(children[p]);}
   for(auto d:degrees){budget.Step();Need(!d);}
   for(std::uint32_t b=0;b<raw.blocks.size();++b){budget.Step();if(!f.blocks[b])continue;Need(good[b]);flow.original_phases[b]=FlowForwardedTryPhase{*f.blocks[b],WorkBlockId{b}};if(raw.phases[b].phase==ExceptionPhase::kCatch)flow.original_handlers[b]=FlowOriginalRouteCoverage::kComplete;}
   for(std::uint32_t e=0;e<raw.exceptional_exits.size();++e){budget.Step();const auto& exit=raw.exceptional_exits[e];
@@ -114,26 +157,43 @@ void VerifyProtocolForwardingRecovery(const FunctionTree&,RecoveryFlow& flow,Tre
         Need(failure && failure->protocol==close->protocol && failure->original_exit==e);
         continue;
       }
-      if (RecoverForwardedExclusion(flow, e, *targets[r.value])) continue;
+      auto target = *targets[r.value];
+      if (relay_count && closed_targets[r.value]) {
+        const auto& qualified = *closed_targets[r.value];
+        const auto handler = exit.handler->entry;
+        if (raw.phases[handler.value].input == qualified.catcher) {
+          const auto& source = raw.blocks[block.value];
+          for (std::uint32_t i = 0; i < source.edge_count; ++i) {
+            budget.Step();
+            const auto& arc = raw.edges[source.first_edge.value + i];
+            if (arc.kind != FlowEdgeKind::kException || arc.target != handler) continue;
+            const ClosedGateArrival arm{qualified.selector, {raw.phases[block.value].input, arc.successor}};
+            if (std::binary_search(ports->closed_gate_arrivals.begin(), ports->closed_gate_arrivals.end(), arm,
+                [&](const auto& left, const auto& right) { budget.Step(); return left < right; }))
+              target = qualified.target;
+          }
+        }
+      }
+      if (RecoverForwardedExclusion(flow, e, target)) continue;
       FlowPoint before;
       if (flow.original_actions[exit.op.value]) {
         // ProjectOriginal already binds native enumeration ports here. The
         // enumeration verifier consumes this checked forwarding route later.
         const auto& a=*flow.original_actions[exit.op.value];
-        Need(a.exceptions.thrown==*targets[r.value] && !a.exceptions.finalizer);before=a.before;
+        Need(a.exceptions.thrown==target && !a.exceptions.finalizer);before=a.before;
       } else if (FindOriginalActionRegion(raw, exit.op)) {
         // A guarded read has one native action for all original members.
         // Use the independently checked action, including its catch target.
         const auto id = *raw.action_region_members[exit.op.value];
         const auto& action = flow.original_regions[id.value];
-        Need(action && action->exceptions.thrown == *targets[r.value] && !action->exceptions.finalizer);
+        Need(action && action->exceptions.thrown == target && !action->exceptions.finalizer);
         before = action->before;
       } else {
         const auto action = FindClassMemberExceptionAction(flow, exit.op);
-        Need(action && action->exceptions.thrown == *targets[r.value] && !action->exceptions.finalizer);
+        Need(action && action->exceptions.thrown == target && !action->exceptions.finalizer);
         before = action->before;
       }
-      flow.original_exceptions[e]=FlowForwardedException{before,*targets[r.value],ForInExceptionExitId{e},exit.handler->entry,f.regions[r.value]->payload};
+      flow.original_exceptions[e]=FlowForwardedException{before,target,ForInExceptionExitId{e},exit.handler->entry,f.regions[r.value]->payload};
       flow.original_exception_evaluations[e]=before;
     }
   }

@@ -922,7 +922,8 @@ struct RecoveryFlow {
 };
 // Recomputed for every recovery proposal, including retained forwarded routes.
 void VerifyForOfRecovery(const FunctionTree&,RecoveryFlow&,TreeCheckBudget&,
-    std::span<const std::optional<FlowStatementAction>> = {});
+    std::span<const std::optional<FlowStatementAction>> = {},
+    std::span<std::optional<FlowPoint>> relay_targets = {});
 void VerifyForInRecovery(const FunctionTree&, RecoveryFlow&, TreeCheckBudget&);
 [[nodiscard]] std::variant<TreeStorage,TreeStructureError> VerifyInitialForOfRecovery(const FunctionTree&,const OriginalFlow&,analysis::SemanticBudget = {});
 [[nodiscard]] std::variant<TreeStorage,TreeStructureError> VerifyInitialForInRecovery(
@@ -1025,6 +1026,7 @@ struct FlowRefinement { std::size_t allocated_bytes=0; std::uint64_t work=0; };
     RecoveryFlow&,const FunctionTree&,std::span<const ExpressionEvaluation>,
     std::span<const std::uint8_t> normal_stores,analysis::SemanticBudget = {},
     std::span<const std::uint8_t> executable = {});
-void VerifyProtocolForwardingRecovery(const FunctionTree&,RecoveryFlow&,TreeCheckBudget&);
+void VerifyProtocolForwardingRecovery(const FunctionTree&,RecoveryFlow&,TreeCheckBudget&,
+    std::span<const std::optional<FlowPoint>> relay_targets = {});
 }
 #endif

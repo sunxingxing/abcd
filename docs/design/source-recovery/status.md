@@ -17,6 +17,31 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d0de4fe4` · 转抛时的迭代器关闭状态（2026-12-06）
+
+- `6719920/ActivityListController.mjs` 的方法 `6721264` 越过关闭
+  归属验证。PC 4583 的模块读取发生在迭代器已经关闭之后，它与打开状态下
+  的异常共用 PC 29763 的处理器和 PC 29822 的转抛。关闭分析现在按原始
+  异常来边保留已证明为真的操作数。端口沿用原来的关闭状态和异常负载，
+  源码验证在检查所有转抛出口后才沿该入口选择绕过关闭的目的地。
+  [原始来边和求值](../../../artifacts/decompile/main-journal-activity-closed-guard-trace/trace.log) ·
+  [通用性审计](shape-restrictions-audit.md#转抛时的迭代器关闭状态2026-12-06)
+- 记录仍为部分恢复。模块创建类时只有一层用户词法环境。17 条备用异常
+  来边可在 PC 30642 和 PC 30782 把 `ldlexvar 1,0` 指到 VM 的
+  `GlobalEnv`。这个位置超出已验证的源码捕获链。清单和类成员注记记录
+  PC 30642 作为见证，`loadActivities` 的方法体仍省略。其余输出为
+  46,144 字节，通过 `node --check`。
+  [创建点和实际捕获深度](../../../artifacts/decompile/main-journal-activity-class-capture-chain/trace.log) ·
+  [正式单条清单](../../../artifacts/decompile/main-journal-activity-relay-frame-final/record/manifest.json)
+- 14 项关闭与词法帧定向测试通过。O0/O2 两处转抛的端口测试核对同源入口的
+  开闭状态，伪造未证明的来边或处理器被拒绝。带调用与退出的 catch
+  反例保留原拒绝。6 个小夹具的 60 份制品在八 worker 导出中逐字节一致，
+  既有转抛夹具通过 4,784 组 Node 行为对照。新增夹具的整条源码仍在单独的
+  树路径覆盖检查拒绝，已在端口阶段验证本轮义务。
+  [定向测试](../../../artifacts/decompile/main-journal-activity-relay-gate-tests/ctest.log) ·
+  [夹具和证据](../../../tests/fixtures/isa/completion_ports/README.md) ·
+  [八 worker 制品与行为对照](../../../artifacts/decompile/main-journal-activity-relay-gate-parity-final/parity.json)
+
 ## 仓内动态 ABC `d0de4fe4` · catch 的代表词法环境（2026-12-06）
 
 - `6719920/ActivityListController.mjs` 的方法 `6721264` 有 355 条

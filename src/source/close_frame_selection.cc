@@ -427,7 +427,8 @@ bool ProveCreatorCells(const ExternalFamilyCapture& parent, std::span<const Sour
   return true;
 }
 bool ResolveFrameReads(const FilePhasedFunction& method, const FunctionTree& tree, const OriginalFlow& original,
-    const FrameReadArrivals& selection, LiveFrameSelection& result, TreeCheckBudget& budget) {
+    const FrameReadArrivals& selection, const ExternalFamilyCapture& parent, LiveFrameSelection& result,
+    std::optional<abc::CodeOffset>& entry_access, TreeCheckBudget& budget) {
   const auto& graph = method.Phases().Graph();
   const auto& raw = method.Phases().TreeInput(method.Body()).input.flow;
   const auto* cells = method.Phases().Cells();
@@ -470,7 +471,19 @@ bool ResolveFrameReads(const FilePhasedFunction& method, const FunctionTree& tre
     const auto& use = original.cells->references[op->value];
     const auto ordinary = cell(choice.ordinary);
     const auto alternate = cell(choice.alternate);
-    if (!use || !ordinary || !alternate || use->cell != *ordinary || use->kind != CellAccessKind::kLoad ||
+    if (!alternate) {
+      // The representative body imports its own cells. For an alternate
+      // read beyond them, distinguish the proven end of the creator's
+      // lexical chain from a captured cell missing from the source plan.
+      const auto* depth = std::get_if<CapturedDepth>(&choice.alternate.storage.environment);
+      const auto frames = depth ? ModuleCreatorFrames(parent) : std::nullopt;
+      if (frames && depth->value == *frames) {
+        const auto& insn = raw.instructions[raw.nodes[choice.observation.value].instruction.value];
+        entry_access = insn.origin.value_or(insn.pc);
+      }
+      return false;
+    }
+    if (!use || !ordinary || use->cell != *ordinary || use->kind != CellAccessKind::kLoad ||
         use->expression.value >= tree.expressions.size()) return false;
     const auto* symbol = std::get_if<SymbolExpr>(&tree.expressions[use->expression.value].expression);
     if (!symbol || symbol->symbol != original.cells->bindings[ordinary->value].binding) return false;
@@ -715,7 +728,8 @@ std::shared_ptr<const CloseFrameSelection> ProveCloseFrameSelection(const FilePh
   std::vector<SourceRead> reads;
   CloseFrameSelection selection;
   if (const auto& live = tree.conditional_binding_join->frame_reads) {
-    if (!ResolveFrameReads(method, tree, *flow.original, *live, selection.live.emplace(), budget)) return {};
+    if (!ResolveFrameReads(method, tree, *flow.original, *live, parent, selection.live.emplace(),
+            entry_access, budget)) return {};
   } else if (!flow.original->iterations || !ReadSelection(method, tree, *flow.original, reads, selection.returns,
           parent, entry_access, budget) ||
       !ProveCreatorCells(parent, reads, selection, budget)) return {};

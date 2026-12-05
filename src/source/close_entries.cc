@@ -1518,6 +1518,7 @@ class Derivation {
       }
       return memo[root.value] == Truth::kTrue;
     };
+    std::pmr::set<SsaValueId> checked_selectors(&q_.memory);
     for (auto& close : entries.closes) {
       q_.Step();
       if (!demanded[close.protocol.value]) continue;
@@ -1540,8 +1541,36 @@ class Derivation {
         const auto value = phi && phi->block.value == boundary.value ?
             FindIncomingValue(root, entry.entry.edge) : std::optional{root};
         entry.closed_guard = value && (prove(*value) || known_true(*value, entry.entry.edge));
+        if (!value || entry.closed_guard || !entry.catcher ||
+            entry.entry.pending.kind != PendingCompletionKind::kThrow) continue;
+        const auto selector = deps_[value->value].copy_root;
+        const auto* merged = std::get_if<PhiValue>(&in_.ssa.Values()[selector.value].origin);
+        if (!merged) continue;
+        const ExceptionNodeId catcher{merged->block.value};
+        if (catcher == *entry.catcher || Node(catcher).phase != ExceptionPhase::kCatch) continue;
+        if (entries.closed_gate_selections.size() == entries.closed_gate_selections.capacity())
+          q_.Reserve(entries.closed_gate_selections,
+              std::max(std::size_t{1}, 2 * entries.closed_gate_selections.capacity()));
+        entries.closed_gate_selections.push_back({entry.entry.edge, selector, catcher});
+        if (!checked_selectors.insert(selector).second) continue;
+        for (const auto& arm : in_.ssa.Inputs(selector)) {
+          q_.Step();
+          const auto* incoming = std::get_if<SsaEdge>(&arm.edge);
+          if (!incoming) continue;
+          const CompletionEdge edge{{incoming->source.value}, incoming->successor};
+          if (!(reachable[edge.source.value].arcs & (std::uint8_t{1} << edge.successor)) ||
+              Node(edge.source).successors[edge.successor].kind != ExceptionArcKind::kException ||
+              (!prove(arm.value) && !known_true(arm.value, edge))) continue;
+          if (entries.closed_gate_arrivals.size() == entries.closed_gate_arrivals.capacity())
+            q_.Reserve(entries.closed_gate_arrivals,
+                std::max(std::size_t{1}, 2 * entries.closed_gate_arrivals.capacity()));
+          entries.closed_gate_arrivals.push_back({selector, edge});
+        }
       }
     }
+    const auto less = [&](const auto& a, const auto& b) { q_.Step(); return a < b; };
+    std::sort(entries.closed_gate_selections.begin(), entries.closed_gate_selections.end(), less);
+    std::sort(entries.closed_gate_arrivals.begin(), entries.closed_gate_arrivals.end(), less);
   }
   std::optional<SsaValueId> ReturnBinding(const Continuation& completion,
       const PendingCompletion& pending, CompletionEdge edge) const {
@@ -1862,8 +1891,19 @@ std::variant<std::uint64_t, CloseEntryFailure> CheckEntries(const CloseEntries& 
   auto work=expected.work;
   const auto step=[&]() {if(work==budget.work)return false;++work;return true;};
   if(expected.closes.size()!=supplied.closes.size() || expected.iterations.size()!=supplied.iterations.size() ||
-      expected.mixed_advances.size()!=supplied.mixed_advances.size())
+      expected.mixed_advances.size()!=supplied.mixed_advances.size() ||
+      expected.closed_gate_selections.size()!=supplied.closed_gate_selections.size() ||
+      expected.closed_gate_arrivals.size()!=supplied.closed_gate_arrivals.size())
     return CloseEntryFailure{CloseEntryError::kCorrespondence};
+  const auto check_gates = [&](const auto& a, const auto& b) -> std::optional<CloseEntryFailure> {
+    for (std::size_t i=0; i<a.size(); ++i) {
+      if (!step()) return CloseEntryFailure{CloseEntryError::kWorkLimit};
+      if (a[i]!=b[i]) return CloseEntryFailure{CloseEntryError::kCorrespondence};
+    }
+    return {};
+  };
+  if (const auto failed=check_gates(expected.closed_gate_selections,supplied.closed_gate_selections)) return *failed;
+  if (const auto failed=check_gates(expected.closed_gate_arrivals,supplied.closed_gate_arrivals)) return *failed;
   for(std::size_t i=0;i<expected.mixed_advances.size();++i) {
     if(!step())return CloseEntryFailure{CloseEntryError::kWorkLimit};
     if(expected.mixed_advances[i]!=supplied.mixed_advances[i])return CloseEntryFailure{CloseEntryError::kCorrespondence};
@@ -1912,7 +1952,8 @@ std::size_t CloseEntryBytes(const CloseEntries& entries) {
   const auto bytes = [](const auto& rows) {
     return rows.capacity() * sizeof(typename std::decay_t<decltype(rows)>::value_type);
   };
-  auto size = bytes(entries.closes) + bytes(entries.iterations) + bytes(entries.mixed_advances);
+  auto size = bytes(entries.closes) + bytes(entries.iterations) + bytes(entries.mixed_advances) +
+      bytes(entries.closed_gate_selections) + bytes(entries.closed_gate_arrivals);
   for (const auto& close : entries.closes)
     size += bytes(close.entries) + bytes(close.exits) +
         bytes(close.relation.arrivals) + bytes(close.relation.leaving);

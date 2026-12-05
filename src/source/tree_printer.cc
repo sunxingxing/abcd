@@ -4793,7 +4793,12 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
       const auto* context = family.ClassContext();
       if (!context || context->Target()!=proof.method) throw Failure::kUnsupportedContext;
       omitted_header(*context, proof.method);
-      append("; input proof PC "); number(proof.join.value); append("\n");
+      append("; input proof PC "); number(proof.join.value);
+      const auto& members = family.Family();
+      if (const auto pc = members.members[members.root.value].tree.close_frame_entry_access) {
+        append("; module entry environment access PC "); number(pc->value);
+      }
+      append("\n");
       result.incomplete = true;
     };
     const auto omitted_member = [&](const ClassMemberOmission& omitted) {

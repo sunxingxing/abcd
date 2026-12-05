@@ -14,6 +14,7 @@
 #include "carried_recovery.h"
 #include "class_inner_scope.h"
 #include "class_tree.h"
+#include "completion_ports.h"
 #include "concurrent_tree.h"
 #include "environment_renewal_binding.h"
 #include "exception_stage_recovery.h"
@@ -518,8 +519,17 @@ class FlowBuilder {
     // An enumeration can enter a surrounding iterator's close directly or
     // through a transparent handler. Verify those destinations before their
     // enumeration consumer. The original actions already include its ports.
-    VerifyForOfRecovery(tree_,result,budget_,statement_actions_);
-    VerifyProtocolForwardingRecovery(tree_,result,budget_);
+    {
+      std::vector<std::optional<FlowPoint>> relay_targets;
+      if (result.original && result.original->iterations) {
+        if (const auto& ports = result.original->iterations->view.completion_ports) {
+          budget_.Step(ports->relay_gates.size());
+          relay_targets.resize(ports->relay_gates.size());
+        }
+      }
+      VerifyForOfRecovery(tree_,result,budget_,statement_actions_,relay_targets);
+      VerifyProtocolForwardingRecovery(tree_,result,budget_,relay_targets);
+    }
     VerifyForInRecovery(tree_, result, budget_);
     IndexOriginalEvaluationDemand(result,budget_);
     result.stage_boundaries = VerifyExceptionStageRecovery(result, budget_, &tree_, &projection_);

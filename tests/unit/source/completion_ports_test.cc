@@ -124,7 +124,7 @@ int main(int argc, char** argv) {
       ++count;
       continue;
     }
-    if (mode == "retained-return" || mode == "replacement-return" || mode == "unproved-retained-return") {
+    if (mode == "retained-return" || mode == "replacement-return" || mode == "unproved-retained-return" || mode == "relay-gate") {
       const auto function = read_in_context([&](const FunctionContext& owner, const PhasedModuleBinding& binding) {
         return Take<FilePhasedFunction>(FilePhasedFunction::Read(*file, header, index, owner, {}, &binding,
             InputCaptureMode::kConditional));
@@ -143,6 +143,51 @@ int main(int argc, char** argv) {
         // also has a live Break continuation, so it lacks a proven handler arm.
         Check(plan.retained_returns.size() == 1 && !plan.retained_returns.front().finalizer);
         Check(plan.retained_handlers.empty());
+        const auto& certificate = view->ownership.Summary().completion_ports;
+        // This catch can call user code and break. Its incoming guard facts
+        // cannot justify erasing it or bypassing the next close.
+        Check(certificate && certificate->relay_gates.empty() && certificate->closed_gate_arrivals.empty());
+      } else if (mode == "relay-gate") {
+        const auto& certificate = view->ownership.Summary().completion_ports;
+        Check(certificate && certificate->relay_gates.size() == 2 && !certificate->closed_gate_arrivals.empty());
+        const auto& left = certificate->relay_gates.front().guard;
+        const auto& right = certificate->relay_gates.back().guard;
+        Check(left.dispatch != right.dispatch && left.selector == right.selector && left.catcher == right.catcher);
+        const auto replay = [&](const CompletionPorts& proposal) {
+          return VerifyCompletionPorts(view->body, header.profile, graph, view->input, view->regions,
+              view->ownership.Keys(), view->ownership.Scan(), proposal);
+        };
+        Take<std::uint64_t>(replay(*certificate));
+        const auto& gate = certificate->relay_gates.front();
+        const auto& closed = certificate->qualified[gate.root];
+        const auto index = std::get<CompletionEntryIndex>(closed.position).value;
+        Check(certificate->entries[index].original.edge == gate.guard.dispatch);
+        Check(!closed.executes && closed.closed && closed.count);
+        Check(certificate->roots[index] && certificate->qualified[*certificate->roots[index]].executes);
+        for (auto i = closed.first; i < closed.first + closed.count; ++i) {
+          const auto exit = certificate->transitions[i].CloseExit();
+          Check(exit && certificate->exits[*exit].original.outcome.BypassesGuard());
+        }
+        const auto& raw = view->input.flow;
+        std::optional<ClosedGateArrival> observed, other;
+        for (const auto& input : view->input.ssa.Inputs(gate.guard.selector)) {
+          const auto* incoming = std::get_if<SsaEdge>(&input.edge);
+          if (!incoming) continue;
+          const auto& arc = raw.nodes[incoming->source.value].successors[incoming->successor];
+          if (arc.kind != ExceptionArcKind::kException) continue;
+          Check(arc.target == gate.guard.catcher);
+          const ClosedGateArrival arm{gate.guard.selector, {{incoming->source.value}, incoming->successor}};
+          if (std::ranges::binary_search(certificate->closed_gate_arrivals, arm)) observed = arm;
+          else other = arm;
+        }
+        Check(observed && other);
+        auto changed = *certificate;
+        const auto arm = std::ranges::lower_bound(changed.closed_gate_arrivals, *other);
+        changed.closed_gate_arrivals.insert(arm, *other);
+        Check(Take<CompletionPortFailure>(replay(changed)).kind == CompletionPortError::kActivation);
+        changed = *certificate;
+        changed.relay_gates.front().guard.catcher = certificate->entries[index].catcher.value();
+        Check(Take<CompletionPortFailure>(replay(changed)).kind == CompletionPortError::kActivation);
       } else {
         Check(plan.retained_returns.size() == 2);
         for (const auto& route : plan.retained_returns) {

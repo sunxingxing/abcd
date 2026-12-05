@@ -25,6 +25,13 @@ rethrow edges and an outer labelled break. The O0 and O2 builds each pass 2,392
 Node comparisons. The native tests also check the closed state and the fresh
 entry on each physical rethrow edge.
 
+`relay_closed_gate.js` supplies the same earlier catch selection to two
+physical rethrows. The O0 and O2 port tests verify the bypass for a proven
+closed incoming arm, preserve the ordinary close root, and reject an added
+unproved arm or a different selector owner. Both builds retain their later
+source census refusal. `post_close_inner_catch.js` keeps an observable handler
+and cannot publish a transparent relay gate.
+
 `caught_body_close.js` catches a close failure from a return inside the inner
 loop body. On success, the same return continues through the outer iterator's
 close. O0 and O2 exercise the shared qualified tail and require an ArkTS output.
