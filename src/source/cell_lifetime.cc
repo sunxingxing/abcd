@@ -89,7 +89,7 @@ class Planner {
     Size(result.cells, cells_.cells.size());
     std::vector<Task> tasks; Reserve(tasks, capacity);
     std::vector<std::uint8_t> seen; Size(seen, control_.nodes.size());
-    if (exceptions_) for (const auto inactive : exceptions_->control.inactive_forward_controls) {
+    if (exceptions_) for (const auto inactive : exceptions_->control.inactive_controls) {
       Step();
       Require(inactive.value < seen.size() && !seen[inactive.value], Error::kControl);
       seen[inactive.value] = 1;

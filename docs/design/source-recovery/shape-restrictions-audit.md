@@ -1,5 +1,33 @@
 # 按用户要求进行的恢复条件审计
 
+## 单次迭代关闭接管循环跳转（2026-12-05）
+
+1. **是否共因。** `1027359/1030893` 已证明单次迭代关闭，重排把
+   关闭处的 `break` 发布为源码动作，并断开原物理循环跳转。词法寿命
+   遍历随后仍要求访问被断开的节点。捕获绑定的 O0/O2 复现同一
+   `kBinding > kBindings`；无捕获变体在更晚的源码来源对应检查拒绝
+   同一个未认领的跳转。
+   [真实控制追踪](../../../artifacts/decompile/main-accountbind-loop-transfer/trace.log) ·
+   [相邻编译形态](../../../artifacts/decompile/main-accountbind-loop-neighbors)
+2. **还会在哪里发生。** 任何已经接管同一退出的单次迭代关闭都可能留下
+   物理自然循环的跳转，包括捕获绑定的 `while`、`for`，以及外层
+   异常区域中的 `do … while`。独立夹具还覆盖内层正常结束及只退出
+   内层循环后继续外层迭代。声明位于内层迭代作用域的探针在通过本检查后
+   仍只发布部分源码，其后续绑定检查待单独处理。
+   [行为夹具](../../../tests/integration/single_pass_continuations.mjs) ·
+   [变体导出](../../../artifacts/decompile/main-accountbind-loop-fixtures)
+3. **什么可以复用。** 只有关闭单元原有的合成继续边拥有该物理
+   `break`，且其实际退出点与已经证明的原生退出点相同，才把旧节点
+   登记为仅供溯源。实参及退出值的执行保持原样。夹具检查耗尽后无需
+   关闭、提前退出时关闭一次、关闭异常的传播，以及内层退出时仍执行
+   后续循环体并继续外层迭代。
+   [定向行为核对](../../../artifacts/decompile/main-accountbind-fixture-verify/ctest.log)
+4. **是否统一。** [单次迭代布局](../../../src/source/for_of_scope_control.cc)
+   在现有切边处记录该事实。异常控制验证对照同一份仅溯源控制清单，
+   词法寿命和源码来源对应分别消费它。节点编号、原边和关闭语义证明
+   继续使用原有控制结构，无额外构图或求解。
+   [发布验证](../../../artifacts/decompile/main-accountbind-release-verify/verification.json)
+
 ## 多级可选链中的实参字面量（2026-12-05）
 
 1. **是否共因。** `688515/690835` 的 PC 576 可选分支原先没有发布

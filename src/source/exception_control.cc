@@ -100,7 +100,7 @@ void ForwardEntries(const ValueProgram& graph, const ExceptionFlow& flow, Except
   Require(entries.size() >= topology.entries.size(), Error::kStructure);
   std::vector<std::optional<ControlId>> wrappers;
   quota.Size(wrappers, topology.mapping.units.size());
-  auto& inactive = topology.mapping.inactive_forward_controls;
+  auto& inactive = topology.mapping.inactive_controls;
   std::size_t inactive_count = 0;
   for (std::size_t i = 0; i < topology.entries.size(); ++i) {
     quota.Work();
@@ -190,7 +190,7 @@ void CheckProjection(const ValueProgram& graph, const ExceptionFlow& flow, Excep
   Compare(mapping.arcs, actual.arcs, quota);
   Compare(mapping.regions, actual.regions, quota);
   Compare(mapping.inactive_phases, actual.inactive_phases, quota);
-  Compare(mapping.inactive_forward_controls, actual.inactive_forward_controls, quota);
+  Compare(mapping.inactive_controls, actual.inactive_controls, quota);
   Compare(mapping.region_roles, actual.region_roles, quota);
   Compare(mapping.protocol_ports, actual.protocol_ports, quota);
 }
@@ -373,7 +373,7 @@ static std::variant<std::uint64_t, ExceptionControlError> VerifyExceptionControl
       for(std::size_t n=0;n<a.loops.size();++n){q.Work();const auto& x=a.loops[n];const auto& y=b.loops[n];Require(x.header==y.header && x.parent==y.parent && x.body==y.body && x.wrapper==y.wrapper && x.exit==y.exit,Error::kStructure);}
       for(std::size_t n=0;n<a.edges.size();++n){q.Work();const auto& x=a.edges[n];const auto& y=b.edges[n];Require(x.edge==y.edge && x.owner==y.owner && x.placement==y.placement,Error::kStructure);}
       Compare(expected->iterator_scopes,control.iterator_scopes,q);Compare(expected->units,control.units,q);Compare(expected->arcs,control.arcs,q);Compare(expected->regions,control.regions,q);Compare(expected->region_roles,control.region_roles,q);Compare(expected->protocol_ports,control.protocol_ports,q);Compare(expected->inactive_phases,control.inactive_phases,q);
-      Compare(expected->inactive_forward_controls, control.inactive_forward_controls, q);
+      Compare(expected->inactive_controls, control.inactive_controls, q);
       return budget.work-q.RemainingWork();
     }
     const auto continuations = control.continuations;
@@ -405,7 +405,7 @@ static std::variant<std::uint64_t, ExceptionControlError> VerifyExceptionControl
       Compare(topology.mapping.regions,control.regions,quota);Compare(topology.mapping.region_roles,control.region_roles,quota);
       Compare(topology.mapping.protocol_ports,control.protocol_ports,quota);
       Compare(topology.mapping.inactive_phases,control.inactive_phases,quota);
-      Compare(topology.mapping.inactive_forward_controls, control.inactive_forward_controls, quota);
+      Compare(topology.mapping.inactive_controls, control.inactive_controls, quota);
     } else CheckProjection(graph, input.flow, topology, control, quota);
     return budget.work - quota.RemainingWork();
   } catch (const ExceptionControlRegionFailure& failure) { return failure.kind;

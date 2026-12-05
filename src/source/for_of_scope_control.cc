@@ -116,6 +116,7 @@ void PlaceSinglePassScopes(const analysis::ValueProgram& g, ExceptionControl& c,
   // can reach a join already owned by an enclosing branch. Its physical target
   // stays in SinglePassControl even when the wrapper owns no next statement.
   std::pmr::vector<std::optional<ControlId>> successors(count, {}, &memory);
+  std::pmr::vector<ControlId> retired_breaks(&memory);
   for (const auto [n, s] : members) {
     q.Work();
     auto& node = c.skeleton.nodes[n];
@@ -138,8 +139,25 @@ void PlaceSinglePassScopes(const analysis::ValueProgram& g, ExceptionControl& c,
         const auto& scope = *proof.scopes[close->protocol.value];
         if (const auto* target =
                 std::get_if<ExceptionNodeId>(&close->pending.target);
-            target && (*target == scope.exit || *target == scope.continuation))
+            target && (*target == scope.exit || *target == scope.continuation)) {
+          // The native break at this close supplies the transfer. Keep the
+          // physical loop port and all projected arcs as provenance only if
+          // the checked close arc and the logical exit have the same target.
+          if (node.next) {
+            const auto& continuation = c.skeleton.nodes[node.next->value];
+            const auto* transfer = std::get_if<LoopTransfer>(&continuation.synthetic);
+            if (transfer && transfer->kind == LoopTransferKind::kBreak) {
+              const auto* arc = std::get_if<EdgeId>(&transfer->source);
+              const auto exit = c.skeleton.loops[transfer->loop.value].exit;
+              if (arc && arc->value < c.arcs.size() && arc->value < c.skeleton.edges.size() &&
+                  !c.arcs[arc->value].edge && c.skeleton.edges[arc->value].owner == ControlId{n} &&
+                  c.skeleton.edges[arc->value].placement == EdgePlacement::kNext &&
+                  exit && target->value < raw.size() && raw[target->value] == ControlId{exit->value})
+                retired_breaks.push_back(*node.next);
+            }
+          }
           node.next.reset();
+        }
       }
   }
   const auto replace = [&](std::optional<ControlId>& id) {
@@ -184,6 +202,19 @@ void PlaceSinglePassScopes(const analysis::ValueProgram& g, ExceptionControl& c,
       region->handler = *entry;
     }
   q.Admit(memory.Peak(), 1);
+  if (!retired_breaks.empty()) {
+    auto& inactive = c.inactive_controls;
+    const auto previous_capacity = inactive.capacity();
+    q.Work(inactive.size() + retired_breaks.size());
+    const auto size = inactive.size() + retired_breaks.size();
+    if (size > previous_capacity) {
+      q.Admit(size, sizeof(ControlId));
+      inactive.reserve(size);
+      q.Admit(inactive.capacity() - size, sizeof(ControlId));
+      c.allocated_bytes += (inactive.capacity() - previous_capacity) * sizeof(ControlId);
+    }
+    inactive.insert(inactive.end(), retired_breaks.begin(), retired_breaks.end());
+  }
   q.Admit(original + count, sizeof(ControlNode));
   c.skeleton.nodes.reserve(original + count);
   q.Admit(c.skeleton.nodes.capacity() - original - count, sizeof(ControlNode));

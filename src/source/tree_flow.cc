@@ -216,9 +216,9 @@ class FlowCheck {
         (exceptions ? exceptions->control.units.size() : graph.blocks.size()));
     flow_.first_control = {static_cast<std::uint32_t>(control.nodes.size() - flow_.controls.size())};
     budget.Array(flow_.control_statements, flow_.controls.size());
-    if (exceptions && !exceptions->control.inactive_forward_controls.empty()) {
+    if (exceptions && !exceptions->control.inactive_controls.empty()) {
       budget.Array(flow_.inactive_controls, flow_.controls.size());
-      for (const auto inactive : exceptions->control.inactive_forward_controls) {
+      for (const auto inactive : exceptions->control.inactive_controls) {
         budget.Step();
         Require(inactive.value >= flow_.first_control.value && inactive.value < control.nodes.size(), Error::kControl);
         flow_.inactive_controls[inactive.value - flow_.first_control.value] = 1;
