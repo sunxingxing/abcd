@@ -769,7 +769,8 @@ static void IndexStagedLiteralReferences(
 // in the invocation's actual operand order.
 static void IndexExpressionLiteralReferences(const ValueProgram& graph, const EvaluationPlan& plan,
     TreeCheckBudget& budget, std::vector<std::optional<LiteralReferenceView>>& result,
-    std::vector<std::optional<OpId>>& owned, bool ordinary = true) {
+    std::vector<std::optional<OpId>>& owned, bool ordinary = true,
+    std::vector<std::optional<OpId>>* nested_intervals = nullptr) {
   if (!plan.literals) return;
   std::vector<std::optional<OpId>> ends;
   if (ordinary) for (const auto& object : plan.literals->objects) {
@@ -827,15 +828,25 @@ static void IndexExpressionLiteralReferences(const ValueProgram& graph, const Ev
   for (std::size_t i = 0; i < events.events.size(); ++i) {
     budget.Step();
     if (!events.events[i]) continue;
-    const auto root = events.events[i]->allocation.value;
+    const auto allocation = events.events[i]->allocation;
+    const auto root = allocation.value;
     counts[root] += PhaseCorridors::Event(graph.ops[i], BeforeResultComposition(plan, i));
-    if (i < owned.size() && owned[i]) blocked[root] = 1;
+    if (owned.empty()) continue;
+    const auto enclosing = nested_intervals && (selected.empty() || !selected[root]) && owned[root] != allocation
+        ? owned[root] : std::nullopt;
+    if (owned[i] != enclosing) blocked[root] = 1;
   }
   for (std::size_t i = 0; i < ends.size(); ++i) {
     budget.Step();
     if (!ends[i] || !counts[i]) continue;
     const auto selections = selected.empty() ? 0 : selected[i];
     if ((!arguments[i] || blocked[i]) && !selections) continue;
+    if (nested_intervals && !selections && !owned.empty() && owned[i]) {
+      // The enclosing construction keeps event ownership. Replay an inner
+      // interval only through its exact, already published eager occurrence.
+      const auto placement = BeforeResultComposition(plan, i);
+      if (placement.kind != EvaluationKind::kInline || placement.consumer != arguments[i]) continue;
+    }
     if (result.empty()) budget.Array(result, graph.ops.size());
     const auto input = blocked[i] ? std::nullopt : arguments[i];
     result[i] = LiteralReferenceView{*ends[i], input, {}, counts[i], selections};
@@ -845,15 +856,20 @@ static void IndexExpressionLiteralReferences(const ValueProgram& graph, const Ev
   for (std::size_t i = 0; i < events.events.size(); ++i) {
     budget.Step();
     const auto& event = events.events[i];
-    if (event && result[event->allocation.value] && result[event->allocation.value]->ordered_events)
-      owned[i] = event->allocation;
+    if (!event) continue;
+    const auto& view = result[event->allocation.value];
+    if (!view || !view->ordered_events) continue;
+    if (nested_intervals && !view->selected_inputs && owned[i] && owned[i] != event->allocation) {
+      if (nested_intervals->empty()) budget.Array(*nested_intervals, graph.ops.size());
+      (*nested_intervals)[i] = event->allocation;
+    } else owned[i] = event->allocation;
   }
 }
 
 std::vector<std::optional<LiteralReferenceView>> IndexLiteralReferences(
     const ValueProgram& graph, const EvaluationPlan& plan,
     TreeCheckBudget& budget, std::vector<std::optional<OpId>>* members,
-    LiteralReferenceDomain domain) {
+    LiteralReferenceDomain domain, std::vector<std::optional<OpId>>* nested_intervals) {
   std::vector<std::optional<OpId>> local;
   auto& owned=members?*members:local;
   if (domain == LiteralReferenceDomain::kNativeExpressions ||
@@ -880,7 +896,7 @@ std::vector<std::optional<LiteralReferenceView>> IndexLiteralReferences(
   }
   if (domain == LiteralReferenceDomain::kEagerArguments) {
     IndexStagedLiteralReferences(graph, plan, budget, result, owned);
-    IndexExpressionLiteralReferences(graph, plan, budget, result, owned);
+    IndexExpressionLiteralReferences(graph, plan, budget, result, owned, true, nested_intervals);
   } else if (HasArraySelections(plan))
     IndexExpressionLiteralReferences(graph, plan, budget, result, owned, false);
   return result;

@@ -101,7 +101,7 @@ class Composition {
       const auto domain = checked ? (checked_staged_arguments ?
           LiteralReferenceDomain::kNativeWithStagedArguments : LiteralReferenceDomain::kNativeExpressions) :
           transitive ? LiteralReferenceDomain::kEagerArguments : LiteralReferenceDomain::kMemberCalls;
-      literal_atoms_ = IndexLiteralReferences(graph, plan, budget, &literal_members_, domain);
+      literal_atoms_ = IndexLiteralReferences(graph, plan, budget, &literal_members_, domain, &nested_literal_intervals_);
     }
     const auto roots = IndexPhaseInlineRoots(graph, plan, budget);
     budget.Array(region_of_, graph.ops.size()); budget.Array(join_of_, graph.blocks.size());
@@ -1115,7 +1115,8 @@ class Composition {
         --selections;
         stop = Next(span->begin);
       }
-      if (stop.kind != Stop::Kind::kEvent || literal_members_[stop.op.value] != allocation) return {};
+      if (stop.kind != Stop::Kind::kEvent || (literal_members_[stop.op.value] != allocation &&
+          (nested_literal_intervals_.empty() || nested_literal_intervals_[stop.op.value] != allocation))) return {};
       const auto event = stop.op;
       if (EvaluationMayThrow(graph_, plan_, event)) {
         if (corridors_.NeedsLocalStage(event) || (thrower && !corridors_.SameCatch(event, *thrower))) return {};
@@ -1414,7 +1415,7 @@ class Composition {
   std::vector<std::optional<StagedField>> staged_fields_;
   std::vector<std::optional<LiteralFieldObject>> staged_objects_;
   std::size_t staged_count_ = 0;
-  std::vector<std::optional<OpId>> literal_members_;
+  std::vector<std::optional<OpId>> literal_members_, nested_literal_intervals_;
   std::vector<std::optional<std::size_t>> region_of_, join_of_, predicate_parent_;
   std::vector<SelectionInterval> selection_spans_;
   std::vector<std::size_t> span_stack_;

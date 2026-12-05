@@ -22,11 +22,14 @@ enum class LiteralReferenceDomain {
 };
 // Requires independent LiteralPlan/selection/object verification. Reconstructs
 // the outer forest's effect chain, sole observation, nesting and every catch.
+// Nested interval members describe the immediate interval at an already sealed
+// operand when the enclosing forest still owns the same original events.
 [[nodiscard]] std::vector<std::optional<LiteralReferenceView>>
 IndexLiteralReferences(
     const analysis::ValueProgram&, const EvaluationPlan&, TreeCheckBudget&,
     std::vector<std::optional<analysis::OpId>>* members = nullptr,
-    LiteralReferenceDomain = LiteralReferenceDomain::kMemberCalls);
+    LiteralReferenceDomain = LiteralReferenceDomain::kMemberCalls,
+    std::vector<std::optional<analysis::OpId>>* nested_intervals = nullptr);
 // Re-derive the private construction boundaries after a composition changes
 // their RHS ownership. Publish only if every requested final write is proved.
 // The expanded native-field route may propose late immediate leaves for the
