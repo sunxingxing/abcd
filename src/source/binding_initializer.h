@@ -43,6 +43,13 @@ struct BindingScopeUse {
   std::optional<StmtId> declaration,first,last;
   bool unlocated=false;
   bool private_temporary=false;
+  // A third effective reference rules out an isolated definition/read pair.
+  static constexpr std::uint8_t kDefinitionReadReferences = 2;
+  static constexpr std::uint8_t kReferenceSaturation = kDefinitionReadReferences + 1;
+  std::uint8_t references=0;
+  [[nodiscard]] bool IsolatedDefinitionRead() const {
+    return private_temporary && !unlocated && references == kDefinitionReadReferences;
+  }
 };
 struct BindingInitializers {
   std::vector<BindingScopeUse> scope_uses;

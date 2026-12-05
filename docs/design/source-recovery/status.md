@@ -17,6 +17,29 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `92c21481` · 数组解构推进前的属性目标（2026-12-05）
+
+- `1076776/SCBScreenSession.mjs` 已完整输出 29,908 字节，通过
+  `node --check`。方法 `1078260` 的两处解构在推进迭代器之前分别读取
+  `bounds` 来确定各自的属性目标。旧解构回放在此放弃，普通迭代分析随后
+  将同一迭代器的第二次推进报为 `CloseEntryError::kLoop`。现在保留原
+  目标求值，并使用已有关闭回放检查目标求值抛错时的处理器和退出状态。
+  [基线拒绝](../../../artifacts/decompile/main-scb-screen-session-current/record/manifest.json) ·
+  [首个拒绝位置](../../../artifacts/decompile/main-scb-screen-session-close-trace/record.log) ·
+  [完整输出](../../../artifacts/decompile/main-scb-screen-session-release/record/manifest.json)
+- 三项定向 CTest 通过。O0/O2 的方法、函数、属性 getter、计算键和调用目标等
+  夹具共通过 4,896 组接收者和顺序对照。覆盖第一和第二个目标抛错、目标求值时
+  迭代器已经耗尽、setter 抛错以及 `return()` 抛错仍保留原异常。
+  八份近邻用 `--workers 8` 导出，90 份制品逐字节一致。
+  PC 260、1138 对应解构语句，PC 280、368 与 1160 保留对应目标的读取跨度。
+  [定向 CTest](../../../artifacts/decompile/main-scb-screen-session-release/ctest.log) ·
+  [制品对照](../../../artifacts/decompile/main-scb-screen-session-release/verification.json) ·
+  [位置核对](../../../artifacts/decompile/main-scb-screen-session-release/positions.json)
+- SDK O0/O2 在原文的字符串导出名处拒绝。验证副本只调整该导出拼写后两个
+  优化级别都可回编。实包未做设备执行对照。
+  [SDK 原文诊断](../../../artifacts/decompile/main-scb-screen-session-release/sdk-original-O0.log) ·
+  [适用边界](shape-restrictions-audit.md#数组解构推进前的属性目标2026-12-05)
+
 ## 仓内动态 ABC `92c21481` · 数组解构中的已初始化接收者（2026-12-05）
 
 - `1045348/SCBSceneContainerSession.mjs` 已完整输出 108,180 字节并通过

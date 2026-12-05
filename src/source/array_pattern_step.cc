@@ -323,8 +323,11 @@ class StepReplay {
     parameter_write_.reset();
     slots_.emplace(input_.iterator, Slot{{Kind::kIterator}, {}});
     slots_.emplace(input_.next, Slot{{Kind::kNext}, {}});
-    slots_.emplace(input_.done, Slot{{scenario.already_done ? Kind::kTruthyDone : Kind::kFalsyDone}, {}});
+    const Value incoming_done{scenario.already_done ? Kind::kTruthyDone : Kind::kFalsyDone};
+    slots_.emplace(input_.done, Slot{incoming_done, {}});
     slots_.emplace(input_.closed, Slot{{Kind::kFalse}, {}});
+    for (const auto alias : input_.prepared_done)
+      if (alias != input_.done) Require(slots_.emplace(alias, Slot{incoming_done, {}}).second);
     if (input_.initialized_undefined)
       Require(slots_.emplace(*input_.initialized_undefined, Slot{{Kind::kUndefined}, {}}).second);
     if (rest_) {

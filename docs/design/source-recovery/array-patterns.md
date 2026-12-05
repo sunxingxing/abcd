@@ -136,15 +136,25 @@ close replay checks the original pending exception and return lookup and call
 in each active case, and the direct rethrow when exhausted. The strict rest
 collector uses the same abrupt-close replay for its active write.
 
-Final printing borrows the original assignment's member target. Its base and
-key expressions must read retained local values or literals without a lookup
-or side effect. These reads can occur before the step in native destructuring.
-Key coercion and the strict Set still occur on the yielded value. A two-statement
-form can combine the step value with the following Set after the committed
-binding plan proves the private temporary's lifetime lies entirely in those two
-statements, with its sole read in the Set's RHS. Effectful target preparation,
-member targets combined with the strict rest collector, and register keys
-materialized by a separate post-step operation require further representation.
+Final printing borrows the original assignment's member target. Inert base
+and key reads can occur before the step in native destructuring. A retained
+target preparation can also execute at this point when the final binding plan
+proves its private definition has a sole matching read in the subsequent
+member target. The base and computed key keep their original order. Retained
+preparation code stays in the original order in the working body. The fold
+replays the context handler for a throwing preparation before the step,
+including both iterator states when a previous step can exhaust it. Pure copies
+of the current completion flag stay in the existing step and close proofs.
+A throw during preparation takes the original exception to the outer handler
+after the proved IteratorClose behavior. Member targets with branches or
+suspension in preparation, rest collection, and keys materialized by a separate
+post-step operation need further representation.
+
+Key coercion and the strict Set still occur on the yielded value. A private
+Step result can be combined with the following Set when the binding plan
+places its entire lifetime between those two statements with its sole read in
+the Set's RHS. The final source projection keeps the retained target operands'
+positions at the member target and preserves the folded owners' boundaries.
 
 The normal continuation's destination is independent of the fold's physical
 end. If every proved normal outcome reaches the same destination and a normal
@@ -198,10 +208,10 @@ tracked live slot. Using the exact write set at each such instruction would
 require carrying route-specific completion state. The older fixed-sequence
 adapter retains its existing conservative enclosing-catch test.
 
-Pure local targets are the supported subset. Candidate discovery still needs
-an identifiable protected step continuation and the existing whole-fold
-entry and region boundaries. Non-identity defaults, nested targets and
-effectful binding writes require additional proof. The default-optimized loop fixture
+Candidate discovery still needs an identifiable protected step continuation
+and the existing whole-fold entry and region boundaries. Non-identity
+defaults, nested targets and binding effects outside the proved member target
+require additional proof. The default-optimized loop fixture
 compares calls, getters, throws and small iterables against native JavaScript.
 The O0/O2 async loop fixtures also compare explicit catches, rejected awaits,
 early exhaustion and both iterators' close effects. Replacing a restored value

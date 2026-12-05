@@ -5,6 +5,7 @@
 #include "readable_statements.h"
 namespace abcd::source {
 class TreeCheckBudget;
+struct ArrayTargetPreparation { StmtId statement; ExprId value; };
 struct ArrayPatternTarget {
   StmtId statement;
   // With neither destination the printer supplies private storage to
@@ -13,9 +14,10 @@ struct ArrayPatternTarget {
   bool introduces_binding = false;
   std::optional<ExprId> member_assignment;
   std::optional<StmtId> member_step;
+  std::optional<ArrayTargetPreparation> base, key;
 };
 // One certified contiguous run `r = Acquire(e); [t_k =] Step(r)...; Close(r)`
-// of effective acquisition, binding and close statements in one block
+// of acquisition, target preparations, bindings and close in one block
 // (array-patterns.md). It prints as
 // native `[t_0, t_1, t_n] = e` or, when every bound target is a declaration
 // initializer, as one `let`/`const` pattern declaration at the acquire.
@@ -28,13 +30,16 @@ struct ArrayPatternSurface {
   bool initialize_private_targets = false;
   bool strict_rest = false;
 };
+struct FoldedArrayPatternMember {};
+// A preparation's value is printed inside its target at the acquisition.
+using ArrayPatternMember = std::variant<std::monostate, FoldedArrayPatternMember, ExprId>;
 struct ArrayPatternSurfaces {
   std::vector<ArrayPatternSurface> patterns;
   std::vector<ArrayPatternTarget> targets;
   bool needs_discard_bindings = false;
   // Statement indexed: acquire statement -> pattern; folded step/close members.
   std::vector<std::optional<std::uint32_t>> statements;
-  std::vector<std::uint8_t> members;
+  std::vector<ArrayPatternMember> members;
 };
 // Printer-only projection over the final binding/readable plans. Runs that do
 // not match exactly are left out; their ArrayPatternExpr nodes then refuse to

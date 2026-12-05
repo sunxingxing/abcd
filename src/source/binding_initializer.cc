@@ -1772,11 +1772,13 @@ class Initializers {
     budget_.Array(value_equations_,tree_.expressions.size());
     for(std::size_t i=0;i<tree_.expressions.size();++i) {
       budget_.Step();const auto& node=tree_.expressions[i].expression;auto& equation=value_equations_[i];
-      if (const auto* pattern = std::get_if<ArrayPatternExpr>(&node);
-          pattern && pattern->action == analysis::PatternAction::kCollectRest) {
-        const auto capacity = rest_record_reads_.capacity();
-        rest_record_reads_.push_back(pattern->operand);
-        budget_.Admit(rest_record_reads_.capacity() - capacity, sizeof(ExprId));
+      if (const auto* pattern = std::get_if<ArrayPatternExpr>(&node)) {
+        has_array_steps_ |= pattern->action == analysis::PatternAction::kStep;
+        if (pattern->action == analysis::PatternAction::kCollectRest) {
+          const auto capacity = rest_record_reads_.capacity();
+          rest_record_reads_.push_back(pattern->operand);
+          budget_.Admit(rest_record_reads_.capacity() - capacity, sizeof(ExprId));
+        }
       }
       if(std::holds_alternative<TreeLiteral>(node))equation=FlowPrimitiveReference{*expression_primitives_[i]};
       else if(const auto* read=std::get_if<SymbolExpr>(&node))equation=FlowBindingValue{read->symbol};
@@ -2255,6 +2257,8 @@ class Initializers {
       auto& use = plan_.scope_uses[reference.binding.value];
       if (reference.kind == FlowReferenceKind::kWrite && use.declaration &&
           reference.site == FlowReferenceSite{*use.declaration}) continue;
+      if (has_array_steps_ && use.private_temporary && use.references < BindingScopeUse::kReferenceSaturation)
+        ++use.references;
       observe(use, reference.owner);
     }
     if (tree_.script_scope) {
@@ -2529,6 +2533,7 @@ class Initializers {
   std::vector<std::uint8_t> private_bindings_;
   bool has_private_bindings_ = false;
   bool has_field_definitions_ = false;
+  bool has_array_steps_ = false;
   std::vector<std::uint8_t> stable_entries_;
   bool mapped_arguments_=false;
   std::vector<std::optional<StmtId>> expression_owners_;

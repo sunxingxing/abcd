@@ -38,13 +38,16 @@ async function observe(run, flags, length, fault, close) {
     trace.push([name, ...args]);
     if (name === fault) throw failure;
   };
-  let a, b;
+  let a, b, receiverReads = 0;
   const target = {
     get enable() { note('enable'); return flags[0]; },
     get skip() { note('skip'); return flags[1]; },
     get force() { note('force'); return flags[2]; },
     get poll() { note('poll'); return flags[3]; },
     get tag() { note('tag'); return 'target'; },
+    get target() { note('target:' + receiverReads++); return this; },
+    get key() { note('key'); return 'a'; },
+    makeTarget() { note('make-target'); return this; },
     get a() { note('get:a'); return a; },
     get b() { note('get:b'); return b; },
     set a(items) { note('set:a', value(items)); a = items; },
@@ -193,7 +196,9 @@ async function compareReceiverPatterns(directory) {
     ['receiver-method', 'export class Receiver { run(input) { [this.a, this.b] = input; } }', true],
     ['receiver-function', 'export function run(input) { [this.a, this.b] = input; }', true],
     ['receiver-computed', 'export function run(input, key) { [this[key], this.b] = input; }', true],
-    ['receiver-getter', 'export function run(input) { [this.target.a, this.target.b] = input; }', false],
+    ['receiver-getter', 'export function run(input) { [this.target.a, this.target.b] = input; }', true],
+    ['receiver-key-getter', 'export function run(input) { [this.target[this.key], this.target.b] = input; }', true],
+    ['receiver-call', 'export function run(input) { [this.makeTarget().a, this.target.b] = input; }', true],
     ['receiver-derived', 'export class Receiver extends Object { constructor(input) { [this.a, this.b] = input; super(); } }', false],
   ];
   const entry = module => module.Receiver ? module.Receiver.prototype.run : module.run;
@@ -221,7 +226,7 @@ async function compareReceiverPatterns(directory) {
       }
       const actual = entry(await import(pathToFileURL(join(out, record.source))));
       const faults = ['none', 'iterable', 'get:next', 'next:0', 'done:0', 'value:0', 'set:a',
-        'next:1', 'done:1', 'value:1', 'set:b', 'get:return', 'return'];
+        'next:1', 'done:1', 'value:1', 'set:b', 'target:0', 'target:1', 'key', 'make-target', 'get:return', 'return'];
       for (const receiver of ['present', 'absent']) for (const length of [0, 1, 3])
         for (const fault of faults) for (const close of ['plain', 'getter', 'call', 'primitive']) {
           const args = [receiver, length, fault, close];

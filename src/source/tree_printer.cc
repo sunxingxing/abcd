@@ -210,7 +210,7 @@ struct LoopTransitionEnd { StmtId block; std::uint32_t first; };
 struct LoopInitializerCursor { std::uint32_t index; std::uint32_t end; bool emitted = false; bool grouped = false; };
 struct LoopDeclarationCursor { std::uint32_t index; std::uint32_t end; bool emitted = false; };
 struct LoopKeyword { std::optional<LabelId> label; };
-struct ElideStatement { StmtId id; };
+struct ElideStatement { StmtId id; std::optional<ExprId> retained = {}; };
 struct LoopBody { StmtId block; LoopConditionSyntax syntax; std::size_t depth; };
 struct BlockCursor {
   StmtId id;
@@ -3090,7 +3090,8 @@ class TreePrinter {
     else if (target.member_assignment) {
       const auto& assignment = std::get<AssignmentExpr>(Tree().expressions[target.member_assignment->value].expression);
       const auto& member = std::get<MemberTarget>(assignment.target);
-      Member(member.base, member.key);
+      const auto base = target.base ? target.base->value : member.base;
+      Member(base, target.key ? MemberKey{ComputedKey{target.key->value}} : member.key);
     } else DiscardedPatternElement(index);
   }
   void Run(ArrayRestCursor at) {
@@ -3532,7 +3533,7 @@ class TreePrinter {
   void Run(ElideStatement at) {
     // The prepared plan owns omission. Traverse all owned source origins once
     // at the current boundary; emission performs no new semantic decisions.
-    OmitBindingStatement(at.id);
+    OmitBindingStatement(at.id, at.retained);
     const auto& node = Tree().statements[at.id.value].statement;
     if (const auto* block = std::get_if<BlockStmt>(&node))
       for (std::uint32_t i = 0; i <= block->child_count; ++i) { Step(); Boundary({at.id, i}); }
@@ -3648,18 +3649,18 @@ class TreePrinter {
     }
   }
   void Run(BlockBoundary at) { Boundary(at); }
-  void OmitBindingStatement(StmtId id) {
+  void OmitBindingStatement(StmtId id, std::optional<ExprId> retained = {}) {
+    if (!retained) retained = Initializers().forwarded_values[id.value];
     Result().statements[id.value] = {written_,written_};
     Result().statement_extents[id.value] = GeneratedExtent::kBoundary;
     VisitStatementExpressions(Tree().statements[id.value].statement,[&](ExprId expression) {
       // Mark every omitted owned occurrence, excluding exactly the moved
       // RHS. Skipping the whole original tree would lose wrapper origins;
       // projecting the RHS would overwrite its retained destination span.
-      if(Initializers().forwarded_values[id.value]==expression)return;
+      if (retained == expression) return;
       Result().expressions[expression.value] = {written_,written_};
       Result().expression_extents[expression.value] = GeneratedExtent::kBoundary;
-      Push(ProjectedExpression{expression,written_,written_,GeneratedExtent::kBoundary,
-          Initializers().forwarded_values[id.value]});
+      Push(ProjectedExpression{expression,written_,written_,GeneratedExtent::kBoundary,retained});
     });
   }
   void Run(LoopInitializerCursor at) {
@@ -3830,8 +3831,17 @@ class TreePrinter {
       Result().expression_extents[read->value] = GeneratedExtent::kBoundary;
       return;
     }
+    const auto& pattern_members = Variables().array_patterns.members;
+    if (!pattern_members.empty()) {
+      const auto& member = pattern_members[child.value];
+      if (!std::holds_alternative<std::monostate>(member)) {
+        const auto* retained = std::get_if<ExprId>(&member);
+        Push(ElideStatement{child, retained ? std::optional{*retained} : std::nullopt});
+        return;
+      }
+    }
     if ((!Variables().object_rest_fields.empty()&&Variables().object_rest_fields[child.value]) ||
-        (!Variables().array_patterns.members.empty()&&Variables().array_patterns.members[child.value]) || Initializers().omitted[child.value] || Variables().readable.omit_snapshots[child.value] || Variables().readable.omit_continues[child.value] || Variables().readable.guards[child.value]==ReadableGuard::kRemove) {
+        Initializers().omitted[child.value] || Variables().readable.omit_snapshots[child.value] || Variables().readable.omit_continues[child.value] || Variables().readable.guards[child.value]==ReadableGuard::kRemove) {
       Push(ElideStatement{child}); return;
     }
     if (StaticBody() && !static_declarations_.empty() && static_declarations_[child.value]) return;
