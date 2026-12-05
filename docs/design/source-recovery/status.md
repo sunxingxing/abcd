@@ -17,6 +17,33 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `92c21481` · 字面量内 await 的异常暂存（2026-12-05）
+
+- `1995586/MovingPhotoController.mjs` 已完整输出 16,488 字节。方法
+  `1996088` 的统一暂存候选已经证明 PC 1576 的外层方法引用，但候选
+  在更早的对象字段被撤销。对象从 PC 1248 开始分配，PC 1279 的
+  `await` 到成功恢复后才给 PC 1306 的字段写入提供值。旧检查要求该值
+  在对象分配前已可用。现将恢复值对照字面量已有的确切操作数，并保留
+  分配处的共享暂存和各抛出点的状态核验。
+  [原拒绝](../../../artifacts/decompile/main-moving-photo-composition-current-trace/record/manifest.json) ·
+  [阶段失败](../../../artifacts/decompile/main-moving-photo-stage-current-trace/record.log) ·
+  [完整源码](../../../artifacts/decompile/main-moving-photo-controller-release/record/manifest.json)
+- 3 项定向 CTest 通过。新增 O0/O2 的数组、连续 await 和对象字段共
+  84 组行为对照，核对接收者、同一个结果对象、拒绝时的已保存值及
+  前后求值顺序。把 await 提到前一数组元素之前的变异被检测到。原版
+  复现数组 await 的 `EvaluationError::kCatchState`。候选和基线的
+  `suspension_operands_test` 均在第 93 行失败。上一条实包和八个
+  近邻用 `--workers 8` 对照，共 102 份制品逐字节一致。
+  [定向 CTest](../../../artifacts/decompile/main-moving-photo-controller-release/ctest.log) ·
+  [夹具对照](../../../artifacts/decompile/main-moving-photo-awaited-literal-final-test/candidate.log) ·
+  [夹具基线](../../../artifacts/decompile/main-moving-photo-awaited-literal-final-test/baseline.log) ·
+  [单测基线](../../../artifacts/build/main-recovery-release/moving-photo-trace/suspension-operands-baseline.log) ·
+  [验证摘要](../../../artifacts/decompile/main-moving-photo-controller-release/verification.json)
+- 源码第 153 行保留原对象分配、await 和字段写入位置，第 181 行保留
+  两次可选读取与外层调用位置。原文通过 `node --check`，SDK O0/O2
+  在字符串导出名处拒绝，调整导出拼写的验证副本可回编。
+  [位置映射](../../../artifacts/decompile/main-moving-photo-controller-release/positions.json)
+
 ## 仓内动态 ABC `92c21481` · 迭代器关闭后的 catch 绑定（2026-12-05）
 
 - `1957153/ThemeResourceController.mjs` 已完整输出 5,150 字节。方法
