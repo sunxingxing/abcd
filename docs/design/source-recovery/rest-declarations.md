@@ -8,14 +8,15 @@ was `RestOwnershipError::kOrder`, collapsed to `SyntaxResolutionError::kParamete
 
 The old pure-transport proof remains the first path. Only when it fails the
 order condition does the new proof classify private declaration events. It
-borrows the real input owner's already verified `ValueEnvironments`; it neither
-re-decodes the creator nor compares environment IDs between owners. A lexical
-store must resolve to an allocation in this prefix, with a Language stored
-value. Incoming stores, lexical loads/guards, calls, externally observable
-accesses/writes and argument snapshots remain refused. The reverse CFG cut is
-closed against outgoing side paths before rest; an early return or escape
-cannot hide on a path that misses the allocation. Existing repeated-allocation,
-physical argument-window and raw scalar-entry use checks remain mandatory.
+borrows the input owner's verified `ValueEnvironments`. An admitted lexical
+access must resolve to an allocation in this prefix and read or store a Language
+value. The source keeps the order of both loads and stores. An earlier read of
+the raw rest scalar's cell blocks the separate overwrite proof. Incoming cell
+accesses, guards, calls, and externally observable accesses or writes still
+fail the prefix proof. The closed reverse CFG cut rules out outgoing side
+paths before rest, including early return or escape. The proof also checks
+repeated allocation, physical writes to the argument window and all uses of
+the original scalar entry.
 
 The pinned allocation semantics are:
 
@@ -36,7 +37,7 @@ The pinned allocation semantics are:
   physical writes, one-allocation-per-invocation and fresh-array identity are
   not inferred from declaration layout.
 
-`RestDeclarationEvent` records the environment/function/cell-store semantic
+`RestDeclarationEvent` records the environment, function and cell access
 roles. `VerifyRestOwnership` re-derives membership, storage, effects, frame and
 argument uses from the immutable graph/body/environment owner and compares
 those events with separately charged comparison work. Syntax resolution calls

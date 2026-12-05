@@ -7,7 +7,8 @@ enum class RestOwnershipError : std::uint8_t { kFrame, kAllocation, kArgumentUse
 enum class RestDeclarationRole : std::uint8_t {
   kEnvironment,
   kFunction,
-  kCellStore
+  kCellStore,
+  kCellLoad
 };
 struct RestDeclarationEvent {
   analysis::OpId operation;
@@ -26,8 +27,8 @@ struct RestOwnership {
 };
 // Verified normal or phased IR and its original body/frame. Use the graph's
 // original-site provenance to check physical writes across normalization.
-// Native rest hoists one allocation across unobservable argument transport or verified
-// private declaration instantiation. Residual declaration/capture order is
+// Native rest hoists one allocation across unobservable argument transport or
+// verified private declaration instantiation and nonthrowing reads. Residual order is
 // unchanged. Private scalar stores require same-cell rest overwrite before
 // observation. Argument snapshots read the checked original scalar slot and
 // still need their own native-source proof. Ordinary scalar uses, slot writes

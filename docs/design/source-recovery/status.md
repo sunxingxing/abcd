@@ -17,6 +17,23 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `b16709c4` · rest 前读取私有捕获槽（2026-12-05）
+
+- `1086091/AgErrorCatcher.mjs` 完整输出 2,615 字节，通过 Node 语法检查。
+  `catchAsyncError` 的首个参数恢复为默认空字符串，尾部参数恢复为原生
+  rest。方法 `1086376` 的 PC 22 保留在第 42 行位置表，PC 39 的赋值和
+  PC 58 的 Promise 创建各有源码范围。
+  [输出验证](../../../artifacts/decompile/main-ag-rest-final/verification.json)
+- 三项定向 CTest 通过。固定编译器 O0/O2 夹具验证 50 组调用行为，并保留
+  两个会调用用户代码的默认值反例。上一条记录 `MissionModuleRestore.mjs`
+  在 `--workers 8` 定向对照中五份制品逐字节一致。
+  [定向测试](../../../artifacts/decompile/main-ag-rest-final/ctest.log) ·
+  [通用性审计](shape-restrictions-audit.md#rest-前读取私有捕获槽2026-12-05)
+- 旧 `rest_ownership_test` 的单槽精确配额断言在修订前重建时已失败。
+  私有槽读取和 rest 原始实参提前泄漏的断言由独立的
+  `rest_prefix_read_test` 验证。
+  [旧版断言](../../../artifacts/decompile/main-ag-rest-final/baseline-unit.log)
+
 ## 仓内动态 ABC `b16709c4` · 分相调用实参的求值区间（2026-12-05）
 
 - `1072864/MissionModuleRestore.mjs` 完整输出 15,823 字节，通过 Node
