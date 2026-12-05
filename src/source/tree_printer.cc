@@ -3433,6 +3433,18 @@ class TreePrinter {
       Append(";");
       return;
     }
+    if (Tree().callable == CallableKind::kDerivedConstructor && node.value &&
+        std::holds_alternative<SuperCallExpr>(Tree().expressions[node.value->value].expression)) {
+      const auto tail = TailReturn(Tree());
+      if (tail && tail->statement == at.id) {
+        // SuperCall binds and returns the same receiver, after initializing
+        // the derived fields. Fallthrough preserves that result and leaves
+        // super() in the statement position required by the Ark frontend.
+        Push(std::string_view(";"));
+        Push(ExpressionOperand{*node.value, {ExpressionGrammar::kExpression}});
+        return;
+      }
+    }
     if (!ProgramBody()) if (const auto value = ElidedUndefinedReturn(Tree(), at.id)) {
       Append("return");
       Result().expressions[value->value] = {written_, written_};

@@ -15,10 +15,15 @@ const referenceBody = {
   alias: 'const receiver = this; return receiver;',
   member: 'return this.value;',
 };
+const superBodies = {
+  'return-super': 'return super(value);',
+  'early-super': 'return super(value); event();',
+  'protected-super': 'try { return super(value); } finally { event(); }',
+};
 const sentinel = {}, eventResult = {}, superResult = {};
 const values = [undefined, null, false, 0, -0, NaN, 'text', 1n, Symbol('value'), {}];
 let scenarios = 0, fixtures = 0;
-function observe(source, derived, value, eventMode, superMode, destination, getterThrows) {
+function observe(source, derived, value, eventMode, superMode, destination, getterThrows, withField) {
   const events = [];
   class Base {
     constructor() {
@@ -27,7 +32,9 @@ function observe(source, derived, value, eventMode, superMode, destination, gett
       if (superMode === 'replace') return superResult;
     }
   }
-  const C = Function('Base', `return class Actual ${derived ? 'extends Base' : ''} { ${source} };`)(Base);
+  const field = withField ? 'field = init(this);' : '';
+  const C = Function('Base', 'init', `return class Actual ${derived ? 'extends Base' : ''} { ${field} ${source} };`)(
+    Base, receiver => { events.push('field'); if (getterThrows) throw sentinel; return receiver; });
   Object.defineProperty(derived ? Base.prototype : C.prototype, 'value', {
     get() { events.push('get'); if (getterThrows) throw sentinel; return value; },
   });
@@ -55,9 +62,10 @@ function observe(source, derived, value, eventMode, superMode, destination, gett
     else if (result === superResult) outcome = 'super-result';
     else {
       assert.equal(Object.getPrototypeOf(result), destination === 'ordinary' ? C.prototype : alternatePrototype);
-      assert.deepEqual(Reflect.ownKeys(result), []);
+      assert.deepEqual(Reflect.ownKeys(result), withField ? ['field'] : []);
       outcome = 'receiver';
     }
+    if (withField) assert.equal(result.field, result);
   } catch (error) {
     if (error === sentinel) outcome = 'sentinel';
     else if (error instanceof ReferenceError) outcome = 'ReferenceError';
@@ -70,12 +78,13 @@ for (const [abc, entity, derived] of [[baseABC, '7312', false], [derivedABC, '61
   const run = spawnSync(tool, [abc, entity, '--tail-syntax'], {encoding: 'utf8', timeout: 60_000});
   assert.equal(run.status, 0, run.stderr);
   const cases = run.stdout.trim().split('\n').map(line => JSON.parse(line));
-  assert.equal(cases.length, Object.keys(referenceBody).length);
+  const references = derived ? {...referenceBody, ...superBodies} : referenceBody;
+  assert.equal(cases.length, Object.keys(references).length);
   assert.equal(new Set(cases.map(item => item.case)).size, cases.length);
   for (const item of cases) {
     ++fixtures;
     assert.equal(item.derived, derived);
-    assert.ok(Object.hasOwn(referenceBody, item.case));
+    assert.ok(Object.hasOwn(references, item.case));
     const body = item.positions.statements[0];
     const returned = item.positions.statements[item.return];
     const operand = item.positions.expressions[item.operand];
@@ -92,21 +101,26 @@ for (const [abc, entity, derived] of [[baseABC, '7312', false], [derivedABC, '61
         assert.equal(origin.emission, 'tail_completion');
         assert.deepEqual(origin.range, {begin: returned.begin, end: returned.end});
       }
+    } else if (item.case === 'return-super') {
+      assert.doesNotMatch(item.source, /return\b/);
+      assert.equal(item.source.slice(returned.begin, returned.end), 'super(value);');
+      assert.equal(item.source.slice(operand.begin, operand.end), 'super(value)');
     } else {
       assert.match(item.source, /return\b/, item.case);
       assert.ok(returned.begin < returned.end && operand.begin < operand.end);
       assert.equal(returned.emission, undefined);
       assert.equal(operand.emission, undefined);
     }
-    const prefix = derived && !['missing-super', 'catch-before-super'].includes(item.case) ? 'super(value); ' : '';
-    const reference = `constructor(event, value) { ${prefix}${referenceBody[item.case]} }`;
+    const returnsSuper = Object.hasOwn(superBodies, item.case);
+    const prefix = derived && !returnsSuper && !['missing-super', 'catch-before-super'].includes(item.case) ? 'super(value); ' : '';
+    const reference = `constructor(event, value) { ${prefix}${references[item.case]} }`;
     for (const value of values)
       for (const eventMode of ['value', 'object', 'throw'])
         for (const superMode of derived ? ['normal', 'replace', 'throw'] : ['normal'])
           for (const destination of ['ordinary', 'alternate', 'throw-prototype'])
             for (const getterThrows of [false, true]) {
-              assert.deepEqual(observe(item.source, derived, value, eventMode, superMode, destination, getterThrows),
-                observe(reference, derived, value, eventMode, superMode, destination, getterThrows),
+              assert.deepEqual(observe(item.source, derived, value, eventMode, superMode, destination, getterThrows, returnsSuper),
+                observe(reference, derived, value, eventMode, superMode, destination, getterThrows, returnsSuper),
                 `${derived ? 'derived' : 'base'} ${item.case} ${eventMode} ${superMode} ${destination}`);
               ++scenarios;
             }
@@ -115,6 +129,6 @@ for (const [abc, entity, derived] of [[baseABC, '7312', false], [derivedABC, '61
     assert.throws(() => Reflect.apply(C, {}, []), TypeError);
   }
 }
-assert.equal(fixtures, 24);
-assert.equal(scenarios, 8640);
+assert.equal(fixtures, 27);
+assert.equal(scenarios, 10260);
 console.log(JSON.stringify({fixtures, scenarios}));
