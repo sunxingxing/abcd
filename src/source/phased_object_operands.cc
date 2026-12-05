@@ -21,6 +21,27 @@ namespace {
 using namespace analysis;
 void Require(bool value) { if (!value) throw EvaluationError::kOwnership; }
 
+bool EagerArgument(const ValueProgram& graph, UseId input) {
+  const auto& use = graph.uses[input.value];
+  if (use.life != ValueLife::kLive || use.role != OperandRole::kArgument) return false;
+  const auto* consumer = std::get_if<OpId>(&use.owner);
+  const auto shape = consumer ? DescribeEvaluation(graph.ops[consumer->value].operation) : std::nullopt;
+  return shape && shape->inputs == InputEvaluation::kEager && !shape->NeedsSnapshot(use.role);
+}
+
+bool EagerStagedLiteralInput(const ValueProgram& graph, UseId input) {
+  if (EagerArgument(graph, input)) return true;
+  const auto& use = graph.uses[input.value];
+  const auto* owner = std::get_if<OpId>(&use.owner);
+  if (!owner || use.life != ValueLife::kLive || use.role != OperandRole::kBase) return false;
+  const auto& operation = graph.ops[owner->value].operation;
+  if (const auto* read = std::get_if<ValueNamedRead>(&operation))
+    return read->lookup == PropertyLookup::kObject;
+  if (const auto* read = std::get_if<ValuePropertyRead>(&operation))
+    return read->lookup == PropertyLookup::kObject;
+  return false;
+}
+
 bool StoredLiteralField(const ValueProgram& graph, const EvaluationPlan& plan, UseId input) {
   const auto& occurrence = graph.uses[input.value];
   const auto* owner = std::get_if<OpId>(&occurrence.owner);
@@ -119,19 +140,19 @@ struct ObjectOperands {
   std::vector<std::optional<OpId>> ends;
   std::vector<std::optional<UseId>> operands;
   std::vector<std::optional<OpId>> members;
-  std::vector<std::optional<UseId>> arguments;
+  std::vector<std::optional<UseId>> eager_inputs;
   std::vector<std::optional<OpId>> throwers;
   std::vector<StagedPhiArm> phi_arms;
 };
 
-enum class ObjectMode { kDiscover, kIndexArguments, kVerifyPublished };
+enum class ObjectMode { kDiscover, kIndexEagerInputs, kVerifyPublished };
 
 ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget,
                        ObjectMode mode = ObjectMode::kDiscover,
                        std::span<const std::uint32_t> member_arguments = {},
                        std::span<const std::pair<OpId, OpId>> native_projections = {},
                        std::pmr::vector<OpId>* immediate_leaves = nullptr) {
-  const bool index_members = mode == ObjectMode::kIndexArguments;
+  const bool index_members = mode == ObjectMode::kIndexEagerInputs;
   ObjectOperands result;
   auto& selected = result.ends;
   if (!plan.literals) return result;
@@ -169,7 +190,7 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
   std::vector<std::size_t> pending;
   budget.Array(child_fields, graph.ops.size());
   budget.Array(result.operands, graph.ops.size());
-  if (index_members) budget.Array(result.arguments, graph.ops.size());
+  if (index_members) budget.Array(result.eager_inputs, graph.ops.size());
   budget.Array(multiple, graph.ops.size());
   budget.Array(pending, graph.ops.size());
   for (const auto& object : plan.literals->objects) {
@@ -205,6 +226,10 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
     if (!child || !selected[child->value]) continue;
     if (owner && use.role == OperandRole::kBase && allocations[owner->value] == child &&
         graph.ops[owner->value].first_use.value == u) continue;
+    // A native Reference's paired receiver consumes the same object already
+    // evaluated at the property base. Other live observations still block
+    // moving the construction into that operand.
+    if (index_members && IsMemberReceiver(graph, plan, use)) continue;
     auto& input = result.operands[child->value];
     if (input) multiple[child->value] = 1;
     else input = UseId{static_cast<std::uint32_t>(u)};
@@ -213,8 +238,9 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
     budget.Step(); auto& input = result.operands[i]; if (!input) continue;
     const auto& occurrence = graph.uses[input->value];
     const auto* owner = std::get_if<OpId>(&occurrence.owner);
-    if (index_members && !states[i].expression && !multiple[i] && owner && occurrence.role == OperandRole::kArgument)
-      result.arguments[i] = input;
+    if (index_members && !states[i].expression && !multiple[i] &&
+        EagerStagedLiteralInput(graph, *input))
+      result.eager_inputs[i] = input;
     const auto field = owner ? std::optional{roots[owner->value]} : std::nullopt;
     const auto parent = field ? allocations[field->value] : std::nullopt;
     const auto& placement = plan.operations[i];
@@ -436,8 +462,8 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
         const auto definition = *child_fields[id.value];
         enclosing[id.value] = enclosing[allocations[definition.value]->value];
       }
-      if (result.arguments[id.value]) {
-        if (catches[id.value] && phases.NeedsLocalStage(*catches[id.value])) result.arguments[id.value].reset();
+      if (result.eager_inputs[id.value]) {
+        if (catches[id.value] && phases.NeedsLocalStage(*catches[id.value])) result.eager_inputs[id.value].reset();
         else {
           if (!enclosing[id.value]) enclosing[id.value] = id;
           result.throwers[id.value] = catches[id.value];
@@ -682,14 +708,6 @@ static std::vector<std::optional<LiteralReferenceView>> IndexLegacyLiteralRefere
   return result;
 }
 
-static bool EagerArgument(const ValueProgram& graph, UseId input) {
-  const auto& use = graph.uses[input.value];
-  if (use.life != ValueLife::kLive || use.role != OperandRole::kArgument) return false;
-  const auto* consumer = std::get_if<OpId>(&use.owner);
-  const auto shape = consumer ? DescribeEvaluation(graph.ops[consumer->value].operation) : std::nullopt;
-  return shape && shape->inputs == InputEvaluation::kEager && !shape->NeedsSnapshot(use.role);
-}
-
 static bool LiteralExpressionInput(const ValueProgram& graph, const EvaluationPlan& plan, OpId allocation, UseId input) {
   if (EagerArgument(graph, input)) return true;
   const auto& use = graph.uses[input.value];
@@ -710,12 +728,13 @@ static bool LiteralExpressionInput(const ValueProgram& graph, const EvaluationPl
       shape->assignment_result == use.role;
 }
 
-// Reuse only published staged-construction proofs for eager arguments.
+// Reuse only published staged constructions at eager arguments or reads of
+// their ordinary properties.
 // Discovery can find additional objects after an operand changes ownership;
 // those must enter the plan through PublishStagedObjectOperands before a
 // composition can consume them during independent replay.
 // The expression composer must still consume that entire interval in its
-// original position relative to the callee, other arguments and invocation.
+// original position relative to member lookup, other operands and invocation.
 static void IndexStagedLiteralReferences(
     const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget,
     std::vector<std::optional<LiteralReferenceView>>& result,
@@ -725,7 +744,7 @@ static void IndexStagedLiteralReferences(
   for (std::size_t u = 0; u < graph.uses.size(); ++u) {
     budget.Step();
     const UseId input{static_cast<std::uint32_t>(u)};
-    if (!EagerArgument(graph, input)) continue;
+    if (!EagerStagedLiteralInput(graph, input)) continue;
     const auto producer = EvaluationProducer(graph, plan, input);
     if (producer && plan.logical_objects[producer->value] &&
         (result.empty() || !result[producer->value])) {
@@ -734,7 +753,7 @@ static void IndexStagedLiteralReferences(
     }
   }
   if (!has_candidate) return;
-  const auto objects = Objects(graph, plan, budget, ObjectMode::kIndexArguments);
+  const auto objects = Objects(graph, plan, budget, ObjectMode::kIndexEagerInputs);
   if (objects.members.empty()) return;
   std::vector<std::uint8_t> blocked;
   budget.Array(blocked, graph.ops.size());
@@ -749,8 +768,8 @@ static void IndexStagedLiteralReferences(
   for (std::size_t i = 0; i < objects.members.size(); ++i) {
     budget.Step();
     const auto id = OpId{static_cast<std::uint32_t>(i)};
-    const auto input = objects.arguments[i];
-    if (blocked[i] || !objects.ends[i] || !input || !EagerArgument(graph, *input) || !objects.members[i]) {
+    const auto input = objects.eager_inputs[i];
+    if (blocked[i] || !objects.ends[i] || !input || !EagerStagedLiteralInput(graph, *input) || !objects.members[i]) {
       blocked[i] = 1;
       continue;
     }
@@ -911,7 +930,7 @@ std::vector<std::optional<LiteralReferenceView>> IndexLiteralReferences(
 static std::size_t ObjectColumnsBytes(const ObjectOperands& objects) {
   const auto bytes = [](const auto& values) { return values.capacity() * sizeof(values.front()); };
   return bytes(objects.ends) + bytes(objects.operands) + bytes(objects.members) +
-      bytes(objects.arguments) + bytes(objects.throwers) + bytes(objects.phi_arms);
+      bytes(objects.eager_inputs) + bytes(objects.throwers) + bytes(objects.phi_arms);
 }
 static bool PublishObjects(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
     std::span<const std::pair<OpId, OpId>> required, std::span<const std::uint32_t> member_arguments = {},

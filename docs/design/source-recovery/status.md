@@ -17,6 +17,33 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · 暂存字面量作为成员基值（2026-12-06）
+
+- `2275956/j1.mjs` 从拒绝转完整，发布 3,326 字节。方法 `2276214`
+  在 PC 634 取得外层成员，三个条件值在 PC 686、712、738 写入同一个
+  私有数组。PC 745 读取该数组的成员，PC 758 调用，PC 769 调用外层成员。
+  暂存字面量分析已经证明了数组构造，但其表达式索引此前只接受实参，
+  原成员基值仍作为独立值读取。现有索引接受普通成员基值的唯一源码读取，
+  并用原有成员引用证明识别 VM 中成对的显式接收者操作数。
+  [定向基线](../../../artifacts/decompile/main-d16-ordered-first/record/manifest.json) ·
+  [完整清单](../../../artifacts/decompile/main-d16-j1-release-validation/j1/manifest.json) ·
+  [源码位置](../../../artifacts/decompile/main-d16-j1-release-validation/method-positions.json)
+- SDK O0/O2 的命名和计算成员读在旧版都复现 `kNotInline >
+  kCrossRegionValue`。候选通过 152 组行为对照，覆盖双层成员查找、
+  计算键、接收者身份、多处观察、转换和异常顺序。11 项定向 CTest 通过。
+  `i1.mjs`、`ChatView.mjs`、`CommonConfigManager.mjs` 的 18 份制品
+  逐字节一致。真实输出通过 Node 语法检查，导出标识符去掉引号的验证副本
+  通过 SDK O0/O2 回编。
+  [旧版夹具](../../../artifacts/decompile/main-d16-j1-release-validation/baseline-variants.log) ·
+  [定向测试](../../../artifacts/decompile/main-d16-j1-release-validation/ctest.log) ·
+  [制品对照](../../../artifacts/decompile/main-d16-j1-release-validation/parity.json)
+- 同一方法的暂存字面量阶段效应顺序构建 11 → 6 次，原有构造器和阶段顺序
+  均保留。已知失败清单在 `d0de4fe4` 的 `ChatView` 后无更多条目，
+  其后 72 条顺序探针无失败。下一条已复现的仓内拒绝是
+  `d16ea822/2746742/MultiFormatUPCEANReader.mjs` 的异常控制完成端口。
+  [构建计数](../../../artifacts/decompile/main-d16-j1-effect-order-counts) ·
+  [通用性审计](shape-restrictions-audit.md#暂存字面量作为成员基值2026-12-06)
+
 ## 外部动态 ABC · 原生 super 接收者的快照回归（2026-12-06）
 
 - 独立验证在 `a9bcae798` 上报告 `5d0b679e1` 引入的 144 条回归。

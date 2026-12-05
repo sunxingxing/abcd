@@ -1,5 +1,31 @@
 # 按用户要求进行的恢复条件审计
 
+## 暂存字面量作为成员基值（2026-12-06）
+
+1. **是否共因。** `j1` 的条件值已经由选区绑定给三条原始数组定义。
+   但随后的普通成员读取只得到保留的数组值，表达式合成拿不到已经证明的
+   完整构造区间，无法把先读取的外层成员与调用绑定。SDK O0/O2 在异常
+   处理内的命名和计算成员读取都复现同一条跨区成员引用拒绝。
+   [失败求值计划](../../../artifacts/decompile/main-d16-j1-final-evaluation/real.log) ·
+   [旧版夹具](../../../artifacts/decompile/main-d16-j1-release-validation/baseline-variants.log)
+2. **还会在哪里发生。** 已暂存的对象或数组只要作为普通成员基值被读取，
+   就可能需要把已验证的构造区间交给外层运算或调用。行为对照包含计算键、
+   普通对象属性、带副作用的 getter 与转换及可能抛错的内外层成员访问。
+   其他挂起及隐式 `super` 接收者由各自的阶段和快照证明约束，本轮验证
+   集中于普通同步成员读取。
+   [编译与行为夹具](../../../tests/integration/staged_literal_receiver.mjs)
+3. **什么可以复用。** 构造区间已经发布，成员基值有唯一源码读取时，
+   合成可以消费该构造。与成员读取配对的 VM 接收者由原有成员身份检查
+   判定，其他观察继续阻止合成。夹具让旁观者先观察并修改数组，确认最终
+   调用读取的是同一个对象，getter 和外层调用均保持原有异常次序。
+   [行为验证](../../../artifacts/decompile/main-d16-j1-release-validation/fixture.log)
+4. **是否统一。** [暂存字面量索引](../../../src/source/phased_object_operands.cc)
+   将基值和实参登记为同一种已证明区间，复用 `IsMemberReceiver`、
+   原有效应顺序和异常检查。新位置使用同一式合成和独立复验，保留
+   已发布方法的输出。没有新增图、构建入口、求解或重试。
+   [制品对照](../../../artifacts/decompile/main-d16-j1-release-validation/parity.json) ·
+   [原方法构建计数](../../../artifacts/decompile/main-d16-j1-effect-order-counts)
+
 ## 短路分支内的独立 catch 快照（2026-12-06）
 
 1. **是否共因。** `ChatView` 方法 `11022350` 原 PC 822 的分支被
