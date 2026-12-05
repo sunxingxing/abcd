@@ -92,7 +92,7 @@ void Cases() {
   test::Check(mixed_order.events == std::vector<ObjectDescriptorEventId>{{0}, {2}, {3}});
   test::Check(std::get<ObjectDataWrite>(mixed_state.properties.front().value).operation == analysis::OpId{21});
 }
-void ComputedMethodOrder() {
+void UnresolvedKeyOrder() {
   const std::array<ObjectDescriptorUpdate, 7> updates{{
       {{1}, u"x", BufferPropertyIndex{0}, BufferPropertyIndex{0}},
       {{1}, u"", BufferPropertyIndex{1}, BufferPropertyIndex{1}},
@@ -115,6 +115,22 @@ void ComputedMethodOrder() {
   moved = order.events;
   std::swap(moved[4], moved[5]);
   test::Check(std::holds_alternative<ObjectDescriptorError>(VerifyObjectPropertyOrder(state, moved)));
+
+  const std::array<ObjectDescriptorUpdate, 4> spreads{{
+      {{1}, u"", BufferPropertyIndex{0}, BufferPropertyIndex{0}},
+      {{1}, {}, DefinitionOrder{0}, ObjectSpreadDefinition{{10}}},
+      {{1}, u"m", DefinitionOrder{1}, MethodDefinition{{11}}},
+      {{1}, {}, DefinitionOrder{2}, ObjectSpreadDefinition{{12}}}}};
+  const auto spread_state = Fold(spreads);
+  const auto spread_order = std::get<ObjectPropertyOrder>(OrderObjectProperties(spread_state));
+  test::Check(spread_order.events == std::vector<ObjectDescriptorEventId>{{0}, {1}, {2}, {3}});
+  test::Check(spread_state.properties.size() == spreads.size());
+  moved = spread_order.events;
+  std::swap(moved[1], moved[2]);
+  test::Check(std::holds_alternative<ObjectDescriptorError>(VerifyObjectPropertyOrder(spread_state, moved)));
+  moved = spread_order.events;
+  std::swap(moved[2], moved[3]);
+  test::Check(std::holds_alternative<ObjectDescriptorError>(VerifyObjectPropertyOrder(spread_state, moved)));
 }
 std::uint64_t Scale(unsigned n, bool mixed) {
   std::vector<std::u16string> names;
@@ -163,7 +179,7 @@ std::uint64_t Scale(unsigned n, bool mixed) {
 }  // namespace
 int main() {
   Cases();
-  ComputedMethodOrder();
+  UnresolvedKeyOrder();
   for (const bool mixed : {false, true}) {
     const auto a = Scale(200, mixed);
     Scale(201, mixed);

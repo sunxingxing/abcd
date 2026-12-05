@@ -73,8 +73,13 @@ static std::variant<MemberDefinitionSites, MemberDefinitionError> DiscoverMember
     };
     const auto definition = [&](const ValueOp& op) {
       const auto* own = std::get_if<ValueOwnWrite>(&op.operation);
+      // RuntimeDefineField creates an enumerable data property on the
+      // object-literal route. Class method installation has a different
+      // descriptor and still requires its own store operation.
       return op.life == ValueLife::kLive && (std::holds_alternative<ValueDefineAccessor>(op.operation) ||
-          (own && own->kind == OwnWriteKind::kStore) || computed_method(op));
+          (own && (own->kind == OwnWriteKind::kStore ||
+                   (receiver == DefinitionReceiver::kObject && own->kind == OwnWriteKind::kDefineField))) ||
+          computed_method(op));
     };
     CallerExits exits(graph);
     std::size_t count = 0;

@@ -44,6 +44,25 @@ export class Buffered {
   }
 }`;
 const superMethod = `export function build(key) { return {[key]() { return super.answer; }}; }`;
+const spreadMethods = `
+export function before(parts) {
+  return {...parts.first(), method(value) { return [this.mark, value]; }};
+}
+export function after(parts) {
+  return {method(value) { return [this.mark, value]; }, ...parts.first()};
+}
+export function between(parts) {
+  return {...parts.first(), method(value) { return [this.mark, value]; }, ...parts.second()};
+}
+export function phased(parts) {
+  try {
+    return {...parts.first(), first(value) { return [this.mark, value]; },
+      ...parts.second(), second(value) { return [this.mark, value]; }};
+  } catch (error) {
+    parts.caught(error);
+    return null;
+  }
+}`;
 const marker = {};
 const symbol = Symbol('key');
 function effects(build, key, failure, early = false) {
@@ -75,8 +94,45 @@ function effects(build, key, failure, early = false) {
   return {trace, properties, ordinaryPrototype: Object.getPrototypeOf(output) === Object.prototype};
 }
 
+function spreadEffects(build, key, failure) {
+  const trace = [];
+  const source = (label, fields) => new Proxy(fields, {
+    ownKeys(object) { trace.push(label + ':keys'); return Reflect.ownKeys(object); },
+    getOwnPropertyDescriptor(object, name) {
+      trace.push([label + ':descriptor', name]);
+      return Reflect.getOwnPropertyDescriptor(object, name);
+    },
+    get(object, name, receiver) {
+      trace.push([label + ':get', name]);
+      if (failure === label && name === key) throw marker;
+      return Reflect.get(object, name, receiver);
+    },
+  });
+  const parts = {
+    first() { trace.push('first'); return source('first', {mark: 17, [key]: 23}); },
+    second() { trace.push('second'); return source('second', {[key]: 29, mark: 37}); },
+    caught(error) { trace.push(error === marker ? 'caught' : 'different exception'); },
+  };
+  let output;
+  try {
+    output = build(parts);
+  } catch (error) {
+    assert.equal(error, marker);
+    return {trace, threw: true};
+  }
+  if (output === null) return {trace, output};
+  const properties = Reflect.ownKeys(output).map(key => {
+    const {value, writable, configurable, enumerable} = Object.getOwnPropertyDescriptor(output, key);
+    if (typeof value !== 'function') return [key, value, writable, configurable, enumerable];
+    assert.throws(() => Reflect.construct(Object, [], value), TypeError);
+    return [key, [value.name, value.length, value.call({mark: 41}, 43)], writable, configurable, enumerable];
+  });
+  return {trace, properties, ordinaryPrototype: Object.getPrototypeOf(output) === Object.prototype};
+}
+
 try {
   const expected = await load(source);
+  const expectedSpread = await load(spreadMethods);
   for (const level of [0, 2]) {
     const restored = recover(`methods-O${level}`, source, level);
     assert.equal(restored.record.source_status, 0, JSON.stringify(restored.record.source_failure));
@@ -95,6 +151,14 @@ try {
     assert.throws(() => new iterator[Symbol.iterator](), TypeError);
     assert.deepEqual(Reflect.ownKeys(iterator), ['next', Symbol.iterator]);
     assert.notEqual(recover(`super-O${level}`, superMethod, level).record.source_status, 0);
+    const restoredSpread = recover(`spread-methods-O${level}`, spreadMethods, level);
+    assert.equal(restoredSpread.record.source_status, 0, JSON.stringify(restoredSpread.record.source_failure));
+    const actualSpread = await load(restoredSpread.source);
+    for (const form of ['before', 'after', 'between', 'phased'])
+      for (const key of ['method', 'first', 'second', 'mark', '', '__proto__', '0', symbol])
+        for (const failure of [undefined, 'first', 'second'])
+          assert.deepEqual(spreadEffects(actualSpread[form], key, failure),
+            spreadEffects(expectedSpread[form], key, failure), `${level}/${form}/${String(key)}/${failure}`);
   }
 } finally {
   rmSync(directory, {recursive: true, force: true});

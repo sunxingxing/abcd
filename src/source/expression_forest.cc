@@ -1127,9 +1127,12 @@ class ForestBuilder {
       const auto& descriptor = state.properties[event.property.value];
       if (descriptor.allocation != allocation) break;
       const auto name = constants_.object_keys[event.property.value];
-      if (const auto* data = std::get_if<ObjectDataWrite>(&event.value)) {
-        Require(!definitions.empty() && definitions.front() == data->operation, Error::kOwnership);
-        AppendObjectDefinition(data->operation);
+      const auto* data = std::get_if<ObjectDataWrite>(&event.value);
+      const auto* spread = std::get_if<ObjectSpreadDefinition>(&event.value);
+      if (data || spread) {
+        const auto operation = data ? data->operation : spread->operation;
+        Require(!definitions.empty() && definitions.front() == operation, Error::kOwnership);
+        AppendObjectDefinition(operation);
         definitions = definitions.subspan(1);
         continue;
       }
