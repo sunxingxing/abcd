@@ -158,7 +158,10 @@ LiteralArmResult LiteralArmIndex::Derive(OpId root, EdgeId entry, UseId phi) {
       return LiteralArmError::kOrder;
     if (event.exception_exit) {
       if (phases_) {
-        const bool valid = !phases_->HasCatchCopies(id) &&
+        // The original domain needs separate Before saves. Uniform staging
+        // can share one only when every throw in this arm has the same state.
+        // The enclosing expression must still prove where that save runs.
+        const bool valid = !phases_->NeedsLocalStage(id) &&
             (!thrower || phases_->SameCatch(id, *thrower));
         budget_.Step(phase_budget_->Cost().work - accounted_work_);
         accounted_work_ = phase_budget_->Cost().work;

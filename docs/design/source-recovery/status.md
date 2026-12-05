@@ -17,6 +17,21 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `a6fe0394` · 条件字面量的异常快照（2026-12-05）
+
+- `1293460/LiveViewCapsule.mjs` 完整输出 22,652 字节，通过 `node --check`。
+  方法 `1294194` 的 PC 96 调用在两个受保护的字面量之间选择。现允许各臂的
+  抛出点共享已核对的异常状态，并在逆向树校验中先按原异常边识别字段前的
+  多条保存。PC 53 到 100 的对应调用位置为第 84 行，清理调用 PC 429 对应
+  第 136 行。
+  [最初拒绝](../../../artifacts/decompile/main-live-view-capsule-final/baseline-test.log) ·
+  [第二处拒绝](../../../artifacts/decompile/main-live-view-capsule-final/catch-only-test.log) ·
+  [通用性审计](shape-restrictions-audit.md#条件字面量的异常快照2026-12-05)
+- 五项定向 CTest 与 184 组行为对照通过。覆盖两个分支、成员 getter 抛错、
+  await 拒绝、清理覆盖先前异常及不同异常状态反例。用 `--workers 8` 对照
+  `CeliaCallUtils.mjs` 和 `LightEngine.ets` 的十份制品，逐字节一致。
+  [验证](../../../artifacts/decompile/main-live-view-capsule-final/verification.json)
+
 ## 仓内动态 ABC `a6fe0394` · 选择边转发重复标量（2026-12-05）
 
 - `1088464/CeliaCallUtils.mjs` 完整输出 9,394 字节，通过 `node --check`。
