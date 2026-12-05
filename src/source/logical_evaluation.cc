@@ -15,6 +15,7 @@
 #include "selection_arm_coverage.h"
 #include "phase_corridor.h"
 #include "phase_evaluation.h"
+#include "phase_predicate_prefix.h"
 #include "call_plan.h"
 #include "module_evaluation.h"
 #include "normal_plan_checks.h"
@@ -4010,6 +4011,7 @@ std::vector<std::optional<OpId>> IndexRetainedLiteralCommits(
         (op.before_throw == LanguageEffect::kNone || op.before_throw == LanguageEffect::kAllocation) &&
         op.exceptional != ExceptionalCompletion::kAlwaysThrow;
   };
+  std::vector<OpId> execution_roots;
   for (const auto& object : plan.literals->objects) {
     budget.Step();
     if (!candidate(object) || !(object.indexed_first ? movable_allocation(object.allocation)
@@ -4040,12 +4042,22 @@ std::vector<std::optional<OpId>> IndexRetainedLiteralCommits(
         bool saved = placement.kind == EvaluationKind::kRoot;
         if (placement.kind == EvaluationKind::kPredicateSnapshot && placement.consumer &&
             placement.consumer->value < graph.uses.size()) {
-          // The snapshot proof owns the assignment at its first operand use.
-          // Here that consumer must still be an independent preceding root.
+          // The snapshot assignment is executed by its first operand's full
+          // expression. Its consumer may be nested inside a preceding root.
           const auto* owner = std::get_if<OpId>(&graph.uses[placement.consumer->value].owner);
-          saved = placement.consumer != use && owner && owner->value < graph.ops.size() &&
-              plan.operations[owner->value].kind == EvaluationKind::kRoot &&
-              !IsStagedLiteral(&*plan.literals, *owner) && earlier(*owner, commit);
+          if (placement.consumer != use && owner && owner->value < graph.ops.size()) {
+            auto root = *owner;
+            if (!phased && plan.operations[root.value].kind == EvaluationKind::kInline) {
+              if (execution_roots.empty())
+                execution_roots = IndexPhaseInlineRootsWithLiteralFields(graph, plan, budget);
+              root = execution_roots[root.value];
+              if (completed[root.value] || LiteralFieldPrefix(plan, root) ||
+                  LiteralSelectionRoot(plan, root) || MemberUpdateIntrinsic(plan, root)) return false;
+            }
+            saved = plan.operations[root.value].kind == EvaluationKind::kRoot &&
+                !IsStagedLiteral(&*plan.literals, root) &&
+                earlier(root, commit);
+          }
         }
         const bool retain = may_retain && RetainLiteralInput(graph, plan, id, use, result->op).has_value();
         if (!retain && (!saved || !placement.temporary)) return false;

@@ -17,6 +17,22 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d0de4fe4` · 数组读取嵌套表达式保存的值（2026-12-06）
+
+- `5505342/echarts.esm.cjs` 方法 `5669184` 的数组分配和索引写入
+  证明已成立，旧版拒绝 PC 5 的源码投影。PC 17 的数值转换把自增前的值
+  交给 PC 21 的增量计算，PC 23 的闭包写入执行这份完整表达式，PC 31
+  再使用保存的旧值。现在按已验证的整个求值表达式核对快照执行点。
+  [基线计划](../../../artifacts/decompile/main-echarts-array-postfix-trace/trace.log) ·
+  [新首个阻塞](../../../artifacts/decompile/main-echarts-array-nested-save-final/record/manifest.json)
+- O0/O2 夹具复现旧拒绝。候选通过 360 组对照，覆盖自增位于数组最后或
+  中间、数组交给外部调用、连续读值、数值转换异常与后续操作抛错。外层
+  捕获夹具保持原拒绝，前置自增对照保持完整。`NestedReverseBack.ets`
+  的 6 份制品逐字节一致。该真实记录当前拒绝方法 `5654568` 的
+  PC 42 成员调用。
+  [行为证据](../../../artifacts/decompile/main-echarts-array-snapshot-verification/candidate.log) ·
+  [通用性审计](shape-restrictions-audit.md#数组读取嵌套表达式保存的值2026-12-06)
+
 ## 仓内动态 ABC `d0de4fe4` · 分相短路值跨 Phi 转送（2026-12-06）
 
 - `5505342/echarts.esm.cjs` 的历史超时方法 `5505537` 在本次单条复现

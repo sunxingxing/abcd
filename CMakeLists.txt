@@ -4588,6 +4588,11 @@ if(BUILD_TESTING)
           $<TARGET_FILE:abc_structure>
           "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
           "${CMAKE_CURRENT_BINARY_DIR}")
+        add_test(NAME retained_literal_snapshot_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/retained_literal_snapshot.mjs
+          $<TARGET_FILE:abc_structure>
+          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+          "${CMAKE_CURRENT_BINARY_DIR}")
         add_test(NAME for_of_close_liveout_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/for_of_close_liveout.mjs
           $<TARGET_FILE:abc_structure> $<TARGET_FILE:abc_semantic>
