@@ -17,6 +17,20 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `a6fe0394` · 选择前序表达式中的字面量（2026-12-05）
+
+- `1049909/EarphoneDeviceItem.mjs` 完整输出 56,647 字节，通过 `node --check`。
+  方法 `1052864` 的 PC 446 调用需要先读取成员，再求值含空值选择的实参。
+  PC 404 的嵌套分配已经属于该选择的前序调用。现在按那份字面量证明重放原始
+  事件，再走到已验证的表达式根。原成员读取与调用仍保持顺序。
+  [旧版拒绝](../../../artifacts/decompile/main-earphone-device-item-current/record/manifest.json) ·
+  [通用性审计](shape-restrictions-audit.md#选择前序表达式中的字面量2026-12-05)
+- 4 项定向 CTest 通过。新增夹具跨 API 12/24 和 O0/O2 完成 440 组行为对照。
+  PC 392、398、404、406、413、421、446 均映射到第 1139 行。两条刚发布的
+  `Constants.mjs` 用 `--workers 8` 对照，十份制品逐字节一致。
+  [验证](../../../artifacts/decompile/main-earphone-device-item-final/verification.json) ·
+  [CTest](../../../artifacts/decompile/main-earphone-device-item-final/ctest.log)
+
 ## 仓内动态 ABC `a6fe0394` · 重复调试文件名（2026-12-05）
 
 - `871081` 与 `928897` 都完整输出。两条记录的嵌入调试名相同，但模块描述符
