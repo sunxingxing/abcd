@@ -17,6 +17,20 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `a6fe0394` · 嵌套数组的条件展开（2026-12-05）
+
+- `747357/OfflineFindDeviceApi.ets` 完整输出 40,493 字节。方法 `748472` 在
+  调用的外层数组实参中构造带可选调用和条件展开的内层数组。原有内层区间在登记
+  选择时覆盖了外层的归属，导致 PC 329 的内联分配无法通过 `kPhaseConsumption`。
+  现于确切的已验证操作数上重放内层区间，保留外层对原始事件的归属。
+  [旧版首个拒绝](../../../artifacts/decompile/main-offline-find-device-current/record/manifest.json) ·
+  [通用性审计](shape-restrictions-audit.md#嵌套数组的条件展开2026-12-05)
+- 四项定向 CTest 和新增夹具的 217 组行为对照通过，检查两层选择、可选调用接收者、
+  iterator 读取和原 catch。实包 PC 312、329、386、410、421、428 位置映射均指向
+  第 848 行。上一条 `lruQueue.mjs` 的五份制品用 `--workers 8` 对照逐字节一致。
+  [验证](../../../artifacts/decompile/main-offline-find-device-final/verification.json) ·
+  [CTest](../../../artifacts/decompile/main-offline-find-device-final/ctest.log)
+
 ## 仓内动态 ABC `9b4510e9` · 独立赋值的求值重试（2026-12-05）
 
 - `455293/lruQueue.mjs` 完整输出 1,861 字节，通过 `node --check`。

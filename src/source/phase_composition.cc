@@ -1111,6 +1111,10 @@ class Composition {
                ? &*literal_atoms_[id.value]
                : nullptr;
   }
+  bool OwnsLiteralEvent(OpId allocation, OpId event) const {
+    return LiteralOwner(event) == allocation ||
+        (!nested_literal_intervals_.empty() && nested_literal_intervals_[event.value] == allocation);
+  }
   std::optional<std::optional<OpId>> LiteralSpan(OpId allocation, const LiteralReferenceView& atom) {
     const auto& last = graph_.ops[atom.last.value];
     auto stop = Next({last.block, last.order + 1});
@@ -1126,15 +1130,14 @@ class Composition {
         const auto& region = regions_[stop.region];
         const auto* selected = FindPhaseSelectionOperand(graph_, plan_, region.branch);
         if (!selected || !selected->input || SelectedArrayInput(plan_, *selected->input) != region.merged ||
-            LiteralOwner(selected->Consumer()) != allocation) return {};
+            !OwnsLiteralEvent(allocation, selected->Consumer())) return {};
         const auto* span = SelectionSpan(stop.region);
         if (!span || (span->thrower && thrower && !corridors_.SameCatch(*span->thrower, *thrower))) return {};
         if (span->thrower) thrower = span->thrower;
         --selections;
         stop = Next(span->begin);
       }
-      if (stop.kind != Stop::Kind::kEvent || (literal_members_[stop.op.value] != allocation &&
-          (nested_literal_intervals_.empty() || nested_literal_intervals_[stop.op.value] != allocation))) return {};
+      if (stop.kind != Stop::Kind::kEvent || !OwnsLiteralEvent(allocation, stop.op)) return {};
       const auto event = stop.op;
       if (EvaluationMayThrow(graph_, plan_, event)) {
         if (corridors_.NeedsLocalStage(event) || (thrower && !corridors_.SameCatch(event, *thrower))) return {};

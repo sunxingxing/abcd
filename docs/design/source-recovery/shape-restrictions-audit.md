@@ -13157,3 +13157,24 @@ TDZ 行为或 marker 在下一次浅帧异常前已经复位。真实样例及
 [旧版轨迹](../../../artifacts/decompile/main-mathjs-lru-predicate-assignment/trace.log) ·
 [行为与反例](../../../tests/integration/independent_assignment_retry.mjs) ·
 [位置与制品](../../../artifacts/decompile/main-mathjs-lru-selective-final/verification.json)
+
+## 嵌套数组的条件展开（2026-12-05）
+
+1. `OfflineFindDeviceApi.ets` 与独立 O2 夹具都在 `kPhaseConsumption` 拒绝。
+   外层数组的构造区间已进入成员调用。条件展开所属的内层数组原本是同一区间的
+   操作数，登记其选择区间后，外层原事件归属被内层的归属覆盖。
+2. 独立夹具覆盖内外各有选择、单层展开、先计算再调用、无选择的内层展开，
+   并检查成员读取后被替换时仍调用原函数。原应先读取的成员如果移到展开后读取，
+   对照能检测到新函数和不同事件顺序。O0 条件展开主要停在 `kOrder`，带外层
+   选择的 O0 形态停在字面量存储投影。O2 三层数组探针也停在 `kOrder`，
+   这些是独立缺口。
+3. 只有内层唯一的外部读取已经放置在确切的 eager 操作数上，且事件原归属与
+   外层区间一致，才保留外层的成员归属。内层的最后一次 Commit、每个选择汇合、
+   每个事件和异常目的地仍由原区间验证。无此放置的独立数组继续用原路径。
+4. `IndexExpressionLiteralReferences` 使用同一份事件索引和既有嵌套区间列。
+   `Composition::LiteralSpan` 对普通事件及选择执行点采用同一归属判断。
+   没有新增构图、求解或重试，额外存储限于有已发布嵌套操作数的现有索引列。
+
+[旧版夹具拒绝](../../../artifacts/decompile/main-offline-find-device-final/baseline-test.log) ·
+[行为与反例](../../../tests/integration/phased_nested_array_selection.mjs) ·
+[位置与制品](../../../artifacts/decompile/main-offline-find-device-final/verification.json)

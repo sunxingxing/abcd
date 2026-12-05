@@ -832,8 +832,7 @@ static void IndexExpressionLiteralReferences(const ValueProgram& graph, const Ev
     const auto root = allocation.value;
     counts[root] += PhaseCorridors::Event(graph.ops[i], BeforeResultComposition(plan, i));
     if (owned.empty()) continue;
-    const auto enclosing = nested_intervals && (selected.empty() || !selected[root]) && owned[root] != allocation
-        ? owned[root] : std::nullopt;
+    const auto enclosing = nested_intervals && owned[root] != allocation ? owned[root] : std::nullopt;
     if (owned[i] != enclosing) blocked[root] = 1;
   }
   for (std::size_t i = 0; i < ends.size(); ++i) {
@@ -859,10 +858,17 @@ static void IndexExpressionLiteralReferences(const ValueProgram& graph, const Ev
     if (!event) continue;
     const auto& view = result[event->allocation.value];
     if (!view || !view->ordered_events) continue;
-    if (nested_intervals && !view->selected_inputs && owned[i] && owned[i] != event->allocation) {
-      if (nested_intervals->empty()) budget.Array(*nested_intervals, graph.ops.size());
-      (*nested_intervals)[i] = event->allocation;
-    } else owned[i] = event->allocation;
+    if (nested_intervals && view->input && owned[i] && owned[i] != event->allocation) {
+      const auto placement = BeforeResultComposition(plan, event->allocation.value);
+      if (placement.kind == EvaluationKind::kInline && placement.consumer == view->input) {
+        // Keep the enclosing proof's coverage. The inner span, including any
+        // selection joins, is replayed through this exact operand occurrence.
+        if (nested_intervals->empty()) budget.Array(*nested_intervals, graph.ops.size());
+        (*nested_intervals)[i] = event->allocation;
+        continue;
+      }
+    }
+    owned[i] = event->allocation;
   }
 }
 
