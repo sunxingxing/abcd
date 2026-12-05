@@ -307,19 +307,55 @@ static std::variant<std::vector<RecordSourcePath>, PathError> PlanSourcePaths(
       paths.push_back(std::move(planned));
     }
     // ASCII folding avoids silent overwrite on case-insensitive export hosts.
-    // Percent escapes are injective; literal '%' is always escaped too. Every
-    // member of an equal group is refused; order cannot select a winner.
+    // Percent escapes are injective; literal '%' is always escaped too.
     const auto path = [&](std::size_t i) { return &std::get<RecordPath>(paths[i]); };
-    std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
-      return PathLess(path(a), path(b));
-    });
-    for (std::size_t first = 0; first < order.size();) {
+    const auto sort_paths = [&] {
+      std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
+        return PathLess(path(a), path(b));
+      });
+    };
+    const auto group_end = [&](std::size_t first) {
       auto end = first + 1;
       while (end < order.size() && !PathLess(path(order[first]), path(order[end])))
         ++end;
-      if (end - first > 1)
-        for (auto i = first; i < end; ++i) paths[order[i]] = PathError::kCollision;
+      return end;
+    };
+    sort_paths();
+    bool has_fallback = false;
+    for (std::size_t first = 0; first < order.size();) {
+      const auto end = group_end(first);
+      if (end - first > 1) {
+        const auto repeated_identity = !names.empty() && names[order[first]].package &&
+            std::all_of(order.begin() + first + 1, order.begin() + end, [&](std::size_t i) {
+              return names[i].package && names[i].file == names[order[first]].file;
+            });
+        // An identical debug identity can be emitted by separate modules.
+        // It names none uniquely. Fall back for every member of that group.
+        for (auto i = first; i < end; ++i) {
+          const auto record = order[i];
+          paths[record] = repeated_identity ? SourcePath(records[record], nullptr)
+                                           : RecordSourcePath{PathError::kCollision};
+          has_fallback |= repeated_identity && std::holds_alternative<RecordPath>(paths[record]);
+        }
+      }
       first = end;
+    }
+    if (has_fallback) {
+      std::erase_if(order, [&](std::size_t i) { return !std::holds_alternative<RecordPath>(paths[i]); });
+      sort_paths();
+      for (std::size_t first = 0; first < order.size();) {
+        const auto end = group_end(first);
+        if (end - first > 1) {
+          // Original paths were already unique. A fallback cannot take one
+          // over, and equal fallback paths are all refused without a winner.
+          for (auto i = first; i < end; ++i) {
+            const auto record = order[i];
+            if (names[record].package && path(record)->origin == SourcePathOrigin::kRecordDescriptor)
+              paths[record] = PathError::kCollision;
+          }
+        }
+        first = end;
+      }
     }
     return paths;
   } catch (PathError error) {

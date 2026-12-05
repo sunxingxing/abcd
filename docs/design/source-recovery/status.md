@@ -17,6 +17,19 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `a6fe0394` · 重复调试文件名（2026-12-05）
+
+- `871081` 与 `928897` 都完整输出。两条记录的嵌入调试名相同，但模块描述符
+  分别属于 `feature_musicright` 和 `feature_privilege`，导出项分别为 3 和 12。
+  两份源码按各自描述符发布，大小分别为 212 和 948 字节，均通过 `node --check`。
+  [旧版记录 871081](../../../artifacts/decompile/main-a6fe-next-current/record/manifest.json) ·
+  [旧版记录 928897](../../../artifacts/decompile/main-a6fe-collision-peer/record/manifest.json) ·
+  [验证](../../../artifacts/decompile/main-a6fe-duplicate-source-identity-final/verification.json)
+- `record_path_test` 覆盖三方共享精确调试名、回退再次冲突、大小写和扩展名反例、
+  记录重排以及 200、201、400、800 条规模。用 `--workers 8` 同批导出两条记录和
+  `OfflineFindDeviceApi.ets`，后者五份制品逐字节一致。
+  [CTest](../../../artifacts/decompile/main-a6fe-duplicate-source-identity-final/ctest.log)
+
 ## 仓内动态 ABC `a6fe0394` · 嵌套数组的条件展开（2026-12-05）
 
 - `747357/OfflineFindDeviceApi.ets` 完整输出 40,493 字节。方法 `748472` 在
