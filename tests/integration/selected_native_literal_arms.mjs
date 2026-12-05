@@ -73,8 +73,86 @@ function observe(run, flag, kind, replace, failAt) {
   return trace;
 }
 
+async function checkStagedNamedFields(directory) {
+  const selected = 'state !== oldState ? oldState : undefined';
+  const payload = 'payload: input.manager.convert({x: input.read(), y: input.read()})';
+  const fields = `${payload}, ...input.extra(), kind: input.kind`;
+  const variants = {
+    bare: `return {...input.extra(), oldState: ${selected}};`,
+    nested: `return {${fields}, oldState: ${selected}};`,
+    spreadFirst: `return {...input.extra(), ${payload}, oldState: ${selected}};`,
+    independent: `const saved = ${selected}; return {${fields}, oldState: saved};`,
+    explicitArm: `return {${fields}, oldState: state !== oldState ? input.read() : undefined};`,
+  };
+  const sourceFor = body => `export function run(input, state, oldState) { ${body} }`;
+  const reversed = await load(sourceFor(`return {oldState: ${selected}, ...input.extra()};`));
+  function observeNamedField(run, current, previous, failAt) {
+    const trace = [];
+    const failure = {};
+    const event = (name, value) => {
+      trace.push(name);
+      if (trace.length === failAt) throw failure;
+      return value;
+    };
+    const spread = { first: 1, get oldState() { return event('spread value', 'spread'); } };
+    const manager = {
+      get convert() { return event('callee', function (value) {
+        assert.equal(this, manager);
+        return event('call', value);
+      }); },
+    };
+    const input = {
+      get manager() { return event('manager', manager); },
+      get kind() { return event('kind', 'kind'); },
+      read() { assert.equal(this, input); return event('read', trace.length); },
+      extra() { assert.equal(this, input); return event('spread source', spread); },
+    };
+    try {
+      const result = run(input, current, previous);
+      return {trace, properties: Reflect.ownKeys(result).map(key =>
+        [key, Object.getOwnPropertyDescriptor(result, key)])};
+    } catch (error) {
+      assert.equal(error, failure);
+      return {trace, threw: true};
+    }
+  }
+  assert.notDeepEqual(observeNamedField(reversed, 1, 2, 0),
+    observeNamedField(await load(sourceFor(variants.bare)), 1, 2, 0));
+  let count = 0;
+  for (const [name, body] of Object.entries(variants)) {
+    const source = sourceFor(body);
+    const original = await load(source);
+    const input = join(directory, `named-${name}.js`);
+    writeFileSync(input, source);
+    for (const api of [18, 24]) for (const level of [0, 2]) {
+      const label = `named-${name}-${api}-O${level}`;
+      const output = join(directory, label);
+      const abc = `${output}.abc`;
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--debug-artifacts', '--workers', '8']);
+      const { records } = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(item => item.source_status !== 2);
+      assert.equal(record?.source_status, 0, JSON.stringify({ label, record }));
+      const actual = (await import(pathToFileURL(join(output, record.source)))).run;
+      const shared = {};
+      for (const [current, previous] of [[1, 1], [1, 2], [NaN, NaN], [0, -0],
+        [1, shared], [shared, shared], [1, undefined]]) {
+        const { trace } = observeNamedField(original, current, previous, 0);
+        for (let at = 0; at <= trace.length; ++at) {
+          assert.deepEqual(observeNamedField(actual, current, previous, at),
+            observeNamedField(original, current, previous, at), `${label}/${at}`);
+          ++count;
+        }
+      }
+    }
+  }
+  return count;
+}
+
 const directory = mkdtempSync(join(build, 'abcd-selected-native-literal-arms-'));
 try {
+  const stagedNamedFields = await checkStagedNamedFields(directory);
   let cases = 0, mutantsDetected = 0;
   const lateLookup = `function late(registry, argument) { registry.get().use(argument); }
     ${module(bodies.fields.replace('registry.get().use(', 'late(registry, '))}`;
@@ -113,7 +191,7 @@ try {
     }
   }
   assert.ok(mutantsDetected > 0);
-  console.log(JSON.stringify({ cases, mutantsDetected }));
+  console.log(JSON.stringify({ cases, mutantsDetected, stagedNamedFields }));
 } finally {
   rmSync(directory, { recursive: true, force: true });
 }

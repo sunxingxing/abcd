@@ -403,21 +403,31 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     // Its selection is provisional until the aggregate owns the complete
     // key/value/definition interval and both original incoming edges.
     if (NativeStagedFieldOperand(graph, evaluation, *decider, sole.role)) return true;
+    const bool named_field = sole.role == OperandRole::kStoredValue &&
+        std::holds_alternative<ValueOwnWrite>(consumer.operation) &&
+        IsStagedLiteral(evaluation.literals ? &*evaluation.literals : nullptr, *decider);
     // The same operand ownership can end at a predicate or at the value
     // produced by an enclosing arm, or feed a private initializer through
     // an eager expression. The enclosing domain proves the original effects
     // and edges. A base read does not own the field's computation.
-    const auto root = candidate_roots[decider->value];
-    if (!staged_fields || !root || !NativeStagedField(graph, evaluation, *root)) return root.has_value();
-    const auto shape = DescribeEvaluation(consumer.operation);
-    if (*root == *decider || !shape || sole.role == OperandRole::kReceiver ||
-        shape->NeedsSnapshot(evaluation, *decider, sole.role)) return false;
+    const auto root = named_field ? std::optional(*decider) : candidate_roots[decider->value];
+    if (!named_field) {
+      if (!staged_fields || !root || !NativeStagedField(graph, evaluation, *root)) return root.has_value();
+      const auto shape = DescribeEvaluation(consumer.operation);
+      if (*root == *decider || !shape || sole.role == OperandRole::kReceiver ||
+          shape->NeedsSnapshot(evaluation, *decider, sole.role)) return false;
+    }
     const auto& field = graph.ops[root->value];
     const auto& base = graph.uses[field.first_use.value];
     const auto operand = ResolveEvaluationOperand(evaluation, base.operand);
     const auto* allocation = std::get_if<ValueId>(&operand);
     const auto* origin = allocation ? std::get_if<OpResult>(&graph.values[allocation->value].origin) : nullptr;
     if (base.role != OperandRole::kBase || !origin || origin->commit) return false;
+    if (named_field) {
+      const auto& objects = evaluation.literals->objects;
+      const auto object = std::ranges::lower_bound(objects, origin->op, {}, &ObjectInit::allocation);
+      if (object == objects.end() || object->allocation != origin->op || !object->requires_native) return false;
+    }
     const auto& storage = graph.ops[origin->op.value];
     const auto& at = graph.ops[branch.value];
     // A value selected before construction can retain its independent phi
