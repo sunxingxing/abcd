@@ -4583,6 +4583,11 @@ if(BUILD_TESTING)
           $<TARGET_FILE:abc_structure>
           "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
           "${CMAKE_CURRENT_BINARY_DIR}")
+        add_test(NAME forwarded_selection_argument_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/forwarded_selection_argument.mjs
+          $<TARGET_FILE:abc_structure>
+          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+          "${CMAKE_CURRENT_BINARY_DIR}")
         add_test(NAME for_of_close_liveout_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/for_of_close_liveout.mjs
           $<TARGET_FILE:abc_structure> $<TARGET_FILE:abc_semantic>
