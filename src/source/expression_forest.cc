@@ -388,9 +388,10 @@ class ForestBuilder {
           return;
         }
         if (!evaluation_.closed_expressions.empty() && evaluation_.closed_expressions[i]) return;
-        // Primitive phi leaves may be built before their storage-array position
-        // when a selected join needs them. They remain in the original arm.
-        if (forest_.operations[i] && evaluation_.operations[i].kind == EvaluationKind::kPhiInput &&
+        // A selected edge can need a primitive leaf before its storage-array
+        // position. The syntax still executes inside the original arm.
+        if (forest_.operations[i] && (evaluation_.operations[i].kind == EvaluationKind::kPhiInput ||
+            evaluation_.operations[i].kind == EvaluationKind::kRoot) &&
             IsSelectionConstant(graph_, {static_cast<std::uint32_t>(i)})) return;
         if (op.life != analysis::ValueLife::kLive || (!predicates.empty() && predicates[i])) return;
         Require(op.origin.value < graph_.origins.size() &&
@@ -796,6 +797,9 @@ class ForestBuilder {
       const auto effects = region.ArmEffects(consequent);
       for (std::size_t i = effects.size(); i != 0;) {
         Step(); const auto effect = effects[--i];
+        if (region.copy_arms && !forest_.operations[effect.value] &&
+            evaluation_.operations[effect.value].kind == EvaluationKind::kRoot && IsSelectionConstant(graph_, effect))
+          LowerNested(effect);
         Require(forest_.operations[effect.value].has_value(), Error::kOwnership);
         auto expression = *forest_.operations[effect.value];
         if (evaluation_.operations[effect.value].temporary) {

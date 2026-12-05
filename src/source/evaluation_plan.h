@@ -76,7 +76,10 @@ struct OpEvaluation {
   // joint test/keep census. Replay must check the proof actually used.
   LogicalObservations logical_observations = LogicalObservations::kOrdinary;
   // A live immediate is spelled at each use. Its pure copy has no statement.
-  bool repeats_immediate = false;
+  bool repeats_immediate : 1 = false;
+  // The normal selection executes the complete original parallel bundle on
+  // each leaf edge, including the selected destination's binding.
+  bool copies_selection_arms : 1 = false;
   bool operator==(const OpEvaluation&) const = default;
 };
 // Ordered roots executed before the value of an exact eager argument.
@@ -438,6 +441,8 @@ inline bool SavedSelection(const EvaluationPlan& plan, analysis::ValueId value) 
 inline bool SelectionCopyBinding(const EvaluationPlan& plan, analysis::ValueId value) {
   if (value.value >= plan.logical_values.size() || !plan.logical_values[value.value]) return false;
   const auto branch = *plan.logical_values[value.value];
+  if (plan.flow == EvaluationFlow::kNormal)
+    return branch.value < plan.operations.size() && plan.operations[branch.value].copies_selection_arms;
   const auto found = std::lower_bound(plan.phase_selections.begin(), plan.phase_selections.end(), branch,
       [](const PhaseSelectionOperand& selection, analysis::OpId target) { return selection.branch < target; });
   return found != plan.phase_selections.end() && found->branch == branch && found->copy_arms;

@@ -3270,6 +3270,7 @@ std::vector<SelectionRegion> CompleteReferenceRoutes(const ValueProgram& graph, 
       owned_branches[region.branch.value] = 1;
       plan.logical_values[region.merged.value]=region.branch;
       plan.operations[region.branch.value]={EvaluationKind::kLogicalValue,index.consumers[region.branch.value].InlineUse(),{}};
+      plan.operations[region.branch.value].copies_selection_arms = region.copy_arms;
       publish(region);
     }
     const auto& prefix_index=literal?literal_prefixes:plain_prefixes;
@@ -3297,6 +3298,7 @@ std::vector<SelectionRegion> CompleteReferenceRoutes(const ValueProgram& graph, 
       owned_branches[prefix.branch.value] = 1;
       plan.logical_values[prefix.merged.value]=prefix.branch;
       plan.operations[prefix.branch.value]={EvaluationKind::kLogicalValue,index.consumers[prefix.branch.value].InlineUse(),{}};
+      plan.operations[prefix.branch.value].copies_selection_arms = prefix.copy_arms;
       publish(prefix);
     }
     for (const auto branches : {std::span(proof.branches), std::span(proof.prefixes)})
@@ -3319,6 +3321,7 @@ std::vector<SelectionRegion> CompleteReferenceRoutes(const ValueProgram& graph, 
     if(region.forwarded) {
       plan.logical_values[region.merged.value]=region.branch;
       plan.operations[region.branch.value]={EvaluationKind::kLogicalValue,region.forwarded,{}};
+      plan.operations[region.branch.value].copies_selection_arms = region.copy_arms;
     }
   }
   std::vector<std::uint8_t> existing; budget.Array(existing, graph.values.size());
@@ -4288,6 +4291,11 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
       std::vector<std::uint8_t>{};
   std::vector<DiscardedSelection> effects;
   const auto regions = Regions(graph, plan, budget, plan.literal_fields.selections.empty() ? nullptr : &effects);
+  for (const auto& region : regions) {
+    budget.Step();
+    if (plan.logical_values[region.merged.value] != region.branch) continue;
+    Require(plan.operations[region.branch.value].copies_selection_arms == region.copy_arms);
+  }
   DomainIndex domain_index(graph, budget);
   const auto index = IndexSelections(graph, plan, regions, budget, domain_index, plan.joint_selection_uses,
       ConstructionArmDiscovery::kPublished);

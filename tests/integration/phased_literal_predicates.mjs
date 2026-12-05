@@ -100,11 +100,62 @@ function observeSavedPredicate(run, input, failure, replace) {
       return event('child', input === 'null-child' ? null : input === 'undefined-child' ? undefined : child);
     },
   };
-  const result = run(owner, 9, config, 19, 23, error => {
+  try {
+    const result = run(owner, 9, config, 19, 23, error => {
+      assert.equal(error, token);
+      return event('caught', error);
+    });
+    return {events, result: result === token ? 'caught' : result};
+  } catch (error) {
     assert.equal(error, token);
-    return event('caught', error);
-  });
-  return {events, result: result === token ? 'caught' : result};
+    return {events, result: 'propagated'};
+  }
+}
+
+async function recoverSavedPredicate(input, name, level) {
+  const output = join(work, `${name}-O${level}`);
+  const abc = output + '.abc';
+  execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+    `--opt-level=${level}`, `--output=${abc}`, input]);
+  execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+  const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+  const record = records.find(row => row.source_status !== 2);
+  assert.equal(record?.source_complete, true, `${name}/O${level}: ${JSON.stringify(record?.source_failure)}`);
+  return await load(readFileSync(join(output, record.source), 'utf8'));
+}
+
+async function checkNormalParallelCopies() {
+  const variants = [
+    ['saved', [2], '(!(config !== null && config !== void 0) || !((saved = config.child) !== null) || !(saved !== void 0) ? void 0 : saved.value) || no'],
+    ['optional', [0, 2], 'config?.child?.value || no'],
+  ];
+  let comparisons = 0;
+  for (const [name, levels, value] of variants) {
+    const source = `export function run(owner, first, config, yes, no, fail) {
+      let saved, ok;
+      return owner.member(${value});
+    }`;
+    const input = join(work, name + '.js');
+    writeFileSync(input, source);
+    const original = await load(source);
+    for (const level of levels) {
+      const recovered = await recoverSavedPredicate(input, name, level);
+      for (const input of ['absent', 'undefined', 'null-child', 'undefined-child', 'falsy', 'truthy']) {
+        for (const replace of [false, true]) {
+          const {events, result} = observeSavedPredicate(original, input, undefined, replace);
+          assert.equal(events.filter(event => event === 'child').length, Number(!['absent', 'undefined'].includes(input)));
+          assert.equal(events.includes('replacement'), false);
+          assert.equal(result.first, input === 'truthy' ? 17 : 23);
+          for (const failure of [undefined, ...events]) {
+            assert.deepEqual(observeSavedPredicate(recovered, input, failure, replace),
+              observeSavedPredicate(original, input, failure, replace), `${name}/O${level}/${input}/${replace}/${failure}`);
+            ++comparisons;
+          }
+        }
+      }
+    }
+  }
+  console.log(`Normal parallel copies: ${comparisons} behavioral comparisons`);
 }
 
 async function checkSavedPredicates() {
@@ -127,15 +178,7 @@ async function checkSavedPredicates() {
     writeFileSync(input, source);
     const original = await load(source);
     for (const level of levels) {
-      const output = join(work, `${name}-O${level}`);
-      const abc = output + '.abc';
-      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
-        `--opt-level=${level}`, `--output=${abc}`, input]);
-      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
-      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
-      const record = records.find(row => row.source_status !== 2);
-      assert.equal(record?.source_complete, true, `${name}/O${level}: ${JSON.stringify(record?.source_failure)}`);
-      const recovered = await load(readFileSync(join(output, record.source), 'utf8'));
+      const recovered = await recoverSavedPredicate(input, name, level);
       for (const input of ['absent', 'undefined', 'null-child', 'undefined-child', 'falsy', 'truthy']) {
         for (const replace of [false, true]) {
           const {events, result} = observeSavedPredicate(original, input, undefined, replace);
@@ -200,6 +243,7 @@ async function checkLiteralPredicates() {
 
 try {
   if (mode === 'saved-predicate') await checkSavedPredicates();
+  else if (mode === 'normal-parallel') await checkNormalParallelCopies();
   else await checkLiteralPredicates();
 } finally {
   rmSync(work, {recursive: true, force: true});

@@ -14,6 +14,7 @@
 #include "logical_evaluation.h"
 #include "tree_checks.h"
 #include "module_evaluation.h"
+#include "phi_copy_checks.h"
 #include "cell_evaluation.h"
 
 #include <array>
@@ -729,6 +730,48 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     cached.keep = candidate.keep;
     return cached;
   };
+  struct ParallelSelection {
+    std::optional<ValueId> value;
+    bool ambiguous = false;
+  };
+  std::vector<ParallelSelection> parallel;
+  const bool replaying = construction_mode == ConstructionArmDiscovery::kPublished;
+  if (evaluation.phis && (construction_mode == ConstructionArmDiscovery::kPendingReferences ||
+      (replaying && !evaluation.logical_reference_routes.empty()))) {
+    for (std::uint32_t i = 0; i < graph.values.size(); ++i) {
+      budget.Step();
+      const auto& value = graph.values[i];
+      const auto* phi = std::get_if<PhiDefinition>(&value.origin);
+      if (!phi || value.life != ValueLife::kLive || !multiple[phi->block.value] ||
+          (replaying && (i >= evaluation.logical_values.size() || !evaluation.logical_values[i])) ||
+          !predicate_keep(ValueId{i}).predicate) continue;
+      if (parallel.empty()) budget.Array(parallel, graph.blocks.size());
+      auto& choice = parallel[phi->block.value];
+      if (choice.value) choice.ambiguous = true;
+      else choice.value = ValueId{i};
+    }
+    for (std::size_t b = 0; b < parallel.size(); ++b) {
+      budget.Step(); const auto& choice = parallel[b];
+      if (!choice.value || choice.ambiguous) continue;
+      phis[b] = choice.value;
+      multiple[b] = 0;
+    }
+    const auto& copies = *evaluation.phis;
+    if (!parallel.empty()) for (const auto& bundle : copies.bundles) {
+      budget.Step();
+      const auto* edge = std::get_if<EdgeId>(&bundle.incoming);
+      if (!edge || graph.edges[edge->value].kind == FlowEdgeKind::kException) continue;
+      const auto& choice = parallel[graph.edges[edge->value].target.value];
+      if (!choice.value || choice.ambiguous) continue;
+      for (std::size_t i = bundle.first; i < std::size_t(bundle.first) + bundle.count; ++i) {
+        budget.Step();
+        if (copies.projection[i] == PhiCopyUse::kRetained && copies.copies[i].destination == *choice.value) {
+          edge_inputs[edge->value] = copies.inputs[i];
+          break;
+        }
+      }
+    }
+  }
   struct Path { std::optional<WorkBlockId> block; WorkBlockId join; std::optional<EdgeId> incoming; std::optional<std::size_t> child; bool suffix = false; EdgeId entry; std::optional<std::size_t> prefixes; std::optional<SelectionConstructionArm> construction; bool effect_path = false; };
   std::optional<bool> argument_paths;
   const auto has_member_arguments = [&] {
@@ -1009,36 +1052,34 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     append(id);
     return true;
   };
-  const auto arm_sequence = [&](const Path& arm, UseId input, bool forwards,
-                                std::span<const SelectionCondition> shared, std::pmr::vector<OpId>& roots) {
+  const auto linear_arm = [&](const Path& arm, std::span<const SelectionCondition> shared, const auto& visit) {
     if (arm.child || !arm.block || !arm.incoming) return false;
     const auto start_block = graph.edges[arm.entry.value].target;
     if (!OwnsSelectionArmEntries(graph, arm.entry, incoming[start_block.value], shared, budget)) return false;
+    auto block = start_block;
+    for (std::size_t steps = 0; steps < graph.blocks.size(); ++steps) {
+      budget.Step(); const auto& range = graph.blocks[block.value];
+      for (std::uint32_t i = 0; i < range.op_count; ++i) {
+        budget.Step(); const OpId id{range.first_op.value + i};
+        if (graph.ops[id.value].life == ValueLife::kLive && !visit(id)) return false;
+      }
+      if (range.edge_count != 1 || graph.edges[range.first_edge.value].kind == FlowEdgeKind::kException) return false;
+      if (block == *arm.block) return range.first_edge == *arm.incoming;
+      block = graph.edges[range.first_edge.value].target;
+      if (incoming[block.value] != 1 || phis[block.value]) return false;
+    }
+    return false;
+  };
+  const auto arm_sequence = [&](const Path& arm, UseId input, bool forwards,
+                                std::span<const SelectionCondition> shared, std::pmr::vector<OpId>& roots) {
     const auto operand = ResolveEvaluationOperand(evaluation, graph.uses[input.value].operand);
     const auto* value = std::get_if<ValueId>(&operand);
     const auto* producer = value ? std::get_if<OpResult>(&graph.values[value->value].origin) : nullptr;
     if (!forwards && (!producer || evaluation.operations[producer->op.value].kind != EvaluationKind::kPhiInput ||
         evaluation.operations[producer->op.value].consumer != input)) return false;
-    // Walk the original linear arm, including split blocks. A branch, foreign
-    // entry, or unrepresented exit has no execution order in a comma sequence.
-    const auto walk = [&](const auto& visit) {
-      auto block = start_block;
-      for (std::size_t steps = 0; steps < graph.blocks.size(); ++steps) {
-        budget.Step(); const auto& range = graph.blocks[block.value];
-        for (std::uint32_t i = 0; i < range.op_count; ++i) {
-          budget.Step(); const OpId id{range.first_op.value + i};
-          if (graph.ops[id.value].life == ValueLife::kLive && !visit(id)) return false;
-        }
-        if (range.edge_count != 1 || graph.edges[range.first_edge.value].kind == FlowEdgeKind::kException) return false;
-        if (block == *arm.block) return range.first_edge == *arm.incoming;
-        block = graph.edges[range.first_edge.value].target;
-        if (incoming[block.value] != 1 || phis[block.value]) return false;
-      }
-      return false;
-    };
     const auto start = roots.size();
     const auto append = [&](OpId id) { roots.push_back(id); };
-    if (!walk([&](OpId id) { return collect_effect(id, append); }) || roots.size() == start) return false;
+    if (!linear_arm(arm, shared, [&](OpId id) { return collect_effect(id, append); }) || roots.size() == start) return false;
     // A retained phi operand already has a value on the original edge. Only
     // an arm-local result contributes a final expression to this effect proof.
     if (!forwards) roots.push_back(producer->op);
@@ -1046,6 +1087,59 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     if (!expression_coverage().CoversLinearSequence(arm.entry, *arm.incoming, phis, shared, sequence))
       return false;
     if (!forwards) roots.pop_back();
+    return true;
+  };
+  std::pmr::vector<OpId> copy_sources(std::pmr::new_delete_resource());
+  const auto copy_arm = [&](const Path& arm, ValueId merged, std::span<const SelectionCondition> shared,
+                            std::pmr::vector<OpId>& roots) {
+    if (arm.child || !arm.incoming) return false;
+    const auto& bundles = evaluation.phis->bundles;
+    const auto bundle = std::lower_bound(bundles.begin(), bundles.end(), IncomingKey{*arm.incoming},
+        [&](const auto& item, const auto& key) { budget.Step(); return IncomingLess(item.incoming, key); });
+    if (bundle == bundles.end() || !SameIncoming(bundle->incoming, IncomingKey{*arm.incoming})) return false;
+    bool assigns_result = false;
+    copy_sources.clear();
+    for (const auto& step : bundle->schedule.steps) {
+      budget.Step(); assigns_result |= step.destination == CopyTarget{merged};
+      const auto* source = std::get_if<ValueOperand>(&step.source);
+      if (!source) continue;
+      const auto resolved = ResolveEvaluationOperand(evaluation, *source);
+      const auto* value = std::get_if<ValueId>(&resolved);
+      const auto* origin = value ? std::get_if<OpResult>(&graph.values[value->value].origin) : nullptr;
+      if (origin) copy_sources.push_back(origin->op);
+    }
+    if (!assigns_result) return false;
+    // A bare arm has no common block where several distinct edge bundles
+    // could execute. Each such bundle would require its own syntax owner.
+    if (!arm.block) return arm.entry == arm.incoming && shared.empty();
+    const auto less = [&](OpId a, OpId b) { budget.Step(); return a < b; };
+    std::sort(copy_sources.begin(), copy_sources.end(), less);
+    const auto copied = [&](OpId id) { return std::binary_search(copy_sources.begin(), copy_sources.end(), id, less); };
+    const auto start = roots.size();
+    if (!linear_arm(arm, shared, [&](OpId id) {
+          if (!copied(id)) return true;
+          const auto& placement = evaluation.operations[id.value];
+          if (placement.kind == EvaluationKind::kPredicateSnapshot && placement.consumer) {
+            // The source is saved as part of the other copied value's test.
+            // Coverage below consumes the whole test before any edge write.
+            const auto* test = std::get_if<OpId>(&graph.uses[placement.consumer->value].owner);
+            return test && copied(*test) && evaluation.operations[test->value].kind == EvaluationKind::kRoot;
+          }
+          // A retained source must execute before any parallel write. A
+          // primitive leaf in a copy RHS has no effects to reorder.
+          if (!(placement.kind == EvaluationKind::kRoot && placement.temporary) &&
+              !(placement.kind == EvaluationKind::kPhiInput && IsSelectionConstant(graph, id))) return false;
+          roots.push_back(id);
+          return true;
+        })) return false;
+    const auto all = std::span(roots).subspan(start);
+    if (!expression_coverage().CoversLinearSequence(arm.entry, *arm.incoming, phis, shared, all)) return false;
+    auto keep = roots.begin() + static_cast<std::ptrdiff_t>(start);
+    for (const auto root : all) {
+      budget.Step();
+      if (evaluation.operations[root.value].kind != EvaluationKind::kPhiInput) *keep++ = root;
+    }
+    roots.erase(keep, roots.end());
     return true;
   };
   std::vector<OpId> effect_roots;
@@ -1268,6 +1362,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     if (node.next && (control.nodes[node.next->value].block != join ||
         !SelectionContinuation(control, control.nodes[node.next->value]))) continue;
     const auto merged = *phis[join.value];
+    const bool copy_arms = join.value < parallel.size() && parallel[join.value].value == merged;
     if (inputs[merged.value] < 2 || !graph.values[merged.value].domain.IsLanguage()) continue;
     if (!taken->block || !other->block) {
       // A bare arm has no block for a retained assignment statement. Admit it
@@ -1320,6 +1415,11 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
       if (!decision_closed || prefix_at != condition_prefixes.size()) continue;
     }
     const auto operand = [&](Path& arm) -> std::optional<SelectionOperand> {
+      if (copy_arms && arm.incoming) {
+        const auto input = edge_inputs[arm.incoming->value];
+        if (!input || !copy_arm(arm, merged, shared_entries(arm.entry), arm_effects)) return {};
+        return SelectionLeaf(graph.uses[input->value].operand);
+      }
       const auto construction_operand = [&]() -> std::optional<SelectionOperand> {
         if (!arm.construction) return {};
         return SelectionLeaf(ResolveEvaluationOperand(evaluation, graph.uses[arm.construction->input.value].operand));
@@ -1479,6 +1579,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
         node.decision ? (node.arms->taken ? node.arms->taken : node.arms->fallthrough) : positive ? node.arms->taken : node.arms->fallthrough,
         node.decision ? (shared_taken ? tail->arms->fallthrough : tail->arms->taken) : positive ? node.arms->fallthrough : node.arms->taken,
         leaves == inputs[merged.value] && reaches_join, {}, dependency});
+    result.back().copy_arms = copy_arms;
     if (!arm_effects.empty()) {
       auto& region = result.back();
       budget.Array(region.arm_effects, arm_effects.size());
