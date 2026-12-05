@@ -1023,7 +1023,15 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                                   failure.frame_binding_refusal, partial_closure ? &failure.capture_gap : nullptr)
                               : BindCloseArrivals(framed, failure.frame_close_arrivals, bindings,
                                                   failure.frame_binding_refusal);
-                          if (candidate && !partial && lexical_bindings != LexicalBindingMode::kDraft) {
+                          // A closure may retain the same verified ordinary
+                          // binding view as a class member when the physical
+                          // alternatives are traced to iterator close. Keep
+                          // the published result conditional until the other
+                          // frame's observations can be represented in source.
+                          const bool partial_binding = partial ||
+                              (partial_closure && !failure.frame_close_arrivals.empty());
+                          const bool bind = partial_binding || lexical_bindings == LexicalBindingMode::kDraft;
+                          if (candidate && !bind) {
                             failure.frame_bindings = bindings.Shared<const ExceptionBindingView>(std::move(*candidate));
                             if (context.CreationSite() && !context.ClassContext()) {
                               try {
@@ -1035,8 +1043,8 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                             }
                           }
                           physical.Admit(bindings.Bytes()); physical.Step(bindings.Work());
-                          if (candidate && (partial || lexical_bindings == LexicalBindingMode::kDraft)) {
-                            if (partial) conditional_binding_join = physical.Shared<const ConditionalFrameBinding>(
+                          if (candidate && bind) {
+                            if (partial_binding) conditional_binding_join = physical.Shared<const ConditionalFrameBinding>(
                                 ConditionalFrameBinding{context.Target(), *failure.pc, candidate->Bindings().size(),
                                     // A live choice names each already bound cell directly. The legacy
                                     // close proof instead needs the creator's entire physical chain.

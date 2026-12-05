@@ -18,6 +18,11 @@ const source = `export class Subject { test(left, right) { ${body} } }`;
 const observed = `export class Subject {
   test(left, right, observe) { try { ${body} } catch (error) { observe(error); throw error; } }
 }`;
+const observedClosure = isAsync => `let tag = 'initial';
+  export function setTag(value) { tag = value; }
+  export ${isAsync ? 'async ' : ''}function test(left, right, observe) {
+    try { ${body} } catch (error) { observe(tag, error); }
+  }`;
 
 function exportRecord(name, text, api, level) {
   const input = join(directory, name + '.js');
@@ -32,7 +37,7 @@ function exportRecord(name, text, api, level) {
   return {out, record};
 }
 
-function trace(Subject, mode, mismatch) {
+async function trace(invoke, mode, mismatch) {
   const events = [], bodyError = {}, closeError = {};
   const row = {id: 'match', status: 1};
   let visits = 0;
@@ -64,13 +69,17 @@ function trace(Subject, mode, mismatch) {
     return mismatch ? {status: 0} : undefined;
   }};
   try {
-    return {result: new Subject().test(left, right), events};
+    const result = await invoke(left, right, (tag, caught) => {
+      events.push(['observe', tag, caught === bodyError ? 'body' : caught === closeError ? 'close' : caught.name]);
+    });
+    return {result, events};
   } catch (error) {
     return {error: error === bodyError ? 'body' : error === closeError ? 'close' : error.name, events};
   }
 }
 
 let comparisons = 0;
+let closureComparisons = 0;
 try {
   const original = (await load(source)).Subject;
   for (const api of [18, 24]) for (const level of [0, 2]) {
@@ -80,15 +89,42 @@ try {
     const recovered = (await load(readFileSync(join(out, record.source), 'utf8'))).Subject;
     for (const mismatch of [false, true]) {
       for (const mode of ['exhausted', 'object', 'absent', 'noncallable', 'getter', 'call', 'primitive', 'body', 'both']) {
-        assert.deepEqual(trace(recovered, mode, mismatch), trace(original, mode, mismatch), `${api} O${level} ${mode}`);
+        const actual = await trace((left, right) => new recovered().test(left, right), mode, mismatch);
+        const expected = await trace((left, right) => new original().test(left, right), mode, mismatch);
+        assert.deepEqual(actual, expected, `${api} O${level} ${mode}`);
         ++comparisons;
       }
     }
     const counterexample = exportRecord('observer', observed, api, level).record;
     assert.equal(counterexample.source_complete, false, JSON.stringify(counterexample));
     assert.ok(counterexample.source_conditional_bindings?.length, JSON.stringify(counterexample));
+    for (const isAsync of [false, true]) {
+      const text = observedClosure(isAsync);
+      const name = isAsync ? 'closure-async' : 'closure-sync';
+      const {out, record} = exportRecord(name, text, api, level);
+      assert.equal(record.source_complete, false, JSON.stringify(record));
+      assert.ok(record.incomplete_source && !record.source, JSON.stringify(record));
+      const [conditional, ...extra] = record.source_conditional_bindings ?? [];
+      assert.ok(conditional && !extra.length && conditional.frame_binding_candidates > 0);
+      assert.ok(conditional.frame_close_arrivals.some(row => row.kind === 'close_failure'));
+      assert.ok(conditional.frame_close_arrivals.some(row => row.kind === 'non_throwing_comparison'));
+      const content = readFileSync(join(out, record.incomplete_source), 'utf8');
+      assert.match(content, /INCOMPLETE: lexical binding after caught iterator close/);
+      const originalClosure = await load(text);
+      const recoveredClosure = await load(content);
+      originalClosure.setTag('changed');
+      recoveredClosure.setTag('changed');
+      for (const mode of ['exhausted', 'object', 'absent', 'body', 'both']) {
+        const expected = await trace(originalClosure.test, mode, true);
+        const actual = await trace(recoveredClosure.test, mode, true);
+        assert.deepEqual(actual, expected, `${api} O${level} ${name} ${mode}`);
+        if (mode === 'body' || mode === 'both') assert.deepEqual(actual.events.at(-1), ['observe', 'changed', 'body']);
+        ++closureComparisons;
+      }
+    }
   }
-  console.log(`${comparisons} terminal-close behavior comparisons and four observer counterexamples`);
+  console.log(`${comparisons} terminal-close and ${closureComparisons} checked closure-path comparisons, ` +
+    'four class observer counterexamples and eight conditional closure outputs');
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }

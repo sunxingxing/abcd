@@ -1,5 +1,30 @@
 # 按用户要求进行的恢复条件审计
 
+## 普通函数的迭代器关闭帧合流（2026-12-05）
+
+1. **是否共因。** `1379323` 在处理器 PC 772 失去唯一词法帧。循环体的
+   26 条来边携带 PC 337 创建的帧，另三条经过 PC 581 的出栈。其中
+   PC 685 的比较异常不可达，PC 710、712 的异常属于返回前的迭代器关闭。
+   固定前端 O0/O2 的同步、异步和带 `await` 的普通函数复现相同的拒绝与
+   来边分类，类成员近邻早已能保留条件绑定。
+   [实包物理帧及关闭证明](../../../artifacts/decompile/main-logout-manager-current/trial-owned.log)
+2. **还会在哪里发生。** 关闭属性 getter 抛错、调用抛错和返回非对象会
+   沿这条路进入外层 `catch`。实际读取发生在额外 `POPLEXENV` 之后。对
+   编译近邻的 Ark Previewer 核对观察到 `SharedFunction`，与锁定运行时的
+   `LexicalEnv::RESERVED_ENV_LENGTH` 和 `GlobalEnv` 字段顺序一致。普通循环
+   体异常仍观察到闭包捕获的字符串。尚没有在源码中保真表达该运行时槽的
+   证明，也未执行真实样本的原始完整应用。
+   [Ark 轨迹](../../../artifacts/decompile/main-logout-manager-verified/ark-frames.json)
+3. **什么可以复用。** 普通函数必须从既有关闭关系得到真实来边，绑定视图
+   必须保持普通路径的声明并经独立值流、ABI、树和位置验证。源码在代表性
+   布局上保留普通路径，整个 record 仍标记为未完成。编译夹具覆盖循环耗尽、
+   正常关闭、循环体错误以及体错误与关闭错误同时发生。关闭错误的绑定值
+   仍不能用这份普通路径证明代替。
+4. **是否统一。** 既有 `CloseArrivals` 和 `BindCloseArrivals` 负责来边证明
+   与绑定视图。共享的 `ConditionalFrameBinding` 走同一发布门控，只有完整
+   的源码侧证明可以移除缺口。改动只传递已有候选，未增加建图和求解。
+   [定向测试](../../../artifacts/decompile/main-logout-manager-current/ctest.log)
+
 ## rest 前的默认参数回调（2026-12-05）
 
 1. **是否共因。** `1277102/1277359` 通过词法 TDZ 检查后在 PC 65 的
