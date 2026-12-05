@@ -1,5 +1,28 @@
 # 按用户要求进行的恢复条件审计
 
+## 数组剩余项写入闭包绑定（2026-12-06）
+
+1. **是否共因。** `5342645/5344074` 的剩余项回边已通过，重放拒绝了两条
+   耗尽路径共有的词法写入。关掉折叠后暴露的是同一迭代器的多个推进点，
+   所以外层报告关闭循环未证明。SDK O0/O2 的捕获剩余项复现相同的重放失败。
+   [首个失败事件](../../../artifacts/decompile/main-client-match-rest-events/trace.log) ·
+   [O0 临时寄存器](../../../artifacts/decompile/main-client-match-O0-iteration-trace/trace.log)
+2. **还会在哪里发生。** 剩余项前可有零个固定项、省略项或有值的固定项，
+   闭包可以先创建也可以等结果生成，外层 `try/catch` 可以观察异常。全部
+   这些形态的捕获剩余项在 O0/O2 完整恢复。成员属性形式的剩余项需要保留其
+   独立引用及写入异常，未在同一路线放宽。
+   [形态结果](../../../artifacts/decompile/main-client-match-final-candidate/verification.json)
+3. **什么可以复用。** 共享重放必须证明正常耗尽后写入的是本次收集的数组，
+   所有耗尽路线写入同一原始词法单元，漏掉的临时寄存器写入无法被观察。
+   调整词法写入的输入使它读取另一个值后保持拒绝。早期捕获在收集中仍看到
+   TDZ，成功后读到同一数组。
+   [行为测试](../../../tests/integration/array_pattern_captured_rest.mjs) ·
+   [变异输入拒绝](../../../artifacts/decompile/main-client-match-collector-counterexample/wrong/manifest.json)
+4. **是否统一。** 迭代器 Step 重放负责确立收集器身份与最终绑定，正常化仅
+   保留原写入，原活跃性与关闭证明仍各自检查退出。源码绑定消费原来的词法位置，
+   没有新增控制流图、邻接复制或求解。
+   [解构设计](array-patterns.md#rest-element-collection)
+
 ## 短路实参中的属性写入（2026-12-06）
 
 1. **是否共因。** `5291435/5293117` 的短路输入由成功的属性写入和保留

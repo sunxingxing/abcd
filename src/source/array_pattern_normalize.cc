@@ -1023,10 +1023,18 @@ class PatternParser {
     RecordStepExits(rest_proof_->step,match.steps.empty());
     for(auto reg:rest_proof_->step.removed_writes)Use(reg);
     NormalWrites(match,rest_proof_->step.normal_writes);
-    const auto target=rest_proof_->result_store.value_or(rest.store);
-    Require(body_.instructions[target].decoded.opcode==Opcode::kSTA_V8);
-    Keep(match,rest.anchor);Keep(match,target);
-    match.normal_bindings.push_back(BindingOperand(body_.instructions[target]));
+    Keep(match, rest.anchor);
+    const auto& binding = rest_proof_->result_binding;
+    const auto target = binding ? binding->instruction : rest.store;
+    Keep(match, target);
+    if (!binding) {
+      Require(body_.instructions[target].decoded.opcode == Opcode::kSTA_V8);
+      match.normal_bindings.push_back(BindingOperand(body_.instructions[target]));
+    } else if (binding->register_slot) {
+      Require(body_.instructions[target].decoded.opcode == Opcode::kSTA_V8 &&
+          BindingOperand(body_.instructions[target]) == *binding->register_slot);
+      match.normal_bindings.push_back(*binding->register_slot);
+    }
     match.rest=rest.anchor;match.regions.push_back(rest.step.index);next_=end;
   }
   void ReplayStep(Region region, PatternMatch& match) {

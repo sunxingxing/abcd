@@ -292,6 +292,15 @@ instructions. Enclosing exception liveness still rejects an observable
 removed write. An entry value used solely to prove a cursor cannot supply
 an unproved retained copy.
 
+The collected array may initialize a lexical cell. Replay both exhaustion
+routes to the same original nonthrowing store and require its operand to
+be the collector. Keep its original instruction and environment address.
+Optimized bytecode can read the collector directly. Other lowerings park
+it in a temporary register before that write. Those register writes may
+disappear only when the existing normal and abrupt exit checks show they
+have no independent observer. A closure created before collection still
+sees the original uninitialized binding until the retained store executes.
+
 Independent integer setup can also occur in a fixed Step's normal
 continuation before its lexical or member binding. The continuation replay
 proves the element after the original save and reload, including exhausted
@@ -325,8 +334,8 @@ may still execute at a different owner and cannot supply that proof. When
 the collection result itself is discarded, the surface still runs the full
 loop and strict indexed writes. It only omits the final result assignment.
 
-Current replay requires a single collector storage and an explicit original
-result store in the bytecode. Multiple live alias carriers, effectful targets
+Current replay requires a single collector and an original result store in
+the bytecode. Multiple live alias carriers, effectful targets
 and initialization observable by an early capture require another proof. The rest loop creates
 no independent graph and adds a bounded set of replay outcomes per admitted
 collector. Backward queries account for their visited instruction/slot states
