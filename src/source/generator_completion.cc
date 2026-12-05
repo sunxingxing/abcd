@@ -1516,12 +1516,10 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
     failure = {Error::kKind, Check::kErasedDefinition, code[first].offset};
     const bool initial_observed = async_entry &&
         InitialSlotsObserved(body, first, handler, initial_slots, frame, bytes, failure);
-    bool reused_state = false;
     bool needs_original = false;
     if (entry_resume) {
       const auto collect = [&](const ResumeRegion& resume) {
-        reused_state |= resume.origin.resume_mode == state;
-        needs_original |= resume.return_test.has_value() || resume.throw_test.has_value() ||
+        needs_original |= resume.origin.resume_mode == state || resume.return_test.has_value() || resume.throw_test.has_value() ||
             resume.discarded_accumulator.has_value() || resume.reads_cleanup_mode;
       };
       collect(*entry_resume);
@@ -1539,7 +1537,13 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
         const auto* known = std::get_if<abc::RegisterAccesses>(&access); Require(known != nullptr);
         for (std::size_t j = 0; j < known->count; ++j) {
           const auto& window = known->windows[j];
-          Require(reused_state || i < enter || state.value < window.first.value || state.value - window.first.value >= window.count);
+          if (i >= enter && state.value >= window.first.value && state.value - window.first.value < window.count) {
+            // A local can be recycled for a source value, including on an
+            // abrupt exit. The raw SSA must exclude observation of the old
+            // generator object and prove its identity at every resume.
+            Require(entry_resume.has_value());
+            needs_original = true;
+          }
           if (asynchronous && initial_observed && i >= first && i < handler - kAsyncExitSize) {
             // Initial resumed values/mode have no source counterpart. Reuse
             // of these locals is admitted only when no path reads them before
@@ -1580,7 +1584,7 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
     // Selected catch must be identical at the native yield and VM THROW site;
     // result/mode writes lost on native THROW must be dead at handler entry.
     const auto catch_inputs = [&] {
-      if (entry_resume && (needs_original || reused_state ||
+      if (entry_resume && (needs_original ||
           std::ranges::any_of(delegates, [](const auto& item) {
             return std::holds_alternative<analysis::DelegateErasedDefinitions>(*item.origin.private_registers);
           }))) {

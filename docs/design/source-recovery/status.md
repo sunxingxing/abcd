@@ -17,6 +17,23 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `9b4510e9` · 生成器状态槽再利用（2026-12-05）
+
+- `434992/SparseMatrix.mjs` 的方法 `435616` 在异常构造分支 PC 82 覆盖了
+  原生成器状态槽，再用它传递构造实参。该分支退出，后续挂起路径仍使用原状态。
+  正常代码与 VM 握手现在使用原始 SSA 核对各自观察的定义。只有普通代码碰到
+  状态槽时，才需要同一份来源证明。
+  [原拒绝](../../../artifacts/decompile/main-mathjs-sparse-delegate-check/record/manifest.json) ·
+  [通用性审计](shape-restrictions-audit.md#生成器状态槽再利用2026-12-05)
+- O0/O2 夹具 40 组行为对照和 3 项定向 CTest 通过。保留原 VM 状态作为构造
+  实参的变异被拒绝。先前恢复的 `DenseMatrix.mjs` 用 `--workers 8` 导出后，
+  源码、声明、元数据和两份位置制品逐字节一致。
+  [验证](../../../artifacts/decompile/main-mathjs-sparse-state-verified/verification.json)
+- `SparseMatrix.mjs` 还停在同一个方法的 `kErasedDefinition`。PC 40 保存的
+  整数 1 同时供初始恢复模式判断和后续普通源码读取。下一步需要在剥离握手时保留
+  仍有源码用途的纯值定义。
+  [当前拒绝](../../../artifacts/decompile/main-mathjs-sparse-state-verified/sparse/manifest.json)
+
 ## 仓内动态 ABC `9b4510e9` · 优化后的同步生成器委托（2026-12-05）
 
 - `429491/DenseMatrix.mjs` 完整输出 21,073 字节，通过 `node --check`。
@@ -33,9 +50,6 @@
   `simplify.mjs` 和已有 O0 委托夹具的 10 份制品用 `--workers 8` 导出后逐字节
   一致。两个 `yield*` 锚点分别映射到第 416、422 行，位置表为 `partial_methods`。
   [验证](../../../artifacts/decompile/main-mathjs-optimized-delegate-final/verification.json)
-- 下一条 `434992/SparseMatrix.mjs` 的首次定向复现仍拒绝，当前首个失败点是
-  方法 `435616` 的 PC 82。这次是构造异常对象的分支复用了生成器状态槽。
-  [单条复现](../../../artifacts/decompile/main-mathjs-sparse-delegate-check/record/manifest.json)
 
 ## 生成器委托的返回载荷与捕获续接（2026-12-05）
 

@@ -13097,3 +13097,21 @@ TDZ 行为或 marker 在下一次浅帧异常前已经复位。真实样例及
 [原始值流](../../../artifacts/decompile/main-mathjs-dense-delegate-values/trace.log) ·
 [行为对照和反例](../../../tests/integration/generator_delegate_catch.mjs) ·
 [验证证据](../../../artifacts/decompile/main-mathjs-optimized-delegate-final/verification.json)
+
+## 生成器状态槽再利用（2026-12-05）
+
+1. `SparseMatrix.mjs` 的异常构造器实参使用了与生成器对象相同的物理槽，
+   但其定义出现在直接离开方法的路径上。投影曾因物理槽相同拒绝 PC 82，
+   早于检查实际定义。SDK O2 编译的生成器异常构造夹具复现同一条件。
+2. 这条证明同时检查普通操作触及该槽、首个原始状态定义、后续恢复和异常读取。
+   对照覆盖无异常迭代、构造异常、首次 next 前的 return/throw、挂起后的
+   return/throw 及迭代结束。测试改变复制前的写入，使原生成器对象被作为
+   构造实参传出，仍然拒绝。异步生成器的同类槽再利用待验证。
+3. 允许使用该槽的同期普通定义。每个握手仍需观察原生成器对象，任何保留读取
+   都不能依赖被擦除的状态定义。已有恢复模式槽复用和普通代码复用共享这些约束。
+4. `VerifyResumeRegisters` 继续使用原始 SSA 和同一份保留读取核对。新增
+   的触发条件只来自接触同一个原始槽，未增加独立状态表、构图或第二次求解。
+
+[旧版拒绝](../../../artifacts/decompile/main-mathjs-sparse-state-verified/baseline-test.log) ·
+[对照和反例](../../../tests/integration/generator_state_reuse.mjs) ·
+[验证](../../../artifacts/decompile/main-mathjs-sparse-state-verified/verification.json)
