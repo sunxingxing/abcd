@@ -17,6 +17,27 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d0de4fe4` · 对象剩余解构与私有存储（2026-12-06）
+
+- `9427230/KitModelMain.ets` 的方法 `9430210` 已越过对象剩余解构。PC 68
+  读字段，PC 85 在 PC 94 的剩余复制前写入局部词法槽。该槽的四次直接读取
+  和两处闭包创建都在复制成功之后。对象剩余计划借用原先的效果顺序和
+  已验证的家庭存储需求，证明这段期间仅有私有写入。分相求值同时沿用已有
+  Get 与复制目标，并按原位保留排除键的求值。
+  [旧首个失败](../../../artifacts/decompile/main-kit-model-object-rest-trace/trace.log) ·
+  [槽观察证据](../../../artifacts/decompile/main-kit-model-private-store/trace.log)
+- 同步及跨 await 的 O0/O2 夹具转完整并通过 80 组行为对照。捕获已逃逸的反例
+  在剩余属性 getter 中能读到原写入，catch 反例也能观察，均保留拒绝。三项定向
+  CTest、三项已有对象剩余专门验证通过，已完整的 30 份八 worker 制品保持字节一致。
+  含循环且已捕获的槽仍需每次激活的证明。
+  [定向结果](../../../artifacts/decompile/main-kit-model-private-rest-rechecked/ctest.log) ·
+  [已有边界](../../../artifacts/decompile/main-kit-model-private-rest-rechecked/isa-boundaries.log) ·
+  [制品对照](../../../artifacts/decompile/main-kit-model-private-rest-parity/verification.json) ·
+  [通用性审计](shape-restrictions-audit.md#对象剩余解构中的私有存储2026-12-06)
+- 记录仍拒绝。首个阻塞现为方法 `9432153` PC 518 的成员调用引用。实参含
+  多层对象和数组定义，最后一个可选字段在 PC 471 写入。
+  [候选清单](../../../artifacts/decompile/main-kit-model-rest-schedule-candidate/record/manifest.json)
+
 ## 仓内动态 ABC `d0de4fe4` · 后续成员读取前完成的分相选区（2026-12-06）
 
 - `8424374/AbilityRouter.mjs` 已完整恢复，29,112 字节，通过 Node

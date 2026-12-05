@@ -9,6 +9,7 @@
 #include "evaluation_aliases.h"
 #include "call_plan.h"
 #include "literal_field_forest.h"
+#include "object_rest_plan.h"
 
 #include <limits>
 #include <type_traits>
@@ -455,6 +456,7 @@ std::optional<bool> PhaseCorridors::FusionSemantics(OpId producer, OpId consumer
   // fusion cannot attach a new child to an already owned expression.
   if (IsArrayInitialization(plan_, producer) || IsArrayInitialization(plan_, consumer) ||
       NestedLiteralUse(plan_, producer) || NestedLiteralUse(plan_, consumer)) return {};
+  if (IsObjectRestTarget(plan_, producer)) return {};
   if (HasArraySelections(plan_)) {
     const auto* array = ArrayLiteralFor(plan_, producer);
     if (array && array->composed) return {};

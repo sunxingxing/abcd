@@ -567,7 +567,7 @@ inline analysis::ValueOperand ResolveEvaluationOperand(
 // ConstructorGuard retains the VM check as an ordered event and snapshots its
 // input. It does not authorize guard elision or reading uninitialized JS this.
 // kPatternRecord: the private array-pattern record, read only by step/close.
-enum class InputEvaluation : std::uint8_t { kEager, kConditionalArgument, kClassHeritage, kReceiverGuard, kInvocationConstructor, kPatternRecord };
+enum class InputEvaluation : std::uint8_t { kEager, kConditionalArgument, kClassHeritage, kReceiverGuard, kInvocationConstructor, kPatternRecord, kMaterialized };
 // Source lowering capability, independent of opcode layout and SSA ownership.
 // Snapshot inputs can expand to repeated reads; suspension and invocation
 // protocols need their own control/ABI owner before expression composition.
@@ -600,6 +600,7 @@ struct EvaluationShape {
   }
   [[nodiscard]] bool NeedsSnapshot(analysis::OperandRole role, bool assignment_result_used = false) const {
     return inputs == InputEvaluation::kConditionalArgument || inputs == InputEvaluation::kReceiverGuard ||
+        inputs == InputEvaluation::kMaterialized ||
         (role == analysis::OperandRole::kStoredValue &&
          (stored_value == StoredValuePlacement::kMaterialize ||
           (stored_value == StoredValuePlacement::kMaterializeStandalone && !assignment_result_used)));

@@ -1,6 +1,108 @@
 import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {readFile} from 'node:fs/promises';
+import {join} from 'node:path';
 const load=async p=>import('data:text/javascript;base64,'+Buffer.from(await readFile(p,'utf8')).toString('base64'));
+
+async function checkPrivateRestStores(engine, compiler, build) {
+ const directory = mkdtempSync(join(build, 'abcd-object-rest-cells-'));
+ const programs = [
+  ['normal', `export function run(source = {}) {
+   const {first = false, second = false, ...rest} = source;
+   return [first, () => second, rest];
+  }`, true],
+  ['phased', `export async function run(source = {}) {
+   const {first = false, second = false, ...rest} = source;
+   await 0;
+   return [first, () => second, rest];
+  }`, true],
+  ['observed', `export function run(source, register) {
+   const get = () => second;
+   register(get);
+   var {first = false, second = false, ...rest} = source;
+   return [first, get, rest];
+  }`, false],
+  ['caught', `export function run(source, register) {
+   var second;
+   const get = () => second;
+   register(get);
+   try {
+    var {first = false, second = false, ...rest} = source;
+    return [first, get, rest];
+   } catch (error) { return get(); }
+  }`, false],
+ ];
+ const marker = Symbol('get failed');
+ const symbol = Symbol('enumerable tail');
+ const observe = async (run, value, failure) => {
+  const events = [];
+  let capture;
+  const register = get => { capture = get; };
+  const input = {};
+  for (const [key, result] of [['first', undefined], ['second', value], ['tail', 8], [symbol, 9]]) {
+   Object.defineProperty(input, key, {enumerable: true, get() {
+    assert.equal(this, input);
+    events.push(key);
+    if (key === 'tail' && capture) events.push(['captured', capture()]);
+    if (key === failure) throw marker;
+    return result;
+   }});
+  }
+  try {
+   const output = await run(input, register);
+   if (!Array.isArray(output)) return {events, caught: output};
+   const [first, get, rest] = output;
+   return {events, first, second: get(), rest};
+  } catch (error) {
+   assert.equal(error, marker);
+   return {events, threw: true};
+  }
+ };
+ let cases = 0;
+ try {
+  for (const [name, source, complete] of programs) {
+   const input = join(directory, `${name}.js`);
+   writeFileSync(input, source);
+   const original = await load(input);
+   if (!complete) {
+    const result = await observe(original.run, undefined, name === 'caught' ? 'tail' : undefined);
+    assert.deepEqual(result.events[3], ['captured', false], name);
+    if (name === 'caught') assert.equal(result.caught, false);
+   }
+   for (const level of [0, 2]) {
+    const output = join(directory, `${name}-O${level}`);
+    const abc = output + '.abc';
+    execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=24',
+     `--opt-level=${level}`, `--output=${abc}`, input]);
+    execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+    const {records} = JSON.parse(await readFile(join(output, 'manifest.json'), 'utf8'));
+    const record = records.find(row => row.source_status !== 2);
+    if (!complete) {
+     assert.equal(record.source_status, 3, `${name}/O${level}`);
+     continue;
+    }
+    assert.ok(record?.source_complete, `${name}/O${level}: ${JSON.stringify(record?.source_failure)}`);
+    const emitted = await load(join(output, record.source));
+    for (const value of [undefined, null, false, 3]) for (const failure of [undefined, 'first', 'second', 'tail', symbol]) {
+     assert.deepEqual(await observe(emitted.run, value, failure), await observe(original.run, value, failure), name);
+     ++cases;
+    }
+    for (const module of [emitted, original]) {
+     await assert.rejects(async () => module.run(null), TypeError);
+     const [first, get, rest] = await module.run();
+     assert.deepEqual([first, get(), rest], [false, false, {}]);
+    }
+   }
+  }
+ } finally { rmSync(directory, {recursive: true, force: true}); }
+ console.log(JSON.stringify({cases}));
+}
+
+if (process.argv[2] === '--private-cell') {
+ await checkPrivateRestStores(...process.argv.slice(3));
+ process.exit(0);
+}
 const [old, now, effectful, handler] = await Promise.all(process.argv.slice(2).map(load));
 if ('twoDefaults' in old) {
  const marker = {};

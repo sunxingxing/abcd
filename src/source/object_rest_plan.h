@@ -23,6 +23,10 @@ struct ObjectRestPlan {
   std::vector<std::uint8_t> targets;
   std::size_t allocated_bytes = 0;
 };
+[[nodiscard]] inline bool IsObjectRestTarget(const EvaluationPlan& plan, analysis::OpId operation) {
+  return plan.object_rest && operation.value < plan.object_rest->targets.size() &&
+      plan.object_rest->targets[operation.value];
+}
 [[nodiscard]] ObjectRestPlan BuildObjectRests(const analysis::ValueProgram&,const EvaluationPlan&,TreeCheckBudget&);
 [[nodiscard]] bool VerifyObjectRests(const analysis::ValueProgram&,const EvaluationPlan&,const ObjectRestPlan&,TreeCheckBudget&);
 void PinObjectRests(const analysis::ValueProgram&,const EvaluationPlan&,std::span<std::uint8_t>,TreeCheckBudget&);

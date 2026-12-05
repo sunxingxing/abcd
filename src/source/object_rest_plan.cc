@@ -85,6 +85,80 @@ bool BeforeUse(const ValueProgram& graph, const EffectOrder& order, OpId operati
   return edge.kind != FlowEdgeKind::kException &&
       order.Before(graph, operation, edge.source, std::numeric_limits<std::uint32_t>::max());
 }
+
+// A delayed write may be crossed by the native pattern only while the cell
+// is private. The family provides direct accesses and descendant demands.
+// Endpoints in the existing dominator order cover the complete observer set.
+class RestCellObservers {
+ public:
+  RestCellObservers(const ValueProgram& graph, const EvaluationPlan& plan,
+      const EffectOrder& order, TreeCheckBudget& budget)
+      : graph_(graph), plan_(plan), order_(order), budget_(budget) {}
+
+  bool MayDelay(OpId store, OpId copy) {
+    const auto& op = graph_.ops[store.value];
+    const auto effects = LanguageEffect::kLexicalWrite | LanguageEffect::kEnvironmentRead;
+    if (!plan_.cells || plan_.cell_coverage != EvaluationPlan::CellCoverage::kFamily ||
+        !std::holds_alternative<ValueLexicalStore>(op.operation) || op.normal != effects ||
+        op.before_throw != LanguageEffect::kNone || op.exceptional != ExceptionalCompletion::kImpossible)
+      return false;
+    const auto& cells = plan_.cells->cells;
+    const auto cell = cells.operations[store.value];
+    if (!cell || !std::holds_alternative<AllocatedCell>(cells.cells[cell->value].storage)) return false;
+    if (observers_.empty()) Index(cells);
+    const auto& sites = observers_[cell->value];
+    // A captured closure from an earlier execution may still hold this cell.
+    // Cyclic graphs need a per-activation capture proof before delaying.
+    if (sites.captured && order_->Dominators().entry_reaches_cycle) return false;
+    const auto follows_copy = [&](OpId observer) {
+      const auto& use = graph_.ops[observer.value];
+      return order_.Before(graph_, copy, use.block, use.order);
+    };
+    return !sites.first || (follows_copy(*sites.first) && follows_copy(*sites.last));
+  }
+
+ private:
+  struct Observers { std::optional<OpId> first, last; bool captured = false; };
+
+  void Index(const CellPlan& cells) {
+    budget_.Array(observers_, cells.cells.size());
+    const auto position = [&](OpId id) {
+      const auto& op = graph_.ops[id.value];
+      return std::pair{order_->Dominators().nodes[op.block.value].begin, op.order};
+    };
+    const auto observe = [&](CellId cell, OpId id, bool captured) {
+      budget_.Step();
+      auto& sites = observers_[cell.value];
+      if (!sites.first || position(id) < position(*sites.first)) sites.first = id;
+      if (!sites.last || position(*sites.last) < position(id)) sites.last = id;
+      sites.captured |= captured;
+    };
+    for (std::uint32_t i = 0; i < cells.cells.size(); ++i) {
+      budget_.Step();
+      const auto& cell = cells.cells[i];
+      for (const auto& access : std::span(cells.accesses).subspan(cell.first, cell.count)) {
+        budget_.Step();
+        if (access.kind == CellAccessKind::kLoad) observe({i}, access.operation, false);
+      }
+    }
+    for (const auto& function : plan_.functions) {
+      budget_.Step();
+      for (const auto cell : function.captures) observe(cell, function.creation, true);
+    }
+    for (const auto& demand : cells.demands) {
+      budget_.Step(std::numeric_limits<std::uint32_t>::digits + std::bit_width(cells.cells.size()));
+      const auto cell = FindDemandCell(graph_, *plan_.cells->environments, cells, demand);
+      RequireTree(cell.has_value(), kProof);
+      observe(*cell, demand.creation, true);
+    }
+  }
+
+  const ValueProgram& graph_;
+  const EvaluationPlan& plan_;
+  const EffectOrder& order_;
+  TreeCheckBudget& budget_;
+  std::vector<Observers> observers_;
+};
 }
 void PinObjectRests(const analysis::ValueProgram& g,const EvaluationPlan& p,std::span<std::uint8_t> pinned,TreeCheckBudget& b){
   bool found=false;for(const auto& op:g.ops){b.Step();found|=op.life==ValueLife::kLive&&std::holds_alternative<ValueObjectRest>(op.operation);}if(!found)return;
@@ -110,6 +184,7 @@ ObjectRestPlan BuildObjectRests(const ValueProgram& g,const EvaluationPlan& p,Tr
   b.Step(order.work);
   b.Release(order.allocated_bytes - order.RetainedBytes());
   auto nonnull = NonNull(g, p, order->Dominators(), b);
+  RestCellObservers cell_observers(g, p, order, b);
   std::vector<std::uint8_t> owned;b.Array(owned,g.ops.size());std::size_t next=0;
   std::vector<std::optional<UseId>> heads,links;b.Array(heads,g.values.size());b.Array(links,g.uses.size());
   for(std::uint32_t u=0;u<g.uses.size();++u){b.Step();const auto& use=g.uses[u];if(use.life!=ValueLife::kLive)continue;const auto input=Canonical(p,use.operand);const auto* value=std::get_if<ValueId>(&input);if(!value)continue;if(const auto* owner=std::get_if<OpId>(&use.owner);owner&&(p.operations[owner->value].kind==EvaluationKind::kAlias||p.operations[owner->value].kind==EvaluationKind::kElidedPure))continue;links[u]=heads[value->value];heads[value->value]=UseId{u};}
@@ -120,7 +195,20 @@ ObjectRestPlan BuildObjectRests(const ValueProgram& g,const EvaluationPlan& p,Tr
 
   for(std::uint32_t i=0;i<g.ops.size();++i){b.Step();const auto& op=g.ops[i];const auto* rest=std::get_if<ValueObjectRest>(&op.operation);if(!rest||op.life!=ValueLife::kLive)continue;RequireTree(nonnull[i]==3&&exits[i],kProof);auto source=Input(g,p,{i},0);const auto* id=std::get_if<ValueId>(&source);RequireTree(id,kProof);auto& entry=result.entries[next++];entry.copy={i};entry.source=*id;
     const bool empty=rest->keys&&Special(g,p,Input(g,p,{i},1))==SpecialValue::kUndefined;b.Array(entry.fields,empty?0:rest->keys);OpId cursor{i};
-    for(std::size_t k=entry.fields.size();k>0;--k){b.Step();const auto* previous=std::get_if<OpId>(&order->before[cursor.value]);RequireTree(previous&&!owned[previous->value],kProof);cursor=*previous;const auto& read=g.ops[cursor.value];RequireTree(read.result&&nonnull[cursor.value]==3&&Same(Input(g,p,cursor,0),source),kProof);auto key=Input(g,p,{i},static_cast<std::uint32_t>(k));
+    bool contiguous = true;
+    for(std::size_t k=entry.fields.size();k>0;--k){
+      auto previous=std::get_if<OpId>(&order->before[cursor.value]);
+      while (previous && !handlers[i] && order->after[previous->value] == cursor &&
+          cell_observers.MayDelay(*previous, entry.copy)) {
+        b.Step();
+        entry.at_first_read = true;
+        cursor = *previous;
+        previous = std::get_if<OpId>(&order->before[cursor.value]);
+      }
+      b.Step();
+      RequireTree(previous&&!owned[previous->value],kProof);
+      contiguous &= order->after[previous->value] == cursor;
+      cursor=*previous;const auto& read=g.ops[cursor.value];RequireTree(read.result&&nonnull[cursor.value]==3&&Same(Input(g,p,cursor,0),source),kProof);auto key=Input(g,p,{i},static_cast<std::uint32_t>(k));
       if(const auto* named=std::get_if<ValueNamedRead>(&read.operation)){RequireTree(named->lookup==PropertyLookup::kObject,kProof);const auto* key_id=std::get_if<ValueId>(&key);RequireTree(key_id,kProof);const auto* def=std::get_if<OpResult>(&g.values[key_id->value].origin);RequireTree(def,kProof);const auto* string=std::get_if<ValueString>(&g.ops[def->op.value].operation);RequireTree(string&&string->kind==PoolTextKind::kString&&string->string.value==named->name.value,kProof);}
       else {const auto* computed=std::get_if<ValuePropertyRead>(&read.operation);RequireTree(computed&&computed->lookup==PropertyLookup::kObject&&SameKey(g,Input(g,p,cursor,1),key),kProof);const auto* key_id=std::get_if<ValueId>(&key);RequireTree(key_id&&g.values[key_id->value].domain.IsString(),kProof);}
       RequireTree(order->after[cursor.value].has_value()&&exits[cursor.value]&&handlers[cursor.value]==handlers[i],kProof);
@@ -134,16 +222,14 @@ ObjectRestPlan BuildObjectRests(const ValueProgram& g,const EvaluationPlan& p,Tr
       entry.fields[k-1]={cursor,key};owned[cursor.value]=1;
     }
     if (entry.at_first_read) {
-      // The pattern can precede pure local computations only when every
-      // normal route reaches the same next field/copy and no local handler
-      // can observe an earlier throw. A computed key must already exist.
-      RequireTree(!handlers[i], kProof);
+      // The pattern can precede pure computations and private stores only
+      // when every normal route reaches the same next operation and no
+      // handler can observe an earlier throw. Computed keys must already exist.
+      RequireTree(!handlers[i] && contiguous, kProof);
       const auto& anchor = g.ops[entry.fields.front().read.value];
       for (std::size_t k = 0; k < entry.fields.size(); ++k) {
         b.Step();
         const auto& field = entry.fields[k];
-        const auto next_effect = k + 1 == entry.fields.size() ? entry.copy : entry.fields[k + 1].read;
-        RequireTree(order->after[field.read.value] == next_effect, kProof);
         if (std::holds_alternative<ValuePropertyRead>(g.ops[field.read.value].operation)) {
           const auto* key = std::get_if<ValueId>(&field.key);
           RequireTree(key && ValueAvailableAt(g, order->Dominators(), *key, anchor.block, anchor.order), kProof);
