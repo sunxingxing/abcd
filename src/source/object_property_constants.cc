@@ -83,6 +83,7 @@ void VerifyObjectPropertyConstants(const analysis::ValueProgram& graph,
                 tree.properties.size() - object->properties.first);
     seen[allocation.value] = 1;
     const auto* computed = std::get_if<ComputedObjectMethod>(&event.value);
+    const auto* spread = std::get_if<ObjectSpreadDefinition>(&event.value);
     const auto property = [&](ObjectPropertyKind kind,
         analysis::PropertyNameSetting naming = analysis::PropertyNameSetting::kNone) -> const DataProperty& {
       budget.Step();
@@ -93,8 +94,8 @@ void VerifyObjectPropertyConstants(const analysis::ValueProgram& graph,
               actual.effect == ObjectPropertyEffect::kDefine &&
               actual.name_setting == naming &&
               actual.value.value < tree.expressions.size());
-      if (computed) {
-        Require(!actual.key && actual.computed_key.has_value());
+      if (computed || spread) {
+        Require(!actual.key && actual.computed_key.has_value() == (computed != nullptr));
         return actual;
       }
       Require(actual.key && !actual.computed_key && actual.key->value < tree.names.size());
@@ -168,14 +169,16 @@ void VerifyObjectPropertyConstants(const analysis::ValueProgram& graph,
       method(value->method, ObjectPropertyKind::kMethod);
     } else if (computed) {
       method(computed->method.method, ObjectPropertyKind::kMethod);
-    } else if (const auto* data = std::get_if<ObjectDataWrite>(&event.value)) {
-      Require(data->operation.value < graph.ops.size());
-      const auto& operation = graph.ops[data->operation.value];
+    } else if (const auto* data = std::get_if<ObjectDataWrite>(&event.value); data || spread) {
+      const auto id = data ? data->operation : spread->operation;
+      Require(id.value < graph.ops.size());
+      const auto& operation = graph.ops[id.value];
       const auto* write = std::get_if<analysis::ValueOwnWrite>(&operation.operation);
-      Require(write != nullptr);
+      const auto* copy = std::get_if<analysis::ValueCopyProperties>(&operation.operation);
+      Require(data ? write != nullptr : copy && copy->kind == analysis::ObjectMutationKind::kCopyProperties);
       const auto index = object->properties.first + cursors[allocation.value];
-      const auto& actual = property(ObjectPropertyKind::kData, write->name_setting);
-      Require(flow.Initializer(data->operation) == PropertyId{index} && actual.origin.value == operation.origin.value);
+      const auto& actual = property(ObjectPropertyKind::kData, write ? write->name_setting : analysis::PropertyNameSetting::kNone);
+      Require(flow.Initializer(id) == PropertyId{index} && actual.origin.value == operation.origin.value);
     } else {
       const auto& accessor = std::get<AccessorDefinition>(event.value);
       if (accessor.getter)

@@ -29,6 +29,15 @@ context still requires the accumulator-derived home object and a proved
 installation. Accessors separately require a synchronous non-generator callable.
 Dynamically installed async generator methods still need a member representation.
 
+A method on a fresh ordinary object may be installed by either an own store
+or a named field definition. In the pinned interpreter both
+`DEFINEFIELDBYNAME` and `DEFINEPROPERTYBYNAME` call `RuntimeDefineField`,
+which creates a writable, enumerable, configurable data property. Class
+method installation keeps its own non-enumerable descriptor proof. In an
+ordinary literal, a preceding spread shares the existing installation effect
+chain and keeps its exact order with concrete property events because its
+runtime keys may overlap any method name.
+
 Both runtime stubs explicitly set length from the instruction. That byte must
 not be replaced with `FrameLayout::parameters`: source default/rest parameters
 and observable function length require separate recovery. This IR does not

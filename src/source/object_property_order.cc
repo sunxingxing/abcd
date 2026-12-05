@@ -66,7 +66,7 @@ VerifyObjectPropertyOrder(const ObjectDescriptorState& state,
     std::vector<bool> seen;
     budget.Size(seen, state.events.size());
     std::size_t next_original = 0, next_source = 0, concrete = 0;
-    bool has_computed = false;
+    bool has_unresolved_keys = false;
     for (std::size_t i = 0; i < state.events.size(); ++i) {
       budget.Step();
       const auto& event = state.events[i];
@@ -87,7 +87,7 @@ VerifyObjectPropertyOrder(const ObjectDescriptorState& state,
       Require(!Empty(event) ||
               std::holds_alternative<BufferPropertyIndex>(event.position));
       Apply(property.original, event.value);
-      has_computed |= std::holds_alternative<ComputedObjectMethod>(event.value);
+      has_unresolved_keys |= HasUnresolvedObjectKeys(event.value);
       if (!Empty(event)) ++concrete;
     }
     Require(next_original == properties.size() && concrete == order.size());
@@ -103,14 +103,14 @@ VerifyObjectPropertyOrder(const ObjectDescriptorState& state,
       Require(!Empty(event));
       const auto current = state.properties[event.property.value].allocation;
       Require(!allocation || *allocation <= current);
-      if (has_computed && allocation != current) {
+      if (has_unresolved_keys && allocation != current) {
         exact_order = false;
         previous.reset();
         for (; original_end < state.events.size(); ++original_end) {
           budget.Step();
           const auto& original = state.events[original_end];
           if (state.properties[original.property.value].allocation != current) break;
-          exact_order |= std::holds_alternative<ComputedObjectMethod>(original.value);
+          exact_order |= HasUnresolvedObjectKeys(original.value);
         }
       }
       // An unresolved key can overwrite any preceding data property or
@@ -161,7 +161,7 @@ std::variant<ObjectPropertyOrder, ObjectDescriptorError> OrderObjectProperties(
       const auto& event = state.events[i];
       Require(event.property.value < first.size());
       mixed |= std::holds_alternative<ObjectDataWrite>(event.value) ||
-          std::holds_alternative<ComputedObjectMethod>(event.value);
+          HasUnresolvedObjectKeys(event.value);
       if (!Empty(event) && !first[event.property.value])
         first[event.property.value] =
             ObjectDescriptorEventId{static_cast<std::uint32_t>(i)};
@@ -178,7 +178,7 @@ std::variant<ObjectPropertyOrder, ObjectDescriptorError> OrderObjectProperties(
       bool keep_concrete_order = false;
       if (mixed) {
         const auto allocation = state.properties[state.events[begin].property.value].allocation;
-        bool has_data = false, has_computed = false, ordered_slots = true;
+        bool has_data = false, has_unresolved_keys = false, ordered_slots = true;
         std::optional<ObjectDescriptorId> last_slot;
         end = begin;
         for (; end < state.events.size(); ++end) {
@@ -186,7 +186,7 @@ std::variant<ObjectPropertyOrder, ObjectDescriptorError> OrderObjectProperties(
           const auto& event = state.events[end];
           if (state.properties[event.property.value].allocation != allocation) break;
           has_data |= std::holds_alternative<ObjectDataWrite>(event.value);
-          has_computed |= std::holds_alternative<ComputedObjectMethod>(event.value);
+          has_unresolved_keys |= HasUnresolvedObjectKeys(event.value);
           if (first[event.property.value] == ObjectDescriptorEventId{static_cast<std::uint32_t>(end)}) {
             ordered_slots &= !last_slot || *last_slot < event.property;
             last_slot = event.property;
@@ -194,7 +194,7 @@ std::variant<ObjectPropertyOrder, ObjectDescriptorError> OrderObjectProperties(
         }
         // If all concrete entries establish the same key order, an empty
         // accessor seed does not require advancing its real installation.
-        keep_concrete_order = has_computed || (has_data && ordered_slots);
+        keep_concrete_order = has_unresolved_keys || (has_data && ordered_slots);
       }
       for (std::size_t i = begin; i < end; ++i) {
         budget.Step();

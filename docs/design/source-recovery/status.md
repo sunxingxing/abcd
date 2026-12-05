@@ -17,6 +17,28 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d0de4fe4` · 对象展开与简写方法（2026-12-05）
+
+- `5288206/ReportConst.mjs` 在 `3f5756273` 因 `DEFINEMETHOD` 缺少
+  已证明的对象安装而拒绝，现完整发布 6,194 字节。同文件入口 `5288558`
+  的 PC 342 保留对象展开位置，PC 346 和 351 保留成员安装的语句边界位置。
+  以原始对象身份及枚举属性语义证明方法安装，和展开一起按其原效果顺序发布。
+  [旧失败](../../../artifacts/decompile/main-d0de4fe4-reportconst-ordered/record/manifest.json) ·
+  [新导出](../../../artifacts/decompile/main-reportconst-spread-candidate/record/manifest.json)
+- SDK O0/O2 夹具检查展开在方法之前、之后及夹在两个展开之间，以及带
+  `try/catch` 的两个方法和两个展开，共 192 组行为。覆盖同名覆盖、空名、
+  symbol、对象原型、属性描述符和抛错顺序。描述符顺序单测拒绝调换展开
+  与方法，也复查原来的计算名用例。简写方法里使用 `super` 仍有独立的
+  对象方法上下文限制。
+  [夹具](../../../tests/integration/computed_object_methods.mjs) ·
+  [顺序单测](../../../artifacts/decompile/main-reportconst-final-acceptance/unit.log) ·
+  [通用性审计](shape-restrictions-audit.md#对象展开与简写方法2026-12-05)
+- Node 语法检查、25 组真实方法输入和对象描述符校验通过。带引号导出名
+  仍阻止 SDK 原文回编，改写导出名的副本通过 O0/O2。上一条
+  `TranscribeAudioWrapper.mjs` 和 O0/O2 普通函数值属性近邻的源码、
+  声明、元数据和位置映射逐字节一致。
+  [定向校验](../../../artifacts/decompile/main-reportconst-final-acceptance/verification.json)
+
 ## 仓内动态 ABC `d0de4fe4` · 数组剩余项与闭包绑定（2026-12-05）
 
 - `5125073/TranscribeAudioWrapper.mjs` 在 `24fb7de6c` 拒绝，现完整

@@ -332,8 +332,14 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
       }
       step(std::get<std::uint64_t>(checked));
     };
+    const auto data_definition = [](const ValueOp& op) {
+      const auto* spread = std::get_if<ValueCopyProperties>(&op.operation);
+      return op.use_count == 2 &&
+          ((!op.result && std::holds_alternative<ValueOwnWrite>(op.operation)) ||
+           (op.result && spread && spread->kind == ObjectMutationKind::kCopyProperties));
+    };
     if (receiver == DefinitionReceiver::kObject) {
-      // A named own-data definition can connect two member events on the
+      // An own-data definition or spread can connect two member events on the
       // same fresh object. Follow the existing must-precede effect chain.
       // Keep data writes and their inputs in LiteralPlan so it still owns
       // their operand, allocation, effect order and exception verification.
@@ -348,7 +354,7 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
           if (*predecessor == allocation || owner(predecessor->value)) break;
           const auto& op = graph.ops[predecessor->value];
           require(order.Before(graph, allocation, op.block, op.order), Error::kFlow);
-          if (std::holds_alternative<ValueOwnWrite>(op.operation) && !op.result && op.use_count == 2) {
+          if (data_definition(op)) {
             const auto& use = graph.uses[op.first_use.value];
             // The allocation's existing copy-observation walk checks this
             // candidate's exact receiver identity below.
@@ -390,7 +396,7 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
         admit(result.data_definitions.capacity() - fields, sizeof(MemberDefinitionProjection::DataDefinition));
         for (std::size_t i = 0; i < private_stores.size(); ++i) {
           step();
-          if (private_stores[i] && std::holds_alternative<ValueOwnWrite>(graph.ops[i].operation))
+          if (private_stores[i] && data_definition(graph.ops[i]))
             result.data_definitions.push_back({*private_stores[i], {static_cast<std::uint32_t>(i)}, {order->position[i]}});
         }
         require(result.data_definitions.size() == fields, Error::kFlow);
@@ -423,7 +429,7 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
           if (IsPrivateMemberReceiverUse(result.owners, *owner, creation, use.role)) return;
           if (!private_stores.empty() && private_stores[owner->value] == creation &&
               use.role == OperandRole::kBase &&
-              std::holds_alternative<ValueOwnWrite>(graph.ops[owner->value].operation)) {
+              data_definition(graph.ops[owner->value])) {
             ++checked_data_receivers;
             return;
           }

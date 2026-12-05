@@ -73,13 +73,17 @@ class Reader {
       allocations.push_back(site.creation);
       if (const auto* named = std::get_if<abc::PoolIndex>(&site.key)) slots.push_back(*named);
     }
-    const auto field_slot = [&](const MemberDefinitionProjection::DataDefinition& field) {
-      const auto* write = std::get_if<analysis::ValueOwnWrite>(&graph.ops[field.definition.value].operation);
-      if (!write) Fail(Error::kInput);
-      return write->name;
+    const auto field_slot = [&](const MemberDefinitionProjection::DataDefinition& field)
+        -> std::optional<abc::PoolIndex> {
+      const auto& operation = graph.ops[field.definition.value].operation;
+      if (const auto* write = std::get_if<analysis::ValueOwnWrite>(&operation)) return write->name;
+      const auto* spread = std::get_if<analysis::ValueCopyProperties>(&operation);
+      if (!spread || spread->kind != analysis::ObjectMutationKind::kCopyProperties) Fail(Error::kInput);
+      return std::nullopt;
     };
     for (const auto& field : result.projection.data_definitions) {
-      Step(); slots.push_back(field_slot(field));
+      Step();
+      if (const auto slot = field_slot(field)) slots.push_back(*slot);
     }
     const auto unique = [&]<class T>(std::vector<T>& ids) {
       std::sort(ids.begin(), ids.end(), [&](auto a, auto b) {
@@ -175,7 +179,11 @@ class Reader {
     }
     for (const auto& field : result.projection.data_definitions) {
       Step();
-      updates.push_back({field.allocation, key_name(field_slot(field)), field.order, ObjectDataWrite{field.definition}});
+      if (const auto slot = field_slot(field)) {
+        updates.push_back({field.allocation, key_name(*slot), field.order, ObjectDataWrite{field.definition}});
+      } else {
+        updates.push_back({field.allocation, {}, field.order, ObjectSpreadDefinition{field.definition}});
+      }
     }
     result.state = Take(FoldObjectDescriptors(updates, left_));
     Admit(result.state.allocated_bytes);

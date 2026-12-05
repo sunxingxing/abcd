@@ -13,13 +13,22 @@ struct ObjectDataWrite {
   analysis::OpId operation;
   bool operator==(const ObjectDataWrite&) const = default;
 };
+struct ObjectSpreadDefinition {
+  analysis::OpId operation;
+  bool operator==(const ObjectSpreadDefinition&) const = default;
+};
 struct ComputedObjectMethod {
   ComputedMemberKey key;
   MethodDefinition method;
   bool operator==(const ComputedObjectMethod&) const = default;
 };
 using ObjectDescriptorValue =
-    std::variant<BufferPropertyIndex, MethodDefinition, AccessorDefinition, ObjectDataWrite, ComputedObjectMethod>;
+    std::variant<BufferPropertyIndex, MethodDefinition, AccessorDefinition, ObjectDataWrite,
+                 ComputedObjectMethod, ObjectSpreadDefinition>;
+[[nodiscard]] inline bool HasUnresolvedObjectKeys(const ObjectDescriptorValue& value) {
+  return std::holds_alternative<ComputedObjectMethod>(value) ||
+      std::holds_alternative<ObjectSpreadDefinition>(value);
+}
 using ObjectDefinitionPosition =
     std::variant<BufferPropertyIndex, DefinitionOrder>;
 struct ObjectDescriptorUpdate {
@@ -33,8 +42,8 @@ struct ObjectDescriptorUpdate {
 struct ObjectDescriptor {
   analysis::OpId allocation;
   std::u16string key;
-  // Computed methods keep an occurrence here, not a known property name.
-  // Their runtime keys may collide with any other occurrence in this object.
+  // Computed methods and spreads keep their occurrences here. Their runtime
+  // keys may collide with any other occurrence in this object.
   ObjectDefinitionPosition first;
   ObjectDescriptorValue value;
 };
