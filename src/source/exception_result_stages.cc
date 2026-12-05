@@ -283,7 +283,7 @@ static ExceptionResultStageIndex IndexResultStages(const ValueProgram& graph,
     budget.Step(); const auto slot = plan.exceptions->staging[i];
     if (!slot) continue;
     Need(slot->value < proposal.slots.size());
-    if (proposal.slots[slot->value] != ExceptionResultStageStatus::kProven) continue;
+    if (!ProvenResultStageSlot(proposal, *slot)) continue;
     const auto operand = StageOperand(plan, ResolveEvaluationOperand(plan, plan.phis->copies[i].source), aliases);
     const auto* value = std::get_if<ValueId>(&operand);
     Need(value && value->value < graph.values.size());

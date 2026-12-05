@@ -18,6 +18,11 @@ struct ExceptionResultStages {
   std::vector<ExceptionResultStageStatus> slots;
   std::vector<ExceptionResultStage> writes;
 };
+// The stage index verifies each copy's exact producer before it can suppress
+// the throw-side assignment. A proved slot has a write for every such copy.
+inline bool ProvenResultStageSlot(const ExceptionResultStages& stages, CatchSlotId slot) {
+  return slot.value < stages.slots.size() && stages.slots[slot.value] == ExceptionResultStageStatus::kProven;
+}
 struct ExceptionResultWriteId {
   std::size_t value;
   auto operator<=>(const ExceptionResultWriteId&) const = default;

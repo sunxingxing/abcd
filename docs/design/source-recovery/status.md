@@ -39,6 +39,31 @@
 - 按暂停约定未重扫 144 条集合。独立报告中的其余 50 条回归和 19 个
   文件级内存中止仍待处理，其中 3 个为相对上一轮新增中止。
 
+- 在主线 `23e625043` 上再次定向核对上述四条记录，完整导出、Node 语法
+  检查通过，24 份制品与修复时逐字节一致。报告其余回归中，按文件及记录
+  顺序的 `5741512/ViralRemakeMediaAdapter.mjs` 仍在方法 `5741838`
+  报 `FunctionTreeError::kWorkLimit`。
+  [四条复核](../../../artifacts/decompile/main-a9bcae798-super-regression-head) ·
+  [剩余回归复现](../../../artifacts/decompile/main-dynamic-regression-5741512/record/manifest.json)
+
+## 仓内动态 ABC `d0de4fe4` · 短路分支内的独立 catch 快照（2026-12-06）
+
+- `11020785/ChatView.mjs` 完整导出 143,032 字节。方法 `11022350`
+  的 PC 822 由短路分支持有。原 PC 828 的接收者检查本身没有源码表达式，
+  但其异常边需要单独保存 catch 使用的值。旧表达式布局把该保存留在
+  分支前，独立源码流校验拒绝了变更。控制绑定依据最终的异常复制归属，
+  让仍需独立保存的路径沿用原有语句布局。
+  [原始跟踪](../../../artifacts/decompile/main-chat-view-stage-origins/trace.log) ·
+  [完整清单](../../../artifacts/decompile/main-chat-view-catch-selection-validation/11020785/manifest.json) ·
+  [通用性审计](shape-restrictions-audit.md#短路分支内的独立-catch-快照2026-12-06)
+- 9 项定向 CTest 通过，含真实记录的 60 组短路、getter 和 catch 状态
+  对照。两条已完整相邻记录的 12 份制品与保留的 8 worker 产物逐字节
+  一致。发布原文通过 Node 语法检查。固定 es2abc 拒绝带引号的标识符
+  导出名，去掉该标识符的引号后，验证副本通过 O0/O2 回编译。
+  [旧版复现](../../../artifacts/decompile/main-chat-view-catch-selection-validation/baseline.log) ·
+  [定向测试](../../../artifacts/decompile/main-chat-view-catch-selection-validation/ctest.log) ·
+  [原文回编诊断](../../../artifacts/decompile/main-chat-view-catch-selection-verified/chat-sdk-O0.log)
+
 ## 仓内动态 ABC `d0de4fe4` · 短路条件中的循环快照刷新（2026-12-06）
 
 - `10704821/IndexRefreshTasks.ets` 已完整导出 17,976 字节，通过 DevEco
@@ -97,8 +122,7 @@
   [制品对照](../../../artifacts/decompile/main-util-guarded-reference-parity/verification.json) ·
   [通用性审计](shape-restrictions-audit.md#先于可选实参的受守卫读取2026-12-06)
 - `10893510/ImageProcessor.mjs` 原已完整，六份制品逐字节一致。下一条
-  `11020785/ChatView.mjs` 仍拒绝于方法 `11022350` 原 PC 822 的源码流
-  放置校验。
+  `11020785/ChatView.mjs` 的源码流放置校验见本页的短路分支快照条目。
   [顺序对照](../../../artifacts/decompile/main-util-next-record-check/verification.json)
 
 ## 仓内动态 ABC `d0de4fe4` · 异步迭代步骤的异常暂存（2026-12-06）

@@ -1,5 +1,32 @@
 # 按用户要求进行的恢复条件审计
 
+## 短路分支内的独立 catch 快照（2026-12-06）
+
+1. **是否共因。** `ChatView` 方法 `11022350` 原 PC 822 的分支被
+   绑定为赋值表达式，但 PC 828 接收者检查对应的异常快照仍单独输出。
+   放置校验在分支应出现的位置先看到保存语句。PC 864 的后续短路分支
+   带有同样的保存。PC 789 的可选属性读取有可承载快照的表达式，原有
+   异常及条件语义允许该布局保留。
+   [首次拒绝与异常边](../../../artifacts/decompile/main-chat-view-stage-origins/trace.log)
+2. **还会在哪里发生。** 任何被绑定到值的语句分支或追加条件，只要其中
+   一个 VM 边界只有源码锚点，其异常赋值就可能仍需原始语句位置。
+   原记录验证两个延迟执行的 getter 分支和可选属性对照。
+   独立编译的接收者、短路及原生迭代器夹具通过，尚无固定 SDK
+   夹具复现原记录的无表达式暂存。
+   [行为夹具](../../../tests/integration/chat_view_catch_selection.mjs) ·
+   [定向测试](../../../artifacts/decompile/main-chat-view-catch-selection-validation/ctest.log)
+3. **什么可以复用。** 有独立异常赋值且没有表达式承载的锚点保留普通
+   语句控制。共享组以其实际表达式所有者为准，身份复制、已由协议消费
+   的复制及经验证的正常结果保存沿用现有归属。选区内其余表达式接受原有
+   所有权和异常处理校验。
+   [原始位置与恢复制品](../../../artifacts/decompile/main-chat-view-catch-selection-validation/11020785)
+4. **是否统一。** [分相选区控制绑定](../../../src/source/phased_selections.cc)
+   在接入语句臂及追加条件时借用同一份原异常边、已排序复制表和最终保存
+   结果。只在遇到可能承载独立保存的锚点时查询，复用异常边与保存计划，
+   无额外图、索引、求解或重试。源码流继续独立核对原始执行次序。
+   [修复前证据](../../../artifacts/decompile/main-chat-view-catch-selection-validation/baseline.log) ·
+   [修复后证据](../../../artifacts/decompile/main-chat-view-catch-selection-validation/candidate.log)
+
 ## 原生 super 接收者的快照回归（2026-12-06）
 
 1. **是否共因。** 真实样本和固定 SDK 的 O0/O2 构造器把新的快照赋值
