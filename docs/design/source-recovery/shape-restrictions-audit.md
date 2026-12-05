@@ -1,5 +1,33 @@
 # 按用户要求进行的恢复条件审计
 
+## 构造实参中的选择、捕获守卫与较早成员更新（2026-12-05）
+
+1. **共因。** `SelectContentHandler.mjs/4128585` 的最终校验在外层
+   调用报效果顺序失败。更早的选择发现已因构造的后续捕获实参被拒，
+   构造的区间因此无法和前一个成员更新组成同一调用。O0/O2 的独立闭包、
+   选择和构造夹具也在旧版报求值顺序失败。
+   [原顺序拒绝](../../../artifacts/decompile/main-select-content-handler-current/record/manifest.json) ·
+   [构造选择拒绝](../../../artifacts/decompile/main-select-content-refusal-detail/trace.log) ·
+   [夹具基线](../../../artifacts/decompile/main-select-content-focused-baseline)
+2. **近邻。** 夹具涵盖命名属性递增、递减和计算键递增，并核对空接收者、
+   两个选择臂、先取原方法引用、BigInt、局部捕获的未初始化与已初始化状态、
+   setter、构造和调用的抛出路径。删除 TDZ 读取的变异必须产生不同的轨迹。
+   实包的可选方法调用已恢复，另一个带局部 catch 的闭包近邻中，可选实参
+   仍可能报顺序或归属拒绝。
+   [行为对照与反例](../../../tests/integration/selected_constructor_suffix.mjs) ·
+   [近邻结果](../../../artifacts/decompile/main-select-content-focused-probe)
+3. **适用条件。** 后续实参必须有原来的唯一读取位置，由当前 eager 消费者
+   直接读取，顺序在已证明的选择之后。捕获读取已配对的 TDZ 守卫必须在同一
+   走廊按原派发经过，守卫是该实参的完成事件。合成重放仍核对唯一所有权、
+   精确使用点、其他实参相对次序、异常状态和原成员接收者。
+4. **所有者。** `OperandSelections::LaterOperands` 使用已有的后续实参
+   检查和捕获守卫配对。已发布的实参位置由现有 `phase_references` 提供给
+   构建和独立重放。只在遇到这样一个带守卫的 eager 实参时，将现有成员更新
+   规划移到原检查合成之前。后续阶段从成员更新的已有所有者索引扩展已验证的
+   原始事件覆盖。无新增图、索引或求解。
+   [分相选择](../../../src/source/phase_selection_operands.cc) ·
+   [合成重放](../../../src/source/phase_composition.cc)
+
 ## 字面量内 await 的异常暂存（2026-12-05）
 
 1. **共因。** `MovingPhotoController.mjs/1996088` 的统一暂存方案已

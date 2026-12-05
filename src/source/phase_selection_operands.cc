@@ -3126,7 +3126,10 @@ class OperandSelections {
           completed_argument = field->commit;
           break;
         }
-        const auto site = InlineEvaluationSite(id);
+        // The retained checked read and its TDZ guard own one operand.
+        // Visit both original sites before publishing that operand.
+        const auto site = GuardedInput(plan_, id) ? id :
+            GuardedPeer(plan_, id).value_or(InlineEvaluationSite(id));
         const auto root = roots_[site.value];
         if (!eager_suffixes_.empty()) {
           const auto* suffix = Suffix(root);
@@ -3245,12 +3248,13 @@ class OperandSelections {
         // A complete eager argument can have a saved root across a later
         // argument's control or suspension. Visit its existing inline
         // subtree in order and publish only its sole original occurrence.
-        const auto argument = plan_.phase_prefix_domain == PhasePrefixDomain::kSelection
-            ? SavedArgument(root, false) : std::nullopt;
+        const bool invoke = std::holds_alternative<ValueInvoke>(graph_.ops[consumer.value].operation);
+        const auto argument = plan_.phase_prefix_domain == PhasePrefixDomain::kSelection || !invoke
+            ? SavedArgument(root, false, consumer) : std::nullopt;
         if (!IsLaterArgument(argument, consumer, last) ||
             (pending_argument && pending_argument != root) || !follows(*argument))
           return Refuse(consumer, CallRouteGate::kLaterEvent, id);
-        if (id == root) {
+        if (id == EvaluationThrowSite(plan_, root)) {
           SaveLaterArgument(saved, root, *argument);
           pending_argument.reset();
         } else pending_argument = root;
