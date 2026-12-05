@@ -1,5 +1,31 @@
 # 按用户要求进行的恢复条件审计
 
+## 迭代器关闭失败后的无观察出栈（2026-12-05）
+
+1. 分相环境分析先在异常合流拒绝。提前返回路径已经弹出迭代项环境，
+   关闭失败会进入仍为循环体异常保留的处理器。两种来边因此携带不同的帧。
+   仓内实包与 SDK O0/O2 生成的普通类方法复现同一条件绑定缺口。
+   [实包分析和编译近邻](../../../artifacts/decompile/main-backup-data-source-current/terminal-close-evidence.md)
+2. 在相同循环外再加一个会调用用户代码的 catch，关闭失败会真正抵达该
+   调用，四个编译组合均保留缺口。阶段测试还检查丢失出栈、再次出栈、
+   异常载荷变化和循环。模块级普通函数也有相同的出栈形态，当前发布路线
+   尚需把普通函数创建点的 GlobalEnv 证据交给此证明。
+   [运行反例](../../../artifacts/decompile/main-backup-data-source-fixtures/outer-try-18-O0-tail-relation.log) ·
+   [测试](../../../tests/unit/analysis/completion_relation_test.cc)
+3. 所有被排除的比较异常仍使用原有关闭证明。每条可发生的关闭失败来边，
+   都必须经原帧 SSA 和 Phi 输入回溯到调用入口。只有固定运行时的普通模块
+   入口直接创建且没有额外词法帧时，才能证明该入口是 GlobalEnv。发布版的
+   单次出栈可读取其已有的 BaseEnv 槽。后续必须只用纯标量计算和显式重抛，
+   最终把同一个异常交给调用方。再次出栈和可执行用户代码的路径均阻止此证明。
+   [运行时入口](../../../references/openharmony/arkcompiler/ets_runtime/ecmascript/jspandafile/panda_file_translator.cpp#L195) ·
+   [运行时出栈](../../../references/openharmony/arkcompiler/ets_runtime/ecmascript/interpreter/interpreter-inl.cpp#L4648)
+4. 关闭完成分析复用已有的原始事件索引和寄存器 SSA，沿已分类的关闭异常
+   来边查验有限尾部。帧分析沿原有入边和祖先查询检查入口，包括循环回边，
+   只在遇到未归一的 Phi 时分配访问标记。构树仍走现有的原生迭代器复验，
+   在核对实际类创建点后才解除条件绑定标记。
+   [关闭分析](../../../src/source/close_completion.cc) ·
+   [帧等价证明](../../../src/analysis/environment_frame_projection.cc)
+
 ## rest 前读取私有捕获槽（2026-12-05）
 
 1. 共享原因。rest 所有权证明接受已验证的私有环境初始化，却把随后读取

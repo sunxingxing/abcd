@@ -76,6 +76,11 @@ struct OutcomeTrace {
   OutcomeStage stage = OutcomeStage::kEntry;
   auto operator<=>(const OutcomeTrace&) const = default;
 };
+struct TerminalTrace {
+  std::uint32_t steps = 0;
+  bool popped = false;
+  auto operator<=>(const TerminalTrace&) const = default;
+};
 template<class Trace> struct RelationState {
   std::uint32_t node,entry,environment;
   [[no_unique_address]] Trace trace;
@@ -326,13 +331,15 @@ bool CompletionRelationInputs::Matches(const abc::MethodBody& body, abc::Profile
     std::uint64_t frame, const ExceptionFlow& flow, const ExceptionSsa& ssa,
     CompletionReplay replay, std::optional<ExternalExceptionPolicy> policy) const {
   return &body == &body_ && profile == profile_ && frame == frame_ &&
-      &flow == &flow_ && &ssa == &ssa_ && replay == replay_ && policy == policy_;
+      &flow == &flow_ && &ssa == &ssa_ && replay == replay_ && (!policy || policy == policy_);
 }
 
 namespace {
-template<bool Outcomes> class Relation {
+template<bool Outcomes, bool Terminal = false> class Relation {
+  static_assert(!Outcomes || !Terminal);
   using Value = std::conditional_t<Outcomes,OutcomeValue,detail::CompletionValue>;
-  using Trace = std::conditional_t<Outcomes,OutcomeTrace,NoOutcome>;
+  using Trace = std::conditional_t<Outcomes, OutcomeTrace,
+      std::conditional_t<Terminal, TerminalTrace, NoOutcome>>;
   using State = RelationState<Trace>;
   using Leaving = std::conditional_t<Outcomes,CloseOutcomeLeaving,CompletionLeaving>;
   using Result = std::conditional_t<Outcomes,CloseOutcomeRelation,CompletionRelation>;
@@ -465,6 +472,10 @@ template<bool Outcomes> class Relation {
       }
       const auto arc=Edge(CompletionExit{entry.edge});
       State initial{arc.first,e,root};
+      if constexpr (Terminal) {
+        if (!IsException(CompletionExit{entry.edge})) Fail(CompletionRelationError::kEntry, entry.edge.source);
+        terminal_payload_ = Exception(initial).payload;
+      }
       if constexpr(Outcomes) ObserveGuardBypass(initial,CompletionExit{entry.edge});
       Arrive(initial,arc.second);
       VisitQueue(reverse);
@@ -501,8 +512,25 @@ template<bool Outcomes> class Relation {
       current_ = state.entry;
       const auto node=*index_->raw_to_flow_[state.node];
       const auto& original=flow_.nodes[node.value];
-      const auto& op=flow_.instructions[original.instruction.value].operation;
+      const auto& instruction=flow_.instructions[original.instruction.value];
+      const auto& op=instruction.operation;
       if(nodes_[state.node].unknown) Fail(CompletionRelationError::kUnknownEffect,node);
+      if constexpr (Terminal) {
+        // A repeated state must still prove progress. Count traversed phases
+        // in the state so a cycle cannot disappear through worklist dedup.
+        if (++state.trace.steps > flow_.nodes.size() || nodes_[state.node].count == 0)
+          Fail(CompletionRelationError::kExit, node);
+        const bool pop = IsLexicalScopeExit(instruction);
+        if (original.phase == ExceptionPhase::kBefore && !pop && !ExplicitThrow(op) &&
+            (instruction.effects.normal != LanguageEffect::kNone ||
+             instruction.effects.before_throw != LanguageEffect::kNone ||
+             instruction.effects.exceptional != ExceptionalCompletion::kImpossible))
+          Fail(CompletionRelationError::kUnknownEffect, node);
+        if (original.phase == ExceptionPhase::kCommit && pop) {
+          if (state.trace.popped) Fail(CompletionRelationError::kUnknownEffect, node);
+          state.trace.popped = true;
+        }
+      }
       if(original.phase==ExceptionPhase::kCommit) {
         if(const auto write=ssa_.Write(node)) {
           if(write->value>=ssa_.Values().size()) Fail(CompletionRelationError::kInput,node,*write);
@@ -541,6 +569,18 @@ template<bool Outcomes> class Relation {
           if(!edge) Fail(CompletionRelationError::kInput,node);
           const auto taken=flow_.nodes[edge->source.value].successors[edge->successor].kind==ExceptionArcKind::kTaken;
           if(taken!=*branch) continue;
+        }
+        if constexpr (Terminal) {
+          if (std::holds_alternative<CompletionCallerExit>(exit)) {
+            if (!state.trace.popped || original.phase != ExceptionPhase::kBefore ||
+                !ExplicitThrow(op) || Exception(state).payload != terminal_payload_)
+              Fail(CompletionRelationError::kExit, node);
+            leaving_.insert({state.entry, exit,
+                {PendingCompletionKind::kThrow, terminal_payload_, CompletionCaller{}}});
+          } else {
+            Arrive(state, i);
+          }
+          continue;
         }
         State next_state=state;
         if constexpr(Outcomes) {
@@ -593,6 +633,10 @@ template<bool Outcomes> class Relation {
         }
       }
     }
+  }
+  static bool ExplicitThrow(const SemanticOperation& op) {
+    const auto* thrown = std::get_if<ThrowOperation>(&op);
+    return thrown && thrown->kind == ThrowKind::kValue;
   }
   template<class T> void Reserve(std::vector<T>& out,std::size_t size) {
     if(size>arena_.Available()/sizeof(T)) Fail(CompletionRelationError::kResourceLimit);
@@ -1061,6 +1105,7 @@ template<bool Outcomes> class Relation {
   std::span<const CatchPayloadFact> catch_payloads_;
   std::pmr::map<ExceptionNodeId,CloseEventFact,detail::CompletionLess<ExceptionNodeId>> events_;
   CloseOutcomeQuery query_;
+  [[no_unique_address]] std::conditional_t<Terminal, CompletionPayload, NoOutcome> terminal_payload_;
   std::size_t limit_=0, state_count_=0;
   std::uint64_t work_limit_=0;
   std::optional<std::uint32_t> current_;
@@ -1100,6 +1145,20 @@ std::variant<CompletionRelationCost,CompletionRelationFailure> VerifyCompletionR
   catch(const RawEventFailure& f){return RawFailure(f);}
   catch(const std::bad_alloc&){return CompletionRelationFailure{CompletionRelationError::kResourceLimit};}
   catch(const std::length_error&){return CompletionRelationFailure{CompletionRelationError::kResourceLimit};}
+}
+std::variant<CompletionRelationCost, CompletionRelationFailure> ProveTerminalScopeExit(
+    const abc::MethodBody& body, abc::ProfileId profile, std::uint64_t frame,
+    const ExceptionFlow& flow, const ExceptionSsa& ssa, std::span<const CompletionEntry> entries,
+    CompletionRelationBudget budget, const CompletionRelationInputs& inputs) {
+  try {
+    if (entries.empty()) Fail(CompletionRelationError::kEntry);
+    const auto result = Relation<false, true>(body, profile, frame, flow, ssa,
+        entries, {}, budget, {}, &inputs).Run(false);
+    return CompletionRelationCost{result.peak_bytes, result.states, result.work};
+  } catch (const CompletionRelationFailure& f) { return f; }
+  catch (const RawEventFailure& f) { return RawFailure(f); }
+  catch (const std::bad_alloc&) { return CompletionRelationFailure{CompletionRelationError::kResourceLimit}; }
+  catch (const std::length_error&) { return CompletionRelationFailure{CompletionRelationError::kResourceLimit}; }
 }
 std::variant<CloseOutcomeRelation,CompletionRelationFailure> AnalyzeCloseOutcomeRelation(
     const abc::MethodBody& body,abc::ProfileId profile,std::uint64_t frame,const ExceptionFlow& flow,

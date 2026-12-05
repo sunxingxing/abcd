@@ -45,6 +45,8 @@ struct FrameMarkerPlacement {
 };
 [[nodiscard]] std::optional<FrameMarkerPlacement> PlaceFrameMarkers(
     const FunctionTree&, const RecoveryFlow&, const LiveFrameSelection&, const NullishSyntax&, TreeCheckBudget&);
+[[nodiscard]] bool VerifyTerminalCloseFrame(const ConditionalFrameBinding&,
+    const TreeFlow&, const ExternalFamilyCapture&);
 [[nodiscard]] std::shared_ptr<const CloseFrameSelection> ProveCloseFrameSelection(
     const FilePhasedFunction&, const FunctionTree&, const TreeFlow&,
     const ExternalFamilyCapture&, std::optional<abc::CodeOffset>& entry_access, TreeCheckBudget&);

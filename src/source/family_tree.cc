@@ -1310,6 +1310,9 @@ class FamilyTrees {
       if (!class_plans.creators.empty() && class_plans.creators[i])
         PreserveCaptureScopes(constructed.tree, flow, phase ? ClassCreator{*phase} : ClassCreator{function.Normal()});
       if (phase) constructed.tree.conditional_binding_join = phase->Phases().ConditionalBindingJoin();
+      if (constructed.tree.conditional_binding_join && external && i == family.kRoot.value &&
+          VerifyTerminalCloseFrame(*constructed.tree.conditional_binding_join, flow, *external))
+        constructed.tree.conditional_binding_join.reset();
       if (constructed.tree.conditional_binding_join && external && i == family.kRoot.value) {
         TreeCheckBudget budget(left_);
         try {

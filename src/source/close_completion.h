@@ -1,6 +1,7 @@
 #ifndef ABCD_SOURCE_CLOSE_COMPLETION_H_
 #define ABCD_SOURCE_CLOSE_COMPLETION_H_
 #include "abcd/source/source_contract.h"
+#include "abcd/source/exception_region_failure.h"
 
 #include "close_entries.h"
 #include "abcd/analysis/close_outcome_relation.h"
@@ -151,6 +152,14 @@ struct CloseCompletionSummary {
   // body. This requests port analysis and grants no close ownership.
   bool has_nested_acquisition = false;
 };
+struct CloseFrameArrivals {
+  const analysis::EnvironmentFrames& frames;
+  analysis::ExceptionNodeId join;
+  std::vector<FrameCloseArrival> arrivals;
+  // Qualified by the original close-failure edges and their frame at entry.
+  // The caller must still prove that invocation entry is the module GlobalEnv.
+  bool terminal_scope_exit = false;
+};
 // Built and independently checked against the same frozen original inputs.
 // Port projection borrows the summary; the matched port certificate keeps
 // only the entry facts needed for the later, port-aware ownership proof.
@@ -179,7 +188,7 @@ struct OriginalCloseCompletion {
     const analysis::PhasedControlInput&, const ExceptionPlan&, const IteratorKeys&,
     const IteratorProtocolScan&, analysis::SemanticBudget = {}, SourceContract = kSourceContract,
     std::shared_ptr<const CompletionPorts> = {}, analysis::CompletionReplay = analysis::CompletionReplay::kAwaits,
-    const VerifiedCompletionPorts* = nullptr);
+    const VerifiedCompletionPorts* = nullptr, CloseFrameArrivals* = nullptr);
 // Revalidates entries using A3a's backwards proof, recomputes raw membership,
 // references and the exit relation from immutable inputs. Supplied flags,
 // members, omissions and telemetry are never inputs to discovery.

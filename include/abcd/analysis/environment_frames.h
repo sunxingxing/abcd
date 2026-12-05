@@ -115,6 +115,10 @@ class EnvironmentFrames {
   [[nodiscard]] static std::optional<EnvironmentFrameOperation> Observe(const SemanticOperation&);
   [[nodiscard]] std::optional<EnvironmentFrameId> Before(ExceptionNodeId phase) const;
   [[nodiscard]] std::optional<EnvironmentFrameId> After(ExceptionNodeId phase) const;
+  // Check all reaching operands, including loop-carried phis, after
+  // normalizing consumed locals. Does not identify the actual entry object.
+  [[nodiscard]] std::variant<std::uint64_t, EnvironmentFrameError> VerifyEntryFrames(
+      std::span<const ExceptionNodeId>, SemanticBudget = {}) const;
   // Identity of a known local frame at this use, after normalizing earlier
   // pops. A phi or caller-owned ancestor supplies no allocation witness.
   [[nodiscard]] std::optional<ExceptionNodeId> AllocationBefore(ExceptionNodeId phase) const;
