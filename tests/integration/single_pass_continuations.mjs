@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
-import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 
 const [structure, compiler] = process.argv.slice(2);
-const directory = mkdtempSync(join(tmpdir(), 'abcd-single-pass-continuations-'));
+const directory = mkdtempSync(join(process.cwd(), 'abcd-single-pass-continuations-'));
 const source = `
 export function shared(take, alternate, items, visit) {
   if (take) { for (const x of items) { visit(x); break; } }
@@ -82,6 +81,52 @@ export function closeConditionalLabel(take, alternate, items, visit) {
       }
     }
     visit(x);
+  }
+  return visit("tail");
+}
+export function capturedLoopCut(take, alternate, items, visit) {
+  let hits = 0;
+  const observeHits = () => hits;
+  scan: for (const x of items) {
+    let i = 0;
+    while (i < 3) {
+      ++hits;
+      visit(x);
+      if (take && i === 1) break scan;
+      ++i;
+    }
+    visit("inside");
+    break;
+  }
+  visit(observeHits());
+  return visit("tail");
+}
+export function doWhileLoopCut(take, alternate, items, visit) {
+  try {
+    scan: for (const x of items) {
+      let i = 0;
+      do {
+        visit(x);
+        if (take && i === 1) break scan;
+        ++i;
+      } while (i < 3);
+      visit("inside");
+      break;
+    }
+    return visit("tail");
+  } catch (error) {
+    return visit(error);
+  }
+}
+export function ordinaryInnerBreak(take, alternate, items, visit) {
+  for (const x of items) {
+    let i = 0;
+    while (i < 3) {
+      visit(x);
+      if (take && i === 1) break;
+      ++i;
+    }
+    visit("inside");
   }
   return visit("tail");
 }
@@ -174,7 +219,7 @@ try {
     const output = join(directory, 'O' + opt);
     execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
       '--target-api-version=18', '--record-name=probe', '--opt-level=' + opt, '--output=' + abc, input]);
-    execFileSync(structure, [abc, output, '--value-source']);
+    execFileSync(structure, [abc, output, '--value-source', '--debug-artifacts', '--workers', '8']);
     const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
     const row = manifest.records.find(r => r.source_status !== 2);
     assert.equal(row?.source_complete, true, JSON.stringify(row?.source_failure));

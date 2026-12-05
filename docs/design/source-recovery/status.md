@@ -17,6 +17,20 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `c2d47a40` · 单次迭代关闭接管循环跳转（2026-12-05）
+
+- `1027359/AccountbindNewPhone.mjs` 在基线 `08db2e703` 拒绝，修复后
+  完整发布 100,191 字节并通过 Node 语法检查。方法 `1030893` 的
+  位置映射保留关闭路径和原生 `for … of` 的带标签退出。使用相同
+  `--workers 8` 参数，`688515/n9.ets` 的源码、声明、元数据及两份
+  位置映射与保留基线逐字节一致。
+  [导出与位置核验](../../../artifacts/decompile/main-accountbind-release-verify/verification.json)
+- Release 构建和两项定向 CTest 通过。单次迭代夹具在 API 18 的
+  O0/O2 下共完成 3,488 组行为对照，覆盖捕获绑定、`while`、
+  `do … while`、异常处理，以及只退出内层循环的反例。
+  [定向验证](../../../artifacts/decompile/main-accountbind-fixture-verify/ctest.log) ·
+  [通用性审计](shape-restrictions-audit.md#单次迭代关闭接管循环跳转2026-12-05)
+
 ## 仓内动态 ABC `c2d47a40` · 多级可选链中的实参字面量（2026-12-05）
 
 - `688515/n9.ets` 由拒绝转为完整，发布 165,516 字节，擦除

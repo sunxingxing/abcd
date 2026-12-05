@@ -178,7 +178,8 @@ struct TreeFlow {
   // Indexed by the synthetic ControlNode suffix, not inferred from text.
   std::vector<TreeOriginId> controls;
   std::vector<std::optional<ControlForward>> forwarded_controls;
-  std::vector<std::uint8_t> inactive_controls; // Verified disconnected or forwarded label controls.
+  // Checked provenance-only controls, including iterator-owned transfers.
+  std::vector<std::uint8_t> inactive_controls;
   std::vector<std::uint8_t> switch_controls; // Freshly proved ports with no source statement.
   std::vector<std::optional<EnumerationControl>> enumeration_controls;
   ControlId first_control;
