@@ -2,10 +2,9 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
-const [decompiler, compiler] = process.argv.slice(2);
+const [decompiler, compiler, buildDirectory] = process.argv.slice(2);
 const require = createRequire(import.meta.url);
 const fixtures = {
   reexport: 'module.exports = require("./dependency");',
@@ -22,6 +21,14 @@ const fixtures = {
     catch (error) { module.exports = error; }
   `,
   detached: 'module.exports = function () { return this; };',
+  capture_chain: `
+    let value = 1;
+    function create(delta) {
+      let local = delta;
+      return () => { value = value + local; local = local + 1; return value; };
+    }
+    module.exports = [create(2), create(4), () => value];
+  `,
 };
 
 function verify(file, kind) {
@@ -78,10 +85,13 @@ function verify(file, kind) {
     } else if (kind === "detached") {
       assert.equal(output(), undefined);
       assert.equal(output.call(dependency), dependency);
+    } else if (kind === "capture_chain") {
+      const [left, right, read] = output;
+      assert.deepEqual([read(), left(), right(), left(), read(), right()], [1, 3, 7, 10, 10, 15]);
     } else {
       assert.equal(output, dependency);
     }
-    const expected = kind === "detached" ? ["get apply", "apply"]
+    const expected = kind === "detached" || kind === "capture_chain" ? ["get apply", "apply"]
       : ["get apply", "apply", "require"];
     assert.deepEqual(trace, expected);
     throws = true;
@@ -101,7 +111,7 @@ function verify(file, kind) {
   }
 }
 
-const scratch = mkdtempSync(join(tmpdir(), "abcd-commonjs-"));
+const scratch = mkdtempSync(join(buildDirectory, "abcd-commonjs-"));
 try {
   for (const [kind, body] of Object.entries(fixtures)) {
     const input = join(scratch, `${kind}.js`);
@@ -111,7 +121,7 @@ try {
       const abc = `${output}.abc`;
       execFileSync(compiler, ["--commonjs", "--merge-abc", `--opt-level=${level}`,
         "--extension=js", `--record-name=${kind}`, `--output=${abc}`, input]);
-      execFileSync(decompiler, [abc, output, "--value-source"]);
+      execFileSync(decompiler, [abc, output, "--debug-artifacts", "--workers", "8"]);
       const { records } = JSON.parse(readFileSync(join(output, "manifest.json"), "utf8"));
       const record = records.find(row => row.source_language === "javascript-commonjs");
       assert.equal(record?.source_complete, true, JSON.stringify(records));

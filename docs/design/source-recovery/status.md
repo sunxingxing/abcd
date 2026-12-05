@@ -17,6 +17,22 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## CommonJS · 已验证的子树输入释放（2026-12-06）
+
+- `5505342/echarts.esm.cjs` 读入 7,015 个方法后，旧 CommonJS
+  路线在生成树期间仍保留整个家族的原始输入，单条运行达到进程上限。
+  完整 CommonJS 家族现在沿用现有增量写入校验。在子树全部通过
+  写入和创建屏障检查后释放普通方法的私有输入。
+  [输入与树构建的内存轨迹](../../../artifacts/decompile/main-echarts-conditional-input-retirement/trace.log)
+- 同一目标单条导出越过旧资源拒绝，进程峰值 RSS 为 837,091,328 字节。
+  方法 `5678174` 已通过树校验，记录仍在 `5574470` 的求值顺序拒绝。
+  10 个 CommonJS O0/O2 夹具各在新旧引擎通过行为对照，同一输入的
+  120 份制品逐字节一致，含嵌套兄弟闭包的交错写入与捕获读取。
+  [单条结果](../../../artifacts/decompile/main-echarts-commonjs-retirement-final/record/manifest.json) ·
+  [RSS 与方法记录](../../../artifacts/decompile/main-echarts-commonjs-retirement-final/export.log) ·
+  [制品对照](../../../artifacts/decompile/main-commonjs-retirement-matched/parity.json) ·
+  [通用性审计](shape-restrictions-audit.md#commonjs-已验证的子树输入释放2026-12-06)
+
 ## 仓内动态 ABC `d0de4fe4` · 条件实参中的闭包写入（2026-12-06）
 
 - `5505342/echarts.esm.cjs` 方法 `5678174` 的 PC 96 调用先读取

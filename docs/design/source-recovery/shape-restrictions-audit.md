@@ -1,5 +1,27 @@
 # 按用户要求进行的恢复条件审计
 
+## CommonJS 已验证的子树输入释放（2026-12-06）
+
+1. **是否共因。** CommonJS 的完整家族在提交成员树后仍保留所有原始
+   输入，统一在末尾核对写入。跟踪显示读取准备峰值约 708 MB，
+   同一输入在生成家族时超过 1 GB。已有增量写入检查能在原生输入仍有效
+   时完成同样的义务并释放其所有者。
+   [旧资源拒绝](../../../artifacts/decompile/main-echarts-conditional-arm-real/export.log) ·
+   [增量路径轨迹](../../../artifacts/decompile/main-echarts-conditional-input-retirement/trace.log)
+2. **还会在哪里发生。** 方法多、普通函数字节码体大，且子树能在
+   前序遍历中陆续关闭的其他 CommonJS 家族可复用。O0/O2 夹具检验
+   捕获写入跨两个子树的可观察状态、异常路径和包装器调用。
+   [行为夹具](../../../tests/integration/commonjs.mjs)
+3. **什么可以复用。** 仅为完整 CommonJS 家族启用已支持的增量路径。
+   子调用仍可能读父输入，因此必须等子树关闭并通过屏障核对。现有
+   退休策略继续保留分相输入与带默认值证明的输入。
+   [同输入制品对照](../../../artifacts/decompile/main-commonjs-retirement-matched/parity.json)
+4. **是否统一。** `FamilyWriteCheck` 仍是写入义务所有者；
+   `RetirePrivateInput` 保留诊断和家族配对所需的原始方法身份。
+   采用已有增量流程，保留独立的家族包围和覆盖核对。
+   [家族流水线](../../../src/source/family_tree.cc) ·
+   [写入复验](../../../src/source/family_writes.cc)
+
 ## 条件实参中的闭包写入（2026-12-06）
 
 1. **是否共因。** 备用臂已经拥有原始 SSA 合流输入，旧臂覆盖只识别
