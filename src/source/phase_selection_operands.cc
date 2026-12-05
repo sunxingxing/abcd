@@ -839,20 +839,6 @@ class OperandSelections {
         auto entry = Check(region, operands[i], previous, *execution, previous_input, argument, prefix_dispatch,
                            inline_calls, outer_property);
         if (!entry) { complete = false; break; }
-        for (const auto& reference : inline_calls.used) {
-          budget_.Step();
-          const auto call = reference.call;
-          const auto prerequisite = calls.empty() ? std::nullopt : calls[call.value];
-          if (!prerequisite) { complete = false; break; }
-          const auto placed = groups[*prerequisite].execution;
-          if (placed && CompletedReference(reference.callee) == call) {
-            if (placed != roots_[call.value]) { complete = false; break; }
-          } else {
-            dependencies.DeferInline(*prerequisite, group_index, reference);
-          }
-          dependencies.Add(*prerequisite, group_index);
-        }
-        if (!complete) break;
         const auto* staged = entry->StagedCall();
         const auto children_dispatch = staged ? std::optional{staged->callee} : prefix_dispatch;
         if (staged) group.prefix_dispatch = children_dispatch;
@@ -871,11 +857,25 @@ class OperandSelections {
             const auto* child = std::get_if<SelectionChild>(arm); if (!child) continue;
             const auto index = region_index.At(child->branch);
             Require(regions[index].parent == parent.branch);
-            auto entry = Child(regions[index], *execution, Placement::kConsumer, children_dispatch);
+            auto entry = Child(regions[index], *execution, Placement::kConsumer, children_dispatch, &inline_calls);
             if (!entry) { Refuse(operands[first].consumer, CallRouteGate::kNestedArm, regions[index].branch); complete = false; break; }
             nested[child_end++] = index; selected.push_back(std::move(*entry)); publication_groups.push_back(group_index);
             publication_inputs.push_back(operands[i].input);
           }
+        }
+        if (!complete) break;
+        for (const auto& reference : inline_calls.used) {
+          budget_.Step();
+          const auto call = reference.call;
+          const auto prerequisite = calls.empty() ? std::nullopt : calls[call.value];
+          if (!prerequisite) { complete = false; break; }
+          const auto placed = groups[*prerequisite].execution;
+          if (placed && CompletedReference(reference.callee) == call) {
+            if (placed != roots_[call.value]) { complete = false; break; }
+          } else {
+            dependencies.DeferInline(*prerequisite, group_index, reference);
+          }
+          dependencies.Add(*prerequisite, group_index);
         }
       }
       if (complete && !Inert(*previous, graph_.ops[operands[first].consumer.value].block, true)) {
@@ -1413,7 +1413,7 @@ class OperandSelections {
       // Eager consumers need no synthetic callee. Reuse the ordered prefix
       // proof when a sibling gap includes earlier inputs or a nested test.
       // Only this predicate's already proved prefix may move into the test.
-      const auto count = PredicatePrefix(region, execution, Placement::kConsumer, dispatch);
+      const auto count = PredicatePrefix(region, execution, Placement::kConsumer, dispatch, &inline_calls);
       if (!count) return {};
       if (previous && !Inert(*previous, region.header, true) &&
           !SiblingPrefix(*previous, region.header, std::span(prefix_).first(*count)) &&
@@ -1871,8 +1871,18 @@ class OperandSelections {
     const auto* owner = std::get_if<OpId>(&input.owner);
     return owner ? retained(roots_[owner->value]) : std::nullopt;
   }
-  std::optional<std::size_t> PredicatePrefix(const SelectionRegion& region, OpId execution, Placement placement = Placement::kConsumer,
-      std::optional<OpId> dispatch = {}) {
+  bool PredicateReference(OpId id, OpId next, OpId branch, OpId execution,
+      EvaluationKind expected, InlineReferences* inline_calls) {
+    if (!inline_calls || inline_calls->groups.empty() || !inline_calls->groups[next.value]) return false;
+    const auto reference = ReferenceCommit(id, execution, graph_.ops[branch.value].block,
+        expected, inline_calls->groups);
+    if (!reference || reference->call != next) return false;
+    inline_calls->used.push_back({id, reference->call});
+    return true;
+  }
+  std::optional<std::size_t> PredicatePrefix(const SelectionRegion& region, OpId execution,
+      Placement placement = Placement::kConsumer, std::optional<OpId> dispatch = {},
+      InlineReferences* inline_calls = nullptr) {
     const auto range = predicates_.ranges[region.branch.value];
     std::size_t count = 0, retained = 0;
     for (std::size_t p = 0; p < range.count; ++p) {
@@ -1886,6 +1896,14 @@ class OperandSelections {
           predicates_.order->after[id.value] == next &&
           predicates_.order->before[next.value] == EffectPredecessor{id};
       if (!adjacent && placement == Placement::kConsumer) {
+        // The predicate can start with a callee read whose argument selects a
+        // value before invocation. Its existing Reference group owns the gap.
+        const auto predicate_execution = dispatch.value_or(execution);
+        const auto next_kind = BeforeLogicalFusion(graph_, plan_, next.value).kind;
+        if ((next_kind == EvaluationKind::kRoot || next_kind == EvaluationKind::kInline) &&
+            !corridors_.NeedsLocalStage(id) &&
+            (!EvaluationMayThrow(graph_, plan_, id) || corridors_.SameCatch(id, predicate_execution)) &&
+            PredicateReference(id, next, region.branch, predicate_execution, next_kind, inline_calls)) continue;
         // Keep materialized values at their original roots. Only the
         // contiguous suffix can move into the conditional's consumer.
         // Storage and Commit availability apply independently of the two
@@ -1933,21 +1951,22 @@ class OperandSelections {
     }
     return count;
   }
-  std::optional<PhaseSelectionOperand> Child(const SelectionRegion& region, OpId execution, Placement placement = Placement::kConsumer,
-      std::optional<OpId> dispatch = {}) {
+  std::optional<PhaseSelectionOperand> Child(const SelectionRegion& region, OpId execution,
+      Placement placement = Placement::kConsumer, std::optional<OpId> dispatch = {},
+      InlineReferences* inline_calls = nullptr) {
     Require(region.parent.has_value());
     // A forward edge can be represented as an expression only after the
     // enclosing operand proof has reserved both original phi schedules.
     if (region.forwarded && placement == Placement::kOriginal) return {};
     if (placement == Placement::kConsumer && !ControlOwns(region)) return {};
-    const auto count = PredicatePrefix(region, execution, placement, dispatch);
+    const auto count = PredicatePrefix(region, execution, placement, dispatch, inline_calls);
     if (!count || !ArmScope(region, dispatch.value_or(execution), placement)) return {};
     PhaseSelectionOperand result{PhaseSelectionArm{*region.parent}, region.branch, region.merged,
         region.forwarded, {}, execution};
     result.copy_arms = region.copy_arms;
     result.prefix_dispatch = dispatch;
     budget_.Array(result.prefix, *count); std::copy_n(prefix_.begin(), *count, result.prefix.begin());
-    if (!ConditionPrefixes(region, result, placement, dispatch)) return {};
+    if (!ConditionPrefixes(region, result, placement, dispatch, inline_calls)) return {};
     return result;
   }
   // Each suffix belongs to its scalar test's exclusive-use domain. The
@@ -1978,11 +1997,7 @@ class OperandSelections {
           // An invocation can own this callee read and the intervening
           // selected arguments. Its original interval must publish in this
           // dependency family. An independent prefix cannot move ahead of it.
-          if (!inline_calls || inline_calls->groups.empty() || !inline_calls->groups[next.value]) return false;
-          const auto reference = ReferenceCommit(id, execution, predicate.block,
-              EvaluationKind::kRoot, inline_calls->groups);
-          if (!reference || reference->call != next) return false;
-          inline_calls->used.push_back({id, reference->call});
+          if (!PredicateReference(id, next, branch, execution, EvaluationKind::kRoot, inline_calls)) return false;
           continue;
         }
         if (OwnsGuardedPredicate(branch, id)) continue;

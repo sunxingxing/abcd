@@ -218,8 +218,97 @@ async function checkNestedOptional() {
     }
     return scenarios;
 }
+
+function observeConditionalArgument(run, flag, argument, key, failure) {
+    const events = [];
+    const marker = new Error('conditional argument failed');
+    const track = (...event) => {
+        events.push(event);
+        if (events.length === failure) throw marker;
+    };
+    let revision = 0;
+    const receiver = {get send() {
+        track('outer callee');
+        return function (...args) {
+            assert.equal(this, receiver);
+            track('outer call');
+            return args;
+        };
+    }};
+    const cell = {
+        options: {title: 'title'},
+        foo: {value: ['value']},
+        get flag() { track('flag'); return flag; },
+        get fallback() { track('fallback'); return 'fallback'; },
+    };
+    const input = argument === 'null' ? null : argument === 'undefined' ? undefined : {
+        ready: true, quantity: 0, value: 'value', other: 'tail',
+        get key() {
+            ++revision;
+            track('optional argument');
+            Object.defineProperty(receiver, 'send', {
+                value() { throw new Error('outer callee was read again'); },
+            });
+            return key;
+        },
+    };
+    const number = Object.getOwnPropertyDescriptor(globalThis, 'Number');
+    const now = Date.now;
+    Object.defineProperty(globalThis, 'Number', {configurable: true, get() {
+        const version = revision;
+        track('inner callee', version);
+        return function (value) {
+            assert.equal(this, undefined);
+            track('inner call', version);
+            return number.value(value);
+        };
+    }});
+    Date.now = () => { track('earlier argument'); return 12; };
+    const caught = [];
+    try {
+        const result = run(receiver, cell, input, caught);
+        return {result, caught, events};
+    } finally {
+        Date.now = now;
+        Object.defineProperty(globalThis, 'Number', number);
+    }
+}
+
+async function checkConditionalArgumentPrefix() {
+    const code = `export function run(receiver, cell, input, log) {
+        function work() {
+            try {
+                return receiver.send(Date.now(), cell.options?.title || "", input?.ready,
+                    cell.foo?.value || [], input?.quantity ?? 0,
+                    !cell.flag ? Number(input?.key) ? cell.fallback : input?.value || cell.fallback : cell.fallback,
+                    input?.other || "");
+            } catch (error) { log.push(error.name); }
+        }
+        return work();
+    }`;
+    const variant = 'conditionalArgumentPrefix';
+    const original = await import('data:text/javascript,' + encodeURIComponent(code));
+    const input = join(compiled, variant + '.js');
+    writeFileSync(input, code);
+    const restored = await recover(variant, 24, 2, input);
+    let scenarios = 0;
+    for (const flag of [false, true]) for (const argument of ['null', 'undefined', 'present']) {
+        for (const key of [0, 1]) {
+            const normal = observeConditionalArgument(original.run, flag, argument, key, 0);
+            assert.equal(normal.events.some(([event]) => event === 'inner call'), !flag);
+            for (let failure = 0; failure <= normal.events.length; ++failure) {
+                assert.deepEqual(observeConditionalArgument(restored.run, flag, argument, key, failure),
+                    observeConditionalArgument(original.run, flag, argument, key, failure));
+                ++scenarios;
+            }
+        }
+    }
+    return scenarios;
+}
+
 try {
-    let scenarios = await checkNestedOptional();
+    let scenarios = await checkConditionalArgumentPrefix();
+    scenarios += await checkNestedOptional();
     for (const variant of ['catchLocal', 'catchReceiver', 'ignoreCatchState']) {
         const code = source(variant);
         const original = await import('data:text/javascript,' + encodeURIComponent(code));

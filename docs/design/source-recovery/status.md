@@ -17,6 +17,26 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d0de4fe4` · 条件臂内调用的实参（2026-12-06）
+
+- `6622277/DetailsPage.mjs` 完整导出。方法 `6626824` 在 PC 558
+  读取内层待调用值，随后求值可选实参。分相发现曾把这次读取限定为
+  子选区自己的谓词前缀，因此在外层调用 PC 809 拒绝。现在保留已有
+  的延续谓词归属。子选区验证用原调用区间补上读取与调用之间的实参
+  求值，并在分组闭合时核对同一个引用及作用域。
+  [旧拒绝](../../../artifacts/decompile/main-journal-details-6622277-first/record/manifest.json) ·
+  [前缀归属](../../../artifacts/decompile/main-journal-details-arm-owner/trace.log) ·
+  [通用性审计](shape-restrictions-audit.md#条件臂内调用的实参2026-12-06)
+- SDK O2 捕获夹具在旧版复现拒绝，候选的分相引用定向测试共通过
+  1,921 组行为对照。真包源码 168,894 字节，通过 `node --check`，
+  方法 PC 193、547、558、595、603、809 均有非空位置。
+  上一条 `TextAreaBuilder.mjs` 在主线已完整，源码、两类位置、
+  声明、元数据和清单共六份制品逐字节一致。O0 同类嵌套实参仍在更早的
+  前缀候选阻塞。
+  [行为对照](../../../artifacts/decompile/main-journal-details-reference-behavior/candidate.log) ·
+  [单条输出](../../../artifacts/decompile/main-journal-details-child-reference-final/record/manifest.json) ·
+  [上一条对照](../../../artifacts/decompile/main-journal-details-child-reference-nearby/record/manifest.json)
+
 ## 仓内动态 ABC `d0de4fe4` · ECharts 完整发布（2026-12-06）
 
 - `5505342/echarts.esm.cjs` 完整导出 7,015 个方法。活跃分析按点区间
