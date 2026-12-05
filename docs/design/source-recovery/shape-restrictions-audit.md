@@ -1,5 +1,31 @@
 # 按用户要求进行的恢复条件审计
 
+## 已初始化接收者的实参（2026-12-05）
+
+1. **是否共因。** `574857/575023` 的 PC 82 报跨区成员引用未内联。
+   PC 23 的捕获读取供应两个空值测试和成员基值。PC 27 的初始化检查
+   已由构造器分析证明无可观察动作，但谓词快照的读取顺序仍包括该用途，
+   使 PC 23 无法随实参选区归属。成员读取和调用之间因此留下单独的事件。
+   API 17 的 O0/O2 在派生构造器返回的闭包中复现同一拒绝。
+   [原始调度](../../../artifacts/decompile/main-h17-reference-trace/trace.log) ·
+   [旧版夹具](../../../artifacts/decompile/main-h17-release-verify/fixture-base.log)
+2. **还会在哪里发生。** 任何需在首次源码读取处分配快照的表达式都依赖
+   同一读取顺序。夹具覆盖返回值、属性赋值、两级和三级可选链，
+   以及实参求值中替换已获取的成员。普通方法捕获 `this` 的对照在旧版
+   已可恢复。带异常或挂起的同形调用未新增端到端覆盖。
+   [编译与行为夹具](../../../tests/integration/initialized_receiver_argument.mjs)
+3. **什么可以复用。** 已证明的接收者初始化检查与已有的词法初始化检查
+   一样，在快照分析中没有源码读取；其对应的捕获读取仍参与可用性和顺序
+   验证。传入 `super()` 的闭包可在接收者初始化前执行，其读取会抛
+   `ReferenceError`，继续走原来的严格处理，且定向测试验证原抛错行为。
+   [行为与反例](../../../artifacts/decompile/main-h17-release-verify/ctest.log)
+4. **是否统一。** [快照分析](../../../src/source/predicate_snapshots.cc)
+   在发现快照、维护仍需该值的读取和独立复验三个位置复用同一判定。接收者
+   初始化证明、成员引用和实参区间仍使用原所有者的结论与检查。没有添加
+   图、索引、求解或重试。
+   [候选调度](../../../artifacts/decompile/main-h17-guard-proposal/trace.log) ·
+   [位置与制品对照](../../../artifacts/decompile/main-h17-release-verify/verification.json)
+
 ## 嵌套调用的已登记实参（2026-12-05）
 
 1. **是否共因。** `452107/453169` 的完整组合以 PC 2701 的 `push` 为根，
