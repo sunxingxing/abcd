@@ -17,6 +17,26 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `9b4510e9` · 参数快照与捕获初始化（2026-12-05）
+
+- `158036/mathjs/lib/esm/core/function/import.ets` 完整输出 10,767 字节，
+  将原文按 JavaScript 模块语法检查通过。创建方法 `158236` 在 PC 14
+  保存帧参数，在 PC 17 创建函数，在 PC 22 写入递归函数所读取的捕获槽。
+  旧分相证明把保存帧参数视为可能观察捕获槽的操作，子方法 `158656` 因而
+  在 PC 107 报捕获初始化未证明。现由同一条初始化证明区分原始帧参数的
+  私有复制和可能运行外部代码的操作，保留原始异常路径。
+  [原拒绝](../../../artifacts/decompile/main-mathjs-import-current/record/manifest.json) ·
+  [完整输出](../../../artifacts/decompile/main-mathjs-import-final/record/manifest.json) ·
+  [通用性审计](shape-restrictions-audit.md#参数快照与捕获初始化2026-12-05)
+- 四项定向 CTest 通过，O0/O2 的两个补充夹具增加 64 组行为对照。移除
+  真正的 TDZ 会改变观测到的结果，夹具在有参数快照时继续验证提前调用的
+  `ReferenceError`。实际创建、写入和读取的位置保持可追踪。上一条
+  `SearchContentSmartCard.mjs` 的 5 份定向制品用 `--workers 8` 导出后
+  逐字节一致。
+  [旧版复现](../../../artifacts/decompile/main-mathjs-import-final/baseline-test.log) ·
+  [定向测试](../../../artifacts/decompile/main-mathjs-import-final/ctest.log) ·
+  [位置与对照](../../../artifacts/decompile/main-mathjs-import-final/verification.json)
+
 ## 仓内动态 ABC `951674b3` · switch 回退中的谓词选值（2026-12-05）
 
 - `4165166/SearchContentSmartCard.mjs` 完整输出 54,528 字节，通过

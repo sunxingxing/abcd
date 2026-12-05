@@ -20,6 +20,9 @@ const invoke = `
   catch (error) { return fallback("make", error); }`;
 const cases = {
   mutual: mutual + invoke,
+  argumentSnapshot: mutual + `
+    try { return first(arguments.length === 4 ? depth : 0); }
+    catch (error) { return fallback("make", error); }`,
   block: "{" + mutual + invoke + "}",
   escaping: mutual + `
     try { call(null); return first; }
@@ -35,6 +38,7 @@ const cases = {
     let late = seed;
     return read();`,
 };
+cases.earlyArgumentSnapshot = cases.early.replace("if (depth)", "if (arguments.length && depth)");
 
 function check(original, recovered, depth, throws, rethrows) {
   const seed = {}, thrown = {}, rethrown = {};
@@ -103,7 +107,7 @@ try {
         for (const throws of [false, true])
           for (const rethrows of [false, true]) {
             const trace = check(original, make, depth, throws, rethrows);
-            if (name === "early" && depth) assert.ok(trace.includes(ReferenceError));
+            if (name.startsWith("early") && depth) assert.ok(trace.includes(ReferenceError));
           }
       if (name === "escaping") {
         const first = {}, second = {};
