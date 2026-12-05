@@ -17,6 +17,22 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `b58b037a` · 捕获参数默认值中的数组元素（2026-12-05）
+
+- `478933/SearchState.mjs` 从拒绝转为完整，输出 8,092 字节。方法
+  `479461/iconView` 在签名中恢复闭包捕获的嵌套默认数组。PC 20、
+  24、30、32 和 39 保留到默认参数的对应位置。输出保留字面量缓冲区的
+  `params: null` 和随后的 `params: []` 自有定义，最终字段为每次
+  调用新建的数组。
+  [实包源码与位置](../../../artifacts/decompile/main-search-state-parity/verification.json) ·
+  [通用性审计](shape-restrictions-audit.md#捕获参数默认值中的数组元素定义2026-12-05)
+- 两项定向 CTest 通过。实包发布方法通过 Node 语法检查和 14 组替代
+  依赖行为对照。O0/O2 夹具验证新分配身份、已提供值的身份、回调顺序
+  和原异常传播。以 `--workers 8` 导出的三条既有记录，各五份产物
+  逐字节一致。对照基于 `653971c21`，基线二进制仅加入失败日志。
+  [定向测试](../../../artifacts/decompile/main-search-state-verified/targeted-ctest.log) ·
+  [Node 对照](../../../artifacts/decompile/main-search-state-verified/runtime.json)
+
 ## 仓内动态 ABC `b16709c4` · 终结分支的分相选值（2026-12-05）
 
 - `3337277/SuspendedDialog.mjs` 从拒绝转为完整，输出 20,447 字节。

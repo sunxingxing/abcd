@@ -2102,6 +2102,17 @@ class FlowCheck {
         ++arrays_seen;
         elements_seen += signature->BufferData()[use.buffer].values.size();
       }
+      std::optional<analysis::OpId> last_array;
+      for (const auto& definition : signature->Certificate().literal_definitions) {
+        budget_.Step();
+        Require(definition.allocation.value < signature->Input().ops.size(), Error::kPlacement);
+        const auto* array = std::get_if<analysis::ValueArrayAllocation>(
+            &signature->Input().ops[definition.allocation.value].operation);
+        if (!array) continue;
+        ++elements_seen;
+        if (!array->literal && last_array != definition.allocation) ++arrays_seen;
+        last_array = definition.allocation;
+      }
     }
     if (const auto* proof = ArrayInitializations(evaluation_)) for (const auto& array : proof->arrays) {
       budget_.Step(); const auto expression = flow_.expressions[array.allocation.value];
@@ -2142,7 +2153,12 @@ class FlowCheck {
     if (const auto& signature = tree_.parameter_expressions) {
       // The signature verifier owns the moved object definitions and pool
       // entries. Their operations no longer exist in the working body.
-      count += signature->Certificate().object_fields.size();
+      for (const auto& definition : signature->Certificate().literal_definitions) {
+        budget_.Step();
+        Require(definition.allocation.value < signature->Input().ops.size(), Error::kPlacement);
+        count += std::holds_alternative<analysis::ValueObjectAllocation>(
+            signature->Input().ops[definition.allocation.value].operation);
+      }
       for (const auto& use : signature->Buffers()) {
         budget_.Step();
         Require(use.operation.value < signature->Input().ops.size() &&

@@ -4,6 +4,7 @@
 #include <new>
 #include <ranges>
 
+#include "array_initialization.h"
 #include "cell_plan.h"
 #include "tree_checks.h"
 namespace abcd::source {
@@ -44,7 +45,8 @@ struct Check {
             return OperandRole::kCondition;
           else if constexpr (std::is_same_v<T, ValueGuard>)
             return OperandRole::kGuardValue;
-          else if constexpr (std::is_same_v<T, ValueOwnWrite>)
+          else if constexpr (std::is_same_v<T, ValueOwnWrite> ||
+                             std::is_same_v<T, ValueIndexedWrite>)
             return n == 0 ? OperandRole::kBase : OperandRole::kStoredValue;
           else if constexpr (std::is_same_v<T, ValueLexicalStore>)
             return OperandRole::kStoredValue;
@@ -182,7 +184,7 @@ struct Check {
     return *value;
   }
   ParameterExpressionCost Run(std::vector<std::optional<ValueId>>* cell_reads = nullptr,
-                              std::vector<ParameterObjectField>* object_fields = nullptr,
+                              std::vector<ParameterLiteralDefinition>* literal_definitions = nullptr,
                               ParameterObjectPlacement objects = ParameterObjectPlacement::kSignature,
                               std::optional<ValueId>* callable_entry = nullptr) {
     Need(g.phases.empty(), E::kControl);
@@ -204,7 +206,7 @@ struct Check {
     q.Array(ranks, g.ops.size());
     q.Array(roles, g.blocks.size());
     q.Array(guard_ops, g.values.size());
-    std::vector<ParameterObjectField> fields;
+    std::vector<ParameterLiteralDefinition> fields;
     for (const auto& e : g.edges) {
       q.Step();
       Need(e.source.value < blocks.size() && e.target.value < blocks.size());
@@ -429,32 +431,43 @@ struct Check {
           guard_ops[v->value] = OpId{i};
           continue;
         }
-        if (const auto* field = std::get_if<ValueOwnWrite>(&op.operation)) {
+        const auto* field = std::get_if<ValueOwnWrite>(&op.operation);
+        const bool indexed = std::holds_alternative<ValueIndexedWrite>(op.operation);
+        if (field || indexed) {
           // The pinned DefineField effect includes arbitrary receiver
           // behavior. The fixed string and fresh private receiver restrict it
           // to own data definition. The use census forbids other observations.
-          constexpr auto effects = LanguageEffect::kHeapWrite | LanguageEffect::kUserCode;
-          Need(objects == ParameterObjectPlacement::kSignature &&
-                   field->kind == OwnWriteKind::kDefineField &&
-                   field->name_setting == PropertyNameSetting::kNone &&
-                   !op.result && op.use_count == 2 &&
-                   op.normal == effects && op.before_throw == effects &&
-                   op.exceptional == ExceptionalCompletion::kMayThrow,
-               E::kExpression);
+          if (field) {
+            constexpr auto effects = LanguageEffect::kHeapWrite | LanguageEffect::kUserCode;
+            Need(objects == ParameterObjectPlacement::kSignature &&
+                     field->kind == OwnWriteKind::kDefineField &&
+                     field->name_setting == PropertyNameSetting::kNone &&
+                     !op.result && op.use_count == 2 &&
+                     op.normal == effects && op.before_throw == effects &&
+                     op.exceptional == ExceptionalCompletion::kMayThrow, E::kExpression);
+          } else {
+            constexpr auto effects = LanguageEffect::kHeapRead | LanguageEffect::kHeapWrite |
+                LanguageEffect::kUserCode | LanguageEffect::kAllocation;
+            Need(PrivateArrayIndexDefinition(g, OpId{i}) && op.normal == effects &&
+                    op.before_throw == effects && op.exceptional == ExceptionalCompletion::kMayThrow,
+                E::kExpression);
+          }
           const auto* value = std::get_if<ValueId>(&Use(op, 0).operand);
           Need(value && value->value < g.values.size(), E::kExpression);
           const auto* allocation = std::get_if<OpResult>(&g.values[value->value].origin);
           Need(allocation && allocation->op.value < g.ops.size() &&
                    owners[allocation->op.value] == owner &&
-                   roles[g.ops[allocation->op.value].block.value] == ParameterRegionRole::kInitializer &&
-                   std::holds_alternative<ValueObjectAllocation>(g.ops[allocation->op.value].operation),
+                   roles[g.ops[allocation->op.value].block.value] == ParameterRegionRole::kInitializer,
                E::kExpression);
+          const auto& receiver = g.ops[allocation->op.value].operation;
+          Need(field ? std::holds_alternative<ValueObjectAllocation>(receiver) :
+                       std::holds_alternative<ValueArrayAllocation>(receiver), E::kExpression);
           Use(op, 1);
           if (fields.size() == fields.capacity()) {
             const auto requested = std::max<std::size_t>(1, fields.capacity() * 2);
-            q.Admit(requested, sizeof(ParameterObjectField));
+            q.Admit(requested, sizeof(ParameterLiteralDefinition));
             fields.reserve(requested);
-            q.Admit(fields.capacity() - requested, sizeof(ParameterObjectField));
+            q.Admit(fields.capacity() - requested, sizeof(ParameterLiteralDefinition));
           }
           fields.push_back({allocation->op, OpId{i}});
           continue;
@@ -542,10 +555,10 @@ struct Check {
       return a.allocation == b.allocation ? ranks[a.definition.value] < ranks[b.definition.value] :
                                           a.allocation < b.allocation;
     });
-    if (!object_fields) {
-      Need(fields.size() == c.object_fields.size(), E::kCorrespondence);
+    if (!literal_definitions) {
+      Need(fields.size() == c.literal_definitions.size(), E::kCorrespondence);
       q.Step(fields.size());
-      Need(fields == c.object_fields, E::kCorrespondence);
+      Need(fields == c.literal_definitions, E::kCorrespondence);
     }
     std::vector<std::uint32_t> phi_inputs;
     q.Array(phi_inputs, c.defaults.size());
@@ -593,7 +606,8 @@ struct Check {
              !std::holds_alternative<ValueGuard>(g.ops[to->value].operation)) &&
             !SuppressedReceiver(g, u) &&
             !(to && u.role == OperandRole::kBase &&
-              std::holds_alternative<ValueOwnWrite>(g.ops[to->value].operation) &&
+              (std::holds_alternative<ValueOwnWrite>(g.ops[to->value].operation) ||
+               std::holds_alternative<ValueIndexedWrite>(g.ops[to->value].operation)) &&
               roles[g.ops[to->value].block.value] == ParameterRegionRole::kInitializer))
           ++uses[v->value];
       }
@@ -724,11 +738,23 @@ struct Check {
       const auto& op = g.ops[r->op.value];
       Need(!visited[r->op.value], E::kEscape);
       visited[r->op.value] = 1;
-      if (!fields.empty() && std::holds_alternative<ValueObjectAllocation>(op.operation)) {
-        const auto owned = std::ranges::equal_range(fields, r->op, {}, &ParameterObjectField::allocation);
+      const auto* array = std::get_if<ValueArrayAllocation>(&op.operation);
+      if (!fields.empty() && (array || std::holds_alternative<ValueObjectAllocation>(op.operation))) {
+        const auto owned = std::ranges::equal_range(fields, r->op, {}, &ParameterLiteralDefinition::allocation);
         ordered.push_back(r->op);
+        // Buffered arrays take the original first write as a prefix premise.
+        // Tree correspondence binds that length to the resolved literal pool.
+        const std::uint64_t prefix = array && array->literal && !owned.empty()
+            ? std::get<ValueIndexedWrite>(g.ops[owned.front().definition.value].operation).index : 0;
+        auto index = prefix + owned.size();
         for (const auto& field : owned | std::views::reverse) {
           q.Step();
+          --index;
+          if (array) {
+            Need(index < UINT32_MAX &&
+                std::holds_alternative<ArrayInitializationStep>(
+                    IndexedArrayElement(g, field.definition, {{}, index})), E::kExpression);
+          }
           Need(tasks.capacity() - tasks.size() >= 2, E::kResourceLimit);
           tasks.push_back({SpecialValue::kUndefined, field.definition, task.parameter});
           tasks.push_back({Use(g.ops[field.definition.value], 1).operand, {}, task.parameter});
@@ -820,7 +846,7 @@ struct Check {
                (op.exceptional == ExceptionalCompletion::kImpossible ? 0U : 1U),
            E::kCatchState);
     }
-    if (object_fields) *object_fields = std::move(fields);
+    if (literal_definitions) *literal_definitions = std::move(fields);
     if (callable_entry) *callable_entry = self;
     else Need(c.callable_entry == self, E::kScope);
     return {q.Bytes(), q.Work()};
@@ -912,7 +938,7 @@ ParameterExpressionProof::Build(const ValueProgram& g,
     }
 
     const auto cost = Check{g, parameters, p.evidence_, TreeCheckBudget{q.Remaining()}}
-        .Run(&p.evidence_.cell_reads, &p.evidence_.object_fields, objects, &p.evidence_.callable_entry);
+        .Run(&p.evidence_.cell_reads, &p.evidence_.literal_definitions, objects, &p.evidence_.callable_entry);
     q.Admit(cost.allocated_bytes, 1);
     q.Step(cost.work);
     p.cost_ = {q.Bytes(), q.Work()};

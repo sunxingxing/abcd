@@ -1840,7 +1840,12 @@ class FlowBuilder {
     if(const auto* array=std::get_if<ArrayExpr>(&node)) {
       auto next=context.next;
       for(std::uint32_t i=array->elements.count;i>0;--i) {
-        budget_.Step(); next=Expr(tree_.arguments[array->elements.first+i-1],context.Operand(next));
+        budget_.Step();
+        auto element = context.Operand(next);
+        // Buffered entries are initialized by the allocation. A later own
+        // definition in a signature has its own original resource exit.
+        element.parameter_initializer &= i > array->buffered;
+        next=Expr(tree_.arguments[array->elements.first+i-1],element);
       }
       const auto allocation=New({FlowEventKind::kEvaluation,{},{},at.id});
       // A parameter expression's buffered initializer corresponds to a
@@ -2026,7 +2031,10 @@ class FlowBuilder {
     }
     if(!result_.actions.empty())result_.actions[at.id.value]=FlowAction{effect,context.next,context.Exceptions()};
     events_[effect.value].discarded=context.discarded;
-    bool required=NormalValueEvaluation(node,result_.normal_kinds,kSourceResourceFailures)==ExpressionEvaluation::kRequired &&
+    const auto resource_scope = context.parameter_initializer && std::holds_alternative<ArrayElement>(node)
+        ? ResourceFailureScope::kObservable : kSourceResourceFailures;
+    const auto evaluation = NormalValueEvaluation(node,result_.normal_kinds,resource_scope);
+    bool required=evaluation==ExpressionEvaluation::kRequired &&
         projection_.evaluations[at.id.value]!=ExpressionEvaluation::kInert;
     if(const auto* read=std::get_if<SymbolExpr>(&node)) {
       if(!projection_.ReadLiteral(at.id,read->symbol)) {
@@ -2073,7 +2081,7 @@ class FlowBuilder {
     // whether their result is later used. Inert private writes can be dropped;
     // initialization, getters, coercion, calls, throws and suspension remain.
     events_[effect.value].effect=required?ExpressionEvaluation::kRequired:ExpressionEvaluation::kInert;
-    events_[effect.value].effects=required?NormalValueEffects(node,result_.normal_kinds,kSourceResourceFailures):SourceEffects{};
+    events_[effect.value].effects=required?NormalValueEffects(node,result_.normal_kinds,resource_scope):SourceEffects{};
     if(context.discarded && required)discarded_[context.discarded->value].effect=ExpressionEvaluation::kRequired;
     if (carry != CarryKind::kOrdinary) {
       CarriedEffect(effect, carried_write ? SourceEffects{} : CarriedRecoveryEffects(carry));
@@ -2099,7 +2107,7 @@ class FlowBuilder {
       Link(effect, numeric_calculation.value_or(normal),
            suspension ? FlowCompletion::kResumeNext : FlowCompletion::kNormal);
     if(carry == CarryKind::kOrdinary &&
-        NormalValueEvaluation(node,result_.normal_kinds,kSourceResourceFailures)==ExpressionEvaluation::kRequired &&
+        evaluation==ExpressionEvaluation::kRequired &&
         projection_.evaluations[at.id.value]!=ExpressionEvaluation::kInert &&
         !projection_.normal_stores[at.id.value])Link(effect,context.thrown,suspension?FlowCompletion::kResumeThrow:FlowCompletion::kThrow);
     if(suspension)events_[effect.value].kind=FlowEventKind::kSuspend;

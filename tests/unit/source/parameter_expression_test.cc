@@ -138,20 +138,24 @@ ValueProgram Graph(std::uint32_t count, std::uint32_t depth = 1,
   Relink(g);
   return g;
 }
-void ObjectFieldOwnership() {
+void LiteralDefinitionOwnership(AggregateKind kind) {
   auto graph = Graph(1);
   constexpr OpId allocation{2}, definition{3};
-  auto& object = graph.ops[allocation.value];
-  const auto receiver = *object.result;
-  object.operation = ValueObjectAllocation{{abc::PoolIndex{0}}};
-  object.normal = object.before_throw = LanguageEffect::kAllocation;
-  graph.exceptional_exits.front().before_throw = object.before_throw;
+  auto& literal = graph.ops[allocation.value];
+  const auto receiver = *literal.result;
+  const bool array = kind == AggregateKind::kArray;
+  literal.operation = array ? ValueOperation{ValueArrayAllocation{}}
+                            : ValueOperation{ValueObjectAllocation{{abc::PoolIndex{0}}}};
+  literal.normal = literal.before_throw = LanguageEffect::kAllocation;
+  graph.exceptional_exits.front().before_throw = literal.before_throw;
   auto& write = graph.ops[definition.value];
   const auto old_value = *write.result;
-  write.operation = ValueOwnWrite{OwnWriteKind::kDefineField, {1}, 0};
+  write.operation = array ? ValueOperation{ValueIndexedWrite{0}}
+                          : ValueOperation{ValueOwnWrite{OwnWriteKind::kDefineField, {1}, 0}};
   write.result.reset();
   write.use_count = 2;
   write.normal = write.before_throw = LanguageEffect::kHeapWrite | LanguageEffect::kUserCode;
+  if (array) write.normal = write.before_throw = write.normal | LanguageEffect::kHeapRead | LanguageEffect::kAllocation;
   graph.exceptional_exits.back().before_throw = write.before_throw;
   graph.values[old_value.value].life = ValueLife::kRemoved;
   const auto rhs = graph.uses.begin() + write.first_use.value + 1;
@@ -164,13 +168,13 @@ void ObjectFieldOwnership() {
   const auto candidates = Take<DefaultCandidates>(FindParameterExpressionCandidates(graph, parameters, 0));
   auto proof = Take<ParameterExpressionProof>(ParameterExpressionProof::Build(graph, parameters, candidates, 0));
   auto certificate = proof.Evidence();
-  Check(certificate.object_fields == std::vector<ParameterObjectField>{{allocation, definition}});
+  Check(certificate.literal_definitions == std::vector<ParameterLiteralDefinition>{{allocation, definition}});
   const auto verify = [&](const auto& input, const auto& cert) {
     return VerifyParameterExpressions(input, parameters, cert);
   };
   Take<ParameterExpressionCost>(verify(graph, certificate));
   auto reordered = certificate;
-  reordered.object_fields[0].allocation = definition;
+  reordered.literal_definitions[0].allocation = definition;
   Check(std::holds_alternative<ParameterExpressionFailure>(verify(graph, reordered)));
 
   auto exposed = graph;
@@ -178,9 +182,17 @@ void ObjectFieldOwnership() {
   Relink(exposed);
   Check(std::get<ParameterExpressionFailure>(verify(exposed, certificate)).kind == ParameterExpressionError::kEscape);
 
-  auto ordinary_store = graph;
-  std::get<ValueOwnWrite>(ordinary_store.ops[definition.value].operation).kind = OwnWriteKind::kStore;
-  Check(std::get<ParameterExpressionFailure>(verify(ordinary_store, certificate)).kind == ParameterExpressionError::kExpression);
+  auto other_definition = graph;
+  auto& operation = other_definition.ops[definition.value].operation;
+  if (array) std::get<ValueIndexedWrite>(operation).kind = IndexedDefinition::kDefineField;
+  else std::get<ValueOwnWrite>(operation).kind = OwnWriteKind::kStore;
+  Check(std::get<ParameterExpressionFailure>(verify(other_definition, certificate)).kind ==
+        ParameterExpressionError::kExpression);
+  if (array) {
+    auto gap = graph;
+    std::get<ValueIndexedWrite>(gap.ops[definition.value].operation).index = 1;
+    Check(std::get<ParameterExpressionFailure>(verify(gap, certificate)).kind == ParameterExpressionError::kExpression);
+  }
 }
 void Mutations() {
   auto g = Graph(2);
@@ -636,7 +648,8 @@ void BufferedArray() {
 }  // namespace
 int main() {
   BufferedArray();
-  ObjectFieldOwnership();
+  LiteralDefinitionOwnership(AggregateKind::kObject);
+  LiteralDefinitionOwnership(AggregateKind::kArray);
   Mutations();
   Recovery();
   Recovery(true);

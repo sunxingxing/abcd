@@ -616,7 +616,7 @@ std::variant<DefaultBody, DefaultBodyError> DefaultBody::BuildExpressions(
     clone(input->certificate.events, cert.events);
     clone(input->certificate.exceptions, cert.exceptions);
     clone(input->certificate.cell_reads, cert.cell_reads);
-    clone(input->certificate.object_fields, cert.object_fields);
+    clone(input->certificate.literal_definitions, cert.literal_definitions);
     body.expression_input_ = std::move(input);
     body.allocated_bytes_ += q.Bytes();
     body.work_ += q.Work();
