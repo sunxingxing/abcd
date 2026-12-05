@@ -257,8 +257,13 @@ static PhasePredicatePrefixes IndexPhasePredicate(const analysis::ValueProgram& 
       for (std::size_t i = 0; i < graph.ops.size(); ++i) {
         budget.Step(); if (roots[i] != OpId{static_cast<std::uint32_t>(i)}) continue;
         const auto& op = graph.ops[i]; const auto shape = DescribeEvaluation(op.operation);
+        // An invocation whose result drives a test can own a selected
+        // argument. Its callee and argument interval still need the separate
+        // Reference proof before either selection can publish.
+        const bool predicate_invocation = plan.phase_prefix_domain == PhasePrefixDomain::kSelection &&
+            std::holds_alternative<ValueInvoke>(op.operation);
         candidates[i] = op.life == ValueLife::kLive && op.result && shape && shape->expression &&
-            PhaseCorridors::ConsumesOperands(op.operation) &&
+            (predicate_invocation || PhaseCorridors::ConsumesOperands(op.operation)) &&
             graph.values[op.result->value].domain.IsLanguage() &&
             BeforeLogicalFusion(graph, plan, i).kind == EvaluationKind::kRoot;
       }

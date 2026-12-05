@@ -853,7 +853,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     bool joined = false;
     std::optional<OpId> expected;
     std::optional<std::pair<ValueId, std::size_t>> expected_forwarding;
-    const auto owned = [&](OpId branch) {
+    const auto owned = [&](OpId branch, std::optional<OpId> continuation = {}) {
       DiscardedPhaseOrder discard_order;
       for (; checked < count; ++checked) {
         const auto& path = graph.blocks[scratch[checked].value];
@@ -886,8 +886,12 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
               case DiscardedEvent::kOperand: continue;
             }
           }
-          if (test_value || scalar_prefix() ||
-              (composed && !prefix_owner.empty() && prefix_owner[root.value] == branch)) continue;
+          const auto prefix = composed && !prefix_owner.empty() ? prefix_owner[root.value] : std::nullopt;
+          // An eager continuation can start before its selected input. The
+          // callee read, for example, belongs to the invocation producing the
+          // outer test, while the argument's predicate owns its own reads.
+          if (test_value || scalar_prefix() || prefix == branch ||
+              (continuation && prefix == continuation)) continue;
           if (!composed || !repeated_immediates || kind != EvaluationKind::kRoot ||
               placement.temporary != TemporaryReason::kMultipleUses || !ImmediateCopyOperand(graph, id)) return false;
           // A shared immediate can appear in this predicate and an arm. Its
@@ -914,14 +918,14 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
           if (prefix_visits[index] == prefix_epoch) return {};
           prefix_visits[index] = prefix_epoch;
           const auto& inner = result[index];
-          if (!inner.complete_phi || inner.parent || inner.prefix_parent || !owned(inner.branch) ||
-              !pending_effects.empty()) return {};
+          if (!inner.complete_phi || inner.parent || inner.prefix_parent) return {};
           // An operand of the next test can still be a retained snapshot.
           // The same ownership check below proves its original interval.
           if (expected_forwarding &&
               !owns_forwarding(inner, expected_forwarding->first, expected_forwarding->second)) return {};
           const auto target = predicate_consumer(inner.merged, expanded_prefix);
-          if (!target || target->branch == inner.branch || (expected && expected != inner.branch)) return {};
+          if (!target || target->branch == inner.branch || (expected && expected != inner.branch) ||
+              !owned(inner.branch, target->branch) || !pending_effects.empty()) return {};
           expected_forwarding = target->forwarded
               ? std::optional{std::pair{inner.merged, target->forwarded}} : std::nullopt;
           expected = target->branch; pending_prefixes.push_back(index);

@@ -17,6 +17,24 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `bc90266d` · 短路谓词中的实参选值（2026-12-05）
+
+- `440549/j26.mjs` 由拒绝转为完整，发布 52,073 字节。方法 `441447/w428`
+  保留 PC 72 的 `o482` 属性读取、PC 123 的 `isNaN` 查找、PC 160 的调用，
+  以及 PC 207、215 的两级成员调用。源码通过 Node 语法检查。四条既有
+  记录的源码、声明、元数据和两种位置文件以相同 `--workers 8` 选项
+  对照 `dc5e5be7e`，全部逐字节一致。
+  [实包位置和制品对照](../../../artifacts/decompile/main-j26-release-verify/verification.json)
+- API 17、24 的 O0/O2 夹具通过 1,648 组 Node 对照。发布方法的实际
+  调用源码另有 156 组替代依赖轨迹，能区分把被调函数查找移到实参之后的
+  错误版本。六项定向 CTest 通过五项，`retained_predicate_operands_source_test`
+  的 `sibling-try-O0` 在基线和候选都因同一所有权检查失败。带显式接收者
+  的 `Number.isNaN` 近邻仍需独立证明其属性引用。
+  [定向 CTest](../../../artifacts/decompile/main-j26-release-verify/ctest.log) ·
+  [旧版对照](../../../artifacts/decompile/main-j26-untouched-guards/retained-base.log) ·
+  [发布源码行为](../../../artifacts/decompile/main-j26-actual-behavior/runtime.log) ·
+  [通用性审计](shape-restrictions-audit.md#短路谓词中的实参选值2026-12-05)
+
 ## 仓内动态 ABC `bc90266d` · 模块顶层的正常与异常结束（2026-12-05）
 
 - `325746/a25.mjs` 从拒绝转为完整，发布 2,144 字节。模块入口
