@@ -1095,9 +1095,102 @@ async function compareCompletedLiteralArguments() {
   return comparisons;
 }
 
+async function comparePhasedLiteralChildren() {
+  const payload = `{kind: "result", items: [{tag: "box", data: {
+    options: {template: cfg.mode, upload: cfg.upload(cfg.source.mode), file: value?.id,
+      theme: cfg.theme(), layers: [[1, 2]]},
+    empty: [], notes: [{kind: "note", code: value?.code}]
+  }}]}`;
+  const observe = async (run, present, failure, reject) => {
+    const events = [];
+    const marker = Symbol('event failed');
+    const at = (name, result) => {
+      events.push(name);
+      if (events.length === failure) throw marker;
+      return result;
+    };
+    const replaced = () => assert.fail('Callee was reevaluated');
+    const service = {get send() {
+      return at('send lookup', function (argument, mode) {
+        assert.equal(this, service);
+        assert.equal(mode, 'done');
+        return at('send', argument);
+      });
+    }};
+    const api = {
+      async service() {
+        assert.equal(this, api);
+        at('load service');
+        if (reject) throw marker;
+        return service;
+      },
+      handle(error) { assert.equal(error, marker); events.push('catch'); return 'caught'; },
+    };
+    const cfg = {
+      prepare() { assert.equal(this, cfg); return at('prepare'); },
+      get mode() {
+        Object.defineProperty(service, 'send', {value: replaced});
+        return at('mode', 'template');
+      },
+      get upload() {
+        return at('upload lookup', function (value) {
+          assert.equal(this, cfg);
+          return at('upload', value);
+        });
+      },
+      get source() {
+        Object.defineProperty(cfg, 'upload', {value: replaced});
+        return at('source', {get mode() { return at('source mode', 3); }});
+      },
+      theme() { assert.equal(this, cfg); return at('theme', 'dark'); },
+    };
+    const value = present ? {get id() { return at('id', 7); }, get code() { return at('code', 8); }} : null;
+    return {events, result: await run(api, cfg, value)};
+  };
+  let comparisons = 0;
+  for (const [name, setup] of [['nested-children', ''], ['later-construction', 'cfg.prepare();']]) {
+    const source = `export async function run(api, cfg, value) {
+      try {
+        const service = await api.service();
+        ${setup}
+        return service.send(${payload}, "done");
+      } catch (error) { return api.handle(error); }
+    }`;
+    const input = join(directory, `${name}.js`);
+    writeFileSync(input, source);
+    const original = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).run;
+    for (const level of [0, 2]) {
+      const label = `${name}-O${level}`;
+      const output = join(directory, label);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=24',
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const row = records.find(record => record.source_status !== 2);
+      assert.ok(row?.source_complete, `${label} ${JSON.stringify(row?.source_failure)}`);
+      const recovered = (await import(pathToFileURL(join(output, row.source)))).run;
+      for (const present of [false, true]) {
+        const {events} = await observe(original, present, 0, false);
+        if (setup) assert.ok(events.indexOf('prepare') < events.indexOf('send lookup'));
+        for (let failure = 0; failure <= events.length; ++failure) {
+          assert.deepEqual(await observe(recovered, present, failure, false),
+            await observe(original, present, failure, false), label);
+          ++comparisons;
+        }
+        assert.deepEqual(await observe(recovered, present, 0, true), await observe(original, present, 0, true), label);
+        ++comparisons;
+      }
+    }
+  }
+  return comparisons;
+}
+
 try {
   if (mode === 'completed-literals') {
     console.log(`Completed literal arguments: ${await compareCompletedLiteralArguments()} behavior comparisons passed`);
+  } else if (mode === 'phased-children') {
+    console.log(`Phased literal children: ${await comparePhasedLiteralChildren()} behavior comparisons passed`);
   } else await compareNestedLiteralReferences();
 } finally {
   rmSync(directory, {recursive: true, force: true});

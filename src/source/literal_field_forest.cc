@@ -661,11 +661,17 @@ LiteralFieldCandidates IndexLiteralFieldCandidates(const ValueProgram& graph,
     const auto& occurrence = graph.uses[use.value];
     const auto* call = std::get_if<OpId>(&occurrence.owner);
     if (!call) continue;
+    const auto& placement = plan.operations[a.value];
+    const bool retained = placement.kind == EvaluationKind::kRoot && placement.temporary;
+    const bool placed_child = PhasedLiteralOperand(graph, plan, a) && placement.consumer == use &&
+        plan.logical_objects[a.value] == plan.literals->definitions[object.first + object.count - 1];
     // A nested construction starts after its parent's allocation succeeds.
     // The same stored RHS can read a separately built object. Keep that read
     // and let the effect replay check all events inside the parent interval.
+    // A child already certified at this exact field contributes its original
+    // allocation and definitions to the enclosing replay as well.
     if (occurrence.role == OperandRole::kStoredValue && fields[call->value] &&
-        plan.operations[a.value].kind == EvaluationKind::kRoot && plan.operations[a.value].temporary &&
+        (retained || placed_child) &&
         starts_inside(a, *fields[call->value])) {
       Require(!result.children[call->value]);
       result.children[call->value] = a;
