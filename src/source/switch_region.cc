@@ -19,6 +19,7 @@ struct Test {
   std::array<ValueOperand, 2> operands;
   EdgeId match, miss;
 };
+enum class JoinUse : std::uint8_t { kNone, kValue, kPredicate };
 struct DispatchCorridor {
   std::optional<std::uint32_t> next_test;
   // First block across an inert corridor. Absent for an inert cycle.
@@ -27,7 +28,7 @@ struct DispatchCorridor {
   // still belong to that arm, even when they make its last block non-inert.
   std::optional<std::uint32_t> private_end;
   std::uint8_t incoming = 0;
-  bool value_join = false;
+  JoinUse join_use = JoinUse::kNone;
   std::optional<OpId> pending_read;
 };
 struct View {
@@ -78,15 +79,19 @@ bool Inert(const ValueProgram& g, std::uint32_t b, ControlQuota& q) {
   }
   return true;
 }
-// This control-stage query proposes a candidate boundary only. The existing
-// reference planner still owns expression placement, effects and receiver
-// proof. Follow sole eager uses so transparent copies and nested arguments
-// reach the same original Reference without laying out another graph.
-void IndexPendingReads(const ValueProgram& graph, const DominatorTree& dom,
-                       std::span<DispatchCorridor> corridors, ControlQuota& quota) {
+// Follow the original sole eager uses through copies and operands, so a
+// value can retain its role as a predicate or as a pending member argument.
+// This guides control layout. Expression placement, effects and receiver
+// identity are still checked by the selection and Reference planners.
+void IndexJoinUses(const ValueProgram& graph, const DominatorTree& dom,
+                   std::span<DispatchCorridor> corridors, ControlQuota& quota) {
   enum class Visit : std::uint8_t { kNew, kActive, kDone };
-  struct ArgumentUse { Visit visit{}; std::optional<OpId> read; };
-  std::vector<ArgumentUse> uses;
+  struct UseRoute {
+    Visit visit{};
+    bool predicate = false;
+    std::optional<OpId> read;
+  };
+  std::vector<UseRoute> uses;
   std::vector<ValueId> path;
   quota.Size(uses, graph.values.size());
   quota.Size(path, graph.values.size());
@@ -118,14 +123,19 @@ void IndexPendingReads(const ValueProgram& graph, const DominatorTree& dom,
     auto at = ValueId{i};
     std::size_t count = 0;
     std::optional<OpId> read;
+    bool predicate = false;
     while (true) {
       quota.Work();
       auto& state = uses[at.value];
-      if (state.visit == Visit::kDone) { read = state.read; break; }
+      if (state.visit == Visit::kDone) {
+        read = state.read;
+        predicate = state.predicate;
+        break;
+      }
       if (state.visit == Visit::kActive) {
         // A cyclic value chain cannot place a Reference inside one interval.
         quota.Work(count);
-        while (count) uses[path[--count].value] = {Visit::kDone, {}};
+        while (count) uses[path[--count].value] = {Visit::kDone, false, {}};
         break;
       }
       state.visit = Visit::kActive;
@@ -135,6 +145,10 @@ void IndexPendingReads(const ValueProgram& graph, const DominatorTree& dom,
       if (!owner || use->purpose != ReadPurpose::kOperand || use->role == OperandRole::kReceiver) break;
       if (use->role == OperandRole::kArgument) state.read = MemberProperty(graph, *owner);
       const auto& consumer = graph.ops[owner->value];
+      if (use->role == OperandRole::kCondition && std::holds_alternative<ValueBranch>(consumer.operation)) {
+        predicate = true;
+        break;
+      }
       const auto shape = DescribeEvaluation(consumer.operation);
       if (!consumer.result || !shape || shape->NeedsSnapshot(use->role, false)) break;
       at = *consumer.result;
@@ -143,10 +157,11 @@ void IndexPendingReads(const ValueProgram& graph, const DominatorTree& dom,
       quota.Work();
       auto& state = uses[path[--count].value];
       read = earlier(state.read, read);
-      state = {Visit::kDone, read};
+      state = {Visit::kDone, predicate, read};
     }
-    auto& pending = corridors[phi->block.value].pending_read;
-    pending = earlier(pending, uses[i].read);
+    auto& corridor = corridors[phi->block.value];
+    if (predicate) corridor.join_use = JoinUse::kPredicate;
+    corridor.pending_read = earlier(corridor.pending_read, uses[i].read);
   }
 }
 View Derive(const ValueProgram& g, const ControlFailure& seed,
@@ -198,7 +213,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed,
     if (value.life != ValueLife::kLive) continue;
     if (const auto* p = std::get_if<PhiDefinition>(&value.origin)) {
       inert[p->block.value] = 0;
-      corridors[p->block.value].value_join = true;
+      corridors[p->block.value].join_use = JoinUse::kValue;
     }
     if (const auto* c = std::get_if<CatchDefinition>(&value.origin))
       inert[c->block.value] = 0;
@@ -344,7 +359,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed,
         next : std::nullopt;
   };
   const auto feeds_value_join = [&](std::uint32_t root, ValueId discriminant, WorkBlockId join) {
-    if (!corridors[join.value].value_join) return false;
+    if (corridors[join.value].join_use == JoinUse::kNone) return false;
     const auto target = [&](EdgeId edge) {
       return corridors[g.edges[edge.value].target.value].destination;
     };
@@ -366,13 +381,15 @@ View Derive(const ValueProgram& g, const ControlFailure& seed,
       at = *next;
     }
   };
-  bool reads_indexed = false;
-  const auto has_pending_read = [&](std::uint32_t root, WorkBlockId join) {
-    if (!reads_indexed) {
-      IndexPendingReads(g, dom, corridors, q);
-      reads_indexed = true;
+  bool uses_indexed = false;
+  const auto has_selection_use = [&](std::uint32_t root, WorkBlockId join) {
+    if (!uses_indexed) {
+      IndexJoinUses(g, dom, corridors, q);
+      uses_indexed = true;
     }
-    const auto pending = corridors[join.value].pending_read;
+    const auto& corridor = corridors[join.value];
+    if (corridor.join_use == JoinUse::kPredicate) return true;
+    const auto pending = corridor.pending_read;
     if (!pending) return false;
     const auto& read = g.ops[pending->value];
     return read.block.value == root ?
@@ -405,11 +422,11 @@ View Derive(const ValueProgram& g, const ControlFailure& seed,
         seed.control.node.source < n &&
         dom.Dominates({root}, {seed.control.node.source}) &&
         (!exit || !dom.Dominates({exit->value}, {seed.control.node.source}));
-    // Keep previously placed switches. A separate binary decision needed by a
-    // saved member Reference stays with ordinary control, so the evaluation
-    // planner can prove its argument interval and retain the original lookup.
+    // Keep selections that contribute to a later predicate or saved member
+    // Reference in ordinary control. A dispatch that owns the original
+    // conflict still needs switch planning, even when a case produces a value.
     if (!owns_conflict && exit && feeds_value_join(root, *disc, *exit) &&
-        has_pending_read(root, *exit)) continue;
+        has_selection_use(root, *exit)) continue;
     if (!exit && owns_conflict) {
       const auto stop = seed.control.current.stop;
       if (stop && stop->origin == ControlOriginKind::kBlock && stop->source < n)

@@ -25,6 +25,12 @@ const cases = {
   optionalAfterSwitch: `${dispatch} return hooks.finish(${optional});`,
   optionalBeforeSwitch: `const value = hooks.finish(${optional}); ${dispatch} return value;`,
   optionalAfterEarlierArgument: `${dispatch} return hooks.finish(input.tag, ${optional});`,
+  optionalPredicateFields: `${dispatch}
+    const retained = {tag: input.tag};
+    return hooks.finish({meta: {
+      pick: input.key?.name ? retained : input.fallback,
+      detail: input.key?.name ? "present" : input.fallback,
+    }});`,
   distinctValues: `${dispatch} return hooks.finish(input.key === null ? input.onNull :
     input.key === undefined ? input.fallback : input.key.name);`,
 };
