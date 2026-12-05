@@ -374,6 +374,9 @@ if(BUILD_TESTING AND ABCD_BUILD_TOOLS AND ABCD_NODE_EXECUTABLE AND
   add_test(NAME captured_parameter_expressions_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/captured_parameter_expressions.mjs $<TARGET_FILE:abc_structure>
     "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+  add_test(NAME nonfinite_parameter_defaults_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/nonfinite_parameter_defaults.mjs $<TARGET_FILE:abc_structure>
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
   add_test(NAME default_rest_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/default_rest.mjs $<TARGET_FILE:abc_structure>
     "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")

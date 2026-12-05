@@ -1,5 +1,26 @@
 # 按用户要求进行的恢复条件审计
 
+## 默认参数里的非有限数值（2026-12-05）
+
+1. **是否共因。** `3711041/3711204` 的默认值表达式已通过原始参数
+   证明，源码构造器却拒绝 `LoadInfinity` 转成的特殊数值操作数。SDK
+   方法和普通函数前缀在 O0/O2 复现同一拒绝。
+   [原始失败点](../../../artifacts/decompile/main-d0de4fe4-math-initializer-trace/trace.log) ·
+   [独立编译近邻](../../../artifacts/decompile/main-math-nonfinite-probes)
+2. **还会在哪里发生。** 普通表达式已支持这类数值，普通函数的纯字面量
+   默认值与组合表达式默认值都使用同一个值转换。分相 `try/catch` 近邻
+   原先已经完整，沿用其对原始前缀的独立恢复条件。本轮没有放宽分相签名
+   的前置限制。
+   [字节对照](../../../artifacts/decompile/main-math-nonfinite-acceptance/verification.json)
+3. **什么可以复用。** 参数回退必须是已证明的标量操作数，数值位式按同一
+   规则保留，打印不引入 `Infinity` 或 `NaN` 的名字读取。夹具覆盖同名实参、
+   `undefined` 与 `null` 的行为差异、负零及默认值后的参数，保持函数长度。
+   [作用域与行为夹具](../../../tests/integration/nonfinite_parameter_defaults.mjs)
+4. **是否统一。** 普通表达式和两路默认值构造调用同一个标量转换函数，
+   纯字面量与参数表达式的独立复验检查原始位式。只复用原有操作数和位置，
+   图、求值计划与初始化先后关系不变。
+   [标量转换](../../../src/source/operand_literal.h)
+
 ## 循环保护区内的 BigInt 字面量（2026-12-05）
 
 1. **是否共因。** `3093650/3093880` 的字面量保留了原始值，但操作的

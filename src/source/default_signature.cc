@@ -6,6 +6,7 @@
 #include <new>
 #include <stdexcept>
 
+#include "operand_literal.h"
 #include "parameter_expression_tree.h"
 #include "tree_checks.h"
 #include "tree_flow.h"
@@ -14,23 +15,6 @@ namespace abcd::source {
 namespace {
 using Error = DefaultSignatureError;
 void Require(bool condition, Error error) { if (!condition) throw error; }
-TreeLiteral Literal(const analysis::ValueOperand& operand) {
-  if (const auto* integer = std::get_if<analysis::IntegerLiteral>(&operand))
-    return IntegerLiteral{integer->value};
-  if (const auto* number = std::get_if<analysis::Float64Bits>(&operand))
-    return NumberLiteral{number->value};
-  const auto* special = std::get_if<analysis::SpecialValue>(&operand);
-  Require(special != nullptr, Error::kLiteral);
-  switch (*special) {
-    case analysis::SpecialValue::kUndefined: return UndefinedLiteral{};
-    case analysis::SpecialValue::kNull: return NullLiteral{};
-    case analysis::SpecialValue::kTrue: return BooleanLiteral{true};
-    case analysis::SpecialValue::kFalse: return BooleanLiteral{false};
-    case analysis::SpecialValue::kNaN:
-    case analysis::SpecialValue::kInfinity: throw Error::kLiteral;
-  }
-  throw Error::kLiteral;
-}
 template <class T>
 void Grow(std::vector<T>& items, std::size_t extra, TreeCheckBudget& budget) {
   constexpr auto kMaxId = std::numeric_limits<std::uint32_t>::max();
@@ -136,7 +120,11 @@ std::variant<DefaultSignatureProof, DefaultSignatureError> BuildDefaultSignature
       } else if (body.Capture() && body.Capture()->candidate.shape.parameter == candidate.parameter) {
         Require(captured_symbol.has_value(), Error::kContext);
         tree.expressions.push_back({SymbolExpr{*captured_symbol}, {origin.value}});
-      } else tree.expressions.push_back({Literal(candidate.fallback), {origin.value}});
+      } else {
+        const auto literal = OperandLiteral(candidate.fallback);
+        Require(literal.has_value(), Error::kLiteral);
+        tree.expressions.push_back({*literal, {origin.value}});
+      }
       tree.parameters[candidate.parameter].initializer = expression;
     }
     for (const auto placement : body.Signature().Operations()) {
