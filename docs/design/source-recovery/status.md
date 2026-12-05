@@ -17,6 +17,35 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · 多个关闭处理器的词法绑定（2026-12-06）
+
+- `3816779/SCShopCartConfigManager` 的 `3817230/isHitBlack` 原先整段省略。
+  PC 627 的处理器在 PC 648 读取词法槽。只为它选代表环境时，环境需求
+  分析已经越过不观察词法环境的 PC 726，随后在另一个读取词法槽的处理器
+  PC 3629 再次冲突。关闭分析从同一份结果收集分属多个帧 Phi 的已验证来边。
+  单处理器绑定遇到后续合流失败时，最多用排序合并后的来边重新求解一次
+  代表绑定，并保留原图、原始异常端口和独立的发布校验。
+  [两处原始帧](../../../artifacts/decompile/main-d16-shop-cart-frame-choices/trace.log) ·
+  [环境需求探针](../../../artifacts/decompile/main-d16-shop-cart-demand-trace/trace.log)
+- 目标发布的待验证源码包含 `isHitBlack` 及其位置映射，记录仍标为未完成。
+  清单保留 10 条关闭来边。原始帧转换跟踪显示异常后重进循环可以让同一
+  观察点收到不同的帧链，例如 PC 394 的词法槽读取。当前发布证明需要每个
+  观察点的每类路径确定绑定，不能在此把循环内的捕获替换成固定值。
+  [正式清单](../../../artifacts/decompile/main-d16-shop-cart-final/candidate/manifest.json) ·
+  [原始帧重入](../../../artifacts/decompile/main-d16-shop-cart-publish-trace/trace.log)
+- 8 worker 参数的四条定向对照中，目标源码 9,022 → 11,349 字节，另三条
+  既有记录的 15 份制品逐字节一致。目标源码用字节相同的 `.mjs` 副本通过
+  Node 语法检查及 SDK O0/O2 回编。Node 使用模拟依赖和独立模型检查
+  1,225 组代表路径。SDK O0/O2 编译的两个独立循环处理器另通过 18 组
+  路径对照，真实越过模块词法链的变体仍显示明确缺口。10 项定向 CTest
+  通过 9 项，`lexical_close_reentry_test` 的 `sync-API12-O0` 断言在
+  `cf88ee6c3` 基线同样失败。
+  [制品对照](../../../artifacts/decompile/main-d16-shop-cart-final/parity.json) ·
+  [真实方法行为](../../../artifacts/decompile/main-d16-shop-cart-final/behavior.log) ·
+  [定向测试](../../../artifacts/decompile/main-d16-shop-cart-tests/ctest.log) ·
+  [基线失败](../../../artifacts/decompile/main-d16-shop-cart-baseline-ctest-env/lexical_close_reentry.log) ·
+  [通用性审计](shape-restrictions-audit.md#多个关闭处理器的词法绑定2026-12-06)
+
 ## 仓内动态 ABC `d16ea822` · 枚举键在循环体内的比较（2026-12-06）
 
 - `3024526/Util.mjs` 从拒绝转完整，发布 1,299 字节。方法

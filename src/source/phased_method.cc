@@ -362,10 +362,10 @@ void RetainCloseSummary(PhaseBudget& quota,const CloseCompletionSummary& summary
   }
 }
 
-std::vector<FrameCloseArrival> CloseArrivals(const abc::MethodBody& body,
+std::optional<CloseFrameArrivals> CloseArrivals(const abc::MethodBody& body,
     const PhasedModuleBinding& binding, abc::EntityOffset method, SourceContract contract,
     const analysis::FramedValueInput& framed, const analysis::FramedValueProgram& values,
-    analysis::ExceptionNodeId join, bool& terminal_scope_exit, PhaseBudget& owner) {
+    analysis::ExceptionNodeId join, PhaseBudget& owner) {
   using namespace analysis;
   if (framed.flow.nodes[join.value].phase != ExceptionPhase::kCatch ||
       ExternalExceptionNoHole(contract) != ExternalExceptionPolicy::kNoHoleV1) return {};
@@ -396,9 +396,9 @@ std::vector<FrameCloseArrival> CloseArrivals(const abc::MethodBody& body,
   quota.Step(completion->work);
   RetainCloseSummary(quota, *completion);
   owner.Admit(result.arrivals.capacity(), sizeof(FrameCloseArrival));
+  owner.Admit(result.other_arrivals.capacity(), sizeof(FrameCloseArrival));
   owner.Step(quota.Work());
-  terminal_scope_exit = result.terminal_scope_exit;
-  return std::move(result.arrivals);
+  return result;
 }
 
 std::optional<analysis::ExceptionBindingView> RepresentativeBindings(
@@ -444,7 +444,23 @@ std::optional<analysis::ExceptionBindingView> BindCloseArrivals(
     quota.Step();
     alternatives.push_back({arrival.source, arrival.successor, ExceptionArcKind::kException});
   }
-  return RepresentativeBindings(framed, alternatives, quota, refusal);
+  auto result = RepresentativeBindings(framed, alternatives, quota, refusal);
+  quota.Release(alternatives.capacity() * sizeof(EnvironmentFrameEdge));
+  return result;
+}
+
+std::vector<FrameCloseArrival> MergeCloseArrivals(std::span<const FrameCloseArrival> first,
+    std::span<const FrameCloseArrival> other, PhaseBudget& quota) {
+  std::vector<FrameCloseArrival> combined;
+  const auto count = first.size() + other.size();
+  quota.Admit(count, sizeof(FrameCloseArrival));
+  combined.reserve(count);
+  quota.Admit(combined.capacity() - count, sizeof(FrameCloseArrival));
+  quota.Step(count);
+  std::ranges::merge(first, other, std::back_inserter(combined), [](const auto& left, const auto& right) {
+    return std::pair{left.source, left.successor} < std::pair{right.source, right.successor};
+  });
+  return combined;
 }
 
 std::optional<analysis::ExceptionBindingView> SelectFrameReads(const analysis::FramedValueInput& framed,
@@ -1036,11 +1052,16 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                       allowance.bytes -= values->AllocatedBytes();
                       PhaseBudget close(allowance);
                       bool terminal_scope_exit = false;
+                      std::vector<FrameCloseArrival> other_close_arrivals;
                       try {
-                        failure.frame_close_arrivals = CloseArrivals(body, *binding, context.Target(),
-                            context.Identity().contract, framed, *projected, join->phase,
-                            terminal_scope_exit, close);
+                        auto arrivals = CloseArrivals(body, *binding, context.Target(),
+                            context.Identity().contract, framed, *projected, join->phase, close);
                         physical.Admit(close.Bytes()); physical.Step(close.Work());
+                        if (arrivals) {
+                          failure.frame_close_arrivals = std::move(arrivals->arrivals);
+                          other_close_arrivals = std::move(arrivals->other_arrivals);
+                          terminal_scope_exit = arrivals->terminal_scope_exit;
+                        }
                       } catch (Error error) {
                         if (error != Error::kResourceLimit && error != Error::kWorkLimit) throw;
                       }
@@ -1059,6 +1080,21 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                                   failure.frame_binding_refusal, partial_closure ? &failure.capture_gap : nullptr)
                               : BindCloseArrivals(framed, failure.frame_close_arrivals, bindings,
                                                   failure.frame_binding_refusal);
+                          if (!candidate && failure.frame_binding_refusal &&
+                              !failure.frame_close_arrivals.empty() && !other_close_arrivals.empty()) {
+                            // The other handlers borrow the same checked close outcomes. Keep the
+                            // union only if the representative analysis verifies the whole method.
+                            auto combined = MergeCloseArrivals(failure.frame_close_arrivals,
+                                other_close_arrivals, bindings);
+                            std::optional<FrameBindingRefusal> combined_refusal;
+                            candidate = BindCloseArrivals(framed, combined, bindings, combined_refusal);
+                            if (candidate) {
+                              physical.Release(failure.frame_close_arrivals.capacity() * sizeof(FrameCloseArrival));
+                              failure.frame_close_arrivals = std::move(combined);
+                              failure.frame_binding_refusal.reset();
+                              terminal_scope_exit = false;
+                            } else bindings.Release(combined.capacity() * sizeof(FrameCloseArrival));
+                          }
                           // A closure may retain the same verified ordinary
                           // binding view as a class member when the physical
                           // alternatives are traced to iterator close. Keep
@@ -1092,6 +1128,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                           if (error != Error::kResourceLimit && error != Error::kWorkLimit) throw;
                         }
                       }
+                      physical.Release(other_close_arrivals.capacity() * sizeof(FrameCloseArrival));
                     }
                   }
                   if (!std::holds_alternative<EnvironmentFlow>(environment_result))
