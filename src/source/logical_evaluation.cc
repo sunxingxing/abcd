@@ -2632,14 +2632,14 @@ void BuildLinearLiteralReferences(const ValueProgram& graph, EvaluationPlan& pla
 struct ReferencePrefixIndex {
   std::vector<std::size_t> starts, members;
   std::vector<std::optional<std::size_t>> branches;
+  // The nearest Reference interval, including its contained prefixes.
   std::vector<std::optional<OpId>> routed;
   ReferencePrefixIndex(const ValueProgram& graph, std::span<const SelectionRegion> regions,
       const ReferenceRouteIndex& references, TreeCheckBudget& budget) {
     bool needed=false;
     for(const auto& region:regions) {budget.Step(); if(region.prefix_parent) needed=true;}
     if(!needed)return;
-    std::vector<std::optional<OpId>> calls;
-    budget.Array(branches, graph.ops.size()); budget.Array(calls, regions.size());
+    budget.Array(branches, graph.ops.size());
     budget.Array(routed, regions.size());
     budget.Array(starts, graph.ops.size()+1);
     for (std::uint32_t i = 0; i < graph.ops.size(); ++i) {
@@ -2653,15 +2653,24 @@ struct ReferencePrefixIndex {
     for(auto it=order.rbegin();it!=order.rend();++it) {
       budget.Step(); const auto i=*it; const auto& region=regions[i];
       const auto parent=region.prefix_parent?region.prefix_parent:region.parent;
-      if(parent) {Require(branches[parent->value].has_value()); calls[i]=calls[*branches[parent->value]];}
-      else calls[i]=routed[i];
-      if(region.prefix_parent && calls[i]) ++starts[calls[i]->value+1];
+      if (!parent) continue;
+      Require(branches[parent->value].has_value());
+      const auto enclosing = routed[*branches[parent->value]];
+      // The enclosing call observes this prefix. If a nested call owns the
+      // prefix's interval, its own operands use that nearer Reference.
+      if (!routed[i]) routed[i] = enclosing;
+      if (region.prefix_parent && enclosing) ++starts[enclosing->value+1];
     }
     for(std::size_t i=1;i<starts.size();++i) {budget.Step(); starts[i]+=starts[i-1];}
     budget.Array(members,starts.back());
     std::vector<std::size_t> next; budget.Array(next,starts.size());
     budget.Step(starts.size()); std::copy(starts.begin(),starts.end(),next.begin());
-    for(const auto i:order) {budget.Step(); if(regions[i].prefix_parent && calls[i]) members[next[calls[i]->value]++]=i;}
+    for (const auto i : order) {
+      budget.Step();
+      const auto parent = regions[i].prefix_parent;
+      if (!parent) continue;
+      if (const auto enclosing = routed[*branches[parent->value]]) members[next[enclosing->value]++] = i;
+    }
   }
   std::span<const std::size_t> For(OpId call) const {
     if(starts.empty())return {};
