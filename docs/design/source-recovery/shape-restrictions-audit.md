@@ -1,5 +1,32 @@
 # 按用户要求进行的恢复条件审计
 
+## 分相调用实参的求值区间（2026-12-05）
+
+1. 共享原因。分相谓词索引从用途关系发现候选归属。旧版沿成员调用的
+   求值区间遍历时，一个更晚的候选测试在发现阶段认领了前面调用的首个
+   实参。该候选最终未发布，独立复验遍历同一区间时认领了这个实参，
+   与已发布的归属清单不一致。O0 夹具复现同一处清单比较失败。
+   [实包追踪](../../../artifacts/decompile/main-mission-chained-index/trace.log) ·
+   [夹具追踪](../../../artifacts/decompile/main-mission-final/baseline-fixture-trace.log)
+2. 相近情况。分相路线验证了直接等待调用结果以及先保存结果再遇到
+   `await` 的写法。O2 对应写法与旧版输出逐字节一致。若把后续测试
+   改成带复用读的 `(test || log.ok()) && log.use(test)`，O0 近邻仍在
+   求值计划复验拒绝，需另查其归属冲突。
+   [近邻追踪](../../../artifacts/decompile/main-mission-final/other-fixture-trace.log) ·
+   [输出对照](../../../artifacts/decompile/main-mission-final/verification.json)
+3. 复用范围。候选子测试的控制点必须支配当前实参求值区间的终点，才
+   能代管区间内的谓词前缀。当前区间仍核对精确的实参用途、顺序和异常
+   分派。夹具从首个实参替换成员属性，验证调用仍使用原先读取的成员，
+   并核对原接收者、可选链短路、挂起前后效果和原异常对象。已有嵌套
+   调用和祖先调用的前缀用例继续通过。
+   [行为测试](../../../tests/integration/phased_argument_prefix.mjs) ·
+   [定向结果](../../../artifacts/decompile/main-mission-final/ctest.log)
+4. 统一机制。发现和独立复验都经 `OperandSelections::Prefix` 使用
+   同一条控制可达条件，借用谓词效果顺序已经持有的支配树。每次匹配
+   只需常数时间的支配查询。原区间遍历、异常检查和最终归属清单仍由
+   原入口复验。
+   [实现](../../../src/source/phase_selection_operands.cc)
+
 ## 派生构造器的隐式接收者返回（2026-12-05）
 
 1. 共享原因。锁定前端的 `CheckIfSuperCorrectCallBeforeReturn` 为裸返回

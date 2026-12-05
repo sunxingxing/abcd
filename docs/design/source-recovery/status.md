@@ -17,6 +17,19 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `b16709c4` · 分相调用实参的求值区间（2026-12-05）
+
+- `1072864/MissionModuleRestore.mjs` 完整输出 15,823 字节，通过 Node
+  语法检查。方法 `1073113` 的 PC 318、343、366、372 都映射到第 107 行，
+  分别保留早期实参、可选链、外层调用和 `await` 的各自范围。
+  [验证](../../../artifacts/decompile/main-mission-final/verification.json)
+- 复用效果顺序已持有的支配树，约束候选子选择可以代管的求值事件。旧版
+  O0 夹具复现求值计划与复验的实参归属分歧。三项定向测试通过，其中
+  O0/O2 夹具做了 324 组行为对照。用 `--workers 8` 导出两条真实记录，
+  `BackupReportInfo.ets` 的五份制品逐字节一致。
+  [定向测试](../../../artifacts/decompile/main-mission-final/ctest.log) ·
+  [通用性审计](shape-restrictions-audit.md#分相调用实参的求值区间2026-12-05)
+
 ## 仓内动态 ABC `b16709c4` · 派生构造器的隐式接收者返回（2026-12-05）
 
 - `1035649/BackupReportInfo.ets` 完整输出 117,232 字节，通过 SDK 的 TS
