@@ -1231,12 +1231,18 @@ void PlanContinuations(const FunctionTree& tree,const std::vector<Meaning>& expr
     const std::vector<PostfixPath>& paths,bool guarded,NullishSyntax& plan,TreeCheckBudget& budget,
     std::optional<PrivateReads>& reads) {
   if(!guarded)return;
-  bool loop=false;
+  bool transfers=false;
   for(const auto& statement:tree.statements) {
-    budget.Step();loop |= std::holds_alternative<LoopStmt>(statement.statement) ||
-      std::holds_alternative<ForInStmt>(statement.statement) || std::holds_alternative<ForOfStmt>(statement.statement);
+    budget.Step();
+    if (std::holds_alternative<LoopStmt>(statement.statement) ||
+        std::holds_alternative<ForInStmt>(statement.statement) ||
+        std::holds_alternative<ForOfStmt>(statement.statement) ||
+        std::holds_alternative<SwitchCaseStmt>(statement.statement)) {
+      transfers = true;
+      break;
+    }
   }
-  if(!loop)return;
+  if(!transfers)return;
   const auto program=BuildStatementProgram(tree,budget);const auto count=program.nodes.size();
   std::vector<StatementMeaning> discarded,assigned;
   std::vector<std::uint32_t> first,last;

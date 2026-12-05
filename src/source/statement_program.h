@@ -14,13 +14,13 @@ struct StatementTransfer {
 struct StatementStop {};
 using StatementSuccessor = std::variant<StatementStop,StatementProgramId,StatementTransfer>;
 enum class StatementProgramKind : std::uint8_t { kBarrier,kTransparent,kExpression,kDecision,kTransfer };
-enum class StatementProgramMode : std::uint8_t { kLoopTransfers, kForwardLabels };
+enum class StatementProgramMode : std::uint8_t { kStructuredTransfers, kForwardLabels };
 struct StatementProgramNode {
   StatementProgramKind kind=StatementProgramKind::kBarrier;
   std::optional<StmtId> statement;
   std::array<StatementSuccessor,2> successors;
 };
-// Acyclic source execution programs stop at actual loop transfers. Lexical
+// Acyclic source execution programs stop at break and continue transfers. Lexical
 // scope boundaries and unrepresented handlers remain barriers. Synthetic
 // graph nodes carry no source operation or invented phi identity.
 struct StatementProgram {
@@ -33,6 +33,6 @@ struct StatementProgram {
   std::vector<ScopeId> bound_scopes;
 };
 [[nodiscard]] StatementProgram BuildStatementProgram(const FunctionTree&, TreeCheckBudget&,
-    StatementProgramMode = StatementProgramMode::kLoopTransfers);
+    StatementProgramMode = StatementProgramMode::kStructuredTransfers);
 }
 #endif

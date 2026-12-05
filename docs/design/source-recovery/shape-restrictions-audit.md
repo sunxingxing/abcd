@@ -1,5 +1,26 @@
 # 按用户要求进行的恢复条件审计
 
+## Switch 分支内的可选成员调用（2026-12-06）
+
+1. **是否共因。** 真实方法和 SDK O0/O2 样本的空值与调用路径均有共同的
+   switch 退出。旧续接计划只把循环体作为语句入口，导致原始 guarded
+   call 直接到达打印拒绝。已有循环路径使用同一退出证明。
+   [原始语句跟踪](../../../artifacts/decompile/main-app-control-task-guarded-tree/trace.log) ·
+   [O0/O2 对照](../../../artifacts/decompile/main-app-control-task-switch-parity-final/parity.json)
+2. **还会在哪里发生。** 嵌套判断、拆分块和重排语句编号也可形成独立的空值
+   路径。每个 switch 分支独立进入，分支之间的落入及不同退出属于反例。
+   [树测试](../../../tests/unit/source/optional_continuation_test.cc)
+3. **什么可以复用。** 守卫必须支配被覆盖的语句，空、未定义和其余路径的
+   退出种类与目标须相同。复用原始取值和调用位置，测试验证接收者、实参
+   求值、异常、非当前分支和源位置顺序。
+   [行为测试](../../../tests/integration/loop_optional_calls.mjs) ·
+   [测试记录](../../../artifacts/decompile/main-app-control-task-switch-tests/ctest.log)
+4. **是否统一。** 循环体和 switch 分支使用同一个语句续接分析。分支以原
+   词法体为独立入口，停止于分支边界；同一语句程序保留原始 break 目标。
+   现有标签前向分析保留它的独立边界，循环对照制品保持逐字节一致。
+   [语句程序](../../../src/source/statement_program.cc) ·
+   [续接证明](../../../src/source/nullish_syntax.cc)
+
 ## 分相字面量中的已验证子项（2026-12-06）
 
 1. **是否共因。** 多层对象、数组和两个独立可选字段组成实参。旧索引只登记

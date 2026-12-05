@@ -17,6 +17,24 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d0de4fe4` · Switch 分支内的可选成员调用（2026-12-06）
+
+- `9490636/AppCtrlTaskUtils.ets` 已完整导出，源码 4,922 字节，通过 DevEco
+  es2abc 语法解析。方法 `9491000` 的两条空值路径和调用路径均退出同一
+  switch。打印复用语句续接证明，保留一次属性读取、原接收者和原 break。
+  [原拒绝](../../../artifacts/decompile/main-app-control-task-first/record/manifest.json) ·
+  [完整清单](../../../artifacts/decompile/main-app-control-task-switch-candidate/record/manifest.json)
+- SDK O0/O2 均复现旧版拒绝并在新版本完整输出。两项定向 CTest 通过，
+  覆盖 3,080 组 switch 行为对照、位置映射和落入下一分支及不同退出反例。
+  原已完整的 O0/O2 循环对照共 24 份产物逐字节一致。
+  [语句验证](../../../artifacts/decompile/main-app-control-task-switch-tests/ctest.log) ·
+  [制品对照](../../../artifacts/decompile/main-app-control-task-switch-parity-final/parity.json) ·
+  [通用性审计](shape-restrictions-audit.md#switch-分支内的可选成员调用2026-12-06)
+- 下一条 `10704821/IndexRefreshTasks.mjs` 的方法 `10705041` 拒绝于分相
+  异常副本发射。已定位到共享保存点的 await 结果可用性检查。
+  [拒绝清单](../../../artifacts/decompile/main-index-refresh-tasks-first/record/manifest.json) ·
+  [失败跟踪](../../../artifacts/decompile/main-index-refresh-catch-trace/trace.log)
+
 ## 仓内动态 ABC `d0de4fe4` · 分相字面量的已验证子项（2026-12-06）
 
 - `9427230/KitModelMain.ets` 已完整导出 278 个方法，源码 117,411 字节，
@@ -34,8 +52,8 @@
   [制品对照](../../../artifacts/decompile/main-kit-model-nested-child-tests/parity.json) ·
   [通用性审计](shape-restrictions-audit.md#分相字面量中的已验证子项2026-12-06)
 - 下一条 `9439158/AppOperationHandler.ets` 原已完整，六份制品逐字节一致，
-  通过 DevEco es2abc 解析。`9490636/AppCtrlTaskUtils.ets` 仍在方法
-  `9491000` 的打印阶段拒绝。
+  通过 DevEco es2abc 解析。随后处理的 `9490636/AppCtrlTaskUtils.ets`
+  见上面的 switch 续接条目。
   [下一条完整清单](../../../artifacts/decompile/main-app-operation-first/record/manifest.json) ·
   [打印拒绝清单](../../../artifacts/decompile/main-app-control-task-first/record/manifest.json)
 

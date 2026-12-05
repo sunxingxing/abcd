@@ -12,6 +12,7 @@ namespace {
 void Check(bool value,const std::source_location at=std::source_location::current()){if(!value){std::cerr<<at.line()<<": check failed\n";std::abort();}}
 enum class Adverse { kNone,kDifferentExit,kExtraEffect,kLaterRead,kSharedEntry };
 enum class CopyTail { kNone, kEquivalent, kSharedNullRoutes, kDifferentValue, kEscapingRead };
+enum class TransferScope { kLoop, kSwitch, kSwitchFallthrough };
 struct Syntax {
   FunctionTree tree{};StmtId loop,root;ExprId call;
   ExprId E(TreeExpression e){const ExprId id{static_cast<std::uint32_t>(tree.expressions.size())};tree.expressions.push_back({std::move(e),{0}});return id;}
@@ -23,13 +24,18 @@ struct Syntax {
   }
   ExprId Invoke(unsigned symbol){return E(CallExpr{E(SymbolExpr{{symbol}}),{0,0},CallReference::kValue});}
   Syntax(unsigned count,bool nested,bool split,bool reverse,Adverse adverse=Adverse::kNone,
-      CopyTail copies=CopyTail::kNone, unsigned copy_count=0){
+      CopyTail copies=CopyTail::kNone, unsigned copy_count=0, TransferScope flow=TransferScope::kLoop){
     tree.owner={0};tree.callable=CallableKind::kFunction;tree.strictness=Strictness::kStrict;
     tree.parameter_scope={0};tree.body_scope={1};tree.scopes={{ScopeKind::kParameters,{}},{ScopeKind::kFunctionBody,ScopeId{0}}};
     tree.origins={OriginalSite{{0},{0}}};tree.names={u"object",u"argument",u"tick",u"callee",u"m"};
     for(unsigned i=0;i<3;++i){tree.symbols.push_back({{0},{i},BindingKind::kParameter,DeclarationKind::kParameter,NameEvidence::kSynthesized,{}});tree.parameters.push_back({{i},{},false});}
     tree.symbols.push_back({{1},{3},BindingKind::kLocal,DeclarationKind::kLet,NameEvidence::kSynthesized,{}});
     tree.body=S(BlockStmt{{1},0,0});loop=S(LoopStmt{{}});const auto declaration=S(DeclarationStmt{{3},{}});
+    const bool selection = flow != TransferScope::kLoop;
+    if (selection) tree.labels.push_back(loop);
+    const auto transfer = [&]() {
+      return selection ? S(BreakStmt{loop,LabelId{0}}) : S(ContinueStmt{loop,{}});
+    };
     std::vector<StmtId> declarations{declaration};
     std::optional<SymbolId> state, escaping;
     const auto binding = [&](std::u16string_view prefix, BindingKind kind) {
@@ -61,7 +67,7 @@ struct Syntax {
     if(adverse==Adverse::kExtraEffect)suffix.push_back(S(ExpressionStmt{Invoke(2)}));
     if(adverse==Adverse::kLaterRead)suffix.push_back(S(ExpressionStmt{E(SymbolExpr{{3}})}));
     append_tail(suffix, 2);
-    suffix.push_back(S(ContinueStmt{loop,{}}));
+    if (flow != TransferScope::kSwitchFallthrough) suffix.push_back(transfer());
     std::vector<std::pair<ExprId,StmtId>> tests;
     for(unsigned i=0;i<count;++i)for(const bool nil:{true,false}) {
       if (copies==CopyTail::kSharedNullRoutes && !nil) continue;
@@ -73,10 +79,12 @@ struct Syntax {
             E(SymbolExpr{{3}}),E(TreeLiteral{UndefinedLiteral{}})});
         condition=E(LogicalExpr{TreeLogical::kOr,condition,undefined});
       }
-      const auto transfer=adverse==Adverse::kDifferentExit && i==0 && nil ? S(BreakStmt{loop,{}}) : S(ContinueStmt{loop,{}});
+      const bool different_exit = adverse==Adverse::kDifferentExit && i==0 && nil;
+      const auto exit = !different_exit ? transfer()
+          : selection ? S(ReturnStmt{}) : S(BreakStmt{loop,{}});
       std::vector<StmtId> arm;
       append_tail(arm, nil ? 0 : 1);
-      arm.push_back(transfer);
+      arm.push_back(exit);
       tests.emplace_back(condition,B(arm));
     }
     std::vector<StmtId> body;
@@ -89,8 +97,16 @@ struct Syntax {
       if(adverse==Adverse::kSharedEntry)body[0]=S(IfStmt{Invoke(2),B({body[0]}),{}});
       if(split)body.push_back(B(suffix));else body.insert(body.end(),suffix.begin(),suffix.end());
     }
-    const auto header=S(IfStmt{E(UnaryExpr{TreeUnary::kNot,Invoke(2)}),B({S(BreakStmt{loop,{}})}),{}});
-    body.insert(body.begin(),header);std::get<LoopStmt>(tree.statements[loop.value].statement).body=B(body);
+    if (selection) {
+      const auto matches = E(BinaryExpr{analysis::BinaryOperator::kStrictEqual,
+          E(SymbolExpr{{2}}),E(TreeLiteral{BooleanLiteral{true}})});
+      const auto first = S(SwitchCaseStmt{matches,B(body)});
+      const auto fallback = S(SwitchCaseStmt{{},B({S(ReturnStmt{E(TreeLiteral{IntegerLiteral{19}})})})});
+      tree.statements[loop.value].statement = SwitchStmt{B({first,fallback}),LabelId{0}};
+    } else {
+      const auto header=S(IfStmt{E(UnaryExpr{TreeUnary::kNot,Invoke(2)}),B({S(BreakStmt{loop,{}})}),{}});
+      body.insert(body.begin(),header);std::get<LoopStmt>(tree.statements[loop.value].statement).body=B(body);
+    }
     declarations.push_back(loop);
     if (state) declarations.push_back(S(ReturnStmt{E(SymbolExpr{escaping.value_or(*state)})}));
     auto& function=std::get<BlockStmt>(tree.statements[tree.body.value].statement);
@@ -101,14 +117,19 @@ struct Syntax {
       if(const auto* block=std::get_if<BlockStmt>(&node)){tree.scopes[block->scope.value].parent=scope;for(unsigned j=0;j<block->child_count;++j)pending.emplace_back(tree.children[block->first_child+j],block->scope);}
       else if(const auto* branch=std::get_if<IfStmt>(&node)){pending.emplace_back(branch->consequent,scope);if(branch->alternate)pending.emplace_back(*branch->alternate,scope);}
       else if(const auto* iteration=std::get_if<LoopStmt>(&node))pending.emplace_back(iteration->body,scope);
+      else if(const auto* selection=std::get_if<SwitchStmt>(&node))pending.emplace_back(selection->body,scope);
+      else if(const auto* clause=std::get_if<SwitchCaseStmt>(&node))pending.emplace_back(clause->body,scope);
     }
     if(reverse){const auto map=[&](StmtId id){return StmtId{static_cast<std::uint32_t>(tree.statements.size()-1-id.value)};};
       std::reverse(tree.statements.begin(),tree.statements.end());for(auto& record:tree.statements){
         if(auto* branch=std::get_if<IfStmt>(&record.statement)){branch->consequent=map(branch->consequent);if(branch->alternate)branch->alternate=map(*branch->alternate);}
         if(auto* iteration=std::get_if<LoopStmt>(&record.statement))iteration->body=map(iteration->body);
+        if(auto* selection=std::get_if<SwitchStmt>(&record.statement))selection->body=map(selection->body);
+        if(auto* clause=std::get_if<SwitchCaseStmt>(&record.statement))clause->body=map(clause->body);
         if(auto* transfer=std::get_if<ContinueStmt>(&record.statement))transfer->target=map(transfer->target);
         if(auto* transfer=std::get_if<BreakStmt>(&record.statement))transfer->target=map(transfer->target);
       }
+      for(auto& label:tree.labels)label=map(label);
       for(auto& child:tree.children)child=map(child);tree.body=map(tree.body);loop=map(loop);root=map(root);
     }
   }
@@ -176,6 +197,32 @@ int main(int argc,char**) {
     std::ostringstream text;const auto printed=PrintFunctionTree(syntax.tree,text);Check(std::holds_alternative<PrintedFunction>(printed));
     const auto range=std::get<PrintedFunction>(printed).statements[transfer.value];
     Check(text.str().substr(range.begin,range.end-range.begin)=="break;");
+  }
+  // Case dispatch and fallthrough are separate from the guarded body's break.
+  for (const bool nested : {false,true}) for (const bool split : {false,true}) {
+    Syntax syntax(1,nested,split,split,Adverse::kNone,CopyTail::kNone,0,TransferScope::kSwitch);
+    Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(syntax.tree)));
+    const auto plan=std::get<NullishSyntax>(PlanNullishSyntax(syntax.tree));
+    Check(plan.statement_forms[syntax.root.value]==NullishStatementForm::kProgram);
+    const auto transfer=*plan.statement_transfers[syntax.root.value];
+    Check(std::get<BreakStmt>(syntax.tree.statements[transfer.value].statement).target==syntax.loop);
+    std::ostringstream text;
+    const auto printed=PrintFunctionTree(syntax.tree,text);
+    Check(std::holds_alternative<PrintedFunction>(printed));
+    const auto& positions=std::get<PrintedFunction>(printed);
+    const auto range=positions.statements[transfer.value];
+    const auto call=positions.expressions[syntax.call.value];
+    Check(call.begin<call.end && call.end<range.begin);
+    Check(text.str().substr(range.begin,range.end-range.begin)=="break;");
+    if(argc>1)std::cout<<nlohmann::json{{"switchCase",true},{"source",text.str()}}<<'\n';
+  }
+  for (const auto& [flow,adverse] : {
+           std::pair{TransferScope::kSwitchFallthrough,Adverse::kNone},
+           std::pair{TransferScope::kSwitch,Adverse::kDifferentExit}}) {
+    Syntax syntax(1,false,true,true,adverse,CopyTail::kNone,0,flow);
+    Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(syntax.tree)));
+    const auto plan=std::get<NullishSyntax>(PlanNullishSyntax(syntax.tree));
+    Check(plan.statement_forms[syntax.root.value]!=NullishStatementForm::kProgram);
   }
   // A projection inside a binding scope cannot consume an outside sibling.
   {
