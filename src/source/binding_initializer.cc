@@ -338,6 +338,7 @@ class Initializers {
       VerifyObjectRestSurface(tree_,*original_,budget_);
       auto retained=BuildProjectedFlow(plan_,declaration_sites_);
       PublishScopeUses(retained.flow);
+      plan_.repeated_pattern_saves=std::move(retained.flow.repeated_pattern_saves);
       plan_.normal_stores=std::move(retained.expressions.normal_stores);
       plan_.evaluations=std::move(retained.expressions.evaluations);
       for(std::size_t i=0;i<loops_.initializer_roots.size();++i){budget_.Step();plan_.entry_counts[i+1]=plan_.entry_counts[i]+!plan_.omitted[loops_.initializer_roots[i].statement.value];}
@@ -377,6 +378,7 @@ class Initializers {
         if (placement) plan_.frame_markers = std::move(placement->statements);
       }
     }
+    plan_.repeated_pattern_saves=std::move(CurrentFacts().projection->flow.repeated_pattern_saves);
     return Finish();
   }
  private:

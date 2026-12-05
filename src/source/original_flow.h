@@ -502,6 +502,7 @@ struct OriginalFlow {
   std::vector<OriginalInputRange> input_ranges;
   OriginalDefinitions<ExprId> definitions;
   std::vector<OriginalStageCoverage> exception_stages;
+  bool has_array_patterns = false;
   std::vector<OriginalCloseStageCoverage> close_exception_stages;
   std::vector<OriginalForwardedStageCoverage> forwarded_exception_stages;
   OriginalEnumerationSteps enumeration_steps;

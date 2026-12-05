@@ -56,6 +56,8 @@ struct BindingInitializers {
   // Issued once after the final projection commits. The printer must still
   // witness a real emitted statement boundary and catch read for each site.
   std::vector<StmtId> frame_markers;
+  // Final flow proof for repeated exception saves inside native array patterns.
+  std::vector<ExprId> repeated_pattern_saves;
   RecoveryCost cost;
   std::vector<std::optional<BindingInitializer>> statements;
   std::vector<std::uint8_t> omitted;

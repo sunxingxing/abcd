@@ -694,6 +694,7 @@ class OperandCheck {
           original_.operations[i].intrinsic_expression=expression;
         } else if constexpr (std::is_same_v<T, analysis::ValueArrayPattern>) {
           const auto& pattern=Node<ArrayPatternExpr>(expression);
+          original_.has_array_patterns = true;
           if(original_.iterations && original_.iterations->view.completion_ports) {
             // The pattern owner certifies one native acquire/step/close action.
             // Retain its own exception port inside the enclosing iterator;

@@ -233,8 +233,14 @@ in one block, `r = Acquire(e)`, then each `t_k = Step(r)` / `Step(r)`, then
 retained binding consumes its exact RHS through the committed binding plan.
 Other projections that move or replace pattern operations, including loop
 header moves, still prevent the surface from being used.
-Since nothing else executes between those statements and the targets are local
-bindings, the run is exactly `[t_0, …, t_n] = e` under the approved premise.
+The surface may cross a private exception save whose removal was committed by
+binding recovery, provided it carries no forwarded evaluation or frame marker.
+A retained save may disappear only when the shared exception proof finds an
+earlier dominating write of the same runtime value to that slot, and the
+current read and write complete normally without user effects. The saved value
+before acquisition remains available to its handler throughout the run. With
+no remaining intervening effect, the run is `[t_0, …, t_n] = e` under the
+approved premise.
 Each discarded step gets a private name through the existing family naming
 plan. ECMAScript elision skips `IteratorValue`, so printing a comma would lose
 the Ark getter and its exceptional completion. The targets print as one

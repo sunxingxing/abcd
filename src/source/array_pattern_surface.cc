@@ -3,6 +3,7 @@
 #include <array>
 #include <bit>
 
+#include "exception_stage_recovery.h"
 #include "tree_checks.h"
 
 namespace abcd::source {
@@ -33,7 +34,7 @@ bool ReadsRecord(const FunctionTree& tree, ExprId operand, SymbolId record) {
 
 ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
     const BindingInitializers& bindings, const LoopSyntax& loops,
-    const ReadableStatements& readable, TreeCheckBudget& budget) {
+    const ReadableStatements& readable, TreeCheckBudget& budget, const OriginalFlow* original) {
   ArrayPatternSurfaces out;
   bool present = false;
   for (const auto& node : tree.expressions) {
@@ -80,6 +81,27 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
     if (transferred && (At(bindings.replacements, transferred->value) ||
         At(bindings.transports, transferred->value))) return {};
     return transferred.value_or(value);
+  };
+  const auto repeated_save = [&](StmtId id) {
+    if (!original || At(bindings.statements, id.value) ||
+        At(loops.initializer_owners, id.value) || At(bindings.statement_values, id.value) ||
+        At(bindings.forwarded_values, id.value) || At(bindings.undefined_stores, id.value) ||
+        At(bindings.declaration_values, id.value) || At(bindings.declaration_completions, id.value)) return false;
+    const auto* statement = std::get_if<ExpressionStmt>(&tree.statements[id.value].statement);
+    if (!statement) return false;
+    budget.Step(std::bit_width(bindings.frame_markers.size()));
+    if (std::ranges::binary_search(bindings.frame_markers, id)) return false;
+    if (At(bindings.omitted, id.value)) {
+      // Dead-definition recovery can already remove the save and its input.
+      const auto* definition = original->definitions.Find(statement->expression);
+      return definition && IsPatternExceptionSave(tree, *original, *definition);
+    }
+    if (bindings.repeated_pattern_saves.empty() || At(bindings.replacements, statement->expression.value) ||
+        !At(bindings.normal_stores, statement->expression.value)) return false;
+    const auto* save = std::get_if<AssignmentExpr>(&tree.expressions[statement->expression.value].expression);
+    if (!save || At(bindings.evaluations, save->value.value) != ExpressionEvaluation::kInert) return false;
+    budget.Step(std::bit_width(bindings.repeated_pattern_saves.size()));
+    return std::ranges::binary_search(bindings.repeated_pattern_saves, statement->expression);
   };
   // A retained binding at its original statement, with either its original
   // RHS or the exact Step replacement certified by the binding plan.
@@ -143,6 +165,15 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
       if (!head || !head->target) continue;
       const auto* acquisition = Pattern(tree, head->value, PatternAction::kAcquire);
       if (!acquisition) continue;
+      bool skipped_saves = false;
+      const auto next_member = [&](std::uint32_t index) {
+        while (index < block->child_count && repeated_save(tree.children[block->first_child + index])) {
+          budget.Step();
+          skipped_saves = true;
+          ++index;
+        }
+        return index;
+      };
       const auto record = *head->target;
       const auto first = static_cast<std::uint32_t>(out.targets.size());
       std::optional<StmtId> close;
@@ -152,8 +183,8 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
       bool member_targets = false;
       bool private_initialization = true;
       std::uint32_t discard_count = 0;
-      std::uint32_t j = i + 1;
-      for (; j < block->child_count; ++j) {
+      std::uint32_t j = next_member(i + 1);
+      for (; j < block->child_count; j = next_member(j + 1)) {
         budget.Step();
         auto member = tree.children[block->first_child + j];
         auto current = form(member);
@@ -173,8 +204,11 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
               bound[storage.value].module_declaration) break;
           budget.Step(std::bit_width(bindings.frame_markers.size()));
           if (std::ranges::binary_search(bindings.frame_markers, member)) break;
+          const auto following = next_member(j + 1);
+          if (following == block->child_count) break;
           preparations[prepared++] = {storage, {member, current->value}};
-          member = tree.children[block->first_child + ++j];
+          j = following;
+          member = tree.children[block->first_child + j];
           current = form(member);
         }
         std::optional<StmtId> member_step;
@@ -188,9 +222,12 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
           const auto* step = assignment ? Pattern(tree, assignment->value, PatternAction::kStep) : nullptr;
           if (step && ReadsRecord(tree, step->operand, record)) {
             budget.Step();
-            const auto destination = tree.children[block->first_child + j + 1];
-            current = form(destination, assignment->value);
-            if (current) { member = destination; ++j; }
+            const auto following = next_member(j + 1);
+            if (following < block->child_count) {
+              const auto destination = tree.children[block->first_child + following];
+              current = form(destination, assignment->value);
+              if (current) { member = destination; j = following; }
+            }
           }
         }
         if (!current && At(bindings.omitted, member.value)) {
@@ -205,11 +242,13 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
           const auto* step = Pattern(tree, current->value, PatternAction::kStep);
           const auto storage = bindings.Storage(*current->target);
           const auto use = At(bindings.scope_uses, storage.value);
-          const auto destination = tree.children[block->first_child + j + 1];
           if (step && ReadsRecord(tree, step->operand, record) && storage != bindings.Storage(record) &&
-              use.private_temporary && !use.unlocated && use.first == member && use.last == destination) {
+              use.private_temporary && !use.unlocated && use.first == member) {
             budget.Step();
-            auto next = form(destination);
+            const auto following = next_member(j + 1);
+            const auto destination = following < block->child_count ?
+                std::optional{tree.children[block->first_child + following]} : std::nullopt;
+            auto next = destination && use.last == destination ? form(*destination) : std::nullopt;
             if (next && next->member_assignment && binding_read(next->value) == storage) {
               const auto& assignment = std::get<AssignmentExpr>(tree.expressions[next->member_assignment->value].expression);
               const auto& target = std::get<MemberTarget>(assignment.target);
@@ -220,8 +259,8 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
                 member_step = member;
                 next->value = current->value;
                 current = std::move(next);
-                member = destination;
-                ++j;
+                member = *destination;
+                j = following;
               }
             }
           }
@@ -315,6 +354,11 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
         if (const auto step = out.targets[k].member_step) out.members[step->value] = FoldedArrayPatternMember{};
         if (const auto& base = out.targets[k].base) out.members[base->statement.value] = base->value;
         if (const auto& key = out.targets[k].key) out.members[key->statement.value] = key->value;
+      }
+      for (std::uint32_t at = i + 1; skipped_saves && at < j; ++at) {
+        budget.Step();
+        const auto member = tree.children[block->first_child + at];
+        if (repeated_save(member)) out.members[member.value] = FoldedArrayPatternMember{};
       }
       out.members[close->value] = FoldedArrayPatternMember{};
       i = j;

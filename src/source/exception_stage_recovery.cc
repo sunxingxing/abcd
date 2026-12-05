@@ -74,6 +74,16 @@ void VerifyResultStageCounts(const RecoveryFlow& flow, std::vector<ResultStageBo
   }
 }
 }  // namespace
+bool IsPatternExceptionSave(const FunctionTree& tree, const OriginalFlow& flow,
+                            const OriginalSourceDefinition& definition) {
+  if (tree.symbols[definition.binding.value].temporary != TemporaryReason::kExceptionSnapshot) return false;
+  const auto* saved = std::get_if<OriginalSavedDefinition>(&definition.origin);
+  const auto* entry = saved ? std::get_if<analysis::OpId>(&saved->placement) : nullptr;
+  if (!entry || entry->value >= flow.operations.size()) return false;
+  const auto expression = flow.operations[entry->value].expression;
+  const auto* pattern = expression ? std::get_if<ArrayPatternExpr>(&tree.expressions[expression->value].expression) : nullptr;
+  return pattern && pattern->action != analysis::PatternAction::kAcquire;
+}
 std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, TreeCheckBudget& budget,
     const FunctionTree* tree, const LegacyFlowProjection* projection) {
   using Error = TreeStructureError;
@@ -107,9 +117,28 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
       &flow.original->enumeration_steps : nullptr;
   const auto omitted_guards = flow.original && flow.original->iterations ?
       std::span(flow.original->iterations->view.omitted_guard_saves) : std::span<const analysis::OpId>{};
+  std::vector<ExprId> pattern_saves;
+  if (flow.original && flow.original->has_array_patterns && tree) {
+    for (const auto& definition : flow.definitions) {
+      budget.Step();
+      if (!definition.write || !definition.original ||
+          !IsPatternExceptionSave(*tree, *flow.original, *definition.original)) continue;
+      const auto& binding = flow.bindings[definition.binding.value];
+      if (binding.exposure != FlowBindingExposure::kPrivate || binding.MayBeChangedByUserCode()) continue;
+      if (pattern_saves.size() == pattern_saves.capacity()) {
+        const auto old = pattern_saves.capacity();
+        const auto next = old ? old + std::min(old, flow.definitions.size() - old) : 1;
+        budget.Admit(next, sizeof(ExprId));
+        pattern_saves.reserve(next);
+        budget.Admit(pattern_saves.capacity() - next, sizeof(ExprId));
+        budget.Release(old * sizeof(ExprId));
+      }
+      pattern_saves.push_back(*definition.write);
+    }
+  }
   if (!flow.original || (flow.original->exception_stages.empty() &&
       flow.original->close_exception_stages.empty() && flow.original->forwarded_exception_stages.empty() &&
-      !steps && !enumeration && omitted_guards.empty())) return {};
+      !steps && !enumeration && omitted_guards.empty() && pattern_saves.empty())) return {};
   // Index the shared typed route proof once; never scan exits per saved slot.
   // The joint solver still carries each excluded operation's current input
   // provenance into its handler. Absence of an action by itself proves nothing.
@@ -177,7 +206,7 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
   budget.Array(expected_states, demand);
   const auto step_demands = (steps ? steps->view.step_stages.demands.size() : 0) +
       (enumeration ? enumeration->plan.demands.size() : 0);
-  budget.Array(state_queries, demand + step_demands);
+  budget.Array(state_queries, demand + step_demands + pattern_saves.size());
   std::vector<std::optional<std::uint32_t>> iteration_failures;
   if (!flow.original->close_exception_stages.empty() || !flow.original->forwarded_exception_stages.empty() ||
       !omitted_guards.empty() ||
@@ -597,15 +626,29 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
   if (steps) stage_steps(steps->view.step_stages, steps->step_setup_assignments, steps->step_assignments, false);
   if (enumeration) stage_steps(enumeration->plan, enumeration->setup_assignments, enumeration->assignments, true);
   step_expected.resize(step_count);
-  state_queries.resize(state_count);
+  if (!pattern_saves.empty()) {
+    std::ranges::sort(pattern_saves, [&](ExprId a, ExprId b) { budget.Step(); return a < b; });
+  }
+  state_queries.resize(state_count + pattern_saves.size());
+  for (std::size_t i = 0; i < pattern_saves.size(); ++i) {
+    budget.Step();
+    const auto& definition = flow.definitions[definitions[pattern_saves[i].value]->value];
+    state_queries[state_count + i] = {definition.point, definition.binding};
+  }
   auto live_built = AnalyzeFlowLiveness(flow, budget.Remaining(), state_queries);
   if (const auto* error = std::get_if<Error>(&live_built)) throw *error;
   const auto& live = std::get<FlowLiveness>(live_built);
   budget.Admit(live.allocated_bytes, 1); budget.Step(live.work);
   budget.Release(live.allocated_bytes - live.RetainedBytes());
-  std::vector<std::uint8_t> queried; budget.Array(queried, flow.bindings.size());
-  for (const auto query : state_queries) { budget.Step(); queried[query.binding.value] = 1; }
-  for (const auto query : live.unavailable) { budget.Step(); need(!queried[query.binding.value]); }
+  enum class QueryAvailability : std::uint8_t { kOptional, kRequired, kUnavailable };
+  std::vector<QueryAvailability> queried; budget.Array(queried, flow.bindings.size());
+  for (const auto query : std::span(state_queries).first(state_count)) {
+    budget.Step(); queried[query.binding.value] = QueryAvailability::kRequired;
+  }
+  for (const auto query : live.unavailable) {
+    budget.Step(); need(queried[query.binding.value] != QueryAvailability::kRequired);
+    queried[query.binding.value] = QueryAvailability::kUnavailable;
+  }
   auto reaching_built = AnalyzeFlowDefinitions(flow, live, budget.Remaining(), state_queries);
   if (const auto* error = std::get_if<Error>(&reaching_built)) throw *error;
   const auto& reaching = std::get<FlowDefinitions>(reaching_built);
@@ -802,6 +845,29 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
       need(step_writes[fact->definition.value] == expected.slot ||
           (expected.entry_save && same_saved_value(fact->definition, *expected.entry_save, true)));
     }
+  }
+  // A native pattern cannot interrupt its iterator steps for standalone
+  // saves. Offer an elision only when a strictly earlier write dominates this
+  // save and the existing snapshot proof identifies the same runtime value.
+  // The ordinary throw-port checks above still verify the original writes.
+  std::size_t repeated = 0;
+  for (const auto expression : pattern_saves) {
+    budget.Step();
+    const auto id = *definitions[expression.value];
+    const auto& definition = flow.definitions[id.value];
+    if (queried[definition.binding.value] == QueryAvailability::kUnavailable) continue;
+    const Expected query{{definition.point, definition.binding}, id};
+    const auto range = std::equal_range(observed.begin(), observed.end(), query, less);
+    if (range.second - range.first != 1) continue;
+    const auto previous = range.first->definition;
+    const auto earlier = flow.definitions[previous.value].point;
+    if (earlier == definition.point || !order.Dominates(earlier, definition.point) ||
+        !same_saved_value(id, previous, true)) continue;
+    pattern_saves[repeated++] = expression;
+  }
+  if (repeated) {
+    pattern_saves.resize(repeated);
+    flow.repeated_pattern_saves = std::move(pattern_saves);
   }
   std::vector<FlowStageBoundary> result; budget.Array(result, query_count);
   for (std::size_t i = 0; i < query_count; ++i) {

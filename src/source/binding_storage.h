@@ -6,7 +6,7 @@ inline std::size_t BindingStorage(const BindingInitializers& plan) {
   // All owned binding-plan payloads are flat vectors (literal text is an ID).
   // Count capacity, not size; adding an owning field requires adding it here.
   const auto bytes=[]<class T>(const std::vector<T>& values){return values.capacity()*sizeof(T);};
-  return bytes(plan.scope_uses)+bytes(plan.statements)+bytes(plan.omitted)+bytes(plan.statement_values)+
+  return bytes(plan.scope_uses)+bytes(plan.repeated_pattern_saves)+bytes(plan.statements)+bytes(plan.omitted)+bytes(plan.statement_values)+
       bytes(plan.forwarded_values)+bytes(plan.loop_declarations)+bytes(plan.primitives)+
       bytes(plan.literals)+bytes(plan.read_literals)+bytes(plan.read_bindings)+bytes(plan.read_sources)+
       bytes(plan.aliases)+bytes(plan.storage)+bytes(plan.undefined_stores)+bytes(plan.declaration_values)+
