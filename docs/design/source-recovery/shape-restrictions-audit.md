@@ -1,5 +1,30 @@
 # 按用户要求进行的恢复条件审计
 
+## 展开对象中的条件字段（2026-12-05）
+
+1. **是否共因。** `1013862/1015353` 的最后一个命名字段消费汇合值，
+   O2 的一条条件边直接抵达汇合。选择发现只把计算属性、展开和已识别的
+   表达式根视为此类字段的消费者。独立编译的展开对象以同一条件拒绝，
+   随后字面量发布报告 `kLiteralStagedStorage`。
+   [真实记录追踪](../../../artifacts/decompile/main-gesture-literal-trace/record.log) ·
+   [旧版夹具](../../../artifacts/decompile/main-gesture-literal-verify/baseline-fixture.log)
+2. **还会在哪里发生。** 展开前后包含嵌套调用或多个字段时，选值仍可
+   交给同一个字段。夹具覆盖最小展开对象、嵌套成员调用、先展开、独立
+   选值和有实体分支块的回退。无展开的命名对象近邻在基线已通过。
+   分相异常布局保留其原有证明，本次未扩大范围。
+   [定向变体](../../../artifacts/decompile/main-gesture-literal-fix) ·
+   [行为夹具](../../../tests/integration/selected_native_literal_arms.mjs)
+3. **什么可以复用。** 命名自有定义须已暂存，对象的字面量证明须要求原生
+   构造，且对象在原条件位置可用。提议只认领该字段的唯一存储操作数。
+   两条原始来边、属性定义顺序及完整构造区间由原有校验独立验证。
+   行为对照逐点注入异常；颠倒展开与命名字段会改变属性覆盖和属性顺序。
+   [定向验证](../../../artifacts/decompile/main-gesture-literal-verify/candidate-fixture.log)
+4. **是否统一。** 选择发现复用 `LiteralPlan` 已排序的对象条目及已有的
+   SSA 可用性证明，原生构造仍由统一的字面量投影和区间校验发布。只在
+   存在相应的暂存字段时查询归属，无新图或索引。
+   [所有权查询](../../../src/source/logical_regions.cc) ·
+   [位置与一致性核验](../../../artifacts/decompile/main-gesture-literal-parity/verification.json)
+
 ## 数组解构中的异常快照（2026-12-05）
 
 1. **是否共因。** `174529/175288` 的数组获取、六次推进和关闭均已通过

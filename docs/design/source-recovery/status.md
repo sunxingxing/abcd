@@ -17,6 +17,21 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `cd2489b7` · 展开对象中的条件字段（2026-12-05）
+
+- `1013862/GestureHandler.mjs` 在基线 `46f532d84` 拒绝，现完整发布
+  15,183 字节并通过 Node 语法检查。方法 `1015353/createStateChangeEvent`
+  保留对象分配、嵌套调用、展开和最后一项属性的位置映射。复用已有的字面量
+  归属和条件校验，识别展开对象中直接汇合的命名字段。
+  [源码与位置核验](../../../artifacts/decompile/main-gesture-literal-parity/verification.json)
+- Release 构建通过。API 18 和 24 的 O0/O2 新增 1,080 组行为对照，覆盖展开
+  顺序、同名属性覆盖、调用接收者及抛错；既有夹具通过 2,864 组对照。旧版
+  API 18 O2 复现同一拒绝。以 `--workers 8` 核对，上一条
+  `174529/PrivacyUtil.mjs` 的源码、声明、元数据和两份位置映射逐字节一致。
+  [旧版夹具](../../../artifacts/decompile/main-gesture-literal-verify/baseline-fixture.log) ·
+  [定向验证](../../../artifacts/decompile/main-gesture-literal-verify/candidate-fixture.log) ·
+  [通用性审计](shape-restrictions-audit.md#展开对象中的条件字段2026-12-05)
+
 ## 仓内动态 ABC `cd222b78` · 数组解构中的异常快照（2026-12-05）
 
 - `174529/PrivacyUtil.mjs` 在基线 `d1602b242` 的打印阶段拒绝。修复后完整
