@@ -759,6 +759,15 @@ class OperandCheck {
                                tree_.derived_protocol->returns.begin(),
                                tree_.derived_protocol->returns.end(), current_),
                            Error::kOperand);
+            if (!tree_.derived_protocol->implicit_returns.empty() &&
+                std::ranges::binary_search(tree_.derived_protocol->implicit_returns, current_)) {
+              // A join can preserve the receiver in a private binding. The
+              // source omits this leaf, so it must own no evaluating subtree.
+              const auto& leaf = tree_.expressions[expression.value].expression;
+              const auto* receiver = std::get_if<ThisExpr>(&leaf);
+              RequireMeaning((receiver && receiver->owner == tree_.owner) ||
+                  std::holds_alternative<SymbolExpr>(leaf), Error::kOperand);
+            }
             original_.operations[i].derived_return = true;
           }
         } else if constexpr (std::is_same_v<T, analysis::ValueUnary>) {

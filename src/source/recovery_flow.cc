@@ -2616,11 +2616,18 @@ class FlowBuilder {
                 handler, FlowCompletion::kJump);
             Link(returned, result_.iteration_closes[close].entry, FlowCompletion::kJump);
           } else Abrupt(returned,terminal_,context,FlowCompletion::kReturn);
+          auto operand = context.Operand(returned);
           if (tree_.derived_protocol) {
             // [[Construct]] validates completion after the body, outside its
-            // catches. This increment admits only transparent rethrow regions.
-            RequireTree(!context.finalizer && context.thrown == terminal_,
+            // catches. A certified bare return uses its saved receiver operand
+            // as a representation of that check, outside the body catch too.
+            RequireTree(!context.finalizer && (context.thrown == terminal_ || node.implicit_receiver) &&
+                        (!node.implicit_receiver || (node.value && !context.iteration)),
                         Error::kOwnership);
+            if (node.implicit_receiver) {
+              operand.thrown = terminal_;
+              operand.throw_cleanup.reset();
+            }
             events_[returned.value].effects =
                 SourceEffects{analysis::LanguageEffect::kGuard,
                               analysis::LanguageEffect::kGuard,
@@ -2628,8 +2635,10 @@ class FlowBuilder {
             events_[returned.value].effect = ExpressionEvaluation::kRequired;
             Link(returned, terminal_, FlowCompletion::kThrow);
           }
-          if(!statement_actions_.empty())statement_actions_[at.id.value]=FlowStatementAction{OriginalStatementKind::kReturn,{returned,context.finalizer?std::nullopt:std::optional{terminal_},context.Exceptions()}};
-          Link(start,node.value?Expr(*node.value,context.Operand(returned)):returned);
+          if (!statement_actions_.empty()) statement_actions_[at.id.value] = FlowStatementAction{
+              OriginalStatementKind::kReturn, {returned,
+                  context.finalizer ? std::nullopt : std::optional{terminal_}, operand.Exceptions()}};
+          Link(start,node.value?Expr(*node.value,operand):returned);
         }
       } else if constexpr(std::is_same_v<T,ThrowStmt>) {
         semantics.completion=FlowStatementCompletion::kAbrupt;

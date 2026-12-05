@@ -1,4 +1,5 @@
 #include "../../../src/source/exception_plan.h"
+#include "../../../src/source/caller_exit.h"
 #include "../../../src/source/exception_control.h"
 #include "../../../src/source/completion_ports.h"
 #include "../../../src/source/exception_tree.h"
@@ -319,6 +320,62 @@ struct PhiTailRead {
   EvaluationKind placement;
   bool direct = true;
 };
+void ReceiverReturnForwarding() {
+  constexpr auto load = static_cast<std::uint8_t>(abc::Opcode::kLDA_V8);
+  constexpr auto jump = static_cast<std::uint8_t>(abc::Opcode::kJMP_IMM8);
+  constexpr auto branch = static_cast<std::uint8_t>(abc::Opcode::kJNEZ_IMM8);
+  constexpr auto copy = static_cast<std::uint8_t>(abc::Opcode::kMOV_V8_V8);
+  constexpr auto truth = static_cast<std::uint8_t>(abc::Opcode::kLDTRUE);
+  constexpr auto returned = static_cast<std::uint8_t>(abc::Opcode::kRETURN);
+  constexpr auto global = static_cast<std::uint8_t>(abc::Opcode::kTRYLDGLOBALBYNAME_IMM8_ID16);
+  constexpr auto guard = static_cast<std::uint16_t>(abc::Opcode::kTHROW_IFSUPERNOTCORRECTCALL_PREF_IMM8);
+  constexpr unsigned guard_pc = 4, tail = 7;
+  enum class Case { kCopies, kNewValue, kObservable, kBypass, kHandlesException };
+  for (const auto shape : {Case::kCopies, Case::kNewValue, Case::kObservable,
+                           Case::kBypass, Case::kHandlesException}) {
+    std::vector<std::uint8_t> bytes{load, 0, jump, 2, static_cast<std::uint8_t>(guard),
+      static_cast<std::uint8_t>(guard >> 8), 0};
+    if (shape == Case::kBypass) { bytes[2] = branch; bytes[3] = tail - 2; }
+    if (shape == Case::kObservable) bytes.insert(bytes.end(), {global, 0, 0, 0});
+    if (shape == Case::kNewValue) bytes.push_back(truth);
+    else bytes.insert(bytes.end(), {copy, 1, 0, jump, 2, load, 1});
+    const auto return_pc = static_cast<unsigned>(bytes.size());
+    bytes.push_back(returned);
+    const auto handler_pc = static_cast<unsigned>(bytes.size());
+    if (shape == Case::kHandlesException) bytes.insert(bytes.end(), {truth, returned});
+    else bytes.insert(bytes.end(), {kThrowPrefix, kThrowCode});
+    auto body = test::Body(bytes);
+    body.tries.push_back({{guard_pc}, tail - guard_pc, 0, 1});
+    abc::CatchHandler handler; handler.offset = {handler_pc}; handler.length = 2;
+    body.handlers.push_back(handler);
+    const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(1, 1, {}));
+    const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, abc::ProfileId::kDynamic1301,
+        frame.registers, {}, {}, &frame));
+    IdfQuota work{kDefaultSemanticWork};
+    const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, work));
+    std::vector<EntryValueFact> entries;
+    for (std::uint32_t i = 0; i < ssa.Values().size(); ++i)
+      if (std::holds_alternative<MethodEntry>(ssa.Values()[i].origin)) entries.push_back({{i}, ValueKinds::Language()});
+    const auto environments = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
+    const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(
+        flow, ssa, entries, work, {}, PendingExceptionValues::kLanguage));
+    const auto proof = std::get<ExceptionInputProof>(VerifyExceptionInputs(flow, ssa, environments, values));
+    const PhasedValueInput input{flow, ssa, environments, values, proof, frame};
+    const auto graph = std::get<ValueProgram>(ImportPhasedValues(input));
+    CallerExits exits(graph, ForwardingReturns::kReceiverChecks);
+    SemanticBudget budget;
+    const auto ports = exits.CallerReceiverReturns(budget);
+    if (shape != Case::kCopies) {
+      test::Check(ports.empty());
+      continue;
+    }
+    test::Check(ports.size() == 1);
+    const auto pc = [&](OpId op) { return graph.origins[graph.ops[op.value].origin.value].pc; };
+    test::Check(pc(ports[0].sites.guard) == abc::CodeOffset{guard_pc} &&
+        pc(ports[0].sites.completion) == abc::CodeOffset{return_pc} &&
+        ports[0].dispatch.handler_pc == abc::CodeOffset{handler_pc});
+  }
+}
 void DecodedControl(const abc::MethodBody& body, abc::ProfileId profile,
                     std::optional<ExceptionControlError> expected = {}, std::ostream* output = nullptr,
                     std::optional<std::uint32_t> backedge_pc = {}, bool normalized = false,
@@ -722,6 +779,7 @@ int main(int argc, char** argv) {
     std::cout << "];\n";
     return 0;
   }
+  if (!emit) ReceiverReturnForwarding();
   if (emit) std::cout << "export const regions = [\n";
   for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206,
                             abc::ProfileId::kDynamic1301}) {

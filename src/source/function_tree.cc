@@ -343,6 +343,8 @@ class TreeBuilder {
       copy(tree_.derived_protocol->reads, constants_.derived_protocol->reads);
       copy(tree_.derived_protocol->bindings,
            constants_.derived_protocol->bindings);
+      copy(tree_.derived_protocol->implicit_returns,
+           constants_.derived_protocol->implicit_returns);
     }
     tree_.home_object = syntax_.home_object;
     tree_.parameter_form = syntax_.parameter_form;
@@ -1562,7 +1564,9 @@ class TreeBuilder {
       } else if (std::holds_alternative<analysis::ValueBranch>(op.operation)) {
         EmitBranch(id, region, block.first_edge, draft);
       } else if (std::holds_alternative<analysis::ValueReturn>(op.operation)) {
-        const auto statement = Statement(ReturnStmt{expression}, origin);
+        const bool implicit = tree_.derived_protocol && std::binary_search(
+            tree_.derived_protocol->implicit_returns.begin(), tree_.derived_protocol->implicit_returns.end(), id);
+        const auto statement = Statement(ReturnStmt{expression, implicit}, origin);
         Append(draft, statement);
         tree_.operations.push_back({id, statement});
       } else if (std::holds_alternative<analysis::ValueThrow>(op.operation)) {

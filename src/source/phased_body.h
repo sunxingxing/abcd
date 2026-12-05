@@ -75,6 +75,21 @@ struct PhasedImportFailure {
   abc::EntityOffset method;
   std::optional<abc::CodeOffset> working_pc;
 };
+struct ConstructorReturnPort {
+  analysis::ExceptionNodeId guard, completion;
+  analysis::DispatchTarget original;
+};
+class ConstructorReturnRetry {
+ public:
+  ConstructorReturnRetry() = default;
+
+ private:
+  friend class PhasedBody;
+  friend class FilePhasedFunction;
+  std::vector<ConstructorReturnPort> ports;
+  std::shared_ptr<analysis::ExceptionFlow> unpublished_flow;
+  std::uint64_t work = 0;
+};
 struct PhasedControlFailure {
   PhasedMethodError kind;
   std::variant<ExceptionControlError, ExceptionControlFailure, ExceptionPlanFailure, ExceptionControlRegionFailure, EvaluationFailure> cause;
@@ -94,6 +109,7 @@ struct PhasedControlFailure {
   // A selective replay keeps the original TryIds. An empty selection keeps
   // the existing all-local-handlers caller replay.
   std::vector<analysis::TryId> caller_cleanup_regions;
+  std::shared_ptr<ConstructorReturnRetry> constructor_returns;
 };
 // A genuine earlier refusal, retained only as an omission alternative. It
 // never supplies a graph, grants a body, or weakens a later proof.
@@ -136,7 +152,8 @@ class PhasedBody {
       analysis::EntryFrameCount entry_frames = {},
       std::optional<abc::CodeOffset> generator_method_entry = {},
       std::span<const analysis::PrivateFieldSite> private_fields = {},
-      bool allow_caller_cleanup = false, bool prepare_parameter_prelude = false);
+      bool allow_caller_cleanup = false, bool prepare_parameter_prelude = false,
+      ConstructorReturnRetry* constructor_returns = nullptr);
   // One certified placement transition before family publication. Raw owned
   // analyses stay immutable; every subsequent view selects the same retry.
   std::variant<std::uint64_t, ForOfPlacementFailure> RetryIteratorContinuation(
@@ -144,6 +161,7 @@ class PhasedBody {
   std::variant<std::uint64_t, ExceptionControlError> RetryCaptureScope(
       const abc::MethodBody&, ControlScopeDemand, analysis::SemanticBudget);
   const analysis::ValueProgram& Graph() const;
+  std::span<const ConstructorReturnPort> ConstructorReturns() const;
   std::shared_ptr<const ConditionalFrameBinding> ConditionalBindingJoin() const;
   std::shared_ptr<const PhasedOmissionRefusal> OmissionRefusal() const;
   const PhasedClassSites& Classes() const;

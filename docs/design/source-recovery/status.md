@@ -17,6 +17,23 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `b16709c4` · 派生构造器的隐式接收者返回（2026-12-05）
+
+- `1035649/BackupReportInfo.ets` 完整输出 117,232 字节，通过 SDK 的 TS
+  语法检查。字节码中的接收者检查和成功返回属于同一次构造器完成，失败时
+  原异常沿透明重抛出口离开构造器。源码恢复为裸 `return`，保留用户 `catch`
+  和父构造器失败后的接收者检查。方法 `1037800` 的 PC 112 和 117 同映射
+  到第 36 行，PC 540 和 545 同映射到第 80 行。
+  [完整输出](../../../artifacts/decompile/main-backup-implicit-return-final/records/manifest.json) ·
+  [源码位置](../../../artifacts/decompile/main-backup-implicit-return-final/verification.json) ·
+  [通用性审计](shape-restrictions-audit.md#派生构造器的隐式接收者返回2026-12-05)
+- 四项定向 CTest 通过。O0/O2 夹具发布原文完成八组 Node 行为对照，
+  仅改写 SDK 不接受的引号导出名后回编译通过。
+  阶段测试覆盖拆块、寄存器拷贝、改变返回值、中途可能抛错、旁路和实际处理
+  异常的 handler。`AlbumProtocol.ets` 的五份制品经 `--workers 8` 定向对照
+  逐字节一致。`BackupReportInfo.ets` 的声明和元数据也与旧版一致。
+  [定向 CTest](../../../artifacts/decompile/main-backup-implicit-return-tests/final-ctest.log)
+
 ## 仓内动态 ABC `b16709c4` · 共用 catch 入口的唯一活跃归属（2026-12-05）
 
 - 异常表中多条记录可以指向同一个 catch 入口。若只有一条记录存在可达的
@@ -28,11 +45,10 @@
   [CTest](../../../artifacts/decompile/main-backup-shared-catch/ctest.log) ·
   [验证](../../../artifacts/decompile/main-backup-shared-catch/verification.json) ·
   [通用性审计](shape-restrictions-audit.md#共用-catch-入口的唯一活跃归属2026-12-05)
-- `1035649/BackupReportInfo.ets` 的方法 `1037800` 仍以 `kCrossingScopes`
-  拒绝。PC 112 和 540 的初始化守卫共用只重抛原值的 PC 546。PC 112 位于
-  外层 try 的物理范围内，其异常直接离开构造器。O0/O2 夹具复现同一拒绝。
-  原样例仍需证明守卫如何归入构造器的返回完成，特别是未初始化时不能误进
-  用户的 `catch`。
+- 在这项入口归属修复之后，`1035649/BackupReportInfo.ets` 的方法 `1037800`
+  当时仍以 `kCrossingScopes` 拒绝。PC 112 和 540 的初始化守卫共用只重抛
+  原值的 PC 546。PC 112 位于外层 try 的物理范围内，其异常直接离开构造器。
+  后续由上面的构造器返回完成修复恢复完整。
   [实际分派](../../../artifacts/decompile/main-backup-shared-catch/dispatch.txt) ·
   [夹具](../../../artifacts/decompile/main-backup-shared-catch/guard.js) ·
   [返回行为反例](../../../artifacts/decompile/main-backup-shared-catch/return-observation.json)

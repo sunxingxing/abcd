@@ -58,9 +58,13 @@ bool CheckDerivedNativeProtocol(const analysis::ValueProgram& graph,
     }
     return true;
   };
-  if (!sorted(protocol.calls) || !sorted(protocol.returns) ||
+  if (!sorted(protocol.calls) || !sorted(protocol.returns) || !sorted(protocol.implicit_returns) ||
       !sorted(protocol.reads))
     return false;
+  for (const auto id : protocol.implicit_returns) {
+    step();
+    if (!std::ranges::binary_search(protocol.returns, id)) return false;
+  }
   for (const auto id : protocol.calls) {
     step();
     const auto& op = graph.ops[id.value];

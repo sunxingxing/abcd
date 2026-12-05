@@ -1,5 +1,28 @@
 # 按用户要求进行的恢复条件审计
 
+## 派生构造器的隐式接收者返回（2026-12-05）
+
+1. 共享原因。锁定前端的 `CheckIfSuperCorrectCallBeforeReturn` 为裸返回
+   生成接收者检查，并由 `AddCatchBlockForImplicitSuperCallChecks` 把该异常
+   交给独立的重抛出口。旧布局试图把这个出口放进仍活跃的用户 try，实际记录
+   和 SDK O0/O2 夹具均先以 `kCrossingScopes` 拒绝。
+   [实包分派](../../../artifacts/decompile/main-backup-shared-catch/dispatch.txt) ·
+   [夹具旧版](../../../artifacts/decompile/main-backup-implicit-return/earlier-baseline.log)
+2. 相近情况。转发分析验证了寄存器复制和拆分跳转，并拒绝绕过守卫进入返回、
+   返回另一值、路径上存在可观测操作和捕获后实际处理异常。父构造器抛错但被
+   用户 catch 捕获时，裸返回仍须在该 catch 外报 `ReferenceError`。直接写
+   `return this` 会改变异常去向。带额外源级清理的组合仍需单独证明。
+   [行为反例](../../../artifacts/decompile/main-backup-shared-catch/return-observation.json)
+3. 复用范围。正常路径必须只返回守卫检查的原 SSA 值，且这段路径只有该守卫
+   能进入。异常路径必须把原捕获值交给调用方。派生构造器现有路径证明再确认
+   该值是本次调用的接收者。源码保留裸返回的检查，位置表同时保留守卫和返回。
+   [定向验证](../../../artifacts/decompile/main-backup-implicit-return-final/verification.json)
+4. 统一机制。`AnalyzeExceptionForwarding` 在同一次反向拓扑遍历推导重抛和
+   返回，`CallerExits` 复用原异常路由。失败重试复用未发布的异常图，只有
+   分派改变才更新依赖可达性的 SSA 和环境事实。树校验验证返回操作数，打印
+   只省略经证明的接收者读，也保留其源码边界。
+   [阶段与端到端测试](../../../artifacts/decompile/main-backup-implicit-return-tests/final-ctest.log)
+
 ## 共用 catch 入口的唯一活跃归属（2026-12-05）
 
 1. 共享原因。区域分析把“这行表项没有异常分派”和“handler 代码不执行”
@@ -8,8 +31,8 @@
    同一个 catch 绑定。显式长度和推断长度的测试都检查该归属不受编码方式影响。
    [旧版定向测试](../../../artifacts/decompile/main-backup-shared-catch/baseline.log)
 2. 相近情况。一个共享入口有两个活跃分派时，不能把任意一方标成不活跃。
-   `BackupReportInfo.ets` 的构造器和 O0/O2 夹具属于后一类，仍由原拒绝保留。
-   后续若在返回完成中表示守卫，必须保留其抛错去向。构造器中裸 `return`
+   `BackupReportInfo.ets` 的构造器和 O0/O2 夹具属于后一类，仅靠入口归属
+   证明无法恢复。构造器中裸 `return`
    的接收者检查可以在用户 catch 之外发生，而 `return this` 的显式读取会
    在其内抛错。
    [运行对照](../../../artifacts/decompile/main-backup-shared-catch/return-observation.json)

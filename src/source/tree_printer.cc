@@ -3404,6 +3404,7 @@ class TreePrinter {
       Step(1 + std::bit_width(selection->returns.size()));
       const auto exit = std::ranges::lower_bound(selection->returns, at.id);
       if (exit != selection->returns.end() && *exit == at.id) {
+        if (node.implicit_receiver) throw Error::kUnsupportedContext;
         // Evaluate the original payload exactly once. A throwing key, getter or
         // conversion takes the ordinary catch with the old marker.
         const auto& plan = *scope_->close_frames;
@@ -3419,6 +3420,16 @@ class TreePrinter {
         close_emissions_[current_].sites[site] = 1;
         return;
       }
+    }
+    if (node.implicit_receiver) {
+      if (Tree().callable != CallableKind::kDerivedConstructor || !node.value || !Original() ||
+          Initializers().transports[node.value->value] || Initializers().replacements[node.value->value])
+        throw Error::kUnsupportedContext;
+      Append("return");
+      Result().expressions[node.value->value] = {written_, written_};
+      Result().expression_extents[node.value->value] = GeneratedExtent::kBoundary;
+      Append(";");
+      return;
     }
     if (!ProgramBody()) if (const auto value = ElidedUndefinedReturn(Tree(), at.id)) {
       Append("return");

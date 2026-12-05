@@ -12,6 +12,11 @@ struct ForwardedException {
   bool operator==(const ForwardedException&) const = default;
 };
 enum class ForwardingFrames { kIgnore, kCountPops };
+enum class ForwardingReturns { kIgnore, kReceiverChecks };
+struct ForwardedReceiverReturn {
+  analysis::OpId guard, completion;
+  auto operator<=>(const ForwardedReceiverReturn&) const = default;
+};
 struct ExceptionForwarding {
   // Universal normal-path summaries. An absent entry includes nonterminating
   // paths, changed payload/dispatch, observable effects and ordinary returns.
@@ -20,6 +25,10 @@ struct ExceptionForwarding {
   // pop the same number of frames before the rethrow. Slot selection and the
   // validity of each pop are separate obligations.
   std::vector<std::optional<std::uint32_t>> frame_pops;
+  // The return's entire inert suffix has one entry and preserves the guard's
+  // exact SSA value. Invocation receiver identity and exceptional forwarding
+  // are separate obligations. Present only on request, sorted by guard.
+  std::vector<ForwardedReceiverReturn> receiver_returns;
   std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;
   // Match the universal route against the incoming Catch definition.
@@ -35,7 +44,8 @@ struct ExceptionForwarding {
 // does not authorize handler erasure or control ownership.
 [[nodiscard]] std::variant<ExceptionForwarding, ForInFailure> AnalyzeExceptionForwarding(
     const analysis::ValueProgram&, analysis::SemanticBudget = {},
-    std::span<const analysis::ValueId> canonical = {}, ForwardingFrames = ForwardingFrames::kIgnore);
+    std::span<const analysis::ValueId> canonical = {}, ForwardingFrames = ForwardingFrames::kIgnore,
+    ForwardingReturns = ForwardingReturns::kIgnore);
 // A forwarding region owns only its handler paths, never protected user ops.
 // Every original incoming exception is indexed separately; no physical Catch
 // or iterator event is invented for a transparent path. A supplied close

@@ -390,12 +390,13 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     // File families retain the same Language-write premise in Locals below;
     // VerifyFamilyWrites must discharge every descendant store. The lower-level
     // standalone builder keeps Unknown, and no cell read becomes a snapshot.
-    const auto build_phases = [&](bool allow_caller_cleanup, bool prepare_parameter_prelude = false) {
+    const auto build_phases = [&](bool allow_caller_cleanup, bool prepare_parameter_prelude = false,
+                                  ConstructorReturnRetry* returns = nullptr) {
       return PhasedBody::Build(context, body, left, modules,
           mode == InputCaptureMode::kConditional ? analysis::CapturedValues::kLanguage : analysis::CapturedValues::kReject,
           analysis::ClosureWrites::kLanguage, awaits, source_pcs, yields, initialized, &entry_modules, patterns,
           carry, iterator_surface, lexical_bindings, slot_count, entry_frames, generator_method_entry,
-          private_fields, allow_caller_cleanup, prepare_parameter_prelude);
+          private_fields, allow_caller_cleanup, prepare_parameter_prelude, returns);
     };
     auto analyzed = build_phases(true, true);
     std::optional<PhasedCaptureGap> capture_gap;
@@ -437,6 +438,14 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
           analyzed = std::move(retained);
         } else *site = instruction;
       }
+    }
+    if (const auto* failure = std::get_if<PhasedControlFailure>(&analyzed);
+        failure && failure->constructor_returns) {
+      // Only unpublished topology survives. Rebuild the reachability-sensitive
+      // SSA and environment proofs after changing the constructor's exits.
+      auto retry = failure->constructor_returns;
+      step(retry->work);
+      analyzed = build_phases(false, false, retry.get());
     }
     if (const auto* failure = std::get_if<PhasedControlFailure>(&analyzed);
         failure && failure->caller_cleanup_work) {
