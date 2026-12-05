@@ -17,6 +17,28 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 外部动态 ABC · 原生 super 接收者的快照回归（2026-12-06）
+
+- 独立验证在 `a9bcae798` 上报告 `5d0b679e1` 引入的 144 条回归。
+  当前主线在三条二分探针复现同一个结构失败。以 `60655` 为例，构造结果
+  在 PC 5 定义，PC 18 和 33 的接收者检查已受原有证明保护。快照调度
+  忽略这些检查后，把保存赋值移动到 PC 23 的 `super` 接收者操作数。
+  原生成员语法只有隐式接收者，无法执行这条赋值。快照调度和独立复验
+  现在从求值形态读取该约束，保留独立的保存位置。
+  [原失败跟踪](../../../artifacts/decompile/main-receiver-snapshot-ownership-trace/trace.log) ·
+  [通用性审计](shape-restrictions-audit.md#原生-super-接收者的快照回归2026-12-06)
+- 三条二分探针 `60655`、`26726`、`27229` 和另一族的
+  `4442550/FLCardMetaRequest.mjs` 均完整导出并通过 Node 语法检查。
+  添加命名和计算属性的调用、写入变体，O0/O2 通过 56 组行为对照。
+  原有 64 组已初始化接收者行为对照及三项定向 CTest 通过，
+  已恢复的 `574857/h17.mjs` 和普通读取近邻共 46 份制品逐字节一致。
+  [四条定向清单](../../../artifacts/decompile/main-receiver-snapshot-regression-candidate) ·
+  [旧版夹具](../../../artifacts/decompile/main-receiver-snapshot-direct-super/fixture-baseline.log) ·
+  [定向测试](../../../artifacts/decompile/main-receiver-snapshot-direct-super/ctest.log) ·
+  [制品对照](../../../artifacts/decompile/main-receiver-snapshot-checked-parity/parity.json)
+- 按暂停约定未重扫 144 条集合。独立报告中的其余 50 条回归和 19 个
+  文件级内存中止仍待处理，其中 3 个为相对上一轮新增中止。
+
 ## 仓内动态 ABC `d0de4fe4` · 异步迭代步骤的异常暂存（2026-12-06）
 
 - `10704821/IndexRefreshTasks.mjs` 的方法 `10705041` 越过求值阶段的

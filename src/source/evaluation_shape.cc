@@ -75,7 +75,13 @@ std::optional<EvaluationShape> DescribeEvaluation(const analysis::ValueOperation
       EvaluationShape shape{analysis::NamedThisProperty(op.kind)?std::span<const Role>(kCellStore):std::span<const Role>(kThisWrite),false};
       shape.assignment_result=Role::kStoredValue;return shape;
     }
-    else if constexpr (std::is_same_v<T, analysis::ValueNamedRead>) return EvaluationShape{kNamedRead, true};
+    else if constexpr (std::is_same_v<T, analysis::ValueNamedRead> ||
+                       std::is_same_v<T, analysis::ValuePropertyRead>) {
+      EvaluationShape shape{std::is_same_v<T, analysis::ValueNamedRead> ?
+          std::span<const Role>{kNamedRead} : std::span<const Role>{kPropertyRead}, true};
+      shape.implicit_base = op.lookup == analysis::PropertyLookup::kSuper;
+      return shape;
+    }
     else if constexpr (std::is_same_v<T, analysis::ValuePrivateField>) {
       switch (op.action) {
         case analysis::PrivateFieldAction::kRead:
@@ -109,7 +115,7 @@ std::optional<EvaluationShape> DescribeEvaluation(const analysis::ValueOperation
     else if constexpr (std::is_same_v<T, analysis::ValueLexicalStore>) {
       EvaluationShape shape{kCellStore, false}; shape.assignment_result = Role::kStoredValue; return shape;
     }
-    else if constexpr (std::is_same_v<T, analysis::ValuePropertyRead> || std::is_same_v<T, analysis::ValuePropertyDelete>) return EvaluationShape{kPropertyRead, true};
+    else if constexpr (std::is_same_v<T, analysis::ValuePropertyDelete>) return EvaluationShape{kPropertyRead, true};
     else if constexpr (std::is_same_v<T, analysis::ValuePropertyWrite>) {
       EvaluationShape shape{kPropertyWrite, false};
       // Simple computed assignment reads base and key before the RHS, then
@@ -117,7 +123,8 @@ std::optional<EvaluationShape> DescribeEvaluation(const analysis::ValueOperation
       // assignment). The original store owns that conversion and [[Set]].
       // Standalone stores and super's checked receiver lookup retain the
       // materialized RHS. The common schedule checks ordinary result fusion.
-      shape.stored_value = op.lookup == analysis::PropertyLookup::kSuper ?
+      shape.implicit_base = op.lookup == analysis::PropertyLookup::kSuper;
+      shape.stored_value = shape.implicit_base ?
           StoredValuePlacement::kMaterialize : StoredValuePlacement::kMaterializeStandalone;
       shape.assignment_result = Role::kStoredValue;
       return shape;
@@ -126,7 +133,8 @@ std::optional<EvaluationShape> DescribeEvaluation(const analysis::ValueOperation
       EvaluationShape shape{kNamedWrite, false};
       // Ark acquires the super Reference during the store, after the RHS.
       // Keep the value's original evaluation before source Reference lookup.
-      if (op.lookup == analysis::PropertyLookup::kSuper)
+      shape.implicit_base = op.lookup == analysis::PropertyLookup::kSuper;
+      if (shape.implicit_base)
         shape.stored_value = StoredValuePlacement::kMaterialize;
       shape.assignment_result = Role::kStoredValue;
       return shape;

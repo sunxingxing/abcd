@@ -1,5 +1,29 @@
 # 按用户要求进行的恢复条件审计
 
+## 原生 super 接收者的快照回归（2026-12-06）
+
+1. **是否共因。** 真实样本和固定 SDK 的 O0/O2 构造器把新的快照赋值
+   放在 `super` 的隐式接收者位置，结构核对拒绝。实际失效的是源码
+   求值位置，原有初始化证明仍适用。
+   [实样跟踪](../../../artifacts/decompile/main-receiver-snapshot-ownership-trace/trace.log) ·
+   [夹具基线](../../../artifacts/decompile/main-receiver-snapshot-direct-super/fixture-baseline.log)
+2. **还会在哪里发生。** 命名和计算成员读取以及写入都没有显式接收者，
+   原生调用继续使用其成员引用。变体保留 setter 和 getter 的接收者，
+   覆盖原型替换及抛错。初始化前的读取和键类型未知的 `super[key]`
+   继续受各自的检查约束。
+   [行为夹具](../../../tests/integration/initialized_receiver_argument.mjs) ·
+   [拒绝对照](../../../artifacts/decompile/main-receiver-snapshot-super-negative)
+3. **什么可以复用。** 快照只可迁入能执行该表达式的源码操作数。接收者
+   的原独立保存仍由求值与原始值对应检查验证，计算键和 RHS 继续按各自
+   的角色和次序规划。
+   [求值形态](../../../src/source/evaluation_shape.cc) ·
+   [定向结果](../../../artifacts/decompile/main-receiver-snapshot-direct-super/ctest.log)
+4. **是否统一。** 普通和分相快照的候选、操作数重归属和复验共享该角色
+   约束，原检查、控制流和原始接收者证明继续独立。普通成员及此前修复
+   的接收者可选链保持已发布制品。本轮代表性实样为四条，语料全量复验待恢复。
+   [快照规划](../../../src/source/predicate_snapshots.cc) ·
+   [制品对照](../../../artifacts/decompile/main-receiver-snapshot-checked-parity/parity.json)
+
 ## 异步迭代步骤的异常暂存（2026-12-06）
 
 1. **是否共因。** 真实方法与 SDK O0 空循环都在异常保存组中检查隐式 await

@@ -595,6 +595,12 @@ struct EvaluationShape {
   ReceiverValue receiver = ReceiverValue::kNone;
   // Source [[Set]] expression yields the stored value only after successful write.
   std::optional<analysis::OperandRole> assignment_result;
+  // Native super syntax reads its receiver implicitly, without evaluating an
+  // explicit expression in the bytecode receiver operand's position.
+  bool implicit_base = false;
+  [[nodiscard]] bool CanEmbedOperandEvaluation(analysis::OperandRole role) const {
+    return !implicit_base || role != analysis::OperandRole::kBase;
+  }
   [[nodiscard]] bool NeedsArgumentFrame() const {
     return inputs == InputEvaluation::kConditionalArgument || inputs == InputEvaluation::kInvocationConstructor;
   }
