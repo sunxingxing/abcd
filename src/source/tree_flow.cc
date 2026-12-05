@@ -902,6 +902,15 @@ class FlowCheck {
       edges_->Stage(op, BlockStmt{}, empty, condition);
     }
     const auto kind = evaluation_.operations[op.value].kind;
+    if (exceptions_ && std::holds_alternative<analysis::ValueBranch>(original.operation)) {
+      // An exception save can be scheduled before a pure branch whose
+      // selected arm throws. Consume the save above even though the
+      // branch itself is checked at Commit.
+      const auto& block = graph_.blocks[original.block.value];
+      Require((kind == EvaluationKind::kRoot || kind == EvaluationKind::kLogicalValue) &&
+          block.edge_count == 1 && !edges_->HasCopies(block.first_edge), Error::kControl);
+      return;
+    }
     const auto& placement = tree_.operations[*placements_[op.value]].node;
     if (const auto* anchor = std::get_if<AnchorId>(&placement)) {
       // IndexPlacements independently proves the semantic reason for each
@@ -1133,15 +1142,7 @@ class FlowCheck {
           Require(linear.next && ((!linear.arms && !linear.decision) || DecisionSelection(linear)), Error::kControl);
           for (std::uint32_t i = 0; i < path.op_count; ++i) {
             const analysis::OpId op{path.first_op.value + i};
-            if (exceptions_ && std::holds_alternative<analysis::ValueBranch>(graph_.ops[op.value].operation)) {
-              // Same Commit rule as ordinary blocks; a logical-value branch is
-              // checked against its selection after this loop.
-              const auto kind = evaluation_.operations[op.value].kind;
-              Require((kind == EvaluationKind::kRoot || kind == EvaluationKind::kLogicalValue) &&
-                  path.edge_count == 1 && !edges_->HasCopies(path.first_edge), Error::kControl);
-              continue;
-            }
-            if (evaluation_.operations[op.value].kind == EvaluationKind::kLogicalValue) {
+            if (!exceptions_ && evaluation_.operations[op.value].kind == EvaluationKind::kLogicalValue) {
               const auto* selection = DecisionSelection(linear);
               Require(selection && selection->branch == op, Error::kControl);
               LogicalValue(*selection, parent, child);
