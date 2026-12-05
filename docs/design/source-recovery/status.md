@@ -32,8 +32,14 @@
   [行为对照](../../../artifacts/decompile/main-index-refresh-native-await-fixtures/ctest.log) ·
   [字节对照](../../../artifacts/decompile/main-index-refresh-native-await-fixtures/parity.json) ·
   [通用性审计](shape-restrictions-audit.md#异步迭代步骤的异常暂存2026-12-06)
-- 真实记录仍停在分相树的迭代器恢复所有权检查，原 PC 3149。
-  [当前清单](../../../artifacts/decompile/main-index-refresh-native-await-candidate/record/manifest.json)
+- 真实记录仍停在分相树的迭代器恢复检查，报告位置为迭代器的原 PC 3149。
+  路径跟踪显示，PC 14817 的普通异常暂存可以沿 PC 15227 的分支直接
+  `continue`，把上一次保存带进 `next()`。它和回边刷新引用同一个
+  原始 Phi，但这个读取并不支配 `next()`，尚未证明该路径上的动态值相同。
+  直线与嵌套的 O0/O2 对照都保留各自的回边保存，已有 48 份产物不变。
+  [当前清单](../../../artifacts/decompile/main-index-refresh-native-await-candidate/record/manifest.json) ·
+  [continue 到达路径](../../../artifacts/decompile/main-index-refresh-stage-bypass-path/trace.log) ·
+  [编译对照](../../../artifacts/decompile/main-index-refresh-continue-probes/parity.json)
 
 ## 仓内动态 ABC `d0de4fe4` · Switch 分支内的可选成员调用（2026-12-06）
 
