@@ -17,6 +17,25 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `951674b3` · 条件实参臂内的短路保留边（2026-12-05）
+
+- `1489655/WatchDownloadCard.ets` 完整输出 200,594 字节。方法 `1495342`
+  在 PC 242 的成员调用有一个条件实参。两个臂都先做可选读取，再通过
+  短路保留该读值。完整臂发现曾要求该读取提前单独发布，虽然短路保留边和
+  原来的后继选择已经在同一个待验证的臂中。现由完整臂的区间证明一起核对
+  实际保留边、消费位置和顺序。方法的两个臂和调用位置均映射到第 4264 行，
+  记录级方法映射仍标为 `partial_methods`。
+  [旧版区间](../../../artifacts/decompile/main-watch-download-card-arm-trace/trace.log) ·
+  [完整输出](../../../artifacts/decompile/main-watch-download-card-final/record/manifest.json)
+- 直接调用、闭包和无显式字符串转换三个 O0/O2 夹具共通过 360 组行为对照。
+  覆盖两个臂、读取中途从对象变化为空值、假值回退、强制转换、接收者、方法
+  替换和抛出值身份。先计算到本地变量的近邻和上一条实包记录共 30 份制品
+  逐字节一致，均用 `--workers 8`。
+  [定向用例](../../../tests/integration/conditional_argument_keep_edges.mjs) ·
+  [旧版用例](../../../artifacts/decompile/main-watch-download-card-final/baseline-test.log) ·
+  [CTest](../../../artifacts/decompile/main-watch-download-card-final/candidate-test.log) ·
+  [制品和位置](../../../artifacts/decompile/main-watch-download-card-final/verification.json)
+
 ## 仓内动态 ABC `951674b3` · 条件实参内字面量的模块守卫（2026-12-05）
 
 - `1220767/RecordCard.mjs` 完整输出 67,006 字节并通过 `node --check`。

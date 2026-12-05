@@ -12919,3 +12919,21 @@ TDZ 行为或 marker 在下一次浅帧异常前已经复位。真实样例及
 [原始拒绝点](../../../artifacts/decompile/main-record-card-discovery-trace/trace.log) ·
 [定向行为](../../../tests/integration/conditional_argument_module_guard.mjs) ·
 [位置与制品](../../../artifacts/decompile/main-record-card-final/verification.json)
+
+## 条件实参臂内的短路保留边（2026-12-05）
+
+1. `WatchDownloadCard.ets` 的成员调用在 PC 242 使用条件实参。两侧各有
+   可选读取的结果兼作短路测试和保留值。`FindConstructionArmRoute` 先于完整
+   证明拒绝尚未单独发布的保留边。等价的普通函数和闭包在 O0/O2 复现。
+2. 该路径覆盖条件臂内的可选读取、逻辑回退及后续的拼接或转换。行为对照
+   覆盖未取的臂、假值、重复读值发生变化和抛出。将结果先赋给局部变量的
+   近邻保持原样。循环内重入与分相变体未验证。
+3. 继续要求完整臂能找到每个选择的真实 eager 观察。构建和独立重放都由
+   `Domain::OwnsKeepEdges` 校验旧的保留边，必须有同一已核对区间或已发布
+   的 Phi 归属。若接收保留值的 Phi 仍只在语句中保存，完整区间拒绝移动该选择。
+4. `FindConstructionArmRoute` 沿现有走廊与选择索引收集参与者。沿用原来的
+   `Domain` 区间校验和 `ConstructionDependencies` 核对，无新图或求解。
+
+[旧版首个拒绝](../../../artifacts/decompile/main-watch-download-card-arm-trace/trace.log) ·
+[完整臂试验](../../../artifacts/decompile/main-watch-download-card-keep-trial/trace.log) ·
+[定向行为](../../../tests/integration/conditional_argument_keep_edges.mjs)
