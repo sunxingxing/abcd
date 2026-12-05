@@ -4663,6 +4663,10 @@ if(BUILD_TESTING)
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/switch_default_edges.mjs
         $<TARGET_FILE:abc_structure>
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/switch_default_edges)
+      add_test(NAME generator_delegate_catch_cli_test COMMAND ${ABCD_NODE_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/generator_delegate_catch.mjs
+        $<TARGET_FILE:abc_structure>
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/generator_delegate_catch)
       add_test(NAME switch_loop_exit_cli_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/switch_loop_exit.mjs
         $<TARGET_FILE:abc_structure>

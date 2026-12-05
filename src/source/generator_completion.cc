@@ -1458,17 +1458,29 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
       }
       failure = {Error::kKind, Check::kCatchInput, {}};
       // Release SSA before checking catch inputs and reuse its original graph.
-      // Delegation has separate private slots and different native routes.
       const auto implicit_exit = asynchronous ? std::optional{code[handler - kAsyncExitSize].offset} : std::nullopt;
-      if (original_flow && delegates.empty() && body.handlers.size() > 1 && !result.yields.empty())
+      const auto with_original = [&] {
         return analysis::ProveYieldCatchInputsWithOriginalGraph(body, result.yields, profile, frame.registers,
             code[handler].offset, {*original_flow, original_dispatch, retained, interior}, {bytes},
             implicit_exit, await_regions);
+      };
+      if (original_flow && body.handlers.size() > 1 && !result.yields.empty())
+        return with_original();
       original_flow.reset();
       original_dispatch = {};
       bytes += std::exchange(original_bytes, 0);
-      return analysis::ProveYieldCatchInputs(body, result.yields, profile, frame.registers, code[handler].offset, {bytes},
-          implicit_exit, await_regions);
+      auto proof = analysis::ProveYieldCatchInputs(body, result.yields, profile, frame.registers,
+          code[handler].offset, {bytes}, implicit_exit, await_regions);
+      if (const auto* error = std::get_if<analysis::AwaitCatchFailure>(&proof);
+          !delegates.empty() && error && error->observation &&
+          error->observation->prefix == analysis::CatchInputPrefix::kUnprovedPaths) {
+        // A forward exit from a delegate can jump over the user handler.
+        // Only an inconclusive cheap check requires the existing raw paths;
+        // a read in a known prefix remains a rejection.
+        (void)original();
+        return with_original();
+      }
+      return proof;
     }();
     original_flow.reset();
     original_dispatch = {};

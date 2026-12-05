@@ -13050,3 +13050,25 @@ TDZ 行为或 marker 在下一次浅帧异常前已经复位。真实样例及
 [夹具](../../../tests/integration/fixtures/switch_loop_exit/dispatch.js) ·
 [行为对照](../../../tests/integration/switch_loop_exit.mjs) ·
 [位置与制品](../../../artifacts/decompile/main-mathjs-simplify-final/verification.json)
+
+## 生成器委托的返回载荷与捕获续接（2026-12-05）
+
+1. 受保护委托的 RETURN 把 `iterator.value` 复制到私有寄存器再读回。
+   旧版在 PC 280 要求直接 RETURN。消费这段复制后，普通续接 PC 291 的
+   跳转越过用户 catch，快速证明对寄存器 11 只能报告路径未证。
+2. 两条 RETURN 路径共用载荷证明，分别检查没有 `return` 方法时传递
+   恢复值，以及迭代器完成时传递 `iterator.value`。行为对照覆盖捕获
+   原异常、终止返回、继续委托、缺失和为 null 的方法、IteratorClose
+   与原结果对象身份。已有测试中的用户 catch 读私有槽和错误关闭边界仍拒绝。
+3. 当前证明接受已封闭的委托 RETURN 走廊内的私有复制，要求实际返回的值
+   仍是原载荷。跨出已有私有槽的复制和未经证明的控制转移继续拒绝。优化后
+   的委托布局在更早的协议识别处仍未证明。
+4. 捕获输入继续由 `ProveCatchInputs` 负责。已有原始异常流时直接借用；
+   快速检查仅因路径未知失败时，补做一次原始流分析并验证实际边上没有读取。
+   这条重试会重跑快速检查以重建其探针，实际读取不会进入重试。未复制图、
+   未增加拓扑表示和求解器。普通直线委托保留原有路径。
+
+[夹具](../../../tests/integration/fixtures/generator_delegate_catch/delegate.js) ·
+[行为对照](../../../tests/integration/generator_delegate_catch.mjs) ·
+[旧版拒绝](../../../artifacts/decompile/main-mathjs-generator-catch-final/baseline-test.log) ·
+[验证证据](../../../artifacts/decompile/main-mathjs-generator-catch-final/verification.json)
