@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {basename, dirname, join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 
-const [engine, compiler, build = tmpdir()] = process.argv.slice(2);
+const [engine, compiler, build = tmpdir(), mode] = process.argv.slice(2);
 const directory = mkdtempSync(join(build, 'abcd-nested-call-reference-'));
 const inner = 'nested: {mode: cfg.kind === mode ? cfg.mode : cfg.fallback, tail: cfg.tail}';
 const fieldTests = 'cfg.is(mode, null) || cfg.is(mode, (cfg.discard, undefined))';
@@ -1008,7 +1008,102 @@ async function compareNestedReferencePrefixes() {
   return comparisons;
 }
 
+async function compareCompletedLiteralArguments() {
+  const later = '{scale: style.scale, group: style.group, shade: style.shade, item: inner.apply({summary: value?.nested?.name})}';
+  const cases = [
+    ['completed', 'const previous = {origin: value?.first};', `${later}, previous`, false],
+    ['completed-nested', 'const previous = {origin: {item: value?.first}, mark: style.mark};', `${later}, previous`, false],
+    ['completed-siblings', 'const previous = {origin: value?.first}; const other = {item: value?.nested?.name};',
+      `${later}, previous, other`, false],
+    ['unfinished', 'const previous = value?.first;', `{origin: previous, mark: style.mark}, ${later}`, true],
+  ];
+  const observe = (run, present, failure) => {
+    const events = [];
+    const marker = Symbol('original failure');
+    const at = (name, result) => {
+      events.push(name);
+      if (events.length === failure) throw marker;
+      return result;
+    };
+    const replaced = () => assert.fail('the member was read after its argument effects');
+    const outer = {get open() {
+      return at('outer lookup', function (...values) {
+        assert.equal(this, outer);
+        return at('outer invoke', values);
+      });
+    }};
+    const inner = {get apply() {
+      return at('inner lookup', function (item) {
+        assert.equal(this, inner);
+        return at('inner invoke', item.summary);
+      });
+    }};
+    const style = {
+      get scale() {
+        Object.defineProperty(outer, 'open', {value: replaced});
+        return at('scale', 1);
+      },
+      get group() { return at('group', 2); },
+      get shade() { return at('shade', 3); },
+      get mark() { return at('mark', 4); },
+    };
+    let nestedReads = 0;
+    const value = present ? {
+      get first() { return at('first', 'earlier'); },
+      get nested() {
+        // In the siblings case the first read belongs to the earlier literal.
+        const afterLookup = events.includes('inner lookup');
+        return at('nested', {get name() {
+          if (afterLookup) Object.defineProperty(inner, 'apply', {value: replaced});
+          return at('name', ++nestedReads);
+        }});
+      },
+    } : null;
+    try { return {events, result: run(outer, inner, style, value)}; }
+    catch (error) { assert.equal(error, marker); return {events, threw: true}; }
+  };
+  let comparisons = 0;
+  for (const [name, setup, args, delayed] of cases) {
+    const source = `export function run(outer, inner, style, value) {
+      ${setup}
+      return outer.open(${args});
+    }`;
+    const input = join(directory, `${name}.js`);
+    writeFileSync(input, source);
+    const original = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).run;
+    for (const level of [0, 2]) {
+      const label = `${name}-O${level}`;
+      const output = join(directory, label);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=24',
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const row = records.find(record => record.source_status !== 2);
+      assert.ok(row?.source_complete, `${label} ${JSON.stringify(row?.source_failure)}`);
+      const recovered = (await import(pathToFileURL(join(output, row.source)))).run;
+      for (const present of [false, true]) {
+        const {events} = observe(original, present, 0);
+        if (events.includes('mark')) assert.equal(events.indexOf('mark') > events.indexOf('outer lookup'), delayed);
+        for (let failure = 0; failure <= events.length; ++failure) {
+          assert.deepEqual(observe(recovered, present, failure), observe(original, present, failure), label);
+          ++comparisons;
+        }
+      }
+    }
+  }
+  return comparisons;
+}
+
 try {
+  if (mode === 'completed-literals') {
+    console.log(`Completed literal arguments: ${await compareCompletedLiteralArguments()} behavior comparisons passed`);
+  } else await compareNestedLiteralReferences();
+} finally {
+  rmSync(directory, {recursive: true, force: true});
+}
+
+async function compareNestedLiteralReferences() {
   const nestedPrefixes = await compareNestedReferencePrefixes();
   const projectedLiteralArms = await compareProjectedLiteralPhiArms();
   const nestedPhiArms = await compareNestedPhiProducerArms();
@@ -1067,6 +1162,4 @@ try {
   console.log(`Nested stage references: ${nestedStages} behavior comparisons passed`);
   console.log(`Inline reference prefixes: ${inlineReferences} behavior comparisons passed`);
   console.log(`Guarded module predicates: ${modulePredicates} behavior comparisons passed`);
-} finally {
-  rmSync(directory, {recursive: true, force: true});
 }

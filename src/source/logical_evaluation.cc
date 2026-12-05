@@ -1902,6 +1902,9 @@ class Domain {
   }
   bool Candidate(OpId id, const OperandUse& occurrence, OpId producer, bool field) const {
     const auto& op = graph_.ops[id.value]; const auto& placement = plan_.operations[producer.value];
+    // A staged allocation and its own definitions move as a group. A plain
+    // operand candidate cannot remove the binding used by retained writes.
+    if (!chain_.empty() && !Object(producer) && selections_.objects[producer.value]) return false;
     const UseId input{static_cast<std::uint32_t>(&occurrence - graph_.uses.data())};
     if (selections_.ArrayInput(id, input) && index_.owners[id.value] && placement.kind == EvaluationKind::kRoot &&
         (placement.temporary == TemporaryReason::kCrossRegionValue || placement.temporary == TemporaryReason::kEffectSnapshot))
@@ -2462,7 +2465,18 @@ struct ReferenceRouteIndex {
     // is not an availability proof or an admission prerequisite.
     const auto retained = budget.ActiveBytes();
     {
-      CallCompletionOrder completion(graph, plan, budget);
+      ReferenceCompletionOrder completion(graph, plan, budget);
+      const auto retained_construction = [&](OpId allocation, OpId call) {
+        if (!literals || plan.operations[allocation.value].kind != EvaluationKind::kRoot ||
+            !LiteralAllocation(graph, plan, index, allocation)) return false;
+        const auto property = MemberProperty(graph, plan, call);
+        if (!property) return false;
+        const auto& group = index.groups[allocation.value];
+        // Each allocation is the checked receiver of at least one of these
+        // definitions. Its SSA value is already available at that write.
+        return std::ranges::all_of(std::span(index.group_fields).subspan(group.first_field, group.field_count),
+            [&](OpId id) { return completion.NormalCompletionBefore(id, *property); });
+      };
       for (std::size_t i = 0; i < graph.ops.size(); ++i) {
         budget.Step(); if (state[i] == Visit::kDone) continue;
         OpId cursor{static_cast<std::uint32_t>(i)}; std::size_t count = 0;
@@ -2476,6 +2490,10 @@ struct ReferenceRouteIndex {
         while (count) {
           budget.Step(); const auto id = path[--count];
           const auto seed = roots[id.value];
+          // Cut the whole aggregate's ancestry when it already exists at
+          // the read. The call still reads the original binding, and nested
+          // References inside the retained construction keep their own roots.
+          if (root && retained_construction(id, *root)) root.reset();
           if (!root || (seed && seed != root && completion.BeforeReference(*seed, *root))) root = seed;
           roots[id.value] = root; state[id.value] = Visit::kDone;
         }

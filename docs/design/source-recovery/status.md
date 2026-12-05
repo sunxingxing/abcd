@@ -17,6 +17,28 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d0de4fe4` · 成员读取之前完成的对象参数（2026-12-06）
+
+- `8154487/PhotoDetailPage.ets` 已完整恢复，发布 105,182 字节并通过
+  DevEco es2abc 的 ArkTS 语法解析。方法 `8156082` 在 PC 192 读取成员
+  之前，PC 150 分配的实参对象已经完成最后一次字段定义（PC 177）。
+  调用归属索引复用原有的完成顺序查询，在对象已完成的位置截断归属链，
+  调用继续读取原绑定。区间验证仍复演其余对象、原始成员读取和调用。
+  [原区间追踪](../../../artifacts/decompile/main-photo-detail-normal-object-count/trace.log) ·
+  [完整输出清单](../../../artifacts/decompile/main-photo-detail-retained-object-verified/record/manifest.json)
+- 按记录顺序验证的下一条 `8349878/TranslateRecordCard.mjs` 也由成员引用
+  拒绝转为完整。旧版方法 `8350161` 在 PC 191 拒绝。发布源码通过 Node 语法检查。
+  [旧版清单](../../../artifacts/decompile/main-translate-record-card-baseline/record/manifest.json) ·
+  [完整清单](../../../artifacts/decompile/main-translate-record-card-first/record/manifest.json)
+- O0/O2 定向测试通过 164 组行为对照，含嵌套和多个前置对象、成员读取
+  后才发生的字段写入、接收者、重新赋值及逐效果抛错。两个量级相近的对照
+  各为 O0/O2，按八 worker 导出得到 48 份逐字节一致制品。现有
+  `nested_literal_call_reference_source_test` 的 `staged-copy-different-catch-state-O0`
+  在本次前后的构建均报预期拒绝但实际完整，仍待独立调查。
+  [定向验证](../../../artifacts/decompile/main-photo-detail-retained-object-final-tests/ctest.log) ·
+  [旧测试同样失败](../../../artifacts/decompile/main-photo-detail-retained-object-final-tests/baseline.log) ·
+  [通用性审计](shape-restrictions-audit.md#成员读取之前完成的对象参数2026-12-06)
+
 ## 仓内动态 ABC `d0de4fe4` · 短路条件中的成员调用实参（2026-12-06）
 
 - `8154487/PhotoDetailPage.ets` 的方法 `8155995` 越过 PC 362 的
@@ -31,9 +53,8 @@
   [旧版夹具拒绝](../../../artifacts/decompile/main-photo-detail-predicate-reference-baseline/harness.log) ·
   [定向测试](../../../artifacts/decompile/main-photo-detail-predicate-reference-tests/ctest.log) ·
   [通用性审计](shape-restrictions-audit.md#短路条件中的成员调用实参2026-12-06)
-- 该记录仍拒绝。当前首个失败为普通路线方法 `8156082` PC 322。
-  其参数含嵌套对象字面量，选区和六个成员定义已验证，三个对象中
-  有一个缺少消费对应。该事实与上面的分相条件不同。
+- 该改动后的下一个阻塞是普通路线方法 `8156082` PC 322，见上方对象参数
+  条目。其参数含嵌套对象字面量，旧版对三个对象中的一个缺少消费对应。
   [候选清单](../../../artifacts/decompile/main-photo-detail-predicate-reference-verified/record/manifest.json) ·
   [普通路线区间](../../../artifacts/decompile/main-photo-detail-normal-reference-domain/trace.log)
 

@@ -418,7 +418,7 @@ static std::vector<JointSelectionUse> DeriveJointSelectionUses(const ValueProgra
     // Reference owns its inputs even if its result feeds a later call.
     // Other nested inputs inherit the outer owner. Cycles prove no owner.
     {
-      CallCompletionOrder completion(graph, plan, budget);
+      ReferenceCompletionOrder completion(graph, plan, budget);
       for (std::size_t i = 0; i < parents.size(); ++i) {
         budget.Step();
         if (visited[i] == Visit::kDone) continue;
