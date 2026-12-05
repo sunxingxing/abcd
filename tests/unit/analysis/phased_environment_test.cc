@@ -722,6 +722,60 @@ void CheckManyBindingArrivals(std::uint32_t count) {
       flow, frames, alternatives)).kind == EnvironmentFlowError::kAmbiguousJoin);
 }
 
+void CheckPoppedRethrowRepresentative() {
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  constexpr auto kThrow = static_cast<std::uint16_t>(Op::kTHROW_PREF_NONE);
+  constexpr auto kPrefix = static_cast<std::uint8_t>(kThrow);
+  constexpr auto kExtension = static_cast<std::uint8_t>(kThrow >> 8);
+  constexpr abc::CodeOffset kAllocation{2}, kProtectedStart{4}, kShallowThrow{15};
+  constexpr abc::CodeOffset kFirstCatch{17}, kSecondCatch{24};
+  auto body = test::Body({byte(Op::kNEWLEXENV_IMM8), 1,
+      byte(Op::kNEWLEXENV_IMM8), 1,
+      byte(Op::kLDA_V8), 3, byte(Op::kJEQZ_IMM8), 6,
+      byte(Op::kLDA_V8), 3, kPrefix, kExtension,
+      byte(Op::kPOPLEXENV), byte(Op::kLDA_V8), 3, kPrefix, kExtension,
+      byte(Op::kSTA_V8), 0, byte(Op::kPOPLEXENV), byte(Op::kLDA_V8), 0, kPrefix, kExtension,
+      byte(Op::kLDLEXVAR_IMM4_IMM4), 0, byte(Op::kRETURN)});
+  body.tries = {{kAllocation, 2, 0, 1},
+                {kProtectedStart, kFirstCatch.value - kProtectedStart.value, 1, 1},
+                {kFirstCatch, kSecondCatch.value - kFirstCatch.value, 2, 1}};
+  body.handlers = {{std::nullopt, kSecondCatch, 3},
+                   {std::nullopt, kFirstCatch, 7},
+                   {std::nullopt, kSecondCatch, 3}};
+  const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, 5));
+  const auto frames = std::get<EnvironmentFrames>(EnvironmentFrames::Build(flow));
+  const auto phase = [&](abc::CodeOffset pc, ExceptionPhase kind) {
+    for (std::uint32_t i = 0; i < flow.nodes.size(); ++i) {
+      const auto& node = flow.nodes[i];
+      if (node.phase == kind && flow.instructions[node.instruction.value].pc == pc)
+        return ExceptionNodeId{i};
+    }
+    std::abort();
+  };
+  const auto join = phase(kFirstCatch, ExceptionPhase::kCatch);
+  const auto partition = std::get<EnvironmentFramePartition>(frames.NestedExceptionArrivals(flow, join));
+  test::Check(partition.nested.size() == 1);
+  const auto shallow = phase(kShallowThrow, ExceptionPhase::kBefore);
+  const auto inputs = frames.Inputs(*frames.Before(join));
+  const auto alternatives = std::ranges::find_if(inputs,
+      [&](const auto& input) { return std::get<EnvironmentFrameEdge>(input.edge).source == shallow; });
+  test::Check(alternatives != inputs.end());
+  const std::array edges{std::get<EnvironmentFrameEdge>(alternatives->edge)};
+  // Both entries to the second catch select the outer allocation only with
+  // the deeper representative. The shallower route still selects the caller.
+  const auto initial = ExceptionBindingView::Build(flow, frames, partition.nested);
+  const auto& refusal = std::get<EnvironmentFlowFailure>(initial);
+  test::Check(refusal.kind == EnvironmentFlowError::kAmbiguousJoin && refusal.offset == kSecondCatch);
+  const auto representative = ExceptionBindingView::Build(flow, frames, edges);
+  const auto& binding = std::get<ExceptionBindingView>(representative);
+  const std::array reads{phase(kSecondCatch, ExceptionPhase::kBefore)};
+  const auto replay = AnalyzeEnvironmentBindingTransitions(flow, binding, edges, reads);
+  const auto& observation = std::get<EnvironmentBindingTransitions>(replay).sites.front();
+  test::Check(observation.before == EnvironmentRef{EnvironmentId{0}} &&
+      observation.after == EnvironmentRef{CapturedDepth{0}});
+}
+
 void CheckRethrownFrameSelection(std::uint8_t inner_slots) {
   using Op = abc::Opcode;
   const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
@@ -1916,6 +1970,7 @@ int main() {
   CheckProjectedLoopPops(false);
   CheckProjectedLoopPops(true);
   CheckFrameExceptionRoutes();
+  CheckPoppedRethrowRepresentative();
   for (std::uint8_t slots : {1, 2}) CheckRethrownFrameSelection(slots);
   for (const std::uint16_t count : {200, 201, 402}) CheckFrameAncestorIndex(count);
   for (const auto profile : {abcd::abc::ProfileId::kDynamic1202, abcd::abc::ProfileId::kDynamic1206,

@@ -455,9 +455,41 @@ std::optional<analysis::ExceptionBindingView> SelectFrameReads(const analysis::F
   auto* partition = std::get_if<EnvironmentFramePartition>(&grouped);
   if (!partition) return {};
   quota.Step(partition->work);
-  quota.Admit(partition->nested.capacity(), sizeof(EnvironmentFrameEdge));
-  if (partition->nested.empty()) return {};
-  auto view = RepresentativeBindings(framed, partition->nested, quota, refusal);
+  auto alternatives = std::move(partition->nested);
+  quota.Admit(alternatives.capacity(), sizeof(EnvironmentFrameEdge));
+  if (alternatives.empty()) return {};
+  auto view = RepresentativeBindings(framed, alternatives, quota, refusal);
+  if (!view && refusal) {
+    // The shallow projection may disagree with an independently entered
+    // handler after the shared catch pops its frame. Try representing the
+    // other side of the same verified partition, without altering raw arcs.
+    const auto frame = framed.frames->Before(join);
+    if (!frame) return {};
+    const auto inputs = framed.frames->Inputs(*frame);
+    const auto count = inputs.size() - alternatives.size();
+    if (!count) return {};
+    std::vector<EnvironmentFrameEdge> shallow;
+    quota.Admit(count, sizeof(EnvironmentFrameEdge));
+    shallow.reserve(count);
+    quota.Admit(shallow.capacity() - count, sizeof(EnvironmentFrameEdge));
+    for (const auto& input : inputs) {
+      quota.Step(1 + std::bit_width(alternatives.size()));
+      const auto& edge = std::get<EnvironmentFrameEdge>(input.edge);
+      if (!std::ranges::binary_search(alternatives, edge)) shallow.push_back(edge);
+    }
+    std::sort(shallow.begin(), shallow.end(), [&](auto left, auto right) {
+      quota.Step();
+      return left < right;
+    });
+    std::optional<FrameBindingRefusal> alternate_refusal;
+    view = RepresentativeBindings(framed, shallow, quota, alternate_refusal);
+    if (view) {
+      const auto retired = alternatives.capacity() * sizeof(EnvironmentFrameEdge);
+      alternatives = std::move(shallow);
+      quota.Release(retired);
+      refusal.reset();
+    } else quota.Release(shallow.capacity() * sizeof(EnvironmentFrameEdge));
+  }
   if (!view) return {};
   const auto observations = framed.frames->Observations();
   std::vector<ExceptionNodeId> phases;
@@ -465,7 +497,7 @@ std::optional<analysis::ExceptionBindingView> SelectFrameReads(const analysis::F
   phases.reserve(observations.size());
   quota.Admit(phases.capacity()-observations.size(), sizeof(ExceptionNodeId));
   for (const auto& site : observations) { quota.Step(); phases.push_back(site.phase); }
-  auto traced = AnalyzeEnvironmentBindingTransitions(framed.flow, *view, partition->nested, phases,
+  auto traced = AnalyzeEnvironmentBindingTransitions(framed.flow, *view, alternatives, phases,
       quota.Remaining());
   const auto* routes = std::get_if<EnvironmentBindingTransitions>(&traced);
   if (!routes) return {};
@@ -511,21 +543,21 @@ std::optional<analysis::ExceptionBindingView> SelectFrameReads(const analysis::F
     const auto* cell = std::get_if<EnvironmentFrameCellAccess>(&observations[i].operation);
     if (!cell || cell->kind != EnvironmentFrameAccessKind::kRead) return {};
     const auto ordinary = declaration(view->Environments().Resolve(*site.before, cell->address));
-    const auto nested_storage = view->Environments().Resolve(*site.after, cell->address);
+    const auto alternate_storage = view->Environments().Resolve(*site.after, cell->address);
     if (capture_gap && ordinary) {
-      const auto* error = std::get_if<EnvironmentError>(&nested_storage);
+      const auto* error = std::get_if<EnvironmentError>(&alternate_storage);
       if (error && *error == EnvironmentError::kSlotRange) {
         const auto& insn = framed.flow.instructions[framed.flow.nodes[site.phase.value].instruction.value];
         *capture_gap = PhasedCaptureGap{insn.origin.value_or(insn.pc), insn.pc, cell->address};
         return {};
       }
     }
-    const auto nested = declaration(nested_storage);
-    if (!ordinary || !nested) return {};
-    reads.push_back({site.phase, *ordinary, *nested});
+    const auto alternate = declaration(alternate_storage);
+    if (!ordinary || !alternate) return {};
+    reads.push_back({site.phase, *ordinary, *alternate});
   }
   if (reads.empty()) return {};
-  selection.nested = std::move(partition->nested);
+  selection.alternatives = std::move(alternatives);
   return view;
 }
 
