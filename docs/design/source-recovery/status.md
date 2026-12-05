@@ -17,6 +17,22 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d0de4fe4` · 成员调用实参中的写入和存值（2026-12-06）
+
+- `5505342/echarts.esm.cjs` 方法 `5654568` 在 PC 4 读取成员函数，
+  PC 28 写普通对象属性，PC 34 调用工厂，PC 42 使用原接收者调用已取出的成员。
+  旧普通求值计划无法给实参安排无结果写入及仍被读取的快照。现在由
+  `ArgumentPrefixes` 记录首个实参的这段顺序，使用原始值定义和原始写入点。
+  [单条旧版](../../../artifacts/decompile/main-echarts-array-nested-save-final/record/manifest.json) ·
+  [单条修复后](../../../artifacts/decompile/main-echarts-linear-set-final/record/manifest.json)
+- O0/O2 夹具完成 780 组行为对照，覆盖嵌套调用、命名和计算属性、
+  无结果写入、调用后仍读取存值，以及 getter、setter 和异常。四个已
+  完成的编译对照共 48 份制品逐字节一致，`NestedReverseBack.ets` 的
+  6 份制品也一致。真实记录继续停在方法 `5678174` 的 PC 96，尚未完整。
+  [行为对照](../../../artifacts/decompile/main-echarts-linear-member-proof/candidate.log) ·
+  [夹具制品对照](../../../artifacts/decompile/main-echarts-linear-member-control-parity/parity.json) ·
+  [通用性审计](shape-restrictions-audit.md#成员调用实参中的写入和存值2026-12-06)
+
 ## 仓内动态 ABC `d0de4fe4` · 数组读取嵌套表达式保存的值（2026-12-06）
 
 - `5505342/echarts.esm.cjs` 方法 `5669184` 的数组分配和索引写入

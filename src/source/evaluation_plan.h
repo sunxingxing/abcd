@@ -79,8 +79,8 @@ struct OpEvaluation {
   bool repeats_immediate = false;
   bool operator==(const OpEvaluation&) const = default;
 };
-// Ordered roots whose values are discarded before an exact eager argument.
-// The roots keep their original placements and have no source binding.
+// Ordered roots executed before the value of an exact eager argument.
+// A root keeps its original placement and saves its result if still observed.
 struct ArgumentPrefixes {
   struct Range {
     std::size_t first = 0, count = 0;

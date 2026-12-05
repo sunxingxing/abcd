@@ -1,5 +1,34 @@
 # 按用户要求进行的恢复条件审计
 
+## 成员调用实参中的写入和存值（2026-12-06）
+
+1. **是否共因。** 原始成员读取必须先于实参内的写入和工厂调用。普通
+   顺序计划只能吸收结果被丢弃的表达式根，因此成员读取仍是独立快照，
+   源码无法用成员引用执行此调用。真实方法及 O0/O2 的直接实参、读取
+   外部对象后写入和嵌套工厂调用均在 `kNotInline > kEffectSnapshot`
+   拒绝。
+   [真实方法](../../../artifacts/decompile/main-echarts-array-nested-save-final/record/manifest.json) ·
+   [编译夹具基线](../../../artifacts/decompile/main-echarts-linear-call-prefix-fixtures)
+2. **还会在哪里发生。** 命名或动态键写入、普通调用或成员调用的嵌套、
+   实参求值期间出现 getter、继承 setter 和 Proxy 的场景共用这一义务。
+   夹具保留多个实参和调用后还读取保存值的路径，另有写入先于成员读取的
+   反例。后续实参的存值还需证明左侧实参已经取得所需输入，分相路径仍
+   需要各自的异常处理证明。
+   [夹具和反例](../../../tests/integration/linear_member_argument.mjs)
+3. **什么可以复用。** 原始成员读取、首个实参的前缀和调用必须处于
+   同一条已证明的执行走廊。已有事件时钟必须连续覆盖写入和存值。
+   写入保留普通 `[[Set]]`，因此不会跳过继承 setter 或重排计算键；
+   两个写入来源和键转换抛错都由对照核对。前向复验检查每个原始事件
+   和同一走廊内的快照先定义后使用。
+   [行为证据](../../../artifacts/decompile/main-echarts-linear-member-proof/candidate.log)
+4. **是否统一。** 普通调度把已有的 `ArgumentPrefixes` 和后缀终点
+   索引延伸到前缀写入与保留的值。对象字段和实参共用原始位置的存值
+   表达式。树流通过已有的原始结果定义表核对每次保存，操作数复验
+   消费同一结果。没有新增拓扑、求解或重试。
+   [调度](../../../src/source/evaluation_plan.cc) ·
+   [独立复验](../../../src/source/evaluation_verify.cc) ·
+   [树流](../../../src/source/tree_flow.cc)
+
 ## 数组读取嵌套表达式保存的值（2026-12-06）
 
 1. **是否共因。** 数组最后定义处经过既有私有存储和生命周期证明。旧版用

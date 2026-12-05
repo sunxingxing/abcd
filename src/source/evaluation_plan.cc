@@ -862,11 +862,11 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     std::vector<std::optional<analysis::OpId>> field_owners, field_commits;
     std::vector<std::uint8_t> blocked_fields;
     std::vector<std::size_t> discarded_start;
-    std::vector<analysis::OpId> discarded_end;
-    const auto index_discarded = [&] {
-      if (!discarded_end.empty()) return;
+    std::vector<analysis::OpId> prefix_end;
+    const auto index_prefix_ends = [&] {
+      if (!prefix_end.empty()) return;
       field_budget.Array(discarded_start, graph.ops.size() + 1);
-      field_budget.Array(discarded_end, graph.ops.size() + 1);
+      field_budget.Array(prefix_end, graph.ops.size() + 1);
     };
     if (flow == EvaluationFlow::kNormal && plan.literals) {
       for (const auto& object : plan.literals->objects) {
@@ -876,7 +876,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
           field_budget.Array(field_owners, graph.ops.size());
           field_budget.Array(field_commits, graph.ops.size());
           field_budget.Array(blocked_fields, graph.ops.size());
-          index_discarded();
+          index_prefix_ends();
         }
         field_commits[object.allocation.value] = plan.literals->definitions[object.first + object.count - 1];
         for (const auto field : std::span(plan.literals->definitions).subspan(object.first, object.count)) {
@@ -891,6 +891,9 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       step();
       std::uint32_t serial = 0;
       std::uint32_t last_discarded = 0;
+      std::uint32_t last_argument_effect = 0;
+      std::optional<analysis::OpId> last_argument_store;
+      std::size_t pending_reference_end = 0;
       for (auto cursor = next_op; cursor < end; ++cursor) {
         step();
         const auto index = sequence.At(cursor).value;
@@ -986,7 +989,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
               auto end = serial;
               while (end > group.end) {
                 field_budget.Step();
-                const auto root = discarded_end[end];
+                const auto root = prefix_end[end];
                 const auto interval = groups[root.value];
                 Require(interval.count && interval.end == end && interval.count <= end &&
                     !fields.prefix_fields[root.value], Error::kOwnership);
@@ -1066,7 +1069,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         // An explicit call reads the saved callee and receiver before its
         // arguments. A discarded expression may initialize those bindings.
         if (flow == EvaluationFlow::kNormal && plan.receiver_uses == ReceiverUses::kMemberReference &&
-            last_discarded && NeedsMemberReference(graph, plan, {index}))
+            last_argument_effect && NeedsMemberReference(graph, plan, {index}))
           callee = MemberProperty(graph, plan, {index});
         for (std::uint32_t ordinal = op.use_count; ordinal != 0; --ordinal) {
           step();
@@ -1075,19 +1078,27 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
           if (TemplateHidden(plan, use)) continue;
           if (const auto error = CheckEvaluationUse(graph, occurrence, *shape, ordinal - 1)) return *error;
           own_operand(use);
-          if (!callee || !expected || expected > last_discarded || !EagerCallArgument(op, occurrence)) continue;
-          const auto root = discarded_end[expected];
+          if (!callee || !expected || expected > last_argument_effect || !EagerCallArgument(op, occurrence)) continue;
+          // Extend the leading argument's prefix for a statement expression
+          // and the snapshots around it. A save here cannot move behind a
+          // read in an earlier argument. The ordinary discarded suffix still
+          // applies to every argument.
+          const bool statement_prefix = last_argument_store &&
+              groups[last_argument_store->value].end <= expected &&
+              sequence.Before(*callee, *last_argument_store) && FirstEagerCallArgument(op, use);
+          const auto root = prefix_end[expected];
           if (groups[root.value].end != expected || !groups[root.value].count ||
               !sequence.Before(*callee, root) || !sequence.Before(root, {index})) continue;
           auto& prefixes = plan.argument_prefixes;
           const auto first = prefixes.roots.size();
-          while (expected && expected <= last_discarded) {
+          while (expected && expected <= last_argument_effect) {
             field_budget.Step();
-            const auto prefix = discarded_end[expected];
+            const auto prefix = prefix_end[expected];
             const auto interval = groups[prefix.value];
             if (interval.end != expected || !interval.count || !sequence.Before(*callee, prefix) ||
                 !sequence.Before(prefix, {index}) || prefixes.Owns(prefix) || LiteralFieldPrefix(plan, prefix) ||
-                !NormalDiscardedExpression(graph.ops[prefix.value], plan.operations[prefix.value])) break;
+                !(statement_prefix ? LinearArgumentEffect(graph.ops[prefix.value], plan.operations[prefix.value]) :
+                    NormalDiscardedExpression(graph.ops[prefix.value], plan.operations[prefix.value]))) break;
             if (prefixes.operands.empty()) {
               field_budget.Array(prefixes.operands, graph.uses.size());
               field_budget.Array(prefixes.owners, graph.ops.size());
@@ -1116,18 +1127,36 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
               !module_index.peers.empty() && module_index.peers[index]) { ++serial; ++effects; }
         }
         groups[index] = {effects, effects ? serial : 0};
-        if (flow == EvaluationFlow::kNormal && effects && (field_commits.empty() || !field_commits[index]) &&
-            NormalDiscardedExpression(op, placement)) {
+        if (flow != EvaluationFlow::kNormal || !effects) continue;
+        if (plan.receiver_uses == ReceiverUses::kMemberReference &&
+            visible_uses.first && !visible_uses.multiple &&
+            (std::holds_alternative<analysis::ValueNamedRead>(op.operation) ||
+             std::holds_alternative<analysis::ValuePropertyRead>(op.operation))) {
+          const auto& use = graph.uses[visible_uses.first->value];
+          if (use.role == analysis::OperandRole::kCallee) {
+            const auto* call = std::get_if<analysis::OpId>(&use.owner);
+            if (call && MemberProperty(graph, plan, *call) == analysis::OpId{index} &&
+                sequence.Before({index}, *call))
+              pending_reference_end = std::max(pending_reference_end, sequence.Position(*call));
+          }
+        }
+        const bool discarded = NormalDiscardedExpression(op, placement);
+        if ((field_commits.empty() || !field_commits[index]) &&
+            (discarded || (cursor < pending_reference_end && LinearArgumentEffect(op, placement)))) {
           // A gap in the event clock, including a guard or environment
           // boundary, ends the discarded suffix even when no syntax is built.
           // A pure syntax parent can still own throwing operands.
           field_budget.Step();
-          index_discarded();
-          Require(serial < discarded_start.size(), Error::kInvalidGraph);
-          const auto start = serial - effects;
-          discarded_end[serial] = {index};
-          discarded_start[serial] = last_discarded == start ? discarded_start[start] : start;
-          last_discarded = serial;
+          index_prefix_ends();
+          Require(serial < prefix_end.size(), Error::kInvalidGraph);
+          prefix_end[serial] = {index};
+          last_argument_effect = serial;
+          if (!op.result) last_argument_store = analysis::OpId{index};
+          if (discarded) {
+            const auto start = serial - effects;
+            discarded_start[serial] = last_discarded == start ? discarded_start[start] : start;
+            last_discarded = serial;
+          }
         }
       }
       next_op = end;

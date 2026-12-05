@@ -21,10 +21,15 @@ void VerifyLiteralFieldForests(const analysis::ValueProgram&,
 bool NormalExpressionRoot(const analysis::ValueOp&, const OpEvaluation&);
 bool NormalDiscardedExpression(const analysis::ValueOp&, const OpEvaluation&);
 bool DiscardedArgumentEffect(const analysis::ValueOp&, const OpEvaluation&);
+bool LinearArgumentEffect(const analysis::ValueOp&, const OpEvaluation&);
 inline bool EagerCallArgument(const analysis::ValueOp& operation, const analysis::OperandUse& use) {
   const auto* invoke = std::get_if<analysis::ValueInvoke>(&operation.operation);
   return invoke && invoke->form == analysis::CallArgumentForm::kRegisters &&
       use.role == analysis::OperandRole::kArgument;
+}
+inline bool FirstEagerCallArgument(const analysis::ValueOp& operation, analysis::UseId argument) {
+  const auto& invoke = std::get<analysis::ValueInvoke>(operation.operation);
+  return argument.value - operation.first_use.value == operation.use_count - invoke.arguments;
 }
 bool NormalLiteralPrefixField(const analysis::ValueOp&);
 void IndexLiteralFieldSelections(LiteralFields&, TreeCheckBudget&);

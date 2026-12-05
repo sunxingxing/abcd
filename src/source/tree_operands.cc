@@ -2071,8 +2071,11 @@ class OperandCheck {
       for (const auto root : evaluation_.argument_prefixes.For(use)) {
         budget_.Step(); const auto& expression = tree_.expressions[value.value];
         const auto* sequence = std::get_if<SequenceExpr>(&expression.expression);
-        RequireMeaning(sequence && expression.origin.value == op.origin.value &&
-            flow_.expressions[root.value] == sequence->left, Error::kOperand);
+        RequireMeaning(sequence && expression.origin.value == op.origin.value, Error::kOperand);
+        const auto* saved = original_.definitions.Find(sequence->left);
+        const auto* source = saved ? std::get_if<OriginalResultDefinition>(&saved->origin) : nullptr;
+        RequireMeaning(flow_.expressions[root.value] == sequence->left ||
+            (evaluation_.operations[root.value].temporary && source && source->operation == root), Error::kOperand);
         value = sequence->right;
       }
       Input(graph_.uses[use.value].operand, value, use);

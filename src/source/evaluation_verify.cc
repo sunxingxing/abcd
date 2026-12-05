@@ -613,14 +613,19 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         const auto& use = graph.uses[i];
         const auto* owner = std::get_if<analysis::OpId>(&use.owner);
         Require(owner && EagerCallArgument(graph.ops[owner->value], use), Error::kOwnership);
+        const analysis::UseId argument{static_cast<std::uint32_t>(i)};
+        const bool linear_entry = flow == EvaluationFlow::kNormal &&
+            FirstEagerCallArgument(graph.ops[owner->value], argument);
         auto before = MemberProperty(graph, plan, *owner);
         Require(before.has_value(), Error::kOwnership);
-        for (const auto prefix : argument_prefixes.For({static_cast<std::uint32_t>(i)})) {
+        for (const auto prefix : argument_prefixes.For(argument)) {
           sequence_budget.Step();
-          Require(prefix.value < graph.ops.size() &&
-              argument_prefixes.owners[prefix.value] == analysis::UseId{static_cast<std::uint32_t>(i)} &&
-              (range.logical_reference ? DiscardedArgumentEffect(graph.ops[prefix.value], plan.operations[prefix.value]) :
-                  NormalDiscardedExpression(graph.ops[prefix.value], plan.operations[prefix.value])) &&
+          Require(prefix.value < graph.ops.size(), Error::kOwnership);
+          const auto& root = graph.ops[prefix.value];
+          const auto& placement = plan.operations[prefix.value];
+          const bool owned = range.logical_reference ? DiscardedArgumentEffect(root, placement) :
+              linear_entry ? LinearArgumentEffect(root, placement) : NormalDiscardedExpression(root, placement);
+          Require(argument_prefixes.owners[prefix.value] == argument && owned &&
               !LiteralFieldPrefix(plan, prefix) && (flow == EvaluationFlow::kPhased ||
                   range.logical_reference ||
                   (sequence.Before(*before, prefix) && sequence.Before(prefix, *owner))), Error::kOrder);
@@ -1010,7 +1015,10 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
                 continue;
               }
               Require(placement.kind == EvaluationKind::kRoot, Error::kOwnership);
-              Require(producer.block != op.block || visits[result->value] == EvaluationVisit::kDone,
+              const bool owned_prefix = flow == EvaluationFlow::kNormal &&
+                  argument_prefixes.Owns(*result) && sequence.Before(*result, frame.op) &&
+                  !argument_prefixes.InLogicalReference(*argument_prefixes.owners[result->value]);
+              Require((producer.block != op.block && !owned_prefix) || visits[result->value] == EvaluationVisit::kDone,
                       Error::kUnavailableValue);
             }
           } else if (frame.next_operand - operands.Size() < keys.size()) {
