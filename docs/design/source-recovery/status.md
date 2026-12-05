@@ -17,6 +17,21 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `b58b037a` · 展开实参中的导入调用（2026-12-05）
+
+- `640589/CeliaConverse.mjs` 从拒绝转为完整，输出 53,658 字节。
+  `643346/getHighlightContent` 在两个展开实参中恢复导入调用和短路
+  选值。PC 40、124 对应选值，PC 66、143 对应展开，PC 77、154 对应
+  调用，PC 229 对应异常日志。发布源码通过 Node 语法检查。
+  [实包位置和字节对照](../../../artifacts/decompile/main-celia-converse-verified/verification.json) ·
+  [通用性审计](shape-restrictions-audit.md#展开实参中的导入调用2026-12-05)
+- Release 构建和两项定向 CTest 通过。新增 O0/O2 夹具通过 126 组
+  行为对照，覆盖替换活绑定、调用前取值、迭代失败和异常后的部分结果。
+  `SearchState.mjs` 与 `ContactService.mjs` 各五份制品以
+  `--workers 8` 与 `4c76bdae7` 对照逐字节一致。
+  [定向测试](../../../artifacts/decompile/main-celia-converse-fixtures/targeted-ctest.log) ·
+  [行为对照](../../../artifacts/decompile/main-celia-converse-fixtures/behavior.log)
+
 ## 仓内动态 ABC `b58b037a` · 短路分支入口的异常快照（2026-12-05）
 
 - `574443/ContactService.mjs` 从拒绝转为完整，输出 9,186 字节。

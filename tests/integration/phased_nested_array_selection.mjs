@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
-import {join} from 'node:path';
+import {dirname, join} from 'node:path';
+import {pathToFileURL} from 'node:url';
 
 const [engine, compiler] = process.argv.slice(2);
 const asModule = text => import('data:text/javascript;base64,' + Buffer.from(text).toString('base64'));
@@ -68,6 +69,104 @@ function observe(run, state, flag, failure) {
   return {events, result: result === marker ? 'caught' : result};
 }
 
+// The callee is a live import. Rebinding it during argument evaluation
+// distinguishes the original snapshot from a lookup delayed until invocation.
+function observeImportedCallees(run, set, preferred, text, fault) {
+  const events = [], marker = {}, token = {};
+  const event = name => {
+    events.push(name);
+    if (name === fault) throw marker;
+  };
+  const expand = name => function (value) {
+    assert.equal(this, undefined);
+    event(name);
+    return {
+      [Symbol.iterator]() {
+        event(name + ' iterator');
+        let done = false;
+        return {next() {
+          event(name + ' next');
+          if (done) return {done: true};
+          done = true;
+          return {done: false, value};
+        }};
+      },
+    };
+  };
+  const convert = function (value) {
+    assert.equal(this, undefined);
+    event('convert');
+    return value === 'duplicate' ? token : value.toUpperCase();
+  };
+  set(expand('first expand'), convert);
+  const input = {
+    get first() { event('first'); set(expand('second expand'), convert); return preferred ? token : ''; },
+    get second() { event('fallback'); return 'fallback value'; },
+    get third() { event('third'); set(expand('late expand'), expand('late convert')); return text; },
+  };
+  const value = run(input, error => {
+    assert.equal(error, marker);
+    event('caught');
+  });
+  return {events, value: value.map(item => item === token ? 'token' : item)};
+}
+
+async function checkImportedCallees(directory) {
+  const source = join(directory, 'imported-callees.mjs');
+  const dependency = 'spread-dependency.mjs';
+  const bindings = `export let expand, convert;
+    export function set(nextExpand, nextConvert) { expand = nextExpand; convert = nextConvert; }`;
+  const fixture = `import {expand, convert} from './${dependency}';
+    export function run(input, report) {
+      let result = [];
+      try {
+        result.push(...expand(input.first || input.second));
+        result.push(...expand(convert(input.third || '')));
+        result = [...new Set(result)];
+      } catch (error) {
+        report(error);
+      }
+      return result;
+    }`;
+  writeFileSync(source, fixture);
+  writeFileSync(join(directory, dependency), bindings);
+  const importFile = path => import(pathToFileURL(path));
+  const {run: original} = await importFile(source);
+  const {set: setOriginal} = await importFile(join(directory, dependency));
+  const {run: delayed} = await asModule(fixture
+    .replace(`'./${dependency}'`, JSON.stringify(pathToFileURL(join(directory, dependency)).href))
+    .replace('result.push(...expand(input.first || input.second));',
+      'const value = input.first || input.second; result.push(...expand(value));'));
+  assert.notDeepEqual(observeImportedCallees(delayed, setOriginal, true, 'duplicate'),
+    observeImportedCallees(original, setOriginal, true, 'duplicate'));
+
+  let compared = 0;
+  for (const opt of [0, 2]) {
+    const output = join(directory, `imported-callees-O${opt}`);
+    execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=12',
+      `--opt-level=${opt}`, `--output=${output}.abc`, source]);
+    execFileSync(engine, [`${output}.abc`, output, '--workers', '8', '--debug-artifacts']);
+    const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+    const record = records.find(row => row.source_status !== 2);
+    assert.ok(record?.source_complete, `imported callees O${opt}: ${JSON.stringify(record?.source_failure)}`);
+    const recoveredPath = join(output, record.source);
+    const importedPath = join(dirname(recoveredPath), dependency);
+    writeFileSync(importedPath, bindings);
+    const {run: recovered} = await importFile(recoveredPath);
+    const {set: setRecovered} = await importFile(importedPath);
+    for (const preferred of [true, false]) for (const text of ['', 'duplicate', 'message']) {
+      const {events} = observeImportedCallees(original, setOriginal, preferred, text);
+      for (const fault of new Set([undefined, ...events])) {
+        assert.deepEqual(observeImportedCallees(recovered, setRecovered, preferred, text, fault),
+          observeImportedCallees(original, setOriginal, preferred, text, fault),
+          `imported callees O${opt}: ${preferred} / ${text} / ${fault}`);
+        ++compared;
+      }
+    }
+  }
+  console.log(`${compared} imported callee behavior comparisons`);
+}
+
 const directory = mkdtempSync(join(process.cwd(), 'abcd-phased-nested-array-'));
 let compared = 0;
 try {
@@ -100,6 +199,7 @@ try {
     }
   }
   console.log(`${compared} nested array selection behavior comparisons`);
+  await checkImportedCallees(directory);
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }
