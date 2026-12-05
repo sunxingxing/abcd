@@ -626,6 +626,18 @@ ExceptionCopyEmission BuildExceptionCopyEmission(const ValueProgram& graph,
       // Source flow still checks every throw against the shared snapshot.
       Require(std::holds_alternative<ValueAwait>(op.operation) && op.result);
       auto continuation = shared.root;
+      if (plan.for_of && plan.operations[i].kind == EvaluationKind::kForOfEvent) {
+        const auto member = plan.for_of->identity.operations[i];
+        if (member && member->role == ForOfRole::kAdvanceAwait) {
+          const auto& loop = plan.for_of->identity.loops[member->protocol.value];
+          if (shared.root == loop.acquisition) {
+            // The save belongs to the loop's acquisition, but the resumed
+            // result belongs to its implicit step and is checked there.
+            Require(loop.await == OpId{static_cast<std::uint32_t>(i)} && loop.result == *op.result);
+            continuation = loop.check;
+          }
+        }
+      }
       if (!literal_owners.empty() && literal_owners[i]) {
         if (const auto use = NestedLiteralUse(plan, OpId{static_cast<std::uint32_t>(i)})) {
           Require(use->value < graph.uses.size());

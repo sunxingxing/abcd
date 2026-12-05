@@ -17,6 +17,24 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d0de4fe4` · 异步迭代步骤的异常暂存（2026-12-06）
+
+- `10704821/IndexRefreshTasks.mjs` 的方法 `10705041` 越过求值阶段的
+  `kCatchState`。迭代器获取处统一保存 catch 可观察的状态；该保存点早于
+  `next()` 的 await。新检查使用已验证的同一迭代器步骤，把恢复值的
+  可用性核对放在结果对象检查处，继续核对每条抛出边的暂存和派发。
+  [旧位置跟踪](../../../artifacts/decompile/main-index-refresh-availability-trace/trace.log)
+- SDK O0 见证从同一失败转完整。三项迭代器暂存的定向 CTest 通过，
+  其中包含 440 组新增异步行为对照。更新 catch 状态、循环体自己的 await
+  及提前退出的六份 O0/O2 已完整对照，共 72 份制品字节相同。
+  空循环 O2 仍在独立的 await 区域识别处拒绝。
+  [旧版夹具](../../../artifacts/decompile/main-index-refresh-native-await-fixtures/baseline-test.log) ·
+  [行为对照](../../../artifacts/decompile/main-index-refresh-native-await-fixtures/ctest.log) ·
+  [字节对照](../../../artifacts/decompile/main-index-refresh-native-await-fixtures/parity.json) ·
+  [通用性审计](shape-restrictions-audit.md#异步迭代步骤的异常暂存2026-12-06)
+- 真实记录仍停在分相树的迭代器恢复所有权检查，原 PC 3149。
+  [当前清单](../../../artifacts/decompile/main-index-refresh-native-await-candidate/record/manifest.json)
+
 ## 仓内动态 ABC `d0de4fe4` · Switch 分支内的可选成员调用（2026-12-06）
 
 - `9490636/AppCtrlTaskUtils.ets` 已完整导出，源码 4,922 字节，通过 DevEco
