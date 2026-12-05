@@ -1068,7 +1068,8 @@ std::vector<std::size_t> SelectionOrder(const ValueProgram& graph, std::span<con
 // order. Only continuation chains are grouped. This is ordering, not admission:
 // every attempted domain still checks readiness and the full effect interval.
 std::vector<std::size_t> EvaluationOrder(const ValueProgram& graph,
-    std::span<const SelectionRegion> regions, const SelectionIndex& index, TreeCheckBudget& budget) {
+    std::span<const SelectionRegion> regions, const SelectionIndex& index, TreeCheckBudget& budget,
+    std::span<const std::optional<OpId>> published = {}) {
   auto order = SelectionOrder(graph, regions, budget);
   const auto retained = budget.ActiveBytes();
   {
@@ -1078,9 +1079,7 @@ std::vector<std::size_t> EvaluationOrder(const ValueProgram& graph,
     std::vector<std::uint8_t> emitted;
     budget.Array(branches, graph.ops.size()); budget.Array(groups, count); budget.Array(ranks, count);
     budget.Array(starts, count + 1); budget.Array(cursor, count); budget.Array(members, count);
-    // At most one containment, route-entry and preceding-field edge per region.
-    constexpr std::size_t kEdgesPerRegion = 3;
-    budget.Array(incoming, count); budget.Array(outgoing, count + 1); budget.Array(targets, kEdgesPerRegion * count);
+    budget.Array(incoming, count); budget.Array(outgoing, count + 1);
     budget.Array(queue, count); queue.clear(); budget.Array(result, count); budget.Array(emitted, count);
     for (std::size_t i = 0; i < count; ++i) { budget.Step(); branches[regions[i].branch.value] = i; groups[i] = i; ranks[i] = 1; }
     const auto root_of = [&](std::size_t i) {
@@ -1113,7 +1112,18 @@ std::vector<std::size_t> EvaluationOrder(const ValueProgram& graph,
     };
     const auto edges = [&](const auto& add) {
       for (std::size_t i = 0; i < count; ++i) {
-        budget.Step(); const auto branch = regions[i].prefix_parent ? regions[i].prefix_parent : regions[i].parent;
+        budget.Step(); const auto& region = regions[i];
+        // The earlier interval claims the join prefix before the later one
+        // claims its header. Once a literal field stays in statement form,
+        // its unpublished selections may disappear from the field order.
+        if (!published.empty() && !region.parent && published[region.merged.value] == region.branch) {
+          if (const auto next = index.headers[region.join.value]; next && groups[i] != groups[*next]) {
+            const auto& following = regions[*next];
+            if (following.header == region.join && published[following.merged.value] == following.branch)
+              add(groups[i], groups[*next]);
+          }
+        }
+        const auto branch = region.prefix_parent ? region.prefix_parent : region.parent;
         if (!branch) continue;
         Require(branches[branch->value].has_value()); const auto parent = *branches[branch->value];
         if (groups[i] != groups[parent]) add(groups[i], groups[parent]);
@@ -1137,6 +1147,7 @@ std::vector<std::size_t> EvaluationOrder(const ValueProgram& graph,
     };
     edges([&](std::size_t from, std::size_t to) { ++outgoing[from + 1]; ++incoming[to]; });
     for (std::size_t i = 0; i < count; ++i) { budget.Step(); outgoing[i + 1] += outgoing[i]; cursor[i] = outgoing[i]; }
+    budget.Array(targets, outgoing.back());
     edges([&](std::size_t from, std::size_t to) { targets[cursor[from]++] = to; });
     const auto later = [&](std::size_t a, std::size_t b) { budget.Step(); return ranks[a] > ranks[b]; };
     for (std::size_t i = 0; i < count; ++i) {
@@ -4350,7 +4361,7 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
     }
     arm.checked = true;
   };
-  for (const auto r : EvaluationOrder(graph, regions, index, budget)) {
+  for (const auto r : EvaluationOrder(graph, regions, index, budget, plan.logical_values)) {
     budget.Step(); const auto& region = regions[r];
     if (!arm_owners.empty() && arm_owners[region.branch.value]) {
       // Replay the complete original arm at its dependency-ordered entry.
