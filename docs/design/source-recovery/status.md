@@ -17,6 +17,20 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `bc90266d` · 模块顶层的正常与异常结束（2026-12-05）
+
+- `325746/a25.mjs` 从拒绝转为完整，发布 2,144 字节。模块入口
+  `326062` 的 PC 779 分支在 PC 797 执行原来的 `throw`，或在 PC 799
+  正常结束。两个位置都保留在发布的源码映射中，源码通过 Node 语法检查。
+  同文件的 `325307`、`325540`、`326090` 各五份制品与 `630c8ad85`
+  基线在同样请求 `--workers 8` 的定向导出中逐字节一致。
+  [实包导出和位置](../../../artifacts/decompile/main-module-abrupt-confirmed/verification.json)
+- Release 构建和两项定向 CTest 通过。O0/O2 的五种模块形态完成 58 组
+  Node 行为对照。单元反例验证会覆盖待处理异常的 `finally` 返回仍会被拒绝。
+  本轮只验证一条目标记录及三个既有记录，未重跑整包或设备运行。
+  [定向验证](../../../artifacts/decompile/main-module-abrupt-final/targeted-ctest.log) ·
+  [通用性审计](shape-restrictions-audit.md#模块顶层的正常与异常结束2026-12-05)
+
 ## 仓内动态 ABC `b58b037a` · 旧版本 Sendable 的模块读取（2026-12-05）
 
 - `1264548/Model.ets` 由拒绝转为完整，输出 1,048 字节。

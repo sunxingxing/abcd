@@ -1009,12 +1009,13 @@ class TreePrinter {
     if (!body || !body->child_count || !Tree().parameters.empty() || !Tree().captures.empty() ||
         Tree().self || Tree().callable != CallableKind::kFunction || Tree().strictness != Strictness::kStrict)
       throw Error::kUnsupportedContext;
-    const auto last = Tree().children[body->first_child + body->child_count - 1];
-    if (!std::holds_alternative<ReturnStmt>(Tree().statements[last.value].statement)) throw Error::kUnsupportedContext;
-    for (std::size_t i = 0; i < Tree().statements.size(); ++i) {
-      Step();
-      if (std::holds_alternative<ReturnStmt>(Tree().statements[i].statement) && i != last.value)
-        throw Error::kUnsupportedContext;
+    if (script_body_) {
+      const auto last = Tree().children[body->first_child + body->child_count - 1];
+      for (std::size_t i = 0; i < Tree().statements.size(); ++i) {
+        Step();
+        if (std::holds_alternative<ReturnStmt>(Tree().statements[i].statement) && i != last.value)
+          throw Error::kUnsupportedContext;
+      }
     }
     for (const auto& node : Tree().expressions) {
       Step();
@@ -1193,7 +1194,8 @@ class TreePrinter {
   void CheckStructure() {
     std::size_t peak=0;std::uint64_t work=0;
     {
-      auto checked=VerifyTreeStructure(Tree(),remaining_,scope_);
+      auto checked = ProgramBody() && !script_body_ && !StaticBody() ?
+          VerifyModuleTreeStructure(Tree(), remaining_, scope_) : VerifyTreeStructure(Tree(), remaining_, scope_);
       if(const auto* error=std::get_if<TreeStructureError>(&checked)) {
         if(*error==TreeStructureError::kResourceLimit)throw Error::kResourceLimit;
         if(*error==TreeStructureError::kWorkLimit)throw Error::kWorkLimit;
@@ -3404,7 +3406,7 @@ class TreePrinter {
       Step(1 + std::bit_width(selection->returns.size()));
       const auto exit = std::ranges::lower_bound(selection->returns, at.id);
       if (exit != selection->returns.end() && *exit == at.id) {
-        if (node.implicit_receiver) throw Error::kUnsupportedContext;
+        if (node.implicit_receiver || ProgramBody()) throw Error::kUnsupportedContext;
         // Evaluate the original payload exactly once. A throwing key, getter or
         // conversion takes the ordinary catch with the old marker.
         const auto& plan = *scope_->close_frames;
