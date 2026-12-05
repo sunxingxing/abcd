@@ -12858,3 +12858,24 @@ TDZ 行为或 marker 在下一次浅帧异常前已经复位。真实样例及
 [旧版路径拒绝](../../../artifacts/decompile/main-e12-path-witness/real.log) ·
 [暂存归属追踪](../../../artifacts/decompile/main-e12-joint-witness/real.log) ·
 [定向行为](../../../tests/integration/short_circuit_reference_prefix.mjs)
+
+## 共用汇合与入口块的选择重放（2026-12-05）
+
+1. `ResourceTitleCard.ets` 的 `isPraised` 选择结束后，在同一个块先写字段，
+   再进入 `praiseCount` 的可选读取。构建阶段把两者列入同一对象的字段依赖。
+   后一个字段的回退留在普通语句以后，重放阶段省略未发布的回退选择，因而把
+   后一个已发布的选择排在前面。`Available` 据已占用的头块拒绝前一个区间。
+   独立编译的两个 O2 字面量复现同一拒绝。
+2. 该顺序同样适用于普通字段、可选读取、三元臂和对象展开的组合。测试覆盖空值、
+   布尔转换、条件臂、后续字段的副作用和提前抛出。没有在真实 Ark 运行时对照
+   本记录，也没有对整包或循环回边组合做回归。
+3. 重放只从两个已发布区域的汇合块和头块导出先后关系，让旧的可用性检查先看到
+   汇合前缀。不同块的选择仍通过现有控制走廊与区间证明。恢复条件、事件唯一性、
+   同块位置顺序和异常语义没有额外准入条件。
+4. `EvaluationOrder` 使用原有选择索引和重放调度，在现有边枚举中增加这个
+   依赖。每个选择至多贡献一条，按实际边数分配存储，无新增控制流图、图复制或
+   求解。`Domain::Verify` 继续验证每个区间的消费与效果顺序。
+
+[旧版重放顺序](../../../artifacts/decompile/main-resource-title-card-order-facts/trace.log) ·
+[定向行为](../../../tests/integration/literal_selection_order.mjs) ·
+[位置与制品](../../../artifacts/decompile/main-resource-title-card-final/verification.json)

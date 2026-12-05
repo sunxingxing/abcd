@@ -17,6 +17,27 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `951674b3` · 字面量字段间的选择重放顺序（2026-12-05）
+
+- `909265/ResourceTitleCard.ets` 完整输出 31,078 字节。方法 `909707`
+  的 `isPraised` 选择链在 `praiseCount` 选择的头块内先求值。后一个字段
+  的回退留在普通语句时，验证阶段的字段索引省略了该回退。旧版因此先验证
+  `praiseCount`，占用了前一个选择链尚需核对的汇合块，在 PC 39 报
+  `EvaluationError::kOwnership > EvaluationObligation::kLogicalInput`。
+  现按已发布选择的真实汇合块和头块关系安排重放，先核对同块的求值前缀。
+  效果、唯一消费和可用性仍由原来的区间证明核对。
+  [旧版重放](../../../artifacts/decompile/main-resource-title-card-order-facts/trace.log) ·
+  [完整输出](../../../artifacts/decompile/main-resource-title-card-final/record/manifest.json)
+- 两个独立编译的 O2 字面量夹具复现原拒绝，候选的 O0/O2 夹具共通过
+  384 组 Node 行为对照，覆盖 getter 顺序、空值回退、成员调用接收者、展开和
+  抛出值身份。另六个近邻各用两个优化级别编译，导出命令均使用 `--workers 8`，
+  132 份制品逐字节一致。当前方法 PC 39、56、74、97、112、127、141 映射
+  到发布源码第 407–409 行，记录级方法映射仍标为 `partial_methods`。
+  [定向用例](../../../tests/integration/literal_selection_order.mjs) ·
+  [旧版用例](../../../artifacts/decompile/main-resource-title-card-final/baseline-test.log) ·
+  [CTest](../../../artifacts/decompile/main-resource-title-card-final/candidate-test.log) ·
+  [制品和位置](../../../artifacts/decompile/main-resource-title-card-final/verification.json)
+
 ## 仓内动态 ABC `92c21481` · 字面量内 await 的异常暂存（2026-12-05）
 
 - `1995586/MovingPhotoController.mjs` 已完整输出 16,488 字节。方法
