@@ -432,11 +432,11 @@ void VerifyOriginalMode(const abc::MethodBody& body, const analysis::ExceptionFl
   }
 }
 
-template<class Visible, class Erased, class Redundant = std::nullptr_t>
+template<class Visible, class Erased, class Recover = std::nullptr_t>
 void VerifyRetainedRegisterUses(const analysis::ExceptionFlow& flow,
     const analysis::ExceptionSsa& ssa, std::span<std::uint8_t> visited,
     std::vector<analysis::SsaValueId>& pending, std::uint8_t seen, Visible visible,
-    Erased erased, GeneratorCompletionFailure& failure, Redundant redundant = nullptr) {
+    Erased erased, GeneratorCompletionFailure& failure, Recover recover = nullptr) {
   using namespace analysis;
   failure = {Error::kKind, Check::kErasedDefinition, {}};
   pending.clear();
@@ -457,8 +457,8 @@ void VerifyRetainedRegisterUses(const analysis::ExceptionFlow& flow,
     if (erased(value)) {
       const auto definition = std::get<InstructionValue>(ssa.Values()[value.value].origin);
       const auto site = flow.nodes[definition.instruction.value].instruction.value;
-      if constexpr (!std::is_same_v<Redundant, std::nullptr_t>) {
-        if (redundant(value, site)) {
+      if constexpr (!std::is_same_v<Recover, std::nullptr_t>) {
+        if (recover(value, site)) {
           for (const auto& use : ssa.Reads(OriginalNode(flow, site, analysis::ExceptionPhase::kBefore))) queue(use.value);
           continue;
         }
@@ -518,8 +518,8 @@ void VerifyAsyncResumeModes(const abc::MethodBody& body, const abc::FrameLayout&
 void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& frame,
     const analysis::ExceptionFlow& original, std::size_t state_store, const YieldProtocol& entry,
     std::span<const YieldProtocol> yields, std::span<const GeneratorDelegate> delegates,
-    std::span<const std::uint8_t> retained, std::span<const ProtocolPart> protocol,
-    std::size_t bytes, GeneratorCompletionFailure& failure,
+    std::span<std::uint8_t> retained, std::span<const ProtocolPart> protocol,
+    std::size_t& source_entry, std::size_t bytes, GeneratorCompletionFailure& failure,
     const analysis::ExceptionSsa* shared = nullptr,
     const analysis::NormalFlow* delegate_normal = nullptr) {
   using namespace analysis;
@@ -573,6 +573,22 @@ void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& 
   erase(entry.suspend + kStoreResult);
   erase(entry.suspend + kStoreMode);
   if (entry.resume.continuation_reload) erase(*entry.resume.continuation_reload, true);
+  const auto entry_return = entry.suspend + kDispatch;
+  const auto entry_throw = entry.suspend + entry.resume.return_body + kPreservingTailSize;
+  const auto in_entry_setup = [&](std::size_t site) {
+    return (entry.resume.return_test && site >= entry_return && site < *entry.resume.return_test) ||
+        (entry.resume.throw_test && site >= entry_throw && site < *entry.resume.throw_test);
+  };
+  if (entry.resume.return_test || entry.resume.throw_test) {
+    // Initial NEXT reaches both discriminator inputs in order. A source
+    // definition restored from either input cannot read a removed resume,
+    // branch result, or other accumulator transport. Mark their actual SSA
+    // definitions along with the potential source initializers.
+    for (auto i = entry.prefix; i < source_entry; ++i) {
+      MethodTiming::Poll();
+      if (!retained[i]) erase(i, true);
+    }
+  }
   const auto state = entry.resume.origin.state;
   const auto state_definition = ssa->Write(node(state_store, ExceptionPhase::kCommit));
   Require(state_definition.has_value());
@@ -680,7 +696,20 @@ void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& 
     }
   }
   std::optional<std::vector<std::uint8_t>> redundant_copies;
-  const auto redundant = [&](SsaValueId value, std::size_t site) {
+  const auto preserve = [&](SsaValueId value, std::size_t site) {
+    if (in_entry_setup(site)) {
+      // A throw into a suspended-start generator leaves before the body.
+      // Retaining an input must not make a VM-only user catch publishable.
+      const auto initial_throw = entry.suspend + entry.resume.protocol_size - 1;
+      const auto& exceptional = original.nodes[node(initial_throw, ExceptionPhase::kBefore).value].exception;
+      if (exceptional && exceptional->target &&
+          exceptional->target->handler_pc != body.handlers.back().offset) return false;
+      // Resume proved these fallthrough intervals on initial NEXT. Preserve
+      // only the demanded definitions and verify their inputs in this walk.
+      retained[site] = 1;
+      source_entry = std::min(source_entry, site);
+      return true;
+    }
     if (!(visited[value.value] & kErasedDelegate) || !delegate_normal) return false;
     const auto copy_at = [&](std::size_t instruction) {
       const auto* assignment = std::get_if<ScalarAssignment>(&original.instructions[instruction].operation);
@@ -715,7 +744,7 @@ void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& 
         return retained[instruction] &&
             !(protocol[instruction] == ProtocolPart::kNextTransfer &&
                 std::holds_alternative<Accumulator>(values[use.value.value].slot));
-      }, [&](SsaValueId value) { return visited[value.value] & kErased; }, failure, redundant);
+      }, [&](SsaValueId value) { return visited[value.value] & kErased; }, failure, preserve);
 }
 std::vector<std::uint8_t> ValidateCleanup(const abc::MethodBody& body, std::size_t begin,
     ResumeRegion& resume, const abc::FrameLayout& frame,
@@ -1525,6 +1554,28 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
       collect(*entry_resume);
       for (const auto& item : yields) collect(item.resume);
     }
+    auto source_entry = prepared ? enter + 2 : first;
+    bool verified_resume_registers = false;
+    const auto verify_resume_registers = [&] {
+      failure = {Error::kKind, Check::kOriginalRegisters, entry_resume->origin.suspend};
+      const auto& graph = original();
+      VerifyResumeRegisters(body, frame, graph, enter + 1,
+          {enter, enter + kEntryPrefix, *entry_resume}, yields, delegates, retained, protocol, source_entry,
+          bytes, failure, delegate_registers ? &*delegate_registers : nullptr,
+          delegate_normal ? &*delegate_normal : nullptr);
+      verified_resume_registers = true;
+    };
+    std::optional<GeneratorCompletionFailure> resume_failure;
+    // Transported initial discriminators may carry source definitions.
+    // Select them before emission, but keep projection failures first: an
+    // unclaimed VM instruction cannot be diagnosed as ordinary source.
+    if (entry_resume && (entry_resume->return_test || entry_resume->throw_test)) {
+      try { verify_resume_registers(); }
+      catch (Error error) {
+        if (error != Error::kKind) throw;
+        resume_failure = failure;
+      }
+    }
     failure = {Error::kKind, Check::kProjection, {}};
     std::size_t next_protocol = 0;
     for (std::size_t i = 0; i < handler; ++i) {
@@ -1571,6 +1622,10 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
         }
       }
     }
+    if (resume_failure) {
+      failure = *resume_failure;
+      throw Error::kKind;
+    }
     // Rewritten RETURN dispatch bypasses the erased VM THROW/NEXT handshake.
     std::size_t next_return = 0;
     for (auto& site : result.body.instructions) {
@@ -1584,16 +1639,11 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
     // Selected catch must be identical at the native yield and VM THROW site;
     // result/mode writes lost on native THROW must be dead at handler entry.
     const auto catch_inputs = [&] {
-      if (entry_resume && (needs_original ||
+      if (entry_resume && !verified_resume_registers && (needs_original ||
           std::ranges::any_of(delegates, [](const auto& item) {
             return std::holds_alternative<analysis::DelegateErasedDefinitions>(*item.origin.private_registers);
-          }))) {
-        failure = {Error::kKind, Check::kOriginalRegisters, entry_resume->origin.suspend};
-        const auto& graph = original();
-        VerifyResumeRegisters(body, frame, graph, enter + 1,
-            {enter, enter + kEntryPrefix, *entry_resume}, yields, delegates, retained, protocol, bytes, failure,
-            delegate_registers ? &*delegate_registers : nullptr, delegate_normal ? &*delegate_normal : nullptr);
-      }
+          })))
+        verify_resume_registers();
       delegate_registers.reset();
       bytes += delegate_register_bytes;
       if (delegate_normal) {
@@ -1724,7 +1774,7 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
       // A closed parameter-prefix edge enters Prepare, whose entire protocol
       // is owned here. Native entry continues at its first retained body port.
       const bool owned_entry = source < code[enter].offset && site.branch_target == code[enter].offset;
-      if (owned_entry) site.branch_target = code[prepared ? enter + 2 : first].offset;
+      if (owned_entry) site.branch_target = code[source_entry].offset;
       const auto target = *site.branch_target;
       const auto original = std::lower_bound(code.begin(), code.end(), target,
           [](const auto& instruction, auto offset) { return instruction.offset < offset; });

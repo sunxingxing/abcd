@@ -17,6 +17,22 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `9b4510e9` · 初次恢复与源码共享的定义（2026-12-05）
+
+- `434992/SparseMatrix.mjs` 完整输出 35,486 字节，通过 `node --check`。
+  方法 `435616` 的 PC 40 保存整数 1，随后既参与初次恢复的 THROW 判断，
+  也用于 PC 102 和 PC 144 的源码计算。旧投影移除了这份定义。现由原有
+  SSA 保留读取证明挑出被源码需要的初次 NEXT 准备指令，并沿原读值查证其输入。
+  这些指令按原序保留，其他握手指令继续折叠。
+  [旧版单条拒绝](../../../artifacts/decompile/main-mathjs-sparse-state-verified/sparse/manifest.json) ·
+  [完整输出](../../../artifacts/decompile/main-mathjs-sparse-constants-final/sparse/manifest.json) ·
+  [通用性审计](shape-restrictions-audit.md#初次恢复与源码共享的定义2026-12-05)
+- 普通循环与带 catch 的循环共 4 个 O0/O2 夹具，96 组 Node 行为对照全部通过，
+  把源码下标改成读取 VM 恢复模式的变异继续拒绝。5 项定向 CTest 通过。
+  `DenseMatrix.mjs` 的五份制品用 `--workers 8` 对照逐字节一致。
+  PC 40 映射到第 740 行，PC 102 和 144 映射到第 741 和 744 行。
+  [验证](../../../artifacts/decompile/main-mathjs-sparse-constants-final/verification.json)
+
 ## 仓内动态 ABC `9b4510e9` · 生成器状态槽再利用（2026-12-05）
 
 - `434992/SparseMatrix.mjs` 的方法 `435616` 在异常构造分支 PC 82 覆盖了
@@ -29,10 +45,6 @@
   实参的变异被拒绝。先前恢复的 `DenseMatrix.mjs` 用 `--workers 8` 导出后，
   源码、声明、元数据和两份位置制品逐字节一致。
   [验证](../../../artifacts/decompile/main-mathjs-sparse-state-verified/verification.json)
-- `SparseMatrix.mjs` 还停在同一个方法的 `kErasedDefinition`。PC 40 保存的
-  整数 1 同时供初始恢复模式判断和后续普通源码读取。下一步需要在剥离握手时保留
-  仍有源码用途的纯值定义。
-  [当前拒绝](../../../artifacts/decompile/main-mathjs-sparse-state-verified/sparse/manifest.json)
 
 ## 仓内动态 ABC `9b4510e9` · 优化后的同步生成器委托（2026-12-05）
 

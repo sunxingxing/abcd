@@ -4663,6 +4663,10 @@ if(BUILD_TESTING)
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/switch_default_edges.mjs
         $<TARGET_FILE:abc_structure>
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/switch_default_edges)
+      add_test(NAME generator_entry_constants_cli_test COMMAND ${ABCD_NODE_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/generator_entry_constants.mjs
+        $<TARGET_FILE:abc_structure>
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/generator_entry_constants)
       add_test(NAME generator_state_reuse_cli_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/generator_state_reuse.mjs
         $<TARGET_FILE:abc_structure>
