@@ -79,6 +79,32 @@
    [引用规划和复验](../../../src/source/phase_selection_operands.cc) ·
    [旧字段登记跟踪](../../../artifacts/decompile/main-common-config-field-replay-sites/trace.log)
 
+## 先于可选实参的受守卫读取（2026-12-06）
+
+1. **是否共因。** 调用前缀的早先实参只登记读取，遗漏了同一已证明配对中的
+   原守卫。真实 ABC 在守卫处拒绝。普通调用和固定 SDK 的可选实参近邻已能由
+   原组合路径证明，未在近邻复现同一个失败点。
+   [原前缀跟踪](../../../artifacts/decompile/main-util-call-order-trace/trace.log) ·
+   [既有调用对照](../../../tests/integration/guarded_calls.mjs)
+2. **还会在哪里发生。** 后续条件、短路表达式和可选链都可能跨越一条较早实参的
+   词法读取。配对证明独立支持纯寄存器搬运和基本块拆分。O0/O2 近邻覆盖早先
+   与稍后读取、成员接收者、异步和捕获处理。受守卫的 Sendable 槽可消费同一
+   配对类型，尚无触发此失败的实样。
+   [配对证明](../../../src/analysis/guarded_reads.cc) ·
+   [近邻对照](../../../artifacts/decompile/main-util-guarded-reference-parity/verification.json)
+3. **什么可以复用。** 同一精确实参最多拥有一对读取和守卫。前缀仍必须到达守卫
+   并核对原捕获处理和异常暂存。实样的对照检查 TDZ 先于可选属性读取，成员 getter
+   先于 TDZ，实参期间替换成员时仍调用原函数并保持接收者。错误异常区域和伪造
+   归属仍拒绝。
+   [行为护栏](../../../tests/integration/util_checked_argument.mjs) ·
+   [独立复验反例](../../../tests/unit/source/guarded_call_test.cc)
+4. **是否统一。** 分相选择发现与复验均沿相同的调用前缀借用 `GuardedRead`，
+   使用已有原始指令和实参位置登记。引用复验与表达式组合复验继续独立。
+   一份组合如果覆盖此读取，也必须覆盖同一守卫。其他捕获读取仍使用其原组合或
+   字段归属。
+   [调用前缀](../../../src/source/phase_selection_operands.cc) ·
+   [组合检查](../../../src/source/phase_composition.cc)
+
 ## 异步迭代步骤的异常暂存（2026-12-06）
 
 1. **是否共因。** 真实方法与 SDK O0 空循环都在异常保存组中检查隐式 await
