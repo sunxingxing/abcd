@@ -8,6 +8,7 @@ const [engine, compiler, buildDirectory] = process.argv.slice(2);
 const first = 'const response = await api.execute("Delete", owner.devices[i]?.id());';
 const second = 'log.info("reply:" + owner.devices[i]?.name() + ":" + response?.code);';
 const third = 'await api.client().notify(owner.devices[i]?.network());';
+const eagerOptional = 'log.info(owner.choose(i), "prefix:" + owner.optional?.(i) + ":suffix");';
 const loop = body => `for (let i = 0; i < owner.devices.length; ++i) {
   try { ${body} } catch (error) { log.error(error); }
 }`;
@@ -19,6 +20,7 @@ const fixtures = {
   'two-loop': `export async function run(owner, api, log) { ${loop(first + second)} }`,
   'three-loop': `export async function run(owner, api, log) { ${loop(first + second + third)} }`,
   independent: run(guarded(first + second + third)),
+  'optional-callee-eager': run(guarded(eagerOptional)),
   'nested-predicate': run(guarded(`const response = await api.execute("Delete",
     (owner.choose(i) ? owner.left : owner.right)?.id()); ${second}`)),
   'saved-later': run(guarded(`let id;
@@ -74,6 +76,18 @@ async function observe(form, module, count, missing, answer, failureAt, mutate) 
       return function(index) {
         note('choose', this === deviceOwner, index);
         return index === 0;
+      };
+    },
+    get optional() {
+      note('read:optional');
+      logReplaced = true;
+      if (answer === 'null') return undefined;
+      if (answer === 'reject') return 1;
+      return function(index) {
+        note('optional', this === deviceOwner, index);
+        return {
+          [Symbol.toPrimitive](hint) { note('optional:primitive', hint); return 'value'; },
+        };
       };
     },
     get left() { note('get:left'); return devices[0]; },
@@ -168,7 +182,13 @@ try {
   assert.notEqual(hoisted, originalSource);
   const trace = module => observe('two-loop', module, 1, -1, 'reply', 0, true);
   assert.notDeepEqual(await trace(await load(hoisted)), await trace(await load(originalSource)));
-  console.log(JSON.stringify({sources, comparisons, detectedMutations: 1}));
+  const originalOptional = fixtures['optional-callee-eager'];
+  const reorderedOptional = originalOptional.replace(eagerOptional,
+    'const value = owner.optional?.(i); log.info(owner.choose(i), "prefix:" + value + ":suffix");');
+  assert.notEqual(reorderedOptional, originalOptional);
+  const optional = module => observe('optional-callee-eager', module, 1, -1, 'reply', 0, false);
+  assert.notDeepEqual(await optional(await load(reorderedOptional)), await optional(await load(originalOptional)));
+  console.log(JSON.stringify({sources, comparisons, detectedMutations: 2}));
 } finally {
   rmSync(scratch, {recursive: true, force: true});
 }

@@ -172,14 +172,18 @@ class Composition {
       if (module.pair.guard) excluded_[module.pair.guard->value] = 1;
     }
     for (std::size_t i = 0; i < plan.logical_objects.size(); ++i) { budget.Step(); if (plan.logical_objects[i]) excluded_[i] = 1; }
-    // Events owned by a committed selection: its retained prefix roots and the
-    // inline predicate chain of its branch, each with its own inline subtree.
+    // Events owned by a committed selection include its retained prefix and
+    // predicate subtrees. A predicate snapshot executes at its verified first
+    // test even when its result is also read by another test or the call arm.
     budget.Array(owner_, graph.ops.size()); budget.Array(owned_count_, graph.ops.size());
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       budget.Step(); const auto root = roots[i];
       std::optional<OpId> owner;
       if (root.value < plan.phase_prefixes.size() && plan.phase_prefixes[root.value]) owner = plan.phase_prefixes[root.value];
       else if (region_of_[root.value] && Committed(root)) owner = root;
+      else if (const auto test = plan.phase_selections.empty() ? root :
+                   PhasePredicateExecutionRoot(graph, plan, roots, root);
+               test != root && conditions[test.value]) owner = regions_[*conditions[test.value]].branch;
       else if (root.value < plan.phase_references.size() && plan.phase_references[root.value]) {
         // Use the published callee/operand occurrence to include its events
         // in the same interval as the call. SelectionSpan still checks catch
