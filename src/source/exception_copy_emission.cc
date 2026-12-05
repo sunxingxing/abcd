@@ -619,12 +619,27 @@ ExceptionCopyEmission BuildExceptionCopyEmission(const ValueProgram& graph,
     const auto shape = DescribeEvaluation(op.operation);
     if (shape && shape->source == SourceEvaluation::kSuspending &&
         shared.root != OpId{static_cast<std::uint32_t>(i)}) {
-      // The phased importer represents successful await resumption at its
-      // Commit. An enclosing root can share the save only on that continuation.
-      // Source flow independently checks the private slot at each throw.
-      const auto& root = graph.ops[shared.root.value];
-      Require(std::holds_alternative<ValueAwait>(op.operation) && op.result &&
-          ValueAvailableAt(graph, order->Dominators(), *op.result, root.block, root.order));
+      // The phased importer defines the await result on its successful
+      // resumption. A literal opens at allocation, then evaluates its
+      // fields. For a certified literal operand, check its exact use in
+      // the same group instead of requiring it at the original allocation.
+      // Source flow still checks every throw against the shared snapshot.
+      Require(std::holds_alternative<ValueAwait>(op.operation) && op.result);
+      auto continuation = shared.root;
+      if (!literal_owners.empty() && literal_owners[i]) {
+        if (const auto use = NestedLiteralUse(plan, OpId{static_cast<std::uint32_t>(i)})) {
+          Require(use->value < graph.uses.size());
+          const auto& occurrence = graph.uses[use->value];
+          const auto* consumer = std::get_if<OpId>(&occurrence.owner);
+          Require(consumer && consumer->value < owners.size() &&
+              owners[consumer->value] == shared.root && occurrence.life == ValueLife::kLive &&
+              SameStageOperand(ResolveEvaluationOperand(plan, occurrence.operand),
+                  ResolveEvaluationOperand(plan, *op.result)));
+          continuation = *consumer;
+        }
+      }
+      const auto& resumed = graph.ops[continuation.value];
+      Require(ValueAvailableAt(graph, order->Dominators(), *op.result, resumed.block, resumed.order));
     }
     if (op.exceptional == ExceptionalCompletion::kImpossible) continue;
     const auto& representative = std::get<ThrowCopies>(plan.exceptions->placements[shared.bundle]);

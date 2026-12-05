@@ -163,6 +163,127 @@ async function compareLiteralRoots() {
   }
 }
 
+const awaitedArray = '[target.first(), await api.load(input), target.last()]';
+const awaitedLiterals = {
+  array: awaitedArray,
+  consecutive: '[target.first(), await api.load(input), await api.load(input), target.last()]',
+  object: '{flag: target.first(), value: await api.load(input), tail: target.last()}',
+};
+
+function awaitedLiteralSource(literal) {
+  return `import {api, log} from './deps.mjs';
+const label = 'send';
+export async function run(target, input) {
+  let saved = -1;
+  try {
+    saved = target.before(input);
+    const item = ${literal};
+    return await target.send(item);
+  } catch (error) {
+    log.info(label, 'msg:' + error?.code + ':' + error?.message + '', saved);
+    return saved;
+  }
+}`;
+}
+
+async function observeAwaitedLiteral(run, initialize, fault) {
+  const events = [];
+  const marker = {code: 'failure', message: fault};
+  const input = {value: 19};
+  const event = (name, result) => {
+    events.push(name);
+    if (name === fault) throw marker;
+    return result;
+  };
+  let count = 0;
+  const api = {get load() {
+    const index = ++count;
+    return event(`get load ${index}`, function (argument) {
+      assert.equal(this, api);
+      assert.equal(argument, input);
+      return event(`load ${index}`, {get then() {
+        return event(`then getter ${index}`, function (resolve, reject) {
+          events.push(`then call ${index}`);
+          if (fault === `reject ${index}`) reject(marker);
+          else resolve(input);
+        });
+      }});
+    });
+  }};
+  const target = {
+    before(value) { assert.equal(value, input); return event('before', 27); },
+    first() { return event('first', 5); },
+    last() { return event('last', 14); },
+    get send() {
+      return event('get send', function (item) {
+        assert.equal(this, target);
+        const captured = Array.isArray(item) ? item : [item.flag, item.value, item.tail];
+        assert.ok(captured.slice(1, -1).every(value => value === input));
+        events.push(['item', Object.keys(item), captured.map(value => value === input ? 'original' : value)]);
+        return event('send', 42);
+      });
+    },
+  };
+  const log = {get info() {
+    return event('get info', function (label, message, saved) {
+      assert.equal(this, log);
+      events.push(['info', label, message, saved]);
+      event('info call');
+    });
+  }};
+  initialize(api, log);
+  try {
+    return {events, result: await run(target, input)};
+  } catch (error) {
+    assert.equal(error, marker);
+    return {events, thrown: true};
+  }
+}
+
+async function compareAwaitedLiterals() {
+  let comparisons = 0;
+  for (const [name, literal] of Object.entries(awaitedLiterals)) {
+    const source = awaitedLiteralSource(literal);
+    const input = join(directory, `awaited_${name}.js`);
+    writeFileSync(input, source);
+    for (const opt of [0, 2]) {
+      const label = `awaited_${name}-O${opt}`;
+      const out = join(directory, label);
+      const abc = out + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+        `--opt-level=${opt}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, out, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
+      const row = records.find(record => record.source_status !== 2);
+      assert.ok(row?.source_complete, `${label} ${stringify(row?.source_failure)}`);
+      const emitted = join(out, row.source);
+      const original = join(dirname(emitted), 'original.mjs');
+      const deps = join(dirname(emitted), 'deps.mjs');
+      writeFileSync(original, source);
+      writeFileSync(deps, `export let api, log;
+export function initialize(service, logger) { api = service; log = logger; }`);
+      const {initialize} = await import(pathToFileURL(deps));
+      const {run: before} = await import(pathToFileURL(original));
+      const {run: after} = await import(pathToFileURL(emitted));
+      for (const fault of ['', 'before', 'first', 'get load 1', 'load 1', 'then getter 1', 'reject 1',
+        'get load 2', 'load 2', 'then getter 2', 'reject 2', 'last', 'get send', 'send']) {
+        assert.deepEqual(await observeAwaitedLiteral(after, initialize, fault),
+          await observeAwaitedLiteral(before, initialize, fault), `${label} ${fault}`);
+        ++comparisons;
+      }
+      if (name === 'array' && opt === 2) {
+        const moved = join(dirname(emitted), 'moved.mjs');
+        writeFileSync(moved, source.replace(`const item = ${awaitedArray};`,
+          'const loaded = await api.load(input); const item = [target.first(), loaded, target.last()];'));
+        const {run: reordered} = await import(pathToFileURL(moved));
+        assert.notDeepEqual(await observeAwaitedLiteral(reordered, initialize, 'reject 1'),
+          await observeAwaitedLiteral(before, initialize, 'reject 1'));
+      }
+    }
+  }
+  console.log(stringify({awaitedLiteralComparisons: comparisons, detectedMutations: 1}));
+}
+
 try {
   for (const [name, receiver, observed] of [
     ['global', 'JSON', false], ['member', 'cfg.codecs', false], ['observed', 'cfg.codecs', true],
@@ -198,6 +319,7 @@ export function initialize(log, status) { logger = log; codes = status; }`);
     }
   }
   await compareLiteralRoots();
+  await compareAwaitedLiterals();
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }

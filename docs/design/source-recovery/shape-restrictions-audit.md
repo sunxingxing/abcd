@@ -1,5 +1,29 @@
 # 按用户要求进行的恢复条件审计
 
+## 字面量内 await 的异常暂存（2026-12-05）
+
+1. **共因。** `MovingPhotoController.mjs/1996088` 的统一暂存方案已
+   恢复外层方法引用，原 `BuildExceptionCopyEmission` 却将字面量
+   分配当作内部 await 的值消费点。API 18 的 O0/O2 数组夹具在同一
+   可用性检查拒绝，覆盖了同一所有者的另一条路线。
+   [实包阶段证据](../../../artifacts/decompile/main-moving-photo-stage-current-trace/record.log) ·
+   [数组基线](../../../artifacts/decompile/main-moving-photo-awaited-literal-final-test/baseline.log)
+2. **近邻。** 已验证数组元素、连续 await、对象字段与值在后续成员
+   调用中的使用。对象作为实参、先保存对象和带三元字段的八个 O0/O2
+   近邻保留原产物。提前 await 会改动拒绝时哪些字段已执行，测试
+   能区分该变异。仅在条件臂挂起且各臂异常快照不同的编译形态仍待
+   定向覆盖。
+   [源码夹具](../../../tests/integration/phased_literal_field_root.mjs) ·
+   [制品对照](../../../artifacts/decompile/main-moving-photo-controller-release/verification.json)
+3. **适用条件。** 字面量已有事件归属与 `NestedLiteralUse` 必须指出
+   同一暂存组中的活跃操作数。该操作数解析出的 SSA 值必须等于 await
+   的结果，成功 Commit 必须支配该确切消费点。共享暂存仍检查派发、
+   快照内容和写入位置。本规则沿用非字面量及其他挂起类型的原准入。
+4. **所有者。** `BuildExceptionCopyEmission` 复用现有字面量归属、
+   操作数索引和效果顺序的支配结果。独立复验继续重算同一暂存检查，
+   后续源码流核对每个抛出点的暂存值。没有新增图、图复制或求解。
+   [字面量事件视图](literal-event-view.md#await-operands-and-catch-snapshots)
+
 ## 迭代器关闭后的 catch 绑定（2026-12-05）
 
 1. **共因。** `ThemeResourceController.mjs/1957623` 和类尚未准备的 O0/O2

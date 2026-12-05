@@ -238,3 +238,14 @@ Final acceptance: full build passed; fixed source suite 65/65 serial; new tests
 2/2; targeted 13/14 (known phased_literal_test mutation failure); required sweep
 115/116 (known family_source_cli_test owner/origin-arena failure). No printer or
 printed-spelling expectation changes were needed.
+
+## Await operands and catch snapshots
+
+An allocation opens a literal's evaluation interval. Its fields or elements
+can consume values that become available later in the interval, including
+the successful result of an `await`. When the literal event view assigns
+that await to a shared catch-save group, exception staging checks availability
+at the original verified nested operand use. The recorded consumer must
+still own the resolved result in the same group. The allocation continues to
+anchor the shared save. Snapshot equality, original dispatch, and each throw
+site's save availability remain independently checked.
