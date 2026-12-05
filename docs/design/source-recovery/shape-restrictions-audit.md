@@ -1,5 +1,29 @@
 # 按用户要求进行的恢复条件审计
 
+## 谓词与并行边复制（2026-12-06）
+
+1. **是否共因。** 真实方法在条件边同时产生谓词和被保留的成员值。旧来边
+   候选从外部调用的直接实参选出合流值，漏掉先被后续谓词使用的结果。固定
+   SDK 比较变体的 O0/O2 同样在保存读取后跨区保留成员调用的 Reference。
+   [原始读与来边](../../../artifacts/decompile/main-d16-taro-phi-census-final/record.log) ·
+   [基线夹具拒绝](../../../artifacts/decompile/main-d16-taro-predicate-copies-final/before-phased_literal_predicates-saved.log)
+2. **还会在哪里发生。** 该义务适用于随后由字段及实参使用的条件值。比较和
+   显式保存覆盖两类谓词组合；空接收者、空属性值和未选臂验证短路。逐个
+   执行边上的 getter 指定异常，并在 getter 内替换已取得的调用成员。
+   显式保存的 O0 降级仍有独立缺口，另有多个不同测试观察同一值的布局未扩展。
+   [行为夹具](../../../tests/integration/phased_literal_predicates.mjs) ·
+   [编译变体](../../../artifacts/decompile/main-d16-taro-normal-copy-compiled-final)
+3. **什么可以复用。** 原边须有唯一可辨认的谓词结果，其他值仍属于同一并行
+   复制。已保留的表达式根必须对应原计划中的实际复制源；顺序、可用性和
+   异常快照照常由作用域及实参证明检查。其他独立读取不构成同一个谓词。
+   [候选与调度](../../../src/source/phased_selections.cc) ·
+   [定向行为与已输出制品](../../../artifacts/decompile/main-d16-taro-predicate-copies-final)
+4. **是否统一。** 原分相选择分析借用同一表达式归属索引，一次记下每个候选
+   值的谓词归属。现有选择复验和输出继续处理同一并行复制计划，保持路径、
+   分支内的保存位置和每个实际复制源。构造器、挂起和独立作用域的兼容性
+   依然由原发布义务决定，本次仅核对了分相字段和定向近邻。
+   [真实记录对照](../../../artifacts/decompile/main-d16-taro-predicate-copies-final/verification.json)
+
 ## 字面量的条件臂与边复制（2026-12-06）
 
 1. **是否共因。** `5741838` 的可选实参重试已为条件臂和外层对象复验求值，
