@@ -4,8 +4,10 @@
 #include "../analysis/value_edits.h"
 #include "checked_read_event.h"
 #include "derived_native_protocol.h"
+#include "evaluation_disposition.h"
 #include "evaluation_liveness.h"
 #include "evaluation_plan.h"
+#include "exception_result_stages.h"
 #include "exception_tree.h"
 #include "for_in_evaluation.h"
 #include "for_of_evaluation.h"
@@ -1565,6 +1567,48 @@ std::vector<SelectionRegion> FindPhasedSelections(const analysis::ValueProgram& 
     if (predicate_prefixes.empty()) budget.Array(predicate_prefixes, graph.blocks.size());
     predicate_prefixes[region.header.value] = PredicatePrefix{*region.prefix_parent, region.join};
   }
+  // A standalone catch save has no expression to carry it when a statement
+  // arm becomes a selected operand. Keep that path in ordinary control.
+  // Use the final copy placements: uniform staging is only a discovery domain.
+  const auto statement_stage = [&](OpId id, const WorkBlock& block) {
+    if (!evaluation.exceptions ||
+        Disposition(evaluation.operations[id.value].kind) != EvaluationDisposition::kAnchor) return false;
+    const auto& emission = evaluation.exception_emission;
+    if (!emission.entries.empty() && emission.entries[id.value]) {
+      const auto& group = emission.groups[*emission.entries[id.value]];
+      if (group.count && Disposition(evaluation.operations[group.root.value].kind) ==
+          EvaluationDisposition::kAnchor) return true;
+    }
+    const auto& phis = *evaluation.phis;
+    for (std::uint32_t i = 0; i < block.edge_count; ++i) {
+      budget.Step();
+      const EdgeId edge{block.first_edge.value + i};
+      const auto& flow = graph.edges[edge.value];
+      if (flow.kind != FlowEdgeKind::kException || graph.phases[flow.source.value].operation != id) continue;
+      const IncomingKey incoming{edge};
+      const auto bundle = std::lower_bound(phis.bundles.begin(), phis.bundles.end(), incoming,
+          [&](const PhiBundle& row, const IncomingKey& key) {
+            budget.Step(); return IncomingLess(row.incoming, key);
+          });
+      if (bundle == phis.bundles.end() || !SameIncoming(bundle->incoming, incoming)) continue;
+      const auto index = static_cast<std::size_t>(bundle - phis.bundles.begin());
+      if (!emission.bundles.empty() && emission.bundles[index]) continue;
+      const auto& copies = *evaluation.exceptions;
+      for (std::size_t copy = bundle->first; copy < std::size_t(bundle->first) + bundle->count; ++copy) {
+        budget.Step();
+        if (ProtocolConsumedCopy(copies, phis, copy)) continue;
+        const auto slot = copies.staging[copy];
+        if (slot && exceptions && exceptions->result_stages &&
+            ProvenResultStageSlot(exceptions->result_stages->stages, *slot)) continue;
+        return true;
+      }
+    }
+    return false;
+  };
+  const auto statement_backed = [&](const SelectionRegion& region) {
+    return evaluation.operations[region.branch.value].kind == EvaluationKind::kRoot ||
+        (binding_indices[region.branch.value] && !region.arm_prefixes.empty());
+  };
   const bool track_close_guards = evaluation.for_of && evaluation.cells;
   const auto note_guard = [&](OpId id, SelectionRegion& selection) {
     if (evaluation.operations[id.value].kind != EvaluationKind::kCellGuard) return;
@@ -1587,8 +1631,7 @@ std::vector<SelectionRegion> FindPhasedSelections(const analysis::ValueProgram& 
     // Bind their final execution owners, including effects left standalone
     // after operand composition. A graph candidate cannot move such a root
     // into the parent block or make it part of the selected value.
-    const bool check_prefixes = evaluation.operations[owner.branch.value].kind == EvaluationKind::kRoot ||
-        (binding_indices[owner.branch.value] && !owner.arm_prefixes.empty());
+    const bool check_prefixes = statement_backed(owner);
     auto effects = check_prefixes ? owner.ArmEffects(consequent) : std::span<const OpId>{};
     std::span<const OpId> child_prefix;
     if (check_prefixes && child) {
@@ -1612,7 +1655,7 @@ std::vector<SelectionRegion> FindPhasedSelections(const analysis::ValueProgram& 
         if (op.life != ValueLife::kLive) continue;
         if (track_close_guards) note_guard(id, owner);
         if (!check_prefixes) continue;
-        if (RetainedLiteralCommitOwner(evaluation, id)) return false;
+        if (statement_stage(id, block) || RetainedLiteralCommitOwner(evaluation, id)) return false;
         if (!child_prefix.empty() && child_prefix.front() == id) {
           child_prefix = child_prefix.subspan(1);
           continue;
@@ -1666,7 +1709,8 @@ std::vector<SelectionRegion> FindPhasedSelections(const analysis::ValueProgram& 
     // Discovery may cross an effectful scalar-test path, but only its
     // operand/original-site certificate owns those conditional snapshots.
     // Without that certificate retain the ordinary statement decision.
-    bool condition_effects = false;
+    bool condition_effects = false, condition_stage = false;
+    const bool check_condition_stage = statement_backed(region);
     for (const auto phase : region.condition_phases) {
       const auto& block = graph.blocks[phase.value];
       for (std::uint32_t i = 0; i < block.op_count; ++i) {
@@ -1674,9 +1718,11 @@ std::vector<SelectionRegion> FindPhasedSelections(const analysis::ValueProgram& 
         const auto& op = graph.ops[id.value];
         if (op.life != ValueLife::kLive) continue;
         condition_effects |= HasOrderedEffect(op);
+        condition_stage |= check_condition_stage && statement_stage(id, block);
         if (track_close_guards) note_guard(id, region);
       }
     }
+    if (condition_stage) continue;
     if ((condition_effects || !region.arm_effects.empty()) && !binding_indices[region.branch.value] &&
         !FindPhaseSelectionOperand(graph, evaluation, region.branch)) continue;
     const auto& node = control.nodes[headers[region.header.value]->value];

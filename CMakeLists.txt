@@ -589,6 +589,10 @@ if(BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/util_checked_argument.mjs
       $<TARGET_FILE:abc_structure> "${ABCD_COLLECTION_COMMONLIBS_ABC}" "${CMAKE_CURRENT_BINARY_DIR}")
     set_tests_properties(util_checked_argument_source_test PROPERTIES TIMEOUT 30)
+    add_test(NAME chat_view_catch_selection_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/chat_view_catch_selection.mjs
+      $<TARGET_FILE:abc_structure> "${ABCD_COLLECTION_COMMONLIBS_ABC}" "${CMAKE_CURRENT_BINARY_DIR}")
+    set_tests_properties(chat_view_catch_selection_source_test PROPERTIES TIMEOUT 30)
   endif()
   add_executable(snapshot_operands_test tests/unit/analysis/snapshot_operands_test.cc)
   target_include_directories(snapshot_operands_test PRIVATE src/analysis tests/support)
