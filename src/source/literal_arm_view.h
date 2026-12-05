@@ -17,7 +17,7 @@ struct LiteralArmView {
 };
 using LiteralArmResult = std::variant<LiteralArmView, LiteralArmError>;
 // Shared immutable-graph indexes. Requires verified LiteralPlan and SSA.
-// Phased queries retain Commit availability and the common catch/no-staging
+// Phased queries retain Commit availability and the common catch-placement
 // obligations. Self-referencing phase scratch makes the index non-movable. Arm
 // queries are cached by the allocation's unique phi occurrence. Successful
 // dominated ranges are disjoint: each contains exactly one entire forest and

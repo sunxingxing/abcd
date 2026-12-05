@@ -571,7 +571,10 @@ void TreeEdgeFlow::EmbeddedStages(const std::function<void(analysis::OpId, ExprI
     // its leading saves. Check the original edges before publishing the
     // unstaged value for the independent operand and snapshot checks.
     if (const auto field = flow_.Initializer(operation)) {
-      if (entry != operation && prefix(outer)) {
+      // Match the leading save by its original edge before looking for an
+      // RHS save followed by staging. A prefix can start with several copies
+      // of this same edge, including when the field is its own entry.
+      if (prefix(outer)) {
         flow_.expressions[operation.value] = consume_prefix(outer);
         return true;
       }

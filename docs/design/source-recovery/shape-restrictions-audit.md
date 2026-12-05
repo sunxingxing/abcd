@@ -13234,3 +13234,24 @@ TDZ 行为或 marker 在下一次浅帧异常前已经复位。真实样例及
 [旧版拒绝](../../../artifacts/decompile/main-celia-call-final/baseline-test.log) ·
 [行为与反例](../../../tests/integration/phased_forwarded_immediate.mjs) ·
 [定向验证](../../../artifacts/decompile/main-celia-call-final/verification.json)
+
+## 条件字面量的异常快照（2026-12-05）
+
+1. `LiveViewCapsule.mjs` 两个字面量臂的分配和属性定义带异常快照。旧版
+   拒绝任何此类字面量臂，即使统一快照计划能表示所有原始状态，导致接收者
+   调用不能内联。放行正确计划后，树逆向校验又把相同原边的多条前缀保存
+   误读为字段求值后的保存。O0/O2 `try/finally` 夹具复现两个检查点。
+2. 带 `finally` 的调用内求值以及先独立求值再调用均做行为对照。覆盖
+   接收者、正常和异常 await、清理、外层错误传播。更新捕获状态后抛出的
+   字面量反例仍拒绝合并；把更新放到抛错之后会改变 catch 实际看到的值。
+   带第三层字面量或额外调用的探针仍停在树放置检查。
+3. 独立 Before 保存仍由原路处理。统一快照路须对每个原始异常事件证明
+   处理器和快照相等，继续验证合流前每个 Commit。树校验按原始边标识和
+   完整前缀序列判定，字段求值后的保存仍保留独立的时间点义务。
+4. `LiteralArmIndex` 消费 `PhaseCorridors::NeedsLocalStage` 和 `SameCatch`，
+   `TreeEdgeFlow` 复用原有边保存匹配和语义复验。未增加构图、索引或重试。
+
+[旧版字面量臂轨迹](../../../artifacts/decompile/main-live-view-capsule-arm-trace/trace.log) ·
+[保存误判轨迹](../../../artifacts/decompile/main-live-view-capsule-field-verifier-trace/trace.log) ·
+[行为与反例](../../../tests/integration/phased_literal_arm_staging.mjs) ·
+[定向验证](../../../artifacts/decompile/main-live-view-capsule-final/verification.json)
