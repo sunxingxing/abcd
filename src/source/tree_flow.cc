@@ -1467,11 +1467,14 @@ class FlowCheck {
             Require(flow_.expressions[evaluation_.logical_values[snapshot->value.value]->value] == actual, Error::kPlacement);
             return;
           }
-          Require(actual.value < tree_.expressions.size() &&
-              (std::holds_alternative<SymbolExpr>(tree_.expressions[actual.value].expression) ||
-               std::holds_alternative<ThisExpr>(tree_.expressions[actual.value].expression)), Error::kPlacement);
+          Require(actual.value < tree_.expressions.size(), Error::kPlacement);
+          const auto& expression = tree_.expressions[actual.value].expression;
+          if (RepeatedEvaluationOperand(graph_, evaluation_, ResolveEvaluationValue(evaluation_, snapshot->value)))
+            Require(std::holds_alternative<TreeLiteral>(expression), Error::kPlacement);
+          else Require(std::holds_alternative<SymbolExpr>(expression) || std::holds_alternative<ThisExpr>(expression),
+              Error::kPlacement);
           // LogicalEdges retains this actual occurrence on its original phi
-          // edge. The independent operand checker verifies the exact snapshot.
+          // edge. The operand checker verifies the original value or literal.
           return;
         }
         if (const auto* nested = std::get_if<SelectionChild>(&input)) {

@@ -203,7 +203,7 @@ std::vector<SelectionRegion> NestedPhaseSelections(const ValueProgram& graph,
         const bool inline_operand = producer &&
             BeforeLogicalFusion(graph, plan, producer->op.value).kind == EvaluationKind::kPhiInput &&
             plan.operations[producer->op.value].consumer == input;
-        if (!inline_operand && !HasRetainedEvaluationValue(graph, plan, *value)) continue;
+        if (!inline_operand && !HasForwardableSelectionValue(graph, plan, *value)) continue;
         const PhiPath leaf{*first, *value};
         const PathOwner path = inline_operand ? PathOwner{leaf} : PathOwner{PhiSnapshotPath{leaf}};
         if (accepts(block_id, read_path(path))) save_path(block_id, path);
@@ -230,7 +230,7 @@ std::vector<SelectionRegion> NestedPhaseSelections(const ValueProgram& graph,
       const auto* merged = std::get_if<ValueId>(&use.owner);
       const auto operand = ResolveEvaluationOperand(plan, use.operand);
       const auto* value = std::get_if<ValueId>(&operand);
-      if (!merged || !value || !HasRetainedEvaluationValue(graph, plan, *value)) return {};
+      if (!merged || !value || !HasForwardableSelectionValue(graph, plan, *value)) return {};
       // All direct edges into this phi share its original observation proof.
       if (!one_argument(*merged)) return {};
       return Path{*merged, std::nullopt, graph.edges[edge.value].target, edge, SelectionSnapshot{*value}};
