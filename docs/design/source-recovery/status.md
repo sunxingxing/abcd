@@ -17,6 +17,23 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d0de4fe4` · 嵌套迭代器关闭的返回值交接（2026-12-05）
+
+- `2788091/PaymentActionGroup.ets` 在 `dfb94e7aa` 的关闭出口证明拒绝，现
+  完整发布 29,111 字节。方法 `2788865/getDispatchMetaData` 在 PC 363 保留
+  属性读取映射，PC 542 和 544 分别归属内外层 `for…of`。六项关闭入口、
+  出口及求值定向测试通过。真实方法的两路返回使用同一交接边，交换两路
+  的值仍被独立验证拒绝。
+  [位置核验](../../../artifacts/decompile/main-payment-return-acceptance/verification.json) ·
+  [定向测试](../../../artifacts/decompile/main-payment-return-verifier-v2/ctest.log) ·
+  [通用性审计](shape-restrictions-audit.md#嵌套迭代器关闭的返回值交接2026-12-05)
+- 目标方法经 SDK O0/O2 单独回编，通过 315 组基于原字节码分支的 Node
+  行为对照。整份源码回编仍被派生构造器中的 `return super(...)` 拒绝。
+  以上一条 `SysIntegrityCheck.ets` 和 `catch`、`finally` 各两种 SDK
+  优化级别为对照，`--workers 8` 的五类制品逐字节一致。没有执行批量扫描。
+  [行为对照](../../../artifacts/decompile/main-payment-return-behavior/behavior.log) ·
+  [整份源码回编诊断](../../../artifacts/decompile/main-payment-return-census/sdk-O0.log)
+
 ## 仓内动态 ABC `cd2489b7` · Sendable 类的连续别名槽（2026-12-05）
 
 - `1404251/SysIntegrityCheck.ets` 在基线 `b50b19726` 拒绝，现完整

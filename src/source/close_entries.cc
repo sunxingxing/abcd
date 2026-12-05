@@ -1681,6 +1681,11 @@ class Derivation {
     }
     close.guard_bypass=bypass_edge;
     close.continuation=pending.close;
+    if (close.continuation && pending.pending.kind == PendingCompletionKind::kReturn) {
+      const auto* value = std::get_if<SsaValueId>(&pending.pending.payload);
+      const auto* phi = value ? std::get_if<PhiValue>(&in_.ssa.Values()[value->value].origin) : nullptr;
+      if (phi && phi->block.value == guard.first.value) close.return_merge = *value;
+    }
     if(pending.pending.kind==PendingCompletionKind::kThrow) {
       const auto payload=std::get<SsaValueId>(pending.pending.payload);
       const auto* origin=std::get_if<InstructionValue>(&in_.ssa.Values()[payload.value].origin);
@@ -1734,6 +1739,7 @@ class Derivation {
       // immutable inputs. Discover the guard, pending values and exits
       // independently, then match the ordered query before reusing its solve.
       q_.Require(known->protocol == close.protocol && known->read == close.read &&
+          known->return_merge == close.return_merge &&
           close.entries.size() == known->entries.size() && close.exits.size() == known->exits.size(),
           CloseEntryError::kCorrespondence, read);
       q_.Step(close.entries.size() + close.exits.size());
@@ -1871,7 +1877,7 @@ std::variant<std::uint64_t, CloseEntryFailure> CheckEntries(const CloseEntries& 
     if(!step())return CloseEntryFailure{CloseEntryError::kWorkLimit};
     if(a.protocol!=b.protocol || a.read!=b.read || a.iteration!=b.iteration || a.predicate!=b.predicate ||
         a.state_write!=b.state_write || a.state_slot!=b.state_slot || a.guard_bypass!=b.guard_bypass ||
-        a.continuation!=b.continuation || a.await!=b.await || a.precision!=b.precision ||
+        a.continuation!=b.continuation || a.await!=b.await || a.return_merge!=b.return_merge || a.precision!=b.precision ||
         a.entries.size()!=b.entries.size() || a.exits.size()!=b.exits.size())
       return CloseEntryFailure{CloseEntryError::kCorrespondence,a.protocol,a.read};
     for(std::size_t e=0;e<a.exits.size();++e) {

@@ -1166,7 +1166,10 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       // allowance already covered them and their simultaneous scratch.
       step(phi_budget.Work());
       for (std::size_t i = 0; i < phi_inputs.size(); ++i) {
-        step(); if (!phi_inputs[i] || pinned[i]) continue;
+        step();
+        // The raw edge can own an expression only if source publication has
+        // no other observation, including any native completion payload.
+        if (!phi_inputs[i] || pinned[i] || visible[i].multiple || visible[i].first != phi_inputs[i]) continue;
         auto& placement = plan.operations[i];
         if (placement.kind != EvaluationKind::kRoot) continue;
         placement = {EvaluationKind::kPhiInput, phi_inputs[i], {}};

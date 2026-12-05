@@ -70,19 +70,60 @@ int main(int argc, char** argv) {
     const auto read_in_context = [&](auto read) {
       const auto lookup = Take<abc::MethodLookup>(abc::MethodLookup::Build(index.methods));
       const auto roles = Take<MethodRoleIndex>(MethodRoleIndex::Build(*file, header, index, lookup));
-      const auto sites = Take<FunctionCreationSites>(FunctionCreationSites::Build(*file, header, index, lookup));
-      const auto occurrence = sites.Find(method.offset);
-      Check(occurrence.count == 1);
-      const FunctionContext owner(Take<CreationTreeContext>(CreationTreeContext::Resolve(*file,
-          header, index, lookup, roles, sites, occurrence.first, MakeRouteInputIdentity(hash, header))));
       const auto record = std::find_if(index.records.begin(), index.records.end(),
           [&](const auto& row) { return row.offset == method.owner_offset; });
       Check(record != index.records.end());
       const auto context = Take<RecordModuleContext>(ReadRecordModuleContext(*file, header, index,
           *record, abc::FilePackaging::kMerged));
       const PhasedModuleBinding binding{*file, header, index, context, {}};
+      const auto identity = MakeRouteInputIdentity(hash, header);
+      if (mode == "selected-return") {
+        const auto sites = Take<ClassMethodSites>(ClassMethodSites::Build(*file, header, index, lookup));
+        const auto occurrence = sites.Find(method.offset);
+        if (occurrence.count == 1) {
+          const FunctionContext owner(Take<ClassTreeContext>(ClassTreeContext::Resolve(*file,
+              header, index, lookup, roles, sites, occurrence.first, identity)));
+          return read(owner, binding);
+        }
+      }
+      const auto sites = Take<FunctionCreationSites>(FunctionCreationSites::Build(*file, header, index, lookup));
+      const auto occurrence = sites.Find(method.offset);
+      Check(occurrence.count == 1);
+      const FunctionContext owner(Take<CreationTreeContext>(CreationTreeContext::Resolve(*file,
+          header, index, lookup, roles, sites, occurrence.first, identity)));
       return read(owner, binding);
     };
+    if (mode == "selected-return") {
+      const auto function = read_in_context([&](const FunctionContext& owner, const PhasedModuleBinding& binding) {
+        return Take<FilePhasedFunction>(FilePhasedFunction::Read(*file, header, index, owner, {}, &binding,
+            InputCaptureMode::kConditional));
+      });
+      const auto& phased = function.Phases();
+      const auto view = phased.ForOfInput();
+      Check(view && view->ownership.Summary().completion_ports);
+      const auto& ports = *view->ownership.Summary().completion_ports;
+      const auto verify = [&](const CompletionPorts& changed) {
+        return VerifyCompletionPorts(view->body, header.profile, phased.Graph(), view->input, view->regions,
+            view->ownership.Keys(), view->ownership.Scan(), changed);
+      };
+      Take<std::uint64_t>(verify(ports));
+      const auto first = std::ranges::find_if(ports.exits, [&](const auto& exit) {
+        return exit.next_entry && exit.original.pending.kind == PendingCompletionKind::kReturn &&
+            exit.original.pending.payload != ports.entries[*exit.next_entry].original.pending.payload;
+      });
+      Check(first != ports.exits.end());
+      const auto second = std::ranges::find_if(ports.exits, [&](const auto& exit) {
+        return exit.next_entry == first->next_entry && exit.original.exit == first->original.exit &&
+            exit.original.pending.kind == PendingCompletionKind::kReturn &&
+            exit.original.pending.payload != first->original.pending.payload;
+      });
+      Check(second != ports.exits.end());
+      auto changed = ports;
+      changed.exits[first - ports.exits.begin()].original.pending.payload = second->original.pending.payload;
+      Check(Take<CompletionPortFailure>(verify(changed)).kind == CompletionPortError::kPayload);
+      ++count;
+      continue;
+    }
     if (mode == "retained-return" || mode == "replacement-return" || mode == "unproved-retained-return") {
       const auto function = read_in_context([&](const FunctionContext& owner, const PhasedModuleBinding& binding) {
         return Take<FilePhasedFunction>(FilePhasedFunction::Read(*file, header, index, owner, {}, &binding,
