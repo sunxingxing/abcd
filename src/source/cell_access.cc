@@ -131,7 +131,15 @@ SourceCells AnalyzeSourceCells(const FunctionTree& tree,TreeCheckBudget& budget)
   visit([&](ExprId site,SymbolId symbol){exposed(symbol);result.captures[next++]={site,symbol};});
   std::sort(result.captures.begin(),result.captures.end(),
       [&](const auto& a,const auto& b){budget.Step();return a.creation<b.creation;});
-  if(!complete)for(auto& access:result.access){budget.Step();if(access==CellVisibility::kClosed)access=CellVisibility::kUnmodeled;}
+  if (!complete) for (std::size_t i = 0; i < result.access.size(); ++i) {
+    budget.Step();
+    // VerifyCaptureTree binds descendants to original lexical cells. An
+    // unprepared body cannot acquire a generated temporary; explicit exposure
+    // and the canonical storage merge still take precedence.
+    if (result.access[i] == CellVisibility::kClosed &&
+        tree.symbols[i].kind != BindingKind::kCompilerTemporary)
+      result.access[i] = CellVisibility::kUnmodeled;
+  }
   result.captures_complete=complete;
   return result;
 }

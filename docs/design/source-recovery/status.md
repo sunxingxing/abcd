@@ -17,6 +17,21 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `c03ff31d` · 类体准备期间的迭代异常快照（2026-12-05）
+
+- `78617/SearchCaller.mjs` 由拒绝转为完整，发布 24,141 字节并
+  通过 Node 语法检查。方法 `79984/mergeFoldersInfo` 的位置映射
+  保留 PC 67、1014 的两层迭代以及 PC 314、743、1824 的等待。
+  相同 `--workers 8` 请求下，已在 `c252e13f8` 完整的
+  `c033ddd0/76510/AppInfo.mjs` 的源码、声明、元数据和两份位置文件
+  逐字节一致。
+  [导出与位置核验](../../../artifacts/decompile/main-searchcaller-release-verify/verification.json)
+- Release 构建及六项定向 CTest 通过。API 18 的 O0/O2 夹具完成
+  348 组行为对照，覆盖类捕获、异步恢复、两层迭代、迭代器关闭和异常
+  路径读到的原值。现有可见性单测检查了未准备类、源码缺口以及显式暴露。
+  [定向验证](../../../artifacts/decompile/main-searchcaller-release-verify/ctest.log) ·
+  [通用性审计](shape-restrictions-audit.md#类体准备期间的迭代异常快照2026-12-05)
+
 ## 仓内动态 ABC `bc90266d` · 多级可选链作为数组展开实参（2026-12-05）
 
 - `882018/r30.mjs` 由拒绝转为完整，发布 20,534 字节并通过 Node

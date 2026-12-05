@@ -2745,12 +2745,21 @@ void CellAccessContracts(bool reverse) {
   Check(AnalyzeSourceCells(f.tree,budget).access[0]==CellVisibility::kClosed);
   f.tree.callable=CallableKind::kFunction;f.tree.parameters[0].rest=true;
   Check(AnalyzeSourceCells(f.tree,budget).access[0]==CellVisibility::kClosed);
+  const SymbolId snapshot{static_cast<std::uint32_t>(f.tree.symbols.size())};
+  const NameId snapshot_name{static_cast<std::uint32_t>(f.tree.names.size())};
+  f.tree.names.push_back(u"$exception");
+  f.tree.symbols.push_back({f.tree.symbols[1].scope, snapshot_name, BindingKind::kCompilerTemporary,
+      DeclarationKind::kLet, NameEvidence::kSynthesized, TemporaryReason::kExceptionSnapshot});
   f.tree.expressions.push_back({ClassExpr{std::make_shared<ClassTree>(),{}},{0}});
   const auto incomplete=AnalyzeSourceCells(f.tree,budget);
   Check(incomplete.access[0]==CellVisibility::kUnmodeled&&incomplete.access[1]==CellVisibility::kExternal);
+  Check(!incomplete.captures_complete && incomplete.access[snapshot.value] == CellVisibility::kClosed);
   f.tree.expressions.pop_back();
   f.tree.recovery_issues.push_back({RecoveryReason::kUnsupportedControl,abc::CodeOffset{1},abc::CodeOffset{2}});
-  Check(AnalyzeSourceCells(f.tree,budget).access[0]==CellVisibility::kUnmodeled);
+  const auto gap = AnalyzeSourceCells(f.tree, budget);
+  Check(gap.access[0] == CellVisibility::kUnmodeled && gap.access[snapshot.value] == CellVisibility::kClosed);
+  f.tree.closure_captures.push_back(snapshot);
+  Check(AnalyzeSourceCells(f.tree, budget).access[snapshot.value] == CellVisibility::kExternal);
   f.tree.symbols[0].kind=BindingKind::kModule;
   Check(AnalyzeSourceCells(f.tree,budget).access[0]==CellVisibility::kExternal);
   f.tree.recovery_issues.clear();f.tree.symbols[0].kind=BindingKind::kParameter;
