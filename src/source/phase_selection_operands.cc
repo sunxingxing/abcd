@@ -1302,9 +1302,16 @@ class OperandSelections {
       Refuse(consumer, CallRouteGate::kCalleeShape); return {};
     }
     const auto callee = result->op; const auto& property = graph_.ops[callee.value];
-    // A proven module guard is part of the read, not a second observation
-    // of the callee. Prefix still checks both original throw events.
-    const bool module = nested_reference && plain && std::holds_alternative<ValueModuleRead>(property.operation);
+    const auto placement = BeforeLogicalFusion(graph_, plan_, callee.value);
+    // Reuse the literal's exact callee occurrence without making a second
+    // placement. The selection and literal interval still check catch and order.
+    const bool literal_callee = placement.kind == EvaluationKind::kNestedLiteral &&
+        (plain ? NestedLiteralUse(plan_, callee) == invoke.first_use :
+                 MemberReferenceInline(graph_, plan_, consumer, callee));
+    // A proven module guard belongs to the binding read. The corridor
+    // counts only its source observations and still checks both throw events.
+    const bool module = (nested_reference || literal_callee) && plain &&
+        std::holds_alternative<ValueModuleRead>(property.operation);
     const bool sole = module ? corridors_.SoleUse(*value, invoke.first_use) :
         UniqueUse(*value) == invoke.first_use;
     if (!sole) {
@@ -1313,9 +1320,6 @@ class OperandSelections {
     if (plain ? !BindingRead(property.operation) : !MemberRead(property.operation)) {
       Refuse(consumer, CallRouteGate::kCalleeShape); return {};
     }
-    const auto placement = BeforeLogicalFusion(graph_, plan_, callee.value);
-    const bool literal_callee = !plain && placement.kind == EvaluationKind::kNestedLiteral &&
-        MemberReferenceInline(graph_, plan_, consumer, callee);
     if (placement.kind != EvaluationKind::kRoot && !literal_callee) {
       Refuse(consumer, CallRouteGate::kCalleeNotRoot, callee); return {};
     }

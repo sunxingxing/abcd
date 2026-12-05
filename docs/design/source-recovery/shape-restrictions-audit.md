@@ -1,5 +1,30 @@
 # 按用户要求进行的恢复条件审计
 
+## 展开实参中的导入调用（2026-12-05）
+
+1. **是否共因。** `640589/643346` 的 PC 63、133 各读取一次导入
+   函数，并通过配对的 TDZ 守卫。数组分析已把这些读取绑定到各自的
+   被调者位置，选值分析却把守卫计为第二次观察，导致 PC 40、124
+   的合流无法通过数组求值顺序校验。固定编译器的 O0/O2 近邻在相同
+   证明处拒绝。
+   [实包首因](../../../artifacts/decompile/main-celia-converse-current/refuse-real.log) ·
+   [O0 基线](../../../artifacts/decompile/main-celia-converse-fixtures/pre-fix.log) ·
+   [O2 同形追踪](../../../artifacts/decompile/main-celia-converse-current/refuse-fixture.log)
+2. **还会在哪里发生。** 普通绑定调用可以出现在私有数组的元素或
+   展开操作数中，也可以嵌套为另一调用的实参。夹具覆盖独立调用、
+   嵌套的导入调用以及连续两次展开，已有定向测试覆盖成员 Reference、
+   缓冲数组和不同迭代路径。当前验证集中在显式守卫的导入读取。
+3. **什么可以复用。** 字面量必须已证明读取属于当前调用的唯一被调者
+   位置，配对守卫之外的其他读取仍参与计数。前缀仍逐项检查顺序和 catch，
+   字面量区间独立校验物理事件和选值合流。将导入读取延迟到实参求值后会
+   改为调用替换后的函数，测试明确要求这种改写产生不同轨迹。
+   [夹具及反例](../../../tests/integration/phased_nested_array_selection.mjs)
+4. **是否统一。** [调用选值证明](../../../src/source/phase_selection_operands.cc)
+   复用字面量计划的 `NestedLiteralUse` 和 `PhaseCorridors::SoleUse`。
+   已归属的被调者保留原有位置，选值与数组区间继续由现有路径独立验证。
+   这项修复没有新增图、索引或重试。
+   [实包输出、位置与既有记录对照](../../../artifacts/decompile/main-celia-converse-verified/verification.json)
+
 ## 短路分支入口的异常快照（2026-12-05）
 
 1. **是否共因。** `574443/575046` 在 PC 331 校验比较值时拒绝。
