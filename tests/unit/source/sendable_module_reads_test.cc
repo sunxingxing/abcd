@@ -1,5 +1,6 @@
 #include "../../../src/source/function_values.h"
 #include "../../../src/source/module_guards.h"
+#include "../../../src/source/module_reads.h"
 #include "../../../src/source/evaluation_plan.h"
 #include "../../../src/analysis/phased_value_import.h"
 #include "abcd/analysis/exception_modules.h"
@@ -11,6 +12,17 @@ using namespace abcd;
 using namespace abcd::analysis;
 using namespace abcd::source;
 namespace {
+constexpr auto kLegacyProfile = abc::ProfileId::kDynamic1206;
+constexpr auto kModernProfile = abc::ProfileId::kDynamic1301;
+static_assert(MatchesModuleReadOwner(kLegacyProfile, ModuleDomain::kSendable,
+    ModuleSpace::kLocal, ModuleDomain::kOrdinary));
+static_assert(!MatchesModuleReadOwner(kLegacyProfile, ModuleDomain::kSendable,
+    ModuleSpace::kExternal, ModuleDomain::kOrdinary));
+static_assert(!MatchesModuleReadOwner(kModernProfile, ModuleDomain::kSendable,
+    ModuleSpace::kLocal, ModuleDomain::kOrdinary));
+static_assert(!MatchesModuleReadOwner(kLegacyProfile, ModuleDomain::kOrdinary,
+    ModuleSpace::kLocal, ModuleDomain::kSendable));
+
 abc::MethodBody Body(std::uint32_t count, bool wide, bool caught) {
   std::vector<std::uint8_t> bytes;
   const auto emit = [&](abc::Opcode opcode) {

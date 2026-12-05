@@ -18,6 +18,7 @@
 #include "for_of_emission.h"
 #include "for_of_evaluation.h"
 #include "module_aliases.h"
+#include "module_reads.h"
 #include "method_timing.h"
 #include "phased_parameter_defaults.h"
 
@@ -890,10 +891,13 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
       }
       hole_marker |= std::holds_alternative<LoadHole>(instruction.operation);
       named_guard |= AccumulatorGuard(std::get_if<HoleGuard>(&instruction.operation));
-      if(const auto* load=std::get_if<ModuleLoad>(&instruction.operation);load&&load->space==ModuleSpace::kExternal&&(load->domain==ModuleDomain::kSendable||context.ModuleDomain()==ModuleDomain::kSendable)) {
-        if(SendableOutput(context.Identity().contract)!=SendableOutputPolicy::kArkDirectiveV1)
-          return PhasedFlowFailure{Error::kInput,SemanticFailure{SemanticError::kUnsupportedInstruction,instruction.pc},context.Target(),source_pcs.empty()?instruction.pc:source_pcs[i],instruction.pc};
-        if(context.ModuleDomain()!=load->domain)return Error::kModules;
+      if (const auto* load = std::get_if<ModuleLoad>(&instruction.operation);
+          load && (load->domain == ModuleDomain::kSendable || context.ModuleDomain() == ModuleDomain::kSendable)) {
+        if (SendableOutput(context.Identity().contract) != SendableOutputPolicy::kArkDirectiveV1)
+          return PhasedFlowFailure{Error::kInput, SemanticFailure{SemanticError::kUnsupportedInstruction, instruction.pc},
+              context.Target(), source_pcs.empty() ? instruction.pc : source_pcs[i], instruction.pc};
+        if (!MatchesModuleReadOwner(context.Identity().profile, context.ModuleDomain(), load->space, load->domain))
+          return Error::kModules;
       }
     }
     for (std::size_t i = 0; i < source_pcs.size(); ++i) {

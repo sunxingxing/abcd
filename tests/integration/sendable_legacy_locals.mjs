@@ -1,0 +1,111 @@
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {join} from 'node:path';
+
+const [structure, compiler, probe] = process.argv.slice(2);
+const dir = mkdtempSync(join(process.cwd(), 'abcd-sendable-legacy-locals-'));
+const sendableLocalApi = 18;
+const moduleDomain = {ordinary: 0, sendable: 1};
+const localSpace = 0;
+const input = `
+export class Value {
+  value: number;
+  constructor(value) {
+    "use sendable";
+    if (value < 0) throw value;
+    this.value = value;
+  }
+}
+export class Reader {
+  value: number;
+  constructor(value) {
+    "use sendable";
+    this.value = new Value(value).value;
+  }
+  build(value) { return new Value(value); }
+  protectedBuild(value) {
+    try { return new Value(value); } catch (error) { return error; }
+  }
+}
+`;
+
+function run(tool, args) {
+  return execFileSync(tool, args, {encoding: 'utf8', timeout: 60_000});
+}
+
+function compile(path, output, api, opt) {
+  return run(compiler, ['--module', '--merge-abc', '--extension=ts', '--record-name=test',
+    '--dump-assembly', `--target-api-version=${api}`, `--opt-level=${opt}`, `--output=${output}`, path]);
+}
+
+function readProof(abc) {
+  const [record] = JSON.parse(run(probe, [abc]));
+  const reader = record.classes.find(c => c.members.some(m => m.name === 'protectedBuild'));
+  const members = Object.fromEntries(reader.members.map((m, index) => [m.name, reader.member_bodies[index]]));
+  function reads(body) {
+    return body.reads.map(({domain, space, slot}) => ({domain, space,
+      target: record.exports[slot].local}));
+  }
+  return {
+    fields: reader.fields,
+    reads: [reads(reader.constructor_body), reads(members.build), reads(members.protectedBuild)],
+  };
+}
+
+function load(source) {
+  const js = source.replace(/^\s*value: number;$/gm, '');
+  return import(`data:text/javascript,${encodeURIComponent(js)}`);
+}
+
+function observe({Reader, Value}, inputValue) {
+  function attempt(action) {
+    try {
+      const result = action();
+      return result instanceof Value ? ['Value', result.value] : ['result', result];
+    } catch (error) {
+      return ['throw', error];
+    }
+  }
+  const reader = new Reader(0);
+  return [attempt(() => new Reader(inputValue).value), attempt(() => reader.build(inputValue)),
+    attempt(() => reader.protectedBuild(inputValue))];
+}
+
+try {
+  const original = join(dir, 'original.ts');
+  writeFileSync(original, input);
+  const expected = await load(input);
+  for (const api of [12, 17, 18, 24]) for (const opt of [0, 2]) {
+    const tag = `api${api}-O${opt}`;
+    const abc = join(dir, `${tag}.abc`);
+    const originalAssembly = compile(original, abc, api, opt);
+    const out = join(dir, tag);
+    run(structure, [abc, out, '--value-source', '--language-source', '--debug-artifacts', '--workers', '8']);
+    const {records} = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
+    const record = records.find(r => r.source_language === 'arkts');
+    assert.equal(record?.source_complete, true, `${tag}: ${JSON.stringify(records)}`);
+    const source = readFileSync(join(out, record.source), 'utf8');
+    const recovered = await load(source);
+    for (const value of [-2, 0, 3]) {
+      assert.deepEqual(observe(recovered, value), observe(expected, value), `${tag}/${value}`);
+    }
+    const published = join(dir, `${tag}.ets`);
+    const again = join(dir, `${tag}-roundtrip.abc`);
+    writeFileSync(published, source);
+    const publishedAssembly = compile(published, again, api, opt);
+    const proof = readProof(abc);
+    const domain = api < sendableLocalApi ? moduleDomain.ordinary : moduleDomain.sendable;
+    assert.deepEqual(proof.reads, Array.from({length: 3}, () => [
+      {domain, space: localSpace, target: 'Value'},
+    ]), tag);
+    assert.deepEqual(readProof(again), proof, tag);
+    // An optimized load can have a register copy before the guard. Count the
+    // named guards independently of physical adjacency in the disassembly.
+    for (const assembly of [originalAssembly, publishedAssembly]) {
+      assert.equal([...assembly.matchAll(/\bthrow\.undefinedifholewithname Value\s*$/gm)].length, 3, tag);
+    }
+  }
+} finally {
+  rmSync(dir, {recursive: true, force: true});
+}

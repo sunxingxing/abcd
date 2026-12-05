@@ -2,6 +2,7 @@
 #include "abcd/source/module_enclosure.h"
 #include "shared_module.h"
 #include "module_binding_name.h"
+#include "module_reads.h"
 
 #include <algorithm>
 #include <new>
@@ -162,6 +163,9 @@ std::variant<ModuleDestination, ModuleEnclosureError> VerifyModuleDestination(
     Require(scope->module_local_evidence.empty() ||
         scope->module_local_evidence.size() == scope->module_local_names.size(), Error::kBinding);
     std::vector<analysis::ModuleLoading> loadings;
+    std::vector<std::uint8_t> legacy_locals;
+    const bool legacy_sendable = tree.module_domain == analysis::ModuleDomain::kSendable &&
+        abc::CapabilitiesOf(tree.identity.profile).legacy_sendable_local_reads;
     if(enclosure.HasLazy()) {budget.Reserve(loadings,tree.symbols.size());loadings.resize(tree.symbols.size(),analysis::ModuleLoading::kOrdinary);}
     for (const auto& alias : tree.modules) {
       budget.Step();
@@ -170,9 +174,17 @@ std::variant<ModuleDestination, ModuleEnclosureError> VerifyModuleDestination(
       const auto& symbol = tree.symbols[alias.symbol.value];
       const auto slot = alias.target.symbol.value;
       const bool local = slot >= enclosure.Names().size();
-      // A Sendable tree's local module reads are LDSENDABLELOCALMODULEVAR of
-      // the same module record (FunctionInput requires owner/load domain
-      // agreement), which es2panda re-emits for the same local reference.
+      // Only local aliases of a legacy Sendable owner can have the
+      // ordinary encoding. Index those symbols during the existing alias
+      // verification, without matching names or rescanning aliases per read.
+      if (local && legacy_sendable) {
+        if (legacy_locals.empty()) {
+          budget.Reserve(legacy_locals, tree.symbols.size());
+          budget.Step(tree.symbols.size());
+          legacy_locals.resize(tree.symbols.size());
+        }
+        legacy_locals[alias.symbol.value] = 1;
+      }
       if(!local && enclosure.HasLazy()) {Require(slot<enclosure.Loadings().size(),Error::kBinding);loadings[alias.symbol.value]=enclosure.Loadings()[slot];}
       const auto evidence = local && !scope->module_local_evidence.empty()
           ? scope->module_local_evidence[slot - enclosure.Names().size()] :
@@ -204,7 +216,12 @@ std::variant<ModuleDestination, ModuleEnclosureError> VerifyModuleDestination(
       budget.Step();if(const auto* read=std::get_if<SymbolExpr>(&node.expression)) {
         Require(read->symbol.value<tree.symbols.size(),Error::kBinding);
         const bool module=tree.symbols[read->symbol.value].kind==BindingKind::kModule;
-        Require(read->domain==(module?tree.module_domain:analysis::ModuleDomain::kOrdinary),Error::kBinding);
+        const auto owner = module ? tree.module_domain : analysis::ModuleDomain::kOrdinary;
+        if (read->domain != owner) {
+          const auto space = module && !legacy_locals.empty() && legacy_locals[read->symbol.value] ?
+              analysis::ModuleSpace::kLocal : analysis::ModuleSpace::kExternal;
+          Require(MatchesModuleReadOwner(tree.identity.profile, owner, space, read->domain), Error::kBinding);
+        }
         Require(enclosure.HasLazy() ? read->symbol.value<loadings.size()&&read->loading==loadings[read->symbol.value] : read->loading==analysis::ModuleLoading::kOrdinary,Error::kBinding);
       }
     }

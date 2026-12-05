@@ -12,6 +12,24 @@ the storage mask and records that the original annotation is unavailable.
 Each publication requires independent tree and
 original/recovery correspondence plus actual output recompilation.
 
+## Local module reads before target API 18
+
+`PandaGen::LoadLocalModuleVariable` emits ordinary `ldlocalmodulevar` in a
+Sendable method below API 18 and `ldsendablelocalmodulevar` starting at API 18.
+The pinned interpreter's ordinary load resolves the existing module of the
+current function, unwrapping a Sendable module reference through
+`GetCurrentModule`. The Sendable-specific load can load and evaluate the module
+when needed. Recompilation for this check therefore uses the original target
+API. See the [pinned frontend](../../../references/openharmony/arkcompiler/ets_frontend/es2panda/compiler/core/pandagen.cpp#L1886)
+and [pinned runtime](../../../references/openharmony/arkcompiler/ets_runtime/ecmascript/module/module_value_accessor.cpp#L107).
+
+Dynamic `12.0.2.0` and `12.0.6.0` share the legacy local rule at ordinary
+and phased input and at publication. The encoded read domain, binding slot
+and Hole guard remain part of the checked input. The allowance requires a
+record-backed local alias and a Sendable owner. Ordinary external reads in a
+Sendable owner and ordinary local reads in a modern Sendable owner still
+fail that owner check.
+
 ## Round 74 increment I
 
 `abc::ClassKind` is preserved by raw class lifting and `ValueClassCreation`.

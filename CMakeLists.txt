@@ -4878,6 +4878,11 @@ if(BUILD_TESTING)
         "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/sendable_type_reference/chain.abc
         $<TARGET_FILE:sendable_roundtrip_probe>)
+      add_test(NAME sendable_legacy_locals_cli_test COMMAND ${ABCD_NODE_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/sendable_legacy_locals.mjs
+        $<TARGET_FILE:abc_structure>
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        $<TARGET_FILE:sendable_module_probe>)
     endif()
     add_executable(sendable_module_probe tests/unit/source/sendable_module_probe.cc)
     target_link_libraries(sendable_module_probe PRIVATE abcd_source abcd_json)
