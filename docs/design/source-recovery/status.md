@@ -17,6 +17,22 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `b58b037a` · AppHistoryDataUtil 的异常帧缺口（2026-12-05）
+
+- `706882/AppHistoryDataUtil.mjs` 保留部分源码，`707235/queryFusionSearch`
+  的完整路线在 PC 1518 遇到不同深度的词法帧合流。PC 537 的异常经
+  PC 1467 进入清理，PC 1484 弹出迭代帧，再于 PC 1502 抛回合流点。
+  PC 734 的属性读取也可直接进入同一处理器，此时 PC 445 的单槽迭代帧
+  仍在。两条路径可经 PC 1620 到达 PC 1712 的外层处理器。
+- 外层处理器在 PC 1738 执行 `ldlexvar 0,1`。弹帧路径读取 PC 1 的
+  三槽帧，保留迭代帧的路径访问越过该帧的槽边界。现有帧选择证明已保留
+  这一缺口。固定版 [读取指令](../../../references/openharmony/arkcompiler/ets_runtime/ecmascript/interpreter/interpreter_assembly.cpp#L1690)
+  随当前环境及指令深度定位槽，[槽访问](../../../references/openharmony/arkcompiler/ets_runtime/ecmascript/tagged_array.h#L38)
+  要求下标在边界内。当前证据来自原始字节码与固定版解释器，没有在设备上
+  验证不同构建的运行结果。继续完整恢复需要该路径排除证明或可复验的运行时语义。
+  [来边和槽位](../../../artifacts/decompile/main-app-history-witness/frame-paths.json) ·
+  [完整路线复现](../../../artifacts/decompile/main-app-history-probe/record-source-draft.out)
+
 ## 仓内动态 ABC `b58b037a` · 展开实参中的导入调用（2026-12-05）
 
 - `640589/CeliaConverse.mjs` 从拒绝转为完整，输出 53,658 字节。
@@ -30,7 +46,8 @@
   `SearchState.mjs` 与 `ContactService.mjs` 各五份制品以
   `--workers 8` 与 `4c76bdae7` 对照逐字节一致。
   [定向测试](../../../artifacts/decompile/main-celia-converse-fixtures/targeted-ctest.log) ·
-  [行为对照](../../../artifacts/decompile/main-celia-converse-fixtures/behavior.log)
+  [行为对照](../../../artifacts/decompile/main-celia-converse-fixtures/behavior.log) ·
+  [实包方法的 162 组替代依赖对照](../../../artifacts/decompile/main-celia-converse-verified/runtime.json)
 
 ## 仓内动态 ABC `b58b037a` · 短路分支入口的异常快照（2026-12-05）
 
