@@ -725,4 +725,13 @@ std::shared_ptr<const CloseFrameSelection> ProveCloseFrameSelection(const FilePh
   proof->control_block_bytes = budget.ActiveBytes() - before - sizeof(*proof);
   return proof;
 }
+bool VerifyTerminalCloseFrame(const ConditionalFrameBinding& binding, const TreeFlow& flow,
+    const ExternalFamilyCapture& creator) {
+  if (!binding.terminal_scope_exit || !flow.original || !flow.original->iterations) return false;
+  // GenerateProgram installs GlobalEnv for this entry. The release
+  // POPLEXENV implementations read its BaseEnv slot at PARENT_ENV_INDEX
+  // in bounds, even though the result is no longer an environment. The
+  // terminal proof excludes every use of that result, including another pop.
+  return ModuleCreatorFrames(creator) == 0;
+}
 }  // namespace abcd::source

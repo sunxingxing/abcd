@@ -43,6 +43,7 @@ struct ConditionalFrameBinding {
   bool preserve_ancestry;
   std::vector<FrameCloseArrival> arrivals;
   std::optional<FrameReadArrivals> frame_reads;
+  bool terminal_scope_exit = false;
 };
 // A normal exit is either a real original edge or a nested region summary.
 // Continuation is the proven corridor endpoint; target is the raw edge target.

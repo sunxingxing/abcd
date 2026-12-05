@@ -51,5 +51,14 @@ class CompletionRelationInputs {
     const ExceptionFlow&, const ExceptionSsa&, std::span<const CompletionEntry>,
     std::span<const CompletionExit>, CompletionRelationBudget,
     const CompletionRelationInputs*);
+
+// From each supplied original exception edge, every execution must perform a
+// single scope exit and rethrow the identical payload to the caller. Only
+// effect-free scalar work and intermediate explicit throws may intervene.
+// The caller must independently prove that the frame at entry permits the pop.
+[[nodiscard]] std::variant<CompletionRelationCost, CompletionRelationFailure> ProveTerminalScopeExit(
+    const abc::MethodBody&, abc::ProfileId, std::uint64_t frame,
+    const ExceptionFlow&, const ExceptionSsa&, std::span<const CompletionEntry>,
+    CompletionRelationBudget, const CompletionRelationInputs&);
 }  // namespace abcd::analysis
 #endif

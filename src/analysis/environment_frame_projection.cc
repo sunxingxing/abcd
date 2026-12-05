@@ -7,6 +7,58 @@
 #include "abcd/analysis/detail/idf_scratch.h"
 
 namespace abcd::analysis {
+std::variant<std::uint64_t, EnvironmentFrameError> EnvironmentFrames::VerifyEntryFrames(
+    std::span<const ExceptionNodeId> phases, SemanticBudget budget) const {
+  using Error = EnvironmentFrameError;
+  try {
+    if (phases.empty() || !ancestry_) return Error::kInput;
+    auto work = budget.work;
+    const auto step = [&](std::uint64_t count = 1) {
+      if (count > work) throw Error::kWorkLimit;
+      work -= count;
+    };
+    detail::IdfScratch memory(budget.bytes);
+    std::pmr::vector<std::uint8_t> seen(&memory);
+    std::pmr::vector<EnvironmentFrameId> pending(&memory);
+    bool entry = false;
+    const auto include = [&](EnvironmentFrameId frame) {
+      step(std::numeric_limits<decltype(CapturedDepth{}.value)>::digits);
+      const auto normalized = SelectAncestor({frame, {}}, {});
+      const auto* value = std::get_if<EnvironmentFrameAncestor>(&normalized);
+      if (!value || value->depth.value) throw Error::kBinding;
+      const auto& definition = Definition(value->frame);
+      if (std::holds_alternative<EnvironmentFrameEntry>(definition)) {
+        entry = true;
+        return;
+      }
+      if (!std::holds_alternative<EnvironmentFramePhi>(definition)) throw Error::kCorrespondence;
+      if (seen.empty()) {
+        step(definitions_.size());
+        seen.resize(definitions_.size());
+      }
+      if (seen[value->frame.value]) return;
+      seen[value->frame.value] = true;
+      pending.push_back(value->frame);
+    };
+    for (const auto phase : phases) {
+      const auto frame = Before(phase);
+      if (!frame) return Error::kInput;
+      include(*frame);
+    }
+    // A backedge phi preserves the entry only if every reaching arm
+    // normalizes to the entry or to another such phi, at the same depth.
+    for (std::size_t i = 0; i < pending.size(); ++i) {
+      const auto arms = Inputs(pending[i]);
+      if (arms.empty()) return Error::kInput;
+      for (const auto& arm : arms) include(arm.value);
+    }
+    if (!entry) return Error::kCorrespondence;
+    return budget.work - work;
+  } catch (Error error) { return error; }
+  catch (const std::bad_alloc&) { return Error::kResourceLimit; }
+  catch (const std::length_error&) { return Error::kResourceLimit; }
+}
+
 std::variant<std::uint64_t, EnvironmentFrameError> EnvironmentFrames::VerifyAllocationAbsent(
     ExceptionNodeId allocation, std::span<const EnvironmentFrameAncestor> roots, SemanticBudget budget) const {
   using Error = EnvironmentFrameError;

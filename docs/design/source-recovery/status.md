@@ -17,6 +17,22 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `b16709c4` · 迭代器关闭失败后的无观察出栈（2026-12-05）
+
+- `1131151/DataSource.mjs` 完整输出 1,933 字节，通过 Node 语法检查。
+  方法 `1131414/checkBackupItemNotSame` 的四条真实关闭异常来边均在
+  同一入口环境上执行一次最终出栈，并在 PC 647 原样重抛。新的证明直接
+  读取原帧 Phi、原始完成关系和类创建环境。输出移除原缺口注释，其余源码
+  字节不变，四条关闭异常位置仍对应原生 `for…of`。
+  [字节与位置对照](../../../artifacts/decompile/main-data-source-terminal-verified/verification.json) ·
+  [通用性审计](shape-restrictions-audit.md#迭代器关闭失败后的无观察出栈2026-12-05)
+- 四项定向 CTest 通过。O0/O2 夹具共 72 组行为对照，四个外层 catch
+  会执行用户代码的反例保留条件绑定。实包正式源码与此前在 Ark、Node 和
+  SDK O0/O2 完成 11 个轨迹对照的稿件逐字节一致。上一条
+  `AgErrorCatcher.mjs` 在 `--workers 8` 输出的五份制品逐字节一致。
+  [定向测试](../../../artifacts/decompile/main-data-source-terminal/ctest.log) ·
+  [实包 Ark 对照](../../../artifacts/decompile/main-backup-data-source-current/candidate-runtime-comparison.json)
+
 ## 仓内动态 ABC `b16709c4` · rest 前读取私有捕获槽（2026-12-05）
 
 - `1086091/AgErrorCatcher.mjs` 完整输出 2,615 字节，通过 Node 语法检查。

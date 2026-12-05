@@ -364,7 +364,7 @@ void RetainCloseSummary(PhaseBudget& quota,const CloseCompletionSummary& summary
 std::vector<FrameCloseArrival> CloseArrivals(const abc::MethodBody& body,
     const PhasedModuleBinding& binding, abc::EntityOffset method, SourceContract contract,
     const analysis::FramedValueInput& framed, const analysis::FramedValueProgram& values,
-    analysis::ExceptionNodeId join, PhaseBudget& owner) {
+    analysis::ExceptionNodeId join, bool& terminal_scope_exit, PhaseBudget& owner) {
   using namespace analysis;
   if (framed.flow.nodes[join.value].phase != ExceptionPhase::kCatch ||
       ExternalExceptionNoHole(contract) != ExternalExceptionPolicy::kNoHoleV1) return {};
@@ -387,77 +387,17 @@ std::vector<FrameCloseArrival> CloseArrivals(const abc::MethodBody& body,
   const auto* scan = std::get_if<IteratorProtocolScan>(&scanned);
   if (!scan) return {};
   quota.Admit(scan->retained_bytes); quota.Step(scan->work);
+  CloseFrameArrivals result{*framed.frames, join};
   auto analyzed = AnalyzeCloseCompletion(body, binding.header.profile, graph, framed, *plan, *keys, *scan,
-      quota.Remaining(), contract);
+      quota.Remaining(), contract, {}, CompletionReplay::kAwaits, nullptr, &result);
   const auto* completion = std::get_if<CloseCompletionSummary>(&analyzed);
   if (!completion) return {};
   quota.Step(completion->work);
   RetainCloseSummary(quota, *completion);
-
-  struct Arrival {
-    CompletionEdge edge;
-    std::optional<FrameCloseArrivalKind> kind;
-  };
-  auto selected = framed.frames->Before(join);
-  if (!selected) return {};
-  const auto incoming = framed.frames->Inputs(*selected);
-  std::vector<Arrival> arrivals;
-  quota.Admit(incoming.size(), sizeof(Arrival));
-  arrivals.reserve(incoming.size());
-  quota.Admit(arrivals.capacity() - incoming.size(), sizeof(Arrival));
-  for (const auto& input : incoming) {
-    quota.Step();
-    if (const auto* edge = std::get_if<EnvironmentFrameEdge>(&input.edge);
-        edge && edge->kind == ExceptionArcKind::kException &&
-        framed.flow.nodes[edge->source.value].successors[edge->ordinal].target == join)
-      arrivals.push_back({{edge->source, edge->ordinal}, {}});
-  }
-  if (arrivals.empty()) return {};
-  std::sort(arrivals.begin(), arrivals.end(), [&](auto a, auto b) { quota.Step(); return a.edge < b.edge; });
-  const auto classify = [&](CompletionEdge edge, FrameCloseArrivalKind kind) {
-    quota.Step();
-    const auto found = std::lower_bound(arrivals.begin(), arrivals.end(), edge,
-        [&](const auto& a, auto b) { quota.Step(); return a.edge < b; });
-    if (found == arrivals.end() || found->edge != edge) return true;
-    if (found->kind && *found->kind != kind) return false;
-    found->kind = kind;
-    return true;
-  };
-  for (const auto& region : completion->regions) {
-    quota.Step();
-    if (!region.outcomes || !region.boundary || region.boundary->entry_coverage != CloseProofState::kVerified) continue;
-    for (const auto& member : region.members) {
-      quota.Step();
-      if (member.role != CloseMemberRole::kComparison) continue;
-      const auto& node = framed.flow.nodes[member.node.value];
-      for (std::uint8_t e = 0; e < node.successor_count; ++e)
-        if (node.successors[e].kind == ExceptionArcKind::kException &&
-            !classify({member.node, e}, FrameCloseArrivalKind::kNonThrowingComparison)) return {};
-    }
-    for (const auto& port : region.boundary->ports) {
-      quota.Step();
-      if (port.pending.kind != PendingCompletionKind::kThrow || port.outcome.gap != CloseOutcomeGap::kNone) continue;
-      const auto kind = port.outcome.kind;
-      if (kind != CloseOutcomeKind::kGetterThrow && kind != CloseOutcomeKind::kCallThrow &&
-          kind != CloseOutcomeKind::kPrimitiveResult) continue;
-      if (const auto* edge = std::get_if<CompletionEdge>(&port.exit);
-          edge && !classify(*edge, FrameCloseArrivalKind::kCloseFailure)) return {};
-    }
-  }
-  const auto count = std::ranges::count_if(arrivals, [&](const auto& arrival) { quota.Step(); return arrival.kind.has_value(); });
-  std::vector<FrameCloseArrival> result;
-  quota.Admit(count, sizeof(FrameCloseArrival));
-  result.reserve(count);
-  quota.Admit(result.capacity() - count, sizeof(FrameCloseArrival));
-  for (const auto& arrival : arrivals) {
-    quota.Step();
-    if (!arrival.kind) continue;
-    const auto& site = framed.flow.instructions[framed.flow.nodes[arrival.edge.source.value].instruction.value];
-    result.push_back({site.origin.value_or(site.pc), *arrival.kind, arrival.edge.source, arrival.edge.successor});
-  }
-  owner.Admit(result.capacity(), sizeof(FrameCloseArrival));
+  owner.Admit(result.arrivals.capacity(), sizeof(FrameCloseArrival));
   owner.Step(quota.Work());
-  return result;
+  terminal_scope_exit = result.terminal_scope_exit;
+  return std::move(result.arrivals);
 }
 
 std::optional<analysis::ExceptionBindingView> RepresentativeBindings(
@@ -1059,9 +999,11 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                     if (values->AllocatedBytes() <= allowance.bytes) {
                       allowance.bytes -= values->AllocatedBytes();
                       PhaseBudget close(allowance);
+                      bool terminal_scope_exit = false;
                       try {
                         failure.frame_close_arrivals = CloseArrivals(body, *binding, context.Target(),
-                            context.Identity().contract, framed, *projected, join->phase, close);
+                            context.Identity().contract, framed, *projected, join->phase,
+                            terminal_scope_exit, close);
                         physical.Admit(close.Bytes()); physical.Step(close.Work());
                       } catch (Error error) {
                         if (error != Error::kResourceLimit && error != Error::kWorkLimit) throw;
@@ -1099,7 +1041,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                                     // A live choice names each already bound cell directly. The legacy
                                     // close proof instead needs the creator's entire physical chain.
                                     !reads && candidate->CaptureAncestry() == EnvironmentCaptureAncestry::kPreserveChain,
-                                    std::move(failure.frame_close_arrivals), std::move(reads)});
+                                    std::move(failure.frame_close_arrivals), std::move(reads), terminal_scope_exit});
                             environment_result = std::move(candidate->bindings_);
                           }
                         } catch (Error error) {

@@ -1,4 +1,5 @@
 #include "abcd/analysis/completion_relation.h"
+#include "../../../src/analysis/completion_relation_inputs.h"
 #include "../../support/analysis/ssa_fixture.h"
 #include <algorithm>
 #include <iostream>
@@ -128,6 +129,41 @@ void MaterializedUndefined() {
         Check((exit.pending.payload==entries[0].pending.payload)==(literal==abc::Opcode::kLDUNDEFINED));
       }
     }
+  }
+}
+void TerminalScopeExit() {
+  const auto op = [](abc::Opcode opcode) { return static_cast<std::uint8_t>(opcode); };
+  enum class Tail { kRethrow, kNoPop, kSecondPop, kReplacement, kCall, kCycle };
+  for (auto form : {Tail::kRethrow, Tail::kNoPop, Tail::kSecondPop,
+                    Tail::kReplacement, Tail::kCall, Tail::kCycle}) {
+    std::vector<std::uint8_t> bytes{op(abc::Opcode::kCALLARG0_IMM8), 0,
+        op(abc::Opcode::kRETURNUNDEFINED), op(abc::Opcode::kSTA_V8), 3};
+    if (form != Tail::kNoPop) bytes.push_back(op(abc::Opcode::kPOPLEXENV));
+    if (form == Tail::kSecondPop) bytes.push_back(op(abc::Opcode::kPOPLEXENV));
+    if (form == Tail::kCall) bytes.insert(bytes.end(), {op(abc::Opcode::kCALLARG0_IMM8), 0});
+    if (form == Tail::kCycle) bytes.insert(bytes.end(), {op(abc::Opcode::kJMP_IMM8), 0});
+    if (form == Tail::kReplacement) bytes.push_back(op(abc::Opcode::kLDFALSE));
+    else bytes.insert(bytes.end(), {op(abc::Opcode::kLDA_V8), 3});
+    bytes.insert(bytes.end(), {op(abc::Opcode::kTHROW_PREF_NONE), 0});
+    auto body = test::Body(bytes);
+    abc::TryRegion region;
+    region.offset = {0}; region.length = 2; region.handler_count = 1;
+    abc::CatchHandler handler;
+    handler.offset = {3}; handler.length = bytes.size() - 3;
+    body.tries = {region}; body.handlers = {handler};
+    const Fixture f(std::move(body));
+    CompletionRelationInputs inputs(f.body, kProfile, kFrame, f.flow, f.ssa,
+        CompletionReplay::kAwaits, ExternalExceptionPolicy::kNoHoleV1, {});
+    const auto source = f.Node(0, ExceptionPhase::kBefore);
+    const auto& node = f.flow.nodes[source.value];
+    const auto arcs = std::span(node.successors).first(node.successor_count);
+    const auto arc = std::ranges::find_if(arcs,
+        [](const auto& edge) { return edge.kind == ExceptionArcKind::kException; });
+    Check(arc != arcs.end());
+    const std::array entries{CompletionEntry{{source,
+        static_cast<std::uint8_t>(arc - arcs.begin())}, {}}};
+    const auto checked = ProveTerminalScopeExit(f.body, kProfile, kFrame, f.flow, f.ssa, entries, {}, inputs);
+    Check(std::holds_alternative<CompletionRelationCost>(checked) == (form == Tail::kRethrow));
   }
 }
 void Nested() {
@@ -349,5 +385,5 @@ void Scale() {
   }
 }
 }
-int main(){Correlation();ClosePriority();MaterializedUndefined();Nested();Targets();Variants();Cycles();SharedCloseSuffix();Scale();}
+int main(){Correlation();ClosePriority();MaterializedUndefined();TerminalScopeExit();Nested();Targets();Variants();Cycles();SharedCloseSuffix();Scale();}
 

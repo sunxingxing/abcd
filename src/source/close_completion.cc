@@ -96,7 +96,7 @@ class Proof {
     }
     Index();BodyDominance();
   }
-  CloseCompletionSummary Run() {
+  CloseCompletionSummary Run(CloseFrameArrivals* frame_arrivals = nullptr) {
     CloseCompletionSummary out{keys_.method,g_.revision,g_.cfg_revision};out.replay=replay_;
     std::size_t count=0;for(const auto& c:entries_->closes){q_.Step();count+=c.entries.size();}
     q_.Reserve(out.entries,count);q_.Reserve(out.regions,entries_->closes.size());
@@ -117,7 +117,7 @@ class Proof {
       }
       references.push_back(reference);out.regions.push_back(std::move(region));
     }
-    if (outcome_inputs) {
+    if (outcome_inputs && !frame_arrivals) {
       const auto bytes = outcome_inputs->Bytes();
       outcome_inputs.reset();
       q_.memory.Release(bytes);
@@ -202,9 +202,94 @@ class Proof {
       out.iterations.assign(entries_->iterations.begin(), entries_->iterations.end());
       out.mixed_advances.assign(entries_->mixed_advances.begin(), entries_->mixed_advances.end());
     }
+    if (frame_arrivals) FrameArrivals(*frame_arrivals, out, outcome_inputs);
     out.peak_bytes=q_.memory.Peak();out.work=q_.initial-q_.left;return out;
   }
  private:
+  void FrameArrivals(CloseFrameArrivals& query, const CloseCompletionSummary& summary,
+      const std::optional<CompletionRelationInputs>& inputs) {
+    struct Arrival {
+      CompletionEdge edge;
+      std::optional<FrameCloseArrivalKind> kind;
+    };
+    auto selected = query.frames.Before(query.join);
+    if (!selected) return;
+    const auto incoming = query.frames.Inputs(*selected);
+    std::pmr::vector<Arrival> arrivals(&q_.memory);
+    arrivals.reserve(incoming.size());
+    for (const auto& input : incoming) {
+      q_.Step();
+      if (const auto* edge = std::get_if<EnvironmentFrameEdge>(&input.edge);
+          edge && edge->kind == ExceptionArcKind::kException &&
+          in_.flow.nodes[edge->source.value].successors[edge->ordinal].target == query.join)
+        arrivals.push_back({{edge->source, edge->ordinal}, {}});
+    }
+    if (arrivals.empty()) return;
+    std::sort(arrivals.begin(), arrivals.end(), [&](auto a, auto b) { q_.Step(); return a.edge < b.edge; });
+    const auto classify = [&](CompletionEdge edge, FrameCloseArrivalKind kind) {
+      q_.Step();
+      const auto found = std::lower_bound(arrivals.begin(), arrivals.end(), edge,
+          [&](const auto& a, auto b) { q_.Step(); return a.edge < b; });
+      if (found == arrivals.end() || found->edge != edge) return true;
+      if (found->kind && *found->kind != kind) return false;
+      found->kind = kind;
+      return true;
+    };
+    for (const auto& region : summary.regions) {
+      q_.Step();
+      if (!region.outcomes || !region.boundary || region.boundary->entry_coverage != CloseProofState::kVerified) continue;
+      for (const auto& member : region.members) {
+        q_.Step();
+        if (member.role != CloseMemberRole::kComparison) continue;
+        const auto& node = in_.flow.nodes[member.node.value];
+        for (std::uint8_t e = 0; e < node.successor_count; ++e)
+          if (node.successors[e].kind == ExceptionArcKind::kException &&
+              !classify({member.node, e}, FrameCloseArrivalKind::kNonThrowingComparison)) return;
+      }
+      for (const auto& port : region.boundary->ports) {
+        q_.Step();
+        if (port.pending.kind != PendingCompletionKind::kThrow || port.outcome.gap != CloseOutcomeGap::kNone) continue;
+        const auto kind = port.outcome.kind;
+        if (kind != CloseOutcomeKind::kGetterThrow && kind != CloseOutcomeKind::kCallThrow &&
+            kind != CloseOutcomeKind::kPrimitiveResult) continue;
+        if (const auto* edge = std::get_if<CompletionEdge>(&port.exit);
+            edge && !classify(*edge, FrameCloseArrivalKind::kCloseFailure)) return;
+      }
+    }
+    const auto count = std::ranges::count_if(arrivals, [&](const auto& arrival) { q_.Step(); return arrival.kind.has_value(); });
+    auto& result = query.arrivals;
+    q_.Reserve(result, count);
+    for (const auto& arrival : arrivals) {
+      q_.Step();
+      if (!arrival.kind) continue;
+      const auto& site = in_.flow.instructions[in_.flow.nodes[arrival.edge.source.value].instruction.value];
+      result.push_back({site.origin.value_or(site.pc), *arrival.kind, arrival.edge.source, arrival.edge.successor});
+    }
+    if (!inputs) return;
+    std::pmr::vector<CompletionEntry> entries(&q_.memory);
+    std::pmr::vector<ExceptionNodeId> sources(&q_.memory);
+    entries.reserve(result.size());
+    sources.reserve(result.size());
+    for (const auto& arrival : result) {
+      q_.Step();
+      if (arrival.kind == FrameCloseArrivalKind::kCloseFailure) {
+        entries.push_back({{arrival.source, arrival.successor}, {}});
+        sources.push_back(arrival.source);
+      }
+    }
+    if (entries.empty()) return;
+    const auto frames = query.frames.VerifyEntryFrames(sources, q_.Remaining());
+    const auto* frame_work = std::get_if<std::uint64_t>(&frames);
+    if (!frame_work) return;
+    q_.Step(*frame_work);
+    const auto checked = ProveTerminalScopeExit(body_, profile_, in_.frame.registers, in_.flow, in_.ssa,
+        entries, {q_.Remaining(), std::numeric_limits<std::size_t>::max(), replay_}, *inputs);
+    if (const auto* cost = std::get_if<CompletionRelationCost>(&checked)) {
+      q_.memory.Observe(cost->peak_bytes);
+      q_.Step(cost->work);
+      query.terminal_scope_exit = true;
+    }
+  }
   struct LandingExit {
     ExceptionNodeId target;
     IteratorProtocolId protocol;
@@ -716,7 +801,8 @@ class Proof {
 std::variant<CloseCompletionSummary,CloseCompletionFailure> Build(const abc::MethodBody& body,abc::ProfileId profile,
     const ValueProgram& g,const PhasedControlInput& in,const ExceptionPlan& plan,const IteratorKeys& keys,
     const IteratorProtocolScan& scan,SemanticBudget budget,bool verify,SourceContract contract,
-    std::shared_ptr<const CompletionPorts> ports,CompletionReplay replay, const VerifiedCompletionPorts* verified_ports, const CloseEntries* original_entries = nullptr) {
+    std::shared_ptr<const CompletionPorts> ports,CompletionReplay replay, const VerifiedCompletionPorts* verified_ports, const CloseEntries* original_entries = nullptr,
+    CloseFrameArrivals* frame_arrivals = nullptr) {
   MethodPerformanceScope performance(MethodPhase::kCloseSolve);
   try {
     std::uint64_t checked_work=0;
@@ -738,7 +824,7 @@ std::variant<CloseCompletionSummary,CloseCompletionFailure> Build(const abc::Met
         ports ? std::optional{ports->refused_region} : std::nullopt,
         ports ? &ports->refused_exits : nullptr), verify);
     auto result=Proof(body,profile,g,in,plan,keys,scan,budget,verify,contract,ports.get(),replay,
-        original_entries,original_outcomes).Run();
+        original_entries,original_outcomes).Run(frame_arrivals);
     performance.Measure(result.peak_bytes, {}, result.work);
     result.work+=checked_work;result.completion_ports=std::move(ports);return result;
   }
@@ -788,8 +874,10 @@ std::optional<ClosePriorityReason> ClosePriorityMismatch(const analysis::Pending
 std::variant<CloseCompletionSummary,CloseCompletionFailure> AnalyzeCloseCompletion(const abc::MethodBody& body,
     abc::ProfileId profile,const ValueProgram& g,const PhasedControlInput& in,const ExceptionPlan& plan,
     const IteratorKeys& keys,const IteratorProtocolScan& scan,SemanticBudget budget,SourceContract contract,
-    std::shared_ptr<const CompletionPorts> ports,CompletionReplay replay, const VerifiedCompletionPorts* verified_ports) {
-  return Build(body,profile,g,in,plan,keys,scan,budget,false,contract,std::move(ports),replay,verified_ports);
+    std::shared_ptr<const CompletionPorts> ports,CompletionReplay replay, const VerifiedCompletionPorts* verified_ports,
+    CloseFrameArrivals* frame_arrivals) {
+  return Build(body,profile,g,in,plan,keys,scan,budget,false,contract,std::move(ports),replay,verified_ports,
+      nullptr,frame_arrivals);
 }
 namespace {
 std::variant<std::uint64_t, CloseCompletionFailure> CheckSummary(
