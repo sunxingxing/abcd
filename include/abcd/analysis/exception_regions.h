@@ -16,11 +16,13 @@ struct InstructionRange {
   bool operator==(const InstructionRange&) const = default;
 };
 // Original TryId and instruction ranges survive projection. The counts cover
-// every protected instruction exactly once; all handler phases are unreachable.
+// every protected instruction exactly once. A live shared handler is owned by
+// the sole other region selected on reachable exception arcs at its entry.
 struct InactiveExceptionRegion {
   TryId region;
   InstructionRange body, handler;
   std::uint32_t nonthrowing = 0, dispatched_elsewhere = 0, unreachable = 0;
+  std::optional<TryId> shared_handler = {};
   bool operator==(const InactiveExceptionRegion&) const = default;
 };
 struct CatchRegion {

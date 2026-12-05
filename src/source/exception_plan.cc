@@ -170,7 +170,7 @@ class RegionIndex {
     const auto& handler = sites_[region.handler.begin.value];
     Require(body.before && handler.before, Error::kLayout);
     std::optional<CatchBinding> binding;
-    if (handler.caught) {
+    if (handler.caught && !region.inactive) {
       const auto value = payloads_[handler.caught->value];
       Require(value.has_value(), Error::kBinding);
       binding = CatchBinding{*handler.caught, *value};

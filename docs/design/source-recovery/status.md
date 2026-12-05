@@ -17,6 +17,26 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `b16709c4` · 共用 catch 入口的唯一活跃归属（2026-12-05）
+
+- 异常表中多条记录可以指向同一个 catch 入口。若只有一条记录存在可达的
+  异常分派，异常区域与源码复验都将 catch 绑定交给该记录。另一条记录
+  按原分派计数保留为不活跃的表项。正常控制边、抛出的值及位置仍取自原图。
+  显式和推断 handler 长度都通过定向夹具。两条分派都活跃的反例继续拒绝。
+  三项定向 CTest 通过。`AlbumProtocol.ets` 的五份制品经 `--workers 8`
+  定向对照逐字节一致。
+  [CTest](../../../artifacts/decompile/main-backup-shared-catch/ctest.log) ·
+  [验证](../../../artifacts/decompile/main-backup-shared-catch/verification.json) ·
+  [通用性审计](shape-restrictions-audit.md#共用-catch-入口的唯一活跃归属2026-12-05)
+- `1035649/BackupReportInfo.ets` 的方法 `1037800` 仍以 `kCrossingScopes`
+  拒绝。PC 112 和 540 的初始化守卫共用只重抛原值的 PC 546。PC 112 位于
+  外层 try 的物理范围内，其异常直接离开构造器。O0/O2 夹具复现同一拒绝。
+  原样例仍需证明守卫如何归入构造器的返回完成，特别是未初始化时不能误进
+  用户的 `catch`。
+  [实际分派](../../../artifacts/decompile/main-backup-shared-catch/dispatch.txt) ·
+  [夹具](../../../artifacts/decompile/main-backup-shared-catch/guard.js) ·
+  [返回行为反例](../../../artifacts/decompile/main-backup-shared-catch/return-observation.json)
+
 ## 仓内动态 ABC `b16709c4` · 外置控制转移返回 catch（2026-12-05）
 
 - `982396/AlbumProtocol.ets` 完整输出 291,454 字节，原文通过 SDK 的 TS
