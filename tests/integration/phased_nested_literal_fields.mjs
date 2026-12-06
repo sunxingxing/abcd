@@ -780,6 +780,116 @@ async function checkNativeFieldsBeforeReference(directory) {
   return cases;
 }
 
+async function checkRetainedIndexedSelections(directory) {
+  const dependency = join(directory, 'indexed-literal-dependency.mjs');
+  writeFileSync(dependency, `
+    export const Image = 'image', Text = 'text', View = 'view';
+    export let create;
+    export function setCreate(next) { create = next; }
+  `);
+  const url = pathToFileURL(dependency).href;
+  const { setCreate } = await import(url);
+  const load = async source => {
+    const text = source.replaceAll('./indexed-literal-dependency.mjs', url);
+    return (await import('data:text/javascript,' + encodeURIComponent(text))).run;
+  };
+  const first = 'flag ? create(Image, {src: "left"}) : create(Image, {src: "right"})';
+  const middle = 'create(Text, flag && options.text ? {className: "message", children: "on"} : {className: "message"})';
+  const last = 'create(View, {click: () => flag})';
+  const variants = [
+    ['indexed-first', [first, middle, last], true],
+    ['indexed-middle', ['create(View, {id: 1})', first, middle, last], true],
+    ['indexed-outside-catch', [first, middle, last], false],
+  ];
+
+  function observe(run, flag, text, fail, protectIndex) {
+    const fault = {};
+    let events = '', sequence = 0, inheritedWrites = 0;
+    const event = label => {
+      events += label + ';';
+      if (++sequence === fail) throw fault;
+    };
+    setCreate(function(tag, properties) {
+      assert.equal(this, undefined);
+      event('create ' + (properties.src ?? properties.className ?? tag));
+      if (properties.click) {
+        event('callback');
+        assert.equal(properties.click(), flag);
+      }
+      if (Array.isArray(properties.children)) {
+        for (let index = 0; index < properties.children.length; ++index) {
+          const descriptor = Object.getOwnPropertyDescriptor(properties.children, index);
+          assert.ok(descriptor?.writable && descriptor.enumerable && descriptor.configurable);
+        }
+      }
+      return { tag, properties };
+    });
+    const options = { get text() { event('text'); return text; } };
+    const previous = Object.getOwnPropertyDescriptor(Array.prototype, '0');
+    let completion, value;
+    if (protectIndex) Object.defineProperty(Array.prototype, '0', {
+      configurable: true,
+      set() { ++inheritedWrites; },
+    });
+    try {
+      const result = run(flag, options);
+      completion = result === fault ? 'catch' : 'return';
+      value = result === fault ? undefined : JSON.stringify(result);
+    } catch (error) {
+      assert.equal(error, fault);
+      completion = 'throw';
+    } finally {
+      if (protectIndex) {
+        if (previous) Object.defineProperty(Array.prototype, '0', previous);
+        else delete Array.prototype[0];
+      }
+    }
+    assert.equal(inheritedWrites, 0);
+    return { events, value, completion, sequence };
+  }
+
+  let comparisons = 0;
+  for (const [name, fields, caught] of variants) {
+    const source = `import { create, Image, Text, View } from './indexed-literal-dependency.mjs';
+      export function run(flag, options) {
+        ${caught ? 'try {' : ''}
+          return create(View, {className: "errorpage", children: [${fields.join(', ')}]});
+        ${caught ? '} catch (error) { return error; }' : ''}
+      }`;
+    const original = await load(source);
+    const input = join(directory, name + '.js');
+    writeFileSync(input, source);
+    for (const level of [0, 2]) {
+      const output = join(directory, name + '-O' + level);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--debug-artifacts', '--workers', '8']);
+      const { records } = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const modules = records.filter(row => row.source_status !== 2);
+      assert.equal(modules.length, 1, `${name}/O${level}`);
+      const [record] = modules;
+      assert.ok(record?.source_complete, `${name}/O${level} ${JSON.stringify(record?.source_failure)}`);
+      const actual = await load(readFileSync(join(output, record.source), 'utf8'));
+      for (const flag of [false, true]) for (const text of [false, true]) {
+        const expected = observe(original, flag, text, 0, true);
+        assert.equal(expected.completion, 'return');
+        assert.equal(expected.events.includes('text;'), flag);
+        assert.equal(expected.events.includes('create left;'), flag);
+        assert.equal(expected.events.includes('create right;'), !flag);
+        for (let fail = 0; fail <= expected.sequence; ++fail) {
+          const observation = observe(original, flag, text, fail, true);
+          if (fail) assert.equal(observation.completion, caught ? 'catch' : 'throw');
+          assert.deepEqual(observe(actual, flag, text, fail, true), observation,
+            `${name}/O${level}/${flag}/${text}/${fail}`);
+          ++comparisons;
+        }
+      }
+    }
+  }
+  return comparisons;
+}
+
 const directory = mkdtempSync(join(tmpdir(), 'abcd-nested-literal-fields-'));
 try {
   const composedCatchPrefixes = await checkComposedCatchFieldPrefixes(directory);
@@ -814,7 +924,8 @@ try {
     completedArgumentCases: await checkCompletedArguments(directory),
     guardedFieldCases: checkGuardedFieldSelections(directory),
     retainedFields: await checkRetainedLiteralFields(directory),
-    nativeFieldReferenceCases: await checkNativeFieldsBeforeReference(directory) }));
+    nativeFieldReferenceCases: await checkNativeFieldsBeforeReference(directory),
+    retainedIndexedCases: await checkRetainedIndexedSelections(directory) }));
 } finally {
   rmSync(directory, { recursive: true, force: true });
 }

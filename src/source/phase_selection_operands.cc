@@ -1058,7 +1058,8 @@ class OperandSelections {
     return selected;
   }
   void CloseIndexedFields(std::span<const SelectionRegion> regions,
-      std::span<const OperandSelection> operands, std::span<const Group> groups, auto add) {
+      std::span<const OperandSelection> operands, std::span<const Group> groups,
+      std::span<std::uint8_t> closed, auto add) {
     if (!plan_.literals || groups.empty() || plan_.phase_prefix_domain != PhasePrefixDomain::kSelection) return;
     const auto group_for = [&](const ArrayInitializationStep& step) -> std::optional<std::size_t> {
       const auto group = std::lower_bound(groups.begin(), groups.end(), step.operation, [&](const auto& entry, OpId op) {
@@ -1074,9 +1075,18 @@ class OperandSelections {
     const auto& literal = *plan_.literals;
     for (const auto& object : literal.objects) {
       budget_.Step();
-      if (object.form != LiteralForm::kStatements || !object.indexed_first ||
-          (!plan_.logical_objects.empty() && plan_.logical_objects[object.allocation.value])) continue;
+      if (object.form != LiteralForm::kStatements || !object.indexed_first) continue;
       const auto steps = std::span(literal.indexed_commits).subspan(*object.indexed_first, object.count);
+      if (plan_.retain_indexed_selections == object.allocation) {
+        // The retained literal has no source statement at an earlier write.
+        // Keep its original conditional values available through their phis.
+        for (const auto& step : steps.first(steps.size() - 1)) {
+          budget_.Step();
+          if (const auto group = group_for(step)) closed[*group] = 0;
+        }
+        continue;
+      }
+      if (!plan_.logical_objects.empty() && plan_.logical_objects[object.allocation.value]) continue;
       const auto& allocation = graph_.ops[object.allocation.value];
       const auto available = [&](ValueId value) {
         return ValueAvailableAt(graph_, Availability(), value, allocation.block, allocation.order);
@@ -1159,7 +1169,7 @@ class OperandSelections {
         }
       }
     }
-    if (mode == Mode::kDiscover) CloseIndexedFields(regions, operands, groups, add);
+    if (mode == Mode::kDiscover) CloseIndexedFields(regions, operands, groups, closed, add);
     // A predicate may need an inline Reference before the enclosing selection
     // has established that Reference's execution root. Check both plans as
     // one dependency family, using the original inline occurrence.

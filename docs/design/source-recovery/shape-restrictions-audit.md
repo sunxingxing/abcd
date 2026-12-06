@@ -1,5 +1,31 @@
 # 按用户要求进行的恢复条件审计
 
+## 私有数组的早期条件元素（2026-12-06）
+
+1. **是否共因。** 原 PC 2538 的数组在完整构造交易回滚后还能走最终
+   写入，但早期索引的源表达式只由即将消失的写入持有。旧版跟踪证实值
+   在最终提交处可用，缺失的是一个独立执行的源码绑定。SDK O0/O2 的
+   捕获异常与嵌套调用夹具均复现暂存拒绝，普通路径的同形夹具已完整。
+   [旧版跟踪](../../../artifacts/decompile/main-goodlist-second-literal-trace/trace.log) ·
+   [O0/O2 旧版夹具](../../../artifacts/decompile/main-goodlist-nested-fixtures)
+2. **还会在哪里发生。** 早期选择可位于数组的首项或中间项，也可与
+   嵌套对象、普通调用和闭包组合。对照检查只有选中的臂执行一次，
+   getter 和异常先后顺序保持，并核对继承的索引 setter 没有收到写入。
+   [行为夹具](../../../tests/integration/phased_nested_literal_fields.mjs) ·
+   [定向结果](../../../artifacts/decompile/main-goodlist-focused-tests/ctest.log)
+3. **什么可以复用。** 原有私有存储证明必须仍成立。早期索引没有独立
+   写入语句时，已有选择依赖表保留原 Phi。其他写入以及最后一个元素
+   沿用原来的语义和验证。异常快照必须仍由独立检查证明。当前只为首次
+   拒绝的数组调整一次，多个独立数组分别需要同一重试的情形未验证。
+   [位置映射](../../../artifacts/decompile/main-goodlist-retained-phi-validation/verification.json) ·
+   [真实数组对照](../../../artifacts/decompile/main-goodlist-extracted-oracle/result.log)
+4. **是否统一。** [阶段选区依赖](../../../src/source/phase_selection_operands.cc)
+   依照失败的数组及既有索引写入收敛其早期条件归属。
+   [求值重试](../../../src/source/evaluation_plan.cc) 复用不可变方法图、
+   支配可用性及已有迭代器证明，重建一次受影响方法的求值计划。原调度
+   成功时没有新增求解。完整构造的批量事务仍会回滚，分离无依赖构造的
+   发布属于另一项事务改进，需要证实两者的效应和调用归属独立。
+
 ## 展开对象后的短路字段（2026-12-06）
 
 1. **是否共因。** 实样两个短路选择的求值臂在 Phi 入边拆分后存储在合流块
