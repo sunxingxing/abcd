@@ -12,6 +12,7 @@ const dispatch = `switch (mode) {
   case 3: hooks.third(); break;
 }`;
 const optional = '"prefix " + input.key?.name + "!"';
+const nestedOptional = '"prefix " + input.key?.name?.detail + "!"';
 const cases = {
   nullish: `${dispatch} return hooks.finish(input.key ?? input.fallback);`,
   separateSwitch: `${dispatch}
@@ -25,6 +26,8 @@ const cases = {
   optionalAfterSwitch: `${dispatch} return hooks.finish(${optional});`,
   optionalBeforeSwitch: `const value = hooks.finish(${optional}); ${dispatch} return value;`,
   optionalAfterEarlierArgument: `${dispatch} return hooks.finish(input.tag, ${optional});`,
+  optionalNestedAfterSwitch: `${dispatch} return hooks.finish(input.tag, ${nestedOptional});`,
+  optionalNestedBeforeSwitch: `const value = hooks.finish(input.tag, ${nestedOptional}); ${dispatch} return value;`,
   optionalPredicateFields: `${dispatch}
     const retained = {tag: input.tag};
     return hooks.finish({meta: {
@@ -64,9 +67,14 @@ function observe(module, mode, tag, value, fail) {
     get pick() { return tick('pick', tag === 1); },
     get key() {
       Object.defineProperty(hooks, 'finish', {value() { return tick('call replacement', 99); }});
-      return tick('key', value === 'present' ? {
+      return tick('key', ['present', 'innerMissing', 'innerNull'].includes(value) ? {
         get name() {
-          return tick('name', {[Symbol.toPrimitive]() { return tick('convert', 'named'); }});
+          if (value === 'innerMissing') return tick('name', undefined);
+          if (value === 'innerNull') return tick('name', null);
+          return tick('name', {
+            get detail() { return tick('detail', 'nested'); },
+            [Symbol.toPrimitive]() { return tick('convert', 'named'); },
+          });
         },
       } : value);
     },
@@ -87,6 +95,7 @@ try {
   let optionalScenarios = 0;
   for (const [name, body] of Object.entries(cases)) {
     const optionalCase = name.startsWith('optional');
+    const nested = name.startsWith('optionalNested');
     const source = `export function take(mode, input, hooks) { ${body} }`;
     const original = await import('data:text/javascript,' + encodeURIComponent(source));
     const input = join(scratch, name + '.js');
@@ -102,13 +111,20 @@ try {
       assert.ok(record?.source_complete, `${name}/O${level}: ${JSON.stringify(record?.source_failure)}`);
       const path = join(destination, record.source);
       const recovered = readFileSync(path, 'utf8');
-      assert.match(recovered, /switch\s*\(/);
-      if (optionalCase) assert.equal([...recovered.matchAll(/\bswitch\s*\(/g)].length, 1, name);
+      if (nested) {
+        assert.match(recovered, /\?\.name/);
+        assert.match(recovered, /\?\.detail/);
+      } else {
+        assert.match(recovered, /switch\s*\(/);
+        if (optionalCase) assert.equal([...recovered.matchAll(/\bswitch\s*\(/g)].length, 1, name);
+      }
       const actual = await import(pathToFileURL(path));
       for (const mode of [0, 1, 2, 3]) for (const tag of [0, 1, 2])
-        for (const value of [undefined, null, 0, false, '', ...(optionalCase ? ['present'] : [])]) for (const fail of
+        for (const value of [undefined, null, 0, false, '', ...(optionalCase ? ['present'] : []),
+          ...(nested ? ['innerMissing', 'innerNull'] : [])]) for (const fail of
           ['', 'first', 'second', 'third', 'lookup finish', 'key', 'fallback', 'call original finish',
-            'tag', ...(optionalCase ? ['name', 'convert'] : []), ...(name === 'distinctValues' ? ['null value'] : [])]) {
+            'tag', ...(optionalCase ? ['name', 'convert'] : []), ...(nested ? ['detail'] : []),
+            ...(name === 'distinctValues' ? ['null value'] : [])]) {
           assert.deepEqual(observe(actual, mode, tag, value, fail), observe(original, mode, tag, value, fail));
           ++scenarios;
           if (optionalCase) ++optionalScenarios;
