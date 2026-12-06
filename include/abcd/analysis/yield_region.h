@@ -64,6 +64,8 @@ struct YieldSite {
   abc::CodeOffset pc;
   std::optional<abc::CodeOffset> mode_pc;
   YieldRegion origin;
+  // Working coordinate of a copy of the successful RETURN test at cleanup entry.
+  std::optional<abc::CodeOffset> return_test_capture;
 };
 }  // namespace abcd::analysis
 #endif

@@ -1,5 +1,34 @@
 # 按用户要求进行的恢复条件审计
 
+## 生成器 RETURN 清理的入口值（2026-12-06）
+
+1. **是否共因。** O0 在进入循环的 RETURN 清理时保存已经成功的判定，
+   丢弃 `yield` 的结果、在后续语句读取结果或把结果交给跨暂停的调用时
+   均在清理入口遇到同一个累加器可用性检查。O2 近邻去除了入口保存，
+   可直接走原有 RETURN 清理证明。
+   [入口跟踪](../../../artifacts/decompile/main-d16-6663528-o0-cleanup-first/statement.log) ·
+   [基线结果](../../../artifacts/decompile/main-d16-6663528-return-route-variants/report.json)
+2. **还会在哪里发生。** 同步直接 `yield` 的原生 RETURN 清理可以包含这类
+   纯寄存器复制，包括自身有内部 `catch` 的迭代器关闭。普通语句使用的
+   两种循环输出完整。`yield` 作为成员调用实参仍需要保留被调用方法、
+   接收者和前置实参。委托与 async 生成器的 RETURN 协议各有独立证明。
+   [夹具和实样](../../../artifacts/decompile/main-d16-generator-return-capture-candidate/report.json)
+3. **什么可以复用。** 已验证的返回判定成功后，清理入口的纯累加器复制
+   可以读取确定的 `true`。原相位没有从内部分支或异常处理器重入该入口，
+   其余累加器读取仍要有自己的定义。在第一个复制之后加入第二次直接读取，
+   回归仍拒绝于 `kReturnCleanup`。将关闭条件改为读取保存的测试结果，
+   原始关闭证明拒绝发布。返回值身份、调用接收者、提前退出和关闭异常由
+   Node 与 Ark 轨迹核对。
+   [行为与拒绝回归](../../../tests/integration/generator_return_capture.mjs) ·
+   [两个反例](../../../artifacts/decompile/main-d16-generator-return-capture-delivery/counterexamples.json) ·
+   [Ark 对照](../../../artifacts/decompile/main-d16-generator-return-capture-ark-final/report.json)
+4. **是否统一。** 现有生成器解析拥有 RETURN 判断的成功边，并在现有
+   `YieldSite` 里携带被证明的复制位置。重新定位只映射同一原始锚点，语义
+   读入复核复制、目的寄存器和阶段，再发出普通布尔值写入。保持原有的
+   关闭、异常和 SSA 分析，增加一次单调游标和每个暂停点一个可选位置。
+   [入口证明](../../../src/source/generator_completion.cc) ·
+   [语义读入](../../../src/analysis/semantic_ir.cc)
+
 ## 生成器调用阶段的对象形参（2026-12-06）
 
 1. **是否共因。** `6660773` 和 SDK 的原生同步及异步生成器先准备默认值

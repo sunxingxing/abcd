@@ -742,6 +742,26 @@ InstructionLift detail::SemanticLifter::Lift(const abc::BodyInstruction& site) {
     if ((next_yield_ < yields_.size() && yields_[next_yield_].pc < site.offset) ||
         (next_yield_mode_ < yields_.size() && yields_[next_yield_mode_].mode_pc && *yields_[next_yield_mode_].mode_pc < site.offset))
       return Fail(SemanticError::kMalformedInstruction, site.offset);
+    while (next_yield_capture_ < yields_.size() && !yields_[next_yield_capture_].return_test_capture)
+      ++next_yield_capture_;
+    if (next_yield_capture_ < yields_.size() && *yields_[next_yield_capture_].return_test_capture <= site.offset) {
+      const auto& yielded = yields_[next_yield_capture_];
+      const auto lifted = LiftScalarInstruction(site.decoded, frame_size_);
+      const auto* copy = std::get_if<ScalarAssignment>(&lifted);
+      const auto* input = copy ? std::get_if<ScalarValue>(&copy->expression) : nullptr;
+      if (*yielded.return_test_capture != site.offset || !yielded.origin.return_route ||
+          !yielded.mode_pc || *yielded.mode_pc >= site.offset || next_yield_capture_ >= next_yield_mode_ ||
+          !input || !std::holds_alternative<Accumulator>(*input) ||
+          !std::holds_alternative<abc::RegisterId>(copy->destination) || copy->completion != CompletionEffect::kNormal)
+        return Fail(SemanticError::kMalformedInstruction, site.offset);
+      ++next_yield_capture_;
+      // Only original RETURN selects this arm. The source resume-mode slot
+      // models NEXT, so its synthetic comparison result cannot feed cleanup.
+      SemanticOperation operation = ScalarAssignment{copy->destination, ScalarValue{SpecialValue::kTrue}};
+      RegisterEffect registers; registers.write = copy->destination;
+      const auto effects = Effects(operation, registers);
+      return SemanticInstruction{site.offset, std::move(operation), effects};
+    }
     if (next_yield_ < yields_.size() && yields_[next_yield_].pc == site.offset) {
       const auto& yielded = yields_[next_yield_];
       if ((next_await_ < awaits_.size() && awaits_[next_await_].pc == site.offset) ||
