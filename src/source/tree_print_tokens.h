@@ -42,9 +42,11 @@ enum class PostfixContext : std::uint8_t { kMemberBase, kCallCallee, kConstructo
 // Object/array elements are AssignmentExpression positions. An object literal
 // can start here without the ExpressionStatement's leading-brace ambiguity.
 enum class ExpressionGrammar : std::uint8_t { kAssignmentValue, kExpression, kConditionalTest, kUnknown };
+enum class InOperatorGrammar : std::uint8_t { kAllowed, kDisallowed };
 struct TreeOperatorContext {
   std::variant<std::monostate, analysis::BinaryOperator, TreeUnary, TreeLogical, ExpressionPrecedence, PostfixContext, ExpressionGrammar> parent;
   OperandSide side = OperandSide::kLeft;
+  InOperatorGrammar in = InOperatorGrammar::kAllowed;
 };
 [[nodiscard]] BinarySyntax TreeBinarySyntax(analysis::BinaryOperator);
 // Equality operators are exact Boolean complements, including conversions and

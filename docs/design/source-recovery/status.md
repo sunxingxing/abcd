@@ -17,6 +17,37 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · 购物车记录完整恢复（2026-12-06）
+
+- `3825896/index_taro_comp.mjs` 完整导出 1,138,618 字节，整份源码通过
+  Node 语法检查。方法 `3865394` 在 PC 40 调用后保存结果，PC 46 的
+  第一个比较作为短路左值时，快照提交错误地丢弃了它的赋值。实参区间因此
+  留下没有归属的调用与读取，最终在 PC 132 拒绝。
+  [快照撤销](../../../artifacts/decompile/main-d16-3865394-snapshot-trace/trace.log) ·
+  [实参区间](../../../artifacts/decompile/main-d16-3865394-interval-trace/trace.log)
+- 常规和逻辑左操作数的快照沿用相同的输入、可用性和效果顺序校验。用 PC
+  132 的位置映射取得发布后的调用，与按字节码写出的独立预期对照，68 组
+  行为检查通过，覆盖原接收者、临时替换成员、空值、回调和原异常传播。
+  该检查执行实际调用片段，未运行完整应用。
+  [样本测试](../../../tests/integration/taro_cart_record.mjs)
+- 完整源码另暴露普通 `for` 初始化式的语法错误。打印器沿用既有操作数
+  上下文传递 `In` 限制，只给未处于允许上下文的成员存在性比较加括号。
+  O0/O2 的八种初始化式通过 228 组行为检查。
+  [语法与行为检查](../../../tests/integration/loop_in_initializer.mjs) ·
+  [通用性审计](shape-restrictions-audit.md#购物车记录的快照与循环初始化式2026-12-06)
+- 15 项本记录相关的主检查通过 14 项，四条近邻共 20 份 `--workers 8`
+  制品逐字节一致。旧版 `nested_literal_call_reference_source_test` 的
+  `staged-copy-different-catch-state-O0`、快照诊断 CLI 对默认清单的
+  依赖，以及 eager snapshot 单测的快照计数断言均在现有基线上复现。
+  本轮没有新增构图、求解或重试。
+  [正式对照](../../../artifacts/decompile/main-d16-taro-cart-final/verification.json) ·
+  [定向检查](../../../artifacts/decompile/main-d16-taro-cart-tests-final/status.json) ·
+  [单测前后对照](../../../artifacts/decompile/main-d16-taro-eager-test/status.json)
+- 复用最近的失败清单，按顺序单条复现 `3882065`（`cate/index_taro_comp.mjs`）。
+  首个拒绝是方法 `3883000` 的 PC 277，异常区具有两条正常续接，
+  关闭入口证明报告 `CloseEntryError`。
+  [下一条记录清单](../../../artifacts/decompile/main-d16-cate-3882065-current/record/manifest.json)
+
 ## 仓内动态 ABC `d16ea822` · 经外层条件传递的实参需求（2026-12-06）
 
 - `3825896/index_taro_comp.mjs` 越过分相方法 `3848322` 的 PC 529。
@@ -33,7 +64,7 @@
   检查通过 12 项，`nested_literal_call_reference_source_test` 在精确
   `6299a1b26` 基线同样触发 `staged-copy-different-catch-state-O0`。
   `--workers 8` 的四条近邻共 20 份制品逐字节一致。目标记录仍拒绝于
-  方法 `3865394` 的 PC 132。
+  方法 `3865394` 的 PC 132，本页购物车记录已处理此处。
   [正式对照](../../../artifacts/decompile/main-d16-phase-call-final/verification.json) ·
   [定向检查](../../../artifacts/decompile/main-d16-phase-call-tests-final/status.json) ·
   [增量与完整求解对照](../../../artifacts/decompile/main-d16-phase-demand-equivalence/comparison.json)

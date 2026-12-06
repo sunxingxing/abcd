@@ -602,6 +602,14 @@ if(BUILD_TESTING)
       $<TARGET_FILE:abc_structure> "${ABCD_COLLECTION_COMMONLIBS_ABC}" "${CMAKE_CURRENT_BINARY_DIR}")
     set_tests_properties(chat_view_catch_selection_source_test PROPERTIES TIMEOUT 30)
   endif()
+  set(ABCD_TARO_CART_ABC
+      "${CMAKE_CURRENT_SOURCE_DIR}/samples/abc/dynamic/d16ea822a38173e00972a975dedb3f7f.abc")
+  if(ABCD_NODE_EXECUTABLE AND ABCD_BUILD_TOOLS AND EXISTS "${ABCD_TARO_CART_ABC}")
+    add_test(NAME taro_cart_record_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/taro_cart_record.mjs
+      $<TARGET_FILE:abc_structure> "${ABCD_TARO_CART_ABC}")
+    set_tests_properties(taro_cart_record_source_test PROPERTIES TIMEOUT 30)
+  endif()
   add_executable(snapshot_operands_test tests/unit/analysis/snapshot_operands_test.cc)
   target_include_directories(snapshot_operands_test PRIVATE src/analysis tests/support)
   target_link_libraries(snapshot_operands_test PRIVATE abcd_analysis)
@@ -3690,6 +3698,10 @@ if(BUILD_TESTING)
         $<TARGET_FILE:abc_structure>
         "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
         forwarded-predicates)
+      add_test(NAME loop_in_initializer_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/loop_in_initializer.mjs
+        $<TARGET_FILE:abc_structure>
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
       add_test(NAME phased_nested_array_selection_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/phased_nested_array_selection.mjs
         $<TARGET_FILE:abc_structure>
