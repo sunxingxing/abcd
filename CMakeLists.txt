@@ -3685,6 +3685,11 @@ if(BUILD_TESTING)
         $<TARGET_FILE:abc_structure>
         "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
         enclosing-references)
+      add_test(NAME forwarded_predicate_selection_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/phased_literal_predicates.mjs
+        $<TARGET_FILE:abc_structure>
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        forwarded-predicates)
       add_test(NAME phased_nested_array_selection_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/phased_nested_array_selection.mjs
         $<TARGET_FILE:abc_structure>
