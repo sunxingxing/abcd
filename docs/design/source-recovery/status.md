@@ -17,6 +17,28 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · for…in 重抛边的身份 Phi（2026-12-06）
+
+- `4719330/pages/hoursearch/hour/index_taro_comp.mjs` 的方法 `4721160`
+  已通过原生枚举的异常复制检查。获取枚举器的异常从 PC 41 进入透明
+  handler，经过 PC 57 原样重抛到推进事件使用的外层 catch。边 53
+  含一条已消解的身份 Phi 记录，执行暂存与并行复制都为空。旧检查要求
+  原始束也为空，把仍用于来源对应的读取记录误判为需要执行的赋值。
+  [原始指令](../../../artifacts/decompile/main-hoursearch-for-in-entry/entry.txt) ·
+  [复制束跟踪](../../../artifacts/decompile/main-hoursearch-for-in-probe/trace.log)
+- 转发边复用异常复制计划的执行暂存计数，实际暂存和剩余并行写仍须有
+  原证明的源码位置。未增加图、索引或求解。新增单测覆盖身份、真实暂存
+  与残留调度三种情况，重链接旧实现复现第一项失败。9 项定向测试通过，
+  包含 3,072 组枚举快照行为对照。前两条已完整记录的 12 份制品逐字节一致。
+  [旧版单测](../../../artifacts/build/hoursearch-for-in-probe/baseline-copy-state.log) ·
+  [定向测试](../../../artifacts/decompile/main-hoursearch-for-in-verification/ctest.log) ·
+  [制品对照](../../../artifacts/decompile/main-hoursearch-for-in-verification/parity.json) ·
+  [通用性审计](shape-restrictions-audit.md#forin-重抛边的身份-phi2026-12-06)
+- 记录仍拒绝。新的首个失败在方法 `4724437`，PC 242 分配样式对象，
+  后续条件字段停在 `kLiteralStagedStorage`。
+  [新失败清单](../../../artifacts/decompile/main-hoursearch-for-in-fixed/record/manifest.json) ·
+  [样式对象指令](../../../artifacts/decompile/main-hoursearch-after-for-in/near-literal.txt)
+
 ## 仓内动态 ABC `d16ea822` · 捕获参数的纯控制默认值（2026-12-06）
 
 - `4719330/pages/hoursearch/hour/index_taro_comp.mjs` 的方法 `4721711`

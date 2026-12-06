@@ -408,6 +408,46 @@ void Adverse() {
         [&](const auto& e) { return e.op == plan.loops[0].acquisition; })->handler;
   Check(std::get<ForInFailure>(BuildForInPlan(bad)).kind == ForInError::kCatchState);
 }
+void ForwardedCopyState() {
+  // The preceding phi verification retains the original read on the
+  // rethrow edge, but an identity root needs neither a slot nor a write.
+  const EdgeId rethrow{0};
+  const OpId operation{2};
+  ValueProgram graph;
+  graph.edges.push_back({{0}, {1}, FlowEdgeKind::kException, 0});
+  EvaluationPlan evaluation;
+  auto& enumeration = evaluation.for_in.emplace();
+  enumeration.loops.resize(1);
+  enumeration.loops.front().acquisition = OpId{0};
+  enumeration.operations.resize(3);
+  auto& phis = evaluation.phis.emplace();
+  phis.bundles.push_back({rethrow, 0, 1, {}, {}});
+  phis.copies.push_back({ValueId{1}, ValueId{0}});
+  phis.projection.push_back(PhiCopyUse::kIdentity);
+  auto& exceptions = evaluation.exceptions.emplace();
+  exceptions.placements.push_back(ThrowCopies{rethrow, operation, WorkBlockId{1}});
+  exceptions.staging.resize(1);
+  ForInEmissionView view;
+  view.loops.resize(1);
+  view.forwarded_blocks.resize(2);
+  view.forwarded_blocks[0] = 0;
+
+  Check(std::holds_alternative<std::uint64_t>(VerifyForInCopyState(graph, evaluation, view)));
+  const auto rejected = [&] {
+    const auto result = VerifyForInCopyState(graph, evaluation, view);
+    const auto* failure = std::get_if<ForInFailure>(&result);
+    return failure && failure->kind == ForInError::kCatchState && failure->edge == rethrow;
+  };
+  phis.projection[0] = PhiCopyUse::kRetained;
+  exceptions.staging[0] = CatchSlotId{0};
+  Check(rejected());
+
+  phis.projection[0] = PhiCopyUse::kIdentity;
+  exceptions.staging[0].reset();
+  phis.bundles.front().schedule.steps.push_back({ValueId{1}, ValueOperand{ValueId{0}}});
+  Check(rejected());
+}
+
 void ForwardingPaths() {
   // The handler branches on an unrelated language value. Every normal path
   // rethrows its caught value; neither adjacency nor a linear handler is used.
@@ -737,6 +777,7 @@ int main(int argc, char** argv) {
   if (argc > 2 && std::string_view(argv[1]) == "--emission-file") { emission_checks = true; File(argv[2], argc > 3 ? static_cast<unsigned>(std::stoul(argv[3])) : 0); return 0; }
   if (argc == 2 && std::string_view(argv[1]) == "--emission") {
     emission_checks = true;
+    ForwardedCopyState();
     for(bool caught : {false,true}) for(bool split : {false,true}) Import(Body(2,caught,split),0,5);
     Import(Body(1,false,false,{0x61,4,0x60,4,0xfe,0},false,true),0,7);
     Import(Body(1,true,false,{0x61,4,0x60,4,0xfe,0},false,false,true),0,5,abc::ProfileId::kDynamic1206,true);
