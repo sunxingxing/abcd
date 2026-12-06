@@ -21,6 +21,7 @@
 #include "module_reads.h"
 #include "method_timing.h"
 #include "phased_parameter_defaults.h"
+#include "../analysis/numeric_completion.h"
 
 namespace abcd::source {
 namespace {
@@ -237,12 +238,6 @@ bool RefineNamedTdz(analysis::ExceptionFlow& flow, const analysis::ExceptionSsa&
   return changed;
 }
 
-bool InertNumberInput(const analysis::UnaryExpression& unary, analysis::ValueKinds input) {
-  // The pinned numeric conversion preserves a Number. Number updates require
-  // an ordinary tagged arithmetic result and never enter BigInt allocation.
-  return unary.op == analysis::UnaryOperator::kToNumeric ? input.IsNumber() : input.IsNonNaNNumber();
-}
-
 bool NumericCatch(const analysis::ExceptionFlow& flow, const analysis::ExceptionNode& node,
     abc::CodeOffset handler) {
   using namespace analysis;
@@ -291,7 +286,7 @@ std::vector<NumericExceptionPort> RefineNumericExceptions(analysis::ExceptionFlo
     auto& instruction = flow.instructions[node.instruction.value];
     const auto reads = ssa.Reads({n});
     if (reads.size() != 1 || reads.front().ordinal ||
-        !InertNumberInput(*NumericOperation(instruction), values[reads.front().value.value])) continue;
+        !InertNumberOperand(NumericOperation(instruction)->op, values[reads.front().value.value])) continue;
     const auto arcs = std::span(node.successors).first(node.successor_count);
     const auto edge = std::ranges::find(arcs, ExceptionArcKind::kException, &ExceptionArc::kind);
     if (node.successor_count != 2 || edge == arcs.end()) throw Error::kInput;
@@ -338,7 +333,7 @@ void VerifyNumericExceptions(const analysis::ExceptionFlow& flow, const analysis
     if (!environments.Reachable(port.before.value)) continue;
     const auto reads = ssa.Reads(port.before);
     if (reads.size() != 1 || reads.front().ordinal ||
-        !InertNumberInput(*unary, values.Facts()[reads.front().value.value])) throw Error::kInput;
+        !InertNumberOperand(unary->op, values.Facts()[reads.front().value.value])) throw Error::kInput;
   }
 }
 // Delegated analysis scratch is destroyed on return. Transfer only its live

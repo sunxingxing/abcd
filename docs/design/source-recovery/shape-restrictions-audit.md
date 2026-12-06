@@ -1,5 +1,35 @@
 # 按用户要求进行的恢复条件审计
 
+## 一元数字指令的完成证明（2026-12-06）
+
+1. **是否共因。** `6437112` 的方法 `6438843` 在 PC 18 读取成员，直到
+   PC 115 才调用。PC 37 和 46 的数字取负各占用独立的效果位置，使已有
+   成员区间无法串联两个参数。求值计划依赖的是操作会否抛出或进入用户代码，
+   该事实在值导入时原先只来自指令的一般语义。
+   [原拒绝跟踪](../../../artifacts/decompile/main-d16-6437112-interval-trace/trace.log)
+2. **还会在哪里发生。** 数字转换和自增、自减也要区分直接算术和动态类型
+   转换。`5659399` 的普通循环体确实用到了相同的数字自增证明。三个动态
+   profile 的单测覆盖数字输入、经复制的带标签整数边界、NaN 和可转换的
+   参数。现有分相数字异常检查使用同一数字判定，其异常边筛选范围保持原有
+   `ToNumeric` 和更新指令，分相取负的异常边仍待独立验证。
+   [值导入用例](../../../tests/unit/analysis/value_import_test.cc) ·
+   [循环方法对照](../../../artifacts/decompile/main-d16-5659399-numeric-comparison/report.json)
+3. **什么可以复用。** 固定运行时的现代取负处理带标签整数最小值和负零，
+   已证明的非 NaN Number 不进入慢速转换。数字更新也用非 NaN 约束，
+   `ToNumeric` 对 Number 原值返回。可用户转换的参数保留效果和外抛；
+   单测还验证篡改这些效果后独立复验必须拒绝。旧取负的整数溢出条件由
+   自身的值规则处理。运行时依据见锁定 `ets_runtime` 中
+   `ecmascript/interpreter/interpreter-inl.cpp` 的 `NEG_IMM8`、
+   `TONUMERIC_IMM8`、`INC_IMM8` 和 `DEC_IMM8`。
+   [运行时锁定版本](../../reference/openharmony-v7.0-release.lock.json) ·
+   [实样效果与接收者对照](../../../artifacts/decompile/main-d16-6437112-numeric-observation/report.json)
+4. **是否统一。** 数字完成谓词消费寄存器值流已有的值域。普通导入和
+   独立复验使用正在访问的 SSA 读取行，恒定时间检查每次候选，无额外
+   索引、图或求解。原操作、输入、值与位置仍由对应校验检查，再交给
+   原有成员引用及求值顺序证明。
+   [共用判定](../../../src/analysis/numeric_completion.h) ·
+   [近邻制品](../../../artifacts/decompile/main-d16-numeric-completion-parity/report.json)
+
 ## 成员实参内跨选区的条件操作数（2026-12-06）
 
 1. **是否共因。** `6020717` 方法 `6062895` 的成员读取发生在 PC 125，
