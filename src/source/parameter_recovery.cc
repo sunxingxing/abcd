@@ -139,6 +139,8 @@ void VerifyParameterDefaultInput(const FunctionTree& tree,
         Require(literal && syntax);
         if (const auto* use = std::get_if<analysis::UseId>(&literal->value)) {
           Require(!input.text && use->value < g.uses.size() && SameLiteral(*syntax, g.uses[use->value].operand));
+        } else if (const auto* folded = std::get_if<analysis::ValueOperand>(&literal->value)) {
+          Require(!input.text && SameLiteral(*syntax, *folded));
         } else {
           const auto* text = std::get_if<TextId>(syntax);
           Require(input.text && text && text->value < tree.texts.size());

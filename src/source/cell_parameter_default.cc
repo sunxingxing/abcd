@@ -1,6 +1,10 @@
 #include "cell_parameter_default.h"
 #include "../analysis/value_edits.h"
 #include "../analysis/value_flow.h"
+#include "../analysis/value_phi_equations.h"
+#include "../analysis/register_value_rule.h"
+#include "operand_literal.h"
+#include "primitive_value.h"
 #include "abcd/source/source_tree.h"
 #include <algorithm>
 #include <bit>
@@ -22,6 +26,29 @@ bool IsSignatureImmediate(const ValueOperand& value) {
   }
   return std::holds_alternative<analysis::IntegerLiteral>(value) ||
       std::holds_alternative<Float64Bits>(value);
+}
+std::optional<bool> LiteralPredicate(UnaryOperator op, const ValueOperand& value) {
+  const auto literal = OperandLiteral(value);
+  const auto* number = std::get_if<Float64Bits>(&value);
+  if (!literal || (number && !analysis::detail::FloatNumberKinds(*number).IsNumber())) return {};
+  switch (op) {
+    case UnaryOperator::kToBoolean: return PrimitiveTruth(*literal, {});
+    case UnaryOperator::kLogicalNot: return !PrimitiveTruth(*literal, {});
+    case UnaryOperator::kFalseOrZero:
+    case UnaryOperator::kTrueOrNonzeroNumber: {
+      // Ark's branch predicates test exact tagged booleans/numbers.
+      // In particular JNEZ takes NaN while ToBoolean does not.
+      const bool nonzero = op == UnaryOperator::kTrueOrNonzeroNumber;
+      if (const auto* boolean = std::get_if<BooleanLiteral>(&*literal))
+        return boolean->value == nonzero;
+      if (const auto* integer = std::get_if<source::IntegerLiteral>(&*literal))
+        return (integer->value != 0) == nonzero;
+      if (const auto* number = std::get_if<NumberLiteral>(&*literal))
+        return (std::bit_cast<double>(number->bits) != 0) == nonzero;
+      return false;
+    }
+    default: return {};
+  }
 }
 std::optional<AggregateKind> EmptyAllocation(const ValueOp& op) {
   if (op.life != ValueLife::kLive || !op.result || op.use_count ||
@@ -154,7 +181,7 @@ class Analysis {
       Require(fallback.has_value(),Error::kBodyState);d.fallback_store=*fallback;
       const auto use=FindOperand(*fallback,OperandRole::kStoredValue);
       const auto producer=Producer(Canon(g_.uses[use.value].operand));
-      if(const auto literal=Literal(use)) {
+      if(const auto literal=DefaultLiteral(d, use)) {
         d.source=*literal;
       } else if(producer&&std::holds_alternative<ValueFunctionCreation>(Op(*producer).operation)) {
         d.source=CellParameterFunction{*producer};
@@ -213,7 +240,7 @@ class Analysis {
       const auto operand=FindOperand(d.fallback_store,OperandRole::kStoredValue);
       Require(std::holds_alternative<ValueLexicalStore>(store.operation)&&c_.operations[d.fallback_store.value]==d.local,Error::kBodyState);
       if(literal) {
-        Require(Literal(operand)==*literal&&!exit_[d.Initializer().value],Error::kCorrespondence);
+        Require(DefaultLiteral(d, operand)==*literal&&!exit_[d.Initializer().value],Error::kCorrespondence);
       } else {
         Require(read.result&&Same(g_.uses[operand.value].operand,*read.result),Error::kBodyState);
       }
@@ -409,6 +436,101 @@ class Analysis {
       return CellParameterLiteral{producer,text->string};
     return {};
   }
+  std::optional<ValueOperand> FoldedOperand(ValueOperand operand) {
+    path_.clear();
+    std::optional<ValueOperand> result;
+    for (;;) {
+      Step();
+      operand = Canon(operand);
+      const auto* value = std::get_if<ValueId>(&operand);
+      if (!value) { result = operand; break; }
+      auto& cached = folded_values_[value->value];
+      if (cached.generation == fold_generation_) { result = cached.value; break; }
+      cached = {fold_generation_, {}};
+      path_.push_back(*value);
+      const auto* phi = std::get_if<PhiDefinition>(&g_.values[value->value].origin);
+      if (!phi) break;
+      const auto& arrival = folded_arrivals_[phi->block.value];
+      if (arrival.generation != fold_generation_) break;
+      if (phi_inputs_->ranges.empty()) break;
+      const auto range = phi_inputs_->ranges[value->value];
+      const auto inputs = std::span(phi_inputs_->inputs).subspan(range.first, range.count);
+      const auto found = std::lower_bound(inputs.begin(), inputs.end(), arrival.edge,
+          [&](const auto& input, EdgeId edge) { Step(); return input.edge < edge; });
+      if (found == inputs.end() || found->edge != arrival.edge) break;
+      operand = g_.uses[found->use.value].operand;
+    }
+    for (const auto value : path_) {
+      Step();
+      folded_values_[value.value].value = result;
+    }
+    return result;
+  }
+  std::optional<CellParameterLiteral> DefaultLiteral(const CellParameterDefault& d, UseId use) {
+    if (const auto literal = Literal(use)) return literal;
+    const auto operand = Canon(g_.uses[use.value].operand);
+    const auto* value = std::get_if<ValueId>(&operand);
+    if (!value) return {};
+    const auto& origin = g_.values[value->value].origin;
+    const auto* producer = std::get_if<OpResult>(&origin);
+    if (!std::holds_alternative<PhiDefinition>(origin) &&
+        !(producer && std::holds_alternative<ValueUnary>(Op(producer->op).operation))) return {};
+    if (!phi_inputs_) {
+      auto indexed = IndexPhiEquationInputs(g_, left_);
+      if (const auto* error = std::get_if<ValueSimplifyError>(&indexed)) {
+        Require(false, *error == ValueSimplifyError::kResourceLimit ? Error::kResourceLimit :
+            *error == ValueSimplifyError::kWorkLimit ? Error::kWorkLimit : Error::kCorrespondence);
+      }
+      phi_inputs_ = std::get<PhiEquationInputs>(std::move(indexed));
+      Step(phi_inputs_->work);
+      Charge(phi_inputs_->allocated_bytes, 1);
+      Size(folded_arrivals_, g_.blocks.size());
+      Size(folded_values_, g_.values.size());
+    }
+    // Evaluate only the taken path of a closed initializer. The ordinary
+    // prefix verifier still checks all arms for effects and escapes.
+    Require(fold_generation_ != UINT32_MAX, Error::kWorkLimit);
+    ++fold_generation_;
+    auto incoming = d.missing;
+    while (true) {
+      Step();
+      const auto target = g_.edges[incoming.value].target;
+      if (target == d.join || folded_arrivals_[target.value].generation == fold_generation_) return {};
+      folded_arrivals_[target.value] = {fold_generation_, incoming};
+      const auto& block = g_.blocks[target.value];
+      std::optional<bool> taken;
+      for (std::uint32_t i = 0; i < block.op_count; ++i) {
+        Step();
+        const OpId id{block.first_op.value + i};
+        if (id == d.fallback_store) {
+          const auto result = FoldedOperand(g_.uses[use.value].operand);
+          if (result && IsSignatureImmediate(*result)) return CellParameterLiteral{{}, *result};
+          return {};
+        }
+        const auto& op = Op(id);
+        if (op.life != ValueLife::kLive) continue;
+        if (!Pure(op)) return {};
+        if (const auto* branch = std::get_if<ValueBranch>(&op.operation)) {
+          const auto input = FoldedOperand(Operand(id, OperandRole::kCondition));
+          if (input) taken = LiteralPredicate(branch->predicate, *input);
+          if (!taken) return {};
+        } else if (const auto* unary = std::get_if<ValueUnary>(&op.operation); unary && op.result && op.use_count == 1) {
+          const auto input = FoldedOperand(g_.uses[op.first_use.value].operand);
+          const auto boolean = input ? LiteralPredicate(unary->op, *input) : std::nullopt;
+          if (boolean) folded_values_[op.result->value] = {
+              fold_generation_, ValueOperand{*boolean ? SpecialValue::kTrue : SpecialValue::kFalse}};
+        }
+      }
+      if (block.edge_count == 1 && !taken) {
+        incoming = block.first_edge;
+      } else if (block.edge_count == 2 && taken) {
+        const auto wanted = *taken ? FlowEdgeKind::kTaken : FlowEdgeKind::kFallthrough;
+        const EdgeId second{block.first_edge.value + 1};
+        incoming = g_.edges[block.first_edge.value].kind == wanted ? block.first_edge : second;
+        if (g_.edges[incoming.value].kind != wanted) return {};
+      } else return {};
+    }
+  }
   std::optional<OpId> Producer(const ValueOperand& v) const {const auto* id=std::get_if<ValueId>(&v);if(!id)return {};const auto* p=std::get_if<OpResult>(&g_.values[id->value].origin);return p?std::optional{p->op}:std::nullopt;}
   template<class Visit> void Walk(WorkBlockId start,WorkBlockId stop,Visit visit) {
     // Colors carry a generation, so disjoint regions cost their actual size.
@@ -428,6 +550,12 @@ class Analysis {
   const ValueProgram& g_;const ValueEnvironments& e_;const CellPlan& c_;const ParameterPlan& p_;
   SemanticBudget initial_,left_;CellParameterDefaultFailure failure_;
   DominatorTree dom_,post_;
+  struct FoldedValue { std::uint32_t generation = 0; std::optional<ValueOperand> value; };
+  struct FoldedArrival { std::uint32_t generation = 0; EdgeId edge; };
+  std::optional<PhiEquationInputs> phi_inputs_;
+  std::vector<FoldedArrival> folded_arrivals_;
+  std::vector<FoldedValue> folded_values_;
+  std::uint32_t fold_generation_ = 0;
   std::vector<CanonicalValue> canonical_;std::vector<std::uint8_t> colors_,prefix_;
   std::vector<ValueId> path_;std::vector<std::optional<OpId>> guards_,compare_branch_,load_compare_;
   std::vector<std::optional<std::uint32_t>> exit_;
