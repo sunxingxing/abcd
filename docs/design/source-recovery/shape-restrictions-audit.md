@@ -12404,6 +12404,32 @@ commit. This rule cannot carry a Phi assigned by earlier statements across a
 class-element boundary. Fixtures distinguish that remaining representation gap
 from reference formation within the field.
 
+### Sendable module class stores after static initialization
+
+The pinned frontend initializes the inner name in
+`ClassDefinition::CompileSendableClass`. It binds a class declaration's outer
+name after `def_->Compile(pg)` returns in `ClassDeclaration::Compile`. The
+module storage proof accepts both timings. A late store must immediately
+follow the normal completion of the independently verified initializer for
+that exact class in effect order. Its callee is resolved through the same
+copy semantics as other class initializer checks. A branch, unrelated call,
+or observable intervening evaluation cannot supply the required completion.
+
+SSA already owns the class value and reaching slot. The existing
+initialization corridor still verifies the initializer, and the early-store
+witness alone supplies the initializer's own class receiver. The reader
+census, record lexical declaration, named TDZ guard, and exception proofs
+remain mandatory. Pre-qualification and independent publication reuse their
+existing effect orders and initializer inventories. Late stores add a
+method lookup and copies in the verified initializer's callee chain. No
+additional graph, per-class scan, or solver is needed.
+
+The SDK fixture checks two complete late stores at O0/O2 and compares
+runtime class identity and values after type erasure. The native fixture
+checks early and late writes in the same environment, an interposed ordered
+event, and borrowed versus fresh projection equality. The next gate in the
+Umid record concerns property value domains after a successful slot guard.
+
 ### Ordered snapshots in field initializers
 
 The first failure in the EvaConsts record and in Sendable field fixtures was a

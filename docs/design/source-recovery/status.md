@@ -17,6 +17,29 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · `Umid` 的 Sendable 类槽写入（2026-12-07）
+
+- `9187872/Umid.mjs` 的模块入口 `9188098` 在 PC 0 分配三个 Sendable
+  槽。PC 62 写入第 2 槽，前驱是同一个类在 PC 57 完成的静态初始化调用。
+  原证明只接纳创建时的写入。现在沿现有的 SSA、调用与效果顺序证明接纳
+  静态初始化成功后的声明写入，保留分配、写入和类初始化各自的位置。
+  初始证明和独立复验消费同一类初始化事实，无新增图或求解入口。
+  [入口首次失败](../../../artifacts/decompile/main-d16-umid-operation-witness/trace.log) ·
+  [通用性审计](shape-restrictions-audit.md#sendable-module-class-stores-after-static-initialization)
+- 两类在初始化完成后发布的独立 SDK 夹具在 O0/O2 都从拒绝转完整。
+  回编保留两个类的分配、初始化调用和槽写入次序，Node 核对名称、字段值和
+  引用身份。单测覆盖前后各一次写槽及中间插入可观察事件的反例。五项
+  定向 CTest 通过，两个原有提前写入夹具和两条相邻实样的 35 份制品
+  逐字节一致。
+  [定向验证](../../../artifacts/decompile/main-d16-umid-late-store-verification/report.json) ·
+  [SDK 测试](../../../tests/integration/sendable_modules.mjs)
+- `Umid` 整条记录仍未输出。Sendable 成员拒绝现在保留原始失败证据。
+  方法 `9188620` 在 PC 199 读取第 2 槽，PC 204 的命名 TDZ 守卫正常
+  完成后，PC 210 使用接收者读取属性。求值仍把这个接收者判为
+  Language 或 Hole，属性结果在 PC 214 被拒绝。待让成功守卫的值域事实
+  进入属性结果的求值，同时保留原 TDZ 和异常边。
+  [属性值域跟踪](../../../artifacts/decompile/main-d16-umid-slot-value-witness/trace.log)
+
 ## 仓内动态 ABC `d16ea822` · `EvaConsts` 静态字段操作数（2026-12-07）
 
 - `9176060/EvaConsts.ets` 从拒绝转为完整。静态初始化方法 `9176308`

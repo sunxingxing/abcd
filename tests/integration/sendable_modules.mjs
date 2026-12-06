@@ -11,6 +11,63 @@ const compile=(path,name)=>{const abc=join(dir,name.replaceAll('/','_')+'.abc');
 function exported(abc,label,entity){const out=join(dir,label);run(structure,[abc,out,'--value-source','--language-source']);const m=JSON.parse(readFileSync(join(out,'manifest.json')));const r=m.records.find(r=>entity?r.entity===entity:r.source_status!==2);assert.equal(r.source_complete,true,JSON.stringify(r));assert.equal(r.source_language,'arkts');assert.match(r.source,/\.ets$/);return {r,text:readFileSync(join(out,r.source),'utf8'),meta:JSON.parse(readFileSync(join(out,r.metadata)))};}
 const proof=(abc,record)=>JSON.parse(run(probe,record?[abc,String(record)]:[abc]));
 const erase=s=>s.replace(/^\s*(?:lock_|books_)\s*:\s*library\.[A-Za-z.]+\s*;\s*$/gm,'');
+async function checkCompletedClassSlots() {
+  const input = join(dir, 'completed-class-slots.ts');
+  const original = `
+    class A {
+      static value: number = 17;
+      constructor() { "use sendable"; }
+    }
+    class B {
+      static value: number = 23;
+      constructor() { "use sendable"; }
+    }
+    export class C {
+      constructor() { "use sendable"; }
+      static first() { return A; }
+      static second() { return B; }
+    }
+  `;
+  writeFileSync(input, original);
+  const events = assembly => {
+    const entry = /^\.function [^\n]+\.func_main_0\([^\n]*\) \{\n([\s\S]*?)^\}/m.exec(assembly);
+    assert.ok(entry);
+    return entry[1].split('\n').flatMap(line => {
+      const event = /^\s*(callruntime\.definesendableclass|callthis0|callruntime\.stsendablevar)\b/.exec(line);
+      return event ? [event[1]] : [];
+    });
+  };
+  const wanted = [
+    'callruntime.definesendableclass', 'callthis0', 'callruntime.stsendablevar',
+    'callruntime.definesendableclass', 'callthis0', 'callruntime.stsendablevar',
+    'callruntime.definesendableclass',
+  ];
+  const load = (text, tag) =>
+    import(`data:text/javascript,${encodeURIComponent(text.replaceAll('value: number', 'value'))}#${tag}`);
+  for (const opt of [0, 2]) {
+    const label = `completed-slots-O${opt}`;
+    const abc = join(dir, label + '.abc');
+    const output = join(dir, label);
+    const options = ['--module', '--merge-abc', '--extension=ts', `--opt-level=${opt}`, '--dump-assembly'];
+    assert.deepEqual(events(run(compiler, [...options, `--output=${abc}`, input])), wanted);
+    run(structure, [abc, output, '--workers', '8', '--debug-artifacts']);
+    const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+    const [record] = records.filter(row => row.source_status !== 2);
+    assert.equal(record.source_complete, true, JSON.stringify(record));
+    assert.match(record.source, /\.ets$/);
+    const emitted = join(output, record.source);
+    const recompiled = join(dir, label + '-emitted.abc');
+    assert.deepEqual(events(run(compiler, [...options, `--output=${recompiled}`, emitted])), wanted);
+    const {C: expected} = await load(original, label + '-source');
+    const {C: actual} = await load(readFileSync(emitted, 'utf8'), label + '-recovered');
+    for (const load of ['first', 'second']) {
+      assert.equal(actual[load]().name, expected[load]().name);
+      assert.equal(actual[load]().value, expected[load]().value);
+      assert.equal(actual[load](), actual[load]());
+    }
+    assert.notEqual(actual.first(), actual.second());
+  }
+}
 async function observeCheckedArgument(Bridge, take, fault) {
   const events = [];
   const token = {};
@@ -241,5 +298,6 @@ export function replace() {
     const cli=JSON.parse(run(semantic,[target,'25192','--record-source','--language-source']));assert.equal(cli.source_language,'arkts');assert.equal(cli.source_failure,undefined);
   }
   console.log(`${await checkedSendableArguments()} guarded Sendable argument comparisons`);
+  await checkCompletedClassSlots();
   console.log('sendable domain/guard, async member captures, GENERIC spelling, shared table and actual round trips; Node ordinary-call differential; 200/201/400/800 budgets and mutations passed');
 }finally{rmSync(dir,{recursive:true,force:true});}
