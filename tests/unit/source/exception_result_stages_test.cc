@@ -2,6 +2,7 @@
 #include "../../../src/source/evaluation_plan.h"
 #include "../../../src/source/flow_definition_index.h"
 #include "../../../src/source/flow_definitions.h"
+#include "../../../src/source/for_of_evaluation_plan.h"
 #include "../../../src/source/result_stage_expressions.h"
 #include "../../../src/source/expression_copies.h"
 #include "../../../src/source/phase_corridor.h"
@@ -400,6 +401,90 @@ StageWork ResultStages(std::uint32_t slots, bool reverse, bool competing, Repeat
   for (std::size_t i = 0; i < absent_index.copies.size(); i += slots) test::Check(!absent_index.copies[i]);
   return {budget.Work(), index_budget.Work(), emission_budget.Work(), prefix_budget.Work()};
 }
+void IteratorResultStageBoundary() {
+  // Both values reach the throwing call. Slot 0 reaches it through a phi
+  // alias that resolves to an iterator-owned commit with no source expression.
+  // Slot 1 holds an ordinary result and can still use a normal save.
+  const WorkBlockId entry{0}, raised{4}, handler{5};
+  const OpId native{0}, ordinary{1}, call{2};
+  ValueProgram graph;
+  graph.blocks.resize(6);
+  graph.phases.resize(6);
+  graph.ops.resize(3);
+  for (std::uint32_t i = 0; i < 3; ++i) {
+    const OpId op{i};
+    const WorkBlockId before{i * 2};
+    graph.ops[i].block = before;
+    graph.phases[before.value].phase = ExceptionPhase::kBefore;
+    graph.phases[before.value].operation = op;
+    if (op == call) continue;
+    const WorkBlockId commit{before.value + 1};
+    graph.phases[commit.value].phase = ExceptionPhase::kCommit;
+    graph.phases[commit.value].operation = op;
+    graph.ops[i].result = ValueId{i};
+    graph.values.push_back({OpResult{op, commit}, ValueKinds::Language(), {}});
+  }
+  graph.values.push_back({PhiDefinition{raised}, ValueKinds::Language(), {}});
+  graph.phases[handler.value].phase = ExceptionPhase::kCatch;
+  for (std::uint32_t i = entry.value; i < raised.value; ++i)
+    graph.edges.push_back({WorkBlockId{i}, WorkBlockId{i + 1}, FlowEdgeKind::kFallthrough, 0});
+  const EdgeId exceptional{static_cast<std::uint32_t>(graph.edges.size())};
+  graph.edges.push_back({raised, handler, FlowEdgeKind::kException, 0});
+  graph.exceptional_exits.push_back({call, {}, LanguageEffect::kNone, {}});
+
+  EvaluationPlan plan;
+  plan.operations.resize(graph.ops.size());
+  plan.aliases = {ValueId{0}, ValueId{1}, ValueId{0}};
+  plan.phis.emplace();
+  plan.phis->bundles.push_back({exceptional, 0, 2, {}, {}});
+  plan.phis->copies = {{ValueId{0}, ValueId{2}}, {ValueId{1}, ValueId{1}}};
+  plan.phis->projection.resize(2, PhiCopyUse::kRetained);
+  plan.exceptions.emplace();
+  plan.exceptions->slots.resize(2);
+  plan.exceptions->staging = {CatchSlotId{0}, CatchSlotId{1}};
+  plan.exceptions->placements.push_back(ThrowCopies{exceptional, call, handler});
+
+  TreeCheckBudget ordinary_budget({});
+  const auto original = BuildExceptionResultStages(graph, plan, entry, ordinary_budget);
+  test::Check(original.writes.size() == 2);
+  const auto check = [&] {
+    TreeCheckBudget budget({});
+    const auto saved = BuildExceptionResultStages(graph, plan, entry, budget);
+    test::Check(saved.slots[0] == ExceptionResultStageStatus::kUnproven);
+    test::Check(saved.slots[1] == ExceptionResultStageStatus::kProven);
+    test::Check(saved.writes.size() == 1 && saved.writes.front().producer == ordinary);
+    const auto prefix = BuildExceptionPrefixSnapshots(graph, plan, entry, saved, budget);
+    const auto before = prefix.remaining.operations[call.value];
+    test::Check(before.has_value());
+    const auto range = prefix.remaining.snapshots[before->value];
+    test::Check(range.count == 1);
+    const auto& remaining = prefix.remaining.cells[range.first];
+    test::Check(remaining.slot == CatchSlotId{0} && remaining.source == ValueOperand{ValueId{0}});
+    const auto index = IndexExceptionResultStages(graph, plan, entry, saved, budget);
+    test::Check(!index.copies[0] && index.copies[1].has_value());
+
+    bool refused = false;
+    try { VerifyExceptionResultStages(graph, plan, entry, original, budget); }
+    catch (TreeStructureError error) { refused = error == TreeStructureError::kOwnership; }
+    test::Check(refused);
+  };
+  auto iteration = std::make_shared<ForOfEvaluationPlan>();
+  iteration->operations.resize(graph.ops.size());
+  plan.for_of = iteration;
+  plan.operations[native.value].kind = EvaluationKind::kForOfEvent;
+  for (const auto role : {ForOfRole::kClose, ForOfRole::kTransport, ForOfRole::kAcquisition}) {
+    iteration->operations[native.value] = ForOfMember{IteratorProtocolId{0}, role};
+    check();
+  }
+  plan.for_of.reset();
+  plan.for_in.emplace();
+  plan.for_in->operations.resize(graph.ops.size());
+  plan.operations[native.value].kind = EvaluationKind::kForInEvent;
+  for (const auto role : {ForInRole::kEnumerator, ForInRole::kNextResult}) {
+    plan.for_in->operations[native.value] = ForInMember{0, role};
+    check();
+  }
+}
 void CorridorLinks() {
   enum class Boundary { kNone, kCopy, kLaterEmptyCopy, kThrowEntry, kCatch, kCycle };
   for (const std::uint32_t count : {3U, 200U, 201U, 400U, 800U})
@@ -508,6 +593,7 @@ void BatchDefinitions() {
 }
 }  // namespace
 int main() {
+  IteratorResultStageBoundary();
   CorridorLinks();
   BatchDefinitions();
   for (bool reverse : {false, true}) for (bool competing : {false, true}) {

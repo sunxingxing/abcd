@@ -3,7 +3,8 @@
 #include "evaluation_aliases.h"
 #include "evaluation_plan.h"
 #include "flow_definitions.h"
-#include "for_of_evaluation_plan.h"
+#include "for_in_evaluation.h"
+#include "for_of_evaluation.h"
 #include "flow_definition_index.h"
 #include "tree_checks.h"
 
@@ -14,6 +15,12 @@ void Need(bool ok) { RequireTree(ok, TreeStructureError::kOwnership); }
 template<class T> void Reserve(std::vector<T>& rows, std::size_t count, TreeCheckBudget& budget) {
   budget.Admit(count, sizeof(T)); rows.reserve(count);
   budget.Admit(rows.capacity() - count, sizeof(T));
+}
+bool HasSourceResultCommit(const EvaluationPlan& plan, OpId producer) {
+  // Native iteration evaluates the iterable or object, but does not expose
+  // the original acquisition result or the private step/close results as
+  // expressions. Keep copies from those commits in the before-throw plan.
+  return !ForOfOperation(plan, producer) && !ForInOperation(plan, producer);
 }
 using SnapshotAliases = std::vector<std::optional<ValueId>>;
 ValueOperand StageOperand(const EvaluationPlan& plan, const ValueOperand& operand,
@@ -93,6 +100,10 @@ ExceptionResultStages AnalyzeStages(const ValueProgram& graph,
     Need(graph.ops[origin->op.value].result == *value &&
         graph.phases[origin->commit->value].phase == ExceptionPhase::kCommit &&
         graph.phases[origin->commit->value].operation == origin->op);
+    if (!HasSourceResultCommit(plan, origin->op)) {
+      status = ExceptionResultStageStatus::kUnproven;
+      continue;
+    }
     if (!proposal) writes.push_back({cell.slot, *value, origin->op, *origin->commit});
   }
   if (proposal) for (const auto& write : proposal->writes) {
@@ -103,7 +114,8 @@ ExceptionResultStages AnalyzeStages(const ValueProgram& graph,
         graph.ops[write.producer.value].result == write.value &&
         graph.phases[write.commit.value].phase == ExceptionPhase::kCommit &&
         graph.phases[write.commit.value].operation == write.producer &&
-        ResolveEvaluationValue(plan, write.value) == write.value);
+        ResolveEvaluationValue(plan, write.value) == write.value &&
+        HasSourceResultCommit(plan, write.producer));
     writes.push_back(write);
   }
   if (!proposal) {

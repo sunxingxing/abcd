@@ -17,6 +17,24 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · 迭代器结果的异常保存（2026-12-06）
+
+- `5613213/DeviceBase.ets` 完整导出 36,877 字节。方法 `5615567/getFileFullPath`
+  的 PC 1074 `ldtrue` 已由原生迭代器关闭接管，但三条异常来边仍经同一别名读取
+  该值。正常结果保存试图在原 Commit 附加赋值，源码树没有对应的表达式。
+  构建与复验现在根据已有 `for…of` 和 `for…in` 所有权拒绝这类正常保存提案，
+  保留这些路径原有的抛出前保存。同一处理器的其他普通结果仍可验证正常保存。
+  [异常来边跟踪](../../../artifacts/decompile/main-d16-devicebase-stage-copy-trace/trace.log) ·
+  [通用性审计](shape-restrictions-audit.md#迭代器结果的异常保存2026-12-06)
+- 四项定向 CTest 通过。新单测在 `59bc42e38` 上复现错误提案，并验证两种迭代
+  的获取、步进和关闭边界以及同一 catch 的普通保存。实样提取的
+  `getFileFullPath` 使用模拟依赖完成 220 组行为对照。发布原文以 SDK TypeScript
+  模式 O0/O2 回编通过。正式导出只落盘一份与调试相同的源码。
+  四条近邻记录的 24 份制品逐字节一致。未运行整包或真机差分。
+  [单测基线](../../../artifacts/decompile/main-d16-devicebase-protocol-unit-baseline/ctest.log) ·
+  [定向 CTest](../../../artifacts/decompile/main-d16-devicebase-protocol-release/ctest.log) ·
+  [实样验证](../../../artifacts/decompile/main-d16-devicebase-protocol-release/verification.json)
+
 ## 仓内动态 ABC `d16ea822` · super 提交前回调的实参求值（2026-12-06）
 
 - `5607928/CcfRequest.mjs` 完整导出 2,158 字节。方法 `5608077` 的 PC 14
