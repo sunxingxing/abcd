@@ -4322,6 +4322,12 @@ if(BUILD_TESTING)
   target_link_libraries(record_function_test PRIVATE abcd_source)
   add_test(NAME record_function_test COMMAND record_function_test)
   if(ABCD_NODE_EXECUTABLE)
+    if(EXISTS "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+      add_test(NAME hosted_literal_receiver_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/hosted_literal_receiver.mjs
+        $<TARGET_FILE:record_function_test>
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    endif()
     add_test(NAME record_function_js_test COMMAND ${CMAKE_COMMAND}
       "-DABCD_FIXTURE=$<TARGET_FILE:record_function_test>"
       "-DABCD_NODE=${ABCD_NODE_EXECUTABLE}"

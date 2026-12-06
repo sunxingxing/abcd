@@ -17,6 +17,31 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · 两个样式模块的精确嵌入恢复（2026-12-06）
+
+- `6900048/runtime.esm.mjs` 与 `6917464/cssStyleDeclaration.mjs`
+  分别完整导出 171,542 和 9,058 字节。两份结果都通过 Node 语法检查，
+  并报告现有的迭代获取、对象检查和显式接收者调用依赖。用户确认
+  保留精确语义，普通导出仍各标记一处缺口，两条记录的 12 份普通
+  导出制品与各自基线逐字节一致。
+  [发布和对照](../../../artifacts/decompile/main-d16-style-hosted-delivery/report.json)
+- 嵌入方提供显式调用时，原本可用普通成员调用的
+  `TaroWindow` 构造器在数组展开内把一次晚读取计作两个操作数。
+  只有遇到数组操作数的重复归属且冲突位于成员基值或接收者时，
+  家族方法才在同一份图上用普通成员调用复验一次。成功后该方法
+  使用独立验证的普通调用，实际需要原始迭代的样式方法仍使用
+  现有宿主操作。
+  [基线拒绝](../../../artifacts/decompile/main-d16-style-order-check/runtime-host.json) ·
+  [通用性审查](shape-restrictions-audit.md#嵌入调用和私有数组接收者2026-12-06)
+- 实样的两个 `cssText` setter 分别在 Node 中执行 240 个隔离场景，
+  覆盖迭代耗尽、迭代结果失败、继承属性和只读索引。抛错的继承
+  setter 保留原异常且不读取迭代器的 `return`。写入的原 PC 373
+  与 358 都映射到对应源码。八项定向 CTest 通过，其中新夹具覆盖
+  位于 `try` 的调用与同一数组的两个展开调用。实样完整模块仍需
+  原始宿主及应用依赖，验证未在设备上执行整模块。
+  [实样方法对照](../../../artifacts/decompile/main-d16-style-hosted-setter-oracle/report.json) ·
+  [定向测试](../../../artifacts/decompile/main-d16-style-hosted-tests/ctest.log)
+
 ## 仓内动态 ABC `d16ea822` · 展开后数组元素的兄弟选区（2026-12-06）
 
 - `6940821/@tarojs/taro/index.mjs` 完整导出 234,038 字节，通过 Node
@@ -35,12 +60,6 @@
   证明。
   [行为验证](../../../artifacts/decompile/main-d16-taro-array-verify/phased_array_spread_selections.mjs.log) ·
   [变体对照](../../../artifacts/decompile/main-d16-taro-array-verify/report.json)
-- 先前经过的 `6900048/runtime.esm.mjs` 和
-  `6917464/cssStyleDeclaration.mjs` 仍各有一个普通导出缺口。两个剩余
-  数组收集器的严格写入都由推进处理器传播。开启嵌入绑定后，
-  `runtime.esm.mjs` 还会触发另一个方法的数组操作数归属检查。
-  [记录诊断](../../../artifacts/decompile/main-d16-style-order-check/)
-
 ## 仓内动态 ABC `d16ea822` · 对象字段的跨区常量（2026-12-06）
 
 - `6824621/map/index.mjs` 完整导出 46,683 字节并通过 Node 语法检查。

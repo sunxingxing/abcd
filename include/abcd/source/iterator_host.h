@@ -10,6 +10,7 @@ enum class HostOperation : std::uint8_t { kAcquireIterator, kCheckObject, kCallR
 class HostOperationSet {
  public:
   void Add(HostOperation operation) { bits_ |= Bit(operation); }
+  void Remove(HostOperation operation) { bits_ &= ~Bit(operation); }
   void Merge(HostOperationSet other) { bits_ |= other.bits_; }
   [[nodiscard]] bool Contains(HostOperation operation) const { return (bits_ & Bit(operation)) != 0; }
   [[nodiscard]] bool Empty() const { return bits_ == 0; }
