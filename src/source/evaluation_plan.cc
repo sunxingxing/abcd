@@ -87,7 +87,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     LiteralProjectionRetry* literal_retry = nullptr, const EvaluationClassInput& class_input = {},
     std::span<const analysis::OpId> repeated_immediates = {},
     std::span<const std::optional<analysis::UseId>> rejected_assignments = {},
-    std::vector<std::optional<analysis::UseId>>* unplaced_assignments = nullptr) {
+    std::vector<std::optional<analysis::UseId>>* unplaced_assignments = nullptr,
+    std::span<const analysis::OpId> lexical_receiver_checks = {}) {
   EvaluationDiagnostic witness(graph);
   const auto Require = [&](bool condition, Error error) { if (!condition) throw EvaluationFailure{error, witness.Get()}; };
   auto work = budget.work; auto bytes = budget.bytes;
@@ -1089,6 +1090,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         if (flow == EvaluationFlow::kNormal && plan.receiver_uses == ReceiverUses::kMemberReference &&
             last_argument_effect && NeedsMemberReference(graph, plan, {index}))
           callee = MemberProperty(graph, plan, {index});
+        std::optional<analysis::OpId> receiver_check;
+        std::optional<analysis::UseId> receiver_argument;
         for (std::uint32_t ordinal = op.use_count; ordinal != 0; --ordinal) {
           step();
           const analysis::UseId use{op.first_use.value + ordinal - 1};
@@ -1114,9 +1117,21 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
             const auto prefix = prefix_end[expected];
             const auto interval = groups[prefix.value];
             if (interval.end != expected || !interval.count || !sequence.Before(*callee, prefix) ||
-                !sequence.Before(prefix, {index}) || prefixes.Owns(prefix) || LiteralFieldPrefix(plan, prefix) ||
-                !(statement_prefix ? LinearArgumentEffect(graph.ops[prefix.value], plan.operations[prefix.value]) :
-                    NormalDiscardedExpression(graph.ops[prefix.value], plan.operations[prefix.value]))) break;
+                !sequence.Before(prefix, {index}) || prefixes.Owns(prefix) || LiteralFieldPrefix(plan, prefix)) break;
+            const auto receiver = lexical_receiver_checks.empty() ? std::nullopt :
+                ReceiverArgumentLoad(graph, plan, prefix);
+            if (receiver) {
+              if (receiver_check != prefix) {
+                receiver_check = prefix;
+                receiver_argument = FirstReceiverArgumentUse(graph, plan, *receiver, prefix, field_budget);
+              }
+              if (receiver_argument != use) break;
+              const auto load = groups[receiver->value];
+              if (!load.count || load.end + interval.count != expected ||
+                  !sequence.Before(*callee, *receiver) || !sequence.Before(*receiver, prefix) ||
+                  prefixes.Owns(*receiver) || LiteralFieldPrefix(plan, *receiver)) break;
+            } else if (!(statement_prefix ? LinearArgumentEffect(graph.ops[prefix.value], plan.operations[prefix.value]) :
+                         NormalDiscardedExpression(graph.ops[prefix.value], plan.operations[prefix.value]))) break;
             if (prefixes.operands.empty()) {
               field_budget.Array(prefixes.operands, graph.uses.size());
               field_budget.Array(prefixes.owners, graph.ops.size());
@@ -1124,11 +1139,15 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
               prefixes.roots.reserve(graph.ops.size());
               field_budget.Admit(prefixes.roots.capacity() - graph.ops.size(), sizeof(analysis::OpId));
             }
-            Require(interval.count <= expected, Error::kInvalidGraph);
-            prefixes.owners[prefix.value] = use;
-            prefixes.roots.push_back(prefix);
-            expected -= interval.count;
-            effects += interval.count;
+            const auto attach = [&](analysis::OpId root, std::uint32_t count) {
+              Require(count <= expected, Error::kInvalidGraph);
+              prefixes.owners[root.value] = use;
+              prefixes.roots.push_back(root);
+              expected -= count;
+              effects += count;
+            };
+            attach(prefix, interval.count);
+            if (receiver) attach(*receiver, groups[receiver->value].count);
           }
           if (prefixes.roots.size() != first) {
             const auto count = prefixes.roots.size() - first;
@@ -1159,8 +1178,12 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
           }
         }
         const bool discarded = NormalDiscardedExpression(op, placement);
-        if ((field_commits.empty() || !field_commits[index]) &&
-            (discarded || (cursor < pending_reference_end && LinearArgumentEffect(op, placement)))) {
+        const bool argument_effect = cursor < pending_reference_end &&
+            (LinearArgumentEffect(op, placement) ||
+             (std::holds_alternative<analysis::ValueSuperCheck>(op.operation) &&
+              std::ranges::binary_search(lexical_receiver_checks, analysis::OpId{index}) &&
+              ReceiverArgumentLoad(graph, plan, {index})));
+        if ((field_commits.empty() || !field_commits[index]) && (discarded || argument_effect)) {
           // A gap in the event clock, including a guard or environment
           // boundary, ends the discarded suffix even when no syntax is built.
           // A pure syntax parent can still own throwing operands.
@@ -1169,7 +1192,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
           Require(serial < prefix_end.size(), Error::kInvalidGraph);
           prefix_end[serial] = {index};
           last_argument_effect = serial;
-          if (!op.result) last_argument_store = analysis::OpId{index};
+          if (!op.result && !std::holds_alternative<analysis::ValueSuperCheck>(op.operation))
+            last_argument_store = analysis::OpId{index};
           if (discarded) {
             const auto start = serial - effects;
             discarded_start[serial] = last_discarded == start ? discarded_start[start] : start;
@@ -1276,7 +1300,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       }
     }
     if (flow == EvaluationFlow::kPhased) {
-      const auto expressions = BuildPhaseExpressions(graph, plan, {bytes, work});
+      const auto expressions = BuildPhaseExpressions(graph, plan, {bytes, work}, lexical_receiver_checks);
       if (const auto* error = std::get_if<EvaluationFailure>(&expressions)) return *error;
       // Only argument prefixes outlive corridor scheduling. Its private
       // indexes and provisional expression partition have ended.
@@ -1648,7 +1672,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
     ClassStorageSource class_storage = ClassStorageSource::kExplicit,
     CatchPhiBindings catch_bindings = CatchPhiBindings::kPreserve,
     LiteralProjectionRetry* literal_retry = nullptr, const EvaluationClassInput& class_input = {},
-    std::span<const analysis::OpId> repeated_immediates = {}) {
+    std::span<const analysis::OpId> repeated_immediates = {},
+    std::span<const analysis::OpId> lexical_receiver_checks = {}) {
   // Reserve two disjoint work allowances before trying an optional projection.
   // A failed subpass need not report partial work: its entire allowance remains
   // charged. The byte allowance is reused only after the failed plan is gone.
@@ -1693,7 +1718,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
           &assignment_proposal, guarded, for_of, derived, phased_prefixes, selection_placement, staging,
           &cost, &precise, try_postfix, try_postfix ? &marked : nullptr, skip_postfixes, unplaced_postfixes,
           catch_snapshots, cell_coverage, receiver_uses, exception_regions, iterator_proof, sendable_environments,
-          class_storage, catch_bindings, literal_retry, class_input, repeated_immediates, skip, rejected);
+          class_storage, catch_bindings, literal_retry, class_input, repeated_immediates, skip, rejected,
+          lexical_receiver_checks);
     };
     std::vector<std::optional<analysis::UseId>> rejected;
     auto result = build({budget.bytes, allowance}, {}, retried_assignments ? nullptr : &rejected);
@@ -1771,7 +1797,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
       entry_demands, binding_demands, self_order, prototype_reads, array_source, false, nullptr,
       guarded, for_of, derived, phased_prefixes, selection_placement, staging, &cost, &precise,
       false, nullptr, {}, nullptr, catch_snapshots, cell_coverage, receiver_uses, exception_regions, iterator_proof,
-      sendable_environments, class_storage, catch_bindings, literal_retry, class_input, repeated_immediates);
+      sendable_environments, class_storage, catch_bindings, literal_retry, class_input, repeated_immediates, {},
+      nullptr, lexical_receiver_checks);
   if (spent) *spent = scan + used + rejected_work + cost;
   if (exact_cost) *exact_cost = precise;
   if (auto* plan = std::get_if<EvaluationPlan>(&fallback)) {
@@ -1886,7 +1913,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationPlan(
     std::span<const MemberDefinitionSite> object_definitions,
     std::span<const CellStorage> binding_demands,
     EvaluationPlan::CellCoverage cell_coverage, ReceiverUses receiver_uses,
-    const EvaluationClassInput& class_input) {
+    const EvaluationClassInput& class_input, std::span<const analysis::OpId> lexical_receiver_checks) {
   const MethodPerformanceScope performance(MethodPhase::kEvaluation);
   return BuildEvaluation(
       graph, declarations, object_definitions, budget, incoming, functions, modules, EvaluationFlow::kNormal,
@@ -1894,7 +1921,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationPlan(
       entry_demands, self_order, prototype_reads, arrays, {}, nullptr, derived, PhasePrefixDomain::kPredicate,
       PhaseSelectionPlacement::kExpression, ExceptionStageDomain::kOriginal, nullptr, nullptr, binding_demands,
       {}, cell_coverage, receiver_uses, nullptr, nullptr, {}, ClassStorageSource::kExplicit,
-      CatchPhiBindings::kPreserve, nullptr, class_input);
+      CatchPhiBindings::kPreserve, nullptr, class_input, {}, lexical_receiver_checks);
 }
 std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
     const analysis::ValueProgram& graph, analysis::SemanticBudget budget, IncomingCells incoming,
@@ -1907,7 +1934,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
     PhaseSelectionDomain selection_placement, EvaluationPlan::CellCoverage cell_coverage, ReceiverUses receiver_uses,
     const analysis::ExceptionRegions* exception_regions,
     const std::shared_ptr<const analysis::ValueEnvironments>& sendable_environments,
-    ClassStorageSource class_storage, const DerivedNativeProtocol* derived) {
+    ClassStorageSource class_storage, const DerivedNativeProtocol* derived,
+    std::span<const analysis::OpId> lexical_receiver_checks) {
   const MethodPerformanceScope performance(MethodPhase::kEvaluation);
   const analysis::PhasedAvailabilityScope availability(graph, budget);
   budget.bytes -= availability.Bytes();
@@ -1920,7 +1948,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
         EvaluationFlow::kPhased, demands, initializers, closure_writes, definitions, receiver_guards, {},
         self_order, {}, arrays, guarded, for_of, derived, PhasePrefixDomain::kPredicate,
         selection_placement, ExceptionStageDomain::kOriginal, &original_work, nullptr, {}, {}, cell_coverage, receiver_uses,
-        exception_regions, &iterator_proof, sendable_environments, class_storage);
+        exception_regions, &iterator_proof, sendable_environments, class_storage, CatchPhiBindings::kPreserve,
+        nullptr, {}, {}, lexical_receiver_checks);
     auto* plan = std::get_if<EvaluationPlan>(&original);
     if (!plan) {
       const auto& error = std::get<EvaluationFailure>(original);
@@ -1962,7 +1991,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
         modules, EvaluationFlow::kPhased, demands, initializers, closure_writes, definitions, receiver_guards,
         {}, self_order, {}, arrays, guarded, for_of, derived, PhasePrefixDomain::kSelection, placement,
         stages, spent, exact, {}, snapshots, cell_coverage, receiver_uses, exception_regions,
-        &iterator_proof, sendable_environments, class_storage, catch_bindings, literal_retry, {}, repeats);
+        &iterator_proof, sendable_environments, class_storage, catch_bindings, literal_retry, {}, repeats,
+        lexical_receiver_checks);
   };
   const auto represented = [&](const EvaluationPlan& checked, analysis::OpId call, analysis::OpId property) {
     return MemberReferenceInline(graph, checked, call, property) ||

@@ -17,6 +17,21 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · super 提交前回调的实参求值（2026-12-06）
+
+- `5607928/CcfRequest.mjs` 完整导出 2,158 字节。方法 `5608077` 的 PC 14
+  先读取成员，PC 20 保存捕获的接收者，PC 24 检查初始化，然后在 PC 29
+  调用。之前的求值器保留了检查，却无法把两条已验证的原始事件交给实参求值。
+  普通和分相两条路线复用现有的有序实参前缀。该前缀必须由此快照的第一个
+  实参读取持有，并保留原 getter、检查、异常目的地及调用接收者。
+  [旧版指令与拒绝](../../../artifacts/decompile/main-d16-ccf-reference-trace/trace.log) ·
+  [通用性审计](shape-restrictions-audit.md#super-提交前回调的实参求值2026-12-06)
+- O0/O2 的同步、异步、await、嵌套调用、前后实参、重复读取和局部 catch 共通过
+  122 组新增行为对照。四项定向 CTest 通过。按 8 worker 参数逐条导出，前面三条
+  加密工具记录的 18 份源码、映射等制品逐字节一致。整包仍按暂停约定。
+  [定向 CTest](../../../artifacts/decompile/main-d16-ccf-receiver-release/ctest.log) ·
+  [实样与对照](../../../artifacts/decompile/main-d16-ccf-receiver-release/verification.json)
+
 ## 仓内动态 ABC `d16ea822` · 计算键和命名 TDZ 的发布方言（2026-12-06）
 
 - `4719330/index_taro_comp.ets` 完整输出 448,178 字节。方法 `4721421`

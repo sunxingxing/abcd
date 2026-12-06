@@ -618,14 +618,16 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
             FirstEagerCallArgument(graph.ops[owner->value], argument);
         auto before = MemberProperty(graph, plan, *owner);
         Require(before.has_value(), Error::kOwnership);
-        for (const auto prefix : argument_prefixes.For(argument)) {
-          sequence_budget.Step();
+        const auto prefixes = argument_prefixes.For(argument);
+        for (std::size_t position = 0; position < prefixes.size(); ++position) {
+          sequence_budget.Step(); const auto prefix = prefixes[position];
           Require(prefix.value < graph.ops.size(), Error::kOwnership);
           const auto& root = graph.ops[prefix.value];
           const auto& placement = plan.operations[prefix.value];
           const bool owned = range.logical_reference ? DiscardedArgumentEffect(root, placement) :
               linear_entry ? LinearArgumentEffect(root, placement) : NormalDiscardedExpression(root, placement);
-          Require(argument_prefixes.owners[prefix.value] == argument && owned &&
+          Require(argument_prefixes.owners[prefix.value] == argument &&
+              (owned || (!range.logical_reference && ReceiverArgumentPrefix(graph, plan, prefixes, position, argument, sequence_budget))) &&
               !LiteralFieldPrefix(plan, prefix) && (flow == EvaluationFlow::kPhased ||
                   range.logical_reference ||
                   (sequence.Before(*before, prefix) && sequence.Before(prefix, *owner))), Error::kOrder);

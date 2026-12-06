@@ -883,7 +883,7 @@ class FamilyTrees {
             PhaseSelectionDomain{phase->Phases().ExceptionControlPlan(), phase->Phases().GeneratorMethodEntry()},
             cell_coverage, receiver_uses,
             &phase->Phases().ExceptionLayout(), phase->Phases().SendableEnvironments(), class_storage,
-            phased_derived ? phased_derived->Native() : nullptr);
+            phased_derived ? phased_derived->Native() : nullptr, lexical_receiver_checks);
       };
       auto evaluated = phase ? evaluation_result(build_phased_evaluation())
               : [&] {
@@ -905,7 +905,7 @@ class FamilyTrees {
                                      : std::span<const ClassPrototypeRead>{},
                     array_source,
                     derived && derived->native ? &*derived->native : nullptr, deferred[i], object_definitions, bindings,
-                    cell_coverage, receiver_uses));
+                    cell_coverage, receiver_uses, EvaluationClassInput{}, lexical_receiver_checks));
                 }();
       MethodTiming::Checkpoint();
       if(auto* error=std::get_if<EvaluationFailure>(&evaluated);error&&error->evaluation.concurrent&&context.Concurrent()) {
@@ -1075,7 +1075,8 @@ class FamilyTrees {
                   deferred[i], std::span<const MemberDefinitionSite>{}, guards,
                   PhaseSelectionDomain{phase->Phases().ExceptionControlPlan(), phase->Phases().GeneratorMethodEntry()},
                   EvaluationPlan::CellCoverage::kAccesses, receiver_uses,
-                  &phase->Phases().ExceptionLayout(), phase->Phases().SendableEnvironments(), class_storage);
+                  &phase->Phases().ExceptionLayout(), phase->Phases().SendableEnvironments(), class_storage,
+                  nullptr, lexical_receiver_checks);
               auto replacement = Take<CheckedPhasedEvaluation, EvaluationFailure>(std::move(rebuilt));
               Account(replacement.Plan());
               *checked_phased = std::move(replacement);

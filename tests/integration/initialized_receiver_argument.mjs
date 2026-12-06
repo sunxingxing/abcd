@@ -14,7 +14,19 @@ const fixtures = [
   ['super_store', 'super(); super.observe = api;', true],
   ['super_computed_store', 'super(); super[17] = api;', true],
 ];
-const load = async source => (await import(`data:text/javascript,${encodeURIComponent(source)}`)).extend;
+const load = source => import(`data:text/javascript,${encodeURIComponent(source)}`);
+
+function recover(name, opt) {
+  const output = join(work, `${name}-O${opt}`);
+  const abc = output + '.abc';
+  execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=17',
+    `--record-name=${name}`, `--opt-level=${opt}`, `--output=${abc}`, join(work, name + '.js')]);
+  execFileSync(engine, [abc, output, '--value-source', '--language-source', '--debug-artifacts', '--workers', '8']);
+  const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+  const record = records.find(row => row.planned_source?.endsWith(`/${name}.mjs`));
+  assert.ok(record, output);
+  return {record, output};
+}
 
 function observe(extend, depth, fail) {
   const events = [];
@@ -96,8 +108,80 @@ function observeSuper(extend, replacement, fail) {
   }
 }
 
+const checkedArguments = [
+  ['checked_sync', '() => service.use(this)', ['receiver']],
+  ['checked_async', 'async () => service.use(this)', ['receiver']],
+  ['checked_await', 'async () => await service.use(this)', ['receiver']],
+  ['checked_nested', 'async () => other(service.use(this))', ['receiver']],
+  ['checked_trailing', 'async () => service.use(this, key)', ['receiver', 'key']],
+  ['checked_leading', 'async () => service.use(other(key), this)', ['key', 'receiver']],
+  ['checked_leading_sync', '() => service.use(other(key), this)', ['key', 'receiver']],
+  ['checked_repeated', 'async () => service.use(this, this)', ['receiver', 'receiver']],
+  ['checked_caught', 'async () => { try { return service.use(this); } catch (error) { return other(error); } }',
+    ['receiver']],
+];
+
+async function observeChecked(make, expectedArgs, fail, invokeEarly) {
+  const events = [];
+  const token = {};
+  const key = {};
+  let callback, early, instance;
+  const event = (label, value) => {
+    events.push(label);
+    if (label === fail) throw token;
+    return value;
+  };
+  const classify = error => {
+    if (error === token) return 'token';
+    assert.ok(error instanceof ReferenceError, String(error));
+    return 'ReferenceError';
+  };
+  const invoke = async fn => {
+    try { return await fn.call({}); }
+    catch (error) { return classify(error); }
+  };
+  class Base {
+    constructor(received, supplied) {
+      assert.equal(received, key);
+      assert.equal(typeof supplied, 'function');
+      callback = supplied;
+      event('base');
+      if (invokeEarly) early = invoke(supplied);
+      event('base-end');
+    }
+  }
+  const installGetter = () => Object.defineProperty(service, 'use', {
+    configurable: true,
+    get() {
+      return event('get', function (...args) {
+        assert.equal(this, service);
+        assert.ok(instance, 'the method cannot run before super commits');
+        assert.deepEqual(args, expectedArgs.map(arg => arg === 'key' ? key : instance));
+        return event('call', 37);
+      });
+    },
+  });
+  const service = {};
+  installGetter();
+  const other = value => {
+    if (value === key) {
+      Object.defineProperty(service, 'use', { value() { return event('replacement', -1); } });
+      return event('argument', value);
+    }
+    if (value === token || value instanceof ReferenceError)
+      return event('catch', classify(value));
+    return event('outer', value);
+  };
+  instance = new (make(Base, () => service, key, other))();
+  const earlyResult = await early;
+  installGetter();
+  const lateResult = await invoke(callback);
+  return {events, earlyResult, lateResult};
+}
+
 let comparisons = 0;
 let superComparisons = 0;
+let checkedComparisons = 0;
 try {
   for (const [name, body, implicitSuper] of fixtures) {
     const source = `export function extend(Base) {
@@ -105,16 +189,9 @@ try {
     }`;
     const input = join(work, name + '.js');
     writeFileSync(input, source);
-    const original = await load(source);
+    const {extend: original} = await load(source);
     for (const opt of [0, 2]) {
-      const output = join(work, `${name}-O${opt}`);
-      const abc = output + '.abc';
-      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=17',
-        `--record-name=${name}`, `--opt-level=${opt}`, `--output=${abc}`, input]);
-      execFileSync(engine, [abc, output, '--value-source', '--language-source', '--debug-artifacts', '--workers', '8']);
-      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
-      const record = records.find(row => row.planned_source?.endsWith(`/${name}.mjs`));
-      assert.ok(record, output);
+      const {record, output} = recover(name, opt);
       if (name === 'before_super') {
         class Base { constructor(callback) { callback(); } }
         let lookedUp = false;
@@ -127,7 +204,7 @@ try {
         continue;
       }
       assert.equal(record.source_complete, true, `${output}: ${JSON.stringify(record.source_failure)}`);
-      const recovered = await load(readFileSync(join(output, record.source), 'utf8'));
+      const {extend: recovered} = await load(readFileSync(join(output, record.source), 'utf8'));
       if (implicitSuper) {
         for (const replacement of [false, true]) {
           const {events} = observeSuper(original, replacement);
@@ -150,8 +227,33 @@ try {
       }
     }
   }
+  for (const [name, callback, expectedArgs] of checkedArguments) {
+    const source = `export function make(Base, get, key, other) {
+      let service = get();
+      return class Request extends Base { constructor() { super(key, ${callback}); } };
+    }`;
+    const input = join(work, name + '.js');
+    writeFileSync(input, source);
+    const {make: original} = await load(source);
+    for (const opt of [0, 2]) {
+      const {record, output} = recover(name, opt);
+      assert.equal(record.source_complete, true, `${output}: ${JSON.stringify(record.source_failure)}`);
+      const recoveredSource = readFileSync(join(output, record.source), 'utf8');
+      const {make: recovered} = await load(recoveredSource);
+      for (const invokeEarly of [false, true]) {
+        const {events} = await observeChecked(original, expectedArgs, undefined, invokeEarly);
+        for (const fail of [undefined, ...new Set(events.filter(event => !event.startsWith('base')))]) {
+          assert.deepEqual(await observeChecked(recovered, expectedArgs, fail, invokeEarly),
+            await observeChecked(original, expectedArgs, fail, invokeEarly),
+            `${name}/O${opt}/${invokeEarly}/${fail}`);
+          ++checkedComparisons;
+        }
+      }
+    }
+  }
   console.log(`Initialized receiver arguments: ${comparisons} behavioral comparisons`);
   console.log(`Implicit super receivers: ${superComparisons} behavioral comparisons`);
+  console.log(`Pre-super receiver arguments: ${checkedComparisons} behavioral comparisons`);
 } finally {
   rmSync(work, {recursive: true, force: true});
 }

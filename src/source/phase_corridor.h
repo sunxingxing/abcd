@@ -125,8 +125,8 @@ class PhaseCorridors {
   // Check original argument-prefix ownership and corridor positions. The
   // caller still verifies effect intervals and the throwing subtree's scope.
   std::optional<analysis::OpId> ArgumentPrefixStart(analysis::OpId call, analysis::UseId input) const;
-  bool MatchesArgumentPrefix(analysis::OpId prior, analysis::OpId prefix,
-      analysis::OpId call, analysis::UseId input) const;
+  bool MatchesArgumentPrefix(analysis::OpId prior, analysis::OpId call, analysis::UseId input,
+      std::span<const analysis::OpId> prefixes, std::size_t position) const;
   std::size_t EffectCount(analysis::OpId op) const;
   PhaseEffectInterval Interval(analysis::OpId op) const;
   static bool Aggregate(const analysis::ValueOperation& operation);
