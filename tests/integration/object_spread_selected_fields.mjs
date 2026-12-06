@@ -1,0 +1,107 @@
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {join} from 'node:path';
+
+const [engine, compiler] = process.argv.slice(2);
+const directory = mkdtempSync(join(process.cwd(), 'abcd-spread-selected-fields-'));
+const cases = {
+  global: 'return {...input, code: parseInt(input.code || 0, 10), subCode: parseInt(input.subCode || 0, 10)};',
+  member: 'return {...input, code: parseInt(input.code || 0, 10), subCode: receiver.parse(input.subCode || 0, 10)};',
+  spreadAgain: 'return {...input, code: parseInt(input.code || 0, 10), ...next(), subCode: parseInt(input.subCode || 0, 10)};',
+  conditional: 'if (flag) return {...input, code: parseInt(input.code || 0, 10), subCode: parseInt(input.subCode || 0, 10)}; return {...input, code: 0};',
+  retained: 'return {...input, code: parseInt(input.code, 10), subCode: parseInt(input.subCode, 10)};',
+  caught: `try { return {...input, code: parseInt(input.code || 0, 10), subCode: parseInt(input.subCode || 0, 10)}; }
+    catch (error) { return receiver.fail(error); }`,
+};
+const load = async source => (await import(`data:text/javascript,${encodeURIComponent(source)}`)).run;
+
+function observe(run, code, subCode, fault, flag) {
+  const events = [];
+  const marker = {};
+  const symbol = Symbol('tag');
+  const step = (site, value) => {
+    events.push(site);
+    if (site === fault) throw marker;
+    return value;
+  };
+  const target = Object.assign(Object.create(null), {
+    code, subCode, ['__proto__']: 'own prototype key', [symbol]: 'symbol',
+  });
+  Object.defineProperty(target, 'hidden', {value: 1});
+  Object.defineProperty(target, 'tail', {enumerable: true, get() { return step('getter', 'tail'); }});
+  let codeReads = 0;
+  let subCodeReads = 0;
+  const input = new Proxy(target, {
+    ownKeys(value) { return step('ownKeys', Reflect.ownKeys(value)); },
+    getOwnPropertyDescriptor(value, key) {
+      return step(`descriptor ${String(key)}`, Reflect.getOwnPropertyDescriptor(value, key));
+    },
+    get(value, key, receiver) {
+      const suffix = key === 'code' ? ` ${++codeReads}` : key === 'subCode' ? ` ${++subCodeReads}` : '';
+      step(`read ${String(key)}${suffix}`);
+      return Reflect.get(value, key, receiver);
+    },
+  });
+  const parse = (value, radix) => step('parse', [value, radix]);
+  const next = () => step('next', {get another() { return step('next getter', 3); }});
+  const receiver = {get parse() {
+    return step('member', function(value, radix) {
+      assert.equal(this, receiver);
+      return parse(value, radix);
+    });
+  }, fail(error) {
+    assert.equal(error, marker);
+    return step('catch', null);
+  }};
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'parseInt');
+  Object.defineProperty(globalThis, 'parseInt', {configurable: true, get() { return step('lookup parseInt', parse); }});
+  try {
+    const value = run(input, parse, next, receiver, flag);
+    const properties = value && Reflect.ownKeys(value).map(key => [String(key), Object.getOwnPropertyDescriptor(value, key)]);
+    return {properties, events, ordinary: value && Object.getPrototypeOf(value) === Object.prototype};
+  } catch (error) {
+    assert.equal(error, marker);
+    return {threw: true, events};
+  } finally {
+    Object.defineProperty(globalThis, 'parseInt', descriptor);
+  }
+}
+
+try {
+  let comparisons = 0;
+  for (const [name, body] of Object.entries(cases)) {
+    const source = `export function run(input, parse, next, receiver, flag) { ${body} }`;
+    const original = await load(source);
+    if (name === 'global') {
+      const {events} = observe(original, 0, '3', undefined);
+      assert.deepEqual(events.slice(-6), ['lookup parseInt', 'read code 2', 'parse', 'lookup parseInt', 'read subCode 2', 'parse']);
+    }
+    const input = join(directory, `${name}.js`);
+    writeFileSync(input, source);
+    for (const level of [0, 2]) {
+      const output = join(directory, `${name}-${level}`);
+      const abc = `${output}.abc`;
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+        `--record-name=${name}`, `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--debug-artifacts', '--workers', '8']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const row = records.find(record => record.planned_source?.endsWith(`/${name}.mjs`));
+      assert.ok(row?.source_complete, `${name}/O${level}: ${JSON.stringify(row?.source_failure)}`);
+      const recovered = await load(readFileSync(join(output, row.source), 'utf8'));
+      for (const code of [false, '8', null, undefined]) for (const subCode of [0, NaN, '07', null]) {
+        for (const fault of [undefined, 'ownKeys', 'descriptor code', 'getter', 'lookup parseInt', 'read code 2',
+          'read subCode 2', 'parse', 'next', 'next getter', 'member']) {
+          for (const flag of name === 'conditional' ? [false, true] : [true]) {
+            assert.deepEqual(observe(recovered, code, subCode, fault, flag), observe(original, code, subCode, fault, flag),
+              `${name}/O${level} ${code} ${subCode} ${fault} ${flag}`);
+            ++comparisons;
+          }
+        }
+      }
+    }
+  }
+  console.log(`${comparisons} object spread and selected field comparisons`);
+} finally {
+  rmSync(directory, {recursive: true, force: true});
+}
