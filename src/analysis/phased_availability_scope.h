@@ -4,13 +4,14 @@
 #include "value_flow.h"
 
 namespace abcd::analysis {
+struct GuardedReads;
 // Evaluation proposals and their tree consumer can share availability for an
 // immutable ValueProgram. Execution and exception plans are still checked
 // independently. Reserve Bytes()/Work() before invoking consumers. A nested
 // scope for the same graph borrows the proof and restores the prior binding.
 class PhasedAvailabilityScope {
  public:
-  PhasedAvailabilityScope(const ValueProgram&, SemanticBudget);
+  PhasedAvailabilityScope(const ValueProgram&, SemanticBudget, const GuardedReads* = nullptr);
   ~PhasedAvailabilityScope();
   PhasedAvailabilityScope(const PhasedAvailabilityScope&) = delete;
   PhasedAvailabilityScope& operator=(const PhasedAvailabilityScope&) = delete;
@@ -22,6 +23,12 @@ class PhasedAvailabilityScope {
   [[nodiscard]] static const DominatorTree* Dominators(const ValueProgram& graph) {
     const auto* scope = Find(graph);
     return scope ? scope->dominators_.get() : nullptr;
+  }
+  // Borrow the immutable read/guard facts retained by the same method owner.
+  // A nested evaluation or verification scope inherits them for this graph.
+  [[nodiscard]] static const GuardedReads* GuardedEvidence(const ValueProgram& graph) {
+    const auto* scope = Find(graph);
+    return scope ? scope->guarded_ : nullptr;
   }
   // An immutable result retained beyond the scope must reserve retained_bytes.
   [[nodiscard]] static std::shared_ptr<const DominatorTree> ShareDominators(
@@ -36,6 +43,7 @@ class PhasedAvailabilityScope {
   const ValueProgram& graph_;
   const IrRevision revision_;
   const CfgRevision cfg_revision_;
+  const GuardedReads* guarded_ = nullptr;
   std::shared_ptr<const DominatorTree> dominators_;
   std::size_t retained_bytes_ = 0;
   std::uint64_t work_ = 0;

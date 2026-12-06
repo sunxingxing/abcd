@@ -1005,7 +1005,10 @@ class FamilyReader {
       return;
     }
     const MethodConstants constants(file_, header_, index_, member.function.Method(), {child_limits_.bytes});
-    auto read = ReadObjectDescriptors(graph, constants, child_limits_);
+    const auto* phase = member.function.Phase();
+    const auto guarded = phase ? std::span<const analysis::GuardedRead>{phase->GuardedReads().reads}
+                               : std::span<const analysis::GuardedRead>{};
+    auto read = ReadObjectDescriptors(graph, constants, child_limits_, guarded);
     if (const auto* error = std::get_if<ObjectDescriptorReadFailure>(&read)) Fail(*error);
     member.object_descriptors.emplace(std::get<ObjectDescriptorPlan>(std::move(read)));
     const auto creator = member.function.Phase() ? ClassCreator{*member.function.Phase()} : ClassCreator{member.function.Normal()};

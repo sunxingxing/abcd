@@ -294,13 +294,16 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     plan.class_projection = std::get<ClassProjection>(std::move(projected));
     if (!plan.class_projection.sendable_stores.empty()) plan.sendable_environments = sendable_environments;
     admit(plan.class_projection.allocated_bytes, 1); step(plan.class_projection.work);
-    auto members = ProjectEvaluationMembers(graph, plan.class_projection.owners, object_definitions, {bytes, work});
+    const auto* member_guards = analysis::PhasedAvailabilityScope::GuardedEvidence(graph);
+    auto members = ProjectEvaluationMembers(graph, plan.class_projection.owners, object_definitions,
+        {bytes, work}, member_guards ? member_guards->reads : plan.guarded_reads);
     if (const auto* error = std::get_if<MemberDefinitionError>(&members))
       return *error == MemberDefinitionError::kResourceLimit ? Error::kResourceLimit :
           *error == MemberDefinitionError::kWorkLimit ? Error::kWorkLimit : Error::kOwnership;
     auto merged = std::get<MemberDefinitionProjection>(std::move(members));
     admit(merged.allocated_bytes, 1); step(merged.work);
     plan.member_owners = std::move(merged.owners);
+    plan.guarded_member_operands = merged.guarded_operands;
     admit(object_definitions.size(), sizeof(MemberDefinitionSite));
     plan.object_definitions.assign(object_definitions.begin(), object_definitions.end());
     admit(plan.object_definitions.capacity() - object_definitions.size(), sizeof(MemberDefinitionSite));

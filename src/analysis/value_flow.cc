@@ -1,5 +1,6 @@
 #include "value_flow.h"
 #include "phased_availability_scope.h"
+#include "guarded_reads.h"
 #include "value_use_topology.h"
 
 #include <algorithm>
@@ -412,11 +413,12 @@ std::variant<PhasedValueFlowProof, ValueAvailabilityError> VerifyPhasedValueFlow
 }
 
 PhasedAvailabilityScope::PhasedAvailabilityScope(const ValueProgram& graph,
-    SemanticBudget budget)
+    SemanticBudget budget, const GuardedReads* guarded)
     : previous_(active_), graph_(graph), revision_(graph.revision), cfg_revision_(graph.cfg_revision) {
   if (const auto* shared = Find(graph)) {
     dominators_ = shared->dominators_;
     retained_bytes_ = shared->retained_bytes_;
+    guarded_ = shared->guarded_;
   } else if (!graph.phases.empty()) {
     auto checked = VerifyAvailability(graph, budget);
     if (auto* proof = std::get_if<ValueFlowProof>(&checked)) {
@@ -434,6 +436,7 @@ PhasedAvailabilityScope::PhasedAvailabilityScope(const ValueProgram& graph,
       }
     }
   }
+  if (guarded && guarded->revision == revision_ && guarded->cfg_revision == cfg_revision_) guarded_ = guarded;
   active_ = this;
 }
 PhasedAvailabilityScope::~PhasedAvailabilityScope() { active_ = previous_; }
