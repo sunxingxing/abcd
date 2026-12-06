@@ -4,6 +4,7 @@
 
 #include "../analysis/value_edits.h"
 #include "../analysis/copy_observations.h"
+#include "../analysis/guarded_reads.h"
 #include "../analysis/value_phi.h"
 #include <tuple>
 #include "cell_evaluation.h"
@@ -20,7 +21,8 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
                         analysis::SemanticBudget budget,
                         const ClassSelfOrder* self_order,
                         std::span<const analysis::OpId> home_consumers,
-                        DefinitionReceiver receiver, EffectOrder* retained_order) {
+                        DefinitionReceiver receiver, EffectOrder* retained_order,
+                        std::span<const analysis::GuardedRead> guarded = {}) {
   using namespace analysis;
   using Error = ClassDefinitionError;
   const auto initial = budget;
@@ -344,6 +346,12 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
       // Keep data writes and their inputs in LiteralPlan so it still owns
       // their operand, allocation, effect order and exception verification.
       std::size_t fields = 0;
+      const auto pair_for = [&](OpId read) -> const GuardedRead* {
+        if (guarded.empty()) return nullptr;
+        const auto pair = std::lower_bound(guarded.begin(), guarded.end(), read,
+            [&](const auto& row, OpId id) { step(); return row.read < id; });
+        return pair != guarded.end() && pair->read == read ? &*pair : nullptr;
+      };
       const auto connect = [&](OpId current, std::optional<UseId> computed_key) {
         step();
         if (!HasOrderedEffect(graph.ops[current.value])) return;
@@ -361,11 +369,25 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
             require(use.role == OperandRole::kBase && std::holds_alternative<ValueId>(use.operand), Error::kFlow);
             ++fields;
             key_expression = false;
+          } else if (!op.result) {
+            // The guard has no result of its own. Attach it to the proved
+            // read. The next iteration still checks the read's real operand
+            // consumer before either event can join the corridor.
+            const auto* read = std::get_if<OpId>(&order->before[predecessor->value]);
+            const auto* pair = read && std::holds_alternative<ValueGuard>(op.operation) ? pair_for(*read) : nullptr;
+            require(pair && pair->guard == *predecessor, Error::kFlow);
+            result.guarded_operands = true;
           } else {
-            require(op.result.has_value(), Error::kFlow);
             std::optional<OpId> consumer;
             observe(*op.result, [&](UseId id, const OperandUse& use) {
               const auto* target = std::get_if<OpId>(&use.owner);
+              // A guard in this private corridor already matched the pair
+              // against its preceding effect. Its read still needs a separate
+              // key or field consumer; this occurrence only performs the TDZ check.
+              if (target && use.role == OperandRole::kGuardValue && !private_stores.empty() &&
+                  private_stores[target->value] == allocation &&
+                  std::holds_alternative<ValueGuard>(graph.ops[target->value].operation) &&
+                  order->before[target->value] == EffectPredecessor{*predecessor}) return;
               const bool key = id == computed_key && use.role == OperandRole::kKey;
               const bool operand = target && !private_stores.empty() && private_stores[target->value] == allocation &&
                   (use.role != OperandRole::kBase || key_expression) && use.role != OperandRole::kHomeObject;
@@ -517,9 +539,10 @@ ProjectClassDefinitions(const analysis::ValueProgram& graph,
 std::variant<MemberDefinitionProjection, MemberDefinitionError>
 ProjectObjectDefinitions(const analysis::ValueProgram& graph,
                          std::span<const MemberDefinitionSite> requested,
-                         analysis::SemanticBudget budget) {
+                         analysis::SemanticBudget budget,
+                         std::span<const analysis::GuardedRead> guarded) {
   return ProjectDefinitions(graph, requested, budget, nullptr, {},
-                            DefinitionReceiver::kObject, nullptr);
+                            DefinitionReceiver::kObject, nullptr, guarded);
 }
 
 }

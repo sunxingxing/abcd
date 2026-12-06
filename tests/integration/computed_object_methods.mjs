@@ -63,6 +63,19 @@ export function phased(parts) {
     return null;
   }
 }`;
+const capturedMethod = 'return {head: observe(1), [key]() { return this.head; }, tail: observe(2)};';
+const capturedKey = site => `
+export function establish(early, input, observe) {
+  function build() {
+    ${site === 'local' ? `try { ${capturedMethod} }
+      catch (error) { observe(error.name); return null; }` : `
+      try { observe(0); } catch (error) { observe(error.name); }
+      ${capturedMethod}`}
+  }
+  if (early) build();
+  let key = input;
+  return build();
+}`;
 const marker = {};
 const symbol = Symbol('key');
 function effects(build, key, failure, early = false) {
@@ -130,6 +143,31 @@ function spreadEffects(build, key, failure) {
   return {trace, properties, ordinaryPrototype: Object.getPrototypeOf(output) === Object.prototype};
 }
 
+function capturedEffects(establish, early, key, failure) {
+  const trace = [];
+  const input = { [Symbol.toPrimitive](hint) {
+    trace.push(['coerce', hint]);
+    if (failure === 'key') throw marker;
+    return key;
+  }};
+  const observe = value => {
+    trace.push(value);
+    if (value === 2 && failure === 'tail') throw marker;
+    return value;
+  };
+  try {
+    const object = establish(early, input, observe);
+    const properties = object && Reflect.ownKeys(object).map(name => {
+      const {value, enumerable, configurable, writable} = Object.getOwnPropertyDescriptor(object, name);
+      return [name, typeof value === 'function' ? [value.name, value.call({head: 17})] : value,
+        enumerable, configurable, writable];
+    });
+    return {trace, properties};
+  } catch (error) {
+    return {trace, error: error === marker ? 'marker' : error.name};
+  }
+}
+
 try {
   const expected = await load(source);
   const expectedSpread = await load(spreadMethods);
@@ -159,6 +197,18 @@ try {
         for (const failure of [undefined, 'first', 'second'])
           assert.deepEqual(spreadEffects(actualSpread[form], key, failure),
             spreadEffects(expectedSpread[form], key, failure), `${level}/${form}/${String(key)}/${failure}`);
+    for (const site of ['caller', 'local']) {
+      const original = capturedKey(site);
+      const captured = recover(`captured-key-${site}-O${level}`, original, level);
+      assert.equal(captured.record.source_status, 0, JSON.stringify(captured.record.source_failure));
+      const actualKey = await load(captured.source);
+      const expectedKey = await load(original);
+      for (const key of ['other', 'head', 'tail', '', '__proto__', symbol])
+        for (const failure of [undefined, 'key', 'tail']) for (const early of [false, true])
+          assert.deepEqual(capturedEffects(actualKey.establish, early, key, failure),
+            capturedEffects(expectedKey.establish, early, key, failure),
+            `${level}/${site}/${String(key)}/${failure}/${early}`);
+    }
   }
 } finally {
   rmSync(directory, {recursive: true, force: true});

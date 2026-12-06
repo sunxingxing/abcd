@@ -1,5 +1,35 @@
 # 按用户要求进行的恢复条件审计
 
+## 计算方法名中的词法读取与检查（2026-12-06）
+
+1. **是否共因。** `6601562` 的对象在 PC 876 分配，PC 889 读取词法
+   绑定，PC 893 检查 TDZ，PC 899 创建计算名称的方法。对象成员投影
+   沿效果前驱走到无结果的检查时拒绝，尽管分相读证明已确认 PC 889 和
+   893 属于同一个读取。带本地 handler 和向调用方传播异常的 O0/O2
+   夹具均在同一条件拒绝。
+   [实样配对](../../../artifacts/decompile/main-d16-6601562-existing-certificate/original.log) ·
+   [分相近邻](../../../artifacts/decompile/main-d16-6601562-phased-key-fixture) ·
+   [夹具基线](../../../artifacts/decompile/main-d16-native-page-fixture-baseline/baseline.log)
+2. **还会在哪里发生。** 任何需要在私有对象初始化中读取受检查绑定的
+   计算方法名或字段表达式均可遇到，包括键转换抛出、字符串或 Symbol
+   键、重名覆盖、寄存器复制和后续字段抛出。普通路线的捕获读取夹具也能到达
+   此报错。该路线没有可借用的分相异常完成证明，仍待接通普通读取证明。
+   [普通路线复现](../../../artifacts/decompile/main-d16-6601562-deferred-key-fixture/results.json) ·
+   [源码行为测试](../../../tests/integration/computed_object_methods.mjs)
+3. **什么可以复用。** 成员证明仅在既有的效果前驱链上接纳由分相输入证明
+   配对的检查。读取仍应有实际的键或字段操作数消费者。未配对的检查、外部
+   观察及多个独立使用继续由既有检查拒绝。源码验证仍分别核对异常和绑定
+   行为，早读进入本地 `catch`、早读对调用方抛出、后续求值及键转换由
+   行为测试验证。
+   [成员投影](../../../src/source/class_definition_projection.cc) ·
+   [源码行为测试](../../../tests/integration/computed_object_methods.mjs)
+4. **是否统一。** 文件分相输入拥有读与检查的证书。描述符与创建上下文
+   查询同一份结果，求值和源码复验通过已有的图可用性作用域借用证书。借用
+   限于图身份和版本一致的范围。独立复验无上游证书时按原流程求证。新增
+   成员条件在已访问的前驱上二分原证书，未新增图、索引或数据流求解。
+   [借用范围](../../../src/analysis/phased_availability_scope.h) ·
+   [独立复验](../../../src/source/evaluation_verify.cc)
+
 ## 一元数字指令的完成证明（2026-12-06）
 
 1. **是否共因。** `6437112` 的方法 `6438843` 在 PC 18 读取成员，直到

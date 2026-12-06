@@ -4,6 +4,7 @@
 #include "abcd/abc/class_buffer.h"
 #include <array>
 #include <span>
+namespace abcd::analysis { struct GuardedRead; }
 namespace abcd::source {
 class EffectOrder;
 struct AccessorDefinition {
@@ -99,6 +100,7 @@ struct MemberDefinitionProjection {
   std::uint64_t work = 0;
   std::vector<ClassKeyEvaluation> key_evaluations;
   std::vector<DataDefinition> data_definitions;
+  bool guarded_operands = false;
 };
 // The verified installation carries the allocation as receiver or home
 // object. Even an owned operation's other operands may observe a value.
@@ -112,9 +114,12 @@ struct MemberDefinitionProjection {
 // fresh ordinary objects, rederiving supplied sites. No class private-cell,
 // prototype-read or instance-initializer exceptions apply. This does not prove
 // descriptor/key merging, buffer state, function bodies or source correspondence.
+// A checked phased read/guard pair may occupy one operand of the corridor.
+// Supply pairs for this graph, sorted by read, from the guarded-read proof.
 [[nodiscard]] std::variant<MemberDefinitionProjection, MemberDefinitionError>
 ProjectObjectDefinitions(const analysis::ValueProgram&,
                          std::span<const MemberDefinitionSite>,
-                         analysis::SemanticBudget = {});
+                         analysis::SemanticBudget = {},
+                         std::span<const analysis::GuardedRead> = {});
 }  // namespace abcd::source
 #endif

@@ -602,7 +602,8 @@ class FamilyTrees {
       std::optional<analysis::PhasedAvailabilityScope> phase_availability;
       const auto ensure_availability = [&] {
         if (!phase || phase_availability) return;
-        phase_availability.emplace(graph, left_);
+        const bool guarded_member = member.object_descriptors && member.object_descriptors->projection.guarded_operands;
+        phase_availability.emplace(graph, left_, guarded_member ? &phase->GuardedReads() : nullptr);
         const auto bytes = phase_availability->Bytes();
         Admit(bytes, 1);
         availability_charge.bytes = bytes;

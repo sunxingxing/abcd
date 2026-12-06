@@ -5,6 +5,7 @@
 
 #include "abcd/abc/string_entity.h"
 #include "creation_tree_context.h"
+#include "phased_function_file.h"
 
 namespace abcd::source {
 std::variant<ObjectCreationContexts, CreationContextFailure>
@@ -31,7 +32,10 @@ CreationTreeContext::ResolveObjectMembers(
     };
     require(creator && creator.Identity() == identity, Error::kProfile);
     const auto& graph = creator.Graph();
-    auto projected = ProjectObjectDefinitions(graph, definitions, budget);
+    const auto* phased = creator.Phase();
+    const auto guarded = phased ? std::span<const analysis::GuardedRead>{phased->GuardedReads().reads}
+                                : std::span<const analysis::GuardedRead>{};
+    auto projected = ProjectObjectDefinitions(graph, definitions, budget, guarded);
     if (const auto* error = std::get_if<MemberDefinitionError>(&projected)) {
       if (*error == MemberDefinitionError::kResourceLimit)
         throw CreationContextFailure{Error::kResourceLimit};

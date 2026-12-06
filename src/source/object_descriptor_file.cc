@@ -8,6 +8,7 @@
 
 #include "abcd/abc/pool_reference.h"
 #include "abcd/abc/profile_capabilities.h"
+#include "../analysis/guarded_reads.h"
 namespace abcd::source {
 namespace {
 using Error = ObjectDescriptorError;
@@ -46,7 +47,8 @@ class Reader {
         std::move(value));
   }
   ObjectDescriptorPlan Run(const analysis::ValueProgram& graph,
-                           const MethodConstants& constants) {
+                           const MethodConstants& constants,
+                           std::span<const analysis::GuardedRead> guarded) {
     if (!abc::HasPinnedRuntimeSemantics(constants.header.profile))
       Fail(Error::kInput);
     ObjectDescriptorPlan result;
@@ -58,7 +60,7 @@ class Reader {
     Step(found.work);
     result.sites = std::move(found.sites);
     result.projection =
-        Take(ProjectObjectDefinitions(graph, result.sites, left_));
+        Take(ProjectObjectDefinitions(graph, result.sites, left_, guarded));
     Admit(result.projection.allocated_bytes);
     Step(result.projection.work);
     std::vector<analysis::OpId> allocations;
@@ -240,9 +242,10 @@ bool ObjectDescriptorPlan::MatchesConstants(const analysis::ValueProgram& graph)
 std::variant<ObjectDescriptorPlan, ObjectDescriptorReadFailure>
 ReadObjectDescriptors(const analysis::ValueProgram& graph,
                       const MethodConstants& constants,
-                      analysis::SemanticBudget budget) {
+                      analysis::SemanticBudget budget,
+                      std::span<const analysis::GuardedRead> guarded) {
   try {
-    return Reader(budget).Run(graph, constants);
+    return Reader(budget).Run(graph, constants, guarded);
   } catch (const ObjectDescriptorReadFailure& failure) {
     return failure;
   } catch (const std::bad_alloc&) {

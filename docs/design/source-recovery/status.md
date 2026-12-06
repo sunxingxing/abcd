@@ -39,6 +39,29 @@
   [红灯](../../../artifacts/build/side-smalllist-regression/guard-red.log) ·
   [定向 CTest](../../../artifacts/build/side-smalllist-regression/final-regressions.log)
 
+## 仓内动态 ABC `d16ea822` · 计算方法名中的词法读取与检查（2026-12-06）
+
+- `6601562/native-page.mjs` 完整导出 16,740 字节并通过 Node 语法检查。
+  方法 `6603191` 中，PC 889 的读取及 PC 893 的检查共同为 PC 899
+  后创建的方法提供计算名称。对象成员投影利用分相输入已有的读证明安排这
+  两个事件。检查仍需保留原异常含义，读取仍需为实际对象操作数提供值。
+  求值和复验通过同一个图可用性作用域借用该证书。
+  [原拒绝](../../../artifacts/decompile/main-d16-6601562-after-routers/record/manifest.json) ·
+  [完整记录](../../../artifacts/decompile/main-d16-native-page-final-verification/native-page/manifest.json) ·
+  [通用性审计](shape-restrictions-audit.md#计算方法名中的词法读取与检查2026-12-06)
+- O0/O2 的两个分相夹具新增 144 组行为对照，涵盖向调用方抛出和本地
+  `catch`、键转换、后续字段及重名。四项定向源码 CTest 和对象创建上下文
+  单测通过。ISA 对象
+  方法注册脚本引用旧构建目录，使用本轮二进制和同一夹具单独核对 9 组行为
+  通过。`5659399`、`6437112` 的 11 份产物与留存 `4b7c15dca` 二进制
+  逐字节一致。普通路线的同类捕获读取仍需接入普通路线的配对证明。
+  [定向 CTest](../../../artifacts/decompile/main-d16-native-page-final-tests/ctest.log) ·
+  [ISA 行为](../../../artifacts/decompile/main-d16-native-page-final-tests/isa-behavior.json) ·
+  [制品对照](../../../artifacts/decompile/main-d16-native-page-final-verification/verification.json)
+- 下一条 `6612034/runtime.esm.mjs` 已越过成员投影，现停在方法 `6622613`
+  的迭代器关闭入口，原 PC 423。异常区域从 PC 435 和 450 有两条出口。
+  [定向清单](../../../artifacts/decompile/main-d16-6612034-after-guarded-method/record/manifest.json)
+
 ## 仓内动态 ABC `d16ea822` · 一元数字指令的完成证明（2026-12-06）
 
 - `6437112/ohRouter.mjs` 完整导出 382,857 字节并通过 Node 语法检查。
@@ -53,8 +76,8 @@
 - 实样方法通过 42 组独立行为对照。两条已恢复记录共比较 11 份制品，8 份
   逐字节一致。`5659399` 中一处私有循环计数变成后缀自增，源码及两份位置图
   随之更新。该方法的新旧源码通过 367 组定向行为对照。值导入单测和五项
-  定向源码测试通过。下一条记录 `6601562/native-page.mjs` 复现类定义拒绝，
-  方法 `6603191`、创建 PC 899。
+  定向源码测试通过。下一条记录 `6601562/native-page.mjs` 的成员投影
+  拒绝见本页计算方法名一节。
   [实样行为](../../../artifacts/decompile/main-d16-6437112-numeric-observation/report.json) ·
   [制品对照](../../../artifacts/decompile/main-d16-numeric-completion-parity/report.json) ·
   [计数行为对照](../../../artifacts/decompile/main-d16-5659399-numeric-comparison/report.json) ·

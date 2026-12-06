@@ -6,6 +6,7 @@
 #include <stdexcept>
 
 #include "../analysis/value_edits.h"
+#include "../analysis/phased_availability_scope.h"
 #include "abcd/analysis/exception_throw_domain.h"
 #include "abcd/analysis/value_environment.h"
 #include "assignment_values.h"
@@ -164,18 +165,24 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         e.evaluation.concurrent=*failure;if(failure->operation)e.evaluation.location=OperationLocation(graph,*failure->operation);return e;
       }step(std::get<std::uint64_t>(checked));
     }
-    if (!plan.guarded_reads.empty()) {
+    std::optional<analysis::GuardedReads> replayed_guards;
+    const auto* guarded_evidence = analysis::PhasedAvailabilityScope::GuardedEvidence(graph);
+    if (!plan.guarded_reads.empty() || plan.guarded_member_operands) {
       Require(flow == EvaluationFlow::kPhased, Error::kOwnership);
-      auto proof = analysis::ProveGuardedReads(graph, {bytes, work});
-      if (const auto* error = std::get_if<analysis::GuardedReadError>(&proof)) {
-        if (*error == analysis::GuardedReadError::kResourceLimit) return Error::kResourceLimit;
-        if (*error == analysis::GuardedReadError::kWorkLimit) return Error::kWorkLimit;
-        if (*error == analysis::GuardedReadError::kCatchState) return Error::kCatchState;
-        return Error::kOwnership;
+      if (!guarded_evidence) {
+        auto proof = analysis::ProveGuardedReads(graph, {bytes, work});
+        if (const auto* error = std::get_if<analysis::GuardedReadError>(&proof)) {
+          if (*error == analysis::GuardedReadError::kResourceLimit) return Error::kResourceLimit;
+          if (*error == analysis::GuardedReadError::kWorkLimit) return Error::kWorkLimit;
+          if (*error == analysis::GuardedReadError::kCatchState) return Error::kCatchState;
+          return Error::kOwnership;
+        }
+        replayed_guards.emplace(std::get<analysis::GuardedReads>(std::move(proof)));
+        guarded_evidence = &*replayed_guards;
+        step(guarded_evidence->work);
+        admit(guarded_evidence->RetainedBytes(), 1);
       }
-      const auto& evidence = std::get<analysis::GuardedReads>(proof);
-      // The checked evidence is only read here and dies before the next query.
-      step(evidence.work);
+      const auto& evidence = *guarded_evidence;
       std::size_t found = 0, peers = 0;
       for (std::size_t i = 0; i < plan.guarded_reads.size(); ++i) {
         step(); const auto& pair = plan.guarded_reads[i];
@@ -197,6 +204,11 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       }
       for (const auto& peer : plan.guarded_peers) { step(); peers += peer.has_value(); }
       Require(peers == 2 * plan.guarded_reads.size(), Error::kOwnership);
+      if (replayed_guards && !plan.guarded_member_operands) {
+        bytes += replayed_guards->RetainedBytes();
+        replayed_guards.reset();
+        guarded_evidence = nullptr;
+      }
     }
     EvaluationFlowOrder dominators;
     const bool needs_order = plan.for_of || plan.exception_stage_domain == ExceptionStageDomain::kUniform ||
@@ -289,13 +301,19 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     TreeCheckBudget key_budget({bytes, work});
     const ClassKeyOperands class_keys(graph, plan, key_budget);
     admit(key_budget.Bytes(), 1); step(key_budget.Work());
-    auto members = ProjectEvaluationMembers(graph, projection.owners, plan.object_definitions, {bytes, work});
+    auto members = ProjectEvaluationMembers(graph, projection.owners, plan.object_definitions,
+        {bytes, work}, guarded_evidence ? guarded_evidence->reads : plan.guarded_reads);
+    if (replayed_guards) {
+      bytes += replayed_guards->RetainedBytes();
+      replayed_guards.reset();
+    }
     if (const auto* error = std::get_if<MemberDefinitionError>(&members))
       return *error == MemberDefinitionError::kResourceLimit ? Error::kResourceLimit :
           *error == MemberDefinitionError::kWorkLimit ? Error::kWorkLimit : Error::kOwnership;
     const auto& merged = std::get<MemberDefinitionProjection>(members);
     admit(merged.allocated_bytes, 1); step(merged.work);
-    Require(merged.owners == plan.member_owners, Error::kOwnership);
+    Require(merged.owners == plan.member_owners &&
+        merged.guarded_operands == plan.guarded_member_operands, Error::kOwnership);
     const auto projected_op = [&](std::size_t i) {
       const auto owners = EvaluationMemberOwners(plan);
       return !owners.empty() && owners[i].has_value();

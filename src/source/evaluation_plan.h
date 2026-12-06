@@ -325,6 +325,7 @@ struct EvaluationPlan {
   // reuse the class index. A projected event is not an ordinary function value.
   std::vector<MemberDefinitionSite> object_definitions;
   std::vector<std::optional<analysis::OpId>> member_owners;
+  bool guarded_member_operands = false;
   std::vector<ClassDefinitionSite> class_definitions;
   std::vector<ClassPrototypeRead> class_prototype_reads;
   analysis::ClosureWrites closure_writes = analysis::ClosureWrites::kUnknown;

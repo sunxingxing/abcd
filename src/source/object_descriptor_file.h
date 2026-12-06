@@ -43,6 +43,7 @@ struct ObjectDescriptorReadFailure {
 // this is NOT permission to publish source or erase an unclaimed operation.
 [[nodiscard]] std::variant<ObjectDescriptorPlan, ObjectDescriptorReadFailure>
 ReadObjectDescriptors(const analysis::ValueProgram&, const MethodConstants&,
-                      analysis::SemanticBudget = {});
+                      analysis::SemanticBudget = {},
+                      std::span<const analysis::GuardedRead> = {});
 }  // namespace abcd::source
 #endif
