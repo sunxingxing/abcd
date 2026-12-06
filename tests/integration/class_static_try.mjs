@@ -119,8 +119,71 @@ function compareLateKeys() {
   return compared;
 }
 
+async function compareFieldOperands() {
+  const dependency = `export default {
+    get Array() {
+      globalThis.fieldOperand('constructor lookup');
+      return class { constructor(...args) { globalThis.fieldOperand('construct'); this.args = args; } };
+    },
+    get first() { globalThis.fieldOperand('first'); return 1; },
+    get second() { globalThis.fieldOperand('second'); return 2; },
+    get third() { globalThis.fieldOperand('third'); return 3; }
+  };`;
+  writeFileSync(join(directory, 'operand-dependency.mjs'), dependency);
+  const dependencyUrl = pathToFileURL(join(directory, 'operand-dependency.mjs')).href;
+  const erase = text => text.replace(/^(?:\/\* Sendable storage.*\*\/|declare namespace \$ArkStorage.*)\n/gm, '')
+    .replace(/static keys: (?:library\.Array<string>|\$ArkStorage\d+\.Generic) = /g, 'static keys = ')
+    .replace('"./operand-dependency.mjs"', JSON.stringify(dependencyUrl));
+  let cases = 0;
+  for (const operands of [['first', 'second'], ['first', 'second', 'third']]) {
+    const name = `operands-${operands.length}`;
+    const getters = operands.map(key => `static get ${key}() { return library.${key}; }`).join('\n');
+    const source = `import library from "./operand-dependency.mjs";
+      export class C {
+        ${getters}
+        static keys: library.Array<string> = new library.Array(${operands.map(key => `C.${key}`).join(', ')});
+        constructor() { "use sendable"; }
+      }`;
+    const input = join(directory, name + '.ts');
+    writeFileSync(input, source);
+    for (const opt of [0, 2]) {
+      const target = join(directory, `${name}-O${opt}`);
+      const options = ['--module', '--merge-abc', '--extension=ts', `--opt-level=${opt}`];
+      execFileSync(compiler, [...options, `--output=${target}.abc`, input]);
+      execFileSync(structure, [target + '.abc', target, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(target, 'manifest.json'), 'utf8'));
+      const [record] = records.filter(entry => entry.source_status !== 2);
+      assert.equal(record.source_complete, true, JSON.stringify(record));
+      assert.ok(record.source.endsWith('.ets'));
+      const emitted = join(target, record.source);
+      execFileSync(compiler, [...options, `--output=${target}-emitted.abc`, emitted]);
+      const recovered = readFileSync(emitted, 'utf8');
+      const events = ['constructor lookup', ...operands, 'construct'];
+      for (const fail of [undefined, ...events]) {
+        const expected = fail ? events.slice(0, events.indexOf(fail) + 1) : events;
+        const marker = {};
+        for (const [kind, text] of [['source', source], ['recovered', recovered]]) {
+          const trace = [];
+          globalThis.fieldOperand = event => { trace.push(event); if (event === fail) throw marker; };
+          try {
+            const imported = import(`data:text/javascript,${encodeURIComponent(erase(text))}#${name}-${opt}-${kind}-${fail}`);
+            if (fail) await assert.rejects(imported, error => error === marker);
+            else assert.deepEqual((await imported).C.keys.args, operands.map((_, index) => index + 1));
+            assert.deepEqual(trace, expected);
+          } finally {
+            delete globalThis.fieldOperand;
+          }
+        }
+        cases++;
+      }
+    }
+  }
+  return cases;
+}
+
 let cases = 0;
 let keyOrders = 0;
+let operandOrders = 0;
 try {
   for (const fixture of fixtures) {
     const input = join(directory, fixture.name + '.js');
@@ -151,7 +214,8 @@ try {
     }
   }
   keyOrders = compareLateKeys();
+  operandOrders = await compareFieldOperands();
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }
-console.log(`${cases} static initializer behavior comparisons and ${keyOrders} ArkTS key-order round trips`);
+console.log(`${cases} static initializer comparisons, ${keyOrders} ArkTS key-order round trips, and ${operandOrders} field operand comparisons`);

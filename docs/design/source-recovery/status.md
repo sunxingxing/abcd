@@ -17,6 +17,27 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · `EvaConsts` 静态字段操作数（2026-12-07）
+
+- `9176060/EvaConsts.ets` 从拒绝转为完整。静态初始化方法 `9176308`
+  先保存构造器和参数，再从字段初始化式读取这些值。普通静态块的局部绑定
+  对另一个类元素不可见。现有快照投影现在可以一起搬运一组私有初始化值，
+  条件是同一份执行图证明这些值的原读取顺序、正常完成和异常分派保持一致。
+  发布源码保留原 PC 34、51、68、80 和 84 对应的读取、构造和字段定义。
+  [旧版打印跟踪](../../../artifacts/decompile/main-d16-evaconsts-static-binding/trace.log) ·
+  [操作与位置](../../../artifacts/decompile/main-d16-evaconsts-operand-verification/report.json)
+- 正式 CLI 输出 3,763 字节的单份源码，无宿主操作依赖，源码经 SDK O0/O2 原样
+  回编通过。两组 Sendable 访问器在 O0/O2 下覆盖二至三个操作数和 22 组
+  Node 行为对照。单测覆盖读取重排、插入效果、未初始化读取、异常路由变化
+  和路径旁路。9 项定向 CTest 通过，两份回编产物的 Sendable 字段掩码和成员
+  与原字节码一致。相邻两条实样的 11 份定向制品逐字节一致。整应用设备执行
+  仍待验证。
+  [正式导出](../../../artifacts/decompile/main-d16-evaconsts-release/report.json) ·
+  [定向 CTest](../../../artifacts/decompile/main-d16-evaconsts-final-checks/ctest.log) ·
+  [Sendable 元数据对照](../../../artifacts/decompile/main-d16-evaconsts-final-checks/sendable-fields.json) ·
+  [编译夹具](../../../tests/integration/class_static_try.mjs) ·
+  [通用性审计](shape-restrictions-audit.md#ordered-snapshots-in-field-initializers)
+
 ## 仓内动态 ABC `d16ea822` · `JDMpdManager.updateMpd` 完整恢复（2026-12-07）
 
 - `8897683/JDMpdManager.mjs` 的普通导出从部分恢复转为完整，方法 `8897896`
