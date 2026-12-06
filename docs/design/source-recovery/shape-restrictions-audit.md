@@ -1,5 +1,26 @@
 # 按用户要求进行的恢复条件审计
 
+## 子对象构造的独立复验（2026-12-06）
+
+1. **是否共因。** `3836644` 先将子对象分配到外层字段的 RHS；复验从
+   新连通的走廊推出不同根对象，跳过了该分配。两种独立编译的 O2
+   成员调用实参触发同一个已登记但未消费的义务。
+   [分组跟踪](../../../artifacts/decompile/main-d16-taro-field-coverage-route/trace.log) ·
+   [编译变体](../../../artifacts/decompile/main-d16-taro-field-coverage-levels)
+2. **还会在哪里发生。** 外层字面量可含先前完成的成员调用，后续字段可以
+   包含条件、可选链或引发读取的多层调用。对照覆盖顺序、副作用、异常、
+   接收者和运行中替换 getter 已取得的函数。可选链护栏在 O0/O2 通过；
+   显式保存变体 O0 仍停在更早的调用引用义务。
+   [行为对照](../../../tests/integration/phased_literal_predicates.mjs)
+3. **什么可以复用。** 复验已有真实父字段的 RHS 归属和原生构造发布事实。
+   只有外层也发布了原生构造时，连通走廊才可用于复验合组。独立的子对象
+   仍须在原消费者处重放完所有定义。
+   [发布边界](../../../src/source/logical_evaluation.cc) ·
+   [真实记录对照](../../../artifacts/decompile/main-d16-taro-child-construction-final/verification.json)
+4. **是否统一。** 原对象分组索引读取既有发布事实，求值重放继续核对每个
+   原事件和实际消费者。没有新增图、求解或索引。本轮没有扩展分相恢复。
+   [定向检查](../../../artifacts/decompile/main-d16-child-construction-tests-final/status.json)
+
 ## 嵌套调用前已保存的对象（2026-12-06）
 
 1. **是否共因。** 方法 `3851599` 的构造候选将更早完成的实参也列为待融合

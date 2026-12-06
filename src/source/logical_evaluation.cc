@@ -533,6 +533,11 @@ void IndexObjectGroups(const ValueProgram& graph, const EvaluationPlan& plan,
   // the parent's actual stored RHS. A staged array can close at its own final
   // definition even if there is no single consumer of the finished value.
   const auto member_owners = EvaluationMemberOwners(plan);
+  const auto published_construction = [&](OpId allocation) {
+    return constructions == ConstructionArmDiscovery::kPublished &&
+        !plan.logical_objects.empty() && plan.logical_objects[allocation.value] &&
+        !RetainedLiteralAllocation(plan, allocation);
+  };
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     budget.Step(); if (!index.objects[i]) continue;
     const auto& object = plan.literals->objects[*index.objects[i]];
@@ -541,7 +546,11 @@ void IndexObjectGroups(const ValueProgram& graph, const EvaluationPlan& plan,
     if (use) {
       const auto& occurrence = graph.uses[use->value]; const auto* owner = std::get_if<OpId>(&occurrence.owner);
       const auto parent = owner ? index.fields[owner->value] : std::nullopt;
+      // Publishing a selection can connect two previously separate
+      // corridors. A sealed child still ends at the parent's stored RHS
+      // unless the parent also owns native construction syntax.
       if (parent && parent->value < i && occurrence.role == OperandRole::kStoredValue &&
+          (!published_construction(object.allocation) || published_construction(*parent)) &&
           (index.object_consumers[parent->value] ||
            plan.literals->objects[*index.objects[parent->value]].indexed_first) &&
           domains[graph.ops[parent->value].block.value] == domains[graph.ops[i].block.value])

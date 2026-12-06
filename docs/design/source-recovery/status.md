@@ -17,6 +17,26 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · 子对象构造的独立复验（2026-12-06）
+
+- `3825896/index_taro_comp.mjs` 越过方法 `3836644` 的 PC 641。规划已
+  将子对象的原分配和三个字段纳入区间，区间终点是 PC 773 的外层字段
+  写入。复验发现已发布条件连通了更早的走廊，便将子对象并入仍按语句
+  构造的父对象，重放因而遗漏子对象分配。
+  [规划和重放的区间](../../../artifacts/decompile/main-d16-taro-field-coverage-route/trace.log)
+- 复验借用已有的构造发布标记。子对象已经通过独立区间时，必须有父对象
+  的原生构造证明才能合组。原 RHS、字段顺序和全量消费检查继续复验。
+  没有新增图、求解或重试。
+  [通用性审计](shape-restrictions-audit.md#子对象构造的独立复验2026-12-06)
+- 两个 O2 复现和 O0/O2 原生可选链护栏共通过 708 组行为对照。10 项定向
+  检查通过 9 项，`nested_literal_call_reference_source_test` 在精确
+  `1ba892b95` 基线同样触发 `staged-copy-different-catch-state-O0`。
+  四条近邻记录的 20 份制品在 8 worker 对照中逐字节一致。记录随后拒绝于
+  方法 `3867076` 的 PC 814，原成员查找在 PC 645。
+  [正式对照](../../../artifacts/decompile/main-d16-taro-child-construction-final/verification.json) ·
+  [定向检查](../../../artifacts/decompile/main-d16-child-construction-tests-final/status.json) ·
+  [下一调用跟踪](../../../artifacts/decompile/main-d16-taro-after-child-construction-call/trace.log)
+
 ## 仓内动态 ABC `d16ea822` · 嵌套调用前已保存的对象（2026-12-06）
 
 - `3825896/index_taro_comp.mjs` 越过方法 `3851599` 的 PC 376。内层调用
@@ -35,8 +55,8 @@
   分跨成员查找的对象写入仍保留原拒绝。9 项定向检查通过 8 项，
   `nested_literal_call_reference_source_test` 在精确 `2c0f6066b`
   基线同样触发 `staged-copy-different-catch-state-O0`。8 worker 对照
-  四条近邻的 20 份源码、映射和声明等制品逐字节一致。记录继续拒绝于
-  方法 `3836644` 的 PC 641，原内联对象分配已登记但源码求值复验未消费它。
+  四条近邻的 20 份源码、映射和声明等制品逐字节一致。随后暴露的方法
+  `3836644` PC 641 已在子对象构造的独立复验中处理。
   [正式对照](../../../artifacts/decompile/main-d16-taro-retained-object-final/verification.json) ·
   [定向检查](../../../artifacts/decompile/main-d16-taro-retained-object-tests-final/status.json) ·
   [下一方法跟踪](../../../artifacts/decompile/main-d16-taro-after-retained-literal-coverage/trace.log)
