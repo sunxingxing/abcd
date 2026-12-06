@@ -349,6 +349,88 @@ export function run(state) {
   }
 }
 
+async function checkOptionalFieldContinuations() {
+  const dependencyName = 'field-continuation-dependency.mjs';
+  const dependency = `export const tag = 'view';
+export let emit;
+export function bind(next) { emit = next; }`;
+  const child = `emit(tag, {
+    before: state.style,
+    label: 'take token'.replace(getData()?.left, '-').replace(getData()?.right)
+  })`;
+  const children = `[emit(tag, {before: state.marker}), ${child}]`;
+  const variants = {
+    list: `state.flag ? ${children} : []`,
+    parent: `emit(tag, {children: state.flag ? ${children} : null})`,
+    direct: children,
+  };
+  async function load(directory, name, text) {
+    const file = join(directory, `field-continuation-${name}.mjs`);
+    const dep = join(directory, dependencyName);
+    writeFileSync(dep, dependency);
+    writeFileSync(file, text);
+    return {...await import(pathToFileURL(file)), ...await import(pathToFileURL(dep))};
+  }
+  const observe = ({run, bind}, flag, present, fault) => {
+    const events = [], thrown = {};
+    const event = (name, value) => {
+      events.push(name);
+      if (fault === name) throw thrown;
+      return value;
+    };
+    const intermediate = {get replace() { return event('lookup', function (key) {
+      assert.equal(this, intermediate);
+      return event('second', key);
+    }); }};
+    const input = {
+      get left() { return event('left', {[Symbol.replace](text, replacement) {
+        assert.equal(text, 'take token');
+        assert.equal(replacement, '-');
+        return event('first', intermediate);
+      }}); },
+      get right() { return event('right', 'selected'); },
+    };
+    const state = {
+      get input() { return event('input', present ? input : null); },
+      get flag() { return event('flag', flag); },
+      get marker() { return event('marker', 11); },
+      get style() { return event('style', 19); },
+    };
+    bind(function (tag, value) {
+      assert.equal(this, undefined);
+      return event('emit', [tag, value]);
+    });
+    try { return {events, result: run(state)}; }
+    catch (error) { assert.equal(error, thrown); return {events, thrown: true}; }
+  };
+  for (const [name, expression] of Object.entries(variants)) {
+    const text = `import {emit, tag} from './${dependencyName}';
+export function run(state) {
+  const input = state.input;
+  const getData = () => input;
+  return ${expression};
+}`;
+    const source = join(root, `field-continuation-${name}.js`);
+    writeFileSync(source, text);
+    const original = await load(root, name, text);
+    for (const api of [18, 24]) for (const level of [0, 2]) {
+      const label = `field-continuation-${name}-${api}-O${level}`;
+      const output = join(root, label), abc = `${output}.abc`;
+      execFileSync(compiler, ['--module', '--merge-abc', `--target-api-version=${api}`,
+        `--opt-level=${level}`, `--output=${abc}`, source]);
+      execFileSync(structure, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const record = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8')).records
+        .find(entry => entry.source_status !== 2);
+      assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
+      const recovered = await load(output, name, readFileSync(join(output, record.source), 'utf8'));
+      for (const flag of [false, true]) for (const present of [false, true])
+        for (const fault of [undefined, 'input', 'flag', 'marker', 'style', 'left', 'first', 'lookup', 'right', 'second', 'emit'])
+          assert.deepEqual(observe(recovered, flag, present, fault), observe(original, flag, present, fault),
+            `${label} ${flag} ${present} ${fault}`);
+    }
+  }
+}
+
 function observeAssignment(run, present, choose, fault, previous) {
   const events = [];
   const error = new Error(fault);
@@ -535,6 +617,7 @@ async function checkLinearLiteralReferences() {
 try {
   await checkLinearLiteralReferences();
   await checkOptionalConstruction();
+  await checkOptionalFieldContinuations();
   await checkNestedReferences();
   await checkAssignmentReferences();
   for (const {name, args, before = '', caught, async = true, levels = [0, 2]} of cases) {

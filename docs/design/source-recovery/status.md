@@ -17,6 +17,55 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · 结算页字段选区复验（2026-12-06）
+
+- `3938166` 的方法 `3951649` 已通过 PC 3096 的消费覆盖校验。两个
+  可选结果在字段内连续求值。构建时它们共用一个原生对象区间，复验时
+  外层选择仍是语句，第一段的字段续接被丢弃。现在用已发布的字段归属
+  找回这个候选边，再按原流程校验共同求值根、操作数和效果顺序。
+  [旧区间跟踪](../../../artifacts/decompile/main-d16-checkout-3938166-index-trace/trace.log) ·
+  [复验跟踪](../../../artifacts/decompile/main-d16-checkout-3938166-field-replay/trace.log) ·
+  [通用性审计](shape-restrictions-audit.md#字段已发布时的同级选择复验2026-12-06)
+- SDK API 18/24、O0/O2 的两个条件字段变体在旧版均复现
+  `kLogicalCoverage > kConsumedEvent`。含普通路线对照，新增
+  528 组行为对照，核对两次成员调用的接收者及原 getter、转换、
+  调用和异常顺序。9 项定向 CTest 通过，两条已完整记录的 10 份
+  产物逐字节一致。
+  [变体基线](../../../artifacts/decompile/main-d16-checkout-enclosing-field-fixtures/summary.json) ·
+  [行为夹具](../../../tests/integration/later_literal_arguments.mjs) ·
+  [本次复验](../../../artifacts/decompile/main-d16-checkout-field-continuation-final/verification.json) ·
+  [定向 CTest](../../../artifacts/decompile/main-d16-checkout-field-continuation-final/ctest.log)
+- 结算页仍拒绝，首个拒绝已推进至方法 `3973380` 的 PC 321。
+  PC 13 取得的成员引用需要跨过传入对象中的可选链、逻辑回退和数组构造。
+  [当前清单](../../../artifacts/decompile/main-d16-checkout-field-continuation-final/3938166/manifest.json) ·
+  [下一方法的原始指令](../../../artifacts/decompile/main-d16-checkout-3973380-input/decoded.txt)
+
+## 仓内动态 ABC `d16ea822` · 商品配置的关闭失败来路（2026-12-06）
+
+- `6110940/PDProductDetailConfigManager.ets` 保留部分恢复。方法
+  `6111254/isHitBlack` 在 PC 385 建立当前循环项的词法帧。普通调用异常
+  可从 PC 464 进入 PC 627 的处理器。PC 476 弹出该帧后，关闭重抛
+  PC 596 和关闭结果检查 PC 598 也会到达相同处理器。PC 648 执行
+  `ldlexvar 0,0` 时，两种来路的第 0 层因此不同。现有环境证明根据
+  原类创建点确认，关闭失败来路可使该读取落到模块入口 `GlobalEnv`。
+  [真实记录清单](../../../artifacts/decompile/main-d16-next-6110940/record/manifest.json) ·
+  [原始指令](../../../artifacts/decompile/main-d16-6111254-frame-input/instructions.jsonl)
+- 独立的双循环夹具在 SDK API 18/24、O0/O2 都复现同类条件绑定。
+  Ark Previewer 与 Node 的 40 组轨迹有 16 组相同。其余 24 组涵盖
+  两个循环位置的关闭 getter 抛出、关闭调用抛出和返回非对象，Ark
+  在处理器中观察到 `SharedFunction`，Node 仍观察到原循环项。Ark
+  在关闭调用抛出和结果非对象时还会继续传播异常。这个实验限定于
+  该 SDK 的 Previewer 和独立夹具，真实方法的 Ark 运行语义仍待验证。
+  [夹具](../../../artifacts/decompile/main-d16-6111254-ark-close-frame/fixture.mjs) ·
+  [Ark 轨迹](../../../artifacts/decompile/main-d16-6111254-ark-close-frame/ark.json) ·
+  [Node 轨迹](../../../artifacts/decompile/main-d16-6111254-ark-close-frame/node.json) ·
+  [共用条件帧证明](environment-renewal.md#catch-re-entry-with-observable-frame-ancestry)
+- 复核留存清单时纠正了顺序。该表将拒绝保存为 `rejected`。
+  `3882065` 之后更早的 `3909349` 在 `3b6dcf76b` 已完整，
+  `3938166` 当前仍拒绝，首个未覆盖事件为方法 `3951649` 的 PC 3096。
+  [先后两次定向复现](../../../artifacts/decompile/main-d16-checkout-3909349-current/record/manifest.json) ·
+  [结算页拒绝](../../../artifacts/decompile/main-d16-checkout-3938166-current/record/manifest.json)
+
 ## 仓内动态 ABC `d16ea822` · 分类页内层对象展开（2026-12-06）
 
 - 分类页 `3882065/index_taro_comp.ets` 完整导出 218,843 字节，
