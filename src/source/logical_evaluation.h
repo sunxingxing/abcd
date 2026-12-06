@@ -37,7 +37,11 @@ inline bool NativeStagedFieldOperand(const analysis::ValueProgram& graph, const 
 // callers still prove availability, execution count, effects and catch scope.
 // The initializer view can additionally propose the eager key/value operand
 // of a private staged definition. The complete construction still owns it.
-enum class SelectionRoots : std::uint8_t { kPurePredicate, kCandidateExpression, kCandidateInitializer };
+// Published initializers follow actual inline and selection operands to their
+// field. A saved result reaches a field only through its owning assignment.
+enum class SelectionRoots : std::uint8_t {
+  kPurePredicate, kCandidateExpression, kCandidateInitializer, kPublishedInitializer
+};
 enum class PredicateCopies : std::uint8_t { kRetained, kTransparent };
 std::vector<std::optional<analysis::OpId>> IndexSelectionRoots(const analysis::ValueProgram&,
     const EvaluationPlan&, TreeCheckBudget&, PredicateCopies = PredicateCopies::kRetained,

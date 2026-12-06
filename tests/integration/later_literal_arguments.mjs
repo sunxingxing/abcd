@@ -701,7 +701,98 @@ async function checkLinearLiteralReferences() {
   }
 }
 
+async function checkIndependentSelectionBeforeFields() {
+  const prepare = `const rule = ctx.css?.getRule('.item', false);
+    const w = abcdWrapNumber(Number(rule?.width()));
+    const h = abcdWrapNumber(Number(rule?.height()));`;
+  const literal = `{image: ctx.resize(ctx.data?.image, w, h, void 0, ctx.enabled),
+    width: rule?.width(), height: rule?.height(), tail: rule?.find('key')?.text(), flag: ctx.enabled}`;
+  const fixtures = {
+    returned: `${prepare} return ${literal};`,
+    assigned: `if (ctx.enabled) { ${prepare} ctx.output = ${literal}; } return ctx.output;`,
+  };
+  const observe = (run, present, enabled, stop) => {
+    const events = [], marker = new Error('selected field');
+    const step = (name, result) => {
+      events.push(name);
+      if (events.length === stop) throw marker;
+      return result;
+    };
+    const dimension = name => ({[Symbol.toPrimitive]() { return step(`coerce ${name}`, 4); }});
+    const width = dimension('width'), height = dimension('height');
+    const text = {text() { assert.equal(this, text); return step('text', 'end'); }};
+    const rule = {
+      width() { assert.equal(this, rule); return step('width', width); },
+      height() { assert.equal(this, rule); return step('height', height); },
+      find(key) { assert.equal(this, rule); return step(`find ${key}`, text); },
+    };
+    const css = {getRule(key, flag) {
+      assert.equal(this, css);
+      return step(`getRule ${key} ${flag}`, rule);
+    }};
+    let output = null;
+    const ctx = {
+      get css() { return step('css', present ? css : null); },
+      get data() { return step('data', present ? {image: 9} : null); },
+      get enabled() { return step('enabled', enabled); },
+      get output() { return step('get output', output); },
+      set output(value) { output = step('set output', value); },
+      get resize() {
+        return step('read resize', function (...args) {
+          assert.equal(this, ctx);
+          return step('resize', args);
+        });
+      },
+    };
+    Object.defineProperty(globalThis, 'abcdWrapNumber', {configurable: true, get() {
+      return step('read wrapper', function (value) {
+        assert.equal(this, undefined);
+        return step('wrap', Number.isNaN(value) ? null : 2 * value);
+      });
+    }});
+    let result;
+    try { result = run(ctx); }
+    catch (error) { assert.equal(error, marker); return {events, thrown: true}; }
+    finally { delete globalThis.abcdWrapNumber; }
+    if (result && present) {
+      assert.equal(result.width, width);
+      assert.equal(result.height, height);
+      result = {...result, width: 'width', height: 'height'};
+    }
+    return {events, result};
+  };
+  const load = async text => (await import('data:text/javascript,' + encodeURIComponent(text))).run;
+  let comparisons = 0;
+  for (const [name, body] of Object.entries(fixtures)) {
+    const source = `export function run(ctx) { ${body} }\n`;
+    const input = join(root, `independent-field-${name}.js`);
+    writeFileSync(input, source);
+    const original = await load(source);
+    for (const api of [18, 24]) for (const level of [0, 2]) {
+      const label = `independent-field-${name}-${api}-O${level}`;
+      const output = join(root, label), abc = `${output}.abc`;
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
+        `--target-api-version=${api}`, `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(structure, [abc, output, '--debug-artifacts', '--workers', '8']);
+      const record = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8')).records
+        .find(entry => entry.source_status !== 2);
+      assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
+      const recovered = await load(readFileSync(join(output, record.source), 'utf8'));
+      for (const present of [false, true]) for (const enabled of [false, true]) {
+        const expected = observe(original, present, enabled, 0);
+        for (let stop = 0; stop <= expected.events.length; ++stop) {
+          assert.deepEqual(observe(recovered, present, enabled, stop),
+            observe(original, present, enabled, stop), `${label} ${present} ${enabled} ${stop}`);
+          ++comparisons;
+        }
+      }
+    }
+  }
+  console.log(`${comparisons} independent selection and literal behavior comparisons`);
+}
+
 try {
+  await checkIndependentSelectionBeforeFields();
   await checkLinearLiteralReferences();
   await checkOptionalConstruction();
   await checkOptionalFieldContinuations();
