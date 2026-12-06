@@ -881,7 +881,7 @@ class FamilyTrees {
             for_of ? &*for_of : nullptr,
             phase->SelfOrder(),
             phase->Phases().Classes().definitions, deferred[i], object_definitions, guards,
-            PhaseSelectionDomain{phase->Phases().ExceptionControlPlan(), phase->Phases().GeneratorMethodEntry()},
+            PhaseSelectionDomain{phase->Phases().ExceptionControlPlan(), phase->Phases().GeneratorInvocationEnd()},
             cell_coverage, receiver_uses,
             &phase->Phases().ExceptionLayout(), phase->Phases().SendableEnvironments(), class_storage,
             phased_derived ? phased_derived->Native() : nullptr, lexical_receiver_checks);
@@ -1074,7 +1074,7 @@ class FamilyTrees {
                   phase->Locals().writes,array_source,guarded,
                   for_of ? &*for_of : nullptr, nullptr, std::span<const ClassDefinitionSite>{},
                   deferred[i], std::span<const MemberDefinitionSite>{}, guards,
-                  PhaseSelectionDomain{phase->Phases().ExceptionControlPlan(), phase->Phases().GeneratorMethodEntry()},
+                  PhaseSelectionDomain{phase->Phases().ExceptionControlPlan(), phase->Phases().GeneratorInvocationEnd()},
                   EvaluationPlan::CellCoverage::kAccesses, receiver_uses,
                   &phase->Phases().ExceptionLayout(), phase->Phases().SendableEnvironments(), class_storage,
                   nullptr, lexical_receiver_checks);

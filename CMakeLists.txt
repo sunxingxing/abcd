@@ -4644,6 +4644,10 @@ if(BUILD_TESTING)
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/phased_selection_edge_copies.mjs
           $<TARGET_FILE:abc_structure>
           "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+        add_test(NAME generator_formals_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/generator_formals.mjs
+          $<TARGET_FILE:abc_structure>
+          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
         if(EXISTS "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/merge_abc")
           add_test(NAME phased_try_entry_selection_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/phased_try_entry_selection.mjs

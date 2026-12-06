@@ -326,7 +326,7 @@ class TreePrinter {
     const auto* member = function_->ClassContext();
     const bool constructor = member && member->Constructor();
     const bool native_generator = !private_fields_.empty() && Tree().callable == CallableKind::kGeneratorMethod;
-    const bool raw_generator = Tree().generator_method_entry.has_value();
+    const bool raw_generator = Tree().generator_invocation_end && !IsGeneratorCallable(Tree().callable);
     if (!member || (private_fields_.empty() ? !function_->ClassCreation() : !member->PrivateFieldOwner()) ||
         (!native_generator && Tree().callable != (constructor ? CallableKind::kBaseConstructor : CallableKind::kMethod)) ||
         Tree().strictness != Strictness::kStrict || Tree().self ||
@@ -391,8 +391,7 @@ class TreePrinter {
       const auto& parameter = Tree().parameters[i];
       if (i != 0) Append(", ");
       Result().parameters[i].begin = written_;
-      if (parameter.rest) Append("...");
-      Name(parameter.symbol);
+      FormalBinding(i);
       if (parameter.initializer) {
         if (parameter.initializer->value >= Tree().expressions.size() ||
             (!Tree().parameter_expressions &&
@@ -621,7 +620,7 @@ class TreePrinter {
       if (script_body_ && ProgramBody()) CheckPrivateScriptScope();
       for (const auto& node : Tree().expressions) {
         Step();
-        if (Tree().generator_method_entry) {
+        if (Tree().generator_invocation_end && !IsGeneratorCallable(Tree().callable)) {
           generator_method_receiver_ |= std::holds_alternative<ThisExpr>(node.expression);
           generator_method_arguments_ |= std::holds_alternative<ArgumentSnapshotExpr>(node.expression);
         }
@@ -2246,7 +2245,7 @@ class TreePrinter {
           Tree().callable == CallableKind::kAsyncFunction ? "async function(" : "function(");
     }
     Push(EndFunction{start.grouped, start.method});
-    if (Tree().generator_method_entry) {
+    if (Tree().generator_invocation_end && !IsGeneratorCallable(Tree().callable)) {
       if (!ClassRoot() || !class_root_->MayHavePrivateGeneratorBody() || !Names().private_generator_group || !Original())
         throw Error::kUnsupportedContext;
       // In a proved private class the wrapper is recompiled for Ark, which
@@ -2310,6 +2309,14 @@ class TreePrinter {
           throw Error::kUnsupportedContext;
       });
     }
+    if (!Variables().generator_formal_properties.empty()) {
+      const auto boundary = Result().statements[Tree().body.value].begin;
+      for (const auto& field : Variables().generator_formal_properties) {
+        Step();
+        const auto range = Result().expressions[field.read.value];
+        if (range.end > boundary || range.end <= range.begin) throw Error::kUnsupportedContext;
+      }
+    }
     if (CloseSelection()) {
       Step(close_emissions_[current_].sites.size());
       Result().incomplete |= !close_emissions_[current_].declared || std::ranges::find(close_emissions_[current_].sites, 0) != close_emissions_[current_].sites.end();
@@ -2326,7 +2333,8 @@ class TreePrinter {
 
     for (std::size_t i = 0; i < Tree().anchors.size(); ++i) {
       Step(); if (std::holds_alternative<FunctionExit>(Tree().anchors[i].position))
-        Result().anchors[i] = Tree().generator_method_entry ? generator_method_exit_ : written_;
+        Result().anchors[i] = Tree().generator_invocation_end && !IsGeneratorCallable(Tree().callable)
+            ? generator_method_exit_ : written_;
     }
     // Class-body syntax closes with the block itself, not an expression wrap.
     if (end.method == ObjectMethodForm::kNamedValue) {
@@ -2345,13 +2353,66 @@ class TreePrinter {
       if (!retain_family_positions_) RetirePositions();
     }
   }
+  void FormalBinding(std::size_t ordinal) {
+    const auto& parameter = Tree().parameters[ordinal];
+    const auto& fields = Variables().generator_formal_properties;
+    auto at = std::lower_bound(fields.begin(), fields.end(), ordinal, [&](const auto& item, auto index) {
+      Step(); return item.parameter < index;
+    });
+    if (at == fields.end() || at->parameter != ordinal) {
+      if (parameter.rest) Append("...");
+      Name(parameter.symbol);
+      return;
+    }
+    Append("{");
+    const auto first = at;
+    for (; at != fields.end() && at->parameter == ordinal; ++at) {
+      Step();
+      if (at != first) Append(", ");
+      const auto previous = at == fields.begin() ? 0 : std::prev(at)->root_index + 1;
+      OmitFormalDeclarations(previous, at->root_index);
+      Boundary({Tree().body, at->root_index});
+      const auto begin = written_;
+      const auto& read = std::get<MemberExpr>(Tree().expressions[at->read.value].expression);
+      if (const auto* key = std::get_if<NameId>(&read.key)) Key(Tree().names[key->value]);
+      else {
+        const auto expression = std::get<ComputedKey>(read.key).expression;
+        const auto& literal = std::get<TreeLiteral>(Tree().expressions[expression.value].expression);
+        Literal(std::get<TextId>(literal));
+        Result().expressions[expression.value] = {begin, written_};
+        Result().expression_extents[expression.value] = GeneratedExtent::kSpan;
+      }
+      Append(": "); Name(at->binding);
+      Result().statements[at->statement.value] = {begin, written_};
+      Result().statement_extents[at->statement.value] = GeneratedExtent::kSpan;
+      Result().expressions[at->read.value] = {begin, written_};
+      Result().expression_extents[at->read.value] = GeneratedExtent::kSpan;
+      Result().expressions[read.base.value] = {begin, begin};
+      Result().expression_extents[read.base.value] = GeneratedExtent::kBoundary;
+      if (const auto* statement = std::get_if<ExpressionStmt>(&Tree().statements[at->statement.value].statement)) {
+        Result().expressions[statement->expression.value] = {begin, written_};
+        Result().expression_extents[statement->expression.value] = GeneratedExtent::kSpan;
+      }
+      if (std::next(at) == fields.end()) OmitFormalDeclarations(at->root_index + 1, Variables().generator_prefix);
+    }
+    Append("}");
+  }
+  void OmitFormalDeclarations(std::uint32_t begin, std::uint32_t end) {
+    const auto& body = std::get<BlockStmt>(Tree().statements[Tree().body.value].statement);
+    for (auto i = begin; i < end; ++i) {
+      Step();
+      Boundary({Tree().body, i});
+      const auto statement = Tree().children[body.first_child + i];
+      Result().statements[statement.value] = {written_, written_};
+      Result().statement_extents[statement.value] = GeneratedExtent::kBoundary;
+    }
+  }
   void Run(ParameterCursor cursor) {
     if (cursor.index == Tree().parameters.size()) return;
     if (cursor.index) Append(", ");
     const auto& parameter = Tree().parameters[cursor.index];
     Result().parameters[cursor.index].begin = written_;
-    if (parameter.rest) Append("...");
-    Name(parameter.symbol);
+    FormalBinding(cursor.index);
     Push(ParameterCursor{cursor.index + 1}); Push(EndParameter{cursor.index});
     if (parameter.initializer) {
       if (!Tree().parameter_expressions &&
@@ -3039,7 +3100,9 @@ class TreePrinter {
         if (at.id != Tree().body) ++at.depth;
       }
     }
-    Push(BlockCursor{at.id, 0, at.depth, at.block, at.predicate_cases});
+    const auto start = at.id == Tree().body && !Variables().generator_formal_properties.empty()
+        ? Variables().generator_prefix : 0;
+    Push(BlockCursor{at.id, start, at.depth, at.block, at.predicate_cases});
   }
   void StatementNode(const DeclarationStmt& node, Statement at) {
     if (Tree().symbols[node.symbol.value].temporary == TemporaryReason::kEnvironmentCarry &&

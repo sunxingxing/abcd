@@ -152,7 +152,7 @@ class PhasedBody {
       LexicalBindingMode lexical_bindings = LexicalBindingMode::kStrict,
       std::optional<std::uint16_t> sendable_class_slots = {},
       analysis::EntryFrameCount entry_frames = {},
-      std::optional<abc::CodeOffset> generator_method_entry = {},
+      std::optional<abc::CodeOffset> generator_invocation_end = {},
       std::span<const analysis::PrivateFieldSite> private_fields = {},
       bool allow_caller_cleanup = false, bool prepare_parameter_prelude = false,
       ConstructorReturnRetry* constructor_returns = nullptr);
@@ -171,7 +171,7 @@ class PhasedBody {
   abc::EntityOffset Target() const;
   const ControlPlan& Control() const;
   const ExceptionControl& ExceptionControlPlan() const;
-  std::optional<abc::CodeOffset> GeneratorMethodEntry() const;
+  std::optional<abc::CodeOffset> GeneratorInvocationEnd() const;
   const analysis::ExceptionRegions& ExceptionLayout() const;
   ReceiverUses InvocationReceiverUses() const;
   const ModuleAliases* Modules() const;

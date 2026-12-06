@@ -8,13 +8,17 @@
 
 namespace abcd::source {
 enum class GeneratorExecution : std::uint8_t { kSynchronous, kAsynchronous };
-enum class GeneratorEntry : std::uint8_t { kNative, kOrdinaryMethod };
+enum class GeneratorEntry : std::uint8_t { kNative, kOrdinaryMethod, kNativeFormals };
 struct GeneratorBody {
   abc::MethodBody body;
   std::vector<abc::CodeOffset> source_pcs;
   std::vector<analysis::YieldSite> yields;
   std::vector<analysis::AwaitSite> awaits;
   abc::CodeOffset creation;
+  // This normalized body still has invocation-time source events. Only a
+  // verified native signature can publish it as a generator callable.
+  bool requires_formal_projection = false;
+  bool writes_parameters = false;
 };
 // A routing hint only. Normalization must prove the allocator, callable and
 // complete control protocol before admitting a generator body.
