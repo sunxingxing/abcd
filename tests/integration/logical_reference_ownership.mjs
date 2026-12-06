@@ -399,6 +399,11 @@ async function checkSiblingOperands() {
     siblingConditional: 'return target.emit(state.skip ? "skip" : state.left?.get() === (state.test ? state.one : state.two) ? "same" : "different");',
     siblingThree: 'return target.emit(state.skip ? "skip" : select(state.left?.get(), state.middle?.get(), state.right?.get()) ? "yes" : "no");',
     siblingFour: 'return target.emit(state.skip ? "skip" : select(state.left?.get(), state.middle?.get(), state.right?.get(), state.last?.get()) ? "yes" : "no");',
+    siblingDecisionArms: `return target.emit(state.skip
+      ? (state.left?.get() < state.middle?.get() || state.test ? "short" : "long")
+      : (state.left?.get() === state.right?.get() && state.one));`,
+    retainedSiblingDecision: `const saved = state.right?.get();
+      return target.emit(state.skip ? saved : state.left?.get() === state.middle?.get() ? saved : state.two);`,
     retainedObservation: 'const left = state.left?.get(); select(left); return target.emit(state.skip ? left : left == state.right?.get() ? 1 : 2);',
     literalReference: `return target.emit({leading: state.last?.get(),
       nested: state.inner.get(state.middle?.get()),

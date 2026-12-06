@@ -17,13 +17,33 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · 成员实参内跨选区的条件操作数（2026-12-06）
+
+- `6020717/index_taro_comp.mjs` 完整导出 2,187,563 字节并通过
+  Node 语法检查。方法 `6062895` 在 PC 414 调用 `concat`。
+  PC 323 和 358 的两个条件读取共同给 PC 382 的比较提供值。成员实参的
+  前缀按现有同臂续接一起复验，保留 getter、接收者、左右顺序和异常。
+  [原拒绝跟踪](../../../artifacts/decompile/main-d16-detail-next-prefix-gate/trace.log) ·
+  [调试清单](../../../artifacts/decompile/main-d16-6062895-release/debug/manifest.json) ·
+  [通用性审计](shape-restrictions-audit.md#成员实参内跨选区的条件操作数2026-12-06)
+- 用源码位置从实样提取调用，与按字节码写出的独立模型完成 1,572 组行为
+  对照。正式导出的单份源码与调试版逐字节一致。6 份小型相邻夹具与 1 条
+  邻近记录共 78 份制品一致。O0/O2 同级条件检查共通过 10,160 组。
+  单条记录正式导出峰值 RSS 673,447,936 字节，调试导出 726,745,088 字节。
+  四项定向源码 CTest 通过。`logical_reference_routes_test` 的
+  `routes 0 expected 1` 在父版本 `f656397f5` 同样复现。
+  [实样对照](../../../artifacts/decompile/main-d16-6062895-release/verification.json) ·
+  [制品对照](../../../artifacts/decompile/main-d16-6062895-parity/parity.json) ·
+  [定向检查](../../../artifacts/decompile/main-d16-6062895-focused-tests/ctest.log) ·
+  [父版本单测](../../../artifacts/decompile/main-d16-6062895-baseline-unit/unit.log)
+
 ## 仓内动态 ABC `d16ea822` · 字段中作为调用实参的私有对象（2026-12-06）
 
 - `6020717/index_taro_comp.mjs` 的 `6103481/reportClickBototmBtn2`
   已越过 PC 2992 的成员调用引用拒绝。PC 1325 写入的对象通过普通调用参与
   外层字段求值。字段森林沿已验证的效果顺序纳入它，并稳定归并父子字段
-  交错的前缀。无新增图、求解或重试。记录下一个拒绝是方法 `6062895`
-  在 PC 414 的 `kNotInline > kRoot > kCrossRegionValue`，仍未完整发布。
+  交错的前缀。无新增图、求解或重试。随后暴露的方法 `6062895`
+  已由上面的条件操作数修复恢复。
   [字段归属](../../../artifacts/decompile/main-d16-detail-field-child-chains/trace.log) ·
   [方法树独立复验](../../../artifacts/decompile/main-d16-detail-method-verified/trace.log) ·
   [记录清单](../../../artifacts/decompile/main-d16-detail-nested-prefix-final/record/manifest.json) ·
