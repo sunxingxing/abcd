@@ -12,6 +12,10 @@
 #include "abcd/analysis/scalar.h"
 
 namespace abcd::source {
+enum class ArrayPatternSurfaceError : std::uint8_t { kRestStorePropagatesWithoutClose };
+// The complete collector replay proves that a strict Set can propagate without
+// IteratorClose. Coordinates refer to the original body, before compaction.
+struct ArrayRestStoreGap { abc::CodeOffset begin, store, end; };
 
 // Registers with equal values at a replay entry. Origin identifies the
 // unchanged external value; aliases are unique and sorted by slot.

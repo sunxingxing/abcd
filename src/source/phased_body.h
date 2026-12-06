@@ -3,6 +3,7 @@
 
 #include "abcd/analysis/environment_renewal.h"
 #include "abcd/source/exception_region_failure.h"
+#include "array_pattern_replay.h"
 #include "class_creator.h"
 #include "completion_ports.h"
 #include "iterator_continuation.h"
@@ -110,6 +111,7 @@ struct PhasedControlFailure {
   // the existing all-local-handlers caller replay.
   std::vector<analysis::TryId> caller_cleanup_regions;
   std::shared_ptr<ConstructorReturnRetry> constructor_returns;
+  std::optional<ArrayRestStoreGap> rest_store_gap;
 };
 // A genuine earlier refusal, retained only as an omission alternative. It
 // never supplies a graph, grants a body, or weakens a later proof.

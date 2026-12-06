@@ -291,9 +291,11 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     // coordinates. Compose every surviving await/yield stream unconditionally,
     // including concurrent async. Origin resume/RETURN-route PCs stay original.
     std::vector<analysis::PatternSite> patterns;
+    std::optional<ArrayRestStoreGap> rest_store_gap;
     {
       const GeneratorNames names{file, header, index, method.offset};
-      auto folded = NormalizeArrayPatterns(body, source_pcs, frame, names, left.bytes);
+      auto folded = NormalizeArrayPatterns(body, source_pcs, frame, names, left.bytes,
+          iterator_surface == IteratorSurface::kNative ? &rest_store_gap : nullptr);
       if (const auto* error = std::get_if<abc::MetadataError>(&folded)) throw PhasedFileFailure{*error};
       auto* normalized = std::get_if<ArrayPatternBody>(&folded);
       // The remapper borrows both live bodies; include all returned arenas in
@@ -507,9 +509,32 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
       failure->allocated_bytes += budget.bytes - left.bytes;
       failure->work += budget.work - left.work;
     }
-    if (auto* failure = std::get_if<PhasedControlFailure>(&analyzed); failure && failure->input_gap) {
-      failure->input_gap->allocated_bytes += budget.bytes - left.bytes;
-      failure->input_gap->work += budget.work - left.work;
+    if (auto* failure = std::get_if<PhasedControlFailure>(&analyzed)) {
+      if (failure->input_gap) {
+        failure->input_gap->allocated_bytes += budget.bytes - left.bytes;
+        failure->input_gap->work += budget.work - left.work;
+      }
+      if (rest_store_gap && failure->pc && *failure->pc >= rest_store_gap->begin &&
+          *failure->pc < rest_store_gap->end && failure->completion_ports_failure) {
+        const auto* close = std::get_if<CloseCompletionFailure>(&failure->completion_ports_failure->cause);
+        if (close && close->derivation && close->derivation->kind == CloseEntryError::kLoop) {
+          const auto store = rest_store_gap->store;
+          std::optional<abc::CodeOffset> working_store;
+          if (source_pcs.empty()) working_store = store;
+          else if (source_pcs.size() == body.instructions.size()) {
+            const auto found = std::lower_bound(source_pcs.begin(), source_pcs.end(), store);
+            if (found != source_pcs.end() && *found == store)
+              working_store = body.instructions[found - source_pcs.begin()].offset;
+          }
+          if (working_store) {
+            failure->rest_store_gap = rest_store_gap;
+            failure->pc = store;
+            failure->working_pc = *working_store;
+            failure->allocated_bytes += budget.bytes - left.bytes;
+            failure->work += budget.work - left.work;
+          }
+        }
+      }
     }
     auto phases = Take<PhasedBody>(std::move(analyzed));
     admit(phases.AllocatedBytes()); step(phases.Work());

@@ -17,6 +17,33 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · 数组剩余元素写入的异常关闭（2026-12-06）
+
+- `6629952/canvas.mjs` 从拒绝转为部分恢复，发布 6,070 字节并通过 Node
+  语法检查。`drawImage`（方法 `6630854`）的缺口标在原 PC 159。
+  `6612034/runtime.esm.mjs` 的 `Style.cssText`（方法 `6622613`）在原 PC 373
+  遇到同一义务。验证越过该成员后，记录仍在方法 `6625224` 的原 PC 387
+  以 `kNotInline > kRoot > kCrossRegionValue` 拒绝。
+  [canvas 清单](../../../artifacts/decompile/main-d16-rest-store-publication/6629952/manifest.json) ·
+  [runtime 清单](../../../artifacts/decompile/main-d16-rest-store-publication/6612034/manifest.json)
+- 两条旧布局的严格索引写入异常进入 Step 处理器，处理器标记迭代器已结束后
+  原样抛出。原始 `Style.cssText` ABC 在 Ark 上实际执行时，继承的索引 setter
+  抛错后没有读取或调用 `return`。当前 `for…of` 输出在 Node 和 Ark 上都会
+  读并调用 `return`。原始异常、正常写入和正常返回的 setter 均已对照。
+  [Ark 和 Node 证据](../../../artifacts/decompile/main-d16-6612034-rest-dispatch-oracle/comparison.json)
+- 两条方法和 SDK O2 的保护区变体验证了共同条件。只有证明写入进入 Step
+  处理器、保留原异常、设置已结束状态，并通过现有关闭与活跃性验证，才记录
+  源码能力缺口。把处理器的结束标记改为 `false` 会拒绝该证明。普通 SDK
+  布局的写入进入外层异常处理器，仍按原路径验证关闭。现阶段未验证这种旧
+  布局在独立函数和其他输出目标上的完整源码表达。
+  [共同证明与边界](array-patterns.md#rest-element-collection) ·
+  [保护区夹具](../../../tests/unit/source/array_pattern_acquisition_test.cc)
+- `StepReplay` 拥有异常分派和状态，`CloseReplay` 消费交集事实。归一化保留
+  不能准确打印的指令，类成员沿用现有省略和定位流程。Release 定向 CTest
+  6 项通过。`6437112` 和 `6601562` 用 8 worker 各自导出，11 份制品逐字节
+  一致。
+  [制品对照](../../../artifacts/decompile/main-d16-rest-partial-parity/summary.json)
+
 ## 仓内动态 ABC `f03c5e0e` · SmallListSlimCard 操作数归属（2026-12-06）
 
 - 记录 `2619077` 从完整转为 `kOwnership > kOperandOwnership`。在 `3b6dcf76b`
@@ -58,8 +85,9 @@
   [定向 CTest](../../../artifacts/decompile/main-d16-native-page-final-tests/ctest.log) ·
   [ISA 行为](../../../artifacts/decompile/main-d16-native-page-final-tests/isa-behavior.json) ·
   [制品对照](../../../artifacts/decompile/main-d16-native-page-final-verification/verification.json)
-- 下一条 `6612034/runtime.esm.mjs` 已越过成员投影，现停在方法 `6622613`
-  的迭代器关闭入口，原 PC 423。异常区域从 PC 435 和 450 有两条出口。
+- 下一条 `6612034/runtime.esm.mjs` 曾停在方法 `6622613` 的迭代器关闭入口，
+  原 PC 423。异常区域从 PC 435 和 450 有两条出口。最新进展见本页数组剩余
+  元素写入一节。
   [定向清单](../../../artifacts/decompile/main-d16-6612034-after-guarded-method/record/manifest.json)
 
 ## 仓内动态 ABC `d16ea822` · 一元数字指令的完成证明（2026-12-06）

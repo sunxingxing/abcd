@@ -4,6 +4,7 @@
 #include <functional>
 #include <optional>
 #include <span>
+#include <variant>
 #include <vector>
 
 #include "abcd/analysis/exception_dispatch.h"
@@ -73,9 +74,12 @@ struct ArrayRestBinding {
   std::optional<abc::RegisterId> register_slot;
   bool operator==(const ArrayRestBinding&) const = default;
 };
+// The collector's strict Set throws into the step handler. Its post-handler
+// facts join the other step errors before the enclosing close is checked.
+struct ArrayRestStoreStepThrow { std::size_t instruction; };
 struct ArrayRestStepProof {
   ArrayStepProof step;
-  ArrayWriteFailure store_failure;
+  std::variant<ArrayWriteFailure, ArrayRestStoreStepThrow> store_failure;
   std::optional<ArrayRestBinding> result_binding;
 };
 [[nodiscard]] std::optional<ArrayRestStepProof> ProveArrayPatternRestStep(

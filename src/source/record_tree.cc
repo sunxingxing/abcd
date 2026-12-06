@@ -1306,7 +1306,9 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
           if (const auto* proof = std::get_if<PhasedControlFailure>(&gap.failure)) {
             const auto& region = std::get<ExceptionControlRegionFailure>(proof->cause);
             item.control = region.kind; item.exception_region = region.exception_region;
-            if (proof->completion_ports_failure) {
+            if (proof->rest_store_gap) {
+              append_causes(ArrayPatternSurfaceError::kRestStorePropagatesWithoutClose);
+            } else if (proof->completion_ports_failure) {
               item.protocol_location=proof->completion_ports_failure->location;
               append_causes(*proof->completion_ports_failure);
             }

@@ -143,8 +143,9 @@ of the iterator acquired by this activation. Across routes to the shared
 handler, each partition keeps only identities common to every matching write.
 The existing close replay checks the original pending exception and the
 receiver of both the return lookup and call in each active case. The
-exhausted case must rethrow directly. The strict rest collector uses the same
-write-failure snapshot and abrupt-close replay for its active write.
+exhausted case must rethrow directly. When the strict rest collector's Set
+dispatches to the context handler, it uses the same write-failure snapshot
+and abrupt-close replay for its active write.
 
 Final printing borrows the original assignment's member target. Inert base
 and key reads can occur before the step in native destructuring. A retained
@@ -276,6 +277,18 @@ throw even if getting or calling `return` fails. Errors from `Step` leave
 the iterator exhausted for this close decision. These cases share the fixed
 element proofs for the cached receiver, method, result check, and getters.
 
+Some older bytecode sends a throw from the strict Set to the Step handler.
+`StepReplay` checks the actual exception dispatch and replays that throw from
+the store through the same handler used for Step failures. The common facts
+must survive every throwing path. `CloseReplay` then verifies that the
+exhausted partition propagates the original exception without reading or
+calling `return`. The boundary and liveness checks still apply to the full
+pattern. The native `for…of` surface would close on this indexed write, so the
+normalizer keeps the original body and reports a typed surface gap. A class
+member can use the existing partial output route when the checked gap matches
+its iterator-close failure. Recovery still needs a surface that can express
+the original no-close behavior.
+
 The replay checks one successful cycle inductively. It preserves the cached
 iterator facts, the fresh collector identity, and the advance of a numeric
 index by one. Zero and one may come from exact copies and earlier stores.
@@ -350,6 +363,9 @@ collector. Backward queries account for their visited instruction/slot states
 with the existing memory and timing guards. The integration regression compares
 strict indexed writes, empty and short input, elisions, abrupt step and
 setter behavior, and independent outer catches on API 12/18/24 O0 and O2.
+The protected-store variant of the O2 fixture moves the existing write under
+the Step handler. The proof must report that write's original PC. Changing the
+handler to leave the iterator active prevents admission of that gap.
 
 ## Protocol coordinate composition (2026-10-26)
 

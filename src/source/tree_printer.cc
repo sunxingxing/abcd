@@ -4885,9 +4885,12 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
       if (const auto* timeout = std::get_if<MethodTimeout>(&omitted.failure)) {
         append("; timeout after "); number(timeout->elapsed.count()); append(" ms");
       } else if (const auto pc = omitted.Pc()) {
-        if (std::holds_alternative<analysis::SemanticFailure>(omitted.failure))
+        const auto* control = std::get_if<PhasedControlFailure>(&omitted.failure);
+        if (control && control->rest_store_gap)
+          append("; array rest store throws without iterator close at PC ");
+        else if (std::holds_alternative<analysis::SemanticFailure>(omitted.failure))
           append("; unnormalized generator entry at PC ");
-        else append(std::holds_alternative<PhasedControlFailure>(omitted.failure) ? "; control proof PC " : "; input proof PC ");
+        else append(control ? "; control proof PC " : "; input proof PC ");
         number(pc->value);
       }
       append("\n"); result.incomplete = true;

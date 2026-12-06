@@ -507,7 +507,9 @@ std::optional<ArrayCloseProof> ProveArrayPatternRestClose(const abc::MethodBody&
     const abc::FrameLayout& frame, const GeneratorNames& names,
     const analysis::ExceptionDispatch& dispatch, ArrayCloseInput input, std::size_t bytes) {
   try {
-    Require(input.active_write_failure.has_value() && !input.exhausted_write_failure);
+    // A store handled by the step handler shares the proved StepError state.
+    // Only a store that leaves the iterator active needs a separate arm.
+    Require(!input.exhausted_write_failure);
     return CloseReplay(body, frame, names, dispatch, input, bytes, true).Prove();
   } catch (const Unproved&) { return {}; }
 }

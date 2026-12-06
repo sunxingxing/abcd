@@ -95,6 +95,7 @@ struct PatternMatch {
   std::optional<std::size_t> continuation;
   std::pmr::vector<ScalarSeed> scalar_seeds;
   std::optional<std::size_t> rest;
+  std::optional<std::size_t> rest_store_in_step;
 
   std::size_t RegisterIndex(abc::RegisterId reg) const {
     if (!register_positions.empty()) {
@@ -751,8 +752,9 @@ class PatternParser {
     input.active_write_failure = write_view(active_write_failure_);
     input.exhausted_write_failure = write_view(exhausted_write_failure_);
     if (rest_proof_) {
-      const auto& facts = rest_proof_->store_failure;
-      input.active_write_failure = ArrayWriteFailureView{facts.done_slots, facts.aliases, facts.iterator_slots};
+      if (const auto* facts = std::get_if<ArrayWriteFailure>(&rest_proof_->store_failure))
+        input.active_write_failure = ArrayWriteFailureView{facts->done_slots, facts->aliases, facts->iterator_slots};
+      else match.rest_store_in_step = std::get<ArrayRestStoreStepThrow>(rest_proof_->store_failure).instruction;
     }
     auto proof = rest_proof_ ? ProveArrayPatternRestClose(body_, frame_, names_, dispatch, input,
         replay_->memory.Available()) :
@@ -1477,7 +1479,8 @@ void RestoreLiveScalarSeeds(const abc::MethodBody& body, const abc::FrameLayout&
 
 std::variant<NoArrayPatternFold, ArrayPatternBody, abc::MetadataError> NormalizeArrayPatterns(
     const abc::MethodBody& body, std::span<const abc::CodeOffset> pcs,
-    const abc::FrameLayout& frame, const GeneratorNames& names, std::size_t bytes) {
+    const abc::FrameLayout& frame, const GeneratorNames& names, std::size_t bytes,
+    std::optional<ArrayRestStoreGap>* store_gap) {
   try {
     ArrayPatternBody result;
     ReplayContext replay(bytes);
@@ -1570,6 +1573,17 @@ std::variant<NoArrayPatternFold, ArrayPatternBody, abc::MetadataError> Normalize
           }
         }
         if (!dead) continue;
+        if (match.rest_store_in_step) {
+          // The verified Step handler propagates the Set error without close.
+          // The current strict-rest surface writes inside a native for-of,
+          // which would close on the same error. Preserve the original body.
+          const auto original = [&](std::size_t site) {
+            return pcs.empty() ? body.instructions[site].offset : pcs[site];
+          };
+          if (store_gap && !*store_gap)
+            store_gap->emplace(ArrayRestStoreGap{original(match.begin), original(*match.rest_store_in_step), original(match.end)});
+          continue;
+        }
         // The rewrite retains instruction indices. It never needs this query's slot index.
         std::pmr::vector<std::uint32_t>(match.register_positions.get_allocator()).swap(match.register_positions);
         matches.push_back(std::move(match));
