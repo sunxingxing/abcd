@@ -1,5 +1,31 @@
 # 按用户要求进行的恢复条件审计
 
+## 经复制写入数组的条件元素（2026-12-06）
+
+1. **是否共因。** 旧版的分相保留写入拒绝从既有选区取出第一个数组元素。
+   分配和前两阶段的控制、异常及私有数组校验已经成立。交付回退仅检查
+   字段是否直接使用选择 Phi，遗漏已由同一选区授权的复制。两个读取形态的
+   证明条件相同，都是该字段持有原条件结果的求值。
+   [保留写入拒绝](../../../artifacts/decompile/main-d16-live-taro-retained-array-trace/trace.log) ·
+   [原复制的消费](../../../artifacts/decompile/main-d16-live-taro-field-transport-trace/trace.log)
+2. **还会在哪里发生。** 短路选择、嵌套条件、早期已保留的选择和尾部带副作用
+   的选择都可落在私有索引写入。固定 SDK 的直接数组、捕获、构造器和尾部副作用
+   变体通过已有路径，没有产生实样中同时需要声明式合流和早期选区退出的排程。
+   O0/O2 组合夹具额外验证了不同读取和抛出次序，并用继承的索引 setter
+   核对写入仍为自有属性。
+   [夹具基线](../../../artifacts/decompile/main-d16-live-taro-leading-selection-fixtures/results.json) ·
+   [行为夹具](../../../tests/integration/phased_mixed_literal_commits.mjs)
+3. **什么可以复用。** 私有数组不能按原排程发布，且早期字段仍持有选择的
+   求值时，允许已有回退重新选择原始 Phi 绑定。间接使用必须在已验证的
+   复制索引中与字段的确切输入一致。无关的复制和只读已保存值的其他使用
+   不触发该回退。原始值可用性、私有写入和最后提交仍由原有分析证明。
+   [定向测试](../../../artifacts/decompile/main-d16-live-taro-retained-array-release/ctest.log)
+4. **是否统一。** [求值计划](../../../src/source/evaluation_plan.cc) 扩展同一
+   私有数组回退入口。它借用选区和复制所有权，无新图、索引或求解，也没有
+   增加回退种类。选区闭包在原有的排程尝试中保留早期 Phi，尾部原表达式或
+   保留值沿用已有复验。四条近邻及四个固定 SDK 对照保持原始制品。
+   [源码位置和制品对照](../../../artifacts/decompile/main-d16-live-taro-retained-array-release/verification.json)
+
 ## 迭代器结果的异常保存（2026-12-06）
 
 1. **是否共因。** `DeviceBase` 的普通 catch 保存引用 PC 1074 的常量，

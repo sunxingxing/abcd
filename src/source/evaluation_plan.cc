@@ -1488,9 +1488,17 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
             step();
             const auto operand = ResolveEvaluationOperand(plan, graph.uses[field.value->value].operand);
             const auto* value = std::get_if<analysis::ValueId>(&operand);
-            if (!value || !plan.logical_values[value->value]) continue;
-            const auto branch = *plan.logical_values[value->value];
-            if (SavedSelection(plan, *value) && plan.operations[branch.value].consumer != field.value) continue;
+            if (!value) continue;
+            const auto branch = plan.logical_values[value->value];
+            // A selected Phi may reach the private write through a verified
+            // register copy. Its field still owns evaluation, so retaining an
+            // earlier value must withdraw that selection just like a direct use.
+            const auto* transport = std::get_if<analysis::OpResult>(&graph.values[value->value].origin);
+            const bool owns_transport = transport && transport->op.value < plan.phase_transports.size() &&
+                plan.phase_transports[transport->op.value] == field.value;
+            const bool owns_selection = branch &&
+                (!SavedSelection(plan, *value) || plan.operations[branch->value].consumer == field.value);
+            if (!owns_transport && !owns_selection) continue;
             literal_retry->retain_indexed_selections = object.allocation;
             break;
           }

@@ -17,6 +17,28 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · 经复制写入数组的条件元素（2026-12-06）
+
+- `5659399/channel_taro_comp.mjs` 完整导出 30,176 字节。方法 `5659943`
+  原 PC 3478 的四元素数组在 PC 3586 写入第一个条件结果；该值经寄存器复制
+  抵达写入点。旧回退只认直接读到选择 Phi 的字段，因此不曾请求已有的
+  保留写入排程。现在用已验证的复制消费者识别同一情形，条件和调用按原位
+  执行，最后一次私有写入处构造数组。分支 PC 3550、3699、3893 以及原分配和
+  四次字段写入均有对应源码位置。
+  [拒绝跟踪](../../../artifacts/decompile/main-d16-live-taro-retained-array-trace/trace.log) ·
+  [复制归属](../../../artifacts/decompile/main-d16-live-taro-field-transport-trace/trace.log) ·
+  [通用性审计](shape-restrictions-audit.md#经复制写入数组的条件元素2026-12-06)
+- 四项定向 CTest 通过。新增前后两个条件元素及分别保留的 O0/O2 夹具，
+  行为覆盖 getter、抛出与继承的数组索引 setter。实样片段使用模拟依赖完成
+  157 组独立模型对照。四条相邻记录和四份编译夹具共 68 份制品逐字节一致。
+  正式导出只生成同一份源码并通过 Node 语法检查。
+  [定向 CTest](../../../artifacts/decompile/main-d16-live-taro-retained-array-release/ctest.log) ·
+  [实样对照](../../../artifacts/decompile/main-d16-live-taro-retained-array-release/verification.json)
+- SDK O0/O2 原文回编均停在第 820 行带引号的导出名。仅在诊断副本中将两个
+  导出名改用等价标识符拼写，两级编译均成功。保留模块名拼写的独立议题。
+  [原文回编](../../../artifacts/decompile/main-d16-live-taro-retained-array-release/sdk-O0.log) ·
+  [拼写诊断](../../../artifacts/decompile/main-d16-live-taro-export-spelling-oracle/verification.json)
+
 ## 仓内动态 ABC `d16ea822` · 迭代器结果的异常保存（2026-12-06）
 
 - `5613213/DeviceBase.ets` 完整导出 36,877 字节。方法 `5615567/getFileFullPath`
