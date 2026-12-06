@@ -144,7 +144,8 @@ struct SelectionScopeTree {
 using SelectionScopeRead = std::variant<analysis::OpId, std::pair<analysis::ValueId, analysis::EdgeId>>;
 struct SelectionScopeOwner {
   SelectionScopeRead read;
-  // Phi observations enter closure only through the checked call prefix.
+  // A selected arm owns its exact Phi observation. If a checked call prefix
+  // encloses the arm's evaluation, it can own the read on the arm's behalf.
   // The original argument scope stays available for after-join reads.
   std::optional<SelectionScopeOrdinal> owner;
   SelectionScopeOrdinal argument = 0;

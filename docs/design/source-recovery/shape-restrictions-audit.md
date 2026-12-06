@@ -1,5 +1,26 @@
 # 按用户要求进行的恢复条件审计
 
+## 嵌套谓词的 Phi 入边归属（2026-12-06）
+
+1. **是否共因。** 实样和 SDK O0/O2 的逐项空值测试均可组合成各自的实参，
+   旧版在作用域封闭检查中将内层短路的 Phi 读判为外部读。跟踪确认实样
+   中两个被拒的读各自有精确的原值、入边和已检查的子区间。
+   [实样跟踪](../../../artifacts/decompile/main-d16-gpitem-scope-parents/trace.log) ·
+   [夹具旧输出](../../../artifacts/decompile/main-d16-gpitem-sdk-expanded)
+2. **还会在哪里发生。** 同一义务出现在两条同形参数、混合普通可选链和
+   三个参数中。夹具也保留独立绑定在调用后的观察，核对 getter 次数、
+   外层成员在参数求值中被替换以及异常进入 catch 的顺序。
+   [行为夹具](../../../tests/integration/nested_phi_argument_scope.mjs)
+3. **什么可以复用。** 归属只覆盖已验证选择中精确的 Phi 值与入边。其他
+   选择、其他入边及调用之后的读取依赖原来的作用域和可用性检查。保留
+   复制臂和已完成调用前缀继续沿用各自的检查。真实调用另验证两个参数
+   的 getter 次数、接收者、短路分支及异常。
+   [定向测试](../../../artifacts/decompile/main-d16-gpitem-phi-verify/ctest.log) ·
+   [实际调用对照](../../../artifacts/decompile/main-d16-gpitem-phi-oracle/runtime.log)
+4. **是否统一。** [选择作用域核对](../../../src/source/phase_selection_operands.cc)
+   使用已有原始 Phi 边、选区父关系和作用域区间。不增加图、索引或求解，
+   也不增加每条 Phi 观察的数据。独立验证继续检查源操作、边复制和求值顺序。
+
 ## 嵌套实参的 TDZ 检查（2026-12-06）
 
 1. **是否共因。** `4475143` 以及 O0/O2 的普通、带中间调用、双层内嵌
