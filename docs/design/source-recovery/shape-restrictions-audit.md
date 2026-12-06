@@ -1,5 +1,26 @@
 # 按用户要求进行的恢复条件审计
 
+## 关闭重放消费同一份异常完成事实（2026-12-07）
+
+1. **是否共因。** `JDMpdManager.mjs` 的工作相位图经 Number 事实删除四条
+   不可执行的异常边。完成关系独立解码后，在 PC 1862 查找已删的异常边并拒绝。
+   关闭边界也要把原始事件对应到同一份工作图，旧入口有同样的事实交接缺口。
+   [失败位置](../../../artifacts/decompile/main-d16-mpd-close-trace/trace.log) ·
+   [四处差异](../../../artifacts/decompile/main-d16-mpd-refined-effects-trial/trace.log)
+2. **还会在哪里发生。** `ToNumeric` 和数值自增共享这个问题。命名 TDZ 守卫
+   被证明必抛时排除成功边，也须在同一边界传递事实。定向单测同时重放两种
+   完成方向。实样覆盖数值方向，命名 TDZ 本轮只做到了完成关系层验证。
+   [单元测试](../../../tests/unit/analysis/completion_relation_test.cc)
+3. **什么可以复用。** 只消费原相位分析在同一语义指令上记录的证明类型，
+   并核对原字节码操作及完成类型。单测中的未知数值输入仍保留正常和异常
+   两条路径，缺少证明标记的图与原始字节码仍无法对应。
+   [保守路径与反例](../../../tests/unit/analysis/completion_relation_test.cc)
+4. **是否统一。** `BuildCorrespondingRawEvents` 供完成关系求解、独立复验和
+   关闭边界调用。原分析继续校验实际后继、原处理器及出口归属。重放只借
+   用相位图的指令和已证明的完成类型。没有新增求解或复制拓扑。
+   [共享入口](../../../src/analysis/normalized_raw_semantics.h) ·
+   [定向对照](../../../artifacts/decompile/main-d16-mpd-refined-completion/report.json)
+
 ## 可选实参使用不同异常区间的既有值（2026-12-07）
 
 1. **是否共因。** `RecommendGoodProductPage.mjs` 的外层成员调用在选择

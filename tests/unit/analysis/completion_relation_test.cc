@@ -1,5 +1,7 @@
 #include "abcd/analysis/completion_relation.h"
+#include "abcd/analysis/exception_value_flow.h"
 #include "../../../src/analysis/completion_relation_inputs.h"
+#include "../../../src/analysis/numeric_completion.h"
 #include "../../support/analysis/ssa_fixture.h"
 #include <algorithm>
 #include <iostream>
@@ -85,6 +87,79 @@ std::vector<CompletionExit> Callers(const Fixture& f) {
       exits.push_back(CompletionCallerExit{{n}});
   }
   return exits;
+}
+void RefinedCompletions() {
+  const auto opcode = [](abc::Opcode value) { return static_cast<std::uint8_t>(value); };
+  const auto extension = [](abc::Opcode value) {
+    return static_cast<std::uint8_t>(static_cast<std::uint16_t>(value) >> 8);
+  };
+  for (auto form : {ExceptionRefinement::kInertNumeric, ExceptionRefinement::kNamedTdz,
+                    ExceptionRefinement::kNone}) {
+    const bool named = form == ExceptionRefinement::kNamedTdz;
+    const bool number = form == ExceptionRefinement::kInertNumeric;
+    std::vector<std::uint8_t> bytes{opcode(abc::Opcode::kNOP)};
+    if (named) bytes.push_back(opcode(abc::Opcode::kLDHOLE));
+    else if (number) bytes.insert(bytes.end(), {opcode(abc::Opcode::kLDAI_IMM32), 3, 0, 0, 0});
+    else bytes.insert(bytes.end(), {opcode(abc::Opcode::kLDA_V8), 0});
+    const auto site = static_cast<std::uint32_t>(bytes.size());
+    if (named) {
+      constexpr auto guard = abc::Opcode::kTHROW_UNDEFINEDIFHOLEWITHNAME_PREF_ID16;
+      bytes.insert(bytes.end(), {opcode(guard), extension(guard), 0, 0});
+    } else bytes.insert(bytes.end(), {opcode(abc::Opcode::kTONUMERIC_IMM8), 0});
+    const auto normal = static_cast<std::uint32_t>(bytes.size());
+    bytes.push_back(opcode(abc::Opcode::kRETURNUNDEFINED));
+    const auto handler = static_cast<std::uint32_t>(bytes.size());
+    constexpr auto rethrow = abc::Opcode::kTHROW_PREF_NONE;
+    bytes.insert(bytes.end(), {opcode(rethrow), extension(rethrow)});
+    auto body = test::Body(bytes);
+    body.tries = {abc::TryRegion{{site}, normal - site, 0, 1}};
+    body.handlers = {abc::CatchHandler{{}, {handler}, static_cast<std::uint32_t>(bytes.size()) - handler}};
+    Fixture fixture(std::move(body));
+    const std::array entries{CompletionEntry{fixture.Edge(0, 1), {}}};
+    const auto exits = Callers(fixture);
+    const auto conservative = Run(fixture, entries, exits);
+    Check(conservative.leaving.size() == 2);
+    if (!number && !named) continue;
+
+    const auto before_id = fixture.Node(site, ExceptionPhase::kBefore);
+    auto& before = fixture.flow.nodes[before_id.value];
+    auto& instruction = fixture.flow.instructions[before.instruction.value];
+    IdfQuota work{kDefaultSemanticWork};
+    const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(fixture.flow, fixture.ssa, {}, work));
+    const auto reads = fixture.ssa.Reads(before_id);
+    Check(reads.size() == 1 && before.successor_count == 2);
+    if (named) {
+      Check(values.Facts()[reads.front().value.value] == ValueKinds::Hole());
+      const auto name = std::get<HoleNameSlot>(std::get<HoleGuard>(instruction.operation).name).slot;
+      instruction.operation = ThrowOperation{SpecialValue::kUndefined, ThrowKind::kNamedTdz, name};
+      instruction.effects.normal_registers = {};
+      instruction.effects.normal = LanguageEffect::kNone;
+      instruction.effects.exceptional = before.exception->completion = ExceptionalCompletion::kAlwaysThrow;
+      before.successors[0] = before.successors[1];
+    } else {
+      Check(HasInertNumberInput(instruction, reads, values.Facts(), {before_id.value}));
+      before.exception.reset();
+      instruction.effects.normal = instruction.effects.before_throw = LanguageEffect::kNone;
+      instruction.effects.exceptional = ExceptionalCompletion::kImpossible;
+      std::get<ScalarAssignment>(instruction.operation).completion = CompletionEffect::kNormal;
+    }
+    before.successor_count = 1;
+    fixture.ssa = Fixture::Build(fixture.flow);
+    const auto unmarked = AnalyzeCompletionRelation(fixture.body, kProfile, kFrame, fixture.flow, fixture.ssa,
+        entries, exits);
+    Check(std::get<CompletionRelationFailure>(unmarked).kind == CompletionRelationError::kInput);
+    instruction.effects.exception_refinement = form;
+    fixture.flow.has_exception_refinements = true;
+    const auto relation = Run(fixture, entries, exits);
+    Check(relation.leaving.size() == 1);
+    const auto phase = named ? ExceptionPhase::kBefore : ExceptionPhase::kCommit;
+    Check(relation.leaving[0].exit == CompletionExit{CompletionCallerExit{fixture.Node(named ? handler : normal, phase)}});
+    const CompletionRelationInputs shared(fixture.body, kProfile, kFrame, fixture.flow, fixture.ssa,
+        CompletionReplay::kAwaits, std::nullopt, {});
+    const auto reused = std::get<CompletionRelation>(AnalyzeCompletionRelation(fixture.body, kProfile, kFrame,
+        fixture.flow, fixture.ssa, entries, exits, {}, &shared));
+    Check(reused.leaving == relation.leaving);
+  }
 }
 abc::MethodBody CloseBody(bool keep_original) {
   // Pending value v0 saved in v3; a close call can fail into an actual Catch.
@@ -385,5 +460,5 @@ void Scale() {
   }
 }
 }
-int main(){Correlation();ClosePriority();MaterializedUndefined();TerminalScopeExit();Nested();Targets();Variants();Cycles();SharedCloseSuffix();Scale();}
+int main(){Correlation();RefinedCompletions();ClosePriority();MaterializedUndefined();TerminalScopeExit();Nested();Targets();Variants();Cycles();SharedCloseSuffix();Scale();}
 

@@ -35,6 +35,9 @@ struct ExceptionFlow {
   std::vector<AwaitSite> awaits;
   std::vector<YieldSite> yields;
   std::vector<PatternSite> patterns;
+  // Fast path for raw replay. Each edited instruction identifies the proof
+  // that changed its completion on this same immutable flow.
+  bool has_exception_refinements = false;
 };
 using ExceptionFlowResult = std::variant<ExceptionFlow, SemanticFailure,
                                          FlowFailure, DispatchFailure>;

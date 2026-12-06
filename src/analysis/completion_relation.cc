@@ -12,18 +12,6 @@
 
 namespace abcd::analysis {
 namespace {
-void BuildRawEvents(RawEventGraph& raw, abc::ProfileId profile,
-    std::uint64_t frame, const ExceptionFlow& flow, CompletionReplay replay) {
-  const auto dispatch = raw.Select(profile);
-  raw.Allocate();
-  const bool all = replay == CompletionReplay::kAllProtocols;
-  detail::NormalizedRawSemantics semantics(profile, frame, flow.awaits,
-      flow.frame ? &*flow.frame : nullptr,
-      all ? std::span<const YieldSite>{flow.yields} : std::span<const YieldSite>{},
-      all ? std::span<const PatternSite>{flow.patterns} : std::span<const PatternSite>{});
-  raw.Connect(dispatch, profile, frame, nullptr,
-      (!all && flow.awaits.empty()) ? nullptr : &semantics);
-}
 DominatorTree BuildEntryDominance(const ExceptionFlow& flow, RawEventArena& arena) {
   auto built = BuildExceptionDominators(flow, {}, {arena.Available(), arena.RemainingWork()});
   if (const auto* error = std::get_if<DominatorError>(&built)) {
@@ -319,7 +307,7 @@ CompletionRelationInputs::CompletionRelationInputs(const abc::MethodBody& body,
     : body_(body), profile_(profile), frame_(frame), flow_(flow), ssa_(ssa),
       replay_(replay), policy_(policy), grant_(budget.bytes),
       arena_(budget), raw_(body, arena_), catches_(arena_.Resource()) {
-  BuildRawEvents(raw_, profile, frame, flow, replay);
+  detail::BuildCorrespondingRawEvents(raw_, profile, frame, flow, replay);
   if (policy) catches_ = DeriveCatchPayloadDomains(flow, ssa, *policy, arena_);
   entry_dominance_ = BuildEntryDominance(flow, arena_);
   arena_.Retain(entry_dominance_.nodes.capacity() * sizeof(DominatorNode));
@@ -373,7 +361,7 @@ template<bool Outcomes, bool Terminal = false> class Relation {
       nodes_ = shared->Nodes();
       index_ = &shared->Indexed();
     } else {
-      BuildRawEvents(raw_, profile, frame, flow, budget.replay);
+      detail::BuildCorrespondingRawEvents(raw_, profile, frame, flow, budget.replay);
       nodes_ = raw_.Nodes();
       owned_index_.emplace(body, flow, ssa, nodes_, arena_);
       index_ = &*owned_index_;
