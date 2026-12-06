@@ -70,6 +70,10 @@ ExpressionPrecedence Precedence(const TreeExpression& node) {
 bool Sign(TreeUnary op) { return op == TreeUnary::kPlus || op == TreeUnary::kNegate; }
 }
 bool TreeOperandGrouping(const TreeExpression& child, const TreeOperatorContext& context) {
+  if (context.in == InOperatorGrammar::kDisallowed) {
+    const auto* binary = std::get_if<BinaryExpr>(&child);
+    if (binary && binary->operation == analysis::BinaryOperator::kIn) return true;
+  }
   if (std::holds_alternative<std::monostate>(context.parent)) return false;
   // YieldExpression has assignment precedence and is printed without its own
   // parentheses. Use the same grammar for direct and delegated suspension.

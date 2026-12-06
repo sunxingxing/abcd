@@ -176,7 +176,12 @@ struct ExpressionOperand {
 // Composition of language Boolean results, not a bytecode recovery pattern.
 // Keep the original parent grammar until a remaining conversion is emitted.
 struct BooleanOperand { ExpressionOperand expression; bool inverted; };
-struct NullishValue { StmtId root; ExpressionObservation observation; bool statement_start = false; };
+struct NullishValue {
+  StmtId root;
+  ExpressionObservation observation;
+  bool statement_start = false;
+  InOperatorGrammar in = InOperatorGrammar::kAllowed;
+};
 struct NullishEffects { NullishEffectId id; bool trailing_separator = true; };
 struct QuotedKey { NameId name; };
 // `statement_start`: this spine opens an ExpressionStatement; only its
@@ -1400,7 +1405,7 @@ class TreePrinter {
     if (NativeStaticReceiver(Initializers().Storage(node.symbol))) Append("this");
     else Name(node.symbol);
   }
-  void Expression(GlobalNameExpr node) {
+  void Expression(GlobalNameExpr node, InOperatorGrammar in = InOperatorGrammar::kAllowed) {
     if(!node.value){Identifier(Tree().names[node.name.value]);return;}
     switch(node.declaration) {
       case GlobalDeclaration::kNone:break;
@@ -1425,7 +1430,7 @@ class TreePrinter {
       }
     }
     Identifier(Tree().names[node.name.value]);Append(" = ");
-    Push(ExpressionOperand{*node.value,{ExpressionGrammar::kAssignmentValue},node.name});
+    Push(ExpressionOperand{*node.value, {ExpressionGrammar::kAssignmentValue, OperandSide::kLeft, in}, node.name});
   }
   void Expression(RealmObjectExpr) {
     if (!Result().realm_binding) throw Error::kUnsupportedContext;
@@ -1502,7 +1507,8 @@ class TreePrinter {
     if (node.lookup == analysis::PropertyLookup::kSuper) SuperMember(node);
     else Member(node.base, node.key);
   }
-  void Expression(const PrivateFieldExpr& node, PostfixContext postfix, bool statement_start) {
+  void Expression(const PrivateFieldExpr& node, PostfixContext postfix, bool statement_start,
+      InOperatorGrammar in = InOperatorGrammar::kAllowed) {
     if (private_scope_) {
       if (private_scope_->owner != PrivateFieldOwner{node.field.creator, node.field.creation} ||
           (class_root_ && class_root_->PrivateFieldOwner() != private_scope_->owner) ||
@@ -1519,7 +1525,7 @@ class TreePrinter {
       return;
     }
     if (node.stored_value) {
-      Push(ExpressionOperand{*node.stored_value, {ExpressionGrammar::kAssignmentValue}});
+      Push(ExpressionOperand{*node.stored_value, {ExpressionGrammar::kAssignmentValue, OperandSide::kLeft, in}});
       Push(std::string_view(" = "));
     }
     Push(PrivateFieldName{node.field.ordinal});
@@ -1534,7 +1540,7 @@ class TreePrinter {
     Append("await ");
     Push(ExpressionOperand{node.operand, {ExpressionPrecedence::kUnary}});
   }
-  void Expression(YieldExpr node) {
+  void Expression(YieldExpr node, InOperatorGrammar in = InOperatorGrammar::kAllowed) {
     // YieldExpression is assignment-level (TreeExpressionPrecedence); the
     // enclosing operand context adds grouping where the grammar needs it.
     switch (node.form) {
@@ -1547,7 +1553,7 @@ class TreePrinter {
         break;
       case YieldForm::kDelegate: Append("yield* "); break;
     }
-    Push(ExpressionOperand{node.operand, {ExpressionGrammar::kAssignmentValue}});
+    Push(ExpressionOperand{node.operand, {ExpressionGrammar::kAssignmentValue, OperandSide::kLeft, in}});
   }
   void Expression(UnaryExpr node) {
     if (node.operation == TreeUnary::kClassKey) throw Error::kUnsupportedContext;
@@ -1561,12 +1567,13 @@ class TreePrinter {
     } else Push(ExpressionOperand{node.operand, {node.operation}, {},
         node.operation == TreeUnary::kNot ? ExpressionObservation::kTruthiness : ExpressionObservation::kValue});
   }
-  void Expression(BinaryExpr node, bool statement_start = false) {
-    Push(ExpressionOperand{node.right, {node.operation, OperandSide::kRight}});
+  void Expression(BinaryExpr node, bool statement_start = false, InOperatorGrammar in = InOperatorGrammar::kAllowed) {
+    Push(ExpressionOperand{node.right, {node.operation, OperandSide::kRight, in}});
     Push(TreeBinaryToken(node.operation));
-    Push(ExpressionOperand{node.left, {node.operation, OperandSide::kLeft}, {}, ExpressionObservation::kValue, false, statement_start});
+    Push(ExpressionOperand{node.left, {node.operation, OperandSide::kLeft, in}, {}, ExpressionObservation::kValue, false, statement_start});
   }
-  void Expression(LogicalExpr node, ExpressionObservation observation, bool statement_start = false) {
+  void Expression(LogicalExpr node, ExpressionObservation observation, bool statement_start = false,
+      InOperatorGrammar in = InOperatorGrammar::kAllowed) {
     // &&/|| preserve truthiness and short-circuit effects in a Boolean context.
     // ?? selects by nullness: removing a Boolean conversion from its left would
     // change whether the right runs. Exact-value consumers keep both operands.
@@ -1576,9 +1583,9 @@ class TreePrinter {
       left = ExpressionObservation::kValue;
       if (observation != ExpressionObservation::kDiscarded) right = ExpressionObservation::kValue;
     }
-    Push(ExpressionOperand{node.right, {node.operation, OperandSide::kRight}, {}, right});
+    Push(ExpressionOperand{node.right, {node.operation, OperandSide::kRight, in}, {}, right});
     Push(TreeLogicalToken(node.operation));
-    Push(ExpressionOperand{node.left, {node.operation, OperandSide::kLeft}, {}, left, false, statement_start});
+    Push(ExpressionOperand{node.left, {node.operation, OperandSide::kLeft, in}, {}, left, false, statement_start});
   }
   void Expression(PatternFailureExpr) { Append("({} = null)"); }
   void Expression(NamedTdzExpr node) {
@@ -1597,12 +1604,13 @@ class TreePrinter {
     Append("(class "); Identifier(name); Append(" extends "); Identifier(name); Append(" {})");
   }
   void Expression(ObjectRestExpr) { throw Error::kUnsupportedContext; }
-  void Expression(SequenceExpr node, ExpressionObservation observation, bool statement_start = false) {
-    Push(ExpressionOperand{node.right, {ExpressionGrammar::kAssignmentValue}, {}, observation});
+  void Expression(SequenceExpr node, ExpressionObservation observation, bool statement_start = false,
+      InOperatorGrammar in = InOperatorGrammar::kAllowed) {
+    Push(ExpressionOperand{node.right, {ExpressionGrammar::kAssignmentValue, OperandSide::kLeft, in}, {}, observation});
     Push(std::string_view(", "));
-    Push(ExpressionOperand{node.left, {ExpressionGrammar::kExpression}, {}, ExpressionObservation::kDiscarded, false, statement_start});
+    Push(ExpressionOperand{node.left, {ExpressionGrammar::kExpression, OperandSide::kLeft, in}, {}, ExpressionObservation::kDiscarded, false, statement_start});
   }
-  void Expression(MemberMutationExpr node, bool statement_start = false) {
+  void Expression(MemberMutationExpr node, bool statement_start = false, InOperatorGrammar in = InOperatorGrammar::kAllowed) {
     const auto target = [&](bool head) {
       Member(node.target.base, node.target.key, PostfixContext::kMemberBase, false, head);
     };
@@ -1614,7 +1622,7 @@ class TreePrinter {
       if (!postfix) Push(token);
     } else {
       const auto& compound = std::get<MemberCompound>(node.operation);
-      Push(ExpressionOperand{compound.rhs, {ExpressionGrammar::kAssignmentValue}});
+      Push(ExpressionOperand{compound.rhs, {ExpressionGrammar::kAssignmentValue, OperandSide::kLeft, in}});
       auto token = TreeBinaryToken(compound.operation);
       Push(std::string_view("= ")); Push(token.substr(1, token.size() - 2)); Push(std::string_view(" "));
       target(statement_start);
@@ -1626,7 +1634,8 @@ class TreePrinter {
     Push(SymbolName{node.symbol});
     if (node.result == UpdateResult::kPrefix) Append(token);
   }
-  void Expression(ConditionalExpr node, ExpressionObservation observation, bool statement_start = false) {
+  void Expression(ConditionalExpr node, ExpressionObservation observation, bool statement_start = false,
+      InOperatorGrammar in = InOperatorGrammar::kAllowed) {
     auto condition = node.condition;
     bool inverted = false;
     // ECMA-262 2024 13.14: only the condition's truthiness is observed. Strip
@@ -1636,7 +1645,9 @@ class TreePrinter {
       Step(); if (unary->operation != TreeUnary::kNot) break;
       inverted = !inverted; condition = unary->operand;
     }
-    Push(ExpressionOperand{inverted ? node.consequent : node.alternate, {ExpressionGrammar::kAssignmentValue}, {}, observation});
+    // The consequent resets the In parameter. The alternate and test retain it.
+    Push(ExpressionOperand{inverted ? node.consequent : node.alternate,
+        {ExpressionGrammar::kAssignmentValue, OperandSide::kLeft, in}, {}, observation});
     Push(std::string_view(" : "));
     Push(ExpressionOperand{inverted ? node.alternate : node.consequent, {ExpressionGrammar::kAssignmentValue}, {}, observation});
     Push(std::string_view(" ? "));
@@ -1646,7 +1657,7 @@ class TreePrinter {
       Step(); BeginExpression(id);
       id = std::get<UnaryExpr>(Tree().expressions[id.value].expression).operand;
     }
-    Push(ExpressionOperand{condition, {ExpressionGrammar::kConditionalTest}, {}, ExpressionObservation::kTruthiness, false, statement_start});
+    Push(ExpressionOperand{condition, {ExpressionGrammar::kConditionalTest, OperandSide::kLeft, in}, {}, ExpressionObservation::kTruthiness, false, statement_start});
   }
   void Expression(const FieldDefinitionExpr& node) {
     if (!StaticBody() || static_scope_) throw Error::kUnsupportedContext;
@@ -1729,9 +1740,10 @@ class TreePrinter {
       Append("["); Quoted(name); Append("]");
     }
   }
-  void Expression(const AssignmentExpr& node, bool statement_start = false) {
+  void Expression(const AssignmentExpr& node, bool statement_start = false, InOperatorGrammar in = InOperatorGrammar::kAllowed) {
     const auto* symbol = std::get_if<SymbolTarget>(&node.target);
-    Push(ExpressionOperand{node.value, {ExpressionGrammar::kAssignmentValue}, symbol ? NameContext{Tree().symbols[Initializers().Storage(symbol->symbol).value].name} : NameContext{}});
+    Push(ExpressionOperand{node.value, {ExpressionGrammar::kAssignmentValue, OperandSide::kLeft, in},
+        symbol ? NameContext{Tree().symbols[Initializers().Storage(symbol->symbol).value].name} : NameContext{}});
     Push(std::string_view(" = "));
     if (symbol) Push(SymbolName{symbol->symbol});
     else {
@@ -2612,7 +2624,8 @@ class TreePrinter {
         if (grouped) {
           Append("("); Push(std::string_view(")"));
         }
-        Expression(normalized, !grouped && operand.expression.statement_start); return;
+        Expression(normalized, !grouped && operand.expression.statement_start,
+            grouped ? InOperatorGrammar::kAllowed : operand.expression.context.in); return;
       }
     // NOT/Boolean choices compose as a polarity. ToBoolean has no user hook:
     // emit at most one NOT, or two for a positive exact Boolean value. A pure
@@ -2737,10 +2750,12 @@ class TreePrinter {
       },projection);
       const bool boundary=operand.statement_start ||
           std::holds_alternative<PostfixContext>(operand.context.parent);
-      if(ReadableGrouping(syntax,{operand.context,false,false,true,false,boundary}).Parenthesized()) {
+      const bool grouped = ReadableGrouping(syntax,{operand.context,false,false,true,false,boundary}).Parenthesized();
+      if (grouped) {
         Append("("); Push(std::string_view(")"));
       }
-      PrintNullish(projection,operand.observation);
+      PrintNullish(projection, operand.observation, false,
+          grouped ? InOperatorGrammar::kAllowed : operand.context.in);
       return;
     }
     PrintOriginalExpression(operand);
@@ -2771,9 +2786,10 @@ class TreePrinter {
     Push(LoopHeader{statement, {}, true, owned != nullptr});
   }
   void Run(NullishValue value) {
-    PrintNullishStatementResult(value.root,value.observation,value.statement_start);
+    PrintNullishStatementResult(value.root, value.observation, value.statement_start, value.in);
   }
-  void PrintNullish(const NullishProjection& projection,ExpressionObservation observation,bool statement_start = false) {
+  void PrintNullish(const NullishProjection& projection,ExpressionObservation observation,bool statement_start = false,
+      InOperatorGrammar in = InOperatorGrammar::kAllowed) {
       std::visit([&](const auto& syntax) {
         using T = std::decay_t<decltype(syntax)>;
         if constexpr (std::is_same_v<T, OptionalMemberSyntax>) {
@@ -2790,12 +2806,13 @@ class TreePrinter {
           } else OptionalValueCallee(syntax.base, call.reference, statement_start);
         } else if constexpr(std::is_same_v<T,OptionalContinuationSyntax>) {
           std::visit([&](auto root) {
-            if constexpr(std::is_same_v<decltype(root),ExprId>)Push(ExpressionOperand{root,{}, {},observation,false,statement_start});
-            else Push(NullishValue{root,observation,statement_start});
+            if constexpr(std::is_same_v<decltype(root),ExprId>)
+              Push(ExpressionOperand{root, {ExpressionGrammar::kAssignmentValue, OperandSide::kLeft, in}, {}, observation, false, statement_start});
+            else Push(NullishValue{root, observation, statement_start, in});
           },syntax.continuation);
         } else {
           static_assert(std::is_same_v<T, NullishFallbackSyntax>);
-          Expression(LogicalExpr{TreeLogical::kNullish, syntax.value, syntax.fallback}, observation, statement_start);
+          Expression(LogicalExpr{TreeLogical::kNullish, syntax.value, syntax.fallback}, observation, statement_start, in);
         }
       }, projection);
   }
@@ -2866,12 +2883,16 @@ class TreePrinter {
     const bool grouped = readable ? ReadableGrouping(expression, {operand.context, operand.statement_start}, ExpressionHeadFacts(expression)).Parenthesized() :
         TreeOperandGrouping(expression, operand.context);
     if (grouped && !std::holds_alternative<FunctionExpr>(expression)) { Append("("); Push(std::string_view(")")); }
-    if (grouped) operand.statement_start = false;
+    if (grouped) {
+      operand.statement_start = false;
+      operand.context.in = InOperatorGrammar::kAllowed;
+    }
     std::visit([&](const auto& node) {
       if constexpr (std::is_same_v<std::decay_t<decltype(node)>, ClassExpr>) Expression(node, id, operand.inferred_name, operand);
       else if constexpr (std::is_same_v<std::decay_t<decltype(node)>, LogicalExpr> ||
           std::is_same_v<std::decay_t<decltype(node)>, ConditionalExpr> ||
-          std::is_same_v<std::decay_t<decltype(node)>, SequenceExpr>) Expression(node, operand.observation, operand.statement_start);
+          std::is_same_v<std::decay_t<decltype(node)>, SequenceExpr>)
+        Expression(node, operand.observation, operand.statement_start, operand.context.in);
       else if constexpr (std::is_same_v<std::decay_t<decltype(node)>, ObjectExpr> ||
           std::is_same_v<std::decay_t<decltype(node)>, EmptyObjectExpr>) {
         Expression(node, false);
@@ -2886,12 +2907,15 @@ class TreePrinter {
       else if constexpr (std::is_same_v<std::decay_t<decltype(node)>, PrivateFieldExpr>) {
         const auto* context = std::get_if<PostfixContext>(&operand.context.parent);
         Expression(node, context && *context == PostfixContext::kConstructor ?
-            PostfixContext::kConstructor : PostfixContext::kMemberBase, operand.statement_start);
+            PostfixContext::kConstructor : PostfixContext::kMemberBase, operand.statement_start, operand.context.in);
       }
       else if constexpr (std::is_same_v<std::decay_t<decltype(node)>, BinaryExpr> ||
           std::is_same_v<std::decay_t<decltype(node)>, AssignmentExpr> ||
-          std::is_same_v<std::decay_t<decltype(node)>, MemberMutationExpr> ||
-          std::is_same_v<std::decay_t<decltype(node)>, CallExpr>) Expression(node, operand.statement_start);
+          std::is_same_v<std::decay_t<decltype(node)>, MemberMutationExpr>)
+        Expression(node, operand.statement_start, operand.context.in);
+      else if constexpr (std::is_same_v<std::decay_t<decltype(node)>, CallExpr>) Expression(node, operand.statement_start);
+      else if constexpr (std::is_same_v<std::decay_t<decltype(node)>, GlobalNameExpr> ||
+          std::is_same_v<std::decay_t<decltype(node)>, YieldExpr>) Expression(node, operand.context.in);
       else if constexpr (std::is_same_v<std::decay_t<decltype(node)>, TreeLiteral>) ContextLiteral(node,operand);
       else Expression(node);
     }, Tree().expressions[id.value].expression);
@@ -3288,9 +3312,11 @@ class TreePrinter {
   }
   // `statement_start`: this chain is the first token of an ExpressionStatement.
   // An assignment target or sequence wrapper places the statement head earlier.
-  void PrintNullishStatementResult(StmtId id,ExpressionObservation observation,bool statement_start = false) {
+  void PrintNullishStatementResult(StmtId id,ExpressionObservation observation,bool statement_start = false,
+      InOperatorGrammar in = InOperatorGrammar::kAllowed) {
     if(const auto value=Nullish().statement_continuations[id.value]) {
       statement_start = false;
+      in = InOperatorGrammar::kAllowed;
       Append("(");Push(std::string_view(")"));
       Push(ExpressionOperand{*value,{ExpressionGrammar::kAssignmentValue},{},observation});
       Push(std::string_view(", "));
@@ -3299,6 +3325,7 @@ class TreePrinter {
     if (!Nullish().statement_tail_effects.empty()) {
       if (const auto tail = Nullish().statement_tail_effects[id.value]) {
         statement_start = false;
+        in = InOperatorGrammar::kAllowed;
         Append("(");
         Push(std::string_view(")"));
         Push(NullishEffects{*tail,false});
@@ -3306,7 +3333,7 @@ class TreePrinter {
         observation = ExpressionObservation::kDiscarded;
       }
     }
-    PrintNullish(*Nullish().statement_projections[id.value],observation,statement_start);
+    PrintNullish(*Nullish().statement_projections[id.value],observation,statement_start,in);
   }
   void PrintNullishStatementValue(StmtId id,bool statement_start = false) {
       const auto assignment=Nullish().statement_assignments[id.value];
@@ -3758,7 +3785,10 @@ class TreePrinter {
     BeginDeclarationExpression(std::get<ExpressionStmt>(Tree().statements[root.statement.value].statement).expression,
         binding.assignment);
     Name(binding.symbol); Append(" = ");
-    Push(ExpressionOperand{assignment.value, {ExpressionGrammar::kAssignmentValue}, Tree().symbols[Initializers().Storage(binding.symbol).value].name});
+    // A regular for declaration uses AssignmentExpression[~In]. Its eager
+    // operands keep that grammar until a delimiter or group resets it.
+    Push(ExpressionOperand{assignment.value, {ExpressionGrammar::kAssignmentValue, OperandSide::kLeft,
+        InOperatorGrammar::kDisallowed}, Tree().symbols[Initializers().Storage(binding.symbol).value].name});
   }
   void Run(LoopBody at) {
     Result().statements[at.block.value].begin = written_; Push(EndStatement{at.block});

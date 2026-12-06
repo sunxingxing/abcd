@@ -513,7 +513,10 @@ std::vector<Candidate> Candidates(const ValueProgram& graph,
         !consumer_shape->CanEmbedOperandEvaluation(role) ||
         consumer_shape->NeedsSnapshot(plan, owner, role)) evidence.reason = Reason::kSnapshotRole;
     else if (PredicateSnapshot(graph, consumer, graph.uses[candidate.consumer->value].operand)) evidence.reason = Reason::kPredicateInput;
-    else if (placement.kind != EvaluationKind::kRoot && placement.kind != EvaluationKind::kInline) evidence.reason = Reason::kConsumerPlacement;
+    // Logical-left placement still evaluates the same eager operand at the
+    // first test. The snapshot's exact use and order remain independently checked.
+    else if (placement.kind != EvaluationKind::kRoot && placement.kind != EvaluationKind::kInline &&
+        placement.kind != EvaluationKind::kLogicalLeft) evidence.reason = Reason::kConsumerPlacement;
     if (evidence.reason != Reason::kEligible) candidate.consumer.reset();
   }
   return first;
