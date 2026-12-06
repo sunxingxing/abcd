@@ -1185,6 +1185,15 @@ exported modules. Source-only export emits just the source, and
 record. When the option is absent, a record that requires these operations
 retains its existing source gap.
 
+The receiver-call binding must also reproduce Ark's rejection of a non-callable
+saved value. An iterator can yield a `next` property that is a number or is
+missing. Ark's ordinary receiver call reports `3 is not callable` or
+`undefined is not callable` in these cases. `Reflect.apply` reports
+`Reflect.apply target is not callable`. Code catching the error can read
+`message`. Use the original realm's ordinary receiver-call operation for this
+binding, including its error creation. The same requirement applies to other
+saved method and property calls emitted through this binding.
+
 ### Same native module read leading to two close entries
 
 A guarded module access has two original exception ports even when it is
