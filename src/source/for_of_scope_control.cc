@@ -5,6 +5,75 @@
 #include "../analysis/idf_scratch.h"
 #include "for_of_scope.h"
 namespace abcd::source {
+namespace {
+struct SinglePassSuccess {
+  ControlId decision, body, transfer;
+  EdgePlacement placement;
+  bool shared_exit = false;
+};
+
+void PlaceSinglePassSuccess(const analysis::ValueProgram& graph,
+    ExceptionControl& control, const SinglePassScopes& proof,
+    std::span<const std::optional<ControlId>> raw,
+    std::pmr::vector<ControlId>& retired, ControlQuota& quota) {
+  auto& skeleton = control.skeleton;
+  if (skeleton.loops.empty()) return;
+  std::pmr::vector<std::optional<SinglePassSuccess>> moved(retired.get_allocator().resource());
+  for (const auto& scope : proof.scopes) {
+    quota.Work();
+    if (!scope || !raw[scope->decision_commit.value] || !raw[scope->body.value]) continue;
+    const auto decision = *raw[scope->decision_commit.value];
+    const auto body = *raw[scope->body.value];
+    const auto& node = skeleton.nodes[decision.value];
+    if (!node.arms || node.decision) continue;
+    for (auto arm : {node.arms->taken, node.arms->fallthrough}) {
+      quota.Work();
+      if (!arm) continue;
+      const auto* transfer = std::get_if<LoopTransfer>(&skeleton.nodes[arm->value].synthetic);
+      if (!transfer || transfer->kind != LoopTransferKind::kBreak) continue;
+      const auto& outer = skeleton.loops[transfer->loop.value];
+      if (!outer.exit || outer.exit->value != body.value || skeleton.nodes[outer.wrapper.value].next != body)
+        continue;
+      const auto* arc = std::get_if<analysis::EdgeId>(&transfer->source);
+      if (!arc || arc->value >= control.arcs.size() || arc->value >= skeleton.edges.size()) continue;
+      const auto& edge = control.arcs[arc->value].edge;
+      const auto& placed = skeleton.edges[arc->value];
+      const auto placement = arm == node.arms->taken ? EdgePlacement::kTaken : EdgePlacement::kFallthrough;
+      if (!edge || placed.owner != decision || placed.placement != placement) continue;
+      const auto& original = graph.edges[edge->value];
+      if (graph.phases[original.source.value].input != scope->decision_commit ||
+          graph.phases[original.target.value].input != scope->body) continue;
+      if (moved.empty()) moved.resize(skeleton.loops.size());
+      auto& candidate = moved[transfer->loop.value];
+      if (candidate) candidate->shared_exit = true;
+      else candidate = SinglePassSuccess{decision, body, *arm, placement};
+    }
+  }
+  if (moved.empty()) return;
+  for (std::uint32_t n = 0; n < skeleton.nodes.size(); ++n) {
+    quota.Work();
+    const auto* transfer = std::get_if<LoopTransfer>(&skeleton.nodes[n].synthetic);
+    if (!transfer || transfer->kind != LoopTransferKind::kBreak) continue;
+    auto& candidate = moved[transfer->loop.value];
+    if (candidate && candidate->transfer != ControlId{n}) candidate->shared_exit = true;
+  }
+  for (std::size_t l = 0; l < moved.size(); ++l) {
+    quota.Work();
+    const auto& candidate = moved[l];
+    if (!candidate || candidate->shared_exit) continue;
+    const auto& success = *candidate;
+    // A terminal success can be the only physical exit of the enclosing
+    // loop. Its code still runs inside the single-pass iterator activation,
+    // so transfer the sole lexical owner to the proved success edge. The
+    // original arc (and its copies) remain attached to the decision.
+    skeleton.nodes[skeleton.loops[l].wrapper.value].next.reset();
+    auto& arms = *skeleton.nodes[success.decision.value].arms;
+    (success.placement == EdgePlacement::kTaken ? arms.taken : arms.fallthrough) = success.body;
+    retired.push_back(success.transfer);
+  }
+}
+}  // namespace
+
 void PlaceSinglePassScopes(const analysis::ValueProgram& g, ExceptionControl& c,
                            const SinglePassScopes& proof, ControlQuota& q) {
   using namespace analysis;
@@ -160,6 +229,7 @@ void PlaceSinglePassScopes(const analysis::ValueProgram& g, ExceptionControl& c,
         }
       }
   }
+  PlaceSinglePassSuccess(g, c, proof, raw, retired_breaks, q);
   const auto replace = [&](std::optional<ControlId>& id) {
     if (id && id->value < replacements.size() && replacements[id->value])
       id = replacements[id->value];

@@ -139,6 +139,37 @@ export function earlyReturn(take, alternate, items, visit) {
   if (take) { for (const x of items) { if (alternate) return visit(x); visit(x); break; } }
   return visit("tail");
 }
+export function indexedCatch(items, visit, skip) {
+  try {
+    for (let i = 0; i < items.length; ++i) {
+      if (skip(i)) continue;
+      for (const x of items[i]) {
+        if (skip(x)) return visit(x);
+        return visit("other");
+      }
+    }
+    return visit("tail");
+  } catch (error) {
+    return visit(error);
+  }
+}
+export function indexedThrow(items, visit, skip) {
+  for (let i = 0; i < items.length; ++i) {
+    if (skip(i)) continue;
+    for (const x of items[i]) {
+      if (skip(x)) return visit(x);
+      throw x;
+    }
+  }
+  return visit("tail");
+}
+export function indexedBreak(items, visit, skip) {
+  for (let i = 0; i < items.length; ++i) {
+    if (skip(i)) break;
+    for (const x of items[i]) return visit(x);
+  }
+  return visit("tail");
+}
 export function captured(take, alternate, items, visit) {
   let hits = 0;
   const getHits = () => hits;
@@ -159,7 +190,7 @@ export function guarded(take, alternate, items, visit) {
 }`;
 const load = text => import('data:text/javascript,' + encodeURIComponent(text));
 
-async function observe(fn, take, alternate, empty, failure, suspends) {
+async function observe(fn, take, alternate, empty, failure, name) {
   const events = [];
   const faults = Array.isArray(failure) ? failure : [failure];
   const markers = new Map(faults.filter(Boolean).map(fault => [fault, Symbol(fault)]));
@@ -198,12 +229,21 @@ async function observe(fn, take, alternate, empty, failure, suspends) {
     value instanceof TypeError ? 'TypeError' : value;
   const visit = value => {
     record(describe(value));
-    if (suspends && value === 'item') return Promise.resolve().then(() => record('resume'));
+    if (name === 'suspended' && value === 'item') return Promise.resolve().then(() => record('resume'));
     return events.length;
   };
   try {
+    if (name.startsWith('indexed')) {
+      const rows = [iterable('', empty), iterable('second ', alternate)];
+      const skip = value => {
+        record(`skip ${value}`);
+        return (value === 0 && take) || (value === 'item' && alternate);
+      };
+      return {result: fn(rows, visit, skip), events};
+    }
     return {result: await fn(take, alternate, items, visit), events};
   } catch (error) {
+    if (name === 'indexedThrow' && error === 'item') return {threw: error, events};
     if (!thrown.has(error))
       assert.ok(error instanceof TypeError && faults.some(fault => fault?.endsWith('primitive close')));
     return {threw: describe(error), events};
@@ -232,12 +272,15 @@ try {
           'outer get return', 'inner get return', 'outer return', 'inner return',
           'outer primitive close', 'inner primitive close',
           ['inner return', 'outer return'], ['item', 'inner return', 'outer return']]
-        : [undefined, 'acquire', 'next', 'item', 'get return', 'return',
+        : name.startsWith('indexed')
+          ? [undefined, 'skip 0', 'skip item', 'acquire', 'next', 'item', 'get return', 'return',
+            'primitive close', 'other', 'second next', 'second return', 'tail']
+          : [undefined, 'acquire', 'next', 'item', 'get return', 'return',
           'primitive close', 'inside', 'bypass', 'resume', 'tail'];
       for (const take of [false, true]) for (const alternate of [false, true]) {
         for (const empty of [false, true]) {
           for (const failure of failures) {
-            const args = [take, alternate, empty, failure, name === 'suspended'];
+            const args = [take, alternate, empty, failure, name];
             assert.deepEqual(await observe(actual[name], ...args), await observe(original[name], ...args),
               JSON.stringify({name, take, alternate, empty, failure}));
             ++count;
