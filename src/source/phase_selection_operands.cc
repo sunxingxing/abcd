@@ -3642,7 +3642,12 @@ static std::size_t SelectionOperandBytes(const PhaseSelectionOperand& row) {
 }
 static bool RetainedImmediate(const ValueProgram& graph, const EvaluationPlan& plan, OpId id) {
   const auto& placement = plan.operations[id.value];
-  return placement.kind == EvaluationKind::kRoot && placement.temporary == TemporaryReason::kMultipleUses &&
+  // A copy feeding a conditional's incoming edge can be retained across
+  // regions even with a sole canonical use. The same immediate and original
+  // argument-ownership proofs apply to both forms.
+  return placement.kind == EvaluationKind::kRoot &&
+      (placement.temporary == TemporaryReason::kMultipleUses ||
+       placement.temporary == TemporaryReason::kCrossRegionValue) &&
       ImmediateCopyOperand(graph, id).has_value();
 }
 std::vector<OpId> ProposeRepeatedArgumentImmediates(const ValueProgram& graph, const EvaluationPlan& plan,

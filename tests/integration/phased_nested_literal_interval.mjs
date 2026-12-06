@@ -68,6 +68,87 @@ async function observe(run, primary, fault) {
 
 const load = async text => (await import(`data:text/javascript,${encodeURIComponent(text)}`)).run;
 
+async function checkCrossRegionFieldImmediate() {
+  const fields = `{items: spec.items instanceof Array ?
+    {top: Number(spec.items[0]), right: Number(spec.items[1]),
+     bottom: Number(spec.items[2]), left: Number(spec.items[3])} :
+    Number(spec.items || 16), skew: base.getX(), rotate: base.getY(), animate: true}`;
+  const observe = (run, kind, fail) => {
+    const events = [];
+    const fault = new Error('fixture');
+    const mark = (name, result) => {
+      events.push(name);
+      if (events.length === fail) throw fault;
+      return result;
+    };
+    const raw = number => ({valueOf() { return mark(`coerce ${number}`, number); }});
+    const items = kind === 'list' ? [raw(5), raw(6), raw(7), raw(8)] : kind === 'scalar' ? raw(23) : 0;
+    const arg = {};
+    let result;
+    const receiver = {
+      make() { assert.equal(this, receiver); return mark('base', receiver); },
+      get update() {
+        return mark('lookup', function(first, options) {
+          assert.equal(this, receiver);
+          assert.equal(first, arg);
+          mark('invoke');
+          result = options;
+        });
+      },
+      getX() { assert.equal(this, receiver); return mark('skew', 2); },
+      getY() { assert.equal(this, receiver); return mark('rotate', 3); },
+    };
+    let replaced = false;
+    const spec = {get items() {
+      if (!replaced) {
+        replaced = true;
+        Object.defineProperty(receiver, 'update', {value() { assert.fail('repeated callee lookup'); }});
+      }
+      return mark('items', items);
+    }};
+    run(receiver, arg, spec, () => mark('done'), error => {
+      assert.equal(error, fault);
+      events.push('catch');
+    });
+    return {events, result};
+  };
+  let scenarios = 0;
+  for (const [name, base] of [['parameter-base', 'receiver'], ['call-base', 'receiver.make()']]) {
+    const source = `export function run(receiver, first, spec, done, error) {
+      try {
+        const base = ${base};
+        base.update(first, ${fields});
+        done();
+      } catch (e) { error(e); }
+    }`;
+    const original = await load(source);
+    const fixture = join(directory, `${name}.js`);
+    writeFileSync(fixture, source);
+    for (const level of [0, 2]) {
+      const out = join(directory, `${name}-O${level}`);
+      const abc = `${out}.abc`;
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
+        `--opt-level=${level}`, `--output=${abc}`, fixture]);
+      execFileSync(engine, [abc, out, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${out} ${JSON.stringify(record?.source_failure)}`);
+      const actual = await load(readFileSync(join(out, record.source), 'utf8'));
+      for (const kind of ['fallback', 'scalar', 'list']) {
+        const {events, result} = observe(original, kind, 0);
+        assert.equal(result.items instanceof Object ? result.items.top : result.items,
+          kind === 'fallback' ? 16 : kind === 'scalar' ? 23 : 5);
+        for (let fail = 0; fail <= events.length; ++fail) {
+          assert.deepEqual(observe(actual, kind, fail), observe(original, kind, fail),
+            `${name}/O${level}/${kind}/${fail}`);
+          ++scenarios;
+        }
+      }
+    }
+  }
+  console.log(`${scenarios} cross-region field scenarios`);
+}
+
 try {
   for (const [name, body] of Object.entries(fixtures)) {
     const text = `export async function run(cfg) { ${body} }`;
@@ -90,6 +171,7 @@ try {
       }
     }
   }
+  await checkCrossRegionFieldImmediate();
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }
