@@ -112,4 +112,69 @@ std::variant<FlowMotion,TreeStructureError> AnalyzeFlowBoundaryMotion(
     const RecoveryFlow& flow,std::span<const FlowPoint> boundaries,analysis::SemanticBudget allowance) {
   return SolveMotion(flow,{},allowance,boundaries,Observations::kBoundaries);
 }
+
+bool ProveSnapshotOperandOrder(const RecoveryFlow& flow,
+    std::span<const FlowSnapshotOperand> operands, std::span<std::uint8_t> visits,
+    TreeCheckBudget& budget) {
+  if (operands.empty() || flow.normal_exits.empty()) return false;
+  RequireTree(visits.size() == flow.events.size() &&
+      operands.front().initializer.value < flow.statements.size(), TreeStructureError::kOwnership);
+  auto point = flow.statements[operands.front().initializer.value];
+  const auto exceptions = operands.front().exceptions;
+  const auto advance = [&](bool in_initializer = false) {
+    budget.Step();
+    if (visits[point.value]) return false;
+    visits[point.value] = 1;
+    std::optional<FlowPoint> next;
+    for (auto edge = flow.events[point.value].outgoing; edge; edge = flow.edges[*edge].outgoing) {
+      budget.Step();
+      const auto& transition = flow.edges[*edge];
+      if (in_initializer && transition.completion == FlowCompletion::kThrow &&
+          transition.to == exceptions.thrown) continue;
+      if (transition.completion != FlowCompletion::kNormal || next) return false;
+      next = transition.to;
+    }
+    if (!next) return false;
+    const auto incoming = flow.events[next->value].incoming;
+    // A bypass, another activation or a completion merge could reach the
+    // destination without running exactly this sequence.
+    if (!incoming || flow.edges[*incoming].incoming || flow.edges[*incoming].from != point) return false;
+    point = *next;
+    return true;
+  };
+  const auto walk = [&](FlowPoint target, std::optional<StmtId> initializer = {}) {
+    while (point != target) {
+      const auto& event = flow.events[point.value];
+      if (event.ResetsScopeUnit() || event.ResetsLoopUnit() || event.kind == FlowEventKind::kSuspend)
+        return false;
+      const auto ordering = event.effects ? event.effects->Ordering() : event.effect;
+      if ((event.read || event.definition || ordering == ExpressionEvaluation::kRequired) &&
+          (!initializer || event.owner != *initializer)) return false;
+      if (!advance(initializer.has_value())) return false;
+    }
+    return true;
+  };
+  for (const auto& operand : operands) {
+    budget.Step();
+    RequireTree(operand.initializer.value < flow.statements.size() &&
+        operand.value.value < flow.expressions.size() && operand.value.value < flow.normal_exits.size() &&
+        operand.commit.value < flow.events.size() && operand.read.value < flow.events.size(),
+        TreeStructureError::kOwnership);
+    const auto exit = flow.normal_exits[operand.value.value];
+    if (!exit || operand.exceptions != exceptions ||
+        !walk(flow.statements[operand.initializer.value]) ||
+        !walk(flow.expressions[operand.value.value]) || !walk(*exit, operand.initializer) ||
+        !walk(operand.commit) || !advance()) return false;
+  }
+  // Once the RHSs move, their execution order is the order of the original
+  // reads. No intervening observation is allowed between these reads.
+  for (const auto& operand : operands) {
+    budget.Step();
+    if (!walk(operand.read)) return false;
+    const auto& read = flow.events[point.value];
+    if (!read.read || read.read_completion != FlowReadCompletion::kInitialized ||
+        read.effect != ExpressionEvaluation::kInert || !advance()) return false;
+  }
+  return true;
+}
 }

@@ -476,6 +476,59 @@ void UniversalObservations() {
     Check(!std::get<FlowMotion>(AnalyzeFlowMotion(flow)).next[0]);
   }
 }
+void OrderedSnapshotOperands() {
+  for (unsigned count : {2U, 3U, 200U, 201U, 400U}) {
+    for (bool reversed_ids : {false, true}) {
+      const auto size = 5 * count + 2;
+      const auto point = [&](unsigned index) { return FlowPoint{reversed_ids ? size - 1 - index : index}; };
+      RecoveryFlow flow{};
+      flow.events.resize(size);
+      std::vector<FlowSnapshotOperand> operands;
+      const auto thrown = point(size - 1);
+      for (unsigned i = 0; i < count; ++i) {
+        const auto entry = point(i * 4);
+        const auto value = point(i * 4 + 1);
+        const auto commit = point(i * 4 + 2);
+        const auto read = point(4 * count + i);
+        flow.statements.push_back(entry);
+        flow.expressions.push_back(value);
+        flow.normal_exits.push_back(commit);
+        flow.events[value.value].owner = StmtId{i};
+        flow.events[value.value].effect = ExpressionEvaluation::kRequired;
+        flow.events[commit.value].definition = FlowDefinitionId{i};
+        flow.events[read.value].read = SymbolId{i};
+        flow.events[read.value].read_completion = FlowReadCompletion::kInitialized;
+        operands.push_back({StmtId{i}, ExprId{i}, commit, read, {thrown, {}}});
+        Link(flow, value.value, thrown.value);
+        flow.edges.back().completion = FlowCompletion::kThrow;
+      }
+      for (unsigned i = 0; i + 2 < size; ++i)
+        Link(flow, point(i).value, point(i + 1).value);
+      const auto proves = [&] {
+        std::vector<std::uint8_t> visits(size);
+        TreeCheckBudget budget({});
+        const auto result = ProveSnapshotOperandOrder(flow, operands, visits, budget);
+        Check(budget.Work() < 25 * size);
+        return result;
+      };
+      Check(proves());
+      std::swap(operands[0].read, operands[1].read);
+      Check(!proves());
+      std::swap(operands[0].read, operands[1].read);
+      flow.events[point(3).value].effect = ExpressionEvaluation::kRequired;
+      Check(!proves());
+      flow.events[point(3).value].effect = ExpressionEvaluation::kInert;
+      flow.events[operands[0].read.value].read_completion = FlowReadCompletion::kUnproved;
+      Check(!proves());
+      flow.events[operands[0].read.value].read_completion = FlowReadCompletion::kInitialized;
+      operands[0].exceptions.thrown = point(size - 2);
+      Check(!proves());
+      operands[0].exceptions.thrown = thrown;
+      Link(flow, point(0).value, operands.back().read.value);
+      Check(!proves());
+    }
+  }
+}
 void InitializationOracle() {
   std::size_t cases=0;
   for(unsigned actions=0;actions<64;++actions)for(unsigned mask=0;mask<512;++mask) {
@@ -4098,6 +4151,7 @@ static void BindingWordRows() {
 }
 
 int main(int argc,char** argv){
+  OrderedSnapshotOperands();
   BoundedFlowIds();
   BindingWordRows();
   DefinitionQueries();

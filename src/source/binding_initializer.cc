@@ -939,6 +939,60 @@ class Initializers {
     RequireTree(cells_.captures.size()<=std::numeric_limits<std::size_t>::max()-tree_.expressions.size(),TreeStructureError::kResourceLimit);
     return tree_.expressions.size()+cells_.captures.size();
   }
+  struct FieldOperandMove {
+    SnapshotMove move;
+    FlowSnapshotOperand operand;
+    StmtId source_owner, field;
+  };
+  std::size_t CollectFieldOperandMoves(const RecoveryFlow& flow,
+      std::vector<FieldOperandMove>& candidates, std::span<SnapshotMove> moves,
+      std::span<StmtId> source_owners, std::vector<SourceRetentionDemand>& dependencies) {
+    if (candidates.empty()) return 0;
+    std::vector<std::size_t> order;
+    budget_.Array(order, tree_.statements.size());
+    for (std::size_t i = 0; i < flow.statement_order.size(); ++i) {
+      budget_.Step();
+      order[flow.statement_order[i].value] = i;
+    }
+    std::ranges::sort(candidates, [&](const auto& a, const auto& b) {
+      budget_.Step();
+      return std::pair{a.field, order[a.operand.initializer.value]} <
+          std::pair{b.field, order[b.operand.initializer.value]};
+    });
+    std::vector<FlowSnapshotOperand> sequence;
+    std::vector<std::uint8_t> visits;
+    budget_.Array(sequence, candidates.size());
+    budget_.Array(visits, flow.events.size());
+    RequireTree(candidates.size() <= std::numeric_limits<std::size_t>::max() / 2,
+                TreeStructureError::kResourceLimit);
+    budget_.Array(dependencies, candidates.size() * 2);
+    std::size_t count = 0, dependency_count = 0;
+    for (std::size_t begin = 0; begin < candidates.size();) {
+      auto end = begin;
+      do {
+        budget_.Step();
+        sequence[end - begin] = candidates[end].operand;
+        ++end;
+      } while (end < candidates.size() && candidates[end].field == candidates[begin].field);
+      if (ProveSnapshotOperandOrder(flow, std::span(sequence).first(end - begin), visits, budget_)) {
+        for (auto i = begin; i < end; ++i) {
+          budget_.Step();
+          const auto& candidate = candidates[i];
+          if (i != begin) {
+            const auto before = candidates[i - 1].move.binding;
+            const auto after = candidate.move.binding;
+            dependencies[dependency_count++] = {before, after};
+            dependencies[dependency_count++] = {after, before};
+          }
+          moves[count] = candidate.move;
+          source_owners[count++] = candidate.source_owner;
+        }
+      }
+      begin = end;
+    }
+    dependencies.resize(dependency_count);
+    return count;
+  }
   void ForwardSnapshots() {
     const auto eligible=[&](std::size_t i) {
       const auto& use=uses_[i];
@@ -994,6 +1048,8 @@ class Initializers {
       return *motion;
     };
     std::vector<SnapshotMove> proposed;
+    std::vector<FieldOperandMove> field_operands;
+    std::size_t field_count = 0;
     std::vector<StmtId> source_owners;budget_.Array(source_owners,uses_.size());
     budget_.Array(proposed,uses_.size());std::size_t count=0;
     for (std::size_t i = 0; i < uses_.size(); ++i) {
@@ -1027,28 +1083,46 @@ class Initializers {
       // A lexical initializer has no separately observed assignment result.
       if(definition.write && definition.kind==FlowDefinitionKind::kAssignment &&
           flow.value_uses[definition.write->value]!=FlowValueUse::kDiscarded)continue;
+      if (!stores[i]->exceptions || stores[i]->exceptions != reads[i]->exceptions) continue;
+      const auto old_owner = ReferenceOwner(*stores[i]), new_owner = ReferenceOwner(*reads[i]);
+      if (!old_owner || !new_owner) continue;
+      const SnapshotMove move{SymbolId{static_cast<std::uint32_t>(i)}, *uses_[i].declaration,
+          read, *definition.value, definition.write, statement, flow.bindings[i].declaration};
       const auto& paired=pairing();
       if(paired.next[stores[i]->point.value]!=reads[i]->point ||
           paired.previous[reads[i]->point.value]!=stores[i]->point) {
-        const auto owner = reads[i]->owner;
-        const auto* field = owner ? std::get_if<ExpressionStmt>(&tree_.statements[owner->value].statement) : nullptr;
+        const auto field_owner = reads[i]->owner;
+        const auto* field = field_owner ?
+            std::get_if<ExpressionStmt>(&tree_.statements[field_owner->value].statement) : nullptr;
         const auto* receiver = std::get_if<ThisExpr>(&tree_.expressions[definition.value->value].expression);
         // A native field has no storage in the surrounding initializer
         // block. Its fixed method receiver may be read at the field even
         // when its private copy was interleaved with another operand's save.
-        if (!field || !std::holds_alternative<FieldDefinitionExpr>(tree_.expressions[field->expression.value].expression) ||
-            !receiver || receiver->owner != tree_.owner || tree_.callable != CallableKind::kMethod ||
-            AnalyzeExpressions().evaluations[definition.value->value] != ExpressionEvaluation::kInert) continue;
+        if (!field || !std::holds_alternative<FieldDefinitionExpr>(tree_.expressions[field->expression.value].expression))
+          continue;
+        if (!receiver || receiver->owner != tree_.owner || tree_.callable != CallableKind::kMethod ||
+            AnalyzeExpressions().evaluations[definition.value->value] != ExpressionEvaluation::kInert) {
+          // Native fields cannot see the locals of a preceding static block.
+          // A sequence of private initializers can instead supply the field
+          // operands together if their entire evaluation order is conserved.
+          if (count == 0 && definition.kind == FlowDefinitionKind::kInitializer &&
+              definition.declaration == owner && definition.effect == FlowWriteEffect::kInert &&
+              !uses_[i].named_creation && statement != *field_owner) {
+            if (field_operands.empty()) budget_.Array(field_operands, uses_.size());
+            field_operands[field_count++] = {move,
+                {statement, *definition.value, definition.point, reads[i]->point, *stores[i]->exceptions},
+                *old_owner, *field_owner};
+          }
+          continue;
+        }
       }
-      // Bidirectional observation pairing proves execution count. The shared
-      // handler/cleanup identity separately preserves throws and abrupt resume.
-      if(!stores[i]->exceptions || stores[i]->exceptions!=reads[i]->exceptions)continue;
-      const auto old_owner=ReferenceOwner(*stores[i]),new_owner=ReferenceOwner(*reads[i]);
-      if(!old_owner || !new_owner)continue;
-      const auto rhs=*definition.value;
       source_owners[count]=*old_owner;
-      proposed[count++]={SymbolId{static_cast<std::uint32_t>(i)},*uses_[i].declaration,read,rhs,definition.write,statement,
-          flow.bindings[i].declaration};
+      proposed[count++]=move;
+    }
+    std::vector<SourceRetentionDemand> field_dependencies;
+    if (count == 0 && field_count) {
+      field_operands.resize(field_count);
+      count = CollectFieldOperandMoves(flow, field_operands, proposed, source_owners, field_dependencies);
     }
     if(!count)return;
     // Environment signatures are consumed only by actual motion proposals.
@@ -1106,8 +1180,13 @@ class Initializers {
     };
     const auto select = [&](const RecoveryProjection& trial) {
       const auto& projected=trial.flow;
-      std::vector<SourceRetentionDemand> demands;budget_.Array(demands,count);
-      std::size_t demand_count=0;
+      RequireTree(count <= std::numeric_limits<std::size_t>::max() - field_dependencies.size(),
+                  TreeStructureError::kResourceLimit);
+      std::vector<SourceRetentionDemand> demands;
+      budget_.Array(demands, count + field_dependencies.size());
+      std::copy(field_dependencies.begin(), field_dependencies.end(), demands.begin());
+      budget_.Step(field_dependencies.size());
+      std::size_t demand_count = field_dependencies.size();
       const auto retain=[&](SymbolId binding){demands[demand_count++]={binding,{}};};
       for(std::size_t i=0;i<count;++i) {
         budget_.Step();const auto& action=proposed[i];const auto root=projected.expression_transports[action.value.value];

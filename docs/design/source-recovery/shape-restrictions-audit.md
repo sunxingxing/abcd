@@ -12404,6 +12404,36 @@ commit. This rule cannot carry a Phi assigned by earlier statements across a
 class-element boundary. Fixtures distinguish that remaining representation gap
 from reference formation within the field.
 
+### Ordered snapshots in field initializers
+
+The first failure in the EvaConsts record and in Sendable field fixtures was a
+native field read of private storage owned by a separate static block. Individual
+snapshot motion kept the preceding constructor and argument evaluations in
+storage because another operand's saved definition lay between each write and
+its read. Group motion preserves the originals' evaluation order using the
+existing source execution graph. Each RHS occupies its own checked evaluation
+interval. The normal edges reach the private commits and eventual initialized
+reads in the same order, with no intervening observation, bypass or scope reset.
+Any throwing RHS retains its exception destination and cleanup context.
+
+The existing snapshot projection still owns binding removal, occurrence marks
+and lexical lookup verification. Each group shares the retention decision
+through the existing dependency analysis. A blocked name, changed read order,
+different handler, or required event between the RHSs keeps the original
+storage. Sorting groups costs O(K log K), and shared visits bound adjacency
+proof work by one traversal of the analyzed interval points and their edges.
+The accepted edit uses the existing snapshot trial and publication. The
+implementation retains the boundary for paths requiring a conditional
+expression or carrying a value into a later class element.
+
+The O0 and O2 fixtures vary property getters and operand count, and observe
+constructor and getter order, return values and thrown-object identity. The
+flow test varies point numbering and sizes through 400 operands and checks
+intervening effects, read reorder, activation bypass, exception destination
+and missing initialization. The comma-expression fixture remains at its
+original printing boundary. The ordinary-class controls preserve their
+previously verified publication.
+
 ## Common values after optional effects
 
 Nullish statement meanings distinguish the guarded operation from a value read
