@@ -17,6 +17,26 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · 嵌套选择后的并行边复制（2026-12-06）
+
+- `3825896/index_taro_comp.mjs` 越过方法 `3867076` 的 PC 814。原成员
+  在 PC 645 取得。实参条件的一条臂包含三个已识别的子选择，其出口
+  同时保存属性值和判断结果。普通边复制原先只检查从入口开始的线性臂，
+  因而没有发布这段实参区间。
+  [原复制与子选择](../../../artifacts/decompile/main-d16-taro-3867076-copy-arm-trace/trace.log)
+- 保留子选择现有的入口、汇合及前缀归属，从最后一个完整子选择的汇合点
+  核对后续实际读取、原事件顺序及唯一出口。使用同一份原边复制计划，
+  求值和源码流的独立复验继续核对整个区间。没有新增构图、求解或重试。
+  [通用性审计](shape-restrictions-audit.md#嵌套选择后的并行边复制2026-12-06)
+- O0/O2 直接实参、包装调用和原生可选链对照通过 492 组行为检查。
+  11 项定向检查通过 10 项，`nested_literal_call_reference_source_test`
+  在精确 `192dbfcfc` 基线同样触发 `staged-copy-different-catch-state-O0`。
+  四条近邻的 20 份制品在 8 worker 下逐字节一致。记录继续拒绝于
+  方法 `3853484` 的 PC 1536，原成员查找位于 PC 1399。
+  [正式对照](../../../artifacts/decompile/main-d16-taro-copy-suffix-final/verification.json) ·
+  [定向检查](../../../artifacts/decompile/main-d16-copy-suffix-tests-final/status.json) ·
+  [下一调用跟踪](../../../artifacts/decompile/main-d16-taro-after-copy-suffix-call/trace.log)
+
 ## 仓内动态 ABC `d16ea822` · 子对象构造的独立复验（2026-12-06）
 
 - `3825896/index_taro_comp.mjs` 越过方法 `3836644` 的 PC 641。规划已
@@ -31,8 +51,8 @@
 - 两个 O2 复现和 O0/O2 原生可选链护栏共通过 708 组行为对照。10 项定向
   检查通过 9 项，`nested_literal_call_reference_source_test` 在精确
   `1ba892b95` 基线同样触发 `staged-copy-different-catch-state-O0`。
-  四条近邻记录的 20 份制品在 8 worker 对照中逐字节一致。记录随后拒绝于
-  方法 `3867076` 的 PC 814，原成员查找在 PC 645。
+  四条近邻记录的 20 份制品在 8 worker 对照中逐字节一致。随后暴露的
+  `3867076` PC 814 已在嵌套选择后的并行边复制中处理。
   [正式对照](../../../artifacts/decompile/main-d16-taro-child-construction-final/verification.json) ·
   [定向检查](../../../artifacts/decompile/main-d16-child-construction-tests-final/status.json) ·
   [下一调用跟踪](../../../artifacts/decompile/main-d16-taro-after-child-construction-call/trace.log)

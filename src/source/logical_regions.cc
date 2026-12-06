@@ -1052,10 +1052,11 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     append(id);
     return true;
   };
-  const auto linear_arm = [&](const Path& arm, std::span<const SelectionCondition> shared, const auto& visit) {
-    if (arm.child || !arm.block || !arm.incoming) return false;
-    const auto start_block = graph.edges[arm.entry.value].target;
-    if (!OwnsSelectionArmEntries(graph, arm.entry, incoming[start_block.value], shared, budget)) return false;
+  const auto linear_arm = [&](const Path& arm, std::span<const SelectionCondition> shared, const auto& visit,
+                              std::optional<WorkBlockId> suffix = {}) {
+    if ((!suffix && arm.child) || !arm.block || !arm.incoming) return false;
+    const auto start_block = suffix.value_or(graph.edges[arm.entry.value].target);
+    if (!suffix && !OwnsSelectionArmEntries(graph, arm.entry, incoming[start_block.value], shared, budget)) return false;
     auto block = start_block;
     for (std::size_t steps = 0; steps < graph.blocks.size(); ++steps) {
       budget.Step(); const auto& range = graph.blocks[block.value];
@@ -1092,7 +1093,23 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
   std::pmr::vector<OpId> copy_sources(std::pmr::new_delete_resource());
   const auto copy_arm = [&](const Path& arm, ValueId merged, std::span<const SelectionCondition> shared,
                             std::pmr::vector<OpId>& roots) {
-    if (arm.child || !arm.incoming) return false;
+    if (!arm.incoming || (arm.child && !arm.suffix)) return false;
+    std::optional<WorkBlockId> suffix;
+    std::optional<OpId> child_consumer;
+    if (arm.child) {
+      // path() binds the nested selections to this arm and proves complete
+      // Phi coverage. Its last result is used by the suffix before any of
+      // the outgoing parallel writes. Check the whole suffix from that join.
+      const auto& child = result[*arm.child];
+      const auto entry = graph.edges[arm.entry.value].target;
+      if (!OwnsSelectionArmEntries(graph, arm.entry, incoming[entry.value], shared, budget)) return false;
+      const auto& observation = value_uses[child.merged.value];
+      if (!child.complete_phi || !observation.use || observation.multiple) return false;
+      const auto* use = std::get_if<OpId>(&graph.uses[observation.use->value].owner);
+      if (!use) return false;
+      suffix = child.join;
+      child_consumer = *use;
+    }
     const auto& bundles = evaluation.phis->bundles;
     const auto bundle = std::lower_bound(bundles.begin(), bundles.end(), IncomingKey{*arm.incoming},
         [&](const auto& item, const auto& key) { budget.Step(); return IncomingLess(item.incoming, key); });
@@ -1116,7 +1133,9 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     std::sort(copy_sources.begin(), copy_sources.end(), less);
     const auto copied = [&](OpId id) { return std::binary_search(copy_sources.begin(), copy_sources.end(), id, less); };
     const auto start = roots.size();
+    bool observes_child = !child_consumer;
     if (!linear_arm(arm, shared, [&](OpId id) {
+          observes_child |= id == child_consumer;
           if (!copied(id)) return true;
           const auto& placement = evaluation.operations[id.value];
           if (placement.kind == EvaluationKind::kPredicateSnapshot && placement.consumer) {
@@ -1131,9 +1150,11 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
               !(placement.kind == EvaluationKind::kPhiInput && IsSelectionConstant(graph, id))) return false;
           roots.push_back(id);
           return true;
-        })) return false;
+        }, suffix) || !observes_child) return false;
     const auto all = std::span(roots).subspan(start);
-    if (!expression_coverage().CoversLinearSequence(arm.entry, *arm.incoming, phis, shared, all)) return false;
+    auto& coverage = expression_coverage();
+    if (!(suffix ? coverage.CoversLinearSequenceFrom(*suffix, *arm.incoming, phis, all) :
+                   coverage.CoversLinearSequence(arm.entry, *arm.incoming, phis, shared, all))) return false;
     auto keep = roots.begin() + static_cast<std::ptrdiff_t>(start);
     for (const auto root : all) {
       budget.Step();

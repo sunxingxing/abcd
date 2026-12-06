@@ -404,9 +404,15 @@ bool SelectionArmCoverage::CoversLinearSequence(EdgeId entry, EdgeId exit,
       graph_.edges[exit.value].kind == FlowEdgeKind::kException || phis.size() != graph_.blocks.size()) return false;
   if (entry == exit) return roots.empty();
   const auto start = graph_.edges[entry.value].target;
+  return OwnsSelectionArmEntries(graph_, entry, incoming_[start.value], shared, budget_) &&
+      CoversLinearSequenceFrom(start, exit, phis, roots);
+}
+bool SelectionArmCoverage::CoversLinearSequenceFrom(WorkBlockId start, EdgeId exit,
+    std::span<const std::optional<ValueId>> phis, std::span<const OpId> roots) const {
+  budget_.Step();
+  if (exit.value >= graph_.edges.size() || graph_.edges[exit.value].kind == FlowEdgeKind::kException ||
+      phis.size() != graph_.blocks.size() || !CoversRegion(start, roots)) return false;
   const auto end = graph_.edges[exit.value].source;
-  if (!OwnsSelectionArmEntries(graph_, entry, incoming_[start.value], shared, budget_) ||
-      !CoversRegion(start, roots)) return false;
   std::size_t next = 0;
   // Set coverage catches an unowned event, an overlapping root, or an
   // expression operand outside the arm. The original corridor separately
