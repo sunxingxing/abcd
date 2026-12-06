@@ -13,6 +13,7 @@
 
 #include "module_aliases.h"
 #include "abcd/analysis/exception_flow.h"
+#include "abcd/analysis/exception_modules.h"
 #include "abcd/analysis/hole_guard.h"
 #include "generator_completion.h"
 
@@ -654,6 +655,25 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     }
     auto guarded = std::get<analysis::GuardedReads>(std::move(guarded_result));
     admit(guarded.RetainedBytes()); step(guarded.work);
+    const auto& graph = phases.Graph();
+    for (const auto& slot : phases.GuardedSendableSlots()) {
+      step(1);
+      // Raw input facts enable value propagation only. Publication still
+      // needs the exact pair in the verified working graph, including
+      // identity, Guard Commit dominance, and the absence of a local handler.
+      const auto operation = [&](analysis::InstructionId site) {
+        return site.value < graph.input.sites.size() ? graph.input.sites[site.value] : std::nullopt;
+      };
+      const auto read = operation(slot.load);
+      const auto guard = operation(slot.guard);
+      if (!read || !guard) throw PhasedFileFailure{analysis::GuardedReadError::kCorrespondence};
+      const auto found = std::ranges::lower_bound(guarded.reads, *read, [&](auto a, auto b) {
+        step(1);
+        return a < b;
+      }, &analysis::GuardedRead::read);
+      if (found == guarded.reads.end() || found->read != *read || found->guard != *guard || found->handler)
+        throw PhasedFileFailure{analysis::GuardedReadError::kCorrespondence};
+    }
     std::vector<std::optional<GuardedStore>> checked_stores;
     // Every guarded write needs a proved read/guard pair from this graph.
     const bool covered_capture_store = !guarded.reads.empty() && !body.tries.empty() &&

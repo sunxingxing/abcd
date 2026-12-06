@@ -12,7 +12,7 @@
 #include "module_aliases.h"
 #include "module_slot_set.h"
 
-namespace abcd::analysis { class ExceptionBindingView; class FramedValueProgram; }
+namespace abcd::analysis { class ExceptionBindingView; class FramedValueProgram; struct GuardedSendableSlot; }
 namespace abcd::source {
 struct PhasedModuleBinding;
 struct ModuleAliases;
@@ -180,6 +180,7 @@ class PhasedBody {
   // Both are absent when no environment or creation operations need them.
   const analysis::ValueEnvironments* CellEnvironments() const;
   const std::shared_ptr<const analysis::ValueEnvironments>& SendableEnvironments() const;
+  std::span<const analysis::GuardedSendableSlot> GuardedSendableSlots() const;
   const CellPlan* Cells() const;
   std::optional<ForOfEvaluationInput> ForOfInput() const;
   ExceptionTreeInput TreeInput(const abc::MethodBody& body) const;

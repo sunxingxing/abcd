@@ -8,7 +8,8 @@
 namespace abcd::analysis {
 std::variant<ExceptionModules, ExceptionModuleError> ProveExceptionModules(
     const ExceptionFlow& flow, const ExceptionSsa& ssa, SemanticBudget budget,
-    std::span<const LanguageLoadFact> initialized_modules, ModuleReadPolicy module_reads) {
+    std::span<const LanguageLoadFact> initialized_modules, ModuleReadPolicy module_reads,
+    SendableSlotInputs sendable_slots) {
   using Error = ExceptionModuleError;
   struct Sites {
     std::optional<ExceptionNodeId> before, commit;
@@ -81,6 +82,7 @@ std::variant<ExceptionModules, ExceptionModuleError> ProveExceptionModules(
     };
     reserve(result.reads);
     reserve(result.loads);
+    std::pmr::vector<GuardedSendableSlot> guarded_slots{&memory};
     // (exception source node, value) for phi inputs carried by an exception
     // arc: such a value is live in a handler. A Hole copied before a guard
     // that throws to a local Catch must not be one of them.
@@ -131,10 +133,22 @@ std::variant<ExceptionModules, ExceptionModuleError> ProveExceptionModules(
     for (std::size_t i = 0; i < sites.size(); ++i) {
       charge();
       const auto* load = std::get_if<ModuleLoad>(&flow.instructions[i].operation);
-      if (!load) continue;
+      if (!load) {
+        if (!sendable_slots.class_slots && !sendable_slots.initialized_receiver) continue;
+        const auto* sendable = std::get_if<SendableLoad>(&flow.instructions[i].operation);
+        if (!sendable || sendable->address.depth.value) continue;
+        const auto slot = sendable->address.slot;
+        const bool receiver = sendable_slots.initialized_receiver == slot;
+        if (!receiver && (!sendable_slots.class_slots || slot.value >= *sendable_slots.class_slots)) continue;
+        if (!sites[i].before || !sites[i].commit) return Error::kInvalidFlow;
+        if (!sites[i].written) continue;
+        result.loads.push_back({*sites[i].commit, receiver ? ExceptionLoadProof::kInitializedSendableReceiver
+                                                           : ExceptionLoadProof::kSendableClassSlot});
+        if (receiver) continue;
+      }
       // A namespace object is never Hole: like the normal proof, it needs no
       // guard and its committed value is a language value.
-      if (load->request_namespace) {
+      if (load && load->request_namespace) {
         if (!sites[i].before || !sites[i].commit) return Error::kInvalidFlow;
         if (!sites[i].written) continue;
         result.reads.push_back({InstructionId{static_cast<std::uint32_t>(i)}, ModuleReadProof::kNamespace});
@@ -158,7 +172,7 @@ std::variant<ExceptionModules, ExceptionModuleError> ProveExceptionModules(
       };
       while (at < sites.size() && copy(at)) { charge(); ++at; }
       const auto* guard = at < sites.size() ? std::get_if<HoleGuard>(&flow.instructions[at].operation) : nullptr;
-      if (!guard && module_reads == ModuleReadPolicy::kApproximateExternal && IsEagerExternalValue(*load)) {
+      if (!guard && load && module_reads == ModuleReadPolicy::kApproximateExternal && IsEagerExternalValue(*load)) {
         if (!sites[i].before || !sites[i].commit) return Error::kInvalidFlow;
         if (!sites[i].written) continue;
         result.reads.push_back({InstructionId{static_cast<std::uint32_t>(i)}, ModuleReadProof::kApproximate});
@@ -172,8 +186,8 @@ std::variant<ExceptionModules, ExceptionModuleError> ProveExceptionModules(
       if (!load_effect.normal_registers.write ||
           !std::holds_alternative<Accumulator>(*load_effect.normal_registers.write) ||
           guard_effect.normal_registers.write ||
-          load_effect.normal != ModuleReadEffects(load->loading) ||
-          load_effect.before_throw != load_effect.normal ||
+          (load && (load_effect.normal != ModuleReadEffects(load->loading) ||
+                    load_effect.before_throw != load_effect.normal)) ||
           guard_effect.normal != LanguageEffect::kGuard ||
           guard_effect.before_throw != LanguageEffect::kGuard) continue;
       if (!sites[i].before || !sites[i].commit || !sites[at].before || !sites[at].commit)
@@ -199,12 +213,27 @@ std::variant<ExceptionModules, ExceptionModuleError> ProveExceptionModules(
             step.successors.front().target == *sites[k].commit && sites[k].written;
         last = *sites[k].commit;
       }
-      const auto load_exit = route(before, commit);
       const auto guard_exit = route(next, *sites[at].commit);
-      if (!chained || !falls_to(last, next) || !load_exit || !guard_exit ||
+      if (!chained || !falls_to(last, next) || !guard_exit || !sites[i].written) continue;
+      if (!load) {
+        const auto& entry = flow.nodes[before.value];
+        const auto reads = ssa.Reads(next);
+        // The copy corridor has no observable use of Hole. A local handler
+        // could still read a copy when the guard throws. Keep the raw domain
+        // there until success can be proved on the actual later use.
+        if (guard_exit->handler || load_effect.exceptional != ExceptionalCompletion::kImpossible ||
+            entry.exception || entry.successor_count != 1 ||
+            entry.successors.front().kind != ExceptionArcKind::kNormal ||
+            entry.successors.front().target != commit || reads.size() != 1 ||
+            ssa.Write(commit) != reads.front().value) continue;
+        guarded_slots.push_back({{static_cast<std::uint32_t>(i)}, {static_cast<std::uint32_t>(at)}});
+        result.loads.back().proof = ExceptionLoadProof::kCallerGuardedSendableSlot;
+        continue;
+      }
+      const auto load_exit = route(before, commit);
+      if (!load_exit ||
           load_exit->handler != guard_exit->handler ||
-          flow.nodes[before.value].exception->target != flow.nodes[next.value].exception->target ||
-          !sites[i].written) continue;
+          flow.nodes[before.value].exception->target != flow.nodes[next.value].exception->target) continue;
       // A local Catch would observe each copied Hole unless its value is dead
       // on the guard's exception arc (pruned SSA: no phi input there).
       bool hidden = true;
@@ -234,6 +263,10 @@ std::variant<ExceptionModules, ExceptionModuleError> ProveExceptionModules(
       result.loads.push_back({commit, load_exit->handler
           ? ExceptionLoadProof::kCatchGuardedModule : ExceptionLoadProof::kCallerGuardedModule});
     }
+    charge(guarded_slots.size());
+    result.guarded_sendable_slots.reserve(guarded_slots.size());
+    memory.Retain(result.guarded_sendable_slots.capacity() * sizeof(GuardedSendableSlot));
+    result.guarded_sendable_slots.assign(guarded_slots.begin(), guarded_slots.end());
     return result;
   } catch (Error error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;

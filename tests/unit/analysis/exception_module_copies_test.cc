@@ -3,6 +3,7 @@
 // certified when the copies cannot be observed on the guard's throw: the
 // caller discards the frame, or no local handler reads the copied register.
 #include "abcd/analysis/exception_modules.h"
+#include "abcd/analysis/exception_inputs.h"
 #include "analysis/ssa_fixture.h"
 
 #include <iostream>
@@ -38,6 +39,57 @@ ExceptionModules Prove(bool caught, std::uint8_t handler_register) {
   test::Check(std::holds_alternative<ExceptionModules>(proved));
   return std::get<ExceptionModules>(proved);
 }
+
+void GuardedClassSlot() {
+  enum class Passage { kDirect, kSpill, kBypass, kCatch, kUnprovedSlot };
+  for (const auto passage : {Passage::kDirect, Passage::kSpill, Passage::kBypass,
+                            Passage::kCatch, Passage::kUnprovedSlot}) {
+    constexpr auto load = static_cast<std::uint16_t>(abc::Opcode::kCALLRUNTIME_LDSENDABLEVAR_PREF_IMM4_IMM4);
+    constexpr auto property = static_cast<std::uint8_t>(abc::Opcode::kLDOBJBYNAME_IMM8_ID16);
+    constexpr auto jump = static_cast<std::uint8_t>(abc::Opcode::kJMP_IMM8);
+    std::vector<std::uint8_t> bytes{static_cast<std::uint8_t>(load), static_cast<std::uint8_t>(load >> 8), 0};
+    if (passage != Passage::kDirect) bytes.insert(bytes.end(), {kSta, 0});
+    if (passage == Passage::kBypass) bytes.insert(bytes.end(), {jump, 6});
+    bytes.insert(bytes.end(), {static_cast<std::uint8_t>(kGuard),
+                              static_cast<std::uint8_t>(kGuard >> 8), 3, 0});
+    if (passage != Passage::kDirect) bytes.insert(bytes.end(), {kLda, 0});
+    bytes.insert(bytes.end(), {property, 0, 4, 0, kReturn});
+    const auto end = static_cast<std::uint32_t>(bytes.size());
+    if (passage == Passage::kCatch) bytes.insert(bytes.end(), {kLda, 0, kReturn});
+    auto body = test::Body(bytes);
+    if (passage == Passage::kCatch) {
+      abc::TryRegion region; region.length = end; region.handler_count = 1;
+      body.tries.push_back(region);
+      abc::CatchHandler handler; handler.offset = {end}; handler.length = 3;
+      body.handlers.push_back(handler);
+    }
+    const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(1, 0, {}));
+    const auto flow = std::get<ExceptionFlow>(
+        BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, frame.registers));
+    IdfQuota quota{kDefaultSemanticWork};
+    const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, quota));
+    const bool proven = passage == Passage::kDirect || passage == Passage::kSpill;
+    const SendableSlotInputs inputs{passage == Passage::kUnprovedSlot ? 0 : 1, {}};
+    const auto facts = std::get<ExceptionModules>(
+        ProveExceptionModules(flow, ssa, {}, {}, ModuleReadPolicy::kExact, inputs));
+    test::Check(facts.guarded_sendable_slots.size() == static_cast<std::size_t>(proven));
+    if (proven) {
+      test::Check(facts.guarded_sendable_slots.front().load == InstructionId{0});
+      test::Check(facts.guarded_sendable_slots.front().guard ==
+          InstructionId{passage == Passage::kDirect ? 1U : 2U});
+      test::Check(facts.loads.front().proof == ExceptionLoadProof::kCallerGuardedSendableSlot);
+    } else if (passage != Passage::kUnprovedSlot) {
+      test::Check(facts.loads.front().proof == ExceptionLoadProof::kSendableClassSlot);
+    }
+    IdfQuota value_work{kDefaultSemanticWork};
+    const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(
+        flow, ssa, {}, value_work, {}, PendingExceptionValues::kLanguage, facts.loads));
+    const auto environment = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
+    const auto checked = VerifyExceptionInputs(flow, ssa, environment, values, kDefaultSemanticWork,
+        nullptr, ExceptionInputDomain::kHoleTransport);
+    test::Check(std::holds_alternative<ExceptionInputProof>(checked) == proven);
+  }
+}
 }  // namespace
 
 int main() {
@@ -51,5 +103,6 @@ int main() {
       dead.reads[0].guard && dead.reads[0].guard->value == 2);
   // Local catch reading v0 would observe Hole; source assignment never ran.
   test::Check(Prove(true, 0).reads.empty());
+  GuardedClassSlot();
   std::cout << "exception module copies ok\n";
 }

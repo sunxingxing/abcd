@@ -26,6 +26,7 @@ async function checkCompletedClassSlots() {
       constructor() { "use sendable"; }
       static first() { return A; }
       static second() { return B; }
+      static values() { return [A.value, B.value]; }
     }
   `;
   writeFileSync(input, original);
@@ -66,6 +67,7 @@ async function checkCompletedClassSlots() {
       assert.equal(actual[load](), actual[load]());
     }
     assert.notEqual(actual.first(), actual.second());
+    assert.deepEqual(actual.values(), expected.values());
   }
 }
 async function observeCheckedArgument(Bridge, take, fault) {

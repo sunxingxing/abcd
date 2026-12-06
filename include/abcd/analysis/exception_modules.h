@@ -5,13 +5,22 @@
 #include "abcd/analysis/semantic_validation.h"
 
 namespace abcd::analysis {
+struct SendableSlotInputs {
+  std::optional<std::uint16_t> class_slots;
+  std::optional<LexicalSlot> initialized_receiver;
+};
+struct GuardedSendableSlot {
+  InstructionId load, guard;
+};
 struct ExceptionModules {
   std::vector<ModuleReadFact> reads;
   std::vector<ExceptionLoadFact> loads;
+  std::vector<GuardedSendableSlot> guarded_sendable_slots;
   std::uint64_t work_units = 0;
   std::size_t AllocatedBytes() const {
     return reads.capacity() * sizeof(ModuleReadFact) +
-           loads.capacity() * sizeof(ExceptionLoadFact);
+           loads.capacity() * sizeof(ExceptionLoadFact) +
+           guarded_sendable_slots.capacity() * sizeof(GuardedSendableSlot);
   }
 };
 enum class ExceptionModuleError : std::uint8_t { kInvalidFlow, kResourceLimit, kInvalidPremise };
@@ -27,6 +36,9 @@ enum class ExceptionModuleError : std::uint8_t { kInvalidFlow, kResourceLimit, k
 // initialized_modules instead contains sorted unique original-coordinate LOCAL
 // load sites whose owner proves initialization and Language-only later writes.
 // These yield kInitialized source facts without moving a guard or throw edge.
+// Sendable slot identities are supplied by the original module owner. A
+// caller-exit guard after a nonthrowing slot load shares the same copy corridor;
+// a guard with a local handler retains the raw slot domain.
 // The approximate source policy models JS GetValue only at eligible unguarded
 // Commit nodes. The read ledger carries the approximation to publication.
 // O(I+N+E+V+P log P) work and bounded O(I+N+P) storage for instructions,
@@ -35,6 +47,7 @@ enum class ExceptionModuleError : std::uint8_t { kInvalidFlow, kResourceLimit, k
 ProveExceptionModules(const ExceptionFlow& flow, const ExceptionSsa& ssa,
                       SemanticBudget budget = {},
                       std::span<const LanguageLoadFact> initialized_modules = {},
-                      ModuleReadPolicy module_reads = ModuleReadPolicy::kExact);
+                      ModuleReadPolicy module_reads = ModuleReadPolicy::kExact,
+                      SendableSlotInputs sendable_slots = {});
 }  // namespace abcd::analysis
 #endif
