@@ -1,5 +1,30 @@
 # 按用户要求进行的恢复条件审计
 
+## 条件实参的词法守卫（2026-12-07）
+
+1. **是否共因。** `parseObject` 的已验证组合包含原 PC 38 的词法读取和
+   PC 42 的 TDZ 守卫，组合结果用于条件测试。调用前缀随后把同一守卫当作
+   独立实参事件，在 `kPrefixEvent` 拒绝。O0/O2 的类自身读取和模块词法
+   读取复现同一归属边界。
+   [实样守卫现场](../../../artifacts/decompile/main-d16-tnc-prefix-site/trace.log) ·
+   [修复前夹具](../../../artifacts/decompile/main-d16-tnc-guarded-test-baseline/before.log)
+2. **还会在哪里发生。** 已对照静态方法、模块作用域类、短路条件、参数来源、
+   无处理器和普通调用。六个 O0/O2 变体由拒绝转完整，六个本来完整的变体
+   产物逐字节一致。挂起后读取与有额外异常快照的组合仍需单独验证。
+   [等价编译变体](../../../artifacts/decompile/main-d16-tnc-predicate-comparison/report.json)
+3. **什么可以复用。** 守卫必须属于已验证组合中的词法读取，且该读取的求值根
+   由正在构造的同一分支持有。守卫事件仍通过原有暂存和 `catch` 分派验证。
+   O0/O2 夹具在初始化前调用，断言原 `catch` 收到 `ReferenceError`。
+   初始化后在条件内重新赋值，另一分支必须读到新绑定，最终调用仍使用测试前
+   取出的成员。实样位置保留两条原读取和两条原守卫。
+   [行为断言](../../../tests/integration/phased_predicate_reference.mjs) ·
+   [定向位置复核](../../../artifacts/decompile/main-d16-tnc-native-verified/report.json)
+4. **是否统一。** 词法读取计划持有已检查的读取和守卫配对。调用前缀通过
+   `CheckedReadPlacement` 和谓词 owner 消费该配对，在同一条走廊复核原事件。
+   词法初始化、组合的执行次序和调用的异常位置仍各自验证。未新增图、索引或求解。
+   [调用前缀](../../../src/source/phase_selection_operands.cc) ·
+   [定向回归](../../../artifacts/decompile/main-d16-tnc-native-verified/ctest.log)
+
 ## 可选链快照的实参归属（2026-12-07）
 
 1. **是否共因。** `ShopHome.mjs` 的 `isChooseTopProductTab` 先在 PC 15
