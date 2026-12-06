@@ -193,6 +193,10 @@ async function observeOrdinary(run, absent, fault) {
       readState();
       return absent === 'state' ? null : {
         get label() { event('label'); return 'selected base'; },
+        get total() {
+          event('total');
+          return { [Symbol.toPrimitive]() { event('coerce total'); return 2; } };
+        },
         get first() {
           event('first');
           return absent === 'first' ? undefined : {
@@ -350,6 +354,7 @@ async function checkArrayPredicateContinuations() {
   const predicate = 'items === input.state?.first?.second';
   const selected = 'input.state?.first?.second?.map(finish)';
   const fallback = 'input.state?.first?.label';
+  const siblings = 'input.state?.total + input.state?.first?.label';
   const predicateCases = {
     // Reading state replaces send. The call still uses the earlier member.
     keptSpread: 'return receiver.send(...(input.state?.first ?? []));',
@@ -360,18 +365,28 @@ async function checkArrayPredicateContinuations() {
     selectedPredicateSpread: `return [...items, ...(${predicate} ? ${selected} : other)];`,
     savedPredicateBeforeSpread: `const matches = ${predicate}; return [...items, matches ? ${selected} : ${fallback}];`,
     selectedPredicateWithoutSpread: `return [${predicate} ? ${selected} : ${fallback}];`,
+    selectedSiblingsAfterSpread: `return [...items, ${siblings}, finish()];`,
+    selectedSiblingsInCall: `return receiver.send(...items, ${siblings}, finish());`,
   };
   let predicateComparisons = 0;
   for (const [name, body] of Object.entries(predicateCases)) {
     const source = join(directory, `${name}.mjs`);
     writeFileSync(source, `export function run(receiver, input, value, items, other, finish) { ${body} }`);
     const original = (await import(pathToFileURL(source))).run;
+    if (name === 'selectedSiblingsAfterSpread') {
+      // Saving the sum before the spread would move both reads and coercion.
+      const moved = (receiver, input, value, items, other, finish) => {
+        const sum = input.state?.total + input.state?.first?.label;
+        return [...items, sum, finish()];
+      };
+      assert.notDeepEqual(await observeOrdinary(moved, null, null), await observeOrdinary(original, null, null));
+    }
     for (const api of [12, 18, 24]) for (const level of [0, 2]) {
       const emitted = await decompile(source, name, level, api);
       for (const absent of [null, 'state', 'first', 'second']) {
         for (const fault of [null, 'callee', 'call', 'replacement', 'prefix', 'key', 'coerce key',
           'iterator', 'next', 'value', 'state', 'first', 'second',
-          'label', 'get map', 'map', 'finish']) {
+          'label', 'get map', 'map', 'finish', 'total', 'coerce total']) {
           assert.deepEqual(await observeOrdinary(emitted, absent, fault),
             await observeOrdinary(original, absent, fault), `${name}-${api}-O${level}: ${absent} / ${fault}`);
           ++predicateComparisons;

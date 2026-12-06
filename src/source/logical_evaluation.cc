@@ -687,6 +687,13 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
         (regions[*next].logical && regions[*next].logical->value == region.merged && !regions[*next].logical->shared_owner)) ? &regions[*next] : nullptr;
     index.consumers[region.branch.value] = FindSelectionConsumer(graph, region, budget, logical_left, &corridors, &plan, &references);
     auto& consumer=index.consumers[region.branch.value];
+    // Two selected operands of one array element can reach their sole reader
+    // after different joins. The array plan names each original occurrence;
+    // admit it only as a candidate for replay of the complete array interval.
+    if (consumer.reason == SelectionExitReason::kCrossBlock && consumer.witness &&
+        SelectedArrayInput(plan, *consumer.witness) == region.merged &&
+        ReferenceArguments::SoleUse(graph, region.merged, budget) == &graph.uses[consumer.witness->value])
+      consumer = {SelectionExitKind::kUnique, SelectionExitReason::kNone, consumer.witness, {}, {}, {}};
     const auto rejected_input = consumer.reason == SelectionExitReason::kProtocolRole ||
         consumer.reason == SelectionExitReason::kCrossBlock ? consumer.witness : std::nullopt;
     const auto array_input = consumer.use ? consumer.use : rejected_input;

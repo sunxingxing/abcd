@@ -17,6 +17,30 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · 展开后数组元素的兄弟选区（2026-12-06）
+
+- `6940821/@tarojs/taro/index.mjs` 完整导出 234,038 字节，通过 Node
+  语法检查。方法 `6944632` 原 PC 250 的二元表达式接收两个可选链
+  结果，左操作数越过右操作数的分支才到达原读取。数组计划已确认两个
+  读取的归属，选区规划现以两个确切读取为候选，复验从展开到数组最后
+  一次写入的完整区间。源码位置将 PC 250 对应到两个可选链的求和。
+  [实样和位置](../../../artifacts/decompile/main-d16-taro-array-verify/report.json) ·
+  [主线原拒绝](../../../artifacts/decompile/main-d16-taro-entry-generator/record.json) ·
+  [通用性审计](shape-restrictions-audit.md#展开后数组元素的兄弟选区2026-12-06)
+- 三项定向集成用例通过。两种调用组合分别在 SDK API 12、18、24 的
+  O0/O2 上验证，覆盖 getter、转换、迭代器和后续元素的执行顺序及
+  异常。行为反例把表达式提前到展开前，事件顺序随之改变。另对照
+  20 个编译变体，10 个由拒绝转完整，6 个原有完整变体的 72 份制品
+  逐字节一致。剩余四个普通函数展开调用变体止于独立的调用参数顺序
+  证明。
+  [行为验证](../../../artifacts/decompile/main-d16-taro-array-verify/phased_array_spread_selections.mjs.log) ·
+  [变体对照](../../../artifacts/decompile/main-d16-taro-array-verify/report.json)
+- 先前经过的 `6900048/runtime.esm.mjs` 和
+  `6917464/cssStyleDeclaration.mjs` 仍各有一个普通导出缺口。两个剩余
+  数组收集器的严格写入都由推进处理器传播。开启嵌入绑定后，
+  `runtime.esm.mjs` 还会触发另一个方法的数组操作数归属检查。
+  [记录诊断](../../../artifacts/decompile/main-d16-style-order-check/)
+
 ## 仓内动态 ABC `d16ea822` · 对象字段的跨区常量（2026-12-06）
 
 - `6824621/map/index.mjs` 完整导出 46,683 字节并通过 Node 语法检查。
