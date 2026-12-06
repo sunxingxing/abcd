@@ -38,6 +38,10 @@ using Error = EvaluationError;
 void Require(bool condition, Error error) { if (!condition) throw error; }
 struct EffectInterval { std::uint32_t count = 0; std::uint32_t end = 0; };
 enum class AssignmentProposal { kNone, kPending, kUnplaced };
+struct LiteralProjectionRetry {
+  bool uniform_catch = false;
+  std::optional<analysis::OpId> retain_indexed_selections;
+};
 std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     const analysis::ValueProgram& graph, std::span<const DeferredCellInitialization> declarations,
     std::span<const MemberDefinitionSite> object_definitions,
@@ -72,7 +76,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     const std::shared_ptr<const analysis::ValueEnvironments>& sendable_environments = {},
     ClassStorageSource class_storage = ClassStorageSource::kExplicit,
     CatchPhiBindings catch_bindings = CatchPhiBindings::kPreserve,
-    bool* literal_catch_retry = nullptr, const EvaluationClassInput& class_input = {},
+    LiteralProjectionRetry* literal_retry = nullptr, const EvaluationClassInput& class_input = {},
     std::span<const analysis::OpId> repeated_immediates = {},
     std::span<const std::optional<analysis::UseId>> rejected_assignments = {},
     std::vector<std::optional<analysis::UseId>>* unplaced_assignments = nullptr) {
@@ -80,7 +84,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
   const auto Require = [&](bool condition, Error error) { if (!condition) throw EvaluationFailure{error, witness.Get()}; };
   auto work = budget.work; auto bytes = budget.bytes;
   bool measured = false;
-  if (literal_catch_retry) *literal_catch_retry = false;
+  if (literal_retry) *literal_retry = {};
   struct WorkReport {
     std::uint64_t* output; std::uint64_t initial; const std::uint64_t& remaining;
     const bool& measured; bool* exact;
@@ -131,6 +135,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     plan.flow = flow;
     plan.phase_prefix_domain = phased_prefixes;
     plan.phase_selection_placement = selection_placement.placement;
+    plan.retain_indexed_selections = selection_placement.retain_indexed_selections;
     plan.invocation_end = selection_placement.invocation_end;
     if (const auto* projection = selection_placement.projection; projection) {
       const auto& skeleton = projection->skeleton;
@@ -1423,11 +1428,24 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         auto evidence = EvaluationAt(graph, plan, object.allocation, EvaluationObligation::kProjection);
         evidence.plan_cause = LiteralError::kDefinition;
         evidence.input_check = EvaluationInputCheck::kLiteralStagedStorage;
-        if (literal_catch_retry && plan.exceptions) {
+        if (literal_retry && plan.exceptions) {
           for (const auto& slot : plan.exceptions->staging) {
             step();
             if (!slot) continue;
-            *literal_catch_retry = true;
+            literal_retry->uniform_catch = true;
+            break;
+          }
+        }
+        if (literal_retry && object.indexed_first && !plan.logical_values.empty()) {
+          const auto fields = std::span(plan.literals->indexed_commits).subspan(*object.indexed_first, object.count - 1);
+          for (const auto& field : fields) {
+            step();
+            const auto operand = ResolveEvaluationOperand(plan, graph.uses[field.value->value].operand);
+            const auto* value = std::get_if<analysis::ValueId>(&operand);
+            if (!value || !plan.logical_values[value->value]) continue;
+            const auto branch = *plan.logical_values[value->value];
+            if (SavedSelection(plan, *value) && plan.operations[branch.value].consumer != field.value) continue;
+            literal_retry->retain_indexed_selections = object.allocation;
             break;
           }
         }
@@ -1607,7 +1625,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
     const std::shared_ptr<const analysis::ValueEnvironments>& sendable_environments = {},
     ClassStorageSource class_storage = ClassStorageSource::kExplicit,
     CatchPhiBindings catch_bindings = CatchPhiBindings::kPreserve,
-    bool* literal_catch_retry = nullptr, const EvaluationClassInput& class_input = {},
+    LiteralProjectionRetry* literal_retry = nullptr, const EvaluationClassInput& class_input = {},
     std::span<const analysis::OpId> repeated_immediates = {}) {
   // Reserve two disjoint work allowances before trying an optional projection.
   // A failed subpass need not report partial work: its entire allowance remains
@@ -1653,7 +1671,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
           &assignment_proposal, guarded, for_of, derived, phased_prefixes, selection_placement, staging,
           &cost, &precise, try_postfix, try_postfix ? &marked : nullptr, skip_postfixes, unplaced_postfixes,
           catch_snapshots, cell_coverage, receiver_uses, exception_regions, iterator_proof, sendable_environments,
-          class_storage, catch_bindings, literal_catch_retry, class_input, repeated_immediates, skip, rejected);
+          class_storage, catch_bindings, literal_retry, class_input, repeated_immediates, skip, rejected);
     };
     std::vector<std::optional<analysis::UseId>> rejected;
     auto result = build({budget.bytes, allowance}, {}, retried_assignments ? nullptr : &rejected);
@@ -1677,7 +1695,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
     assignment_proposal = AssignmentProposal::kUnplaced;
     marked = original_marked;
     if (unplaced_postfixes) unplaced_postfixes->clear();
-    if (literal_catch_retry) *literal_catch_retry = false;
+    if (literal_retry) *literal_retry = {};
     return result;
   };
   auto result = attempt(postfix, {}, &unplaced);
@@ -1731,7 +1749,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
       entry_demands, binding_demands, self_order, prototype_reads, array_source, false, nullptr,
       guarded, for_of, derived, phased_prefixes, selection_placement, staging, &cost, &precise,
       false, nullptr, {}, nullptr, catch_snapshots, cell_coverage, receiver_uses, exception_regions, iterator_proof,
-      sendable_environments, class_storage, catch_bindings, literal_catch_retry, class_input, repeated_immediates);
+      sendable_environments, class_storage, catch_bindings, literal_retry, class_input, repeated_immediates);
   if (spent) *spent = scan + used + rejected_work + cost;
   if (exact_cost) *exact_cost = precise;
   if (auto* plan = std::get_if<EvaluationPlan>(&fallback)) {
@@ -1914,12 +1932,15 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
   const auto build_selected = [&](analysis::SemanticBudget grant, ExceptionStageDomain stages,
       std::span<const std::optional<analysis::ValueId>> snapshots, std::uint64_t* spent,
       bool* exact = nullptr, CatchPhiBindings catch_bindings = CatchPhiBindings::kPreserve,
-      bool* literal_catch_retry = nullptr, std::span<const analysis::OpId> repeats = {}) {
+      LiteralProjectionRetry* literal_retry = nullptr, std::span<const analysis::OpId> repeats = {},
+      std::optional<analysis::OpId> retain_indexed_selections = {}) {
+    auto placement = selection_placement;
+    placement.retain_indexed_selections = retain_indexed_selections;
     return BuildEvaluation(graph, declarations, object_definitions, grant, incoming, functions,
         modules, EvaluationFlow::kPhased, demands, initializers, closure_writes, definitions, receiver_guards,
-        {}, self_order, {}, arrays, guarded, for_of, derived, PhasePrefixDomain::kSelection, selection_placement,
+        {}, self_order, {}, arrays, guarded, for_of, derived, PhasePrefixDomain::kSelection, placement,
         stages, spent, exact, {}, snapshots, cell_coverage, receiver_uses, exception_regions,
-        &iterator_proof, sendable_environments, class_storage, catch_bindings, literal_catch_retry, {}, repeats);
+        &iterator_proof, sendable_environments, class_storage, catch_bindings, literal_retry, {}, repeats);
   };
   const auto represented = [&](const EvaluationPlan& checked, analysis::OpId call, analysis::OpId property) {
     return MemberReferenceInline(graph, checked, call, property) ||
@@ -1983,24 +2004,38 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
     return selected;
   };
   std::uint64_t expanded_work = 0;
-  bool literal_catch_retry = false;
+  LiteralProjectionRetry literal_retry;
   auto expanded = build_selected(remaining, ExceptionStageDomain::kOriginal, {}, &expanded_work,
-      nullptr, CatchPhiBindings::kPreserve, &literal_catch_retry);
+      nullptr, CatchPhiBindings::kPreserve, &literal_retry);
   auto* prior = std::get_if<EvaluationPlan>(&expanded);
   if (!prior) {
-    if (!literal_catch_retry) return expanded;
+    if (!literal_retry.uniform_catch && !literal_retry.retain_indexed_selections) return expanded;
     if (expanded_work > remaining.work) return Error::kWorkLimit;
     remaining.work -= expanded_work;
-    // A native literal may need one shared catch snapshot before it has a
-    // viable placement. Its precise refusal carries the original staging
-    // premise, so the existing uniform verifier can run without a prior plan.
-    auto retry = build_selected(remaining, ExceptionStageDomain::kUniform, {}, nullptr);
-    if (auto* plan = std::get_if<EvaluationPlan>(&retry)) {
-      plan->work += budget.work - remaining.work;
-      return FinishResultSavedEvaluation(graph, std::move(*plan), budget, for_of, exception_regions);
-    }
-    const auto& failure = std::get<EvaluationFailure>(retry);
-    if (failure == Error::kResourceLimit || failure == Error::kWorkLimit) return retry;
+    // Retain the established uniform-catch route. A failed private array
+    // can also keep its early branch values at their original phi bindings,
+    // so only the private writes move to the verified final commit.
+    const auto replan = [&](ExceptionStageDomain stages,
+                            std::optional<analysis::OpId> retain_indexed_selections)
+        -> std::optional<std::variant<EvaluationPlan, EvaluationFailure>> {
+      std::uint64_t spent = 0;
+      auto retry = build_selected(remaining, stages, {}, &spent, nullptr,
+          CatchPhiBindings::kPreserve, nullptr, {}, retain_indexed_selections);
+      if (auto* plan = std::get_if<EvaluationPlan>(&retry)) {
+        plan->work += budget.work - remaining.work;
+        return FinishResultSavedEvaluation(graph, std::move(*plan), budget, for_of, exception_regions);
+      }
+      const auto& failure = std::get<EvaluationFailure>(retry);
+      if (failure == Error::kResourceLimit || failure == Error::kWorkLimit) return retry;
+      if (spent > remaining.work) return EvaluationFailure{Error::kWorkLimit};
+      remaining.work -= spent;
+      return {};
+    };
+    if (literal_retry.uniform_catch)
+      if (auto result = replan(ExceptionStageDomain::kUniform, {})) return std::move(*result);
+    if (literal_retry.retain_indexed_selections)
+      if (auto result = replan(ExceptionStageDomain::kOriginal, literal_retry.retain_indexed_selections))
+        return std::move(*result);
     return expanded;
   }
   if (prior->work > remaining.work) return Error::kWorkLimit;

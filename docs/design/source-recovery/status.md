@@ -17,6 +17,32 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · 私有数组的早期条件元素（2026-12-06）
+
+- `4548355/pages/goodlist/index_taro_comp.mjs` 完整导出 16,451 字节。
+  方法 `4549419` 在 PC 2538 分配私有数组，PC 2610、2664、2710
+  依次写入三个自有元素。第一个数组的完整构造通过了暂存验证。同批原 PC
+  2795 的另一个数组的效应链仍不闭合，整批未发布。最终写入路径可以保留
+  私有数组，但原 PC 2610 的条件值只归该写入所有，无法独立保留。
+  [旧版验证跟踪](../../../artifacts/decompile/main-goodlist-second-literal-trace/trace.log) ·
+  [源码位置](../../../artifacts/decompile/main-goodlist-retained-phi-validation/verification.json)
+- 现有求值路线拒绝、且失败数组的早期写入消耗了未独立保存的选区时，对打印
+  调度重试一次。重试在同一方法图和支配证明上保留该数组早期值的原始 Phi
+  绑定，沿用已验证的最终私有写入路径。原有 catch 路线保有优先级。新增工作
+  只发生在这个失败入口，原图、控制布局和字节码保持复用。合成后的效果、
+  异常路径、源位置和自有索引写入继续通过独立校验。
+  [通用性审计](shape-restrictions-audit.md#私有数组的早期条件元素2026-12-06)
+- 9 项定向集成测试通过。O0/O2 新用例覆盖条件值位于首项与中间项、正常
+  路线及 catch 路线，合计 164 组行为对照。真实输出通过 Node 语法检查，
+  提取的数组部分通过 40 组独立对照。`4546669` 与 `4505164` 的源码、
+  位置和其他制品合计 12 份，逐字节一致。
+  [旧版夹具](../../../artifacts/decompile/main-goodlist-focused-tests/baseline.log) ·
+  [定向测试](../../../artifacts/decompile/main-goodlist-focused-tests/ctest.log) ·
+  [真实数组对照](../../../artifacts/decompile/main-goodlist-extracted-oracle/result.log)
+- 下一条 `4719330/pages/hoursearch/hour/index_taro_comp.mjs` 已单条复现。
+  方法 `4721711` 的参数 1 在 PC 32 的捕获单元默认值证明处拒绝。
+  [失败清单](../../../artifacts/decompile/main-d16-after-goodlist/record/manifest.json)
+
 ## 仓内动态 ABC `d16ea822` · 展开对象后的短路字段（2026-12-06）
 
 - `4546669/goto.mjs` 完整导出 6,189 字节。方法 `4547271` 在 PC 121

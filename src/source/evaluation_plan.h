@@ -184,6 +184,7 @@ struct PhaseSelectionDomain {
   PhaseSelectionPlacement placement = PhaseSelectionPlacement::kExpression;
   const ExceptionControl* projection = nullptr;
   std::optional<abc::CodeOffset> invocation_end;
+  std::optional<analysis::OpId> retain_indexed_selections;
 };
 struct PhaseSelectionControl {
   analysis::WorkBlockId header;
@@ -349,6 +350,9 @@ struct EvaluationPlan {
   std::vector<PhaseSelectionOperand> phase_selections;
   PhasePrefixDomain phase_prefix_domain = PhasePrefixDomain::kPredicate;
   PhaseSelectionPlacement phase_selection_placement = PhaseSelectionPlacement::kExpression;
+  // A retry can keep the original phi bindings for the early operands of
+  // one private array. Selection refresh must preserve that choice.
+  std::optional<analysis::OpId> retain_indexed_selections;
   // A late selection can retain the original producers of a parallel copy
   // arm. Keep that admission available to independent source replay.
   bool retained_copy_arms = false;
