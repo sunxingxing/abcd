@@ -10,10 +10,11 @@
    [基线复现](../../../artifacts/decompile/main-d16-6625224-grouped-chain/report.json)
 2. **还会在哪里发生。** 具名和计算成员调用、处在 `try` 内的调用与先于
    `try` 的调用均可走这条分相路径。连续可选链和普通路线的对照完整。
-   O0 分组版本的作用域包含一次寄存器保存和不同的汇合值，识别该搬运仍是
-   独立的缺口。
+   O0 分组版本的作用域还包含一次寄存器保存和不同的汇合值。后续修复沿
+   同一保存到规范使用点，重新检查具名、计算成员和保护区内外的 O0/O2。
    [行为夹具](../../../tests/integration/short_circuit_reference_prefix.mjs) ·
-   [O0 搬运边界](../../../artifacts/decompile/main-d16-6625224-o0-forwarding/fixture.log)
+   [O0 搬运边界](../../../artifacts/decompile/main-d16-6625224-o0-forwarding/fixture.log) ·
+   [O0/O2 验证](../../../artifacts/decompile/main-d16-o0-canonical-final/report.json)
 3. **什么可以复用。** 同一决策的测试和臂读取可共同使用已求得的汇合值。
    臂读取须指向该决策已有的确切入边输入，同一 Phi 上的其他边不供应这项
    证明。首测保存仍验证支配性、纯搬运和后续读取。计算属性、失败时跳过
@@ -23,7 +24,9 @@
 4. **是否统一。** 分相发现复用当前的选区、头部身份和 Phi 输入，只有
    实际存在臂读取时才逐个复核该值的使用点。分相操作数复用同一套首测
    保存与相互依赖检查。独立的调用引用区间和作用域验证继续判断事件与
-   异常处理顺序。修复没有新建图、复制邻接或新增流求解。
+   异常处理顺序。O0 的读取和 eager 祖先使用同一份规范使用点索引。原来的
+   控制证明仍要求搬运发生在实际执行路径上。修复没有新建图、复制邻接或
+   新增流求解。
    [分相发现](../../../src/source/phased_selections.cc) ·
    [分相操作数](../../../src/source/phase_selection_operands.cc)
 

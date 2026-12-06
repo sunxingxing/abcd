@@ -17,6 +17,35 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · 分组可选链的寄存器搬运（2026-12-06）
+
+- SDK O0 的分组实参现可完整恢复。前一实现只能找到该值的两个判空测试，
+  还会把已省略或投影成别名的载入算作独立消费者。以 O0 夹具为例，PC 160
+  保存第一个汇合值，PC 179 和 181 的搬运最终把它交给 PC 183 的属性读取。
+  借用现有的 `CanonicalUses`，按值身份同时核对测试与原始入边的真正读取。
+  走过原保存指令后，首测保存和作用域校验仍检查所有观察。
+  [O0 原值使用点](../../../artifacts/decompile/main-d16-6625224-o0-copy-uses/fixture.log)
+- 复用现有的分相后序遍历。相邻入边检查未触发时，仅在扩展域已经发现仍需
+  证明成员引用的实参时尝试。可选链消费者和 eager 祖先查询借用同一份
+  原始使用点索引，并在退出之前释放。未增加构图或流求解。
+  [规范使用点索引](../../../src/source/logical_evaluation.cc) ·
+  [分相发现](../../../src/source/phased_selections.cc)
+- Release 定向 CTest 6 项通过。分组夹具在 O0/O2 共有 1,158 组行为对照，
+  覆盖具名和计算成员、异常保护内外、前后 getter 的抛错以及方法替换。
+  另外四种 O0 编译产物均完整并通过 Node 语法检查。实样 `6612034` 与三条
+  邻近记录的 22 份制品按同一 8 worker 配置逐字节一致。
+  [行为测试](../../../artifacts/decompile/main-d16-o0-canonical-final/ctest.log) ·
+  [制品对照](../../../artifacts/decompile/main-d16-o0-canonical-final/report.json)
+- 下一条 `6660118/index.mjs` 的生成器 `6660773` 仍在 `kPrelude` 拒绝，原
+  PC 7 分配默认参数对象，PC 12/20/28 读三个属性，PC 34 才创建生成器。
+  SDK API 18/24 的同步和 async 生成器、必需解构参数和对象默认参数均复现
+  前置阶段的拒绝。普通函数接受同类参数，把解构写入生成器函数体也可输出，
+  但会把可见的 getter 和抛错从调用阶段推迟到 `.next()`。后续需要保留原生
+  形参的求值边界。
+  [实样入口](../../../artifacts/decompile/main-d16-6660118-formal-entry/prelude.json) ·
+  [夹具结果](../../../artifacts/decompile/main-d16-6660773-generator-formal-oracle/report.json) ·
+  [调用阶段行为](../../../artifacts/decompile/main-d16-6660773-generator-formal-oracle/entry-timing.json)
+
 ## 仓内动态 ABC `d16ea822` · 分组可选链作为成员调用实参（2026-12-06）
 
 - `6612034/runtime.esm.mjs` 从拒绝转为部分恢复，发布 164,384 字节并通过
@@ -37,10 +66,10 @@
   [定向 CTest](../../../artifacts/decompile/main-d16-grouped-reference-tests/ctest.log) ·
   [实际方法的 Ark 和 Node 对照](../../../artifacts/decompile/main-d16-current-target-comparison/report.json) ·
   [制品对照](../../../artifacts/decompile/main-d16-grouped-reference-final/report.json)
-- SDK O0 分组变体仍拒绝。PC 160 的纯寄存器保存将第一个汇合值 `22` 搬到
+- SDK O0 分组变体当时仍拒绝。PC 160 的纯寄存器保存将第一个汇合值 `22` 搬到
   后继判空和属性读取共同使用的值。原内层选择结束于该保存处，外层两个臂的
   结果分别指向 `24` 和 `22`，现有发现尚不能证明到同一个最终 Phi 的搬运。
-  连续可选链 O0 对照完整通过。
+  连续可选链 O0 对照完整通过。本页上一节记录了搬运修复。
   [O0 边界跟踪](../../../artifacts/decompile/main-d16-6625224-o0-ends/fixture.log) ·
   [搬运观察](../../../artifacts/decompile/main-d16-6625224-o0-forwarding/fixture.log)
 
