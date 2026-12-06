@@ -17,6 +17,50 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `f03c5e0e` · SmallListSlimCard 操作数归属（2026-12-06）
+
+- 记录 `2619077` 从完整转为 `kOwnership > kOperandOwnership`。在 `3b6dcf76b`
+  上完整，下一提交 `dbe6e6640` 首次拒绝。方法 `2619545` 的 PC 622 读取
+  `vp2px`，PC 674 消费它。独立调用已先完成，保存的结果随后被对象首个
+  字段读取。回放因该字段已发布，把前一个独立选择合入字段区间，实际调用
+  仍由原表达式拥有，因而拒绝。
+  [旧、新版本复现](../../../artifacts/decompile/side-smalllist-regression-f656397f5) ·
+  [构建及回放归属跟踪](../../../artifacts/decompile/side-smalllist-logical-plan/domain.log)
+- 无可见父选择的相邻选择在已发布字段内合并回放时，两次观察都须沿实际
+  inline、选择和赋值边抵达同一个字段。若先前表达式已保存结果，后续读取
+  保留该绑定的求值边界。复用 `IndexSelectionRoots`，保留 `Domain` 对原始
+  使用点、效果顺序、执行次数与一次性消费的校验。
+  [求值归属](../../../src/source/logical_evaluation.cc)
+- API 18/24、O0/O2 的 28 个同因变体恢复完整，覆盖返回、字段赋值、条件分支、
+  类方法及闭包。既有同字段续接用例继续通过，4 项 CTest 通过，新夹具核对了
+  420 组 getter、接收者、转换与抛错顺序。真实记录恢复完整，Node 语法检查
+  通过，7 条邻近完整记录的 35 份制品与基线逐字节一致。
+  [编译与真实记录对照](../../../artifacts/decompile/side-smalllist-fixed-operand-ownership/verification.json) ·
+  [红灯](../../../artifacts/build/side-smalllist-regression/guard-red.log) ·
+  [定向 CTest](../../../artifacts/build/side-smalllist-regression/final-regressions.log)
+
+## 仓内动态 ABC `d16ea822` · 一元数字指令的完成证明（2026-12-06）
+
+- `6437112/ohRouter.mjs` 完整导出 382,857 字节并通过 Node 语法检查。
+  方法 `6438843/ot` 的外层调用曾在 PC 115 拒绝。原取负指令的输入
+  已证明为 Number，通用的可能抛出及用户代码标记却把彼此依赖的操作数分开。
+  普通值导入和独立复验消费现有寄存器 SSA 的值域及操作数，移除已证明不会
+  发生的外抛，保留原运算、调用顺序和位置。没有新增图、索引或求解。
+  [原拒绝](../../../artifacts/decompile/main-d16-6437112-current/record/manifest.json) ·
+  [区间跟踪](../../../artifacts/decompile/main-d16-6437112-interval-trace/trace.log) ·
+  [完整记录](../../../artifacts/decompile/main-d16-6437112-numeric-completion-final/record/manifest.json) ·
+  [通用性审计](shape-restrictions-audit.md#一元数字指令的完成证明2026-12-06)
+- 实样方法通过 42 组独立行为对照。两条已恢复记录共比较 11 份制品，8 份
+  逐字节一致。`5659399` 中一处私有循环计数变成后缀自增，源码及两份位置图
+  随之更新。该方法的新旧源码通过 367 组定向行为对照。值导入单测和五项
+  定向源码测试通过。下一条记录 `6601562/native-page.mjs` 复现类定义拒绝，
+  方法 `6603191`、创建 PC 899。
+  [实样行为](../../../artifacts/decompile/main-d16-6437112-numeric-observation/report.json) ·
+  [制品对照](../../../artifacts/decompile/main-d16-numeric-completion-parity/report.json) ·
+  [计数行为对照](../../../artifacts/decompile/main-d16-5659399-numeric-comparison/report.json) ·
+  [定向 CTest](../../../artifacts/decompile/main-d16-numeric-completion-tests/ctest.log) ·
+  [下一条记录](../../../artifacts/decompile/main-d16-6601562-after-routers/record/manifest.json)
+
 ## 仓内动态 ABC `d16ea822` · 成员实参内跨选区的条件操作数（2026-12-06）
 
 - `6020717/index_taro_comp.mjs` 完整导出 2,187,563 字节并通过
@@ -588,12 +632,21 @@
   Ark Previewer 与 Node 的 40 组轨迹有 16 组相同。其余 24 组涵盖
   两个循环位置的关闭 getter 抛出、关闭调用抛出和返回非对象，Ark
   在处理器中观察到 `SharedFunction`，Node 仍观察到原循环项。Ark
-  在关闭调用抛出和结果非对象时还会继续传播异常。这个实验限定于
-  该 SDK 的 Previewer 和独立夹具，真实方法的 Ark 运行语义仍待验证。
+  在关闭调用抛出和结果非对象时还会继续传播异常。
   [夹具](../../../artifacts/decompile/main-d16-6111254-ark-close-frame/fixture.mjs) ·
   [Ark 轨迹](../../../artifacts/decompile/main-d16-6111254-ark-close-frame/ark.json) ·
   [Node 轨迹](../../../artifacts/decompile/main-d16-6111254-ark-close-frame/node.json) ·
   [共用条件帧证明](environment-renewal.md#catch-re-entry-with-observable-frame-ancestry)
+- 对原 ABC 的诊断副本补做实样对照。只替换桌面 Previewer 无法加载的路由
+  导入和文件校验和，保留 `isHitBlack` 指令。将现有部分源码供 Node 执行，
+  七条轨迹有四条相同。关闭 getter 抛出时，Ark 打印 `SharedFunction`
+  后继续迭代。关闭调用抛出或返回非对象时，Ark 打印同一个内部值，第二次
+  调用 `return()` 后传播异常。现有关闭与词法帧证明仍适用于可在源码中
+  表达的词法单元。要完整输出这个方法，需要可表达模块入口内部值的路径，
+  也需要保留两次关闭的顺序和最终异常。该路径以 Previewer 为验证边界。
+  [诊断副本改动](../../../artifacts/decompile/main-d16-6110940-exact-isolated-ark/input-evidence.json) ·
+  [实样探针](../../../artifacts/decompile/main-d16-6110940-exact-ark-probe/exact-driver.js) ·
+  [七条轨迹对照](../../../artifacts/decompile/main-d16-6110940-ark-node-compare/comparison.json)
 - 复核留存清单时纠正了顺序。该表将拒绝保存为 `rejected`。
   `3882065` 之后更早的 `3909349` 在 `3b6dcf76b` 已完整，
   `3938166` 当时的首个未覆盖事件为方法 `3951649` 的 PC 3096，现已完整恢复。

@@ -9,6 +9,7 @@
 #include "operand_view.h"
 #include "value_flow.h"
 #include "argument_inputs.h"
+#include "numeric_completion.h"
 
 namespace abcd::analysis {
 namespace {
@@ -387,8 +388,6 @@ std::variant<ValueProgram, ValueImportFailure> ImportNormalValues(
             reachable ? instruction.effects.exceptional : ExceptionalCompletion::kImpossible, {index},
             reachable ? ValueLife::kLive : ValueLife::kRemoved,
             reachable ? instruction.effects.exception_cause : ExceptionCause::kUnclassified});
-        if (proof.environments.before[index] && instruction.effects.exceptional != ExceptionalCompletion::kImpossible)
-          graph.exceptional_exits.push_back({{index}, {index}, instruction.effects.before_throw});
       }
     }
     for (std::size_t v = 0; v < values.size(); ++v) {
@@ -410,6 +409,15 @@ std::variant<ValueProgram, ValueImportFailure> ImportNormalValues(
         Require(!op.result && (read_index == reads.size() || reads[read_index].instruction.value != i), Error::kInputMismatch, instruction.pc);
         continue;
       }
+      const OpId site{static_cast<std::uint32_t>(i)};
+      if (HasInertNumberInput(instruction, reads.subspan(read_index), proof.values.Facts(), {site.value})) {
+        op.normal = LanguageEffect::kNone;
+        op.before_throw = LanguageEffect::kNone;
+        op.exceptional = ExceptionalCompletion::kImpossible;
+        op.exception_cause = ExceptionCause::kUnclassified;
+      }
+      if (op.exceptional != ExceptionalCompletion::kImpossible)
+        graph.exceptional_exits.push_back({site, op.origin, op.before_throw});
       const auto plan = Operands(instruction, quota);
       Require(plan.Write().has_value() == op.result.has_value(), Error::kInputMismatch, instruction.pc);
       if (op.result)

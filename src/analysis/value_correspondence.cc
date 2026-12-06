@@ -7,6 +7,7 @@
 
 #include "value_operands.h"
 #include "operand_view.h"
+#include "numeric_completion.h"
 
 namespace abcd::analysis {
 bool MatchesEntryValue(const EntryDefinition& entry, const ScalarSlot& slot,
@@ -169,15 +170,18 @@ std::optional<ValueImportFailure> VerifyImportedValues(
         return fail(Error::kInputMismatch, input.pc);
     }
     const bool reachable = proof.environments.before[i].has_value();
+    const bool retains_effects = reachable && !HasInertNumberInput(input, reads.subspan(read_index),
+        proof.values.Facts(), {static_cast<std::uint32_t>(i)});
     if (graph.input.sites[i] != OpId{static_cast<std::uint32_t>(i)} ||
         op.origin.value != i || graph.origins[i].site.value != i ||
         graph.origins[i].pc != input.pc || graph.origins[i].original != input.origin ||
         graph.origins[i].disposition != OriginDisposition::kRetained ||
         op.life != (reachable ? ValueLife::kLive : ValueLife::kRemoved) ||
-        op.normal != (reachable ? input.effects.normal : LanguageEffect::kNone) ||
-        op.before_throw != (reachable ? input.effects.before_throw : LanguageEffect::kNone) ||
-        op.exceptional != (reachable ? input.effects.exceptional : ExceptionalCompletion::kImpossible) ||
-        op.exception_cause != (reachable ? input.effects.exception_cause : ExceptionCause::kUnclassified) || op.first_use.value != use_index)
+        op.normal != (retains_effects ? input.effects.normal : LanguageEffect::kNone) ||
+        op.before_throw != (retains_effects ? input.effects.before_throw : LanguageEffect::kNone) ||
+        op.exceptional != (retains_effects ? input.effects.exceptional : ExceptionalCompletion::kImpossible) ||
+        op.exception_cause != (retains_effects ? input.effects.exception_cause : ExceptionCause::kUnclassified) ||
+        op.first_use.value != use_index)
       return fail(Error::kInputMismatch, input.pc);
     if (op.block.value >= graph.blocks.size()) return fail(Error::kInvalidGraph, input.pc);
     const auto& block = graph.blocks[op.block.value];

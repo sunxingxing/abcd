@@ -39,6 +39,66 @@ int main() {
     test::Check(VerifyImportedValues(changed,input,proof,frame).has_value());
   }
 
+  // Number fast paths affect scheduling, but import must retain the operation
+  // and the original read. A coercible parameter can still invoke user code.
+  for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206,
+                             abc::ProfileId::kDynamic1301}) {
+    const auto op = [](abc::Opcode value) { return static_cast<std::uint8_t>(value); };
+    const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(1, 1, {false, false, false, false}));
+    struct Operand {
+      std::initializer_list<std::uint8_t> bytes;
+      bool number;
+      bool non_nan;
+    };
+    const Operand operands[]{
+        {{op(abc::Opcode::kLDA_V8), 1}, false, false},
+        {{op(abc::Opcode::kLDNAN)}, true, false},
+        {{op(abc::Opcode::kLDAI_IMM32), 0, 0, 0, 0}, true, true},
+        {{op(abc::Opcode::kLDAI_IMM32), 0, 0, 0, 0x80, // INT32_MIN
+          op(abc::Opcode::kSTA_V8), 0, op(abc::Opcode::kLDA_V8), 0}, true, true},
+    };
+    for (const auto unary : {abc::Opcode::kNEG_IMM8, abc::Opcode::kINC_IMM8, abc::Opcode::kDEC_IMM8,
+                             abc::Opcode::kTONUMERIC_IMM8}) {
+      for (const auto& operand : operands) {
+        const bool inert = unary == abc::Opcode::kTONUMERIC_IMM8 ? operand.number : operand.non_nan;
+        std::vector<std::uint8_t> bytes(operand.bytes);
+        bytes.insert(bytes.end(), {op(unary), 0,
+            op(inert ? abc::Opcode::kRETURN : abc::Opcode::kRETURNUNDEFINED)});
+        const auto body = test::Body(bytes);
+        const auto translated = BuildSemanticMethod(body, profile, frame.registers);
+        test::Check(std::holds_alternative<SemanticMethod>(translated));
+        const auto& input = std::get<SemanticMethod>(translated);
+        const auto verified = VerifySemanticSource(body, input, frame.registers, frame.locals);
+        test::Check(std::holds_alternative<SemanticProof>(verified));
+        const auto& proof = std::get<SemanticProof>(verified);
+        auto program = ImportNormalValues(body, input, proof, frame);
+        test::Check(std::holds_alternative<ValueProgram>(program));
+        auto& graph = std::get<ValueProgram>(program);
+        const auto index = graph.ops.size() - 2;
+        const auto& original = input.instructions[index];
+        auto& imported = graph.ops[index];
+        test::Check(original.effects.exceptional == ExceptionalCompletion::kMayThrow);
+        test::Check(std::get<ValueUnary>(imported.operation).op ==
+            std::get<UnaryExpression>(std::get<ScalarAssignment>(original.operation).expression).op);
+        test::Check(graph.origins[index].pc == original.pc && imported.use_count == 1);
+        test::Check(graph.uses[imported.first_use.value].input.has_value());
+        test::Check(!VerifyImportedValues(graph, input, proof, frame));
+        if (inert) {
+          test::Check(imported.normal == LanguageEffect::kNone && imported.before_throw == LanguageEffect::kNone &&
+              imported.exceptional == ExceptionalCompletion::kImpossible && graph.exceptional_exits.empty());
+        } else {
+          test::Check(imported.normal == original.effects.normal && imported.before_throw == original.effects.before_throw &&
+              imported.exceptional == ExceptionalCompletion::kMayThrow && graph.exceptional_exits.size() == 1);
+          imported.normal = LanguageEffect::kNone;
+          imported.before_throw = LanguageEffect::kNone;
+          imported.exceptional = ExceptionalCompletion::kImpossible;
+          graph.exceptional_exits.clear();
+          test::Check(VerifyImportedValues(graph, input, proof, frame).has_value());
+        }
+      }
+    }
+  }
+
   {
     const auto body = test::Body({static_cast<std::uint8_t>(abc::Opcode::kLDHOLE),
         static_cast<std::uint8_t>(abc::Opcode::kSTA_V8), 1,
