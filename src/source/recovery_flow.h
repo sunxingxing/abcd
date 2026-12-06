@@ -541,6 +541,10 @@ struct FlowEvent {
   // Exact current intrinsic phases from the sole language semantic table.
   // Missing facts retain the conservative Required fallback for graph clients.
   std::optional<SourceEffects> effects;
+  [[nodiscard]] bool NonThrowingIterationBinding() const {
+    return kind == FlowEventKind::kEnumerationBind && effects &&
+        effects->exceptional == analysis::ExceptionalCompletion::kImpossible;
+  }
   // Intrinsic effect at this event, refined with binding completion. State
   // reads and successful writes remain observations even when this is inert.
   ExpressionEvaluation effect = ExpressionEvaluation::kInert;

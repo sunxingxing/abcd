@@ -647,6 +647,33 @@ void Case(const char* path,unsigned padding,unsigned entity=451,unsigned shift=0
       test::Check(check.ActiveBytes() == 0 && check.Bytes() != 0 && check.Work() != 0);
     }
     const auto statement=sem.flow.original->iterations->statements[0];
+    {
+      auto refined = recovered;
+      const auto& loop = *refined.iterations[statement.value];
+      const auto& close = refined.iteration_closes[loop.throw_close];
+      test::Check(refined.events[loop.write.value].NonThrowingIterationBinding());
+      Take<FlowRefinement>(RefineRecoveryFlowEffects(refined, draft.tree, effects, normal),
+          "iterator-binding-completion");
+      const auto throws = [&](FlowPoint point) {
+        for (auto edge = refined.events[point.value].outgoing; edge; edge = refined.edges[*edge].outgoing)
+          if (refined.edges[*edge].completion == FlowCompletion::kThrow) return true;
+        return false;
+      };
+      test::Check(!throws(loop.write));
+      test::Check(throws(close.read) && throws(close.call));
+
+      auto immutable = draft.tree;
+      const auto target = std::get<ForOfStmt>(immutable.statements[statement.value].statement).target;
+      immutable.symbols[target.value].declaration = DeclarationKind::kConst;
+      refined = recovered;
+      TreeCheckBudget check({});
+      VerifyForOfRecovery(immutable, refined, check);
+      const auto write = refined.iterations[statement.value]->write;
+      test::Check(!refined.events[write.value].NonThrowingIterationBinding());
+      Take<FlowRefinement>(RefineRecoveryFlowEffects(refined, immutable, effects, normal),
+          "readonly-iterator-binding-completion");
+      test::Check(throws(write));
+    }
     auto wrong_alias=*sem.flow.original;
     wrong_alias.iterations->binding_values[protocol.loops[0].key.value].reset();
     test::Check(std::holds_alternative<TreeStructureError>(recover(wrong_alias)));

@@ -3356,8 +3356,9 @@ std::variant<FlowRefinement,TreeStructureError> RefineRecoveryFlowEffects(
       // Intrinsic completion belongs to this phase. Child/coercion failures
       // keep their own edges even when a lexical read cannot throw TDZ.
       const auto& source=flow.events[edge.from.value];
-      return !(edge.completion==FlowCompletion::kThrow && source.expression &&
-          source.effects && source.effects->exceptional==analysis::ExceptionalCompletion::kImpossible);
+      return !(edge.completion == FlowCompletion::kThrow &&
+          (source.NonThrowingIterationBinding() || (source.expression && source.effects &&
+           source.effects->exceptional == analysis::ExceptionalCompletion::kImpossible)));
     };
     if (flow.retired_edges && !executable.empty()) {
       SelectFlowCompletions(flow, budget, selected);
