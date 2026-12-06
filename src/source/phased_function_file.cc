@@ -296,8 +296,7 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     std::optional<ArrayRestStoreGap> rest_store_gap;
     {
       const GeneratorNames names{file, header, index, method.offset};
-      auto folded = NormalizeArrayPatterns(body, source_pcs, frame, names, left.bytes,
-          iterator_surface == IteratorSurface::kNative ? &rest_store_gap : nullptr);
+      auto folded = NormalizeArrayPatterns(body, source_pcs, frame, names, left.bytes, &rest_store_gap);
       if (const auto* error = std::get_if<abc::MetadataError>(&folded)) throw PhasedFileFailure{*error};
       auto* normalized = std::get_if<ArrayPatternBody>(&folded);
       // The remapper borrows both live bodies; include all returned arenas in
@@ -400,7 +399,8 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
           mode == InputCaptureMode::kConditional ? analysis::CapturedValues::kLanguage : analysis::CapturedValues::kReject,
           analysis::ClosureWrites::kLanguage, awaits, source_pcs, yields, initialized, &entry_modules, patterns,
           carry, iterator_surface, lexical_bindings, slot_count, entry_frames, generator_invocation_end,
-          private_fields, allow_caller_cleanup, prepare_parameter_prelude, returns);
+          private_fields, allow_caller_cleanup, prepare_parameter_prelude, returns,
+          rest_store_gap ? &*rest_store_gap : nullptr);
     };
     auto analyzed = build_phases(true, true);
     std::optional<PhasedCaptureGap> capture_gap;
@@ -516,7 +516,8 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
         failure->input_gap->allocated_bytes += budget.bytes - left.bytes;
         failure->input_gap->work += budget.work - left.work;
       }
-      if (rest_store_gap && failure->pc && *failure->pc >= rest_store_gap->begin &&
+      if (iterator_surface == IteratorSurface::kNative && rest_store_gap &&
+          failure->pc && *failure->pc >= rest_store_gap->begin &&
           *failure->pc < rest_store_gap->end && failure->completion_ports_failure) {
         const auto* close = std::get_if<CloseCompletionFailure>(&failure->completion_ports_failure->cause);
         if (close && close->derivation && close->derivation->kind == CloseEntryError::kLoop) {

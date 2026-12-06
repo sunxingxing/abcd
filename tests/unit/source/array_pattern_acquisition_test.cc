@@ -1,15 +1,72 @@
 #include "../../../src/source/array_pattern_normalize.h"
 #include "../../../src/source/array_pattern_surface.h"
+#include "../../../src/source/module_aliases.h"
+#include "../../../src/source/phased_method.h"
+#include "../../../src/source/record_host.h"
+#include "../../../src/source/syntax_resolution.h"
 #include "../../../src/source/tree_checks.h"
 #include "../../support/analysis/ssa_fixture.h"
 #include "abcd/abc/call_type.h"
 #include "abcd/source/async_completion.h"
+#include "abcd/source/record_module_context.h"
+#include "abcd/source/tree_printer.h"
 
 #include <algorithm>
+#include <iostream>
 #include <ranges>
+#include <sstream>
 
 using namespace abcd;
 using test::Check;
+
+void CheckExplicitRestStore(const corpus::AbcFile& file, const abc::Header& header,
+    const abc::MetadataIndex& index, const abc::MethodInfo& method,
+    const abc::MethodBody& body, const source::ArrayRestStoreGap& gap) {
+  using namespace source;
+  const auto lookup = std::get<abc::MethodLookup>(abc::MethodLookup::Build(index.methods));
+  const auto roles = std::get<analysis::MethodRoleIndex>(
+      analysis::MethodRoleIndex::Build(file, header, index, lookup));
+  const auto sites = std::get<analysis::FunctionCreationSites>(
+      analysis::FunctionCreationSites::Build(file, header, index, lookup));
+  const auto occurrence = sites.Find(method.offset);
+  Check(occurrence.count == 1);
+  const auto hash = std::get<corpus::FileFingerprint>(file.Fingerprint());
+  const auto owner = FunctionContext(std::get<CreationTreeContext>(CreationTreeContext::Resolve(
+      file, header, index, lookup, roles, sites, occurrence.first, MakeRouteInputIdentity(hash, header))));
+  const auto record = std::ranges::find(index.records, method.owner_offset, &abc::RecordInfo::offset);
+  Check(record != index.records.end());
+  const auto module = std::get<RecordModuleContext>(ReadRecordModuleContext(
+      file, header, index, *record, abc::FilePackaging::kMerged));
+  const PhasedModuleBinding binding{file, header, index, module, {}};
+  const auto prepare = [&](auto route, const auto* rest) {
+    return PhasedBody::Build(owner, body, {}, &binding, analysis::CapturedValues::kReject,
+        analysis::ClosureWrites::kUnknown, {}, {}, {}, {}, nullptr, {},
+        analysis::EnvironmentCarryMode::kReject, route, LexicalBindingMode::kStrict,
+        {}, {}, {}, {}, false, false, nullptr, rest);
+  };
+  Check(std::holds_alternative<PhasedControlFailure>(prepare(IteratorSurface::kNative, &gap)));
+  Check(std::holds_alternative<PhasedControlFailure>(
+      prepare(IteratorSurface::kAllowHost, static_cast<const ArrayRestStoreGap*>(nullptr))));
+  auto analyzed = std::get<PhasedBody>(prepare(IteratorSurface::kAllowHost, &gap));
+  Check(!analyzed.ForOfInput());
+  const auto phased = std::get<PhasedMethod>(PhasedMethod::Evaluate(std::move(analyzed)));
+  auto syntax = std::get<ResolvedSyntax>(ResolveFunctionSyntax(
+      file, header, index, owner, body, phased.Graph(), {1}));
+  const HostOperationBindings host{{u"fixtureAcquire", u"fixtureCheck"}, {u"fixtureCall"}};
+  const auto scope = RecordHostScope(&host);
+  auto constants = syntax.View();
+  constants.host_operations = AvailableHostOperations(&scope);
+  const auto draft = std::get<ExceptionFunctionDraft>(BuildExceptionFunctionDraft(
+      phased.Graph(), phased.TreeInput(body), phased.Evaluation(), std::move(syntax.syntax), constants));
+  std::ostringstream output;
+  const auto printed = std::get<PrintedFunction>(
+      PrintFunctionTree(draft.tree, output, {}, {}, &scope));
+  for (const auto op : {HostOperation::kAcquireIterator, HostOperation::kCheckObject, HostOperation::kCallReceiver})
+    Check(printed.host_operations.Contains(op));
+  std::ostringstream unbound;
+  Check(std::holds_alternative<TreePrintFailure>(PrintFunctionTree(draft.tree, unbound)));
+  std::cout << output.str();
+}
 
 void SplitCloseContinuation(abc::MethodBody& body, abc::CodeOffset end,
                             std::uint8_t destination, std::uint8_t retained_source) {
@@ -822,6 +879,7 @@ void RestStoreInStep(const char* path) {
   for (auto& region : body.tries) rebase(region);
   for (auto& candidate : body.handlers) rebase(candidate, &candidate == &handler);
   Check(std::holds_alternative<source::NoArrayPatternFold>(fold()) && gap && gap->store == map(old_store));
+  CheckExplicitRestStore(*file, header, index, *method, body, *gap);
 
   // Failing Step must really leave the close guard in the exhausted state.
   const auto mark_done = std::ranges::find_if(body.instructions, [&](const auto& site) {

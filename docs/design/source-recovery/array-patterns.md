@@ -355,6 +355,16 @@ may still execute at a different owner and cannot supply that proof. When
 the collection result itself is discarded, the surface still runs the full
 loop and strict indexed writes. It only omits the final result assignment.
 
+Some bytecode dispatches a strict rest write to the step handler. If replay
+proves that the handler marks the iterator exhausted and propagates the write
+error without reading `return`, the normalizer retains the bytecode and hands
+off the typed gap. A destination that provides the existing exact iterator
+acquisition, object check and receiver-call bindings can recover those blocks
+with the phased lexical layout. The raw route verifies the original effects,
+handler placement and rethrows before publication. Ordinary export keeps the
+typed gap, since a throw from an indexed assignment in a native `for…of` body
+would perform IteratorClose.
+
 Current replay requires a single collector and an original result store in
 the bytecode. Multiple live alias carriers, effectful targets
 and initialization observable by an early capture require another proof. The rest loop creates

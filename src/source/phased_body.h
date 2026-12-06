@@ -155,7 +155,8 @@ class PhasedBody {
       std::optional<abc::CodeOffset> generator_invocation_end = {},
       std::span<const analysis::PrivateFieldSite> private_fields = {},
       bool allow_caller_cleanup = false, bool prepare_parameter_prelude = false,
-      ConstructorReturnRetry* constructor_returns = nullptr);
+      ConstructorReturnRetry* constructor_returns = nullptr,
+      const ArrayRestStoreGap* raw_rest = nullptr);
   // One certified placement transition before family publication. Raw owned
   // analyses stay immutable; every subsequent view selects the same retry.
   std::variant<std::uint64_t, ForOfPlacementFailure> RetryIteratorContinuation(
