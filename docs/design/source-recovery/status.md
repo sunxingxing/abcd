@@ -17,6 +17,33 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · 结算页回退臂中的数组构造（2026-12-06）
+
+- `3938166` 的方法 `3973380` 已通过 PC 321 的成员引用校验。
+  PC 13 读取成员后，实参字段先求值可选链。PC 184 的短路判断在需要
+  回退时才从 PC 187 构造数组，依次取得两个可选元素，再调用
+  `filter` 和 `join`。普通表达式覆盖曾在试探前要求整段路径已经
+  闭合。待定成员引用的试探现在可以领到已识别的构造臂，在同一次
+  提交中核对其入口、输出、数组、元素选择、原接收者及效果顺序。
+  [原始指令](../../../artifacts/decompile/main-d16-checkout-3973380-input/decoded.txt) ·
+  [旧版发现过程](../../../artifacts/decompile/main-d16-checkout-3973380-discovery-trace/real.log) ·
+  [候选与复验](../../../artifacts/decompile/main-d16-checkout-3973380-late-arm-coverage/real.log) ·
+  [通用性审计](shape-restrictions-audit.md#成员实参回退臂中的暂存构造2026-12-06)
+- SDK API 18/24、O0/O2 的直接、预存左值、捕获和导入四种形式在
+  旧版共 16 例复现拒绝。四种形式和两个原有对照通过 1,056 组新增
+  行为比较。9 项定向 CTest 通过，两个已完整记录和 8 个正对照的
+  98 份产物逐字节一致。
+  [变体基线](../../../artifacts/decompile/main-d16-checkout-3973380-fixture-shapes/summary.json) ·
+  [行为夹具](../../../tests/integration/later_literal_arguments.mjs) ·
+  [定向 CTest](../../../artifacts/decompile/main-d16-checkout-3973380-arm-final/ctest.log) ·
+  [匹配制品](../../../artifacts/decompile/main-d16-checkout-3973380-arm-final/verification.json)
+- 结算页的首个拒绝已推进至方法 `3949880` 的 PC 25613。
+  该调用在 PC 25336 读取 `concat`，实参内还有可选的 `slice`、
+  `join` 和另一处 `concat`。简化的 28 个编译对照原已完整。
+  [当前清单](../../../artifacts/decompile/main-d16-checkout-3973380-arm-final/3938166/manifest.json) ·
+  [原始指令](../../../artifacts/decompile/main-d16-checkout-3949880-input/decoded.txt) ·
+  [简化对照](../../../artifacts/decompile/main-d16-checkout-3949880-fixture-shapes/summary.json)
+
 ## 仓内动态 ABC `d16ea822` · 结算页字段选区复验（2026-12-06）
 
 - `3938166` 的方法 `3951649` 已通过 PC 3096 的消费覆盖校验。两个
@@ -35,9 +62,9 @@
   [行为夹具](../../../tests/integration/later_literal_arguments.mjs) ·
   [本次复验](../../../artifacts/decompile/main-d16-checkout-field-continuation-final/verification.json) ·
   [定向 CTest](../../../artifacts/decompile/main-d16-checkout-field-continuation-final/ctest.log)
-- 结算页仍拒绝，首个拒绝已推进至方法 `3973380` 的 PC 321。
-  PC 13 取得的成员引用需要跨过传入对象中的可选链、逻辑回退和数组构造。
-  [当前清单](../../../artifacts/decompile/main-d16-checkout-field-continuation-final/3938166/manifest.json) ·
+- 此次修改后，首个拒绝曾推进至方法 `3973380` 的 PC 321，
+  已由本页的回退臂数组构造修复。
+  [历史清单](../../../artifacts/decompile/main-d16-checkout-field-continuation-final/3938166/manifest.json) ·
   [下一方法的原始指令](../../../artifacts/decompile/main-d16-checkout-3973380-input/decoded.txt)
 
 ## 仓内动态 ABC `d16ea822` · 商品配置的关闭失败来路（2026-12-06）

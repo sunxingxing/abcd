@@ -1532,6 +1532,12 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
             // of an arm with a recorded prefix. Its final result alone does
             // not own the earlier statements in that sequence.
             if (self_proved(value) || complete_sequence) return true;
+            // A native construction arm can require tentative placement of
+            // its literal and operand selections before it has a closed
+            // expression forest. Carry its checked entry and result into the
+            // pending Reference trial. Published arms replay that same input.
+            if (arm.construction && references.ArgumentCall(graph.uses[used.use->value]) &&
+                (construction_mode == ConstructionArmDiscovery::kPendingReferences || replay)) return true;
             if (!arm.incoming || !edge_inputs[arm.incoming->value]) return false;
             const auto input = *edge_inputs[arm.incoming->value];
             if (evaluation.literals && !literal_arms) {
