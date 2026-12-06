@@ -296,39 +296,40 @@ struct SelectionIndex {
     return logical_object_consumers.empty() ? std::nullopt : logical_object_consumers[allocation.value];
   }
 };
-struct CanonicalUses {
-  std::vector<std::optional<UseId>> heads, next;
-  CanonicalUses(const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget) {
-    budget.Array(heads, graph.values.size()); budget.Array(next, graph.uses.size());
-    // Checked identity transports are not observations. Index their eventual
-    // users at the common alias root, so copies cannot hide an early escape or
-    // invent an extra consumer. Each live occurrence is indexed once.
-    for (std::size_t i = 0; i < graph.uses.size(); ++i) {
-      budget.Step(); const auto& use = graph.uses[i];
-      if (use.life != ValueLife::kLive || IsIdentityPhiInput(plan, use)) continue;
-      const auto* owner = std::get_if<OpId>(&use.owner);
-      if (owner && (plan.operations[owner->value].kind == EvaluationKind::kAlias ||
-          plan.operations[owner->value].kind == EvaluationKind::kElidedPure)) continue;
-      const auto operand = ResolveEvaluationOperand(plan, use.operand);
-      const auto* value = std::get_if<ValueId>(&operand); if (!value) continue;
-      next[i] = heads[value->value]; heads[value->value] = UseId{static_cast<std::uint32_t>(i)};
-    }
-  }
-};
 }  // namespace
+
+CanonicalUses::CanonicalUses(const analysis::ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget) {
+  using namespace analysis;
+  budget.Array(heads, graph.values.size()); budget.Array(next, graph.uses.size());
+  // Checked identity transports are not observations. Index their eventual
+  // users at the common alias root, so copies cannot hide an early escape or
+  // invent an extra consumer. Each live occurrence is indexed once.
+  for (std::size_t i = 0; i < graph.uses.size(); ++i) {
+    budget.Step(); const auto& use = graph.uses[i];
+    if (use.life != ValueLife::kLive || IsIdentityPhiInput(plan, use)) continue;
+    const auto* owner = std::get_if<OpId>(&use.owner);
+    if (owner && (plan.operations[owner->value].kind == EvaluationKind::kAlias ||
+        plan.operations[owner->value].kind == EvaluationKind::kElidedPure)) continue;
+    const auto operand = ResolveEvaluationOperand(plan, use.operand);
+    const auto* value = std::get_if<ValueId>(&operand); if (!value) continue;
+    next[i] = heads[value->value]; heads[value->value] = UseId{static_cast<std::uint32_t>(i)};
+  }
+}
 
 // A pending cross-region value still has its original single use. Index
 // these eager ancestors once so a run of sibling selections can be offered
 // to the interval proof even when an intermediate operand is still saved.
 std::vector<analysis::OpId> ScopedExpressionRoots(const analysis::ValueProgram& graph,
-    const EvaluationPlan& plan, TreeCheckBudget& budget, std::span<std::optional<analysis::UseId>> observations) {
+    const EvaluationPlan& plan, TreeCheckBudget& budget, std::span<std::optional<analysis::UseId>> observations,
+    const CanonicalUses* admitted_uses) {
   using namespace analysis;
   Require(observations.empty() || observations.size() == graph.values.size());
   std::vector<OpId> roots;
   budget.Array(roots, graph.ops.size());
   const auto retained = budget.ActiveBytes();
   {
-    const CanonicalUses uses(graph, plan, budget);
+    std::optional<CanonicalUses> local;
+    const auto& uses = admitted_uses ? *admitted_uses : local.emplace(graph, plan, budget);
     for (std::size_t i = 0; i < observations.size(); ++i) {
       budget.Step();
       const auto use = uses.heads[i];

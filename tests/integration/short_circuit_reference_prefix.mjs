@@ -1650,9 +1650,7 @@ async function checkGroupedOptionalArguments() {
   for (const [name, body] of variants) {
     const code = `export function run(receiver, input) { ${body} }`;
     const {run: original} = await import('data:text/javascript,' + encodeURIComponent(code));
-    // The O0 grouped form has a separate accumulator forwarding boundary.
-    // Keep both levels for the previously supported continuous chain.
-    for (const level of name === 'continuous' ? [0, 2] : [2]) {
+    for (const level of [0, 2]) {
       const output = join(root, `grouped-optional-${name}-O${level}`);
       const input = `${output}.js`, abc = `${output}.abc`;
       writeFileSync(input, code);
