@@ -3,6 +3,7 @@
 #include "array_pattern_surface.h"
 #include "binding_initializer.h"
 #include "brace_plan.h"
+#include "generator_invocation_syntax.h"
 #include "readable_statements.h"
 #include "loop_syntax.h"
 #include "nullish_syntax.h"
@@ -24,6 +25,7 @@ struct SourceVariables {
   ArrayPatternSurfaces array_patterns;
   std::vector<std::optional<ExprId>> readable_equalities;
   std::uint32_t generator_prefix = 0;
+  std::vector<GeneratorFormalProperty> generator_formal_properties;
   // Peak preparation admission and conservative returned storage are distinct.
   // Callers admit the peak before releasing destroyed preparation scratch.
   std::size_t allocated_bytes = 0, retained_bytes = 0;

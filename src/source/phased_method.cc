@@ -123,7 +123,7 @@ struct PhasedBody::Storage {
   std::shared_ptr<const PhasedOmissionRefusal> omission_refusal;
   std::size_t bytes;
   std::uint64_t work;
-  std::optional<abc::CodeOffset> generator_method_entry;
+  std::optional<abc::CodeOffset> generator_invocation_end;
   std::vector<ConstructorReturnPort> constructor_returns;
   analysis::PhasedValueInput Input() const {
     return {*flow, *ssa, environments, values, proof, frame};
@@ -669,8 +669,8 @@ const PhasedClassSites& PhasedBody::Classes() const {
 const RouteInputIdentity& PhasedBody::Identity() const { return storage_->identity; }
 abc::EntityOffset PhasedBody::Target() const { return storage_->target; }
 const ControlPlan& PhasedBody::Control() const { return ExceptionControlPlan().skeleton; }
-std::optional<abc::CodeOffset> PhasedBody::GeneratorMethodEntry() const {
-  return storage_->generator_method_entry;
+std::optional<abc::CodeOffset> PhasedBody::GeneratorInvocationEnd() const {
+  return storage_->generator_invocation_end;
 }
 const ExceptionControl& PhasedBody::ExceptionControlPlan() const {
   return continuation_ ? continuation_->control : storage_->control;
@@ -687,7 +687,7 @@ const std::shared_ptr<const analysis::ValueEnvironments>& PhasedBody::SendableEn
 }
 const CellPlan* PhasedBody::Cells() const { return storage_->cells ? &*storage_->cells : nullptr; }
 ExceptionTreeInput PhasedBody::TreeInput(const abc::MethodBody& body) const {
-  return {body, storage_->Input(), storage_->regions, ExceptionControlPlan(), ForOfInput(), {}, storage_->generator_method_entry};
+  return {body, storage_->Input(), storage_->regions, ExceptionControlPlan(), ForOfInput(), {}, storage_->generator_invocation_end};
 }
 std::optional<ForOfEvaluationInput> PhasedBody::ForOfInput() const {
   if(!storage_->protocols)return {};
@@ -789,7 +789,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
     std::span<const analysis::PatternSite> patterns,
     analysis::EnvironmentCarryMode carry, IteratorSurface iterator_surface,
     LexicalBindingMode lexical_bindings, std::optional<std::uint16_t> sendable_class_slots,
-    analysis::EntryFrameCount entry_frames, std::optional<abc::CodeOffset> generator_method_entry,
+    analysis::EntryFrameCount entry_frames, std::optional<abc::CodeOffset> generator_invocation_end,
     std::span<const analysis::PrivateFieldSite> private_fields, bool allow_caller_cleanup,
     bool prepare_parameter_prelude, ConstructorReturnRetry* constructor_returns) {
   MethodPerformanceScope performance(MethodPhase::kPrepare);
@@ -799,12 +799,14 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
     PhaseBudget quota(budget);
     quota.Admit(sizeof(Storage));
     const auto frame = context.Frame();
-    if (generator_method_entry) {
+    const bool ordinary_generator = generator_invocation_end && !IsGeneratorCallable(context.Callable());
+    if (generator_invocation_end && source_pcs.empty()) return Error::kInput;
+    if (ordinary_generator) {
       const auto* method = context.ClassContext();
       if (!method || !method->MayHavePrivateGeneratorBody() || !awaits.empty() || source_pcs.empty())
         return Error::kInput;
     }
-    const bool generator_body = IsGeneratorCallable(context.Callable()) || generator_method_entry.has_value();
+    const bool generator_body = IsGeneratorCallable(context.Callable()) || generator_invocation_end.has_value();
     // Normalized suspension facts come from the same file owner's completion
     // normalization, not from opcode resemblance or provenance alone.
     // Array-pattern folding rebases any callable kind's body.
@@ -926,7 +928,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
     bool hole_marker = false, named_guard = false;
     for(std::size_t i=0;i<lifted.instructions.size();++i) {
       quota.Step();const auto& instruction=lifted.instructions[i];
-      if (generator_method_entry && RequiresHomeObject(instruction.operation)) {
+      if (ordinary_generator && RequiresHomeObject(instruction.operation)) {
         // The private generator is not a method and has no lexical super.
         // Keep this member as the same typed input gap until that binding can
         // be represented without changing reference or argument evaluation.
@@ -1640,7 +1642,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                                               std::move(omission_refusal),
                                               peak_bytes(),
                                               quota.Work(),
-                                              generator_method_entry,
+                                              generator_invocation_end,
                                               constructor_returns ? std::move(constructor_returns->ports) :
                                                   std::vector<ConstructorReturnPort>{}});
       };
@@ -2002,12 +2004,12 @@ std::variant<PhasedMethod, PhasedMethodError, EvaluationFailure> PhasedMethod::B
     const FunctionContext& context, const abc::MethodBody& body, analysis::SemanticBudget budget,
     const PhasedModuleBinding* binding, std::span<const analysis::AwaitSite> awaits,
     std::span<const abc::CodeOffset> source_pcs, std::span<const analysis::YieldSite> yields,
-    std::optional<abc::CodeOffset> generator_method_entry,
+    std::optional<abc::CodeOffset> generator_invocation_end,
     std::span<const analysis::PrivateFieldSite> private_fields) {
   auto built = PhasedBody::Build(context, body, budget, binding, analysis::CapturedValues::kReject,
       analysis::ClosureWrites::kUnknown, awaits, source_pcs, yields, {}, nullptr, {},
       analysis::EnvironmentCarryMode::kReject, IteratorSurface::kNative, LexicalBindingMode::kStrict,
-      {}, {}, generator_method_entry, private_fields);
+      {}, {}, generator_invocation_end, private_fields);
   if (const auto* error = std::get_if<PhasedMethodError>(&built)) return *error;
   if (const auto* failure = std::get_if<PhasedFlowFailure>(&built)) return failure->kind;
   if (std::holds_alternative<PhasedInputFailure>(built)) return PhasedMethodError::kValues;
@@ -2030,7 +2032,7 @@ std::variant<PhasedMethod, PhasedMethodError, EvaluationFailure> PhasedMethod::E
         aliases ? std::span<const ModuleEvaluation>(aliases->evaluations) : std::span<const ModuleEvaluation>{},
         {}, {}, analysis::ClosureWrites::kUnknown, {}, {}, for_of ? &*for_of : nullptr,
         nullptr, {}, {}, {}, {},
-        PhaseSelectionDomain{body.ExceptionControlPlan(), body.GeneratorMethodEntry()},
+        PhaseSelectionDomain{body.ExceptionControlPlan(), body.GeneratorInvocationEnd()},
         EvaluationPlan::CellCoverage::kAccesses, body.InvocationReceiverUses(), &body.ExceptionLayout(),
         body.SendableEnvironments());
     if (auto* failure = std::get_if<EvaluationFailure>(&evaluated)) {

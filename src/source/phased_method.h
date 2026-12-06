@@ -19,7 +19,7 @@ class PhasedMethod {
       std::span<const analysis::AwaitSite> awaits = {},
       std::span<const abc::CodeOffset> source_pcs = {},
       std::span<const analysis::YieldSite> yields = {},
-      std::optional<abc::CodeOffset> generator_method_entry = {},
+      std::optional<abc::CodeOffset> generator_invocation_end = {},
       std::span<const analysis::PrivateFieldSite> private_fields = {});
   // Total allowance includes the body's retained storage and recorded work.
   // Missing child ownership still rejects; staged discovery cannot publish.

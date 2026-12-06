@@ -915,6 +915,8 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
     Require(execution == GeneratorExecution::kSynchronous || execution == GeneratorExecution::kAsynchronous);
     const bool asynchronous = execution == GeneratorExecution::kAsynchronous;
     const bool ordinary = entry == GeneratorEntry::kOrdinaryMethod;
+    const bool native_formals = entry == GeneratorEntry::kNativeFormals;
+    bool formal_projection = false, writes_parameters = false;
     Require(!ordinary || !asynchronous);
     constexpr std::size_t kEntryPrefix = 3;
     Require(!code.empty());
@@ -990,9 +992,11 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
         else if (!highest_private_slot || highest_private_slot->value < address->slot.value)
           highest_private_slot = address->slot;
       } else if (!ordinary) {
-        Require(semantic->effects.normal == analysis::LanguageEffect::kNone &&
+        const bool inert = semantic->effects.normal == analysis::LanguageEffect::kNone &&
             semantic->effects.before_throw == analysis::LanguageEffect::kNone &&
-            semantic->effects.exceptional == analysis::ExceptionalCompletion::kImpossible);
+            semantic->effects.exceptional == analysis::ExceptionalCompletion::kImpossible;
+        Require(inert || native_formals);
+        formal_projection |= !inert;
       }
       const auto transfer = abc::GetControlTransfer(code[enter].decoded.opcode);
       Require(transfer && (*transfer == abc::ControlTransfer::kFallthrough ||
@@ -1062,7 +1066,7 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
       for (std::size_t i = enter; i < code.size(); ++i)
         if (code[i].branch_target) Require(*code[i].branch_target >= code[enter].offset);
       for (const auto& handler : body.handlers) Require(handler.offset >= code[enter].offset);
-      if (ordinary)
+      if (ordinary || formal_projection)
         for (std::size_t i = 0; i + 1 < body.tries.size(); ++i)
           Require(body.tries[i].offset >= code[enter].offset);
     }
@@ -1103,8 +1107,11 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
     for (std::size_t i = frame_copy_end; i < enter; ++i) {
       const auto effect = analysis::LiftRegisterEffect(code[i].decoded, frame.registers);
       const auto* access = std::get_if<analysis::RegisterEffect>(&effect); Require(access);
-      if (access->write) if (const auto* r = std::get_if<abc::RegisterId>(&*access->write))
-        Require(*r != callee && (r->value < frame.locals || (ordinary && *r >= frame.first_parameter)));
+      if (access->write) if (const auto* r = std::get_if<abc::RegisterId>(&*access->write)) {
+        const bool parameter = *r >= frame.first_parameter;
+        Require(*r != callee && (r->value < frame.locals || ((ordinary || native_formals) && parameter)));
+        writes_parameters |= native_formals && parameter;
+      }
     }
     failure = {Error::kKind, Check::kCompletionCatch, {}};
     std::size_t handler;
@@ -1178,6 +1185,8 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
       throw Error::kResourceLimit;
     GeneratorBody result;
     result.creation = code[enter].offset;
+    result.requires_formal_projection = formal_projection || writes_parameters;
+    result.writes_parameters = writes_parameters;
     result.body.instructions.reserve(code.size()); result.source_pcs.reserve(code.size());
     result.yields.reserve(yield_count);
     std::vector<std::uint8_t> interior(code.size()), retained(code.size(), 1);

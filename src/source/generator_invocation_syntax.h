@@ -20,7 +20,7 @@ void VisitGeneratorEvents(const FunctionTree& tree, const OriginalFlow& original
         op.exceptional != analysis::ExceptionalCompletion::kImpossible;
     if (!effect && !op.control && !op.statement_kind) continue;
     const auto& origin = original.origins[op.origin.value];
-    const bool invocation = origin.original.value_or(origin.pc) < *tree.generator_method_entry;
+    const bool invocation = origin.original.value_or(origin.pc) < *tree.generator_invocation_end;
     std::optional<GeneratorSyntaxOwner> node;
     if (op.intrinsic_property) node = *op.intrinsic_property;
     else if (op.intrinsic_expression) node = *op.intrinsic_expression;
@@ -34,10 +34,21 @@ void VisitGeneratorEvents(const FunctionTree& tree, const OriginalFlow& original
 struct GeneratorInvocationSyntax {
   std::uint32_t prefix = 0;
   std::vector<std::uint32_t> statement_roots;
+  std::vector<ExprId> formal_reads;
 
   bool Contains(StmtId statement) const {
     return prefix && statement_roots[statement.value] < prefix;
   }
+};
+
+// A checked Get and its declaration become one native object binding
+// property. The immutable original tree still owns the effect and its PC.
+struct GeneratorFormalProperty {
+  std::size_t parameter;
+  std::uint32_t root_index;
+  StmtId statement;
+  ExprId read;
+  SymbolId binding;
 };
 
 }  // namespace abcd::source

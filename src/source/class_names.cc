@@ -47,7 +47,7 @@ class NamePlan {
     // descendants for lookup; lexical traversal enters them at FunctionExpr.
     for (std::size_t i = 0; i < trees_.size(); ++i) {
       const auto* tree = trees_[i].tree;
-      needs_private_generator_ |= tree->generator_method_entry.has_value();
+      needs_private_generator_ |= tree->generator_invocation_end && !IsGeneratorCallable(tree->callable);
       needs_concurrent_imports_ |= tree->concurrent && !tree->concurrent->Requests().empty();
       for (const auto& node : tree->expressions) {
         budget_.Step();

@@ -222,7 +222,8 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     std::vector<analysis::AwaitSite> awaits;
     std::vector<analysis::YieldSite> yields;
     bool concurrent_projection = false;
-    std::optional<abc::CodeOffset> generator_method_entry;
+    std::optional<abc::CodeOffset> generator_invocation_end;
+    bool generator_parameter_writes = false;
     const auto* class_method = context.ClassContext();
     if (private_class && class_method && class_method->Constructor()) {
       const auto* initializer = private_class->ConstructorInitializer(method.offset);
@@ -244,7 +245,7 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
       auto normalization = NormalizeGenerator(body, frame, header.profile,
           kSourceResourceFailures, left.bytes, &names,
           context.Callable() == CallableKind::kAsyncGenerator ? GeneratorExecution::kAsynchronous : GeneratorExecution::kSynchronous,
-          raw_generator ? GeneratorEntry::kOrdinaryMethod : GeneratorEntry::kNative);
+          raw_generator ? GeneratorEntry::kOrdinaryMethod : GeneratorEntry::kNativeFormals);
       if (const auto* error = std::get_if<GeneratorCompletionFailure>(&normalization)) {
         // Preserve the existing typed omission for raw protocols whose entry
         // or continuation has not been proved. Resource failures stay errors.
@@ -254,7 +255,8 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
         auto normalized = std::get<GeneratorBody>(std::move(normalization));
         arena(normalized.body.instructions); arena(normalized.source_pcs); arena(normalized.yields); arena(normalized.awaits);
         arena(normalized.body.tries); arena(normalized.body.handlers);
-        if (raw_generator) generator_method_entry = normalized.creation;
+        if (raw_generator || normalized.requires_formal_projection) generator_invocation_end = normalized.creation;
+        generator_parameter_writes = normalized.writes_parameters;
         source_pcs = std::move(normalized.source_pcs); yields = std::move(normalized.yields); awaits = std::move(normalized.awaits);
         original.emplace(std::move(body)); body = std::move(normalized.body);
       }
@@ -397,7 +399,7 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
       return PhasedBody::Build(context, body, left, modules,
           mode == InputCaptureMode::kConditional ? analysis::CapturedValues::kLanguage : analysis::CapturedValues::kReject,
           analysis::ClosureWrites::kLanguage, awaits, source_pcs, yields, initialized, &entry_modules, patterns,
-          carry, iterator_surface, lexical_bindings, slot_count, entry_frames, generator_method_entry,
+          carry, iterator_surface, lexical_bindings, slot_count, entry_frames, generator_invocation_end,
           private_fields, allow_caller_cleanup, prepare_parameter_prelude, returns);
     };
     auto analyzed = build_phases(true, true);
@@ -572,6 +574,23 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
       admit(residual.allocated_bytes); step(residual.work); body = std::move(residual.body);
       phases = Take<PhasedBody>(build_phases(false));
       admit(phases.AllocatedBytes()); step(phases.Work());
+    }
+    if (generator_parameter_writes) {
+      Require(generator_invocation_end && source_pcs.size() == body.instructions.size() &&
+          phases.Graph().ops.size() == body.instructions.size(), Error::kIdentity);
+      // Invocation writes to ABI formals must already have moved through the
+      // native default certificate. A live body write is still a prefix gap.
+      for (std::size_t i = 0; i < source_pcs.size() && source_pcs[i] < *generator_invocation_end; ++i) {
+        step(1);
+        if (phases.Graph().ops[i].life != analysis::ValueLife::kLive) continue;
+        const auto lifted = analysis::LiftRegisterEffect(body.instructions[i].decoded, frame.registers);
+        const auto* effect = std::get_if<analysis::RegisterEffect>(&lifted);
+        Require(effect, Error::kIdentity);
+        if (effect->write) if (const auto* destination = std::get_if<abc::RegisterId>(&*effect->write);
+            destination && *destination >= frame.first_parameter)
+          throw PhasedFileFailure{GeneratorCompletionFailure{FunctionEmitError::kKind,
+              GeneratorCompletionCheck::kPrelude, source_pcs[i]}};
+      }
     }
     const auto input = phases.TreeInput(body).input;
     auto guarded_result = analysis::ProveGuardedReads(phases.Graph(), left);

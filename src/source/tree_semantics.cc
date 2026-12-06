@@ -81,8 +81,8 @@ std::variant<TreeSemantics, TreeSemanticError> VerifySemantics(
   try {
     if (admitted_environments && (!evaluation.cells ||
         evaluation.cells->environments.get() != admitted_environments)) return Error::kOperand;
-    if (tree.generator_method_entry != (exceptions ? exceptions->generator_method_entry : std::nullopt) ||
-        tree.generator_method_entry != evaluation.invocation_end)
+    if (tree.generator_invocation_end != (exceptions ? exceptions->generator_invocation_end : std::nullopt) ||
+        tree.generator_invocation_end != evaluation.invocation_end)
       return Error::kOperand;
     TreeCensusFailure census;
     const auto* carried = constants.carried_cells ? &*constants.carried_cells : nullptr;

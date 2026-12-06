@@ -595,9 +595,9 @@ struct FunctionTree {
   analysis::CfgRevision cfg_revision;
   FunctionOwnerId owner;
   CallableKind callable;
-  // Proved raw generator allocation in an externally ordinary class method.
-  // The native generator is private to the method's emitted body.
-  std::optional<abc::CodeOffset> generator_method_entry;
+  // The proved allocation separates invocation-time source events from the
+  // generator body. An ordinary class method keeps a private native generator.
+  std::optional<abc::CodeOffset> generator_invocation_end;
   Strictness strictness;
   std::optional<SymbolId> self;
   ScopeId parameter_scope;

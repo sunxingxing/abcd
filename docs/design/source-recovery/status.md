@@ -17,6 +17,27 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · 生成器调用阶段的对象形参（2026-12-06）
+
+- `6660118/index.mjs` 已越过方法 `6660773` 的生成器前置阶段。旧版在原
+  PC 7 拒绝默认对象分配，后续 PC 12/20/28 是三个属性读取。现有默认值
+  证明负责移除已表达的形参写入，分相图及原始位置负责区分调用和继续执行。
+  源码投影逐项核对调用阶段的读取、字段绑定与形参顺序，将已证明的字段
+  打印到对象解构形参。属性读取的位置随字段移入签名。
+  [旧版复现](../../../artifacts/decompile/main-d16-6660118-formal-entry/prelude.json) ·
+  [通用性审计](shape-restrictions-audit.md#生成器调用阶段的对象形参2026-12-06)
+- Release 定向 CTest 7 项通过。SDK API 18/24、O0/O2 下共 576 组 Node
+  行为对照，覆盖同步和异步生成器、必需与默认参数、多个解构参数、带引号
+  的字段、每次调用新建的默认对象和函数体内解构。断言 getter 顺序和异常发生阶段、
+  生成器实例原型、函数长度、默认对象身份，以及签名内字段的位置映射。
+  `6612034` 和三条邻近记录以 8 worker 配置导出的 22 份制品逐字节一致。
+  [定向测试](../../../artifacts/decompile/main-d16-native-generator-formals-done/ctest.log) ·
+  [制品对照](../../../artifacts/decompile/main-d16-native-generator-formals-done/report.json)
+- 记录仍拒绝。当前第一个失败是另一生成器方法 `6663528`，原 PC 511，工作
+  PC 402，调用 `179` 的属性读取 `109` 停在 `kNotInline > kRoot >
+  kCrossRegionValue`。整包与性能扫描仍暂停。
+  [记录诊断](../../../artifacts/decompile/main-d16-native-generator-formals-done/real/manifest.json)
+
 ## 仓内动态 ABC `d16ea822` · 分组可选链的寄存器搬运（2026-12-06）
 
 - SDK O0 的分组实参现可完整恢复。前一实现只能找到该值的两个判空测试，
@@ -36,12 +57,12 @@
   邻近记录的 22 份制品按同一 8 worker 配置逐字节一致。
   [行为测试](../../../artifacts/decompile/main-d16-o0-canonical-final/ctest.log) ·
   [制品对照](../../../artifacts/decompile/main-d16-o0-canonical-final/report.json)
-- 下一条 `6660118/index.mjs` 的生成器 `6660773` 仍在 `kPrelude` 拒绝，原
+- 下一条 `6660118/index.mjs` 当时在生成器 `6660773` 的 `kPrelude` 拒绝，原
   PC 7 分配默认参数对象，PC 12/20/28 读三个属性，PC 34 才创建生成器。
   SDK API 18/24 的同步和 async 生成器、必需解构参数和对象默认参数均复现
   前置阶段的拒绝。普通函数接受同类参数，把解构写入生成器函数体也可输出，
-  但会把可见的 getter 和抛错从调用阶段推迟到 `.next()`。后续需要保留原生
-  形参的求值边界。
+  但会把可见的 getter 和抛错从调用阶段推迟到 `.next()`。本页上一节记录了
+  保留原生形参求值边界的修复。
   [实样入口](../../../artifacts/decompile/main-d16-6660118-formal-entry/prelude.json) ·
   [夹具结果](../../../artifacts/decompile/main-d16-6660773-generator-formal-oracle/report.json) ·
   [调用阶段行为](../../../artifacts/decompile/main-d16-6660773-generator-formal-oracle/entry-timing.json)
