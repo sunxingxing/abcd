@@ -17,6 +17,27 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · Taro 入口完整恢复（2026-12-06）
+
+- `6660118/index.mjs` 完整导出 238,882 字节，Node 语法检查通过。方法
+  `6663528` 在 `yield` 前读取 `Object.assign` 并计算第一个实参，正常续接后
+  使用保留的函数和接收者调用。生成器 `.return()` 沿同一暂停点的已验
+  关闭端口离开循环，原有异常顺序和关闭结果继续由源码流核对。
+  `6660773` 在签名中声明三个解构字段，函数体私有临时变量保留在原体内。
+  [真实记录](../../../artifacts/decompile/main-d16-yield-close-final-check/real/manifest.json) ·
+  [通用性审计](shape-restrictions-audit.md#生成器成员调用与迭代器关闭2026-12-06)
+- Release 定向 CTest 9 项通过。SDK API 18 的 O0/O2 成员调用夹具完成
+  1,920 组 Node 和 1,920 组 Ark 行为对照。回编副本仅改用 SDK 接受的
+  导出别名拼写。生成器形参的 SDK API 18/24 用例完成 672 组对照。
+  四条已发布记录按 8 worker 配置导出的 22 份制品逐字节一致。
+  [CTest](../../../artifacts/decompile/main-d16-yield-close-ctest/ctest.log) ·
+  [Ark 对照](../../../artifacts/decompile/main-d16-yield-close-ark-final/report.json) ·
+  [制品对照](../../../artifacts/decompile/main-d16-yield-close-final-check/report.json)
+- 嵌套循环的多级关闭、需要异常处理或 `finally` 接管的 RETURN 清理，
+  仍需各自的完成路径证明。定向验证覆盖到当前记录与夹具，整包和性能
+  回归按暂停约定留待后续。
+  [边界用例](../../../artifacts/decompile/main-d16-yield-close-candidate-o0/report.json)
+
 ## 仓内动态 ABC `d16ea822` · 生成器 RETURN 清理的入口值（2026-12-06）
 
 - `6663528` 的等价 SDK O0 夹具此前在 `kReturnCleanup` 拒绝。编译器在
@@ -35,12 +56,10 @@
   [CTest 和反例](../../../artifacts/decompile/main-d16-generator-return-capture-delivery/ctest.log) ·
   [Ark 对照](../../../artifacts/decompile/main-d16-generator-return-capture-ark-final/report.json) ·
   [制品对照](../../../artifacts/decompile/main-d16-generator-return-capture-candidate/report.json)
-- 含成员调用的 O0 变体已到达 O2 的同一引用证明。实际 `6660118` 仍在
-  `6663528` 原 PC 511 拒绝。原 PC 402 的 RETURN 分派已有关闭端口证书，
-  保留的有效载荷是 PC 382 的 `yield` 结果，NEXT 则在 PC 509 继续当前调用。
-  表达式调度仍读取含这条 RETURN 边的工作图，源码流的 `kResumeReturn`
-  目前也还没有消费与该暂停点对应的关闭端口。后续需要把已证的 RETURN
-  行为连到暂停点，并保留正常续接的成员读取和实参次序。
+- 本次入口值修复后，含成员调用的 O0 变体到达 O2 的同一引用证明。
+  在当时的 `6660118` 中，`6663528` 原 PC 511 仍拒绝。原 PC 402 的
+  RETURN 分派已有关闭端口证书，保留 PC 382 的 `yield` 结果，NEXT
+  则在 PC 509 续接调用。上节记录了表达式调度和源码流对这两条边的恢复。
   [原始相位和关闭端口](../../../artifacts/decompile/main-d16-6663528-focused-obligations/real.log) ·
   [真实记录](../../../artifacts/decompile/main-d16-generator-return-capture-candidate/real/manifest.json)
 
@@ -60,7 +79,7 @@
   `6612034` 和三条邻近记录以 8 worker 配置导出的 22 份制品逐字节一致。
   [定向测试](../../../artifacts/decompile/main-d16-native-generator-formals-done/ctest.log) ·
   [制品对照](../../../artifacts/decompile/main-d16-native-generator-formals-done/report.json)
-- 记录仍拒绝。当前第一个失败是另一生成器方法 `6663528`，原 PC 511，工作
+- 当时第一个失败变为另一生成器方法 `6663528`，原 PC 511，工作
   PC 402，调用 `179` 的属性读取 `109` 停在 `kNotInline > kRoot >
   kCrossRegionValue`。整包与性能扫描仍暂停。
   [记录诊断](../../../artifacts/decompile/main-d16-native-generator-formals-done/real/manifest.json)
@@ -70,9 +89,8 @@
   `try/catch` 的无循环对照在 O0/O2 均完整。O0 的循环版本先停在生成器
   `kReturnCleanup`，本页上一节记录了入口值修复。分相调度确认实样和 O2 夹具的读取与调用
   满足 `SameCatch`，但读取、前一个实参、`yield` 均与最终调用分属不同的
-  顺序区间。下次在这条记录内核对已经证明的迭代器关闭与生成器完成路径，
-  让调用表达式复用其中的正常继续执行，保持 `return()`、`throw()`、异常
-  和寄存器复制路径的独立义务。
+  顺序区间。当前由 Taro 入口完整恢复一节跟踪迭代器关闭、生成器续接及
+  调用引用的证明。
   [实样表达式追踪](../../../artifacts/decompile/main-d16-6663528-expression-corridor/real.log) ·
   [O2 夹具追踪](../../../artifacts/decompile/main-d16-6663528-expression-corridor/fixture.log) ·
   [正反例](../../../artifacts/decompile/main-d16-6663528-loop-yield-reference/report.json)

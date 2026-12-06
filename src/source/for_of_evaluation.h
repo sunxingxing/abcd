@@ -15,6 +15,22 @@ inline bool HasExplicitForOfPayload(analysis::PendingCompletionKind kind, bool e
 inline bool ForOfOperation(const EvaluationPlan& p,analysis::OpId id) {
   return p.for_of && id.value<p.for_of->operations.size() && p.for_of->operations[id.value].has_value();
 }
+inline bool YieldReturnDispatch(const EvaluationPlan& plan, analysis::OpId operation) {
+  return ForOfOperation(plan, operation) &&
+      plan.for_of->operations[operation.value]->role == ForOfRole::kYieldReturnDispatch;
+}
+inline const ForOfYieldReturn* YieldReturnBranch(const EvaluationPlan& plan, analysis::OpId branch) {
+  if (!YieldReturnDispatch(plan, branch)) return nullptr;
+  const auto& routes = plan.for_of->yield_returns;
+  const auto at = std::ranges::lower_bound(routes, branch, {}, &ForOfYieldReturn::branch);
+  return at != routes.end() && at->branch == branch ? &*at : nullptr;
+}
+inline bool NativeYieldReturn(const EvaluationPlan& plan, analysis::OpId yield) {
+  if (!plan.for_of) return false;
+  const auto& routes = plan.for_of->yield_returns;
+  const auto at = std::ranges::lower_bound(routes, yield, {}, &ForOfYieldReturn::yield);
+  return at != routes.end() && at->yield == yield;
+}
 // The iterator's private transport has no source evaluation. Callers still
 // check their normal edges and exceptional staging before spanning it.
 bool IsForOfTransport(const analysis::ValueProgram&, const EvaluationPlan&, analysis::OpId);

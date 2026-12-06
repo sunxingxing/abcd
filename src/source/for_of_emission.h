@@ -44,6 +44,7 @@ struct ForOfEmissionClose {
   // The qualified entry preserves a Return without executing this close.
   bool closed_return = false;
   bool requires_finalizer = false;
+  std::optional<analysis::OpId> yield;
   bool operator==(const ForOfEmissionClose&) const = default;
 };
 // Keep the original control IDs available to every consumer. Ordinary units

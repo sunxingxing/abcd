@@ -570,6 +570,13 @@ class FlowCheck {
         if(switched){cursor=switch_follow;continue;}
         if (!node.arms) NormalEdges(source, block, child);
         if(iteration_ && predicate) {
+          if (const auto* route = YieldReturnBranch(evaluation_, *predicate)) {
+            std::uint32_t empty = 0;
+            for (const auto edge : {std::optional{route->returned}, route->preparation_commit, route->close_entry})
+              if (edge && !iteration_->exit_copies.Suppresses(*edge)) edges_->Consume(*edge, BlockStmt{}, empty);
+            edges_->Consume(route->next, block, child);
+            cursor = route->continuation; continue;
+          }
           const auto member=evaluation_.for_of->operations[predicate->value];
           if (member && member->role == ForOfRole::kDecision) {
             const auto& loop = iteration_->loops[member->protocol.value];

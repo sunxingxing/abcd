@@ -145,6 +145,13 @@ std::vector<GeneratorFormalProperty> PlanGeneratorFormalProperties(const Functio
         require(declaration && !declaration->initializer);
         continue;
       }
+      if (const auto* declaration = std::get_if<DeclarationStmt>(&node); declaration && !declaration->initializer) {
+        // Root temporaries without an initializer can stay in the body. A
+        // parameter property getter cannot read a body-local declaration.
+        const auto& symbol = tree.symbols[declaration->symbol.value];
+        require(symbol.kind == BindingKind::kCompilerTemporary && symbol.declaration == DeclarationKind::kLet);
+        continue;
+      }
       SymbolId binding{};
       std::optional<ExprId> initializer;
       if (const auto* decl = std::get_if<DeclarationStmt>(&node)) {
@@ -187,6 +194,14 @@ std::vector<GeneratorFormalProperty> PlanGeneratorFormalProperties(const Functio
     require(properties.size() == count);
     std::ranges::sort(bound, [&](SymbolId a, SymbolId b) { budget.Step(); return a < b; });
     require(std::adjacent_find(bound.begin(), bound.end(), [&](SymbolId a, SymbolId b) { budget.Step(); return a == b; }) == bound.end());
+    for (std::uint32_t i = 0; i < syntax.prefix; ++i) {
+      budget.Step(); const auto id = tree.children[root.first_child + i];
+      const auto* declaration = std::get_if<DeclarationStmt>(&tree.statements[id.value].statement);
+      if (!declaration || declaration->initializer || bindings.omitted[id.value]) continue;
+      require(!std::ranges::binary_search(bound, bindings.Storage(declaration->symbol), [&](SymbolId a, SymbolId b) {
+        budget.Step(); return a < b;
+      }));
+    }
     budget.Release(budget.ActiveBytes() - retained);
     return properties;
 }

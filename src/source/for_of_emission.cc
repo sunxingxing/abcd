@@ -1901,6 +1901,15 @@ ForOfEmissionView Build(const ValueProgram& g,const ForOfEvaluationInput& source
         plan, out, close_raw, close_transfers, q);
     IndexExhaustionSteps(g, source, *evaluation, raw_blocks, bundles, out, q);
   }
+  for (const auto& route : plan.yield_returns) {
+    q.Step();
+    const auto& loop = out.loops[route.protocol.value];
+    auto* close = out.closes[route.close.value];
+    q.Require(close && !close->closed_return && !close->requires_finalizer &&
+        loop.lowering == ForOfLowering::kLanguage && !loop.enclosing &&
+        (out.close_stages.transfers.empty() || !out.close_stages.transfers[route.close.value]));
+    close->yield = route.yield;
+  }
   out.allocated_bytes=out.loops.capacity()*sizeof(ForOfEmissionLoop)+out.wrappers.capacity()*sizeof(out.wrappers[0])+out.closes.Bytes()+out.ports.capacity()*sizeof(ForOfClosePort)+out.close_blocks.capacity()+out.forwarding.regions.capacity()*sizeof(out.forwarding.regions[0])+(out.forwarding.blocks.capacity()+out.forwarding.operations.capacity()+out.forwarding.exits.capacity())*sizeof(std::optional<TryId>)+out.forwarding.close_enclosures.capacity()*sizeof(TryId);
   out.allocated_bytes += out.throw_routes.capacity() * sizeof(out.throw_routes[0]) +
       out.close_stages.entries.capacity() * sizeof(out.close_stages.entries[0]) +

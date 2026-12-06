@@ -1,5 +1,38 @@
 # 按用户要求进行的恢复条件审计
 
+## 生成器成员调用与迭代器关闭（2026-12-06）
+
+1. **是否共因。** `6663528` 与 SDK O0/O2 的命名、计算成员调用共享
+   同一义务。跨 `yield` 的调用必须保留接收者、属性读取和之前的实参。
+   旧版将编译器的 RETURN 分派算入普通求值次序，成员引用跨越了被截断的
+   顺序区间。O0 另有已在生成器准备阶段验证的判定值保存，O2 直接转入
+   同一类关闭端口。无循环的同形调用可以沿用原有的暂停次序证明。
+   [旧版追踪](../../../artifacts/decompile/main-d16-6663528-expression-corridor/real.log) ·
+   [等价形态和边界](../../../artifacts/decompile/main-d16-yield-close-candidate-o0/report.json)
+2. **还会在哪里发生。** 命名键、计算键、嵌套实参、同一方法连续读取以及
+   后续才读取方法的对照覆盖了暂停前后的不同求值顺序。嵌套循环的多级关闭、
+   额外捕获或最终清理，以及 async 和委托协议仍由各自的完成规则处理。
+   [行为夹具](../../../tests/integration/generator_yield_reference.mjs) ·
+   [边界用例](../../../artifacts/decompile/main-d16-yield-close-candidate-o0/report.json)
+3. **什么可以复用。** 已验证的 RETURN 臂必须把当前暂停结果交给原生
+   迭代器关闭端口并返回调用者，NEXT 边必须到达该暂停点的续接位置。
+   纯判定只能属于这条分派，可选的纯保存不得有普通源码读取。当前表示
+   接纳直接终止的单循环关闭。两套行为对照覆盖暂停后替换被调用方法、
+   属性和实参抛错、关闭方法缺失、非函数、返回原始值以及抛错。
+   `6660773` 的独立打印义务只容许无初始化器且与解构绑定无别名的编译器
+   临时变量留在体内，保留其原作用域和位置。
+   [行为与形参测试](../../../artifacts/decompile/main-d16-yield-close-ctest/ctest.log) ·
+   [Ark 对照](../../../artifacts/decompile/main-d16-yield-close-ark-final/report.json)
+4. **是否统一。** 现有迭代器求值证明借用原图、值身份、控制布局和
+   CompletionPorts，对这类暂停记录少量已验边。表达式调度和树投影沿
+   同一 NEXT 边，原物理边仍参与原有复制校验，源码流在同一
+   `YieldExpr` 处按 RETURN 进入已验关闭。源码流复用现有关闭路径和
+   缓存，独立检查关闭归属、结果、目标和异常。无需另建输入图、运行
+   新求解器或复制邻接表。
+   [证明](../../../src/source/for_of_evaluation.cc) ·
+   [源码流](../../../src/source/recovery_flow.cc) ·
+   [关闭复验](../../../src/source/for_of_recovery.cc)
+
 ## 生成器 RETURN 清理的入口值（2026-12-06）
 
 1. **是否共因。** O0 在进入循环的 RETURN 清理时保存已经成功的判定，

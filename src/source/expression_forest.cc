@@ -638,7 +638,7 @@ class ForestBuilder {
     if(iteration_view_) {
       Reserve(forest_.for_of_exits,iteration_view_->closes.size());forest_.for_of_exits.resize(iteration_view_->closes.size());
       for(std::size_t n=0;n<iteration_view_->closes.size();++n){Step();const auto& close=iteration_view_->closes[n];
-        if(!close || !close->payload)continue;
+        if(!close || !close->payload || close->yield)continue;
         const auto& edge=graph_.edges[close->edge.value];
         if (!HasExplicitForOfPayload(close->pending.kind, edge.kind == analysis::FlowEdgeKind::kException,
             iteration_view_->close_blocks[edge.source.value])) continue;

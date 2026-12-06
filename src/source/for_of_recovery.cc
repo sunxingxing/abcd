@@ -419,10 +419,27 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
     budget.Step(); return loop.lowering == ForOfLowering::kArkInlineClose;
   });
   std::pmr::vector<std::optional<std::uint32_t>> bound_closes(&scratch);
-  if (has_ark_close || !native.enclosing_breaks.empty()) {
+  if (has_ark_close || !native.enclosing_breaks.empty() || !native.yield_returns.empty()) {
     budget.Step(native.view.closes.size()+f.iteration_closes.size());
     bound_closes.resize(native.view.closes.size());
-    BindCloseActions(tree,native,f,close_entries,bound_closes,scratch,budget,certificate && has_ark_close);
+    if (has_ark_close || !native.enclosing_breaks.empty())
+      BindCloseActions(tree,native,f,close_entries,bound_closes,scratch,budget,certificate && has_ark_close);
+  }
+  for (const auto& resume : native.yield_returns) {
+    budget.Step(); const auto& route = resume.route;
+    Need(resume.expression.value < f.actions.size() && f.actions[resume.expression.value] &&
+        route.close.value < bound_closes.size() && !bound_closes[route.close.value] &&
+        route.yield.value < raw.operations.size() && raw.operations[route.yield.value].expression == resume.expression);
+    const auto before = f.actions[resume.expression.value]->before;
+    Need(f.events[before.value].kind == FlowEventKind::kSuspend);
+    const auto entry = ArcTarget(f, before, FlowCompletion::kResumeReturn, budget);
+    Need(entry.value < close_entries.size() && close_entries[entry.value]);
+    const auto close = *close_entries[entry.value];
+    const auto& action = f.iteration_closes[close];
+    Need(action.loop == native.statements[route.protocol.value] && action.target == f.terminal &&
+        action.pending == PendingCompletionKind::kReturn && !action.guard_bypass);
+    Close(f, action, budget);
+    bound_closes[route.close.value] = close;
   }
   std::pmr::vector<std::uint8_t> enclosing_breaks(&scratch);
   if (!native.enclosing_breaks.empty()) {
@@ -841,6 +858,7 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
     handlers[b]=owner;f.original_phases[b]=FlowIterationPhase{owner,WorkBlockId{b}};
   }
   for(std::uint32_t e=0;e<raw.exceptional_exits.size();++e){budget.Step();const auto& exit=raw.exceptional_exits[e];if(!exit.handler)continue;
+    if (f.original_exceptions[e] && std::holds_alternative<FlowExcludedYieldReturnTestFailure>(*f.original_exceptions[e])) continue;
     // A forwarded cleanup rethrow is owned by the protocol forwarding proof.
     if(!native.view.forwarding.operations.empty() && native.view.forwarding.operations[exit.op.value])continue;
     const auto member=native.operations[exit.op.value];

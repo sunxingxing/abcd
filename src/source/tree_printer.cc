@@ -2401,8 +2401,9 @@ class TreePrinter {
     const auto& body = std::get<BlockStmt>(Tree().statements[Tree().body.value].statement);
     for (auto i = begin; i < end; ++i) {
       Step();
-      Boundary({Tree().body, i});
       const auto statement = Tree().children[body.first_child + i];
+      if (!Initializers().omitted[statement.value]) continue;
+      Boundary({Tree().body, i});
       Result().statements[statement.value] = {written_, written_};
       Result().statement_extents[statement.value] = GeneratedExtent::kBoundary;
     }
@@ -3100,9 +3101,7 @@ class TreePrinter {
         if (at.id != Tree().body) ++at.depth;
       }
     }
-    const auto start = at.id == Tree().body && !Variables().generator_formal_properties.empty()
-        ? Variables().generator_prefix : 0;
-    Push(BlockCursor{at.id, start, at.depth, at.block, at.predicate_cases});
+    Push(BlockCursor{at.id, 0, at.depth, at.block, at.predicate_cases});
   }
   void StatementNode(const DeclarationStmt& node, Statement at) {
     if (Tree().symbols[node.symbol.value].temporary == TemporaryReason::kEnvironmentCarry &&
@@ -3975,6 +3974,17 @@ class TreePrinter {
     if (!generator_method_body_ && generator_invocation_cut_ && ClassRoot() && at.id == Tree().body &&
         at.index == generator_invocation_cut_) return;
     const auto& block = std::get<BlockStmt>(Tree().statements[at.id.value].statement);
+    const auto& formals = Variables().generator_formal_properties;
+    if (at.id == Tree().body && !formals.empty() && at.index < Variables().generator_prefix) {
+      const auto statement = Tree().children[block.first_child + at.index];
+      const auto field = std::ranges::lower_bound(formals, at.index, [&](auto a, auto b) {
+        Step(); return a < b;
+      }, &GeneratorFormalProperty::root_index);
+      if (Initializers().omitted[statement.value] || (field != formals.end() && field->root_index == at.index)) {
+        Push(BlockCursor{at.id, at.index + 1, at.depth, at.form, at.predicate_cases});
+        return;
+      }
+    }
     const auto tail = Loops().tail_starts[at.id.value];
     const auto end = tail.value_or(block.child_count);
     const auto moved = [&](std::uint32_t index) {

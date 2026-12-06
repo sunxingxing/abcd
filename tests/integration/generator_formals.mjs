@@ -11,6 +11,12 @@ const cases = {
   required: 'function* run({a: x, "b-b": y, __proto__: z}) { yield [x, y, z]; }',
   multiple: 'function* run({a}, {b, c}) { yield [a, b, c]; }',
   async: 'async function* run({a, b, c} = {}) { yield [a, b, c]; }',
+  bodyTemporary: `function* run({a, b, c} = {}) {
+    let result;
+    try { if (a) throw {tag: b}; result = [a, b, c]; }
+    catch (error) { result = error?.tag ? b : c; }
+    yield result;
+  }`,
   literal: 'function* run(input = {}) { yield input; }',
   body: 'function* run(input) { const {a, b, c} = input; yield [a, b, c]; }',
 };
@@ -19,6 +25,7 @@ const formalKeys = {
   required: ['a', 'b-b', '__proto__'],
   multiple: ['a', 'b', 'c'],
   async: ['a', 'b', 'c'],
+  bodyTemporary: ['a', 'b', 'c'],
   literal: [],
   body: [],
 };

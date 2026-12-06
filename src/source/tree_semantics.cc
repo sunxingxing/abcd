@@ -160,6 +160,16 @@ std::variant<TreeSemantics, TreeSemanticError> VerifySemantics(
         RequireTree(phase.input.value < members.size(), TreeStructureError::kOwnership);
       }
       const auto& plan=*evaluation.for_of;
+      checked.Array(retained.yield_returns, plan.yield_returns.size());
+      for (std::size_t i = 0; i < plan.yield_returns.size(); ++i) {
+        checked.Step(); const auto& route = plan.yield_returns[i];
+        const auto expression = flow->expressions[route.yield.value];
+        RequireTree(expression && std::holds_alternative<YieldExpr>(tree.expressions[expression->value].expression) &&
+            !retained.closes[route.close.value], TreeStructureError::kOwnership);
+        retained.yield_returns[i] = {*expression, route};
+      }
+      std::ranges::sort(retained.yield_returns, [&](auto a, auto b) { checked.Step(); return a < b; },
+          &OriginalYieldClose::expression);
       copy(retained.binding_values,plan.bindings);
       copy(retained.input_values,graph.input.values);copy(retained.phis,plan.iteration.phis);
       copy(retained.loops,plan.identity.loops);copy(retained.operations,plan.operations);copy(retained.values,plan.values);
