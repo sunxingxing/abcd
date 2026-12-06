@@ -27,8 +27,21 @@ Dynamic `12.0.2.0` and `12.0.6.0` share the legacy local rule at ordinary
 and phased input and at publication. The encoded read domain, binding slot
 and Hole guard remain part of the checked input. The allowance requires a
 record-backed local alias and a Sendable owner. Ordinary external reads in a
-Sendable owner and ordinary local reads in a modern Sendable owner still
-fail that owner check.
+Sendable owner still fail that owner check.
+
+### Local reads in a shared ESM
+
+A shared ESM keeps its actual `SourceTextModule` when a Sendable function is
+created. `GenerateSendableFuncModule` returns the original shared module, and
+the ordinary and specialized local operations both read the same slot from
+that object. Neither operation evaluates a module through a Sendable wrapper
+in this case. Shared source can use the target SDK's local opcode while
+preserving the slot, the TDZ check and the exception edges. The record
+context supplies storage identity to both input routes. Publication
+independently verifies the shared enclosure and local alias. Modern
+isolate-heap modules still require the encoded owner domain.
+[Shared module construction](../../../references/openharmony/arkcompiler/ets_runtime/ecmascript/module/js_shared_module.cpp#L26) ·
+[Runtime accessors](../../../references/openharmony/arkcompiler/ets_runtime/ecmascript/module/module_value_accessor.cpp#L107)
 
 ## Round 74 increment I
 

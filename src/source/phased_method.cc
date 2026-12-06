@@ -936,6 +936,13 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
       // File preparation already paid for the unchanged topology on attempt one.
       lifted.work_units = 0;
     }
+    auto module_storage = ModuleStorage::kUnproved;
+    const auto method_position = context.Position().value;
+    if (binding && method_position < binding->index.methods.size()) {
+      const auto& method = binding->index.methods[method_position];
+      if (method.offset == context.Target())
+        module_storage = binding->record.Storage(binding->file, method.owner_offset);
+    }
     bool hole_marker = false, named_guard = false;
     for(std::size_t i=0;i<lifted.instructions.size();++i) {
       quota.Step();const auto& instruction=lifted.instructions[i];
@@ -958,7 +965,8 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
         if (SendableOutput(context.Identity().contract) != SendableOutputPolicy::kArkDirectiveV1)
           return PhasedFlowFailure{Error::kInput, SemanticFailure{SemanticError::kUnsupportedInstruction, instruction.pc},
               context.Target(), source_pcs.empty() ? instruction.pc : source_pcs[i], instruction.pc};
-        if (!MatchesModuleReadOwner(context.Identity().profile, context.ModuleDomain(), load->space, load->domain))
+        if (!MatchesModuleReadOwner(context.Identity().profile, context.ModuleDomain(),
+            load->space, load->domain, module_storage))
           return Error::kModules;
       }
     }

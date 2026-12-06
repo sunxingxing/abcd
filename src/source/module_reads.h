@@ -5,16 +5,19 @@
 #include "abcd/abc/module_info.h"
 #include "abcd/abc/profile_capabilities.h"
 #include "abcd/source/source_contract.h"
+#include "abcd/source/record_module_context.h"
 
 namespace abcd::source {
-// Keep the encoded load domain. On the older frontend the ordinary local
-// instruction was the source spelling in a Sendable module owner. Its
-// interpreter path resolves the current Sendable wrapper's original module.
+// Keep the encoded load domain. For a shared ESM, GenerateSendableFuncModule
+// retains the real SourceTextModule. Both local opcodes read its same slot
+// without evaluating a wrapper. Historical isolate-heap files separately
+// retain the frontend's original ordinary opcode at their target API.
 constexpr bool MatchesModuleReadOwner(abc::ProfileId profile, analysis::ModuleDomain owner,
-    analysis::ModuleSpace space, analysis::ModuleDomain read) {
+    analysis::ModuleSpace space, analysis::ModuleDomain read,
+    ModuleStorage storage = ModuleStorage::kUnproved) {
   return owner == read || (owner == analysis::ModuleDomain::kSendable &&
       read == analysis::ModuleDomain::kOrdinary && space == analysis::ModuleSpace::kLocal &&
-      abc::CapabilitiesOf(profile).legacy_sendable_local_reads);
+      (storage == ModuleStorage::kShared || abc::CapabilitiesOf(profile).legacy_sendable_local_reads));
 }
 struct ImportedModuleBinding {
   abc::ModuleRequestId request;

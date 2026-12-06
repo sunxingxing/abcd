@@ -4,6 +4,7 @@
 #include <bit>
 
 #include "abcd/source/source_route.h"
+#include "abcd/source/record_module_context.h"
 #include "capture_plan.h"
 #include "function_context.h"
 #include "module_slot_set.h"
@@ -59,7 +60,8 @@ class FunctionInput {
       analysis::GlobalReadValues globals = analysis::GlobalReadValues::kUnknown,
       const InheritedModuleInput* inherited = nullptr,
       std::span<const analysis::PrivateFieldSite> private_fields = {},
-      analysis::ModuleReadPolicy module_reads = analysis::ModuleReadPolicy::kExact);
+      analysis::ModuleReadPolicy module_reads = analysis::ModuleReadPolicy::kExact,
+      ModuleStorage module_storage = ModuleStorage::kUnproved);
   bool HasOwner() const { return owner_.has_value(); }
   analysis::ModuleDomain ModuleDomain() const {
     return owner_ ? owner_->module_domain : analysis::ModuleDomain::kOrdinary;
@@ -106,7 +108,7 @@ class FunctionInput {
       analysis::SemanticBudget, const FunctionContext*, const ParentModuleInput*,
       analysis::GlobalReadValues, const InheritedModuleInput*,
       std::span<const analysis::PrivateFieldSite>, std::span<const analysis::PrivateInstallationSite>,
-      analysis::ModuleReadPolicy);
+      analysis::ModuleReadPolicy, ModuleStorage);
   // Snapshot only validated occurrence context. No public setter may attach an
   // owner after domain verification. Class properties distinguish same-PC uses.
   friend struct InheritedModuleInput;

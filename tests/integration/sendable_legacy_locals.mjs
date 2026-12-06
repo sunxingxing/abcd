@@ -48,9 +48,35 @@ function readProof(abc) {
       target: record.exports[slot].local}));
   }
   return {
+    shared: record.shared,
     fields: reader.fields,
     reads: [reads(reader.constructor_body), reads(members.build), reads(members.protectedBuild)],
   };
+}
+
+// The compiler uses the newer local opcode at this API. Pad before the
+// replacement so the existing load-to-guard interval stays unchanged. The
+// independent probe verifies the rewritten slots.
+function useOrdinaryLocalLoads(inputFile, outputFile, loadCount) {
+  const image = readFileSync(inputFile);
+  const sendableLocal = Buffer.from([0xfb, 0x1a]);
+  const ordinaryLocal = 0x7d;
+  const nop = 0xd5;
+  let changed = 0;
+  for (let at = image.indexOf(sendableLocal); at !== -1; at = image.indexOf(sendableLocal, at + 3)) {
+    const slot = image[at + sendableLocal.length];
+    image.set([nop, ordinaryLocal, slot], at);
+    ++changed;
+  }
+  assert.equal(changed, loadCount);
+  const checksumOffset = 8, checksumStart = 12, adlerModulus = 65521;
+  let a = 1, b = 0;
+  for (const byte of image.subarray(checksumStart)) {
+    a = (a + byte) % adlerModulus;
+    b = (b + a) % adlerModulus;
+  }
+  image.writeUInt32LE(b * 65536 + a, checksumOffset);
+  writeFileSync(outputFile, image);
 }
 
 function load(source) {
@@ -105,6 +131,48 @@ try {
     for (const assembly of [originalAssembly, publishedAssembly]) {
       assert.equal([...assembly.matchAll(/\bthrow\.undefinedifholewithname Value\s*$/gm)].length, 3, tag);
     }
+  }
+  for (const shared of [true, false]) for (const api of [18, 24]) for (const opt of [0, 2]) {
+    const fixture = shared ? '"use shared";\n' + input : input;
+    const tag = `mixed-${shared ? 'shared' : 'isolated'}-${api}-O${opt}`;
+    const source = join(dir, `${tag}.ts`);
+    const original = join(dir, `${tag}-native.abc`);
+    const mixed = join(dir, `${tag}.abc`);
+    writeFileSync(source, fixture);
+    const assembly = compile(source, original, api, opt);
+    const native = readProof(original);
+    assert.equal(native.shared, shared, tag);
+    const nativeReads = Array.from({length: 3}, () => [
+      {domain: moduleDomain.sendable, space: localSpace, target: 'Value'},
+    ]);
+    assert.deepEqual(native.reads, nativeReads, tag);
+    useOrdinaryLocalLoads(original, mixed, nativeReads.length);
+    const rewritten = Array.from({length: 3}, () => [
+      {domain: moduleDomain.ordinary, space: localSpace, target: 'Value'},
+    ]);
+    assert.deepEqual(readProof(mixed), {...native, reads: rewritten}, tag);
+
+    const out = join(dir, tag);
+    run(structure, [mixed, out, '--debug-artifacts', '--workers', '8']);
+    const {records} = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
+    const [record] = records.filter(r => r.source_status !== 2);
+    assert.equal(record.source_complete, shared, `${tag}: ${JSON.stringify(record)}`);
+    if (!shared) {
+      assert.ok(record.source_failure, tag);
+      continue;
+    }
+    const published = join(out, record.source);
+    const text = readFileSync(published, 'utf8');
+    assert.match(text, /^"use shared";/);
+    const recovered = await load(text);
+    for (const value of [-2, 0, 3]) {
+      assert.deepEqual(observe(recovered, value), observe(expected, value), `${tag}/${value}`);
+    }
+    const roundtrip = join(dir, `${tag}-roundtrip.abc`);
+    const recompiled = compile(published, roundtrip, api, opt);
+    assert.deepEqual(readProof(roundtrip), native, tag);
+    for (const listing of [assembly, recompiled])
+      assert.equal([...listing.matchAll(/\bthrow\.undefinedifholewithname Value\s*$/gm)].length, 3, tag);
   }
 } finally {
   rmSync(dir, {recursive: true, force: true});

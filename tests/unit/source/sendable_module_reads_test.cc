@@ -20,6 +20,14 @@ static_assert(!MatchesModuleReadOwner(kLegacyProfile, ModuleDomain::kSendable,
     ModuleSpace::kExternal, ModuleDomain::kOrdinary));
 static_assert(!MatchesModuleReadOwner(kModernProfile, ModuleDomain::kSendable,
     ModuleSpace::kLocal, ModuleDomain::kOrdinary));
+static_assert(MatchesModuleReadOwner(kModernProfile, ModuleDomain::kSendable,
+    ModuleSpace::kLocal, ModuleDomain::kOrdinary, ModuleStorage::kShared));
+static_assert(MatchesModuleReadOwner(abc::ProfileId::kDynamic2400, ModuleDomain::kSendable,
+    ModuleSpace::kLocal, ModuleDomain::kOrdinary, ModuleStorage::kShared));
+static_assert(!MatchesModuleReadOwner(kModernProfile, ModuleDomain::kSendable,
+    ModuleSpace::kExternal, ModuleDomain::kOrdinary, ModuleStorage::kShared));
+static_assert(!MatchesModuleReadOwner(kModernProfile, ModuleDomain::kOrdinary,
+    ModuleSpace::kLocal, ModuleDomain::kSendable, ModuleStorage::kShared));
 static_assert(!MatchesModuleReadOwner(kLegacyProfile, ModuleDomain::kOrdinary,
     ModuleSpace::kLocal, ModuleDomain::kSendable));
 

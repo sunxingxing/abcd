@@ -22,7 +22,8 @@ struct FunctionInputAccess {
       analysis::SemanticBudget budget, std::span<const analysis::PrivateInstallationSite> installations,
       analysis::ModuleReadPolicy module_reads) {
     return FunctionInput::BuildInput(identity, method.offset, method.owner_offset, body, frame, mode,
-        budget, nullptr, nullptr, analysis::GlobalReadValues::kUnknown, nullptr, {}, installations, module_reads);
+        budget, nullptr, nullptr, analysis::GlobalReadValues::kUnknown, nullptr, {}, installations,
+        module_reads, ModuleStorage::kUnproved);
   }
 };
 struct ClassPrivateInstallationAccess {
@@ -563,9 +564,10 @@ static std::variant<FileFunction, FunctionFileFailure> ReadFunctionValuesImpl(
         ? analysis::GlobalReadValues::kLanguage : analysis::GlobalReadValues::kUnknown;
     const auto module_policy = modules ? modules->ExternalReadPolicy(file, method.owner_offset)
                                       : analysis::ModuleReadPolicy::kExact;
+    const auto module_storage = modules ? modules->Storage(file, method.owner_offset) : ModuleStorage::kUnproved;
     const auto verify_input = [&] {
       return FunctionInput::Build(identity,method.offset,method.owner_offset,body,frame,mode,
-          input_budget,owner,modules_input,globals,inherited,private_fields,module_policy);
+          input_budget,owner,modules_input,globals,inherited,private_fields,module_policy,module_storage);
     };
     const auto try_private_entry = [&]() -> std::optional<decltype(verify_input())> {
       const bool consider_full_entry = private_entry && module_cleanup && !owner && !modules_input && !inherited &&
