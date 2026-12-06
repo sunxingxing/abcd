@@ -1,5 +1,31 @@
 # 按用户要求进行的恢复条件审计
 
+## 保护区内的私有缓冲数组分配（2026-12-07）
+
+1. **是否共因。** `ShopHome.mjs` 的 `pageDecorateClickReport` 在 PC 707
+   构造有固定前缀的数组。后续索引值经多次合流才确定，需保留在原位置
+   求值。已有延迟提交证明在读取这些值之前拒绝，原因是仅分配资源的
+   缓冲区复制在 `try` 内带有原始异常边。SDK O0 的条件元素数组覆盖同一
+   `kLiteralStagedStorage` 拒绝。
+   [实样跟踪](../../../artifacts/decompile/main-d16-shophome-storage-trace/trace.log) ·
+   [SDK 基线](../../../artifacts/decompile/main-d16-shophome-array-observations/baseline.log)
+2. **还会在哪里发生。** 返回数组、调用数组成员、将结果放入对象字段
+   的 O0 变体均复现。对照包括 O2、无保护区、纯条件和只在末尾增加
+   方法调用。36 个已完整变体的全部制品逐字节一致，三个变体转完整。
+   一个外层成员调用变体仍需独立证明调用引用。
+   [定向变体对照](../../../artifacts/decompile/main-d16-shophome-array-compare/report.json)
+3. **什么可以复用。** `BufferedArrayAllocationOnly` 证明已解析的内部缓冲区
+   复制没有语言级异常。在排除资源失败的源码契约下，原异常边仍保留在
+   分相图中。原先的私有身份、写入执行次数、值可用性和语言异常路由证明
+   继续约束最终提交。测试覆盖读取抛错保留原异常对象，以及继承的索引
+   setter 无法观察原本的自有属性定义。
+   [源码夹具](../../../tests/integration/phased_retained_arrays.mjs) ·
+   [定向验证](../../../artifacts/decompile/main-d16-shophome-storage-verified/ctest.log)
+4. **是否统一。** 延迟提交沿用数组移动和实参区间已有的缓冲分配分类，
+   借用同一份字面量计划、操作数与支配关系。无需新图或额外求解。
+   [保留提交证明](../../../src/source/logical_evaluation.cc) ·
+   [实样状态与制品对照](../../../artifacts/decompile/main-d16-shophome-storage-verified/report.json)
+
 ## 已链接谓词的嵌套操作数发现顺序（2026-12-07）
 
 1. **是否共因。** `7923657` 的 `loga` 字段包含分支后求值的两级可选链。

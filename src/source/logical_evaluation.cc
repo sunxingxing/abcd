@@ -4281,19 +4281,14 @@ std::vector<std::optional<OpId>> IndexRetainedLiteralCommits(
     const auto& op = graph.ops[id.value];
     if (!phased && caught[id.value]) return false;
     if (op.exceptional == ExceptionalCompletion::kImpossible) return true;
+    // A checked buffered array only clones an internal literal. Its phased
+    // exception edge remains in the original graph, but represents resource
+    // failure alone. Moving the private allocation must still prove the
+    // original order and availability of every language operand below.
     const auto& buffers = plan.literals->buffers;
-    if (!IsSourceContract(plan.call_spread_contract) ||
-        kSourceResourceFailures != ResourceFailureScope::kExcluded ||
-        id.value >= buffers.size() || !buffers[id.value] ||
-        !BufferedArrayAllocationOnly(op)) return false;
-    if (phased) {
-      const auto& block = graph.blocks[op.block.value];
-      for (std::uint32_t i = 0; i < block.edge_count; ++i) {
-        budget.Step();
-        if (graph.edges[block.first_edge.value + i].kind == FlowEdgeKind::kException) return false;
-      }
-    }
-    return true;
+    return IsSourceContract(plan.call_spread_contract) &&
+        kSourceResourceFailures == ResourceFailureScope::kExcluded &&
+        id.value < buffers.size() && buffers[id.value] && BufferedArrayAllocationOnly(op);
   };
   const auto movable_object_allocation = [&](OpId id) {
     const auto& op = graph.ops[id.value];

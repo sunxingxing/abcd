@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -133,7 +132,78 @@ async function exercise(run, flag, width, fails, hostile = false) {
   return { trace, count, result };
 }
 
-const work = mkdtempSync(join(tmpdir(), 'abcd-retained-arrays-'));
+async function checkProtectedBuffer(work) {
+  const body = `const good = cfg.good(), bad = cfg.bad();
+    const values = ['first', item?.nest?.flag ? good : bad, bad,
+      gate?.flag ? good : bad, item?.nest?.details?.tag ?? bad];`;
+  function observe(run, scenario, failAt, hostile) {
+    const failure = new Error('original operation');
+    let trace = '', reads = 0;
+    const event = (name, value) => {
+      trace += name + ';';
+      if (++reads === failAt) throw failure;
+      return value;
+    };
+    const cfg = {
+      good() { return event('good', 'yes'); },
+      bad() { return event('bad', 'no'); },
+      fail(error) { assert.equal(error, failure); trace += 'catch;'; return failure; },
+    };
+    const nest = {
+      get flag() { return event('item flag', scenario !== 'false'); },
+      get details() { return event('details', scenario === 'missing' ? null : {tag: 'end'}); },
+    };
+    const item = scenario === 'absent' ? null : {get nest() { return event('nest', nest); }};
+    const gate = {get flag() { return event('gate flag', scenario === 'false'); }};
+    let result;
+    const index = Object.getOwnPropertyDescriptor(Array.prototype, '1');
+    if (hostile) Object.defineProperty(Array.prototype, '1', {
+      configurable: true, set() { throw new Error('indexed Set'); },
+    });
+    try { result = run(cfg, item, gate); }
+    finally {
+      if (hostile) {
+        if (index) Object.defineProperty(Array.prototype, '1', index);
+        else delete Array.prototype[1];
+      }
+    }
+    const descriptors = Array.isArray(result) ? Object.getOwnPropertyDescriptors(result) : undefined;
+    return {trace, reads, result: result === failure ? 'caught' : result, descriptors};
+  }
+
+  let count = 0;
+  for (const [name, tail] of [['buffer-return', 'values'], ['buffer-call', 'values.join(",")']]) {
+    const source = `export function run(cfg, item, gate) {
+      try { ${body} return ${tail}; }
+      catch (error) { return cfg.fail(error); }
+    }`;
+    const path = join(work, name + '.js');
+    writeFileSync(path, source);
+    const original = (await import('data:text/javascript,' + encodeURIComponent(source))).run;
+    for (const level of [0, 2]) {
+      const out = join(work, name + '-O' + level);
+      const abc = out + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+        `--opt-level=${level}`, `--output=${abc}`, path]);
+      execFileSync(engine, [abc, out, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, JSON.stringify(record?.source_failure));
+      const recovered = (await import(pathToFileURL(join(out, record.source)))).run;
+      for (const scenario of ['absent', 'false', 'missing', 'present']) {
+        const {reads} = observe(original, scenario, 0, false);
+        for (let failAt = 0; failAt <= reads; ++failAt) {
+          assert.deepEqual(observe(recovered, scenario, failAt, true),
+            observe(original, scenario, failAt, true), `${name}/O${level}/${scenario}/${failAt}`);
+          ++count;
+        }
+      }
+    }
+  }
+  console.log(`${count} protected buffered array comparisons`);
+}
+
+const work = mkdtempSync(join(process.cwd(), 'abcd-retained-arrays-'));
 try {
   let cases = 0;
   for (const [name, body] of Object.entries({ ...variants, ...optimizedVariants })) {
@@ -151,7 +221,7 @@ try {
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=12',
         `--opt-level=${level}`, '--output=' + abc, input]);
-      execFileSync(engine, [abc, output, '--value-source']);
+      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
       const records = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8')).records;
       const record = records.find(entry => entry.source_status !== 2);
       assert.equal(record.source_status, 0, JSON.stringify({ name, level, failure: record.source_failure }));
@@ -168,6 +238,7 @@ try {
       }
     }
   }
+  await checkProtectedBuffer(work);
   console.log(JSON.stringify({ cases }));
 } finally {
   rmSync(work, { recursive: true, force: true });
