@@ -34,6 +34,16 @@
   [单测基线](../../../artifacts/decompile/main-d16-devicebase-protocol-unit-baseline/ctest.log) ·
   [定向 CTest](../../../artifacts/decompile/main-d16-devicebase-protocol-release/ctest.log) ·
   [实样验证](../../../artifacts/decompile/main-d16-devicebase-protocol-release/verification.json)
+- 相邻的 `5616471/NetworkBase.ets` 也由同一修改完整导出 6,244 字节。
+  在父版本 `59bc42e38` 的异常保存代码上，方法 `5616999` 原 PC 1288
+  同样把已由关闭协议接管的值交给正常结果保存。正式导出的源码与调试相同，
+  SDK TypeScript 模式 O0/O2 原样回编通过。
+  [父版本跟踪](../../../artifacts/decompile/main-d16-networkbase-parent-comparison/trace.log) ·
+  [正式导出与回编](../../../artifacts/decompile/main-d16-networkbase-protocol-release/verification.json)
+- 顺序上的下一条仍失败的记录为 `5659399/channel_taro_comp`。构造方法
+  `5659943` 原 PC 3478 的数组有四个元素写入。前三个已有内联表达式，
+  最后一个在 PC 4119 写入合流 Phi，当前等待整个数组的原生构造证明。
+  [数组写入与两次求值尝试](../../../artifacts/decompile/main-d16-live-taro-native-array-trace/trace.log)
 
 ## 仓内动态 ABC `d16ea822` · super 提交前回调的实参求值（2026-12-06）
 
