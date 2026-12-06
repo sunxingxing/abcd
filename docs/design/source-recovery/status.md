@@ -17,6 +17,23 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · 空数组分配与异常保护（2026-12-06）
+
+- `6787986/JDShare.mjs` 完整导出 6,173 字节并通过 Node 语法检查。
+  方法 `6788387` 的空数组后备值位于原 PC 22。表达式计划将它融合到
+  内层 `try` 中的 `[0]` 读取，旧树校验要求分配本身和目标读取由同一
+  处理器保护。当前只允许已解码为无语言异常的纯分配越过保护归属，
+  仍核对分配、对数组取值、调用和 catch 访问的原位置。
+  [实际范围和状态](../../../artifacts/decompile/main-d16-jdshare-allocation-delivery/report.json) ·
+  [旧版跟踪](../../../artifacts/decompile/main-d16-jdshare-ownership-trace/record.log) ·
+  [通用性审计](shape-restrictions-audit.md#空数组分配与异常保护2026-12-06)
+- 单层、嵌套和带 switch 的 O0/O2 夹具，以及可能抛错的回退调用，
+  通过 144 组 Node 和 288 组 Ark 对照。核对重复调用时数组身份、
+  条件选择、属性 getter 和内外层 catch 的异常身份。定向 CTest 九项
+  通过，十条已发布记录的 58 份制品按 8 worker 配置逐字节一致。
+  [CTest](../../../artifacts/decompile/main-d16-jdshare-allocation-delivery/ctest.log) ·
+  [Ark 对照](../../../artifacts/decompile/main-d16-jdshare-allocation-ark/report.json)
+
 ## 仓内动态 ABC `d16ea822` · 解构目标中的词法绑定检查（2026-12-06）
 
 - `6743889/JSBundleProvider.mjs` 完整导出 14,806 字节并通过 Node
