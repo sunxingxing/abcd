@@ -208,6 +208,7 @@ async function checkConstructionArmCopies() {
   const variants = [
     ['sum', outer, `effects.prefix + ${inner} + effects.suffix`, false],
     ['object', 'outer?.child?.value', `{before: effects.prefix, value: ${inner}, after: effects.suffix}`, true],
+    ['nested-object', 'outer?.child?.value', `{before: effects.prefix, value: inner ? {selected: ${inner}} : no, after: effects.suffix}`, true],
     ['optional', 'outer?.child?.value', 'effects.prefix + (inner?.child?.value || no) + effects.suffix', false],
   ];
   let comparisons = 0;

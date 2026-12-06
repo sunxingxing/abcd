@@ -31,7 +31,7 @@ struct ConstructionDependencies::Impl {
   std::vector<Role> roles;
   std::vector<std::uint8_t> expression, invalid, bad;
   std::vector<Events> events;
-  std::vector<std::size_t> begin, end, fenwick, prefix;
+  std::vector<std::size_t> begin, end, fenwick, prefix, arm_copy_credits;
   std::vector<std::uint32_t> incoming;
   struct ConstructionGroup { std::size_t first = 0, count = 0; bool covered = true; };
   std::vector<ConstructionGroup> groups;
@@ -88,13 +88,14 @@ struct ConstructionDependencies::Impl {
     return (placement.kind == EvaluationKind::kPredicateSnapshot || placement.kind == EvaluationKind::kLogicalLeft) &&
         std::holds_alternative<ValueId>(*parents[at]) && Inside(Slot(*parents[at]), Slot(owner));
   }
-  void Refresh(std::size_t at) {
-    budget.Step(); const bool next = !Native(at); if (next == static_cast<bool>(bad[at])) return;
+  void SetPending(std::size_t at, bool next) {
+    budget.Step(); if (next == static_cast<bool>(bad[at])) return;
     bad[at] = next;
     for (auto p = begin[at] + 1; p < fenwick.size(); p += p & (~p + 1)) {
       budget.Step(); if (next) ++fenwick[p]; else { RequireTree(fenwick[p] != 0, TreeStructureError::kOwnership); --fenwick[p]; }
     }
   }
+  void Refresh(std::size_t at) { SetPending(at, !Native(at)); }
   std::size_t Sum(std::size_t at) const {
     std::size_t sum = 0;
     for (auto p = at; p; p -= p & (~p + 1)) { budget.Step(); sum += fenwick[p]; }
@@ -386,8 +387,8 @@ struct ConstructionDependencies::Impl {
     budget.Step(); const auto root = arm.construction->producer;
     return Sum(end[root.value]) == Sum(begin[root.value]);
   }
-  bool ReadyAfterArmTrial(const ConstructionDependencies::Arm& arm,
-      std::span<const SelectionRegion* const> selections) const {
+  bool CoverArmCopies(const ConstructionDependencies::Arm& arm,
+      std::span<const SelectionRegion* const> selections) {
     budget.Step(); const auto root = arm.construction->producer.value;
     const auto pending = Sum(end[root]) - Sum(begin[root]);
     if (!pending || !plan.phis) return pending == 0;
@@ -396,7 +397,8 @@ struct ConstructionDependencies::Impl {
     // produce retained sibling bindings without inlining their reads.
     // Credit only events within this construction's own dependency range.
     const auto retained = budget.ActiveBytes();
-    std::size_t credited = 0;
+    const auto previous_capacity = arm_copy_credits.capacity();
+    bool covered = false;
     {
       std::vector<std::size_t> members;
       const auto credit = [&](std::size_t slot) {
@@ -460,10 +462,33 @@ struct ConstructionDependencies::Impl {
       const auto less = [&](std::size_t first, std::size_t second) { budget.Step(); return first < second; };
       std::sort(members.begin(), members.end(), less);
       budget.Step(members.size());
-      credited = std::unique(members.begin(), members.end()) - members.begin();
+      members.erase(std::unique(members.begin(), members.end()), members.end());
+      covered = members.size() == pending;
+      if (covered) {
+        const auto size = arm_copy_credits.size() + members.size();
+        if (size > arm_copy_credits.capacity()) {
+          const auto old = arm_copy_credits.capacity();
+          const auto capacity = std::max(size, old + old / 2 + 1);
+          budget.Admit(capacity, sizeof(std::size_t));
+          arm_copy_credits.reserve(capacity);
+          budget.Admit(arm_copy_credits.capacity() - capacity, sizeof(std::size_t));
+          budget.Release(old * sizeof(std::size_t));
+        }
+        for (const auto slot : members) {
+          SetPending(slot, false);
+          arm_copy_credits.push_back(slot);
+        }
+      }
     }
-    budget.Release(budget.ActiveBytes() - retained);
-    return credited == pending;
+    budget.Release(budget.ActiveBytes() - retained -
+        (arm_copy_credits.capacity() - previous_capacity) * sizeof(std::size_t));
+    return covered;
+  }
+  void ClearArmCopyCredits() {
+    for (const auto slot : arm_copy_credits) Refresh(slot);
+    const auto bytes = arm_copy_credits.capacity() * sizeof(std::size_t);
+    std::vector<std::size_t>{}.swap(arm_copy_credits);
+    budget.Release(bytes);
   }
   std::span<const ConstructionDependencies::Arm> CoveredArms(const SelectionRegion& region) const {
     budget.Step(); const auto& group = groups[group_for_branch[region.branch.value]];
@@ -484,13 +509,17 @@ ConstructionDependencies::ConstructionDependencies(const ValueProgram& graph, co
   impl_ = std::make_unique<Impl>(graph, plan, regions, closed, budget, joints, module_peers);
   bytes_ = budget.ActiveBytes() - retained;
 }
-ConstructionDependencies::~ConstructionDependencies() { impl_.reset(); budget_.Release(bytes_); }
+ConstructionDependencies::~ConstructionDependencies() {
+  const auto retained = bytes_ + impl_->arm_copy_credits.capacity() * sizeof(std::size_t);
+  impl_.reset();
+  budget_.Release(retained);
+}
 bool ConstructionDependencies::Ready(const SelectionRegion& region) const { return impl_->Ready(region); }
 bool ConstructionDependencies::Ready(const Arm& arm) const { return impl_->Ready(arm); }
-bool ConstructionDependencies::ReadyAfterArmTrial(const Arm& arm,
-    std::span<const SelectionRegion* const> selections) const {
-  return impl_->ReadyAfterArmTrial(arm, selections);
+bool ConstructionDependencies::CoverArmCopies(const Arm& arm, std::span<const SelectionRegion* const> selections) {
+  return impl_->CoverArmCopies(arm, selections);
 }
+void ConstructionDependencies::ClearArmCopyCredits() { impl_->ClearArmCopyCredits(); }
 std::span<const ConstructionDependencies::Arm> ConstructionDependencies::CoveredArms(const SelectionRegion& region) const {
   return impl_->CoveredArms(region);
 }
