@@ -112,7 +112,7 @@ function observeSavedPredicate(run, input, failure, replace) {
   }
 }
 
-async function recoverSavedPredicate(input, name, level) {
+async function recoverSavedPredicate(input, name, level, complete = true) {
   const output = join(work, `${name}-O${level}`);
   const abc = output + '.abc';
   execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
@@ -120,7 +120,11 @@ async function recoverSavedPredicate(input, name, level) {
   execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
   const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
   const record = records.find(row => row.source_status !== 2);
-  assert.equal(record?.source_complete, true, `${name}/O${level}: ${JSON.stringify(record?.source_failure)}`);
+  assert.equal(record?.source_complete, complete, `${name}/O${level}: ${JSON.stringify(record?.source_failure)}`);
+  if (!complete) {
+    assert.ok(record.source_failure?.causes.some(cause => cause.domain === 'abcd::source::CallReferenceError'));
+    return;
+  }
   return await load(readFileSync(join(output, record.source), 'utf8'));
 }
 
@@ -238,6 +242,92 @@ async function checkConstructionArmCopies() {
   console.log(`Parallel copies inside construction arms: ${comparisons} behavioral comparisons`);
 }
 
+function observeRetainedObject(run, outerPresent, innerState, fault, replace) {
+  const events = [];
+  const token = {};
+  const event = (name, result) => {
+    events.push(name);
+    if (name === fault) throw token;
+    return result;
+  };
+  const owner = {get send() {
+    return event('send getter', function(value) {
+      assert.equal(this, owner);
+      return event('send call', value);
+    });
+  }};
+  const builder = {get build() {
+    return event('build getter', function(prior, later) {
+      assert.equal(this, builder);
+      assert.deepEqual(Object.keys(prior), ['first', 'choice', 'done']);
+      return event('build call', [prior, later]);
+    });
+  }};
+  const outer = outerPresent ? {get child() {
+    return event('outer child', {get value() { return event('outer value', 9); }});
+  }} : null;
+  const inner = innerState === 'absent' ? null : {get child() {
+    if (replace) {
+      Object.defineProperty(owner, 'send', {value() { return event('replacement send'); }});
+      Object.defineProperty(builder, 'build', {value() { return event('replacement build'); }});
+    }
+    return event('inner child', {get value() {
+      return event('inner value', innerState === 'zero' ? 0 : 7);
+    }});
+  }};
+  const effects = {
+    get before() { return event('first field', 1); },
+    get end() { return event('last field', 2); },
+    get first() { return event('enclosing field', 3); },
+  };
+  try { return {events, result: run(owner, builder, outer, inner, effects, 13)}; }
+  catch (error) { assert.equal(error, token); return {events, result: 'threw'}; }
+}
+
+async function checkRetainedObjects() {
+  const prior = '{first: effects.before, choice: outer?.child?.value, done: effects.end}';
+  const later = '{selection: inner?.child?.value || no}';
+  const nested = input => `return owner.send({at: effects.first, item: builder.build(${input}, ${later})});`;
+  const variants = [
+    ['before-call', `const prior = ${prior}; ${nested('prior')}`, true],
+    ['direct', `const prior = ${prior}; return builder.build(prior, {selection:
+      ((inner !== null && inner !== void 0) && ((second = inner.child) !== null) && second !== void 0 ? second.value : no)});`, true],
+    ['inside-call', nested(prior), true],
+    ['partial-time', `const prior = {first: effects.before}; ${nested('(prior.choice = outer?.child?.value, prior)')}`, false],
+  ];
+  let comparisons = 0;
+  for (const [name, contents, complete] of variants) {
+    const source = `export function run(owner, builder, outer, inner, effects, no) {
+      let second;
+      ${contents}
+    }`;
+    const input = join(work, name + '.js');
+    writeFileSync(input, source);
+    const original = await load(source);
+    for (const level of [0, 2]) {
+      const recovered = await recoverSavedPredicate(input, name, level, complete);
+      if (!complete) continue;
+      for (const outerPresent of [false, true]) {
+        for (const innerState of ['absent', 'zero', 'present']) {
+          for (const replace of [false, true]) {
+            const {events} = observeRetainedObject(original, outerPresent, innerState, undefined, replace);
+            assert.equal(events[0], name === 'inside-call' ? 'send getter' : 'first field');
+            assert.equal(events.filter(event => event === 'build getter').length, 1);
+            assert.ok(events.includes('build call') && !events.includes('replacement build'));
+            if (name !== 'direct') assert.ok(events.includes('send call') && !events.includes('replacement send'));
+            for (const fault of [undefined, ...events]) {
+              assert.deepEqual(observeRetainedObject(recovered, outerPresent, innerState, fault, replace),
+                observeRetainedObject(original, outerPresent, innerState, fault, replace), `${name}/O${level}/${innerState}/${fault}`);
+              ++comparisons;
+            }
+          }
+        }
+      }
+    }
+  }
+  console.log(`Retained object arguments: ${comparisons} behavioral comparisons`);
+}
+
 async function checkSavedPredicates() {
   // In these predicates one incoming edge carries both the test value and
   // the saved property. Skipping that edge must skip the getter as well.
@@ -325,6 +415,7 @@ try {
   if (mode === 'saved-predicate') await checkSavedPredicates();
   else if (mode === 'normal-parallel') await checkNormalParallelCopies();
   else if (mode === 'construction-arm-copies') await checkConstructionArmCopies();
+  else if (mode === 'retained-objects') await checkRetainedObjects();
   else await checkLiteralPredicates();
 } finally {
   rmSync(work, {recursive: true, force: true});

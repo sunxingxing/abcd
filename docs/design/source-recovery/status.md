@@ -17,6 +17,30 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · 嵌套调用前已保存的对象（2026-12-06）
+
+- `3825896/index_taro_comp.mjs` 越过方法 `3851599` 的 PC 376。内层调用
+  有一个提前保存的对象实参和一个含条件字段的对象实参。引用候选把两组都
+  列作待恢复的字面量。提前保存的对象在工作块 10 分配，原字段 65、67、69
+  在引用区间外，86、88、90、92 在区间的开头但都早于外层成员查找。
+  字段游标等着前一组，未处理内层实参 PC 369 的实际字段。
+  [原区间跟踪](../../../artifacts/decompile/main-d16-taro-nested-call-order/trace.log) ·
+  [原对象与字段位置](../../../artifacts/decompile/main-d16-taro-retained-object-general-trace/trace.log)
+- 复用 Domain 已有的区间和原成员查找位置，从要融合的构造组中排除完整留在
+  区间外或查找前的存储组。该组的原求值与读存储保持不动，区间内发生的
+  副作用仍加入顺序检查。区间内的对象仍需核对全部定义和实际消费者。
+  发布和重放用同一组范围规则，没有新建拓扑、求解或重试。
+  [通用性审计](shape-restrictions-audit.md#嵌套调用前已保存的对象2026-12-06)
+- O0/O2 的直接调用、嵌套调用和调用内构造护栏通过 672 组行为对照。
+  分跨成员查找的对象写入仍保留原拒绝。9 项定向检查通过 8 项，
+  `nested_literal_call_reference_source_test` 在精确 `2c0f6066b`
+  基线同样触发 `staged-copy-different-catch-state-O0`。8 worker 对照
+  四条近邻的 20 份源码、映射和声明等制品逐字节一致。记录继续拒绝于
+  方法 `3836644` 的 PC 641，原内联对象分配已登记但源码求值复验未消费它。
+  [正式对照](../../../artifacts/decompile/main-d16-taro-retained-object-final/verification.json) ·
+  [定向检查](../../../artifacts/decompile/main-d16-taro-retained-object-tests-final/status.json) ·
+  [下一方法跟踪](../../../artifacts/decompile/main-d16-taro-after-retained-literal-coverage/trace.log)
+
 ## 仓内动态 ABC `d16ea822` · 构造臂中的并行边复制（2026-12-06）
 
 - `3825896/index_taro_comp.mjs` 越过方法 `3873877` 的 PC 2557。成员在
@@ -31,8 +55,8 @@
 - O0/O2 的算术、对象和可选链变体通过 504 组行为对照。8 项定向检查通过
   7 项，`nested_literal_call_reference_source_test` 在精确 `32167fb07`
   基线同样触发 `staged-copy-different-catch-state-O0`。8 worker 对照中
-  四条近邻的 20 份源码、映射和声明等制品逐字节一致。记录的首处拒绝转到
-  方法 `3851599` 的 PC 376。
+  四条近邻的 20 份源码、映射和声明等制品逐字节一致。随后暴露的方法
+  `3851599` PC 376 已在嵌套调用前保存对象的修复中处理。
   [正式对照](../../../artifacts/decompile/main-d16-taro-arm-copy-final/verification.json) ·
   [定向检查](../../../artifacts/decompile/main-d16-taro-arm-copy-tests-final/status.json) ·
   [下一方法跟踪](../../../artifacts/decompile/main-d16-taro-after-construction-arm-copy-trace/trace.log)
