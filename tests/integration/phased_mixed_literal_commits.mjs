@@ -9,6 +9,10 @@ const child = 'create(data.item,{className:data.enabled?"a":"b",style:{pointer:p
 const array = `[create(data.first,{value:data.a,children:value}),create(data.second,{value:data.b,children:${child}})]`;
 const object = 'create(data.item,{style:{top:px(value+2),height:px(value+2),background:data.background?data.background:"#fff",...data},children:value})';
 const awaited = '[data.before(),data.enabled ? await data.left() : data.right(),data.after()]';
+const leading = 'data.flag && create(data.first,{value:data.a})';
+const middle = 'create(data.second,{value:data.b})';
+const tail = `data.enabled ? ${child} : create(data.list,{children:
+  data.background ? create(data.first,{value:data.a}) : create(data.second,{value:data.b})})`;
 const guarded = body => `try { ${body} } catch(e) { return fail(e); }`;
 const branches = guarded(`if(data.flag) return create(data.list,{children:${array}}); return ${object};`);
 const fixtures = {
@@ -18,6 +22,9 @@ const fixtures = {
   arraySecond: ['async function', guarded(`const right=${object}; const left=${awaited}; return [left,right];`)],
   observed: ['function', guarded(`const left=${array}; wrap(left); const right=${object}; return [left,right];`)],
   nested: ['function', guarded(`return create(data.outer,{children:[${object},create(data.list,{children:${array}})]});`)],
+  selectedEnds: ['function', guarded(`return create(data.outer,{children:[${leading},${middle},${tail}]});`)],
+  retainedEnds: ['function', guarded(`const first=${leading}; const second=${middle}; const last=${tail};
+    return create(data.outer,{children:[first,second,last]});`)],
   captured: ['function', `return function nested(value) {${branches}};`],
 };
 const source = ([kind, body]) => `export ${kind} run(data,value,px,wrap,fail,create) { ${body} }\n`;
