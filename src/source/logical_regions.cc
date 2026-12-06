@@ -1153,7 +1153,8 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
         }, suffix) || !observes_child) return false;
     const auto all = std::span(roots).subspan(start);
     auto& coverage = expression_coverage();
-    if (!(suffix ? coverage.CoversLinearSequenceFrom(*suffix, *arm.incoming, phis, all) :
+    if (!(suffix ? coverage.CoversLinearSequenceFrom(*suffix, *arm.incoming, phis, all,
+                       graph.edges[arm.entry.value].target) :
                    coverage.CoversLinearSequence(arm.entry, *arm.incoming, phis, shared, all))) return false;
     auto keep = roots.begin() + static_cast<std::ptrdiff_t>(start);
     for (const auto root : all) {

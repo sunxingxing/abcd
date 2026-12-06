@@ -197,6 +197,63 @@ void Check(unsigned count,unsigned copies,bool split,bool backwards,bool final_w
   }
   std::cout<<"roots="<<count<<" copies="<<copies<<" split="<<split<<" reverse="<<backwards<<" final_write="<<final_write<<" work="<<budget.Work()<<" bytes="<<budget.Bytes()<<'\n';
 }
+void CheckLinearSuffix(bool backwards) {
+  const auto graph = Graph(2, 1, true, backwards, true, false);
+  auto plan = std::get<EvaluationPlan>(BuildEvaluationPlan(graph));
+  test::Check(!std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, plan)));
+  std::optional<WorkBlockId> arm, suffix, join;
+  std::optional<EdgeId> bare;
+  std::optional<OpId> input;
+  std::vector<OpId> roots;
+  for (std::uint32_t i = 0; i < graph.ops.size(); ++i) {
+    const auto& op = graph.ops[i];
+    if (op.life != ValueLife::kLive) continue;
+    if (std::holds_alternative<ValueBranch>(op.operation)) {
+      bare = graph.blocks[op.block.value].first_edge;
+      join = graph.edges[bare->value].target;
+      arm = graph.edges[bare->value + 1].target;
+    }
+    if (arm && std::holds_alternative<ValueInvoke>(op.operation)) {
+      if (!suffix) input = OpId{i};
+      else if (plan.operations[i].kind == EvaluationKind::kRoot) roots.push_back({i});
+    }
+    if (std::holds_alternative<ValueNamedWrite>(op.operation)) {
+      if (!suffix) suffix = op.block;
+      roots.push_back({i});
+    }
+  }
+  test::Check(arm && suffix && join && bare && input && roots.size() >= 2);
+  const auto& producer = graph.ops[input->value];
+  const auto& output = graph.values[producer.result->value];
+  test::Check(producer.block != *suffix && output.first_use.has_value());
+  const auto& read = graph.uses[output.first_use->value];
+  test::Check(!read.next && std::get<OpId>(read.owner) == roots.front());
+  // Model the ownership after a nested operand has been published. The
+  // suffix's first expression then owns an operation in the arm prefix.
+  plan.operations[input->value] = {EvaluationKind::kInline, output.first_use, {}};
+  std::optional<EdgeId> exit;
+  for (auto block = *suffix; block != *join;) {
+    const auto& row = graph.blocks[block.value];
+    test::Check(row.edge_count == 1);
+    exit = row.first_edge;
+    block = graph.edges[exit->value].target;
+  }
+  test::Check(exit.has_value());
+  const std::vector<std::optional<ValueId>> phis(graph.blocks.size());
+  TreeCheckBudget budget({});
+  SelectionArmCoverage coverage(graph, plan, {}, budget);
+  const auto bytes = budget.ActiveBytes();
+  test::Check(!coverage.CoversLinearSequenceFrom(*suffix, *exit, phis, roots));
+  test::Check(coverage.CoversLinearSequenceFrom(*suffix, *exit, phis, roots, arm));
+  test::Check(!coverage.CoversLinearSequenceFrom(*suffix, *exit, phis, roots, suffix));
+  test::Check(!coverage.CoversLinearSequenceFrom(*suffix, *bare, phis, roots, arm));
+  test::Check(!coverage.CoversLinearSequenceFrom(*suffix, *exit, phis, std::span{roots}.first(1), arm));
+  std::reverse(roots.begin(), roots.end());
+  test::Check(!coverage.CoversLinearSequenceFrom(*suffix, *exit, phis, roots, arm));
+  roots.push_back(roots.front());
+  test::Check(!coverage.CoversLinearSequenceFrom(*suffix, *exit, phis, roots, arm));
+  test::Check(budget.ActiveBytes() == bytes);
+}
 std::uint64_t CheckSuffix(unsigned count, bool reverse) {
   const auto graph = Graph(count, 0, false, reverse, false);
   const auto plan = std::get<EvaluationPlan>(BuildEvaluationPlan(graph));
@@ -235,6 +292,7 @@ int main(int argc, char** argv){
     return 0;
   }
   if (argc == 2 && std::string_view(argv[1]) == "--suffix") {
+    for (const bool backwards : {false, true}) CheckLinearSuffix(backwards);
     const auto query_work = CheckSuffix(2, false);
     for (const unsigned count : {200u, 201u, 400u, 800u})
       for (const bool reverse : {false, true}) test::Check(CheckSuffix(count, reverse) == query_work);

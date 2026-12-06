@@ -4,6 +4,7 @@
 #include "cell_evaluation.h"
 #include "module_evaluation.h"
 #include "tree_checks.h"
+#include <iterator>
 namespace abcd::source {
 namespace {
 using namespace analysis;
@@ -408,30 +409,77 @@ bool SelectionArmCoverage::CoversLinearSequence(EdgeId entry, EdgeId exit,
       CoversLinearSequenceFrom(start, exit, phis, roots);
 }
 bool SelectionArmCoverage::CoversLinearSequenceFrom(WorkBlockId start, EdgeId exit,
-    std::span<const std::optional<ValueId>> phis, std::span<const OpId> roots) const {
+    std::span<const std::optional<ValueId>> phis, std::span<const OpId> roots,
+    std::optional<WorkBlockId> enclosing_arm) const {
   budget_.Step();
-  if (exit.value >= graph_.edges.size() || graph_.edges[exit.value].kind == FlowEdgeKind::kException ||
-      phis.size() != graph_.blocks.size() || !CoversRegion(start, roots)) return false;
+  if (start.value >= graph_.blocks.size() || exit.value >= graph_.edges.size() ||
+      graph_.edges[exit.value].kind == FlowEdgeKind::kException || phis.size() != graph_.blocks.size()) return false;
   const auto end = graph_.edges[exit.value].source;
-  std::size_t next = 0;
-  // Set coverage catches an unowned event, an overlapping root, or an
-  // expression operand outside the arm. The original corridor separately
-  // proves the order of the complete operand forests and the exact exit.
-  auto block = start;
-  for (std::size_t steps = 0; steps < graph_.blocks.size(); ++steps) {
-    budget_.Step(); const auto& range = graph_.blocks[block.value];
-    if (range.edge_count != 1 || graph_.edges[range.first_edge.value].kind == FlowEdgeKind::kException) return false;
-    for (std::uint32_t i = 0; i < range.op_count; ++i) {
-      budget_.Step(); const OpId id{range.first_op.value + i};
-      if (!events_[id.value].original_event || !OrderedEvaluation(graph_.ops[id.value])) continue;
-      while (next < roots.size() && !Owns(roots[next], id)) ++next;
-      if (next == roots.size()) return false;
+  const auto suffix = dominators_->nodes[start.value];
+  const auto replay = [&](std::span<const OwnershipRange> owners) {
+    std::size_t seen = 0, next = 0;
+    // Replay the complete corridor in evaluation order. Operand forests may
+    // start in the arm prefix, so in that case count only the events actually
+    // visited here. Disjoint ownership ranges also check unordered events.
+    auto block = start;
+    for (std::size_t steps = 0; steps < graph_.blocks.size(); ++steps) {
+      budget_.Step(); const auto& range = graph_.blocks[block.value];
+      if (range.edge_count != 1 || graph_.edges[range.first_edge.value].kind == FlowEdgeKind::kException) return false;
+      for (std::uint32_t i = 0; i < range.op_count; ++i) {
+        budget_.Step(); const OpId id{range.first_op.value + i};
+        const auto& event = events_[id.value];
+        if (!event.original_event) continue;
+        if (!owners.empty()) ++seen;
+        if (OrderedEvaluation(graph_.ops[id.value])) {
+          while (next < roots.size() && !Owns(roots[next], id)) ++next;
+          if (next == roots.size()) return false;
+        } else if (!owners.empty()) {
+          const auto owner = std::upper_bound(owners.begin(), owners.end(), event.ownership_begin,
+              [&](auto point, const auto& item) { budget_.Step(); return point < item.first; });
+          if (owner == owners.begin() || event.ownership_begin >= std::prev(owner)->end) return false;
+        }
+      }
+      if (block == end)
+        return range.first_edge == exit && (owners.empty() || seen == prefix_[suffix.end] - prefix_[suffix.begin]);
+      block = graph_.edges[range.first_edge.value].target;
+      if (incoming_[block.value] != 1 || phis[block.value]) return false;
     }
-    if (block == end) return range.first_edge == exit;
-    block = graph_.edges[range.first_edge.value].target;
-    if (incoming_[block.value] != 1 || phis[block.value]) return false;
-  }
-  return false;
+    return false;
+  };
+  const bool needs_prefix = enclosing_arm && std::ranges::any_of(roots, [&](OpId id) {
+    budget_.Step();
+    if (id.value >= events_.size()) return false;
+    const auto& event = events_[id.value];
+    return event.count && (event.first < suffix.begin || event.last >= suffix.end);
+  });
+  if (!needs_prefix) return CoversRegion(start, roots) && replay({});
+  if (enclosing_arm->value >= graph_.blocks.size()) return false;
+  const auto arm = dominators_->nodes[enclosing_arm->value];
+  if (!arm.begin || suffix.begin < arm.begin || suffix.begin >= arm.end) return false;
+  const auto retained = budget_.ActiveBytes();
+  const bool covered = [&] {
+    std::vector<OwnershipRange> owners;
+    budget_.Array(owners, roots.size());
+    for (std::size_t i = 0; i < roots.size(); ++i) {
+      budget_.Step();
+      if (roots[i].value >= events_.size()) return false;
+      const auto& event = events_[roots[i].value];
+      const auto point = dominators_->nodes[graph_.ops[roots[i].value].block.value].begin;
+      if (!event.count || event.first < arm.begin || event.last >= arm.end ||
+          point < suffix.begin || point >= suffix.end) return false;
+      owners[i] = {event.ownership_begin, event.ownership_end};
+    }
+    std::sort(owners.begin(), owners.end(), [&](const auto& a, const auto& b) {
+      budget_.Step(); return a.first < b.first;
+    });
+    for (std::size_t i = 1; i < owners.size(); ++i) {
+      budget_.Step();
+      if (owners[i - 1].end > owners[i].first) return false;
+    }
+    return replay(owners);
+  }();
+  budget_.Release(budget_.ActiveBytes() - retained);
+  return covered;
 }
 bool SelectionArmCoverage::Owns(OpId root, OpId operation) const {
   budget_.Step();
