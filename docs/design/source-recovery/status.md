@@ -17,6 +17,25 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · 单次迭代的成功分支（2026-12-06）
+
+- `4280489/TextToCardUtils.mjs` 完整导出 6,213 字节。方法 `4280998`
+  在 PC 118 获取迭代器，PC 148 判定是否耗尽。取值后返回的路径没有外层
+  回边，物理循环布局把 PC 151 开始的路径当成循环后续。单次迭代布局原先
+  沿用该后续，树在 PC 153 访问值时还没有将获取归入原生 `for…of`。
+  在原始成功边是外层循环的唯一退出来源时，将后续交给已有单次迭代作用域。
+  原始边、边复制及异常路径保留，由源码流复验。
+  [旧布局跟踪](../../../artifacts/decompile/main-d16-4280998-control-layout/real.log) ·
+  [通用性审计](shape-restrictions-audit.md#单次迭代的成功分支2026-12-06)
+- Release 构建和六项定向 CTest 通过。SDK O0/O2 的成功分支复现原拒绝，
+  扩展后的行为夹具通过 4,112 组对照，含可继续外层循环的空迭代、提前
+  `break`、返回、抛出与关闭顺序。实际源码通过 Node 检查。PC 118、133、
+  148、153、350、441 和 488 均有位置记录。`3909349` 的六份制品与
+  保留的八 worker 导出逐字节一致。
+  [定向测试](../../../artifacts/decompile/main-d16-text-to-card-tests/ctest.log) ·
+  [位置与方法核对](../../../artifacts/decompile/main-d16-text-to-card-source-check/verification.json) ·
+  [导出对照](../../../artifacts/decompile/main-d16-text-to-card-single-pass/verification.json)
+
 ## 仓内动态 ABC `d16ea822` · 结算页完整恢复（2026-12-06）
 
 - `3938166/index_taro_comp.mjs` 完整导出 2,111,814 字节。方法 `3969523`
