@@ -1024,18 +1024,28 @@ class OperandCheck {
           InputAt(2, assignment.value);
         } else if constexpr (std::is_same_v<T, analysis::ValueIndexedWrite>) {
           RequireMeaning(operation.kind==analysis::IndexedDefinition::kOwnStore || operation.kind==analysis::IndexedDefinition::kDefineField,Error::kOperator);
+          const auto expected = std::to_string(operation.index);
+          const std::u16string key(expected.begin(), expected.end());
+          const auto matches = [&](std::optional<NameId> name) {
+            return name && name->value < tree_.names.size() && tree_.names[name->value] == key;
+          };
+          const bool staged = IsStagedLiteral(
+              evaluation_.literals ? &*evaluation_.literals : nullptr, current_);
+          if (staged && evaluation_.operations[i].kind != EvaluationKind::kInitializer) {
+            RequireMeaning(operation.kind == analysis::IndexedDefinition::kDefineField, Error::kOperator);
+            const auto* name = std::get_if<NameId>(&constants_.operations[i]);
+            RequireMeaning(name && matches(*name), Error::kConstant);
+            StagedLiteralAssignment(expression, i);
+            return;
+          }
           const auto initializer = flow_.Initializer(current_);
           RequireMeaning(initializer.has_value(), Error::kOperand);
           const auto& property = tree_.properties[initializer->value];
           RequireMeaning(property.kind == ObjectPropertyKind::kData, Error::kOperator);
           original_.operations[i].intrinsic_property=initializer;
-          const auto expected = std::to_string(operation.index);
-          RequireMeaning(property.key && property.key->value < tree_.names.size() &&
-              tree_.names[property.key->value] == std::u16string(expected.begin(), expected.end()), Error::kConstant);
+          RequireMeaning(matches(property.key), Error::kConstant);
           const auto previous = input_position_;
-          input_position_ = IsStagedLiteral(
-              evaluation_.literals ? &*evaluation_.literals : nullptr, current_)
-              ? InputPosition::kOperand : InputPosition::kInitializer;
+          input_position_ = staged ? InputPosition::kOperand : InputPosition::kInitializer;
           InputAt(1, property.value); input_position_ = previous;
         } else if constexpr (std::is_same_v<T, analysis::ValueCopyProperties>) {
           const auto initializer = flow_.Initializer(current_);
@@ -1090,12 +1100,7 @@ class OperandCheck {
         } else if constexpr (std::is_same_v<T, analysis::ValueOwnWrite>) {
           if (IsStagedLiteral(evaluation_.literals ? &*evaluation_.literals : nullptr, current_) &&
               evaluation_.operations[i].kind != EvaluationKind::kInitializer) {
-            const auto& assignment = Node<AssignmentExpr>(expression);
-            original_.operations[i].intrinsic_expression=expression;
-            const auto* member = std::get_if<MemberTarget>(&assignment.target);
-            RequireMeaning(member != nullptr, Error::kOperand);
-            Named(member->key, constants_.operations[i]);
-            InputAt(0, member->base); InputAt(1, assignment.value);
+            StagedLiteralAssignment(expression, i);
             return;
           }
           if (IsReceiverField(graph_, op, evaluation_.aliases)) {
@@ -2473,6 +2478,15 @@ class OperandCheck {
     const auto* name = std::get_if<NameId>(&key);
     const auto* expected = std::get_if<NameId>(&constant);
     RequireMeaning(name && expected && expected->value < constants_.name_count && *name == *expected, Error::kConstant);
+  }
+  void StagedLiteralAssignment(ExprId expression, std::size_t operation) {
+    const auto& assignment = Node<AssignmentExpr>(expression);
+    const auto* member = std::get_if<MemberTarget>(&assignment.target);
+    RequireMeaning(member && assignment.lookup == analysis::PropertyLookup::kObject, Error::kOperand);
+    Named(member->key, constants_.operations[operation]);
+    InputAt(0, member->base);
+    InputAt(1, assignment.value);
+    original_.operations[operation].intrinsic_expression = expression;
   }
   const BinaryExpr& Compare(ExprId expression, analysis::BinaryOperator operation) const {
     const auto& binary = Node<BinaryExpr>(expression);

@@ -997,11 +997,12 @@ void VerifyStaged(const analysis::ValueProgram& graph, const LiteralPlan& plan,
     auto last = object.allocation;
     for (std::uint32_t i = 0; i < object.count; ++i) {
       budget.Step(); const auto id = plan.definitions[object.first + i]; const auto& op = graph.ops[id.value];
+      const auto* indexed = std::get_if<analysis::ValueIndexedWrite>(&op.operation);
       Require(
           object.indexed_first
-              ? std::holds_alternative<analysis::ValueIndexedWrite>(
-                    op.operation)
+              ? indexed != nullptr
               : (std::holds_alternative<analysis::ValueOwnWrite>(op.operation) ||
+                 (indexed && indexed->kind == analysis::IndexedDefinition::kDefineField) ||
                  IsComputedDataDefinition(op.operation) ||
                  std::holds_alternative<analysis::ValueCopyProperties>(op.operation)),
           Error::kDefinition);
