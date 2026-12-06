@@ -279,7 +279,7 @@ std::uint64_t SendableClassStoreScale(std::uint16_t count, bool early_read = fal
   const auto topology = std::get<ValueEnvironments>(BuildPhasedSendableEnvironments(graph));
   const auto projection = std::get<ClassProjection>(ProjectClassMembers(graph, {}, {}, {}, nullptr, {},
       &topology, ClassStorageSource::kModulePrologue));
-  auto storage = std::get<NativeModuleClassStorage>(NativeModuleClassStorage::Build(graph, topology, {}));
+  auto storage = std::get<NativeModuleClassStorage>(NativeModuleClassStorage::Build(graph, topology, {}, {}));
   test::Check(storage.Allocation() == projection.sendable_allocation);
   if (count == 1) {
     const auto other_graph = graph;
@@ -305,8 +305,9 @@ std::uint64_t SendableClassStoreScale(std::uint16_t count, bool early_read = fal
   return projection.work;
 }
 void NativeSendableClassAliases() {
-  enum class Alias { kAdjacent, kReordered, kObservedBetween, kOverwrite };
-  for (const auto form : {Alias::kAdjacent, Alias::kReordered, Alias::kObservedBetween, Alias::kOverwrite}) {
+  enum class Alias { kAdjacent, kReordered, kObservedBetween, kOverwrite, kInitialized, kObservedAfterInitializer };
+  for (const auto form : {Alias::kAdjacent, Alias::kReordered, Alias::kObservedBetween,
+      Alias::kOverwrite, Alias::kInitialized, Alias::kObservedAfterInitializer}) {
     std::vector<std::uint8_t> bytes;
     const auto emit = [&](abc::Opcode code, std::initializer_list<std::uint8_t> args = {}) {
       const auto wire = static_cast<std::uint16_t>(code);
@@ -323,7 +324,13 @@ void NativeSendableClassAliases() {
         {0, 0, 9, 0, 10, 0, 0, 0, 0});
     emit(abc::Opcode::kSTA_V8, {1});
     emit(abc::Opcode::kCALLRUNTIME_STSENDABLEVAR_PREF_IMM4_IMM4, {first});
-    if (form == Alias::kObservedBetween)
+    const bool has_initializer = form == Alias::kInitialized || form == Alias::kObservedAfterInitializer;
+    if (has_initializer) {
+      emit(abc::Opcode::kLDA_V8, {1});
+      emit(abc::Opcode::kDEFINEMETHOD_IMM8_ID16_IMM8, {0, 11, 0, 0});
+      emit(abc::Opcode::kCALLTHIS0_IMM8_V8, {0, 1});
+    }
+    if (form == Alias::kObservedBetween || form == Alias::kObservedAfterInitializer)
       emit(abc::Opcode::kTRYLDGLOBALBYNAME_IMM8_ID16, {0, 11, 0});
     emit(abc::Opcode::kLDA_V8, {1});
     emit(abc::Opcode::kCALLRUNTIME_STSENDABLEVAR_PREF_IMM4_IMM4, {last});
@@ -331,9 +338,17 @@ void NativeSendableClassAliases() {
     const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(2, 0, {}));
     const auto graph = ImportKeyPhases(test::Body(bytes), abc::ProfileId::kDynamic1206, frame);
     const auto topology = std::get<ValueEnvironments>(BuildPhasedSendableEnvironments(graph));
-    const auto projection = std::get<ClassProjection>(ProjectClassMembers(graph, {}, {}, {}, nullptr, {},
-        &topology, ClassStorageSource::kModulePrologue));
-    const bool admitted = form == Alias::kAdjacent || form == Alias::kReordered;
+    const auto calls = std::get<ClassInitializerCalls>(FindClassInitializerCalls(graph));
+    test::Check(calls.calls.size() == static_cast<std::size_t>(has_initializer));
+    const auto projection = std::get<ClassProjection>(ProjectClassMembers(graph, calls.calls, {}, {}, nullptr, {},
+        &topology, ClassStorageSource::kModulePrologue, &calls));
+    auto storage = std::get<NativeModuleClassStorage>(
+        NativeModuleClassStorage::Build(graph, topology, calls.calls, {}));
+    const auto reused = std::get<ClassProjection>(ProjectClassMembers(graph, calls.calls, {}, {}, nullptr, {},
+        &topology, ClassStorageSource::kModulePrologue, &calls, {}, &storage));
+    test::Check(reused.owners == projection.owners && reused.sendable_stores == projection.sendable_stores &&
+                reused.sendable_allocation == projection.sendable_allocation);
+    const bool admitted = form == Alias::kAdjacent || form == Alias::kReordered || form == Alias::kInitialized;
     test::Check(projection.sendable_stores.size() == 2);
     test::Check(projection.sendable_allocation.has_value() == admitted);
     if (!admitted) continue;
@@ -341,6 +356,7 @@ void NativeSendableClassAliases() {
     const auto& b = projection.sendable_stores.back();
     test::Check(a.creation == b.creation && a.store != b.store && a.slot != b.slot);
     test::Check(projection.owners[a.store.value] == a.creation && projection.owners[b.store.value] == b.creation);
+    if (has_initializer) test::Check(a.initializer_call == calls.calls.front().call && !b.initializer_call);
   }
 }
 void SendableReadSchedule() {
@@ -753,7 +769,7 @@ void Accessors(abc::ProfileId profile, unsigned count, bool prototype, bool sett
         test::Check(std::holds_alternative<EvaluationFailure>(evaluate({})));
         // Cross-domain collision must not be accepted even with the same owner.
         test::Check(std::get<MemberDefinitionError>(ProjectEvaluationMembers(
-            graph, proof.owners, result.sites, {})) == MemberDefinitionError::kInput);
+            graph, proof.owners, result.sites, {}, {})) == MemberDefinitionError::kInput);
         std::cout << "object evaluation=" << count << " work=" << evaluation.work << '\n';
         std::cout << "object projection=" << count << " work=" << proof.work << '\n';
       }

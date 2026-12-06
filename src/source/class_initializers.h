@@ -87,7 +87,8 @@ struct SendableClassStore {
 class NativeModuleClassStorage {
  public:
   [[nodiscard]] static std::variant<NativeModuleClassStorage, ClassInitializerError> Build(
-      const analysis::ValueProgram&, const analysis::ValueEnvironments&, analysis::SemanticBudget);
+      const analysis::ValueProgram&, const analysis::ValueEnvironments&,
+      std::span<const ClassInitializerCall>, analysis::SemanticBudget);
   [[nodiscard]] bool Matches(const analysis::ValueProgram&, const analysis::ValueEnvironments&) const;
   std::optional<analysis::OpId> Allocation() const { return allocation_; }
   std::size_t RetainedBytes() const { return stores_.capacity() * sizeof(SendableClassStore); }

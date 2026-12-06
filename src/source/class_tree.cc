@@ -692,6 +692,10 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
     next_owner += tree.constructor->Family().OwnerCount();
     const auto omission = [&](const auto& prepared, const auto& resolve) -> std::optional<ClassMemberOmission> {
       const auto* failed = std::get_if<FamilyPrepareFailure>(&prepared);
+      // Sendable verification requires every body. Keep the failing member's
+      // input proof available to the caller instead of synthesizing a gap
+      // that the finished class must reject.
+      if (tree.sendable) return {};
       if (!failed || recovery != RecoveryMode::kAllowPartial) return {};
       if (const auto timeout = FamilyTimeout(*failed)) {
         auto context = resolve();

@@ -607,7 +607,8 @@ class FamilyReader {
       // source class projection will consume on this unchanged graph.
       timing.emplace(member.function.Method(), member.function.Elapsed());
       order.emplace(creator.Graph(), child_limits_.bytes);
-      auto read = NativeModuleClassStorage::Build(creator.Graph(), *sendable, child_limits_);
+      auto read = NativeModuleClassStorage::Build(
+          creator.Graph(), *sendable, creator.Initializers(), child_limits_);
       if (const auto* error = std::get_if<ClassInitializerError>(&read)) Fail(*error);
       module_storage.emplace(std::get<NativeModuleClassStorage>(std::move(read)));
       QualifyModuleClassSlots(member, module_storage->Allocation());
