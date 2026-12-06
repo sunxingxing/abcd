@@ -2,10 +2,12 @@
 #define ABCD_SOURCE_ARRAY_PATTERN_REPLAY_H_
 
 #include <algorithm>
+#include <functional>
 #include <map>
 #include <memory_resource>
 #include <set>
 #include <span>
+#include <variant>
 #include <vector>
 
 #include "abcd/abc/frame_layout.h"
@@ -101,13 +103,17 @@ class ArrayPatternIncomingAliases {
 // Borrow the index derived before acquisition. An incoming fact is usable
 // only if neither slot can be replaced on the paths reaching this replay.
 struct ArrayPatternAliases {
+  using ReplacedSlots = std::variant<std::span<const abc::RegisterId>,
+      std::reference_wrapper<const std::pmr::set<abc::RegisterId>>>;
   const ArrayPatternIncomingAliases& incoming;
-  std::span<const abc::RegisterId> replaced;
+  ReplacedSlots replaced;
   const std::pmr::set<abc::RegisterId>& retained_writes;
 
   bool Invalidated(abc::RegisterId reg) const {
-    return std::find(replaced.begin(), replaced.end(), reg) != replaced.end() ||
-        retained_writes.contains(reg);
+    if (retained_writes.contains(reg)) return true;
+    if (const auto* slots = std::get_if<std::span<const abc::RegisterId>>(&replaced))
+      return std::ranges::find(*slots, reg) != slots->end();
+    return std::get<1>(replaced).get().contains(reg);
   }
   abc::RegisterId Origin(abc::RegisterId slot) const {
     const auto origin = incoming.Origin(slot);

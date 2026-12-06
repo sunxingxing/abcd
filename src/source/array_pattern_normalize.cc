@@ -76,7 +76,7 @@ struct ScalarSeed {
 };
 struct PatternMatch {
   explicit PatternMatch(std::pmr::memory_resource* memory)
-      : register_positions(memory), result_copies(memory), live_result_candidates(memory),
+      : register_positions(memory), normal_writes(memory), result_copies(memory), live_result_candidates(memory),
         scalar_seeds(memory) {}
   std::size_t begin = 0, end = 0;  // [begin, end) instruction indices.
   abc::RegisterId iterator{};
@@ -86,7 +86,9 @@ struct PatternMatch {
   std::vector<abc::RegisterId> registers;  // Protocol registers (with iterator).
   std::pmr::vector<std::uint32_t> register_positions;  // One-based positions for wide sets.
   std::size_t abrupt_registers = 0; // The suffix is tracked only on mixed normal exits.
-  std::vector<abc::RegisterId> normal_writes;
+  // Slots whose current normal-path value was written by removed code.
+  // The protocol register census above also covers historical/abrupt writes.
+  std::pmr::set<abc::RegisterId> normal_writes;
   std::vector<abc::RegisterId> normal_bindings;
   std::pmr::vector<ResultTransport> result_copies;
   std::pmr::vector<ResultBinding> live_result_candidates;
@@ -387,7 +389,7 @@ class PatternParser {
         }
       }
     }
-    if (replay_) match.normal_writes = registers_;
+    if (replay_) match.normal_writes.insert(registers_.begin(), registers_.end());
     const auto context = Pc();
     // Elements: each starts with a protected Step; a binding is one store.
     std::optional<abc::CodeOffset> context_end;
@@ -703,7 +705,7 @@ class PatternParser {
           return {};
         done_slots.insert(*dest);
         Use(*dest);
-        match.normal_writes.push_back(*dest);
+        match.normal_writes.insert(*dest);
         ++next_;
         continue;
       }
@@ -717,10 +719,11 @@ class PatternParser {
         return {};
       for (const auto& input : std::span(registers.reads).first(registers.read_count)) {
         if (const auto* reg = std::get_if<abc::RegisterId>(&input)) {
-          if (Protocol(*reg) || done_slots.contains(*reg)) return {};
+          if (match.normal_writes.contains(*reg) || done_slots.contains(*reg)) return {};
         } else if (!has_accumulator) return {};
       }
-      if (dest && (dest->value >= frame_.locals || Protocol(*dest))) return {};
+      if (dest && (dest->value >= frame_.locals || *dest == iterator() || *dest == method_ ||
+          *dest == done_ || *dest == closed_)) return {};
       if (effects.exceptional == analysis::ExceptionalCompletion::kMayThrow) {
         if (Dispatch().Find(site.offset) != Target(outer_)) return {};
         if (!throwing_done)
@@ -731,18 +734,21 @@ class PatternParser {
         // Account for every potentially observed completion without copying
         // the flag set at each throwing operation.
         if (throwing_done) throwing_done->erase(*dest);
+        // A retained definition kills the old normal-path scratch value.
+        // Keep the historical slot in the original abrupt-exit census.
+        match.normal_writes.erase(*dest);
         retained_writes_.insert(*dest);
       } else if (registers.write) has_accumulator = true;
       Keep(match, next_++);
     }
     return {};
   }
-  ArrayPatternAliases ReplayAliases(std::span<const abc::RegisterId> replaced) {
+  ArrayPatternAliases ReplayAliases(ArrayPatternAliases::ReplacedSlots replaced) {
     return {replay_->AliasesBefore(body_, frame_, begin_), replaced, retained_writes_};
   }
   void ReplayClose(PatternMatch& match) {
-    const auto normal = ReplayAliases(match.normal_writes);
-    const auto abrupt = ReplayAliases(registers_);
+    const auto normal = ReplayAliases(std::cref(match.normal_writes));
+    const auto abrupt = ReplayAliases(std::span<const abc::RegisterId>{registers_});
     // Each replayed step proves its own abrupt aliases at the actual rethrow.
     // A change exclusive to a failing step cannot reach a later normal step
     // and cannot invalidate the external version saved before that failure.
@@ -795,8 +801,7 @@ class PatternParser {
   }
   void NormalWrites(PatternMatch& match, std::span<const abc::RegisterId> writes) {
     for (const auto reg : writes) {
-      if (std::find(match.normal_writes.begin(), match.normal_writes.end(), reg) == match.normal_writes.end())
-        match.normal_writes.push_back(reg);
+      match.normal_writes.insert(reg);
       std::erase(match.normal_bindings, reg);
       std::erase_if(match.live_result_candidates, [&](const auto& entry) { return entry.slot == reg; });
     }
@@ -1019,7 +1024,8 @@ class PatternParser {
       match.live_result_candidates.push_back({binding.slot, base + binding.copy});
     }
     const auto end=Site(outer_.end);
-    const ArrayStepInput input{rest.loop,end,Target(rest.step),Target(outer_),iterator(),method_,done_,closed_,true,ReplayAliases(match.normal_writes)};
+    const ArrayStepInput input{rest.loop,end,Target(rest.step),Target(outer_),iterator(),method_,done_,closed_,true,
+        ReplayAliases(std::cref(match.normal_writes))};
     const auto unit = [&](abc::RegisterId slot) {
       return replay_->Flow(body_, frame_, names_.header.profile).IntegerAt(rest.loop, slot, 1);
     };
@@ -1074,7 +1080,7 @@ class PatternParser {
     }
     // The cached next method may become dead after the last element store.
     const auto& dispatch = Dispatch();
-    const auto aliases = ReplayAliases(match.normal_writes);
+    const auto aliases = ReplayAliases(std::cref(match.normal_writes));
     const auto initialized = match.steps.size() == 1 ? initialized_undefined_ : std::nullopt;
     const auto replay = [&](std::size_t boundary, bool another_step) {
       const bool needs_next = another_step || (boundary < context_end && boundary + 1 < context_end);
@@ -1088,7 +1094,7 @@ class PatternParser {
         if (count) {
           Require(dispatch.Find(site.offset) == Target(outer_));
           for (const auto reg : std::span(inputs).first(count))
-            Require(std::ranges::find(match.normal_writes, reg) == match.normal_writes.end());
+            Require(!match.normal_writes.contains(reg));
         }
       }
       return ProveArrayPatternStep(body_, frame_, names_, dispatch,
@@ -1545,11 +1551,10 @@ std::variant<NoArrayPatternFold, ArrayPatternBody, abc::MetadataError> Normalize
           remaining_live = additional_words;
         }
         if (checked_replay) {
-          std::ranges::sort(match.normal_writes);
           std::ranges::sort(match.normal_bindings);
           for (std::size_t r = 0; r < match.registers.size(); ++r) {
             const auto reg = match.registers[r];
-            if (!std::ranges::binary_search(match.normal_writes, reg) ||
+            if (!match.normal_writes.contains(reg) ||
                 std::ranges::binary_search(match.normal_bindings, reg))
               remaining_live[r / kLiveWordBits] &= ~LiveBit(r);
           }
@@ -1590,7 +1595,8 @@ std::variant<NoArrayPatternFold, ArrayPatternBody, abc::MetadataError> Normalize
             store_gap->emplace(ArrayRestStoreGap{original(match.begin), original(*match.rest_store_in_step), original(match.end)});
           continue;
         }
-        // The rewrite retains instruction indices. It never needs this query's slot index.
+        // The rewrite retains instruction indices. Neither slot index is used after replay.
+        match.normal_writes.clear();
         std::pmr::vector<std::uint32_t>(match.register_positions.get_allocator()).swap(match.register_positions);
         matches.push_back(std::move(match));
       } catch (const Mismatch&) {}

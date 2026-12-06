@@ -17,6 +17,24 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · 解构成员目标的临时寄存器复用（2026-12-06）
+
+- `7324167/RealTLSSocket.mjs` 从拒绝转为普通导出完整，源码 17,068 字节并
+  通过 Node 语法检查。方法 `7326121` 的第一步用 `v12` 暂存迭代完成状态，
+  PC 231 随后将它写为第二个成员目标的下标。解构重放现按到达定义区分两次
+  使用，异常退出仍检查旧状态。源码将 PC 228 映射到第二个下标运算，将两次
+  写入 PC 222 和 308 分别映射到各自的成员目标。
+  [导出、执行与位置](../../../artifacts/decompile/main-d16-tls-swap-verify/report.json) ·
+  [通用性审计](shape-restrictions-audit.md#解构目标重用已覆盖的协议槽2026-12-06)
+- 八项定向 CTest 通过。编译夹具覆盖 API 18/24 的 O0/O2，增加 132 组 Node
+  对照。SDK Ark 预览器中，原始和回编夹具的 56 条轨迹相同。实样排序方法另
+  做 159 组隔离检查，完整应用尚未在设备上执行。
+  [CTest](../../../artifacts/decompile/main-d16-tls-swap-verify/ctest.log) ·
+  [Ark 对照](../../../artifacts/decompile/main-d16-tls-swap-ark/report.json)
+- 四条相邻记录的源码逐字节一致，19 份定向制品完全相同。
+  `JSBundleProvider.mjs` 的位置文件保留原有映射并新增四个成员写入范围。
+  [定向输出对照](../../../artifacts/decompile/main-d16-tls-swap-verify/report.json)
+
 ## 仓内动态 ABC `d16ea822` · HTTP 重试的循环局部绑定（2026-12-06）
 
 - `7321032/RetryAndFollowUpInterceptor.mjs` 普通导出从拒绝转为完整，
