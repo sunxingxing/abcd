@@ -1170,8 +1170,20 @@ capabilities through family preparation and printing. The existing lexical
 checks still apply to each emitted reference. The count and write passes
 compare the set of emitted host operations, including nested class bodies.
 `PrintedSource::host_operations` owns the names actually used by the output.
-The structure manifest serializes those names when present. Ordinary CLI
-exports have no host capability provider.
+The debug manifest serializes those names when present.
+
+For a destination that already supplies these operations, pass
+`--host-iterator-bindings ACQUIRE CHECK_OBJECT CALL_RECEIVER` to
+`abc_structure`. Supply three distinct ASCII binding identifiers for the
+original Ark realm's immutable lexical operations described in
+[`iterator_host.h`](../../../include/abcd/source/iterator_host.h). The CLI
+validates the identifiers once and shares the bindings across export workers.
+The existing recovery and publication checks verify each use and its lexical
+scope. The destination must install the operations before executing the
+exported modules. Source-only export emits just the source, and
+`--debug-artifacts` records the operations actually referenced by each
+record. When the option is absent, a record that requires these operations
+retains its existing source gap.
 
 ### Same native module read leading to two close entries
 

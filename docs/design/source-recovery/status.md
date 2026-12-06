@@ -1,6 +1,6 @@
 # 当前状态
 
-更新时间 2026-12-06。本页只记录当前事实、阻塞项和证据索引。
+更新时间 2026-12-07。本页只记录当前事实、阻塞项和证据索引。
 2026-09-25 至 2026-10-12 的流水记录原样归档于
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
@@ -52,8 +52,18 @@
   [CTest](../../../artifacts/decompile/main-d16-http-lexical-loop-tests-final/ctest.log) ·
   [制品对照](../../../artifacts/decompile/main-d16-http-lexical-loop-parity/report.json)
 
-## 仓内动态 ABC `d16ea822` · 两个样式模块的精确嵌入恢复（2026-12-06）
+## 仓内动态 ABC `d16ea822` · 两个样式模块的精确嵌入恢复（2026-12-06 至 12-07）
 
+- 正式 Release CLI 接收 `--host-iterator-bindings ACQUIRE CHECK_OBJECT CALL_RECEIVER`，
+  由目标宿主供应原 realm 的不可变词法绑定。入口验证标识符后，把同一组绑定
+  交给现有记录恢复流程，未新增控制图或求解。两条实样用 `--workers 8`
+  定向导出，有绑定和无绑定的制品各 11 份分别与对应基线逐字节一致。
+  有绑定的源码模式只写两份源码，与同配置下的调试输出文本一致。
+  基于 `e38d6091d` 的 Release 构建通过六项定向 CTest，两个 setter
+  的 480 组隔离对照再次通过。整模块设备执行仍待验证。
+  [导出与对照](../../../artifacts/decompile/main-d16-style-hosted-cli/report.json) ·
+  [定向测试](../../../artifacts/decompile/main-d16-style-hosted-cli/ctest.log) ·
+  [宿主契约](exception-control.md)
 - `6900048/runtime.esm.mjs` 与 `6917464/cssStyleDeclaration.mjs`
   分别完整导出 171,542 和 9,058 字节。两份结果都通过 Node 语法检查，
   并报告现有的迭代获取、对象检查和显式接收者调用依赖。用户确认
