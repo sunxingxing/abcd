@@ -3005,6 +3005,31 @@
    [发布校验](../../../src/source/module_enclosure.cc) ·
    [公开源码及既有记录对照](../../../artifacts/decompile/main-model-verified/verification.json)
 
+### Staging after a proved exception exclusion
+
+A lexical frame allocation in the original `SCShopCartConfigManager` can
+fail only due to resource exhaustion. Recovery already records this
+contract-excluded exceptional route. Normal exception staging still expected
+a source throw action for that row, even when forwarded and close staging
+had accepted the same route proof. The normal consumer now borrows the
+typed exclusion and verifies all live rows separately.
+
+The rule applies to the existing unconditional exception exclusions,
+including proved private cursor, receiver, enumeration, and yield checks.
+Conditional guard and numeric exclusions still verify input provenance and
+the appropriate catch destination. A missing source action with no exclusion
+continues to fail. Another operation throwing before the same save must
+still prove its own incoming definition. The unit test includes both cases
+with the same snapshot as the excluded allocation.
+
+A single index over the original exception exits replaces separate per-
+operation target and iterator-exit columns. The topology and definition
+solver are unchanged. Runtime validation reaches the published partial
+host source for the real method. Its separate conditional frame ancestry
+obligation still holds. See
+[status](status.md#仓内动态-abc-d16ea822--资源异常边的快照复验2026-12-07)
+for the staged tests, syntax verification, and matched artifact scope.
+
 ### Ordinary local reads in shared Sendable modules
 
 The first refusal in `EffectiveMtaManager` was the Sendable read-owner

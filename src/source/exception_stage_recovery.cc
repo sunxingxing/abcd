@@ -139,30 +139,33 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
   if (!flow.original || (flow.original->exception_stages.empty() &&
       flow.original->close_exception_stages.empty() && flow.original->forwarded_exception_stages.empty() &&
       !steps && !enumeration && omitted_guards.empty() && pattern_saves.empty())) return {};
-  // Index the shared typed route proof once; never scan exits per saved slot.
-  // The joint solver still carries each excluded operation's current input
-  // provenance into its handler. Absence of an action by itself proves nothing.
-  std::vector<FlowOptionalId<FlowPoint>> excluded_targets;
-  budget.Array(excluded_targets, flow.original->operations.size());
-  need(flow.original_exceptions.size() == flow.original->exceptional_exits.size());
-  for (std::size_t i = 0; i < flow.original_exceptions.size(); ++i) {
-    budget.Step(); const auto& route = flow.original_exceptions[i];
-    if (!route) continue;
+  // Index the shared typed route proof once for every staging consumer.
+  // Conditional exclusions still depend on their checked input provenance.
+  struct OriginalExitIndex { std::uint32_t value; };
+  std::vector<FlowOptionalId<OriginalExitIndex>> exits;
+  budget.Array(exits, flow.original->operations.size());
+  need(flow.original_exceptions.size() == flow.original->exceptional_exits.size() &&
+      flow.original_exceptions.size() <= UINT32_MAX);
+  for (std::uint32_t i = 0; i < flow.original_exceptions.size(); ++i) {
+    budget.Step();
     const auto operation = flow.original->exceptional_exits[i].op;
-    std::optional<FlowPoint> target;
+    need(operation.value < exits.size() && !exits[operation.value]);
+    exits[operation.value] = OriginalExitIndex{i};
+    const auto& route = flow.original_exceptions[i];
+    if (!route) continue;
     if (const auto* number = std::get_if<FlowExcludedNumberFailure>(&*route)) {
       const auto input = FindFlowOriginalNumberIdentity(flow, operation);
       need(input && input->expression == number->value && input->input == number->input);
-      target = number->target;
     } else if (const auto* guard = std::get_if<FlowExcludedGuardFailure>(&*route)) {
       const auto input = FindFlowOriginalGuard(flow, operation);
       need(input && input->expression == guard->value && input->entry == guard->input);
-      target = guard->target;
     }
-    if (!target) continue;
-    need(operation.value < excluded_targets.size() && !excluded_targets[operation.value]);
-    excluded_targets[operation.value] = *target;
   }
+  const auto exclusion_target = [](const FlowOriginalFailure& route) -> std::optional<FlowPoint> {
+    if (const auto* number = std::get_if<FlowExcludedNumberFailure>(&route)) return number->target;
+    if (const auto* guard = std::get_if<FlowExcludedGuardFailure>(&route)) return guard->target;
+    return {};
+  };
   const auto built = AnalyzeFlowDominance(flow, budget.Remaining());
   if (const auto* error = std::get_if<Error>(&built)) throw *error;
   const auto& order = std::get<FlowDominance>(built);
@@ -207,22 +210,10 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
   const auto step_demands = (steps ? steps->view.step_stages.demands.size() : 0) +
       (enumeration ? enumeration->plan.demands.size() : 0);
   budget.Array(state_queries, demand + step_demands + pattern_saves.size());
-  std::vector<std::optional<std::uint32_t>> iteration_failures;
-  if (!flow.original->close_exception_stages.empty() || !flow.original->forwarded_exception_stages.empty() ||
-      !omitted_guards.empty() ||
-      enumeration || (has_result_stages && flow.original->iterations)) {
-    budget.Array(iteration_failures, flow.original->operations.size());
-    for (std::uint32_t i = 0; i < flow.original->exceptional_exits.size(); ++i) {
-      budget.Step();
-      const auto op = flow.original->exceptional_exits[i].op;
-      need(op.value < iteration_failures.size() && !iteration_failures[op.value]);
-      iteration_failures[op.value] = i;
-    }
-  }
   for (const auto guard : omitted_guards) {
     budget.Step();
-    need(guard.value < iteration_failures.size() && iteration_failures[guard.value].has_value());
-    const auto& original = flow.original_exceptions[*iteration_failures[guard.value]];
+    need(guard.value < exits.size() && exits[guard.value].has_value());
+    const auto& original = flow.original_exceptions[exits[guard.value]->value];
     need(original && std::holds_alternative<FlowExcludedGuardFailure>(*original));
   }
   std::size_t state_count = 0;
@@ -304,10 +295,15 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
     need(edge.kind == analysis::FlowEdgeKind::kException && edge.target == stage.handler &&
         edge.source.value < flow.original->phases.size() &&
         flow.original->phases[edge.source.value].operation == stage.operation);
-    need(stage.operation.value < excluded_targets.size());
+    need(stage.operation.value < exits.size());
     const auto& operation = flow.original->operations[stage.operation.value];
-    if (operation.private_array_cursor || operation.initialized_receiver_check) continue;
-    if (const auto target = excluded_targets[stage.operation.value]) {
+    const auto exit_index = exits[stage.operation.value];
+    const auto* route = exit_index && flow.original_exceptions[exit_index->value]
+        ? &*flow.original_exceptions[exit_index->value] : nullptr;
+    // A verified excluded throw has no source action or incoming snapshot.
+    // Other throw sites sharing the same saved definition still have rows.
+    if (route && IsUnconditionalExceptionExclusion(*route)) continue;
+    if (const auto target = route ? exclusion_target(*route) : std::nullopt) {
       const auto handler = FindOriginalPhase(flow, stage.handler, analysis::ExceptionPhase::kCatch);
       need(handler && target == *handler);
       if (const auto& guard = operation.initialized_guard) {
@@ -387,10 +383,9 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
       // A result saved at its Commit can be read by an outer handler after a
       // private close rethrow. Consume the checked close entry instead of
       // assigning the rethrow an independent source action.
-      need(normal && stage.operation.value < iteration_failures.size() && iteration_failures[stage.operation.value]);
-      const auto exit = *iteration_failures[stage.operation.value];
-      const auto& route = flow.original_exceptions[exit];
-      const auto* close = route ? std::get_if<FlowIterationException>(&*route) : nullptr;
+      need(normal && exit_index);
+      const auto exit = exit_index->value;
+      const auto* close = route ? std::get_if<FlowIterationException>(route) : nullptr;
       need(close && close->kind == FlowIterationFailureKind::kPrivate && close->original_exit == exit &&
           close->before && close->thrown == *handler &&
           flow.original->exceptional_exits[exit].handler &&
@@ -429,12 +424,12 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
   current = nullptr;
   for (const auto& row : flow.original->forwarded_exception_stages) {
     budget.Step(); const auto& stage = row.placement;
-    need(stage.edge.value < flow.original->edges.size() && stage.operation.value < iteration_failures.size() &&
-        iteration_failures[stage.operation.value].has_value());
+    need(stage.edge.value < flow.original->edges.size() && stage.operation.value < exits.size() &&
+        exits[stage.operation.value].has_value());
     const auto& edge = flow.original->edges[stage.edge.value];
     need(edge.kind == analysis::FlowEdgeKind::kException && edge.source.value < flow.original->phases.size() &&
         flow.original->phases[edge.source.value].operation == stage.operation);
-    const auto exit = *iteration_failures[stage.operation.value];
+    const auto exit = exits[stage.operation.value]->value;
     const auto& failure = flow.original_exceptions[exit];
     need(failure.has_value());
     const auto handler = FindOriginalPhase(flow, stage.handler, analysis::ExceptionPhase::kCatch);
@@ -472,8 +467,8 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
     const auto& edge = flow.original->edges[close.edge.value];
     if (edge.kind == analysis::FlowEdgeKind::kException) {
       const auto op = flow.original->phases[edge.source.value].operation;
-      need(op && op->value < iteration_failures.size() && iteration_failures[op->value]);
-      const auto& failure = flow.original_exceptions[*iteration_failures[op->value]];
+      need(op && op->value < exits.size() && exits[op->value]);
+      const auto& failure = flow.original_exceptions[exits[op->value]->value];
       need(failure.has_value());
       if (std::holds_alternative<FlowExcludedNumberFailure>(*failure) ||
           std::holds_alternative<FlowExcludedGuardFailure>(*failure) ||
@@ -486,7 +481,7 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
         return actual->before;
       }
       const auto* actual = std::get_if<FlowIterationException>(&*failure);
-      need(actual && actual->original_exit == *iteration_failures[op->value] && actual->before);
+      need(actual && actual->original_exit == exits[op->value]->value && actual->before);
       if (actual->protocol != close.protocol) {
         // An inner iterator event can fail before its own close is active.
         // Verify the actual exception target enters the certified outer close.
@@ -603,8 +598,8 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
       } else if (enumeration_protocol) {
         const auto handler = FindOriginalPhase(flow, stage.handler, analysis::ExceptionPhase::kCatch);
         need(handler.has_value());
-        need(stage.operation.value < iteration_failures.size() && iteration_failures[stage.operation.value]);
-        const auto& route = flow.original_exceptions[*iteration_failures[stage.operation.value]];
+        need(stage.operation.value < exits.size() && exits[stage.operation.value]);
+        const auto& route = flow.original_exceptions[exits[stage.operation.value]->value];
         const auto* action = route ? std::get_if<FlowOriginalException>(&*route) : nullptr;
         need(action && action->thrown == *handler);
         before = action->before;

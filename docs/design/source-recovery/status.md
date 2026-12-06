@@ -17,6 +17,23 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · 资源异常边的快照复验（2026-12-07）
+
+- 提供原生迭代操作后，`3816779/SCShopCartConfigManager` 从打印拒绝转为
+  28,313 字节的部分源码，Node 语法检查通过。原方法 `3817230` 的 PC 385
+  分配词法帧。执行流已在源码契约下排除这条仅资源耗尽的来边，普通异常快照
+  复验此前仍要求为它找一个源码抛错点。现复用已验证的异常路由，按原操作
+  统一索引普通、转发和关闭的来边。其他实际抛错来边继续各自核对到达的快照。
+  [失败路由](../../../artifacts/decompile/main-d16-shop-cart-host-stage-kind/trace.log) ·
+  [通用性审计](shape-restrictions-audit.md#staging-after-a-proved-exception-exclusion)
+- 新单测覆盖资源边、同一写入的真实抛错来边以及缺失证据。旧版在资源边的
+  正例拒绝。七项定向 CTest 通过。普通模式及已完整的 `EffectiveMtaManager`
+  共 12 份制品逐字节一致。宿主输出仍记录 PC 627 的十条条件帧来边。
+  剩余义务是证明异常后重进循环时选择哪个外层词法帧，以及该帧中绑定的
+  来源。完整方法在 Ark 设备上的行为尚未验证。
+  [导出对照](../../../artifacts/decompile/main-d16-shop-cart-stage-verification/report.json) ·
+  [定向测试](../../../artifacts/decompile/main-d16-shop-cart-stage-candidate/ctest.log)
+
 ## 仓内动态 ABC `d16ea822` · `EffectiveMtaManager` 的共享模块槽（2026-12-07）
 
 - `9740846/EffectiveMtaManager.ets` 在普通 CLI 完整导出，正式模式只写

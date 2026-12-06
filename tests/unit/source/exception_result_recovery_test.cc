@@ -340,6 +340,33 @@ void InitializedGuardExclusion() {
     }
   }
 }
+void ResourceOnlyStageExclusion() {
+  enum class Route { kExcluded, kMissing, kSharedRealThrow };
+  for (const auto route : {Route::kExcluded, Route::kMissing, Route::kSharedRealThrow}) {
+    Fixture fixture(1, false);
+    auto& flow = fixture.flow;
+    auto& original = fixture.original;
+    flow.original_actions[1].reset();
+    if (route != Route::kMissing)
+      flow.original_exceptions.front() = FlowExcludedResourceFailure{};
+    if (route == Route::kSharedRealThrow) {
+      auto stage = original.exception_stages.front();
+      stage.operation = stage.entry;
+      stage.edge = analysis::EdgeId{1};
+      original.exception_stages.push_back(stage);
+      original.edges.push_back({analysis::WorkBlockId{0}, stage.handler, analysis::FlowEdgeKind::kException, 0});
+      original.exceptional_exits.push_back({stage.operation, {}, analysis::LanguageEffect::kNone, {}});
+      flow.original_exceptions.push_back(FlowOriginalException{FlowPoint{0}, flow.terminal});
+      flow.original_actions[0] = FlowOriginalAction{FlowPoint{0}, FlowPoint{1}, {flow.terminal, {}}};
+    }
+    // The real throw precedes the save. It cannot share the resource-only
+    // route's exemption even though both coverage rows name the same write.
+    bool accepted = false;
+    try { TreeCheckBudget budget({}); Verify(fixture, budget); accepted = true; }
+    catch (TreeStructureError error) { test::Check(error == TreeStructureError::kOwnership); }
+    test::Check(accepted == (route == Route::kExcluded));
+  }
+}
 void IteratorCloseResult() {
   enum class Change { kNone, kMissingPort, kWrongHandler, kBeforeWrite, kOrdinaryStep };
   for (const auto change : {Change::kNone, Change::kMissingPort, Change::kWrongHandler,
@@ -405,6 +432,7 @@ int main() {
   EquivalentReceiverSnapshots();
   RetainedWrites();
   InitializedGuardExclusion();
+  ResourceOnlyStageExclusion();
   IteratorCloseResult();
   for (bool coincident : {false, true}) for (bool loop : {false, true}) for (bool reverse : {false, true}) {
     std::uint64_t previous = 0;
