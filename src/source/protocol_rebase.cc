@@ -171,6 +171,11 @@ class Rebaser {
       for (auto p : {r.branch, r.cleanup, r.payload}) Original(p);
       if (r.completion) Original(*r.completion);
     }
+    if (old.return_test_capture) {
+      Require(o.return_route && Origin(Index(*old.return_test_capture)) == o.return_route->cleanup,
+          Error::kAnchor);
+      result.return_test_capture = Map(*old.return_test_capture, true);
+    }
     if (o.awaited_rejections) {
       Original(o.awaited_rejections->value); Original(o.awaited_rejections->returned);
     }

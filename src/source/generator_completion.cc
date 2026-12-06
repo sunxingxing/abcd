@@ -76,6 +76,8 @@ struct ResumeRegion {
   std::optional<std::size_t> next_transfer;
   bool reads_cleanup_mode = false;
   bool has_local_handler = false;
+  bool handler_at_cleanup_entry = false;
+  bool captures_return_test = false;
 };
 struct ResumeSlots { abc::RegisterId result, mode; };
 ResumeSlots ResumePrefix(const abc::MethodBody& body, std::size_t begin,
@@ -165,7 +167,7 @@ analysis::ExceptionNodeId OriginalNode(const analysis::ExceptionFlow& flow, std:
 // and the shared raw graph for internal catches, without slicing the body.
 std::vector<std::uint8_t> ReachableCleanup(const abc::MethodBody& body,
     std::size_t begin, std::size_t count, std::uint64_t registers, std::size_t bytes,
-    const analysis::ExceptionFlow* original) {
+    const analysis::ExceptionFlow* original, bool captures_return_test) {
   enum class Accumulator : std::uint8_t { kUnseen, kDefined, kUndefined };
   constexpr std::size_t kVisits = 2; // Unseen -> Defined -> Undefined, never back.
   constexpr auto kScratch = sizeof(std::uint8_t) + sizeof(Accumulator) + kVisits * sizeof(std::size_t);
@@ -192,7 +194,8 @@ std::vector<std::uint8_t> ReachableCleanup(const abc::MethodBody& body,
     const auto& site = body.instructions[i];
     const auto access = abc::GetRegisterAccesses(site.decoded, registers);
     const auto* known = std::get_if<abc::RegisterAccesses>(&access); Require(known != nullptr);
-    Require(incoming[i - begin] == Accumulator::kDefined || !known->accumulator_read);
+    Require(incoming[i - begin] == Accumulator::kDefined || !known->accumulator_read ||
+        (i == begin && captures_return_test));
     retained[i - begin] = 1;
     const auto out = known->accumulator_write ? Accumulator::kDefined : incoming[i - begin];
     if (original) {
@@ -776,6 +779,19 @@ std::vector<std::uint8_t> ValidateCleanup(const abc::MethodBody& body, std::size
     }
     std::sort(entries.begin(), entries.end());
     entries.erase(std::unique(entries.begin(), entries.end()), entries.end());
+    const auto first = begin + resume.return_body;
+    // A taken RETURN mode reaches this entry with the equality result true.
+    // Lift a leading copy from that value explicitly. No other read inherits
+    // the test accumulator, and no branch or handler may re-enter the copy.
+    if (!resume.handler_at_cleanup_entry &&
+        !std::binary_search(entries.begin(), entries.end(), region.return_route->cleanup)) {
+      const auto lifted = analysis::LiftScalarInstruction(body.instructions[first].decoded, frame.registers);
+      const auto* copy = std::get_if<analysis::ScalarAssignment>(&lifted);
+      const auto* input = copy ? std::get_if<analysis::ScalarValue>(&copy->expression) : nullptr;
+      resume.captures_return_test = input && std::holds_alternative<analysis::Accumulator>(*input) &&
+          std::holds_alternative<abc::RegisterId>(copy->destination) &&
+          copy->completion == analysis::CompletionEffect::kNormal;
+    }
     bool accumulator = false, start = true, needs_flow = abrupt || original;
     std::size_t entry = 0;
     for (std::size_t i = begin + resume.return_body; i < begin + resume.return_body + cleanup; ++i) {
@@ -788,7 +804,7 @@ std::vector<std::uint8_t> ValidateCleanup(const abc::MethodBody& body, std::size
       if (target) ++entry;
       const auto access = abc::GetRegisterAccesses(site.decoded, frame.registers);
       const auto* known = std::get_if<abc::RegisterAccesses>(&access); Require(known != nullptr);
-      needs_flow |= !accumulator && known->accumulator_read;
+      needs_flow |= !accumulator && known->accumulator_read && !(i == first && resume.captures_return_test);
       accumulator |= known->accumulator_write;
       start = *control != abc::ControlTransfer::kFallthrough;
       // Preserve the pending payload and the generator object. Scratch reads
@@ -809,7 +825,8 @@ std::vector<std::uint8_t> ValidateCleanup(const abc::MethodBody& body, std::size
     Require(entry == entries.size() || (entry + 1 == entries.size() && entries.back() == region.return_route->payload));
     if (needs_flow) {
       retained = ReachableCleanup(body, begin + resume.return_body, cleanup + kPreservingTailSize,
-          frame.registers, bytes - entries.capacity() * sizeof(abc::CodeOffset), original);
+          frame.registers, bytes - entries.capacity() * sizeof(abc::CodeOffset), original,
+          resume.captures_return_test);
       if (!retained.back()) region.return_route->completion.reset();
     }
   }
@@ -1458,6 +1475,7 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
             protocol[target - code.begin()] == ProtocolPart::kSource &&
             std::uint64_t(caught.offset.value) + caught.length <= owner->origin.return_route->payload.value);
         owner->has_local_handler = true;
+        owner->handler_at_cleanup_entry |= caught.offset == owner->origin.return_route->cleanup;
         has_local_handlers = true;
       }
       if (has_local_handlers) {
@@ -1519,7 +1537,8 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
         protocol[*resume.next_transfer] = ProtocolPart::kNextTransfer;
       }
       const auto& region = resume.origin;
-      result.yields.push_back({region.create, region.mode, region});
+      result.yields.push_back({region.create, region.mode, region,
+          resume.captures_return_test ? std::optional{region.return_route->cleanup} : std::nullopt});
     }
     for (const auto& delegate : delegates) {
       Require(retained[delegate.begin]);
@@ -1749,7 +1768,7 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
           (!interior[site - code.begin()] || (owner && owner->has_local_handler && retained[site - code.begin()])));
     }
     std::uint32_t pc = 0;
-    std::size_t next_yield = 0, next_mode = 0, next_await = 0, next_await_mode = 0;
+    std::size_t next_yield = 0, next_mode = 0, next_await = 0, next_await_mode = 0, next_capture = 0;
     for (auto& site : result.body.instructions) {
       if (next_await < result.awaits.size() && site.offset == result.awaits[next_await].origin.await)
         result.awaits[next_await++].pc = {pc};
@@ -1760,8 +1779,12 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
       while (next_mode < result.yields.size() && !result.yields[next_mode].mode_pc) ++next_mode;
       if (next_mode < result.yields.size() && site.offset == result.yields[next_mode].origin.mode)
         result.yields[next_mode++].mode_pc = {pc};
+      while (next_capture < result.yields.size() && !result.yields[next_capture].return_test_capture) ++next_capture;
+      if (next_capture < result.yields.size() && site.offset == result.yields[next_capture].return_test_capture)
+        result.yields[next_capture++].return_test_capture = {pc};
       site.offset = {pc}; pc += site.decoded.size;
     }
+    Require(next_capture == result.yields.size());
     std::size_t next_owner = 0;
     const analysis::YieldRegion* owner = nullptr;
     for (std::size_t s = 0; s < result.body.instructions.size(); ++s) {

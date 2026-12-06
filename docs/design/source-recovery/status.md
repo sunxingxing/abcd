@@ -17,6 +17,33 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · 生成器 RETURN 清理的入口值（2026-12-06）
+
+- `6663528` 的等价 SDK O0 夹具此前在 `kReturnCleanup` 拒绝。编译器在
+  RETURN 判定的成功边把布尔结果保存到临时寄存器，清理的累加器检查此前
+  从空状态开始，因而遗漏了这次读取的值。生成器正规化现在把已验证的
+  入口复制携带到语义读入，按原位置保留这次寄存器写入及其 `true` 值。
+  可重入的入口、其余直接累加器读取以及异常和有效载荷仍由各自原证明核对。
+  [基线复现](../../../artifacts/decompile/main-d16-generator-return-capture-red/test.log) ·
+  [通用性审计](shape-restrictions-audit.md#生成器-return-清理的入口值2026-12-06)
+- 只用 `yield` 和在下一条语句使用其返回值的两种循环，O0 由拒绝转完整。
+  SDK API 18/24、O0/O2 的 288 组 Node 对照和正式的第二次累加器读取
+  拒绝用例通过。四份 SDK API 18 原 ABC 与回编 ABC 在 Ark 各对照 36
+  条轨迹，结果一致。回编副本仅改为 SDK 接受的无引号导出名。Release
+  定向 CTest 8 项通过，四条已发布记录按 8 worker 配置导出的 22 份制品
+  逐字节一致。
+  [CTest 和反例](../../../artifacts/decompile/main-d16-generator-return-capture-delivery/ctest.log) ·
+  [Ark 对照](../../../artifacts/decompile/main-d16-generator-return-capture-ark-final/report.json) ·
+  [制品对照](../../../artifacts/decompile/main-d16-generator-return-capture-candidate/report.json)
+- 含成员调用的 O0 变体已到达 O2 的同一引用证明。实际 `6660118` 仍在
+  `6663528` 原 PC 511 拒绝。原 PC 402 的 RETURN 分派已有关闭端口证书，
+  保留的有效载荷是 PC 382 的 `yield` 结果，NEXT 则在 PC 509 继续当前调用。
+  表达式调度仍读取含这条 RETURN 边的工作图，源码流的 `kResumeReturn`
+  目前也还没有消费与该暂停点对应的关闭端口。后续需要把已证的 RETURN
+  行为连到暂停点，并保留正常续接的成员读取和实参次序。
+  [原始相位和关闭端口](../../../artifacts/decompile/main-d16-6663528-focused-obligations/real.log) ·
+  [真实记录](../../../artifacts/decompile/main-d16-generator-return-capture-candidate/real/manifest.json)
+
 ## 仓内动态 ABC `d16ea822` · 生成器调用阶段的对象形参（2026-12-06）
 
 - `6660118/index.mjs` 已越过方法 `6660773` 的生成器前置阶段。旧版在原
@@ -41,7 +68,7 @@
   PC 382 准备 `yield`，恢复正常执行后在 PC 511 调用保留的方法。SDK O2
   的四个 `for…of` 版本复现同一调用引用拒绝，裸调用、嵌套成员调用与带
   `try/catch` 的无循环对照在 O0/O2 均完整。O0 的循环版本先停在生成器
-  `kReturnCleanup`，需要独立处理。分相调度确认实样和 O2 夹具的读取与调用
+  `kReturnCleanup`，本页上一节记录了入口值修复。分相调度确认实样和 O2 夹具的读取与调用
   满足 `SameCatch`，但读取、前一个实参、`yield` 均与最终调用分属不同的
   顺序区间。下次在这条记录内核对已经证明的迭代器关闭与生成器完成路径，
   让调用表达式复用其中的正常继续执行，保持 `return()`、`throw()`、异常
