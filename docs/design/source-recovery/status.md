@@ -17,6 +17,27 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · 保护区内的私有缓冲数组（2026-12-07）
+
+- `7936205/ShopHome.mjs` 的 `pageDecorateClickReport`（方法 `7968661`）
+  已通过 PC 707 的 `kLiteralStagedStorage` 检查。原分配复制编译期缓冲区，
+  不产生语言级异常。延迟提交复用既有缓冲分配分类以及 23 个私有索引写入
+  的原始证明。数组读值、比较和调用保持原顺序。
+  [原始指令](../../../artifacts/decompile/main-d16-shophome-literal-bytes/instructions.txt) ·
+  [通用性审计](shape-restrictions-audit.md#保护区内的私有缓冲数组分配2026-12-07)
+- Release 定向 CTest 7 项通过，新增 112 组 O0/O2 对照覆盖异常对象、
+  读取顺序及继承索引 setter。五条既有实样的 25 份源码、结构与位置
+  制品逐字节一致。
+  [CTest](../../../artifacts/decompile/main-d16-shophome-storage-verified/ctest.log) ·
+  [实样对照](../../../artifacts/decompile/main-d16-shophome-storage-verified/report.json)
+- 记录仍在 `isChooseTopProductTab`（方法 `7961614`）的 PC 123 拒绝。
+  PC 15 已读取成员。之后计算的第一个条件结果只在第二个条件的一个臂
+  中作为计算键使用。已有引用区间覆盖后两段选区，遗漏了这个仍需无条件
+  求值的前置结果。六类成员调用在 SDK O0/O2 均复现，12 个普通调用
+  对照完整。
+  [引用区间跟踪](../../../artifacts/decompile/main-d16-shophome-reference-trace/trace.log) ·
+  [编译对照](../../../artifacts/decompile/main-d16-shophome-reference-fixtures/report.json)
+
 ## 仓内动态 ABC `d16ea822` · 条件字段嵌套可选链的发现顺序（2026-12-07）
 
 - `7903951/CommodityListPage.mjs` 从拒绝转为普通导出完整，发布
@@ -33,7 +54,7 @@
   [CTest](../../../artifacts/decompile/main-d16-commodity-final-tests/ctest.log) ·
   [Ark 轨迹](../../../artifacts/decompile/main-d16-commodity-predicate-ark/report.json) ·
   [编译变体](../../../artifacts/decompile/main-d16-commodity-predicate-comparison/report.json)
-- 顺序上的下一条 `7936205/ShopHome.mjs` 已定向复现，停在
+- 顺序上的下一条 `7936205/ShopHome.mjs` 当时停在
   `pageDecorateClickReport`（方法 `7968661`）PC 707 的私有字面量写入归属。
   [原始拒绝](../../../artifacts/decompile/main-d16-shophome-first/record.json)
 
