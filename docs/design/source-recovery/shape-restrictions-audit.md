@@ -15984,6 +15984,36 @@ TDZ 行为或 marker 在下一次浅帧异常前已经复位。真实样例及
    Direct expression verification still checks malformed forest claims.
    [View counts, including the disjoint control](../../../artifacts/decompile/worker-overlay-evidence-final/summary.log).
 
+### Member updates in staged call arguments
+
+The local mutation proof owns Get, numeric conversion, arithmetic, and Set.
+The argument ancestry identifies the enclosing call even when a stored value
+passes through another eager expression and nested object definitions.
+Ancestry by itself does not grant movement of that call's callee. In the
+SecFlrManager method, publication had moved the callee to Call while the two
+object allocations and their own-property definitions were still statement
+roots. The independent forward order replay observed the allocation before
+the pending callee.
+
+The member update planner queries the existing argument ancestry for each
+staged construction. A commit inside the ordered GetValue-to-Call interval
+leaves reference motion to the existing literal reference proof. That proof
+owns the complete argument interval, including the original callee, object
+creation, each field evaluation and commit, and the mutation result. A
+construction that completes before GetValue does not defer motion. Independent
+verification repeats the partition from the original literal plan; a
+subsequently fused object does not change that premise.
+
+The rule is linear in the number of literal-plan objects and uses the
+existing per-operation motion column and sequence coordinates. No topology or
+new ancestry is built. SDK fixtures check nested direct and wrapped updates,
+a prebuilt object, early exits, original receiver identity, replacement of
+the method during argument evaluation, object contents, and injected errors.
+The real record supplies the two allocation positions and the Get/Set and Call
+positions. Conditional or phased arguments continue to require their own
+interval proofs. A staged object with an open observation boundary needs a
+complete construction proof before it can join a reference.
+
 ### Member mutation results on selection edges (2026-12-04)
 
 1. **Shared obligation.** The original member write supplies an assignment
