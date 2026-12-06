@@ -309,11 +309,12 @@ struct ReferenceArguments {
     return only;
   }
   bool Contains(const analysis::OperandUse& use) const { return Owning(use) != 0; }
-  // The member call whose argument tree holds this occurrence, when known.
+  // The member call whose argument tree holds this occurrence or operation.
   std::optional<analysis::OpId> ArgumentCall(const analysis::OperandUse& use) const {
-    const auto owner = Owning(use);
-    if (!owner || owner == kUnowned) return {};
-    return analysis::OpId{owner - 1};
+    return CallForRoot(Owning(use));
+  }
+  std::optional<analysis::OpId> ArgumentCall(analysis::OpId operation) const {
+    return CallForRoot(arguments[operation.value]);
   }
   std::optional<analysis::OpId> PendingMemberProperty(const analysis::ValueProgram& graph, const EvaluationPlan& plan,
       const analysis::OperandUse& use) const {
@@ -337,6 +338,10 @@ struct ReferenceArguments {
     return IsMemberReceiver(graph, plan, use, copy_steps) && ArgumentCall(use).has_value();
   }
  private:
+  static std::optional<analysis::OpId> CallForRoot(std::uint32_t owner) {
+    if (!owner || owner == kUnowned) return {};
+    return analysis::OpId{owner - 1};
+  }
   std::uint32_t Owning(const analysis::OperandUse& use) const {
     const auto* owner = std::get_if<analysis::OpId>(&use.owner);
     if (!owner) return value_roots[std::get<analysis::ValueId>(use.owner).value];

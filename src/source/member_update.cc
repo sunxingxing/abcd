@@ -589,12 +589,28 @@ MemberUpdatePlan DiscoverMemberUpdates(const ValueProgram& g,
         EvaluationMemberOwners(p), p.cells ? &*p.cells : nullptr,
         p.receiver_guards, budget);
     if (!references) references.emplace(g, p, budget, member_calls);
-    std::vector<std::uint8_t> active;
-    budget.Array(active, g.ops.size());
+    enum class ReferenceMotion : std::uint8_t { kNone, kConstruction, kActive };
+    std::vector<ReferenceMotion> motion;
+    budget.Array(motion, g.ops.size());
     budget.Array(out.reference_moves, g.ops.size());
+    // The mutation owns Get, conversion and Set. An argument with staged
+    // definitions still needs the literal Reference proof to own the
+    // allocation, each field and every intervening effect as one interval.
+    // Keep the ordinary callee at GetValue until that proof runs. Use the
+    // original construction ancestry on replay even if it has since fused.
+    if (p.literals) for (const auto& object : p.literals->objects) {
+      budget.Step();
+      if (object.form != LiteralForm::kStatements) continue;
+      const auto call = references->ArgumentCall(object.allocation);
+      if (!call || !member_reads[call->value]) continue;
+      const auto commit = p.literals->definitions[object.first + object.count - 1];
+      if (sequence.Before(*member_reads[call->value], commit) && sequence.Before(commit, *call))
+        motion[call->value] = ReferenceMotion::kConstruction;
+    }
     for (const auto& update : out.updates) {
       budget.Step();
-      active[update.call.value] = 1;
+      if (motion[update.call.value] == ReferenceMotion::kConstruction) continue;
+      motion[update.call.value] = ReferenceMotion::kActive;
       // A selection between GetValue and Call needs its checked branch
       // interval. Only the straight-line sequence owns a move here.
       if (sequence.Before(update.callee, update.call))
@@ -611,7 +627,7 @@ MemberUpdatePlan DiscoverMemberUpdates(const ValueProgram& g,
       const auto* owner = std::get_if<OpId>(&use.owner);
       if (!owner) continue;
       const auto call = references->ArgumentCall(use);
-      if (!call || !active[call->value]) continue;
+      if (!call || motion[call->value] != ReferenceMotion::kActive) continue;
       if (!sequence.Before(*member_reads[call->value], OpId{i}) ||
           !sequence.Before(OpId{i}, *owner)) continue;
       const auto shape = DescribeEvaluation(g.ops[owner->value].operation);

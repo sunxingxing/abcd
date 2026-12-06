@@ -17,6 +17,28 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · `SecFlrManager` 的对象实参与成员自增（2026-12-07）
+
+- `9520482/SecFlrManager.mjs` 完整导出 15,822 字节。原方法 `9521974`
+  的成员更新证明把 PC 142 的方法读取交给 PC 216 的调用，但未取得 PC 148
+  和 154 分配的两个对象及后续写入的归属，求值顺序复验因此拒绝。现在复用
+  实参祖先和求值顺序，只要原方法读取与调用之间仍含分步构造的对象提交，
+  就由现有构造区间证明组合整个调用。成员更新继续证明原读取、转换和写回。
+  不新增控制图、祖先索引或求解入口。
+  [原始顺序证据](../../../artifacts/decompile/main-d16-secflr-order-movement/trace.log) ·
+  [通用性审计](shape-restrictions-audit.md#member-updates-in-staged-call-arguments)
+- SDK O0/O2 夹具覆盖嵌套对象中的直接和包在另一表达式里的自增、调用前
+  已完成的对象，以及 getter、setter、同名方法替换、BigInt、异常身份
+  和短路路径。六项定向 CTest 通过。一项既有原生更新打印断言在基线与候选
+  同样失败。三个既有实样与八次 SDK 对照导出共 112 份制品逐字节一致。
+  实样正式源码通过 Node 语法检查。固定 SDK 不接受原样导出子句中带引号的
+  导出名，复验副本只把该名字写成标识符后，O0/O2 均回编成功。
+  PC 142 仍对应方法读取，PC 191 和 195 对应同一次源自增，PC 216 对应调用。
+  整应用设备执行尚未验证。
+  [制品和位置](../../../artifacts/decompile/main-d16-secflr-order-verification/report.json) ·
+  [定向 CTest](../../../artifacts/decompile/main-d16-secflr-order-ctest/ctest.log) ·
+  [回编与基线测试](../../../artifacts/decompile/main-d16-secflr-sdk-and-baseline/report.json)
+
 ## 仓内动态 ABC `d16ea822` · `Umid` 的守卫后槽值（2026-12-07）
 
 - `9187872/Umid.ets` 已在普通 CLI 完整导出，正式模式只写 7,197 字节的

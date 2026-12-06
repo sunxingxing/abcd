@@ -15,6 +15,21 @@ const cases = {
   selectedUpdateField: 'export function run(receiver, choose, arm, other) { return receiver.action({frame: choose() ? ++other.value : receiver.value--, done: arm(1)}); }',
   selectedComputedUpdateField: "export function run(receiver, choose, arm, other) { return receiver.action({first: arm(0), frame: choose() ? (other[arm('value')] += arm(2)) : arm(3), last: arm(4)}); }",
   selectedNestedUpdate: 'export function run(receiver, choose, arm, other) { return receiver.action(arm(0), choose() ? (arm(1) ? ++other.value : arm(2)) : receiver.value++); }',
+  selectedStagedUpdate: `export function run(receiver, choose, arm, other) {
+    if (choose() && !arm(0)) return;
+    other.status = receiver.status;
+    receiver.action({label: "frame", data: {before: arm(1), current: ++receiver.value, after: arm(2)}});
+  }`,
+  selectedStagedWrappedUpdate: `export function run(receiver, choose, arm, other) {
+    if (choose() && !arm(0)) return;
+    other.status = receiver.status;
+    receiver.action({label: "frame", data: {before: arm(1), current: arm(++receiver.value), after: arm(2)}});
+  }`,
+  selectedPrebuiltUpdate: `export function run(receiver, choose, arm, other) {
+    if (choose() && !arm(0)) return;
+    const payload = {label: "frame", data: {before: arm(1), current: (other.status = arm(2)), after: arm(3)}};
+    return receiver.action(payload, ++receiver.value);
+  }`,
   selectedUpdateCatch: 'export function run(receiver, choose, arm, other) { let state; try { return receiver.action(choose() ? (state = 1, ++other.value) : arm(0)); } catch (error) { return arm(state, error); } }',
   capturedBase: `export function run(receiver, branch, report) {
     return async () => {
