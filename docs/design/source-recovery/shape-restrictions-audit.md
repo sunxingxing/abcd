@@ -1,5 +1,33 @@
 # 按用户要求进行的恢复条件审计
 
+## 对象剩余解构中的条件默认值（2026-12-06）
+
+1. **是否共因。** 方法 `3892247` 的剩余复制见到的是正常效果汇合，
+   旧的单一效果前驱检查因此拒绝。SDK O0/O2 的首项和尾项默认值在同步
+   及异步路线复现同一拒绝，无默认值的对照原已完整。
+   [真样本首个拒绝](../../../artifacts/decompile/main-d16-cate-3892247-rest-order/trace.log) ·
+   [夹具基线](../../../artifacts/decompile/main-d16-object-rest-default-baseline/verification.json)
+2. **还会在哪里发生。** 只要原始字段 Get 的 undefined 分支拥有额外效果，
+   成员读取和回调都能在剩余复制之前形成同一类正常汇合。已验证有一个
+   或两个默认值的形态。O0 可投影为条件表达式，未折叠成表达式的同步 O2
+   可复用双方赋给同一目标的已验证控制分支。可被捕获或在异常处理器中
+   观察到的写入仍须由现有语义覆盖。
+   [两种源码控制形态](../../../artifacts/decompile/main-object-rest-o2-statements) ·
+   [行为夹具](../../../tests/integration/object_rest_defaults.mjs)
+3. **什么可以复用。** 相同的非空源对象、排除键和 Get 由统一证明复核。
+   合并前只在严格 undefined 域求值默认表达式，保留臂只能读同一个私有
+   字段值。由已验证的源码语句顺序证明可以把这些字段和复制合并为同一次
+   解构。普通形态和条件形态都保留 Get、默认值和复制的相对顺序。另一个
+   观察原始字段值的用途或可见的中间写入仍会阻止合并。
+   [夹具结果](../../../artifacts/decompile/main-object-rest-isa-verified/ctest.log) ·
+   [现有语料的对照](../../../artifacts/decompile/main-d16-object-rest-default-final/verification.json)
+4. **是否统一。** [ObjectRestPlan](../../../src/source/object_rest_plan.cc)
+   保留已有的源对象、排除键和非空证明。[源码形态验证](../../../src/source/object_rest_surface.cc)
+   复用树的条件和异常对应关系，只在需要延后证明的函数上索引语句和私有
+   字段用途。纯字面量排除键存入只供剩余复制读取的私有临时量，可以保留
+   在原先的语句中。改动没有新增拓扑、图拷贝或可用性求解。
+   [真样本五个字段的验证](../../../artifacts/decompile/main-d16-object-rest-surface-trace/record.log)
+
 ## 数组解构的常量默认值（2026-12-06）
 
 1. **是否共因。** `3883000` 两个数组解构的第二步在检查 undefined 后

@@ -7,7 +7,7 @@ namespace abcd::source {
 // It is not permission to repeat property reads or turn an arbitrary copy into
 // destructuring. Keys retain original value identities and ordered Get sites.
 struct ObjectRestField {
-  analysis::OpId read;
+  std::optional<analysis::OpId> read;
   analysis::ValueOperand key;
 };
 struct ObjectRestEntry {
@@ -15,12 +15,20 @@ struct ObjectRestEntry {
   analysis::ValueId source;
   std::vector<ObjectRestField> fields;
   bool at_first_read = false;
+  // A conditional field severs the single effect predecessor. The checked
+  // source expression can discharge this obligation before publication.
+  [[nodiscard]] bool NeedsFieldSelection() const {
+    return !fields.empty() && !fields.front().read;
+  }
 };
 struct ObjectRestPlan {
   std::vector<ObjectRestEntry> entries;
   // Assignment targets of the native pattern, including effectful results
   // with no later bytecode use.
   std::vector<std::uint8_t> targets;
+  // Borrowed semantic facts become these two-bit non-nullish proofs for
+  // deferred fields. No separate topology or dominance computation.
+  std::vector<std::uint8_t> nonnull;
   std::size_t allocated_bytes = 0;
 };
 [[nodiscard]] inline bool IsObjectRestTarget(const EvaluationPlan& plan, analysis::OpId operation) {
@@ -28,6 +36,8 @@ struct ObjectRestPlan {
       plan.object_rest->targets[operation.value];
 }
 [[nodiscard]] ObjectRestPlan BuildObjectRests(const analysis::ValueProgram&,const EvaluationPlan&,TreeCheckBudget&);
+[[nodiscard]] bool MatchesObjectRestRead(const analysis::ValueProgram&, const EvaluationPlan&,
+    analysis::OpId, analysis::ValueOperand source, analysis::ValueOperand key);
 [[nodiscard]] bool VerifyObjectRests(const analysis::ValueProgram&,const EvaluationPlan&,const ObjectRestPlan&,TreeCheckBudget&);
 void PinObjectRests(const analysis::ValueProgram&,const EvaluationPlan&,std::span<std::uint8_t>,TreeCheckBudget&);
 }

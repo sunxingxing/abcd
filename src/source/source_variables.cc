@@ -171,6 +171,8 @@ std::variant<SourceVariables,TreeStructureError> PrepareSourceVariables(
         for (const auto& field : pattern.fields) {
           budget.Step();
           if (field.statement != anchor) result.object_rest_elisions[field.statement.value] = field.expression;
+          if (field.fallback && field.fallback->statement != field.statement)
+            result.object_rest_elisions[field.fallback->statement.value] = field.fallback->fallback;
         }
       }
     }
