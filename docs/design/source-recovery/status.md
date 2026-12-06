@@ -296,6 +296,21 @@
 
 ## 仓内动态 ABC `d16ea822` · 两个样式模块的精确嵌入恢复（2026-12-06 至 12-07）
 
+- Release `0b19c0699` 定向复核 `6900048` 和 `6917464`。两条宿主输出完整，
+  两份发布原文均通过 Node 语法检查和 SDK O0/O2 回编。有绑定与无绑定的
+  24 份定向制品分别与对应基线逐字节一致。无绑定仍各有一个 setter 缺口。
+  [导出与回编报告](../../../artifacts/decompile/main-d16-style-current-hosted/report.json)
+- Ark 预览器以 `getiterator`、`throw.ifnotobject` 和 `callthis0` 执行隔离的
+  宿主 setter 测试。原 ABC 与 O0/O2 回编方法共 2,112 次对照一致，包括异常
+  对象身份、类型、消息和 `return` 读取轨迹。将调用适配器换成 `Reflect.apply`
+  时，遇到缺失或不可调用的 `next` 会改变报错消息。实包 CLI 测试还分别注入
+  三项宿主操作的异常，核对传播的对象与发生位置。CSS 原始测试副本继续沿用
+  上一轮的未使用导入重定向。完整模块的设备执行仍待验证。
+  [原生绑定对照](../../../artifacts/decompile/main-d16-style-ark-call-native/report.json) ·
+  [接收者调用反例](../../../artifacts/decompile/main-d16-style-ark-native-final/report.json) ·
+  [更新后的 CLI 测试](../../../artifacts/decompile/main-d16-style-host-failure-tests/ctest.log) ·
+  [宿主契约](exception-control.md#explicit-receiver-calls-at-the-source-boundary)
+
 - 主线 `35eda94b0` 用 8 worker 再次完整导出 `6900048` 和 `6917464`，宿主与普通
   两组共 22 份制品各自与保留基线逐字节一致。两份宿主源码通过 Node 语法检查。
   较早的同名 `6612034/runtime.esm.mjs` 也在宿主配置下完整导出并通过语法检查。

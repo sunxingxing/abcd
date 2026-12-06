@@ -31,28 +31,38 @@ function inspect(output) {
   return manifest.records;
 }
 
-function isolateSetter(text) {
+function isolateSetter(text, failure, marker) {
   const setters = [...text.matchAll(/^  set cssText\([^\n]*\) \{\n[\s\S]*?^  \}/gm)];
   assert.equal(setters.length, 1);
   // These are test bindings. Execute the emitted setter without its application
   // imports while retaining the caller's iterator, receiver and thrown object.
+  // Inject failures independently so the output must propagate the exact
+  // exception supplied by each host operation at its original stage.
   const acquire = value => {
+    if (failure === 'acquire') throw marker;
     const method = value[iteratorKey];
     return typeof method === 'function' ? call(method, value, []) : method;
   };
   const check = value => {
+    if (failure === 'check') throw marker;
     if (value === null || (typeof value !== 'object' && typeof value !== 'function')) throw new TypeError();
+  };
+  const callReceiver = (callee, receiver, args) => {
+    if (failure === 'call') throw marker;
+    return call(callee, receiver, args);
   };
   const wrapper = Function(...Object.values(bindings), 'isUndefined', 'isNull', '$local101', '$local102',
     `"use strict"; return class { ${setters[0][0]} };`);
   // Isolate style bookkeeping from the iteration being compared.
-  const fixture = wrapper(acquire, check, call, value => value === undefined, value => value === null,
+  const fixture = wrapper(acquire, check, callReceiver, value => value === undefined, value => value === null,
     () => {}, () => {});
   return Object.getOwnPropertyDescriptor(fixture.prototype, 'cssText').set;
 }
 
-function observe(setter, failSet) {
+function observe(text, failure) {
   const marker = {};
+  const setter = isolateSetter(text, failure, marker);
+  const failSet = failure === 'write';
   let trace = '';
   let index = 0;
   const iterator = {
@@ -90,8 +100,7 @@ function observe(setter, failSet) {
   } finally {
     if (failSet) delete Array.prototype[0];
   }
-  if (failSet) assert.equal(completion, marker);
-  else assert.equal(completion, 'return');
+  assert.equal(completion, failure ? marker : 'return');
   return trace;
 }
 
@@ -119,11 +128,14 @@ try {
     assert.equal(writes.length, 1);
     const write = bytes.subarray(writes[0].begin[0], writes[0].end[0]).toString('utf8');
     assert.match(write, /\[.*\] = /);
-    const setter = isolateSetter(bytes.toString('utf8'));
-    assert.equal(observe(setter, false), 'iterator;get next;next:0;next:1;next:2;next:3;style:color=red:blue;');
+    const text = bytes.toString('utf8');
+    assert.equal(observe(text), 'iterator;get next;next:0;next:1;next:2;next:3;style:color=red:blue;');
+    assert.equal(observe(text, 'acquire'), '');
+    assert.equal(observe(text, 'call'), 'iterator;get next;');
+    assert.equal(observe(text, 'check'), 'iterator;get next;next:0;');
     // The pinned bytecode propagates the setter's exception from its step
     // handler without obtaining the iterator's return property.
-    assert.equal(observe(setter, true), 'iterator;get next;next:0;next:1;set:red;');
+    assert.equal(observe(text, 'write'), 'iterator;get next;next:0;next:1;set:red;');
   }
   console.log('Both hosted style setters retain their bindings and iterator write-failure behavior');
 } finally {
