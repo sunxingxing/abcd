@@ -121,6 +121,21 @@
 
 ## 仓内动态 ABC `d16ea822` · 两个样式模块的精确嵌入恢复（2026-12-06 至 12-07）
 
+- 在主线 `b6c242dbd` 用 `--workers 8` 重验记录 `6900048` 和 `6917464`。
+  提供宿主绑定时两条均完整，源码模式的两份文件与相同设置的调试导出一致。
+  有绑定和无绑定两种配置分别与各自基线比对，22 份源码、声明、元数据、
+  位置映射和清单逐字节一致。无绑定时仍各有一处缺口。
+  [主线定向复核](../../../artifacts/decompile/main-d16-style-verified/report.json) ·
+  [CLI 测试](../../../artifacts/decompile/main-d16-style-verified-tests/cli.log)
+- 对比两个 `cssText` setter 的迭代读取、属性写入和返回或抛错轨迹。
+  原 ABC 与发布方法经 SDK O0/O2 回编后的 Ark 预览结果共 960 组一致，
+  同样的发布方法在 Node 中另有 480 组一致。继承的数组索引 setter 抛出
+  标记对象时，两条记录均传播同一个对象，且没有读取迭代器的 `return`。
+  隔离驱动为发布方法提供测试绑定。原始 runtime 直接执行。原始 CSS 测试
+  副本重定向了该 setter 未调用的 `covertWeb2Hm` 导入以绕开预览器缺失的
+  应用依赖，仅改请求指针和校验和，setter 指令字节未改。整模块设备执行仍待验证。
+  [轨迹与输入差异](../../../artifacts/decompile/main-d16-style-exact-behavior/report.json)
+
 - 正式 Release CLI 接收 `--host-iterator-bindings ACQUIRE CHECK_OBJECT CALL_RECEIVER`，
   由目标宿主供应原 realm 的不可变词法绑定。入口验证标识符后，把同一组绑定
   交给现有记录恢复流程，未新增控制图或求解。两条实样用 `--workers 8`
