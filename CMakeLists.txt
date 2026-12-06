@@ -623,6 +623,10 @@ if(BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/taro_style_host_bindings.mjs
       $<TARGET_FILE:abc_structure> "${ABCD_TARO_CART_ABC}")
     set_tests_properties(taro_style_host_bindings_source_test PROPERTIES TIMEOUT 30)
+    add_test(NAME mpd_close_frames_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/mpd_close_frames.mjs
+      $<TARGET_FILE:abc_structure> "${ABCD_TARO_CART_ABC}")
+    set_tests_properties(mpd_close_frames_source_test PROPERTIES TIMEOUT 30)
   endif()
   add_executable(snapshot_operands_test tests/unit/analysis/snapshot_operands_test.cc)
   target_include_directories(snapshot_operands_test PRIVATE src/analysis tests/support)

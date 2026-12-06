@@ -1,5 +1,30 @@
 # 按用户要求进行的恢复条件审计
 
+## 关闭异常按实际来边选择词法帧（2026-12-07）
+
+1. **是否共因。** 关闭中的 getter 抛错、调用抛错和非对象结果会沿已经关闭
+   的外层激活进入同一个 catch。按整条语句设置标志会把外层 `next` 的异常
+   归给备用帧；未消费者协议的纯转发拷贝也曾被当作借用另一迭代器的状态。
+   [实际关闭结果和后继](../../../artifacts/decompile/main-d16-mpd-transitive-close-frame-audit/mpd.log) ·
+   [转发拷贝](../../../artifacts/decompile/main-d16-mpd-forwarded-copy-qualified/mpd.log)
+2. **还会在哪里发生。** 同一迭代器通过不同 `break` 退出，可有独立的关闭
+   入口和共享的异常处理器。端到端测试分别覆盖两个入口、三种关闭失败和
+   外层迭代推进失败。Ark 对照还执行了缺失关闭、正常返回和多种调用实参。
+   异步关闭或多个闭合后继的结果混合仍须给出可表达的源码选择。
+   [实样回归](../../../tests/integration/mpd_close_frames.mjs) ·
+   [Ark 对照](../../../artifacts/decompile/main-d16-mpd-frame-final-ark/report.json)
+3. **什么可以复用。** 原始关闭入口必须能用同一个已验证的控制边对应到源码
+   转移。能合并的异常来边必须选择同一个帧，且不能遗漏共享源码入口上的其他
+   来边。未证明的创建者外层槽和混合帧结果继续保留缺口。`ActivityListController`
+   覆盖了超出直接创建者帧的反例。`BatchOperation` 覆盖已有关闭路径。
+   [定向制品对照](../../../artifacts/decompile/main-d16-mpd-frame-release-evidence/report.json)
+4. **是否统一。** 关闭结果消费 `CompletionPorts` 的已验证拓扑顺序、边和
+   结果。只给有多帧选择的候选建立原始边到异常出口的有序索引，并存储传递的
+   帧可达状态。源码校验沿现有活动来边和出边验证每个实际读取。没有重建图，
+   打印复核每个保留的标志位置确实出现一次。
+   [关闭标志校验](../../../src/source/close_frame_selection.cc) ·
+   [源码打印](../../../src/source/tree_printer.cc)
+
 ## 迭代绑定复用初始化和可写性证明（2026-12-07）
 
 1. **是否共因。** `VerifyForOfRecovery` 已验证写入点的词法绑定已初始化，

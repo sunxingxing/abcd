@@ -9,6 +9,7 @@ class TreeCheckBudget;
 struct TreeFlow;
 struct RecoveryFlow;
 struct NullishSyntax;
+struct CellPlan;
 
 struct LiveFrameRead {
   analysis::OpId load;
@@ -41,14 +42,14 @@ struct CloseFrameSelection {
 };
 // Establish the marker's lifetime on the frozen source evaluation graph.
 struct FrameMarkerPlacement {
-  std::vector<StmtId> statements;
+  std::vector<StmtId> statements, reset_before, reset_return;
 };
 [[nodiscard]] std::optional<FrameMarkerPlacement> PlaceFrameMarkers(
     const FunctionTree&, const RecoveryFlow&, const LiveFrameSelection&, const NullishSyntax&, TreeCheckBudget&);
 [[nodiscard]] bool VerifyTerminalCloseFrame(const ConditionalFrameBinding&,
     const TreeFlow&, const ExternalFamilyCapture&);
 [[nodiscard]] std::shared_ptr<const CloseFrameSelection> ProveCloseFrameSelection(
-    const FilePhasedFunction&, const FunctionTree&, const TreeFlow&,
+    const FilePhasedFunction&, const FunctionTree&, const TreeFlow&, const CellPlan*,
     const ExternalFamilyCapture&, std::optional<abc::CodeOffset>& entry_access, TreeCheckBudget&);
 }  // namespace abcd::source
 #endif  // ABCD_SOURCE_CLOSE_FRAME_SELECTION_H_

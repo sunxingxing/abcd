@@ -412,7 +412,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       const auto writes = functions.empty() ? closure_writes : analysis::ClosureWrites::kLanguage;
       EvaluationInputSite failure;
       auto built = flow == EvaluationFlow::kPhased
-          ? BuildPhasedCellEvaluation(graph, {bytes, work}, incoming, writes, demands, &failure)
+          ? BuildPhasedCellEvaluation(graph, {bytes, work}, incoming, writes, demands, &failure, entry_demands)
           : BuildCellEvaluation(graph, {bytes, work}, incoming, writes, demands, entry_demands, &failure, binding_demands);
       if (const auto* error = std::get_if<CellEvaluationError>(&built)) {
         witness.Edit().plan_cause = *error;
@@ -1946,7 +1946,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
     const analysis::ExceptionRegions* exception_regions,
     const std::shared_ptr<const analysis::ValueEnvironments>& sendable_environments,
     ClassStorageSource class_storage, const DerivedNativeProtocol* derived,
-    std::span<const analysis::OpId> lexical_receiver_checks) {
+    std::span<const analysis::OpId> lexical_receiver_checks, std::span<const IncomingCell> entry_demands) {
   const MethodPerformanceScope performance(MethodPhase::kEvaluation);
   const analysis::PhasedAvailabilityScope availability(graph, budget);
   budget.bytes -= availability.Bytes();
@@ -1956,7 +1956,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
   {
     std::uint64_t original_work = 0;
     auto original = BuildEvaluation(graph, declarations, object_definitions, remaining, incoming, functions, modules,
-        EvaluationFlow::kPhased, demands, initializers, closure_writes, definitions, receiver_guards, {},
+        EvaluationFlow::kPhased, demands, initializers, closure_writes, definitions, receiver_guards, entry_demands,
         self_order, {}, arrays, guarded, for_of, derived, PhasePrefixDomain::kPredicate,
         selection_placement, ExceptionStageDomain::kOriginal, &original_work, nullptr, {}, {}, cell_coverage, receiver_uses,
         exception_regions, &iterator_proof, sendable_environments, class_storage, CatchPhiBindings::kPreserve,
@@ -2000,7 +2000,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
     placement.retain_indexed_selections = retain_indexed_selections;
     return BuildEvaluation(graph, declarations, object_definitions, grant, incoming, functions,
         modules, EvaluationFlow::kPhased, demands, initializers, closure_writes, definitions, receiver_guards,
-        {}, self_order, {}, arrays, guarded, for_of, derived, PhasePrefixDomain::kSelection, placement,
+        entry_demands, self_order, {}, arrays, guarded, for_of, derived, PhasePrefixDomain::kSelection, placement,
         stages, spent, exact, {}, snapshots, cell_coverage, receiver_uses, exception_regions,
         &iterator_proof, sendable_environments, class_storage, catch_bindings, literal_retry, {}, repeats,
         lexical_receiver_checks);

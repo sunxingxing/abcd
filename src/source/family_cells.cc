@@ -83,6 +83,17 @@ void PlanFamilyStorage(FileFamily& family, TreeCheckBudget& budget,
       for(const auto& item:signature){step();entry_storage.push_back(item.storage);}
       entries=entry_storage;
     }
+    const auto* phase = function.Phase();
+    const auto frame_captures = phase ? phase->FrameCaptures() : std::span<const CaptureUse>{};
+    if (!frame_captures.empty()) {
+      require(entries.empty(), Error::kBinding);
+      entry_storage.reserve(frame_captures.size());
+      for (const auto& use : frame_captures) {
+        step();
+        entry_storage.push_back({use.cell.depth, use.cell.slot});
+      }
+      entries = entry_storage;
+    }
     std::pmr::vector<CellStorage> binding_storage(&scratch);
     binding_storage.reserve(member_bindings.size());
     for(const auto& binding:member_bindings){step();binding_storage.push_back(binding.storage);}
@@ -90,8 +101,8 @@ void PlanFamilyStorage(FileFamily& family, TreeCheckBudget& budget,
       const auto base = function.Capture();
       require(base.Environments() != nullptr, Error::kCell);
       require(!function.Phase()||binding_storage.empty(),Error::kCreation);
-      auto result = function.Phase() ?
-          BuildDemandedPhasedCellPlan(function.Graph(), *base.Environments(), member_demands, budget.Remaining()) :
+      auto result = phase ?
+          BuildDemandedPhasedCellPlan(function.Graph(), *base.Environments(), member_demands, budget.Remaining(), entries) :
           BuildDemandedCellPlan(function.Graph(), *base.Environments(), member_demands, budget.Remaining(), entries,binding_storage);
       if (const auto* error = std::get_if<CellError>(&result)) {
         if (*error == CellError::kResourceLimit) throw Error::kResourceLimit;
@@ -110,12 +121,13 @@ void PlanFamilyStorage(FileFamily& family, TreeCheckBudget& budget,
         require(cell.has_value(), Error::kCell);
         Combine(requirements[cell->value], demand.domain, demand.source);
       }
-      for (const auto& entry : entries) {
+      const auto default_entries = phase ? std::span<const IncomingCell>{} : entries;
+      for (const auto& entry : default_entries) {
         step(std::bit_width(cells.cells.size()) + 1);
         const auto cell = FindCell(cells, entry);
         require(cell.has_value(), Error::kCell);
         const auto read = capture ? capture->candidate.shape.initializer :
-            signature[static_cast<std::size_t>(&entry - entries.data())].read;
+            signature[static_cast<std::size_t>(&entry - default_entries.data())].read;
         const auto location = OperationLocation(function.Graph(), read, function.Method());
         // Both default proofs preserve the conditional TDZ check as a
         // native signature read. An unguarded legacy read still needs the
@@ -125,6 +137,12 @@ void PlanFamilyStorage(FileFamily& family, TreeCheckBudget& budget,
             ? analysis::CaptureDomain::kLanguage : analysis::CaptureDomain::kGuarded;
         Combine(requirements[cell->value], domain,
             CaptureOrigin{function.Method(), location.pc, location.working_pc});
+      }
+      for (const auto& use : frame_captures) {
+        step(1 + std::bit_width(cells.cells.size()));
+        const auto cell = FindCell(cells, IncomingCell{use.cell.depth, use.cell.slot});
+        require(cell.has_value(), Error::kCell);
+        Combine(requirements[cell->value], use.domain, use.source);
       }
       for(const auto& binding:member_bindings) {
         step(std::bit_width(cells.cells.size())+1);const auto cell=FindCell(cells,binding.storage);

@@ -898,7 +898,8 @@ BuildEvaluationPlan(
     const std::shared_ptr<const analysis::ValueEnvironments>& sendable_environments = {},
     ClassStorageSource class_storage = ClassStorageSource::kExplicit,
     const DerivedNativeProtocol* derived = nullptr,
-    std::span<const analysis::OpId> lexical_receiver_checks = {});
+    std::span<const analysis::OpId> lexical_receiver_checks = {},
+    std::span<const IncomingCell> entry_demands = {});
 [[nodiscard]] std::variant<std::uint64_t, EvaluationFailure> VerifyPhasedEvaluationPlan(
     const analysis::ValueProgram& graph, const EvaluationPlan& plan,
     analysis::SemanticBudget budget = {}, const ForOfEvaluationInput* for_of = nullptr,

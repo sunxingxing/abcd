@@ -16,6 +16,7 @@
 namespace abcd::source {
 class ClassSelfOrder;
 class ClassPrivateInstallation;
+class ClassCreator;
 enum class PhasedFileError : std::uint8_t {
   kIdentity, kMethod, kFrame, kChanged, kResourceLimit, kWorkLimit, kInitializer
 };
@@ -80,6 +81,9 @@ class FilePhasedFunction {
       const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
       const abc::MethodLookup&, const abc::MethodInfo&, const RecordModuleContext*,
       analysis::SemanticBudget);
+  void QualifyLocalFrameCaptures(const ClassCreator&, analysis::OpId creation,
+      analysis::SemanticBudget);
+  std::span<const CaptureUse> FrameCaptures() const;
   const analysis::GuardedReads& GuardedReads() const;
   std::span<const analysis::InstructionId> Children() const;
   InputCaptureMode Mode() const;

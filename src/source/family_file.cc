@@ -773,7 +773,7 @@ class FamilyReader {
     const auto creator = parent.Phase() ? ClassCreator{*parent.Phase()} : ClassCreator{parent.Normal()};
     return EntryFramesFor(creator, occurrence.site);
   }
-  analysis::EntryFrameCount EntryFramesFor(ClassCreator creator, const FunctionContext& owner,
+  std::optional<analysis::InstructionId> OrdinaryClassCaptureSite(ClassCreator creator, const FunctionContext& owner,
       abc::EntityOffset record, std::optional<analysis::InstructionId> known_site) {
     const auto* member = owner.ClassSite();
     if (!creator || !member || member->creation.kind != abc::ClassKind::kOrdinary ||
@@ -797,7 +797,7 @@ class FamilyReader {
     }
     // Ordinary methods spelt in the same class literal get the creation's
     // environment. The later root binder must still prove each captured slot.
-    return EntryFramesFor(creator, site);
+    return site;
   }
   FamilyFunction ReadMethod(abc::MethodPosition position, const FunctionContext* owner,
       InputCaptureMode mode = InputCaptureMode::kClosed, const ParentModuleInput* modules_input = nullptr,
@@ -843,8 +843,10 @@ class FamilyReader {
       if (modules_) modules.emplace(PhasedModuleBinding{file_, header_, index_, *modules_, module_owner_});
       const auto carry = IsModuleFamilyDestination(result_.destination)
           ? analysis::EnvironmentCarryMode::kTopologyOnly : analysis::EnvironmentCarryMode::kReject;
+      const auto class_site = occurrence ? std::nullopt :
+          OrdinaryClassCaptureSite(root_creator, *owner, index_.methods[position.value].owner_offset, root_site);
       const auto entry_frames = occurrence ? EntryFramesFor(*occurrence) :
-          EntryFramesFor(root_creator, *owner, index_.methods[position.value].owner_offset, root_site);
+          class_site ? EntryFramesFor(root_creator, *class_site) : analysis::EntryFrameCount{};
       const auto callable = owner->Callable();
       const bool partial_closure = occurrence && modules_ &&
           class_mode_ == FamilyClassMode::kRetainRoot && IsModuleFamilyDestination(result_.destination) &&
@@ -876,6 +878,11 @@ class FamilyReader {
         Fail(std::move(*error));
       }
       auto function = std::get<FilePhasedFunction>(std::move(read));
+      if (class_site) {
+        const auto& sites = root_creator.Graph().input.sites;
+        if (class_site->value < sites.size() && sites[class_site->value])
+          function.QualifyLocalFrameCaptures(root_creator, *sites[class_site->value], child_limits_);
+      }
       const auto* module_prefix = class_mode_ == FamilyClassMode::kRetainRoot ? modules_ : nullptr;
       auto qualified = function.QualifyCapturePrefixes(file_, header_, index_, lookup_,
           index_.methods[position.value], module_prefix, child_limits_);

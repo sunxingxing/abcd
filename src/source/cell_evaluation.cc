@@ -298,7 +298,7 @@ std::variant<CellEvaluation, CellEvaluationError> BuildEvaluation(
     auto environments = Take(build_environments(graph, quota.Remaining()), Error::kEnvironment);
     quota.Admit(environments.allocated_bytes); quota.Step(environments.work);
     auto cells = Take(flow == CellFlow::kPhased
-        ? BuildDemandedPhasedCellPlan(graph, environments, demands, quota.Remaining())
+        ? BuildDemandedPhasedCellPlan(graph, environments, demands, quota.Remaining(), entry_demands)
         : BuildDemandedCellPlan(graph, environments, demands, quota.Remaining(), entry_demands, binding_demands), Error::kCells);
     quota.Admit(cells.allocated_bytes); quota.Step(cells.work);
     const auto build_initialization = flow == CellFlow::kPhased
@@ -362,9 +362,10 @@ std::variant<std::uint64_t, CellEvaluationError> VerifyCellEvaluation(
 }
 std::variant<CellEvaluation, CellEvaluationError> BuildPhasedCellEvaluation(
     const analysis::ValueProgram& graph, analysis::SemanticBudget budget, IncomingCells incoming,
-    analysis::ClosureWrites writes, std::span<const CellDemand> demands, EvaluationInputSite* failure) {
+    analysis::ClosureWrites writes, std::span<const CellDemand> demands, EvaluationInputSite* failure,
+    std::span<const IncomingCell> entry_demands) {
   if (failure) *failure = {};
-  return BuildEvaluation(graph, budget, incoming, writes, CellFlow::kPhased, demands, {}, failure, {});
+  return BuildEvaluation(graph, budget, incoming, writes, CellFlow::kPhased, demands, entry_demands, failure, {});
 }
 std::variant<std::uint64_t, CellEvaluationError> VerifyPhasedCellEvaluation(
     const analysis::ValueProgram& graph, const CellEvaluation& plan, analysis::SemanticBudget budget, EvaluationInputSite* failure) {
