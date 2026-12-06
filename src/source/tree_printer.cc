@@ -3092,6 +3092,7 @@ class TreePrinter {
     const auto& field=at.pattern->fields[at.index];const auto& member=std::get<MemberExpr>(Tree().expressions[field.expression.value].expression);
     Push(ObjectRestCursor{at.pattern, at.index + 1});
     Push(std::string_view(", "));
+    if (field.cell_store) BeginExpression(field.cell_store->assignment);
     BeginExpression(field.expression);
     if (const auto& fallback = field.fallback) {
       const auto& value = Tree().expressions[fallback->fallback.value].expression;
@@ -3103,7 +3104,7 @@ class TreePrinter {
       Push(ExpressionOperand{fallback->fallback, {ExpressionGrammar::kAssignmentValue}});
       Push(std::string_view(anonymous ? " = (0, " : " = "));
     }
-    Push(SymbolName{field.target});
+    Push(SymbolName{field.cell_store ? field.cell_store->target : field.target});
     Push(std::string_view(": "));
     if(const auto* key=std::get_if<NameId>(&member.key))Key(Tree().names[key->value]);
     else {const auto& rest=std::get<ObjectRestExpr>(Tree().expressions[at.pattern->expression.value].expression);const auto excluded_key=Tree().arguments[rest.keys.first+at.index];
@@ -3112,6 +3113,22 @@ class TreePrinter {
       // sequence forces the computed-key lowering without repeating its producer.
       const bool snapshot=std::holds_alternative<SymbolExpr>(Tree().expressions[excluded_key.value].expression);
       Push(std::string_view(snapshot?")]":"]"));Push(ExpressionOperand{excluded_key,{ExpressionGrammar::kAssignmentValue}});Push(std::string_view(snapshot?"[(0, ":"["));}
+  }
+  void PrintObjectRest(StmtId statement, const ObjectRestSurface& pattern) {
+    const auto& rest = std::get<ObjectRestExpr>(Tree().expressions[pattern.expression.value].expression);
+    Append("("); Push(std::string_view(");"));
+    if (const auto* node = std::get_if<ExpressionStmt>(&Tree().statements[statement.value].statement)) {
+      const auto* store = pattern.at_first_read && pattern.fields.front().cell_store
+          ? &*pattern.fields.front().cell_store : nullptr;
+      if (!store || node->expression != store->assignment) BeginExpression(node->expression);
+    }
+    BeginExpression(pattern.expression); Append("{");
+    for (std::uint32_t k = 0; k < rest.keys.count; ++k) {
+      Step();
+      Push(ProjectedExpression{Tree().arguments[rest.keys.first+k],written_,written_,GeneratedExtent::kBoundary,{}});
+    }
+    Push(ExpressionOperand{rest.source,{ExpressionGrammar::kAssignmentValue}});
+    Push(std::string_view("} = ")); Push(ObjectRestCursor{&pattern,0});
   }
   void DiscardedPatternElement(std::uint32_t index) {
     const auto group = Names().discarded_pattern_group;
@@ -3302,12 +3319,6 @@ class TreePrinter {
       Push(std::string_view("] = "));
       Push(ArrayPatternCursor{&pattern, 0});
       return;
-    }
-    if(!Variables().object_rests.empty()&&Variables().object_rests[at.id.value]) {
-      const auto& pattern=Original()->object_rests[*Variables().object_rests[at.id.value]];const auto& rest=std::get<ObjectRestExpr>(Tree().expressions[pattern.expression.value].expression);
-      Append("(");Push(std::string_view(");"));BeginExpression(node.expression);BeginExpression(pattern.expression);Append("{");
-      for(std::uint32_t k=0;k<rest.keys.count;++k){Step();Push(ProjectedExpression{Tree().arguments[rest.keys.first+k],written_,written_,GeneratedExtent::kBoundary,{}});}
-      Push(ExpressionOperand{rest.source,{ExpressionGrammar::kAssignmentValue}});Push(std::string_view("} = "));Push(ObjectRestCursor{&pattern,0});return;
     }
     if (const auto& initializer = Initializers().statements[at.id.value]) {
       const auto& assignment = std::get<AssignmentExpr>(Tree().expressions[initializer->assignment.value].expression);
@@ -3887,6 +3898,8 @@ class TreePrinter {
       Push(ExpressionOperand{*value,{}, {},ExpressionObservation::kDiscarded});
     }else if(const auto& completion=Initializers().declaration_completions[at.id.value])PrintCompletion(*completion,at.id);
     else if(const auto& value=Initializers().declaration_values[at.id.value])PrintDeclarationValue(*value,at.id);
+    else if (!Variables().object_rests.empty() && Variables().object_rests[at.id.value])
+      PrintObjectRest(at.id, Original()->object_rests[*Variables().object_rests[at.id.value]]);
     else std::visit([&](const auto& node) { StatementNode(node, at); }, Tree().statements[at.id.value].statement);
   }
   void Run(EndStatement end) { Result().statements[end.id.value].end = written_; }

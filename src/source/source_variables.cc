@@ -173,6 +173,8 @@ std::variant<SourceVariables,TreeStructureError> PrepareSourceVariables(
           if (field.statement != anchor) result.object_rest_elisions[field.statement.value] = field.expression;
           if (field.fallback && field.fallback->statement != field.statement)
             result.object_rest_elisions[field.fallback->statement.value] = field.fallback->fallback;
+          if (field.cell_store && field.cell_store->statement != anchor)
+            result.object_rest_elisions[field.cell_store->statement.value] = field.cell_store->assignment;
         }
       }
     }
