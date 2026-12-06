@@ -1,5 +1,30 @@
 # 按用户要求进行的恢复条件审计
 
+## 分阶段初始化对象的数字键（2026-12-06）
+
+1. **是否共因。** `6738371` 的入口，以及 SDK O0/O2 中包含条件求值
+   的纯数字键和混合键对象，均在 `VerifyStaged` 的定义类别检查拒绝。
+   对象的数字索引定义此前只被完整字面量路线识别。命名键的相同选区、
+   按直线求值的数字键可由原证明恢复。
+   [实样跟踪](../../../artifacts/decompile/main-d16-media-literal-storage-trace/record.log) ·
+   [旧版正反对照](../../../artifacts/decompile/main-d16-media-numeric-key-variants/report.json)
+2. **还会在哪里发生。** 同一对象可按不同顺序更新数字键、重复键和
+   命名键。选区可来自可选链、空值回退或中间抛错的 getter/调用。
+   动态键转换和数组长度更新仍有各自独立的定义规则。
+   [O0/O2 夹具](../../../tests/integration/staged_indexed_object.mjs)
+3. **什么可以复用。** 精确的常量索引须在该对象的缓冲区中对应既有
+   自有可写数据属性，且构造期间的控制和使用点满足现有的私有存储证明。
+   因而源码赋值更新原属性，保留键枚举次序和属性描述符。缺失键反例在
+   两种优化级别均拒绝，避免调用继承的同名 setter。实际三条写入
+   的位置沿原指令保留。
+   [行为与反例](../../../artifacts/decompile/main-d16-staged-indexed-delivery/ctest.log) ·
+   [真实位置](../../../artifacts/decompile/main-d16-staged-indexed-delivery/report.json)
+4. **是否统一。** 命名和索引定义共用分阶段字面量及缓冲区键证明，
+   共用赋值语法和源码操作数复验。索引源自同一条已解码的定义，
+   复验比较十进制键及原来的两个输入。无额外图、副本或求解。
+   [缓冲区属性证明](../../../src/source/staged_literal_names.h) ·
+   [源码复验](../../../src/source/tree_operands.cc)
+
 ## 对象原型设置与成员安装（2026-12-06）
 
 1. **是否共因。** 实样方法 `6706495` 的原 PC 3312 和固定 SDK

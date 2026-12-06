@@ -17,6 +17,25 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · 分阶段初始化对象的数字键（2026-12-06）
+
+- `6738371/media.mjs` 完整导出 6,394 字节，Node 语法检查通过。
+  模块入口先从缓冲区创建含键 `1`、`16`、`17` 的对象，在各自选区成功
+  后更新键值。字面量校验现在允许对象的索引定义使用已有的可写自有属性
+  证明。源码树按原写入点核对键、对象与值，原 PC 80、140、200 分别
+  映射到三条对应的赋值。
+  [实样](../../../artifacts/decompile/main-d16-staged-indexed-delivery/media/manifest.json) ·
+  [旧版诊断](../../../artifacts/decompile/main-d16-media-literal-storage-trace/record.log) ·
+  [通用性审计](shape-restrictions-audit.md#分阶段初始化对象的数字键2026-12-06)
+- SDK O0/O2 夹具通过 240 组 Node 和 144 组 Ark 行为对照。字段顺序、
+  重复数字键、混合键、原型上的同名 setter、空值回退、抛错以及位置映射
+  均被检查。把索引写入改向未在缓冲区预置的键，O0/O2 仍在源码常量
+  证明拒绝。Release 定向 CTest 9 项通过，8 条已发布记录的 46 份制品
+  按 8 worker 配置逐字节一致。
+  [CTest](../../../artifacts/decompile/main-d16-staged-indexed-delivery/ctest.log) ·
+  [Ark 对照](../../../artifacts/decompile/main-d16-staged-indexed-ark/report.json) ·
+  [制品对照](../../../artifacts/decompile/main-d16-staged-indexed-delivery/report.json)
+
 ## 仓内动态 ABC `d16ea822` · 含成员的对象原型设置（2026-12-06）
 
 - `6706293/react.development.cjs`、`6711609/react.production.min.cjs`

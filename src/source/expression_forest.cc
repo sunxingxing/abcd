@@ -2043,9 +2043,16 @@ class ForestBuilder {
         }
         return Add(FunctionExpr{function.child, captures}, origin);
       }
-      else if constexpr (std::is_same_v<T, analysis::ValueOwnWrite>) {
+      else if constexpr (std::is_same_v<T, analysis::ValueOwnWrite> ||
+                         std::is_same_v<T, analysis::ValueIndexedWrite>) {
         const auto* name = std::get_if<NameId>(&constant);
         Require(name && name->value < constants_.name_count, Error::kConstant);
+        if constexpr (std::is_same_v<T, analysis::ValueIndexedWrite>)
+          Require(operation.kind == analysis::IndexedDefinition::kDefineField &&
+              IsStagedLiteral(evaluation_.literals ? &*evaluation_.literals : nullptr, id),
+              Error::kUnsupportedOperation);
+        // CheckStagedLiteralNames proves the same existing writable buffer
+        // slot for named and constant-index definitions.
         if (IsStagedLiteral(evaluation_.literals ? &*evaluation_.literals : nullptr, id))
           return Add(AssignmentExpr{MemberTarget{operands[0], *name}, operands[1]}, origin);
         Require(IsReceiverField(graph_, op, evaluation_.aliases), Error::kUnsupportedOperation);
@@ -2057,7 +2064,6 @@ class ForestBuilder {
                       std::is_same_v<T, analysis::ValueGuard> || std::is_same_v<T, analysis::ValueHole> ||
                       std::is_same_v<T, analysis::ValueModuleRead> ||
                       std::is_same_v<T, analysis::ValueModuleWrite> ||
-                      std::is_same_v<T, analysis::ValueIndexedWrite> ||
                       std::is_same_v<T, analysis::ValueDefineAccessor> ||
                       std::is_same_v<T, analysis::ValueEnvironmentPush> || std::is_same_v<T, analysis::ValueEnvironmentPop> ||
                       std::is_same_v<T, analysis::ValueCurrentEnvironment> ||
