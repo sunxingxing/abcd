@@ -1,5 +1,30 @@
 # 按用户要求进行的恢复条件审计
 
+## 迭代器结果的异常保存（2026-12-06）
+
+1. **是否共因。** `DeviceBase` 的普通 catch 保存引用 PC 1074 的常量，
+   但这条指令已经属于原生迭代器关闭，不能再发布一个表达式保存。
+   单测在 `59bc42e38` 上用同样的已验证协议所有权和经别名的异常读，
+   复现正常结果保存错误接纳迭代器 Commit。
+   [实样跟踪](../../../artifacts/decompile/main-d16-devicebase-stage-copy-trace/trace.log) ·
+   [单测基线](../../../artifacts/decompile/main-d16-devicebase-protocol-unit-baseline/ctest.log)
+2. **还会在哪里发生。** `for…of` RHS 表示被迭代对象，`for…in` RHS
+   表示被枚举对象。两者都不产生原始获取过程的中间值。步进、关闭和纯
+   搬运也由原生协议执行。单测分别覆盖这些边界。同一 catch 的普通结果
+   仍保留经验证的正常保存，抛出前仍保留协议结果的真实读值。
+   [边界测试](../../../tests/unit/source/exception_result_stages_test.cc)
+3. **什么可以复用。** 已被迭代器持有的 Commit 不提出独立的正常结果保存。
+   抛出前的保存仍由当前的异常计划检查来源、位置、可用性和处理器。
+   现有 O0/O2 夹具验证了普通 catch 状态与迭代器关闭相互作用。固定 SDK 的
+   相近源程序未复现实包的别名分配，首个失败条件由单测直接验证。
+   [夹具对照](../../../artifacts/decompile/main-d16-devicebase-compiled-catch-comparison) ·
+   [定向 CTest](../../../artifacts/decompile/main-d16-devicebase-protocol-release/ctest.log)
+4. **是否统一。** [异常正常结果计划](../../../src/source/exception_result_stages.cc)
+   在构建和独立复验中读取同一份迭代器所有权和原有的异常来边。每次查询
+   为常数开销，无额外图、索引或求解。非迭代器原生操作与正常保存的组合
+   未作本次放宽。若出现新的冲突，需定位其真实源码结果位置及可用性。
+   [实样与近邻对照](../../../artifacts/decompile/main-d16-devicebase-protocol-release/verification.json)
+
 ## super 提交前回调的实参求值（2026-12-06）
 
 1. **是否共因。** `CcfRequest` 的 async 箭头在 getter 之后实际检查捕获的
