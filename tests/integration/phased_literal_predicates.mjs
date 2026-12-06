@@ -328,6 +328,97 @@ async function checkRetainedObjects() {
   console.log(`Retained object arguments: ${comparisons} behavioral comparisons`);
 }
 
+function observeChildConstruction(run, outerPresent, innerState, fault, replace) {
+  const events = [];
+  const token = {};
+  const event = (name, value) => {
+    events.push(name);
+    if (name === fault) throw token;
+    return value;
+  };
+  const a = {}, b = {}, holder = {};
+  const member = (receiver, name, label) => Object.defineProperty(receiver, name, {
+    configurable: true,
+    get() {
+      return event(`get ${label}`, function(...args) {
+        assert.equal(this, receiver);
+        return event(label, args);
+      });
+    },
+  });
+  const overwrite = (receiver, name) => Object.defineProperty(receiver, name, {
+    value() { return event(`replaced ${name}`); },
+  });
+  member(a, 'build', 'head'); member(b, 'build', 'tail');
+  member(holder, 'format', 'format'); member(holder, 'first', 'first'); member(holder, 'next', 'next');
+  const outer = outerPresent ? {
+    get child() {
+      if (replace) overwrite(a, 'build');
+      return event('outer child', {get value() { return event('outer value', 4); }});
+    },
+    get end() { return event('outer end', 8); },
+  } : undefined;
+  const inner = innerState === 'absent' ? null : {get child() {
+    if (replace) {
+      overwrite(b, 'build');
+      overwrite(holder, 'format');
+    }
+    return event('inner child', innerState === 'missing' ? undefined : {
+      get value() { return event('inner value', 9); },
+    });
+  }};
+  const effects = {};
+  for (const [index, key] of ['start', 'before', 'mid', 'tail', 'end'].entries())
+    Object.defineProperty(effects, key, {get() { return event(key, index + 1); }});
+  const consume = (row, last) => event('consume', {row, last, keys: [Object.keys(row), Object.keys(row.item)]});
+  try { return {events, result: run(a, b, outer, inner, holder, effects, 13, consume)}; }
+  catch (error) { assert.equal(error, token); return {events, result: 'threw'}; }
+}
+
+async function checkChildConstruction() {
+  const saved = '(!(outer !== null && outer !== void 0) || !((first = outer.child) !== null) || !(first !== void 0) ? void 0 : first.value) || no';
+  const native = 'outer?.child?.value || no';
+  const later = 'b.build(holder.format(inner?.child?.value || no))';
+  const variants = [
+    ['saved-nested', [2], saved, `before: effects.before, value: ${later}`],
+    ['saved-member', [2], saved, 'before: holder.first(effects.before), part: holder.next(effects.mid), value: b.build(holder.format(inner?.child?.value || no), effects.tail)'],
+    ['native-nested', [0, 2], native, `before: effects.before, value: ${later}`],
+  ];
+  let comparisons = 0;
+  for (const [name, levels, head, fields] of variants) {
+    const source = `export function run(a, b, outer, inner, holder, effects, no, consume) {
+      let first;
+      const row = {start: effects.start, head: a.build(${head}), item: {${fields}}, end: effects.end};
+      return consume(row, outer?.end || no);
+    }`;
+    const input = join(work, name + '.js');
+    writeFileSync(input, source);
+    const original = await load(source);
+    for (const level of levels) {
+      const recovered = await recoverSavedPredicate(input, name, level);
+      for (const outerPresent of [false, true]) {
+        for (const innerState of ['absent', 'missing', 'present']) {
+          for (const replace of [false, true]) {
+            const {events} = observeChildConstruction(original, outerPresent, innerState, undefined, replace);
+            assert.equal(events[0], 'start');
+            assert.ok(events.indexOf('head') < events.indexOf('before'));
+            assert.ok(events.indexOf('format') < events.indexOf('tail'));
+            assert.ok(events.indexOf('tail') < events.indexOf('end'));
+            assert.ok(!events.some(event => event.startsWith('replaced ')));
+            for (const fault of [undefined, ...new Set(events)]) {
+              assert.deepEqual(observeChildConstruction(recovered, outerPresent, innerState, fault, replace),
+                observeChildConstruction(original, outerPresent, innerState, fault, replace),
+                `${name}/O${level}/${innerState}/${fault}`);
+              ++comparisons;
+            }
+          }
+        }
+      }
+    }
+  }
+  console.log(`Child construction intervals: ${comparisons} behavioral comparisons`);
+}
+
 async function checkSavedPredicates() {
   // In these predicates one incoming edge carries both the test value and
   // the saved property. Skipping that edge must skip the getter as well.
@@ -416,6 +507,7 @@ try {
   else if (mode === 'normal-parallel') await checkNormalParallelCopies();
   else if (mode === 'construction-arm-copies') await checkConstructionArmCopies();
   else if (mode === 'retained-objects') await checkRetainedObjects();
+  else if (mode === 'child-construction') await checkChildConstruction();
   else await checkLiteralPredicates();
 } finally {
   rmSync(work, {recursive: true, force: true});
