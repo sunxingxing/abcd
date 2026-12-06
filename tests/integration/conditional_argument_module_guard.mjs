@@ -74,6 +74,91 @@ async function observe(source, captured, open, color, fault, early) {
   }
 }
 
+async function checkObjectPredicateOperands() {
+  const observe = async (source, kind, failAt) => {
+    const events = [];
+    const marker = {};
+    let replacement = false;
+    const event = (name, value) => {
+      events.push(name);
+      if (events.length === failAt) throw marker;
+      return value;
+    };
+    const view = {get show() {
+      const name = replacement ? 'replacement' : 'show';
+      return event('lookup show', function(panel, record) {
+        assert.equal(this, view);
+        assert.equal(panel, 'panel');
+        return event(name, JSON.stringify(record));
+      });
+    }};
+    const style = {get Panel() { return event('panel', 'panel'); }};
+    const Flags = {
+      get A() { return event('A', 'red'); },
+      get B() { return event('B', 'blue'); },
+    };
+    const input = kind === 'absent' ? null : {
+      get a() { replacement = true; return event('a', kind); },
+      get data() { return event('data', {get name() { return event('name', 'detail'); }}); },
+    };
+    const context = vm.createContext({console: {info() { event('log'); }}});
+    const dep = new vm.SyntheticModule(['view', 'style', 'Flags'], function() {
+      this.setExport('view', view);
+      this.setExport('style', style);
+      this.setExport('Flags', Flags);
+    }, {context});
+    const root = new vm.SourceTextModule(source, {context});
+    await root.link(specifier => {
+      assert.equal(specifier, './operand-deps.mjs');
+      return dep;
+    });
+    await root.evaluate();
+    const result = root.namespace.run(input, error => {
+      assert.equal(error, marker);
+      events.push('catch');
+      return 'caught';
+    });
+    return {events, result};
+  };
+  let comparisons = 0;
+  for (const [name, fields, negated] of [
+    ['single', '', false], ['multiple', 'a: x?.a, note: "note", detail: x?.data?.name,', true],
+  ]) {
+    const predicate = negated ? 'x?.a !== Flags.A && x?.a !== Flags.B' : 'x?.a === Flags.A || x?.a === Flags.B';
+    const source = `import {view, style, Flags} from './operand-deps.mjs';
+      export function run(x, fail) {
+        try {
+          console.info('event', x);
+          return view.show(style.Panel, {${fields} flag: ${predicate}});
+        } catch (error) { return fail(error); }
+      }`;
+    const input = join(directory, `object-predicate-${name}.mjs`);
+    writeFileSync(input, source);
+    for (const opt of [0, 2]) {
+      const label = `object-predicate-${name}-O${opt}`, output = join(directory, label), abc = `${output}.abc`;
+      execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=24', `--opt-level=${opt}`,
+        `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
+      const recovered = readFileSync(join(output, record.source), 'utf8');
+      for (const kind of ['red', 'blue', 'other', 'absent']) {
+        const {events, result} = await observe(source, kind, 0);
+        assert.equal(JSON.parse(result).flag, (kind === 'red' || kind === 'blue') !== negated);
+        assert.equal(events.includes('B'), kind !== 'red');
+        assert.equal(events.at(-1), 'show');
+        for (let failAt = 0; failAt <= events.length; ++failAt) {
+          assert.deepEqual(await observe(recovered, kind, failAt), await observe(source, kind, failAt),
+            `${label}/${kind}/${failAt}`);
+          ++comparisons;
+        }
+      }
+    }
+  }
+  console.log(`${comparisons} object field predicate operand comparisons`);
+}
+
 try {
   for (const [name, body] of Object.entries(fixtures)) {
     const source = `${moduleImport}\n${body}`;
@@ -99,6 +184,7 @@ try {
       }
     }
   }
+  await checkObjectPredicateOperands();
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }

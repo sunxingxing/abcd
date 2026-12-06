@@ -17,6 +17,26 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · 对象实参内的短路比较（2026-12-07）
+
+- `8455166/LiveChatUtil.mjs` 普通导出完整，发布 8,125 字节并通过 Node
+  语法检查。`showXView`（方法 `8455382`）保留原 PC 180 的枚举属性读取、
+  PC 184 的比较、PC 192 的短路和 PC 247 的成员调用。求值计划使用同一
+  谓词归属，PC 180 的读取随 PC 184 的原操作数执行一次。
+  [实样导出与位置](../../../artifacts/decompile/main-d16-livechat-native-verified/report.json) ·
+  [通用性审计](shape-restrictions-audit.md#对象实参内的短路比较2026-12-07)
+- Release 11 项定向 CTest 通过。O0/O2 新增 146 组行为对照覆盖原方法引用、
+  顺序、短路与原 `catch`。API 12/24 的 12 个编译变体转完整，16 个旧完整
+  变体的 176 份制品逐字节一致。八条实样既有记录的 40 份制品与八 worker
+  基线逐字节一致。实样 `showXView` 的 90 组 Node 隔离轨迹与按指令写出的
+  预期一致。整模块设备运行仍待验证。
+  [定向 CTest](../../../artifacts/decompile/main-d16-livechat-native-tests-final/ctest.log) ·
+  [实样隔离对照](../../../artifacts/decompile/main-d16-livechat-native-verified/oracle.log)
+- 下一条 `8626662/RecommendProductListView.mjs` 在异步方法 `8628862`
+  的原 PC 132 报成员引用拒绝。调用之前的对象字段含两层判空及空值回退。
+  [首个现场](../../../artifacts/decompile/main-d16-recommend-product-first/record.json) ·
+  [原指令](../../../artifacts/decompile/main-d16-recommend-product-first/instructions.txt)
+
 ## 仓内动态 ABC `d16ea822` · switch 回退旁的嵌套可选实参（2026-12-07）
 
 - `8294231/JDPlayerCommonView.mjs` 普通导出完整，发布 62,099 字节并通过

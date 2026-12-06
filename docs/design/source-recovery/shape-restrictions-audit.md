@@ -1,5 +1,29 @@
 # 按用户要求进行的恢复条件审计
 
+## 对象实参内的短路比较（2026-12-07）
+
+1. **是否共因。** `LiveChatUtil.mjs/showXView` 的 `LaterOperands` 已将 PC 180
+   的属性读取纳入 PC 184 比较的右操作数。PC 192 的短路测试又收录同一个前缀。
+   两次登记在 `ApplyPhaseSelections` 冲突。已有清理只认求值根等于测试本身，
+   这里求值根是归该测试持有的比较。独立 SDK 的单字段 O0 夹具复现同一投影拒绝。
+   [冲突跟踪](../../../artifacts/decompile/main-d16-livechat-selection-conflict/trace.log) ·
+   [修复前测试](../../../artifacts/decompile/main-d16-livechat-native-verified/baseline-test.log)
+2. **还会在哪里发生。** 单字段、多字段、单层可选、连续可选与成员调用可组合。
+   O0/O2 行为对照包含 `||` 与 `&&`。单比较、提前构造对象及普通函数消费原本
+   完整，对照中 16 个变体的全部制品一致。带挂起的相邻分相测试通过，尚未用
+   实样验证同类字段跨挂起的组合。
+   [编译变体与产物](../../../artifacts/decompile/main-d16-livechat-native-verified/report.json)
+3. **什么可以复用。** 只有已验证的后续操作数组可以消费该前缀。它的求值根
+   必须是当前测试，或由当前测试明确持有。删除独立前缀时保留原组依赖，任何
+   一组失去证明都不能发表该归属。行为对照核验原成员读取、两次动态属性读取、
+   短路、异常传播及对象字段的可见顺序。
+   [行为用例](../../../tests/integration/conditional_argument_module_guard.mjs) ·
+   [现有及新增定向验证](../../../artifacts/decompile/main-d16-livechat-native-tests-final/ctest.log)
+4. **是否统一。** `PredicateOwns` 让分相搬运与后续实参查同一份谓词 owner。
+   选择发现与重新验证都通过 `CheckAll` 消费该判断，原异常及源码树检查仍独立。
+   未新增图、索引或求解。
+   [分相求值实现](../../../src/source/phase_selection_operands.cc)
+
 ## switch 回退旁的嵌套可选实参（2026-12-07）
 
 1. **是否共因。** `JDPlayerCommonView.mjs` 的 `onCustomPageShow` 先取成员
