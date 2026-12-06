@@ -5,6 +5,7 @@
 #include "call_plan.h"
 #include "checked_read_event.h"
 #include "effect_order.h"
+#include "derived_native_protocol.h"
 #include "evaluation_aliases.h"
 #include "evaluation_sequence.h"
 #include "literal_event_view.h"
@@ -456,9 +457,9 @@ LiteralFields Derive(const ValueProgram& graph, const EvaluationPlan& plan,
       const auto prefixes = plan.argument_prefixes.For(use);
       if (!prefixes.empty()) {
         auto prior = phases.ArgumentPrefixStart(id, use);
-        for (const auto prefix : prefixes) {
-          budget.Step();
-          if (!prior || !phases.MatchesArgumentPrefix(*prior, prefix, id, use) ||
+        for (std::size_t position = 0; position < prefixes.size(); ++position) {
+          budget.Step(); const auto prefix = prefixes[position];
+          if (!prior || !phases.MatchesArgumentPrefix(*prior, id, use, prefixes, position) ||
               consumed[prefix.value] || result.members[prefix.value] != allocation ||
               (EvaluationMayThrow(graph, plan, prefix) && !phases.SameCatch(prefix, id)) ||
               !intervals[prefix.value].count || !children.Append(intervals[prefix.value])) {
@@ -812,6 +813,66 @@ bool DiscardedArgumentEffect(const ValueOp& op, const OpEvaluation& placement) {
 }
 bool LinearArgumentEffect(const ValueOp& op, const OpEvaluation& placement) {
   return op.result ? NormalExpressionRoot(op, placement) : DiscardedArgumentEffect(op, placement);
+}
+std::optional<OpId> ReceiverArgumentLoad(const ValueProgram& graph,
+    const EvaluationPlan& plan, OpId check) {
+  if (check.value >= graph.ops.size() ||
+      plan.operations[check.value] != OpEvaluation{EvaluationKind::kRoot}) return {};
+  const auto value = InitializedReceiverCheckInput(graph, check);
+  if (!value) return {};
+  const auto load = CapturedReceiverLoad(graph, *value);
+  if (!load || *load >= check ||
+      !NormalExpressionRoot(graph.ops[load->value], plan.operations[load->value]) ||
+      !plan.operations[load->value].temporary) return {};
+  return load;
+}
+std::optional<UseId> FirstReceiverArgumentUse(const ValueProgram& graph, const EvaluationPlan& plan,
+    OpId load, OpId check, TreeCheckBudget& budget) {
+  const auto root = *graph.ops[load.value].result;
+  auto value = root;
+  auto next = graph.values[value.value].first_use;
+  std::optional<OpId> call;
+  std::optional<UseId> first;
+  // An alias copy has exactly one defining operand; its use link is also the
+  // return address. Distinct private roots' alias subtrees cannot overlap.
+  while (next || value != root) {
+    budget.Step();
+    if (!next) {
+      const auto copy = std::get<OpResult>(graph.values[value.value].origin).op;
+      const auto& input = graph.uses[graph.ops[copy.value].first_use.value];
+      value = std::get<ValueId>(input.operand);
+      next = input.next;
+      continue;
+    }
+    const auto use_id = *next;
+    const auto& use = graph.uses[use_id.value];
+    next = use.next;
+    if (use.life != ValueLife::kLive) continue;
+    const auto* owner = std::get_if<OpId>(&use.owner);
+    if (!owner) return {};
+    if (*owner == check) continue;
+    const auto& op = graph.ops[owner->value];
+    if (plan.operations[owner->value].kind == EvaluationKind::kAlias &&
+        std::holds_alternative<ValueCopy>(op.operation) && op.result) {
+      value = *op.result;
+      next = graph.values[value.value].first_use;
+      continue;
+    }
+    if (!EagerCallArgument(op, use) || (call && *call != *owner)) return {};
+    call = *owner;
+    first = first ? std::min(*first, use_id) : use_id;
+  }
+  return first;
+}
+bool ReceiverArgumentPrefix(const ValueProgram& graph, const EvaluationPlan& plan,
+    std::span<const OpId> prefixes, std::size_t index, UseId argument, TreeCheckBudget& budget) {
+  const auto id = prefixes[index];
+  if (index) {
+    if (const auto load = ReceiverArgumentLoad(graph, plan, id); load == prefixes[index - 1])
+      return FirstReceiverArgumentUse(graph, plan, *load, id, budget) == argument;
+  }
+  return index + 1 < prefixes.size() &&
+      ReceiverArgumentLoad(graph, plan, prefixes[index + 1]) == id;
 }
 bool NormalLiteralPrefixField(const ValueOp& op) {
   // Computed property coercion and inferred function naming have their own

@@ -1,5 +1,32 @@
 # 按用户要求进行的恢复条件审计
 
+## super 提交前回调的实参求值（2026-12-06）
+
+1. **是否共因。** `CcfRequest` 的 async 箭头在 getter 之后实际检查捕获的
+   `this`。旧版把捕获的值和检查放在调用之前的独立语句中，成员引用无法
+   按原次序内联。同步箭头和 async 的 O0/O2 夹具在同一成员引用检查处拒绝。
+   [实样跟踪](../../../artifacts/decompile/main-d16-ccf-reference-trace/trace.log) ·
+   [夹具基线](../../../artifacts/decompile/main-d16-ccf-receiver-fixture-baseline/summary.json)
+2. **还会在哪里发生。** 已核对后接 await、嵌入外层调用、前后实参、重复
+   读取和独立 catch 的变体。早调时仍先访问 getter，由原异常路径处理 getter
+   或 `this` 的失败。晚调时确实把同一个派生对象传给 getter 取得的方法。
+   中途替换方法的前置实参必须仍然调用已取得的成员。多实参的试验版曾把
+   快照赋值放到后一个实参，造成第一个实参读到 `undefined`。
+   [行为夹具](../../../tests/integration/initialized_receiver_argument.mjs) ·
+   [试验版结果](../../../artifacts/decompile/main-d16-ccf-receiver-prefix-v2/early-trailing-O2/sources/early-trailing.mjs)
+3. **什么可以复用。** 必须有家族对原始捕获及 `super` 提交的证明，实参前缀
+   才能整体接纳原读取和显式检查。快照的可观察读取必须属于同一次调用，
+   前缀放在最早读它的实参，依靠已有 def-use 链识别复制带来的等价读取。
+   两条事件须通过原有的效果及异常次序验证。跨调用的快照迁移没有这份证明，
+   后续若需要覆盖，应证明原保存仍支配迁移后的每个使用。已有的可选链负例
+   继续保留其未证明的调用顺序诊断。
+   [定向测试](../../../artifacts/decompile/main-d16-ccf-receiver-release/ctest.log)
+4. **是否统一。** 普通和分相调度共享前缀资格和 def-use 核对，借用家族已有
+   检查列表、求值位置、原图和异常边，不建新图、索引或求解。语法树和源码
+   流独立核对调用实参、快照赋值和接收者观察。额外的 def-use 检查沿这个
+   读取的复制子树进行，无额外分配，已有验证路径对同一前缀按原作用域复验。
+   [实样输出和近邻对照](../../../artifacts/decompile/main-d16-ccf-receiver-release/verification.json)
+
 ## 计算键和命名 TDZ 的发布方言（2026-12-06）
 
 1. **是否共因。** `4719330` 的计算属性使用已验证的 `kAfterValue`

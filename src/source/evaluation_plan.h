@@ -862,7 +862,8 @@ BuildEvaluationPlan(
     std::span<const CellStorage> binding_demands = {},
     EvaluationPlan::CellCoverage cell_coverage = EvaluationPlan::CellCoverage::kAccesses,
     ReceiverUses receiver_uses = ReceiverUses::kMemberReference,
-    const EvaluationClassInput& class_input = {});
+    const EvaluationClassInput& class_input = {},
+    std::span<const analysis::OpId> lexical_receiver_checks = {});
 // Iteratively expands the proposed forest in the declared input order, checking
 // exact ordered occurrences and availability. Cross-phase expressions require
 // contiguous effect intervals and equal catch snapshots at their final roots.
@@ -895,7 +896,8 @@ BuildEvaluationPlan(
     const analysis::ExceptionRegions* exception_regions = nullptr,
     const std::shared_ptr<const analysis::ValueEnvironments>& sendable_environments = {},
     ClassStorageSource class_storage = ClassStorageSource::kExplicit,
-    const DerivedNativeProtocol* derived = nullptr);
+    const DerivedNativeProtocol* derived = nullptr,
+    std::span<const analysis::OpId> lexical_receiver_checks = {});
 [[nodiscard]] std::variant<std::uint64_t, EvaluationFailure> VerifyPhasedEvaluationPlan(
     const analysis::ValueProgram& graph, const EvaluationPlan& plan,
     analysis::SemanticBudget budget = {}, const ForOfEvaluationInput* for_of = nullptr,

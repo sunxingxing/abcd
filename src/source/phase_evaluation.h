@@ -11,7 +11,8 @@ struct PhaseEvaluationCost {
 // Requires fresh availability, aliases, LiteralPlan and exceptional copy validation.
 // Discard the candidate plan on failure; original phases/SSA are never edited.
 [[nodiscard]] std::variant<PhaseEvaluationCost, EvaluationFailure> BuildPhaseExpressions(
-    const analysis::ValueProgram& graph, EvaluationPlan& plan, analysis::SemanticBudget budget);
+    const analysis::ValueProgram& graph, EvaluationPlan& plan, analysis::SemanticBudget budget,
+    std::span<const analysis::OpId> lexical_receiver_checks = {});
 // Checks proposed forest edges and ordered interval equations independently;
 // does not rerun the builder's choice of which operands to retain as snapshots.
 [[nodiscard]] std::variant<PhaseEvaluationCost, EvaluationFailure> VerifyPhaseExpressions(

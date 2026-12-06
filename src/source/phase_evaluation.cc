@@ -196,15 +196,33 @@ void SaveRoot(std::vector<RootPlacementUndo>& undo, OpId operation, const OpEval
 }
 void Schedule(const ValueProgram& graph, EvaluationPlan& plan, PhaseCorridors& corridors,
     const ExpressionCatches& catches, std::vector<EffectInterval>& intervals, PhaseBudget& budget,
-    std::size_t effect_extent, const RetryPartition* retry, std::vector<RootPlacementUndo>* undo) {
+    std::size_t effect_extent, const RetryPartition* retry, std::vector<RootPlacementUndo>* undo,
+    std::span<const OpId> lexical_receiver_checks) {
   const bool native_prefixes = plan.receiver_uses == ReceiverUses::kMemberReference;
   std::vector<std::optional<OpId>> discarded;
+  // Only native References use this index. The end of a composite interval
+  // can include events owned by a literal, an update or a guarded read.
+  const auto index_prefix = [&](OpId root, std::size_t coordinate) {
+    if (coordinate >= discarded.size()) {
+      const auto limit = graph.ops.size() + graph.blocks.size();
+      Require(coordinate < limit, Error::kInvalidGraph);
+      ReserveScratch(discarded, std::max(coordinate + 1, effect_extent), limit, budget);
+      const auto size = std::min(limit, discarded.capacity());
+      budget.Step(size - discarded.size());
+      discarded.resize(size);
+    }
+    discarded[coordinate] = root;
+  };
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     budget.Step(); const OpId id{static_cast<std::uint32_t>(i)};
     if (retry && !retry->rejected[retry->roots[i].value]) continue;
     const auto& op = graph.ops[i];
     auto expected = corridors.EffectsBefore(id);
     intervals[i] = corridors.Interval(id);
+    if (native_prefixes && intervals[i].count && std::holds_alternative<ValueSuperCheck>(op.operation) &&
+        std::ranges::binary_search(lexical_receiver_checks, id) && ReceiverArgumentLoad(graph, plan, id)) {
+      if (const auto base = corridors.EffectBase(id)) index_prefix(id, *base + intervals[i].end);
+    }
     if (IsArrayInitialization(plan, id) || NestedLiteralUse(plan, id) ||
         !Inputs(op, plan.operations[i])) continue;
     const auto shape = DescribeEvaluation(op.operation);
@@ -251,6 +269,8 @@ void Schedule(const ValueProgram& graph, EvaluationPlan& plan, PhaseCorridors& c
     };
     std::optional<OpId> callee;
     if (!discarded.empty() && NeedsMemberReference(graph, plan, id)) callee = MemberProperty(graph, plan, id);
+    std::optional<OpId> receiver_check;
+    std::optional<UseId> receiver_argument;
     const auto base = corridors.EffectBase(id);
     for (std::uint32_t ordinal = op.use_count; ordinal != 0; --ordinal) {
       budget.Step(); const UseId use{op.first_use.value + ordinal - 1};
@@ -262,28 +282,34 @@ void Schedule(const ValueProgram& graph, EvaluationPlan& plan, PhaseCorridors& c
         if (plan.argument_prefixes.Owns(prefix) || (retry && retry->roots[prefix.value] != retry->roots[i]) ||
             !corridors.BeforeInSequence(*callee, prefix) || !corridors.BeforeInSequence(prefix, id) ||
             corridors.NeedsLocalStage(prefix) || (catches.MayThrow(prefix) && !catches.SameCatch(prefix, id))) break;
+        const auto receiver = lexical_receiver_checks.empty() ? std::nullopt :
+            ReceiverArgumentLoad(graph, plan, prefix);
+        if (receiver && receiver_check != prefix) {
+          receiver_check = prefix;
+          TreeCheckBudget uses(budget.Remaining());
+          receiver_argument = FirstReceiverArgumentUse(graph, plan, *receiver, prefix, uses);
+          budget.Step(uses.Work());
+        }
+        if (receiver && (receiver_argument != use || plan.argument_prefixes.Owns(*receiver) ||
+            (retry && retry->roots[receiver->value] != retry->roots[i]) ||
+            !corridors.BeforeInSequence(*callee, *receiver) ||
+            !corridors.BeforeInSequence(*receiver, prefix) || corridors.NeedsLocalStage(*receiver) ||
+            (catches.MayThrow(*receiver) && !catches.SameCatch(*receiver, id)) ||
+            !intervals[receiver->value].count || intervals[receiver->value].end + interval.count != expected)) break;
         Require(interval.count && interval.count <= expected && interval.end == expected, Error::kOrder);
         if (plan.argument_prefixes.owners.empty()) budget.Array(plan.argument_prefixes.owners, graph.ops.size());
         plan.argument_prefixes.owners[prefix.value] = use;
         expected -= interval.count; intervals[i].count += interval.count;
+        if (receiver) {
+          const auto load_interval = intervals[receiver->value];
+          Require(load_interval.count <= expected, Error::kOrder);
+          plan.argument_prefixes.owners[receiver->value] = use;
+          expected -= load_interval.count; intervals[i].count += load_interval.count;
+        }
       }
     }
-    // Explicit receiver calls need the original preceding statements before
-    // their first two operands. Only a native Reference uses this index.
-    if (native_prefixes && base && intervals[i].count && NormalDiscardedExpression(op, plan.operations[i])) {
-      const auto coordinate = *base + intervals[i].end;
-      if (coordinate >= discarded.size()) {
-        const auto limit = graph.ops.size() + graph.blocks.size();
-        // Composite interval ends may include events owned by a literal,
-        // numeric update or guarded read. Grow for their actual coordinates.
-        Require(coordinate < limit, Error::kInvalidGraph);
-        ReserveScratch(discarded, std::max(coordinate + 1, effect_extent), limit, budget);
-        const auto size = std::min(limit, discarded.capacity());
-        budget.Step(size - discarded.size());
-        discarded.resize(size);
-      }
-      discarded[coordinate] = id;
-    }
+    if (native_prefixes && base && intervals[i].count && NormalDiscardedExpression(op, plan.operations[i]))
+      index_prefix(id, *base + intervals[i].end);
   }
   Retire(discarded, budget);
 }
@@ -330,7 +356,8 @@ bool CrossEvaluationInline(const ValueProgram& graph, const EvaluationPlan& plan
   return owner && graph.ops[owner->value].block != graph.ops[producer.value].block;
 }
 std::variant<PhaseEvaluationCost, EvaluationFailure> BuildPhaseExpressions(
-    const ValueProgram& graph, EvaluationPlan& plan, SemanticBudget allowance) {
+    const ValueProgram& graph, EvaluationPlan& plan, SemanticBudget allowance,
+    std::span<const OpId> lexical_receiver_checks) {
   try {
     if (plan.flow != EvaluationFlow::kPhased) return PhaseEvaluationCost{};
     PhaseBudget budget(allowance);
@@ -340,7 +367,7 @@ std::variant<PhaseEvaluationCost, EvaluationFailure> BuildPhaseExpressions(
     std::vector<EffectInterval> intervals;
     std::vector<RootPlacementUndo> undo;
     budget.Array(intervals, graph.ops.size());
-    Schedule(graph, plan, corridors, catches, intervals, budget, effect_extent, nullptr, &undo);
+    Schedule(graph, plan, corridors, catches, intervals, budget, effect_extent, nullptr, &undo, lexical_receiver_checks);
     const auto roots = Roots(graph, plan, budget);
     std::vector<std::uint8_t> rejected;
     budget.Array(rejected, graph.ops.size());
@@ -367,7 +394,7 @@ std::variant<PhaseEvaluationCost, EvaluationFailure> BuildPhaseExpressions(
       if (rejected[roots[i].value]) plan.argument_prefixes.owners[i].reset();
     }
     const RetryPartition retry{roots, rejected};
-    Schedule(graph, plan, corridors, catches, intervals, budget, effect_extent, &retry, nullptr);
+    Schedule(graph, plan, corridors, catches, intervals, budget, effect_extent, &retry, nullptr, lexical_receiver_checks);
     PublishArgumentPrefixes(graph, plan, budget);
     return budget.Cost();
   } catch (TreeStructureError error) {
@@ -476,9 +503,10 @@ std::variant<PhaseEvaluationCost, EvaluationFailure> CheckPhaseExpressionForest(
         if (!prefixes.empty()) {
           auto before = corridors.ArgumentPrefixStart(id, use);
           Require(before.has_value(), Error::kOwnership);
-          for (const auto prefix : prefixes) {
-            budget.Step();
-            Require(corridors.MatchesArgumentPrefix(*before, prefix, id, use) && !consumed[prefix.value] &&
+          for (std::size_t position = 0; position < prefixes.size(); ++position) {
+            budget.Step(); const auto prefix = prefixes[position];
+            Require(corridors.MatchesArgumentPrefix(*before, id, use, prefixes, position) &&
+                !consumed[prefix.value] &&
                 (!catches.MayThrow(prefix) || catches.SameCatch(prefix, id)) && intervals[prefix.value].count,
                 Error::kOrder);
             Require(children.Append(intervals[prefix.value]), Error::kOrder);

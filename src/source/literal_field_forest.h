@@ -25,6 +25,17 @@ bool NormalExpressionRoot(const analysis::ValueOp&, const OpEvaluation&);
 bool NormalDiscardedExpression(const analysis::ValueOp&, const OpEvaluation&);
 bool DiscardedArgumentEffect(const analysis::ValueOp&, const OpEvaluation&);
 bool LinearArgumentEffect(const analysis::ValueOp&, const OpEvaluation&);
+// Wiring of the two original events. The family authorizes the native
+// receiver check separately, and the corridor still owns order and catches.
+std::optional<analysis::OpId> ReceiverArgumentLoad(const analysis::ValueProgram&,
+    const EvaluationPlan&, analysis::OpId check);
+// Reads must stay behind the snapshot assignment. Walk the original def-use
+// links of this private value so earlier operands cannot see an uninitialized
+// source temporary. Canonical alias copies are visited once, without an index.
+std::optional<analysis::UseId> FirstReceiverArgumentUse(const analysis::ValueProgram&,
+    const EvaluationPlan&, analysis::OpId load, analysis::OpId check, TreeCheckBudget&);
+bool ReceiverArgumentPrefix(const analysis::ValueProgram&, const EvaluationPlan&,
+    std::span<const analysis::OpId>, std::size_t index, analysis::UseId, TreeCheckBudget&);
 inline bool EagerCallArgument(const analysis::ValueOp& operation, const analysis::OperandUse& use) {
   const auto* invoke = std::get_if<analysis::ValueInvoke>(&operation.operation);
   return invoke && invoke->form == analysis::CallArgumentForm::kRegisters &&

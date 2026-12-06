@@ -530,11 +530,17 @@ std::optional<OpId> PhaseCorridors::ArgumentPrefixStart(OpId call, UseId input) 
   if (!EagerCallArgument(graph_.ops[call.value], graph_.uses[input.value])) return {};
   return MemberProperty(graph_, plan_, call);
 }
-bool PhaseCorridors::MatchesArgumentPrefix(OpId prior, OpId prefix, OpId call, UseId input) const {
-  return prefix < call && plan_.argument_prefixes.Owns(prefix) &&
+bool PhaseCorridors::MatchesArgumentPrefix(OpId prior, OpId call, UseId input,
+    std::span<const OpId> prefixes, std::size_t position) const {
+  const auto prefix = prefixes[position];
+  if (!(prefix < call && plan_.argument_prefixes.Owns(prefix) &&
       plan_.argument_prefixes.owners[prefix.value] == input &&
-      NormalDiscardedExpression(graph_.ops[prefix.value], plan_.operations[prefix.value]) &&
-      BeforeInSequence(prior, prefix) && BeforeInSequence(prefix, call) && !NeedsLocalStage(prefix);
+      BeforeInSequence(prior, prefix) && BeforeInSequence(prefix, call) && !NeedsLocalStage(prefix))) return false;
+  if (NormalDiscardedExpression(graph_.ops[prefix.value], plan_.operations[prefix.value])) return true;
+  TreeCheckBudget uses(budget_.Remaining());
+  const bool receiver = ReceiverArgumentPrefix(graph_, plan_, prefixes, position, input, uses);
+  budget_.Step(uses.Work());
+  return receiver;
 }
 bool PhaseCorridors::BeforeInSequence(OpId producer, OpId consumer) const {
   const auto& start = positions_[graph_.ops[producer.value].block.value];
