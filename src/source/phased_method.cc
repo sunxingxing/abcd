@@ -791,7 +791,8 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
     LexicalBindingMode lexical_bindings, std::optional<std::uint16_t> sendable_class_slots,
     analysis::EntryFrameCount entry_frames, std::optional<abc::CodeOffset> generator_invocation_end,
     std::span<const analysis::PrivateFieldSite> private_fields, bool allow_caller_cleanup,
-    bool prepare_parameter_prelude, ConstructorReturnRetry* constructor_returns) {
+    bool prepare_parameter_prelude, ConstructorReturnRetry* constructor_returns,
+    const ArrayRestStoreGap* raw_rest) {
   MethodPerformanceScope performance(MethodPhase::kPrepare);
   using namespace analysis;
   try {
@@ -1720,7 +1721,11 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
           quota.Step();acquisition|=op.life==ValueLife::kLive && std::holds_alternative<ValueIteratorAcquire>(op.operation);
         }
       }
-      if(acquisition) {
+      // The checked rest replay preserves a write in IteratorStep's handler.
+      // A host with exact iterator operations can retain those physical
+      // boundaries. Native for-of would close on the same write failure.
+      const bool explicit_rest = acquisition && raw_rest && iterator_surface == IteratorSurface::kAllowHost;
+      if(acquisition && !explicit_rest) {
         auto resolved=ResolveIteratorKeys({binding->file,binding->header,binding->index},context.Target(),imported.graph,quota.Remaining());
         auto* keys=std::get_if<IteratorKeys>(&resolved);
         if(!keys)return std::visit([](const auto& failure) {
@@ -1766,7 +1771,8 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
       auto omission_refusal = frame_omission_refusal;
       // Embeddings with exact raw-operation bindings can choose explicit
       // iteration. Ordinary publication proves the pinned Ark lowering.
-      const bool explicit_iteration = mixed_advance && iterator_surface == IteratorSurface::kAllowHost;
+      const bool explicit_iteration = explicit_rest ||
+          (mixed_advance && iterator_surface == IteratorSurface::kAllowHost);
       const auto exit_mode = acquisition && !explicit_iteration ? TryExitMode::kSingleContinuation : TryExitMode::kLexical;
       bool retained_control = false;
       auto controlled = BuildExceptionControl(body, imported.graph, input, regions, quota.Remaining(),

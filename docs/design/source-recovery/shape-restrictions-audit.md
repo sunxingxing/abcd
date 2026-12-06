@@ -1,5 +1,32 @@
 # 按用户要求进行的恢复条件审计
 
+## 数组剩余项写入异常（2026-12-06）
+
+1. **是否共因。** 两个回调在 PC 161 的严格数组写入和推进进入同一
+   处理器，继而重抛并跳过关闭；定向夹具改变已有写入的处理器归属后
+   触发同一份 `ArrayRestStoreGap`。旧分相布局试图用 `for…of` 组织
+   异常路径，无法表达该写入。
+   [真实指令](../../../artifacts/decompile/main-d16-native-package-rest-instructions/6792970.txt) ·
+   [布局夹具](../../../tests/unit/source/array_pattern_acquisition_test.cc)
+2. **还会在哪里发生。** 回放同时检查固定元素与剩余元素组合里的
+   耗尽、抛错和关闭路径。继承 setter、只读索引和下一次推进都能区分
+   路径。SDK API 12、18、24 的 O0/O2 对照里，普通解构的写入进入关闭
+   处理器，因此仍用原有恢复。多个独立迭代器混在同一方法时，原始
+   控制和发射仍要各自通过验证，未在实包上验证该组合。
+   [SDK 对照](../../../artifacts/decompile/main-d16-native-package-sdk-lowering/report.json) ·
+   [行为对照](../../../tests/integration/array_pattern_rest.mjs)
+3. **什么可以复用。** 数组回放必须确认严格写入由推进处理器传播且
+   不关闭，目的地须提供三个现有原语。完成标记不成立时，夹具不产生
+   见证。缺少宿主绑定时，普通布局或最终打印继续拒绝危险替换。
+   [阶段与打印对照](../../../tests/unit/source/array_pattern_acquisition_test.cc) ·
+   [普通输出对照](../../../artifacts/decompile/main-d16-native-package-default-final/parity.json)
+4. **是否统一。** `NormalizeArrayPatterns` 提供已有回放结果，
+   `PhasedBody` 消费它以选择现有原始迭代布局，词法路径与已有混合
+   推进恢复共用。继续验证原始树、异常和宿主能力。没有增加图、
+   控制索引、第二次构图或求解。
+   [回放](../../../src/source/array_pattern_normalize.cc) ·
+   [布局选择](../../../src/source/phased_method.cc)
+
 ## 空数组分配与异常保护（2026-12-06）
 
 1. **是否共因。** `6788387` 原 PC 22、SDK O0/O2 单层和嵌套 catch、

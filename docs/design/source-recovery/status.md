@@ -17,6 +17,22 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · 数组剩余项写入异常（2026-12-06）
+
+- `6792710/native-package.mjs` 的两个回调 `6792970`、`6792999`
+  在原 PC 161 写入剩余数组。推进和写入共用处理器，写入抛错时标记
+  迭代结束并重抛，不读取迭代器的 `return`。带现有精确迭代操作绑定的
+  嵌入调用现可完整发布 12,322 字节源码，Node 语法检查通过。普通导出
+  仍保留两处缺口，源码、位置及其他共六份制品与原导出逐字节一致。
+  [原始指令](../../../artifacts/decompile/main-d16-native-package-rest-instructions/6792970.txt) ·
+  [嵌入导出](../../../artifacts/decompile/main-d16-native-package-explicit-final/result.json) ·
+  [普通导出对照](../../../artifacts/decompile/main-d16-native-package-default-final/parity.json)
+- 三项定向用例通过。数组剩余项用例的 131,640 组 Node 对照含 540 组
+  写入受推进处理器保护的对照，覆盖抛错的继承 setter、只读索引和
+  推进失败。回归同时覆盖普通严格写入以及缺少宿主绑定时的拒绝。
+  [定向结果](../../../artifacts/decompile/main-d16-native-package-verified/result.txt) ·
+  [通用性审计](shape-restrictions-audit.md#数组剩余项写入异常2026-12-06)
+
 ## 仓内动态 ABC `d16ea822` · 空数组分配与异常保护（2026-12-06）
 
 - `6787986/JDShare.mjs` 完整导出 6,173 字节并通过 Node 语法检查。
