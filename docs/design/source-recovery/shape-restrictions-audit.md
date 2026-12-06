@@ -1,5 +1,25 @@
 # 按用户要求进行的恢复条件审计
 
+## 嵌套选择后的并行边复制（2026-12-06）
+
+1. **是否共因。** `3867076` 的一条条件臂先跨过三段子选择，再通过唯一
+   原边传递两个 Phi 值。旧版在看见子选择时就拒绝使用这条边的复制证书。
+   独立编译的嵌套计算键用在直接和包装实参中，O0/O2 均复现跨区成员引用拒绝。
+   [原臂跟踪](../../../artifacts/decompile/main-d16-taro-3867076-copy-arm-trace/trace.log) ·
+   [编译变体](../../../artifacts/decompile/main-d16-taro-copy-suffix-fixtures/result.json)
+2. **还会在哪里发生。** 条件计算键、短路和可选链可以同时产生保存值与
+   谓词。行为对照覆盖缺失值、getter、键转换、替换已经取得的成员及原异常
+   顺序。独立护栏覆盖原生可选链。未验证子区间具有多个出口的组合。
+   [行为对照](../../../tests/integration/phased_literal_predicates.mjs)
+3. **什么可以复用。** 子选择须有完整 Phi 覆盖，后续区间须包含该结果的
+   实际单一读取，并覆盖从汇合点到原出口的完整有序事件。边复制仍按原
+   调度执行，前置选择保留各自归属。
+   [独立区间校验](../../../src/source/selection_arm_coverage.cc) ·
+   [真实记录对照](../../../artifacts/decompile/main-d16-taro-copy-suffix-final/verification.json)
+4. **是否统一。** 直接臂和带嵌套前缀的臂共用线性区间核验及现有并行复制
+   调度。嵌套前缀沿用控制树的原归属，求值和源码流复验仍消费原操作与边。
+   [定向检查](../../../artifacts/decompile/main-d16-copy-suffix-tests-final/status.json)
+
 ## 子对象构造的独立复验（2026-12-06）
 
 1. **是否共因。** `3836644` 先将子对象分配到外层字段的 RHS；复验从

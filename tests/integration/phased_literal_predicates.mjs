@@ -419,6 +419,78 @@ async function checkChildConstruction() {
   console.log(`Child construction intervals: ${comparisons} behavioral comparisons`);
 }
 
+function observeCopySuffix(run, scenario, fault, replace) {
+  const events = [];
+  const token = {};
+  const event = (name, value) => {
+    events.push(name);
+    if (name === fault) throw token;
+    return value;
+  };
+  const owner = {get member() {
+    return event('member getter', function(...args) {
+      assert.equal(this, owner);
+      return event('original member', args);
+    });
+  }};
+  const actual = scenario === 'no property' ? null : {get value() {
+    return event('suffix value', scenario === 'zero' ? 0 : 7);
+  }};
+  const data = scenario === 'no data' ? null : new Proxy({}, {
+    get(target, key) { return event(`lookup ${String(key)}`, actual); },
+  });
+  const inner = scenario === 'no key base' ? undefined : {get child() {
+    if (replace) Object.defineProperty(owner, 'member', {value() { return event('replacement member'); }});
+    return event('key child', scenario === 'no key child' ? null : {
+      get key() {
+        return event('computed key', {[Symbol.toPrimitive]() { return event('convert key', 'x'); }});
+      },
+    });
+  }};
+  const wrap = (...args) => event('wrapper', args);
+  try { return {events, result: run(owner, wrap, data, inner, 19)}; }
+  catch (error) { assert.equal(error, token); return {events, result: 'threw'}; }
+}
+
+async function checkParallelCopySuffix() {
+  const checked = '((inner !== null && inner !== void 0) && ((saved = inner.child) !== null) && saved !== void 0 ? saved.key : void 0)';
+  const computed = key => `((data !== null && data !== void 0) && ((got = data[${key}]) !== null) && got !== void 0 ? got.value : void 0)`;
+  const variants = [
+    ['checked-key', computed(checked)],
+    ['wrapped-key', `wrap(${computed('inner?.child?.key')}, 11)`],
+    ['optional-key', 'wrap(data?.[inner?.child?.key]?.value, 11)'],
+  ];
+  let comparisons = 0;
+  for (const [name, value] of variants) {
+    const source = `export function run(owner, wrap, data, inner, no) {
+      let saved, got;
+      return owner.member(${value}, 13);
+    }`;
+    const input = join(work, name + '.js');
+    writeFileSync(input, source);
+    const original = await load(source);
+    for (const level of [0, 2]) {
+      const recovered = await recoverSavedPredicate(input, name, level);
+      for (const scenario of ['no data', 'no key base', 'no key child', 'no property', 'zero', 'present']) {
+        for (const replace of [false, true]) {
+          const {events} = observeCopySuffix(original, scenario, undefined, replace);
+          assert.equal(events[0], 'member getter');
+          assert.equal(events.at(-1), 'original member');
+          assert.equal(events.filter(e => e.startsWith('lookup ')).length, Number(scenario !== 'no data'));
+          if (scenario === 'no data') assert.ok(!events.includes('key child'));
+          if (events.includes('convert key')) assert.ok(events.indexOf('convert key') < events.indexOf('lookup x'));
+          for (const fault of [undefined, ...events]) {
+            assert.deepEqual(observeCopySuffix(recovered, scenario, fault, replace),
+              observeCopySuffix(original, scenario, fault, replace), `${name}/O${level}/${scenario}/${fault}`);
+            ++comparisons;
+          }
+        }
+      }
+    }
+  }
+  console.log(`Parallel copies after nested selections: ${comparisons} behavioral comparisons`);
+}
+
 async function checkSavedPredicates() {
   // In these predicates one incoming edge carries both the test value and
   // the saved property. Skipping that edge must skip the getter as well.
@@ -508,6 +580,7 @@ try {
   else if (mode === 'construction-arm-copies') await checkConstructionArmCopies();
   else if (mode === 'retained-objects') await checkRetainedObjects();
   else if (mode === 'child-construction') await checkChildConstruction();
+  else if (mode === 'parallel-copy-suffix') await checkParallelCopySuffix();
   else await checkLiteralPredicates();
 } finally {
   rmSync(work, {recursive: true, force: true});
