@@ -945,7 +945,16 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
       if (!use || !later_use) continue;
       const auto owner = std::get<OpId>(graph.uses[use->value].owner);
       const auto later_owner = std::get<OpId>(graph.uses[later_use->value].owner);
-      if (detached && corridors.Follows(region.join, graph.ops[owner.value].block)) continue;
+      if (detached && corridors.Follows(region.join, graph.ops[owner.value].block)) {
+        // The enclosing selection can remain a statement while its published
+        // literal still owns both operands. Recover that field boundary from
+        // the plan before checking the same eager ancestry and interval.
+        const auto field = index.expressions[later_owner.value];
+        const auto allocation = field ? index.fields[field->value] : std::nullopt;
+        if (!allocation || plan.logical_objects.empty() || !plan.logical_objects[allocation->value] ||
+            RetainedLiteralAllocation(plan, *allocation) ||
+            plan.operations[field->value].kind != EvaluationKind::kInitializer) continue;
+      }
       // A proved predicate continuation can also belong to the same enclosing
       // arm. Keep that scope so a tested-and-kept value and its next selection
       // can seal together. Independent siblings instead need a common eager
