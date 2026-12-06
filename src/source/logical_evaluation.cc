@@ -547,10 +547,11 @@ void IndexObjectGroups(const ValueProgram& graph, const EvaluationPlan& plan,
       const auto& occurrence = graph.uses[use->value]; const auto* owner = std::get_if<OpId>(&occurrence.owner);
       const auto parent = owner ? index.fields[owner->value] : std::nullopt;
       // Publishing a selection can connect two previously separate
-      // corridors. A sealed child still ends at the parent's stored RHS
-      // unless the parent also owns native construction syntax.
+      // corridors. Replay a sealed child inside the parent only when the
+      // published child actually belongs to that native operand.
       if (parent && parent->value < i && occurrence.role == OperandRole::kStoredValue &&
-          (!published_construction(object.allocation) || published_construction(*parent)) &&
+          (!published_construction(object.allocation) ||
+           (published_construction(*parent) && plan.operations[i].consumer == use)) &&
           (index.object_consumers[parent->value] ||
            plan.literals->objects[*index.objects[parent->value]].indexed_first) &&
           domains[graph.ops[parent->value].block.value] == domains[graph.ops[i].block.value])
@@ -1028,8 +1029,10 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
     }
     const auto field = index.selection_fields[i];
     if (!field) continue;
-    auto& first = index.first_selections[index.object_roots[index.fields[field->value]->value]->value];
-    first = OpId{static_cast<std::uint32_t>(i)};
+    const auto allocation = *index.fields[field->value];
+    const OpId branch{static_cast<std::uint32_t>(i)};
+    index.first_selections[allocation.value] = branch;
+    index.first_selections[index.object_roots[allocation.value]->value] = branch;
   }
   budget.Release(candidate_roots.capacity() * sizeof(std::optional<OpId>));
   return index;
@@ -1221,22 +1224,37 @@ std::optional<SelectedObject> OwnDefinitionRoute(const ValueProgram& graph, cons
   object.exit = object.definitions.back();
   return object;
 }
+enum class ObjectRouteExtent : std::uint8_t { kGroup, kIndependentChild };
 std::optional<SelectedObject> ObjectRoute(const ValueProgram& graph, const EvaluationPlan& plan,
     std::span<const SelectionRegion> regions, const SelectionIndex& index,
-    const std::vector<SelectionBlock>& used, std::vector<const SelectionRegion*>& route, TreeCheckBudget& budget, const DomainIndex& domain_index) {
+    const std::vector<SelectionBlock>& used, std::vector<const SelectionRegion*>& route,
+    TreeCheckBudget& budget, const DomainIndex& domain_index,
+    ObjectRouteExtent extent = ObjectRouteExtent::kGroup) {
   const auto first_use = index.consumers[route.front()->branch.value].InlineUse();
   if (!first_use || !plan.literals) return {};
   if (!index.selection_fields[route.front()->branch.value]) return {};
   const auto first = *index.selection_fields[route.front()->branch.value];
   if (!index.fields[first.value]) return {};
-  const auto allocation = *index.object_roots[index.fields[first.value]->value];
+  const auto owner = *index.fields[first.value];
+  const auto root = *index.object_roots[owner.value];
+  const auto& literal = plan.literals->objects[*index.objects[owner.value]];
+  const bool independent = extent == ObjectRouteExtent::kIndependentChild;
+  // A speculative group can cross a control or effect boundary that the
+  // child alone does not cross. Try the child's original definitions only
+  // at its entry, and let Domain prove that smaller construction as usual.
+  if (independent && (root == owner || !literal.requires_native ||
+      index.first_selections[owner.value] != route.front()->branch)) return {};
+  const auto allocation = independent ? owner : root;
   // The retained array owns only its indexed definitions at the final
   // commit. Its element expressions keep their independently proved
   // selections. A later retained commit cannot publish an object route.
   if (RetainedLiteralAllocation(plan, allocation)) return {};
   const auto& group = index.groups[allocation.value];
-  const auto definitions = std::span(index.group_fields).subspan(group.first_field, group.field_count);
-  const auto allocations = std::span(index.group_objects).subspan(group.first_object, group.object_count);
+  const auto definitions = independent
+      ? std::span(plan.literals->definitions).subspan(literal.first, literal.count)
+      : std::span(index.group_fields).subspan(group.first_field, group.field_count);
+  const auto allocations = independent ? std::span{&literal.allocation, 1}
+      : std::span(index.group_objects).subspan(group.first_object, group.object_count);
   // Domain owns availability, execution count and effect order, including the
   // common linear prefix. Allocation/header block identity proves none of them.
   if (definitions.empty()) return {};
@@ -1306,7 +1324,7 @@ std::optional<SelectedObject> ObjectRoute(const ValueProgram& graph, const Evalu
       ? std::nullopt : index.object_consumers[allocation.value];
   // Own construction can end at its last definition. Later observations
   // need no common consumer when the original allocation stays a root.
-  if (native_only) {
+  if (native_only || independent) {
     if (BeforeLogicalFusion(graph, plan, allocation.value).kind != EvaluationKind::kRoot) return {};
     return SelectedObject{allocation, allocations, definitions, {}, definitions.back()};
   }
@@ -3714,13 +3732,16 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
       if (SelectedArrayInput(plan, *index.consumers[region.branch.value].InlineUse())) continue;
       route.assign(1, &region);
     }
-    auto object = array ? std::nullopt : ObjectRoute(graph, plan, regions, index, used, route, budget, domain_index);
-    // ObjectRoute may extend the initial selection through later fields.
-    // Every construction arm in that expanded domain needs its own native
-    // dependency proof before any of the route can be published.
-    if (object && !std::all_of(route.begin(), route.end(),
-            [&](const auto* candidate) { return construction_ready(*candidate); })) object.reset();
-    if (object && !Domain(graph, plan, index, route, intervals, domain_index, used, budget, object).Build(selected)) {
+    const auto prove_object = [&](ObjectRouteExtent extent) -> std::optional<SelectedObject> {
+      route.resize(1);
+      selected.clear();
+      auto object = ObjectRoute(graph, plan, regions, index, used, route, budget, domain_index, extent);
+      // The route may extend through later fields. Each construction arm
+      // needs its own native dependency proof before publication.
+      if (!object || !std::all_of(route.begin(), route.end(),
+              [&](const auto* candidate) { return construction_ready(*candidate); })) return {};
+      if (Domain(graph, plan, index, route, intervals, domain_index, used, budget, object).Build(selected))
+        return object;
       // A sole consumer may still execute its own effects between the last
       // definition and the actual observation. Replay the same assembly
       // interval at its private boundary without moving it into that use.
@@ -3728,6 +3749,13 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
       selected.clear();
       if (object && !Domain(graph, plan, index, route, intervals, domain_index, used, budget, object).Build(selected))
         object.reset();
+      return object;
+    };
+    std::optional<SelectedObject> object;
+    if (!array) {
+      object = prove_object(ObjectRouteExtent::kGroup);
+      if (!object && index.selection_fields[region.branch.value])
+        object = prove_object(ObjectRouteExtent::kIndependentChild);
     }
     if (!object && !array) {
       // A construction-only use has no independent selection interval.

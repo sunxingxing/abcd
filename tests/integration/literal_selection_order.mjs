@@ -13,6 +13,29 @@ const fixtures = {
     match: state.filter ? {...state.element, key: state.element?.suffix} : null, end: state.element?.end};`,
   doubleTruth: `return {yes: !!state.element?.yes ? true : false, ${fields}, end: state.element?.end};`,
 };
+const childFixtures = {
+  saved: 'tail: [(saved = left.flag ? state.yes() : state.no()), saved, () => saved]',
+  iterable: 'tail: [state.first(), ...(left.flag ? state.yes() : state.no()), state.end()]',
+  property: 'tail: [(state.first(), state.key = left.flag ? state.yes() : state.no()), state.key]',
+};
+
+function childSource(tail) {
+  return `export function run(state, left, right, other) {
+    return () => {
+      let saved;
+      const emit = state.emit;
+      return emit("view", {
+        style: state.style(state.token()),
+        kind: "child",
+        name: state.label(state.token()),
+        payload: {...left, count: left?.count || 0, title: right?.title || "", end: other?.end || ""},
+        id: left?.id,
+        click: () => state.activate(right),
+        ${tail}
+      }, state.order);
+    };
+  }`;
+}
 
 function observe(run, available, chooseLeft, filter, fault) {
   const events = [];
@@ -48,9 +71,63 @@ function observe(run, available, chooseLeft, filter, fault) {
 
 const load = async text => (await import(`data:text/javascript,${encodeURIComponent(text)}`)).run;
 
+function observeChild(run, available, chooseLeft, flag, fault) {
+  const events = [];
+  const failure = {};
+  const event = (name, result) => {
+    events.push(name);
+    if (name === fault) throw failure;
+    return result;
+  };
+  const left = {get ['__proto__']() { return event('copy', 13); }};
+  for (const [name, value] of [['count', chooseLeft ? 7 : 0], ['flag', flag], ['id', 19]]) {
+    Object.defineProperty(left, name, {get: () => event(name, value)});
+  }
+  const right = available === 'absent' ? null : {get title() {
+    return event('title', available === 'truthy' ? 'caption' : '');
+  }};
+  const other = {get end() { return event('detail', 'end'); }};
+  let saved;
+  const state = {
+    get emit() { return event('emit', function (tag, value, order) {
+      assert.equal(this, undefined);
+      event('call');
+      return {tag, value, order};
+    }); },
+    get order() { return event('order', 11); },
+    token() { return event('token', 5); },
+    style(token) { return event('style', token + 1); },
+    label(token) { return event('label', token + 2); },
+    first() { return event('first', 23); },
+    yes() { return event('yes', [29]); },
+    no() { return event('no', [31]); },
+    end() { return event('end', 37); },
+    activate(value) { assert.equal(this, state); return event('activate', value === right); },
+    get key() { return event('get', saved); },
+    set key(value) { saved = event('set', value); },
+  };
+  try {
+    const {tag, value, order} = run(state, left, right, other)();
+    const {payload, click, tail, ...fields} = value;
+    assert.equal(Object.getPrototypeOf(payload), Object.prototype);
+    return {events, tag, order, fields, payload: Object.getOwnPropertyDescriptors(payload),
+      keys: Object.keys(payload), click: click(), tail: tail.map(item => typeof item === 'function' ? item() : item)};
+  } catch (error) {
+    assert.equal(error, failure);
+    return {events, thrown: true};
+  }
+}
+
 try {
-  for (const [name, body] of Object.entries(fixtures)) {
-    const text = `export function run(state) { ${body} }`;
+  const ordinaryFaults = ['', 'yes', 'count', 'choose', 'left', 'right', 'suffix', 'end'];
+  const childFaults = ['', 'emit', 'style', 'copy', 'count', 'title', 'detail', 'flag',
+    'yes', 'no', 'set', 'end', 'order'];
+  const cases = [
+    ...Object.entries(fixtures).map(([name, body]) =>
+      [name, `export function run(state) { ${body} }`, observe, ordinaryFaults]),
+    ...Object.entries(childFixtures).map(([name, tail]) => [name, childSource(tail), observeChild, childFaults]),
+  ];
+  for (const [name, text, trace, faults] of cases) {
     const before = await load(text);
     const input = join(directory, `${name}.mjs`);
     writeFileSync(input, text);
@@ -67,9 +144,9 @@ try {
       const after = await load(readFileSync(join(output, record.source), 'utf8'));
       for (const available of ['absent', 'falsy', 'truthy']) {
         for (const chooseLeft of [false, true]) for (const filter of [false, true]) {
-          for (const fault of ['', 'yes', 'count', 'choose', 'left', 'right', 'suffix', 'end']) {
-            assert.deepEqual(observe(after, available, chooseLeft, filter, fault),
-              observe(before, available, chooseLeft, filter, fault), `${label}/${available}/${chooseLeft}/${filter}/${fault}`);
+          for (const fault of faults) {
+            assert.deepEqual(trace(after, available, chooseLeft, filter, fault),
+              trace(before, available, chooseLeft, filter, fault), `${label}/${available}/${chooseLeft}/${filter}/${fault}`);
           }
         }
       }
