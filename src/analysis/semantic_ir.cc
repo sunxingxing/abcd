@@ -723,11 +723,12 @@ InstructionLift detail::SemanticLifter::Lift(const abc::BodyInstruction& site) {
     const auto opcode = site.decoded.opcode;
     const bool acquire = pattern.action == PatternAction::kAcquire;
     if (pattern.record.value >= frame_size_ || pattern.anchor != opcode ||
+        (pattern.fallback && pattern.action != PatternAction::kStep) ||
         site.branch_target || abc::GetControlTransfer(opcode) != ControlTransfer::kFallthrough ||
         (acquire && opcode != Opcode::kGETITERATOR_IMM8 && opcode != Opcode::kGETITERATOR_IMM16))
       return Fail(SemanticError::kMalformedInstruction, site.offset);
     SemanticOperation operation = ArrayPatternOperation{pattern.action,
-        acquire ? ScalarSlot{Accumulator{}} : ScalarSlot{pattern.record}};
+        acquire ? ScalarSlot{Accumulator{}} : ScalarSlot{pattern.record}, pattern.fallback};
     RegisterEffect registers;
     if (acquire) registers.reads[registers.read_count++] = Accumulator{};
     else registers.reads[registers.read_count++] = pattern.record;

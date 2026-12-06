@@ -11,6 +11,7 @@ const fixtures = {
   elision: ['const [first, , third, ...rest] = values; return [first, third, rest];', 3, [0, 2]],
   caught: ['try { const [first, ...rest] = values; return [first, rest]; } catch (error) { return error; }', 1, [0]],
   defaulted: ['const [first, second = void 0, third = void 0, ...rest] = values; return [first, second, third, rest];', 3, [0, 1, 2]],
+  replacement: ['const [first, second = 44, third, ...rest] = values; return [first, second, third, rest];', 3, [0, 1, 2]],
   caughtDefault: ['try { const [first, second = void 0, third = void 0, ...rest] = values; return [first, second, third, rest]; } catch (error) { return error; }', 3, [0, 1, 2]],
   fixedDefault: ['const [first, second = void 0, third] = values; return [first, second, third];', 3, [0, 1, 2]],
   discarded: ['const [...rest] = values; return input[0];', 0, []],
@@ -25,7 +26,6 @@ const captured = `
 `;
 const unsupported = {
   captured,
-  replacement: 'const [first, second = 44, third, ...rest] = values; return [first, second, third, rest];',
   effectful: 'const [first, second = capture(), third, ...rest] = values; return [first, second, third, rest];',
 };
 
@@ -33,7 +33,7 @@ const failures = Object.fromEntries(['next', 'done', 'value', 'set', 'lookup', '
   site => [site, new Error(site)]
 ));
 
-function expected(values, prefix, selected) {
+function expected(values, prefix, selected, replacement) {
   const fixed = Object.create(null);
   const rest = [];
   let seen = 0;
@@ -42,6 +42,7 @@ function expected(values, prefix, selected) {
     if (seen < prefix) fixed[seen++] = value;
     else rest[index++] = value;
   }
+  if (replacement !== undefined && fixed[1] === undefined) fixed[1] = replacement;
   return prefix ? [...selected.map(k => fixed[k]), rest] : rest;
 }
 
@@ -132,8 +133,16 @@ function recordAt(out) {
   return record;
 }
 
-function assertProtocolRefusal(record, label, reason) {
+function assertProtocolRefusal(record, label, reason, capturedTarget = false) {
   assert.equal(record.source_status, 3, label);
+  // This captured binding can reach the printer on optimized inputs. It
+  // must still refuse publication rather than initialize the cell early.
+  if (capturedTarget && record.source_failure_domain === 'record_program') {
+    assert.deepEqual(record.source_causes.at(-1),
+      {domain: 'abcd::source::TreePrintError', value: 0}, label);
+    return;
+  }
+  assert.ok(record.source_failure, `${label}: ${JSON.stringify(record)}`);
   assert.deepEqual(record.source_failure.causes.at(-1),
     {domain: 'abcd::source::CloseEntryError', value: reason}, label);
 }
@@ -183,7 +192,7 @@ try {
       execFileSync(engine, [`${out}.abc`, out, '--debug-artifacts', '--workers', '8']);
       const record = recordAt(out);
       if (Object.hasOwn(unsupported, name)) {
-        assertProtocolRefusal(record, label, 2);
+        assertProtocolRefusal(record, label, 2, name === 'captured');
         continue;
       }
       assert.equal(record.source_complete, true, `${label}: ${JSON.stringify(record.source_failure ?? record.print_failure)}`);
@@ -212,7 +221,7 @@ try {
           const [first, rest] = expected(values, prefix, selected);
           return discarded ? [first, input[0], input[1]] : [first, input[0], input[1], rest];
         }
-        if (name !== 'caught' && name !== 'caughtDefault') return expected(values, prefix, selected);
+        if (name !== 'caught' && name !== 'caughtDefault') return expected(values, prefix, selected, name === 'replacement' ? 44 : undefined);
         try { return expected(values, prefix, selected); } catch (error) { return error; }
       };
       for (const length of [0, 1, 3, 6])
@@ -220,7 +229,7 @@ try {
           for (const index of [0, prefix, prefix + 1])
             for (const close of ['absent', 'null', 'noncallable', 'lookup', 'call', 'primitive', 'normal'])
               for (const access of ['ordinary', 'ignore', 'readonly', 'throw'])
-                for (const undefinedAt of name === 'defaulted' || name === 'caughtDefault' ? [undefined, 1] : [undefined]) {
+                for (const undefinedAt of name === 'defaulted' || name === 'caughtDefault' || name === 'replacement' ? [undefined, 1] : [undefined]) {
                   const options = {length, failure, index, close, access, undefinedAt, discarded};
                   assert.deepEqual(observe(recovered.run, !!prefix, options), observe(baseline, !!prefix, options),
                     `${label}: ${JSON.stringify(options)}`);

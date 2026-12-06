@@ -1988,7 +1988,15 @@ class ForestBuilder {
         return Add(HostIteratorExpr{IteratorHostOperation::kAcquire, operands[0]}, origin);
       }
       else if constexpr (std::is_same_v<T, analysis::ValueObjectCheck>) return Add(HostIteratorExpr{IteratorHostOperation::kCheckObject, operands[0]}, origin);
-      else if constexpr (std::is_same_v<T, analysis::ValueArrayPattern>) return Add(ArrayPatternExpr{operation.action, operands[0]}, origin);
+      else if constexpr (std::is_same_v<T, analysis::ValueArrayPattern>) {
+        std::optional<TreeLiteral> fallback;
+        if (operation.fallback) {
+          const auto* text = std::get_if<TextId>(&constant);
+          fallback = PatternDefaultLiteral(*operation.fallback, text ? std::optional{*text} : std::nullopt);
+          Require(fallback && (!text || text->value < constants_.text_count), Error::kConstant);
+        }
+        return Add(ArrayPatternExpr{operation.action, operands[0], fallback}, origin);
+      }
       else if constexpr (std::is_same_v<T, analysis::ValueNewTarget>) return Add(NewTargetExpr{owner_, NewTargetForm::kInstruction}, origin);
       else if constexpr (std::is_same_v<T, analysis::ValueFrameThis>)
         return Add(ThisExpr{owner_}, origin);

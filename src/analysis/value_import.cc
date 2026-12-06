@@ -75,7 +75,7 @@ ValueOperation Operation(const SemanticOperation& operation, std::optional<abc::
     } else if constexpr (std::is_same_v<T, AcquireIterator>) {
       return ValueIteratorAcquire{op.mode};
     } else if constexpr (std::is_same_v<T, ArrayPatternOperation>) {
-      return ValueArrayPattern{op.action};
+      return ValueArrayPattern{op.action, op.fallback};
     } else if constexpr (std::is_same_v<T, ObjectCheck>) {
       return ValueObjectCheck{};
     } else if constexpr (std::is_same_v<T, PropertyIterator>) {

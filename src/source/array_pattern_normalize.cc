@@ -32,7 +32,10 @@ constexpr auto kLiveWordBits = std::numeric_limits<LiveWord>::digits;
 constexpr LiveWord LiveBit(std::size_t slot) { return LiveWord{1} << (slot % kLiveWordBits); }
 
 struct Region { std::size_t index; abc::CodeOffset begin, end, handler; };
-struct StepMatch { std::size_t first; };
+struct StepMatch {
+  std::size_t first;
+  std::optional<analysis::PatternDefault> fallback = {};
+};
 
 std::size_t MemberWriteInputs(const analysis::SemanticOperation& operation,
     std::array<abc::RegisterId, 2>& inputs) {
@@ -1100,6 +1103,7 @@ class PatternParser {
     if (!proof) proof = replay(end, next_step);
     if (!proof && extension && !extension->branched && extension->index != end) proof = replay_extension();
     Require(proof.has_value());
+    match.steps.back().fallback = proof->fallback;
     while (match.scalar_seeds.size() > first_seed && match.scalar_seeds.back().store >= end)
       match.scalar_seeds.pop_back();
     if (reload && proof->accumulator_value && reload->first < end && proof->binding &&
@@ -1585,13 +1589,14 @@ std::variant<NoArrayPatternFold, ArrayPatternBody, abc::MetadataError> Normalize
       for (std::size_t k = match.begin; k < match.end; ++k) drop[k] = true;
       for (const auto k : match.kept) drop[k] = false;
       for (const auto r : match.regions) consumed[r] = true;
-      const auto add_site = [&](std::size_t index, analysis::PatternAction action) {
+      const auto add_site = [&](std::size_t index, analysis::PatternAction action,
+                                std::optional<analysis::PatternDefault> fallback = {}) {
         const auto& anchor = body.instructions[index];
-        result.sites.push_back({anchor.offset, action, match.iterator, anchor.decoded.opcode});
+        result.sites.push_back({anchor.offset, action, match.iterator, anchor.decoded.opcode, fallback});
       };
       add_site(match.begin, analysis::PatternAction::kAcquire);
       for (const auto& step : match.steps)
-        add_site(step.first, analysis::PatternAction::kStep);
+        add_site(step.first, analysis::PatternAction::kStep, step.fallback);
       if (match.rest) add_site(*match.rest, analysis::PatternAction::kCollectRest);
       else add_site(match.close, analysis::PatternAction::kClose);
     }

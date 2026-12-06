@@ -319,7 +319,7 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
             member_targets = assigned = true;
           } else if (!rest) ++discard_count;
           out.targets.push_back({member, current->target, current->declaration,
-              current->member_assignment, member_step, base, key});
+              current->member_assignment, member_step, base, key, step->fallback});
           if (rest) {
             close = member;
             strict_rest = true;

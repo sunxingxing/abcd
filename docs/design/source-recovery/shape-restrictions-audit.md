@@ -1,5 +1,35 @@
 # 按用户要求进行的恢复条件审计
 
+## 数组解构的常量默认值（2026-12-06）
+
+1. **是否共因。** `3883000` 两个数组解构的第二步在检查 undefined 后
+   装入字符串。旧版在 Step 回放读到该常量时停止，后续通用关闭证明把
+   第二次推进拒绝为 `kLoop`。SDK O0/O2 的固定长度字符串默认值
+   同样在旧版被拒，去掉默认值的夹具原本就能完整发布。
+   [实际失败](../../../artifacts/decompile/main-d16-cate-3883000-step-trace/trace.log) ·
+   [编译夹具基线](../../../artifacts/decompile/main-array-default-baseline)
+2. **还会在哪里发生。** 该证明不依赖目标名称、默认值所在位置或指令
+   布局。已覆盖字符串、整数、布尔值、有无 rest、绑定和不同程度的耗尽，
+   并对照了异常和关闭顺序。两个默认元素的 O2 变体仍有一项独立缺口。
+   首项结果只经寄存器间复制写入最终绑定，现有结果保留机制需要一个能
+   接收合成 Step 值的保留定义，该变体仍被拒绝。
+   [行为验证](../../../artifacts/decompile/main-d16-array-default-final/fixture.log) ·
+   [寄存器复制变体](../../../artifacts/decompile/main-array-default-equivalents/double2.log)
+3. **什么可以复用。** 可观察的 Step 事件和异常离开已按旧证明核对。
+   合成 Step 发布一个值，正常的非 undefined 路径保留元素，所有 undefined
+   路径交付相同的纯常量，原始未保留的写仍须通过退出活跃性检查。
+   默认值调用会执行用户代码，反例仍拒绝。带 rest 的打印保留原有索引
+   setter 行为，在已取得的元素上判断 undefined，耗尽时则直接使用默认值。
+   [证明边界](array-patterns.md#optimized-iteratorstep-and-iteratorclose) ·
+   [反例与行为夹具](../../../tests/integration/array_pattern_default.mjs)
+4. **是否统一。** `StepReplay` 持有默认值的证明，经已有 `PatternSite`
+   传到语义和源码投影。解析字符串沿用常量表，树校验复核值与对应的 Step。
+   默认值由所属的解构步骤承载源码位置。拓扑、异常分派、关闭回放和
+   退出活跃性均沿用原分析。没有新增图或求解入口。
+   [Step 回放](../../../src/source/array_pattern_step.cc) ·
+   [树的独立校验](../../../src/source/tree_operands.cc) ·
+   [已发布制品对照](../../../artifacts/decompile/main-d16-array-default-final/verification.json)
+
 ## 购物车记录的快照与循环初始化式（2026-12-06）
 
 1. **是否共因。** 实参恢复的第一处失败是普通快照的消费者从原比较变为

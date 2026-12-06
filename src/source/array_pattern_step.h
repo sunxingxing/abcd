@@ -2,10 +2,12 @@
 #define ABCD_SOURCE_ARRAY_PATTERN_STEP_H_
 
 #include <functional>
+#include <optional>
 #include <span>
 #include <vector>
 
 #include "abcd/analysis/exception_dispatch.h"
+#include "abcd/analysis/semantic_ir.h"
 #include "array_pattern_replay.h"
 #include "generator_delegate.h"
 
@@ -37,6 +39,7 @@ struct ArrayStepProof {
   // One existing StoreAccumulator site, when the step itself binds the value.
   std::optional<std::size_t> binding;
   bool accumulator_value = false;
+  std::optional<analysis::PatternDefault> fallback;
   // Each retained transport receives the exact step value from the accumulator,
   // the direct binding or an earlier transport in physical instruction order.
   std::vector<ArrayStepResultCopy> result_copies;

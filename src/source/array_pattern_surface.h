@@ -16,6 +16,7 @@ struct ArrayPatternTarget {
   std::optional<ExprId> member_assignment;
   std::optional<StmtId> member_step;
   std::optional<ArrayTargetPreparation> base, key;
+  std::optional<TreeLiteral> fallback;
 };
 // One certified contiguous run `r = Acquire(e); [t_k =] Step(r)...; Close(r)`
 // of acquisition, target preparations, bindings and close in one block

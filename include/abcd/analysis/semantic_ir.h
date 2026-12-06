@@ -186,9 +186,13 @@ struct AwaitValue {
 // element (value or undefined) in acc, an abrupt step marking done; kClose =
 // IteratorClose(normal) unless done. The record is internal, never a JS value.
 enum class PatternAction : std::uint8_t { kAcquire, kStep, kClose, kCollectRest };
+// A primitive obtained only when the step produces undefined. Pool indices
+// name strings in this method's region, as for a normal StringLoad.
+using PatternDefault = std::variant<SpecialValue, IntegerLiteral, Float64Bits, abc::PoolIndex>;
 struct ArrayPatternOperation {
   PatternAction action;
   ScalarSlot record;
+  std::optional<PatternDefault> fallback = {};
 };
 // Lifter certificate: at this normalized PC, emit the action on this record.
 struct PatternSite {
@@ -196,6 +200,7 @@ struct PatternSite {
   PatternAction action;
   abc::RegisterId record;
   abc::Opcode anchor;
+  std::optional<PatternDefault> fallback = {};
 };
 struct YieldValue {
   ScalarValue input;
