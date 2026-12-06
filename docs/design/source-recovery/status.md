@@ -17,6 +17,25 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · `Umid` 的守卫后槽值（2026-12-07）
+
+- `9187872/Umid.ets` 已在普通 CLI 完整导出，正式模式只写 7,197 字节的
+  源码。方法 `9188620` 的读取由模块槽身份、原始 SSA 能确认的命名守卫和
+  调用者异常出口共同证明。分相求值器收到成功路径上的语言值，发布前继续按
+  工作图独立复核读取、守卫及异常去向。两次原有槽点扫描合入共用守卫分析，
+  没有新增图或求解。源码位置保留 PC 204 的绑定读取和 PC 210 的
+  `TokenType.LOCAL`，PC 214 的纯搬运保持零宽度。
+  [实样导出和位置](../../../artifacts/decompile/main-d16-umid-guarded-slot-verified/report.json) ·
+  [通用性审计](shape-restrictions-audit.md#guarded-sendable-slot-value-propagation)
+- 实样正式源码经 SDK O0/O2 原样回编，三个 Sendable 类的字段掩码和成员
+  一致。两份 SDK 夹具在 O0/O2 下通过同版本 Ark 预览器比较，读取结果均为
+  `[17, 23, 17, 23]`。直接守卫、寄存器搬运、守卫旁路、局部 catch 和未知槽
+  都有单测。七项定向 CTest 通过，两条相邻实样的 11 份制品逐字节一致。
+  局部 catch 仍沿用原槽域，缺少模块槽前提的跨类静态初始化器仍待完善。
+  整应用设备执行尚未验证。
+  [定向 CTest](../../../artifacts/decompile/main-d16-umid-guarded-slot-ctest/ctest.log) ·
+  [Ark 夹具对照](../../../artifacts/decompile/main-d16-umid-guarded-slot-ark/report.json)
+
 ## 仓内动态 ABC `d16ea822` · `Umid` 的 Sendable 类槽写入（2026-12-07）
 
 - `9187872/Umid.mjs` 的模块入口 `9188098` 在 PC 0 分配三个 Sendable
@@ -33,11 +52,10 @@
   逐字节一致。
   [定向验证](../../../artifacts/decompile/main-d16-umid-late-store-verification/report.json) ·
   [SDK 测试](../../../tests/integration/sendable_modules.mjs)
-- `Umid` 整条记录仍未输出。Sendable 成员拒绝现在保留原始失败证据。
-  方法 `9188620` 在 PC 199 读取第 2 槽，PC 204 的命名 TDZ 守卫正常
-  完成后，PC 210 使用接收者读取属性。求值仍把这个接收者判为
-  Language 或 Hole，属性结果在 PC 214 被拒绝。待让成功守卫的值域事实
-  进入属性结果的求值，同时保留原 TDZ 和异常边。
+- 槽写入修复后的首个拒绝位于方法 `9188620`。PC 199 读取第 2 槽，
+  PC 204 的命名 TDZ 守卫正常完成后，PC 210 用该接收者读取属性。
+  当时分相求值仍把接收者判为 Language 或 Hole，属性结果在 PC 214 被拒绝。
+  上一节记录守卫成功值域进入求值后的完整导出。
   [属性值域跟踪](../../../artifacts/decompile/main-d16-umid-slot-value-witness/trace.log)
 
 ## 仓内动态 ABC `d16ea822` · `EvaConsts` 静态字段操作数（2026-12-07）

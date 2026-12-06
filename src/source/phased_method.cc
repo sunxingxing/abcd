@@ -107,6 +107,7 @@ struct PhasedBody::Storage {
   analysis::ExceptionValueFlow values;
   analysis::ExceptionInputProof proof;
   std::vector<analysis::LanguageLoadFact> initialized_modules;
+  std::vector<analysis::GuardedSendableSlot> guarded_sendable_slots;
   analysis::ValueProgram graph;
   PhasedClassSites classes;
   std::optional<analysis::ValueEnvironments> cell_environments;
@@ -689,6 +690,9 @@ const analysis::ValueEnvironments* PhasedBody::CellEnvironments() const {
 }
 const std::shared_ptr<const analysis::ValueEnvironments>& PhasedBody::SendableEnvironments() const {
   return storage_->sendable_environments;
+}
+std::span<const analysis::GuardedSendableSlot> PhasedBody::GuardedSendableSlots() const {
+  return storage_->guarded_sendable_slots;
 }
 const CellPlan* PhasedBody::Cells() const { return storage_->cells ? &*storage_->cells : nullptr; }
 ExceptionTreeInput PhasedBody::TreeInput(const abc::MethodBody& body) const {
@@ -1277,9 +1281,6 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
     quota.Step(initialized.size());
     const auto module_reads = binding ? binding->record.ExternalReadPolicy(binding->file, binding->record.record())
                                       : ModuleReadPolicy::kExact;
-    auto modules = PhaseResult<ExceptionModules>(ProveExceptionModules(flow, ssa,
-        quota.Remaining(), initialized, module_reads), Error::kValues);
-    quota.Admit(modules.AllocatedBytes()); quota.Step(modules.work_units);
     auto receiver = FrameReceiver::kUnknown;
     switch (context.Callable()) {
       case CallableKind::kFunction:
@@ -1309,6 +1310,11 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
       if ((std::holds_alternative<SuperForward>(instruction.operation) || std::holds_alternative<SuperRange>(instruction.operation) ||
           std::holds_alternative<SuperSpread>(instruction.operation))) receiver = FrameReceiver::kUnknown;
     }
+    const auto receiver_slot = context.InitializerSite() ? context.InitializerSite()->sendable_receiver : std::nullopt;
+    if (receiver_slot && receiver != FrameReceiver::kInitialized) return Error::kValues;
+    auto modules = PhaseResult<ExceptionModules>(ProveExceptionModules(flow, ssa,
+        quota.Remaining(), initialized, module_reads, {sendable_class_slots, receiver_slot}), Error::kValues);
+    quota.Admit(modules.AllocatedBytes()); quota.Step(modules.work_units);
     std::optional<ExceptionLocals> locals;
     if (lexical_reads) {
       locals = PhaseResult<ExceptionLocals>(ProveExceptionLocals(flow, environments,
@@ -1321,37 +1327,18 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
           quota.Remaining()), Error::kValues);
       quota.Admit(captures->AllocatedBytes()); quota.Step(captures->work_units);
     } else if (capture_mode != CapturedValues::kReject) return Error::kValues;
-    std::vector<ExceptionLoadFact> loads;
-    const auto receiver_slot = context.InitializerSite() ? context.InitializerSite()->sendable_receiver : std::nullopt;
-    if (receiver_slot && receiver != FrameReceiver::kInitialized) return Error::kValues;
-    const auto sendable_read = [&](const ExceptionNode& node) -> std::optional<ExceptionLoadProof> {
-      if (node.phase != ExceptionPhase::kCommit) return {};
-      const auto* load = std::get_if<SendableLoad>(&flow.instructions[node.instruction.value].operation);
-      if (!load || load->address.depth.value) return {};
-      if (receiver_slot == load->address.slot) return ExceptionLoadProof::kInitializedSendableReceiver;
-      if (sendable_class_slots && load->address.slot.value < *sendable_class_slots)
-        return ExceptionLoadProof::kSendableClassSlot;
-      return {};
-    };
-    std::size_t slot_loads = 0;
-    if (sendable_class_slots || receiver_slot) for (const auto& node : flow.nodes) {
-      quota.Step(); slot_loads += sendable_read(node).has_value();
+    auto loads = std::move(modules.loads);
+    const auto additional_loads = (locals ? locals->loads.size() : 0) + (captures ? captures->loads.size() : 0);
+    if (additional_loads > loads.capacity() - loads.size()) {
+      const auto old_capacity = loads.capacity();
+      const auto total = loads.size() + additional_loads;
+      quota.Admit(total, sizeof(ExceptionLoadFact)); loads.reserve(total);
+      quota.Admit(loads.capacity() - total, sizeof(ExceptionLoadFact));
+      quota.Release(old_capacity * sizeof(ExceptionLoadFact));
     }
-    const auto load_count = slot_loads + modules.loads.size() + (locals ? locals->loads.size() : 0) +
-        (captures ? captures->loads.size() : 0);
-    quota.Admit(load_count, sizeof(ExceptionLoadFact)); loads.reserve(load_count);
-    quota.Admit(loads.capacity() - load_count, sizeof(ExceptionLoadFact));
-    quota.Step(load_count);
-    loads.insert(loads.end(), modules.loads.begin(), modules.loads.end());
+    quota.Step(additional_loads);
     if (locals) loads.insert(loads.end(), locals->loads.begin(), locals->loads.end());
     if (captures) loads.insert(loads.end(), captures->loads.begin(), captures->loads.end());
-    if (slot_loads) for (std::size_t n = 0; n < flow.nodes.size(); ++n) {
-      quota.Step();
-      const auto proof = sendable_read(flow.nodes[n]);
-      if (proof && environments.Reachable(n))
-        loads.push_back({ExceptionNodeId{static_cast<std::uint32_t>(n)},
-            *proof});
-    }
     std::vector<EntryValueFact> entries;
     quota.Admit(ssa.Values().size(), sizeof(EntryValueFact));
     entries.reserve(ssa.Values().size());
@@ -1645,6 +1632,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                                               std::move(values),
                                               std::move(proof),
                                               std::move(initialized),
+                                              std::move(modules.guarded_sendable_slots),
                                               std::move(imported.graph),
                                               std::move(classes),
                                               std::move(cell_environments),

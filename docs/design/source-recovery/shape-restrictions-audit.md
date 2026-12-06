@@ -12428,7 +12428,43 @@ The SDK fixture checks two complete late stores at O0/O2 and compares
 runtime class identity and values after type erasure. The native fixture
 checks early and late writes in the same environment, an interposed ordered
 event, and borrowed versus fresh projection equality. The next gate in the
-Umid record concerns property value domains after a successful slot guard.
+Umid record concerned property value domains after a successful slot guard.
+
+### Guarded Sendable slot value propagation
+
+The original phased value proof seeded a verified module class slot with
+Language or Hole. Later source guard analysis could prove the named TDZ check,
+but the earlier value solver still gave a property read through that slot an
+unknown result. The shared exception module analysis already pairs raw loads
+with named guards through pure register copies. It now also owns this
+narrowing for verified depth-zero Sendable class slots.
+
+The raw load must complete without throwing. Every step to the guard has a
+single normal entry through the existing pure-copy corridor. The guard tests
+the same SSA value, and failure exits to the caller. A bypass or a local catch
+can expose the unguarded value. Those shapes retain the original slot domain.
+An initializer's independently known receiver still uses its own value fact.
+The source layer matches the raw read and guard to its existing independently
+verified working-graph pair, including dominance and exception disposition.
+The named binding proof still owns source publication.
+
+The common analysis visits the existing sites and borrows its incoming-edge
+and SSA tables. It retains only one pair per narrowed slot read, and the
+value-flow pass receives the original load vector by move. Later validation
+indexes the already sorted working read facts with logarithmic lookup per
+pair. There is no additional topology, copy of the graph, or fixed-point solve.
+The copy corridor is a conservative implementation boundary for caller exits.
+A local catch would require proof at each use or proof that no path observes a
+pre-guard copy. An initializer that lacks the module-slot premise needs a
+separate provenance proof before it can use this one.
+
+The unit test exercises direct and spilled guards, a bypass, a handler reading
+the pre-guard spill, and a missing slot premise. The SDK O0/O2 case uses two
+class slots as property receivers. The Umid property read and its source
+position map close the real route. The earlier class-only receiver fixture
+continues to use the prior path. See
+[recovery status](status.md#仓内动态-abc-d16ea822--umid-的守卫后槽值2026-12-07)
+for the matched artifacts and Ark evidence.
 
 ### Ordered snapshots in field initializers
 
