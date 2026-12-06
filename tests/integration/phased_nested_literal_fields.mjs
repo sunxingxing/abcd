@@ -890,6 +890,89 @@ async function checkRetainedIndexedSelections(directory) {
   return comparisons;
 }
 
+async function checkWrappedRetainedFields(directory) {
+  const left = 'tick({base: 1, id: row?.left() ?? "", nested: {q: options?.before() ?? ""}}, mode)';
+  const right = 'tick({base: 3, value: row?.right() || "", nested: {z: options?.end() || false}}, mode)';
+  const variants = [
+    ['siblingObjects', left, true],
+    ['wrappedSiblings', `tick(tick(${left}, row), extra)`, true],
+    ['withoutHandler', left, false],
+  ];
+  const observe = (setup, present, mode, failure) => {
+    const events = [];
+    const thrown = {};
+    const step = (name, value) => {
+      events.push(name);
+      if (events.length === failure) throw thrown;
+      return value;
+    };
+    const owner = {get send() {
+      return step('callee', function (message) {
+        assert.equal(this, owner);
+        return step('send', message);
+      });
+    }};
+    const row = present ? {
+      left() { assert.equal(this, row); return step('left', null); },
+      right() { assert.equal(this, row); return step('right', 0); },
+    } : null;
+    const options = present ? {
+      before() { assert.equal(this, options); return step('before', mode ? 7 : undefined); },
+      end() { assert.equal(this, options); return step('end', mode); },
+    } : null;
+    const tick = (...args) => {
+      Object.defineProperty(owner, 'send', {value() { assert.fail('callee was looked up twice'); }});
+      return step('tick', args.map(arg => [row, options].includes(arg) ? 'input' : arg));
+    };
+    const fail = error => {
+      assert.equal(error, thrown);
+      events.push('catch');
+      return 'caught';
+    };
+    try {
+      return {events, value: setup(owner, tick, options, fail)(row, mode, 11)};
+    } catch (error) {
+      assert.equal(error, thrown);
+      return {events, value: 'threw'};
+    }
+  };
+  let cases = 0;
+  for (const [name, first, caught] of variants) {
+    const call = `return owner.send({fixed: 27, ready: mode ? true : false,
+      data: tick(${first}, ${right}, options)});`;
+    const source = `export function setup(owner, tick, options, fail) {
+      return function run(row, mode, extra) {
+        ${caught ? `try { ${call} } catch (error) { return fail(error); }` : call}
+      };
+    }`;
+    const input = join(directory, name + '.js');
+    writeFileSync(input, source);
+    const original = (await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'))).setup;
+    for (const level of [0, 2]) {
+      const output = join(directory, name + '-O' + level);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--debug-artifacts', '--workers', '8']);
+      const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = manifest.records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, JSON.stringify({ name, level, failure: record?.source_failure }));
+      const actual = (await import(pathToFileURL(join(output, record.source)))).setup;
+      for (const present of [false, true]) for (const mode of [false, true]) {
+        const expected = observe(original, present, mode, 0);
+        assert.equal(expected.events[0], 'callee');
+        assert.equal(expected.events.at(-1), 'send');
+        for (let failure = 0; failure <= expected.events.length; ++failure) {
+          assert.deepEqual(observe(actual, present, mode, failure), observe(original, present, mode, failure),
+            `${name}/O${level}/${present}/${mode}/${failure}`);
+          ++cases;
+        }
+      }
+    }
+  }
+  return cases;
+}
+
 const directory = mkdtempSync(join(tmpdir(), 'abcd-nested-literal-fields-'));
 try {
   const composedCatchPrefixes = await checkComposedCatchFieldPrefixes(directory);
@@ -925,7 +1008,8 @@ try {
     guardedFieldCases: checkGuardedFieldSelections(directory),
     retainedFields: await checkRetainedLiteralFields(directory),
     nativeFieldReferenceCases: await checkNativeFieldsBeforeReference(directory),
-    retainedIndexedCases: await checkRetainedIndexedSelections(directory) }));
+    retainedIndexedCases: await checkRetainedIndexedSelections(directory),
+    wrappedRetainedFieldCases: await checkWrappedRetainedFields(directory) }));
 } finally {
   rmSync(directory, { recursive: true, force: true });
 }
