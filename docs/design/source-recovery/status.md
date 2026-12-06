@@ -17,6 +17,27 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · switch 回退旁的嵌套可选实参（2026-12-07）
+
+- `8294231/JDPlayerCommonView.mjs` 普通导出完整，发布 62,099 字节并通过
+  Node 语法检查。方法 `8294762` 在原 PC 10 先读取 `JDLogUtil.debug`。
+  两层可选读取在 PC 73 同一次调用中求值，PC 0/4 的模块读取与守卫、
+  原成员读取和调用位置均保留。`onCustomPageHide` 使用同一证明恢复。
+  [定向导出与位置](../../../artifacts/decompile/main-d16-jdplayer-native-verified/report.json)
+- 后续真实分派触发控制回退时，先前的可选实参也曾被分成 switch 端口。
+  原规则已识别匹配臂中各自的 Phi 搬运，但要求末次未匹配边走直线路径。
+  回退现复用支配证据确认未匹配边的私有入口和共同合流，普通控制与引用
+  规划继续验证每条原边、异常、接收者和求值顺序。未新增图或求解。
+  [首个失败点](../../../artifacts/decompile/main-d16-jdplayer-switch-trace/trace.log) ·
+  [通用性审计](shape-restrictions-audit.md#switch-回退旁的嵌套可选实参2026-12-07)
+- Release 11 项定向 CTest 通过。API 12/24 的 O0/O2 中 12 个变体转完整，
+  16 个已完整变体的 176 份制品逐字节一致。七条实样既有记录的 35 份制品
+  与八 worker 基线逐字节一致。新增 O0/O2 的 4,608 组行为对照包含两层
+  短路、方法替换、getter 抛错和真实 case 贯穿。实样两条回调在普通与
+  宿主版各 66 组隔离轨迹一致。整模块设备执行仍待验证。
+  [CTest](../../../artifacts/decompile/main-d16-jdplayer-native-verified/ctest.log) ·
+  [实样回调对照](../../../artifacts/decompile/main-d16-jdplayer-native-verified/oracle.log)
+
 ## 仓内动态 ABC `d16ea822` · 条件实参的词法守卫（2026-12-07）
 
 - `8231206/TncCommonUtils.mjs` 普通导出完整，发布 1,145 字节并通过 Node
@@ -32,9 +53,8 @@
   轨迹一致。六条此前完整的记录共 30 份制品与八 worker 基线逐字节一致。
   [CTest](../../../artifacts/decompile/main-d16-tnc-native-verified/ctest.log) ·
   [实样隔离对照](../../../artifacts/decompile/main-d16-tnc-native-verified/oracle.log)
-- 下一条 `8294231/JDPlayerCommonView.mjs` 在方法 `8294762` 原 PC 73
-  复现调用引用拒绝。两条记录的诊断相同，须核对下一条的首个失败事实。
-  [定向导出](../../../artifacts/decompile/main-d16-tnc-native-verified/report.json)
+- 下一条 `8294231/JDPlayerCommonView.mjs` 曾在方法 `8294762` 原 PC 73
+  拒绝。首个失效事实属于 switch 控制回退，修复见上一节。
 
 ## 仓内动态 ABC `d16ea822` · 可选链快照的成员实参（2026-12-07）
 

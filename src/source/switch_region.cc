@@ -377,7 +377,15 @@ View Derive(const ValueProgram& g, const ControlFailure& seed,
       // control and expression proofs instead of requiring one shared body.
       if (target(test.match) != arm && !(private_match && reaches_join_privately(test.match))) return false;
       const auto next = next_test(test, discriminant);
-      if (!next) return reaches_join_privately(test.miss);
+      if (!next) {
+        if (reaches_join_privately(test.miss)) return true;
+        // The last miss can enter a nested selection. Preserve its original
+        // control when the miss owns the entry and normal completion rejoins
+        // the value. Selection recovery still has to prove the arm's effects.
+        const auto entry = g.edges[test.miss.value].target;
+        return edge_dominates(test.miss, {entry.value}) &&
+            post.Dominates({join.value}, {entry.value});
+      }
       at = *next;
     }
   };

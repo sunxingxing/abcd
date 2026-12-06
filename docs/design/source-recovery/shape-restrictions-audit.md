@@ -1,5 +1,31 @@
 # 按用户要求进行的恢复条件审计
 
+## switch 回退旁的嵌套可选实参（2026-12-07）
+
+1. **是否共因。** `JDPlayerCommonView.mjs` 的 `onCustomPageShow` 先取成员
+   再计算两层可选实参。旧回退在后段真实分派的共享入口冲突发生时，也把实参
+   的两次判空划为分派端口。外层匹配臂的私有搬运都进入原 Phi，末次未匹配臂
+   内还有另一选择，旧直线路径证明在该入口停止。引用规划因此收不到实参选区。
+   SDK O0/O2 的双层可选链与真实 switch 前后组合复现同一拒绝。
+   [控制跟踪](../../../artifacts/decompile/main-d16-jdplayer-switch-trace/trace.log) ·
+   [引用跟踪](../../../artifacts/decompile/main-d16-jdplayer-reference-trace/trace.log) ·
+   [基线复现](../../../artifacts/decompile/main-d16-jdplayer-native-verified/baseline-test.log)
+2. **还会在哪里发生。** 闭包、真实分派前后、已有早期实参及独立单层选择均
+   已对照。库中已有按两个匹配条件返回不同值、真实 case 贯穿、默认边和循环
+   退出反例。O0/O2 行为对照改变外层、内层各自的短路和异常，检查两次属性
+   读取只在对应路径执行。带挂起的分相路线使用独立控制证明，未作改动。
+   [行为夹具](../../../tests/integration/switch_suffix_reference.mjs) ·
+   [定向测试](../../../artifacts/decompile/main-d16-jdplayer-native-verified/ctest.log)
+3. **什么可以复用。** 已有证据继续证明各匹配臂的目的地及 Phi 用途。
+   末次未匹配边必须支配其入口，原合流必须后支配该入口。拥有原回退冲突
+   的分派继续由 switch 控制处理。此事实只保留已有边供普通规划，最终选区
+   和调用区间仍独立复验边赋值、执行次序、短路效果和接收者。
+   [位置与编译形态对照](../../../artifacts/decompile/main-d16-jdplayer-native-verified/report.json)
+4. **是否统一。** `Derive` 的匹配臂与末端合流共用现有走廊、边支配和
+   后支配树。同一选择不再要求末臂线性；既有普通控制与选区证明消费原图。
+   回退和复验共用判定，无新增索引、图或求解。
+   [回退实现](../../../src/source/switch_region.cc)
+
 ## 条件实参的词法守卫（2026-12-07）
 
 1. **是否共因。** `parseObject` 的已验证组合包含原 PC 38 的词法读取和
