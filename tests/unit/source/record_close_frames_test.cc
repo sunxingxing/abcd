@@ -250,6 +250,41 @@ void OptionalMarkerBoundary() {
   flow.original_actions[0] = action;
   flow.original_exceptions[0] = FlowOriginalException{{2}, {5}};
 
+  // A nominal conversion exit can select the same frame, even if the
+  // checked Number identity has no source evaluation of its own.
+  original.operations[2].first_use = {0};
+  original.operations[2].use_count = 1;
+  original.operations[2].number_identity = OriginalNumberIdentity{{0}, {1}};
+  original.uses.emplace_back(analysis::OpId{2}, analysis::OperandRole::kInput,
+      analysis::ReadPurpose::kOperand, analysis::IntegerLiteral{7});
+  original.exceptional_exits.push_back({{2}});
+  flow.original_actions[2].reset();
+  flow.expressions = {{5}, {2}};
+  flow.normal_exits = {FlowPoint{6}, std::nullopt};
+  flow.normal_kinds.push_back({});
+  flow.original_exceptions.push_back(FlowExcludedArrayCursorFailure{});
+  sites.exits.push_back(1);
+  const auto array_cursor = place();
+  Check(array_cursor && array_cursor->statements == std::vector<StmtId>{{0}});
+  flow.original_exceptions[1] = FlowExcludedNumberFailure{{1}, {}, {5}};
+  const auto dead_number = place();
+  Check(dead_number && dead_number->statements == std::vector<StmtId>{{0}});
+  flow.normal_exits[1] = FlowPoint{3};
+  std::get<FlowExcludedNumberFailure>(*flow.original_exceptions[1]).input = FlowPoint{2};
+  flow.normal_kinds[1] = analysis::ValueKinds::Number();
+  Check(place().has_value());
+  flow.normal_kinds[1] = analysis::ValueKinds::Language();
+  Check(!place());
+  flow.normal_kinds[1] = analysis::ValueKinds::Number();
+  std::get<FlowExcludedNumberFailure>(*flow.original_exceptions[1]).input = FlowPoint{1};
+  Check(!place());
+  std::get<FlowExcludedNumberFailure>(*flow.original_exceptions[1]).input = FlowPoint{2};
+  original.uses[0].operand = analysis::SpecialValue::kUndefined;
+  Check(!place());
+  sites.exits.pop_back();
+  original.exceptional_exits.pop_back();
+  flow.original_exceptions.pop_back();
+
   // Missing the short-circuit exit leaves a stale selector for the next throw.
   flow.statement_semantics[0]->normal_exit = FlowPoint{6};
   Check(!place());

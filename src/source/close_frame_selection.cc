@@ -4,6 +4,7 @@
 #include <bit>
 
 #include "close_frame_receivers.h"
+#include "forwarded_exclusion.h"
 #include "recovery_flow.h"
 #include "nullish_syntax.h"
 #include "recovery_scratch.h"
@@ -552,6 +553,19 @@ std::optional<FrameMarkerPlacement> PlaceFrameMarkers(const FunctionTree& tree, 
     if (index >= flow.original_exceptions.size() || !flow.original_exceptions[index]) return {};
     const auto op = flow.original->exceptional_exits[index].op;
     const auto& route = *flow.original_exceptions[index];
+    if (IsUnconditionalExceptionExclusion(route)) continue;
+    if (const auto* number = std::get_if<FlowExcludedNumberFailure>(&route)) {
+      // A checked Number identity has no conversion throw to mark. If its
+      // operand still executes, preserve the finalized value proof at the
+      // same evaluation occurrence. That operand's own throws are separate.
+      const auto input = FindFlowOriginalNumberIdentity(flow, op);
+      if (!input || input->expression != number->value || input->input != number->input ||
+          number->target.value >= events.size() ||
+          (input->input && (input->input->value >= events.size() ||
+              input->expression.value >= flow.normal_kinds.size() ||
+              !flow.normal_kinds[input->expression.value].IsNumber()))) return {};
+      continue;
+    }
     auto port = FrameThrowPort(route, index);
     const auto action = op.value < flow.original_actions.size() ? flow.original_actions[op.value] : std::nullopt;
     FlowPoint before;
@@ -579,8 +593,7 @@ std::optional<FrameMarkerPlacement> PlaceFrameMarkers(const FunctionTree& tree, 
       port = FlowOriginalException{before, guard->target};
     } else if (action) {
       before = action->before;
-      if (port && (port->before != before || port->thrown != action->exceptions.thrown)) return {};
-      if (!port && !std::holds_alternative<FlowExcludedResourceFailure>(route)) return {};
+      if (!port || port->before != before || port->thrown != action->exceptions.thrown) return {};
     } else {
       // The region/forwarding verifier has already tied this original exit to
       // a physical action shared by multiple VM operations. Consume the checked
@@ -600,7 +613,6 @@ std::optional<FrameMarkerPlacement> PlaceFrameMarkers(const FunctionTree& tree, 
       printed = *root;
     }
     regions[printed.value].printed = true;
-    if (!port) continue;
     const auto claim = [&](FlowPoint point) {
       if (point.value >= throws.size() || flow.events[point.value].owner != source.owner ||
           (throws[point.value] && throws[point.value] != port->thrown)) return false;

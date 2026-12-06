@@ -17,6 +17,26 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · 词法帧标志核对真实异常来边（2026-12-07）
+
+- 帧标志验证复用已排除的异常来边，包括数组读取和已证明的 Number 恒等
+  转换。转换仍有输入求值时，核对最终值域与原求值位置。实际抛出点的
+  归属、顺序和共用端口继续由原校验验证。未新增构图或求解。
+  [通用性审计](shape-restrictions-audit.md#词法帧标志消费已排除的异常边2026-12-07)
+- `8897683/JDMpdManager.mjs` 普通导出仍为部分恢复，发布 2,813 字节。
+  与 `e4b8aecb7` 同配置的六份单条制品逐字节一致，源码通过 Node 语法检查。
+  新增阶段用例在基线失败，候选通过。八项定向 CTest 通过七项，
+  `number_identity_test` 的第 60 行在基线和候选同样失败。
+  [单条对照](../../../artifacts/decompile/main-d16-mpd-frame-exclusions-verified/report.json) ·
+  [CTest](../../../artifacts/decompile/main-d16-mpd-frame-exclusions-verified/ctest.log) ·
+  [基线失败](../../../artifacts/decompile/main-d16-mpd-number-marker-baseline/number_identity_test.log)
+- 隔离试验借用已有帧读取证明并通过迭代器求值后，确认 PC 8410 的两个
+  选择分别是类创建点外层第 1 层与第 0 层的槽 0。备用格没有进入方法的
+  捕获绑定计划，仍需接入现有家族捕获证明。独立诊断以临时绑定观察下一
+  道校验，发现 PC 5378 的迭代器清理重抛没有唯一的源码 `Before` 端口。
+  仍需按实际关闭结果核对这个选择，试验没有发布该方法。
+  [捕获和重抛跟踪](../../../artifacts/decompile/main-d16-mpd-frame-final-diagnostic/trace.log)
+
 ## 仓内动态 ABC `d16ea822` · 迭代器关闭重放消费已证明的异常事实（2026-12-07）
 
 - `8897683/JDMpdManager.mjs` 从拒绝转为部分恢复，发布 2,813 字节并通过 Node

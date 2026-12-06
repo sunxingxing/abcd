@@ -1,5 +1,29 @@
 # 按用户要求进行的恢复条件审计
 
+## 词法帧标志消费已排除的异常边（2026-12-07）
+
+1. **是否共因。** `PlaceFrameMarkers` 曾为选中的原始来边要求一个源码抛出点。
+   `JDMpdManager.updateMpd` 的隔离试验先在 PC 1071 的已证明数组读取处失败。
+   后续 PC 1862、2236 是已映射的 Number 恒等转换，两个地方同样没有实际抛出点。
+   关闭和异常阶段校验已消费这些有类型的排除证明，帧标志校验此前只处理资源
+   和词法守卫两种情况。新增阶段用例在基线复现相同的拒绝。
+   [原始指令](../../../artifacts/decompile/main-d16-mpd-close-trace/instructions.txt) ·
+   [帧端口跟踪](../../../artifacts/decompile/main-d16-mpd-frame-final-diagnostic/trace.log)
+2. **还会在哪里发生。** 源码删除了无效果转换、保留了数值输入的计算，或数组
+   展开把已验证的自有长度读取并入源表达式，都可经过同一校验。测试覆盖消去的
+   转换、仍执行的数值输入和数组读取。迭代器关闭后重抛仍可能执行，需要独立的
+   源码端口证明。实样的该部分仍待验证。
+   [阶段测试](../../../tests/unit/source/record_close_frames_test.cc)
+3. **什么可以复用。** 直接消费已有无条件排除证明。Number 转换必须吻合原
+   操作的值和最终求值位置。若输入仍执行，最终值域仍须为 Number。测试拒绝
+   值域扩大、输入位置变化和原操作数不为 Number 的情况。已有实际抛出边、
+   共用端口和词法守卫的检查继续执行。
+   [旧版用例复现](../../../artifacts/decompile/main-d16-mpd-number-marker-baseline/record_close_frames_test.log)
+4. **是否统一。** 相同的 `IsUnconditionalExceptionExclusion` 与
+   `FindFlowOriginalNumberIdentity` 供帧标志校验和原异常阶段消费。每条入边
+   只查询一次已发布的事实。沿用现有事件邻接和检测重叠端口的遍历。
+   [共享消费点](../../../src/source/close_frame_selection.cc)
+
 ## 关闭重放消费同一份异常完成事实（2026-12-07）
 
 1. **是否共因。** `JDMpdManager.mjs` 的工作相位图经 Number 事实删除四条
