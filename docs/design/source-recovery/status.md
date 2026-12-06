@@ -44,6 +44,31 @@
   [原始指令](../../../artifacts/decompile/main-d16-checkout-3949880-input/decoded.txt) ·
   [简化对照](../../../artifacts/decompile/main-d16-checkout-3949880-fixture-shapes/summary.json)
 
+## 仓内动态 ABC `d16ea822` · 整文件导出内存（2026-12-06）
+
+- `dbe6e6640` 的 8 worker 整文件调试导出在 1,002,323,968 字节峰值
+  终止。活跃记录跟踪显示购物车 `3825896` 的 1,774 个方法和结算页
+  `3938166` 的 3,850 个方法同时恢复。家族在构建成员树时保留输入图、
+  字节码与捕获证明；多个大记录并发使这些存储的生命周期重叠。
+  [基线导出](../../../artifacts/decompile/side-d16-memory-dbe6e6640/export.stderr) ·
+  [活跃记录跟踪](../../../artifacts/decompile/side-d16-memory-active-records/stderr)
+- 模块和脚本的预建入口复用现有 `FamilyWriteCheck`，子树完成捕获边、
+  原始创建屏障和写入校验后释放普通及分相私有输入。导出在同一进程内
+  错开文件索引识别的大记录，小记录仍可并发。调度条件和保存期见
+  [批量导出设计](../method-tasks.md#批量导出)。
+- 同输入的 43 条压力集峰值由 984,023,040 降到 666,501,120 字节。
+  在 `dbe6e6640` 上应用修复后，整文件 44.66 秒、峰值 783,056,896
+  字节，11,078 条清单和 55,105 份制品与同基线分批输出完全一致。
+  [修复前分批基线](../../../artifacts/decompile/side-d16-memory-matched-baseline/attempts.json) ·
+  [同版本修复前后对照](../../../artifacts/decompile/side-d16-memory-dispatch-full/verification.json)
+- 在 `65dd2bba5` 上集成后，调试与正式 8 worker 整文件分别耗时
+  46.00 和 39.14 秒，峰值分别为 795,820,032 和 789,184,512 字节。
+  两种模式的 10,984 份源码逐字节一致。相对 `dbe6e6640` 的两条
+  清单变化在 `65dd2bba5` 修复前均复现。10 个定向 CTest 通过。
+  [整文件验证](../../../artifacts/decompile/side-d16-memory-mainline/verification.json) ·
+  [主线差异归因](../../../artifacts/decompile/side-d16-memory-mainline-before/verification.json) ·
+  [定向 CTest](../../../artifacts/build/side-d16-memory-candidate/ctest-memory.log)
+
 ## 仓内动态 ABC `d16ea822` · 结算页字段选区复验（2026-12-06）
 
 - `3938166` 的方法 `3951649` 已通过 PC 3096 的消费覆盖校验。两个

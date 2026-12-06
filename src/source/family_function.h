@@ -35,8 +35,9 @@ class FamilyFunction {
     return Phase() ? Phase()->Record() : Normal().input.Record();
   }
   // Once all descendant writes have been checked, keep only the identity.
+  // A projected signature still owns proof tied to its original method input.
   void RetirePrivateInput() {
-    if (!std::holds_alternative<FileFunction>(input_) || Defaults()) return;
+    if (std::holds_alternative<RetiredInput>(input_) || Defaults()) return;
     const RetiredInput stamp{Identity(), Method(), Record()};
     input_.emplace<RetiredInput>(stamp);
   }

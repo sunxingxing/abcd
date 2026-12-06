@@ -462,7 +462,7 @@ class FamilyTrees {
       write_check.reset();
     };
     if (retire_inputs) {
-      Require(!entry && !initializer, FamilyTreeError::kContext);
+      Require(!initializer, FamilyTreeError::kContext);
       Reserve(close_order, family.members.size());
       for (std::size_t i = 0; i < family.members.size(); ++i) {
         Step(1);
@@ -2693,7 +2693,10 @@ std::variant<ConstructedFamily, FamilyTreeFailure> BuildRecordFamilyTrees(
     const abc::MethodLookup* lookup, const GlobalScope* globals) {
   try {
     FamilyTrees builder(file, header, index, budget, modules, module_owner, lookup, RecoveryMode::kCompleteOnly);
-    return builder.Build(family, nullptr, std::move(entry), nullptr, globals, &classes);
+    // A prebuilt module or script entry participates in the same incremental
+    // write check. A closed subtree releases private inputs after the capture
+    // edges and original creation barriers have all been verified.
+    return builder.Build(family, nullptr, std::move(entry), nullptr, globals, &classes, nullptr, {}, true);
   } catch (const FamilyTreeFailure& error) {
     auto located = error;
     const auto member = std::get_if<FamilyWriteFailure>(&error.cause)
