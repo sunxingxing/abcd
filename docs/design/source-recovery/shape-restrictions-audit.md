@@ -1,5 +1,27 @@
 # 按用户要求进行的恢复条件审计
 
+## 计算键和命名 TDZ 的发布方言（2026-12-06）
+
+1. **是否共因。** `4719330` 的计算属性使用已验证的 `kAfterValue`
+   顺序。在打印该属性时才记录 ArkTS 要求，会晚于其他方法选择命名 TDZ
+   拼写。组合夹具和实样都在最终方言冲突检查拒绝。先前迭代关闭与 TDZ
+   的修复已经证明预发布阶段拥有这项选择。
+   [实样方言跟踪](../../../artifacts/decompile/main-hoursearch-array-pattern-position-dialect/trace.log)
+2. **还会在哪里发生。** 名称检查可以位于另一成员，也可以在构造计算属性
+   值时调用嵌套函数。独立的属性、命名 TDZ、原始键、计算方法名和条件值
+   的正反例覆盖了不同打印路径。
+   [编译与行为夹具](../../../tests/integration/iterator_tdz_destination.mjs)
+3. **什么可以复用。** 只由已验证的 `kAfterValue` 属性推出 ArkTS 目标。
+   `kPortableAfterValue` 和普通计算键不触发。ArkTS 路线在两档 SDK
+   回编中保留键查找、值求值及原生定义顺序。仅 Node 轨迹不证明 Ark 的
+   运行时顺序，回编另行检查指令。
+   [定向 CTest](../../../artifacts/decompile/main-hoursearch-key-dialect-release-tests/ctest.log)
+4. **是否统一。** [记录预发布](../../../src/source/record_tree.cc) 和打印
+   共用已验证的属性键时机。预发布在已有函数族遍历内借用属性向量，仅访问
+   尚未要求 ArkTS 的树，首次命中即结束。没有新增图或第二次打印。原有
+   JavaScript 专属语法检查仍拒绝不能混用的表示。
+   [制品对照](../../../artifacts/decompile/main-hoursearch-key-dialect-release-parity/parity.json)
+
 ## 数组步进结果写入词法目标（2026-12-06）
 
 1. **是否共因。** `4720899` 的临时槽从已验证的 Step 取值，唯一读点是紧接

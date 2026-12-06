@@ -1240,6 +1240,14 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
         source.conditional_bindings.push_back({tree.conditional_binding_join, tree.close_frame_entry_access});
       }
       needs_arkts |= tree.sendable.has_value();
+      if (!needs_arkts) {
+        // The verified property already owns Ark's after-value coercion.
+        // Select the module destination before siblings choose spellings
+        // such as the dialect-specific named TDZ expression.
+        needs_arkts = std::ranges::any_of(tree.properties, [](const DataProperty& property) {
+          return property.key_coercion == PropertyKeyCoercion::kAfterValue;
+        });
+      }
       const auto* original = print_owners[cursor].original;
       if (!needs_arkts && original && original->iterations) {
         // Control verification matched each lowering to its exact tree loop.

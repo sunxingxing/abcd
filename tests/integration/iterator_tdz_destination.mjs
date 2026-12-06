@@ -67,9 +67,53 @@ async function observe(module, stop, fault) {
   return events;
 }
 
-function compile(input, output, extension, opt) {
-  execFileSync(compiler, ['--module', '--merge-abc', `--extension=${extension}`, '--target-api-version=24',
-    `--opt-level=${opt}`, `--output=${output}`, input]);
+function compile(input, output, extension, opt, extra = []) {
+  return execFileSync(compiler, ['--module', '--merge-abc', `--extension=${extension}`, '--target-api-version=24',
+    `--opt-level=${opt}`, `--output=${output}`, ...extra, input], {encoding: 'utf8'});
+}
+
+const computed = field => `export function make(box, visit, flag) { return { ${field} }; }`;
+const computedCases = [
+  {name: 'keyOnly', source: computed('[box.key]: box.value'), arkts: true, tdz: false},
+  {name: 'keySibling', source: computed('[box.key]: box.value') + read, arkts: true, tdz: true},
+  {name: 'keyNested', source: computed(`[box.key]: box.choose(() => {
+    try { ${definiteRead} } catch (error) { return visit(error); }
+  })`), arkts: true, tdz: true},
+  {name: 'keySelected', source: computed('[box.key]: flag ? box.value : box.other') + read, arkts: true, tdz: true},
+  {name: 'knownKey', source: computed('["known"]: box.value') + read, arkts: false, tdz: true},
+  {name: 'methodKey', source: computed('[box.key]() { return 3; }') + read, arkts: false, tdz: true},
+];
+
+function observeKey(module, keyKind, fault, flag) {
+  const events = [], marker = new Error('computed property');
+  const symbol = Symbol('target');
+  const note = label => { events.push(label); if (fault === label) throw marker; };
+  const box = {
+    get key() {
+      note('key');
+      return keyKind === 'symbol' ? symbol : keyKind === 'object' ? {
+        [Symbol.toPrimitive]() { note('conversion'); return '__proto__'; },
+      } : 'plain';
+    },
+    get value() { note('value'); return 1; },
+    get other() { note('other'); return 2; },
+    choose(callback) { assert.equal(this, box); note('choose'); return callback(); },
+  };
+  const visit = error => {
+    assert.ok(error instanceof nativeError && error.message.includes("'waiting'"), String(error));
+    note('named TDZ');
+    return 4;
+  };
+  if (module.check) module.check(visit);
+  try {
+    const result = module.make(box, visit, flag);
+    assert.equal(Object.getPrototypeOf(result), Object.prototype);
+    return {events, entries: Reflect.ownKeys(result).map(key => [key === symbol ? 'symbol' : key,
+      typeof result[key] === 'function' ? result[key]() : result[key]])};
+  } catch (error) {
+    assert.equal(error, marker);
+    return {events, thrown: true};
+  }
 }
 
 try {
@@ -99,6 +143,36 @@ try {
     }
   }
   console.log(`${comparisons} iterator and named TDZ comparisons`);
+  let keyComparisons = 0;
+  for (const {name, source, arkts, tdz} of computedCases) {
+    const input = join(directory, `${name}.js`);
+    writeFileSync(input, source);
+    const expected = await load(source);
+    for (const opt of [0, 2]) {
+      const output = join(directory, `${name}-O${opt}`);
+      const abc = output + '.abc';
+      compile(input, abc, 'js', opt);
+      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.equal(record?.source_status, 0, `${name}-O${opt} ${JSON.stringify(record)}`);
+      assert.equal(record.source.endsWith('.ets'), arkts);
+      const emitted = join(output, record.source);
+      if (arkts) {
+        const assembly = compile(emitted, output + '-roundtrip.abc', 'ts', opt, ['--dump-assembly']);
+        assert.match(assembly, /ldobjbyname[^\n]*, key$[\s\S]*?ldobjbyname[^\n]*, (?:value|choose)$[\s\S]*?callruntime\.definefieldbyvalue/m);
+        if (tdz) assert.match(assembly, /throw\.undefinedifholewithname [^\n]*waiting/);
+      }
+      const actual = await load(readFileSync(emitted, 'utf8'));
+      for (const key of ['string', 'object', 'symbol']) for (const flag of [true, false])
+        for (const fault of ['', 'key', 'conversion', 'value', 'other', 'choose']) {
+          assert.deepEqual(observeKey(actual, key, fault, flag), observeKey(expected, key, fault, flag),
+            `${name}-O${opt} key=${key} fault=${fault} flag=${flag}`);
+          ++keyComparisons;
+        }
+    }
+  }
+  console.log(`${keyComparisons} computed-property and named TDZ comparisons`);
 } finally {
   globalThis.ReferenceError = nativeError;
   rmSync(directory, {recursive: true, force: true});
