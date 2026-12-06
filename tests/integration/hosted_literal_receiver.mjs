@@ -1,16 +1,43 @@
 import assert from 'node:assert/strict';
-import {execFileSync} from 'node:child_process';
-import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';
-import {tmpdir} from 'node:os';
+import {execFileSync, spawnSync} from 'node:child_process';
+import {existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 
-const [probe, compiler] = process.argv.slice(2);
-const directory = mkdtempSync(join(tmpdir(), 'abcd-hosted-literal-'));
+const [probe, engine, compiler] = process.argv.slice(2);
+const directory = mkdtempSync(join(process.cwd(), 'abcd-hosted-literal-'));
+const host = ['--host-iterator-bindings', 'fixtureAcquire', 'fixtureCheck', 'fixtureCall'];
 const cases = {
   caught: 'try { return [...make().collect(source || {}), ...tail]; } catch (e) { return report(e); }',
   twoCall: 'return [...make().collect(source || {}), ...make().collect(tail || {})];',
 };
 const load = async text => (await import(`data:text/javascript,${encodeURIComponent(text)}`)).run;
+
+function exportSource(abc, output, options = []) {
+  execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts', ...options]);
+  const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+  const [record] = manifest.records.filter(row => row.source_status !== 2);
+  assert.equal(record?.source_complete, true);
+  assert.equal(record.host_operations, undefined, 'native calls and spread need no host operations');
+  return readFileSync(join(output, record.source), 'utf8');
+}
+
+function checkInvalidBindings(abc) {
+  const output = join(directory, 'invalid');
+  for (const options of [
+    host.slice(0, -1),
+    ['--host-iterator-bindings', 'same', 'same', 'fixtureCall'],
+    ['--host-iterator-bindings', 'eval', 'fixtureCheck', 'fixtureCall'],
+    ['--host-iterator-bindings', 'fixtureAcquire', 'class', 'fixtureCall'],
+    ['--host-iterator-bindings', 'fixtureAcquire', 'fixtureCheck', 'bad.name'],
+    [...host, ...host],
+  ]) {
+    const result = spawnSync(engine, [abc, output, ...options], {encoding: 'utf8'});
+    assert.equal(result.status, 1, options.join(' '));
+    assert.match(result.stderr, /usage: abc_structure/);
+    assert.equal(existsSync(output), false);
+  }
+}
+
 function observe(run, source, fail) {
   const trace = [];
   const fault = {};
@@ -66,7 +93,13 @@ try {
       const abc = join(directory, `${name}-O${level}.abc`);
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
         `--opt-level=${level}`, `--output=${abc}`, path]);
-      const recovered = await load(execFileSync(probe, ['--hosted-literal', abc], {encoding: 'utf8'}));
+      const library = execFileSync(probe, ['--hosted-literal', abc], {encoding: 'utf8'});
+      const hosted = exportSource(abc, join(directory, `${name}-O${level}-host`), host);
+      const ordinary = exportSource(abc, join(directory, `${name}-O${level}-ordinary`));
+      assert.equal(hosted, library);
+      assert.equal(ordinary, hosted);
+      if (name === 'caught' && level === 0) checkInvalidBindings(abc);
+      const recovered = await load(hosted);
       for (const value of [0, 7]) {
         const originalTrace = observe(original, value, 0).trace;
         for (let fail = 0; fail <= originalTrace.length; ++fail) {

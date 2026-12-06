@@ -14,6 +14,7 @@
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <span>
+#include <string>
 #include <string_view>
 #include <type_traits>
 #include <unordered_map>
@@ -22,6 +23,7 @@
 
 #include "abcd/analysis/creation_site_instructions.h"
 #include "abcd/corpus/detect.h"
+#include "abcd/source/global_reference.h"
 #include "abcd/source/record_module_context.h"
 #include "abcd/source/record_program.h"
 #include "abcd/source/record_source.h"
@@ -65,6 +67,16 @@ enum class SourceStatus : unsigned {
   kApproximate = 5,
 };
 enum class SourceMode { kNone, kValueTree };
+struct IteratorBindingNames {
+  std::u16string acquire;
+  std::u16string check_object;
+  std::u16string call_receiver;
+
+  source::HostOperationBindings Bindings() const {
+    return {{acquire, check_object}, {call_receiver}};
+  }
+};
+
 int Fail(ExportError kind, std::uint32_t entity = 0) {
   tools::WriteExportDiagnostic({{"error", static_cast<unsigned>(kind)},
                               {"entity", entity}});
@@ -301,7 +313,7 @@ int Export(const std::filesystem::path& input,
            const std::filesystem::path& output, SourceMode mode, source::SourceContract contract,
            const tools::ProcessLimit& limit, bool debug_artifacts, Shard shard,
            std::optional<abc::EntityOffset> performance_method, unsigned requested_workers, bool performance_summary,
-           abc::BundleDescriptor bundle_descriptor) {
+           abc::BundleDescriptor bundle_descriptor, const source::HostOperationBindings* host) {
   const auto started = ExportClock::now();
   // The value-tree route is the only source route; without it only record
   // structure and declarations are exported.
@@ -522,7 +534,7 @@ int Export(const std::filesystem::path& input,
       if (workers > 1 && IsLargeRecord(*index, record)) lock.lock();
       return source::BuildRecordSource(file, *header, *index, *lookup, record, ready, *roles, identity,
           functions ? &*functions : nullptr, classes ? &*classes : nullptr, nullptr, tools::ReportSlowMethod,
-          nullptr, source::RecordSourceMode::kVerified, positions);
+          host, source::RecordSourceMode::kVerified, positions);
     }();
     session.reset();
     if (auto* printed = std::get_if<source::PrintedSource>(&result)) {
@@ -821,6 +833,7 @@ int main(int argc, char** argv) {
   const auto removed = tools::FindRemovedSourceOption(argc, argv);
   bool valid = argc >= 3 && !removed;
   std::optional<unsigned> requested_workers;
+  std::optional<IteratorBindingNames> iterator_binding_names;
   Shard shard;
   abc::BundleDescriptor bundle_descriptor;
   std::optional<abc::EntityOffset> performance_method;
@@ -843,6 +856,23 @@ int main(int argc, char** argv) {
       continue;
     }
     if (option == "--language-source") { ++source; continue; }
+    if (option == "--host-iterator-bindings" && argc - i > 3 && !iterator_binding_names) {
+      const auto name = [](std::string_view text) {
+        return std::u16string(text.begin(), text.end());
+      };
+      iterator_binding_names = IteratorBindingNames{
+          name(argv[++i]), name(argv[++i]), name(argv[++i])};
+      // The caller certifies the destination's immutable Ark operations.
+      // Validate spellings here and leave scope checks to source recovery.
+      const auto bindings = iterator_binding_names->Bindings();
+      source::GlobalScope scope{.iterator_bindings = &bindings.iterator,
+                               .receiver_call_binding = &bindings.receiver_call};
+      const auto available = source::AvailableHostOperations(&scope);
+      valid = available.Contains(source::HostOperation::kAcquireIterator) &&
+              available.Contains(source::HostOperation::kCheckObject) &&
+              available.Contains(source::HostOperation::kCallReceiver);
+      continue;
+    }
     if (std::holds_alternative<std::monostate>(bundle_descriptor)) {
       if (option == "--bundle-anonymous-buffer") {
         bundle_descriptor = abc::AnonymousBundleBuffer{};
@@ -896,7 +926,7 @@ int main(int argc, char** argv) {
   if (!valid || modes > 1 || source > 1 || shards > 1 ||
       (performance_summary && performance_method) ||
       ((source || performance_method || performance_summary) && mode != SourceMode::kValueTree)) {
-    std::cerr << "usage: abc_structure INPUT.abc OUTPUT_DIR [--debug-artifacts] [--value-source [--language-source]] [--workers 1..8] [--shard K/N] [--entities FILE] [--performance-method ID | --performance-summary] [--bundle-descriptor VALUE | --bundle-anonymous-buffer]\n"
+    std::cerr << "usage: abc_structure INPUT.abc OUTPUT_DIR [--debug-artifacts] [--value-source [--language-source]] [--workers 1..8] [--shard K/N] [--entities FILE] [--performance-method ID | --performance-summary] [--bundle-descriptor VALUE | --bundle-anonymous-buffer] [--host-iterator-bindings ACQUIRE CHECK_OBJECT CALL_RECEIVER]\n"
                  "  default export writes source files only; --debug-artifacts enables structure, manifest and maps; --language-source is an alias\n";
     if (removed) tools::ReportRemovedSourceOption(std::cerr, *removed);
     return Fail(ExportError::kArguments);
@@ -911,8 +941,10 @@ int main(int argc, char** argv) {
   try {
     const auto workers = requested_workers.value_or(std::clamp(std::thread::hardware_concurrency(),
                                                                1u, tools::kMaxRecordWorkers));
+    const auto host = iterator_binding_names ? std::optional{iterator_binding_names->Bindings()}
+                                             : std::nullopt;
     return Export(argv[1], argv[2], mode, contract, limit, debug_artifacts, shard, performance_method, workers,
-        performance_summary, bundle_descriptor);
+        performance_summary, bundle_descriptor, host ? &*host : nullptr);
   } catch (const abcd::ProcessMemoryFailure& error) {
     tools::WriteExportDiagnostic({{"process_memory_bytes", error.peak.value_or(0)},
                                   {"limit_bytes", tools::kProcessMemoryBytes}});
