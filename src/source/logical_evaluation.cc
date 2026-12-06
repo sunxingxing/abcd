@@ -34,7 +34,12 @@ std::vector<std::optional<analysis::OpId>> IndexSelectionRoots(const analysis::V
   using namespace analysis;
   enum class Visit : std::uint8_t { kUnseen, kActive, kDone };
   const bool expression = view != SelectionRoots::kPurePredicate;
+  const bool published = view == SelectionRoots::kPublishedInitializer;
   const bool initializer = view == SelectionRoots::kCandidateInitializer;
+  const auto field = [&](OpId id) {
+    return published ? plan.operations[id.value].kind == EvaluationKind::kInitializer
+                     : initializer && NativeStagedField(graph, plan, id);
+  };
   std::vector<std::optional<OpId>> roots;
   budget.Array(roots, graph.ops.size());
   const auto retained = budget.ActiveBytes();
@@ -49,7 +54,7 @@ std::vector<std::optional<analysis::OpId>> IndexSelectionRoots(const analysis::V
       OpId at{static_cast<std::uint32_t>(i)}; std::size_t count = 0;
       while (state[at.value] == Visit::kUnseen) {
         budget.Step(); state[at.value] = Visit::kActive; path[count++] = at;
-        const auto original = BeforeLogicalFusion(graph, plan, at.value);
+        const auto original = published ? plan.operations[at.value] : BeforeLogicalFusion(graph, plan, at.value);
         const auto& op = graph.ops[at.value];
         if (!expression &&
             (op.normal != LanguageEffect::kNone || op.before_throw != LanguageEffect::kNone ||
@@ -77,8 +82,11 @@ std::vector<std::optional<analysis::OpId>> IndexSelectionRoots(const analysis::V
           const auto& placement = plan.operations[at.value];
           // Follow the assignment occurrence in the candidate expression.
           // Other snapshot uses read its binding and own no evaluation event.
+          const bool inline_operand = original.kind == EvaluationKind::kInline ||
+              (published && (original.kind == EvaluationKind::kLogicalValue ||
+                             original.kind == EvaluationKind::kLogicalLeft));
           auto consumer = expression && placement.kind == EvaluationKind::kPredicateSnapshot
-              ? placement.consumer : original.kind == EvaluationKind::kInline ? original.consumer : std::nullopt;
+              ? placement.consumer : inline_operand ? original.consumer : std::nullopt;
           if (expression && plan.argument_prefixes.Owns(at))
             consumer = plan.argument_prefixes.owners[at.value];
           // Literal replay restores a consumed RHS as an effect snapshot in
@@ -92,8 +100,9 @@ std::vector<std::optional<analysis::OpId>> IndexSelectionRoots(const analysis::V
           }
           if (consumer && consumer->value < graph.uses.size())
             if (const auto& use = graph.uses[consumer->value]; const auto* reader = std::get_if<OpId>(&use.owner)) {
-              if (!initializer || !NativeStagedField(graph, plan, *reader) ||
-                  NativeStagedFieldOperand(graph, plan, *reader, use.role)) owner = *reader;
+              if (!field(*reader) || use.role == OperandRole::kStoredValue ||
+                  (use.role == OperandRole::kKey && IsComputedDataDefinition(graph.ops[reader->value].operation)))
+                owner = *reader;
             }
         }
         if (!owner) break;
@@ -101,7 +110,7 @@ std::vector<std::optional<analysis::OpId>> IndexSelectionRoots(const analysis::V
       }
       const bool boundary = std::holds_alternative<ValueBranch>(graph.ops[at.value].operation) ||
           (expression && plan.operations[at.value].kind == EvaluationKind::kPhiInput) ||
-          (initializer && NativeStagedField(graph, plan, at));
+          field(at);
       const auto root = state[at.value] == Visit::kDone ? roots[at.value] :
           boundary ? std::optional{at} : std::nullopt;
       while (count) {
@@ -911,6 +920,7 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
   std::size_t scoped_bytes = 0;
   {
     std::vector<OpId> scoped_roots;
+    std::vector<std::optional<OpId>> published_fields;
     // An earlier sibling may have to cross a later sibling's branch before
     // its first eager observation. Reuse the exact operand witness only as
     // a proposal here. Domain checks the shared interval, not this lookup.
@@ -951,22 +961,28 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
       if (!use || !later_use) continue;
       const auto owner = std::get<OpId>(graph.uses[use->value].owner);
       const auto later_owner = std::get<OpId>(graph.uses[later_use->value].owner);
+      bool common_field = false;
       if (detached && corridors.Follows(region.join, graph.ops[owner.value].block)) {
-        // The enclosing selection can remain a statement while its published
-        // literal still owns both operands. Recover that field boundary from
-        // the plan before checking the same eager ancestry and interval.
+        // Both observations must reach the same published field through
+        // their actual operand owners. A retained result read by a later
+        // field has its own completed expression and ends this ancestry.
         const auto field = index.expressions[later_owner.value];
         const auto allocation = field ? index.fields[field->value] : std::nullopt;
         if (!allocation || plan.logical_objects.empty() || !plan.logical_objects[allocation->value] ||
             RetainedLiteralAllocation(plan, *allocation) ||
             plan.operations[field->value].kind != EvaluationKind::kInitializer) continue;
+        if (published_fields.empty())
+          published_fields = IndexSelectionRoots(graph, plan, budget, PredicateCopies::kRetained,
+              SelectionRoots::kPublishedInitializer);
+        common_field = published_fields[owner.value] == field && published_fields[later_owner.value] == field;
+        if (!common_field) continue;
       }
       // A proved predicate continuation can also belong to the same enclosing
       // arm. Keep that scope so a tested-and-kept value and its next selection
       // can seal together. Independent siblings instead need a common eager
       // root. Domain accounts for every selection and intervening event.
       if (!corridors.Follows(region.join, following.header)) continue;
-      if (!continuation && expression_roots[owner.value] != expression_roots[later_owner.value]) {
+      if (!continuation && !common_field && expression_roots[owner.value] != expression_roots[later_owner.value]) {
         if (scoped_roots.empty()) scoped_roots = ScopedExpressionRoots(graph, plan, budget);
         if (scoped_roots[owner.value] != scoped_roots[later_owner.value]) continue;
       }
@@ -979,7 +995,8 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
         consumer.reference_only = true;
       }
     }
-    scoped_bytes = scoped_roots.capacity() * sizeof(OpId);
+    scoped_bytes = scoped_roots.capacity() * sizeof(OpId) +
+        published_fields.capacity() * sizeof(published_fields.front());
   }
   budget.Release(scoped_bytes);
   // Only the first selected field can start an object's route. Index this once
