@@ -778,19 +778,25 @@ class TreeBuilder {
     WitnessScope witness(*this, TreeObligation::kBindings, {});
     Require(evaluation_.cells && evaluation_.cells->environments, Error::kBinding);
     const auto& states = *evaluation_.cells->environments;
-    std::optional<DeferredCaptureScopeEscape> capture_escape;
+    std::optional<CellScopeEscape> escape;
     const auto lifetimes = BuildPhasedCellLifetimes(graph_, states, evaluation_.cells->cells,
         *exceptions_, {bytes_, work_}, evaluation_.for_of ? &*evaluation_.for_of : nullptr,
-        iteration_ ? &*iteration_ : nullptr, evaluation_.cells->deferred, &capture_escape);
+        iteration_ ? &*iteration_ : nullptr, evaluation_.cells->deferred, &escape);
     if (const auto* error = std::get_if<CellLifetimeError>(&lifetimes)) {
       if (*error == CellLifetimeError::kResourceLimit) throw Error::kResourceLimit;
       if (*error == CellLifetimeError::kWorkLimit) throw Error::kWorkLimit;
-      if (capture_escape) {
+      if (escape) {
         FunctionTreeFailure failure{Error::kBinding};
         failure.method = syntax_.method;
-        failure.tree = TreeFailureEvidence{TreeObligation::kDeferredDeclaration, At(capture_escape->creation),
-            At(capture_escape->declaration)};
-        failure.deferred_capture_escape = capture_escape;
+        if (const auto* capture = std::get_if<DeferredCaptureScopeEscape>(&*escape)) {
+          failure.tree = TreeFailureEvidence{TreeObligation::kDeferredDeclaration,
+              At(capture->creation), At(capture->declaration)};
+        } else {
+          const auto& loop = std::get<LoopCellScopeEscape>(*escape);
+          failure.tree = TreeFailureEvidence{TreeObligation::kBindings,
+              At(loop.access), At(loop.allocation)};
+        }
+        failure.cell_scope_escape = escape;
         throw failure;
       }
       Fail(Error::kBinding, std::monostate{}, TreeObligation::kBindings);
@@ -3399,7 +3405,7 @@ std::variant<ExceptionFunctionDraft, FunctionTreeFailure> BuildExceptionFunction
   } catch (Error error) { return error;
   } catch (FunctionTreeFailure failure) {
     const auto cost = builder.Cost(); failure.allocated_bytes = cost.bytes; failure.work = cost.work;
-    if (failed_syntax && (failure.deferred_capture_escape ||
+    if (failed_syntax && (failure.cell_scope_escape ||
         (failure.tree && failure.tree->census && failure.tree->census->kind == TreeCensusError::kOrphanExpression)))
       *failed_syntax = builder.ReleaseFailedSyntax();
     return failure;

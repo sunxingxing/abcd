@@ -73,6 +73,49 @@ void TerminalBoundaries() {
     test::Check(loops.owners[4] == (boundary == 0 ? std::optional<LoopId>{LoopId{0}} : std::nullopt));
   }
 }
+void RequiredLoopActivation() {
+  using Kind = analysis::FlowEdgeKind;
+  enum class Boundary { kPrivate, kForeignEntry, kPreserving, kAfterClose, kNativeExit, kNormalPort };
+  constexpr ControlNodeId header{0}, body{1}, selection{2}, left{3}, right{4}, access{5}, foreign{6}, early{7};
+  constexpr LoopId loop{0};
+  for (const auto boundary : {Boundary::kPrivate, Boundary::kForeignEntry, Boundary::kPreserving,
+                             Boundary::kAfterClose, Boundary::kNativeExit, Boundary::kNormalPort}) {
+    std::vector<ControlVertex> nodes(8);
+    std::vector<ControlLink> arcs;
+    for (std::uint32_t b = 0; b < nodes.size(); ++b) {
+      auto& node = nodes[b];
+      node.first_arc = {static_cast<std::uint32_t>(arcs.size())};
+      const auto add = [&](ControlNodeId target) {
+        const auto slot = node.arc_count++;
+        arcs.push_back({{b}, target, slot ? Kind::kFallthrough : Kind::kTaken, slot});
+      };
+      if (b == header.value) { add(body); add(selection); }
+      else if (b == body.value) { add(header); add(early); }
+      else if (b == selection.value) { add(left); add(right); }
+      else if (b == left.value || b == right.value) add(access);
+      else if (b == foreign.value && boundary == Boundary::kForeignEntry) add(access);
+    }
+    if (boundary == Boundary::kPreserving) nodes[access.value].completion = ControlCompletion::kPreserving;
+    if (boundary == Boundary::kAfterClose) nodes[left.value].completion = ControlCompletion::kAfterClose;
+    if (boundary != Boundary::kNormalPort) nodes[access.value].termination = ControlTermination::kAbrupt;
+    nodes[early.value].termination = ControlTermination::kAbrupt;
+    const LoopExitConstraint native{header, header, Kind::kFallthrough};
+    const auto cuts = boundary == Boundary::kNativeExit ? std::span{&native, 1} : std::span<const LoopExitConstraint>{};
+    const std::array roots{header, foreign};
+    const ControlGraphView graph(ControlProjection{{}, {}, nodes, arcs});
+    for (const bool demanded : {false, true}) {
+      ControlLoopLayout loops;
+      loops.loops.push_back({header, {}});
+      loops.owners.resize(nodes.size());
+      loops.owners[header.value] = loops.owners[body.value] = loop;
+      ControlQuota quota{{}};
+      ExtendLoopExitCorridors(graph, roots, loops, quota, cuts, {}, nullptr,
+          demanded ? std::optional{header} : std::nullopt);
+      test::Check((loops.owners[access.value] == loop) == (demanded && boundary == Boundary::kPrivate));
+      test::Check(!loops.owners[foreign.value]);
+    }
+  }
+}
 void SiblingLoopContinuation() {
   using Kind = analysis::FlowEdgeKind;
   enum class Entry { kForeignPrefix, kForeignHeader, kLoopAcquisition };
@@ -812,6 +855,7 @@ int main(int argc, char** argv) {
   }
   PreservingContinuation();
   TerminalBoundaries();
+  RequiredLoopActivation();
   SiblingLoopContinuation();
   NestedPrivateTerminal();
   SharedExitCorridor(false);

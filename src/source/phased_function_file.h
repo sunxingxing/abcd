@@ -65,8 +65,8 @@ class FilePhasedFunction {
       const ClassPrivateInstallation* private_class = nullptr);
   std::variant<std::uint64_t, ForOfPlacementFailure> RetryIteratorContinuation(
       const TreeCensusFailure&, analysis::SemanticBudget);
-  std::variant<std::uint64_t, ExceptionControlError> RetryCaptureScope(
-      ControlScopeDemand, analysis::SemanticBudget);
+  std::variant<std::uint64_t, ExceptionControlError> RetryLexicalScope(
+      LexicalScopeDemand, analysis::SemanticBudget);
   const abc::MethodBody& Body() const;
   const abc::MethodBody& OriginalBody() const;
   const PhasedCaptureGap* CaptureGap() const;

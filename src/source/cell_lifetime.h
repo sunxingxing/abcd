@@ -45,6 +45,11 @@ struct DeferredCaptureScopeEscape {
   analysis::OpId creation;
   bool operator==(const DeferredCaptureScopeEscape&) const = default;
 };
+struct LoopCellScopeEscape {
+  analysis::OpId allocation, access;
+  ControlNodeId loop_header;
+};
+using CellScopeEscape = std::variant<DeferredCaptureScopeEscape, LoopCellScopeEscape>;
 // Native-declaration candidates, NOT an AST certificate. Mirrors only the
 // lexical containers required by checked control regions. A declaration is
 // never lifted across an arm/loop boundary to make an escaping access fit.
@@ -62,8 +67,8 @@ struct ForOfEmissionView;
 // input; none of these borrowed inputs survives this call.
 // Deferred cells additionally require every access/demand inside the unique
 // store scope, with no extra loop entry relative to the original allocation.
-// The optional witness identifies an out-of-scope closure creation after the
-// declaration and creation have both been placed. Other failures leave it empty.
+// The optional witness identifies a deferred capture or loop-local access
+// with checked cell identity whose source layout lost the required scope.
 [[nodiscard]] std::variant<CellLifetimes, CellLifetimeError> BuildPhasedCellLifetimes(
     const analysis::ValueProgram& graph, const analysis::ValueEnvironments& environments,
     const CellPlan& cells, const ExceptionTreeInput& exceptions,
@@ -71,6 +76,6 @@ struct ForOfEmissionView;
     const ForOfEvaluationPlan* iteration = nullptr,
     const ForOfEmissionView* view = nullptr,
     std::span<const std::optional<analysis::OpId>> deferred = {},
-    std::optional<DeferredCaptureScopeEscape>* capture_escape = nullptr);
+    std::optional<CellScopeEscape>* escape = nullptr);
 }  // namespace abcd::source
 #endif

@@ -201,7 +201,7 @@ std::variant<ExceptionControl, ExceptionControlError, ExceptionControlFailure, E
     const VerifiedProtocolRegionOwnership* protocols,
     std::shared_ptr<const IteratorContinuationProof> continuations,
     std::shared_ptr<const SinglePassScopes> single_pass, TryExitMode exit_mode,
-    std::optional<ControlScopeDemand> scope) {
+    std::optional<LexicalScopeDemand> scope) {
   const MethodPerformanceScope performance(MethodPhase::kControl);
   try {
     ControlQuota quota(budget);
@@ -215,8 +215,13 @@ std::variant<ExceptionControl, ExceptionControlError, ExceptionControlFailure, E
             f->kind == ForOfPlacementError::kWorkLimit ? Error::kWorkLimit : Error::kStructure;
       quota.Work(std::get<std::uint64_t>(checked));
     }
+    std::optional<ControlLoopScopeDemand> loop_scope;
+    if (scope) {
+      Require(!protocols && !single_pass && !continuations, Error::kInput);
+      if (const auto* demand = std::get_if<ControlLoopScopeDemand>(&*scope)) loop_scope = *demand;
+    }
     auto topology = protocols?ProjectProtocolControl(graph,regions,input,*protocols,quota,continuations):
-        ProjectExceptionControl(graph, regions, quota, exit_mode);
+        ProjectExceptionControl(graph, regions, quota, exit_mode, loop_scope);
     // The ordinary route may report a multi-exit region for the completion
     // retry. A proposed forwarding tail cannot itself publish ordinary control.
     Require(protocols || !regions.layout.requires_forwarding, Error::kStructure);
@@ -232,14 +237,14 @@ std::variant<ExceptionControl, ExceptionControlError, ExceptionControlFailure, E
     ControlQuota skeleton_quota(quota.Remaining());
     auto skeleton = [&] {
       try {
-        if (scope) {
-          Require(!protocols && !single_pass && topology.loops.loops.empty(), Error::kStructure);
+        if (const auto* deferred = scope ? std::get_if<ControlScopeDemand>(&*scope) : nullptr) {
+          Require(topology.loops.loops.empty(), Error::kStructure);
           std::optional<analysis::WorkBlockId> declaration, capture;
           for (std::uint32_t n = 0; n < topology.mapping.units.size(); ++n) {
             skeleton_quota.Work();
             if (const auto* phase = std::get_if<PhaseControlUnit>(&topology.mapping.units[n])) {
-              if (phase->block == scope->declaration) declaration = analysis::WorkBlockId{n};
-              if (phase->block == scope->capture) capture = analysis::WorkBlockId{n};
+              if (phase->block == deferred->declaration) declaration = analysis::WorkBlockId{n};
+              if (phase->block == deferred->capture) capture = analysis::WorkBlockId{n};
             }
           }
           Require(declaration && capture, Error::kStructure);
@@ -362,7 +367,7 @@ static std::variant<std::uint64_t, ExceptionControlError> VerifyExceptionControl
   const MethodPerformanceScope performance(MethodPhase::kControlValidation);
   try {
     if(control.single_pass) {
-      Require(protocols!=nullptr,Error::kInput);
+      Require(protocols != nullptr && !control.loop_scope, Error::kInput);
       auto built=BuildExceptionControl(body,graph,input,regions,budget,protocols,control.continuations,control.single_pass);
       const auto* expected=std::get_if<ExceptionControl>(&built);
       if(!expected)return std::visit([](const auto& value){using T=std::decay_t<decltype(value)>;if constexpr(std::is_same_v<T,ExceptionControl>)return Error::kStructure;else if constexpr(std::is_same_v<T,ExceptionControlError>)return value;else return value.kind;},built);
@@ -389,8 +394,9 @@ static std::variant<std::uint64_t, ExceptionControlError> VerifyExceptionControl
       quota.Work(std::get<std::uint64_t>(checked));
     }
     Require(protocols || !regions.layout.requires_forwarding, Error::kStructure);
+    Require(!control.loop_scope || !protocols, Error::kInput);
     auto topology = protocols?ProjectProtocolControl(graph,regions,input,*protocols,quota,continuations):
-        ProjectExceptionControl(graph, regions, quota, exit_mode);
+        ProjectExceptionControl(graph, regions, quota, exit_mode, control.loop_scope);
     if (control.skeleton.forward_regions && protocols && topology.ports.empty()) {
       const ControlGraphView view{ControlProjection{graph.revision,graph.cfg_revision,topology.blocks,topology.edges}};
       const auto roots = Roots(topology, quota);

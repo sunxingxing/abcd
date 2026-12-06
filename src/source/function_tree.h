@@ -35,7 +35,7 @@ struct FunctionTreeFailure {
   std::variant<std::monostate, ExpressionFailure, ControlError, ExceptionControlError, CompletionError,
       TreeFlowError, TreeStructureError, TreeSemanticFailure, EvaluationFailure> cause;
   std::optional<TreeFailureEvidence> tree;
-  std::optional<DeferredCaptureScopeEscape> deferred_capture_escape;
+  std::optional<CellScopeEscape> cell_scope_escape;
   std::optional<ForOfPlacementFailure> placement;
   FunctionTreeFailure(FunctionTreeError value) : kind(value) {}  // NOLINT: implicit kind.
   std::optional<abc::EntityOffset> method;

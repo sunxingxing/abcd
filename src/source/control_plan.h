@@ -121,6 +121,13 @@ using ControlResult = std::variant<ControlPlan, ControlError, ControlFailure>;
 struct ControlScopeDemand {
   analysis::WorkBlockId declaration, capture;
 };
+// A checked cell access needs the activation containing its declaration.
+// The header is in the stable prefix of the ordinary exception projection.
+struct ControlLoopScopeDemand {
+  ControlNodeId header;
+  analysis::WorkBlockId access;
+};
+using LexicalScopeDemand = std::variant<ControlScopeDemand, ControlLoopScopeDemand>;
 inline ControlError ControlResultError(const ControlResult& result) {
   if (const auto* error = std::get_if<ControlError>(&result)) return *error;
   return std::get<ControlFailure>(result).kind;
