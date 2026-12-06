@@ -10,6 +10,7 @@
 #include "call_plan.h"
 #include "literal_field_forest.h"
 #include "object_rest_plan.h"
+#include "for_of_evaluation.h"
 
 #include <limits>
 #include <type_traits>
@@ -181,18 +182,23 @@ PhaseCorridors::PhaseCorridors(const ValueProgram& graph, const EvaluationPlan& 
     }
     for (std::size_t b = 0; b < graph.blocks.size(); ++b) {
       budget.Step(); const auto& block = graph.blocks[b];
+      const auto& phase = graph.phases[b];
+      const auto* returned = phase.phase == ExceptionPhase::kCommit && phase.operation ?
+          YieldReturnBranch(plan, *phase.operation) : nullptr;
       auto successor = CorridorLink::kNoSuccessor;
       std::size_t count = 0;
       for (CorridorLink::Ordinal e = 0; e < block.edge_count; ++e) {
         budget.Step();
-        if (graph.edges[block.first_edge.value + e].kind == FlowEdgeKind::kException) continue;
+        const EdgeId id{block.first_edge.value + e};
+        if (graph.edges[id.value].kind == FlowEdgeKind::kException || (returned && returned->returned == id)) continue;
         ++count;
         successor = e;
       }
       if (count != 1 || graph.phases[b].phase == ExceptionPhase::kCatch) continue;
       const auto& flow = graph.edges[block.first_edge.value + successor];
       auto& entry = links[flow.target.value].entry;
-      if (flow.kind != FlowEdgeKind::kFallthrough || entry != CorridorEntry::kSingle ||
+      if ((flow.kind != FlowEdgeKind::kFallthrough && (!returned ||
+          returned->next != EdgeId{block.first_edge.value + successor})) || entry != CorridorEntry::kSingle ||
           graph.phases[flow.target.value].phase == ExceptionPhase::kCatch) continue;
       links[b].successor = successor;
       entry = CorridorEntry::kLinked;
@@ -229,7 +235,7 @@ PhaseCorridors::PhaseCorridors(const ValueProgram& graph, const EvaluationPlan& 
         positions_[b] = pos;
         const auto& block = graph.blocks[b];
         for (std::size_t o = block.first_op.value; o < std::size_t(block.first_op.value) + block.op_count; ++o) {
-          budget.Step(); pos.effect_ordinal += Event(graph.ops[o], plan.operations[o]);
+          budget.Step(); pos.effect_ordinal += IsEvent({static_cast<std::uint32_t>(o)});
         }
         const auto next = links[b].Next(block);
         if (!next) break;
@@ -285,6 +291,11 @@ PhaseCorridors::PhaseCorridors(const ValueProgram& graph, const EvaluationPlan& 
     const auto operand = ResolveEvaluationOperand(plan, use.operand);
     const auto* value = std::get_if<ValueId>(&operand);
     if (!value) continue;
+    if (plan.for_of && !plan.for_of->yield_returns.empty() &&
+        IsForOfProjectedUse(graph, plan, {static_cast<std::uint32_t>(i)})) {
+      const auto* definition = std::get_if<OpResult>(&graph.values[value->value].origin);
+      if (definition && NativeYieldReturn(plan, definition->op)) continue;
+    }
     uses_[value->value].Observe(UseId{static_cast<std::uint32_t>(i)});
   }
 }
@@ -330,7 +341,7 @@ PhaseEffectInterval PhaseCorridors::Interval(OpId op) const {
   return {end - begin, end};
 }
 std::size_t PhaseCorridors::EffectCount(OpId op) const {
-  const bool event = Event(graph_.ops[op.value], plan_.operations[op.value]);
+  const bool event = IsEvent(op);
   if (!event) return 0;
   if (std::holds_alternative<ValueModuleRead>(graph_.ops[op.value].operation)) {
     // IndexModuleEvaluations proved adjacency through the read's empty Commit
@@ -341,6 +352,9 @@ std::size_t PhaseCorridors::EffectCount(OpId op) const {
     return kGuardedReadEffects;
   }
   return 1;
+}
+bool PhaseCorridors::IsEvent(OpId op) const {
+  return !YieldReturnDispatch(plan_, op) && Event(graph_.ops[op.value], plan_.operations[op.value]);
 }
 PhaseCorridors::PhaseCorridors(const ValueProgram& graph, const EvaluationPlan& plan,
     PhaseBudget& budget, const ExceptionResultStages& normal, WorkBlockId entry,
@@ -431,7 +445,7 @@ bool PhaseCorridors::EmbeddableSuspension(OpId operation) const {
     // A native yield preserves NEXT, THROW and RETURN inside an expression.
     // An explicit RETURN cleanup still needs the standalone statement that
     // CompletionTree encloses. Exception staging likewise needs its own root.
-    return !yield->origin.return_route && !HasCatchCopies(operation);
+    return (!yield->origin.return_route || NativeYieldReturn(plan_, operation)) && !HasCatchCopies(operation);
   }
   // A uniform save can cover an await and its consumer. The emission proof
   // checks the successful resume boundary and the original catch state.

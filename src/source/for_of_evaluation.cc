@@ -1,6 +1,7 @@
 #include "for_of_derivation.h"
 #include "for_of_evaluation.h"
 #include "completion_ports.h"
+#include "abcd/analysis/coroutine.h"
 #include "abcd/analysis/detail/prepaid_shared.h"
 #include "../analysis/idf_scratch.h"
 #include "../analysis/value_edits.h"
@@ -19,11 +20,157 @@ struct Quota {
   void Retain(std::size_t n){memory.Retain(n);}
   template<class T>void Array(std::vector<T>& v,std::size_t n){if(n>UINT32_MAX || n>memory.Available()/sizeof(T))throw ForOfIterationFailure{Error::kResourceLimit};Step(n);Retain(n*sizeof(T));v.resize(n);Retain((v.capacity()-n)*sizeof(T));}
 };
+std::optional<std::int32_t> ResumeInteger(const ValueProgram& graph, const ForOfIdentityIndex& identity,
+    const ValueOperand& operand) {
+  if (const auto* integer = std::get_if<analysis::IntegerLiteral>(&operand)) return integer->value;
+  const auto* value = std::get_if<ValueId>(&operand);
+  if (!value) return {};
+  const auto* definition = std::get_if<OpResult>(&graph.values[identity.canonical[value->value].value].origin);
+  if (!definition) return {};
+  const auto constant = ImmediateCopyOperand(graph, definition->op);
+  const auto* integer = constant ? std::get_if<analysis::IntegerLiteral>(&*constant) : nullptr;
+  return integer ? std::optional{integer->value} : std::nullopt;
+}
+void IndexYieldReturns(const ValueProgram& graph, const ForOfEvaluationInput& input,
+    ForOfEvaluationPlan& plan, Quota& quota) {
+  if (!plan.completion_ports || input.input.flow.yields.empty()) return;
+  struct Site { abc::CodeOffset branch; OpId yield; };
+  std::pmr::vector<Site> sites(&quota.memory);
+  const auto original_pc = [&](OpId id) {
+    const auto& origin = graph.origins[graph.ops[id.value].origin.value];
+    return origin.original.value_or(origin.pc);
+  };
+  for (std::uint32_t i = 0; i < graph.ops.size(); ++i) {
+    quota.Step(); const auto& op = graph.ops[i];
+    if (const auto* yield = std::get_if<ValueYield>(&op.operation); yield && op.result &&
+        yield->origin.return_route && yield->origin.return_route->completion)
+      sites.push_back({yield->origin.return_route->branch, {i}});
+  }
+  if (sites.empty()) return;
+  std::ranges::sort(sites, [&](auto a, auto b) { quota.Step(); return a.branch < b.branch; });
+  const auto& control = input.control;
+  for (std::uint32_t index = 0; index < control.units.size(); ++index) {
+    quota.Step();
+    const auto* unit = std::get_if<PhaseControlUnit>(&control.units[index]);
+    const auto& layout = control.skeleton.nodes[index];
+    if (!unit || !layout.arms || layout.decision || !layout.arms->fallthrough) continue;
+    const auto& phase = graph.phases[unit->block.value];
+    if (phase.phase != ExceptionPhase::kCommit || !phase.operation) continue;
+    const auto branch = *phase.operation;
+    const auto& dispatch = graph.ops[branch.value];
+    const auto* test = std::get_if<ValueBranch>(&dispatch.operation);
+    if (!test || test->predicate != UnaryOperator::kFalseOrZero || dispatch.use_count != 1) continue;
+    const auto pc = original_pc(branch);
+    const auto site = std::ranges::lower_bound(sites, pc,
+        [&](auto a, auto b) { quota.Step(); return a < b; }, &Site::branch);
+    if (site == sites.end() || site->branch != pc) continue;
+    const auto return_arm = *layout.arms->fallthrough;
+    auto close = return_arm;
+    const auto& yield = graph.ops[site->yield.value];
+    const auto& origin = std::get<ValueYield>(yield.operation).origin;
+    std::optional<OpId> preparation;
+    std::optional<EdgeId> preparation_commit, close_entry;
+    std::optional<WorkBlockId> return_block;
+    if (const auto* first = std::get_if<PhaseControlUnit>(&control.units[return_arm.value])) {
+      // O0 can preserve the normalized RETURN test as a local scalar write.
+      // Its Before and Commit belong to this completion, with the same
+      // reachability and invariant Boolean certified by generator preparation.
+      const auto& capture = graph.phases[first->block.value];
+      const auto& first_node = control.skeleton.nodes[return_arm.value];
+      if (capture.phase != ExceptionPhase::kBefore || !capture.operation || !first_node.next || first_node.arms) continue;
+      const auto& sites = input.input.flow.yields;
+      const auto yield_pc = graph.origins[yield.origin.value].pc;
+      const auto normalized = std::ranges::lower_bound(sites, yield_pc,
+          [&](auto a, auto b) { quota.Step(); return a < b; }, &YieldSite::pc);
+      if (normalized == sites.end() || normalized->pc != yield_pc ||
+          normalized->return_test_capture != graph.origins[graph.ops[capture.operation->value].origin.value].pc) continue;
+      const auto stored = ImmediateCopyOperand(graph, *capture.operation);
+      const auto* truth = stored ? std::get_if<SpecialValue>(&*stored) : nullptr;
+      if (!truth || *truth != SpecialValue::kTrue) continue;
+      const auto commit_id = *first_node.next;
+      const auto* commit_unit = std::get_if<PhaseControlUnit>(&control.units[commit_id.value]);
+      const auto& commit_node = control.skeleton.nodes[commit_id.value];
+      if (!commit_unit || !commit_node.next || commit_node.arms) continue;
+      const auto& commit = graph.phases[commit_unit->block.value];
+      if (commit.phase != ExceptionPhase::kCommit || commit.operation != capture.operation) continue;
+      const auto& before = graph.blocks[first->block.value];
+      const auto& after = graph.blocks[commit_unit->block.value];
+      if (before.edge_count != 1 || after.edge_count != 1 ||
+          graph.edges[before.first_edge.value].target != commit_unit->block) continue;
+      close = *commit_node.next;
+      preparation = capture.operation;
+      preparation_commit = before.first_edge;
+      close_entry = after.first_edge;
+      return_block = first->block;
+    }
+    const auto* action = std::get_if<ProtocolCloseUnit>(&control.units[close.value]);
+    if (!action || action->pending.kind != PendingCompletionKind::kReturn ||
+        action->continuation != CloseContinuationPlacement::kOrdinary || control.skeleton.nodes[close.value].next ||
+        !std::holds_alternative<CompletionCaller>(action->pending.target)) continue;
+    const auto* payload = std::get_if<SsaValueId>(&action->pending.payload);
+    if (!payload || payload->value >= graph.input.values.size() ||
+        plan.identity.canonical[graph.input.values[payload->value].value] != plan.identity.canonical[yield.result->value]) continue;
+    if (close_entry) {
+      const auto& original = graph.edges[close_entry->value];
+      if (action->entry != CompletionEdge{graph.phases[original.source.value].input, original.successor}) continue;
+    }
+    const auto continuation = layout.arms->taken ? layout.arms->taken : layout.next;
+    if (!continuation || (layout.arms->taken && layout.next)) continue;
+    const auto* next_phase = std::get_if<PhaseControlUnit>(&control.units[continuation->value]);
+    if (!next_phase) continue;
+    const auto next_operation = graph.phases[next_phase->block.value].operation;
+    if (!next_operation || original_pc(*next_operation) != origin.continuation) continue;
+    std::optional<EdgeId> next, returned;
+    const auto& block = graph.blocks[unit->block.value];
+    for (std::uint32_t offset = 0; offset < block.edge_count; ++offset) {
+      quota.Step(); const EdgeId edge{block.first_edge.value + offset};
+      const auto& original = graph.edges[edge.value];
+      if (original.kind == FlowEdgeKind::kTaken && original.target == next_phase->block) next = edge;
+      if (original.kind == FlowEdgeKind::kFallthrough && (return_block ?
+          original.target == *return_block : action->entry == CompletionEdge{phase.input, original.successor})) returned = edge;
+    }
+    if (!next || !returned) continue;
+    const auto* condition = std::get_if<ValueId>(&graph.uses[dispatch.first_use.value].operand);
+    const auto* definition = condition ? std::get_if<OpResult>(&graph.values[condition->value].origin) : nullptr;
+    if (!definition || !graph.values[condition->value].first_use ||
+        *graph.values[condition->value].first_use != dispatch.first_use || graph.uses[dispatch.first_use.value].next) continue;
+    const auto& predicate = graph.ops[definition->op.value];
+    const auto* equal = std::get_if<ValueBinary>(&predicate.operation);
+    if (!equal || equal->op != BinaryOperator::kEqual || predicate.use_count != 2) continue;
+    const auto lhs = ResumeInteger(graph, plan.identity, graph.uses[predicate.first_use.value].operand);
+    const auto rhs = ResumeInteger(graph, plan.identity, graph.uses[predicate.first_use.value + 1].operand);
+    if (lhs != static_cast<std::int32_t>(CoroutineResumeMode::kNext) ||
+        rhs != static_cast<std::int32_t>(CoroutineResumeMode::kReturn)) continue;
+    // Mode is the normalized NEXT constant. This comparison cannot invoke
+    // numeric coercion or write an external slot. Its sole source read is the
+    // dispatch; the independently checked close owns the other completion.
+    if (plan.yield_returns.empty()) {
+      quota.Array(plan.yield_returns, sites.size());
+      plan.yield_returns.clear();
+    }
+    quota.Require(plan.yield_returns.size() < plan.yield_returns.capacity());
+    plan.yield_returns.push_back({site->yield, definition->op, branch, action->protocol,
+        close, *continuation, *next, *returned, preparation, preparation_commit, close_entry});
+  }
+  std::ranges::sort(plan.yield_returns, [&](auto a, auto b) { quota.Step(); return a < b; },
+      &ForOfYieldReturn::branch);
+  quota.Require(std::ranges::is_sorted(plan.yield_returns, [&](auto a, auto b) { quota.Step(); return a < b; },
+      &ForOfYieldReturn::yield));
+}
 // absorb_copies: without a port graph, also absorb plain register copies of
 // private close state from the loop body. Optimized code spills that state
 // into handler registers; it is tried only after the stricter plan refuses.
 void Index(const ValueProgram& g,const ForOfEvaluationInput& source,ForOfEvaluationPlan& p,Quota& q,bool absorb_copies) {
   q.Array(p.operations,g.ops.size());q.Array(p.values,g.values.size());q.Array(p.uses,g.uses.size());
+  for(std::size_t o=0;o<p.operations.size();++o){q.Step();p.operations[o]=p.identity.operations[o];}
+  for (const auto& route : p.yield_returns) for (const auto op : {route.predicate, route.branch}) {
+    q.Step(); q.Require(!p.operations[op.value]);
+    p.operations[op.value] = ForOfMember{route.protocol, ForOfRole::kYieldReturnDispatch};
+  }
+  for (const auto& route : p.yield_returns) if (route.preparation) {
+    q.Step(); q.Require(!p.operations[route.preparation->value]);
+    p.operations[route.preparation->value] = ForOfMember{route.protocol, ForOfRole::kYieldReturnDispatch};
+  }
   std::pmr::vector<std::uint8_t> ordinary(g.values.size(),0,&q.memory);
   std::pmr::deque<ValueId> pending(&q.memory);
   std::pmr::vector<std::uint8_t> body_nodes(source.input.flow.nodes.size(),0,&q.memory);
@@ -59,7 +206,7 @@ void Index(const ValueProgram& g,const ForOfEvaluationInput& source,ForOfEvaluat
       }
   }
   for(const auto& use:g.uses){q.Step();if(use.life!=ValueLife::kLive)continue;const auto* v=std::get_if<ValueId>(&use.operand);if(!v)continue;
-    if(const auto* o=std::get_if<OpId>(&use.owner);o && !p.identity.operations[o->value] &&
+    if(const auto* o=std::get_if<OpId>(&use.owner);o && !p.operations[o->value] &&
         (!inline_closes || !CanErasePureOp(g.ops[o->value])) &&
         (source.ownership.Forwarding().operations.empty() || !source.ownership.Forwarding().operations[o->value]))keep(*v);
   }
@@ -154,7 +301,6 @@ void Index(const ValueProgram& g,const ForOfEvaluationInput& source,ForOfEvaluat
       }
     }
   }
-  for(std::size_t o=0;o<p.operations.size();++o){q.Step();p.operations[o]=p.identity.operations[o];}
   const auto& forwarding=source.ownership.Forwarding();
   if(!forwarding.operations.empty())for(std::uint32_t o=0;o<g.ops.size();++o){q.Step();if(forwarding.operations[o]){if(p.operations[o]){q.Require(p.operations[o]->role==ForOfRole::kClose || p.operations[o]->role==ForOfRole::kTransport);continue;}p.operations[o]=ForOfMember{IteratorProtocolId{0},ForOfRole::kForwarded};}}
   // Closed scalar dependencies of close code can be transported without a
@@ -222,6 +368,10 @@ void Index(const ValueProgram& g,const ForOfEvaluationInput& source,ForOfEvaluat
     if(const auto* def=std::get_if<OpResult>(&origin)){
       const auto& op=g.ops[def->op.value];if(!p.operations[def->op.value]){q.Require(CanErasePureOp(op));p.operations[def->op.value]=ForOfMember{protocol,ForOfRole::kTransport};inputs(def->op,protocol);}
     }else if(std::holds_alternative<PhiDefinition>(origin)){for(auto u=first[v.value];u;u=next[u->value]){q.Step();if(const auto* value=std::get_if<ValueId>(&g.uses[u->value].operand))claim(*value,protocol,v);}}
+  }
+  for (const auto& route : p.yield_returns) if (route.preparation) {
+    q.Step(); const auto result = g.ops[route.preparation->value].result;
+    q.Require(result && !ordinary[result->value]);
   }
   for(std::uint32_t u=0;u<g.uses.size();++u){q.Step();const auto& use=g.uses[u];if(use.life!=ValueLife::kLive)continue;const auto* v=std::get_if<ValueId>(&use.operand);
     if(const auto* target=std::get_if<ValueId>(&use.owner);target && p.values[target->value]) {
@@ -361,6 +511,7 @@ std::variant<ForOfEvaluationPlan,ForOfIterationFailure> BuildForOfEvaluationPlan
     p.iteration=std::get<ForOfIterationProof>(std::move(y));q.Retain(p.iteration.allocated_bytes);q.Step(p.iteration.work);
     auto z=proofs.BuildEvents(p.iteration,q.Remaining());if(const auto* f=std::get_if<ForOfIterationFailure>(&z))return *f;
     p.events=std::get<ForOfEvents>(std::move(z));q.Retain(p.events.allocated_bytes);q.Step(p.events.work);
+    IndexYieldReturns(g,i,p,q);
     try{Index(g,i,p,q,false);}
     catch(const ForOfIterationFailure& f) {
       if(f.kind!=Error::kCorrespondence || p.completion_ports)throw;
@@ -374,7 +525,7 @@ std::variant<ForOfEvaluationPlan,ForOfIterationFailure> BuildForOfEvaluationPlan
       q.Require(!owner || *owner==definition.protocol);owner=definition.protocol;
     }
     IndexCloseCopySources(g,i,p,q);
-    p.allocated_bytes=p.identity.allocated_bytes+p.iteration.allocated_bytes+p.events.allocated_bytes+(p.operations.capacity()+p.values.capacity())*sizeof(std::optional<ForOfMember>)+p.uses.capacity()*sizeof(ForOfUseDisposition)+p.bindings.capacity()*sizeof(std::optional<IteratorProtocolId>)+p.outputs.capacity()*sizeof(ForOfNativeOutput);p.work=q.initial-q.left;return p;
+    p.allocated_bytes=p.identity.allocated_bytes+p.iteration.allocated_bytes+p.events.allocated_bytes+(p.operations.capacity()+p.values.capacity())*sizeof(std::optional<ForOfMember>)+p.uses.capacity()*sizeof(ForOfUseDisposition)+p.bindings.capacity()*sizeof(std::optional<IteratorProtocolId>)+p.outputs.capacity()*sizeof(ForOfNativeOutput)+p.yield_returns.capacity()*sizeof(ForOfYieldReturn);p.work=q.initial-q.left;return p;
   }catch(const ForOfIterationFailure& f){return f;}catch(const std::bad_alloc&){return ForOfIterationFailure{Error::kResourceLimit};}catch(const std::length_error&){return ForOfIterationFailure{Error::kResourceLimit};}
 }
 class ForOfEvaluationPublication {
@@ -421,9 +572,10 @@ std::variant<std::uint64_t,ForOfIterationFailure> VerifyForOfEvaluationPlan(
     return std::uint64_t{1};
   }
   auto built=BuildForOfEvaluationPlan(g,i,budget);if(const auto* f=std::get_if<ForOfIterationFailure>(&built))return *f;const auto& e=std::get<ForOfEvaluationPlan>(built);
-  const auto cost=e.outputs.size()+e.operations.size()+e.values.size()+e.uses.size()+e.bindings.size()+e.events.events.size()+e.events.commits.size()+e.events.ports.size()+e.identity.loops.size()+e.iteration.definitions.size()+e.iteration.phis.size()+e.iteration.references.size()+e.iteration.iterations.size()+e.identity.operations.size()+e.identity.values.size()+e.identity.uses.size()+e.identity.canonical.size()+1;
+  const auto cost=e.outputs.size()+e.operations.size()+e.values.size()+e.uses.size()+e.bindings.size()+e.events.events.size()+e.events.commits.size()+e.events.ports.size()+e.identity.loops.size()+e.iteration.definitions.size()+e.iteration.phis.size()+e.iteration.references.size()+e.iteration.iterations.size()+e.identity.operations.size()+e.identity.values.size()+e.identity.uses.size()+e.identity.canonical.size()+e.yield_returns.size()+1;
   if(cost>budget.work-e.work)return ForOfIterationFailure{Error::kWorkLimit};
   if(p.identity.canonical!=e.identity.canonical)return ForOfIterationFailure{Error::kCorrespondence};
+  if(p.yield_returns!=e.yield_returns)return ForOfIterationFailure{Error::kCorrespondence};
   if(p.completion_ports!=e.completion_ports || p.outputs!=e.outputs || p.bindings!=e.bindings || p.operations!=e.operations || p.values!=e.values || p.uses!=e.uses || p.identity.loops!=e.identity.loops || p.identity.operations!=e.identity.operations || p.identity.values!=e.identity.values || p.identity.uses!=e.identity.uses || p.identity.revision!=g.revision || p.identity.cfg_revision!=g.cfg_revision || p.iteration.revision!=g.revision || p.iteration.cfg_revision!=g.cfg_revision || p.iteration.iterations!=e.iteration.iterations || p.iteration.definitions!=e.iteration.definitions || p.iteration.phis!=e.iteration.phis || p.iteration.references!=e.iteration.references || p.events.revision!=g.revision || p.events.cfg_revision!=g.cfg_revision || p.events.events!=e.events.events || p.events.commits!=e.events.commits || p.events.ports!=e.events.ports)return ForOfIterationFailure{Error::kCorrespondence};
   return e.work+cost;
 }

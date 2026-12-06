@@ -374,7 +374,7 @@ std::variant<PhaseEvaluationCost, EvaluationFailure> BuildPhaseExpressions(
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       budget.Step(); const OpId id{static_cast<std::uint32_t>(i)};
       if ((plan.operations[i].kind == EvaluationKind::kInline || plan.argument_prefixes.Owns(id)) &&
-          PhaseCorridors::Event(graph.ops[i], plan.operations[i]) &&
+          corridors.IsEvent(id) &&
           (std::holds_alternative<ValueBranch>(graph.ops[roots[i].value].operation) ||
            (catches.MayThrow(id) &&
             !catches.SameCatch(id, roots[i])))) rejected[roots[i].value] = 1;
@@ -550,7 +550,7 @@ std::variant<PhaseEvaluationCost, EvaluationFailure> CheckPhaseExpressionForest(
       }
       if ((plan.operations[i].kind == EvaluationKind::kInline || plan.argument_prefixes.Owns(id)) && !in_composition(i) &&
           !CrossLogicalInline(graph, plan, id) &&
-          PhaseCorridors::Event(graph.ops[i], plan.operations[i]) && catches.MayThrow(id))
+          corridors.IsEvent(id) && catches.MayThrow(id))
         Require(catches.SameCatch(id, roots[i]), Error::kOrder);
     }
     const auto cost = budget.Cost();

@@ -20,7 +20,8 @@ struct ForOfIdentityFailure {
 };
 enum class ForOfRole : std::uint8_t {
   kAcquisition, kCachedNext, kAdvance, kObjectCheck, kDone, kDecision,
-  kValue, kTransport, kClose, kForwarded, kAdvanceCallee, kAdvanceAwait
+  kValue, kTransport, kClose, kForwarded, kAdvanceCallee, kAdvanceAwait,
+  kYieldReturnDispatch
 };
 struct ForOfMember {
   IteratorProtocolId protocol;

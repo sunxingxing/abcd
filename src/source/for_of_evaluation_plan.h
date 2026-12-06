@@ -52,6 +52,17 @@ struct ForOfNativeOutput {
   analysis::UseId occurrence;
   bool operator==(const ForOfNativeOutput&) const = default;
 };
+// The physical RETURN arm of a native yield is already a certified iterator
+// close. Only its NEXT edge participates in ordinary expression evaluation.
+struct ForOfYieldReturn {
+  analysis::OpId yield, predicate, branch;
+  IteratorProtocolId protocol;
+  ControlId close, continuation;
+  analysis::EdgeId next, returned;
+  std::optional<analysis::OpId> preparation;
+  std::optional<analysis::EdgeId> preparation_commit, close_entry;
+  bool operator==(const ForOfYieldReturn&) const = default;
+};
 struct ForOfEvaluationPlan {
   std::shared_ptr<const CompletionPorts> completion_ports;
   ForOfIdentityIndex identity;
@@ -60,6 +71,7 @@ struct ForOfEvaluationPlan {
   std::vector<std::optional<ForOfMember>> operations, values;
   std::vector<ForOfUseDisposition> uses;
   std::vector<ForOfNativeOutput> outputs;
+  std::vector<ForOfYieldReturn> yield_returns;
   // Ordinary source binding aliases, separately indexed from private protocol
   // values. Their storage survives a body evaluation, not the whole invocation.
   std::vector<std::optional<IteratorProtocolId>> bindings;

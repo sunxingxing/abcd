@@ -128,6 +128,7 @@ class PhaseCorridors {
   bool MatchesArgumentPrefix(analysis::OpId prior, analysis::OpId call, analysis::UseId input,
       std::span<const analysis::OpId> prefixes, std::size_t position) const;
   std::size_t EffectCount(analysis::OpId op) const;
+  bool IsEvent(analysis::OpId op) const;
   PhaseEffectInterval Interval(analysis::OpId op) const;
   static bool Aggregate(const analysis::ValueOperation& operation);
   static bool Expression(const analysis::ValueOperation& operation);

@@ -507,6 +507,9 @@ class TreeBuilder {
           if(const auto* phase=std::get_if<PhaseControlUnit>(&exceptions_->control.units[next->value])) {
             const auto& p=graph_.phases[phase->block.value];
             if(p.phase==analysis::ExceptionPhase::kCommit && p.operation) {
+              if (const auto* route = YieldReturnBranch(evaluation_, *p.operation)) {
+                next = route->continuation; continue;
+              }
               const auto m=evaluation_.for_of->operations[p.operation->value];
               if(m && m->role==ForOfRole::kDecision){next=iteration_->loops[m->protocol.value].body;continue;}
             }
@@ -2627,6 +2630,9 @@ class TreeBuilder {
     }
     if (phase.phase == analysis::ExceptionPhase::kCommit && phase.operation &&
         std::holds_alternative<analysis::ValueBranch>(graph_.ops[phase.operation->value].operation)) {
+      if (const auto* route = YieldReturnBranch(evaluation_, *phase.operation)) {
+        EmitEdge(route->next, draft); return;
+      }
       if (enumeration_) if (const auto member = evaluation_.for_in->operations[phase.operation->value];
           member && member->role == ForInRole::kDecision) {
         const auto& protocol = evaluation_.for_in->loops[member->loop];

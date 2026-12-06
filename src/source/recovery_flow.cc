@@ -1288,6 +1288,13 @@ class FlowBuilder {
         route = FlowExcludedEnumerationTestFailure{};
         continue;
       }
+      if (result.original->iterations) {
+        const auto& operation = result.original->iterations->operations[exit.op.value];
+        if (operation && operation->role == ForOfRole::kYieldReturnDispatch) {
+          route = FlowExcludedYieldReturnTestFailure{};
+          continue;
+        }
+      }
       if(!result.original->exception_causes.empty()&&
           result.original->exception_causes[i]==analysis::ExceptionCause::kResourceExhaustion) {
         // The input adapter proves the cause; the explicit source contract
@@ -1693,14 +1700,14 @@ class FlowBuilder {
     }
     Append(result_.iteration_closes,std::move(close));return id;
   }
-  void Abrupt(Point point,Point target,const Context& context,FlowCompletion completion,std::optional<analysis::PendingCompletionKind> transfer={},std::optional<StmtId> destination={}) {
+  void Abrupt(Point point,Point target,const Context& context,FlowCompletion completion,std::optional<analysis::PendingCompletionKind> transfer={},std::optional<StmtId> destination={},bool yield_close=false) {
     if(context.iteration && context.owner && completion!=FlowCompletion::kResumeReturn) {
       auto& statement=result_.statement_semantics[context.owner->value];
       RequireTree(statement && !statement->abrupt,Error::kOwnership);
       statement->abrupt=point;
     }
     if(context.iteration && result_.original && result_.original->iterations &&
-        result_.original->iterations->view.completion_ports && completion!=FlowCompletion::kResumeReturn) {
+        result_.original->iterations->view.completion_ports && (completion!=FlowCompletion::kResumeReturn || yield_close)) {
       RequireTree(!context.finalizer,Error::kUnsupportedSyntax);
       std::optional<StmtId> stop;
       if(completion==FlowCompletion::kJump) {
@@ -1711,12 +1718,13 @@ class FlowBuilder {
             std::holds_alternative<ForOfStmt>(tree_.statements[destination->value].statement))stop=destination;
       }
       const auto pending=transfer.value_or(analysis::PendingCompletionKind::kReturn);
+      const auto close_completion = yield_close ? FlowCompletion::kReturn : completion;
       std::pmr::vector<StmtId> path;
       auto loop=context.iteration;auto continuation=target;
       while(loop && loop!=stop) {
         budget_.Step();RequireTree(loop->value<iteration_scopes_.size() &&
             iteration_scopes_[loop->value] && path.size()<iteration_scopes_.size(),Error::kOwnership);
-        const NativeCloseRouteKey key{*loop,stop,pending,target,completion,CloseFailureTarget(*loop,context)};
+        const NativeCloseRouteKey key{*loop,stop,pending,target,close_completion,CloseFailureTarget(*loop,context)};
         if(const auto found=close_routes_.find(key);found!=close_routes_.end()) {
           continuation=found->second;break;
         }
@@ -1726,9 +1734,9 @@ class FlowBuilder {
         budget_.Step();const auto id=path[i-1];
         RequireTree(id.value<result_.iterations.size() && result_.iterations[id.value],Error::kOwnership);
         const auto thrown=CloseFailureTarget(id,context);
-        const auto c=Close(id,pending,continuation,thrown,completion);
+        const auto c=Close(id,pending,continuation,thrown,close_completion);
         continuation=result_.iteration_closes[c].entry;
-        close_routes_.emplace(NativeCloseRouteKey{id,stop,pending,target,completion,thrown},continuation);
+        close_routes_.emplace(NativeCloseRouteKey{id,stop,pending,target,close_completion,thrown},continuation);
       }
       Link(point,continuation,completion);return;
     }
@@ -2128,7 +2136,20 @@ class FlowBuilder {
         projection_.evaluations[at.id.value]!=ExpressionEvaluation::kInert &&
         !projection_.normal_stores[at.id.value])Link(effect,context.thrown,suspension?FlowCompletion::kResumeThrow:FlowCompletion::kThrow);
     if(suspension)events_[effect.value].kind=FlowEventKind::kSuspend;
-    if(std::holds_alternative<YieldExpr>(node))Abrupt(effect,terminal_,context,FlowCompletion::kResumeReturn);
+    if (std::holds_alternative<YieldExpr>(node)) {
+      bool closes = false;
+      if (result_.original && result_.original->iterations) {
+        const auto& native = *result_.original->iterations;
+        const auto at_route = std::ranges::lower_bound(native.yield_returns, at.id,
+            [&](auto a, auto b) { budget_.Step(); return a < b; }, &OriginalYieldClose::expression);
+        if (at_route != native.yield_returns.end() && at_route->expression == at.id) {
+          RequireTree(context.iteration == native.statements[at_route->route.protocol.value] &&
+              !context.finalizer, Error::kOwnership);
+          closes = true;
+        }
+      }
+      Abrupt(effect, terminal_, context, FlowCompletion::kResumeReturn, {}, {}, closes);
+    }
     // References retain input values once. GetValue precedes call arguments;
     // PutValue follows RHS writes. Receiver/key failures cannot publish access.
     // All motion/liveness/trial consumers see these same phase edges.

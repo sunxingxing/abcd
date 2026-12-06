@@ -1,0 +1,105 @@
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {pathToFileURL} from 'node:url';
+
+const [engine, compiler] = process.argv.slice(2);
+const root = mkdtempSync(join(tmpdir(), 'abcd-generator-yield-reference-'));
+const cases = {
+  named: 'for (const x of iterable) { probe.save(receiver.method(probe.before(x), yield probe.offer(x), probe.after())); }',
+  computed: 'for (const x of iterable) { probe.save(receiver[probe.key()](probe.before(x), yield probe.offer(x))); }',
+  inner_call: 'for (const x of iterable) { probe.save(receiver.method(receiver.prepare(x), yield probe.offer(x))); }',
+  same_call: 'for (const x of iterable) { probe.save(receiver.method(receiver.method(x), yield probe.offer(x))); }',
+  delayed: 'for (const x of iterable) { const received = yield probe.offer(x); probe.save(receiver.method(received)); }',
+};
+
+function observe(run, steps, failure, close) {
+  const log = [];
+  const injected = {};
+  const caller = {};
+  const fault = new Error('observation');
+  function event(name, value) {
+    log.push(name);
+    if (name === failure) throw fault;
+    return value;
+  }
+  let callee = function(...args) {
+    assert.equal(this, receiver);
+    return event('original:' + args.join(','), args.length);
+  };
+  const receiver = {
+    get method() { return event('get method', callee); },
+    prepare(value) { assert.equal(this, receiver); return event('prepare', value); },
+  };
+  const probe = {
+    key() { return event('key', 'method'); },
+    before(value) { return event('before', value + 10); },
+    offer(value) { return event('offer', value); },
+    after() { return event('after', 23); },
+    save(value) { return event('save:' + value); },
+  };
+  let position = 0;
+  const iterator = {
+    next() { return {value: ++position, done: position > 2}; },
+    get return() {
+      event('close getter');
+      if (close === 'absent') return undefined;
+      if (close === 'noncallable') return 2;
+      return function() {
+        assert.equal(this, iterator);
+        assert.equal(arguments.length, 0);
+        return event('close call', close === 'primitive' ? 1 : {});
+      };
+    },
+  };
+  const iterable = {[Symbol.iterator]: () => iterator};
+  const generator = run(probe, receiver, iterable);
+  const values = [];
+  for (const operation of steps) {
+    try {
+      const r = generator[operation](operation === 'return' ? caller : operation === 'throw' ? injected : 17);
+      values.push({done: r.done, value: r.value === caller ? 'caller' : r.value});
+    } catch (error) {
+      values.push(error === injected ? 'injected' : error === fault ? 'fault' : error.name);
+    }
+    if (operation === 'next') callee = function(...args) {
+      assert.equal(this, receiver);
+      return event('replacement:' + args.join(','), -1);
+    };
+  }
+  return {log, values};
+}
+
+const sequences = [['next','next','next','next'], ['next','return','next'], ['next','throw','next'],
+  ['next','next','return','next'], ['return','next'], ['throw','next']];
+let comparisons = 0;
+try {
+  for (const [name, body] of Object.entries(cases)) {
+    const code = `export function* run(probe, receiver, iterable) { ${body} }`;
+    const source = join(root, name + '.js');
+    writeFileSync(source, code);
+    const {run: original} = await import('data:text/javascript,' + encodeURIComponent(code));
+    for (const level of [0, 2]) {
+      const out = join(root, name + '-O' + level);
+      const abc = out + '.abc';
+      execFileSync(compiler, ['--module','--merge-abc','--extension=js','--target-api-version=18',
+        '--opt-level=' + level, '--output=' + abc, source]);
+      execFileSync(engine, [abc,out,'--workers','8','--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(out,'manifest.json')));
+      const record = records.find(item => item.source_status !== 2);
+      assert.ok(record?.source_complete, `${name} O${level}: ${JSON.stringify(record?.source_failure)}`);
+      const {run} = await import(pathToFileURL(join(out, record.source)));
+      for (const steps of sequences) for (const fault of [undefined,'get method','key','before','offer','after','close getter','close call'])
+        for (const close of ['valid','absent','noncallable','primitive']) {
+          assert.deepEqual(observe(run, steps, fault, close), observe(original, steps, fault, close),
+            `${out}/${steps}/${fault}/${close}`);
+          ++comparisons;
+        }
+    }
+  }
+} finally {
+  rmSync(root, {recursive: true, force: true});
+}
+console.log(`Generator member calls across yield: ${comparisons} behavior comparisons passed`);
