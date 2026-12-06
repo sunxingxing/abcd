@@ -859,9 +859,9 @@ class FamilyTrees {
       const auto class_storage = i == 0 && context.IsModuleEntry() && globals &&
           IsModuleFamilyDestination(globals->family_destination)
           ? ClassStorageSource::kModulePrologue : ClassStorageSource::kExplicit;
-      const auto host_operations = AvailableHostOperations(globals);
-      const auto receiver_uses = SelectReceiverUses(host_operations, phase ?
-          phase->Phases().InvocationReceiverUses() : ReceiverUses::kMemberReference);
+      auto host_operations = AvailableHostOperations(globals);
+      const auto required_receivers = phase ? phase->Phases().InvocationReceiverUses() : ReceiverUses::kMemberReference;
+      auto receiver_uses = SelectReceiverUses(host_operations, required_receivers);
       ensure_availability();
       using EvaluationResult = std::variant<CheckedPhasedEvaluation, CheckedNormalEvaluation, EvaluationFailure>;
       const auto evaluation_result = [](auto built) {
@@ -886,29 +886,48 @@ class FamilyTrees {
             &phase->Phases().ExceptionLayout(), phase->Phases().SendableEnvironments(), class_storage,
             phased_derived ? phased_derived->Native() : nullptr, lexical_receiver_checks);
       };
-      auto evaluated = phase ? evaluation_result(build_phased_evaluation())
-              : [&] {
-                  const ScopedNormalPlans selection_control(nullptr, &*normal_control);
-                  return evaluation_result(CheckedNormalEvaluation::Build(
-                    graph, left_,
-                    i == 0 && !family.root_capture
-                        ? IncomingCells::kReject
-                        : IncomingCells::kConditional,
-                    body_functions, module_evaluations, demands,
-                    function.Normal().values.initializers.calls,
-                    analysis::ClosureWrites::kLanguage,
-                    function.Normal().values.definitions.sites, guards, entries,
-                    function.Normal().self_order
-                        ? &*function.Normal().self_order
-                        : nullptr,
-                    named_prototypes ? std::span<const ClassPrototypeRead>(
-                                           named_prototypes->reads)
-                                     : std::span<const ClassPrototypeRead>{},
-                    array_source,
-                    derived && derived->native ? &*derived->native : nullptr, deferred[i], object_definitions, bindings,
-                    cell_coverage, receiver_uses, EvaluationClassInput{}, lexical_receiver_checks));
-                }();
-      MethodTiming::Checkpoint();
+      const auto build_evaluation = [&] {
+        if (phase) return evaluation_result(build_phased_evaluation());
+        const ScopedNormalPlans selection_control(nullptr, &*normal_control);
+        return evaluation_result(CheckedNormalEvaluation::Build(
+            graph, left_,
+            i == 0 && !family.root_capture ? IncomingCells::kReject : IncomingCells::kConditional,
+            body_functions, module_evaluations, demands,
+            function.Normal().values.initializers.calls,
+            analysis::ClosureWrites::kLanguage,
+            function.Normal().values.definitions.sites, guards, entries,
+            function.Normal().self_order ? &*function.Normal().self_order : nullptr,
+            named_prototypes ? std::span<const ClassPrototypeRead>(named_prototypes->reads)
+                             : std::span<const ClassPrototypeRead>{},
+            array_source,
+            derived && derived->native ? &*derived->native : nullptr, deferred[i], object_definitions, bindings,
+            cell_coverage, receiver_uses, EvaluationClassInput{}, lexical_receiver_checks));
+      };
+      auto evaluated = [&]() -> EvaluationResult {
+        auto attempted = build_evaluation();
+        MethodTiming::Checkpoint();
+        const auto* refused = std::get_if<EvaluationFailure>(&attempted);
+        if (!refused || receiver_uses == required_receivers ||
+            refused->evaluation.input_check != EvaluationInputCheck::kArrayOperandNesting ||
+            !refused->evaluation.use || refused->evaluation.use->value >= graph.uses.size()) return attempted;
+        const auto role = graph.uses[refused->evaluation.use->value].role;
+        if (role != analysis::OperandRole::kBase && role != analysis::OperandRole::kReceiver) return attempted;
+        // A hosted call keeps both receiver wires. The native member proof
+        // can consume a late receiver once inside the array's operand. Only
+        // the verified native plan can publish this method. A neighbor that
+        // needs raw iteration keeps its host binding.
+        receiver_uses = required_receivers;
+        auto native = build_evaluation();
+        MethodTiming::Checkpoint();
+        if (!std::holds_alternative<EvaluationFailure>(native)) {
+          host_operations.Remove(HostOperation::kCallReceiver);
+          return native;
+        }
+        if (const auto& failed = std::get<EvaluationFailure>(native);
+            failed.kind == EvaluationError::kWorkLimit || failed.kind == EvaluationError::kResourceLimit)
+          return native;
+        return attempted;
+      }();
       if(auto* error=std::get_if<EvaluationFailure>(&evaluated);error&&error->evaluation.concurrent&&context.Concurrent()) {
         const auto detail=*error->evaluation.concurrent;auto located=context.Concurrent()->location;
         located.kind=detail.kind;located.operation=detail.operation;located.returned=detail.returned;located.use=detail.use;located.pc=detail.pc;located.working_pc=detail.working_pc;

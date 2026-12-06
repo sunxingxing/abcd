@@ -18,10 +18,47 @@ void Check(bool condition, std::source_location at = std::source_location::curre
     std::abort();
   }
 }
+
+void CheckHostedLiteral(const char* path) {
+  using namespace abcd;
+  const auto file = std::get<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(path));
+  const auto hash = std::get<corpus::FileFingerprint>(file->Fingerprint());
+  const auto header = std::get<abc::Header>(abc::ParseHeader(
+      std::span(hash.prefix).first(hash.prefix_size), hash.size));
+  const auto index = std::get<abc::MetadataIndex>(abc::BuildMetadataIndex(*file, header));
+  const auto lookup = std::get<abc::MethodLookup>(abc::MethodLookup::Build(index.methods));
+  const auto roles = std::get<analysis::MethodRoleIndex>(
+      analysis::MethodRoleIndex::Build(*file, header, index, lookup));
+  const auto functions = std::get<analysis::FunctionCreationSites>(
+      analysis::FunctionCreationSites::Build(*file, header, index, lookup));
+  const auto entry = std::ranges::find(index.methods, abc::kDefaultEntryMethod, &abc::MethodInfo::name);
+  Check(entry != index.methods.end());
+  const auto record = std::ranges::find(index.records, entry->owner_offset, &abc::RecordInfo::offset);
+  Check(record != index.records.end());
+  const auto module = std::get<source::RecordModuleContext>(source::ReadRecordModuleContext(
+      *file, header, index, *record, abc::FilePackaging::kMerged));
+  const auto identity = source::MakeRouteInputIdentity(hash, header);
+  const auto build = [&](const source::HostOperationBindings* host) {
+    const auto result = source::BuildRecordSource(*file, header, index, lookup, *record, module,
+        roles, identity, &functions, nullptr, nullptr, nullptr, host);
+    const auto* text = std::get_if<source::PrintedSource>(&result);
+    Check(text && !text->incomplete && !text->host_operations);
+    return std::string(text->text.View());
+  };
+  const source::HostOperationBindings host{{u"fixtureAcquire", u"fixtureCheck"}, {u"fixtureCall"}};
+  const auto ordinary = build(nullptr);
+  const auto embedded = build(&host);
+  Check(embedded == ordinary);
+  std::cout << embedded;
+}
 }  // namespace
 
 int main(int argc, char** argv) {
   using namespace abcd;
+  if (argc == 3 && std::string_view(argv[1]) == "--hosted-literal") {
+    CheckHostedLiteral(argv[2]);
+    return 0;
+  }
   constexpr std::uint32_t kRecord = 100;
   constexpr std::uint32_t kEntry = 120;
   constexpr std::uint32_t kTarget = 200;
