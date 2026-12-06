@@ -1,5 +1,30 @@
 # 按用户要求进行的恢复条件审计
 
+## 可选实参使用不同异常区间的既有值（2026-12-07）
+
+1. **是否共因。** `RecommendGoodProductPage.mjs` 的外层成员调用在选择
+   路线已通过前缀检查。子选区验证把 PC 18 的前置调用视为可移动前缀，
+   因为它和 PC 38 的调用在原效果顺序上相邻。它们的异常归属不同，
+   PC 18 不应移到后面的 `try`。两个独立编译的连续可选链 O2 变体
+   在同一 `PredicatePrefix` 检查失败，关闭依赖时一同取消外层成员引用。
+   [实样与变体跟踪](../../../artifacts/decompile/main-d16-good-product-page-trace3/real.log) ·
+   [旧版夹具](../../../artifacts/decompile/main-d16-good-product-page-final/baseline-test.log)
+2. **还会在哪里发生。** 已查证导入成员和参数成员、单层可选、分组可选、
+   连续可选及不带回退的近邻。O0 有后续可选分支没有登记为父选区的输入，
+   外层成员检查因此更早拒绝，当前修复不替代该连接证明。
+   [变体结果](../../../artifacts/decompile/main-d16-good-product-page-final/fixtures.json) ·
+   [O0 跟踪](../../../artifacts/decompile/main-d16-good-product-page-trace3/grouped-import-O0.log)
+3. **什么可以复用。** 子选区必须已有原成员读取区间。使用现有存储与
+   Commit 证明检验保留值在原成员读取和分支处可用。其定义保持原先的
+   可见性和异常归属。需要移动的读仍匹配原异常边。行为用例分别改变
+   前置调用、成员 getter、可选属性和写入的结果，检测异常吸收与查找换序。
+   [行为用例](../../../tests/integration/phased_predicate_reference.mjs) ·
+   [实样隔离验证](../../../artifacts/decompile/main-d16-good-product-page-oracle/oracle.log)
+4. **是否统一。** `OperandSelections::CheckAll` 把已证明的外围成员读取
+   交给 `PredicatePrefix`。发现和复验共用前缀检查，存储和支配证明
+   沿用已有求值计划，独立的调用和臂校验仍执行。无新增求解。
+   [实样映射及旧制品对照](../../../artifacts/decompile/main-d16-good-product-page-final/report.json)
+
 ## 多次调用共享的实参常量（2026-12-07）
 
 1. **是否共因。** `RecommendProductListView.mjs/onRefresh` 在首个对象字段

@@ -820,6 +820,7 @@ class OperandSelections {
         reference_boundary.reset();
       }
       group.enclosing_reference = reference_boundary;
+      const auto enclosing_lookup = reference_boundary ? ReferenceLookup(*reference_boundary) : std::nullopt;
       const auto execution = group.parent ? groups[*group.parent].execution :
           std::optional{roots_[operands[first].consumer.value]};
       const auto base = selected.size();
@@ -856,7 +857,7 @@ class OperandSelections {
         const auto outer_property = arguments ? arguments->PendingMemberProperty(
             graph_, plan_, graph_.uses[operands[i].input.value]) : std::nullopt;
         auto entry = Check(region, operands[i], previous, *execution, previous_input, argument, prefix_dispatch,
-                           inline_calls, outer_property);
+                           inline_calls, outer_property, enclosing_lookup);
         if (!entry) { complete = false; break; }
         const auto* staged = entry->StagedCall();
         const auto children_dispatch = staged ? std::optional{staged->callee} : prefix_dispatch;
@@ -1395,7 +1396,7 @@ class OperandSelections {
   std::optional<PhaseSelectionOperand> Check(const SelectionRegion& region, const OperandSelection& selected_operand,
       std::optional<WorkBlockId> previous, OpId execution, std::optional<UseId> previous_input,
       std::optional<UseId> assignment, std::optional<OpId> prefix_dispatch, InlineReferences& inline_calls,
-      std::optional<OpId> outer_property) {
+      std::optional<OpId> outer_property, std::optional<OpId> enclosing_lookup) {
     const auto consumer = selected_operand.consumer;
     const auto input = selected_operand.input;
     const auto transport = selected_operand.transport;
@@ -1442,7 +1443,8 @@ class OperandSelections {
       // Eager consumers need no synthetic callee. Reuse the ordered prefix
       // proof when a sibling gap includes earlier inputs or a nested test.
       // Only this predicate's already proved prefix may move into the test.
-      const auto count = PredicatePrefix(region, execution, Placement::kConsumer, dispatch, &inline_calls);
+      const auto count = PredicatePrefix(region, execution, Placement::kConsumer, dispatch, &inline_calls,
+                                         enclosing_lookup);
       if (!count) return {};
       if (previous && !Inert(*previous, region.header, true) &&
           !SiblingPrefix(*previous, region.header, std::span(prefix_).first(*count)) &&
@@ -1913,7 +1915,7 @@ class OperandSelections {
   }
   std::optional<std::size_t> PredicatePrefix(const SelectionRegion& region, OpId execution,
       Placement placement = Placement::kConsumer, std::optional<OpId> dispatch = {},
-      InlineReferences* inline_calls = nullptr) {
+      InlineReferences* inline_calls = nullptr, std::optional<OpId> enclosing_lookup = {}) {
     const auto range = predicates_.ranges[region.branch.value];
     std::size_t count = 0, retained = 0;
     for (std::size_t p = 0; p < range.count; ++p) {
@@ -1926,20 +1928,24 @@ class OperandSelections {
       const bool adjacent =
           predicates_.order->after[id.value] == next &&
           predicates_.order->before[next.value] == EffectPredecessor{id};
-      if (!adjacent && placement == Placement::kConsumer) {
+      const auto predicate_execution = dispatch.value_or(execution);
+      const bool same_catch = placement == Placement::kOriginal || !EvaluationMayThrow(graph_, plan_, id) ||
+          corridors_.SameCatch(id, predicate_execution);
+      // A checked enclosing call uses values that already exist at its
+      // lookup. Their original catch can differ from the argument's catch
+      // even when two consecutive predicate dependencies are effect-adjacent.
+      if (placement == Placement::kConsumer && (!adjacent || (enclosing_lookup && !same_catch))) {
         // The predicate can start with a callee read whose argument selects a
         // value before invocation. Its existing Reference group owns the gap.
-        const auto predicate_execution = dispatch.value_or(execution);
         const auto next_kind = BeforeLogicalFusion(graph_, plan_, next.value).kind;
-        if ((next_kind == EvaluationKind::kRoot || next_kind == EvaluationKind::kInline) &&
-            !corridors_.NeedsLocalStage(id) &&
-            (!EvaluationMayThrow(graph_, plan_, id) || corridors_.SameCatch(id, predicate_execution)) &&
+        if (!adjacent && (next_kind == EvaluationKind::kRoot || next_kind == EvaluationKind::kInline) &&
+            same_catch && !corridors_.NeedsLocalStage(id) &&
             PredicateReference(id, next, region.branch, predicate_execution, next_kind, inline_calls)) continue;
         // Keep materialized values at their original roots. Only the
         // contiguous suffix can move into the conditional's consumer.
         // Storage and Commit availability apply independently of the two
         // arm values. The consumer still owns its interval and catch proof.
-        const auto reference = MemberProperty(graph_, plan_, execution);
+        const auto reference = enclosing_lookup ? enclosing_lookup : MemberProperty(graph_, plan_, execution);
         for (; retained <= p; ++retained) {
           budget_.Step();
           const auto saved = predicates_.operations[range.first + retained];
@@ -1972,9 +1978,7 @@ class OperandSelections {
                                     graph_.ops[region.branch.value].order) ||
           ((placement == Placement::kOriginal || GuardedInput(plan_, id)) &&
            corridors_.NeedsLocalStage(id)) ||
-          (placement == Placement::kConsumer &&
-           EvaluationMayThrow(graph_, plan_, id) &&
-           !corridors_.SameCatch(id, dispatch.value_or(execution))))
+          !same_catch)
         return {};
       if (!OwnsGuardedPredicate(region.branch, id)) {
         Require(count < graph_.ops.size()); StorePrefix(count++, id);
