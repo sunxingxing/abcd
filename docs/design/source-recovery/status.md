@@ -17,6 +17,28 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · 多次调用共享的实参常量（2026-12-07）
+
+- `8626662/RecommendProductListView.mjs` 普通导出从拒绝转为完整，发布
+  121,933 字节并通过 Node 语法检查。异步方法 `8628862/onRefresh` 在原
+  PC 132、255、378 分别保留三次成员调用。原 PC 21 的成员引用、PC 42、67、
+  92 的读取及 PC 125 的字段提交仍有对应位置。
+  [实样导出与位置](../../../artifacts/decompile/main-d16-recommend-final/report.json)
+- 对象提交验证要求回退值可在字段求值处使用。已确认无副作用的整数原值
+  被其他调用读取时，旧重试直接放弃它。现在由待恢复调用中的已确认读取授权
+  复用，原有验证仍检查所有读取、成员引用和异常区间。此规则只作用于既有
+  的失败重试。没有新增构图或重试入口。
+  [通用性审计](shape-restrictions-audit.md#多次调用共享的实参常量2026-12-07)
+- Release 11 项定向测试通过。API 12/24 的新 O2 夹具比较 286 组求值轨迹，
+  实样发布方法和宿主版另有 584 组 Node 隔离对照。10 个 O2 变体由拒绝
+  转完整，34 个原完整变体的 374 份制品一致。8 worker 对照 10 条旧完整
+  实样，50 份制品逐字节一致。相邻的 `8659578/RecommendDataUtils.mjs`
+  在修复前后均完整。SDK 的 12 个 O0 拒绝仍在，常量在回退臂内物化，第一处
+  对象实参的条件在现有计划中尚未发布。设备上执行完整模块仍待验证。
+  [定向验证](../../../artifacts/decompile/main-d16-recommend-final/ctest.log) ·
+  [实样隔离对照](../../../artifacts/decompile/main-d16-recommend-final/oracle.log) ·
+  [编译变体](../../../artifacts/decompile/main-d16-recommend-final-fixtures/report.json)
+
 ## 仓内动态 ABC `d16ea822` · 对象实参内的短路比较（2026-12-07）
 
 - `8455166/LiveChatUtil.mjs` 普通导出完整，发布 8,125 字节并通过 Node
@@ -32,8 +54,8 @@
   预期一致。整模块设备运行仍待验证。
   [定向 CTest](../../../artifacts/decompile/main-d16-livechat-native-tests-final/ctest.log) ·
   [实样隔离对照](../../../artifacts/decompile/main-d16-livechat-native-verified/oracle.log)
-- 下一条 `8626662/RecommendProductListView.mjs` 在异步方法 `8628862`
-  的原 PC 132 报成员引用拒绝。调用之前的对象字段含两层判空及空值回退。
+- `8626662/RecommendProductListView.mjs` 原先在异步方法 `8628862` 的
+  PC 132 报成员引用拒绝。调用之前的对象字段含两层判空及空值回退。修复见上一节。
   [首个现场](../../../artifacts/decompile/main-d16-recommend-product-first/record.json) ·
   [原指令](../../../artifacts/decompile/main-d16-recommend-product-first/instructions.txt)
 
