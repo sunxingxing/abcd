@@ -17,6 +17,26 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · 嵌套实参的 TDZ 检查（2026-12-06）
+
+- `4475143/CodeUtils.mjs` 完整导出 6,132 字节。方法 `4475409` 在 PC 11
+  取得外层成员，PC 22 选择首个实参，PC 66 读取内层接收者，PC 70 检查
+  TDZ，PC 92 调用内层成员，PC 101 调用外层成员。旧版已经组合了 PC 66
+  到 PC 92 的内层表达式，完整表达式根却丢失了外层调用重新发现选择的需求。
+  现在已校验的实参把需求传到实际执行根，该根按已发布的引用重新核对绑定、
+  求值顺序和异常路径。
+  [旧求值跟踪](../../../artifacts/decompile/main-d16-code-utils-guarded-trace/trace.log) ·
+  [通用性审计](shape-restrictions-audit.md#嵌套实参的-tdz-检查2026-12-06)
+- Release 构建和八项定向 CTest 通过。SDK O0/O2 夹具覆盖两层嵌套、
+  两个受守卫的接收者、带副作用的中间参数、直接读取及参数倒序，共 768
+  组行为对照。真实源码通过 Node 语法检查并核对上述位置及两个选择臂。
+  `4280489/TextToCardUtils.mjs` 和三种已恢复夹具共 78 份制品逐字节一致。
+  [定向测试](../../../artifacts/decompile/main-d16-code-utils-final/ctest.log) ·
+  [位置与对照](../../../artifacts/decompile/main-d16-code-utils-final/verification.json)
+- 按记录顺序复现下一条 `4505164/index_taro_comp.mjs`。方法 `4508020`
+  的 PC 299 仍在调用引用的作用域检查拒绝。
+  [定向清单](../../../artifacts/decompile/main-d16-next-after-code-utils/4505164/manifest.json)
+
 ## 仓内动态 ABC `d16ea822` · 单次迭代的成功分支（2026-12-06）
 
 - `4280489/TextToCardUtils.mjs` 完整导出 6,213 字节。方法 `4280998`

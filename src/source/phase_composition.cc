@@ -49,6 +49,7 @@ struct ReferenceComposition {
   bool repaired : 1 = false;
   bool pending : 1 = false;
   bool needs_selection : 1 = false;
+  bool checked_argument_selection : 1 = false;
 };
 struct DeferredArgumentReferences {
   std::vector<OpId> roots;
@@ -360,6 +361,7 @@ class Composition {
     std::optional<OpId> last;
     bool events = false, selection = false, fresh = false, checked = false, repaired = false;
     bool pending_reference = false, composed_argument = false;
+    bool checked_argument = false, checked_argument_selection = false;
     for (std::uint32_t ordinal = op.use_count; ordinal != 0; --ordinal) {
       budget_.Step(); const UseId use{op.first_use.value + ordinal - 1};
       if (!argument_joins.empty() && graph_.uses[use.value].role == OperandRole::kArgument &&
@@ -430,6 +432,8 @@ class Composition {
       }
       if (checked_mode_) {
         checked |= checked_tree_[producer.value] != 0;
+        checked_argument |= checked_tree_[producer.value] &&
+            graph_.uses[use.value].role == OperandRole::kArgument;
       }
       // A reference repair belongs to the root that already evaluates the
       // call, which may be an await, comparison, or other enclosing operand.
@@ -437,6 +441,7 @@ class Composition {
       if (!references_.empty()) {
         repaired |= references_[producer.value].repaired;
         pending_reference |= references_[producer.value].pending;
+        checked_argument_selection |= references_[producer.value].checked_argument_selection;
         composed_argument |= propose_later_arguments_ && seed_[consumer.value] &&
             graph_.uses[use.value].role == OperandRole::kArgument && selection_[producer.value];
       }
@@ -468,7 +473,13 @@ class Composition {
     }
     if (!references_.empty()) {
       const bool needs_selection = composed_argument && !RecoveredReference(consumer);
-      references_[consumer.value] = {repaired, pending_reference || needs_selection, needs_selection};
+      // Closing a checked later argument can expose an earlier selection in
+      // this call, even when its result is owned by a larger expression.
+      checked_argument_selection |= checked_argument && seed_[consumer.value] &&
+          (stop.kind == Stop::Kind::kMerge || stop.kind == Stop::Kind::kJoin) &&
+          !RecoveredReference(consumer);
+      references_[consumer.value] = {repaired, pending_reference || needs_selection,
+          needs_selection, checked_argument_selection};
     }
     if (transitive_) {
       if (may_throw) {
@@ -609,6 +620,9 @@ class Composition {
     // consuming call is reached through the merged value.
     return plan_.operations[root.value].kind == EvaluationKind::kPhiInput ||
         FeedsUnplacedReference(root);
+  }
+  bool ExposesCheckedArgumentSelection(OpId root) const {
+    return references_[root.value].checked_argument_selection;
   }
   std::vector<std::pair<OpId, OpId>> StagedProjections(
       std::span<const std::pair<OpId, UseId>> edges, std::span<const OpId> roots) {
@@ -1876,13 +1890,20 @@ static bool ComposeCheckedPass(const ValueProgram& graph, EvaluationPlan& plan, 
       // A newly closed checked argument can release the outer call's prefix
       // even when the argument already has an independent expression root.
       // Replay the original argument/selection intervals with that new proof.
-      discover_selections = std::any_of(roots.begin(), roots.end(), [&](OpId root) {
-        budget.Step(); return proof.ExposesReferenceSelection(root);
-      });
-      if (replay_references) {
-        budget.Array(replays, roots.size());
-        budget.Step(roots.size());
-        std::copy(roots.begin(), roots.end(), replays.begin());
+      for (const auto root : roots) {
+        budget.Step();
+        const bool checked_argument_selection = proof.ExposesCheckedArgumentSelection(root);
+        if (!discover_selections)
+          discover_selections = checked_argument_selection || proof.ExposesReferenceSelection(root);
+        // New Reference ownership must be rechecked by the complete expression
+        // root. Replay uses the exact operand placements published below.
+        if (replay_references || checked_argument_selection) {
+          if (replays.empty()) {
+            budget.Admit(roots.size(), sizeof(OpId)); replays.reserve(roots.size());
+            budget.Admit(replays.capacity() - roots.size(), sizeof(OpId));
+          }
+          replays.push_back(root);
+        }
       }
       if (!plan.phase_reference_replays.empty())
         replays = proof.MergeRoots(plan.phase_reference_replays, std::move(replays));
@@ -1932,7 +1953,7 @@ static bool ComposeCheckedPass(const ValueProgram& graph, EvaluationPlan& plan, 
     // proof. Independent roots (including separately checked literal regions)
     // retain their ownership. No root is removed on a failed proposal.
     if (remaining_regular) plan.phase_compositions = std::move(*remaining_regular);
-    if (replay_references || !plan.phase_reference_replays.empty())
+    if (!replays.empty() || !plan.phase_reference_replays.empty())
       plan.phase_reference_replays = std::move(replays);
     return true;
   }
