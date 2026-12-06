@@ -17,6 +17,24 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · 对象字段的跨区常量（2026-12-06）
+
+- `6824621/map/index.mjs` 完整导出 46,683 字节并通过 Node 语法检查。
+  方法 `6828222` 的 `padding || 16` 在条件臂中把立即数传入合流边，
+  旧重试只处理因多次读取而保留的常量。现用同一立即数证明处理跨区
+  保存，字段仍在原成员查找与调用之间求值。已核对实际调用、查找、
+  短路条件的原 PC 对应范围，以及被折叠常量的边界位置。
+  [真实制品与位置](../../../artifacts/decompile/main-d16-map-call-delivery/report.json) ·
+  [旧版追踪](../../../artifacts/decompile/main-d16-map-immediate-trace/actual.log) ·
+  [通用性审计](shape-restrictions-audit.md#对象字段的跨区常量2026-12-06)
+- 三项定向集成用例通过。新 O0/O2 对照共 134 组，覆盖参数和方法
+  返回值作为接收者、条件选择、转换抛错和实参求值期间替换原方法。
+  九个原有完整变体的 108 份制品逐字节一致。直接把外层条件值用作
+  实参的 O2 变体仍由独立树流义务拒绝。
+  [行为对照](../../../artifacts/decompile/main-d16-map-call-verified/nested_literal_interval.log) ·
+  [变体对照](../../../artifacts/decompile/main-d16-map-call-verified/result.json) ·
+  [原版拒绝和近邻用例](../../../artifacts/decompile/main-d16-map-call-acceptance/)
+
 ## 仓内动态 ABC `d16ea822` · 数组剩余项写入异常（2026-12-06）
 
 - `6792710/native-package.mjs` 的两个回调 `6792970`、`6792999`
