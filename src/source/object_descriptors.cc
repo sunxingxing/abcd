@@ -40,7 +40,7 @@ FoldObjectDescriptors(std::span<const ObjectDescriptorUpdate> updates,
       if (std::holds_alternative<DefinitionOrder>(update.position) &&
           accessor && !accessor->getter && !accessor->setter)
         throw Error::kInput;
-      if (HasUnresolvedObjectKeys(update.value) &&
+      if (IsUnkeyedObjectDefinition(update.value) &&
           (!update.key.empty() || !std::holds_alternative<DefinitionOrder>(update.position)))
         throw Error::kInput;
     }
@@ -67,10 +67,10 @@ FoldObjectDescriptors(std::span<const ObjectDescriptorUpdate> updates,
       const auto& right = updates[b];
       if (left.allocation != right.allocation)
         return left.allocation < right.allocation;
-      const bool left_unresolved = HasUnresolvedObjectKeys(left.value);
-      const bool right_unresolved = HasUnresolvedObjectKeys(right.value);
-      if (left_unresolved != right_unresolved) return !left_unresolved;
-      if (left_unresolved) return Position(left.position) < Position(right.position);
+      const bool left_unkeyed = IsUnkeyedObjectDefinition(left.value);
+      const bool right_unkeyed = IsUnkeyedObjectDefinition(right.value);
+      if (left_unkeyed != right_unkeyed) return !left_unkeyed;
+      if (left_unkeyed) return Position(left.position) < Position(right.position);
       const auto key = keys(left.key, right.key);
       return key ? key < 0 : Position(left.position) < Position(right.position);
     });
@@ -88,11 +88,11 @@ FoldObjectDescriptors(std::span<const ObjectDescriptorUpdate> updates,
       const auto& first = updates[order[begin]];
       auto value = first.value;
       auto end = begin + 1;
-      const bool unresolved = HasUnresolvedObjectKeys(first.value);
-      for (; !unresolved && end < order.size(); ++end) {
+      const bool unkeyed = IsUnkeyedObjectDefinition(first.value);
+      for (; !unkeyed && end < order.size(); ++end) {
         step();
         const auto& next = updates[order[end]];
-        if (next.allocation != first.allocation || HasUnresolvedObjectKeys(next.value) ||
+        if (next.allocation != first.allocation || IsUnkeyedObjectDefinition(next.value) ||
             keys(next.key, first.key))
           break;
         if (const auto* update = std::get_if<AccessorDefinition>(&next.value)) {

@@ -5158,6 +5158,9 @@ if(BUILD_TESTING)
         add_test(NAME generator_yield_reference_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/generator_yield_reference.mjs
           $<TARGET_FILE:abc_structure> "${ABCD_CONCURRENT_COMPILER}")
+        add_test(NAME object_proto_members_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/object_proto_members.mjs
+          $<TARGET_FILE:abc_structure> "${ABCD_CONCURRENT_COMPILER}")
         add_test(NAME class_static_closure_cli_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/class_static_closure.mjs
           $<TARGET_FILE:abc_structure> "${ABCD_CONCURRENT_COMPILER}")
