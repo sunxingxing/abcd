@@ -2025,7 +2025,8 @@ class FlowCheck {
     }
     const auto check = [&](analysis::OpId operation, ExprId expression) {
       budget_.Step();
-      const auto site = graph_.phases[graph_.ops[operation.value].block.value].instruction.value;
+      const auto& op = graph_.ops[operation.value];
+      const auto site = graph_.phases[op.block.value].instruction.value;
       auto expected = exceptions_->regions.layout.scopes[site];
       if (expected && removed(expected->region)) expected=retained_parents[expected->region.value];
       const auto syntax_scope = expression_scopes_[expression.value];
@@ -2033,9 +2034,16 @@ class FlowCheck {
       const bool same = expected.has_value() == actual.has_value() &&
           (!expected || (expected->region == actual->region && expected->part == actual->part));
       if (same || sequences_.RetainedProtection(operation, syntax_scope, expected, budget_)) return;
+      // An allocation without a language exception still owns an ordered
+      // action and fresh identity. The evaluation checks prove those facts
+      // separately. It has no language exception to send to either handler.
+      if (kSourceResourceFailures == ResourceFailureScope::kExcluded &&
+          op.normal == analysis::LanguageEffect::kAllocation &&
+          op.before_throw == analysis::LanguageEffect::kNone &&
+          op.exceptional == analysis::ExceptionalCompletion::kImpossible) return;
       const auto& placement = evaluation_.operations[operation.value];
       if (placement.kind == EvaluationKind::kPhiInput && placement.consumer &&
-          std::holds_alternative<analysis::ValueLexicalLoad>(graph_.ops[operation.value].operation)) {
+          std::holds_alternative<analysis::ValueLexicalLoad>(op.operation)) {
         const auto* phi = std::get_if<analysis::ValueId>(&graph_.uses[placement.consumer->value].owner);
         // The selected arm still owns this read and its order. A proved
         // initialized read has no exception to route through a handler.

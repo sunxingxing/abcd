@@ -1,5 +1,29 @@
 # 按用户要求进行的恢复条件审计
 
+## 空数组分配与异常保护（2026-12-06）
+
+1. **是否共因。** `6788387` 原 PC 22、SDK O0/O2 单层和嵌套 catch、
+   合并到 switch 前的可选后备数组都因同一树校验拒绝。旧规则把分配
+   的原保护归属等同于 `[0]` 读取的保护归属。只有后者在该局部组合中
+   可能产生可捕获的语言异常。
+   [旧版实样](../../../artifacts/decompile/main-d16-jdshare-ownership-trace/record.log) ·
+   [前后对照](../../../artifacts/decompile/main-d16-jdshare-protection-variants/report.json)
+2. **还会在哪里发生。** 同一义务可出现在分配结果进入短路表达式、
+   异常区中的成员引用或后续控制分派时。含方法、转换、代理或一般调用
+   的后备值需要保留真实异常派发，现有原始处理器证明适用。
+   [行为夹具](../../../tests/integration/allocation_catch_scope.mjs)
+3. **什么可以复用。** 输入语义须给出纯分配、无异常前效果且无异常完成，
+   当前源码契约排除资源耗尽。原位置的执行次数、新对象身份和排序仍由
+   求值及源码流检查。新测试保证回退调用抛错归外层、选中值的属性读取
+   抛错归内层，并通过继承 getter 验证空数组身份和执行次数。
+   [Node 和定向 CTest](../../../artifacts/decompile/main-d16-jdshare-allocation-delivery/ctest.log) ·
+   [Ark 对照](../../../artifacts/decompile/main-d16-jdshare-allocation-ark/report.json)
+4. **是否统一。** 源码树保护检查直接使用 ISA 适配器携带的操作效果，
+   复用原有顺序和异常验证。该条件没有引入另一个图、处理器索引或
+   分配折叠路径。
+   [源码树检查](../../../src/source/tree_flow.cc) ·
+   [输入效果](../../../src/analysis/semantic_ir.cc)
+
 ## 解构目标中的词法绑定检查（2026-12-06）
 
 1. **是否共因。** `6744153` 原 PC 368 和 866，以及 O0/O2 闭包目标
