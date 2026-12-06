@@ -27,7 +27,9 @@ struct CellParameterLiteral {
   // An immediate identifies its actual input use. Equal constants from other
   // operations are not aliases of this materialization.
   std::optional<analysis::OpId> materialization;
-  std::variant<analysis::UseId, abc::PoolIndex> value;
+  // A closed, effect-free default may also prove its immediate on the
+  // original control path, with the fallback store as its source anchor.
+  std::variant<analysis::UseId, abc::PoolIndex, analysis::ValueOperand> value;
   bool operator==(const CellParameterLiteral&) const = default;
 };
 using CellParameterSource = std::variant<CellParameterCapture, CellParameterFunction,

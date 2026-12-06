@@ -1,5 +1,30 @@
 # 按用户要求进行的恢复条件审计
 
+## 捕获参数的纯控制默认值（2026-12-06）
+
+1. **是否共因。** 实样与 SDK O0/O2 的 `!0`、`!1` 编译形态将立即值
+   经纯测试分支送入 Phi，随后写入捕获参数单元。旧版无法得到整个缺参
+   路径的结果，进入外层捕获检查并报 `kOuterBinding`。直接布尔常量
+   在基线已可恢复。
+   [原始指令](../../../artifacts/decompile/main-d16-hoursearch-default/entry.txt) ·
+   [旧版夹具](../../../artifacts/decompile/main-hoursearch-default-baseline/summary.json)
+2. **还会在哪里发生。** 同一义务出现在简单闭包、可变单元和预先创建
+   的多闭包，以及条件选择的立即数默认值。行为对照验证原参数符号和
+   捕获值的关联。依赖传入值、属性读取或未获语义证明的运算仍无法用
+   这条路径折叠。
+   [行为夹具](../../../tests/integration/cell_parameter_defaults.mjs) ·
+   [数据依赖与效果对照](../../../artifacts/decompile/main-hoursearch-default-final/verification.json)
+3. **什么可以复用。** 缺参路径在已有原图上可确定，消费的 Phi 值来自
+   实际入边。所有被移出的事件仍受原有的无效果、顺序、异常和逃逸检查。
+   区分 Ark 布尔和数值跳转与 JavaScript 真值转换。结果用原写入位置
+   锚定，签名复验同时核对字面值与原始语义。
+4. **是否统一。** [捕获参数默认值证明](../../../src/source/cell_parameter_default.cc)
+   用同一套规范化复制身份和共享 Phi 入边索引求解直接测试及分支，
+   后续源码验证重放这份语义。仅需要折叠时建立索引和短期求值缓存，
+   没有新的图或替代打印器。未确定的分支和动态默认值仍由通用参数
+   表达式路线处理，本修复没有扩大其控制区间的支持范围。
+   [定向测试](../../../artifacts/decompile/main-hoursearch-default-tests/ctest.log)
+
 ## 私有数组的早期条件元素（2026-12-06）
 
 1. **是否共因。** 原 PC 2538 的数组在完整构造交易回滚后还能走最终

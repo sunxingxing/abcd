@@ -17,6 +17,32 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · 捕获参数的纯控制默认值（2026-12-06）
+
+- `4719330/pages/hoursearch/hour/index_taro_comp.mjs` 的方法 `4721711`
+  已通过参数 1 的默认值及签名验证。原 PC 32 判断提供值是否为
+  `undefined`。缺参路径在 PC 39 做真值转换，条件分支把布尔值汇合
+  到 PC 48 的捕获单元写入。旧版仅接受直接或复制得到的立即值，随后
+  把没有单一生产者的 Phi 当作外层捕获候选。通用参数表达式发现器原
+  先要求默认值分支可直线遍历，对实样未提出候选。
+  [原始指令](../../../artifacts/decompile/main-d16-hoursearch-default/entry.txt) ·
+  [旧版阶段跟踪](../../../artifacts/decompile/main-hoursearch-default-probe/trace.log)
+- 捕获默认值证明现在复用原图、复制身份、Phi 入边索引和原生真值语义，
+  在可确定且无效果的缺参路径上求值。已验证立即值由默认参数初始化，
+  剩余方法沿已有的提供值路径构建，独立签名及源码流校验重放原证明。
+  新增的是原图上的求值事实，沿用已有残余图投影与异常、逃逸检查。
+  [通用性审计](shape-restrictions-audit.md#捕获参数的纯控制默认值2026-12-06)
+- 三项定向测试通过。新夹具通过 48 组 O0/O2 行为对照，覆盖捕获后
+  赋值、不同调用间的独立状态、`Function.length` 及参数省略和显式
+  提供。依赖读取和副作用的对照维持原拒绝。前两条完整记录 `4548355`
+  与 `4546669` 的 12 份制品逐字节一致。
+  [旧版夹具](../../../artifacts/decompile/main-hoursearch-default-baseline/summary.json) ·
+  [定向测试](../../../artifacts/decompile/main-hoursearch-default-tests/ctest.log) ·
+  [制品对照](../../../artifacts/decompile/main-hoursearch-default-final/verification.json)
+- 本记录仍拒绝。下一条已复现的义务在同一条记录的 `4721160` 方法中，
+  PC 57 的 `ForInError::kCatchState`。
+  [更新后的失败清单](../../../artifacts/decompile/main-hoursearch-default-final/4719330/manifest.json)
+
 ## 仓内动态 ABC `d16ea822` · 私有数组的早期条件元素（2026-12-06）
 
 - `4548355/pages/goodlist/index_taro_comp.mjs` 完整导出 16,451 字节。

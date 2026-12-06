@@ -133,5 +133,47 @@ try {
     const output=exported(compiled,join(dir,`hoisted-o${optimization}`),['--workers','8']);
     await traceHoistedInitializers(output.path);
   }
+  // The frontend lowers truth conversion to a decision and a value merge.
+  // The closure must see the initialized formal and retain later mutations.
+  let foldedCases = 0;
+  for (const [name, fallback, expected, hoisted] of [
+    ['plain-true', '!0', true, false],
+    ['hoisted-true', '!0', true, true],
+    ['hoisted-false', '!1', false, true],
+    ['selected-value', '(!0 ? 37 : 2)', 37, true],
+  ]) {
+    const source = `export function create(first, active = ${fallback}) {
+      ${hoisted ? 'function inspect() { return [first, active]; } function set(v) { active = v; }' : ''}
+      return ${hoisted ? '() => [inspect, set]' : '() => [first, active]'};
+    }`;
+    const input = join(dir, name + '.js');
+    writeFileSync(input, source);
+    for (const optimization of [0, 2]) {
+      const output = join(dir, `${name}-o${optimization}`);
+      const compiled = output + '.abc';
+      run(compile, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+        `--opt-level=${optimization}`, '--output=' + compiled, input]);
+      const result = exported(compiled, output, ['--workers', '8']);
+      const { create } = await import(pathToFileURL(result.path));
+      assert.equal(create.length, 1);
+      const marker = {};
+      for (const args of [[], [undefined], [null], [false], [0], [marker]]) {
+        const instance = create('owner', ...args);
+        const value = args[0] === undefined ? expected : args[0];
+        if (hoisted) {
+          const [inspect, update] = instance();
+          assert.deepEqual(inspect(), ['owner', value]);
+          update(marker);
+          assert.deepEqual(inspect(), ['owner', marker]);
+          assert.deepEqual(create('other')()[0](), ['other', expected]);
+        } else {
+          assert.deepEqual(instance(), ['owner', value]);
+        }
+        ++foldedCases;
+      }
+    }
+  }
+
   console.log('cell_parameter_defaults_cli_test: both contracts, Node behavior, TDZ mutations, engine-output recompile/ABI/cell/guard round-trip');
+  console.log(`${foldedCases} folded default behavior comparisons`);
 } finally {rmSync(dir,{recursive:true,force:true});}

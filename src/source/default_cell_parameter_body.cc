@@ -36,6 +36,8 @@ DefaultInitializer SignatureInitializer(const ValueProgram& graph, const CellPar
   if(const auto* literal=std::get_if<CellParameterLiteral>(&d.source)) {
     if(const auto* use=std::get_if<UseId>(&literal->value))
       return {d.parameter,graph.uses[use->value].operand,op,{},{}};
+    if (const auto* folded = std::get_if<ValueOperand>(&literal->value))
+      return {d.parameter, *folded, op, {}, {}};
     return {d.parameter,SpecialValue::kUndefined,op,std::get<abc::PoolIndex>(literal->value),{}};
   }
   const auto* allocation=std::get_if<CellParameterAllocation>(&d.source);
@@ -63,7 +65,11 @@ ValueProgram Residual(const ValueProgram& g,const CellParameterDefaultProof& pro
   for(const auto& d:proof.Defaults()){
     q.Step();for(auto op:{d.test,d.comparison,d.branch,d.Initializer(),d.fallback_store})mark(op,d.parameter);
     if(const auto* source=std::get_if<CellParameterCapture>(&d.source))mark(source->guard,d.parameter);
-    selected[g.ops[d.branch.value].block.value]=d.missing;
+    const auto* literal = std::get_if<CellParameterLiteral>(&d.source);
+    const bool folded = literal && std::holds_alternative<ValueOperand>(literal->value);
+    // The folded value now initializes the formal. Only the provided path
+    // remains in the body; removed computations must be pure and unobserved.
+    selected[g.ops[d.branch.value].block.value] = folded ? d.provided : d.missing;
   }
   for(std::size_t i=0;i<queue.size();++i){q.Step();const auto id=queue[i];const auto& op=g.ops[id.value];if(!op.result)continue;
     auto use=g.values[op.result->value].first_use;
