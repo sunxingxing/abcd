@@ -23,7 +23,8 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
                              ControlLoopLayout& loops, ControlQuota& quota,
                              std::span<const LoopExitConstraint> constraints,
                              std::span<const std::optional<EnclosingLoopExit>> enclosing_exits,
-                             std::vector<std::optional<LoopId>>* narrower_owners) {
+                             std::vector<std::optional<LoopId>>* narrower_owners,
+                             std::optional<ControlNodeId> required_loop) {
   if (!enclosing_exits.empty() && enclosing_exits.size() != graph.ArcCount())
     throw ControlError::kInvalidGraph;
   // A natural loop contains nodes on backedge paths, not necessarily the
@@ -292,7 +293,14 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
     if (!retained_exit && shared && !competing_shared_destinations && !following_preserving)
       retained_exit = shared;
     if (retained_exit) following = retained_exit;
-    const bool derive_follow = !exit_destinations.empty() && !following_preserving && !retained_exit;
+    // A cell lifetime witness can require an exit corridor to stay inside
+    // its loop activation. Drop the elective boundary only. The same arrival
+    // census still bars external entries and the typed completion gates still
+    // govern which prefixes can enter the loop.
+    const bool extend_required_scope = loops.loops[l].header == required_loop &&
+        !retained_exit && !following_preserving;
+    const bool derive_follow = !extend_required_scope && !exit_destinations.empty() &&
+        !following_preserving && !retained_exit;
     const bool track_source_scope = derive_follow && !projected && narrower_owners;
     std::size_t destinations = 0;
     const auto enqueue = [&](ControlArcId id) {
@@ -312,7 +320,8 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
       // Distinct preserving exits remain distinct continuations. Let the
       // shared region builder handle/refuse multiple exits; never absorb one
       // into the loop just because another preserving arm sorts first.
-      if (!derive_follow && (seed == following || preserving[graph.Arc(*seed).target.value])) continue;
+      if (!derive_follow && ((!extend_required_scope && seed == following) ||
+          preserving[graph.Arc(*seed).target.value])) continue;
       enqueue(*seed);
     }
     for (std::size_t first = begin; first < count; ++first) {
@@ -326,7 +335,8 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
       const auto owner = exit_scope(id, edge.source);
       const auto target = edge.target;
       const auto& node = graph.Node(target);
-      if (owner != loop || exits[l] < 2 ||
+      if (owner != loop || (exits[l] < 2 && !extend_required_scope) ||
+          (extend_required_scope && node.completion != ControlCompletion::kOrdinary) ||
           !adoptable(loop, loops.owners[target.value]) || root[target.value] ||
           // An outer loop can adopt the acquisition of its proved child.
           // Without that relation, retain it at the next wrapper's boundary.
@@ -388,7 +398,7 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
     // Keep one lexical continuation when the retained path meets the other
     // exits. Its private prefix still executes on the retained edge, including
     // any assignments carried by graph splits. Never cross a second entry.
-    if (derive_follow || !following || retained_exit) continue;
+    if (extend_required_scope || derive_follow || !following || retained_exit) continue;
     const auto edge = graph.Arc(*following);
     const auto retained = edge.target;
     if (exit_scope(*following, edge.source) != loop ||

@@ -17,6 +17,23 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · HTTP 重试的循环局部绑定（2026-12-06）
+
+- `7321032/RetryAndFollowUpInterceptor.mjs` 普通导出从拒绝转为完整，
+  源码 18,020 字节并通过 Node 语法检查。方法 `7321322` 的控制布局把
+  PC 497 分支后的一条返回路径放在循环外，PC 791 因此看不到 PC 82
+  创建的每轮绑定。现在只在词法检查给出确切的循环越界位置时，沿用
+  现有的分相重排机制验证一次。源码将 PC 791 和返回 PC 804 都映射到
+  循环内的 `return $local40;`。
+  [实样对照](../../../artifacts/decompile/main-d16-http-lexical-loop-check/delivery.json) ·
+  [通用性审计](shape-restrictions-audit.md#循环返回路径上的当轮绑定2026-12-06)
+- 九项定向 CTest 通过。48 组隔离行为检查涵盖多次重试、取消、重试上限、
+  抛错，以及第二轮重放第一轮的回调。四类 SDK 近邻在 O0/O2 下的 96 份
+  制品逐字节一致。行为检查使用模拟传输，完整应用与设备验证仍待进行。
+  [行为检查](../../../artifacts/decompile/main-d16-http-lexical-loop-check/oracle.mjs) ·
+  [CTest](../../../artifacts/decompile/main-d16-http-lexical-loop-tests-final/ctest.log) ·
+  [制品对照](../../../artifacts/decompile/main-d16-http-lexical-loop-parity/report.json)
+
 ## 仓内动态 ABC `d16ea822` · 两个样式模块的精确嵌入恢复（2026-12-06）
 
 - `6900048/runtime.esm.mjs` 与 `6917464/cssStyleDeclaration.mjs`

@@ -76,6 +76,7 @@ struct ExceptionControl {
   std::vector<ControlId> inactive_controls;
   std::vector<ExceptionRegionRole> region_roles;
   std::vector<analysis::CloseOutcomeLeaving> protocol_ports;
+  std::optional<ControlLoopScopeDemand> loop_scope;
   std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;
 };
@@ -132,7 +133,7 @@ struct ExceptionControlRegionFailure {
     std::shared_ptr<const IteratorContinuationProof> continuations = {},
     std::shared_ptr<const SinglePassScopes> single_pass = {},
     TryExitMode exit_mode = TryExitMode::kLexical,
-    std::optional<ControlScopeDemand> scope = {});
+    std::optional<LexicalScopeDemand> scope = {});
 [[nodiscard]] std::variant<std::uint64_t, ExceptionControlError> VerifyExceptionControl(
     const abc::MethodBody& body, const analysis::ValueProgram& graph,
     const analysis::PhasedValueInput& input, const ExceptionPlan& regions,

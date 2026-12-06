@@ -721,11 +721,12 @@ std::size_t PhasedParameterPrelude::AllocatedBytes() const { return storage_->by
 std::uint64_t PhasedParameterPrelude::Work() const { return storage_->work; }
 std::size_t PhasedBody::AllocatedBytes() const { return storage_->bytes + (continuation_ ? continuation_->bytes : 0); }
 std::uint64_t PhasedBody::Work() const { return storage_->work + (continuation_ ? continuation_->work : 0); }
-std::variant<std::uint64_t, ExceptionControlError> PhasedBody::RetryCaptureScope(
-    const abc::MethodBody& body, ControlScopeDemand scope, analysis::SemanticBudget budget) {
+std::variant<std::uint64_t, ExceptionControlError> PhasedBody::RetryLexicalScope(
+    const abc::MethodBody& body, LexicalScopeDemand scope, analysis::SemanticBudget budget) {
   using Error = ExceptionControlError;
   try {
-    if (continuation_ || storage_->protocols || !storage_->control.skeleton.loops.empty())
+    if (continuation_ || storage_->protocols) return Error::kStructure;
+    if (std::holds_alternative<ControlScopeDemand>(scope) && !storage_->control.skeleton.loops.empty())
       return Error::kStructure;
     PhaseBudget quota(budget);
     quota.Admit(sizeof(ContinuationRetry));

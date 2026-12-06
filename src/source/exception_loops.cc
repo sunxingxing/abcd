@@ -28,7 +28,15 @@ class Composition {
     // topology keeps only the resulting loops, stable owners and constraints.
     Require(discovery.retired <= grant.bytes - left.bytes);
     quota_ = ControlQuota({left.bytes + discovery.retired, left.work});
-    Inherit(); IndexLoops(); Route(); Compact();
+    Inherit(); IndexLoops();
+    if (const auto& scope = t_.mapping.loop_scope) {
+      // Real projected phases keep their original prefix coordinates. Only
+      // retry the tree if its witness is now in the requested loop.
+      Require(scope->header.value < headers_.size() && scope->access.value < graph_.blocks.size());
+      const auto loop = headers_[scope->header.value];
+      Require(loop && Contains(*loop, t_.loops.owners[scope->access.value]));
+    }
+    Route(); Compact();
     if (peak_bytes) *peak_bytes = std::max(discovery.peak, grant.bytes - quota_.Remaining().bytes);
   }
  private:
@@ -127,8 +135,10 @@ class Composition {
     // Both endpoints are real phases, whose node IDs survive compaction.
     if (t_.mapping.continuations) t_.loop_exit_constraints = IteratorContinuationConstraints(
         graph_, t_.mapping, *t_.mapping.continuations, quota_);
+    const auto& scope = t_.mapping.loop_scope;
     ExtendLoopExitCorridors(ControlGraphView{ControlProjection{
-        graph_.revision, graph_.cfg_revision, nodes, arcs}}, roots, t_.loops, quota_, t_.loop_exit_constraints);
+        graph_.revision, graph_.cfg_revision, nodes, arcs}}, roots, t_.loops, quota_,
+        t_.loop_exit_constraints, {}, nullptr, scope ? std::optional{scope->header} : std::nullopt);
     t_.loops.owners.resize(t_.blocks.size());
     const auto capacity_bytes = []<class T>(const std::vector<T>& rows) {
       return rows.capacity() * sizeof(T);

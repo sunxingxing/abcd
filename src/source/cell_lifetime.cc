@@ -32,7 +32,7 @@ class Planner {
   template <class T> void Size(std::vector<T>& items, std::size_t n) { Reserve(items, n); Step(n); items.resize(n); }
   CellLifetimes Build(const analysis::ValueEnvironments& environments,
       std::span<const std::optional<analysis::OpId>> deferred = {},
-      std::optional<DeferredCaptureScopeEscape>* capture_escape = nullptr) {
+      std::optional<CellScopeEscape>* escape = nullptr) {
     const auto verify_cells = exceptions_ ? VerifyPhasedCellPlan : VerifyCellPlan;
     const auto checked_cells = verify_cells(graph_, environments, cells_, left_);
     if (const auto* error = std::get_if<CellError>(&checked_cells)) {
@@ -296,9 +296,9 @@ class Planner {
       Step(); const auto& cell = cells_.cells[c];
       const auto* allocation = std::get_if<AllocatedCell>(&cell.storage);
       if (!allocation) { result.cells[c] = IncomingLifetime{}; continue; }
-      const auto scope = result.blocks[graph_.ops[allocation->allocation.value].block.value];
-      Require(scope.has_value(), Error::kScopeEscape);
-      auto declared = *scope;
+      const auto allocation_scope = result.blocks[graph_.ops[allocation->allocation.value].block.value];
+      Require(allocation_scope.has_value(), Error::kScopeEscape);
+      auto declared = *allocation_scope;
       if (!deferred.empty()) {
         Require(deferred.size() == cells_.cells.size(), Error::kCells);
         if (const auto store = deferred[c]) {
@@ -306,11 +306,12 @@ class Planner {
           const auto at = result.blocks[graph_.ops[store->value].block.value];
           Require(at.has_value(), Error::kScopeEscape);
           const auto interval = intervals[at->value];
-          Require(intervals[scope->value].begin <= interval.begin && interval.end <= intervals[scope->value].end, Error::kScopeEscape);
+          Require(intervals[allocation_scope->value].begin <= interval.begin &&
+              interval.end <= intervals[allocation_scope->value].end, Error::kScopeEscape);
           // A smaller source scope may start later only once per original
           // environment activation. Crossing a loop would create fresh cells
           // for an old allocation and is never admitted by containment alone.
-          if (loop_depth[at->value] != loop_depth[scope->value]) {
+          if (loop_depth[at->value] != loop_depth[allocation_scope->value]) {
             Step(1 + std::bit_width(cells_.renewals.size()));
             const auto* binding = FindRenewedCell(cells_, {static_cast<std::uint32_t>(c)});
             const auto* reset = binding ? std::get_if<ResetCellBinding>(&binding->binding) : nullptr;
@@ -325,7 +326,22 @@ class Planner {
         const auto scope = result.blocks[graph_.ops[op.value].block.value];
         Require(scope.has_value(), Error::kScopeEscape);
         const auto use = intervals[scope->value].begin;
-        Require(owner.begin <= use && use < owner.end, Error::kScopeEscape);
+        if (owner.begin <= use && use < owner.end) continue;
+        // An allocation whose iteration does not enclose this access cannot
+        // be hoisted. Record the layout requirement for one checked retry.
+        if (escape && declared == *allocation_scope) {
+          for (auto at = std::optional{declared}; at; at = result.scopes[at->value].parent) {
+            Step();
+            const auto* loop = std::get_if<CellLoopScope>(&result.scopes[at->value].origin);
+            if (!loop) continue;
+            const auto interval = intervals[at->value];
+            if (interval.begin <= use && use < interval.end) break;
+            const auto header = control_.loops[loop->loop.value].header;
+            *escape = LoopCellScopeEscape{allocation->allocation, op, {header.value}};
+            break;
+          }
+        }
+        throw Error::kScopeEscape;
       }
     }
     if (!deferred.empty()) for (const auto& demand : cells_.demands) {
@@ -338,7 +354,7 @@ class Planner {
       Require(at.has_value(), Error::kScopeEscape);
       const auto owner = intervals[declared.value], use = intervals[at->value];
       if (owner.begin <= use.begin && use.end <= owner.end) continue;
-      if (capture_escape) *capture_escape = DeferredCaptureScopeEscape{*deferred[cell->value], demand.creation};
+      if (escape) *escape = DeferredCaptureScopeEscape{*deferred[cell->value], demand.creation};
       throw Error::kScopeEscape;
     }
     result.allocated_bytes = sizeof(result) + result.scopes.capacity() * sizeof(CellScope) +
@@ -384,10 +400,10 @@ std::variant<CellLifetimes, CellLifetimeError> BuildPhasedCellLifetimes(
     const CellPlan& cells, const ExceptionTreeInput& exceptions, analysis::SemanticBudget budget,
     const ForOfEvaluationPlan* iteration, const ForOfEmissionView* view,
     std::span<const std::optional<analysis::OpId>> deferred,
-    std::optional<DeferredCaptureScopeEscape>* capture_escape) {
-  if (capture_escape) capture_escape->reset();
+    std::optional<CellScopeEscape>* escape) {
+  if (escape) escape->reset();
   try { return Planner(graph, cells, exceptions.control.skeleton, budget, &exceptions,
-                       iteration, view).Build(environments, deferred, capture_escape);
+                       iteration, view).Build(environments, deferred, escape);
   } catch (Error error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;
   } catch (const std::length_error&) { return Error::kResourceLimit; }

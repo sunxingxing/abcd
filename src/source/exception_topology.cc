@@ -43,7 +43,7 @@ class Projection {
     for(std::size_t b=0;b<owners_.size();++b){quota_.Work();if(owners_[b])result[b]=CatchScope{owners_[b]->region,owners_[b]->part};}
     return result;
   }
-  ExceptionTopology Build(TryExitMode mode) {
+  ExceptionTopology Build(TryExitMode mode, std::optional<ControlLoopScopeDemand> loop_scope) {
     constexpr auto kMaxId = std::numeric_limits<std::uint32_t>::max();
     const auto blocks = graph_.blocks.size(), regions = regions_.regions.size();
     Require(blocks != 0 && blocks < kMaxId && regions < kMaxId - blocks, Error::kResourceLimit);
@@ -138,6 +138,7 @@ class Projection {
     result_.owners.resize(unit_count_);
     result_.edges.resize(edge_count_); result_.mapping.arcs.resize(edge_count_);
     result_.entries.resize(root_count);
+    result_.mapping.loop_scope = loop_scope;
     ComposeExceptionLoops(result_, {regions_.layout.source_order,regions_.layout.regions}, graph_, quota_, mode);
     return std::move(result_);
   }
@@ -531,10 +532,11 @@ std::size_t ControlTopologyBytes(const ExceptionTopology& topology, ControlQuota
   return bytes;
 }
 ExceptionTopology ProjectExceptionControl(const ValueProgram& graph,
-    const ExceptionPlan& regions, ControlQuota& quota, TryExitMode mode) {
+    const ExceptionPlan& regions, ControlQuota& quota, TryExitMode mode,
+    std::optional<ControlLoopScopeDemand> loop_scope) {
   ControlQuota projection(quota.Remaining());
   projection.Admit(1, sizeof(Projection));
-  auto topology = Projection(graph, regions, projection).Build(mode);
+  auto topology = Projection(graph, regions, projection).Build(mode, loop_scope);
   quota.Work(quota.RemainingWork() - projection.RemainingWork());
   quota.Admit(ControlTopologyBytes(topology, quota), 1);
   return topology;

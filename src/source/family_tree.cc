@@ -1040,16 +1040,22 @@ class FamilyTrees {
           };
           auto result = build_draft(&syntax.syntax);
           if (const auto* failure = std::get_if<FunctionTreeFailure>(&result);
-              failure && failure->deferred_capture_escape && !for_of && control.loops.empty()) {
-            const auto pair = *failure->deferred_capture_escape;
-            const ControlScopeDemand scope{graph.ops[pair.declaration.value].block,
-                graph.ops[pair.creation.value].block};
+              failure && failure->cell_scope_escape && !for_of) {
+            const auto scope = std::visit([&](const auto& escape) -> LexicalScopeDemand {
+              using Escape = std::decay_t<decltype(escape)>;
+              if constexpr (std::is_same_v<Escape, DeferredCaptureScopeEscape>) {
+                return ControlScopeDemand{graph.ops[escape.declaration.value].block,
+                    graph.ops[escape.creation.value].block};
+              } else {
+                return ControlLoopScopeDemand{escape.loop_header, graph.ops[escape.access.value].block};
+              }
+            }, *failure->cell_scope_escape);
             auto budget = left_;
             if (failure->work <= budget.work) {
               budget.work -= failure->work;
               MethodTiming::Checkpoint();
               const auto before = phase->Phases().AllocatedBytes();
-              const auto retried = phase->RetryCaptureScope(scope, budget);
+              const auto retried = phase->RetryLexicalScope(scope, budget);
               if (const auto* work = std::get_if<std::uint64_t>(&retried)) {
                 Step(failure->work); Step(*work);
                 Admit(phase->Phases().AllocatedBytes() - before, 1);

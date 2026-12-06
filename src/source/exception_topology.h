@@ -38,7 +38,8 @@ std::vector<std::optional<analysis::CatchScope>> ProjectExceptionScopes(
 // real store requires a lexical declaration in a decision prefix.
 ControlPrefixPlacement PhasePrefix(const analysis::ValueProgram&, analysis::WorkBlockId);
 ExceptionTopology ProjectExceptionControl(const analysis::ValueProgram& graph,
-    const ExceptionPlan& regions, ControlQuota& quota, TryExitMode);
+    const ExceptionPlan& regions, ControlQuota& quota, TryExitMode,
+    std::optional<ControlLoopScopeDemand> loop_scope = {});
 // The result's retained storage is charged to quota. An optional peak covers
 // all earlier exclusive scratch grants from this projection.
 ExceptionTopology ProjectProtocolControl(const analysis::ValueProgram&, const ExceptionPlan&,
