@@ -17,6 +17,26 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · 可选实参使用不同异常区间的既有值（2026-12-07）
+
+- `8670679/RecommendGoodProductPage.mjs` 普通导出从拒绝转为完整，发布
+  15,378 字节并通过 Node 语法检查。回调 `8670959` 的 PC 18 仍在 `try`
+  外调用 `getComponentUtils`，PC 38 在保护区内读取矩形，PC 58 读取原成员，
+  PC 141 恢复成员调用，PC 145 保留对应属性写入。
+  [实样导出和位置](../../../artifacts/decompile/main-d16-good-product-page-final/report.json)
+- 分相求值组把已证明的外层成员读取位置交给子选区。谓词前缀可保留那些在
+  读取前已经完成、同时在原谓词仍可读取的值，原有异常归属随定义保留。
+  真正移入实参的前缀和臂仍匹配原异常边。未新增图、索引或求解。
+  [通用性审计](shape-restrictions-audit.md#可选实参使用不同异常区间的既有值2026-12-07)
+- 11 项定向 CTest 通过，API 12/24 的新增行为用例比较 138 组轨迹并检出
+  错误移动 `try` 边界和成员读取的两个反例。实样普通版和宿主版另有 138 组
+  Node 隔离对照。16 个独立形态中两个 O2 变体转完整，6 个原完整变体的
+  72 份制品及 11 条旧完整实样的 55 份制品逐字节一致。O0 的独立选区连接
+  缺口仍在。整模块设备执行尚未验证。
+  [定向 CTest](../../../artifacts/decompile/main-d16-good-product-page-final/ctest.log) ·
+  [形态对照](../../../artifacts/decompile/main-d16-good-product-page-final/fixtures.json) ·
+  [实样隔离对照](../../../artifacts/decompile/main-d16-good-product-page-oracle/oracle.log)
+
 ## 仓内动态 ABC `d16ea822` · 多次调用共享的实参常量（2026-12-07）
 
 - `8626662/RecommendProductListView.mjs` 普通导出从拒绝转为完整，发布

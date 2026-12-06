@@ -579,6 +579,95 @@ async function checkGuardedPredicateComposition() {
     console.log(`${comparisons} guarded predicate composition comparisons`);
 }
 
+async function checkPreviousCatchPrefix() {
+    const code = `export function run(owner, ViewUtils) {
+        const utils = owner.getUIContext().getComponentUtils();
+        try {
+            const rect = utils.getRectangleById("TitleContent");
+            owner.titleContentHeight = ViewUtils.px2vp(rect?.size?.height ?? 0);
+        } catch (error) {}
+    }`;
+    const load = text => import('data:text/javascript,' + encodeURIComponent(text));
+    const original = await load(code);
+    const variant = 'previousCatchPrefix';
+    const input = join(compiled, variant + '.js');
+    writeFileSync(input, code);
+
+    function observe(module, shape, failure) {
+        const events = [];
+        const fault = {};
+        let revision = 0;
+        const note = (event, value) => {
+            events.push([event, value]);
+            if (event === failure) throw fault;
+        };
+        const geometry = {
+            getRectangleById(id) {
+                assert.equal(this, geometry);
+                assert.equal(id, 'TitleContent');
+                note('rectangle');
+                if (shape === 'no rectangle') return null;
+                return {get size() {
+                    note('size', ++revision);
+                    if (shape === 'no size') return undefined;
+                    return {get height() { note('height'); return shape; }};
+                }};
+            },
+        };
+        const context = {getComponentUtils() {
+            assert.equal(this, context);
+            note('utils');
+            return geometry;
+        }};
+        const owner = {
+            getUIContext() {
+                assert.equal(this, owner);
+                note('context');
+                return context;
+            },
+            set titleContentHeight(value) { note('store', value); },
+        };
+        const view = {get px2vp() {
+            const snapshot = revision;
+            note('lookup', snapshot);
+            return function(value) {
+                assert.equal(this, view);
+                note('invoke', [snapshot, revision, value]);
+                return value;
+            };
+        }};
+        try {
+            module.run(owner, view);
+            return {events, threw: false};
+        } catch (error) {
+            assert.equal(error, fault);
+            return {events, threw: true};
+        }
+    }
+
+    let scenarios = 0;
+    for (const api of [12, 24]) {
+        const restored = await recover(`${variant}-api${api}`, api, 2, input);
+        for (const shape of ['no rectangle', 'no size', null, undefined, false, -0, '', 20]) {
+            const {events} = observe(original, shape);
+            for (const fault of [undefined, ...events.map(([site]) => site)]) {
+                assert.deepEqual(observe(restored, shape, fault), observe(original, shape, fault),
+                    `${variant} API${api} ${shape} ${fault}`);
+                ++scenarios;
+            }
+        }
+    }
+    const moved = await load(code.replace(
+        'const utils = owner.getUIContext().getComponentUtils();\n        try {',
+        'try { const utils = owner.getUIContext().getComponentUtils();'));
+    assert.notDeepEqual(observe(moved, 20, 'utils'), observe(original, 20, 'utils'));
+    const early = await load(code.replace(
+        'owner.titleContentHeight = ViewUtils.px2vp(rect?.size?.height ?? 0);',
+        'const height = rect?.size?.height ?? 0; owner.titleContentHeight = ViewUtils.px2vp(height);'));
+    assert.notDeepEqual(observe(early, 20), observe(original, 20));
+    console.log(`${scenarios} retained predicate prefix comparisons and two catch/order counterexamples`);
+}
+
 try {
     if (mode === 'completed-before-lookup') {
         console.log(`${await checkCompletedBeforeLookup()} completed-before-lookup Reference traces`);
@@ -593,6 +682,7 @@ async function checkPhasedPredicates() {
     scenarios += await checkNestedOptional();
     scenarios += await checkNestedPredicateReference();
     await checkGuardedPredicateComposition();
+    await checkPreviousCatchPrefix();
     for (const variant of ['catchLocal', 'catchReceiver', 'ignoreCatchState']) {
         const code = source(variant);
         const original = await import('data:text/javascript,' + encodeURIComponent(code));
