@@ -17,6 +17,32 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · 对象解构默认值写入捕获单元（2026-12-06）
+
+- 方法 `4724437` 在 PC 137 的对象剩余属性解构已通过。PC 71 在读取
+  下一字段前把已选值写入闭包单元。旧源码校验要求每个默认字段都结束
+  于私有临时量，因而把这条单元写入挡在字段之外。现在用已验证的词法
+  写入作为字段目标，在原始首次属性读取位置输出解构，保留每个 getter、
+  默认值、目标写入和最后的剩余属性复制的顺序。保留原位的计算键快照
+  仍须在提前的解构位置可用。
+  [旧版写入跟踪](../../../artifacts/decompile/main-hoursearch-rest-store-proof/real.log) ·
+  [通用性审计](shape-restrictions-audit.md#对象解构默认值写入捕获单元2026-12-06)
+- SDK O0/O2 覆盖直接写入、Phi 搬运、首末字段、多个捕获单元及后续 getter
+  经已注册闭包读取该值。定向行为测试的 2,560 组对照通过。两条已完整
+  记录和六份编译对照共 84 份制品逐字节一致。O0/O2 的真实词法写入 PC
+  都映射到所生成的 `b` 字段。
+  [定向 CTest](../../../artifacts/decompile/main-hoursearch-rest-release-check/ctest.log) ·
+  [ISA 对照](../../../artifacts/decompile/main-hoursearch-rest-release-check/isa.log) ·
+  [制品对照](../../../artifacts/decompile/main-hoursearch-rest-final/parity.json) ·
+  [位置映射](../../../artifacts/decompile/main-hoursearch-rest-verification/positions.json)
+- `4719330` 仍拒绝。下一项在方法 `4719855` 的原 PC 1243（工作 PC 964），
+  是另一个待验证的暂存样式对象。条件分支前后分别读取同名属性，读取次数
+  与顺序是后续区分条件选区和短路值的证据。独立编译的重复 getter、保留值
+  短路与空值判断对照在 O0/O2 已完整，实际方法仍需定位到首个拒绝的区间。
+  [当前清单](../../../artifacts/decompile/main-hoursearch-rest-final/4719330/manifest.json) ·
+  [待修指令](../../../artifacts/decompile/main-hoursearch-next-style/window.log) ·
+  [编译对照](../../../artifacts/decompile/main-hoursearch-repeat-read/result.json)
+
 ## 仓内动态 ABC `d16ea822` · 条件字段的共享求值结果（2026-12-06）
 
 - `4719330` 的方法 `4724437` 已通过 PC 242 样式对象的暂存校验。

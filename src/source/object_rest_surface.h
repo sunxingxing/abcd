@@ -10,10 +10,19 @@ struct ObjectRestDefaultSurface {
   ExprId raw_assignment, fallback;
   bool operator==(const ObjectRestDefaultSurface&) const = default;
 };
+struct ObjectRestCellStore {
+  // The declarative write follows this field's selection at its original slot.
+  // Keep its source occurrence when the transport assignment disappears.
+  StmtId statement;
+  ExprId assignment;
+  SymbolId target;
+  bool operator==(const ObjectRestCellStore&) const = default;
+};
 struct ObjectRestSurfaceField {
   StmtId statement; ExprId expression; SymbolId target;
   ExprId base; MemberKey key;
   std::optional<ObjectRestDefaultSurface> fallback = {};
+  std::optional<ObjectRestCellStore> cell_store = {};
   bool operator==(const ObjectRestSurfaceField&)const=default;
 };
 struct ObjectRestSurface {

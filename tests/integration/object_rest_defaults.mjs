@@ -10,6 +10,11 @@ const fixtures = {
   both: 'function run(o, defaults) { const {a = defaults.value, b = defaults.value, ...rest} = o; return [a, b, rest]; }',
   async: 'async function run(o, defaults, consume) { const {a, b = defaults.value, ...rest} = o; return await consume(a, b, rest); }',
   plain: 'function run(o) { const {a, b, ...rest} = o; return [a, b, rest]; }',
+  capturedFirst: 'function run(o, defaults) { const {a = defaults.value, b = false, c = 0, d = {}, ...rest} = o; return [() => a, b, c, d, rest]; }',
+  capturedMiddle: 'function run(o, defaults) { const {a = false, b = defaults.value, c = 0, d = {}, ...rest} = o; return [a, () => b, c, d, rest]; }',
+  capturedLast: 'function run(o, defaults) { const {a = false, b = defaults.value, c = 0, d = {}, ...rest} = o; return [a, b, c, () => d, rest]; }',
+  capturedSeveral: 'function run(o, defaults) { const {a = false, b = defaults.value, c = 0, d = {}, ...rest} = o; return [a, () => b, () => c, d, () => rest]; }',
+  observedDuringGet: 'function run(o, defaults, register) { const read = () => b; register(read); var {a = false, b = defaults.value, c = 0, d = {}, ...rest} = o; return [a, read, c, d, rest]; }',
 };
 
 const work = mkdtempSync(join(process.cwd(), 'abcd-object-rest-default-'));
@@ -18,6 +23,7 @@ const load = async text => (await import('data:text/javascript,' + encodeURIComp
 async function observe(run, a, b, failure) {
   const trace = [];
   const thrown = {};
+  let capture;
   const event = (name, value) => {
     trace.push(name);
     if (name === failure) throw thrown;
@@ -26,8 +32,15 @@ async function observe(run, a, b, failure) {
   const input = {
     get a() { return event('a', a); },
     get b() { return event('b', b); },
-    get c() { return event('c', 9); },
+    get c() {
+      if (capture) trace.push(['captured at c', capture()]);
+      return event('c', 9);
+    },
     get d() { return event('d', undefined); },
+    get tail() {
+      if (capture) trace.push(['captured at tail', capture()]);
+      return event('tail', 12);
+    },
   };
   Object.defineProperty(input, 'hidden', {value: 1});
   const defaults = {get value() {
@@ -36,8 +49,14 @@ async function observe(run, a, b, failure) {
     return 44;
   }};
   try {
-    const returned = await run(input, defaults, (...values) => event('consume', values));
-    return {trace, returned};
+    const returned = await run(input, defaults, (...values) => {
+      if (values.length === 1 && typeof values[0] === 'function') {
+        capture = values[0];
+        return;
+      }
+      return event('consume', values);
+    });
+    return {trace, returned: returned.map(value => typeof value === 'function' ? value() : value)};
   } catch (error) {
     assert.equal(error, thrown);
     return {trace, threw: true};
@@ -49,6 +68,10 @@ try {
   for (const [name, definition] of Object.entries(fixtures)) {
     const text = 'export ' + definition;
     const original = await load(text);
+    if (name === 'observedDuringGet') {
+      const result = await observe(original, undefined, undefined, 'c');
+      assert.deepEqual(result, {trace: ['a', 'b', 'default', ['captured at c', 44], 'c'], threw: true});
+    }
     const input = join(work, name + '.js');
     writeFileSync(input, text);
     for (const opt of [0, 2]) {
@@ -62,7 +85,7 @@ try {
       assert.ok(record?.source_complete, JSON.stringify({name, opt, record}));
       const recovered = await load(readFileSync(join(out, record.source), 'utf8'));
       for (const a of [undefined, null, 0, 8]) for (const b of [undefined, false, '', 7]) {
-        for (const failure of ['', 'a', 'b', 'default', 'c', 'd', 'consume']) {
+        for (const failure of ['', 'a', 'b', 'default', 'c', 'd', 'tail', 'consume']) {
           assert.deepEqual(await observe(recovered, a, b, failure), await observe(original, a, b, failure),
             JSON.stringify({name, opt, a, b, failure}));
           ++comparisons;

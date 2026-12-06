@@ -83,6 +83,33 @@ bool PrivateTarget(const FunctionTree& tree, SymbolId id) {
       binding.declaration == DeclarationKind::kLet && binding.scope == tree.body_scope;
 }
 
+std::optional<ObjectRestCellStore> CellStoreAt(const FunctionTree& tree,
+    const OriginalFlow& original, StmtId statement) {
+  if (!original.cells) return {};
+  const auto* stmt = std::get_if<ExpressionStmt>(&tree.statements[statement.value].statement);
+  const auto* assignment = stmt ? std::get_if<AssignmentExpr>(&tree.expressions[stmt->expression.value].expression) : nullptr;
+  const auto target = assignment ? Target(*assignment) : std::nullopt;
+  if (!target || tree.symbols[target->value].kind != BindingKind::kLocal ||
+      tree.symbols[target->value].declaration != DeclarationKind::kLet) return {};
+  const auto* def = original.definitions.Find(stmt->expression);
+  if (!def || def->binding != target || def->input != assignment->value) return {};
+  const auto* saved = std::get_if<OriginalSavedDefinition>(&def->origin);
+  const auto* operation = saved ? std::get_if<analysis::OpId>(&saved->placement) : nullptr;
+  if (!operation || operation->value >= original.cells->references.size() ||
+      operation->value >= original.operations.size()) return {};
+  const auto& reference = original.cells->references[operation->value];
+  const auto& store = original.operations[operation->value];
+  using analysis::LanguageEffect;
+  if (!reference || reference->kind != CellAccessKind::kStore || reference->expression != stmt->expression ||
+      store.statement != statement || store.exceptional != analysis::ExceptionalCompletion::kImpossible ||
+      store.before_throw != LanguageEffect::kNone ||
+      store.normal != (LanguageEffect::kLexicalWrite | LanguageEffect::kEnvironmentRead) ||
+      store.write != OriginalWriteSite{stmt->expression}) return {};
+  if (reference->cell.value >= original.cells->bindings.size() ||
+      original.cells->bindings[reference->cell.value].binding != target) return {};
+  return ObjectRestCellStore{statement, stmt->expression, *target};
+}
+
 // Source verification has already reconstructed the conditional's true/false
 // execution and every throwing expression. Use its sibling order to recognize
 // the complete replacement surface across any number of raw CFG splits.
@@ -90,7 +117,7 @@ class DefaultFields {
  public:
   DefaultFields(const analysis::ValueProgram& graph, const FunctionTree& tree,
       const OriginalFlow& original, TreeCheckBudget& budget)
-      : tree_(tree), budget_(budget) {
+      : tree_(tree), original_(original), budget_(budget) {
     budget.Array(previous_, tree.statements.size());
     budget.Array(reads_, tree.symbols.size());
     budget.Array(writes_, tree.symbols.size());
@@ -139,7 +166,8 @@ class DefaultFields {
       const ObjectRestEntry& entry, ObjectRestSurface& surface) {
     const auto& base = tree_.expressions[surface.source.value].expression;
     RequireTree(std::holds_alternative<SymbolExpr>(base) || std::holds_alternative<ThisExpr>(base), kProof);
-    std::vector<SymbolId> keys;
+    struct KeySnapshot { SymbolId binding; bool inside = false; };
+    std::vector<KeySnapshot> keys;
     const auto before = budget_.ActiveBytes();
     budget_.Array(keys, surface.keys.count);
     std::size_t key_count = 0;
@@ -147,22 +175,29 @@ class DefaultFields {
       budget_.Step();
       if (const auto read = Read(tree_, key); read && PrivateTarget(tree_, *read) &&
           reads_[read->value] == 1 && writes_[read->value] == 1)
-        keys[key_count++] = *read;
+        keys[key_count++] = {*read};
     }
     keys.resize(key_count);
-    std::sort(keys.begin(), keys.end(), [&](SymbolId left, SymbolId right) {
+    const auto key_less = [&](SymbolId left, SymbolId right) {
       budget_.Step();
       return left < right;
-    });
+    };
+    std::ranges::sort(keys, key_less, &KeySnapshot::binding);
+    const auto key_snapshot = [&](SymbolId binding) -> KeySnapshot* {
+      const auto found = std::ranges::lower_bound(keys, binding, key_less, &KeySnapshot::binding);
+      return found != keys.end() && found->binding == binding ? &*found : nullptr;
+    };
     const auto previous_value = [&](StmtId statement) {
       auto previous = previous_[statement.value];
       while (previous) {
-        budget_.Step(1 + std::bit_width(keys.size()));
+        budget_.Step();
         const auto* assignment = AssignmentAt(tree_, *previous);
         const auto target = assignment ? Target(*assignment) : std::nullopt;
-        if (!target || !std::binary_search(keys.begin(), keys.end(), *target) ||
+        auto* key = target ? key_snapshot(*target) : nullptr;
+        if (!key ||
             !std::holds_alternative<TreeLiteral>(tree_.expressions[assignment->value.value].expression))
           break;
+        key->inside = true;
         previous = previous_[previous->value];
       }
       RequireTree(previous.has_value(), kProof);
@@ -172,10 +207,27 @@ class DefaultFields {
     bool selected = false;
     for (std::size_t j = entry.fields.size(); j-- > 0;) {
       cursor = previous_value(cursor);
+      const auto cell_store = CellStoreAt(tree_, original_, cursor);
+      std::optional<SymbolId> transported;
+      if (cell_store) {
+        const auto* write = AssignmentAt(tree_, cursor);
+        transported = Read(tree_, write->value);
+        // The store consumes the selected value immediately. Its private
+        // transport has no observations to keep after binding the field
+        // directly to the same cell. A conditional stored directly needs
+        // no transport at all.
+        if (transported) {
+          RequireTree(PrivateTarget(tree_, *transported) && reads_[transported->value] == 1, kProof);
+          cursor = previous_value(cursor);
+        }
+        surface.at_first_read = true;
+      }
       const auto selection = SelectUndefined(tree_, cursor);
       const auto* value = AssignmentAt(tree_, cursor);
       const auto output = selection ? std::optional{selection->target} : value ? Target(*value) : std::nullopt;
-      RequireTree(output && PrivateTarget(tree_, *output) &&
+      RequireTree(output.has_value(), kProof);
+      if (cell_store && !transported) RequireTree(output == cell_store->target && selection, kProof);
+      else RequireTree((!transported || output == transported) && PrivateTarget(tree_, *output) &&
           writes_[output->value] == (selection ? selection->writes : 1), kProof);
       ExprId expression;
       std::optional<ObjectRestDefaultSurface> fallback;
@@ -203,15 +255,25 @@ class DefaultFields {
       const auto* member = std::get_if<MemberExpr>(&tree_.expressions[expression.value].expression);
       RequireTree(operation && member && evaluation.object_rest->nonnull[operation->value] == 3 &&
           MatchesObjectRestRead(graph, evaluation, *operation, entry.source, entry.fields[j].key), kProof);
-      surface.fields[j] = {cursor, expression, *output, member->base, member->key, fallback};
+      surface.fields[j] = {cursor, expression, *output, member->base, member->key, fallback, cell_store};
     }
     RequireTree(selected, kProof);
-    std::vector<SymbolId>{}.swap(keys);
+    if (surface.at_first_read) for (std::size_t j = 0; j < surface.fields.size(); ++j) {
+      budget_.Step();
+      if (!std::holds_alternative<ComputedKey>(surface.fields[j].key)) continue;
+      const auto key = Read(tree_, tree_.arguments[surface.keys.first + j]);
+      const auto* saved = key ? key_snapshot(*key) : nullptr;
+      // Computed exclusions must be available at the earlier pattern site.
+      // Skipped assignments to named exclusions do not supply a printed key.
+      RequireTree(!saved || !saved->inside, kProof);
+    }
+    std::vector<KeySnapshot>{}.swap(keys);
     budget_.Release(budget_.ActiveBytes() - before);
   }
 
  private:
   const FunctionTree& tree_;
+  const OriginalFlow& original_;
   TreeCheckBudget& budget_;
   std::vector<std::optional<StmtId>> previous_;
   std::vector<std::optional<analysis::OpId>> producers_;
@@ -267,7 +329,7 @@ void VerifyObjectRestSurface(const FunctionTree& tree,const OriginalFlow& origin
   std::size_t query_count=0;for(const auto& pattern:original.object_rests){b.Step();RequireTree(query_count<SIZE_MAX&&pattern.fields.size()<=SIZE_MAX-query_count-1,TreeStructureError::kResourceLimit);query_count+=pattern.fields.size()+1;}
   RequireTree(query_count<=SIZE_MAX/2,TreeStructureError::kResourceLimit);std::vector<TreeScopedReference> queries;b.Array(queries,2*query_count);std::size_t query=0;
   std::vector<std::uint8_t> consumed,captured;b.Array(consumed,tree.statements.size());b.Array(captured,tree.symbols.size());for(auto binding:tree.closure_captures){b.Step();captured[binding.value]=1;}
-  const auto target=[&](SymbolId binding,ScopeId scope){RequireTree(binding.value<tree.symbols.size(),kProof);const auto& symbol=tree.symbols[binding.value];RequireTree(symbol.kind==BindingKind::kCompilerTemporary&&symbol.declaration==DeclarationKind::kLet&&symbol.scope==tree.body_scope&&!captured[binding.value],kProof);queries[query++]={binding,scope};};
+  const auto target=[&](SymbolId binding,ScopeId scope){RequireTree(binding.value<tree.symbols.size()&&PrivateTarget(tree,binding)&&!captured[binding.value],kProof);queries[query++]={binding,scope};};
   for (const auto& pattern : original.object_rests) {
     b.Step();
     RequireTree(pattern.statement.value < tree.statements.size() && !consumed[pattern.statement.value]++, kProof);
@@ -293,7 +355,19 @@ void VerifyObjectRestSurface(const FunctionTree& tree,const OriginalFlow& origin
     std::size_t key_index = 0;
     for (const auto& field : pattern.fields) {
       b.Step();
-      target(field.target, destination);
+      if (const auto& store = field.cell_store) {
+        RequireTree(pattern.at_first_read && store->statement.value < tree.statements.size() &&
+            CellStoreAt(tree, original, store->statement) == store, kProof);
+        const auto& write = std::get<AssignmentExpr>(tree.expressions[store->assignment.value].expression);
+        const auto final = field.fallback ? field.fallback->statement : field.statement;
+        if (store->statement == final) RequireTree(field.fallback && field.target == store->target, kProof);
+        else {
+          RequireTree(!consumed[store->statement.value]++ && field.target.value < tree.symbols.size() &&
+              PrivateTarget(tree, field.target) &&
+              !captured[field.target.value] && Read(tree, write.value) == field.target, kProof);
+        }
+        queries[query++] = {store->target, destination};
+      } else target(field.target, destination);
       RequireTree(field.statement.value < tree.statements.size() && !consumed[field.statement.value]++, kProof);
       const auto* assignment = AssignmentAt(tree, field.statement);
       if (const auto& fallback = field.fallback) {

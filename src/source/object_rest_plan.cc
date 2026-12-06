@@ -226,7 +226,10 @@ ObjectRestPlan BuildObjectRests(const ValueProgram& g,const EvaluationPlan& p,Tr
         // Let the independently verified selection show where the Gets occur.
         // Discard the tentative backwards walk. All fields must be proved
         // together by the same checked source sequence before printing.
-        RequireTree(!entry.at_first_read, kProof);
+        // The tentative stores and early reads belong to the source-level
+        // field sequence now. Recheck their actual destinations and order
+        // there instead of carrying a placement from the incomplete walk.
+        entry.at_first_read = false;
         for (std::uint32_t field = 0; field < entry.fields.size(); ++field) {
           b.Step();
           if (const auto read = entry.fields[field].read) owned[read->value] = 0;
