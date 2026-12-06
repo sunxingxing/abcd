@@ -72,115 +72,153 @@ struct DiscardedPhaseOrder {
 // Discovery proposes operands; scheduling and verification still prove
 // ownership, effects and exceptional exits.
 enum SelectionDependency : std::uint8_t { kArgumentOrField = 1, kRetainedArgument = 2 };
-std::vector<std::uint8_t> SelectionDependencies(const analysis::ValueProgram& graph,
-    const EvaluationPlan& plan, const ReferenceArguments& arguments,
-    std::span<const SelectionRegion> regions, TreeCheckBudget& budget) {
-  using namespace analysis;
-  std::vector<std::uint8_t> seen;
-  const bool fields = plan.literals && std::any_of(plan.literals->objects.begin(), plan.literals->objects.end(),
-      [&](const ObjectInit& object) { budget.Step(); return object.form == LiteralForm::kStatements; });
-  const auto argument_phi = [&](std::size_t i) {
-    budget.Step(); return arguments.value_roots[i] && std::holds_alternative<PhiDefinition>(graph.values[i].origin);
-  };
-  budget.Array(seen, graph.values.size());
-  const auto retained = budget.ActiveBytes();
-  {
-    struct Input { UseId use; std::uint32_t next; };
-    std::vector<std::uint32_t> first;  // Input index + 1. Zero marks the end.
-    auto& scratch = *std::pmr::new_delete_resource();
-    std::pmr::vector<Input> inputs(&scratch);
-    std::vector<ValueId> queue;
-    budget.Array(first, graph.values.size());
-    budget.Array(queue, graph.values.size());
-    const auto link = [&](ValueId value, UseId use) {
-      RequireTree(inputs.size() < UINT32_MAX, TreeStructureError::kResourceLimit);
-      auto& head = first[value.value];
-      inputs.push_back({use, head});
-      head = static_cast<std::uint32_t>(inputs.size());
-    };
-    for (const auto& region : regions) {
-      budget.Step(); if (!region.complete_phi) continue;
-      // A complete decision already accounts for the original incoming
-      // edges. Index the conditions in the same input list as those edges.
-      for (const auto& condition : region.conditions) {
-        budget.Step();
-        link(region.merged, graph.ops[condition.branch.value].first_use);
-      }
-    }
-    std::size_t size = 0;
+class SelectionDependencies {
+ public:
+  SelectionDependencies(const analysis::ValueProgram& graph, const EvaluationPlan& plan,
+      const ReferenceArguments& arguments, std::span<const SelectionRegion> regions,
+      TreeCheckBudget& budget)
+      : graph_(graph), plan_(plan), budget_(budget), indexed_regions_(regions.size()) {
+    using namespace analysis;
+    budget_.Array(seen_, graph.values.size());
+    budget_.Array(first_, graph.values.size());
+    budget_.Array(queue_, graph.values.size());
+    for (const auto& region : regions) IndexConditions(region);
+
     bool has_retained_arguments = false;
-    auto domain = kArgumentOrField;
-    const auto mark = [&](ValueId value) {
-      if (seen[value.value] & domain) return;
-      seen[value.value] |= domain;
-      queue[size++] = value;
-    };
-    const auto add = [&](const OperandUse& use) {
-      const auto operand = ResolveEvaluationOperand(plan, use.operand);
-      if (const auto* value = std::get_if<ValueId>(&operand)) mark(*value);
-    };
     for (std::size_t i = 0; i < graph.uses.size(); ++i) {
-      budget.Step(); const auto& use = graph.uses[i];
+      budget_.Step(); const auto& use = graph.uses[i];
       if (use.life != ValueLife::kLive) continue;
       if (use.role == OperandRole::kPhiInput) {
         if (const auto* owner = std::get_if<ValueId>(&use.owner))
-          link(*owner, UseId{static_cast<std::uint32_t>(i)});
+          Link(*owner, UseId{static_cast<std::uint32_t>(i)});
       } else if (use.role == OperandRole::kArgument) {
         const auto operand = ResolveEvaluationOperand(plan, use.operand);
         const auto* value = std::get_if<ValueId>(&operand);
-        // An eligible first argument can save a phi with later reads. It
-        // has a real argument occurrence even when it has no unique owner.
+        // An eligible first argument can save a phi with later reads.
         if (value && !arguments.value_roots[value->value] &&
             std::holds_alternative<PhiDefinition>(graph.values[value->value].origin) &&
             arguments.NeedsMemberArgument(graph, plan, use)) {
-          seen[value->value] |= kRetainedArgument;
+          seen_[value->value] |= kRetainedArgument;
           has_retained_arguments = true;
         }
       }
     }
-    for (std::size_t i = 0; i < graph.values.size(); ++i)
-      if (argument_phi(i)) mark(ValueId{static_cast<std::uint32_t>(i)});
-    if (fields) for (const auto& object : plan.literals->objects) {
-      budget.Step(); if (object.form != LiteralForm::kStatements) continue;
+    for (std::uint32_t i = 0; i < graph.values.size(); ++i) {
+      budget_.Step();
+      if (arguments.value_roots[i] && std::holds_alternative<PhiDefinition>(graph.values[i].origin))
+        Mark(ValueId{i}, kArgumentOrField);
+    }
+    if (plan.literals) for (const auto& object : plan.literals->objects) {
+      budget_.Step(); if (object.form != LiteralForm::kStatements) continue;
       for (const auto field : std::span(plan.literals->definitions).subspan(object.first, object.count)) {
-        budget.Step(); const auto& op = graph.ops[field.value];
+        budget_.Step(); const auto& op = graph.ops[field.value];
         for (const auto& use : std::span(graph.uses).subspan(op.first_use.value, op.use_count)) {
-          budget.Step(); if (use.role == OperandRole::kStoredValue) add(use);
+          budget_.Step(); if (use.role == OperandRole::kStoredValue) MarkUse(use, kArgumentOrField);
         }
       }
     }
-    const auto propagate = [&] {
-      for (std::size_t i = 0; i < size; ++i) {
-        budget.Step();
-        const auto value = queue[i];
-        const auto& definition = graph.values[value.value];
-        if (const auto* result = std::get_if<OpResult>(&definition.origin)) {
-          const auto& op = graph.ops[result->op.value];
-          if (definition.domain.IsLanguage() && PhaseCorridors::ConsumesOperands(op.operation)) {
-            for (const auto& use : std::span(graph.uses).subspan(op.first_use.value, op.use_count)) {
-              budget.Step();
-              if (use.life == ValueLife::kLive && use.purpose == ReadPurpose::kOperand) add(use);
-            }
-          }
-        }
-        for (auto input = first[value.value]; input; input = inputs[input - 1].next) {
-          budget.Step(); add(graph.uses[inputs[input - 1].use.value]);
-        }
-      }
-    };
-    propagate();
+    Propagate(kArgumentOrField);
     if (has_retained_arguments) {
-      size = 0;
-      domain = kRetainedArgument;
-      for (std::uint32_t i = 0; i < seen.size(); ++i) {
-        budget.Step(); if (seen[i] & kRetainedArgument) queue[size++] = ValueId{i};
+      for (std::uint32_t i = 0; i < seen_.size(); ++i) {
+        budget_.Step(); if (seen_[i] & kRetainedArgument) queue_[queued_++] = ValueId{i};
       }
-      propagate();
+      Propagate(kRetainedArgument);
     }
   }
-  budget.Release(budget.ActiveBytes() - retained);
-  return seen;
-}
+
+  bool Contains(analysis::ValueId value, SelectionDependency domain, std::span<const SelectionRegion> regions) {
+    // Discovery only appends certificates here. Link each newly proved
+    // decision once and resume demand from the additions whose result is
+    // already needed. Previously propagated values need no second walk.
+    if (indexed_regions_ != regions.size()) {
+      const auto added = regions.subspan(indexed_regions_);
+      for (const auto& region : added) IndexConditions(region);
+      for (const auto kind : {kArgumentOrField, kRetainedArgument}) {
+        for (const auto& region : added) {
+          budget_.Step();
+          if (!region.complete_phi || !(seen_[region.merged.value] & kind)) continue;
+          for (const auto& condition : region.conditions) {
+            budget_.Step(); MarkUse(graph_.uses[graph_.ops[condition.branch.value].first_use.value], kind);
+          }
+        }
+        Propagate(kind);
+      }
+      indexed_regions_ = regions.size();
+    }
+    return (seen_[value.value] & domain) != 0;
+  }
+
+  std::size_t RetainedBytes() const {
+    return seen_.capacity() * sizeof(seen_.front()) + first_.capacity() * sizeof(first_.front()) +
+        queue_.capacity() * sizeof(queue_.front()) + inputs_.capacity() * sizeof(inputs_.front());
+  }
+
+ private:
+  struct Input { analysis::UseId use; std::uint32_t next; };
+  void Link(analysis::ValueId value, analysis::UseId use) {
+    if (inputs_.size() == inputs_.capacity()) {
+      const auto previous = inputs_.capacity();
+      auto available = budget_.Remaining().bytes;
+      budget_.Step(previous);
+      RequireTree(GrowSyntax(inputs_, 1, available), TreeStructureError::kResourceLimit);
+      budget_.Admit(inputs_.capacity(), sizeof(Input));
+      budget_.Release(previous * sizeof(Input));
+    }
+    auto& head = first_[value.value];
+    inputs_.push_back({use, head});
+    head = static_cast<std::uint32_t>(inputs_.size());
+  }
+
+  void IndexConditions(const SelectionRegion& region) {
+    budget_.Step();
+    if (!region.complete_phi) return;
+    for (const auto& condition : region.conditions) {
+      budget_.Step(); Link(region.merged, graph_.ops[condition.branch.value].first_use);
+    }
+  }
+
+  void Mark(analysis::ValueId value, SelectionDependency domain) {
+    auto& seen = seen_[value.value];
+    if (seen & domain) return;
+    seen |= domain;
+    queue_[queued_++] = value;
+  }
+
+  void MarkUse(const analysis::OperandUse& use, SelectionDependency domain) {
+    const auto operand = ResolveEvaluationOperand(plan_, use.operand);
+    if (const auto* value = std::get_if<analysis::ValueId>(&operand)) Mark(*value, domain);
+  }
+
+  void Propagate(SelectionDependency domain) {
+    for (std::size_t i = 0; i < queued_; ++i) {
+      budget_.Step(); const auto value = queue_[i];
+      const auto& definition = graph_.values[value.value];
+      if (const auto* result = std::get_if<analysis::OpResult>(&definition.origin)) {
+        const auto& op = graph_.ops[result->op.value];
+        if (definition.domain.IsLanguage() && PhaseCorridors::ConsumesOperands(op.operation)) {
+          for (const auto& use : std::span(graph_.uses).subspan(op.first_use.value, op.use_count)) {
+            budget_.Step();
+            if (use.life == analysis::ValueLife::kLive && use.purpose == analysis::ReadPurpose::kOperand)
+              MarkUse(use, domain);
+          }
+        }
+      }
+      for (auto input = first_[value.value]; input; input = inputs_[input - 1].next) {
+        budget_.Step(); MarkUse(graph_.uses[inputs_[input - 1].use.value], domain);
+      }
+    }
+    queued_ = 0;
+  }
+
+  const analysis::ValueProgram& graph_;
+  const EvaluationPlan& plan_;
+  TreeCheckBudget& budget_;
+  std::size_t indexed_regions_, queued_ = 0;
+  std::vector<std::uint8_t> seen_;
+  std::vector<std::uint32_t> first_;  // Input index + 1. Zero marks the end.
+  std::vector<Input> inputs_;
+  std::vector<analysis::ValueId> queue_;
+};
 }  // namespace
 static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::ValueProgram& graph,
     const EvaluationPlan& evaluation, TreeCheckBudget& budget,
@@ -346,7 +384,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
   std::span<const std::optional<OpId>> prefix_owner;
   std::vector<std::size_t> region_leaves;
   std::vector<OpId> pending;
-  std::optional<std::vector<std::uint8_t>> selection_dependencies;
+  std::optional<SelectionDependencies> selection_dependencies;
   std::vector<std::optional<OpId>> predicate_roots;
   std::vector<std::size_t> prefix_visits;
   std::size_t prefix_epoch = 0;
@@ -515,8 +553,8 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
   };
   const auto argument_dependency = [&](ValueId value, SelectionDependency demand) {
     if (!selection_dependencies)
-      selection_dependencies = SelectionDependencies(graph, evaluation, references(), result, budget);
-    return ((*selection_dependencies)[value.value] & demand) != 0;
+      selection_dependencies.emplace(graph, evaluation, references(), result, budget);
+    return selection_dependencies->Contains(value, demand, result);
   };
   // An arm can forward an original available binding or immediate. Resolve
   // verified copy aliases once and keep the exact phi and exception edges.
@@ -1157,9 +1195,11 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     const auto no = arm(fallback, 1, nest, arm_prefixes, forwarded_prefix);
     if (!yes || !no || yes->edge == no->edge || yes->merged != no->merged ||
         (nest && !yes->child && !no->child && arm_prefixes.empty())) return;
-    // An enclosing Reference needs the complete argument interval. Leave
-    // ordinary statement decisions to their existing control owner.
-    if (forwarded_prefix && !blocked_argument(yes->merged)) return;
+    // A forwarded predicate may feed a later decision that already supplies
+    // an argument or field. The discovery demand accounts for that decision;
+    // placement still proves the original copies, order and scope.
+    if (forwarded_prefix && !blocked_argument(yes->merged) &&
+        !argument_dependency(yes->merged, kArgumentOrField)) return;
     std::size_t yes_leaves = yes->leaves;
     if (condition_count > 1 && !yes->tail && copies[shared.value] == 1 &&
         evaluation.phase_prefix_domain == PhasePrefixDomain::kSelection) {
@@ -1362,6 +1402,11 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     std::vector<T>{}.swap(column);
     budget.Release(bytes);
   };
+  if (selection_dependencies) {
+    const auto bytes = selection_dependencies->RetainedBytes();
+    selection_dependencies.reset();
+    budget.Release(bytes);
+  }
   retire(link_slots);
   retire(parent);
   retire(scratch);

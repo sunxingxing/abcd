@@ -576,6 +576,78 @@ async function checkEnclosingReferences() {
   console.log(`Enclosing references: ${comparisons} behavioral comparisons`);
 }
 
+async function observeForwardedPredicate(run, choose, value, fault, replace) {
+  const events = [];
+  const token = {};
+  const step = (label, result) => {
+    events.push(label);
+    if (label === fault) throw token;
+    return result;
+  };
+  const owner = {get member() {
+    return step('lookup', function (argument) {
+      assert.equal(this, owner);
+      return step('call', argument);
+    });
+  }};
+  const data = (name, leaf) => ({get detail() {
+    return step(`${name} detail`, leaf === 'missing' ? null : {get value() {
+      if (replace) Object.defineProperty(owner, 'member', {value: () => step('replacement')});
+      return step(`${name} value`, leaf);
+    }});
+  }});
+  const a = value === 'absent' ? null : data('a', value);
+  const b = data('b', value);
+  try {
+    const result = await run(owner, a, b, choose, error => {
+      assert.equal(error, token);
+      return step('catch', 'caught');
+    });
+    return {events, result};
+  } catch (error) {
+    assert.equal(error, token);
+    return {events, result: 'threw'};
+  }
+}
+
+async function checkForwardedPredicates() {
+  const first = 'choose ? a?.detail?.value || "" : ""';
+  const variants = [
+    ['direct', 'async ', `return await owner.member(${first});`],
+    ['branch', 'async ', `return await owner.member((${first}) ? 1 : 0);`],
+    ['nested', '', `try {
+      return owner.member({outer: {field: (choose ? a?.detail?.value || "" : b?.detail?.value || "") ? 1 : 0}});
+    } catch (e) { return hook(e); }`],
+  ];
+  let comparisons = 0;
+  for (const [name, prefix, body] of variants) {
+    const source = `export ${prefix}function run(owner, a, b, choose, hook) { ${body} }`;
+    const file = join(work, name + '.js');
+    writeFileSync(file, source);
+    const original = await load(source);
+    // O2 exposes the retained phi edge read that follows the first predicate.
+    const recovered = await recoverSavedPredicate(file, name, 2);
+    for (const choose of [false, true]) for (const value of ['absent', 'missing', null, '', 0, 'ready']) {
+      for (const replace of [false, true]) {
+        const {events, result} = await observeForwardedPredicate(original, choose, value, undefined, replace);
+        const base = choose ? 'a' : name === 'nested' ? 'b' : undefined;
+        const reads = !base || (base === 'a' && value === 'absent') ? [] :
+          value === 'missing' ? [`${base} detail`] : [`${base} detail`, `${base} value`];
+        assert.deepEqual(events, ['lookup', ...reads, 'call']);
+        const selected = reads.length === 2 && value ? value : '';
+        const flag = selected ? 1 : 0;
+        assert.deepEqual(result, name === 'nested' ? {outer: {field: flag}} : name === 'branch' ? flag : selected);
+        for (const failure of [undefined, ...events]) {
+          assert.deepEqual(await observeForwardedPredicate(recovered, choose, value, failure, replace),
+            await observeForwardedPredicate(original, choose, value, failure, replace), `${name}/${choose}/${value}/${replace}/${failure}`);
+          ++comparisons;
+        }
+      }
+    }
+  }
+  console.log(`Forwarded predicates of later selections: ${comparisons} behavioral comparisons`);
+}
+
 async function checkSavedPredicates() {
   // In these predicates one incoming edge carries both the test value and
   // the saved property. Skipping that edge must skip the getter as well.
@@ -667,6 +739,7 @@ try {
   else if (mode === 'child-construction') await checkChildConstruction();
   else if (mode === 'parallel-copy-suffix') await checkParallelCopySuffix();
   else if (mode === 'enclosing-references') await checkEnclosingReferences();
+  else if (mode === 'forwarded-predicates') await checkForwardedPredicates();
   else await checkLiteralPredicates();
 } finally {
   rmSync(work, {recursive: true, force: true});

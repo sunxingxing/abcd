@@ -17,6 +17,27 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · 经外层条件传递的实参需求（2026-12-06）
+
+- `3825896/index_taro_comp.mjs` 越过分相方法 `3848322` 的 PC 529。
+  成员在 PC 341 取得，内层条件的结果还要经过外层条件才能写入嵌套对象。
+  发现阶段只允许具有直接实参需求的转发条件。已经计算的需求也没有包含
+  稍后发现的外层条件，因此丢失了内层分支，字段无法证明完整求值顺序。
+  [原分支证据](../../../artifacts/decompile/main-d16-phase-call-3848322-discovery/trace.log) ·
+  [原需求与完整重算对照](../../../artifacts/decompile/main-d16-phase-call-3848322-fresh-demand/trace.log)
+- 需求分析沿用原 Phi 输入索引与工作队列，按发现进度补入完整条件的依赖，
+  只向尚未到达的输入传播。原始边复制、异常状态和实际实参的独立校验保留。
+  现有暂存索引保留到同一次发现结束，没有新增控制图或恢复重试。
+  [通用性审计](shape-restrictions-audit.md#经外层条件传递的实参需求2026-12-06)
+- O2 的直接实参、外层条件和嵌套字段共通过 292 组行为对照。13 项定向
+  检查通过 12 项，`nested_literal_call_reference_source_test` 在精确
+  `6299a1b26` 基线同样触发 `staged-copy-different-catch-state-O0`。
+  `--workers 8` 的四条近邻共 20 份制品逐字节一致。目标记录仍拒绝于
+  方法 `3865394` 的 PC 132。
+  [正式对照](../../../artifacts/decompile/main-d16-phase-call-final/verification.json) ·
+  [定向检查](../../../artifacts/decompile/main-d16-phase-call-tests-final/status.json) ·
+  [增量与完整求解对照](../../../artifacts/decompile/main-d16-phase-demand-equivalence/comparison.json)
+
 ## 仓内动态 ABC `d16ea822` · 延迟求值中的外层成员调用（2026-12-06）
 
 - `3825896/index_taro_comp.mjs` 越过方法 `3853484` 的 PC 1536 和
@@ -33,6 +54,7 @@
   同样触发 `staged-copy-different-catch-state-O0`。四条近邻的 20 份制品
   在 `--workers 8` 下逐字节一致。原记录仍拒绝于分相方法 `3848322` 的
   PC 529。仅对上述两个调用启用新顺序的诊断构建也到达同一拒绝。
+  此处已在经外层条件传递的实参需求中处理。
   [正式对照](../../../artifacts/decompile/main-d16-taro-call-enclosure-final/verification.json) ·
   [隔离诊断](../../../artifacts/decompile/main-d16-call-enclosure-isolate-next/trace.log) ·
   [定向检查](../../../artifacts/decompile/main-d16-call-enclosure-tests-final/status.json)
