@@ -65,14 +65,15 @@ struct PrivateReads {
   struct Range {std::optional<std::size_t> first,last;std::uint32_t occurrences=0;bool captured=false;};
   std::vector<Range> reads;
   std::size_t expression_count;
-  struct Write {SymbolId symbol;std::size_t ordinal;ExprId expression;};
+  struct Write {SymbolId symbol;std::size_t completion;ExprId expression;std::size_t domain;};
   std::vector<std::optional<std::size_t>> parents;
   std::vector<StmtId> activations;
   std::vector<Write> writes;
   PrivateReads(const FunctionTree& tree,TreeCheckBudget& budget):expression_count(tree.expressions.size()) {
     const auto count=expression_count+tree.statements.size();
     std::vector<std::optional<std::size_t>> first,last,next;
-    std::vector<std::size_t> stack;
+    struct Frame {std::size_t node, domain;};
+    std::vector<Frame> stack;
     budget.Array(begin,count);budget.Array(end,count);budget.Array(reads,tree.symbols.size());
     budget.Array(writes,expression_count);std::size_t write_count=0;
     budget.Array(parents,count);budget.Array(activations,tree.statements.size());
@@ -97,17 +98,23 @@ struct PrivateReads {
       std::size_t depth=0,at=root;
       for(;;) {
         budget.Step();begin[at]=ordinal++;
+        std::size_t domain = at;
+        if (at < expression_count && depth && stack[depth - 1].node < expression_count) {
+          const auto parent = stack[depth - 1];
+          const auto& syntax = tree.expressions[parent.node].expression;
+          const auto* logical = std::get_if<LogicalExpr>(&syntax);
+          const auto* conditional = std::get_if<ConditionalExpr>(&syntax);
+          // These are the conditional child evaluations in the verified
+          // expression tree. Native optional projections run after this index.
+          if ((!logical || logical->left.value == at) &&
+              (!conditional || conditional->condition.value == at)) domain = parent.domain;
+        }
         if(at<expression_count) {
           const auto& expression=tree.expressions[at].expression;
           std::optional<SymbolId> symbol;
           if(const auto* read=std::get_if<SymbolExpr>(&expression))symbol=read->symbol;
           else if(const auto* update=std::get_if<UpdateExpr>(&expression))symbol=update->symbol;
           if(symbol){auto& r=reads[symbol->value];if(!r.first)r.first=begin[at];r.last=begin[at];++r.occurrences;}
-          std::optional<SymbolId> written;
-          if(const auto* assignment=std::get_if<AssignmentExpr>(&expression)) {
-            if(const auto* target=std::get_if<SymbolTarget>(&assignment->target))written=target->symbol;
-          } else if(const auto* update=std::get_if<UpdateExpr>(&expression))written=update->symbol;
-          if(written)writes[write_count++]={*written,begin[at],ExprId{static_cast<std::uint32_t>(at)}};
         } else {
           const StmtId id{static_cast<std::uint32_t>(at-expression_count)};
           const auto parent=parents[at];
@@ -125,16 +132,29 @@ struct PrivateReads {
               activations[id.value]=activations[owner];
           }
         }
-        if(first[at]){stack[depth++]=at;at=*first[at];continue;}
-        end[at]=ordinal;
-        while(!next[at] && depth){budget.Step();at=stack[--depth];end[at]=ordinal;}
+        if(first[at]){stack[depth++]={at,domain};at=*first[at];continue;}
+        const auto finish = [&](std::size_t node, std::size_t activation) {
+          // An enclosing assignment commits after its RHS. Use that order
+          // when checking whether an earlier copy still supplies a binding.
+          if (node < expression_count) {
+            const auto& expression = tree.expressions[node].expression;
+            std::optional<SymbolId> written;
+            if (const auto* assignment = std::get_if<AssignmentExpr>(&expression)) {
+              if (const auto* target = std::get_if<SymbolTarget>(&assignment->target)) written = target->symbol;
+            } else if (const auto* update = std::get_if<UpdateExpr>(&expression)) written = update->symbol;
+            if (written) writes[write_count++] = {*written, ordinal, ExprId{static_cast<std::uint32_t>(node)}, activation};
+          }
+          end[node] = ++ordinal;
+        };
+        finish(at,domain);
+        while(!next[at] && depth){budget.Step();const auto frame=stack[--depth];at=frame.node;finish(at,frame.domain);}
         if(!next[at])break;at=*next[at];
       }
     }
-    RequireTree(ordinal==count,TreeStructureError::kOwnership);
+    RequireTree(ordinal==2*count,TreeStructureError::kOwnership);
     writes.resize(write_count);
     std::sort(writes.begin(),writes.end(),[&](const Write& a,const Write& b){budget.Step();return
-        a.symbol.value<b.symbol.value || (a.symbol==b.symbol && a.ordinal<b.ordinal);});
+        a.symbol.value<b.symbol.value || (a.symbol==b.symbol && a.completion<b.completion);});
     for(const auto symbol:tree.closure_captures){budget.Step();reads[symbol.value].captured=true;}
     const auto scratch=(first.capacity()+last.capacity()+next.capacity())*sizeof(first[0])+
         stack.capacity()*sizeof(stack[0]);
@@ -162,29 +182,35 @@ struct PrivateReads {
     return Private(tree,symbol) && r.first && *r.first>=begin[slot] && *r.last<end[slot];
   }
   auto FirstWrite(SymbolId symbol,std::size_t ordinal,TreeCheckBudget& budget) const {
-    return std::lower_bound(writes.begin(),writes.end(),Write{symbol,ordinal,{}},[&](const Write& a,const Write& b){
-      budget.Step();return a.symbol.value<b.symbol.value || (a.symbol==b.symbol && a.ordinal<b.ordinal);
+    return std::lower_bound(writes.begin(),writes.end(),std::pair{symbol,ordinal},[&](const Write& write,const auto& point){
+      budget.Step();return std::pair{write.symbol,write.completion}<point;
     });
   }
   std::size_t WritesWithin(SymbolId symbol,NullishRoot root,TreeCheckBudget& budget) const {
     const auto slot=Slot(root);
     return FirstWrite(symbol,end[slot],budget)-FirstWrite(symbol,begin[slot],budget);
   }
-  bool RedundantCopy(const FunctionTree& tree,ExprId id,StmtId statement,TreeCheckBudget& budget) const {
+  const Write* PriorCopy(const FunctionTree& tree, ExprId id, TreeCheckBudget& budget) const {
     const auto* copy=std::get_if<AssignmentExpr>(&tree.expressions[id.value].expression);
     const auto* target=copy?std::get_if<SymbolTarget>(&copy->target):nullptr;
     const auto* source=copy?std::get_if<SymbolExpr>(&tree.expressions[copy->value.value].expression):nullptr;
-    if(!target || !source || !Private(tree,target->symbol) || !Private(tree,source->symbol) ||
-        parents[id.value]!=Slot(statement))return false;
+    if(!target || !source || !Private(tree,target->symbol) || !Private(tree,source->symbol))return nullptr;
     const auto next=FirstWrite(target->symbol,begin[id.value],budget);
-    if(next==writes.begin())return false;
+    if(next==writes.begin())return nullptr;
     const auto& prior=*std::prev(next);
-    if(prior.symbol!=target->symbol)return false;
+    if(prior.symbol!=target->symbol)return nullptr;
     const auto* saved=std::get_if<AssignmentExpr>(&tree.expressions[prior.expression.value].expression);
-    if(!saved)return false;
+    if(!saved)return nullptr;
     const auto* value=std::get_if<SymbolExpr>(&tree.expressions[saved->value.value].expression);
-    if(!value || value->symbol!=source->symbol)return false;
-    const auto owner=parents[prior.expression.value];
+    if(!value || value->symbol!=source->symbol || FirstWrite(source->symbol,end[prior.expression.value],budget)!=
+        FirstWrite(source->symbol,begin[id.value],budget))return nullptr;
+    return &prior;
+  }
+  bool RedundantCopy(const FunctionTree& tree,ExprId id,StmtId statement,TreeCheckBudget& budget) const {
+    if(parents[id.value]!=Slot(statement))return false;
+    const auto* prior=PriorCopy(tree,id,budget);
+    if(!prior)return false;
+    const auto owner=parents[prior->expression.value];
     if(!owner || *owner<expression_count)return false;
     const StmtId store{static_cast<std::uint32_t>(*owner-expression_count)};
     if(!std::holds_alternative<ExpressionStmt>(tree.statements[store.value].statement) ||
@@ -193,11 +219,21 @@ struct PrivateReads {
     // A completed store that is a direct child of this enclosing sequence
     // executes before the later subtree. Its RHS is inert and neither binding
     // may be overwritten in between, including inside intervening decisions.
-    if(!parent || *parent<expression_count || begin[*parent]>begin[id.value] ||
-        end[id.value]>end[*parent] ||
-        !std::holds_alternative<BlockStmt>(tree.statements[*parent-expression_count].statement))return false;
-    return FirstWrite(source->symbol,end[prior.expression.value],budget)==
-        FirstWrite(source->symbol,begin[id.value],budget);
+    return parent && *parent>=expression_count && begin[*parent]<=begin[id.value] &&
+        end[id.value]<=end[*parent] &&
+        std::holds_alternative<BlockStmt>(tree.statements[*parent-expression_count].statement);
+  }
+  bool RedundantCopy(const FunctionTree& tree, ExprId id, ExprId formation,
+                     ExprId prefix, TreeCheckBudget& budget) const {
+    const auto* prior = PriorCopy(tree, id, budget);
+    if (!prior) return false;
+    const auto occurs = [&](ExprId root) {
+      return Contains(root, prior->expression) && begin[prior->domain] <= begin[root.value] &&
+          end[root.value] <= end[prior->domain];
+    };
+    // Formation completes before this arm runs. An earlier eager save in
+    // the arm can also supply the same value, even if it is itself redundant.
+    return occurs(formation) || occurs(prefix);
   }
 };
 enum class StatementObservation : std::uint8_t { kDiscarded, kAssigned };
@@ -643,7 +679,8 @@ StatementMeaning InterpretStatement(const FunctionTree& tree, StmtId id,
 }
 std::optional<NullishProjection> ProjectOptional(const FunctionTree& tree, ExprId result,
     const Reference& reference, std::optional<ExprId> formed, const std::vector<PostfixPath>& paths,
-    std::optional<PrivateReads>& reads, TreeCheckBudget& budget) {
+    std::optional<PrivateReads>& reads, TreeCheckBudget& budget,
+    std::optional<ExprId> expression_guard = {}) {
   std::optional<ExprId> guarded_prefix;
   if (!formed && std::holds_alternative<SequenceExpr>(tree.expressions[result.value].expression)) return {};
   while (const auto* sequence = std::get_if<SequenceExpr>(&tree.expressions[result.value].expression)) {
@@ -656,8 +693,23 @@ std::optional<NullishProjection> ProjectOptional(const FunctionTree& tree, ExprI
   if (!path.access || path.reference != std::optional{reference}) return {};
   const auto* access = std::get_if<CallExpr>(&tree.expressions[path.access->value].expression);
   const bool guarded_member = access && access->reference == CallReference::kGuardedMember;
-  if (guarded_prefix && (!guarded_member || access->array_arguments || !access->arguments.count)) return {};
   auto base=formed.value_or(PostfixBase(tree,*path.access));
+  std::optional<ExprId> redundant_prefix;
+  if (guarded_prefix && (!guarded_member || access->array_arguments || !access->arguments.count)) {
+    if (!formed || !expression_guard) return {};
+    if (!reads) reads.emplace(tree, budget);
+    if (!reads->Contains(*expression_guard, *formed) || !reads->Contains(*expression_guard, *guarded_prefix)) return {};
+    // The prefix has no native evaluation slot. Within the same expression,
+    // retire only private copies already established on all reaching paths.
+    for (auto at = *guarded_prefix; at != result;) {
+      budget.Step();
+      const auto& sequence = std::get<SequenceExpr>(tree.expressions[at.value].expression);
+      if (!reads->RedundantCopy(tree, sequence.left, *formed, *guarded_prefix, budget)) return {};
+      at = sequence.right;
+    }
+    redundant_prefix = guarded_prefix;
+    guarded_prefix.reset();
+  }
   // `o.m?.(...)`: when the optional access is a guarded member call, the
   // guarded value is exactly its callee snapshot formed by `($v = o.m)`.
   // Every native form (call, later member or call links) keeps the member
@@ -686,16 +738,17 @@ std::optional<NullishProjection> ProjectOptional(const FunctionTree& tree, ExprI
           (member != base && reads->WritesWithin(target->symbol, base, budget))) return {};
     }
   }
-  if (std::holds_alternative<MemberExpr>(expression)) return OptionalMemberSyntax{result,base,*path.access,{},guarded_prefix};
+  if (std::holds_alternative<MemberExpr>(expression))
+    return OptionalMemberSyntax{result,base,*path.access,{},guarded_prefix,redundant_prefix};
   if (const auto* call=std::get_if<CallExpr>(&expression))
     return OptionalCallSyntax{result,base,result==*path.access ? std::nullopt : std::optional{call->callee},
-      result==*path.access ? std::nullopt : path.access,{},guarded_prefix};
+      result==*path.access ? std::nullopt : path.access,{},guarded_prefix,redundant_prefix};
   return {};
 }
 std::optional<NullishProjection> ComposeOptional(const FunctionTree& tree,NullishRoot continuation,
     const Reference& reference,std::optional<ExprId> formed,const std::vector<PostfixPath>& paths,
     const NullishSyntax& plan,std::optional<PrivateReads>& reads,TreeCheckBudget& budget,
-    std::optional<ExprId> transported={}) {
+    std::optional<ExprId> transported={}, std::optional<ExprId> expression_guard={}) {
   // A value after the optional operation has an independent execution domain.
   // Postfix chaining cannot make it conditional on an outer optional prefix.
   // Keep the enclosing statement guard until that conditional program is modeled.
@@ -712,12 +765,12 @@ std::optional<NullishProjection> ComposeOptional(const FunctionTree& tree,Nullis
     if(!target || StableReference(tree,base)!=Reference{target->symbol})return {};
     input=assignment.value;erased=transported;
   }
-  auto prefix=ProjectOptional(tree,input,reference,formed,paths,reads,budget);
+  auto prefix=ProjectOptional(tree,input,reference,formed,paths,reads,budget,expression_guard);
   if(!prefix) {
     const auto* assignment=std::get_if<AssignmentExpr>(&tree.expressions[base.value].expression);
     const auto* target=assignment?std::get_if<SymbolTarget>(&assignment->target):nullptr;
     if(target) {
-      prefix=ProjectOptional(tree,assignment->value,reference,formed,paths,reads,budget);
+      prefix=ProjectOptional(tree,assignment->value,reference,formed,paths,reads,budget,expression_guard);
       if(prefix) {
         if(!reads)reads.emplace(tree,budget);
         if(reads->Within(tree,target->symbol,continuation) && reads->Contains(continuation,base)) {
@@ -1419,10 +1472,10 @@ std::variant<NullishSyntax, TreeStructureError> PlanNullishSyntax(
           ordered && meaning.reference && nil && absent && other && SameResult(tree, texts, *nil, *absent)) {
         const auto* literal = std::get_if<TreeLiteral>(&tree.expressions[nil->value].expression);
         if (literal && std::holds_alternative<UndefinedLiteral>(*literal))
-          plan.projections[id.value] = ProjectOptional(tree,*other,*meaning.reference,formed,paths,private_reads,budget);
+          plan.projections[id.value] = ProjectOptional(tree,*other,*meaning.reference,formed,paths,private_reads,budget,id);
         if(!plan.projections[id.value] && plan.projections[other->value] && literal &&
             std::holds_alternative<UndefinedLiteral>(*literal))
-          plan.projections[id.value]=ComposeOptional(tree,*other,*meaning.reference,formed,paths,plan,private_reads,budget);
+          plan.projections[id.value]=ComposeOptional(tree,*other,*meaning.reference,formed,paths,plan,private_reads,budget,{},id);
         if (!plan.projections[id.value] && StableReference(tree, *other) == meaning.reference && !SameResult(tree, texts, *nil, *other))
           plan.projections[id.value] = NullishFallbackSyntax{formed.value_or(*other), *nil};
       }
@@ -1459,13 +1512,28 @@ std::variant<NullishSyntax, TreeStructureError> PlanNullishSyntax(
     }
     for (std::size_t i = 0; i < count; ++i) {
       budget.Step(); if (!plan.projections[i]) continue;
+      const ExprId owner{static_cast<std::uint32_t>(i)};
+      const auto omit_redundant = [&](std::optional<ExprId> prefix) {
+        // An installed continuation prefix may itself be anchored on the
+        // sequence. Keep that anchor and the call/member it now projects.
+        while (prefix) {
+          budget.Step();
+          const auto* sequence = std::get_if<SequenceExpr>(&tree.expressions[prefix->value].expression);
+          if (!sequence) break;
+          if (*prefix != owner) plan.omitted_by[prefix->value] = owner;
+          plan.omitted_by[sequence->left.value] = owner;
+          prefix = sequence->right;
+        }
+      };
       if (const auto* member = std::get_if<OptionalMemberSyntax>(&*plan.projections[i])) {
         const auto base = PostfixBase(tree,member->access);
-        if (base != member->base) plan.omitted_by[base.value] = ExprId{static_cast<std::uint32_t>(i)};
+        if (base != member->base) plan.omitted_by[base.value] = owner;
+        omit_redundant(member->redundant_prefix);
       } else if (const auto* call = std::get_if<OptionalCallSyntax>(&*plan.projections[i])) {
         const auto base = call->prefix ? PostfixBase(tree,*call->access) :
             std::get<CallExpr>(tree.expressions[call->call.value].expression).callee;
-        if (base != call->base) plan.omitted_by[base.value] = ExprId{static_cast<std::uint32_t>(i)};
+        if (base != call->base) plan.omitted_by[base.value] = owner;
+        omit_redundant(call->redundant_prefix);
       }
     }
     // Nullish abstract interpretation can prove an opaque arm unreachable.

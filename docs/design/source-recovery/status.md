@@ -17,6 +17,27 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · 零参数可选调用的异常快照（2026-12-06）
+
+- `4719330` 的方法 `4723045` 已通过打印。PC 907 在读取成员之前刷新
+  catch 的私有快照。PC 932 调用和 PC 956 读取结果属性之前的刷新复制
+  同一值，原打印器缺少承载这些逗号前缀的语法位置。现在可选链规划仅在
+  已有快照必经、源与目标均没有被改写时省略重复复制，并在位置表中标记
+  这些省略。调用仍执行一次，使用原成员接收者和零个参数。
+  [原表达式和快照跟踪](../../../artifacts/decompile/main-hoursearch-guarded-call-stage/trace.log) ·
+  [通用性审计](shape-restrictions-audit.md#零参数可选调用的异常快照2026-12-06)
+- 六种编译形态、API 12/24、O0/O2 共 24 个产物由拒绝转为完整，新增
+  1,140 组行为对照。定向 CTest 覆盖了被跳过的早期保存、会在右侧完成后
+  覆盖源或目标的赋值以及可被闭包观察的保存。两个已完整实样的 12 份
+  制品和四个字段对照的 44 份制品逐字节一致。
+  [编译基线](../../../artifacts/decompile/main-hoursearch-guarded-chain-fixture-trials/summary.json) ·
+  [定向 CTest](../../../artifacts/decompile/main-hoursearch-guarded-chain-release-tests/ctest.log) ·
+  [实样制品对照](../../../artifacts/decompile/main-hoursearch-guarded-chain-final-parity/parity.json)
+- 记录的下一处拒绝是 `4720899` 的 PC 147。数组解构迭代器获取被保留为
+  独立赋值，尚未由原生数组解构语法接管。
+  [当前清单](../../../artifacts/decompile/main-hoursearch-guarded-chain-final-parity/4719330/manifest.json) ·
+  [打印跟踪](../../../artifacts/decompile/main-hoursearch-array-pattern-printer/trace.log)
+
 ## 仓内动态 ABC `d16ea822` · 保留数组写入后的原生字段恢复（2026-12-06）
 
 - 方法 `4719855` 已通过 PC 1243 样式对象的求值和树验证。原生字段试探
