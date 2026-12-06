@@ -1410,13 +1410,15 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     postorder = PhaseSelectionPostorder(graph, budget);
     for (const auto id : postorder) {
       budget.Step(); const auto b = id.value; const auto& block = graph.blocks[b];
-      if (header_regions[b] || parent[b] || link_at(b) || block.edge_count != 2 ||
+      if (header_regions[b] || parent[b] || block.edge_count != 2 ||
           graph.phases[b].phase != ExceptionPhase::kCommit || !graph.phases[b].operation ||
           !std::holds_alternative<ValueBranch>(graph.ops[graph.phases[b].operation->value].operation)) continue;
       // A later decision and its exact arm copies can complete a predicate
       // prefix of an earlier short-circuit condition in the same traversal.
+      // A prelinked decision can still need a nested arm. Close it before
+      // visiting its consumers, and retain the existing links for replay.
       if (expanded_prefix) consider(b, true);
-      if (header_regions[b]) continue;
+      if (header_regions[b] || link_at(b)) continue;
       for (std::uint32_t side = 0; side != 2; ++side) {
         const auto shared = graph.edges[block.first_edge.value + side].target;
         if (incoming[shared.value] < 2) continue;

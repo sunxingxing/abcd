@@ -17,6 +17,26 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · 条件字段嵌套可选链的发现顺序（2026-12-07）
+
+- `7903951/CommodityListPage.mjs` 从拒绝转为普通导出完整，发布
+  307,900 字节并通过 Node 语法检查。方法 `7923657` 保留原 PC 543
+  的 `JSON.stringify` 读取、PC 1703 的 `loga` 字段和 PC 1848 的调用。
+  内层可选链的标量链接已经找到，后续嵌套臂现在能在同一后序遍历中补齐，
+  供外层短路测试与数组实参分析使用。未新增构图或求解。
+  [导出、原诊断与位置](../../../artifacts/decompile/main-d16-commodity-verified/report.json) ·
+  [通用性审查](shape-restrictions-audit.md#已链接谓词的嵌套操作数发现顺序2026-12-07)
+- Release 定向 CTest 12 项通过。新增 204 组 O0/O2 行为对照覆盖读取顺序、
+  短路、转换抛错与成员方法替换。隔离夹具在 Ark 预览器中的 102 组原始与
+  回编轨迹一致。28 个编译变体中 10 个由拒绝转完整，其余 18 份源码逐字节
+  一致。四条既有实样的 20 份源码、结构和位置制品也逐字节一致。
+  [CTest](../../../artifacts/decompile/main-d16-commodity-final-tests/ctest.log) ·
+  [Ark 轨迹](../../../artifacts/decompile/main-d16-commodity-predicate-ark/report.json) ·
+  [编译变体](../../../artifacts/decompile/main-d16-commodity-predicate-comparison/report.json)
+- 顺序上的下一条 `7936205/ShopHome.mjs` 已定向复现，停在
+  `pageDecorateClickReport`（方法 `7968661`）PC 707 的私有字面量写入归属。
+  [原始拒绝](../../../artifacts/decompile/main-d16-shophome-first/record.json)
+
 ## 仓内动态 ABC `d16ea822` · 解构成员目标的临时寄存器复用（2026-12-06）
 
 - `7324167/RealTLSSocket.mjs` 从拒绝转为普通导出完整，源码 17,068 字节并
