@@ -17,6 +17,29 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · 计算键和命名 TDZ 的发布方言（2026-12-06）
+
+- `4719330/index_taro_comp.ets` 完整输出 448,178 字节。方法 `4721421`
+  的计算属性在属性值求值之后转换键，要求 ArkTS。`4733137` 和 `4735080`
+  的命名 TDZ 现在使用同一目的地下的词法闭包拼写。发布前复用已验证的属性
+  顺序事实选择模块方言。原可选调用 PC 932、解构 PC 147 和词法写入
+  PC 304 的源码位置均有对应输出。
+  [完整清单](../../../artifacts/decompile/main-hoursearch-dialect-candidate/record/manifest.json) ·
+  [通用性审计](shape-restrictions-audit.md#计算键和命名-tdz-的发布方言2026-12-06)
+- 六份包含命名 TDZ 的 SDK O0/O2 夹具由拒绝转完整，其他形态继续使用原
+  方言。四项定向 CTest 通过，新增 432 组 Node 对照。ArkTS 夹具原样回编
+  验证键和属性值读取先于 `definefieldbyvalue`，有 TDZ 的方法仍使用
+  `throw.undefinedifholewithname`。12 份编译对照和两条已完整实样的
+  156 份制品逐字节一致。
+  [原拒绝](../../../artifacts/decompile/main-hoursearch-key-dialect-fixture-baseline/summary.json) ·
+  [定向 CTest](../../../artifacts/decompile/main-hoursearch-key-dialect-release-tests/ctest.log) ·
+  [制品对照](../../../artifacts/decompile/main-hoursearch-key-dialect-release-parity/parity.json)
+- 实样原样 SDK O0 回编通过，产出 455,944 字节。O1/O2 在 SDK 的
+  `BuildEcmaAsIntrinsics` 构图阶段因 `AppendInput` 收到空输入而中止。
+  尚未定位触发该断言的具体方法。
+  [O0/O2 回编](../../../artifacts/decompile/main-hoursearch-key-dialect-real-recompile/verification.json) ·
+  [O1 日志](../../../artifacts/decompile/main-hoursearch-es2abc-optimizer-diagnostics/O1.log)
+
 ## 仓内动态 ABC `d16ea822` · 数组步进结果写入词法目标（2026-12-06）
 
 - `4719330` 的方法 `4720899` 已完成打印。PC 227 的步进先写入私有槽，
