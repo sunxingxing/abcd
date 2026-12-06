@@ -484,6 +484,101 @@ async function checkCompletedBeforeLookup() {
     return comparisons;
 }
 
+async function checkGuardedPredicateComposition() {
+    const observe = (module, accepts, failAt) => {
+        const events = [];
+        const failure = new Error('phase operation');
+        let early = true;
+        let count = 0;
+        const mark = (name, result) => {
+            events.push(name);
+            if (!early && ++count === failAt) throw failure;
+            return result;
+        };
+        const input = {};
+        const original = function(value) {
+            assert.equal(this, sink);
+            return mark('consume', value === input ? 'input' : value);
+        };
+        const sink = {
+            get consume() { return mark('lookup consume', original); },
+            recover(error) {
+                assert.equal(this, sink);
+                if (early) {
+                    assert.equal(error.name, 'ReferenceError');
+                    events.push('catch TDZ');
+                } else {
+                    assert.equal(error, failure);
+                    events.push('catch original');
+                }
+                return 'handled';
+            },
+        };
+        const make = install => {
+            const replacement = {
+                format(x) {
+                    assert.equal(this, replacement);
+                    assert.equal(x, input);
+                    return mark('new format', 'new');
+                },
+            };
+            const helper = {
+                get test() {
+                    return mark('lookup test', function(x) {
+                        assert.equal(this, helper);
+                        assert.equal(x, input);
+                        Object.defineProperty(sink, 'consume', {
+                            value() { assert.fail('repeated consume lookup'); },
+                        });
+                        if (install) install(replacement);
+                        return mark('test', accepts);
+                    });
+                },
+                format(x) {
+                    assert.equal(this, helper);
+                    assert.equal(x, input);
+                    return mark('old format', 'old');
+                },
+            };
+            return helper;
+        };
+        const run = module.setup(make, earlyRun => assert.equal(earlyRun(sink, input), 'handled'));
+        assert.deepEqual(events, ['lookup consume', 'catch TDZ']);
+        early = false;
+        const result = run(sink, input);
+        return {events, count, result};
+    };
+    let comparisons = 0;
+    for (const [name, binding] of [['guarded-constant', 'const helper = make();'],
+        ['guarded-reassigned', 'let helper = make(value => { helper = value; });']]) {
+        const code = `export function setup(make, before) {
+            function run(sink, x) {
+                try { return sink.consume(helper.test(x) ? x : helper.format(x)); }
+                catch (error) { return sink.recover(error); }
+            }
+            before(run);
+            ${binding}
+            return run;
+        }`;
+        const original = await import('data:text/javascript,' + encodeURIComponent(code));
+        const input = join(compiled, name + '.js');
+        writeFileSync(input, code);
+        for (const level of [0, 2]) {
+            const recovered = await recover(name, 18, level, input);
+            for (const accepts of [false, true]) {
+                const expected = observe(original, accepts, 0);
+                assert.equal(expected.result, accepts ? 'input' : name === 'guarded-constant' ? 'old' : 'new');
+                for (let failAt = 0; failAt <= expected.count; ++failAt) {
+                    assert.deepEqual(observe(recovered, accepts, failAt),
+                        observe(original, accepts, failAt), `${name}/O${level}/${accepts}/${failAt}`);
+                    ++comparisons;
+                }
+            }
+        }
+    }
+    console.log(`${comparisons} guarded predicate composition comparisons`);
+}
+
 try {
     if (mode === 'completed-before-lookup') {
         console.log(`${await checkCompletedBeforeLookup()} completed-before-lookup Reference traces`);
@@ -497,6 +592,7 @@ async function checkPhasedPredicates() {
     let scenarios = await checkConditionalArgumentPrefix();
     scenarios += await checkNestedOptional();
     scenarios += await checkNestedPredicateReference();
+    await checkGuardedPredicateComposition();
     for (const variant of ['catchLocal', 'catchReceiver', 'ignoreCatchState']) {
         const code = source(variant);
         const original = await import('data:text/javascript,' + encodeURIComponent(code));

@@ -2965,6 +2965,11 @@ class OperandSelections {
               if (root == read && read != id) record(root, *input, true);
               continue;
             }
+            // The composed predicate owns this load and its original guard.
+            // The corridor already checked the guard's dispatch and staging;
+            // the guard contributes no second source operand.
+            if (read != id && root != read && predicates_.Owner(root) == branch &&
+                CheckedReadPlacement(plan_, read) == CheckedReadOwner::kComposition) continue;
           }
         }
         const auto expected = inline_calls ? std::nullopt : std::optional{EvaluationKind::kRoot};

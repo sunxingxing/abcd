@@ -17,6 +17,25 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · 条件实参的词法守卫（2026-12-07）
+
+- `8231206/TncCommonUtils.mjs` 普通导出完整，发布 1,145 字节并通过 Node
+  语法检查。`parseObject`（方法 `8231520`）保留原 PC 32 的 `JSON.parse`
+  读取及 PC 83 的调用。PC 38/42 和 PC 61/65 的两组词法读取及 TDZ 守卫
+  都映射到各自的源码读取。调用区间继续检查原守卫的暂存和异常分派，
+  消费同一分支已经验证的读取归属。
+  [源码位置与诊断](../../../artifacts/decompile/main-d16-tnc-native-verified/report.json) ·
+  [通用性审计](shape-restrictions-audit.md#条件实参的词法守卫2026-12-07)
+- Release 定向 CTest 11 项通过。新增 O0/O2 的 44 组行为对照，覆盖初始化前
+  进入原 `catch`、测试中替换词法绑定、两条分支、原方法引用及各次副作用的
+  抛错。实样普通与宿主版对照了同一份按字节码写出的 Node 预期，两版各 15 组
+  轨迹一致。六条此前完整的记录共 30 份制品与八 worker 基线逐字节一致。
+  [CTest](../../../artifacts/decompile/main-d16-tnc-native-verified/ctest.log) ·
+  [实样隔离对照](../../../artifacts/decompile/main-d16-tnc-native-verified/oracle.log)
+- 下一条 `8294231/JDPlayerCommonView.mjs` 在方法 `8294762` 原 PC 73
+  复现调用引用拒绝。两条记录的诊断相同，须核对下一条的首个失败事实。
+  [定向导出](../../../artifacts/decompile/main-d16-tnc-native-verified/report.json)
+
 ## 仓内动态 ABC `d16ea822` · 可选链快照的成员实参（2026-12-07）
 
 - `7936205/ShopHome.mjs` 普通导出完整，生成 610,595 字节，通过 Node
@@ -32,8 +51,8 @@
   设备执行仍待验证。
   [CTest](../../../artifacts/decompile/main-d16-shophome-native-verified/ctest.log) ·
   [实样方法轨迹](../../../artifacts/decompile/main-d16-shophome-native-verified/oracle.json)
-- 下一条 `8231206/TncCommonUtils.mjs` 已复现 `parseObject`（方法
-  `8231520`）PC 83 处的成员引用拒绝。
+- 下一条 `8231206/TncCommonUtils.mjs` 曾在 `parseObject`（方法
+  `8231520`）PC 83 处出现成员引用拒绝，现已恢复。
   [下一条拒绝](../../../artifacts/decompile/main-d16-shophome-native-verified/report.json)
 
 ## 仓内动态 ABC `d16ea822` · 保护区内的私有缓冲数组（2026-12-07）
