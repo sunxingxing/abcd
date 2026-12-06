@@ -37,6 +37,18 @@
   PC 402，调用 `179` 的属性读取 `109` 停在 `kNotInline > kRoot >
   kCrossRegionValue`。整包与性能扫描仍暂停。
   [记录诊断](../../../artifacts/decompile/main-d16-native-generator-formals-done/real/manifest.json)
+- `6663528` 在原 PC 338 保存成员方法，在 PC 361 完成前一个实参，在
+  PC 382 准备 `yield`，恢复正常执行后在 PC 511 调用保留的方法。SDK O2
+  的四个 `for…of` 版本复现同一调用引用拒绝，裸调用、嵌套成员调用与带
+  `try/catch` 的无循环对照在 O0/O2 均完整。O0 的循环版本先停在生成器
+  `kReturnCleanup`，需要独立处理。分相调度确认实样和 O2 夹具的读取与调用
+  满足 `SameCatch`，但读取、前一个实参、`yield` 均与最终调用分属不同的
+  顺序区间。下次在这条记录内核对已经证明的迭代器关闭与生成器完成路径，
+  让调用表达式复用其中的正常继续执行，保持 `return()`、`throw()`、异常
+  和寄存器复制路径的独立义务。
+  [实样表达式追踪](../../../artifacts/decompile/main-d16-6663528-expression-corridor/real.log) ·
+  [O2 夹具追踪](../../../artifacts/decompile/main-d16-6663528-expression-corridor/fixture.log) ·
+  [正反例](../../../artifacts/decompile/main-d16-6663528-loop-yield-reference/report.json)
 
 ## 仓内动态 ABC `d16ea822` · 分组可选链的寄存器搬运（2026-12-06）
 
