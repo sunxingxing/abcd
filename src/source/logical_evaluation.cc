@@ -2804,56 +2804,96 @@ std::vector<std::optional<OpId>> ReferenceBranchOwners(const EvaluationPlan& pla
   }
   return owners;
 }
+std::vector<std::uint8_t> IndexEnclosingReferences(std::span<const SelectionRegion> regions,
+    const ReferenceRouteIndex& plain, const ReferenceRouteIndex& literals, TreeCheckBudget& budget) {
+  std::vector<std::uint8_t> enclosing;
+  for (const auto member : literals.members) {
+    budget.Step();
+    const auto branch = regions[member].branch;
+    const auto inner = plain.roots[branch.value];
+    const auto outer = literals.roots[branch.value];
+    if (!inner || !outer || inner == outer || plain.Regions(*inner).empty()) continue;
+    if (enclosing.empty()) budget.Array(enclosing, plain.roots.size());
+    enclosing[outer->value] = 1;
+  }
+  return enclosing;
+}
 std::vector<OpId> ReferenceSchedule(const ValueProgram& graph, std::span<const SelectionRegion> regions,
     const ReferenceRouteIndex& plain, const ReferenceRouteIndex& literals,
     const ReferencePrefixIndex& plain_prefixes, const ReferencePrefixIndex& literal_prefixes,
     TreeCheckBudget& budget) {
   std::vector<OpId> order;
   budget.Array(order, graph.ops.size()); order.clear();
-  if (std::ranges::none_of(regions, [&](const auto& region) {
-        budget.Step(); return !region.pending_references.empty();
-      })) {
-    for (std::uint32_t i = 0; i < graph.ops.size(); ++i) { budget.Step(); order.push_back({i}); }
-    return order;
-  }
   const auto active = budget.ActiveBytes();
   {
-    // Count and index the actual callee prerequisites once. A nested route
-    // can finish before every dependent call without rescanning control or
-    // relying on operation IDs to encode execution order.
-    const auto each_dependency = [&](const auto& visit) {
-      for (std::uint32_t i = 0; i < graph.ops.size(); ++i) {
-        budget.Step(); const OpId call{i};
-        for (const auto members : {plain.Regions(call), literals.Regions(call),
-                                   plain_prefixes.For(call), literal_prefixes.For(call)})
-          for (const auto member : members) {
-            budget.Step();
-            for (const auto dependency : regions[member].pending_references) {
-              budget.Step(); visit(call, dependency);
-            }
-          }
+    const auto enclosing = IndexEnclosingReferences(regions, plain, literals, budget);
+    const auto preferred = [&](std::size_t i) { return !enclosing.empty() && enclosing[i]; };
+    if (std::ranges::none_of(regions, [&](const auto& region) {
+          budget.Step(); return !region.pending_references.empty();
+        })) {
+      for (const bool containing : {true, false}) {
+        if (containing && enclosing.empty()) continue;
+        for (std::uint32_t i = 0; i < graph.ops.size(); ++i) {
+          budget.Step(); if (preferred(i) == containing) order.push_back({i});
+        }
       }
-    };
-    std::vector<std::size_t> incoming, offsets, next;
-    budget.Array(incoming, graph.ops.size());
-    budget.Array(offsets, graph.ops.size() + 1);
-    budget.Array(next, graph.ops.size());
-    each_dependency([&](OpId call, OpId dependency) {
-      ++incoming[call.value]; ++offsets[dependency.value + 1];
-    });
-    for (std::size_t i = 0; i < incoming.size(); ++i) {
-      budget.Step();
-      next[i] = offsets[i]; offsets[i + 1] += offsets[i];
-      if (!incoming[i]) order.push_back({static_cast<std::uint32_t>(i)});
-    }
-    std::vector<OpId> dependents;
-    budget.Array(dependents, offsets.back());
-    each_dependency([&](OpId call, OpId dependency) { dependents[next[dependency.value]++] = call; });
-    for (std::size_t i = 0; i < order.size(); ++i) {
-      budget.Step(); const auto call = order[i];
-      for (std::size_t edge = offsets[call.value]; edge < offsets[call.value + 1]; ++edge) {
-        budget.Step(); const auto dependent = dependents[edge];
-        if (!--incoming[dependent.value]) order.push_back(dependent);
+    } else {
+      // Count and index the actual callee prerequisites once. A nested route
+      // can finish before every dependent call without rescanning control or
+      // relying on operation IDs to encode execution order.
+      const auto each_dependency = [&](const auto& visit) {
+        for (std::uint32_t i = 0; i < graph.ops.size(); ++i) {
+          budget.Step(); const OpId call{i};
+          for (const auto members : {plain.Regions(call), literals.Regions(call),
+                                     plain_prefixes.For(call), literal_prefixes.For(call)})
+            for (const auto member : members) {
+              budget.Step();
+              for (const auto dependency : regions[member].pending_references) {
+                budget.Step(); visit(call, dependency);
+              }
+            }
+        }
+      };
+      std::vector<std::size_t> incoming, offsets, next;
+      budget.Array(incoming, graph.ops.size());
+      budget.Array(offsets, graph.ops.size() + 1);
+      budget.Array(next, graph.ops.size());
+      each_dependency([&](OpId call, OpId dependency) {
+        ++incoming[call.value]; ++offsets[dependency.value + 1];
+      });
+      for (std::size_t i = 0; i < incoming.size(); ++i) {
+        budget.Step();
+        next[i] = offsets[i]; offsets[i + 1] += offsets[i];
+      }
+      std::vector<OpId> dependents;
+      budget.Array(dependents, offsets.back());
+      each_dependency([&](OpId call, OpId dependency) { dependents[next[dependency.value]++] = call; });
+      // Prefer the enclosing argument when both proposals are ready. A
+      // prerequisite still runs first. Reuse the finished dependency cursors
+      // for two FIFO ready lists, preserving the order within each priority.
+      const auto end = graph.ops.size();
+      std::array heads{end, end}, tails{end, end};
+      const auto enqueue = [&](std::size_t i) {
+        const auto lane = preferred(i) ? 0 : 1;
+        next[i] = end;
+        if (tails[lane] == end) heads[lane] = i;
+        else next[tails[lane]] = i;
+        tails[lane] = i;
+      };
+      for (std::size_t i = 0; i < incoming.size(); ++i) {
+        budget.Step(); if (!incoming[i]) enqueue(i);
+      }
+      while (heads[0] != end || heads[1] != end) {
+        budget.Step();
+        const auto lane = heads[0] != end ? 0 : 1;
+        const OpId call{static_cast<std::uint32_t>(heads[lane])};
+        heads[lane] = next[call.value];
+        if (heads[lane] == end) tails[lane] = end;
+        order.push_back(call);
+        for (std::size_t edge = offsets[call.value]; edge < offsets[call.value + 1]; ++edge) {
+          budget.Step(); const auto dependent = dependents[edge];
+          if (!--incoming[dependent.value]) enqueue(dependent.value);
+        }
       }
     }
   }
@@ -3834,21 +3874,14 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
   const ReferencePrefixIndex plain_prefixes(graph, regions, plain_references, budget);
   const ReferencePrefixIndex literal_prefixes(graph, regions, literal_references, budget);
   std::vector<SelectionBlock> empty_used; budget.Array(empty_used,graph.blocks.size());
-  std::vector<std::uint8_t> enclosing, reference_owned;
-  budget.Array(enclosing, graph.ops.size());
+  const auto enclosing = IndexEnclosingReferences(regions, plain_references, literal_references, budget);
+  std::vector<std::uint8_t> reference_owned;
   budget.Array(reference_owned, graph.ops.size());
-  for (const auto member : literal_references.members) {
-    budget.Step();
-    const auto& region = regions[member];
-    const auto inner = plain_references.roots[region.branch.value];
-    const auto outer = literal_references.roots[region.branch.value];
-    if (inner && outer && inner != outer && !plain_references.Regions(*inner).empty()) enclosing[outer->value] = 1;
-  }
   // An argument literal can connect a nested Reference to an enclosing one.
   // Give the enclosing operand tree the first opportunity to prove the full
   // interval. An unsuccessful proposal leaves the ordinary inner route free.
   for (const bool containing : {true, false}) for (std::size_t i=0;i<graph.ops.size();++i) {
-    budget.Step(); if (static_cast<bool>(enclosing[i]) != containing) continue;
+    budget.Step(); if ((!enclosing.empty() && enclosing[i]) != containing) continue;
     const OpId call{static_cast<std::uint32_t>(i)};
     const auto property=MemberProperty(graph,plan,call);
     if(!property || MemberReferenceInline(graph,plan,call,*property)) continue;

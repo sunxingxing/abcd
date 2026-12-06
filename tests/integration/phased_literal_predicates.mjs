@@ -491,6 +491,91 @@ async function checkParallelCopySuffix() {
   console.log(`Parallel copies after nested selections: ${comparisons} behavioral comparisons`);
 }
 
+function observeEnclosingReference(run, input, fault, replace) {
+  const events = [];
+  const token = {};
+  const event = (label, result) => {
+    events.push(label);
+    if (label === fault) throw token;
+    return result;
+  };
+  const replacement = () => event('replacement');
+  const owner = {get member() {
+    return event('get member', function (arg) {
+      assert.equal(this, owner);
+      return event('call member', arg);
+    });
+  }};
+  const inner = {get method() {
+    return event('get method', function (arg) {
+      assert.equal(this, inner);
+      return event('call method', arg ?? 17);
+    });
+  }};
+  const result = {get item() { return event('get item', 29); }};
+  const child = {get read() {
+    return event('get read', function () {
+      assert.equal(this, child);
+      return event('call read', result);
+    });
+  }};
+  const config = {get child() {
+    if (replace) {
+      Object.defineProperty(owner, 'member', {value: replacement});
+      Object.defineProperty(inner, 'method', {value: replacement});
+    }
+    return event('get child', input === 'present' ? child : input === 'null-child' ? null : undefined);
+  }};
+  const key = {[Symbol.toPrimitive]() { return event('to key', 'item'); }};
+  try {
+    return {events, value: run(owner, inner, input === 'absent' ? null : config, key, () => event('extra', 31))};
+  } catch (error) {
+    assert.equal(error, token);
+    return {events, threw: true};
+  }
+}
+
+async function checkEnclosingReferences() {
+  const predicate = '((value !== null && value !== void 0) && ((saved = value.child) !== null) && saved !== void 0 ? saved.read()[index] : void 0)';
+  const call = `inner.method(${predicate})`;
+  const variants = [
+    ['field', `{field: ${call}, extra: trace()}`],
+    ['nested', `{field: {value: ${call}}}`],
+    ['direct', call],
+  ];
+  let comparisons = 0;
+  for (const [name, arg] of variants) {
+    const source = `export function run(owner, inner, value, index, trace) {
+      let saved;
+      return owner.member(${arg});
+    }`;
+    const file = join(work, name + '.js');
+    writeFileSync(file, source);
+    const original = await load(source);
+    for (const level of [0, 2]) {
+      const recovered = await recoverSavedPredicate(file, name, level);
+      for (const input of ['absent', 'null-child', 'undefined-child', 'present']) {
+        for (const replace of [false, true]) {
+          const {events, value} = observeEnclosingReference(original, input, undefined, replace);
+          const reads = input === 'absent' ? [] : ['get child'];
+          if (input === 'present') reads.push('get read', 'call read', 'to key', 'get item');
+          assert.deepEqual(events, ['get member', 'get method', ...reads, 'call method',
+            ...(name === 'field' ? ['extra'] : []), 'call member']);
+          const selected = input === 'present' ? 29 : 17;
+          assert.deepEqual(value, name === 'field' ? {field: selected, extra: 31} :
+            name === 'nested' ? {field: {value: selected}} : selected);
+          for (const failure of [undefined, ...events]) {
+            assert.deepEqual(observeEnclosingReference(recovered, input, failure, replace),
+              observeEnclosingReference(original, input, failure, replace), `${name}/O${level}/${input}/${replace}/${failure}`);
+            ++comparisons;
+          }
+        }
+      }
+    }
+  }
+  console.log(`Enclosing references: ${comparisons} behavioral comparisons`);
+}
+
 async function checkSavedPredicates() {
   // In these predicates one incoming edge carries both the test value and
   // the saved property. Skipping that edge must skip the getter as well.
@@ -581,6 +666,7 @@ try {
   else if (mode === 'retained-objects') await checkRetainedObjects();
   else if (mode === 'child-construction') await checkChildConstruction();
   else if (mode === 'parallel-copy-suffix') await checkParallelCopySuffix();
+  else if (mode === 'enclosing-references') await checkEnclosingReferences();
   else await checkLiteralPredicates();
 } finally {
   rmSync(work, {recursive: true, force: true});
