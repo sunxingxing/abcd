@@ -1,5 +1,32 @@
 # 按用户要求进行的恢复条件审计
 
+## 可选链快照的实参归属（2026-12-07）
+
+1. **是否共因。** `ShopHome.mjs` 的 `isChooseTopProductTab` 先在 PC 15
+   读取成员，然后分别为计算属性选择基值与键，PC 72 读取属性，PC 123
+   使用原成员引用调用。可选链把 PC 72 的结果保存到首次测试，早期实参
+   索引没有沿该保存点找到调用 owner。调用区间索引已能找到同一个 owner，
+   却只能消费早期索引留下的选区。独立 O0/O2 夹具的拒绝链相同。
+   [首次拒绝](../../../artifacts/decompile/main-d16-shophome-computed-baseline/fixture.log) ·
+   [归属跟踪](../../../artifacts/decompile/main-d16-shophome-sibling-owner/trace.log)
+2. **还会在哪里发生。** 已对照基值三元、基值短路、独立的两个测试，以及
+   先为计算属性显式保存值。24 个 SDK 变体中八个从拒绝转完整，原已完整的
+   16 个变体共 192 份制品逐字节一致。对照包括普通调用、直接键和无后续
+   可选链。带异常区域或挂起的方法使用各自的既有分相规则。
+   [变体结果](../../../artifacts/decompile/main-d16-shophome-computed-comparison/report.json)
+3. **什么可以复用。** 实参发现只追踪当前计划已指定的快照赋值用途。
+   后续读取只观察保存的值。调用区域继续验证每个原始测试、基值与键的
+   先后、键转换、成员读取、接收者和异常。测试逐点注入异常，也在读取
+   基值期间替换方法，确认原先取出的成员仍是最终调用对象。
+   [行为夹具](../../../tests/integration/conditional_argument_keep_edges.mjs) ·
+   [实样方法和位置](../../../artifacts/decompile/main-d16-shophome-native-verified/report.json)
+4. **是否统一。** 普通路线的前置实参索引与区间验证共享
+   `EvaluationPlan` 中同一次快照赋值的用途。原操作与选区父关系的求解
+   复用同一遍历，只为已有快照读取一个已记录的用途。无新增图、索引或
+   求解，区域复验仍独立检查候选。
+   [预索引实现](../../../src/source/reference_arguments.h) ·
+   [定向验证](../../../artifacts/decompile/main-d16-shophome-native-verified/ctest.log)
+
 ## 保护区内的私有缓冲数组分配（2026-12-07）
 
 1. **是否共因。** `ShopHome.mjs` 的 `pageDecorateClickReport` 在 PC 707

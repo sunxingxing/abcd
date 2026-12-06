@@ -17,6 +17,25 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · 可选链快照的成员实参（2026-12-07）
+
+- `7936205/ShopHome.mjs` 普通导出完整，生成 610,595 字节，通过 Node
+  语法检查。方法 `7961614` 在 PC 15 读取 `console.info`，再分别选择
+  计算属性的基值和键，PC 72 读取该属性，最后在 PC 123 调用。
+  普通实参预索引现在跟随原有快照的首次赋值用途，两段选区进入同一
+  调用区间。已复核成员读取、两臂的基值和键读取、计算属性与调用的原 PC 映射。
+  [源码与位置](../../../artifacts/decompile/main-d16-shophome-native-verified/report.json) ·
+  [通用性审计](shape-restrictions-audit.md#可选链快照的实参归属2026-12-07)
+- Release 10 项定向 CTest 通过。O0/O2 新增 372 组行为对照。提取实样
+  方法后，在 Node 用独立指令语义预期对照了普通与宿主版各 129 组轨迹。
+  五条先前发布记录的 25 份源码、结构和位置制品逐字节一致。整模块
+  设备执行仍待验证。
+  [CTest](../../../artifacts/decompile/main-d16-shophome-native-verified/ctest.log) ·
+  [实样方法轨迹](../../../artifacts/decompile/main-d16-shophome-native-verified/oracle.json)
+- 下一条 `8231206/TncCommonUtils.mjs` 已复现 `parseObject`（方法
+  `8231520`）PC 83 处的成员引用拒绝。
+  [下一条拒绝](../../../artifacts/decompile/main-d16-shophome-native-verified/report.json)
+
 ## 仓内动态 ABC `d16ea822` · 保护区内的私有缓冲数组（2026-12-07）
 
 - `7936205/ShopHome.mjs` 的 `pageDecorateClickReport`（方法 `7968661`）
@@ -30,13 +49,13 @@
   制品逐字节一致。
   [CTest](../../../artifacts/decompile/main-d16-shophome-storage-verified/ctest.log) ·
   [实样对照](../../../artifacts/decompile/main-d16-shophome-storage-verified/report.json)
-- 记录仍在 `isChooseTopProductTab`（方法 `7961614`）的 PC 123 拒绝。
+- 此修复后记录曾在 `isChooseTopProductTab`（方法 `7961614`）的 PC 123 拒绝。
   PC 15 已读取成员。之后两个条件分别求出计算属性的基值与键，两个臂均
   在 PC 72 计算该属性。已有引用区间覆盖计算键和后续可选链，遗漏了
   更早求值的基值。该基值只有一次活跃读取，实参归属的预索引没有为
   这次读取找到调用 owner，而后续区间索引已找到同一读取操作的 owner。
-  使用显式接收者宿主绑定时已完整导出并通过 Node
-  语法检查，普通导出的成员调用归属仍待修复。两个条件先后为基值和键
+  当时使用显式接收者宿主绑定能完整导出并通过 Node 语法检查。
+  两个条件先后为基值和键
   求值的 SDK 近邻在 O0/O2 复现，单选区、去掉后续可选链及普通调用
   的对照完整。
   [原始指令](../../../artifacts/decompile/main-d16-shophome-reference-bytes/instructions.txt) ·

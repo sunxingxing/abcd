@@ -183,11 +183,22 @@ struct ReferenceArguments {
           parent(node)=use.owner;
           if(owner && calls[owner->value] && use.role==OperandRole::kArgument)root(node)=owner->value+1;
         };
+        const bool follow_snapshot_assignments =
+            evaluation.flow == EvaluationFlow::kNormal && !selections.empty();
         for(std::size_t i=0;i<graph.ops.size();++i) {
           budget.Step();if(definitions[i])continue;
           const OpId node{static_cast<std::uint32_t>(i)};const auto& op=graph.ops[i];
           const auto placement=BeforeLogicalFusion(graph,evaluation,i);
           const auto value=op.result?std::optional{ResolveEvaluationValue(evaluation,*op.result)}:std::nullopt;
+          const auto& current = evaluation.operations[i];
+          // Like reference interval discovery, follow the snapshot's exact
+          // assignment occurrence into the selection predicate. Later reads
+          // of the binding do not own the producer or its earlier operands.
+          if (follow_snapshot_assignments &&
+              current.kind == EvaluationKind::kPredicateSnapshot && current.consumer) {
+            attach(node, *current.consumer);
+            continue;
+          }
           // A field RHS is restored as an effect snapshot after literal fusion.
           // Its sole original observation still proposes the same argument owner;
           // the consuming domain independently proves movement and effect order.
