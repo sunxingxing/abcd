@@ -19,6 +19,32 @@
 
 ## 仓内动态 ABC `d16ea822` · 迭代绑定的异常边与备用捕获（2026-12-07）
 
+- 给 `updateMpd` 提供宿主迭代操作后，仍停在 PC 8080 的词法帧合流。
+  隔离候选改在类创建点的已验证环境中解析备用槽，只把能解析到当前创建者
+  本地帧的槽交给现有捕获和 TDZ 证明。候选可绑定 `updateMpd` 的备用槽。
+  用 8 worker 选项检查 `6719920/ActivityListController.mjs` 与
+  `390584/BatchOperation.mjs`，两条各 6 份制品与保留基线逐字节一致。
+  [宿主复现](../../../artifacts/decompile/main-d16-mpd-hosted-gate/hosted/manifest.json) ·
+  [候选补丁](../../../artifacts/decompile/main-d16-mpd-qualified-creator-candidate/qualified-local-capture.patch) ·
+  [相邻实样对照](../../../artifacts/decompile/main-d16-mpd-marker-path-observations/report.json)
+- 关闭标志的首个冲突是 `break` 触发的 `iterator.return` getter。继续沿异常
+  边走到备用槽读取，确认标志会实际改变该读取。试验在 `break` 前清标志后，
+  另一条路径上内层语句的正常结束仍会提前清除外层标志。合并嵌套标记并把
+  `return` 清除点放到返回值求值之后，外层迭代推进的四条原始异常边仍有冲突。
+  PC 811、819、825、846 分别是调用 `next`、检查结果对象、读取 `done`、读取
+  `value`，都可沿普通帧到达同一个读取点。
+  后续标志验证可以消费 `for_of_recovery` 已核对的关闭入口、结果和后继，
+  按原始异常来边区分推进、显式转移与清理动作。关闭重抛若有多个可达入口，
+  需要保留路径条件，避免从一个父语句为全部异常推定同一个帧。
+  试验保留在制品目录，`updateMpd` 仍省略，未发布候选源码。
+  [错误标志抵达读取](../../../artifacts/decompile/main-d16-mpd-marker-path-observations/mpd.log) ·
+  [循环回边](../../../artifacts/decompile/main-d16-mpd-marker-cut-predecessors/mpd.log) ·
+  [转移与推进试验](../../../artifacts/decompile/main-d16-mpd-completion-marker-cuts/mpd.log)
+- 恢复主线 Release 构建后，`JDMpdManager.mjs` 的六份定向制品与保留基线
+  逐字节一致。已发布 2,813 字节的部分源码通过 Node 语法检查，
+  `record_close_frames_test` 通过。
+  [主线复核](../../../artifacts/decompile/main-d16-mpd-marker-baseline-confirm/report.json)
+
 - 迭代赋值核对可写性与初始化后，把该写入的无异常结论传给现有完成传播。
   下一次读取、迭代器的 `return` 属性和调用仍有自己的异常出口。没有新增拓扑、
   完成求解或词法初始化求解。
