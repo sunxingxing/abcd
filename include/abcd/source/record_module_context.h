@@ -12,6 +12,8 @@
 
 namespace abcd::source {
 
+enum class ModuleStorage : std::uint8_t { kUnproved, kShared };
+
 enum class RecordModuleError {
   kBundleOwnership,
   kCommonJs,
@@ -60,6 +62,14 @@ class RecordModuleContext {
   // no-reentry, resource-failure or capture-initialization certificate.
   bool OrdinarySynchronous(const corpus::AbcFile& file, abc::EntityOffset owner) const {
     return &file == file_ && owner == record_ && module_ && ordinary_synchronous_;
+  }
+  // Runtime storage of the existing same-owner ESM. Source publication
+  // still verifies the shared directive and the module's other attributes.
+  ModuleStorage Storage(const corpus::AbcFile& file, abc::EntityOffset owner) const {
+    const auto* attributes = Attributes(file, owner);
+    return attributes && module_ && attributes->shared == true &&
+        !attributes->common_js.value_or(false) && !attributes->json_content
+        ? ModuleStorage::kShared : ModuleStorage::kUnproved;
   }
   analysis::ModuleReadPolicy ExternalReadPolicy(const corpus::AbcFile& file, abc::EntityOffset owner) const {
     const auto* attributes = Attributes(file, owner);

@@ -3005,6 +3005,42 @@
    [发布校验](../../../src/source/module_enclosure.cc) ·
    [公开源码及既有记录对照](../../../artifacts/decompile/main-model-verified/verification.json)
 
+### Ordinary local reads in shared Sendable modules
+
+The first refusal in `EffectiveMtaManager` was the Sendable read-owner
+check at original PC 109. It is the same local binding obligation as the
+older API case. The proof is different. A record marked shared uses the
+actual shared `SourceTextModule`. `GenerateSendableFuncModule` keeps
+that object in Sendable functions rather than allocating an isolate-heap
+wrapper. For that object both the frame-based and function-argument local
+read accessors use the same module and slot. The specialized read only
+takes its lazy load/evaluate path for a wrapper.
+
+Use the same owner predicate for synchronous and phased member inputs and
+at publication. Input takes the property from the existing same-file,
+same-record module context. Publication uses the independently verified
+shared enclosure and its record-backed local alias. Encoded read domains,
+slot names, guards, and exception dispatch are still checked against the
+original input. The source emits the existing shared directive. The local
+exception does not admit an external read or a specialized read in an
+ordinary owner. Modern records with isolate-heap wrappers still require
+matching read domains. The historical target-profile rule remains in
+place for earlier emitter versions.
+
+The compiled fixture uses API 18 and 24 at O0/O2. A same-size test-only
+rewrite retains the local slots and the load-to-guard interval in a
+constructor, a normal method, and a protected method, with an isolated
+non-shared record as a counterexample. The real async method verifies the
+phased route, with its ordinary local and specialized external reads.
+The Ark Previewer test compares the equivalent encodings in a shared
+fixture and recompiles the published spelling. Full application and
+cross-thread execution remain unverified.
+
+The inputs borrow the decoded record attributes. Publication uses its
+existing alias census and shared enclosure. There is no new graph or
+dataflow pass.
+[Status and verification](status.md#仓内动态-abc-d16ea822--effectivemtamanager-的共享模块槽2026-12-07)
+
 ## 同一保护区域内的循环跳转（2026-12-05）
 
 1. **是否共因。** `1248052/1248485` 的旧源码流图把保护区内的

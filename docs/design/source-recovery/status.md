@@ -17,6 +17,27 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · `EffectiveMtaManager` 的共享模块槽（2026-12-07）
+
+- `9740846/EffectiveMtaManager.ets` 在普通 CLI 完整导出，正式模式只写
+  8,633 字节的 ArkTS。原方法 `9741354/processMtaData` 在 PC 109 从
+  Sendable 方法读取普通本地模块槽，之前的 profile 规则在分相输入处拒绝。
+  该记录明确标记 `isSharedModule=true`。共享堆的实际模块不会被换成
+  Sendable 包装模块，两种本地读取使用同一槽。输入复用同一文件内对应记录的模块
+  属性，发布独立核对共享模块和本地绑定，继续保留原始读取域及 TDZ 守卫。
+  [旧版拒绝点](../../../artifacts/decompile/main-d16-effective-mta-exact-module-owner/trace.log) ·
+  [通用性审计](shape-restrictions-audit.md#ordinary-local-reads-in-shared-sendable-modules)
+- 原文经 SDK API 18 的 O0/O2 回编通过。新的本地读取编码指向槽 0，
+  `ReportEffectiveData` 的命名守卫仍在。位置映射把原 PC 109 和 113
+  对到该绑定，PC 119 对到构造调用。独立夹具覆盖 API 18/24、O0/O2、
+  构造器、普通和带 catch 的成员。Ark 预览器比较 API 18 夹具中原生、
+  改写和回编产物的 18 个返回或异常位置，结果一致。隔离堆反例仍拒绝。
+  七项定向 CTest 通过，五条样本的 27 份 8 worker 对照制品逐字节一致。
+  整应用设备执行未验证。
+  [导出与 Ark 对照](../../../artifacts/decompile/effective-mta-shared-final-verification/report.json) ·
+  [定向测试](../../../artifacts/decompile/effective-mta-shared-final-verification/ctest.log) ·
+  [制品对照](../../../artifacts/decompile/effective-mta-shared-parity/report.json)
+
 ## 仓内动态 ABC `d16ea822` · `SecFlrManager` 的对象实参与成员自增（2026-12-07）
 
 - `9520482/SecFlrManager.mjs` 完整导出 15,822 字节。原方法 `9521974`

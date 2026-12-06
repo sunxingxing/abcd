@@ -135,9 +135,9 @@ std::variant<FunctionInput, FunctionInputFailure> FunctionInput::Build(
     InputCaptureMode mode, analysis::SemanticBudget budget, const FunctionContext* owner,
     const ParentModuleInput* module_input, analysis::GlobalReadValues globals,
     const InheritedModuleInput* inherited, std::span<const analysis::PrivateFieldSite> private_fields,
-    analysis::ModuleReadPolicy module_reads) {
+    analysis::ModuleReadPolicy module_reads, ModuleStorage module_storage) {
   return BuildInput(identity, method, record, body, frame, mode, budget, owner, module_input,
-      globals, inherited, private_fields, {}, module_reads);
+      globals, inherited, private_fields, {}, module_reads, module_storage);
 }
 
 std::variant<FunctionInput, FunctionInputFailure> FunctionInput::BuildInput(
@@ -147,7 +147,7 @@ std::variant<FunctionInput, FunctionInputFailure> FunctionInput::BuildInput(
     const ParentModuleInput* module_input, analysis::GlobalReadValues globals,
     const InheritedModuleInput* inherited, std::span<const analysis::PrivateFieldSite> private_fields,
     std::span<const analysis::PrivateInstallationSite> private_installations,
-    analysis::ModuleReadPolicy module_policy) {
+    analysis::ModuleReadPolicy module_policy, ModuleStorage module_storage) {
   try {
     if (!IsSourceContract(identity.contract)) return FunctionInputFailure{Error::kOwner};
     if (owner && (owner->Identity() != identity || owner->Target() != method ||
@@ -232,12 +232,13 @@ std::variant<FunctionInput, FunctionInputFailure> FunctionInput::BuildInput(
       quota.Step();
       module_stores |= std::holds_alternative<analysis::ModuleStore>(instruction.operation);
       // The module enclosure rechecks the encoded domain and its owner.
-      // The frontend profile controls the local form inside a Sendable owner.
+      // The local exception depends on the frontend profile or record storage.
       if (const auto* load = std::get_if<analysis::ModuleLoad>(&instruction.operation);
           load && (load->domain == analysis::ModuleDomain::kSendable || (owner && owner->ModuleDomain()==analysis::ModuleDomain::kSendable))) {
         if (SendableOutput(identity.contract) != SendableOutputPolicy::kArkDirectiveV1)
           return FunctionInputFailure{analysis::SemanticFailure{analysis::SemanticError::kUnsupportedInstruction, instruction.pc}, method, instruction.pc};
-        if (!owner || !MatchesModuleReadOwner(identity.profile, owner->ModuleDomain(), load->space, load->domain))
+        if (!owner || !MatchesModuleReadOwner(identity.profile, owner->ModuleDomain(),
+            load->space, load->domain, module_storage))
           return FunctionInputFailure{FunctionInputError::kModuleOwner, method, instruction.pc};
       }
     }
