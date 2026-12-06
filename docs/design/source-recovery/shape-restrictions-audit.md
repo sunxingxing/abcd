@@ -1,5 +1,33 @@
 # 按用户要求进行的恢复条件审计
 
+## 已链接谓词的嵌套操作数发现顺序（2026-12-07）
+
+1. **是否共因。** `7923657` 的 `loga` 字段包含分支后求值的两级可选链。
+   内层的空值测试已链接，但其非空值臂还需要后续子选区提供同一 Phi
+   的两个输入。后序遍历跳过已有链接的候选，直到外层测试发现结束后
+   才补齐内层。因此外层不能把共享的失败臂与第二个测试绑定，数组实参
+   未能保留原成员 Reference。SDK O0/O2 在同一调用归属处复现。
+   [原发现跟踪](../../../artifacts/decompile/main-d16-commodity-leaf-owner/trace.log) ·
+   [夹具基线](../../../artifacts/decompile/main-d16-commodity-verified/baseline-ctest-fixture.log)
+2. **还会在哪里发生。** 条件字段前后的可选链、比较操作数逆序、预绑定
+   比较值、带守卫导入和去掉外层前测都已对照。去掉异常保护、缩短条件
+   链或去掉可选链的对照原本完整。异步挂起和具有不同异常区域的两臂
+   尚未作为此次新增变体验证。
+   [变体前后](../../../artifacts/decompile/main-d16-commodity-predicate-comparison/report.json)
+3. **什么可以复用。** 扩展分相选区发现时，原来的标量测试链接可继续
+   使用同一臂验证来补齐子结果。消费者只有在已知选区覆盖原始 Phi
+   输入并通过操作数、异常路径和求值顺序校验后才能使用它。行为对照
+   包括短路时跳过读取、每个读取抛错进入原 catch、比较转换，以及
+   求值实参期间替换外层方法。
+   [编译行为夹具](../../../tests/integration/phased_nested_literal_interval.mjs) ·
+   [定向测试](../../../artifacts/decompile/main-d16-commodity-final-tests/ctest.log)
+4. **是否统一。** `DiscoverPhasedPhiSelections` 在既有后序遍历里让
+   已有链接但尚无已验证选区的候选先完成臂分析。外层继续借用同一个
+   选区索引。纯标量发现及原图、原 Phi、异常边和 Reference 的检查不变，
+   无需新增重排轮次、构图或求解。
+   [发现顺序](../../../src/source/phased_selections.cc) ·
+   [定向输出与位置](../../../artifacts/decompile/main-d16-commodity-verified/report.json)
+
 ## 解构目标重用已覆盖的协议槽（2026-12-06）
 
 1. **是否共因。** `7326121` 和 SDK O2 的嵌套成员交换先在解构目标准备

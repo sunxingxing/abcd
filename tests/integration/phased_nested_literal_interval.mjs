@@ -149,6 +149,87 @@ async function checkCrossRegionFieldImmediate() {
   console.log(`${scenarios} cross-region field scenarios`);
 }
 
+async function checkNestedPredicateOrder() {
+  const predicates = {
+    'field-read': 'gate.enabled && item?.kind === gate.target && item?.related?.length > min',
+    'reversed-read': 'gate.enabled && gate.target === item?.kind && item?.related?.length > min',
+  };
+  const observe = (run, scenario, fail) => {
+    const events = [];
+    const failure = new Error('original operation');
+    const mark = (name, value) => {
+      events.push(name);
+      if (events.length === fail) throw failure;
+      return value;
+    };
+    const sink = {
+      get report() {
+        return mark('look up report', function(rows) {
+          assert.equal(this, sink);
+          return mark('report', rows[0]);
+        });
+      },
+      fail(error) {
+        assert.equal(this, sink);
+        assert.equal(error, failure);
+        events.push('catch');
+        return null;
+      },
+    };
+    const gate = {
+      get enabled() { return mark('enabled', scenario !== 'disabled'); },
+      get target() { return mark('target', 'active'); },
+    };
+    const min = {valueOf() { return mark('convert min', 3); }};
+    const related = {get length() { return mark('length', scenario === 'short' ? 2 : 4); }};
+    const item = scenario === 'null' ? null : {
+      get title() {
+        Object.defineProperty(sink, 'report', {value() { assert.fail('repeated report lookup'); }});
+        return mark('title', 'product');
+      },
+      get kind() { return mark('kind', scenario === 'mismatch' ? 'inactive' : 'active'); },
+      get related() { return mark('related', scenario === 'missing' ? null : related); },
+      get label() { return mark('label', 'item'); },
+    };
+    return {events, result: run(sink, gate, item, min)};
+  };
+  let comparisons = 0;
+  for (const [name, predicate] of Object.entries(predicates)) {
+    const source = `export function run(sink, gate, item, min) {
+      try {
+        return sink.report([{a: item?.title ?? '', selected: (${predicate}) ? '1' : '0',
+          b: item?.label || ''}]);
+      } catch (error) { return sink.fail(error); }
+    }`;
+    const original = await load(source);
+    const fixture = join(directory, `${name}.js`);
+    writeFileSync(fixture, source);
+    for (const level of [0, 2]) {
+      const out = join(directory, `${name}-O${level}`);
+      const abc = `${out}.abc`;
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+        `--opt-level=${level}`, `--output=${abc}`, fixture]);
+      execFileSync(engine, [abc, out, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${out} ${JSON.stringify(record?.source_failure)}`);
+      const recovered = await load(readFileSync(join(out, record.source), 'utf8'));
+      for (const scenario of ['disabled', 'null', 'mismatch', 'missing', 'short', 'matched']) {
+        const {events, result} = observe(original, scenario, 0);
+        assert.equal(result.selected, scenario === 'matched' ? '1' : '0');
+        assert.equal(events.includes('related'), ['missing', 'short', 'matched'].includes(scenario));
+        assert.equal(events.includes('length'), ['short', 'matched'].includes(scenario));
+        for (let fail = 0; fail <= events.length; ++fail) {
+          assert.deepEqual(observe(recovered, scenario, fail), observe(original, scenario, fail),
+            `${name}/O${level}/${scenario}/${fail}`);
+          ++comparisons;
+        }
+      }
+    }
+  }
+  console.log(`${comparisons} nested predicate scenarios`);
+}
+
 try {
   for (const [name, body] of Object.entries(fixtures)) {
     const text = `export async function run(cfg) { ${body} }`;
@@ -172,6 +253,7 @@ try {
     }
   }
   await checkCrossRegionFieldImmediate();
+  await checkNestedPredicateOrder();
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }
