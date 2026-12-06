@@ -31,12 +31,19 @@
   [CTest](../../../artifacts/decompile/main-d16-shophome-storage-verified/ctest.log) ·
   [实样对照](../../../artifacts/decompile/main-d16-shophome-storage-verified/report.json)
 - 记录仍在 `isChooseTopProductTab`（方法 `7961614`）的 PC 123 拒绝。
-  PC 15 已读取成员。之后计算的第一个条件结果只在第二个条件的一个臂
-  中作为计算键使用。已有引用区间覆盖后两段选区，遗漏了这个仍需无条件
-  求值的前置结果。六类成员调用在 SDK O0/O2 均复现，12 个普通调用
-  对照完整。
+  PC 15 已读取成员。之后两个条件分别求出计算属性的基值与键，两个臂均
+  在 PC 72 计算该属性。已有引用区间覆盖计算键和后续可选链，遗漏了
+  更早求值的基值。该基值只有一次活跃读取，实参归属的预索引没有为
+  这次读取找到调用 owner，而后续区间索引已找到同一读取操作的 owner。
+  使用显式接收者宿主绑定时已完整导出并通过 Node
+  语法检查，普通导出的成员调用归属仍待修复。两个条件先后为基值和键
+  求值的 SDK 近邻在 O0/O2 复现，单选区、去掉后续可选链及普通调用
+  的对照完整。
+  [原始指令](../../../artifacts/decompile/main-d16-shophome-reference-bytes/instructions.txt) ·
   [引用区间跟踪](../../../artifacts/decompile/main-d16-shophome-reference-trace/trace.log) ·
-  [编译对照](../../../artifacts/decompile/main-d16-shophome-reference-fixtures/report.json)
+  [实参归属跟踪](../../../artifacts/decompile/main-d16-shophome-sibling-owner/trace.log) ·
+  [SDK 近邻](../../../artifacts/decompile/main-d16-shophome-eager-siblings/report.json) ·
+  [宿主探针](../../../artifacts/decompile/main-d16-shophome-reference-host-probe/record.json)
 
 ## 仓内动态 ABC `d16ea822` · 条件字段嵌套可选链的发现顺序（2026-12-07）
 
