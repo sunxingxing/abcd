@@ -180,6 +180,15 @@
 
 ## 仓内动态 ABC `d16ea822` · 两个样式模块的精确嵌入恢复（2026-12-06 至 12-07）
 
+- 主线 `35eda94b0` 用 8 worker 再次完整导出 `6900048` 和 `6917464`，宿主与普通
+  两组共 22 份制品各自与保留基线逐字节一致。两份宿主源码通过 Node 语法检查。
+  较早的同名 `6612034/runtime.esm.mjs` 也在宿主配置下完整导出并通过语法检查。
+  新增实包 CLI 测试验证三项实际使用的绑定、普通导出的原缺口、只输出源码时的
+  字节一致性、两个原数组写入 PC 的位置映射，以及写入抛错时传播原异常且不读取
+  `return` 的行为。六项定向 CTest 通过。设备上执行完整模块仍待验证。
+  [导出报告](../../../artifacts/decompile/main-d16-style-final-delivery/report.json) ·
+  [定向 CTest](../../../artifacts/decompile/main-d16-style-binding-checks/ctest.log) ·
+  [实包用例](../../../tests/integration/taro_style_host_bindings.mjs)
 - 在主线 `b6c242dbd` 用 `--workers 8` 重验记录 `6900048` 和 `6917464`。
   提供宿主绑定时两条均完整，源码模式的两份文件与相同设置的调试导出一致。
   有绑定和无绑定两种配置分别与各自基线比对，22 份源码、声明、元数据、
