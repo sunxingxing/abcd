@@ -17,6 +17,26 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · 延迟求值中的外层成员调用（2026-12-06）
+
+- `3825896/index_taro_comp.mjs` 越过方法 `3853484` 的 PC 1536 和
+  方法 `3864814` 的 PC 564。两处成员调用通过原生引用检查。以第一处为例，
+  内层调用与外层对象实参都依赖三个条件区间。完成阶段按操作顺序先把区间
+  给了内层，外层便无法证明原成员查找仍先于对象实参。
+  [原归属跟踪](../../../artifacts/decompile/main-d16-taro-3853484-field-readiness/trace.log) ·
+  [两个调用的验证](../../../artifacts/decompile/main-d16-call-enclosure-failure-trace/candidate/trace.log)
+- 初始和完成阶段共用外层候选识别。完成阶段在候选就绪时优先尝试外层，
+  真实依赖和独立区间检查照常执行。没有新增控制图、求解或重试。
+  [通用性审计](shape-restrictions-audit.md#延迟求值中的外层成员调用2026-12-06)
+- O0/O2 通过 340 组行为对照。12 项定向检查通过 11 项，
+  `nested_literal_call_reference_source_test` 在精确 `20771e09b` 基线
+  同样触发 `staged-copy-different-catch-state-O0`。四条近邻的 20 份制品
+  在 `--workers 8` 下逐字节一致。原记录仍拒绝于分相方法 `3848322` 的
+  PC 529。仅对上述两个调用启用新顺序的诊断构建也到达同一拒绝。
+  [正式对照](../../../artifacts/decompile/main-d16-taro-call-enclosure-final/verification.json) ·
+  [隔离诊断](../../../artifacts/decompile/main-d16-call-enclosure-isolate-next/trace.log) ·
+  [定向检查](../../../artifacts/decompile/main-d16-call-enclosure-tests-final/status.json)
+
 ## 仓内动态 ABC `d16ea822` · 嵌套选择后的并行边复制（2026-12-06）
 
 - `3825896/index_taro_comp.mjs` 越过方法 `3867076` 的 PC 814。原成员
@@ -31,8 +51,8 @@
 - O0/O2 直接实参、包装调用和原生可选链对照通过 492 组行为检查。
   11 项定向检查通过 10 项，`nested_literal_call_reference_source_test`
   在精确 `192dbfcfc` 基线同样触发 `staged-copy-different-catch-state-O0`。
-  四条近邻的 20 份制品在 8 worker 下逐字节一致。记录继续拒绝于
-  方法 `3853484` 的 PC 1536，原成员查找位于 PC 1399。
+  四条近邻的 20 份制品在 `--workers 8` 下逐字节一致。随后暴露的
+  方法 `3853484` PC 1536 已在延迟求值中的外层成员调用中处理。
   [正式对照](../../../artifacts/decompile/main-d16-taro-copy-suffix-final/verification.json) ·
   [定向检查](../../../artifacts/decompile/main-d16-copy-suffix-tests-final/status.json) ·
   [下一调用跟踪](../../../artifacts/decompile/main-d16-taro-after-copy-suffix-call/trace.log)
