@@ -17,13 +17,40 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · 分组可选链作为成员调用实参（2026-12-06）
+
+- `6612034/runtime.esm.mjs` 从拒绝转为部分恢复，发布 164,384 字节并通过
+  Node 语法检查。此前拒绝的 `TaroEvent.currentTarget`（`6625224`）已恢复。
+  原 PC 191 先读取方法，通过 PC 274、303 等分支计算实参，原 PC 387
+  保留原接收者和方法值执行调用。`Style.cssText` 的旧式迭代器关闭缺口仍在。
+  [记录和位置图](../../../artifacts/decompile/main-d16-grouped-reference-final/runtime/manifest.json)
+- 分相发现可以把一个汇合值归给同一决策的测试和入边求值。入边读取必须
+  结束于该决策所拥有的原始 Phi 输入。操作数规划复用首测保存，并允许同一
+  父选择内的前缀由嵌套测试保存。调用引用和作用域仍分别检查执行顺序、异常
+  和每次读取。没有新增构图或支配关系求解。
+  [通用性审计](shape-restrictions-audit.md#分组可选链与调用引用2026-12-06)
+- Release 定向 CTest 6 项通过。新增 720 组行为对照，覆盖具名和计算属性调用、
+  活跃处理器与调用后的处理器、连续可选链、各段 getter 抛错、方法被替换及
+  非可调用值。用同一份驱动比较原始 ABC、从发布源码提取的类在 Ark 回编后的
+  运行结果，以及同一提取类在 Node 的结果。90 组轨迹中的读取、写入和调用顺序、
+  接收者、异常类型与返回值一致。8 worker 的三条邻近记录共 16 份制品逐字节一致。
+  [定向 CTest](../../../artifacts/decompile/main-d16-grouped-reference-tests/ctest.log) ·
+  [实际方法的 Ark 和 Node 对照](../../../artifacts/decompile/main-d16-current-target-comparison/report.json) ·
+  [制品对照](../../../artifacts/decompile/main-d16-grouped-reference-final/report.json)
+- SDK O0 分组变体仍拒绝。PC 160 的纯寄存器保存将第一个汇合值 `22` 搬到
+  后继判空和属性读取共同使用的值。原内层选择结束于该保存处，外层两个臂的
+  结果分别指向 `24` 和 `22`，现有发现尚不能证明到同一个最终 Phi 的搬运。
+  连续可选链 O0 对照完整通过。
+  [O0 边界跟踪](../../../artifacts/decompile/main-d16-6625224-o0-ends/fixture.log) ·
+  [搬运观察](../../../artifacts/decompile/main-d16-6625224-o0-forwarding/fixture.log)
+
 ## 仓内动态 ABC `d16ea822` · 数组剩余元素写入的异常关闭（2026-12-06）
 
 - `6629952/canvas.mjs` 从拒绝转为部分恢复，发布 6,070 字节并通过 Node
   语法检查。`drawImage`（方法 `6630854`）的缺口标在原 PC 159。
   `6612034/runtime.esm.mjs` 的 `Style.cssText`（方法 `6622613`）在原 PC 373
-  遇到同一义务。验证越过该成员后，记录仍在方法 `6625224` 的原 PC 387
-  以 `kNotInline > kRoot > kCrossRegionValue` 拒绝。
+  遇到同一义务。验证越过该成员后，记录曾在方法 `6625224` 的原 PC 387
+  以 `kNotInline > kRoot > kCrossRegionValue` 拒绝。最新结果见分组可选链一节。
   [canvas 清单](../../../artifacts/decompile/main-d16-rest-store-publication/6629952/manifest.json) ·
   [runtime 清单](../../../artifacts/decompile/main-d16-rest-store-publication/6612034/manifest.json)
 - 两条旧布局的严格索引写入异常进入 Step 处理器，处理器标记迭代器已结束后
