@@ -17,6 +17,25 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · 分类页内层对象展开（2026-12-06）
+
+- 分类页 `3882065/index_taro_comp.ets` 完整导出 218,843 字节，
+  SDK 语法检查通过。方法 `3887389` 在 PC 270 分配内层对象，PC 275
+  展开属性，PC 427 将完成的对象写入外层字段。旧候选区间把两层对象
+  合并，碰到外层字段间无法归入该区间的控制流后，两层一起被拒。
+  合并候选失败时，内层对象可以在自身的最后一个定义处独立完成，
+  仍由原有域校验复核求值、效果和异常顺序，外层继续读取完成的对象。
+  [原候选区间](../../../artifacts/decompile/main-d16-cate-object-route/trace.log) ·
+  [完整清单](../../../artifacts/decompile/main-d16-cate-independent-literal-final/record/manifest.json) ·
+  [通用性审计](shape-restrictions-audit.md#内层对象的独立构造区间2026-12-06)
+- O0/O2 的捕获值、后续数组展开、属性写入三个变体在旧版均复现
+  `kLiteralStagedStorage`，候选通过 936 组新增行为对照。10 项定向
+  CTest 通过，五条近邻的 24 份产物和清单条目逐字节一致。
+  [变体基线](../../../artifacts/decompile/main-d16-cate-fixture-shapes/summary.json) ·
+  [行为夹具](../../../tests/integration/literal_selection_order.mjs) ·
+  [CTest](../../../artifacts/decompile/main-d16-cate-independent-literal-final/ctest.log) ·
+  [定向制品对照](../../../artifacts/decompile/main-d16-cate-independent-literal-final/verification.json)
+
 ## 仓内动态 ABC `d16ea822` · 分类页对象剩余解构（2026-12-06）
 
 - `3882065` 的异步方法 `3892247` 已越过对象剩余解构。原 PC 124
@@ -35,8 +54,8 @@
   [CTest](../../../artifacts/decompile/main-object-rest-isa-verified/ctest.log) ·
   [定向制品对照](../../../artifacts/decompile/main-d16-object-rest-default-final/verification.json) ·
   [通用性审计](shape-restrictions-audit.md#对象剩余解构中的条件默认值2026-12-06)
-- 分类页仍未完整，当前首个拒绝是方法 `3887389` 的 PC 270。
-  空对象及 PC 275 的属性复制仍未取得所需的原生暂存字面量归属。
+- 此次修改后分类页的下一处拒绝是方法 `3887389` 的 PC 270，
+  已由本页内层对象展开修复。
   [指令](../../../artifacts/decompile/main-d16-cate-3887389-input/instructions.jsonl) ·
   [拒绝清单](../../../artifacts/decompile/main-d16-object-rest-default-final/record/manifest.json)
 
