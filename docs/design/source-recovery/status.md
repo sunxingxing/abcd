@@ -17,7 +17,31 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
-## 仓内动态 ABC `d16ea822` · 迭代绑定的异常边与备用捕获（2026-12-07）
+## 仓内动态 ABC `d16ea822` · `JDMpdManager.updateMpd` 完整恢复（2026-12-07）
+
+- `8897683/JDMpdManager.mjs` 的普通导出从部分恢复转为完整，方法 `8897896`
+  保留原 PC 8410 的普通帧和备用帧读取。备用捕获先在类创建点解析实际槽，
+  再复用现有 TDZ 和家族绑定证明。转发处理器中的两次纯拷贝复用已验证的值
+  身份、关闭所有权和普通消费者普查。
+- 帧选择复用原始关闭入口、迭代器关闭状态和后继顺序。两个 `break` 的 getter、
+  调用和非对象检查产生的异常沿不同关闭来边进入同一个 catch。通过显式的
+  `EdgeOrigin` 和已验证的完成结果，把这些来边对应到实际源码异常出口。
+  外层迭代推进仍读普通帧。打印独立核对每次保留的标志写入和备用读取，
+  并保留需要写标志的尾部 `continue`。
+- 原始 ABC 与完整方法经 SDK O0/O2 回编后，在同版本 Ark 预览器执行的
+  450 次对照一致，包含正常返回、回调、两个 `break` 触发的关闭失败，以及
+  外层迭代取值失败。对照使用真实原始模块，回编端为方法注入记录调用的日志
+  绑定。整应用设备执行尚未验证。
+- Release 定向 CTest 通过 9 项，新增实样测试在旧版本复现缺口。正式导出只
+  写 10,728 字节的源码，与调试导出的源码逐字节一致。`ActivityListController`
+  和 `BatchOperation` 的 12 份定向制品与保留基线逐字节一致。
+  [正式导出](../../../artifacts/decompile/main-d16-mpd-source-only-delivery/report.json) ·
+  [旧版用例](../../../artifacts/decompile/main-d16-mpd-frame-release-baseline-test/baseline.log)
+  [Ark 对照](../../../artifacts/decompile/main-d16-mpd-frame-final-ark/report.json) ·
+  [Release 导出和定向测试](../../../artifacts/decompile/main-d16-mpd-frame-release-evidence/report.json) ·
+  [通用性审计](shape-restrictions-audit.md#关闭异常按实际来边选择词法帧2026-12-07)
+
+## 仓内动态 ABC `d16ea822` · 迭代绑定与备用捕获的阶段记录（2026-12-07）
 
 - 给 `updateMpd` 提供宿主迭代操作后，仍停在 PC 8080 的词法帧合流。
   隔离候选改在类创建点的已验证环境中解析备用槽，只把能解析到当前创建者
@@ -36,7 +60,7 @@
   后续标志验证可以消费 `for_of_recovery` 已核对的关闭入口、结果和后继，
   按原始异常来边区分推进、显式转移与清理动作。关闭重抛若有多个可达入口，
   需要保留路径条件，避免从一个父语句为全部异常推定同一个帧。
-  试验保留在制品目录，`updateMpd` 仍省略，未发布候选源码。
+  该阶段仍省略 `updateMpd`，试验保留在制品目录。
   [错误标志抵达读取](../../../artifacts/decompile/main-d16-mpd-marker-path-observations/mpd.log) ·
   [循环回边](../../../artifacts/decompile/main-d16-mpd-marker-cut-predecessors/mpd.log) ·
   [转移与推进试验](../../../artifacts/decompile/main-d16-mpd-completion-marker-cuts/mpd.log)

@@ -388,12 +388,22 @@ void Index(const ValueProgram& g,const ForOfEvaluationInput& source,ForOfEvaluat
       p.uses[u].protocol=p.operations[owner->value]->protocol;continue;
     }
     if(!v || !p.values[v->value])continue;const auto member=*p.values[v->value];
-    if(const auto* owner=std::get_if<OpId>(&use.owner)) { q.Require(p.operations[owner->value] &&
-        (p.operations[owner->value]->protocol==member.protocol || (ports && member.role==ForOfRole::kClose &&
-          (p.operations[owner->value]->role==ForOfRole::kClose || p.operations[owner->value]->role==ForOfRole::kTransport)) ||
-         // A close's register copy restoring another protocol's own value.
-         (p.identity.values[v->value] && std::holds_alternative<ValueCopy>(g.ops[owner->value].operation) &&
-          (p.operations[owner->value]->role==ForOfRole::kClose || p.operations[owner->value]->role==ForOfRole::kTransport)))); }
+    if(const auto* owner=std::get_if<OpId>(&use.owner)) {
+      const auto placement = p.operations[owner->value];
+      q.Require(placement.has_value());
+      const auto& operation = g.ops[owner->value];
+      const bool close_copy = placement->role == ForOfRole::kClose || placement->role == ForOfRole::kTransport;
+      // The forwarding certificate owns its handler, independently of any
+      // iterator. It may relay an erased copy of a private close value when
+      // the existing backwards census excludes an ordinary consumer.
+      const bool forwarded_copy = ports && placement->role == ForOfRole::kForwarded &&
+          operation.result && !ordinary[operation.result->value] &&
+          std::holds_alternative<ValueCopy>(operation.operation) && CanErasePureOp(operation) &&
+          p.identity.canonical[operation.result->value] == p.identity.canonical[v->value];
+      q.Require(placement->protocol == member.protocol || forwarded_copy ||
+          (close_copy && ((ports && member.role == ForOfRole::kClose) ||
+           (p.identity.values[v->value] && std::holds_alternative<ValueCopy>(operation.operation)))));
+    }
     else {const auto target=std::get<ValueId>(use.owner);q.Require(p.values[target.value] &&
         (p.values[target.value]->protocol==member.protocol || (ports && member.role==ForOfRole::kClose && p.values[target.value]->role==ForOfRole::kClose)));}
     p.uses[u].protocol=member.protocol;

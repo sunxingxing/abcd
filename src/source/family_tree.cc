@@ -884,7 +884,7 @@ class FamilyTrees {
             PhaseSelectionDomain{phase->Phases().ExceptionControlPlan(), phase->Phases().GeneratorInvocationEnd()},
             cell_coverage, receiver_uses,
             &phase->Phases().ExceptionLayout(), phase->Phases().SendableEnvironments(), class_storage,
-            phased_derived ? phased_derived->Native() : nullptr, lexical_receiver_checks);
+            phased_derived ? phased_derived->Native() : nullptr, lexical_receiver_checks, entries);
       };
       const auto build_evaluation = [&] {
         if (phase) return evaluation_result(build_phased_evaluation());
@@ -1102,7 +1102,7 @@ class FamilyTrees {
                   PhaseSelectionDomain{phase->Phases().ExceptionControlPlan(), phase->Phases().GeneratorInvocationEnd()},
                   EvaluationPlan::CellCoverage::kAccesses, receiver_uses,
                   &phase->Phases().ExceptionLayout(), phase->Phases().SendableEnvironments(), class_storage,
-                  nullptr, lexical_receiver_checks);
+                  nullptr, lexical_receiver_checks, entries);
               auto replacement = Take<CheckedPhasedEvaluation, EvaluationFailure>(std::move(rebuilt));
               Account(replacement.Plan());
               *checked_phased = std::move(replacement);
@@ -1362,7 +1362,8 @@ class FamilyTrees {
         TreeCheckBudget budget(left_);
         try {
           constructed.tree.close_frame_selection = ProveCloseFrameSelection(
-              *phase, constructed.tree, flow, *external, constructed.tree.close_frame_entry_access, budget);
+              *phase, constructed.tree, flow, evaluation.cells ? &evaluation.cells->cells : nullptr,
+              *external, constructed.tree.close_frame_entry_access, budget);
         } catch (TreeStructureError failure) {
           if (failure != TreeStructureError::kWorkLimit && failure != TreeStructureError::kResourceLimit) throw;
         }

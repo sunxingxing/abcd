@@ -2084,7 +2084,8 @@ class TreePrinter {
     if (const auto* selection = CloseSelection()) {
       if (close_emissions_.empty()) Array(close_emissions_, family_ ? family_->members.size() : 1);
       Array(close_emissions_[current_].sites, selection->reads.size() + selection->returns.size() +
-          (selection->live ? selection->live->reads.size() + Initializers().frame_markers.size() : 0));
+          (selection->live ? selection->live->reads.size() + Initializers().frame_markers.size() +
+              Initializers().frame_resets_before.size() + Initializers().frame_resets_return.size() : 0));
       Result().incomplete |= selection->live && Initializers().frame_markers.empty();
     }
     if(start.declaration && family_)native_names_[current_]=true;
@@ -3077,7 +3078,9 @@ class TreePrinter {
     if (at.id == Tree().body && CloseSelection()) {
       Run(Indent{at.depth + 1});
       Append("let "); Append(scope_->close_frames->Marker()); Append(" = false");
-      if (!CloseSelection()->returns.empty()) { Append(", "); Append(scope_->close_frames->Payload()); }
+      if (!CloseSelection()->returns.empty() || !Initializers().frame_resets_return.empty()) {
+        Append(", "); Append(scope_->close_frames->Payload());
+      }
       Append(";\n");
       close_emissions_[current_].declared = true;
       Result().arkts |= !CloseSelection()->returns.empty();
@@ -3569,13 +3572,25 @@ class TreePrinter {
     Push(ExpressionOperand{comparison.right, {ExpressionGrammar::kExpression}});
     Append("case ");
   }
+  bool FrameReset(StmtId id, std::span<const StmtId> sites, std::size_t offset) {
+    if (sites.empty()) return false;
+    Step(1 + std::bit_width(sites.size()));
+    const auto found = std::ranges::lower_bound(sites, id);
+    if (found == sites.end() || *found != id) return false;
+    auto& count = close_emissions_[current_].sites[offset + static_cast<std::size_t>(found - sites.begin())];
+    Result().incomplete |= count++ != 0;
+    return true;
+  }
   void StatementNode(ReturnStmt node, Statement at) {
     if (StaticBody()) return;
     if (const auto* selection = CloseSelection()) {
       Step(1 + std::bit_width(selection->returns.size()));
       const auto exit = std::ranges::lower_bound(selection->returns, at.id);
-      if (exit != selection->returns.end() && *exit == at.id) {
-        if (node.implicit_receiver || ProgramBody()) throw Error::kUnsupportedContext;
+      const bool retained_close = exit != selection->returns.end() && *exit == at.id;
+      const bool clear = selection->live && FrameReset(at.id, Initializers().frame_resets_return,
+          selection->live->reads.size() + Initializers().frame_markers.size() + Initializers().frame_resets_before.size());
+      if (retained_close || clear) {
+        if ((retained_close && clear) || node.implicit_receiver || ProgramBody()) throw Error::kUnsupportedContext;
         // Evaluate the original payload exactly once. A throwing key, getter or
         // conversion takes the ordinary catch with the old marker.
         const auto& plan = *scope_->close_frames;
@@ -3583,12 +3598,14 @@ class TreePrinter {
         // from inheriting the synthetic assignment target's name.
         Append("return ("); Append(plan.Payload()); Append(" = (0, ");
         Push(std::string_view(");")); Push(plan.Payload());
-        Push(std::string_view(" = true, ")); Push(plan.Marker()); Push(std::string_view("), "));
+        Push(clear ? std::string_view(" = false, ") : std::string_view(" = true, ")); Push(plan.Marker()); Push(std::string_view("), "));
         if (node.value) Push(ExpressionOperand{*node.value, {ExpressionGrammar::kAssignmentValue}});
         else Push(std::string_view("void 0"));
-        const auto site = selection->reads.size() + (exit - selection->returns.begin());
-        Result().incomplete |= close_emissions_[current_].sites[site] != 0;
-        close_emissions_[current_].sites[site] = 1;
+        if (retained_close) {
+          const auto site = selection->reads.size() + (exit - selection->returns.begin());
+          Result().incomplete |= close_emissions_[current_].sites[site] != 0;
+          close_emissions_[current_].sites[site] = 1;
+        }
         return;
       }
     }
@@ -3940,6 +3957,14 @@ class TreePrinter {
     depth_ = at.depth;
     if (const auto* selection=CloseSelection(); selection && selection->live) {
       const auto& markers=Initializers().frame_markers;
+      if (FrameReset(at.id, Initializers().frame_resets_before, selection->live->reads.size() + markers.size())) {
+        if (!at.list_item) {
+          Append("{\n"); Run(Indent{at.depth + 1});
+          Push(std::string_view("}")); Push(Indent{at.depth}); Push(std::string_view("\n"));
+          ++at.depth; depth_ = at.depth; at.list_item = true;
+        }
+        Append(scope_->close_frames->Marker()); Append(" = false;\n"); Run(Indent{at.depth});
+      }
       Step(1+std::bit_width(markers.size()));
       const auto it=std::ranges::lower_bound(markers,at.id);
       if (it!=markers.end() && *it==at.id) {

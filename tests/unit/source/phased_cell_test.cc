@@ -49,6 +49,21 @@ void Run(abc::ProfileId profile, std::size_t count = 1) {
   const auto allocated = FindCell(cells, AllocatedCell{{0}, {0}});
   const auto incoming = FindCell(cells, IncomingCell{{0}, {0}});
   test::Check(allocated == cells.operations[2] && incoming == cells.operations[catch_store]);
+
+  // A capture that is only reached from an alternate frame still needs an
+  // entry cell. It does not acquire a synthetic original read or store.
+  const IncomingCell alternate{{1}, {0}};
+  const IncomingCell requested[] = {{{0}, {0}}, alternate};
+  auto extended = std::get<CellPlan>(BuildDemandedPhasedCellPlan(graph, environments, {}, {}, requested));
+  const auto alternate_cell = FindCell(extended, alternate);
+  test::Check(alternate_cell.has_value());
+  test::Check(extended.cells[alternate_cell->value].observed && extended.cells[alternate_cell->value].count == 0);
+  test::Check(extended.accesses.size() == cells.accesses.size());
+  test::Check(extended.operations[catch_store] == FindCell(extended, requested[0]));
+  test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedCellPlan(graph, environments, extended)));
+  extended.entry_demands.pop_back();
+  test::Check(std::get<CellError>(VerifyPhasedCellPlan(graph, environments, extended)) == CellError::kCoverage);
+
   const auto verify = [&] { return VerifyPhasedCellPlan(graph, environments, cells); };
   const auto checked = verify();
   test::Check(std::holds_alternative<std::uint64_t>(checked));

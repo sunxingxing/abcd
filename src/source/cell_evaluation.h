@@ -65,7 +65,8 @@ struct CellEvaluation {
     const analysis::ValueProgram& graph, analysis::SemanticBudget budget = {},
     IncomingCells incoming = IncomingCells::kReject,
     analysis::ClosureWrites writes = analysis::ClosureWrites::kUnknown,
-    std::span<const CellDemand> demands = {}, EvaluationInputSite* failure = nullptr);
+    std::span<const CellDemand> demands = {}, EvaluationInputSite* failure = nullptr,
+    std::span<const IncomingCell> entry_demands = {});
 [[nodiscard]] std::variant<std::uint64_t, CellEvaluationError> VerifyPhasedCellEvaluation(
     const analysis::ValueProgram& graph, const CellEvaluation& plan, analysis::SemanticBudget budget = {}, EvaluationInputSite* failure = nullptr);
 

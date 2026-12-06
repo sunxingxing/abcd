@@ -120,7 +120,8 @@ enum class CellError : std::uint8_t {
     analysis::SemanticBudget budget = {});
 [[nodiscard]] std::variant<CellPlan, CellError> BuildDemandedPhasedCellPlan(
     const analysis::ValueProgram& graph, const analysis::ValueEnvironments& environments,
-    std::span<const CellDemand> demands, analysis::SemanticBudget budget = {});
+    std::span<const CellDemand> demands, analysis::SemanticBudget budget = {},
+    std::span<const IncomingCell> entry_demands = {});
 [[nodiscard]] std::variant<std::uint64_t, CellError> VerifyPhasedCellPlan(
     const analysis::ValueProgram& graph, const analysis::ValueEnvironments& environments,
     const CellPlan& plan, analysis::SemanticBudget budget = {});

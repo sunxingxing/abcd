@@ -1,11 +1,13 @@
 #include "array_pattern_normalize.h"
 #include "phased_function_file.h"
 #include "class_self_order.h"
+#include "class_creator.h"
 #include "abcd/analysis/module_initialization.h"
 #include "concurrent_async.h"
 
 #include <algorithm>
 #include <bit>
+#include <limits>
 #include <new>
 #include <stdexcept>
 
@@ -40,6 +42,7 @@ struct FilePhasedFunction::Storage {
   std::vector<analysis::ModuleStateSnapshot> module_creations;
   bool concurrent_projection = false;
   std::unique_ptr<const PhasedCaptureGap> capture_gap;
+  std::vector<CaptureUse> frame_captures{};
 };
 FilePhasedFunction::FilePhasedFunction(std::unique_ptr<Storage> storage) : storage_(std::move(storage)) {}
 FilePhasedFunction::FilePhasedFunction(FilePhasedFunction&&) noexcept = default;
@@ -95,6 +98,55 @@ std::variant<std::uint64_t, ModulePrefixError> FilePhasedFunction::QualifyCaptur
   plan.module_prefix_initializations = proof.module_publications ? std::move(proof.initializations) : Prefixes{};
   plan.unexposed_initializations = proof.module_publications ? Prefixes{} : std::move(proof.initializations);
   return proof.work;
+}
+std::span<const CaptureUse> FilePhasedFunction::FrameCaptures() const {
+  return storage_->frame_captures;
+}
+void FilePhasedFunction::QualifyLocalFrameCaptures(
+    const ClassCreator& creator, analysis::OpId creation, analysis::SemanticBudget budget) {
+  const auto frame = Phases().ConditionalBindingJoin();
+  if (!frame || !frame->frame_reads || !creator.CaptureChainAt(creation)) return;
+  const auto& enclosing = creator.Environments()->flow;
+  const auto& graph = Phases().Graph();
+  const auto& raw = Phases().TreeInput(Body()).input.flow;
+  const auto* cells = Phases().Cells();
+  const auto& guards = GuardedReads();
+  if (!cells || guards.revision != graph.revision || guards.cfg_revision != graph.cfg_revision) return;
+  const auto cost = std::numeric_limits<std::uint32_t>::digits +
+      std::bit_width(cells->cells.size()) + std::bit_width(guards.reads.size()) + 3;
+  const auto& reads = frame->frame_reads->reads;
+  if (reads.size() > budget.work / cost || reads.size() > budget.bytes / sizeof(CaptureUse)) return;
+  std::vector<CaptureUse> captures;
+  for (const auto& read : reads) {
+    const auto& alternate = read.alternate;
+    const auto* depth = std::get_if<analysis::CapturedDepth>(&alternate.storage.environment);
+    if (!depth) continue;
+    const IncomingCell incoming{*depth, alternate.storage.slot};
+    if (FindCell(*cells, incoming)) continue;
+    const auto binding = enclosing.environments.ResolveCapture(
+        *enclosing.before[creation.value], incoming.depth, incoming.slot);
+    const auto* local = std::get_if<analysis::LexicalBinding>(&binding);
+    // A representative can read past the directly proved creator chain.
+    // Preserve the checked partial route until that ancestor is available.
+    if (!local || !std::holds_alternative<analysis::EnvironmentId>(local->environment) ||
+        alternate.allocation || read.observation.value >= raw.nodes.size()) return;
+    const auto& point = raw.nodes[read.observation.value];
+    if (point.phase != analysis::ExceptionPhase::kBefore ||
+        point.instruction.value >= graph.input.sites.size()) return;
+    const auto op = graph.input.sites[point.instruction.value];
+    if (!op || op->value >= graph.ops.size() ||
+        !std::holds_alternative<analysis::ValueLexicalLoad>(graph.ops[op->value].operation)) return;
+    const auto guard = std::ranges::lower_bound(guards.reads, *op, {}, &analysis::GuardedRead::read);
+    const auto domain = guard != guards.reads.end() && guard->read == *op
+        ? analysis::CaptureDomain::kGuarded : analysis::CaptureDomain::kLanguage;
+    const auto& origin = graph.origins[graph.ops[op->value].origin.value];
+    if (captures.empty()) captures.reserve(reads.size());
+    captures.push_back({{incoming.depth, incoming.slot}, domain,
+        CaptureOrigin{Phases().Target(), origin.original.value_or(origin.pc), origin.pc}});
+  }
+  storage_->work += reads.size() * cost;
+  storage_->bytes += captures.capacity() * sizeof(CaptureUse);
+  storage_->frame_captures = std::move(captures);
 }
 const analysis::GuardedReads& FilePhasedFunction::GuardedReads() const { return storage_->guarded; }
 std::span<const analysis::InstructionId> FilePhasedFunction::Children() const { return storage_->children; }

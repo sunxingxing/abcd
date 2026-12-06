@@ -94,7 +94,14 @@ ReadableStatements BuildReadableStatements(const FunctionTree& tree,
     while(size){budget.Step();const auto at=tails[--size];
       if(Projected(at,bindings,nullish,loops))continue;
       const auto& tail=tree.statements[at.value].statement;
-      if(const auto* c=std::get_if<ContinueStmt>(&tail)){if(c->target==loop)out.omit_continues[at.value]=1;}
+      if(const auto* c=std::get_if<ContinueStmt>(&tail)){
+        if(c->target!=loop)continue;
+        if(!bindings.frame_resets_before.empty()) {
+          budget.Step(std::bit_width(bindings.frame_resets_before.size()) + 1);
+          if(std::ranges::binary_search(bindings.frame_resets_before,at))continue;
+        }
+        out.omit_continues[at.value]=1;
+      }
       else if(const auto* block=std::get_if<BlockStmt>(&tail)){
         if(block->child_count)tails[size++]=tree.children[block->first_child+block->child_count-1];
       } else if(const auto* branch=std::get_if<IfStmt>(&tail)){

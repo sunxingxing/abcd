@@ -1105,6 +1105,18 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                               terminal_scope_exit = false;
                             } else bindings.Release(combined.capacity() * sizeof(FrameCloseArrival));
                           }
+                          if (!candidate && !reads && failure.frame_binding_refusal && partial) {
+                            // The close-only view can miss a handler reached by both
+                            // iterator completion and ordinary abrupt evaluation.
+                            // Keep the complete arrival partition for source validation.
+                            std::optional<FrameBindingRefusal> alternate_refusal;
+                            candidate = SelectFrameReads(framed, join->phase, reads.emplace(), bindings,
+                                alternate_refusal, nullptr);
+                            if (candidate) {
+                              failure.frame_binding_refusal.reset();
+                              terminal_scope_exit = false;
+                            } else reads.reset();
+                          }
                           // A closure may retain the same verified ordinary
                           // binding view as a class member when the physical
                           // alternatives are traced to iterator close. Keep

@@ -375,7 +375,11 @@ class Initializers {
       });
       if (retained) {
         auto placement = PlaceFrameMarkers(tree_, flow, selected, nullish_, budget_);
-        if (placement) plan_.frame_markers = std::move(placement->statements);
+        if (placement) {
+          plan_.frame_markers = std::move(placement->statements);
+          plan_.frame_resets_before = std::move(placement->reset_before);
+          plan_.frame_resets_return = std::move(placement->reset_return);
+        }
       }
     }
     plan_.repeated_pattern_saves=std::move(CurrentFacts().projection->flow.repeated_pattern_saves);

@@ -206,7 +206,6 @@ std::variant<std::uint64_t, CellError> VerifyPlan(
       Require(cell.has_value(), Error::kStorage);
       demanded[cell->value] = 1;
     }
-    Require(flow == CellFlow::kNormal || plan.entry_demands.empty(), Error::kAccess);
     for (const auto& demand : plan.entry_demands) {
       quota.Step(std::bit_width(plan.cells.size()) + 1);
       const auto cell = FindCell(plan, demand);
@@ -279,7 +278,6 @@ std::variant<CellPlan, CellError> BuildPlan(
     Require(demands.size() <= std::numeric_limits<std::uint32_t>::max() - environments.flow.bindings.size(), Error::kResourceLimit);
     const auto body_count = environments.flow.bindings.size() + demands.size();
     Require(entry_demands.size() <= std::numeric_limits<std::uint32_t>::max() - body_count, Error::kResourceLimit);
-    Require(flow == CellFlow::kNormal || entry_demands.empty(), Error::kAccess);
     const auto entry_count=body_count+entry_demands.size();
     Require(binding_demands.size()<=std::numeric_limits<std::uint32_t>::max()-entry_count,Error::kResourceLimit);
     Require(flow==CellFlow::kNormal||binding_demands.empty(),Error::kAccess);
@@ -376,7 +374,8 @@ std::variant<std::uint64_t, CellError> VerifyPhasedCellPlan(
 }
 std::variant<CellPlan, CellError> BuildDemandedPhasedCellPlan(
     const analysis::ValueProgram& graph, const analysis::ValueEnvironments& environments,
-    std::span<const CellDemand> demands, analysis::SemanticBudget budget) {
-  return BuildPlan(graph, environments, budget, CellFlow::kPhased, demands);
+    std::span<const CellDemand> demands, analysis::SemanticBudget budget,
+    std::span<const IncomingCell> entry_demands) {
+  return BuildPlan(graph, environments, budget, CellFlow::kPhased, demands, entry_demands);
 }
 }  // namespace abcd::source

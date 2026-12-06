@@ -4,6 +4,7 @@
 #include <bit>
 
 #include "close_frame_receivers.h"
+#include "completion_ports.h"
 #include "forwarded_exclusion.h"
 #include "recovery_flow.h"
 #include "nullish_syntax.h"
@@ -428,12 +429,12 @@ bool ProveCreatorCells(const ExternalFamilyCapture& parent, std::span<const Sour
   return true;
 }
 bool ResolveFrameReads(const FilePhasedFunction& method, const FunctionTree& tree, const OriginalFlow& original,
-    const FrameReadArrivals& selection, const ExternalFamilyCapture& parent, LiveFrameSelection& result,
+    const CellPlan* cells, const FrameReadArrivals& selection, const ExternalFamilyCapture& parent, LiveFrameSelection& result,
     std::optional<abc::CodeOffset>& entry_access, TreeCheckBudget& budget) {
   const auto& graph = method.Phases().Graph();
   const auto& raw = method.Phases().TreeInput(method.Body()).input.flow;
-  const auto* cells = method.Phases().Cells();
-  if (!cells || !original.cells || graph.revision != original.value_revision ||
+  if (!cells || cells->revision != graph.revision || cells->cfg_revision != graph.cfg_revision ||
+      !original.cells || graph.revision != original.value_revision ||
       graph.cfg_revision != original.cfg_revision || !original.environments ||
       original.environments->revision != graph.revision || original.environments->cfg_revision != graph.cfg_revision ||
       cells->cells.size() != original.cells->bindings.size()) return false;
@@ -531,6 +532,233 @@ std::optional<FlowOriginalException> FrameThrowPort(const FlowOriginalFailure& r
   return {};
 }
 
+// Rebase a private rethrow to its original exceptional ingress only when
+// every certified outcome carries the same pending exception to the selected
+// frame. An observable/nonuniform close cannot borrow another arrival's flag.
+bool ReplayPrivateCloseArrivals(const RecoveryFlow& flow, const FunctionTree& tree,
+    std::span<const std::uint32_t> original, std::vector<std::uint32_t>& selected,
+    std::span<std::optional<FlowPoint>> throws, TreeCheckBudget& budget) {
+  const auto& raw = *flow.original;
+  const auto private_rethrow = [&](std::uint32_t id) {
+    const auto& route = flow.original_exceptions[id];
+    const auto* step = route ? std::get_if<FlowIterationException>(&*route) : nullptr;
+    return step && step->original_exit == id && step->kind == FlowIterationFailureKind::kPrivate && !step->before;
+  };
+  const auto pending = std::ranges::count_if(original, [&](auto id) {
+    budget.Step();
+    return id < flow.original_exceptions.size() && private_rethrow(id);
+  });
+  if (!pending) return true;
+  if (!raw.iterations || !raw.iterations->view.completion_ports) return false;
+  struct Origin { CompletionEdge edge; std::uint32_t exit; };
+  std::vector<Origin> edges;
+  Reserve(edges, raw.exceptional_exits.size(), budget);
+  for (std::uint32_t id = 0; id < raw.exceptional_exits.size(); ++id) {
+    budget.Step();
+    const auto& exit = raw.exceptional_exits[id];
+    if (!exit.handler) continue;
+    const auto block = raw.operations[exit.op.value].block;
+    const auto& from = raw.blocks[block.value];
+    std::optional<CompletionEdge> exceptional;
+    for (std::uint32_t i = 0; i < from.edge_count; ++i) {
+      budget.Step();
+      const auto& arc = raw.edges[from.first_edge.value + i];
+      if (arc.kind != FlowEdgeKind::kException || arc.target != exit.handler->entry) continue;
+      if (exceptional) return false;
+      exceptional = CompletionEdge{raw.phases[block.value].input, arc.successor};
+    }
+    if (exceptional) edges.push_back({*exceptional, id});
+  }
+  std::ranges::sort(edges, [&](const auto& a, const auto& b) { budget.Step(); return a.edge < b.edge; });
+  for (std::size_t i = 1; i < edges.size(); ++i) {
+    budget.Step();
+    if (edges[i-1].edge == edges[i].edge) return false;
+  }
+  const auto exit_at = [&](CompletionEdge edge) -> std::optional<std::uint32_t> {
+    budget.Step(1 + std::bit_width(edges.size()));
+    const auto found = std::ranges::lower_bound(edges, edge, {}, &Origin::edge);
+    return found != edges.end() && found->edge == edge ? std::optional{found->exit} : std::nullopt;
+  };
+  struct Outcome { CompletionEdge entry; IteratorProtocolId protocol; std::optional<std::uint32_t> rethrow; };
+  std::vector<Outcome> outcomes;
+  const auto& ports = raw.iterations->events.ports;
+  Reserve(outcomes, ports.size(), budget);
+  for (const auto& port : ports) {
+    budget.Step();
+    std::optional<std::uint32_t> lift;
+    if (const auto* exit = std::get_if<CompletionEdge>(&port.outcome.exit)) {
+      const auto id = exit_at(*exit);
+      if (id && private_rethrow(*id)) {
+        budget.Step(1 + std::bit_width(original.size()));
+        if (std::ranges::binary_search(original, *id)) {
+          const auto& route = std::get<FlowIterationException>(*flow.original_exceptions[*id]);
+          if (route.protocol != port.protocol || port.pending.kind != PendingCompletionKind::kThrow ||
+              port.outcome.pending != port.pending) return false;
+          lift = id;
+        }
+      }
+    }
+    outcomes.push_back({port.entry, port.protocol, lift});
+  }
+  std::ranges::sort(outcomes, [&](const auto& a, const auto& b) { budget.Step(); return a.entry < b.entry; });
+  std::vector<std::uint8_t> covered;
+  budget.Array(covered, flow.original_exceptions.size());
+  Reserve(selected, original.size() + outcomes.size(), budget);
+  for (const auto id : original) {
+    budget.Step();
+    if (id >= covered.size()) return false;
+    if (!private_rethrow(id)) selected.push_back(id);
+  }
+  for (std::size_t begin = 0; begin < outcomes.size();) {
+    const auto& head = outcomes[begin];
+    auto end = begin;
+    std::size_t marked = 0;
+    while (end < outcomes.size() && outcomes[end].entry == head.entry) {
+      budget.Step();
+      const auto& outcome = outcomes[end++];
+      if (!outcome.rethrow) continue;
+      if (outcome.protocol != head.protocol) return false;
+      covered[*outcome.rethrow] = 1;
+      ++marked;
+    }
+    if (marked) {
+      const auto ingress = exit_at(head.entry);
+      if (marked != end-begin || !ingress || private_rethrow(*ingress)) return false;
+      selected.push_back(*ingress);
+    }
+    begin = end;
+  }
+  for (const auto id : original) {
+    budget.Step();
+    if (private_rethrow(id) && !covered[id]) return false;
+  }
+  std::ranges::sort(selected, [&](auto a, auto b) { budget.Step(); return a < b; });
+  selected.erase(std::unique(selected.begin(), selected.end()), selected.end());
+  // Explicit break/return closes can introduce a new Throw. The exception
+  // can then reach the selected frame through the already-closed branch of
+  // an enclosing activation. Follow the certificate's ordered transitions,
+  // keeping success/missing outcomes independent of getter/call/check failures.
+  const auto& certificate = *raw.iterations->view.completion_ports;
+  enum : std::uint8_t { kOrdinary=1, kAlternate=2 };
+  std::vector<std::uint8_t> frames;
+  budget.Array(frames, certificate.qualified.size());
+  const auto transition_frame = [&](const CompletionQualifiedTransition& route) -> std::uint8_t {
+    const auto* edge = std::get_if<CompletionEdge>(&route.origin);
+    if (const auto exit = route.CloseExit()) edge = std::get_if<CompletionEdge>(&certificate.exits[*exit].original.exit);
+    if (edge) {
+      const auto id = exit_at(*edge);
+      budget.Step(1 + std::bit_width(original.size()));
+      if (id && std::ranges::binary_search(original,*id)) return kAlternate;
+    }
+    return route.next ? frames[*route.next] : std::uint8_t{kOrdinary};
+  };
+  for (auto it=certificate.order.rbegin(); it!=certificate.order.rend(); ++it) {
+    budget.Step();
+    const auto& state=certificate.qualified[*it];
+    for (std::uint32_t i=state.first;i<state.first+state.count;++i) {
+      budget.Step();
+      const auto mode=transition_frame(certificate.transitions[i]);
+      if (!mode) return false;
+      frames[*it]|=mode;
+    }
+  }
+  struct Transfer { std::uint32_t entry, close; };
+  std::vector<Transfer> transfers;
+  Reserve(transfers, tree.statements.size(), budget);
+  if (!std::ranges::is_sorted(flow.iteration_closes, {}, &FlowIterationClose::entry)) return false;
+  for (std::uint32_t i=0;i<tree.statements.size();++i) {
+    budget.Step();
+    if (!flow.statement_semantics[i] || !flow.statement_semantics[i]->abrupt) continue;
+    const auto& stmt=tree.statements[i];
+    const auto* origin=std::get_if<EdgeOrigin>(&tree.origins[stmt.origin.value]);
+    if (!origin || origin->edge.value>=raw.edges.size()) continue;
+    const auto& edge=raw.edges[origin->edge.value];
+    const CompletionEdge key{raw.phases[edge.source.value].input,edge.successor};
+    budget.Step(1 + std::bit_width(certificate.entries.size()));
+    const auto entry=std::ranges::lower_bound(certificate.entries,key,{},[](const auto& e){return e.original.edge;});
+    if (entry==certificate.entries.end() || entry->original.edge!=key || entry->original.pending.kind==PendingCompletionKind::kThrow)
+      continue;
+    const auto action=*flow.statement_semantics[i]->abrupt;
+    std::optional<std::uint32_t> binding;
+    for (auto e=flow.events[action.value].outgoing;e;e=flow.edges[*e].outgoing) {
+      budget.Step(1 + std::bit_width(flow.iteration_closes.size()));
+      const auto& next=flow.edges[*e];
+      const auto close=std::ranges::lower_bound(flow.iteration_closes,next.to,{},&FlowIterationClose::entry);
+      if (!next.active || close==flow.iteration_closes.end() || close->entry!=next.to ||
+          close->pending!=entry->original.pending.kind ||
+          close->loop!=raw.iterations->statements[entry->protocol.value]) continue;
+      if (binding) return false;
+      binding=static_cast<std::uint32_t>(close-flow.iteration_closes.begin());
+    }
+    if (binding) transfers.push_back({static_cast<std::uint32_t>(entry-certificate.entries.begin()),*binding});
+  }
+  std::ranges::sort(transfers,[&](const auto& a,const auto& b){budget.Step();return a.entry<b.entry;});
+  struct CloseEvidence { std::uint8_t read=0, call=0, check=0; std::uint32_t actions=0; };
+  std::vector<CloseEvidence> close_modes;
+  budget.Array(close_modes,flow.iteration_closes.size());
+  for (std::uint32_t id=0;id<certificate.entries.size();++id) {
+    budget.Step();
+    const auto& entry=certificate.entries[id];
+    if (entry.original.pending.kind==PendingCompletionKind::kThrow || !certificate.roots[id]) continue;
+    const auto root=*certificate.roots[id];
+    if (!frames[root]) continue;
+    budget.Step(1 + std::bit_width(transfers.size()));
+    const auto placed=std::ranges::lower_bound(transfers,id,{},&Transfer::entry);
+    if (placed==transfers.end() || placed->entry!=id) {
+      if (frames[root]&kAlternate) return false;
+      continue;
+    }
+    const auto end=std::ranges::upper_bound(placed,transfers.end(),id,{},&Transfer::entry);
+    const auto& state=certificate.qualified[root];
+    for (auto action=placed; action!=end; ++action) {
+      budget.Step();
+      auto& evidence=close_modes[action->close];
+      ++evidence.actions;
+      for (std::uint32_t n=state.first;n<state.first+state.count;++n) {
+        budget.Step();
+        const auto& route=certificate.transitions[n];
+        const auto mode=transition_frame(route);
+        const auto exit=route.CloseExit();
+        if (!exit) { if (mode&kAlternate) return false; continue; }
+        const auto kind=certificate.exits[*exit].original.outcome.kind;
+        switch (kind) {
+          case CloseOutcomeKind::kGetterThrow: evidence.read|=mode; break;
+          case CloseOutcomeKind::kCallThrow: evidence.call|=mode; break;
+          case CloseOutcomeKind::kPrimitiveResult: evidence.check|=mode; break;
+          default: if (mode&kAlternate) return false; break;
+        }
+      }
+    }
+  }
+  for (std::size_t i=0;i<close_modes.size();++i) {
+    budget.Step();
+    const auto& mode=close_modes[i];
+    if (!((mode.read|mode.call|mode.check)&kAlternate)) continue;
+    const auto& close=flow.iteration_closes[i];
+    // Any other ingress could pair the same native event with another
+    // original frame. Count only the active incoming source actions.
+    std::uint32_t incoming=0;
+    for (auto e=flow.events[close.entry.value].incoming;e;e=flow.edges[*e].incoming) {
+      budget.Step();
+      incoming+=flow.edges[*e].active;
+    }
+    if (incoming!=mode.actions) return false;
+    const auto mark = [&](std::uint8_t frame, FlowPoint before, FlowPoint failure) {
+      if (!(frame&kAlternate)) return true;
+      if (frame!=kAlternate || (throws[before.value] && throws[before.value]!=failure)) return false;
+      throws[before.value]=failure;
+      return true;
+    };
+    // The object test reaches its primitive-result port by a normal decision.
+    // The failure port, like a getter/call failure port, forwards the Throw.
+    if (!mark(mode.read,close.getter_error,close.thrown) || !mark(mode.call,close.call_error,close.thrown) ||
+        !mark(mode.check,close.primitive,close.thrown)) return false;
+  }
+  budget.Release(edges.capacity() * sizeof(Origin) + outcomes.capacity() * sizeof(Outcome) + covered.capacity() +
+      frames.capacity() + transfers.capacity()*sizeof(Transfer) + close_modes.capacity()*sizeof(CloseEvidence));
+  return !selected.empty();
+}
+
 bool Throws(FlowCompletion completion) {
   return completion == FlowCompletion::kThrow || completion == FlowCompletion::kResumeThrow;
 }
@@ -548,7 +776,11 @@ std::optional<FrameMarkerPlacement> PlaceFrameMarkers(const FunctionTree& tree, 
   std::pmr::vector<std::optional<FlowPoint>> throws(flow.events.size(), {}, &scratch);
   struct Region { bool original=false, printed=false; };
   std::pmr::vector<Region> regions(tree.statements.size(), {}, &scratch);
-  for (const auto index : selection.exits) {
+  std::vector<std::uint32_t> lifted;
+  if (!ReplayPrivateCloseArrivals(flow, tree, selection.exits, lifted, throws, budget)) return {};
+  const bool refined = !lifted.empty();
+  const auto selected_exits = refined ? std::span<const std::uint32_t>(lifted) : std::span<const std::uint32_t>(selection.exits);
+  for (const auto index : selected_exits) {
     budget.Step();
     if (index >= flow.original_exceptions.size() || !flow.original_exceptions[index]) return {};
     const auto op = flow.original->exceptional_exits[index].op;
@@ -635,10 +867,10 @@ std::optional<FrameMarkerPlacement> PlaceFrameMarkers(const FunctionTree& tree, 
   }
   // A direct raw action and an absorbed operation can share a source port.
   // Compare every published original arrival at a claimed port with its frame.
-  auto selected = selection.exits.begin();
+  auto selected = selected_exits.begin();
   for (std::uint32_t index = 0; index < flow.original_exceptions.size(); ++index) {
     budget.Step();
-    if (selected != selection.exits.end() && *selected == index) { ++selected; continue; }
+    if (selected != selected_exits.end() && *selected == index) { ++selected; continue; }
     const auto& route = flow.original_exceptions[index];
     if (!route) continue;
     auto port = FrameThrowPort(*route, index);
@@ -646,8 +878,87 @@ std::optional<FrameMarkerPlacement> PlaceFrameMarkers(const FunctionTree& tree, 
       port = FlowOriginalException{guard->input, guard->target};
     if (port && port->before.value < throws.size() && throws[port->before.value] == port->thrown) return {};
   }
-  if (selected != selection.exits.end()) return {};
+  if (selected != selected_exits.end()) return {};
   FrameMarkerPlacement result;
+  if (refined) {
+    // A nested lexical marker under a marked statement needs no second
+    // normal-exit reset. Compute ancestry once, and validate the resulting
+    // longer lifetime through the same flow below.
+    enum class Mark : std::uint8_t { kUnknown, kPending, kOrdinary, kEnclosed };
+    std::pmr::vector<Mark> ancestry(regions.size(), Mark::kUnknown, &scratch);
+    std::pmr::vector<StmtId> path(&scratch);
+    for (std::uint32_t i=0; i<regions.size(); ++i) {
+      std::optional<StmtId> current = StmtId{i};
+      while (current && ancestry[current->value]==Mark::kUnknown) {
+        budget.Step();
+        const auto at = *current;
+        ancestry[at.value] = Mark::kPending;
+        path.push_back(at);
+        if (at.value >= flow.statement_semantics.size() || !flow.statement_semantics[at.value]) { current.reset(); break; }
+        current = flow.statement_semantics[at.value]->parent;
+        if (current && current->value >= regions.size()) return {};
+      }
+      if (current && ancestry[current->value]==Mark::kPending) return {};
+      bool marked = current && ancestry[current->value]==Mark::kEnclosed;
+      while (!path.empty()) {
+        budget.Step();
+        const auto at=path.back(); path.pop_back();
+        auto& printed=regions[at.value].printed;
+        marked = marked || printed;
+        ancestry[at.value]=marked ? Mark::kEnclosed : Mark::kOrdinary;
+        if (current && ancestry[current->value]==Mark::kEnclosed) printed=false;
+        current=at;
+      }
+    }
+    auto& before = result.reset_before;
+    auto& returned = result.reset_return;
+    for (const auto& entry : flow.iterations) {
+      budget.Step();
+      if (!entry) continue;
+      const auto& loop = *entry;
+      const auto steps = std::span(loop.events).subspan(static_cast<std::size_t>(ForOfEventKind::kNextCall));
+      const bool ordinary = std::ranges::none_of(steps, [&](const auto& step) {
+        return throws[step.before.value].has_value();
+      });
+      if (!ordinary) continue;
+      before.push_back(loop.statement);
+      const auto next = steps.front().before;
+      // An unlabelled or labelled continue with a direct edge to this step
+      // has no intervening iterator close. Its own syntax can clear the flag.
+      for (auto e = flow.events[next.value].incoming; e; e = flow.edges[*e].incoming) {
+        budget.Step();
+        const auto& edge = flow.edges[*e];
+        const auto owner = flow.events[edge.from.value].owner;
+        if (!edge.active || edge.completion != FlowCompletion::kJump || !owner) continue;
+        const auto* transfer = std::get_if<ContinueStmt>(&tree.statements[owner->value].statement);
+        if (transfer && transfer->target == loop.statement) before.push_back(*owner);
+      }
+    }
+    const auto starts_close = [&](FlowPoint point, PendingCompletionKind kind) {
+      for (auto e=flow.events[point.value].outgoing; e; e=flow.edges[*e].outgoing) {
+        budget.Step(1 + std::bit_width(flow.iteration_closes.size()));
+        const auto target=flow.edges[*e].to;
+        const auto found=std::ranges::lower_bound(flow.iteration_closes,target,{},&FlowIterationClose::entry);
+        if (flow.edges[*e].active && found!=flow.iteration_closes.end() && found->entry==target &&
+            found->pending==kind && !throws[found->getter_error.value] && !throws[found->call_error.value] &&
+            !throws[found->primitive.value]) return true;
+      }
+      return false;
+    };
+    for (std::uint32_t i=0; i<tree.statements.size(); ++i) {
+      budget.Step();
+      if (!flow.statement_semantics[i] || !flow.statement_semantics[i]->abrupt) continue;
+      const auto point=*flow.statement_semantics[i]->abrupt;
+      const auto& node=tree.statements[i].statement;
+      if (std::holds_alternative<BreakStmt>(node) && starts_close(point, PendingCompletionKind::kBreak)) before.push_back({i});
+      if (std::holds_alternative<ReturnStmt>(node) && starts_close(point, PendingCompletionKind::kReturn)) returned.push_back({i});
+    }
+    std::ranges::sort(before, [&](auto a, auto b){budget.Step();return a<b;});
+    before.erase(std::unique(before.begin(),before.end()),before.end());
+    budget.Admit(before.capacity()+returned.capacity(),sizeof(StmtId));
+    for (const auto id : before) { budget.Step(); events[flow.statements[id.value].value].leave=true; }
+    for (const auto id : returned) { budget.Step(); events[flow.statement_semantics[id.value]->abrupt->value].leave=true; }
+  }
   const auto size = std::ranges::count(regions, true, &Region::printed);
   budget.Step(regions.size());
   Reserve(result.statements, size, budget);
@@ -723,8 +1034,8 @@ std::optional<FrameMarkerPlacement> PlaceFrameMarkers(const FunctionTree& tree, 
       if (Throws(edge.completion)) {
         const bool owned=event.owner && regions[event.owner->value].original;
         const bool matched=throws[point.value] == edge.to;
-        if (owned != matched || (matched && !(state & kMarker))) return {};
-        if ((state & kMarker) && !(state & kNested) && !matched) return {};
+        if (matched && !(state & kMarker)) return {};
+        if (!refined && (owned != matched || ((state & kMarker) && !(state & kNested) && !matched))) return {};
         if (matched) next |= kNested;
       }
       enqueue(edge.to,next);
@@ -734,13 +1045,13 @@ std::optional<FrameMarkerPlacement> PlaceFrameMarkers(const FunctionTree& tree, 
 }
 
 std::shared_ptr<const CloseFrameSelection> ProveCloseFrameSelection(const FilePhasedFunction& method,
-    const FunctionTree& tree, const TreeFlow& flow, const ExternalFamilyCapture& parent,
+    const FunctionTree& tree, const TreeFlow& flow, const CellPlan* cells, const ExternalFamilyCapture& parent,
     std::optional<abc::CodeOffset>& entry_access, TreeCheckBudget& budget) {
   if (!tree.conditional_binding_join || !flow.original) return {};
   std::vector<SourceRead> reads;
   CloseFrameSelection selection;
   if (const auto& live = tree.conditional_binding_join->frame_reads) {
-    if (!ResolveFrameReads(method, tree, *flow.original, *live, parent, selection.live.emplace(),
+    if (!ResolveFrameReads(method, tree, *flow.original, cells, *live, parent, selection.live.emplace(),
             entry_access, budget)) return {};
   } else if (!flow.original->iterations || !ReadSelection(method, tree, *flow.original, reads, selection.returns,
           parent, entry_access, budget) ||
