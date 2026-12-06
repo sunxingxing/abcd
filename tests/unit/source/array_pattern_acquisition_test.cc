@@ -614,7 +614,7 @@ void MixedBindingSurface() {
   };
   const auto mixed = project();
   Check(mixed.patterns.size() == 1 && mixed.patterns.front().initialize_private_targets);
-  Check(mixed.targets[0].introduces_binding && !mixed.targets[1].introduces_binding);
+  Check(mixed.targets[0].declaration && !mixed.targets[1].declaration);
 
   // A direct read during acquisition or a use through a closure could
   // observe the earlier declaration. Visible storage has no such permission.
@@ -625,6 +625,75 @@ void MixedBindingSurface() {
   Check(project().patterns.empty());
   use.unlocated = false;
   use.private_temporary = false;
+  Check(project().patterns.empty());
+}
+
+void CopiedStepBindingSurface() {
+  using namespace source;
+  using analysis::PatternAction;
+  const SymbolId input{0}, record{1}, temporary{2}, captured{3};
+  const StmtId acquire{1}, discard{2}, advance{3}, publish{4}, close{5}, debug{6};
+  FunctionTree tree;
+  tree.symbols.resize(4);
+  tree.symbols[temporary.value].kind = BindingKind::kCompilerTemporary;
+  tree.symbols[captured.value].kind = BindingKind::kLocal;
+  const auto expression = [&](TreeExpression node) {
+    const ExprId id{static_cast<std::uint32_t>(tree.expressions.size())};
+    tree.expressions.push_back({std::move(node), {}});
+    return id;
+  };
+  const auto read = [&](SymbolId symbol) { return expression(SymbolExpr{symbol}); };
+  const auto store = [&](SymbolId target, ExprId value) { return expression(AssignmentExpr{SymbolTarget{target}, value}); };
+  const auto pattern = [&](PatternAction action, SymbolId operand) {
+    return expression(ArrayPatternExpr{action, read(operand)});
+  };
+  const auto acquisition = store(record, pattern(PatternAction::kAcquire, input));
+  const auto dropped = pattern(PatternAction::kStep, record);
+  const auto stepped = store(temporary, pattern(PatternAction::kStep, record));
+  const auto carrier = read(temporary);
+  const auto write = store(captured, carrier);
+  const auto closing = pattern(PatternAction::kClose, record);
+  tree.children = {acquire, discard, advance, publish, close};
+  tree.statements = {{BlockStmt{{}, 0, 5, {}}, {}}, {ExpressionStmt{acquisition}, {}},
+      {ExpressionStmt{dropped}, {}}, {ExpressionStmt{stepped}, {}}, {ExpressionStmt{write}, {}},
+      {ExpressionStmt{closing}, {}}, {DebuggerStmt{}, {}}};
+  BindingInitializers bindings;
+  bindings.scope_uses.resize(tree.symbols.size());
+  bindings.normal_stores.resize(tree.expressions.size());
+  bindings.normal_stores[write.value] = 1;
+  auto& use = bindings.scope_uses[temporary.value];
+  use.first = advance;
+  use.last = publish;
+  use.private_temporary = true;
+  use.references = BindingScopeUse::kDefinitionReadReferences;
+  const auto project = [&] {
+    TreeCheckBudget budget({});
+    return PlanArrayPatternSurfaces(tree, bindings, {}, {}, budget);
+  };
+  const auto recovered = project();
+  Check(recovered.patterns.size() == 1 && recovered.patterns.front().close == close);
+  Check(recovered.targets.size() == 2 && !recovered.targets[0].symbol);
+  Check(recovered.targets[1].statement == publish && recovered.targets[1].symbol == captured &&
+        recovered.targets[1].step_statement == advance);
+  Check(std::get<ExprId>(recovered.members[publish.value]) == write);
+  Check(std::holds_alternative<FoldedArrayPatternMember>(recovered.members[advance.value]));
+
+  bindings.normal_stores[write.value] = 0;
+  Check(project().patterns.empty());
+  bindings.normal_stores[write.value] = 1;
+  ++use.references;
+  Check(project().patterns.empty());
+  --use.references;
+  for (const auto marker : {advance, publish}) {
+    bindings.frame_markers = {marker};
+    Check(project().patterns.empty());
+  }
+  bindings.frame_markers.clear();
+  tree.expressions[carrier.value].expression = SymbolExpr{input};
+  Check(project().patterns.empty());
+  tree.expressions[carrier.value].expression = SymbolExpr{temporary};
+  tree.children.insert(tree.children.begin() + 3, debug);
+  ++std::get<BlockStmt>(tree.statements[tree.body.value].statement).child_count;
   Check(project().patterns.empty());
 }
 
@@ -705,4 +774,5 @@ int main(int argc, char** argv) {
   CallSnapshot(argv[3]);
   ParameterBinding(argv[4]);
   MixedBindingSurface();
+  CopiedStepBindingSurface();
 }

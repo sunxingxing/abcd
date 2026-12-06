@@ -17,6 +17,25 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · 数组步进结果写入词法目标（2026-12-06）
+
+- `4719330` 的方法 `4720899` 已完成打印。PC 227 的步进先写入私有槽，
+  PC 304 再把值写入捕获变量，PC 306 关闭迭代器。数组解构复用原有私有
+  步进结果检查，把 PC 304 的目标放进数组模式。闭包在关闭回调中能观察到
+  已写入的值。诊断构建记录了 PC 147 的解构语句和 PC 304 的目标名位置。
+  [原语句和用点](../../../artifacts/decompile/main-hoursearch-array-pattern-copy-facts/trace.log) ·
+  [打印和位置](../../../artifacts/decompile/main-hoursearch-array-pattern-position-dialect/trace.log)
+- 八项定向 CTest 通过。新表面测试校验同一个步进结果、不可抛出的目标写入
+  及位置保留，另覆盖不匹配的值、额外读取、异常边界标记和介入语句。两条
+  已完整记录的 12 份制品逐字节一致。相近的 SDK 捕获赋值夹具可以在更早的
+  迭代关闭证明处拒绝，精确形态由实样和表面测试覆盖。
+  [定向 CTest](../../../artifacts/decompile/main-hoursearch-array-pattern-copy-release/ctest.log) ·
+  [制品对照](../../../artifacts/decompile/main-hoursearch-array-pattern-copy-parity/comparison.json) ·
+  [通用性审计](shape-restrictions-audit.md#数组步进结果写入词法目标2026-12-06)
+- 整条记录已完成正文打印，下一处拒绝在发布方言检查。`4721421` 的计算
+  属性需要 ArkTS 的键转换顺序，`4733137` 和 `4735080` 的命名 TDZ 此时
+  仍按 JavaScript 模块打印。
+
 ## 仓内动态 ABC `d16ea822` · 零参数可选调用的异常快照（2026-12-06）
 
 - `4719330` 的方法 `4723045` 已通过打印。PC 907 在读取成员之前刷新
