@@ -676,6 +676,110 @@ async function checkComposedCatchFieldPrefixes(directory) {
   return cases;
 }
 
+async function checkNativeFieldsBeforeReference(directory) {
+  const dependency = join(directory, 'native-field-support.mjs');
+  writeFileSync(dependency, `export let wrap, element, leaf;
+    export function configure(next) { ({wrap, element, leaf} = next); }`);
+  const url = pathToFileURL(dependency).href;
+  const {configure} = await import(url);
+  const load = async text => {
+    const adapted = text.replaceAll(/(['"])\.\/native-field-support\.mjs\1/g, JSON.stringify(url));
+    assert.notEqual(adapted, text);
+    return (await import('data:text/javascript;base64,' + Buffer.from(adapted).toString('base64'))).setup;
+  };
+  const observe = (setup, ready, replace, fault) => {
+    const trace = [];
+    const token = {};
+    const event = (label, value) => {
+      trace.push(label);
+      if (trace.length === fault) throw token;
+      return value;
+    };
+    const owner = {get append() {
+      return event('get append', function(arg) {
+        assert.equal(this, owner);
+        return event('append', arg);
+      });
+    }};
+    const item = {
+      get tag() { return event('tag', 'first'); },
+      get value() { return event('value', 'last'); },
+    };
+    const state = {
+      get theme() {
+        if (replace) Object.defineProperty(owner, 'append', {value: () => assert.fail('callee read again')});
+        return event('theme', 'initial');
+      },
+      get item() { return event('item', item); },
+    };
+    const element = {};
+    configure({element, leaf: (type, data) => {
+      assert.equal(type, element);
+      return event('leaf', data);
+    }, wrap: (type, data) => {
+      assert.equal(type, element);
+      assert.ok(Array.isArray(data.children));
+      return event('wrap', data);
+    }});
+    const flags = {
+      get ready() { return event('ready', ready); },
+      get name() { return event('name', 'selected'); },
+    };
+    const fail = error => { assert.equal(error, token); trace.push('catch'); return 'caught'; };
+    try {
+      return {trace, value: setup(owner, state, 'fallback', fail)(flags)};
+    } catch (error) {
+      assert.equal(error, token);
+      return {trace, value: 'thrown'};
+    }
+  };
+  const last = 'leaf(element, {tag: state.item.value, label: "".concat(flags.ready ? flags.name : style)})';
+  const first = 'leaf(element, {tag: state.item.tag})';
+  let cases = 0;
+  for (const [name, contents, caught] of [
+    ['native-field-array-one', last, true],
+    ['native-field-array-two', `${first}, ${last}`, true],
+    ['native-field-array-normal', `${first}, ${last}`, false],
+  ]) {
+    const source = `import {wrap, element, leaf} from './native-field-support.mjs';
+      export function setup(owner, state, style, fail) {
+        return function render(flags) {
+          ${caught ? 'try {' : ''} return owner.append({node: wrap(element, {
+            state: state.theme, children: [${contents}]
+          })}); ${caught ? '} catch (error) { return fail(error); }' : ''}
+        };
+      }`;
+    const input = join(directory, name + '.js');
+    writeFileSync(input, source);
+    const expected = await load(source);
+    for (const level of [0, 2]) {
+      const output = join(directory, name + '-O' + level);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--debug-artifacts', '--workers', '8']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const modules = records.filter(row => row.source_status !== 2);
+      assert.equal(modules.length, 1, `${name}/O${level}`);
+      const [record] = modules;
+      assert.equal(record.source_complete, true, `${name}/O${level} ${JSON.stringify(record.source_failure)}`);
+      const actual = await load(readFileSync(join(output, record.source), 'utf8'));
+      for (const ready of [false, true]) for (const replace of [false, true]) {
+        const {trace} = observe(expected, ready, replace, -1);
+        assert.equal(trace[0], 'get append');
+        assert.equal(trace.at(-1), 'append');
+        assert.equal(trace.includes('name'), ready);
+        for (let fault = 0; fault <= trace.length; ++fault) {
+          assert.deepEqual(observe(actual, ready, replace, fault), observe(expected, ready, replace, fault),
+            `${name}/O${level}/${ready}/${replace}/${fault}`);
+          ++cases;
+        }
+      }
+    }
+  }
+  return cases;
+}
+
 const directory = mkdtempSync(join(tmpdir(), 'abcd-nested-literal-fields-'));
 try {
   const composedCatchPrefixes = await checkComposedCatchFieldPrefixes(directory);
@@ -709,7 +813,8 @@ try {
     separateSaveCases: await checkSeparateFieldSaves(directory),
     completedArgumentCases: await checkCompletedArguments(directory),
     guardedFieldCases: checkGuardedFieldSelections(directory),
-    retainedFields: await checkRetainedLiteralFields(directory) }));
+    retainedFields: await checkRetainedLiteralFields(directory),
+    nativeFieldReferenceCases: await checkNativeFieldsBeforeReference(directory) }));
 } finally {
   rmSync(directory, { recursive: true, force: true });
 }

@@ -17,6 +17,36 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · 结算页完整恢复（2026-12-06）
+
+- `3938166/index_taro_comp.mjs` 完整导出 2,111,814 字节。方法 `3969523`
+  在 PC 388 取得外层成员，实参中的数组写入和内层对象字段先于 PC 621 的
+  调用。原有分相流程先尝试外层成员引用，后才发布内层字面量字段，导致外层
+  无法使用该字段已经完成的有序求值区间。现在先发布原生字段，再让同一条
+  引用复验读取结果。后续引用或字段组合改变前提时，仍可验证剩余字段。
+  [原始指令](../../../artifacts/decompile/main-d16-checkout-3969523-input/pc621.txt) ·
+  [旧区间跟踪](../../../artifacts/decompile/main-d16-checkout-3969523-composition/real.log) ·
+  [通用性审计](shape-restrictions-audit.md#分相原生字段先于外层成员引用2026-12-06)
+- SDK O0/O2 在带捕获和异常处理的一项及两项数组变体中复现原拒绝。候选
+  的三种数组变体共通过 276 组行为对照。14 项定向 CTest 通过，两条相邻
+  完整记录共 12 份制品逐字节一致。无数组的近邻仍有跨区引用拒绝，尚未归入
+  此处的原生字段发布顺序。
+  [旧夹具清单](../../../artifacts/decompile/main-d16-checkout-3969523-nearby-fixtures/summary.json) ·
+  [数组夹具行为](../../../artifacts/decompile/main-d16-checkout-3938166-final-checks/ctest.log) ·
+  [定向制品对照](../../../artifacts/decompile/main-d16-checkout-3938166-complete/verified.json)
+- 定向导出传入 `--workers 8`，按单记录使用一个实际 worker，耗时 12.98 秒，
+  峰值 RSS 为 706,084,864 字节。发布原文通过 Node 语法检查，3 个已修复
+  PC 都有源码位置。固定 SDK 拒绝原文件末尾两个带引号的导出标识符。只改写
+  这两个标识符的验证副本通过 SDK O2 回编。
+  [结算页源码](../../../artifacts/decompile/main-d16-checkout-3938166-complete/3938166/sources/@jd-oh/checkout/src/main/ets/pages/index/index_taro_comp.mjs) ·
+  [SDK 原文解析](../../../artifacts/decompile/main-d16-checkout-3938166-complete/sdk-parse.log) ·
+  [SDK 验证副本](../../../artifacts/decompile/main-d16-checkout-3938166-final-checks/results.json)
+- 对 `3969523` 的匹配跟踪中，分相组合次数由 9 次降到 8 次。留存清单中
+  下一条非完整记录 `4280489/TextToCardUtils.mjs` 已单条复现，在方法 `4280998`
+  的 PC 153 停在表达式归属校验。整包清单未刷新。
+  [组合跟踪](../../../artifacts/decompile/main-d16-checkout-3969523-composition-final/real.log) ·
+  [下一条定向清单](../../../artifacts/decompile/main-d16-next-after-checkout/record/manifest.json)
+
 ## 仓内动态 ABC `d16ea822` · 嵌套构造臂复用并行保存证明（2026-12-06）
 
 - `3938166` 的方法 `3983714` 已通过 PC 835 的成员引用复验。内层构造臂
@@ -162,7 +192,7 @@
   [共用条件帧证明](environment-renewal.md#catch-re-entry-with-observable-frame-ancestry)
 - 复核留存清单时纠正了顺序。该表将拒绝保存为 `rejected`。
   `3882065` 之后更早的 `3909349` 在 `3b6dcf76b` 已完整，
-  `3938166` 当前仍拒绝，首个未覆盖事件为方法 `3951649` 的 PC 3096。
+  `3938166` 当时的首个未覆盖事件为方法 `3951649` 的 PC 3096，现已完整恢复。
   [先后两次定向复现](../../../artifacts/decompile/main-d16-checkout-3909349-current/record/manifest.json) ·
   [结算页拒绝](../../../artifacts/decompile/main-d16-checkout-3938166-current/record/manifest.json)
 
