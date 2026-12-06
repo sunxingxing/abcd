@@ -382,6 +382,11 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     pending_references.push_back(*owner.call);
     return true;
   };
+  const auto named_staged_field = [&](OpId field, OperandRole role) {
+    return role == OperandRole::kStoredValue &&
+        std::holds_alternative<ValueOwnWrite>(graph.ops[field.value].operation) &&
+        IsStagedLiteral(evaluation.literals ? &*evaluation.literals : nullptr, field);
+  };
   // The sole branch consumer owns the selected value regardless of whether
   // the condition is a statement or an enclosing expression's predicate.
   // Regional-prefix and consumer proofs retain the original effect order;
@@ -404,9 +409,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     // Its selection is provisional until the aggregate owns the complete
     // key/value/definition interval and both original incoming edges.
     if (NativeStagedFieldOperand(graph, evaluation, *decider, sole.role)) return true;
-    const bool named_field = sole.role == OperandRole::kStoredValue &&
-        std::holds_alternative<ValueOwnWrite>(consumer.operation) &&
-        IsStagedLiteral(evaluation.literals ? &*evaluation.literals : nullptr, *decider);
+    const bool named_field = named_staged_field(*decider, sole.role);
     // The same operand ownership can end at a predicate or at the value
     // produced by an enclosing arm, or feed a private initializer through
     // an eager expression. The enclosing domain proves the original effects
@@ -438,6 +441,15 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     budget.Step();
     const auto& dominators = NormalSelectionDominators(graph, budget, availability);
     return ValueAvailableAt(graph, dominators, *allocation, at.block, at.order);
+  };
+  const auto native_field_result = [&](ValueId value, OpId branch) {
+    if (!staged_fields) return false;
+    const auto& used = value_uses[value.value];
+    if (!used.use || used.multiple) return false;
+    const auto& occurrence = graph.uses[used.use->value];
+    const auto* field = std::get_if<OpId>(&occurrence.owner);
+    return field && (NativeStagedFieldOperand(graph, evaluation, *field, occurrence.role) ||
+        named_staged_field(*field, occurrence.role)) && expression_owned(value, branch);
   };
   // A retained operand can belong to a later arm result even before fusion.
   // Extend the existing roots only on demand, using the original unique uses.
@@ -855,6 +867,18 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
         const auto* current = &first;
         std::optional<std::size_t> prefixes;
         auto following=node.next;
+        const auto operand_root = [&](ValueId value) -> std::optional<OpId> {
+          const auto& uses = value_uses[value.value];
+          const auto* owner = uses.use && !uses.multiple ? std::get_if<OpId>(&graph.uses[uses.use->value].owner) : nullptr;
+          return owner ? eager_suffix_root(*owner) : std::nullopt;
+        };
+        const auto output_value = [&](OpId root) -> std::optional<ValueId> {
+          const auto& placement = evaluation.operations[root.value];
+          if (placement.kind != EvaluationKind::kPhiInput || !placement.consumer) return {};
+          const auto* value = std::get_if<ValueId>(&graph.uses[placement.consumer->value].owner);
+          if (!value || (enclosing_value && *enclosing_value != *value)) return {};
+          return *value;
+        };
         if(following && control.nodes[following->value].block!=current->join)return {};
         if(following && control.nodes[terminals[following->value].value].arms) following=terminals[following->value];
         // The continuation may evaluate eager operands or a predicate
@@ -873,26 +897,20 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
           bool suffix_checked = false;
           std::optional<OpId> sibling_suffix;
           const auto shared_eager_suffix = [&]() -> std::optional<OpId> {
-            if (!HasArraySelections(evaluation)) return {};
+            if (!HasArraySelections(evaluation) && !staged_fields) return {};
             if (suffix_checked) return sibling_suffix;
             suffix_checked = true;
-            const auto root_of = [&](ValueId value) -> std::optional<OpId> {
-              const auto& uses = value_uses[value.value];
-              const auto* owner = uses.use && !uses.multiple ? std::get_if<OpId>(&graph.uses[uses.use->value].owner) : nullptr;
-              return owner ? eager_suffix_root(*owner) : std::nullopt;
-            };
-            const auto root = root_of(current->merged);
-            if (!root || root != root_of(later.merged)) return {};
-            const auto& placement = evaluation.operations[root->value];
-            if (placement.kind != EvaluationKind::kPhiInput || !placement.consumer) return {};
-            const auto* merged = std::get_if<ValueId>(&graph.uses[placement.consumer->value].owner);
-            if (!merged || (enclosing_value && *enclosing_value != *merged)) return {};
+            const auto root = operand_root(current->merged);
+            if (!root || root != operand_root(later.merged)) return {};
+            const auto merged = output_value(*root);
+            if (!merged) return {};
             const auto& observation = value_uses[merged->value];
             if (!observation.use || observation.multiple) return {};
             // This completion is for a consumer with a pending eager operand
             // obligation. Existing statement-backed values remain available
             // at their verified storage and do not need another projection.
-            if (SelectedArrayInput(evaluation, *observation.use) == *merged) sibling_suffix = root;
+            if (SelectedArrayInput(evaluation, *observation.use) == *merged ||
+                native_field_result(*merged, first.branch)) sibling_suffix = root;
             return sibling_suffix;
           };
           for(std::uint32_t j=0;j<header.op_count;++j) {
@@ -957,6 +975,11 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
         }
         const auto& region=*current;
         if (region.parent || region.prefix_parent) return {};
+        // An operand evaluated before the first child can also belong to
+        // the arm result. Check its exact eager ancestry and defer placement
+        // to the same full-interval proof used for the following siblings.
+        std::optional<OpId> field_root;
+        bool checked_field_root = false;
         for (std::uint32_t i = 0; i < block.op_count; ++i) {
           budget.Step(); const auto id = block.first_op.value + i; const auto& op = graph.ops[id];
           if (op.life != ValueLife::kLive || id == first.branch.value) continue;
@@ -981,8 +1004,15 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
               !use) return {};
           const auto* consumer = std::get_if<OpId>(&use->owner);
           const bool callee = use->role == OperandRole::kCallee && consumer;
-          if (!references.Contains(*use) &&
-              (!callee || MemberProperty(graph, evaluation, *consumer) != OpId{id})) return {};
+          if (!references.Contains(*use) && (!callee || MemberProperty(graph, evaluation, *consumer) != OpId{id})) {
+            if (!checked_field_root && enclosing_value && native_field_result(*enclosing_value, first.branch)) {
+              const auto root = operand_root(first.merged);
+              if (root && output_value(*root) == enclosing_value) field_root = root;
+            }
+            checked_field_root = true;
+            if (!field_root || eager_suffix_root(OpId{id}) != field_root) return {};
+            continue;
+          }
           // The original arm owns a saved eager operand before the child
           // test. A suffix proof cannot place it at that earlier occurrence.
           // Direct invocations have no independently open member Reference
