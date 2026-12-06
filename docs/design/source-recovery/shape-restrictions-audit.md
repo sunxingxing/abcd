@@ -1,5 +1,29 @@
 # 按用户要求进行的恢复条件审计
 
+## 解构目标中的词法绑定检查（2026-12-06）
+
+1. **是否共因。** `6744153` 原 PC 368 和 866，以及 O0/O2 闭包目标
+   的提前调用和发布回调，在进入解构步进前保留具名 Hole 检查。旧目标准备
+   要求寄存器写入，拒绝了有异常效果但无正常写入的词法检查。形参目标
+   的同构读写可沿用原路线。
+   [实样首个失败](../../../artifacts/decompile/main-d16-bundle-provider-pattern-target-trace/record.log) ·
+   [基线变体](../../../artifacts/decompile/main-d16-bundle-provider-target-variants/report.json)
+2. **还会在哪里发生。** 同一绑定检查可在闭包变量、间接调用捕获变量
+   或具名读值准备时出现。异常可能发生在第一次推进之前、第二次推进
+   之前或迭代器已耗尽之后。原来从寄存器提供异常名的动态检查涉及另一个
+   可观察输入，仍需独立的名字证明。
+   [闭包与参数夹具](../../../tests/integration/array_pattern_guarded_targets.mjs)
+3. **什么可以复用。** 具名守卫必须读取当前目标准备所能提供的值，
+   仍走原有处理器与状态证明，不得读取或修改私有的迭代器寄存器。
+   源码校验还需将检查与绑定读取对应。提前读 TDZ、读取或写入属性时
+   抛错、取步时抛错与关闭时抛错均核对原事件和异常身份。
+   [Node 和已有解构回归](../../../artifacts/decompile/main-d16-guarded-array-target-delivery/ctest.log) ·
+   [Ark 回编](../../../artifacts/decompile/main-d16-guarded-array-target-ark/report.json)
+4. **是否统一。** 复用现有目标准备的指令效果、受保护步进和关闭回放。
+   具名 Hole 检查保留为原语义事件，仍由既有绑定和源码流分析核对。
+   不重建控制图、异常处理边或关闭事实。
+   [目标准备](../../../src/source/array_pattern_normalize.cc)
+
 ## 分阶段初始化对象的数字键（2026-12-06）
 
 1. **是否共因。** `6738371` 的入口，以及 SDK O0/O2 中包含条件求值

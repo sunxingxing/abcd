@@ -17,6 +17,26 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · 解构目标中的词法绑定检查（2026-12-06）
+
+- `6743889/JSBundleProvider.mjs` 完整导出 14,806 字节并通过 Node
+  语法检查。方法 `6744153` 的两个元素要先计算属性目标，再推进同一个
+  迭代器。旧目标准备要求每条指令写寄存器，导致第一次 TDZ 检查被拒绝，
+  整段解构落入普通迭代器证明后报重复推进。目标准备现在保留词法检查的
+  原始读值和异常派发，沿用既有解构关闭证明。原 PC 346、364、374、469
+  分别映射到解构表达式、闭包变量和属性读取。
+  [已恢复记录](../../../artifacts/decompile/main-d16-guarded-array-target-delivery/provider/manifest.json) ·
+  [旧版追踪](../../../artifacts/decompile/main-d16-bundle-provider-pattern-target-trace/record.log) ·
+  [通用性审计](shape-restrictions-audit.md#解构目标中的词法绑定检查2026-12-06)
+- SDK O0/O2 通过 2,880 组 Node 行为对照，两个闭包夹具回编后通过
+  2,304 组 Ark 轨迹对照。提前调用闭包时，原 `ReferenceError` 在第一
+  次推进前发生并执行关闭，关闭异常不得替换它。覆盖已耗尽状态、属性
+  getter、键强制转换、setter、推进和关闭的失败顺序。定向 CTest 八项
+  通过，九条已发布记录的 52 份制品按 8 worker 配置逐字节一致。
+  [CTest](../../../artifacts/decompile/main-d16-guarded-array-target-delivery/ctest.log) ·
+  [Ark](../../../artifacts/decompile/main-d16-guarded-array-target-ark/report.json) ·
+  [制品对照和位置](../../../artifacts/decompile/main-d16-guarded-array-target-delivery/report.json)
+
 ## 仓内动态 ABC `d16ea822` · 分阶段初始化对象的数字键（2026-12-06）
 
 - `6738371/media.mjs` 完整导出 6,394 字节，Node 语法检查通过。

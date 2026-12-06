@@ -1,0 +1,123 @@
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+
+const [engine, compiler] = process.argv.slice(2);
+const bodies = {
+  captured: `const set = () => { [target.values[index - offset], target.values[index]] = xs; };
+    if (early) return set();
+    let target = box;
+    return set();`,
+  escaped: `const set = () => { [target.values[index - offset], target.values[index]] = xs; };
+    publish(set);
+    let target = box;
+    return set();`,
+  plain: '[box.values[index - offset], box.values[index]] = xs;',
+};
+const load = async text => (await import('data:text/javascript,' + encodeURIComponent(text))).run;
+
+function observe(run, count, failure, close, early) {
+  const events = [];
+  const thrown = {};
+  const closeFault = {};
+  const hit = (site, value) => {
+    events.push(site);
+    if (site === failure) throw thrown;
+    return value;
+  };
+  const values = {};
+  const target = {};
+  let accesses = 0;
+  for (const key of ['3', '5'])
+    Object.defineProperty(target, key, {set(value) {
+      assert.equal(this, target);
+      hit('set ' + key);
+      values[key] = value;
+    }});
+  const box = {get values() { return hit('base ' + accesses++, target); }};
+  const offset = {[Symbol.toPrimitive]() { return hit('key', 2); }};
+  const xs = {[Symbol.iterator]() {
+    hit('acquire');
+    let index = 0;
+    const iterator = {
+      get next() {
+        hit('get next');
+        return function() {
+          assert.equal(this, iterator);
+          const at = index++;
+          hit('next ' + at);
+          return {
+            get done() { return hit('done ' + at, at >= count); },
+            get value() { return hit('value ' + at, 11 + at); },
+          };
+        };
+      },
+      get return() {
+        hit('get return');
+        if (close === 'absent') return undefined;
+        if (close === 'lookup error') throw closeFault;
+        if (close === 'not callable') return 1;
+        return function() {
+          assert.equal(this, iterator);
+          hit('return');
+          if (close === 'call error') throw closeFault;
+          return close === 'primitive' ? 0 : {};
+        };
+      },
+    };
+    return iterator;
+  }};
+  let completion;
+  try {
+    completion = run(xs, box, 5, offset, early, callback => { if (early) callback(); });
+  } catch (error) {
+    completion = error === thrown ? 'input error' : error === closeFault ? 'close error' : error.name;
+  }
+  return {events, values, completion};
+}
+
+const directory = mkdtempSync(join(tmpdir(), 'abcd-array-pattern-guarded-targets-'));
+let comparisons = 0;
+try {
+  for (const [name, body] of Object.entries(bodies)) {
+    const text = `export function run(xs, box, index, offset, early, publish) { ${body} }`;
+    const original = await load(text);
+    if (name !== 'plain') {
+      const early = observe(original, 3, undefined, 'object', true);
+      assert.deepEqual(early, {
+        events: ['acquire', 'get next', 'get return', 'return'], values: {}, completion: 'ReferenceError',
+      });
+    }
+    const input = join(directory, name + '.js');
+    writeFileSync(input, text);
+    for (const level of [0, 2]) {
+      const output = join(directory, `${name}-O${level}`);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json')));
+      const record = records.find(item => item.source_status !== 2);
+      assert.ok(record?.source_complete, `${name}/O${level}: ${JSON.stringify(record?.source_failure)}`);
+      const recovered = await load(readFileSync(join(output, record.source), 'utf8'));
+      for (const count of [0, 1, 3]) {
+        for (const failure of [undefined, 'acquire', 'get next', 'base 0', 'base 1', 'key', 'set 3', 'set 5',
+          'next 0', 'next 1', 'done 0', 'done 1', 'value 0', 'value 1', 'get return', 'return']) {
+          for (const close of ['object', 'absent', 'not callable', 'primitive', 'lookup error', 'call error']) {
+            for (const early of name === 'plain' ? [false] : [false, true]) {
+              assert.deepEqual(observe(recovered, count, failure, close, early),
+                observe(original, count, failure, close, early),
+                `${name}/O${level}, count ${count}, ${failure}, ${close}, early ${early}`);
+              ++comparisons;
+            }
+          }
+        }
+      }
+    }
+  }
+} finally {
+  rmSync(directory, {recursive: true, force: true});
+}
+console.log(`${comparisons} array target and guarded close behavior comparisons`);

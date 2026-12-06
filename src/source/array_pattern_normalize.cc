@@ -707,7 +707,13 @@ class PatternParser {
         ++next_;
         continue;
       }
-      if (!registers.write || registers.range || effects.exceptional == analysis::ExceptionalCompletion::kAlwaysThrow)
+      const auto* guard = std::get_if<analysis::HoleGuard>(&instruction->operation);
+      const bool named_guard = guard && std::holds_alternative<analysis::HoleNameSlot>(guard->name);
+      // A source binding check can contribute an abrupt completion without
+      // defining a register. Retain the check and its actual handler. The
+      // later binding/evaluation proof still has to pair it with its read.
+      if ((!registers.write && !named_guard) || registers.range ||
+          effects.exceptional == analysis::ExceptionalCompletion::kAlwaysThrow)
         return {};
       for (const auto& input : std::span(registers.reads).first(registers.read_count)) {
         if (const auto* reg = std::get_if<abc::RegisterId>(&input)) {
@@ -726,7 +732,7 @@ class PatternParser {
         // the flag set at each throwing operation.
         if (throwing_done) throwing_done->erase(*dest);
         retained_writes_.insert(*dest);
-      } else has_accumulator = true;
+      } else if (registers.write) has_accumulator = true;
       Keep(match, next_++);
     }
     return {};
