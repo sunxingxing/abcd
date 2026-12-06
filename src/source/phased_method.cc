@@ -231,12 +231,14 @@ bool RefineNamedTdz(analysis::ExceptionFlow& flow, const analysis::ExceptionSsa&
     instruction.effects.normal_registers = {};
     instruction.effects.normal = LanguageEffect::kNone;
     instruction.effects.exceptional = before.exception->completion = ExceptionalCompletion::kAlwaysThrow;
+    instruction.effects.exception_refinement = ExceptionRefinement::kNamedTdz;
     // Preserve the original handler and pending exception; remove only the
     // proven impossible success edge. The caller rebuilds SSA before reuse.
     --before.successor_count;
     if (before.successor_count) before.successors[0] = before.successors[1];
     changed = true;
   }
+  if (changed) flow.has_exception_refinements = true;
   if (!changed && has_numeric_handlers) {
     quota.Admit(facts.AllocatedBytes());
     retained.emplace(std::move(facts));
@@ -308,12 +310,14 @@ std::vector<NumericExceptionPort> RefineNumericExceptions(analysis::ExceptionFlo
     node.exception.reset();
     instruction.effects.normal = instruction.effects.before_throw = LanguageEffect::kNone;
     instruction.effects.exceptional = ExceptionalCompletion::kImpossible;
+    instruction.effects.exception_refinement = ExceptionRefinement::kInertNumeric;
     std::get<ScalarAssignment>(instruction.operation).completion = CompletionEffect::kNormal;
   }
   if (inactive.empty()) {
     quota.Release(inactive.capacity() * sizeof(NumericExceptionPort));
     return {};
   }
+  flow.has_exception_refinements = true;
   return inactive;
 }
 
@@ -335,7 +339,8 @@ void VerifyNumericExceptions(const analysis::ExceptionFlow& flow, const analysis
         port.original.completion != ExceptionalCompletion::kMayThrow) throw Error::kInput;
     const auto& commit = flow.nodes[before.successors[0].target.value];
     if (commit.phase != ExceptionPhase::kCommit || commit.instruction != before.instruction ||
-        instruction.effects.exceptional != ExceptionalCompletion::kImpossible) throw Error::kInput;
+        instruction.effects.exceptional != ExceptionalCompletion::kImpossible ||
+        instruction.effects.exception_refinement != ExceptionRefinement::kInertNumeric) throw Error::kInput;
     if (!environments.Reachable(port.before.value)) continue;
     const auto reads = ssa.Reads(port.before);
     if (reads.size() != 1 || reads.front().ordinal ||

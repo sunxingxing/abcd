@@ -26,12 +26,7 @@ CloseBoundaryGraph::CloseBoundaryGraph(const abc::MethodBody& body, abc::Profile
           {}, {}, {}, {}, {}, {}, gap};
   };
   Require(body.instructions.size() == flow.instructions.size());
-  auto dispatch=raw_.Select(profile);raw_.Allocate();
-  const bool all=replay==CompletionReplay::kAllProtocols;
-  analysis::detail::NormalizedRawSemantics semantics(profile,frame,flow.awaits,flow.frame?&*flow.frame:nullptr,
-      all?std::span<const YieldSite>{flow.yields}:std::span<const YieldSite>{},
-      all?std::span<const PatternSite>{flow.patterns}:std::span<const PatternSite>{});
-  raw_.Connect(dispatch,profile,frame,nullptr,(!all && flow.awaits.empty())?nullptr:&semantics);
+  analysis::detail::BuildCorrespondingRawEvents(raw_, profile, frame, flow, replay);
   flow_raw_.resize(flow.nodes.size());
   reachable_.resize(raw_.Nodes().size());raw_flow_.resize(raw_.Nodes().size());
   for(std::uint32_t n=0;n<flow.nodes.size();++n) {

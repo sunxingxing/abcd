@@ -17,6 +17,30 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · 迭代器关闭重放消费已证明的异常事实（2026-12-07）
+
+- `8897683/JDMpdManager.mjs` 从拒绝转为部分恢复，发布 2,813 字节并通过 Node
+  语法检查。方法 `8897896` 的首个拒绝原在关闭关系重放。记录诊断指向 PC 864
+  的保护区，实际首个对应冲突在 PC 1862。PC 1862、1874、2236、2248 四处
+  数值操作的异常边已由上游 Number 证明排除，旧重放仍要求这些边。
+  [首个冲突](../../../artifacts/decompile/main-d16-mpd-close-trace/trace.log) ·
+  [产物和诊断](../../../artifacts/decompile/main-d16-mpd-refined-completion/report.json)
+- 完成关系和关闭边界共用原始事件重放入口，读取同一个工作相位图上已证明的
+  完成类型。重放仍从原始指令计算控制目标和处理器，完整核对仍可执行的边。
+  命名 TDZ 守卫的已证明必抛也使用同一入口。没有新增图、路径表或求解入口。
+  [通用性审计](shape-restrictions-audit.md#关闭重放消费同一份异常完成事实2026-12-07)
+- 15 项定向测试中 14 项通过。`lexical_close_reentry_test` 的
+  `sync-API12-O0` 在精确基线和候选上均报告部分输出，原断言要求拒绝。
+  12 条旧完整实样以及复用 Number 证明的 `592014/SearchPolymerFileUtil.ets`
+  共 65 份制品逐字节一致。剩余缺口是 `8897896` 原 PC 8080 的多来边
+  词法帧选择，记录仍省略该方法。相位图在此仍有 85 条来边、四个物理
+  帧选择。现有的五条关闭来边及加上其他处理器的一条来边都无法通过
+  代表帧验证。PC 862 的分配失败与 PC 8064 的弹帧后重抛仍有各自的来边。
+  [定向测试](../../../artifacts/decompile/main-d16-mpd-refined-completion/ctest.log) ·
+  [for-of 探针补建后复跑](../../../artifacts/decompile/main-d16-mpd-refined-completion/for-of-source-rerun.log) ·
+  [词法回归基线](../../../artifacts/decompile/main-d16-mpd-refined-completion/lexical-close-baseline.log) ·
+  [剩余帧选择跟踪](../../../artifacts/decompile/main-d16-mpd-frame-join-trace/trace.log)
+
 ## 仓内动态 ABC `d16ea822` · 可选实参使用不同异常区间的既有值（2026-12-07）
 
 - `8670679/RecommendGoodProductPage.mjs` 普通导出从拒绝转为完整，发布

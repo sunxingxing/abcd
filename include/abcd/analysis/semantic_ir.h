@@ -94,12 +94,16 @@ enum class ExceptionalCompletion : std::uint8_t {
 // throws. Unclassified includes language exceptions and must never be treated
 // as resource-only merely because the operation also allocates.
 enum class ExceptionCause : std::uint8_t { kUnclassified, kResourceExhaustion };
+// Exceptional completion may be narrowed by the owner of the phase graph.
+// The raw replay still uses the original instruction identity and dispatch.
+enum class ExceptionRefinement : std::uint8_t { kNone, kInertNumeric, kNamedTdz };
 struct SemanticEffects {
   RegisterEffect normal_registers;
   LanguageEffect normal = LanguageEffect::kNone;
   LanguageEffect before_throw = LanguageEffect::kNone;
   ExceptionalCompletion exceptional = ExceptionalCompletion::kImpossible;
   ExceptionCause exception_cause = ExceptionCause::kUnclassified;
+  ExceptionRefinement exception_refinement = ExceptionRefinement::kNone;
 };
 struct BranchOperation {
   UnaryExpression predicate;
