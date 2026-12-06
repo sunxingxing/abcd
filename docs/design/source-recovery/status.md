@@ -17,6 +17,33 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · 保留数组写入后的原生字段恢复（2026-12-06）
+
+- 方法 `4719855` 已通过 PC 1243 样式对象的求值和树验证。原生字段试探
+  已证明两个字段可以复用 PC 1269 的立即数，但同批 PC 931 的数组仍有
+  独立的第二元素求值，无法通过连续字段区间。已有保留写入证明把该数组
+  安排在最后一次私有索引提交。常规、统一 catch 和保留早期索引选择均未
+  完成时，利用已经验证的数组归属再试一次原生字段。发布其他对象时携带
+  数组的原有完成点和求值放置。
+  [原批次跟踪](../../../artifacts/decompile/main-hoursearch-repeat-group/trace.log) ·
+  [通用性审计](shape-restrictions-audit.md#保留数组写入后的原生字段恢复2026-12-06)
+- API 12/18 下共 10 个 O2 编译变体从拒绝转为完整。7 项定向 CTest 通过，
+  新增 1,888 组行为对照覆盖相邻、分支、嵌套、闭包和挂起，包含 getter、
+  继承的索引 setter、对象身份和异常。18 个编译对照及两条已完整记录的
+  210 份制品逐字节一致。提前重试曾改变 `4548355` 已发布源码，最终版本
+  保留旧证据的优先顺序并恢复了字节一致。
+  [定向测试](../../../artifacts/decompile/main-hoursearch-retained-native-release/ctest.log) ·
+  [制品对照](../../../artifacts/decompile/main-hoursearch-retained-native-release/parity.json)
+- 单条定向诊断中，方法求值 CPU 约 2.4 → 5.0 毫秒，效果序构建 9 → 26，
+  包含有界重试及新达到的独立验证。复用原始 ValueProgram 和方法级可用性，
+  没有新增图表示。该记录已进入最终源码打印，仍在方法 `4723045` 的 PC 932
+  处拒绝。该调用的结果还会经过第二组空值守卫并读取属性，打印规划未认领
+  保护接收者的调用节点。
+  [阶段计数](../../../artifacts/decompile/main-hoursearch-retained-native-release/profile.json) ·
+  [输出清单](../../../artifacts/decompile/main-hoursearch-retained-native-release/after/manifest.json) ·
+  [打印跟踪](../../../artifacts/decompile/main-hoursearch-guarded-call-print/trace.log) ·
+  [调用指令](../../../artifacts/decompile/main-hoursearch-guarded-call-input/window.log)
+
 ## 仓内动态 ABC `d16ea822` · 对象解构默认值写入捕获单元（2026-12-06）
 
 - 方法 `4724437` 在 PC 137 的对象剩余属性解构已通过。PC 71 在读取
