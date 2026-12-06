@@ -17,6 +17,29 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · 分类页对象剩余解构（2026-12-06）
+
+- `3882065` 的异步方法 `3892247` 已越过对象剩余解构。原 PC 124
+  的剩余属性复制前有五次字段读取。最后一个字段在严格等于 undefined 时
+  才求值默认表达式，故复制前的效果前驱是汇合点。形态阶段沿用已有条件
+  表达式和双臂分支的语义校验，复核源对象、排除键和原始 Get 的身份。
+  输出原生字段默认值，并保留默认值之前的字段读取、实际异常和剩余复制顺序。
+  [原拒绝](../../../artifacts/decompile/main-d16-cate-3892247-rest-order/trace.log) ·
+  [五次字段的定向证明](../../../artifacts/decompile/main-d16-object-rest-surface-trace/record.log)
+- O0/O2 的 1,120 组行为对照覆盖首项、尾项、两个默认值、异步和普通解构，
+  验证默认值修改剩余属性、包括显式 undefined 和异常时的执行顺序。
+  五项定向 CTest 与五项既有对象剩余解构 ISA 测试通过。五条近邻已
+  发布的 24 份制品逐字节一致。
+  [ISA 检查](../../../artifacts/decompile/main-object-rest-isa-debug/isa.log) ·
+  [行为夹具](../../../tests/integration/object_rest_defaults.mjs) ·
+  [CTest](../../../artifacts/decompile/main-object-rest-isa-verified/ctest.log) ·
+  [定向制品对照](../../../artifacts/decompile/main-d16-object-rest-default-final/verification.json) ·
+  [通用性审计](shape-restrictions-audit.md#对象剩余解构中的条件默认值2026-12-06)
+- 分类页仍未完整，当前首个拒绝是方法 `3887389` 的 PC 270。
+  空对象及 PC 275 的属性复制仍未取得所需的原生暂存字面量归属。
+  [指令](../../../artifacts/decompile/main-d16-cate-3887389-input/instructions.jsonl) ·
+  [拒绝清单](../../../artifacts/decompile/main-d16-object-rest-default-final/record/manifest.json)
+
 ## 仓内动态 ABC `d16ea822` · 分类页数组解构默认值（2026-12-06）
 
 - `3882065/index_taro_comp.mjs` 的方法 `3883000` 内有两处固定长度数组
@@ -29,7 +52,7 @@
 - SDK O0/O2 的 770 组行为对照覆盖字符串、整数、Boolean、普通固定解构和
   带 rest 的默认值，包含空迭代器、显式 undefined、null、false 和异常。
   可执行默认值调用保留原拒绝。五条已验证近邻的 24 份制品逐字节一致，
-  包括购物车记录。分类页仍未完整，当前首个拒绝来自异步方法 `3892247`
+  包括购物车记录。分类页仍未完整，当时的下一个拒绝来自异步方法 `3892247`
   的 `EvaluationError::kOwnership > EvaluationObligation::kPlan`。四项
   定向 CTest 通过，原有 rest 测试覆盖新增的常量替换和索引 setter。
   [四项测试](../../../artifacts/decompile/main-d16-array-default-final/ctest.log) ·

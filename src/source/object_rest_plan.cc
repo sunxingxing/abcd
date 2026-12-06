@@ -170,6 +170,21 @@ void PinObjectRests(const analysis::ValueProgram& g,const EvaluationPlan& p,std:
 }
   for(std::uint32_t i=0;i<g.ops.size();++i){b.Step();const auto& op=g.ops[i];if(op.life!=ValueLife::kLive||(!std::holds_alternative<ValueNamedRead>(op.operation)&&!std::holds_alternative<ValuePropertyRead>(op.operation)))continue;auto source=Input(g,p,{i},0);if(const auto* v=std::get_if<ValueId>(&source);v&&bases[v->value])pinned[i]=1;}
 }
+bool MatchesObjectRestRead(const ValueProgram& graph, const EvaluationPlan& plan,
+    OpId operation, ValueOperand source, ValueOperand key) {
+  const auto& read = graph.ops[operation.value];
+  if (!read.result || read.life != ValueLife::kLive) return false;
+  if (const auto* named = std::get_if<ValueNamedRead>(&read.operation))
+    return named->lookup == PropertyLookup::kObject && Same(Input(graph, plan, operation, 0), source) &&
+        String(graph, key) == named->name;
+  if (const auto* computed = std::get_if<ValuePropertyRead>(&read.operation)) {
+    const auto* value = std::get_if<ValueId>(&key);
+    return computed->lookup == PropertyLookup::kObject && Same(Input(graph, plan, operation, 0), source) &&
+        SameKey(graph, Input(graph, plan, operation, 1), key) &&
+        value && graph.values[value->value].domain.IsString();
+  }
+  return false;
+}
 ObjectRestPlan BuildObjectRests(const ValueProgram& g,const EvaluationPlan& p,TreeCheckBudget& b){
   ObjectRestPlan result;std::size_t count=0;for(const auto& op:g.ops){b.Step();count+=op.life==ValueLife::kLive&&std::holds_alternative<ValueObjectRest>(op.operation);}if(!count)return result;
   b.Array(result.entries, count);
@@ -193,6 +208,7 @@ ObjectRestPlan BuildObjectRests(const ValueProgram& g,const EvaluationPlan& p,Tr
   std::vector<std::uint8_t> exits;b.Array(exits,g.ops.size());
   for(const auto& exit:g.exceptional_exits){b.Step();RequireTree(exit.op.value<exits.size()&&!exits[exit.op.value]++,kProof);handlers[exit.op.value]=exit.handler;}
 
+  bool deferred = false;
   for(std::uint32_t i=0;i<g.ops.size();++i){b.Step();const auto& op=g.ops[i];const auto* rest=std::get_if<ValueObjectRest>(&op.operation);if(!rest||op.life!=ValueLife::kLive)continue;RequireTree(nonnull[i]==3&&exits[i],kProof);auto source=Input(g,p,{i},0);const auto* id=std::get_if<ValueId>(&source);RequireTree(id,kProof);auto& entry=result.entries[next++];entry.copy={i};entry.source=*id;
     const bool empty=rest->keys&&Special(g,p,Input(g,p,{i},1))==SpecialValue::kUndefined;b.Array(entry.fields,empty?0:rest->keys);OpId cursor{i};
     bool contiguous = true;
@@ -206,11 +222,25 @@ ObjectRestPlan BuildObjectRests(const ValueProgram& g,const EvaluationPlan& p,Tr
         previous = std::get_if<OpId>(&order->before[cursor.value]);
       }
       b.Step();
-      RequireTree(previous&&!owned[previous->value],kProof);
+      if (!previous && std::holds_alternative<EffectJoin>(order->before[cursor.value])) {
+        // Let the independently verified selection show where the Gets occur.
+        // Discard the tentative backwards walk. All fields must be proved
+        // together by the same checked source sequence before printing.
+        RequireTree(!entry.at_first_read, kProof);
+        for (std::uint32_t field = 0; field < entry.fields.size(); ++field) {
+          b.Step();
+          if (const auto read = entry.fields[field].read) owned[read->value] = 0;
+          entry.fields[field] = {std::nullopt, Input(g, p, entry.copy, field + 1)};
+        }
+        deferred = true;
+        break;
+      }
+      RequireTree(previous && !owned[previous->value], kProof);
       contiguous &= order->after[previous->value] == cursor;
-      cursor=*previous;const auto& read=g.ops[cursor.value];RequireTree(read.result&&nonnull[cursor.value]==3&&Same(Input(g,p,cursor,0),source),kProof);auto key=Input(g,p,{i},static_cast<std::uint32_t>(k));
-      if(const auto* named=std::get_if<ValueNamedRead>(&read.operation)){RequireTree(named->lookup==PropertyLookup::kObject,kProof);const auto* key_id=std::get_if<ValueId>(&key);RequireTree(key_id,kProof);const auto* def=std::get_if<OpResult>(&g.values[key_id->value].origin);RequireTree(def,kProof);const auto* string=std::get_if<ValueString>(&g.ops[def->op.value].operation);RequireTree(string&&string->kind==PoolTextKind::kString&&string->string.value==named->name.value,kProof);}
-      else {const auto* computed=std::get_if<ValuePropertyRead>(&read.operation);RequireTree(computed&&computed->lookup==PropertyLookup::kObject&&SameKey(g,Input(g,p,cursor,1),key),kProof);const auto* key_id=std::get_if<ValueId>(&key);RequireTree(key_id&&g.values[key_id->value].domain.IsString(),kProof);}
+      cursor = *previous;
+      const auto& read = g.ops[cursor.value];
+      const auto key = Input(g, p, entry.copy, static_cast<std::uint32_t>(k));
+      RequireTree(nonnull[cursor.value] == 3 && MatchesObjectRestRead(g, p, cursor, source, key), kProof);
       RequireTree(order->after[cursor.value].has_value()&&exits[cursor.value]&&handlers[cursor.value]==handlers[i],kProof);
       for (auto use = heads[std::get<ValueId>(Canonical(p, *read.result)).value]; use; use = links[use->value]) {
         b.Step();
@@ -226,11 +256,11 @@ ObjectRestPlan BuildObjectRests(const ValueProgram& g,const EvaluationPlan& p,Tr
       // when every normal route reaches the same next operation and no
       // handler can observe an earlier throw. Computed keys must already exist.
       RequireTree(!handlers[i] && contiguous, kProof);
-      const auto& anchor = g.ops[entry.fields.front().read.value];
+      const auto& anchor = g.ops[entry.fields.front().read->value];
       for (std::size_t k = 0; k < entry.fields.size(); ++k) {
         b.Step();
         const auto& field = entry.fields[k];
-        if (std::holds_alternative<ValuePropertyRead>(g.ops[field.read.value].operation)) {
+        if (std::holds_alternative<ValuePropertyRead>(g.ops[field.read->value].operation)) {
           const auto* key = std::get_if<ValueId>(&field.key);
           RequireTree(key && ValueAvailableAt(g, order->Dominators(), *key, anchor.block, anchor.order), kProof);
         }
@@ -238,8 +268,9 @@ ObjectRestPlan BuildObjectRests(const ValueProgram& g,const EvaluationPlan& p,Tr
     }
   }
   result.targets = std::move(owned);
-  result.allocated_bytes =
-      result.targets.capacity() + result.entries.capacity() * sizeof(ObjectRestEntry);
+  if (deferred) result.nonnull = std::move(nonnull);
+  result.allocated_bytes = result.targets.capacity() + result.nonnull.capacity() +
+      result.entries.capacity() * sizeof(ObjectRestEntry);
   for (const auto& entry : result.entries) {
     b.Step();
     result.targets[entry.copy.value] = 1;
@@ -250,9 +281,9 @@ ObjectRestPlan BuildObjectRests(const ValueProgram& g,const EvaluationPlan& p,Tr
 bool VerifyObjectRests(const ValueProgram& graph, const EvaluationPlan& evaluation,
                        const ObjectRestPlan& proposed, TreeCheckBudget& budget) {
   const auto actual = BuildObjectRests(graph, evaluation, budget);
-  budget.Step(actual.targets.size());
+  budget.Step(actual.targets.size() + actual.nonnull.size());
   if (actual.entries.size() != proposed.entries.size() ||
-      actual.targets != proposed.targets)
+      actual.targets != proposed.targets || actual.nonnull != proposed.nonnull)
     return false;
   for (std::size_t i = 0; i < actual.entries.size(); ++i) {
     budget.Step();

@@ -149,6 +149,7 @@ export function run(o) {
 ''')
    for api in [12, 18]:
     for level in [0, 2]:
+     published = {}
      for input_path in [source, effectful, handler]:
       with self.subTest(api=api, level=level, source=input_path.name):
        out = root / f'{input_path.stem}-{api}-O{level}'
@@ -156,12 +157,14 @@ export function run(o) {
        subprocess.run([COMPILER, '--module', '--merge-abc', '--extension=js',
            f'--target-api-version={api}', f'--opt-level={level}', f'--output={abc}', input_path], check=True)
        record = export_fixture(abc, out)
-       if input_path != source:
+       if input_path == handler:
         self.assertNotEqual(record['source_status'], 0, record)
        else:
         self.assertEqual(record['source_status'], 0, record)
-        subprocess.run(['node', ROOT/'tests/integration/isa_object_rest.mjs', source,
-            out/record['source'], effectful, handler], check=True)
+        published[input_path] = out/record['source']
+     if source in published and effectful in published:
+      subprocess.run(['node', ROOT/'tests/integration/isa_object_rest.mjs', source,
+          published[source], effectful, handler, published[effectful]], check=True)
  def test_refusals(self):
   with tempfile.TemporaryDirectory() as d:
    root=Path(d)

@@ -103,7 +103,7 @@ if (process.argv[2] === '--private-cell') {
  await checkPrivateRestStores(...process.argv.slice(3));
  process.exit(0);
 }
-const [old, now, effectful, handler] = await Promise.all(process.argv.slice(2).map(load));
+const [old, now, effectful, handler, recoveredEffectful] = await Promise.all(process.argv.slice(2).map(load));
 if ('twoDefaults' in old) {
  const marker = {};
  const key = Symbol('rest');
@@ -118,7 +118,13 @@ if ('twoDefaults' in old) {
     return value;
    }});
   }
-  try { return {trace, output: run(source, () => { trace.push('default'); return effect; })}; }
+  try {
+   return {trace, output: run(source, () => {
+    trace.push('default');
+    if (fault === 'default') throw marker;
+    return effect;
+   })};
+  }
   catch (error) { assert.equal(error, marker); return {trace, threw: true}; }
  }
  let cases = 0;
@@ -144,6 +150,13 @@ if ('twoDefaults' in old) {
    ['first', 'default', 'second', 'tail']);
  assert.notDeepEqual(observe(moved, undefined, 1, 'tail', 3),
    observe(effectful.defaults, undefined, 1, 'tail', 3));
+ for (const first of [undefined, null, false, 0, 'present']) {
+  for (const fault of [null, 'first', 'default', 'tail', key]) {
+   assert.deepEqual(observe(recoveredEffectful.defaults, first, 1, fault, 3),
+    observe(effectful.defaults, first, 1, fault, 3));
+   ++cases;
+  }
+ }
  assert.equal(handler.run({get tail() { throw marker; }}), 7);
  assert.equal(handler.run({first: 2, get tail() { throw marker; }}), 1);
  console.log(JSON.stringify({cases}));

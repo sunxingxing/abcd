@@ -3,10 +3,17 @@
 #include "tree_checks.h"
 namespace abcd::source {
 struct ObjectRestPlan;
+struct EvaluationPlan;
 struct OriginalFlow;
+struct ObjectRestDefaultSurface {
+  StmtId statement;
+  ExprId raw_assignment, fallback;
+  bool operator==(const ObjectRestDefaultSurface&) const = default;
+};
 struct ObjectRestSurfaceField {
   StmtId statement; ExprId expression; SymbolId target;
   ExprId base; MemberKey key;
+  std::optional<ObjectRestDefaultSurface> fallback = {};
   bool operator==(const ObjectRestSurfaceField&)const=default;
 };
 struct ObjectRestSurface {
@@ -16,7 +23,8 @@ struct ObjectRestSurface {
   bool at_first_read = false;
   [[nodiscard]] StmtId Anchor() const { return at_first_read ? fields.front().statement : statement; }
 };
-void RetainObjectRests(const ObjectRestPlan&,const FunctionTree&,OriginalFlow&,TreeCheckBudget&);
+void RetainObjectRests(const analysis::ValueProgram&, const EvaluationPlan&,
+    const FunctionTree&, OriginalFlow&, TreeCheckBudget&);
 // Recheck actual syntax against retained original result/operand commits. Every
 // recovery projection must preserve these occurrences until a pattern-aware
 // recovery owner replaces them; no arbitrary copy carrier is printable.

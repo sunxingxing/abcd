@@ -39,6 +39,21 @@ solver. The printer independently checks the retained surface; both sinks use
 it. Get origins move to their pattern properties, with textless source anchors
 retaining boundary spans.
 
+A property default can place an effect join between its Get and the rest
+copy. If the single-predecessor proof reaches this join, it retains the
+coercibility and exclusion operands for the independently checked source
+tree. The source projection must own the entire extraction sequence. Each
+default selects the original field unless the field is strictly undefined.
+The alternate expression retains its existing effect and exception proof.
+A conditional expression or a two-arm assignment to one private destination
+can provide the selection. The raw field snapshot must have no independent
+reader and the ordered Get operations must still match the original source
+and keys. The only statements left between the extracted operations are
+pure literal assignments to private exclusion-key temporaries. Publication
+uses the existing native object pattern and prints the original default
+expression at its field. The late checks reuse the initial coercibility
+facts and the checked tree, with no new flow graph.
+
 The pinned frontend has an additional, **unapproved** discrepancy:
 `ets_frontend/es2panda/compiler/base/destructuring.cpp:192-211` loads an identifier
 key's *spelling* for the exclusion list, even for `[k]`, then evaluates `k` for the

@@ -3090,7 +3090,21 @@ class TreePrinter {
   void Run(ObjectRestCursor at) {
     if(at.index==at.pattern->fields.size()) { Append("...");Name(at.pattern->target);return; }
     const auto& field=at.pattern->fields[at.index];const auto& member=std::get<MemberExpr>(Tree().expressions[field.expression.value].expression);
-    Push(ObjectRestCursor{at.pattern,at.index+1});Push(std::string_view(", "));BeginExpression(field.expression);Push(SymbolName{field.target});Push(std::string_view(": "));
+    Push(ObjectRestCursor{at.pattern, at.index + 1});
+    Push(std::string_view(", "));
+    BeginExpression(field.expression);
+    if (const auto& fallback = field.fallback) {
+      const auto& value = Tree().expressions[fallback->fallback.value].expression;
+      // An original conditional arm does not name an anonymous function.
+      // The comma expression retains that behavior at a naming initializer.
+      const bool anonymous = std::holds_alternative<FunctionExpr>(value) ||
+          std::holds_alternative<ClassExpr>(value);
+      if (anonymous) Push(std::string_view(")"));
+      Push(ExpressionOperand{fallback->fallback, {ExpressionGrammar::kAssignmentValue}});
+      Push(std::string_view(anonymous ? " = (0, " : " = "));
+    }
+    Push(SymbolName{field.target});
+    Push(std::string_view(": "));
     if(const auto* key=std::get_if<NameId>(&member.key))Key(Tree().names[key->value]);
     else {const auto& rest=std::get<ObjectRestExpr>(Tree().expressions[at.pattern->expression.value].expression);const auto excluded_key=Tree().arguments[rest.keys.first+at.index];
       // The pinned frontend otherwise excludes an identifier's spelling. A
