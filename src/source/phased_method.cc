@@ -60,6 +60,12 @@ bool IsOmittablePhasedControl(const PhasedControlFailure& failure) {
       region->kind != ExceptionControlError::kMultipleExits || !region->exception_region) return false;
   if (failure.input_gap && InternalInputGap(*failure.input_gap)) return true;
   if (!failure.completion_ports_failure || !failure.allocated_bytes || !failure.work) return false;
+  if (failure.rest_store_gap) {
+    const auto& gap = *failure.rest_store_gap;
+    return gap.begin < gap.store && gap.store < gap.end && failure.pc == gap.store && failure.working_pc &&
+        region->exception_region->body_pc && *region->exception_region->body_pc >= gap.begin &&
+        *region->exception_region->body_pc < gap.end;
+  }
   const auto& completion = *failure.completion_ports_failure;
   const auto* advance = UnstableAdvance(completion);
   return advance && completion.location && completion.location->method == failure.method &&

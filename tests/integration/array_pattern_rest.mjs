@@ -4,7 +4,7 @@ import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 
-const [engine, compiler, disassembler] = process.argv.slice(2);
+const [engine, compiler, disassembler, replayProbe] = process.argv.slice(2);
 const fixtures = {
   only: ['const [...rest] = values; return rest;', 0, []],
   one: ['const [first, ...rest] = values; return [first, rest];', 1, [0]],
@@ -197,6 +197,8 @@ try {
       }
       assert.equal(record.source_complete, true, `${label}: ${JSON.stringify(record.source_failure ?? record.print_failure)}`);
       if (name === 'only' && api === 18 && opt === 2) checkWrongIndex(out);
+      if (name === 'one' && api === 24 && opt === 2 && replayProbe)
+        execFileSync(replayProbe, ['--protected-rest', `${out}.abc`]);
       const recovered = await import(pathToFileURL(join(out, record.source)).href);
       const [, prefix, selected] = fixtures[name];
       if (name === 'fixedDefault') {

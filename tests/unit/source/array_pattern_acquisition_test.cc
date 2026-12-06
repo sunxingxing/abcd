@@ -763,7 +763,81 @@ void WriteFailureIterator(const char* path) {
   }
 }
 
+void RestStoreInStep(const char* path) {
+  auto file = std::get<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(path));
+  const auto hash = std::get<corpus::FileFingerprint>(file->Fingerprint());
+  const auto header = std::get<abc::Header>(abc::ParseHeader(std::span(hash.prefix).first(hash.prefix_size), hash.size));
+  const auto index = std::get<abc::MetadataIndex>(abc::BuildMetadataIndex(*file, header));
+  const auto method = std::ranges::find_if(index.methods, [](const auto& candidate) { return candidate.name.ends_with("run"); });
+  Check(method != index.methods.end() && method->code);
+  const auto call = std::get<abc::CallType>(abc::ReadCallType(*file, header, index, method->annotations));
+  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(method->code->registers,
+      method->code->arguments, abc::DecodeCallFlags(call.value)));
+  auto body = std::get<abc::MethodBody>(abc::DecodeMethodBody(*file, header.profile, *method->code));
+  const source::GeneratorNames names{*file, header, index, method->offset};
+  std::optional<source::ArrayRestStoreGap> gap;
+  const auto fold = [&] { return source::NormalizeArrayPatterns(body, {}, frame, names, analysis::SemanticBudget{}.bytes, &gap); };
+  Check(std::holds_alternative<source::ArrayPatternBody>(fold()) && !gap);
+
+  // Move the existing Set and its backedge before the rest step's try end.
+  // Preserve all branch destinations and handler bodies. Only dispatch from
+  // the collector's active iteration changes.
+  const auto store = std::ranges::find_if(body.instructions, [](const auto& site) {
+    return site.decoded.opcode == abc::Opcode::kSTOBJBYVALUE_IMM8_V8_V8;
+  });
+  Check(store != body.instructions.end());
+  const auto backedge = std::find_if(store, body.instructions.end(), [&](const auto& site) {
+    return site.branch_target && *site.branch_target < store->offset;
+  });
+  Check(backedge != body.instructions.end() && std::next(backedge) != body.instructions.end());
+  const auto step = std::ranges::find(body.tries, *backedge->branch_target, &abc::TryRegion::offset);
+  Check(step != body.tries.end());
+  const abc::CodeOffset old_step_end{step->offset.value + step->length};
+  const auto step_end = std::ranges::find(body.instructions, old_step_end, &abc::BodyInstruction::offset);
+  Check(step_end < store && step->handler_count == 1);
+  auto& handler = body.handlers.at(step->first_handler);
+  const auto old_store = store->offset, old_exit = std::next(backedge)->offset;
+  const auto old_body_end = body.instructions.back().offset.value + body.instructions.back().decoded.size;
+  const auto old_handler = handler.offset;
+  std::rotate(step_end, store, std::next(backedge));
+  std::vector<std::optional<abc::CodeOffset>> offsets(old_body_end + 1);
+  abc::CodeOffset cursor{};
+  for (auto& site : body.instructions) {
+    offsets[site.offset.value] = cursor;
+    site.offset = cursor;
+    cursor.value += site.decoded.size;
+  }
+  offsets[old_body_end] = cursor;
+  const auto map = [&](abc::CodeOffset pc) { return offsets.at(pc.value).value(); };
+  for (auto& site : body.instructions) if (site.branch_target) {
+    site.branch_target = map(*site.branch_target);
+    site.decoded.branch_delta = static_cast<std::int64_t>(site.branch_target->value) - site.offset.value;
+  }
+  const auto rebase = [&](auto& range, bool moved_store_boundary = false) {
+    auto end = abc::CodeOffset{range.offset.value + range.length};
+    if (moved_store_boundary && end == old_store) end = old_exit;
+    range.offset = map(range.offset);
+    range.length = map(end).value - range.offset.value;
+  };
+  for (auto& region : body.tries) rebase(region);
+  for (auto& candidate : body.handlers) rebase(candidate, &candidate == &handler);
+  Check(std::holds_alternative<source::NoArrayPatternFold>(fold()) && gap && gap->store == map(old_store));
+
+  // Failing Step must really leave the close guard in the exhausted state.
+  const auto mark_done = std::ranges::find_if(body.instructions, [&](const auto& site) {
+    return site.offset >= map(old_handler) && site.offset < map(old_exit) && site.decoded.opcode == abc::Opcode::kLDTRUE;
+  });
+  Check(mark_done != body.instructions.end());
+  mark_done->decoded = test::Body({static_cast<std::uint8_t>(abc::Opcode::kLDFALSE)}).instructions.front().decoded;
+  gap.reset();
+  Check(std::holds_alternative<source::NoArrayPatternFold>(fold()) && !gap);
+}
+
 int main(int argc, char** argv) {
+  if (argc == 3 && std::string_view(argv[1]) == "--protected-rest") {
+    RestStoreInStep(argv[2]);
+    return 0;
+  }
   if (argc == 2) {
     WriteFailureIterator(argv[1]);
     return 0;

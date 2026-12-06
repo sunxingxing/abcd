@@ -68,6 +68,7 @@ class StepReplay {
   ArrayRestStepProof ProveRest() {
     Require(rest_ && rest_->array.value < frame_.locals);
     auto proof = ProveSteps();
+    if (store_in_step_) return {std::move(proof), ArrayRestStoreStepThrow{*store_in_step_}, result_binding_};
     // The write alone may run user code after a successful step. A throw
     // from this operation closes the still-unexhausted iterator.
     Replay({false, false, Event::kStore});
@@ -169,7 +170,7 @@ class StepReplay {
     proof.normal_writes.assign(writes_.begin(), writes_.end());
     memory_.Retain(proof.normal_writes.capacity() * sizeof(abc::RegisterId));
     std::pmr::vector<ArrayPatternAlias> abrupt_aliases(&memory_);
-    for (const auto event : {Event::kNext, Event::kObject, Event::kDone, Event::kValue}) {
+    const auto record_abrupt = [&](Event event) {
       Replay({false, false, event});
       if (event == Event::kNext) {
         for (const auto& [reg, state] : slots_) {
@@ -183,7 +184,9 @@ class StepReplay {
           return Read(alias.slot) != Value{Kind::kExternal, alias.origin};
         });
       }
-    }
+    };
+    for (const auto event : {Event::kNext, Event::kObject, Event::kDone, Event::kValue}) record_abrupt(event);
+    if (store_in_step_) record_abrupt(Event::kStore);
     if (rest_) std::erase_if(abrupt_aliases, [&](const auto& alias) { return writes_.contains(alias.origin); });
     proof.accumulator_value = accumulator_value;
     std::optional<abc::RegisterId> root;
@@ -464,7 +467,11 @@ class StepReplay {
         Require(!raised && *event != expected && *event != Event::kEnd);
         const auto check = *event++;
         const bool store = check == Event::kStore;
-        Require(dispatch_.Find(site.offset) == (store ? input_.context_handler : input_.step_handler));
+        const auto handler = dispatch_.Find(site.offset);
+        if (store && handler == input_.step_handler) {
+          Require(!store_in_step_ || *store_in_step_ == i);
+          store_in_step_ = i;
+        } else Require(handler == (store ? input_.context_handler : input_.step_handler));
         switch (check) {
           case Event::kNext: {
             const auto* call = std::get_if<ReceiverCall>(&op);
@@ -503,7 +510,7 @@ class StepReplay {
           case Event::kEnd: throw Unproved{};
         }
         if (scenario.fails == check) {
-          if (store) { RecordWrites(); return; }
+          if (store && !store_in_step_) { RecordWrites(); return; }
           raised = true;
           acc_ = {Kind::kException};
           next = Site(input_.step_handler.handler_pc);
@@ -520,6 +527,7 @@ class StepReplay {
   ArrayStepInput input_;
   std::optional<ArrayRestStepInput> rest_;
   std::optional<abc::RegisterId> rest_index_;
+  std::optional<std::size_t> store_in_step_;
   std::optional<ArrayRestBinding> result_binding_, lexical_result_;
   bool undefined_partition_ = false;
   detail::IdfScratch memory_;
