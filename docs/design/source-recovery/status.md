@@ -17,6 +17,32 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · 选择合流后的并行保存（2026-12-06）
+
+- `3938166` 的方法 `3949880` 已通过 PC 25613 的成员引用复验。PC 25421
+  先取得 `slice` 成员，参数选择汇合后在 PC 25479 调用，再对调用结果执行
+  空值测试。原始边要同时保存调用结果和测试结果。旧覆盖校验把调用的成员读取
+  也限定在汇合之后，拒绝了这条边。后缀重放现在允许前缀中已有归属的操作数，
+  核对其原始作用域、所有后缀事件的唯一归属、效果顺序以及精确出口。原有成员
+  引用和并行赋值计划继续独立复验。没有新增图或求解。
+  [原始指令](../../../artifacts/decompile/main-d16-checkout-3949880-input/decoded.txt) ·
+  [旧覆盖拒绝](../../../artifacts/decompile/main-d16-checkout-3949880-copy-trace/real.log) ·
+  [候选引用区间与复验](../../../artifacts/decompile/main-d16-checkout-3949880-corridor-trace/real.log) ·
+  [通用性审计](shape-restrictions-audit.md#选择合流后的并行保存2026-12-06)
+- 3 项覆盖测试和 5 项既有 SDK 夹具通过。四项相邻机制的夹具在 O0/O2
+  完成 1,268 组行为对照，上一轮构造臂夹具也通过。两条相邻的完整记录和
+  四个编译对照共 60 份产物逐字节一致。按 8 worker 参数单条导出结算页，
+  峰值 RSS 为 800,538,624 字节。结算页仍拒绝，首个未证明调用已推进到
+  方法 `3983714` 的 PC 835。
+  [覆盖测试](../../../artifacts/decompile/main-d16-checkout-linear-suffix-validation/unit.log) ·
+  [验证及匹配制品](../../../artifacts/decompile/main-d16-checkout-linear-suffix-final-checks/validation-summary.json) ·
+  [真实记录清单](../../../artifacts/decompile/main-d16-checkout-linear-suffix-validation/record-verification.json)
+- 在包含 `40eccbd31` 内存改动的主线构建重验，8 项定向 CTest 通过，
+  两条相邻记录的 12 份制品仍逐字节一致，首个拒绝点相同。同参数单条导出
+  峰值为 649,822,208 字节。两次峰值测量均为当前记录，未运行整包。
+  [主线定向验证](../../../artifacts/decompile/main-d16-checkout-linear-suffix-integrated/verified.json) ·
+  [普通并行赋值对照](../../../artifacts/decompile/main-d16-checkout-linear-suffix-parallel-phi/ctest.log)
+
 ## 仓内动态 ABC `d16ea822` · 结算页回退臂中的数组构造（2026-12-06）
 
 - `3938166` 的方法 `3973380` 已通过 PC 321 的成员引用校验。

@@ -52,9 +52,13 @@ class SelectionArmCoverage {
   [[nodiscard]] bool CoversLinearSequence(analysis::EdgeId entry, analysis::EdgeId exit,
       std::span<const std::optional<analysis::ValueId>> phis,
       std::span<const SelectionCondition> shared, std::span<const analysis::OpId> roots) const;
-  // The caller already owns every entry to a complete selection's join.
+  // The caller owns every entry to the selection's join. Its checked arm
+  // prefix may already own operands of these roots, such as a member lookup
+  // before a selected argument. Replay every suffix event and bound all
+  // operand forests to the same original arm.
   [[nodiscard]] bool CoversLinearSequenceFrom(analysis::WorkBlockId start, analysis::EdgeId exit,
-      std::span<const std::optional<analysis::ValueId>> phis, std::span<const analysis::OpId> roots) const;
+      std::span<const std::optional<analysis::ValueId>> phis, std::span<const analysis::OpId> roots,
+      std::optional<analysis::WorkBlockId> enclosing_arm = {}) const;
   [[nodiscard]] bool Owns(analysis::OpId root, analysis::OpId operation) const;
  private:
   void CheckAvailability(std::optional<analysis::ValueFlowProof>&);

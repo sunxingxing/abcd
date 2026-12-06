@@ -1,5 +1,32 @@
 # 按用户要求进行的恢复条件审计
 
+## 选择合流后的并行保存（2026-12-06）
+
+1. **是否共因。** 方法 `3949880` 的 `slice` 查找先于内层选择，调用和空值测试
+   在选择合流后发生。边上两条并行保存已经有原始来源。首次拒绝出在
+   `CoversLinearSequenceFrom` 的事件覆盖，因完整的调用树横跨合流。测试把
+   同一份所有权分别交给仅检查后缀和包含外层臂的查询，前者拒绝，后者通过。
+   [旧证明跟踪](../../../artifacts/decompile/main-d16-checkout-3949880-copy-trace/real.log) ·
+   [阶段测试](../../../tests/unit/source/selection_sequence_coverage_test.cc)
+2. **还会在哪里发生。** 内层选择前的求值也可以是计算成员、参数转换或捕获值。
+   相同问题由操作数求值是否跨越合流决定。SDK 的可选链组合没有重现该版
+   字节码的两条并行保存形态，作为 O0/O2 行为对照。单元测试覆盖了正向和
+   反向块布局两种形式。分相正常完成端口仍由原有检查处理。
+   [SDK 组合基线](../../../artifacts/decompile/main-d16-checkout-3949880-fixture-shapes/summary.json) ·
+   [既有行为夹具](../../../tests/integration/phased_literal_predicates.mjs)
+3. **什么可以复用。** 调用方已经核对选择入口、内层合流、消费位置及原始
+   边赋值。作为后缀根的表达式在后缀内运行，其操作数最多跨到当前外层臂。
+   后缀的全部事件必须仍由互不重叠的根覆盖，效果仍须按原顺序到达原出口。
+   反例覆盖较窄作用域、少一个根、重复根、反向效果顺序和错误出口。
+   [阶段测试及反例](../../../tests/unit/source/selection_sequence_coverage_test.cc) ·
+   [真实记录推进](../../../artifacts/decompile/main-d16-checkout-linear-suffix-validation/record-verification.json)
+4. **是否统一。** [后缀覆盖](../../../src/source/selection_arm_coverage.cc)
+   沿用已有所有权区间、支配间隔和原始边。只有操作数确实跨出后缀时，才对
+   当前根的所有权区间排序并执行路径校验。时间为 `O(r log r + n log r)`，
+   临时存储为 `O(r)`，其中 `r` 是当前根数，`n` 是当前后缀访问的事件和块数。
+   源码复验独立重放相同范围和成员引用。没有新增图、分析路线或图遍历索引。
+   [真实记录的引用区间](../../../artifacts/decompile/main-d16-checkout-3949880-corridor-trace/real.log)
+
 ## 成员实参回退臂中的暂存构造（2026-12-06）
 
 1. **是否共因。** `3973380` 的回退臂已提供原始入口、出口和唯一
