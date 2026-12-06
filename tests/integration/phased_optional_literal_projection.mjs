@@ -381,6 +381,71 @@ function observeProtectedCalls(run, kinds, fault, arity) {
   }
 }
 
+const sharedFallbackSource = `export class View extends Object {
+  constructor() {
+    super();
+    this.onRefresh = async arg => {
+      this.reportExportTime.end({sourceType: this.params?.delegate?.sourceType ?? 0});
+      this.reportExportTime.endBargain({sourceType: this.params?.delegate?.sourceType ?? 0});
+      this.reportExportTime.endBargain2({sourceType: this.params?.delegate?.sourceType ?? 0});
+    };
+  }
+}`;
+
+async function observeSharedFallback(View, input, failure) {
+  const view = new View();
+  const events = [];
+  const argumentsSeen = new Set();
+  const marker = {};
+  const note = (event, value) => {
+    events.push([event, value]);
+    if (event === failure) throw marker;
+  };
+  const reporter = {};
+  let epoch = 0;
+  let call = 0;
+  for (const method of ['end', 'endBargain', 'endBargain2']) {
+    Object.defineProperty(reporter, method, {get() {
+      const captured = epoch;
+      note(`lookup ${method}`, captured);
+      return function (argument) {
+        assert.equal(this, reporter);
+        assert.deepEqual(Reflect.ownKeys(argument), ['sourceType']);
+        assert.equal(argumentsSeen.has(argument), false);
+        argumentsSeen.add(argument);
+        note(`invoke ${method}`, [captured, epoch, argument.sourceType]);
+        ++call;
+      };
+    }});
+  }
+  Object.defineProperties(view, {
+    reportExportTime: {get() {
+      note(`reporter ${call}`);
+      return reporter;
+    }},
+    params: {get() {
+      note(`params ${call}`, ++epoch);
+      if (input === 'no params') return null;
+      return {get delegate() {
+        note(`delegate ${call}`);
+        if (input === 'no delegate') return undefined;
+        return {get sourceType() {
+          note(`source type ${call}`);
+          if (input === 'dynamic') return [null, false, -0][call];
+          return input;
+        }};
+      }};
+    }},
+  });
+  try {
+    await view.onRefresh();
+    return {events, threw: false};
+  } catch (error) {
+    assert.equal(error, marker);
+    return {events, threw: true};
+  }
+}
+
 const directory = mkdtempSync(join(process.cwd(), 'phased-optional-literal-projection-'));
 function recoverText(name, original, level, compilerOptions = []) {
   const input = join(directory, name + '.js');
@@ -550,6 +615,21 @@ try {
     }
   }
   console.log(`${emptyCalls} zero-argument calls preserve arity, receiver, getter order and catch state`);
+  let shared = 0;
+  const {View: baselineView} = await load(sharedFallbackSource);
+  for (const api of [12, 24]) {
+    const {View: recovered} = await recover(`shared-fallback-api${api}-O2`, sharedFallbackSource, 2,
+      [`--target-api-version=${api}`]);
+    for (const input of ['no params', 'no delegate', null, undefined, false, -0, '', 'dynamic']) {
+      const originalTrace = await observeSharedFallback(baselineView, input, undefined);
+      for (const fault of [undefined, ...originalTrace.events.map(([event]) => event)]) {
+        assert.deepEqual(await observeSharedFallback(recovered, input, fault),
+          await observeSharedFallback(baselineView, input, fault), `shared fallback API${api} ${input} ${fault}`);
+        ++shared;
+      }
+    }
+  }
+  console.log(`${shared} shared-fallback comparisons preserve each callee read and argument order`);
   const original = sealedReferenceSource('async');
   const earlyArgument = original.replace(replayedArguments,
     'const resultArgument = data?.result;\n' + replayedArguments.replace('data?.result', 'resultArgument'));

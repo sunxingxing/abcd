@@ -1,5 +1,32 @@
 # 按用户要求进行的恢复条件审计
 
+## 多次调用共享的实参常量（2026-12-07）
+
+1. **是否共因。** `RecommendProductListView.mjs/onRefresh` 在首个对象字段
+   处理的 PC 98 定义整数 `0`，三个条件实参读取同一个值。第一次对象提交
+   校验仍将它视为必须提前可用的快照。成员引用重试遇到其他调用读取时排除
+   这项候选，导致 PC 132 的原引用无法发布。API 12/24 的 SDK O2 夹具用
+   独立编译确认同一拒绝。旧版先通过其他夹具，再在新增的 API 12 用例拒绝。
+   [首次失败](../../../artifacts/decompile/main-d16-recommend-product-publication-trace/trace.log) ·
+   [重试跟踪](../../../artifacts/decompile/main-d16-recommend-product-immediate-retry-trace/trace.log) ·
+   [修复前测试](../../../artifacts/decompile/main-d16-recommend-final/baseline-test.log)
+2. **还会在哪里发生。** 验证包含独立方法、重复调用同一方法、前后保护区、
+   显式条件回退及 SDK API 12/24。O2 中 10 个变体由拒绝转完整。近邻 O0
+   把 `0` 物化在回退臂，首个对象字段的条件仍未进入已发布实参。
+   [编译变体](../../../artifacts/decompile/main-d16-recommend-final-fixtures/report.json) ·
+   [O0 计划跟踪](../../../artifacts/decompile/main-d16-recommend-product-o0-trace/trace.log)
+3. **什么可以复用。** 现有 `RetainedImmediate` 必须先证明根值可重写。
+   未恢复引用对应的原实参必须读取同一原值。读取不占有这个纯值的求值，
+   其他调用读取它不会使证明失效。独立验证继续检查原接收者、属性查找、
+   短路、对象写入、调用和异常的顺序。新行为用例包含每处 getter 或调用
+   抛错、原异常对象身份，以及已有 `false`、`-0`、空字符串绕过回退。
+   [行为用例](../../../tests/integration/phased_optional_literal_projection.mjs) ·
+   [实样隔离对照](../../../artifacts/decompile/main-d16-recommend-final/oracle.log)
+4. **是否统一。** `ProposeRepeatedArgumentImmediates` 直接使用现有
+   `ArgumentCall` 及同一值图的读用途。现有重试仅在目标引用恢复时采用
+   复验结果，成员引用和树继续校验各自的义务。没有新增图、索引或求解入口。
+   [实样产物与位置](../../../artifacts/decompile/main-d16-recommend-final/report.json)
+
 ## 对象实参内的短路比较（2026-12-07）
 
 1. **是否共因。** `LiveChatUtil.mjs/showXView` 的 `LaterOperands` 已将 PC 180
