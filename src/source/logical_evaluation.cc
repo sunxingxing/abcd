@@ -3024,76 +3024,55 @@ class ConstructionArmTrial {
   bool Ready(const ValueProgram& graph, const SelectionIndex& index, DomainIndex& domain,
       const SelectionRegion& selection, std::vector<Interval>& intervals, const std::vector<SelectionBlock>& used) {
     if (!dependencies_ || dependencies_->Ready(selection)) return true;
-    const auto covered = dependencies_->CoveredArms(selection);
-    const auto required = covered.empty() && !effects_.empty() ? dependencies_->CandidateArms(selection) : covered;
-    if (required.empty()) return false;
-    for (const auto& arm : required) {
-      if (dependencies_->Ready(arm) && (!covered.empty() || dependencies_->Covers(arm, {}))) continue;
-      bool admitted = false;
-      {
-        TreeCheckBudget scratch(budget_.Remaining());
-        auto route = FindConstructionArmRoute(graph, plan_, index, domain, regions_, *arm.selection, *arm.construction, scratch, true, effects_);
-        ConstructionMembers members;
-        std::vector<std::pair<OpId, UseId>> selected;
-        std::optional<SelectedObject> object;
-        std::vector<BoundFieldSelection> bound;
-        if (route && ((!covered.empty() && route->effects.empty()) || dependencies_->Covers(arm, route->effects)) &&
-            std::all_of(route->selections.begin(), route->selections.end(), [&](const auto* member) {
-              scratch.Step();
-              return plan_.logical_values[member->merged.value].has_value() ||
-                  (MemberReferencesReady(graph, plan_, *member, scratch) && dependencies_->Ready(*member));
-            })) {
-          object = ReferenceObject(graph, plan_, index, route->owners, members, scratch, arm.construction);
-          scratch.Array(selected, route->owners.size());
-          selected.clear();
-          admitted = BindDiscardedFields(graph, plan_, *route, object, bound, scratch) &&
-              Domain(graph, plan_, index, route->selections, intervals, domain, used, scratch,
-                object, route->owners, route->tail, {}, nullptr, route->entry, route->path, bound).Build(selected);
+    std::vector<ArmFrame> stack;
+    AppendScratch(stack, Required(selection), budget_);
+    const bool ready = [&] {
+      while (!stack.empty()) {
+        budget_.Step();
+        auto& frame = stack.back();
+        if (frame.arms.empty()) return false;
+        if (frame.next_arm == frame.arms.size()) { stack.pop_back(); continue; }
+        const auto& arm = frame.arms[frame.next_arm];
+        if (!frame.route) {
+          if (dependencies_->Ready(arm) && (frame.covered || dependencies_->Covers(arm, {}))) {
+            ++frame.next_arm;
+            continue;
+          }
+          TreeCheckBudget scratch(budget_.Remaining());
+          auto route = FindConstructionArmRoute(graph, plan_, index, domain, regions_,
+              *arm.selection, *arm.construction, scratch, true, effects_);
+          budget_.Step(scratch.Work());
+          budget_.Admit(scratch.Bytes(), 1);
+          if (!route) { budget_.Release(scratch.Bytes()); return false; }
+          frame.route_bytes = scratch.ActiveBytes();
+          budget_.Release(scratch.Bytes() - frame.route_bytes);
+          frame.route = std::move(route);
+          if ((!frame.covered || !frame.route->effects.empty()) &&
+              !dependencies_->Covers(arm, frame.route->effects)) return false;
         }
-        budget_.Step(scratch.Work());
-        const auto bytes = scratch.Bytes();
-        budget_.Admit(bytes, 1);
-        if (admitted) {
-          if (object) {
-            if (plan_.logical_objects.empty()) {
-              budget_.Array(plan_.logical_objects, graph.ops.size());
-              new_objects_ = true;
-            }
-            for (const auto allocation : object->allocations) {
-              budget_.Step();
-              const auto& literal = plan_.literals->objects[*index.objects[allocation.value]];
-              const auto use = *index.object_consumers[allocation.value];
-              Place(allocation, {ObjectPlacement(graph, index, allocation), use, {}},
-                  plan_.literals->definitions[literal.first + literal.count - 1]);
-            }
-            for (const auto field : object->definitions) Place(field, {EvaluationKind::kInitializer, {}, {}});
-          }
-          for (const auto& [op, use] : selected) Place(op, {EvaluationKind::kInline, use, {}});
-          // The complete arm Domain has consumed these original occurrences.
-          // Keep the draft member placements in the same Reference trial.
-          for (const auto* member : route->selections) {
-            budget_.Step();
-            if (plan_.logical_values[member->merged.value]) continue;
-            const auto ordinal = static_cast<std::size_t>(member - regions_.data());
-            OpEvaluation placement{EvaluationKind::kLogicalValue, index.consumers[member->branch.value].InlineUse(), {}};
-            placement.copies_selection_arms = member->copy_arms;
-            Place(member->branch, placement);
-            original_.back().selection = ordinal;
-            independent_[ordinal] = 1;
-            plan_.logical_values[member->merged.value] = member->branch;
-            dependencies_->Refresh(member->merged);
-          }
-          admitted = dependencies_->ReadyAfterArmTrial(arm, route->selections);
-          if (admitted) {
-            AppendScratch(arms_, arm, budget_);
-            for (const auto& effect : bound) { budget_.Step(); AppendScratch(bound_, effect, budget_); }
-          }
+        if (frame.next_member < frame.route->selections.size()) {
+          const auto& member = *frame.route->selections[frame.next_member++];
+          if (plan_.logical_values[member.merged.value]) continue;
+          if (!MemberReferencesReady(graph, plan_, member, budget_)) return false;
+          // The route only visits selections whose original prefix owner is
+          // this arm. Prove contained arms first in the same transaction.
+          if (!dependencies_->Ready(member)) AppendScratch(stack, Required(member), budget_);
+          continue;
         }
-        budget_.Release(bytes);
+        if (!BuildArm(graph, index, domain, arm, *frame.route, intervals, used)) return false;
+        frame.route.reset();
+        budget_.Release(frame.route_bytes);
+        frame.route_bytes = 0;
+        frame.next_member = 0;
+        ++frame.next_arm;
       }
-      if (!admitted) return false;
-    }
-    return true;
+      return true;
+    }();
+    auto bytes = stack.capacity() * sizeof(ArmFrame);
+    for (const auto& frame : stack) { budget_.Step(); bytes += frame.route_bytes; }
+    std::vector<ArmFrame>{}.swap(stack);
+    budget_.Release(bytes);
+    return ready;
   }
 
   std::span<const ConstructionDependencies::Arm> Arms() const { return arms_; }
@@ -3129,10 +3108,12 @@ class ConstructionArmTrial {
       budget_.Release(bytes);
       new_objects_ = false;
     }
+    if (dependencies_) dependencies_->ClearArmCopyCredits();
     original_.clear(); arms_.clear(); bound_.clear();
   }
 
   void Release() {
+    if (dependencies_) dependencies_->ClearArmCopyCredits();
     const auto bytes = original_.capacity() * sizeof(Change) + arms_.capacity() * sizeof(ConstructionDependencies::Arm) +
         bound_.capacity() * sizeof(BoundFieldSelection);
     std::vector<Change>{}.swap(original_);
@@ -3142,6 +3123,71 @@ class ConstructionArmTrial {
   }
 
  private:
+  struct ArmFrame {
+    std::span<const ConstructionDependencies::Arm> arms;
+    bool covered;
+    std::size_t next_arm = 0, next_member = 0, route_bytes = 0;
+    std::optional<ConstructionArmRoute> route;
+  };
+
+  ArmFrame Required(const SelectionRegion& selection) {
+    const auto covered = dependencies_->CoveredArms(selection);
+    return {covered.empty() && !effects_.empty() ? dependencies_->CandidateArms(selection) : covered, !covered.empty()};
+  }
+
+  bool BuildArm(const ValueProgram& graph, const SelectionIndex& index, DomainIndex& domain,
+      const ConstructionDependencies::Arm& arm, const ConstructionArmRoute& route,
+      std::vector<Interval>& intervals, const std::vector<SelectionBlock>& used) {
+    TreeCheckBudget scratch(budget_.Remaining());
+    const bool ready = [&] {
+      ConstructionMembers members;
+      std::vector<std::pair<OpId, UseId>> selected;
+      const auto object = ReferenceObject(graph, plan_, index, route.owners, members, scratch, arm.construction);
+      std::vector<BoundFieldSelection> bound;
+      scratch.Array(selected, route.owners.size());
+      selected.clear();
+      const bool admitted = BindDiscardedFields(graph, plan_, route, object, bound, scratch) &&
+          Domain(graph, plan_, index, route.selections, intervals, domain, used, scratch,
+            object, route.owners, route.tail, {}, nullptr, route.entry, route.path, bound).Build(selected);
+      budget_.Step(scratch.Work());
+      budget_.Admit(scratch.Bytes(), 1);
+      if (!admitted) return false;
+      if (object) {
+        if (plan_.logical_objects.empty()) {
+          budget_.Array(plan_.logical_objects, graph.ops.size());
+          new_objects_ = true;
+        }
+        for (const auto allocation : object->allocations) {
+          budget_.Step();
+          const auto& literal = plan_.literals->objects[*index.objects[allocation.value]];
+          const auto use = *index.object_consumers[allocation.value];
+          Place(allocation, {ObjectPlacement(graph, index, allocation), use, {}},
+              plan_.literals->definitions[literal.first + literal.count - 1]);
+        }
+        for (const auto field : object->definitions) Place(field, {EvaluationKind::kInitializer, {}, {}});
+      }
+      for (const auto& [op, use] : selected) Place(op, {EvaluationKind::kInline, use, {}});
+      for (const auto* member : route.selections) {
+        budget_.Step();
+        if (plan_.logical_values[member->merged.value]) continue;
+        const auto ordinal = static_cast<std::size_t>(member - regions_.data());
+        OpEvaluation placement{EvaluationKind::kLogicalValue, index.consumers[member->branch.value].InlineUse(), {}};
+        placement.copies_selection_arms = member->copy_arms;
+        Place(member->branch, placement);
+        original_.back().selection = ordinal;
+        independent_[ordinal] = 1;
+        plan_.logical_values[member->merged.value] = member->branch;
+        dependencies_->Refresh(member->merged);
+      }
+      if (!dependencies_->CoverArmCopies(arm, route.selections)) return false;
+      AppendScratch(arms_, arm, budget_);
+      for (const auto& effect : bound) { budget_.Step(); AppendScratch(bound_, effect, budget_); }
+      return true;
+    }();
+    budget_.Release(scratch.Bytes());
+    return ready;
+  }
+
   struct Change {
     OpId operation;
     OpEvaluation placement;

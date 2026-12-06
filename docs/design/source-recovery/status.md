@@ -17,6 +17,28 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · 嵌套构造臂复用并行保存证明（2026-12-06）
+
+- `3938166` 的方法 `3983714` 已通过 PC 835 的成员引用复验。内层构造臂
+  的有序求值证明接纳了 8 个边上的计算和 6 个合流绑定。外层试探原先只接受
+  已就绪的子臂。即使先试内层，外层仍会重新把同一组 14 项判为未完成。
+  现在沿原始选择包含关系先校验子臂，用同一份就绪索引让父臂消费已检查的事实。
+  试探失败时同步恢复暂定放置与保存证明。发布后的控制边、引用求值和字段顺序
+  仍由原有校验独立复验。没有新增图或求解。
+  [原始就绪拒绝](../../../artifacts/decompile/main-d16-checkout-3983714-arm-dependencies/real.log) ·
+  [父子臂的 14 项证据](../../../artifacts/decompile/main-d16-checkout-3983714-arm-credits/real.log) ·
+  [通用性审计](shape-restrictions-audit.md#嵌套构造臂复用并行保存证明2026-12-06)
+- SDK 的嵌套对象变体在旧版 O0 复现跨区域成员引用拒绝。候选在 O0/O2
+  通过该变体和既有三种构造臂的 664 组行为对照。8 项定向 CTest 通过，
+  两条相邻的完整记录共 12 份产物逐字节一致。
+  [旧版夹具](../../../artifacts/decompile/main-d16-checkout-3969523-input/before-construction-fixture.log) ·
+  [候选夹具](../../../artifacts/decompile/main-d16-checkout-3969523-input/after-construction-fixture.log) ·
+  [定向 CTest](../../../artifacts/decompile/main-d16-checkout-3983714-integrated/ctest.log)
+- 结算页首个未证明调用已推进至方法 `3969523` 的 PC 621，记录仍未完整导出。
+  按 8 worker 参数单条导出，峰值 RSS 为 674,234,368 字节。
+  [导出结果](../../../artifacts/decompile/main-d16-checkout-3983714-integrated/verified.json) ·
+  [下一处原始指令](../../../artifacts/decompile/main-d16-checkout-3969523-input/pc621.txt)
+
 ## 仓内动态 ABC `d16ea822` · 选择合流后的并行保存（2026-12-06）
 
 - `3938166` 的方法 `3949880` 已通过 PC 25613 的成员引用复验。PC 25421
