@@ -952,7 +952,14 @@ static bool PublishObjects(const ValueProgram& graph, EvaluationPlan& plan, Tree
     for (const auto& object : selected) { budget.Step(); any |= object.has_value(); }
     if (!any) return true;
     for (const auto& object : plan.literals->objects) {
-      budget.Step(); if (!selected[object.allocation.value]) continue;
+      budget.Step();
+      // Discovery excludes arrays sealed at a retained write. Carry their
+      // ends through publication without changing their operand placements.
+      if (RetainedLiteralAllocation(plan, object.allocation)) {
+        selected[object.allocation.value] = plan.logical_objects[object.allocation.value];
+        continue;
+      }
+      if (!selected[object.allocation.value]) continue;
       for (std::uint32_t p = 0; p < object.count; ++p) {
         budget.Step(); const auto id = plan.literals->definitions[object.first + p];
         plan.operations[id.value] = {EvaluationKind::kInitializer, {}, {}};

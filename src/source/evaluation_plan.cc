@@ -38,9 +38,17 @@ using Error = EvaluationError;
 void Require(bool condition, Error error) { if (!condition) throw error; }
 struct EffectInterval { std::uint32_t count = 0; std::uint32_t end = 0; };
 enum class AssignmentProposal { kNone, kPending, kUnplaced };
+enum class RetainedNativeFields { kDefer, kRetry };
 struct LiteralProjectionRetry {
   bool uniform_catch = false;
   std::optional<analysis::OpId> retain_indexed_selections;
+  bool native_after_retention = false;
+  RetainedNativeFields retained_native = RetainedNativeFields::kDefer;
+  void ResetEvidence() {
+    uniform_catch = false;
+    retain_indexed_selections.reset();
+    native_after_retention = false;
+  }
 };
 std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     const analysis::ValueProgram& graph, std::span<const DeferredCellInitialization> declarations,
@@ -84,7 +92,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
   const auto Require = [&](bool condition, Error error) { if (!condition) throw EvaluationFailure{error, witness.Get()}; };
   auto work = budget.work; auto bytes = budget.bytes;
   bool measured = false;
-  if (literal_retry) *literal_retry = {};
+  if (literal_retry) literal_retry->ResetEvidence();
   struct WorkReport {
     std::uint64_t* output; std::uint64_t initial; const std::uint64_t& remaining;
     const bool& measured; bool* exact;
@@ -108,6 +116,11 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     bytes -= count * width;
   };
   EvaluationPlan plan{graph.revision, graph.cfg_revision, {}};
+  const auto needs_native_storage = [&](const ObjectInit& object) {
+    return object.requires_native &&
+        (plan.logical_objects.empty() || !plan.logical_objects[object.allocation.value]) &&
+        !ArrayOwnsStagedObject(*plan.literals, object);
+  };
   const auto iterator_setup = [&]() -> std::optional<EvaluationFailure> {
     analysis::SemanticBudget left{bytes, work};
     const auto error = BuildForOfEvaluation(graph, *for_of, plan, left, iterator_proof);
@@ -1341,9 +1354,19 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         }
         // A later Reference or field proof may have closed additional RHSs.
         if (composed_references || field_composition) ComposeNativeLiteralFields(graph, plan, selection_budget);
-        // Try the established native interval in both proof domains before
-        // moving a private array's materialization to its final own write.
-        if (retain_arrays) BuildRetainedLiteralCommits(graph, plan, selection_budget, visible, phased_dominators.Get());
+        if (retain_arrays) {
+          BuildRetainedLiteralCommits(graph, plan, selection_budget, visible, phased_dominators.Get());
+          // A proved retained write removes its array from the native trial.
+          // Retry only after that changed premise and where the final
+          // storage check would otherwise refuse a pending construction.
+          if (literal_retry && literal_retry->retained_native == RetainedNativeFields::kRetry &&
+              !plan.retained_literal_definitions.empty() &&
+              std::ranges::any_of(plan.literals->objects, [&](const ObjectInit& object) {
+                selection_budget.Step();
+                return needs_native_storage(object);
+              }))
+            ComposeNativeLiteralFields(graph, plan, selection_budget);
+        }
         try {
           plan.exception_emission = BuildExceptionCopyEmission(graph, plan, selection_budget);
         } catch (Error error) {
@@ -1421,13 +1444,12 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       TreeCheckBudget literal_storage({bytes, work});
       for (const auto& object : plan.literals->objects) {
         literal_storage.Step();
-        if ((!plan.logical_objects.empty() && plan.logical_objects[object.allocation.value]) ||
-            ArrayOwnsStagedObject(*plan.literals, object) ||
-            !object.requires_native) continue;
+        if (!needs_native_storage(object)) continue;
         step(literal_storage.Work());
         auto evidence = EvaluationAt(graph, plan, object.allocation, EvaluationObligation::kProjection);
         evidence.plan_cause = LiteralError::kDefinition;
         evidence.input_check = EvaluationInputCheck::kLiteralStagedStorage;
+        if (literal_retry) literal_retry->native_after_retention = !plan.retained_literal_definitions.empty();
         if (literal_retry && plan.exceptions) {
           for (const auto& slot : plan.exceptions->staging) {
             step();
@@ -1695,7 +1717,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
     assignment_proposal = AssignmentProposal::kUnplaced;
     marked = original_marked;
     if (unplaced_postfixes) unplaced_postfixes->clear();
-    if (literal_retry) *literal_retry = {};
+    if (literal_retry) literal_retry->ResetEvidence();
     return result;
   };
   auto result = attempt(postfix, {}, &unplaced);
@@ -2009,18 +2031,20 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
       nullptr, CatchPhiBindings::kPreserve, &literal_retry);
   auto* prior = std::get_if<EvaluationPlan>(&expanded);
   if (!prior) {
-    if (!literal_retry.uniform_catch && !literal_retry.retain_indexed_selections) return expanded;
+    if (!literal_retry.uniform_catch && !literal_retry.retain_indexed_selections &&
+        !literal_retry.native_after_retention) return expanded;
     if (expanded_work > remaining.work) return Error::kWorkLimit;
     remaining.work -= expanded_work;
     // Retain the established uniform-catch route. A failed private array
     // can also keep its early branch values at their original phi bindings,
     // so only the private writes move to the verified final commit.
     const auto replan = [&](ExceptionStageDomain stages,
-                            std::optional<analysis::OpId> retain_indexed_selections)
+                            std::optional<analysis::OpId> retain_indexed_selections,
+                            LiteralProjectionRetry* proposal = nullptr)
         -> std::optional<std::variant<EvaluationPlan, EvaluationFailure>> {
       std::uint64_t spent = 0;
       auto retry = build_selected(remaining, stages, {}, &spent, nullptr,
-          CatchPhiBindings::kPreserve, nullptr, {}, retain_indexed_selections);
+          CatchPhiBindings::kPreserve, proposal, {}, retain_indexed_selections);
       if (auto* plan = std::get_if<EvaluationPlan>(&retry)) {
         plan->work += budget.work - remaining.work;
         return FinishResultSavedEvaluation(graph, std::move(*plan), budget, for_of, exception_regions);
@@ -2036,6 +2060,13 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
     if (literal_retry.retain_indexed_selections)
       if (auto result = replan(ExceptionStageDomain::kOriginal, literal_retry.retain_indexed_selections))
         return std::move(*result);
+    if (literal_retry.native_after_retention) {
+      // Preserve an already supported catch/array layout. Use the changed
+      // retained-array premise only after the established alternatives fail.
+      LiteralProjectionRetry native_retry;
+      native_retry.retained_native = RetainedNativeFields::kRetry;
+      if (auto result = replan(ExceptionStageDomain::kOriginal, {}, &native_retry)) return std::move(*result);
+    }
     return expanded;
   }
   if (prior->work > remaining.work) return Error::kWorkLimit;
