@@ -17,6 +17,29 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · 条件字段的共享求值结果（2026-12-06）
+
+- `4719330` 的方法 `4724437` 已通过 PC 242 样式对象的暂存校验。
+  PC 499 的分支把两个可选调用及其间的字符串运算汇合到 PC 574，
+  PC 577 使用这个结果写入 `background`，随后 PC 592 展开对象。
+  旧版只在数组元素用既有的共享结果证明，也未识别第一个可选调用之前
+  保存的字段操作数。正常路线确认同一个独占结果所有者后，把这些操作数
+  交给原有区间验证与重放，沿用原始分支、Phi 边和异常顺序。
+  [首个拒绝](../../../artifacts/decompile/main-hoursearch-style-path/trace.log) ·
+  [通用性审计](shape-restrictions-audit.md#条件字段的共享求值结果2026-12-06)
+- 六个变体在 SDK O0/O2 由拒绝转为完整，包含单个和三个可选操作、
+  计算键、展开及嵌套属性。五项定向 CTest 通过，新增夹具的 3,072 组行为
+  对照覆盖抛错、接收者、类型转换、getter 和属性顺序。两条已完整记录及
+  四份编译对照共 60 份制品逐字节一致。
+  [变体结果](../../../artifacts/decompile/main-hoursearch-field-fixtures/result.json) ·
+  [定向测试](../../../artifacts/decompile/main-hoursearch-field-final/ctest.log) ·
+  [制品对照](../../../artifacts/decompile/main-hoursearch-field-final/parity.json)
+- 真实记录仍拒绝。方法在 PC 137 的对象剩余属性解构现为首个阻塞。
+  其四项默认值中的后两项已识别，随后的反向源码检查遇到中间赋值，未能
+  证明对应字段的私有选择目标。原字节码在第二项和第三项之间向闭包单元写入。
+  [当前清单](../../../artifacts/decompile/main-hoursearch-field-final/4719330/manifest.json) ·
+  [源码检查跟踪](../../../artifacts/decompile/main-hoursearch-rest-layout/trace.log)
+
 ## 仓内动态 ABC `d16ea822` · for…in 重抛边的身份 Phi（2026-12-06）
 
 - `4719330/pages/hoursearch/hour/index_taro_comp.mjs` 的方法 `4721160`
