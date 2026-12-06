@@ -17,6 +17,36 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · 迭代绑定的异常边与备用捕获（2026-12-07）
+
+- 迭代赋值核对可写性与初始化后，把该写入的无异常结论传给现有完成传播。
+  下一次读取、迭代器的 `return` 属性和调用仍有自己的异常出口。没有新增拓扑、
+  完成求解或词法初始化求解。
+  [通用性审计](shape-restrictions-audit.md#迭代绑定复用初始化和可写性证明2026-12-07)
+- Release 定向 CTest 通过 8 项，新增绑定用例在基线复现后转通过。用 8 worker
+  选项定向对照 `8380b662c`，三个实样的 18 份制品逐字节一致，源码均通过
+  Node 语法检查。`BatchOperation` 保持完整，`ActivityListController`
+  和 `JDMpdManager` 保持部分恢复。
+  [定向对照](../../../artifacts/decompile/main-d16-mpd-iterator-binding-proof-final/report.json) ·
+  [CTest](../../../artifacts/decompile/main-d16-mpd-iterator-binding-proof-final/ctest.log) ·
+  [基线用例](../../../artifacts/decompile/main-d16-mpd-iterator-binding-proof-final/baseline-unit.log)
+- `updateMpd` 原 PC 8410 的备用读取指向类创建点第 0 层槽 0。模块在
+  PC 13 创建类，在 PC 24 写这个槽。要求创建时已有值会被 `kInitialization`
+  拒绝。隔离候选消费同一次读取在 PC 8414 的 TDZ 守卫，经现有家族捕获和
+  词法作用域证明成功绑定了两个独立的源码符号。另一个实样
+  `6719920/ActivityListController.mjs` 的备用地址超出已验证的创建者词法链，
+  直接补需求会把既有部分源码变成拒绝。捕获候选保存在制品目录供续查，
+  该候选未合入主线。
+  [备用绑定](../../../artifacts/decompile/main-d16-mpd-capture-guarded-trial/trace.log) ·
+  [实样反例](../../../artifacts/decompile/main-d16-mpd-capture-targeted-verification/report.json) ·
+  [捕获候选](../../../artifacts/decompile/main-d16-mpd-capture-stage-evidence/guarded-capture-prototype.patch)
+- PC 5378 和 5394 的关闭重抛可回溯到同一组 12 个原始关闭入口。每个入口
+  在保留的四类关闭结果上都选择备用帧。将选择提前到这些入口的隔离试验仍有
+  源码位置冲突，移开的第一条不可执行边来自已初始化的可写绑定，剩余冲突涉及
+  仍可抛出的关闭动作。真实关闭与同语句内其他异常仍需分别核对。
+  [逐入口关闭结果](../../../artifacts/decompile/main-d16-mpd-close-source-outcome-census-v2/trace.log) ·
+  [标志冲突](../../../artifacts/decompile/main-d16-mpd-close-stale-marker-trace/trace.log)
+
 ## 仓内动态 ABC `d16ea822` · 词法帧标志核对真实异常来边（2026-12-07）
 
 - 帧标志验证复用已排除的异常来边，包括数组读取和已证明的 Number 恒等

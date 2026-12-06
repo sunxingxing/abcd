@@ -1,4 +1,5 @@
 #include "recovery_flow.h"
+#include "recovery_projection.h"
 #include "recovery_scratch.h"
 #include "flow_dominance.h"
 #include "forwarded_exclusion.h"
@@ -971,6 +972,13 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
     for (const auto w : writes) {
       budget.Step();
       Need(initialized.Completed(w.binding, w.point));
+      auto& event = f.events[w.point.value];
+      Need(event.kind == FlowEventKind::kEnumerationBind && event.effects &&
+          event.effects->normal == LanguageEffect::kLexicalWrite && event.effects->before_throw == LanguageEffect::kNone);
+      // Keep the write observable. Its exact initialized mutable binding
+      // cannot throw, independently of the iterator's callbacks and close.
+      event.effects->exceptional = WritableRecoveryBinding(tree, w.binding)
+          ? ExceptionalCompletion::kImpossible : ExceptionalCompletion::kMayThrow;
     }
     for (const auto& input : native.inputs) {
       budget.Step();

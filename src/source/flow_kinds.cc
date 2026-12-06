@@ -766,8 +766,11 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
               const auto admitted=route.completion==FlowCompletion::kTaken?taken:taken.Complement();
               if((truths[event.expression->value]&admitted).Empty())continue;
             }
-            if(route.completion==FlowCompletion::kThrow&&event.expression&&effects[point].intrinsic&&
-                effects[point].intrinsic->exceptional==analysis::ExceptionalCompletion::kImpossible)continue;
+            if (route.completion == FlowCompletion::kThrow &&
+                (event.NonThrowingIterationBinding() ||
+                 (event.expression && effects[point].intrinsic &&
+                  effects[point].intrinsic->exceptional == analysis::ExceptionalCompletion::kImpossible)))
+              continue;
             const bool activates = !executable[*edge];
             if(activates) {
               executable[*edge]=1;
