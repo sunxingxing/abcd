@@ -92,7 +92,7 @@ void Cases() {
   test::Check(mixed_order.events == std::vector<ObjectDescriptorEventId>{{0}, {2}, {3}});
   test::Check(std::get<ObjectDataWrite>(mixed_state.properties.front().value).operation == analysis::OpId{21});
 }
-void UnresolvedKeyOrder() {
+void UnkeyedDefinitionOrder() {
   const std::array<ObjectDescriptorUpdate, 7> updates{{
       {{1}, u"x", BufferPropertyIndex{0}, BufferPropertyIndex{0}},
       {{1}, u"", BufferPropertyIndex{1}, BufferPropertyIndex{1}},
@@ -118,9 +118,9 @@ void UnresolvedKeyOrder() {
 
   const std::array<ObjectDescriptorUpdate, 4> spreads{{
       {{1}, u"", BufferPropertyIndex{0}, BufferPropertyIndex{0}},
-      {{1}, {}, DefinitionOrder{0}, ObjectSpreadDefinition{{10}}},
+      {{1}, {}, DefinitionOrder{0}, ObjectMutationDefinition{{10}, analysis::ObjectMutationKind::kCopyProperties}},
       {{1}, u"m", DefinitionOrder{1}, MethodDefinition{{11}}},
-      {{1}, {}, DefinitionOrder{2}, ObjectSpreadDefinition{{12}}}}};
+      {{1}, {}, DefinitionOrder{2}, ObjectMutationDefinition{{12}, analysis::ObjectMutationKind::kCopyProperties}}}};
   const auto spread_state = Fold(spreads);
   const auto spread_order = std::get<ObjectPropertyOrder>(OrderObjectProperties(spread_state));
   test::Check(spread_order.events == std::vector<ObjectDescriptorEventId>{{0}, {1}, {2}, {3}});
@@ -131,6 +131,21 @@ void UnresolvedKeyOrder() {
   moved = spread_order.events;
   std::swap(moved[2], moved[3]);
   test::Check(std::holds_alternative<ObjectDescriptorError>(VerifyObjectPropertyOrder(spread_state, moved)));
+
+  const std::array<ObjectDescriptorUpdate, 4> prototype{{
+      {{1}, u"__proto__", BufferPropertyIndex{0}, BufferPropertyIndex{0}},
+      {{1}, u"", DefinitionOrder{0}, ObjectDataWrite{{40}}},
+      {{1}, {}, DefinitionOrder{1}, ObjectMutationDefinition{{41}, analysis::ObjectMutationKind::kSetPrototype}},
+      {{1}, u"__proto__", DefinitionOrder{2}, Getter(42)}}};
+  const auto proto_state = Fold(prototype);
+  test::Check(proto_state.properties.size() == 3);
+  test::Check(proto_state.events[0].property == proto_state.events[3].property);
+  test::Check(proto_state.events[1].property != proto_state.events[2].property);
+  const auto proto_order = std::get<ObjectPropertyOrder>(OrderObjectProperties(proto_state));
+  test::Check(proto_order.events == std::vector<ObjectDescriptorEventId>{{0}, {1}, {2}, {3}});
+  moved = proto_order.events;
+  std::swap(moved[2], moved[3]);
+  test::Check(std::holds_alternative<ObjectDescriptorError>(VerifyObjectPropertyOrder(proto_state, moved)));
 }
 std::uint64_t Scale(unsigned n, bool mixed) {
   std::vector<std::u16string> names;
@@ -179,7 +194,7 @@ std::uint64_t Scale(unsigned n, bool mixed) {
 }  // namespace
 int main() {
   Cases();
-  UnresolvedKeyOrder();
+  UnkeyedDefinitionOrder();
   for (const bool mixed : {false, true}) {
     const auto a = Scale(200, mixed);
     Scale(201, mixed);

@@ -335,15 +335,15 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
       step(std::get<std::uint64_t>(checked));
     };
     const auto data_definition = [](const ValueOp& op) {
-      const auto* spread = std::get_if<ValueCopyProperties>(&op.operation);
+      const auto* mutation = std::get_if<ValueCopyProperties>(&op.operation);
       return op.use_count == 2 &&
           ((!op.result && std::holds_alternative<ValueOwnWrite>(op.operation)) ||
-           (op.result && spread && spread->kind == ObjectMutationKind::kCopyProperties));
+           (op.result && mutation));
     };
     if (receiver == DefinitionReceiver::kObject) {
-      // An own-data definition or spread can connect two member events on the
-      // same fresh object. Follow the existing must-precede effect chain.
-      // Keep data writes and their inputs in LiteralPlan so it still owns
+      // Data properties, spreads and prototype setters can connect member
+      // events on the same fresh object. Follow the existing effect chain.
+      // Keep these mutations and their inputs in LiteralPlan so it still owns
       // their operand, allocation, effect order and exception verification.
       std::size_t fields = 0;
       const auto pair_for = [&](OpId read) -> const GuardedRead* {

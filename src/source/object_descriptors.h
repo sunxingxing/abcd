@@ -13,9 +13,10 @@ struct ObjectDataWrite {
   analysis::OpId operation;
   bool operator==(const ObjectDataWrite&) const = default;
 };
-struct ObjectSpreadDefinition {
+struct ObjectMutationDefinition {
   analysis::OpId operation;
-  bool operator==(const ObjectSpreadDefinition&) const = default;
+  analysis::ObjectMutationKind kind;
+  bool operator==(const ObjectMutationDefinition&) const = default;
 };
 struct ComputedObjectMethod {
   ComputedMemberKey key;
@@ -24,10 +25,12 @@ struct ComputedObjectMethod {
 };
 using ObjectDescriptorValue =
     std::variant<BufferPropertyIndex, MethodDefinition, AccessorDefinition, ObjectDataWrite,
-                 ComputedObjectMethod, ObjectSpreadDefinition>;
-[[nodiscard]] inline bool HasUnresolvedObjectKeys(const ObjectDescriptorValue& value) {
+                 ComputedObjectMethod, ObjectMutationDefinition>;
+// Each occurrence requires its own ordered event. A prototype setter does
+// not define an own key, even if the object also defines "__proto__".
+[[nodiscard]] inline bool IsUnkeyedObjectDefinition(const ObjectDescriptorValue& value) {
   return std::holds_alternative<ComputedObjectMethod>(value) ||
-      std::holds_alternative<ObjectSpreadDefinition>(value);
+      std::holds_alternative<ObjectMutationDefinition>(value);
 }
 using ObjectDefinitionPosition =
     std::variant<BufferPropertyIndex, DefinitionOrder>;
@@ -42,8 +45,8 @@ struct ObjectDescriptorUpdate {
 struct ObjectDescriptor {
   analysis::OpId allocation;
   std::u16string key;
-  // Computed methods and spreads keep their occurrences here. Their runtime
-  // keys may collide with any other occurrence in this object.
+  // Computed methods, spreads and prototype setters keep individual
+  // occurrences here. Their key field is empty.
   ObjectDefinitionPosition first;
   ObjectDescriptorValue value;
 };

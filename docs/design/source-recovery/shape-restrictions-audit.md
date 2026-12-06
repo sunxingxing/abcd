@@ -1,5 +1,35 @@
 # 按用户要求进行的恢复条件审计
 
+## 对象原型设置与成员安装（2026-12-06）
+
+1. **是否共因。** 实样方法 `6706495` 的原 PC 3312 和固定 SDK
+   O0 夹具在同一个对象定义顺序检查拒绝。原型设置产生的结果可不被读取，
+   但原型变化仍属于同一新对象的构造效果。带成员的描述符路线此前只
+   识别写字段与 spread，无法把这个已有字面量操作带到后续校验。
+   [实样跟踪](../../../artifacts/decompile/main-d16-react-definition-use-chain/record.log) ·
+   [基线夹具](../../../artifacts/decompile/main-d16-proto-member-red-confirmed/test.log)
+2. **还会在哪里发生。** 同一失败可出现在固定 `null`、动态对象和
+   原始值原型，与数据属性、getter 的不同相对次序。对同名
+   `__proto__` 自有访问器的验证独立于原型设置。分相方法中尚未恢复的
+   对象 `super` 表达式仍受子方法证明约束。
+   [SDK 夹具](../../../tests/integration/object_proto_members.mjs) ·
+   [顺序反例](../../../tests/unit/source/object_property_order_test.cc)
+3. **什么可以复用。** 原操作必须属于同一个新对象的私有构造区间，
+   效果、异常和对象逃逸仍由原有的字面量计划与源码流校验。描述符里
+   原型设置按原位作为无自有键的事件保留。比较同名键只合并真实属性，
+   源码结构仍检查一个字面量最多一个原型设置。两种优化级别核对继承
+   getter、取值顺序、原型和自有键、输入抛错及源码范围。
+   [定向验证](../../../artifacts/decompile/main-d16-proto-member-delivery/ctest.log) ·
+   [源码范围](../../../artifacts/decompile/main-d16-proto-member-positions/)
+4. **是否统一。** 成员定义沿同一效果前驱链交接原始操作和现有
+   `ObjectMutationKind`，沿用描述符事件序列和字面量属性打印。常量与
+   源码核验确认操作类型、属主和范围。原型与 spread 复用同一个
+   无静态键事件，仍保留各自的操作含义。无需另建图、扫描新路径或
+   对每个属性重新求值。
+   [成员证明](../../../src/source/class_definition_projection.cc) ·
+   [事件顺序](../../../src/source/object_property_order.cc) ·
+   [源码对应](../../../src/source/object_property_constants.cc)
+
 ## 生成器成员调用与迭代器关闭（2026-12-06）
 
 1. **是否共因。** `6663528` 与 SDK O0/O2 的命名、计算成员调用共享

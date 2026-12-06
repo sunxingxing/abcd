@@ -79,8 +79,7 @@ class Reader {
         -> std::optional<abc::PoolIndex> {
       const auto& operation = graph.ops[field.definition.value].operation;
       if (const auto* write = std::get_if<analysis::ValueOwnWrite>(&operation)) return write->name;
-      const auto* spread = std::get_if<analysis::ValueCopyProperties>(&operation);
-      if (!spread || spread->kind != analysis::ObjectMutationKind::kCopyProperties) Fail(Error::kInput);
+      if (!std::holds_alternative<analysis::ValueCopyProperties>(operation)) Fail(Error::kInput);
       return std::nullopt;
     };
     for (const auto& field : result.projection.data_definitions) {
@@ -184,7 +183,8 @@ class Reader {
       if (const auto slot = field_slot(field)) {
         updates.push_back({field.allocation, key_name(*slot), field.order, ObjectDataWrite{field.definition}});
       } else {
-        updates.push_back({field.allocation, {}, field.order, ObjectSpreadDefinition{field.definition}});
+        const auto& mutation = std::get<analysis::ValueCopyProperties>(graph.ops[field.definition.value].operation);
+        updates.push_back({field.allocation, {}, field.order, ObjectMutationDefinition{field.definition, mutation.kind}});
       }
     }
     result.state = Take(FoldObjectDescriptors(updates, left_));

@@ -17,6 +17,29 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · 含成员的对象原型设置（2026-12-06）
+
+- `6706293/react.development.cjs`、`6711609/react.production.min.cjs`
+  和 `6714346/react.profiling.min.cjs` 均完整导出并通过 Node 语法检查。
+  开发版方法 `6706495` 的原 PC 3312 设置调度器对象的原型，随后写入
+  数据属性并安装 getter。成员定义分析现在把原型设置作为同一个对象的
+  有序事件交给原有字面量计划和源码验证。
+  [旧版追踪](../../../artifacts/decompile/main-d16-react-unused-definition-read/record.log) ·
+  [三条记录](../../../artifacts/decompile/main-d16-proto-member-final/report.json) ·
+  [通用性审计](shape-restrictions-audit.md#对象原型设置与成员安装2026-12-06)
+- SDK O0/O2 夹具验证 32 组构造、继承读取和异常轨迹，同时验证同名
+  自有 getter 与三个原型设置的源码位置。顺序单测拒绝把原型操作移到
+  getter 后。定向 CTest 五项通过，五条已发布记录的 28 份制品按 8 worker
+  配置逐字节一致。三份实际 CommonJS 制品的位置表为空，指令位置复验
+  覆盖本次发布的 O0/O2 模块夹具。
+  [定向测试](../../../artifacts/decompile/main-d16-proto-member-delivery/ctest.log) ·
+  [夹具位置](../../../artifacts/decompile/main-d16-proto-member-positions/) ·
+  [对照](../../../artifacts/decompile/main-d16-proto-member-final/report.json)
+- 旧 ISA 用例的两条 computed_data 仍断言拒绝，基线 `158a8e87f` 的
+  语义工具已能完整恢复。这两条为预期过时，未纳入本次通过数。
+  [旧套件实测](../../../artifacts/decompile/main-d16-proto-member-isa-directed/test.log) ·
+  [基线复核](../../../artifacts/decompile/main-d16-proto-member-isa-baseline/report.json)
+
 ## 仓内动态 ABC `d16ea822` · Taro 入口完整恢复（2026-12-06）
 
 - `6660118/index.mjs` 完整导出 238,882 字节，Node 语法检查通过。方法
