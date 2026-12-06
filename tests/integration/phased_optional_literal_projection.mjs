@@ -335,7 +335,7 @@ async function observeOptionalRelease(run, releaseKind, failure) {
   }
 }
 
-function observeProtectedCalls(run, kinds, fault) {
+function observeProtectedCalls(run, kinds, fault, arity) {
   const events = [];
   const marker = {get code() { note('error code'); return 'original'; }};
   function note(event) {
@@ -351,7 +351,11 @@ function observeProtectedCalls(run, kinds, fault) {
     if (kind === 'noncallable') return 1;
     return function (arg) {
       assert.equal(this, receiver);
+      if (arity !== undefined) assert.equal(arguments.length, arity);
       note(`call ${index} ${arg}`);
+      if (kind === 'null result') return null;
+      if (kind === 'undefined result') return undefined;
+      if (kind === 'falsy result') return false;
       return {get size() { note(`result ${index}`); return index + 10; }};
     };
   }};
@@ -359,6 +363,8 @@ function observeProtectedCalls(run, kinds, fault) {
     get key() { note('method key'); return 'next'; },
     get first() { note('first argument'); return 1; },
     get second() { note('second argument'); return 2; },
+    prepare() { note('prepare state'); return 'prepared'; },
+    get other() { note('fallback'); return 'fallback'; },
   };
   const normalize = value => typeof value === 'object' && value !== null ? 'result object' : value;
   let caught;
@@ -513,6 +519,37 @@ try {
     }
   }
   console.log(`${protectedCalls} comparisons preserve separate method reads and the catch state of consecutive calls`);
+  let emptyCalls = 0;
+  for (const [name, body] of [
+    ['named', 'a = args.prepare(); b = receiver.next?.()?.size;'],
+    ['computed-result', 'a = args.prepare(); b = receiver.next?.()?.[args.key];'],
+    ['consecutive', 'a = receiver.next?.(); b = receiver.next?.()?.size;'],
+    ['computed-pair', 'a = receiver[args.key]?.(); b = receiver[args.key]?.()?.[args.key];'],
+    ['separate', 'a = receiver.next?.(); b = a?.size;'],
+    ['fallback', 'a = args.prepare(); b = receiver.next?.()?.size || args.other;'],
+  ]) {
+    const original = `export function run(receiver, args, report) {
+      let a, b;
+      try { ${body} } catch (error) { report(error?.code, a); }
+      return [a, b];
+    }`;
+    const {run: baseline} = await load(original);
+    for (const api of [12, 24]) for (const opt of [0, 2]) {
+      const {run: recovered} = await recover(`protected-empty-${name}-${api}-${opt}`, original, opt,
+        [`--target-api-version=${api}`]);
+      for (const kinds of [['nil receiver'], ['method', 'method'], ['missing', 'method'], ['method', 'missing'],
+        ['noncallable', 'method'], ['method', 'noncallable'], ['null result', 'null result'],
+        ['undefined result', 'undefined result'], ['falsy result', 'falsy result']]) {
+        const observed = observeProtectedCalls(baseline, kinds, undefined, 0);
+        for (const fault of [undefined, 'report', ...new Set(observed.events)]) {
+          assert.deepEqual(observeProtectedCalls(recovered, kinds, fault, 0),
+            observeProtectedCalls(baseline, kinds, fault, 0), `${name} API${api} O${opt} ${kinds} ${fault}`);
+          ++emptyCalls;
+        }
+      }
+    }
+  }
+  console.log(`${emptyCalls} zero-argument calls preserve arity, receiver, getter order and catch state`);
   const original = sealedReferenceSource('async');
   const earlyArgument = original.replace(replayedArguments,
     'const resultArgument = data?.result;\n' + replayedArguments.replace('data?.result', 'resultArgument'));

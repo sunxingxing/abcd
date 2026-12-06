@@ -177,12 +177,89 @@ void CheckStagedCall(StagedCall form) {
   }
 }
 
+enum class CopyHistory { kSame, kSourceChanged, kTargetChanged, kConditionalSave, kCapturedTarget };
+void CheckRepeatedExpressionSave(CopyHistory history, bool continuation) {
+  Syntax syntax(1, false, false, false, false);
+  auto& tree = syntax.tree;
+  tree.statements.clear(); tree.children.clear(); tree.expressions.clear(); tree.arguments.clear();
+  tree.scopes.resize(2);
+  tree.names.insert(tree.names.end(), {u"method", u"input", u"saved", u"received", u"key"});
+  const SymbolId method{3}, input{4}, saved{5}, received{6};
+  for (std::uint32_t name = 4; name < 8; ++name)
+    tree.symbols.push_back({{1}, {name}, BindingKind::kCompilerTemporary, DeclarationKind::kLet,
+        NameEvidence::kSynthesized, TemporaryReason::kCrossRegionValue});
+  const auto read = [&](SymbolId id) { return syntax.E(SymbolExpr{id}); };
+  const auto save = [&](SymbolId id, ExprId value) { return syntax.E(AssignmentExpr{SymbolTarget{id}, value}); };
+  const auto undef = [&] { return syntax.E(TreeLiteral{UndefinedLiteral{}}); };
+  const auto sequence = [&](ExprId left, ExprId right) { return syntax.E(SequenceExpr{left, right}); };
+  const auto guard = [&](SymbolId value, ExprId definition, ExprId branch, bool separated) {
+    const auto equal = [&](ExprId operand, ExprId literal) {
+      return syntax.E(BinaryExpr{analysis::BinaryOperator::kStrictEqual, operand, literal});
+    };
+    const auto nil = equal(separated ? read(value) : definition, syntax.E(TreeLiteral{NullLiteral{}}));
+    const auto absent = equal(read(value), undef());
+    auto test = syntax.E(LogicalExpr{TreeLogical::kOr, nil, absent});
+    if (separated) test = sequence(definition, test);
+    return syntax.E(ConditionalExpr{test, undef(), branch});
+  };
+  const auto first = save(saved, read(input));
+  auto lookup = syntax.E(MemberExpr{read({0}), NameId{3}});
+  if (history == CopyHistory::kSourceChanged || history == CopyHistory::kTargetChanged) {
+    const auto target = history == CopyHistory::kSourceChanged ? input : saved;
+    // This write commits after its RHS, whose inner save precedes it.
+    lookup = sequence(save(target, sequence(first, read({2}))), lookup);
+  } else if (history == CopyHistory::kConditionalSave) {
+    lookup = sequence(syntax.E(ConditionalExpr{read({1}), first, undef()}), lookup);
+  } else lookup = sequence(first, lookup);
+  const auto repeat = save(saved, read(input));
+  const auto call = syntax.E(CallExpr{read(method), {}, CallReference::kGuardedMember});
+  auto branch = sequence(repeat, call);
+  if (continuation) {
+    const auto property = syntax.E(MemberExpr{read(received), ComputedKey{read({1})}});
+    branch = guard(received, save(received, branch), sequence(save(saved, read(input)), property), true);
+  }
+  const auto root = guard(method, save(method, lookup), branch, false);
+  tree.arguments = {syntax.E(ArrayElement{ArrayValueElement{root}}),
+      syntax.E(ArrayElement{ArrayValueElement{read(saved)}})};
+  if (history == CopyHistory::kCapturedTarget) {
+    tree.symbols[saved.value].kind = BindingKind::kLocal;
+    tree.symbols[saved.value].temporary.reset();
+    tree.closure_captures.push_back(saved);
+    const auto capture = syntax.E(FunctionExpr{{1}, {0, 1}});
+    tree.arguments.push_back(syntax.E(ArrayElement{ArrayValueElement{capture}}));
+  }
+  tree.children = {syntax.S(DeclarationStmt{method, {}}), syntax.S(DeclarationStmt{input, read({2})}),
+      syntax.S(DeclarationStmt{saved, {}}), syntax.S(DeclarationStmt{received, {}}),
+      syntax.S(ReturnStmt{syntax.E(ArrayExpr{{0, static_cast<std::uint32_t>(tree.arguments.size())}})})};
+  tree.body = syntax.S(BlockStmt{{1}, 0, static_cast<std::uint32_t>(tree.children.size())});
+  Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(tree)));
+  const auto plan = std::get<NullishSyntax>(PlanNullishSyntax(tree));
+  const bool redundant = history == CopyHistory::kSame;
+  Check(plan.projections[root.value].has_value() == redundant);
+  if (redundant) {
+    std::ostringstream output;
+    const auto printed = PrintFunctionTree(tree, output);
+    Check(plan.Omission(repeat).has_value());
+    Check(!plan.Omission(first));
+    Check(std::holds_alternative<PrintedFunction>(printed));
+    Check(output.str().find("?.()") != std::string::npos);
+    if (continuation) Check(output.str().find("?.[key]") != std::string::npos);
+    const auto span = std::get<PrintedFunction>(printed).expressions[call.value];
+    Check(span.begin < span.end);
+    const auto skipped = std::get<PrintedFunction>(printed).expressions[repeat.value];
+    Check(skipped.begin == skipped.end);
+  }
+}
+
 }
 int main(int argc, char**) {
   for(const auto interference:{SaveInterference::kNone,SaveInterference::kSourceWrite,
       SaveInterference::kTargetWrite,SaveInterference::kConditionalSave})CheckGuardedSave(interference);
   for (const auto form : {StagedCall::kArgument, StagedCall::kChangedMethod, StagedCall::kNoArgument})
     CheckStagedCall(form);
+  for (const auto copy : {CopyHistory::kSame, CopyHistory::kSourceChanged, CopyHistory::kTargetChanged,
+      CopyHistory::kConditionalSave, CopyHistory::kCapturedTarget})
+    for (const bool continuation : {false, true}) CheckRepeatedExpressionSave(copy, continuation);
   std::array<std::uint64_t,64> baseline{};
   for (const unsigned guards : {1u,200u,201u,402u}) for(const bool formed:{false,true})
     for(const bool computed:{false,true}) for(const bool chained:{false,true}) for(const bool reverse:{false,true}) for(const bool value:{false,true}) for(const bool assigned:{false,true}) {

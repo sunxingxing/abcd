@@ -15,6 +15,8 @@ struct OptionalMemberSyntax {
   ExprId member, base, access;
   std::optional<NullishEffectId> effects;
   std::optional<ExprId> guarded_prefix;
+  // Earlier eager formation already established these private copies.
+  std::optional<ExprId> redundant_prefix;
 };
 // Retain the original call/arguments. A member call guards its receiver and
 // keeps its reference; a value call guards the stored callable and stays indirect.
@@ -25,6 +27,7 @@ struct OptionalCallSyntax {
   // Original sequence enclosing this postfix expression on the non-nullish
   // arm. Print its prefixes before the original first call argument.
   std::optional<ExprId> guarded_prefix;
+  std::optional<ExprId> redundant_prefix;
 };
 struct NullishFallbackSyntax { ExprId value; ExprId fallback; };
 enum class NullishForm : std::uint8_t { kOptionalMember, kOptionalCall, kFallback };
