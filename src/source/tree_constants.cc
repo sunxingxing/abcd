@@ -69,6 +69,10 @@ class ConstantResolver {
         uses_.push_back({write->name, id, TextUse::kMember});
       else if (const auto* string = std::get_if<analysis::ValueString>(&op.operation))
         uses_.push_back({string->string, id, TextUse::kLiteral});
+      else if (const auto* pattern = std::get_if<analysis::ValueArrayPattern>(&op.operation)) {
+        if (const auto* pool = pattern->fallback ? std::get_if<abc::PoolIndex>(&*pattern->fallback) : nullptr)
+          uses_.push_back({*pool, id, TextUse::kLiteral});
+      }
       else if (const auto* thrown = std::get_if<analysis::ValueThrow>(&op.operation);
                thrown && thrown->kind == analysis::ThrowKind::kNamedTdz) {
         if (!thrown->tdz_name) throw Error::kGuardName;

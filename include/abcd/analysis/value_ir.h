@@ -161,7 +161,11 @@ struct ValueIteratorAcquire {
 // Certified array-pattern protocol action (semantic ArrayPatternOperation):
 // acquire has the iterable operand and an internal record result; step reads
 // the record (protocol operand) and yields the element; close reads it.
-struct ValueArrayPattern { PatternAction action; bool operator==(const ValueArrayPattern&) const = default; };
+struct ValueArrayPattern {
+  PatternAction action;
+  std::optional<PatternDefault> fallback = {};
+  bool operator==(const ValueArrayPattern&) const = default;
+};
 struct ValueObjectCheck { bool operator==(const ValueObjectCheck&) const = default; };
 struct ValuePropertyDelete { bool operator==(const ValuePropertyDelete&) const = default; };
 struct ValuePropertyRead { PropertyLookup lookup = PropertyLookup::kObject; bool operator==(const ValuePropertyRead&) const = default; };

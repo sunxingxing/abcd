@@ -230,6 +230,7 @@ struct PrivateFieldName { std::uint16_t ordinal; };
 struct SymbolName { SymbolId id; };
 struct ArrayRestCursor { const ArrayPatternSurface* pattern; };
 struct ArrayPatternCursor { const ArrayPatternSurface* pattern; std::uint32_t index; };
+struct ArrayPatternFallback { const TreeLiteral* value; };
 struct ObjectRestCursor { const ObjectRestSurface* pattern; std::uint32_t index; };
 struct TemplateChunk { ExprId object; std::uint32_t index; };
 struct TemplateStart { ExprId object; };
@@ -265,7 +266,7 @@ struct ParameterCursor { std::uint32_t index; };
 struct EndParameter { std::uint32_t index; };
 using PrintAction = std::variant<TemplateStart, TemplateChunk, std::string_view, ExprId, EndExpression, ProjectedExpression, ProjectElidedOperands, ExpressionOperand, BooleanOperand, PostfixSpine, StagedMemberReference, NullishValue, NullishEffects, QuotedKey,
     Statement, EndStatement, ArkAsyncIteratorBody, RestoreAsyncIterator, BlockCursor, Indent, PropertyKey, PrivateFieldName, SymbolName, ArgumentCursor, GuardedArguments, StagedOptionalArgument,
-    ObjectCursor, ObjectRestCursor, ArrayRestCursor, ArrayPatternCursor, EndProperty, BeginFunction, EndFunction, BeginGeneratorMethodBody,
+    ObjectCursor, ObjectRestCursor, ArrayRestCursor, ArrayPatternCursor, ArrayPatternFallback, EndProperty, BeginFunction, EndFunction, BeginGeneratorMethodBody,
     BeginGeneratorContinuation, EndGeneratorMethodBody,
     ParameterCursor, EndParameter, SnapshotCursor, DerivedClassBody, ArrayArgumentCursor, LoopHeader, LoopHeaderCursor, ElideStatement, LoopBody, LoopTransitionEnd, LoopInitializerCursor, LoopDeclarationCursor, LoopKeyword, BlockBoundary>;
 struct OwnedAction { std::size_t owner; std::size_t depth; PrintAction action; };
@@ -3117,12 +3118,17 @@ class TreePrinter {
       Name(*target.symbol);
     }
   }
+  void Run(ArrayPatternFallback fallback) {
+    Append(" = ");
+    Expression(*fallback.value);
+  }
   void Run(ArrayPatternCursor at) {
     if (at.index == at.pattern->target_count) return;
     if (at.index) Append(", ");
     const auto index = at.pattern->first_target + at.index;
     const auto& target = Variables().array_patterns.targets[index];
     Push(ArrayPatternCursor{at.pattern, at.index + 1});
+    if (target.fallback) Push(ArrayPatternFallback{&*target.fallback});
     if (target.symbol) Name(*target.symbol);
     else if (target.member_assignment) {
       const auto& assignment = std::get<AssignmentExpr>(Tree().expressions[target.member_assignment->value].expression);
@@ -3147,7 +3153,12 @@ class TreePrinter {
         if (prefix[i].symbol) {
           line(4);
           ArrayRestTarget(pattern, prefix[i], i);
-          Append(" = "); ArrayRestName(pattern, "Item"); Append(";");
+          Append(" = "); ArrayRestName(pattern, "Item");
+          if (prefix[i].fallback) {
+            Append(" === void 0 ? "); Expression(*prefix[i].fallback);
+            Append(" : "); ArrayRestName(pattern, "Item");
+          }
+          Append(";");
         }
         line(4);
         ArrayRestName(pattern, "Prefix"); Append(" += 1;");
@@ -3171,7 +3182,10 @@ class TreePrinter {
       if (!prefix[i].symbol) continue;
       line(1);
       Append("if ("); ArrayRestName(pattern, "Prefix"); Append(" <= "); Numeric(i); Append(") ");
-      ArrayRestTarget(pattern, prefix[i], i); Append(" = void 0;");
+      ArrayRestTarget(pattern, prefix[i], i); Append(" = ");
+      if (prefix[i].fallback) Expression(*prefix[i].fallback);
+      else Append("void 0");
+      Append(";");
     }
     if (targets.back().symbol) {
       line(1);

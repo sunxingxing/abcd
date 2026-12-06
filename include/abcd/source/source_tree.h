@@ -123,11 +123,11 @@ struct TreeModuleAlias {
   // original store. Imported/enclosing aliases never become local declarations.
   bool local = false;
 };
-struct UndefinedLiteral {};
-struct NullLiteral {};
-struct BooleanLiteral { bool value; };
-struct IntegerLiteral { std::int32_t value; };
-struct NumberLiteral { std::uint64_t bits; };
+struct UndefinedLiteral { bool operator==(const UndefinedLiteral&) const = default; };
+struct NullLiteral { bool operator==(const NullLiteral&) const = default; };
+struct BooleanLiteral { bool value; bool operator==(const BooleanLiteral&) const = default; };
+struct IntegerLiteral { std::int32_t value; bool operator==(const IntegerLiteral&) const = default; };
+struct NumberLiteral { std::uint64_t bits; bool operator==(const NumberLiteral&) const = default; };
 using TreeLiteral = std::variant<UndefinedLiteral, NullLiteral, BooleanLiteral,
                                  IntegerLiteral, NumberLiteral, TextId>;
 enum class NewTargetForm : std::uint8_t { kAbiEntry, kInstruction };
@@ -361,7 +361,11 @@ struct HostReceiverCallExpr { ExprId callee, receiver; ArgumentRange arguments; 
 // One certified array-pattern protocol action (array-patterns.md): acquire
 // reads the iterable, step/close read the private pattern record. Prints only
 // inside the verified contiguous ArrayPatternSurface as native `[t, ...] = e`.
-struct ArrayPatternExpr { analysis::PatternAction action; ExprId operand; };
+struct ArrayPatternExpr {
+  analysis::PatternAction action;
+  ExprId operand;
+  std::optional<TreeLiteral> fallback = {};
+};
 using TreeExpression = std::variant<TreeLiteral, SymbolExpr, GlobalNameExpr, RealmObjectExpr,
     SymbolConstructorExpr, ThisExpr, MemberExpr, PrivateFieldExpr,
                                     UnaryExpr, AwaitExpr, YieldExpr, BinaryExpr, LogicalExpr, ConditionalExpr, AssignmentExpr, UpdateExpr, SequenceExpr,

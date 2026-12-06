@@ -17,6 +17,27 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · 分类页数组解构默认值（2026-12-06）
+
+- `3882065/index_taro_comp.mjs` 的方法 `3883000` 内有两处固定长度数组
+  解构。第二次推进在取得 `undefined` 时装入字符串，再进入原有关闭逻辑。
+  旧 Step 回放只容许原元素，无法证明该替换，之后作为通用迭代器处理时在
+  `CloseEntryError::kLoop` 拒绝。新回放保留同一接收者、推进次数与异常边，
+  仅在返回正常元素保持原值且三种 undefined 来源均得到相同常量时发布默认值。
+  [旧版回放](../../../artifacts/decompile/main-d16-cate-3883000-step-trace/trace.log) ·
+  [两处新证明](../../../artifacts/decompile/main-d16-array-default-trace/real.log)
+- SDK O0/O2 的 770 组行为对照覆盖字符串、整数、Boolean、普通固定解构和
+  带 rest 的默认值，包含空迭代器、显式 undefined、null、false 和异常。
+  可执行默认值调用保留原拒绝。五条已验证近邻的 24 份制品逐字节一致，
+  包括购物车记录。分类页仍未完整，当前首个拒绝来自异步方法 `3892247`
+  的 `EvaluationError::kOwnership > EvaluationObligation::kPlan`。四项
+  定向 CTest 通过，原有 rest 测试覆盖新增的常量替换和索引 setter。
+  [四项测试](../../../artifacts/decompile/main-d16-array-default-final/ctest.log) ·
+  [后续异步拒绝](../../../artifacts/decompile/main-d16-cate-3892247-trace/trace.log) ·
+  [定向清单与制品对照](../../../artifacts/decompile/main-d16-array-default-final/verification.json) ·
+  [编译夹具](../../../tests/integration/array_pattern_default.mjs) ·
+  [通用性审计](shape-restrictions-audit.md#数组解构的常量默认值2026-12-06)
+
 ## 仓内动态 ABC `d16ea822` · 购物车记录完整恢复（2026-12-06）
 
 - `3825896/index_taro_comp.mjs` 完整导出 1,138,618 字节，整份源码通过

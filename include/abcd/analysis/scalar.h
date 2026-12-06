@@ -9,9 +9,11 @@ struct Accumulator {};
 enum class SpecialValue { kUndefined, kNull, kTrue, kFalse, kNaN, kInfinity };
 struct IntegerLiteral {
   std::int32_t value;
+  bool operator==(const IntegerLiteral&) const = default;
 };
 struct Float64Bits {
   std::uint64_t value;
+  bool operator==(const Float64Bits&) const = default;
 };
 // CREATEEMPTYARRAY creates a fresh ordinary JS array. The encoded operand is
 // an inline-cache slot, not an array length; keep it out of source semantics.

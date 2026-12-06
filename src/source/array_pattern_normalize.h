@@ -30,7 +30,8 @@ struct ArrayPatternBody {
 // instructions and their four kinds of try region are removed. A pattern is
 // folded only if no branch or handler outside it enters its interior and no
 // removed register write is live at the pattern's normal or exceptional
-// exits. Unmatched acquisitions are left untouched (for-of, defaults, rest...).
+// exits. Step replay can certify a primitive default on the undefined route.
+// Unmatched acquisitions, including defaults that run user code, stay intact.
 // `pcs` maps the input body to original PCs (empty: identity).
 // Checked replay shares one raw edge index for all candidates. Per candidate,
 // liveness propagates at most one change per tracked register per edge.

@@ -97,10 +97,18 @@ A step can also reach its next protected operation through a pure conditional
 continuation. Boundary discovery uses the original dispatch and is followed by
 replay on the original edges. Replay distinguishes an actual yielded
 `undefined` from exhaustion when a pure strict comparison observes it.
-A removable default must leave exactly the step result on every normal
-completion. Thus `void 0` can disappear, while a replacement value or an
-effectful default needs a separate representation. The first step borrows an
-exact `undefined` register fact established by the acquisition prelude. A
+A default of `void 0` can disappear since it leaves the step result intact.
+Replay can also certify an inert primitive replacement. The non-undefined
+value must reach the target unchanged. Exhaustion, prior exhaustion and a
+yielded `undefined` must all give that same target the identical primitive.
+The proof still accounts for the original writes on every route. If another
+live target observes the raw element or a different replacement, one synthetic
+Step cannot publish both values. The liveness check therefore keeps the
+original bytecode in that case. The default belongs to the Step certificate,
+is checked against the projected literal and prints as a native element
+initializer. Calls and other effectful defaults remain outside this proof.
+The first step borrows an exact `undefined` register fact established by the
+acquisition prelude. A
 local accumulator store can serve as a result carrier even when the original
 store is on an alternate normal arm. Every normal outcome must have the same
 result in that slot, and exit liveness decides whether the original store or

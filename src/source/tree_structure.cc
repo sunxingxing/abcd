@@ -402,6 +402,16 @@ class StructureCheck {
     if (const auto* name = std::get_if<NameId>(&key))
       RequireTree(name->value < tree_.names.size(), Error::kRange);
   }
+  void CheckLiteral(const TreeLiteral& literal) const {
+    if (const auto* text = std::get_if<TextId>(&literal))
+      RequireTree(text->value < tree_.texts.size(), Error::kRange);
+    if (const auto* number = std::get_if<NumberLiteral>(&literal)) {
+      const auto value = std::bit_cast<double>(number->bits);
+      const auto canonical = std::bit_cast<std::uint64_t>(std::numeric_limits<double>::quiet_NaN());
+      RequireTree(!std::isnan(value) || number->bits == canonical ||
+          analysis::detail::FloatNumberKinds({number->bits}).IsNumber(), Error::kUnsupportedSyntax);
+    }
+  }
   void Expression(const ExprNode& node, ExprId id) {
     RequireTree(node.origin.value < tree_.origins.size(), Error::kOrigin);
     if (destination_) {
@@ -419,6 +429,11 @@ class StructureCheck {
         RequireTree(DynamicImports(tree_.identity.contract) && ModuleNamespaces(tree_.identity.contract), Error::kUnsupportedSyntax);
       } else if constexpr(std::is_same_v<T,ArrayPatternExpr>) {
         RequireTree(ArrayPatternAcquisition(tree_.identity.contract), Error::kUnsupportedSyntax);
+        if (expression.fallback) {
+          RequireTree(expression.action == analysis::PatternAction::kStep &&
+              !std::holds_alternative<UndefinedLiteral>(*expression.fallback), Error::kUnsupportedSyntax);
+          CheckLiteral(*expression.fallback);
+        }
       } else if constexpr(std::is_same_v<T,TemplateObjectExpr>) {
         VerifyTemplateLiteral(expression,tree_.texts,tree_.identity.contract,budget_);
       } else if constexpr(std::is_same_v<T,RegExpExpr>) {
@@ -431,14 +446,7 @@ class StructureCheck {
         budget_.Step(tree_.texts[expression.text.value].size());
         RequireTree(ValidBigIntLiteral(tree_.texts[expression.text.value]), Error::kUnsupportedSyntax);
       } else if constexpr (std::is_same_v<T, TreeLiteral>) {
-        if (const auto* text = std::get_if<TextId>(&expression))
-          RequireTree(text->value < tree_.texts.size(), Error::kRange);
-        if (const auto* number = std::get_if<NumberLiteral>(&expression)) {
-          const auto value = std::bit_cast<double>(number->bits);
-          const auto canonical = std::bit_cast<std::uint64_t>(std::numeric_limits<double>::quiet_NaN());
-          RequireTree(!std::isnan(value) || number->bits == canonical ||
-              (analysis::detail::FloatNumberKinds({number->bits}).IsNumber()), Error::kUnsupportedSyntax);
-        }
+        CheckLiteral(expression);
       } else if constexpr (std::is_same_v<T, SymbolExpr>) {
         scopes_.Reference(expression.symbol);
         if (expression.approximate_import)

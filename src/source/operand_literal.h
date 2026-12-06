@@ -28,5 +28,15 @@ inline std::optional<TreeLiteral> OperandLiteral(const analysis::ValueOperand& o
   }
   return {};
 }
+// Pool-backed strings use the same checked TextId as an ordinary ValueString.
+inline std::optional<TreeLiteral> PatternDefaultLiteral(
+    const analysis::PatternDefault& fallback, std::optional<TextId> text) {
+  return std::visit([&](auto value) -> std::optional<TreeLiteral> {
+    using T = decltype(value);
+    if constexpr (std::is_same_v<T, abc::PoolIndex>)
+      return text ? std::optional<TreeLiteral>{*text} : std::nullopt;
+    else return OperandLiteral(value);
+  }, fallback);
+}
 }  // namespace abcd::source
 #endif  // ABCD_SOURCE_OPERAND_LITERAL_H_

@@ -33,6 +33,7 @@
 #include "native_arguments.h"
 #include "original_flow.h"
 #include "original_inputs.h"
+#include "operand_literal.h"
 #include "phase_evaluation.h"
 #include "sendable_class.h"
 #include "staged_literal_names.h"
@@ -703,6 +704,13 @@ class OperandCheck {
             original_.operations[i].completion=OriginalCompletionBoundary::kIntrinsicAction;
           }
           RequireMeaning(ArrayPatternAcquisition(tree_.identity.contract) && pattern.action==operation.action, Error::kUnsupportedOperation);
+          RequireMeaning(pattern.fallback.has_value() == operation.fallback.has_value(), Error::kConstant);
+          if (operation.fallback) {
+            const auto* text = std::get_if<TextId>(&constants_.operations[i]);
+            RequireMeaning(!text || text->value < constants_.text_count, Error::kConstant);
+            const auto expected = PatternDefaultLiteral(*operation.fallback, text ? std::optional{*text} : std::nullopt);
+            RequireMeaning(expected && pattern.fallback == expected, Error::kConstant);
+          }
           InputAt(0, pattern.operand);
         } else if constexpr (std::is_same_v<T, analysis::ValueNewTarget>) {
           original_.operations[i].intrinsic_expression=expression;

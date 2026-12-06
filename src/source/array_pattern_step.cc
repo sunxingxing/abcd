@@ -7,7 +7,6 @@
 
 #include "abcd/abc/string_entity.h"
 #include "abcd/analysis/detail/idf_scratch.h"
-#include "abcd/analysis/semantic_ir.h"
 #include "method_timing.h"
 
 namespace abcd::source {
@@ -18,14 +17,21 @@ void Require(bool condition) { if (!condition) throw Unproved{}; }
 
 enum class Kind : std::uint8_t {
   kExternal, kUnknown, kIterator, kNext, kResult, kUndefined, kFalse, kTrue,
-  kFalsyDone, kTruthyDone, kElement, kException, kCollector, kIndex, kNextIndex, kOne, kOtherInteger
+  kFalsyDone, kTruthyDone, kElement, kException, kCollector, kIndex, kNextIndex, kOne, kOtherInteger,
+  kLiteral
 };
 struct Value {
   Kind kind;
   abc::RegisterId origin{};
+  std::optional<PatternDefault> literal = {};
   bool operator==(const Value&) const = default;
   bool operator==(Kind other) const { return kind == other; }
 };
+std::optional<PatternDefault> DefaultValue(const Value& value) {
+  if (value == Kind::kFalse) return SpecialValue::kFalse;
+  if (value == Kind::kTrue) return SpecialValue::kTrue;
+  return value.literal;
+}
 enum class Event : std::uint8_t { kNext, kObject, kDone, kValue, kStore, kEnd };
 constexpr std::array kEvents{Event::kNext, Event::kObject, Event::kDone, Event::kValue, Event::kStore, Event::kEnd};
 
@@ -84,15 +90,24 @@ class StepReplay {
     if (!input_.member_inputs.empty()) RecordWriteFailure(proof.active_write_failure, false);
     const auto parameter = parameter_write_;
     bool accumulator_value = acc_ == Kind::kElement;
+    std::optional<Value> absent_acc;
     struct BindingSites {
       std::optional<std::size_t> success;
       std::optional<std::size_t> alternate;
+      std::optional<Value> absent;
+    };
+    const auto agree = [&](std::optional<Value>& previous, const Value& observed) {
+      if (observed != Kind::kUndefined && (rest_ || !undefined_partition_ || !DefaultValue(observed)))
+        return false;
+      if (previous) return *previous == observed;
+      previous = observed;
+      return true;
     };
     std::pmr::map<abc::RegisterId, BindingSites> bindings(&memory_);
     std::pmr::vector<ArrayStepResultCopy> copies(&memory_);
     for (const auto& [reg, state] : slots_) {
       if (state.value != Kind::kElement) continue;
-      bindings.emplace(reg, BindingSites{state.copy_source ? std::nullopt : state.store, {}});
+      bindings.emplace(reg, BindingSites{state.copy_source ? std::nullopt : state.store, {}, {}});
       if (state.copy_source) copies.push_back({*state.store, reg, *state.copy_source});
     }
     for (const Scenario done : {Scenario{false, true, {}}, Scenario{true, true, {}}, Scenario{false, false, {}, true}}) {
@@ -101,7 +116,7 @@ class StepReplay {
       if (!input_.member_inputs.empty()) RecordWriteFailure(
           done.finishes ? proof.exhausted_write_failure : proof.active_write_failure, done.finishes);
       Require(parameter_write_ == parameter);
-      accumulator_value &= acc_ == Kind::kUndefined;
+      accumulator_value = accumulator_value && agree(absent_acc, acc_);
       if (rest_ && !done.undefined_element) {
         // Both exhaustion routes must deliver the array to the same
         // original binding. The collector can otherwise stay in its slot.
@@ -121,12 +136,34 @@ class StepReplay {
         if (done.already_done) Require(result_binding_ == binding);
         else result_binding_ = binding;
       }
-      std::erase_if(bindings, [&](const auto& binding) { return Read(binding.first) != Kind::kUndefined; });
-      for (auto& [reg, sites] : bindings) {
-        if (sites.success || sites.alternate) continue;
-        const auto at = slots_.find(reg);
-        if (at != slots_.end() && !at->second.copy_source) sites.alternate = at->second.store;
+      for (auto binding = bindings.begin(); binding != bindings.end();) {
+        auto& [reg, sites] = *binding;
+        if (!agree(sites.absent, Read(reg))) {
+          binding = bindings.erase(binding);
+          continue;
+        }
+        if (!sites.success && !sites.alternate) {
+          const auto at = slots_.find(reg);
+          if (at != slots_.end() && !at->second.copy_source) sites.alternate = at->second.store;
+        }
+        ++binding;
       }
+    }
+    // A certified Step publishes one result. Any raw or different result
+    // left in a register must pass the enclosing exit-liveness check.
+    const auto merge_default = [&](const Value& value) {
+      if (const auto fallback = DefaultValue(value)) {
+        Require(!proof.fallback || *proof.fallback == *fallback);
+        proof.fallback = fallback;
+      }
+    };
+    if (accumulator_value) merge_default(*absent_acc);
+    for (const auto& [reg, sites] : bindings) merge_default(*sites.absent);
+    if (proof.fallback) {
+      accumulator_value = accumulator_value && DefaultValue(*absent_acc) == proof.fallback;
+      std::erase_if(bindings, [&](const auto& binding) {
+        return DefaultValue(*binding.second.absent) != proof.fallback;
+      });
     }
     memory_.Observe(writes_.size() * sizeof(abc::RegisterId));
     proof.normal_writes.assign(writes_.begin(), writes_.end());
@@ -257,19 +294,26 @@ class StepReplay {
       return {Kind::kIndex};
     return value;
   }
-  Value Read(ScalarValue value) const {
+  Value Read(ScalarValue value, bool after_step = false) const {
     if (const auto* reg = std::get_if<abc::RegisterId>(&value)) return RefineIndex(Read(*reg));
     if (std::holds_alternative<Accumulator>(value)) return RefineIndex(acc_);
-    if (const auto* literal = std::get_if<IntegerLiteral>(&value))
+    if (const auto* literal = std::get_if<IntegerLiteral>(&value)) {
+      if (after_step) return {Kind::kLiteral, {}, *literal};
       return {literal->value == 1 ? Kind::kOne : Kind::kOtherInteger};
+    }
+    if (const auto* literal = std::get_if<Float64Bits>(&value); after_step && literal)
+      return {Kind::kLiteral, {}, *literal};
     const auto* special = std::get_if<SpecialValue>(&value);
     Require(special);
     switch (*special) {
       case SpecialValue::kUndefined: return {Kind::kUndefined};
       case SpecialValue::kTrue: return {Kind::kTrue};
       case SpecialValue::kFalse: return {Kind::kFalse};
-      default: throw Unproved{};
+      case SpecialValue::kNull: case SpecialValue::kNaN: case SpecialValue::kInfinity:
+        Require(after_step);
+        return {Kind::kLiteral, {}, *special};
     }
+    throw Unproved{};
   }
   Value Unary(const UnaryExpression& expression) const {
     const auto value = Read(expression.input);
@@ -367,6 +411,7 @@ class StepReplay {
       Require(value);
       const auto& op = value->operation;
       std::size_t next = i + 1;
+      const bool after_step = !rest_ && !raised && !scenario.fails && *event == expected;
       if (const auto* branch = std::get_if<BranchOperation>(&op)) {
         if (Unary(branch->predicate) == Kind::kTrue) next = Site(branch->target);
       } else if (const auto* jump = std::get_if<JumpOperation>(&op)) {
@@ -379,7 +424,7 @@ class StepReplay {
             value->effects.exceptional == ExceptionalCompletion::kImpossible;
         Require(source || unary || binary);
         if (source || unary) Require(pure);
-        const auto result = source ? Read(*source) : unary ? Unary(*unary) :
+        const auto result = source ? Read(*source, after_step) : unary ? Unary(*unary) :
             Binary(*binary, pure, rest_ && !raised && *event == Event::kEnd);
         if (const auto* dest = std::get_if<abc::RegisterId>(&assignment->destination)) {
           const bool from_acc = source && std::holds_alternative<Accumulator>(*source);
@@ -388,13 +433,20 @@ class StepReplay {
             // event. A throw or a hidden ABI slot cannot perform it.
             Require(dest->value >= frame_.first_parameter.value && dest->value < frame_.registers &&
                 !raised && !parameter_write_ && from_acc && *event == expected &&
-                result == (scenario.finishes || scenario.undefined_element ? Kind::kUndefined : Kind::kElement));
+                (scenario.finishes || scenario.undefined_element
+                    ? result == Kind::kUndefined || (!rest_ && DefaultValue(result).has_value())
+                    : result == Kind::kElement));
             parameter_write_ = *dest;
           }
           const auto* copy = source ? std::get_if<abc::RegisterId>(source) : nullptr;
           slots_.insert_or_assign(*dest, Slot{result, from_acc || copy ? std::optional{i} : std::nullopt, true,
               copy ? std::optional{*copy} : std::nullopt});
         } else acc_ = result;
+      } else if (const auto* string = std::get_if<StringLoad>(&op); string && after_step) {
+        Require(string->kind == PoolTextKind::kString && value->effects.normal == LanguageEffect::kNone &&
+            value->effects.before_throw == LanguageEffect::kNone &&
+            value->effects.exceptional == ExceptionalCompletion::kImpossible);
+        acc_ = {Kind::kLiteral, {}, string->value};
       } else if (const auto* store = std::get_if<LexicalStore>(&op)) {
         // The original lexical store remains after collection. Only exact
         // normal exhaustion can enter it, including an already-done iterator.
