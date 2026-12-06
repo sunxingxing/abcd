@@ -17,6 +17,32 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · 展开对象后的短路字段（2026-12-06）
+
+- `4546669/goto.mjs` 完整导出 6,189 字节。方法 `4547271` 在 PC 121
+  建立对象，在 PC 126 展开，随后依次计算并提交两个有短路回退值的字段。
+  选区原先以求值臂块的存储编号判断就绪。Phi 入边拆分把两个立即值放到了
+  合流块之后，原检查因此拒绝选区，展开对象的暂存路径无法完成。现在读取
+  既有 Phi 操作数，并沿用表达式树可按需生成无效果立即值的条件。其他表达式
+  依赖仍须满足构建顺序，原有控制、读取、效应和异常核对保留。
+  [首个失败跟踪](../../../artifacts/decompile/main-d16-goto-logical-availability/trace.log) ·
+  [源码和位置](../../../artifacts/decompile/main-d16-goto-join-availability/verification.json) ·
+  [通用性审计](shape-restrictions-audit.md#展开对象后的短路字段2026-12-06)
+- Release 构建成功。9 项定向集成测试通过，新增 O0/O2 夹具通过 2,464 组
+  行为对照，真实输出通过 Node 语法检查和 210 组提取表达式对照。
+  `logical_regions_test` 在候选与同配置重链接的基线 `86fccdf80` 上均在
+  第 767 行失败。相邻的 `4505164` 仍完整，清单、声明及元数据逐字节一致。
+  源码中三处方法仅更换临时变量编号，另一处把短路结果直接写入字段。
+  120 组对照覆盖这次内联。位置映射保留旧指令来源，新增 7 条方法位置。
+  [定向测试](../../../artifacts/decompile/main-d16-goto-join-availability/ctest.log) ·
+  [旧版单测](../../../artifacts/build/goto-join-availability-baseline/test.log) ·
+  [实样行为对照](../../../artifacts/decompile/main-d16-goto-oracles/actual-runtime.log) ·
+  [相邻记录对照](../../../artifacts/decompile/main-d16-goto-oracles/retained-runtime.log) ·
+  [位置来源核对](../../../artifacts/decompile/main-d16-goto-oracles/retained-position-origins.json)
+- 下一条 `4548355/pages/goodlist/index_taro_comp.mjs` 已单条复现。方法
+  `4549419` 在 PC 2538 拒绝字面量暂存，首个拒绝条件待追踪。
+  [定向失败清单](../../../artifacts/decompile/main-d16-after-goto/record/manifest.json)
+
 ## 仓内动态 ABC `d16ea822` · 嵌套谓词的 Phi 入边归属（2026-12-06）
 
 - `4505164/index_taro_comp.mjs` 完整导出 435,876 字节。方法 `4508020`
@@ -691,6 +717,9 @@
   后续已按顺序修复，见本页字面量的条件实参与边复制一节。
   [四条复核](../../../artifacts/decompile/main-a9bcae798-super-regression-head) ·
   [剩余回归复现](../../../artifacts/decompile/main-dynamic-regression-5741512/record/manifest.json)
+- 应独立报告复查，本次构建再定向验证同四条记录，均完整且通过 Node
+  语法检查，24 份制品逐字节一致。
+  [定向复查](../../../artifacts/decompile/main-receiver-snapshot-join-availability)
 
 ## 仓内动态 ABC `d0de4fe4` · 短路分支内的独立 catch 快照（2026-12-06）
 

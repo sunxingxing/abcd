@@ -1,5 +1,30 @@
 # 按用户要求进行的恢复条件审计
 
+## 展开对象后的短路字段（2026-12-06）
+
+1. **是否共因。** 实样两个短路选择的求值臂在 Phi 入边拆分后存储在合流块
+   之后。`Available` 拒绝选区，后续对象展开的基值才保留了快照归属。独立
+   编译的全局调用、局部调用、成员调用、分支与重复展开变体在旧版 O2 同样
+   到达对象展开的暂存失败。控制流已证明两个选区的入边，没有丢失到达路径。
+   [首个拒绝跟踪](../../../artifacts/decompile/main-d16-goto-logical-availability/trace.log) ·
+   [独立编译的旧结果](../../../artifacts/decompile/main-d16-goto-spread-sdk-baseline)
+2. **还会在哪里发生。** 同一入边拆分可影响成员或局部调用的短路实参、
+   分支内字段及一次以上的展开。无选择的版本和 try/catch 近邻在旧版已完整。
+   SDK O2 的另一个例子混合 `&&` 与 `??`，其带副作用的右臂仍在展开暂存
+   路径被拒，首个不同义务需单独跟踪。
+   [行为夹具](../../../tests/integration/object_spread_selected_fields.mjs) ·
+   [混合选择近邻](../../../artifacts/decompile/main-d16-goto-spread-sdk-trial/effect-2/manifest.json)
+3. **什么可以复用。** 已验证的短路区域可让表达式树在合流点为精确的 Phi
+   右值构造无效果的立即量。真实生产者和条件式依赖的就绪约束继续有效。
+   O0/O2 对照观察 getter、代理描述符、属性顺序、`__proto__` 自有键、调用
+   接收者、重复展开及异常。真实表达式按源码位置提取后与独立实现比较。
+   [定向测试](../../../artifacts/decompile/main-d16-goto-join-availability/ctest.log) ·
+   [真实表达式对照](../../../artifacts/decompile/main-d16-goto-oracles/actual-runtime.log)
+4. **是否统一。** [选区可用性](../../../src/source/logical_evaluation.cc)
+   复用控制分析选择的入边值及 `IsSelectionConstant`。表达式树的独立构建
+   用同一条件按需产生立即值，其他读取和效果仍由原求值证明确认。新增工作
+   是一次常数时间的 SSA 查询，没有新图、索引、求解或重复构建。
+
 ## 嵌套谓词的 Phi 入边归属（2026-12-06）
 
 1. **是否共因。** 实样和 SDK O0/O2 的逐项空值测试均可组合成各自的实参，

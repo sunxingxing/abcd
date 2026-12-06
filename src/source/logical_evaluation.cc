@@ -213,8 +213,14 @@ bool Available(const ValueProgram& graph, const SelectionRegion& region, const s
   if (header.prefix_end && graph.ops[header.prefix_end->value].order >= graph.ops[region.boolean.value].order) return false;
   const auto join = graph.blocks[region.join.value].first_op.value;
   if (region.last_dependency) return region.last_dependency->value < join;
-  return region.branch.value < join &&
-      (!region.evaluate || graph.blocks[region.evaluate->value].first_op.value < join);
+  if (region.branch.value >= join) return false;
+  // The ordinary forest builds a fused selection at its join. A split
+  // incoming edge may allocate its primitive leaf after that point: the
+  // forest already spells that leaf on demand. Other producers still need
+  // their syntax before the join. Neither check uses the arm block number.
+  const auto* right = std::get_if<ValueId>(&region.right);
+  const auto* producer = right ? std::get_if<OpResult>(&graph.values[right->value].origin) : nullptr;
+  return producer && (producer->op.value < join || IsSelectionConstant(graph, producer->op));
 }
 std::optional<OpId> ScopedJoinPrefix(const ValueProgram& graph, WorkBlockId join, OpId end) {
   if (graph.ops[end.value].block == join) return end;
