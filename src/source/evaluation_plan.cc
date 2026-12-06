@@ -1298,15 +1298,18 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         ComposeCheckedCalls(graph, plan, selection_budget);
         if (!checked_suffix) BuildMemberUpdates(graph, plan, selection_budget);
         if (!MemberUpdates(plan).updates.empty()) ComposePhaseExpressions(graph, plan, selection_budget);
-        const auto compose_references = [&] {
+        const auto compose_references = [&](bool project_native_fields) {
           BuildComposedSelectionOperands(graph, plan, selection_budget);
+          // Native fields can supply a complete operand of the enclosing
+          // Reference. Publish their ordering before replay consumes it.
+          if (project_native_fields) ComposeNativeLiteralFields(graph, plan, selection_budget);
           if (!ComposeNestedPhaseReferences(graph, plan, selection_budget, guarded_argument)) return false;
           BuildComposedSelectionOperands(graph, plan, selection_budget);
           return true;
         };
         // Close provable nested calls before a field forest retains their
         // separate callee and argument saves as statement prefixes.
-        compose_references();
+        const bool composed_references = compose_references(true);
         const bool unplaced_fields = BuildLiteralFieldForests(graph, plan, selection_budget);
         const auto compose_fields = [&] {
           BuildPhasedObjectOperands(graph, plan, selection_budget);
@@ -1319,10 +1322,11 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
               selection_budget.Step();
               return IsStagedLiteral(plan.literals ? &*plan.literals : nullptr, root);
             });
-        if (!plan.literal_fields.objects.empty() || checked_fields) {
+        const bool field_composition = !plan.literal_fields.objects.empty() || checked_fields;
+        if (field_composition) {
           compose_fields();
           // New field ownership can expose another Reference interval.
-          if (compose_references() && unplaced_fields) {
+          if (compose_references(false) && unplaced_fields) {
             BuildLiteralFieldForests(graph, plan, selection_budget);
             if (!plan.literal_fields.objects.empty()) {
               compose_fields();
@@ -1330,7 +1334,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
             }
           }
         }
-        ComposeNativeLiteralFields(graph, plan, selection_budget);
+        // A later Reference or field proof may have closed additional RHSs.
+        if (composed_references || field_composition) ComposeNativeLiteralFields(graph, plan, selection_budget);
         // Try the established native interval in both proof domains before
         // moving a private array's materialization to its final own write.
         if (retain_arrays) BuildRetainedLiteralCommits(graph, plan, selection_budget, visible, phased_dominators.Get());
