@@ -14,7 +14,8 @@ struct ArrayPatternTarget {
   std::optional<SymbolId> symbol;
   std::optional<DeclarationKind> declaration;
   std::optional<ExprId> member_assignment;
-  std::optional<StmtId> member_step;
+  // Present when a private result was delivered by a separate Step statement.
+  std::optional<StmtId> step_statement;
   std::optional<ArrayTargetPreparation> base, key;
   std::optional<TreeLiteral> fallback;
 };
@@ -34,7 +35,7 @@ struct ArrayPatternSurface {
   bool stage_rest_declarations = false;
 };
 struct FoldedArrayPatternMember {};
-// A preparation's value is printed inside its target at the acquisition.
+// An expression is retained inside its target at the acquisition.
 using ArrayPatternMember = std::variant<std::monostate, FoldedArrayPatternMember, ExprId>;
 struct ArrayPatternSurfaces {
   std::vector<ArrayPatternSurface> patterns;

@@ -3160,7 +3160,11 @@ class TreePrinter {
     const auto& target = Variables().array_patterns.targets[index];
     Push(ArrayPatternCursor{at.pattern, at.index + 1});
     if (target.fallback) Push(ArrayPatternFallback{&*target.fallback});
-    if (target.symbol) Name(*target.symbol);
+    if (target.symbol) {
+      const auto& origin = Variables().array_patterns.members[target.statement.value];
+      if (const auto* write = std::get_if<ExprId>(&origin)) BeginExpression(*write);
+      Name(*target.symbol);
+    }
     else if (target.member_assignment) {
       const auto& assignment = std::get<AssignmentExpr>(Tree().expressions[target.member_assignment->value].expression);
       const auto& member = std::get<MemberTarget>(assignment.target);
