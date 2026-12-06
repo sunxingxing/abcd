@@ -962,7 +962,7 @@ class OperandSelections {
       budget_.Step(); auto& entry = selected[i];
       const auto owned = [&](OpId operation, OpId test) {
         budget_.Step(); const auto* suffix = Suffix(operation);
-        if (!suffix || !suffix->group || roots_[suffix->consumer.value] != test) return false;
+        if (!suffix || !suffix->group || !PredicateOwns(test, suffix->consumer)) return false;
         // The later-operand interval already owns this operation inside the
         // test. If that interval loses its proof, the test cannot publish
         // with the prefix missing. Replay applies the same assignment.
@@ -2099,11 +2099,13 @@ class OperandSelections {
   std::optional<OpId> TransportOwner(OpId operation) const {
     return transport_owners_.empty() ? std::nullopt : transport_owners_[operation.value];
   }
+  bool PredicateOwns(OpId branch, OpId operation) const {
+    const auto root = roots_[operation.value];
+    return root == branch || predicates_.Owner(root) == branch;
+  }
   bool OwnsTransport(OpId branch, OpId operation) const {
     const auto owner = TransportOwner(operation);
-    if (!owner) return false;
-    const auto root = roots_[owner->value];
-    return root == branch || predicates_.Owner(root) == branch;
+    return owner && PredicateOwns(branch, *owner);
   }
   void StorePrefix(std::size_t index, OpId id) {
     Require(index <= prefix_.size());
