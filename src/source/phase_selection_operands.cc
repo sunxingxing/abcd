@@ -1791,7 +1791,9 @@ class OperandSelections {
       };
       PhiReads(region, [&](auto read) {
         budget_.Step();
-        const auto owner = region.copy_arms ? std::optional{interval.begin} : interval.call_prefix;
+        // The selected arm owns this exact incoming read even when it
+        // supplies an inner predicate of a later argument selection.
+        const auto owner = region.copy_arms ? interval.begin : interval.call_prefix.value_or(interval.begin);
         owned[count++] = {read, owner, interval.begin};
       });
       add(entry.branch);

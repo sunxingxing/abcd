@@ -17,6 +17,27 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · 嵌套谓词的 Phi 入边归属（2026-12-06）
+
+- `4505164/index_taro_comp.mjs` 完整导出 435,876 字节。方法 `4508020`
+  的 PC 299 调用有两个独立参数。PC 130 和 211 的空值比较同时供原始
+  短路测试及其保留边上的 Phi 读取使用。两条边都已由内层选择验证，
+  作用域检查却漏记独立嵌套谓词的读取归属。现在用同一个原值和原边
+  登记该选择的作用域，保留既有完整调用前缀的归属规则。
+  [旧作用域跟踪](../../../artifacts/decompile/main-d16-gpitem-scope-parents/trace.log) ·
+  [通用性审计](shape-restrictions-audit.md#嵌套谓词的-phi-入边归属2026-12-06)
+- Release 构建和六项定向集成测试通过。新 SDK O0/O2 夹具通过 896 组
+  行为对照。真实源码通过 Node 语法检查，PC 119 到 PC 299 的相关位置
+  覆盖两条参数路径，按位置提取的实际调用通过 336 组行为对照。上一条
+  `4475143/CodeUtils.mjs` 的六份制品逐字节一致。该记录完整导出的
+  进程峰值 RSS 为 299,466,752 字节。
+  [定向测试](../../../artifacts/decompile/main-d16-gpitem-phi-verify/ctest.log) ·
+  [位置与制品](../../../artifacts/decompile/main-d16-gpitem-phi-verify/verification.json) ·
+  [实际调用对照](../../../artifacts/decompile/main-d16-gpitem-phi-oracle/runtime.log)
+- `phase_composition_test` 在工作额度减少一步的断言第 968 行失败。
+  同构建配置下用 `5693314f8` 的选区实现重链接，复现同一处失败。
+  [旧版单测](../../../artifacts/decompile/main-d16-gpitem-phi-oracle/baseline-unit.log)
+
 ## 仓内动态 ABC `d16ea822` · 嵌套实参的 TDZ 检查（2026-12-06）
 
 - `4475143/CodeUtils.mjs` 完整导出 6,132 字节。方法 `4475409` 在 PC 11
