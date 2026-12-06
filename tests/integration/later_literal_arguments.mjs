@@ -431,6 +431,93 @@ export function run(state) {
   }
 }
 
+async function checkConstructedFallbackArms() {
+  const dependencyName = 'fallback-arm-dependency.mjs';
+  const dependency = 'export let service; export function bind(next) { service = next; }';
+  const head = "deep?.part?.words?.filter(Boolean).join(',')";
+  const tail = "[pair?.left, pair?.right].filter(Boolean).join(',')";
+  const call = `service.emit({list: ${head} || ${tail}});`;
+  const variants = {
+    full: `return ${call}`,
+    saved: `const first = ${head}; return service.emit({list: first || ${tail}});`,
+    captured: `return () => { ${call} };`,
+    imported: `return () => { ${call} };`,
+    array: `return service.emit({list: ${tail}});`,
+    scalar: `return service.emit({list: ${head} || 'missing'});`,
+  };
+  async function load(directory, name, text) {
+    const module = join(directory, `fallback-arm-${name}.mjs`);
+    writeFileSync(module, text);
+    if (name !== 'imported') return import(pathToFileURL(module));
+    const dep = join(directory, dependencyName);
+    writeFileSync(dep, dependency);
+    return {...await import(pathToFileURL(module)), ...await import(pathToFileURL(dep))};
+  }
+  function observe({run, bind}, route, fault) {
+    const events = [];
+    const marker = {};
+    const event = (name, value) => {
+      events.push(name);
+      if (name === fault) throw marker;
+      return value;
+    };
+    const service = {get emit() {
+      return event('emit lookup', function (value) {
+        assert.equal(this, service);
+        return event('emit call', value);
+      });
+    }};
+    const filtered = {get join() { return event('join lookup', function (separator) {
+      assert.equal(this, filtered);
+      assert.equal(separator, ',');
+      return event('join call', route === 'keep' ? 'selected' : '');
+    }); }};
+    const words = {filter(input) {
+      assert.equal(this, words);
+      assert.equal(input, Boolean);
+      return event('filter call', filtered);
+    }};
+    const deep = route === 'null' ? null : {get part() {
+      return event('part', route === 'missing' ? null : {get words() { return event('words', words); }});
+    }};
+    const pair = {
+      get left() { return event('left', {[Symbol.toPrimitive]() { return event('coerce', 'left'); }}); },
+      get right() { return event('right', 'right'); },
+    };
+    bind?.(service);
+    try {
+      const result = run(deep, pair, service);
+      return {events, result: typeof result === 'function' ? result() : result};
+    } catch (error) {
+      assert.equal(error, marker);
+      return {events, thrown: true};
+    }
+  }
+  for (const [name, body] of Object.entries(variants)) {
+    const imported = name === 'imported';
+    const prelude = imported ? `import {service} from './${dependencyName}';\n` : '';
+    const original = `${prelude}export function run(deep, pair${imported ? '' : ', service'}) { ${body} }`;
+    const input = join(root, `fallback-arm-${name}.js`);
+    writeFileSync(input, original);
+    const expected = await load(root, name, original);
+    for (const api of [18, 24]) for (const level of [0, 2]) {
+      const label = `fallback-arm-${name}-${api}-O${level}`;
+      const output = join(root, label), abc = `${output}.abc`;
+      execFileSync(compiler, ['--module', '--merge-abc', `--target-api-version=${api}`,
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(structure, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const record = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8')).records
+        .find(entry => entry.source_status !== 2);
+      assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
+      const actual = await load(output, name, readFileSync(join(output, record.source), 'utf8'));
+      for (const route of ['null', 'missing', 'keep', 'fallback'])
+        for (const fault of [undefined, 'emit lookup', 'part', 'words', 'filter call',
+          'join lookup', 'join call', 'left', 'right', 'coerce', 'emit call'])
+          assert.deepEqual(observe(actual, route, fault), observe(expected, route, fault), `${label} ${route} ${fault}`);
+    }
+  }
+}
+
 function observeAssignment(run, present, choose, fault, previous) {
   const events = [];
   const error = new Error(fault);
@@ -618,6 +705,7 @@ try {
   await checkLinearLiteralReferences();
   await checkOptionalConstruction();
   await checkOptionalFieldContinuations();
+  await checkConstructedFallbackArms();
   await checkNestedReferences();
   await checkAssignmentReferences();
   for (const {name, args, before = '', caught, async = true, levels = [0, 2]} of cases) {
