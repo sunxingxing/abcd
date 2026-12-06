@@ -11,6 +11,9 @@ struct LiteralFieldCandidates {
   // Indexed by field definition. The occurrence identifies the child and is
   // the exact input used by both candidate discovery and composition.
   std::vector<std::optional<analysis::UseId>> child_inputs;
+  // Indexed by allocation. These private objects keep a retained binding
+  // and a single external observation. Order is proved by the field replay.
+  std::vector<std::optional<analysis::UseId>> retained_inputs;
 };
 // A private-construction/call census, NOT relocation permission. In particular
 // it supplies the real throwing execution scope for pure definition consumers.

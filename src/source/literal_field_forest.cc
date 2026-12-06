@@ -202,7 +202,7 @@ std::vector<OpId> Roots(const ValueProgram& graph, const EvaluationPlan& plan,
 LiteralFields Derive(const ValueProgram& graph, const EvaluationPlan& plan,
                      TreeCheckBudget& budget, bool* candidate_found = nullptr) {
   LiteralFields result;
-  const auto candidates = IndexLiteralFieldCandidates(graph, plan, budget);
+  auto candidates = IndexLiteralFieldCandidates(graph, plan, budget);
   if (candidates.objects.empty()) return result;
   if (candidate_found) *candidate_found = true;
   std::vector<PhaseSelectionOperand> bindings;
@@ -247,7 +247,8 @@ LiteralFields Derive(const ValueProgram& graph, const EvaluationPlan& plan,
   budget.Array(result.members, graph.ops.size());
   for (const auto& object : plan.literals->objects) {
     budget.Step();
-    if (!candidates.executions[object.allocation.value]) continue;
+    if (!candidates.executions[object.allocation.value] &&
+        !candidates.retained_inputs[object.allocation.value]) continue;
     anchors[object.allocation.value] = ExecutionAnchor::kRequired;
     for (std::size_t i = 0; i < object.count; ++i) {
       budget.Step();
@@ -317,22 +318,41 @@ LiteralFields Derive(const ValueProgram& graph, const EvaluationPlan& plan,
     Require(object_indices[candidate.allocation.value].has_value());
     const auto start = result.prefixes.size();
     auto previous = candidate.allocation;
+    std::optional<OpId> nested_prefix;
     const auto reach = [&](OpId anchor, OpId definition, bool allow_prefix) {
       auto next = order->after[previous.value];
       while (next && *next != anchor && allow_prefix) {
         budget.Step();
         const auto id = *next;
         const auto& op = graph.ops[id.value];
-        const auto shape = DescribeEvaluation(op.operation);
-        if (taken[id.value] || definitions[id.value] ||
-            candidates.executions[id.value] || roots[id.value] != id ||
-            plan.operations[id.value].kind != EvaluationKind::kRoot ||
-            (!native_selections[id.value] &&
-             (!shape || !shape->expression || !op.result ||
-              !plan.operations[id.value].temporary)) ||
+        if (taken[id.value] || candidates.executions[id.value] ||
+            roots[id.value] != id ||
             order->before[id.value] != EffectPredecessor{previous} ||
             !order.Before(graph, id, graph.ops[definition.value].block,
-                          graph.ops[definition.value].order)) {
+                          graph.ops[definition.value].order))
+          return false;
+        if (const auto input = candidates.retained_inputs[id.value]) {
+          Require(object_indices[id.value].has_value());
+          const auto& child = plan.literals->objects[*object_indices[id.value]];
+          const auto last = plan.literals->definitions[child.first + child.count - 1];
+          const auto& observer = graph.ops[std::get<OpId>(graph.uses[input->value].owner).value];
+          const auto& commit = graph.ops[definition.value];
+          // Assign the retained binding after the private commits. Neither
+          // its sole observer nor the enclosing definition may run before
+          // the complete child. The same effect walk verifies each commit.
+          if (!order.Before(graph, last, observer.block, observer.order) ||
+              !order.Before(graph, last, commit.block, commit.order))
+            return false;
+          taken[id.value] = candidate.allocation;
+          nested_prefix = id;
+          previous = id;
+          return true;
+        }
+        const auto shape = DescribeEvaluation(op.operation);
+        if (definitions[id.value] || plan.operations[id.value].kind != EvaluationKind::kRoot ||
+            (!native_selections[id.value] &&
+             (!shape || !shape->expression || !op.result ||
+              !plan.operations[id.value].temporary))) {
           return false;
         }
         taken[id.value] = candidate.allocation;
@@ -353,25 +373,30 @@ LiteralFields Derive(const ValueProgram& graph, const EvaluationPlan& plan,
       auto& cursor = stack[depth - 1];
       if (cursor.field == cursor.object->count) { --depth; continue; }
       const auto definition = plan.literals->definitions[cursor.object->first + cursor.field];
-      const auto child = candidates.child_inputs[definition.value];
-      if (child && !cursor.child_finished) {
-        const auto allocation = EvaluationProducer(graph, plan, *child);
-        Require(allocation.has_value());
-        complete = reach(*allocation, definition, true);
-        if (!complete) break;
-        // The child is the exact original RHS. Evaluate its full initializer
-        // once at this prefix, then read its existing retained binding.
-        root_fields[allocation->value] = definition;
-        result.prefixes.push_back(*allocation);
-        cursor.child_finished = true;
-        Require(depth < stack.size() && object_indices[allocation->value]);
-        stack[depth++] = {&plan.literals->objects[*object_indices[allocation->value]]};
+      std::optional<OpId> direct_child;
+      if (const auto input = candidates.child_inputs[definition.value]; input && !cursor.child_finished) {
+        direct_child = EvaluationProducer(graph, plan, *input);
+        Require(direct_child.has_value());
+      }
+      // A direct RHS has no other operand between the child's last write
+      // and the parent's Commit.
+      complete = reach(direct_child.value_or(definition), definition, !cursor.child_finished);
+      if (!complete) break;
+      const auto child = nested_prefix ? nested_prefix : direct_child;
+      if (child) {
+        Require(depth < stack.size() && object_indices[child->value]);
+        // A child reached through a retained prefix can itself have direct
+        // children that were outside the original candidate census.
+        candidates.roots[child->value] = candidate.allocation;
+        candidates.executions[child->value] = candidate.call;
+        root_fields[child->value] = definition;
+        result.prefixes.push_back(*child);
+        if (!nested_prefix) cursor.child_finished = true;
+        stack[depth++] = {&plan.literals->objects[*object_indices[child->value]]};
+        nested_prefix.reset();
         continue;
       }
-      // A stored child must be the entire RHS. Any following effect before
-      // Commit would be moved ahead of the child by the prefix syntax.
-      complete = reach(definition, definition, !cursor.child_finished);
-      if (complete) root_fields[definition.value] = definition;
+      root_fields[definition.value] = definition;
       ++cursor.field;
       cursor.child_finished = false;
     }
@@ -525,21 +550,32 @@ LiteralFields Derive(const ValueProgram& graph, const EvaluationPlan& plan,
     if (result.members[i] && invalid[result.members[i]->value])
       result.members[i].reset();
   }
-  for (auto& field : result.fields) {
-    budget.Step();
-    field = {};
-  }
+  // The execution walk interleaves a retained child with its enclosing
+  // field. Regroup prefixes by field, preserving the order within each field.
+  // The visit marks have expired, so their storage can hold the replay order.
   std::size_t prefix_out = 0;
-  for (std::size_t p = 0; p < result.prefixes.size(); ++p) {
+  for (const auto id : result.prefixes) {
     budget.Step();
-    const auto id = result.prefixes[p];
     const auto field = root_fields[id.value];
     if (!field || !result.members[id.value]) continue;
-    auto& range = result.fields[field->value];
-    if (!range.count) range.first = prefix_out;
-    ++range.count;
-    result.prefixes[prefix_out++] = id;
+    ++result.fields[field->value].count;
+    Require(prefix_out < taken.size());
+    taken[prefix_out++] = id;
     result.prefix_fields[id.value] = field;
+  }
+  std::size_t first = 0;
+  for (auto& range : result.fields) {
+    budget.Step();
+    if (!range.count) continue;
+    range.first = first;
+    first += range.count;
+    range.count = 0;
+  }
+  for (std::size_t p = 0; p < prefix_out; ++p) {
+    budget.Step();
+    const auto id = *taken[p];
+    auto& range = result.fields[result.prefix_fields[id.value]->value];
+    result.prefixes[range.first + range.count++] = id;
   }
   result.prefixes.resize(prefix_out);
   for (const auto& object : result.objects) {
@@ -692,15 +728,22 @@ LiteralFieldCandidates IndexLiteralFieldCandidates(const ValueProgram& graph,
   for (const auto& object : plan.literals->objects) {
     budget.Step();
     const auto a = object.allocation;
-    if (!allocations[a.value] || invalid[a.value] || !external[a.value])
+    auto& observation = external[a.value];
+    if (!allocations[a.value] || invalid[a.value] || !observation) {
+      observation.reset();
       continue;
-    const auto use = *external[a.value];
+    }
+    const auto use = *observation;
     const auto& occurrence = graph.uses[use.value];
     const auto* consumer = std::get_if<OpId>(&occurrence.owner);
-    if (!consumer) continue;
+    if (!consumer) {
+      observation.reset();
+      continue;
+    }
     const auto last = plan.literals->definitions[object.first + object.count - 1];
     const auto& placement = plan.operations[a.value];
     const bool retained = placement.kind == EvaluationKind::kRoot && placement.temporary;
+    if (!retained) observation.reset();
     const bool placed_child = PhasedLiteralOperand(graph, plan, a) && placement.consumer == use &&
         plan.logical_objects[a.value] == plan.literals->definitions[object.first + object.count - 1];
     // A nested construction starts after its parent's allocation succeeds.
@@ -757,6 +800,7 @@ LiteralFieldCandidates IndexLiteralFieldCandidates(const ValueProgram& graph,
       }
     }
   }
+  if (!result.objects.empty()) result.retained_inputs = std::move(external);
   return result;
 }
 bool BuildLiteralFieldForests(const ValueProgram& graph, EvaluationPlan& plan,

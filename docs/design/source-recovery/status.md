@@ -17,6 +17,26 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d16ea822` · 字段中作为调用实参的私有对象（2026-12-06）
+
+- `6020717/index_taro_comp.mjs` 的 `6103481/reportClickBototmBtn2`
+  已越过 PC 2992 的成员调用引用拒绝。PC 1325 写入的对象通过普通调用参与
+  外层字段求值。字段森林沿已验证的效果顺序纳入它，并稳定归并父子字段
+  交错的前缀。无新增图、求解或重试。记录下一个拒绝是方法 `6062895`
+  在 PC 414 的 `kNotInline > kRoot > kCrossRegionValue`，仍未完整发布。
+  [字段归属](../../../artifacts/decompile/main-d16-detail-field-child-chains/trace.log) ·
+  [方法树独立复验](../../../artifacts/decompile/main-d16-detail-method-verified/trace.log) ·
+  [记录清单](../../../artifacts/decompile/main-d16-detail-nested-prefix-final/record/manifest.json) ·
+  [通用性审计](shape-restrictions-audit.md#字段中作为调用实参的私有对象2026-12-06)
+- 新增 O0/O2 夹具通过 208 组行为对照，涵盖同级及嵌套对象、可选访问、原
+  接收者、求值中改写成员与逐事件异常。五项定向 CTest 通过四项，
+  `nested_literal_call_reference_source_test` 的既有断言在父版本同样失败。
+  邻近记录 `5659399` 的 6 份制品一致。已能恢复的三个 O2 对照片段改用
+  额外的局部保存，行为相同。未运行整包或真机差分。
+  [行为对照](../../../artifacts/decompile/main-d16-detail-prefix-targeted-checks/ctest.log) ·
+  [邻近定向测试](../../../artifacts/decompile/main-d16-detail-prefix-nearby-tests) ·
+  [制品对照](../../../artifacts/decompile/main-d16-detail-prefix-parity/verification.json)
+
 ## 仓内动态 ABC `d16ea822` · 经复制写入数组的条件元素（2026-12-06）
 
 - `5659399/channel_taro_comp.mjs` 完整导出 30,176 字节。方法 `5659943`
