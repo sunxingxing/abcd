@@ -435,7 +435,11 @@ std::variant<std::uint64_t, ForInFailure> VerifyForInCopyState(const ValueProgra
         q.witness.acquisition = evaluation.for_in->loops[l].acquisition;
         if (evaluation.exceptions) if (const auto* caught = std::get_if<ThrowCopies>(&evaluation.exceptions->placements[b])) {
           q.witness.operation = caught->operation;
-          q.Require(bundle.count == 0, ForInError::kCatchState);
+          // Identity and protocol occurrences remain in the verified bundle
+          // for correspondence. They need no save at the removed handler.
+          q.Step(bundle.count);
+          q.Require(StagedCopyCount(*evaluation.exceptions, *evaluation.phis, b) == 0,
+              ForInError::kCatchState);
         }
         q.Require(bundle.schedule.steps.empty(), ForInError::kCatchState);
       }
