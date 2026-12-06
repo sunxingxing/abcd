@@ -10,8 +10,10 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <mutex>
 #include <nlohmann/json.hpp>
 #include <optional>
+#include <span>
 #include <string_view>
 #include <type_traits>
 #include <unordered_map>
@@ -280,6 +282,21 @@ bool WritePositionMaps(const std::filesystem::path& root, const std::filesystem:
 // `--entities FILE`: export only the listed record entities (decimal, one
 // per line), for quick re-checks of a known subset.
 struct Shard { std::size_t index = 0, count = 1; std::vector<std::uint32_t> entities; };
+// Large families retain prepared inputs while their trees are assembled.
+// Use file metadata to stagger these jobs in the shared process. Recovery
+// and the process memory guard continue to check their own limits.
+bool IsLargeRecord(const abc::MetadataIndex& index, const abc::RecordInfo& record) {
+  constexpr std::size_t kLargeRecordMethods = 512;
+  constexpr std::uint64_t kLargeRecordCodeBytes = 64 * 1024;
+  if (record.method_count >= kLargeRecordMethods) return true;
+  std::uint64_t code_bytes = 0;
+  for (const auto& method : std::span(index.methods).subspan(record.first_method, record.method_count)) {
+    if (!method.code) continue;
+    code_bytes += method.code->instruction_bytes;
+    if (code_bytes >= kLargeRecordCodeBytes) return true;
+  }
+  return false;
+}
 int Export(const std::filesystem::path& input,
            const std::filesystem::path& output, SourceMode mode, source::SourceContract contract,
            const tools::ProcessLimit& limit, bool debug_artifacts, Shard shard,
@@ -458,6 +475,7 @@ int Export(const std::filesystem::path& input,
     i += shard.count;
   }
   const auto workers = static_cast<unsigned>(std::min<std::size_t>(requested_workers, selected.size()));
+  std::mutex large_record_gate;
   auto prepare = [&](std::size_t ordinal) -> PreparedRecord {
     const auto i = selected[ordinal];
     const auto& record = index->records[i];
@@ -499,9 +517,13 @@ int Export(const std::filesystem::path& input,
     }
     const auto positions = debug_artifacts ? source::RecordPositionOutput::kInclude
                                            : source::RecordPositionOutput::kOmit;
-    auto result = source::BuildRecordSource(file, *header, *index, *lookup, record, ready, *roles, identity,
-        functions ? &*functions : nullptr, classes ? &*classes : nullptr, nullptr, tools::ReportSlowMethod,
-        nullptr, source::RecordSourceMode::kVerified, positions);
+    auto result = [&] {
+      std::unique_lock lock(large_record_gate, std::defer_lock);
+      if (workers > 1 && IsLargeRecord(*index, record)) lock.lock();
+      return source::BuildRecordSource(file, *header, *index, *lookup, record, ready, *roles, identity,
+          functions ? &*functions : nullptr, classes ? &*classes : nullptr, nullptr, tools::ReportSlowMethod,
+          nullptr, source::RecordSourceMode::kVerified, positions);
+    }();
     session.reset();
     if (auto* printed = std::get_if<source::PrintedSource>(&result)) {
       if (printed->arkts) language = SourceLanguage::kArkTs;
