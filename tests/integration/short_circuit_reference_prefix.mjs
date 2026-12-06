@@ -1587,7 +1587,98 @@ async function checkOptionalLiteralArguments() {
   console.log(`Optional literal arguments: ${comparisons} behavior comparisons passed`);
 }
 
+async function checkGroupedOptionalArguments() {
+  const grouped = '((input.a?.b)?.c)?.d || (input.a?.b)?.e || null';
+  const variants = [
+    ['named', `try { return receiver.method(${grouped}); } catch (error) { return error; }`],
+    ['computed', `try { return receiver[input.key](${grouped}); } catch (error) { return error; }`],
+    ['later-catch', `const result = receiver.method(${grouped});
+      try { return result.value; } catch (error) { return error; }`],
+    ['continuous', `try { return receiver.method(input.a?.b?.c?.d || input.a?.b?.e || null); }
+      catch (error) { return error; }`],
+  ];
+
+  function trace(run, first, second, fault) {
+    const events = [];
+    const marker = new Error('observer');
+    const step = event => {
+      events.push(event);
+      if (event === fault) throw marker;
+    };
+    const receiver = {};
+    Object.defineProperty(receiver, 'method', {configurable: true, get() {
+      step('callee');
+      if (fault === 'noncallable') return 0;
+      return function (value) {
+        assert.equal(this, receiver);
+        step('call');
+        return {value};
+      };
+    }});
+    const branch = (keys, readings, side) => {
+      let current = readings.at(-1);
+      for (let i = keys.length - 1; i >= 0; --i) {
+        const next = current;
+        const key = keys[i];
+        current = readings[i] === null || readings[i] === undefined ? readings[i] :
+          {get [key]() { step(`${side}.${key}`); return next; }};
+      }
+      return current;
+    };
+    const values = [branch(['b', 'c', 'd'], first, 'first'), branch(['b', 'e'], second, 'second')];
+    let reads = 0;
+    const input = {
+      get key() { step('key'); return 'method'; },
+      get a() {
+        step(`a${reads}`);
+        if (fault === 'replace' && reads === 0) Object.defineProperty(receiver, 'method', {
+          value() { step('replacement'); return {value: 'replacement'}; },
+        });
+        return values[reads++];
+      },
+    };
+    try {
+      const value = run(receiver, input);
+      return {events, value: value === marker ? 'caught observer' : value instanceof TypeError ? 'caught TypeError' : value};
+    } catch (error) {
+      if (error !== marker && !(error instanceof TypeError)) throw error;
+      return {events, error: error === marker ? 'observer' : 'TypeError'};
+    }
+  }
+
+  let comparisons = 0;
+  for (const [name, body] of variants) {
+    const code = `export function run(receiver, input) { ${body} }`;
+    const {run: original} = await import('data:text/javascript,' + encodeURIComponent(code));
+    // The O0 grouped form has a separate accumulator forwarding boundary.
+    // Keep both levels for the previously supported continuous chain.
+    for (const level of name === 'continuous' ? [0, 2] : [2]) {
+      const output = join(root, `grouped-optional-${name}-O${level}`);
+      const input = `${output}.js`, abc = `${output}.abc`;
+      writeFileSync(input, code);
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(structure, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json')));
+      const record = records.find(entry => entry.source_status !== 2);
+      assert.ok(record?.source_complete, `${output} ${JSON.stringify(record?.source_failure)}`);
+      const {run} = await import(pathToFileURL(join(output, record.source)));
+      for (const first of [[1, 1, 1, 9], [1, 1, 1, 0], [1, 1, null, 9], [1, undefined, 1, 9], [null, 1, 1, 9]])
+        for (const second of [[1, 1, 7], [1, undefined, 7], [null, 1, 7]]) {
+          const {events} = trace(original, first, second);
+          for (const fault of [undefined, 'noncallable', 'replace', ...new Set(events)]) {
+            assert.deepEqual(trace(run, first, second, fault), trace(original, first, second, fault),
+              `${name}/O${level}/${first}/${second}/${fault}`);
+            ++comparisons;
+          }
+        }
+    }
+  }
+  console.log(`Grouped optional arguments: ${comparisons} behavior comparisons passed`);
+}
+
 try {
+  await checkGroupedOptionalArguments();
   await checkOptionalLiteralArguments();
   await checkEnclosingJoinArguments();
   await checkFieldArmsWithDiscardedEffects();

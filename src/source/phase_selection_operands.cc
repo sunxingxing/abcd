@@ -366,7 +366,7 @@ class OperandSelections {
       // Built on first use: most selections are read once.
       headers_.resize(graph_.blocks.size());
       for (std::size_t i = 0; i < regions_.size(); ++i) {
-        budget_.Step(); if (!regions_[i].parent) headers_[regions_[i].header.value] = static_cast<std::uint32_t>(i + 1);
+        budget_.Step(); headers_[regions_[i].header.value] = static_cast<std::uint32_t>(i + 1);
       }
     }
     auto at_block = region.join;
@@ -382,7 +382,9 @@ class OperandSelections {
       at_block = edge.target;
     }
     const auto& guard = regions_[headers_[at_block.value] - 1];
-    if (guard.branch == region.branch) return {};
+    // A nested guard can own the first test of a prefix evaluated inside
+    // its parent. The whole selection family must publish that saved value.
+    if (guard.branch == region.branch || (guard.parent && guard.parent != region.prefix_parent)) return {};
     const auto& availability = Availability();
     const auto position = [&](UseId input) {
       const auto& op = graph_.ops[std::get<OpId>(graph_.uses[input.value].owner).value];

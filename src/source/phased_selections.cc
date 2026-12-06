@@ -399,6 +399,15 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
         (*condition_owners)[condition.branch].Include(region.branch);
     }
   };
+  const auto branch_commit = [&](OpId branch) -> std::optional<WorkBlockId> {
+    const auto& before = graph.blocks[graph.ops[branch.value].block.value];
+    if (!before.edge_count) return {};
+    const auto& edge = graph.edges[before.first_edge.value];
+    const auto& commit = graph.phases[edge.target.value];
+    if (edge.kind != FlowEdgeKind::kFallthrough || commit.phase != ExceptionPhase::kCommit ||
+        commit.operation != branch) return {};
+    return edge.target;
+  };
   const auto condition_owner = [&](OpId branch) -> std::optional<OpId> {
     if (!condition_owners) {
       condition_owners.emplace(by_branch, &arm_scratch);
@@ -410,12 +419,9 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     // Borrow its published Before→Commit edge and the current header index,
     // so either discovery order leaves the competing ownership unresolved.
     budget.Step();
-    const auto& before = graph.blocks[graph.ops[branch.value].block.value];
-    if (header_regions.empty() || !before.edge_count) return {};
-    const auto& edge = graph.edges[before.first_edge.value];
-    const auto& commit = graph.phases[edge.target.value];
-    if (edge.kind != FlowEdgeKind::kFallthrough || commit.phase != ExceptionPhase::kCommit ||
-        commit.operation != branch || header_regions[edge.target.value]) return {};
+    if (header_regions.empty()) return {};
+    const auto commit = branch_commit(branch);
+    if (!commit || header_regions[commit->value]) return {};
     return owner->second.Owner();
   };
   const auto predicate_branch = [&](OpId consumer) -> std::optional<OpId> {
@@ -472,12 +478,19 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     std::size_t forwarded;
     std::optional<OpId> consumer;
   };
+  const auto arm_input = [&](OpId reader) -> std::optional<UseId> {
+    const auto placement = BeforeLogicalFusion(graph, evaluation, roots[reader.value].value);
+    return placement.kind == EvaluationKind::kPhiInput ? placement.consumer : std::nullopt;
+  };
   // Find the original test. A retained arm can also forward its tested
-  // value. Its owner must account for all those exact phi occurrences.
-  const auto predicate_consumer = [&](ValueId value, bool permit_forwarding)
+  // value or read it while producing an incoming operand. Both observations
+  // must belong to the same known decision. The operand interval and scope
+  // proofs still check evaluation order, exceptions and the retained reads.
+  const auto predicate_consumer = [&](ValueId value, bool permit_forwarding, bool permit_arm_reads = false)
       -> std::optional<PredicateConsumer> {
     std::optional<OpId> consumer, first_branch, shared_owner;
     std::size_t forwarded = 0;
+    bool reads_in_arm = false;
     for (auto at = graph.values[value.value].first_use; at; at = graph.uses[at->value].next) {
       budget.Step(); const auto& use = graph.uses[at->value];
       if (use.life != ValueLife::kLive) continue;
@@ -487,6 +500,10 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
         if (permit_forwarding && std::holds_alternative<ValueCopy>(graph.ops[owner->value].operation) &&
             copied_forwarded_input(*at, *owner)) {
           ++forwarded;
+          continue;
+        }
+        if (permit_arm_reads && arm_input(*owner) && !predicate_branch(*owner)) {
+          reads_in_arm = true;
           continue;
         }
         if (!consumer) {
@@ -504,6 +521,31 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
       }
       if (!permit_forwarding || !is_forwarded_input(*at)) return {};
       ++forwarded;
+    }
+    if (reads_in_arm) {
+      if (!consumer || header_regions.empty()) return {};
+      const auto test = first_branch ? first_branch : predicate_branch(*consumer);
+      const auto owner = shared_owner ? shared_owner : test ? condition_owner(*test) : std::nullopt;
+      const auto commit = owner ? branch_commit(*owner) : std::nullopt;
+      if (!commit || !header_regions[commit->value]) return {};
+      const auto& region = result[header_regions[commit->value] - 1];
+      const auto owns_input = [&](std::optional<EdgeId> edge, UseId input) {
+        return edge && inputs[edge->value] == input;
+      };
+      // A second pass runs only when an arm reads the value. Check original
+      // incoming occurrences individually. A different arm that shares the
+      // same Phi does not supply evidence for this decision.
+      for (auto at = graph.values[value.value].first_use; at; at = graph.uses[at->value].next) {
+        budget.Step();
+        const auto& use = graph.uses[at->value];
+        const auto* reader = std::get_if<OpId>(&use.owner);
+        if (use.life != ValueLife::kLive || !reader || predicate_branch(*reader)) continue;
+        const auto input = arm_input(*reader);
+        if (!input || (std::holds_alternative<ValueCopy>(graph.ops[reader->value].operation) &&
+                       copied_forwarded_input(*at, *reader))) continue;
+        if (!owns_input(region.keep_input, *input) && !owns_input(region.evaluate_input, *input)) return {};
+      }
+      return PredicateConsumer{*owner, forwarded, {}};
     }
     if (shared_owner) return PredicateConsumer{*shared_owner, forwarded, {}};
     if (consumer && !first_branch)
@@ -696,7 +738,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
         // The operand and Reference proofs still own evaluation and the
         // saved value's availability at every original occurrence.
         const auto predicate = inner.complete_phi && evaluation.phase_prefix_domain == PhasePrefixDomain::kSelection
-            ? predicate_consumer(inner.merged, true) : std::nullopt;
+            ? predicate_consumer(inner.merged, true, true) : std::nullopt;
         const auto consumer = predicate ? std::optional{predicate->branch} : std::nullopt;
         const auto eager = !consumer && inner.complete_phi && evaluation.phase_prefix_domain == PhasePrefixDomain::kSelection
             ? phi_producer(inner.merged) : std::nullopt;
