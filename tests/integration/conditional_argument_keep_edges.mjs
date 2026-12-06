@@ -64,6 +64,87 @@ function observe(run, captured, selected, mode, fault) {
 
 const load = async text => (await import(`data:text/javascript,${encodeURIComponent(text)}`)).run;
 
+async function checkComputedSnapshotOperands() {
+  const bases = {
+    conditional: '(flag ? data.left : data.right)',
+    fallback: '(data.left || data.right)',
+  };
+  function observeCall(run, flag, shape, failAt) {
+    const events = [];
+    const failure = new Error('original operation');
+    const event = (name, value) => {
+      events.push(name);
+      if (events.length === failAt) throw failure;
+      return value;
+    };
+    const sink = {get log() {
+      return event('lookup', function (label, result) {
+        assert.equal(this, sink);
+        assert.equal(label, 'tag');
+        return event('call', result);
+      });
+    }};
+    const row = {get kind() { return event('kind', shape === 'other' ? 1 : 2); }};
+    const table = {get entry() { return event('index', shape === 'empty' ? null : row); }};
+    const base = (name, value) => {
+      Object.defineProperty(sink, 'log', {value() { assert.fail('repeated callee lookup'); }});
+      return event(name, value);
+    };
+    const key = name => event(name, {
+      [Symbol.toPrimitive](hint) {
+        assert.equal(hint, 'string');
+        return event('key conversion', 'entry');
+      },
+    });
+    const data = {
+      get left() { return base('left table', shape === 'fallback' ? null : table); },
+      get right() { return base('right table', table); },
+      get first() { return key('first key'); },
+      get second() { return key('second key'); },
+    };
+    const mode = {get target() { return event('target', 2); }};
+    try {
+      return {events, value: run(sink, data, mode, flag)};
+    } catch (error) {
+      assert.equal(error, failure);
+      return {events, thrown: true};
+    }
+  }
+
+  let count = 0;
+  for (const [name, base] of Object.entries(bases)) {
+    const text = `export function run(sink, data, mode, flag = false) {
+      return sink.log('tag', ${base}[flag ? data.first : data.second]?.kind === mode.target);
+    }`;
+    const before = await load(text);
+    const input = join(directory, `snapshot-${name}.js`);
+    writeFileSync(input, text);
+    for (const opt of [0, 2]) {
+      const label = `snapshot-${name}-O${opt}`, output = join(directory, label), abc = `${output}.abc`;
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+        `--opt-level=${opt}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
+      const after = await load(readFileSync(join(output, record.source), 'utf8'));
+      for (const flag of [undefined, true, false]) {
+        for (const shape of name === 'fallback' ? ['match', 'other', 'empty', 'fallback'] : ['match', 'other', 'empty']) {
+          const {events, value} = observeCall(before, flag, shape, 0);
+          assert.equal(value, shape === 'match' || shape === 'fallback');
+          assert.equal(events.includes('kind'), shape !== 'empty');
+          for (let failAt = 0; failAt <= events.length; ++failAt) {
+            assert.deepEqual(observeCall(after, flag, shape, failAt), observeCall(before, flag, shape, failAt),
+              `${label}/${flag}/${shape}/${failAt}`);
+            ++count;
+          }
+        }
+      }
+    }
+  }
+  console.log(`${count} computed snapshot operand comparisons`);
+}
+
 try {
   for (const [name, body] of Object.entries(fixtures)) {
     const text = `export function run(state) { ${body} }`;
@@ -88,6 +169,7 @@ try {
       }
     }
   }
+  await checkComputedSnapshotOperands();
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }
