@@ -3226,8 +3226,8 @@ class TreePrinter {
       const auto& origin = Variables().array_patterns.members[target.statement.value];
       if (const auto* write = std::get_if<ExprId>(&origin)) BeginExpression(*write);
       Name(*target.symbol);
-    }
-    else if (target.member_assignment) {
+    } else if (target.member_assignment) {
+      BeginExpression(*target.member_assignment);
       const auto& assignment = std::get<AssignmentExpr>(Tree().expressions[target.member_assignment->value].expression);
       const auto& member = std::get<MemberTarget>(assignment.target);
       const auto base = target.base ? target.base->value : member.base;

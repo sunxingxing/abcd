@@ -378,7 +378,10 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
         budget.Step();
         const auto& target = out.targets[k];
         auto& origin = out.members[target.statement.value];
-        origin = FoldedArrayPatternMember{};
+        // The native target will publish the original member write span.
+        // Omitting the statement must keep that span and its printed operands.
+        if (target.member_assignment) origin = *target.member_assignment;
+        else origin = FoldedArrayPatternMember{};
         if (const auto step = target.step_statement) {
           out.members[step->value] = FoldedArrayPatternMember{};
           if (target.symbol && !strict_rest)
