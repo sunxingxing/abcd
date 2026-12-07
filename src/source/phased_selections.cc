@@ -801,6 +801,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
       at = link.target;
     }
   };
+  bool missing_arm_prefix = false;
   const auto arm = [&](EdgeId entry, std::size_t first_incoming, bool nest,
                        std::vector<std::size_t>& prefixes, bool& requires_consumer) -> std::optional<Arm> {
     auto at = graph.edges[entry.value].target;
@@ -924,7 +925,10 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
           // Borrow those exact uses to cross its predicate, leaving the
           // call's evaluation and exception order to its independent proof.
           if (!owns_prefix(inner.branch) && !(consumer && owns_prefix(*consumer)) &&
-              !reference_prefix(id) && !reference_prefix(roots[id.value])) return {};
+              !reference_prefix(id) && !reference_prefix(roots[id.value])) {
+            missing_arm_prefix = true;
+            return {};
+          }
         }
         const bool reached_predicate = !expected_predicate || expected_predicate == inner.branch;
         if ((consumer && *consumer != inner.branch && !expected_producer &&
@@ -1517,6 +1521,54 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
   // Reference, reuse the existing nested discovery traversal.
   if (!needs_prefixes && expanded_prefix)
     needs_prefixes = std::ranges::any_of(result, [&](const auto& region) { return blocked_argument(region.merged); });
+  // A true result defers a refused candidate until its ownership index changes.
+  const auto compose_condition = [&](std::size_t b) {
+    if (header_regions[b] || parent[b] || link_at(b)) return false;
+    const auto& block = graph.blocks[b];
+    for (std::uint32_t side = 0; side != 2; ++side) {
+      const auto shared = graph.edges[block.first_edge.value + side].target;
+      if (incoming[shared.value] < 2) continue;
+      auto link = next_condition(EdgeId{block.first_edge.value + (1 - side)}, true);
+      if (!link || link->prefixes.empty()) continue;
+      const auto& next = graph.blocks[link->next.value];
+      const bool taken = graph.edges[next.first_edge.value].target == shared;
+      const bool other = graph.edges[next.first_edge.value + 1].target == shared;
+      if (taken == other || parent[link->next.value]) continue;
+      link->shared_on_taken = side == 0; link->next_shared_on_taken = taken;
+      record_effects(*link);
+      add_link(b, std::move(*link));
+      const bool with_immediates = immediate_count != 0;
+      missing_arm_prefix = false;
+      consider(b, false, with_immediates);
+      // A composed predicate can select an arm that is itself a region
+      // over the same phi. Reuse the nested arm proof before discarding
+      // the link. It must still account for each original incoming edge.
+      if (!header_regions[b]) consider(b, true, with_immediates);
+      if (header_regions[b]) {
+        parent[link_at(b)->next.value] = 1;
+        if (immediate_count) {
+          if (repeated_immediates->empty()) budget.Array(*repeated_immediates, graph.ops.size());
+          for (const auto id : std::span(pending_immediates).first(immediate_count)) {
+            budget.Step();
+            (*repeated_immediates)[id.value] = 1;
+          }
+        }
+      } else {
+        RequireTree(link_slots[b] == links.size(), TreeStructureError::kOwnership);
+        const auto& rejected = links.back();
+        if (rejected.effect_count) condition_effects.resize(rejected.first_effect);
+        links.pop_back();
+        link_slots[b] = 0;
+        return use_enclosures && missing_arm_prefix && indexed_regions != result.size();
+      }
+      break;
+    }
+    return false;
+  };
+  // A child discovered during postorder can supply new retained-input
+  // ownership. Retry only the blocked decisions on the next shared index
+  // revision, after discarding their speculative links and effect intervals.
+  std::pmr::vector<WorkBlockId> deferred_conditions(&arm_scratch);
   std::vector<WorkBlockId> postorder;
   if (!result.empty() && needs_prefixes) {
     budget.Array(header_regions, graph.blocks.size());
@@ -1539,42 +1591,9 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
       // A prelinked decision can still need a nested arm. Close it before
       // visiting its consumers, and retain the existing links for replay.
       if (expanded_prefix) consider(b, true);
-      if (header_regions[b] || link_at(b)) continue;
-      for (std::uint32_t side = 0; side != 2; ++side) {
-        const auto shared = graph.edges[block.first_edge.value + side].target;
-        if (incoming[shared.value] < 2) continue;
-        auto link = next_condition(EdgeId{block.first_edge.value + (1 - side)}, true);
-        if (!link || link->prefixes.empty()) continue;
-        const auto& next = graph.blocks[link->next.value];
-        const bool taken = graph.edges[next.first_edge.value].target == shared;
-        const bool other = graph.edges[next.first_edge.value + 1].target == shared;
-        if (taken == other || parent[link->next.value]) continue;
-        link->shared_on_taken = side == 0; link->next_shared_on_taken = taken;
-        record_effects(*link);
-        add_link(b, std::move(*link));
-        const bool with_immediates = immediate_count != 0;
-        consider(b, false, with_immediates);
-        // A composed predicate can select an arm that is itself a region
-        // over the same phi. Reuse the nested arm proof before discarding
-        // the link. It must still account for each original incoming edge.
-        if (!header_regions[b]) consider(b, true, with_immediates);
-        if (header_regions[b]) {
-          parent[link_at(b)->next.value] = 1;
-          if (immediate_count) {
-            if (repeated_immediates->empty()) budget.Array(*repeated_immediates, graph.ops.size());
-            for (const auto id : std::span(pending_immediates).first(immediate_count)) {
-              budget.Step();
-              (*repeated_immediates)[id.value] = 1;
-            }
-          }
-        } else {
-          RequireTree(link_slots[b] == links.size(), TreeStructureError::kOwnership);
-          const auto& rejected = links.back();
-          if (rejected.effect_count) condition_effects.resize(rejected.first_effect);
-          links.pop_back();
-          link_slots[b] = 0;
-        }
-        break;
+      if (compose_condition(b)) {
+        if (deferred_conditions.size() == deferred_conditions.capacity()) budget.Step(deferred_conditions.size());
+        deferred_conditions.push_back(id);
       }
     }
   }
@@ -1594,10 +1613,17 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
   // Inner links first: a later header may already be found, an earlier one
   // not. Each round adds at least one enclosing link; a constant bound keeps
   // discovery linear (a longer chain stays opaque).
-  for (std::size_t round = 0; round < 16 && partial; ++round) {
+  for (std::size_t round = 0; round < 16 && (partial || !deferred_conditions.empty()); ++round) {
     const auto before = result.size();
     if (use_enclosures) prefix_owner = predicate_prefixes();
-    for (std::size_t b = graph.blocks.size(); b-- > 0;) if (!header_regions[b]) consider(b, true);
+    if (partial)
+      for (std::size_t b = graph.blocks.size(); b-- > 0;) if (!header_regions[b]) consider(b, true);
+    std::size_t waiting = 0;
+    for (const auto id : deferred_conditions) {
+      budget.Step();
+      if (compose_condition(id.value)) deferred_conditions[waiting++] = id;
+    }
+    deferred_conditions.resize(waiting);
     if (result.size() == before) break;
   }
   // Nested selection proof consumes the published regions, not the scratch
@@ -1628,6 +1654,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
   exception_consumers.clear();
   copied_forwarding.clear();
   child_transfers.clear();
+  decltype(deferred_conditions){&arm_scratch}.swap(deferred_conditions);
   decltype(links){&arm_scratch}.swap(links);
   decltype(condition_effects){&arm_scratch}.swap(condition_effects);
   decltype(pending_effects){&arm_scratch}.swap(pending_effects);

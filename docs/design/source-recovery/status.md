@@ -1,5 +1,35 @@
 # 当前状态
 
+## 外部动态 ABC · 刷新共享分支的谓词归属（2026-12-08）
+
+- `f0190/1022957` 的 `PrintVm.mjs` 完整恢复。方法 `1025796`
+  在 PC `424` 调用。第二个实参的两个条件都能进入同一个回退臂。
+  回退臂内的可选链刚在后序遍历中闭合，谓词索引还没有它的归属。
+  PC `331` 的属性读取因此中止选区证明，调用随后在 PC `257`
+  的分支报 `kLaterEdge`。失败候选现在随下一轮现有索引更新重试，
+  并重新校验原始条件、Phi 边、求值顺序和异常。
+- 以 `--workers 8` 对照 `eec905f69` 的 4 个 ABC、47 条定向记录，
+  完整数 45 → 46。原 45 份完整源码和位置映射及全部声明、
+  元数据逐字节一致。新增源码通过 Node 语法检查。
+- 反序计时中，含新输出的两条 `f0190` 定向记录墙钟由
+  0.17–0.23 秒增至 0.22–0.27 秒，候选峰值 RSS 不超过 53 MB。
+  保持相同输出的 `f0153` 14 条记录实际使用 8 个 worker，
+  新旧墙钟均为 0.98–0.99 秒，候选峰值 RSS 不超过 210 MB。
+- SDK API 24 的 84 个匹配探针完整数 70 → 72。原完整产物与
+  12 个仍拒绝探针的制品逐字节一致。两条恢复的是使用闭包实参的
+  O2 `try` 和 async 形态。相近的 O0 嵌套形态仍在更早的
+  `kPrefixEvent` 拒绝。31 项定向 CTest 通过。行为回归核对
+  604 组路径，包括共享回退、重复读取的不同结果、接收者、闭包
+  捕获、await 拒绝和逐事件抛错。
+- 同文件的下一条 `f0190/1120884`，`NormalDocVm.mjs`，仍在
+  带词法检查的调用 PC `971` 报 `kLaterEvent`。
+  [拒绝和重试证据](../../../artifacts/decompile/main-f0190-printvm-event-diagnostic/trace.log) ·
+  [定向记录对照](../../../artifacts/decompile/main-f0190-printvm-final-parity/comparison.json) ·
+  [SDK 对照](../../../artifacts/decompile/main-f0190-printvm-sdk-compare/results.json) ·
+  [定向测试](../../../artifacts/decompile/main-f0190-printvm-release-tests/ctest.log) ·
+  [反序计时](../../../artifacts/decompile/main-f0190-printvm-timing/measurements.json) ·
+  [通用性审计](shape-restrictions-audit.md#共享分支的谓词归属更新2026-12-08)
+
 ## 外部动态 ABC · 穿过已内联测试的实参归属（2026-12-08）
 
 - `f0155/218883` 的 `WantMgr.mjs` 完整恢复。方法 `219070`

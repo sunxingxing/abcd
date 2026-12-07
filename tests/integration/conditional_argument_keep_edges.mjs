@@ -306,6 +306,89 @@ async function checkNestedPhasedKeepEdges() {
   console.log(`${count} nested phased keep-edge comparisons`);
 }
 
+async function checkSharedFallbackArguments() {
+  async function observe(run, enabled, mode, missing, failAt, suspends) {
+    const events = [];
+    const marker = new Error('original exception');
+    const event = (name, value) => {
+      events.push(name);
+      if (events.length === failAt) throw marker;
+      return value;
+    };
+    const target = {
+      get emit() {
+        return event('lookup', function (name, value, callback) {
+          assert.equal(this, target);
+          return event('invoke', [name, value, callback() === item]);
+        });
+      },
+    };
+    let contextRead = 0, modeRead = 0;
+    const context = {
+      get name() { return event('name', 'label'); },
+      get mode() { return event('fallback mode', mode); },
+    };
+    const item = missing === 'item' ? null : {
+      get ctx() {
+        Object.defineProperty(target, 'emit', {
+          value() { assert.fail('callee was read after the first argument'); },
+        });
+        return event('context', ++contextRead === 1 || missing !== 'context' ? context : null);
+      },
+      get mode() { return event('mode', ++modeRead === 1 ? mode : 'fresh'); },
+    };
+    const options = {get defaultMode() { return event('default mode', 'default'); }};
+    const decision = suspends ? {then(resolve) { resolve(event('await choice', enabled)); }} : enabled;
+    const result = await run(target, item, decision, options, error => {
+      assert.equal(error, marker);
+      events.push('handled');
+      return 'caught';
+    });
+    return {result, events};
+  }
+
+  const fallback = '(item?.ctx?.mode ?? options.defaultMode)';
+  const variants = [
+    ['nested', 2, false, fallback],
+    ['nested-async', 2, true, fallback],
+    ['direct', 0, false, 'options.defaultMode'],
+    ['direct', 2, false, 'options.defaultMode'],
+  ];
+  let count = 0;
+  for (const [shape, opt, suspends, otherwise] of variants) {
+    const name = `shared-fallback-${shape}-O${opt}`;
+    const text = `export ${suspends ? 'async ' : ''}function run(target, item, enabled, options, fail) {
+      try {
+        ${suspends ? 'enabled = await enabled;' : ''}
+        return target.emit(item?.ctx?.name ?? "empty",
+          enabled && item?.mode ? item?.mode : ${otherwise}, () => item);
+      } catch (error) { return fail(error); }
+    }`;
+    const input = join(directory, `${name}.js`), abc = `${input}.abc`, output = join(directory, name);
+    writeFileSync(input, text);
+    execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
+      `--opt-level=${opt}`, `--output=${abc}`, input]);
+    execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+    const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+    const record = records.find(row => row.source_status !== 2);
+    assert.ok(record?.source_complete, `${name} ${JSON.stringify(record?.source_failure)}`);
+    const original = await load(text);
+    const recovered = await load(readFileSync(join(output, record.source), 'utf8'));
+    for (const enabled of [false, true])
+      for (const mode of [undefined, null, 0, 'present'])
+        for (const missing of ['none', 'item', 'context']) {
+          const expected = await observe(original, enabled, mode, missing, 0, suspends);
+          for (let failAt = 0; failAt <= expected.events.length; ++failAt) {
+            assert.deepEqual(await observe(recovered, enabled, mode, missing, failAt, suspends),
+              await observe(original, enabled, mode, missing, failAt, suspends),
+              `${name}/${enabled}/${mode}/${missing}/${failAt}`);
+            ++count;
+          }
+        }
+  }
+  console.log(`${count} shared fallback argument comparisons`);
+}
+
 try {
   for (const [name, body] of Object.entries(fixtures)) {
     const text = `export function run(state) { ${body} }`;
@@ -333,6 +416,7 @@ try {
   await checkComputedSnapshotOperands();
   await checkStagedObjectSnapshots();
   await checkNestedPhasedKeepEdges();
+  await checkSharedFallbackArguments();
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }
