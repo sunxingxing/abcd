@@ -491,7 +491,10 @@ std::uint64_t NestedForwardExits(std::uint32_t count, bool reverse) {
   return analysis::SemanticBudget{}.work - build.RemainingWork();
 }
 
-std::uint64_t ScopedValueRegions(std::uint32_t count, bool reverse, bool split, bool bypass) {
+enum class ValueLanding { kAfter, kHeader, kInterior };
+
+std::uint64_t ScopedValueRegions(std::uint32_t count, bool reverse, bool split,
+    ValueLanding landing = ValueLanding::kAfter) {
   // Three independent nested completions share the surrounding forward
   // suffix. Their sources must keep their own transfer identity.
   const std::uint32_t width = split ? 5 : 4;
@@ -521,11 +524,19 @@ std::uint64_t ScopedValueRegions(std::uint32_t count, bool reverse, bool split, 
     vertices.push_back({{block.first_edge.value}, block.edge_count, BlockTermination(graph, block)});
   for (const auto& edge : graph.edges)
     links.push_back({{edge.source.value}, {edge.target.value}, edge.kind, edge.successor});
-  const auto owner = bypass ? node(0) : node(anchor);
+  const auto owner = landing == ValueLanding::kAfter ? node(anchor) : node(0);
   vertices[owner.value].prefix = ControlPrefixPlacement::kRegion;
   const std::array roots{node(0), node(anchor + 4), node(anchor + 5), node(anchor + 6)};
+  const auto target = [&] {
+    switch (landing) {
+      case ValueLanding::kAfter: return node(anchor + 1);
+      case ValueLanding::kHeader: return node(1);
+      case ValueLanding::kInterior: return node(2);
+    }
+    std::abort();
+  }();
   const std::array transfers{
-      NestedForwardTransfer{roots[1], {owner, bypass ? node(2) : node(anchor + 1)}},
+      NestedForwardTransfer{roots[1], {owner, target}},
       NestedForwardTransfer{roots[2], {owner, node(anchor + 2)}},
       NestedForwardTransfer{roots[3], {owner, node(anchor + 3)}}};
   for (const auto& transfer : transfers) vertices[transfer.source.value].termination = ControlTermination::kNormal;
@@ -534,8 +545,9 @@ std::uint64_t ScopedValueRegions(std::uint32_t count, bool reverse, bool split, 
   ControlQuota build(budget);
   const auto plan = BuildScopedForwardControl(view, roots, transfers, build);
   Check(plan.forward_regions->entries.size() == roots.size());
-  Check(LocalForwardValueRegions(*plan.forward_regions).size() == count - (bypass ? 1 : 0));
-  for (std::uint32_t i = bypass ? 1 : 0; i < count; ++i) {
+  const auto bypass = landing == ValueLanding::kInterior ? 1U : 0U;
+  Check(LocalForwardValueRegions(*plan.forward_regions).size() == count - bypass);
+  for (std::uint32_t i = bypass; i < count; ++i) {
     const auto head = i * width + 1;
     const auto& branch = plan.nodes[node(head).value];
     Check(branch.arms && branch.arms->taken == ControlId{node(head + 1).value} &&
@@ -549,6 +561,9 @@ std::uint64_t ScopedValueRegions(std::uint32_t count, bool reverse, bool split, 
     changed.front().exit.target = node(2);
     ControlQuota check(budget);
     Refuses([&] { VerifyScopedForwardControl(view, roots, changed, plan, check); }, ControlError::kInvalidGraph);
+    changed.front().exit.target = node(width);
+    ControlQuota join_check(budget);
+    Refuses([&] { VerifyScopedForwardControl(view, roots, changed, plan, join_check); }, ControlError::kInvalidGraph);
   }
   return 2 * budget.work - build.RemainingWork() - verify.RemainingWork();
 }
@@ -606,13 +621,14 @@ int main() {
   ForestFailures();
   for (const bool reverse : {false, true}) {
     for (const bool split : {false, true}) {
-      (void)ScopedValueRegions(2, reverse, split, false);
-      (void)ScopedValueRegions(2, reverse, split, true);
+      (void)ScopedValueRegions(2, reverse, split);
+      (void)ScopedValueRegions(2, reverse, split, ValueLanding::kHeader);
+      (void)ScopedValueRegions(2, reverse, split, ValueLanding::kInterior);
     }
   }
   std::uint64_t previous_scoped = 0;
   for (const auto count : {200U, 201U, 400U, 800U}) {
-    const auto work = ScopedValueRegions(count, false, true, false);
+    const auto work = ScopedValueRegions(count, false, true, ValueLanding::kHeader);
     if (count >= 400) Check(work < 3 * previous_scoped);
     previous_scoped = work;
   }
