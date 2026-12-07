@@ -2126,7 +2126,9 @@ class OperandSelections {
     // independently. Use it when the selected argument still needs the
     // enclosing Reference interval. A nested call retains its own argument
     // proof; the prefix walk can consume a proved call via ReferenceCommit.
-    if (region.prefix_parent ||
+    // Belonging to one prefix does not make an independently indexed
+    // predicate its owner. The two proofs must name the same selection.
+    if (region.prefix_parent == predicate ||
         (selection_branches_[predicate->value] == SelectionBranch::kReferenceArgument &&
          !std::holds_alternative<ValueInvoke>(graph_.ops[root.value].operation))) return *predicate;
     return root;

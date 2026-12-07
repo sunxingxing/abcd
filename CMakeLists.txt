@@ -595,6 +595,14 @@ if(BUILD_TESTING)
       $<TARGET_FILE:abc_structure> "${ABCD_CAST_UTILS_ABC}" "${CMAKE_CURRENT_BINARY_DIR}")
     set_tests_properties(cast_utils_awaited_field_source_test PROPERTIES TIMEOUT 30)
   endif()
+  set(ABCD_DEVICE_DETAIL_ABC
+      "${CMAKE_CURRENT_SOURCE_DIR}/samples/abc/dynamic/002974edf05b0ed8068861109aba3d33.abc")
+  if(ABCD_NODE_EXECUTABLE AND ABCD_BUILD_TOOLS AND EXISTS "${ABCD_DEVICE_DETAIL_ABC}")
+    add_test(NAME device_detail_selection_owner_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/device_detail_selection_owner.mjs
+      $<TARGET_FILE:abc_structure> "${ABCD_DEVICE_DETAIL_ABC}" "${CMAKE_CURRENT_BINARY_DIR}")
+    set_tests_properties(device_detail_selection_owner_source_test PROPERTIES TIMEOUT 30)
+  endif()
   set(ABCD_RELATIONAL_STORE_ABC
       "${CMAKE_CURRENT_SOURCE_DIR}/samples/abc/dynamic/8a563da18926b77974f0f88479fb52f8.abc")
   if(ABCD_NODE_EXECUTABLE AND ABCD_BUILD_TOOLS AND EXISTS "${ABCD_RELATIONAL_STORE_ABC}")
