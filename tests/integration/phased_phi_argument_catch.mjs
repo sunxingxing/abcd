@@ -270,6 +270,108 @@ async function checkNestedResultSaves() {
   console.log(`Nested saved calls: ${comparisons} behavior comparisons passed`);
 }
 
+async function checkSelectedCallArms() {
+  const empty = '(helper.observed, undefined)';
+  const optionalRead = (value, key) => `helper.eq(${value}, null) || helper.eq(${value}, ${empty})
+    ? ${empty} : ${value}[helper.key(helper.${key})]`;
+  const absent = (name, value) => `helper.eq((${name} = (${value})), null) || helper.eq(${name}, ${empty})`;
+  const inner = `(${absent('innerChoice', optionalRead('value', 'second'))}
+    ? ${empty} : innerChoice[helper.key(helper.third)])`;
+  const argument = `${absent('outerChoice', optionalRead('value', 'first'))}
+    ? ${empty} : outerChoice[helper.key(helper.inner)](helper.observed, ${inner})`;
+  let comparisons = 0;
+  for (const [context, captured] of [['generator', false], ['generator', true], ['catch', false]]) {
+    const generator = context === 'generator';
+    const claim = captured ? 'helper.capture(() => outerChoice);' : '';
+    const expression = `target[helper.key(helper.method)](${argument})`;
+    const body = generator ? `const value = yield helper.offer(input); return ${expression};`
+      : `const value = input; try { return ${expression}; } catch (error) { return helper.fail(error); }`;
+    const source = `export ${generator ? 'function*' : 'function'} run(helper, target, input) {
+      let outerChoice, innerChoice;
+      ${claim}
+      ${body}
+    }`;
+    const {run: original} = await import('data:text/javascript,' + encodeURIComponent(source));
+    const name = `selected-arm-${context}${captured ? '-captured' : ''}`;
+    const input = join(directory, name + '.js');
+    const output = join(directory, name);
+    const abc = output + '.abc';
+    writeFileSync(input, source);
+    execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
+      '--opt-level=2', `--output=${abc}`, input]);
+    execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+    const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+    const row = records.find(record => record.source_status !== 2);
+    assert.ok(row?.source_complete, `${name} ${JSON.stringify(row?.source_failure)}`);
+    const {run: actual} = await import(pathToFileURL(join(output, row.source)));
+
+    function observe(run, outer, inner, fault, resume) {
+      const events = [];
+      const failure = new Error('injected read');
+      let readCaptured;
+      const step = (name, value) => {
+        events.push(name);
+        if (events.length === fault) throw failure;
+        return value;
+      };
+      const base = {get callback() {
+        const original = step('get inner', function(left, right) {
+          assert.equal(this, base);
+          assert.equal(left, 4);
+          return step('invoke inner', right);
+        });
+        Object.defineProperty(base, 'callback', {value() { assert.fail('re-read inner method'); }});
+        return original;
+      }};
+      const target = {get send() {
+        const original = step('get outer', function(value) {
+          assert.equal(this, target);
+          return step('invoke outer', value);
+        });
+        Object.defineProperty(target, 'send', {value() { assert.fail('re-read outer method'); }});
+        return original;
+      }};
+      const value = outer === 'nullish-value' ? undefined : {
+        get first() { return step('first', outer === 'nullish-member' ? null : base); },
+        get second() { return step('second', inner ? {get third() { return step('third', 7); }} : null); },
+      };
+      const helper = {
+        method: 'send', inner: 'callback', first: 'first', second: 'second', third: 'third',
+        get observed() { return step('observed', 4); },
+        eq(a, b) {
+          if (readCaptured) events.push(readCaptured() === base ? 'captured base' : 'captured empty');
+          return step('equal', a === b);
+        },
+        key(name) { return step('key ' + name, name); },
+        capture(read) { readCaptured = read; step('capture'); },
+        offer(input) { return step('offer', input); },
+        fail(error) { assert.equal(error, failure); return step('catch', 'caught'); },
+      };
+      try {
+        const result = run(helper, target, generator ? 11 : value);
+        if (!generator) return {events, result};
+        const first = result.next();
+        const argument = resume === 'next' ? value : resume === 'return' ? 17 : failure;
+        return {events, result: [first, result[resume](argument)]};
+      } catch (error) {
+        assert.equal(error, failure);
+        return {events, result: 'threw'};
+      }
+    }
+    for (const outer of ['value', 'nullish-member', 'nullish-value']) for (const inner of [false, true]) {
+      for (const resume of generator ? ['next', 'return', 'throw'] : ['next']) {
+        const {events} = observe(original, outer, inner, 0, resume);
+        for (let fault = 0; fault <= events.length; ++fault) {
+          assert.deepEqual(observe(actual, outer, inner, fault, resume),
+            observe(original, outer, inner, fault, resume), `${name}/${outer}/${inner}/${fault}/${resume}`);
+          ++comparisons;
+        }
+      }
+    }
+  }
+  console.log(`Selected call arms: ${comparisons} behavior comparisons passed`);
+}
+
 try {
   let count = 0;
   for (const [name, body, complete = true] of variants) {
@@ -311,6 +413,7 @@ try {
   console.log(`Phased Phi argument catches: ${count} behavior comparisons passed`);
   await checkAssignedChoices();
   await checkNestedResultSaves();
+  await checkSelectedCallArms();
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }

@@ -1,5 +1,29 @@
 # 按用户要求进行的恢复条件审计
 
+## 作为分相条件臂结果的已验证调用（2026-12-07）
+
+1. **共因。** `UnifiedCustomerServiceTextView.mjs` 的后续谓词读取
+   赋值结果时，旧条件臂查找把原始写入输入当作独立观察，没接上已验证
+   的内层选区。接上赋值后，谓词调用的已验证成员读取仍被当作另一项
+   独立效果。两项证明齐备时，外层选区可以发现，但还需要重新提交
+   给原有的实参区间校验。
+2. **近邻。** 独立 SDK 夹具验证生成器、捕获一个外层赋值和
+   `try/catch` 三种 O2 布局。逐项对照两个成员的接收者与读取次数、
+   运行期间替换成员、被丢弃的属性读取、捕获值观察、抛错与正常完成。
+   O0 回放和同时捕获两个赋值的夹具仍有缺口。它们的首个未证义务
+   尚需分别验证。
+3. **适用条件。** 赋值必须属于原已验证选区，成员读取须属于同一测试
+   的已发布调用前缀。借用前缀仍需已知的实参或字段需求。出现尚未放置
+   的成员调用且已验证的内层调用恰好供应其原始参数 Phi 时，才重放。
+   多观察仍由既有保存值和赋值证明处理。
+4. **所有者。** 选择发现查询原有 `PhaseSelectionOperand`、
+   `AssignmentProducer`、`phase_references` 和 `phase_prefixes`。
+   `RefreshPhaseSelectionExecutions` 在同一图上验证请求的外层
+   成员引用与既有证书。没有新增控制图、路径索引或支配求解。
+   [首个拒绝](../../../artifacts/decompile/main-f0151-customer-service-text-arm-trace/real.log) ·
+   [已发布前缀](../../../artifacts/decompile/main-f0151-customer-service-checked-prefix/real.log) ·
+   [行为夹具](../../../tests/integration/phased_phi_argument_catch.mjs)
+
 ## 共用分支的条件实参（2026-12-07）
 
 1. **共因。** `FeedTabView.mjs` 的 PC `1393` 的条件结果供同一

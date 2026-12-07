@@ -565,6 +565,21 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
       if (const auto branch = predicate_branch(*consumer)) return PredicateConsumer{*branch, forwarded, consumer};
     return {};
   };
+  const auto assignment_predicate = [&](const SelectionRegion& region) -> std::optional<PredicateConsumer> {
+    if (evaluation.assignment_values.empty() || evaluation.phase_selections.empty()) return {};
+    budget.Step(std::bit_width(evaluation.phase_selections.size()) + 1);
+    const auto* selected = FindPhaseSelectionOperand(graph, evaluation, region.branch);
+    if (!selected || !selected->input || selected->value != region.merged) return {};
+    const auto* store = std::get_if<OpId>(&selected->owner);
+    if (!store || graph.uses[selected->input->value].role != OperandRole::kStoredValue) return {};
+    // The sealed selection supplies the store. Its checked assignment use,
+    // rather than the copy into the store, supplies the predicate.
+    const auto input = evaluation.operations[store->value].consumer;
+    if (!input || AssignmentProducer(evaluation, *input) != *store) return {};
+    const auto* owner = std::get_if<OpId>(&graph.uses[input->value].owner);
+    const auto branch = owner ? predicate_branch(*owner) : std::nullopt;
+    return branch ? std::optional{PredicateConsumer{*branch, 0, *owner}} : std::nullopt;
+  };
   const auto owns_forwarding = [&](const SelectionRegion& test, ValueId value, std::size_t expected) {
     const auto exact_input = [&](std::optional<EdgeId> edge) {
       if (!edge || !inputs[edge->value]) return false;
@@ -722,7 +737,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     }
   };
   const auto arm = [&](EdgeId entry, std::size_t first_incoming, bool nest,
-                       std::vector<std::size_t>& prefixes, bool& forwarded_prefix) -> std::optional<Arm> {
+                       std::vector<std::size_t>& prefixes, bool& requires_consumer) -> std::optional<Arm> {
     auto at = graph.edges[entry.value].target;
     std::optional<OpId> producer;
     std::optional<OpId> expected_predicate, expected_producer;
@@ -759,7 +774,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
         if (expected_forwarding) {
           if (inner.branch != expected_predicate ||
               !owns_forwarding(inner, expected_forwarding->first, expected_forwarding->second)) return {};
-          forwarded_prefix = true;
+          requires_consumer = true;
         }
         // The operand and Reference proofs still own evaluation and the
         // saved value's availability at every original occurrence.
@@ -785,6 +800,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
             }
           }
         }
+        if (complete_prefix && !predicate) predicate = assignment_predicate(inner);
         const auto consumer = predicate ? std::optional{predicate->branch} : std::nullopt;
         const auto eager = !consumer && inner.complete_phi && evaluation.phase_prefix_domain == PhasePrefixDomain::kSelection
             ? phi_producer(inner.merged) : std::nullopt;
@@ -801,7 +817,15 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
           if (evaluation.phase_prefixes[id.value] == consumer) return true;
           if (const auto input = evaluation.phase_references[id.value]) {
             const auto& use = graph.uses[input->value];
-            return use.owner == decltype(use.owner){reference->call};
+            const auto* call = std::get_if<OpId>(&use.owner);
+            // A checked invocation in the test prefix owns its local callee
+            // read, even when the original placement index sees a saved root.
+            if (!call) return false;
+            if (*call == reference->call) return true;
+            if (use.role == OperandRole::kCallee && evaluation.phase_prefixes[call->value] == consumer) {
+              requires_consumer = true;
+              return true;
+            }
           }
           return false;
         };
@@ -1296,16 +1320,16 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     arm_prefixes.clear();
     arm_effects.clear();
     if (nest) ++prefix_epoch;
-    bool forwarded_prefix = false;
-    const auto yes = arm(shared, condition_count, nest, arm_prefixes, forwarded_prefix);
+    bool requires_consumer = false;
+    const auto yes = arm(shared, condition_count, nest, arm_prefixes, requires_consumer);
     const auto consequent_effects = arm_effects.size();
-    const auto no = arm(fallback, 1, nest, arm_prefixes, forwarded_prefix);
+    const auto no = arm(fallback, 1, nest, arm_prefixes, requires_consumer);
     if (!yes || !no || yes->edge == no->edge || yes->merged != no->merged ||
         (nest && !yes->child && !no->child && arm_prefixes.empty())) return;
-    // A forwarded predicate may feed a later decision that already supplies
-    // an argument or field. The discovery demand accounts for that decision;
-    // placement still proves the original copies, order and scope.
-    if (forwarded_prefix && !blocked_argument(yes->merged) &&
+    // A forwarded value or a borrowed callee proof can feed a later
+    // predicate. Discover that prefix only for a pending operand whose
+    // placement still verifies the original copies, order and scope.
+    if (requires_consumer && !blocked_argument(yes->merged) &&
         !argument_dependency(yes->merged, kArgumentOrField)) return;
     std::size_t yes_leaves = yes->leaves;
     if (condition_count > 1 && !yes->tail && copies[shared.value] == 1 &&

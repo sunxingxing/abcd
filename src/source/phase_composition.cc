@@ -17,6 +17,7 @@
 #include "for_of_evaluation.h"
 #include "phase_predicate_prefix.h"
 #include "recovery_scratch.h"
+#include "reference_arguments.h"
 
 namespace abcd::source {
 namespace {
@@ -1892,19 +1893,40 @@ bool ComposeNestedPhaseReferences(const ValueProgram& graph, EvaluationPlan& pla
   // A nested call kept as a predicate prefix is just as much an operand of
   // the enclosing expression as an inline call. Replay its sealed interval.
   if (plan.phase_selection_placement == PhaseSelectionPlacement::kStatements) return false;
-  const bool selected_reference = std::any_of(plan.phase_selections.begin(), plan.phase_selections.end(),
-      [&](const auto& selection) {
-        budget.Step();
-        const auto* reference = std::get_if<PhaseCallReference>(&selection.owner);
-        return reference && (BeforeLogicalFusion(graph, plan, reference->call.value).kind == EvaluationKind::kInline ||
-            plan.phase_prefixes[reference->call.value]);
-      });
+  bool selected_reference = false;
+  std::optional<PhaseCallReference> enclosing;
+  for (const auto& selection : plan.phase_selections) {
+    budget.Step();
+    const auto* reference = std::get_if<PhaseCallReference>(&selection.owner);
+    if (!reference) continue;
+    const auto placement = BeforeLogicalFusion(graph, plan, reference->call.value);
+    selected_reference |= placement.kind == EvaluationKind::kInline ||
+        plan.phase_prefixes[reference->call.value].has_value();
+    if (enclosing || plan.phase_prefix_domain != PhasePrefixDomain::kSelection ||
+        placement.kind != EvaluationKind::kPhiInput || !placement.consumer) continue;
+    const auto* phi = std::get_if<ValueId>(&graph.uses[placement.consumer->value].owner);
+    const auto* use = phi ? ReferenceArguments::SoleUse(graph, *phi, budget) : nullptr;
+    if (!use || use->role != OperandRole::kArgument) continue;
+    const auto* call = std::get_if<OpId>(&use->owner);
+    const auto member = call ? MemberProperty(graph, plan, *call) : std::nullopt;
+    if (member && !PhasedMemberReferencePlaced(graph, plan, *call, *member))
+      enclosing = PhaseCallReference{*member, *call};
+  }
   const bool checked_literal = PublishedCheckedLiteralReference(graph, plan, budget, [&](OpId call) {
     const auto property = MemberProperty(graph, plan, call);
     return property && !MemberReferenceInline(graph, plan, call, *property);
   });
+  bool exposed_arm = false;
+  if (enclosing) {
+    // A completed Reference supplies an original arm of another call's
+    // argument. Ask the existing replay to publish that exact Reference
+    // together with the original selections.
+    const auto before = budget.ActiveBytes();
+    exposed_arm = RefreshPhaseSelectionExecutions(graph, plan, budget, true, {}, std::span(&*enclosing, 1));
+    if (!exposed_arm) budget.Release(budget.ActiveBytes() - before);
+  }
   if (!checked_literal && (!selected_reference ||
-      !HasUnmetReference(graph, plan, budget, plan.guarded_reads.empty() ? nullptr : &checked_operand))) return false;
+      !HasUnmetReference(graph, plan, budget, plan.guarded_reads.empty() ? nullptr : &checked_operand))) return exposed_arm;
   // This existing late traversal already replays the sealed nested calls.
   // It can check captured reads in the same event equations, while retaining
   // ordinary reference roots that consume no checked read.
@@ -1915,7 +1937,7 @@ bool ComposeNestedPhaseReferences(const ValueProgram& graph, EvaluationPlan& pla
     // gone before legacy replay, but its already completed work still counts.
     budget.Release(budget.ActiveBytes() - before);
   }
-  return selected_reference && ComposePhasePass(graph, plan, budget, true, true);
+  return (selected_reference && ComposePhasePass(graph, plan, budget, true, true)) || exposed_arm;
 }
 static bool ComposeCheckedPass(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
     bool transitive, bool replay_references, bool checked_staged_arguments) {
