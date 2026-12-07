@@ -813,7 +813,11 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     const auto predicate = expression_root(*owner);
     if (!predicate) return {};
     const auto join = SelectionDecisionJoin(graph, control, *predicate);
-    return join && !multiple[join->value] ? phis[join->value] : std::nullopt;
+    // A branch owned by an enclosing arm may have no local continuation.
+    // Reuse its already discovered Phi result to propose the argument scope.
+    // The consuming interval still verifies the edges and effects.
+    if (!join) return selected_output(*predicate);
+    return !multiple[join->value] ? phis[join->value] : std::nullopt;
   };
   const auto argument_successor = [&](ValueId value, const OperandUse& use) -> std::optional<ValueId> {
     if (!joint_values.empty() && joint_values[value.value]) {
