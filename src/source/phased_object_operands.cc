@@ -830,7 +830,10 @@ static void IndexExpressionLiteralReferences(const ValueProgram& graph, const Ev
                      plan.operations[consumer->value].kind == EvaluationKind::kElidedPure)) continue;
     const auto allocation = EvaluationProducer(graph, plan, input);
     if (!allocation || !ends[allocation->value]) continue;
-    if (consumer && IsPrivateMemberReceiverUse(member_owners, *consumer, *allocation, use.role))
+    // The VM receiver of a native Reference is the same observation as its
+    // property base. The complete literal interval still has to fit there.
+    if (IsMemberReceiver(graph, plan, use) ||
+        (consumer && IsPrivateMemberReceiverUse(member_owners, *consumer, *allocation, use.role)))
       continue;
     if (consumer && use.role == OperandRole::kBase && events.events[consumer->value] &&
         events.events[consumer->value]->allocation == *allocation &&

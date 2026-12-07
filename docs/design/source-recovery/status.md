@@ -17,6 +17,26 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `f28faf17` · 受守卫实参的字面量接收者（2026-12-07）
+
+- `1007621/AudioControlOperation.ets` 从拒绝转为完整。方法 `1008042/start`
+  在 PC 37 构造数组，在 PC 112 读 `indexOf`，经过 PC 118/122 的受守卫捕获
+  读取后于 PC 149 调用。字面量区间原先把显式 VM 接收者计作额外观察；分相
+  现与普通路线共用 `IsMemberReceiver`，仍核对整个构造区间、异常和接收者。
+  [原拒绝跟踪](../../../artifacts/decompile/main-f28-audio-fusable-trace/trace.log) ·
+  [通用性与反例](shape-restrictions-audit.md#literal-receivers-in-checked-phase-composition-2026-12-07)
+- Release 以 `--workers 8` 定向导出 10,290 字节 ArkTS，SDK `--parse-only`
+  通过。相邻九条完整记录和目标原有结构产物共 47 份逐字节一致。编译对照中
+  12 个同因变体转完整，另六个原有完整夹具的 30 份制品逐字节一致。5 项定向
+  CTest 通过，新增 456 组求值顺序、接收者与异常行为对照。实样入口的状态门另做
+  136 次隔离对照，应用未在 Ark VM 执行。
+  [生产与位置对照](../../../artifacts/decompile/main-f28-audio-array-reference-production/report.json) ·
+  [CTest](../../../artifacts/decompile/main-f28-audio-array-reference-production/ctest.log) ·
+  [实样隔离运行](../../../artifacts/decompile/main-f28-audio-array-reference-production/oracle.log)
+- 下一条 `1109943/CollaborateControlService.ets` 已定向复现。
+  `1111993/requestStream` 在 PC 633 报 `LiteralError::kDefinition`，检查点为
+  `kLiteralStagedStorage`。[该条清单](../../../artifacts/decompile/main-f28-audio-array-reference-production/next/manifest.json)
+
 ## 仓内动态 ABC `f03c5e0e` · 继承汇合点上的兄弟实参（2026-12-07）
 
 - `4957710/ArtistFilmItem.mjs` 由拒绝转为完整。方法 `4958484/getCornerInfos`

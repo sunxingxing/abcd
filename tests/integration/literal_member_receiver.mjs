@@ -99,9 +99,109 @@ async function compareLiteralMemberReceivers() {
   return comparisons;
 }
 
+async function compareCheckedReceivers() {
+  const elements = '[input.a, input.b, input.c]';
+  const argument = 'cell.capture.state.valueOf()';
+  const forms = {
+    array: `return ${elements}.scan(${argument});`,
+    computed: `return ${elements}[input.key](${argument});`,
+    object: `return ({a: input.a, b: input.b, c: input.c}).scan(${argument});`,
+    spread: `return [input.a, ...input.more, input.c].scan(${argument});`,
+    nested: `return input.finish(${elements}.scan(${argument}));`,
+    observed: `const saved = ${elements}; input.observe(saved); return saved.scan(${argument});`,
+  };
+  const source = (body, async = true) => `export function factory(expose, input) {
+    const run = ${async ? 'async ' : ''}() => {
+      try { ${body} } catch (error) { return input.caught(error); }
+    };
+    expose(run);
+    let cell = input;
+    return run;
+  }`;
+  const load = async text => (await import(`data:text/javascript,${encodeURIComponent(text)}`)).factory;
+  const observe = async (factory, initialized, fault, replace) => {
+    const events = [];
+    const marker = {};
+    let receiver, saved, early;
+    const at = (event, value) => {
+      events.push(event);
+      if (event === fault) throw marker;
+      return value;
+    };
+    const value = {get valueOf() { return at('conversion lookup', function() {
+      assert.equal(this, value);
+      if (replace) Object.defineProperty(receiver, 'scan', {value: () => at('late lookup')});
+      return at('conversion call', 19);
+    }); }};
+    const input = {
+      get a() { return at('a', 3); }, get b() { return at('b', 5); }, get c() { return at('c', 7); },
+      get key() { return at('computed key', 'scan'); },
+      get more() { return at('spread source', (function* () { yield at('spread next', 13); })()); },
+      get capture() { return at('capture read', {get state() { return at('state read', value); }}); },
+      get finish() { return at('outer lookup', function(result) {
+        assert.equal(this, input);
+        return at('outer call', result);
+      }); },
+      observe(array) { saved = array; array[0] = 11; at('independent observation'); },
+      caught(error) {
+        assert.ok(error === marker || error instanceof ReferenceError, String(error));
+        return at(error === marker ? 'caught marker' : 'caught TDZ', null);
+      },
+    };
+    Object.defineProperty(Object.prototype, 'scan', {configurable: true, get() {
+      receiver = this;
+      return at('literal lookup', function(input) {
+        assert.equal(this, receiver);
+        if (saved) assert.equal(this, saved);
+        return at('literal call', [Object.values(this), input]);
+      });
+    }});
+    try {
+      const run = factory(fn => { if (!initialized) early = fn(); }, input);
+      return {events, value: await (initialized ? run() : early)};
+    } finally {
+      delete Object.prototype.scan;
+    }
+  };
+  const original = await load(source(forms.array));
+  const reordered = await load(source(`const literal = ${elements}; const value = ${argument}; return literal.scan(value);`));
+  assert.notDeepEqual(await observe(original, true), await observe(reordered, true));
+  assert.deepEqual((await observe(original, false)).events, ['a', 'b', 'c', 'literal lookup', 'caught TDZ']);
+
+  let comparisons = 0;
+  for (const [name, body] of [...Object.entries(forms), ['synchronous', forms.array]]) {
+    const text = source(body, name !== 'synchronous');
+    const expected = await load(text);
+    const path = join(directory, `checked-${name}.js`);
+    writeFileSync(path, text);
+    for (const opt of [0, 2]) {
+      const out = join(directory, `checked-${name}-O${opt}`);
+      const abc = `${out}.abc`;
+      execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=24',
+        `--opt-level=${opt}`, `--output=${abc}`, path]);
+      execFileSync(engine, [abc, out, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
+      const row = records.find(record => record.source_status !== 2);
+      assert.ok(row?.source_complete, `${out} ${JSON.stringify(row?.source_failure)}`);
+      const actual = await load(readFileSync(join(out, row.source), 'utf8'));
+      for (const initialized of [false, true]) {
+        const trace = await observe(expected, initialized);
+        for (const fault of [undefined, ...trace.events.filter(event => !event.startsWith('caught'))]) {
+          for (const replace of [false, true]) {
+            assert.deepEqual(await observe(actual, initialized, fault, replace),
+              await observe(expected, initialized, fault, replace), `${out}/${initialized}/${fault}/${replace}`);
+            ++comparisons;
+          }
+        }
+      }
+    }
+  }
+  return comparisons;
+}
+
 try {
   const comparisons = await compareLiteralMemberReceivers();
-  console.log(`Literal member receivers: ${comparisons} behavior comparisons passed`);
+  console.log(`Literal member receivers: ${comparisons} ordinary and ${await compareCheckedReceivers()} checked comparisons passed`);
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }

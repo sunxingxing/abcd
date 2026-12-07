@@ -17007,3 +17007,27 @@ complete construction proof before it can join a reference.
 [首次拒绝](../../../artifacts/decompile/main-f03c-artist-nested-arm-trace/trace.log) ·
 [编译变体对照](../../../artifacts/decompile/main-f03c-artist-shared-optional-candidate/report.json) ·
 [行为夹具](../../../tests/integration/nested_reference_shared_join.mjs)
+
+## Literal receivers in checked phase composition (2026-12-07)
+
+1. `AudioControlOperation.start` 的受守卫实参已通过原事件顺序检查。首个缺失
+   的证明在 `IndexExpressionLiteralReferences`，字面量作为属性读取的基值，
+   同一原对象又出现在 VM 调用接收者槽，因而被判有第二个外部观察。先前普通
+   路线的相同条件已由 `IsMemberReceiver` 处理；普通路径和经暂存保留值的路径
+   仍有各自的构造和区间验证。
+2. SDK O0/O2 的命名成员、计算成员、数组展开、对象、嵌套调用和同步保护区
+   都复现相同的 `kNotInline > GuardedCallError::kOrder`。测试注入字段 getter
+   和调用抛错、尚未初始化的捕获、实参中替换被调用成员，以及真实的第二次
+   观察并修改接收者。把成员读取推迟到实参之后会改变轨迹。
+3. 仅当 `IsMemberReceiver` 证明接收者与属性基值为同一规范操作数，且求值计划
+   使用原生成员引用时，才略过重复的 VM 接收者槽。不同接收者、宿主显式调用
+   和真实外部观察仍参与计数。构造的原效果、异常派发、存储值和调用身份仍由
+   已有的字面量区间与调用验证器分别核对。未在实际设备执行整模块。
+4. 普通、分相字面量和表达式复验消费同一接收者同一性查询。新增检查位于
+   现有的单次操作数遍历，复用原用点、别名和字面量事件索引。没有新增构图、
+   邻接复制、求解或投影重试。
+
+[第一处失效](../../../artifacts/decompile/main-f28-audio-fusable-trace/trace.log) ·
+[独立编译对照](../../../artifacts/decompile/main-f28-audio-literal-cases/report.json) ·
+[行为用例](../../../tests/integration/literal_member_receiver.mjs) ·
+[真实记录](../../../artifacts/decompile/main-f28-audio-array-reference-production/report.json)
