@@ -1909,13 +1909,14 @@ std::variant<EvaluationPlan, EvaluationFailure> FinishResultSavedEvaluation(
           pending_reference([&] { checked.Step(); })) {
         // A completed inner Reference can unlock an outer one. Reserve work
         // to keep the original result composition if the joint proof refuses.
-        const auto try_publication = [&](auto attempt) {
+        const auto try_publication = [&](auto attempt, bool require_unplaced_reference = false) {
           auto grant = checked.Remaining();
           grant.work /= 2;
           TreeCheckBudget trial(grant);
           bool published = false;
           try {
-            published = attempt(graph, plan, trial, for_of, exception_regions);
+            published = (!require_unplaced_reference || pending_reference([&] { trial.Step(); })) &&
+                attempt(graph, plan, trial, for_of, exception_regions);
           } catch (const EvaluationFailure&) {
             trial.Step(trial.Remaining().work);
           } catch (Error) {
@@ -1932,7 +1933,11 @@ std::variant<EvaluationPlan, EvaluationFailure> FinishResultSavedEvaluation(
         plan.result_saved->selection_prefixes = adopted;
         // Recheck newly available argument intervals once. A rejected
         // extension keeps the already verified selection and save plan.
-        if (adopted) try_publication(ExtendResultSavedSelections);
+        if (adopted && try_publication(ExtendResultSavedSelections)) {
+          // A retained argument can now contain a complete saved call.
+          // Rediscover prefixes only after that new interval was verified.
+          try_publication(TryResultSavedSelections, /*require_unplaced_reference=*/true);
+        }
       }
       if (!adopted) {
         const auto verified = VerifyPhasedEvaluationPlan(graph, plan, checked.Remaining(), for_of, exception_regions);
