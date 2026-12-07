@@ -1,5 +1,27 @@
 # 当前状态
 
+## 外部动态 ABC · 前一实参谓词中已内联的读取（2026-12-08）
+
+- `f0149/2026823` 的 `MyAddressModifyActivityPage.mjs` 完整恢复。方法
+  `2034084` 在 PC `838` 读取成员，两个条件值经 PC `1064` 的加法成为
+  第一个实参，第三个条件值供 PC `1193` 的调用使用。复验第一个实参时，
+  PC `948` 的读取已经内联到 PC `971` 的比较调用。旧前缀检查只登记了
+  比较调用，因而拒绝比较之前原本属于它的读取。
+- 沿已有内联所有者查找经验证的更早实参前缀。只在前缀属于正在复验的
+  实参且原始异常派发一致时继续，分支界限和独立校验保留。上述 PC 映射
+  仍可查到，新发布的源码通过 Node 语法检查。
+- 定向 CTest 26 项全过。新增 SDK API 24 的 O0/O2 命名与计算成员对照
+  共 230 组，覆盖两个条件值的加法、后续短路实参、成员替换、强制转换和
+  逐事件抛错。旧引擎拒绝同一组夹具。16 个参数变体从拒绝转为完整；另
+  16 个尝试用捕获变量触发同一行为的变体先因受守卫读取而拒绝。
+- `--workers 8` 对照 `59f8998a0`，`f0149` 的 28 条同类历史失败
+  完整数 27 → 28。原有 27 份源码、位置映射、所有声明和元数据逐字节
+  一致。`f0146` 的 25 条同类定向记录也逐字节一致。
+  [首次拒绝](../../../artifacts/decompile/main-f0149-address-prefix-first-refusal/trace.log) ·
+  [旧版测试](../../../artifacts/decompile/main-f0149-address-fixture-before/baseline.log) ·
+  [定向测试](../../../artifacts/decompile/main-f0149-address-final-tests/ctest.log) ·
+  [记录对照](../../../artifacts/decompile/main-f0149-address-final-parity/comparison.json)
+
 ## 外部动态 ABC · 已发布谓词前缀中的首次保存（2026-12-08）
 
 - `f0146/809965` 的 `HomeMallFragmentPage.mjs` 完整恢复。方法
