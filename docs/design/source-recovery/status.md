@@ -1,5 +1,28 @@
 # 当前状态
 
+## 外部动态 ABC · 区分共享测试入口和结果合流（2026-12-08）
+
+- `f0151/2032674` 的 `DigitalHumanBaseInvoiceCardHolder.mjs` 完整恢复。
+  方法 `2035963` 已证明 PC `427` 的读取可保存 PC `421` 所在选择的
+  合流值。PC `484` 调用之后的分支却被误连回同一块入口的实参 Phi，
+  令联合选择归属形成循环并失去该调用。选择归属查询排除这种已经在
+  测试前求值的入口，保留原始调用、参数求值顺序和位置信息。
+- 新断言在 `6fee3bd69` 失败、修复后通过，覆盖带寄存器拷贝及拆块
+  的前向合流与自身入口两种情况。28 项定向测试中 27 项通过，
+  `logical_regions_test` 在两版均停于同一条已有断言。
+  SDK O0/O2 编译探针未复现语料的同一控制投影，入口误连由单元断言
+  加真实记录回放验证。
+- `--workers 8` 对照 `6fee3bd69`，`f0151` 的 30 条同类记录完整数
+  27 → 28，新源码通过 Node 语法检查，原有源码、位置映射、全部声明
+  和元数据逐字节一致。`f0149` 的 28 条定向记录产物也逐字节一致。
+  下一条是 `f0151/2180386` 的 `MainView.mjs`，方法 `2187067`、
+  PC `382`。
+  [归属轨迹](../../../artifacts/decompile/main-f0151-invoice-joint-links/trace.log) ·
+  [定向测试](../../../artifacts/decompile/main-f0151-invoice-final-tests/ctest.log) ·
+  [原版测试](../../../artifacts/decompile/main-f0151-invoice-join-baseline/ctest.log) ·
+  [记录对照](../../../artifacts/decompile/main-f0151-invoice-final-parity/comparison.json) ·
+  [相邻样本对照](../../../artifacts/decompile/main-f0151-invoice-earlier-parity/comparison.json)
+
 ## 外部动态 ABC · 嵌套严格比较的顺序前缀（2026-12-08）
 
 - `f0151/1918314` 的 `DigitalPersonActivityPage.mjs` 完整恢复。方法

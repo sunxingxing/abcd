@@ -3,6 +3,7 @@
 #include "../../../src/source/call_plan.h"
 #include "../../../src/source/tree_checks.h"
 #include "../../../src/source/function_tree.h"
+#include "../../../src/source/logical_regions.h"
 #include "../../../src/source/tree_semantics.h"
 #include "../../../src/analysis/value_edits.h"
 #include "../../support/analysis/ssa_fixture.h"
@@ -275,4 +276,49 @@ void MemberObservations() {
     if(previous)test::Check(plan.work<previous*3);previous=plan.work;
   }
 }
-int main(){MemberObservations();Scoped();for(bool nullish:{false,true}){for(bool nested:{false,true})for(bool copies:{false,true})for(bool split:{false,true})for(unsigned shift:{0,7}){const auto graph=Graph(1,copies,split,shift,false,false,nullish,nested);const auto plan=Plan(graph,1);if(!shift)Tree(graph,plan);}Mutations(nullish);Scale(nullish);}}
+
+void DecisionResultJoin() {
+  for (const bool split : {false, true}) {
+    const auto graph = Graph(1, true, split);
+    auto control = std::get<ControlPlan>(BuildControlPlan(graph));
+    const auto branch = std::ranges::find_if(graph.ops, [](const auto& op) {
+      return std::holds_alternative<ValueBranch>(op.operation);
+    });
+    test::Check(branch != graph.ops.end());
+    const OpId predicate{static_cast<std::uint32_t>(branch - graph.ops.begin())};
+    const auto edge = graph.blocks[branch->block.value].first_edge;
+    const auto owner = control.edges[edge.value].owner;
+    auto& node = control.nodes[owner.value];
+    const auto result = SelectionDecisionJoin(graph, control, predicate);
+    test::Check(result && result != branch->block);
+
+    // Reuse a shared decision boundary as an ancestry candidate. The same
+    // forward result remains valid when the test lacks a local continuation.
+    node.next.reset();
+    node.decision.reset();
+    std::vector<std::optional<WorkBlockId>> inherited(control.nodes.size());
+    inherited[owner.value] = result;
+    test::Check(SelectionDecisionJoin(graph, control, predicate, inherited) == result);
+    // A shared decision can enter a test at a merge that already produced
+    // the test's input. Its entry phi cannot also be its result.
+    inherited[owner.value] = branch->block;
+    test::Check(!SelectionDecisionJoin(graph, control, predicate, inherited));
+  }
+}
+int main() {
+  DecisionResultJoin();
+  MemberObservations();
+  Scoped();
+  for (bool nullish : {false, true}) {
+    for (bool nested : {false, true})
+      for (bool copies : {false, true})
+        for (bool split : {false, true})
+          for (unsigned shift : {0, 7}) {
+            const auto graph = Graph(1, copies, split, shift, false, false, nullish, nested);
+            const auto plan = Plan(graph, 1);
+            if (!shift) Tree(graph, plan);
+          }
+    Mutations(nullish);
+    Scale(nullish);
+  }
+}
