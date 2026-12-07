@@ -1,5 +1,27 @@
 # 当前状态
 
+## 外部动态 ABC · 外层分支汇合的条件实参（2026-12-07）
+
+- `f0151/903485` 的 `CustomBottomPayAuthPopupView.mjs` 完整恢复。
+  方法 `904133` 在 PC `793` 读取成员，在 PC `1380` 调用。
+  PC `1128` 的带副作用条件需要以它的结果驱动 PC `1206` 的测试。
+  那个测试的两臂都进入由外层 PC `836` 持有的结果合流。
+- 普通选择已识别 PC `1206` 的选区与结果 Phi。实参查找对没有局部
+  后续的测试复用这个结果，后续的完整调用区间仍核对原始来边、求值顺序、
+  异常和接收者。改动没有新增图、索引或求解。
+- Release 以 `--workers 8` 对照 `85a1874e6` 下三个 ABC 的 49 条记录。
+  完整数 25 → 27，另一条是 `f0151/1184122` 的
+  `HomeLocalAdView.mjs`（原方法 `1185241` PC `1892`）。
+  两份新源码均通过 Node 语法检查。原有 25 份完整源码及位置映射、
+  全部 49 条声明与元数据逐字节一致。
+- SDK API 24、O0/O2 夹具覆盖两臂都有嵌套条件、单臂有嵌套条件和有
+  局部后续的对照。前两种在旧版复现调用引用拒绝。定向 CTest 6 项通过
+  5 项；`retained_predicate_operands_source_test` 的
+  `sibling-try-O0` 保持既有失败。
+  [产物对照](../../../artifacts/decompile/main-f0151-bottom-pay-auth-final-parity/comparison.json) ·
+  [定向 CTest](../../../artifacts/decompile/main-f0151-bottom-pay-auth-final-tests/ctest.log) ·
+  [通用性审计](shape-restrictions-audit.md#外层分支汇合的条件实参2026-12-07)
+
 ## 外部动态 ABC · 短路保留来边上的成员实参（2026-12-07）
 
 - `f0151/879394` 的 `AreaWideBenefitsView.mjs` 完整恢复，源码

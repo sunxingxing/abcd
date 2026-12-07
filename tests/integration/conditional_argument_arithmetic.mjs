@@ -115,11 +115,20 @@ async function checkNestedPredicateKeeps(root) {
     ? ${empty} : value[helper.key(helper.first)]`;
   const second = `helper.eq((prior = (${first})), null) || helper.eq(prior, ${empty})
     ? ${empty} : prior[helper.key(helper.second)]`;
+  const guardedRead = (input, key) => `helper.eq((prior = (${input})), null) ||
+    helper.eq(prior, ${empty}) ? ${empty} : prior[helper.key(helper.${key})]`;
+  const nestedRead = guardedRead(guardedRead('helper.data[helper.key(helper.first)]', 'link'), 'third');
+  const inheritedPredicate = guardedRead('helper.data[helper.key(helper.fourth)]', 'third');
+  const inheritedValue = guardedRead('helper.data[helper.key(helper.first)]', 'fifth');
+  const inheritedArm = `(${inheritedPredicate}) ? (${inheritedValue}) : helper.p()`;
   const choose = expression => `helper.check(${expression}) ? helper.yes() : helper.no()`;
   const variants = {
     keptArgument: `(${first}) || helper.p() || helper.q()`,
     keptPredicate: choose(`(${first}) || helper.p() || helper.q()`),
     nestedKeptPredicate: choose(`(${second}) || helper.p() || helper.q()`),
+    sharedJoin: `helper.flag ? (${nestedRead}) : (${inheritedArm})`,
+    sharedJoinSingle: `helper.flag ? helper.q() : (${inheritedArm})`,
+    localJoin: inheritedArm,
   };
   function observe(run, input, fallback, failureIndex = -1) {
     const trace = [];
@@ -128,7 +137,13 @@ async function checkNestedPredicateKeeps(root) {
       trace.push(name);
       if (trace.length === failureIndex) throw failure;
     };
-    const selected = { get second() { at('second'); return input === 'truthy' ? 7 : 0; } };
+    const selected = {
+      get second() { at('second'); return input === 'truthy' ? 7 : 0; },
+      get link() { at('link'); return input === 'truthy' ? selected : 0; },
+      get third() { at('third'); return input === 'truthy' ? 7 : 0; },
+      get fifth() { at('fifth'); return input === 'truthy' ? 'last' : 0; },
+    };
+    const child = input === 'null' ? null : input === 'undefined' ? undefined : selected;
     const value = input === 'null' ? null : input === 'undefined' ? undefined : {
       get first() { at('first'); return input === 'truthy' ? selected : 0; },
     };
@@ -142,7 +157,16 @@ async function checkNestedPredicateKeeps(root) {
       };
     }};
     const helper = {
-      method: 'send', first: 'first', second: 'second',
+      method: 'send', first: 'first', second: 'second', link: 'link',
+      third: 'third', fourth: 'fourth', fifth: 'fifth',
+      get flag() { at('flag'); return fallback === 'p'; },
+      get data() {
+        at('data');
+        return {
+          get first() { at('data first'); return child; },
+          get fourth() { at('data fourth'); return child; },
+        };
+      },
       get observed() {
         at('discarded getter');
         Object.defineProperty(target, 'send', {configurable: true, value() { assert.fail('re-read member'); }});
@@ -171,7 +195,7 @@ async function checkNestedPredicateKeeps(root) {
     const expected = (await import('data:text/javascript,' + encodeURIComponent(fixture))).run;
     const dropped = (await import('data:text/javascript,' +
       encodeURIComponent(fixture.replaceAll(empty, 'undefined')))).run;
-    assert.notDeepEqual(observe(dropped, 'null', 'p'), observe(expected, 'null', 'p'));
+    assert.notDeepEqual(observe(dropped, 'null', 'q'), observe(expected, 'null', 'q'));
     const input = join(root, name + '.js');
     writeFileSync(input, fixture);
     for (const opt of [0, 2]) {
