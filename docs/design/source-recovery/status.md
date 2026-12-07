@@ -1,5 +1,35 @@
 # 当前状态
 
+## 外部动态 ABC · 可选调用结果进入后续谓词（2026-12-08）
+
+- `f0211/169137` 和 `f0212/178136` 的 `RuleIdentifier.mjs`
+  完整恢复。方法 `169319` 和 `178402` 在 PC `31` 读取
+  `this.rule`，PC `56` 可选调用，PC `80` 可选读取返回值
+  的 `name`，PC `116` 把结果传给 `queryStatus`。
+- 第一次成员读取已有快照。其调用结果继续供给内层判空时，
+  谓词归属索引过早排除了调用的那一次原始用处。现有逆向
+  用处求解会把调用和测试交给同一选区，并保留判空、原调用
+  接收者、读取顺序和异常检查。无新增图、索引或求解。
+- Release 以 `--workers 8` 对照 `325dee60e` 的 8 个 ABC、
+  51 条定向记录，完整数 49 → 51。原有 49 份源码和位置映射、
+  全部声明和元数据逐字节一致。两份新源码通过 Node 语法
+  检查，位置映射覆盖 PC `23`、`31`、`56`、`80`、`116`。
+  30 条 `f0151` 定向记录峰值 RSS 约 352 → 351 MB。
+- 50 项定向 CTest 通过。SDK O0/O2 新增 3,840 组行为对照，
+  覆盖命名和计算方法、连续可选操作、空值回退、非空值
+  `false`、不可调用成员和 Promise 拒绝。旧版在同一
+  `kPrefixEvent` 拒绝。两份发布源码中的四个方法另作
+  352 组隔离 Node 对照，和按字节码写的语义模型一致。
+  目标应用未在 Ark VM 端到端运行。
+- 分类表的下一条 `f0222/188938` 仍停在方法 `189354`
+  的 PC `426`。同文件后一条 `214557` 仍在 PC `652`
+  拒绝，诊断已推进到调用引用的另一关卡。
+  [记录对照](../../../artifacts/decompile/main-f0211-guarded-final-parity/comparison.json) ·
+  [位置映射](../../../artifacts/decompile/main-f0211-guarded-final-parity/f0211-target-positions.json) ·
+  [旧版失败](../../../artifacts/decompile/main-f0211-guarded-final-tests/red.log) ·
+  [新版测试](../../../artifacts/decompile/main-f0211-guarded-final-tests/ctest.log) ·
+  [真实方法行为](../../../artifacts/decompile/main-f0211-actual-method-behavior/compare.log)
+
 ## 外部动态 ABC · 合流后的异常快照与接收者复验（2026-12-08）
 
 - `f0210/169433` 完整导出为 `SerializeTaskSequence.ets`。方法

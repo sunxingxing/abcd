@@ -343,10 +343,15 @@ static PhasePredicatePrefixes IndexPhasePredicate(const analysis::ValueProgram& 
           // belongs to the inner guard's prefix, not the enclosing predicate.
           const bool selected_arm = call && !enclosures.empty() &&
               enclosures[roots[owner->value].value] == target;
-          const bool guarded = call && (demands[target->value] == Demand::kArgument || (arguments && selected_arm)) &&
-              call->receiver == InvokeReceiver::kExplicit &&
-              *target == PhasePredicateExecutionRoot(graph, plan, roots, result->op) &&
-              PhasedGuardedCallee(graph, plan, result->op, *owner);
+          const auto guard = PhasePredicateExecutionRoot(graph, plan, roots, result->op);
+          // A guarded invocation can itself feed a predicate in the guarded
+          // arm. Its use may still resolve to that arm through another root.
+          // The reverse-use solve must meet the call and tests at one scope.
+          const bool pending_guarded_arm = arguments && candidates[target->value] &&
+              !enclosures.empty() && enclosures[guard.value] == guard;
+          const bool guarded = call && call->receiver == InvokeReceiver::kExplicit &&
+              ((*target == guard && (demands[target->value] == Demand::kArgument || (arguments && selected_arm))) ||
+               pending_guarded_arm) && PhasedGuardedCallee(graph, plan, result->op, *owner);
           if (!call) foreign[source.value] = 1;
           else if (call->receiver == InvokeReceiver::kExplicit && !guarded) {
             const auto& branch = graph.ops[target->value];
