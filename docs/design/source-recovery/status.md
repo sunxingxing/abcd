@@ -17,6 +17,26 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `f9ba3f52` · 单次迭代的标签续接（2026-12-07）
+
+- `56589/ContactAggregator.ets` 从部分恢复转为完整，输出 76,090 字节，
+  恢复 `doRawSplit`（57177）。迭代器的耗尽边属于现有 forward 标签；
+  标签的续接仍留在迭代器体时，原 PC 21422 和 21587 的跳转会产生额外的
+  迭代器关闭。布局借用已证明的迭代覆盖，把标签的续接放回迭代器之后。
+  树校验核对耗尽边、所属分支和标签落点，再把这条控制出口记给隐式耗尽。
+  [耗尽边定位](../../../artifacts/decompile/main-f9ba-contact-raw-split-exhaustion-edge/trace.log) ·
+  [额外关闭反例](../../../artifacts/decompile/main-f9ba-contact-raw-split-break-edge-witness/trace.log) ·
+  [通用性审计](shape-restrictions-audit.md#单次迭代的标签续接2026-12-07)
+- 8 worker 定向导出保留声明与元数据逐字节一致。完整方法触发 ArkTS 发布，
+  此前发布的方法文本只有一处已有的 TDZ 语法适配，类壳和默认导出也随
+  完整状态更新。源码通过 Node 和 SDK TypeScript 模式的语法检查。
+  18 个 SDK O0/O2 近邻的 210 份制品逐字节一致，8 项定向 CTest 通过，
+  两档连续迭代测试共 4,112 组行为对照，真实片段另有 60 组隔离对照。
+  完整应用未在 Ark 设备执行。
+  [定向产物与对照](../../../artifacts/decompile/main-f9ba-contact-iterator-tail-comparison/report.json) ·
+  [CTest](../../../artifacts/decompile/main-f9ba-contact-iterator-tail-comparison/ctest.log) ·
+  [真实片段轨迹](../../../artifacts/decompile/main-f9ba-contact-iterator-tail-oracle/oracle.log)
+
 ## 仓内动态 ABC `f9ba3f52` · 条件展开的异常快照（2026-12-07）
 
 - `56589/ContactAggregator.mjs` 从拒绝转为部分恢复，输出 61,532 字节。
@@ -35,7 +55,7 @@
   [定向验证](../../../artifacts/decompile/main-f9ba-contact-batch-array-stage-production/report.json) ·
   [CTest](../../../artifacts/decompile/main-f9ba-contact-batch-array-stage-production/ctest.log) ·
   [父版额度断言](../../../artifacts/decompile/main-f9ba-contact-batch-baseline-unit/baseline-phase-composition.log)
-- 唯一保留缺口为 `doRawSplit`（57177）。推进点 PC 18056 的迭代器在原图中
+- 该次发布唯一缺口是 `doRawSplit`（57177），后续已恢复。推进点 PC 18056 的迭代器在原图中
   没有自己的自然循环首部，初次投影的计数将它归到外层循环。单次激活布局进入
   后续源码核验，在 `TreeSemanticError::kOrigin` 保留拒绝。
   [循环入口跟踪](../../../artifacts/decompile/main-f9ba-contact-raw-split-loop-entry-trace/trace.log)

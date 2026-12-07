@@ -1170,6 +1170,29 @@
    重放复核最终根。只有带需求的已接受根触发发现；没有新拓扑、邻接表或
    单独的遍历路径。
 
+## 单次迭代的标签续接（2026-12-07）
+
+1. **是否共因。** `ContactAggregator.doRawSplit` 的耗尽分支借用 forward
+   标签的续接，迭代布局只沿原块及 try、close、loop 包装的续接切分，
+   未沿 forward 标签的续接切分。原出口因此漏记，将其单独归到隐式耗尽
+   后，恢复流进一步在原 PC 21422 和 21587 捕获到了额外关闭。
+   [原耗尽边](../../../artifacts/decompile/main-f9ba-contact-raw-split-exhaustion-edge/trace.log) ·
+   [边界外的原跳转](../../../artifacts/decompile/main-f9ba-contact-raw-split-break-edge-witness/trace.log)
+2. **还会在哪里发生。** 单次迭代被放在条件、提前完成或嵌套异常处理内时，
+   共享尾部可能由同类标签拥有。同步和异步、小循环与外层循环的 O0/O2
+   近邻保持原产物。作用域外显式跳转到更外层标签且没有对应关闭证明的
+   变体维持原拒绝。近邻未复现实样的 forward 标签拓扑。
+   [近邻与反例](../../../artifacts/decompile/main-f9ba-contact-iterator-tail-comparison/report.json)
+3. **什么可以复用。** forward 标签的入口必须在已验证的单次迭代覆盖内，
+   续接必须是证明中的耗尽续接。若耗尽臂是标签转移，还须核对原始边、
+   分支和实际落点。正常耗尽、显式关闭及二者之后的尾部各保留其原有执行顺序。
+   [实样位置回归](../../../tests/integration/contact_iterator_tail.mjs) ·
+   [片段行为对照](../../../artifacts/decompile/main-f9ba-contact-iterator-tail-oracle/oracle.mjs)
+4. **是否统一。** [单次迭代布局](../../../src/source/for_of_scope_control.cc)
+   用原覆盖索引为标签继承续接，原边消费、[树出口验证](../../../src/source/tree_flow.cc)
+   和恢复流仍独立复验同一投影。复用已有索引和图，新增工作限于已有索引查询
+   与匹配转移的常数次检查。没有引入新图或求解器。
+
 ## 单次迭代的成功分支（2026-12-06）
 
 1. **是否共因。** `4280489` 和 SDK O0/O2 的外层计数循环内 `for…of`

@@ -136,8 +136,9 @@ void PlaceSinglePassScopes(const analysis::ValueProgram& g, ExceptionControl& c,
         ++nesting[wrapper->value - original];
     }
   }
-  // Synthetic close/try/loop entries inherit the original source member, not
-  // an interval overlap or a borrowed natural-loop header.
+  // Synthetic wrappers inherit the original source member. In a forward
+  // layout the label can own the exhausted continuation through its next
+  // link, even though the decision itself only points to a label transfer.
   std::sort(members.begin(), members.end(), [&](auto a, auto b) {
     q.Work();
     return a < b;
@@ -159,6 +160,8 @@ void PlaceSinglePassScopes(const analysis::ValueProgram& g, ExceptionControl& c,
                    std::get_if<LoopControl>(&c.skeleton.nodes[n].synthetic)) {
       need(l->loop.value < c.skeleton.loops.size());
       source = c.skeleton.loops[l->loop.value].body;
+    } else if (std::holds_alternative<RegionControl>(c.skeleton.nodes[n].synthetic)) {
+      source = ControlId{c.skeleton.nodes[n].block.value};
     }
     if (!source) continue;
     auto m = static_cast<std::size_t>(
