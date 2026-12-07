@@ -1,5 +1,27 @@
 # 当前状态
 
+## 外部动态 ABC · 已发布谓词前缀中的首次保存（2026-12-08）
+
+- `f0146/809965` 的 `HomeMallFragmentPage.mjs` 完整恢复。方法
+  `812498` 在 PC `33` 取得计算成员，PC `58` 计算左操作数，PC `98`
+  读取一个供两个比较及条件臂使用的值，PC `163` 计算加法实参，PC `170`
+  调用原成员。首次保存证明已编入 PC `108` 的条件调用。旧复验只在既有
+  选择的主分支上查找保存根，遗漏了仍由同一谓词拥有的调用前缀。
+- 保存结果的发布复用现有的保存根和操作数证明，在复验既有选择时检查
+  同样的前缀与操作数。扩展仍核对实际使用点、调用接收者和原异常派发。
+  上述原 PC 保留映射，新发布的 `.mjs` 通过 Node 语法检查。
+- 定向 CTest 26 项全过。新增 SDK API 24 的 O0/O2 命名及计算成员夹具，
+  完成 198 组 getter、短路、强制转换、接收者及逐事件抛错的行为对照。
+  旧引擎在同一夹具上拒绝。48 个编译探针完整数 32 → 40，显式取反
+  加 `&&` 的八个变体仍拒绝，另一个提前短路分支的变体也尚未恢复。
+- `--workers 8` 对照 `96e1e4fe0`，`f0146` 的 25 条同类历史失败
+  完整数 24 → 25。原有 24 份完整源码及位置映射、所有声明和元数据
+  逐字节一致。`f0145` 同类 20 条定向记录的产物也逐字节一致。
+  [保存与复验轨迹](../../../artifacts/decompile/main-f0146-home-mall-trace-snapshot-reads/trace.log) ·
+  [旧版测试](../../../artifacts/decompile/main-f0146-home-mall-baseline-test/baseline.log) ·
+  [定向测试](../../../artifacts/decompile/main-f0146-home-mall-final-tests/ctest.log) ·
+  [记录对照](../../../artifacts/decompile/main-f0146-home-mall-final-parity/comparison.json)
+
 ## 外部动态 ABC · 多层条件实参的谓词前缀（2026-12-08）
 
 - `f0145/840460` 的 `UnifiedCustomerServiceTextView.mjs` 完整恢复。

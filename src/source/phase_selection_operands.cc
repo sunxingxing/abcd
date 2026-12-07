@@ -4508,9 +4508,9 @@ bool TryResultSavedSelections(const ValueProgram& graph, EvaluationPlan& plan, T
     retained += SelectionOperandBytes(row);
     if (sealed != plan.phase_selections.end() && sealed->branch <= row.branch) {
       if (!retains_selection(*sealed, row)) return false;
-      // The predicate can borrow its own saved operand without changing
-      // the existing prefix roots.
-      uses_saved_root |= borrowed(row.branch);
+      // A published prefix or operand can extend its interval through a
+      // verified first save while keeping the same operation and owner.
+      uses_saved_root = uses_saved_root || borrows(row);
       replaced += SelectionOperandBytes(*sealed++);
       continue;
     }

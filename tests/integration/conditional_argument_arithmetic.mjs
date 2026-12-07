@@ -259,6 +259,103 @@ async function checkRetainedCallCompletions(root) {
   return checked;
 }
 
+async function checkSavedCallInPredicate(root) {
+  const empty = '(target.none, undefined)';
+  const read = 'values[target.name(target.chosen)]';
+  const choice = (saved, first) =>
+    `target.eq(${first}, null) || target.eq(${saved}, ${empty}) ? ${empty} : ${saved}[key]`;
+  const fixtures = [
+    {name: 'saved-predicate-named', member: 'target.send', tail: ''},
+    {name: 'saved-predicate-computed', member: 'table[target.name(target.field)]',
+      tail: `let later; return ${choice('later', `later = ${read}`)};`},
+  ];
+  const sourceFor = ({member, tail}, early) => `export function build(target) {
+    return (table, values, key) => {
+      try {
+        let saved${early ? ' = ' + read : ''};
+        ${member}(target.head(target.path) + (${choice('saved', early ? 'saved' : `saved = ${read}`)}));
+        ${tail}
+      } catch (error) { return target.fail(error); }
+    };
+  }`;
+  const load = async source => (await import('data:text/javascript,' + encodeURIComponent(source))).build;
+  function observe(build, state, fault) {
+    const trace = [];
+    const failure = new Error('injected');
+    const at = (event, result) => {
+      trace.push(event);
+      if (trace.length === fault) throw failure;
+      return result;
+    };
+    const chosen = {get item() { return at('chosen value', 7); }};
+    const value = state === 'null' ? null : state === 'undefined' ? undefined : chosen;
+    const values = {get current() { return at('read value', value); }};
+    const key = {[Symbol.toPrimitive]() { return at('coerce selected key', 'item'); }};
+    let argument;
+    function send(receiver) {
+      return at('read member', function (value) {
+        assert.equal(this, receiver);
+        at('invoke member');
+        argument = value;
+      });
+    }
+    const table = {get send() { return send(table); }};
+    const target = {
+      chosen: 'current', field: 'send', path: 'path',
+      get send() { return send(target); },
+      get none() { return at('read ignored member'); },
+      get eq() {
+        return at('read comparison', function (left, right) {
+          assert.equal(this, target);
+          assert.equal(left, value);
+          return at(right === null ? 'compare null' : 'compare undefined', left === right);
+        });
+      },
+      name(name) { assert.equal(this, target); return at(`compute ${name}`, name); },
+      head(name) {
+        assert.equal(this, target);
+        assert.equal(name, 'path');
+        for (const receiver of [table, target])
+          Object.defineProperty(receiver, 'send', {value() { assert.fail('late member lookup'); }});
+        return at('head', {[Symbol.toPrimitive]() { return at('coerce head', 5); }});
+      },
+      fail(error) { assert.equal(error, failure); trace.push('catch'); return 'caught'; },
+    };
+    const result = build(target)(table, values, key);
+    return {trace, result, argument};
+  }
+  let checked = 0;
+  for (const fixture of fixtures) {
+    const source = sourceFor(fixture, false);
+    const original = await load(source);
+    const reordered = await load(sourceFor(fixture, true));
+    assert.notDeepEqual(observe(reordered, 'value', 0), observe(original, 'value', 0));
+    const input = join(root, fixture.name + '.js');
+    writeFileSync(input, source);
+    for (const opt of [0, 2]) {
+      const label = `${fixture.name}-O${opt}`;
+      const output = join(root, label);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
+        `--opt-level=${opt}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
+      const actual = (await import(pathToFileURL(join(output, record.source)))).build;
+      for (const state of ['null', 'undefined', 'value']) {
+        const {trace} = observe(original, state, 0);
+        for (let fault = 0; fault <= trace.length; ++fault) {
+          assert.deepEqual(observe(actual, state, fault), observe(original, state, fault),
+            `${label}/${state}/${fault}`);
+          ++checked;
+        }
+      }
+    }
+  }
+  return checked;
+}
+
 async function checkNestedPredicateKeeps(root) {
   const empty = '(helper.observed, undefined)';
   const first = `helper.eq(value, null) || helper.eq(value, ${empty})
@@ -1911,6 +2008,8 @@ try {
   checked += nestedImportedComparisons;
   checked += await checkSavedPredicateArguments(root);
   checked += await checkRetainedCallCompletions(root);
+  const savedPredicateComparisons = await checkSavedCallInPredicate(root);
+  checked += savedPredicateComparisons;
   checked += await checkPredicateKeeps(root);
   checked += await checkNestedPredicateKeeps(root);
   checked += await checkConstructionConditionSnapshots(root);
@@ -1920,7 +2019,7 @@ try {
   checked += await checkReferenceBeforeCyclicAncestry(root);
   checked += await checkSavedLiteralFieldArguments(root);
   checked += await checkLiteralLogicalOperands(root);
-  console.log(JSON.stringify({checked, savedArithmeticTest, nestedImportedComparisons}));
+  console.log(JSON.stringify({checked, savedArithmeticTest, nestedImportedComparisons, savedPredicateComparisons}));
 } finally {
   rmSync(root, {recursive: true, force: true});
 }
