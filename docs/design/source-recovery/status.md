@@ -1,5 +1,26 @@
 # 当前状态
 
+## 外部动态 ABC · 条件前缀里的受守卫导入读取（2026-12-08）
+
+- `f0144/2117629` 的 `ShareUsagePage.mjs` 完整恢复。方法
+  `2120206` 在第二个条件里先于 PC `68` 读导入并在 PC `72`
+  执行守卫，PC `78` 执行 getter，再做比较。旧版认可了读值前缀，
+  随后却把其守卫当成需要独立源码表达式的事件，丢弃外层条件，
+  使 PC `270` 的调用无法发布。
+- `FindConditionalExpressions` 使用已有模块配对表。在同一个
+  标量条件已拥有该读取时，其守卫跟随这个确切前缀，原有覆盖检查
+  继续清点读、守卫和 getter 的原始顺序。条件之后的读仍是独立的
+  活绑定读取。位置映射将 PC `68` 和 `72` 关联到同一读值，
+  PC `78` 仍有独立 getter 位置。
+- 相对 `7c8f71b4b`，`--workers 8` 定向对照 `f0144` 同分类
+  31 条历史失败，完整数 30 → 31。原有 30 份源码及位置映射、
+  所有声明和元数据逐字节一致。25 项定向 CTest 全过，O0/O2
+  新增 168 组行为对照。36 个编译探针的完整数为 24 → 36。
+  [首次拒绝](../../../artifacts/decompile/main-f0144-share-selection-rejection/real.log) ·
+  [夹具基线](../../../artifacts/decompile/main-f0144-share-baseline-regression/baseline.log) ·
+  [定向逐条对照](../../../artifacts/decompile/main-f0144-share-final-parity/comparison.json) ·
+  [定向测试](../../../artifacts/decompile/main-f0144-share-final-tests/ctest.log)
+
 ## 外部动态 ABC · 沿条件的首次赋值发现实参（2026-12-08）
 
 - `f0144/2068798` 的 `HomePage.mjs` 完整恢复。方法 `2071660`

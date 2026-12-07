@@ -270,6 +270,25 @@
    [行为夹具](../../../tests/integration/conditional_argument_arithmetic.mjs) ·
    [前缀归属](../../../artifacts/decompile/main-f0151-popup-cdn-prefix-owner/real.log)
 
+## 条件前缀里的受守卫导入读取（2026-12-08）
+
+1. **共因。** 普通条件发现只让已内联、已迁到 Phi 输入或已作为
+   赋值快照的模块读取认领守卫，遗漏了在条件内独立排序的读取前缀。
+   真实记录与 O0/O2 夹具因此都丢弃外层条件并拒绝成员引用。
+2. **近邻。** 探针分别使用具名和计算成员、全局接收者、捕获和参数。
+   单条件及原生空值判断仍走已有路径。行为测试包括捕获初始化前的
+   调用和 getter 替换导入活绑定。把导入读取移到 getter 后的两个
+   反例都会改变结果或异常。
+3. **适用条件。** 必须有原模块配对索引，且同一标量测试已拥有那个
+   读取前缀。已有顺序及覆盖检查仍要求两个原始事件和相邻副作用
+   符合原执行区间。没有原守卫配对的读取不能通过这个条件取得证明。
+4. **所有者。** 模块索引仍负责配对，条件前缀清点只读取原索引及
+   当前前缀。选区、求值区间和树复验各自沿用现有校验，无额外图、
+   索引或求解。
+   [真实拒绝轨迹](../../../artifacts/decompile/main-f0144-share-selection-rejection/real.log) ·
+   [行为对照](../../../tests/integration/conditional_argument_arithmetic.mjs) ·
+   [定向逐条对照](../../../artifacts/decompile/main-f0144-share-final-parity/comparison.json)
+
 ## 准确使用条件保存值的首次赋值（2026-12-08）
 
 1. **共因。** `FindConditionalExpressions` 调用的实参索引在首次
