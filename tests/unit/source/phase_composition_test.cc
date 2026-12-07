@@ -301,6 +301,93 @@ void NestedPathOwnership() {
     }
   }
 }
+void NestedPathReceiverReplay() {
+  constexpr WorkBlockId outer{0}, inner{1}, fallback{2}, join{3};
+  constexpr OpId outer_branch{0}, inner_branch{1}, property{2}, read{3}, invoke{4}, call{5};
+  constexpr ValueId base{0}, first_test{1}, second_test{2}, merged{3},
+      outer_member{4}, inner_member{5}, inner_result{6};
+  constexpr auto language = ValueKinds::Language();
+  ValueProgram graph;
+  graph.blocks = {{{}, 0, {0}, 2}, {{}, 0, {2}, 2}, {{}, 0, {4}, 1}, {{}, 0, {}, 0}};
+  graph.edges = {{outer, join, FlowEdgeKind::kTaken, 0}, {outer, inner, FlowEdgeKind::kFallthrough, 1},
+      {inner, join, FlowEdgeKind::kTaken, 0}, {inner, fallback, FlowEdgeKind::kFallthrough, 1},
+      {fallback, join, FlowEdgeKind::kFallthrough, 0}};
+  graph.phases.resize(graph.blocks.size());
+  graph.phases[outer.value] = {{}, {}, ExceptionPhase::kCommit, outer_branch};
+  graph.phases[inner.value] = {{}, {}, ExceptionPhase::kCommit, inner_branch};
+  graph.values = {{EntryDefinition{ParameterEntry{0}}, language, {}},
+      {OpResult{outer_branch, outer}, language, {}}, {OpResult{inner_branch, inner}, language, {}},
+      {PhiDefinition{join}, language, {}}, {OpResult{property, {}}, language, {}},
+      {OpResult{read, {}}, language, {}}, {OpResult{invoke, {}}, language, {}}};
+  graph.ops.resize(call.value + 1);
+  const auto op = [&](OpId id, WorkBlockId block, std::uint32_t order, ValueOperation operation,
+                      std::optional<ValueId> result = {}) {
+    auto& node = graph.ops[id.value];
+    node.block = block; node.order = order; node.operation = operation; node.result = result;
+    node.first_use = UseId{static_cast<std::uint32_t>(graph.uses.size())};
+  };
+  const auto use = [&](OpId id, OperandRole role, ValueId value) {
+    const UseId input{static_cast<std::uint32_t>(graph.uses.size())};
+    auto& previous = graph.values[value.value].first_use;
+    graph.uses.emplace_back(id, role, ReadPurpose::kOperand, value);
+    graph.uses.back().next = previous;
+    previous = input;
+    ++graph.ops[id.value].use_count;
+    return input;
+  };
+  op(outer_branch, outer, 0, ValueBranch{UnaryOperator::kToBoolean});
+  use(outer_branch, OperandRole::kCondition, first_test);
+  op(inner_branch, inner, 0, ValueBranch{UnaryOperator::kToBoolean});
+  use(inner_branch, OperandRole::kCondition, second_test);
+  op(property, join, 0, ValueNamedRead{}, outer_member);
+  use(property, OperandRole::kBase, base);
+  op(read, join, 1, ValueNamedRead{}, inner_member);
+  use(read, OperandRole::kBase, merged);
+  op(invoke, join, 2, ValueInvoke{InvokeReceiver::kExplicit, 0}, inner_result);
+  const auto callee = use(invoke, OperandRole::kCallee, inner_member);
+  use(invoke, OperandRole::kReceiver, merged);
+  op(call, join, 3, ValueInvoke{InvokeReceiver::kExplicit, 1});
+  const auto member = use(call, OperandRole::kCallee, outer_member);
+  use(call, OperandRole::kReceiver, base);
+  const auto argument = use(call, OperandRole::kArgument, inner_result);
+
+  EvaluationPlan plan;
+  plan.flow = EvaluationFlow::kPhased;
+  plan.phase_prefix_domain = PhasePrefixDomain::kSelection;
+  plan.operations.resize(graph.ops.size());
+  plan.operations[read.value] = {EvaluationKind::kInline, callee, {}};
+  plan.operations[invoke.value] = {EvaluationKind::kInline, argument, {}};
+  plan.phis.emplace();
+  for (const EdgeId edge : {EdgeId{0}, EdgeId{2}, EdgeId{4}}) {
+    const UseId wire{static_cast<std::uint32_t>(graph.uses.size())};
+    graph.uses.emplace_back(merged, OperandRole::kPhiInput, ReadPurpose::kOperand, base, IncomingKey{edge});
+    plan.phis->bundles.push_back({edge, 0, 1, {{{merged, ValueOperand{base}}}}, wire});
+  }
+  const NestedInputs inputs(graph, plan);
+  const std::array<std::uint32_t, 4> incoming{0, 1, 1, 3};
+  const std::array roots{outer_branch, inner_branch, call, call, call, call};
+  const std::array<std::uint8_t, roots.size()> staged{};
+  const std::array<std::optional<OpId>, roots.size()> prefixes{};
+  const auto find = [&] {
+    TreeCheckBudget budget({});
+    const ReferenceArguments references(graph, plan, budget, {}, ReferenceArgumentCalls::kAllMembers);
+    return NestedPhaseSelections(graph, plan, {}, inputs.View(), incoming, staged, roots, prefixes,
+        references, {}, budget);
+  };
+  const auto check_family = [&](const std::vector<SelectionRegion>& regions) {
+    test::Check(regions.size() == 2 && regions[0].branch == inner_branch && regions[0].parent == outer_branch);
+    test::Check(regions[1].branch == outer_branch && regions[1].complete_phi);
+  };
+  plan.operations[property.value] = {EvaluationKind::kRoot, {}, TemporaryReason::kCrossRegionValue};
+  check_family(find());
+  plan.operations[property.value] = {EvaluationKind::kInline, member, {}};
+  test::Check(find().empty());  // Inline calls do not seed unproved dual observations.
+  plan.logical_values.resize(graph.values.size());
+  plan.logical_values[merged.value] = outer_branch;
+  check_family(find());
+  plan.receiver_uses = ReceiverUses::kExplicit;
+  test::Check(find().empty());  // An independently observed receiver cannot reuse the argument.
+}
 void SelectionMeets() {
   for (bool reverse : {false, true}) {
     std::uint64_t previous = 0;
@@ -1182,6 +1269,10 @@ std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain =
 }
 }  // namespace
 int main(int argc, char** argv) {
+  if (argc == 2 && std::string_view(argv[1]) == "--nested-receiver-replay") {
+    NestedPathReceiverReplay();
+    return 0;
+  }
   if (argc == 2 && std::string_view(argv[1]) == "--later-eager") {
     for (const auto profile : {abc::ProfileId::kDynamic1206, abc::ProfileId::kDynamic1301})
       for (const auto variant : {Variant::kLaterEager, Variant::kLaterEagerCopy, Variant::kLaterEagerSplit,

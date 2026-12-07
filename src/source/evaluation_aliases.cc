@@ -283,6 +283,14 @@ bool SelectionSnapshots(const EvaluationPlan& plan) {
   return plan.phase_prefix_domain == PhasePrefixDomain::kSelection &&
       plan.phase_selection_placement != PhaseSelectionPlacement::kStatements;
 }
+bool IsRetainedCatchPhi(const ValueProgram& graph, ValueId value, ValueId identity) {
+  const auto& definition = graph.values[value.value];
+  const auto* phi = std::get_if<PhiDefinition>(&definition.origin);
+  return phi && definition.life == ValueLife::kLive && definition.domain.IsLanguage() &&
+      graph.phases[phi->block.value].phase != ExceptionPhase::kCatch &&
+      std::holds_alternative<CatchDefinition>(graph.values[identity.value].origin);
+}
+
 // Copies of the same source can share a snapshot when the earlier completed
 // read dominates the later one. The source definition dominates both reads.
 // Re-entering that definition and reaching the later read requires executing
@@ -296,6 +304,7 @@ std::vector<std::optional<ValueId>> DominatingSnapshots(const ValueProgram& grap
   std::vector<std::uint8_t> staged;
   for (std::size_t i = 0; i < plan.phis->copies.size(); ++i) {
     quota.Step();
+    const auto* value = std::get_if<ValueId>(&plan.phis->copies[i].source);
     if (catch_phi_candidate && !*catch_phi_candidate) {
       const auto destination = plan.phis->copies[i].destination;
       Require(destination.value < graph.values.size(), Error::kOwnership);
@@ -309,9 +318,12 @@ std::vector<std::optional<ValueId>> DominatingSnapshots(const ValueProgram& grap
             graph.phases[source->block.value].phase == ExceptionPhase::kCatch &&
             (!dominators || ValueAvailableAt(graph, *dominators, root, target->block, 0));
       }
+      if (!*catch_phi_candidate && value && plan.exceptions->staging[i]) {
+        Require(value->value < graph.values.size(), Error::kOwnership);
+        *catch_phi_candidate = IsRetainedCatchPhi(graph, *value, identities[value->value]);
+      }
     }
     if (!plan.exceptions->staging[i]) continue;
-    const auto* value = std::get_if<ValueId>(&plan.phis->copies[i].source);
     if (!value) continue;
     Require(value->value < graph.values.size(), Error::kOwnership);
     if (staged.empty()) quota.Array(staged, graph.values.size());
@@ -568,6 +580,75 @@ std::vector<PhiActivation> IndexPhiActivations(const ValueProgram& graph,
   std::vector<ValueId>{}.swap(rejected); budget.Release(bytes);
   return activation;
 }
+
+// Preserve the first materialized read of the handler-local exception.
+// Incoming copies may name it differently, but every edge must carry the
+// same retained result. Replacing the join with the Catch parameter itself
+// could extend the parameter's lexical lifetime.
+std::vector<std::optional<ValueId>> RetainedCatchPhiRoots(const ValueProgram& graph,
+    std::span<const ValueId> identities, const DominatorTree& dominators, TreeCheckBudget& budget) {
+  struct Incoming { std::optional<ValueId> root; bool disagree = false; };
+  std::vector<Incoming> incoming;
+  std::vector<std::optional<ValueId>> copy_roots;
+  std::vector<ValueId> path;
+  std::vector<std::optional<ValueId>> roots;
+  for (const auto& use : graph.uses) {
+    budget.Step();
+    const auto* phi = std::get_if<ValueId>(&use.owner);
+    if (use.life != ValueLife::kLive || use.role != OperandRole::kPhiInput || !phi ||
+        !IsRetainedCatchPhi(graph, *phi, identities[phi->value])) continue;
+    if (incoming.empty()) {
+      budget.Array(incoming, graph.values.size());
+      budget.Array(copy_roots, graph.values.size());
+      budget.Admit(graph.values.size(), sizeof(ValueId));
+      path.reserve(graph.values.size());
+      budget.Admit(path.capacity() - graph.values.size(), sizeof(ValueId));
+    }
+    auto& entry = incoming[phi->value];
+    if (entry.disagree) continue;
+    const auto* edge = use.incoming ? std::get_if<EdgeId>(&*use.incoming) : nullptr;
+    const auto* input = std::get_if<ValueId>(&use.operand);
+    if (!edge || graph.edges[edge->value].kind == FlowEdgeKind::kException || !input) {
+      entry.disagree = true;
+      continue;
+    }
+    auto at = *input;
+    path.clear();
+    // Borrow the ordinary alias rule. It follows pure SSA copies and stops
+    // at the first retained read of a Phi or Catch binding. Compress each
+    // chain here so a shared input is resolved once across all joins.
+    while (!copy_roots[at.value]) {
+      budget.Step();
+      const auto* result = std::get_if<OpResult>(&graph.values[at.value].origin);
+      const auto next = result ? AliasInput(graph, graph.ops[result->op.value]) : std::nullopt;
+      if (!next) { copy_roots[at.value] = at; break; }
+      RequireTree(path.size() < graph.values.size(), TreeStructureError::kOwnership);
+      path.push_back(at);
+      at = *next;
+    }
+    const auto root = *copy_roots[at.value];
+    budget.Step(path.size());
+    for (const auto value : path) copy_roots[value.value] = root;
+    entry.disagree = entry.root && entry.root != root;
+    entry.root = root;
+  }
+  for (std::uint32_t i = 0; i < incoming.size(); ++i) {
+    budget.Step();
+    const auto& entry = incoming[i];
+    if (entry.disagree || !entry.root) continue;
+    const auto root = *entry.root;
+    const auto* result = std::get_if<OpResult>(&graph.values[root.value].origin);
+    if (!result || StorageCopyInput(graph, graph.ops[result->op.value]) != identities[i] ||
+        !graph.values[root.value].domain.IsLanguage() ||
+        graph.values[root.value].domain.Join(graph.values[i].domain) != graph.values[i].domain ||
+        !ValueAvailableAt(graph, dominators, root, std::get<PhiDefinition>(graph.values[i].origin).block, 0)) continue;
+    if (roots.empty()) budget.Array(roots, graph.values.size());
+    roots[i] = root;
+  }
+  budget.Release(incoming.capacity() * sizeof(Incoming) +
+      copy_roots.capacity() * sizeof(copy_roots.front()) + path.capacity() * sizeof(ValueId));
+  return roots;
+}
 }  // namespace
 
 std::vector<std::optional<analysis::ValueId>> IndexPhasedPhiAliases(const analysis::ValueProgram& graph,
@@ -591,6 +672,8 @@ std::vector<std::optional<analysis::ValueId>> IndexPhasedPhiAliases(const analys
   }
   std::optional<FlowCycles> cycles;
   std::vector<PhiActivation> activation;
+  const auto retained = catch_bindings != CatchPhiBindings::kPreserve
+      ? RetainedCatchPhiRoots(graph, identities, dominators, budget) : std::vector<std::optional<ValueId>>{};
   for (std::uint32_t i = 0; i < graph.values.size(); ++i) {
     budget.Step(); const auto& definition = graph.values[i];
     const auto* phi = std::get_if<PhiDefinition>(&definition.origin);
@@ -600,6 +683,13 @@ std::vector<std::optional<analysis::ValueId>> IndexPhasedPhiAliases(const analys
     if (SourceIdentityRoot(graph, root)) {
       if (aliases.empty()) budget.Array(aliases, graph.values.size());
       aliases[i] = root;
+      continue;
+    }
+    if (!retained.empty() && retained[i] &&
+        (native.empty() || (!native[i].close && !native[i].protocol))) {
+      if (aliases.empty()) budget.Array(aliases, graph.values.size());
+      aliases[i] = retained[i];
+      has_phi_binding_roots = true;
       continue;
     }
     const auto& anchor = graph.values[root.value];
@@ -638,6 +728,7 @@ std::vector<std::optional<analysis::ValueId>> IndexPhasedPhiAliases(const analys
     aliases[i] = root;
     has_phi_binding_roots = true;
   }
+  budget.Release(retained.capacity() * sizeof(retained.front()));
   return aliases;
 }
 

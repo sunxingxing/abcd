@@ -1,5 +1,35 @@
 # 当前状态
 
+## 外部动态 ABC · 合流后的异常快照与接收者复验（2026-12-08）
+
+- `f0210/169433` 完整导出为 `SerializeTaskSequence.ets`。方法
+  `169765` 在 PC `1071` 读取成员，在 PC `1257` 调用。两处的
+  异常快照经过不同的寄存器传递，但都保存了同一次捕获的异常。
+  PC `1045` 前的日志若抛错，外层处理器仍读取原来的保存值。
+- 保留原异常值的首次保存结果。普通合流只有在所有正常来边都
+  传入这一结果、值域兼容且结果在合流入口可用时才能复用它。
+  调用内联后，独立复验重新核对嵌套条件值的属性读取和接收者
+  是否同属原来的实参，保留原来边与求值和异常顺序。
+- 以 `--workers 8` 对照 `5b7da909b`，6 个 ABC、49 条定向
+  记录的完整数 48 → 49。其余 48 份源码和位置映射、全部声明
+  和元数据逐字节一致。新增 5,355 字节源码的位置映射覆盖 PC
+  `1045`、`1071`、`1250`、`1257`。30 条 `f0151` 记录的
+  本轮峰值 RSS 约 391 → 345 MB，单轮墙钟有负载波动。
+- 46 项定向 CTest 通过。两个分析回归均在旧实现复现，覆盖
+  来边确实共用同一次保存、各自独立保存，以及同一接收者重复
+  传递和必须独立观察接收者。4 份 SDK O0/O2 近邻通过 640 组
+  Node 对照，两个确实改变异常保存值的变体保留拒绝。
+- 从发布源码中提取目标方法，对照从 ABC 指令核对的外层
+  `catch` 行为，198 组定向 Node 场景一致。目标应用未在 Ark
+  VM 端到端运行。两个近邻的 O0 仍在原位置拒绝。
+  分类表的后续 `f0211/169137` 和 `f0212/178136` 仍在
+  `RuleIdentifier.mjs` 的 PC `116` 拒绝。
+  [记录对照](../../../artifacts/decompile/main-f0210-verified-parity/comparison.json) ·
+  [位置映射](../../../artifacts/decompile/main-f0210-verified-parity/target-positions.json) ·
+  [旧版失败](../../../artifacts/decompile/main-f0210-final-tests/red.log) ·
+  [新版测试](../../../artifacts/decompile/main-f0210-final-tests/ctest.log) ·
+  [目标方法对照](../../../artifacts/decompile/main-f0210-actual-method-behavior/compare.log)
+
 ## 外部动态 ABC · 私有异常快照的 Hole 传递（2026-12-08）
 
 - `f0195/1374611` 的 `GSDebugUploadTaskPage.mjs` 完整导出。

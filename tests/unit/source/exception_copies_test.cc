@@ -691,6 +691,65 @@ void ForwardedPhiSnapshots() {
     previous = work;
   }
 }
+void RetainedCatchPhiInputs() {
+  constexpr WorkBlockId entry{0}, handler{1}, save{2}, saved{3}, branch{4},
+      left{5}, left_commit{6}, right{7}, right_commit{8}, join{9}, outer_catch{10};
+  constexpr ValueId caught{0}, snapshot{1}, first{2}, second{3}, merged{4}, outer{5};
+  constexpr auto language = ValueKinds::Language();
+  constexpr auto none = LanguageEffect::kNone;
+  for (const bool separate_copy : {false, true}) {
+    ValueProgram graph;
+    graph.blocks.resize(outer_catch.value + 1);
+    graph.phases.resize(graph.blocks.size());
+    graph.phases[handler.value].phase = graph.phases[outer_catch.value].phase = ExceptionPhase::kCatch;
+    graph.values = {{CatchDefinition{handler}, language, {}},
+        {OpResult{{0}, saved}, language, {}}, {OpResult{{1}, left_commit}, language, {}},
+        {OpResult{{2}, right_commit}, language, {}}, {PhiDefinition{join}, language, {}},
+        {PhiDefinition{outer_catch}, language, {}}};
+    const auto copy = [&](OpId op, WorkBlockId before, WorkBlockId commit, ValueId output, ValueId input) {
+      graph.blocks[before.value].first_op = op;
+      graph.blocks[before.value].op_count = 1;
+      graph.phases[before.value].operation = op;
+      graph.phases[commit.value].phase = ExceptionPhase::kCommit;
+      graph.phases[commit.value].operation = op;
+      graph.ops.push_back({ValueCopy{}, before, 0, UseId{op.value}, 1, output, none, none,
+          ExceptionalCompletion::kImpossible, {}});
+      Append(graph, {op, OperandRole::kInput, ReadPurpose::kOperand, input});
+    };
+    copy({0}, save, saved, snapshot, caught);
+    copy({1}, left, left_commit, first, snapshot);
+    copy({2}, right, right_commit, second, separate_copy ? caught : snapshot);
+    graph.edges = {{entry, handler, FlowEdgeKind::kException, 0}, {handler, save, FlowEdgeKind::kFallthrough, 0},
+        {save, saved, FlowEdgeKind::kFallthrough, 0}, {saved, branch, FlowEdgeKind::kFallthrough, 0},
+        {branch, left, FlowEdgeKind::kTaken, 0}, {branch, right, FlowEdgeKind::kFallthrough, 1},
+        {left, left_commit, FlowEdgeKind::kFallthrough, 0}, {left_commit, join, FlowEdgeKind::kFallthrough, 0},
+        {right, right_commit, FlowEdgeKind::kFallthrough, 0}, {right_commit, join, FlowEdgeKind::kFallthrough, 0},
+        {join, outer_catch, FlowEdgeKind::kException, 0}};
+    Append(graph, {merged, OperandRole::kPhiInput, ReadPurpose::kOperand, first, IncomingKey{EdgeId{7}}});
+    Append(graph, {merged, OperandRole::kPhiInput, ReadPurpose::kOperand, second, IncomingKey{EdgeId{9}}});
+    Append(graph, {outer, OperandRole::kPhiInput, ReadPurpose::kOperand, merged, IncomingKey{EdgeId{10}}});
+    const auto dominators = IndexFixtureEdges(graph);
+    const auto identities = std::get<ValueIdentities>(AnalyzeValueIdentities(graph));
+    test::Check(identities.canonical[merged.value] == caught);
+
+    EvaluationPlan plan;
+    plan.operations.resize(graph.ops.size());
+    auto& phis = plan.phis.emplace();
+    phis.copies = {{outer, merged}};
+    plan.exceptions.emplace().staging = {CatchSlotId{0}};
+    const auto proposal = std::get<CatchSnapshotAliases>(BuildCatchSnapshotAliases(graph, plan, {}, &dominators));
+    test::Check(proposal.has_catch_phi_candidate);
+    TreeCheckBudget budget({});
+    phis.catch_bindings = CatchPhiBindings::kReuse;
+    phis.identity_roots = IndexPhasedPhiAliases(graph, identities.canonical, dominators, budget,
+        phis.has_phi_binding_roots, {}, phis.catch_bindings);
+    test::Check(phis.IdentityRoot(merged) == (separate_copy ? std::nullopt : std::optional{snapshot}));
+    test::Check(!phis.IdentityRoot(outer));
+    bool preserves = false;
+    test::Check(IndexPhasedPhiAliases(graph, identities.canonical, dominators, budget, preserves).empty());
+  }
+}
+
 // Index-level fixture: only validated-copy inputs consumed by this index are
 // populated. Full graph/copy validation is exercised separately by Staging.
 std::uint64_t SnapshotContents(std::uint32_t count) {
@@ -1525,6 +1584,7 @@ int main(int argc, char** argv) {
   if (argc == 2 && std::string_view(argv[1]) == "--equivalent-catch-phi") {
     EquivalentCatchPhiProof();
     ForwardedPhiSnapshots();
+    RetainedCatchPhiInputs();
     CatchSnapshotsFromMixedPhi();
     CatchSnapshotsFromMixedPhi(true);
     return 0;
