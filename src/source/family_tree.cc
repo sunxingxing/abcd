@@ -1380,7 +1380,8 @@ class FamilyTrees {
         try {
           constructed.tree.close_frame_selection = ProveCloseFrameSelection(
               *phase, constructed.tree, flow, evaluation.cells ? &evaluation.cells->cells : nullptr,
-              creator, parent, frames, constructed.tree.close_frame_entry_access, budget);
+              creator, parent, frames, cells ? &*cells : family.root_capture ? &*family.root_capture : nullptr,
+              constructed.tree.close_frame_entry_access, budget);
         } catch (TreeStructureError failure) {
           if (failure != TreeStructureError::kWorkLimit && failure != TreeStructureError::kResourceLimit) throw;
         }

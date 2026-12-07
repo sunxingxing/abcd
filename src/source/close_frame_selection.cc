@@ -447,7 +447,8 @@ bool IndexCloseFrameReads(CloseFrameSelection& selection, TreeCheckBudget& budge
   return true;
 }
 bool ResolveFrameReads(const FilePhasedFunction& method, const FunctionTree& tree, const OriginalFlow& original,
-    const CellPlan* cells, const FrameReadArrivals& selection, EntryFrameCount frames, LiveFrameSelection& result,
+    const CellPlan* cells, const FrameReadArrivals& selection, EntryFrameCount frames,
+    const CaptureCells* capture, LiveFrameSelection& result,
     std::optional<abc::CodeOffset>& entry_access, TreeCheckBudget& budget) {
   const auto& graph = method.Phases().Graph();
   const auto& raw = method.Phases().TreeInput(method.Body()).input.flow;
@@ -484,29 +485,57 @@ bool ResolveFrameReads(const FilePhasedFunction& method, const FunctionTree& tre
     return id;
   };
   Reserve(result.reads, selection.reads.size(), budget);
+  std::pmr::vector<std::uint8_t> initialized_captures(std::pmr::new_delete_resource());
+  const auto initialized_for_invocation = [&](CellId cell, const FrameReadBinding& binding) {
+    if (!std::holds_alternative<CapturedDepth>(binding.storage.environment) || !capture ||
+        capture->identity != tree.identity || capture->child != tree.method ||
+        capture->child_revision != graph.revision || capture->child_cfg != graph.cfg_revision)
+      return false;
+    if (initialized_captures.empty()) {
+      initialized_captures.resize(original.cells->bindings.size());
+      const auto uses = method.Captures();
+      if (uses.size() > capture->input.bindings.size()) return false;
+      for (std::size_t i = 0; i < uses.size(); ++i) {
+        budget.Step();
+        const auto& granted = capture->input.bindings[i];
+        const auto& use = uses[i];
+        // The sealed capture plan ran the creator's initialization and write
+        // proof. Local captures without deferral are ready for every
+        // invocation, including unexposed creator prefixes.
+        if (granted.domain != use.domain || granted.deferred || !std::holds_alternative<LocalCell>(granted.cell))
+          continue;
+        budget.Step(1 + std::bit_width(cells->cells.size()));
+        if (const auto id = FindCell(*cells, IncomingCell{use.cell.depth, use.cell.slot}))
+          initialized_captures[id->value] = true;
+      }
+    }
+    return initialized_captures[cell.value] != 0;
+  };
   for (const auto& choice : selection.reads) {
     budget.Step();
     const auto op = at(choice.observation, ExceptionPhase::kBefore);
     if (!op || op->value >= original.cells->references.size()) return false;
     const auto& use = original.cells->references[op->value];
     const auto ordinary = cell(choice.ordinary);
-    const auto alternate = cell(choice.alternate);
-    if (!alternate) {
-      // The representative body imports its own cells. For an alternate
-      // read beyond them, distinguish the proven end of the creator's
-      // lexical chain from a captured cell missing from the source plan.
-      const auto* depth = std::get_if<CapturedDepth>(&choice.alternate.storage.environment);
-      if (depth && frames.coverage == EntryFrameCoverage::kModuleChain && depth->value == frames.value) {
-        const auto& insn = raw.instructions[raw.nodes[choice.observation.value].instruction.value];
-        entry_access = insn.origin.value_or(insn.pc);
-      }
-      return false;
-    }
     if (!use || !ordinary || use->cell != *ordinary || use->kind != CellAccessKind::kLoad ||
         use->expression.value >= tree.expressions.size()) return false;
     const auto* symbol = std::get_if<SymbolExpr>(&tree.expressions[use->expression.value].expression);
     if (!symbol || symbol->symbol != original.cells->bindings[ordinary->value].binding) return false;
-    result.reads.push_back({*op, use->expression, *ordinary, *alternate, original.cells->bindings[alternate->value].binding});
+    const auto* depth = std::get_if<CapturedDepth>(&choice.alternate.storage.environment);
+    if (depth && !choice.alternate.allocation && frames.coverage == EntryFrameCoverage::kModuleChain &&
+        depth->value == frames.value) {
+      const auto& insn = raw.instructions[raw.nodes[choice.observation.value].instruction.value];
+      if (!entry_access) entry_access = insn.origin.value_or(insn.pc);
+      const auto intrinsic = ReadGlobalFrameIntrinsic(method.Phases().Identity().profile, frames,
+          {*depth, choice.alternate.storage.slot});
+      if (!intrinsic) return false;
+      result.reads.push_back({*op, use->expression, *intrinsic});
+    } else {
+      const auto alternate = cell(choice.alternate);
+      if (!alternate) return false;
+      result.reads.push_back({*op, use->expression, LiveFrameCell{*alternate,
+          original.cells->bindings[alternate->value].binding, initialized_for_invocation(*alternate, choice.alternate)}});
+    }
   }
   std::sort(result.reads.begin(), result.reads.end(), [&](const auto& a, const auto& b) {
     budget.Step(); return a.expression < b.expression;
@@ -549,12 +578,12 @@ std::optional<FlowOriginalException> FrameThrowPort(const FlowOriginalFailure& r
   return {};
 }
 
-// Rebase a private rethrow to its original exceptional ingress only when
-// every certified outcome carries the same pending exception to the selected
-// frame. An observable/nonuniform close cannot borrow another arrival's flag.
-bool ReplayPrivateCloseArrivals(const RecoveryFlow& flow, const FunctionTree& tree,
+enum class CloseFrameReplay { kOriginal, kRefined };
+// A preserved exception can use its ingress. A new close failure must use
+// its own verified native event, after the source action has entered close.
+std::optional<CloseFrameReplay> ReplayPrivateCloseArrivals(const RecoveryFlow& flow, const FunctionTree& tree,
     std::span<const std::uint32_t> original, std::vector<std::uint32_t>& selected,
-    std::span<std::optional<FlowPoint>> throws, TreeCheckBudget& budget) {
+    std::span<std::optional<FlowPoint>> throws, FrameMarkerPlacement& placement, TreeCheckBudget& budget) {
   const auto& raw = *flow.original;
   const auto private_rethrow = [&](std::uint32_t id) {
     const auto& route = flow.original_exceptions[id];
@@ -565,8 +594,8 @@ bool ReplayPrivateCloseArrivals(const RecoveryFlow& flow, const FunctionTree& tr
     budget.Step();
     return id < flow.original_exceptions.size() && private_rethrow(id);
   });
-  if (!pending) return true;
-  if (!raw.iterations || !raw.iterations->view.completion_ports) return false;
+  if (!pending) return CloseFrameReplay::kOriginal;
+  if (!raw.iterations || !raw.iterations->view.completion_ports) return {};
   struct Origin { CompletionEdge edge; std::uint32_t exit; };
   std::vector<Origin> edges;
   Reserve(edges, raw.exceptional_exits.size(), budget);
@@ -581,7 +610,7 @@ bool ReplayPrivateCloseArrivals(const RecoveryFlow& flow, const FunctionTree& tr
       budget.Step();
       const auto& arc = raw.edges[from.first_edge.value + i];
       if (arc.kind != FlowEdgeKind::kException || arc.target != exit.handler->entry) continue;
-      if (exceptional) return false;
+      if (exceptional) return {};
       exceptional = CompletionEdge{raw.phases[block.value].input, arc.successor};
     }
     if (exceptional) edges.push_back({*exceptional, id});
@@ -589,7 +618,7 @@ bool ReplayPrivateCloseArrivals(const RecoveryFlow& flow, const FunctionTree& tr
   std::ranges::sort(edges, [&](const auto& a, const auto& b) { budget.Step(); return a.edge < b.edge; });
   for (std::size_t i = 1; i < edges.size(); ++i) {
     budget.Step();
-    if (edges[i-1].edge == edges[i].edge) return false;
+    if (edges[i-1].edge == edges[i].edge) return {};
   }
   const auto exit_at = [&](CompletionEdge edge) -> std::optional<std::uint32_t> {
     budget.Step(1 + std::bit_width(edges.size()));
@@ -607,10 +636,9 @@ bool ReplayPrivateCloseArrivals(const RecoveryFlow& flow, const FunctionTree& tr
       const auto id = exit_at(*exit);
       if (id && private_rethrow(*id)) {
         budget.Step(1 + std::bit_width(original.size()));
-        if (std::ranges::binary_search(original, *id)) {
+        if (std::ranges::binary_search(original, *id) && port.pending.kind == PendingCompletionKind::kThrow) {
           const auto& route = std::get<FlowIterationException>(*flow.original_exceptions[*id]);
-          if (route.protocol != port.protocol || port.pending.kind != PendingCompletionKind::kThrow ||
-              port.outcome.pending != port.pending) return false;
+          if (route.protocol != port.protocol || port.outcome.pending != port.pending) return {};
           lift = id;
         }
       }
@@ -623,7 +651,7 @@ bool ReplayPrivateCloseArrivals(const RecoveryFlow& flow, const FunctionTree& tr
   Reserve(selected, original.size() + outcomes.size(), budget);
   for (const auto id : original) {
     budget.Step();
-    if (id >= covered.size()) return false;
+    if (id >= covered.size()) return {};
     if (!private_rethrow(id)) selected.push_back(id);
   }
   for (std::size_t begin = 0; begin < outcomes.size();) {
@@ -634,20 +662,16 @@ bool ReplayPrivateCloseArrivals(const RecoveryFlow& flow, const FunctionTree& tr
       budget.Step();
       const auto& outcome = outcomes[end++];
       if (!outcome.rethrow) continue;
-      if (outcome.protocol != head.protocol) return false;
+      if (outcome.protocol != head.protocol) return {};
       covered[*outcome.rethrow] = 1;
       ++marked;
     }
     if (marked) {
       const auto ingress = exit_at(head.entry);
-      if (marked != end-begin || !ingress || private_rethrow(*ingress)) return false;
+      if (marked != end-begin || !ingress || private_rethrow(*ingress)) return {};
       selected.push_back(*ingress);
     }
     begin = end;
-  }
-  for (const auto id : original) {
-    budget.Step();
-    if (private_rethrow(id) && !covered[id]) return false;
   }
   std::ranges::sort(selected, [&](auto a, auto b) { budget.Step(); return a < b; });
   selected.erase(std::unique(selected.begin(), selected.end()), selected.end());
@@ -656,33 +680,47 @@ bool ReplayPrivateCloseArrivals(const RecoveryFlow& flow, const FunctionTree& tr
   // an enclosing activation. Follow the certificate's ordered transitions,
   // keeping success/missing outcomes independent of getter/call/check failures.
   const auto& certificate = *raw.iterations->view.completion_ports;
-  enum : std::uint8_t { kOrdinary=1, kAlternate=2 };
+  enum : std::uint8_t { kOrdinary=1, kAlternate=2, kWitnessed=4, kModes=kOrdinary | kAlternate };
   std::vector<std::uint8_t> frames;
   budget.Array(frames, certificate.qualified.size());
-  const auto transition_frame = [&](const CompletionQualifiedTransition& route) -> std::uint8_t {
+  const auto selected_exit = [&](const CompletionQualifiedTransition& route) -> std::optional<std::uint32_t> {
     const auto* edge = std::get_if<CompletionEdge>(&route.origin);
     if (const auto exit = route.CloseExit()) edge = std::get_if<CompletionEdge>(&certificate.exits[*exit].original.exit);
     if (edge) {
       const auto id = exit_at(*edge);
       budget.Step(1 + std::bit_width(original.size()));
-      if (id && std::ranges::binary_search(original,*id)) return kAlternate;
+      if (id && std::ranges::binary_search(original,*id)) return id;
     }
-    return route.next ? frames[*route.next] : std::uint8_t{kOrdinary};
+    return {};
+  };
+  const auto transition_frame = [&](const CompletionQualifiedTransition& route,
+                                    std::optional<std::uint32_t> selected_id) -> std::uint8_t {
+    if (selected_id) return kAlternate;
+    return route.next ? frames[*route.next] & kModes : std::uint8_t{kOrdinary};
+  };
+  bool witnessed_suffix = false;
+  const auto witness = [&](const CompletionQualifiedTransition& route, std::optional<std::uint32_t> selected_id) {
+    if (selected_id) covered[*selected_id] = true;
+    else if (route.next) {
+      frames[*route.next] |= kWitnessed;
+      witnessed_suffix = true;
+    }
   };
   for (auto it=certificate.order.rbegin(); it!=certificate.order.rend(); ++it) {
     budget.Step();
     const auto& state=certificate.qualified[*it];
     for (std::uint32_t i=state.first;i<state.first+state.count;++i) {
       budget.Step();
-      const auto mode=transition_frame(certificate.transitions[i]);
-      if (!mode) return false;
+      const auto& route = certificate.transitions[i];
+      const auto mode=transition_frame(route, selected_exit(route));
+      if (!mode) return {};
       frames[*it]|=mode;
     }
   }
-  struct Transfer { std::uint32_t entry, close; };
+  struct Transfer { std::uint32_t entry, close; StmtId statement; };
   std::vector<Transfer> transfers;
   Reserve(transfers, tree.statements.size(), budget);
-  if (!std::ranges::is_sorted(flow.iteration_closes, {}, &FlowIterationClose::entry)) return false;
+  if (!std::ranges::is_sorted(flow.iteration_closes, {}, &FlowIterationClose::entry)) return {};
   for (std::uint32_t i=0;i<tree.statements.size();++i) {
     budget.Step();
     if (!flow.statement_semantics[i] || !flow.statement_semantics[i]->abrupt) continue;
@@ -704,10 +742,10 @@ bool ReplayPrivateCloseArrivals(const RecoveryFlow& flow, const FunctionTree& tr
       if (!next.active || close==flow.iteration_closes.end() || close->entry!=next.to ||
           close->pending!=entry->original.pending.kind ||
           close->loop!=raw.iterations->statements[entry->protocol.value]) continue;
-      if (binding) return false;
+      if (binding) return {};
       binding=static_cast<std::uint32_t>(close-flow.iteration_closes.begin());
     }
-    if (binding) transfers.push_back({static_cast<std::uint32_t>(entry-certificate.entries.begin()),*binding});
+    if (binding) transfers.push_back({static_cast<std::uint32_t>(entry-certificate.entries.begin()),*binding,{i}});
   }
   std::ranges::sort(transfers,[&](const auto& a,const auto& b){budget.Step();return a.entry<b.entry;});
   struct CloseEvidence { std::uint8_t read=0, call=0, check=0; std::uint32_t actions=0; };
@@ -722,28 +760,37 @@ bool ReplayPrivateCloseArrivals(const RecoveryFlow& flow, const FunctionTree& tr
     budget.Step(1 + std::bit_width(transfers.size()));
     const auto placed=std::ranges::lower_bound(transfers,id,{},&Transfer::entry);
     if (placed==transfers.end() || placed->entry!=id) {
-      if (frames[root]&kAlternate) return false;
+      if (frames[root]&kAlternate) return {};
       continue;
     }
     const auto end=std::ranges::upper_bound(placed,transfers.end(),id,{},&Transfer::entry);
     const auto& state=certificate.qualified[root];
     for (auto action=placed; action!=end; ++action) {
       budget.Step();
+      if (frames[root] & kAlternate) {
+        const auto& syntax = tree.statements[action->statement.value].statement;
+        if (std::holds_alternative<ReturnStmt>(syntax)) placement.transfer_return.push_back(action->statement);
+        else if (std::holds_alternative<BreakStmt>(syntax) || std::holds_alternative<ContinueStmt>(syntax))
+          placement.transfer_before.push_back(action->statement);
+        else return {};
+      }
       auto& evidence=close_modes[action->close];
       ++evidence.actions;
       for (std::uint32_t n=state.first;n<state.first+state.count;++n) {
         budget.Step();
         const auto& route=certificate.transitions[n];
-        const auto mode=transition_frame(route);
+        const auto selected_id=selected_exit(route);
+        const auto mode=transition_frame(route, selected_id);
         const auto exit=route.CloseExit();
-        if (!exit) { if (mode&kAlternate) return false; continue; }
+        if (!exit) { if (mode&kAlternate) return {}; continue; }
         const auto kind=certificate.exits[*exit].original.outcome.kind;
         switch (kind) {
           case CloseOutcomeKind::kGetterThrow: evidence.read|=mode; break;
           case CloseOutcomeKind::kCallThrow: evidence.call|=mode; break;
           case CloseOutcomeKind::kPrimitiveResult: evidence.check|=mode; break;
-          default: if (mode&kAlternate) return false; break;
+          default: if (mode&kAlternate) return {}; break;
         }
+        if (mode == kAlternate) witness(route, selected_id);
       }
     }
   }
@@ -759,7 +806,7 @@ bool ReplayPrivateCloseArrivals(const RecoveryFlow& flow, const FunctionTree& tr
       budget.Step();
       incoming+=flow.edges[*e].active;
     }
-    if (incoming!=mode.actions) return false;
+    if (incoming!=mode.actions) return {};
     const auto mark = [&](std::uint8_t frame, FlowPoint before, FlowPoint failure) {
       if (!(frame&kAlternate)) return true;
       if (frame!=kAlternate || (throws[before.value] && throws[before.value]!=failure)) return false;
@@ -769,11 +816,53 @@ bool ReplayPrivateCloseArrivals(const RecoveryFlow& flow, const FunctionTree& tr
     // The object test reaches its primitive-result port by a normal decision.
     // The failure port, like a getter/call failure port, forwards the Throw.
     if (!mark(mode.read,close.getter_error,close.thrown) || !mark(mode.call,close.call_error,close.thrown) ||
-        !mark(mode.check,close.primitive,close.thrown)) return false;
+        !mark(mode.check,close.primitive,close.thrown)) return {};
   }
+  // The reverse pass already proved uniform frame outcomes for each
+  // witnessed suffix. Follow the same retained transitions to check that
+  // every selected private exit obtained an actual native failure event.
+  if (witnessed_suffix) {
+    for (const auto id : certificate.order) {
+      budget.Step();
+      if (!(frames[id] & kWitnessed)) continue;
+      const auto& state = certificate.qualified[id];
+      for (std::uint32_t i = state.first; i < state.first + state.count; ++i) {
+        budget.Step();
+        const auto& route = certificate.transitions[i];
+        witness(route, selected_exit(route));
+      }
+    }
+  }
+  for (const auto id : original) {
+    budget.Step();
+    if (!private_rethrow(id) || covered[id]) continue;
+    // Imported raw flow may still list the nominal exceptional arc of a
+    // comparison. The verified close certificate has covered every entry
+    // and leaving outcome and checked this Before in each owning region.
+    const auto& op = raw.operations[raw.exceptional_exits[id].op.value];
+    const auto point = raw.phases[op.block.value].input;
+    budget.Step(1 + std::bit_width(certificate.members.size()));
+    const auto first = std::ranges::lower_bound(certificate.members, point, {}, &CompletionPortMember::node);
+    if (first == certificate.members.end() || first->node != point) return {};
+    for (auto member = first; member != certificate.members.end() && member->node == point; ++member) {
+      budget.Step();
+      if (member->role != CloseMemberRole::kComparison) return {};
+    }
+  }
+  // An original exit can be the native failure already placed above. Its
+  // Before names the read, call, or result check, while the selected throw
+  // itself leaves from that operation's checked failure port.
+  std::erase_if(selected, [&](std::uint32_t id) {
+    budget.Step();
+    if (!covered[id] || !flow.original_exceptions[id]) return false;
+    const auto* event = std::get_if<FlowIterationException>(&*flow.original_exceptions[id]);
+    return event && (event->kind == FlowIterationFailureKind::kCloseRead ||
+        event->kind == FlowIterationFailureKind::kCloseCall ||
+        event->kind == FlowIterationFailureKind::kCloseCheck);
+  });
   budget.Release(edges.capacity() * sizeof(Origin) + outcomes.capacity() * sizeof(Outcome) + covered.capacity() +
       frames.capacity() + transfers.capacity()*sizeof(Transfer) + close_modes.capacity()*sizeof(CloseEvidence));
-  return !selected.empty();
+  return CloseFrameReplay::kRefined;
 }
 
 bool Throws(FlowCompletion completion) {
@@ -794,8 +883,10 @@ std::optional<FrameMarkerPlacement> PlaceFrameMarkers(const FunctionTree& tree, 
   struct Region { bool original=false, printed=false; };
   std::pmr::vector<Region> regions(tree.statements.size(), {}, &scratch);
   std::vector<std::uint32_t> lifted;
-  if (!ReplayPrivateCloseArrivals(flow, tree, selection.exits, lifted, throws, budget)) return {};
-  const bool refined = !lifted.empty();
+  FrameMarkerPlacement result;
+  const auto replay = ReplayPrivateCloseArrivals(flow, tree, selection.exits, lifted, throws, result, budget);
+  if (!replay) return {};
+  const bool refined = *replay == CloseFrameReplay::kRefined;
   const auto selected_exits = refined ? std::span<const std::uint32_t>(lifted) : std::span<const std::uint32_t>(selection.exits);
   for (const auto index : selected_exits) {
     budget.Step();
@@ -896,7 +987,21 @@ std::optional<FrameMarkerPlacement> PlaceFrameMarkers(const FunctionTree& tree, 
     if (port && port->before.value < throws.size() && throws[port->before.value] == port->thrown) return {};
   }
   if (selected != selected_exits.end()) return {};
-  FrameMarkerPlacement result;
+  for (auto* sites : {&result.transfer_before, &result.transfer_return}) {
+    std::ranges::sort(*sites, [&](auto a, auto b) { budget.Step(); return a < b; });
+    sites->erase(std::unique(sites->begin(), sites->end()), sites->end());
+    budget.Admit(sites->capacity(), sizeof(StmtId));
+  }
+  for (const auto id : result.transfer_before) {
+    budget.Step();
+    if (id.value >= flow.statements.size() || flow.statements[id.value].value >= events.size()) return {};
+    events[flow.statements[id.value].value].enter = true;
+  }
+  for (const auto id : result.transfer_return) {
+    budget.Step();
+    if (flow.statement_semantics[id.value]->abrupt->value >= events.size()) return {};
+    events[flow.statement_semantics[id.value]->abrupt->value].enter = true;
+  }
   if (refined) {
     // A nested lexical marker under a marked statement needs no second
     // normal-exit reset. Compute ancestry once, and validate the resulting
@@ -993,24 +1098,27 @@ std::optional<FrameMarkerPlacement> PlaceFrameMarkers(const FunctionTree& tree, 
   for (const auto& read : selection.reads) {
     budget.Step();
     const auto* reference = FindFlowOriginalCellReference(flow, read.load);
-    if (!reference || reference->site != FlowReferenceSite{read.expression} ||
-        !HasOriginalCellAt(flow,read.nested,reference->point) ||
-        !flow.BindingInScope(read.alternate,reference->owner) || !flow.bindings[read.alternate.value].unique_spelling)
-      return {};
-    const auto& unit = flow.bindings[read.alternate.value].lifetime;
-    if (const auto* local = std::get_if<ScopeBindingLifetime>(&unit)) {
-      // A method activation remains the same through await, iterator.return
-      // and catch. A local from a repeatable inner scope needs an instance
-      // carrier or a separate equivalence proof at this new observation.
-      if (local->scope != tree.body_scope) return {};
-    } else if (!std::holds_alternative<EnclosingBindingLifetime>(unit)) return {};
-    // Do not reuse narrow value or truth premises from the representative
-    // lexical declaration. Both outcomes and its original abrupt continuation
-    // must remain possible at this exact GetValue.
+    if (!reference || reference->site != FlowReferenceSite{read.expression}) return {};
+    const auto* alternate = std::get_if<LiveFrameCell>(&read.alternate);
+    if (alternate) {
+      if (!HasOriginalCellAt(flow, alternate->cell, reference->point) ||
+          !flow.BindingInScope(alternate->symbol, reference->owner) ||
+          !flow.bindings[alternate->symbol.value].unique_spelling)
+        return {};
+      const auto& unit = flow.bindings[alternate->symbol.value].lifetime;
+      if (const auto* local = std::get_if<ScopeBindingLifetime>(&unit)) {
+        // An inner, repeatable scope needs a separate instance proof.
+        if (local->scope != tree.body_scope) return {};
+      } else if (!std::holds_alternative<EnclosingBindingLifetime>(unit)) return {};
+    }
+    // A read may keep a removed TDZ edge only if the alternate cell is also
+    // initialized. That fact belongs to its creator, not the representative
+    // cell selected by the working graph.
+    const bool may_throw = flow.events[reference->point.value].read_completion == FlowReadCompletion::kUnproved;
     if (read.expression.value >= flow.normal_kinds.size() || read.expression.value >= flow.normal_truths.size() ||
         flow.normal_kinds[read.expression.value] != analysis::ValueKinds::Language() ||
         flow.normal_truths[read.expression.value] != TruthDomains::All() ||
-        flow.events[reference->point.value].read_completion != FlowReadCompletion::kUnproved)
+        (alternate && !may_throw && !alternate->initialized_for_invocation))
       return {};
     bool abrupt=false, normal=false;
     for (auto e=flow.events[reference->point.value].outgoing;e;e=flow.edges[*e].outgoing) {
@@ -1020,7 +1128,7 @@ std::optional<FrameMarkerPlacement> PlaceFrameMarkers(const FunctionTree& tree, 
       abrupt |= edge.completion == FlowCompletion::kThrow;
       normal |= edge.completion == FlowCompletion::kNormal;
     }
-    if (!abrupt || !normal) return {};
+    if (!normal || (alternate && may_throw && !abrupt)) return {};
     events[reference->point.value].read=true;
   }
   // Each state is visited once. Reuse the finalized edge activity and
@@ -1063,13 +1171,13 @@ std::optional<FrameMarkerPlacement> PlaceFrameMarkers(const FunctionTree& tree, 
 
 std::shared_ptr<const CloseFrameSelection> ProveCloseFrameSelection(const FilePhasedFunction& method,
     const FunctionTree& tree, const TreeFlow& flow, const CellPlan* cells,
-    ClassCreator creator, const ClassCaptureParent& parent, EntryFrameCount frames,
+    ClassCreator creator, const ClassCaptureParent& parent, EntryFrameCount frames, const CaptureCells* capture,
     std::optional<abc::CodeOffset>& entry_access, TreeCheckBudget& budget) {
   if (!tree.conditional_binding_join || !flow.original) return {};
   std::vector<SourceRead> reads;
   CloseFrameSelection selection;
   if (const auto& live = tree.conditional_binding_join->frame_reads) {
-    if (!ResolveFrameReads(method, tree, *flow.original, cells, *live, frames, selection.live.emplace(),
+    if (!ResolveFrameReads(method, tree, *flow.original, cells, *live, frames, capture, selection.live.emplace(),
             entry_access, budget)) return {};
   } else if (!flow.original->iterations || !ReadSelection(method, tree, *flow.original, reads, selection,
           frames, entry_access, budget) || !ProveCreatorCells(creator, parent, reads, selection, budget) ||

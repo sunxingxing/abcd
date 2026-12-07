@@ -17444,3 +17444,30 @@ O0/O2 的同步与异步近邻保留相同的捕获帧时完整导出。另一�
    `LiveFrameSelection` 还需消费同一事实并证明每个实际观察点的标记。
    [帧分析](../../../src/source/close_frame_selection.cc) ·
    [源码关闭对应](../../../src/source/for_of_recovery.cc)
+
+### 退出迭代器时的词法帧选择（2026-12-07）
+
+1. 实样与普通函数的关闭合流使用同一个 `GlobalEnv` 读取证明。类成员的
+   多来边路线还需要把 `break` 关闭引起的新异常与保留原异常的转抛区分开。
+   旧版在两处构造器读取及关闭失败来源处拒绝；复用对应后，还必须独立
+   复验切换到另一词法绑定时已有的 TDZ 去除仍然成立。
+   [真实方法与关闭来源](../../../artifacts/decompile/main-activity-intrinsic-close-outcomes/trace.log) ·
+   [来边覆盖与比较成员](../../../artifacts/decompile/main-activity-intrinsic-nominal-verifier/trace.log)
+2. 显式退出的证明按原始关闭端口和最终源码动作对应，分别保留 getter、
+   调用和返回值检查失败。原循环体先抛异常时，发布方法的轨迹保留其
+   异常和值，错误日志和收尾仍按原帧执行。现有迭代器关闭和普通函数
+   回归核对早返回、继续和异常转抛。走普通关闭重放的直接退出近邻仍有
+   标记寿命缺口。带挂起的迭代器关闭还需要核对其恢复边。
+   [发布方法轨迹](../../../artifacts/decompile/main-activity-intrinsic-method-ark/verification.json) ·
+   [近邻状态](../../../artifacts/decompile/main-activity-break-fixtures/summary.json)
+3. 只在关闭证书和最终源码动作同时配对且每项失败的帧一致时为退出设置
+   标记。词法替代值必须仍在原读取处有效。已省略的 TDZ 检查要求替代
+   捕获也有创建者的无延迟初始化证明。关闭中以比较为由排除异常边，
+   要求它在所有证书所属区域都已验证为非抛出比较。
+   [读位置与正式输出测试](../../../tests/integration/activity_list_close_frame.mjs)
+4. 关闭帧复用 `CompletionPorts` 的原始来边、已有的顺序以及源码图原生
+   失败端口，沿用同一遍标记和观察点验证。替代捕获读取消费既有
+   `CaptureCells`，沿用记录级绑定验证和打印计数。没有新增图。
+   SDK 原文回编、实包定向制品对照和提取方法的 Ark 行为对照各自核验了
+   对应义务。仍缺原应用的设备执行对照。
+   [制品对照](../../../artifacts/decompile/main-activity-intrinsic-parity/verification.json)

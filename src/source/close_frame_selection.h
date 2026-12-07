@@ -6,6 +6,7 @@ namespace abcd::source {
 class FilePhasedFunction;
 class ClassCreator;
 struct ClassCaptureParent;
+struct CaptureCells;
 struct ExternalFamilyCapture;
 class TreeCheckBudget;
 struct TreeFlow;
@@ -13,11 +14,16 @@ struct RecoveryFlow;
 struct NullishSyntax;
 struct CellPlan;
 
+enum class CloseFrameIntrinsic : std::uint8_t { kSharedFunction };
+struct LiveFrameCell {
+  CellId cell;
+  SymbolId symbol;
+  bool initialized_for_invocation = false;
+};
 struct LiveFrameRead {
   analysis::OpId load;
   ExprId expression;
-  CellId ordinary, nested;
-  SymbolId alternate;
+  std::variant<LiveFrameCell, CloseFrameIntrinsic> alternate;
 };
 struct LiveFrameSelection {
   // Exit indices belong to this tree's frozen OriginalFlow.
@@ -29,7 +35,6 @@ struct CloseCreatorValue {
   analysis::SpecialValue value;
   bool operator==(const CloseCreatorValue&) const = default;
 };
-enum class CloseFrameIntrinsic : std::uint8_t { kSharedFunction };
 struct CloseFrameRead {
   ExprId expression;
   std::variant<CloseCreatorValue, CloseFrameIntrinsic> value;
@@ -49,7 +54,7 @@ struct CloseFrameSelection {
 };
 // Establish the marker's lifetime on the frozen source evaluation graph.
 struct FrameMarkerPlacement {
-  std::vector<StmtId> statements, reset_before, reset_return;
+  std::vector<StmtId> statements, reset_before, reset_return, transfer_before, transfer_return;
 };
 [[nodiscard]] std::optional<FrameMarkerPlacement> PlaceFrameMarkers(
     const FunctionTree&, const RecoveryFlow&, const LiveFrameSelection&, const NullishSyntax&, TreeCheckBudget&);
@@ -57,7 +62,7 @@ struct FrameMarkerPlacement {
     const TreeFlow&, const ExternalFamilyCapture&);
 [[nodiscard]] std::shared_ptr<const CloseFrameSelection> ProveCloseFrameSelection(
     const FilePhasedFunction&, const FunctionTree&, const TreeFlow&, const CellPlan*,
-    ClassCreator, const ClassCaptureParent&, analysis::EntryFrameCount,
+    ClassCreator, const ClassCaptureParent&, analysis::EntryFrameCount, const CaptureCells*,
     std::optional<abc::CodeOffset>& entry_access, TreeCheckBudget&);
 }  // namespace abcd::source
 #endif  // ABCD_SOURCE_CLOSE_FRAME_SELECTION_H_

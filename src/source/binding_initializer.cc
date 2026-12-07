@@ -384,8 +384,9 @@ class Initializers {
       const auto& selected = *tree_.close_frame_selection->live;
       const bool retained = std::ranges::all_of(selected.reads, [&](const auto& read) {
         budget_.Step();
-        return plan_.Storage(read.alternate) == read.alternate &&
-            !plan_.literals[read.alternate.value] && !plan_.replacements[read.expression.value];
+        const auto* alternate = std::get_if<LiveFrameCell>(&read.alternate);
+        return !plan_.replacements[read.expression.value] && (!alternate ||
+            (plan_.Storage(alternate->symbol) == alternate->symbol && !plan_.literals[alternate->symbol.value]));
       });
       if (retained) {
         auto placement = PlaceFrameMarkers(tree_, flow, selected, nullish_, budget_);
@@ -393,6 +394,8 @@ class Initializers {
           plan_.frame_markers = std::move(placement->statements);
           plan_.frame_resets_before = std::move(placement->reset_before);
           plan_.frame_resets_return = std::move(placement->reset_return);
+          plan_.frame_transfers_before = std::move(placement->transfer_before);
+          plan_.frame_transfers_return = std::move(placement->transfer_return);
         }
       }
     }

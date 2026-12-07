@@ -175,7 +175,7 @@ void OptionalMarkerBoundary() {
   edge(5, 6); edge(5, 6, FlowCompletion::kThrow);
   NullishSyntax nullish;
   nullish.statement_omitted_by = {std::nullopt, StmtId{0}, std::nullopt};
-  LiveFrameSelection sites{{0}, {{{1}, {0}, {0}, {1}, {1}}}};
+  LiveFrameSelection sites{{0}, {{{1}, {0}, LiveFrameCell{{1}, {1}}}}};
   const auto place = [&] {
     TreeCheckBudget budget({});
     return PlaceFrameMarkers(tree, flow, sites, nullish, budget);
