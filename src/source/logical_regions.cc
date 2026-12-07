@@ -357,6 +357,9 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
   const auto candidate_roots = IndexSelectionRoots(graph, evaluation, budget,
       PredicateCopies::kRetained,
       staged_fields ? SelectionRoots::kCandidateInitializer : SelectionRoots::kCandidateExpression, modules.peers);
+  const auto argument_prefix_in = [&](OpId operation, OpId branch) {
+    return evaluation.argument_prefixes.Owns(operation) && candidate_roots[operation.value] == branch;
+  };
   const auto expression_root = [&](OpId operation) -> std::optional<OpId> {
     const auto root = candidate_roots[operation.value];
     return root && (!staged_fields || !NativeStagedField(graph, evaluation, *root)) ? root : std::nullopt;
@@ -1029,6 +1032,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
           // when this arm inherits its follow from an enclosing node.
           if (placement.kind == EvaluationKind::kInline ||
               placement.kind == EvaluationKind::kPredicateSnapshot ||
+              argument_prefix_in(OpId{id}, first.branch) ||
               logical_left(OpId{id}, first.boolean) ||
               argument_literal_member(OpId{id}, enclosing_value) ||
               argument_literal_member(OpId{id}, region.merged) ||
@@ -1380,8 +1384,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
                 std::holds_alternative<ValueJump>(operation.operation)) continue;
             const auto kind = evaluation.operations[id].kind;
             const auto argument_prefix = [&](OpId operation) {
-              return test_root && evaluation.argument_prefixes.Owns(operation) &&
-                  candidate_roots[operation.value] == test_root;
+              return test_root && argument_prefix_in(operation, *test_root);
             };
             // The module index proves that only copies separate the read
             // and guard. Count both original events under the read's prefix

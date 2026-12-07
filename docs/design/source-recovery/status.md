@@ -1,5 +1,26 @@
 # 当前状态
 
+## 外部动态 ABC · 嵌套谓词的调用实参前缀（2026-12-08）
+
+- `f0151/1918314` 的 `DigitalPersonActivityPage.mjs` 越过方法
+  `1936600` 的 PC `1029`。实参 Phi 的三条来边保留两个不同值。
+  从嵌套谓词回到外层时，PC `999` 的 getter 已验证为 PC `1009`
+  比较调用的实参前缀。旧代码只在平铺谓词中查询这项所有权。
+- 嵌套和平铺的发现共用原有 `ArgumentPrefixes` 和表达式所有者。只有
+  前缀的既有使用点归属于正在验证的谓词时才可参与，最终区间和求值
+  顺序仍按原规则复验。合流保留全部原始来边。
+- 26 项定向 CTest 全过。SDK API 24 O0/O2 新增 90 组命名与计算成员
+  对照，检查三条来路、二次查找反例、getter 顺序与逐事件抛错。旧引擎
+  拒绝相同夹具。144 个探针的完整数 64 → 84，均为普通路线的恢复。
+- `--workers 8` 对照 `a6048ef45` 的 30 条同类记录，仍为 26 条完整。
+  26 份既有源码及位置映射、所有声明与元数据逐字节一致。目标记录
+  的下一处为方法 `1928783` 的 PC `588`。PC `571` getter 位于
+  PC `576` 的严格比较之前，当前还没有属于该比较的前缀证明。
+  [首个失败轨迹](../../../artifacts/decompile/main-f0151-digital-normal-selection-trace/trace.log) ·
+  [复现用例](../../../artifacts/decompile/main-f0151-digital-child-prefix-baseline/baseline.log) ·
+  [定向测试](../../../artifacts/decompile/main-f0151-digital-child-prefix-tests/ctest.log) ·
+  [记录对照](../../../artifacts/decompile/main-f0151-digital-child-prefix-parity/comparison.json)
+
 ## 外部动态 ABC · 前一实参谓词中已内联的读取（2026-12-08）
 
 - `f0149/2026823` 的 `MyAddressModifyActivityPage.mjs` 完整恢复。方法
