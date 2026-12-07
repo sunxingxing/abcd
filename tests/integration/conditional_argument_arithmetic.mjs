@@ -1260,6 +1260,130 @@ async function checkNestedImportedComparisons(root) {
   return checked;
 }
 
+async function checkSavedPredicatePrefixExtension(root) {
+  const dependency = './predicate-prefix-input.mjs';
+  const moduleSource = `export let data, logger;
+    export function setInputs(value, output) { data = value; logger = output; }`;
+  const inputModule = join(root, dependency);
+  writeFileSync(inputModule, moduleSource);
+  const {setInputs} = await import(pathToFileURL(inputModule));
+  const cases = [
+    {name: 'captured', capture: true, imported: true, effect: true},
+    {name: 'computed-import', computed: true, imported: true, effect: true},
+    {name: 'parameter', effect: false},
+    {name: 'computed-capture', computed: true, capture: true, effect: false},
+  ];
+  function observe(build, setInputs, capture, mode, fault) {
+    const trace = [];
+    const failure = new Error('argument prefix');
+    const at = (event, result) => {
+      trace.push(event);
+      if (trace.length === fault) throw failure;
+      return result;
+    };
+    const result = {get amount() { return at('read amount', 7); }};
+    const candidate = {
+      get probe() {
+        return at('lookup probe', function () {
+          assert.equal(this, candidate);
+          return at('call probe', mode === 'missing-result' ? undefined : result);
+        });
+      },
+    };
+    const input = {
+      get flag() { return at('read flag', 3); },
+      get item() {
+        return at('read item', mode === 'null' ? null : mode === 'undefined' ? undefined : candidate);
+      },
+    };
+    let later = false;
+    const logger = {get log() {
+      const method = later ? 'replacement' : 'original';
+      return at('lookup logger ' + method, function (text) {
+        assert.equal(this, logger);
+        return at('call logger ' + method, text);
+      });
+    }};
+    const api = {
+      print: 'log', field: 'item', probe: 'probe', amount: 'amount', label: 'label',
+      key(name) { assert.equal(this, api); return at('key ' + name, name); },
+      prefix(key, text) {
+        assert.equal(this, api);
+        later = true;
+        return at('prefix ' + key, text);
+      },
+      get eq() {
+        return at('lookup eq', function (left, right) {
+          assert.equal(this, api);
+          return at('eq', left === right);
+        });
+      },
+      get ne() {
+        return at('lookup ne', function (left, right) {
+          assert.equal(this, api);
+          return at('ne', left !== right);
+        });
+      },
+      get marker() { return at('read marker'); },
+      fail(error) { assert.equal(error, failure); trace.push('catch'); return 'caught'; },
+    };
+    setInputs(input, logger);
+    const value = capture ? build(api)(input) : build(api, input);
+    return {trace, value};
+  }
+  let checked = 0;
+  for (const {name, capture, computed, imported, effect} of cases) {
+    const callee = computed ? 'logger[api.key(api.print)]' : 'logger.log';
+    const empty = effect ? '(api.marker, undefined)' : 'undefined';
+    const base = imported ? 'data' : 'input';
+    const inner = `api.eq(candidate = ${base}[api.key(api.field)], null) || candidate === ${empty}
+      ? ${empty} : candidate[api.key(api.probe)]()`;
+    const value = `api.eq(kept = (${inner}), null) || !api.ne(kept, ${empty})
+      ? ${empty} : kept[api.key(api.amount)]`;
+    const argument = `api.prefix(api.key(api.label), "sample:" + input.flag + "") + ("=" + (${value}) + "!")`;
+    const imports = `import { ${imported ? 'data, ' : ''}logger } from "${dependency}";`;
+    const wrap = statement => {
+      const body = `try { let candidate, kept; ${statement} } catch (error) { return api.fail(error); }`;
+      return imports + (capture ? `export function run(api) { return function (input) { ${body} }; }` :
+        `export function run(api, input) { ${body} }`);
+    };
+    const source = wrap(`return ${callee}(${argument});`);
+    const label = `saved-predicate-prefix-${name}`;
+    const input = join(root, label + '.js'), abc = join(root, label + '.abc');
+    const output = join(root, label);
+    const load = async (text, filename) => {
+      const path = join(root, filename);
+      writeFileSync(path, text);
+      return (await import(pathToFileURL(path))).run;
+    };
+    const original = await load(source, label + '-original.mjs');
+    const moved = await load(wrap(`const value = ${argument}; return ${callee}(value);`), label + '-moved.mjs');
+    assert.notDeepEqual(observe(moved, setInputs, capture, 'present', 0),
+      observe(original, setInputs, capture, 'present', 0), label);
+    writeFileSync(input, source);
+    execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
+      '--opt-level=2', `--output=${abc}`, input]);
+    execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+    const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+    const record = records.find(row => row.source_status !== 2);
+    assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
+    const published = join(output, record.source);
+    const restoredModule = join(dirname(published), dependency);
+    writeFileSync(restoredModule, moduleSource);
+    const restoredInputs = (await import(pathToFileURL(restoredModule))).setInputs;
+    const restored = (await import(pathToFileURL(published))).run;
+    for (const mode of ['present', 'null', 'undefined', 'missing-result']) {
+      const {trace} = observe(original, setInputs, capture, mode, 0);
+      for (let fault = 0; fault <= trace.length; ++fault) {
+        assert.deepEqual(observe(restored, restoredInputs, capture, mode, fault),
+          observe(original, setInputs, capture, mode, fault), `${label}/${mode}/${fault}`);
+        ++checked;
+      }
+    }
+  }
+  return checked;
+}
+
 async function checkSavedArithmeticTest(root) {
   const empty = '(api.marker, undefined)';
   const read = '(saved = row[api.key(row.name)])';
@@ -2071,6 +2195,8 @@ try {
   checked += savedArithmeticTest;
   const nestedImportedComparisons = await checkNestedImportedComparisons(root);
   checked += nestedImportedComparisons;
+  const savedPredicatePrefixExtensions = await checkSavedPredicatePrefixExtension(root);
+  checked += savedPredicatePrefixExtensions;
   checked += await checkSavedPredicateArguments(root);
   checked += await checkRetainedCallCompletions(root);
   const {savedPredicateComparisons, earlierComparisons, nestedComparisons, strictComparisons} =
@@ -2085,7 +2211,7 @@ try {
   checked += await checkReferenceBeforeCyclicAncestry(root);
   checked += await checkSavedLiteralFieldArguments(root);
   checked += await checkLiteralLogicalOperands(root);
-  console.log(JSON.stringify({checked, savedArithmeticTest, nestedImportedComparisons, savedPredicateComparisons,
+  console.log(JSON.stringify({checked, savedArithmeticTest, nestedImportedComparisons, savedPredicatePrefixExtensions, savedPredicateComparisons,
     earlierComparisons, nestedComparisons, strictComparisons}));
 } finally {
   rmSync(root, {recursive: true, force: true});
