@@ -10,6 +10,7 @@
 #include "../../../src/source/exception_control.h"
 #include "../../../src/source/evaluation_plan.h"
 #include "../../../src/source/evaluation_aliases.h"
+#include "../../../src/source/evaluation_liveness.h"
 #include "../../../src/source/for_of_evaluation.h"
 #include "../../../src/source/for_in_quota.h"
 #include "../../../src/source/loop_step_placement.h"
@@ -371,12 +372,13 @@ void PrivateIteratorAliasThroughPhi() {
     test::Check(!verifies(forged));
   }
 }
-void CatchSnapshotsFromMixedPhi() {
+void CatchSnapshotsFromMixedPhi(bool carries_hole = false) {
   enum class Case { kSameValue, kBypass, kChangedValue, kRefinement };
-  constexpr WorkBlockId entry{0}, header{1}, first_read{2}, first_commit{3},
-      later_read{4}, later_commit{5}, latch{6};
+  constexpr WorkBlockId entry{0}, start{1}, header{2}, first_read{3}, first_commit{4},
+      later_read{5}, later_commit{6}, latch{7};
   constexpr ValueId initial{0}, updated{1}, carried{2}, first{3}, later{4};
   const auto language = ValueKinds::Language();
+  const auto transport = carries_hole ? language.Join(ValueKinds::Hole()) : language;
   for (const auto sample : {Case::kSameValue, Case::kBypass, Case::kChangedValue, Case::kRefinement}) {
     ValueProgram graph;
     graph.blocks.resize(latch.value + 1);
@@ -384,10 +386,12 @@ void CatchSnapshotsFromMixedPhi() {
     graph.blocks[later_read.value].first_op = OpId{1};
     graph.phases.resize(graph.blocks.size());
     graph.phases[first_commit.value].phase = graph.phases[later_commit.value].phase = ExceptionPhase::kCommit;
+    graph.phases[first_commit.value].operation = OpId{0};
+    graph.phases[later_commit.value].operation = OpId{1};
     graph.values = {{EntryDefinition{ParameterEntry{0}}, language, {}},
-        {EntryDefinition{ParameterEntry{1}}, language, {}}, {PhiDefinition{header}, language, {}},
-        {OpResult{{0}, first_commit}, language, {}},
-        {OpResult{{1}, later_commit}, sample == Case::kRefinement ? ValueKinds::Defined() : language, {}}};
+        {EntryDefinition{ParameterEntry{1}}, language, {}}, {PhiDefinition{header}, transport, {}},
+        {OpResult{{0}, first_commit}, transport, {}},
+        {OpResult{{1}, later_commit}, sample == Case::kRefinement ? ValueKinds::Defined() : transport, {}}};
     constexpr auto none = LanguageEffect::kNone;
     graph.ops = {{ValueCopy{}, first_read, 0, {0}, 1, first, none, none, ExceptionalCompletion::kImpossible, {0}},
         {ValueCopy{}, later_read, 0, {1}, 1, later, none, none, ExceptionalCompletion::kImpossible, {1}}};
@@ -399,7 +403,20 @@ void CatchSnapshotsFromMixedPhi() {
       graph.edges.push_back({source, header, FlowEdgeKind::kFallthrough, successor});
       Append(graph, {carried, OperandRole::kPhiInput, ReadPurpose::kOperand, value, IncomingKey{edge}});
     };
-    input(entry, initial, 0);
+    graph.edges.push_back({entry, start, FlowEdgeKind::kFallthrough, 0});
+    if (carries_hole) {
+      // The loop carries either a language value or the VM's pending
+      // completion marker. Admit the marker through the real transport proof.
+      const OpId producer{static_cast<std::uint32_t>(graph.ops.size())};
+      graph.blocks[entry.value].first_op = producer;
+      graph.blocks[entry.value].op_count = 1;
+      graph.phases[entry.value].operation = producer;
+      graph.phases[start.value].phase = ExceptionPhase::kCommit;
+      graph.phases[start.value].operation = producer;
+      graph.values[initial.value] = {OpResult{producer, start}, ValueKinds::Hole(), {}};
+      graph.ops.push_back({ValueHole{}, entry, 0, {}, 0, initial, none, none, ExceptionalCompletion::kImpossible, {}});
+    }
+    input(start, initial, 0);
     graph.edges.push_back({header, first_read, FlowEdgeKind::kFallthrough, 0});
     if (sample == Case::kBypass) graph.edges.push_back({header, later_read, FlowEdgeKind::kTaken, 1});
     graph.edges.push_back({first_read, first_commit, FlowEdgeKind::kFallthrough, 0});
@@ -422,11 +439,39 @@ void CatchSnapshotsFromMixedPhi() {
     for (auto& operation : plan.operations) operation.kind = EvaluationKind::kRoot;
     plan.phis.emplace().copies = {{carried, first}, {carried, later}};
     plan.exceptions.emplace().staging = {CatchSlotId{0}, CatchSlotId{0}};
+    if (carries_hole) {
+      plan.flow = EvaluationFlow::kPhased;
+      plan.exception_stage_domain = ExceptionStageDomain::kUniform;
+      plan.holes = std::get<HoleProtocol>(AnalyzeHoleProtocol(graph));
+      plan.phis->domain = PhiDomain::kHoleTransport;
+      plan.operations.front().temporary = TemporaryReason::kCrossRegionValue;
+      test::Check(plan.holes->phi_transport);
+      test::Check(HasRetainedCatchSnapshotValue(graph, plan, first));
+      test::Check(!HasRetainedEvaluationValue(graph, plan, first));
+    }
     const auto snapshots = std::get<CatchSnapshotAliases>(BuildCatchSnapshotAliases(graph, plan, {}, &order));
     if (sample == Case::kSameValue)
       test::Check(snapshots.values.size() == graph.values.size() && snapshots.values[later.value] == first);
     else test::Check(snapshots.values.empty());
 
+    if (carries_hole) {
+      test::Check(std::holds_alternative<EvaluationAliasCost>(
+          BuildEvaluationAliases(graph, plan, {}, {}, snapshots.values, &order)));
+      test::Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationAliases(graph, plan, {}, &order)));
+      auto unchecked = plan;
+      unchecked.holes.reset();
+      test::Check(!HasRetainedCatchSnapshotValue(graph, unchecked, first));
+      if (sample == Case::kSameValue) {
+        test::Check(plan.aliases[later.value] == first);
+        test::Check(std::holds_alternative<EvaluationFailure>(
+            VerifyEvaluationAliases(graph, unchecked, {}, &order)));
+      }
+      plan.exceptions->staging = {{}, {}};
+      plan.phase_prefix_domain = PhasePrefixDomain::kSelection;
+      test::Check(std::get<SelectionSnapshotAliases>(
+          ProposeSelectionSnapshotAliases(graph, plan, order, {})).values.empty());
+      continue;
+    }
     plan.exceptions->staging = {{}, {}};
     plan.phase_prefix_domain = PhasePrefixDomain::kSelection;
     const auto selection = std::get<SelectionSnapshotAliases>(ProposeSelectionSnapshotAliases(graph, plan, order, {}));
@@ -1481,6 +1526,7 @@ int main(int argc, char** argv) {
     EquivalentCatchPhiProof();
     ForwardedPhiSnapshots();
     CatchSnapshotsFromMixedPhi();
+    CatchSnapshotsFromMixedPhi(true);
     return 0;
   }
   if (argc == 2 && std::string_view(argv[1]) == "--edge-scratch") {

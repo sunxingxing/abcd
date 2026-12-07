@@ -13,6 +13,10 @@ std::optional<analysis::ValueOperand> PhiInputDemand(const analysis::ValueProgra
 // its producer. This is not dominance or permission to move its definition.
 [[nodiscard]] bool HasRetainedEvaluationValue(const analysis::ValueProgram&,
     const EvaluationPlan&, analysis::ValueId);
+// A private exceptional slot may also read a retained token of the checked
+// Hole protocol. It still needs ordinary storage and original availability.
+[[nodiscard]] bool HasRetainedCatchSnapshotValue(const analysis::ValueProgram&,
+    const EvaluationPlan&, analysis::ValueId);
 // Lifetime of retained storage, not the exact lexical owner: private slots,
 // native formals/receiver/self and phi storage survive the invocation. A native
 // catch parameter survives only its handler, and each native loop key or value

@@ -1,5 +1,38 @@
 # 当前状态
 
+## 外部动态 ABC · 私有异常快照的 Hole 传递（2026-12-08）
+
+- `f0195/1374611` 的 `GSDebugUploadTaskPage.mjs` 完整导出。
+  方法 `1375300` 在 PC `11362` 读取成员、在 PC `11376` 调用。
+  两处异常快照拷贝自同一次 Phi 激活，旧快照检查把混合 `Hole`
+  值排除在保留存储之外。迭代器关闭投影的同一检查也拒绝了这个
+  值，PC `8420` 的原始异常边赋值因此没有源码所有者。
+- 快照归并和保存、迭代关闭和推进、枚举转发和推进共用已有的
+  `Hole` 传递与保留存储证明。求值和树校验继续独立核对原始
+  可用性、异常派发、路径覆盖与到达定义。无新增构图或求解。
+- Release 以 `--workers 8` 对照 `6f5d66e72` 的 48 条定向记录，
+  完整数 47 → 48。原有源码、位置映射及全部声明和元数据逐字节
+  一致。新增 46,431 字节源码通过 Node 语法检查，位置映射覆盖
+  PC `8420`、`11362` 和 `11376`。使用 8 个 worker 的 30 条 `f0151`
+  记录墙钟 7.32 → 7.34 秒，峰值 RSS 356 → 347 MB。样本包未作
+  Ark 运行时对照。
+- 45 项定向 CTest 通过。恢复旧值域门槛可在混合 Phi 快照的断言
+  复现失败，重新启用修复后通过。另跑的 `phase_composition_test`
+  仍在基线的工作额度断言处失败。
+- 64 个独立 SDK 样本的状态与产物逐字节一致。追加 3,584 组
+  Node 行为对照，其中 976 组在两版产物上与原源码存在相同差异。
+  例如 `async-loop-await-O0` 的 `finally` 中 `close` 抛错，
+  随后 `caught` 也抛错，恢复源码重复调用两者。该旧语义问题待
+  单独复现并修复。
+- 分类表下一条 `f0202/3371839` 的 `HLSCTXPaxMapNewProcessor.mjs`
+  在 `6f5d66e72` 和候选上均完整。继续检查同文件下一条
+  `3405111/ABRequestService.mjs`。
+  [记录对照](../../../artifacts/decompile/main-f0195-debug-upload-final-parity/comparison.json) ·
+  [位置映射](../../../artifacts/decompile/main-f0195-debug-upload-final-parity/target-positions.json) ·
+  [定向测试](../../../artifacts/decompile/main-f0195-debug-upload-final-tests/ctest.log) ·
+  [SDK 行为差异](../../../artifacts/decompile/main-f0195-debug-upload-sdk-behavior/candidate.json) ·
+  [通用性审计](shape-restrictions-audit.md#私有异常快照的-hole-传递2026-12-08)
+
 ## 外部动态 ABC · 后续实参的嵌套求值（2026-12-08）
 
 - `f0190/1120884` 的 `NormalDocVm.mjs` 完整恢复。方法

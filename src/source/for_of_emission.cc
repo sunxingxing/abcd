@@ -577,7 +577,7 @@ void PlaceCloseStages(const ValueProgram& graph, const EvaluationPlan& evaluatio
       quota.Step(); const auto& row = stages.assignments[range.first+j];
       if (view.completion_ports && hidden(exceptions.slots[row.slot.value].block)) return false;
       if (const auto* value = std::get_if<ValueId>(&row.source); value &&
-          !HasRetainedEvaluationValue(graph, evaluation, *value)) return false;
+          !HasRetainedCatchSnapshotValue(graph, evaluation, *value)) return false;
     }
     if (edge.kind == FlowEdgeKind::kException) {
       const auto op = graph.phases[edge.source.value].operation;
@@ -1521,7 +1521,7 @@ LoopStepStages PlanStepStages(const ValueProgram& graph, const EvaluationPlan& e
       const auto* value = std::get_if<ValueId>(&operand);
       if ((!emission.bundles.empty() && emission.bundles[b]) || view.exit_copies.Private(*slot) ||
           (value && (view.exit_copies.Private(*value) || ForOfValue(evaluation, *value) ||
-                     !HasRetainedEvaluationValue(graph, evaluation, *value)))) {
+                     !HasRetainedCatchSnapshotValue(graph, evaluation, *value)))) {
         refused[member->protocol.value] = 1;
         continue;
       }
