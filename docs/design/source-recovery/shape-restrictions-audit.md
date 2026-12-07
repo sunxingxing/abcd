@@ -1,5 +1,30 @@
 # 按用户要求进行的恢复条件审计
 
+## 字段中的可选调用结果（2026-12-08）
+
+1. **共因。** `l22.mjs` 与独立编译的 O0/O2 夹具已证明
+   内层调用的条件实参，外层分支却查询后续判空的选区来
+   认领先前的成员读取。O0 还经纯拷贝传入实参，重放时把
+   既有的一条字段前缀同时算入已发布的选择。
+2. **近邻。** 命名对象字段、带常量字段、连续对象实参、
+   异常处理及 `await` 后路径都在 SDK 上复现。先保存
+   对象再调用、直接返回对象及删除内层判空实参的对照
+   已在旧版完整。没有字段的直接实参仍拒绝。
+3. **适用条件。** 必须命中原选区中已验的调用或其精确
+   传递操作，后续谓词使用该调用结果。旧字段前缀只能由
+   同一字段的准确 RHS 按原顺序接管末段。验证器独立核对
+   仍参与字段的事件、异常派发及每个值的使用位置。提前
+   读外层成员或内层成员会改变 getter、实参及异常的次序。
+4. **所有者。** `DiscoverPhasedPhiSelections` 复用
+   `PhaseSelectionOperand` 的实参、传递和引用证明。
+   `AdoptLiteralFieldSelections` 在原前缀表上提交经验证的
+   所有权转移，已发布选区与字段森林独立复验。没有新增
+   图、边副本或求解轮次。
+   [首个失败跟踪](../../../artifacts/decompile/main-f0222-l22-first-arm-rejection/real.log) ·
+   [O0 传递见证](../../../artifacts/decompile/main-f0222-l22-o0-reference-row/o0.log) ·
+   [字段重复归属跟踪](../../../artifacts/decompile/main-f0222-l22-o0-fields-delta/real.log) ·
+   [行为回归](../../../tests/integration/phased_nested_literal_fields.mjs)
+
 ## 可选调用结果进入后续谓词（2026-12-08）
 
 1. **共因。** `RuleIdentifier.mjs` 的方法读取已有

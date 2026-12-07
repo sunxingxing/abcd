@@ -877,10 +877,22 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
         const auto callee = eager ? MemberProperty(graph, evaluation, *eager) : std::nullopt;
         const auto* continuation = consumer && !pending.empty()
             ? FindPhaseSelectionOperand(graph, evaluation, *consumer) : nullptr;
-        const auto* reference = continuation ? std::get_if<PhaseCallReference>(&continuation->owner) : nullptr;
-        const auto reference_prefix = [&](OpId id) {
+        const PhaseSelectionOperand* argument = nullptr;
+        if (predicate && predicate->consumer && !pending.empty() && !evaluation.phase_selections.empty()) {
+          budget.Step(std::bit_width(evaluation.phase_selections.size()) + 1);
+          const auto* selected = FindPhaseSelectionOperand(graph, evaluation, inner.branch);
+          const auto* reference = selected ? std::get_if<PhaseCallReference>(&selected->owner) : nullptr;
+          // The selected invocation may itself supply the next test. Earlier
+          // reads inside that invocation belong to its argument's sealed
+          // interval, even if the next test has no published selection yet.
+          if (reference && selected->value == inner.merged &&
+              (reference->call == predicate->consumer || selected->transport == predicate->consumer))
+            argument = selected;
+        }
+        const auto reference_prefix = [&](const PhaseSelectionOperand* owner, OpId id) {
+          const auto* reference = owner ? std::get_if<PhaseCallReference>(&owner->owner) : nullptr;
           if (!reference) return false;
-          if (evaluation.phase_prefixes[id.value] == consumer) return true;
+          if (evaluation.phase_prefixes[id.value] == owner->branch) return true;
           if (const auto input = evaluation.phase_references[id.value]) {
             const auto& use = graph.uses[input->value];
             const auto* call = std::get_if<OpId>(&use.owner);
@@ -888,7 +900,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
             // read, even when the original placement index sees a saved root.
             if (!call) return false;
             if (*call == reference->call) return true;
-            if (use.role == OperandRole::kCallee && evaluation.phase_prefixes[call->value] == consumer) {
+            if (use.role == OperandRole::kCallee && evaluation.phase_prefixes[call->value] == owner->branch) {
               requires_consumer = true;
               return true;
             }
@@ -925,7 +937,8 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
           // Borrow those exact uses to cross its predicate, leaving the
           // call's evaluation and exception order to its independent proof.
           if (!owns_prefix(inner.branch) && !(consumer && owns_prefix(*consumer)) &&
-              !reference_prefix(id) && !reference_prefix(roots[id.value])) {
+              !reference_prefix(continuation, id) && !reference_prefix(continuation, roots[id.value]) &&
+              !reference_prefix(argument, id) && !reference_prefix(argument, roots[id.value])) {
             missing_arm_prefix = true;
             return {};
           }
