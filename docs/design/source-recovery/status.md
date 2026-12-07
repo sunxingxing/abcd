@@ -1,5 +1,23 @@
 # 当前状态
 
+## 外部动态 ABC · 赋值结果进入后续实参判断（2026-12-07）
+
+- `f0151/673522` 的 `UtilGoLoginHelper.mjs` 和 `f0151/1019612` 的
+  `SpanTextView.mjs` 完整恢复并通过 Node 语法检查。分相选择消费既有
+  `AssignmentProducer` 的证明，将条件值交给原写入的 RHS，已证实的
+  赋值结果继续供后续读取。调用区间也沿用 `CanElideEvaluation`，只跨越
+  活跃性分析已经排除且没有独立异常快照的操作。复用原有图和赋值证书。
+- Release、`--workers 8` 对照 49 条记录，包含 33 条定向目标和 16 条
+  相邻完整记录。原 18 份完整源码及其位置映射、声明和元数据逐字节一致。
+  独立 O0/O2 夹具新增 188 次行为比较，覆盖捕获变量、成员 getter、
+  接收者替换和抛错次序。保留额外重载且尚无适用赋值证明的 O0 变体仍拒绝。
+  [匹配对照](../../../artifacts/decompile/main-next-reference-assignment-parity/comparison.json) ·
+  [行为夹具](../../../tests/integration/phased_phi_argument_catch.mjs)
+- `f0151/1718126` 已通过原先阻断的方法 `1718684` 的调用位置。
+  当前首个失败在方法 `1719351` 原始 PC `2560`，位于一条把嵌套成员
+  调用结果交给外层谓词调用的路径。整条记录仍拒绝。
+  [原赋值对应](../../../artifacts/decompile/main-next-reference-assignment-demand/record.log)
+
 ## 外部动态 ABC · 后续实参复用立即数（2026-12-07）
 
 - `f0100/4320302` 的 `ZaoDianSessionPreview.mjs` 从拒绝转为完整。
