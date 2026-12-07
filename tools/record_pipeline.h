@@ -12,6 +12,7 @@
 #include <functional>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <thread>
 #include <type_traits>
@@ -162,6 +163,42 @@ int ExportRecords(std::size_t count, unsigned requested, Prepare prepare, Charge
     throw;
   }
   return 0;
+}
+
+// Exclusive ordinals are sorted and unique. The writer accepts original
+// ordinals out of order, as it does for completion-order publication.
+template<class Prepare, class Charge, class Write>
+int ExportRecordsWithExclusive(std::size_t count, unsigned requested,
+                               std::span<const std::size_t> exclusive, Prepare prepare, Charge charge,
+                               Write write, RecordPipelineMetrics* metrics, RecordWriteOrder order) {
+  if (exclusive.empty()) return ExportRecords(count, requested, prepare, charge, write, metrics, order);
+  if (order != RecordWriteOrder::kCompletion || !requested || requested > kMaxRecordWorkers ||
+      exclusive.back() >= count || !std::ranges::is_sorted(exclusive) ||
+      std::ranges::adjacent_find(exclusive) != exclusive.end())
+    throw std::invalid_argument("exclusive record schedule");
+  using Clock = std::chrono::steady_clock;
+  for (const auto ordinal : exclusive) {
+    auto result = prepare(ordinal);
+    const auto start = metrics ? Clock::now() : Clock::time_point{};
+    const int status = write(ordinal, result);
+    if (metrics)
+      metrics->writer_work_ns +=
+          std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count();
+    if (status) return status;
+  }
+  std::vector<std::size_t> parallel;
+  parallel.reserve(count - exclusive.size());
+  auto next_exclusive = exclusive.begin();
+  for (std::size_t ordinal = 0; ordinal < count; ++ordinal) {
+    if (next_exclusive != exclusive.end() && *next_exclusive == ordinal) {
+      ++next_exclusive;
+    } else {
+      parallel.push_back(ordinal);
+    }
+  }
+  const auto parallel_prepare = [&](std::size_t i) { return prepare(parallel[i]); };
+  const auto parallel_write = [&](std::size_t i, auto& result) { return write(parallel[i], result); };
+  return ExportRecords(parallel.size(), requested, parallel_prepare, charge, parallel_write, metrics, order);
 }
 
 }  // namespace abcd::tools

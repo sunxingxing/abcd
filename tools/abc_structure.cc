@@ -294,20 +294,25 @@ bool WritePositionMaps(const std::filesystem::path& root, const std::filesystem:
 // `--entities FILE`: export only the listed record entities (decimal, one
 // per line), for quick re-checks of a known subset.
 struct Shard { std::size_t index = 0, count = 1; std::vector<std::uint32_t> entities; };
+enum class RecordAdmission : std::uint8_t { kOrdinary, kStaggered, kExclusive };
+
 // Large families retain prepared inputs while their trees are assembled.
-// Use file metadata to stagger these jobs in the shared process. Recovery
-// and the process memory guard continue to check their own limits.
-bool IsLargeRecord(const abc::MetadataIndex& index, const abc::RecordInfo& record) {
+// A single oversized method also needs an uncontended turn within its wall
+// deadline. These metadata thresholds only schedule work in the shared process.
+RecordAdmission ClassifyRecordAdmission(const abc::MetadataIndex& index,
+                                        const abc::RecordInfo& record) {
   constexpr std::size_t kLargeRecordMethods = 512;
   constexpr std::uint64_t kLargeRecordCodeBytes = 64 * 1024;
-  if (record.method_count >= kLargeRecordMethods) return true;
+  constexpr std::uint32_t kExclusiveMethodCodeBytes = 128 * 1024;
   std::uint64_t code_bytes = 0;
   for (const auto& method : std::span(index.methods).subspan(record.first_method, record.method_count)) {
     if (!method.code) continue;
-    code_bytes += method.code->instruction_bytes;
-    if (code_bytes >= kLargeRecordCodeBytes) return true;
+    const auto bytes = method.code->instruction_bytes;
+    if (bytes >= kExclusiveMethodCodeBytes) return RecordAdmission::kExclusive;
+    code_bytes += bytes;
   }
-  return false;
+  return record.method_count >= kLargeRecordMethods || code_bytes >= kLargeRecordCodeBytes ?
+      RecordAdmission::kStaggered : RecordAdmission::kOrdinary;
 }
 int Export(const std::filesystem::path& input,
            const std::filesystem::path& output, SourceMode mode, source::SourceContract contract,
@@ -478,18 +483,33 @@ int Export(const std::filesystem::path& input,
   const auto setup_ns = ElapsedNs(started);
   PhaseTotals phases;
   std::size_t source_bytes = 0;
-  std::vector<std::size_t> selected;
+  struct SelectedRecord {
+    std::size_t index;
+    RecordAdmission admission = RecordAdmission::kOrdinary;
+  };
+  std::vector<SelectedRecord> selected;
   for (std::size_t i = shard.index; i < index->records.size();) {
     if (shard.entities.empty() || std::binary_search(shard.entities.begin(), shard.entities.end(),
                                                      index->records[i].offset.value))
-      selected.push_back(i);
+      selected.push_back({i});
     if (index->records.size() - i <= shard.count) break;
     i += shard.count;
   }
   const auto workers = static_cast<unsigned>(std::min<std::size_t>(requested_workers, selected.size()));
+  std::vector<std::size_t> exclusive;
+  if (workers > 1 && emit_source && !file_failure && !source_paths.empty()) {
+    for (std::size_t ordinal = 0; ordinal < selected.size(); ++ordinal) {
+      auto& selection = selected[ordinal];
+      const auto& record = index->records[selection.index];
+      if (!std::holds_alternative<structure::RecordPath>(source_paths[selection.index]) ||
+          (bundle_context && bundle_owner != record.offset)) continue;
+      selection.admission = ClassifyRecordAdmission(*index, record);
+      if (selection.admission == RecordAdmission::kExclusive) exclusive.push_back(ordinal);
+    }
+  }
   std::mutex large_record_gate;
   auto prepare = [&](std::size_t ordinal) -> PreparedRecord {
-    const auto i = selected[ordinal];
+    const auto [i, admission] = selected[ordinal];
     const auto& record = index->records[i];
     if (!emit_source || file_failure || source_paths.empty() ||
         !std::holds_alternative<structure::RecordPath>(source_paths[i])) return std::monostate{};
@@ -531,7 +551,7 @@ int Export(const std::filesystem::path& input,
                                            : source::RecordPositionOutput::kOmit;
     auto result = [&] {
       std::unique_lock lock(large_record_gate, std::defer_lock);
-      if (workers > 1 && IsLargeRecord(*index, record)) lock.lock();
+      if (admission == RecordAdmission::kStaggered) lock.lock();
       return source::BuildRecordSource(file, *header, *index, *lookup, record, ready, *roles, identity,
           functions ? &*functions : nullptr, classes ? &*classes : nullptr, nullptr, tools::ReportSlowMethod,
           host, source::RecordSourceMode::kVerified, positions);
@@ -569,7 +589,7 @@ int Export(const std::filesystem::path& input,
   const bool reorder = debug_artifacts && emit_source && workers > 1;
   if (reorder && !rows.Reorder(tree.path, selected.size())) return Fail(ExportError::kOutput);
   auto write = [&](std::size_t ordinal, const PreparedRecord& prepared) {
-    const auto record_index = selected[ordinal];
+    const auto record_index = selected[ordinal].index;
     const auto& record = index->records[record_index];
     if (const auto code = process_failed(record.offset.value)) return *code;
     nlohmann::json record_manifest{{"entity", record.offset.value}};
@@ -785,9 +805,8 @@ int Export(const std::filesystem::path& input,
   tools::RecordPipelineMetrics pipeline;
   const auto write_order = debug_artifacts && !reorder ? tools::RecordWriteOrder::kInput
                                            : tools::RecordWriteOrder::kCompletion;
-  if (const auto status = tools::ExportRecords(selected.size(), workers, prepare, charge, write,
-                                               performance_summary ? &pipeline : nullptr,
-                                               write_order)) return status;
+  if (const auto status = tools::ExportRecordsWithExclusive(selected.size(), workers, exclusive,
+          prepare, charge, write, performance_summary ? &pipeline : nullptr, write_order)) return status;
   if (const auto code = process_failed(0)) return *code;
   nlohmann::json counts{
       {"records", index->records.size()}, {"methods", totals.methods},
