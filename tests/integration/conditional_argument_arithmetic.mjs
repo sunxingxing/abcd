@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {dirname, join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 
 const [engine, compiler] = process.argv.slice(2);
@@ -121,6 +121,12 @@ async function checkNestedPredicateKeeps(root) {
   const inheritedPredicate = guardedRead('helper.data[helper.key(helper.fourth)]', 'third');
   const inheritedValue = guardedRead('helper.data[helper.key(helper.first)]', 'fifth');
   const inheritedArm = `(${inheritedPredicate}) ? (${inheritedValue}) : helper.p()`;
+  const comparisonValue = guardedRead('helper.data[helper.key(helper.first)]', 'third');
+  const compares = `(${comparisonValue}) > helper.observed`;
+  const sharedImport = './shared-predicate-input.mjs';
+  const imported = `import { val as imported } from "${sharedImport}";\n`;
+  const moduleSource = 'export const val = { fourth: "imported" };';
+  const fallbackValue = 'helper.p()';
   const choose = expression => `helper.check(${expression}) ? helper.yes() : helper.no()`;
   const variants = {
     keptArgument: `(${first}) || helper.p() || helper.q()`,
@@ -129,6 +135,11 @@ async function checkNestedPredicateKeeps(root) {
     sharedJoin: `helper.flag ? (${nestedRead}) : (${inheritedArm})`,
     sharedJoinSingle: `helper.flag ? helper.q() : (${inheritedArm})`,
     localJoin: inheritedArm,
+    sharedFalseArm: `helper.flag && (${compares}) ? helper.yes() : ${fallbackValue}`,
+    sharedTrueArm: `!helper.flag || (${compares}) ? ${fallbackValue} : helper.yes()`,
+    sharedReversedComparison: `helper.flag && (helper.observed > (${comparisonValue})) ? helper.yes() : ${fallbackValue}`,
+    guardedImportArm: `helper.flag && (${compares}) ? helper.yes() : imported[helper.key(helper.fourth)]`,
+    localComparison: `(${compares}) ? helper.yes() : ${fallbackValue}`,
   };
   function observe(run, input, fallback, failureIndex = -1) {
     const trace = [];
@@ -170,6 +181,7 @@ async function checkNestedPredicateKeeps(root) {
       get observed() {
         at('discarded getter');
         Object.defineProperty(target, 'send', {configurable: true, value() { assert.fail('re-read member'); }});
+        return 3;
       },
       eq(a, b) { at('eq'); return a === b; },
       key(key) { at(`key ${key}`); return key; },
@@ -187,15 +199,22 @@ async function checkNestedPredicateKeeps(root) {
     }
   }
   let checked = 0;
+  writeFileSync(join(root, sharedImport), moduleSource);
   for (const [name, expression] of Object.entries(variants)) {
-    const fixture = `export function run(helper, target, value) {
+    const usesImport = name === 'guardedImportArm';
+    const fixture = (usesImport ? imported : '') + `export function run(helper, target, value) {
       let prior;
       return target[helper.key(helper.method)](${expression});
     }`;
-    const expected = (await import('data:text/javascript,' + encodeURIComponent(fixture))).run;
-    const dropped = (await import('data:text/javascript,' +
-      encodeURIComponent(fixture.replaceAll(empty, 'undefined')))).run;
-    assert.notDeepEqual(observe(dropped, 'null', 'q'), observe(expected, 'null', 'q'));
+    const loadFixture = async (source, suffix) => {
+      const path = join(root, name + suffix + '.mjs');
+      writeFileSync(path, source);
+      return (await import(pathToFileURL(path))).run;
+    };
+    const expected = await loadFixture(fixture, '');
+    const dropped = await loadFixture(fixture.replaceAll(empty, 'undefined'), '-dropped');
+    const exercised = ['sharedFalseArm', 'sharedTrueArm', 'sharedReversedComparison', 'guardedImportArm'].includes(name) ? 'p' : 'q';
+    assert.notDeepEqual(observe(dropped, 'null', exercised), observe(expected, 'null', exercised));
     const input = join(root, name + '.js');
     writeFileSync(input, fixture);
     for (const opt of [0, 2]) {
@@ -207,7 +226,9 @@ async function checkNestedPredicateKeeps(root) {
       const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
       const record = records.find(row => row.source_status !== 2);
       assert.ok(record?.source_complete, `${name}/O${opt} ${JSON.stringify(record?.source_failure)}`);
-      const actual = (await import(pathToFileURL(join(output, record.source)))).run;
+      const published = join(output, record.source);
+      if (usesImport) writeFileSync(join(dirname(published), sharedImport), moduleSource);
+      const actual = (await import(pathToFileURL(published))).run;
       for (const state of ['null', 'undefined', 'truthy', 'falsy']) for (const fallback of ['p', 'q', 'none']) {
         const {trace} = observe(expected, state, fallback);
         for (let fault = 0; fault <= trace.length; ++fault) {

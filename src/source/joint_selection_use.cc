@@ -367,14 +367,7 @@ static std::vector<JointSelectionUse> DeriveJointSelectionUses(const ValueProgra
       // Use the verified continuation to propose ancestry before either arm
       // has an expression. Requiring completed arm ownership here would
       // prevent an earlier selection from joining an otherwise valid route.
-      std::vector<std::optional<WorkBlockId>> shared_joins;
-      for (const auto& node : control->nodes) {
-        budget.Step();
-        if (!node.decision || node.decision->join.value >= control->nodes.size()) continue;
-        if (shared_joins.empty()) budget.Array(shared_joins, control->nodes.size());
-        const auto& decision = *node.decision;
-        shared_joins[decision.predicate.value_or(decision.evaluate).value] = control->nodes[decision.join.value].block;
-      }
+      auto shared_joins = IndexSharedDecisionJoins(*control, budget);
       std::vector<std::optional<ValueId>> phis;
       std::vector<std::uint8_t> multiple;
       budget.Array(phis, graph.blocks.size());

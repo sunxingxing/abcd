@@ -1,5 +1,33 @@
 # 当前状态
 
+## 外部动态 ABC · 共用分支的条件实参（2026-12-07）
+
+- `f0151/935904` 的 `FeedTabView.mjs` 完整恢复。方法 `936565`
+  在 PC `1287` 读取成员，在 PC `1567` 调用。PC `1393` 的
+  条件值输入 PC `1485` 的测试，后者复用 PC `1330` 的共同分支
+  和合流。旧版只记录共同分支的所属关系，普通实参查找未接上该合流。
+- 普通选择和短路测试保留分析共用 `IndexSharedDecisionJoins`，
+  从既有控制计划读取后续测试的合流位置。用原有的节点扫描替换所属
+  标记，原来没有复合条件的方法无需分配这张表。完整区间仍核对所有
+  来边、接收者和效果，PC `1525` 的导入读取与 PC `1529` 的
+  TDZ 守卫仍对应源码中的同一处绑定读取。
+- Release 以 `--workers 8` 对照 `f7b3f83a8` 保留产物，三个 ABC
+  共 49 条记录，完整数 27 → 34。新增完整记录均在 `f0151`，
+  另六条是 `1007806/ShoppingMallAdView.mjs`、
+  `1021863/SpecialServiceView.mjs`、`1162587/BroadBandServiceView.mjs`、
+  `1175436/HomeFixedLinePage.mjs`、`1841726/BillBalancePage.mjs`、
+  `2273468/MergedRechargeView.mjs`。七份新源码均通过 Node
+  语法检查。原 27 份完整源码及位置映射、全部记录的声明与元数据
+  逐字节一致。
+- SDK API 24、O0/O2 行为对照覆盖共享真臂、共享假臂、反向比较、
+  带守卫导入及局部合流。定向 CTest 7 项通过 6 项，唯一失败
+  `retained_predicate_operands_source_test` 的 `sibling-try-O0`
+  与基线相同。
+  [产物对照](../../../artifacts/decompile/main-f0151-feed-tab-final-parity/comparison.json) ·
+  [方法与守卫位置](../../../artifacts/decompile/main-f0151-feed-tab-final-parity/member-and-guard-spans.json) ·
+  [定向测试](../../../artifacts/decompile/main-f0151-feed-tab-final-tests/ctest.log) ·
+  [通用性审计](shape-restrictions-audit.md#共用分支的条件实参2026-12-07)
+
 ## 外部动态 ABC · 外层分支汇合的条件实参（2026-12-07）
 
 - `f0151/903485` 的 `CustomBottomPayAuthPopupView.mjs` 完整恢复。

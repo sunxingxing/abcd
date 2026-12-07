@@ -14,6 +14,9 @@ class TreeCheckBudget;
 struct EvaluationPlan;
 struct ExceptionTreeInput;
 struct ReferenceArguments;
+// Predicate continuations inherited from the verified shared decision.
+std::vector<std::optional<analysis::WorkBlockId>> IndexSharedDecisionJoins(
+    const ControlPlan&, TreeCheckBudget&);
 // Control ancestry only. The returned block identifies a candidate result
 // join; it does not prove that a predicate or either arm can move.
 std::optional<analysis::WorkBlockId> SelectionDecisionJoin(
