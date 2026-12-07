@@ -45,6 +45,26 @@
   仍缺少跨阶段成员引用证明。
   [下一条拒绝](../../../artifacts/decompile/main-f9ba-contacts-db-after-postfix-order/73359/manifest.json)
 
+## 仓内动态 ABC `f9ba3f52` · `QueryGroups` 的调用前异常状态（2026-12-07）
+
+- 普通导出仍拒绝 `73359/BaseDbForMigrateHelper.mjs`。成员读取与索引转换抛错时，
+  异常处理需要更新前的索引。PC 745 调用抛错时需要 PC 733 成功更新后的索引。
+  异常结果保存已证明结果集槽位。索引槽位未获证明，因此按顺序组合实参时，
+  调用和 `++` 之间的状态差异仍留在前置保存中。普通成员引用因而无法跨过更新。
+  [真实方法的保存与规划轨迹](../../../artifacts/decompile/main-f9ba-groups-stage-witness-v2/querygroups.log)
+- SDK O0/O2 的最小复现、分支、async、前置更新和减量等 17 个变体在同一调用引用
+  关卡拒绝。最小复现的旧值是函数入参，新值是算术更新成功提交的结果。
+  异常处理不读索引的普通路线、两档均可恢复的对照，以及显式保留接收者的
+  宿主路线仍可导出。后续普通路线须在原成员读取后执行更新，并分别证明更新失败、
+  更新成功而调用失败两类边上的索引值。应复用异常保存求解和树的独立校验。
+  [编译变体基线](../../../artifacts/decompile/main-f9ba-groups-prefix-baseline/report.json) ·
+  [最小复现的两个状态](../../../artifacts/decompile/main-f9ba-groups-stage-witness-v2/observed-O2.log)
+- 主线 `3db0d53e5` 开启宿主绑定时可完整导出该记录。用数据库桩从发布源码隔离执行
+  方法的 48 组 Node 对照均通过，覆盖接收者读取、getter、数字转换、调用和推进数据库
+  游标时抛错，以及转换过程替换 `set` 属性。测试只对可调用目标使用测试绑定，
+  核对 `maxId` 和关闭游标轨迹。原 ABC 与完整应用尚未在 Ark 上执行对照。
+  [实样方法隔离对照](../../../artifacts/decompile/main-f9ba-groups-hosted-oracle/oracle.log)
+
 ## 仓内动态 ABC `f9ba3f52` · 单次迭代的标签续接（2026-12-07）
 
 - `56589/ContactAggregator.ets` 从部分恢复转为完整，输出 76,090 字节，
