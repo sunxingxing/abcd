@@ -2013,9 +2013,12 @@ std::optional<analysis::WorkBlockId> SelectionDecisionJoin(const analysis::Value
   if (branch.block != source || !branch.arms) return {};
   auto join = branch.next;
   if (!join && branch.decision) join = branch.decision->join;
-  if (!join && edge.owner.value < shared_joins.size()) return shared_joins[edge.owner.value];
-  if (!join || join->value >= control.nodes.size()) return {};
-  return control.nodes[join->value].block;
+  std::optional<analysis::WorkBlockId> result;
+  if (join && join->value < control.nodes.size()) result = control.nodes[join->value].block;
+  else if (!join && edge.owner.value < shared_joins.size()) result = shared_joins[edge.owner.value];
+  // A shared continuation can enter this predicate at its own merge. The
+  // entry phis already exist when the predicate runs and cannot be its result.
+  return result == source ? std::nullopt : result;
 }
 
 std::vector<SelectionRegion> FindSelectionExpressions(const ValueProgram& graph, const ControlPlan& control,
