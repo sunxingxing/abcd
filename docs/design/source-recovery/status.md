@@ -1,5 +1,26 @@
 # 当前状态
 
+## 外部动态 ABC · 作为分相条件臂结果的已验证调用（2026-12-07）
+
+- `f0151/1027261` 的 `UnifiedCustomerServiceTextView.mjs`
+  完整恢复。生成器方法 `1027996` 在原始 PC `509` 读取外层成员，
+  PC `926` 调用。另一个已验证的成员调用在 PC `917` 供应该
+  实参的一条原始来边。
+- 外层选择复用内层的赋值结果与谓词调用证明。仅当已经验证的调用结果
+  供应尚未放置的外层成员实参，才在同一图上进行定向选区重放，并核对
+  所请求的成员读取、原始来边、异常与求值顺序。
+- Release 以 `--workers 8` 与 `550705906` 对照三个 ABC、49 条
+  记录。完整数 34 → 35，原有 34 份完整源码及位置映射逐字节一致，
+  所有声明与元数据逐字节一致。新源码通过 Node 语法检查。
+- SDK API 24、O2 的生成器、捕获和 `try/catch` 夹具通过 392 组
+  行为对照。定向 CTest 6 项通过 5 项，既有
+  `retained_predicate_operands_source_test` 的 `sibling-try-O0`
+  仍失败。O0 与同时捕获两个赋值的近邻仍待处理。
+  [定向产物](../../../artifacts/decompile/main-f0151-customer-service-release-parity/comparison.json) ·
+  [定向测试](../../../artifacts/decompile/main-f0151-customer-service-release-tests/ctest.log) ·
+  [基线拒绝](../../../artifacts/decompile/main-f0151-customer-service-baseline-test/ctest.log) ·
+  [通用性审计](shape-restrictions-audit.md#作为分相条件臂结果的已验证调用2026-12-07)
+
 ## 外部动态 ABC · 共用分支的条件实参（2026-12-07）
 
 - `f0151/935904` 的 `FeedTabView.mjs` 完整恢复。方法 `936565`
