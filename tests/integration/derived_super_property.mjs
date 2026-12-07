@@ -31,7 +31,11 @@ const cases = [
   {name: 'handler', body: `try { ${initialize} this.second = super.read(7); } catch (error) { throw error; }`},
   {name: 'spread', args: '...args', body: 'super(...args); this.first = [280]; this.second = super.read(7);'},
   {name: 'uninitialized', body: 'this.second = super.read(7); super(mode);', refused: true},
-  {name: 'unknown_key', args: 'mode, key', body: `${initialize} this.second = super[key];`, refused: true},
+  {name: 'unknown_key', args: 'mode, key', body: `${initialize} this.second = super[key];`, ark: 'ldsuperbyvalue'},
+  {name: 'computed_call', args: 'mode, getKey', body: `${initialize} this.second = super[getKey()](7);`, ark: 'ldsuperbyvalue'},
+  {name: 'computed_handler', args: 'mode, getKey', body: `${initialize}
+    try { this.second = super[getKey()]; } catch (error) { this.observedError = error; throw error; }`, ark: 'ldsuperbyvalue'},
+  {name: 'unknown_write_key', args: 'mode, getKey', body: `${initialize} super[getKey()] = 7;`, ark: 'stsuperbyvalue'},
   {name: 'effectful_store', args: 'mode, rhs', body: `${initialize} super.read = rhs();`},
   {name: 'array_spread_store', args: 'mode, input', body: 'super(mode); super.read = [...input];'},
   {name: 'object_spread_store', args: 'mode, input', body: 'super(mode); super.read = {...input};'},
@@ -106,13 +110,13 @@ async function evaluate(file, name) {
 
 const temp = mkdtempSync(join(tmpdir(), 'abcd-derived-super-'));
 try {
-  for (const {name, args = 'mode', body, refused = false} of cases) {
+  for (const {name, args = 'mode', body, refused = false, ark} of cases) {
     const text = `${base}\nexport default class Child extends Base { constructor(${args}) { ${body} } }\n`;
     const input = join(temp, name + '.js');
     const original = join(temp, name + '.mjs');
     writeFileSync(input, text);
     writeFileSync(original, text);
-    const expected = refused ? undefined : await evaluate(original, name);
+    const expected = refused || ark ? undefined : await evaluate(original, name);
     for (const level of [0, 2]) {
       const output = join(temp, `${name}-O${level}`);
       const abc = output + '.abc';
@@ -132,6 +136,16 @@ try {
         continue;
       }
       const source = join(output, record.source);
+      if (ark) {
+        assert.match(record.source, /\.ets$/, label);
+        const assembly = execFileSync(compiler, [
+          '--module', '--merge-abc', `--opt-level=${level}`, '--extension=ts', '--dump-assembly',
+          `--record-name=${name}`, `--output=${output}-roundtrip.abc`, source,
+        ], {encoding: 'utf8'});
+        assert.match(assembly, new RegExp(`\\b${ark}\\b`), label);
+        continue;
+      }
+      assert.match(record.source, /\.mjs$/, label);
       assert.deepEqual(await evaluate(source, name), expected, label);
       if (name === 'named_call') {
         const mutation = output + '-wrong-base.mjs';

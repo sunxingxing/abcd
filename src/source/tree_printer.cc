@@ -421,7 +421,7 @@ class TreePrinter {
     Append("\n");
     result_.bytes = written_;
     Result().incomplete = !private_fields_.empty();
-    Result().arkts = !private_fields_.empty();
+    Result().arkts = !private_fields_.empty() || NeedsArkSuperKeys();
     Result().allocated_bytes = peak_bytes_;
     Result().work = initial_.work - remaining_.work;
     return std::move(result_);
@@ -473,6 +473,7 @@ class TreePrinter {
     Result().value_revision = Tree().value_revision; Result().cfg_revision = Tree().cfg_revision;
     Result().fragment = fields ? FunctionFragment::kStaticFields :
         module ? FunctionFragment::kModuleBody : FunctionFragment::kConditionalExpression;
+    Result().arkts |= NeedsArkSuperKeys();
     Result().incomplete = !Tree().recovery_issues.empty() || (Tree().conditional_binding_join && !CloseSelection());
     PreparePositionTables();
     PrepareAnchors();
@@ -601,6 +602,7 @@ class TreePrinter {
       Result().identity = Tree().identity; Result().method = Tree().method;
       Result().owner = Tree().owner;
       Result().value_revision = Tree().value_revision; Result().cfg_revision = Tree().cfg_revision;
+      Result().arkts |= NeedsArkSuperKeys();
       if (StaticBody()) CheckStaticBody();
       else if (ProgramBody()) { if(script_body_)CheckScriptBody();else { CheckProgramBody(); CheckDefaultExport(); } }
       Result().fragment = StaticBody() ? FunctionFragment::kStaticFields : Tree().ImplicitConstructor() ? FunctionFragment::kImplicitConstructor : ProgramBody() ? (script_body_ ? FunctionFragment::kScriptBody : FunctionFragment::kModuleBody) :
@@ -1153,6 +1155,10 @@ class TreePrinter {
   const OriginalFlow* Original() const {
     if(family_)return family_->members[current_].flow.original.get();
     return function_?function_->Flow().original.get():original_;
+  }
+  bool NeedsArkSuperKeys() const {
+    const auto* original = Original();
+    return original && original->requires_ark_super_keys;
   }
   const FunctionTree& Tree() const { return family_ ? family_->members[current_].tree : *tree_; }
   const CloseFrameSelection* CloseSelection() const {
