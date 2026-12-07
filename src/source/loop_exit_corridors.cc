@@ -301,7 +301,9 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
         !retained_exit && !following_preserving;
     const bool derive_follow = !extend_required_scope && !exit_destinations.empty() &&
         !following_preserving && !retained_exit;
-    const bool track_source_scope = derive_follow && !projected && narrower_owners;
+    // A retained shared exit can still expose a second continuation in an
+    // intermediate loop. Preserve the original arrivals for that case too.
+    const bool track_source_scope = !exit_entries.empty() && !projected && narrower_owners;
     std::size_t destinations = 0;
     const auto enqueue = [&](ControlArcId id) {
       if (derive_follow) {
@@ -359,8 +361,10 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
         remaining[target.value] = incoming[target.value];
         mixed[target.value] = false;
         if (track_source_scope) exit_entries[target.value] = {loop, source_scope()};
-      } else if (!candidate[target.value]) candidate[target.value] = loop;
-      else if (candidate[target.value] != loop) mixed[target.value] = true;
+      } else if (!candidate[target.value]) {
+        candidate[target.value] = loop;
+        if (track_source_scope) exit_entries[target.value] = {loop, source_scope()};
+      } else if (candidate[target.value] != loop) mixed[target.value] = true;
       else if (track_source_scope && exit_entries[target.value].source != source_scope())
         exit_entries[target.value].source.reset();
       if (remaining[target.value] == 0) throw ControlError::kInvalidGraph;

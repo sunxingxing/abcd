@@ -17,6 +17,21 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `e8adfa44` · 嵌套循环的共用出口（2026-12-07）
+
+- `294382/RuleExpandProcessor.mjs` 的方法 `294671` 在普通控制规划报
+  `kLoopExits`。外层保留共同出口时，一段只由深层循环进入的路径被安排进
+  较外层，沿途的中间循环因此多出一个出口。现在出口分析在保留共同出口时
+  也记录所有入边一致的来源作用域，再把已有冲突归到实际跨越的循环。
+  [失败跟踪](../../../artifacts/decompile/main-e8ad-rule-expand-loop-trace/export.log) ·
+  [通用性与反例](shape-restrictions-audit.md#retained-exits-across-nested-loops-2026-12-07)
+- Release 以 `--workers 8` 定向对比。目标由拒绝转完整，默认普通导出生成
+  20,030 字节源码并通过 Node 语法检查；四条相邻完整记录及已有结构产物共
+  22 份文件逐字节一致。七项定向 CTest 通过。真实模块运行依赖 Ark 环境，
+  这次没有在 Ark VM 运行它。批量和 `big.abc` 回归仍暂停。
+  [定向结果](../../../artifacts/decompile/main-e8ad-rule-expand-production/report.json) ·
+  [CTest](../../../artifacts/decompile/main-e8ad-loop-tests-final/ctest.log)
+
 ## 仓内动态 ABC `d0de4fe4` · 分步构造的对象实参（2026-12-07）
 
 - `6673029/EditorView.mjs` 和 `10522706/EduMaintenceModel.mjs` 在

@@ -406,6 +406,70 @@ void NestedExitPrefixScope() {
     }
   }
 }
+void RetainedExitAcrossLoops() {
+  constexpr std::uint32_t entry = 0, middle = 1, inner = 2, prefix = 3,
+      inner_latch = 4, middle_latch = 5, outer_latch = 6, after = 7, outer = 8,
+      first_split = 9;
+  for (const bool foreign_entry : {false, true}) {
+    std::optional<std::uint64_t> work_400;
+    for (const auto splits : {0U, 1U, 200U, 201U, 400U, 800U}) {
+      analysis::ValueProgram graph;
+      const auto count = first_split + splits;
+      for (std::uint32_t b = 0; b < count; ++b) {
+        const auto start = graph.edges.size();
+        const auto add = [&](std::uint32_t target) {
+          const auto slot = static_cast<std::uint8_t>(graph.edges.size() - start);
+          graph.edges.push_back({{b}, {target},
+              slot ? analysis::FlowEdgeKind::kFallthrough : analysis::FlowEdgeKind::kTaken, slot});
+        };
+        if (b == entry) {
+          add(outer);
+          if (foreign_entry) add(prefix);
+        } else if (b == outer) add(middle);
+        else if (b == middle || b == inner_latch) { add(inner); add(middle_latch); }
+        else if (b == inner) { add(inner_latch); add(prefix); }
+        else if (b == middle_latch) { add(middle); add(outer_latch); }
+        else if (b == outer_latch) { add(outer); add(after); }
+        else if (b == prefix) add(splits ? first_split : after);
+        else if (b >= first_split) add(b + 1 == count ? after : b + 1);
+        graph.blocks.push_back({{b}, 1, {static_cast<std::uint32_t>(start)},
+                               static_cast<std::uint8_t>(graph.edges.size() - start)});
+        analysis::ValueOp op;
+        op.operation = b == after ? analysis::ValueOperation{analysis::ValueReturn{}}
+                                  : analysis::ValueOperation{analysis::ValueNop{}};
+        graph.ops.push_back(op);
+      }
+      const ControlGraphView view{graph};
+      constexpr ControlNodeId root{entry};
+      ControlQuota quota{{}};
+      const auto before = quota.RemainingWork();
+      if (foreign_entry) {
+        bool refused = false;
+        try { (void)BuildLoopControl(view, {&root, 1}, quota); }
+        catch (ControlError error) { refused = error == ControlError::kLoopExits; }
+        test::Check(refused);
+        continue;
+      }
+      // The middle loop keeps its normal latch; the private prefix is on
+      // the inner loop's labelled break to the common outer continuation.
+      const auto plan = BuildLoopControl(view, {&root, 1}, quota);
+      VerifyControlRegions(view, {&root, 1}, plan, quota);
+      test::Check(plan.loops.size() == 3);
+      test::Check(plan.loops[0].header.value == inner && plan.loops[0].exit == analysis::WorkBlockId{middle_latch});
+      test::Check(plan.loops[1].header.value == middle && plan.loops[1].exit == analysis::WorkBlockId{outer_latch});
+      test::Check(plan.loops[2].header.value == outer && plan.loops[2].exit == analysis::WorkBlockId{after});
+      const auto edge = graph.blocks[splits ? count - 1 : prefix].first_edge;
+      const LoopTransfer transfer{{2}, LoopTransferKind::kBreak, edge};
+      test::Check(std::ranges::any_of(plan.nodes, [&](const auto& node) {
+        const auto* action = std::get_if<LoopTransfer>(&node.synthetic);
+        return action && *action == transfer;
+      }));
+      const auto work = before - quota.RemainingWork();
+      if (splits == 400) work_400 = work;
+      if (splits == 800) test::Check(work_400 && work < 3 * *work_400);
+    }
+  }
+}
 void ProjectedSharedExitContinuation() {
   enum class Boundary { kLoopOnly, kForeignEntry, kPinnedContinuation, kPinnedPrefix };
   constexpr ControlNodeId entry{0}, header{1}, test{2}, latch{3}, prefix{4}, continuation{5};
@@ -862,6 +926,7 @@ int main(int argc, char** argv) {
   SharedExitCorridor(true);
   NestedSharedExitContinuation();
   NestedExitPrefixScope();
+  RetainedExitAcrossLoops();
   ProjectedSharedExitContinuation();
   PinnedExhaustionCrossingTwoLoops();
   DominatedExitLoopChain();

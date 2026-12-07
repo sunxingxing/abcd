@@ -16890,3 +16890,26 @@ complete construction proof before it can join a reference.
 [保存误判轨迹](../../../artifacts/decompile/main-live-view-capsule-field-verifier-trace/trace.log) ·
 [行为与反例](../../../tests/integration/phased_literal_arm_staging.mjs) ·
 [定向验证](../../../artifacts/decompile/main-live-view-capsule-final/verification.json)
+
+## Retained exits across nested loops (2026-12-07)
+
+1. `RuleExpandProcessor.expand` 有六层自然循环。出口收敛保留共同尾部，
+   把私有路径的前缀安排在最外层。前缀的原始入边来自最内层，穿过中间层
+   时被算成另一个正常出口。最小三层图在旧版同样报 `kLoopExits`。
+2. 前缀增加零到 800 个拆分块均可恢复，覆盖 200/201 的边界。增加一条循环外
+   入边则保持拒绝，因为内层不能拥有可能绕过循环直接进入的前缀。固定
+   前端编译的 O0/O2 三层循环与带标签跳转是相邻护栏，旧版也能恢复，前后
+   字节一致。其正常执行和逐点抛出共 4,088 组 Node 行为对照通过。
+3. 仅对普通流中全部原始入边能证明同一较窄作用域的前缀应用。按该来源
+   到当前目的地实际穿出的循环选择修正，继续用原始边复验循环归属、唯一
+   正常出口和跳转标签。带清理及分相控制的出口仍用原证明。
+4. `ExtendLoopExitCorridors` 复用既有入边统计和候选归属，`LoopControlBuilder`
+   复用现有祖先索引定位冲突，额外查询仅在已有出口重试且确有更窄作用域时
+   发生。未增加构图、图复制或求解重试。新增单测复验三个正常出口、跳向
+   最外层的原始边和拆分规模；真实模块用正常 CLI 定向完整导出。
+
+[首个拒绝和归属轨迹](../../../artifacts/decompile/main-e8ad-rule-expand-loop-trace/export.log) ·
+[最小图与外部入口反例](../../../tests/unit/source/loop_exit_test.cc) ·
+[旧版运行结果](../../../artifacts/decompile/main-e8ad-loop-tests-final/baseline-test.log) ·
+[O0/O2 护栏](../../../artifacts/decompile/main-e8ad-three-loop-compiled/nested.js) ·
+[定向导出](../../../artifacts/decompile/main-e8ad-rule-expand-production/report.json)
