@@ -2179,6 +2179,7 @@ if(BUILD_TESTING)
       $<TARGET_FILE:assignment_values_test>)
   endif()
   add_executable(call_plan_test tests/unit/source/call_plan_test.cc)
+  target_include_directories(call_plan_test PRIVATE tests/support)
   target_link_libraries(call_plan_test PRIVATE abcd_source)
   add_test(NAME call_plan_test COMMAND call_plan_test)
   add_executable(tree_globals_test tests/unit/source/tree_globals_test.cc)
@@ -3471,6 +3472,11 @@ if(BUILD_TESTING)
         ${CMAKE_CURRENT_BINARY_DIR})
       add_test(NAME local_selection_reference_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/local_selection_reference.mjs
+        $<TARGET_FILE:abc_structure>
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        ${CMAKE_CURRENT_BINARY_DIR})
+      add_test(NAME joined_call_reference_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/joined_call_reference.mjs
         $<TARGET_FILE:abc_structure>
         "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
         ${CMAKE_CURRENT_BINARY_DIR})

@@ -201,11 +201,13 @@ int main() {
     auto malformed = capture_json; malformed["failure"]["call_reference"]["checked"][field] = invalid;
     Check(std::holds_alternative<RouteReceiptError>(ParseRouteReceipt(malformed.dump())));
   }
-  auto shared_callee = caused;
-  shared_callee.failure->call_reference->kind = CallReferenceError::kSharedCallee;
-  const auto shared_encoded = std::get<std::string>(SerializeRouteReceipt(shared_callee));
-  const auto shared_decoded = std::get<MethodRouteReceipt>(ParseRouteReceipt(shared_encoded));
-  Check(shared_decoded.failure->call_reference == shared_callee.failure->call_reference);
+  for (const auto kind : {CallReferenceError::kSharedCallee, CallReferenceError::kJoinedReference}) {
+    auto reference = caused;
+    reference.failure->call_reference->kind = kind;
+    const auto encoded = std::get<std::string>(SerializeRouteReceipt(reference));
+    const auto decoded = std::get<MethodRouteReceipt>(ParseRouteReceipt(encoded));
+    Check(decoded.failure->call_reference == reference.failure->call_reference);
+  }
   auto no_method = capture_json; no_method["failure"]["capture"].erase("method");
   Check(std::holds_alternative<RouteReceiptError>(ParseRouteReceipt(no_method.dump())));
   caused.failure->exception_region=ExceptionRegionEvidence{{1},abc::CodeOffset{0},{},{12},{19}};
