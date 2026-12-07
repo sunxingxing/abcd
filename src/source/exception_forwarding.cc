@@ -388,16 +388,57 @@ std::variant<ProtocolForwarding, ForInFailure> AnalyzeProtocolForwarding(
       out.regions[r] = route;
     }
     if (has_ordinary_catch) {
+      const auto can_retain = [&](std::uint32_t region) {
+        const auto& layout = plan.layout.regions[region];
+        return !(region < allowed_overlap.size() && allowed_overlap[region]) &&
+            disjoint(layout.body) && disjoint(layout.handler);
+      };
+      // A transparent rethrow can still carry live register state to the
+      // enclosing handler. A single incoming edge or a pure copy may alias
+      // that state to a varying phi owned by the forwarding Catch. Retain
+      // that Catch when an original use consumes its value outside the handler.
+      for (std::uint32_t r = 0; r < out.regions.size(); ++r) {
+        q.Step();
+        if (!out.regions[r] || !can_retain(r)) continue;
+        handlers[plan.regions[r].binding->block.value] = TryId{r};
+      }
       std::pmr::vector<std::uint8_t> varying(g.blocks.size(), 0, &q.memory);
       q.Step(g.blocks.size());
       for (std::uint32_t v = 0; v < g.values.size(); ++v) {
         q.Step();
         const auto& value = g.values[v];
-        if (value.life != ValueLife::kLive || ids.canonical[v] != ValueId{v}) continue;
-        if (const auto* phi = std::get_if<PhiDefinition>(&value.origin)) {
-          q.Require(phi->block.value < varying.size());
-          varying[phi->block.value] = 1;
+        if (value.life != ValueLife::kLive) continue;
+        const auto root = ids.canonical[v];
+        const auto* phi = std::get_if<PhiDefinition>(&g.values[root.value].origin);
+        if (!phi) continue;
+        const auto block = phi->block.value;
+        q.Require(block < varying.size());
+        if (root == ValueId{v}) varying[block] = 1;
+        if (!handlers[block] || terminal[block]) continue;
+        const auto range = plan.layout.regions[handlers[block]->value].handler;
+        for (auto at = value.first_use; at; at = g.uses[at->value].next) {
+          q.Step();
+          const auto& use = g.uses[at->value];
+          if (use.life != ValueLife::kLive) continue;
+          WorkBlockId consumer;
+          if (const auto* op = std::get_if<OpId>(&use.owner)) {
+            consumer = g.ops[op->value].block;
+          } else {
+            consumer = std::get<PhiDefinition>(g.values[std::get<ValueId>(use.owner).value].origin).block;
+          }
+          const auto site = original_nodes[g.phases[consumer.value].input.value].instruction;
+          if (site < range.begin || site >= range.end) {
+            terminal[block] = 1;
+            break;
+          }
         }
+      }
+      for (std::uint32_t r = 0; r < out.regions.size(); ++r) {
+        q.Step();
+        if (!out.regions[r] || !can_retain(r)) continue;
+        const auto block = plan.regions[r].binding->block.value;
+        if (terminal[block]) out.regions[r].reset();
+        handlers[block].reset();
       }
       // A rethrow into a retained catch with varying inputs owns their
       // original Before snapshot. Reverse links propagate retention through
@@ -411,11 +452,8 @@ std::variant<ProtocolForwarding, ForInFailure> AnalyzeProtocolForwarding(
         const auto& route = out.regions[r];
         if (!route || !route->destination) continue;
         const auto target = route->destination->entry.value;
-        const auto& layout = plan.layout.regions[r];
-        const bool forwards_close_enclosure = r < allowed_overlap.size() && allowed_overlap[r];
         const bool flat_close = verified_closes && !verified_closes->completion_ports && close[target];
-        if ((!varying[target] && !flat_close) || forwards_close_enclosure ||
-            !disjoint(layout.body) || !disjoint(layout.handler)) continue;
+        if ((!varying[target] && !flat_close) || !can_retain(r)) continue;
         next[r] = incoming[target];
         incoming[target] = TryId{r};
         reaches_entered_close |= close[target] != 0;
