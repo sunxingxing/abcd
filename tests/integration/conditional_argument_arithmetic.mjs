@@ -109,6 +109,124 @@ async function checkAccessorFallback(root) {
   return checked;
 }
 
+async function checkRetainedCallCompletions(root) {
+  const inputModule = './retained-call-inputs.mjs';
+  const inputs = 'export let source, data; export function setInputs(s, d) { source = s; data = d; }';
+  const optionalRead = (saved, key) => {
+    const empty = '(config.hole, undefined)';
+    return `(config.equal((${saved} = source[config.key(config.${key})]), null) ||
+      config.equal(${saved}, ${empty}) ? ${empty} : ${saved}[config.key(config.other)])`;
+  };
+  const first = optionalRead('a', 'name');
+  const second = optionalRead('b', 'next');
+  const third = optionalRead('c', 'last');
+  const prefix = `
+    const earlier = config.outer(config.join(config.join(config.join(
+      data[config.key(config.zero)], ${first}), ${second}), ${third}), false);
+    let ready = config.ready(${first}, ${second});
+    if (ready) ready = config.check(${third});`;
+  const branch = 'if (ready && !earlier && !config.flag) return config.no(); return config.yes();';
+  const cases = {
+    retainedCallBranch: `try { ${prefix} ${branch} } catch (error) { return config.fail(error); }`,
+    retainedCallArgument: `try { ${prefix}
+      return config.input(ready && !earlier ? config.no() : config.yes(), ${second});
+    } catch (error) { return config.fail(error); }`,
+    retainedCallPlain: prefix + branch,
+  };
+  function observe(make, setInputs, mode, fault) {
+    const trace = [];
+    const failure = new Error('call completion probe');
+    const at = (event, ...args) => {
+      trace.push([event, ...args]);
+      if (trace.length === fault) throw failure;
+    };
+    const config = {
+      zero: 'zero', name: 'name', next: 'next', last: 'last', other: 'other',
+      get hole() { at('hole'); },
+      get flag() { at('flag'); return mode === 'flag'; },
+      fail(error) { assert.equal(error, failure); at('catch'); return 'caught'; },
+    };
+    const calls = {
+      join: (a, b) => [a, b],
+      outer: () => mode === 'earlier',
+      ready: () => mode !== 'not-ready',
+      check: () => mode !== 'check-false',
+      equal: (a, b) => a === b,
+      key: value => value,
+      input: (choice, val) => [choice, val],
+      yes: () => 'yes',
+      no: () => 'no',
+    };
+    const selected = {get other() { at('selected value'); return 11; }};
+    for (const [name, implementation] of Object.entries(calls)) {
+      Object.defineProperty(config, name, {get() {
+        at(`read ${name}`);
+        return function(...args) {
+          assert.equal(this, config);
+          at(`call ${name}`, ...args.map(value => value === selected ? 'selected input' : value));
+          return implementation(...args);
+        };
+      }});
+    }
+    setInputs({
+      get name() { at('source name'); return null; },
+      get next() { at('source next'); return selected; },
+      get last() { at('source last'); return undefined; },
+    }, {get zero() { at('initial value'); return 7; }});
+    let exposed;
+    const run = make(config, value => { exposed = value; });
+    assert.equal(exposed, run);
+    try {
+      return {trace, result: run()};
+    } catch (error) {
+      assert.equal(error, failure);
+      return {trace, result: 'threw'};
+    }
+  }
+  const inputPath = join(root, inputModule);
+  writeFileSync(inputPath, inputs);
+  const {setInputs} = await import(pathToFileURL(inputPath));
+  let checked = 0;
+  for (const [name, body] of Object.entries(cases)) {
+    const fixture = `import {source, data} from "${inputModule}";
+      export function make(config, expose) {
+        function run() { let a, b, c; ${body} }
+        expose(run);
+        return run;
+      }`;
+    const input = join(root, name + '.js');
+    const original = join(root, name + '.mjs');
+    writeFileSync(input, fixture);
+    writeFileSync(original, fixture);
+    const expected = (await import(pathToFileURL(original))).make;
+    for (const opt of [0, 2]) {
+      const label = `${name}-O${opt}`;
+      const output = join(root, label);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
+        `--opt-level=${opt}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
+      const published = join(output, record.source);
+      const restoredInput = join(dirname(published), inputModule);
+      writeFileSync(restoredInput, inputs);
+      const actual = (await import(pathToFileURL(published))).make;
+      const restored = await import(pathToFileURL(restoredInput));
+      for (const mode of ['not-ready', 'check-false', 'earlier', 'flag', 'selected']) {
+        const normal = observe(expected, setInputs, mode, 0);
+        for (let fault = 0; fault <= normal.trace.length; ++fault) {
+          assert.deepEqual(observe(actual, restored.setInputs, mode, fault),
+            observe(expected, setInputs, mode, fault), `${label}/${mode}/${fault}`);
+          ++checked;
+        }
+      }
+    }
+  }
+  return checked;
+}
+
 async function checkNestedPredicateKeeps(root) {
   const empty = '(helper.observed, undefined)';
   const first = `helper.eq(value, null) || helper.eq(value, ${empty})
@@ -1136,6 +1254,7 @@ try {
   checked += await checkGuardedSelectionInputs(root);
   checked += await checkGuardedSavedArguments(root);
   checked += await checkSavedPredicateArguments(root);
+  checked += await checkRetainedCallCompletions(root);
   checked += await checkPredicateKeeps(root);
   checked += await checkNestedPredicateKeeps(root);
   checked += await checkNestedOperands(root);

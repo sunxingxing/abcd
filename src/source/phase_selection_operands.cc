@@ -1937,6 +1937,7 @@ class OperandSelections {
   struct CompletedOperand {
     std::optional<UseId> input;
     std::optional<OpId> execution;
+    bool visiting = false;
   };
   void RecordCompletedOperand(OpId producer, UseId input, std::optional<OpId> execution = {}) {
     budget_.Step();
@@ -1944,28 +1945,60 @@ class OperandSelections {
     auto& saved = completed_operands_[producer.value];
     Require(!saved.input || saved.input == input);
     saved.input = input;
-    if (execution) saved.execution = execution;
+    // A group can prove another enclosure for the same use. The first
+    // nontrivial completion still proves that use and is the next link
+    // toward an enclosing result.
+    if (execution && *execution != producer && !saved.execution)
+      saved.execution = execution;
   }
-  std::optional<ValueId> RetainedPrefixCompletion(OpId source) const {
+  std::optional<ValueId> RetainedPrefixCompletion(OpId source) {
     const auto retained = [&](OpId owner) -> std::optional<ValueId> {
       const auto result = graph_.ops[owner.value].result;
       return result && HasRetainedEvaluationValue(graph_, plan_, *result) ? result : std::nullopt;
     };
-    if (const auto result = retained(source)) return result;
-    if (completed_operands_.empty()) return {};
-    const auto& completed = completed_operands_[source.value];
-    if (!completed.input) return {};
-    // The exact input was recertified in an earlier selection group, and its
-    // enclosing expression retains the effects at that original execution.
-    // The caller must still prove the original and enclosing completions.
-    const auto& input = graph_.uses[completed.input->value];
-    const auto* owner = std::get_if<OpId>(&input.owner);
-    if (owner) {
-      if (const auto result = retained(roots_[owner->value])) return result;
+    auto result = retained(source);
+    if (result || completed_operands_.empty()) return result;
+    const auto next = [&](OpId operation) -> std::optional<OpId> {
+      const auto& completed = completed_operands_[operation.value];
+      if (!completed.input) return {};
+      const auto& input = graph_.uses[completed.input->value];
+      if (const auto* owner = std::get_if<OpId>(&input.owner)) {
+        const auto root = roots_[owner->value];
+        if (retained(root)) return root;
+      }
+      return completed.execution;
+    };
+    const auto first = next(source);
+    if (!first) return {};
+    result = retained(*first);
+    if (result) return result;
+
+    // Each earlier group supplies the execution that consumed this exact
+    // operand. Follow those proved links until a result remains available.
+    // Compress the visited links even when a later group has yet to prove
+    // the tail. Never cache a negative lookup across publication of a link.
+    auto at = *first;
+    completed_operands_[source.value].visiting = true;
+    while (!result) {
+      budget_.Step();
+      const auto parent = next(at);
+      if (!parent || *parent == at) break;
+      auto& visited = completed_operands_[at.value].visiting;
+      Require(!visited);
+      visited = true;
+      at = *parent;
+      result = retained(at);
     }
-    // An earlier eager operand can feed another operand in the same sealed
-    // Reference. Its group already proved which completion owns that chain.
-    return completed.execution ? retained(*completed.execution) : std::nullopt;
+    while (source != at) {
+      budget_.Step();
+      const auto parent = next(source);
+      auto& completed = completed_operands_[source.value];
+      Require(parent && completed.visiting);
+      completed.visiting = false;
+      completed.execution = at;
+      source = *parent;
+    }
+    return result;
   }
   bool PredicateReference(OpId id, OpId next, OpId branch, OpId execution,
       EvaluationKind expected, InlineReferences* inline_calls) {

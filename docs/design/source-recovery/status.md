@@ -1,5 +1,28 @@
 # 当前状态
 
+## 外部动态 ABC · 追踪嵌套调用的保留结果（2026-12-07）
+
+- `f0142/1101960` 的 `HomePagePopupHelper.mjs` 完整恢复。
+  `CDNDialog` 在 PC `484` 处调用成员，后续谓词在 PC `1383`
+  和 `1390` 的复验需要确认早先的操作数由哪次调用保留。复验此前
+  只查一层，漏掉层层传入外层调用后才保留的结果，导致两条已验证的
+  选择无法发布。现在沿已有的操作数归属追踪，复用最近一次查询经过的
+  链路，继续检查原值、最终保留值及异常顺序。
+- Release 以 `--workers 8` 对照 `81ab5c259` 的定向产物。
+  57 条不同记录的完整数 40 → 45，新增 `f0142`、`f0143`、
+  `f0146`、`f0148`、`f0149` 的同名记录，五份源码均通过 Node
+  语法检查。原有 40 份完整源码及位置映射、全部声明和元数据逐字节一致。
+- 10 项定向 CTest 通过。新增 2,172 组 SDK API 24 O0/O2 行为对照，覆盖
+  读取调用成员、传递多层实参、后续分支和调用实参、短路、接收者以及
+  每个执行事件抛错后由原处理器接收。新增夹具
+  `retainedCallBranch-O0` 在基线复现成员引用拒绝。
+- 同名记录还剩三条。按文件顺序下一条为 `f0144/1215395`，
+  `CDNDialog` 仍在 PC `885` 拒绝，其余两条的首个失败位置保持。
+  [目标源码](../../../artifacts/decompile/main-f0142-cdn-chain-verified-copies/f0142/sources/@ctclient/commonview/src/main/ets/helper/HomePagePopupHelper.mjs) ·
+  [既有记录对照](../../../artifacts/decompile/main-f0142-cdn-chain-verified-parity/comparison.json) ·
+  [同名记录回放](../../../artifacts/decompile/main-f0142-cdn-chain-verified-copies/results.json) ·
+  [测试日志](../../../artifacts/decompile/main-f0142-cdn-chain-verified-tests/ctest.log)
+
 ## 外部动态 ABC · 分相谓词内保存调用参数（2026-12-07）
 
 - `f0151/1272823` 的 `HomePagePopupHelper.mjs` 完整恢复并通过
