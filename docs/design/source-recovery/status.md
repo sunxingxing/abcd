@@ -17,6 +17,23 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `f9ba3f52` · 重抛处理器的活跃保存值（2026-12-07）
+
+- `56589/ContactAggregator.mjs` 的 `doSplitAggregationContact`（57762）已越过
+  构树检查。PC 620 的内层 `catch` 在 PC 626 原样重抛，PC 622 却把不同异常
+  入口选出的值传给外层资源清理。外层异常入口只有一条原始入边，旧规则没有在
+  该入口找到合流，错误地省略内层保存。现在沿已有值身份和用链检查真正跨出
+  处理器的读取，并沿既有转发关系保留所需的 `catch`。
+  [原始值链](../../../artifacts/decompile/main-f9ba-contact-catch-value-uses/trace.log) ·
+  [适用条件](shape-restrictions-audit.md#retained-state-in-forwarded-catches-2026-12-07)
+- 五个 SDK 编译变体由拒绝转完整，126 组行为对照覆盖 await 拒绝、获取阶段异常、
+  原异常对象、清理再次抛错、迭代中止和正常耗尽。八项定向 CTest 通过，
+  两个可省略中间处理器的既有变体共 24 份制品逐字节一致。8 worker 定向导出中，
+  真实记录的声明及元数据与基线一致，仍停在另一方法 `57542/batchProcessingResult`
+  的 `EvaluationError::kOrder`，整条记录未完整发布。
+  [定向导出](../../../artifacts/decompile/main-f9ba-contact-forwarding-production/report.json) ·
+  [CTest](../../../artifacts/decompile/main-f9ba-contact-forwarding-production/ctest.log)
+
 ## 仓内动态 ABC `f28faf17` · 实参对象字段的弃值求值（2026-12-07）
 
 - `1610261/SemiFoldedProfessionShutterEffectView.ets` 从拒绝转为完整。
@@ -36,7 +53,9 @@
   [CTest](../../../artifacts/decompile/main-f28-shutter-linear-fields-production/ctest.log) ·
   [隔离对照](../../../artifacts/decompile/main-f28-shutter-behavior-and-next/oracle.log)
 - 下一历史非完整记录 `f437b2b5/1889231` 的 `WebMessageScheduler.ets`
-  仍为部分恢复。方法 `1889607` 在 PC 607 需要证明关闭路径上的词法帧选择。
+  仍为部分恢复。方法 `1889607` 在 PC 607 接收关闭失败，PC 633 的
+  `ldlexvar 2,0` 沿已核对的捕获链抵达模块入口环境。该环境无法提供指令要求
+  的词法帧，因此保留这一缺口。
   [定向清单](../../../artifacts/decompile/main-f28-shutter-behavior-and-next/next/manifest.json)
 
 ## 仓内动态 ABC `f28faf17` · 闭包共享声明的词法恢复（2026-12-07）

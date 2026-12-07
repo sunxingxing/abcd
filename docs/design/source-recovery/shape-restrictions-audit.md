@@ -1,5 +1,27 @@
 # 按用户要求进行的恢复条件审计
 
+## Retained state in forwarded catches (2026-12-07)
+
+1. **共因。** `ContactAggregator/57762` 的弃置表达式属于 PC 620 的 `catch`
+   保存。该入口的 Phi 经 PC 622 纯拷贝流向外层清理代码的合流。外层 `catch`
+   只有一条异常来边，因而旧的外层 Phi 检查没有找到该保存。SDK 的普通 `catch`
+   和 `finally` 变体在旧版同样出现无主表达式。
+   [原输入用链](../../../artifacts/decompile/main-f9ba-contact-catch-value-uses/trace.log) ·
+   [定向清单](../../../artifacts/decompile/main-f9ba-contact-forwarding-production/report.json)
+2. **近邻。** 隔离对照覆盖 `await` 拒绝、外层 `catch` 与 `finally` 的清理、再多一层
+   重抛和清理抛错遮盖原异常。只传递异常对象的变体仍走透明转发。额外重抛层的
+   O2 变体仍遇到独立的操作数归属失败。
+   [行为测试](../../../tests/integration/for_of_forwarded_catch_state.mjs)
+3. **适用条件。** 已证明原异常对象和目的地不变的候选，仍需保留被词法处理器外
+   的活跃读取依赖的入口 Phi。沿无副作用拷贝使用已有值身份，以原指令所属的处理器
+   范围判断跨界。存在已验证原生关闭重叠的范围继续服从原有关闭所有权约束。
+4. **所有者。** `AnalyzeProtocolForwarding` 借用已有值身份、用链和异常范围，复用
+   其处理器索引和终点标记。保留范围沿原转发反向链传播，由既有分相控制构建和
+   独立的异常存值校验消费。没有新增图、图复制或求解，附加工作上界为值使用数和
+   处理器数的线性和。
+   [实现](../../../src/source/exception_forwarding.cc) ·
+   [保留输出对照](../../../artifacts/decompile/main-f9ba-contact-forwarding-production/report.json)
+
 ## 关闭异常按实际来边选择词法帧（2026-12-07）
 
 1. **是否共因。** 关闭中的 getter 抛错、调用抛错和非对象结果会沿已经关闭
