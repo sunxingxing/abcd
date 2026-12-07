@@ -990,6 +990,118 @@ async function checkPendingInnerCallArguments(root) {
   return checked;
 }
 
+async function checkSavedArithmeticTest(root) {
+  const empty = '(api.marker, undefined)';
+  const read = '(saved = row[api.key(row.name)])';
+  const variants = [
+    ['direct', 'api.first(row)', `api.eq(${read}, null)`],
+    ['nested', 'api.join(api.join(row.a, row.b) + row.c, row.d)',
+      `api.eq(${read}, null) || api.eq(saved, ${empty})`],
+    ['literal', 'api.first({value: row.a, next: row.b})', `${read} == null`],
+  ];
+  function observe(prepare, input, decision, fault) {
+    const trace = [];
+    const error = new Error('probe');
+    const at = (event, value) => {
+      trace.push(event);
+      if (trace.length === fault) throw error;
+      return value;
+    };
+    const left = {[Symbol.toPrimitive]() { return at('coerce left', 7); }};
+    const selected = {
+      get method() {
+        return at('read selected method', function (a, b) {
+          assert.equal(this, selected);
+          assert.equal(a, 2);
+          assert.equal(b, 3);
+          return at('invoke selected method', {[Symbol.toPrimitive]() {
+            return at('coerce right', 5);
+          }});
+        });
+      },
+    };
+    const row = {
+      get name() {
+        Object.defineProperty(api, 'compare', {
+          get() {
+            return at('read later compare', function (value, right) {
+              assert.equal(this, api);
+              assert.equal(right, undefined);
+              return at(['compare later', value], decision === 'second');
+            });
+          },
+        });
+        return at('name', 'value');
+      },
+      get value() { return at('selected value', input === 'object' ? selected : input); },
+      get method() { return at('method name', 'method'); },
+      get a() { return at('earlier a', 1); },
+      get b() { return at('earlier b', 2); },
+      get c() { return at('earlier c', 3); },
+      get d() { return at('earlier d', 4); },
+      get x() { return at('x', 2); },
+      get y() { return at('y', 3); },
+    };
+    const api = {
+      get compare() {
+        return at('read first compare', function (value, right) {
+          assert.equal(this, api);
+          assert.equal(right, null);
+          return at(['compare first', value], decision === 'first');
+        });
+      },
+      first() { assert.equal(this, api); return at('earlier call', left); },
+      join(a, b) { assert.equal(this, api); return at('join', a + b); },
+      key(name) { assert.equal(this, api); return at('lookup ' + name, name); },
+      eq(value, other) { assert.equal(this, api); return at('equality', value === other); },
+      get marker() { return at('fallback getter'); },
+      done(value) { assert.equal(this, api); return at('read saved result', value); },
+      missed() { assert.equal(this, api); return at('missed', 'missed'); },
+    };
+    try {
+      return {trace, result: prepare(api)(row)};
+    } catch (thrown) {
+      if (thrown !== error && !(thrown instanceof TypeError)) throw thrown;
+      return {trace, thrown: thrown === error ? 'probe' : 'TypeError'};
+    }
+  }
+  let checked = 0;
+  for (const [name, left, test] of variants) {
+    const choice = `(${test} ? ${empty} : saved[api.key(row.method)](row.x, row.y))`;
+    const source = `export function prepare(api) { return function run(row) {
+      let saved, result;
+      if (!api.compare((result = ${left} + ${choice}), null) && !api.compare(result, ${empty}))
+        return api.done(result);
+      return api.missed();
+    }; }`;
+    const original = (await import('data:text/javascript,' + encodeURIComponent(source))).prepare;
+    const input = join(root, `saved-arithmetic-${name}.js`);
+    writeFileSync(input, source);
+    for (const opt of [0, 2]) {
+      const label = `saved-arithmetic-${name}-O${opt}`;
+      const output = join(root, label);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
+        `--opt-level=${opt}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
+      const actual = (await import(pathToFileURL(join(output, record.source)))).prepare;
+      for (const selected of [null, undefined, 'object']) for (const decision of ['first', 'second', 'neither']) {
+        const {trace} = observe(original, selected, decision, 0);
+        assert.equal(trace[0], 'read first compare');
+        for (let fault = 0; fault <= trace.length; ++fault) {
+          assert.deepEqual(observe(actual, selected, decision, fault), observe(original, selected, decision, fault),
+            `${label}/${selected}/${decision}/${fault}`);
+          ++checked;
+        }
+      }
+    }
+  }
+  return checked;
+}
+
 async function checkSavedPredicateArguments(root) {
   const left = '(config.equal((a = captured[config.key(config.name)]), null) || a === (config.hole, undefined) ? (config.hole, undefined) : a[config.key(config.other)])';
   const right = '(config.equal((b = captured[config.key(config.next)]), null) || config.equal(b, (config.hole, undefined)) ? (config.hole, undefined) : b[config.key(config.other)])';
@@ -1685,6 +1797,8 @@ try {
   checked += await checkGuardedSelectionInputs(root);
   checked += await checkGuardedSavedArguments(root);
   checked += await checkPendingInnerCallArguments(root);
+  const savedArithmeticTest = await checkSavedArithmeticTest(root);
+  checked += savedArithmeticTest;
   checked += await checkSavedPredicateArguments(root);
   checked += await checkRetainedCallCompletions(root);
   checked += await checkPredicateKeeps(root);
@@ -1696,7 +1810,7 @@ try {
   checked += await checkReferenceBeforeCyclicAncestry(root);
   checked += await checkSavedLiteralFieldArguments(root);
   checked += await checkLiteralLogicalOperands(root);
-  console.log(JSON.stringify({checked}));
+  console.log(JSON.stringify({checked, savedArithmeticTest}));
 } finally {
   rmSync(root, {recursive: true, force: true});
 }
