@@ -71,3 +71,18 @@ If embedded filename evidence is unique, the Bundle owner may use its
 basename with the extension selected by the proved source language. The
 original debug directory stays in diagnostic evidence. The basename never
 selects module attributes or authorizes reading any file.
+
+## Lazy requests in shared modules
+
+For shared source-text modules, the pinned `InnerModuleEvaluation` acquires
+the shared module lock before entering the same `InnerModuleEvaluationUnsafe`
+used for ordinary modules. Its dependency walk skips requests marked lazy.
+The ordinary and Sendable lazy load instructions request evaluation through
+the runtime's lazy binding accessors. Source recovery preserves the shared
+directive, the ordered request phases and the import binding for each load.
+The reader checks the phase count against the request table. Source publication
+still checks that each lazy request has a representable import form and that
+each load agrees with the request phase.
+
+[Module evaluation](../../references/openharmony/arkcompiler/ets_runtime/ecmascript/module/js_module_source_text.cpp)
+· [Module value accessors](../../references/openharmony/arkcompiler/ets_runtime/ecmascript/module/module_value_accessor.cpp)

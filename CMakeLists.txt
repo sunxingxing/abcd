@@ -5239,6 +5239,9 @@ if(BUILD_TESTING)
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/creator_classes/member.abc)
       set(ABCD_CONCURRENT_COMPILER "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
       if(EXISTS "${ABCD_CONCURRENT_COMPILER}")
+        add_test(NAME shared_lazy_modules_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/shared_lazy_modules.mjs
+          $<TARGET_FILE:abc_structure> "${ABCD_CONCURRENT_COMPILER}" "${CMAKE_CURRENT_BINARY_DIR}")
         add_test(NAME generator_resume_join_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/generator_resume_join.mjs
           $<TARGET_FILE:abc_structure> "${ABCD_CONCURRENT_COMPILER}")

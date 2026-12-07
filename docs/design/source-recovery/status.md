@@ -17,6 +17,23 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `d0de4fe4` · 共享模块的惰性请求（2026-12-07）
+
+- `3683417/StateStore.ets` 从共享模块准备阶段的 `kModuleTable` 拒绝转为
+  完整，输出 2,730 字节。共享模块和普通模块进入同一个依赖求值函数，
+  依赖遍历都跳过 lazy 请求。共享锁、`"use shared"`、命名与默认导入、
+  Sendable 载入及原始请求顺序均保留。
+- 六项定向 CTest 通过。SDK O0/O2 的混合请求、默认惰性导入和入口求值用例
+  从同一准入门槛恢复；循环回编验证共享标志、请求相位及导入导出表。
+  实样使用 `--workers 8` 单条验证，原声明和元数据逐字节一致。正式源码直接
+  用 SDK O0/O2 回编，重新解码均保留四个惰性请求、两个立即请求和七个导入绑定。
+  没有新增构图或求解，也没有在 Ark 上运行整个应用。
+- 本轮按样本顺序定向复查。此前拒绝的 `c2d47a40/688515/n9.ets` 已在主线
+  完整导出。`b16709c4/1378587/LogoutManager.ets` 仍保留条件词法绑定缺口。
+  [实样回编](../../../artifacts/decompile/main-repo-d0de-state-lazy-final/comparison.json) ·
+  [SDK 回归](../../../tests/integration/shared_lazy_modules.mjs) ·
+  [运行时依赖求值](../../reference/module-layout.md#lazy-requests-in-shared-modules)
+
 ## 仓内动态 ABC `951674b3` · 保留条件对象字段的异常暂存顺序（2026-12-07）
 
 - `4292825/SystemShareServiceImpl.mjs` 由拒绝恢复为完整，发布 12,244 字节。
