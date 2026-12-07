@@ -138,7 +138,8 @@ struct OriginalSavedDefinition {
 };
 struct OriginalStageCoverage {
   ExprId assignment, root;
-  analysis::OpId entry, operation;
+  std::optional<analysis::OpId> entry;  // Absent for a save at invocation.
+  analysis::OpId operation;
   analysis::EdgeId edge;
   analysis::WorkBlockId handler;
   bool after_operands = false;

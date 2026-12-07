@@ -347,6 +347,15 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
       normal_writes[id->value] = 1;
       result_boundaries.push_back({*completed, *completed, true, false});
       result_boundaries.push_back({definition.point, *completed, false, true});
+    } else if (!stage.entry) {
+      const auto* original = std::get_if<OriginalSavedDefinition>(&expected->origin);
+      const auto* physical = std::get_if<OriginalSavedDefinition>(&definition.original->origin);
+      const auto invocation = [](const OriginalSavedDefinition* saved) {
+        const auto* source = saved ? std::get_if<analysis::IncomingKey>(&saved->placement) : nullptr;
+        return source && std::holds_alternative<analysis::MethodEntryKey>(*source);
+      };
+      need(invocation(original) && invocation(physical) && expected->binding == definition.original->binding &&
+          SameStageOperand(original->operand, physical->operand) && stage.root == expected->input);
     } else {
       const auto* physical = std::get_if<OriginalSavedDefinition>(&definition.original->origin);
       const auto* original = std::get_if<OriginalSavedDefinition>(&expected->origin);
@@ -393,7 +402,7 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
       before = *close->before;
     }
     need(order.Dominates(definition.point, before));
-    if (!normal) {
+    if (!normal && stage.entry) {
       need(stage.root.value < flow.expression_owners.size());
       const auto owner = flow.expression_owners[stage.root.value]; need(owner.has_value());
       need(flow.events[before.value].owner == owner);
@@ -404,8 +413,8 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
       if (stage.after_operands) {
         if (stage.entry == stage.operation) entry = before;
         else {
-          need(stage.entry.value < flow.original_actions.size());
-          const auto& port = flow.original_actions[stage.entry.value];
+          need(stage.entry->value < flow.original_actions.size());
+          const auto& port = flow.original_actions[stage.entry->value];
           need(port.has_value());
           entry = port->before;
         }

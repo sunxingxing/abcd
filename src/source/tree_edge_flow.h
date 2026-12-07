@@ -31,6 +31,7 @@ class TreeEdgeFlow {
   void EmbeddedStages(const std::function<void(analysis::OpId, ExprId)>& root);
   void IndexResults();
   void BindResults();
+  void ConsumeInvocationSaves(const BlockStmt&, std::uint32_t& child);
   void Catch(analysis::WorkBlockId handler, const BlockStmt& block, std::uint32_t& child);
   [[nodiscard]] bool HasCopies(analysis::EdgeId edge) const;
   void Forwarded(const ForInEmissionView&);

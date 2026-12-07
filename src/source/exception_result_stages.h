@@ -7,7 +7,9 @@ struct ForOfEvaluationInput;
 struct ExceptionResultStage {
   CatchSlotId slot;
   analysis::ValueId value;
-  analysis::OpId producer;
+  // A parameter can supply the invocation's initial save before any original
+  // operation. All other writes correspond to a successful result Commit.
+  std::optional<analysis::OpId> producer;
   analysis::WorkBlockId commit;
 };
 enum class ExceptionResultStageStatus : std::uint8_t { kNoDemand, kUnproven, kProven };
@@ -30,8 +32,9 @@ struct ExceptionResultWriteId {
 struct ExceptionResultWriteRange { std::size_t first = 0, count = 0; };
 struct ExceptionResultStageIndex {
   std::vector<std::uint8_t> saved_slots; // CatchSlotId indexed physical normal-save ownership.
-  // Canonical producer/slot order; ranges index this array, not the proposal.
+  // Invocation first, then producer/slot order. Ranges index this array.
   std::vector<ExceptionResultStage> writes;
+  ExceptionResultWriteRange invocation;
   std::vector<ExceptionResultWriteRange> producers;
   // Original ParallelCopy index. Absence retains the existing copy placement;
   // a present entry names the single physical normal-result assignment.

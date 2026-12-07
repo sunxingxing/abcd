@@ -400,6 +400,7 @@ class FlowCheck {
       RootExpression(operation, expression);
     });
     PredicateSnapshots();
+    edges_->ConsumeInvocationSaves(sequences_.Block(tree_.body), first_child);
     edges_->Consume(analysis::MethodEntryKey{},
         sequences_.Block(tree_.body), first_child);
     std::size_t pending = 1;

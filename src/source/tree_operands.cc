@@ -1821,6 +1821,14 @@ class OperandCheck {
     if (flow_.result_stages) for (const auto& copy : flow_.result_stages->copies) {
       budget_.Step(); result_coverage += copy.has_value();
     }
+    if (flow_.result_stages) {
+      const auto range = flow_.result_stages->invocation;
+      for (std::size_t i = range.first; i < range.first + range.count; ++i) {
+        budget_.Step(); const auto root = flow_.result_assignments[i];
+        origin_ = tree_.expressions[root.value].origin;
+        Input(flow_.result_stages->writes[i].value, Node<AssignmentExpr>(root).value);
+      }
+    }
     budget_.Array(original_.exception_stages, shared_coverage + local_coverage + result_coverage);
     // Evaluation verification rebuilds equivalence to each original copy.
     // Check each physical write once and preserve every covered throw below.
@@ -1868,9 +1876,12 @@ class OperandCheck {
           if (result_copy(c)) {
             const auto id = *flow_.result_stages->copies[c];
             const auto& write = flow_.result_stages->writes[id.value];
-            RequireMeaning(flow_.expressions[write.producer.value].has_value(), Error::kOperand);
-            original_.exception_stages[covered++] = {flow_.result_assignments[id.value],
-                *flow_.expressions[write.producer.value], write.producer, stage->operation, stage->edge, stage->handler};
+            const auto assignment = flow_.result_assignments[id.value];
+            const auto value = write.producer ? flow_.expressions[write.producer->value] :
+                std::optional{Node<AssignmentExpr>(assignment).value};
+            RequireMeaning(value.has_value(), Error::kOperand);
+            original_.exception_stages[covered++] = {assignment, *value,
+                write.producer, stage->operation, stage->edge, stage->handler};
           } else if (!suppressed) prefix_count += !ProtocolConsumedCopy(*evaluation_.exceptions, *evaluation_.phis, c);
         }
         if (suppressed) continue;

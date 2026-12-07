@@ -1,5 +1,29 @@
 # 按用户要求进行的恢复条件审计
 
+## 调用实参更新前后的异常状态（2026-12-07）
+
+1. **共因。** `QueryGroups/73723` 在读取成员和实参更新时需要旧索引，调用失败时需要
+   更新后的索引。保存证明原先只接纳指令结果，整个槽位因含入口参数而保留原前置
+   保存。独立编译的加减量、赋值、分支和 async 近邻均在该调用引用关卡复现。
+   真实样本另有一条已在求值计划中消除的传送，被保存用点索引误计为实际读取。
+   [真实槽位轨迹](../../../artifacts/decompile/main-f9ba-groups-all-index-states/trace.log) ·
+   [传送用点](../../../artifacts/decompile/main-f9ba-groups-earlier-uses/trace.log)
+2. **近邻。** O0/O2 的直接、分支、async、前置实参、减量与赋值近邻恢复。测试还覆盖
+   参数保存一次后回跳到原首块的失效、纯传送与实际读的差别，以及两个实参连续更新
+   时，后一个实参的保存不能为前一个实参提供值。循环 O0 和丢弃更新值后再调用的
+   已测变体仍拒绝。
+   [定向对照](../../../artifacts/decompile/main-f9ba-groups-final-catch-state/report.json) ·
+   [源码反例](../../../tests/integration/invocation_catch_state.mjs)
+3. **适用条件。** 首次保存来自已证明的语言参数，实际在调用入口执行一次。后续保存
+   来自成功的结果提交，每条抛出边必须有与原输入相同的到达定义。源码中的实际读还
+   必须位于保存之后。SDK 的 `set(++i, ++i)` 反例保留拒绝，直到能证明并表达两个实参
+   各自的读取与写入顺序。
+4. **所有者。** `ExceptionResultStages` 在既有到达定义求解内加入一个调用入口事件，
+   语法构建借用其保存索引，独立复验每个来源和实际到达的异常状态。组合复验在既有
+   操作数遍历内检查保存顺序。保存索引沿用原图支配关系的用点区间，无额外构图或求解。
+   [入口与提交保存](../../../src/source/exception_result_stages.cc) ·
+   [操作数复验](../../../src/source/phase_composition.cc)
+
 ## Shared catch prefixes in selected array operands (2026-12-07)
 
 1. **共因。** 数组归属已证明私有存储及选区观察。异常规划也已把 `ContactAggregator/57542`

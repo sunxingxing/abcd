@@ -30,7 +30,7 @@ void EmitStages(const ExceptionResultStageIndex& index, std::uint32_t slots, Tre
     forest.expressions.push_back({CallExpr{ExprId{0}, {0, 0}, CallReference::kValue}, TreeOriginId{0}});
   ResultStageExpressions emitter(index, forest, budget);
   if (mutations && !index.writes.empty()) {
-    const auto producer = index.writes.front().producer;
+    const auto producer = *index.writes.front().producer;
     const auto before = forest.expressions.size();
     bool rejected = false;
     try { (void)emitter.Emit(producer, ExprId{producer.value + 1}, TreeOriginId{0}, ResultStageUse::kReference, budget); }
@@ -262,7 +262,7 @@ StageWork ResultStages(std::uint32_t slots, bool reverse, bool competing, Repeat
   for (std::size_t i = 0; i < index.producers.size(); ++i) {
     const auto range = index.producers[i]; owned += range.count;
     for (std::size_t j = 0; j < range.count; ++j)
-      test::Check(index.writes[range.first + j].producer.value == i);
+      test::Check(index.writes[range.first + j].producer == OpId{static_cast<std::uint32_t>(i)});
   }
   test::Check(owned == index.writes.size());
   for (std::size_t i = 0; i < index.copies.size(); ++i) {
@@ -340,7 +340,7 @@ StageWork ResultStages(std::uint32_t slots, bool reverse, bool competing, Repeat
     test::Check(catch_state && failed_budget.Cost().work > original_budget.Cost().work);
 
     changed = stages; changed.writes.push_back(changed.writes.front()); reject(changed);
-    changed = stages; changed.writes.front().commit = graph.ops[changed.writes.front().producer.value].block; reject(changed);
+    changed = stages; changed.writes.front().commit = graph.ops[changed.writes.front().producer->value].block; reject(changed);
     changed = stages; changed.writes.front().value = ValueId{1 - changed.writes.front().value.value}; reject(changed);
     changed = stages; changed.writes.front().slot = CatchSlotId{slots}; reject(changed);
     changed = stages; changed.slots[changed.writes.front().slot.value] = ExceptionResultStageStatus::kUnproven; reject(changed);
@@ -591,11 +591,64 @@ void BatchDefinitions() {
   catch (TreeStructureError error) { rejected = error == TreeStructureError::kOwnership; }
   test::Check(rejected);
 }
+void InvocationSave() {
+  ValueProgram graph;
+  const WorkBlockId entry{0}, commit{1}, call{2}, handler{3};
+  const OpId update{0}, invoke{1};
+  const ValueId parameter{0}, updated{1};
+  graph.blocks.resize(4);
+  graph.phases.resize(4);
+  graph.ops.resize(2);
+  graph.phases[entry.value].phase = ExceptionPhase::kBefore;
+  graph.phases[entry.value].operation = update;
+  graph.phases[commit.value].phase = ExceptionPhase::kCommit;
+  graph.phases[commit.value].operation = update;
+  graph.phases[call.value].phase = ExceptionPhase::kBefore;
+  graph.phases[call.value].operation = invoke;
+  graph.phases[handler.value].phase = ExceptionPhase::kCatch;
+  graph.ops[update.value].block = entry;
+  graph.ops[update.value].result = updated;
+  graph.ops[invoke.value].block = call;
+  graph.values.push_back({EntryDefinition{ParameterEntry{0}}, ValueKinds::Language(), {}});
+  graph.values.push_back({OpResult{update, commit}, ValueKinds::Language(), {}});
+  graph.edges = {{entry, commit, FlowEdgeKind::kFallthrough, 0}, {commit, call, FlowEdgeKind::kFallthrough, 0},
+                 {entry, handler, FlowEdgeKind::kException, 0}, {call, handler, FlowEdgeKind::kException, 0}};
+  graph.exceptional_exits = {{update, {}, LanguageEffect::kNone, {}}, {invoke, {}, LanguageEffect::kNone, {}}};
+  EvaluationPlan plan;
+  plan.phis.emplace(); plan.exceptions.emplace();
+  plan.exceptions->slots.resize(1);
+  for (const auto [operation, input, edge] : {std::tuple{update, parameter, EdgeId{2}},
+                                              std::tuple{invoke, updated, EdgeId{3}}}) {
+    const auto first = static_cast<std::uint32_t>(plan.phis->copies.size());
+    plan.phis->bundles.push_back({edge, first, 1, {}, {}});
+    plan.phis->copies.push_back({parameter, input});
+    plan.phis->projection.push_back(PhiCopyUse::kRetained);
+    plan.exceptions->staging.push_back(CatchSlotId{0});
+    plan.exceptions->placements.push_back(ThrowCopies{edge, operation, handler});
+  }
+  TreeCheckBudget budget({});
+  const auto stages = BuildExceptionResultStages(graph, plan, entry, budget);
+  const auto index = IndexExceptionResultStages(graph, plan, entry, stages, budget);
+  test::Check(stages.slots[0] == ExceptionResultStageStatus::kProven && index.writes.size() == 2);
+  test::Check(index.invocation.count == 1 && !index.writes[index.invocation.first].producer);
+  test::Check(index.copies[0] == ExceptionResultWriteId{index.invocation.first});
+  test::Check(index.writes[index.copies[1]->value].producer == update);
+  // The original first block can be revisited. No new invocation save runs
+  // on that backedge, so this demand for the original parameter is stale.
+  graph.edges.push_back({call, entry, FlowEdgeKind::kTaken, 0});
+  const auto stale = BuildExceptionResultStages(graph, plan, entry, budget);
+  test::Check(stale.slots[0] == ExceptionResultStageStatus::kUnproven && stale.writes.empty());
+  bool rejected = false;
+  try { VerifyExceptionResultStages(graph, plan, entry, stages, budget); }
+  catch (TreeStructureError error) { rejected = error == TreeStructureError::kOwnership; }
+  test::Check(rejected);
+}
 }  // namespace
 int main() {
   IteratorResultStageBoundary();
   CorridorLinks();
   BatchDefinitions();
+  InvocationSave();
   for (bool reverse : {false, true}) for (bool competing : {false, true}) {
     StageWork previous{};
     for (const std::uint32_t count : {1U, 200U, 201U, 400U, 800U}) {

@@ -443,6 +443,10 @@ class TreeBuilder {
     }
     // Formal defaults execute before the body. MethodEntry copies execute once
     // after private declarations, outside all loops and before original ops.
+    for (const auto expression : forest_.invocation_saves) {
+      Step();
+      Append(root, Statement(ExpressionStmt{expression}, tree_.expressions[expression.value].origin));
+    }
     if (entry_range_) EmitCopies(*entry_range_, root);
     PushSyntax(tasks_, {control_.entry, root});
     while (!tasks_.empty()) {

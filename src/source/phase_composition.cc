@@ -710,12 +710,28 @@ class Composition {
       const auto& op = graph_.ops[frame.op.value];
       if (MemberUpdateAt(plan_,frame.op) || AbsorbedCellPostfix(graph_, plan_, frame.op)) frame.ordinal=op.use_count;
       if (frame.ordinal == op.use_count) {
+        if (!snapshot_visits_.empty() && saved_[frame.op.value]) {
+          auto& visit = snapshot_visits_[frame.op.value];
+          // Successful source completion saves the result. A sibling source
+          // argument can read before this point even when its original raw
+          // invocation reads after the producer's Commit.
+          Require(visit != root);
+          visit = root;
+        }
         Require(nodes_.size() < nodes_.capacity()); nodes_.push_back(frame.op); stack_.pop_back();
         continue;
       }
       const UseId use{op.first_use.value + frame.ordinal++};
       const auto link = Edge(frame.op, use, false);
-      if (!link.producer) continue;
+      if (!link.producer) {
+        if (!snapshot_visits_.empty() && !link.selection) {
+          const auto producer = EvaluationProducer(graph_, plan_, use);
+          if (producer && saved_[producer->value] && !IsMemberReceiver(graph_, plan_, graph_.uses[use.value])) {
+            snapshot_visits_[producer->value] = root;
+          }
+        }
+        continue;
+      }
       if (reuse_verified && valid_[link.producer->value]) {
         Require(verified_cuts.empty() || !verified_cuts[link.producer->value]);
         continue;
@@ -841,6 +857,7 @@ class Composition {
       const bool saved = !corridors_.FuseSemantics(producer, *consumer, *placement.consumer).has_value();
       Require(placement.kind == (saved ? EvaluationKind::kPredicateSnapshot : EvaluationKind::kInline) &&
           placement.temporary == (saved ? std::optional{TemporaryReason::kMultipleUses} : std::nullopt));
+      if (saved && snapshot_visits_.empty()) budget_.Array(snapshot_visits_, graph_.ops.size());
       overlay_[producer.value] = placement.consumer; saved_[producer.value] = saved;
     }
   }
@@ -1464,6 +1481,7 @@ class Composition {
   PhaseCorridors corridors_;
   const ExceptionCopyEmission* verified_emission_ = nullptr;
   std::optional<PhaseSnapshotReads> snapshot_reads_;
+  std::vector<std::optional<OpId>> snapshot_visits_;
   std::vector<std::uint8_t> saved_;
   std::uint64_t accounted_work_ = 0;
   bool checked_mode_;

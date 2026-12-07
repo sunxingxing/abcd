@@ -22,6 +22,24 @@ bool HasSourceResultCommit(const EvaluationPlan& plan, OpId producer) {
   // expressions. Keep copies from those commits in the before-throw plan.
   return !ForOfOperation(plan, producer) && !ForInOperation(plan, producer);
 }
+std::optional<ExceptionResultStage> SourceWrite(const ValueProgram& graph,
+    const EvaluationPlan& plan, CatchSlotId slot, ValueId value, WorkBlockId entry) {
+  Need(value.value < graph.values.size());
+  const auto& definition = graph.values[value.value];
+  if (const auto* incoming = std::get_if<EntryDefinition>(&definition.origin)) {
+    if (std::holds_alternative<ParameterEntry>(*incoming) && definition.domain.IsLanguage())
+      return ExceptionResultStage{slot, value, std::nullopt, entry};
+    return {};
+  }
+  const auto* origin = std::get_if<OpResult>(&definition.origin);
+  if (!origin || !origin->commit) return {};
+  Need(origin->op.value < graph.ops.size() && origin->commit->value < graph.blocks.size());
+  Need(graph.ops[origin->op.value].result == value &&
+      graph.phases[origin->commit->value].phase == ExceptionPhase::kCommit &&
+      graph.phases[origin->commit->value].operation == origin->op);
+  if (!HasSourceResultCommit(plan, origin->op)) return {};
+  return ExceptionResultStage{slot, value, origin->op, *origin->commit};
+}
 using SnapshotAliases = std::vector<std::optional<ValueId>>;
 ValueOperand StageOperand(const EvaluationPlan& plan, const ValueOperand& operand,
     const SnapshotAliases& aliases) {
@@ -90,32 +108,18 @@ ExceptionResultStages AnalyzeStages(const ValueProgram& graph,
       status = ExceptionResultStageStatus::kProven;
     }
     const auto* value = std::get_if<ValueId>(&cell.source);
-    if (value) Need(value->value < graph.values.size());
-    const auto* origin = value ? std::get_if<OpResult>(&graph.values[value->value].origin) : nullptr;
-    if (!origin || !origin->commit) {
+    const auto write = value ? SourceWrite(graph, plan, cell.slot, *value, entry) : std::nullopt;
+    if (!write) {
       status = ExceptionResultStageStatus::kUnproven;
       continue;
     }
-    Need(origin->op.value < graph.ops.size() && origin->commit->value < graph.blocks.size());
-    Need(graph.ops[origin->op.value].result == *value &&
-        graph.phases[origin->commit->value].phase == ExceptionPhase::kCommit &&
-        graph.phases[origin->commit->value].operation == origin->op);
-    if (!HasSourceResultCommit(plan, origin->op)) {
-      status = ExceptionResultStageStatus::kUnproven;
-      continue;
-    }
-    if (!proposal) writes.push_back({cell.slot, *value, origin->op, *origin->commit});
+    if (!proposal) writes.push_back(*write);
   }
   if (proposal) for (const auto& write : proposal->writes) {
     budget.Step(); Need(write.slot.value < result.slots.size() && write.value.value < graph.values.size());
-    Need(write.producer.value < graph.ops.size() && write.commit.value < graph.blocks.size());
-    const auto* origin = std::get_if<OpResult>(&graph.values[write.value.value].origin);
-    Need(origin && origin->op == write.producer && origin->commit == write.commit &&
-        graph.ops[write.producer.value].result == write.value &&
-        graph.phases[write.commit.value].phase == ExceptionPhase::kCommit &&
-        graph.phases[write.commit.value].operation == write.producer &&
-        ResolveEvaluationValue(plan, write.value) == write.value &&
-        HasSourceResultCommit(plan, write.producer));
+    const auto source = SourceWrite(graph, plan, write.slot, write.value, entry);
+    Need(source && source->producer == write.producer && source->commit == write.commit &&
+        ResolveEvaluationValue(plan, write.value) == write.value);
     writes.push_back(write);
   }
   if (!proposal) {
@@ -123,7 +127,7 @@ ExceptionResultStages AnalyzeStages(const ValueProgram& graph,
       budget.Step(); return result.slots[write.slot.value] == ExceptionResultStageStatus::kUnproven;
     });
   }
-  const auto key = [](const ExceptionResultStage& write) { return std::pair{write.commit, write.slot}; };
+  const auto key = [](const ExceptionResultStage& write) { return std::pair{write.producer, write.slot}; };
   std::sort(writes.begin(), writes.end(), [&](const auto& a, const auto& b) { budget.Step(); return key(a) < key(b); });
   const auto last = std::unique(writes.begin(), writes.end(), [&](const auto& a, const auto& b) {
     budget.Step(); if (key(a) != key(b)) return false;
@@ -141,17 +145,22 @@ ExceptionResultStages AnalyzeStages(const ValueProgram& graph,
   // at each successful Commit. No synthetic per-slot control chain: queries
   // and CFG edges retain the original phase identities and exception paths.
   RecoveryFlow flow;
-  budget.Array(flow.events, graph.blocks.size());
+  const bool invocation_save = !writes.front().producer;
+  // Parameter saves run once on invocation, even if the first original
+  // block is also reachable from a backedge or contains a Before query.
+  const FlowPoint invocation{static_cast<std::uint32_t>(graph.blocks.size())};
+  budget.Array(flow.events, graph.blocks.size() + invocation_save);
   budget.Array(flow.bindings, result.slots.size());
   budget.Array(flow.definitions, writes.size());
-  Reserve(flow.edges, graph.edges.size(), budget);
+  Reserve(flow.edges, graph.edges.size() + invocation_save, budget);
   for (auto& binding : flow.bindings) {
     budget.Step(); binding.kind = BindingKind::kCompilerTemporary;
     binding.exposure = FlowBindingExposure::kPrivate;
   }
   for (std::size_t i = 0; i < writes.size(); ++i) {
     budget.Step(); const auto& write = writes[i];
-    flow.definitions[i] = {FlowPoint{write.commit.value}, SymbolId{write.slot.value}, FlowDefinitionKind::kAssignment};
+    const auto point = write.producer ? FlowPoint{write.commit.value} : invocation;
+    flow.definitions[i] = {point, SymbolId{write.slot.value}, FlowDefinitionKind::kAssignment};
     flow.definitions[i].effect = FlowWriteEffect::kInert;
   }
   for (const auto& original : graph.edges) {
@@ -164,6 +173,14 @@ ExceptionResultStages AnalyzeStages(const ValueProgram& graph,
     flow.events[to.value].incoming = id; flow.events[from.value].outgoing = id;
   }
   flow.entry = FlowPoint{entry.value};
+  if (invocation_save) {
+    const auto id = flow.edges.size();
+    flow.edges.push_back({invocation, flow.entry, FlowCompletion::kNormal,
+                         flow.events[entry.value].incoming, {}});
+    flow.events[entry.value].incoming = id;
+    flow.events[invocation.value].outgoing = id;
+    flow.entry = invocation;
+  }
   const FlowDefinitionIndex batches(flow, budget);
   struct Query { LiveBinding site; ValueId expected; };
   std::size_t count = 0;
@@ -283,7 +300,7 @@ static ExceptionResultStageIndex IndexResultStages(const ValueProgram& graph,
   for (std::size_t i = 0; i < result.writes.size(); ++i) {
     budget.Step(); const auto& write = result.writes[i];
     Need(!i || key(result.writes[i - 1]) != key(write));
-    auto& range = result.producers[write.producer.value];
+    auto& range = write.producer ? result.producers[write.producer->value] : result.invocation;
     if (!range.count) range.first = i;
     ++range.count;
   }
@@ -299,12 +316,12 @@ static ExceptionResultStageIndex IndexResultStages(const ValueProgram& graph,
     const auto operand = StageOperand(plan, ResolveEvaluationOperand(plan, plan.phis->copies[i].source), aliases);
     const auto* value = std::get_if<ValueId>(&operand);
     Need(value && value->value < graph.values.size());
-    const auto* origin = std::get_if<OpResult>(&graph.values[value->value].origin);
-    Need(origin && origin->commit);
-    const auto wanted = std::pair{origin->op, *slot};
+    const auto write = SourceWrite(graph, plan, *slot, *value, entry);
+    Need(write.has_value());
+    const auto wanted = key(*write);
     const auto at = std::lower_bound(result.writes.begin(), result.writes.end(), wanted,
         [&](const auto& write, const auto& target) { budget.Step(); return key(write) < target; });
-    Need(at != result.writes.end() && key(*at) == wanted && at->value == *value && at->commit == *origin->commit);
+    Need(at != result.writes.end() && key(*at) == wanted && at->value == *value && at->commit == write->commit);
     result.copies[i] = ExceptionResultWriteId{static_cast<std::size_t>(at - result.writes.begin())};
   }
   budget.Release(aliases.capacity() * sizeof(SnapshotAliases::value_type));

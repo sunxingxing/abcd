@@ -650,6 +650,21 @@ class ForestBuilder {
       }
     }
     if (result_emitter_) {
+      const auto range = result_index_->invocation;
+      if (range.count) {
+        const TreeOriginId origin{static_cast<std::uint32_t>(forest_.origins.size())};
+        Require(GrowSyntax(forest_.origins, 1, bytes_), Error::kResourceLimit);
+        forest_.origins.emplace_back(EntryOrigin{});
+        Reserve(forest_.invocation_saves, range.count);
+        for (std::size_t i = range.first; i < range.first + range.count; ++i) {
+          const auto value = Operand(result_index_->writes[i].value, origin);
+          Require(GrowSyntax(forest_.expressions, 1, bytes_), Error::kResourceLimit);
+          TreeCheckBudget checked({bytes_, work_});
+          const auto saved = result_emitter_->EmitInvocation(i, value, origin, checked);
+          forest_.invocation_saves.push_back(saved);
+          Admit(checked.Bytes(), 1); Step(checked.Work());
+        }
+      }
       TreeCheckBudget checked({bytes_, work_});
       *result_assignments_ = result_emitter_->Finish(checked);
       Admit(checked.Bytes(), 1); Step(checked.Work());

@@ -6,6 +6,10 @@ namespace abcd::source {
 namespace {
 using namespace analysis;
 void Need(bool ok) { RequireTree(ok, TreeStructureError::kOwnership); }
+bool SourceRead(const ValueOp& operation, const OpEvaluation& placement) {
+  return operation.life == ValueLife::kLive && placement.kind != EvaluationKind::kAlias &&
+      placement.kind != EvaluationKind::kElidedPure;
+}
 }
 PhaseSnapshotReads::PhaseSnapshotReads(const ValueProgram& graph, const EvaluationPlan& plan,
     WorkBlockId entry, TreeCheckBudget& budget) : graph_(graph), plan_(plan) {
@@ -41,7 +45,9 @@ PhaseSnapshotReads::PhaseSnapshotReads(const ValueProgram& graph, const Evaluati
     WorkBlockId block; Position position;
     if (const auto* owner = std::get_if<OpId>(&use.owner)) {
       Need(owner->value < graph.ops.size()); const auto& op = graph.ops[owner->value];
-      if (op.life != ValueLife::kLive || plan.operations[owner->value].kind == EvaluationKind::kAlias) continue;
+      // Elided pure reads have no source event. Their live downstream uses
+      // are still indexed against the resolved value at their own sites.
+      if (!SourceRead(op, plan.operations[owner->value])) continue;
       Need(i >= op.first_use.value && i - op.first_use.value < op.use_count);
       block = op.block; position = {op.order, static_cast<std::uint32_t>(i - op.first_use.value)};
     } else {
@@ -102,7 +108,7 @@ bool PhaseSnapshotReads::Available(OpId producer, UseId save) const {
   const auto* source = std::get_if<OpResult>(&graph_.values[canonical.value].origin);
   if (!source || source->op != producer || !source->commit) return false;
   const auto& consumer = graph_.ops[owner->value];
-  if (consumer.life != ValueLife::kLive || plan_.operations[owner->value].kind == EvaluationKind::kAlias ||
+  if (!SourceRead(consumer, plan_.operations[owner->value]) ||
       save.value < consumer.first_use.value || save.value - consumer.first_use.value >= consumer.use_count ||
       consumer.block.value >= order_.nodes.size() || source->commit->value >= order_.nodes.size()) return false;
   const auto shape = DescribeEvaluation(consumer.operation);

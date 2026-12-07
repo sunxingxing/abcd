@@ -50,6 +50,7 @@ struct ExpressionForest {
   // original body, after the language's formal-parameter initialization.
   std::vector<ExprId> edge_assignments;
   std::vector<EdgeExpressions> edges;
+  std::vector<ExprId> invocation_saves; // Catch state initialized after formals.
   std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;
   // Disjoint root ranges: stage at the certified original/prefix port, commit at
