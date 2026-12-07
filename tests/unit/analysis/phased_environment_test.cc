@@ -774,6 +774,18 @@ void CheckPoppedRethrowRepresentative() {
   const auto& observation = std::get<EnvironmentBindingTransitions>(replay).sites.front();
   test::Check(observation.before == EnvironmentRef{EnvironmentId{0}} &&
       observation.after == EnvironmentRef{CapturedDepth{0}});
+
+  IdfQuota work{kDefaultSemanticWork};
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, 5, work));
+  const auto unresolved = ProveEnvironmentRenewal(flow, ssa, EnvironmentRenewalResources::kExcluded);
+  test::Check(std::get<EnvironmentRenewalFailure>(unresolved).kind == EnvironmentRenewalError::kException);
+  // This fixture has no renewed allocation. The valid declaration view
+  // gets through the frame join and must still reject the missing renewal.
+  const auto projected = ProveEnvironmentRenewal(flow, ssa, EnvironmentRenewalResources::kExcluded, {}, {}, edges);
+  test::Check(std::get<EnvironmentRenewalFailure>(projected).kind == EnvironmentRenewalError::kSourceScope);
+  const std::array duplicate{edges.front(), edges.front()};
+  const auto invalid = ProveEnvironmentRenewal(flow, ssa, EnvironmentRenewalResources::kExcluded, {}, {}, duplicate);
+  test::Check(std::get<EnvironmentRenewalFailure>(invalid).kind == EnvironmentRenewalError::kInput);
 }
 
 void CheckRethrownFrameSelection(std::uint8_t inner_slots) {

@@ -1,5 +1,37 @@
 # 当前状态
 
+## 仓内动态 ABC `f9ba3f52` · 循环换帧后的清理异常（2026-12-07）
+
+- `163237/ContactsDataService.ets` 由部分恢复转为完整，普通 CLI 与调试
+  CLI 发布同一份 248,208 字节源码。`167701/insertDataByPullDown` 在 PC
+  1019 的普通来边读取原标签。从 PC 556、576、580 清理失败的来边则读取
+  已证实的 `GlobalEnv` 构造器槽。源码在原 GetValue 位置选择 `SharedFunction`，
+  保留原游标 getter、调用接收者、异常负载及后续清理。
+  [正式清单](../../../artifacts/decompile/main-samples-conditional-renewal-final/f9ba3f52/manifest.json) ·
+  [位置映射和回编测试](../../../tests/integration/contact_pull_down_frame.mjs)
+- 两种旧代表绑定都无法解释循环复制的帧。复用原换帧分析推断声明，再在原图重放
+  清理来边和词法观察。相同的普通与异常读由既有源码标记验证核对。紧接失败路径上的
+  其他帧观察、写入、或超过 `GlobalEnv` 的深度不进入这一路线。
+  [失败投影](../../../artifacts/decompile/main-contacts-matched-projection-probe/trace.log) ·
+  [换帧及捕获证明](shape-restrictions-audit.md#循环换帧后的清理异常2026-12-07)
+- 发布原文通过 SDK O0/O2 回编。提取发布方法后使用替代依赖，在 Ark C++ 与汇编
+  解释器设置下各核对 O0/O2 的 11 种轨迹。8 worker 定向对照中八条邻近记录的
+  40 份制品逐字节一致。联系人记录的结构声明及元数据相同，源码变化为目标方法及
+  移除类表达式包装。未执行原应用的设备差分。
+  [Ark 轨迹](../../../artifacts/decompile/main-contacts-conditional-flow-oracle/verification.json) ·
+  [定向制品对照](../../../artifacts/decompile/main-contacts-final-verified-parity/verification.json)
+- 七项相关 CTest 通过。验证范围为上述定向导出、帧观察和关闭源码测试。
+- 历史失败队列仍有两条部分恢复。`RecentActivityListController.mjs` 的 PC 98017
+  与 `LLMClient.ets` 的 PC 29198 在跨处理器路径上可选择越过 `GlobalEnv` 的物理
+  深度。排除两组已证明不抛出的比较后，原图上仍可通过真实操作的异常与后续转抛
+  到达该深度。锁定运行时的 `GlobalEnv` 父槽装的是共享对象构造器，继续按
+  词法槽读取会接触函数内部字段。没有可发布的源码值证明。原应用路径是否可
+  实际到达该读仍待独立执行核验。SDK 独立近邻中，
+  两层迭代器关闭失败可改变捕获值及接收异常的处理器，O0/O2 两种 Ark 解释器设置一致。
+  [Recent 原图路径](../../../artifacts/decompile/main-recent-activity-deep-throw-payload/trace.log) ·
+  [LLM 原图路径](../../../artifacts/decompile/main-llm-client-two-reads-verified/trace.log) ·
+  [嵌套关闭的 SDK 轨迹](../../../artifacts/decompile/main-sample-nested-ark-close-evidence/verification.json)
+
 ## 仓内动态 ABC · 大方法的整包导出调度（2026-12-07）
 
 - `d0de4fe4/5505342` 与 `e7c9ef6e/732162` 的 `echarts.esm.cjs` 在

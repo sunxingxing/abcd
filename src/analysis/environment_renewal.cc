@@ -119,9 +119,13 @@ struct Builder {
 
   Builder(const ExceptionFlow& flow, const ExceptionSsa& s,
           EnvironmentRenewalResources resources, SemanticBudget b,
-          std::shared_ptr<const EnvironmentDemand> pop_demand)
+          std::shared_ptr<const EnvironmentDemand> pop_demand,
+          std::span<const EnvironmentFrameEdge> alternatives)
       : f(flow), values(s), q(b), demand(std::move(pop_demand)) {
     out.resources = resources;
+    q.Step(alternatives.size());
+    q.Reserve(out.alternative_arrivals, alternatives.size());
+    out.alternative_arrivals.assign(alternatives.begin(), alternatives.end());
   }
   abc::CodeOffset Pc(std::uint32_t n) const {
     return f.instructions[f.nodes[n].instruction.value].pc;
@@ -198,8 +202,10 @@ struct Builder {
              out.resources == EnvironmentRenewalResources::kExcluded,
          Error::kInput);
     Need(!f.nodes.empty() && f.nodes.size() < UINT32_MAX, Error::kInput);
-    Need(!demand || (demand->local_pops.size() == f.nodes.size() &&
-         demand->alternative_arrivals.empty()), Error::kInput);
+    // A suffix demand computed before selecting a declaration view does not
+    // authorize forgetting state on that view's different edge set.
+    Need(!demand || (out.alternative_arrivals.empty() &&
+         demand->local_pops.size() == f.nodes.size() && demand->alternative_arrivals.empty()), Error::kInput);
     q.Size(graph.blocks, f.nodes.size());
     q.Size(depth, f.nodes.size());
     q.Size(original_edges, f.nodes.size());
@@ -208,6 +214,7 @@ struct Builder {
     q.Size(physical, f.nodes.size());
     q.Size(out.coverage, f.instructions.size());
     q.Reserve(out.excluded, f.nodes.size());
+    auto remaining_arrivals = std::span<const EnvironmentFrameEdge>(out.alternative_arrivals);
     for (std::uint32_t n = 0; n < f.nodes.size(); ++n) {
       q.Step();
       const auto& node = f.nodes[n];
@@ -225,6 +232,14 @@ struct Builder {
         q.Step();
         const auto edge = node.successors[e];
         Need(edge.target.value < f.nodes.size(), Error::kInput);
+        const bool alternative = !remaining_arrivals.empty() &&
+            remaining_arrivals.front().source == ExceptionNodeId{n} && remaining_arrivals.front().ordinal == e;
+        if (alternative) {
+          Need(remaining_arrivals.front().kind == ExceptionArcKind::kException &&
+              edge.kind == ExceptionArcKind::kException && node.phase == ExceptionPhase::kBefore &&
+              f.nodes[edge.target.value].phase == ExceptionPhase::kCatch, Error::kInput, Pc(n));
+          remaining_arrivals = remaining_arrivals.subspan(1);
+        }
         if (edge.kind == ExceptionArcKind::kException &&
             f.instructions[node.instruction.value].effects.exception_cause ==
                 ExceptionCause::kResourceExhaustion &&
@@ -234,11 +249,13 @@ struct Builder {
           out.excluded.push_back({{n}, edge.target});
           continue;
         }
+        if (alternative) continue;
         original_edges[n][b.successor_count] = e;
         b.successors[b.successor_count++] = {BlockId{edge.target.value},
                                              FlowEdgeKind::kFallthrough};
       }
     }
+    Need(remaining_arrivals.empty(), Error::kInput);
     std::vector<std::uint32_t> pending;
     std::vector<std::uint32_t> forgotten;
     q.Reserve(pending, f.nodes.size());
@@ -1137,7 +1154,7 @@ struct Builder {
         bytes(out.definitions) + bytes(out.allocations) + bytes(out.families) +
         bytes(out.events) + bytes(out.transfers) + bytes(out.resets) +
         bytes(out.carries) + bytes(out.restore_frontiers) +
-        bytes(out.initializers) + bytes(out.excluded) +
+        bytes(out.initializers) + bytes(out.excluded) + bytes(out.alternative_arrivals) +
         bytes(out.coverage) + bytes(out.reset_values) + bytes(out.unobserved);
     return std::move(out);
   }
@@ -1146,12 +1163,16 @@ struct Builder {
 std::variant<EnvironmentRenewal, EnvironmentRenewalFailure>
 ProveEnvironmentRenewal(const ExceptionFlow& f, const ExceptionSsa& s,
                         EnvironmentRenewalResources r, SemanticBudget budget,
-                        std::shared_ptr<const EnvironmentDemand> demand) {
+                        std::shared_ptr<const EnvironmentDemand> demand,
+                        std::span<const EnvironmentFrameEdge> alternatives) {
   try {
     try {
-      return Builder(f, s, r, budget, std::move(demand)).Run();
+      return Builder(f, s, r, budget, std::move(demand), alternatives).Run();
     } catch (const FrameDepthConflict& conflict) {
       const auto pc = f.instructions[f.nodes[conflict.join.value].instruction.value].pc;
+      // A caller selecting alternate arrivals already holds the physical
+      // frame graph. A second conflict adds no new projection evidence.
+      if (!alternatives.empty()) return EnvironmentRenewalFailure{Error::kException, pc};
       if (budget.bytes < sizeof(EnvironmentFrames))
         return EnvironmentRenewalFailure{Error::kResourceLimit};
       // The previous builder has released its scratch. Preserve the full
@@ -1191,7 +1212,8 @@ namespace {
 bool Same(const EnvironmentRenewal& a, const EnvironmentRenewal& b) {
   if (a.resources != b.resources || a.tokens != b.tokens ||
       a.current != b.current || a.unobserved != b.unobserved || a.excluded != b.excluded ||
-      a.coverage != b.coverage || a.reset_values != b.reset_values || a.families != b.families ||
+      a.alternative_arrivals != b.alternative_arrivals || a.coverage != b.coverage ||
+      a.reset_values != b.reset_values || a.families != b.families ||
       a.carries != b.carries || a.restore_frontiers != b.restore_frontiers ||
       a.initializers != b.initializers || a.inputs.size() != b.inputs.size() ||
       a.definitions.size() != b.definitions.size() ||
@@ -1251,7 +1273,7 @@ bool Same(const EnvironmentRenewal& a, const EnvironmentRenewal& b) {
 std::variant<std::uint64_t, EnvironmentRenewalFailure> VerifyEnvironmentRenewal(
     const ExceptionFlow& f, const ExceptionSsa& s,
     const EnvironmentRenewal& proof, SemanticBudget budget) {
-  auto expected = ProveEnvironmentRenewal(f, s, proof.resources, budget, proof.pop_demand);
+  auto expected = ProveEnvironmentRenewal(f, s, proof.resources, budget, proof.pop_demand, proof.alternative_arrivals);
   if (const auto* error = std::get_if<EnvironmentRenewalFailure>(&expected))
     return *error;
   const auto& result = std::get<EnvironmentRenewal>(expected);
@@ -1331,6 +1353,12 @@ VerifyEnvironmentRenewalEvidence(const EnvironmentRenewalEvidence& evidence,
                                  SemanticBudget budget) {
   if (!evidence.flow || !evidence.ssa)
     return EnvironmentRenewalFailure{Error::kInput};
+  // A conditional projection is sealed only after a full replay against its
+  // immutable flow and register SSA. Consumers still check their own mappings.
+  if (!evidence.proof.alternative_arrivals.empty()) {
+    if (!evidence.VerifiedTopology()) return EnvironmentRenewalFailure{Error::kInput};
+    return std::uint64_t{0};
+  }
   return VerifyResetProjection(*evidence.flow, *evidence.ssa, evidence.proof,
                                budget);
 }
@@ -1438,8 +1466,21 @@ EnvironmentRenewalEvidence::PrepareCarry(std::shared_ptr<const ExceptionFlow> fl
   return result;
 }
 
+std::variant<EnvironmentRenewalEvidence, EnvironmentRenewalFailure>
+EnvironmentRenewalEvidence::PrepareConditional(std::shared_ptr<const ExceptionFlow> flow,
+                                               std::shared_ptr<const ExceptionSsa> ssa,
+                                               EnvironmentRenewal proof, SemanticBudget budget) {
+  if (!flow || !ssa || proof.alternative_arrivals.empty() || !proof.carries.empty())
+    return EnvironmentRenewalFailure{Error::kInput};
+  auto projected = ProjectRenewedEnvironments(*flow, *ssa, proof, budget);
+  if (const auto* failure = std::get_if<EnvironmentRenewalFailure>(&projected)) return *failure;
+  EnvironmentRenewalEvidence result(std::move(flow), std::move(ssa), std::move(proof));
+  result.topology_.emplace(std::get<EnvironmentFlow>(std::move(projected)));
+  return result;
+}
+
 std::variant<EnvironmentFlow, EnvironmentRenewalFailure>
-EnvironmentRenewalEvidence::CopyCarriedTopology(SemanticBudget budget) const try {
+EnvironmentRenewalEvidence::CopyTopology(SemanticBudget budget) const try {
   Need(topology_.has_value(), Error::kInput);
   Quota q(budget);
   auto index = EnvironmentIndex::Build(proof.definitions, {q.Left().bytes});
@@ -1475,8 +1516,9 @@ VerifyRenewedEnvironmentFlow(const EnvironmentRenewalEvidence& evidence,
   if (!evidence.flow || !evidence.ssa)
     return EnvironmentRenewalFailure{Error::kInput};
   std::optional<EnvironmentFlow> replay;
-  auto topology = evidence.CarriedTopology();
+  auto topology = evidence.VerifiedTopology();
   if (!topology) {
+    if (!evidence.proof.alternative_arrivals.empty()) return EnvironmentRenewalFailure{Error::kInput};
     auto built = ProjectRenewedEnvironments(*evidence.flow, *evidence.ssa,
                                               evidence.proof, budget);
     if (const auto* failure = std::get_if<EnvironmentRenewalFailure>(&built))
