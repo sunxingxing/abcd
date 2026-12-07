@@ -612,6 +612,14 @@ if(BUILD_TESTING)
       $<TARGET_FILE:abc_structure> "${ABCD_COLLECTION_COMMONLIBS_ABC}" "${CMAKE_CURRENT_BINARY_DIR}")
     set_tests_properties(chat_view_catch_selection_source_test PROPERTIES TIMEOUT 30)
   endif()
+  set(ABCD_CONTACT_AGGREGATOR_ABC
+      "${CMAKE_CURRENT_SOURCE_DIR}/samples/abc/dynamic/f9ba3f52ddb64dd1c311cb4271ea1a23.abc")
+  if(ABCD_NODE_EXECUTABLE AND ABCD_BUILD_TOOLS AND EXISTS "${ABCD_CONTACT_AGGREGATOR_ABC}")
+    add_test(NAME contact_iterator_tail_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/contact_iterator_tail.mjs
+      $<TARGET_FILE:abc_structure> "${ABCD_CONTACT_AGGREGATOR_ABC}")
+    set_tests_properties(contact_iterator_tail_source_test PROPERTIES TIMEOUT 30)
+  endif()
   set(ABCD_TARO_CART_ABC
       "${CMAKE_CURRENT_SOURCE_DIR}/samples/abc/dynamic/d16ea822a38173e00972a975dedb3f7f.abc")
   if(ABCD_NODE_EXECUTABLE AND ABCD_BUILD_TOOLS AND EXISTS "${ABCD_TARO_CART_ABC}")

@@ -2502,16 +2502,30 @@ class FlowCheck {
     // Its placed original edge must still be exactly the exhaustion edge.
     const auto arm = direct ? direct : control_.forward_regions ? decision.next : std::nullopt;
     if (!arm) return;
-    const auto* transfer = std::get_if<LoopTransfer>(&control_.nodes[arm->value].synthetic);
-    if (!transfer) return;
-    // The native loop takes the exhausted arm implicitly. It can leave the
-    // current loop or re-enter an enclosing loop. Attribute only this arm's
-    // transfer to exhaustion; explicit jumps in the body still own syntax.
-    const auto* source = std::get_if<analysis::EdgeId>(&transfer->source);
+    const auto& synthetic = control_.nodes[arm->value].synthetic;
+    const auto* transfer = std::get_if<LoopTransfer>(&synthetic);
+    const auto* label = std::get_if<RegionTransfer>(&synthetic);
+    if (!transfer && !label) return;
+    // The native loop takes the exhausted arm implicitly. Verify the
+    // projected arc and landing before giving its transfer to exhaustion.
+    const auto* source = transfer ? std::get_if<analysis::EdgeId>(&transfer->source)
+                                  : std::get_if<analysis::EdgeId>(&label->source);
+    if (!source && label && !direct) return;
     Require(source && source->value < exceptions_->control.arcs.size(), Error::kControl);
     if (exceptions_->control.arcs[source->value].edge != edge) {
       Require(!direct, Error::kControl);
       return;
+    }
+    if (label) {
+      Require(source->value < control_.edges.size() && control_.forward_regions &&
+          label->scope.value < control_.forward_regions->regions.size(), Error::kControl);
+      const auto& placement = control_.edges[source->value];
+      const auto branch = kind == analysis::FlowEdgeKind::kTaken ? EdgePlacement::kTaken : EdgePlacement::kFallthrough;
+      Require(placement.owner == ControlId{decision.block.value} && placement.placement == branch,
+          Error::kControl);
+      const auto& scope = control_.forward_regions->regions[label->scope.value];
+      const auto landing = scope.target ? ExceptionNodeBlock(*exceptions_, {scope.target->value}) : std::nullopt;
+      Require(landing == graph_.edges[edge.value].target, Error::kControl);
     }
     Require(arm->value >= flow_.first_control.value && arm->value - flow_.first_control.value < controls.size(),
         Error::kControl);
