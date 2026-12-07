@@ -621,6 +621,17 @@
 
 ## 仓内动态 ABC `d16ea822` · 两个样式模块的精确嵌入恢复（2026-12-06 至 12-07）
 
+- 用户确认采用精确 Ark 宿主绑定。主线 `78cda57c0` 用 `--workers 8`
+  完整导出 `6900048` 和 `6917464`。两份发布原文通过 Node 检查和 SDK O0/O2 回编。
+  有绑定、无绑定和仅源码三组共 24 份制品与各自保留基线逐字节一致。
+  基于相同源码字节，复跑现有 Ark 预览器原生绑定对照，两条 setter 共 2,112 次轨迹相同。
+  CLI 测试补验迭代中替换 `next` 后仍调用原取值，并用普通路线成功输出的
+  `addEventListener` 交叉验证三实参宿主调用，覆盖实参 getter 改写被调用属性、
+  getter 抛错、宿主抛错和原调用抛错。六项定向测试通过。无绑定时仍各有一个
+  setter 缺口，设备上的完整模块执行仍未验证。
+  [CLI 用法](../../../README.md#ark-宿主绑定) ·
+  [导出及 Ark 对照](../../../artifacts/decompile/main-d16-style-exact-host-current/report.json) ·
+  [CTest](../../../artifacts/decompile/main-d16-style-exact-host-current/ctest.log)
 - Release `0b19c0699` 定向复核 `6900048` 和 `6917464`。两条宿主输出完整，
   两份发布原文均通过 Node 语法检查和 SDK O0/O2 回编。有绑定与无绑定的
   24 份定向制品分别与对应基线逐字节一致。无绑定仍各有一个 setter 缺口。
