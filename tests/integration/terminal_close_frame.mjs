@@ -23,6 +23,9 @@ const observedClosure = isAsync => `let tag = 'initial';
   export ${isAsync ? 'async ' : ''}function test(left, right, observe) {
     try { ${body} } catch (error) { observe(tag, error); }
   }`;
+const otherSlot = `let earlier = 'earlier';
+  export function readEarlier() { return earlier; }
+  ${observedClosure(false)}`;
 const caughtLoop = (items, result) => `for (const row of ${items}) {
   try {
     const other = right.find(value => value.id === row.id);
@@ -150,14 +153,14 @@ try {
       const text = observedClosure(isAsync);
       const name = isAsync ? 'closure-async' : 'closure-sync';
       const {out, record} = exportRecord(name, text, api, level);
-      assert.equal(record.source_complete, false, JSON.stringify(record));
-      assert.ok(record.incomplete_source && !record.source, JSON.stringify(record));
-      const [conditional, ...extra] = record.source_conditional_bindings ?? [];
-      assert.ok(conditional && !extra.length && conditional.frame_binding_candidates > 0);
-      assert.ok(conditional.frame_close_arrivals.some(row => row.kind === 'close_failure'));
-      assert.ok(conditional.frame_close_arrivals.some(row => row.kind === 'non_throwing_comparison'));
-      const content = readFileSync(join(out, record.incomplete_source), 'utf8');
-      assert.match(content, /INCOMPLETE: lexical binding after caught iterator close/);
+      assert.equal(record.source_complete, true, JSON.stringify(record));
+      assert.equal(record.source_language, 'arkts');
+      assert.equal(record.source_conditional_bindings, undefined);
+      const published = join(out, record.source);
+      const content = readFileSync(published, 'utf8');
+      assert.match(content, /\? function\(\) \{ "use sendable"; \}\.constructor : /);
+      execFileSync(compiler, ['--extension=ts', '--module', '--merge-abc', `--target-api-version=${api}`,
+        `--opt-level=${level}`, `--output=${out}.recompiled.abc`, published]);
       const originalClosure = await load(text);
       const recoveredClosure = await load(content);
       originalClosure.setTag('changed');
@@ -170,6 +173,12 @@ try {
         ++closureComparisons;
       }
     }
+    const alternateSlot = exportRecord('other-slot', otherSlot, api, level).record;
+    assert.equal(alternateSlot.source_complete, false, JSON.stringify(alternateSlot));
+    const [conditional, ...extra] = alternateSlot.source_conditional_bindings ?? [];
+    assert.ok(conditional && !extra.length && conditional.frame_binding_candidates > 0);
+    assert.ok(conditional.frame_close_arrivals.some(row => row.kind === 'close_failure'));
+    assert.ok(conditional.frame_entry_access_pc > conditional.pc);
   }
   const independent = (await load(independentHandlers)).Subject;
   for (const level of [0, 2]) {
@@ -193,8 +202,8 @@ try {
     }
   }
   console.log(`${comparisons} terminal-close and ${closureComparisons} checked closure-path comparisons, ` +
-    `${handlerComparisons} independent-handler comparisons, four class observer counterexamples ` +
-    'and eight conditional closure outputs');
+    `${handlerComparisons} independent-handler comparisons, eight complete ArkTS closure outputs, ` +
+    'four class observer counterexamples and four unsupported alternate slots');
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }

@@ -705,6 +705,8 @@ struct RecoveryFlow {
   std::vector<FlowDerivedBinding> derived_bindings;
   std::vector<std::optional<FlowIteration>> iterations; // StmtId indexed.
   std::vector<FlowIterationClose> iteration_closes;
+  // The final source Return enters each original close selected for a frame marker.
+  bool frame_returns_verified = false;
   std::vector<FlowParameterDefault> parameter_defaults;
   std::vector<FlowParameterExpressionEvent> parameter_expression_events;
   std::vector<FlowParameterGuard> parameter_guards;

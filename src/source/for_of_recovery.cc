@@ -5,6 +5,7 @@
 #include "forwarded_exclusion.h"
 #include "completion_ports.h"
 #include "iterator_continuation.h"
+#include "close_frame_selection.h"
 #include <bit>
 #include <map>
 #include <tuple>
@@ -12,9 +13,21 @@ namespace abcd::source {
 namespace {
 using namespace analysis;
 template<class T>void Need(const T& value){RequireTree(bool(value),TreeStructureError::kOwnership);}
+std::optional<FlowPoint> UniqueArcTarget(const RecoveryFlow& flow, FlowPoint from,
+    FlowCompletion kind, TreeCheckBudget& budget) {
+  if (from.value >= flow.events.size()) return {};
+  std::optional<FlowPoint> found;
+  for (auto e = flow.events[from.value].outgoing; e; e = flow.edges[*e].outgoing) {
+    budget.Step();
+    const auto& edge = flow.edges[*e];
+    if (edge.completion != kind) continue;
+    if (found) return {};
+    found = edge.to;
+  }
+  return found;
+}
 FlowPoint ArcTarget(const RecoveryFlow& f,FlowPoint a,FlowCompletion k,TreeCheckBudget& budget){
-  Need(a.value<f.events.size());std::optional<FlowPoint> found;
-  for(auto e=f.events[a.value].outgoing;e;e=f.edges[*e].outgoing){budget.Step();const auto& edge=f.edges[*e];if(edge.completion==k){Need(!found);found=edge.to;}}
+  const auto found = UniqueArcTarget(f, a, k, budget);
   Need(found);return *found;
 }
 void Arc(const RecoveryFlow& f,FlowPoint a,FlowPoint b,FlowCompletion k,TreeCheckBudget& budget){
@@ -70,10 +83,20 @@ void Close(const RecoveryFlow& f,const FlowIterationClose& c,TreeCheckBudget& b)
   }
   for(const auto p:{c.read,c.call})Need(!f.events[p.value].expression&&f.events[p.value].effects&&f.events[p.value].effects->exceptional==ExceptionalCompletion::kMayThrow&&f.events[p.value].effect==ExpressionEvaluation::kRequired);
 }
+std::optional<std::size_t> FrameReturn(const ForOfEmissionClose& close, std::optional<StmtId> statement,
+                                      std::span<const StmtId> returns, TreeCheckBudget& budget) {
+  if (returns.empty() || !statement || close.closed_return || close.pending.kind != PendingCompletionKind::kReturn)
+    return {};
+  budget.Step(1 + std::bit_width(returns.size()));
+  const auto found = std::ranges::lower_bound(returns, *statement);
+  if (found == returns.end() || *found != *statement) return {};
+  return found - returns.begin();
+}
+
 void BindCloseActions(const FunctionTree& tree,const OriginalIterations& original,
     const RecoveryFlow& flow,std::span<const std::optional<std::uint32_t>> entries,
     std::pmr::vector<std::optional<std::uint32_t>>& bound,std::pmr::memory_resource& scratch,TreeCheckBudget& budget,
-    bool bind_emitted_actions) {
+    bool bind_emitted_actions, std::span<const StmtId> frame_returns) {
   const auto size=flow.iteration_closes.size();
   using Index=std::optional<std::uint32_t>;
   std::pmr::vector<Index> first_query(size,{},&scratch),next_query(bound.size(),{},&scratch);
@@ -83,24 +106,30 @@ void BindCloseActions(const FunctionTree& tree,const OriginalIterations& origina
     const auto& close=original.view.closes[unit];
     const bool outward=enclosing!=original.enclosing_breaks.end() && enclosing->close.value==unit;
     if(outward)++enclosing;
-    const bool owns_action = bind_emitted_actions && unit < original.closes.size() && original.closes[unit];
-    if(!close || close->closed_return || (!owns_action && !outward &&
-        original.view.loops[close->protocol.value].lowering != ForOfLowering::kArkInlineClose))continue;
+    if (!close || close->closed_return) continue;
+    const auto statement = unit < original.closes.size() ? original.closes[unit] : std::nullopt;
+    const bool required = (bind_emitted_actions && statement) || outward ||
+        original.view.loops[close->protocol.value].lowering == ForOfLowering::kArkInlineClose;
+    if (!required && !FrameReturn(*close, statement, frame_returns, budget)) continue;
     const auto loop=original.statements[close->protocol.value];
     if(close->pending.kind==PendingCompletionKind::kThrow) {
       bound[unit]=flow.iterations[loop.value]->throw_close;
       continue;
     }
-    Need(unit<original.closes.size() && original.closes[unit]);
-    const auto statement=*original.closes[unit];
-    Need(statement.value<tree.statements.size() && flow.statement_semantics[statement.value] &&
-        flow.statement_semantics[statement.value]->abrupt);
+    if (!statement || statement->value >= tree.statements.size() || !flow.statement_semantics[statement->value] ||
+        !flow.statement_semantics[statement->value]->abrupt) {
+      Need(!required);
+      continue;
+    }
     const auto completion=close->pending.kind==PendingCompletionKind::kReturn
         ? FlowCompletion::kReturn : FlowCompletion::kJump;
-    const auto entry=ArcTarget(flow,*flow.statement_semantics[statement.value]->abrupt,completion,budget);
-    Need(entry.value<entries.size() && entries[entry.value]);
-    const auto head=*entries[entry.value];
-    Need(flow.iteration_closes[head].pending==close->pending.kind);
+    const auto entry = UniqueArcTarget(flow, *flow.statement_semantics[statement->value]->abrupt, completion, budget);
+    if (!entry || entry->value >= entries.size() || !entries[entry->value] ||
+        flow.iteration_closes[*entries[entry->value]].pending != close->pending.kind) {
+      Need(!required);
+      continue;
+    }
+    const auto head = *entries[entry->value];
     next_query[unit]=first_query[head];
     first_query[head]=unit;
   }
@@ -133,7 +162,13 @@ void BindCloseActions(const FunctionTree& tree,const OriginalIterations& origina
       budget.Step();
       const auto& close=*original.view.closes[*query];
       const auto syntax=original.statements[close.protocol.value];
-      Need(active[syntax.value]);bound[*query]=active[syntax.value];
+      if (!active[syntax.value]) {
+        const bool outward = std::ranges::binary_search(original.enclosing_breaks, ControlId{*query},
+            [&](auto a, auto b) { budget.Step(); return a < b; }, &OriginalEnclosingBreak::close);
+        Need(!bind_emitted_actions && !outward &&
+            original.view.loops[close.protocol.value].lowering != ForOfLowering::kArkInlineClose);
+      }
+      bound[*query]=active[syntax.value];
     }
     pending.push_back({index,true});
     for(auto child=first_child[index];child;child=siblings[*child]) {
@@ -419,12 +454,29 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
   const bool has_ark_close = std::ranges::any_of(native.view.loops, [&](const auto& loop) {
     budget.Step(); return loop.lowering == ForOfLowering::kArkInlineClose;
   });
+  const auto frame_returns = tree.close_frame_selection ? std::span{tree.close_frame_selection->returns}
+      : std::span<const StmtId>{};
   std::pmr::vector<std::optional<std::uint32_t>> bound_closes(&scratch);
-  if (has_ark_close || !native.enclosing_breaks.empty() || !native.yield_returns.empty()) {
+  if (has_ark_close || !native.enclosing_breaks.empty() || !native.yield_returns.empty() || !frame_returns.empty()) {
     budget.Step(native.view.closes.size()+f.iteration_closes.size());
     bound_closes.resize(native.view.closes.size());
-    if (has_ark_close || !native.enclosing_breaks.empty())
-      BindCloseActions(tree,native,f,close_entries,bound_closes,scratch,budget,certificate && has_ark_close);
+    if (has_ark_close || !native.enclosing_breaks.empty() || !frame_returns.empty())
+      BindCloseActions(tree,native,f,close_entries,bound_closes,scratch,budget,certificate && has_ark_close,frame_returns);
+  }
+  if (!frame_returns.empty()) {
+    std::pmr::vector<std::uint8_t> matched(frame_returns.size(), 0, &scratch);
+    bool verified = true;
+    for (std::uint32_t unit = 0; unit < bound_closes.size(); ++unit) {
+      budget.Step();
+      const auto& close = native.view.closes[unit];
+      if (!close || unit >= native.closes.size()) continue;
+      const auto marker = FrameReturn(*close, native.closes[unit], frame_returns, budget);
+      if (!marker) continue;
+      matched[*marker] = true;
+      verified &= bound_closes[unit].has_value();
+    }
+    budget.Step(matched.size());
+    f.frame_returns_verified = verified && std::ranges::find(matched, 0) == matched.end();
   }
   for (const auto& resume : native.yield_returns) {
     budget.Step(); const auto& route = resume.route;

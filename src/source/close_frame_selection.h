@@ -4,6 +4,8 @@
 
 namespace abcd::source {
 class FilePhasedFunction;
+class ClassCreator;
+struct ClassCaptureParent;
 struct ExternalFamilyCapture;
 class TreeCheckBudget;
 struct TreeFlow;
@@ -22,10 +24,15 @@ struct LiveFrameSelection {
   std::vector<std::uint32_t> exits;
   std::vector<LiveFrameRead> reads;
 };
-struct CloseFrameRead {
-  ExprId expression;
+struct CloseCreatorValue {
   CapturedSymbol storage;
   analysis::SpecialValue value;
+  bool operator==(const CloseCreatorValue&) const = default;
+};
+enum class CloseFrameIntrinsic : std::uint8_t { kSharedFunction };
+struct CloseFrameRead {
+  ExprId expression;
+  std::variant<CloseCreatorValue, CloseFrameIntrinsic> value;
 };
 // The method proof is conditional on no descendant writing these creator
 // cells. Only the closed record may authorize the corresponding source reads.
@@ -50,6 +57,7 @@ struct FrameMarkerPlacement {
     const TreeFlow&, const ExternalFamilyCapture&);
 [[nodiscard]] std::shared_ptr<const CloseFrameSelection> ProveCloseFrameSelection(
     const FilePhasedFunction&, const FunctionTree&, const TreeFlow&, const CellPlan*,
-    const ExternalFamilyCapture&, std::optional<abc::CodeOffset>& entry_access, TreeCheckBudget&);
+    ClassCreator, const ClassCaptureParent&, analysis::EntryFrameCount,
+    std::optional<abc::CodeOffset>& entry_access, TreeCheckBudget&);
 }  // namespace abcd::source
 #endif  // ABCD_SOURCE_CLOSE_FRAME_SELECTION_H_

@@ -17415,3 +17415,32 @@ O0/O2 的同步与异步近邻保留相同的捕获帧时完整导出。另一�
 多个交互位置，仍使用原有恢复判定。
 [实样定位及近邻验收](../../../artifacts/decompile/main-f9ba-pull-down-partial-final/report.json) ·
 [Ark 命名祖先对照](../../../artifacts/decompile/main-f9ba-pull-down-named-ancestor/report.json)
+
+### 关闭失败读取共享函数构造器（2026-12-07）
+
+1. 共同义务是按原始到达边解释词法读取。旧版对模块的普通子函数仅发布
+   条件绑定。把同一创建证据接到帧分析后，实样 PC 904 和 O0/O2 的同步、
+   异步近邻都到达模块词法链末端。旧版关闭标记还要求迭代调用使用混合的
+   `next` 来源。实样使用普通 `next`，仍有完整的关闭及源码返回对应。
+   [实样探针](../../../artifacts/decompile/main-logout-frame-provisional-trace/trace.log)
+2. 相同义务还覆盖挂起后进入迭代、可变词法标签、回调抛错和正常耗尽。
+   反例使用同一条关闭路径读取紧邻的另一个槽位，缺口仍定位到实际读取。
+   含两个独立内层处理器的较近反例继续验证已知源码路径和未解决的缺口。
+   [定向测试](../../../tests/integration/terminal_close_frame.mjs) ·
+   [Ark 轨迹](../../../artifacts/decompile/main-logout-pinned-intrinsic-ark/verification.json)
+3. 源码替换要求完整的模块入口链、关闭前后确定的读取深度、恰好抵达
+   `GlobalEnv` 的已锁定槽位，以及最终投影仍具备未经收窄的语言读取。
+   锁定运行时的 `LexicalEnv::GetProperties` 使用三个保留槽，`GlobalEnv`
+   在相同数据起点先放 self 和两个 SharedObject 字段，再放
+   `SFunctionFunction`。Sendable 函数原型的自有构造器不可写且不可配置。
+   通过 SDK 回编并在 Ark 验证对象身份，覆盖 getter 抛错、调用抛错和
+   返回值检查失败。若仍依赖假定接收者为空来裁剪读后的成功边，保留缺口。
+   [运行时原型初始化](../../../references/openharmony/arkcompiler/ets_runtime/ecmascript/builtins/shared_builtins.cpp) ·
+   [字段布局](../../../references/openharmony/arkcompiler/ets_runtime/ecmascript/global_env_fields.h)
+4. 由现有关闭帧分析消费创建点和词法帧重放结果，持有原读取到构造器的
+   对应。源码恢复的 `BindCloseActions` 在最终图上验证插入标记的
+   `return` 和实际关闭链，打印器在原 GetValue 位置读取已证实的构造器。
+   没有新增图，初始和试改后的验证沿用原有流程。独立的多来边
+   `LiveFrameSelection` 还需消费同一事实并证明每个实际观察点的标记。
+   [帧分析](../../../src/source/close_frame_selection.cc) ·
+   [源码关闭对应](../../../src/source/for_of_recovery.cc)
