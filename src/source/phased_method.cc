@@ -470,9 +470,52 @@ std::vector<FrameCloseArrival> MergeCloseArrivals(std::span<const FrameCloseArri
   return combined;
 }
 
+std::optional<PhasedCaptureGap> FindModuleFrameReadGap(const analysis::FramedValueInput& framed,
+    std::span<const analysis::EnvironmentFrameEdge> alternatives, analysis::EntryFrameCount entry_frames,
+    PhaseBudget& quota) {
+  using namespace analysis;
+  const auto observations = framed.frames->Observations();
+  PhaseBudget scratch(quota.Remaining());
+  std::vector<ExceptionNodeId> reads;
+  scratch.Admit(observations.size(), sizeof(ExceptionNodeId));
+  reads.reserve(observations.size());
+  scratch.Admit(reads.capacity() - observations.size(), sizeof(ExceptionNodeId));
+  for (const auto& observation : observations) {
+    scratch.Step();
+    const auto* access = std::get_if<EnvironmentFrameCellAccess>(&observation.operation);
+    if (access && access->kind == EnvironmentFrameAccessKind::kRead) reads.push_back(observation.phase);
+  }
+  if (reads.empty()) return {};
+  // Reuse the original route replay when declaration inference cannot bind
+  // the handler. An exact depth outside the loader's lexical chain marks a
+  // recovery boundary only. No value or exception behavior is inferred.
+  const auto traced = AnalyzeEnvironmentCaptureTransitions(framed.flow, alternatives, {}, reads, scratch.Remaining());
+  const auto* paths = std::get_if<EnvironmentCaptureTransitions>(&traced);
+  if (!paths) return {};
+  quota.Step(scratch.Work() + paths->work);
+  for (const auto& site : paths->sites) {
+    quota.Step();
+    const auto* shallow = site.after_transition.Fixed();
+    const auto* ordinary = site.before_transition.Fixed();
+    if (!shallow || !ordinary) continue;
+    const auto& insn = framed.flow.instructions[framed.flow.nodes[site.phase.value].instruction.value];
+    const auto* load = std::get_if<LexicalLoad>(&insn.operation);
+    if (!load) continue;
+    const auto depth = load->address.depth.value;
+    const bool ordinary_in_chain = depth < ordinary->locals ||
+        std::uint64_t{ordinary->outer.value} + depth - ordinary->locals < entry_frames.value;
+    if (ordinary_in_chain && depth >= shallow->locals &&
+        std::uint64_t{shallow->outer.value} + depth - shallow->locals >= entry_frames.value)
+      return PhasedCaptureGap{insn.origin.value_or(insn.pc), insn.pc, load->address,
+          PhasedCaptureGapKind::kModuleChain};
+  }
+  return {};
+}
+
 std::optional<analysis::ExceptionBindingView> SelectFrameReads(const analysis::FramedValueInput& framed,
     analysis::ExceptionNodeId join, FrameReadArrivals& selection, PhaseBudget& quota,
-    std::optional<FrameBindingRefusal>& refusal, std::optional<PhasedCaptureGap>* capture_gap) {
+    std::optional<FrameBindingRefusal>& refusal, std::optional<PhasedCaptureGap>* capture_gap,
+    analysis::EntryFrameCount entry_frames = {}) {
   using namespace analysis;
   auto grouped = framed.frames->NestedExceptionArrivals(framed.flow, join, quota.Remaining());
   auto* partition = std::get_if<EnvironmentFramePartition>(&grouped);
@@ -511,7 +554,11 @@ std::optional<analysis::ExceptionBindingView> SelectFrameReads(const analysis::F
       alternatives = std::move(shallow);
       quota.Release(retired);
       refusal.reset();
-    } else quota.Release(shallow.capacity() * sizeof(EnvironmentFrameEdge));
+    } else {
+      if (capture_gap && !*capture_gap && entry_frames.coverage == EntryFrameCoverage::kModuleChain)
+        *capture_gap = FindModuleFrameReadGap(framed, shallow, entry_frames, quota);
+      quota.Release(shallow.capacity() * sizeof(EnvironmentFrameEdge));
+    }
   }
   if (!view) return {};
   const auto observations = framed.frames->Observations();
@@ -567,7 +614,7 @@ std::optional<analysis::ExceptionBindingView> SelectFrameReads(const analysis::F
     if (!cell || cell->kind != EnvironmentFrameAccessKind::kRead) return {};
     const auto ordinary = declaration(view->Environments().Resolve(*site.before, cell->address));
     const auto alternate_storage = view->Environments().Resolve(*site.after, cell->address);
-    if (capture_gap && ordinary) {
+    if (capture_gap && ordinary && entry_frames.coverage != EntryFrameCoverage::kModuleChain) {
       const auto* error = std::get_if<EnvironmentError>(&alternate_storage);
       if (error && *error == EnvironmentError::kSlotRange) {
         const auto& insn = framed.flow.instructions[framed.flow.nodes[site.phase.value].instruction.value];
@@ -1097,9 +1144,11 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                         PhaseBudget bindings(allowance);
                         try {
                           std::optional<FrameReadArrivals> reads;
+                          const bool module_class_gap = partial && entry_frames.coverage == EntryFrameCoverage::kModuleChain;
+                          auto* capture_gap = partial_closure || module_class_gap ? &failure.capture_gap : nullptr;
                           auto candidate = failure.frame_close_arrivals.empty()
                               ? SelectFrameReads(framed, join->phase, reads.emplace(), bindings,
-                                  failure.frame_binding_refusal, partial_closure ? &failure.capture_gap : nullptr)
+                                  failure.frame_binding_refusal, capture_gap, entry_frames)
                               : BindCloseArrivals(framed, failure.frame_close_arrivals, bindings,
                                                   failure.frame_binding_refusal);
                           if (!candidate && failure.frame_binding_refusal &&
@@ -1123,7 +1172,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                             // Keep the complete arrival partition for source validation.
                             std::optional<FrameBindingRefusal> alternate_refusal;
                             candidate = SelectFrameReads(framed, join->phase, reads.emplace(), bindings,
-                                alternate_refusal, nullptr);
+                                alternate_refusal, module_class_gap ? capture_gap : nullptr, entry_frames);
                             if (candidate) {
                               failure.frame_binding_refusal.reset();
                               terminal_scope_exit = false;

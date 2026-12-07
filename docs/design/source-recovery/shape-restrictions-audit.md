@@ -17256,3 +17256,25 @@ complete construction proof before it can join a reference.
 和源位置，含多个未知读取的情况仍待覆盖。
 [实样跟踪](../../../artifacts/decompile/main-f9ba-pull-down-first-load-demand/real.log) ·
 [候选结果](../../../artifacts/decompile/main-f9ba-pull-down-renewal-verify/report.json)
+
+
+### 模块词法链边界上的类成员缺口（2026-12-07）
+
+前一阶段确定 PC 1019 的一次异常到达已越过已知词法链。用于继续恢复的
+共同条件是模块入口创建常规类并已证实其完整捕获链，且复用的两路帧
+重放在同一读取点得出确定的深度。深到达仍选择链内的一层，浅到达因
+额外 pop 越过该链。普通的短前缀只证明帧存在，无法证明更外层没有词法帧。
+
+类创建证明负责入口身份，异常帧重放负责到达和深度，原词法缺口机制负责
+核对原指令和工作指令、复验截断后的流程及标记的源码位置。首个分相绑定
+视图及替代视图均已失败后才重放观察；借用原相位图和帧 SSA，只为可达的
+词法读收集位置。确定缺口时工作体的可达性发生变化，因此按原缺口路线
+重新验证一次分相分析和树。已具备完整绑定的输入沿原路径结束。
+
+O0/O2 的同步与异步近邻保留相同的捕获帧时完整导出。另一组将读取前的
+工作终点并入更大的控制尾部，缺少精确的原始语句所有者，复验保留原成员
+省略证明。更外层命名绑定的 Ark 反例证明，不能把越过某个局部前缀解释为
+固定值。构造器、需要单独构建参数签名的成员、无法证明最终读取对应的
+多个交互位置，仍使用原有恢复判定。
+[实样定位及近邻验收](../../../artifacts/decompile/main-f9ba-pull-down-partial-final/report.json) ·
+[Ark 命名祖先对照](../../../artifacts/decompile/main-f9ba-pull-down-named-ancestor/report.json)

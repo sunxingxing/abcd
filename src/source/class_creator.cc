@@ -16,6 +16,11 @@ const FilePhasedFunction* ClassCreator::Phase() const {
   const auto p = std::get_if<const FilePhasedFunction*>(&input_);
   return p ? *p : nullptr;
 }
+ClassCreator ClassCreator::AsModuleEntry() const {
+  ClassCreator result = *this;
+  result.module_entry_ = true;
+  return result;
+}
 const analysis::ValueProgram& ClassCreator::Graph() const {
   return Phase() ? Phase()->Phases().Graph() : Normal()->values.graph;
 }
@@ -90,6 +95,20 @@ std::optional<analysis::CaptureChain> ClassCreator::CaptureChainAt(analysis::OpI
   const auto& flow = environments->flow;
   if (creation.value >= flow.before.size() || !flow.before[creation.value]) return {};
   return flow.environments.Chain(*flow.before[creation.value]);
+}
+analysis::EntryFrameCount ClassCreator::EntryFramesAt(analysis::OpId creation) const {
+  using namespace analysis;
+  const auto& graph = Graph();
+  if (creation.value >= graph.ops.size()) return {};
+  const auto chain = CaptureChainAt(creation);
+  if (!chain) return {};
+  const auto* klass = std::get_if<ValueClassCreation>(&graph.ops[creation.value].operation);
+  const bool module_entry = module_entry_ || (Phase() && Phase()->IsModuleEntry());
+  // The pinned loader supplies GlobalEnv to the module function. An ordinary
+  // class captures the verified local chain without another lexical parent.
+  const auto coverage = module_entry && klass && klass->kind == abc::ClassKind::kOrdinary &&
+          !chain->outer.value ? EntryFrameCoverage::kModuleChain : EntryFrameCoverage::kKnownPrefix;
+  return {chain->locals, coverage};
 }
 const analysis::ValueEnvironments* ClassCreator::SendableEnvironments() const {
   return Phase() ? Phase()->Phases().SendableEnvironments().get() : nullptr;

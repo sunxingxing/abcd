@@ -14,10 +14,13 @@ struct EnvironmentSite {
   // Implicit environment users, including creation and suspension.
   bool observes_environment = false;
 };
-// The creator has proved that this many ordinary lexical frames exist at
-// invocation entry. Their slot contents and the rest of the chain are unknown.
+enum class EntryFrameCoverage : std::uint8_t { kKnownPrefix, kModuleChain };
+// The creator proves the ordinary lexical prefix at invocation entry.
+// kModuleChain identifies the complete prefix above the module loader's
+// non-lexical environment, and gives no premise about any slot value.
 struct EntryFrameCount {
   std::uint32_t value = 0;
+  EntryFrameCoverage coverage = EntryFrameCoverage::kKnownPrefix;
   [[nodiscard]] std::uint64_t Available(CaptureChain chain) const {
     const auto remaining = value > chain.outer.value ? value - chain.outer.value : 0;
     return std::uint64_t{chain.locals} + remaining;

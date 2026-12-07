@@ -765,9 +765,7 @@ class FamilyReader {
   analysis::EntryFrameCount EntryFramesFor(ClassCreator creator, analysis::InstructionId site) {
     const auto& sites = creator.Graph().input.sites;
     if (site.value >= sites.size() || !sites[site.value]) return {};
-    // Only the physical local prefix establishes frames at invocation entry.
-    const auto chain = creator.CaptureChainAt(*sites[site.value]);
-    return chain ? analysis::EntryFrameCount{chain->locals} : analysis::EntryFrameCount{};
+    return creator.EntryFramesAt(*sites[site.value]);
   }
   analysis::EntryFrameCount EntryFramesFor(CaptureCreation occurrence) {
     const auto& parent = result_.members[occurrence.parent.value].function;

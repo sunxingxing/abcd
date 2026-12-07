@@ -70,6 +70,8 @@ class ClassCreator {
   ClassCreator(const FilePhasedFunction& f) : input_(&f) {}
   const FileFunction* Normal() const;
   const FilePhasedFunction* Phase() const;
+  // The caller has matched this creator to the record's loader entry.
+  ClassCreator AsModuleEntry() const;
   explicit operator bool() const { return Normal() || Phase(); }
   const analysis::ValueProgram& Graph() const;
   const RouteInputIdentity& Identity() const;
@@ -88,6 +90,7 @@ class ClassCreator {
   ClassSelfDeferred* Self(analysis::OpId creation) const;
   const analysis::ValueEnvironments* Environments() const;
   std::optional<analysis::CaptureChain> CaptureChainAt(analysis::OpId creation) const;
+  analysis::EntryFrameCount EntryFramesAt(analysis::OpId creation) const;
   const analysis::ValueEnvironments* SendableEnvironments() const;
   const CellPlan* Cells() const;
   std::optional<analysis::InstructionId> FindSite(
@@ -98,6 +101,7 @@ class ClassCreator {
  private:
   std::variant<const FileFunction*, const FilePhasedFunction*> input_{
       static_cast<const FileFunction*>(nullptr)};
+  bool module_entry_ = false;
 };
 // Minted only after all prepared roots bind to the actual creator storage.
 // The enclosing tree and whole-family write checks still own final visibility.

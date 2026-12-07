@@ -30,9 +30,11 @@ struct FrameBindingRefusal {
   analysis::EnvironmentFlowFailure cause;
   std::optional<abc::CodeOffset> pc;
 };
+enum class PhasedCaptureGapKind : std::uint8_t { kSlotRange, kModuleChain };
 struct PhasedCaptureGap {
   abc::CodeOffset pc, working_pc;
   analysis::LexicalAddress address;
+  PhasedCaptureGapKind kind = PhasedCaptureGapKind::kSlotRange;
 };
 // Preserve the exact failed input proof and consumed analysis work. A checked
 // frame selection can explain an omission; it does not certify a source body.
