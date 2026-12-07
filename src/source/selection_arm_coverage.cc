@@ -245,6 +245,10 @@ void SelectionArmCoverage::Build(const EvaluationPlan& plan,
           for (const auto& condition : region.conditions) {
             budget.Step(); parents[condition.branch.value] = slot(region.merged);
           }
+          if (region.original_prefix) for (const auto prefix : *region.original_prefix) {
+            budget.Step(); RequireTree(!parents[prefix.value], TreeStructureError::kOwnership);
+            parents[prefix.value] = slot(region.branch);
+          }
           for (const auto& prefix : region.original_condition_prefixes) {
             budget.Step(); RequireTree(!parents[prefix.operation.value], TreeStructureError::kOwnership);
             parents[prefix.operation.value] = slot(prefix.branch);
