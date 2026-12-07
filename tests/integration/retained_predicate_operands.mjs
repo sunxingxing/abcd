@@ -16,6 +16,8 @@ const recovery = {
   siblingOptional: "value?.detail + value?.name ? pass() : fallback()",
   optionalCallNullish: "value?.take?.() ?? fallback()",
   nestedOptionalCallNullish: "value?.[0]?.take?.() ?? fallback()",
+  chainedLoose: "value?.present != undefined || value?.[left()] == 'default' || value?.name == 'name' || flag",
+  chainedStrict: "value?.present !== undefined || value?.detail === 0 || value?.name === 'name' || flag",
 };
 const predicates = [
   ...Object.entries(recovery).flatMap(([name, argument]) =>
@@ -117,6 +119,8 @@ function observe(run, state, flag, fault, failSide) {
     : {
         get detail() { return traceEvent('read detail', detail); },
         get name() { return traceEvent('read name', 'name'); },
+        get present() { return traceEvent('read present', state === 'pass' ? 0 : undefined); },
+        get 'text:'() { return traceEvent('read computed', detail); },
         get take() { return take(this); },
         get 0() { return traceEvent('read element', state === 'missing' && !flag ? null : nested); },
       };
@@ -171,7 +175,8 @@ try {
       for (const state of ['null', 'undefined', 'pass', 'fallback', 'numeric', 'missing'])
         for (const flag of [false, true])
           for (const fault of ['', 'read emit', 'first argument', 'left', 'read detail', 'read name',
-            'coerce detail', 'pass', 'fallback', 'invoke emit', 'read element', 'read take', 'invoke take'])
+            'read present', 'read computed', 'coerce detail', 'pass', 'fallback', 'invoke emit',
+            'read element', 'read take', 'invoke take'])
             for (const failSide of [false, true])
               assert.deepEqual(observe(recovered, state, flag, fault, failSide),
                 observe(original, state, flag, fault, failSide),

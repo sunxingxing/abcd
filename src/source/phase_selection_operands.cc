@@ -2212,10 +2212,14 @@ class OperandSelections {
     const auto active = budget_.ActiveBytes();
     for (const auto& operand : operands) {
       budget_.Step();
-      const auto owner = EagerPredicateOwner(roots_[operand.consumer.value]);
-      const auto parent = owner ? index.Find(*owner) : std::nullopt;
+      // A test can already be the exact inline root of the operand. The
+      // predicate index describes the separate retained roots, so follow
+      // the inline root as well when it names a selection.
+      const auto root = roots_[operand.consumer.value];
+      const auto owner = EagerPredicateOwner(root).value_or(root);
+      const auto parent = index.Find(owner);
       if (!parent || *parent == operand.region ||
-          CrossesInvocation(index.Regions()[operand.region].branch, *owner)) continue;
+          CrossesInvocation(index.Regions()[operand.region].branch, owner)) continue;
       if (pending.empty()) budget_.Array(pending, index.Regions().size());
       pending[operand.region].parent = parent;
     }
