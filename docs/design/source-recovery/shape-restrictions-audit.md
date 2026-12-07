@@ -17233,3 +17233,26 @@ complete construction proof before it can join a reference.
 [原线性区间](../../../artifacts/decompile/main-f28-shutter-native-reference-trace/trace.log) ·
 [行为用例](../../../tests/integration/literal_selection_order.mjs) ·
 [编译与实样对照](../../../artifacts/decompile/main-f28-shutter-linear-fields-production/report.json)
+
+
+### 无帧观察清理尾部的入口帧（2026-12-07）
+
+第一处失败发生在 `EnvironmentRenewal` 重放不同深度的异常到达时。旧实现只计入
+具体令牌的本地深度；同一份 `EnvironmentDemand` 在 `AnalyzeEnvironmentGraph`
+已用 `EntryFrameCount::Available` 计入创建者证明存在的入口帧。继承词法写入、
+真假路径、异常派发和普通帧读的所有者保持不变。
+
+该规则适用于各类到达，在每条可达边上按实际深度检查足够的帧。具体令牌路线
+一直禁止弹出入口帧，故进入无观察尾部前未消耗这项前提。无观察尾部逐点重放
+剩余的 pop 需求，确认沿途没有读、写、创建、挂起与其他帧观察，也没有可能
+无界弹出的环。原始边、效果及异常不被删除。值图和独立复验借用该需求，
+不重建图。两种帧不足与有观察的反例，以及入口前提丢失的反例，均在
+`environment_renewal_test` 中检验。
+[同档 Release 测试](../../../artifacts/decompile/main-f9ba-pull-down-renewal-tests-final/ctest.log)
+
+实样 `insertDataByPullDown` 原始尾部有词法读，因而继续拒绝在读之前投影帧。
+诊断副本用临时终点隔开首个未知读取，复现纯清理尾部的同一条件并通过输入验证。
+未提交该诊断副本。真正发布还需在同一方法中复验证明可保留的前缀、原始异常分派
+和源位置，含多个未知读取的情况仍待覆盖。
+[实样跟踪](../../../artifacts/decompile/main-f9ba-pull-down-first-load-demand/real.log) ·
+[候选结果](../../../artifacts/decompile/main-f9ba-pull-down-renewal-verify/report.json)

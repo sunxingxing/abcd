@@ -44,6 +44,30 @@
   [帧到达轨迹](../../../artifacts/decompile/main-f9ba-pull-down-frame-arrivals/trace.log) ·
   [SDK 复现](../../../artifacts/decompile/main-f9ba-pull-down-minimal-frames/report.json)
 
+## 仓内动态 ABC `f9ba3f52` · 清理尾部复用已证实的入口帧（2026-12-07）
+
+- 普通入口存在性证明和续帧投影共用 `EntryFrameCount::Available`。只在
+  整段后继尾部无帧观察且每条原始来边均有足够帧可弹出时，续帧分析才丢弃
+  该尾部的具体帧身份。结果向值图保留同一份 pop 需求，复验核对其身份。
+  改动复用既有图和续帧证明，未增加构图或求解。
+- 定向验证通过 4 项 CTest。保留原循环更新、重入与异常边，分别验证以本地
+  帧加一个已证实入口帧覆盖两次弹出、缺少入口帧继续拒绝、即使有入口帧
+  也不能忽略词法读取，以及发布时不能丢弃原需求。
+  [CTest 与旧版复现](../../../artifacts/decompile/main-f9ba-pull-down-renewal-tests-final/)
+- `163237/ContactsDataService.ets` 仍是部分恢复。两类异常路径选择方法入口的
+  第 1 和第 2 层祖先（从 0 计数）；PC 1019 的后一类选择越过已证实的两个词法帧。
+  同步、异步的 SDK O0/O2 近邻在 Ark 预览器中证实，提前返回时清理抛错会
+  用更外层的帧，且清理可再次执行。没有可见外层绑定的独立夹具中观察到
+  `undefined`，含命名外层绑定的四个变体则实际读到该绑定。两者都不能
+  作为本应用 PC 1019 的值。实样目前仍省略该方法。
+  [原始帧选择](../../../artifacts/decompile/main-f9ba-pull-down-entry-ancestry/real.log) ·
+  [有名外层帧的 Ark 对照](../../../artifacts/decompile/main-f9ba-pull-down-named-ancestor/report.json)
+- Release 定向导出的六份制品与保留基线逐字节一致。诊断副本在 PC 1019
+  设置验证终点时，候选通过分相输入阶段，主线旧实现在这个副本仍因入口帧
+  计数而拒绝。原始方法前缀的类成员树发布仍需要单独验证。
+  [定向导出与分相探针](../../../artifacts/decompile/main-f9ba-pull-down-renewal-verify/report.json) ·
+  [通用性审计](shape-restrictions-audit.md#无帧观察清理尾部的入口帧2026-12-07)
+
 ## 仓内动态 ABC `f9ba3f52` · 对象字段的寄存器后缀更新（2026-12-07）
 
 - `68361/ContactsDbHelper.mjs` 从拒绝转为默认模式完整恢复，源码 4,144
