@@ -105,7 +105,9 @@ class Composition {
       snapshot_reads_.emplace(graph, plan, normal->entry, budget);
       budget.Array(saved_, graph.ops.size());
     }
-    regions_ = FindPhasedPhiSelections(graph, plan, budget);
+    std::optional<ReferenceArguments> saved_arguments;
+    regions_ = FindPhasedPhiSelections(graph, plan, budget,
+        normal && !plan.phase_selections.empty() ? &saved_arguments : nullptr);
     if (!checked || transitive) {
       // The transitive pass repairs a retained member Reference across a
       // complete argument tree. The initial pass keeps its original schedule
@@ -154,7 +156,19 @@ class Composition {
       auto root = roots[selected.Consumer().value];
       if (root.value < plan.phase_prefixes.size() && plan.phase_prefixes[root.value])
         root = *plan.phase_prefixes[root.value];
-      predicate_parent_[*region_of_[selected.branch.value]] = conditions[root.value];
+      const auto region = *region_of_[selected.branch.value];
+      predicate_parent_[region] = conditions[root.value];
+      if (saved_arguments && std::holds_alternative<OpId>(selected.owner)) {
+        const auto& use = graph.uses[selected.input->value];
+        if (saved_arguments->NeedsMemberArgument(graph, plan, use))
+          selection_spans_[region].saved_argument = saved_arguments->ArgumentCall(use);
+      }
+    }
+    if (saved_arguments) {
+      const auto bytes = Storage(saved_arguments->calls) + Storage(saved_arguments->arguments) +
+          Storage(saved_arguments->value_roots);
+      saved_arguments.reset();
+      budget.Release(bytes);
     }
     budget.Array(incoming_, graph.blocks.size()); budget.Array(outgoing_, graph.blocks.size());
     budget.Array(predecessor_, graph.blocks.size()); budget.Array(copied_, graph.edges.size());
@@ -546,7 +560,7 @@ class Composition {
       // Draft subtrees remain at their original execution sites until the
       // selection proof joins their ordered intervals into a native call.
       if (pending && valid_[i] && checked_tree_[i] && (fresh_[i] || GuardedInput(plan_, id)) &&
-          StatementRoot(id) && !Owned(id) &&
+          CompositionRoot(id) && !Owned(id) &&
           !std::binary_search(plan_.phase_compositions.begin(), plan_.phase_compositions.end(), id)) {
         if (seed_[i] && !references_[i].repaired && Next(begin_[i]).kind == Stop::Kind::kMerge) {
           AddPending(pending->suffixes, id);
@@ -562,19 +576,26 @@ class Composition {
       // the propagated repair is owned, even when that root is not a call.
       const bool owns_reference = ordinary &&
           (transitive_ ? references_[i].repaired || (seed_[i] && selection_[i]) : selection_[i]);
-      const bool owns_repair = NativeField(id) || SelectedArm(id) || owns_reference ||
+      const auto saved_argument = SavedSelectionArgument(id);
+      if (saved_argument && RecoveredReference(*saved_argument)) {
+        // The enclosing Reference already has a complete candidate. Its
+        // predicate needs no additional composition root in this pass.
+        Withdraw(id);
+        continue;
+      }
+      const bool owns_repair = NativeField(id) || SelectedArm(id) || saved_argument || owns_reference ||
           (checked_mode_ && !snapshot_reads_ && OwnsCheckedTree(id));
       // An earlier pass can already own every key/RHS operand. The missing
       // publication is then the native construction itself. StagedProjections
       // still submits its entire field interval to PublishStagedObjectOperands.
       const bool pending_field = NativeField(id) && (plan_.logical_objects.empty() ||
           !plan_.logical_objects[native_fields_[i]->allocation.value]);
-      if (valid_[i] && (fresh_[i] || suffix || pending_field) && owns_repair && StatementRoot(id)) {
+      if (valid_[i] && (fresh_[i] || suffix || pending_field) && owns_repair && CompositionRoot(id)) {
         roots.push_back(id);
         if (!staged_objects_.empty()) Reach(id);
         continue;
       }
-      if (deferred && valid_[i] && references_[i].pending && StatementRoot(id)) {
+      if (deferred && valid_[i] && references_[i].pending && CompositionRoot(id)) {
         // The earlier composition pass may have already placed every operand
         // edge. Its interval still supplies the pending argument's proof.
         budget_.Step(1 + std::bit_width(plan_.phase_compositions.size()));
@@ -710,7 +731,7 @@ class Composition {
       const auto use = ArgumentUse(root);
       Require(use && root.value < plan_.phase_references.size() &&
           plan_.phase_references[root.value] == use && Placement(root).consumer == use);
-    } else Require(StatementRoot(root));
+    } else Require(CompositionRoot(root));
     if (prefix_end) {
       prefix_root_ = root;
       prefix_end_ = *prefix_end;
@@ -772,7 +793,7 @@ class Composition {
       const bool ordinary = OwnsOrdinaryRoots();
       const bool owns_reference = ordinary &&
           (selection_[root.value] != 0 || (!references_.empty() && references_[root.value].repaired));
-      Require(NativeField(root) || SelectedArm(root) || owns_reference ||
+      Require(NativeField(root) || SelectedArm(root) || SavedSelectionArgument(root) || owns_reference ||
           (checked_mode_ && !snapshot_reads_ && OwnsCheckedTree(root)));
     }
     return nodes_;
@@ -835,7 +856,7 @@ class Composition {
         // A verified selected arm can own a field's RHS up to its incoming
         // edge. Its events are still part of this same literal interval.
         const bool verified_arm = mask[field.value] && valid_[field.value] && SelectedArm(field);
-        Require(LiteralOwner(field) == owner && StatementRoot(field) &&
+        Require(LiteralOwner(field) == owner && CompositionRoot(field) &&
             (IsStagedLiteral(plan_.literals ? &*plan_.literals : nullptr, field) || verified_arm));
       }
       mask[i] = 1;
@@ -1106,11 +1127,21 @@ class Composition {
     return allocation && plan_.logical_objects[allocation->value] &&
         std::holds_alternative<ValueObjectAllocation>(graph_.ops[allocation->value].operation);
   }
-  bool StatementRoot(OpId id) const {
+  std::optional<OpId> SavedSelectionArgument(OpId id) const {
+    if (!snapshot_reads_) return {};
+    const auto region = region_of_[id.value];
+    // A committed selection owns its predicate's operand tree at the
+    // original test. A first read in that tree can save a value for later
+    // tests and arms without making a standalone expression.
+    if (!region || !Committed(id) || !regions_[*region].complete_phi) return {};
+    return selection_spans_[*region].saved_argument;
+  }
+  bool CompositionRoot(OpId id) const {
     const auto& op = graph_.ops[id.value];
     const auto& placement = BeforeResultComposition(plan_, id.value);
     return op.life == ValueLife::kLive &&
         (placement.kind == EvaluationKind::kRoot || placement.kind == EvaluationKind::kPhiInput ||
+         SavedSelectionArgument(id) ||
          (placement.kind == EvaluationKind::kInitializer && (NativeField(id) || CheckedField(id) || RetainedLiteralCommitOwner(plan_, id) ||
           (LiteralOwner(id) && IsStagedLiteral(plan_.literals ? &*plan_.literals : nullptr, id)) ||
           (id.value < plan_.literal_fields.members.size() && plan_.literal_fields.members[id.value] &&
@@ -1408,6 +1439,7 @@ class Composition {
     Cursor begin;
     SelectionThrows throws;
     std::size_t pending_events = 0;
+    std::optional<OpId> saved_argument;
   };
   bool MergeThrows(SelectionThrows& current, const SelectionThrows& incoming) {
     if (current.site && incoming.site && !corridors_.SameCatch(*current.site, *incoming.site)) return false;

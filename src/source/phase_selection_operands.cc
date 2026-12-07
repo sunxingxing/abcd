@@ -4282,6 +4282,15 @@ bool TryResultSavedSelections(const ValueProgram& graph, EvaluationPlan& plan, T
     SavedSelectionReplay mode, bool& exposes_enclosing_reference) {
   Require(plan.result_saved && plan.result_saved->selection_prefixes && budget.ActiveBytes() == 0);
   if (plan.phase_selection_placement == PhaseSelectionPlacement::kStatements) return false;
+  const auto& roots = plan.result_saved->composition.roots;
+  const auto borrowed = [&](OpId op) {
+    budget.Step(std::bit_width(roots.size()));
+    return std::binary_search(roots.begin(), roots.end(), op);
+  };
+  const auto borrows = [&](const PhaseSelectionOperand& row) {
+    return borrowed(row.branch) || std::ranges::any_of(row.prefix, borrowed) ||
+        std::ranges::any_of(row.operands, [&](const auto& operand) { return borrowed(operand.producer); });
+  };
   std::vector<PhaseSelectionOperand> operands;
   bool exposes_enclosing = false;
   {
@@ -4315,16 +4324,17 @@ bool TryResultSavedSelections(const ValueProgram& graph, EvaluationPlan& plan, T
       exposes_enclosing = std::ranges::any_of(operands, [&](const auto& row) {
         budget.Step();
         const auto* reference = std::get_if<PhaseCallReference>(&row.owner);
-        return (reference && exposes(*reference)) || std::ranges::any_of(row.ancestors, exposes);
+        if ((reference && exposes(*reference)) || std::ranges::any_of(row.ancestors, exposes)) return true;
+        // A saved predicate operand can complete an eager argument even
+        // when that selection did not itself place a call Reference.
+        if (!row.input || !std::holds_alternative<OpId>(row.owner) || row.Consumer() == row.execution) return false;
+        const auto& use = graph.uses[row.input->value];
+        return arguments->ArgumentCall(use) == row.execution &&
+            arguments->NeedsMemberArgument(graph, plan, use) && borrows(row);
       });
     }
   }
   if (operands.size() < plan.phase_selections.size()) return false;
-  const auto& roots = plan.result_saved->composition.roots;
-  const auto borrowed = [&](OpId op) {
-    budget.Step(std::bit_width(roots.size()));
-    return std::binary_search(roots.begin(), roots.end(), op);
-  };
   auto sealed = plan.phase_selections.begin();
   auto saved_count = plan.saved_selections.size();
   bool uses_saved_root = false;
@@ -4358,12 +4368,14 @@ bool TryResultSavedSelections(const ValueProgram& graph, EvaluationPlan& plan, T
     retained += SelectionOperandBytes(row);
     if (sealed != plan.phase_selections.end() && sealed->branch <= row.branch) {
       if (!retains_selection(*sealed, row)) return false;
+      // The predicate can borrow its own saved operand without changing
+      // the existing prefix roots.
+      uses_saved_root |= borrowed(row.branch);
       replaced += SelectionOperandBytes(*sealed++);
       continue;
     }
     saved_count += row.saved;
-    uses_saved_root |= std::any_of(row.prefix.begin(), row.prefix.end(), borrowed) ||
-        std::any_of(row.operands.begin(), row.operands.end(), [&](const auto& operand) { return borrowed(operand.producer); });
+    uses_saved_root |= borrows(row);
   }
   if (!uses_saved_root || sealed != plan.phase_selections.end()) return false;
   budget.Release(budget.ActiveBytes() - retained);
