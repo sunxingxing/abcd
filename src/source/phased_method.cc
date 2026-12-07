@@ -515,7 +515,7 @@ std::optional<PhasedCaptureGap> FindModuleFrameReadGap(const analysis::FramedVal
 std::optional<analysis::ExceptionBindingView> SelectFrameReads(const analysis::FramedValueInput& framed,
     analysis::ExceptionNodeId join, FrameReadArrivals& selection, PhaseBudget& quota,
     std::optional<FrameBindingRefusal>& refusal, std::optional<PhasedCaptureGap>* capture_gap,
-    analysis::EntryFrameCount entry_frames = {}) {
+    analysis::EntryFrameCount entry_frames, std::vector<analysis::EnvironmentFrameEdge>* renewal_arrivals) {
   using namespace analysis;
   auto grouped = framed.frames->NestedExceptionArrivals(framed.flow, join, quota.Remaining());
   auto* partition = std::get_if<EnvironmentFramePartition>(&grouped);
@@ -557,7 +557,8 @@ std::optional<analysis::ExceptionBindingView> SelectFrameReads(const analysis::F
     } else {
       if (capture_gap && !*capture_gap && entry_frames.coverage == EntryFrameCoverage::kModuleChain)
         *capture_gap = FindModuleFrameReadGap(framed, shallow, entry_frames, quota);
-      quota.Release(shallow.capacity() * sizeof(EnvironmentFrameEdge));
+      if (renewal_arrivals && alternate_refusal) *renewal_arrivals = std::move(shallow);
+      else quota.Release(shallow.capacity() * sizeof(EnvironmentFrameEdge));
     }
   }
   if (!view) return {};
@@ -629,6 +630,81 @@ std::optional<analysis::ExceptionBindingView> SelectFrameReads(const analysis::F
   if (reads.empty()) return {};
   selection.alternatives = std::move(alternatives);
   return view;
+}
+
+// A renewed declaration can span concrete loop generations. For a selected
+// catch path, prove that every subsequent lexical observation is a read of
+// an entry-relative cell. Local generations, captures and writes still need
+// independent placement proofs before they can use this route.
+std::optional<FrameReadArrivals> ProjectRenewedFrameReads(const analysis::FramedValueInput& framed,
+    const analysis::EnvironmentRenewalEvidence& owner, analysis::EntryFrameCount entry_frames,
+    PhaseBudget& quota) {
+  using namespace analysis;
+  const auto topology = owner.VerifiedTopology();
+  if (!topology || owner.flow.get() != &framed.flow || owner.ssa.get() != &framed.ssa ||
+      entry_frames.coverage != EntryFrameCoverage::kModuleChain) return {};
+  const auto reserve = [&]<class T>(std::vector<T>& rows, std::size_t size) {
+    quota.Admit(size, sizeof(T));
+    rows.reserve(size);
+    quota.Admit(rows.capacity() - size, sizeof(T));
+  };
+  std::vector<EnvironmentFrameEdge> inactive;
+  reserve(inactive, owner.proof.excluded.size());
+  for (const auto& failure : owner.proof.excluded) {
+    const auto& node = framed.flow.nodes[failure.source.value];
+    for (std::uint8_t ordinal = 0; ordinal < node.successor_count; ++ordinal) {
+      quota.Step();
+      const auto& edge = node.successors[ordinal];
+      if (edge.kind == ExceptionArcKind::kException && edge.target == failure.target)
+        inactive.push_back({failure.source, ordinal, edge.kind});
+    }
+  }
+  FrameReadArrivals result;
+  reserve(result.alternatives, owner.proof.alternative_arrivals.size());
+  std::ranges::set_difference(owner.proof.alternative_arrivals, inactive,
+      std::back_inserter(result.alternatives), [&](auto a, auto b) { quota.Step(); return a < b; });
+  if (result.alternatives.empty()) return {};
+  const auto observations = framed.frames->Observations();
+  std::vector<ExceptionNodeId> phases;
+  reserve(phases, observations.size());
+  for (const auto& site : observations) { quota.Step(); phases.push_back(site.phase); }
+  auto traced = AnalyzeEnvironmentCaptureTransitions(framed.flow, result.alternatives, {}, phases,
+      quota.Remaining(), inactive);
+  const auto* paths = std::get_if<EnvironmentCaptureTransitions>(&traced);
+  if (!paths) return {};
+  quota.Step(paths->work);
+  quota.Admit(paths->sites.capacity(), sizeof(EnvironmentCaptureTransitionSite));
+  const auto count = std::ranges::count_if(paths->sites, [&](const auto& site) {
+    quota.Step(); return site.after_transition.Witness() != nullptr;
+  });
+  reserve(result.reads, count);
+  for (std::size_t i = 0; i < paths->sites.size(); ++i) {
+    quota.Step();
+    const auto& site = paths->sites[i];
+    if (!site.after_transition.Witness()) continue;
+    const auto* before = site.before_transition.Fixed();
+    const auto* after = site.after_transition.Fixed();
+    const auto* cell = std::get_if<EnvironmentFrameCellAccess>(&observations[i].operation);
+    const auto head = topology->before[site.phase.value];
+    if (!before || !after || !cell || cell->kind != EnvironmentFrameAccessKind::kRead || !head ||
+        cell->address.depth.value < before->locals || cell->address.depth.value < after->locals) return {};
+    const auto depth = [&](const CaptureChain& chain) {
+      return std::uint64_t{chain.outer.value} + cell->address.depth.value - chain.locals;
+    };
+    const auto ordinary = topology->environments->Resolve(*head, cell->address);
+    const auto* binding = std::get_if<LexicalBinding>(&ordinary);
+    const auto* captured = binding ? std::get_if<CapturedDepth>(&binding->environment) : nullptr;
+    const auto shifted = depth(*after);
+    if (!captured || captured->value != depth(*before) || captured->value >= entry_frames.value ||
+        shifted > entry_frames.value) return {};
+    if (shifted != captured->value)
+      result.reads.push_back({site.phase, {*binding, {}},
+          {{CapturedDepth{static_cast<std::uint32_t>(shifted)}, cell->address.slot}, {}}});
+  }
+  if (result.reads.empty()) return {};
+  quota.Release(inactive.capacity() * sizeof(EnvironmentFrameEdge) + phases.capacity() * sizeof(ExceptionNodeId) +
+      paths->sites.capacity() * sizeof(EnvironmentCaptureTransitionSite));
+  return result;
 }
 
 std::vector<CloseCaptureDemand> CloseCaptureDemands(const analysis::ExceptionFlow& flow,
@@ -1078,11 +1154,9 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
         // Legacy-first, typed admission. All physical definitions and original
         // exceptional ports remain in the owner-held, independently replayed
         // proof.
-        auto renewed = ProveEnvironmentRenewal(
-            flow, ssa,
-            kSourceResourceFailures == ResourceFailureScope::kExcluded
-                ? EnvironmentRenewalResources::kExcluded
-                : EnvironmentRenewalResources::kObservable,
+        constexpr auto renewal_resources = kSourceResourceFailures == ResourceFailureScope::kExcluded
+            ? EnvironmentRenewalResources::kExcluded : EnvironmentRenewalResources::kObservable;
+        auto renewed = ProveEnvironmentRenewal(flow, ssa, renewal_resources,
             quota.Remaining(), std::move(unresolved_demand));
         const auto* renewed_proof = std::get_if<EnvironmentRenewal>(&renewed);
         if (!renewed_proof || !renewed_proof->pop_demand) quota.Release(demand_bytes);
@@ -1146,9 +1220,11 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                           std::optional<FrameReadArrivals> reads;
                           const bool module_class_gap = partial && entry_frames.coverage == EntryFrameCoverage::kModuleChain;
                           auto* capture_gap = partial_closure || module_class_gap ? &failure.capture_gap : nullptr;
+                          std::vector<EnvironmentFrameEdge> renewal_arrivals;
+                          auto* renewal_input = module_class_gap ? &renewal_arrivals : nullptr;
                           auto candidate = failure.frame_close_arrivals.empty()
                               ? SelectFrameReads(framed, join->phase, reads.emplace(), bindings,
-                                  failure.frame_binding_refusal, capture_gap, entry_frames)
+                                  failure.frame_binding_refusal, capture_gap, entry_frames, renewal_input)
                               : BindCloseArrivals(framed, failure.frame_close_arrivals, bindings,
                                                   failure.frame_binding_refusal);
                           if (!candidate && failure.frame_binding_refusal &&
@@ -1172,7 +1248,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                             // Keep the complete arrival partition for source validation.
                             std::optional<FrameBindingRefusal> alternate_refusal;
                             candidate = SelectFrameReads(framed, join->phase, reads.emplace(), bindings,
-                                alternate_refusal, module_class_gap ? capture_gap : nullptr, entry_frames);
+                                alternate_refusal, module_class_gap ? capture_gap : nullptr, entry_frames, renewal_input);
                             if (candidate) {
                               failure.frame_binding_refusal.reset();
                               terminal_scope_exit = false;
@@ -1196,6 +1272,37 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                                 if (error != Error::kResourceLimit && error != Error::kWorkLimit) throw;
                               }
                             }
+                          }
+                          if (!candidate && !renewal_arrivals.empty()) {
+                            const auto recover_renewed_bindings = [&] {
+                              // Only declaration inference uses the alternate
+                              // view. Replay physical frame choices separately
+                              // and retain the original scalar graph for source checks.
+                              auto retried = ProveEnvironmentRenewal(flow, ssa, renewal_resources,
+                                  bindings.Remaining(), {}, renewal_arrivals);
+                              auto* proof = std::get_if<EnvironmentRenewal>(&retried);
+                              if (!proof) return;
+                              bindings.Admit(proof->allocated_bytes); bindings.Step(proof->work);
+                              auto prepared = EnvironmentRenewalEvidence::PrepareConditional(
+                                  working_flow, ssa_owner, std::move(*proof), bindings.Remaining());
+                              auto* checked = std::get_if<EnvironmentRenewalEvidence>(&prepared);
+                              if (!checked) return;
+                              const auto topology = *checked->VerifiedTopology();
+                              bindings.Admit(topology.allocated_bytes); bindings.Step(topology.work);
+                              auto choices = ProjectRenewedFrameReads(framed, *checked, entry_frames, bindings);
+                              if (!choices) return;
+                              auto projected = checked->CopyTopology(bindings.Remaining());
+                              auto* value = std::get_if<EnvironmentFlow>(&projected);
+                              if (!value) return;
+                              bindings.Admit(value->allocated_bytes); bindings.Step(value->instruction_visits);
+                              auto evidence = bindings.Shared<const EnvironmentRenewalEvidence>(std::move(*checked));
+                              auto condition = bindings.Shared<const ConditionalFrameBinding>(ConditionalFrameBinding{
+                                  context.Target(), *failure.pc, value->bindings.size(), false, {}, std::move(choices)});
+                              value->renewal = std::move(evidence);
+                              conditional_binding_join = std::move(condition);
+                              environment_result = std::move(*value);
+                            };
+                            recover_renewed_bindings();
                           }
                           physical.Admit(bindings.Bytes()); physical.Step(bindings.Work());
                           if (candidate && bind) {
@@ -1265,7 +1372,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
             quota.Admit(sealed.CarriedTopology()->allocated_bytes);
             quota.Step(sealed.CarriedTopology()->work);
             auto evidence = quota.Shared<const EnvironmentRenewalEvidence>(std::move(sealed));
-            auto projected = evidence->CopyCarriedTopology(quota.Remaining());
+            auto projected = evidence->CopyTopology(quota.Remaining());
             if (const auto* error = std::get_if<EnvironmentRenewalFailure>(&projected)) {
               failure.renewal = *error;
               return failure;

@@ -1,6 +1,7 @@
 #ifndef ABCD_ANALYSIS_ENVIRONMENT_RENEWAL_H_
 #define ABCD_ANALYSIS_ENVIRONMENT_RENEWAL_H_
 
+#include "abcd/analysis/environment_frames.h"
 #include "abcd/analysis/exception_environment.h"
 #include "abcd/analysis/exception_ssa.h"
 
@@ -133,6 +134,9 @@ struct EnvironmentRenewal {
   std::vector<EnvironmentCarry> carries;
   std::vector<std::optional<std::uint32_t>> initializers;
   std::vector<EnvironmentExcludedResource> excluded;
+  // These original exception arcs are absent only in the declaration view.
+  // Source publication still has to prove their lexical observations.
+  std::vector<EnvironmentFrameEdge> alternative_arrivals;
   std::vector<EnvironmentRenewalRole> coverage;  // instruction-indexed
   // Scalar SSA definitions whose uses close over the certified reset stores.
   std::vector<std::uint8_t> reset_values;
@@ -180,6 +184,9 @@ struct EnvironmentRenewalEvidence {
   std::shared_ptr<const ExceptionSsa> ssa;
   EnvironmentRenewal proof;
   std::optional<EnvironmentTopologyView> CarriedTopology() const {
+    return proof.carries.empty() ? std::nullopt : VerifiedTopology();
+  }
+  std::optional<EnvironmentTopologyView> VerifiedTopology() const {
     if (!topology_) return {};
     return EnvironmentTopologyView(*topology_);
   }
@@ -191,8 +198,10 @@ struct EnvironmentRenewalEvidence {
   static std::variant<EnvironmentRenewalEvidence, EnvironmentRenewalFailure>
   PrepareCarry(std::shared_ptr<const ExceptionFlow>, std::shared_ptr<const ExceptionSsa>,
                EnvironmentRenewal, SemanticBudget);
-  std::variant<EnvironmentFlow, EnvironmentRenewalFailure>
-  CopyCarriedTopology(SemanticBudget) const;
+  static std::variant<EnvironmentRenewalEvidence, EnvironmentRenewalFailure>
+  PrepareConditional(std::shared_ptr<const ExceptionFlow>, std::shared_ptr<const ExceptionSsa>,
+                     EnvironmentRenewal, SemanticBudget);
+  std::variant<EnvironmentFlow, EnvironmentRenewalFailure> CopyTopology(SemanticBudget) const;
 
   std::optional<EnvironmentFlow> topology_;
 };
@@ -213,7 +222,8 @@ std::variant<EnvironmentRenewal, EnvironmentRenewalFailure>
 ProveEnvironmentRenewal(
     const ExceptionFlow&, const ExceptionSsa&,
     EnvironmentRenewalResources = EnvironmentRenewalResources::kObservable,
-    SemanticBudget = {}, std::shared_ptr<const EnvironmentDemand> pop_demand = {});
+    SemanticBudget = {}, std::shared_ptr<const EnvironmentDemand> pop_demand = {},
+    std::span<const EnvironmentFrameEdge> alternative_arrivals = {});
 std::variant<std::uint64_t, EnvironmentRenewalFailure> VerifyEnvironmentRenewal(
     const ExceptionFlow&, const ExceptionSsa&, const EnvironmentRenewal&,
     SemanticBudget = {});

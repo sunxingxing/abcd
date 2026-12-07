@@ -17471,3 +17471,35 @@ O0/O2 的同步与异步近邻保留相同的捕获帧时完整导出。另一�
    SDK 原文回编、实包定向制品对照和提取方法的 Ark 行为对照各自核验了
    对应义务。仍缺原应用的设备执行对照。
    [制品对照](../../../artifacts/decompile/main-activity-intrinsic-parity/verification.json)
+
+
+### 循环换帧后的清理异常（2026-12-07）
+
+1. 首个失败仍是 `EnvironmentRenewalError::kException`，但在联系人样本
+   上，普通声明自身还需循环换帧证明。正常路径安装一代循环帧，后续迭代
+   复制三个槽并替换该帧。提前返回在游标清理前弹出该代帧，getter 或
+   调用抛错后共用转抛处理器，再读取更深的入口槽。旧版用单个代表物理帧
+   推断声明，在继续循环的 PC 467 仍发现冲突。独立 SDK 同步与异步近邻
+   在提前返回清理抛错时也观察到入口祖先改变。
+2. 定向对照覆盖提前返回清理、正常空游标清理、getter 与调用分别抛错、
+   正常数据循环、普通异常、同一游标第二次清理也抛错，以及共享捕获槽
+   缺少证据的反例。二级嵌套关闭还会使处理器和捕获槽同时改变。现有证明
+   只覆盖每个观察处都可独立解析的情况。
+3. 可复用条件是两种来边上观察到的都是固定入口相对深度的读取，并且普通
+   深度与换帧后的源码声明匹配。换帧求解器沿用原声明激活、复制闭合及资源
+   异常合同。原异常边按实际操作和处理器验证，最终源码标记核对 getter、
+   调用入口与每个条件读。正常来边继续读原捕获。超过模块运行时入口范围的
+   读、写入和新捕获仍须另一项证明。无有效换帧的控制流以及重复异常来边
+   分别在分析层保留独立拒绝。
+4. `ProveEnvironmentRenewal` 仍拥有换帧和稀疏 SSA。代表绑定失败后才尝试
+   以受检异常来边构建一次声明投影，用当前换帧校验独立复放一次。原相位图、
+   寄存器 SSA 与所有异常边继续由原所有者保存。后续输入、值图及绑定消费者
+   借用已核验的布局，避免反复求解。工作视图拥有自己的绑定表，重映射到值图
+   的环境索引沿用原流程。源码发表继续由 `PlaceFrameMarkers` 核对真实异常
+   端口。普通完整路线无额外重试。
+
+[实样位置与 SDK 回编测试](../../../tests/integration/contact_pull_down_frame.mjs) ·
+[异常来边反例](../../../tests/unit/analysis/phased_environment_test.cc) ·
+[已发布方法的 Ark 对照](../../../artifacts/decompile/main-contacts-conditional-flow-oracle/verification.json) ·
+[等价及嵌套近邻](../../../artifacts/decompile/main-sample-nested-ark-close-evidence/verification.json) ·
+[制品对照](../../../artifacts/decompile/main-contacts-final-verified-parity/verification.json)

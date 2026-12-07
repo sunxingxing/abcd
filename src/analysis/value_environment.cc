@@ -133,8 +133,9 @@ ValueEnvironments Renewed(const ValueProgram& graph, Quota& quota) {
   const auto& owner = *graph.environment_renewal;
   Require(owner.flow && owner.ssa, Error::kState);
   std::optional<EnvironmentFlow> replay;
-  auto topology = owner.CarriedTopology();
+  auto topology = owner.VerifiedTopology();
   if (!topology) {
+    Require(owner.proof.alternative_arrivals.empty(), Error::kState);
     auto built = ProjectRenewedEnvironments(*owner.flow, *owner.ssa, owner.proof,
                                             quota.Remaining());
     if (const auto* failure = std::get_if<EnvironmentRenewalFailure>(&built))
