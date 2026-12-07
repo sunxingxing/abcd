@@ -49,6 +49,14 @@ bool StoredLiteralField(const ValueProgram& graph, const EvaluationPlan& plan, U
       IsStagedLiteral(plan.literals ? &*plan.literals : nullptr, *owner);
 }
 
+// A published child can be the exact RHS of a staged definition, including
+// an array element. Replay its original interval at that recorded input.
+bool PublishedStagedFieldInput(const ValueProgram& graph, const EvaluationPlan& plan,
+    OpId allocation, UseId input) {
+  return plan.operations[allocation.value].consumer == input &&
+      PhasedLiteralOperand(graph, plan, allocation) && StoredLiteralField(graph, plan, input);
+}
+
 // Source ownership is a functional forest, including selected phi arms and
 // native nested initializers. Resolve each parent once; storage/PC order is not
 // an ownership proof, and a cycle cannot become an executable source subtree.
@@ -241,7 +249,8 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
     const auto& occurrence = graph.uses[input->value];
     const auto* owner = std::get_if<OpId>(&occurrence.owner);
     if (index_members && !states[i].expression && !multiple[i] &&
-        EagerStagedLiteralInput(graph, *input))
+        (EagerStagedLiteralInput(graph, *input) ||
+         PublishedStagedFieldInput(graph, plan, OpId{static_cast<std::uint32_t>(i)}, *input)))
       result.eager_inputs[i] = input;
     const auto field = owner ? std::optional{roots[owner->value]} : std::nullopt;
     const auto parent = field ? allocations[field->value] : std::nullopt;
@@ -730,8 +739,8 @@ static bool LiteralExpressionInput(const ValueProgram& graph, const EvaluationPl
       shape->assignment_result == use.role;
 }
 
-// Reuse only published staged constructions at eager arguments or reads of
-// their ordinary properties.
+// Reuse published staged constructions at eager operands and at their
+// already projected stored-value occurrences.
 // Discovery can find additional objects after an operand changes ownership;
 // those must enter the plan through PublishStagedObjectOperands before a
 // composition can consume them during independent replay.
@@ -746,10 +755,13 @@ static void IndexStagedLiteralReferences(
   for (std::size_t u = 0; u < graph.uses.size(); ++u) {
     budget.Step();
     const UseId input{static_cast<std::uint32_t>(u)};
-    if (!EagerStagedLiteralInput(graph, input)) continue;
+    const auto& use = graph.uses[u];
+    const bool eager = EagerStagedLiteralInput(graph, input);
+    if (!eager && (use.life != ValueLife::kLive || use.role != OperandRole::kStoredValue)) continue;
     const auto producer = EvaluationProducer(graph, plan, input);
     if (producer && plan.logical_objects[producer->value] &&
-        (result.empty() || !result[producer->value])) {
+        (result.empty() || !result[producer->value]) &&
+        (eager || PublishedStagedFieldInput(graph, plan, *producer, input))) {
       has_candidate = true;
       break;
     }
@@ -771,7 +783,7 @@ static void IndexStagedLiteralReferences(
     budget.Step();
     const auto id = OpId{static_cast<std::uint32_t>(i)};
     const auto input = objects.eager_inputs[i];
-    if (blocked[i] || !objects.ends[i] || !input || !EagerStagedLiteralInput(graph, *input) || !objects.members[i]) {
+    if (blocked[i] || !objects.ends[i] || !input || !objects.members[i]) {
       blocked[i] = 1;
       continue;
     }
