@@ -567,13 +567,22 @@ class OperandCheck {
       if (!predicate && !flow_.conditional_operations.empty() && flow_.conditional_operations[i]) {
         const auto& conditional = Node<ConditionalExpr>(expression);
         RequireMeaning(std::holds_alternative<analysis::ValueBranch>(op.operation) && op.use_count == 1, Error::kOperand);
-        Input(graph_.uses[op.first_use.value].operand, conditional.condition, op.first_use);
+        auto condition = conditional.condition;
+        // TreeFlow has checked each ordered prefix against its original
+        // operation. The branch's SSA use corresponds to the Boolean after
+        // those effects, rather than the enclosing sequence expression.
+        while (tree_.expressions[condition.value].origin == origin_) {
+          const auto* prefix = std::get_if<SequenceExpr>(&tree_.expressions[condition.value].expression);
+          if (!prefix) break;
+          budget_.Step(); condition = prefix->right;
+        }
+        Input(graph_.uses[op.first_use.value].operand, condition, op.first_use);
         // The verified conditional uses this exact Boolean input. Retain the
         // pinned predicate polarity through the common truth adapter; an input
         // occurrence alone cannot certify its raw taken/fallthrough phases.
         const auto truth=PureBranchTruth(graph_,current_);
         RequireMeaning(truth.has_value(),Error::kOperator);
-        original_.operations[i].control=OriginalControlInput{conditional.condition,OriginalControlKind::kPredicate,truth};
+        original_.operations[i].control=OriginalControlInput{condition,OriginalControlKind::kPredicate,truth};
         continue;
       }
       if (IsArrayInitialization(evaluation_, current_)) {

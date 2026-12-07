@@ -789,7 +789,21 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
       }
     }
   }
-  struct Path { std::optional<WorkBlockId> block; WorkBlockId join; std::optional<EdgeId> incoming; std::optional<std::size_t> child; bool suffix = false; EdgeId entry; std::optional<std::size_t> prefixes; std::optional<SelectionConstructionArm> construction; bool effect_path = false; };
+  struct PredicatePrefixRange {
+    std::size_t region, first, count;
+  };
+  struct Path {
+    std::optional<WorkBlockId> block;
+    WorkBlockId join;
+    std::optional<EdgeId> incoming;
+    std::optional<std::size_t> child;
+    bool suffix = false;
+    EdgeId entry;
+    std::optional<std::size_t> prefixes;
+    std::optional<SelectionConstructionArm> construction;
+    bool effect_path = false;
+    std::optional<PredicatePrefixRange> predicate_prefix;
+  };
   const auto selected_output = [&](OpId branch) -> std::optional<ValueId> {
     const auto& block = graph.blocks[graph.ops[branch.value].block.value];
     if (block.edge_count != kMaxNormalSuccessors) return {};
@@ -880,8 +894,65 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
         !modules.peers.empty() ? modules.peers[id.value] : std::optional{id};
     return member && LocalLiteralMember(evaluation, *member) && enclosing_value && nested_argument(*enclosing_value);
   };
+  const auto ordered_event = [&](OpId id) {
+    const auto& op = graph.ops[id.value];
+    const auto kind = evaluation.operations[id.value].kind;
+    return kind != EvaluationKind::kAlias && kind != EvaluationKind::kElidedPure &&
+        !(Pure(op) && (std::holds_alternative<ValueJump>(op.operation) || std::holds_alternative<ValueNop>(op.operation))) &&
+        !(evaluation.cells && IsInitializedCellGuard(graph, *evaluation.cells, id)) && OrderedEvaluation(op);
+  };
+  std::vector<OpId> predicate_prefix_roots;
+  const auto prove_predicate_prefix = [&](EdgeId entry, std::size_t child, std::span<const SelectionCondition> shared)
+      -> std::optional<PredicatePrefixRange> {
+    const auto& selection = result[child];
+    const auto start = graph.edges[entry.value].target;
+    if (!OwnsSelectionArmEntries(graph, entry, incoming[start.value], shared, budget)) return {};
+    const auto visit = [&](auto event) {
+      auto at = start;
+      for (std::size_t visited = 0; visited < graph.blocks.size(); ++visited) {
+        budget.Step();
+        if ((visited && incoming[at.value] != 1) || phis[at.value]) return false;
+        const auto& block = graph.blocks[at.value];
+        for (std::uint32_t i = 0; i < block.op_count; ++i) {
+          budget.Step(); const OpId id{block.first_op.value + i};
+          if (id == selection.branch) return true;
+          if (graph.ops[id.value].life == ValueLife::kLive && ordered_event(id) && !event(id)) return false;
+        }
+        if (block.edge_count != 1 || graph.edges[block.first_edge.value].kind == FlowEdgeKind::kException) return false;
+        at = graph.edges[block.first_edge.value].target;
+      }
+      return false;
+    };
+    const auto first = predicate_prefix_roots.size();
+    if (!visit([&](OpId id) {
+          const auto& op = graph.ops[id.value];
+          if (evaluation.argument_prefixes.Owns(id) ||
+              !NormalDiscardedExpression(op, evaluation.operations[id.value])) return true;
+          if (!graph.values[op.result->value].domain.IsLanguage()) return false;
+          const auto previous = predicate_prefix_roots.capacity();
+          auto bytes = budget.Remaining().bytes;
+          RequireTree(GrowSyntax(predicate_prefix_roots, 1, bytes), TreeStructureError::kResourceLimit);
+          if (predicate_prefix_roots.capacity() != previous) {
+            budget.Admit(predicate_prefix_roots.capacity(), sizeof(OpId));
+            budget.Release(previous * sizeof(OpId));
+          }
+          predicate_prefix_roots.push_back(id);
+          return true;
+        }) || predicate_prefix_roots.size() == first) return {};
+    // The original linear entry may span several blocks. A comma prefix
+    // can precede the predicate only if the complete operand forests run
+    // in this order, with no other events in the interval.
+    auto& coverage = expression_coverage();
+    auto owner = first;
+    if (!visit([&](OpId id) {
+          while (owner < predicate_prefix_roots.size() && !coverage.Owns(predicate_prefix_roots[owner], id)) ++owner;
+          return owner < predicate_prefix_roots.size() || coverage.Owns(selection.branch, id);
+        })) return {};
+    return PredicatePrefixRange{child, first, predicate_prefix_roots.size() - first};
+  };
   const auto path = [&](std::optional<ControlId> at, EdgeId entry,
-                        std::optional<ValueId> enclosing_value) -> std::optional<Path> {
+                        std::optional<ValueId> enclosing_value,
+                        std::span<const SelectionCondition> shared) -> std::optional<Path> {
     const auto original_entry = entry;
     bool effect_path = false;
     if (!at) {
@@ -898,8 +969,9 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
       const auto& block = graph.blocks[node.block.value];
       if (graph.edges[entry.value].target != node.block || phis[node.block.value]) return {};
       if (node.arms) {
-        if (effect_path || !selected[at->value]) return {};
+        if (!selected[at->value]) return {};
         auto child = *selected[at->value];
+        const auto first_child = child;
         const auto& first = result[child];
         const auto* current = &first;
         std::optional<std::size_t> prefixes;
@@ -1024,6 +1096,8 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
         // to the same full-interval proof used for the following siblings.
         std::optional<OpId> field_root;
         bool checked_field_root = false;
+        bool needs_predicate_prefix = effect_path;
+        effect_path = false;
         for (std::uint32_t i = 0; i < block.op_count; ++i) {
           budget.Step(); const auto id = block.first_op.value + i; const auto& op = graph.ops[id];
           if (op.life != ValueLife::kLive || id == first.branch.value) continue;
@@ -1037,6 +1111,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
               argument_literal_member(OpId{id}, enclosing_value) ||
               argument_literal_member(OpId{id}, region.merged) ||
               OwnedGuard(graph, evaluation, modules, id)) continue;
+          if (NormalDiscardedExpression(op, placement)) { needs_predicate_prefix = true; continue; }
           // A saved operand may precede this selection, including the member
           // read of a call whose argument is selected here. Preserve its exact
           // occurrence. Domain still proves the full evaluation interval
@@ -1069,7 +1144,14 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
                (!callee && construction_mode == ConstructionArmDiscovery::kPendingReferences)))
             effect_path = true;
         }
-        if (!following) return Path{node.block, region.join, {}, child, false, original_entry,prefixes,{},effect_path};
+        std::optional<PredicatePrefixRange> predicate_prefix;
+        if (needs_predicate_prefix) {
+          if (!nested_argument(first.merged)) return {};
+          predicate_prefix = prove_predicate_prefix(original_entry, first_child, shared);
+          if (!predicate_prefix) return {};
+        }
+        if (!following) return Path{node.block, region.join, {}, child, false, original_entry,
+            prefixes, {}, effect_path, predicate_prefix};
         // Distinct joins remain distinct in the CFG/SSA. Only an exclusively
         // consumed child phi and either pure forwarding or one independently
         // closed suffix can enter the parent expression. Each child is examined once.
@@ -1084,7 +1166,8 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
           if (op.life == ValueLife::kLive && (!std::holds_alternative<ValueJump>(op.operation) || !Pure(op))) suffix = true;
         }
         if (suffix && !SelectionPrefixAvailable(evaluation, region.branch, construction_mode)) return {};
-        return Path{bridge.block, graph.edges[tail.first_edge.value].target, tail.first_edge, child, suffix, original_entry,prefixes,{},effect_path};
+        return Path{bridge.block, graph.edges[tail.first_edge.value].target, tail.first_edge, child, suffix,
+            original_entry, prefixes, {}, effect_path, predicate_prefix};
       }
       if (block.edge_count != 1) return {};
       if (!node.next) return Path{node.block, graph.edges[block.first_edge.value].target,
@@ -1098,13 +1181,6 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
       entry = block.first_edge; at = node.next;
     }
     return {};
-  };
-  const auto ordered_event = [&](OpId id) {
-    const auto& op = graph.ops[id.value];
-    const auto kind = evaluation.operations[id.value].kind;
-    return kind != EvaluationKind::kAlias && kind != EvaluationKind::kElidedPure &&
-        !(Pure(op) && (std::holds_alternative<ValueJump>(op.operation) || std::holds_alternative<ValueNop>(op.operation))) &&
-        !(evaluation.cells && IsInitializedCellGuard(graph, *evaluation.cells, id)) && OrderedEvaluation(op);
   };
   const auto condition_root = [&](OpId id) {
     const auto& op = graph.ops[id.value];
@@ -1422,6 +1498,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
       if (!decision_closed) continue;
     }
     const auto& last = graph.blocks[tail->block.value];
+    predicate_prefix_roots.clear();
     // Replay a recorded arm before ordinary discovery can change its owner.
     // An unrecorded construction remains a proposal until full coverage and
     // movement have been proved by evaluation planning.
@@ -1436,7 +1513,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
       std::optional<Path> ordinary;
       bool needs_interval = false;
       if (!expected) {
-        ordinary = path(at, entry, enclosing_value);
+        ordinary = path(at, entry, enclosing_value, shared);
         needs_interval = ordinary && ordinary->child && ordinary->effect_path;
         if ((ordinary && !ordinary->effect_path) || !DiscoversCandidates(construction_mode))
           return needs_interval ? std::nullopt : ordinary;
@@ -1677,6 +1754,13 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     }
     selected[control_id.value] = result.size(); leaf_counts[result.size()] = leaves;
     for (const auto& arm : {yes, no}) if (arm.child) {
+      if (const auto range = arm.predicate_prefix) {
+        auto& prefix = result[range->region].original_prefix;
+        RequireTree(!prefix, TreeStructureError::kOwnership);
+        budget.Array(prefix.emplace(), range->count);
+        budget.Step(range->count);
+        std::copy_n(predicate_prefix_roots.begin() + range->first, range->count, prefix->begin());
+      }
       auto& nested = result[*arm.child];
       if (arm.suffix) nested.prefix_parent = branch_id;
       else {

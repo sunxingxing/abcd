@@ -1,5 +1,28 @@
 # 当前状态
 
+## 外部动态 ABC · 嵌套严格比较的顺序前缀（2026-12-08）
+
+- `f0151/1918314` 的 `DigitalPersonActivityPage.mjs` 完整恢复。方法
+  `1928783` 先在 PC `571` 执行 getter，再在 PC `576` 做严格比较，结果
+  决定 PC `588` 的实参。这个 getter 无独立值使用，也不归属于比较调用
+  的实参。恢复沿原控制臂核对整个谓词前缀，把 getter 保留在实际执行的
+  分支里。树流校验逐项核对原始操作，操作数校验读取序列表达式的比较值。
+- 26 项定向 CTest 全过。新增 O0/O2 夹具的 78 组行为对照覆盖命名及计算
+  成员、一个及多个 getter、三条来路、接收者和逐事件抛错。48 个严格比较
+  探针完整数 28 → 48，另 48 个左操作数已有副作用的探针状态和拒绝链一致。
+  200、201、400、800 个 getter 的有序前缀都完整恢复，并核对 getter 的
+  执行次数、顺序与未进入分支时的零读取。
+- `--workers 8` 对照 `48f351c68`，`f0151` 的 30 条同类定向记录
+  完整数 26 → 27。两处此前拒绝的方法均保留读取、比较和调用的原 PC，
+  新发布 `.mjs` 通过 Node 语法检查。原有 26 份完整源码及位置映射、所有
+  声明和元数据逐字节一致。`f0149` 的 28 条同类定向记录产物也逐字节一致。
+- 该范围仍有 3 条失败。下一条为 `f0151/2032674`
+  `DigitalHumanBaseInvoiceCardHolder.mjs`，方法 `2035963` 的 PC `484`。
+  [旧版夹具](../../../artifacts/decompile/main-f0151-digital-scalar-prefix-baseline/baseline.log) ·
+  [行为测试](../../../artifacts/decompile/main-f0151-digital-scalar-final-tests/ctest.log) ·
+  [规模探针](../../../artifacts/decompile/main-f0151-digital-size-variants/results.json) ·
+  [逐记录对照](../../../artifacts/decompile/main-f0151-digital-scalar-prefix-parity/comparison.json)
+
 ## 外部动态 ABC · 嵌套谓词的调用实参前缀（2026-12-08）
 
 - `f0151/1918314` 的 `DigitalPersonActivityPage.mjs` 越过方法

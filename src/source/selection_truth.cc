@@ -192,7 +192,7 @@ void ProjectSelectionLogicals(const ValueProgram& graph, const ControlPlan& cont
   };
   for (auto& region : regions) {
     budget.Step(); if (!region.consequent || region.copy_arms || !region.arm_effects.empty() ||
-        !region.original_condition_prefixes.empty()) continue;
+        (region.original_prefix && !region.original_prefix->empty()) || !region.original_condition_prefixes.empty()) continue;
     const auto* yes = std::get_if<SelectionSnapshot>(&*region.consequent);
     const auto* no = std::get_if<SelectionSnapshot>(&region.right);
     if (!yes && !no) continue;
@@ -338,6 +338,7 @@ void ProjectSelectionLogicals(const ValueProgram& graph, const ControlPlan& cont
           !region.consequent || !region.conditions.empty() ||
           region.merged != first.merged || !region.prefix_regions.empty() ||
           !region.arm_prefixes.empty() || !region.arm_effects.empty() ||
+          (region.original_prefix && !region.original_prefix->empty()) ||
           !region.original_condition_prefixes.empty() || !pure(region.header)) { closed = false; break; }
       visited[task.region] = 1; members[count++] = task;
       // Consequent is the Boolean predicate's true arm, independently of VM

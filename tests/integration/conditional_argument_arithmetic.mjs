@@ -272,6 +272,10 @@ async function checkMemberArgumentPredicatePrefixes(root) {
     {name: 'earlier-predicate-computed', member: 'table[target.name(target.field)]', earlier: true},
     {name: 'nested-predicate-prefix-named', member: 'target.send', nested: true},
     {name: 'nested-predicate-prefix-computed', member: 'table[target.name(target.field)]', nested: true, inverted: true},
+    {name: 'nested-strict-prefix-named', member: 'target.send', nested: true, strict: true},
+    {name: 'nested-strict-prefix-computed', member: 'table[target.name(target.field)]',
+      nested: true, strict: true, inverted: true, extraRead: true},
+    {name: 'nested-strict-interleaved', member: 'target.send', nested: true, strict: true, interleaved: true},
   ];
   const sourceFor = ({member, tail}, early) => `export function build(target) {
     return (table, values, key) => {
@@ -296,9 +300,11 @@ async function checkMemberArgumentPredicatePrefixes(root) {
       return run;
     }`;
   };
-  const nestedSource = ({member, inverted}, discarded) => {
+  const nestedSource = ({member, inverted, strict, extraRead, interleaved}, discarded) => {
     const first = 'target.eq(value, null)';
-    const second = `target.eq(value, ${discarded ? empty : 'undefined'})`;
+    const operand = discarded ? (extraRead ? '(target.none, target.also, undefined)' : empty) : 'undefined';
+    const left = interleaved ? (discarded ? 'target.observe(value)' : '(target.none, target.observe(value))') : 'value';
+    const second = strict ? `(${left} !== ${operand})` : `target.eq(value, ${operand})`;
     const selected = inverted ? `!${first} ? fallback : (!${second} ? fallback : value)` :
       `${first} ? (${second} ? value : fallback) : fallback`;
     return `export function build(target, table) {
@@ -340,6 +346,7 @@ async function checkMemberArgumentPredicatePrefixes(root) {
       chosen: 'current', field: 'send', path: 'path', first: 'first', second: 'second', third: 'third',
       get send() { return send(target); },
       get none() { return at('read ignored member'); },
+      get also() { return at('read second ignored member'); },
       get eq() {
         if (fixture.earlier || fixture.nested) replaceMember();
         return at('read comparison', function (left, right) {
@@ -350,6 +357,7 @@ async function checkMemberArgumentPredicatePrefixes(root) {
         });
       },
       name(name) { assert.equal(this, target); return at(`compute ${name}`, name); },
+      observe(value) { assert.equal(this, target); return at('read earlier comparison operand', value); },
       head(name) {
         assert.equal(this, target);
         assert.equal(name, 'path');
@@ -370,7 +378,7 @@ async function checkMemberArgumentPredicatePrefixes(root) {
       return {trace, result: 'threw', argumentsSeen};
     }
   }
-  let checked = 0, earlierComparisons = 0, nestedComparisons = 0;
+  let checked = 0, earlierComparisons = 0, nestedComparisons = 0, strictComparisons = 0;
   for (const fixture of fixtures) {
     const source = fixture.nested ? nestedSource(fixture, true) :
       fixture.earlier ? earlierSource(fixture, true) : sourceFor(fixture, false);
@@ -389,6 +397,12 @@ async function checkMemberArgumentPredicatePrefixes(root) {
       execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
       const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
       const record = records.find(row => row.source_status !== 2);
+      if (fixture.interleaved && !record?.source_complete) {
+        // The getter belongs after the throwing left operand. A comma
+        // prefix of the complete test would move it before that operation.
+        assert.ok(record?.source_failure?.call_reference, `${label} ${JSON.stringify(record?.source_failure)}`);
+        continue;
+      }
       assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
       const actual = (await import(pathToFileURL(join(output, record.source)))).build;
       for (const state of ['null', 'undefined', 'value']) {
@@ -396,14 +410,15 @@ async function checkMemberArgumentPredicatePrefixes(root) {
         for (let fault = 0; fault <= trace.length; ++fault) {
           assert.deepEqual(observe(actual, fixture, state, fault), observe(original, fixture, state, fault),
             `${label}/${state}/${fault}`);
-          if (fixture.nested) ++nestedComparisons;
+          if (fixture.strict && fixture.nested) ++strictComparisons;
+          else if (fixture.nested) ++nestedComparisons;
           else if (fixture.earlier) ++earlierComparisons;
           else ++checked;
         }
       }
     }
   }
-  return {savedPredicateComparisons: checked, earlierComparisons, nestedComparisons};
+  return {savedPredicateComparisons: checked, earlierComparisons, nestedComparisons, strictComparisons};
 }
 
 async function checkNestedPredicateKeeps(root) {
@@ -2058,8 +2073,9 @@ try {
   checked += nestedImportedComparisons;
   checked += await checkSavedPredicateArguments(root);
   checked += await checkRetainedCallCompletions(root);
-  const {savedPredicateComparisons, earlierComparisons, nestedComparisons} = await checkMemberArgumentPredicatePrefixes(root);
-  checked += savedPredicateComparisons + earlierComparisons + nestedComparisons;
+  const {savedPredicateComparisons, earlierComparisons, nestedComparisons, strictComparisons} =
+    await checkMemberArgumentPredicatePrefixes(root);
+  checked += savedPredicateComparisons + earlierComparisons + nestedComparisons + strictComparisons;
   checked += await checkPredicateKeeps(root);
   checked += await checkNestedPredicateKeeps(root);
   checked += await checkConstructionConditionSnapshots(root);
@@ -2069,7 +2085,8 @@ try {
   checked += await checkReferenceBeforeCyclicAncestry(root);
   checked += await checkSavedLiteralFieldArguments(root);
   checked += await checkLiteralLogicalOperands(root);
-  console.log(JSON.stringify({checked, savedArithmeticTest, nestedImportedComparisons, savedPredicateComparisons, earlierComparisons, nestedComparisons}));
+  console.log(JSON.stringify({checked, savedArithmeticTest, nestedImportedComparisons, savedPredicateComparisons,
+    earlierComparisons, nestedComparisons, strictComparisons}));
 } finally {
   rmSync(root, {recursive: true, force: true});
 }

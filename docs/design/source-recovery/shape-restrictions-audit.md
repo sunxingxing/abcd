@@ -1,5 +1,26 @@
 # 按用户要求进行的恢复条件审计
 
+## 嵌套严格比较的顺序前缀（2026-12-08）
+
+1. **共因。** `DigitalPersonActivityPage` 的方法 `1928783` 在严格比较
+   前执行 getter。`ArgumentPrefixes` 能给实际调用实参保留 getter，却无法
+   证明这里的读取。SDK O0/O2 嵌套比较变体在同一成员引用关卡复现。
+2. **近邻。** 定向测试覆盖命名与计算成员、多个丢弃读取、反转条件、
+   短路路径及异常。左操作数本身有副作用的 48 个近邻保持原结果，受阻
+   的形态需证明 getter 位于两个操作数之间。无额外条件读取的近邻保持
+   原发布。增长探针核对到 800 个按序读取。
+3. **适用条件。** 候选须来自已定位的成员实参。原控制臂入口由当前条件
+   所有，所有有序事件必须按丢弃根的顺序完整执行，再执行原标量比较。
+   有其它入口或在测试操作数中间穿插的效果时，当前逗号前缀无法表达。
+   树流复验前缀中每个原始事件，操作数校验继续验证分支实际读取的值。
+4. **所有者。** 正常路线复用 `SelectionArmCoverage`、已验证控制边及
+   `SelectionRegion::original_prefix`。仅缺少归属的候选复查原臂至谓词
+   的线性区间，借现有表达式所有者查询，延迟分配前缀记录，且保留原
+   合流及 Phi。无新增图或单独的求解入口。
+   [失败轨迹](../../../artifacts/decompile/main-f0151-digital-second-method-trace/trace.log) ·
+   [测试日志](../../../artifacts/decompile/main-f0151-digital-scalar-final-tests/ctest.log) ·
+   [定向对照](../../../artifacts/decompile/main-f0151-digital-scalar-prefix-parity/comparison.json)
+
 ## 嵌套谓词的调用实参前缀（2026-12-08）
 
 1. **共因。** `FindConditionalExpressions` 已证明 PC `999` 属于比较
