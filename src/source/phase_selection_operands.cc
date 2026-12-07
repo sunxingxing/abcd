@@ -1386,13 +1386,17 @@ class OperandSelections {
           (execution == consumer ||
            (plan_.retained_copy_arms && roots_[consumer.value] == execution &&
             corridors_.SameCatch(consumer, execution))) &&
-          StagedReference(region, consumer, input, callee, *result->commit, staged_operand);
+          RetainedReferenceInterval(region, consumer, input, callee, *result->commit, staged_operand);
       if (!separate_stages) {
         Refuse(consumer, local_stage ? CallRouteGate::kLocalStage : CallRouteGate::kSplitCatch, callee);
         return {};
       }
     }
-    if (staged_operand && !separate_stages) return {};
+    // An eager subexpression still needs its complete suffix proof when
+    // the same original catch state covers both the read and the call.
+    if (staged_operand && !separate_stages &&
+        (literal_callee || !RetainedReferenceInterval(region, consumer, input, callee, *result->commit, staged_operand)))
+      return {};
     // Reference evaluation precedes all operands. Existing prefix ownership
     // keeps those snapshots in their original order and catch dispatch.
     operands_.clear();
@@ -1548,7 +1552,7 @@ class OperandSelections {
     std::copy_n(trailing_.begin(), count, selected.trailing.begin());
     return true;
   }
-  bool StagedReference(const SelectionRegion& region, OpId call, UseId argument, OpId read,
+  bool RetainedReferenceInterval(const SelectionRegion& region, OpId call, UseId argument, OpId read,
       WorkBlockId read_commit, const OperandSelection* staged_operand) {
     const auto& invoke = graph_.ops[call.value];
     const auto& property = graph_.ops[read.value];
@@ -4117,14 +4121,26 @@ bool RefreshPhaseSelectionExecutions(const ValueProgram& graph, EvaluationPlan& 
     TreeCheckBudget& budget, bool discover) {
   return RefreshPhaseSelectionExecutions(graph, plan, budget, discover, {});
 }
-static bool PublishVerifiedSelections(const ValueProgram& graph, EvaluationPlan& plan,
+static RetainedArmTrial PublishVerifiedSelections(const ValueProgram& graph, EvaluationPlan& plan,
     std::vector<PhaseSelectionOperand> operands, std::size_t saved_count, TreeCheckBudget& budget,
     const ForOfEvaluationInput* for_of, const ExceptionRegions* exception_regions,
-    std::optional<OpId> retained_call = {}) {
+    std::optional<OpId> retained_call = {}, bool require_complete_references = false) {
   SelectionPublication publication(plan, budget, saved_count);
   if (retained_call) publication.Assign(plan.operations[retained_call->value],
       OpEvaluation{EvaluationKind::kRoot, {}, TemporaryReason::kCrossRegionValue});
   ApplyPhaseSelections(graph, plan, std::move(operands), budget, &publication);
+  if (require_complete_references) {
+    // With a shared arm snapshot, keep the existing fallback unless this
+    // single transaction resolves every native Reference placement.
+    for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+      budget.Step();
+      const OpId call{static_cast<std::uint32_t>(i)};
+      if (!NeedsMemberReference(graph, plan, call)) continue;
+      if (const auto property = MemberProperty(graph, plan, call);
+          property && !PhasedMemberReferencePlaced(graph, plan, call, *property))
+        return RetainedArmTrial::kDeferred;
+    }
+  }
   ExceptionCopyEmission emission;
   const auto verified = VerifyEvaluationForFlow(graph, plan, budget.Remaining(),
       EvaluationFlow::kPhased, for_of, exception_regions, &emission);
@@ -4135,11 +4151,11 @@ static bool PublishVerifiedSelections(const ValueProgram& graph, EvaluationPlan&
     plan.exception_emission = std::move(emission);
     publication.Accept();
     plan.allocated_bytes += budget.ActiveBytes();
-    return true;
+    return RetainedArmTrial::kPublished;
   }
   // A rejected complete replay does not report partial work.
   budget.Step(budget.Remaining().work);
-  return false;
+  return RetainedArmTrial::kRefused;
 }
 bool TryResultSavedSelections(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
     const ForOfEvaluationInput* for_of, const ExceptionRegions* exception_regions) {
@@ -4189,7 +4205,7 @@ bool TryResultSavedSelections(const ValueProgram& graph, EvaluationPlan& plan, T
   if (!uses_saved_root || sealed != plan.phase_selections.end()) return false;
   budget.Release(budget.ActiveBytes() - retained);
   return PublishVerifiedSelections(graph, plan, std::move(operands), saved_count, budget,
-      for_of, exception_regions);
+      for_of, exception_regions) == RetainedArmTrial::kPublished;
 }
 RetainedArmTrial TryRetainedCopyArms(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
     OpId missing_call, const ForOfEvaluationInput* for_of, const ExceptionRegions* exception_regions,
@@ -4203,7 +4219,7 @@ RetainedArmTrial TryRetainedCopyArms(const ValueProgram& graph, EvaluationPlan& 
       [&](const PhiBundle& bundle) {
         budget.Step();
         const auto* edge = std::get_if<EdgeId>(&bundle.incoming);
-        if (!edge || bundle.schedule.steps.size() < 2 || graph.edges[edge->value].kind == FlowEdgeKind::kException)
+        if (!edge || graph.edges[edge->value].kind == FlowEdgeKind::kException)
           return false;
         return std::any_of(bundle.schedule.steps.begin(), bundle.schedule.steps.end(), [&](const CopyStep& step) {
           budget.Step();
@@ -4268,10 +4284,13 @@ RetainedArmTrial TryRetainedCopyArms(const ValueProgram& graph, EvaluationPlan& 
     }
     saved_count += row.saved;
     if (!row.copy_arms) continue;
+    const auto* direct = std::get_if<PhaseCallReference>(&row.owner);
+    covers |= (direct && direct->call == missing_call) ||
+        std::ranges::any_of(row.ancestors, [&](const auto& ancestor) {
+          budget.Step(); return ancestor.call == missing_call;
+        });
     const auto* reference = row.StagedCall();
-    if (!reference || reference->call != missing_call) continue;
-    covers = true;
-    if (!stage_group || !std::holds_alternative<PhaseCallReference>(row.owner)) continue;
+    if (!reference || reference->call != missing_call || !stage_group || !direct) continue;
     const auto& stage = emission.groups[*stage_group];
     if (stage.root == missing_call || stage.root != row.execution ||
         stage.position != StagePosition::kPrefix || !stage.count) continue;
@@ -4288,11 +4307,12 @@ RetainedArmTrial TryRetainedCopyArms(const ValueProgram& graph, EvaluationPlan& 
     row.execution = missing_call;
   }
   if (!covers || sealed != plan.phase_selections.end()) return RetainedArmTrial::kRefused;
-  if (staged && !staged->proved) return RetainedArmTrial::kDeferred;
+  const bool require_complete_references = staged && !staged->proved;
   Require(replaced <= plan.allocated_bytes);
   budget.Release(budget.ActiveBytes() - retained);
-  if (!PublishVerifiedSelections(graph, plan, std::move(operands), saved_count, budget,
-      for_of, exception_regions, retained_call)) return RetainedArmTrial::kRefused;
+  const auto result = PublishVerifiedSelections(graph, plan, std::move(operands), saved_count, budget,
+      for_of, exception_regions, retained_call, require_complete_references);
+  if (result != RetainedArmTrial::kPublished) return result;
   plan.allocated_bytes -= replaced;
   placement.adopted = true;
   return RetainedArmTrial::kPublished;

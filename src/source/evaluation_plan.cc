@@ -2024,9 +2024,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
         lexical_receiver_checks, &prepared_cells);
   };
   const auto represented = [&](const EvaluationPlan& checked, analysis::OpId call, analysis::OpId property) {
-    return MemberReferenceInline(graph, checked, call, property) ||
-        (checked.operations[property.value].kind == EvaluationKind::kPredicateSnapshot &&
-         PhasedGuardedCallee(graph, checked, property, call));
+    return PhasedMemberReferencePlaced(graph, checked, call, property);
   };
   struct Reference { analysis::OpId call, property; };
   const auto first_missing = [&](EvaluationPlan& checked, std::size_t begin = 0)

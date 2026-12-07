@@ -366,7 +366,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
   // tail is absent for a bare arm: the branch edge enters the join directly.
   struct Arm { std::optional<WorkBlockId> tail; EdgeId edge; SelectionOperand value; ValueId merged;
                std::optional<std::size_t> child = {}; std::size_t leaves = 1; bool pure = true;
-               std::optional<UseId> transfer = {}; };
+               std::optional<UseId> transfer = {}; bool retained_copy = false; };
   const auto Undefined = [&](const SelectionOperand& value) {
     auto operand = std::visit([](const auto& v) -> std::optional<ValueOperand> {
       if constexpr (std::is_same_v<std::decay_t<decltype(v)>, ValueId> || std::is_same_v<std::decay_t<decltype(v)>, SpecialValue>)
@@ -655,10 +655,12 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     }
     const auto less = [&](OpId a, OpId b) { budget.Step(); return a < b; };
     std::sort(copy_sources.begin(), copy_sources.end(), less);
-    // Bind every moved root to an actual scheduled source. The snapshot
-    // executes before any parallel copy can overwrite a live destination.
+    // Bind every retained root to an actual scheduled source. Discarded
+    // forests already own their exact interval and contribute only effects.
+    // Both kinds execute before a copy can overwrite a live destination.
     for (const auto root : std::span{arm_effects}.subspan(first)) {
       budget.Step();
+      if (NormalDiscardedExpression(graph.ops[root.value], evaluation.operations[root.value])) continue;
       if (!evaluation.operations[root.value].temporary ||
           !std::binary_search(copy_sources.begin(), copy_sources.end(), root, less)) return false;
     }
@@ -967,8 +969,11 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
         // Reference. The matching phi occurrence owns this argument, while
         // the later Reference replay checks where the argument runs.
         if (borrowed_literal && !blocked_argument(*merged)) return {};
-        if (copies[edge.value] > 1) {
-          if (!pure || !pending.empty()) return {};
+        if (copies[edge.value] > 1 || retained_effect) {
+          // The retained source's writes keep their original edge even
+          // when it supplies the only copy. Check any discarded effects in
+          // the same interval before publishing that schedule.
+          if ((!pure && !retained_effect) || !pending.empty()) return {};
           if (retained_effect && !evaluation.retained_copy_arms && !reads_predicate(*merged)) return {};
           if (arm_effects.size() != first_effect && (!retained_effect || !copy_arm_effects(edge, first_effect)))
             return {};
@@ -988,11 +993,12 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
           if (origin && evaluation.operations[origin->op.value].kind == EvaluationKind::kPhiInput &&
               evaluation.operations[origin->op.value].consumer == input)
             return Arm{at, edge, *result, *merged};
-          return forwarded(at, edge);
+          auto snapshot = forwarded(at, edge);
+          if (snapshot) snapshot->retained_copy = retained_effect;
+          return snapshot;
         }
         const bool discarded_effects = arm_effects.size() != first_effect;
-        if (retained_effect || phi_roots.size() > 1 ||
-            (!producer && discarded_effects && !pending.empty())) return {};
+        if (phi_roots.size() > 1 || (!producer && discarded_effects && !pending.empty())) return {};
         if (producer) {
           // Phased graphs keep register copies; a verified alias of the
           // producer's result is the same value on this edge.
@@ -1322,7 +1328,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
         no->value, header_id, yes->tail, no->tail, join, yes->edge, no->edge};
     region.consequent = yes->value;
     const auto copies_arm = [&](const Arm& side) {
-      return side.child ? result[*side.child].copy_arms : copies[side.edge.value] > 1;
+      return side.child ? result[*side.child].copy_arms : side.retained_copy || copies[side.edge.value] > 1;
     };
     region.copy_arms = copies_arm(*yes) || copies_arm(*no);
     if (region.copy_arms && (!yes->pure || !no->pure || yes_leaves != yes->leaves)) return;

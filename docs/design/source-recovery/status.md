@@ -1,5 +1,31 @@
 # 当前状态
 
+## 仓内动态 ABC `fb8b0c85` · 选择臂的单次旧值传递（2026-12-07）
+
+- `201812/JsonUtil.mjs` 由拒绝转完整，源码 43,005 字节。
+  方法 `202513` 旧版在 PC 1228 留下跨区成员引用。按原异常快照
+  接续常规暂存后，PC 1457 的同快照调用仍需要选区后的求值区间，
+  PC 1511 的实参仍需要保留旧值。最后一处的 PC 1486 转换产出旧值，
+  PC 1490 的更新结果未被读取，原路径只向合流写一项值。
+- 分相选区沿用原边的拷贝计划和有序效果证据，绑定需要保留的结果，
+  并在同一臂保留未读取结果的更新。相同快照和分隔快照均复用原
+  `RetainedReferenceInterval` 的成员读取到实参末尾的顺序和异常证明。
+  共享快照的备选只有同时安置所有待封闭成员引用，才采用原有事务
+  完成独立求值复验。未增加构图或求解入口。
+  [旧版与候选轨迹](../../../artifacts/decompile/main-repo-jsonutil-postfix-copy-proof/trace.log) ·
+  [条件审计](shape-restrictions-audit.md#选择臂的单次旧值传递2026-12-07)
+- 10 项定向 CTest 通过，覆盖原有 O0/O2 的数值更新、多调用共享
+  捕获快照、接收者和模块守卫。真实记录回归核对三处调用的成员读取、
+  转换、更新和调用的原始位置。末处按独立表达式比较 32 组 Node
+  轨迹，包括 `BigInt`、`-0`、NaN、Symbol 转换错误、 getter 或
+  调用抛错，以及转换中替换方法。未运行原应用的 Ark 差分。
+  [定向测试](../../../artifacts/decompile/main-repo-jsonutil-ctest/ctest.log) ·
+  [旧版拒绝](../../../artifacts/decompile/main-repo-jsonutil-ctest/baseline.log)
+- 八条同包记录以 `--workers 8` 定向对照，37 份共同制品逐字节相同。
+  只包含原有七条时，所有阶段次数相同，含 350 次图投影和 98 次求值。
+  含新记录时，调用次数随成功恢复增加，候选峰值 RSS 49,348,608 字节。
+  [匹配制品与阶段统计](../../../artifacts/decompile/main-repo-jsonutil-final/comparison.json)
+
 ## 仓内动态 ABC `fd92b2b2` · 字面量操作数的迭代器关闭暂存（2026-12-07）
 
 - `161274/AudioCardUpdateTask.mjs` 完整恢复，源码 22,018 字节。方法
