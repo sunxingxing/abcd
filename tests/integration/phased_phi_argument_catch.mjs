@@ -154,7 +154,12 @@ function observeSavedCall(run, argument, returned, fault) {
   };
   const firstValue = {};
   const leaf = {get second() { return step('read second', 'leaf'); }};
-  const base = {get observed() { return step('observe empty'); }};
+  const base = {
+    get observed() { return step('observe empty'); },
+    get out() { return step('read outer key', 'send'); },
+    key(value) { return step(['compute outer key', value], value); },
+    tail() { return step('tail', 'tail'); },
+  };
   let targetLoaded = false, firstCalled = false;
   const helper = {
     get eq() {
@@ -178,7 +183,17 @@ function observeSavedCall(run, argument, returned, fault) {
       });
     },
   };
+  const outer = {
+    get send() {
+      const name = targetLoaded ? 'replacement outer method' : 'original outer method';
+      return step('get ' + name, function(value, tail) {
+        assert.equal(this, outer);
+        return step(name, [value, tail]);
+      });
+    },
+  };
   const globals = {
+    outer: {get() { return step('load outer', outer); }},
     referenceHelper: {value: helper},
     target: {get() { targetLoaded = true; return step('load target', target); }},
     first: {value() { firstCalled = true; return step('first', firstValue); }},
@@ -193,7 +208,7 @@ function observeSavedCall(run, argument, returned, fault) {
   for (const [key, descriptor] of Object.entries(globals))
     Object.defineProperty(globalThis, key, {...descriptor, configurable: true});
   try {
-    return {result: run(base, undefined, undefined, undefined, error => {
+    return {result: run(base, helper, undefined, undefined, error => {
       assert.equal(error, marker);
       events.push('catch');
       return 'caught';
@@ -208,20 +223,28 @@ function observeSavedCall(run, argument, returned, fault) {
 
 async function checkNestedResultSaves() {
   let comparisons = 0;
-  for (const observed of [false, true]) {
+  const contexts = [
+    ['standalone', value => value],
+    ['named', value => `globalThis.outer.send(${value})`],
+    ['parameter', value => `globalThis.outer.send(${value})`],
+    ['computed', value => `globalThis.outer[helper.key(helper.out)](${value})`],
+    ['trailing', value => `globalThis.outer.send(${value}, helper.tail())`],
+  ];
+  for (const [context, enclose] of contexts) for (const observed of [false, true]) {
     const empty = observed ? '(helper.observed, undefined)' : 'undefined';
-    const global = 'globalThis.referenceHelper';
+    const global = context === 'parameter' ? 'target' : 'globalThis.referenceHelper';
     const choice = 'globalThis.make((prior = globalThis.first()), prior) || prior';
     const inner = `globalThis.target[${global}.key(${global}.method)](${choice})`;
+    const selection = `${global}.eq((held = ${inner}), null) || ${global}.eq(held, ${empty})
+        ? ${empty} : held[${global}.key(${global}.second)]`;
     const source = `export function run(helper, target, value, box, failure) {
       let held, prior;
       try {
-        return ${global}.eq((held = ${inner}), null) || ${global}.eq(held, ${empty})
-          ? ${empty} : held[${global}.key(${global}.second)];
+        return ${enclose(selection)};
       } catch (error) { return failure(error); }
     }`;
     const {run: original} = await import('data:text/javascript,' + encodeURIComponent(source));
-    const name = observed ? 'nested-result-observed' : 'nested-result';
+    const name = `nested-result-${context}${observed ? '-observed' : ''}`;
     const input = join(directory, name + '.js');
     writeFileSync(input, source);
     for (const opt of [0, 2]) {

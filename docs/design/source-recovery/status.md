@@ -1,5 +1,24 @@
 # 当前状态
 
+## 外部动态 ABC · 条件实参复用已验证的嵌套调用（2026-12-07）
+
+- `f0151/1718126` 的 `EntryAbility.ets` 与
+  `f0151/1035930` 的 `BroadBandHandleCardView.mjs` 完整恢复。
+  首条越过方法 `1719351` 的 PC `2649`。Release、8 worker 与
+  `733991655` 保留产物定向对照三个 ABC 的 49 条记录，原 21 份
+  完整源码及映射、声明和元数据逐字节一致。新产物分别通过 SDK
+  TypeScript 语法解析和 Node 语法检查。
+- 分相前缀扫描此前把已保存调用的内部成员读取当成独立事件。现在在同一
+  callee 发生点重用已验证的保存调用区间，仍检查成功 Commit、结果可用性、
+  外层异常去向和实参顺序。仅当新保存区间已发布且仍有未放置的成员引用时，
+  再运行现有选区发现。未加入新的控制图或支配求解器。
+- 14 项定向 CTest 通过。O0/O2 夹具共 1,920 组保存调用行为对照，覆盖
+  命名与计算属性、参数接收者、后续实参、getter 替换、短路及逐点抛出。
+  目标应用未做设备执行。
+  [定向对照](../../../artifacts/decompile/main-f0151-outer-prefix-acceptance/comparison.json) ·
+  [行为输出](../../../artifacts/decompile/main-f0151-outer-prefix-acceptance/fixture.log) ·
+  [证据审计](shape-restrictions-audit.md#条件实参复用已验证的嵌套调用2026-12-07)
+
 ## 外部动态 ABC · 拼接已验证的嵌套调用（2026-12-07）
 
 - `f0151/721210` 的 `CommonLinkItem.mjs` 从拒绝恢复为完整。原失败位于

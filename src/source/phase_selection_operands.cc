@@ -2791,8 +2791,9 @@ class OperandSelections {
   }
   std::optional<CompletedCall> ReferenceCommit(OpId callee, OpId outer, WorkBlockId end,
       std::optional<EvaluationKind> expected,
-      std::span<const std::optional<std::size_t>> pending = {}) {
+      std::span<const std::optional<std::size_t>> pending = {}, std::optional<OpId> saved_call = {}) {
     auto completed = CompletedReference(callee);
+    if (!completed) completed = saved_call;
     if (!completed && !pending.empty()) {
       // The group is only a dependency candidate until its own prefix check
       // publishes this same callee use. Reuse the original availability and
@@ -3005,7 +3006,20 @@ class OperandSelections {
           continue;
         }
         if (op.exceptional == ExceptionalCompletion::kMayThrow && !corridors_.SameCatch(id, dispatch)) return Refuse(call, CallRouteGate::kPrefixCatch, id);
-        if (saved_root == id) saved_root.reset();
+        // A result-saved tree can contain an already checked Reference
+        // and its own selection. At its exact callee occurrence borrow the
+        // verified interval and advance to its Commit. The adjacent prefix
+        // events still use the outer dispatch and original operand order.
+        std::optional<CompletedCall> saved_reference;
+        if (!saved_roots.empty() && root != id && (!saved_root || saved_root == root) &&
+            MemberReferenceInline(graph_, plan_, root, id) && MemberProperty(graph_, plan_, root) == id) {
+          budget_.Step(std::bit_width(saved_roots.size()));
+          if (std::binary_search(saved_roots.begin(), saved_roots.end(), root) &&
+              corridors_.SameCatch(root, dispatch)) {
+            saved_reference = ReferenceCommit(id, call, end, EvaluationKind::kRoot, {}, root);
+          }
+        }
+        if (saved_reference || saved_root == id) saved_root.reset();
         else if (!saved_roots.empty()) {
           if (saved_root && root != *saved_root && !Pure(op))
             return Refuse(call, CallRouteGate::kPrefixEvent, id);
@@ -3040,7 +3054,8 @@ class OperandSelections {
         }
         const auto expected = inline_calls ? std::nullopt : std::optional{EvaluationKind::kRoot};
         const auto pending = inline_calls ? inline_calls->groups : std::span<const std::optional<std::size_t>>{};
-        if (const auto inner = ReferenceCommit(id, call, end, expected, pending)) {
+        const auto inner = saved_reference ? saved_reference : ReferenceCommit(id, call, end, expected, pending);
+        if (inner) {
           if (inner->placement == EvaluationKind::kInline) {
             // The enclosing eager expression owns the invocation. Replay its
             // proven Reference interval, then reach that expression's root

@@ -17621,3 +17621,29 @@ O0/O2 的同步与异步近邻保留相同的捕获帧时完整导出。另一�
 [定向行为与产物对照](../../../artifacts/decompile/main-saved-call-extension-final/) ·
 [旧引擎拒绝](../../../artifacts/decompile/main-saved-call-extension-validation/baseline.log) ·
 [SDK 回归](../../../tests/integration/phased_phi_argument_catch.mjs)
+
+
+## 条件实参复用已验证的嵌套调用（2026-12-07）
+
+1. `EntryAbility` 方法 `1719351` 在 PC `2356` 先读取外层被调用
+   属性。PC `2560` 的调用在已验证保存计划中有自己的条件实参。外层
+   `Prefix` 从其 callee 进入后遇到内层属性读取，就因为原来的线性扫描
+   看不到它在整个保存区间中的归属而拒绝 PC `2649`。独立 O0/O2 的
+   命名与计算属性夹具在旧版复现跨区域引用拒绝。
+2. 同一修复恢复 `BroadBandHandleCardView` 的方法 `1037142`。
+   夹具从普通点语法换成计算键、把内层调用的接收者换成参数、或在
+   条件后添加后续实参时仍走同一证明。getter 可选择不同函数来观察是否
+   重读引用，异常注入覆盖原 callee 读取和内部首次保存之间的顺序。
+3. `ReferenceCommit` 只消费现有结果保存计划中，确实在该发生点读取
+   callee 的调用根。跳到原成功 Commit 前，仍检查外层异常范围和该结果
+   在前缀结束处可用。原有选区作用域、归属、先前保存和完整源码验证
+   保持各自义务。不同处理器或捕获状态继续由原路径拒绝，或保留独立调度。
+4. `Composition` 仍拥有内部事件与一次执行的证书。`Prefix` 借用
+   该证书保证正常完成，并保有外围事件和异常验证。调整的候选由现有
+   选区发现和发布事务审查，控制流图和支配关系仍由原所有者持有。
+   额外选区扫描仅在新保存区间已通过验证且还有未定成员引用时触发。
+
+[首个前缀拒绝跟踪](../../../artifacts/decompile/main-f0151-outer-prefix-trace/real.log) ·
+[原版 O0/O2](../../../artifacts/decompile/main-f0151-outer-saved-prefix-original/results.json) ·
+[夹具与反例](../../../tests/integration/phased_phi_argument_catch.mjs) ·
+[匹配对照](../../../artifacts/decompile/main-f0151-outer-prefix-acceptance/comparison.json)
