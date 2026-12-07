@@ -14,13 +14,13 @@ struct StatementTransfer {
 struct StatementStop {};
 using StatementSuccessor = std::variant<StatementStop,StatementProgramId,StatementTransfer>;
 enum class StatementProgramKind : std::uint8_t { kBarrier,kTransparent,kExpression,kDecision,kTransfer };
-enum class StatementProgramMode : std::uint8_t { kStructuredTransfers, kForwardLabels };
+enum class StatementProgramMode : std::uint8_t { kStructuredTransfers, kFunctionTransfers, kForwardLabels };
 struct StatementProgramNode {
   StatementProgramKind kind=StatementProgramKind::kBarrier;
   std::optional<StmtId> statement;
   std::array<StatementSuccessor,2> successors;
 };
-// Acyclic source execution programs stop at break and continue transfers.
+// Acyclic source execution programs stop at their admitted abrupt transfers.
 // Forward labels are followed inside this program, and equal terminal
 // transfers share an exit. Lexical bindings and handlers remain barriers.
 // Synthetic graph nodes carry no source operation or invented phi identity.

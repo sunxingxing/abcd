@@ -17,6 +17,22 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `f03c5e0e` · 可选调用后的相同退出（2026-12-07）
+
+- `3368884/CosDataProvider.mjs` 的 `getCosInfoByIdentifier` 在打印阶段拒绝。
+  循环中的方法读取为 `null` 或 `undefined` 时直接返回当前元素，否则先在
+  PC 580 调用方法，再返回同一个绑定。现有语句程序现可证明相同的 `return`
+  和 `throw`，打印时先输出原生 `?.()`，再输出一个原始退出语句。
+  [拒绝跟踪](../../../artifacts/decompile/main-f03c-cosdata-print-trace/trace.log) ·
+  [通用性与边界](shape-restrictions-audit.md#guarded-member-calls-before-return-and-throw-2026-12-07)
+- Release 普通导出生成 11,441 字节完整源码，Node 语法检查通过。PC 580
+  映射到实际 `Log.debug?.(...)`。以 `--workers 8` 定向对照，六条相邻完整
+  记录、先前修过的 `CardController.mjs` 和目标的已有结构产物共 37 份逐字节
+  一致。18 项定向 CTest 和 590 组夹具行为对照通过。真实模块尚未在 Ark VM
+  上运行。批量和 `big.abc` 回归仍暂停。
+  [定向报告](../../../artifacts/decompile/main-f03c-cosdata-final/report.json) ·
+  [CTest](../../../artifacts/decompile/main-f03c-cosdata-final/ctest.log)
+
 ## 仓内动态 ABC `f03c5e0e` · 实参前缀中的快照求值（2026-12-07）
 
 - `2276535/y2.ets` 的 `parsePropertyPredicate` 在 PC 213 调用 `charAt`，结果
