@@ -1,5 +1,29 @@
 # 按用户要求进行的恢复条件审计
 
+## 可选调用结果进入后续谓词（2026-12-08）
+
+1. **共因。** `RuleIdentifier.mjs` 的方法读取已有
+   `kPredicateSnapshot`，但其守卫分支与调用结果所在的
+   后续测试分支不同。旧索引在求解后一个用处前排除同一
+   方法的调用用处，使外层实参前缀无法归属该属性读取。
+   两份真实记录与 SDK O0/O2 的独立编译都复现。
+2. **近邻。** 夹具覆盖命名方法、计算方法、先做可选索引、
+   可选调用后读取可选成员及空值回退。单独的可选调用、
+   或普通方法调用后判空在基线已能恢复。注入 getter 抛错、
+   调用抛错、异步拒绝及非空假值，核对原接收者和回退次数。
+3. **适用条件。** 必须已有同一守卫的唯一调用用处，后续
+   目标须参加现有用处求解，且守卫须属于候选选区。求解
+   需要证实调用和测试有共同归属，仍须独立复验可用性、
+   源码位置、执行顺序和异常派发。独立的值观察与其他
+   接收者不借用该证明。
+4. **所有者。** `IndexPhasePredicate` 复用
+   `PhasedGuardedCallee` 和本轮既有的 SSA 用处闭包与选区
+   归属。仅延后过滤可参与该求解的调用用处，已有前缀
+   校验依然以原事件和派发为准。
+   [基线归属跟踪](../../../artifacts/decompile/main-f0211-selection-chain-trace/real.log) ·
+   [独立编译回归](../../../tests/integration/retained_predicate_operands.mjs) ·
+   [定向对照](../../../artifacts/decompile/main-f0211-guarded-final-parity/comparison.json)
+
 ## 合流后的异常快照与接收者复验（2026-12-08）
 
 1. **共因。** `SerializeTaskSequence.ets` 的两个异常快照原先
