@@ -8,6 +8,7 @@
 #include "../../../src/source/exception_result_stages.h"
 #include "../../../src/source/call_plan.h"
 #include "../../../src/analysis/phased_value_import.h"
+#include "../../../src/analysis/phased_availability_scope.h"
 #include "analysis/ssa_fixture.h"
 #include "abcd/analysis/arithmetic_semantics.h"
 
@@ -87,6 +88,20 @@ void Run(abc::ProfileId profile, Variant variant, std::ostream* output) {
   const bool accepted = variant != Variant::kForeign && variant != Variant::kOtherHandler;
   test::Check(proposal.roots.size() == (accepted ? 1 : 0));
   TreeCheckBudget verification({}); VerifyResultSavedExpressions(graph, plan, stages, proposal, verification);
+  {
+    const PhasedAvailabilityScope availability(graph, {});
+    test::Check(PhasedAvailabilityScope::Verified(graph));
+    TreeCheckBudget shared_budget({}), shared_verification({});
+    const auto shared = PlanResultSavedExpressions(graph, plan, stages, shared_budget);
+    VerifyResultSavedExpressions(graph, plan, stages, shared, shared_verification);
+    test::Check(shared.roots == proposal.roots && shared.operands.size() == proposal.operands.size());
+    for (std::size_t i = 0; i < shared.operands.size(); ++i) {
+      test::Check(shared.operands[i].producer == proposal.operands[i].producer &&
+          shared.operands[i].placement == proposal.operands[i].placement);
+    }
+    test::Check(shared_budget.Work() < budget.Work() &&
+        shared_verification.Work() < verification.Work());
+  }
   if (!accepted) return;
   auto projected = plan;
   TreeCheckBudget application({}); ApplyResultSavedExpressions(graph, projected, stages, proposal, application);

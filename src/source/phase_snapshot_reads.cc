@@ -1,5 +1,7 @@
 #include "phase_snapshot_reads.h"
 
+#include "../analysis/phased_availability_scope.h"
+
 #include <limits>
 
 namespace abcd::source {
@@ -16,20 +18,28 @@ PhaseSnapshotReads::PhaseSnapshotReads(const ValueProgram& graph, const Evaluati
   Need(graph.phases.size() == graph.blocks.size() && plan.operations.size() == graph.ops.size());
   Need(plan.aliases.empty() || plan.aliases.size() == graph.values.size());
   RequireTree(graph.edges.size() < std::numeric_limits<std::uint32_t>::max(), TreeStructureError::kResourceLimit);
-  // All completions, including exceptions: a handler read may bypass the
-  // proposed save even when every ordinary continuation follows it.
-  const auto left = budget.Remaining();
-  auto built = BuildValueDominators(graph, BlockId{entry.value}, {left.bytes, left.work});
-  if (const auto* error = std::get_if<DominatorError>(&built)) {
-    switch (*error) {
-      case DominatorError::kWorkLimit: throw TreeStructureError::kWorkLimit;
-      case DominatorError::kResourceLimit: throw TreeStructureError::kResourceLimit;
-      case DominatorError::kEmptyGraph: case DominatorError::kInvalidEntry:
-      case DominatorError::kInvalidEdge: throw TreeStructureError::kOwnership;
+  // The verified availability scope covers the imported entry and every
+  // completion, including exceptions. Explicit proposals can use another
+  // entry and need the full-flow tree rooted at that entry.
+  if (entry == WorkBlockId{}) borrowed_order_ = PhasedAvailabilityScope::Dominators(graph);
+  if (!borrowed_order_) {
+    const auto left = budget.Remaining();
+    auto built = BuildValueDominators(graph, BlockId{entry.value}, {left.bytes, left.work});
+    if (const auto* error = std::get_if<DominatorError>(&built)) {
+      switch (*error) {
+        case DominatorError::kWorkLimit: throw TreeStructureError::kWorkLimit;
+        case DominatorError::kResourceLimit: throw TreeStructureError::kResourceLimit;
+        case DominatorError::kEmptyGraph: case DominatorError::kInvalidEntry:
+        case DominatorError::kInvalidEdge: throw TreeStructureError::kOwnership;
+      }
     }
+    owned_order_ = std::get<DominatorTree>(std::move(built));
+    budget.Admit(owned_order_.work.allocated_bytes, 1);
+    budget.Step(owned_order_.work.steps);
+    budget.Release(owned_order_.work.allocated_bytes -
+        owned_order_.nodes.capacity() * sizeof(DominatorNode));
   }
-  order_ = std::get<DominatorTree>(std::move(built));
-  budget.Admit(order_.work.allocated_bytes, 1); budget.Step(order_.work.steps);
+  const auto& order = Order();
   budget.Array(demands_, graph.values.size());
   // A dominator subtree is an interval. The extrema of all demand positions
   // suffice for O(1) queries; no per-producer CFG walk or pairwise use scan.
@@ -59,8 +69,8 @@ PhaseSnapshotReads::PhaseSnapshotReads(const ValueProgram& graph, const Evaluati
       // Phi operands are read on the incoming edge, after all block operands.
       position = {graph.blocks[block.value].op_count, 0};
     }
-    Need(block.value < order_.nodes.size());
-    const auto begin = order_.nodes[block.value].begin;
+    Need(block.value < order.nodes.size());
+    const auto begin = order.nodes[block.value].begin;
     if (!begin) continue;
     auto& demand = demands_[canonical.value];
     if (!demand.first || begin < demand.first) { demand.first = begin; demand.earliest = position; }
@@ -108,13 +118,14 @@ bool PhaseSnapshotReads::Available(OpId producer, UseId save) const {
   const auto* source = std::get_if<OpResult>(&graph_.values[canonical.value].origin);
   if (!source || source->op != producer || !source->commit) return false;
   const auto& consumer = graph_.ops[owner->value];
+  const auto& order = Order();
   if (!SourceRead(consumer, plan_.operations[owner->value]) ||
       save.value < consumer.first_use.value || save.value - consumer.first_use.value >= consumer.use_count ||
-      consumer.block.value >= order_.nodes.size() || source->commit->value >= order_.nodes.size()) return false;
+      consumer.block.value >= order.nodes.size() || source->commit->value >= order.nodes.size()) return false;
   const auto shape = DescribeEvaluation(consumer.operation);
   if (!shape || shape->inputs != InputEvaluation::kEager) return false;
-  if (!order_.Dominates(BlockId{source->commit->value}, BlockId{consumer.block.value})) return false;
-  const auto& subtree = order_.nodes[consumer.block.value];
+  if (!order.Dominates(BlockId{source->commit->value}, BlockId{consumer.block.value})) return false;
+  const auto& subtree = order.nodes[consumer.block.value];
   const auto& demand = demands_[canonical.value];
   const Position position{consumer.order, save.value - consumer.first_use.value};
   return demand.first && subtree.begin <= demand.first && demand.last < subtree.end &&

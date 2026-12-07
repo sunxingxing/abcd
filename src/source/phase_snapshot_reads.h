@@ -15,6 +15,7 @@ namespace abcd::source {
 // operand/effect order, Reference identity and every exceptional checkpoint.
 // Rebuild after changing the graph or aliases. Final source-flow verification
 // must check the actual projected save/read sites, including nested operands.
+// The object is local to the active availability scope when it borrows its tree.
 class PhaseSnapshotReads {
  public:
   PhaseSnapshotReads(const analysis::ValueProgram&, const EvaluationPlan&,
@@ -35,7 +36,11 @@ class PhaseSnapshotReads {
   };
   const analysis::ValueProgram& graph_;
   const EvaluationPlan& plan_;
-  analysis::DominatorTree order_;
+  [[nodiscard]] const analysis::DominatorTree& Order() const {
+    return borrowed_order_ ? *borrowed_order_ : owned_order_;
+  }
+  const analysis::DominatorTree* borrowed_order_ = nullptr;
+  analysis::DominatorTree owned_order_;
   std::vector<Demand> demands_;
 };
 }

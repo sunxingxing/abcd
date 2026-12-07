@@ -1,5 +1,23 @@
 # 当前状态
 
+## 外部动态 ABC · 嵌套调用结果的保存证明（2026-12-07）
+
+- `PhaseSnapshotReads` 在同一版本的分相图和入口上借用方法已验证的
+  全边支配树。提案和独立复验各少一次支配树求解，各自仍按当前求值计划
+  索引原始读取。显式使用其他入口时保留独立求解。导入的 21 个已有单测
+  组合对照借用与独立模式，比较计划并检查两端的工作量。
+- Release、8 worker 定向对照三个 ABC 的 49 条记录。状态和产物均无变化，
+  包括 20 份完整源码及其位置映射、声明和元数据。
+  [定向对照](../../../artifacts/decompile/main-nested-reference-snapshot-parity/comparison.json)
+- `f0151/1718126` 仍在方法 `1719351` 的 PC `2560` 拒绝。原始 PC
+  `2549` 的调用结果分别在 PC `2560` 和 `2593` 读取。保存证明已确认
+  首次实参读取是可用的保存点。当前分相计划中，内层引用依赖已选实参，
+  外层引用仍独立保留。接下来需要复用这两项已证明事实来核对完整调用区间，
+  包括第二实参前的事件及异常顺序。SDK O0/O2 的带后续独立 getter 变体
+  也出现跨区域引用拒绝，当前证据尚未证明它与真实样本共用同一个所有权缺口。
+  [求值轨迹](../../../artifacts/decompile/main-f0151-nested-predicate-handoff-trace/real.log) ·
+  [SDK 变体与结果](../../../artifacts/decompile/main-f0151-nested-predicate-baseline/results.json)
+
 ## 外部动态 ABC · 赋值结果进入后续实参判断（2026-12-07）
 
 - `f0151/673522` 的 `UtilGoLoginHelper.mjs` 和 `f0151/1019612` 的
