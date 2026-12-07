@@ -2685,8 +2685,8 @@ class OperandSelections {
     std::optional<OpId> argument;
     State state = State::kUnseen;
   };
-  std::optional<UseId> EarlierLinkInput(OpId root) {
-    const auto input = SavedUse(root, true);
+  std::optional<UseId> SavedEagerInput(OpId root, bool checked) {
+    const auto input = SavedUse(root, checked);
     if (!input) return {};
     const auto& use = graph_.uses[input->value];
     const auto* owner = std::get_if<OpId>(&use.owner);
@@ -2706,14 +2706,14 @@ class OperandSelections {
     const auto argument_root = [&](OpId id) {
       if (SavedArgument(id, true)) return true;
       if (plan_.exception_stage_domain != ExceptionStageDomain::kUniform) return false;
-      const auto use = EarlierLinkInput(id);
+      const auto use = SavedEagerInput(id, true);
       if (!use) return false;
       const auto consumer = std::get<OpId>(graph_.uses[use->value].owner);
       return EnclosingArgument(consumer, roots_[consumer.value]).has_value();
     };
     if (argument_root(root)) return root;
     if (earlier_links_.empty()) {
-      if (!EarlierLinkInput(root)) return {};
+      if (!SavedEagerInput(root, true)) return {};
       earlier_links_.resize(graph_.ops.size());
     }
     const auto next = [&](UseId input) {
@@ -2734,7 +2734,7 @@ class OperandSelections {
         link.state = EarlierLink::State::kResolved;
         break;
       }
-      link.input = EarlierLinkInput(at);
+      link.input = SavedEagerInput(at, true);
       if (!link.input) {
         link.state = EarlierLink::State::kResolved;
         break;
@@ -3404,10 +3404,13 @@ class OperandSelections {
   }
   bool LaterOperands(WorkBlockId at, OpId consumer, OpId execution, UseId last, std::size_t group,
       const LaterSelections& later, GroupDependencies& dependencies, std::vector<PhaseArgumentOperand>& saved) {
-    const auto end = graph_.ops[consumer.value].block;
-    const bool eager_argument = later.Enabled() && plan_.phase_prefix_domain == PhasePrefixDomain::kSelection &&
+    const auto& target = graph_.ops[consumer.value];
+    const auto end = target.block;
+    const bool invoke = std::holds_alternative<ValueInvoke>(target.operation);
+    const bool selection_domain = plan_.phase_prefix_domain == PhasePrefixDomain::kSelection;
+    const bool eager_argument = later.Enabled() && selection_domain &&
         graph_.uses[last.value].role == OperandRole::kArgument &&
-        PhaseCorridors::ConsumesOperands(graph_.ops[consumer.value].operation);
+        PhaseCorridors::ConsumesOperands(target.operation);
     // A pure consumer such as strict equality supplies operand order but
     // has no throw dispatch. Its proved execution owner supplies the scope
     // for throwing later operands inside the enclosing expression.
@@ -3575,14 +3578,22 @@ class OperandSelections {
         // A complete eager argument can have a saved root across a later
         // argument's control or suspension. Visit its existing inline
         // subtree in order and publish only its sole original occurrence.
-        const bool invoke = std::holds_alternative<ValueInvoke>(graph_.ops[consumer.value].operation);
-        const auto argument = plan_.phase_prefix_domain == PhasePrefixDomain::kSelection || !invoke
-            ? SavedArgument(root, false, consumer) : std::nullopt;
+        auto operand = selection_domain || !invoke ? SavedArgument(root, false, consumer) : std::nullopt;
+        auto argument = operand;
+        if (!operand && invoke && selection_domain) {
+          if (const auto input = SavedEagerInput(root, false)) {
+            const auto owner = std::get<OpId>(graph_.uses[input->value].owner);
+            // Order the whole argument at its original call occurrence, but
+            // place the retained value at its precise eager use within it.
+            argument = argument_inputs_[owner.value];
+            operand = input;
+          }
+        }
         if (!IsLaterArgument(argument, consumer, last) ||
             (pending_argument && pending_argument != root) || !follows(*argument))
           return Refuse(consumer, CallRouteGate::kLaterEvent, id);
         if (id == EvaluationThrowSite(plan_, root)) {
-          SaveLaterArgument(saved, root, *argument);
+          SaveLaterArgument(saved, root, *operand);
           pending_argument.reset();
         } else pending_argument = root;
       }

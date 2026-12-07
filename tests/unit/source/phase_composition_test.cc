@@ -15,6 +15,7 @@
 #include "../../../src/source/reference_arguments.h"
 #include "analysis/ssa_fixture.h"
 #include "abcd/analysis/arithmetic_semantics.h"
+#include <string_view>
 
 // Phased composition across a committed selection (call-references.md §5.4).
 // Base: try { r = obj.f(1 + (c ? x : y)); } catch { return; } return r;
@@ -34,6 +35,7 @@ enum class Variant {
   kSelectionForeign,  // Its evaluation is separated by an unrelated getter.
   kSelectionEscape,  // The input is also observed outside the selection.
   kSelectionValue,  // Already complete value call; preserve its original snapshots.
+  kLaterEager, kLaterEagerCopy, kLaterEagerSplit, kLaterEagerForeign,
   kChain,     // A chain of Binaries over the selection, each split by a foreign getter.
   kPureChain  // A run of pure (non-event) typeof wrappers over the selection's Binary.
 };
@@ -659,6 +661,8 @@ void BoundaryCounts() {
 }
 // Returns the planner's work, for linear-scaling checks.
 std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain = 0, bool early_pure = false) {
+  const bool later_eager = variant == Variant::kLaterEager || variant == Variant::kLaterEagerCopy ||
+      variant == Variant::kLaterEagerSplit || variant == Variant::kLaterEagerForeign;
   const bool span = variant == Variant::kMixedSpan || variant == Variant::kMixedSpanCopies || variant == Variant::kMixedSpanSplit;
   const bool mixed = span || variant == Variant::kMixedCondition || variant == Variant::kMixedCopies ||
       variant == Variant::kMixedSplit || variant == Variant::kMixedForeign || variant == Variant::kMixedEscape;
@@ -758,7 +762,7 @@ std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain =
     foreign();
     bytes.insert(bytes.end(), {op(abc::Opcode::kLDA_V8), kArgument});
   }
-  if (!conditional || span) bytes.insert(bytes.end(), {op(abc::Opcode::kADD2_IMM8_V8), 0, kLeft});
+  if ((!conditional && !later_eager) || span) bytes.insert(bytes.end(), {op(abc::Opcode::kADD2_IMM8_V8), 0, kLeft});
   for (std::uint32_t i = 0; variant == Variant::kChain && i < chain; ++i) {
     bytes.insert(bytes.end(), {op(abc::Opcode::kSTA_V8), kArgument});
     foreign();
@@ -768,10 +772,22 @@ std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain =
       variant == Variant::kSelectionValue)
     for (std::uint32_t i = 0; i < chain; ++i) bytes.insert(bytes.end(), {op(abc::Opcode::kTYPEOF_IMM8), 0});
   bytes.insert(bytes.end(), {op(abc::Opcode::kSTA_V8), kArgument});
+  if (later_eager) {
+    foreign();
+    bytes.insert(bytes.end(), {op(abc::Opcode::kSTA_V8), kSnapshot});
+    if (variant == Variant::kLaterEagerCopy)
+      bytes.insert(bytes.end(), {op(abc::Opcode::kLDA_V8), kSnapshot, op(abc::Opcode::kSTA_V8), kLeft});
+    if (variant == Variant::kLaterEagerSplit) bytes.insert(bytes.end(), {op(abc::Opcode::kJMP_IMM8), 2});
+    if (variant == Variant::kLaterEagerForeign) foreign();
+    bytes.insert(bytes.end(), {op(abc::Opcode::kLDTRUE), op(abc::Opcode::kSTRICTEQ_IMM8_V8), 0,
+        variant == Variant::kLaterEagerCopy ? kLeft : kSnapshot, op(abc::Opcode::kSTA_V8), kLeft});
+  }
   const auto before_call = static_cast<std::uint32_t>(bytes.size());
   bytes.insert(bytes.end(), {op(abc::Opcode::kLDA_V8), kCallee});
   if (variant == Variant::kSelectionValue)
     bytes.insert(bytes.end(), {op(abc::Opcode::kCALLARG1_IMM8_V8), 0, kArgument});
+  else if (later_eager)
+    bytes.insert(bytes.end(), {op(abc::Opcode::kCALLTHIS2_IMM8_V8_V8_V8), 0, kObject, kArgument, kLeft});
   else bytes.insert(bytes.end(), {op(abc::Opcode::kCALLTHIS1_IMM8_V8_V8), 0, kObject, kArgument});
   bytes.insert(bytes.end(), {op(abc::Opcode::kSTA_V8), kResult});
   if (variant == Variant::kExtraUse)
@@ -823,6 +839,31 @@ std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain =
   test::Check(evaluation.call_route_refusals.size() < graph.ops.size());
   for (std::size_t i = 1; i < evaluation.call_route_refusals.size(); ++i)
     test::Check(evaluation.call_route_refusals[i - 1].call < evaluation.call_route_refusals[i].call);
+  if (later_eager) {
+    const bool accepted = variant != Variant::kLaterEagerForeign;
+    test::Check(std::holds_alternative<CallPlan>(BuildPhasedCallPlan(graph, evaluation)) == accepted);
+    test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedEvaluationPlan(graph, evaluation)));
+    if (accepted) {
+      const auto read = std::find_if(graph.ops.begin() + callee->value + 1, graph.ops.end(),
+          [](const ValueOp& op) { return std::holds_alternative<ValueNamedRead>(op.operation); });
+      test::Check(read != graph.ops.end());
+      const auto id = static_cast<std::size_t>(read - graph.ops.begin());
+      const auto input = evaluation.operations[id].consumer;
+      test::Check(evaluation.operations[id].kind == EvaluationKind::kInline && input.has_value());
+      const auto& use = graph.uses[input->value];
+      const auto compare = std::get<OpId>(use.owner);
+      test::Check(std::holds_alternative<ValueBinary>(graph.ops[compare.value].operation));
+      test::Check(use.role == OperandRole::kLeft);
+      // The call input fixes the argument's order, but cannot consume the
+      // property itself. Its comparison owns the only original read.
+      auto forged = evaluation;
+      forged.operations[id].consumer = evaluation.operations[compare.value].consumer;
+      if (!forged.phase_references.empty() && forged.phase_references[id])
+        forged.phase_references[id] = forged.operations[id].consumer;
+      test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, forged)));
+    }
+    return evaluation.work;
+  }
   if (variant == Variant::kMixedEscape || variant == Variant::kForeignAfterJoin) {
     const auto gate = variant == Variant::kMixedEscape ? CallRouteGate::kScope : CallRouteGate::kLaterEvent;
     test::Check(std::ranges::count_if(evaluation.call_route_refusals, [&](const CallRouteNote& note) {
@@ -1140,7 +1181,15 @@ std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain =
   return evaluation.work;
 }
 }  // namespace
-int main() {
+int main(int argc, char** argv) {
+  if (argc == 2 && std::string_view(argv[1]) == "--later-eager") {
+    for (const auto profile : {abc::ProfileId::kDynamic1206, abc::ProfileId::kDynamic1301})
+      for (const auto variant : {Variant::kLaterEager, Variant::kLaterEagerCopy, Variant::kLaterEagerSplit,
+                                 Variant::kLaterEagerForeign})
+        Run(profile, variant);
+    return 0;
+  }
+  test::Check(argc == 1);
   for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206, abc::ProfileId::kDynamic1301})
     Run(profile, Variant::kUniformCopies, 0, true);
   std::uint64_t early_work = 0;
