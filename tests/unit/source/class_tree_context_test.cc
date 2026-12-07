@@ -866,7 +866,7 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
       auto forged = draft.tree;
       bool found_call = false;
       for (auto& node : forged.expressions) {
-        auto* call = std::get_if<HostReceiverCallExpr>(&node.expression);
+        auto* call = std::get_if<ExplicitReceiverCallExpr>(&node.expression);
         if (!call) continue;
         Check(!found_call);
         found_call = true;

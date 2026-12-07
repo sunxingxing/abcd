@@ -12,6 +12,7 @@
 #include <type_traits>
 #include <limits>
 #include <map>
+#include <set>
 namespace abcd::source {
 namespace {
 enum class NullishDomain : std::uint8_t { kNull, kUndefined, kOther, kCount };
@@ -1314,6 +1315,219 @@ void PlanForwardGuards(const FunctionTree& tree, const std::vector<Meaning>& exp
   }
 }
 
+// The original invocation must be the first evaluated operation of the
+// continuation. Following its first eager operand keeps a getter before the
+// call's arguments, including when the invocation is used by await or a test.
+std::optional<ExprId> JoinedInvocation(const FunctionTree& tree, StmtId continuation, TreeCheckBudget& budget) {
+  const auto& statement = tree.statements[continuation.value].statement;
+  if (std::holds_alternative<ForInStmt>(statement) || std::holds_alternative<ForOfStmt>(statement) ||
+      std::holds_alternative<SwitchCaseStmt>(statement)) return {};
+  std::optional<ExprId> first;
+  VisitStatementExpressions(statement, [&](ExprId id) { if (!first) first = id; });
+  while (first) {
+    budget.Step();
+    const auto& expression = tree.expressions[first->value].expression;
+    if (const auto* call = std::get_if<ExplicitReceiverCallExpr>(&expression)) {
+      if (call->surface == ReceiverCallSurface::kGroupedOptional) return first;
+    }
+    // Ownership order does not include the pre-operand reference/environment
+    // actions on these grammar forms. They are barriers to a moved getter.
+    if (HostOperationOf(expression) || std::holds_alternative<ClassExpr>(expression) ||
+        std::holds_alternative<SuperCallExpr>(expression) ||
+        std::holds_alternative<GlobalNameExpr>(expression)) return {};
+    first.reset();
+    VisitExpressionChildren(tree, expression, [&](ExprId id) {
+      budget.Step(); if (!first) first = id;
+    });
+  }
+  return {};
+}
+
+// The verified source tree still evaluates both original incoming values.
+// Retiring their stores requires both a nullish partition and proof that no
+// surviving read can see either private binding's former value. A present
+// arm can forward the guard's receiver binding without assigning it again.
+std::optional<OptionalMemberSyntax> JoinedOptionalMember(const FunctionTree& tree, StmtId guard,
+    const ExplicitReceiverCallExpr& call, const StatementMeaning& meaning,
+    const NullishSyntax& plan, std::optional<PrivateReads>& index, TreeCheckBudget& budget) {
+  const auto* callee = std::get_if<SymbolExpr>(&tree.expressions[call.callee.value].expression);
+  const auto* receiver = std::get_if<SymbolExpr>(&tree.expressions[call.receiver.value].expression);
+  if (!callee || !receiver || callee->symbol == receiver->symbol || !meaning.reference) return {};
+  const auto forwarded = *meaning.reference == Reference{receiver->symbol};
+  if (!index) index.emplace(tree, budget);
+  auto& reads = *index;
+  if (!reads.Private(tree, callee->symbol) || reads.reads[callee->symbol.value].occurrences != 1 ||
+      !reads.Private(tree, receiver->symbol)) return {};
+  const auto& receiver_reads = reads.reads[receiver->symbol.value];
+  if (!forwarded && receiver_reads.occurrences != 1) return {};
+  if (forwarded && (!receiver_reads.first || !receiver_reads.last ||
+      *receiver_reads.first < reads.begin[reads.Slot(guard)] ||
+      *receiver_reads.last != reads.begin[call.receiver.value])) return {};
+  if (const auto* base = std::get_if<SymbolId>(&*meaning.reference)) {
+    const auto kind = tree.symbols[base->value].kind;
+    // A computed key or getter can reach captures and module bindings.
+    // Only the original invocation's local binding may carry this identity.
+    if (reads.reads[base->value].captured ||
+        (kind == BindingKind::kParameter && tree.strictness != Strictness::kStrict) ||
+        (kind != BindingKind::kParameter && kind != BindingKind::kLocal &&
+            kind != BindingKind::kCompilerTemporary)) return {};
+  }
+  std::optional<ExprId> member, member_base;
+  const auto formation = meaning.results[0].formation.expression;
+  NullishScratch memory(budget);
+  std::pmr::map<SymbolId, ExprId> values(&memory);
+  std::pmr::set<SymbolId> discarded(&memory);
+  std::pmr::vector<NullishEffectId> pending(&memory);
+  const auto is_undefined = [&](ExprId id) {
+    const auto* literal = std::get_if<TreeLiteral>(&tree.expressions[id.value].expression);
+    return literal && std::holds_alternative<UndefinedLiteral>(*literal);
+  };
+  const auto read_value = [&](ExprId id) -> std::optional<ExprId> {
+    const auto& expression = tree.expressions[id.value].expression;
+    if (const auto* read = std::get_if<SymbolExpr>(&expression)) {
+      budget.Step(std::bit_width(values.size()));
+      if (const auto saved = values.find(read->symbol); saved != values.end()) return saved->second;
+    }
+    if (StableReference(tree, id) == meaning.reference || std::holds_alternative<TreeLiteral>(expression)) return id;
+    return {};
+  };
+  for (std::size_t domain = 0; domain < kDomains; ++domain) {
+    budget.Step();
+    const auto& state = meaning.results[domain];
+    if (!state.valid || state.Abrupt() || !state.formation.valid || state.formation.expression != formation ||
+        !state.assignment || state.transported_assignment) return {};
+    const bool present = domain == static_cast<std::size_t>(NullishDomain::kOther);
+    values.clear();
+    std::optional<ExprId> access, base;
+    const auto store = [&](ExprId id) {
+      const auto* assignment = std::get_if<AssignmentExpr>(&tree.expressions[id.value].expression);
+      const auto* target = assignment ? std::get_if<SymbolTarget>(&assignment->target) : nullptr;
+      if (!target || !reads.Private(tree, target->symbol)) return false;
+      if (target->symbol != callee->symbol && target->symbol != receiver->symbol) {
+        // An arm-local transport may lose its write only if all its reads
+        // belong to this guard. Check retained subtrees again after selection.
+        const auto& use = reads.reads[target->symbol.value];
+        if (use.occurrences && !reads.Within(tree, target->symbol, guard)) return false;
+        budget.Step(std::bit_width(discarded.size()));
+        discarded.insert(target->symbol);
+      }
+      if (meaning.reference == Reference{target->symbol} && (!forwarded || present)) return false;
+      auto value = read_value(assignment->value);
+      if (!value && present && !access) {
+        const auto* read = std::get_if<MemberExpr>(&tree.expressions[assignment->value.value].expression);
+        if (!read || read->lookup != analysis::PropertyLookup::kObject) return false;
+        base = read_value(read->base);
+        if (!base || StableReference(tree, *base) != meaning.reference) return false;
+        access = assignment->value;
+        value = access;
+      }
+      if (!value) return false;
+      budget.Step(std::bit_width(values.size()));
+      values.insert_or_assign(target->symbol, *value);
+      return true;
+    };
+    if (state.effects) pending.push_back(*state.effects);
+    while (!pending.empty()) {
+      budget.Step();
+      const auto id = pending.back();
+      pending.pop_back();
+      const auto& effect = plan.effects[id.value];
+      if (const auto* sequence = std::get_if<NullishEffectSequence>(&effect)) {
+        pending.push_back(sequence->second);
+        pending.push_back(sequence->first);
+      } else {
+        const auto expression = EffectExpression(effect);
+        if (!expression || !store(*expression)) return {};
+      }
+    }
+    if (!store(*state.assignment)) return {};
+    const auto callable = values.find(callee->symbol);
+    const auto explicit_receiver = values.find(receiver->symbol);
+    if (callable == values.end()) return {};
+    if (present) {
+      if (!access || !base || callable->second != access) return {};
+      if (explicit_receiver == values.end()) {
+        if (!forwarded) return {};
+      } else if (StableReference(tree, explicit_receiver->second) != meaning.reference) return {};
+      member = access;
+      member_base = base;
+    } else if (!is_undefined(callable->second) || explicit_receiver == values.end() ||
+        !is_undefined(explicit_receiver->second)) return {};
+  }
+  if (!member || !member_base) return {};
+  // The moved member retains its original key tree. Retiring an arm's
+  // private stores may not leave a key (or reference formation) reading one.
+  const auto surviving = [&](ExprId root) {
+    std::pmr::vector<ExprId> expressions(&memory);
+    expressions.push_back(root);
+    while (!expressions.empty()) {
+      budget.Step();
+      const auto at = expressions.back();
+      expressions.pop_back();
+      const auto& node = tree.expressions[at.value].expression;
+      if (const auto* read = std::get_if<SymbolExpr>(&node)) {
+        budget.Step(std::bit_width(discarded.size()));
+        if (discarded.contains(read->symbol)) return false;
+      }
+      if (const auto* assignment = std::get_if<AssignmentExpr>(&node)) {
+        const auto* target = std::get_if<SymbolTarget>(&assignment->target);
+        budget.Step(std::bit_width(discarded.size()));
+        if (target && discarded.contains(target->symbol)) return false;
+      }
+      if (const auto* update = std::get_if<UpdateExpr>(&node)) {
+        budget.Step(std::bit_width(discarded.size()));
+        if (discarded.contains(update->symbol)) return false;
+      }
+      VisitExpressionChildren(tree, node, [&](ExprId child) { expressions.push_back(child); });
+    }
+    return true;
+  };
+  const auto& read = std::get<MemberExpr>(tree.expressions[member->value].expression);
+  if (const auto* key = std::get_if<ComputedKey>(&read.key); key && !surviving(key->expression)) return {};
+  if (formation && !surviving(*formation)) return {};
+  if (const auto* base = std::get_if<SymbolId>(&*meaning.reference);
+      base && reads.WritesWithin(*base, *member, budget)) return {};
+  return OptionalMemberSyntax{*member, formation.value_or(*member_base), *member, {}, {}, {}};
+}
+
+void PlanJoinedInvocations(const FunctionTree& tree, const std::vector<StatementMeaning>& assigned,
+    std::span<const std::optional<StmtId>> parents, std::span<const StmtId> order,
+    std::span<std::uint32_t> occupied, NullishSyntax& plan, std::optional<PrivateReads>& reads,
+    TreeCheckBudget& budget) {
+  // Existing statement rewrites own their original activation. Borrow their
+  // traversal's parent and scratch arrays; do not move a guard across it.
+  for (auto it = order.rbegin(); it != order.rend(); ++it) {
+    budget.Step();
+    const auto id = *it;
+    const auto parent = parents[id.value];
+    occupied[id.value] = plan.statement_omitted_by[id.value] || plan.statement_projections[id.value] ||
+        (parent && occupied[parent->value]);
+    if (occupied[id.value]) continue;
+    const auto& node = tree.statements[id.value];
+    const auto* block = std::get_if<BlockStmt>(&node.statement);
+    if (!block) continue;
+    const auto children = std::span{tree.children}.subspan(block->first_child, block->child_count);
+    for (std::size_t i = 1; i < children.size(); ++i) {
+      budget.Step();
+      const auto guard = children[i - 1];
+      const auto continuation = children[i];
+      if (!std::holds_alternative<IfStmt>(tree.statements[guard.value].statement) ||
+          plan.statement_projections[guard.value] || plan.statement_omitted_by[guard.value] ||
+          plan.statement_omitted_by[continuation.value]) continue;
+      const auto invocation = JoinedInvocation(tree, continuation, budget);
+      if (!invocation) continue;
+      const auto& call = std::get<ExplicitReceiverCallExpr>(tree.expressions[invocation->value].expression);
+      if (const auto syntax = JoinedOptionalMember(tree, guard, call, assigned[guard.value], plan, reads, budget)) {
+        plan.statement_projections[guard.value] = *syntax;
+        plan.statement_omitted_by[guard.value] = guard;
+        plan.statement_expressions_by[call.callee.value] = guard;
+        plan.statement_expressions_by[call.receiver.value] = guard;
+        plan.joined_calls[invocation->value] = guard;
+      }
+    }
+  }
+}
+
 void PlanContinuations(const FunctionTree& tree,const std::vector<Meaning>& expressions,const std::vector<TextId>& texts,
     const std::vector<PostfixPath>& paths,std::span<std::uint8_t> guarded,NullishSyntax& plan,TreeCheckBudget& budget,
     std::optional<PrivateReads>& reads) {
@@ -1439,10 +1653,12 @@ std::variant<NullishSyntax, TreeStructureError> PlanNullishSyntax(
     TreeCheckBudget budget(limit); const auto count = tree.expressions.size();
     NullishSyntax plan; std::vector<Meaning> meanings; std::vector<Inputs> inputs;
     std::vector<PostfixPath> paths;
-    bool selection = false, binding = false, nullish = false;
+    bool selection = false, binding = false, nullish = false, joined = false;
     for (const auto& node : tree.expressions) {
       budget.Step(); selection |= std::holds_alternative<ConditionalExpr>(node.expression);
       binding |= std::holds_alternative<SymbolExpr>(node.expression) || std::holds_alternative<ThisExpr>(node.expression);
+      if (const auto* call = std::get_if<ExplicitReceiverCallExpr>(&node.expression))
+        joined |= call->surface == ReceiverCallSurface::kGroupedOptional;
       if (const auto* literal = std::get_if<TreeLiteral>(&node.expression))
         nullish |= std::holds_alternative<NullLiteral>(*literal) || std::holds_alternative<UndefinedLiteral>(*literal);
     }
@@ -1672,6 +1888,10 @@ std::variant<NullishSyntax, TreeStructureError> PlanNullishSyntax(
       RequireTree(ready==total,TreeStructureError::kOwnership);
       PlanContinuations(tree,meanings,texts,paths,guarded,plan,budget,private_reads);
       PlanForwardGuards(tree, meanings, texts, paths, order, owners, guarded, plan, budget, private_reads);
+      if (joined) {
+        budget.Array(plan.joined_calls, count);
+        PlanJoinedInvocations(tree, assigned, owners, order, waits, plan, private_reads, budget);
+      }
       std::vector<std::uint8_t> continuations;
       std::vector<std::optional<StmtId>> prefixes;
       budget.Array(continuations,total);budget.Array(prefixes,count);budget.Array(plan.statement_retained_by,count);
@@ -1848,7 +2068,8 @@ std::size_t NullishSyntax::Storage() const {
   const auto bytes=[]<class T>(const std::vector<T>& values){return values.capacity()*sizeof(T);};
   return bytes(effects)+bytes(projections)+bytes(omitted_by)+bytes(omitted_properties_by)+
       bytes(statement_projections)+bytes(statement_assignments)+bytes(statement_continuations)+bytes(statement_tail_effects)+bytes(statement_transfers)+bytes(statement_forms)+
-      bytes(statement_omitted_by)+bytes(statement_expressions_by)+bytes(statement_retained_by)+bytes(statement_properties_by);
+      bytes(statement_omitted_by)+bytes(statement_expressions_by)+bytes(statement_retained_by)+bytes(statement_properties_by)+
+      bytes(joined_calls);
 }
 bool NullishSyntax::Retains(ExprId root, ExprId child) const {
   return Retains(NullishRoot{root},child);

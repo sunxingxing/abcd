@@ -1177,8 +1177,9 @@ class OperandCheck {
           original_.operations[i].intrinsic_expression=expression;
           constexpr std::uint32_t kValuePrefix = 1;
           constexpr std::uint32_t kMemberPrefix = 2;
-          if (const auto* host = std::get_if<HostReceiverCallExpr>(&tree_.expressions[expression.value].expression)) {
-            RequireMeaning(constants_.host_operations.Contains(HostOperation::kCallReceiver) &&
+          if (const auto* host = std::get_if<ExplicitReceiverCallExpr>(&tree_.expressions[expression.value].expression)) {
+            RequireMeaning((host->surface == ReceiverCallSurface::kGroupedOptional ||
+                constants_.host_operations.Contains(HostOperation::kCallReceiver)) &&
                 operation.receiver == analysis::InvokeReceiver::kExplicit &&
                 operation.form == analysis::CallArgumentForm::kRegisters &&
                 op.use_count >= kMemberPrefix && operation.arguments == op.use_count - kMemberPrefix, Error::kOperand);

@@ -403,7 +403,7 @@ class Check {
               std::is_same_v<T, AwaitExpr> || std::is_same_v<T, YieldExpr> ||
               std::is_same_v<T, MemberMutationExpr> || std::is_same_v<T, FieldDefinitionExpr> || std::is_same_v<T, PrivateFieldExpr> ||
               std::is_same_v<T, CallExpr> || std::is_same_v<T, ConstructExpr> ||
-              std::is_same_v<T, DynamicImportExpr> || std::is_same_v<T, ArrayPatternExpr> || std::is_same_v<T, HostIteratorExpr> || std::is_same_v<T, HostReceiverCallExpr> ||
+              std::is_same_v<T, DynamicImportExpr> || std::is_same_v<T, ArrayPatternExpr> || std::is_same_v<T, HostIteratorExpr> || std::is_same_v<T, ExplicitReceiverCallExpr> ||
               std::is_same_v<T, ObjectRestExpr> || std::is_same_v<T, ArgumentSnapshotExpr> ||
               std::is_same_v<T, ArrayExpr> || std::is_same_v<T, ArrayElement> ||
               std::is_same_v<T, ObjectExpr> || std::is_same_v<T, ClassExpr> ||

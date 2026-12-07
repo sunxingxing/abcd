@@ -3309,7 +3309,7 @@ class FlowCheck {
       Require(flow_.expressions[owner.value].has_value(), Error::kPlacement);
       const auto& invocation = tree_.expressions[flow_.expressions[owner.value]->value].expression;
       const auto* call = std::get_if<CallExpr>(&invocation);
-      const auto* hosted = std::get_if<HostReceiverCallExpr>(&invocation);
+      const auto* hosted = std::get_if<ExplicitReceiverCallExpr>(&invocation);
       Require(call || hosted, Error::kPlacement);
       const auto arguments = call ? call->arguments : hosted->arguments;
       const auto& operation = graph_.ops[owner.value];

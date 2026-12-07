@@ -148,7 +148,7 @@ ExpressionPrecedence TreeExpressionPrecedence(const TreeExpression& node) {
     }
     else if constexpr (std::is_same_v<T, UpdateExpr>) return value.result == UpdateResult::kPostfix ? P::kPostfix : P::kUnary;
     else if constexpr (std::is_same_v<T, MemberExpr> || std::is_same_v<T, CallExpr> ||
-                       std::is_same_v<T, DynamicImportExpr> || std::is_same_v<T, HostIteratorExpr> || std::is_same_v<T, HostReceiverCallExpr> ||
+                       std::is_same_v<T, DynamicImportExpr> || std::is_same_v<T, HostIteratorExpr> || std::is_same_v<T, ExplicitReceiverCallExpr> ||
                        std::is_same_v<T, ConstructExpr> || std::is_same_v<T, SuperCallExpr>) return P::kPostfix;
     else if constexpr (std::is_same_v<T, FieldDefinitionExpr> || std::is_same_v<T, ArrayElement>) return P::kLowest;
     else {

@@ -572,12 +572,13 @@ class StructureCheck {
         RequireTree(expression.operation == TreeLogical::kAnd || expression.operation == TreeLogical::kOr ||
                     expression.operation == TreeLogical::kNullish,
                     Error::kUnsupportedSyntax);
-      } else if constexpr (std::is_same_v<T, HostIteratorExpr> || std::is_same_v<T, HostReceiverCallExpr>) {
-        const auto operation = HostOperationOf(node.expression);
-        RequireTree(operation.has_value(), Error::kUnsupportedSyntax);
-        if constexpr (std::is_same_v<T, HostReceiverCallExpr>)
-          RequireTree(expression.arguments.first <= tree_.arguments.size() &&
-              expression.arguments.count <= tree_.arguments.size() - expression.arguments.first, Error::kRange);
+      } else if constexpr (std::is_same_v<T, HostIteratorExpr>) {
+        RequireTree(HostOperationOf(node.expression).has_value(), Error::kUnsupportedSyntax);
+      } else if constexpr (std::is_same_v<T, ExplicitReceiverCallExpr>) {
+        RequireTree(expression.surface == ReceiverCallSurface::kHost ||
+            expression.surface == ReceiverCallSurface::kGroupedOptional, Error::kUnsupportedSyntax);
+        RequireTree(expression.arguments.first <= tree_.arguments.size() &&
+            expression.arguments.count <= tree_.arguments.size() - expression.arguments.first, Error::kRange);
       } else if constexpr (std::is_same_v<T, ArgumentSnapshotExpr>) {
         RequireTree(expression.form==ArgumentSnapshotForm::kNativeEntry || expression.form==ArgumentSnapshotForm::kExactFactory,Error::kUnsupportedSyntax);
         if(expression.form==ArgumentSnapshotForm::kNativeEntry) {
@@ -945,7 +946,7 @@ class StructureCheck {
         if (frame.next_child == 1) { ++frame.next_child; return *call->array_arguments; }
         return {};
       }
-      if (const auto* call = std::get_if<HostReceiverCallExpr>(&syntax))
+      if (const auto* call = std::get_if<ExplicitReceiverCallExpr>(&syntax))
         return NextCall(frame, call->callee, call->arguments, call->receiver);
       if (const auto* construct = std::get_if<ConstructExpr>(&syntax)) {
         if (const auto* arguments = std::get_if<ArgumentRange>(&construct->arguments))
@@ -1021,7 +1022,7 @@ class StructureCheck {
                         std::is_same_v<T, SymbolConstructorExpr> ||
                         std::is_same_v<T, ArgumentSnapshotExpr> ||
                         std::is_same_v<T, DynamicImportExpr> || std::is_same_v<T, ArrayPatternExpr> || std::is_same_v<T, NewTargetExpr> || std::is_same_v<T, ThisExpr> || std::is_same_v<T, CallExpr> ||
-                        std::is_same_v<T, ConstructExpr> || std::is_same_v<T, HostReceiverCallExpr> || std::is_same_v<T, SuperCallExpr> || std::is_same_v<T, EmptyArrayExpr> ||
+                        std::is_same_v<T, ConstructExpr> || std::is_same_v<T, ExplicitReceiverCallExpr> || std::is_same_v<T, SuperCallExpr> || std::is_same_v<T, EmptyArrayExpr> ||
                         std::is_same_v<T, EmptyObjectExpr> || std::is_same_v<T, ObjectExpr> || std::is_same_v<T, ArrayExpr> || std::is_same_v<T, ArrayElement> || std::is_same_v<T, FunctionExpr>);
         }
       }, tree_.expressions[expression->value].expression);

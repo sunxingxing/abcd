@@ -1461,7 +1461,28 @@ class TreePrinter {
     Push(std::string_view(")"));
     Push(ExpressionOperand{node.operand, {ExpressionGrammar::kAssignmentValue}});
   }
-  void Expression(HostReceiverCallExpr node) {
+  void Expression(ExplicitReceiverCallExpr node, ExprId id) {
+    if (node.surface == ReceiverCallSurface::kGroupedOptional) {
+      const auto& joined = Nullish().joined_calls;
+      if (joined.empty() || !joined[id.value]) throw Error::kUnsupportedContext;
+      const auto guard = *joined[id.value];
+      if (!Nullish().statement_projections[guard.value]) throw Error::kUnsupportedContext;
+      Append("(");
+      Push(std::string_view(")"));
+      Push(ArgumentCursor{node.arguments, 0});
+      Push(std::string_view(")("));
+      const auto& projection = Nullish().Projection(NullishRoot{guard});
+      const auto& optional = std::get<OptionalMemberSyntax>(projection);
+      const auto& member = std::get<MemberExpr>(Tree().expressions[optional.member.value].expression);
+      if (const auto* key = std::get_if<ComputedKey>(&member.key)) {
+        BeginExpression(optional.member);
+        Push(std::string_view("]"));
+        Push(ExpressionOperand{key->expression, {ExpressionGrammar::kAssignmentValue}});
+        Push(std::string_view("?.["));
+        Push(ExpressionOperand{optional.base, {PostfixContext::kMemberBase}});
+      } else PrintNullish(projection, ExpressionObservation::kValue);
+      return;
+    }
     BeginHostCall(HostOperation::kCallReceiver);
     Push(std::string_view("])"));
     Push(ArgumentCursor{node.arguments, 0});
@@ -3003,6 +3024,7 @@ class TreePrinter {
           std::is_same_v<std::decay_t<decltype(node)>, MemberMutationExpr>)
         Expression(node, operand.statement_start, operand.context.in);
       else if constexpr (std::is_same_v<std::decay_t<decltype(node)>, CallExpr>) Expression(node, operand.statement_start);
+      else if constexpr (std::is_same_v<std::decay_t<decltype(node)>, ExplicitReceiverCallExpr>) Expression(node, id);
       else if constexpr (std::is_same_v<std::decay_t<decltype(node)>, GlobalNameExpr> ||
           std::is_same_v<std::decay_t<decltype(node)>, YieldExpr>) Expression(node, operand.context.in);
       else if constexpr (std::is_same_v<std::decay_t<decltype(node)>, TreeLiteral>) ContextLiteral(node,operand);

@@ -357,7 +357,12 @@ struct FieldDefinitionExpr {
 };
 struct DynamicImportExpr { ExprId specifier; };
 struct HostIteratorExpr { IteratorHostOperation operation; ExprId operand; };
-struct HostReceiverCallExpr { ExprId callee, receiver; ArgumentRange arguments; };
+enum class ReceiverCallSurface : std::uint8_t { kHost, kGroupedOptional };
+struct ExplicitReceiverCallExpr {
+  ExprId callee, receiver;
+  ArgumentRange arguments;
+  ReceiverCallSurface surface = ReceiverCallSurface::kHost;
+};
 // One certified array-pattern protocol action (array-patterns.md): acquire
 // reads the iterable, step/close read the private pattern record. Prints only
 // inside the verified contiguous ArrayPatternSurface as native `[t, ...] = e`.
@@ -370,7 +375,7 @@ using TreeExpression = std::variant<TreeLiteral, SymbolExpr, GlobalNameExpr, Rea
     SymbolConstructorExpr, ThisExpr, MemberExpr, PrivateFieldExpr,
                                     UnaryExpr, AwaitExpr, YieldExpr, BinaryExpr, LogicalExpr, ConditionalExpr, AssignmentExpr, UpdateExpr, SequenceExpr,
                                     CallExpr, ConstructExpr, EmptyArrayExpr, EmptyObjectExpr, ObjectExpr, FunctionExpr,
-                                    ArgumentSnapshotExpr, ClassExpr, FieldDefinitionExpr, SuperCallExpr, ArrayExpr, ArrayElement, DeleteExpr, MemberMutationExpr, BigIntExpr, NewTargetExpr, ObjectRestExpr, PatternFailureExpr, RegExpExpr, TemplateObjectExpr, DynamicImportExpr, ArrayPatternExpr, NamedTdzExpr, HostIteratorExpr, HostReceiverCallExpr>;
+                                    ArgumentSnapshotExpr, ClassExpr, FieldDefinitionExpr, SuperCallExpr, ArrayExpr, ArrayElement, DeleteExpr, MemberMutationExpr, BigIntExpr, NewTargetExpr, ObjectRestExpr, PatternFailureExpr, RegExpExpr, TemplateObjectExpr, DynamicImportExpr, ArrayPatternExpr, NamedTdzExpr, HostIteratorExpr, ExplicitReceiverCallExpr>;
 inline std::optional<HostOperation> HostOperationOf(const TreeExpression& expression) {
   if (const auto* iterator = std::get_if<HostIteratorExpr>(&expression)) {
     switch (iterator->operation) {
@@ -378,7 +383,8 @@ inline std::optional<HostOperation> HostOperationOf(const TreeExpression& expres
       case IteratorHostOperation::kCheckObject: return HostOperation::kCheckObject;
     }
   }
-  if (std::holds_alternative<HostReceiverCallExpr>(expression)) return HostOperation::kCallReceiver;
+  if (const auto* call = std::get_if<ExplicitReceiverCallExpr>(&expression);
+      call && call->surface == ReceiverCallSurface::kHost) return HostOperation::kCallReceiver;
   if (const auto* construct = std::get_if<ConstructExpr>(&expression))
     if (const auto* arguments = std::get_if<ArrayArguments>(&construct->arguments);
         arguments && arguments->form == ArrayArgumentForm::kHostConstructApply)
