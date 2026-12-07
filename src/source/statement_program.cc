@@ -83,6 +83,7 @@ void IndexPredecessors(const StatementAdjacency& graph, bool postdominance, Tree
 StatementProgram BuildStatementProgram(const FunctionTree& tree, TreeCheckBudget& budget,
     StatementProgramMode mode) {
   const bool follow_labels = mode == StatementProgramMode::kForwardLabels;
+  const bool function_transfers = mode == StatementProgramMode::kFunctionTransfers;
   StatementProgram result;const auto count=tree.statements.size();
   // Each original statement can contribute one more node: a block exit, a
   // terminal transfer, or a loop's implicit continuation. The root is extra.
@@ -123,8 +124,8 @@ StatementProgram BuildStatementProgram(const FunctionTree& tree, TreeCheckBudget
     budget.Array(result.label_exits, result.nodes.size());
     budget.Array(result.bound_scopes, count);
     budget.Array(destinations, count);
-    root_body(tree.body, StatementStop{});
   }
+  if (follow_labels || function_transfers) root_body(tree.body, StatementStop{});
   for(std::size_t i=0;i<count;++i) {
     budget.Step();std::optional<StmtId> body;
     const auto& statement=tree.statements[i].statement;
@@ -137,8 +138,8 @@ StatementProgram BuildStatementProgram(const FunctionTree& tree, TreeCheckBudget
       // Dispatch and fallthrough can enter each case independently. Model
       // transfers within its body and stop before the next case.
       root_body(clause->body, StatementStop{});
-    } else if (follow_labels) {
-      // Independent roots prevent a forward region from crossing a handler,
+    } else if (follow_labels || function_transfers) {
+      // Independent roots prevent a projection from crossing a handler,
       // finalizer or iteration protocol.
       if (const auto* guarded = std::get_if<TryStmt>(&statement)) {
         root_body(guarded->body, StatementStop{});
@@ -192,7 +193,9 @@ StatementProgram BuildStatementProgram(const FunctionTree& tree, TreeCheckBudget
     } else if(const auto* transfer=std::get_if<BreakStmt>(&syntax)) {
       node.kind = follow_labels ? StatementProgramKind::kTransparent : StatementProgramKind::kTransfer;
       node.successors[0] = transfer_exit({StatementTransferKind::kBreak, transfer->target});
-    } else if (follow_labels && (std::holds_alternative<ReturnStmt>(syntax) || std::holds_alternative<ThrowStmt>(syntax))) {
+    } else if ((follow_labels || function_transfers) &&
+        (std::holds_alternative<ReturnStmt>(syntax) || std::holds_alternative<ThrowStmt>(syntax))) {
+      if (function_transfers) node.kind = StatementProgramKind::kTransfer;
       node.successors[0] = StatementStop{};
     }
     // Other statements retain their actual normal successor for dominance,

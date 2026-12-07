@@ -246,6 +246,8 @@ struct StatementResult {
   bool valid = false;
   std::optional<SymbolId> destination;
   std::optional<ExprId> assignment;
+  // Break/continue name their target. A return/throw is represented by an
+  // original statement, and the shared projection emits that occurrence.
   std::optional<StatementTransfer> completion;
   std::optional<StmtId> transfer_statement;
   std::optional<NullishEffectId> effects;
@@ -258,6 +260,7 @@ struct StatementResult {
   // removal is provisional until the final surviving-read census succeeds.
   std::optional<ExprId> transported_assignment;
   std::optional<StmtId> owning_statement;
+  bool Abrupt() const { return completion || transfer_statement; }
 };
 struct StatementMeaning {
   std::optional<Reference> reference;
@@ -330,6 +333,24 @@ bool SameResult(const FunctionTree& tree, const std::vector<TextId>& texts, Resu
     else if constexpr (std::is_same_v<T, NumberLiteral>) return value.bits == other.bits;
     else { static_assert(std::is_same_v<T, TextId>); return texts[value.value] == texts[other.value]; }
   }, *x);
+}
+bool SameCompletion(const FunctionTree& tree, const std::vector<TextId>& texts,
+    const StatementResult& left, const StatementResult& right) {
+  if (left.completion != right.completion) return false;
+  if (left.completion || left.transfer_statement == right.transfer_statement) return true;
+  if (!left.transfer_statement || !right.transfer_statement) return false;
+  const auto& a = tree.statements[left.transfer_statement->value].statement;
+  const auto& b = tree.statements[right.transfer_statement->value].statement;
+  if (const auto* x = std::get_if<ReturnStmt>(&a)) {
+    const auto* y = std::get_if<ReturnStmt>(&b);
+    return y && x->implicit_receiver == y->implicit_receiver &&
+        (x->value == y->value || (x->value && y->value && SameResult(tree, texts, *x->value, *y->value)));
+  }
+  const auto* x = std::get_if<ThrowStmt>(&a);
+  const auto* y = std::get_if<ThrowStmt>(&b);
+  // A shared statement keeps its operand verbatim. Duplicated completions
+  // can share a read of the same binding or an equal literal at that point.
+  return x && y && SameResult(tree, texts, x->value, y->value);
 }
 Meaning Interpret(const FunctionTree& tree, ExprId id, const std::vector<Meaning>& meanings, const std::vector<TextId>& texts) {
   const auto& expression = tree.expressions[id.value].expression;
@@ -533,13 +554,13 @@ StatementMeaning FollowStatements(StatementMeaning result,const StatementMeaning
   // the cell; moving the RHS into its base retains execution and throw order.
   const auto& completed=result.results[0];
   if(!result.reference && completed.valid && completed.assignment && completed.destination &&
-      !completed.effects && !completed.completion && !completed.formation.expression &&
+      !completed.effects && !completed.Abrupt() && !completed.formation.expression &&
       !completed.formation.preceding_read && next.opaque && next.opaque->expression) {
     const auto* tail=std::get_if<ProjectedStatement>(&*next.opaque->expression);
     bool common=tail && next.reference==Reference{*completed.destination};
     for(const auto& part:result.results) {
       budget.Step();common &= part.valid && part.expression==completed.expression &&
-        part.assignment==completed.assignment && part.destination==completed.destination && !part.effects && !part.completion &&
+        part.assignment==completed.assignment && part.destination==completed.destination && !part.effects && !part.Abrupt() &&
         part.formation.valid && !part.formation.expression && !part.formation.preceding_read;
     }
     if(common) {
@@ -555,18 +576,18 @@ StatementMeaning FollowStatements(StatementMeaning result,const StatementMeaning
   result.evaluation=FollowEvaluation(result.evaluation,next.evaluation,plan,budget);
   const auto transparent=[](const StatementMeaning& meaning) {
     return !meaning.reference && std::all_of(meaning.results.begin(),meaning.results.end(),[](const auto& value){
-      return value.valid && value.formation.valid && !value.expression && !value.effects && !value.completion &&
+      return value.valid && value.formation.valid && !value.expression && !value.effects && !value.Abrupt() &&
           !value.formation.expression && !value.formation.preceding_read;
     });
   };
   if(transparent(result))result.opaque=next.opaque;
   else if(!transparent(next))result.opaque.reset();
-  const bool follows=std::any_of(result.results.begin(),result.results.end(),[](const auto& value){return !value.completion;});
+  const bool follows=std::any_of(result.results.begin(),result.results.end(),[](const auto& value){return !value.Abrupt();});
   const bool compatible=!result.reference || !next.reference || result.reference==next.reference;
   if(follows && !result.reference)result.reference=next.reference;
   for(std::size_t domain=0;domain<kDomains;++domain) {
     auto& current=result.results[domain];const auto& value=next.results[domain];
-    if(current.completion)continue;
+    if(current.Abrupt())continue;
     // Effects may compose only after the same guard's formation. Preserve
     // their original occurrences/order inside its nonnull activation; never
     // move a write/call before a later predicate or reference-forming event.
@@ -593,7 +614,8 @@ StatementMeaning FollowStatements(StatementMeaning result,const StatementMeaning
   }
   return result;
 }
-StatementMeaning DecideStatements(const Meaning& condition,const StatementMeaning& yes,const StatementMeaning& no) {
+StatementMeaning DecideStatements(const FunctionTree& tree, const std::vector<TextId>& texts,
+    const Meaning& condition,const StatementMeaning& yes,const StatementMeaning& no) {
   StatementMeaning result;
   if(!condition.predicate)return result;
   result.reference=condition.reference;
@@ -613,7 +635,7 @@ StatementMeaning DecideStatements(const Meaning& condition,const StatementMeanin
     else {
       value=a;value.formation=Join(a.formation,b.formation);
       value.valid &= b.valid && a.expression==b.expression &&
-        a.destination==b.destination && a.completion==b.completion && a.effects==b.effects &&
+        a.destination==b.destination && SameCompletion(tree,texts,a,b) && a.effects==b.effects &&
         a.transported_assignment==b.transported_assignment;
       if(!value.transfer_statement)value.transfer_statement=b.transfer_statement;
     }
@@ -623,7 +645,8 @@ StatementMeaning DecideStatements(const Meaning& condition,const StatementMeanin
   return result;
 }
 StatementMeaning InterpretStatement(const FunctionTree& tree, StmtId id,
-    const std::vector<Meaning>& expressions, const std::vector<StatementMeaning>& statements,
+    const std::vector<Meaning>& expressions, const std::vector<TextId>& texts,
+    const std::vector<StatementMeaning>& statements,
     StatementObservation observation,NullishSyntax& plan,TreeCheckBudget& budget,
     std::optional<PrivateReads>& reads, const StatementMeaning* following = nullptr) {
   StatementMeaning result;
@@ -667,7 +690,7 @@ StatementMeaning InterpretStatement(const FunctionTree& tree, StmtId id,
       result=FollowStatements(std::move(result),statements[tree.children[block->first_child+i].value],plan,budget,tree,reads);
   } else if (const auto* branch = std::get_if<IfStmt>(&node)) {
     StatementMeaning empty;for(auto& value:empty.results)value.valid=true;
-    result=DecideStatements(expressions[branch->condition.value],statements[branch->consequent.value],
+    result=DecideStatements(tree,texts,expressions[branch->condition.value],statements[branch->consequent.value],
       branch->alternate ? statements[branch->alternate->value] : empty);
     if(statements[branch->consequent.value].evaluation &&
         (!branch->alternate || statements[branch->alternate->value].evaluation))
@@ -886,7 +909,7 @@ std::optional<StatementChoice> ChooseStatement(const FunctionTree& tree,const St
   std::optional<StmtId> transfer;
   for(const auto& value:meaning.results) {
     if(!value.valid || !value.formation.valid || value.formation.expression!=nil.formation.expression ||
-       value.completion!=nil.completion)return {};
+       !SameCompletion(tree,texts,value,nil))return {};
     if(!transfer)transfer=value.transfer_statement;
   }
   std::optional<ExprId> assignment;
@@ -1085,6 +1108,27 @@ std::optional<ExprId> GuardedAccess(const FunctionTree& tree, const NullishProje
   return call && call->reference == CallReference::kGuardedMember ? access : std::nullopt;
 }
 
+std::optional<SymbolId> GuardedBinding(const FunctionTree& tree, const NullishProjection& projection) {
+  const auto access = GuardedAccess(tree, projection);
+  if (!access) return {};
+  const auto callee = std::get<CallExpr>(tree.expressions[access->value].expression).callee;
+  return std::get<SymbolExpr>(tree.expressions[callee.value].expression).symbol;
+}
+
+void SealProjectedGuards(const FunctionTree& tree, const NullishSyntax& plan,
+    std::span<std::uint8_t> guarded, TreeCheckBudget& budget) {
+  if (guarded.empty()) return;
+  const auto seal = [&](const auto& projections) {
+    for (const auto& projection : projections) {
+      budget.Step();
+      if (!projection) continue;
+      if (const auto binding = GuardedBinding(tree, *projection)) guarded[binding->value] = 0;
+    }
+  };
+  seal(plan.projections);
+  seal(plan.statement_projections);
+}
+
 void PlanForwardGuards(const FunctionTree& tree, const std::vector<Meaning>& expressions,
     const std::vector<TextId>& texts, const std::vector<PostfixPath>& paths,
     std::span<const StmtId> lexical_order, std::span<const std::optional<StmtId>> lexical_parents,
@@ -1098,18 +1142,6 @@ void PlanForwardGuards(const FunctionTree& tree, const std::vector<Meaning>& exp
     if (block && block->label) { labels = true; break; }
   }
   if (!labels) return;
-  const auto seal = [&](const auto& projections) {
-    for (const auto& projection : projections) {
-      budget.Step();
-      if (!projection) continue;
-      if (const auto access = GuardedAccess(tree, *projection)) {
-        const auto callee = std::get<CallExpr>(tree.expressions[access->value].expression).callee;
-        guarded[std::get<SymbolExpr>(tree.expressions[callee.value].expression).symbol.value] = 0;
-      }
-    }
-  };
-  seal(plan.projections);
-  seal(plan.statement_projections);
   if (std::none_of(guarded.begin(), guarded.end(), [&](bool value) { budget.Step(); return value; })) return;
 
   // Candidates may cross lexical label scaffolding but never another syntax
@@ -1230,14 +1262,14 @@ void PlanForwardGuards(const FunctionTree& tree, const std::vector<Meaning>& exp
             value = edge(node.successors[0], meanings);
             break;
           case StatementProgramKind::kExpression:
-            value = FollowStatements(InterpretStatement(tree, *node.statement, expressions, no_children,
+            value = FollowStatements(InterpretStatement(tree, *node.statement, expressions, texts, no_children,
                 observation, plan, budget, reads), edge(node.successors[0], meanings), plan, budget, tree, reads);
             break;
           case StatementProgramKind::kDecision: {
             const auto& branch = std::get<IfStmt>(tree.statements[node.statement->value].statement);
             const auto& yes = edge(node.successors[0], meanings);
             const auto& no = edge(node.successors[1], meanings);
-            value = DecideStatements(expressions[branch.condition.value], yes, no);
+            value = DecideStatements(tree, texts, expressions[branch.condition.value], yes, no);
             break;
           }
           case StatementProgramKind::kTransfer:
@@ -1262,10 +1294,7 @@ void PlanForwardGuards(const FunctionTree& tree, const std::vector<Meaning>& exp
       }
     }
     if (!chosen) continue;
-    const auto access = GuardedAccess(tree, chosen->syntax);
-    if (!access) continue;
-    const auto callee = std::get<CallExpr>(tree.expressions[access->value].expression).callee;
-    if (std::get<SymbolExpr>(tree.expressions[callee.value].expression).symbol != symbol) continue;
+    if (GuardedBinding(tree, chosen->syntax) != symbol) continue;
     const auto root = *graph.nodes[entry.value].statement;
     plan.statement_projections[root.value] = chosen->syntax;
     plan.statement_continuations[root.value] = chosen->continuation;
@@ -1286,22 +1315,30 @@ void PlanForwardGuards(const FunctionTree& tree, const std::vector<Meaning>& exp
 }
 
 void PlanContinuations(const FunctionTree& tree,const std::vector<Meaning>& expressions,const std::vector<TextId>& texts,
-    const std::vector<PostfixPath>& paths,bool guarded,NullishSyntax& plan,TreeCheckBudget& budget,
+    const std::vector<PostfixPath>& paths,std::span<std::uint8_t> guarded,NullishSyntax& plan,TreeCheckBudget& budget,
     std::optional<PrivateReads>& reads) {
-  if(!guarded)return;
+  if(guarded.empty())return;
+  SealProjectedGuards(tree,plan,guarded,budget);
+  const bool recover_function_transfers = std::any_of(guarded.begin(), guarded.end(), [&](bool value) {
+    budget.Step(); return value;
+  });
   bool transfers=false;
   for(const auto& statement:tree.statements) {
     budget.Step();
     if (std::holds_alternative<LoopStmt>(statement.statement) ||
         std::holds_alternative<ForInStmt>(statement.statement) ||
         std::holds_alternative<ForOfStmt>(statement.statement) ||
-        std::holds_alternative<SwitchCaseStmt>(statement.statement)) {
+        std::holds_alternative<SwitchCaseStmt>(statement.statement) ||
+        (recover_function_transfers && (std::holds_alternative<ReturnStmt>(statement.statement) ||
+          std::holds_alternative<ThrowStmt>(statement.statement)))) {
       transfers = true;
       break;
     }
   }
   if(!transfers)return;
-  const auto program=BuildStatementProgram(tree,budget);const auto count=program.nodes.size();
+  const auto mode = recover_function_transfers ? StatementProgramMode::kFunctionTransfers :
+      StatementProgramMode::kStructuredTransfers;
+  const auto program=BuildStatementProgram(tree,budget,mode);const auto count=program.nodes.size();
   std::vector<StatementMeaning> discarded,assigned;
   std::vector<std::uint32_t> first,last;
   std::vector<std::optional<StmtId>> owners;std::vector<StatementProgramId> pending;
@@ -1329,16 +1366,18 @@ void PlanContinuations(const FunctionTree& tree,const std::vector<Meaning>& expr
         case StatementProgramKind::kTransparent:value=successor(node.successors[0],meanings);break;
         case StatementProgramKind::kTransfer:
           value=successor(node.successors[0],meanings);
+          if (std::holds_alternative<StatementStop>(node.successors[0]))
+            for (auto& outcome : value.results) outcome.valid = true;
           for(auto& outcome:value.results)outcome.transfer_statement=node.statement;
           break;
         case StatementProgramKind::kExpression: {
           const auto following=successor(node.successors[0],meanings);
-          value=FollowStatements(InterpretStatement(tree,*node.statement,expressions,empty,
+          value=FollowStatements(InterpretStatement(tree,*node.statement,expressions,texts,empty,
               observation,plan,budget,reads,&following),following,plan,budget,tree,reads);
           break;
         }
         case StatementProgramKind::kDecision:
-          value=DecideStatements(expressions[std::get<IfStmt>(tree.statements[node.statement->value].statement).condition.value],
+          value=DecideStatements(tree,texts,expressions[std::get<IfStmt>(tree.statements[node.statement->value].statement).condition.value],
             successor(node.successors[0],meanings),successor(node.successors[1],meanings));break;
       }
     }
@@ -1368,6 +1407,12 @@ void PlanContinuations(const FunctionTree& tree,const std::vector<Meaning>& expr
       }
     }
     if(!chosen)continue;
+    const auto binding = GuardedBinding(tree, chosen->syntax);
+    if (chosen->transfer && !binding) {
+      const auto& transfer = tree.statements[chosen->transfer->value].statement;
+      if (std::holds_alternative<ReturnStmt>(transfer) || std::holds_alternative<ThrowStmt>(transfer)) continue;
+    }
+    if (binding) guarded[binding->value] = 0;
     const auto root=*node.statement;plan.statement_projections[root.value]=chosen->syntax;
     if (tail) {
       if (plan.statement_tail_effects.empty()) budget.Array(plan.statement_tail_effects, tree.statements.size());
@@ -1591,8 +1636,8 @@ std::variant<NullishSyntax, TreeStructureError> PlanNullishSyntax(
       }
       for(std::size_t at=0;at<ready;++at) {
         budget.Step();const auto id=order[at];
-        statements[id.value]=InterpretStatement(tree,id,meanings,statements,StatementObservation::kDiscarded,plan,budget,private_reads);
-        assigned[id.value]=InterpretStatement(tree,id,meanings,assigned,StatementObservation::kAssigned,plan,budget,private_reads);
+        statements[id.value]=InterpretStatement(tree,id,meanings,texts,statements,StatementObservation::kDiscarded,plan,budget,private_reads);
+        assigned[id.value]=InterpretStatement(tree,id,meanings,texts,assigned,StatementObservation::kAssigned,plan,budget,private_reads);
         if(const auto* block=std::get_if<BlockStmt>(&tree.statements[id.value].statement)) budget.Step(2 * std::uint64_t{block->child_count});
         if(std::holds_alternative<IfStmt>(tree.statements[id.value].statement)) {
           auto chosen=ChooseStatement(tree,statements[id.value],texts,paths,&plan,private_reads,budget,id);
@@ -1625,7 +1670,7 @@ std::variant<NullishSyntax, TreeStructureError> PlanNullishSyntax(
         if(owners[id.value] && !--waits[owners[id.value]->value]) order[ready++]=*owners[id.value];
       }
       RequireTree(ready==total,TreeStructureError::kOwnership);
-      PlanContinuations(tree,meanings,texts,paths,!guarded.empty(),plan,budget,private_reads);
+      PlanContinuations(tree,meanings,texts,paths,guarded,plan,budget,private_reads);
       PlanForwardGuards(tree, meanings, texts, paths, order, owners, guarded, plan, budget, private_reads);
       std::vector<std::uint8_t> continuations;
       std::vector<std::optional<StmtId>> prefixes;
@@ -1680,6 +1725,8 @@ std::variant<NullishSyntax, TreeStructureError> PlanNullishSyntax(
             continuations[current.value]=1;
             auto& projection=*plan.statement_projections[current.value];
             if(plan.statement_continuations[current.value])retain(*plan.statement_continuations[current.value]);
+            if (const auto transfer = plan.statement_transfers[current.value])
+              VisitStatementExpressions(tree.statements[transfer->value].statement, retain);
             if (!plan.statement_tail_effects.empty() && plan.statement_tail_effects[current.value])
               push(*plan.statement_tail_effects[current.value]);
             std::visit([&](const auto& part){using T=std::decay_t<decltype(part)>;
@@ -1713,6 +1760,9 @@ std::variant<NullishSyntax, TreeStructureError> PlanNullishSyntax(
           const auto& node=tree.statements[id.value].statement;
           if(const auto* branch=std::get_if<IfStmt>(&node)) omit(*selected,branch->condition);
           else if(const auto* expression=std::get_if<ExpressionStmt>(&node)) omit(*selected,expression->expression);
+          else if (plan.statement_transfers[selected->value] != id &&
+              (std::holds_alternative<ReturnStmt>(node) || std::holds_alternative<ThrowStmt>(node)))
+            VisitStatementExpressions(node, [&](ExprId expression) { omit(*selected, expression); });
         }
         StatementChildren(tree,id,[&](StmtId child) {
           budget.Step();if(selected) plan.statement_omitted_by[child.value]=selected;order[ready++]=child;

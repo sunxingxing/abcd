@@ -3837,6 +3837,9 @@ if(BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/optional_postfix.mjs $<TARGET_FILE:optional_postfix_decode_test> --decoded)
     add_test(NAME optional_continuation_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/loop_optional_calls.mjs --tree $<TARGET_FILE:optional_continuation_test>)
+    add_test(NAME optional_abrupt_cli_test COMMAND ${ABCD_NODE_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/optional_abrupt.mjs $<TARGET_FILE:abc_structure> $<TARGET_FILE:abc_semantic>
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/optional_abrupt)
     add_test(NAME optional_statement_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/optional_statement.mjs $<TARGET_FILE:optional_statement_test>)
     add_test(NAME forward_tree_source_test COMMAND ${ABCD_NODE_EXECUTABLE}

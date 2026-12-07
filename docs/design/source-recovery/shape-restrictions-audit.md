@@ -16934,3 +16934,29 @@ complete construction proof before it can join a reference.
 [旧版 O2](../../../artifacts/decompile/main-f03c-y2-snapshot-production/baseline-fixture-o2/manifest.json) ·
 [夹具与反例](../../../tests/integration/argument_prefix_snapshot.mjs) ·
 [真实记录与制品对照](../../../artifacts/decompile/main-f03c-y2-snapshot-production/report.json)
+
+## Guarded member calls before return and throw (2026-12-07)
+
+1. `CosDataProvider.mjs` 的原始树在 `null`、`undefined` 和实际调用路径各有
+   一个返回，三个返回读取同一绑定。既有语句摘要只承认循环或分支跳转，
+   导致本应使用原生可选调用的已保存方法落入普通调用打印。SDK O2 的
+   `for…of` 夹具在同一打印点复现；O0 夹具继续走已有投影。
+2. 回归覆盖函数体与循环、顺序与嵌套守卫、相等与不同的退出值。端到端夹具
+   比较接收者、跳过实参、返回和抛出、迭代器关闭以及 `finally`。内联 cleanup
+   抛出时按已核对的 ABC 异常边验证第二次 cleanup。跨前向标签的值退出、
+   不同但文本相同的副作用表达式仍缺少合并证明。
+3. 所有空值分区必须共享退出种类、返回语义与操作数。可以保留共享的原语句，
+   或合并读取同一绑定及相同字面量的副本。实参和 getter 仍在原生可选调用中
+   按原序求值，等效退出读取在调用之后。不同返回值或异常载荷保持拒绝合并；
+   保留的退出语句有真实范围，其余副本记录为边界。
+4. `StatementProgram` 复用原语句图与支配验证，`ChooseStatement` 在既有空值
+   摘要中消费共同退出。有尚未投影的成员调用时，才让结构化图包含函数级
+   退出和独立的保护区入口。目标方法的图构建和支配求解各一次，原有 71 个
+   节点中可达节点由 19 增至 71；无额外图复制或求解重试。
+
+[原始退出树](../../../artifacts/decompile/main-f03c-cosdata-statement-tree/trace.log) ·
+[O2 基线拒绝](../../../artifacts/decompile/main-f03c-cosdata-production/fixture-o2-baseline/manifest.json) ·
+[行为夹具](../../../tests/integration/optional_abrupt.mjs) ·
+[归属及范围回归](../../../tests/unit/source/optional_continuation_test.cc) ·
+[图计数](../../../artifacts/decompile/main-f03c-cosdata-program-counts) ·
+[真实记录](../../../artifacts/decompile/main-f03c-cosdata-final/report.json)
