@@ -232,7 +232,15 @@ struct ConstructionDependencies::Impl {
         for (const auto& condition : region.conditions) { budget.Step(); parents[condition.branch.value] = region.merged; }
         if (region.logical) for (const auto branch : region.logical->shared_branches) { budget.Step(); parents[branch.value] = region.merged; }
         for (const auto effect : region.arm_effects) bind_effect(effect, region.merged);
-        for (const auto& prefix : region.original_condition_prefixes) bind_effect(prefix.operation, prefix.branch);
+        for (const auto& prefix : region.original_condition_prefixes) {
+          budget.Step();
+          const auto at = prefix.operation.value;
+          if (roles[at] != Role::kOperation) continue;
+          // A scalar test can explicitly save a root before a later effect.
+          // The value-use parent reads that save; the test prefix evaluates it.
+          parents[at] = prefix.branch;
+          roles[at] = Role::kOwnedEffect;
+        }
       }
       std::size_t ordered = 0;
       for (std::size_t i = 0; i < count; ++i) {
