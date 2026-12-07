@@ -726,6 +726,16 @@
 
 ## 仓内动态 ABC `d16ea822` · 两个样式模块的精确嵌入恢复（2026-12-06 至 12-07）
 
+- 用户再次确认使用精确宿主绑定。主线 `bb6e6ef50` 用 `--workers 8` 定向导出，
+  两份宿主源码仍完整并通过 Node 语法检查、SDK O0/O2 回编。有绑定、无绑定和
+  仅源码三组共 24 份制品与各自保留基线逐字节一致。普通导出仍各有一个缺口。
+  扩展实包测试覆盖继承索引没有 setter 时抛出 `TypeError`，以及 setter 成功但
+  未写入时保留空位，后者的样式值为 `:blue`。两个失败路径都不读取
+  迭代器的 `return`。六项定向 CTest 通过，Ark 预览器用原始 setter 与同字节的
+  宿主源码隔离回编再次完成 2,112 组对照。CSS 原始测试副本仍只重定向未使用的
+  应用导入，完整模块仍待设备验证。
+  [导出与行为对照](../../../artifacts/decompile/main-d16-style-host-confirmed-bb6e6ef50/report.json) ·
+  [定向 CTest](../../../artifacts/decompile/main-d16-style-host-confirmed-bb6e6ef50/ctest.log)
 - 用户确认采用精确 Ark 宿主绑定。主线 `78cda57c0` 用 `--workers 8`
   完整导出 `6900048` 和 `6917464`。两份发布原文通过 Node 检查和 SDK O0/O2 回编。
   有绑定、无绑定和仅源码三组共 24 份制品与各自保留基线逐字节一致。
