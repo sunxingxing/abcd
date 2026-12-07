@@ -359,7 +359,9 @@ std::vector<std::optional<ValueId>> DominatingSnapshots(const ValueProgram& grap
     if (!source) continue;
     const auto& definition = graph.values[source->value];
     const bool phi = std::holds_alternative<PhiDefinition>(definition.origin);
-    if (!definition.domain.IsLanguage()) continue;
+    // Only already-proved private catch transport can retain a Hole token.
+    // Ordinary selection reads still require a language value.
+    if (!(exceptional ? AdmitsCatchSnapshotValue(plan, definition.domain) : definition.domain.IsLanguage())) continue;
     if (exceptional) {
       if (!phi && !std::holds_alternative<CatchDefinition>(definition.origin)) continue;
     } else if (!phi || !definition.first_use || !graph.uses[definition.first_use->value].next) {
@@ -454,7 +456,7 @@ std::optional<analysis::ValueId> CatchSnapshotInputAt(const ValueProgram& graph,
   if (!definition) return {};
   const auto& copy = graph.ops[definition->op.value];
   const auto input = StorageCopyInput(graph, copy);
-  if (!input || !HasRetainedEvaluationValue(graph, plan, *input) ||
+  if (!input || !HasRetainedCatchSnapshotValue(graph, plan, *input) ||
       !ValueAvailableAt(graph, dominators, *input, block, order)) return {};
   if (read == SnapshotRead::kCurrent) {
     // Every new input activation reaching this read still needs the

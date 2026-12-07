@@ -3,6 +3,7 @@
 #include "evaluation_aliases.h"
 #include "for_in_evaluation.h"
 #include "for_of_evaluation.h"
+#include "phi_copy_checks.h"
 
 #include <new>
 #include <algorithm>
@@ -29,16 +30,12 @@ std::optional<analysis::ValueOperand> PhiInputDemand(const analysis::ValueProgra
   if (const auto root = plan.phis->IdentityRoot(*target)) return ValueOperand{*root};
   return use.operand;
 }
-bool HasRetainedEvaluationValue(const analysis::ValueProgram& graph,
-    const EvaluationPlan& plan, analysis::ValueId id) {
-  return RetainedEvaluationLifetime(graph, plan, id).has_value();
-}
-std::optional<EvaluationStorageLifetime> RetainedEvaluationLifetime(const analysis::ValueProgram& graph,
+namespace {
+std::optional<EvaluationStorageLifetime> StorageLifetime(const analysis::ValueProgram& graph,
     const EvaluationPlan& plan, analysis::ValueId id) {
   using namespace analysis;
-  if (id.value >= graph.values.size()) return {};
   const auto& value = graph.values[id.value];
-  if (value.life != ValueLife::kLive || !value.domain.IsLanguage()) return {};
+  if (value.life != ValueLife::kLive) return {};
   if (plan.for_of && id.value < plan.for_of->bindings.size() && plan.for_of->bindings[id.value])
     return EvaluationStorageLifetime::kIteration;
   if (plan.for_in && id.value < plan.for_in->values.size() && plan.for_in->values[id.value] &&
@@ -62,6 +59,21 @@ std::optional<EvaluationStorageLifetime> RetainedEvaluationLifetime(const analys
     }
     return {};
   }, value.origin);
+}
+}  // namespace
+bool HasRetainedEvaluationValue(const analysis::ValueProgram& graph,
+    const EvaluationPlan& plan, analysis::ValueId id) {
+  return RetainedEvaluationLifetime(graph, plan, id).has_value();
+}
+std::optional<EvaluationStorageLifetime> RetainedEvaluationLifetime(const analysis::ValueProgram& graph,
+    const EvaluationPlan& plan, analysis::ValueId id) {
+  if (id.value >= graph.values.size() || !graph.values[id.value].domain.IsLanguage()) return {};
+  return StorageLifetime(graph, plan, id);
+}
+bool HasRetainedCatchSnapshotValue(const analysis::ValueProgram& graph,
+    const EvaluationPlan& plan, analysis::ValueId id) {
+  return id.value < graph.values.size() && AdmitsCatchSnapshotValue(plan, graph.values[id.value].domain) &&
+      StorageLifetime(graph, plan, id).has_value();
 }
 bool IsArrayCursorInput(const analysis::ValueProgram& graph,
     const EvaluationPlan& plan, const analysis::OperandUse& use) {

@@ -559,7 +559,7 @@ ExceptionCopyEmission BuildExceptionCopyEmission(const ValueProgram& graph,
         auto source = SnapshotOperand(plan, copy, uses_equivalents(root)
             ? std::span<const std::optional<ValueId>>{equivalents.values} : std::span<const std::optional<ValueId>>{});
         if (const auto* value = std::get_if<ValueId>(&source); value &&
-            (!HasRetainedEvaluationValue(graph, plan, *value) ||
+            (!HasRetainedCatchSnapshotValue(graph, plan, *value) ||
              !ValueAvailableAt(graph, order->Dominators(), *value, start.block, start.order))) {
           // Keep the original copies for snapshot equality and exit coverage.
           // Only this physical save may read an earlier equivalent value.

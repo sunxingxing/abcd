@@ -23,11 +23,6 @@ struct Predecessor {
   std::optional<EdgeId> edge;
   bool multiple = false;
 };
-bool Transport(ValueKinds kinds) {
-  return !kinds.IsEmpty() && !kinds.Contains(VmValueKind::kEnvironment) &&
-         !kinds.Contains(VmValueKind::kOtherInternal) &&
-         !kinds.Contains(VmValueKind::kPropertyEnumerator) && !kinds.Contains(VmValueKind::kPatternRecord);
-}
 }  // namespace
 
 std::variant<HoleProtocol, HoleProtocolError> AnalyzeHoleProtocol(
@@ -80,7 +75,7 @@ std::variant<HoleProtocol, HoleProtocolError> AnalyzeHoleProtocol(
           std::get_if<OpResult>(&value.origin) ? std::optional{std::get<OpResult>(value.origin).op} : std::nullopt,
           {}, ValueId{v}});
       if (!owned_value(v) && value.first_use && value.domain.Contains(VmValueKind::kHole)) {
-        Require(Transport(value.domain), Error::kEscape);
+        Require(IsHoleTransportDomain(value.domain), Error::kEscape);
         if (const auto* produced = std::get_if<OpResult>(&value.origin)) {
           Require(produced->op.value < graph.ops.size());
           const auto& operation = graph.ops[produced->op.value].operation;
@@ -170,7 +165,7 @@ std::variant<HoleProtocol, HoleProtocolError> AnalyzeHoleProtocol(
         continue;
       Require(!graph.phases.empty(), Error::kEscape);
       const auto payload = operand(op, 1);
-      Require(Transport(graph.values[payload.value].domain), Error::kEscape);
+      Require(IsHoleTransportDomain(graph.values[payload.value].domain), Error::kEscape);
       // Pinned interpreter NOTEQ reads vreg as left, acc as right. With Hole
       // on the left the slow path cannot invoke user coercion; this is an
       // identity test, not arbitrary JS loose equality on a private token.
@@ -259,7 +254,7 @@ std::variant<HoleProtocol, HoleProtocolError> AnalyzeHoleProtocol(
       }
       const auto kinds = graph.values[value->value].domain;
       if (!kinds.Contains(VmValueKind::kHole)) continue;
-      Require(Transport(kinds), Error::kEscape);
+      Require(IsHoleTransportDomain(kinds), Error::kEscape);
       if (const auto* phi = std::get_if<ValueId>(&use.owner)) {
         Require(!graph.phases.empty(), Error::kEscape);
         Require(phi->value < graph.values.size() &&

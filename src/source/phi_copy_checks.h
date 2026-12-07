@@ -7,6 +7,7 @@
 #include "../analysis/value_phi.h"
 #include "evaluation_aliases.h"
 #include "evaluation_flow.h"
+#include "hole_protocol.h"
 #include "tree_checks.h"
 #include <algorithm>
 
@@ -182,17 +183,20 @@ inline ParallelCopy ScheduledPhiCopy(ParallelCopy copy,
     if (const auto anchor = aliases[source->value]) copy.source = *anchor;
   return copy;
 }
+inline bool AdmitsPhiValue(PhiDomain domain, analysis::ValueKinds kinds) {
+  return kinds.IsLanguage() || (domain == PhiDomain::kHoleTransport && IsHoleTransportDomain(kinds));
+}
+inline bool AdmitsCatchSnapshotValue(const EvaluationPlan& plan, analysis::ValueKinds kinds) {
+  const auto domain = plan.holes && plan.holes->phi_transport && plan.phis
+      ? plan.phis->domain : PhiDomain::kLanguage;
+  return AdmitsPhiValue(domain, kinds);
+}
 inline void CheckPhiDomain(const analysis::ValueProgram& graph, const analysis::OperandUse& use,
     PhiDomain domain) {
-  const auto admitted = [domain](analysis::ValueKinds kinds) {
-    return kinds.IsLanguage() || (domain == PhiDomain::kHoleTransport && !kinds.IsEmpty() &&
-        !kinds.Contains(analysis::VmValueKind::kEnvironment) && !kinds.Contains(analysis::VmValueKind::kOtherInternal) &&
-        !kinds.Contains(analysis::VmValueKind::kPropertyEnumerator) && !kinds.Contains(analysis::VmValueKind::kPatternRecord));
-  };
   const auto destination = std::get<analysis::ValueId>(use.owner);
-  RequirePhiCopy(admitted(graph.values[destination.value].domain), PhiCopyError::kDomain);
+  RequirePhiCopy(AdmitsPhiValue(domain, graph.values[destination.value].domain), PhiCopyError::kDomain);
   if (const auto* source = std::get_if<analysis::ValueId>(&use.operand))
-    RequirePhiCopy(admitted(graph.values[source->value].domain), PhiCopyError::kDomain);
+    RequirePhiCopy(AdmitsPhiValue(domain, graph.values[source->value].domain), PhiCopyError::kDomain);
 }
 }  // namespace abcd::source
 #endif

@@ -43,7 +43,7 @@ void IndexEnumerationSteps(const ValueProgram& graph, const EvaluationPlan& eval
       const auto operand = normalize(phis.copies[c].source);
       const auto* value = std::get_if<ValueId>(&operand);
       if ((!evaluation.exception_emission.bundles.empty() && evaluation.exception_emission.bundles[b]) ||
-          (value && (plan.values[value->value] || !HasRetainedEvaluationValue(graph, evaluation, *value)))) {
+          (value && (plan.values[value->value] || !HasRetainedCatchSnapshotValue(graph, evaluation, *value)))) {
         refused[member->loop] = 1;
         continue;
       }
@@ -144,7 +144,7 @@ void IndexForwardedStages(const ValueProgram& graph, const EvaluationPlan& evalu
     if (edge.kind != FlowEdgeKind::kException || !op) { region.refused = true; continue; }
     for (const auto& assignment : std::span{assignments}.subspan(region.save->first, region.save->count)) {
       q.Step(); const auto* value = std::get_if<ValueId>(&assignment.source);
-      if (value && (!HasRetainedEvaluationValue(graph, evaluation, *value) ||
+      if (value && (!HasRetainedCatchSnapshotValue(graph, evaluation, *value) ||
           !ValueAvailableAt(graph, flow.dominators, *value, edge.source, graph.ops[op->value].order))) {
         region.refused = true;
         break;

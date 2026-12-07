@@ -1,5 +1,28 @@
 # 按用户要求进行的恢复条件审计
 
+## 私有异常快照的 Hole 传递（2026-12-08）
+
+1. **共因。** `GSDebugUploadTaskPage.mjs` 中，属性读取与成员调用
+   前的快照都拷贝自同一次 Phi 激活。原快照归并以语言值域作为
+   存储条件，遗漏了已有的 `HoleProtocol`。同样的条件还挡住了
+   迭代器关闭入口的赋值投影，留下一条没有源码所有者的异常边赋值。
+2. **近邻。** 同一 Phi 的双拷贝单测覆盖纯语言值、混合 `Hole`、
+   绕过第一次拷贝、换值及更窄值域。独立编译的 O0/O2 近邻组合
+   普通调用、可选链和 `await`，覆盖多层 `try`、`catch`、`finally`
+   及循环。固定 SDK 的这些近邻未产生与现场相同的快照对。
+3. **适用条件。** 混合值必须处于已验证的 `Hole` Phi 传递协议，
+   且确实存在可读的保留存储。复用仍取决于同一次激活、原始可用性、
+   值域兼容和调用的异常派发。关闭与推进的投影须独立核对每条
+   受影响的异常边、绑定和到达定义。普通表达式的存储检查仍只接纳
+   语言值。删除 `Hole` 证明会使伪造的快照归并失败。
+4. **所有者。** `HoleProtocol` 定义私有传递值域，保留存储判定
+   由 `HasRetainedCatchSnapshotValue` 提供给快照归并、异常赋值、
+   `for…of` 关闭和推进，以及 `for…in` 转发和推进。各阶段沿用
+   已有的 Phi、支配与异常边索引，继续由独立验证检查原始路径。
+   [原始快照](../../../artifacts/decompile/main-f0195-debug-upload-snapshots/trace.log) ·
+   [关闭入口见证](../../../artifacts/decompile/main-f0195-debug-upload-close-hypothesis/trace.log) ·
+   [分析回归](../../../tests/unit/source/exception_copies_test.cc)
+
 ## 后续实参的嵌套求值（2026-12-08）
 
 1. **共因。** 后续实参区间只寻找保存值直接供给调用的用处。

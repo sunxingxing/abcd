@@ -27,6 +27,11 @@ struct HoleProtocol {
   std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;
 };
+// The private transport domain includes language values and the Hole token.
+// Observing the token still requires the protocol's checked comparison.
+inline bool IsHoleTransportDomain(analysis::ValueKinds kinds) {
+  return kinds == analysis::ValueKinds::Hole() || kinds.WithoutHole().IsLanguage();
+}
 inline analysis::BinaryOperator HoleSourceOperator(const HoleProtocol* protocol,
     analysis::OpId operation, analysis::BinaryOperator original) {
   if (!protocol) return original;
