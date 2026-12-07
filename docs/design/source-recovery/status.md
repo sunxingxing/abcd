@@ -1,5 +1,24 @@
 # 当前状态
 
+## 外部动态 ABC · 归还早期实参中的已验证调用（2026-12-08）
+
+- `f0144/1215395` 的 `HomePagePopupHelper.mjs` 完整恢复并通过
+  Node 语法检查。`CDNDialog` 的 PC `606` 调用先完成，结果参与
+  PC `752` 的加法，再作为 PC `885` 的第一个实参。前缀遍历能
+  跳到内层调用的提交点，但此前把它登记成独立前缀，导致第一个实参
+  无法通过顺序检查。直接遍历和经提交点跨越的路径现在共用同一套
+  实参归属证明。条件 PC `821` 可发布到 PC `885` 的引用中。
+- 以 `--workers 8` 对照 `61a43d412`，9 份同名记录的完整数
+  6 → 7。原有 6 份源码及位置映射、全部声明和元数据逐字节一致。
+  `f0145/1085116` 和 `f0147/1026588` 仍分别停在 PC `758`
+  和 PC `768`，按文件顺序下一条为 `f0145`。
+- 10 项定向 CTest 通过。新增 1,510 组 SDK API 24 O0/O2 行为
+  对照，覆盖加法、比较、外层乘法、数值强制转换与保护区外的调用。
+  同一夹具的 `nestedCallAddition-O0` 在基线上复现成员引用拒绝。
+  [目标源码](../../../artifacts/decompile/main-f0144-cdn-arithmetic-verified-copies/f0144/sources/@ctclient/commonview/src/main/ets/helper/HomePagePopupHelper.mjs) ·
+  [记录回放](../../../artifacts/decompile/main-f0144-cdn-arithmetic-verified-copies/results.json) ·
+  [测试日志](../../../artifacts/decompile/main-f0144-cdn-arithmetic-verified-tests/ctest.log)
+
 ## 外部动态 ABC · 追踪嵌套调用的保留结果（2026-12-07）
 
 - `f0142/1101960` 的 `HomePagePopupHelper.mjs` 完整恢复。

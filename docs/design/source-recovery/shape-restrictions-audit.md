@@ -1,5 +1,30 @@
 # 按用户要求进行的恢复条件审计
 
+## 早期实参中的已验证调用（2026-12-08）
+
+1. **共因。** `OperandSelections::Prefix` 复用 PC `414` 成员读取至
+   PC `606` 提交的已证区间。该调用通过加法供应外层第一个实参，
+   但跳到提交点的分支跳过了直接遍历用于复用实参的检查。其独立
+   前缀登记使 `ordered` 为假。新增 O0 夹具在主线复现拒绝，
+   修复前后 trace 也确认第一个实参恢复原有位置。
+2. **近邻。** 锁定 SDK 的直接输出、后续条件和紧随的 `try` 均有
+   定向探针。加法、比较、复合算术和两个内层调用的 24 个 O0/O2
+   探针由拒绝转完整。先计算条件选值、后执行内层调用的 6 个变体
+   仍然拒绝，现有前缀证明还不足以恢复这类顺序。集成夹具对每个
+   原始事件注入异常，核对接收者、强制转换、实参顺序和异常派发。
+3. **适用条件。** 内层引用必须已通过提交可用性和异常去向检查。
+   内层结果通过已有的唯一使用点属于同一个更早实参，路径中的
+   求值可组合，且先前没有进入条件谓词。子谓词已拥有的前缀优先
+   保留该所有权。最终实参仍需通过原始的顺序、守卫及区间复验。
+4. **所有者。** `Prefix` 的两条遍历路径共用 `EarlierArgumentRoot`
+   和既有的 `EarlierLinkInput`，提交点由 `ReferenceCommit` 提供。
+   沿用原有图、异常视图和使用点索引。该修复采用同一项归属检查，
+   供构建和独立复验使用。
+   [顺序拒绝](../../../artifacts/decompile/main-f0144-cdn-order-baseline/real.log) ·
+   [顺序恢复](../../../artifacts/decompile/main-f0144-cdn-order-fixed/real.log) ·
+   [夹具基线](../../../artifacts/decompile/main-f0144-cdn-arithmetic-final-red/ctest.log) ·
+   [行为回归](../../../tests/integration/conditional_argument_arithmetic.mjs)
+
 ## 嵌套调用的保留结果（2026-12-07）
 
 1. **共因。** `OperandSelections::PredicatePrefix` 必须找到已完成
