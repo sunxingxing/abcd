@@ -1,5 +1,39 @@
 # 当前状态
 
+## 外部动态 ABC · 后续实参的嵌套求值（2026-12-08）
+
+- `f0190/1120884` 的 `NormalDocVm.mjs` 完整恢复。方法
+  `1121837` 中 PC `921` 读取 `scaleIsAddEdge`，PC `928`
+  将它和 `true` 比较。比较结果才是调用 PC `971` 的最后一项
+  实参。旧证明以 PC `921` 为见证报 `kLaterEvent`。现在从现有实参
+  索引取得外层次序，并将保存的值放回它原本在比较里的唯一用处。
+- 以 `--workers 8` 对照 `4bac7140b` 的 4 个 ABC、47 条定向记录，
+  完整数 46 → 47。原 46 份源码和位置映射及全部声明、元数据
+  逐字节一致。新增源码通过 Node 语法检查，位置映射覆盖 PC
+  `921`、`928` 和 `971`。
+- 使用 8 个 worker 的 `f0153` 14 条记录反序两轮墙钟均约 1.00 秒，
+  候选峰值 RSS 不超过 203 MB。两条 `f0190` 记录转为全完整后，
+  候选墙钟 0.22–0.26 秒，进程用户态 CPU 约 0.31 秒，峰值 RSS
+  不超过 56 MB。
+- 两个动态 ISA 配置上的后续实参测试覆盖直线、寄存器拷贝、
+  基本块拆分以及独立 getter 隔开的反例。基线拒绝同型正例，
+  候选可复验确切的比较操作数，伪造为直接实参的计划仍拒绝。
+  SDK API 13 的行为回归包含命名和计算属性、O0/O2、替换
+  callee、短路、抛错与 await 拒绝，共 1,320 组对照。208 个
+  SDK 近邻的状态和产物逐字节一致。33 项定向 CTest 通过。
+  原 `phase_composition_test` 的工作额度断言在基线和候选
+  同一行失败。
+- 下一条 `f0195/1374611`，`GSDebugUploadTaskPage.mjs`，已
+  复现方法 `1375300` 在 PC `11376` 的跨区域成员引用拒绝。
+  [属性读取、比较和原调用观察](../../../artifacts/decompile/main-f0190-normaldoc-later-occurrence/trace.log) ·
+  [定向记录对照](../../../artifacts/decompile/main-f0190-normaldoc-parity/comparison.json) ·
+  [SDK 对照](../../../artifacts/decompile/main-f0190-normaldoc-all-sdk-compare/results.json) ·
+  [反序计时](../../../artifacts/decompile/main-f0190-normaldoc-timing/measurements.json) ·
+  [定向测试](../../../artifacts/decompile/main-f0190-normaldoc-release-tests/ctest.log) ·
+  [基线失败](../../../artifacts/decompile/main-f0190-normaldoc-release-baseline/ctest.log) ·
+  [下一条指令流](../../../artifacts/decompile/main-f0195-debug-upload-isa/instructions.jsonl) ·
+  [通用性审计](shape-restrictions-audit.md#后续实参的嵌套求值2026-12-08)
+
 ## 外部动态 ABC · 刷新共享分支的谓词归属（2026-12-08）
 
 - `f0190/1022957` 的 `PrintVm.mjs` 完整恢复。方法 `1025796`

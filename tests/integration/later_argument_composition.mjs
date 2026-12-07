@@ -8,7 +8,7 @@ const [engine, compiler, directory] = process.argv.slice(2);
 const root = mkdtempSync(join(directory, 'abcd-later-argument-'));
 const dependency = 'export let constants; export function bind(value) { constants = value; }';
 const variants = ['parameter', 'capture', 'module', 'computed', 'companion', 'constant',
-  'saved-property', 'saved-property-chain', 'early-property'];
+  'saved-property', 'saved-property-chain', 'early-property', 'compared-property', 'compared-computed'];
 
 function fixture(name) {
   const member = name === 'computed' ? '[item.key]' : '.send';
@@ -21,6 +21,8 @@ function fixture(name) {
     'saved-property': 'return await api.send(item?.first, constants.tag, await api.read(item?.third), item.final);',
     'saved-property-chain': 'return await api.send(item?.first, item?.second, constants.holder.tag, await api.read(item?.third), item.final);',
     'early-property': 'const saved = constants.tag; return await api.send(item?.first, saved, await api.read(item?.third), item.final);',
+    'compared-property': 'return await api.send(item?.first ?? 0, constants.flag === true);',
+    'compared-computed': 'return await api.send(item?.first ?? 0, !(constants[constants.flagKey] !== true));',
   };
   const result = savedArguments[name] ?? normalResult;
   const body = `
@@ -106,6 +108,12 @@ async function observe(run, input, fault) {
         Object.defineProperty(api, 'send', {value: () => step('replacement')});
       return step('left', left);
     },
+    get flagKey() { return step('flag-key', 'flag'); },
+    get flag() {
+      if (fault === 'replace')
+        Object.defineProperty(api, 'send', {value: () => step('replacement')});
+      return step('flag', input === 'number');
+    },
   };
   const audit = error => {
     assert.ok(error === marker || error instanceof TypeError);
@@ -138,7 +146,8 @@ try {
       const recovered = await load(join(output, record.source), name);
       for (const input of ['null', 'number', 'string']) {
         for (const fault of [undefined, 'key', 'callee', 'first', 'second', 'holder', 'left', 'third', 'convert',
-          'final', 'read-get', 'read', 'read-await', 'read-reject', 'call', 'reject', 'done', 'replace']) {
+          'final', 'read-get', 'read', 'read-await', 'read-reject', 'call', 'reject', 'done', 'replace',
+          'flag-key', 'flag']) {
           assert.deepEqual(await observe(recovered, input, fault), await observe(original, input, fault),
             `${label} ${input} ${fault}`);
           comparisons++;
