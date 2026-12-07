@@ -47,10 +47,46 @@ void CheckManifestRows() {
   Check(!broken.Finish());
   Check(std::filesystem::remove(staging));
 }
+
+void CheckExclusiveRecords() {
+  using namespace abcd::tools;
+  constexpr std::array<std::size_t, 2> exclusive{1, 4};
+  std::array<bool, 7> published{};
+  unsigned written = 0;
+  const auto prepare = [&](std::size_t ordinal) {
+    if (ordinal != 1 && ordinal != 4) Check(published[1] && published[4]);
+    return ordinal;
+  };
+  const auto charge = [](std::size_t) { return 1; };
+  const auto write = [&](std::size_t ordinal, std::size_t result) {
+    Check(ordinal == result && !published[ordinal]);
+    if (written < exclusive.size()) Check(ordinal == exclusive[written]);
+    published[ordinal] = true;
+    ++written;
+    return 0;
+  };
+  RecordPipelineMetrics metrics;
+  Check(ExportRecordsWithExclusive(published.size(), kMaxRecordWorkers, exclusive, prepare, charge,
+      write, &metrics, RecordWriteOrder::kCompletion) == 0);
+  Check(written == published.size());
+  for (const bool file : published) Check(file);
+
+  unsigned prepared = 0;
+  Check(ExportRecordsWithExclusive(published.size(), kMaxRecordWorkers, exclusive,
+      [&](std::size_t ordinal) {
+        ++prepared;
+        return ordinal;
+      }, charge, [](std::size_t ordinal, std::size_t result) {
+        Check(ordinal == 1 && result == 1);
+        return 7;
+      }, nullptr, RecordWriteOrder::kCompletion) == 7);
+  Check(prepared == 1);
+}
 }  // namespace
 
 int main() {
   CheckManifestRows();
+  CheckExclusiveRecords();
   using namespace abcd::tools;
   constexpr unsigned workers = kMaxRecordWorkers;
   constexpr std::size_t records = 201;
