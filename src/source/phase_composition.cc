@@ -455,6 +455,16 @@ class Composition {
       }
     }
     if (Event(consumer)) { last = consumer; events = true; }
+    if (const auto update = PostfixUpdateOf(graph_, plan_, consumer); update && Event(*update)) {
+      // The old value belongs to this operand; its native postfix expression
+      // also performs the paired update before the consumer runs. Use the
+      // original effect corridor and catch state for both events.
+      const auto& tail = graph_.ops[update->value];
+      const auto preceding = Next({tail.block, tail.order});
+      if (preceding.kind != Stop::Kind::kEvent || preceding.op != consumer ||
+          (EvaluationMayThrow(graph_, plan_, *update) && !fits_catch(*update))) return fail();
+      last = *update;
+    }
     if (checked_mode_) {
       const auto property = MemberProperty(graph_, plan_, consumer);
       // A guarded read may be the retained base of an already saved member

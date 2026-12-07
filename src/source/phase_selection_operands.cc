@@ -2466,11 +2466,7 @@ class OperandSelections {
   // that evaluation is inline. The corridor still visits the update and
   // checks its exception dispatch at the original site.
   OpId InlineEvaluationSite(OpId id) const {
-    if (plan_.operations[id.value].kind != EvaluationKind::kPostfixUpdate) return id;
-    const auto source = PostfixSource(graph_, plan_, id);
-    if (!source || PostfixUpdateOf(graph_, plan_, *source) != id ||
-        BeforeLogicalFusion(graph_, plan_, source->value).kind != EvaluationKind::kInline) return id;
-    return *source;
+    return InlinePostfixOwner(graph_, plan_, id).value_or(id);
   }
 
   struct CompletedCall { OpId call; WorkBlockId commit; EvaluationKind placement; };

@@ -84,6 +84,7 @@ std::vector<OpId> Roots(const ValueProgram& graph, const EvaluationPlan& plan,
       parent[i] = plan.phase_prefixes[i];
     if (i < plan.phase_children.size() && plan.phase_children[i])
       parent[i] = plan.phase_children[i];
+    if (const auto conversion = InlinePostfixOwner(graph, plan, id)) parent[i] = conversion;
   }
   for (const auto& binding : bindings) {
     budget.Step();
@@ -469,6 +470,9 @@ LiteralFields Derive(const ValueProgram& graph, const EvaluationPlan& plan,
     // Its original throw is still checked against the field's catch above.
     if (kind == EvaluationKind::kMemberProjection && ObjectInstallationOwner(graph, member_owners, i))
       continue;
+    // The paired conversion's interval already includes this update. The
+    // earlier membership pass compares its own original throw site.
+    if (InlinePostfixOwner(graph, plan, id)) continue;
     const auto shape = DescribeEvaluation(op.operation);
     if (!shape || shape->Count() != op.use_count) {
       invalid[allocation.value] = 1;

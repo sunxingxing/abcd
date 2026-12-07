@@ -17,6 +17,34 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `f9ba3f52` · 对象字段的寄存器后缀更新（2026-12-07）
+
+- `68361/ContactsDbHelper.mjs` 从拒绝转为默认模式完整恢复，源码 4,144
+  字节。`getOldHmosInfo`（68604）在 PC 303 读出 `push`，在四个对象字段中
+  以 `i++` 的旧值调用数据库 getter，再于 PC 431 使用原接收者调用 `push`。
+  分相组合确认转换后的有序事件是同一后缀更新。对象字段的执行顺序按这对
+  操作复验，两处原始抛出点仍各自核对异常入口和快照。
+  [原拒绝跟踪](../../../artifacts/decompile/main-f9ba-contacts-db-literal-trace/trace.log) ·
+  [通用性审计](shape-restrictions-audit.md#分相对象字段的寄存器后缀更新2026-12-07)
+- 8 worker 定向导出的声明与元数据逐字节一致。两条原先拒绝的 async
+  近邻完整，18 条状态不变的近邻共 192 份制品逐字节一致。七项定向集成
+  测试通过，新增 1,872 组对照涵盖增减、数字转换、getter 替换原方法和异常。
+  `phase_composition_test` 仍在第 968 行的既有工作额度断言失败。
+  发布原文通过 Node 语法检查。SDK O0/O2 回编使用仅改等名导出拼写的副本。
+  完整应用未在 Ark 上执行。
+  [定向导出与位置](../../../artifacts/decompile/main-f9ba-contacts-db-postfix-verified/report.json) ·
+  [CTest](../../../artifacts/decompile/main-f9ba-contacts-db-postfix-verified/ctest.log) ·
+  [父版定向回放](../../../artifacts/decompile/main-f9ba-contacts-db-postfix-baseline-audit/report.json)
+- 较小的 SDK 近邻另有 14 个由拒绝转完整，6 个状态不变的近邻 60 份制品
+  逐字节一致。对实样方法使用数据库桩，与上一版宿主恢复输出做了 220
+  组隔离对照。两种输出的结果、调用和资源关闭轨迹一致。
+  [方法隔离对照](../../../artifacts/decompile/main-f9ba-contacts-db-method-oracle/oracle.log)
+- 按顺序定向复核 `69261/ContactsForNextBackupDbHelper.mjs`，父版已完整。
+  下一条拒绝为 `73359/BaseDbForMigrateHelper.mjs` 的 `QueryGroups`
+  （73723）。PC 725 读 `set` 后，PC 733 更新实参的索引，PC 745 的调用
+  仍缺少跨阶段成员引用证明。
+  [下一条拒绝](../../../artifacts/decompile/main-f9ba-contacts-db-after-postfix-order/73359/manifest.json)
+
 ## 仓内动态 ABC `f9ba3f52` · 单次迭代的标签续接（2026-12-07）
 
 - `56589/ContactAggregator.ets` 从部分恢复转为完整，输出 76,090 字节，

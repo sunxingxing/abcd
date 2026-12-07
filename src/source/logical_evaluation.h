@@ -143,5 +143,16 @@ bool CrossLogicalInline(const analysis::ValueProgram& graph, const EvaluationPla
 // Local verification still checks the original forest at original block sites.
 // The separate forward interval proof checks the proposed cross-region edges.
 OpEvaluation BeforeLogicalFusion(const analysis::ValueProgram& graph, const EvaluationPlan& plan, std::size_t operation);
+// A raw register update inside an inline postfix expression keeps its own
+// effect and throw site. Its source execution owner is the paired conversion.
+inline std::optional<analysis::OpId> InlinePostfixOwner(const analysis::ValueProgram& graph,
+    const EvaluationPlan& plan, analysis::OpId update) {
+  if (plan.operations[update.value].kind != EvaluationKind::kPostfixUpdate) return {};
+  const auto conversion = PostfixSource(graph, plan, update);
+  if (conversion && PostfixUpdateOf(graph, plan, *conversion) == update &&
+      BeforeLogicalFusion(graph, plan, conversion->value).kind == EvaluationKind::kInline) return conversion;
+  return {};
+}
+
 }  // namespace abcd::source
 #endif

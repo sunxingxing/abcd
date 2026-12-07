@@ -1170,6 +1170,29 @@
    重放复核最终根。只有带需求的已接受根触发发现；没有新拓扑、邻接表或
    单独的遍历路径。
 
+## 分相对象字段的寄存器后缀更新（2026-12-07）
+
+1. **是否共因。** `getOldHmosInfo` 的字段调用需要在取得旧值后、调用前
+   提交已配对的更新。跨阶段组合只记录转换事件，字段调用因此无法匹配
+   前一个有序事件。对象证明也需要把更新归给同一个字段。同步 try/catch
+   与带 await 的 SDK O0/O2 近邻可以复现原成员引用拒绝。
+   [实样事件](../../../artifacts/decompile/main-f9ba-contacts-db-literal-trace/trace.log) ·
+   [SDK 基线](../../../artifacts/decompile/main-f9ba-contacts-db-postfix-baseline-audit/report.json)
+2. **还会在哪里发生。** `i--` 和连续字段共用后缀证明，后续字段可以读取
+   前一字段提交的新值。编译护栏覆盖 1、2、4、8 个字段和无后缀的实参。
+   在 catch 中直接观察变化的计数器，以及需要独立 finally 布局的既有夹具，
+   仍可拒绝。普通无异常路线及使用独立列号的实参保持原输出。
+   [状态与字节对照](../../../artifacts/decompile/main-f9ba-contacts-db-postfix-verified/report.json)
+3. **什么可以复用。** 必须具有原有的后缀配对和已验证的唯一旧值实参。
+   有序更新前的事件必须由原转换拥有，其原始异常状态纳入同一顺序检查。
+   对照让字段 getter 改写 `push`，验证调用仍使用原函数、原接收者和原异常。
+   恢复条件与字段数、寄存器编号及 PC 布局无关。
+   [编译行为回归](../../../tests/integration/postfix_literal_fields.mjs)
+4. **是否统一。** [跨阶段组合](../../../src/source/phase_composition.cc)用已有
+   有序事件区间校验尾部。[对象字段证明](../../../src/source/literal_field_forest.cc)、
+   [字面量证明](../../../src/source/phased_object_operands.cc) 和选区复用同一个
+   内联后缀归属。不另建图或索引。各消费者仍独立检查异常、顺序和绑定来源。
+
 ## 单次迭代的标签续接（2026-12-07）
 
 1. **是否共因。** `ContactAggregator.doRawSplit` 的耗尽分支借用 forward
