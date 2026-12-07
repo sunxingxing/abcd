@@ -1858,7 +1858,7 @@ class FlowCheck {
     flow_.expressions[id.value] = *declaration->initializer;
   }
   void CellDeclarations(analysis::OpId allocation, const BlockStmt& block, std::uint32_t& child, StmtId owner) {
-    Require(evaluation_.cells.has_value(), Error::kEvaluation);
+    Require(bool(evaluation_.cells), Error::kEvaluation);
     if (!std::holds_alternative<analysis::ValueEnvironmentPush>(graph_.ops[allocation.value].operation)) return;
     const auto& cells = evaluation_.cells->cells.cells;
     auto cell = std::lower_bound(cells.begin(), cells.end(), allocation,

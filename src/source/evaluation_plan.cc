@@ -55,6 +55,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     std::span<const MemberDefinitionSite> object_definitions,
     analysis::SemanticBudget budget, IncomingCells incoming, std::span<const FunctionBinding> functions,
     std::span<const ModuleEvaluation> modules, EvaluationFlow flow,
+    std::shared_ptr<const CellEvaluation>& prepared_cells,
     std::span<const CellDemand> demands,
     std::span<const ClassInitializerCall> initializers,
     analysis::ClosureWrites closure_writes,
@@ -408,7 +409,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       admit(protocol->allocated_bytes, 1); step(protocol->work);
       plan.holes = std::get<HoleProtocol>(std::move(analyzed));
     }
-    if (has_cells) {
+    if (has_cells && !prepared_cells) {
       const auto writes = functions.empty() ? closure_writes : analysis::ClosureWrites::kLanguage;
       EvaluationInputSite failure;
       auto built = flow == EvaluationFlow::kPhased
@@ -422,17 +423,17 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         if (*error == CellEvaluationError::kWorkLimit) return EvaluationFailure{Error::kWorkLimit, witness.Get()};
         return EvaluationFailure{Error::kUnsupportedOperation, witness.Get()};
       }
-      plan.cells = std::get<CellEvaluation>(std::move(built));
-      admit(plan.cells->allocated_bytes, 1); step(plan.cells->work);
+      auto cells = std::get<CellEvaluation>(std::move(built));
+      admit(cells.allocated_bytes, 1); step(cells.work);
       if (!declarations.empty()) {
         // Declaration ownership is an input to expression placement. A first
         // store observed through a child's TDZ must remain a declaration, not
         // an assignment result. Reuse the common activation proof before any
         // assignment proposal; the family still verifies capture publication.
         std::optional<std::size_t> rejected;
-        const auto prior_bytes = plan.cells->allocated_bytes;
+        const auto prior_bytes = cells.allocated_bytes;
         CellEvaluationError failure;
-        const auto marked = MarkDeferredCells(graph, *plan.cells, declarations, {bytes, work}, &rejected, &failure);
+        const auto marked = MarkDeferredCells(graph, cells, declarations, {bytes, work}, &rejected, &failure);
         if (!marked) {
           witness.Edit().plan_cause = failure;
           if (failure == CellEvaluationError::kResourceLimit) throw EvaluationFailure{Error::kResourceLimit, witness.Get()};
@@ -441,10 +442,18 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
             witness.Edit().location = OperationLocation(graph, declarations[*rejected].store);
           throw EvaluationFailure{Error::kUnsupportedOperation, witness.Get()};
         }
-        admit(plan.cells->allocated_bytes - prior_bytes, 1); step(*marked);
+        admit(cells.allocated_bytes - prior_bytes, 1); step(*marked);
       }
+      TreeCheckBudget ownership({bytes + sizeof(CellEvaluation), work});
+      auto owned = std::allocate_shared<CellEvaluation>(
+          RecoveryAllocator<CellEvaluation>{ownership}, std::move(cells));
+      const auto extra = ownership.Bytes() - sizeof(CellEvaluation);
+      admit(extra, 1);
+      owned->allocated_bytes += extra;
+      prepared_cells = std::move(owned);
     }
-    Require(declarations.empty() || plan.cells.has_value(), Error::kInvalidGraph);
+    if (has_cells) plan.cells = prepared_cells;
+    Require(declarations.empty() || plan.cells, Error::kInvalidGraph);
     if (has_phi) {
       auto copies = flow == EvaluationFlow::kNormal ? BuildPhiCopies(graph, {bytes, work})
           : BuildPhasedPhiCopies(graph, {bytes, work}, plan.holes ? PhiDomain::kHoleTransport : PhiDomain::kLanguage,
@@ -961,7 +970,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
           continue;
         }
         if (IsEnvironmentState(op.operation)) {
-          Require(plan.cells.has_value(), Error::kUnsupportedOperation);
+          Require(bool(plan.cells), Error::kUnsupportedOperation);
           plan.operations[index].kind = EvaluationKind::kEnvironment;
           // An unconsumable serial event prevents ordered subtrees (including
           // function creation) from fusing across a push/pop/current-env site.
@@ -1514,6 +1523,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     return {};
   };
   try {
+    // A retained proof is already live during early scheduling scratch.
+    if (prepared_cells) admit(prepared_cells->allocated_bytes, 1);
     if (const auto failure = assemble()) return *failure;
     plan.allocated_bytes = (plan.member_updates ? plan.member_updates->allocated_bytes : 0) +
         plan.literal_fields.objects.capacity()*sizeof(LiteralFieldObject) +
@@ -1684,7 +1695,10 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
     CatchPhiBindings catch_bindings = CatchPhiBindings::kPreserve,
     LiteralProjectionRetry* literal_retry = nullptr, const EvaluationClassInput& class_input = {},
     std::span<const analysis::OpId> repeated_immediates = {},
-    std::span<const analysis::OpId> lexical_receiver_checks = {}) {
+    std::span<const analysis::OpId> lexical_receiver_checks = {},
+    std::shared_ptr<const CellEvaluation>* shared_cells = nullptr) {
+  std::shared_ptr<const CellEvaluation> local_cells;
+  auto& prepared_cells = shared_cells ? *shared_cells : local_cells;
   // Reserve two disjoint work allowances before trying an optional projection.
   // A failed subpass need not report partial work: its entire allowance remains
   // charged. The byte allowance is reused only after the failed plan is gone.
@@ -1724,7 +1738,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
                           std::vector<std::optional<analysis::UseId>>* rejected) {
       return BuildEvaluationAttempt(
           graph, declarations, object_definitions, limit, incoming, functions, modules, flow,
-          demands, initializers, closure_writes, definitions, receiver_guards,
+          prepared_cells, demands, initializers, closure_writes, definitions, receiver_guards,
           entry_demands, binding_demands, self_order, prototype_reads, array_source, assignments,
           &assignment_proposal, guarded, for_of, derived, phased_prefixes, selection_placement, staging,
           &cost, &precise, try_postfix, try_postfix ? &marked : nullptr, skip_postfixes, unplaced_postfixes,
@@ -1804,7 +1818,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
   const auto rejected_work = precise ? cost : allowance;
   auto fallback = BuildEvaluationAttempt(
       graph, declarations, object_definitions, {budget.bytes, allowance}, incoming, functions, modules, flow,
-      demands, initializers, closure_writes, definitions, receiver_guards,
+      prepared_cells, demands, initializers, closure_writes, definitions, receiver_guards,
       entry_demands, binding_demands, self_order, prototype_reads, array_source, false, nullptr,
       guarded, for_of, derived, phased_prefixes, selection_placement, staging, &cost, &precise,
       false, nullptr, {}, nullptr, catch_snapshots, cell_coverage, receiver_uses, exception_regions, iterator_proof,
@@ -1951,6 +1965,10 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
   const analysis::PhasedAvailabilityScope availability(graph, budget);
   budget.bytes -= availability.Bytes();
   std::shared_ptr<const ForOfEvaluationPlan> iterator_proof;
+  // All retry lanes in this call use the same graph, entry/capture demands,
+  // closure writes, and deferred declarations. Each plan still verifies
+  // how its distinct schedule consumes those facts.
+  std::shared_ptr<const CellEvaluation> prepared_cells;
   auto remaining = budget;
   remaining.work -= availability.Work();
   {
@@ -1960,7 +1978,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
         self_order, {}, arrays, guarded, for_of, derived, PhasePrefixDomain::kPredicate,
         selection_placement, ExceptionStageDomain::kOriginal, &original_work, nullptr, {}, {}, cell_coverage, receiver_uses,
         exception_regions, &iterator_proof, sendable_environments, class_storage, CatchPhiBindings::kPreserve,
-        nullptr, {}, {}, lexical_receiver_checks);
+        nullptr, {}, {}, lexical_receiver_checks, &prepared_cells);
     auto* plan = std::get_if<EvaluationPlan>(&original);
     if (!plan) {
       const auto& error = std::get<EvaluationFailure>(original);
@@ -2003,7 +2021,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
         entry_demands, self_order, {}, arrays, guarded, for_of, derived, PhasePrefixDomain::kSelection, placement,
         stages, spent, exact, {}, snapshots, cell_coverage, receiver_uses, exception_regions,
         &iterator_proof, sendable_environments, class_storage, catch_bindings, literal_retry, {}, repeats,
-        lexical_receiver_checks);
+        lexical_receiver_checks, &prepared_cells);
   };
   const auto represented = [&](const EvaluationPlan& checked, analysis::OpId call, analysis::OpId property) {
     return MemberReferenceInline(graph, checked, call, property) ||

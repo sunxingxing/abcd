@@ -403,7 +403,7 @@ std::uint64_t CellAssignments(std::uint32_t count, bool declaration, bool observ
       fixture.graph.exceptional_exits.push_back({{i}, op.origin, op.before_throw, {}});
   }
   const auto plan = fixture.Evaluation(declarations);
-  Check(plan.cells.has_value());
+  Check(bool(plan.cells));
   for (const auto store : stores) {
     Check(plan.operations[store.value].kind == (declaration ? EvaluationKind::kRoot : EvaluationKind::kInline));
     if (!declaration) Check(plan.assignment_consumers[store.value].has_value());
@@ -419,7 +419,9 @@ std::uint64_t CellAssignments(std::uint32_t count, bool declaration, bool observ
   }
   auto changed = plan;
   if (declaration) {
-    changed.cells->deferred.front() = allocation;
+    auto wrong_declaration = std::make_shared<CellEvaluation>(*changed.cells);
+    wrong_declaration->deferred.front() = allocation;
+    changed.cells = std::move(wrong_declaration);
     Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(fixture.graph, changed)));
   } else {
     changed.assignment_values[changed.assignment_consumers[stores.front().value]->value].reset();

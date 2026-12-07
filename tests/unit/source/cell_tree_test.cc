@@ -157,11 +157,16 @@ void InitializedGuards() {
             OpId{static_cast<std::uint32_t>(i)}));
         test::Check(std::holds_alternative<EvaluationFailure>(BuildEvaluationPlan(uninitialized)));
         forged = fixture.evaluation;
-        forged.cells->initialization.reads[load.value] = NotCellRead{};
+        auto missing_read = std::make_shared<CellEvaluation>(*forged.cells);
+        missing_read->initialization.reads[load.value] = NotCellRead{};
+        forged.cells = std::move(missing_read);
         test::Check(!IsInitializedCellGuard(fixture.graph, *forged.cells, OpId{static_cast<std::uint32_t>(i)}));
         test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(fixture.graph, forged)));
         forged=fixture.evaluation;
-        forged.cells->identities.canonical[std::get<ValueId>(use.operand).value]=ValueId{static_cast<unsigned>(fixture.graph.values.size())};
+        auto wrong_identity = std::make_shared<CellEvaluation>(*forged.cells);
+        wrong_identity->identities.canonical[std::get<ValueId>(use.operand).value] =
+            ValueId{static_cast<unsigned>(fixture.graph.values.size())};
+        forged.cells = std::move(wrong_identity);
         test::Check(std::get<CellEvaluationError>(VerifyCellEvaluation(fixture.graph,*forged.cells))==CellEvaluationError::kInternalIdentity);
         test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(fixture.graph,forged)));
       }

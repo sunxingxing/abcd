@@ -194,7 +194,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         if (const auto* read = std::get_if<analysis::SendableLoad>(&graph.ops[pair.read.value].operation)) {
           Require(read->address.depth.value == 0, Error::kOwnership);
         } else {
-          Require(plan.cells.has_value(), Error::kOwnership);
+          Require(bool(plan.cells), Error::kOwnership);
           const auto cell = plan.cells->cells.operations[pair.read.value];
           Require(cell && std::holds_alternative<IncomingCell>(plan.cells->cells.cells[cell->value].storage), Error::kOwnership);
         }
@@ -360,7 +360,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     Require(next_function == plan.functions.size(), Error::kOwnership);
     Require(has_arguments == graph.arguments.has_value(), Error::kOwnership);
     Require((has_definitions || has_spread) == plan.literals.has_value(), Error::kOwnership);
-    Require(has_cells == plan.cells.has_value(), Error::kOwnership);
+    Require(has_cells == bool(plan.cells), Error::kOwnership);
     std::optional<VerifiedCellEvaluation> verified_cells;
     if (plan.cells) {
       Require(plan.cells->initialization.closure_writes == (plan.functions.empty()

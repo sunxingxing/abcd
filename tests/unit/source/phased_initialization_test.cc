@@ -136,7 +136,9 @@ void Run(abc::ProfileId profile, StoreOrder order, std::size_t count = 1,
     test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedEvaluationPlan(graph, evaluation)));
     auto forged = evaluation; forged.closure_writes = ClosureWrites::kUnknown;
     test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, forged)));
-    forged.cells->initialization.closure_writes = ClosureWrites::kUnknown;
+    auto unknown_writes = std::make_shared<CellEvaluation>(*forged.cells);
+    unknown_writes->initialization.closure_writes = ClosureWrites::kUnknown;
+    forged.cells = std::move(unknown_writes);
     test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, forged)));
     test::Check(std::holds_alternative<EvaluationFailure>(BuildPhasedEvaluationPlan(graph, {},
         IncomingCells::kReject, {}, {}, {}, {}, static_cast<ClosureWrites>(255))));

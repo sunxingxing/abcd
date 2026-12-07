@@ -2672,7 +2672,7 @@ class TreeBuilder {
   }
   void EmitCells(analysis::OpId allocation, std::size_t draft, TreeOriginId origin) {
     WitnessScope witness(*this, TreeObligation::kDeferredDeclaration, At(allocation));
-    Require(evaluation_.cells.has_value(), Error::kBinding);
+    Require(bool(evaluation_.cells), Error::kBinding);
     if (!std::holds_alternative<analysis::ValueEnvironmentPush>(graph_.ops[allocation.value].operation)) return;
     const auto& cells = evaluation_.cells->cells.cells;
     // Verified CellPlan storage is ordered by allocation then slot. A binary

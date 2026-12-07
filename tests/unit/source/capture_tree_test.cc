@@ -117,7 +117,9 @@ void Cells(std::uint8_t count, CallableKind kind) {
   if (count == 0) return;
   test::Check(std::holds_alternative<EvaluationFailure>(BuildEvaluationPlan(fixture.graph)));
   auto evaluation = fixture.evaluation;
-  evaluation.cells->incoming = IncomingCells::kReject;
+  auto rejected_incoming = std::make_shared<CellEvaluation>(*evaluation.cells);
+  rejected_incoming->incoming = IncomingCells::kReject;
+  evaluation.cells = std::move(rejected_incoming);
   test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(fixture.graph, evaluation)));
   auto missing = fixture.syntax; missing.captures.clear();
   test::Check(std::holds_alternative<FunctionTreeFailure>(BuildFunctionTree(fixture.graph, fixture.control,

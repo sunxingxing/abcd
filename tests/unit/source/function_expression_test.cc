@@ -91,7 +91,10 @@ void Creations(std::uint32_t count) {
   test::Check(fixture.evaluation.cells->initialization.closure_writes == ClosureWrites::kLanguage);
   auto plan = fixture.evaluation; plan.functions.clear();
   test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(fixture.graph, plan, TreeBudget())));
-  plan = fixture.evaluation; plan.cells->initialization.closure_writes = ClosureWrites::kUnknown;
+  plan = fixture.evaluation;
+  auto unknown_writes = std::make_shared<CellEvaluation>(*plan.cells);
+  unknown_writes->initialization.closure_writes = ClosureWrites::kUnknown;
+  plan.cells = std::move(unknown_writes);
   test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(fixture.graph, plan, TreeBudget())));
   const auto first = *fixture.flow.expressions[fixture.evaluation.functions[0].creation.value];
   auto changed = fixture.tree;

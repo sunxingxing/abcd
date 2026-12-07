@@ -36,6 +36,33 @@
   [回归夹具](../../../tests/integration/conditional_argument_keep_edges.mjs) ·
   [定向测试](../../../artifacts/decompile/side-d0de-field-base-verification/results.json)
 
+## 仓内动态 ABC `e7c9ef6e` · 求值重试共享词法单元证明（2026-12-07）
+
+- `732162/echarts.esm.cjs` 的 `732355` 在普通和选区调度中各尝试三次。
+  六次尝试中，赋值和后缀更新的放置变化会触发回退，词法单元的图、入口与
+  捕获需求、闭包写入前提、延迟声明始终相同。此前重复求解耗用约 159 ms
+  线程 CPU。现在在一次求值调用内保留同一份不可变结果，发布前各候选仍
+  独立验证自己使用的词法与执行前提。
+  [细分基线](../../../artifacts/decompile/main-e7c9-echarts-attempt-subphase-profile/trace.log) ·
+  [设计与验证边界](shape-restrictions-audit.md#cell-evaluation-across-scheduling-attempts-2026-12-07)
+- 同一诊断配置下，词法求解 6 → 1，复用 0 → 5，6 份完整制品与保留基线
+  逐字节一致，Node 语法检查通过，实测峰值 RSS 840,679,424 字节。
+  并发负载下的默认两秒入口仍复现超时。
+  [求解次数与制品](../../../artifacts/decompile/main-e7c9-echarts-cell-proof-comparison/report.json) ·
+  [并发超时对照](../../../artifacts/decompile/main-e7c9-echarts-cell-proof-release/report.json)
+- 同机批次结束后，正式 Release 以 `--workers 8` 定向导出两次均完整。
+  目标方法墙钟 1.387、1.374 秒，线程 CPU 1.381、1.369 秒。冻结的上一主线
+  同一条件下完整导出，目标方法墙钟 1.439 秒。两次候选峰值 RSS 均不超过
+  820,510,720 字节。两次导出的 6 份制品和完整基线逐字节一致，源码通过
+  Node 语法检查。并发负载下仍有进一步优化空间。
+  [正式导出对照](../../../artifacts/decompile/main-e7c9-echarts-cell-proof-release-idle/report.json)
+- 定向测试共 12 项通过。两个全入口分别在赋值调用期望和初始化守卫检查失败，
+  关掉复用并重链接的对照也在相同位置失败。带宿主的两条样式记录和同包五条
+  记录共 37 份制品逐字节一致。
+  [定向测试](../../../artifacts/decompile/main-e7c9-shared-cell-proof-tests/ctest.log) ·
+  [补充测试和失败对照](../../../artifacts/decompile/main-e7c9-shared-cell-known-test-failures) ·
+  [相邻制品](../../../artifacts/decompile/main-e7c9-shared-cell-proof-parity/report.json)
+
 ## 仓内动态 ABC `e7c9ef6e` · 效果顺序复用（2026-12-07）
 
 - `732162/echarts.esm.cjs` 的方法 `732355` 有 43,137 个操作。默认时限下的

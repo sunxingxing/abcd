@@ -203,7 +203,7 @@ std::vector<OpId> Owners(const ValueProgram& graph, const EvaluationPlan& plan,
   }
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     budget.Step(); if (plan.operations[i].kind != EvaluationKind::kCellGuard) continue;
-    Require(plan.cells.has_value());
+    Require(bool(plan.cells));
     const auto input = InitializedCellGuardInput(graph, *plan.cells, OpId{static_cast<std::uint32_t>(i)});
     Require(input.has_value());
     const auto* load = std::get_if<OpResult>(&graph.values[input->value].origin); Require(load != nullptr);

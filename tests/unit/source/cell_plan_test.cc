@@ -361,9 +361,9 @@ std::uint64_t FieldReceiverSnapshots(std::uint32_t count, bool split, bool overw
   }();
   EvaluationPlan plan{graph.revision, graph.cfg_revision};
   plan.operations.resize(graph.ops.size());
-  plan.cells = std::get<CellEvaluation>(flow_kind == FieldFlow::kPhased
+  plan.cells = std::make_shared<const CellEvaluation>(std::get<CellEvaluation>(flow_kind == FieldFlow::kPhased
       ? BuildPhasedCellEvaluation(graph, {}, IncomingCells::kReject, ClosureWrites::kLanguage)
-      : BuildCellEvaluation(graph, {}, IncomingCells::kReject, ClosureWrites::kLanguage));
+      : BuildCellEvaluation(graph, {}, IncomingCells::kReject, ClosureWrites::kLanguage)));
   const auto build = [&](SemanticBudget budget) {
     auto candidate = plan;
     return BuildEvaluationAliases(graph, candidate, budget);
@@ -382,7 +382,9 @@ std::uint64_t FieldReceiverSnapshots(std::uint32_t count, bool split, bool overw
   test::Check(std::holds_alternative<std::uint64_t>(
       VerifyEvaluationAliases(graph, plan, {}, nullptr, nullptr, &verified)));
   auto forged = plan;
-  forged.cells->identities.canonical.front() = ValueId{static_cast<std::uint32_t>(graph.values.size())};
+  auto wrong_identity = std::make_shared<CellEvaluation>(*forged.cells);
+  wrong_identity->identities.canonical.front() = ValueId{static_cast<std::uint32_t>(graph.values.size())};
+  forged.cells = std::move(wrong_identity);
   test::Check(std::get<CellEvaluationError>(VerifiedCellEvaluation::Check(graph, *forged.cells, {})) ==
       CellEvaluationError::kInternalIdentity);
   test::Check(std::get<EvaluationFailure>(VerifyEvaluationAliases(graph, forged, {}, nullptr, nullptr, &verified)) ==
@@ -519,7 +521,9 @@ void UnobservedCallableStore() {
           EvaluationPlan::CellCoverage::kFamily));
       test::Check(demanded.cells->cells.cells.front().observed &&
           !CanElideEvaluation(graph, demanded, store));
-      demanded.cells->cells.cells.front().observed = false;
+      auto unobserved = std::make_shared<CellEvaluation>(*demanded.cells);
+      unobserved->cells.cells.front().observed = false;
+      demanded.cells = std::move(unobserved);
       test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, demanded)));
     }
   }

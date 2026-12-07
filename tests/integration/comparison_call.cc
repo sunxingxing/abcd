@@ -89,7 +89,9 @@ std::uint64_t Run(abc::ProfileId profile, abc::Opcode comparison, Form form, uns
       if (form == Form::kCells && std::holds_alternative<analysis::ValueLexicalLoad>(graph.ops[i].operation)) {
         test::Check(placement.kind == EvaluationKind::kPredicateSnapshot && evaluation.cells);
         auto invalid = evaluation;
-        invalid.cells->initialization.reads[i] = NotCellRead{};
+        auto missing_read = std::make_shared<CellEvaluation>(*invalid.cells);
+        missing_read->initialization.reads[i] = NotCellRead{};
+        invalid.cells = std::move(missing_read);
         test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, invalid)));
       }
       if (!std::holds_alternative<analysis::ValueNamedRead>(graph.ops[i].operation) ||
