@@ -62,6 +62,6 @@ void ComposeCheckedCalls(const analysis::ValueProgram&, EvaluationPlan&, TreeChe
 // ordinary corridor equations do not apply to them. Throws EvaluationError.
 inline constexpr std::uint8_t kComposedCellPostfixMember = 2;
 [[nodiscard]] std::vector<std::uint8_t> VerifyPhaseCompositions(const analysis::ValueProgram& graph,
-    const EvaluationPlan& plan, TreeCheckBudget& budget);
+    const EvaluationPlan& plan, TreeCheckBudget& budget, const ExceptionCopyEmission* verified_emission);
 }  // namespace abcd::source
 #endif

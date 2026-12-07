@@ -1451,7 +1451,10 @@ class OperandSelections {
         reference = CallPrefix(region, execution, *enclosing, previous, previous_input, execution, true, inline_calls,
                                &selected_operand);
     }
-    if (!reference && corridors_.NeedsLocalStage(consumer)) return {};
+    // A private array owns the selected storage operand. Its completed span
+    // must prove that each original throw shares the save at allocation.
+    if (!reference && corridors_.NeedsLocalStage(consumer) &&
+        SelectedArrayInput(plan_, input) != region.merged) return {};
     auto dispatch = prefix_dispatch.value_or(execution);
     if (reference) {
       // A nonthrowing eager root has no exception exit. The checked nested

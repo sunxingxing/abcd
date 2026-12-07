@@ -439,6 +439,14 @@ bool PhaseCorridors::HasCatchCopies(OpId operation) const {
   if (!result_prefix_counts_.empty()) return result_prefix_counts_[EvaluationThrowSite(plan_, operation).value] != 0;
   return ThrowBundle(EvaluationThrowSite(plan_, operation)) != 0;
 }
+std::optional<OpId> PhaseCorridors::SharedPrefix(OpId operation, const ExceptionCopyEmission& emission) const {
+  const auto bundle = ThrowBundle(EvaluationThrowSite(plan_, operation));
+  if (!bundle || bundle > emission.bundles.size()) return {};
+  const auto group = emission.bundles[bundle - 1];
+  if (!group || *group >= emission.groups.size()) return {};
+  const auto& stage = emission.groups[*group];
+  return stage.position == StagePosition::kPrefix ? std::optional{stage.entry} : std::nullopt;
+}
 bool PhaseCorridors::EmbeddableSuspension(OpId operation) const {
   const auto& op = graph_.ops[operation.value].operation;
   if (const auto* yield = std::get_if<ValueYield>(&op)) {

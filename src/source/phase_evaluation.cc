@@ -443,7 +443,8 @@ EffectInterval ReplayMemberUpdate(const EvaluationPlan& plan, const MemberUpdate
 
 enum class ProjectionReplay { kAll, kLiteralFields, kNone };
 std::variant<PhaseEvaluationCost, EvaluationFailure> CheckPhaseExpressionForest(
-    const ValueProgram& graph, const EvaluationPlan& plan, SemanticBudget allowance, ProjectionReplay replay) {
+    const ValueProgram& graph, const EvaluationPlan& plan, SemanticBudget allowance, ProjectionReplay replay,
+    const ExceptionCopyEmission* verified_emission = nullptr) {
   try {
     if (plan.flow != EvaluationFlow::kPhased) return PhaseEvaluationCost{};
     TreeCheckBudget selected_budget(allowance);
@@ -460,7 +461,7 @@ std::variant<PhaseEvaluationCost, EvaluationFailure> CheckPhaseExpressionForest(
     }
     // Composed trees are proved whole by their own ordered-event equations;
     // ordinary corridor coordinates are never mixed into the same equation.
-    const auto composed = VerifyPhaseCompositions(graph, plan, selected_budget);
+    const auto composed = VerifyPhaseCompositions(graph, plan, selected_budget, verified_emission);
     // Only coverage survives composition replay. Charge sequential proof
     // peaks separately while keeping the mask live for the corridor check.
     selected_budget.Release(selected_budget.ActiveBytes() - composed.capacity() * sizeof(composed.front()));
@@ -579,7 +580,7 @@ std::variant<PhaseEvaluationCost, EvaluationFailure> VerifyPhaseExpressionForest
 
 std::variant<PhaseEvaluationCost, EvaluationFailure> VerifyPhaseExpressionForest(
     const ValueProgram& graph, const EvaluationPlan& plan, SemanticBudget allowance,
-    CheckedPhaseProjection) {
-  return CheckPhaseExpressionForest(graph, plan, allowance, ProjectionReplay::kNone);
+    CheckedPhaseProjection checked) {
+  return CheckPhaseExpressionForest(graph, plan, allowance, ProjectionReplay::kNone, &checked.Emission());
 }
 }  // namespace abcd::source

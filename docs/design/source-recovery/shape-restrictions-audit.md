@@ -1,5 +1,27 @@
 # 按用户要求进行的恢复条件审计
 
+## Shared catch prefixes in selected array operands (2026-12-07)
+
+1. **共因。** 数组归属已证明私有存储及选区观察。异常规划也已把 `ContactAggregator/57542`
+   四条数组异常边的相同快照归到 PC 380。选区候选和数组复验仍逐条要求原位保存。
+   原版在同步及异步的 SDK O0/O2 上复现。
+   [旧快照与归属](../../../artifacts/decompile/main-f9ba-contact-batch-shared-stage-trace/real.log) ·
+   [候选拒绝点](../../../artifacts/decompile/main-f9ba-contact-batch-selection-proof-trace/nearby.log)
+2. **近邻。** 同一证明覆盖直接返回、成员调用参数、展开后 getter、仅展开以及后续
+   语句改写异常可见状态。对照包括迭代器调用、接收者和已读取的原方法、异常对象及
+   catch 状态。数组内部出现不同快照的四个变体保持原 `kCatchStaging`。
+   [行为夹具](../../../tests/integration/conditional_array_catch_state.mjs) ·
+   [定向对照](../../../artifacts/decompile/main-f9ba-contact-batch-array-stage-production/report.json)
+3. **适用条件。** 选区必须对应数组所有者验证的原 `UseId`。可共享的保存必须已覆盖
+   对应原异常边，位于同一数组分配前，并通过独立的组内快照、值可用性及原异常目标
+   检查。原路径执行次数、选择臂及初始化的顺序仍独立复验。捕获状态改变需独立保存。
+4. **所有者。** `ExceptionCopyEmission` 拥有共享保存与原异常边的对应。求值复验传递刚
+   核验的 emission，含暂待发布的替代计划。选区沿原有的 throw-bundle 索引读取该证明，
+   其既有区间缓存保存入口要求。没有新增构图或求解，删除了只被区间缓存初始化调用
+   一次的异常扫描结果缓存。
+   [共享组查询](../../../src/source/phase_corridor.cc) ·
+   [数组与选区复验](../../../src/source/phase_composition.cc)
+
 ## Retained state in forwarded catches (2026-12-07)
 
 1. **共因。** `ContactAggregator/57762` 的弃置表达式属于 PC 620 的 `catch`

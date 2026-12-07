@@ -108,6 +108,10 @@ class PhaseCorridors {
   bool NeedsLocalStage(analysis::OpId operation) const {
     return plan_.exception_stage_domain == ExceptionStageDomain::kOriginal && HasCatchCopies(operation);
   }
+  // A published group can supply the original throw's snapshot at the
+  // expression's entry. The exception-copy verifier checks its full coverage.
+  [[nodiscard]] std::optional<analysis::OpId> SharedPrefix(
+      analysis::OpId operation, const ExceptionCopyEmission&) const;
   // The value's only canonical (non-receiver, non-identity) occurrence.
   [[nodiscard]] bool SoleUse(analysis::ValueId value, analysis::UseId use) const {
     return UniqueUse(value) == use;
