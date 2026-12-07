@@ -8,7 +8,7 @@ struct Pending { StmtId statement; StatementSuccessor next; ScopeId bound_scope;
 struct Visit { StatementProgramId node; bool finish; };
 
 // The root supplies separate lexical entries. Other rows borrow the typed
-// successors directly; transfers and stops are outside this execution graph.
+// successors directly. Terminal transfers and stops have no graph successor.
 struct StatementAdjacency {
   std::span<const StatementProgramNode> nodes;
   std::span<const StatementProgramId> roots;
@@ -84,8 +84,8 @@ StatementProgram BuildStatementProgram(const FunctionTree& tree, TreeCheckBudget
     StatementProgramMode mode) {
   const bool follow_labels = mode == StatementProgramMode::kForwardLabels;
   StatementProgram result;const auto count=tree.statements.size();
-  // Each original statement, at most one lexical exit per block, and the
-  // analysis-only root. Arity/capacity follows AST ownership, not input size.
+  // Each original statement can contribute one more node: a block exit, a
+  // terminal transfer, or a loop's implicit continuation. The root is extra.
   constexpr std::size_t kNodesPerStatement=2;
   RequireTree(count<(std::numeric_limits<std::uint32_t>::max()-1)/kNodesPerStatement,TreeStructureError::kResourceLimit);
   budget.Array(result.nodes,kNodesPerStatement*count+1);
@@ -95,7 +95,24 @@ StatementProgram BuildStatementProgram(const FunctionTree& tree, TreeCheckBudget
   for(const auto& symbol:tree.symbols){budget.Step();bound.at(symbol.scope.value)=1;}
   if(tree.capture_scope)bound.at(tree.capture_scope->value)=1;
   std::size_t used=count,root_count=0,size=0;
-  std::vector<std::optional<StatementProgramId>> destinations;
+  struct Exits {
+    std::optional<StatementProgramId> breaking, continuing;
+  };
+  std::vector<Exits> destinations;
+  const auto transfer_exit = [&](StatementTransfer transfer) -> StatementSuccessor {
+    if (!follow_labels) return transfer;
+    auto& exits = destinations.at(transfer.target.value);
+    auto& exit = transfer.kind == StatementTransferKind::kBreak ? exits.breaking : exits.continuing;
+    if (!exit) {
+      // Join equal abrupt completions without following the transfer. The
+      // exit is terminal, and dominance still sees every incoming route.
+      RequireTree(used < result.nodes.size(), TreeStructureError::kOwnership);
+      exit = StatementProgramId{static_cast<std::uint32_t>(used++)};
+      result.nodes[exit->value].kind = StatementProgramKind::kTransfer;
+      result.nodes[exit->value].successors[0] = transfer;
+    }
+    return *exit;
+  };
   const auto root_body = [&](StmtId body, StatementSuccessor completion) {
     RequireTree(size < pending.size(), TreeStructureError::kOwnership);
     const auto scope = std::get<BlockStmt>(tree.statements[body.value].statement).scope;
@@ -115,7 +132,7 @@ StatementProgram BuildStatementProgram(const FunctionTree& tree, TreeCheckBudget
     else if(const auto* loop=std::get_if<ForInStmt>(&statement))body=loop->body;
     else if(const auto* loop=std::get_if<ForOfStmt>(&statement))body=loop->body;
     if (body) {
-      root_body(*body, StatementTransfer{StatementTransferKind::kContinue, StmtId{static_cast<std::uint32_t>(i)}});
+      root_body(*body, transfer_exit({StatementTransferKind::kContinue, StmtId{static_cast<std::uint32_t>(i)}}));
     } else if (const auto* clause = std::get_if<SwitchCaseStmt>(&statement)) {
       // Dispatch and fallthrough can enter each case independently. Model
       // transfers within its body and stop before the next case.
@@ -152,7 +169,7 @@ StatementProgram BuildStatementProgram(const FunctionTree& tree, TreeCheckBudget
         if (lexical_break) {
           // Both normal fallthrough and every break to this label arrive at
           // the same exit. The exit is in the graph only, never a printed op.
-          destinations[id.value] = exit;
+          destinations[id.value].breaking = exit;
           result.label_exits[exit.value] = id;
           result.nodes[exit.value].kind = StatementProgramKind::kTransparent;
         }
@@ -170,13 +187,11 @@ StatementProgram BuildStatementProgram(const FunctionTree& tree, TreeCheckBudget
       if(branch->alternate)enqueue(*branch->alternate,task.next,task.bound_scope);
     } else if(std::holds_alternative<ExpressionStmt>(syntax))node.kind=StatementProgramKind::kExpression;
     else if(const auto* transfer=std::get_if<ContinueStmt>(&syntax)) {
-      node.kind=StatementProgramKind::kTransfer;node.successors[0]=StatementTransfer{StatementTransferKind::kContinue,transfer->target};
+      node.kind = follow_labels ? StatementProgramKind::kTransparent : StatementProgramKind::kTransfer;
+      node.successors[0] = transfer_exit({StatementTransferKind::kContinue, transfer->target});
     } else if(const auto* transfer=std::get_if<BreakStmt>(&syntax)) {
-      node.kind=StatementProgramKind::kTransfer;node.successors[0]=StatementTransfer{StatementTransferKind::kBreak,transfer->target};
-      if (follow_labels && destinations[transfer->target.value]) {
-        node.kind = StatementProgramKind::kTransparent;
-        node.successors[0] = *destinations[transfer->target.value];
-      }
+      node.kind = follow_labels ? StatementProgramKind::kTransparent : StatementProgramKind::kTransfer;
+      node.successors[0] = transfer_exit({StatementTransferKind::kBreak, transfer->target});
     } else if (follow_labels && (std::holds_alternative<ReturnStmt>(syntax) || std::holds_alternative<ThrowStmt>(syntax))) {
       node.successors[0] = StatementStop{};
     }

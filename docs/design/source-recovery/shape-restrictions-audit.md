@@ -13197,6 +13197,33 @@ break. Composition of nested receiver and callee guards remains open. A single
 ownership index and disjoint region visits bound the added work to
 `O((V + E) log V)` and memory to `O(V + E)`.
 
+### Guarded member calls with a common abrupt exit (2026-12-07)
+
+In `CardController.selectText`, null, undefined, and present-call paths
+perform the same saved write and break from the same loop. The nullish
+branches reach the transfer through forward labels. Treating every abrupt
+statement as a separate endpoint prevented the existing optional projection
+from owning the guarded member call at all. The printer then correctly
+refused to print the detached saved callee.
+
+The existing forward statement program now joins terminal transfers by
+kind and target. It follows lexical labels in the same program and stops at
+loop and switch transfers. The same dominator and postdominator indexes
+prove ownership. The nullish interpreter still checks the getter, receiver,
+arguments, effects and common tail before retaining one original transfer.
+Independent loop, switch-case and protected-body entries remain
+separate. Indexed transfer exits use linear storage and require no
+additional graph or solve.
+
+The fixture varies continuation, switch break, arena order and the number
+of tests. A different completion or an extra effect still prevents the
+rewrite. The existing binding-scope test continues to reject crossing a
+declaration. This change does not compose nested candidates or recover
+guards that transfer to different targets.
+[Fixture](../../../tests/unit/source/optional_continuation_test.cc) ·
+[Behavior](../../../tests/integration/loop_optional_calls.mjs) ·
+[Original-method comparison](../../../artifacts/decompile/main-e7c9-card-controller-ark-oracle/report.json)
+
 ## Capture writes from buffered object methods (2026-11-24)
 
 The pinned `CREATEOBJECTWITHBUFFER` runtime path calls

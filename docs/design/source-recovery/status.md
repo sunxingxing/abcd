@@ -17,6 +17,23 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `e7c9ef6e` · 可选调用共用原始循环出口（2026-12-07）
+
+- `503308/CardController.mjs` 从打印拒绝转为完整，发布 9,413 字节。
+  `503646/selectText` 的两处守卫成员调用分别映射回原 PC 420、736。
+  各路径最后执行相同的存储并退出同一循环。现有语句程序给同种、同目标的
+  转移复用一个终点，保留原作用域、支配关系和效果顺序的检查。
+  [旧版拒绝](../../../artifacts/decompile/main-e7c9-card-controller-token-refusal/trace.log) ·
+  [通用性审计](shape-restrictions-audit.md#guarded-member-calls-with-a-common-abrupt-exit-2026-12-07)
+- 使用 `--workers 8` 定向导出。目标发布原文通过 Node 语法检查，相邻四条
+  完整记录的 20 份制品逐字节一致。隔离依赖后，Ark 预览器执行保留原指令的
+  方法及 SDK O0/O2 回编方法，共 96 组轨迹一致，涵盖前后两个扫描方向、
+  接收者身份、空值短路、不可调用值，以及 getter 和调用抛错。五项定向
+  CTest 通过。设备上的完整模块运行仍待验证。
+  [制品对照](../../../artifacts/decompile/main-e7c9-card-controller-candidate/parity.json) ·
+  [Ark 行为对照](../../../artifacts/decompile/main-e7c9-card-controller-ark-oracle/report.json) ·
+  [CTest](../../../artifacts/decompile/main-e7c9-card-controller-final-tests/ctest.log)
+
 ## 仓内动态 ABC `d16ea822` · 资源异常边的快照复验（2026-12-07）
 
 - 提供原生迭代操作后，`3816779/SCShopCartConfigManager` 从打印拒绝转为
@@ -1812,6 +1829,14 @@
   [下一方法的求值](../../../artifacts/decompile/main-d16-taro-second-call-trace/trace.log)
 
 ## 仓内动态 ABC `d16ea822` · 多个关闭处理器的词法绑定（2026-12-06）
+
+- 12-07 的 Ark 隔离实验只重定向了原记录的四组导入，方法指令未改。
+  在一次关闭失败后，原方法的日志读取外层类，随后可继续推进迭代器。
+  代表源码仍读取当轮的局部字符串。30 组中有 18 组日志出现这项差异，
+  涉及 `return` 属性读取、调用及结果对象检查三个阶段。需要保留方法的
+  显式缺口，直到可以证明跨迭代的物理帧及读取域。
+  [样本隔离方式](../../../artifacts/decompile/main-shop-cart-original-close-isolated/isolation.json) ·
+  [原方法与部分源码的差异](../../../artifacts/decompile/main-shop-cart-original-vs-output/comparison.json)
 
 - `3816779/SCShopCartConfigManager` 的 `3817230/isHitBlack` 原先整段省略。
   PC 627 的处理器在 PC 648 读取词法槽。只为它选代表环境时，环境需求

@@ -20,9 +20,10 @@ struct StatementProgramNode {
   std::optional<StmtId> statement;
   std::array<StatementSuccessor,2> successors;
 };
-// Acyclic source execution programs stop at break and continue transfers. Lexical
-// scope boundaries and unrepresented handlers remain barriers. Synthetic
-// graph nodes carry no source operation or invented phi identity.
+// Acyclic source execution programs stop at break and continue transfers.
+// Forward labels are followed inside this program, and equal terminal
+// transfers share an exit. Lexical bindings and handlers remain barriers.
+// Synthetic graph nodes carry no source operation or invented phi identity.
 struct StatementProgram {
   std::vector<StatementProgramNode> nodes;
   std::vector<StatementProgramId> postorder;
