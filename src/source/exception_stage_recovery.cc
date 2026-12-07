@@ -369,11 +369,15 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
     need(binding.exposure == FlowBindingExposure::kPrivate && !binding.MayBeChangedByUserCode());
     need(stage.operation.value < flow.original_actions.size());
     auto action = flow.original_actions[stage.operation.value];
-    if (FindOriginalActionRegion(*flow.original, stage.operation)) {
+    if (const auto* region = FindOriginalActionRegion(*flow.original, stage.operation)) {
       const auto id = flow.original->action_region_members[stage.operation.value];
       need(id && id->value < flow.original_regions.size());
-      if (const auto native = flow.original_regions[id->value])
+      if (const auto native = flow.original_regions[id->value]) {
         action = FlowOriginalAction{native->before, native->normal, native->exceptions};
+        // This read owns the physical port for the snapshot proof. Even an
+        // inert read must survive cleanup while the proof consumes the port.
+        RetainOriginalEvaluation(flow, region->expression, budget);
+      }
     } else if (const auto& guard = flow.original->operations[stage.operation.value].initialized_guard) {
       // The existing guard correspondence locates its checked native GetValue;
       // neither a lexical anchor nor an initialized spelling supplies a port.

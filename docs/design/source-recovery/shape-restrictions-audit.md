@@ -1,5 +1,23 @@
 # 按用户要求进行的恢复条件审计
 
+## 保留异常暂存依赖的读取（2026-12-07）
+
+1. **共因。** `w18.mjs` 在首次投影有原读取的物理抛出点。清理删除该读取后，
+   原异常暂存记录仍需要它，打印时拒绝。模块与捕获读取在同一边界测试中复现
+   同一遗漏。单独的已初始化守卫路径已有读取保留测试。
+   [原读取跟踪](../../../artifacts/decompile/main-w18-ports/baseline.log)
+2. **近邻。** 模块和捕获动作区域使用同一暂存核对。缺物理动作或对应到另一个
+   处理器持续拒绝。没有暂存需求的读取仍由既有活跃性检查决定可否清理。
+   [阶段测试](../../../tests/unit/source/exception_result_recovery_test.cc)
+3. **适用条件。** 原操作属于经验证的动作区域，且当前投影仍有该区域的物理动作。
+   异常处理器及保存值仍须通过原有检查。真实样本已核对输出和位置映射，未在
+   实际应用里执行。
+   [定向导出及比对](../../../artifacts/decompile/main-samples-w18-verify/comparison.json)
+4. **所有者。** `VerifyExceptionStageRecovery` 知道哪些动作支撑当前暂存校验，
+   通过 `RetainOriginalEvaluation` 登记已有表达式，由投影和清理消费。没有
+   新建拓扑或重算动作身份。
+   [暂存校验](../../../src/source/exception_stage_recovery.cc)
+
 ## 复验已封闭选区的前缀（2026-12-07）
 
 1. **共因。** `refreshCallLog` 的有守卫词法实参与日志成员已由调用组合证明。后一个

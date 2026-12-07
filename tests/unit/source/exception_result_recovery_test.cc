@@ -227,7 +227,7 @@ void EquivalentReceiverSnapshots() {
       stage.after_operands = true;
       flow.original_actions[stage.operation.value]->before = shared_before;
       auto& origin = *fixture.original.definitions.Find(stage.assignment);
-      origin = OriginalSourceDefinition{OriginalSavedDefinition{analysis::ValueId{i}, stage.entry}, slot, input};
+      origin = OriginalSourceDefinition{OriginalSavedDefinition{analysis::ValueId{i}, stage.entry.value()}, slot, input};
       flow.definitions[i].binding = slot;
       flow.events[read.value].kind = FlowEventKind::kEvaluation;
       flow.events[read.value].expression = i == 1 && change == Change::kOtherEvaluation ? ExprId{0} : input;
@@ -282,7 +282,7 @@ void InitializedGuardExclusion() {
     auto& original = fixture.original;
     auto& flow = fixture.flow;
     const auto& stage = original.exception_stages.front();
-    const auto load = stage.entry;
+    const auto load = stage.entry.value();
     const auto guard = stage.operation;
     const auto value = *original.operations[load.value].result;
     const auto expression = stage.root;
@@ -340,6 +340,55 @@ void InitializedGuardExclusion() {
     }
   }
 }
+void ActionRegionStageDemand() {
+  enum class Port { kMatched, kOtherHandler, kMissing };
+  for (const auto kind : {OriginalReadKind::kModule, OriginalReadKind::kCapture}) {
+    for (const auto port : {Port::kMatched, Port::kOtherHandler, Port::kMissing}) {
+      Fixture fixture(1, false);
+      auto& original = fixture.original;
+      auto& flow = fixture.flow;
+      const auto& stage = original.exception_stages.front();
+      const auto operation = stage.operation;
+      const auto action = *flow.original_actions[operation.value];
+      const ExprId expression{static_cast<std::uint32_t>(flow.expressions.size())};
+      flow.expressions.push_back(action.before);
+      flow.events[action.before.value].expression = expression;
+      flow.events[action.before.value].discarded = DiscardedId{0};
+      flow.discarded.push_back({StmtId{0}, ExpressionEvaluation::kInert});
+      const analysis::WorkBlockId commit{static_cast<std::uint32_t>(original.phases.size())};
+      auto& phase = original.phases.emplace_back();
+      phase.operation = operation;
+      phase.phase = analysis::ExceptionPhase::kCommit;
+      original.action_regions.push_back({expression, operation, operation, operation, {}, commit, kind});
+      original.action_region_members.resize(original.operations.size());
+      original.action_region_members[operation.value] = OriginalActionRegionId{0};
+      flow.original_regions.resize(original.action_regions.size());
+      flow.original_actions[operation.value].reset();
+      if (port != Port::kMissing) {
+        flow.original_regions.front() = FlowAction{action.before, *action.normal, action.exceptions};
+        if (port == Port::kOtherHandler) flow.original_regions.front()->exceptions.thrown = *action.normal;
+      }
+      bool accepted = false;
+      try {
+        TreeCheckBudget budget({});
+        Verify(fixture, budget);
+        accepted = true;
+      } catch (TreeStructureError error) { test::Check(error == TreeStructureError::kOwnership); }
+      test::Check(accepted == (port == Port::kMatched));
+      if (!accepted) continue;
+      const auto elides_read = [&] {
+        const auto demand = std::get<FlowDemand>(AnalyzeFlowDemand(flow));
+        return !std::get<DefinitionElisions>(PlanDefinitionElisions(flow, demand)).statements.empty();
+      };
+      test::Check(!elides_read());
+      original.exception_stages.clear();
+      TreeCheckBudget next_projection({});
+      IndexOriginalEvaluationDemand(flow, next_projection);
+      Verify(fixture, next_projection);
+      test::Check(elides_read());
+    }
+  }
+}
 void ResourceOnlyStageExclusion() {
   enum class Route { kExcluded, kMissing, kSharedRealThrow };
   for (const auto route : {Route::kExcluded, Route::kMissing, Route::kSharedRealThrow}) {
@@ -351,7 +400,7 @@ void ResourceOnlyStageExclusion() {
       flow.original_exceptions.front() = FlowExcludedResourceFailure{};
     if (route == Route::kSharedRealThrow) {
       auto stage = original.exception_stages.front();
-      stage.operation = stage.entry;
+      stage.operation = stage.entry.value();
       stage.edge = analysis::EdgeId{1};
       original.exception_stages.push_back(stage);
       original.edges.push_back({analysis::WorkBlockId{0}, stage.handler, analysis::FlowEdgeKind::kException, 0});
@@ -432,6 +481,7 @@ int main() {
   EquivalentReceiverSnapshots();
   RetainedWrites();
   InitializedGuardExclusion();
+  ActionRegionStageDemand();
   ResourceOnlyStageExclusion();
   IteratorCloseResult();
   for (bool coincident : {false, true}) for (bool loop : {false, true}) for (bool reverse : {false, true}) {

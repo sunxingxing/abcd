@@ -337,7 +337,7 @@ void Snapshots(abc::ProfileId profile, std::ostream* output,
     const auto repeated_value = *graph.ops[repeated.value].result;
     const auto commit = *std::get<OpResult>(graph.values[repeated_value.value].origin).commit;
     for (auto& write : late.writes)
-      if (write.producer.value == first.value - 1) write = {write.slot, repeated_value, repeated, commit};
+      if (write.producer == OpId{first.value - 1}) write = {write.slot, repeated_value, repeated, commit};
     bool rejected = false;
     try { VerifyExceptionResultStages(graph, evaluation, WorkBlockId{0}, late, budget); }
     catch (TreeStructureError error) { rejected = error == TreeStructureError::kOwnership; }
