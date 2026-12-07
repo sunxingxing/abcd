@@ -1,5 +1,29 @@
 # 当前状态
 
+## 外部动态 ABC · 分相谓词内保存调用参数（2026-12-07）
+
+- `f0151/1272823` 的 `HomePagePopupHelper.mjs` 完整恢复并通过
+  Node 语法检查。`CDNDialog` 在 PC `413` 调用时保存 PC `402`
+  的属性结果，后续读取复用该保存值。条件前缀和调用内保存一起复验
+  后，PC `629` 的调用保留完整的第一个实参，PC `785` 的外层
+  调用继续复用前者的已验证区间。
+- 保存组合只接管同一谓词中有确切操作数归属的前缀。既有事务同时
+  更新求值和前缀，保留原有接收者、求值顺序、派发与保存状态检查。
+  若带新选区的组合复验拒绝，仅针对已发布的选择复验前缀转移。
+- 10 项定向 CTest 通过，新增 216 组 SDK API 24 O0/O2 行为对照，
+  覆盖两个条件实参、加法强制转换、读取后的重复使用、提前调用
+  的 TDZ 和异常顺序。
+- `--workers 8` 对照 `ea3c876a7`，3 个 ABC、49 条记录的完整数
+  39 → 40。原有 39 份源码及位置映射、所有声明和元数据
+  逐字节一致。`ConnectedPage.mjs` 仍拒绝，首个失败位置从
+  PC `907` 移至 `2158`。
+- 另外 8 份同名记录仍在 `CDNDialog` 拒绝。`f0144/1215395`
+  推进至 PC `885`，其余 7 份维持原失败位置。
+  [目标源码](../../../artifacts/decompile/main-f0151-cdn-final-parity/f0151/sources/@ctclient/commonview/src/main/ets/helper/HomePagePopupHelper.mjs) ·
+  [记录对照](../../../artifacts/decompile/main-f0151-cdn-final-parity/comparison.json) ·
+  [测试日志](../../../artifacts/decompile/main-f0151-cdn-final-tests/ctest.log) ·
+  [同名记录回放](../../../artifacts/decompile/main-f0151-cdn-final-copies/results.json)
+
 ## 外部动态 ABC · 复用属性结果时保留词法守卫（2026-12-07）
 
 - `f0151/1272823` 的 `HomePagePopupHelper.mjs` 方法 `startBigCarePopup`

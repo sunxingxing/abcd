@@ -631,6 +631,95 @@ async function checkGuardedSavedArguments(root) {
   return checked;
 }
 
+async function checkSavedPredicateArguments(root) {
+  const left = '(config.equal((a = captured[config.key(config.name)]), null) || a === (config.hole, undefined) ? (config.hole, undefined) : a[config.key(config.other)])';
+  const right = '(config.equal((b = captured[config.key(config.next)]), null) || config.equal(b, (config.hole, undefined)) ? (config.hole, undefined) : b[config.key(config.other)])';
+  const call = `config.outer(config.before + ${left}, ${right})`;
+  const variants = {
+    pair: `return ${call};`,
+    retained: `const result = ${call}; return [result, a, b];`,
+  };
+  function observe(make, stop, fault) {
+    const trace = [];
+    const marker = {};
+    const at = (site, value) => {
+      trace.push(site);
+      if (site === fault) throw marker;
+      return value;
+    };
+    const one = {tag: 'one', get tail() { return at('left value', 2); }};
+    const two = {tag: 'two', get tail() { return at('right value', 3); }};
+    const before = {[Symbol.toPrimitive]() { return at('coerce left', 7); }};
+    let initialized = false;
+    const config = {
+      name: 'first', next: 'second', other: 'tail',
+      get outer() {
+        return at('outer getter', function (a, b) {
+          assert.equal(this, config);
+          return at('outer call', [a, b]);
+        });
+      },
+      get before() {
+        if (initialized && fault === 'replace') Object.defineProperty(config, 'outer', {
+          value() { assert.fail('outer member was read after its argument'); }
+        });
+        return at('earlier operand', before);
+      },
+      get equal() {
+        return at('equality getter', function (value, empty) {
+          assert.equal(this, config);
+          assert.ok(value === one || value === two);
+          return at(`compare ${value.tag} with ${empty}`, empty === null && stop === value.tag);
+        });
+      },
+      get hole() { return at('undefined operand'); },
+      key(name) { assert.equal(this, config); return at(`key ${name}`, name); },
+    };
+    const initial = {
+      get first() { return at('left getter', one); },
+      get second() { return at('right getter', two); },
+    };
+    const classify = value => value === marker ? 'fault' : value instanceof ReferenceError ? 'TDZ' :
+      value === one || value === two ? value.tag : Array.isArray(value) ? value.map(classify) : value;
+    let early;
+    const run = make(config, initial, fn => { early = classify(fn()); });
+    initialized = true;
+    trace.push('initialized');
+    return {early, result: classify(run()), trace};
+  }
+  let checked = 0;
+  for (const [name, body] of Object.entries(variants)) {
+    const source = `export function make(config, init, expose) {
+      function run(input) { let a, b; try { ${body} } catch (e) { return e; } }
+      expose(run);
+      let captured = init;
+      return run;
+    }`;
+    const expected = (await import('data:text/javascript,' + encodeURIComponent(source))).make;
+    const input = join(root, `saved-predicate-${name}.js`);
+    writeFileSync(input, source);
+    for (const level of [0, 2]) {
+      const out = join(root, `saved-predicate-${name}-O${level}`);
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
+        `--opt-level=${level}`, `--output=${out}.abc`, input]);
+      execFileSync(engine, [`${out}.abc`, out, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${name}/O${level} ${JSON.stringify(record?.source_failure)}`);
+      const actual = (await import(pathToFileURL(join(out, record.source)))).make;
+      for (const stop of ['none', 'one', 'two']) {
+        assert.equal(observe(actual, stop).early, 'TDZ');
+        for (const fault of [undefined, 'replace', ...new Set(observe(expected, stop).trace)]) {
+          assert.deepEqual(observe(actual, stop, fault), observe(expected, stop, fault),
+            `${name}/O${level}/${stop}/${fault}`);
+          ++checked;
+        }
+      }
+    }
+  }
+  return checked;
+}
+
 async function checkCapturedArguments(root) {
   const cases = [
     {name: 'capturedLet', count: 2},
@@ -1046,6 +1135,7 @@ try {
   checked += await checkCapturedArguments(root);
   checked += await checkGuardedSelectionInputs(root);
   checked += await checkGuardedSavedArguments(root);
+  checked += await checkSavedPredicateArguments(root);
   checked += await checkPredicateKeeps(root);
   checked += await checkNestedPredicateKeeps(root);
   checked += await checkNestedOperands(root);

@@ -4,6 +4,7 @@
 #include <bit>
 #include <limits>
 #include <map>
+#include <ranges>
 #include <tuple>
 #include <type_traits>
 
@@ -996,7 +997,7 @@ class OperandSelections {
         for (const auto& selection : std::span(selected).subspan(base)) {
           budget_.Step();
           for (const auto& input : selection.operands) {
-            RecordCompletedOperand(input.producer, input.argument);
+            RecordCompletedOperand(input.producer, input.argument, selection.execution);
             auto* suffix = Suffix(input.producer);
             if (!suffix || suffix->input != input.argument) continue;
             Require(!suffix->group || suffix->group == group_index);
@@ -1933,12 +1934,17 @@ class OperandSelections {
     }
     return valid;
   }
-  void RecordCompletedOperand(OpId producer, UseId input) {
+  struct CompletedOperand {
+    std::optional<UseId> input;
+    std::optional<OpId> execution;
+  };
+  void RecordCompletedOperand(OpId producer, UseId input, std::optional<OpId> execution = {}) {
     budget_.Step();
-    if (completed_operands_.empty()) completed_operands_.resize(graph_.ops.size());
+    if (completed_operands_.empty()) budget_.Array(completed_operands_, graph_.ops.size());
     auto& saved = completed_operands_[producer.value];
-    Require(!saved || *saved == input);
-    saved = input;
+    Require(!saved.input || saved.input == input);
+    saved.input = input;
+    if (execution) saved.execution = execution;
   }
   std::optional<ValueId> RetainedPrefixCompletion(OpId source) const {
     const auto retained = [&](OpId owner) -> std::optional<ValueId> {
@@ -1946,13 +1952,20 @@ class OperandSelections {
       return result && HasRetainedEvaluationValue(graph_, plan_, *result) ? result : std::nullopt;
     };
     if (const auto result = retained(source)) return result;
-    if (completed_operands_.empty() || !completed_operands_[source.value]) return {};
+    if (completed_operands_.empty()) return {};
+    const auto& completed = completed_operands_[source.value];
+    if (!completed.input) return {};
     // The exact input was recertified in an earlier selection group, and its
     // enclosing expression retains the effects at that original execution.
     // The caller must still prove the original and enclosing completions.
-    const auto& input = graph_.uses[completed_operands_[source.value]->value];
+    const auto& input = graph_.uses[completed.input->value];
     const auto* owner = std::get_if<OpId>(&input.owner);
-    return owner ? retained(roots_[owner->value]) : std::nullopt;
+    if (owner) {
+      if (const auto result = retained(roots_[owner->value])) return result;
+    }
+    // An earlier eager operand can feed another operand in the same sealed
+    // Reference. Its group already proved which completion owns that chain.
+    return completed.execution ? retained(*completed.execution) : std::nullopt;
   }
   bool PredicateReference(OpId id, OpId next, OpId branch, OpId execution,
       EvaluationKind expected, InlineReferences* inline_calls) {
@@ -2775,8 +2788,8 @@ class OperandSelections {
         &*argument : nullptr;
   }
   std::optional<OpId> CompletedReference(OpId callee) const {
-    if (completed_operands_.empty() || !completed_operands_[callee.value]) return {};
-    const auto& input = graph_.uses[completed_operands_[callee.value]->value];
+    if (completed_operands_.empty() || !completed_operands_[callee.value].input) return {};
+    const auto& input = graph_.uses[completed_operands_[callee.value].input->value];
     if (input.role != OperandRole::kCallee) return {};
     return std::get<OpId>(input.owner);
   }
@@ -2876,6 +2889,19 @@ class OperandSelections {
       if (outer || !staged_operand) return outer;
       return EarlierOperand(id, staged_operand->consumer, staged_operand->input, checked, dispatch, true);
     };
+    const auto earlier_step = [&](OpId id) -> const EarlierSelectionStep* {
+      if (earlier_steps_.empty() || !earlier_steps_[id.value]) return nullptr;
+      const auto& step = *earlier_steps_[id.value];
+      return earlier(step.argument, true) ? &step : nullptr;
+    };
+    const auto begin_earlier_selection = [&](OpId id, const EarlierSelectionStep& step) {
+      if ((earlier_result && *earlier_result != step.root) ||
+          (earlier_argument && *earlier_argument != step.argument) || corridors_.NeedsLocalStage(id) ||
+          (EvaluationMayThrow(graph_, plan_, id) && !corridors_.SameCatch(id, dispatch))) return false;
+      earlier_result = step.root;
+      earlier_argument = step.argument;
+      return true;
+    };
     const auto checked_root = [&](OpId id) {
       return std::binary_search(plan_.checked_compositions.begin(), plan_.checked_compositions.end(), id);
     };
@@ -2953,19 +2979,10 @@ class OperandSelections {
           }
           continue;
         }
-        if (!earlier_steps_.empty() && earlier_steps_[id.value]) {
-          const auto& step = *earlier_steps_[id.value];
-          if (earlier(step.argument, true)) {
-            if ((earlier_result && *earlier_result != step.root) ||
-                (earlier_argument && *earlier_argument != step.argument) ||
-                corridors_.NeedsLocalStage(id) ||
-                (EvaluationMayThrow(graph_, plan_, id) && !corridors_.SameCatch(id, dispatch)))
-              return Refuse(call, CallRouteGate::kPrefixEvent, id);
-            earlier_result = step.root;
-            earlier_argument = step.argument;
-            if (step.join) chained = step.join;
-            continue;
-          }
+        if (const auto* step = earlier_step(id)) {
+          if (!begin_earlier_selection(id, *step)) return Refuse(call, CallRouteGate::kPrefixEvent, id);
+          if (step->join) chained = step->join;
+          continue;
         }
         if (earlier_result && id != *earlier_result && root != *earlier_result &&
             (!Pure(op) || child || child_prefix))
@@ -3076,7 +3093,10 @@ class OperandSelections {
           // A completed nested call may be an earlier argument, whose result
           // is already needed before this selection runs. It must use the
           // exact earlier operand and the same order check as other roots.
-          if (const auto input = earlier(inner->call, true)) {
+          if (const auto* step = earlier_step(inner->call)) {
+            if (!begin_earlier_selection(inner->call, *step))
+              return Refuse(call, CallRouteGate::kPrefixEvent, inner->call);
+          } else if (const auto input = earlier(inner->call, true)) {
             record(inner->call, *input, true);
           } else if (!ChildPrefix(branch, inner->call, end)) {
             // Jumping over a proved call still uses the prefix ownership
@@ -3541,7 +3561,7 @@ class OperandSelections {
   // Original UseId plus one preserves the canonical observations and order.
   std::vector<std::uint32_t> heads_, next_;
   std::vector<std::optional<OpId>> transport_owners_;
-  std::vector<std::optional<UseId>> completed_operands_;
+  std::vector<CompletedOperand> completed_operands_;
   std::vector<OpId> trailing_;
   std::vector<std::optional<OpId>> literal_throwers_;
   std::vector<ArmCatchState> arm_catches_;
@@ -4215,10 +4235,12 @@ static RetainedArmTrial PublishVerifiedSelections(const ValueProgram& graph, Eva
   return VerifySelectionPublication(graph, plan, publication, budget, for_of, exception_regions);
 }
 bool TryResultSavedSelections(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
-    const ForOfEvaluationInput* for_of, const ExceptionRegions* exception_regions) {
+    const ForOfEvaluationInput* for_of, const ExceptionRegions* exception_regions,
+    SavedSelectionReplay mode, bool& exposes_enclosing_reference) {
   Require(plan.result_saved && plan.result_saved->selection_prefixes && budget.ActiveBytes() == 0);
   if (plan.phase_selection_placement == PhaseSelectionPlacement::kStatements) return false;
   std::vector<PhaseSelectionOperand> operands;
+  bool exposes_enclosing = false;
   {
     std::optional<ReferenceArguments> arguments;
     std::vector<OpId> literal_roots;
@@ -4233,10 +4255,28 @@ bool TryResultSavedSelections(const ValueProgram& graph, EvaluationPlan& plan, T
       break;
     }
     OperandSelections proof(graph, plan, budget, regions, literal_roots, arguments ? &*arguments : nullptr);
-    operands = proof.CheckAll(regions, arguments, joins);
+    operands = proof.CheckAll(regions, arguments, joins,
+        mode == SavedSelectionReplay::kDiscover ? OperandSelections::Mode::kDiscover : OperandSelections::Mode::kReplay);
     proof.Account();
+    if (arguments && mode == SavedSelectionReplay::kDiscover) {
+      // Reuse the discovery forest to find an actual enclosing call, even
+      // when an eager expression lies between it and the new Reference.
+      const auto exposes = [&](const PhaseCallReference& reference) {
+        budget.Step();
+        if (PhasedMemberReferencePlaced(graph, plan, reference.call, reference.callee)) return false;
+        const auto owner = arguments->ArgumentCall(reference.call);
+        if (!owner || *owner == reference.call) return false;
+        const auto property = MemberProperty(graph, plan, *owner);
+        return property && !PhasedMemberReferencePlaced(graph, plan, *owner, *property);
+      };
+      exposes_enclosing = std::ranges::any_of(operands, [&](const auto& row) {
+        budget.Step();
+        const auto* reference = std::get_if<PhaseCallReference>(&row.owner);
+        return (reference && exposes(*reference)) || std::ranges::any_of(row.ancestors, exposes);
+      });
+    }
   }
-  if (operands.size() <= plan.phase_selections.size()) return false;
+  if (operands.size() < plan.phase_selections.size()) return false;
   const auto& roots = plan.result_saved->composition.roots;
   const auto borrowed = [&](OpId op) {
     budget.Step(std::bit_width(roots.size()));
@@ -4245,14 +4285,37 @@ bool TryResultSavedSelections(const ValueProgram& graph, EvaluationPlan& plan, T
   auto sealed = plan.phase_selections.begin();
   auto saved_count = plan.saved_selections.size();
   bool uses_saved_root = false;
+  const auto absorbed = [&](OpId id) {
+    budget.Step();
+    return plan.result_saved->original[id.value] != plan.operations[id.value];
+  };
+  const auto retains_selection = [&](const PhaseSelectionOperand& old, const PhaseSelectionOperand& row) {
+    if (old == row) return true;
+    if (std::tie(old.owner, old.branch, old.value, old.input, old.transport, old.execution,
+                 old.prefix_dispatch, old.ancestors, old.operands, old.saved, old.transport_origin,
+                 old.composed_join, old.copy_arms, old.separate_stages, old.staged_ancestors, old.trailing) !=
+        std::tie(row.owner, row.branch, row.value, row.input, row.transport, row.execution,
+                 row.prefix_dispatch, row.ancestors, row.operands, row.saved, row.transport_origin,
+                 row.composed_join, row.copy_arms, row.separate_stages, row.staged_ancestors, row.trailing)) return false;
+    // The fresh selection replay must preserve the original order of all
+    // roots except the ones already verified inside the saved expression.
+    auto prefix = old.prefix | std::views::filter([&](OpId id) { return !absorbed(id); });
+    auto conditions = old.condition_prefixes | std::views::filter(
+        [&](const ConditionPrefix& entry) { return !absorbed(entry.operation); });
+    if (!std::ranges::equal(prefix, row.prefix) || !std::ranges::equal(conditions, row.condition_prefixes)) return false;
+    uses_saved_root = true;
+    return true;
+  };
   auto retained = operands.capacity() * sizeof(PhaseSelectionOperand);
+  auto replaced = plan.phase_selections.capacity() * sizeof(PhaseSelectionOperand) +
+      plan.saved_selections.capacity() * sizeof(ValueId);
   for (const auto& row : operands) {
     budget.Step(row.prefix.size() + row.trailing.size() + row.condition_prefixes.size() +
         row.ancestors.size() + row.operands.size() + 1);
     retained += SelectionOperandBytes(row);
     if (sealed != plan.phase_selections.end() && sealed->branch <= row.branch) {
-      if (*sealed != row) return false;
-      ++sealed;
+      if (!retains_selection(*sealed, row)) return false;
+      replaced += SelectionOperandBytes(*sealed++);
       continue;
     }
     saved_count += row.saved;
@@ -4261,11 +4324,19 @@ bool TryResultSavedSelections(const ValueProgram& graph, EvaluationPlan& plan, T
   }
   if (!uses_saved_root || sealed != plan.phase_selections.end()) return false;
   budget.Release(budget.ActiveBytes() - retained);
-  return PublishVerifiedSelections(graph, plan, std::move(operands), saved_count, budget,
-      for_of, exception_regions) == RetainedArmTrial::kPublished;
+  SelectionPublication publication(plan, budget, saved_count);
+  if (!plan.phase_prefixes.empty()) for (const auto& operand : plan.result_saved->composition.operands) {
+    budget.Step();
+    publication.Assign(plan.phase_prefixes[operand.producer.value], std::optional<OpId>{});
+  }
+  ApplyPhaseSelections(graph, plan, std::move(operands), budget, &publication);
+  const bool published = VerifySelectionPublication(graph, plan, publication, budget,
+      for_of, exception_regions, replaced) == RetainedArmTrial::kPublished;
+  exposes_enclosing_reference |= published && exposes_enclosing;
+  return published;
 }
 bool ExtendResultSavedSelections(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
-    const ForOfEvaluationInput* for_of, const ExceptionRegions* exception_regions) {
+    const ForOfEvaluationInput* for_of, const ExceptionRegions* exception_regions, bool exposes_enclosing_reference) {
   Require(plan.result_saved && plan.result_saved->selection_prefixes && budget.ActiveBytes() == 0);
   // Discovery can have just admitted a complete inner Reference, leaving
   // its invocation root available to a previously unplaced enclosing call.
@@ -4287,7 +4358,7 @@ bool ExtendResultSavedSelections(const ValueProgram& graph, EvaluationPlan& plan
     }
     return false;
   };
-  if (!has_enclosing_reference()) return false;
+  if (!exposes_enclosing_reference && !has_enclosing_reference()) return false;
   const auto bytes = [](const ResultSavedComposition& composition) {
     return composition.roots.capacity() * sizeof(OpId) +
         composition.operands.capacity() * sizeof(ResultSavedOperand);

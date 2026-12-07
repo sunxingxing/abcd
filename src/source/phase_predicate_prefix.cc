@@ -299,6 +299,15 @@ static PhasePredicatePrefixes IndexPhasePredicate(const analysis::ValueProgram& 
             IsArrayCursorInput(graph, plan, use)) continue;
         const auto* result = definition(use);
         if (!result) continue;
+        // Result composition assigns the value at its first use. A later
+        // observation reads that binding, not the invocation or other
+        // expression that contained the assignment. The saved-result proof
+        // already checks availability at each such observation.
+        if (plan.result_saved && plan.result_saved->selection_prefixes &&
+            plan.operations[result->op.value].kind == EvaluationKind::kPredicateSnapshot &&
+            plan.result_saved->original[result->op.value] != plan.operations[result->op.value] &&
+            plan.operations[result->op.value].consumer != UseId{static_cast<std::uint32_t>(i)})
+          continue;
         const auto source = roots[result->op.value]; if (!candidates[source.value]) continue;
         std::optional<OpId> target;
         if (const auto* owner = std::get_if<OpId>(&use.owner)) {

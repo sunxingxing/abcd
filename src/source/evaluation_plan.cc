@@ -1905,8 +1905,13 @@ std::variant<EvaluationPlan, EvaluationFailure> FinishResultSavedEvaluation(
       // and its proof scratch have gone out of scope before full replay.
       checked.Release(checked.ActiveBytes() - (plan.allocated_bytes - base_bytes));
       bool adopted = false;
+      const bool transfers_prefix = !plan.phase_prefixes.empty() &&
+          std::ranges::any_of(plan.result_saved->composition.operands, [&](const auto& operand) {
+            checked.Step();
+            return plan.phase_prefixes[operand.producer.value].has_value();
+          });
       if (plan.phase_selection_placement != PhaseSelectionPlacement::kStatements &&
-          pending_reference([&] { checked.Step(); })) {
+          (transfers_prefix || pending_reference([&] { checked.Step(); }))) {
         // A completed inner Reference can unlock an outer one. Reserve work
         // to keep the original result composition if the joint proof refuses.
         const auto try_publication = [&](auto attempt, bool require_unplaced_reference = false) {
@@ -1916,7 +1921,7 @@ std::variant<EvaluationPlan, EvaluationFailure> FinishResultSavedEvaluation(
           bool published = false;
           try {
             published = (!require_unplaced_reference || pending_reference([&] { trial.Step(); })) &&
-                attempt(graph, plan, trial, for_of, exception_regions);
+                attempt(trial);
           } catch (const EvaluationFailure&) {
             trial.Step(trial.Remaining().work);
           } catch (Error) {
@@ -1928,15 +1933,31 @@ std::variant<EvaluationPlan, EvaluationFailure> FinishResultSavedEvaluation(
           if (published) checked.Admit(trial.ActiveBytes(), 1);
           return published;
         };
+        bool exposes_enclosing_reference = false;
+        const auto select = [&](TreeCheckBudget& trial) {
+          return TryResultSavedSelections(graph, plan, trial, for_of, exception_regions,
+              SavedSelectionReplay::kDiscover, exposes_enclosing_reference);
+        };
+        const auto extend = [&](TreeCheckBudget& trial) {
+          return ExtendResultSavedSelections(graph, plan, trial, for_of, exception_regions, exposes_enclosing_reference);
+        };
         plan.result_saved->selection_prefixes = true;
-        adopted = try_publication(TryResultSavedSelections);
+        adopted = try_publication(select);
+        if (!adopted && transfers_prefix) {
+          // A failed new selection must not discard the independently
+          // provable saved-result composition and its prefix transfers.
+          adopted = try_publication([&](TreeCheckBudget& trial) {
+            return TryResultSavedSelections(graph, plan, trial, for_of, exception_regions,
+                SavedSelectionReplay::kPublished, exposes_enclosing_reference);
+          });
+        }
         plan.result_saved->selection_prefixes = adopted;
         // Recheck newly available argument intervals once. A rejected
         // extension keeps the already verified selection and save plan.
-        if (adopted && try_publication(ExtendResultSavedSelections)) {
+        if (adopted && try_publication(extend)) {
           // A retained argument can now contain a complete saved call.
           // Rediscover prefixes only after that new interval was verified.
-          try_publication(TryResultSavedSelections, /*require_unplaced_reference=*/true);
+          try_publication(select, /*require_unplaced_reference=*/true);
         }
       }
       if (!adopted) {
