@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <bit>
 
+#include "abcd/abc/profile_capabilities.h"
 #include "close_frame_receivers.h"
 #include "completion_ports.h"
 #include "forwarded_exclusion.h"
@@ -49,10 +50,9 @@ bool TraceMarkers(const ExceptionFlow& flow, std::span<CloseFramePhase> routes,
   for (std::size_t i = 0; i < iteration.closes.size(); ++i) {
     budget.Step();
     const auto& close = iteration.view.closes[i];
-    if (!close || close->pending.kind != PendingCompletionKind::kReturn) continue;
-    // BindCloseActions independently verifies the return's abrupt edge enters
-    // this chain of native closes, with no intervening source finally.
-    if (!iteration.loops[close->protocol.value].advance_callee) return false;
+    if (!close || close->closed_return || close->pending.kind != PendingCompletionKind::kReturn) continue;
+    // The final source-flow projection checks this Return against the native
+    // close chain after any source rewrites.
     const auto stmt = iteration.closes[i];
     if (!stmt || stmt->value >= tree.statements.size() ||
         !std::holds_alternative<ReturnStmt>(tree.statements[stmt->value].statement)) return false;
@@ -112,9 +112,8 @@ std::optional<std::uint32_t> ModuleCreatorFrames(const ExternalFamilyCapture& pa
 
 std::optional<abc::CodeOffset> FindModuleEntryAccess(const ExceptionFlow& flow,
     std::span<const EnvironmentCaptureTransitionSite> sites,
-    const ExternalFamilyCapture& parent, TreeCheckBudget& budget) {
-  const auto creator_frames = ModuleCreatorFrames(parent);
-  if (!creator_frames) return {};
+    EntryFrameCount frames, TreeCheckBudget& budget) {
+  if (frames.coverage != EntryFrameCoverage::kModuleChain) return {};
   std::optional<abc::CodeOffset> entry_access;
   std::uint32_t closest = UINT32_MAX;
   for (const auto& site : sites) {
@@ -127,7 +126,7 @@ std::optional<abc::CodeOffset> FindModuleEntryAccess(const ExceptionFlow& flow,
     if (!load && !store) continue;
     const auto depth = load ? load->address.depth.value : store->address.depth.value;
     if (depth >= chain->locals &&
-        std::uint64_t{chain->outer.value} + depth - chain->locals >= *creator_frames) {
+        std::uint64_t{chain->outer.value} + depth - chain->locals >= frames.value) {
       // Every retained witness extends earlier witnesses. Prefer the first
       // invalid access along a retained path, even across a loop backedge.
       entry_access = insn.origin.value_or(insn.pc);
@@ -137,9 +136,22 @@ std::optional<abc::CodeOffset> FindModuleEntryAccess(const ExceptionFlow& flow,
   return entry_access;
 }
 
+std::optional<CloseFrameIntrinsic> ReadGlobalFrameIntrinsic(
+    abc::ProfileId profile, EntryFrameCount frames, CapturedSlot selected) {
+  // Pinned release runtime: LexicalEnv::GetProperties indexes BaseEnv after
+  // its three reserved slots. At the proven GlobalEnv boundary, index three
+  // in GLOBAL_ENV_FIELDS is SHARED_FUNCTION_FUNCTION_INDEX (after the self
+  // field and the two SharedObject fields). Other slots remain unsupported.
+  constexpr LexicalSlot kSharedFunctionSlot{0};
+  if (abc::HasPinnedRuntimeSemantics(profile) && frames.coverage == EntryFrameCoverage::kModuleChain &&
+      selected.depth.value == frames.value && selected.slot == kSharedFunctionSlot)
+    return CloseFrameIntrinsic::kSharedFunction;
+  return {};
+}
+
 bool ReadSelection(const FilePhasedFunction& method, const FunctionTree& tree,
                    const OriginalFlow& original, std::vector<SourceRead>& reads,
-                   std::vector<StmtId>& returns, const ExternalFamilyCapture& parent,
+                   CloseFrameSelection& selection, EntryFrameCount frames,
                    std::optional<abc::CodeOffset>& entry_access, TreeCheckBudget& budget) {
   const auto& graph = method.Phases().Graph();
   const auto& flow = method.Phases().TreeInput(method.Body()).input.flow;
@@ -222,9 +234,9 @@ bool ReadSelection(const FilePhasedFunction& method, const FunctionTree& tree,
   budget.Step(trace->work);
   // A fixed after-transition chain can also run out of lexical frames. Keep
   // the original access site even if marker placement has no source proof.
-  entry_access = FindModuleEntryAccess(flow, trace->sites, parent, budget);
+  entry_access = FindModuleEntryAccess(flow, trace->sites, frames, budget);
   if (!trace->exact) return false;
-  if (!TraceMarkers(flow, routes, *original.iterations, tree, returns, budget)) return false;
+  if (!TraceMarkers(flow, routes, *original.iterations, tree, selection.returns, budget)) return false;
   Reserve(reads, trace->sites.size(), budget);
   for (const auto& site : trace->sites) {
     budget.Step();
@@ -249,12 +261,22 @@ bool ReadSelection(const FilePhasedFunction& method, const FunctionTree& tree,
     const auto shifted = depth(*after);
     if (depth(*before) != captured->value || shifted > UINT32_MAX ||
         (routes[n].reached & ~(kBefore | kAfter))) return false;
+    const CapturedSlot selected{{static_cast<std::uint32_t>(shifted)}, addr.slot};
     routes[n].selected_read = true;
-    reads.push_back({ref->expression, {{static_cast<std::uint32_t>(shifted)}, addr.slot}});
+    if (auto intrinsic = ReadGlobalFrameIntrinsic(method.Phases().Identity().profile, frames, selected)) {
+      if (selection.reads.empty()) Reserve(selection.reads, trace->sites.size(), budget);
+      selection.reads.push_back({ref->expression, *intrinsic});
+    } else reads.push_back({ref->expression, selected});
   }
-  // Every reachable blocked property consumes one of the post-transition
-  // reads above. The creator must now prove each selected value is nullish.
-  return !reads.empty() && VerifyCloseReceivers(flow, graph, routes, transitions, cuts, budget);
+  if (reads.empty() && selection.reads.empty()) return false;
+  if (cuts.empty()) return true;
+  // Receiver cuts assume the alternate value is nullish. An intrinsic can
+  // reach a successful property access, so this proof cannot cut its path.
+  if (!selection.reads.empty() && std::ranges::any_of(cuts, [&](const auto& cut) {
+        budget.Step();
+        return (routes[cut.before.value].reached & ((1U << kTransition) | kAfter)) != 0;
+      })) return false;
+  return VerifyCloseReceivers(flow, graph, routes, transitions, cuts, budget);
 }
 
 using FrameSlot = std::pair<EnvironmentFrameId, std::uint16_t>;
@@ -285,13 +307,13 @@ std::optional<SpecialValue> StoreValue(const ValueProgram& graph, const ValueOp&
   return {};
 }
 
-bool ProveCreatorCells(const ExternalFamilyCapture& parent, std::span<const SourceRead> reads,
+bool ProveCreatorCells(ClassCreator creator, const ClassCaptureParent& parent, std::span<const SourceRead> reads,
                        CloseFrameSelection& selection, TreeCheckBudget& budget) {
-  const auto creator = parent.creator;
+  if (reads.empty()) return true;
   if (!creator.Phase()) return false;
-  const auto creation = parent.source.creation;
+  const auto creation = parent.creation;
   const auto point = creator.Point(creation);
-  const auto& source = parent.source.tree;
+  const auto& source = parent.tree;
   if (!source.flow.original || !source.flow.original->cells) return false;
   const auto* layout = source.flow.original->environments.get();
   if (!point || !layout ||
@@ -398,14 +420,18 @@ bool ProveCreatorCells(const ExternalFamilyCapture& parent, std::span<const Sour
       locals.push_back({{*id, binding.storage.slot.value}, binding.binding});
   }
   std::sort(locals.begin(), locals.end(), [&](const auto& a, const auto& b) { budget.Step(); return a.slot < b.slot; });
-  Reserve(selection.reads, requested.size(), budget);
+  if (selection.reads.empty()) Reserve(selection.reads, requested.size(), budget);
   for (const auto& read : requested) {
     const auto* cell = lookup(read.slot);
     budget.Step(std::bit_width(locals.size()) + 1);
     const auto it = std::ranges::lower_bound(locals, read.local, {}, &Local::slot);
     if (!cell || !cell->initialized || !cell->value || it == locals.end() || it->slot != read.local) return false;
-    selection.reads.push_back({read.expression, {source.tree.owner, it->symbol}, *cell->value});
+    selection.reads.push_back({read.expression, CloseCreatorValue{{source.tree.owner, it->symbol}, *cell->value}});
   }
+  return true;
+}
+
+bool IndexCloseFrameReads(CloseFrameSelection& selection, TreeCheckBudget& budget) {
   std::sort(selection.reads.begin(), selection.reads.end(), [&](const auto& a, const auto& b) {
     budget.Step(); return a.expression < b.expression;
   });
@@ -413,7 +439,7 @@ bool ProveCreatorCells(const ExternalFamilyCapture& parent, std::span<const Sour
     budget.Step();
     const auto& a = selection.reads[i - 1];
     const auto& b = selection.reads[i];
-    if (a.expression == b.expression && (a.storage != b.storage || a.value != b.value)) return false;
+    if (a.expression == b.expression && a.value != b.value) return false;
   }
   selection.reads.erase(std::unique(selection.reads.begin(), selection.reads.end(), [](const auto& a, const auto& b) {
     return a.expression == b.expression;
@@ -421,7 +447,7 @@ bool ProveCreatorCells(const ExternalFamilyCapture& parent, std::span<const Sour
   return true;
 }
 bool ResolveFrameReads(const FilePhasedFunction& method, const FunctionTree& tree, const OriginalFlow& original,
-    const CellPlan* cells, const FrameReadArrivals& selection, const ExternalFamilyCapture& parent, LiveFrameSelection& result,
+    const CellPlan* cells, const FrameReadArrivals& selection, EntryFrameCount frames, LiveFrameSelection& result,
     std::optional<abc::CodeOffset>& entry_access, TreeCheckBudget& budget) {
   const auto& graph = method.Phases().Graph();
   const auto& raw = method.Phases().TreeInput(method.Body()).input.flow;
@@ -470,8 +496,7 @@ bool ResolveFrameReads(const FilePhasedFunction& method, const FunctionTree& tre
       // read beyond them, distinguish the proven end of the creator's
       // lexical chain from a captured cell missing from the source plan.
       const auto* depth = std::get_if<CapturedDepth>(&choice.alternate.storage.environment);
-      const auto frames = depth ? ModuleCreatorFrames(parent) : std::nullopt;
-      if (frames && depth->value == *frames) {
+      if (depth && frames.coverage == EntryFrameCoverage::kModuleChain && depth->value == frames.value) {
         const auto& insn = raw.instructions[raw.nodes[choice.observation.value].instruction.value];
         entry_access = insn.origin.value_or(insn.pc);
       }
@@ -1037,17 +1062,18 @@ std::optional<FrameMarkerPlacement> PlaceFrameMarkers(const FunctionTree& tree, 
 }
 
 std::shared_ptr<const CloseFrameSelection> ProveCloseFrameSelection(const FilePhasedFunction& method,
-    const FunctionTree& tree, const TreeFlow& flow, const CellPlan* cells, const ExternalFamilyCapture& parent,
+    const FunctionTree& tree, const TreeFlow& flow, const CellPlan* cells,
+    ClassCreator creator, const ClassCaptureParent& parent, EntryFrameCount frames,
     std::optional<abc::CodeOffset>& entry_access, TreeCheckBudget& budget) {
   if (!tree.conditional_binding_join || !flow.original) return {};
   std::vector<SourceRead> reads;
   CloseFrameSelection selection;
   if (const auto& live = tree.conditional_binding_join->frame_reads) {
-    if (!ResolveFrameReads(method, tree, *flow.original, cells, *live, parent, selection.live.emplace(),
+    if (!ResolveFrameReads(method, tree, *flow.original, cells, *live, frames, selection.live.emplace(),
             entry_access, budget)) return {};
-  } else if (!flow.original->iterations || !ReadSelection(method, tree, *flow.original, reads, selection.returns,
-          parent, entry_access, budget) ||
-      !ProveCreatorCells(parent, reads, selection, budget)) return {};
+  } else if (!flow.original->iterations || !ReadSelection(method, tree, *flow.original, reads, selection,
+          frames, entry_access, budget) || !ProveCreatorCells(creator, parent, reads, selection, budget) ||
+      !IndexCloseFrameReads(selection, budget)) return {};
   const auto before = budget.ActiveBytes();
   auto proof = std::allocate_shared<CloseFrameSelection>(RecoveryAllocator<CloseFrameSelection>{budget},
       std::move(selection));

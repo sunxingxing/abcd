@@ -1,5 +1,33 @@
 # 当前状态
 
+## 仓内动态 ABC `b16709c4` · 关闭失败读取共享函数构造器（2026-12-07）
+
+- `1378587/LogoutManager.ets` 由部分恢复转为完整，正式 CLI 输出 7,573 字节。
+  `1379323/getAccountLogoutMetaVersion` 在 PC 904 的普通来边仍读取日志标签。
+  迭代器关闭失败的来边抵达已证实的模块 `GlobalEnv`，读取锁定 Ark 运行时的
+  `SharedFunction`。输出在原读位置从新的 Sendable 函数取得该构造器，
+  使用锁定 Ark 编译器，保留原关闭错误和调用参数。
+  [真实记录](../../../artifacts/decompile/main-logout-pinned-intrinsic-final/debug/manifest.json) ·
+  [通用性审计](shape-restrictions-audit.md#关闭失败读取共享函数构造器2026-12-07)
+- 普通函数创建复用记录根的捕获链，条件帧分析复用原相位图、词法观察和关闭边。
+  源码验证借用已有的关闭动作对应，确认最终的 `return` 仍进入同一组关闭。
+  PC 904 映射到构造器与原标签的条件表达式，PC 859 保留普通标签。
+  SDK O0/O2 可直接回编发布原文。三个相邻记录的 15 份制品在八 worker
+  对照中逐字节一致。
+  [定向制品对照](../../../artifacts/decompile/main-logout-pinned-intrinsic-parity/verification.json)
+- 六项定向 CTest 通过。同步、异步和先挂起再进入迭代的三个 SDK 夹具，
+  在 O0/O2 的 Ark C++ 和汇编解释器设置下比较 216 条轨迹，包括标签回写、
+  正常返回、提前结束、循环体异常、关闭 getter 或调用异常、非对象返回。
+  另从实包发布源码提取方法，使用替代依赖验证四种配置各八条轨迹。
+  四个相邻槽位反例保留原有缺口。未执行原应用或整包扫描。
+  [原始 ABC 与回编结果的轨迹](../../../artifacts/decompile/main-logout-pinned-intrinsic-ark/verification.json) ·
+  [发布方法的轨迹](../../../artifacts/decompile/main-logout-pinned-intrinsic-method-ark/verification.json)
+- 历史失败队列还有四条定向复核为部分恢复。`ActivityListController.mjs`
+  仍需要验证另一条分相帧选择路线，`RecentActivityListController.mjs`
+  与 `LLMClient.ets` 仍涉及跨处理器的多帧到达，`ContactsDataService.ets`
+  保留异常路径的词法缺口。这份复核只覆盖已知记录。
+  [余项清单](../../../artifacts/decompile/main-logout-pinned-intrinsic-parity/verification.json)
+
 ## 仓内动态 ABC `fe4f00a0` · 挂起后共享合流的末端测试（2026-12-07）
 
 - `191756/NotificationUtil.mjs` 普通 CLI 完整恢复，源码 25,965 字节，

@@ -91,6 +91,7 @@ class ClassCreator {
   const analysis::ValueEnvironments* Environments() const;
   std::optional<analysis::CaptureChain> CaptureChainAt(analysis::OpId creation) const;
   analysis::EntryFrameCount EntryFramesAt(analysis::OpId creation) const;
+  analysis::EntryFrameCount EntryFramesAt(analysis::OpId creation, const analysis::OrdinaryCapture&) const;
   const analysis::ValueEnvironments* SendableEnvironments() const;
   const CellPlan* Cells() const;
   std::optional<analysis::InstructionId> FindSite(

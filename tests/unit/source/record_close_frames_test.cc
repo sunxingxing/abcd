@@ -27,7 +27,7 @@ struct Family {
       owners.push_back({&trees[i], nullptr});
     }
     auto selection = std::make_shared<CloseFrameSelection>();
-    selection->reads.push_back({{3}, {{0}, {0}}, analysis::SpecialValue::kUndefined});
+    selection->reads.push_back({{3}, CloseCreatorValue{{{0}, {0}}, analysis::SpecialValue::kUndefined}});
     selection->returns.push_back({5});
     trees[1].close_frame_selection = std::move(selection);
     trees[1].conditional_binding_join = std::make_shared<ConditionalFrameBinding>();

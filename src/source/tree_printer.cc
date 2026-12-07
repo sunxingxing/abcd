@@ -2087,6 +2087,7 @@ class TreePrinter {
           (selection->live ? selection->live->reads.size() + Initializers().frame_markers.size() +
               Initializers().frame_resets_before.size() + Initializers().frame_resets_return.size() : 0));
       Result().incomplete |= selection->live && Initializers().frame_markers.empty();
+      Result().incomplete |= !selection->returns.empty() && !Initializers().frame_returns_verified;
     }
     if(start.declaration && family_)native_names_[current_]=true;
     if (family_) {
@@ -2791,7 +2792,17 @@ class TreePrinter {
       if (read != selection->reads.end() && read->expression == id) {
         const auto site = static_cast<std::size_t>(read - selection->reads.begin());
         Append("("); Append(scope_->close_frames->Marker());
-        Append(read->value == analysis::SpecialValue::kNull ? " ? null : " : " ? void 0 : ");
+        Append(" ? ");
+        if (const auto* value = std::get_if<CloseCreatorValue>(&read->value))
+          Append(value->value == analysis::SpecialValue::kNull ? "null" : "void 0");
+        else switch (std::get<CloseFrameIntrinsic>(read->value)) {
+          case CloseFrameIntrinsic::kSharedFunction:
+            // A fresh Sendable function inherits the pinned realm's immutable
+            // constructor property without reading any public global name.
+            Append("function() { \"use sendable\"; }.constructor");
+            break;
+        }
+        Append(" : ");
         Push(std::string_view(")"));
         PrintOriginalExpression({id, {ExpressionGrammar::kAssignmentValue}});
         Result().incomplete |= close_emissions_[current_].sites[site] != 0;

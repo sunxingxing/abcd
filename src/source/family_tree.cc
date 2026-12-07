@@ -1374,17 +1374,43 @@ class FamilyTrees {
       if (constructed.tree.conditional_binding_join && external && i == family.kRoot.value &&
           VerifyTerminalCloseFrame(*constructed.tree.conditional_binding_join, flow, *external))
         constructed.tree.conditional_binding_join.reset();
-      if (constructed.tree.conditional_binding_join && external && i == family.kRoot.value) {
+      const auto certify_close_frames = [&](ClassCreator creator, const ClassCaptureParent& parent,
+                                            analysis::EntryFrameCount frames) {
         TreeCheckBudget budget(left_);
         try {
           constructed.tree.close_frame_selection = ProveCloseFrameSelection(
               *phase, constructed.tree, flow, evaluation.cells ? &evaluation.cells->cells : nullptr,
-              *external, constructed.tree.close_frame_entry_access, budget);
+              creator, parent, frames, constructed.tree.close_frame_entry_access, budget);
         } catch (TreeStructureError failure) {
           if (failure != TreeStructureError::kWorkLimit && failure != TreeStructureError::kResourceLimit) throw;
         }
         Step(budget.Work());
         if (const auto& proof = constructed.tree.close_frame_selection) Admit(proof->RetainedBytes(), 1);
+      };
+      if (constructed.tree.conditional_binding_join) {
+        if (external && i == family.kRoot.value) {
+          const auto creator = external->creator;
+          const auto& parent = external->source;
+          const auto frames = parent.tree.module_entry && parent.tree.tree.method == creator.Method()
+              ? creator.AsModuleEntry().EntryFramesAt(parent.creation) : analysis::EntryFrameCount{};
+          certify_close_frames(creator, parent, frames);
+        } else if (entry && !initializer && member.incoming && member.incoming->parent == family.kRoot &&
+                   modules_ && modules_->OrdinarySynchronous(file_, function.Record())) {
+          // The record loader has verified this entry. The already-bound
+          // creation supplies the ordinary lexical chain of the child.
+          const auto& binding = *member.incoming;
+          const auto* ordinary = std::get_if<analysis::OrdinaryCapture>(&binding.creation.capture);
+          const auto& parent_input = family.members.front().function;
+          const auto creator = parent_input.Phase() ? ClassCreator{*parent_input.Phase()} : ClassCreator{parent_input.Normal()};
+          const auto sites = creator.Graph().input.sites;
+          if (ordinary && binding.site.value < sites.size() && sites[binding.site.value]) {
+            const auto creation = *sites[binding.site.value];
+            const auto& outer = trees.front();
+            const auto frames = creator.AsModuleEntry().EntryFramesAt(creation, *ordinary);
+            if (frames.coverage == analysis::EntryFrameCoverage::kModuleChain)
+              certify_close_frames(creator, {{outer.tree, outer.flow, {}, {}, true}, creation}, frames);
+          }
+        }
       }
       timing.Finish();
       // All consumers of the working plan have finished. The published flow

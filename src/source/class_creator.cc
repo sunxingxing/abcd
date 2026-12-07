@@ -110,6 +110,17 @@ analysis::EntryFrameCount ClassCreator::EntryFramesAt(analysis::OpId creation) c
           !chain->outer.value ? EntryFrameCoverage::kModuleChain : EntryFrameCoverage::kKnownPrefix;
   return {chain->locals, coverage};
 }
+analysis::EntryFrameCount ClassCreator::EntryFramesAt(
+    analysis::OpId creation, const analysis::OrdinaryCapture&) const {
+  using namespace analysis;
+  if (creation.value >= Graph().ops.size() ||
+      !std::holds_alternative<ValueFunctionCreation>(Graph().ops[creation.value].operation)) return {};
+  const auto chain = CaptureChainAt(creation);
+  if (!chain) return {};
+  const bool module_entry = module_entry_ || (Phase() && Phase()->IsModuleEntry());
+  return {chain->locals, module_entry && !chain->outer.value
+      ? EntryFrameCoverage::kModuleChain : EntryFrameCoverage::kKnownPrefix};
+}
 const analysis::ValueEnvironments* ClassCreator::SendableEnvironments() const {
   return Phase() ? Phase()->Phases().SendableEnvironments().get() : nullptr;
 }

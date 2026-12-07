@@ -366,6 +366,20 @@ class Initializers {
     plan_.normal_stores = std::move(CurrentFacts().projection->expressions.normal_stores);
     plan_.evaluations = std::move(CurrentFacts().projection->expressions.evaluations);
     RetireFieldGuardStorage(flow);
+    plan_.frame_returns_verified = flow.frame_returns_verified;
+    if (plan_.frame_returns_verified && tree_.close_frame_selection) {
+      for (const auto& read : tree_.close_frame_selection->reads) {
+        budget_.Step();
+        if (!std::holds_alternative<CloseFrameIntrinsic>(read.value)) continue;
+        // A proof derived from the representative lexical value cannot
+        // justify a rewrite that also runs on the intrinsic-valued path.
+        const auto expression = read.expression.value;
+        plan_.frame_returns_verified &= expression < flow.normal_kinds.size() &&
+            expression < flow.normal_truths.size() && expression < plan_.replacements.size() &&
+            flow.normal_kinds[expression] == analysis::ValueKinds::Language() &&
+            flow.normal_truths[expression] == TruthDomains::All() && !plan_.replacements[expression];
+      }
+    }
     if (tree_.close_frame_selection && tree_.close_frame_selection->live) {
       const auto& selected = *tree_.close_frame_selection->live;
       const bool retained = std::ranges::all_of(selected.reads, [&](const auto& read) {
