@@ -112,6 +112,9 @@ bool AdoptComposedSelectionOperands(const analysis::ValueProgram&, EvaluationPla
 // failed full evaluation replay, the original composition remains unmodified.
 bool TryResultSavedSelections(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&,
     const ForOfEvaluationInput*, const analysis::ExceptionRegions*);
+// Compose enclosing calls made available by the just-published selections.
+bool ExtendResultSavedSelections(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&,
+    const ForOfEvaluationInput*, const analysis::ExceptionRegions*);
 // Extend an unresolved phased plan without replacing any sealed selection,
 // phi schedule, or snapshot correspondence.
 enum class RetainedArmStage : std::uint8_t { kAny, kIndependent };

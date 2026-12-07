@@ -1213,6 +1213,10 @@ class Composition {
   }
   bool Eligible(OpId producer, OpId consumer, UseId use) const {
     const auto& placement = BeforeResultComposition(plan_, producer.value);
+    // An extension can own a previously retained result. Already published
+    // first saves keep their exact occurrence and exception staging.
+    if (snapshot_reads_ && replay_references_ && plan_.result_saved &&
+        placement != plan_.operations[producer.value]) return false;
     if (overlay_[producer.value] && overlay_[producer.value] != use) return false;
     // Keep the repaired invocation at its original execution root. A later
     // statement/decision is a separate obligation; do not extend this repair
@@ -1572,8 +1576,11 @@ std::vector<std::uint8_t> VerifyResultSavedEvaluation(const ValueProgram& graph,
 }
 ResultSavedComposition PlanResultSavedExpressions(const ValueProgram& graph, const EvaluationPlan& plan,
     const ExceptionResultStages& normal, TreeCheckBudget& budget) {
-  Require(plan.flow == EvaluationFlow::kPhased && !plan.result_saved);
+  const auto* published = plan.result_saved ? &*plan.result_saved : nullptr;
+  Require(plan.flow == EvaluationFlow::kPhased &&
+      (!published || (published->selection_prefixes && &normal == &published->stages)));
   Composition proof(graph, plan, budget, false, true, &normal);
+  proof.ReplayReferences(published != nullptr);
   std::vector<std::pair<OpId, UseId>> edges;
   budget.Admit(graph.ops.size(), sizeof(std::pair<OpId, UseId>)); edges.reserve(graph.ops.size());
   budget.Admit(edges.capacity() - graph.ops.size(), sizeof(std::pair<OpId, UseId>));
