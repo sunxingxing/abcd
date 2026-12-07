@@ -16960,3 +16960,27 @@ complete construction proof before it can join a reference.
 [归属及范围回归](../../../tests/unit/source/optional_continuation_test.cc) ·
 [图计数](../../../artifacts/decompile/main-f03c-cosdata-program-counts) ·
 [真实记录](../../../artifacts/decompile/main-f03c-cosdata-final/report.json)
+
+## Forward labels for multiple loop landings (2026-12-07)
+
+1. 两个 Kotlin 模块及 SDK O0/O2 夹具均在旧版报 `kLoopExits`。自然循环
+   的某些出口到达循环外路径也会进入的落点，单一正常续接无法表示先后执行
+   的不同后续操作。该形态不满足前缀只能从循环进入的前提。
+2. 夹具有三个落点、循环外绕行、循环携带值、两个后续作用点，并逐点注入
+   异常。单测覆盖嵌套循环、出口路径拆分 200/201 块及几何规模、同一落点的
+   多条来源、伪造原始退出边，以及直接跳入循环内部的反例。
+3. 普通可规约循环退出无需跨越独立的协议关闭步骤时，前向布局可以放置
+   未能收敛的原始出口边。标签必须包含退出源而且结束在对应落点之前，落点
+   仍可由外部原边进入。原边的并行赋值保持在原边。不可规约的独立循环内部
+   入口仍拒绝，分相清理、原生迭代关闭的多落点仍需专门的既有证明。
+4. `LoopControlBuilder` 在归属收敛拒绝后扩展其原有投影。
+   `BuildScopedForwardControl` 复用嵌套前向退出和标签计算，终端投影节点
+   发布为原 `EdgeId` 的 `RegionTransfer`。两个真实方法各观察到一次布局
+   和一次独立验证。标签化需要既有前向布局和校验，没有再次尝试循环布局、
+   复制落点或新增语言值图。此前修好的 `RuleExpandProcessor` 制品一致。
+
+[目标原始图与拒绝](../../../artifacts/decompile/main-f03c-kotlin-stdlib-loop-trace/trace.log) ·
+[双方原始出口边](../../../artifacts/decompile/main-f03c-kotlin-loop-final-evidence) ·
+[携带值行为夹具](../../../tests/integration/shared_loop_landings.mjs) ·
+[投影与反例](../../../tests/unit/source/loop_exit_test.cc) ·
+[生产结果](../../../artifacts/decompile/main-f03c-kotlin-loop-production/report.json)

@@ -4079,6 +4079,9 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME shared_loop_exit_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/shared_loop_exit.mjs $<TARGET_FILE:loop_exit_test>)
+    add_test(NAME shared_loop_landings_cli_test COMMAND ${ABCD_NODE_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/shared_loop_landings.mjs $<TARGET_FILE:abc_structure>
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/shared_loop_landings)
     add_test(NAME observable_optional_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/observable_optional.mjs $<TARGET_FILE:logical_regions_test>)
     add_test(NAME shared_decision_source_test COMMAND ${ABCD_NODE_EXECUTABLE}

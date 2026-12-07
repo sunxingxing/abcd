@@ -22,22 +22,25 @@ class ForwardTransfers {
           transfer.source != transfer.exit.target && !targets_[transfer.source.value]);
       const auto node = view.Node(transfer.source);
       Require(!node.arc_count && node.termination == ControlTermination::kNormal);
-      targets_[transfer.source.value] = transfer.exit.target;
+      targets_[transfer.source.value] = &transfer;
       exits[i] = transfer.exit;
     }
   }
 
   ForwardScopeId Scope(ControlNodeId source, const ForwardLayout& layout, ForwardScopeId outer) const {
     if (targets_.empty() || !targets_[source.value]) return outer;
-    const auto target = *targets_[source.value];
+    const auto target = targets_[source.value]->exit.target;
     Require(target.value < layout.targets.size() && layout.targets[target.value].has_value());
     return *layout.targets[target.value];
+  }
+  bool ReplacesPort(ControlNodeId source) const {
+    return !targets_.empty() && targets_[source.value] && targets_[source.value]->replaces_port;
   }
 
   std::vector<NestedForwardExit> exits;
 
  private:
-  std::vector<std::optional<ControlNodeId>> targets_;
+  std::vector<const NestedForwardTransfer*> targets_;
 };
 }
 ControlPlan BuildForwardControlView(ControlGraphView view,std::span<const ControlNodeId> entries,
@@ -102,8 +105,11 @@ ControlPlan BuildForwardControlView(ControlGraphView view,std::span<const Contro
         else append(port);
       }
     }
-    if(!original.arc_count && original.termination==ControlTermination::kNormal)
-      append(transfer(nested.Scope(id, regions.layout, active[0]),analysis::WorkBlockId{id.value},{id.value}));
+    if(!original.arc_count && original.termination==ControlTermination::kNormal) {
+      const auto scope = nested.Scope(id, regions.layout, active[0]);
+      if (nested.ReplacesPort(id)) node.synthetic = RegionTransfer{scope, analysis::WorkBlockId{id.value}};
+      else append(transfer(scope,analysis::WorkBlockId{id.value},{id.value}));
+    }
   }
   Require(depth==1);plan.nodes.resize(count);
   for(std::uint32_t e=0;e<view.ArcCount();++e) {
@@ -171,7 +177,15 @@ void VerifyForwardControlView(ControlGraphView view,std::span<const ControlNodeI
         pending[count++]={{},wrapper->scope};pending[count++]={region.body,{}};break;
       }
       Require(id.value<size && rank<size && layout.order[rank].value==id.value &&
-          node.block.value==id.value && std::holds_alternative<std::monostate>(node.synthetic) && !node.decision);
+          node.block.value==id.value && !node.decision);
+      if (nested.ReplacesPort({id.value})) {
+        const auto* transfer = std::get_if<RegionTransfer>(&node.synthetic);
+        Require(active_root && transfer && !node.next && !node.arms &&
+            *transfer == RegionTransfer{nested.Scope({id.value}, layout, *active_root), node.block});
+        ++rank;
+        break;
+      }
+      Require(std::holds_alternative<std::monostate>(node.synthetic));
       const auto original=view.Node({id.value});Require(node.arms.has_value()==(original.arc_count==analysis::kMaxNormalSuccessors));
       bool ends=false;
       for(std::uint32_t e=0;e<original.arc_count;++e) {

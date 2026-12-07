@@ -133,7 +133,8 @@ inline ControlError ControlResultError(const ControlResult& result) {
   return std::get<ControlFailure>(result).kind;
 }
 // Requires the verified normal ValueProgram, not old SemanticRegionTree/AST.
-// Single-entry regions and natural loops with at most one normal exit target.
+// A natural loop has at most one ordinary continuation. Other recoverable
+// exits in normal control use original-edge transfers to forward labels.
 // Early function exits and single-entry shared-arm decision chains are allowed.
 // Acyclic shared suffixes can use labelled forward regions. Irreducible loops
 // and unsupported loop exits remain typed refusals, never duplicated subgraphs.
@@ -141,8 +142,8 @@ inline ControlError ControlResultError(const ControlResult& result) {
     const analysis::ValueProgram& graph, analysis::SemanticBudget budget = {});
 [[nodiscard]] ControlResult BuildControlPlan(const analysis::ValueProgram& graph,
     analysis::SemanticBudget budget, std::span<const ControlScopeDemand> scopes);
-// Independent original-edge/region ownership check. Does not rerun discovery
-// or recompute postdominators. A checked plan is not an executable AST proof.
+// Independent original-edge/region ownership check. Forward loop plans replay
+// their original-edge projection before checking the supplied layout.
 [[nodiscard]] std::variant<std::uint64_t, ControlError> VerifyControlPlan(
     const analysis::ValueProgram& graph, const ControlPlan& plan,
     analysis::SemanticBudget budget = {});

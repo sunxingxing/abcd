@@ -99,10 +99,12 @@ additional space beyond existing discovery, for L loops and P protocols.
 
 ## Integration and Remaining Gate
 
-ControlPlan invokes discovery when the acyclic attempt encounters a cycle. It
-now consumes natural loops with at most one normal exit target per loop;
-multiple targets return `kLoopExits`, irreducible flow returns `kIrreducible`.
-Function returns remain terminal blocks, not normal loop exits.
+ControlPlan invokes discovery when the acyclic attempt encounters a cycle.
+Each loop wrapper has at most one ordinary continuation. If an ordinary loop
+still crosses to multiple destinations after exit-corridor recovery, its
+original edges can leave through forward labels in the containing component.
+Irreducible flow returns `kIrreducible`. Function returns remain terminal
+blocks. Phased iterator and cleanup loops require their existing exit proofs.
 
 Each original block keeps its canonical control ID. Child loops are represented
 by wrapper units in the parent region, with a separate body entry. Every backedge
@@ -116,8 +118,9 @@ postdominator skeleton takes O((B+E+L) log(B+E+L)) work and storage.
 
 The independent checker follows supplied region structure and checks every arc
 against the unchanged original CFG, context ownership, wrapper/body entry,
-exact transfer origin, and complete one-time coverage. It does not rerun loop
-discovery or postdominator planning. Shared budgets include the failed acyclic
+exact transfer origin, and complete one-time coverage. A forward loop plan
+replays the original-edge projection and checks the supplied label layout.
+Shared budgets include the failed acyclic
 attempt conservatively. This certifies control structure, not executable source.
 
 BuildFunctionTree and independent TreeFlow now consume this control plan through
