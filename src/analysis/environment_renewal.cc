@@ -149,7 +149,14 @@ struct Builder {
   void ForgetSuffix(std::uint32_t join, std::uint32_t arrival,
                     std::vector<std::uint32_t>& pending) {
     const auto conflict = [&] { throw FrameDepthConflict{{join}, q.Work()}; };
-    if (!demand || !demand->local_pops[join] || arrival < *demand->local_pops[join]) conflict();
+    if (!demand || !demand->local_pops[join]) conflict();
+    // Concrete token paths have not popped an entry frame. At the boundary
+    // of an unobserved suffix, each arrival can consume its locals and the
+    // creator-proved entry frames. The suffix still cannot observe either.
+    const auto available = [&](std::uint32_t locals) {
+      return demand->entry_frames.Available({locals, {}});
+    };
+    if (available(arrival) < *demand->local_pops[join]) conflict();
     if (out.unobserved.empty()) {
       q.Size(out.unobserved, f.nodes.size());
       q.Reserve(pending, f.nodes.size());
@@ -158,7 +165,7 @@ struct Builder {
     const auto forget = [&](std::uint32_t n) {
       if (out.unobserved[n]) return;
       const auto bound = demand->local_pops[n];
-      if (!bound || (depth[n] && *depth[n] < *bound)) conflict();
+      if (!bound || (depth[n] && available(*depth[n]) < *bound)) conflict();
       out.unobserved[n] = true;
       depth[n].reset();
       pending.push_back(n);
@@ -1388,6 +1395,7 @@ ProjectEnvironmentFamilies(const ExceptionFlow& f, const ExceptionSsa& s,
         result.bindings.push_back({n, *binding});
       }
     if (!proof.unobserved.empty()) {
+      result.demand = proof.pop_demand;
       q.Size(result.unobserved, proof.unobserved.size());
       std::ranges::copy(proof.unobserved, result.unobserved.begin());
     }
@@ -1448,6 +1456,7 @@ EnvironmentRenewalEvidence::CopyCarriedTopology(SemanticBudget budget) const try
   copy(result.bindings, topology_->bindings);
   copy(result.allocations, topology_->allocations);
   copy(result.unobserved, topology_->unobserved);
+  result.demand = topology_->demand;
   result.allocated_bytes = budget.bytes - q.Left().bytes;
   result.instruction_visits = q.Work();
   return result;
@@ -1476,7 +1485,8 @@ VerifyRenewedEnvironmentFlow(const EnvironmentRenewalEvidence& evidence,
     topology.emplace(*replay);
   }
   const auto& expected = *topology;
-  if (supplied.before.size() != expected.before.size() ||
+  if (supplied.demand != evidence.proof.pop_demand ||
+      supplied.before.size() != expected.before.size() ||
       supplied.unobserved.size() != expected.unobserved.size() ||
       supplied.bindings.size() != expected.bindings.size() ||
       supplied.allocations.size() != expected.allocations.size() ||

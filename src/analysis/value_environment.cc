@@ -157,7 +157,9 @@ ValueEnvironments Renewed(const ValueProgram& graph, Quota& quota) {
     return std::move(*environment);
   }();
   ValueEnvironments result{graph.revision, graph.cfg_revision, EnvironmentFlow{std::move(index)}};
+  Require(graph.environment_demand == owner.proof.pop_demand, Error::kState);
   result.flow.renewal = graph.environment_renewal;
+  result.flow.demand = graph.environment_demand;
   quota.Size(result.phase_entries, graph.phases.size());
   quota.Size(result.flow.before, graph.ops.size());
   if (!raw.unobserved.empty()) quota.Size(result.flow.unobserved, graph.ops.size());
@@ -312,7 +314,8 @@ std::variant<std::uint64_t, ValueEnvironmentError> VerifyEnvironments(
       const auto expected = Renewed(graph, quota);
       const auto& a = environments.flow;
       const auto& b = expected.flow;
-      Require(a.before == b.before &&
+      Require(a.demand == b.demand &&
+                  a.before == b.before &&
                   a.unobserved == b.unobserved &&
                   environments.phase_entries == expected.phase_entries &&
                   environments.normal_after == expected.normal_after &&

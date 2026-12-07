@@ -38,10 +38,10 @@ T Take(std::variant<U...> v, std::source_location site = std::source_location::c
 enum class ResetVariant {
   kAlwaysInitialize, kConditional, kObserveMixedPhi, kCarriedConditional, kCarriedObserveMixedPhi
 };
-enum class ExceptionalSuffix { kNone, kUnobserved, kLexicalRead, kInsufficientFrames };
+enum class ExceptionalSuffix { kNone, kUnobserved, kLexicalRead, kAdditionalPop };
 void CheckFreshSeedAfterOuterBackedge(ResetVariant variant = ResetVariant::kAlwaysInitialize,
                                     ExceptionalSuffix suffix = ExceptionalSuffix::kNone,
-                                    unsigned suffix_nops = 0) {
+                                    unsigned suffix_nops = 0, EntryFrameCount entry_frames = {}) {
   // A returning outer iteration reaches the next inner seed with the last
   // inner generation retired. The replacement edge into the inner header
   // still carries an active environment and must keep its original input.
@@ -137,7 +137,7 @@ void CheckFreshSeedAfterOuterBackedge(ResetVariant variant = ResetVariant::kAlwa
     catch_pc = {static_cast<std::uint32_t>(emit(Op::kPOPLEXENV))};
     for (unsigned i = 0; i < suffix_nops; ++i) emit(Op::kNOP);
     if (suffix == ExceptionalSuffix::kLexicalRead) emit(Op::kLDLEXVAR_IMM4_IMM4, {kSlot});
-    if (suffix == ExceptionalSuffix::kInsufficientFrames) emit(Op::kPOPLEXENV);
+    if (suffix == ExceptionalSuffix::kAdditionalPop) emit(Op::kPOPLEXENV);
     emit(Op::kTHROW_PREF_NONE, {kThrowExtension});
     body.handlers.push_back({{}, catch_pc, static_cast<std::uint32_t>(bytes.size() - catch_pc.value)});
     body.tries.push_back({{static_cast<std::uint32_t>(start)},
@@ -165,10 +165,12 @@ void CheckFreshSeedAfterOuterBackedge(ResetVariant variant = ResetVariant::kAlwa
     const auto exact = Take<EnvironmentRenewalFailure>(ProveEnvironmentRenewal(flow, ssa, resources));
     Check(exact.kind == EnvironmentRenewalError::kException && exact.pc == catch_pc);
     std::shared_ptr<const EnvironmentDemand> demand;
-    const auto legacy = Take<EnvironmentFlowFailure>(AnalyzeExceptionEnvironments(flow, {}, {}, demand));
+    const auto legacy = Take<EnvironmentFlowFailure>(AnalyzeExceptionEnvironments(flow, {}, entry_frames, demand));
     Check(demand && legacy.kind == EnvironmentFlowError::kAmbiguousJoin);
     auto projected = ProveEnvironmentRenewal(flow, ssa, resources, {}, demand);
-    if (suffix != ExceptionalSuffix::kUnobserved) {
+    const bool can_pop = suffix == ExceptionalSuffix::kUnobserved ||
+        (suffix == ExceptionalSuffix::kAdditionalPop && entry_frames.value);
+    if (!can_pop) {
       const auto rejected = Take<EnvironmentRenewalFailure>(std::move(projected));
       Check(rejected.kind == EnvironmentRenewalError::kException && rejected.pc == catch_pc);
       return;
@@ -182,8 +184,13 @@ void CheckFreshSeedAfterOuterBackedge(ResetVariant variant = ResetVariant::kAlwa
     const auto joined = static_cast<std::size_t>(handler - flow.nodes.begin());
     auto environments = Take<EnvironmentFlow>(ProjectRenewedEnvironments(flow, ssa, proof));
     Check(environments.Reachable(joined) && !environments.before[joined] && environments.unobserved[joined]);
+    Check(environments.demand == demand);
     Check(std::ranges::count(proof.unobserved, true) > suffix_nops);
     EnvironmentRenewalEvidence owner(flow_owner, ssa_owner, proof);
+    Check(std::holds_alternative<std::uint64_t>(VerifyRenewedEnvironmentFlow(owner, environments)));
+    environments.demand.reset();
+    Check(std::holds_alternative<EnvironmentRenewalFailure>(VerifyRenewedEnvironmentFlow(owner, environments)));
+    environments.demand = demand;
     environments.unobserved[joined] = false;
     Check(std::holds_alternative<EnvironmentRenewalFailure>(VerifyRenewedEnvironmentFlow(owner, environments)));
     auto forged = std::make_shared<EnvironmentDemand>(*demand);
@@ -1143,11 +1150,13 @@ int main(int argc, char** argv) {
     CheckFreshSeedAfterOuterBackedge(ResetVariant::kObserveMixedPhi);
     CheckFreshSeedAfterOuterBackedge(ResetVariant::kCarriedConditional);
     CheckFreshSeedAfterOuterBackedge(ResetVariant::kCarriedObserveMixedPhi);
+    CheckFreshSeedAfterOuterBackedge(ResetVariant::kAlwaysInitialize, ExceptionalSuffix::kAdditionalPop, 0, {1});
     CheckFreshSeedAfterOuterBackedge(ResetVariant::kAlwaysInitialize, ExceptionalSuffix::kUnobserved);
     for (const auto count : {200U, 201U, 800U})
       CheckFreshSeedAfterOuterBackedge(ResetVariant::kAlwaysInitialize, ExceptionalSuffix::kUnobserved, count);
     CheckFreshSeedAfterOuterBackedge(ResetVariant::kAlwaysInitialize, ExceptionalSuffix::kLexicalRead);
-    CheckFreshSeedAfterOuterBackedge(ResetVariant::kAlwaysInitialize, ExceptionalSuffix::kInsufficientFrames);
+    CheckFreshSeedAfterOuterBackedge(ResetVariant::kAlwaysInitialize, ExceptionalSuffix::kAdditionalPop);
+    CheckFreshSeedAfterOuterBackedge(ResetVariant::kAlwaysInitialize, ExceptionalSuffix::kLexicalRead, 0, {1});
     const auto fixtures = std::filesystem::path(path).parent_path();
     CheckObservableCarry(fixtures / "late-capture-O0.abc");
     CheckObservableCarry(fixtures / "late-capture-O2.abc");
