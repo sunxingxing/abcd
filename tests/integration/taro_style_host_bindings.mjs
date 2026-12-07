@@ -62,7 +62,9 @@ function isolateSetter(text, failure, marker) {
 function observe(text, failure, replaceNext = false) {
   const marker = {};
   const setter = isolateSetter(text, failure, marker);
-  const failSet = failure === 'write';
+  const readOnly = failure === 'readonly';
+  const ignoreWrite = failure === 'ignore-write';
+  const inheritedIndex = readOnly || ignoreWrite || failure === 'write';
   let trace = '';
   let index = 0;
   const iterator = {
@@ -91,9 +93,12 @@ function observe(text, failure, replaceNext = false) {
   const receiver = {_st: {}, el: {_attrs: {}}, _usedStyleProp: [], setProperty(name, value) {
     trace += `style:${name}=${value};`;
   }};
-  if (failSet) Object.defineProperty(Array.prototype, '0', {
+  if (inheritedIndex) Object.defineProperty(Array.prototype, '0', {
     configurable: true,
-    set(value) { trace += `set:${value};`; throw marker; },
+    set: readOnly ? undefined : value => {
+      trace += `set:${value};`;
+      if (failure === 'write') throw marker;
+    },
   });
   let completion = 'return';
   try {
@@ -101,9 +106,10 @@ function observe(text, failure, replaceNext = false) {
   } catch (error) {
     completion = error;
   } finally {
-    if (failSet) delete Array.prototype[0];
+    if (inheritedIndex) delete Array.prototype[0];
   }
-  assert.equal(completion, failure ? marker : 'return');
+  if (readOnly) assert.ok(completion instanceof TypeError);
+  else assert.equal(completion, failure && !ignoreWrite ? marker : 'return');
   return trace;
 }
 
@@ -193,6 +199,11 @@ try {
     // The pinned bytecode propagates the setter's exception from its step
     // handler without obtaining the iterator's return property.
     assert.equal(observe(text, 'write'), 'iterator;get next;next:0;next:1;set:red;');
+    assert.equal(observe(text, 'readonly'), 'iterator;get next;next:0;next:1;');
+    // A successful setter can leave the index absent. A direct own-property
+    // write would fill the hole and change the resulting style value.
+    assert.equal(observe(text, 'ignore-write'),
+      'iterator;get next;next:0;next:1;set:red;next:2;next:3;style:color=:blue;');
     if (row.entity === 6900048) {
       const nativeText = readFileSync(join(plain, ordinary.get(row.entity)), 'utf8');
       assert.deepEqual(observeListener(text), ['onAddEvent', 'lookup', 'copy', 'call', 'saved', 'listener', 'remove']);
