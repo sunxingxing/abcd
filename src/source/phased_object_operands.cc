@@ -77,6 +77,8 @@ std::vector<OpId> Owners(const ValueProgram& graph, const EvaluationPlan& plan,
         placement.consumer) parents[i] = consumer(*placement.consumer);
     if (i < plan.phase_prefixes.size() && plan.phase_prefixes[i]) parents[i] = plan.phase_prefixes[i];
     if (i < plan.phase_children.size() && plan.phase_children[i]) parents[i] = plan.phase_children[i];
+    if (const auto conversion = InlinePostfixOwner(graph, plan, {static_cast<std::uint32_t>(i)}))
+      parents[i] = conversion;
   }
   if (restore_references)
     for (const auto call : plan.phase_compositions) {
