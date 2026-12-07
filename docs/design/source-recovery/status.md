@@ -1,5 +1,33 @@
 # 当前状态
 
+## 外部动态 ABC · 穿过已内联测试的实参归属（2026-12-08）
+
+- `f0155/218883` 的 `WantMgr.mjs` 完整恢复。方法 `219070`
+  在 PC `102` 读取成员，PC `263` 调用。原来外层实参的归属
+  在两层已内联的短路测试之间中断，导致更早的 PC `120` 可选链
+  被当成额外前缀事件。传播现在同时读取现有内联根和保留谓词的
+  归属。原有校验继续证明每条短路边、接收者和异常。
+- `--workers 8` 对照 `9fb64209e`，4 个 ABC 的 47 条定向记录
+  完整数 44 → 45。原有 44 份源码与位置映射、所有声明和元数据
+  逐字节一致。新源码通过 Node 语法检查，位置表覆盖 PC `102`、
+  `120`、`142`、`150`、`196`、`234`、`244` 和 `263`。
+  反序对照中，单条 `WantMgr.mjs` 从拒绝到完整的墙钟约
+  0.09 → 0.53 秒，候选峰值 RSS 约 28 MB。`f0153` 的 14 条
+  回放为 1.00 → 1.01 秒，峰值 RSS 约 209 MB。
+- 31 项定向 CTest 通过。SDK API 24 的 48 个匹配探针完整数
+  16 → 48，原有完整产物逐字节一致。新增的 O0/O2 夹具在
+  `try`、`catch` 两条路线核对属性访问、宽松比较的值转换、短路、
+  接收者和逐事件抛错。上一轮 64 个后续实参探针保持 36 个完整。
+- 下一条 `f0190/1022957` 的 `PrintVm.mjs` 已复现，方法
+  `1025796` 在 PC `424` 报 `kLaterEdge`。同文件
+  `f0190/1120884` 的 `NormalDocVm.mjs` 仍报 `kLaterEvent`。
+  [拒绝与归属轨迹](../../../artifacts/decompile/main-f0155-wantmgr-predicate-trace/trace.log) ·
+  [定向记录对照](../../../artifacts/decompile/main-f0155-wantmgr-final-parity/comparison.json) ·
+  [反序计时](../../../artifacts/decompile/main-f0155-wantmgr-reversed-timing/measurements.json) ·
+  [匹配夹具](../../../artifacts/decompile/main-f0155-wantmgr-fixture-evidence/results.json) ·
+  [定向测试](../../../artifacts/decompile/main-f0155-wantmgr-final-tests/ctest.log) ·
+  [通用性审计](shape-restrictions-audit.md#穿过已内联测试的实参归属2026-12-08)
+
 ## 外部动态 ABC · 嵌套选择中的保持边（2026-12-08）
 
 - `f0153/2669371` 的 `MaterialPlaybackItemRepository.mjs` 和
