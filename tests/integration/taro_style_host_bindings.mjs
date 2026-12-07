@@ -59,7 +59,7 @@ function isolateSetter(text, failure, marker) {
   return Object.getOwnPropertyDescriptor(fixture.prototype, 'cssText').set;
 }
 
-function observe(text, failure) {
+function observe(text, failure, replaceNext = false) {
   const marker = {};
   const setter = isolateSetter(text, failure, marker);
   const failSet = failure === 'write';
@@ -72,6 +72,9 @@ function observe(text, failure) {
         assert.equal(this, iterator);
         const at = index++;
         trace += `next:${at};`;
+        if (replaceNext && at === 0) Object.defineProperty(iterator, 'next', {value() {
+          assert.fail('iterator advancement re-read the cached next method');
+        }});
         return at < 3 ? {value: ['color', 'red', 'blue'][at], done: false} : {done: true};
       };
     },
@@ -104,16 +107,69 @@ function observe(text, failure) {
   return trace;
 }
 
+function observeListener(text, failure) {
+  // The runtime also uses the receiver binding outside of iteration. The saved
+  // callable must survive the effects of copying the third argument.
+  const methods = [...text.matchAll(/^  addEventListener\([^\n]*\) \{\n[\s\S]*?^  \}/gm)];
+  const listeners = methods.filter(([method]) => method.includes('hooks.call("onAddEvent", '));
+  assert.equal(listeners.length, 1);
+  const trace = [];
+  const marker = {};
+  const callReceiver = (callee, receiver, args) => {
+    trace.push('call');
+    assert.equal(callee, saved);
+    assert.equal(receiver, target);
+    assert.equal(args.length, 3);
+    assert.equal(args[0], 'click');
+    assert.equal(typeof args[1], 'function');
+    assert.deepEqual(args[2], {once: false, extra: 42});
+    if (failure === 'host') throw marker;
+    return call(callee, receiver, args);
+  };
+  const build = Function(bindings.call_receiver, 'hooks', 'isObject',
+    `"use strict"; return class { ${listeners[0][0]} };`);
+  const fixture = build(callReceiver, {call(event) { trace.push(event); }}, value => typeof value === 'object');
+  const listener = function() { assert.equal(this, target); trace.push('listener'); };
+  let registered;
+  const target = {get addEventListener() { trace.push('lookup'); return saved; },
+    removeEventListener(name, handler) {
+      assert.equal(name, 'click');
+      assert.equal(handler, registered);
+      trace.push('remove');
+    }};
+  const saved = function(name, handler, options) {
+    trace.push('saved');
+    assert.equal(this, target);
+    assert.equal(name, 'click');
+    assert.deepEqual(options, {once: false, extra: 42});
+    if (failure === 'saved') throw marker;
+    registered = handler;
+    call(handler, this, []);
+  };
+  const options = {once: true, get extra() {
+    trace.push('copy');
+    Object.defineProperty(target, 'addEventListener', {get() { assert.fail('callee was re-read'); }});
+    if (failure === 'copy') throw marker;
+    return 42;
+  }};
+  const run = () => call(fixture.prototype.addEventListener, target, ['CLICK', listener, options]);
+  if (failure) assert.throws(run, error => error === marker);
+  else assert.equal(run(), undefined);
+  return trace;
+}
+
 try {
   writeFileSync(selection, [...ids.keys()].join('\n') + '\n');
   const plain = runExport('ordinary', ['--debug-artifacts']);
   const debug = runExport('hosted-debug', ['--debug-artifacts', ...host]);
   const sources = runExport('hosted-source', host);
   assert.equal(readdirSync(sources, {recursive: true, withFileTypes: true}).filter(file => file.isFile()).length, 2);
+  const ordinary = new Map();
   for (const row of inspect(plain)) {
     assert.equal(row.source_complete, false);
     assert.equal(row.host_operations, undefined);
     assert.deepEqual(row.source_omitted_members.map(gap => [gap.method, gap.pc]), [ids.get(row.entity)]);
+    ordinary.set(row.entity, row.incomplete_source);
   }
   for (const row of inspect(debug)) {
     assert.equal(row.source_complete, true, JSON.stringify(row.source_failure ?? row.source_omitted_members));
@@ -130,14 +186,24 @@ try {
     assert.match(write, /\[.*\] = /);
     const text = bytes.toString('utf8');
     assert.equal(observe(text), 'iterator;get next;next:0;next:1;next:2;next:3;style:color=red:blue;');
+    assert.equal(observe(text, undefined, true), 'iterator;get next;next:0;next:1;next:2;next:3;style:color=red:blue;');
     assert.equal(observe(text, 'acquire'), '');
     assert.equal(observe(text, 'call'), 'iterator;get next;');
     assert.equal(observe(text, 'check'), 'iterator;get next;next:0;');
     // The pinned bytecode propagates the setter's exception from its step
     // handler without obtaining the iterator's return property.
     assert.equal(observe(text, 'write'), 'iterator;get next;next:0;next:1;set:red;');
+    if (row.entity === 6900048) {
+      const nativeText = readFileSync(join(plain, ordinary.get(row.entity)), 'utf8');
+      assert.deepEqual(observeListener(text), ['onAddEvent', 'lookup', 'copy', 'call', 'saved', 'listener', 'remove']);
+      assert.deepEqual(observeListener(text, 'host'), ['onAddEvent', 'lookup', 'copy', 'call']);
+      for (const failure of [undefined, 'copy', 'saved']) {
+        assert.deepEqual(observeListener(text, failure).filter(event => event !== 'call'),
+          observeListener(nativeText, failure));
+      }
+    }
   }
-  console.log('Both hosted style setters retain their bindings and iterator write-failure behavior');
+  console.log('Both hosted style setters and the saved listener call retain their receivers and exception order');
 } finally {
   rmSync(work, {recursive: true, force: true});
 }

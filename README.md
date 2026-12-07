@@ -60,6 +60,22 @@ python3 tools/artifacts.py clean
 和依赖锁定信息可能需要原工程配置才能确定。调试元数据保留原始静态请求。
 同一模块的不同静态请求如会缩写成相同路径则保留原文。
 
+### Ark 宿主绑定
+
+供 Ark 宿主执行的源码可以通过 `--host-iterator-bindings` 保留原始迭代和异常语义。
+按迭代器获取、迭代结果对象检查、显式接收者调用的顺序传入目标 realm 中的不可变词法绑定名。
+
+```bash
+abc_structure input.abc output --workers 8 \
+  --host-iterator-bindings arkAcquireIterator arkCheckIteratorResult arkCallReceiver
+```
+
+执行前由宿主安装对应的 Ark 操作。源码中的调用会引用这些名字。调试模式的
+`manifest.json` 会逐 record 列出实际使用的 `host_operations`。在 `runtime.esm.mjs`
+和 `cssStyleDeclaration.mjs` 中，`cssText` 遇到数组写入抛错会传播原异常并跳过迭代器
+关闭。直接使用默认导出会保留无法用语言语法精确表达的缺口。
+[迭代与接收者调用契约](docs/design/source-recovery/exception-control.md#explicit-iterator-operations-at-the-source-boundary)
+
 ## 鸿蒙参考源码
 
 三个官方参考仓库以 submodule 放在 `references/openharmony/arkcompiler/` 下：
