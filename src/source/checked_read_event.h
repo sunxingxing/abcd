@@ -17,7 +17,9 @@ inline std::optional<CheckedReadOwner> CheckedReadPlacement(const EvaluationPlan
   if (placement.kind == EvaluationKind::kInline) {
     if (read.value < plan.phase_references.size() && plan.phase_references[read.value] == placement.consumer)
       return CheckedReadOwner::kReference;
-    if (!plan.checked_compositions.empty()) return CheckedReadOwner::kComposition;
+    if (!plan.checked_compositions.empty() || (plan.result_saved &&
+        read.value < plan.result_saved->original.size() &&
+        plan.result_saved->original[read.value] != placement)) return CheckedReadOwner::kComposition;
   }
   if (placement.kind != EvaluationKind::kNestedLiteral ||
       placement.consumer != NestedLiteralUse(plan, read)) return {};

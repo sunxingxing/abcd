@@ -1,5 +1,29 @@
 # 当前状态
 
+## 外部动态 ABC · 复用属性结果时保留词法守卫（2026-12-07）
+
+- `f0151/1272823` 的 `HomePagePopupHelper.mjs` 方法 `startBigCarePopup`
+  通过 PC `244` 的成员引用关卡。PC `199` 的捕获读取须在
+  PC `203` 通过 TDZ 守卫，PC `233` 的属性结果随后有三处
+  读取。结果保存复用已有的读与守卫配对及首次赋值可用性证明，
+  在同一调用中核对求值顺序、接收者和异常。
+- 对照 `87addb536` 的 8 worker 定向验收覆盖 3 个 ABC 的 49 条记录。
+  `f0151/3353380` 的 `CameraShooter.mjs` 转为完整并通过 Node
+  语法检查，完整数 38 → 39。原有 38 份完整源码及位置映射、全部
+  声明和元数据逐字节一致。
+- 10 项定向 CTest 通过。SDK API 24 的 O0/O2 增加 96 组行为对照，
+  检查普通和计算成员调用、首次读取后的结果复用、抛错时的保存状态
+  以及 TDZ 失败时读取顺序。
+- `HomePagePopupHelper.mjs` 仍被拒绝。下一处为 `CDNDialog`
+  （方法 `1273571`）的 PC `413`。PC `402` 的属性结果通过
+  首次保存可用性检查，但当前属于 PC `421` 的条件前缀。需要用同一
+  求值事务复核调用内保存和条件前缀的新归属。同名 9 份记录定向
+  回放全部停在 `CDNDialog` 的成员引用。
+  [对照明细](../../../artifacts/decompile/main-f0151-popup-capture-final-parity/comparison.json) ·
+  [定向测试](../../../artifacts/decompile/main-f0151-popup-capture-final-tests/ctest.log) ·
+  [剩余阻塞轨迹](../../../artifacts/decompile/main-f0151-popup-cdn-prefix-owner/real.log) ·
+  [同名记录回放](../../../artifacts/decompile/main-f0151-popup-capture-copies/results.json)
+
 ## 分相选择 · 谓词操作数的纯寄存器传递（2026-12-07）
 
 - `retained_predicate_operands_source_test` 的 `sibling-try-O0`

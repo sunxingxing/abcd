@@ -112,7 +112,9 @@ class Composition {
       // for independent construction expressions.
       // Checked composition borrows a staged argument only after that
       // construction was published independently through its eager owner.
-      const auto domain = checked ? (checked_staged_arguments ?
+      // Saved-result composition already has an eager-argument interval
+      // proof. Preserve its literal domain when also checking guarded reads.
+      const auto domain = checked && !normal ? (checked_staged_arguments ?
           LiteralReferenceDomain::kNativeWithStagedArguments : LiteralReferenceDomain::kNativeExpressions) :
           transitive ? LiteralReferenceDomain::kEagerArguments : LiteralReferenceDomain::kMemberCalls;
       literal_atoms_ = IndexLiteralReferences(graph, plan, budget, &literal_members_, domain, &nested_literal_intervals_);
@@ -235,8 +237,10 @@ class Composition {
     budget.Array(checked_tree_, checked_mode_ ? graph.ops.size() : 0);
     budget.Array(references_, (checked_mode_ || transitive_) ? graph.ops.size() : 0);
     budget.Array(seed_, (checked_mode_ || transitive_) ? graph.ops.size() : 0);
-    budget.Array(checked_source_, checked_mode_ ? graph.ops.size() : 0);
-    budget.Array(failures_, checked_mode_ ? graph.ops.size() : 0);
+    // The saved-result replay can consume a checked read without replacing
+    // the original builder's located refusal.
+    budget.Array(checked_source_, checked_mode_ && !normal ? graph.ops.size() : 0);
+    budget.Array(failures_, checked_mode_ && !normal ? graph.ops.size() : 0);
     if (checked_mode_ || transitive_) for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       budget.Step(); const OpId call{static_cast<std::uint32_t>(i)};
       if (const auto property = MemberProperty(graph, plan, call);
@@ -273,7 +277,7 @@ class Composition {
     if ((checked_mode_ && GuardedInput(plan_, consumer)) || module_end) {
       // Consume BOTH original events. Next proves execution count and no
       // intervening events/copies, independently of numeric OpId/PC adjacency.
-      if (!module_end) checked_source_[consumer.value] = consumer;
+      if (!module_end && !checked_source_.empty()) checked_source_[consumer.value] = consumer;
       const auto guard = module_end.value_or(GuardedPeer(plan_, consumer).value_or(consumer));
       if (module_end && (!corridors_.SameCatch(consumer, guard) || corridors_.NeedsLocalStage(guard))) return fail();
       const auto& end = graph_.ops[guard.value];
@@ -375,7 +379,7 @@ class Composition {
           (stop.kind == Stop::Kind::kJoin || stop.kind == Stop::Kind::kMerge))
         argument_joins[use.value] = stop.after.block;
       const auto link = Edge(consumer, use, mode == Mode::kBuild);
-      if (checked_mode_ && !link.producer) {
+      if (!checked_source_.empty() && !link.producer) {
         // Retain the rejected occurrence too: uniqueness/reference failures
         // must not lose their read/guard identity just because no edge was proposed.
         if (const auto producer = EvaluationProducer(graph_, plan_, use);
@@ -398,7 +402,7 @@ class Composition {
       }
       if (!link.producer) continue;
       const auto producer = *link.producer;
-      if (checked_mode_ && checked_source_[producer.value]) {
+      if (!checked_source_.empty() && checked_source_[producer.value]) {
         checked_source_[consumer.value] = checked_source_[producer.value];
         if (failures_[producer.value]) failures_[consumer.value] = failures_[producer.value];
         else {
@@ -431,7 +435,7 @@ class Composition {
              EvaluationMayThrow(graph_, plan_, producer) ? std::optional<OpId>{producer} : std::nullopt);
       if (fits && child_thrower) {
         fits = fits_catch(*child_thrower);
-        if (!fits && checked_mode_ && failures_[consumer.value]) failures_[consumer.value]->kind = GuardedCallError::kCatchState;
+        if (!fits && !failures_.empty() && failures_[consumer.value]) failures_[consumer.value]->kind = GuardedCallError::kCatchState;
       }
       if (!fits) {
         if (link.added) continue;
@@ -479,7 +483,7 @@ class Composition {
       // Reference, not only an argument of that Reference. Canonical use
       // identity (including the explicit receiver) and the same ordered/catch
       // equations above prove the native base read is evaluated once.
-      if (property && (checked || replay_references_) &&
+      if (property && (checked || replay_references_ || snapshot_reads_) &&
           (!transitive_ || mode == Mode::kVerify || seed_[consumer.value])) {
         const auto placement = Placement(*property);
         repaired |= placement.kind == EvaluationKind::kInline && placement.consumer == op.first_use;
@@ -536,7 +540,7 @@ class Composition {
       // A complete later argument may already own all of its operands.
       // Keep the interval proof available for a retained member Reference
       // even when this pass did not need to add an inline edge.
-      const bool ordinary = !checked_mode_ || replay_references_;
+      const bool ordinary = OwnsOrdinaryRoots();
       const bool suffix = valid_[i] && transitive_ && ordinary && seed_[i] &&
           selection_[i] && Next(begin_[i]).kind == Stop::Kind::kMerge;
       // Draft subtrees remain at their original execution sites until the
@@ -559,7 +563,7 @@ class Composition {
       const bool owns_reference = ordinary &&
           (transitive_ ? references_[i].repaired || (seed_[i] && selection_[i]) : selection_[i]);
       const bool owns_repair = NativeField(id) || SelectedArm(id) || owns_reference ||
-          (checked_mode_ && OwnsCheckedTree(id));
+          (checked_mode_ && !snapshot_reads_ && OwnsCheckedTree(id));
       // An earlier pass can already own every key/RHS operand. The missing
       // publication is then the native construction itself. StagedProjections
       // still submits its entire field interval to PublishStagedObjectOperands.
@@ -748,7 +752,7 @@ class Composition {
       stack_.push_back({*link.producer});
     }
     const bool replay_complete_tree = reference == ReferenceProof::kComplete &&
-        transitive_ && !checked_mode_ && !prefix_end;
+        transitive_ && (!checked_mode_ || snapshot_reads_) && !prefix_end;
     for (const auto node : nodes_) {
       Compose(node, Mode::kVerify, node == root ? argument_joins :
           std::span<std::optional<WorkBlockId>>{}, replay_complete_tree);
@@ -762,11 +766,11 @@ class Composition {
       // above. Only the checked-read mode also needs a checked read in it.
       Require(!checked_mode_ || checked_tree_[root.value]);
     } else {
-      const bool ordinary = !checked_mode_ || replay_references_;
+      const bool ordinary = OwnsOrdinaryRoots();
       const bool owns_reference = ordinary &&
           (selection_[root.value] != 0 || (!references_.empty() && references_[root.value].repaired));
       Require(NativeField(root) || SelectedArm(root) || owns_reference ||
-          (checked_mode_ && OwnsCheckedTree(root)));
+          (checked_mode_ && !snapshot_reads_ && OwnsCheckedTree(root)));
     }
     return nodes_;
   }
@@ -783,7 +787,7 @@ class Composition {
     (void)Verify(root, {}, {}, ReferenceProof::kEarlierArgument, true, verified_cuts);
   }
   void Failures(std::vector<GuardedCallFailure>& output) {
-    if (!checked_mode_) return;
+    if (failures_.empty()) return;
     std::size_t count = 0;
     const auto failed = [&](std::size_t i) {
       return seed_[i] && failures_[i] && !(Placement(*seed_[i]).kind == EvaluationKind::kInline &&
@@ -1116,6 +1120,9 @@ class Composition {
     return property && Placement(*property).kind == EvaluationKind::kInline &&
         Placement(*property).consumer == graph_.ops[call.value].first_use;
   }
+  bool OwnsOrdinaryRoots() const {
+    return !checked_mode_ || replay_references_ || snapshot_reads_;
+  }
   OpEvaluation Placement(OpId op) const {
     if (overlay_[op.value]) {
       if (!saved_.empty() && saved_[op.value])
@@ -1170,7 +1177,8 @@ class Composition {
     return shape && !shape->NeedsSnapshot(plan_, consumer, occurrence.role) && occurrence.role != OperandRole::kReceiver &&
         !PredicateSnapshot(graph_, parent, occurrence.operand) &&
         (corridors_.FuseSemantics(producer, consumer, use).has_value() ||
-         (snapshot_reads_ && corridors_.SavedSemantics(producer, consumer, use, *snapshot_reads_).has_value()));
+         (snapshot_reads_ && !GuardedInput(plan_, producer) &&
+          corridors_.SavedSemantics(producer, consumer, use, *snapshot_reads_).has_value()));
   }
   const LiteralReferenceView* LiteralAtom(OpId id) const {
     return id.value < literal_atoms_.size() && literal_atoms_[id.value]
@@ -1587,7 +1595,10 @@ ResultSavedComposition PlanResultSavedExpressions(const ValueProgram& graph, con
   const auto* published = plan.result_saved ? &*plan.result_saved : nullptr;
   Require(plan.flow == EvaluationFlow::kPhased &&
       (!published || (published->selection_prefixes && &normal == &published->stages)));
-  Composition proof(graph, plan, budget, false, true, &normal);
+  // Preserve a guarded capture inside the expression that produces a saved
+  // value. The read/guard interval and every later read of the saved value
+  // have separate checks in the same composition.
+  Composition proof(graph, plan, budget, !plan.guarded_reads.empty(), true, &normal);
   proof.ReplayReferences(published != nullptr);
   std::vector<std::pair<OpId, UseId>> edges;
   budget.Admit(graph.ops.size(), sizeof(std::pair<OpId, UseId>)); edges.reserve(graph.ops.size());
@@ -1602,13 +1613,18 @@ ResultSavedComposition PlanResultSavedExpressions(const ValueProgram& graph, con
 std::vector<std::uint8_t> VerifyResultSavedExpressions(const ValueProgram& graph, const EvaluationPlan& plan,
     const ExceptionResultStages& normal, const ResultSavedComposition& proposal, TreeCheckBudget& budget) {
   Require(plan.flow == EvaluationFlow::kPhased);
-  Composition proof(graph, plan, budget, false, true, &normal); proof.Load(proposal.operands);
+  Composition proof(graph, plan, budget, !plan.guarded_reads.empty(), true, &normal); proof.Load(proposal.operands);
   std::vector<std::uint8_t> covered; budget.Array(covered, graph.ops.size());
   for (std::size_t i = 0; i < proposal.roots.size(); ++i) {
     budget.Step(); Require(!i || proposal.roots[i - 1] < proposal.roots[i]);
     for (const auto op : proof.Verify(proposal.roots[i])) {
       budget.Step(); Require(!covered[op.value]); covered[op.value] = 1;
       MarkCellPostfixMembers(graph, plan, op, covered, budget);
+      if (GuardedInput(plan, op)) {
+        const auto guard = *GuardedPeer(plan, op);
+        Require(!covered[guard.value]);
+        covered[guard.value] = 1;
+      }
     }
   }
   for (const auto& operand : proposal.operands) { budget.Step(); Require(covered[operand.producer.value]); }
@@ -2185,6 +2201,12 @@ std::vector<std::uint8_t> VerifyPhaseCompositions(const ValueProgram& graph, con
     budget.Step(); if (!selected.composed_join) continue;
     Require(joins[selected.input->value] == selected.composed_join);
   }
+  const auto saved = VerifyResultSavedEvaluation(graph, plan, budget);
+  if (!saved.empty()) for (std::size_t i = 0; i < mask.size(); ++i) {
+    budget.Step();
+    Require(!mask[i] || !saved[i] || mask[i] == saved[i]);
+    mask[i] |= saved[i];
+  }
   for (const auto& pair : plan.guarded_reads) {
     budget.Step();
     const auto owner = CheckedReadPlacement(plan, pair.read);
@@ -2193,12 +2215,6 @@ std::vector<std::uint8_t> VerifyPhaseCompositions(const ValueProgram& graph, con
     // guards. A separate composition may cover the pair, but never half of it.
     if (owner == CheckedReadOwner::kReference)
       Require(bool(mask[pair.read.value]) == bool(mask[pair.guard.value]));
-  }
-  const auto saved = VerifyResultSavedEvaluation(graph, plan, budget);
-  if (!saved.empty()) for (std::size_t i = 0; i < mask.size(); ++i) {
-    budget.Step();
-    Require(!mask[i] || !saved[i] || mask[i] == saved[i]);
-    mask[i] |= saved[i];
   }
   return mask;
 }
