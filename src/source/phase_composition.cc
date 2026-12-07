@@ -1136,7 +1136,15 @@ class Composition {
   // event and catch checks as any other operand. Prefix roots still execute
   // under the selection that owns them.
   bool Owned(OpId producer, std::optional<UseId> input = {}, std::optional<OpId> local_reference = {}) const {
-    if (producer.value < plan_.phase_prefixes.size() && plan_.phase_prefixes[producer.value]) return true;
+    if (producer.value < plan_.phase_prefixes.size() && plan_.phase_prefixes[producer.value]) {
+      // The initial saved-result proposal may transfer a prefix only into
+      // an operand of that same predicate. Publication replays the prefix
+      // after proving the original order, catches and all later reads.
+      if (!snapshot_reads_ || plan_.result_saved || !input) return true;
+      const auto* consumer = std::get_if<OpId>(&graph_.uses[input->value].owner);
+      const auto owner = plan_.phase_prefixes[producer.value];
+      return !consumer || (owner_[consumer->value] != owner && *consumer != *owner);
+    }
     if (producer.value >= plan_.phase_references.size() || !plan_.phase_references[producer.value]) return false;
     if (plan_.phase_references[producer.value] != input) return true;
     if (replay_references_ || snapshot_reads_) return false;
@@ -1242,13 +1250,15 @@ class Composition {
     // Initial scheduling counts raw guard uses. The uniform fallback may
     // revisit that conservative reason; Fusable still proves the sole actual
     // canonical occurrence, including receiver/guard ownership independently.
+    const auto owned_prefix = producer.value < plan_.phase_prefixes.size() && plan_.phase_prefixes[producer.value];
     return placement.kind == EvaluationKind::kRoot &&
         (placement.temporary != TemporaryReason::kMultipleUses ||
          (checked_mode_ && (GuardedInput(plan_,producer) || GuardOnlyUses(producer, use))) ||
          snapshot_reads_ || plan_.exception_stage_domain == ExceptionStageDomain::kUniform) &&
         placement.temporary != TemporaryReason::kPredicateSnapshot && !excluded_[producer.value] &&
         !(producer.value < plan_.literal_fields.prefix_fields.size() && plan_.literal_fields.prefix_fields[producer.value]) &&
-        !region_of_[producer.value] && !Owned(producer) && !Transport(producer) && Fusable(producer, consumer, use);
+        !region_of_[producer.value] && !Owned(producer, owned_prefix ? std::optional{use} : std::nullopt) &&
+        !Transport(producer) && Fusable(producer, consumer, use);
   }
   // Phased scheduling counted the producer's proven cell guard (a TDZ check
   // the cell proof discharged, not an event) as a second use. Its only visible
