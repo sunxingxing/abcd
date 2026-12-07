@@ -1,5 +1,25 @@
 # 按用户要求进行的恢复条件审计
 
+## 构造臂内的条件快照（2026-12-08）
+
+1. **共因。** 构造就绪索引先根据唯一值使用建立父边。
+   `FeedItemView.mjs` 构造臂里的捕获读取已由标量测试前缀保存，比较只读取
+   保存值。旧索引用值使用父边挡住了此前缀的执行归属。直接数组和
+   对象字段的 O0/O2 夹具在基线复现同一成员引用拒绝。
+2. **近邻。** 同时覆盖两侧数组臂、父对象字段及同级字段、严格和
+   宽松比较、交换 getter 与捕获读取顺序。对照执行检查 getter 改写
+   捕获变量时测试所见的值，以及短路、异常、调用成员读取和接收者。
+3. **适用条件。** 执行归属必须已在条件发现中检查过原标量测试的
+   前缀区间。保留现有数组臂事件覆盖，分支发布、调用区间和树校验继续
+   检查顺序及独立的读写义务。没有前缀证明的快照仍需原先的就绪检查。
+4. **所有者。** `FindSelectionExpressions` 记录标量测试的原始前缀，
+   `ConstructionDependencies`、表达式输出和树流复验消费该归属。
+   变更只写已有的父边与角色，两者在原前缀扫描中更新，没有新增图、
+   索引、求解或二次遍历。交换顺序的反例基线已完整，语义对照仍通过。
+   [基线夹具](../../../artifacts/decompile/main-feed-item-condition-baseline-test/base.log) ·
+   [前缀诊断](../../../artifacts/decompile/main-feed-item-f0143-condition-prefix-trace/real.log) ·
+   [行为回归](../../../tests/integration/conditional_argument_arithmetic.mjs)
+
 ## 对象字段内首次保存实参（2026-12-08）
 
 1. **共因。** `PhaseSnapshotReads` 已证实 PC `389` 的正常完成支配

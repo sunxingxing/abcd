@@ -1,5 +1,31 @@
 # 当前状态
 
+## 外部动态 ABC · 构造臂内的条件快照（2026-12-08）
+
+- `FeedItemView.mjs` 的九份同名记录全部完整。`f0143/1011650`
+  的方法 `1023012` 原先在 PC `3795` 拒绝成员调用。第一处缺失
+  在 PC `2348` 条件构造的数组臂。PC `2886` 的捕获读取必须在
+  PC `2896` 的 getter 之前保存，PC `2902` 再比较保存值。构造
+  就绪检查把该读取当成比较操作数的内联候选，漏掉了已核对的条件前缀。
+- `ConstructionDependencies` 使用原标量测试的前缀归属。原数组
+  臂的事件覆盖、成员接收者、原始求值和异常区间均由现有机制复验。
+  源码位置映射中，读取、getter 和比较仍对应三个独立位置。
+- 对照 `4f7b58379` 的 `--workers 8` 定向导出覆盖 27 条记录，
+  基线构建中的前缀跟踪在对照时关闭。
+  完整数 22 → 27。5 份新增源码和一份已有源码均通过 Node 语法
+  检查。已有的 `f0151/1133384` 将一个条件分支合入原有字段赋值，
+  源码与位置映射随之更新。其余 21 份既有源码和位置映射、全部声明
+  与元数据逐字节一致。
+- 新增 12 个 SDK API 24 O0/O2 夹具、624 组行为对照，覆盖直接数组、
+  对象字段及同级字段、严格和宽松比较、getter 修改捕获变量、逐事件
+  抛错，以及交换读取顺序的反例。18 项定向 CTest 通过 17 项，
+  `literal_field_forest_test.cc:165` 在相同基线也失败。
+  [首个阻塞](../../../artifacts/decompile/main-feed-item-f0143-arm-trace-v3/real.log) ·
+  [前缀归属](../../../artifacts/decompile/main-feed-item-f0143-condition-prefix-trace/real.log) ·
+  [逐条对照](../../../artifacts/decompile/main-feed-item-final-parity/comparison.json) ·
+  [测试](../../../artifacts/decompile/main-feed-item-final-tests/ctest.log) ·
+  [既有失败](../../../artifacts/decompile/main-feed-item-baseline-field-forest/ctest.log)
+
 ## 外部动态 ABC · 对象字段内首次保存实参（2026-12-08）
 
 - `CreatePointSuccessPage.mjs` 的九份动态语料记录均完整恢复。

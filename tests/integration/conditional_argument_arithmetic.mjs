@@ -399,6 +399,100 @@ async function checkNestedPredicateKeeps(root) {
   return checked;
 }
 
+async function checkConstructionConditionSnapshots(root) {
+  const observations = {
+    saved: 'current === (helper.observed, undefined)',
+    reversed: '(helper.observed, undefined) === current',
+    loose: 'current == (helper.observed, null)',
+  };
+  function observe(make, initial, flag, fault = 0) {
+    const trace = [];
+    const failure = new Error('injected error');
+    const at = name => {
+      trace.push(name);
+      if (trace.length === fault) throw failure;
+    };
+    const item = label => ({get detail() { at(label); return label; }});
+    const target = {get send() {
+      at('member');
+      return function(...values) {
+        assert.equal(this, target);
+        at('invoke');
+        return values;
+      };
+    }};
+    let set;
+    const helper = {
+      get flag() { at('flag'); return flag; },
+      get observed() { at('observed'); set(item('replacement')); },
+      first() { at('first'); return 'first'; },
+      last() { at('last'); return 'last'; },
+      yes() { at('yes'); return true; },
+      no() { at('no'); return false; },
+      argument() {
+        at('argument');
+        Object.defineProperty(target, 'send', { value() { assert.fail('the member was read again'); } });
+        return 'argument';
+      },
+    };
+    const run = make(helper, target, initial === 'object' ? item('initial') : initial, callback => { set = callback; });
+    try {
+      return {trace, result: run()};
+    } catch (error) {
+      assert.equal(error, failure);
+      return {trace, thrown: true};
+    }
+  }
+  const load = async source => (await import('data:text/javascript,' + encodeURIComponent(source))).make;
+  let checked = 0;
+  for (const [order, comparison] of Object.entries(observations)) {
+    for (const layout of ['array', 'field']) {
+      const fixture = test => {
+        const choice = `current === null || ${test} ? (helper.observed, undefined) : current.detail`;
+        const array = `helper.flag ? [helper.yes(), (${choice})] : [helper.no(), (${choice})]`;
+        const value = layout === 'array' ? array : `{first: helper.first(), data: ${array}, last: helper.last()}`;
+        return `export function make(helper, target, initial, register) {
+          let current = initial;
+          register(next => { current = next; });
+          return () => target.send(helper.argument(), ${value});
+        }`;
+      };
+      const source = fixture(comparison);
+      const expected = await load(source);
+      if (order === 'saved') {
+        const lateRead = await load(fixture(observations.reversed));
+        for (const flag of [false, true]) {
+          assert.notDeepEqual(observe(lateRead, undefined, flag), observe(expected, undefined, flag));
+          assert.deepEqual(observe(lateRead, null, flag), observe(expected, null, flag));
+        }
+      }
+      const input = join(root, `construction-${order}-${layout}.js`);
+      writeFileSync(input, source);
+      for (const opt of [0, 2]) {
+        const label = `construction-${order}-${layout}-O${opt}`;
+        const output = join(root, label);
+        const abc = output + '.abc';
+        execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
+          `--opt-level=${opt}`, `--output=${abc}`, input]);
+        execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+        const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+        const record = records.find(row => row.source_status !== 2);
+        assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
+        const actual = await load(readFileSync(join(output, record.source), 'utf8'));
+        for (const initial of [null, undefined, 'object']) for (const flag of [false, true]) {
+          const {trace} = observe(expected, initial, flag);
+          for (let fault = 0; fault <= trace.length; ++fault) {
+            assert.deepEqual(observe(actual, initial, flag, fault), observe(expected, initial, flag, fault),
+              `${label}/${initial}/${flag}/${fault}`);
+            ++checked;
+          }
+        }
+      }
+    }
+  }
+  return checked;
+}
+
 async function checkNestedOperands(root) {
   const arm = '(item.current?.format(0, step) + " next=") + item.current?.format(item.current?.right - step)';
   const argument = selected => `receiver.write("range=" + (${selected}) + "; step=" + item.count)`;
@@ -1479,6 +1573,7 @@ try {
   checked += await checkRetainedCallCompletions(root);
   checked += await checkPredicateKeeps(root);
   checked += await checkNestedPredicateKeeps(root);
+  checked += await checkConstructionConditionSnapshots(root);
   checked += await checkNestedOperands(root);
   checked += await checkAccessorFallback(root);
   checked += await checkNestedReferenceJointOperands(root);
