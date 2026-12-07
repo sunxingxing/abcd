@@ -1,5 +1,32 @@
 # 当前状态
 
+## 外部动态 ABC · 恢复经内部调用供给的对象字段（2026-12-08）
+
+- `f0151/2313002` 的 `RechargeWarmTipView.mjs` 完整恢复。方法
+  `2314511` 先在 PC `1524` 取外层成员，在 PC `1530` 分配对象，
+  然后通过 PC `1735` 的调用计算 PC `1740` 所写的字段。
+  内部调用的引用在保存结果阶段已经通过。字段恢复现在从原实参
+  沿现有内联归属找到确切的字段值输入，在同一事务里重查对象区间
+  和 PC `1747` 的外层调用。
+- 26 项定向 CTest 全部通过。SDK API 24 的四种 O0/O2 夹具通过
+  314 组行为对照，验证计算成员、捕获、导入读取、包装算术、字段顺序、
+  接收者、短路和逐事件抛错。移动成员查找的反例会读到替换方法。
+  64 个 O0/O2 编译探针完整数 32 → 64。另 64 个无外层导入及包装算术
+  探针全部从拒绝转为完整。
+- `--workers 8` 对照 `cd41406e4`，`f0151` 的 30 条同类记录全部
+  完整。原有 29 份源码、位置映射、全部声明和元数据逐字节一致。
+  新源码通过 Node 语法检查，覆盖分配、两次字段写入、内部调用和外层
+  调用的原 PC。相邻 `f0149` 的 28 条记录也逐字节一致。
+- 接着定向回放了 `f0152` 和 `f0153` 的 15 条历史同类失败，
+  其中 `CameraShooter.mjs` 和 `MediaFileBeanMapper.mjs` 完整。
+  当前顺序下一条是 `f0153/833048` 的 `MirrorAction.mjs`，方法
+  `833371`、PC `231`，已有前缀事件的拒绝见证。
+  [对象区间轨迹](../../../artifacts/decompile/main-f0151-recharge-field-exposure-trial/trace.log) ·
+  [原版失败](../../../artifacts/decompile/main-f0151-recharge-baseline-test/baseline.log) ·
+  [定向测试](../../../artifacts/decompile/main-f0151-recharge-final-tests/ctest.log) ·
+  [当前批次对照](../../../artifacts/decompile/main-f0151-recharge-final-parity/comparison.json) ·
+  [下一批回放](../../../artifacts/decompile/main-after-f0151-call-order/results.json)
+
 ## 外部动态 ABC · 扩展谓词前缀中的已保存调用（2026-12-08）
 
 - `f0151/2180386` 的 `MainView.mjs` 完整恢复。方法 `2187067`
