@@ -17571,3 +17571,24 @@ O0/O2 的同步与异步近邻保留相同的捕获帧时完整导出。另一�
 [已发布方法的 Ark 对照](../../../artifacts/decompile/main-contacts-conditional-flow-oracle/verification.json) ·
 [等价及嵌套近邻](../../../artifacts/decompile/main-sample-nested-ark-close-evidence/verification.json) ·
 [制品对照](../../../artifacts/decompile/main-contacts-final-verified-parity/verification.json)
+
+
+## 分相结果保存的可用性（2026-12-07）
+
+1. 分相保存值的候选及独立复验都查询正常边与异常边上的支配关系。源图、版本
+   和入口一致时，这些查询与方法级可用性证明使用的支配关系相同。需求点取决于
+   每份求值计划的别名和保留读取，仍各自索引。
+2. 同图同入口的借用路线在三个动态 ISA 版本的已有复现上与独立求解对照，
+   覆盖寄存器复制、块拆分、异常读取、外部读取及不同处理器。反例保留拒绝。
+   独立的可用性测试继续覆盖正常绕行、异常绕行、循环和 Phi 边读取。
+3. `PhaseSnapshotReads` 只在已验证的不可变图与入口一致时借用
+   `PhasedAvailabilityScope`。显式入口不同或没有活跃证明时，从实际入口
+   原样求解，并在索引读取前释放已销毁的求解临时空间。
+4. `PhasedAvailabilityScope` 持有原始全边支配树。构建提案及复验各省一次
+   重复支配求解，源读取、事件顺序、输出所有权和异常语义仍独立检查。
+   真实样本内层调用的结果跨多个读取。联合消费已验证选择区间和已验证保存点的
+   发表义务仍待复现和修复，详见当前状态。
+
+[同图结果保存测试](../../../tests/unit/source/result_saved_composition_test.cc) ·
+[异常绕行及 Phi 反例](../../../tests/unit/source/phase_snapshot_reads_test.cc) ·
+[真实样本对照](../../../artifacts/decompile/main-nested-reference-snapshot-parity/comparison.json)
