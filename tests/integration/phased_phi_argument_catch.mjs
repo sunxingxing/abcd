@@ -145,6 +145,107 @@ async function checkAssignedChoices() {
   console.log(`Assigned choices in call arguments: ${comparisons} behavior comparisons passed`);
 }
 
+async function checkDeepAssignedChoices() {
+  const cases = [
+    {depth: 3, captured: 'bc', generator: false},
+    {depth: 3, captured: 'abc', generator: true},
+    {depth: 4, captured: 'abcd', generator: false},
+  ];
+  const keys = ['first', 'second', 'third', 'last', 'finish'];
+  const empty = '(helper.observed, undefined)';
+  const load = async source => (await import('data:text/javascript,' + encodeURIComponent(source))).run;
+  function observe(run, fixture, stop, missing, fault) {
+    const events = [];
+    const marker = {};
+    const step = (event, value) => {
+      events.push(event);
+      if (events.length === fault) throw marker;
+      return value;
+    };
+    const failure = error => {
+      assert.equal(error, marker);
+      events.push('catch');
+      return 'caught';
+    };
+    const at = level => level === stop ? missing : level < fixture.depth ? holders[level] : 'leaf';
+    const holders = Array.from({length: fixture.depth}, (_, index) => ({
+      get [keys[index + 1]]() { return step('read ' + keys[index + 1], at(index + 1)); },
+    }));
+    const source = {get first() { return step('read first', at(0)); }};
+    const sink = {get send() {
+      return step('lookup send', function (value, tail, read) {
+        assert.equal(this, sink);
+        const captured = read().map(item => holders.includes(item) ? holders.indexOf(item) : item);
+        return step('send', [value, tail, captured]);
+      });
+    }};
+    const helper = {
+      ...Object.fromEntries(keys.map(key => [key, key])),
+      get eq() {
+        Object.defineProperty(sink, 'send', {
+          value() { assert.fail('member lookup moved into the argument'); },
+        });
+        return step('lookup eq', function (left, right) {
+          assert.equal(this, helper);
+          return step('compare', left === right);
+        });
+      },
+      get observed() { return step('fallback getter'); },
+      key(name) { assert.equal(this, helper); return step('key ' + name, name); },
+      tail() { assert.equal(this, helper); return step('tail', 'tail'); },
+    };
+    try {
+      const result = run(sink, helper, source, failure);
+      if (!fixture.generator) return {events, result};
+      return {events, result: [result.next(), result.next()]};
+    } catch (error) {
+      if (error !== marker) throw error;
+      return {events, result: 'thrown'};
+    }
+  }
+  let compared = 0;
+  for (const fixture of cases) {
+    const variables = [...'abcd'.slice(0, fixture.depth)];
+    let value = 'source[helper.key(helper.first)]';
+    for (const [i, variable] of variables.entries()) {
+      const save = `(${variable} = ${value})`;
+      const first = i === 0 ? `helper.eq(${save}, null)` : `${save} === null`;
+      const second = i < 2 ? `helper.eq(${variable}, ${empty})` : `${variable} === ${empty}`;
+      value = `${first} || ${second} ? ${empty} : ${variable}[helper.key(helper.${keys[i + 1]})]`;
+    }
+    const call = `sink.send(${value}, helper.tail(), () => [${[...fixture.captured].join(', ')}])`;
+    const body = fixture.generator ? `yield ${call};` :
+      `try { return ${call}; } catch (error) { return fail(error); }`;
+    const source = `export function${fixture.generator ? '*' : ''} run(sink, helper, source, fail) {
+      let ${variables.join(', ')}; ${body}
+    }`;
+    const name = `deep-assigned-${fixture.depth}-${fixture.generator ? 'generator' : 'try'}`;
+    const original = await load(source);
+    const dropped = await load(source.replaceAll(empty, 'undefined'));
+    assert.notDeepEqual(observe(dropped, fixture, 1, undefined, 0), observe(original, fixture, 1, undefined, 0));
+    const input = join(directory, name + '.js');
+    const output = join(directory, name + '-O2');
+    const abc = output + '.abc';
+    writeFileSync(input, source);
+    execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
+      '--opt-level=2', `--output=${abc}`, input]);
+    execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+    const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+    const record = records.find(row => row.source_status !== 2);
+    assert.ok(record?.source_complete, `${name} ${JSON.stringify(record?.source_failure)}`);
+    const {run: actual} = await import(pathToFileURL(join(output, record.source)));
+    for (let stop = 0; stop <= fixture.depth; ++stop) for (const missing of [null, undefined]) {
+      const {events} = observe(original, fixture, stop, missing, 0);
+      for (let fault = 0; fault <= events.length; ++fault) {
+        assert.deepEqual(observe(actual, fixture, stop, missing, fault), observe(original, fixture, stop, missing, fault),
+          `${name}/${stop}/${missing}/${fault}`);
+        ++compared;
+      }
+    }
+  }
+  console.log(`Deep assigned choices in call arguments: ${compared} behavior comparisons passed`);
+}
+
 function observeSavedCall(run, argument, returned, fault) {
   const events = [], marker = {};
   const step = (name, value) => {
@@ -412,6 +513,7 @@ try {
   }
   console.log(`Phased Phi argument catches: ${count} behavior comparisons passed`);
   await checkAssignedChoices();
+  await checkDeepAssignedChoices();
   await checkNestedResultSaves();
   await checkSelectedCallArms();
 } finally {

@@ -1,5 +1,29 @@
 # 当前状态
 
+## 外部动态 ABC · 多层条件实参的谓词前缀（2026-12-08）
+
+- `f0145/840460` 的 `UnifiedCustomerServiceTextView.mjs` 完整恢复。
+  方法 `841167` 先在 PC `1200` 取成员，再在 PC `1265`、`1363`、
+  `1437` 依次选择条件值。前两次选择的结果分别在 PC `1354`、`1428`
+  写回捕获变量并供下一层比较，第三次选择的结果供 PC `1537` 使用。
+  旧版只识别直接供给调用的选择，内层分支脱离实参前缀后使调用被拒绝。
+- `OperandSelections` 沿已有的操作数和谓词所有者定位实际供给成员实参的
+  前缀。它只处理可到达该实参的候选，原有作用域、捕获赋值、异常派发和
+  成员接收者仍逐项复验。位置映射保留上述七处原 PC。
+- 定向 CTest 26 项全过。SDK API 24 的 O2 `try/catch` 和生成器新增
+  510 组行为对照，覆盖三层及四层选择、成员读取与替换、逐处抛错和提前停止。
+  旧引擎在同一组夹具的三层 `try` 首先拒绝。相近的 O0 形态仍可先卡在
+  更早的成员取值或受守卫赋值；已有 O0/O2 分相实参与异常对照通过。
+- `--workers 8` 对照 `3631928b8`，`f0145` 同分类 20 条定向记录的完整数
+  19 → 20，新发布源码通过 Node 语法检查。原有 19 份完整源码、位置映射、
+  声明和元数据逐字节一致。另外 `f0144` 此分类的 31 条完整记录的各项
+  产物逐字节一致。
+  [拒绝轨迹](../../../artifacts/decompile/main-f0145-customer-operand-owners/real.log) ·
+  [旧版测试](../../../artifacts/decompile/main-f0145-customer-baseline-regression/baseline.log) ·
+  [定向测试](../../../artifacts/decompile/main-f0145-customer-final-tests/ctest.log) ·
+  [f0145 对照](../../../artifacts/decompile/main-f0145-customer-final-parity/comparison.json) ·
+  [f0144 对照](../../../artifacts/decompile/main-f0145-customer-earlier-parity/comparison.json)
+
 ## 外部动态 ABC · 条件前缀里的受守卫导入读取（2026-12-08）
 
 - `f0144/2117629` 的 `ShareUsagePage.mjs` 完整恢复。方法
