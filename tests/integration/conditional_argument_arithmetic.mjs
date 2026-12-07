@@ -127,6 +127,7 @@ async function checkNestedPredicateKeeps(root) {
   const imported = `import { val as imported } from "${sharedImport}";\n`;
   const moduleSource = 'export const val = { fourth: "imported" };';
   const fallbackValue = 'helper.p()';
+  const arrayChoice = `helper.flag ? [(${second})] : [helper.q()]`;
   const choose = expression => `helper.check(${expression}) ? helper.yes() : helper.no()`;
   const variants = {
     keptArgument: `(${first}) || helper.p() || helper.q()`,
@@ -140,6 +141,10 @@ async function checkNestedPredicateKeeps(root) {
     sharedReversedComparison: `helper.flag && (helper.observed > (${comparisonValue})) ? helper.yes() : ${fallbackValue}`,
     guardedImportArm: `helper.flag && (${compares}) ? helper.yes() : imported[helper.key(helper.fourth)]`,
     localComparison: `(${compares}) ? helper.yes() : ${fallbackValue}`,
+    arrayArm: arrayChoice,
+    arrayBothArms: `helper.flag ? [(${second}), helper.p()] : [helper.q(), (${second})]`,
+    arrayField: `{ data: ${arrayChoice} }`,
+    arrayFieldWithSiblings: `{ fixed: 12, before: helper.p(), data: ${arrayChoice}, after: helper.q() }`,
   };
   function observe(run, input, fallback, failureIndex = -1) {
     const trace = [];
@@ -213,7 +218,9 @@ async function checkNestedPredicateKeeps(root) {
     };
     const expected = await loadFixture(fixture, '');
     const dropped = await loadFixture(fixture.replaceAll(empty, 'undefined'), '-dropped');
-    const exercised = ['sharedFalseArm', 'sharedTrueArm', 'sharedReversedComparison', 'guardedImportArm'].includes(name) ? 'p' : 'q';
+    const needsFlag = name.startsWith('array') ||
+      ['sharedFalseArm', 'sharedTrueArm', 'sharedReversedComparison', 'guardedImportArm'].includes(name);
+    const exercised = needsFlag ? 'p' : 'q';
     assert.notDeepEqual(observe(dropped, 'null', exercised), observe(expected, 'null', exercised));
     const input = join(root, name + '.js');
     writeFileSync(input, fixture);

@@ -1,5 +1,25 @@
 # 当前状态
 
+## 外部动态 ABC · 条件构造中的求值效果归属（2026-12-07）
+
+- `f0151/1133384` 的 `FeedItemView.mjs` 完整恢复。方法 `1144718`
+  在 PC `3777` 调用成员，PC `2388` 选择对象实参中的数组字段。
+  构造校验原先只找到两臂各 68/84、66/82 个原始事件。接入已有的
+  分支、谓词和实参前缀归属后，两臂分别覆盖 84/84、82/82 个事件。
+- Release 以 `--workers 8` 对照 `18415c2e5` 保留产物，三个 ABC
+  共 49 条记录，完整数 35 → 38。同包 `1173320/FixedLineProductSalesView.mjs`
+  和 `1206607/LocalPhoneSalesView.mjs` 也转为完整。三份新源码通过
+  Node 语法检查。原有 35 份完整源码及位置映射、全部声明和元数据
+  逐字节一致。
+- SDK API 24 的 O0/O2 行为回归覆盖直接数组实参、两臂内的嵌套
+  条件、对象字段及其前后同级字段。定向 CTest 7 项通过 6 项，
+  `retained_predicate_operands_source_test` 的 `sibling-try-O0`
+  在基线和本版同样失败。
+  [定向产物](../../../artifacts/decompile/main-f0151-feed-item-final-parity/comparison.json) ·
+  [定向测试](../../../artifacts/decompile/main-f0151-feed-item-final-tests/ctest.log) ·
+  [基线拒绝](../../../artifacts/decompile/main-f0151-feed-item-baseline-test/ctest.log) ·
+  [通用性审计](shape-restrictions-audit.md#条件构造中的求值效果归属2026-12-07)
+
 ## 外部动态 ABC · 作为分相条件臂结果的已验证调用（2026-12-07）
 
 - `f0151/1027261` 的 `UnifiedCustomerServiceTextView.mjs`

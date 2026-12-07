@@ -12,7 +12,9 @@ namespace {
 using namespace analysis;
 using Node = std::variant<OpId, ValueId>;
 enum class Visit : std::uint8_t { kUnseen, kActive, kDone };
-enum class Role : std::uint8_t { kIgnored, kOperation, kControl, kModuleGuard, kAllocation, kField, kPhi };
+enum class Role : std::uint8_t {
+  kIgnored, kOperation, kControl, kModuleGuard, kAllocation, kField, kPhi, kOwnedEffect
+};
 bool ControlOnly(const ValueOp& op) {
   return op.normal == LanguageEffect::kNone && op.before_throw == LanguageEffect::kNone &&
       op.exceptional == ExceptionalCompletion::kImpossible &&
@@ -48,6 +50,9 @@ struct ConstructionDependencies::Impl {
     if (invalid[at]) return false;
     switch (roles[at]) {
       case Role::kIgnored: case Role::kControl: case Role::kModuleGuard: return true;
+      // The checked prefix executes at its owner. That subtree must still
+      // satisfy its own placement and selection requirements.
+      case Role::kOwnedEffect: return true;
       case Role::kField: return plan.operations[at].kind == EvaluationKind::kInitializer;
       case Role::kPhi: {
         const auto value = at - graph.ops.size();
@@ -192,12 +197,18 @@ struct ConstructionDependencies::Impl {
       for (std::size_t i = 0; i < graph.ops.size(); ++i) {
         budget.Step(); if (roles[i] == Role::kIgnored || roles[i] == Role::kModuleGuard || fields[i]) continue;
         const auto& placement = plan.operations[i]; const auto& op = graph.ops[i];
+        const OpId id{static_cast<std::uint32_t>(i)};
+        if (plan.argument_prefixes.Owns(id)) {
+          parents[i] = graph.uses[plan.argument_prefixes.owners[i]->value].owner;
+          roles[i] = Role::kOwnedEffect;
+          continue;
+        }
         // A staged allocation may be placed at its first field's base before
         // fusion. That field already belongs to the allocation. Use the external
         // occurrence census for ancestry and let Native check the final placement.
         if (placement.consumer && placement.kind != EvaluationKind::kRoot &&
             placement.kind != EvaluationKind::kLogicalValue &&
-            !owned_base(*placement.consumer, OpId{static_cast<std::uint32_t>(i)}))
+            !owned_base(*placement.consumer, id))
           parents[i] = graph.uses[placement.consumer->value].owner;
         else if (op.result) use_parent(i, ResolveEvaluationValue(plan, *op.result));
       }
@@ -210,10 +221,18 @@ struct ConstructionDependencies::Impl {
       for (const auto& joint : joints) {
         budget.Step(); if (joint.snapshot) parents[graph.ops.size() + joint.value.value] = graph.uses[joint.keep.value].owner;
       }
+      const auto bind_effect = [&](OpId effect, Node owner) {
+        budget.Step();
+        if (parents[effect.value]) return;
+        parents[effect.value] = owner;
+        roles[effect.value] = Role::kOwnedEffect;
+      };
       for (const auto& region : regions) {
         budget.Step(); parents[region.branch.value] = region.merged;
         for (const auto& condition : region.conditions) { budget.Step(); parents[condition.branch.value] = region.merged; }
         if (region.logical) for (const auto branch : region.logical->shared_branches) { budget.Step(); parents[branch.value] = region.merged; }
+        for (const auto effect : region.arm_effects) bind_effect(effect, region.merged);
+        for (const auto& prefix : region.original_condition_prefixes) bind_effect(prefix.operation, prefix.branch);
       }
       std::size_t ordered = 0;
       for (std::size_t i = 0; i < count; ++i) {
