@@ -1156,8 +1156,15 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
       const auto& block = graph.blocks[at.value]; const auto& phase = graph.phases[at.value];
       if (phase.phase == ExceptionPhase::kCommit && phase.operation && block.edge_count == 2 &&
           std::holds_alternative<ValueBranch>(graph.ops[phase.operation->value].operation)) {
-        if (composed && header_regions[at.value]) {
-          const auto index = header_regions[at.value] - 1;
+        const auto candidate = composed && header_regions[at.value]
+            ? std::optional<std::size_t>{header_regions[at.value] - 1} : std::nullopt;
+        // The consumer of a proved prefix can be the last test in this
+        // decision. Its partial selection lacks the earlier test's direct
+        // phi edge. Let the complete decision verify that edge and the test.
+        const bool terminal_test = candidate && expected == phase.operation &&
+            !result[*candidate].complete_phi && !result[*candidate].parent && !result[*candidate].prefix_parent;
+        if (candidate && !terminal_test) {
+          const auto index = *candidate;
           // A source expression cannot execute the same original selection
           // twice. Reject cyclic prefix walks before revisiting their summaries.
           if (prefix_visits[index] == prefix_epoch) return {};
