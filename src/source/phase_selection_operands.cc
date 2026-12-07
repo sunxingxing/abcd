@@ -4112,18 +4112,36 @@ static bool AdoptLiteralFieldSelections(const ValueProgram& graph, LiteralFields
   bool transferred = false;
   for (const auto& selection : selections) {
     budget.Step();
-    const auto field = fields.prefix_fields[selection.branch.value];
-    if (!field) continue;
-    if (!selection.input) return false;
-    const auto& use = graph.uses[selection.input->value];
-    const auto range = fields.fields[field->value];
-    if (use.role != OperandRole::kStoredValue || use.owner != decltype(use.owner){*field} ||
-        !range.count || fields.prefixes[range.first + range.count - 1] != selection.branch) return false;
-    transferred = true;
+    const auto* use = selection.input ? &graph.uses[selection.input->value] : nullptr;
+    const auto* field = use && use->role == OperandRole::kStoredValue
+        ? std::get_if<OpId>(&use->owner) : nullptr;
+    const auto range = field ? fields.fields[field->value] : LiteralFieldRange{};
+    auto next = range.first + range.count;
+    const auto adopt = [&](OpId id) {
+      budget.Step();
+      const auto prior = fields.prefix_fields[id.value];
+      if (!prior) return true;
+      if (!field || *prior != *field || next == range.first ||
+          fields.prefixes[next - 1] != id) return false;
+      --next;
+      transferred = true;
+      return true;
+    };
+    // The exact field RHS may absorb its last selection or a contiguous
+    // suffix of roots feeding that selection. Earlier field prefixes stay
+    // in their original order and must not execute a second time.
+    if (!adopt(selection.branch)) return false;
+    for (const auto id : selection.prefix | std::views::reverse)
+      if (!adopt(id)) return false;
   }
   if (!transferred) return true;
   for (const auto& selection : selections) {
-    budget.Step(); fields.prefix_fields[selection.branch.value].reset();
+    budget.Step();
+    fields.prefix_fields[selection.branch.value].reset();
+    for (const auto id : selection.prefix) {
+      budget.Step();
+      fields.prefix_fields[id.value].reset();
+    }
   }
   budget.Step(fields.fields.size());
   std::ranges::fill(fields.fields, LiteralFieldRange{});
@@ -4360,7 +4378,7 @@ bool RefreshPhaseSelectionExecutions(const ValueProgram& graph, EvaluationPlan& 
     if (requires_discovery) return false;
   }
   auto operands = replay(OperandSelections::Mode::kReplay);
-  if (!keeps_sealed(operands)) return false;
+  if (!keeps_sealed(operands) || !AdoptLiteralFieldSelections(graph, plan.literal_fields, operands, budget)) return false;
   refresh_sealed(operands);
   return true;
 }

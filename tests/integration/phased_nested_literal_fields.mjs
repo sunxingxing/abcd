@@ -1210,6 +1210,94 @@ async function checkNestedFieldCallArguments(directory) {
   return checked;
 }
 
+
+async function checkOptionalFieldCallResults(directory) {
+  const field = 'map?.get(row.phoneNumbers ?? "")?.value ?? ""';
+  const object = '{id: "phoneNumbers", message: ' + field + '}';
+  const protectedRun = body => 'export function run(list, map, row) { try { ' + body +
+    ' } catch (error) { return error; } }';
+  const variants = [
+    ['protected', protectedRun('return list.push(' + object + ');'), [0, 2]],
+    ['async', 'export async function run(list, input, row, debug) {' +
+      ' const map = await input(); debug(map?.size); return list.push(' + object + '); }', [0, 2]],
+    ['retained', protectedRun('const item = ' + object + '; return list.push(item);'), [0, 2]],
+  ];
+  const load = async text => (await import('data:text/javascript;base64,' + Buffer.from(text).toString('base64'))).run;
+  const observe = async (run, name, state, fault) => {
+    const events = [];
+    const marker = new Error('nested call result');
+    const event = (name, result) => {
+      events.push(name);
+      if (events.length === fault) throw marker;
+      return result;
+    };
+    const saved = {get value() {
+      return event('read value', state === 'no value' ? undefined : state === 'false' ? false : 'value');
+    }};
+    const map = state === 'no map' ? null : {
+      get size() { return event('read size', 1); },
+      get get() {
+        return event('get method', function (key) {
+          assert.equal(this, map);
+          assert.equal(key, state === 'no key' ? '' : 'key');
+          return event('invoke method', state === 'no result' ? null : saved);
+        });
+      },
+    };
+    const list = {get push() {
+      return event('get push', function (value) {
+        assert.equal(this, list);
+        assert.deepEqual(Object.keys(value), ['id', 'message']);
+        assert.deepEqual(Object.getOwnPropertyDescriptor(value, 'message'), {
+          value: value.message, writable: true, enumerable: true, configurable: true,
+        });
+        return event('invoke push', value);
+      });
+    }};
+    const row = {get phoneNumbers() {
+      Object.defineProperty(map, 'get', {value() { assert.fail('method evaluated after its argument'); }});
+      return event('read key', state === 'no key' ? null : 'key');
+    }};
+    try {
+      const result = await (name === 'async'
+        ? run(list, () => event('input', map), row, size => event('debug', size))
+        : run(list, map, row));
+      return {events, completion: result === marker ? 'caught' : result};
+    } catch (error) {
+      assert.equal(error, marker);
+      return {events, completion: 'thrown'};
+    }
+  };
+  let checked = 0;
+  for (const [name, source, options] of variants) {
+    const js = join(directory, 'optional-field-result-' + name + '.js');
+    writeFileSync(js, source);
+    const original = await load(source);
+    for (const opt of options) {
+      const output = join(directory, 'optional-field-result-' + name + '-O' + opt);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
+        '--opt-level=' + opt, '--output=' + abc, js]);
+      execFileSync(engine, [abc, output, '--debug-artifacts', '--workers', '8']);
+      const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = manifest.records.find(record => record.source_status !== 2);
+      assert.equal(record.source_status, 0, JSON.stringify({name, opt, failure: record.source_failure}));
+      const recovered = (await import(pathToFileURL(join(output, record.source)))).run;
+      for (const state of ['value', 'no map', 'no result', 'no key', 'no value', 'false']) {
+        const originalRun = await observe(original, name, state, 0);
+        for (let fault = 0; fault <= originalRun.events.length; ++fault) {
+          assert.deepEqual(await observe(recovered, name, state, fault), await observe(original, name, state, fault),
+            JSON.stringify({name, opt, state, fault}));
+          ++checked;
+        }
+      }
+    }
+  }
+  const [before, after] = await Promise.all([load(variants[0][1]), load(variants[2][1])]);
+  assert.notDeepEqual(await observe(before, 'protected', 'value', 0), await observe(after, 'retained', 'value', 0));
+  return checked;
+}
+
 const directory = mkdtempSync(join(tmpdir(), 'abcd-nested-literal-fields-'));
 try {
   const composedCatchPrefixes = await checkComposedCatchFieldPrefixes(directory);
@@ -1248,7 +1336,8 @@ try {
     retainedIndexedCases: await checkRetainedIndexedSelections(directory),
     wrappedRetainedFieldCases: await checkWrappedRetainedFields(directory),
     savedFieldReferenceCases: await checkSavedFieldReferences(directory),
-    nestedFieldCallArgumentCases: await checkNestedFieldCallArguments(directory) }));
+    nestedFieldCallArgumentCases: await checkNestedFieldCallArguments(directory),
+    optionalFieldCallResultCases: await checkOptionalFieldCallResults(directory) }));
 } finally {
   rmSync(directory, { recursive: true, force: true });
 }
