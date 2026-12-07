@@ -48,26 +48,28 @@ void Run(unsigned count, bool split, bool copy = false) {
   auto& graph=values.graph;
   auto control=Take<ControlPlan>(BuildControlPlan(graph));
   auto evaluation=Take<EvaluationPlan>(BuildEvaluationPlan(graph));
-  Check(evaluation.cells.has_value());
+  Check(bool(evaluation.cells));
   std::vector<DeferredCellInitialization> deferred;
   for (std::size_t i=0;i<graph.ops.size();++i)
     if (std::holds_alternative<ValueLexicalStore>(graph.ops[i].operation))
       deferred.push_back({*evaluation.cells->cells.operations[i],OpId{static_cast<std::uint32_t>(i)}});
   Check(deferred.size()==count);
   const auto bytes=evaluation.cells->cells.cells.size()*sizeof(std::optional<OpId>);
-  auto low=evaluation;
-  Check(!MarkDeferredCells(graph,*low.cells,deferred,{bytes-1}));
+  auto low=*evaluation.cells;
+  Check(!MarkDeferredCells(graph,low,deferred,{bytes-1}));
   // Cross-block deferral now independently rebuilds working-flow dominance;
   // its simultaneous scratch must be admitted as well as the retained table.
   const auto mark=[&](std::size_t allowance,std::uint64_t work=SemanticBudget{}.work) {
-    auto copy=evaluation;return MarkDeferredCells(graph,*copy.cells,deferred,{allowance,work});
+    auto copy=*evaluation.cells;return MarkDeferredCells(graph,copy,deferred,{allowance,work});
   };
   std::size_t lower=bytes,upper=SemanticBudget{}.bytes;
   Check(mark(upper).has_value());
   while(lower<upper){const auto mid=lower+(upper-lower)/2;if(mark(mid))upper=mid;else lower=mid+1;}
   Check(lower && !mark(lower-1));
   const auto work=*mark(lower);Check(mark(lower,work).has_value());Check(work && !mark(lower,work-1));
-  Check(MarkDeferredCells(graph,*evaluation.cells,deferred,{lower,work}).has_value());
+  auto marked = std::make_shared<CellEvaluation>(*evaluation.cells);
+  Check(MarkDeferredCells(graph,*marked,deferred,{lower,work}).has_value());
+  evaluation.cells = std::move(marked);
   const auto verify=[&](std::size_t allowance,std::uint64_t steps=SemanticBudget{}.work) {
     return VerifyDeferredCells(graph,*evaluation.cells,{allowance,steps});
   };
@@ -154,8 +156,8 @@ void WorkingActivation() {
   }
   Check(allocations.size()==2 && request.has_value());
   Check(graph.ops[allocations.back().value].block!=graph.ops[request->store.value].block);
-  Check(MarkDeferredCells(graph,*evaluation.cells,{&*request,1},{}).has_value());
   auto forged=*evaluation.cells;
+  Check(MarkDeferredCells(graph,forged,{&*request,1},{}).has_value());
   std::get<AllocatedCell>(forged.cells.cells[request->cell.value].storage).allocation=allocations.back();
   Check(!VerifyDeferredCells(graph,forged,{}));
   Check(!MarkDeferredCells(graph,forged,{&*request,1},{}));

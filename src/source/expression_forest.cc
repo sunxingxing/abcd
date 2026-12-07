@@ -1701,7 +1701,7 @@ class ForestBuilder {
     throw Error::kUnsupportedOperation;
   }
   SymbolId CellSymbol(analysis::OpId op) {
-    Require(evaluation_.cells.has_value() && op.value < evaluation_.cells->cells.operations.size(), Error::kBinding);
+    Require(bool(evaluation_.cells) && op.value < evaluation_.cells->cells.operations.size(), Error::kBinding);
     const auto cell = evaluation_.cells->cells.operations[op.value];
     Require(cell && cell->value < forest_.bindings.cells.size(), Error::kBinding);
     return forest_.bindings.cells[cell->value];

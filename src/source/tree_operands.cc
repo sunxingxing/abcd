@@ -1651,7 +1651,7 @@ class OperandCheck {
     return cell;
   }
   SymbolId CellSymbol(ExprId expression,CellAccessKind kind) {
-    RequireMeaning(evaluation_.cells.has_value(), Error::kOperand);
+    RequireMeaning(bool(evaluation_.cells), Error::kOperand);
     const auto cell = evaluation_.cells->cells.operations[current_.value];
     RequireMeaning(cell && cell->value < flow_.cells.size() && flow_.cells[cell->value], Error::kOperand);
     RequireMeaning(original_.cells&&cell->value<original_.cells->bindings.size()&&

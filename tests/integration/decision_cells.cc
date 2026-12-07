@@ -94,7 +94,9 @@ std::uint64_t Run(abc::ProfileId profile, unsigned count, Form form, bool print)
     auto false_fact = evaluation;
     const auto use = graph.uses[graph.ops[i].first_use.value];
     const auto load = std::get<analysis::OpResult>(graph.values[std::get<analysis::ValueId>(use.operand).value].origin).op;
-    false_fact.cells->initialization.reads[load.value] = NotCellRead{};
+    auto missing_read = std::make_shared<CellEvaluation>(*false_fact.cells);
+    missing_read->initialization.reads[load.value] = NotCellRead{};
+    false_fact.cells = std::move(missing_read);
     test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, false_fact)));
     auto changed = tree;
     const auto placement = std::find_if(changed.operations.begin(), changed.operations.end(), [&](const auto& p) { return p.operation.value == i; });

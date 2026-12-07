@@ -13197,6 +13197,31 @@ break. Composition of nested receiver and callee guards remains open. A single
 ownership index and disjoint region visits bound the added work to
 `O((V + E) log V)` and memory to `O(V + E)`.
 
+### Cell evaluation across scheduling attempts (2026-12-07)
+
+The ordinary and selected scheduling routes in `732355` retry assignment
+and postfix placement. Those retries use one original graph, entry and
+capture demands, the same closure writes premise, and the same deferred
+declaration requests. Environment topology, initialization and cell
+identity follow from those inputs. Expression ownership changes as each
+attempt schedules its producers and consumers.
+
+A single evaluation invocation publishes the cell proof as immutable
+after checking deferred declarations. Each candidate retains it and
+independently checks its lexical and execution uses. A new invocation
+builds its own proof, including when capture demands differ. A failed
+declaration builds no reusable result. Each retry accounts for the proof's
+live storage before its scratch work begins.
+
+Equivalent source guards, initialization and deferred-cell tests pass.
+Forged reads, identities, closure writes or declaration ownership are
+checked on independent test copies. The real sample reuses five of its
+six requests and preserves the output bytes.
+[Preparation and handoff](../../../src/source/evaluation_plan.cc) ·
+[Identity checks](../../../tests/unit/source/cell_plan_test.cc) ·
+[Deferred declarations](../../../tests/unit/source/class_deferred_test.cc) ·
+[Matched comparison](../../../artifacts/decompile/main-e7c9-echarts-cell-proof-comparison/report.json)
+
 ### Effect order reuse across evaluation retries (2026-12-07)
 
 Repeated requests on the large ECharts bundle initializer alternate between

@@ -287,7 +287,9 @@ struct EvaluationPlan {
   std::shared_ptr<const ForOfEvaluationPlan> for_of;
   std::optional<ForInEvents> for_in_events;
   std::optional<LiteralPlan> literals;
-  std::optional<CellEvaluation> cells;
+  // Candidate schedules borrow the same checked cell facts and complete
+  // deferred declarations before sharing this owner.
+  std::shared_ptr<const CellEvaluation> cells;
   std::vector<FunctionBinding> functions;
   std::vector<ModuleEvaluation> modules;
   // Native checked cell reads execute at the original guard, independently

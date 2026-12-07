@@ -846,20 +846,24 @@ std::uint64_t Run(abc::ProfileId profile, Shape shape = Shape::kReturn,
     }
   }
   if (lexical) {
-    test::Check(evaluation.cells.has_value());
+    test::Check(bool(evaluation.cells));
     bool checked = false;
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       if (!std::holds_alternative<ValueLexicalLoad>(graph.ops[i].operation)) continue;
       checked = true;
       auto invalid = evaluation;
-      invalid.cells->initialization.reads[i] = NotCellRead{};
+      auto missing_read = std::make_shared<CellEvaluation>(*invalid.cells);
+      missing_read->initialization.reads[i] = NotCellRead{};
+      invalid.cells = std::move(missing_read);
       test::Check(std::holds_alternative<LiteralError>(VerifyPhasedLiteralPlan(graph, literal, invalid)));
       test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, invalid)));
       break;
     }
     test::Check(checked);
     auto invalid = evaluation;
-    ++invalid.cells->initialization.cfg_revision.value;
+    auto wrong_revision = std::make_shared<CellEvaluation>(*invalid.cells);
+    ++wrong_revision->initialization.cfg_revision.value;
+    invalid.cells = std::move(wrong_revision);
     test::Check(std::holds_alternative<LiteralError>(VerifyPhasedLiteralPlan(graph, literal, invalid)));
     invalid = evaluation; invalid.cells.reset();
     test::Check(std::holds_alternative<LiteralError>(VerifyPhasedLiteralPlan(graph, literal, invalid)));
