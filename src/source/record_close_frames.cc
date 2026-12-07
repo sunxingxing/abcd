@@ -103,8 +103,14 @@ std::optional<RecordCloseFrames> RecordCloseFrames::Prove(std::span<const Record
     budget.Step();
     if (!owner.tree->conditional_binding_join) continue;
     result.methods_.push_back(owner.tree);
-    result.native_slots_ |= !owner.tree->close_frame_selection->returns.empty();
-    for (const auto& read : owner.tree->close_frame_selection->reads) {
+    const auto& selection = *owner.tree->close_frame_selection;
+    result.arkts_ |= !selection.returns.empty();
+    if (selection.live && !result.arkts_)
+      result.arkts_ = std::ranges::any_of(selection.live->reads, [&](const auto& read) {
+        budget.Step();
+        return std::holds_alternative<CloseFrameIntrinsic>(read.alternate);
+      });
+    for (const auto& read : selection.reads) {
       const auto* value = std::get_if<CloseCreatorValue>(&read.value);
       if (!value) continue;
       const auto key = index(value->storage);

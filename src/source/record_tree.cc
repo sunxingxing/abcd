@@ -1372,7 +1372,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       }
       if (close_frames) {
         class_scope.close_frames = &*close_frames;
-        if (close_frames->NeedsNativeSlots()) class_scope.family_destination = FamilySourceDestination::kArkTsModule;
+        if (close_frames->RequiresArkTs()) class_scope.family_destination = FamilySourceDestination::kArkTsModule;
       }
     }
     TreePrintTrace print_trace;

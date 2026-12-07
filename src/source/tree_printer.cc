@@ -2085,8 +2085,10 @@ class TreePrinter {
       if (close_emissions_.empty()) Array(close_emissions_, family_ ? family_->members.size() : 1);
       Array(close_emissions_[current_].sites, selection->reads.size() + selection->returns.size() +
           (selection->live ? selection->live->reads.size() + Initializers().frame_markers.size() +
-              Initializers().frame_resets_before.size() + Initializers().frame_resets_return.size() : 0));
-      Result().incomplete |= selection->live && Initializers().frame_markers.empty();
+              Initializers().frame_resets_before.size() + Initializers().frame_resets_return.size() +
+              Initializers().frame_transfers_before.size() + Initializers().frame_transfers_return.size() : 0));
+      Result().incomplete |= selection->live && Initializers().frame_markers.empty() &&
+          Initializers().frame_transfers_before.empty() && Initializers().frame_transfers_return.empty();
       Result().incomplete |= !selection->returns.empty() && !Initializers().frame_returns_verified;
     }
     if(start.declaration && family_)native_names_[current_]=true;
@@ -2769,6 +2771,16 @@ class TreePrinter {
       Push(std::string_view("(0, "));
     } else Push(ExpressionOperand{base,{PostfixContext::kCallCallee},{},ExpressionObservation::kValue,false,statement_start});
   }
+  void PrintCloseFrameIntrinsic(CloseFrameIntrinsic intrinsic) {
+    switch (intrinsic) {
+      case CloseFrameIntrinsic::kSharedFunction:
+        // A fresh Sendable function inherits the pinned realm's immutable
+        // constructor property without reading any public global name.
+        Append("function() { \"use sendable\"; }.constructor");
+        Result().arkts = true;
+        break;
+    }
+  }
   void Run(ExpressionOperand operand) {
     const auto id = operand.id;
     BeginExpression(id);
@@ -2782,7 +2794,9 @@ class TreePrinter {
           // Only the selected native GetValue executes, here in the original
           // catch, after all earlier operands and cleanup callbacks.
           Append("("); Append(scope_->close_frames->Marker()); Append(" ? ");
-          Name(it->alternate); Append(" : "); Push(std::string_view(")"));
+          if (const auto* cell = std::get_if<LiveFrameCell>(&it->alternate)) Name(cell->symbol);
+          else PrintCloseFrameIntrinsic(std::get<CloseFrameIntrinsic>(it->alternate));
+          Append(" : "); Push(std::string_view(")"));
           PrintOriginalExpression({id, {ExpressionGrammar::kAssignmentValue}});
           return;
         }
@@ -2795,13 +2809,7 @@ class TreePrinter {
         Append(" ? ");
         if (const auto* value = std::get_if<CloseCreatorValue>(&read->value))
           Append(value->value == analysis::SpecialValue::kNull ? "null" : "void 0");
-        else switch (std::get<CloseFrameIntrinsic>(read->value)) {
-          case CloseFrameIntrinsic::kSharedFunction:
-            // A fresh Sendable function inherits the pinned realm's immutable
-            // constructor property without reading any public global name.
-            Append("function() { \"use sendable\"; }.constructor");
-            break;
-        }
+        else PrintCloseFrameIntrinsic(std::get<CloseFrameIntrinsic>(read->value));
         Append(" : ");
         Push(std::string_view(")"));
         PrintOriginalExpression({id, {ExpressionGrammar::kAssignmentValue}});
@@ -3089,7 +3097,8 @@ class TreePrinter {
     if (at.id == Tree().body && CloseSelection()) {
       Run(Indent{at.depth + 1});
       Append("let "); Append(scope_->close_frames->Marker()); Append(" = false");
-      if (!CloseSelection()->returns.empty() || !Initializers().frame_resets_return.empty()) {
+      if (!CloseSelection()->returns.empty() || !Initializers().frame_resets_return.empty() ||
+          !Initializers().frame_transfers_return.empty()) {
         Append(", "); Append(scope_->close_frames->Payload());
       }
       Append(";\n");
@@ -3583,7 +3592,7 @@ class TreePrinter {
     Push(ExpressionOperand{comparison.right, {ExpressionGrammar::kExpression}});
     Append("case ");
   }
-  bool FrameReset(StmtId id, std::span<const StmtId> sites, std::size_t offset) {
+  bool MarkedFrameSite(StmtId id, std::span<const StmtId> sites, std::size_t offset) {
     if (sites.empty()) return false;
     Step(1 + std::bit_width(sites.size()));
     const auto found = std::ranges::lower_bound(sites, id);
@@ -3598,10 +3607,15 @@ class TreePrinter {
       Step(1 + std::bit_width(selection->returns.size()));
       const auto exit = std::ranges::lower_bound(selection->returns, at.id);
       const bool retained_close = exit != selection->returns.end() && *exit == at.id;
-      const bool clear = selection->live && FrameReset(at.id, Initializers().frame_resets_return,
-          selection->live->reads.size() + Initializers().frame_markers.size() + Initializers().frame_resets_before.size());
-      if (retained_close || clear) {
-        if ((retained_close && clear) || node.implicit_receiver || ProgramBody()) throw Error::kUnsupportedContext;
+      const auto& markers = Initializers();
+      const auto return_offset = selection->live ? selection->live->reads.size() +
+          markers.frame_markers.size() + markers.frame_resets_before.size() : 0;
+      const bool clear = selection->live && MarkedFrameSite(at.id, markers.frame_resets_return, return_offset);
+      const bool transfer = selection->live && MarkedFrameSite(at.id, markers.frame_transfers_return,
+          return_offset + markers.frame_resets_return.size() + markers.frame_transfers_before.size());
+      if (retained_close || clear || transfer) {
+        if ((clear && (retained_close || transfer)) || node.implicit_receiver || ProgramBody())
+          throw Error::kUnsupportedContext;
         // Evaluate the original payload exactly once. A throwing key, getter or
         // conversion takes the ordinary catch with the old marker.
         const auto& plan = *scope_->close_frames;
@@ -3967,14 +3981,19 @@ class TreePrinter {
   void Run(Statement at) {
     depth_ = at.depth;
     if (const auto* selection=CloseSelection(); selection && selection->live) {
-      const auto& markers=Initializers().frame_markers;
-      if (FrameReset(at.id, Initializers().frame_resets_before, selection->live->reads.size() + markers.size())) {
+      const auto& plan = Initializers();
+      const auto& markers = plan.frame_markers;
+      const auto before_offset = selection->live->reads.size() + markers.size();
+      const bool reset = MarkedFrameSite(at.id, plan.frame_resets_before, before_offset);
+      const bool transfer = MarkedFrameSite(at.id, plan.frame_transfers_before,
+          before_offset + plan.frame_resets_before.size() + plan.frame_resets_return.size());
+      if (reset || transfer) {
         if (!at.list_item) {
           Append("{\n"); Run(Indent{at.depth + 1});
           Push(std::string_view("}")); Push(Indent{at.depth}); Push(std::string_view("\n"));
           ++at.depth; depth_ = at.depth; at.list_item = true;
         }
-        Append(scope_->close_frames->Marker()); Append(" = false;\n"); Run(Indent{at.depth});
+        Append(scope_->close_frames->Marker()); Append(transfer ? " = true;\n" : " = false;\n"); Run(Indent{at.depth});
       }
       Step(1+std::bit_width(markers.size()));
       const auto it=std::ranges::lower_bound(markers,at.id);

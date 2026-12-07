@@ -662,6 +662,11 @@ if(BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/chat_view_catch_selection.mjs
       $<TARGET_FILE:abc_structure> "${ABCD_COLLECTION_COMMONLIBS_ABC}" "${CMAKE_CURRENT_BINARY_DIR}")
     set_tests_properties(chat_view_catch_selection_source_test PROPERTIES TIMEOUT 30)
+    add_test(NAME activity_list_close_frame_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/activity_list_close_frame.mjs
+      $<TARGET_FILE:abc_structure> "${ABCD_COLLECTION_COMMONLIBS_ABC}"
+      "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    set_tests_properties(activity_list_close_frame_source_test PROPERTIES TIMEOUT 30)
   endif()
   set(ABCD_CONTACT_AGGREGATOR_ABC
       "${CMAKE_CURRENT_SOURCE_DIR}/samples/abc/dynamic/f9ba3f52ddb64dd1c311cb4271ea1a23.abc")

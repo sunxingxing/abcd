@@ -19,6 +19,32 @@
   [整包结果与二进制摘要](../../../artifacts/decompile/side-echarts-exclusive-main-clean/) ·
   [逐记录对照](../../../artifacts/decompile/side-echarts-exclusive-comparison/comparison.json)
 
+## 仓内动态 ABC `d0de4fe4` · 退出迭代器时的词法帧选择（2026-12-07）
+
+- `6719920/ActivityListController` 由部分恢复转为完整，发布的
+  `ActivityListController.ets` 为 74,445 字节。方法 `6721264/loadActivities`
+  在 `break` 的关闭失败路径选中另一个词法帧。PC 30550 保留局部接收者与
+  模块标签的选择，PC 30642 和 30782 在原读取位置选择模块标签或已验证的
+  `SharedFunction`。原始 `break` 的关闭仍由 Ark 编译器执行。
+  [真实记录](../../../artifacts/decompile/main-activity-intrinsic-break-marker-candidate/record/manifest.json)
+- 关闭帧选择复用关闭完成证书及源码图。保留转抛与关闭新异常分别对应
+  原入边和实际关闭失败端口，按证书排除不会抛错的比较边。另一词法绑定
+  复用创建者的捕获初始化证明，最终用原源码相位图校验标记。
+  [关闭证书探针](../../../artifacts/decompile/main-activity-intrinsic-nominal-verifier/trace.log) ·
+  [通用性审计](shape-restrictions-audit.md#退出迭代器时的词法帧选择2026-12-07)
+- 正式和调试导出的源码相同。发布原文通过 SDK O0/O2 回编。提取发布方法后，
+  使用替代依赖在 Ark C++ 与汇编解释器设置下各验证 O0/O2 的十种情况，
+  覆盖正常关闭、缺省 `return`、三类关闭失败、迭代体先抛错、`next` 抛错
+  和空列表。七个相邻记录的 35 份制品在八 worker 对照中逐字节一致。
+  [发布方法轨迹](../../../artifacts/decompile/main-activity-intrinsic-method-ark/verification.json) ·
+  [定向制品对照](../../../artifacts/decompile/main-activity-intrinsic-parity/verification.json) ·
+  [实包回归](../../../tests/integration/activity_list_close_frame.mjs)
+- 历史队列剩三条部分恢复。`RecentActivityListController.mjs` 和
+  `LLMClient.ets` 有跨处理器的多帧来边。`ContactsDataService.ets`
+  保留单条异常路径上的捕获链缺口。SDK 编译的十二个直接退出近邻仍走
+  原有条件恢复，需复核普通函数式关闭重放对 `break` 的标记寿命。
+  [近邻状态](../../../artifacts/decompile/main-activity-break-fixtures/summary.json)
+
 ## 仓内动态 ABC `b16709c4` · 关闭失败读取共享函数构造器（2026-12-07）
 
 - `1378587/LogoutManager.ets` 由部分恢复转为完整，正式 CLI 输出 7,573 字节。
