@@ -154,14 +154,32 @@ void TreeEdgeFlow::BindResults() {
   if (!flow_.result_stages) return;
   for (std::size_t i = 0; i < flow_.result_assignments.size(); ++i) {
     budget_.Step(); const auto& write = flow_.result_stages->writes[i];
+    if (!write.producer) continue;
     const auto expression = flow_.result_assignments[i];
     const auto& assignment = std::get<AssignmentExpr>(tree_.expressions[expression.value].expression);
     const auto symbol = std::get<SymbolTarget>(assignment.target).symbol;
     Bind(flow_.catch_slots[write.slot.value], symbol, TemporaryReason::kExceptionSnapshot);
     Require(!flow_.definitions.Find(expression), TreeFlowError::kSnapshot);
     flow_.definitions.Store(expression, {
-        OriginalResultDefinition{write.producer, write.value, assignment.value},
-        symbol, *flow_.expressions[write.producer.value]}, budget_);
+        OriginalResultDefinition{*write.producer, write.value, assignment.value},
+        symbol, *flow_.expressions[write.producer->value]}, budget_);
+  }
+}
+
+void TreeEdgeFlow::ConsumeInvocationSaves(const BlockStmt& body, std::uint32_t& child) {
+  if (!flow_.result_stages) return;
+  const auto range = flow_.result_stages->invocation;
+  const analysis::IncomingKey entry = analysis::MethodEntryKey{};
+  for (std::size_t i = range.first; i < range.first + range.count; ++i) {
+    budget_.Step(); const auto& write = flow_.result_stages->writes[i];
+    Require(!write.producer, TreeFlowError::kSnapshot);
+    const auto expression = Assignment(entry, body, child);
+    const auto& assignment = std::get<AssignmentExpr>(tree_.expressions[expression.value].expression);
+    const auto symbol = std::get<SymbolTarget>(assignment.target).symbol;
+    Bind(flow_.catch_slots[write.slot.value], symbol, TemporaryReason::kExceptionSnapshot);
+    Require(!flow_.definitions.Find(expression), TreeFlowError::kSnapshot);
+    flow_.definitions.Store(expression, {OriginalSavedDefinition{write.value, entry}, symbol, assignment.value}, budget_);
+    flow_.result_assignments[i] = expression;
   }
 }
 

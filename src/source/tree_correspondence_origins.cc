@@ -97,7 +97,8 @@ void CheckTreeCorrespondenceOrigins(const analysis::ValueProgram& graph,
         !visited[origin.value], Error::kOrigin);
     visited[origin.value] = 1;
   }
-  if (!flow.copies.empty() || !flow.catch_commits.empty() || !flow.shared_stages.empty() || !flow.close_assignments.empty())
+  if (!flow.copies.empty() || !flow.catch_commits.empty() || !flow.shared_stages.empty() || !flow.close_assignments.empty() ||
+      (flow.result_stages && flow.result_stages->invocation.count))
     budget.Array(edge_expressions, tree.expressions.size());
   const auto mark_copy = [&](ExprId root) {
     const auto& assignment = std::get<AssignmentExpr>(tree.expressions[root.value].expression);
@@ -107,6 +108,15 @@ void CheckTreeCorrespondenceOrigins(const analysis::ValueProgram& graph,
     edge_expressions[root.value] = 1;
     edge_expressions[assignment.value.value] = 1;
   };
+  if (flow.result_stages) {
+    const auto range = flow.result_stages->invocation;
+    for (std::size_t i = range.first; i < range.first + range.count; ++i) {
+      budget.Step(); const auto root = flow.result_assignments[i];
+      RequireMeaning(std::holds_alternative<EntryOrigin>(tree.origins[tree.expressions[root.value].origin.value]),
+          Error::kOrigin);
+      mark_copy(root);
+    }
+  }
   for (const auto& copies : flow.copies) {
     budget.Step();
     for (const auto root : copies.expressions) {

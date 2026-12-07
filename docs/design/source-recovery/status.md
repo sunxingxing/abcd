@@ -47,7 +47,23 @@
 
 ## 仓内动态 ABC `f9ba3f52` · `QueryGroups` 的调用前异常状态（2026-12-07）
 
-- 普通导出仍拒绝 `73359/BaseDbForMigrateHelper.mjs`。成员读取与索引转换抛错时，
+- `73359/BaseDbForMigrateHelper.mjs` 普通导出由拒绝转为完整，发布 51,847 字节，
+  无宿主绑定。异常保存把上一份入口参数状态与成功提交的三个结果纳入同一槽位。
+  保存用点索引跳过已消除的纯传送，仍保留这些值的所有实际读。求值树在源码顺序上
+  复验每个保存值的首次读取。声明、元数据逐字节一致，PC 725、733、745 分别映射
+  成员读取、保存更新和调用。
+  [记录清单](../../../artifacts/decompile/main-f9ba-groups-final-catch-state/target/manifest.json) ·
+  [通用性审计](shape-restrictions-audit.md#调用实参更新前后的异常状态2026-12-07)
+- `--workers 8` 定向对照中，17 个拒绝的编译变体有 12 个转完整，7 个原完整变体及
+  仓内记录 `68361`、`69261` 的 96 份制品逐字节一致。18 个完整编译变体通过 2,736
+  组行为对照，真实方法通过 48 组数据库桩检查，10 项定向 CTest 通过。完整应用未在
+  Ark 设备执行。仍拒绝 O0 的循环近邻、两档的连续更新实参以及丢弃更新值后调用的变体。
+  [导出对照](../../../artifacts/decompile/main-f9ba-groups-final-catch-state/report.json) ·
+  [变体行为](../../../artifacts/decompile/main-f9ba-groups-final-catch-state/variants.log) ·
+  [真实方法](../../../artifacts/decompile/main-f9ba-groups-final-catch-state/real.log) ·
+  [CTest](../../../artifacts/decompile/main-f9ba-groups-final-catch-state/ctest.log)
+
+- 基线 `3db0d53e5` 的普通导出拒绝 `73359/BaseDbForMigrateHelper.mjs`。成员读取与索引转换抛错时，
   异常处理需要更新前的索引。PC 745 调用抛错时需要 PC 733 成功更新后的索引。
   异常结果保存已证明结果集槽位。索引槽位未获证明，因此按顺序组合实参时，
   调用和 `++` 之间的状态差异仍留在前置保存中。普通成员引用因而无法跨过更新。

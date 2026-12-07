@@ -140,8 +140,24 @@ std::uint64_t Check(std::uint32_t count, bool reverse, Route route, bool alias) 
     std::cout << "reads " << count << " work " << budget.Work() << " bytes " << budget.Bytes() << '\n';
   return budget.Work();
 }
+void ElidedTransport() {
+  for (bool reverse : {false, true}) {
+    Fixture fixture(1, reverse, Route::kStraight, false);
+    const auto producer = fixture.Op(0), transport = fixture.Op(1), consumer = fixture.Op(2);
+    const auto first = fixture.graph.ops[transport.value].first_use;
+    const auto save = fixture.graph.ops[consumer.value].first_use;
+    TreeCheckBudget budget({});
+    fixture.plan.operations[transport.value].kind = EvaluationKind::kElidedPure;
+    const PhaseSnapshotReads elided(fixture.graph, fixture.plan, fixture.Block(0), budget);
+    test::Check(elided.Available(producer, save) && !elided.Available(producer, first));
+    fixture.plan.operations[transport.value].kind = EvaluationKind::kRoot;
+    const PhaseSnapshotReads retained(fixture.graph, fixture.plan, fixture.Block(0), budget);
+    test::Check(!retained.Available(producer, save) && retained.Available(producer, first));
+  }
+}
 }
 int main() {
+  ElidedTransport();
   for (bool reverse : {false, true}) for (bool alias : {false, true})
     for (auto route : {Route::kStraight, Route::kBypass, Route::kThrowBypass, Route::kLoop, Route::kPhi, Route::kEarlyPhi}) {
       std::uint64_t previous = 0;
