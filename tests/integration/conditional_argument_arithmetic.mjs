@@ -892,6 +892,104 @@ async function checkGuardedSavedArguments(root) {
   return checked;
 }
 
+async function checkPendingInnerCallArguments(root) {
+  const empty = '(helper.observed, undefined)';
+  const shapes = [
+    {name: 'generator-capture', generator: true, capture: true},
+    {name: 'generator-parameter', generator: true, capture: false, strict: true},
+    {name: 'caught-capture', generator: false, capture: true},
+    {name: 'caught-parameter', generator: false, capture: false, strict: true},
+  ];
+  function observe(run, generator, selected, input, fault = 0) {
+    const trace = [];
+    const failure = new Error('injected error');
+    const at = (name, value) => {
+      trace.push(name);
+      if (fault === trace.length) throw failure;
+      return value;
+    };
+    const value = input === 'object' ? {get x() { return at('x', 7); }} : input;
+    const helper = {
+      get flag() { return at('flag', selected); },
+      get first() {
+        Object.defineProperty(helper, 'send', {value() { assert.fail('inner member was read again'); }});
+        return at('first', 'first');
+      },
+      get tag() { return at('tag', 'tag'); },
+      get observed() { at('discarded getter'); },
+      capture(read) { assert.equal(read(), value); at('capture'); },
+      fail(error) { assert.equal(error, failure); return at('catch', 'caught'); },
+    };
+    const methods = {
+      eq: (a, b) => a === b,
+      key: key => key,
+      send: (first, second) => ({first, second}),
+      other: () => 'other',
+      outer: (tag, value) => [tag, value],
+    };
+    for (const [name, apply] of Object.entries(methods)) Object.defineProperty(helper, name, {
+      configurable: true,
+      get() {
+        return at(`read ${name}`, function(...args) {
+          assert.equal(this, helper);
+          return at(`call ${name}`, apply(...args));
+        });
+      },
+    });
+    try {
+      const result = run(helper, value);
+      if (!generator) return {trace, result};
+      const completion = result.next();
+      assert.equal(completion.done, true);
+      return {trace, result: completion.value};
+    } catch (error) {
+      if (error !== failure) throw error;
+      return {trace, thrown: true};
+    }
+  }
+  const load = async source => (await import('data:text/javascript,' + encodeURIComponent(source))).run;
+  let checked = 0;
+  for (const {name, generator, capture, strict} of shapes) {
+    const value = capture ? 'current' : 'value';
+    const test = strict ? `${value} === null || ${value} === ${empty}` :
+      `helper.eq(${value}, null) || helper.eq(${value}, ${empty})`;
+    const body = `const result = helper.flag
+      ? helper.send(helper.first, ${test} ? ${empty} : ${value}[helper.key('x')]) : helper.other();
+      const tag = helper.tag;
+      return helper.outer(tag, result);`;
+    const source = `export function${generator ? '*' : ''} run(helper, value) {
+      ${capture ? 'let current = value; helper.capture(() => current);' : ''}
+      ${generator ? body : `try { ${body} } catch (error) { return helper.fail(error); }`}
+    }`;
+    const expected = await load(source);
+    const dropped = await load(source.replaceAll(empty, 'undefined'));
+    assert.deepEqual(observe(dropped, generator, false, 'object'), observe(expected, generator, false, 'object'));
+    assert.notDeepEqual(observe(dropped, generator, true, 'object'), observe(expected, generator, true, 'object'));
+    const input = join(root, `pending-inner-${name}.js`);
+    writeFileSync(input, source);
+    for (const opt of [0, 2]) {
+      const label = `pending-inner-${name}-O${opt}`;
+      const out = join(root, label);
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
+        `--opt-level=${opt}`, `--output=${out}.abc`, input]);
+      execFileSync(engine, [`${out}.abc`, out, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
+      const actual = await load(readFileSync(join(out, record.source), 'utf8'));
+      for (const flag of [false, true]) for (const data of [null, undefined, 'object']) {
+        const {trace} = observe(expected, generator, flag, data);
+        for (let fault = 0; fault <= trace.length; ++fault) {
+          assert.deepEqual(observe(actual, generator, flag, data, fault), observe(expected, generator, flag, data, fault),
+            `${label}/${flag}/${data}/${fault}`);
+          ++checked;
+        }
+      }
+    }
+  }
+  return checked;
+}
+
 async function checkSavedPredicateArguments(root) {
   const left = '(config.equal((a = captured[config.key(config.name)]), null) || a === (config.hole, undefined) ? (config.hole, undefined) : a[config.key(config.other)])';
   const right = '(config.equal((b = captured[config.key(config.next)]), null) || config.equal(b, (config.hole, undefined)) ? (config.hole, undefined) : b[config.key(config.other)])';
@@ -1586,6 +1684,7 @@ try {
   checked += await checkCapturedArguments(root);
   checked += await checkGuardedSelectionInputs(root);
   checked += await checkGuardedSavedArguments(root);
+  checked += await checkPendingInnerCallArguments(root);
   checked += await checkSavedPredicateArguments(root);
   checked += await checkRetainedCallCompletions(root);
   checked += await checkPredicateKeeps(root);

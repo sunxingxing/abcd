@@ -1,5 +1,29 @@
 # 按用户要求进行的恢复条件审计
 
+## 已放置外层调用中的待恢复实参（2026-12-08）
+
+1. **共因。** `ClickRecordManager` 的条件合流值 33 供应调用 879 的
+   实参。`ReferenceArguments` 把它归入外层调用 899 后，分相发现
+   只检查外层的成员属性，返回无待放置调用。SDK API 24 的生成器和
+   `try/catch` 夹具都复现相同拒绝，O0 还经过原有的寄存器拷贝。
+2. **近邻。** O0/O2 对照捕获变量与参数、调用与严格空值测试、内层
+   调用未执行和已执行、getter 副作用、接收者及逐事件注入异常。
+   删去副作用的反例只在条件实参实际执行时改变观察。带真实 TDZ 的
+   `try-incoming-call` 在两版仍保留受守卫读取拒绝，待其独立的前缀
+   与异常义务通过后处理。
+3. **适用条件。** 需求由已有用法索引中的精确实参产生，沿原祖先传播至
+   原始拷贝。既有已完成引用边界限制传播，内层和外层分别保持自己的
+   求值顺序，最终仍须独立核对异常和接收者。布尔发现与计算保存归属
+   的消费者共用 `PendingArgumentCall`。
+4. **所有者。** `ReferenceArguments` 在原归属遍历中按需记录被外层
+   遮住的待放置调用，最坏增加每个操作或值一个整数。分相选择和组合
+   复用同一索引与 `ReferenceCompletionOrder`，外层区间查找仍读取原
+   归属。没有第二次祖先遍历或额外构图路径，增加的存储由索引所有者
+   计入保留成本。
+   [旧版回归](../../../artifacts/decompile/main-f0143-click-confirmed-baseline-test/base.log) ·
+   [O0 拷贝见证](../../../artifacts/decompile/main-f0143-click-nested-o0-effects/real.log) ·
+   [行为回归](../../../tests/integration/conditional_argument_arithmetic.mjs)
+
 ## 循环前向出口的值区间入口（2026-12-08）
 
 1. **共因。** `BuildRegions` 找到首块 55、尾部合流 59 的闭合区间，
