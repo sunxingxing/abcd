@@ -170,8 +170,13 @@ std::vector<SelectionRegion> NestedPhaseSelections(const ValueProgram& graph,
       }
     }
     if (occurrence && receiver) {
-      if (!references.NeedsMemberArgument(graph, plan, *occurrence) ||
-          references.ArgumentCall(*occurrence) != references.ArgumentCall(*receiver)) return false;
+      const auto call = references.ArgumentCall(*occurrence);
+      if (!call || call != references.ArgumentCall(*receiver)) return false;
+      // Replay a published selection after its enclosing Reference is inline.
+      // The same original argument and receiver must still own both uses.
+      const bool replay = merged.value < plan.logical_values.size() &&
+          plan.logical_values[merged.value].has_value();
+      if (!replay && !references.NeedsMemberArgument(graph, plan, *occurrence)) return false;
       std::uint64_t steps = 0;
       const auto same = references.ReceiverTransport(graph, plan, *receiver, &steps);
       budget.Step(steps);
