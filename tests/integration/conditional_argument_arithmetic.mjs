@@ -126,12 +126,21 @@ async function checkRetainedCallCompletions(root) {
     let ready = config.ready(${first}, ${second});
     if (ready) ready = config.check(${third});`;
   const branch = 'if (ready && !earlier && !config.flag) return config.no(); return config.yes();';
+  const inner = `config.join(data[config.key(config.zero)], ${first})`;
+  const arithmeticCall = operand => `config.outer(config.join(${operand}, ${third}), false)`;
+  const addition = arithmeticCall(`${inner} + ${second}`);
+  const protectedReturn = expression => `try { return ${expression}; }
+    catch (error) { return config.fail(error); }`;
   const cases = {
     retainedCallBranch: `try { ${prefix} ${branch} } catch (error) { return config.fail(error); }`,
     retainedCallArgument: `try { ${prefix}
       return config.input(ready && !earlier ? config.no() : config.yes(), ${second});
     } catch (error) { return config.fail(error); }`,
     retainedCallPlain: prefix + branch,
+    nestedCallAddition: protectedReturn(addition),
+    nestedCallComparison: protectedReturn(arithmeticCall(`${inner} > ${second}`)),
+    nestedCallProduct: protectedReturn(arithmeticCall(`(${inner} + ${second}) * config.scale`)),
+    nestedCallBeforeTry: `const result = ${addition}; ${protectedReturn('config.post(result)')}`,
   };
   function observe(make, setInputs, mode, fault) {
     const trace = [];
@@ -144,26 +153,34 @@ async function checkRetainedCallCompletions(root) {
       zero: 'zero', name: 'name', next: 'next', last: 'last', other: 'other',
       get hole() { at('hole'); },
       get flag() { at('flag'); return mode === 'flag'; },
+      get scale() { at('scale'); return 2; },
       fail(error) { assert.equal(error, failure); at('catch'); return 'caught'; },
     };
+    const selected = {get other() { at('selected value'); return 11; }};
+    const coercible = { [Symbol.toPrimitive](hint) { at('coerce inner', hint); return 9; } };
+    const observeValue = value => {
+      if (value === selected) return 'selected input';
+      if (value === coercible) return 'inner result';
+      return Array.isArray(value) ? value.map(observeValue) : value;
+    };
     const calls = {
-      join: (a, b) => [a, b],
+      join: (a, b) => a === 7 ? coercible : [a, b],
       outer: () => mode === 'earlier',
       ready: () => mode !== 'not-ready',
       check: () => mode !== 'check-false',
       equal: (a, b) => a === b,
       key: value => value,
       input: (choice, val) => [choice, val],
+      post: value => value,
       yes: () => 'yes',
       no: () => 'no',
     };
-    const selected = {get other() { at('selected value'); return 11; }};
     for (const [name, implementation] of Object.entries(calls)) {
       Object.defineProperty(config, name, {get() {
         at(`read ${name}`);
         return function(...args) {
           assert.equal(this, config);
-          at(`call ${name}`, ...args.map(value => value === selected ? 'selected input' : value));
+          at(`call ${name}`, ...args.map(observeValue));
           return implementation(...args);
         };
       }});

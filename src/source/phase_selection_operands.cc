@@ -2935,6 +2935,20 @@ class OperandSelections {
       earlier_argument = step.argument;
       return true;
     };
+    // Keep a proved evaluation in the exact earlier operand that consumes
+    // it, including a nested Reference reached through its Commit.
+    const auto compose_earlier_operand = [&](OpId producer) {
+      if (!limit || predicate_started || count || prefix_guard || earlier_result) return false;
+      const auto argument = EarlierArgumentRoot(producer);
+      if (!argument || *argument == producer || (earlier_argument && earlier_argument != argument) ||
+          !earlier(*argument, true)) return false;
+      const auto input = earlier_links_[producer.value].input;
+      if (!input || operands_.size() >= graph_.ops.size()) return false;
+      AppendOperand({producer, *input});
+      earlier_argument = argument;
+      composed_prefix = true;
+      return true;
+    };
     const auto checked_root = [&](OpId id) {
       return std::binary_search(plan_.checked_compositions.begin(), plan_.checked_compositions.end(), id);
     };
@@ -3134,7 +3148,8 @@ class OperandSelections {
           } else if (!ChildPrefix(branch, inner->call, end)) {
             // Jumping over a proved call still uses the prefix ownership
             // that would apply if this walk reached the call itself.
-            if (!add_prefix(inner->call)) return Refuse(call, CallRouteGate::kPrefixEvent, inner->call);
+            if (!compose_earlier_operand(inner->call) && !add_prefix(inner->call))
+              return Refuse(call, CallRouteGate::kPrefixEvent, inner->call);
           }
           completed_argument = inner->commit;
           break;
@@ -3194,22 +3209,7 @@ class OperandSelections {
           predicate_started = true;
           continue;
         }
-        if (limit && kind == EvaluationKind::kRoot && !predicate_started && !count && !prefix_guard && !earlier_result) {
-          // An operation in a complete earlier argument is not a prefix of
-          // the later predicate. Follow its sole-use edges to the exact
-          // argument, then replay the internal event order at verification.
-          const auto argument = EarlierArgumentRoot(id);
-          if (argument && *argument != id && (!earlier_argument || earlier_argument == argument) &&
-              earlier(*argument, true)) {
-            const auto input = earlier_links_[id.value].input;
-            if (!input || operands_.size() >= graph_.ops.size())
-              return Refuse(call, CallRouteGate::kPrefixEvent, id);
-            AppendOperand({id, *input});
-            earlier_argument = argument;
-            composed_prefix = true;
-            continue;
-          }
-        }
+        if (kind == EvaluationKind::kRoot && compose_earlier_operand(id)) continue;
         if (kind != EvaluationKind::kRoot || !op.result ||
             (!PhaseCorridors::ArgumentExpression(op.operation) && !corridors_.EmbeddableSuspension(id)) ||
             callees_[op.result->value] || !add_prefix(id)) return Refuse(call, CallRouteGate::kPrefixEvent, id);
