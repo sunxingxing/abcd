@@ -13197,6 +13197,29 @@ break. Composition of nested receiver and callee guards remains open. A single
 ownership index and disjoint region visits bound the added work to
 `O((V + E) log V)` and memory to `O(V + E)`.
 
+### Effect order reuse across evaluation retries (2026-12-07)
+
+Repeated requests on the large ECharts bundle initializer alternate between
+the original effect order, the same numeric anchors, and expression-owned
+effect projections. A single cached entry evicted the original and anchored
+orders whenever a projection was checked. The existing scoped owner holds
+one most recent entry for each input class within the available space.
+
+The graph address and both revisions still identify the original program.
+Queries compare their full owner and anchor inputs, and receiver-guard
+queries still solve separately. Each consumer keeps its occurrence,
+availability, and exception checks. This reuses immutable results without
+constructing another topology. Smaller grants retain fewer entries.
+
+The array test interleaves all three requests, checks eviction and revision
+boundaries, and exercises 200, 201, 400, and 800 items with equivalent block
+splitting. The representative record executes 94 queries under both cache
+sizes, and the complete artifacts agree byte for byte. Its normal deadline
+under concurrent load remains open.
+[Cache implementation](../../../src/source/effect_order.cc) ·
+[Array checks](../../../tests/unit/source/array_initialization_test.cc) ·
+[Matched measurements](../../../artifacts/decompile/main-e7c9-echarts-effect-order-full-results/report.json)
+
 ### Guarded member calls with a common abrupt exit (2026-12-07)
 
 In `CardController.selectText`, null, undefined, and present-call paths

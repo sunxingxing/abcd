@@ -432,8 +432,17 @@ void AnchorBranches() {
     owners[2] = OpId{static_cast<std::uint32_t>(sample.graph.ops.size())};
     Check(std::get<ValueAvailabilityError>(BuildEffectOrder(sample.graph, {}, owners)) ==
           ValueAvailabilityError::kInvalidGraph);
+    owners[2] = OpId{6};
     const auto anchored = std::get<EffectOrder>(BuildEffectOrder(sample.graph, {}, {}, anchors));
     Check(std::get<EffectOrder>(BuildEffectOrder(sample.graph, {}, {}, anchors)).work < anchored.work);
+    // Raw, anchored and operand-projected order are independent premises.
+    // Interleaving the queries must keep each exact result and owner.
+    const auto raw_again = std::get<EffectOrder>(BuildEffectOrder(sample.graph));
+    const auto projected_again = std::get<EffectOrder>(BuildEffectOrder(sample.graph, {}, owners));
+    const auto anchored_again = std::get<EffectOrder>(BuildEffectOrder(sample.graph, {}, {}, anchors));
+    Check(raw_again.operator->() == first.operator->());
+    Check(projected_again.operator->() == different.operator->());
+    Check(anchored_again.operator->() == anchored.operator->());
     // Anchor-only queries and changed language-effect anchors have different
     // semantics. An old result may not hide either change.
     anchors[2] = ExecutionAnchor::kRequired;
@@ -458,6 +467,9 @@ void EffectCacheScaling() {
       const auto baseline = std::get<EffectOrder>(BuildEffectOrder(sample.graph));
       const ScopedEffectOrder cache(sample.graph, SemanticBudget{}.bytes);
       Check(std::holds_alternative<EffectOrder>(BuildEffectOrder(sample.graph)));
+      std::vector<ExecutionAnchor> anchors(sample.graph.ops.size(), ExecutionAnchor::kNone);
+      anchors[0] = ExecutionAnchor::kRequired;
+      Check(std::holds_alternative<EffectOrder>(BuildEffectOrder(sample.graph, {}, {}, anchors)));
       const auto reused = std::get<EffectOrder>(BuildEffectOrder(sample.graph));
       Check(reused->before == baseline->before && reused->after == baseline->after);
       Check(reused.work < baseline.work && (previous == 0 || reused.work < 3 * previous));
