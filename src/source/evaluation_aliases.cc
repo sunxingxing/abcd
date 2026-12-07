@@ -256,11 +256,6 @@ std::vector<std::optional<ValueId>> ReceiverSnapshots(
   }
   return snapshots;
 }
-// Repeated private copies of one unresolved phi/catch value can share the
-// earliest retained snapshot when its successful definition dominates the
-// later copy. The original phi/catch definition dominates both reads. Any
-// path that re-enters that definition and reaches the second read must also
-// execute the dominating copy again, so its value is from the same activation.
 bool ForwardedPhiBinding(const ValueProgram& graph, const PhiDefinition& source,
     const PhiDefinition& target, CatchPhiBindings mode) {
   return mode == CatchPhiBindings::kEquivalent && source.block != target.block &&
@@ -283,9 +278,19 @@ bool ForwardedSnapshotUses(const ValueProgram& graph, const PhiCopies& phis,
   }
   return true;
 }
+enum class SnapshotCopies { kException, kSelection, kBoth };
+bool SelectionSnapshots(const EvaluationPlan& plan) {
+  return plan.phase_prefix_domain == PhasePrefixDomain::kSelection &&
+      plan.phase_selection_placement != PhaseSelectionPlacement::kStatements;
+}
+// Copies of the same source can share a snapshot when the earlier completed
+// read dominates the later one. The source definition dominates both reads.
+// Re-entering that definition and reaching the later read requires executing
+// the dominating copy again, so the copies see the same activation.
 std::vector<std::optional<ValueId>> DominatingSnapshots(const ValueProgram& graph,
     const EvaluationPlan& plan, std::span<const ValueId> identities, const DominatorTree* dominators,
-    AliasQuota& quota, bool* catch_phi_candidate = nullptr, bool* equivalent_phi_candidate = nullptr) {
+    AliasQuota& quota, SnapshotCopies domain = SnapshotCopies::kException,
+    bool* catch_phi_candidate = nullptr, bool* equivalent_phi_candidate = nullptr) {
   if (graph.phases.empty() || !plan.exceptions || !plan.phis) return {};
   Require(plan.exceptions->staging.size() == plan.phis->copies.size(), Error::kOwnership);
   std::vector<std::uint8_t> staged;
@@ -312,10 +317,12 @@ std::vector<std::optional<ValueId>> DominatingSnapshots(const ValueProgram& grap
     if (staged.empty()) quota.Array(staged, graph.values.size());
     staged[value->value] = 1;
   }
-  if (staged.empty()) return {};
+  const bool selection_copies = domain != SnapshotCopies::kException;
+  const bool catch_copies = domain != SnapshotCopies::kSelection;
+  if (staged.empty() && !selection_copies) return {};
   enum class SnapshotBinding : std::uint8_t { kNone, kForwarded, kSameJoin };
   std::vector<SnapshotBinding> phi_bindings;
-  if (plan.phis->catch_bindings == CatchPhiBindings::kEquivalent) {
+  if (catch_copies && plan.phis->catch_bindings == CatchPhiBindings::kEquivalent) {
     // These roots already passed exact incoming-value and activation checks.
     // A staged private copy of such a root may use that current binding.
     const auto roots = plan.phis->IdentityRoots();
@@ -335,26 +342,37 @@ std::vector<std::optional<ValueId>> DominatingSnapshots(const ValueProgram& grap
     }
   }
   std::vector<std::optional<ValueId>> retained;
-  struct Copy { ValueId result; ValueId source; };
+  struct Copy {
+    ValueId result, source;
+    bool exceptional;
+  };
   std::vector<Copy> copies;
   for (const auto& op : graph.ops) {
     quota.Step();
-    if (!op.result || !staged[op.result->value]) continue;
+    if (!op.result) continue;
+    const bool exceptional = !staged.empty() && staged[op.result->value];
+    if (exceptional ? !catch_copies : !selection_copies) continue;
     // The direct copy equation survives a loop's mixed phi/copy component.
     // Global canonicalization can retain the whole component while these two
     // reads still have the same input for this proved activation.
     const auto source = StorageCopyInput(graph, op);
     if (!source) continue;
     const auto& definition = graph.values[source->value];
-    if (!definition.domain.IsLanguage() ||
-        (!std::holds_alternative<PhiDefinition>(definition.origin) &&
-         !std::holds_alternative<CatchDefinition>(definition.origin))) continue;
+    const bool phi = std::holds_alternative<PhiDefinition>(definition.origin);
+    if (!definition.domain.IsLanguage()) continue;
+    if (exceptional) {
+      if (!phi && !std::holds_alternative<CatchDefinition>(definition.origin)) continue;
+    } else if (!phi || !definition.first_use || !graph.uses[definition.first_use->value].next) {
+      // Only a phi read by multiple copies can benefit from coalescing its
+      // private transports. The checked list gives this cheap admission test.
+      continue;
+    }
     const auto id = std::get<OpResult>(graph.values[op.result->value].origin).op;
     if (plan.operations[id.value].kind == EvaluationKind::kElidedPure ||
         (ForOfOperation(plan, id) && !PayloadTransport(graph, plan, id))) continue;
-    if (equivalent_phi_candidate && std::holds_alternative<PhiDefinition>(definition.origin))
+    if (exceptional && equivalent_phi_candidate && phi)
       *equivalent_phi_candidate = true;
-    if (!phi_bindings.empty()) {
+    if (exceptional && !phi_bindings.empty()) {
       const auto root = plan.phis->IdentityRoot(*source).value_or(*source);
       const auto binding = phi_bindings[root.value];
       if (binding != SnapshotBinding::kNone && dominators &&
@@ -380,7 +398,7 @@ std::vector<std::optional<ValueId>> DominatingSnapshots(const ValueProgram& grap
       Require(copies.capacity() <= quota.Remaining().bytes / sizeof(Copy), Error::kResourceLimit);
       quota.Admit(copies.capacity() * sizeof(Copy));
     }
-    copies.push_back({*op.result, *source});
+    copies.push_back({*op.result, *source, exceptional});
   }
   if (copies.size() < 2) return retained;
   DominatorTree local;
@@ -404,7 +422,8 @@ std::vector<std::optional<ValueId>> DominatingSnapshots(const ValueProgram& grap
   const auto key = [&](const Copy& copy) {
     const auto& origin = result(copy);
     const auto& op = graph.ops[origin.op.value];
-    return std::tuple{copy.source, order.nodes[origin.commit.value_or(op.block).value].begin, op.order, copy.result};
+    return std::tuple{copy.source, copy.exceptional,
+        order.nodes[origin.commit.value_or(op.block).value].begin, op.order, copy.result};
   };
   std::sort(copies.begin(), copies.end(), [&](const Copy& a, const Copy& b) {
     quota.Step(); return key(a) < key(b);
@@ -414,7 +433,8 @@ std::vector<std::optional<ValueId>> DominatingSnapshots(const ValueProgram& grap
     quota.Step(); const auto& op = graph.ops[result(copy).op.value];
     const auto& prior = graph.values[first.result.value];
     const auto& current = graph.values[copy.result.value];
-    if (first.source != copy.source || !ValueAvailableAt(graph, order, first.result, op.block, op.order) ||
+    if (first.source != copy.source || first.exceptional != copy.exceptional ||
+        !ValueAvailableAt(graph, order, first.result, op.block, op.order) ||
         prior.domain.IsEmpty() || prior.domain.Join(current.domain) != current.domain) {
       first = copy;
       continue;
@@ -621,7 +641,7 @@ std::vector<std::optional<analysis::ValueId>> IndexPhasedPhiAliases(const analys
 
 std::variant<EvaluationAliasCost, EvaluationFailure> BuildEvaluationAliases(
     const analysis::ValueProgram& graph, EvaluationPlan& plan, analysis::SemanticBudget budget,
-    const CellEvaluation* literal_cells, std::span<const std::optional<ValueId>> catch_snapshots,
+    const CellEvaluation* literal_cells, std::span<const std::optional<ValueId>> snapshot_aliases,
     const DominatorTree* dominators) {
   try {
     Require(plan.operations.size() == graph.ops.size() &&
@@ -683,16 +703,16 @@ std::variant<EvaluationAliasCost, EvaluationFailure> BuildEvaluationAliases(
     if (plan.phis && plan.phis->catch_bindings == CatchPhiBindings::kEquivalent) {
       if (!dominators) dominators = PhasedAvailabilityScope::Dominators(graph);
       same_activation = DominatingSnapshots(graph, plan, identities.canonical, dominators, quota);
-      catch_snapshots = same_activation;
+      snapshot_aliases = same_activation;
     }
-    Require(catch_snapshots.empty() || catch_snapshots.size() == graph.values.size(), Error::kOwnership);
-    for (std::size_t i = 0; i < catch_snapshots.size(); ++i) {
+    Require(snapshot_aliases.empty() || snapshot_aliases.size() == graph.values.size(), Error::kOwnership);
+    for (std::size_t i = 0; i < snapshot_aliases.size(); ++i) {
       quota.Step();
-      if (!catch_snapshots[i] || plan.aliases[i] != ValueId{static_cast<std::uint32_t>(i)}) continue;
+      if (!snapshot_aliases[i] || plan.aliases[i] != ValueId{static_cast<std::uint32_t>(i)}) continue;
       const auto& origin = std::get<OpResult>(graph.values[i].origin);
       if (plan.operations[origin.op.value].kind == EvaluationKind::kElidedPure) continue;
-      Require(catch_snapshots[i]->value < graph.values.size(), Error::kOwnership);
-      plan.aliases[i] = *catch_snapshots[i];
+      Require(snapshot_aliases[i]->value < graph.values.size(), Error::kOwnership);
+      plan.aliases[i] = *snapshot_aliases[i];
       plan.operations[origin.op.value].kind = EvaluationKind::kAlias;
     }
     // Functional-graph compression, as in value_simplify.cc. Each unresolved
@@ -739,9 +759,23 @@ std::variant<CatchSnapshotAliases, EvaluationFailure> BuildCatchSnapshotAliases(
     Require(identities.size() == graph.values.size(), Error::kOwnership);
     if (!dominators) dominators = PhasedAvailabilityScope::Dominators(graph);
     bool candidate = false, parallel = false;
-    auto values = DominatingSnapshots(graph, plan, identities, dominators, quota, &candidate, &parallel);
+    auto values = DominatingSnapshots(graph, plan, identities, dominators, quota,
+        SnapshotCopies::kException, &candidate, &parallel);
     const auto cost = quota.Cost();
     return CatchSnapshotAliases{std::move(values), cost.work, cost.bytes, candidate, parallel};
+  } catch (Error error) { return error; }
+    catch (const std::bad_alloc&) { return Error::kResourceLimit; }
+    catch (const std::length_error&) { return Error::kResourceLimit; }
+}
+
+std::variant<SelectionSnapshotAliases, EvaluationFailure> ProposeSelectionSnapshotAliases(
+    const ValueProgram& graph, const EvaluationPlan& plan, const DominatorTree& dominators,
+    SemanticBudget budget) {
+  try {
+    if (!SelectionSnapshots(plan)) return SelectionSnapshotAliases{{}, 0};
+    AliasQuota quota(budget);
+    auto aliases = DominatingSnapshots(graph, plan, {}, &dominators, quota, SnapshotCopies::kSelection);
+    return SelectionSnapshotAliases{std::move(aliases), quota.Cost().work};
   } catch (Error error) { return error; }
     catch (const std::bad_alloc&) { return Error::kResourceLimit; }
     catch (const std::length_error&) { return Error::kResourceLimit; }
@@ -829,9 +863,13 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationAliases(
           (identities.canonical[i] != ValueId{static_cast<std::uint32_t>(i)} &&
            plan.aliases[identities.canonical[i].value] == root && SourceIdentityRoot(graph, root)) ||
           (!snapshots.empty() && snapshots[result->op.value] == root)) continue;
-      if (!retained && plan.exception_stage_domain == ExceptionStageDomain::kUniform)
+      const bool uniform = plan.exception_stage_domain == ExceptionStageDomain::kUniform;
+      if (!retained && (uniform || SelectionSnapshots(plan))) {
+        const auto domain = SelectionSnapshots(plan) ?
+            (uniform ? SnapshotCopies::kBoth : SnapshotCopies::kSelection) : SnapshotCopies::kException;
         retained.emplace(DominatingSnapshots(graph, plan, identities.canonical,
-            dominators ? dominators : PhasedAvailabilityScope::Dominators(graph), quota));
+            dominators ? dominators : PhasedAvailabilityScope::Dominators(graph), quota, domain));
+      }
       Require(retained && !retained->empty() && (*retained)[i] && plan.aliases[(*retained)[i]->value] == root,
               Error::kOwnership);
     }

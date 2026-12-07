@@ -25,7 +25,7 @@ std::optional<analysis::ValueId> SourcePhiAlias(const analysis::ValueProgram& gr
 [[nodiscard]] std::variant<EvaluationAliasCost, EvaluationFailure> BuildEvaluationAliases(
     const analysis::ValueProgram& graph, EvaluationPlan& plan, analysis::SemanticBudget budget,
     const CellEvaluation* literal_cells = nullptr,
-    std::span<const std::optional<analysis::ValueId>> catch_snapshots = {},
+    std::span<const std::optional<analysis::ValueId>> snapshot_aliases = {},
     const analysis::DominatorTree* dominators = nullptr);
 struct CatchSnapshotAliases {
   std::vector<std::optional<analysis::ValueId>> values;
@@ -39,6 +39,14 @@ struct CatchSnapshotAliases {
 [[nodiscard]] std::variant<CatchSnapshotAliases, EvaluationFailure> BuildCatchSnapshotAliases(
     const analysis::ValueProgram&, const EvaluationPlan&, analysis::SemanticBudget,
     const analysis::DominatorTree* dominators = nullptr);
+struct SelectionSnapshotAliases {
+  std::vector<std::optional<analysis::ValueId>> values;
+  std::uint64_t work;
+};
+// Propose sharing private phi copies for a still-unplaced selection. Exception
+// snapshots keep their own proof and original Before occurrences.
+[[nodiscard]] std::variant<SelectionSnapshotAliases, EvaluationFailure> ProposeSelectionSnapshotAliases(
+    const analysis::ValueProgram&, const EvaluationPlan&, const analysis::DominatorTree&, analysis::SemanticBudget);
 enum class SnapshotRead : std::uint8_t { kBeforeCopy, kCurrent };
 // Match a pure exceptional snapshot with its input at a proposed earlier
 // save or at a point dominated by the copy. Keep the original SSA identity.

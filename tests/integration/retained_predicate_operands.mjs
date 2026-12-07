@@ -14,6 +14,8 @@ const recovery = {
   siblingReversed: "value?.name + (flag ? value.detail : undefined) ? pass() : fallback()",
   siblingExplicit: "(flag ? value.detail : undefined) + (value == null ? undefined : value.name) ? pass() : fallback()",
   siblingOptional: "value?.detail + value?.name ? pass() : fallback()",
+  optionalCallNullish: "value?.take?.() ?? fallback()",
+  nestedOptionalCallNullish: "value?.[0]?.take?.() ?? fallback()",
 };
 const predicates = [
   ...Object.entries(recovery).flatMap(([name, argument]) =>
@@ -105,11 +107,18 @@ function observe(run, state, flag, fault, failSide) {
   const detail = state === 'numeric' ? 0 : { [Symbol.toPrimitive]() {
     return traceEvent('coerce detail', state === 'pass' ? 'go' : 'default');
   }};
+  const take = receiver => traceEvent('read take', state === 'missing' ? undefined : function () {
+    assert.equal(this, receiver);
+    return traceEvent('invoke take', state === 'fallback' ? null : state === 'numeric' ? 0 : 'taken');
+  });
+  const nested = { get take() { return take(this); } };
   const value = ['null', 'undefined'].includes(state)
     ? (state === 'null' ? null : undefined)
     : {
         get detail() { return traceEvent('read detail', detail); },
         get name() { return traceEvent('read name', 'name'); },
+        get take() { return take(this); },
+        get 0() { return traceEvent('read element', state === 'missing' && !flag ? null : nested); },
       };
   try {
     const result = run(target, first, value,
@@ -159,10 +168,10 @@ try {
         continue;
       }
       const recovered = await load(readFileSync(join(output, record.source)));
-      for (const state of ['null', 'undefined', 'pass', 'fallback', 'numeric'])
+      for (const state of ['null', 'undefined', 'pass', 'fallback', 'numeric', 'missing'])
         for (const flag of [false, true])
           for (const fault of ['', 'read emit', 'first argument', 'left', 'read detail', 'read name',
-            'coerce detail', 'pass', 'fallback', 'invoke emit'])
+            'coerce detail', 'pass', 'fallback', 'invoke emit', 'read element', 'read take', 'invoke take'])
             for (const failSide of [false, true])
               assert.deepEqual(observe(recovered, state, flag, fault, failSide),
                 observe(original, state, flag, fault, failSide),

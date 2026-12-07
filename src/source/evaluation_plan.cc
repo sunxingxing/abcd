@@ -82,7 +82,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     bool postfix = false, bool* postfix_marked = nullptr,
     std::span<const analysis::OpId> postfix_skip = {},
     std::vector<analysis::OpId>* postfix_unplaced = nullptr,
-    std::span<const std::optional<analysis::ValueId>> catch_snapshots = {},
+    std::span<const std::optional<analysis::ValueId>> snapshot_aliases = {},
     EvaluationPlan::CellCoverage cell_coverage = EvaluationPlan::CellCoverage::kAccesses,
     ReceiverUses receiver_uses = ReceiverUses::kMemberReference,
     const analysis::ExceptionRegions* exception_regions = nullptr,
@@ -513,7 +513,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     // Copy identity belongs to the source projection in either flow. Exact
     // imports retain transport anchors; simplification is an optimization,
     // never a prerequisite for assigning one computation its original site.
-    const auto aliases = BuildEvaluationAliases(graph, plan, {bytes, work}, nullptr, catch_snapshots,
+    const auto aliases = BuildEvaluationAliases(graph, plan, {bytes, work}, nullptr, snapshot_aliases,
         phased_dominators.Get());
     if (const auto* error = std::get_if<EvaluationFailure>(&aliases)) return *error;
     const auto alias_cost = std::get<EvaluationAliasCost>(aliases);
@@ -1695,7 +1695,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
     ExceptionStageDomain staging = ExceptionStageDomain::kOriginal,
     std::uint64_t* spent = nullptr, bool* exact_cost = nullptr,
     std::span<const CellStorage> binding_demands = {},
-    std::span<const std::optional<analysis::ValueId>> catch_snapshots = {},
+    std::span<const std::optional<analysis::ValueId>> snapshot_aliases = {},
     EvaluationPlan::CellCoverage cell_coverage = EvaluationPlan::CellCoverage::kAccesses,
     ReceiverUses receiver_uses = ReceiverUses::kMemberReference,
     const analysis::ExceptionRegions* exception_regions = nullptr,
@@ -1754,7 +1754,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
           entry_demands, binding_demands, self_order, prototype_reads, array_source, assignments,
           &assignment_proposal, guarded, for_of, derived, phased_prefixes, selection_placement, staging,
           &cost, &precise, try_postfix, try_postfix ? &marked : nullptr, skip_postfixes, unplaced_postfixes,
-          catch_snapshots, cell_coverage, receiver_uses, exception_regions, iterator_proof, sendable_environments,
+          snapshot_aliases, cell_coverage, receiver_uses, exception_regions, iterator_proof, sendable_environments,
           class_storage, catch_bindings, literal_retry, class_input, repeated_immediates, skip, rejected,
           lexical_receiver_checks);
     };
@@ -1847,7 +1847,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
       prepared_cells, demands, initializers, closure_writes, definitions, receiver_guards,
       entry_demands, binding_demands, self_order, prototype_reads, array_source, false, nullptr,
       guarded, for_of, derived, phased_prefixes, selection_placement, staging, &cost, &precise,
-      false, nullptr, {}, nullptr, catch_snapshots, cell_coverage, receiver_uses, exception_regions, iterator_proof,
+      false, nullptr, {}, nullptr, snapshot_aliases, cell_coverage, receiver_uses, exception_regions, iterator_proof,
       sendable_environments, class_storage, catch_bindings, literal_retry, class_input, repeated_immediates, {},
       nullptr, lexical_receiver_checks);
   if (spent) *spent = scan + used + rejected_work + cost;
@@ -2128,11 +2128,11 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
     return std::monostate{};
   };
 
-  // The existing schedules run first. Only a still-unplaced member
-  // can try spelling its already proved immediate at the original reads.
-  // Root placement, phi ownership and effect/catch spans depend on elision,
-  // so replay the selected evaluation on the same immutable ValueProgram.
-  const auto retry_immediates = [&](std::variant<EvaluationPlan, EvaluationFailure> selected)
+  // Only a still-unplaced member can try new argument read placements.
+  // Spelling a repeated immediate or sharing a private phi snapshot changes
+  // the visible-use census. Replay placement on the same ValueProgram with
+  // the checked availability, cells and iteration proofs already in scope.
+  const auto retry_arguments = [&](std::variant<EvaluationPlan, EvaluationFailure> selected)
       -> std::variant<EvaluationPlan, EvaluationFailure> {
     auto* prior = std::get_if<EvaluationPlan>(&selected);
     if (!prior || receiver_uses != ReceiverUses::kMemberReference ||
@@ -2154,18 +2154,45 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
       return selected;
     }
     prior->work += trial.Work();
-    if (repeats.empty()) return selected;
-    // Reserve work for the original schedule and its downstream checks.
-    auto allowance = trial.Remaining();
-    allowance.work /= 2;
+    if (!repeats.empty()) {
+      auto allowance = trial.Remaining();
+      allowance.work /= 2;
+      std::uint64_t spent = 0;
+      auto replacement = build_selected(allowance, prior->exception_stage_domain, {}, &spent, nullptr,
+          CatchPhiBindings::kPreserve, nullptr, repeats);
+      if (auto* proved = std::get_if<EvaluationPlan>(&replacement);
+          proved && MemberProperty(graph, *proved, missing->call) == missing->property &&
+          represented(*proved, missing->call, missing->property)) {
+        proved->work = prior->work + 2 * proved->work;
+        return replacement;
+      }
+      prior->work += 2 * std::min(spent, allowance.work);
+    }
+
+    const auto* order = analysis::PhasedAvailabilityScope::Dominators(graph);
+    if (!order) return selected;
+    const auto left = trial.Remaining().bytes;
+    const auto discovery = (budget.work - prior->work) / 2;
+    auto proposal = ProposeSelectionSnapshotAliases(graph, *prior, *order, {left, discovery});
+    const auto* snapshots = std::get_if<SelectionSnapshotAliases>(&proposal);
+    if (!snapshots) {
+      prior->work += discovery;
+      return selected;
+    }
+    prior->work += snapshots->work;
+    if (snapshots->values.empty()) return selected;
+    const auto retained = snapshots->values.capacity() * sizeof(snapshots->values.front());
+    const analysis::SemanticBudget allowance{left - retained, (budget.work - prior->work) / 2};
     std::uint64_t spent = 0;
-    auto replacement = build_selected(allowance, prior->exception_stage_domain, {}, &spent, nullptr,
-        CatchPhiBindings::kPreserve, nullptr, repeats);
+    auto replacement = build_selected(allowance, prior->exception_stage_domain, snapshots->values, &spent,
+        nullptr, CatchPhiBindings::kPreserve, nullptr, repeats);
     if (auto* proved = std::get_if<EvaluationPlan>(&replacement);
         proved && MemberProperty(graph, *proved, missing->call) == missing->property &&
         represented(*proved, missing->call, missing->property)) {
       proved->work = prior->work + 2 * proved->work;
-      return replacement;
+      if (std::holds_alternative<std::monostate>(first_missing(*proved))) return replacement;
+      prior->work = proved->work;
+      return selected;
     }
     prior->work += 2 * std::min(spent, allowance.work);
     return selected;
@@ -2232,7 +2259,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
   if (!unmet || !has_staging) {
     prior->work = budget.work - remaining.work;
     if (!unmet) return expanded;
-    return retry_immediates(FinishResultSavedEvaluation(graph, std::move(*prior), budget, for_of, exception_regions));
+    return retry_arguments(FinishResultSavedEvaluation(graph, std::move(*prior), budget, for_of, exception_regions));
   }
   // Keep the located legacy refusal if a uniform snapshot cannot close. Both
   // live arenas are admitted. Known failed-proof work is charged exactly;
@@ -2448,7 +2475,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
         !represented(plan, reference.call, reference.property);
   };
   if (!deferred_arms || receiver_uses != ReceiverUses::kMemberReference)
-    return retry_equal_phis(retry_immediates(std::move(current)));
+    return retry_equal_phis(retry_arguments(std::move(current)));
 
   // Prefer the established schedule. If it places the first Reference but
   // still cannot place the next one, replay the alternative that proved the
@@ -2457,7 +2484,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
   const bool combined = !still_missing(*existing, *missing);
   auto retry_mode = deferred_arms;
   if (combined) {
-    current = retry_equal_phis(retry_immediates(std::move(current)));
+    current = retry_equal_phis(retry_arguments(std::move(current)));
     existing = std::get_if<EvaluationPlan>(&current);
     if (!existing || !composed_arms || !next_missing || !still_missing(*existing, *next_missing)) return current;
     retry_mode = composed_arms;

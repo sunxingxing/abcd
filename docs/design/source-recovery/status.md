@@ -1,5 +1,38 @@
 # 当前状态
 
+## 外部动态 ABC · 条件结果的同次寄存器快照（2026-12-08）
+
+- `f0153/833048` 的 `MirrorAction.mjs` 完整恢复。方法 `833371`
+  在 PC `198` 和 `200` 将同一个内层可选调用的合流值复制到
+  两个寄存器。旧求值计划把它们当作独立快照，外层空值回退无法
+  保留调用引用，最终在 PC `231` 拒绝。复用同次激活的支配证明
+  后，首次测试执行一次保存，后续控制边读取相同绑定。
+- 以 `--workers 8` 对照 `b44600149`，2 个 ABC 的 44 条定向记录
+  完整数 31 → 41。新增的 10 份源码全部通过 Node 语法检查。
+  原有 31 份源码和位置映射、全部声明和元数据逐字节一致。
+  `MirrorAction.mjs` 的位置表覆盖 PC `104` 的成员读取、
+  PC `195` 的可选调用、PC `198` 的保存及 PC `231` 的调用。
+  反序复测中，全为原有完整输出的 `f0151` 批次墙钟约
+  7.60 → 7.36 秒；新增十份源码的 `f0153` 批次约
+  0.93 → 0.99 秒。候选峰值 RSS 为 355,303,424 和
+  195,149,824 字节。这是定向批次数据。
+- SDK API 24 的 64 个匹配编译探针完整数 48 → 64。原有完整产物
+  逐字节一致。行为回归覆盖 O0/O2、`try`/`catch`、可选元素与
+  可选调用，核对 getter 次序、调用接收者、0 与空值的分流及逐事件
+  抛错。独立别名复验拒绝绕过保存、换值、强化值域和逆序引用。
+- 定向 CTest 通过 31/32。`exception_copies_test` 中结果暂存的
+  精确额度重放断言在两版同样失败。为复跑这条断言，两版测试都
+  先修正同文件中把可选 producer 当作直接 ID 的编译错误；
+  新增的别名反例在独立的 `equivalent_catch_phi_test` 通过。
+- 下一条是 `f0153/2669371` 的 `MaterialPlaybackItemRepository.mjs`，
+  方法 `2670156`、PC `2050`，仍有 `kLaterEdge` 见证。
+  [定向记录对照](../../../artifacts/decompile/main-f0153-mirror-scoped-final-parity/comparison.json) ·
+  [反序计时](../../../artifacts/decompile/main-f0153-mirror-reversed-timing/measurements.json) ·
+  [匹配夹具对照](../../../artifacts/decompile/main-f0153-mirror-matched-fixtures/results.json) ·
+  [定向测试](../../../artifacts/decompile/main-f0153-mirror-final-tests/ctest.log) ·
+  [旧版测试证据](../../../artifacts/decompile/main-f0153-mirror-final-tests/exception-copies-baseline.log) ·
+  [通用性审计](shape-restrictions-audit.md#条件结果的同次寄存器快照2026-12-08)
+
 ## 外部动态 ABC · 恢复经内部调用供给的对象字段（2026-12-08）
 
 - `f0151/2313002` 的 `RechargeWarmTipView.mjs` 完整恢复。方法

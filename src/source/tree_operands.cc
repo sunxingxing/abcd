@@ -2403,8 +2403,11 @@ class OperandCheck {
         RequireMeaning(result != nullptr, Error::kOperand);
         if (const auto saved = SavedTransport(graph_, evaluation_, value);
             saved && occurrence != evaluation_.phase_transports[result->op.value]) {
+          // Evaluation replay proved every remaining read follows the save
+          // at its own source position, including reads on incoming edges.
+          // Only the exact consumer may execute the assignment expression.
           LeafOrigin(expression);
-          RequireMeaning(input_position_ != InputPosition::kEdgeCopy && saved->value < flow_.phis.size() && flow_.phis[saved->value] &&
+          RequireMeaning(saved->value < flow_.phis.size() && flow_.phis[saved->value] &&
               Node<SymbolExpr>(expression).symbol == *flow_.phis[saved->value], Error::kOperand);
           return;
         }

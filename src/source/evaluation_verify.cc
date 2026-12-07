@@ -212,7 +212,9 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     }
     EvaluationFlowOrder dominators;
     const bool needs_order = plan.for_of || plan.exception_stage_domain == ExceptionStageDomain::kUniform ||
-        !plan.retained_literal_definitions.empty() || (plan.phis && plan.phis->has_phi_binding_roots);
+        !plan.retained_literal_definitions.empty() || (plan.phis && (plan.phis->has_phi_binding_roots ||
+        (plan.phase_prefix_domain == PhasePrefixDomain::kSelection &&
+         plan.phase_selection_placement != PhaseSelectionPlacement::kStatements)));
     const auto availability = CheckEvaluationFlow(graph, flow, {bytes, work}, needs_order ? &dominators : nullptr);
     if (const auto* error = std::get_if<EvaluationFailure>(&availability)) return *error;
     step(std::get<std::uint64_t>(availability));
