@@ -109,6 +109,94 @@ async function checkAccessorFallback(root) {
   return checked;
 }
 
+async function checkNestedPredicateKeeps(root) {
+  const empty = '(helper.observed, undefined)';
+  const first = `helper.eq(value, null) || helper.eq(value, ${empty})
+    ? ${empty} : value[helper.key(helper.first)]`;
+  const second = `helper.eq((prior = (${first})), null) || helper.eq(prior, ${empty})
+    ? ${empty} : prior[helper.key(helper.second)]`;
+  const choose = expression => `helper.check(${expression}) ? helper.yes() : helper.no()`;
+  const variants = {
+    keptArgument: `(${first}) || helper.p() || helper.q()`,
+    keptPredicate: choose(`(${first}) || helper.p() || helper.q()`),
+    nestedKeptPredicate: choose(`(${second}) || helper.p() || helper.q()`),
+  };
+  function observe(run, input, fallback, failureIndex = -1) {
+    const trace = [];
+    const failure = new Error('probe');
+    const at = name => {
+      trace.push(name);
+      if (trace.length === failureIndex) throw failure;
+    };
+    const selected = { get second() { at('second'); return input === 'truthy' ? 7 : 0; } };
+    const value = input === 'null' ? null : input === 'undefined' ? undefined : {
+      get first() { at('first'); return input === 'truthy' ? selected : 0; },
+    };
+    const encode = item => item === selected ? 'selected' : item;
+    const target = { get send() {
+      at('read member');
+      return function(item) {
+        assert.equal(this, target);
+        at('invoke');
+        return encode(item);
+      };
+    }};
+    const helper = {
+      method: 'send', first: 'first', second: 'second',
+      get observed() {
+        at('discarded getter');
+        Object.defineProperty(target, 'send', {configurable: true, value() { assert.fail('re-read member'); }});
+      },
+      eq(a, b) { at('eq'); return a === b; },
+      key(key) { at(`key ${key}`); return key; },
+      p() { at('p'); return fallback === 'p' ? 'p' : 0; },
+      q() { at('q'); return fallback === 'q' ? 'q' : 0; },
+      check(result) { at('check'); return !!result; },
+      yes() { at('yes'); return 'yes'; },
+      no() { at('no'); return 'no'; },
+    };
+    try {
+      return {trace, value: run(helper, target, value)};
+    } catch (error) {
+      assert.equal(error, failure);
+      return {trace, value: 'threw'};
+    }
+  }
+  let checked = 0;
+  for (const [name, expression] of Object.entries(variants)) {
+    const fixture = `export function run(helper, target, value) {
+      let prior;
+      return target[helper.key(helper.method)](${expression});
+    }`;
+    const expected = (await import('data:text/javascript,' + encodeURIComponent(fixture))).run;
+    const dropped = (await import('data:text/javascript,' +
+      encodeURIComponent(fixture.replaceAll(empty, 'undefined')))).run;
+    assert.notDeepEqual(observe(dropped, 'null', 'p'), observe(expected, 'null', 'p'));
+    const input = join(root, name + '.js');
+    writeFileSync(input, fixture);
+    for (const opt of [0, 2]) {
+      const output = join(root, `${name}-O${opt}`);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
+        `--opt-level=${opt}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${name}/O${opt} ${JSON.stringify(record?.source_failure)}`);
+      const actual = (await import(pathToFileURL(join(output, record.source)))).run;
+      for (const state of ['null', 'undefined', 'truthy', 'falsy']) for (const fallback of ['p', 'q', 'none']) {
+        const {trace} = observe(expected, state, fallback);
+        for (let fault = 0; fault <= trace.length; ++fault) {
+          assert.deepEqual(observe(actual, state, fallback, fault), observe(expected, state, fallback, fault),
+            `${name}/O${opt}/${state}/${fallback}/${fault}`);
+          ++checked;
+        }
+      }
+    }
+  }
+  return checked;
+}
+
 async function checkNestedOperands(root) {
   const arm = '(item.current?.format(0, step) + " next=") + item.current?.format(item.current?.right - step)';
   const argument = selected => `receiver.write("range=" + (${selected}) + "; step=" + item.count)`;
@@ -831,6 +919,7 @@ try {
   checked += await checkCapturedArguments(root);
   checked += await checkGuardedSelectionInputs(root);
   checked += await checkPredicateKeeps(root);
+  checked += await checkNestedPredicateKeeps(root);
   checked += await checkNestedOperands(root);
   checked += await checkAccessorFallback(root);
   checked += await checkNestedReferenceJointOperands(root);
