@@ -1,5 +1,32 @@
 # 当前状态
 
+## 外部动态 ABC · 对象字段内首次保存实参（2026-12-08）
+
+- `CreatePointSuccessPage.mjs` 的九份动态语料记录均完整恢复。
+  `f0142/1333398` 的方法 `1336136` 中，PC `355` 取得调用成员，
+  PC `389` 读取 PC `399` 的首实参。该值稍后在 PC `430` 和
+  PC `473` 读取。首次保存的可用性证明本来已成立，但字段计划
+  先把 PC `355` 和 `389` 登记成独立前缀，阻止了调用组合。
+- 保存组合现在可以接管同一对象区间内的前缀，核对原来的成员
+  接收者、实参顺序和异常状态。发布时只更新已接管前缀的有序范围
+  和反查，字段成员及原图继续复用，独立复验失败时恢复原索引。
+- 对计算属性额外核对原有键值可用性。若键由本应放在字段值内的
+  前缀产生，当前字段布局无法保持键的读取时刻，继续拒绝。键已
+  经可用的对照保持原值和顺序。确认拒绝形态后续需要支持键操作数
+  自己的前缀，而值侧继续使用现有布局。
+- 对照 `f917c6fba`，`--workers 8` 定向导出的 21 条记录完整数
+  12 → 21。原有 12 份完整源码和位置映射、全部声明和元数据逐
+  字节一致。9 份新源码通过 Node 语法检查。18 项定向 CTest 通过，
+  新增 O0/O2 行为对照 276 组。
+- `f0142` 后面的 `ProximityPage.mjs` 和 `CameraShooter.mjs`
+  定向回放已完整。按记录顺序，下一条仍拒绝的是 `f0143/1011650`
+  的 `FeedItemView.mjs`，方法 `1023012`，PC `3795`。
+  [字段和首次保存轨迹](../../../artifacts/decompile/main-create-point-field-ownership-trace/real.log) ·
+  [基线用例](../../../artifacts/decompile/main-create-point-final-fixture/base.log) ·
+  [定向测试](../../../artifacts/decompile/main-create-point-final-tests/ctest.log) ·
+  [逐记录对照](../../../artifacts/decompile/main-create-point-final-parity/comparison.json) ·
+  [下一条回放](../../../artifacts/decompile/main-f0143-after-create-point-direct/results.json)
+
 ## 外部动态 ABC · 保留下游循环之前的成员引用（2026-12-08）
 
 - `f0142/1104923`、`f0143/1154219`、`f0149/1198445` 的

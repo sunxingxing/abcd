@@ -21,6 +21,7 @@
 #include "for_in_evaluation.h"
 #include "for_of_evaluation.h"
 #include "literal_event_view.h"
+#include "literal_field_forest.h"
 #include "literal_reference_view.h"
 #include "logical_evaluation.h"
 #include "logical_regions.h"
@@ -4447,6 +4448,8 @@ bool ExtendResultSavedSelections(const ValueProgram& graph, EvaluationPlan& plan
     extension_bytes = bytes(extension);
   }
   budget.Release(extension_bytes);
+  SavedLiteralFieldPrefixes fields(plan.literal_fields);
+  fields.Absorb(plan, budget);
   std::size_t root_bytes;
   {
     // Remap just the execution anchors using the new operand ownership.
@@ -4458,8 +4461,10 @@ bool ExtendResultSavedSelections(const ValueProgram& graph, EvaluationPlan& plan
     root_bytes = roots.capacity() * sizeof(OpId);
   }
   budget.Release(root_bytes);
-  return VerifySelectionPublication(graph, plan, publication, budget, for_of, exception_regions,
-      replaced) == RetainedArmTrial::kPublished;
+  if (VerifySelectionPublication(graph, plan, publication, budget, for_of, exception_regions,
+      replaced + fields.ReplacedBytes()) != RetainedArmTrial::kPublished) return false;
+  fields.Accept();
+  return true;
 }
 RetainedArmTrial TryRetainedCopyArms(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
     OpId missing_call, const ForOfEvaluationInput* for_of, const ExceptionRegions* exception_regions,
