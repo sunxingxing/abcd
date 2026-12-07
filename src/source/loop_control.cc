@@ -155,7 +155,10 @@ class LoopControlBuilder {
           bool changed = false;
           for (std::size_t b = 0; b < narrower.size(); ++b) {
             quota_.Work();
-            if (narrower[b] && conflicts[narrower[b]->value]) {
+            // A private prefix can enter from several levels deeper than
+            // the crossing loop that would otherwise gain another exit.
+            const ControlNodeId target{static_cast<std::uint32_t>(b)};
+            if (narrower[b] && conflicts[ExitOwner(*narrower[b], target).value]) {
               forest_.owners[b] = narrower[b];
               changed = true;
             }
