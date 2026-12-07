@@ -1,5 +1,27 @@
 # 当前状态
 
+## 外部动态 ABC · 短路保留来边上的成员实参（2026-12-07）
+
+- `f0151/879394` 的 `AreaWideBenefitsView.mjs` 完整恢复，源码
+  68,274 字节，通过 Node 语法检查。方法 `879951` 在 PC `300`
+  读取计算属性的方法，在 PC `989` 调用。中间的条件臂在 PC `492`
+  读取属性并丢弃结果，仍需在该臂执行 getter 并保留异常。
+- 普通选区发现已识别短路值的测试和保留来边。查找外层实参时沿用该来边
+  进入接收它的 Phi，更新原有的实参归属候选。区间与树校验继续证明每条
+  控制边、getter 顺序和原成员接收者。没有新增图、索引或求解。
+- Release 以 `--workers 8` 定向对照 `d23b7ba15` 的三个 ABC、49 条
+  记录，完整数 24 → 25。旧有 24 份完整源码与位置映射，以及
+  所有 49 条的声明和元数据逐字节一致。
+- SDK API 24、O0/O2 三个近邻覆盖短路值直接作为实参、继续驱动条件和
+  再包一层条件。旧版以同一调用引用原因拒绝六个夹具。候选通过这些夹具
+  的执行轨迹、逐事件抛错以及省略 getter 的反例。定向 CTest 6 项通过
+  5 项。`retained_predicate_operands_source_test` 的
+  `sibling-try-O0` 与基线同样失败。
+  [定向产物对照](../../../artifacts/decompile/main-f0151-area-wide-final-parity/comparison.json) ·
+  [定向 CTest](../../../artifacts/decompile/main-f0151-area-wide-final-tests/ctest.log) ·
+  [夹具基线](../../../artifacts/decompile/main-f0151-area-wide-fixtures-baseline-shapes/results.json) ·
+  [通用性审计](shape-restrictions-audit.md#短路保留来边上的成员实参2026-12-07)
+
 ## 外部动态 ABC · 生成器正常续接中的受守卫调用实参（2026-12-07）
 
 - `f0151/854595` 的 `UtilOther.mjs` 完整恢复。生成器方法 `855269`

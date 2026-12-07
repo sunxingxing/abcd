@@ -815,9 +815,21 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     const auto join = SelectionDecisionJoin(graph, control, *predicate);
     return join && !multiple[join->value] ? phis[join->value] : std::nullopt;
   };
+  const auto argument_successor = [&](ValueId value, const OperandUse& use) -> std::optional<ValueId> {
+    if (!joint_values.empty() && joint_values[value.value]) {
+      const auto& joint = joints[*joint_values[value.value]];
+      // The test and keep edge observe one selection. Follow the original
+      // Phi input that the joint proposal already identified. The consuming
+      // interval still has to prove the kept value, all tests, and effect order.
+      if (!joint.snapshot) {
+        if (const auto* merged = std::get_if<ValueId>(&use.owner)) return *merged;
+      }
+    }
+    return predicate_output(use);
+  };
   // A predicate's input can belong to a member argument through its result
-  // phi. Reuse the original control continuation and sole-use census to
-  // propose that scope. Only the complete interval may commit its effects.
+  // phi. Reuse the original control continuation and its selected observation
+  // to propose that scope. Only the complete interval may commit its effects.
   const auto nested_argument = [&](ValueId input) {
     if (!has_member_arguments()) return false;
     const auto observation = [&](ValueId value) -> const OperandUse* {
@@ -833,7 +845,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
         scope = ArgumentScope::kArgument;
         break;
       }
-      const auto next = use ? predicate_output(*use) : std::nullopt;
+      const auto next = use ? argument_successor(value, *use) : std::nullopt;
       if (!next) {
         scope = ArgumentScope::kOutside;
         break;
@@ -847,7 +859,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     for (value = input; value_uses[value.value].argument == ArgumentScope::kVisiting;) {
       budget.Step();
       value_uses[value.value].argument = reaches_argument ? ArgumentScope::kArgument : ArgumentScope::kOutside;
-      value = *predicate_output(*observation(value));
+      value = *argument_successor(value, *observation(value));
     }
     return reaches_argument;
   };
