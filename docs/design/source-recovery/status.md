@@ -1,5 +1,31 @@
 # 当前状态
 
+## 外部动态 ABC · 扩展谓词前缀中的已保存调用（2026-12-08）
+
+- `f0151/2180386` 的 `MainView.mjs` 完整恢复。方法 `2187067`
+  中，PC `214` 的比较先由结果保存证明恢复，接着 PC `287` 的
+  调用获得成员引用。PC `287` 是后一选择的已验证谓词前缀，
+  该选择通过 PC `364` 的加法供给 PC `382` 的实参。
+  选择发布把这条前缀关系送进现有扩展，合并同一个执行根的已有
+  和新增操作数，由原验证器复验完整求值顺序和异常派发。
+- SDK API 24 的四个 O2 回归在候选上通过 288 组行为对照。
+  覆盖命名与计算成员、捕获与参数、导入读取、短路、逐事件抛错和
+  提前读取的方法被实参副作用替换的反例。旧版在第一组拒绝。
+  64 个 O0/O2 编译探针完整数 0 → 16。未恢复的 O0 和严格比较
+  变体保留原拒绝。26 项定向 CTest 通过。
+- `--workers 8` 对照 `87fcc166b`，`f0151` 的 30 条定向记录完整数
+  28 → 29。28 份原有源码及位置映射、全部声明和元数据逐字节一致。
+  新源码通过 Node 语法检查，PC `77`、`140`、`166`、`172`、
+  `176`、`214`、`287`、`318`、`364` 和 `382` 均有位置映射。
+  `f0149` 的 28 条相邻记录产物逐字节一致。
+  本批余下一条为 `f0151/2313002` 的 `RechargeWarmTipView.mjs`，
+  方法 `2314511`、PC `1747`。
+  [失败及扩展轨迹](../../../artifacts/decompile/main-f0151-mainview-extension-trace/trace.log) ·
+  [原版回放](../../../artifacts/decompile/main-f0151-mainview-baseline-test/baseline.log) ·
+  [定向测试](../../../artifacts/decompile/main-f0151-mainview-final-tests/ctest.log) ·
+  [记录对照](../../../artifacts/decompile/main-f0151-mainview-final-parity/comparison.json) ·
+  [相邻对照](../../../artifacts/decompile/main-f0151-mainview-earlier-parity/comparison.json)
+
 ## 外部动态 ABC · 区分共享测试入口和结果合流（2026-12-08）
 
 - `f0151/2032674` 的 `DigitalHumanBaseInvoiceCardHolder.mjs` 完整恢复。

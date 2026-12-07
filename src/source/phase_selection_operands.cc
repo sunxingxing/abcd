@@ -4432,10 +4432,19 @@ bool TryResultSavedSelections(const ValueProgram& graph, EvaluationPlan& plan, T
       const bool unplanned_fields = plan.literals && !plan.literals->objects.empty() &&
           plan.literal_fields.objects.empty();
       std::vector<OpId> prefix_calls;
+      const auto pending_eager_argument = [&](const PhaseSelectionOperand& row) {
+        return row.input && std::holds_alternative<OpId>(row.owner) && row.Consumer() != row.execution &&
+            arguments->PendingArgumentCall(graph, plan, graph.uses[row.input->value]) == row.execution;
+      };
       const auto note = [&](const PhaseCallReference& reference) {
         budget.Step();
         if (PhasedMemberReferencePlaced(graph, plan, reference.call, reference.callee)) return;
-        if (unplanned_fields) {
+        const auto owner = discovered.reference ? std::nullopt : arguments->ArgumentCall(reference.call);
+        if (owner && *owner != reference.call) {
+          const auto property = MemberProperty(graph, plan, *owner);
+          discovered.reference = property && !PhasedMemberReferencePlaced(graph, plan, *owner, *property);
+        }
+        if (unplanned_fields || !discovered.reference) {
           const auto capacity = prefix_calls.capacity();
           auto available = budget.Remaining().bytes;
           RequireTree(GrowSyntax(prefix_calls, 1, available), TreeStructureError::kResourceLimit);
@@ -4445,11 +4454,6 @@ bool TryResultSavedSelections(const ValueProgram& graph, EvaluationPlan& plan, T
           }
           prefix_calls.push_back(reference.call);
         }
-        if (discovered.reference) return;
-        const auto owner = arguments->ArgumentCall(reference.call);
-        if (!owner || *owner == reference.call) return;
-        const auto property = MemberProperty(graph, plan, *owner);
-        discovered.reference = property && !PhasedMemberReferencePlaced(graph, plan, *owner, *property);
       };
       for (const auto& row : operands) {
         budget.Step();
@@ -4457,12 +4461,9 @@ bool TryResultSavedSelections(const ValueProgram& graph, EvaluationPlan& plan, T
         for (const auto& ancestor : row.ancestors) note(ancestor);
         // A saved predicate operand can complete an eager argument even
         // when that selection did not itself place a call Reference.
-        if (discovered.reference || !row.input || !std::holds_alternative<OpId>(row.owner) ||
-            row.Consumer() == row.execution) continue;
-        const auto& use = graph.uses[row.input->value];
-        discovered.reference = arguments->PendingArgumentCall(graph, plan, use) == row.execution && borrows(row);
+        if (!discovered.reference && pending_eager_argument(row)) discovered.reference = borrows(row);
       }
-      if (!prefix_calls.empty()) {
+      if (!prefix_calls.empty() && (!discovered.reference || unplanned_fields)) {
         const auto search = std::bit_width(prefix_calls.size());
         budget.Step(prefix_calls.size() * search);
         std::ranges::sort(prefix_calls);
@@ -4470,16 +4471,25 @@ bool TryResultSavedSelections(const ValueProgram& graph, EvaluationPlan& plan, T
           budget.Step(search + 1);
           return std::ranges::binary_search(prefix_calls, operation);
         };
-        discovered.literal_fields = std::ranges::any_of(operands, [&](const auto& row) {
+        const auto has_repaired_prefix = [&](const PhaseSelectionOperand& row) {
+          return std::ranges::any_of(row.prefix, repaired) ||
+              std::ranges::any_of(row.condition_prefixes, [&](const auto& entry) { return repaired(entry.operation); });
+        };
+        // The value ancestry ends at a predicate. The checked prefix still
+        // names the call whose newly placed Reference completes that test.
+        if (!discovered.reference) discovered.reference = std::ranges::any_of(operands, [&](const auto& row) {
+          budget.Step();
+          return pending_eager_argument(row) && has_repaired_prefix(row);
+        });
+        discovered.literal_fields = unplanned_fields && std::ranges::any_of(operands, [&](const auto& row) {
           budget.Step();
           if (!row.input || !IsStagedLiteral(plan.literals ? &*plan.literals : nullptr, row.Consumer())) return false;
           const auto& use = graph.uses[row.input->value];
           if (use.role != OperandRole::kStoredValue || !arguments->PendingArgumentCall(graph, plan, use)) return false;
-          return std::ranges::any_of(row.prefix, repaired) ||
-              std::ranges::any_of(row.condition_prefixes, [&](const auto& entry) { return repaired(entry.operation); });
+          return has_repaired_prefix(row);
         });
-        budget.Release(prefix_calls.capacity() * sizeof(OpId));
       }
+      budget.Release(prefix_calls.capacity() * sizeof(OpId));
     }
   }
   if (operands.size() < plan.phase_selections.size()) return false;
@@ -4584,9 +4594,10 @@ bool ExtendResultSavedSelections(const ValueProgram& graph, EvaluationPlan& plan
     ResultSavedComposition combined;
     budget.Array(combined.roots, count);
     budget.Step(count);
-    std::ranges::merge(saved.composition.roots, extension.roots, combined.roots.begin());
-    budget.Step(count);
-    if (std::ranges::adjacent_find(combined.roots) != combined.roots.end()) return false;
+    // A root can already own earlier saved operands. Replay its extended
+    // tree once, with the original and new placements in the same proof.
+    const auto roots = std::ranges::set_union(saved.composition.roots, extension.roots, combined.roots.begin());
+    combined.roots.erase(roots.out, combined.roots.end());
     const auto old = std::span(saved.composition.operands);
     budget.Array(combined.operands, old.size() + extension.operands.size());
     budget.Step(combined.operands.size());
