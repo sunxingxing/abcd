@@ -36,6 +36,30 @@
   [回归夹具](../../../tests/integration/conditional_argument_keep_edges.mjs) ·
   [定向测试](../../../artifacts/decompile/side-d0de-field-base-verification/results.json)
 
+## 仓内动态 ABC `e7c9ef6e` · 效果顺序复用（2026-12-07）
+
+- `732162/echarts.esm.cjs` 的方法 `732355` 有 43,137 个操作。默认时限下的
+  首轮采样在求值规划结束前停止。约 2.00 秒墙钟中有 1.93 秒线程 CPU，
+  求值包含 1.60 秒线程 CPU。相同原图与锚点反复被不同的效果投影挤出单条缓存。
+  [首轮测量](../../../artifacts/decompile/main-e7c9-echarts-732355-baseline-profile/performance.json) ·
+  [查询序列](../../../artifacts/decompile/main-e7c9-echarts-evaluation-proof-census/trace.log)
+- 现有效果顺序作用域分别保留原始顺序、带锚点顺序和带执行所有者顺序。
+  每个结果仍核对图身份、两个修订和完整输入。空间不足时保留较少条目。
+  完成同样的 94 次查询时，实际求解由 62 次降到 38 次。两个诊断构建共用
+  同一链接输入，与保留的完整基线各有 6 份制品逐字节一致，源码通过
+  Node 语法检查。单条完整导出的实测峰值 RSS 为 895,385,600 字节。
+  [等工作量对照](../../../artifacts/decompile/main-e7c9-echarts-effect-order-full-results/report.json) ·
+  [设计与反例](shape-restrictions-audit.md#effect-order-reuse-across-evaluation-retries-2026-12-07)
+- 同机有独立导出运行时，正常两秒配置仍复现超时。完整诊断只对测量目标
+  放慢时钟，正式截止条件保持两秒。记录仍待在正常配置下验收。
+  [默认截止条件对照](../../../artifacts/decompile/main-e7c9-echarts-effect-order-matched/report.json)
+- 4 项效果顺序相关 CTest 通过。相邻 5 条完整记录共 26 份制品逐字节相同。
+  `phased_literal_test` 全入口在单条缓存和当前缓存下均报告
+  `std::bad_variant_access`。其效果可用性定向入口通过。
+  [定向测试](../../../artifacts/decompile/main-e7c9-echarts-effect-order-test-final/ctest.log) ·
+  [全入口基线](../../../artifacts/decompile/main-e7c9-echarts-effect-order-test-final/legacy-full-test.log) ·
+  [相邻制品](../../../artifacts/decompile/main-e7c9-effect-order-neighbor-parity/report.json)
+
 ## 仓内动态 ABC `e7c9ef6e` · 可选调用共用原始循环出口（2026-12-07）
 
 - `503308/CardController.mjs` 从打印拒绝转为完整，发布 9,413 字节。

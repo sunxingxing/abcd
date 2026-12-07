@@ -1,6 +1,7 @@
 #ifndef ABCD_SOURCE_EFFECT_ORDER_H_
 #define ABCD_SOURCE_EFFECT_ORDER_H_
 #include "../analysis/value_flow.h"
+#include <array>
 #include <memory>
 namespace abcd::source {
 struct EntryEffect { bool operator==(const EntryEffect&) const = default; };
@@ -62,10 +63,10 @@ class EffectOrder {
   std::size_t retained_bytes_ = 0;
 };
 
-// Lives only while a family member lends an immutable graph. Cache the last
-// exact language-effect projection with the same owners and anchors.
-// Reserve Bytes() for the scope. The caller charges retained facts against
-// its own budget as they may survive a replacement of the cached entry.
+// Lives only while a family member lends an immutable graph. Keep the raw
+// order and the most recent exact order for each kind of projection. This
+// prevents sibling proofs from evicting the common order between retries.
+// Reserve Bytes() for the scope. Readers may outlive a cached entry.
 class ScopedEffectOrder {
  public:
   ScopedEffectOrder(const analysis::ValueProgram&, std::size_t available_bytes);
@@ -80,17 +81,23 @@ class ScopedEffectOrder {
       std::span<const analysis::OpId>, std::span<const ExecutionAnchor>,
       std::span<const analysis::OpId>);
   [[nodiscard]] bool Matches(const analysis::ValueProgram&) const;
-  void Clear();
+  enum class Projection : std::size_t { kRaw, kAnchors, kOwners, kCount };
+  struct Entry {
+    std::vector<analysis::OpId> owners;
+    std::vector<ExecutionAnchor> anchors;
+    std::shared_ptr<const EffectOrderFacts> order;
+    std::size_t retained_bytes = 0;
+  };
+  [[nodiscard]] Entry& Select(Projection);
   inline static thread_local ScopedEffectOrder* active_ = nullptr;
   const analysis::ValueProgram& graph_;
   const analysis::IrRevision revision_;
   const analysis::CfgRevision cfg_revision_;
   ScopedEffectOrder* previous_;
+  std::size_t entry_bytes_ = 0;
+  std::size_t entries_limit_ = 0;
   std::size_t bytes_ = 0;
-  std::vector<analysis::OpId> owners_;
-  std::vector<ExecutionAnchor> anchors_;
-  std::shared_ptr<const EffectOrderFacts> order_;
-  std::size_t retained_bytes_ = 0;
+  std::array<Entry, static_cast<std::size_t>(Projection::kCount)> entries_;
 };
 // Structural execution order only: selected events, not a language-effect
 // projection. Ignored calls/reads remain real and require a separate proof.
