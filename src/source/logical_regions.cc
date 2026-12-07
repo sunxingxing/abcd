@@ -1379,11 +1379,21 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
             if (operation.life != ValueLife::kLive || (predicate && j + 1 == source.op_count) ||
                 std::holds_alternative<ValueJump>(operation.operation)) continue;
             const auto kind = evaluation.operations[id].kind;
-            const bool argument_prefix = test_root && evaluation.argument_prefixes.Owns(OpId{id}) &&
-                candidate_roots[id] == test_root;
+            const auto argument_prefix = [&](OpId operation) {
+              return test_root && evaluation.argument_prefixes.Owns(operation) &&
+                  candidate_roots[operation.value] == test_root;
+            };
+            // The module index proves that only copies separate the read
+            // and guard. Count both original events under the read's prefix
+            // when this scalar test already owns that exact read.
+            const auto read = kind == EvaluationKind::kModuleGuard && !modules.peers.empty()
+                ? modules.peers[id] : std::nullopt;
+            const bool paired_prefix = read && (argument_prefix(*read) ||
+                (condition_prefixes.size() != first_prefix && condition_prefixes.back().operation == *read));
             if (kind == EvaluationKind::kInline || kind == EvaluationKind::kAlias ||
                 kind == EvaluationKind::kElidedPure || OwnedGuard(graph, evaluation, modules, id) ||
-                argument_literal_member(OpId{id}, enclosing_value) || argument_prefix || pending_callee(OpId{id})) continue;
+                argument_literal_member(OpId{id}, enclosing_value) || argument_prefix(OpId{id}) ||
+                paired_prefix || pending_callee(OpId{id})) continue;
             if (!test_root || evaluation.argument_prefixes.Owns(OpId{id}) || !condition_root(OpId{id}) ||
                 !has_member_arguments()) {
               decision_closed = false;

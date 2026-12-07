@@ -990,6 +990,114 @@ async function checkPendingInnerCallArguments(root) {
   return checked;
 }
 
+async function checkNestedImportedComparisons(root) {
+  const dependency = './nested-comparison-input.mjs';
+  const moduleSource = 'export let data; export function setData(value) { data = value; }';
+  const inputModule = join(root, dependency);
+  writeFileSync(inputModule, moduleSource);
+  const {setData} = await import(pathToFileURL(inputModule));
+  const empty = '(api.marker, undefined)';
+  const outerTest = `api.equal(data, null) || data === ${empty}`;
+  const inner = `api.equal(captured, null) || api.equal(captured, ${empty}) ? ${empty} : captured[api.key("inner")]`;
+  function observe(setup, setInput, capture, mode, fault) {
+    const trace = [];
+    const error = new Error('probe');
+    const at = (event, value) => {
+      trace.push(event);
+      if (trace.length === fault) throw error;
+      return value;
+    };
+    const data = {get read() {
+      return at('read data method', function (item) {
+        assert.equal(this, data);
+        return at('invoke data method', item);
+      });
+    }};
+    const captured = {get inner() { return at('read captured field', 23); }};
+    const emit = function (value) {
+      assert.equal(this, capture ? api.receiver : api);
+      return at('invoke emit', value);
+    };
+    const api = {
+      receiver: {get emit() { return at('read computed callee', emit); }},
+      get emit() { return at('read named callee', emit); },
+      key(name) { assert.equal(this, api); return at('lookup ' + name, name); },
+      equal(a, b) { assert.equal(this, api); return at('compare', a === b); },
+      get marker() {
+        if (!markers++) {
+          if (mode === 'drop') setInput(undefined);
+          if (mode === 'restore') setInput(data);
+        }
+        return at('fallback getter');
+      },
+    };
+    let markers;
+    const invoke = run => {
+      markers = 0;
+      setInput(mode === 'null' ? null : mode === 'restore' ? undefined : data);
+      try {
+        return {result: run()};
+      } catch (thrown) {
+        if (thrown === error) return {thrown: 'probe'};
+        if (thrown instanceof ReferenceError || thrown instanceof TypeError) return {thrown: thrown.name};
+        throw thrown;
+      }
+    };
+    let early;
+    const run = setup(api, captured, closure => { early = invoke(closure); });
+    return {trace, early, result: invoke(run)};
+  }
+  let checked = 0;
+  for (const [name, capture, callee] of [
+    ['captured', true, 'api.receiver[api.key("emit")]'],
+    ['parameter', false, 'api.emit'],
+  ]) {
+    const call = `return ${callee}(${outerTest} ? ${empty} : data[api.key("read")](${inner}));`;
+    const body = capture ? `function run() { ${call} } expose(run); let captured = input; return run;` :
+      `return function run() { ${call} };`;
+    const source = `import { data } from "${dependency}"; export function setup(api, ${capture ? 'input' : 'captured'}, expose) { ${body} }`;
+    const load = async (text, suffix) => {
+      const path = join(root, `nested-import-${name}-${suffix}.mjs`);
+      writeFileSync(path, text);
+      return (await import(pathToFileURL(path))).setup;
+    };
+    const original = await load(source, 'original');
+    const reversed = await load(source.replace(`data === ${empty}`, `${empty} === data`), 'reordered');
+    for (const mode of ['drop', 'restore']) {
+      assert.notDeepEqual(observe(original, setData, capture, mode, 0),
+        observe(reversed, setData, capture, mode, 0));
+    }
+    if (capture) assert.equal(observe(original, setData, capture, 'retain', 0).early.thrown, 'ReferenceError');
+    const input = join(root, `nested-import-${name}.js`);
+    writeFileSync(input, source);
+    for (const opt of [0, 2]) {
+      const label = `nested-import-${name}-O${opt}`;
+      const output = join(root, label);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
+        `--opt-level=${opt}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
+      const published = join(output, record.source);
+      const restoredInput = join(dirname(published), dependency);
+      writeFileSync(restoredInput, moduleSource);
+      const actual = (await import(pathToFileURL(published))).setup;
+      const restored = (await import(pathToFileURL(restoredInput))).setData;
+      for (const mode of ['retain', 'null', 'drop', 'restore']) {
+        const {trace} = observe(original, setData, capture, mode, 0);
+        for (let fault = 0; fault <= trace.length; ++fault) {
+          assert.deepEqual(observe(actual, restored, capture, mode, fault),
+            observe(original, setData, capture, mode, fault), `${label}/${mode}/${fault}`);
+          ++checked;
+        }
+      }
+    }
+  }
+  return checked;
+}
+
 async function checkSavedArithmeticTest(root) {
   const empty = '(api.marker, undefined)';
   const read = '(saved = row[api.key(row.name)])';
@@ -1799,6 +1907,8 @@ try {
   checked += await checkPendingInnerCallArguments(root);
   const savedArithmeticTest = await checkSavedArithmeticTest(root);
   checked += savedArithmeticTest;
+  const nestedImportedComparisons = await checkNestedImportedComparisons(root);
+  checked += nestedImportedComparisons;
   checked += await checkSavedPredicateArguments(root);
   checked += await checkRetainedCallCompletions(root);
   checked += await checkPredicateKeeps(root);
@@ -1810,7 +1920,7 @@ try {
   checked += await checkReferenceBeforeCyclicAncestry(root);
   checked += await checkSavedLiteralFieldArguments(root);
   checked += await checkLiteralLogicalOperands(root);
-  console.log(JSON.stringify({checked, savedArithmeticTest}));
+  console.log(JSON.stringify({checked, savedArithmeticTest, nestedImportedComparisons}));
 } finally {
   rmSync(root, {recursive: true, force: true});
 }
