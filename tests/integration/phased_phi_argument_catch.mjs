@@ -11,6 +11,8 @@ const variants = [
   ['coercion', 'return map.set(key, flag || -operand === 2);'],
   ['two-calls', 'return map.set(key, flag || check() === other());'],
   ['conditional', 'return map.set(key, flag ? check() === 2 : other() === 3);'],
+  ['conditional-store', 'return map.set(key, map.item ? map.item : (map.item = check()));'],
+  ['store-before-argument', 'return map.set(key, flag ? (map.item = check()) : other(), other());'],
   ['and', 'return map.set(key, flag && check() === 2);'],
   ['loop', 'while (advance()) { map.set(key, flag || check() === 2); }'],
   ['changed-catch-state', 'return map.set(key, flag || check() === (saved = other()));', false],
@@ -27,13 +29,18 @@ function observe(run, flag, number, fault) {
     return value;
   };
   let replaced = false;
-  const map = {get set() {
-    const lookup = replaced ? 'replacement lookup' : 'original lookup';
-    return step(lookup, function (key, enabled) {
-      assert.equal(this, map);
-      return step([lookup, key, enabled], enabled);
-    });
-  }};
+  let itemReads = 0;
+  const map = {
+    get set() {
+      const lookup = replaced ? 'replacement lookup' : 'original lookup';
+      return step(lookup, function (key, enabled) {
+        assert.equal(this, map);
+        return step([lookup, key, enabled], enabled);
+      });
+    },
+    get item() { return step('read item', flag ? ++itemReads : 0); },
+    set item(value) { replaced = true; step(['write item', value]); },
+  };
   const check = () => { replaced = true; return step('check', number); };
   const other = () => { replaced = true; return step('other', number === 2 ? nextSaved : 3); };
   const open = () => step('open', saved);

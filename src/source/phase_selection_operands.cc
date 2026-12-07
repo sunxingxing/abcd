@@ -1679,10 +1679,9 @@ class OperandSelections {
       // Snapshot inputs have no producer owned by the selected arm. Discovery
       // preserves their inert path, original edge use and available binding.
       if (std::holds_alternative<SelectionSnapshot>(*arm) || std::holds_alternative<SelectionChild>(*arm)) continue;
-      const auto* input = std::get_if<ValueId>(arm);
-      const auto* producer = input ? std::get_if<OpResult>(&graph_.values[input->value].origin) : nullptr;
+      const auto producer = SelectionArmProducer(graph_, plan_, *arm);
       if (!producer) return false;
-      const auto thrower = ArmThrowSite(producer->op);
+      const auto thrower = ArmThrowSite(*producer);
       if ((placement == Placement::kOriginal && corridors_.NeedsLocalStage(thrower)) ||
           (placement == Placement::kConsumer && !PreservesArmCatch(thrower, execution))) return false;
     }
@@ -1808,9 +1807,7 @@ class OperandSelections {
       // never to the later predicate whose operand uses the Reference.
       for (const auto* arm : {&parent.right, &*parent.consequent}) {
         budget_.Step();
-        const auto* value = std::get_if<ValueId>(arm);
-        const auto* leaf = value ? std::get_if<OpResult>(&graph_.values[value->value].origin) : nullptr;
-        if (leaf && leaf->op == roots_[reference->call.value]) {
+        if (SelectionArmProducer(graph_, plan_, *arm) == roots_[reference->call.value]) {
           const auto ordinal = scope.intervals[*parent_index].begin;
           return Owned{reference->callee, ordinal, ordinal};
         }
@@ -1826,7 +1823,7 @@ class OperandSelections {
       capacity += arm_reference(entry, region).has_value();
       PhiReads(region, [&](auto) { budget_.Step(); ++capacity; });
       for (const auto* arm : {&region.right, &*region.consequent}) {
-        budget_.Step(); if (std::holds_alternative<ValueId>(*arm)) ++capacity;
+        budget_.Step(); if (SelectionArmProducer(graph_, plan_, *arm)) ++capacity;
       }
     }
     budget_.Array(owned, capacity); std::size_t count = 0;
@@ -1851,10 +1848,7 @@ class OperandSelections {
       for (const auto& prefix : entry.condition_prefixes) add(prefix.operation);
       for (const auto effect : region.arm_effects) add(effect);
       for (const auto* arm : {&region.right, &*region.consequent}) {
-        if (const auto* value = std::get_if<ValueId>(arm)) {
-          const auto* origin = std::get_if<OpResult>(&graph_.values[value->value].origin);
-          Require(origin); add(origin->op);
-        }
+        if (const auto producer = SelectionArmProducer(graph_, plan_, *arm)) add(*producer);
       }
     }
     Require(count == capacity);

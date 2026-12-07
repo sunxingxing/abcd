@@ -250,8 +250,7 @@ std::vector<OpId> Owners(const ValueProgram& graph, const EvaluationPlan& plan,
     }
     for (const auto* arm : {&region.right, region.consequent ? &*region.consequent : nullptr}) {
       budget.Step(); if (!arm) continue;
-      if (const auto* value = std::get_if<ValueId>(arm))
-        if (const auto* result = std::get_if<OpResult>(&graph.values[value->value].origin)) enclose(result->op);
+      if (const auto producer = SelectionArmProducer(graph, plan, *arm)) enclose(*producer);
     }
   }
   for (std::size_t i = 0; i < literal_owners.size(); ++i) {

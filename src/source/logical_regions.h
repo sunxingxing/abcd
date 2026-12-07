@@ -42,6 +42,10 @@ struct SelectionPureTest {analysis::OpId operation;PureTruthTest meaning;};
 // arms/edges remain authoritative; this is not another control recognizer.
 using SelectionOperand = std::variant<analysis::ValueId, analysis::SpecialValue,
     analysis::IntegerLiteral, analysis::Float64Bits, SelectionChild, SelectionSnapshot, SelectionAssignment>;
+// The operation evaluated by this leaf. Forwarding a snapshot does not
+// take ownership of its earlier producer.
+std::optional<analysis::OpId> SelectionArmProducer(const analysis::ValueProgram&,
+    const EvaluationPlan&, const SelectionOperand&);
 struct SelectionLogical {
   TreeLogical operation;
   analysis::ValueId value;
