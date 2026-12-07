@@ -1798,6 +1798,23 @@ class OperandCheck {
     }
     throw Error::kOperand;
   }
+  ExprId StageRoot(analysis::OpId operation, analysis::EdgeId edge, bool after_operands) const {
+    const auto root = *flow_.expressions[operation.value];
+    if (after_operands || flow_.staged_values.empty()) return root;
+    const auto* member = std::get_if<MemberExpr>(&tree_.expressions[root.value].expression);
+    if (!member) return root;
+    const auto body = flow_.staged_values[member->base.value];
+    if (!body) return root;
+    const auto& prefix = tree_.expressions[member->base.value];
+    if (prefix.origin.value != graph_.ops[operation.value].origin.value) return root;
+    const auto* sequence = std::get_if<SequenceExpr>(&prefix.expression);
+    if (!sequence) return root;
+    const auto* origin = std::get_if<EdgeOrigin>(&tree_.origins[tree_.expressions[sequence->left.value].origin.value]);
+    // EmbeddedStages has already matched and stripped the copy sequence.
+    // A member Reference starts before its wrapped base. This edge's save
+    // precedes the checked base body and the original property lookup.
+    return origin && origin->edge == edge ? *body : root;
+  }
   void CopyInputs() {
     if (!evaluation_.phis) return;
     RequireMeaning(flow_.copies.size() == evaluation_.phis->bundles.size(), Error::kOperand);
@@ -1849,8 +1866,10 @@ class OperandCheck {
       const auto root = flow_.shared_stages[cover.assignment];
       const auto& group = emission.groups[cover.group];
       RequireMeaning(flow_.expressions[group.root.value].has_value(), Error::kOperand);
-      original_.exception_stages[covered++] = {root, *flow_.expressions[group.root.value],
-          group.entry, cover.operation, cover.edge, group.handler, group.position == StagePosition::kAfterOperands};
+      const auto edge = std::get<ThrowCopies>(evaluation_.exceptions->placements[group.bundle]).edge;
+      const bool tail = group.position == StagePosition::kAfterOperands;
+      original_.exception_stages[covered++] = {root, StageRoot(group.root, edge, tail),
+          group.entry, cover.operation, cover.edge, group.handler, tail};
     }
     for (std::size_t i = 0; i < flow_.copies.size(); ++i) {
       budget_.Step();
@@ -1905,7 +1924,7 @@ class OperandCheck {
             // proves the same availability, reaching value and execution count
             // as a shared group; the expression wrapper is not that proof.
             RequireMeaning(flow_.expressions[stage->operation.value].has_value(), Error::kOperand);
-            original_.exception_stages[covered++] = {root, *flow_.expressions[stage->operation.value],
+            original_.exception_stages[covered++] = {root, StageRoot(stage->operation, stage->edge, copies.stage_after_operands),
                 stage->operation, stage->operation, stage->edge, stage->handler, copies.stage_after_operands};
           }
         }

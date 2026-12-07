@@ -921,7 +921,7 @@ class TreeBuilder {
         }
       } else field_prefixes_ += FieldStagePrefix(*property);
     }
-    if (!field_prefixes_ && !has_close_field_tails_) field_snapshots_ = 0;
+    if (!field_prefixes_ && !has_close_field_tails_ && logicals_.empty()) field_snapshots_ = 0;
     Require(forest_.bindings.symbols.size() <= kMaxId &&
         syntax_.modules.size() <= kMaxId - forest_.bindings.symbols.size() &&
         carried_bindings <= kMaxId - forest_.bindings.symbols.size() - syntax_.modules.size() &&
@@ -1823,11 +1823,12 @@ class TreeBuilder {
     // their assignments and sequence links below.
     Require(GrowSyntax(tree_.expressions, added, bytes_), Error::kResourceLimit);
     std::vector<ExprId> field_prefixes;
+    std::vector<std::size_t> field_tails;
     if (field_snapshots_) Grow(field_prefixes, field_prefixes_);
     // The forest publishes only writes that require syntax. The exception
     // proof independently retains native-consumed and result-saved coverage.
-    for (const auto& range : forest_.throws) {
-      Step();
+    for (std::size_t index = 0; index < forest_.throws.size(); ++index) {
+      Step(); const auto& range = forest_.throws[index];
       const auto entry = range.placement.operation;
       const auto operation = range.root;
       const auto root = forest_.operations[operation.value];
@@ -1873,6 +1874,17 @@ class TreeBuilder {
       }
       const auto field = forest_.initializers[operation.value];
       if (field && PlainFieldValue(*field) && CloseFieldTail(range)) continue;
+      if (field && entry == operation && PlainFieldValue(*field) && root &&
+          !selected.empty() && selected[root->value] == Selection::kStaged) {
+        // The selected RHS already has a save for its own throw. Keep the
+        // definition's local save after the RHS completes.
+        const auto& groups = evaluation_.exception_emission.entries;
+        if (groups.empty() || !groups[entry.value]) {
+          Require(range.count != 0, Error::kOwnership);
+          PushSyntax(field_tails, index);
+          continue;
+        }
+      }
       const auto property = entry != operation && field && FieldStagePrefix(*field) ? field : std::nullopt;
       const bool literal = root && !field && !composed.empty() && composed[root->value] && InlineLiteralStage(range);
       if (!root || (!property && !literal && (selected.empty() || selected[root->value] == Selection::kOutside))) continue;
@@ -1918,10 +1930,10 @@ class TreeBuilder {
       std::get<SequenceExpr>(tree_.expressions[stage.last.value].expression).right = member.base;
       member.base = stage.first;
     }
-    EmbedFieldStageTails(field_prefixes);
+    EmbedFieldStageTails(field_prefixes, field_tails);
   }
-  void EmbedFieldStageTails(std::span<const ExprId> prefixes) {
-    if (prefixes.empty() && !has_close_field_tails_) return;
+  void EmbedFieldStageTails(std::span<const ExprId> prefixes, std::vector<std::size_t>& tails) {
+    if (prefixes.empty() && !has_close_field_tails_ && tails.empty()) return;
     // A moved save inside the RHS can replace the catch slot before the
     // field itself executes. Keep the original standalone schedule when
     // the RHS contains no such save. Walk existing syntax edges once and
@@ -1960,10 +1972,17 @@ class TreeBuilder {
       }
       return contains[root.value] == Save::kPresent;
     };
-    std::vector<std::size_t> tails;
-    Grow(tails, field_snapshots_);
-    for (std::size_t i = 0; i < forest_.throws.size(); ++i) {
-      Step(); const auto& range = forest_.throws[i];
+    const auto stages = !prefixes.empty() || has_close_field_tails_ ? forest_.throws.size() : 0;
+    if (stages) Grow(tails, field_snapshots_);
+    const auto selected_tails = tails.size();
+    std::size_t next_selected = 0;
+    for (std::size_t i = 0; i < stages; ++i) {
+      Step();
+      if (next_selected < selected_tails && tails[next_selected] == i) {
+        ++next_selected;
+        continue;
+      }
+      const auto& range = forest_.throws[i];
       const auto operation = range.root;
       if (range.placement.operation != operation || embedded_stage_entries_[operation.value]) continue;
       const auto property = forest_.initializers[operation.value];
