@@ -1,5 +1,28 @@
 # 当前状态
 
+## 外部动态 ABC · 生成器正常续接中的受守卫调用实参（2026-12-07）
+
+- `f0151/854595` 的 `UtilOther.mjs` 完整恢复。生成器方法 `855269`
+  在 PC `282` 读取成员，在第一个实参中核对捕获变量的 TDZ，第二个实参
+  在 PC `442` 挂起，正常恢复后在 PC `567` 执行调用。原线性求值
+  调度已使用已验证的 NEXT 边，组合调度仍把同一个暂停点的 RETURN
+  分派当作普通分叉，无法回放已拥有的 `yield` 实参。
+- 两处调度共同消费既有的暂停分派证书。组合沿真实 NEXT 续接定位实参，
+  RETURN 出入口、异常边和复制由原完成证明处理，成员接收者和 TDZ 仍由
+  各自的来源义务复验。没有新增图或支配求解。
+- 8 worker 与 `58c0e0dea` 保留产物定向对照三个 ABC 的 49 条记录。
+  之前完整的 23 份源码及位置映射、声明和元数据逐字节一致。
+  `UtilOther.mjs` 通过 Node 语法检查。SDK API 18、O0/O2 的生成器
+  夹具共通过 3,456 组行为对照，新增 1,536 组覆盖捕获 TDZ、计算属性、
+  挂起后替换方法、异常及关闭的四种返回形态。
+- 定向 CTest 11 项通过 9 项。`phase_composition_test` 的第 968 行额度
+  断言和 `for_of_user_try_source_test` 的 `finally` 拒绝断言继续复现
+  已记录的基线失败。
+  [产物对照](../../../artifacts/decompile/main-f0151-utilother-yield-acceptance/comparison.json) ·
+  [行为对照](../../../artifacts/decompile/main-f0151-utilother-yield-acceptance/fixture.log) ·
+  [既有额度断言](../../../artifacts/decompile/main-d16-gpitem-phi-oracle/baseline-unit.log) ·
+  [既有 finally 断言](../../../artifacts/decompile/main-theme-resource-finally-baseline/test.log)
+
 ## 外部动态 ABC · 条件实参复用已验证的嵌套调用（2026-12-07）
 
 - `f0151/1718126` 的 `EntryAbility.ets` 与
