@@ -553,6 +553,7 @@ class OperandSelections {
     std::optional<OpId> transport;
     bool saved = false;
     if (multiple) {
+      if (auto assignment = AssignedSelection(region, index)) return assignment;
       if (auto saved = SaveSelectionAtTest(region, index, region.merged)) return saved;
       if (auto argument = SaveSelectionAtArgument(region, index)) return argument;
     } else if (const auto* owner = std::get_if<OpId>(&graph_.uses[input.value].owner)) {
@@ -643,6 +644,28 @@ class OperandSelections {
       Refuse(*consumer, CallRouteGate::kConsumerShape); return {};
     }
     return OperandSelection{index, *consumer, input, transport};
+  }
+  std::optional<OperandSelection> AssignedSelection(const SelectionRegion& region, std::size_t index) {
+    if (plan_.assignment_values.empty() || region.copy_arms) return {};
+    std::optional<UseId> result, stored;
+    for (auto input = FirstUse(region.merged); input; input = NextUse(*input)) {
+      budget_.Step();
+      auto& occurrence = plan_.assignment_values[input->value] ? result : stored;
+      if (occurrence) return {};
+      occurrence = input;
+    }
+    if (!result || !stored) return {};
+    // The assignment proof owns the result read. The selected expression
+    // supplies the original store's RHS, possibly through its pure copy.
+    const auto write = *plan_.assignment_values[result->value];
+    const auto& occurrence = graph_.uses[stored->value];
+    if (occurrence.owner == decltype(occurrence.owner){write} && occurrence.role == OperandRole::kStoredValue)
+      return OperandSelection{index, write, *stored, {}};
+    const auto destination = CopyDestination(*stored);
+    if (!destination) return {};
+    const auto& use = graph_.uses[destination->value];
+    if (use.owner != decltype(use.owner){write} || use.role != OperandRole::kStoredValue) return {};
+    return OperandSelection{index, write, *destination, std::get<OpId>(occurrence.owner)};
   }
   struct StagedArmRequest { OpId call; bool proved = false; };
   std::vector<PhaseSelectionOperand> CheckAll(std::span<const SelectionRegion> regions,
@@ -2970,6 +2993,10 @@ class OperandSelections {
         // An edge-owned pure carrier contributes no action before the test.
         if (PhiCopyInput(id, placement))
           continue;
+        // Liveness can also discharge an initialized cell read whose raw
+        // lexical/environment effects would otherwise split this interval.
+        // The original snapshots were checked above.
+        if (kind == EvaluationKind::kElidedPure && CanElideEvaluation(graph_, plan_, id)) continue;
         if (kind == EvaluationKind::kAlias || kind == EvaluationKind::kElidedPure ||
             IsForOfTransport(graph_, plan_, id) || IsForInTransport(graph_, plan_, id) ||
             id == branch || TransportOwner(id) == call || std::holds_alternative<ValueJump>(op.operation) || std::holds_alternative<ValueNop>(op.operation)) {
@@ -3251,7 +3278,9 @@ class OperandSelections {
         if (plan_.operations[id.value].kind == EvaluationKind::kReceiverGuard &&
             InitializedReceiverCheckInput(graph_, id)) continue;
         if (corridors_.NeedsLocalStage(id)) return Refuse(consumer, CallRouteGate::kLaterLocalStage, id);
-        if (DischargedCellGuard(id)) continue;
+        if (DischargedCellGuard(id) ||
+            (plan_.operations[id.value].kind == EvaluationKind::kElidedPure &&
+             CanElideEvaluation(graph_, plan_, id))) continue;
         if (const auto* field = CompletedFieldArgument(id, consumer); field && field->input > last) {
           if (pending_argument || !follows(field->input)) return Refuse(consumer, CallRouteGate::kLaterEvent, id);
           SaveLaterArgument(saved, id, field->input);

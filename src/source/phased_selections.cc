@@ -611,6 +611,17 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
       selection_dependencies.emplace(graph, evaluation, references(), result, budget);
     return selection_dependencies->Contains(value, demand, result);
   };
+  // An assignment result can carry this selection to a later predicate.
+  // Operand placement still has to tie the RHS and the result read to the
+  // same verified store and close the enclosing reference interval.
+  const auto assigned_observation = [&](ValueId value) {
+    if (evaluation.assignment_values.empty()) return false;
+    for (auto input = graph.values[value.value].first_use; input; input = graph.uses[input->value].next) {
+      budget.Step();
+      if (evaluation.assignment_values[input->value]) return true;
+    }
+    return false;
+  };
   // An arm can forward an original available binding or immediate. Resolve
   // verified copy aliases once and keep the exact phi and exception edges.
   const auto forwarded = [&](std::optional<WorkBlockId> tail, EdgeId edge,
@@ -1345,12 +1356,13 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     };
     region.copy_arms = copies_arm(*yes) || copies_arm(*no);
     if (region.copy_arms && (!yes->pure || !no->pure || yes_leaves != yes->leaves)) return;
-    // A saved argument's dependency or a specific predicate observation can
-    // propose the original arm effects. Publication still checks the exact
-    // consuming occurrence, evaluation order and exceptional dispatch.
+    // An argument dependency, assignment result or predicate observation can
+    // propose the original arm effects. Publication checks the exact consuming
+    // occurrence, evaluation order and exceptional dispatch.
     if ((!arm_effects.empty() || effect_count) &&
         ((region.copy_arms && effect_count) || uses[yes->merged.value] != leaves ||
          (!blocked_argument(region.merged) && !argument_dependency(region.merged, kRetainedArgument) &&
+          !assigned_observation(region.merged) &&
           !(region.copy_arms && reads_predicate(region.merged))))) return;
     if (!arm_effects.empty()) {
       budget.Array(region.arm_effects, arm_effects.size());

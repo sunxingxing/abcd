@@ -55,6 +55,96 @@ function observe(run, flag, number, fault) {
   return {value: run(map, 'key', flag, check, other, open, onError, operand, advance), events};
 }
 
+function observeAssignedChoice(run, shape, fault) {
+  const events = [], marker = {};
+  const step = (name, value) => {
+    events.push(name);
+    if (events.length === fault) throw marker;
+    return value;
+  };
+  const child = {get second() { return step('second value', 'leaf'); }};
+  const base = {get first() {
+    return step('first value', shape === 'null-field' ? null : shape === 'missing-field' ? undefined : child);
+  }};
+  const value = shape === 'null' ? null : shape === 'undefined' ? undefined : base;
+  const sink = {get send() {
+    return step('lookup send', function (arg, tail, read) {
+      assert.equal(this, sink);
+      step('send');
+      const saved = read();
+      return [arg, tail, saved === child ? 'child' : saved];
+    });
+  }};
+  const helper = {
+    get eq() {
+      Object.defineProperty(sink, 'send', {
+        value() { assert.fail('argument evaluation replaced the earlier member reference'); },
+      });
+      return step('lookup eq', function (left, right) {
+        assert.equal(this, helper);
+        return step('eq', left === right);
+      });
+    },
+    get observed() { return step('observe', 1); },
+    get first() { return step('first key', 'first'); },
+    get second() { return step('second key', 'second'); },
+    make(key) { return step('make', key); },
+    tail() { return step('tail', 'tail'); },
+  };
+  const result = run(sink, helper, value, error => {
+    assert.equal(error, marker);
+    events.push('catch');
+    return 'caught';
+  });
+  return {result, events};
+}
+
+async function checkAssignedChoices() {
+  let comparisons = 0;
+  for (const discarded of [false, true]) {
+    const empty = discarded ? '(helper.observed, undefined)' : 'undefined';
+    const first = `helper.eq(value, null) || helper.eq(value, ${empty}) ? ${empty} : value[helper.make(helper.first)]`;
+    const second = `(saved = ${first}) === null || helper.eq(saved, ${empty}) ? ${empty} : saved[helper.make(helper.second)]`;
+    const source = `export function run(sink, helper, value, failure) {
+      let saved;
+      try { return sink.send(${second}, helper.tail(), () => saved); }
+      catch (error) { return failure(error); }
+    }`;
+    const {run: original} = await import('data:text/javascript,' + encodeURIComponent(source));
+    const name = discarded ? 'assigned-choice-observed' : 'assigned-choice';
+    const input = join(directory, name + '.js');
+    writeFileSync(input, source);
+    for (const opt of [0, 2]) {
+      const label = `${name}-O${opt}`;
+      const output = join(directory, label);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
+        `--opt-level=${opt}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const row = records.find(record => record.source_status !== 2);
+      if (discarded && opt === 0 && !row?.source_complete) {
+        // This lowering keeps a separate reload before the store. It may
+        // recover once that transport has its own assignment proof.
+        assert.equal(row?.source_status, 3, label);
+        assert.ok(row?.source_failure?.call_reference, label);
+        continue;
+      }
+      assert.ok(row?.source_complete, `${label} ${JSON.stringify(row?.source_failure)}`);
+      const {run: actual} = await import(pathToFileURL(join(output, row.source)));
+      for (const shape of ['null', 'undefined', 'null-field', 'missing-field', 'child']) {
+        const successful = observeAssignedChoice(original, shape, 0);
+        for (let fault = 0; fault <= successful.events.length; ++fault) {
+          assert.deepEqual(observeAssignedChoice(actual, shape, fault),
+            observeAssignedChoice(original, shape, fault), `${label}/${shape}/${fault}`);
+          ++comparisons;
+        }
+      }
+    }
+  }
+  console.log(`Assigned choices in call arguments: ${comparisons} behavior comparisons passed`);
+}
+
 try {
   let count = 0;
   for (const [name, body, complete = true] of variants) {
@@ -94,6 +184,7 @@ try {
     }
   }
   console.log(`Phased Phi argument catches: ${count} behavior comparisons passed`);
+  await checkAssignedChoices();
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }
