@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const [engine, compiler] = process.argv.slice(2);
@@ -1099,6 +1099,117 @@ async function checkSavedFieldReferences(directory) {
   return cases;
 }
 
+async function checkNestedFieldCallArguments(directory) {
+  const moduleName = 'nested-field-formatters.mjs';
+  const dependency = 'export let formatters; export function setFormatters(value) { formatters = value; }';
+  const dependencyPath = join(directory, moduleName);
+  writeFileSync(dependencyPath, dependency);
+  const {setFormatters} = await import(pathToFileURL(dependencyPath));
+  const cases = [
+    {name: 'named', effect: true},
+    {name: 'computed', computed: true, capture: true},
+    {name: 'import', computed: true, imported: true, effect: true},
+    {name: 'wrapped', capture: true, wrapped: true, effect: true},
+  ];
+  const observe = (run, install, capture, state, fault) => {
+    const events = [];
+    const failure = new Error('nested field call');
+    const at = (event, result) => {
+      events.push(event);
+      if (events.length === fault) throw failure;
+      return result;
+    };
+    const data = {get count() { return at('read count', 5); }};
+    let emitChanged = false, formatChanged = false;
+    const input = {get item() {
+      formatChanged = true;
+      return at('read item', state === 'null' ? null : state === 'undefined' ? undefined : data);
+    }};
+    const formatter = receiver => {
+      const member = formatChanged ? 'replacement' : 'original';
+      return at('lookup format ' + member, function (value, suffix) {
+        assert.equal(this, receiver);
+        return at('call format ' + member, (value ?? 0) + suffix);
+      });
+    };
+    const formatters = {get formatValue() { return formatter(formatters); }};
+    const api = {
+      first: 'item', second: 'count', emitKey: 'emit', format: 'formatValue',
+      get emit() {
+        const member = emitChanged ? 'replacement' : 'original';
+        return at('lookup emit ' + member, function (object) {
+          assert.equal(this, api);
+          assert.deepEqual(Object.keys(object), ['classId', 'count']);
+          return at('call emit ' + member, object);
+        });
+      },
+      get classId() { emitChanged = true; return at('read classId', 3); },
+      get formatValue() { return formatter(api); },
+      get noise() { return at('read discarded value'); },
+      get suffix() { return at('read suffix', 7); },
+      key(key) { assert.equal(this, api); return at('key ' + key, key); },
+      eq(a, b) { assert.equal(this, api); return at('compare null', a === b); },
+      ne(a, b) { assert.equal(this, api); return at('compare undefined', a !== b); },
+      fail(error) { assert.equal(error, failure); events.push('catch'); return 'caught'; },
+    };
+    install(formatters);
+    return {value: capture ? run(api)(input) : run(api, input), events};
+  };
+  let checked = 0;
+  for (const {name, computed, capture, effect, imported, wrapped} of cases) {
+    const emit = computed ? 'api[api.key(api.emitKey)]' : 'api.emit';
+    const empty = effect ? '(api.noise, undefined)' : 'undefined';
+    const format = imported ? 'formatters[api.key(api.format)]' : 'api.formatValue';
+    const selected = `api.eq(candidate = input[api.key(api.first)], null) || !api.ne(candidate, ${empty})
+      ? ${empty} : candidate[api.key(api.second)]`;
+    const formatted = `${format}(${selected}, api.suffix)`;
+    const argument = `{classId: api.classId, count: ${wrapped ? `"n=" + (${formatted} * 2)` : formatted}}`;
+    const exportName = capture ? 'build' : 'run';
+    const prefix = imported ? `import { formatters } from "./${moduleName}";\n` : '';
+    const wrap = statement => {
+      const body = `try { let candidate; ${statement} } catch (error) { return api.fail(error); }`;
+      return prefix + (capture ? `export function build(api) { return function run(input) { ${body} }; }` :
+        `export function run(api, input) { ${body} }`);
+    };
+    const source = wrap(`return ${emit}(${argument});`);
+    const input = join(directory, `nested-field-call-${name}.js`);
+    writeFileSync(input, source);
+    const load = async (text, kind) => {
+      const path = join(directory, `nested-field-call-${name}-${kind}.mjs`);
+      writeFileSync(path, text);
+      return (await import(pathToFileURL(path)))[exportName];
+    };
+    const original = await load(source, 'original');
+    const moved = await load(wrap(`const object = ${argument}; return ${emit}(object);`), 'moved');
+    assert.notDeepEqual(observe(moved, setFormatters, capture, 'value', 0),
+      observe(original, setFormatters, capture, 'value', 0), name);
+    for (const opt of [0, 2]) {
+      const label = `nested-field-call-${name}-O${opt}`;
+      const out = join(directory, label), abc = out + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
+        `--opt-level=${opt}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, out, '--debug-artifacts', '--workers', '8']);
+      const {records} = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
+      const path = join(out, record.source);
+      const restoredDependency = join(dirname(path), moduleName);
+      writeFileSync(restoredDependency, dependency);
+      const install = (await import(pathToFileURL(restoredDependency))).setFormatters;
+      const recovered = (await import(pathToFileURL(path)))[exportName];
+      for (const state of ['value', 'null', 'undefined']) {
+        const {events} = observe(original, setFormatters, capture, state, 0);
+        for (let fault = 0; fault <= events.length; ++fault) {
+          assert.deepEqual(observe(recovered, install, capture, state, fault),
+            observe(original, setFormatters, capture, state, fault), `${label}/${state}/${fault}`);
+          ++checked;
+        }
+      }
+    }
+  }
+  return checked;
+}
+
 const directory = mkdtempSync(join(tmpdir(), 'abcd-nested-literal-fields-'));
 try {
   const composedCatchPrefixes = await checkComposedCatchFieldPrefixes(directory);
@@ -1136,7 +1247,8 @@ try {
     nativeFieldReferenceCases: await checkNativeFieldsBeforeReference(directory),
     retainedIndexedCases: await checkRetainedIndexedSelections(directory),
     wrappedRetainedFieldCases: await checkWrappedRetainedFields(directory),
-    savedFieldReferenceCases: await checkSavedFieldReferences(directory) }));
+    savedFieldReferenceCases: await checkSavedFieldReferences(directory),
+    nestedFieldCallArgumentCases: await checkNestedFieldCallArguments(directory) }));
 } finally {
   rmSync(directory, { recursive: true, force: true });
 }

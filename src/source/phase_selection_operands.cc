@@ -1335,6 +1335,12 @@ class OperandSelections {
     }
     return committed;
   }
+  std::optional<UseId> ExecutionInput(const PhaseSelectionOperand& row) const {
+    const auto consumer = row.Consumer();
+    if (consumer == row.execution) return row.input;
+    if (roots_[consumer.value] != row.execution) return {};
+    return root_inputs_[consumer.value];
+  }
   std::optional<UseId> EnclosingArgument(OpId operand, OpId execution) const {
     const auto input = argument_inputs_[operand.value];
     if (!input || operand == execution) return {};
@@ -4483,10 +4489,16 @@ bool TryResultSavedSelections(const ValueProgram& graph, EvaluationPlan& plan, T
         });
         discovered.literal_fields = unplanned_fields && std::ranges::any_of(operands, [&](const auto& row) {
           budget.Step();
-          if (!row.input || !IsStagedLiteral(plan.literals ? &*plan.literals : nullptr, row.Consumer())) return false;
-          const auto& use = graph.uses[row.input->value];
+          if (!row.input) return false;
+          const bool direct_field = IsStagedLiteral(&*plan.literals, row.Consumer());
+          if (!direct_field && !IsStagedLiteral(&*plan.literals, row.execution)) return false;
+          const auto input = direct_field ? row.input : proof.ExecutionInput(row);
+          if (!input) return false;
+          const auto& use = graph.uses[input->value];
           if (use.role != OperandRole::kStoredValue || !arguments->PendingArgumentCall(graph, plan, use)) return false;
-          return has_repaired_prefix(row);
+          // A newly placed call can supply the field through its existing
+          // eager operands, just as a recovered test can supply its prefix.
+          return repaired(row.Consumer()) || has_repaired_prefix(row);
         });
       }
       budget.Release(prefix_calls.capacity() * sizeof(OpId));
