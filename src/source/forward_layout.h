@@ -34,7 +34,7 @@ struct ForwardForestLayout {
 [[nodiscard]] ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
     std::span<const ControlNodeId> entries, ControlQuota& quota,
     std::span<const NestedForwardExit> exits = {},
-    std::optional<ControlScopeDemand> scope = {});
+    std::optional<ForwardCaptureScopeDemand> scope = {});
 void VerifyForwardComponents(ControlGraphView graph,std::span<const ControlNodeId> entries,
     const ForwardLayout& layout,std::span<const ForwardComponent> components,ControlQuota& quota,
     std::span<const NestedForwardExit> exits = {});

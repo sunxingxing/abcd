@@ -45,7 +45,7 @@ class ForwardTransfers {
 }
 ControlPlan BuildForwardControlView(ControlGraphView view,std::span<const ControlNodeId> entries,
     ControlQuota& quota, std::span<const NestedForwardTransfer> transfers,
-    std::optional<ControlScopeDemand> scope) {
+    std::optional<ForwardCaptureScopeDemand> scope) {
   const ForwardTransfers nested(view, transfers, quota);
   ForwardRegions regions;auto forest=BuildForwardForestLayout(view,entries,quota,nested.exits,scope);
   regions.layout=std::move(forest.layout);regions.components=std::move(forest.components);

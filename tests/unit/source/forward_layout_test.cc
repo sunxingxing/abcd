@@ -113,20 +113,39 @@ void CaptureScopeOrdering() {
   const auto graph = Graph({{1, 2}, {4, {}}, {3, {}}, {4, {}}, {}});
   const ControlGraphView view(graph);
   const ControlNodeId entry{0};
-  const ControlScopeDemand demand{{1}, {3}};
+  const analysis::WorkBlockId captures[]{{3}, {2}};
+  const ForwardCaptureScopeDemand demand{{1}, captures};
   ControlQuota built({}), checked({});
   const auto plan = BuildForwardControlView(view, {&entry, 1}, built, {}, demand);
-  const auto& order = plan.forward_regions->layout.order;
-  Check(std::ranges::find(order, ControlNodeId{3}) < std::ranges::find(order, ControlNodeId{1}));
+  const auto& layout = plan.forward_regions->layout;
+  const auto& order = layout.order;
+  const auto declaration = std::ranges::find(order, ControlNodeId{1});
+  Check(std::ranges::find(order, ControlNodeId{3}) < declaration);
+  Check(std::ranges::find(order, ControlNodeId{2}) < declaration);
+  Check(layout.targets[1].has_value());
+  Check(layout.scopes[layout.targets[1]->value].first <= std::ranges::find(order, ControlNodeId{2}) - order.begin());
   Check(plan.edges.size() == graph.edges.size());
   VerifyForwardControlView(view, {&entry, 1}, plan, checked);
   ExecutePlan(graph, plan);
 
   // An original path from declaration to capture must never be reversed.
+  const analysis::WorkBlockId conflicting[]{{3}, {4}};
   ControlQuota cyclic({});
   Refuses([&] {
-    (void)BuildForwardControlView(view, {&entry, 1}, cyclic, {}, ControlScopeDemand{{1}, {4}});
+    (void)BuildForwardControlView(view, {&entry, 1}, cyclic, {}, ForwardCaptureScopeDemand{{1}, conflicting});
   }, ControlError::kCycle);
+
+  const auto arms = Graph({{1, 2}, {6, {}}, {3, 4}, {5, {}}, {5, {}}, {6, {}}, {}});
+  const ControlGraphView arm_view(arms);
+  const analysis::WorkBlockId sibling_captures[]{{2}, {3}, {4}};
+  ControlQuota sibling_build({}), sibling_check({});
+  const auto sibling = BuildForwardControlView(arm_view, {&entry, 1}, sibling_build, {},
+      ForwardCaptureScopeDemand{{1}, sibling_captures});
+  const auto& sibling_order = sibling.forward_regions->layout.order;
+  for (const auto capture : sibling_captures)
+    Check(std::ranges::find(sibling_order, ControlNodeId{capture.value}) < std::ranges::find(sibling_order, ControlNodeId{1}));
+  VerifyForwardControlView(arm_view, {&entry, 1}, sibling, sibling_check);
+  ExecutePlan(arms, sibling);
 }
 std::uint64_t Verify(const std::vector<Targets>& targets) {
   const auto graph=Graph(targets);const ControlGraphView view(graph);

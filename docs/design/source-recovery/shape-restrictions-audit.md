@@ -17056,3 +17056,26 @@ complete construction proof before it can join a reference.
 [双重布尔转换跟踪](../../../artifacts/decompile/main-f28-collaborate-fixture-proof-trace/coercion-sync-O2.log) ·
 [独立编译对照](../../../artifacts/decompile/main-f28-collaborate-verified-oracles/fixture-report.json) ·
 [行为用例](../../../tests/integration/literal_selection_order.mjs)
+
+## Forward layout for multiple captures of one declaration (2026-12-07)
+
+1. `BuildPhasedCellLifetimes` 首次报告 PC 10 的创建点。仅以该点重排可令它
+   进入声明范围，但同一变量的 PC 3 创建仍在外层。函数声明、静态方法及
+   SDK O0/O2 复现同一条未满足的声明作用域义务。
+2. 夹具覆盖共享绑定的读、写闭包、初始化前逃逸、早退、输入读取异常、
+   捕获后的回调异常和不同调用间的变量隔离。控制单测同时覆盖三个捕获点
+   分布于共同路径及两个兄弟分支。曾由前向布局恢复的 switch 记录产物
+   逐字节一致。普通路线的条件作用域也保留原产物。
+3. 分相布局只重试一个已证明的首次初始化声明，合并该声明本轮的全部逃逸
+   捕获点。前向调度必须服从原始边和所有布局约束；会反转原路径的约束
+   继续拒绝。独立的布局、捕获与初始化检查仍能拒绝不可表达的组合。
+   不同声明相互制约及循环重入的多声明布局未在此次扩展。
+4. 生命周期验证在原捕获遍历中收集缺失的位置，普通异常投影直接借用已核对
+   的真实 phase 前缀。前向调度复用既有入度与位置数组，按捕获点数添加
+   线性处理，只有外层值区域投影需要对位置编号做重映射。无新增构图、邻接
+   拷贝或第二次重排。
+
+[旧布局的两个见证](../../../artifacts/decompile/main-f28-watermark-cell-scope-trace/trace.log) ·
+[前向布局反例](../../../tests/unit/source/forward_layout_test.cc) ·
+[行为用例](../../../tests/integration/phased_deferred_scope.mjs) ·
+[定向对照](../../../artifacts/decompile/main-f28-watermark-all-capture-production/report.json)

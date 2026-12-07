@@ -1041,11 +1041,14 @@ class FamilyTrees {
           auto result = build_draft(&syntax.syntax);
           if (const auto* failure = std::get_if<FunctionTreeFailure>(&result);
               failure && failure->cell_scope_escape && !for_of) {
+            MemberCharge capture_charge{left_.bytes};
             const auto scope = std::visit([&](const auto& escape) -> LexicalScopeDemand {
               using Escape = std::decay_t<decltype(escape)>;
               if constexpr (std::is_same_v<Escape, DeferredCaptureScopeEscape>) {
-                return ControlScopeDemand{graph.ops[escape.declaration.value].block,
-                    graph.ops[escape.creation.value].block};
+                const auto bytes = escape.captures.capacity() * sizeof(analysis::WorkBlockId);
+                Admit(bytes, 1);
+                capture_charge.bytes = bytes;
+                return ForwardCaptureScopeDemand{graph.ops[escape.declaration.value].block, escape.captures};
               } else {
                 return ControlLoopScopeDemand{escape.loop_header, graph.ops[escape.access.value].block};
               }
