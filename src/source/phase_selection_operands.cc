@@ -475,6 +475,32 @@ class OperandSelections {
     const auto reference = arguments.ArgumentCall(graph_.uses[observed->value]);
     return reference && RetainedBeforeReference(region, *reference, roots_[consumer.value]);
   }
+  bool RetainedBeforeLiteralField(const SelectionRegion& region, OpId test, UseId read,
+      const SelectionScopeIndex& index) {
+    if (region.prefix_parent || !plan_.literals || plan_.literals->staged.empty() ||
+        (region.merged.value < plan_.logical_values.size() && plan_.logical_values[region.merged.value])) return false;
+    const auto enclosing = index.Find(test);
+    const auto observed = enclosing ? UniqueUse(index.Regions()[*enclosing].merged) : std::nullopt;
+    if (!observed) return false;
+    const auto& input = graph_.uses[CopyDestination(*observed).value_or(*observed).value];
+    const auto* field = std::get_if<OpId>(&input.owner);
+    if (!field || (input.role != OperandRole::kStoredValue && input.role != OperandRole::kKey) ||
+        !IsStagedLiteral(&*plan_.literals, *field)) return false;
+    const auto& base = graph_.uses[graph_.ops[field->value].first_use.value];
+    const auto operand = ResolveEvaluationOperand(plan_, base.operand);
+    const auto* value = std::get_if<ValueId>(&operand);
+    const auto* allocation = value ? std::get_if<OpResult>(&graph_.values[value->value].origin) : nullptr;
+    if (!allocation || !PhaseCorridors::Aggregate(graph_.ops[allocation->op.value].operation) ||
+        !HasOrderedEffect(graph_.ops[allocation->op.value]) ||
+        !HasRetainedEvaluationValue(graph_, plan_, region.merged)) return false;
+    // The earlier choice finishes before allocation, and the field's test
+    // reads it after successful allocation. Keep that original binding out
+    // of the field's operand group before either group can borrow its prefix.
+    const auto& at = graph_.ops[allocation->op.value];
+    const auto& available = Availability();
+    return PhaseCompletionPrecedes(graph_, available, allocation->op, read) &&
+        ValueAvailableAt(graph_, available, region.merged, at.block, at.order);
+  }
   bool ControlOwns(const SelectionRegion& region) const {
     const auto& controls = plan_.phase_selection_controls;
     const auto control = std::lower_bound(controls.begin(), controls.end(), region.header,
@@ -582,8 +608,7 @@ class OperandSelections {
         // common evaluator already owns it inside its consumer. Root/inline
         // is representation, not identity or an execution-count obligation.
         // Canonical uses and the shared prefix/scope proof remain authoritative.
-        if (!Pure(op) || !op.result || op.use_count != 1 || op.first_use != input) return {};
-        const auto next = UniqueUse(*op.result);
+        const auto next = CopyDestination(input);
         if (!next) return {};
         transport = *owner; input = *next;
       }
@@ -664,6 +689,7 @@ class OperandSelections {
         // The outer group independently proves its own argument interval.
         if (arguments && HasOriginalReferenceInput(regions[i], root, input->consumer, region_index, *arguments))
           continue;
+        if (RetainedBeforeLiteralField(regions[i], root, input->input, region_index)) continue;
         operands.push_back(*input);
         // A selection used inside an enclosing predicate supplies a complete
         // operand at its original join. Its expression owner can be reached
@@ -2060,6 +2086,14 @@ class OperandSelections {
   }
   std::optional<UseId> FirstUse(ValueId value) const { return UseFromLink(heads_[value.value]); }
   std::optional<UseId> NextUse(UseId use) const { return UseFromLink(next_[use.value]); }
+  std::optional<UseId> CopyDestination(UseId input) const {
+    const auto* owner = std::get_if<OpId>(&graph_.uses[input.value].owner);
+    if (!owner) return {};
+    const auto& op = graph_.ops[owner->value];
+    if (!std::holds_alternative<ValueCopy>(op.operation) || !Pure(op) || !op.result ||
+        op.use_count != 1 || op.first_use != input) return {};
+    return UniqueUse(*op.result);
+  }
   bool MultipleUses(ValueId value) const {
     const auto head = FirstUse(value);
     return head && NextUse(*head).has_value();

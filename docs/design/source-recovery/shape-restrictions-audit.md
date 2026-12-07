@@ -17031,3 +17031,28 @@ complete construction proof before it can join a reference.
 [独立编译对照](../../../artifacts/decompile/main-f28-audio-literal-cases/report.json) ·
 [行为用例](../../../tests/integration/literal_member_receiver.mjs) ·
 [真实记录](../../../artifacts/decompile/main-f28-audio-array-reference-production/report.json)
+
+## Retained predicates before literal fields (2026-12-07)
+
+1. `CollaborateControlService.requestStream` 的条件展开已经通过选择区发现和
+   自身的区间检查。较早的选择试图成为该展开的测试操作数，在
+   `LaterOperands` 遇到原始对象分配而拒绝；两个分组仍被视为相互依赖。
+   SDK O2 的析取、合取和三元变体同时暴露早期条件与晚期对象字段。
+2. 同步、异步、短路两边和保护区内注入异常均有独立编译对照。直接写在
+   字段内的条件无需分离，O0/O2 对照保持原产物。显式 `!!enabled` 的
+   四个变体仍报 `kLiteralStagedStorage`。旧版 O2 跟踪显示相同的有序
+   分配被跨越，但两层额外的选择阻隔了字段的直接用点。O0 还碰到独立的
+   测试作用域检查。后续需核对跨多层谓词的归属。
+3. 只有原值具有保留绑定、分配前可用，且分配成功先于读取它的测试时，才让
+   字段引用该原绑定。字段身份来自已有字面量表，纯搬运沿用选择操作数的单
+   用点查询。晚于分配的定义、已发布选择和必需的谓词前缀仍走原检查。反例
+   通过捕获分支的 getter 抛错和未选择分支上的 getter 断言，检查异常归属与
+   副作用计数。
+4. `OperandSelections::CheckAll` 在登记前缀与依赖前使用同一规则。它借用
+   已有值可用性和 Commit 关系，普通发现与独立复验共用入口。每个候选仅
+   追加有界用点查询和支配查询；没有新增建图、邻接复制、求解或重试。
+
+[实样分组跟踪](../../../artifacts/decompile/main-f28-collaborate-group-trace/trace.log) ·
+[双重布尔转换跟踪](../../../artifacts/decompile/main-f28-collaborate-fixture-proof-trace/coercion-sync-O2.log) ·
+[独立编译对照](../../../artifacts/decompile/main-f28-collaborate-verified-oracles/fixture-report.json) ·
+[行为用例](../../../tests/integration/literal_selection_order.mjs)

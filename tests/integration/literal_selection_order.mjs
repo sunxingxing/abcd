@@ -71,6 +71,18 @@ function observe(run, available, chooseLeft, filter, fault) {
 
 const load = async text => (await import(`data:text/javascript,${encodeURIComponent(text)}`)).run;
 
+function recover(label, text, opt) {
+  const output = join(directory, label), input = `${output}.mjs`, abc = `${output}.abc`;
+  writeFileSync(input, text);
+  execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=24', `--opt-level=${opt}`,
+    `--output=${abc}`, input]);
+  execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+  const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+  const record = records.find(row => row.source_status !== 2);
+  assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
+  return load(readFileSync(join(output, record.source), 'utf8'));
+}
+
 function observeChild(run, available, chooseLeft, flag, fault) {
   const events = [];
   const failure = {};
@@ -118,6 +130,59 @@ function observeChild(run, available, chooseLeft, flag, fault) {
   }
 }
 
+async function checkRetainedSpreadPredicates() {
+  const predicates = {
+    disjunction: 'state.left === 1 || state.right === 2',
+    conjunction: 'state.left === 1 && state.right === 2',
+    choice: 'state.left === 1 ? state.right === 2 : state.other === 3',
+  };
+  const observeSpread = async (run, left, right, other, fault) => {
+    const events = [];
+    const failure = {};
+    const event = (name, value) => {
+      events.push(name);
+      if (name === fault) throw failure;
+      return value;
+    };
+    const state = {
+      start() { event('start'); },
+      get left() { return event('left', left); },
+      get right() { return event('right', right); },
+      get other() { return event('other', other); },
+      get next() { return event('next', {get value() { return event('value', 'field'); }}); },
+      handle(error) { assert.equal(error, failure); return event('catch', 'recovered'); },
+    };
+    const result = await run(state);
+    return {events, fields: Object.getOwnPropertyDescriptors(result)};
+  };
+  for (const [name, predicate] of Object.entries(predicates)) {
+    for (const async of [false, true]) {
+      const text = `export ${async ? 'async ' : ''}function run(state) {
+        try {
+          ${async ? 'await ' : ''}state.start();
+          const enabled = ${predicate};
+          return {status: 1, ...(enabled && {code: 2, description: state.next.value})};
+        } catch (error) {
+          return {recovery: state.handle(error)};
+        }
+      }`;
+      const before = await load(text);
+      for (const opt of [0, 2]) {
+        const label = `retained-${name}-${async ? 'async' : 'sync'}-O${opt}`;
+        const after = await recover(label, text, opt);
+        for (const left of [0, 1]) for (const right of [0, 2]) for (const other of [0, 3]) {
+          // A false arm must not read the field. Both arms keep the original
+          // short circuit, getter order and exception dispatch.
+          for (const fault of ['', 'start', 'left', 'right', 'other', 'next', 'value']) {
+            assert.deepEqual(await observeSpread(after, left, right, other, fault),
+              await observeSpread(before, left, right, other, fault), `${label}/${left}/${right}/${other}/${fault}`);
+          }
+        }
+      }
+    }
+  }
+}
+
 try {
   const ordinaryFaults = ['', 'yes', 'count', 'choose', 'left', 'right', 'suffix', 'end'];
   const childFaults = ['', 'emit', 'style', 'copy', 'count', 'title', 'detail', 'flag',
@@ -129,19 +194,9 @@ try {
   ];
   for (const [name, text, trace, faults] of cases) {
     const before = await load(text);
-    const input = join(directory, `${name}.mjs`);
-    writeFileSync(input, text);
     for (const opt of [0, 2]) {
       const label = `${name}-O${opt}`;
-      const output = join(directory, label);
-      const abc = `${output}.abc`;
-      execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=24', `--opt-level=${opt}`,
-        `--output=${abc}`, input]);
-      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
-      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
-      const record = records.find(row => row.source_status !== 2);
-      assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
-      const after = await load(readFileSync(join(output, record.source), 'utf8'));
+      const after = await recover(label, text, opt);
       for (const available of ['absent', 'falsy', 'truthy']) {
         for (const chooseLeft of [false, true]) for (const filter of [false, true]) {
           for (const fault of faults) {
@@ -152,6 +207,7 @@ try {
       }
     }
   }
+  await checkRetainedSpreadPredicates();
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }

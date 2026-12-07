@@ -17,6 +17,28 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `f28faf17` · 条件对象展开读取较早的绑定（2026-12-07）
+
+- `1109943/CollaborateControlService.ets` 从拒绝转为完整。方法
+  `1111993/requestStream` 原先把对象分配前已合流的条件并入分配后的展开。
+  较早的选择无法跨过 PC 633 的分配，依赖关闭又撤回了已通过局部检查的展开。
+  现在使用已有值可用性与 Commit 支配证明，保留较早的绑定，再独立检查展开的
+  两条路径、效果和异常归属。[分组跟踪](../../../artifacts/decompile/main-f28-collaborate-group-trace/trace.log) ·
+  [适用边界](shape-restrictions-audit.md#retained-predicates-before-literal-fields-2026-12-07)
+- Release 使用 `--workers 8` 导出 71,271 字节 ArkTS，通过 SDK 语法检查。
+  PC 633、644、671、683 分别保留分配、选择、属性定义、展开的源码映射。
+  四条记录的定向对照中，11 份已有制品逐字节一致。SDK O2 的六个失败变体转为
+  完整，十个原本完整的变体共 120 份制品逐字节一致。8 项定向 CTest 通过，
+  新增 672 次夹具行为比较，另有 45 次真实展开片段的隔离比较。
+  整个应用的 Ark VM 执行尚未验证。
+  [实样与位置](../../../artifacts/decompile/main-f28-collaborate-production/report.json) ·
+  [夹具对照](../../../artifacts/decompile/main-f28-collaborate-verified-oracles/fixture-report.json) ·
+  [CTest](../../../artifacts/decompile/main-f28-collaborate-verified-oracles/ctest.log) ·
+  [隔离比较](../../../artifacts/decompile/main-f28-collaborate-verified-oracles/oracle.log)
+- 下一条 `1144369/WatermarkOperation.ets` 仍在树阶段拒绝。方法 `1145131`
+  的 PC 3 报 `TreeObligation::kDeferredDeclaration`，期望所有者在 PC 75。
+  [定向清单](../../../artifacts/decompile/main-f28-collaborate-production/record/manifest.json)
+
 ## 仓内动态 ABC `f28faf17` · 受守卫实参的字面量接收者（2026-12-07）
 
 - `1007621/AudioControlOperation.ets` 从拒绝转为完整。方法 `1008042/start`
