@@ -22,6 +22,14 @@
 #include <iterator>
 
 namespace abcd::source {
+std::optional<analysis::OpId> SelectionArmProducer(const analysis::ValueProgram& graph,
+    const EvaluationPlan& evaluation, const SelectionOperand& operand) {
+  if (const auto* assignment = std::get_if<SelectionAssignment>(&operand))
+    return AssignmentProducer(evaluation, assignment->input);
+  const auto* value = std::get_if<analysis::ValueId>(&operand);
+  const auto* origin = value ? std::get_if<analysis::OpResult>(&graph.values[value->value].origin) : nullptr;
+  return origin ? std::optional{origin->op} : std::nullopt;
+}
 namespace {
 using namespace analysis;
 struct BlockSummary {

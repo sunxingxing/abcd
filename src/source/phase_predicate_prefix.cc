@@ -240,9 +240,8 @@ static PhasePredicatePrefixes IndexPhasePredicate(const analysis::ValueProgram& 
         }
         for (const auto* arm : {&region.right, region.consequent ? &*region.consequent : nullptr}) {
           budget.Step(); if (!arm) continue;
-          const auto* value = std::get_if<ValueId>(arm);
-          const auto* origin = value ? std::get_if<OpResult>(&graph.values[value->value].origin) : nullptr;
-          if (origin) remember_enclosure(roots[origin->op.value], region.branch);
+          if (const auto producer = SelectionArmProducer(graph, plan, *arm))
+            remember_enclosure(roots[producer->value], region.branch);
         }
         for (const auto input : {region.keep_input, region.evaluate_input}) {
           budget.Step(); if (input) remember_phi(*input, {region.branch, region.merged, region.copy_arms});

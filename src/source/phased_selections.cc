@@ -2,6 +2,7 @@
 #include <map>
 
 #include "../analysis/value_edits.h"
+#include "assignment_values.h"
 #include "checked_read_event.h"
 #include "derived_native_protocol.h"
 #include "evaluation_disposition.h"
@@ -934,8 +935,10 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
           if (pending.size() >= graph.ops.size()) return {};
           pending.push_back(root); continue;
         }
-        if (evaluation.operations[root.value].kind != EvaluationKind::kPhiInput ||
-            !graph.ops[root.value].result) return {};
+        const auto& root_placement = evaluation.operations[root.value];
+        if (root_placement.kind != EvaluationKind::kPhiInput ||
+            (!graph.ops[root.value].result && (!root_placement.consumer ||
+             AssignmentProducer(evaluation, *root_placement.consumer) != root))) return {};
         if (producer && *producer != root && !reference_inputs) return {};
         if (reference_inputs && (!producer || *producer != root)) {
           if (phi_roots.size() == phi_roots.capacity()) {
@@ -1000,13 +1003,16 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
         const bool discarded_effects = arm_effects.size() != first_effect;
         if (phi_roots.size() > 1 || (!producer && discarded_effects && !pending.empty())) return {};
         if (producer) {
+          if (evaluation.operations[producer->value].consumer != input) return {};
+          // An assignment can own this incoming occurrence even though its
+          // VM store has no SSA result. The original value is the stored RHS.
+          if (AssignmentProducer(evaluation, input) == producer)
+            return Arm{at, edge, SelectionAssignment{input}, *merged, {}, 1, pure};
           // Phased graphs keep register copies; a verified alias of the
           // producer's result is the same value on this edge.
           const auto actual = ResolveEvaluationOperand(evaluation, use.operand);
           const auto* final = std::get_if<ValueId>(&actual);
-          if (!final || graph.ops[producer->value].result != *final ||
-              evaluation.operations[producer->value].consumer != input)
-            return {};
+          if (!final || graph.ops[producer->value].result != *final) return {};
           return Arm{at, edge, *final, *merged, {}, 1, pure};
         }
         // Discarded effects already own their ordered intervals. They do not

@@ -1,5 +1,24 @@
 # 当前状态
 
+## 外部动态 ABC · 分相实参里的条件赋值（2026-12-07）
+
+- `f0044/976645` 的 `q27.mjs` 由拒绝转为完整。方法 `976859` 先读
+  `put`，再在第二实参的一条分支写 `transId` 并把写入值传入原合流边，
+  最后在 PC `248` 调用。分相选择以前要求实参分支的根自带 SSA 结果。
+  现在沿已有 `AssignmentProducer` 证书绑定确切的 Phi 输入，保留
+  `SelectionAssignment` 的写入与结果。分支作用域、异常复制及前缀
+  对应复用同一操作。原有图和来边继续作为证明输入。
+- O0/O2 覆盖带 setter 的条件实参、其后的兄弟实参、写入和调用抛错。
+  9 项定向测试通过。分相 Phi 实参测试共 372 组行为对照。6 份完整
+  夹具和 15 份已发布真实源码连同位置映射、声明和元数据逐字节一致。
+  `q27.mjs` 通过 Node 语法检查。SDK 拒绝其发布原文中带引号的导出名，
+  将同一个导出名写成标识符的验证副本通过 O0/O2 回编。
+  [定向对照](../../../artifacts/decompile/main-dynamic-call-reference-roundtrip/comparison.json)
+- `f0151/1718126` 和 `f0100/4320302` 的原调用引用拒绝保持可复现。
+  分别停在 `kPrefixEvent` 和 `kScope`，后者同时带受守卫读取的顺序
+  诊断。其余调用引用记录留待按分类定向验证。
+  [三条实样](../../../artifacts/decompile/main-dynamic-call-reference-priority-candidate/)
+
 ## 外部动态 ABC · 计算属性 `super[key]`（2026-12-07）
 
 - `kSuperKeyDomain` 曾将未证明为原始值的键统一拒绝。Ark 在键转换前
