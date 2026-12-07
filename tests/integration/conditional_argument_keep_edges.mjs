@@ -221,6 +221,91 @@ async function checkStagedObjectSnapshots() {
   console.log(`${count} staged object snapshot comparisons`);
 }
 
+async function checkNestedPhasedKeepEdges() {
+  const variants = [
+    'flag ? (box()?.get() ?? spare) : (box()?.value ?? 3)',
+    'flag ? (box()?.value ?? spare) : (box()?.other ?? 3)',
+    'flag ? (config.box?.get() ?? spare) : (config.box?.value ?? 3)',
+  ];
+  async function trace(run, flag, value, failAt) {
+    const events = [];
+    const failure = new Error('original exception');
+    const event = (name, result) => {
+      events.push(name);
+      if (events.length === failAt) throw failure;
+      return result;
+    };
+    const target = {
+      get emit() {
+        return event('lookup', function (...args) {
+          assert.equal(this, target);
+          return event('invoke', args);
+        });
+      },
+      before() { return event('before await'); },
+      fail(error) { assert.equal(error, failure); return event('handler'); },
+    };
+    const record = {
+      get first() { return event('first', value); },
+      get positive() { return event('positive', value); },
+      get negative() { return event('negative', value); },
+      get value() { return event('read value', value); },
+      get other() { return event('read other', value); },
+      get get() {
+        return event('lookup inner', function () {
+          assert.equal(this, record);
+          return event('invoke inner', value);
+        });
+      },
+    };
+    const box = () => {
+      Object.defineProperty(target, 'emit', {
+        configurable: true,
+        value() { assert.fail('member lookup moved after an argument'); },
+      });
+      return event('box', value === 'absent' ? undefined : record);
+    };
+    try {
+      return {events, result: await run(target, {get box() { return box(); }}, box, flag, 'spare', 'tail')};
+    } catch (error) {
+      assert.equal(error, failure);
+      return {events, rejected: true};
+    }
+  }
+  let count = 0;
+  for (const [index, operand] of variants.entries()) {
+    const call = `return target.emit(box()?.first ?? spare,
+      flag ? (box()?.positive ?? -1) : (box()?.negative ?? -1), ${operand}, flag, marker);`;
+    for (const [route, body] of [
+      ['try', `try { ${call} } catch (error) { return target.fail(error); }`],
+      ['async', call],
+      ['await', `await target.before(); ${call}`],
+    ]) {
+      const name = `nested-keep-${index}-${route}`;
+      const text = `export ${route === 'try' ? '' : 'async '}function run(target, config, box, flag, spare, marker) { ${body} }`;
+      const input = join(directory, `${name}.js`), abc = `${input}.abc`, output = join(directory, name);
+      writeFileSync(input, text);
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
+        '--opt-level=2', `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${name} ${JSON.stringify(record?.source_failure)}`);
+      const original = await load(text);
+      const recovered = await load(readFileSync(join(output, record.source), 'utf8'));
+      for (const flag of [false, true]) for (const value of ['absent', undefined, null, 0, 'present']) {
+        const outcome = await trace(original, flag, value, 0);
+        for (let failAt = 0; failAt <= outcome.events.length; ++failAt) {
+          assert.deepEqual(await trace(recovered, flag, value, failAt), await trace(original, flag, value, failAt),
+            `${name}/${flag}/${value}/${failAt}`);
+          ++count;
+        }
+      }
+    }
+  }
+  console.log(`${count} nested phased keep-edge comparisons`);
+}
+
 try {
   for (const [name, body] of Object.entries(fixtures)) {
     const text = `export function run(state) { ${body} }`;
@@ -247,6 +332,7 @@ try {
   }
   await checkComputedSnapshotOperands();
   await checkStagedObjectSnapshots();
+  await checkNestedPhasedKeepEdges();
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }
