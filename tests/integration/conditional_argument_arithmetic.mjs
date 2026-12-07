@@ -136,6 +136,9 @@ async function checkRetainedCallCompletions(root) {
   const nativeSecond = optionalRead('b', 'next', {directNull: true, directUndefined: true});
   const nativeThird = optionalRead('c', 'last', {directNull: true});
   const nativeAddition = arithmeticCall(`${inner} + ${nativeSecond}`, nativeThird);
+  const earlySelection = optionalRead('b', 'next', {directNull: true});
+  const selectedArithmetic = operator =>
+    `config.outer((${inner} ${operator} ${earlySelection}) + ${third}, false)`;
   const cases = {
     retainedCallBranch: `try { ${prefix} ${branch} } catch (error) { return config.fail(error); }`,
     retainedCallArgument: `try { ${prefix}
@@ -149,6 +152,10 @@ async function checkRetainedCallCompletions(root) {
     nativeTestAddition: protectedReturn(nativeAddition),
     nativeTestSubtraction: protectedReturn(arithmeticCall(`${inner} - ${nativeSecond}`, nativeThird)),
     nativeTestBeforeTry: `const result = ${nativeAddition}; ${protectedReturn('config.post(result)')}`,
+    selectedArithmeticArgument: protectedReturn(selectedArithmetic('+')),
+    selectedSubtractionArgument: protectedReturn(selectedArithmetic('-')),
+    selectedArgumentBeforeTry: `const result = ${selectedArithmetic('+')};
+      ${protectedReturn('config.post(result)')}`,
   };
   function observe(make, setInputs, mode, fault) {
     const trace = [];
@@ -195,7 +202,7 @@ async function checkRetainedCallCompletions(root) {
     }
     setInputs({
       get name() { at('source name'); return null; },
-      get next() { at('source next'); return selected; },
+      get next() { at('source next'); return mode === 'not-ready' ? null : selected; },
       get last() { at('source last'); return undefined; },
     }, {get zero() { at('initial value'); return 7; }});
     let exposed;

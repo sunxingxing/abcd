@@ -1,5 +1,28 @@
 # 按用户要求进行的恢复条件审计
 
+## 保留已发布选择中的首次保存（2026-12-08）
+
+1. **共因。** `Composition` 的前向组合已能证明 PC `526` 的
+   读取由 PC `533` 的首次观察保存，但反向发布遗漏了所属选择
+   PC `539`。后续求值区间将 PC `526` 视为独立事件，无法让
+   PC `485` 的已完成调用和两个算术后继组成完整实参。新增 O0
+   夹具在旧版复现外层成员引用拒绝。
+2. **近邻。** O0/O2 夹具覆盖加法、减法、浅层与外层连续实参，
+   逐事件注入异常并核对接收者、强制转换、空值短路和 catch。
+   保留 `retainedCallBranch` 及 `nested-try` 的既有正确路径。
+   这两类在候选扩展到无关谓词或抢占已有候选时分别回退。
+3. **适用条件。** 选择必须已经发布且 Phi 完整，实际输入必须由
+   正等待成员引用放置的实参持有。当前组合已能放置该引用时，
+   保留已证的候选。新的保存仍使用相同的首次观察和后续读取
+   可用性、原始顺序区间与异常快照检查。
+4. **所有者。** 保存组合复用选择发现返回的 `ReferenceArguments`
+   和既有区间记录。独立复验重新核对该谓词的实际操作数。复用
+   此前的外层引用扩展与发布事务，沿用同一图和现有求值索引。
+   [原始顺序阻塞](../../../artifacts/decompile/main-f0147-cdn-enclosing-order/real.log) ·
+   [首次保存轨迹](../../../artifacts/decompile/main-f0147-cdn-predicate-snapshot-trace/real.log) ·
+   [夹具基线](../../../artifacts/decompile/main-f0147-cdn-predicate-snapshot-final-red/ctest.log) ·
+   [行为回归](../../../tests/integration/conditional_argument_arithmetic.mjs)
+
 ## 早期实参中的选择前缀与引用复验（2026-12-08）
 
 1. **共因。** `OperandSelections::Prefix` 检查内联实参尾部时，

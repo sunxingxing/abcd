@@ -1,5 +1,24 @@
 # 当前状态
 
+## 外部动态 ABC · 保留已发布选择中的首次保存（2026-12-08）
+
+- `f0147/1026588` 的 `HomePagePopupHelper.mjs` 完整恢复并通过
+  Node 语法检查。`CDNDialog` 在 PC `526` 读取属性，PC `533`
+  首次比较并保存值，PC `564` 和 `610` 读取同一保存值。条件
+  PC `539` 已拥有该比较，但此前无法保留它的保存组合，导致
+  PC `614` 与 `758` 的连续加法无法接到 PC `768` 的引用。
+- 已发布选择可承接谓词里的首次保存，条件是它属于尚待放置的成员
+  实参。外层引用已有完整候选时优先保留该候选，避免另行接管其
+  谓词。复用已有的选择归属、实际使用点、求值区间和异常证明。
+- 以 `--workers 8` 对照 `f8d0fe6ab`，九份同名记录完整数
+  8 → 9。原有八份源码和位置映射、全部声明与元数据逐字节一致。
+  10 项定向 CTest 全部通过，覆盖新增 O0/O2 算术实参、首次保存的
+  短路及保护区外的调用。基线在 `selectedArithmeticArgument-O0`
+  复现成员引用拒绝。
+  [目标源码](../../../artifacts/decompile/main-f0147-cdn-independent-root-copies/f0147/sources/@ctclient/commonview/src/main/ets/helper/HomePagePopupHelper.mjs) ·
+  [记录回放](../../../artifacts/decompile/main-f0147-cdn-independent-root-copies/results.json) ·
+  [测试日志](../../../artifacts/decompile/main-f0147-cdn-final-tests/ctest.log)
+
 ## 外部动态 ABC · 早期实参中的选择前缀与引用复验（2026-12-08）
 
 - `f0145/1085116` 的 `HomePagePopupHelper.mjs` 完整恢复并通过
