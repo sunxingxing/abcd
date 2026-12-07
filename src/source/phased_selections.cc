@@ -390,15 +390,21 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
   std::vector<std::optional<OpId>> predicate_roots;
   std::vector<std::size_t> prefix_visits;
   std::size_t prefix_epoch = 0;
-  // A shared-arm decision owns several scalar tests. Index only those
-  // secondary tests, and only when a forwarded prefix has several readers.
+  // Both scalar tests and nested regions over the same phi can belong to one
+  // decision that consumes a retained prefix value.
+  struct ConditionScope {
+    std::optional<SelectionScopeClaim> scalar;
+    std::optional<OpId> outer;
+  };
   const auto by_branch = [&](OpId left, OpId right) { budget.Step(); return left < right; };
-  std::optional<std::pmr::map<OpId, SelectionScopeClaim, decltype(by_branch)>> condition_owners;
+  std::optional<std::pmr::map<OpId, ConditionScope, decltype(by_branch)>> condition_owners;
   const auto index_conditions = [&](const SelectionRegion& region) {
     for (const auto& condition : region.conditions) {
       budget.Step();
-      if (condition.branch != region.branch)
-        (*condition_owners)[condition.branch].Include(region.branch);
+      if (condition.branch == region.branch) continue;
+      auto& claim = (*condition_owners)[condition.branch].scalar;
+      if (!claim) claim.emplace();
+      claim->Include(region.branch);
     }
   };
   const auto branch_commit = [&](OpId branch) -> std::optional<WorkBlockId> {
@@ -410,21 +416,46 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
         commit.operation != branch) return {};
     return edge.target;
   };
+  const auto branch_region = [&](OpId branch) -> const SelectionRegion* {
+    if (header_regions.empty()) return nullptr;
+    const auto commit = branch_commit(branch);
+    if (!commit || !header_regions[commit->value]) return nullptr;
+    return &result[header_regions[commit->value] - 1];
+  };
+  const auto enclosing = [&](OpId branch) -> std::optional<OpId> {
+    budget.Step();
+    const auto cached = condition_owners->find(branch);
+    if (cached != condition_owners->end() && cached->second.outer) return cached->second.outer;
+    const auto* child = branch_region(branch);
+    if (!child || !child->parent) return {};
+    const auto* parent = branch_region(*child->parent);
+    return parent && parent->merged == child->merged ? child->parent : std::nullopt;
+  };
   const auto condition_owner = [&](OpId branch) -> std::optional<OpId> {
     if (!condition_owners) {
       condition_owners.emplace(by_branch, &arm_scratch);
       for (const auto& region : result) { budget.Step(); index_conditions(region); }
     }
     const auto owner = condition_owners->find(branch);
-    if (owner == condition_owners->end()) return branch;
-    // The same scalar branch may also be the header of a separate region.
-    // Borrow its published Before→Commit edge and the current header index,
-    // so either discovery order leaves the competing ownership unresolved.
-    budget.Step();
-    if (header_regions.empty()) return {};
-    const auto commit = branch_commit(branch);
-    if (!commit || header_regions[commit->value]) return {};
-    return owner->second.Owner();
+    if (owner != condition_owners->end() && owner->second.scalar) {
+      // A scalar claim can compete with a distinct selection at that header.
+      const auto commit = branch_commit(branch);
+      if (!commit || header_regions.empty() || header_regions[commit->value]) return {};
+      const auto scalar = owner->second.scalar->Owner();
+      if (!scalar) return {};
+      branch = *scalar;
+    }
+    // A parent can subsequently become an arm of a larger decision. Compress
+    // only confirmed same-phi parent links; the stored root can keep growing.
+    auto root = branch;
+    while (const auto parent = enclosing(root)) root = *parent;
+    for (auto cursor = branch; cursor != root;) {
+      const auto next = enclosing(cursor);
+      RequireTree(next.has_value(), TreeStructureError::kOwnership);
+      (*condition_owners)[cursor].outer = root;
+      cursor = *next;
+    }
+    return root;
   };
   const auto predicate_branch = [&](OpId consumer) -> std::optional<OpId> {
     if (!predicate_roots.empty() && predicate_roots[consumer.value])
@@ -580,6 +611,15 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     const auto branch = owner ? predicate_branch(*owner) : std::nullopt;
     return branch ? std::optional{PredicateConsumer{*branch, 0, *owner}} : std::nullopt;
   };
+  const auto by_edge = [&](EdgeId left, EdgeId right) { budget.Step(); return left < right; };
+  std::optional<std::pmr::map<EdgeId, SelectionScopeClaim, decltype(by_edge)>> arm_owners;
+  const auto index_arms = [&](const SelectionRegion& region) {
+    const auto include = [&](std::optional<EdgeId> edge) {
+      if (edge) (*arm_owners)[*edge].Include(region.branch);
+    };
+    include(region.keep_input); include(region.evaluate_input);
+    for (const auto& condition : region.conditions) { budget.Step(); include(condition.shared_input); }
+  };
   const auto owns_forwarding = [&](const SelectionRegion& test, ValueId value, std::size_t expected) {
     const auto exact_input = [&](std::optional<EdgeId> edge) {
       if (!edge || !inputs[edge->value]) return false;
@@ -591,6 +631,31 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     for (const auto& condition : test.conditions) {
       budget.Step();
       count += exact_input(condition.shared_input);
+    }
+    if (count == expected) return true;
+    const bool nested = std::holds_alternative<SelectionChild>(test.right) ||
+        (test.consequent && std::holds_alternative<SelectionChild>(*test.consequent));
+    if (count > expected || !nested) return false;
+    // A nested arm can own the keep edge. Index existing edge claims once,
+    // then follow only this value's forwarding uses. Rewalking a subtree for
+    // each tested value would revisit unrelated arms of a large decision.
+    if (!arm_owners) {
+      arm_owners.emplace(by_edge, &arm_scratch);
+      for (const auto& region : result) { budget.Step(); index_arms(region); }
+    }
+    const auto& visible = source_uses();
+    count = 0;
+    for (auto at = visible.heads[value.value]; at; at = visible.next[at->value]) {
+      budget.Step();
+      const auto& use = graph.uses[at->value];
+      const auto* reader = std::get_if<OpId>(&use.owner);
+      const auto input = reader && std::holds_alternative<ValueCopy>(graph.ops[reader->value].operation) ?
+          arm_input(*reader) : at;
+      if (!input || !is_forwarded_input(*input) || forwarding_origin(*input) != *at) continue;
+      const auto edge = std::get<EdgeId>(*graph.uses[input->value].incoming);
+      const auto claim = arm_owners->find(edge);
+      const auto branch = claim == arm_owners->end() ? std::nullopt : claim->second.Owner();
+      if (branch && condition_owner(*branch) == test.branch) ++count;
     }
     return count == expected;
   };
@@ -1423,6 +1488,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     if (!header_regions.empty()) header_regions[b] = static_cast<std::uint32_t>(result.size() + 1);
     region_leaves.push_back(leaves);
     if (condition_owners) index_conditions(region);
+    if (arm_owners) index_arms(region);
     result.push_back(std::move(region));
     for (const auto* side : {&*yes, &*no}) if (side->child) {
       result[*side->child].parent = branch;
@@ -1558,6 +1624,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
   retire(prefix_visits);
   retire(pending_prefixes);
   condition_owners.reset();
+  arm_owners.reset();
   exception_consumers.clear();
   copied_forwarding.clear();
   child_transfers.clear();

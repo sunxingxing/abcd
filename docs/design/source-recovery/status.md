@@ -1,5 +1,38 @@
 # 当前状态
 
+## 外部动态 ABC · 嵌套选择中的保持边（2026-12-08）
+
+- `f0153/2669371` 的 `MaterialPlaybackItemRepository.mjs` 和
+  `f0153/3602540` 的 `PlaybackItemRepository.mjs` 完整恢复。
+  两个方法的外层调用均在 PC `2050`。第三个实参的两个空值测试
+  属于同一选择，原始保持边由嵌套子臂持有。旧发现只接上第一层，
+  实参区间校验遇到未归属的第二条正常边，报 `kLaterEdge`。
+  现在沿同 Phi 父子归属找到保持边，并复核原始读值。
+- `--workers 8` 对照 `4870a83b3`，2 个 ABC 的 44 条定向记录
+  完整数 41 → 44。另 1 条转完整的是 `f0153/3567081`
+  `DownloadManager.mjs`。原有 41 份完整源码和位置映射、全部
+  声明与元数据逐字节一致，新增的三份源码通过 Node 语法检查。
+  `f0153` 这批 14 条原同类记录全部完整。
+  同样的 8 worker 反序回放中，`f0151` 批次约 7.36 → 7.39 秒；
+  `f0153` 批次约 0.96 → 1.82 秒。拆开 `f0153` 后，原有
+  11 条约 0.99 → 1.12 秒，转完整的 3 条约 0.60 → 0.82 秒，
+  新输出共 171,031 字节。候选两个批次的峰值 RSS 分别为
+  339,804,160 和 203,898,880 字节。
+- SDK API 24 的 64 个匹配探针完整数 27 → 36，原有完整产物逐字节
+  一致。9 个 O2 夹具覆盖 `try`、async 和已有 await 的 async，
+  完成 810 组行为对照。检查当前臂、getter 顺序、接收者、0 与
+  空值的不同结果、捕获和逐事件抛错。O0 近邻仍可在更早的前缀
+  或普通实参归属处拒绝。31 项定向 CTest 通过。
+- 同类下一条 `f0155/218883` 的 `WantMgr.mjs` 已定向复现，
+  方法 `219070` 在 PC `263` 报 `kPrefixEvent`。
+  [两条原始指令流](../../../artifacts/decompile/main-f0153-playback-item-repository-probe/) ·
+  [原版失败及探针对照](../../../artifacts/decompile/main-f0153-playback-fixture-evidence/) ·
+  [定向记录对照](../../../artifacts/decompile/main-f0153-playback-final-parity/comparison.json) ·
+  [反序计时](../../../artifacts/decompile/main-f0153-playback-reversed-timing/measurements.json) ·
+  [拆分计时](../../../artifacts/decompile/main-f0153-playback-split-timing/measurements.json) ·
+  [定向测试](../../../artifacts/decompile/main-f0153-playback-final-tests/ctest.log) ·
+  [通用性审计](shape-restrictions-audit.md#嵌套选择中的保持边2026-12-08)
+
 ## 外部动态 ABC · 条件结果的同次寄存器快照（2026-12-08）
 
 - `f0153/833048` 的 `MirrorAction.mjs` 完整恢复。方法 `833371`
