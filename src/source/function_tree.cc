@@ -880,11 +880,25 @@ class TreeBuilder {
     // host a save whose entry is in that key's evaluation.
     return PlainFieldValue(id) && !tree_.properties[id.value].computed_key;
   }
-  bool CloseFieldTail(const ThrowExpressions& stage) const {
+  bool LocalCloseStage(const ThrowExpressions& stage) const {
     const auto entry = stage.placement.operation;
     if (!iteration_ || stage.root != entry || entry.value >= iteration_->close_stages.before.size()) return false;
     const auto site = iteration_->close_stages.before[entry.value];
     return site && iteration_->StageEntry(site->unit).edge == stage.placement.edge;
+  }
+  bool NestedLiteralCloseStage(const ThrowExpressions& stage) const {
+    // This exact operand has moved inside the literal. Keep its private
+    // close save there, before the original operation can throw.
+    const auto& placement = evaluation_.operations[stage.root.value];
+    if (placement.kind != EvaluationKind::kNestedLiteral || !placement.consumer ||
+        placement.consumer != NestedLiteralUse(evaluation_, stage.root) || !LocalCloseStage(stage))
+      return false;
+    const auto& input = graph_.uses[placement.consumer->value];
+    const auto* consumer = std::get_if<analysis::OpId>(&input.owner);
+    if (input.role == analysis::OperandRole::kStoredValue && consumer)
+      if (const auto property = forest_.initializers[consumer->value])
+        return PlainFieldValue(*property);
+    return true;
   }
   bool InlineLiteralStage(const ThrowExpressions& stage) const {
     if (evaluation_.exception_stage_domain != ExceptionStageDomain::kUniform ||
@@ -911,13 +925,13 @@ class TreeBuilder {
         if (InlineLiteralStage(stage)) {
           ++field_prefixes_;
           has_inline_literal_stages_ = true;
-        }
+        } else if (NestedLiteralCloseStage(stage)) ++field_prefixes_;
         continue;
       }
       if (stage.placement.operation == stage.root) {
         if (PlainFieldValue(*property)) {
           ++field_snapshots_;
-          has_close_field_tails_ |= CloseFieldTail(stage);
+          has_close_field_tails_ |= LocalCloseStage(stage);
         }
       } else field_prefixes_ += FieldStagePrefix(*property);
     }
@@ -1758,9 +1772,6 @@ class TreeBuilder {
         VisitExpressionChildren(tree_, tree_.expressions[expression.value].expression, admit);
       }
     }
-    if (!logicals_.empty() || has_inline_literal_stages_) {
-      Grow(replacements, size); replacements.resize(size);
-    }
     std::vector<std::uint8_t> composed;
     if (has_inline_literal_stages_) {
       // Only an enclosed literal can put its standalone save between a
@@ -1873,7 +1884,7 @@ class TreeBuilder {
         continue;
       }
       const auto field = forest_.initializers[operation.value];
-      if (field && PlainFieldValue(*field) && CloseFieldTail(range)) continue;
+      if (field && PlainFieldValue(*field) && LocalCloseStage(range)) continue;
       if (field && entry == operation && PlainFieldValue(*field) && root &&
           !selected.empty() && selected[root->value] == Selection::kStaged) {
         // The selected RHS already has a save for its own throw. Keep the
@@ -1886,7 +1897,8 @@ class TreeBuilder {
         }
       }
       const auto property = entry != operation && field && FieldStagePrefix(*field) ? field : std::nullopt;
-      const bool literal = root && !field && !composed.empty() && composed[root->value] && InlineLiteralStage(range);
+      const bool literal = root && !field && (NestedLiteralCloseStage(range) ||
+          (!composed.empty() && composed[root->value] && InlineLiteralStage(range)));
       if (!root || (!property && !literal && (selected.empty() || selected[root->value] == Selection::kOutside))) continue;
       Require(range.count != 0, Error::kOwnership);
       if (!selected.empty() && !literal) {
@@ -1911,6 +1923,9 @@ class TreeBuilder {
         if (member_stages.empty()) Grow(member_stages, forest_.throws.size());
         member_stages.push_back({*root, expression, last});
       } else {
+        if (replacements.empty()) {
+          Grow(replacements, size); replacements.resize(size);
+        }
         Require(!replacements[root->value], Error::kOwnership);
         replacements[root->value] = expression;
         if (literal && field_snapshots_) field_prefixes.push_back(expression);
@@ -1989,7 +2004,7 @@ class TreeBuilder {
       if (!property || !PlainFieldValue(*property)) continue;
       // A folded field's save belongs after its key and value, at the
       // operation's own throw boundary even if the RHS has no other saves.
-      if (CloseFieldTail(range)) { tails.push_back(i); continue; }
+      if (LocalCloseStage(range)) { tails.push_back(i); continue; }
       const auto& groups = evaluation_.exception_emission.entries;
       // A shared group's other throw ports still need their own position
       // proof. This tail holds the copy for the definition's original port.
