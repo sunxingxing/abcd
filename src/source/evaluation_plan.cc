@@ -1909,22 +1909,30 @@ std::variant<EvaluationPlan, EvaluationFailure> FinishResultSavedEvaluation(
           pending_reference([&] { checked.Step(); })) {
         // A completed inner Reference can unlock an outer one. Reserve work
         // to keep the original result composition if the joint proof refuses.
-        auto grant = checked.Remaining();
-        grant.work /= 2;
-        TreeCheckBudget trial(grant);
+        const auto try_publication = [&](auto attempt) {
+          auto grant = checked.Remaining();
+          grant.work /= 2;
+          TreeCheckBudget trial(grant);
+          bool published = false;
+          try {
+            published = attempt(graph, plan, trial, for_of, exception_regions);
+          } catch (const EvaluationFailure&) {
+            trial.Step(trial.Remaining().work);
+          } catch (Error) {
+            trial.Step(trial.Remaining().work);
+          } catch (TreeStructureError) {
+            trial.Step(trial.Remaining().work);
+          }
+          checked.Step(trial.Work());
+          if (published) checked.Admit(trial.ActiveBytes(), 1);
+          return published;
+        };
         plan.result_saved->selection_prefixes = true;
-        try {
-          adopted = TryResultSavedSelections(graph, plan, trial, for_of, exception_regions);
-        } catch (const EvaluationFailure&) {
-          trial.Step(trial.Remaining().work);
-        } catch (Error) {
-          trial.Step(trial.Remaining().work);
-        } catch (TreeStructureError) {
-          trial.Step(trial.Remaining().work);
-        }
+        adopted = try_publication(TryResultSavedSelections);
         plan.result_saved->selection_prefixes = adopted;
-        checked.Step(trial.Work());
-        if (adopted) checked.Admit(trial.ActiveBytes(), 1);
+        // Recheck newly available argument intervals once. A rejected
+        // extension keeps the already verified selection and save plan.
+        if (adopted) try_publication(ExtendResultSavedSelections);
       }
       if (!adopted) {
         const auto verified = VerifyPhasedEvaluationPlan(graph, plan, checked.Remaining(), for_of, exception_regions);

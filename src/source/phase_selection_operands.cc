@@ -10,6 +10,7 @@
 #include "../analysis/phased_availability_scope.h"
 #include "../analysis/value_edits.h"
 #include "../analysis/value_flow.h"
+#include "assignment_values.h"
 #include "call_plan.h"
 #include "checked_read_event.h"
 #include "derived_native_protocol.h"
@@ -3560,21 +3561,25 @@ namespace {
 // plan. Until their joint replay succeeds, journal only the touched slots.
 class SelectionPublication {
  public:
+  SelectionPublication(EvaluationPlan& plan, TreeCheckBudget& budget)
+      : plan_(plan), budget_(budget) {}
   SelectionPublication(EvaluationPlan& plan, TreeCheckBudget& budget, std::size_t saved_count)
-      : plan_(plan), budget_(budget), first_(plan.phase_selections.empty()) {
+      : SelectionPublication(plan, budget) {
     std::vector<ValueId> saved;
     budget_.Admit(saved_count, sizeof(ValueId)); saved.reserve(saved_count);
     budget_.Admit(saved.capacity() - saved_count, sizeof(ValueId));
     budget_.Step(plan_.saved_selections.size());
     saved.assign(plan_.saved_selections.begin(), plan_.saved_selections.end());
-    saved.swap(plan_.saved_selections); previous_saved_ = std::move(saved);
+    saved.swap(plan_.saved_selections); previous_saved_.emplace(std::move(saved));
+    first_ = plan.phase_selections.empty();
   }
   ~SelectionPublication() {
     if (accepted_) return;
     for (auto at = undo_.rbegin(); at != undo_.rend(); ++at)
       std::visit([](const auto& edit) { *edit.slot = edit.original; }, *at);
     if (previous_rows_) plan_.phase_selections = std::move(*previous_rows_);
-    plan_.saved_selections = std::move(previous_saved_);
+    if (previous_saved_) plan_.saved_selections = std::move(*previous_saved_);
+    if (previous_composition_) plan_.result_saved->composition = std::move(*previous_composition_);
     if (first_) {
       plan_.logical_values = decltype(plan_.logical_values){};
       plan_.phase_transports = decltype(plan_.phase_transports){};
@@ -3599,17 +3604,22 @@ class SelectionPublication {
     previous_rows_.emplace(std::move(plan_.phase_selections));
     plan_.phase_selections = std::move(rows);
   }
+  void Composition(ResultSavedComposition&& composition) {
+    previous_composition_.emplace(std::move(plan_.result_saved->composition));
+    plan_.result_saved->composition = std::move(composition);
+  }
   void Accept() {
     budget_.Release(undo_.capacity() * sizeof(Undo)); accepted_ = true;
   }
  private:
   template <class Slot> struct Edit { Slot* slot; Slot original; };
-  using Undo = std::variant<Edit<OpEvaluation>, Edit<std::optional<OpId>>, Edit<std::optional<UseId>>>;
+  using Undo = std::variant<Edit<OpEvaluation>, Edit<OpId>, Edit<std::optional<OpId>>, Edit<std::optional<UseId>>>;
   EvaluationPlan& plan_;
   TreeCheckBudget& budget_;
-  bool first_, accepted_ = false;
+  bool first_ = false, accepted_ = false;
   std::vector<Undo> undo_;
-  std::vector<ValueId> previous_saved_;
+  std::optional<std::vector<ValueId>> previous_saved_;
+  std::optional<ResultSavedComposition> previous_composition_;
   std::optional<std::vector<PhaseSelectionOperand>> previous_rows_;
 };
 }
@@ -4143,6 +4153,25 @@ bool RefreshPhaseSelectionExecutions(const ValueProgram& graph, EvaluationPlan& 
     TreeCheckBudget& budget, bool discover) {
   return RefreshPhaseSelectionExecutions(graph, plan, budget, discover, {});
 }
+static RetainedArmTrial VerifySelectionPublication(const ValueProgram& graph, EvaluationPlan& plan,
+    SelectionPublication& publication, TreeCheckBudget& budget, const ForOfEvaluationInput* for_of,
+    const ExceptionRegions* exception_regions, std::size_t replaced_bytes = 0) {
+  ExceptionCopyEmission emission;
+  const auto verified = VerifyEvaluationForFlow(graph, plan, budget.Remaining(),
+      EvaluationFlow::kPhased, for_of, exception_regions, &emission);
+  if (const auto* work = std::get_if<std::uint64_t>(&verified)) {
+    budget.Step(*work);
+    budget.Admit(emission.AllocatedBytes(), 1);
+    plan.allocated_bytes -= plan.exception_emission.AllocatedBytes() + replaced_bytes;
+    plan.exception_emission = std::move(emission);
+    publication.Accept();
+    plan.allocated_bytes += budget.ActiveBytes();
+    return RetainedArmTrial::kPublished;
+  }
+  // A rejected complete replay does not report partial work.
+  budget.Step(budget.Remaining().work);
+  return RetainedArmTrial::kRefused;
+}
 static RetainedArmTrial PublishVerifiedSelections(const ValueProgram& graph, EvaluationPlan& plan,
     std::vector<PhaseSelectionOperand> operands, std::size_t saved_count, TreeCheckBudget& budget,
     const ForOfEvaluationInput* for_of, const ExceptionRegions* exception_regions,
@@ -4163,21 +4192,7 @@ static RetainedArmTrial PublishVerifiedSelections(const ValueProgram& graph, Eva
         return RetainedArmTrial::kDeferred;
     }
   }
-  ExceptionCopyEmission emission;
-  const auto verified = VerifyEvaluationForFlow(graph, plan, budget.Remaining(),
-      EvaluationFlow::kPhased, for_of, exception_regions, &emission);
-  if (const auto* work = std::get_if<std::uint64_t>(&verified)) {
-    budget.Step(*work);
-    budget.Admit(emission.AllocatedBytes(), 1);
-    plan.allocated_bytes -= plan.exception_emission.AllocatedBytes();
-    plan.exception_emission = std::move(emission);
-    publication.Accept();
-    plan.allocated_bytes += budget.ActiveBytes();
-    return RetainedArmTrial::kPublished;
-  }
-  // A rejected complete replay does not report partial work.
-  budget.Step(budget.Remaining().work);
-  return RetainedArmTrial::kRefused;
+  return VerifySelectionPublication(graph, plan, publication, budget, for_of, exception_regions);
 }
 bool TryResultSavedSelections(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
     const ForOfEvaluationInput* for_of, const ExceptionRegions* exception_regions) {
@@ -4228,6 +4243,77 @@ bool TryResultSavedSelections(const ValueProgram& graph, EvaluationPlan& plan, T
   budget.Release(budget.ActiveBytes() - retained);
   return PublishVerifiedSelections(graph, plan, std::move(operands), saved_count, budget,
       for_of, exception_regions) == RetainedArmTrial::kPublished;
+}
+bool ExtendResultSavedSelections(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
+    const ForOfEvaluationInput* for_of, const ExceptionRegions* exception_regions) {
+  Require(plan.result_saved && plan.result_saved->selection_prefixes && budget.ActiveBytes() == 0);
+  // Discovery can have just admitted a complete inner Reference, leaving
+  // its invocation root available to a previously unplaced enclosing call.
+  const auto has_enclosing_reference = [&] {
+    for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+      budget.Step(); const OpId call{static_cast<std::uint32_t>(i)};
+      if (!NeedsMemberReference(graph, plan, call)) continue;
+      const auto property = MemberProperty(graph, plan, call);
+      if (!property || PhasedMemberReferencePlaced(graph, plan, call, *property)) continue;
+      const auto& op = graph.ops[i];
+      for (std::uint32_t ordinal = 0; ordinal < op.use_count; ++ordinal) {
+        budget.Step(); const UseId input{op.first_use.value + ordinal};
+        if (graph.uses[input.value].role != OperandRole::kArgument) continue;
+        const auto inner = EvaluationProducer(graph, plan, input);
+        if (!inner || plan.operations[inner->value].kind != EvaluationKind::kRoot) continue;
+        const auto callee = MemberProperty(graph, plan, *inner);
+        if (callee && plan.phase_references[callee->value] == graph.ops[inner->value].first_use) return true;
+      }
+    }
+    return false;
+  };
+  if (!has_enclosing_reference()) return false;
+  const auto bytes = [](const ResultSavedComposition& composition) {
+    return composition.roots.capacity() * sizeof(OpId) +
+        composition.operands.capacity() * sizeof(ResultSavedOperand);
+  };
+  auto& saved = *plan.result_saved;
+  const auto replaced = bytes(saved.composition);
+  SelectionPublication publication(plan, budget);
+  std::size_t extension_bytes;
+  {
+    const auto extension = PlanResultSavedExpressions(graph, plan, saved.stages, budget);
+    if (extension.roots.empty()) return false;
+    const auto count = saved.composition.roots.size() + extension.roots.size();
+    ResultSavedComposition combined;
+    budget.Array(combined.roots, count);
+    budget.Step(count);
+    std::ranges::merge(saved.composition.roots, extension.roots, combined.roots.begin());
+    budget.Step(count);
+    if (std::ranges::adjacent_find(combined.roots) != combined.roots.end()) return false;
+    const auto old = std::span(saved.composition.operands);
+    budget.Array(combined.operands, old.size() + extension.operands.size());
+    budget.Step(combined.operands.size());
+    std::ranges::copy(old, combined.operands.begin());
+    std::ranges::copy(extension.operands, combined.operands.begin() + old.size());
+    for (const auto& edge : extension.operands) {
+      budget.Step();
+      auto& placement = plan.operations[edge.producer.value];
+      if (placement != saved.original[edge.producer.value]) return false;
+      publication.Assign(placement, edge.placement);
+    }
+    publication.Composition(std::move(combined));
+    extension_bytes = bytes(extension);
+  }
+  budget.Release(extension_bytes);
+  std::size_t root_bytes;
+  {
+    // Remap just the execution anchors using the new operand ownership.
+    // The independent replay below rederives the complete selection rows.
+    const auto roots = IndexPhaseInlineRoots(graph, plan, budget);
+    for (auto& row : plan.phase_selections) {
+      budget.Step(); publication.Assign(row.execution, roots[row.execution.value]);
+    }
+    root_bytes = roots.capacity() * sizeof(OpId);
+  }
+  budget.Release(root_bytes);
+  return VerifySelectionPublication(graph, plan, publication, budget, for_of, exception_regions,
+      replaced) == RetainedArmTrial::kPublished;
 }
 RetainedArmTrial TryRetainedCopyArms(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
     OpId missing_call, const ForOfEvaluationInput* for_of, const ExceptionRegions* exception_regions,

@@ -17592,3 +17592,32 @@ O0/O2 的同步与异步近邻保留相同的捕获帧时完整导出。另一�
 [同图结果保存测试](../../../tests/unit/source/result_saved_composition_test.cc) ·
 [异常绕行及 Phi 反例](../../../tests/unit/source/phase_snapshot_reads_test.cc) ·
 [真实样本对照](../../../artifacts/decompile/main-nested-reference-snapshot-parity/comparison.json)
+
+
+## 拼接已验证的嵌套调用（2026-12-07）
+
+1. `f0151/1718126` 的 PC `2549` 先执行内层调用，PC `2560` 和
+   `2593` 各读取一次它的结果。前一轮定位的首次保存可用性仍成立。原计划
+   先用保存值证书开放条件实参，在这之后内层引用才第一次通过；首次组合时
+   尚无该条件实参。直接合并边的实验又表明选区执行锚点必须随之更新，
+   原锚点会在独立的选区归属校验被拒绝。
+2. 同文件 `CommonLinkItem.mjs` 因同一缺口在外层调用拒绝。独立 SDK
+   O0/O2 夹具覆盖调用结果作为多次观察的实参，以及短路回退和额外观察。
+   Node 在每个可观察步骤注入异常，核对原接收者、抢先获取方法、方法替换后
+   仍调用原方法、正常结果只保存一次和异常路线。
+3. 仅在已有保存计划新发布选区后，存在未放置的成员调用，且其真实实参来自
+   已证明引用的内层调用时尝试。新旧保存都在原始读取发生，原计划已发布的
+   保存边保有独立归属。候选重映射执行锚点，完整选区、先前保存、作用域和
+   异常顺序仍由共同校验重新核对。另有独立 getter 或不同异常状态需要自己的
+   区间证明，现有负例保留。
+4. `PlanResultSavedExpressions` 在同一图及同一异常保存计划上组合
+   新开放的操作数。候选索引必须反映新的选区归属，但沿用原图、原始边、
+   方法级支配关系及已有保存槽；没有生成新图。仅对有具体嵌套候选的
+   方法多一次求值区间组合和独立校验。PC `2649` 的后续选择前缀仍未能
+   消费该保存调用区间，继续按首个拒绝处理。
+
+[原计划交接](../../../artifacts/decompile/main-f0151-saved-handoff-current/real.log) ·
+[独立归属反例](../../../artifacts/decompile/main-f0151-saved-handoff-verify-loc/real.log) ·
+[定向行为与产物对照](../../../artifacts/decompile/main-saved-call-extension-final/) ·
+[旧引擎拒绝](../../../artifacts/decompile/main-saved-call-extension-validation/baseline.log) ·
+[SDK 回归](../../../tests/integration/phased_phi_argument_catch.mjs)

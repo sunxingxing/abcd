@@ -145,6 +145,108 @@ async function checkAssignedChoices() {
   console.log(`Assigned choices in call arguments: ${comparisons} behavior comparisons passed`);
 }
 
+function observeSavedCall(run, argument, returned, fault) {
+  const events = [], marker = {};
+  const step = (name, value) => {
+    events.push(name);
+    if (events.length === fault) throw marker;
+    return value;
+  };
+  const firstValue = {};
+  const leaf = {get second() { return step('read second', 'leaf'); }};
+  const base = {get observed() { return step('observe empty'); }};
+  let targetLoaded = false, firstCalled = false;
+  const helper = {
+    get eq() {
+      const name = targetLoaded ? 'later eq' : 'first eq';
+      return step('get ' + name, function(left, right) {
+        assert.equal(this, helper);
+        return step(name, left === right);
+      });
+    },
+    get method() { return step('read method name', 'method'); },
+    get second() { return step('read second name', 'second'); },
+    key(value) { return step(['key', value], value); },
+  };
+  const target = {
+    get method() {
+      const name = firstCalled ? 'replacement method' : 'original method';
+      return step('get ' + name, function(value) {
+        assert.equal(this, target);
+        assert.equal(value, argument === 'fallback' ? firstValue : 'made');
+        return step(name, returned === 'value' ? leaf : returned === 'null' ? null : undefined);
+      });
+    },
+  };
+  const globals = {
+    referenceHelper: {value: helper},
+    target: {get() { targetLoaded = true; return step('load target', target); }},
+    first: {value() { firstCalled = true; return step('first', firstValue); }},
+    make: {value(left, right) {
+      assert.equal(left, firstValue);
+      assert.equal(right, firstValue);
+      return step('make', argument === 'fallback' ? false : 'made');
+    }},
+  };
+  const previous = Object.fromEntries(Object.keys(globals).map(key =>
+    [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
+  for (const [key, descriptor] of Object.entries(globals))
+    Object.defineProperty(globalThis, key, {...descriptor, configurable: true});
+  try {
+    return {result: run(base, undefined, undefined, undefined, error => {
+      assert.equal(error, marker);
+      events.push('catch');
+      return 'caught';
+    }), events};
+  } finally {
+    for (const [key, descriptor] of Object.entries(previous)) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else delete globalThis[key];
+    }
+  }
+}
+
+async function checkNestedResultSaves() {
+  let comparisons = 0;
+  for (const observed of [false, true]) {
+    const empty = observed ? '(helper.observed, undefined)' : 'undefined';
+    const global = 'globalThis.referenceHelper';
+    const choice = 'globalThis.make((prior = globalThis.first()), prior) || prior';
+    const inner = `globalThis.target[${global}.key(${global}.method)](${choice})`;
+    const source = `export function run(helper, target, value, box, failure) {
+      let held, prior;
+      try {
+        return ${global}.eq((held = ${inner}), null) || ${global}.eq(held, ${empty})
+          ? ${empty} : held[${global}.key(${global}.second)];
+      } catch (error) { return failure(error); }
+    }`;
+    const {run: original} = await import('data:text/javascript,' + encodeURIComponent(source));
+    const name = observed ? 'nested-result-observed' : 'nested-result';
+    const input = join(directory, name + '.js');
+    writeFileSync(input, source);
+    for (const opt of [0, 2]) {
+      const output = join(directory, `${name}-O${opt}`);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
+        `--opt-level=${opt}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const row = records.find(record => record.source_status !== 2);
+      assert.ok(row?.source_complete, `${name}/O${opt} ${JSON.stringify(row?.source_failure)}`);
+      const {run: actual} = await import(pathToFileURL(join(output, row.source)));
+      for (const argument of ['primary', 'fallback']) for (const returned of ['value', 'null', 'undefined']) {
+        const successful = observeSavedCall(original, argument, returned, 0);
+        for (let fault = 0; fault <= successful.events.length; ++fault) {
+          assert.deepEqual(observeSavedCall(actual, argument, returned, fault),
+            observeSavedCall(original, argument, returned, fault), `${name}/O${opt}/${argument}/${returned}/${fault}`);
+          ++comparisons;
+        }
+      }
+    }
+  }
+  console.log(`Nested saved calls: ${comparisons} behavior comparisons passed`);
+}
+
 try {
   let count = 0;
   for (const [name, body, complete = true] of variants) {
@@ -185,6 +287,7 @@ try {
   }
   console.log(`Phased Phi argument catches: ${count} behavior comparisons passed`);
   await checkAssignedChoices();
+  await checkNestedResultSaves();
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }
