@@ -123,6 +123,10 @@ struct ReferenceArguments {
         if(const auto* op=std::get_if<OpId>(&node))return arguments[op->value];
         return value_roots[std::get<ValueId>(node).value];
       };
+      const auto slot = [&](const Node& node) {
+        if (const auto* op = std::get_if<OpId>(&node)) return std::size_t{op->value};
+        return arguments.size() + std::get<ValueId>(node).value;
+      };
       // The raw observations are only needed to establish the parents and
       // local candidates. Destroy their census before visiting that forest.
       const auto forest_bytes = budget.ActiveBytes();
@@ -283,26 +287,43 @@ struct ReferenceArguments {
         }
         const bool cycle = pending && state(*pending) == Visit::kActive;
         auto found = pending && !cycle ? root(*pending) : 0;
+        auto unplaced = pending && !cycle && !unplaced_arguments_.empty() ? unplaced_arguments_[slot(*pending)] : 0;
         while (path) {
           budget.Step();
           const auto at = *path;
           path = parent(at);
           const auto* op = std::get_if<OpId>(&at);
+          const auto call = root(at);
           if ((!found || found == kUnowned) && !cycle) {
             // An enclosing private array certifies element ancestry. It does
             // not own a nested member call's arguments as a Reference.
-            if (const auto call = root(at)) found = call;
+            if (call) found = call;
             else if (!found && op && indexed[op->value]) found = kUnowned;
+          } else if (!cycle && call && call != found &&
+              !PendingProperty(graph, evaluation, CallForRoot(found)) && PendingProperty(graph, evaluation, CallForRoot(call))) {
+            // Keep a direct argument demand when the enclosing root names
+            // a different call. Its original wire can include register copies.
+            unplaced = call;
           }
-          if (found && found != kUnowned && op && calls[op->value] &&
-              order.BeforeReference(*op, OpId{found - 1})) found = 0;
+          if (op && calls[op->value]) {
+            if (found && found != kUnowned && order.BeforeReference(*op, OpId{found - 1})) found = 0;
+            if (unplaced && order.BeforeReference(*op, OpId{unplaced - 1})) unplaced = 0;
+          }
+          if (unplaced) {
+            if (unplaced_arguments_.empty()) budget.Array(unplaced_arguments_, arguments.size() + value_roots.size());
+            unplaced_arguments_[slot(at)] = unplaced;
+          }
           root(at)=found;state(at)=Visit::kDone;
         }
       };
       for(std::size_t i=0;i<graph.ops.size();++i){budget.Step();resolve(OpId{static_cast<std::uint32_t>(i)});}
       for(std::size_t i=0;i<graph.values.size();++i){budget.Step();resolve(ValueId{static_cast<std::uint32_t>(i)});}
     }
-    budget.Release(budget.ActiveBytes()-retained);
+    budget.Release(budget.ActiveBytes() - retained - unplaced_arguments_.capacity() * sizeof(std::uint32_t));
+  }
+  std::size_t RetainedBytes() const {
+    return calls.capacity() * sizeof(std::uint8_t) +
+        (arguments.capacity() + value_roots.capacity() + unplaced_arguments_.capacity()) * sizeof(std::uint32_t);
   }
   // The value's one live use; at most two uses are inspected.
   static const analysis::OperandUse* SoleUse(const analysis::ValueProgram& graph, analysis::ValueId value, TreeCheckBudget& budget) {
@@ -325,17 +346,25 @@ struct ReferenceArguments {
   }
   std::optional<analysis::OpId> PendingMemberProperty(const analysis::ValueProgram& graph, const EvaluationPlan& plan,
       const analysis::OperandUse& use) const {
-    const auto call = ArgumentCall(use);
-    const auto property = call ? MemberProperty(graph, plan, *call) : std::nullopt;
-    if (!property) return {};
-    const auto placement = BeforeLogicalFusion(graph, plan, property->value);
-    if (placement.kind == EvaluationKind::kRoot && placement.temporary == TemporaryReason::kCrossRegionValue)
-      return property;
-    return {};
+    return PendingProperty(graph, plan, ArgumentCall(use));
+  }
+  std::optional<analysis::OpId> PendingArgumentCall(const analysis::ValueProgram& graph,
+      const EvaluationPlan& plan, const analysis::OperandUse& use) const {
+    const auto enclosing = ArgumentCall(use);
+    if (PendingProperty(graph, plan, enclosing)) return enclosing;
+    // The enclosing Reference can already be placed while a nested call
+    // still needs its own argument interval and original callee read.
+    const auto* immediate = std::get_if<analysis::OpId>(&use.owner);
+    if (use.role == analysis::OperandRole::kArgument && immediate && *immediate != enclosing &&
+        calls[immediate->value] && PendingProperty(graph, plan, *immediate)) return *immediate;
+    if (unplaced_arguments_.empty()) return {};
+    const auto slot = immediate ? immediate->value : arguments.size() + std::get<analysis::ValueId>(use.owner).value;
+    const auto local = CallForRoot(unplaced_arguments_[slot]);
+    return PendingProperty(graph, plan, local) ? local : std::nullopt;
   }
   bool NeedsMemberArgument(const analysis::ValueProgram& graph, const EvaluationPlan& plan,
       const analysis::OperandUse& use) const {
-    return PendingMemberProperty(graph, plan, use).has_value();
+    return PendingArgumentCall(graph, plan, use).has_value();
   }
   // The outer reference interval verifies the inner member call and its
   // actual base occurrence. Only there does the duplicate receiver wire
@@ -345,6 +374,16 @@ struct ReferenceArguments {
     return IsMemberReceiver(graph, plan, use, copy_steps) && ArgumentCall(use).has_value();
   }
  private:
+  std::vector<std::uint32_t> unplaced_arguments_;
+  static std::optional<analysis::OpId> PendingProperty(const analysis::ValueProgram& graph,
+      const EvaluationPlan& plan, std::optional<analysis::OpId> call) {
+    const auto property = call ? MemberProperty(graph, plan, *call) : std::nullopt;
+    if (!property) return {};
+    const auto placement = BeforeLogicalFusion(graph, plan, property->value);
+    if (placement.kind == EvaluationKind::kRoot && placement.temporary == TemporaryReason::kCrossRegionValue)
+      return property;
+    return {};
+  }
   static std::optional<analysis::OpId> CallForRoot(std::uint32_t owner) {
     if (!owner || owner == kUnowned) return {};
     return analysis::OpId{owner - 1};

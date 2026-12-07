@@ -1676,8 +1676,7 @@ std::vector<SelectionRegion> FindPhasedPhiSelections(const analysis::ValueProgra
       (repeated_immediates ? VectorBytes(*repeated_immediates) : 0) +
       (literal_roots ? VectorBytes(*literal_roots) : 0);
   if (discovered_arguments) {
-    retained += VectorBytes(discovered_arguments->calls) + VectorBytes(discovered_arguments->arguments) +
-        VectorBytes(discovered_arguments->value_roots);
+    retained += discovered_arguments->RetainedBytes();
     *arguments = std::move(discovered_arguments);
   }
   // Only the discovered regions and requested argument index outlive the

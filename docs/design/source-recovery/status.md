@@ -1,5 +1,26 @@
 # 当前状态
 
+## 外部动态 ABC · 已放置外层调用中的待恢复实参（2026-12-08）
+
+- `f0143/1841056` 的 `ClickRecordManager.mjs` 完整恢复。生成器方法
+  `1841676` 在 PC `2395` 读取内层成员，PC `2404` 求值首实参，
+  条件实参在 PC `2488` 可执行 getter，PC `2540` 调用成员。成员结果
+  随后经原合流供给 PC `2599` 的调用。原实参查找只保留最外层调用，
+  外层已经放置时漏掉了内层的引用需求，分相选择因而丢弃带效果的臂候选。
+- 实参索引保留直接使用者及经拷贝传播的内层待恢复调用，外层归属继续
+  提供原有区间边界。只在外层归属确实遮住待恢复调用时分配额外列，
+  同一次已有归属遍历完成传播。实际发布继续按原求值区间、接收者和异常
+  复验。三处词法守卫沿用原初始化证明。
+- 对照 `999dfbfad`，`--workers 8` 定向导出 25 条记录，完整数 24 → 25。
+  原 24 份完整源码和位置映射、全部声明和元数据逐字节一致。新源码
+  通过 Node 语法检查。25 项定向 CTest 全过，新增 480 组 O0/O2
+  行为对照。复验 `f0143` 此签名的 30 条历史失败均完整，`f0144` 的
+  31 条中有 27 条完整，下一条仍失败的是 `1726653/CareHomePage.mjs`。
+  [首个阻塞](../../../artifacts/decompile/main-f0143-click-effects-trace/real.log) ·
+  [定向对照](../../../artifacts/decompile/main-f0143-click-published-parity/comparison.json) ·
+  [定向测试](../../../artifacts/decompile/main-f0143-click-published-tests/ctest.log) ·
+  [失败顺序回放](../../../artifacts/decompile/main-after-click-call-order/results.json)
+
 ## 外部动态 ABC · 循环前向出口的值区间入口（2026-12-08）
 
 - `f0143/1638246` 的 `AddedServiceDetailFragmentView.mjs` 和

@@ -4330,8 +4330,7 @@ bool TryResultSavedSelections(const ValueProgram& graph, EvaluationPlan& plan, T
         // when that selection did not itself place a call Reference.
         if (!row.input || !std::holds_alternative<OpId>(row.owner) || row.Consumer() == row.execution) return false;
         const auto& use = graph.uses[row.input->value];
-        return arguments->ArgumentCall(use) == row.execution &&
-            arguments->NeedsMemberArgument(graph, plan, use) && borrows(row);
+        return arguments->PendingArgumentCall(graph, plan, use) == row.execution && borrows(row);
       });
     }
   }

@@ -160,13 +160,11 @@ class Composition {
       predicate_parent_[region] = conditions[root.value];
       if (saved_arguments && std::holds_alternative<OpId>(selected.owner)) {
         const auto& use = graph.uses[selected.input->value];
-        if (saved_arguments->NeedsMemberArgument(graph, plan, use))
-          selection_spans_[region].saved_argument = saved_arguments->ArgumentCall(use);
+        selection_spans_[region].saved_argument = saved_arguments->PendingArgumentCall(graph, plan, use);
       }
     }
     if (saved_arguments) {
-      const auto bytes = Storage(saved_arguments->calls) + Storage(saved_arguments->arguments) +
-          Storage(saved_arguments->value_roots);
+      const auto bytes = saved_arguments->RetainedBytes();
       saved_arguments.reset();
       budget.Release(bytes);
     }
