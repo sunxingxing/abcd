@@ -16913,3 +16913,24 @@ complete construction proof before it can join a reference.
 [旧版运行结果](../../../artifacts/decompile/main-e8ad-loop-tests-final/baseline-test.log) ·
 [O0/O2 护栏](../../../artifacts/decompile/main-e8ad-three-loop-compiled/nested.js) ·
 [定向导出](../../../artifacts/decompile/main-e8ad-rule-expand-production/report.json)
+
+## Argument prefixes in snapshot evaluation (2026-12-07)
+
+1. `y2.ets` 和固定编译器 O0/O2 的命名调用夹具在相同的快照复验义务拒绝。
+   当调用结果在第一次比较时保存，复验要检查整棵操作数树。实参前缀已经
+   归属于该调用，复验却把这些事件当成夹在属性读取和调用之间的独立语句。
+2. 夹具覆盖计算键、另一个实参及调用之后的独立屏障。替换接收者的 setter
+   可观察到方法提前或延后读取；逐点注入异常能区分漏写、重复调用和顺序变化。
+   对照还检查快照第二次读取时不会重新调用方法。分相前缀继续由分相证书处理。
+3. 普通实参前缀有明确的 `UseId`、根顺序以及原始放置。正向读序在实参值之前
+   回放前缀，反向区间以相反顺序回放。区间计数相对于块，跨块前缀的读仍按
+   已有实参归属访问。独立的屏障保留原事件，无法被加入实参区间。
+4. `ArgumentPrefixes` 仍是实参前缀的唯一所有者。快照候选、恢复原定义和
+   复验使用这一份事实，并各自检查读取可用性、实际覆盖和事件顺序。无额外
+   构图、邻接复制或求解重试。新增遍历前缀的工作量与所访问的根数成线性关系。
+
+[原始事件和归属](../../../artifacts/decompile/main-f03c-y2-snapshot-prefix-owners/trace.log) ·
+[旧版 O0](../../../artifacts/decompile/main-f03c-y2-snapshot-production/baseline-fixture-o0/manifest.json) ·
+[旧版 O2](../../../artifacts/decompile/main-f03c-y2-snapshot-production/baseline-fixture-o2/manifest.json) ·
+[夹具与反例](../../../tests/integration/argument_prefix_snapshot.mjs) ·
+[真实记录与制品对照](../../../artifacts/decompile/main-f03c-y2-snapshot-production/report.json)

@@ -32,6 +32,35 @@ struct Interval {
   bool restore = false;
   TestOwner test = TestOwner::kUnseen;
 };
+// The ordinary expression forest executes these roots at an exact argument
+// occurrence. Logical Reference prefixes have a separate interval proof.
+std::span<const OpId> LocalArgumentPrefixes(const EvaluationPlan& plan, UseId use) {
+  if (plan.flow != EvaluationFlow::kNormal || plan.argument_prefixes.InLogicalReference(use)) return {};
+  return plan.argument_prefixes.For(use);
+}
+std::optional<UseId> LocalArgumentOwner(const EvaluationPlan& plan, OpId op) {
+  if (plan.flow != EvaluationFlow::kNormal || !plan.argument_prefixes.Owns(op)) return {};
+  const auto owner = plan.argument_prefixes.owners[op.value];
+  return plan.argument_prefixes.InLogicalReference(*owner) ? std::nullopt : owner;
+}
+// The event counters below are block-relative. A prefix already scheduled in
+// another block contributes there, while the eager read walk visits all roots.
+template<class Visit>
+void ReverseLocalOperands(const ValueProgram& graph, const EvaluationPlan& plan,
+    const ValueOp& op, TreeCheckBudget& budget, Visit visit) {
+  for (auto n = op.use_count; n != 0; --n) {
+    budget.Step();
+    const UseId use{op.first_use.value + n - 1};
+    const auto source = EvaluationProducer(graph, plan, use);
+    if (source && graph.ops[source->value].block == op.block && !visit(use, *source, false)) return;
+    const auto prefixes = LocalArgumentPrefixes(plan, use);
+    for (auto prefix = prefixes.rbegin(); prefix != prefixes.rend(); ++prefix) {
+      budget.Step();
+      Require(prefix->value < graph.ops.size() && LocalArgumentOwner(plan, *prefix) == use);
+      if (graph.ops[prefix->value].block == op.block && !visit(use, *prefix, true)) return;
+    }
+  }
+}
 // Selections and native literals execute their owned operations at the
 // enclosing expression. Consume the existing certificates so their reads
 // appear at that position, including literals nested inside a selected arm.
@@ -165,7 +194,7 @@ std::vector<UseId> OrderedUses(const ValueProgram& graph, const EvaluationPlan& 
     }
     throw EvaluationFailure{EvaluationError::kOwnership, witness};
   };
-  struct Frame { OpId operation; std::size_t next = 0; };
+  struct Frame { OpId operation; std::uint32_t prefix = 0; std::size_t next = 0; };
   enum class Visit : std::uint8_t { kUnseen, kActive, kDone };
   std::vector<Frame> stack; std::vector<Visit> visits; std::vector<UseId> ordered;
   budget.Array(stack, graph.ops.size()); budget.Array(visits, graph.ops.size());
@@ -205,7 +234,8 @@ std::vector<UseId> OrderedUses(const ValueProgram& graph, const EvaluationPlan& 
     // A verified module guard is part of its paired read. Its raw SSA
     // operand consumes VM state, not the source binding saved at a later use.
     if (plan.operations[i].kind == EvaluationKind::kModuleGuard) continue;
-    if (graph.ops[i].life != ValueLife::kLive || owned(root) || children.Attached(root)) continue;
+    if (graph.ops[i].life != ValueLife::kLive || owned(root) || children.Attached(root) ||
+        LocalArgumentOwner(plan, root)) continue;
     check = {root, EvaluationObligation::kDuplicateVisit, {}, {}};
     std::size_t depth = 0; enter(root, depth);
     while (depth) {
@@ -231,11 +261,18 @@ std::vector<UseId> OrderedUses(const ValueProgram& graph, const EvaluationPlan& 
       const UseId use = operands[static_cast<std::uint32_t>(frame.next)];
       check = {frame.operation, EvaluationObligation::kUse, use, {}};
       Require(use.value < graph.uses.size());
+      const auto prefixes = LocalArgumentPrefixes(plan, use);
+      if (frame.prefix < prefixes.size()) {
+        const auto prefix = prefixes[frame.prefix++];
+        Require(prefix.value < graph.ops.size() && LocalArgumentOwner(plan, prefix) == use);
+        enter(prefix, depth);
+        continue;
+      }
       // A certified native initializer owns its base. This wire does not
       // observe the completed literal or read its later snapshot binding.
       if (graph.uses[use.value].role == OperandRole::kBase && IsLiteralDefinition(op.operation) &&
           placement_at(frame.operation.value).kind == EvaluationKind::kInitializer) {
-        ++frame.next;
+        ++frame.next; frame.prefix = 0;
         continue;
       }
       // Operand ownership can include a store whose result is the operand's
@@ -250,15 +287,17 @@ std::vector<UseId> OrderedUses(const ValueProgram& graph, const EvaluationPlan& 
           continue;
         }
       }
-      Require(used < ordered.size()); ordered[used++] = use; ++frame.next;
+      Require(used < ordered.size()); ordered[used++] = use; ++frame.next; frame.prefix = 0;
     }
   }
-  if (have_regions) for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+  const bool have_prefixes = plan.flow == EvaluationFlow::kNormal && !plan.argument_prefixes.roots.empty();
+  if (have_regions || have_prefixes) for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     budget.Step();
     const OpId id{static_cast<std::uint32_t>(i)};
     const auto placement = plan.operations[i].kind;
-    if (!children.Attached(id) && placement != EvaluationKind::kLogicalValue &&
-        placement != EvaluationKind::kNestedLiteral) continue;
+    const bool projected_child = have_regions && (children.Attached(id) || placement == EvaluationKind::kLogicalValue ||
+        placement == EvaluationKind::kNestedLiteral);
+    if (!projected_child && !LocalArgumentOwner(plan, id)) continue;
     check = {id, EvaluationObligation::kLiveCoverage, {}, {}};
     Require(visits[i] == Visit::kDone);
   }
@@ -298,10 +337,12 @@ class SnapshotReads {
     // snapshot/re-owned edges below can change that eager schedule.
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       budget.Step(); const auto placement = BeforeLogicalFusion(graph, plan, i);
+      const OpId id{static_cast<std::uint32_t>(i)};
       if (placement.kind == EvaluationKind::kInline && placement.consumer) {
-        const OpId id{static_cast<std::uint32_t>(i)};
         const auto* key = class_keys ? class_keys->Conversion(id) : nullptr;
         Join(id, key ? key->creation : std::get<OpId>(graph.uses[placement.consumer->value].owner));
+      } else if (const auto argument = LocalArgumentOwner(plan, id)) {
+        Join(id, std::get<OpId>(graph.uses[argument->value].owner));
       }
     }
   }
@@ -604,9 +645,10 @@ void RestoreSnapshotEvaluations(const analysis::ValueProgram& graph, EvaluationP
   if (!plan.snapshot_operands.empty()) budget.Array(lost, graph.ops.size());
   const auto eager_owner = [&](OpId child) -> std::optional<OpId> {
     const auto placement = plan.operations[child.value];
-    if (!placement.consumer || (placement.kind != EvaluationKind::kInline &&
-        placement.kind != EvaluationKind::kPredicateSnapshot)) return {};
-    const auto* owner = std::get_if<OpId>(&graph.uses[placement.consumer->value].owner);
+    const auto use = placement.kind == EvaluationKind::kInline || placement.kind == EvaluationKind::kPredicateSnapshot
+        ? placement.consumer : LocalArgumentOwner(plan, child);
+    if (!use) return {};
+    const auto* owner = std::get_if<OpId>(&graph.uses[use->value].owner);
     if (!owner || graph.ops[owner->value].block != graph.ops[child.value].block) return {};
     return *owner;
   };
@@ -678,6 +720,9 @@ void RestoreSnapshotEvaluations(const analysis::ValueProgram& graph, EvaluationP
     }
     for (std::uint32_t i = 0; i < op.use_count; ++i) {
       budget.Step(); const UseId use{op.first_use.value + i};
+      for (const auto prefix : LocalArgumentPrefixes(plan, use)) {
+        budget.Step(); enqueue(prefix);
+      }
       const auto source = EvaluationProducer(graph, plan, use);
       if (!source) continue;
       auto& placement = plan.operations[source->value];
@@ -760,21 +805,18 @@ void BuildPredicateSnapshots(const ValueProgram& graph, EvaluationPlan& plan, Tr
       const auto count = Events(op, plan.operations[id.value]); intervals[id.value] = {count, serial + count};
       auto expected = serial;
       auto& group = intervals[id.value];
-      for (auto k = op.use_count; k != 0; --k) {
-        budget.Step(); const UseId use{op.first_use.value + k - 1};
-        const auto source = EvaluationProducer(graph, plan, use);
-        if (!source || graph.ops[source->value].block != op.block) continue;
-        const auto placement = plan.operations[source->value];
-        const bool owned = placement.kind == EvaluationKind::kInline && placement.consumer == use;
-        const bool candidate = candidates[source->value].consumer == use && reads.Available(*source, use);
+      ReverseLocalOperands(graph, plan, op, budget, [&](UseId use, OpId source, bool prefix) {
+        const auto placement = plan.operations[source.value];
+        const bool owned = prefix || (placement.kind == EvaluationKind::kInline && placement.consumer == use);
+        const bool candidate = !prefix && candidates[source.value].consumer == use && reads.Available(source, use);
         // An earlier operand left as an effect snapshot only because a later
         // operand's event intervened. When the later operand owns that
         // snapshot anywhere in its interval, the earlier operand can rejoin
         // the same expression if their event intervals meet.
         const bool operand = group.has_snapshot && !candidate && !owned &&
-            Reownable(graph, plan, *source, use, retained);
-        if (!owned && !candidate && !operand) continue;
-        auto& interval = intervals[source->value];
+            Reownable(graph, plan, source, use, retained);
+        if (!owned && !candidate && !operand) return true;
+        auto& interval = intervals[source.value];
         if (interval.count && interval.end != expected) {
           if (owned) {
             // A new assignment snapshot can extend a previously inline
@@ -784,9 +826,9 @@ void BuildPredicateSnapshots(const ValueProgram& graph, EvaluationPlan& plan, Tr
               interval.restore = true;
               blocked_snapshot = true;
             }
-            break;
+            return false;
           }
-          continue;
+          return true;
         }
         Require(interval.count <= expected); expected -= interval.count; group.count += interval.count;
         group.has_snapshot |= candidate || (recover_reference && interval.has_snapshot);
@@ -794,16 +836,17 @@ void BuildPredicateSnapshots(const ValueProgram& graph, EvaluationPlan& plan, Tr
         interval.included = true;
         group.expands_snapshot |= interval.expands_snapshot;
         if (candidate) {
-          reads.Save(*source, use);
-          plan.operations[source->value] = {EvaluationKind::kPredicateSnapshot, use, TemporaryReason::kMultipleUses};
+          reads.Save(source, use);
+          plan.operations[source.value] = {EvaluationKind::kPredicateSnapshot, use, TemporaryReason::kMultipleUses};
         }
         if (operand) {
-          reads.Own(*source, use);
+          reads.Own(source, use);
           if (plan.snapshot_operands.empty()) budget.Array(plan.snapshot_operands, graph.ops.size());
-          plan.operations[source->value] = {EvaluationKind::kInline, use, {}};
-          plan.snapshot_operands[source->value] = 1;
+          plan.operations[source.value] = {EvaluationKind::kInline, use, {}};
+          plan.snapshot_operands[source.value] = 1;
         }
-      }
+        return true;
+      });
       serial += count;
     }
   }
@@ -818,6 +861,10 @@ void BuildPredicateSnapshots(const ValueProgram& graph, EvaluationPlan& plan, Tr
     // snapshots. Other expression owners keep their established scheduling.
     // Resolve the forest's semantic owner once, including previously checked
     // inline edges that cross a normal corridor. No new CFG queries are needed.
+    const auto inline_use = [&](OpId id) {
+      const auto& placement = plan.operations[id.value];
+      return placement.kind == EvaluationKind::kInline ? placement.consumer : LocalArgumentOwner(plan, id);
+    };
     const auto feeds_test = [&](OpId first) {
       bool condition = false;
       auto cursor = first;
@@ -828,12 +875,12 @@ void BuildPredicateSnapshots(const ValueProgram& graph, EvaluationPlan& plan, Tr
           condition = state == TestOwner::kCondition;
           break;
         }
-        const auto& placement = plan.operations[cursor.value];
-        if (placement.kind != EvaluationKind::kInline || !placement.consumer) {
+        const auto consumer = inline_use(cursor);
+        if (!consumer) {
           state = TestOwner::kOther;
           break;
         }
-        const auto& use = graph.uses[placement.consumer->value];
+        const auto& use = graph.uses[consumer->value];
         const auto* owner = std::get_if<OpId>(&use.owner);
         if (!owner) { state = TestOwner::kOther; break; }
         if (use.role == OperandRole::kCondition &&
@@ -848,7 +895,7 @@ void BuildPredicateSnapshots(const ValueProgram& graph, EvaluationPlan& plan, Tr
       for (cursor = first; intervals[cursor.value].test == TestOwner::kPending;) {
         budget.Step();
         intervals[cursor.value].test = condition ? TestOwner::kCondition : TestOwner::kOther;
-        cursor = std::get<OpId>(graph.uses[plan.operations[cursor.value].consumer->value].owner);
+        cursor = std::get<OpId>(graph.uses[inline_use(cursor)->value].owner);
       }
       return condition;
     };
@@ -861,8 +908,9 @@ void BuildPredicateSnapshots(const ValueProgram& graph, EvaluationPlan& plan, Tr
       if (interval.restore) interval.restore = feeds_test({static_cast<std::uint32_t>(i)});
       if (interval.restore || !interval.included || !interval.expands_snapshot) continue;
       const auto& placement = plan.operations[i];
-      if (!placement.consumer) continue;
-      const auto& use = graph.uses[placement.consumer->value];
+      const auto consumer = placement.consumer ? placement.consumer : LocalArgumentOwner(plan, {static_cast<std::uint32_t>(i)});
+      if (!consumer) continue;
+      const auto& use = graph.uses[consumer->value];
       const auto* owner = std::get_if<OpId>(&use.owner);
       interval.restore = owner && owner->value > i &&
           graph.ops[owner->value].block == graph.ops[i].block && intervals[owner->value].restore;
@@ -961,19 +1009,17 @@ void VerifyPredicateSnapshots(const ValueProgram& graph, const EvaluationPlan& p
       budget.Step(); const auto id = block.first_op.value + j - 1;
       if (!needed[id]) continue;
       const auto& op = graph.ops[id];
-      for (std::uint32_t k = 0; k < op.use_count; ++k) {
-        budget.Step(); const UseId use{op.first_use.value + k};
-        const auto source = EvaluationProducer(graph, plan, use);
-        if (!source || graph.ops[source->value].block != op.block) continue;
-        const auto before = BeforeLogicalFusion(graph, plan, source->value);
-        const auto actual = plan.operations[source->value];
-        if ((before.kind == EvaluationKind::kInline && before.consumer == use) ||
+      ReverseLocalOperands(graph, plan, op, budget, [&](UseId use, OpId source, bool prefix) {
+        const auto before = BeforeLogicalFusion(graph, plan, source.value);
+        const auto actual = plan.operations[source.value];
+        if (prefix || (before.kind == EvaluationKind::kInline && before.consumer == use) ||
             (actual.kind == EvaluationKind::kPredicateSnapshot && actual.consumer == use) ||
-            (Reowned(plan, *source) && actual.consumer == use)) {
-          Require(graph.ops[source->value].order < op.order);
-          needed[source->value] = 1;
+            (Reowned(plan, source) && actual.consumer == use)) {
+          Require(graph.ops[source.value].order < op.order);
+          needed[source.value] = 1;
         }
-      }
+        return true;
+      });
     }
   }
   for (const auto& block : graph.blocks) {
@@ -988,33 +1034,31 @@ void VerifyPredicateSnapshots(const ValueProgram& graph, const EvaluationPlan& p
       if (!needed[id.value]) { serial += count; continue; }
       std::optional<Interval> children;
       auto& group = intervals[id.value];
-      for (std::uint32_t k = op.use_count; k-- != 0;) {
-        budget.Step(); const UseId use{op.first_use.value + k};
-        const auto source = EvaluationProducer(graph, plan, use);
-        if (!source || graph.ops[source->value].block != op.block) continue;
-        const auto placement = BeforeLogicalFusion(graph, plan, source->value);
-        const auto actual = plan.operations[source->value];
+      ReverseLocalOperands(graph, plan, op, budget, [&](UseId use, OpId source, bool prefix) {
+        const auto placement = BeforeLogicalFusion(graph, plan, source.value);
+        const auto actual = plan.operations[source.value];
         const bool selected = actual.kind == EvaluationKind::kPredicateSnapshot && actual.consumer == use;
-        const bool operand = Reowned(plan, *source) && actual.kind == EvaluationKind::kInline && actual.consumer == use;
-        if (!(placement.kind == EvaluationKind::kInline && placement.consumer == use) && !selected && !operand) continue;
+        const bool operand = Reowned(plan, source) && actual.kind == EvaluationKind::kInline && actual.consumer == use;
+        if (!prefix && !(placement.kind == EvaluationKind::kInline && placement.consumer == use) && !selected && !operand) return true;
         if (selected) {
-          Require(candidates[source->value].consumer == use && actual.temporary == TemporaryReason::kMultipleUses && !consumed[source->value]);
-          consumed[source->value] = 1;
+          Require(candidates[source.value].consumer == use && actual.temporary == TemporaryReason::kMultipleUses && !consumed[source.value]);
+          consumed[source.value] = 1;
         }
         if (operand) {
           // Re-derived independently: an effect-snapshot root with this sole
           // live use, before a verified operand that owns a snapshot.
-          Require(group.has_snapshot && Reownable(graph, plan, *source, use, retained) && !consumed[source->value]);
-          consumed[source->value] = 1;
+          Require(group.has_snapshot && Reownable(graph, plan, source, use, retained) && !consumed[source.value]);
+          consumed[source.value] = 1;
         }
-        const auto interval = intervals[source->value]; Require(interval.count <= interval.end);
+        const auto interval = intervals[source.value]; Require(interval.count <= interval.end);
         group.has_snapshot |= selected || interval.has_snapshot;
-        if (!interval.count) continue;
+        if (!interval.count) return true;
         // Reverse operand order: each child's interval ends where the
         // previously visited (later) one begins.
         if (children) { Require(interval.end == children->end - children->count); children->count += interval.count; }
         else { Require(interval.end == serial); children = interval; }
-      }
+        return true;
+      });
       if (children) group.count += children->count;
       serial += count;
     }

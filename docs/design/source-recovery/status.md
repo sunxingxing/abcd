@@ -17,6 +17,24 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `f03c5e0e` · 实参前缀中的快照求值（2026-12-07）
+
+- `2276535/y2.ets` 的 `parsePropertyPredicate` 在 PC 213 调用 `charAt`，结果
+  在第一个比较处保存，并在后一个比较处重读。PC 200 和 206 的位置读取与
+  写入已归属于该调用的实参。快照区间未回放这两个原始事件，误报
+  `kOwnership > kOperandOwnership`。读序、候选区间、原位回退和独立复验
+  现在都消费原有的 `ArgumentPrefixes`，按真实的实参使用点访问前缀。
+  [归属跟踪](../../../artifacts/decompile/main-f03c-y2-snapshot-prefix-owners/trace.log) ·
+  [通用性与边界](shape-restrictions-audit.md#argument-prefixes-in-snapshot-evaluation-2026-12-07)
+- Release 普通导出生成 7,227 字节完整源码，锁定版 SDK `--parse-only`
+  通过。以 `--workers 8` 定向对照，五条已完整记录与目标的原有结构产物
+  共 27 份逐字节一致。O0/O2 夹具在基线复现同一拒绝，在修复后完成 496 组
+  行为对照。13 项定向 CTest 中 9 项通过，4 项在基线复跑于相同位置失败。
+  真实模块的 Ark VM 行为待核对。批量和 `big.abc` 回归仍暂停。
+  [定向报告](../../../artifacts/decompile/main-f03c-y2-snapshot-production/report.json) ·
+  [CTest](../../../artifacts/decompile/main-f03c-y2-snapshot-production/ctest.log) ·
+  [旧版失败对照](../../../artifacts/decompile/main-f03c-y2-snapshot-ctest-baseline)
+
 ## 仓内动态 ABC `e8adfa44` · 嵌套循环的共用出口（2026-12-07）
 
 - `294382/RuleExpandProcessor.mjs` 的方法 `294671` 在普通控制规划报
