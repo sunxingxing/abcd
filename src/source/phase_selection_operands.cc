@@ -2979,7 +2979,17 @@ class OperandSelections {
         const bool child_prefix = ChildPrefix(branch, id, end);
         if (inline_root == id) inline_root.reset();
         else if (inline_root && (!Pure(op) || child || child_prefix) &&
-                 InlinePrefixOwner(site) != *inline_root) return Refuse(call, CallRouteGate::kPrefixEvent, id);
+                 InlinePrefixOwner(site) != *inline_root) {
+          // A checked selection can own an operand's prefix independently
+          // of the inline expression tree. Its events still belong to the
+          // earlier argument when the selection proves that exact execution.
+          const auto owned = [&](OpId operation) {
+            const auto* step = earlier_step(operation);
+            return step && step->root == *inline_root;
+          };
+          if (!owned(root) && (root == id || !owned(id)))
+            return Refuse(call, CallRouteGate::kPrefixEvent, id);
+        }
         const auto placement = BeforeLogicalFusion(graph_, plan_, id.value);
         const auto kind = placement.kind;
         if (!literal && limit && !earlier_result && !prefix_guard) {

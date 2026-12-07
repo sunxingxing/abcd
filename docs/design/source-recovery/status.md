@@ -1,5 +1,24 @@
 # 当前状态
 
+## 外部动态 ABC · 早期实参中的选择前缀与引用复验（2026-12-08）
+
+- `f0145/1085116` 的 `HomePagePopupHelper.mjs` 完整恢复并通过
+  Node 语法检查。`CDNDialog` 在 PC `520` 开始的读取经 PC `554`
+  的属性结果进入 PC `567` 的选择，与先前的调用一起组成 PC `625`
+  的加法实参。调用前缀按既有的早期实参证明核对这些事件。
+- 独立复验中，PC `513` 调用对 PC `362` 结果的使用点是 `181`，
+  与选择登记的一致。早期实参组合现在复用根表达式的精确引用检查，
+  仍核对原始调用、使用点、求值顺序和异常去向。
+- 以 `--workers 8` 对照 `e6c9b2d66`，9 份同名记录的完整数
+  7 → 8。原有 7 份源码及位置映射、全部声明和元数据逐字节一致。
+  `f0147/1026588` 仍在 PC `768` 拒绝，是这组下一条记录。
+- 10 项定向 CTest 全部通过。新增 950 组 SDK API 24 O0/O2 行为
+  对照，覆盖直接比较、算术强制转换以及读取在处理器之前的情形。
+  `nativeTestAddition-O0` 在基线复现成员引用拒绝。
+  [目标源码](../../../artifacts/decompile/main-f0145-cdn-native-replay-verified-copies/f0145/sources/@ctclient/commonview/src/main/ets/helper/HomePagePopupHelper.mjs) ·
+  [记录回放](../../../artifacts/decompile/main-f0145-cdn-native-replay-verified-copies/results.json) ·
+  [测试日志](../../../artifacts/decompile/main-f0145-cdn-native-replay-verified-tests/ctest.log)
+
 ## 外部动态 ABC · 归还早期实参中的已验证调用（2026-12-08）
 
 - `f0144/1215395` 的 `HomePagePopupHelper.mjs` 完整恢复并通过

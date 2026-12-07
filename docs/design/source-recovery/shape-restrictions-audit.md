@@ -1,5 +1,29 @@
 # 按用户要求进行的恢复条件审计
 
+## 早期实参中的选择前缀与引用复验（2026-12-08）
+
+1. **共因。** `OperandSelections::Prefix` 检查内联实参尾部时，
+   只沿内联表达式树追踪归属。PC `520` 的读取由 PC `554` 的
+   选择前缀覆盖，选择的执行点为实参 PC `625`。恢复这项已有归属
+   后，`Composition::Verify` 在 `kEarlierArgument` 下又拒绝了
+   PC `513` 调用的已登记实参。PC `362` 的实际使用点与登记
+   使用点均为 `181`，单独关闭局部引用复用便复现拒绝。
+2. **近邻。** 24 个 SDK O0/O2 定向探针覆盖加、减、复合算术、后续
+   谓词和保护区外的表达式。关闭局部复用时，直接比较的 18 个探针
+   拒绝，另外 6 个使用辅助比较调用的探针已经完整。开启后 24 个
+   都完整。集成用例逐事件抛错，核对原始处理器和实参求值顺序。
+3. **适用条件。** 前缀必须由既有的早期实参索引映射到正在遍历的
+   同一个执行点。局部引用必须绑定同一个使用点，仍需核对原来
+   的成员读取、实参角色、事件连续性和异常状态。受前缀切口约束
+   的后缀继续使用原有独立证明。
+4. **所有者。** 前缀遍历消费原 `EarlierSelectionStep`，组合复验
+   复用已建立的局部引用检查。没有新增图、索引或数据流求解，
+   构建和回放使用同一个前缀归属规则。
+   [独立证明关闭](../../../artifacts/decompile/main-f0145-cdn-earlier-replay-guard/real.log) ·
+   [独立证明通过](../../../artifacts/decompile/main-f0145-cdn-earlier-replay-trial/real.log) ·
+   [夹具基线](../../../artifacts/decompile/main-f0145-cdn-native-replay-final-red/ctest.log) ·
+   [行为回归](../../../tests/integration/conditional_argument_arithmetic.mjs)
+
 ## 早期实参中的已验证调用（2026-12-08）
 
 1. **共因。** `OperandSelections::Prefix` 复用 PC `414` 成员读取至
