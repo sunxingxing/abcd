@@ -1076,8 +1076,10 @@ array without making it observable, reading mutable builtins or looking up
 the callee again. The tree verifier matches each operand to its original use
 and retains the original call's exceptional dispatch and success commit.
 The source contract excludes exhaustion of the private array allocation.
-This follows the ordinary-call source contract for non-callable errors. It
-does not add a promise to preserve VM diagnostic wording.
+For exact recovery on Ark, the host binding must use the original realm's
+receiver-call operation, including its error type and message for a
+non-callable value. The ordinary language-source call contract allows VM
+diagnostic wording to differ.
 
 Both iterator operations and explicit receiver calls use the same lexical
 destination checks. A proved mixed saved callee refutes native iteration. A

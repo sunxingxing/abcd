@@ -768,6 +768,23 @@
 
 ## 仓内动态 ABC `d16ea822` · 两个样式模块的精确嵌入恢复（2026-12-06 至 12-07）
 
+- 主线 `a2e28d72f` 用 8 worker 定向导出 `6900048/runtime.esm.mjs` 与
+  `6917464/cssStyleDeclaration.mjs`。两条宿主版均完整，两份发布文本通过
+  Node 语法检查与 SDK O0/O2 回编。有绑定、无绑定和仅源码的 24 份制品
+  与同配置基线逐字节一致，四项定向集成测试通过。普通导出仍各有一个缺口。
+  [定向导出](../../../artifacts/decompile/main-d16-style-module-execution/export.json) ·
+  [CTest](../../../artifacts/decompile/main-d16-style-module-execution/ctest.log)
+- Ark 预览器已从完整回编模块的真实导出取得两个 `cssText` setter。
+  对原 ABC 和 O0/O2 回编完成 2,112 组对照，迭代轨迹、异常身份、类型和消息
+  全部一致。在同样的模块中改用 `Reflect.apply` 后，576 组在不可调用值的
+  错误消息上出现差异。回编测试副本恢复了原规范化的导入请求。
+  runtime 使用原 ABC 依赖。CSS 原始和回编测试副本都把本测试未调用的
+  `covertWeb2Hm` 导入重定向至 `@ohos:util.HashMap`，以避开预览器
+  加载原应用依赖时遇到的 React 模块解析错误。发布源码和原样本均未改动。
+  真实应用及 CSS 转换依赖在设备上的执行仍待验证。
+  [完整模块对照](../../../artifacts/decompile/main-d16-style-full-preview-native-call/report.json) ·
+  [原 CSS 加载日志](../../../artifacts/decompile/main-d16-style-full-preview-test/css-original.log)
+
 - 用户再次确认使用精确宿主绑定。主线 `bb6e6ef50` 用 `--workers 8` 定向导出，
   两份宿主源码仍完整并通过 Node 语法检查、SDK O0/O2 回编。有绑定、无绑定和
   仅源码三组共 24 份制品与各自保留基线逐字节一致。普通导出仍各有一个缺口。
