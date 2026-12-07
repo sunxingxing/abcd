@@ -801,16 +801,24 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
         [&](bool call) { budget.Step(); return call; });
     return *argument_paths;
   };
-  const auto predicate_output = [&](const OperandUse& use) -> std::optional<ValueId> {
+  const auto selection_output = [&](const OperandUse& use) -> std::optional<ValueId> {
     const auto* owner = std::get_if<OpId>(&use.owner);
     if (!owner) return {};
-    const auto predicate = expression_root(*owner);
-    if (!predicate) return {};
-    const auto join = SelectionDecisionJoin(graph, control, *predicate, decision_joins);
+    const auto root = expression_root(*owner);
+    if (!root) return {};
+    const auto& placement = evaluation.operations[root->value];
+    if (placement.kind == EvaluationKind::kPhiInput && placement.consumer) {
+      // An eager suffix can feed the enclosing selection through its
+      // original arm input, just as a predicate feeds its decision result.
+      const auto& input = graph.uses[placement.consumer->value];
+      if (const auto* value = std::get_if<ValueId>(&input.owner)) return *value;
+      return {};
+    }
+    const auto join = SelectionDecisionJoin(graph, control, *root, decision_joins);
     // A branch owned by an enclosing arm may have no local continuation.
     // Reuse its already discovered Phi result to propose the argument scope.
     // The consuming interval still verifies the edges and effects.
-    if (!join) return selected_output(*predicate);
+    if (!join) return selected_output(*root);
     return !multiple[join->value] ? phis[join->value] : std::nullopt;
   };
   const auto argument_successor = [&](ValueId value, const OperandUse& use) -> std::optional<ValueId> {
@@ -823,11 +831,11 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
         if (const auto* merged = std::get_if<ValueId>(&use.owner)) return *merged;
       }
     }
-    return predicate_output(use);
+    return selection_output(use);
   };
-  // A predicate's input can belong to a member argument through its result
-  // phi. Reuse the original control continuation and its selected observation
-  // to propose that scope. Only the complete interval may commit its effects.
+  // A predicate or an arm's eager suffix can reach a member argument through
+  // its result phi. Reuse the original selection and its observations to
+  // propose that scope. Only the complete interval may commit its effects.
   const auto nested_argument = [&](ValueId input) {
     if (!has_member_arguments()) return false;
     const auto observation = [&](ValueId value) -> const OperandUse* {
