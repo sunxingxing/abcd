@@ -785,6 +785,14 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     }
   }
   struct Path { std::optional<WorkBlockId> block; WorkBlockId join; std::optional<EdgeId> incoming; std::optional<std::size_t> child; bool suffix = false; EdgeId entry; std::optional<std::size_t> prefixes; std::optional<SelectionConstructionArm> construction; bool effect_path = false; };
+  const auto selected_output = [&](OpId branch) -> std::optional<ValueId> {
+    const auto& block = graph.blocks[graph.ops[branch.value].block.value];
+    if (block.edge_count != kMaxNormalSuccessors) return {};
+    const auto owner = control.edges[block.first_edge.value].owner;
+    const auto selection = selected[owner.value];
+    if (!selection || result[*selection].branch != branch) return {};
+    return result[*selection].merged;
+  };
   std::optional<bool> argument_paths;
   const auto has_member_arguments = [&] {
     if (!argument_paths) argument_paths = std::any_of(references.calls.begin(), references.calls.end(),
@@ -928,7 +936,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
           const auto use=value_uses[current->merged.value];
           const auto* owner=use.use?std::get_if<OpId>(&graph.uses[use.use->value].owner):nullptr;
           bool transferred = owner && !use.multiple && predicate_contains(*owner);
-          if (!transferred && owner && !use.multiple && enclosing_value) {
+          if (!transferred && owner && !use.multiple) {
             const auto& next_use = value_uses[later.merged.value];
             const auto* next_owner = next_use.use && !next_use.multiple ?
                 std::get_if<OpId>(&graph.uses[next_use.use->value].owner) : nullptr;
@@ -937,10 +945,17 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
             // both complete selections, in original operand order.
             const auto root = expression_root(*owner);
             if (next_owner && root && root == expression_root(*next_owner)) {
-              const auto& enclosing_use = value_uses[enclosing_value->value];
-              transferred = enclosing_use.use && !enclosing_use.multiple &&
-                  (references.Contains(graph.uses[enclosing_use.use->value]) ||
-                   nested_argument(*enclosing_value));
+              // With an inherited follow, this arm has no local result row.
+              // The already checked decision that consumes both siblings
+              // names their candidate output, including a shared edge phi.
+              // Its use only proposes ownership. The enclosing interval
+              // still checks every arm, input and effect before publication.
+              const auto output = enclosing_value ? enclosing_value : selected_output(*root);
+              if (output) {
+                const auto& enclosing_use = value_uses[output->value];
+                transferred = enclosing_use.use && !enclosing_use.multiple &&
+                    (references.Contains(graph.uses[enclosing_use.use->value]) || nested_argument(*output));
+              }
             }
           }
           // A tested-and-kept phi is evaluated once despite its multiple SSA
