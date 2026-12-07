@@ -1935,13 +1935,13 @@ std::variant<EvaluationPlan, EvaluationFailure> FinishResultSavedEvaluation(
           if (published) checked.Admit(trial.ActiveBytes(), 1);
           return published;
         };
-        bool exposes_enclosing_reference = false;
+        SavedSelectionExposure exposure;
         const auto select = [&](TreeCheckBudget& trial) {
           return TryResultSavedSelections(graph, plan, trial, for_of, exception_regions,
-              SavedSelectionReplay::kDiscover, exposes_enclosing_reference);
+              SavedSelectionReplay::kDiscover, exposure);
         };
         const auto extend = [&](TreeCheckBudget& trial) {
-          return ExtendResultSavedSelections(graph, plan, trial, for_of, exception_regions, exposes_enclosing_reference);
+          return ExtendResultSavedSelections(graph, plan, trial, for_of, exception_regions, exposure);
         };
         plan.result_saved->selection_prefixes = true;
         adopted = try_publication(select);
@@ -1950,7 +1950,7 @@ std::variant<EvaluationPlan, EvaluationFailure> FinishResultSavedEvaluation(
           // provable saved-result composition and its prefix transfers.
           adopted = try_publication([&](TreeCheckBudget& trial) {
             return TryResultSavedSelections(graph, plan, trial, for_of, exception_regions,
-                SavedSelectionReplay::kPublished, exposes_enclosing_reference);
+                SavedSelectionReplay::kPublished, exposure);
           });
         }
         plan.result_saved->selection_prefixes = adopted;

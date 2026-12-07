@@ -1,5 +1,31 @@
 # 当前状态
 
+## 外部动态 ABC · 保存条件完成对象实参（2026-12-08）
+
+- `f0144/1726653` 的 `CareHomePage.mjs` 和 `f0144/1769529` 的
+  `InternationalHomePage.mjs` 完整恢复。前者方法 `1728404` 的
+  PC `975` 到 `1105` 是嵌套成员调用。结果保存复验能恢复该调用，
+  并把 PC `1200` 的调用放回 PC `1254` 字段值的条件中。此前
+  外层调用的发现只沿直接实参或普通转发查找，漏掉这一已验证的字段前缀，
+  使 PC `1272` 的外层成员引用仍被拒绝。
+- 依据新验证的成员引用和已验证的字段条件，调用原有字段区间证明一次。
+  同一事务发布对象最后一次定义、初始化位置与外层引用，并由原有求值
+  和异常校验独立复验。字面量的编排和复验都使用原来的唯一实参出现点。
+  草稿的行为测试曾发现脱离对象的写入，现有校验要求字段证明有对应的
+  对象投影，失败时回滚这次扩展。
+- 相对 `d083bafee`，`--workers 8` 定向对照 `f0144` 的 31 条
+  记录，完整数 27 → 29。原有 27 份源码及位置映射、全部声明和元数据
+  逐字节一致。两份新增源码通过 Node 语法检查。原位置仍分别对应
+  成员读取、子调用、字段定义和外层调用。25 项定向 CTest 全过，
+  新增三个 SDK API 24 O2 夹具、168 组行为对照。
+- O0 的相邻降级仍保留独立缺口。当前顺序下一条为
+  `f0144/2068798` 的 `HomePage.mjs`，随后是 `2117629/ShareUsagePage.mjs`。
+  [原拒绝轨迹](../../../artifacts/decompile/main-f0144-care-selection-path-probe/real.log) ·
+  [字段证明复验](../../../artifacts/decompile/main-f0144-care-field-trial/real.log) ·
+  [定向逐条对照](../../../artifacts/decompile/main-f0144-care-field-inline-binding-parity/comparison.json) ·
+  [行为基线](../../../artifacts/decompile/main-f0144-care-field-inline-binding-test/baseline.log) ·
+  [定向测试](../../../artifacts/decompile/main-f0144-care-field-final-tests/ctest.log)
+
 ## 外部动态 ABC · 已放置外层调用中的待恢复实参（2026-12-08）
 
 - `f0143/1841056` 的 `ClickRecordManager.mjs` 完整恢复。生成器方法

@@ -1025,6 +1025,11 @@ void VerifyPhasedObjectOperands(const ValueProgram& graph, const EvaluationPlan&
     if (!condition) throw EvaluationFailure{EvaluationError::kOwnership,
         EvaluationAt(graph, plan, id, EvaluationObligation::kProjection)};
   };
+  for (const auto& object : plan.literal_fields.objects) {
+    budget.Step();
+    check(!plan.logical_objects.empty() && plan.logical_objects[object.allocation.value] == object.last,
+        object.allocation);
+  }
   if (plan.literals) for (const auto& object : plan.literals->objects) {
     budget.Step();
     const auto allocation = object.allocation;
