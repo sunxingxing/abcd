@@ -43,6 +43,9 @@ enum class CellLifetimeError : std::uint8_t {
 struct DeferredCaptureScopeEscape {
   analysis::OpId declaration;
   analysis::OpId creation;
+  // Sorted distinct original phase blocks for this declaration's failed demand.
+  std::vector<analysis::WorkBlockId> captures;
+  std::uint64_t work = 0;
   bool operator==(const DeferredCaptureScopeEscape&) const = default;
 };
 struct LoopCellScopeEscape {

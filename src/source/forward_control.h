@@ -28,7 +28,7 @@ struct ForwardRegions {
 [[nodiscard]] ControlPlan BuildForwardControlView(ControlGraphView graph,
     std::span<const ControlNodeId> entries,ControlQuota& quota,
     std::span<const NestedForwardTransfer> transfers = {},
-    std::optional<ControlScopeDemand> scope = {});
+    std::optional<ForwardCaptureScopeDemand> scope = {});
 void VerifyForwardControlView(ControlGraphView graph,std::span<const ControlNodeId> entries,
     const ControlPlan& plan,ControlQuota& quota,
     std::span<const NestedForwardTransfer> transfers = {});

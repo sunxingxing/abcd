@@ -789,6 +789,7 @@ class TreeBuilder {
         FunctionTreeFailure failure{Error::kBinding};
         failure.method = syntax_.method;
         if (const auto* capture = std::get_if<DeferredCaptureScopeEscape>(&*escape)) {
+          Step(capture->work);
           failure.tree = TreeFailureEvidence{TreeObligation::kDeferredDeclaration,
               At(capture->creation), At(capture->declaration)};
         } else {
@@ -796,7 +797,7 @@ class TreeBuilder {
           failure.tree = TreeFailureEvidence{TreeObligation::kBindings,
               At(loop.access), At(loop.allocation)};
         }
-        failure.cell_scope_escape = escape;
+        failure.cell_scope_escape = std::move(escape);
         throw failure;
       }
       Fail(Error::kBinding, std::monostate{}, TreeObligation::kBindings);

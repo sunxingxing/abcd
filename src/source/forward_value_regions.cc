@@ -1,6 +1,7 @@
 #include "forward_value_regions.h"
 
 #include <algorithm>
+#include <bit>
 #include <limits>
 
 #include "../analysis/dominator_builder.h"
@@ -441,7 +442,7 @@ ControlPlan Publish(ControlGraphView graph, std::shared_ptr<const ForwardValueRe
 static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
     std::span<const std::uint8_t> joins, std::span<const ControlNodeId> entries,
     std::span<const NestedForwardTransfer> transfers, ControlQuota& quota,
-    std::optional<ControlScopeDemand> scope = {}) {
+    std::optional<ForwardCaptureScopeDemand> scope = {}) {
   const auto size = view.NodeCount();
   if (!joins.empty()) Require(joins.size() == size);
   const auto boundaries = IndexBoundaries(view, entries, transfers, quota);
@@ -525,14 +526,18 @@ static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
   if (!kept) return {};
   const auto members = IndexMembers(view, proof->regions, quota);
   auto outer = OuterProjection(view, proof->regions, members, entries, transfers, quota);
+  std::vector<analysis::WorkBlockId> captures;
   if (scope) {
     const auto project = [&](analysis::WorkBlockId node) {
+      quota.Work(std::bit_width(outer.originals.size()));
       const auto original = std::lower_bound(outer.originals.begin(), outer.originals.end(),
           ControlNodeId{node.value});
       Require(original != outer.originals.end() && original->value == node.value);
       return analysis::WorkBlockId{static_cast<std::uint32_t>(original - outer.originals.begin())};
     };
-    scope = ControlScopeDemand{project(scope->declaration), project(scope->capture)};
+    quota.Size(captures, scope->captures.size());
+    std::ranges::transform(scope->captures, captures.begin(), project);
+    scope = ForwardCaptureScopeDemand{project(scope->declaration), captures};
   }
   proof->outer = BuildForwardControlView(outer.graph.View(view), outer.entries, quota, outer.transfers, scope);
   quota.Size(proof->outer_nodes, outer.originals.size());
@@ -569,7 +574,7 @@ ControlPlan BuildScopedForwardControl(ControlGraphView view, std::span<const Con
 ControlPlan BuildScopedForwardControl(ControlGraphView view, std::span<const ControlNodeId> entries,
     std::span<const NestedForwardTransfer> transfers, ControlQuota& quota,
     std::optional<std::span<const analysis::ValueDefinition>> normal_values,
-    std::optional<ControlScopeDemand> scope) {
+    std::optional<ForwardCaptureScopeDemand> scope) {
   const auto joins = normal_values ? IndexForwardValueJoins(view, *normal_values, quota) : std::vector<std::uint8_t>{};
   // The normal ControlPlan owner verifies its final mapped layout. Keep an
   // immediate projected replay where callers already depend on it.

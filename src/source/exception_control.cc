@@ -237,20 +237,21 @@ std::variant<ExceptionControl, ExceptionControlError, ExceptionControlFailure, E
     ControlQuota skeleton_quota(quota.Remaining());
     auto skeleton = [&] {
       try {
-        if (const auto* deferred = scope ? std::get_if<ControlScopeDemand>(&*scope) : nullptr) {
+        if (const auto* deferred = scope ? std::get_if<ForwardCaptureScopeDemand>(&*scope) : nullptr) {
           Require(topology.loops.loops.empty(), Error::kStructure);
-          std::optional<analysis::WorkBlockId> declaration, capture;
-          for (std::uint32_t n = 0; n < topology.mapping.units.size(); ++n) {
+          // The ordinary projection preserves the real-phase prefix. Check
+          // the named units directly; the witness and anchors stay borrowed.
+          const auto check_phase = [&](analysis::WorkBlockId block) {
             skeleton_quota.Work();
-            if (const auto* phase = std::get_if<PhaseControlUnit>(&topology.mapping.units[n])) {
-              if (phase->block == deferred->declaration) declaration = analysis::WorkBlockId{n};
-              if (phase->block == deferred->capture) capture = analysis::WorkBlockId{n};
-            }
-          }
-          Require(declaration && capture, Error::kStructure);
+            Require(block.value < topology.mapping.units.size(), Error::kStructure);
+            const auto* phase = std::get_if<PhaseControlUnit>(&topology.mapping.units[block.value]);
+            Require(phase && phase->block == block, Error::kStructure);
+          };
+          check_phase(deferred->declaration);
+          for (const auto capture : deferred->captures) check_phase(capture);
           const auto roots = Roots(topology, skeleton_quota);
           return BuildScopedForwardControl(view, roots, topology.nested_transfers, skeleton_quota,
-              std::nullopt, ControlScopeDemand{*declaration, *capture});
+              std::nullopt, *deferred);
         }
         if (!topology.loops.loops.empty())
           return BuildLoopControl(view, topology.scoped_entries, std::move(topology.loops), skeleton_quota,

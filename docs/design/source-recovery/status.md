@@ -17,6 +17,28 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `f28faf17` · 闭包共享声明的词法恢复（2026-12-07）
+
+- `1144369/WatermarkOperation.ets` 从拒绝转为完整。方法
+  `1145131/parseWatermarkConfigXml` 中，PC 3 和 PC 10 创建的两个闭包都捕获
+  PC 75 首次初始化的变量。旧布局重试只收到一个创建点，另一个闭包仍在声明
+  的作用域外。生命周期校验现在一次传递同一声明的所有逃逸捕获，原前向布局
+  同时安置这些作用域约束，复验继续检查初始化和原始执行边。
+  [原重试跟踪](../../../artifacts/decompile/main-f28-watermark-cell-scope-trace/trace.log) ·
+  [适用条件与反例](shape-restrictions-audit.md#forward-layout-for-multiple-captures-of-one-declaration-2026-12-07)
+- Release 用 `--workers 8` 导出 16,373 字节 ArkTS，通过 SDK 语法检查。
+  PC 3、10、75、77 分别保留两次创建、初始化和 try 内的原始位置。
+  四个 SDK O0/O2 失败变体转为完整。三个相邻记录、该记录的原有结构
+  制品、已恢复的 switch 记录及十六个完整夹具共 212 份产物逐字节一致。
+  9 项定向 CTest 通过，含 280 组早退、初始化异常和闭包读写对照；
+  另有 80 组实样方法隔离对照。完整应用的 Ark VM 执行待验证。
+  [导出与对照](../../../artifacts/decompile/main-f28-watermark-all-capture-production/report.json) ·
+  [CTest](../../../artifacts/decompile/main-f28-watermark-behavior-evidence/ctest.log) ·
+  [实样隔离对照](../../../artifacts/decompile/main-f28-watermark-behavior-evidence/oracle.log)
+- 下一条 `1610261/SemiFoldedProfessionShutterEffectView.ets` 仍拒绝成员调用引用。
+  方法 `1611064` 的调用在 PC 238，属性读取的操作编号为 57。
+  [定向清单](../../../artifacts/decompile/main-f28-watermark-all-capture-production/record/manifest.json)
+
 ## 仓内动态 ABC `f28faf17` · 条件对象展开读取较早的绑定（2026-12-07）
 
 - `1109943/CollaborateControlService.ets` 从拒绝转为完整。方法

@@ -121,13 +121,19 @@ using ControlResult = std::variant<ControlPlan, ControlError, ControlFailure>;
 struct ControlScopeDemand {
   analysis::WorkBlockId declaration, capture;
 };
+// Forward ordering must enclose every escaping capture of this declaration.
+// The sites are placement constraints and do not add executable transfers.
+struct ForwardCaptureScopeDemand {
+  analysis::WorkBlockId declaration;
+  std::span<const analysis::WorkBlockId> captures;
+};
 // A checked cell access needs the activation containing its declaration.
 // The header is in the stable prefix of the ordinary exception projection.
 struct ControlLoopScopeDemand {
   ControlNodeId header;
   analysis::WorkBlockId access;
 };
-using LexicalScopeDemand = std::variant<ControlScopeDemand, ControlLoopScopeDemand>;
+using LexicalScopeDemand = std::variant<ForwardCaptureScopeDemand, ControlLoopScopeDemand>;
 inline ControlError ControlResultError(const ControlResult& result) {
   if (const auto* error = std::get_if<ControlError>(&result)) return *error;
   return std::get<ControlFailure>(result).kind;

@@ -344,6 +344,7 @@ class Planner {
         throw Error::kScopeEscape;
       }
     }
+    std::optional<DeferredCaptureScopeEscape> capture_escape;
     if (!deferred.empty()) for (const auto& demand : cells_.demands) {
       Step(2 * std::numeric_limits<std::uint32_t>::digits + std::bit_width(cells_.cells.size()) + 1);
       const auto cell = FindDemandCell(graph_, environments, cells_, demand);
@@ -354,7 +355,29 @@ class Planner {
       Require(at.has_value(), Error::kScopeEscape);
       const auto owner = intervals[declared.value], use = intervals[at->value];
       if (owner.begin <= use.begin && use.end <= owner.end) continue;
-      if (escape) *escape = DeferredCaptureScopeEscape{*deferred[cell->value], demand.creation};
+      if (!escape) throw Error::kScopeEscape;
+      const auto declaration = *deferred[cell->value];
+      if (!capture_escape) capture_escape.emplace(declaration, demand.creation);
+      if (capture_escape->declaration != declaration) continue;
+      // The retry must cover the whole demand for this declaration. Capture
+      // enumeration follows the family, not the eventual source scope order.
+      auto& captures = capture_escape->captures;
+      if (captures.size() == captures.capacity()) {
+        const auto previous = captures.capacity();
+        Step(previous);
+        Reserve(captures, previous + std::min(previous + 1, cells_.demands.size() - previous));
+        left_.bytes += previous * sizeof(captures.front());
+      }
+      captures.push_back(graph_.ops[demand.creation.value].block);
+    }
+    if (capture_escape) {
+      auto& captures = capture_escape->captures;
+      std::ranges::sort(captures, [&](auto a, auto b) { Step(); return a < b; });
+      Step(captures.size());
+      const auto repeated = std::ranges::unique(captures);
+      captures.erase(repeated.begin(), repeated.end());
+      capture_escape->work = initial_.work - left_.work;
+      *escape = std::move(*capture_escape);
       throw Error::kScopeEscape;
     }
     result.allocated_bytes = sizeof(result) + result.scopes.capacity() * sizeof(CellScope) +

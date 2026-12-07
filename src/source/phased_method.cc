@@ -735,7 +735,7 @@ std::variant<std::uint64_t, ExceptionControlError> PhasedBody::RetryLexicalScope
   using Error = ExceptionControlError;
   try {
     if (continuation_ || storage_->protocols) return Error::kStructure;
-    if (std::holds_alternative<ControlScopeDemand>(scope) && !storage_->control.skeleton.loops.empty())
+    if (std::holds_alternative<ForwardCaptureScopeDemand>(scope) && !storage_->control.skeleton.loops.empty())
       return Error::kStructure;
     PhaseBudget quota(budget);
     quota.Admit(sizeof(ContinuationRetry));
