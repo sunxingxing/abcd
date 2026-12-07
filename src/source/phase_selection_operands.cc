@@ -4009,7 +4009,9 @@ bool RefreshPhaseSelectionExecutions(const ValueProgram& graph, EvaluationPlan& 
           a.transport != b.transport || a.transport_origin != b.transport_origin || a.composed_join != b.composed_join ||
           a.prefix_dispatch != b.prefix_dispatch || a.copy_arms != b.copy_arms || a.separate_stages != b.separate_stages ||
           a.staged_ancestors != b.staged_ancestors || a.trailing != b.trailing ||
-          (a.prefix != b.prefix && (!discover || requires_discovery ||
+          // Replay can expose an earlier unowned prefix after composition.
+          // Its order and ownership were checked without discovering new arms.
+          (a.prefix != b.prefix && (requires_discovery ||
               !ExtendsSelectionPrefix(plan, b.prefix, a.prefix))) ||
           a.condition_prefixes != b.condition_prefixes ||
           a.ancestors != b.ancestors || a.operands != b.operands) return false;

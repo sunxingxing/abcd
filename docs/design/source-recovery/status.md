@@ -17,6 +17,33 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `f9ba3f52` · 复验已封闭选区的前缀（2026-12-07）
+
+- `163237/ContactsDataService.ets` 普通模式由拒绝转为部分恢复，发布 244,507 字节。
+  `refreshCallLog`（165969）的日志调用已完整恢复，位置映射保留成员读取 PC 562、
+  词法读取与守卫 PC 568/572、调用 PC 621。受检调用复验已证明短路选区可接纳一个
+  无其他所有者的前缀根。现有发布使用该证明，即使本次只复验既有选区。结构声明与
+  元数据逐字节一致。
+  [导出与对照](../../../artifacts/decompile/main-f9ba-refresh-call-log-replayed-prefix/report.json) ·
+  [通用性审计](shape-restrictions-audit.md#复验已封闭选区的前缀2026-12-07)
+- 32 个拒绝的 SDK O0/O2 近邻转为完整。34 个原完整近邻共 408 份制品逐字节一致。
+  七项定向 CTest 通过，真实方法在数据库和日志桩下通过 96 组行为检查。编译变体与原
+  源码的 2,688 组对照中有 48 组差异，均为提前返回时 `finally` 抛错。四个相关编译
+  形态的原字节码都把第一次清理放在会引向第二次清理的保护范围内。分别在 Ark 预览器
+  对照原始和恢复方法，原清理正常时执行一次，首次清理抛错时执行两次，轨迹一致。
+  Ark 对照使用隔离脚本替换日志依赖，未运行完整应用。
+  [CTest](../../../artifacts/decompile/main-f9ba-refresh-call-log-behavior/ctest.log) ·
+  [源码及实样行为](../../../artifacts/decompile/main-f9ba-refresh-call-log-behavior-census/oracle.log) ·
+  [Ark 轨迹](../../../artifacts/decompile/main-f9ba-refresh-finally-ark-matched/report.json)
+- 该记录唯一未恢复的方法是 `insertDataByPullDown`（167701）。PC 989 的异常入口
+  可由保留内层词法帧的 PC 541 到达，也可由已经弹出内层帧的 `isClosed` 读取
+  PC 556 到达。后者是真实属性读的异常边，即使排除分配失败也存在。PC 991
+  要弹出当前帧，随后外层处理器仍读取词法绑定。两条到达路径的绑定对应需要独立证明。
+  捕获循环变量并提前返回的 SDK 夹具在同步、异步和两档优化均复现 `kException`，
+  去掉 `finally` 的四个对照均完整。
+  [帧到达轨迹](../../../artifacts/decompile/main-f9ba-pull-down-frame-arrivals/trace.log) ·
+  [SDK 复现](../../../artifacts/decompile/main-f9ba-pull-down-minimal-frames/report.json)
+
 ## 仓内动态 ABC `f9ba3f52` · 对象字段的寄存器后缀更新（2026-12-07）
 
 - `68361/ContactsDbHelper.mjs` 从拒绝转为默认模式完整恢复，源码 4,144
