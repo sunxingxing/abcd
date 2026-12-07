@@ -627,6 +627,14 @@ if(BUILD_TESTING)
       $<TARGET_FILE:abc_structure> "${ABCD_AUDIO_CARD_ABC}" "${CMAKE_CURRENT_BINARY_DIR}")
     set_tests_properties(audio_card_close_snapshot_source_test PROPERTIES TIMEOUT 30)
   endif()
+  set(ABCD_JSON_UTIL_ABC
+      "${CMAKE_CURRENT_SOURCE_DIR}/samples/abc/dynamic/fb8b0c857e49de70edec37bf78e33ddc.abc")
+  if(ABCD_NODE_EXECUTABLE AND ABCD_BUILD_TOOLS AND EXISTS "${ABCD_JSON_UTIL_ABC}")
+    add_test(NAME json_util_postfix_argument_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/json_util_postfix_argument.mjs
+      $<TARGET_FILE:abc_structure> "${ABCD_JSON_UTIL_ABC}" "${CMAKE_CURRENT_BINARY_DIR}")
+    set_tests_properties(json_util_postfix_argument_source_test PROPERTIES TIMEOUT 30)
+  endif()
   set(ABCD_RELATIONAL_STORE_ABC
       "${CMAKE_CURRENT_SOURCE_DIR}/samples/abc/dynamic/8a563da18926b77974f0f88479fb52f8.abc")
   if(ABCD_NODE_EXECUTABLE AND ABCD_BUILD_TOOLS AND EXISTS "${ABCD_RELATIONAL_STORE_ABC}")

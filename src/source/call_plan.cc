@@ -75,6 +75,12 @@ bool MemberReferenceInline(const analysis::ValueProgram& graph, const Evaluation
       (placement.kind == EvaluationKind::kNestedLiteral && plan.operations[call.value].kind == EvaluationKind::kNestedLiteral)) &&
       placement.consumer == graph.ops[call.value].first_use;
 }
+bool PhasedMemberReferencePlaced(const analysis::ValueProgram& graph, const EvaluationPlan& plan,
+    analysis::OpId call, analysis::OpId property) {
+  return MemberReferenceInline(graph, plan, call, property) ||
+      (plan.operations[property.value].kind == EvaluationKind::kPredicateSnapshot &&
+       PhasedGuardedCallee(graph, plan, property, call));
+}
 namespace {
 using namespace analysis;
 using Error = CallPlanError;

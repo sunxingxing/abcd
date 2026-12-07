@@ -21,6 +21,10 @@ namespace abcd::source {
     const analysis::ValueProgram&, analysis::OpId);
 [[nodiscard]] bool MemberReferenceInline(const analysis::ValueProgram&, const EvaluationPlan&,
     analysis::OpId call, analysis::OpId property);
+// Whether a phased schedule already supplies the original Reference's
+// native occurrence. Receiver identity remains a call-verification check.
+[[nodiscard]] bool PhasedMemberReferencePlaced(const analysis::ValueProgram&,
+    const EvaluationPlan&, analysis::OpId call, analysis::OpId property);
 struct NoCall {};
 enum class EvalMode : std::uint8_t { kIndirect };
 struct ValueCall { EvalMode eval = EvalMode::kIndirect; std::optional<analysis::OpId> array; };
