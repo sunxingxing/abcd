@@ -1,5 +1,30 @@
 # 按用户要求进行的恢复条件审计
 
+## 条件构造中的求值效果归属（2026-12-07）
+
+1. **共因。** `ConstructionDependencies::CoversArm` 首先拒绝了
+   `FeedItemView.mjs` 的构造臂。原有构造依赖只把结果值接到使用点，
+   因此遗漏了分支丢弃值的读取、谓词前缀和实参前缀。普通构造发布和
+   成员引用的后续重试都查询这项覆盖。SDK O0/O2 的直接数组和对象字段
+   变体在基线上也落到成员引用拒绝。
+2. **近邻。** 定向夹具覆盖直接数组实参、嵌套条件只出现于一臂或
+   同时出现在两臂、条件数组作为对象字段及其前后的同级字段。
+   行为对照检查 getter 顺序、接收者、动态替换成员和逐事件抛错。
+   删除丢弃值读取的负面对照会改变行为。复用范围由条件构造的普通
+   路线验证，分相构造沿用它自己的所有权证明。
+3. **适用条件。** 实参前缀须已有确定的使用点归属，臂内效果与谓词
+   前缀须已有确定的选区或分支归属。每个事件仍计入一次，构造臂的
+   来边、区间及事件总数仍需吻合。包含这些效果的选择及操作数还需
+   通过各自的放置要求，发布时保留独立的选区和效果顺序校验。
+4. **所有者。** 两处普通构造入口复用 `ConstructionDependencies`。
+   原有依赖索引消费 `ArgumentPrefixes` 和 `SelectionRegion` 已记录
+   的事实，保留既有表达式归属。`SelectionArmCoverage` 独立复验这些
+   效果在最终选区中的归属。额外工作是遍历现有前缀列表，无新增图、
+   邻接副本、路径索引或支配求解。
+   [真实记录基线](../../../artifacts/decompile/main-f0151-feed-item-arm-readiness/real.log) ·
+   [接入全部归属的追踪](../../../artifacts/decompile/main-f0151-feed-item-complete-effects-trial/real.log) ·
+   [行为夹具](../../../tests/integration/conditional_argument_arithmetic.mjs)
+
 ## 作为分相条件臂结果的已验证调用（2026-12-07）
 
 1. **共因。** `UnifiedCustomerServiceTextView.mjs` 的后续谓词读取
