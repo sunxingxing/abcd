@@ -635,6 +635,14 @@ if(BUILD_TESTING)
       $<TARGET_FILE:abc_structure> "${ABCD_JSON_UTIL_ABC}" "${CMAKE_CURRENT_BINARY_DIR}")
     set_tests_properties(json_util_postfix_argument_source_test PROPERTIES TIMEOUT 30)
   endif()
+  set(ABCD_NOTIFICATION_ABC
+      "${CMAKE_CURRENT_SOURCE_DIR}/samples/abc/dynamic/fe4f00a0c24748547cb0723be074a096.abc")
+  if(ABCD_NODE_EXECUTABLE AND ABCD_BUILD_TOOLS AND EXISTS "${ABCD_NOTIFICATION_ABC}")
+    add_test(NAME notification_awaited_selection_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/notification_awaited_selection.mjs
+      $<TARGET_FILE:abc_structure> "${ABCD_NOTIFICATION_ABC}" "${CMAKE_CURRENT_BINARY_DIR}")
+    set_tests_properties(notification_awaited_selection_source_test PROPERTIES TIMEOUT 30)
+  endif()
   set(ABCD_RELATIONAL_STORE_ABC
       "${CMAKE_CURRENT_SOURCE_DIR}/samples/abc/dynamic/8a563da18926b77974f0f88479fb52f8.abc")
   if(ABCD_NODE_EXECUTABLE AND ABCD_BUILD_TOOLS AND EXISTS "${ABCD_RELATIONAL_STORE_ABC}")
@@ -3667,6 +3675,11 @@ if(BUILD_TESTING)
         $<TARGET_FILE:abc_structure>
         "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
         "${CMAKE_CURRENT_BINARY_DIR}")
+      add_test(NAME notification_awaited_selection_compiled_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/notification_awaited_selection.mjs
+        $<TARGET_FILE:abc_structure>
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        "${CMAKE_CURRENT_BINARY_DIR}" --compiled)
       add_test(NAME await_selection_arguments_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/await_selection_arguments.mjs
         $<TARGET_FILE:abc_structure>
