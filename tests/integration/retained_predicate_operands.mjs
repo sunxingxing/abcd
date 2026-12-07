@@ -11,6 +11,9 @@ const recovery = {
   logical: "(left() + value?.detail) || fallback()",
   explicit: "('text:' + (flag ? value.detail : undefined)) ?? fallback()",
   sibling: "(flag ? value.detail : undefined) + value?.name ? pass() : fallback()",
+  siblingReversed: "value?.name + (flag ? value.detail : undefined) ? pass() : fallback()",
+  siblingExplicit: "(flag ? value.detail : undefined) + (value == null ? undefined : value.name) ? pass() : fallback()",
+  siblingOptional: "value?.detail + value?.name ? pass() : fallback()",
 };
 const predicates = [
   ...Object.entries(recovery).flatMap(([name, argument]) =>

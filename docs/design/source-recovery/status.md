@@ -1,5 +1,24 @@
 # 当前状态
 
+## 分相选择 · 谓词操作数的纯寄存器传递（2026-12-07）
+
+- `retained_predicate_operands_source_test` 的 `sibling-try-O0`
+  和 `sibling-catch-O0` 完整恢复。O0 的内层选择通过寄存器拷贝将
+  条件结果传给加法，外层调用曾把同一个拷贝误登记为独立的谓词前缀。
+  调用前缀现在读取选择已有的传递归属，独立校验这条拷贝的纯性、
+  原求值区间和异常派发。
+- SDK API 24 的 O0/O2 回归增加左右操作数互换、显式空值判断和两次
+  可选链。36 个定向编译样本由 28 个完整增至 36 个，原有 8 个
+  拒绝都在 O0 的 `try` 或 `catch`。测试继续核对 getter、强制
+  转换、调用接收者、异常及异常可观察快照。9 项定向 CTest 全部通过。
+- 以 `--workers 8` 对照 `bbc6b4abf` 保留产物，3 个外部 ABC 的
+  49 条记录状态与诊断一致，38 份完整源码及位置映射、全部声明和
+  元数据逐字节一致。
+  [失败证据](../../../artifacts/decompile/main-sibling-phase-traced-prefix/sibling-try-O0.log) ·
+  [定向形态矩阵](../../../artifacts/decompile/main-sibling-phase-transport-trial/results.json) ·
+  [测试日志](../../../artifacts/decompile/main-sibling-try-final-tests/ctest.log) ·
+  [记录逐条对照](../../../artifacts/decompile/main-sibling-try-final-parity/comparison.json)
+
 ## 外部动态 ABC · 条件构造中的求值效果归属（2026-12-07）
 
 - `f0151/1133384` 的 `FeedItemView.mjs` 完整恢复。方法 `1144718`

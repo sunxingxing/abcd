@@ -1,5 +1,24 @@
 # 按用户要求进行的恢复条件审计
 
+## 谓词操作数的纯寄存器传递（2026-12-07）
+
+1. **共因。** 分相的 `OperandSelections::Prefix` 遗漏了同一谓词
+   已认领的传递，导致 `ApplyPhaseSelections` 拒绝把已处于内联位置
+   的传递登记为独立根。原始夹具在 PC 78 保存第一个条件值，在
+   PC 109 用作加法操作数，PC 115 测试该加法结果。
+2. **近邻。** `try`、`catch` 均复现。交换两操作数，改用显式空值
+   判断，或让两侧都使用可选链，O0 触发相同的放置冲突。O2、普通
+   路线及不含外层调用或不含外层条件的对照在基线上已完整。
+3. **适用条件。** 必须有已定位的选择传递，且其消费者属于正在
+   校验的谓词。前缀仍要求该操作为纯传递，既有依赖闭包继续核对
+   内外选择及使用点。现有可观察快照反例保留拒绝，行为对照继续
+   核对 getter、接收者与抛错点。
+4. **所有者。** `Prefix` 和 `PredicatePrefix` 共用
+   `TransportOwner` 与 `PredicateOwns`。构建和复验复用同一调用
+   前缀检查。新增查询在既有索引上完成，无新增图、索引或求解。
+   [基线轨迹](../../../artifacts/decompile/main-sibling-phase-traced-prefix/sibling-try-O0.log) ·
+   [行为回归](../../../tests/integration/retained_predicate_operands.mjs)
+
 ## 条件构造中的求值效果归属（2026-12-07）
 
 1. **共因。** `ConstructionDependencies::CoversArm` 首先拒绝了
