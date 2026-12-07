@@ -11,6 +11,7 @@ const shapes = [
   {name: 'named', expression: '(base?.run)()'},
   {name: 'computed', expression: '(base?.[input?.name])()'},
   {name: 'async', expression: '(await (base?.[input?.name])())?.result', async: true},
+  {name: 'twice', prefix: '(base?.run)();', expression: '(base?.[input?.name])()'},
   {name: 'chain', expression: 'base?.[input?.name]()', chain: true},
 ];
 
@@ -33,10 +34,9 @@ async function observe(run, state, fault) {
   return {result, trace};
 }
 
-function exportRecord(abc, name, host = false) {
+function exportRecord(abc, name) {
   const output = join(directory, name);
   const options = ['--workers', '8', '--debug-artifacts'];
-  if (host) options.push('--host-iterator-bindings', 'arkIterator', 'arkObject', 'arkCallReceiver');
   execFileSync(engine, [abc, output, ...options]);
   const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
   const record = records.find(row => row.source_status !== 2);
@@ -45,11 +45,9 @@ function exportRecord(abc, name, host = false) {
 }
 
 try {
-  // This immutable harness binding stands for the exact host call primitive.
-  Object.defineProperty(globalThis, 'arkCallReceiver', {value: Reflect.apply});
   for (const shape of shapes) {
     const source = `export ${shape.async ? 'async ' : ''}function run(base, input, arg) {
-      try { return ${shape.expression}; }
+      try { ${shape.prefix ?? ''} return ${shape.expression}; }
       catch (error) { return error.name; }
     }`;
     const sourcePath = join(directory, `${shape.name}.js`);
@@ -61,15 +59,14 @@ try {
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
         `--opt-level=${opt}`, `--output=${abc}`, sourcePath]);
       const ordinary = exportRecord(abc, name);
+      assert.equal(ordinary.record.source_status, 0, `${name} ${JSON.stringify(ordinary.record.source_failure)}`);
+      const text = readFileSync(join(ordinary.output, ordinary.record.source), 'utf8');
       if (!shape.chain) {
-        assert.equal(ordinary.record.source_status, 3, name);
-        const evidence = ordinary.record.source_failure.call_reference;
-        assert.equal(evidence?.kind, 3, `${name} ${JSON.stringify(ordinary.record.source_failure)}`);
-        assert.ok(Number.isInteger(evidence.property), name);
+        assert.match(text, /\?\.[^\n]+\)\(\)/, name);
+        assert.doesNotMatch(text, /\?\.\[\([^\n]*\?\./, name);
       }
-      const selected = shape.chain ? ordinary : exportRecord(abc, `${name}-host`, true);
-      assert.equal(selected.record.source_status, 0, `${name} ${JSON.stringify(selected.record.source_failure)}`);
-      const recovered = await load(readFileSync(join(selected.output, selected.record.source)));
+      assert.doesNotMatch(text, /arkCallReceiver/, name);
+      const recovered = await load(text);
       for (const state of ['null', 'undefined', 'receiver', 'notCallable']) {
         for (const fault of [null, 'key', 'getter', 'argument', 'invoke']) {
           assert.deepEqual(await observe(recovered, state, fault), await observe(original, state, fault),

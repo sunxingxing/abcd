@@ -1438,10 +1438,11 @@ class ForestBuilder {
   ExprId Call(const analysis::ValueOp& op, const CallBinding& binding, TreeOriginId origin) {
     const bool member = std::holds_alternative<MemberCall>(binding);
     const bool hosted = std::holds_alternative<HostedReceiverCall>(binding);
+    const bool joined = std::holds_alternative<JoinedReceiverCall>(binding);
     const bool guarded = member && std::get<MemberCall>(binding).guarded;
     const auto callee = Use(op.first_use, origin);
     std::optional<ExprId> receiver;
-    if (hosted) receiver = Use(analysis::UseId{op.first_use.value + 1}, origin);
+    if (hosted || joined) receiver = Use(analysis::UseId{op.first_use.value + 1}, origin);
     const auto spread = member ? std::get<MemberCall>(binding).array :
         (std::holds_alternative<ValueCall>(binding) ? std::get<ValueCall>(binding).array : std::nullopt);
     // Guarded and ordinary calls use the same verified private argument
@@ -1483,7 +1484,7 @@ class ForestBuilder {
     // node for the raw receiver occurrence or evaluate that base a second time.
     constexpr std::uint32_t kValuePrefix = 1;
     constexpr std::uint32_t kMemberPrefix = 2;
-    const auto prefix = (member || hosted) ? kMemberPrefix : kValuePrefix;
+    const auto prefix = (member || receiver) ? kMemberPrefix : kValuePrefix;
     const ArgumentRange arguments{static_cast<std::uint32_t>(forest_.arguments.size()), op.use_count - prefix};
     for (std::uint32_t ordinal = prefix; ordinal < op.use_count; ++ordinal) {
       Step();
@@ -1499,7 +1500,8 @@ class ForestBuilder {
     }
     if (std::holds_alternative<ConstructCall>(binding))
       return Add(ConstructExpr{callee, arguments}, origin);
-    if (receiver) return Add(HostReceiverCallExpr{callee, *receiver, arguments}, origin);
+    if (receiver) return Add(ExplicitReceiverCallExpr{callee, *receiver, arguments,
+        joined ? ReceiverCallSurface::kGroupedOptional : ReceiverCallSurface::kHost}, origin);
     return Add(CallExpr{callee, arguments, reference}, origin);
   }
   ExprId PrefixExpression(analysis::OpId root) {

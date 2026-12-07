@@ -71,7 +71,7 @@ inline LexicalDependency IntrinsicLexicalDependency(const TreeExpression& expres
         std::is_same_v<T,ClassExpr> || std::is_same_v<T,RealmObjectExpr> ||
         std::is_same_v<T,SymbolConstructorExpr> || std::is_same_v<T,ArgumentSnapshotExpr> ||
         std::is_same_v<T,SuperCallExpr> || std::is_same_v<T,FieldDefinitionExpr> || std::is_same_v<T,PrivateFieldExpr> ||
-        std::is_same_v<T,HostIteratorExpr> || std::is_same_v<T,HostReceiverCallExpr>) return LexicalDependency::kEnclosingEnvironment;
+        std::is_same_v<T,HostIteratorExpr> || std::is_same_v<T,ExplicitReceiverCallExpr>) return LexicalDependency::kEnclosingEnvironment;
     else {
       static_assert((std::is_same_v<T,RegExpExpr>||std::is_same_v<T,TemplateObjectExpr>) || std::is_same_v<T,ObjectRestExpr> || std::is_same_v<T,DynamicImportExpr> || std::is_same_v<T,ArrayPatternExpr> || std::is_same_v<T,PatternFailureExpr> || std::is_same_v<T,NamedTdzExpr> || std::is_same_v<T,BigIntExpr> || std::is_same_v<T,TreeLiteral> || std::is_same_v<T,SymbolExpr> ||
           std::is_same_v<T,GlobalNameExpr> ||
@@ -178,7 +178,7 @@ inline analysis::ValueKinds ReadNormalValueKinds(const TreeExpression& expressio
           std::is_same_v<T,ConstructExpr>||std::is_same_v<T,EmptyArrayExpr>||std::is_same_v<T,EmptyObjectExpr>||
           std::is_same_v<T,ObjectExpr>||std::is_same_v<T,ArrayExpr>||std::is_same_v<T,ArrayElement>||std::is_same_v<T,FunctionExpr>||std::is_same_v<T,ArgumentSnapshotExpr>||
           std::is_same_v<T,ClassExpr>||std::is_same_v<T,FieldDefinitionExpr>||std::is_same_v<T,SuperCallExpr>||
-          std::is_same_v<T,HostIteratorExpr>||std::is_same_v<T,HostReceiverCallExpr>);
+          std::is_same_v<T,HostIteratorExpr>||std::is_same_v<T,ExplicitReceiverCallExpr>);
       return K::Language();
     }
     throw TreeStructureError::kOwnership;
@@ -315,7 +315,7 @@ inline SourceEffects NormalValueEffects(const TreeExpression& expression,
     else if constexpr(std::is_same_v<T,GlobalNameExpr>||std::is_same_v<T,RealmObjectExpr>||std::is_same_v<T,SymbolConstructorExpr>)return CallbackEffects(L::kGlobalAccess);
     else {
       static_assert(std::is_same_v<T,MemberExpr>||std::is_same_v<T,DeleteExpr>||
-          std::is_same_v<T,CallExpr>||std::is_same_v<T,HostReceiverCallExpr>||std::is_same_v<T,ConstructExpr>||
+          std::is_same_v<T,CallExpr>||std::is_same_v<T,ExplicitReceiverCallExpr>||std::is_same_v<T,ConstructExpr>||
           std::is_same_v<T,ArgumentSnapshotExpr>||std::is_same_v<T,ClassExpr>||
           std::is_same_v<T,FieldDefinitionExpr>||std::is_same_v<T,SuperCallExpr>);
     }

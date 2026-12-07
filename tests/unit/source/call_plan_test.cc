@@ -219,10 +219,17 @@ void JoinedReference(bool wrong_receiver, unsigned copies) {
   body.handlers.push_back(handler);
   test::WithCapturedExceptionGraph(body, 3, [&](const auto& graph, const auto&, const auto&) {
     const auto plan = std::get<EvaluationPlan>(BuildPhasedEvaluationPlan(graph));
-    const auto failure = std::get<CallPlanFailure>(BuildPhasedCallPlan(graph, plan));
-    test::Check(failure.reference && failure.reference->kind == (wrong_receiver ?
-        CallReferenceError::kNotPropertyResult : CallReferenceError::kJoinedReference));
-    test::Check(failure.reference->property.has_value() != wrong_receiver);
+    const auto calls = BuildPhasedCallPlan(graph, plan);
+    if (wrong_receiver) {
+      const auto& failure = std::get<CallPlanFailure>(calls);
+      test::Check(failure.reference && failure.reference->kind == CallReferenceError::kNotPropertyResult);
+    } else {
+      const auto& accepted = std::get<CallPlan>(calls);
+      test::Check(std::ranges::any_of(accepted.operations, [](const auto& call) {
+        return std::holds_alternative<JoinedReceiverCall>(call);
+      }));
+      test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedCallPlan(graph, plan, accepted)));
+    }
   });
 }
 }  // namespace

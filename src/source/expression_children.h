@@ -44,7 +44,7 @@ void VisitExpressionChildren(Tree& tree, Expression& expression, Visit visit) {
     else if constexpr (std::is_same_v<T, DynamicImportExpr>) visit(node.specifier);
     else if constexpr (std::is_same_v<T, ArrayPatternExpr>) visit(node.operand);
     else if constexpr (std::is_same_v<T, HostIteratorExpr>) visit(node.operand);
-    else if constexpr (std::is_same_v<T, HostReceiverCallExpr>) { visit(node.callee); visit(node.receiver); arguments(node.arguments); }
+    else if constexpr (std::is_same_v<T, ExplicitReceiverCallExpr>) { visit(node.callee); visit(node.receiver); arguments(node.arguments); }
     else if constexpr (std::is_same_v<T, ObjectRestExpr>) { visit(node.source); arguments(node.keys); }
     else if constexpr (std::is_same_v<T, ArgumentSnapshotExpr>) arguments(node.slots);
     else if constexpr (std::is_same_v<T, ArrayExpr>) arguments(node.elements);

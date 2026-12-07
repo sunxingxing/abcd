@@ -43,7 +43,10 @@ struct ConstructCall {
 // The VM supplies the callee, receiver, and register arguments as separate
 // inputs. The destination must certify a host primitive before requesting this.
 struct HostedReceiverCall {};
-using CallBinding = std::variant<NoCall, ValueCall, MemberCall, ConstructCall, HostedReceiverCall>;
+// Raw operands stay materialized until source syntax proves a grouped native
+// optional Reference. This alternative has no host binding.
+struct JoinedReceiverCall { analysis::OpId property; };
+using CallBinding = std::variant<NoCall, ValueCall, MemberCall, ConstructCall, HostedReceiverCall, JoinedReceiverCall>;
 struct CallPlan {
   analysis::IrRevision revision;
   analysis::CfgRevision cfg_revision;
