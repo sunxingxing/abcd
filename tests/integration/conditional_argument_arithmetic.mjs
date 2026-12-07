@@ -279,6 +279,12 @@ async function checkNestedPredicateKeeps(root) {
   const fallbackValue = 'helper.p()';
   const arrayChoice = `helper.flag ? [(${second})] : [helper.q()]`;
   const choose = expression => `helper.check(${expression}) ? helper.yes() : helper.no()`;
+  const keyChoice = test => `(${test} ? ${empty} : value[helper.key(helper.inner)])`;
+  const callKey = keyChoice(`helper.eq(value, null) || helper.eq(value, ${empty})`);
+  const strictKey = keyChoice(`value === null || value === ${empty}`);
+  const keyedArm = key => `((prior = (${first})) === null || prior === ${empty} ? ${empty} : prior[${key}])`;
+  const testedArm = key => `(saved = ${keyedArm(key)}) === null || helper.eq(saved, ${empty})
+    ? ${empty} : saved[helper.key(helper.fifth)]`;
   const variants = {
     keptArgument: `(${first}) || helper.p() || helper.q()`,
     keptPredicate: choose(`(${first}) || helper.p() || helper.q()`),
@@ -295,6 +301,10 @@ async function checkNestedPredicateKeeps(root) {
     arrayBothArms: `helper.flag ? [(${second}), helper.p()] : [helper.q(), (${second})]`,
     arrayField: `{ data: ${arrayChoice} }`,
     arrayFieldWithSiblings: `{ fixed: 12, before: helper.p(), data: ${arrayChoice}, after: helper.q() }`,
+    testedArmWithCallKey: testedArm(callKey),
+    testedArmWithStrictKey: testedArm(strictKey),
+    testedArmWithDirectKey: testedArm('helper.key(helper.link)'),
+    untestedArmWithCallKey: keyedArm(callKey),
   };
   function observe(run, input, fallback, failureIndex = -1) {
     const trace = [];
@@ -312,6 +322,7 @@ async function checkNestedPredicateKeeps(root) {
     const child = input === 'null' ? null : input === 'undefined' ? undefined : selected;
     const value = input === 'null' ? null : input === 'undefined' ? undefined : {
       get first() { at('first'); return input === 'truthy' ? selected : 0; },
+      get inner() { at('inner key'); return 'link'; },
     };
     const encode = item => item === selected ? 'selected' : item;
     const target = { get send() {
@@ -324,7 +335,7 @@ async function checkNestedPredicateKeeps(root) {
     }};
     const helper = {
       method: 'send', first: 'first', second: 'second', link: 'link',
-      third: 'third', fourth: 'fourth', fifth: 'fifth',
+      third: 'third', fourth: 'fourth', fifth: 'fifth', inner: 'inner',
       get flag() { at('flag'); return fallback === 'p'; },
       get data() {
         at('data');
@@ -358,7 +369,7 @@ async function checkNestedPredicateKeeps(root) {
   for (const [name, expression] of Object.entries(variants)) {
     const usesImport = name === 'guardedImportArm';
     const fixture = (usesImport ? imported : '') + `export function run(helper, target, value) {
-      let prior;
+      let prior, saved;
       return target[helper.key(helper.method)](${expression});
     }`;
     const loadFixture = async (source, suffix) => {
@@ -372,6 +383,12 @@ async function checkNestedPredicateKeeps(root) {
       ['sharedFalseArm', 'sharedTrueArm', 'sharedReversedComparison', 'guardedImportArm'].includes(name);
     const exercised = needsFlag ? 'p' : 'q';
     assert.notDeepEqual(observe(dropped, 'null', exercised), observe(expected, 'null', exercised));
+    if (name === 'testedArmWithCallKey' || name === 'testedArmWithStrictKey') {
+      const withoutKeyChoice = await loadFixture(fixture.replaceAll(callKey, 'helper.key(helper.link)')
+        .replaceAll(strictKey, 'helper.key(helper.link)'), '-direct-key');
+      assert.deepEqual(observe(withoutKeyChoice, 'null', exercised), observe(expected, 'null', exercised));
+      assert.notDeepEqual(observe(withoutKeyChoice, 'truthy', exercised), observe(expected, 'truthy', exercised));
+    }
     const input = join(root, name + '.js');
     writeFileSync(input, fixture);
     for (const opt of [0, 2]) {

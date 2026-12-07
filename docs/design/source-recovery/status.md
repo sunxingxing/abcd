@@ -1,5 +1,27 @@
 # 当前状态
 
+## 外部动态 ABC · 嵌套分支的属性键通往原始合流（2026-12-08）
+
+- `f0143` 的 `FindPhoneCloudDiskView.mjs`（`1616049`）、
+  `FindPhoneCostView.mjs`（`1617373`）、`FindPhotoDosageView.mjs`
+  （`1628104`）和 `FindPhotoIntegralView.mjs`（`1630040`）完整恢复。
+  `FindPhoneCloudDiskView` 的方法 `1616633` 在 PC `965` 选择属性键，
+  PC `1048` 的属性读取提供外层分支的合流输入，合流值随后经空值判断
+  用于 PC `1142` 的成员实参。旧版的实参范围发现只沿条件测试找到
+  合流值，遗漏了供应外层分支结果的属性读取。
+- 正常选择沿已有表达式根与精确的 Phi 输入继续查找实参。单次执行、
+  条件短路、原始来边、属性读取顺序和成员接收者继续由已有区间及树复验
+  检查，无新增图或求解。目标源码的位置映射保留选择、属性读取和调用。
+- 与 `24e3bd42c` 以 `--workers 8` 定向对照 25 条记录，完整数 18 → 22。
+  18 份原有完整源码及位置映射、所有声明及元数据逐字节一致。4 份新增
+  源码通过 Node 语法检查。SDK API 24 O0/O2 新增 1,338 组行为对照，
+  17 项定向 CTest 全部通过。后续 `1638246`、`1676924` 和 `1841056`
+  的拒绝链维持原样。
+  [首次拒绝](../../../artifacts/decompile/main-f0143-cloud-discovery-trace/real.log) ·
+  [定向产物](../../../artifacts/decompile/main-f0143-cloud-final-parity/comparison.json) ·
+  [夹具基线](../../../artifacts/decompile/main-f0143-cloud-baseline-test/base.log) ·
+  [定向测试](../../../artifacts/decompile/main-f0143-cloud-final-tests/ctest.log)
+
 ## 外部动态 ABC · 构造臂内的条件快照（2026-12-08）
 
 - `FeedItemView.mjs` 的九份同名记录全部完整。`f0143/1011650`
