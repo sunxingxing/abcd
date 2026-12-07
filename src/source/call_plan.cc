@@ -137,6 +137,80 @@ bool StableReceiver(const ValueProgram& graph, const EvaluationPlan& evaluation,
 bool Property(const ValueOperation& operation) {
   return std::holds_alternative<ValueNamedRead>(operation) || std::holds_alternative<ValuePropertyRead>(operation);
 }
+// Identify the value component of a Reference on each original incoming edge.
+// This is a diagnostic after verified evaluation, not permission to eliminate
+// any copies, interpret the guard as nullish, or move the call or its arguments.
+// Use the existing phi occurrence bundles. On an input follow only private
+// copy chains, so shared tails cannot cause repeated walks through the graph.
+std::optional<OpId> JoinedReferenceProperty(const ValueProgram& graph, const EvaluationPlan& evaluation,
+    const ValueOp& call, CallBudget& budget) {
+  if (!evaluation.phis || call.use_count < 2) return {};
+  const auto& phis = *evaluation.phis;
+  const auto copy_input = [&](ValueOperand operand, bool private_copies) -> std::optional<ValueOperand> {
+    operand = ResolveEvaluationOperand(evaluation, operand);
+    while (const auto* id = std::get_if<ValueId>(&operand)) {
+      if (!budget.Remaining().work) return {};
+      budget.Step();
+      const auto& value = graph.values[id->value];
+      const auto* result = std::get_if<OpResult>(&value.origin);
+      if (!result) break;
+      const auto& producer = graph.ops[result->op.value];
+      if (producer.life != ValueLife::kLive || !std::holds_alternative<ValueCopy>(producer.operation) ||
+          producer.use_count != 1 || !CanErasePureOp(producer)) break;
+      if (const auto immediate = ImmediateCopyOperand(graph, result->op)) return immediate;
+      if (private_copies && (!value.first_use || graph.uses[value.first_use->value].next)) break;
+      operand = ResolveEvaluationOperand(evaluation, graph.uses[producer.first_use.value].operand);
+    }
+    return operand;
+  };
+  const auto call_phi = [&](UseId use) -> std::optional<ValueId> {
+    const auto operand = copy_input(graph.uses[use.value].operand, false);
+    const auto* id = operand ? std::get_if<ValueId>(&*operand) : nullptr;
+    if (!id || !std::holds_alternative<PhiDefinition>(graph.values[id->value].origin)) return {};
+    return *id;
+  };
+  const auto callee = call_phi(call.first_use);
+  const auto receiver = call_phi(UseId{call.first_use.value + 1});
+  if (!callee || !receiver || callee == receiver) return {};
+  const auto join = std::get<PhiDefinition>(graph.values[callee->value].origin).block;
+  if (!join.value || join != std::get<PhiDefinition>(graph.values[receiver->value].origin).block) return {};
+  std::optional<OpId> property;
+  bool absent = false;
+  for (const auto& bundle : phis.bundles) {
+    if (!budget.Remaining().work) return {};
+    budget.Step();
+    const auto* edge = std::get_if<EdgeId>(&bundle.incoming);
+    if (!edge || graph.edges[edge->value].target != join) continue;
+    if (graph.edges[edge->value].kind == FlowEdgeKind::kException) return {};
+    const ParallelCopy* function = nullptr;
+    const ParallelCopy* base = nullptr;
+    for (const auto& copy : std::span(phis.copies).subspan(bundle.first, bundle.count)) {
+      if (!budget.Remaining().work) return {};
+      budget.Step();
+      if (copy.destination == callee) function = &copy;
+      if (copy.destination == receiver) base = &copy;
+    }
+    if (!function || !base) return {};
+    const auto function_input = copy_input(function->source, true);
+    const auto receiver_input = copy_input(base->source, true);
+    if (!function_input || !receiver_input) return {};
+    if (SameValue(*function_input, SpecialValue::kUndefined)) {
+      if (!SameValue(*receiver_input, SpecialValue::kUndefined)) return {};
+      absent = true;
+      continue;
+    }
+    const auto* id = std::get_if<ValueId>(&*function_input);
+    const auto* result = id ? std::get_if<OpResult>(&graph.values[id->value].origin) : nullptr;
+    if (!result || (property && *property != result->op)) return {};
+    const auto& read = graph.ops[result->op.value];
+    if (read.life != ValueLife::kLive || !Property(read.operation) || !read.use_count ||
+        graph.uses[read.first_use.value].role != OperandRole::kBase) return {};
+    const auto access_base = copy_input(graph.uses[read.first_use.value].operand, true);
+    if (!access_base || !SameValue(*access_base, *receiver_input)) return {};
+    property = result->op;
+  }
+  return absent ? property : std::nullopt;
+}
 // A failed native call can be one of several invocations of a single saved
 // property result. Re-forming a member reference at each call would duplicate
 // the getter. The verified alias table identifies the value across copies.
@@ -371,9 +445,11 @@ std::variant<CallPlan, CallPlanFailure> BuildCalls(const analysis::ValueProgram&
         continue;
       }
       Require(value != nullptr, Error::kCallee);
-      if (!result || !Property(graph.ops[result->op.value].operation))
-        ReferenceFailure(graph, evaluation, {static_cast<std::uint32_t>(i)}, {},
-            CallReferenceError::kNotPropertyResult);
+      if (!result || !Property(graph.ops[result->op.value].operation)) {
+        const auto joined = JoinedReferenceProperty(graph, evaluation, op, checked);
+        ReferenceFailure(graph, evaluation, {static_cast<std::uint32_t>(i)}, joined,
+            joined ? CallReferenceError::kJoinedReference : CallReferenceError::kNotPropertyResult);
+      }
       const UseId receiver{op.first_use.value + 1};
       const OpId call{static_cast<std::uint32_t>(i)};
       plan.operations[i] = MemberCall{result->op, receiver, spread,

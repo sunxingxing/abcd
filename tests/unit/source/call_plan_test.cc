@@ -1,10 +1,12 @@
 #include "../../../src/source/call_plan.h"
+#include "analysis/guarded_fixture.h"
 
 #include <cstdlib>
 #include <cstdio>
 #include <source_location>
 
 namespace {
+using namespace abcd;
 using namespace abcd::analysis;
 using namespace abcd::source;
 void Check(bool value, std::source_location where = std::source_location::current()) { if (!value) { std::fprintf(stderr, "call_plan_test:%u\n", where.line()); std::abort(); } }
@@ -173,6 +175,56 @@ void ValueAndConstruction() {
   plan.operations[call.value] = ConstructCall{};
   Check(std::get<CallPlanFailure>(VerifyCallPlan(fixture.graph, evaluation, plan)) == CallPlanError::kBinding);
 }
+void JoinedReference(bool wrong_receiver, unsigned copies) {
+  const auto op = [](abc::Opcode code) { return static_cast<std::uint8_t>(code); };
+  constexpr std::uint8_t base = 0, callee = 1, receiver = 2;
+  std::vector<std::uint8_t> bytes{op(abc::Opcode::kLDGLOBAL), op(abc::Opcode::kSTA_V8), base,
+      op(abc::Opcode::kLDNULL), op(abc::Opcode::kSTRICTNOTEQ_IMM8_V8), 0, base};
+  const auto branch = [&](abc::Opcode code) {
+    const auto pc = bytes.size();
+    bytes.insert(bytes.end(), {op(code), 0});
+    return pc;
+  };
+  const auto land = [&](std::size_t pc) {
+    test::Check(bytes.size() - pc <= INT8_MAX);
+    bytes[pc + 1] = static_cast<std::uint8_t>(bytes.size() - pc);
+  };
+  const auto present = branch(abc::Opcode::kJNEZ_IMM8);
+  bytes.insert(bytes.end(), {op(abc::Opcode::kLDUNDEFINED), op(abc::Opcode::kSTA_V8), receiver,
+      op(abc::Opcode::kSTA_V8), callee});
+  const auto join = branch(abc::Opcode::kJMP_IMM8);
+  land(present);
+  bytes.insert(bytes.end(), {op(abc::Opcode::kLDA_V8), base,
+      op(abc::Opcode::kLDOBJBYNAME_IMM8_ID16), 0, 0, 0, op(abc::Opcode::kSTA_V8), callee});
+  if (wrong_receiver) {
+    bytes.insert(bytes.end(), {op(abc::Opcode::kLDFALSE), op(abc::Opcode::kSTA_V8), receiver});
+  } else {
+    bytes.insert(bytes.end(), {op(abc::Opcode::kMOV_V8_V8), receiver, base});
+  }
+  land(join);
+  for (unsigned i = 0; i < copies; ++i)
+    bytes.insert(bytes.end(), {op(abc::Opcode::kMOV_V8_V8), callee, callee});
+  bytes.insert(bytes.end(), {op(abc::Opcode::kLDA_V8), callee,
+      op(abc::Opcode::kCALLTHIS0_IMM8_V8), 0, receiver, op(abc::Opcode::kRETURN)});
+  const auto handler_pc = static_cast<std::uint32_t>(bytes.size());
+  bytes.push_back(op(abc::Opcode::kRETURN));
+  auto body = test::Body(bytes);
+  abc::TryRegion region;
+  region.length = handler_pc;
+  region.handler_count = 1;
+  abc::CatchHandler handler;
+  handler.offset = {handler_pc};
+  handler.length = 1;
+  body.tries.push_back(region);
+  body.handlers.push_back(handler);
+  test::WithCapturedExceptionGraph(body, 3, [&](const auto& graph, const auto&, const auto&) {
+    const auto plan = std::get<EvaluationPlan>(BuildPhasedEvaluationPlan(graph));
+    const auto failure = std::get<CallPlanFailure>(BuildPhasedCallPlan(graph, plan));
+    test::Check(failure.reference && failure.reference->kind == (wrong_receiver ?
+        CallReferenceError::kNotPropertyResult : CallReferenceError::kJoinedReference));
+    test::Check(failure.reference->property.has_value() != wrong_receiver);
+  });
+}
 }  // namespace
 
 int main() {
@@ -183,6 +235,9 @@ int main() {
   SavedReference(true);
   ValueAndConstruction();
   NonProperty();
+  JoinedReference(false, 0);
+  JoinedReference(false, 201);
+  JoinedReference(true, 0);
   HostedReceiver(false, false, false);
   HostedReceiver(true, false, false);
   HostedReceiver(true, true, true);
