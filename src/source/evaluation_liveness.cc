@@ -163,7 +163,10 @@ std::optional<analysis::ValueOperand> RepeatedEvaluationOperand(const analysis::
 
 bool HasForwardableSelectionValue(const analysis::ValueProgram& graph,
     const EvaluationPlan& plan, analysis::ValueId value) {
+  // The chosen transport occurrence performs the save. Later reads of the
+  // same transport, including keep edges, use that saved phi binding.
   return HasRetainedEvaluationValue(graph, plan, value) ||
+      SavedTransport(graph, plan, value).has_value() ||
       RepeatedEvaluationOperand(graph, plan, value).has_value();
 }
 

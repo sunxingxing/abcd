@@ -426,6 +426,27 @@ void CatchSnapshotsFromMixedPhi() {
     if (sample == Case::kSameValue)
       test::Check(snapshots.values.size() == graph.values.size() && snapshots.values[later.value] == first);
     else test::Check(snapshots.values.empty());
+
+    plan.exceptions->staging = {{}, {}};
+    plan.phase_prefix_domain = PhasePrefixDomain::kSelection;
+    const auto selection = std::get<SelectionSnapshotAliases>(ProposeSelectionSnapshotAliases(graph, plan, order, {}));
+    test::Check(selection.values.empty() == (sample != Case::kSameValue));
+    test::Check(std::holds_alternative<EvaluationAliasCost>(
+        BuildEvaluationAliases(graph, plan, {}, {}, selection.values, &order)));
+    test::Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationAliases(graph, plan, {}, &order)));
+    if (sample == Case::kSameValue) {
+      test::Check(selection.values[later.value] == first && plan.aliases[later.value] == first);
+      plan.aliases[first.value] = later;
+      plan.aliases[later.value] = later;
+      plan.operations[0].kind = EvaluationKind::kAlias;
+      plan.operations[1].kind = EvaluationKind::kRoot;
+    } else {
+      // A bypass, a different source or a stronger result domain cannot
+      // reuse this snapshot, even when the later copy is otherwise pure.
+      plan.aliases[later.value] = first;
+      plan.operations[1].kind = EvaluationKind::kAlias;
+    }
+    test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationAliases(graph, plan, {}, &order)));
   }
 }
 enum class PhiBindingPath { kNative, kCatch, kCatchToClose, kForwarded };
@@ -945,7 +966,7 @@ void Decoded(abc::ProfileId profile, ThrowingSite site, std::ostream* output = n
     const auto indexed = IndexExceptionResultStages(graph, evaluation, WorkBlockId{0}, stages, budget);
     for (std::size_t i = 0; i < draft.assignments.size(); ++i) {
       const auto expression = draft.assignments[i]; const auto& write = indexed.writes[i];
-      test::Check(draft.forest.operations[write.producer.value] == expression);
+      test::Check(write.producer && draft.forest.operations[write.producer->value] == expression);
       const auto& assignment = std::get<AssignmentExpr>(draft.forest.expressions[expression.value].expression);
       test::Check(std::get<SymbolTarget>(assignment.target).symbol == draft.forest.bindings.catch_slots[write.slot.value]);
       test::Check(assignment.value != expression);
@@ -1459,6 +1480,7 @@ int main(int argc, char** argv) {
   if (argc == 2 && std::string_view(argv[1]) == "--equivalent-catch-phi") {
     EquivalentCatchPhiProof();
     ForwardedPhiSnapshots();
+    CatchSnapshotsFromMixedPhi();
     return 0;
   }
   if (argc == 2 && std::string_view(argv[1]) == "--edge-scratch") {
