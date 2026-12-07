@@ -678,19 +678,15 @@ class OperandSelections {
     regions_ = regions; headers_.clear();
     completed_operands_.clear();
     selection_branches_.resize(graph_.ops.size());
+    bool reference_arguments = false;
     for (const auto& region : regions) {
       budget_.Step();
       const auto observed = UniqueUse(region.merged);
       const auto kind = arguments && observed &&
           arguments->NeedsMemberArgument(graph_, plan_, graph_.uses[observed->value])
           ? SelectionBranch::kReferenceArgument : SelectionBranch::kSelection;
-      const auto mark = [&](OpId branch) {
-        auto& slot = selection_branches_[branch.value];
-        slot = std::max(slot, kind);
-      };
-      mark(region.branch);
-      // A shared-arm decision's other scalar tests (`??`: null, then undefined).
-      for (const auto& condition : region.conditions) { budget_.Step(); mark(condition.branch); }
+      reference_arguments |= kind == SelectionBranch::kReferenceArgument;
+      MarkSelection(region, kind);
     }
     const SelectionScopeIndex region_index(graph_.ops.size(), regions, budget_);
     std::vector<OperandSelection> operands;
@@ -704,44 +700,50 @@ class OperandSelections {
       // uncommitted operand can change another group's execution owner.
       // All regions still participate in proving arms, scope and order.
       if (mode == Mode::kReplay && !committed[regions[i].branch.value]) continue;
-      if (auto input = Operand(regions[i], i, arguments)) {
-        // An invocation selection can supply a saved value to a resumption.
-        // Its arms cannot execute there as inline operands.
-        const auto root = OperandOwner(*input);
-        if (CrossesInvocation(regions[i].branch, root)) continue;
-        // A later test can read a value already saved before its enclosing
-        // member Reference. Keep that selection at its original join even
-        // when the test reaches the argument through an eager expression.
-        // The outer group independently proves its own argument interval.
-        if (arguments && HasOriginalReferenceInput(regions[i], root, input->consumer, region_index, *arguments))
-          continue;
-        if (RetainedBeforeLiteralField(regions[i], root, input->input, region_index)) continue;
-        operands.push_back(*input);
-        // A selection used inside an enclosing predicate supplies a complete
-        // operand at its original join. Its expression owner can be reached
-        // through any already owned eager operand, including a comparison.
-        // An argument save is owned by its full Reference interval. Only
-        // a saved test has a selection join that another prefix can cross.
-        const bool saved_test = input->saved &&
-            !std::holds_alternative<ValueInvoke>(graph_.ops[input->consumer.value].operation);
-        if (saved_test || (root != regions[i].branch && IsSelectionBranch(root))) {
-          const bool eager = root != regions[i].branch && IsSelectionBranch(root) &&
-              !std::holds_alternative<ValueInvoke>(graph_.ops[input->consumer.value].operation);
-          operands.back().eager = eager;
-          if (chained_.size() == chained_.capacity()) budget_.Step(chained_.size());
-          chained_.push_back({regions[i].branch, regions[i].join,
-              eager ? std::optional{input->consumer} : std::nullopt});
-          const auto range = predicates_.ranges[regions[i].branch.value];
-          if (chain_prefix_.empty() && (input->transport || range.count)) chain_prefix_.resize(graph_.ops.size());
-          if (input->transport) chain_prefix_[input->transport->value] = 1;
-          for (std::size_t p = 0; p < range.count; ++p) { budget_.Step(); chain_prefix_[predicates_.operations[range.first + p].value] = 1; }
-        }
-        if (input->transport) {
-          if (transport_owners_.empty()) transport_owners_.resize(graph_.ops.size());
-          transport_owners_[input->transport->value] = input->consumer;
-        }
-      }
+      if (auto input = Operand(regions[i], i, arguments)) operands.push_back(*input);
     }
+    if (reference_arguments) PropagateReferencePrefixes(operands, region_index);
+    std::size_t owned = 0;
+    for (auto input : operands) {
+      budget_.Step();
+      const auto& region = regions[input.region];
+      // An invocation selection can supply a saved value to a resumption.
+      // Its arms cannot execute there as inline operands.
+      const auto root = OperandOwner(input);
+      if (CrossesInvocation(region.branch, root)) continue;
+      // A later test can read a value already saved before its enclosing
+      // member Reference. Keep that selection at its original join even
+      // when the test reaches the argument through an eager expression.
+      // The outer group independently proves its own argument interval.
+      if (arguments && HasOriginalReferenceInput(region, root, input.consumer, region_index, *arguments))
+        continue;
+      if (RetainedBeforeLiteralField(region, root, input.input, region_index)) continue;
+      // A selection used inside an enclosing predicate supplies a complete
+      // operand at its original join. Its expression owner can be reached
+      // through any already owned eager operand, including a comparison.
+      // An argument save is owned by its full Reference interval. Only
+      // a saved test has a selection join that another prefix can cross.
+      const bool saved_test = input.saved &&
+          !std::holds_alternative<ValueInvoke>(graph_.ops[input.consumer.value].operation);
+      if (saved_test || (root != region.branch && IsSelectionBranch(root))) {
+        const bool eager = root != region.branch && IsSelectionBranch(root) &&
+            !std::holds_alternative<ValueInvoke>(graph_.ops[input.consumer.value].operation);
+        input.eager = eager;
+        if (chained_.size() == chained_.capacity()) budget_.Step(chained_.size());
+        chained_.push_back({region.branch, region.join,
+            eager ? std::optional{input.consumer} : std::nullopt});
+        const auto range = predicates_.ranges[region.branch.value];
+        if (chain_prefix_.empty() && (input.transport || range.count)) chain_prefix_.resize(graph_.ops.size());
+        if (input.transport) chain_prefix_[input.transport->value] = 1;
+        for (std::size_t p = 0; p < range.count; ++p) { budget_.Step(); chain_prefix_[predicates_.operations[range.first + p].value] = 1; }
+      }
+      if (input.transport) {
+        if (transport_owners_.empty()) transport_owners_.resize(graph_.ops.size());
+        transport_owners_[input.transport->value] = input.consumer;
+      }
+      operands[owned++] = input;
+    }
+    operands.resize(owned);
     std::sort(chained_.begin(), chained_.end(), [&](const auto& left, const auto& right) {
       budget_.Step(); return left.branch < right.branch;
     });
@@ -2173,9 +2175,71 @@ class OperandSelections {
     const auto head = FirstUse(value);
     return head && !NextUse(*head) ? head : std::nullopt;
   }
-  enum class SelectionBranch : std::uint8_t { kAbsent, kSelection, kReferenceArgument };
+  enum class SelectionBranch : std::uint8_t { kAbsent, kSelection, kReferencePrefix, kReferenceArgument };
+  void MarkSelection(const SelectionRegion& region, SelectionBranch kind) {
+    const auto mark = [&](OpId branch) {
+      auto& slot = selection_branches_[branch.value];
+      slot = std::max(slot, kind);
+    };
+    mark(region.branch);
+    // Shared-arm decisions have several scalar tests for one result.
+    for (const auto& condition : region.conditions) { budget_.Step(); mark(condition.branch); }
+  }
   bool IsSelectionBranch(OpId id) const {
     return selection_branches_[id.value] != SelectionBranch::kAbsent;
+  }
+  bool InReferenceArgument(OpId branch) const {
+    return selection_branches_[branch.value] >= SelectionBranch::kReferencePrefix;
+  }
+  std::optional<OpId> EagerPredicateOwner(OpId root) const {
+    // An invocation owns its own argument interval. The prefix can consume it
+    // only after that separate Reference proof has completed.
+    if (std::holds_alternative<ValueInvoke>(graph_.ops[root.value].operation)) return {};
+    return predicates_.Owner(root);
+  }
+  void PropagateReferencePrefixes(std::span<const OperandSelection> operands, const SelectionScopeIndex& index) {
+    struct Demand {
+      std::optional<SelectionScopeOrdinal> parent;
+      enum class Visit : std::uint8_t { kUnseen, kActive, kDone } visit = Visit::kUnseen;
+    };
+    std::vector<Demand> pending;
+    const auto active = budget_.ActiveBytes();
+    for (const auto& operand : operands) {
+      budget_.Step();
+      const auto owner = EagerPredicateOwner(roots_[operand.consumer.value]);
+      const auto parent = owner ? index.Find(*owner) : std::nullopt;
+      if (!parent || *parent == operand.region ||
+          CrossesInvocation(index.Regions()[operand.region].branch, *owner)) continue;
+      if (pending.empty()) budget_.Array(pending, index.Regions().size());
+      pending[operand.region].parent = parent;
+    }
+    if (pending.empty()) return;
+    for (const auto& operand : operands) {
+      budget_.Step();
+      std::optional<SelectionScopeOrdinal> at{static_cast<SelectionScopeOrdinal>(operand.region)}, path;
+      // One eager predicate owner per operand. Reverse the temporary path
+      // while resolving it, then mark every prefix that reaches a demanded
+      // Reference. A cycle without that anchor acquires no demand.
+      while (at && !InReferenceArgument(index.Regions()[*at].branch) &&
+          pending[*at].visit == Demand::Visit::kUnseen) {
+        budget_.Step();
+        auto& item = pending[*at];
+        item.visit = Demand::Visit::kActive;
+        const auto parent = item.parent;
+        item.parent = path;
+        path = at;
+        at = parent;
+      }
+      const bool demanded = at && InReferenceArgument(index.Regions()[*at].branch);
+      while (path) {
+        budget_.Step();
+        auto& item = pending[*path];
+        item.visit = Demand::Visit::kDone;
+        if (demanded) MarkSelection(index.Regions()[*path], SelectionBranch::kReferencePrefix);
+        path = item.parent;
+      }
+    }
+    budget_.Release(budget_.ActiveBytes() - active);
   }
   OpId OperandOwner(const OperandSelection& operand) const {
     const auto root = roots_[operand.consumer.value];
@@ -2197,8 +2261,7 @@ class OperandSelections {
     // Belonging to one prefix does not make an independently indexed
     // predicate its owner. The two proofs must name the same selection.
     if (region.prefix_parent == predicate ||
-        (selection_branches_[predicate->value] == SelectionBranch::kReferenceArgument &&
-         !std::holds_alternative<ValueInvoke>(graph_.ops[root.value].operation))) return *predicate;
+        (InReferenceArgument(*predicate) && EagerPredicateOwner(root))) return *predicate;
     return root;
   }
   // The ordered prefix can check this event without adding another source root.
