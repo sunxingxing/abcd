@@ -112,10 +112,12 @@ async function checkAccessorFallback(root) {
 async function checkRetainedCallCompletions(root) {
   const inputModule = './retained-call-inputs.mjs';
   const inputs = 'export let source, data; export function setInputs(s, d) { source = s; data = d; }';
-  const optionalRead = (saved, key) => {
+  const optionalRead = (saved, key, {directNull = false, directUndefined = false} = {}) => {
     const empty = '(config.hole, undefined)';
-    return `(config.equal((${saved} = source[config.key(config.${key})]), null) ||
-      config.equal(${saved}, ${empty}) ? ${empty} : ${saved}[config.key(config.other)])`;
+    const assignment = `(${saved} = source[config.key(config.${key})])`;
+    const nullTest = directNull ? `${assignment} === null` : `config.equal(${assignment}, null)`;
+    const undefinedTest = directUndefined ? `${saved} === ${empty}` : `config.equal(${saved}, ${empty})`;
+    return `(${nullTest} || ${undefinedTest} ? ${empty} : ${saved}[config.key(config.other)])`;
   };
   const first = optionalRead('a', 'name');
   const second = optionalRead('b', 'next');
@@ -127,10 +129,13 @@ async function checkRetainedCallCompletions(root) {
     if (ready) ready = config.check(${third});`;
   const branch = 'if (ready && !earlier && !config.flag) return config.no(); return config.yes();';
   const inner = `config.join(data[config.key(config.zero)], ${first})`;
-  const arithmeticCall = operand => `config.outer(config.join(${operand}, ${third}), false)`;
+  const arithmeticCall = (operand, last = third) => `config.outer(config.join(${operand}, ${last}), false)`;
   const addition = arithmeticCall(`${inner} + ${second}`);
   const protectedReturn = expression => `try { return ${expression}; }
     catch (error) { return config.fail(error); }`;
+  const nativeSecond = optionalRead('b', 'next', {directNull: true, directUndefined: true});
+  const nativeThird = optionalRead('c', 'last', {directNull: true});
+  const nativeAddition = arithmeticCall(`${inner} + ${nativeSecond}`, nativeThird);
   const cases = {
     retainedCallBranch: `try { ${prefix} ${branch} } catch (error) { return config.fail(error); }`,
     retainedCallArgument: `try { ${prefix}
@@ -141,6 +146,9 @@ async function checkRetainedCallCompletions(root) {
     nestedCallComparison: protectedReturn(arithmeticCall(`${inner} > ${second}`)),
     nestedCallProduct: protectedReturn(arithmeticCall(`(${inner} + ${second}) * config.scale`)),
     nestedCallBeforeTry: `const result = ${addition}; ${protectedReturn('config.post(result)')}`,
+    nativeTestAddition: protectedReturn(nativeAddition),
+    nativeTestSubtraction: protectedReturn(arithmeticCall(`${inner} - ${nativeSecond}`, nativeThird)),
+    nativeTestBeforeTry: `const result = ${nativeAddition}; ${protectedReturn('config.post(result)')}`,
   };
   function observe(make, setInputs, mode, fault) {
     const trace = [];

@@ -260,7 +260,7 @@ class Composition {
   // root child is absorbed when it fits, otherwise it keeps its snapshot.
   // Returns whether the node has a proved span (kVerify throws instead).
   bool Compose(OpId consumer, Mode mode, std::span<std::optional<WorkBlockId>> argument_joins = {},
-      bool replay_complete_tree = false) {
+      bool replay_local_references = false) {
     budget_.Step();
     const auto& op = graph_.ops[consumer.value];
     const bool may_throw = EvaluationMayThrow(graph_, plan_, consumer);
@@ -412,7 +412,7 @@ class Composition {
         }
       }
       if ((!MemberUpdateAt(plan_,producer) && !LiteralAtom(producer) && excluded_[producer.value]) ||
-          Owned(producer, use, replay_complete_tree ? std::optional{consumer} : std::nullopt) ||
+          Owned(producer, use, replay_local_references ? std::optional{consumer} : std::nullopt) ||
           !valid_[producer.value] ||
           (!MemberUpdateAt(plan_,producer) && !LiteralAtom(producer) && !Transport(producer) &&
            !Fusable(producer, consumer, use))) {
@@ -751,11 +751,14 @@ class Composition {
       Require(!valid_[link.producer->value] && stack_.size() < stack_.capacity());
       stack_.push_back({*link.producer});
     }
-    const bool replay_complete_tree = reference == ReferenceProof::kComplete &&
+    // An earlier argument can contain complete member calls with inputs
+    // sealed by a selection. Replay the same exact-use proof as for a root.
+    const bool replay_local_references =
+        (reference == ReferenceProof::kComplete || reference == ReferenceProof::kEarlierArgument) &&
         transitive_ && (!checked_mode_ || snapshot_reads_) && !prefix_end;
     for (const auto node : nodes_) {
       Compose(node, Mode::kVerify, node == root ? argument_joins :
-          std::span<std::optional<WorkBlockId>>{}, replay_complete_tree);
+          std::span<std::optional<WorkBlockId>>{}, replay_local_references);
     }
     prefix_root_.reset();
     if (reference == ReferenceProof::kArgumentSuffix) {
