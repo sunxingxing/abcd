@@ -556,6 +556,81 @@ async function checkGuardedSelectionInputs(root) {
   return checked;
 }
 
+async function checkGuardedSavedArguments(root) {
+  const cases = [
+    ['guarded', 'config.equal', 'return e;'],
+    ['computed', 'config[config.method]', 'return e;'],
+    ['caught', 'config.equal', 'return [e, saved?.tag];'],
+  ];
+  const modes = [undefined, 'lookup', 'name', 'key', 'read', 'invoke', 'later', 'replace'];
+  function observe(make, stop, fault) {
+    const events = [];
+    const sentinel = {};
+    const at = (name, result) => {
+      events.push(name);
+      if (fault === name) throw sentinel;
+      return result;
+    };
+    const item = {tag: 'original', get other() { return at('later', 19); }};
+    const config = {
+      get equal() { return at('lookup', function (value, empty) {
+        assert.equal(this, config);
+        assert.equal(value, item);
+        assert.equal(empty, null);
+        return at('invoke', stop);
+      }); },
+      get method() { return at('method', 'equal'); },
+      get name() { return at('name', 'first'); },
+      other: 'other',
+      key(name) { assert.equal(this, config); return at('key', name); },
+    };
+    const initial = {get first() {
+      if (fault === 'replace') Object.defineProperty(config, 'equal', {value() { assert.fail('callee was reread'); }});
+      return at('read', item);
+    }};
+    const classify = value => value === sentinel ? 'fault' : value instanceof ReferenceError ? 'TDZ' : value;
+    const normalize = value => Array.isArray(value) ? [classify(value[0]), value[1]] : classify(value);
+    let early;
+    const run = make(config, initial, fn => { early = normalize(fn()); });
+    events.push('initialized');
+    return {early, result: normalize(run()), events};
+  }
+  let checked = 0;
+  for (const [name, callee, recover] of cases) {
+    const source = `export function make(config, init, expose) {
+      function run(input) {
+        let saved;
+        try {
+          if (${callee}((saved = captured[config.key(config.name)]), null)) return null;
+          return saved[config.key(config.other)];
+        } catch (e) { ${recover} }
+      }
+      expose(run);
+      let captured = init;
+      return run;
+    }`;
+    const expected = (await import('data:text/javascript,' + encodeURIComponent(source))).make;
+    const input = join(root, `guarded-saved-${name}.js`);
+    writeFileSync(input, source);
+    for (const level of [0, 2]) {
+      const label = `guarded-saved-${name}-O${level}`;
+      const out = join(root, label);
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
+        `--opt-level=${level}`, `--output=${out}.abc`, input]);
+      execFileSync(engine, [`${out}.abc`, out, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
+      const actual = (await import(pathToFileURL(join(out, record.source)))).make;
+      for (const stop of [false, true]) for (const fault of modes) {
+        assert.deepEqual(observe(actual, stop, fault), observe(expected, stop, fault), `${label}/${stop}/${fault}`);
+        ++checked;
+      }
+    }
+  }
+  return checked;
+}
+
 async function checkCapturedArguments(root) {
   const cases = [
     {name: 'capturedLet', count: 2},
@@ -970,6 +1045,7 @@ try {
   }
   checked += await checkCapturedArguments(root);
   checked += await checkGuardedSelectionInputs(root);
+  checked += await checkGuardedSavedArguments(root);
   checked += await checkPredicateKeeps(root);
   checked += await checkNestedPredicateKeeps(root);
   checked += await checkNestedOperands(root);
