@@ -111,12 +111,16 @@ bool AdoptComposedSelectionOperands(const analysis::ValueProgram&, EvaluationPla
 // Tentatively attach verified result compositions to selection prefixes. On a
 // failed full evaluation replay, the original composition remains unmodified.
 enum class SavedSelectionReplay : std::uint8_t { kDiscover, kPublished };
+struct SavedSelectionExposure {
+  bool reference = false;
+  bool literal_fields = false;
+};
 bool TryResultSavedSelections(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&,
     const ForOfEvaluationInput*, const analysis::ExceptionRegions*, SavedSelectionReplay,
-    bool& exposes_enclosing_reference);
+    SavedSelectionExposure&);
 // Compose enclosing calls made available by the just-published selections.
 bool ExtendResultSavedSelections(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&,
-    const ForOfEvaluationInput*, const analysis::ExceptionRegions*, bool exposes_enclosing_reference);
+    const ForOfEvaluationInput*, const analysis::ExceptionRegions*, SavedSelectionExposure);
 // Extend an unresolved phased plan without replacing any sealed selection,
 // phi schedule, or snapshot correspondence.
 enum class RetainedArmStage : std::uint8_t { kAny, kIndependent };

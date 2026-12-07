@@ -3664,6 +3664,8 @@ class SelectionPublication {
     if (previous_rows_) plan_.phase_selections = std::move(*previous_rows_);
     if (previous_saved_) plan_.saved_selections = std::move(*previous_saved_);
     if (previous_composition_) plan_.result_saved->composition = std::move(*previous_composition_);
+    if (derived_fields_) plan_.literal_fields = {};
+    if (added_literal_ends_) plan_.logical_objects = {};
     if (first_) {
       plan_.logical_values = decltype(plan_.logical_values){};
       plan_.phase_transports = decltype(plan_.phase_transports){};
@@ -3692,6 +3694,47 @@ class SelectionPublication {
     previous_composition_.emplace(std::move(plan_.result_saved->composition));
     plan_.result_saved->composition = std::move(composition);
   }
+  void DeriveLiteralFields(const ValueProgram& graph) {
+    Require(!derived_fields_ && plan_.literal_fields == LiteralFields{});
+    derived_fields_ = true;
+    BuildLiteralFieldForests(graph, plan_, budget_);
+  }
+  void ProjectLiteralFields(const ValueProgram& graph) {
+    if (!derived_fields_ || plan_.literal_fields.objects.empty()) return;
+    Require(plan_.literals.has_value());
+    if (plan_.logical_objects.empty()) {
+      added_literal_ends_ = true;
+      budget_.Array(plan_.logical_objects, graph.ops.size());
+    }
+    auto outer = plan_.literal_fields.objects.begin();
+    auto nested = plan_.literal_fields.nested.begin();
+    for (const auto& object : plan_.literals->objects) {
+      budget_.Step();
+      const auto allocation = object.allocation;
+      const bool root = outer != plan_.literal_fields.objects.end() && outer->allocation == allocation;
+      const bool child = nested != plan_.literal_fields.nested.end() && *nested == allocation;
+      if (!root && !child) continue;
+      Require(object.count && root != child);
+      const auto definitions = std::span(plan_.literals->definitions).subspan(object.first, object.count);
+      if (root) {
+        Require(outer->last == definitions.back());
+        ++outer;
+      } else ++nested;
+      Assign(plan_.logical_objects[allocation.value], std::optional{definitions.back()});
+      // Transfer the already-proved private definitions to object syntax.
+      // The enclosing Reference still replays against the original events.
+      for (const auto definition : definitions) {
+        budget_.Step();
+        auto& placement = plan_.operations[definition.value];
+        auto& original = plan_.result_saved->original[definition.value];
+        Require(placement == original);
+        const OpEvaluation initializer{EvaluationKind::kInitializer};
+        Assign(placement, initializer);
+        Assign(original, initializer);
+      }
+    }
+    Require(outer == plan_.literal_fields.objects.end() && nested == plan_.literal_fields.nested.end());
+  }
   void Accept() {
     budget_.Release(undo_.capacity() * sizeof(Undo)); accepted_ = true;
   }
@@ -3700,7 +3743,7 @@ class SelectionPublication {
   using Undo = std::variant<Edit<OpEvaluation>, Edit<OpId>, Edit<std::optional<OpId>>, Edit<std::optional<UseId>>>;
   EvaluationPlan& plan_;
   TreeCheckBudget& budget_;
-  bool first_ = false, accepted_ = false;
+  bool first_ = false, accepted_ = false, derived_fields_ = false, added_literal_ends_ = false;
   std::vector<Undo> undo_;
   std::optional<std::vector<ValueId>> previous_saved_;
   std::optional<ResultSavedComposition> previous_composition_;
@@ -4280,7 +4323,7 @@ static RetainedArmTrial PublishVerifiedSelections(const ValueProgram& graph, Eva
 }
 bool TryResultSavedSelections(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
     const ForOfEvaluationInput* for_of, const ExceptionRegions* exception_regions,
-    SavedSelectionReplay mode, bool& exposes_enclosing_reference) {
+    SavedSelectionReplay mode, SavedSelectionExposure& exposure) {
   Require(plan.result_saved && plan.result_saved->selection_prefixes && budget.ActiveBytes() == 0);
   if (plan.phase_selection_placement == PhaseSelectionPlacement::kStatements) return false;
   const auto& roots = plan.result_saved->composition.roots;
@@ -4293,7 +4336,7 @@ bool TryResultSavedSelections(const ValueProgram& graph, EvaluationPlan& plan, T
         std::ranges::any_of(row.operands, [&](const auto& operand) { return borrowed(operand.producer); });
   };
   std::vector<PhaseSelectionOperand> operands;
-  bool exposes_enclosing = false;
+  SavedSelectionExposure discovered;
   {
     std::optional<ReferenceArguments> arguments;
     std::vector<OpId> literal_roots;
@@ -4312,26 +4355,60 @@ bool TryResultSavedSelections(const ValueProgram& graph, EvaluationPlan& plan, T
         mode == SavedSelectionReplay::kDiscover ? OperandSelections::Mode::kDiscover : OperandSelections::Mode::kReplay);
     proof.Account();
     if (arguments && mode == SavedSelectionReplay::kDiscover) {
-      // Reuse the discovery forest to find an actual enclosing call, even
-      // when an eager expression lies between it and the new Reference.
-      const auto exposes = [&](const PhaseCallReference& reference) {
+      // Match newly covered calls to exact field-prefix occurrences. A test
+      // can retain several observations even when its selected result has
+      // one field use. The existing argument forest supplies the outer call.
+      const bool unplanned_fields = plan.literals && !plan.literals->objects.empty() &&
+          plan.literal_fields.objects.empty();
+      std::vector<OpId> prefix_calls;
+      const auto note = [&](const PhaseCallReference& reference) {
         budget.Step();
-        if (PhasedMemberReferencePlaced(graph, plan, reference.call, reference.callee)) return false;
+        if (PhasedMemberReferencePlaced(graph, plan, reference.call, reference.callee)) return;
+        if (unplanned_fields) {
+          const auto capacity = prefix_calls.capacity();
+          auto available = budget.Remaining().bytes;
+          RequireTree(GrowSyntax(prefix_calls, 1, available), TreeStructureError::kResourceLimit);
+          if (prefix_calls.capacity() != capacity) {
+            budget.Admit(prefix_calls.capacity(), sizeof(OpId));
+            budget.Release(capacity * sizeof(OpId));
+          }
+          prefix_calls.push_back(reference.call);
+        }
+        if (discovered.reference) return;
         const auto owner = arguments->ArgumentCall(reference.call);
-        if (!owner || *owner == reference.call) return false;
+        if (!owner || *owner == reference.call) return;
         const auto property = MemberProperty(graph, plan, *owner);
-        return property && !PhasedMemberReferencePlaced(graph, plan, *owner, *property);
+        discovered.reference = property && !PhasedMemberReferencePlaced(graph, plan, *owner, *property);
       };
-      exposes_enclosing = std::ranges::any_of(operands, [&](const auto& row) {
+      for (const auto& row : operands) {
         budget.Step();
-        const auto* reference = std::get_if<PhaseCallReference>(&row.owner);
-        if ((reference && exposes(*reference)) || std::ranges::any_of(row.ancestors, exposes)) return true;
+        if (const auto* reference = std::get_if<PhaseCallReference>(&row.owner)) note(*reference);
+        for (const auto& ancestor : row.ancestors) note(ancestor);
         // A saved predicate operand can complete an eager argument even
         // when that selection did not itself place a call Reference.
-        if (!row.input || !std::holds_alternative<OpId>(row.owner) || row.Consumer() == row.execution) return false;
+        if (discovered.reference || !row.input || !std::holds_alternative<OpId>(row.owner) ||
+            row.Consumer() == row.execution) continue;
         const auto& use = graph.uses[row.input->value];
-        return arguments->PendingArgumentCall(graph, plan, use) == row.execution && borrows(row);
-      });
+        discovered.reference = arguments->PendingArgumentCall(graph, plan, use) == row.execution && borrows(row);
+      }
+      if (!prefix_calls.empty()) {
+        const auto search = std::bit_width(prefix_calls.size());
+        budget.Step(prefix_calls.size() * search);
+        std::ranges::sort(prefix_calls);
+        const auto repaired = [&](OpId operation) {
+          budget.Step(search + 1);
+          return std::ranges::binary_search(prefix_calls, operation);
+        };
+        discovered.literal_fields = std::ranges::any_of(operands, [&](const auto& row) {
+          budget.Step();
+          if (!row.input || !IsStagedLiteral(plan.literals ? &*plan.literals : nullptr, row.Consumer())) return false;
+          const auto& use = graph.uses[row.input->value];
+          if (use.role != OperandRole::kStoredValue || !arguments->PendingArgumentCall(graph, plan, use)) return false;
+          return std::ranges::any_of(row.prefix, repaired) ||
+              std::ranges::any_of(row.condition_prefixes, [&](const auto& entry) { return repaired(entry.operation); });
+        });
+        budget.Release(prefix_calls.capacity() * sizeof(OpId));
+      }
     }
   }
   if (operands.size() < plan.phase_selections.size()) return false;
@@ -4387,11 +4464,11 @@ bool TryResultSavedSelections(const ValueProgram& graph, EvaluationPlan& plan, T
   ApplyPhaseSelections(graph, plan, std::move(operands), budget, &publication);
   const bool published = VerifySelectionPublication(graph, plan, publication, budget,
       for_of, exception_regions, replaced) == RetainedArmTrial::kPublished;
-  exposes_enclosing_reference |= published && exposes_enclosing;
+  if (published) exposure = discovered;
   return published;
 }
 bool ExtendResultSavedSelections(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
-    const ForOfEvaluationInput* for_of, const ExceptionRegions* exception_regions, bool exposes_enclosing_reference) {
+    const ForOfEvaluationInput* for_of, const ExceptionRegions* exception_regions, SavedSelectionExposure exposure) {
   Require(plan.result_saved && plan.result_saved->selection_prefixes && budget.ActiveBytes() == 0);
   // Discovery can have just admitted a complete inner Reference, leaving
   // its invocation root available to a previously unplaced enclosing call.
@@ -4413,7 +4490,7 @@ bool ExtendResultSavedSelections(const ValueProgram& graph, EvaluationPlan& plan
     }
     return false;
   };
-  if (!exposes_enclosing_reference && !has_enclosing_reference()) return false;
+  if (!exposure.reference && !exposure.literal_fields && !has_enclosing_reference()) return false;
   const auto bytes = [](const ResultSavedComposition& composition) {
     return composition.roots.capacity() * sizeof(OpId) +
         composition.operands.capacity() * sizeof(ResultSavedOperand);
@@ -4421,6 +4498,13 @@ bool ExtendResultSavedSelections(const ValueProgram& graph, EvaluationPlan& plan
   auto& saved = *plan.result_saved;
   const auto replaced = bytes(saved.composition);
   SelectionPublication publication(plan, budget);
+  // A completed test can now supply a field's full interval. Reuse the field
+  // forest exactly once on that changed premise, then verify the proposed
+  // enclosing Reference with the new forest in the same transaction.
+  if (exposure.literal_fields) {
+    publication.DeriveLiteralFields(graph);
+    if (plan.literal_fields.objects.empty() && !exposure.reference && !has_enclosing_reference()) return false;
+  }
   std::size_t extension_bytes;
   {
     const auto extension = PlanResultSavedExpressions(graph, plan, saved.stages, budget);
@@ -4447,6 +4531,7 @@ bool ExtendResultSavedSelections(const ValueProgram& graph, EvaluationPlan& plan
     extension_bytes = bytes(extension);
   }
   budget.Release(extension_bytes);
+  publication.ProjectLiteralFields(graph);
   SavedLiteralFieldPrefixes fields(plan.literal_fields);
   fields.Absorb(plan, budget);
   std::size_t root_bytes;

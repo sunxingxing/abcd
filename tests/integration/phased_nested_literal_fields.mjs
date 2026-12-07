@@ -973,6 +973,132 @@ async function checkWrappedRetainedFields(directory) {
   return cases;
 }
 
+async function checkSavedFieldReferences(directory) {
+  const first = 'source[api.key(data.part)](source[api.key(data.inner)].tail())';
+  const second = 'source[api.key(data.first)](source[api.key(data.second)](source[api.key(data.third)]()), 0)';
+  const empty = '(api.marker, undefined)';
+  // These O2 fixtures retain the inner read until its arguments can be
+  // proved. The repaired call then supplies the first test of a field.
+  const tests = [
+    ['singleTest', `api.value(${first})`, ''],
+    ['sharedFallback', second, ` || api.eq(item, ${empty})`],
+    ['sharedContinuation', `api.value(${first}, null)`, ` && api.eq(item, ${empty})`],
+  ];
+  const observe = (run, state, failureAt) => {
+    const events = [];
+    const error = {};
+    const step = (event, value) => {
+      events.push(event);
+      if (events.length === failureAt) throw error;
+      return value;
+    };
+    const selected = state === 'null' ? null : state === 'undefined' ? undefined : {
+      get result() { return step('read selected property', 41); },
+    };
+    const changed = () => assert.fail('member read moved after its argument');
+    const child = { tail() {
+      assert.equal(this, child);
+      return step('invoke tail', selected);
+    }};
+    const source = {
+      get part() { return step('read part', function (value) {
+        assert.equal(this, source);
+        return step('invoke part', value);
+      }); },
+      get inner() {
+        Object.defineProperty(source, 'part', {value: changed});
+        return step('read inner', child);
+      },
+      get first() { return step('read first member', function (value) {
+        assert.equal(this, source);
+        return step('invoke first member', value);
+      }); },
+      get second() {
+        Object.defineProperty(source, 'first', {value: changed});
+        return step('read second member', function (value) {
+          assert.equal(this, source);
+          return step('invoke second member', value);
+        });
+      },
+      get third() { return step('read third member', function () {
+        assert.equal(this, source);
+        return step('invoke third member', selected);
+      }); },
+    };
+    const api = {
+      get emit() { return step('read emit', function (firstArgument, object) {
+        assert.equal(this, api);
+        assert.equal(firstArgument, 'first');
+        assert.deepEqual(Object.keys(object), ['first', 'result', 'last']);
+        return step('invoke emit', object);
+      }); },
+      first() {
+        Object.defineProperty(api, 'emit', {value: changed});
+        return step('first argument', 'first');
+      },
+      value(value) {
+        assert.equal(this, api);
+        return step('invoke value', value);
+      },
+      eq(value, other) {
+        assert.equal(this, api);
+        return step('compare', value === other);
+      },
+      key(name) {
+        assert.equal(this, api);
+        return step('key ' + name, name);
+      },
+      get marker() { return step('read marker'); },
+      caught(thrown) {
+        assert.equal(this, api);
+        if (thrown !== error && !(thrown instanceof TypeError)) throw thrown;
+        return step('caught', thrown === error ? 'caught' : 'TypeError');
+      },
+    };
+    const data = {
+      part: 'part', inner: 'inner', first: 'first', second: 'second', third: 'third', result: 'result',
+      get before() { return step('first field', 1); },
+      get finish() { return step('last field', 2); },
+    };
+    try {
+      return {events, result: run(api, source, data)};
+    } catch (thrown) {
+      if (thrown !== error) throw thrown;
+      return {events, result: 'thrown'};
+    }
+  };
+  let cases = 0;
+  for (const [name, nested, suffix] of tests) {
+    const choice = `api.eq((item = ${nested}), null)${suffix} ? ${empty} : item[api.key(data.result)]`;
+    const calculation = `api.eq((saved = ${choice}), null) || api.eq(saved, ${empty}) ? ${empty} : saved`;
+    const source = `export function run(api, source, data) { let item, saved;
+      try { return api.emit(api.first(), {first: data.before, result: ${calculation}, last: data.finish}); }
+      catch (error) { return api.caught(error); }
+    }`;
+    const path = join(directory, `saved-field-${name}.js`);
+    const out = join(directory, `saved-field-${name}`);
+    const abc = out + '.abc';
+    writeFileSync(path, source);
+    const original = (await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'))).run;
+    execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
+      '--opt-level=2', `--output=${abc}`, path]);
+    execFileSync(engine, [abc, out, '--debug-artifacts', '--workers', '8']);
+    const {records} = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
+    const record = records.find(row => row.source_status !== 2);
+    assert.ok(record?.source_complete, `${name} ${JSON.stringify(record?.source_failure)}`);
+    const recovered = (await import(pathToFileURL(join(out, record.source)))).run;
+    for (const state of ['value', 'null', 'undefined']) {
+      const normal = observe(original, state, 0);
+      assert.equal(normal.events[0], 'read emit');
+      for (let fault = 0; fault <= normal.events.length; ++fault) {
+        assert.deepEqual(observe(recovered, state, fault), observe(original, state, fault), `${name}/${state}/${fault}`);
+        ++cases;
+      }
+    }
+  }
+  return cases;
+}
+
 const directory = mkdtempSync(join(tmpdir(), 'abcd-nested-literal-fields-'));
 try {
   const composedCatchPrefixes = await checkComposedCatchFieldPrefixes(directory);
@@ -1009,7 +1135,8 @@ try {
     retainedFields: await checkRetainedLiteralFields(directory),
     nativeFieldReferenceCases: await checkNativeFieldsBeforeReference(directory),
     retainedIndexedCases: await checkRetainedIndexedSelections(directory),
-    wrappedRetainedFieldCases: await checkWrappedRetainedFields(directory) }));
+    wrappedRetainedFieldCases: await checkWrappedRetainedFields(directory),
+    savedFieldReferenceCases: await checkSavedFieldReferences(directory) }));
 } finally {
   rmSync(directory, { recursive: true, force: true });
 }

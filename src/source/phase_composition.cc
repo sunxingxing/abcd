@@ -470,7 +470,7 @@ class Composition {
       }
       if (link.added) {
         overlay_[producer.value] = use; added_[producer.value] = 1; fresh = true;
-        if (snapshot_reads_) saved_[producer.value] = !corridors_.FuseSemantics(producer, consumer, use).has_value();
+        if (snapshot_reads_) saved_[producer.value] = NeedsSavedBinding(producer, consumer, use);
       }
       fresh |= fresh_[producer.value] != 0; selection |= selection_[producer.value] != 0;
       if (events_[producer.value]) {
@@ -888,7 +888,7 @@ class Composition {
       // Verify replays that interval before accepting the composition.
       const auto edge = Edge(*consumer, *placement.consumer, /*build=*/true);
       Require(edge.added && edge.producer == producer);
-      const bool saved = !corridors_.FuseSemantics(producer, *consumer, *placement.consumer).has_value();
+      const bool saved = NeedsSavedBinding(producer, *consumer, *placement.consumer);
       Require(placement.kind == (saved ? EvaluationKind::kPredicateSnapshot : EvaluationKind::kInline) &&
           placement.temporary == (saved ? std::optional{TemporaryReason::kMultipleUses} : std::nullopt));
       if (saved && snapshot_visits_.empty()) budget_.Array(snapshot_visits_, graph_.ops.size());
@@ -1224,6 +1224,14 @@ class Composition {
     return id.value < literal_atoms_.size() && literal_atoms_[id.value]
                ? &*literal_atoms_[id.value]
                : nullptr;
+  }
+  bool NeedsSavedBinding(OpId producer, OpId consumer, UseId use) const {
+    // A verified literal has one external occurrence and carries its original
+    // definitions as one argument. Its own proof keeps the inline placement
+    // stable when publishing those definitions as initializers.
+    const auto* literal = LiteralAtom(producer);
+    return !(literal && literal->input == use) &&
+        !corridors_.FuseSemantics(producer, consumer, use).has_value();
   }
   bool OwnsLiteralEvent(OpId allocation, OpId event) const {
     return LiteralOwner(event) == allocation ||
