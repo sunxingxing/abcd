@@ -598,19 +598,13 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
   budget.Array(stack, control.nodes.size()); budget.Array(order, control.nodes.size());
   budget.Array(visited, control.nodes.size()); budget.Array(selected, control.nodes.size());
   budget.Array(leaf_counts, control.nodes.size());
-  std::vector<std::uint8_t> decision_owned;
+  const auto decision_joins = IndexSharedDecisionJoins(control, budget);
   std::vector<SelectionCondition> conditions;
   std::vector<ControlId> condition_blocks;
   std::vector<ControlId> prefix_regions;
-  budget.Array(decision_owned, control.nodes.size());
   budget.Array(conditions, control.nodes.size());
   budget.Array(condition_blocks, control.nodes.size());
   budget.Array(prefix_regions, control.nodes.size());
-  for (const auto& node : control.nodes) {
-    budget.Step();
-    if (node.decision)
-      decision_owned[node.decision->predicate.value_or(node.decision->evaluate).value] = 1;
-  }
   std::size_t ordered = 0;
   for (std::size_t root = 0; root < control.nodes.size(); ++root) {
     budget.Step(); if (visited[root]) continue;
@@ -812,7 +806,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     if (!owner) return {};
     const auto predicate = expression_root(*owner);
     if (!predicate) return {};
-    const auto join = SelectionDecisionJoin(graph, control, *predicate);
+    const auto join = SelectionDecisionJoin(graph, control, *predicate, decision_joins);
     // A branch owned by an enclosing arm may have no local continuation.
     // Reuse its already discovered Phi result to propose the argument scope.
     // The consuming interval still verifies the edges and effects.
@@ -1270,7 +1264,9 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
   budget.Admit(result.capacity() - control.nodes.size(), sizeof(SelectionRegion));
   for (const auto control_id : order) {
     const auto& node = control.nodes[control_id.value];
-    budget.Step(); if (decision_owned[control_id.value] || !node.arms || !std::holds_alternative<std::monostate>(node.synthetic)) continue;
+    budget.Step();
+    if ((!decision_joins.empty() && decision_joins[control_id.value]) || !node.arms ||
+        !std::holds_alternative<std::monostate>(node.synthetic)) continue;
     const auto& block = graph.blocks[node.block.value];
     if (block.edge_count != 2 || !block.op_count) continue;
     const OpId branch_id{block.first_op.value + block.op_count - 1};
@@ -1887,6 +1883,19 @@ std::size_t DiscardedSelectionsBytes(const std::vector<DiscardedSelection>& effe
   }
   return bytes;
 }
+std::vector<std::optional<analysis::WorkBlockId>> IndexSharedDecisionJoins(
+    const ControlPlan& control, TreeCheckBudget& budget) {
+  std::vector<std::optional<analysis::WorkBlockId>> joins;
+  for (const auto& node : control.nodes) {
+    budget.Step();
+    if (!node.decision || node.decision->join.value >= control.nodes.size()) continue;
+    if (joins.empty()) budget.Array(joins, control.nodes.size());
+    const auto& decision = *node.decision;
+    joins[decision.predicate.value_or(decision.evaluate).value] = control.nodes[decision.join.value].block;
+  }
+  return joins;
+}
+
 std::optional<analysis::WorkBlockId> SelectionDecisionJoin(const analysis::ValueProgram& graph,
     const ControlPlan& control, analysis::OpId predicate,
     std::span<const std::optional<analysis::WorkBlockId>> shared_joins) {
