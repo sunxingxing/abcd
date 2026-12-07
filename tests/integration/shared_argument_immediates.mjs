@@ -69,6 +69,97 @@ async function observe(run, codeShape, fail, replace) {
   return {events, result};
 }
 
+function observeLaterUse(run, hasValue, scale, failAt) {
+  const events = [], marker = {};
+  const visit = (name, value) => {
+    events.push(name);
+    if (events.length === failAt) throw marker;
+    return value;
+  };
+  const outer = {
+    get note() {
+      return visit('get note', function (...args) {
+        assert.equal(this, outer);
+        return visit('note', args);
+      });
+    },
+    get read() {
+      return visit('get read', function (value) {
+        assert.equal(this, outer);
+        return visit('read', value);
+      });
+    },
+  };
+  const target = {get send() {
+    return visit('get send', function (first, second) {
+      assert.equal(this, target);
+      return visit('send', [first, second]);
+    });
+  }};
+  const value = hasValue ? {get key() { return visit('key', 'key'); }} : null;
+  const flags = {
+    get scale() {
+      Object.defineProperty(target, 'send', {
+        value() { assert.fail('the member was read again after evaluating an argument'); },
+      });
+      return visit('scale', scale);
+    },
+    get fallback() { return visit('fallback', 1); },
+  };
+  const result = run(outer, target, value, flags, error => {
+    assert.equal(error, marker);
+    events.push('catch');
+    return 'caught';
+  });
+  return {events, result};
+}
+
+async function checkLaterUses() {
+  const cases = [
+    ['later-call', '1', '||', 'outer.read(fallback)', true],
+    ['later-value', '1', '||', 'fallback', true],
+    ['later-nullish', '1', '??', 'outer.read(fallback)', true],
+    ['effectful-fallback', 'flags.fallback', '||', 'outer.read(fallback)', false],
+  ];
+  let comparisons = 0;
+  for (const [name, immediate, operator, later, required] of cases) {
+    const source = `export function run(outer, target, value, flags, failure) {
+      let fallback;
+      try {
+        return outer.note(target.send(value?.key, (fallback = ${immediate}, flags.scale ${operator} fallback)), ${later});
+      } catch (error) { return failure(error); }
+    }`;
+    const input = join(directory, `${name}.js`);
+    writeFileSync(input, source);
+    const original = await load(source);
+    for (const opt of [0, 2]) {
+      const label = `${name}-O${opt}`;
+      const output = join(directory, label);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
+        `--record-name=${name}`, `--source-file=${name}.js`, `--opt-level=${opt}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = manifest.records.find(row => row.source_status !== 2);
+      if (!required && !record.source_complete) {
+        assert.equal(record.source_failure?.call_reference?.route?.gate, 12, label);
+        continue;
+      }
+      assert.ok(record.source_complete, `${label} ${JSON.stringify(record.source_failure)}`);
+      const recovered = await load(readFileSync(join(output, record.source), 'utf8'));
+      for (const hasValue of [false, true]) for (const scale of [null, 0, 2]) {
+        const expected = observeLaterUse(original, hasValue, scale, 0);
+        for (let fault = 0; fault <= expected.events.length; ++fault) {
+          assert.deepEqual(observeLaterUse(recovered, hasValue, scale, fault),
+            observeLaterUse(original, hasValue, scale, fault), `${label}/${hasValue}/${scale}/${fault}`);
+          ++comparisons;
+        }
+      }
+    }
+  }
+  console.log(`Shared immediates across later operands: ${comparisons} behavior comparisons passed`);
+}
+
 try {
   for (const [name, prefix, before, call] of variants) {
     const source = sourceFor(prefix, before, call);
@@ -93,6 +184,7 @@ try {
               `${name} O${opt} ${JSON.stringify([shape, fail, replace])}`);
     }
   }
+  await checkLaterUses();
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }

@@ -1754,25 +1754,24 @@ class OperandSelections {
     if (!reference || placement.kind != EvaluationKind::kRoot ||
         placement.temporary != TemporaryReason::kMultipleUses || !ImmediateCopyOperand(graph_, producer))
       return;
-    bool earlier = false, selected = false;
+    bool selected = false;
     for (auto at = FirstUse(*graph_.ops[producer.value].result); at; at = NextUse(*at)) {
       budget_.Step();
-      const auto* owner = std::get_if<OpId>(&graph_.uses[at->value].owner);
-      if (!owner) return;
-      const auto root = roots_[owner->value];
-      const auto execution = PhasePredicateExecutionRoot(graph_, plan_, roots_, root);
-      if (SelectionOwns(owned, execution, interval, budget_)) {
-        selected = true;
-        continue;
+      const auto& use = graph_.uses[at->value];
+      if (const auto* owner = std::get_if<OpId>(&use.owner)) {
+        const auto root = roots_[owner->value];
+        const auto execution = PhasePredicateExecutionRoot(graph_, plan_, roots_, root);
+        selected = SelectionOwns(owned, execution, interval, budget_);
+      } else if (use.role == OperandRole::kPhiInput && use.incoming) {
+        if (const auto* edge = std::get_if<EdgeId>(&*use.incoming))
+          selected = SelectionOwns(owned, std::pair{std::get<ValueId>(use.owner), *edge}, interval, budget_);
       }
-      auto argument = EnclosingArgument(*owner, reference->call);
-      if (!argument && !completed_operands_.empty()) argument = completed_operands_[root.value];
-      if (!argument || *argument >= *entry.input) return;
-      const auto& use = graph_.uses[argument->value];
-      if (use.role != OperandRole::kArgument || use.owner != decltype(use.owner){reference->call}) return;
-      earlier = true;
+      if (selected) break;
     }
-    if (!earlier || !selected) return;
+    // The missing reference proposes this retry only after an actual use in
+    // its selected argument. Any outside observer can read the same immutable
+    // immediate at its original occurrence. Replaying verifies all uses.
+    if (!selected) return;
     auto& candidates = *repeat_candidates_;
     if (candidates.size() == candidates.capacity()) {
       const auto previous = candidates.capacity();
