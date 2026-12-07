@@ -1248,9 +1248,22 @@ class FamilyTrees {
       const auto* prefix = phase ? nullptr : function.Normal().record_prefix_gap.get();
       const auto* phased_gap = phase ? phase->CaptureGap() : nullptr;
       if (phased_gap || (prefix && prefix->kind == PrefixGapKind::kCaptureSlot)) {
-        Require((entry || recovery_ == RecoveryMode::kAllowPartial) && member.incoming &&
-            (phased_gap || member.children.empty()) && !carrying && !function.Defaults() &&
-            (!phase || !phase->ParameterDefaults()) && !constructed.tree.class_scope, FamilyTreeError::kContext);
+        const bool module_class_gap = phased_gap && phased_gap->kind == PhasedCaptureGapKind::kModuleChain &&
+            i == 0 && context.ClassContext() && !context.ClassContext()->Constructor();
+        const auto require_gap = [&](bool valid) {
+          if (valid) return;
+          if (module_class_gap) {
+            FunctionTreeFailure failure{FunctionTreeError::kSemantics};
+            failure.tree = TreeFailureEvidence{TreeObligation::kSemantics,
+                TreeLocation{.method = context.Target(), .pc = phased_gap->pc, .working_pc = phased_gap->working_pc}};
+            Fail(std::move(failure));
+          }
+          Fail(FamilyTreeError::kContext);
+        };
+        require_gap((entry || recovery_ == RecoveryMode::kAllowPartial) &&
+            (member.incoming || module_class_gap) && (phased_gap || member.children.empty()) &&
+            !carrying && !function.Defaults() && (!phase || !phase->ParameterDefaults()) &&
+            (!constructed.tree.class_scope || module_class_gap));
         const auto pc = phased_gap ? phased_gap->pc : prefix->begin;
         std::optional<StmtId> exit;
         std::optional<ExprId> retained_exit;
@@ -1263,17 +1276,17 @@ class FamilyTrees {
           if (!origin || origin->original.value_or(origin->pc) != pc ||
               (phased_gap && origin->pc != phased_gap->working_pc)) continue;
           const auto* returned = std::get_if<ReturnStmt>(&node.statement);
-          Require(returned && returned->value && !exit && flow.statements[placement.operation.value] == *statement &&
+          require_gap(returned && returned->value && !exit && flow.statements[placement.operation.value] == *statement &&
               flow.expressions[placement.operation.value] == returned->value &&
               returned->value->value < constructed.tree.expressions.size() &&
-              (phased_gap || returned->value->value + 1 == constructed.tree.expressions.size()), FamilyTreeError::kContext);
+              (phased_gap || returned->value->value + 1 == constructed.tree.expressions.size()));
           const auto& value = constructed.tree.expressions[returned->value->value];
           const auto* literal = std::get_if<TreeLiteral>(&value.expression);
-          Require(literal && std::holds_alternative<UndefinedLiteral>(*literal), FamilyTreeError::kContext);
+          require_gap(literal && std::holds_alternative<UndefinedLiteral>(*literal));
           if (phased_gap) retained_exit = returned->value;
           exit = *statement;
         }
-        Require(exit.has_value(), FamilyTreeError::kContext);
+        require_gap(exit.has_value());
         if (capture_gaps.size() == capture_gaps.capacity())
           Reserve(capture_gaps, capture_gaps.capacity() * 2 + 1);
         capture_gaps.push_back({member_, *exit, {RecoveryReason::kUnresolvedBinding, pc,
@@ -2645,7 +2658,7 @@ std::variant<ConstructedFamily, FamilyTreeFailure> FamilyTreeInput::Build(
       if(tree->kind!=FunctionTreeError::kResourceLimit && tree->kind!=FunctionTreeError::kWorkLimit &&
           member.value<family_.members.size() && located.method==family_.members[member.value].function.Method())
         if(const auto* phase=family_.members[member.value].function.Phase())
-          located.omission_refusal=phase->Phases().OmissionRefusal();
+          located.omission_refusal=phase->OmissionRefusal();
       if(tree->allocated_bytes>budget.bytes-located.allocated_bytes)
         return FamilyTreeFailure{member,FamilyTreeError::kResourceLimit};
       if(tree->work>budget.work-located.work)

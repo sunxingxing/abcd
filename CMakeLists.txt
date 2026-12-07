@@ -622,6 +622,11 @@ if(BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/contact_iterator_tail.mjs
       $<TARGET_FILE:abc_structure> "${ABCD_CONTACT_AGGREGATOR_ABC}")
     set_tests_properties(contact_iterator_tail_source_test PROPERTIES TIMEOUT 30)
+    add_test(NAME contact_pull_down_frame_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/contact_pull_down_frame.mjs
+      $<TARGET_FILE:abc_structure> "${ABCD_CONTACT_AGGREGATOR_ABC}"
+      "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    set_tests_properties(contact_pull_down_frame_source_test PROPERTIES TIMEOUT 30)
   endif()
   set(ABCD_TARO_CART_ABC
       "${CMAKE_CURRENT_SOURCE_DIR}/samples/abc/dynamic/d16ea822a38173e00972a975dedb3f7f.abc")

@@ -12,6 +12,7 @@
 #include <stdexcept>
 
 #include "module_aliases.h"
+#include "abcd/analysis/detail/prepaid_shared.h"
 #include "abcd/analysis/exception_flow.h"
 #include "abcd/analysis/exception_modules.h"
 #include "abcd/analysis/hole_guard.h"
@@ -42,7 +43,11 @@ struct FilePhasedFunction::Storage {
   // function's own completed stores), keyed by flow instruction.
   std::vector<analysis::ModuleStateSnapshot> module_creations;
   bool concurrent_projection = false;
-  std::unique_ptr<const PhasedCaptureGap> capture_gap;
+  struct CaptureGap {
+    PhasedCaptureGap site;
+    std::shared_ptr<const PhasedOmissionRefusal> original_refusal;
+  };
+  std::unique_ptr<const CaptureGap> capture_gap;
   std::vector<CaptureUse> frame_captures{};
 };
 FilePhasedFunction::FilePhasedFunction(std::unique_ptr<Storage> storage) : storage_(std::move(storage)) {}
@@ -75,7 +80,14 @@ const abc::MethodBody& FilePhasedFunction::Body() const {
 const abc::MethodBody& FilePhasedFunction::OriginalBody() const {
   return storage_->original ? *storage_->original : Body();
 }
-const PhasedCaptureGap* FilePhasedFunction::CaptureGap() const { return storage_->capture_gap.get(); }
+const PhasedCaptureGap* FilePhasedFunction::CaptureGap() const {
+  return storage_->capture_gap ? &storage_->capture_gap->site : nullptr;
+}
+std::shared_ptr<const PhasedOmissionRefusal> FilePhasedFunction::OmissionRefusal() const {
+  if (storage_->capture_gap && storage_->capture_gap->original_refusal)
+    return storage_->capture_gap->original_refusal;
+  return storage_->phases.OmissionRefusal();
+}
 std::span<const analysis::SemanticInstruction> FilePhasedFunction::ConcurrentProjection() const {
   if (!storage_->concurrent_projection) return {};
   return storage_->phases.TreeInput(Body()).input.flow.instructions;
@@ -456,9 +468,10 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
           rest_store_gap ? &*rest_store_gap : nullptr);
     };
     auto analyzed = build_phases(true, true);
-    std::optional<PhasedCaptureGap> capture_gap;
-    if (const auto* failure = std::get_if<PhasedFlowFailure>(&analyzed); failure && failure->capture_gap) {
+    std::optional<Storage::CaptureGap> capture_gap;
+    if (auto* failure = std::get_if<PhasedFlowFailure>(&analyzed); failure && failure->capture_gap) {
       const auto cut = *failure->capture_gap;
+      const bool module_chain = cut.kind == PhasedCaptureGapKind::kModuleChain;
       const auto matches = [&](const abc::BodyInstruction& instruction) {
         const auto lifted = analysis::LiftSemanticInstruction(instruction, header.profile, frame.registers, &frame);
         const auto* semantic = std::get_if<analysis::SemanticInstruction>(&lifted);
@@ -468,7 +481,8 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
       const auto site = std::ranges::lower_bound(body.instructions, cut.working_pc, {}, &abc::BodyInstruction::offset);
       const auto& raw = original ? *original : body;
       const auto raw_site = std::ranges::lower_bound(raw.instructions, cut.pc, {}, &abc::BodyInstruction::offset);
-      if (site != body.instructions.end() && site->offset == cut.working_pc &&
+      if ((!module_chain || (context.Length() == frame.parameters && IsOmittablePhasedFrame(*failure))) &&
+          site != body.instructions.end() && site->offset == cut.working_pc &&
           raw_site != raw.instructions.end() && raw_site->offset == cut.pc &&
           matches(*site) && matches(*raw_site)) {
         const auto index = static_cast<std::size_t>(site - body.instructions.begin());
@@ -489,11 +503,30 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
         const auto instruction = *site;
         *site = abc::BodyInstruction{.offset = site->offset,
             .decoded = {.opcode = abc::Opcode::kRETURNUNDEFINED, .size = site->decoded.size}};
+        const auto refusal_bytes = module_chain ? failure->allocated_bytes : 0;
+        if (refusal_bytes > left.bytes) return PhasedFileFailure{std::move(*failure)};
+        admit(refusal_bytes);
         auto retained = build_phases(false);
-        if (std::holds_alternative<PhasedBody>(retained)) {
-          capture_gap = cut;
+        if (const auto* phases = std::get_if<PhasedBody>(&retained)) {
+          std::shared_ptr<const PhasedOmissionRefusal> refusal;
+          if (module_chain) {
+            // The original refusal remains the fallback if the verified
+            // prefix later cannot be represented by the local function tree.
+            if (phases->AllocatedBytes() > left.bytes) return PhasedFileFailure{std::move(*failure)};
+            analysis::detail::IdfScratch memory{left.bytes - phases->AllocatedBytes()};
+            std::size_t bytes = 0;
+            failure->framed_values.reset();
+            refusal = std::allocate_shared<PhasedOmissionRefusal>(
+                analysis::detail::PrepaidSharedAllocator<PhasedOmissionRefusal>{memory, bytes},
+                std::move(*failure));
+            admit(bytes);
+          }
+          capture_gap = Storage::CaptureGap{cut, std::move(refusal)};
           analyzed = std::move(retained);
-        } else *site = instruction;
+        } else {
+          left.bytes += refusal_bytes;
+          *site = instruction;
+        }
       }
     }
     if (const auto* failure = std::get_if<PhasedControlFailure>(&analyzed);
@@ -809,13 +842,13 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
       release(body.tries);
       release(body.handlers);
     }
-    if (capture_gap) admit(1, sizeof(PhasedCaptureGap));
+    if (capture_gap) admit(1, sizeof(Storage::CaptureGap));
     auto storage = std::make_unique<Storage>(Storage{std::move(body), std::move(original), std::move(phases), std::move(parameter_defaults),
         std::move(locals), std::move(guarded), std::move(children), mode, std::move(uses), std::move(accesses), context.Occurrence(), std::move(entry_modules), std::move(module_reads), method.owner_offset,
         budget.bytes - left.bytes, budget.work - left.work});
     storage->module_creations = std::move(states.states);
     storage->concurrent_projection = concurrent_projection;
-    if (capture_gap) storage->capture_gap = std::make_unique<const PhasedCaptureGap>(*capture_gap);
+    if (capture_gap) storage->capture_gap = std::make_unique<const Storage::CaptureGap>(std::move(*capture_gap));
     return FilePhasedFunction(std::move(storage));
   } catch (GuardedStoreError error) { return PhasedFileFailure{error};
   } catch (TreeStructureError error) {

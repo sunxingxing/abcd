@@ -71,6 +71,7 @@ class FilePhasedFunction {
   const abc::MethodBody& Body() const;
   const abc::MethodBody& OriginalBody() const;
   const PhasedCaptureGap* CaptureGap() const;
+  std::shared_ptr<const PhasedOmissionRefusal> OmissionRefusal() const;
   // Canonical output of this file input's concurrent normalizer, before value
   // import. No view is published after a rewrite of that instruction stream.
   std::span<const analysis::SemanticInstruction> ConcurrentProjection() const;

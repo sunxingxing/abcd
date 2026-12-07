@@ -833,7 +833,8 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     const bool has_children = family && family->members.size() > 1;
     if (!function->values.classes.classes.empty()) {
       if (!functions || !classes) return fail(Error::kClass);
-      class_input.emplace(CreatorClassInput{file,header,index,lookup,roles,*functions,*classes,*function,identity,
+      class_input.emplace(CreatorClassInput{file,header,index,lookup,roles,*functions,*classes,
+          ClassCreator{*function}.AsModuleEntry(),identity,
           {index.methods[entry.value].offset,family?family->first_owner:syntax.owner,{0}},
           nullptr, evaluation_classes.private_installations.get()});
       auto discovered=DiscoverCreatorClasses(*class_input,{});

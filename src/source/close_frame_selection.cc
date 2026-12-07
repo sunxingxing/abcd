@@ -105,17 +105,9 @@ std::optional<ExceptionNodeId> Commit(const ValueProgram& graph, const ValueOp& 
 std::optional<std::uint32_t> ModuleCreatorFrames(const ExternalFamilyCapture& parent) {
   const auto creator = parent.creator;
   if (!parent.source.tree.module_entry || parent.source.tree.tree.method != creator.Method()) return {};
-  const auto creation = parent.source.creation;
-  const auto& graph = creator.Graph();
-  if (creation.value >= graph.ops.size()) return {};
-  const auto* operation = std::get_if<ValueClassCreation>(&graph.ops[creation.value].operation);
-  if (!operation || operation->kind != abc::ClassKind::kOrdinary) return {};
-  // The pinned GenerateProgram passes GlobalEnv to the module function.
-  // Ordinary ClassCreation captures its current chain unchanged. Its final
-  // parent is therefore outside the LexicalEnv chain used by LD/STLEXVAR.
-  const auto chain = creator.CaptureChainAt(creation);
-  if (!chain || chain->outer.value) return {};
-  return chain->locals;
+  const auto frames = creator.AsModuleEntry().EntryFramesAt(parent.source.creation);
+  if (frames.coverage != EntryFrameCoverage::kModuleChain) return {};
+  return frames.value;
 }
 
 std::optional<abc::CodeOffset> FindModuleEntryAccess(const ExceptionFlow& flow,

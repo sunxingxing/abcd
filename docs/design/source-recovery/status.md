@@ -44,6 +44,23 @@
   [帧到达轨迹](../../../artifacts/decompile/main-f9ba-pull-down-frame-arrivals/trace.log) ·
   [SDK 复现](../../../artifacts/decompile/main-f9ba-pull-down-minimal-frames/report.json)
 
+## 仓内动态 ABC `f9ba3f52` · 保留越过词法链之前的类成员代码（2026-12-07）
+
+- `163237/ContactsDataService.ets` 从省略 `insertDataByPullDown`（167701）
+  整个方法，推进到发布方法体，在 PC 1019 的词法读取处明确标记缺口。
+  已验证的游标判断与关闭、日志成员读取和其他分支继续输出。
+  普通导出与调试导出的源码一致，方法位置映射指向标记。该记录仍为部分恢复。
+- 记录入口把已核实的模块入口身份传给类创建者。常规类捕获的链终于模块
+  加载器，既有异常帧重放据此区分槽仍在链内的到达与越过链尾的到达。
+  仅当复验能把工作终点对应到原始读取才发布标记。保留原成员省略证明作为
+  树校验失败时的回退。
+- Release 以 8 worker 选项定向验证。声明与元数据逐字节一致，原源码
+  仅替换类级省略提示和该方法的占位行。同步/异步的 SDK O0/O2 近邻共
+  八个，四个正常捕获的版本制品一致，四个工作终点被并入尾部的版本保留
+  原成员省略并记录后续校验位置。六项定向 CTest 通过。
+  [实样、对照与 CTest](../../../artifacts/decompile/main-f9ba-pull-down-partial-final/) ·
+  [通用性审计](shape-restrictions-audit.md#模块词法链边界上的类成员缺口2026-12-07)
+
 ## 仓内动态 ABC `f9ba3f52` · 清理尾部复用已证实的入口帧（2026-12-07）
 
 - 普通入口存在性证明和续帧投影共用 `EntryFrameCount::Available`。只在
@@ -59,7 +76,7 @@
   同步、异步的 SDK O0/O2 近邻在 Ark 预览器中证实，提前返回时清理抛错会
   用更外层的帧，且清理可再次执行。没有可见外层绑定的独立夹具中观察到
   `undefined`，含命名外层绑定的四个变体则实际读到该绑定。两者都不能
-  作为本应用 PC 1019 的值。实样目前仍省略该方法。
+  作为本应用 PC 1019 的值。该阶段的发布结果仍省略该方法。
   [原始帧选择](../../../artifacts/decompile/main-f9ba-pull-down-entry-ancestry/real.log) ·
   [有名外层帧的 Ark 对照](../../../artifacts/decompile/main-f9ba-pull-down-named-ancestor/report.json)
 - Release 定向导出的六份制品与保留基线逐字节一致。诊断副本在 PC 1019
