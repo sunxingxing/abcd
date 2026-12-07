@@ -159,6 +159,11 @@ struct ReferenceArguments {
             }
           }
         }
+        const auto construction_base = [&](UseId input, OpId allocation) {
+          const auto* definition = std::get_if<OpId>(&graph.uses[input.value].owner);
+          return definition && definitions[definition->value] == allocation &&
+              graph.ops[definition->value].first_use == input;
+        };
         // Canonical observations exclude only certified identity transports and
         // a literal's own construction base. Original phi edges remain real uses.
         for(std::size_t i=0;i<graph.uses.size();++i) {
@@ -170,9 +175,9 @@ struct ReferenceArguments {
           const auto operand=ResolveEvaluationOperand(evaluation,use.operand);
           const auto* value=std::get_if<ValueId>(&operand);if(!value)continue;
           const auto* origin=std::get_if<OpResult>(&graph.values[value->value].origin);
-          if(owner && origin && definitions[owner->value]==origin->op &&
-              i==graph.ops[owner->value].first_use.value)continue;
-          if(sole[value->value])multiple[value->value]=1;else sole[value->value]=UseId{static_cast<std::uint32_t>(i)};
+          const UseId input{static_cast<std::uint32_t>(i)};
+          if (origin && construction_base(input, origin->op)) continue;
+          if(sole[value->value])multiple[value->value]=1;else sole[value->value]=input;
           if(const auto* phi=std::get_if<ValueId>(&use.owner)) {
             if(keep[value->value] && keep[value->value]!=*phi)multiple_keeps[value->value]=1;
             else keep[value->value]=*phi;
@@ -192,10 +197,12 @@ struct ReferenceArguments {
           const auto value=op.result?std::optional{ResolveEvaluationValue(evaluation,*op.result)}:std::nullopt;
           const auto& current = evaluation.operations[i];
           // Like reference interval discovery, follow the snapshot's exact
-          // assignment occurrence into the selection predicate. Later reads
-          // of the binding do not own the producer or its earlier operands.
+          // assignment occurrence into the selection predicate. A literal
+          // can also be saved at its own definition's base. That use already
+          // belongs to the allocation, whose parent is its external observer.
           if (follow_snapshot_assignments &&
-              current.kind == EvaluationKind::kPredicateSnapshot && current.consumer) {
+              current.kind == EvaluationKind::kPredicateSnapshot && current.consumer &&
+              !construction_base(*current.consumer, node)) {
             attach(node, *current.consumer);
             continue;
           }

@@ -145,6 +145,82 @@ async function checkComputedSnapshotOperands() {
   console.log(`${count} computed snapshot operand comparisons`);
 }
 
+async function checkStagedObjectSnapshots() {
+  const calls = {
+    ternary: 'target.apply({left: input.side, right: input.side, value: ' +
+      '(input.first ? 170 : 114) + (input.second ? 0 : 30) + input.end});',
+    shortCircuit: 'this.state?.push({index: value, first: (this.end || 0) - (this.start || 0), ' +
+      'second: (this.right || 0) - (this.left || 0)});',
+  };
+  function observe(Sample, [first, second, present], fault) {
+    const events = [];
+    const failure = {};
+    const at = (name, value) => {
+      events.push(name);
+      if (name === fault) throw failure;
+      return value;
+    };
+    let revision = 0;
+    const target = {};
+    for (const name of ['apply', 'push']) Object.defineProperty(target, name, {get() {
+      const seen = revision;
+      return at(name, function (argument) {
+        assert.equal(this, target);
+        at('invoke');
+        events.push([seen, argument]);
+      });
+    }});
+    const sample = new Sample();
+    Object.defineProperties(sample, {
+      state: {get() { return at('state', present ? target : undefined); }},
+      end: {get() { ++revision; return at('end', first ? 10 : 0); }},
+      start: {get() { return at('start', 4); }},
+      right: {get() { return at('right', second ? 18 : undefined); }},
+      left: {get() { return at('left', 2); }},
+    });
+    const input = {
+      get side() { return at('side', ++revision); },
+      get first() { return at('first', first); },
+      get second() { return at('second', second); },
+      get end() { return at('end', 3); },
+    };
+    try {
+      sample.run(target, input, 6);
+      return {events};
+    } catch (error) {
+      assert.equal(error, failure);
+      return {events, threw: true};
+    }
+  }
+  let count = 0;
+  for (const [name, call] of Object.entries(calls)) {
+    const text = `export class Sample { run(target, input, value) { ${call} } }`;
+    const original = (await import(`data:text/javascript,${encodeURIComponent(text)}`)).Sample;
+    const input = join(directory, `staged-object-${name}.js`);
+    writeFileSync(input, text);
+    for (const api of [18, 24]) for (const opt of [0, 2]) {
+      const label = `staged-object-${name}-API${api}-O${opt}`;
+      const output = join(directory, label), abc = `${output}.abc`;
+      execFileSync(compiler, ['--module', '--merge-abc', `--target-api-version=${api}`, `--opt-level=${opt}`,
+        `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
+      const recovered = (await import(`data:text/javascript,${encodeURIComponent(
+        readFileSync(join(output, record.source), 'utf8'))}`)).Sample;
+      for (const first of [false, true]) for (const second of [false, true]) for (const present of [false, true]) {
+        const flags = [first, second, present];
+        for (const fault of ['', 'apply', 'push', 'side', 'first', 'second', 'state', 'end', 'start', 'right', 'left', 'invoke']) {
+          assert.deepEqual(observe(recovered, flags, fault), observe(original, flags, fault), `${label}/${flags}/${fault}`);
+          ++count;
+        }
+      }
+    }
+  }
+  console.log(`${count} staged object snapshot comparisons`);
+}
+
 try {
   for (const [name, body] of Object.entries(fixtures)) {
     const text = `export function run(state) { ${body} }`;
@@ -170,6 +246,7 @@ try {
     }
   }
   await checkComputedSnapshotOperands();
+  await checkStagedObjectSnapshots();
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }
