@@ -960,7 +960,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       };
       for (auto cursor = next_op; cursor < end; ++cursor) {
         step(); const auto i = sequence.At(cursor).value;
-        if ((!literal_prefixes.next.empty() && LiteralFieldPrefix(plan, {i})) ||
+        if ((!literal_prefixes.previous_field.empty() && literal_prefixes.previous_field[i]) ||
             (flow == EvaluationFlow::kNormal && argument_prefixes.Owns({i}) &&
                 !argument_prefixes.InLogicalReference(*argument_prefixes.owners[i]))) continue;
         // The phi root moves only across inert trailing control, proved above.

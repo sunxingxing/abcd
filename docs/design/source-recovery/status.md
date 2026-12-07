@@ -17,6 +17,28 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `f28faf17` · 实参对象字段的弃值求值（2026-12-07）
+
+- `1610261/SemiFoldedProfessionShutterEffectView.ets` 从拒绝转为完整。
+  方法 `1611064` 在 PC 180 保存 `Column.offset`，分配实参对象后在
+  PC 198、215 完成两次属性读取。两次读取的结果被丢弃，但读取仍可能抛错。
+  线性成员引用现在把这些操作的完整求值区间归到对应字段的值之前，保存原
+  接收者、字段定义及 PC 238 的调用。
+  [拒绝跟踪](../../../artifacts/decompile/main-f28-shutter-native-reference-trace/trace.log) ·
+  [适用条件与反例](shape-restrictions-audit.md#discarded-field-prefixes-in-linear-member-references-2026-12-07)
+- Release 用 `--workers 8` 导出 52,982 字节 ArkTS，通过 SDK 语法检查。
+  历史基线中的四条失败记录在此次定向导出中全部完整，已有 17 份实样产物
+  逐字节一致。六个 SDK O0/O2 失败变体转为完整，十二个已完整变体的
+  144 份产物逐字节一致。8 项定向 CTest 通过，含 140 组新增夹具行为
+  对照；另有 48 组真实调用片段的隔离对照。整样本未重跑，整应用的 Ark VM
+  执行尚未验证。
+  [定向导出与位置](../../../artifacts/decompile/main-f28-shutter-linear-fields-production/report.json) ·
+  [CTest](../../../artifacts/decompile/main-f28-shutter-linear-fields-production/ctest.log) ·
+  [隔离对照](../../../artifacts/decompile/main-f28-shutter-behavior-and-next/oracle.log)
+- 下一历史非完整记录 `f437b2b5/1889231` 的 `WebMessageScheduler.ets`
+  仍为部分恢复。方法 `1889607` 在 PC 607 需要证明关闭路径上的词法帧选择。
+  [定向清单](../../../artifacts/decompile/main-f28-shutter-behavior-and-next/next/manifest.json)
+
 ## 仓内动态 ABC `f28faf17` · 闭包共享声明的词法恢复（2026-12-07）
 
 - `1144369/WatermarkOperation.ets` 从拒绝转为完整。方法

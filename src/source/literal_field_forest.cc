@@ -995,7 +995,9 @@ NormalLiteralReplay IndexNormalLiteralPrefixes(const ValueProgram& graph,
     const auto allocation = object.allocation;
     const auto commit = fields.commits[allocation.value];
     if (!commit) continue;
-    Require(object.form == LiteralForm::kExpression && !NestedLiteralUse(plan, allocation) &&
+    const bool linear = object.form == LiteralForm::kStatements;
+    Require((!linear || (!plan.logical_objects.empty() && plan.logical_objects[allocation.value] == commit &&
+        plan.operations[allocation.value].kind == EvaluationKind::kInline)) && !NestedLiteralUse(plan, allocation) &&
         *commit == plan.literals->definitions[object.first + object.count - 1]);
     ++allocations;
     auto previous = allocation;
@@ -1011,18 +1013,24 @@ NormalLiteralReplay IndexNormalLiteralPrefixes(const ValueProgram& graph,
         for (const auto prefix : std::span(fields.prefixes).subspan(range.first, range.count)) {
           budget.Step();
           Require(prefix.value < count && !seen[prefix.value]++ && fields.prefix_fields[prefix.value] == field &&
-              !fields.commits[prefix.value] &&
+              !fields.commits[prefix.value] && !plan.argument_prefixes.Owns(prefix) &&
               sequence.Before(previous, prefix) && sequence.Before(prefix, field) &&
               NormalDiscardedExpression(graph.ops[prefix.value], BeforeLogicalFusion(graph, plan, prefix.value)));
-          replay.next[tail.value] = prefix;
-          replay.previous_field[prefix.value] = lower;
-          tail = previous = prefix;
+          // Linear References independently replay the staged object's
+          // full interval. The ordinary verifier visits those roots in
+          // their original schedule instead of attributing them twice.
+          if (!linear) {
+            replay.next[tail.value] = prefix;
+            replay.previous_field[prefix.value] = lower;
+            tail = prefix;
+          }
+          previous = prefix;
           ++prefixes;
         }
       }
       previous = field;
     }
-    Require(replay.next[allocation.value].has_value());
+    Require(linear || replay.next[allocation.value].has_value());
   }
   Require(prefixes == fields.prefixes.size());
   std::size_t recorded_allocations = 0, recorded_definitions = 0;
