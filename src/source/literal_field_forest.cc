@@ -16,6 +16,7 @@
 #include "phase_predicate_prefix.h"
 
 #include <bit>
+#include <utility>
 
 namespace abcd::source {
 namespace {
@@ -224,6 +225,18 @@ LiteralFields Derive(const ValueProgram& graph, const EvaluationPlan& plan,
       Require(id.value < compositions.size());
       compositions[id.value] = FieldComposition::kRoot;
     }
+  if (plan.result_saved) {
+    for (const auto id : plan.result_saved->composition.roots) {
+      budget.Step();
+      Require(id.value < compositions.size());
+      compositions[id.value] = FieldComposition::kRoot;
+    }
+    for (const auto& operand : plan.result_saved->composition.operands) {
+      budget.Step();
+      Require(operand.producer.value < compositions.size());
+      compositions[operand.producer.value] = FieldComposition::kInline;
+    }
+  }
   for (const auto& candidate : candidates.objects) {
     budget.Step();
     compositions[candidate.call.value] = FieldComposition::kNone;
@@ -322,12 +335,22 @@ LiteralFields Derive(const ValueProgram& graph, const EvaluationPlan& plan,
     std::optional<OpId> nested_prefix;
     const auto reach = [&](OpId anchor, OpId definition, bool allow_prefix) {
       auto next = order->after[previous.value];
+      const auto& field = graph.ops[definition.value];
+      std::optional<ValueId> key;
+      if (allow_prefix && next && *next != anchor && std::holds_alternative<ValueComputedOwnWrite>(field.operation)) {
+        const auto operand = ResolveEvaluationOperand(plan, graph.uses[field.first_use.value + 1].operand);
+        if (const auto* value = std::get_if<ValueId>(&operand)) key = *value;
+      }
       while (next && *next != anchor && allow_prefix) {
         budget.Step();
         const auto id = *next;
         const auto& op = graph.ops[id.value];
+        // Field prefixes are rendered in the value expression. The key
+        // operand is evaluated first, even when the VM coerces it at Commit.
+        // A prefix that produces the key needs an independent key placement.
         if (taken[id.value] || candidates.executions[id.value] ||
             roots[id.value] != id ||
+            (key && !ValueAvailableAt(graph, order->Dominators(), *key, op.block, op.order)) ||
             order->before[id.value] != EffectPredecessor{previous} ||
             !order.Before(graph, id, graph.ops[definition.value].block,
                           graph.ops[definition.value].order))
@@ -836,6 +859,48 @@ void VerifyLiteralFieldForests(const ValueProgram& graph,
   }
   const auto expected = Derive(graph, plan, budget);
   Require(expected == plan.literal_fields);
+}
+
+std::size_t SavedLiteralFieldPrefixes::Rows::Bytes() const {
+  return fields.capacity() * sizeof(LiteralFieldRange) + prefixes.capacity() * sizeof(OpId) +
+      owners.capacity() * sizeof(std::optional<OpId>);
+}
+
+SavedLiteralFieldPrefixes::~SavedLiteralFieldPrefixes() {
+  if (!prior_ || accepted_) return;
+  fields_.fields = std::move(prior_->fields);
+  fields_.prefixes = std::move(prior_->prefixes);
+  fields_.prefix_fields = std::move(prior_->owners);
+}
+
+void SavedLiteralFieldPrefixes::Absorb(const EvaluationPlan& plan, TreeCheckBudget& budget) {
+  if (fields_.prefixes.empty() || !plan.result_saved) return;
+  const auto& saved = *plan.result_saved;
+  if (std::ranges::none_of(saved.composition.operands, [&](const auto& operand) {
+        budget.Step();
+        return fields_.prefix_fields[operand.producer.value].has_value();
+      })) return;
+  Rows projection;
+  budget.Array(projection.fields, fields_.fields.size());
+  budget.Array(projection.owners, fields_.prefix_fields.size());
+  budget.Admit(fields_.prefixes.size(), sizeof(OpId));
+  projection.prefixes.reserve(fields_.prefixes.size());
+  budget.Admit(projection.prefixes.capacity() - fields_.prefixes.size(), sizeof(OpId));
+  for (const auto prefix : fields_.prefixes) {
+    budget.Step();
+    if (plan.operations[prefix.value] != saved.original[prefix.value]) continue;
+    const auto field = *fields_.prefix_fields[prefix.value];
+    auto& range = projection.fields[field.value];
+    if (!range.count) range.first = projection.prefixes.size();
+    ++range.count;
+    projection.owners[prefix.value] = field;
+    projection.prefixes.push_back(prefix);
+  }
+  retained_bytes_ = projection.Bytes();
+  prior_.emplace(Rows{std::exchange(fields_.fields, std::move(projection.fields)),
+      std::exchange(fields_.prefixes, std::move(projection.prefixes)),
+      std::exchange(fields_.prefix_fields, std::move(projection.owners))});
+  replaced_bytes_ = prior_->Bytes();
 }
 
 bool NormalExpressionRoot(const ValueOp& op, const OpEvaluation& placement) {

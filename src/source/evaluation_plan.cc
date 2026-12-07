@@ -1892,6 +1892,7 @@ std::variant<EvaluationPlan, EvaluationFailure> FinishResultSavedEvaluation(
     }
   };
   try {
+    SavedLiteralFieldPrefixes fields(plan.literal_fields);
     // VerifyPhasedValueFlow's imported ABI has its invocation at block zero.
     // Arbitrarily numbered explicit proposals supply their entry separately.
     constexpr analysis::WorkBlockId kImportedEntry{};
@@ -1901,9 +1902,10 @@ std::variant<EvaluationPlan, EvaluationFailure> FinishResultSavedEvaluation(
       if (!proposal.roots.empty()) ApplyResultSavedExpressions(graph, plan, stages, proposal, checked);
     }
     if (plan.result_saved) {
+      fields.Absorb(plan, checked);
       // The published plan retains only its checked schedule. The proposal
       // and its proof scratch have gone out of scope before full replay.
-      checked.Release(checked.ActiveBytes() - (plan.allocated_bytes - base_bytes));
+      checked.Release(checked.ActiveBytes() - (plan.allocated_bytes - base_bytes) - fields.RetainedBytes());
       bool adopted = false;
       const bool transfers_prefix = !plan.phase_prefixes.empty() &&
           std::ranges::any_of(plan.result_saved->composition.operands, [&](const auto& operand) {
@@ -1966,6 +1968,9 @@ std::variant<EvaluationPlan, EvaluationFailure> FinishResultSavedEvaluation(
         checked.Step(std::get<std::uint64_t>(verified));
       }
     }
+    plan.allocated_bytes += fields.RetainedBytes();
+    plan.allocated_bytes -= fields.ReplacedBytes();
+    fields.Accept();
     plan.work += checked.Work() * 2;
     return plan;
   } catch (const EvaluationFailure& failure) {

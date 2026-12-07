@@ -1216,6 +1216,93 @@ async function checkReferenceBeforeCyclicAncestry(root) {
   return checked;
 }
 
+async function checkSavedLiteralFieldArguments(root) {
+  const selected = `!host.compare((saved = source[host.key(host.input)]), null)
+    || !host.compare(saved, (host.hole, undefined))
+    ? (host.hole, undefined) : saved[host.key(host.item)]`;
+  const nested = key => `host[host.key(host.sendKey)](source[host.key(host.prev)], {
+    first: source[host.key(host.next)], nested: {${key}: (${selected})}, last: source[host.key(host.last)]
+  })`;
+  const cases = [
+    {name: 'single-field', call: `host.send({part: (${selected})})`},
+    {name: 'nested-fields', call: nested('part'), capture: true},
+    {name: 'key-available', call: nested('[key]'), before: 'const key = host.key(host.field);'},
+    {name: 'key-in-prefix', call: nested('[host.key(host.field)]'), refuses: true},
+  ];
+  function observe(run, capture, mode, fault) {
+    const events = [];
+    const failure = new Error('literal field probe');
+    const at = (name, value) => {
+      events.push(name);
+      if (events.length === fault) throw failure;
+      return value;
+    };
+    const payload = {get item() { return at('selected value', 7); }};
+    const source = {
+      get input() { return at('input', mode === 'null' ? null : mode === 'undefined' ? undefined : payload); },
+      get prev() { return at('earlier argument', 1); },
+      get next() { return at('earlier field', 2); },
+      get last() { return at('later field', 3); },
+    };
+    const host = {
+      input: 'input', item: 'item', sendKey: 'send', prev: 'prev', next: 'next', last: 'last', field: 'part',
+      get hole() { return at('before undefined'); },
+      get compare() {
+        at('comparison lookup');
+        return function (value, bound) {
+          assert.equal(this, host);
+          return at(['comparison', bound], value !== bound);
+        };
+      },
+      get send() {
+        at('send lookup');
+        return function (...args) {
+          assert.equal(this, host);
+          return at('send', args);
+        };
+      },
+      key(key) { assert.equal(this, host); return at(['key', key], key); },
+      fail(error) { assert.equal(error, failure); events.push('catch'); return 'caught'; },
+    };
+    const body = capture ? run(host, source) : () => run(host, source);
+    return {events, value: body()};
+  }
+  let checked = 0;
+  for (const {name, call, before = '', capture = false, refuses = false} of cases) {
+    const body = `let saved; try { ${before} return ${call}; } catch (error) { return host.fail(error); }`;
+    const text = `export function run(host, source) { ${capture ? `return function execute() { ${body} };` : body} }`;
+    const load = source => import('data:text/javascript,' + encodeURIComponent(source));
+    const {run: original} = await load(text);
+    const input = join(root, `field-arguments-${name}.js`);
+    writeFileSync(input, text);
+    for (const opt of [0, 2]) {
+      const label = `field-arguments-${name}-O${opt}`;
+      const output = join(root, label), abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
+        `--opt-level=${opt}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      if (refuses) {
+        // A retained value prefix cannot supply its own earlier computed key.
+        assert.equal(record?.source_status, 3, label);
+        continue;
+      }
+      assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
+      const {run: recovered} = await load(readFileSync(join(output, record.source), 'utf8'));
+      for (const mode of ['present', 'null', 'undefined']) {
+        const {events} = observe(original, capture, mode);
+        for (let fault = 0; fault <= events.length; ++fault) {
+          assert.deepEqual(observe(recovered, capture, mode, fault), observe(original, capture, mode, fault),
+            `${label}/${mode}/${fault}`);
+          ++checked;
+        }
+      }
+    }
+  }
+  return checked;
+}
+
 async function checkLiteralLogicalOperands(root) {
   const variants = {
     array: 'return host.send([data?.[0]] ?? [read()]);',
@@ -1396,6 +1483,7 @@ try {
   checked += await checkAccessorFallback(root);
   checked += await checkNestedReferenceJointOperands(root);
   checked += await checkReferenceBeforeCyclicAncestry(root);
+  checked += await checkSavedLiteralFieldArguments(root);
   checked += await checkLiteralLogicalOperands(root);
   console.log(JSON.stringify({checked}));
 } finally {

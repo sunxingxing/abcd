@@ -1285,12 +1285,19 @@ class Composition {
     // revisit that conservative reason; Fusable still proves the sole actual
     // canonical occurrence, including receiver/guard ownership independently.
     const auto owned_prefix = producer.value < plan_.phase_prefixes.size() && plan_.phase_prefixes[producer.value];
+    const auto& fields = plan_.literal_fields;
+    const auto field = producer.value < fields.prefix_fields.size() ? fields.prefix_fields[producer.value] : std::nullopt;
+    // A first save can absorb a prefix while staying in its original
+    // literal construction. Compose still checks the complete event suffix
+    // and catch state, including any intervening field definition.
+    const bool same_literal = field && snapshot_reads_ && !fields.members.empty() && fields.members[field->value] &&
+        fields.members[consumer.value] == fields.members[field->value];
     return placement.kind == EvaluationKind::kRoot &&
         (placement.temporary != TemporaryReason::kMultipleUses ||
          (checked_mode_ && (GuardedInput(plan_,producer) || GuardOnlyUses(producer, use))) ||
          snapshot_reads_ || plan_.exception_stage_domain == ExceptionStageDomain::kUniform) &&
         placement.temporary != TemporaryReason::kPredicateSnapshot && !excluded_[producer.value] &&
-        !(producer.value < plan_.literal_fields.prefix_fields.size() && plan_.literal_fields.prefix_fields[producer.value]) &&
+        (!field || same_literal) &&
         !region_of_[producer.value] && !Owned(producer, owned_prefix ? std::optional{use} : std::nullopt) &&
         !Transport(producer) && Fusable(producer, consumer, use);
   }
