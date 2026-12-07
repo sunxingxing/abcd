@@ -259,7 +259,7 @@ async function checkRetainedCallCompletions(root) {
   return checked;
 }
 
-async function checkSavedCallInPredicate(root) {
+async function checkMemberArgumentPredicatePrefixes(root) {
   const empty = '(target.none, undefined)';
   const read = 'values[target.name(target.chosen)]';
   const choice = (saved, first) =>
@@ -268,6 +268,8 @@ async function checkSavedCallInPredicate(root) {
     {name: 'saved-predicate-named', member: 'target.send', tail: ''},
     {name: 'saved-predicate-computed', member: 'table[target.name(target.field)]',
       tail: `let later; return ${choice('later', `later = ${read}`)};`},
+    {name: 'earlier-predicate-named', member: 'target.send', earlier: true, strict: true},
+    {name: 'earlier-predicate-computed', member: 'table[target.name(target.field)]', earlier: true},
   ];
   const sourceFor = ({member, tail}, early) => `export function build(target) {
     return (table, values, key) => {
@@ -278,8 +280,22 @@ async function checkSavedCallInPredicate(root) {
       } catch (error) { return target.fail(error); }
     };
   }`;
+  const earlierSource = ({member, strict}, discarded) => {
+    const fallback = discarded ? empty : 'undefined';
+    const test = `target.eq(value, ${fallback})`;
+    const select = (key, second = test) =>
+      `(target.eq(value, null) || ${second} ? ${fallback} : value[target.name(target.${key})])`;
+    const first = select('first', strict ? `value === ${fallback}` : test);
+    return `export function build(target, table) {
+      function run(value) {
+        try { return ${member}(${first} + ${select('second')}, ${select('third')}); }
+        catch (error) { return target.fail(error); }
+      }
+      return run;
+    }`;
+  };
   const load = async source => (await import('data:text/javascript,' + encodeURIComponent(source))).build;
-  function observe(build, state, fault) {
+  function observe(build, earlier, state, fault) {
     const trace = [];
     const failure = new Error('injected');
     const at = (event, result) => {
@@ -287,24 +303,34 @@ async function checkSavedCallInPredicate(root) {
       if (trace.length === fault) throw failure;
       return result;
     };
-    const chosen = {get item() { return at('chosen value', 7); }};
+    const chosen = {
+      get item() { return at('chosen value', 7); },
+      get first() { return at('first value', {[Symbol.toPrimitive]() { return at('coerce first', 7); }}); },
+      get second() { return at('second value', 9); },
+      get third() { return at('third value', 11); },
+    };
     const value = state === 'null' ? null : state === 'undefined' ? undefined : chosen;
     const values = {get current() { return at('read value', value); }};
     const key = {[Symbol.toPrimitive]() { return at('coerce selected key', 'item'); }};
-    let argument;
+    let argumentsSeen;
     function send(receiver) {
-      return at('read member', function (value) {
+      return at('read member', function (...args) {
         assert.equal(this, receiver);
         at('invoke member');
-        argument = value;
+        argumentsSeen = args;
       });
     }
     const table = {get send() { return send(table); }};
+    const replaceMember = () => {
+      for (const receiver of [table, target])
+        Object.defineProperty(receiver, 'send', {value() { assert.fail('late member lookup'); }});
+    };
     const target = {
-      chosen: 'current', field: 'send', path: 'path',
+      chosen: 'current', field: 'send', path: 'path', first: 'first', second: 'second', third: 'third',
       get send() { return send(target); },
       get none() { return at('read ignored member'); },
       get eq() {
+        if (earlier) replaceMember();
         return at('read comparison', function (left, right) {
           assert.equal(this, target);
           assert.equal(left, value);
@@ -315,21 +341,21 @@ async function checkSavedCallInPredicate(root) {
       head(name) {
         assert.equal(this, target);
         assert.equal(name, 'path');
-        for (const receiver of [table, target])
-          Object.defineProperty(receiver, 'send', {value() { assert.fail('late member lookup'); }});
+        replaceMember();
         return at('head', {[Symbol.toPrimitive]() { return at('coerce head', 5); }});
       },
       fail(error) { assert.equal(error, failure); trace.push('catch'); return 'caught'; },
     };
-    const result = build(target)(table, values, key);
-    return {trace, result, argument};
+    const run = build(target, table);
+    const result = earlier ? run(value) : run(table, values, key);
+    return {trace, result, argumentsSeen};
   }
-  let checked = 0;
+  let checked = 0, earlierComparisons = 0;
   for (const fixture of fixtures) {
-    const source = sourceFor(fixture, false);
+    const source = fixture.earlier ? earlierSource(fixture, true) : sourceFor(fixture, false);
     const original = await load(source);
-    const reordered = await load(sourceFor(fixture, true));
-    assert.notDeepEqual(observe(reordered, 'value', 0), observe(original, 'value', 0));
+    const changed = await load(fixture.earlier ? earlierSource(fixture, false) : sourceFor(fixture, true));
+    assert.notDeepEqual(observe(changed, fixture.earlier, 'value', 0), observe(original, fixture.earlier, 'value', 0));
     const input = join(root, fixture.name + '.js');
     writeFileSync(input, source);
     for (const opt of [0, 2]) {
@@ -344,16 +370,17 @@ async function checkSavedCallInPredicate(root) {
       assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
       const actual = (await import(pathToFileURL(join(output, record.source)))).build;
       for (const state of ['null', 'undefined', 'value']) {
-        const {trace} = observe(original, state, 0);
+        const {trace} = observe(original, fixture.earlier, state, 0);
         for (let fault = 0; fault <= trace.length; ++fault) {
-          assert.deepEqual(observe(actual, state, fault), observe(original, state, fault),
+          assert.deepEqual(observe(actual, fixture.earlier, state, fault), observe(original, fixture.earlier, state, fault),
             `${label}/${state}/${fault}`);
-          ++checked;
+          if (fixture.earlier) ++earlierComparisons;
+          else ++checked;
         }
       }
     }
   }
-  return checked;
+  return {savedPredicateComparisons: checked, earlierComparisons};
 }
 
 async function checkNestedPredicateKeeps(root) {
@@ -2008,8 +2035,8 @@ try {
   checked += nestedImportedComparisons;
   checked += await checkSavedPredicateArguments(root);
   checked += await checkRetainedCallCompletions(root);
-  const savedPredicateComparisons = await checkSavedCallInPredicate(root);
-  checked += savedPredicateComparisons;
+  const {savedPredicateComparisons, earlierComparisons} = await checkMemberArgumentPredicatePrefixes(root);
+  checked += savedPredicateComparisons + earlierComparisons;
   checked += await checkPredicateKeeps(root);
   checked += await checkNestedPredicateKeeps(root);
   checked += await checkConstructionConditionSnapshots(root);
@@ -2019,7 +2046,7 @@ try {
   checked += await checkReferenceBeforeCyclicAncestry(root);
   checked += await checkSavedLiteralFieldArguments(root);
   checked += await checkLiteralLogicalOperands(root);
-  console.log(JSON.stringify({checked, savedArithmeticTest, nestedImportedComparisons, savedPredicateComparisons}));
+  console.log(JSON.stringify({checked, savedArithmeticTest, nestedImportedComparisons, savedPredicateComparisons, earlierComparisons}));
 } finally {
   rmSync(root, {recursive: true, force: true});
 }

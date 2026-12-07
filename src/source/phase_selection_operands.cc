@@ -3106,8 +3106,16 @@ class OperandSelections {
           continue;
         }
         if (earlier_result && id != *earlier_result && root != *earlier_result &&
-            (!Pure(op) || child || child_prefix))
+            (!Pure(op) || child || child_prefix)) {
+          // A checked earlier predicate also owns the eager operands of its
+          // prefix roots. Check the same argument and dispatch at this exact
+          // inline occurrence without advancing past the predicate branch.
+          if (root != id && kind == EvaluationKind::kInline && !child && !child_prefix) {
+            if (const auto* step = earlier_step(root); step && !step->join && begin_earlier_selection(id, *step))
+              continue;
+          }
           return Refuse(call, CallRouteGate::kPrefixEvent, id);
+        }
         if (id == chained_consumer) chained_consumer.reset();
         if (child) {
           predicate_started |= sibling_predicates.has_value();
