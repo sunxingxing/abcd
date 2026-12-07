@@ -1250,6 +1250,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
         });
       }
       const auto* original = print_owners[cursor].original;
+      needs_arkts |= original && original->requires_ark_super_keys;
       if (!needs_arkts && original && original->iterations) {
         // Control verification matched each lowering to its exact tree loop.
         // Set the module destination before other members choose spellings.

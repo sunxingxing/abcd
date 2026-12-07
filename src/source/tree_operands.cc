@@ -1632,11 +1632,20 @@ class OperandCheck {
     RequireMeaning(tree_.strictness == Strictness::kStrict, Error::kSuperHomeObject);
     RequireMeaning(rhs.value<safety.size() && safety[rhs.value],Error::kSuperStoreOrder);
   }
-  void CheckSuperKey(const analysis::ValueOperand& input, ExprId access) const {
-    // The pinned Ark read and write stubs reject a null super base before
-    // ToPropertyKey. Native GetValue/PutValue can convert the key first.
+  void CheckSuperKey(const analysis::ValueOperand& input, ExprId access) {
+    // Ark captures and checks the super base before ToPropertyKey. In
+    // ECMAScript key coercion can run first and even replace the prototype.
     // An already proved primitive key makes this difference unobservable.
     if (CoercionPrimitive(graph_, ResolveEvaluationOperand(evaluation_, input))) return;
+    // A checked module can publish this expression for Ark recompilation.
+    // es2panda's LoadSuperProperty/StoreSuperProperty emit the same by-value
+    // lookup. The surrounding operand and flow checks still own receiver,
+    // key evaluation, argument evaluation and store order.
+    if (tree_.identity.contract == SourceContract::kLanguageSourceV10 &&
+        IsModuleFamilyDestination(constants_.destination)) {
+      original_.requires_ark_super_keys = true;
+      return;
+    }
     auto location = OperationLocation(graph_, current_, tree_.method);
     location.expression = access;
     throw TreeSemanticFailure{Error::kSuperKeyDomain, {}, location};

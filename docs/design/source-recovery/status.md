@@ -1,5 +1,26 @@
 # 当前状态
 
+## 外部动态 ABC · 计算属性 `super[key]`（2026-12-07）
+
+- `kSuperKeyDomain` 曾将未证明为原始值的键统一拒绝。Ark 在键转换前
+  取得并检查 `super` 的基对象。转换可调用用户代码，包括修改当前类的
+  原型。模块的操作数验证现在将该访问的 Ark 目标要求交给现有输出流程，
+  用 `.ets` 保留原 `super[key]`，以 SDK 重编译为对应的按值读写指令。
+  原始值键仍可作为便携源码输出。已有的接收者、类作用域、实参、右值和
+  异常顺序检查继续适用。新增证据是每个已验证函数上的一个布尔值，复用
+  现有图、求值计划及记录打印遍历。
+- Release、8 worker 定向回放报告中的 10 个 ABC、1,456 条目标记录。
+  1,455 条完整导出。`f0151/1718126` 通过键检查后在方法 `1718684`
+  的原始 PC `1709` 停在 `kNotInline > kRoot > kCrossRegionValue`。
+  同批 30 条此前完整的源码、位置映射、结构声明和元数据逐字节一致。
+  最大进程 RSS 162,693,120 字节。
+  [定向回放](../../../artifacts/decompile/main-super-computed/cohort-final-results.json)
+- 4 项相关测试通过。O0/O2 完整输出回编保留按值读取、调用、写入和
+  `try/catch`。Ark Previewer 上原始 ABC 与回编 ABC 的 32 组行为一致，
+  覆盖空原型、转换时替换原型、转换抛错和 getter/setter 接收者。
+  验证范围限于目标记录与夹具。
+  [Ark 行为记录](../../../artifacts/decompile/main-super-computed/ark-preview-traces.json)
+
 ## 仓内动态 ABC · 复用分相求值候选的证明（2026-12-07）
 
 - 原有求值计划会先尝试合并赋值和后缀更新，并逐项退回。扩大条件选区
