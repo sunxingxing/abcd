@@ -16984,3 +16984,26 @@ complete construction proof before it can join a reference.
 [携带值行为夹具](../../../tests/integration/shared_loop_landings.mjs) ·
 [投影与反例](../../../tests/unit/source/loop_exit_test.cc) ·
 [生产结果](../../../artifacts/decompile/main-f03c-kotlin-loop-production/report.json)
+
+## Eager sibling operands at an inherited selection join (2026-12-07)
+
+1. `ArtistFilmItem.getCornerInfos` 的外部成员读取位于 PC 192，原调用位于
+   PC 490。第二次 `getSubscriptContent` 的四个可选实参共用一个消费者。
+   内层判断继承外层的汇合点，因此普通选择发现拿不到本地结果行；原生子选区
+   没有交给成员引用的区间验证。API 12/24 的 O0/O2 夹具在调用计划上也报
+   `kNotInline > kRoot > kCrossRegionValue`。
+2. 定向夹具分别改变兄弟实参数量、外层直接调用与内层构造、独立的提前返回、
+   以及后续访问是否受空值保护。行为检查覆盖空接收者、转换结果为空、
+   实参 getter 的副作用和异常、调用时的接收者。把成员读取移到实参之后的
+   反例会调用替换后的成员；必需的后续访问仍会在空转换结果上抛出。
+3. 原操作的两个独占读取必须通到同一求值根。没有本地输出时，可借已有对应
+   判断的候选结果，前提是该结果的独占使用属于已有成员实参域。提交仍要求
+   完整的选择输入、原边归属和求值区间证明。额外括号造成独立选择的
+   `split_optional` 变体仍报调用引用拒绝，首个不满足的区间条件待追踪。
+4. `FindConditionalExpressions` 通过原控制边索引借已有选择结果，成员引用
+   区间规划和独立验证复用同样的输入。查询只在检查同一求值根的兄弟实参时
+   增加一次有界读取。无需新图、邻接复制、支配求解或额外重试。
+
+[首次拒绝](../../../artifacts/decompile/main-f03c-artist-nested-arm-trace/trace.log) ·
+[编译变体对照](../../../artifacts/decompile/main-f03c-artist-shared-optional-candidate/report.json) ·
+[行为夹具](../../../tests/integration/nested_reference_shared_join.mjs)

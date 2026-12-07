@@ -3567,6 +3567,11 @@ if(BUILD_TESTING)
         $<TARGET_FILE:abc_structure>
         "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
         "${CMAKE_CURRENT_BINARY_DIR}")
+      add_test(NAME nested_reference_shared_join_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/nested_reference_shared_join.mjs
+        $<TARGET_FILE:abc_structure>
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        "${CMAKE_CURRENT_BINARY_DIR}")
       add_test(NAME committed_selection_composition_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/committed_selection_composition.mjs
         $<TARGET_FILE:abc_structure>

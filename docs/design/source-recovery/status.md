@@ -17,6 +17,25 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `f03c5e0e` · 继承汇合点上的兄弟实参（2026-12-07）
+
+- `4957710/ArtistFilmItem.mjs` 由拒绝转为完整。方法 `4958484/getCornerInfos`
+  的四个可选实参供同一次成员调用读取，子判断的汇合由外层持有。选择发现现从
+  已有的求值根借用候选结果，只有外层区间证明封闭后才发布。PC 192、482、490
+  分别映射到 `push` 的成员读取、构造和最终调用。
+  [原拒绝跟踪](../../../artifacts/decompile/main-f03c-artist-nested-arm-trace/trace.log) ·
+  [通用性与剩余变体](shape-restrictions-audit.md#eager-sibling-operands-at-an-inherited-selection-join-2026-12-07)
+- Release 使用 `--workers 8`。11,085 字节源码通过 Node 语法检查，八条相邻记录
+  和目标原有结构产物共 42 份逐字节一致。六项定向 CTest 通过，新增夹具覆盖
+  API 12/24 的 O0/O2，共 1,240 组行为比较。实样方法另做 158 组隔离对照，
+  预期取自原始指令顺序，未在 Ark VM 运行原应用。
+  [生产对照](../../../artifacts/decompile/main-f03c-artist-production/report.json) ·
+  [CTest](../../../artifacts/decompile/main-f03c-artist-production/ctest.log) ·
+  [隔离运行](../../../artifacts/decompile/main-f03c-artist-production/runtime.log)
+- 下一样本 `f28faf17` 的 `1007621/AudioControlOperation.ets` 已定向复现。
+  `1008042` 在 PC 149 调用保存的成员值，诊断关联 PC 118 的读取和 PC 122 的检查。
+  [该条清单](../../../artifacts/decompile/main-f03c-artist-production/next/manifest.json)
+
 ## 仓内动态 ABC `f03c5e0e` · 循环的多个共享落点（2026-12-07）
 
 - `4236748/kotlin-kotlin-stdlib.mjs` 的 `appendFractional` 有两个循环出口。
