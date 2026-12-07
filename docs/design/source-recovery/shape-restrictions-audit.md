@@ -1,5 +1,21 @@
 # 按用户要求进行的恢复条件审计
 
+## 嵌套谓词的调用实参前缀（2026-12-08）
+
+1. **共因。** `FindConditionalExpressions` 已证明 PC `999` 属于比较
+   调用的 eager 实参。但嵌套谓词的路径只看根的本地放置，漏掉其已验证的
+   实参前缀。平铺谓词已通过原有所有者索引使用此事实。
+2. **近邻。** O0/O2 夹具覆盖嵌套条件、反转分支、命名及计算成员，以及
+   合流上三条来路传入两个值。省去丢弃 getter 会改变执行轨迹。严格
+   比较前的独立 getter 尚无已验证调用实参前提，下一方法复现该缺口。
+3. **适用条件。** 前缀须已绑定一个确切实参，且原表达式所有者为当前
+   谓词。原始条件臂与 Phi 覆盖、求值区间、成员接收者均独立复验。
+4. **所有者。** 正常求值的 `ArgumentPrefixes` 保留原事件与使用点；
+   平铺和嵌套发现共享现有 `candidate_roots` 查询，无新增索引、图或求解。
+   [真实轨迹](../../../artifacts/decompile/main-f0151-digital-nested-prefix-trial/trace.log) ·
+   [定向夹具](../../../tests/integration/conditional_argument_arithmetic.mjs) ·
+   [逐条对照](../../../artifacts/decompile/main-f0151-digital-child-prefix-parity/comparison.json)
+
 ## 前一实参谓词中已内联的读取（2026-12-08）
 
 1. **共因。** 复验 `MyAddressModifyActivityPage` 第一个实参时，已验证

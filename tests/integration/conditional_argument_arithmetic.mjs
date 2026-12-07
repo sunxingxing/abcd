@@ -270,6 +270,8 @@ async function checkMemberArgumentPredicatePrefixes(root) {
       tail: `let later; return ${choice('later', `later = ${read}`)};`},
     {name: 'earlier-predicate-named', member: 'target.send', earlier: true, strict: true},
     {name: 'earlier-predicate-computed', member: 'table[target.name(target.field)]', earlier: true},
+    {name: 'nested-predicate-prefix-named', member: 'target.send', nested: true},
+    {name: 'nested-predicate-prefix-computed', member: 'table[target.name(target.field)]', nested: true, inverted: true},
   ];
   const sourceFor = ({member, tail}, early) => `export function build(target) {
     return (table, values, key) => {
@@ -294,8 +296,17 @@ async function checkMemberArgumentPredicatePrefixes(root) {
       return run;
     }`;
   };
+  const nestedSource = ({member, inverted}, discarded) => {
+    const first = 'target.eq(value, null)';
+    const second = `target.eq(value, ${discarded ? empty : 'undefined'})`;
+    const selected = inverted ? `!${first} ? fallback : (!${second} ? fallback : value)` :
+      `${first} ? (${second} ? value : fallback) : fallback`;
+    return `export function build(target, table) {
+      return function run(value, fallback) { return ${member}(${selected}); };
+    }`;
+  };
   const load = async source => (await import('data:text/javascript,' + encodeURIComponent(source))).build;
-  function observe(build, earlier, state, fault) {
+  function observe(build, fixture, state, fault) {
     const trace = [];
     const failure = new Error('injected');
     const at = (event, result) => {
@@ -317,7 +328,7 @@ async function checkMemberArgumentPredicatePrefixes(root) {
       return at('read member', function (...args) {
         assert.equal(this, receiver);
         at('invoke member');
-        argumentsSeen = args;
+        argumentsSeen = args.map(arg => arg === chosen ? 'chosen' : arg);
       });
     }
     const table = {get send() { return send(table); }};
@@ -330,11 +341,12 @@ async function checkMemberArgumentPredicatePrefixes(root) {
       get send() { return send(target); },
       get none() { return at('read ignored member'); },
       get eq() {
-        if (earlier) replaceMember();
+        if (fixture.earlier || fixture.nested) replaceMember();
         return at('read comparison', function (left, right) {
           assert.equal(this, target);
           assert.equal(left, value);
-          return at(right === null ? 'compare null' : 'compare undefined', left === right);
+          const matches = fixture.nested ? state === 'value' || (state === 'undefined' && right === null) : left === right;
+          return at(right === null ? 'compare null' : 'compare undefined', matches);
         });
       },
       name(name) { assert.equal(this, target); return at(`compute ${name}`, name); },
@@ -347,15 +359,25 @@ async function checkMemberArgumentPredicatePrefixes(root) {
       fail(error) { assert.equal(error, failure); trace.push('catch'); return 'caught'; },
     };
     const run = build(target, table);
-    const result = earlier ? run(value) : run(table, values, key);
-    return {trace, result, argumentsSeen};
+    try {
+      let result;
+      if (fixture.nested) result = run(value, 15);
+      else if (fixture.earlier) result = run(value);
+      else result = run(table, values, key);
+      return {trace, result, argumentsSeen};
+    } catch (error) {
+      assert.equal(error, failure);
+      return {trace, result: 'threw', argumentsSeen};
+    }
   }
-  let checked = 0, earlierComparisons = 0;
+  let checked = 0, earlierComparisons = 0, nestedComparisons = 0;
   for (const fixture of fixtures) {
-    const source = fixture.earlier ? earlierSource(fixture, true) : sourceFor(fixture, false);
+    const source = fixture.nested ? nestedSource(fixture, true) :
+      fixture.earlier ? earlierSource(fixture, true) : sourceFor(fixture, false);
     const original = await load(source);
-    const changed = await load(fixture.earlier ? earlierSource(fixture, false) : sourceFor(fixture, true));
-    assert.notDeepEqual(observe(changed, fixture.earlier, 'value', 0), observe(original, fixture.earlier, 'value', 0));
+    const changed = await load(fixture.nested ? nestedSource(fixture, false) :
+      fixture.earlier ? earlierSource(fixture, false) : sourceFor(fixture, true));
+    assert.notDeepEqual(observe(changed, fixture, 'value', 0), observe(original, fixture, 'value', 0));
     const input = join(root, fixture.name + '.js');
     writeFileSync(input, source);
     for (const opt of [0, 2]) {
@@ -370,17 +392,18 @@ async function checkMemberArgumentPredicatePrefixes(root) {
       assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
       const actual = (await import(pathToFileURL(join(output, record.source)))).build;
       for (const state of ['null', 'undefined', 'value']) {
-        const {trace} = observe(original, fixture.earlier, state, 0);
+        const {trace} = observe(original, fixture, state, 0);
         for (let fault = 0; fault <= trace.length; ++fault) {
-          assert.deepEqual(observe(actual, fixture.earlier, state, fault), observe(original, fixture.earlier, state, fault),
+          assert.deepEqual(observe(actual, fixture, state, fault), observe(original, fixture, state, fault),
             `${label}/${state}/${fault}`);
-          if (fixture.earlier) ++earlierComparisons;
+          if (fixture.nested) ++nestedComparisons;
+          else if (fixture.earlier) ++earlierComparisons;
           else ++checked;
         }
       }
     }
   }
-  return {savedPredicateComparisons: checked, earlierComparisons};
+  return {savedPredicateComparisons: checked, earlierComparisons, nestedComparisons};
 }
 
 async function checkNestedPredicateKeeps(root) {
@@ -2035,8 +2058,8 @@ try {
   checked += nestedImportedComparisons;
   checked += await checkSavedPredicateArguments(root);
   checked += await checkRetainedCallCompletions(root);
-  const {savedPredicateComparisons, earlierComparisons} = await checkMemberArgumentPredicatePrefixes(root);
-  checked += savedPredicateComparisons + earlierComparisons;
+  const {savedPredicateComparisons, earlierComparisons, nestedComparisons} = await checkMemberArgumentPredicatePrefixes(root);
+  checked += savedPredicateComparisons + earlierComparisons + nestedComparisons;
   checked += await checkPredicateKeeps(root);
   checked += await checkNestedPredicateKeeps(root);
   checked += await checkConstructionConditionSnapshots(root);
@@ -2046,7 +2069,7 @@ try {
   checked += await checkReferenceBeforeCyclicAncestry(root);
   checked += await checkSavedLiteralFieldArguments(root);
   checked += await checkLiteralLogicalOperands(root);
-  console.log(JSON.stringify({checked, savedArithmeticTest, nestedImportedComparisons, savedPredicateComparisons, earlierComparisons}));
+  console.log(JSON.stringify({checked, savedArithmeticTest, nestedImportedComparisons, savedPredicateComparisons, earlierComparisons, nestedComparisons}));
 } finally {
   rmSync(root, {recursive: true, force: true});
 }
