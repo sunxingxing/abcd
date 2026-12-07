@@ -1,5 +1,26 @@
 # 当前状态
 
+## 外部动态 ABC · 循环前向出口的值区间入口（2026-12-08）
+
+- `f0143/1638246` 的 `AddedServiceDetailFragmentView.mjs` 和
+  `f0143/1676924` 的 `VoiceDetailFragmentView.mjs` 完整恢复。前一记录
+  的方法 `1638955` 在 PC `1913` 和 PC `1929` 测试空值，两个分支共享
+  fallback，再在 PC `1977` 执行成员调用。循环出口准确进入该区间的
+  首块，原清点把这个入口和进入区间内部的跳转都视为障碍，导致局部
+  条件降为前向标签，求值计划无法认领实参。
+- `BuildScopedForwardControl` 的现有局部值区间接纳只落到首块的前向
+  转移。转移源、外层锚点和真实来边仍由外层投影验证，内部及合流处的
+  额外入口各有反例。继续使用同一套局部结构构建、控制复验和表达式
+  区间，允许原先被挡住的区间单独进入局部构建。
+- 与 `a8370d2d8` 以 `--workers 8` 定向对照 25 条记录，完整数 22 → 24。
+  22 份原有完整源码及位置映射、全部声明和元数据逐字节一致。两份新
+  源码通过 Node 语法检查。19 项定向 CTest 全过，新增 2,172 组行为
+  对照覆盖 12 个 O0/O2 夹具。`ClickRecordManager.mjs` 仍在 PC `2540`
+  的调用引用拒绝。
+  [局部区间基线](../../../artifacts/decompile/main-f0143-added-service-forward/real.log) ·
+  [定向对照](../../../artifacts/decompile/main-f0143-service-final-parity/comparison.json) ·
+  [定向测试](../../../artifacts/decompile/main-f0143-service-final-tests/ctest.log)
+
 ## 外部动态 ABC · 嵌套分支的属性键通往原始合流（2026-12-08）
 
 - `f0143` 的 `FindPhoneCloudDiskView.mjs`（`1616049`）、

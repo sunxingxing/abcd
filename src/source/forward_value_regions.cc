@@ -286,9 +286,9 @@ EnclosingProjection OuterProjection(ControlGraphView graph, std::span<const Forw
     }
   }
   Require(first == arcs);
-  const auto retain = [&](ControlNodeId node, bool entry) {
+  const auto retain = [&](ControlNodeId node, bool enters_region) {
     Require(node.value < position.size() && position[node.value] && !continuations[node.value] &&
-        (entry || !members[node.value]));
+        (enters_region || !members[node.value]));
     return *position[node.value];
   };
   quota.Size(outer.entries, entries.size());
@@ -300,7 +300,7 @@ EnclosingProjection OuterProjection(ControlGraphView graph, std::span<const Forw
     quota.Work();
     const auto& transfer = transfers[i];
     outer.transfers[i] = {retain(transfer.source, false),
-        {retain(transfer.exit.anchor, false), retain(transfer.exit.target, false)}, transfer.replaces_port};
+        {retain(transfer.exit.anchor, false), retain(transfer.exit.target, true)}, transfer.replaces_port};
   }
   return outer;
 }
@@ -451,7 +451,8 @@ static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
   std::vector<ControlNodeId> order;
   std::vector<std::optional<ControlNodeId>> end;
   std::vector<std::uint32_t> prefix, barriers;
-  std::vector<std::uint8_t> blocked;
+  enum class Boundary : std::uint8_t { kNone, kLanding, kExcluded };
+  std::vector<Boundary> blocked;
   quota.Size(order, size + 2);
   quota.Size(end, size);
   quota.Size(prefix, size + 3);
@@ -459,22 +460,23 @@ static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
   quota.Size(blocked, size);
   for (const auto& transfer : transfers) {
     quota.Work();
-    blocked[transfer.source.value] = blocked[transfer.exit.anchor.value] =
-        blocked[transfer.exit.target.value] = 1;
+    blocked[transfer.source.value] = blocked[transfer.exit.anchor.value] = Boundary::kExcluded;
+    auto& landing = blocked[transfer.exit.target.value];
+    if (landing == Boundary::kNone) landing = Boundary::kLanding;
   }
   for (std::uint32_t h = 0; h < size; ++h) {
     quota.Work();
     Require(dom[h].begin != 0);
     order[dom[h].begin] = {h};
     const auto j = post[h].parent;
-    if (view.Node({h}).prefix != ControlPrefixPlacement::kLinear) blocked[h] = 1;
+    if (view.Node({h}).prefix != ControlPrefixPlacement::kLinear) blocked[h] = Boundary::kExcluded;
     if (view.Node({h}).arc_count == analysis::kMaxNormalSuccessors && j && j->value < size &&
         (joins.empty() || joins[j->value]) && dom[j->value].parent == BlockId{h}) end[h] = ControlNodeId{j->value};
   }
   for (std::size_t i = 2; i <= size + 1; ++i) {
     quota.Work();
     prefix[i + 1] = prefix[i] + end[order[i].value].has_value();
-    barriers[i + 1] = barriers[i] + blocked[order[i].value];
+    barriers[i + 1] = barriers[i] + (blocked[order[i].value] != Boundary::kNone);
   }
   quota.Admit(1, sizeof(ForwardValueRegions) + alignof(std::max_align_t));
   auto proof = std::make_shared<ForwardValueRegions>();
@@ -495,8 +497,12 @@ static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
     const auto blocks = first.end - first.begin - (stop.end - stop.begin);
     const auto outside = barriers[first.end] - barriers[first.begin] -
         (barriers[stop.end] - barriers[stop.begin]);
+    // A nested forward transfer can enter the atom at its original header.
+    // Sources, anchors, interior landings and independent join entries still
+    // belong to the outer projection.
+    const auto entry_landings = blocked[h] == Boundary::kLanding ? 1U : 0U;
     if (nested != 1 || blocks < 2 || (view.Kind() == ControlViewKind::kProjection &&
-        (outside || blocked[j.value]))) continue;
+        (outside != entry_landings || blocked[j.value] != Boundary::kNone))) continue;
     auto& region = proof->regions.emplace_back();
     quota.Size(region.blocks, blocks + 1);
     quota.Work(blocks);

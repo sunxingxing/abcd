@@ -280,6 +280,107 @@ async function checkForwardValueRegions() {
   return comparisons;
 }
 
+async function checkForwardLandingArguments() {
+  const empty = '(helper.observed, undefined)';
+  const argument = `(saved = base[helper.key('x')]) === null || saved === ${empty}
+    ? ${empty} : saved[helper.key('y')]`;
+  const loop = `if (helper.enter()) {
+    while (true) {
+      helper.tick();
+      if (helper.finish()) break finish;
+      if (helper.shared()) break shared;
+      if (!helper.repeat()) break;
+    }
+  }`;
+  const load = source => import(`data:text/javascript,${encodeURIComponent(source.replace(
+    /^import \{\s*registry\s*\} from ["']dep["'];\s*$/m,
+    'let registry; export function setRegistry(value) { registry = value; }'))}`);
+  function observe(module, entry, value, fault = 0) {
+    const trace = [];
+    const failure = new Error('injected error');
+    const at = name => {
+      trace.push(name);
+      assert.ok(trace.length < 60, 'original loop exit was lost');
+      if (fault === trace.length) throw failure;
+    };
+    const receiver = {get invoke() {
+      at('member');
+      return function (argument) {
+        assert.equal(this, receiver);
+        at(argument === undefined ? 'invoke missing' : 'invoke value');
+        return argument !== undefined;
+      };
+    }};
+    const base = {get x() {
+      at('x');
+      Object.defineProperty(receiver, 'invoke', {value() { assert.fail('the member was read again'); }});
+      return value === 'object' ? {get y() { at('y'); return 7; }} : value;
+    }};
+    let visits = 0;
+    const helper = {
+      enter() { at('enter'); return entry !== 'bypass'; },
+      tick() { ++visits; at('tick'); },
+      finish() { at('finish'); return entry === 'finish' && visits === 2; },
+      shared() { at('shared'); return entry === 'shared' && visits === 2; },
+      repeat() { at('repeat'); return visits < 2; },
+      first() { at('first'); },
+      middle() { at('middle'); },
+      end() { at('end'); return visits; },
+      key(name) { at(`key ${name}`); return name; },
+      get observed() { at('observed'); },
+      yes() { at('yes'); },
+      no() { at('no'); },
+    };
+    module.setRegistry?.(receiver);
+    try {
+      return {trace, result: module.run(helper, receiver, base)};
+    } catch (error) {
+      if (error !== failure) throw error;
+      return {trace, thrown: true};
+    }
+  }
+
+  let comparisons = 0;
+  for (const receiver of ['registry', 'target']) {
+    const invocation = `if (!${receiver}[helper.key('invoke')](${argument})) helper.yes(); else helper.no();`;
+    const layouts = {
+      inner: `finish: { shared: { ${loop} ${invocation} } helper.middle(); }`,
+      middle: `finish: { shared: { ${loop} helper.first(); } ${invocation} }`,
+      final: `finish: { shared: { ${loop} helper.first(); } helper.middle(); } ${invocation}`,
+    };
+    for (const [layout, body] of Object.entries(layouts)) {
+      const imports = receiver === 'registry' ? 'import { registry } from "dep";\n' : '';
+      const source = `${imports}export function run(helper, target, base) {
+        let saved;
+        ${body}
+        return helper.end();
+      }`;
+      const input = join(scratch, `landing-${receiver}-${layout}.js`);
+      writeFileSync(input, source);
+      const original = await load(source);
+      for (const level of [0, 2]) {
+        const label = `landing-${receiver}-${layout}-O${level}`, out = join(scratch, label);
+        execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
+          `--opt-level=${level}`, `--output=${out}.abc`, input]);
+        execFileSync(engine, [`${out}.abc`, out, '--workers', '8', '--debug-artifacts']);
+        const manifest = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
+        const record = manifest.records.find(row => row.source_status !== 2);
+        assert.equal(record.source_complete, true, `${label}: ${JSON.stringify(record.source_failure)}`);
+        const emitted = await load(readFileSync(join(out, record.source), 'utf8'));
+        for (const entry of ['bypass', 'normal', 'shared', 'finish']) for (const value of cases) {
+          const {trace} = observe(original, entry, value);
+          for (let fault = 0; fault <= trace.length; ++fault) {
+            assert.deepEqual(observe(emitted, entry, value, fault), observe(original, entry, value, fault),
+              `${label}/${entry}/${value}/${fault}`);
+            ++comparisons;
+          }
+        }
+      }
+    }
+  }
+  return comparisons;
+}
+
 async function checkConstructionArmOperands() {
   const loadRun = async source => (await import(`data:text/javascript,${encodeURIComponent(source)}`)).run;
   const operand = 'row.map(row.history()?.period)';
@@ -468,6 +569,7 @@ async function checkArrayArmOperands() {
 let compared = 0;
 try {
   console.log(`${await checkForwardValueRegions()} comparisons of scoped loop value regions`);
+  console.log(`${await checkForwardLandingArguments()} comparisons of call arguments at forward landings`);
   console.log(`${await checkConstructionArmOperands()} comparisons of complete construction arm intervals`);
   console.log(`${await checkArrayArmOperands()} comparisons of ordered siblings in array elements`);
   for (const loading of ['', 'lazy ']) {
