@@ -1124,7 +1124,7 @@ void PlanForwardGuards(const FunctionTree& tree, const std::vector<Meaning>& exp
   }
   const auto graph = BuildStatementProgram(tree, budget, StatementProgramMode::kForwardLabels);
   const auto size = graph.nodes.size();
-  struct Candidate { StatementProgramId entry, exit; SymbolId symbol; };
+  struct Candidate { StatementProgramId entry, exit; StmtId enclosing; SymbolId symbol; };
   std::vector<Candidate> candidates;
   budget.Admit(tree.statements.size(), sizeof(Candidate));
   candidates.reserve(tree.statements.size());
@@ -1151,12 +1151,15 @@ void PlanForwardGuards(const FunctionTree& tree, const std::vector<Meaning>& exp
     const auto* symbol = meaning.reference ? std::get_if<SymbolId>(&*meaning.reference) : nullptr;
     if (!symbol || !guarded[symbol->value] || !meaning.formations[0].expression) continue;
     const auto join = graph.postdominators.nodes[id.value].parent;
-    if (!join || join->value >= size || !graph.label_exits[join->value]) continue;
+    if (!join || join->value >= size) continue;
+    auto enclosing = graph.label_exits[join->value];
+    const auto& exit = graph.nodes[join->value];
+    if (exit.kind == StatementProgramKind::kTransfer && !exit.statement)
+      enclosing = std::get<StatementTransfer>(exit.successors[0]).target;
+    if (!enclosing || occupied[enclosing->value]) continue;
     if (!reads) reads.emplace(tree, budget);
-    const auto label = *graph.label_exits[join->value];
-    if (occupied[label.value] || !reads->Encloses(label, *node.statement) ||
-        !reads->Within(tree, *symbol, label)) continue;
-    candidates.push_back({id, {join->value}, *symbol});
+    if (!reads->Encloses(*enclosing, *node.statement) || !reads->Within(tree, *symbol, *enclosing)) continue;
+    candidates.push_back({id, {join->value}, *enclosing, *symbol});
     ++counts[i + 1];
   }
   if (candidates.empty()) return;
@@ -1170,9 +1173,8 @@ void PlanForwardGuards(const FunctionTree& tree, const std::vector<Meaning>& exp
   for (auto& outcome : completed.results) outcome.valid = true;
   completed.evaluation = StatementResult{{}, {}, true};
   const std::vector<StatementMeaning> no_children;
-  for (const auto [entry, exit, symbol] : candidates) {
+  for (const auto [entry, exit, enclosing, symbol] : candidates) {
     budget.Step();
-    const auto label = *graph.label_exits[exit.value];
     const auto& first = graph.dominators.nodes[entry.value];
     const auto& stop = graph.dominators.nodes[exit.value];
     const bool owned_exit = first.begin <= stop.begin && stop.begin < first.end;
@@ -1207,7 +1209,10 @@ void PlanForwardGuards(const FunctionTree& tree, const std::vector<Meaning>& exp
         // Omitting a decision must not drop a lexical child that is outside
         // the guarded execution region. Empty label wrappers can stay printed.
         StatementChildren(tree, *s, [&](StmtId child) { budget.Step(); closed &= members[child.value] != 0; });
-        if (const auto* jump = std::get_if<BreakStmt>(&tree.statements[s->value].statement); jump && jump->target == label)
+        const auto& statement = tree.statements[s->value].statement;
+        const auto* destination = std::get_if<StatementProgramId>(&node.successors[0]);
+        if (destination && *destination == exit &&
+            (std::holds_alternative<BreakStmt>(statement) || std::holds_alternative<ContinueStmt>(statement)))
           transfer = s;
       }
       const auto edge = [&](const StatementSuccessor& next, const std::vector<StatementMeaning>& meanings) -> const StatementMeaning& {
@@ -1244,14 +1249,14 @@ void PlanForwardGuards(const FunctionTree& tree, const std::vector<Meaning>& exp
     for (const auto id : region) { budget.Step(); members[id.value] = 0; }
     if (!closed || !transfer) continue;
     // The guard's following siblings also belong to this checked region.
-    // Reuse the label's enclosing syntax to check all writes to the callee
+    // Reuse the exit's enclosing syntax to check all writes to the callee
     // snapshot before emitting the guarded effects at the first argument.
-    auto chosen = ChooseStatement(tree, discarded[entry.value], texts, paths, &plan, reads, budget, label);
-    if (!chosen) chosen = ChooseStatement(tree, assigned[entry.value], texts, paths, &plan, reads, budget, label);
+    auto chosen = ChooseStatement(tree, discarded[entry.value], texts, paths, &plan, reads, budget, enclosing);
+    if (!chosen) chosen = ChooseStatement(tree, assigned[entry.value], texts, paths, &plan, reads, budget, enclosing);
     std::optional<NullishEffectId> tail;
     if (!chosen) {
       if (const auto shared = ChooseStatementWithTail(tree, discarded[entry.value], texts, paths,
-          plan, reads, budget, label)) {
+          plan, reads, budget, enclosing)) {
         chosen = shared->choice;
         tail = shared->tail;
       }

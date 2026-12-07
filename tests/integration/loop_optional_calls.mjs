@@ -6,7 +6,7 @@ const load=path=>import('data:text/javascript;base64,'+Buffer.from(readFileSync(
 let pairs;
 if(treeMode) {
   const rows=execFileSync(process.argv[3],['--source'],{encoding:'utf8',maxBuffer:8*1024*1024}).trim().split('\n').map(JSON.parse);
-  assert.equal(rows.length,38);
+  assert.equal(rows.length,40);
   const reference=function(object,argument,tick) {
     while(tick()) {const callee=object.m;if(callee!==null && callee!==undefined)Reflect.apply(callee,object,[argument()]);}
   };
@@ -28,8 +28,17 @@ if(treeMode) {
         return 19;
     }
   };
+  const referenceSwitchCopies=function(object,argument,dispatch) {
+    switch (dispatch) {
+      case true:
+        object.m?.(argument());
+        return 24;
+      default:
+        return 19;
+    }
+  };
   pairs=rows.map((r,i)=>({name:`tree${i}`,copyTail:r.copyTail,switchCase:r.switchCase,
-    original:r.switchCase ? referenceSwitch : r.copyTail ? referenceCopies : reference,
+    original:r.switchCase ? (r.copyTail ? referenceSwitchCopies : referenceSwitch) : r.copyTail ? referenceCopies : reference,
     emitted:Function(`"use strict";return (${r.source});`)()}));
 } else {
   const [original,emitted]=await Promise.all(process.argv.slice(2).map(load));

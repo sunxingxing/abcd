@@ -24,12 +24,15 @@ struct Syntax {
   }
   ExprId Invoke(unsigned symbol){return E(CallExpr{E(SymbolExpr{{symbol}}),{0,0},CallReference::kValue});}
   Syntax(unsigned count,bool nested,bool split,bool reverse,Adverse adverse=Adverse::kNone,
-      CopyTail copies=CopyTail::kNone, unsigned copy_count=0, TransferScope flow=TransferScope::kLoop){
+      CopyTail copies=CopyTail::kNone, unsigned copy_count=0, TransferScope flow=TransferScope::kLoop,
+      bool forward_labels=false){
     tree.owner={0};tree.callable=CallableKind::kFunction;tree.strictness=Strictness::kStrict;
     tree.parameter_scope={0};tree.body_scope={1};tree.scopes={{ScopeKind::kParameters,{}},{ScopeKind::kFunctionBody,ScopeId{0}}};
     tree.origins={OriginalSite{{0},{0}}};tree.names={u"object",u"argument",u"tick",u"callee",u"m"};
     for(unsigned i=0;i<3;++i){tree.symbols.push_back({{0},{i},BindingKind::kParameter,DeclarationKind::kParameter,NameEvidence::kSynthesized,{}});tree.parameters.push_back({{i},{},false});}
-    tree.symbols.push_back({{1},{3},BindingKind::kLocal,DeclarationKind::kLet,NameEvidence::kSynthesized,{}});
+    tree.symbols.push_back({{1},{3},forward_labels ? BindingKind::kCompilerTemporary : BindingKind::kLocal,
+        DeclarationKind::kLet,NameEvidence::kSynthesized,
+        forward_labels ? std::optional{TemporaryReason::kCrossRegionValue} : std::nullopt});
     tree.body=S(BlockStmt{{1},0,0});loop=S(LoopStmt{{}});const auto declaration=S(DeclarationStmt{{3},{}});
     const bool selection = flow != TransferScope::kLoop;
     if (selection) tree.labels.push_back(loop);
@@ -93,7 +96,29 @@ struct Syntax {
       for(auto i=tests.size();i-->0;)tail=B({S(IfStmt{tests[i].first,tests[i].second,tail})});
       root=tree.children[std::get<BlockStmt>(tree.statements[tail.value].statement).first_child];body.push_back(tail);
     } else {
-      for(const auto& [condition,exit]:tests){const auto branch=S(IfStmt{condition,exit,{}});if(body.empty())root=branch;body.push_back(split ? B({branch}) : branch);}
+      for (const auto& [condition, exit] : tests) {
+        if (forward_labels) {
+          // The present value breaks past the nullish arm, while the arm
+          // itself performs its original loop or switch transfer.
+          const auto label = LabelId{static_cast<std::uint32_t>(tree.labels.size())};
+          const auto wrapper = B({});
+          tree.labels.push_back(wrapper);
+          std::get<BinaryExpr>(tree.expressions[condition.value].expression).operation =
+              analysis::BinaryOperator::kStrictNotEqual;
+          const auto branch = S(IfStmt{condition,B({S(BreakStmt{wrapper,label})}),{}});
+          if (body.empty()) root = branch;
+          auto& block = std::get<BlockStmt>(tree.statements[wrapper.value].statement);
+          block.label = label;
+          block.first_child = static_cast<std::uint32_t>(tree.children.size());
+          block.child_count = 2;
+          tree.children.insert(tree.children.end(), {branch, exit});
+          body.push_back(wrapper);
+        } else {
+          const auto branch=S(IfStmt{condition,exit,{}});
+          if(body.empty())root=branch;
+          body.push_back(split ? B({branch}) : branch);
+        }
+      }
       if(adverse==Adverse::kSharedEntry)body[0]=S(IfStmt{Invoke(2),B({body[0]}),{}});
       if(split)body.push_back(B(suffix));else body.insert(body.end(),suffix.begin(),suffix.end());
     }
@@ -223,6 +248,35 @@ int main(int argc,char**) {
     Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(syntax.tree)));
     const auto plan=std::get<NullishSyntax>(PlanNullishSyntax(syntax.tree));
     Check(plan.statement_forms[syntax.root.value]!=NullishStatementForm::kProgram);
+  }
+  for (const auto flow : {TransferScope::kLoop, TransferScope::kSwitch}) {
+    for (const auto adverse : {Adverse::kNone, Adverse::kDifferentExit, Adverse::kExtraEffect}) {
+      Syntax labeled(1,false,false,true,adverse,CopyTail::kEquivalent,1,flow,true);
+      Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(labeled.tree)));
+      const auto plan=std::get<NullishSyntax>(PlanNullishSyntax(labeled.tree));
+      const auto transfer=plan.statement_transfers[labeled.root.value];
+      Check(transfer.has_value()==(adverse==Adverse::kNone));
+      if (!transfer) continue;
+      std::ostringstream text;
+      const auto printed=PrintFunctionTree(labeled.tree,text);
+      Check(std::holds_alternative<PrintedFunction>(printed));
+      const auto& positions=std::get<PrintedFunction>(printed);
+      const auto range=positions.statements[transfer->value];
+      Check(positions.expressions[labeled.call.value].end<range.begin && range.begin<range.end);
+      Check(text.str().substr(range.begin,range.end-range.begin)==
+          (flow==TransferScope::kLoop ? "continue;" : "break;"));
+      if (argc>1) std::cout<<nlohmann::json{{"copyTail",true},{"switchCase",flow==TransferScope::kSwitch},
+          {"source",text.str()}}<<'\n';
+    }
+  }
+  std::uint64_t forward_work = 0;
+  for (const unsigned count : {200u, 201u, 402u}) {
+    Syntax labeled(count,false,false,true,Adverse::kNone,CopyTail::kNone,0,TransferScope::kLoop,true);
+    Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(labeled.tree)));
+    const auto plan=std::get<NullishSyntax>(PlanNullishSyntax(labeled.tree));
+    Check(plan.statement_transfers[labeled.root.value].has_value());
+    if (count==201) forward_work=plan.work;
+    if (count==402) Check(plan.work<3*forward_work);
   }
   // A projection inside a binding scope cannot consume an outside sibling.
   {
