@@ -879,6 +879,18 @@
 
 ## 仓内动态 ABC `d16ea822` · 两个样式模块的精确嵌入恢复（2026-12-06 至 12-07）
 
+- Release `0092d55ec` 用 8 worker 定向复核 `6900048` 和 `6917464`。
+  使用 Ark 绑定时两条均完整，源码、调试及普通导出三组共 24 份制品与各自基线
+  逐字节一致。两份宿主源码原样通过 Node 检查和 SDK O0/O2 回编。
+  对字节一致的归档回编输入，在 Ark 预览器中新增迭代器 `return` getter
+  抛错和样式写入抛错的场景，两条真实 `cssText` setter 共 2,496 组
+  行为对照一致。继承数组索引写入抛错时传播原异常，且不读取 `return`。
+  用 `Reflect.apply` 替换接收者原语的反例有 576 组错误消息差异。
+  普通导出仍各有一处 setter 缺口。CSS 预览副本沿用下述未调用依赖的重定向，
+  设备上的完整应用行为仍待验证。
+  [定向导出](../../../artifacts/decompile/main-style-host-0092d55ec/report.json) ·
+  [Ark 对照](../../../artifacts/decompile/main-style-host-native-0092d55ec/report.json)
+
 - 主线 `a2e28d72f` 用 8 worker 定向导出 `6900048/runtime.esm.mjs` 与
   `6917464/cssStyleDeclaration.mjs`。两条宿主版均完整，两份发布文本通过
   Node 语法检查与 SDK O0/O2 回编。有绑定、无绑定和仅源码的 24 份制品
