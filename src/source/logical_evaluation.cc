@@ -1512,6 +1512,7 @@ struct DomainIndex : SelectionCorridors {
   std::vector<OperandBlock> blocks;
   std::vector<std::uint8_t> owners, needed, constructed;
   std::vector<OpId> needed_ops;
+  std::vector<OpId> linear_discarded;
   std::vector<WorkBlockId> order;
   std::vector<std::uint32_t> starts;
   std::vector<std::optional<OpId>> values;
@@ -1624,6 +1625,7 @@ struct ReferenceOperandReplay {
   }
 };
 struct BoundFieldSelection { OpId field; const DiscardedSelection* selection; };
+struct LinearFieldPrefix { OpId field, root; };
 
 class Domain {
  public:
@@ -1754,8 +1756,13 @@ class Domain {
     }
     for (const auto owner : chain_) index_.owners[owner.value] = 0;
   }
-  bool Build(std::vector<std::pair<OpId, UseId>>& selected, std::optional<ValueId> enclosed_keep = {}) {
+  bool Build(std::vector<std::pair<OpId, UseId>>& selected, std::optional<ValueId> enclosed_keep = {},
+      std::vector<LinearFieldPrefix>* field_prefixes = nullptr) {
+    Require(!field_prefixes || (linear_ && object_));
     if (!OwnsConstructionConsumers() || !OwnsKeepEdges(enclosed_keep)) return false;
+    auto& discarded = index_.linear_discarded;
+    if (field_prefixes) discarded.clear();
+    std::size_t last_field_prefix = 0;
     std::size_t serial = 0, definition = 0, objects_consumed = 0, selections_consumed = 0, array_members = 0, expected_array_members = 0;
     std::size_t next_effect = 0;
     for (std::size_t b = 0; b < index_.order.size(); ++b) {
@@ -1825,9 +1832,32 @@ class Domain {
               budget_.Step(); const auto branch = effect->selection->branch;
               if (!intervals_[branch.value].count || !consume(intervals_[branch.value])) return false;
             }
+            if (field && field_prefixes && NormalLiteralPrefixField(op)) {
+              // The base already owns the allocation and all earlier
+              // fields. Fill only the exact unclaimed suffix before the RHS.
+              const auto lower = std::max(last_field_prefix, intervals_[selections_.fields[id.value]->value].end);
+              const auto begin = field_prefixes->size();
+              const auto end = expected;
+              auto at = std::upper_bound(discarded.begin(), discarded.end(), expected,
+                  [&](std::size_t end, OpId root) { budget_.Step(); return end < intervals_[root.value].end; });
+              while (expected > lower && at != discarded.begin()) {
+                budget_.Step();
+                const auto root = *--at;
+                const auto interval = intervals_[root.value];
+                if (interval.end != expected || interval.count > expected - lower) break;
+                if (!consume(interval)) return false;
+                AppendScratch(*field_prefixes, LinearFieldPrefix{id, root}, budget_);
+              }
+              budget_.Step(field_prefixes->size() - begin);
+              std::reverse(field_prefixes->begin() + begin, field_prefixes->end());
+              if (field_prefixes->size() != begin) last_field_prefix = end;
+            }
           }
         }
         if (field) { intervals_[selections_.fields[id.value]->value] = intervals_[id.value]; ++definition; }
+        if (field_prefixes && definition < object_->definitions.size() &&
+            intervals_[id.value].count && DiscardedFieldRoot(id))
+          AppendScratch(discarded, id, budget_);
         if (const auto array = ArraySelection(id)) {
           if (!AppendArraySelection(id, *array)) return false;
           ++selections_consumed;
@@ -1896,6 +1926,14 @@ class Domain {
             budget_.Step(); const auto branch = effect.selection->branch;
             Require(intervals_[branch.value].count != 0 && !consumed[branch.value]);
             append(intervals_[branch.value]); consumed[branch.value] = 1;
+          }
+          if (field && occurrence.role == OperandRole::kStoredValue) {
+            for (const auto prefix : LinearPrefixes(id)) {
+              budget_.Step();
+              Require(Inside(prefix) && intervals_[prefix.value].count != 0 && !consumed[prefix.value]);
+              append(intervals_[prefix.value]);
+              consumed[prefix.value] = 1;
+            }
           }
           for (const auto prefix : plan_.argument_prefixes.For(use)) {
             budget_.Step();
@@ -2132,6 +2170,17 @@ class Domain {
     budget_.Step(2); // Mark now and prepay nonthrowing cleanup.
     index_.needed[id.value] = 1; index_.needed_ops.push_back(id);
   }
+  bool DiscardedFieldRoot(OpId id) const {
+    return !plan_.argument_prefixes.Owns(id) && !LiteralFieldPrefix(plan_, id) &&
+        NormalDiscardedExpression(graph_.ops[id.value], plan_.operations[id.value]);
+  }
+  std::span<const OpId> LinearPrefixes(OpId field) const {
+    if (!linear_ || field.value >= plan_.literal_fields.fields.size()) return {};
+    const auto range = plan_.literal_fields.fields[field.value];
+    Require(range.first <= plan_.literal_fields.prefixes.size() &&
+        range.count <= plan_.literal_fields.prefixes.size() - range.first);
+    return std::span(plan_.literal_fields.prefixes).subspan(range.first, range.count);
+  }
   void Dependencies(bool local) {
     Needed(last_owner_);
     for (const auto& effect : field_selections_) { budget_.Step(); Needed(effect.selection->branch); }
@@ -2149,6 +2198,10 @@ class Domain {
       for (const auto allocation : object_->allocations) { budget_.Step(); Needed(allocation); }
       for (const auto field : object_->definitions) { budget_.Step(); Needed(field); }
     }
+    // The verifying pass visits the published prefix roots. Discovery
+    // also needs the discarded expression intervals that could fill a gap.
+    const bool discover_prefixes = linear_ && object_ &&
+        (plan_.logical_objects.empty() || !plan_.logical_objects[object_->allocation.value]);
     auto definition = object_ ? object_->definitions.size() : 0;
     // Reverse the contracted region order once. Only the final consumers and
     // the trees they own need the additional composition proof; all intervening
@@ -2160,6 +2213,12 @@ class Domain {
         const bool field = definition && id == object_->definitions[definition - 1];
         if (field) --definition;
         if (op.life != ValueLife::kLive) continue;
+        if (field) for (const auto prefix : LinearPrefixes(id)) {
+          Require(prefix.value < graph_.ops.size() && Inside(prefix));
+          Needed(prefix);
+        }
+        if (discover_prefixes && !field && definition < object_->definitions.size() && DiscardedFieldRoot(id))
+          Needed(id);
         if (ArrayOwner(id)) if (const auto input = selections_.array_inputs[id.value]) {
           const auto& use = graph_.uses[input->value];
           const auto producer = Producer(*input);
@@ -2715,6 +2774,7 @@ void BuildLinearLiteralReferences(const ValueProgram& graph, EvaluationPlan& pla
     std::vector<Interval> intervals; budget.Array(intervals, graph.ops.size());
     const std::vector<SelectionBlock> used;
     std::vector<std::pair<OpId, UseId>> selected;
+    std::vector<LinearFieldPrefix> prefixes;
     budget.Admit(graph.ops.size(), sizeof(decltype(selected)::value_type)); selected.reserve(graph.ops.size());
     budget.Admit(selected.capacity() - graph.ops.size(), sizeof(decltype(selected)::value_type));
     std::optional<OpId> previous;
@@ -2733,8 +2793,9 @@ void BuildLinearLiteralReferences(const ValueProgram& graph, EvaluationPlan& pla
           })) continue;
       previous = call;
       selected.clear();
+      prefixes.clear();
       const bool proved = Domain(graph, plan, index, {}, intervals, domain, used, budget,
-          object, owners, call, first).Build(selected);
+          object, owners, call, first).Build(selected, {}, &prefixes);
       if (!proved || std::none_of(selected.begin(), selected.end(), [&](const auto& operand) {
             budget.Step(); return operand.first == first && operand.second == graph.ops[call.value].first_use;
           })) continue;
@@ -2747,7 +2808,12 @@ void BuildLinearLiteralReferences(const ValueProgram& graph, EvaluationPlan& pla
         budget.Admit(capacity, sizeof(LogicalReferenceRoute)); plan.logical_reference_routes.reserve(capacity);
         budget.Admit(plan.logical_reference_routes.capacity() - capacity, sizeof(LogicalReferenceRoute));
       }
-      retained += budget.ActiveBytes() - before_publication;
+      auto& fields = plan.literal_fields;
+      if (!prefixes.empty() && fields.commits.empty()) {
+        budget.Array(fields.fields, graph.ops.size());
+        budget.Array(fields.prefix_fields, graph.ops.size());
+        budget.Array(fields.commits, graph.ops.size());
+      }
       plan.logical_reference_routes.push_back({call, {}, true});
       for (const auto allocation : object->allocations) {
         budget.Step(); const auto& literal = plan.literals->objects[*index.objects[allocation.value]];
@@ -2761,6 +2827,18 @@ void BuildLinearLiteralReferences(const ValueProgram& graph, EvaluationPlan& pla
         budget.Step(); plan.operations[producer.value] = {EvaluationKind::kInline, use, {}};
         plan.linear_reference_operands[producer.value] = use;
       }
+      for (const auto [field, root] : prefixes) {
+        budget.Step();
+        const auto allocation = *index.fields[field.value];
+        fields.commits[allocation.value] = plan.logical_objects[allocation.value];
+        auto& range = fields.fields[field.value];
+        if (!range.count) range.first = fields.prefixes.size();
+        Require(range.first + range.count == fields.prefixes.size() && !fields.prefix_fields[root.value]);
+        AppendScratch(fields.prefixes, root, budget);
+        ++range.count;
+        fields.prefix_fields[root.value] = field;
+      }
+      retained += budget.ActiveBytes() - before_publication;
     }
     if (!plan.linear_reference_operands.empty()) {
       std::sort(plan.logical_reference_routes.begin(), plan.logical_reference_routes.end(),
@@ -4980,6 +5058,11 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
     if (plan.argument_prefixes.Owns(id) &&
         plan.argument_prefixes.InLogicalReference(*plan.argument_prefixes.owners[i]))
       require_consumer(consumed[i]);
+    if (i < plan.literal_fields.prefix_fields.size()) {
+      const auto field = plan.literal_fields.prefix_fields[i];
+      if (field && IsStagedLiteral(plan.literals ? &*plan.literals : nullptr, *field))
+        require_consumer(consumed[i]);
+    }
     if (i < plan.linear_reference_operands.size() && plan.linear_reference_operands[i])
       require_consumer(plan.operations[i] == OpEvaluation{EvaluationKind::kInline, plan.linear_reference_operands[i], {}} && consumed[i]);
   }

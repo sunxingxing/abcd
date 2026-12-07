@@ -17079,3 +17079,25 @@ complete construction proof before it can join a reference.
 [前向布局反例](../../../tests/unit/source/forward_layout_test.cc) ·
 [行为用例](../../../tests/integration/phased_deferred_scope.mjs) ·
 [定向对照](../../../artifacts/decompile/main-f28-watermark-all-capture-production/report.json)
+
+## Discarded field prefixes in linear member references (2026-12-07)
+
+1. `Column.offset` 的实参已通过私有对象和字段归属检查。线性调用区间在
+   从字段回到对象基值时仍有 PC 198、215 的两条独立读取，导致成员引用
+   无法发布。SDK O0/O2 的多字段、晚期 RHS 和内嵌对象变体复现同一拒绝。
+2. 定向行为用例覆盖多个字段连续求值、属性 getter 改写原方法、提前保存的
+   属性值和不同求值阶段抛异常。直接、数组及周边实参对照保留原字节。含
+   动态键转换或推断名称的字段继续由各自的顺序证明处理；分相路线没有改动。
+3. 仅把已验证私有构造中、从前一字段提交到当前 RHS 的完整连续效果纳入
+   前缀。候选根必须独立且结果未被观察；由实参或其他字段持有的根不能
+   重复归属。getter 抛错仍在调用前传播，实参改写成员属性后仍调用先前
+   读取的方法。真实调用还验证了继承的属性 setter 不参与自有字段定义。
+4. `Domain` 复用已有线性调用区间和操作效果边界查找未占用的后缀，发布
+   使用现有 `LiteralFields`。独立校验重放每个已发布前缀，要求作用域、
+   效果顺序与字段归属全部闭合；普通核验照常核对原始求值点。候选索引
+   只记录该区间的弃值根，按事件终点查询，各前缀只消费一次。没有新增
+   构图、图复制、求解或重试。
+
+[原线性区间](../../../artifacts/decompile/main-f28-shutter-native-reference-trace/trace.log) ·
+[行为用例](../../../tests/integration/literal_selection_order.mjs) ·
+[编译与实样对照](../../../artifacts/decompile/main-f28-shutter-linear-fields-production/report.json)

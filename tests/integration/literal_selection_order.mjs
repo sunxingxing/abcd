@@ -183,6 +183,62 @@ async function checkRetainedSpreadPredicates() {
   }
 }
 
+async function checkLinearFieldPrefixes() {
+  const fields = {
+    buffered: '{flag: true, y: (left.mode === right.mode, 3), z: left.after}',
+    late: '{y: (left.mode === right.mode, left.after)}',
+    nested: '{config: {y: (left.mode === right.mode, 3)}}',
+    siblings: '{x: (left.mode, right.mode), y: (right.mode, left.after)}',
+    retained: '{z: prior, y: (left.mode === right.mode, 3)}',
+  };
+  const observe = (run, matches, fault) => {
+    const events = [];
+    const marker = {};
+    const event = (name, value) => {
+      events.push(name);
+      if (name === fault) throw marker;
+      return value;
+    };
+    const target = {get move() {
+      return event('lookup', function (argument) {
+        assert.equal(this, target);
+        return event('call', argument);
+      });
+    }};
+    const left = {
+      get before() { return event('before', 7); },
+      get mode() {
+        // A second lookup after argument evaluation must be observable.
+        Object.defineProperty(target, 'move', {configurable: true, get() { assert.fail('lookup moved'); }});
+        return event('left', 11);
+      },
+      get after() { return event('after', 23); },
+    };
+    const right = {get mode() { return event('right', matches ? 11 : 13); }};
+    try {
+      const value = run(target, left, right);
+      return {events, value, fields: Object.keys(value)};
+    } catch (error) {
+      assert.equal(error, marker);
+      return {events, threw: true};
+    }
+  };
+  for (const [name, argument] of Object.entries(fields)) {
+    const prior = name === 'retained' ? 'const prior = left.before;' : '';
+    const text = `export function run(target, left, right) { ${prior} return target.move(${argument}); }`;
+    const before = await load(text);
+    for (const opt of [0, 2]) {
+      const label = `linear-field-${name}-O${opt}`;
+      const after = await recover(label, text, opt);
+      for (const matches of [false, true]) {
+        for (const fault of ['', 'before', 'lookup', 'left', 'right', 'after', 'call']) {
+          assert.deepEqual(observe(after, matches, fault), observe(before, matches, fault), `${label}/${matches}/${fault}`);
+        }
+      }
+    }
+  }
+}
+
 try {
   const ordinaryFaults = ['', 'yes', 'count', 'choose', 'left', 'right', 'suffix', 'end'];
   const childFaults = ['', 'emit', 'style', 'copy', 'count', 'title', 'detail', 'flag',
@@ -208,6 +264,7 @@ try {
     }
   }
   await checkRetainedSpreadPredicates();
+  await checkLinearFieldPrefixes();
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }
