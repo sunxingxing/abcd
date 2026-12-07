@@ -1,5 +1,27 @@
 # 当前状态
 
+## 仓内动态 ABC · 复用分相求值候选的证明（2026-12-07）
+
+- 原有求值计划会先尝试合并赋值和后缀更新，并逐项退回。扩大条件选区
+  时，从原计划已通过验证的源码写法起步。继续独立验证扩大后的接收者、
+  实参顺序和异常对应。如果这些写法不足以完成调用放置，再走既有的完整
+  候选路线。定向 ECharts 追踪将整份求值尝试从六次降到四次。
+- 不同候选共享同一个原始 `for…in` 枚举证明，按图身份、IR 修订和 CFG
+  修订匹配。原始推进、终止和异常边仍由对应验证检查，Phi 拷贝继续检查
+  每个使用点。对损坏的事件和不同修订的图保留拒绝。ECharts 定向探针
+  将 `e7c9ef6e` 的原始证明构建从 16 次降到 3 次。
+  [调用次数](../../../artifacts/decompile/side-evaluation-shared-counts/)
+- `08c6695d` 上的八 worker 整包对照中，`e7c9ef6e/732355` 从 1.615
+  秒降到 1.091 秒，整包峰值 928,448,512 字节，1,819 份源码逐字节
+  相同。`d0de4fe4/5505537` 完整导出时为 1.042 秒，峰值 997,736,448
+  字节。与上次成功导出比较，9,495 份原完整源码逐字节相同，另有
+  6719920 从部分转为完整。该大包在同一主线基线与候选都曾触及 1 GB
+  进程上限。候选的触顶回溯位于同一 CommonJS 家族内随后构建的普通方法
+  求值计划。相关 CTest 14/14 通过。
+  [匹配对照](../../../artifacts/decompile/side-evaluation-shared-08c6695d/comparison.json) ·
+  [大包完整导出](../../../artifacts/decompile/side-evaluation-shared-d0-quiet/comparison.json) ·
+  [内存上限回溯](../../../artifacts/decompile/side-evaluation-memory-throw/backtrace.log)
+
 ## 仓内动态 ABC `f9ba3f52` · 循环换帧后的清理异常（2026-12-07）
 
 - `163237/ContactsDataService.ets` 由部分恢复转为完整，普通 CLI 与调试

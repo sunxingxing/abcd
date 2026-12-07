@@ -416,10 +416,11 @@ void ForwardedCopyState() {
   ValueProgram graph;
   graph.edges.push_back({{0}, {1}, FlowEdgeKind::kException, 0});
   EvaluationPlan evaluation;
-  auto& enumeration = evaluation.for_in.emplace();
-  enumeration.loops.resize(1);
-  enumeration.loops.front().acquisition = OpId{0};
-  enumeration.operations.resize(3);
+  auto enumeration = std::make_shared<ForInPlan>();
+  evaluation.for_in = enumeration;
+  enumeration->loops.resize(1);
+  enumeration->loops.front().acquisition = OpId{0};
+  enumeration->operations.resize(3);
   auto& phis = evaluation.phis.emplace();
   phis.bundles.push_back({rethrow, 0, 1, {}, {}});
   phis.copies.push_back({ValueId{1}, ValueId{0}});
@@ -590,6 +591,22 @@ void EventMutations() {
   auto wrong_plan = plan;
   wrong_plan.forwarding.clear();
   Check(std::holds_alternative<ForInFailure>(VerifyForInEvents(graph, wrong_plan, proof)));
+
+  // A cached raw plan may cross candidate boundaries on this graph, while
+  // event and graph revisions still have to match the current proof.
+  auto editable = graph;
+  const ScopedForInPlan scope(editable);
+  const auto shared = std::get<std::shared_ptr<const ForInPlan>>(ScopedForInPlan::Share(editable, {}));
+  Check(ScopedForInPlan::Checked(editable) == shared.get());
+  Check(ScopedForInPlan::Checked(graph) == nullptr);
+  Check(std::get<std::shared_ptr<const ForInPlan>>(ScopedForInPlan::Share(editable, {})) == shared);
+  auto changed = proof;
+  std::swap(changed.loops[0].key.success, changed.loops[0].key.exhausted);
+  Check(std::holds_alternative<ForInFailure>(VerifyForInEvents(editable, *shared, changed)));
+  Check(std::holds_alternative<std::uint64_t>(VerifyForInEvents(editable, *shared, proof)));
+  ++editable.cfg_revision.value;
+  Check(ScopedForInPlan::Checked(editable) == nullptr);
+  Check(std::holds_alternative<ForInFailure>(VerifyForInEvents(editable, *shared, proof)));
 }
 void EventScales() {
   for (unsigned count : {200U, 201U, 400U, 800U}) {
@@ -658,10 +675,12 @@ void Evaluation() {
     Check(!RetainedEvaluationLifetime(typed, plan, loop.key));
     for (unsigned mutation = 0; mutation < 6; ++mutation) {
       auto bad = plan;
+      auto protocol = std::make_shared<ForInPlan>(*bad.for_in);
+      bad.for_in = protocol;
       switch (mutation) {
-        case 0: bad.for_in->operations[loop.advance.value].reset(); break;
-        case 1: bad.for_in->uses[graph.ops[loop.advance.value].first_use.value].reset(); break;
-        case 2: bad.for_in->values[loop.enumerator.value]->role = ForInRole::kNextResult; break;
+        case 0: protocol->operations[loop.advance.value].reset(); break;
+        case 1: protocol->uses[graph.ops[loop.advance.value].first_use.value].reset(); break;
+        case 2: protocol->values[loop.enumerator.value]->role = ForInRole::kNextResult; break;
         case 3: bad.operations[loop.acquisition.value].kind = EvaluationKind::kElidedPure; break;
         case 4: std::swap(bad.for_in_events->loops[0].key.success,bad.for_in_events->loops[0].key.exhausted); break;
         case 5: bad.for_in_events.reset(); break;

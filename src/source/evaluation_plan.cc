@@ -38,6 +38,11 @@ using Error = EvaluationError;
 void Require(bool condition, Error error) { if (!condition) throw error; }
 struct EffectInterval { std::uint32_t count = 0; std::uint32_t end = 0; };
 enum class AssignmentProposal { kNone, kPending, kUnplaced };
+struct EvaluationSyntaxChoices {
+  bool assignments = true;
+  bool postfix = true;
+  std::vector<analysis::OpId> excluded_updates;
+};
 enum class RetainedNativeFields { kDefer, kRetry };
 struct LiteralProjectionRetry {
   bool uniform_catch = false;
@@ -118,6 +123,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     bytes -= count * width;
   };
   EvaluationPlan plan{graph.revision, graph.cfg_revision, {}};
+  const auto* retained_for_in = ScopedForInPlan::Checked(graph);
   const auto needs_native_storage = [&](const ObjectInit& object) {
     return object.requires_native &&
         (plan.logical_objects.empty() || !plan.logical_objects[object.allocation.value]) &&
@@ -228,6 +234,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     // enumeration keeps its existing refusal until its event-order adapter is
     // implemented; raw protocol proofs alone never authorize expression fusion.
     if (has_enumeration && flow == EvaluationFlow::kPhased) {
+      if (retained_for_in) bytes += retained_for_in->allocated_bytes;
       analysis::SemanticBudget left{bytes, work};
       if (const auto error = BuildForInEvaluation(graph, plan, left)) return *error;
       bytes = left.bytes; work = left.work;
@@ -1525,6 +1532,9 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
   try {
     // A retained proof is already live during early scheduling scratch.
     if (prepared_cells) admit(prepared_cells->allocated_bytes, 1);
+    // Transfer the existing enumeration reservation at the handoff, before
+    // the new candidate takes its own reference to the shared analysis.
+    if (retained_for_in) admit(retained_for_in->allocated_bytes, 1);
     if (const auto failure = assemble()) return *failure;
     plan.allocated_bytes = (plan.member_updates ? plan.member_updates->allocated_bytes : 0) +
         plan.literal_fields.objects.capacity()*sizeof(LiteralFieldObject) +
@@ -1696,7 +1706,9 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
     LiteralProjectionRetry* literal_retry = nullptr, const EvaluationClassInput& class_input = {},
     std::span<const analysis::OpId> repeated_immediates = {},
     std::span<const analysis::OpId> lexical_receiver_checks = {},
-    std::shared_ptr<const CellEvaluation>* shared_cells = nullptr) {
+    std::shared_ptr<const CellEvaluation>* shared_cells = nullptr,
+    const EvaluationSyntaxChoices* preferred_syntax = nullptr,
+    std::optional<EvaluationSyntaxChoices>* settled_syntax = nullptr) {
   std::shared_ptr<const CellEvaluation> local_cells;
   auto& prepared_cells = shared_cells ? *shared_cells : local_cells;
   // Reserve two disjoint work allowances before trying an optional projection.
@@ -1725,13 +1737,13 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
   bool assignments = has_write;
   const bool postfix = has_conversion && has_update && has_call;
   const std::uint64_t shares = 1 + (assignments ? 1 : 0) + (postfix ? 2 : 0);
-  const auto allowance = (budget.work - scan) / shares;
+  const auto allowance = (budget.work - scan) / (preferred_syntax ? 1 : shares);
   auto assignment_proposal = AssignmentProposal::kNone;
   bool marked = false;
   std::uint64_t cost = 0;
   bool precise = false;
   std::vector<analysis::OpId> unplaced;
-  bool retried_assignments = false;
+  bool retried_assignments = preferred_syntax != nullptr;
   const auto attempt = [&](bool try_postfix, std::span<const analysis::OpId> skip_postfixes,
                            std::vector<analysis::OpId>* unplaced_postfixes) {
     const auto build = [&](analysis::SemanticBudget limit, std::span<const std::optional<analysis::UseId>> skip,
@@ -1771,6 +1783,16 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
     if (literal_retry) literal_retry->ResetEvidence();
     return result;
   };
+  if (preferred_syntax) {
+    // Try only the settled optional syntax. An expanded plan must still
+    // validate its own ownership, argument order and exception correspondence.
+    assignments &= preferred_syntax->assignments;
+    auto result = attempt(postfix && preferred_syntax->postfix, preferred_syntax->excluded_updates, nullptr);
+    if (spent) *spent = scan + cost;
+    if (auto* plan = std::get_if<EvaluationPlan>(&result)) plan->work += scan;
+    return result;
+  }
+  bool tried_postfix = postfix;
   auto result = attempt(postfix, {}, &unplaced);
   std::uint64_t used = 0, attempts = 1;
   for (bool selected_postfixes = false; std::holds_alternative<EvaluationFailure>(result) && marked;) {
@@ -1797,6 +1819,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
       selected_postfixes = true;
     }
     const bool retry_postfixes = discard_assignments || discard_unplaced_postfixes;
+    tried_postfix = retry_postfixes;
     result = attempt(retry_postfixes,
         retry_postfixes && selected_postfixes ? std::span<const analysis::OpId>(unplaced) : std::span<const analysis::OpId>{},
         retry_postfixes && !selected_postfixes ? &unplaced : nullptr);
@@ -1808,6 +1831,9 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
     plan->work = scan + used + plan->work * left;
     if (spent) *spent = plan->work;
     if (exact_cost) *exact_cost = true;
+    if (settled_syntax && ((has_write && !assignments) ||
+        (postfix && (!tried_postfix || !unplaced.empty()))))
+      settled_syntax->emplace(assignments, tried_postfix, std::move(unplaced));
     return result;
   }
   if (spent) *spent = scan + used + cost * left;
@@ -1829,6 +1855,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
   if (auto* plan = std::get_if<EvaluationPlan>(&fallback)) {
     plan->work += scan + used + rejected_work;
     if (spent) *spent = plan->work;
+    if (settled_syntax) settled_syntax->emplace(false, false, std::vector<analysis::OpId>{});
   }
   return fallback;
 }
@@ -1963,14 +1990,26 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
     std::span<const analysis::OpId> lexical_receiver_checks, std::span<const IncomingCell> entry_demands) {
   const MethodPerformanceScope performance(MethodPhase::kEvaluation);
   const analysis::PhasedAvailabilityScope availability(graph, budget);
+  const ScopedForInPlan enumeration(graph);
   budget.bytes -= availability.Bytes();
   std::shared_ptr<const ForOfEvaluationPlan> iterator_proof;
   // All retry lanes in this call use the same graph, entry/capture demands,
   // closure writes, and deferred declarations. Each plan still verifies
   // how its distinct schedule consumes those facts.
   std::shared_ptr<const CellEvaluation> prepared_cells;
+  std::optional<EvaluationSyntaxChoices> settled_syntax;
   auto remaining = budget;
   remaining.work -= availability.Work();
+  const auto member_references_inline = [&](const EvaluationPlan& plan, std::uint64_t& work) {
+    work -= graph.ops.size();
+    for (std::uint32_t i = 0; i < graph.ops.size(); ++i) {
+      const analysis::OpId call{i};
+      if (!NeedsMemberReference(graph, plan, call)) continue;
+      if (const auto property = MemberProperty(graph, plan, call);
+          property && !MemberReferenceInline(graph, plan, call, *property)) return false;
+    }
+    return true;
+  };
   {
     std::uint64_t original_work = 0;
     auto original = BuildEvaluation(graph, declarations, object_definitions, remaining, incoming, functions, modules,
@@ -1978,7 +2017,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
         self_order, {}, arrays, guarded, for_of, derived, PhasePrefixDomain::kPredicate,
         selection_placement, ExceptionStageDomain::kOriginal, &original_work, nullptr, {}, {}, cell_coverage, receiver_uses,
         exception_regions, &iterator_proof, sendable_environments, class_storage, CatchPhiBindings::kPreserve,
-        nullptr, {}, {}, lexical_receiver_checks, &prepared_cells);
+        nullptr, {}, {}, lexical_receiver_checks, &prepared_cells, nullptr, &settled_syntax);
     auto* plan = std::get_if<EvaluationPlan>(&original);
     if (!plan) {
       const auto& error = std::get<EvaluationFailure>(original);
@@ -1990,16 +2029,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
     } else {
       if (plan->work > remaining.work) return Error::kWorkLimit;
       remaining.work -= plan->work;
-      bool unmet = false;
-      for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-        if (!remaining.work) return Error::kWorkLimit;
-        --remaining.work;
-        const analysis::OpId call{static_cast<std::uint32_t>(i)};
-        if (!NeedsMemberReference(graph, *plan, call)) continue;
-        if (const auto property = MemberProperty(graph, *plan, call))
-          unmet |= !MemberReferenceInline(graph, *plan, call, *property);
-      }
-      if (!unmet) {
+      if (graph.ops.size() > remaining.work) return Error::kWorkLimit;
+      if (member_references_inline(*plan, remaining.work)) {
         plan->work = budget.work - remaining.work;
         return original;
       }
@@ -2013,7 +2044,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
       std::span<const std::optional<analysis::ValueId>> snapshots, std::uint64_t* spent,
       bool* exact = nullptr, CatchPhiBindings catch_bindings = CatchPhiBindings::kPreserve,
       LiteralProjectionRetry* literal_retry = nullptr, std::span<const analysis::OpId> repeats = {},
-      std::optional<analysis::OpId> retain_indexed_selections = {}) {
+      std::optional<analysis::OpId> retain_indexed_selections = {},
+      const EvaluationSyntaxChoices* preferred_syntax = nullptr) {
     auto placement = selection_placement;
     placement.retain_indexed_selections = retain_indexed_selections;
     return BuildEvaluation(graph, declarations, object_definitions, grant, incoming, functions,
@@ -2021,8 +2053,25 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
         entry_demands, self_order, {}, arrays, guarded, for_of, derived, PhasePrefixDomain::kSelection, placement,
         stages, spent, exact, {}, snapshots, cell_coverage, receiver_uses, exception_regions,
         &iterator_proof, sendable_environments, class_storage, catch_bindings, literal_retry, {}, repeats,
-        lexical_receiver_checks, &prepared_cells);
+        lexical_receiver_checks, &prepared_cells, preferred_syntax);
   };
+  if (settled_syntax) {
+    // The narrower prefix plan already established a valid spelling without
+    // these optional fusions. Start from those choices. If the expanded
+    // schedule needs any of the omitted syntax, keep the full search below.
+    auto grant = remaining;
+    grant.work /= 2;
+    std::uint64_t spent = 0;
+    auto selected = build_selected(grant, ExceptionStageDomain::kOriginal, {}, &spent, nullptr,
+        CatchPhiBindings::kPreserve, nullptr, {}, {}, &*settled_syntax);
+    if (spent > remaining.work) return Error::kWorkLimit;
+    remaining.work -= spent;
+    if (auto* plan = std::get_if<EvaluationPlan>(&selected);
+        plan && graph.ops.size() <= remaining.work && member_references_inline(*plan, remaining.work)) {
+      plan->work = budget.work - remaining.work;
+      return selected;
+    }
+  }
   const auto represented = [&](const EvaluationPlan& checked, analysis::OpId call, analysis::OpId property) {
     return PhasedMemberReferencePlaced(graph, checked, call, property);
   };

@@ -3,6 +3,7 @@
 #include "exception_forwarding.h"
 #include "loop_forest.h"
 #include "../analysis/value_phi.h"
+#include "abcd/analysis/detail/prepaid_shared.h"
 #include "abcd/analysis/dominators.h"
 #include <algorithm>
 #include <new>
@@ -576,6 +577,50 @@ std::variant<ForInPlan, ForInFailure> BuildForInPlan(const ValueProgram& graph, 
   catch (ForInFailure failure) { return failure; }
   catch (const std::bad_alloc&) { quota.witness.kind = Error::kResourceLimit; return quota.witness; }
   catch (const std::length_error&) { quota.witness.kind = Error::kResourceLimit; return quota.witness; }
+}
+ScopedForInPlan::ScopedForInPlan(const ValueProgram& graph)
+    : graph_(graph), revision_(graph.revision), cfg_revision_(graph.cfg_revision), previous_(active_) {
+  if (Checked(graph)) proof_ = previous_->proof_;
+  active_ = this;
+}
+ScopedForInPlan::~ScopedForInPlan() { active_ = previous_; }
+bool ScopedForInPlan::Matches(const ValueProgram& graph) const {
+  return &graph_ == &graph && revision_ == graph.revision && cfg_revision_ == graph.cfg_revision;
+}
+const ForInPlan* ScopedForInPlan::Checked(const ValueProgram& graph) {
+  return active_ && active_->Matches(graph) ? active_->proof_.get() : nullptr;
+}
+std::variant<std::shared_ptr<const ForInPlan>, ForInFailure> ScopedForInPlan::Share(
+    const ValueProgram& graph, SemanticBudget budget) {
+  if (const auto* proof = Checked(graph)) {
+    if (proof->allocated_bytes > budget.bytes) return ForInFailure{Error::kResourceLimit};
+    if (proof->work > budget.work) return ForInFailure{Error::kWorkLimit};
+    return active_->proof_;
+  }
+  detail::ForInQuota quota{budget};
+  try {
+    auto built = BuildForInPlan(graph, budget);
+    if (const auto* error = std::get_if<ForInFailure>(&built)) return *error;
+    auto plan = std::get<ForInPlan>(std::move(built));
+    const auto bytes = [](const auto& column) {
+      using Element = typename std::decay_t<decltype(column)>::value_type;
+      return column.capacity() * sizeof(Element);
+    };
+    // BuildForInPlan checked the computation's scratch peak. Only the raw
+    // evidence columns and their shared owner survive into another candidate.
+    quota.memory.Retain(bytes(plan.loops) + bytes(plan.keys) + bytes(plan.forwarding) +
+        bytes(plan.operations) + bytes(plan.values) + bytes(plan.uses) +
+        bytes(plan.step_transports) + bytes(plan.step_prefixes));
+    std::size_t shared_bytes = 0;
+    auto proof = std::allocate_shared<ForInPlan>(
+        analysis::detail::PrepaidSharedAllocator<ForInPlan>{quota.memory, shared_bytes},
+        std::move(plan));
+    proof->allocated_bytes = quota.memory.Live();
+    if (active_ && active_->Matches(graph)) active_->proof_ = proof;
+    return std::shared_ptr<const ForInPlan>(std::move(proof));
+  } catch (const std::bad_alloc&) {
+    return ForInFailure{Error::kResourceLimit};
+  }
 }
 std::variant<std::uint64_t, ForInFailure> VerifyForInPlan(
     const ValueProgram& graph, const ForInPlan& plan, SemanticBudget budget) {
