@@ -9,13 +9,13 @@ void CheckPhiCopyLayout(const analysis::ValueProgram& graph, const PhiCopies& pl
     CopyBudget& budget, std::span<const ForOfUseDisposition> for_of) {
   RequirePhiCopy(plan.inputs.size() == plan.copies.size(), PhiCopyError::kInput);
   RequirePhiCopy(plan.projection.size() == plan.copies.size(),PhiCopyError::kInput);
-  std::optional<ForInPlan> protocol;
+  std::shared_ptr<const ForInPlan> protocol;
   if (!plan.for_in_inputs.empty()) {
-    auto built = BuildForInPlan(graph,budget.Remaining());
+    auto built = ScopedForInPlan::Share(graph, budget.Remaining());
     if (const auto* error = std::get_if<ForInFailure>(&built))
       throw error->kind == ForInError::kResourceLimit ? PhiCopyError::kResourceLimit :
           error->kind == ForInError::kWorkLimit ? PhiCopyError::kWorkLimit : PhiCopyError::kInput;
-    protocol = std::get<ForInPlan>(std::move(built));
+    protocol = std::get<std::shared_ptr<const ForInPlan>>(std::move(built));
     budget.Admit(protocol->allocated_bytes,1); budget.Step(protocol->work);
     std::size_t at = 0;
     for (std::size_t u = 0; u < graph.uses.size(); ++u) {

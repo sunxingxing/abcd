@@ -92,6 +92,10 @@ class Events {
   std::pmr::vector<std::optional<WorkBlockId>> commits;
 };
 void Protocol(const ValueProgram& graph, const ForInPlan& plan, detail::ForInQuota& q) {
+  if (ScopedForInPlan::Checked(graph) == &plan) {
+    q.Step();
+    return;
+  }
   const auto built = BuildForInPlan(graph, q.Remaining());
   if (const auto* error = std::get_if<ForInFailure>(&built)) throw *error;
   const auto& checked = std::get<ForInPlan>(built);

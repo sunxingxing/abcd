@@ -2,6 +2,7 @@
 #define ABCD_SOURCE_FOR_IN_PLAN_H_
 
 #include "abcd/source/for_in_failure.h"
+#include <memory>
 
 namespace abcd::source {
 struct ForInLoop {
@@ -55,5 +56,29 @@ struct ForInPlan {
     const analysis::ValueProgram&, analysis::SemanticBudget = {});
 [[nodiscard]] std::variant<std::uint64_t, ForInFailure> VerifyForInPlan(
     const analysis::ValueProgram&, const ForInPlan&, analysis::SemanticBudget = {});
+
+// The raw graph is immutable throughout a phased evaluation. Candidates
+// share its enumeration facts. They still check their own event and tree
+// correspondence, and unrelated or changed graphs have no cached proof.
+class ScopedForInPlan {
+ public:
+  explicit ScopedForInPlan(const analysis::ValueProgram& graph);
+  ~ScopedForInPlan();
+  ScopedForInPlan(const ScopedForInPlan&) = delete;
+  ScopedForInPlan& operator=(const ScopedForInPlan&) = delete;
+
+  [[nodiscard]] static const ForInPlan* Checked(const analysis::ValueProgram&);
+  [[nodiscard]] static std::variant<std::shared_ptr<const ForInPlan>, ForInFailure> Share(
+      const analysis::ValueProgram&, analysis::SemanticBudget);
+
+ private:
+  [[nodiscard]] bool Matches(const analysis::ValueProgram&) const;
+  inline static thread_local ScopedForInPlan* active_ = nullptr;
+  const analysis::ValueProgram& graph_;
+  const analysis::IrRevision revision_;
+  const analysis::CfgRevision cfg_revision_;
+  ScopedForInPlan* previous_;
+  std::shared_ptr<const ForInPlan> proof_;
+};
 }  // namespace abcd::source
 #endif

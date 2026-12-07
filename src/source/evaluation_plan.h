@@ -283,7 +283,7 @@ struct EvaluationPlan {
   // original values/schedules, not their eventual AST edge placement.
   std::optional<PhiCopies> phis;
   std::optional<ConcurrentCompletion> concurrent;
-  std::optional<ForInPlan> for_in;
+  std::shared_ptr<const ForInPlan> for_in;
   std::shared_ptr<const ForOfEvaluationPlan> for_of;
   std::optional<ForInEvents> for_in_events;
   std::optional<LiteralPlan> literals;

@@ -477,11 +477,12 @@ void IteratorResultStageBoundary() {
     check();
   }
   plan.for_of.reset();
-  plan.for_in.emplace();
-  plan.for_in->operations.resize(graph.ops.size());
+  auto enumeration = std::make_shared<ForInPlan>();
+  plan.for_in = enumeration;
+  enumeration->operations.resize(graph.ops.size());
   plan.operations[native.value].kind = EvaluationKind::kForInEvent;
   for (const auto role : {ForInRole::kEnumerator, ForInRole::kNextResult}) {
-    plan.for_in->operations[native.value] = ForInMember{0, role};
+    enumeration->operations[native.value] = ForInMember{0, role};
     check();
   }
 }
