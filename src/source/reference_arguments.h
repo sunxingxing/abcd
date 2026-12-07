@@ -192,16 +192,16 @@ struct ReferenceArguments {
           parent(node)=use.owner;
           if(owner && calls[owner->value] && use.role==OperandRole::kArgument)root(node)=owner->value+1;
         };
-        const bool follow_snapshot_assignments =
-            evaluation.flow == EvaluationFlow::kNormal && !selections.empty();
+        const bool follow_snapshot_assignments = evaluation.flow == EvaluationFlow::kNormal;
         for(std::size_t i=0;i<graph.ops.size();++i) {
           budget.Step();if(definitions[i])continue;
           const OpId node{static_cast<std::uint32_t>(i)};const auto& op=graph.ops[i];
           const auto placement=BeforeLogicalFusion(graph,evaluation,i);
           const auto value=op.result?std::optional{ResolveEvaluationValue(evaluation,*op.result)}:std::nullopt;
           const auto& current = evaluation.operations[i];
-          // Like reference interval discovery, follow the snapshot's exact
-          // assignment occurrence into the selection predicate. A literal
+          // Follow the snapshot's exact assignment occurrence while
+          // discovering selections as well as while indexing known ones.
+          // Later reads of the binding add no execution ancestry. A literal
           // can also be saved at its own definition's base. That use already
           // belongs to the allocation, whose parent is its external observer.
           if (follow_snapshot_assignments &&

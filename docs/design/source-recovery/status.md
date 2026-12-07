@@ -1,5 +1,27 @@
 # 当前状态
 
+## 外部动态 ABC · 沿条件的首次赋值发现实参（2026-12-08）
+
+- `f0144/2068798` 的 `HomePage.mjs` 完整恢复。方法 `2071660`
+  在 PC `347` 开始选择，PC `477` 将选择结果与早先的调用结果相加，
+  PC `487` 首次读取并保存这个和，后续 PC `518` 及其他路径再次读取。
+  旧版选区发现未沿首次赋值查找实参，导致原合流的两条臂无法进入
+  成员调用的效果区间复验。
+- 普通路径的 `ReferenceArguments` 在首次查找条件和已有条件复验时
+  都沿保存值的原始赋值出现点。已有区间继续验证成员读取、两侧操作数、
+  条件访问、加法转换和调用之间的顺序，后续读仍使用同一保存值。
+  此处没有新增索引、图或求解。
+- 相对 `5ae80e693`，`--workers 8` 定向对照 `f0144` 的 31 条
+  记录，完整数 29 → 30。29 份既有源码与位置映射、全部声明和元数据
+  逐字节一致。新增源码通过语法检查，PC `4`、`477`、`487` 和
+  `518` 仍有位置映射。25 项定向 CTest 全过，3 个形态的 O0/O2
+  回归新增 900 组行为对照。额外 54 个编译探针中，18 个由拒绝转完整。
+  当前这组尚余 `f0144/2117629` 的 `ShareUsagePage.mjs`。
+  [原拒绝](../../../artifacts/decompile/main-f0144-home-selection-rejection/real.log) ·
+  [夹具基线](../../../artifacts/decompile/main-f0144-home-baseline-regression/baseline.log) ·
+  [逐条对照](../../../artifacts/decompile/main-f0144-home-parity/comparison.json) ·
+  [定向测试](../../../artifacts/decompile/main-f0144-home-final-tests/ctest.log)
+
 ## 外部动态 ABC · 保存条件完成对象实参（2026-12-08）
 
 - `f0144/1726653` 的 `CareHomePage.mjs` 和 `f0144/1769529` 的

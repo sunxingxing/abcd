@@ -270,6 +270,27 @@
    [行为夹具](../../../tests/integration/conditional_argument_arithmetic.mjs) ·
    [前缀归属](../../../artifacts/decompile/main-f0151-popup-cdn-prefix-owner/real.log)
 
+## 准确使用条件保存值的首次赋值（2026-12-08）
+
+1. **共因。** `FindConditionalExpressions` 调用的实参索引在首次
+   发现时忽略 `kPredicateSnapshot` 的赋值出现点。若条件结果先
+   成为较大表达式的一部分，再把该表达式的值作为实参保存，前缀和
+   臂只能通过首次赋值抵达成员调用。已知条件的重放已有此关系。
+2. **近邻。** SDK API 24 的 O0/O2 覆盖单测试、共享 fallback、
+   宽松空值判断，以及前置调用、嵌套加法和字面量实参。没有后续
+   读取的直接返回与测试是同一批探针中的对照。真实记录的下一个
+   `ShareUsagePage.mjs` 缺少另一层条件证明，仍待单独归因。
+3. **适用条件。** 已有 `kPredicateSnapshot` 必须带着准确的赋值
+   输入。字面量自身定义仍按原分组处理。行为测试替换首次调用的成员，
+   对比 getter、转换、接收者、两次条件读取及逐事件抛错；后续读取
+   不能把原值的计算再调度一次。
+4. **所有者。** `ReferenceArguments` 复用原有保存位置及实参
+   归属遍历，赋值关系只提出候选。原来的闭合选区与调用区间
+   继续独立证明所有路径、顺序及使用次数，无新增构图或查询索引。
+   [首次拒绝](../../../artifacts/decompile/main-f0144-home-selection-rejection/real.log) ·
+   [行为夹具](../../../tests/integration/conditional_argument_arithmetic.mjs) ·
+   [定向逐条对照](../../../artifacts/decompile/main-f0144-home-parity/comparison.json)
+
 ## 保存条件完成对象实参（2026-12-08）
 
 1. **共因。** `TryResultSavedSelections` 能封闭字段条件中内层调用
