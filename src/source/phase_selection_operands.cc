@@ -2999,9 +2999,14 @@ class OperandSelections {
         // lexical/environment effects would otherwise split this interval.
         // The original snapshots were checked above.
         if (kind == EvaluationKind::kElidedPure && CanElideEvaluation(graph_, plan_, id)) continue;
+        // An eager predicate can consume a selection through a pure
+        // register transport. That transport belongs to the predicate's
+        // exact operand, just as in PredicatePrefix.
+        const auto transport = TransportOwner(id);
         if (kind == EvaluationKind::kAlias || kind == EvaluationKind::kElidedPure ||
             IsForOfTransport(graph_, plan_, id) || IsForInTransport(graph_, plan_, id) ||
-            id == branch || TransportOwner(id) == call || std::holds_alternative<ValueJump>(op.operation) || std::holds_alternative<ValueNop>(op.operation)) {
+            id == branch || (transport && (*transport == call || PredicateOwns(branch, *transport))) ||
+            std::holds_alternative<ValueJump>(op.operation) || std::holds_alternative<ValueNop>(op.operation)) {
           if (!Pure(op)) return Refuse(call, CallRouteGate::kPrefixImpure, id);
           continue;
         }
