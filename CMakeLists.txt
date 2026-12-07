@@ -611,6 +611,14 @@ if(BUILD_TESTING)
       $<TARGET_FILE:abc_structure> "${ABCD_UPLOAD_CONFIG_ABC}" "${CMAKE_CURRENT_BINARY_DIR}")
     set_tests_properties(staged_file_entry_source_test PROPERTIES TIMEOUT 30)
   endif()
+  set(ABCD_SHARE_SERVICE_ABC
+      "${CMAKE_CURRENT_SOURCE_DIR}/samples/abc/dynamic/951674b3d2f090212fbba41f45b96a7f.abc")
+  if(ABCD_NODE_EXECUTABLE AND ABCD_BUILD_TOOLS AND EXISTS "${ABCD_SHARE_SERVICE_ABC}")
+    add_test(NAME share_field_staging_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/share_field_staging.mjs
+      $<TARGET_FILE:abc_structure> "${ABCD_SHARE_SERVICE_ABC}" "${CMAKE_CURRENT_BINARY_DIR}")
+    set_tests_properties(share_field_staging_source_test PROPERTIES TIMEOUT 30)
+  endif()
   set(ABCD_RELATIONAL_STORE_ABC
       "${CMAKE_CURRENT_SOURCE_DIR}/samples/abc/dynamic/8a563da18926b77974f0f88479fb52f8.abc")
   if(ABCD_NODE_EXECUTABLE AND ABCD_BUILD_TOOLS AND EXISTS "${ABCD_RELATIONAL_STORE_ABC}")
