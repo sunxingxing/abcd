@@ -318,6 +318,9 @@ const catches = {
   member: `try { return callback(input); } catch (error) { return sink.emit(tag.key, ${message}); }`,
   computed: `try { return callback(input); } catch (error) { return sink[key](tag.key, ${message}); }`,
   nullish: `try { return callback(input); } catch (error) { return sink.emit(tag.key, ${message.replace('||', '??')}); }`,
+  lexical: `try { return callback(input); } catch (error) {
+    return sink.emit(tag, "prefix:" + (error.message || error.code) + "");
+  }`,
   iteration: `try { for (const entry of input) callback(entry[0], entry[1]); }
     catch (error) { sink.emit(tag.key, ${message}); } return false;`,
 };
@@ -332,7 +335,7 @@ function observeCatch(make, bind, kind, value, fault) {
   const target = {get emit() {
     return at('member', function (...args) {
       assert.equal(this, target);
-      return at('invoke', args);
+      return at('invoke', args.map(argument => argument === tag ? 'tag object' : argument));
     });
   }};
   const tag = {get key() {
@@ -340,9 +343,12 @@ function observeCatch(make, bind, kind, value, fault) {
     return at('tag', 'tag');
   }};
   const payload = value === null ? null : {get message() {
+    if (fault === 'replacement') Object.defineProperty(target, 'emit', {
+      get: () => assert.fail('callee reread after the fallback starts'),
+    });
     if (value === 'object') return at('message', {[Symbol.toPrimitive]() { return at('convert', 'object'); }});
     return at('message', value);
-  }};
+  }, get code() { return at('code', 'fallback'); }};
   const key = {[Symbol.toPrimitive]() { return at('key', 'emit'); }};
   const callback = () => { log.push('callback'); throw payload; };
   const input = kind === 'iteration' ? {[Symbol.iterator]() {
@@ -352,7 +358,7 @@ function observeCatch(make, bind, kind, value, fault) {
   const invoke = call => {
     try { return {value: call(input)}; }
     catch (error) {
-      assert.ok(error === marker || error instanceof ReferenceError);
+      assert.ok(error === marker || error instanceof ReferenceError || (value === null && error instanceof TypeError));
       return {threw: error === marker ? 'original' : error.name};
     }
   };
@@ -416,7 +422,7 @@ try {
     writeFileSync(new URL('dep.js', module), `export {sink} from ${JSON.stringify(pathToFileURL(dependency).href)};`);
     const actual = await import(module);
     for (const kind of Object.keys(catches)) for (const value of [null, undefined, 0, false, '', 'value', 'object']) {
-      for (const fault of [undefined, 'member', 'key', 'tag', 'message', 'convert', 'invoke', 'close']) {
+      for (const fault of [undefined, 'member', 'key', 'tag', 'message', 'convert', 'invoke', 'close', 'code', 'replacement']) {
         assert.deepEqual(observeCatch(actual[kind], bind, kind, value, fault),
           observeCatch(expected[kind], bind, kind, value, fault), `${kind}/API${api}/${value}/${fault}`);
         ++checkedCatches;
