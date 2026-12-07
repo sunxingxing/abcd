@@ -1,5 +1,30 @@
 # 当前状态
 
+## 外部动态 ABC · 保留下游循环之前的成员引用（2026-12-08）
+
+- `f0142/1104923`、`f0143/1154219`、`f0149/1198445` 的
+  `OpenNotificationHelper.mjs` 均完整恢复。在 `f0142` 的方法
+  `1106231` 中，`FindJointSelectionUses` 已证明 PC `449` 的实参
+  是条件结果的首次保存，且支配 PC `482` 的读取和后续 Phi 入边。
+  后续条件的归属推导进入循环时，旧实现同时丢弃了该循环之前的
+  成员引用。回溯如今只对循环本身取消归属，循环之前的引用交给
+  原有区间检查核对执行顺序和异常。
+- `33286442f` 基线在 SDK API 24 O2 的 `single-guard` 形态复现
+  原拒绝。O0/O2 三种形态新增 712 组行为对照，覆盖接收者、成员
+  getter 的先后、回调、短路和逐事件抛错。11 项定向 CTest 通过，
+  包括联合选择证明的 200/201 和倍增规模用例。
+- 以 `--workers 8` 定向对照 12 条记录，完整数 9 → 12。原有九份
+  源码及位置映射、十二条声明与元数据逐字节一致。新发布的三份
+  源码通过 Node 语法检查。
+- `f0142/1318141` 已完整。按同文件记录顺序，下一条拒绝是
+  `f0142/1333398` 的 `CreatePointSuccessPage.mjs`，方法 `1336136`
+  停在 PC `399` 的成员引用。
+  [首次保存和循环轨迹](../../../artifacts/decompile/main-notification-joint-cycle-probe/real.log) ·
+  [基线夹具](../../../artifacts/decompile/main-notification-cycle-fixture-verified/base.log) ·
+  [定向验证](../../../artifacts/decompile/main-notification-cycle-final-tests/ctest.log) ·
+  [逐记录对照](../../../artifacts/decompile/main-notification-copy-parity/comparison.json) ·
+  [下一条定向回放](../../../artifacts/decompile/main-f0142-after-notification-direct/results.json)
+
 ## 外部动态 ABC · 保留已发布选择中的首次保存（2026-12-08）
 
 - `f0147/1026588` 的 `HomePagePopupHelper.mjs` 完整恢复并通过

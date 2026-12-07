@@ -1113,6 +1113,109 @@ async function checkNestedReferenceJointOperands(root) {
   return checked;
 }
 
+async function checkReferenceBeforeCyclicAncestry(root) {
+  const choice = `host.eq((input = source[host.key(host.source)]), null)
+    || host.eq(input, (host.hole, undefined))
+    ? (host.hole, undefined) : input[host.key(host.method)](() => host.callback(source))`;
+  const selection = inline => inline
+    ? `const selected = !host.compare((chosen = (${choice})), null)
+        || !host.compare(chosen, (host.hole, undefined)) ? false : chosen;`
+    : `chosen = (${choice});
+       const selected = !host.compare(chosen, null)
+        || !host.compare(chosen, (host.hole, undefined)) ? false : chosen;`;
+  const sourceFor = (guards, inline) => `export function run(host, source) {
+    let input, chosen;
+    while (host.next()) {
+      if (host.enter) {
+        ${selection(inline)}
+        if (${guards} || !selected) return false;
+        break;
+      } else if (host.alternative) {
+        if (host.stop()) return false;
+      } else break;
+    }
+    return host.yes();
+  }`;
+  const observe = (run, mode, fault) => {
+    const trace = [];
+    const failure = new Error('reference ancestry probe');
+    const step = (event, value) => {
+      trace.push(event);
+      if (trace.length === fault) throw failure;
+      return value;
+    };
+    const input = {get read() {
+      step('method lookup');
+      return function (callback) {
+        assert.equal(this, input);
+        step('method invocation');
+        return callback();
+      };
+    }};
+    let choiceRead = false;
+    const source = {get item() {
+      choiceRead = true;
+      return step('selected input', mode === 'null' ? null : mode === 'undefined' ? undefined : input);
+    }};
+    let rounds = 0;
+    const host = {
+      get source() { return step('source key', 'item'); },
+      get method() { return step('method key', 'read'); },
+      get hole() { return step('before undefined'); },
+      get enter() { return step('enter', mode !== 'alternative'); },
+      get alternative() { return step('alternative', true); },
+      next() { return step('next', rounds++ < 2); },
+      stop() { return step('stop', rounds === 2); },
+      key(key) { return step('compute key', key); },
+      eq(left, right) { return step('test nullish', left === right); },
+      callback(arg) { assert.equal(arg, source); return step('callback', mode === 'falsy' ? 0 : 7); },
+      get compare() {
+        const side = choiceRead ? 'after input' : 'before input';
+        step(['lookup compare', side]);
+        return function (value, bound) {
+          assert.equal(this, host);
+          return step(['compare', value, bound, side], mode !== 'decline');
+        };
+      },
+      skip(index) { return step(['skip', index], mode === 'skip' && index === 0); },
+      yes() { return step('done', true); },
+    };
+    try { return {trace, value: run(host, source)}; }
+    catch (error) { assert.equal(error, failure); return {trace, threw: true}; }
+  };
+  let checked = 0;
+  for (const [name, guards, inline] of [
+    ['single-guard', 'host.skip(0)', true],
+    ['multiple-guards', 'host.skip(0) || host.skip(1)', true],
+    ['saved-before-reference', 'host.skip(0)', false],
+  ]) {
+    const text = sourceFor(guards, inline);
+    const {run: original} = await import('data:text/javascript,' + encodeURIComponent(text));
+    const source = join(root, `reference-ancestry-${name}.js`);
+    writeFileSync(source, text);
+    for (const opt of [0, 2]) {
+      const label = `reference-ancestry-${name}-O${opt}`;
+      const output = join(root, label), abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
+        `--opt-level=${opt}`, `--output=${abc}`, source]);
+      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
+      const {run: recovered} = await import(pathToFileURL(join(output, record.source)));
+      for (const mode of ['present', 'null', 'undefined', 'falsy', 'decline', 'skip', 'alternative']) {
+        const {trace} = observe(original, mode);
+        for (let fault = 0; fault <= trace.length; ++fault) {
+          assert.deepEqual(observe(recovered, mode, fault), observe(original, mode, fault),
+            `${label}/${mode}/${fault}`);
+          ++checked;
+        }
+      }
+    }
+  }
+  return checked;
+}
+
 async function checkLiteralLogicalOperands(root) {
   const variants = {
     array: 'return host.send([data?.[0]] ?? [read()]);',
@@ -1292,6 +1395,7 @@ try {
   checked += await checkNestedOperands(root);
   checked += await checkAccessorFallback(root);
   checked += await checkNestedReferenceJointOperands(root);
+  checked += await checkReferenceBeforeCyclicAncestry(root);
   checked += await checkLiteralLogicalOperands(root);
   console.log(JSON.stringify({checked}));
 } finally {

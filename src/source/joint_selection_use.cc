@@ -409,7 +409,8 @@ static std::vector<JointSelectionUse> DeriveJointSelectionUses(const ValueProgra
     }
     // Compress the value-use forest, including phi keep edges. A completed
     // Reference owns its inputs even if its result feeds a later call.
-    // Other nested inputs inherit the outer owner. Cycles prove no owner.
+    // Other nested inputs inherit the outer owner. A cyclic suffix has no
+    // enclosing owner, but it cannot invalidate a Reference reached earlier.
     {
       ReferenceCompletionOrder completion(graph, plan, budget);
       for (std::size_t i = 0; i < parents.size(); ++i) {
@@ -422,18 +423,20 @@ static std::vector<JointSelectionUse> DeriveJointSelectionUses(const ValueProgra
           if (!parents[at.value]) break;
           at = *parents[at.value];
         }
-        const bool cycle = parents[at.value] && visited[at.value] != Visit::kDone;
-        auto root = cycle ? std::nullopt : roots[at.value];
+        auto cycle_entry = parents[at.value] && visited[at.value] == Visit::kActive
+            ? std::optional{at} : std::nullopt;
+        auto root = cycle_entry ? std::nullopt : roots[at.value];
         while (count) {
           budget.Step(); const auto id = path[--count];
           const auto seed = roots[id.value];
-          if (!cycle && seed) {
+          if (!cycle_entry && seed) {
             const auto* call = std::get_if<JointReferenceOwner>(&*seed);
             const auto* enclosing = root ? std::get_if<JointReferenceOwner>(&*root) : nullptr;
             if (!root || (call && enclosing && call->call != enclosing->call &&
                 completion.BeforeReference(call->call, enclosing->call))) root = seed;
           }
           roots[id.value] = root; visited[id.value] = Visit::kDone;
+          if (cycle_entry == id) cycle_entry.reset();
         }
       }
     }
