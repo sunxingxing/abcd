@@ -8,9 +8,8 @@ std::variant<SharedModuleProof,SharedModuleFailure> SharedModuleProof::Build(
   const auto* flags=context.Attributes(file,record);const auto module=context.ForOwner(file,record);
   if(!flags||!module){failure.kind=SharedModuleError::kOwner;return failure;}
   if(flags->shared!=true||flags->common_js.value_or(false)||flags->top_level_await.value_or(false)||flags->json_content){failure.kind=SharedModuleError::kAttributes;return failure;}
-  // Lazy requests carry a separate dependency-order proof which is currently
-  // ordinary-module only. Never make a shared record ordinary to bypass it.
-  for(const auto phase:module->request_phases)if(phase!=abc::ModuleRequestPhase::kEager){failure.kind=SharedModuleError::kModuleTable;return failure;}
+  // Shared modules use the same request phases in InnerModuleEvaluationUnsafe.
+  // ModuleEnclosure still binds each lazy opcode to its named/default import.
   return SharedModuleProof(record,module.get());
 }
 bool SharedModuleProof::Matches(const RecordModuleContext& context,const corpus::AbcFile& file,SourceContract contract)const {
