@@ -79,7 +79,8 @@ void LoopOnExitPath() {
   const auto run = [](std::uint32_t count, bool independent_entry) {
     // The outer loop (1–2) exits directly or through a subgraph selecting
     // among disjoint downstream loops. Each subgraph owns its exit to the
-    // common continuation. An independent entry invalidates that ownership.
+    // common continuation. A loop with an independent entry keeps its
+    // original nesting and the outer loop can reach it by a forward exit.
     constexpr std::uint32_t kFirstArm = 3;
     constexpr std::uint32_t kArmSize = 4;
     const auto join = kFirstArm + count * kArmSize;
@@ -104,9 +105,12 @@ void LoopOnExitPath() {
         std::bit_width(graph.blocks.size());
     const auto built = BuildControlPlan(graph, budget);
     if (independent_entry) {
-      const auto* error = std::get_if<ControlError>(&built);
-      Check(error && *error == ControlError::kLoopExits);
-      return std::uint64_t{0};
+      const auto* plan = std::get_if<ControlPlan>(&built);
+      Check(plan && plan->forward_regions && plan->loops.size() == count + 1);
+      const auto external = std::ranges::find(plan->loops, analysis::WorkBlockId{kFirstArm + 1}, &ControlLoop::header);
+      Check(external != plan->loops.end() && !external->parent);
+      Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph, *plan, budget)));
+      return plan->work;
     }
     const auto* plan = std::get_if<ControlPlan>(&built);
     Check(plan && plan->loops.size() == count + 1);
@@ -282,14 +286,17 @@ void Loops() {
   }
   Check(crossed);
   const std::array<Targets, 4> multi_exit{{{1, 2}, {0, 3}, {}, {}}};
-  // Separate private return arms are lexical early exits, not two normal
-  // continuation ports. Keep the latter rejection independently covered.
+  // Private returns stay inside the loop. Normal landing ports share the
+  // same label projector as exits to executable CFG blocks.
   auto exit_graph = Graph(multi_exit);
   const auto exit_built = BuildControlPlan(exit_graph);
   const auto* exit_plan = std::get_if<ControlPlan>(&exit_built);
   Check(exit_plan && std::holds_alternative<std::uint64_t>(VerifyControlPlan(exit_graph, *exit_plan)));
   exit_graph.blocks[2].op_count = 0; exit_graph.blocks[3].op_count = 0;
-  Check(std::get<ControlError>(BuildControlPlan(exit_graph)) == ControlError::kLoopExits);
+  const auto normal_exits = BuildControlPlan(exit_graph);
+  const auto* normal_plan = std::get_if<ControlPlan>(&normal_exits);
+  Check(normal_plan && normal_plan->forward_regions &&
+      std::holds_alternative<std::uint64_t>(VerifyControlPlan(exit_graph, *normal_plan)));
   for (const std::uint32_t depth : {1U, 2U, 200U, 201U, 4096U}) {
     // Each child exits to its parent's latch/header; only the outer loop exits
     // the function region. Compact ownership must not expand ancestor bodies.

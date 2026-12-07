@@ -25,12 +25,14 @@ class LoopControlBuilder {
                     std::optional<std::span<const analysis::ValueDefinition>> normal_values = {},
                     std::span<const ControlScopeDemand> scopes = {}) {
     forward = forward || !transfers_.empty();
-    ResolveLoopExits(backedges);
+    ResolveLoopExits(backedges, true);
+    forward |= !forward_exits_.empty();
     Units(forward);
     auto plan = [&] {
       if(forward) {
         const auto roots=ForwardEntries();
-        const auto transfers = ForwardTransfers();
+        std::vector<NestedForwardTransfer> translated;
+        const auto transfers = ForwardTransfers(translated);
         // Preserve closed decisions in this loop projection before a forward
         // label can split their expression-valued arms. Original value joins
         // are still at their original block IDs in normal flow.
@@ -80,11 +82,12 @@ class LoopControlBuilder {
     VerifyControlRegions(graph_, roots_, plan, quota_);
   }
   void Verify(const ControlPlan& plan, std::span<const std::optional<LoopId>> backedges) {
-    ResolveLoopExits(backedges);
+    ResolveLoopExits(backedges, true);
     Units(true);
     Require(plan.view==graph_.Kind() && plan.forward_regions && plan.forwarding.empty() && !plan.switches,Error::kInvalidGraph);
     const auto roots=ForwardEntries();
-    const auto transfers = ForwardTransfers();
+    std::vector<NestedForwardTransfer> translated;
+    const auto transfers = ForwardTransfers(translated);
     CheckLoopMapping(plan);
     ControlPlan shadow;shadow.view=ControlViewKind::kProjection;shadow.revision=plan.revision;
     shadow.cfg_revision=plan.cfg_revision;shadow.entry=plan.entry;
@@ -103,8 +106,11 @@ class LoopControlBuilder {
     MapForward(shadow,*regions,true);
     Require(shadow.nodes.size()>=synthetic_.size(),Error::kInvalidGraph);
     for(std::uint32_t i=0;i<synthetic_.size();++i) {
-      quota_.Work();auto& node=shadow.nodes[i];Require(node.synthetic==synthetic_[i] && node.block==Anchor(i),Error::kInvalidGraph);
-      node.synthetic={};node.block={i};
+      quota_.Work();auto& node=shadow.nodes[i];
+      if (!RestoreExitPort(i, node)) {
+        Require(node.synthetic==synthetic_[i] && node.block==Anchor(i),Error::kInvalidGraph);
+        node.synthetic={};node.block={i};
+      }
     }
     // Only loop-wrapper continuation arcs are synthetic. Their placements
     // follow the actual published wrapper, not an invented original EdgeId.
@@ -121,8 +127,24 @@ class LoopControlBuilder {
       quota_.Work(); Require(plan.loops[i] == Loop(i, plan), Error::kInvalidGraph);
     }
   }
-  void ResolveLoopExits(std::span<const std::optional<LoopId>> backedges) {
-    ResolveExitOwners(backedges);
+  void ResolveLoopExits(std::span<const std::optional<LoopId>> backedges, bool forward = false) {
+    try { ResolveExitOwners(backedges); }
+    catch (Error error) {
+      if (error != Error::kLoopExits || !forward || graph_.Kind() != ControlViewKind::kNormal) throw;
+      // A loop can have more than one reachable landing in an enclosing
+      // component. Reuse the existing label projector for those crossings.
+      // A single known successor still uses the ordinary loop wrapper.
+      quota_.Size(forward_exits_, exits_.size());
+      quota_.Work(exits_.size());
+      std::fill(exits_.begin(), exits_.end(), std::nullopt);
+      Exits(forward_exits_);
+      bool any = false;
+      for (std::size_t i = 0; i < exits_.size(); ++i) {
+        quota_.Work();
+        if (forward_exits_[i]) { exits_[i].reset(); any = true; }
+      }
+      Require(any, error);
+    }
     RetainNativeExhaustion();
   }
   void ResolveExitOwners(std::span<const std::optional<LoopId>> backedges) {
@@ -183,9 +205,9 @@ class LoopControlBuilder {
     std::vector<ControlNodeId> result;quota_.Size(result,entries_.size());
     for(std::uint32_t i=0;i<entries_.size();++i){quota_.Work();result[i]={entries_[i].value};}return result;
   }
-  std::vector<NestedForwardTransfer> ForwardTransfers() {
-    std::vector<NestedForwardTransfer> result;
-    quota_.Size(result, transfers_.size());
+  std::span<const NestedForwardTransfer> ForwardTransfers(std::vector<NestedForwardTransfer>& result) {
+    if (transfers_.empty()) return exit_ports_;
+    quota_.Size(result, transfers_.size() + exit_ports_.size());
     for (std::size_t i = 0; i < transfers_.size(); ++i) {
       quota_.Work();
       const auto& transfer = transfers_[i];
@@ -203,16 +225,32 @@ class LoopControlBuilder {
         result[i] = {transfer.source, {anchor, {target.value}}};
       }
     }
+    for (std::size_t i = 0; i < exit_ports_.size(); ++i) {
+      quota_.Work(); result[transfers_.size() + i] = exit_ports_[i];
+    }
     return result;
+  }
+  const analysis::EdgeId* ExitPortEdge(std::uint32_t id) const {
+    const auto* port = std::get_if<RegionTransfer>(&synthetic_[id]);
+    return port ? std::get_if<analysis::EdgeId>(&port->source) : nullptr;
   }
   analysis::WorkBlockId Anchor(std::uint32_t id) const {
     Require(id<synthetic_.size(),Error::kInvalidGraph);
+    if (const auto* edge = ExitPortEdge(id)) return {graph_.Arc({edge->value}).source.value};
     if(const auto* wrapper=std::get_if<LoopControl>(&synthetic_[id]))return {forest_.loops[wrapper->loop.value].header.value};
     if(const auto* transfer=std::get_if<LoopTransfer>(&synthetic_[id])) {
       if(const auto* edge=std::get_if<analysis::EdgeId>(&transfer->source))return {graph_.Arc({edge->value}).source.value};
       return {forest_.loops[std::get<LoopId>(transfer->source).value].header.value};
     }
     return {id};
+  }
+  bool RestoreExitPort(std::uint32_t id, ControlNode& node) const {
+    const auto* edge = ExitPortEdge(id);
+    if (!edge) return false;
+    auto* transfer = std::get_if<RegionTransfer>(&node.synthetic);
+    Require(transfer && transfer->source == RegionTransferSource{*edge} && node.block == Anchor(id), Error::kInvalidGraph);
+    transfer->source = analysis::WorkBlockId{id}; node.block = {id};
+    return true;
   }
   ControlLoop Loop(std::uint32_t i,const ControlPlan& plan) const {
     const auto& loop=forest_.loops[i];ControlId body{loop.header.value};
@@ -279,7 +317,15 @@ class LoopControlBuilder {
       MapForward(plan,*std::const_pointer_cast<ForwardRegions>(plan.forward_regions),false);
     }
     plan.view=graph_.Kind();
-    for(std::uint32_t i=0;i<synthetic_.size();++i){quota_.Work();plan.nodes[i].synthetic=synthetic_[i];plan.nodes[i].block=Anchor(i);}
+    for(std::uint32_t i=0;i<synthetic_.size();++i) {
+      quota_.Work(); auto& node = plan.nodes[i];
+      if (const auto* edge = ExitPortEdge(i)) {
+        auto* transfer = std::get_if<RegionTransfer>(&node.synthetic);
+        Require(transfer && transfer->source == RegionTransferSource{analysis::WorkBlockId{i}}, Error::kInvalidGraph);
+        transfer->source = *edge;
+      } else node.synthetic = synthetic_[i];
+      node.block = Anchor(i);
+    }
     plan.edges.resize(graph_.ArcCount());quota_.Size(plan.loops,forest_.loops.size());
     for(std::uint32_t i=0;i<forest_.loops.size();++i){quota_.Work();plan.loops[i]=Loop(i,plan);}
   }
@@ -538,6 +584,24 @@ class LoopControlBuilder {
     vertices_[id.value].termination = ControlTermination::kAbrupt;
     return id;
   }
+  ControlId ForwardExit(LoopId loop, ControlNodeId target, analysis::EdgeId edge) {
+    Require(unit_count_ < synthetic_.size(), Error::kResourceLimit);
+    const ControlId port{unit_count_++};
+    // The projector supplies the target scope. Only the original edge
+    // identity is needed before publication.
+    synthetic_[port.value] = RegionTransfer{{}, edge};
+    const auto entry = EntryTarget(target, forest_.loops[loop.value].parent);
+    if (exit_ports_.size() == exit_ports_.capacity()) {
+      const auto old = exit_ports_.capacity();
+      const auto size = std::min(graph_.ArcCount(), old ? 2 * old : 1);
+      Require(size > old, Error::kResourceLimit);
+      quota_.Admit(size, sizeof(NestedForwardTransfer));
+      exit_ports_.reserve(size);
+      quota_.Admit(exit_ports_.capacity() - size, sizeof(NestedForwardTransfer));
+    }
+    exit_ports_.push_back({{port.value}, {{Wrapper(loop).value}, {entry.value}}, true});
+    return port;
+  }
   ControlId Target(ControlNodeId block, std::optional<LoopId> scope,
       ControlTransferSource source) {
     const auto* edge = std::get_if<analysis::EdgeId>(&source);
@@ -551,6 +615,10 @@ class LoopControlBuilder {
       return Transfer(*header, LoopTransferKind::kContinue, source);
     if (scope && !Inside(*scope, block)) {
       const auto owner = ExitOwner(*scope, block);
+      if (!forward_exits_.empty() && forward_exits_[owner.value]) {
+        Require(edge, Error::kInvalidGraph);
+        return ForwardExit(owner, block, *edge);
+      }
       Require(exits_[owner.value] == block, Error::kLoopExits);
       return Transfer(owner, LoopTransferKind::kBreak, source);
     }
@@ -637,6 +705,8 @@ class LoopControlBuilder {
   std::size_t levels_ = 0;
   std::vector<LoopVisit> visits_;
   std::vector<std::optional<ControlNodeId>> exits_;
+  std::vector<std::uint8_t> forward_exits_;
+  std::vector<NestedForwardTransfer> exit_ports_;
   std::vector<std::optional<ControlArcId>> nested_exhaustions_;
   std::vector<ControlSynthetic> synthetic_;
   std::vector<ControlId> entries_;

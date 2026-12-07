@@ -29,6 +29,9 @@ struct NestedForwardExit {
 struct NestedForwardTransfer {
   ControlNodeId source;
   NestedForwardExit exit;
+  // Synthetic terminal introduced on an original edge. Its projected node
+  // is the transfer itself. Real terminal blocks keep their operations.
+  bool replaces_port = false;
 };
 // Shared invocation budget, including failed acyclic attempts. A skeleton is a
 // candidate; only final verification against the original CFG certifies it.

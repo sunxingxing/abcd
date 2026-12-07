@@ -3,6 +3,7 @@
 #include "../../../src/source/tree_semantics.h"
 #include "../../../src/source/tree_structure.h"
 #include "../../../src/source/control_skeleton.h"
+#include "../../../src/source/forward_control.h"
 #include "abcd/source/tree_printer.h"
 #include "analysis/ssa_fixture.h"
 #include "analysis/shared_exit_fixture.h"
@@ -389,10 +390,12 @@ void NestedExitPrefixScope() {
       ControlQuota quota{{}};
       const auto before = quota.RemainingWork();
       if (entries == Entries::kForeign) {
-        bool refused = false;
-        try { (void)BuildLoopControl(view, {&root, 1}, quota); }
-        catch (ControlError error) { refused = error == ControlError::kLoopExits; }
-        test::Check(refused);
+        const auto plan = BuildLoopControl(view, {&root, 1}, quota);
+        test::Check(plan.forward_regions && !plan.loops[1].exit);
+        VerifyLoopForwardControl(graph, plan, quota);
+        test::Check(std::ranges::any_of(plan.forward_regions->regions, [](const auto& region) {
+          return region.target == analysis::WorkBlockId{prefix};
+        }));
         continue;
       }
       const auto plan = BuildLoopControl(view, {&root, 1}, quota);
@@ -444,10 +447,12 @@ void RetainedExitAcrossLoops() {
       ControlQuota quota{{}};
       const auto before = quota.RemainingWork();
       if (foreign_entry) {
-        bool refused = false;
-        try { (void)BuildLoopControl(view, {&root, 1}, quota); }
-        catch (ControlError error) { refused = error == ControlError::kLoopExits; }
-        test::Check(refused);
+        const auto plan = BuildLoopControl(view, {&root, 1}, quota);
+        test::Check(plan.forward_regions && !plan.loops[2].exit);
+        VerifyLoopForwardControl(graph, plan, quota);
+        test::Check(std::ranges::any_of(plan.forward_regions->regions, [](const auto& region) {
+          return region.target == analysis::WorkBlockId{prefix};
+        }));
         continue;
       }
       // The middle loop keeps its normal latch; the private prefix is on
@@ -467,6 +472,62 @@ void RetainedExitAcrossLoops() {
       const auto work = before - quota.RemainingWork();
       if (splits == 400) work_400 = work;
       if (splits == 800) test::Check(work_400 && work < 3 * *work_400);
+    }
+  }
+}
+void SharedLoopLandings() {
+  constexpr std::uint32_t entry = 0, header = 1, body = 2, latch = 3,
+      first = 4, middle = 5, tail = 6, split = 7;
+  std::optional<std::uint64_t> work_400;
+  for (const auto length : {0U, 1U, 200U, 201U, 400U, 800U}) {
+    for (const bool secondary_entry : {false, true}) {
+      analysis::ValueProgram graph;
+      auto edge_to_tail = analysis::EdgeId{};
+      auto edge_to_middle = analysis::EdgeId{};
+      for (std::uint32_t b = 0; b < split + length; ++b) {
+        const auto start = graph.edges.size();
+        const auto add = [&](std::uint32_t target) {
+          const auto ordinal = static_cast<std::uint8_t>(graph.edges.size() - start);
+          const analysis::EdgeId id{static_cast<std::uint32_t>(graph.edges.size())};
+          graph.edges.push_back({{b}, {target},
+              ordinal ? analysis::FlowEdgeKind::kFallthrough : analysis::FlowEdgeKind::kTaken, ordinal});
+          return id;
+        };
+        if (b == entry) { add(header); add(secondary_entry ? body : first); }
+        else if (b == header) { add(body); add(first); }
+        else if (b == body) { add(latch); edge_to_middle = add(middle); }
+        else if (b == latch) { add(header); edge_to_tail = add(tail); }
+        else if (b == first) add(length ? split : middle);
+        else if (b == middle) add(tail);
+        else if (b >= split) add(b + 1 < split + length ? b + 1 : middle);
+        graph.blocks.push_back({{b}, 1, {static_cast<std::uint32_t>(start)},
+                                static_cast<std::uint8_t>(graph.edges.size() - start)});
+        analysis::ValueOp op;
+        op.operation = b == tail ? analysis::ValueOperation{analysis::ValueReturn{}}
+                                 : analysis::ValueOperation{analysis::ValueNop{}};
+        graph.ops.push_back(op);
+      }
+      const auto candidate = BuildControlPlan(graph);
+      if (secondary_entry) {
+        test::Check(std::get<ControlError>(candidate) == ControlError::kIrreducible);
+        continue;
+      }
+      const auto& plan = std::get<ControlPlan>(candidate);
+      test::Check(plan.loops.size() == 1 && !plan.loops.front().exit && plan.forward_regions);
+      if (length == 400) work_400 = plan.work;
+      if (length == 800) test::Check(work_400 && plan.work < 3 * *work_400);
+      const auto owns = [&](const ControlNode& node, analysis::EdgeId edge, std::uint32_t landing) {
+        const auto* transfer = std::get_if<RegionTransfer>(&node.synthetic);
+        return transfer && transfer->source == RegionTransferSource{edge} &&
+            plan.forward_regions->regions[transfer->scope.value].target == analysis::WorkBlockId{landing};
+      };
+      test::Check(std::ranges::any_of(plan.nodes, [&](const auto& node) { return owns(node, edge_to_tail, tail); }));
+      auto forged = plan;
+      const auto port = std::ranges::find_if(forged.nodes,
+          [&](const auto& node) { return owns(node, edge_to_middle, middle); });
+      test::Check(port != forged.nodes.end());
+      std::get<RegionTransfer>(port->synthetic).source = edge_to_tail;
+      test::Check(std::holds_alternative<ControlError>(VerifyControlPlan(graph, forged)));
     }
   }
 }
@@ -927,6 +988,7 @@ int main(int argc, char** argv) {
   NestedSharedExitContinuation();
   NestedExitPrefixScope();
   RetainedExitAcrossLoops();
+  SharedLoopLandings();
   ProjectedSharedExitContinuation();
   PinnedExhaustionCrossingTwoLoops();
   DominatedExitLoopChain();

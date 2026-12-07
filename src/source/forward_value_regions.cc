@@ -299,7 +299,7 @@ EnclosingProjection OuterProjection(ControlGraphView graph, std::span<const Forw
     quota.Work();
     const auto& transfer = transfers[i];
     outer.transfers[i] = {retain(transfer.source, false),
-        {retain(transfer.exit.anchor, false), retain(transfer.exit.target, false)}};
+        {retain(transfer.exit.anchor, false), retain(transfer.exit.target, false)}, transfer.replaces_port};
   }
   return outer;
 }

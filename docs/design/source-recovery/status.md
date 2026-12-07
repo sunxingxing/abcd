@@ -17,6 +17,23 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `f03c5e0e` · 循环的多个共享落点（2026-12-07）
+
+- `4236748/kotlin-kotlin-stdlib.mjs` 的 `appendFractional` 有两个循环出口。
+  落点之一可从循环外进入，并在汇合前定义一个值。私有出口路径的归属证明
+  无法移入该落点。普通流复用前向标签规划，冲突出口按原始边直接退出到外层
+  标签，落点、原始边上的赋值和共有后续代码仍各有一个所有者。
+  [原拒绝的控制流](../../../artifacts/decompile/main-f03c-kotlin-stdlib-loop-trace/trace.log) ·
+  [通用性与验证边界](shape-restrictions-audit.md#forward-labels-for-multiple-loop-landings-2026-12-07)
+- 相邻的 `4345117/kotlinx-serialization-kotlinx-serialization-core.mjs` 也从
+  `kLoopExits` 转为完整。定向轨迹分别看到 2 条和 3 条原始出口边，两者各
+  保留两个不同落点，各做一次布局和一次独立复验。Release 使用 `--workers 8`
+  验证两份源码及位置映射，默认导出分别为 822,702 和 294,781 字节。Node
+  语法检查通过，另有五条完整记录及目标的既有结构产物共 29 份制品逐字节一致。
+  10 项定向 CTest 和 624 组夹具行为通过。真实模块的 Ark VM 行为待核对。
+  [生产对照](../../../artifacts/decompile/main-f03c-kotlin-loop-production/report.json) ·
+  [原始边及普通输出](../../../artifacts/decompile/main-f03c-kotlin-loop-final-evidence)
+
 ## 仓内动态 ABC `f03c5e0e` · 可选调用后的相同退出（2026-12-07）
 
 - `3368884/CosDataProvider.mjs` 的 `getCosInfoByIdentifier` 在打印阶段拒绝。
