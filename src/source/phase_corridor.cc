@@ -182,9 +182,7 @@ PhaseCorridors::PhaseCorridors(const ValueProgram& graph, const EvaluationPlan& 
     }
     for (std::size_t b = 0; b < graph.blocks.size(); ++b) {
       budget.Step(); const auto& block = graph.blocks[b];
-      const auto& phase = graph.phases[b];
-      const auto* returned = phase.phase == ExceptionPhase::kCommit && phase.operation ?
-          YieldReturnBranch(plan, *phase.operation) : nullptr;
+      const auto* returned = YieldReturnCommit(graph, plan, {static_cast<std::uint32_t>(b)});
       auto successor = CorridorLink::kNoSuccessor;
       std::size_t count = 0;
       for (CorridorLink::Ordinal e = 0; e < block.edge_count; ++e) {
@@ -354,7 +352,10 @@ std::size_t PhaseCorridors::EffectCount(OpId op) const {
   return 1;
 }
 bool PhaseCorridors::IsEvent(OpId op) const {
-  return !YieldReturnDispatch(plan_, op) && Event(graph_.ops[op.value], plan_.operations[op.value]);
+  return IsEvent(op, plan_.operations[op.value]);
+}
+bool PhaseCorridors::IsEvent(OpId op, const OpEvaluation& placement) const {
+  return !YieldReturnDispatch(plan_, op) && Event(graph_.ops[op.value], placement);
 }
 PhaseCorridors::PhaseCorridors(const ValueProgram& graph, const EvaluationPlan& plan,
     PhaseBudget& budget, const ExceptionResultStages& normal, WorkBlockId entry,

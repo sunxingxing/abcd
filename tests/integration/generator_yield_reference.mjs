@@ -15,6 +15,29 @@ const cases = {
   delayed: 'for (const x of iterable) { const received = yield probe.offer(x); probe.save(receiver.method(received)); }',
 };
 
+const guardedCases = {
+  guarded_sum: 'let total = 0; for (const x of iterable) { total += receiver.method(config.before(x), yield probe.offer(x)); } return total;',
+  guarded_computed_argument: 'let total = 0; for (const x of iterable) { total += receiver.method(config[probe.key()](x), yield probe.offer(x)); } return total;',
+};
+
+function generator(module, capture) {
+  if (capture === 'none') return module.run;
+  return (probe, receiver, iterable) => {
+    let run;
+    const stop = {};
+    try {
+      module.make(value => {
+        run = value;
+        if (capture === 'uninitialized') throw stop;
+      }, probe);
+    } catch (error) {
+      assert.equal(error, stop);
+    }
+    assert.equal(typeof run, 'function');
+    return run(probe, receiver, iterable);
+  };
+}
+
 function observe(run, steps, failure, close) {
   const log = [];
   const injected = {};
@@ -36,6 +59,7 @@ function observe(run, steps, failure, close) {
   const probe = {
     key() { return event('key', 'method'); },
     before(value) { return event('before', value + 10); },
+    method(value) { assert.equal(this, probe); return event('before', value + 10); },
     offer(value) { return event('offer', value); },
     after() { return event('after', 23); },
     save(value) { return event('save:' + value); },
@@ -76,11 +100,16 @@ const sequences = [['next','next','next','next'], ['next','return','next'], ['ne
   ['next','next','return','next'], ['return','next'], ['throw','next']];
 let comparisons = 0;
 try {
-  for (const [name, body] of Object.entries(cases)) {
-    const code = `export function* run(probe, receiver, iterable) { ${body} }`;
+  for (const [name, body] of Object.entries({...cases, ...guardedCases})) {
+    const guarded = Object.hasOwn(guardedCases, name);
+    const parameters = 'probe, receiver, iterable';
+    const code = guarded ? `export function make(publish, initial) {
+      publish(function* run(${parameters}) { ${body} });
+      let config = initial;
+    }` : `export function* run(${parameters}) { ${body} }`;
     const source = join(root, name + '.js');
     writeFileSync(source, code);
-    const {run: original} = await import('data:text/javascript,' + encodeURIComponent(code));
+    const original = await import('data:text/javascript,' + encodeURIComponent(code));
     for (const level of [0, 2]) {
       const out = join(root, name + '-O' + level);
       const abc = out + '.abc';
@@ -90,13 +119,16 @@ try {
       const {records} = JSON.parse(readFileSync(join(out,'manifest.json')));
       const record = records.find(item => item.source_status !== 2);
       assert.ok(record?.source_complete, `${name} O${level}: ${JSON.stringify(record?.source_failure)}`);
-      const {run} = await import(pathToFileURL(join(out, record.source)));
-      for (const steps of sequences) for (const fault of [undefined,'get method','key','before','offer','after','close getter','close call'])
-        for (const close of ['valid','absent','noncallable','primitive']) {
-          assert.deepEqual(observe(run, steps, fault, close), observe(original, steps, fault, close),
-            `${out}/${steps}/${fault}/${close}`);
-          ++comparisons;
-        }
+      const recovered = await import(pathToFileURL(join(out, record.source)));
+      for (const capture of guarded ? ['initialized', 'uninitialized'] : ['none']) {
+        for (const steps of sequences) for (const fault of [undefined,'get method','key','before','offer','after','close getter','close call'])
+          for (const close of ['valid','absent','noncallable','primitive']) {
+            assert.deepEqual(observe(generator(recovered, capture), steps, fault, close),
+              observe(generator(original, capture), steps, fault, close),
+              `${out}/${capture}/${steps}/${fault}/${close}`);
+            ++comparisons;
+          }
+      }
     }
   }
 } finally {

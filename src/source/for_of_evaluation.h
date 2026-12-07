@@ -25,6 +25,15 @@ inline const ForOfYieldReturn* YieldReturnBranch(const EvaluationPlan& plan, ana
   const auto at = std::ranges::lower_bound(routes, branch, {}, &ForOfYieldReturn::branch);
   return at != routes.end() && at->branch == branch ? &*at : nullptr;
 }
+// Every expression scheduler consumes the same normal resume edge. The
+// original RETURN edge and its copies still belong to completion checking.
+inline const ForOfYieldReturn* YieldReturnCommit(const analysis::ValueProgram& graph,
+    const EvaluationPlan& plan, analysis::WorkBlockId source) {
+  if (!plan.for_of || plan.for_of->yield_returns.empty()) return nullptr;
+  const auto& phase = graph.phases[source.value];
+  return phase.phase == analysis::ExceptionPhase::kCommit && phase.operation ?
+      YieldReturnBranch(plan, *phase.operation) : nullptr;
+}
 inline bool NativeYieldReturn(const EvaluationPlan& plan, analysis::OpId yield) {
   if (!plan.for_of) return false;
   const auto& routes = plan.for_of->yield_returns;

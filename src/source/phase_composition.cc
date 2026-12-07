@@ -14,6 +14,7 @@
 #include "phase_corridor.h"
 #include "phase_snapshot_reads.h"
 #include "exception_result_stages.h"
+#include "for_of_evaluation.h"
 #include "phase_predicate_prefix.h"
 #include "recovery_scratch.h"
 
@@ -158,8 +159,14 @@ class Composition {
     for (std::size_t e = 0; e < graph.edges.size(); ++e) {
       budget.Step(); const auto& edge = graph.edges[e];
       if (edge.kind == FlowEdgeKind::kException) continue;
-      ++incoming_[edge.target.value]; ++outgoing_[edge.source.value];
-      predecessor_[edge.target.value] = EdgeId{static_cast<std::uint32_t>(e)};
+      ++incoming_[edge.target.value];
+      const EdgeId id{static_cast<std::uint32_t>(e)};
+      // Keep the return-target entry separate. Only the certified NEXT
+      // continuation supplies an ordinary operand predecessor.
+      const auto* returned = YieldReturnCommit(graph, plan, edge.source);
+      if (returned && returned->returned == id) continue;
+      ++outgoing_[edge.source.value];
+      predecessor_[edge.target.value] = id;
     }
     if (plan.phis) for (const auto& bundle : plan.phis->bundles) {
       budget.Step(); if (const auto* edge = std::get_if<EdgeId>(&bundle.incoming)) copied_[edge->value] |= !bundle.schedule.steps.empty();
@@ -992,7 +999,7 @@ class Composition {
     if ((checked_mode_ || snapshot_reads_) && shape && shape->control == ControlEvaluation::kNormal &&
         shape->Count() == 0 && !op.result && op.normal == LanguageEffect::kNone &&
         op.before_throw == LanguageEffect::kNone && !EvaluationMayThrow(graph_, plan_, id)) return false;
-    return PhaseCorridors::Event(op, BeforeResultComposition(plan_, id.value));
+    return corridors_.IsEvent(id, BeforeResultComposition(plan_, id.value));
   }
   // An unregistered root keeps its original placements: walk its tree through
   // existing edges and undo every new edge met. Each child cut off this way is

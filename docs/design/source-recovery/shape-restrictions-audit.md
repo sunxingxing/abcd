@@ -17647,3 +17647,27 @@ O0/O2 的同步与异步近邻保留相同的捕获帧时完整导出。另一�
 [原版 O0/O2](../../../artifacts/decompile/main-f0151-outer-saved-prefix-original/results.json) ·
 [夹具与反例](../../../tests/integration/phased_phi_argument_catch.mjs) ·
 [匹配对照](../../../artifacts/decompile/main-f0151-outer-prefix-acceptance/comparison.json)
+
+
+## 生成器正常续接中的受守卫调用实参（2026-12-07）
+
+1. `UtilOther` 方法 `855269` 的调用保存成员，先执行带 TDZ 守卫的参数，
+   再以 `yield` 作为另一参数。线性调度已认识原生关闭的 RETURN 端口，
+   但受守卫读取必须进入独立表达式组合。该组合的普通前驱索引仍把
+   RETURN 分派视为正常分叉，因而拒绝 `yield` 的已拥有操作数区间。
+2. 旧版本在命名访问和计算访问的 O0/O2 捕获夹具上复现。无捕获的原测试
+   走已有线性调度，行为保持。新夹具在正常初始化和初始化前离开工厂的
+   两种状态下检查 TDZ，并覆盖暂停期间替换 callee、正常续接、显式返回
+   与抛出及四种迭代器关闭行为。
+3. 适用于现有 `ForOfYieldReturn` 证书绑定的原始分派。普通求值只穿过
+   证书的 NEXT 边，RETURN 目标的前驱边界仍保留。普通分支、未认证的
+   清理、异常去向和原复制不使用这一通道。调用端仍按确切接收者和各实参
+   的实际读取校验。
+4. `YieldReturnCommit` 统一两处对已验分派的查询，`PhaseCorridors`
+   统一普通事件分类。未新建图、索引、边或求解器。每条原边仍由已有
+   组合遍历一次，关闭和完整源码的独立验证仍消费原始图。
+
+[原组合停点](../../../artifacts/decompile/main-f0151-utilother-composition-trace/real.log) ·
+[原版与候选 SDK 形态](../../../artifacts/decompile/main-f0151-utilother-generator-fixtures/results.json) ·
+[捕获与关闭行为](../../../tests/integration/generator_yield_reference.mjs) ·
+[真实样本对照](../../../artifacts/decompile/main-f0151-utilother-yield-acceptance/comparison.json)
