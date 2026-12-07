@@ -20,13 +20,17 @@ struct PhaseEvaluationCost {
 // Given checked selection operands, replay fields, compositions and corridors.
 [[nodiscard]] std::variant<PhaseEvaluationCost, EvaluationFailure> VerifyPhaseExpressionForest(
     const analysis::ValueProgram& graph, const EvaluationPlan& plan, analysis::SemanticBudget budget);
-// The full evaluator already checks fields on the same immutable graph and
-// plan. Only that verifier can reuse both projection prerequisites.
+// The full evaluator has checked the fields and emission for this graph and
+// placement. A pending placement borrows its replacement emission here.
 class CheckedPhaseProjection {
+ public:
+  const ExceptionCopyEmission& Emission() const { return emission_; }
+ private:
   friend std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       const analysis::ValueProgram&, const EvaluationPlan&, analysis::SemanticBudget,
       EvaluationFlow, const ForOfEvaluationInput*, const analysis::ExceptionRegions*, ExceptionCopyEmission*);
-  CheckedPhaseProjection() = default;
+  explicit CheckedPhaseProjection(const ExceptionCopyEmission& emission) : emission_(emission) {}
+  const ExceptionCopyEmission& emission_;
 };
 [[nodiscard]] std::variant<PhaseEvaluationCost, EvaluationFailure> VerifyPhaseExpressionForest(
     const analysis::ValueProgram& graph, const EvaluationPlan& plan, analysis::SemanticBudget budget,

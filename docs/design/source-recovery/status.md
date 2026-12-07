@@ -17,6 +17,29 @@
   默认注册 1,221 项且没有 `big.abc`，打开时恰好多注册对应的 15 项。
   没有执行这些用例。
 
+## 仓内动态 ABC `f9ba3f52` · 条件展开的异常快照（2026-12-07）
+
+- `56589/ContactAggregator.mjs` 从拒绝转为部分恢复，输出 61,532 字节。
+  `batchProcessingResult`（57542）在 PC 380 分配数组，PC 400 选择
+  空值回退，PC 414 至 433 展开、读取长度并追加元素。原四条数组相关
+  异常边由同一组快照覆盖。选区和数组顺序复验现在借用已验证的保存位置，
+  核对条件各臂及数组原有事件的捕获目标和槽值。各真实操作保留位置映射。
+  [原快照组](../../../artifacts/decompile/main-f9ba-contact-batch-shared-stage-trace/real.log) ·
+  [适用条件](shape-restrictions-audit.md#shared-catch-prefixes-in-selected-array-operands-2026-12-07)
+- Release 的 8 worker 定向导出保持实样声明与元数据逐字节一致。16 个
+  先前拒绝的 SDK 变体完整，8 个先前完整的护栏用例 96 份制品逐字节一致，
+  4 个在数组元素内更改 catch 可见状态的反例保留原 `kCatchStaging`。
+  五项定向集成测试通过，新夹具含 1,040 组行为对照。`phase_composition_test`
+  仍在第 968 行的既有工作额度断言失败。实样发布文本通过 Node 语法检查，
+  SDK O0/O2 回编使用仅改默认导出别名拼写的副本。完整应用未执行。
+  [定向验证](../../../artifacts/decompile/main-f9ba-contact-batch-array-stage-production/report.json) ·
+  [CTest](../../../artifacts/decompile/main-f9ba-contact-batch-array-stage-production/ctest.log) ·
+  [父版额度断言](../../../artifacts/decompile/main-f9ba-contact-batch-baseline-unit/baseline-phase-composition.log)
+- 唯一保留缺口为 `doRawSplit`（57177）。推进点 PC 18056 的迭代器在原图中
+  没有自己的自然循环首部，初次投影的计数将它归到外层循环。单次激活布局进入
+  后续源码核验，在 `TreeSemanticError::kOrigin` 保留拒绝。
+  [循环入口跟踪](../../../artifacts/decompile/main-f9ba-contact-raw-split-loop-entry-trace/trace.log)
+
 ## 仓内动态 ABC `f9ba3f52` · 重抛处理器的活跃保存值（2026-12-07）
 
 - `56589/ContactAggregator.mjs` 的 `doSplitAggregationContact`（57762）已越过

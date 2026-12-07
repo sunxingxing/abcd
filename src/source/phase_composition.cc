@@ -236,7 +236,6 @@ class Composition {
     }
     budget.Array(thrower_, transitive_ ? graph.ops.size() : 0);
     budget.Array(begin_, graph.ops.size()); budget.Array(last_, graph.ops.size());
-    budget.Array(region_state_, regions_.size()); budget.Array(region_throw_, regions_.size());
     budget.Admit(graph.ops.size(), sizeof(Frame)); stack_.reserve(graph.ops.size());
     budget.Admit(stack_.capacity() - graph.ops.size(), sizeof(Frame));
     budget.Admit(graph.ops.size(), sizeof(OpId)); nodes_.reserve(graph.ops.size());
@@ -383,7 +382,7 @@ class Composition {
         const auto index = *region_of_[link.selection->value];
         if (stop.kind != Stop::Kind::kJoin || stop.region != index) return fail();
         const auto* span = SelectionSpan(index);
-        if (!span || (span->thrower && !fits_catch(*span->thrower))) return fail();
+        if (!span || span->throws.prefix || (span->throws.site && !fits_catch(*span->throws.site))) return fail();
         const auto inner = span->begin;
         if (!last) last = *link.selection;
         events = selection = true; cursor = inner; stop = Next(cursor);
@@ -814,6 +813,7 @@ class Composition {
         Require(LiteralSpan(array.allocation, *view).has_value());
     }
   }
+  void BorrowVerifiedEmission(const ExceptionCopyEmission* emission) { verified_emission_ = emission; }
   OpEvaluation Proposed(OpId producer) const { return Placement(producer); }
   void Load(std::span<const ResultSavedOperand> operands) {
     Require(snapshot_reads_.has_value());
@@ -1163,15 +1163,17 @@ class Composition {
         if (!selected || !selected->input || SelectedArrayInput(plan_, *selected->input) != region.merged ||
             !OwnsLiteralEvent(allocation, selected->Consumer())) return {};
         const auto* span = SelectionSpan(stop.region);
-        if (!span || (span->thrower && thrower && !corridors_.SameCatch(*span->thrower, *thrower))) return {};
-        if (span->thrower) thrower = span->thrower;
+        if (!span || (span->throws.prefix && span->throws.prefix != allocation) ||
+            (span->throws.site && thrower && !corridors_.SameCatch(*span->throws.site, *thrower))) return {};
+        if (span->throws.site) thrower = span->throws.site;
         --selections;
         stop = Next(span->begin);
       }
       if (stop.kind != Stop::Kind::kEvent || !OwnsLiteralEvent(allocation, stop.op)) return {};
       const auto event = stop.op;
       if (EvaluationMayThrow(graph_, plan_, event)) {
-        if (corridors_.NeedsLocalStage(event) || (thrower && !corridors_.SameCatch(event, *thrower))) return {};
+        if (corridors_.NeedsLocalStage(event) && SharedPrefix(event) != allocation) return {};
+        if (thrower && !corridors_.SameCatch(event, *thrower)) return {};
         thrower = event;
       }
       if (event == allocation) {
@@ -1338,23 +1340,35 @@ class Composition {
     return stop;
   }
   enum class SpanState : std::uint8_t { kUnseen, kActive, kReady, kRefused };
+  struct SelectionThrows {
+    std::optional<OpId> site, prefix;
+  };
   struct SelectionInterval {
     SpanState state = SpanState::kUnseen;
     Cursor begin;
-    std::optional<OpId> thrower;
+    SelectionThrows throws;
     std::size_t pending_events = 0;
   };
+  bool MergeThrows(SelectionThrows& current, const SelectionThrows& incoming) {
+    if (current.site && incoming.site && !corridors_.SameCatch(*current.site, *incoming.site)) return false;
+    if (current.prefix && incoming.prefix && current.prefix != incoming.prefix) return false;
+    if (incoming.site) current.site = incoming.site;
+    if (incoming.prefix) current.prefix = incoming.prefix;
+    return true;
+  }
+  bool ObserveThrow(SelectionThrows& throws, OpId operation) {
+    if (!corridors_.NeedsLocalStage(operation)) return MergeThrows(throws, {operation, {}});
+    const auto prefix = SharedPrefix(operation);
+    return prefix && MergeThrows(throws, {operation, prefix});
+  }
+  std::optional<OpId> SharedPrefix(OpId operation) const {
+    return verified_emission_ ? corridors_.SharedPrefix(operation, *verified_emission_) : std::nullopt;
+  }
   // Memoized source intervals include only certified predicate dependencies.
   // Each dependency is visited once, with no recursive C++ stack or repeated
   // ancestor walks. The caller checks the aggregate original throw scope.
   const SelectionInterval* SelectionSpan(std::size_t index) {
     std::size_t depth = 1; span_stack_[0] = index;
-    const auto merge_throw = [&](SelectionInterval& span, std::optional<OpId> thrower) {
-      if (!thrower) return true;
-      if (corridors_.NeedsLocalStage(*thrower) ||
-          (span.thrower && !corridors_.SameCatch(*span.thrower, *thrower))) return false;
-      span.thrower = thrower; return true;
-    };
     while (depth) {
       budget_.Step(); const auto at = span_stack_[depth - 1];
       auto& span = selection_spans_[at]; const auto& region = regions_[at];
@@ -1362,8 +1376,7 @@ class Composition {
       if (span.state == SpanState::kUnseen) {
         span.state = SpanState::kActive;
         if (!region.complete_phi) { span.state = SpanState::kRefused; continue; }
-        const auto thrower = RegionThrower(at);
-        if (!thrower || !merge_throw(span, *thrower)) {
+        if (!CollectRegionThrows(region, span.throws)) {
           span.state = SpanState::kRefused; continue;
         }
         span.begin = {region.header, graph_.blocks[region.header.value].op_count};
@@ -1371,7 +1384,7 @@ class Composition {
       }
       const auto next = Next(span.begin);
       if (next.kind == Stop::Kind::kEvent && span.pending_events && owner_[next.op.value] == region.branch) {
-        if (EvaluationMayThrow(graph_, plan_, next.op) && !merge_throw(span, next.op)) {
+        if (EvaluationMayThrow(graph_, plan_, next.op) && !ObserveThrow(span.throws, next.op)) {
           span.state = SpanState::kRefused; continue;
         }
         --span.pending_events; span.begin = next.after; continue;
@@ -1383,22 +1396,17 @@ class Composition {
       if (child.state == SpanState::kUnseen) {
         Require(depth < span_stack_.size()); span_stack_[depth++] = next.region; continue;
       }
-      if (child.state != SpanState::kReady || !merge_throw(span, child.thrower)) {
+      if (child.state != SpanState::kReady || !MergeThrows(span.throws, child.throws)) {
         span.state = SpanState::kRefused; continue;
       }
       span.begin = child.begin;
     }
     return selection_spans_[index].state == SpanState::kReady ? &selection_spans_[index] : nullptr;
   }
-  // Every throw point between a committed selection's header and its join:
-  // nullopt if they disagree or need unplaceable local copies; otherwise one
-  // representative (or none). Every normal path must reach the join.
-  std::optional<std::optional<OpId>> RegionThrower(std::size_t index) {
-    if (region_state_[index] == 1) return region_throw_[index];
-    if (region_state_[index] == 2) return std::nullopt;
-    region_state_[index] = 2;
-    const auto& region = regions_[index];
-    std::optional<OpId> thrower;
+  // All throws in the original arms must agree on catch state. If they
+  // require a published prefix, record its entry so the consumer can prove
+  // it owns that boundary. SelectionSpan memoizes this scan and its result.
+  bool CollectRegionThrows(const SelectionRegion& region, SelectionThrows& throws) {
     ++stamp_; queue_.clear();
     // A complete selection may have nested arms feeding the same phi.
     // Count original edges to its join while checking every covered throw.
@@ -1414,7 +1422,7 @@ class Composition {
     for (std::uint32_t e = 0; e < header.edge_count; ++e) {
       budget_.Step(); const auto& edge = graph_.edges[header.first_edge.value + e];
       if (edge.kind == FlowEdgeKind::kException) continue;
-      if (!follow(edge.target)) return std::nullopt;
+      if (!follow(edge.target)) return false;
     }
     for (std::size_t at = 0; at < queue_.size(); ++at) {
       budget_.Step(); const auto block = queue_[at];
@@ -1425,21 +1433,18 @@ class Composition {
         budget_.Step(); const OpId id{work.first_op.value + i};
         const auto& op = graph_.ops[id.value];
         if (op.life != ValueLife::kLive || !EvaluationMayThrow(graph_, plan_, id)) continue;
-        if (corridors_.NeedsLocalStage(id) || (thrower && !corridors_.SameCatch(id, *thrower))) return std::nullopt;
-        if (!thrower) thrower = id;
+        if (!ObserveThrow(throws, id)) return false;
       }
       bool exits = false;
       for (std::uint32_t e = 0; e < work.edge_count; ++e) {
         budget_.Step(); const auto& edge = graph_.edges[work.first_edge.value + e];
         if (edge.kind == FlowEdgeKind::kException) continue;
-        if (!follow(edge.target)) return std::nullopt;
+        if (!follow(edge.target)) return false;
         exits = true;
       }
-      if (!exits) return std::nullopt;
+      if (!exits) return false;
     }
-    if (join_entries != incoming_[region.join.value]) return std::nullopt;
-    region_state_[index] = 1; region_throw_[index] = thrower;
-    return thrower;
+    return join_entries == incoming_[region.join.value];
   }
 
   const ValueProgram& graph_;
@@ -1447,6 +1452,7 @@ class Composition {
   TreeCheckBudget& budget_;
   PhaseBudget phase_budget_;
   PhaseCorridors corridors_;
+  const ExceptionCopyEmission* verified_emission_ = nullptr;
   std::optional<PhaseSnapshotReads> snapshot_reads_;
   std::vector<std::uint8_t> saved_;
   std::uint64_t accounted_work_ = 0;
@@ -1473,13 +1479,13 @@ class Composition {
   std::vector<std::size_t> span_stack_;
   std::vector<std::uint32_t> incoming_, outgoing_, visited_;
   std::vector<std::optional<EdgeId>> predecessor_;
-  std::vector<std::uint8_t> copied_, excluded_, shared_join_, added_, valid_, events_, selection_, fresh_, region_state_,
+  std::vector<std::uint8_t> copied_, excluded_, shared_join_, added_, valid_, events_, selection_, fresh_,
       entry_state_;
   std::vector<CompositionCoverage> reached_;
   std::vector<std::optional<std::uint32_t>> latest_;
   std::vector<Stop> entry_stop_;
   std::vector<WorkBlockId> chain_;
-  std::vector<std::optional<OpId>> owner_, last_, region_throw_;
+  std::vector<std::optional<OpId>> owner_, last_;
   std::vector<std::size_t> owned_count_;
   std::vector<std::optional<UseId>> overlay_;
   std::vector<Cursor> begin_;
@@ -1977,7 +1983,7 @@ void ComposeCheckedCalls(const ValueProgram& graph, EvaluationPlan& plan, TreeCh
     ComposeCheckedPass(graph, plan, budget, true);
 }
 std::vector<std::uint8_t> VerifyPhaseCompositions(const ValueProgram& graph, const EvaluationPlan& plan,
-    TreeCheckBudget& budget) {
+    TreeCheckBudget& budget, const ExceptionCopyEmission* verified_emission) {
   std::vector<std::uint8_t> mask;
   const auto verify_earlier_arguments = [&](auto verify) {
     for (const auto& selected : plan.phase_selections) {
@@ -1995,11 +2001,15 @@ std::vector<std::uint8_t> VerifyPhaseCompositions(const ValueProgram& graph, con
     }
     std::optional<Composition> proof;
     verify_earlier_arguments([&](OpId root) {
-      if (!proof) proof.emplace(graph, plan, budget, false, true);
+      if (!proof) {
+        proof.emplace(graph, plan, budget, false, true);
+        proof->BorrowVerifiedEmission(verified_emission);
+      }
       proof->VerifyEarlierArgument(root);
     });
     if (HasArraySelections(plan)) {
       if (!proof) proof.emplace(graph, plan, budget, false, true);
+      proof->BorrowVerifiedEmission(verified_emission);
       proof->VerifyArraySpans();
     }
     if (proof) proof->Account();
@@ -2045,6 +2055,7 @@ std::vector<std::uint8_t> VerifyPhaseCompositions(const ValueProgram& graph, con
         ReferenceProof::kEarlierArgument : ReferenceProof::kComplete;
   };
   Composition proof(graph, plan, budget, false, true);
+  proof.BorrowVerifiedEmission(verified_emission);
   auto replay = plan.phase_reference_replays.begin();
   for (std::size_t i = 0; i < plan.phase_compositions.size(); ++i) {
     budget.Step(); const auto root = plan.phase_compositions[i];
@@ -2071,6 +2082,7 @@ std::vector<std::uint8_t> VerifyPhaseCompositions(const ValueProgram& graph, con
               std::binary_search(plan.checked_compositions.begin(), plan.checked_compositions.end(), root);
         });
     Composition checked(graph, plan, budget, true, true, nullptr, false, checked_staged_arguments);
+    checked.BorrowVerifiedEmission(verified_emission);
     replay = plan.phase_reference_replays.begin();
     const auto& member_owners = MemberUpdates(plan).owned;
     bool covers_update = false;

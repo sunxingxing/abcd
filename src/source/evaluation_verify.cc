@@ -662,7 +662,8 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     admit(sequence_budget.Bytes(), 1); step(sequence_budget.Work());
     // VerifyLogicalValues already replayed these exact selection operands and
     // literal field forests. Keep its current language-effect cache entry.
-    const auto expressions = VerifyPhaseExpressionForest(graph, plan, {bytes, work}, CheckedPhaseProjection{});
+    const auto& checked_emission = pending_emission ? rebuilt_emission : plan.exception_emission;
+    const auto expressions = VerifyPhaseExpressionForest(graph, plan, {bytes, work}, CheckedPhaseProjection{checked_emission});
     if (const auto* error = std::get_if<EvaluationFailure>(&expressions)) return *error;
     const auto& phase_cost = std::get<PhaseEvaluationCost>(expressions);
     step(phase_cost.work);
