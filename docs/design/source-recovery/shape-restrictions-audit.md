@@ -1,5 +1,33 @@
 # 按用户要求进行的恢复条件审计
 
+<a id="completed-references-in-nullish-arguments-2026-12-08"></a>
+
+## 空值实参中的已验证成员调用（2026-12-08）
+
+1. **共因。** 实包主勋章和循环两处，Map 的值先保存供短路测试，再作为
+   `get` 的接收者。取方法及其调用已有引用证明，但外层范围核对按
+   取方法的实际操作查归属时未找到调用的记录。两处都低估了当前
+   选择的范围并拒绝，O2 的 await、try 及类方法变体也报告作用域拒绝。
+   [首个拒绝](../../../artifacts/decompile/main-f0400-medal-scope-trace/native.log) ·
+   [SDK 基线](../../../artifacts/decompile/main-f0400-medal-sdk-first/results.json)
+2. **近邻。** 回归覆盖 await 后、带 catch、可选接收者和索引键、多层
+   可选方法及结果属性。直接 Map 读取、计算键取值与普通函数已有恢复
+   路径。行为对照覆盖同步 getter 改写外层方法、内层方法改写、
+   空 Map 时跳过实参、保留假值和原异常处理。
+   [行为回归](../../../tests/integration/conditional_argument_keep_edges.mjs) ·
+   [实包行为](../../../artifacts/decompile/main-f0400-medal-behavior/result.json)
+3. **适用条件。** 已验证引用完成记录必须确认原取方法操作确实为同一
+   调用的 callee，且当前选择范围拥有该调用的原发生点。匹配只用于
+   保存值的读取归属。位于范围外的调用以及实际执行顺序仍由原支配、
+   效果、catch 和依赖闭包证明约束，其他参数的使用顺序保持独立核验。
+4. **所有者。** `OperandSelections` 的引用扫描已拥有取方法、
+   实参、调用及其派发的验证；`ClosedScope` 通过
+   `CompletedReference` 查询该事实，仍用原 `SelectionScopeTree`
+   的索引核对发生点。无新图和重算。100、200、201、400 个重复引用
+   的源码投影、控制和效果阶段的调用次数保持不变。
+   [规模](../../../artifacts/decompile/main-f0400-medal-scale/scale.json) ·
+   [定向对照](../../../artifacts/decompile/main-f0400-medal-verified/comparison.json)
+
 <a id="lexical-guards-between-selections-2026-12-08"></a>
 
 ## 连续选择之间的词法守卫（2026-12-08）

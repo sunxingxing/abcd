@@ -480,6 +480,103 @@ async function checkConstructionPrefixes() {
   console.log(`${checked} construction prefix comparisons`);
 }
 
+async function checkOptionalReferencesInNullishArguments() {
+  const lookup = 'state.map?.get(state.main?.id?.toString())?.lastDate';
+  const push = 'out.push(' + lookup + ' ?? 0);';
+  const variants = {
+    suspended: `export async function run(state, prepare, out) {
+      await prepare();
+      if (state.main) { out.push(state.main?.id ?? 0); ${push} }
+      return out;
+    }`,
+    caught: `export function run(state, report, out) {
+      if (state.main) {
+        out.push(state.main?.id ?? 0);
+        try { ${push} } catch (error) { report(error); }
+      }
+      return out;
+    }`,
+  };
+  const observe = async (run, shape, failAt) => {
+    const events = [], answers = [];
+    const fault = new Error('original');
+    const step = (name, value) => {
+      events.push(name);
+      if (events.length === failAt) throw fault;
+      return value;
+    };
+    let changedPush = false;
+    const out = {get push() {
+      const name = step('lookup push', changedPush ? 'replacement push' : 'push');
+      return function(value) {
+        assert.equal(this, out);
+        step(name);
+        answers.push(value === id ? 'id' : value);
+      };
+    }};
+    const row = {get lastDate() { return step('date', shape === 'zero' ? 0 : shape === 'false' ? false : shape === 'null-date' ? null : 7); }};
+    const map = {get get() {
+      return step('lookup get', function(key) {
+        assert.equal(this, map);
+        assert.equal(key, shape === 'null-id' ? undefined : 'key');
+        return step('get', shape === 'missing-row' ? undefined : row);
+      });
+    }};
+    const id = {get toString() {
+      Object.defineProperty(map, 'get', {value() { assert.fail('repeated lookup of get'); }});
+      return step('lookup toString', function() {
+        assert.equal(this, id);
+        return step('toString', 'key');
+      });
+    }};
+    const medal = {get id() { return step('id', shape === 'null-id' ? null : id); }};
+    const state = {
+      get main() { return step('main', shape === 'no-medal' ? null : medal); },
+      get map() { changedPush = true; return step('map', shape === 'null-map' ? null : map); },
+    };
+    const callback = (...args) => {
+      if (args.length) {
+        assert.equal(args[0], fault);
+        events.push('catch');
+      } else step('await');
+    };
+    try {
+      assert.equal(await run(state, callback, out), out);
+      return {events, answers};
+    } catch (error) {
+      assert.equal(error, fault);
+      return {events, answers, failed: true};
+    }
+  };
+  let comparisons = 0;
+  for (const [name, source] of Object.entries(variants)) {
+    const input = join(directory, `lookup-${name}.mjs`);
+    writeFileSync(input, source);
+    const original = await load(source);
+    for (const opt of [0, 2]) {
+      const label = `lookup-${name}-O${opt}`, out = join(directory, label), abc = `${out}.abc`;
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
+        `--opt-level=${opt}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, out, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.equal(record?.source_status, 0, `${label}: ${JSON.stringify(record?.source_failure)}`);
+      const recovered = await load(readFileSync(join(out, record.source), 'utf8'));
+      for (const shape of ['present', 'zero', 'false', 'null-date', 'no-medal', 'null-map', 'null-id', 'missing-row']) {
+        const {events} = await observe(original, shape, 0);
+        if (shape === 'null-map') assert(!events.includes('lookup get') && !events.includes('toString'));
+        assert(!events.includes('replacement push'));
+        for (let failAt = 0; failAt <= events.length; ++failAt) {
+          assert.deepEqual(await observe(recovered, shape, failAt), await observe(original, shape, failAt),
+            `${label}/${shape}/${failAt}`);
+          ++comparisons;
+        }
+      }
+    }
+  }
+  console.log(`${comparisons} optional Reference tests in nullish arguments`);
+}
+
 try {
   await checkConstructionPrefixes();
   for (const [name, body] of Object.entries(fixtures)) {
@@ -509,6 +606,7 @@ try {
   await checkStagedObjectSnapshots();
   await checkNestedPhasedKeepEdges();
   await checkSharedFallbackArguments();
+  await checkOptionalReferencesInNullishArguments();
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }
