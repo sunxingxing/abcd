@@ -125,8 +125,125 @@ async function observe(run, input, fault) {
   return {trace, value: describe(value)};
 }
 
+async function checkSelectedFallbackCall() {
+  const selected = 'item?.info?.id';
+  const argumentsInArm = 'item, item?.info?.a ?? "", item?.info?.b ?? "", item?.info?.c ?? ""';
+  const forms = [
+    ['bare', 'check'],
+    ['named', 'check.test'],
+    ['computed', 'check[ctx.key]'],
+    ['module', 'constants.test'],
+    ['retained', 'check'],
+    ['normal', 'check'],
+    ['caught', 'check'],
+    ['and', 'check.test'],
+  ];
+  const memberForms = ['named', 'computed', 'module', 'and'];
+  async function traceCall(run, form, shape, value, fault) {
+    const trace = [], marker = new Error('event');
+    const step = (name, result) => {
+      trace.push(name);
+      if (trace.length === fault) throw marker;
+      return result;
+    };
+    let revision = 0;
+    const probe = function (input, a, b, c) {
+      assert.equal(input, item);
+      assert.equal(this, memberForms.includes(form) ? receiver : undefined);
+      step(['inner call', a, b, c]);
+      return value;
+    };
+    const receiver = {get test() {
+      const version = revision;
+      return step(['inner lookup', version], function (...args) {
+        step(['inner version', version]);
+        return Reflect.apply(probe, this, args);
+      });
+    }};
+    const target = {get lookup() {
+      const version = revision;
+      return step(['outer lookup', version], function (first, input, matching, last) {
+        assert.equal(this, target);
+        assert.equal(input, item);
+        assert.equal(last, true);
+        return step(['outer call', version, first, matching], {then(resolve, reject) {
+          try { resolve(step('await', [first, matching])); }
+          catch (error) { reject(error); }
+        }});
+      });
+    }};
+    const info = {
+      get id() { return step('id', 12); },
+      get a() { return step('a', value); },
+      get b() { return step('b', 0); },
+      get c() { return step('c', false); },
+    };
+    const item = shape === 'absent' ? null : {
+      get info() { return step(['info', ++revision], shape === 'empty' ? undefined : info); },
+      get status() { return step('status', shape === 'online' ? 1 : 0); },
+    };
+    const ctx = {
+      get online() { return step('online', 1); },
+      get key() { return step('key', 'test'); },
+      manager() { assert.equal(this, ctx); return step('receiver', target); },
+      handle(error) { assert.equal(error, marker); return step('catch', 'handled'); },
+    };
+    const check = memberForms.includes(form) ? receiver : probe;
+    try { return {trace, result: await run(ctx, item, check)}; }
+    catch (error) {
+      assert.equal(error, marker);
+      return {trace, threw: true};
+    }
+  }
+  let checked = 0;
+  for (const [name, inner] of forms) {
+    const prefix = name === 'module' ? "import {constants} from './argument-input.mjs';" : '';
+    const retained = name === 'retained';
+    const asynchronous = name !== 'normal';
+    const operator = name === 'and' ? '&&' : '||';
+    const statement = `return ${asynchronous ? 'await ' : ''}ctx.manager().lookup(${retained ? 'first' : selected}, item,
+        item?.status === ctx.online ${operator} ${inner}(${argumentsInArm}), true);`;
+    const text = `${prefix} export ${asynchronous ? 'async ' : ''}function run(ctx, item, check) {
+      ${retained ? `const first = ${selected};` : ''}
+      ${name === 'caught' ? `try { ${statement} } catch (error) { return ctx.handle(error); }` : statement}
+    }`;
+    const input = join(root, `fallback-${name}.mjs`);
+    writeFileSync(input, text);
+    const original = await load(input, name);
+    for (const level of [0, 2]) {
+      const label = `fallback-${name}-O${level}`;
+      const abc = join(root, label + '.abc'), output = join(root, label);
+      execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=24',
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--debug-artifacts', '--workers', '8']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
+      const recovered = await load(join(output, record.source), name);
+      for (const shape of ['absent', 'empty', 'offline', 'online']) {
+        for (const value of [null, undefined, false, 0, '', 'available']) {
+          const expected = await traceCall(original, name, shape, value, 0);
+          if (shape === 'offline') {
+            assert.deepEqual(expected.trace[retained ? 3 : 1], ['outer lookup', retained ? 1 : 0]);
+          }
+          if (name === 'and' ? shape === 'offline' : shape === 'online') {
+            assert.ok(!expected.trace.some(event => event[0] === 'inner call'));
+          }
+          for (let fault = 0; fault <= expected.trace.length; ++fault) {
+            assert.deepEqual(await traceCall(recovered, name, shape, value, fault),
+              await traceCall(original, name, shape, value, fault), `${label}/${shape}/${String(value)}/${fault}`);
+            ++checked;
+          }
+        }
+      }
+    }
+  }
+  console.log(`${checked} short-circuit fallback argument comparisons`);
+}
+
 let comparisons = 0;
 try {
+  await checkSelectedFallbackCall();
   for (const name of variants) {
     const input = join(root, name + '.mjs');
     writeFileSync(input, fixture(name));

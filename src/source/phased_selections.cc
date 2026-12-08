@@ -621,11 +621,14 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     for (const auto& condition : region.conditions) { budget.Step(); include(condition.shared_input); }
   };
   const auto owns_forwarding = [&](const SelectionRegion& test, ValueId value, std::size_t expected) {
+    const auto observed = ResolveEvaluationValue(evaluation, value);
     const auto exact_input = [&](std::optional<EdgeId> edge) {
       if (!edge || !inputs[edge->value]) return false;
       const auto origin = forwarding_origin(*inputs[edge->value]);
       const auto* source = std::get_if<ValueId>(&graph.uses[origin.value].operand);
-      return source && *source == value;
+      // The original edge remains the observer even when its operand is a
+      // different register spelling of the same checked retained value.
+      return source && ResolveEvaluationValue(evaluation, *source) == observed;
     };
     std::size_t count = exact_input(test.keep_input) + exact_input(test.evaluate_input);
     for (const auto& condition : test.conditions) {
@@ -645,7 +648,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     }
     const auto& visible = source_uses();
     count = 0;
-    for (auto at = visible.heads[value.value]; at; at = visible.next[at->value]) {
+    for (auto at = visible.heads[observed.value]; at; at = visible.next[at->value]) {
       budget.Step();
       const auto& use = graph.uses[at->value];
       const auto* reader = std::get_if<OpId>(&use.owner);
@@ -849,20 +852,41 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
         auto observed = inner.merged;
         std::optional<OpId> transport;
         if (complete_prefix && !predicate) {
-          // A private register save can carry the join to several original
-          // observations. Borrow the same canonical use index as eager
-          // ancestry. The arm must encounter the exact save before the test.
-          const auto* use = ReferenceArguments::SoleUse(graph, inner.merged, budget);
-          const auto* reader = use ? std::get_if<OpId>(&use->owner) : nullptr;
-          if (reader) {
+          // A register save can carry the remaining tests and kept edge,
+          // while another observation belongs directly to the same decision.
+          // Account for all original reads. The arm still has to visit the
+          // exact save, tests and kept edge at their original sites.
+          const auto& visible = source_uses();
+          std::optional<OpId> decision, carrier;
+          bool consistent = true;
+          for (auto at = visible.heads[inner.merged.value]; at; at = visible.next[at->value]) {
+            budget.Step();
+            const auto* reader = std::get_if<OpId>(&graph.uses[at->value].owner);
+            if (!reader) { consistent = false; break; }
+            if (const auto branch = predicate_branch(*reader)) {
+              const auto scope = condition_owner(*branch);
+              if (!scope || (decision && decision != scope)) { consistent = false; break; }
+              decision = scope;
+              continue;
+            }
             const auto& copy = graph.ops[reader->value];
-            if (copy.result && copy.use_count == 1 && std::holds_alternative<ValueCopy>(copy.operation) &&
-                CanErasePureOp(copy)) {
-              predicate = predicate_consumer(*copy.result, PredicateObservations::kArm, &source_uses());
-              if (predicate) {
-                observed = *copy.result;
-                transport = *reader;
-              }
+            if (carrier || !copy.result || copy.use_count != 1 ||
+                !std::holds_alternative<ValueCopy>(copy.operation) || !CanErasePureOp(copy)) {
+              consistent = false; break;
+            }
+            carrier = *reader;
+          }
+          if (consistent && carrier) {
+            const auto saved = *graph.ops[carrier->value].result;
+            auto test = predicate_consumer(saved, PredicateObservations::kArm, &visible);
+            if (test && decision) {
+              if (condition_owner(test->branch) == decision) test->branch = *decision;
+              else test.reset();
+            }
+            if (test) {
+              predicate = test;
+              observed = saved;
+              transport = carrier;
             }
           }
         }
@@ -874,7 +898,15 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
         // intermediate predicate. Keep that obligation until its actual
         // consumer is reached. It cannot terminate at a different Phi.
         if (producer && !consumer && producer != eager) return {};
-        const auto callee = eager ? MemberProperty(graph, evaluation, *eager) : std::nullopt;
+        // The callee of this same eager producer can already have been read
+        // when an argument still owes a predicate of its own. The next
+        // complete selection identifies that producer through its exact use.
+        auto prefix_producer = eager;
+        if (!prefix_producer && consumer && *consumer != inner.branch && !pending.empty()) {
+          const auto* test = branch_region(*consumer);
+          if (test && test->complete_phi) prefix_producer = phi_producer(test->merged);
+        }
+        const auto callee = prefix_producer ? MemberProperty(graph, evaluation, *prefix_producer) : std::nullopt;
         const auto* continuation = consumer && !pending.empty()
             ? FindPhaseSelectionOperand(graph, evaluation, *consumer) : nullptr;
         const PhaseSelectionOperand* argument = nullptr;
@@ -919,7 +951,15 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
           // with the test. Replaying it as a separate prefix would read the
           // member again for an optional invocation.
           const auto decision = PhasePredicateExecutionRoot(graph, evaluation, roots, id);
-          if (decides(decision) || (eager && belongs_to_operand(id, *eager, callee))) continue;
+          if (decides(decision)) continue;
+          if (prefix_producer && (!expected_producer || expected_producer == prefix_producer) &&
+              belongs_to_operand(id, *prefix_producer, callee)) {
+            if (!eager) {
+              expected_producer = prefix_producer;
+              requires_consumer = true;
+            }
+            continue;
+          }
           // The tested value (`a.b`) is retained: only the selection-domain
           // proof may own it, and every use is the inner tests or its arm.
           // The operand proof's own prefix index must place it before the
@@ -944,7 +984,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
           }
         }
         const bool reached_predicate = !expected_predicate || expected_predicate == inner.branch;
-        if ((consumer && *consumer != inner.branch && !expected_producer &&
+        if ((consumer && *consumer != inner.branch &&
             (reached_predicate || expected_predicate == consumer)) ||
             (eager && reached_predicate && (!expected_producer || expected_producer == eager))) {
           if (prefix_visits.empty()) budget.Array(prefix_visits, result.capacity());
@@ -962,7 +1002,10 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
           expected_transport = transport;
           expected_forwarding = predicate && predicate->forwarded
               ? std::optional{std::pair{observed, predicate->forwarded}} : std::nullopt;
-          expected_producer = eager;
+          // A test within a later argument can need its own selection chain.
+          // Keep the earlier operands' exact producer until the arm reaches
+          // it and verifies the outgoing phi observation.
+          if (eager) expected_producer = eager;
           pending.clear(); at = inner.join; from_join = true; continue;
         }
         if (producer || expected_producer || !reached_predicate) return {};
