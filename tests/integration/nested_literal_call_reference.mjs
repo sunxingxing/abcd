@@ -234,9 +234,9 @@ async function compareStagedCopyArms() {
   const shapes = [
     ['retained', 'value.code'],
     ['two-destinations', '(state = value.code, state)'],
-    ['different-catch-state', '(state = next, value.code)', {refused: true}],
+    ['different-catch-state', '(state = next, value.code)'],
     ['two-getters', '(head = value.code, tail = value.followup, state = head, other = tail, head)', {paired: true}],
-    ['early-write', '(state = value.code, other = value.followup, state)', {paired: true, refused: true}],
+    ['early-write', '(state = value.code, other = value.followup, state)', {paired: true}],
   ];
   const observe = async (run, missing, fault) => {
     const events = [];
@@ -266,7 +266,7 @@ async function compareStagedCopyArms() {
     return {value: await run(target, input), events};
   };
   let comparisons = 0;
-  for (const [name, alternate, {paired = false, refused = false} = {}] of shapes) {
+  for (const [name, alternate, {paired = false} = {}] of shapes) {
     const extra = paired ? ', other' : '';
     const nullArm = paired ? '(state = prior, other = next, undefined)' : '(state = prior, undefined)';
     const source = `export async function run(target, input) {
@@ -293,11 +293,6 @@ async function compareStagedCopyArms() {
       execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
       const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
       const row = records.find(record => record.source_status !== 2);
-      if (refused) {
-        assert.equal(row.source_status, 3, label);
-        assert.ok(row.source_failure?.call_reference, label);
-        continue;
-      }
       assert.ok(row?.source_complete, `${label} ${JSON.stringify(row?.source_failure)}`);
       const recovered = (await import(pathToFileURL(join(output, row.source)))).run;
       const faults = ['', 'read', 'lookup', 'getter', 'invoke', 'observe'];
@@ -1186,9 +1181,108 @@ async function comparePhasedLiteralChildren() {
   return comparisons;
 }
 
+async function compareNestedAccessorArguments() {
+  const item = `{
+    get resource() { return input.get(this.payload); },
+    set resource(value) { input.set(this.payload, value); },
+    payload: input.payload,
+  }`;
+  const cases = [
+    ['array', '', `{enabled: input.enabled && input.active, items: [${item}]}`],
+    ['nested', '', `{box: {enabled: input.enabled && input.active, items: [{item: ${item}}]}}`],
+    ['with-method', '', `{enabled: input.enabled && input.active, items: [{
+      get resource() { return input.get(this.payload); },
+      action(value) { return input.set(this.payload, value); },
+      payload: input.payload,
+    }]}`],
+    ['retained', `const items = [${item}];`, '{enabled: input.enabled && input.active, items}'],
+  ];
+  const observe = (run, enabled, active, fail) => {
+    const events = [];
+    const failure = Symbol('injected');
+    const event = (name, value) => {
+      events.push(name);
+      if (name === fail) throw failure;
+      return value;
+    };
+    const target = {get finish() {
+      return event('lookup', function (id, options) {
+        assert.equal(this, target);
+        assert.equal(id, 17);
+        event('call');
+        const box = options.box ?? options;
+        const child = box.items[0].item ?? box.items[0];
+        const shape = Object.getOwnPropertyDescriptor(child, 'resource');
+        assert.ok(shape.get && shape.enumerable && shape.configurable);
+        const read = child.resource;
+        const write = shape.set ? (child.resource = 11) : child.action(11);
+        return [box.enabled, read, write, !!shape.set, Object.keys(child)];
+      });
+    }};
+    const input = {
+      get enabled() { return event('enabled', enabled); },
+      get active() { return event('active', active); },
+      get payload() {
+        Object.defineProperty(target, 'finish', {
+          get() { return event('replacement lookup', () => event('replacement')); },
+          configurable: true,
+        });
+        return event('payload', 5);
+      },
+      get(value) { assert.equal(this, input); return event('getter body', value + 23); },
+      set(current, value) { assert.equal(this, input); return event('setter body', current + value); },
+    };
+    try { return {events, result: run(target, input, 17)}; }
+    catch (error) {
+      assert.equal(error, failure);
+      return {events, threw: true};
+    }
+  };
+  let comparisons = 0;
+  for (const [name, setup, argument] of cases) {
+    const source = `export function run(target, input, id) {
+      ${setup}
+      return target.finish(id, ${argument});
+    }`;
+    const original = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).run;
+    const input = join(directory, `nested-accessors-${name}.js`);
+    writeFileSync(input, source);
+    for (const opt of [0, 2]) {
+      const label = `nested-accessors-${name}-O${opt}`;
+      const output = join(directory, label);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=24',
+        `--opt-level=${opt}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const row = records.find(record => record.source_status !== 2);
+      assert.ok(row?.source_complete, `${label} ${JSON.stringify(row?.source_failure)}`);
+      const recovered = (await import(pathToFileURL(join(output, row.source)))).run;
+      for (const enabled of [false, true]) for (const active of [false, true]) {
+        const {events} = observe(original, enabled, active);
+        if (name === 'retained') {
+          assert.deepEqual(events.slice(0, 2), ['payload', 'replacement lookup']);
+        } else {
+          assert.equal(events[0], 'lookup');
+          assert.ok(events.indexOf('call') < events.indexOf('getter body'));
+          assert.equal(events.includes('active'), enabled);
+          assert.equal(events.includes('replacement'), false);
+        }
+        for (const fail of [undefined, ...events]) {
+          assert.deepEqual(observe(recovered, enabled, active, fail), observe(original, enabled, active, fail),
+            `${label}/${enabled}/${active}/${fail}`);
+          ++comparisons;
+        }
+      }
+    }
+  }
+  return comparisons;
+}
+
 try {
   if (mode === 'completed-literals') {
     console.log(`Completed literal arguments: ${await compareCompletedLiteralArguments()} behavior comparisons passed`);
+    console.log(`Nested accessor arguments: ${await compareNestedAccessorArguments()} behavior comparisons passed`);
   } else if (mode === 'phased-children') {
     console.log(`Phased literal children: ${await comparePhasedLiteralChildren()} behavior comparisons passed`);
   } else await compareNestedLiteralReferences();
