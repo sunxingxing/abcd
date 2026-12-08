@@ -2147,6 +2147,10 @@ static bool ComposeCheckedPass(const ValueProgram& graph, EvaluationPlan& plan, 
           replays.push_back(root);
         }
       }
+      // A checked call can also feed a predicate before its enclosing
+      // member argument has any selection to retain.
+      if (!discover_selections && plan.phase_prefix_domain == PhasePrefixDomain::kSelection)
+        discover_selections = proof.ExposesReferencePredicate(roots);
       if (!plan.phase_reference_replays.empty())
         replays = proof.MergeRoots(plan.phase_reference_replays, std::move(replays));
       roots = proof.MergeRoots(plan.checked_compositions, std::move(roots));

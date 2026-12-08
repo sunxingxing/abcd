@@ -109,6 +109,43 @@ function observeJoin(create, early, take, fault, replace) {
   return {events, value};
 }
 
+function observePredicate(setup, early, take, fault, replace) {
+  const trace = [];
+  const marker = {};
+  const event = (name, value) => {
+    trace.push(name);
+    if (name === fault) throw marker;
+    return value;
+  };
+  const owner = {}, cache = {}, target = {};
+  Object.defineProperty(owner, 'open', {configurable: true, get() {
+    return event('outer lookup', function(value) {
+      assert.equal(this, owner);
+      return event('outer call', value === target ? 'target' : value === cache ? 'cache' : value);
+    });
+  }});
+  const predicate = value => {
+    assert.equal(value, target);
+    return event('predicate call', take);
+  };
+  Object.defineProperty(cache, 'has', {get() {
+    if (replace) Object.defineProperty(owner, 'open', {value() { return event('replacement'); }});
+    return event('inner lookup', function(value) {
+      assert.equal(this, cache);
+      return predicate(value);
+    });
+  }});
+  const caught = error => {
+    assert.ok(error === marker || error instanceof ReferenceError);
+    return event(error === marker ? 'caught injected error' : 'caught TDZ', null);
+  };
+  let result;
+  const expose = run => { if (early) result = run(); };
+  const run = setup(owner, predicate, cache, target, expose, 'left', 'right', caught);
+  if (!early) result = run();
+  return {trace, result};
+}
+
 try {
   let comparisons = 0;
   for (const [name, expression] of Object.entries(cases)) {
@@ -180,6 +217,48 @@ try {
         for (const fault of faults) for (const replace of [false, true]) {
           const args = [early, take, fault, replace];
           assert.deepEqual(observeJoin(recovered, ...args), observeJoin(original, ...args),
+            JSON.stringify([name, opt, ...args]));
+          ++comparisons;
+        }
+      }
+    }
+  }
+  const predicates = {
+    'checked-predicate': ['cache.has(target) ? cache : target', 'let cache = initial; expose(run);'],
+    'retained-predicate-arms': ['cache.has(target) ? left : right', 'let cache = initial; expose(run);'],
+    'plain-predicate': ['predicate(target) ? cache : target', 'let cache = initial; expose(run);'],
+    'late-predicate-receiver': ['cache.has(target) ? target : cache', 'expose(run); let cache = initial;'],
+  };
+  for (const [name, [argument, initialization]] of Object.entries(predicates)) {
+    const source = `export function setup(owner, predicate, initial, eventual, expose, left, right, caught) {
+      function bind() {
+        const run = () => {
+          try { return owner.open(${argument}); } catch (error) { return caught(error); }
+        };
+        ${initialization}
+        return run;
+      }
+      const run = bind();
+      let target = eventual;
+      return run;
+    }`;
+    const original = await load(source, 'setup');
+    if (name === 'checked-predicate') {
+      assert.deepEqual(observePredicate(original, true, true, undefined, true),
+        {trace: ['outer lookup', 'inner lookup', 'caught TDZ'], result: null});
+      assert.deepEqual(observePredicate(original, false, false, undefined, true),
+        {trace: ['outer lookup', 'inner lookup', 'predicate call', 'outer call'], result: 'target'});
+    } else if (name === 'late-predicate-receiver') {
+      assert.deepEqual(observePredicate(original, true, true, undefined, true),
+        {trace: ['outer lookup', 'caught TDZ'], result: null});
+    }
+    for (const opt of [0, 2]) {
+      const recovered = await load(published(name, source, opt, 24), 'setup');
+      const faults = [undefined, 'outer lookup', 'inner lookup', 'predicate call', 'outer call'];
+      for (const early of [false, true]) for (const take of [false, true]) {
+        for (const fault of faults) for (const replace of [false, true]) {
+          const args = [early, take, fault, replace];
+          assert.deepEqual(observePredicate(recovered, ...args), observePredicate(original, ...args),
             JSON.stringify([name, opt, ...args]));
           ++comparisons;
         }

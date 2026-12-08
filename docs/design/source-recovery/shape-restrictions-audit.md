@@ -1,5 +1,29 @@
 # 按用户要求进行的恢复条件审计
 
+<a id="checked-predicate-reference-2026-12-08"></a>
+
+## 条件实参中的带守卫谓词调用（2026-12-08）
+
+1. **共因。** 分相组合已证明谓词的成员读取、TDZ 实参和原调用，但
+   发布后只为直接实参及 Phi 臂启动选择发现。外层调用的前缀也只借用
+   普通组合及已保存结果，因而在原谓词成员读取处拒绝。真实记录和
+   O0/O2 夹具在同一前缀义务拒绝。
+   [真实记录与 SDK 追踪](../../../artifacts/decompile/main-f0555-n2-composition-trace/) ·
+   [基线夹具拒绝](../../../artifacts/decompile/main-f0555-n2-publication/baseline-checked-argument.log)
+2. **近邻与反例。** 永久夹具涵盖带守卫成员谓词、普通函数谓词、保留
+   参数的条件臂和迟初始化的接收者。替换已取得的外层方法后仍调用原方法；
+   接收者和实参分别处于 TDZ 时，内层 getter 是否执行由原先的求值
+   顺序决定。原生无保护路线的已完整输出也参与定向对照。
+   [行为对照](../../../tests/integration/nested_checked_argument.mjs)
+3. **适用条件。** 谓词须通过现有内联用点消费已证明的成员调用，调用结果
+   在条件入口可用，原始异常分派和局部阶段仍由前缀验证。独立结果或
+   未通过顺序与快照验证的调用不能作为谓词前缀。
+4. **所有者。** 普通与带守卫的 `Composition` 使用同一个
+   `ExposesReferencePredicate`。选择前缀消费已验证的组合根，经同一个
+   `ReferenceCommit` 验证提交再交给后续选择与树检查。沿用原图、已登记
+   的组合根和现有异常状态，无新增控制图或求解器。
+   [四个同模块副本的输出](../../../artifacts/decompile/main-f0555-n2-verified/results.json)
+
 <a id="nested-checked-suffix-2026-12-08"></a>
 
 ## 条件操作数后的 TDZ 读取（2026-12-08）
