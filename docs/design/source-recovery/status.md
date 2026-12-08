@@ -1,5 +1,28 @@
 # 当前状态
 
+## 仓内动态 ABC `d0de4fe4` · RecentActivityListController 双层弹帧（2026-12-08）
+
+- `6753416/RecentActivityListController.mjs` 的 `6755845/loadActivities`
+  在关闭失败后可经内外两层处理器到达用户 `catch`，此时已多弹出两层
+  词法帧。原图探索记录了深度 0、1、2 并存。深度 2 时，PC `97901`
+  从 `GlobalEnv[3 + 6]` 读取 `SHARED_FUNCTION_CLASS_WITHOUT_PROTO`
+  对应的内部 `JSHClass`。锁定运行时的属性读取没有对此值提供必然
+  抛出语言异常的保证。PC `98017` 若执行，会沿 `GlobalEnv[1]` 取得
+  共享对象构造器，再按词法布局读其内部字段。
+- 保留接收者和标签读取顺序的同形 SDK 夹具，经 O0 与 O2 编译后
+  都在 DevEco 预览器完成了两个正常场景，随后在迭代器关闭失败场景终止于
+  `SIGSEGV`。日志分别记录退出值 `139` 和 `-11`。这次运行确立了
+  原生故障的可能性，未定位夹具的故障指令或观察到原应用执行 PC
+  `98017`。只读标签的旧夹具发生 `ReferenceError`，其结果无法
+  证明原先的属性读取必然抛出语言异常。
+- 以 `ade5d5650` 用 `--workers 8` 定向复验，记录仍为部分恢复
+  （`source_status=4`），仅省略 `loadActivities`，原标记记录输入
+  证明位置 PC `92279`。已发布片段通过 Node 语法检查。精确恢复仍需
+  表达并验证跨处理器保留的多种帧状态及这些状态下的实际行为。
+  [原图深度见证](../../../artifacts/decompile/main-journal-recent-conditional-reachability/verification.json) ·
+  [预览器 O0/O2 结果](../../../artifacts/decompile/llm-reentry-guard-claude/handler-verification.json) ·
+  [当前定向清单](../../../artifacts/decompile/main-recent-handler-boundary-ade5d5650/result.json)
+
 ## 外部动态 ABC · 分相短路臂中的嵌套调用实参（2026-12-08）
 
 - `f0272/5386151` 的 `n6.mjs` 普通导出转完整。
