@@ -1,5 +1,36 @@
 # 当前状态
 
+## 动态 ABC `f0328` · FavouritePlugin.mjs 的保留空值实参（2026-12-08）
+
+- `3144294/FavouritePlugin.mjs` 由拒绝转完整。方法 `3144555` 先求
+  出三路控制汇合的三个值，再读取 `addFavourites`，接着对三个实参
+  应用 `??`，调用 `newFavourite` 并装入数组。PC `770` 恢复原生
+  调用且保留非空位置。普通导出只写 8,747 字节源码，与调试源码
+  逐字节一致并通过 Node 语法检查。
+- 旧队列把三个已可用的汇合值登记为包装后的外层 Reference 必须
+  重新完成的联动依赖，而现有实参区间实际只负责三个 `??` 分支。
+  现在用本地联动域已有的支配和可用性证明确认读取前已完成的值，
+  保留它们的来边赋值。发生在成员读取之后的选择继续参与原区间的
+  独立校验。没有新增图、可用性求解或索引。
+- 请求 `--workers 8` 的定向对照共 75 条。目标转完整，其余 74 条
+  状态和产物逐字节一致。50 个 SDK 定向探针由 26 个完整增至全过。
+  23 项相关 CTest 通过，新增 418 组 O0/O2 行为对照，真实
+  `favorite` 方法与旧宿主输出的 297 组隔离轨迹一致。
+- 同一 ABC 的三条选择实际使用三个工作线程。一次配对导出的
+  墙钟为 0.859 → 0.785 秒，峰值 RSS 127,811,584 → 128,286,720
+  字节。控制计数 145 → 158、效果顺序 93 → 102、源码投影
+  221 → 276，包含完整方法继续执行的下游校验。迭代器关闭和完成
+  端口求解均为零。单方法重复 100、200、201、400 次保留值调用，
+  均完整并保留全部调用，候选分别耗时 0.099、0.176、0.178、
+  0.442 秒。设备和整包仍在定向范围之外。
+- 同一文件中的下一条 `3167775/FormInnerReportApiImpl.mjs` 仍在
+  方法 `3168144` 的 PC `298` 拒绝，前缀检查为 `kPrefixEvent`。
+  [定向对照](../../../artifacts/decompile/main-f0328-favourite-verified/comparison.json) ·
+  [源码位置](../../../artifacts/decompile/main-f0328-favourite-verified/positions.json) ·
+  [CTest](../../../artifacts/decompile/main-f0328-favourite-targeted-ctest/ctest.log) ·
+  [真实调用轨迹](../../../artifacts/decompile/main-f0328-favourite-behavior/result.json) ·
+  [规模探针](../../../artifacts/decompile/main-f0328-favourite-scaling/measurements.json)
+
 ## 动态 ABC `f0322` · 条件对象臂中的成员安装（2026-12-08）
 
 - `2032229/FeatureGuidancePage.mjs` 与 `2348626/NpsPage.mjs` 都由拒绝

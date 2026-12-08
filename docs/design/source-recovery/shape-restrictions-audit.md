@@ -1,5 +1,28 @@
 # 按用户要求进行的恢复条件审计
 
+## 原控制汇合值作为嵌套调用的空值实参（2026-12-08）
+
+1. **共因。** 原方法和固定 SDK 两项、三项 `??` 夹具在外层
+   `ReferenceRoute` 已取得全部选区。首个失败是
+   `closes_reference_joints` 仍要求在该区间内重新完成原控制汇合值，
+   原值在读取外层成员前已可用。无包装的调用可由后续的引用完成路线
+   恢复，单项及直接实参为基线对照。
+2. **近邻。** 普通参数、早先 if 的一、二、三路控制汇合、数组与对象
+   包装、无包装、空值回退产生副作用，以及保留值与调用内部选择混用，
+   均已定向验证。回归比较两个接收者的读取与调用、空值与假值、
+   原始异常位置和原调用值。实际 ABC 的方法可继续执行已有 `then`。
+3. **适用条件。** 原测试和保留边的 Phi 在成员读取点可用，且真实值
+   已由原来边定义。调用只读取此值，后续选择仍由原求值区间证明。
+   成员读取之后才产生的 Phi 不满足此条件，行为夹具在读取后才执行
+   该分支，并保留回退效果。端到端验证限于定向普通导出与隔离环境。
+4. **所有者。** `LocalJointDomains` 复用原 `ValueFlowProof`
+   分类调用的未完成依赖。引用校验 `Domain` 仍检查求值、可用性
+   和顺序，原来边由流与树验证维护。无新增求解、索引或图副本。
+   [基线关卡](../../../artifacts/decompile/main-f0328-favourite-joint-trace/app.log) ·
+   [O0/O2 近邻](../../../artifacts/decompile/main-f0328-favourite-counterexamples/results.json) ·
+   [行为回归](../../../tests/integration/nested_literal_call_reference.mjs) ·
+   [定向位置映射](../../../artifacts/decompile/main-f0328-favourite-verified/positions.json)
+
 ## 普通条件臂中的对象成员安装（2026-12-08）
 
 1. **共因。** `ConstructionDependencies` 对条件臂的初始事件统计

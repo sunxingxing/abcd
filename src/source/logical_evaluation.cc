@@ -3186,20 +3186,30 @@ std::vector<std::uint8_t> LocalJointDomains(const ValueProgram& graph,
       const auto* reference = std::get_if<JointReferenceOwner>(&proof.owner);
       if (!reference) continue;
       obligation.call = reference->call;
-      if (!proof.snapshot) continue;
-      budget.Step(std::bit_width(keep_calls.size()));
-      if (!std::binary_search(keep_calls.begin(), keep_calls.end(), reference->call)) continue;
+      if (proof.snapshot) {
+        budget.Step(std::bit_width(keep_calls.size()));
+        if (!std::binary_search(keep_calls.begin(), keep_calls.end(), reference->call)) continue;
+      }
       const auto property = MemberProperty(graph, *plan, reference->call);
-      const auto* save = std::get_if<OpId>(&graph.uses[proof.keep.value].owner);
-      if (!property || !save) continue;
+      if (!property) continue;
       const auto& read = graph.ops[property->value];
+      // An available incoming Phi supplies the tested and kept value as a
+      // binding read. Its earlier evaluation belongs outside this Reference.
+      // Across blocks use the same dominance proof as the local domain.
+      const auto available = [&] {
+        return (phi && phi->block == read.block) ||
+            ValueAvailableAt(graph, dominators(), proof.value, read.block, read.order);
+      };
+      if (!proof.snapshot) {
+        if (available()) obligation.call.reset();
+        continue;
+      }
+      const auto* save = std::get_if<OpId>(&graph.uses[proof.keep.value].owner);
+      if (!save) continue;
       const auto& first_save = graph.ops[save->value];
       const bool save_after_read = read.block == first_save.block ? read.order < first_save.order :
           ValueAvailableAt(graph, dominators(), *read.result, first_save.block, first_save.order);
-      // A Phi is available at its block entry. Across blocks borrow the
-      // same availability proof as the local joint classification.
-      if (save_after_read && ((phi && phi->block == read.block) ||
-              ValueAvailableAt(graph, dominators(), proof.value, read.block, read.order))) {
+      if (save_after_read && available()) {
         // Keep this value's ordinary incoming assignments. The proposed
         // save would otherwise fuse it across the original member read.
         obligation.call.reset();

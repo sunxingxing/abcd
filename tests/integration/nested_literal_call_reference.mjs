@@ -1375,11 +1375,106 @@ async function compareConditionalMemberArms() {
   return comparisons;
 }
 
+async function compareRetainedNullishInputs() {
+  const cases = [
+    ['array', 'let a,b; if (choice) { a=report.left(); b=report.middle(); }',
+      'target.add([factory.make(id, a ?? "A", b ?? "B")])'],
+    ['object', `let a,b,c;
+      if (choice === 1) { a=report.left(); b=report.middle(); c=report.right(); }
+      else if (choice === 2) { a=report.right(); b=report.left(); c=report.middle(); }`,
+      'target.box.add({arg: factory.make(id, a ?? "A", b ?? "B", c ?? "C")})'],
+    ['inline', '',
+      'target.box.add({arg: factory.make(id, (choice ? report.left() : report.right()) ?? report.emptyA(), (choice ? report.middle() : report.left()) ?? report.emptyB())})'],
+    ['mixed', 'let a; if (choice) a=report.left();',
+      'target.add([factory.make(id, a ?? report.emptyA(), (choice ? report.middle() : report.right()) ?? report.emptyB())])'],
+  ];
+  const observe = (run, choice, input, interrupt) => {
+    const events = [];
+    const injected = new Error('injected');
+    let revision = 0;
+    const event = (name, value, ...args) => {
+      events.push([name, ...args]);
+      if (events.length === interrupt) throw injected;
+      return value;
+    };
+    const makeOuter = surface => function (value) {
+      assert.equal(this, surface);
+      return event('outer invoke', value, value);
+    };
+    const getOuter = surface => {
+      const saved = revision;
+      return event('outer lookup', function (value) {
+        event('outer revision', undefined, saved);
+        return Reflect.apply(makeOuter(surface), this, [value]);
+      }, saved);
+    };
+    const box = {get add() { return getOuter(box); }};
+    const target = {
+      get add() { return getOuter(target); },
+      get box() { return event('box', box); },
+    };
+    const factory = {get make() {
+      const saved = revision;
+      return event('factory lookup', function (id, ...args) {
+        assert.equal(this, factory);
+        ++revision;
+        return event('factory invoke', [id, ...args], saved);
+      }, saved);
+    }};
+    const report = Object.fromEntries(
+      ['left', 'middle', 'right', 'emptyA', 'emptyB'].map((name, i) =>
+        [name, function () {
+          assert.equal(this, report);
+          return event(name, i < 3 ? input[i] : name, ++revision);
+        }]));
+    try { return {events, value: run(target, factory, 5, choice, report)}; }
+    catch (error) {
+      assert.equal(error, injected);
+      return {events, threw: true};
+    }
+  };
+  let comparisons = 0;
+  for (const [name, prefix, call] of cases) {
+    const source = `export function run(target, factory, id, choice, report) {
+      ${prefix}
+      return ${call};
+    }`;
+    const original = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).run;
+    const input = join(directory, `retained-nullish-${name}.js`);
+    writeFileSync(input, source);
+    for (const opt of [0, 2]) {
+      const output = join(directory, `retained-nullish-${name}-O${opt}`);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=24',
+        `--opt-level=${opt}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const row = records.find(record => record.source_status !== 2);
+      assert.ok(row?.source_complete, `${output} ${JSON.stringify(row?.source_failure)}`);
+      const recovered = (await import(pathToFileURL(join(output, row.source)))).run;
+      for (const choice of [0, 1, 2]) for (const values of [[null, undefined, ''], [false, 0, 8]]) {
+        const expected = observe(original, choice, values);
+        if (choice === 1 && name !== 'mixed') {
+          const operations = expected.events.map(([event]) => event);
+          assert.equal(operations.indexOf('left') < operations.indexOf('outer lookup'), name !== 'inline');
+        }
+        for (let interrupt = 0; interrupt <= expected.events.length; ++interrupt) {
+          assert.deepEqual(observe(recovered, choice, values, interrupt),
+            observe(original, choice, values, interrupt), `${name}/O${opt}/${choice}/${interrupt}`);
+          ++comparisons;
+        }
+      }
+    }
+  }
+  return comparisons;
+}
+
 try {
   if (mode === 'completed-literals') {
     console.log(`Completed literal arguments: ${await compareCompletedLiteralArguments()} behavior comparisons passed`);
     console.log(`Nested accessor arguments: ${await compareNestedAccessorArguments()} behavior comparisons passed`);
     console.log(`Conditional member arms: ${await compareConditionalMemberArms()} behavior comparisons passed`);
+    console.log(`Retained nullish inputs: ${await compareRetainedNullishInputs()} behavior comparisons passed`);
   } else if (mode === 'phased-children') {
     console.log(`Phased literal children: ${await comparePhasedLiteralChildren()} behavior comparisons passed`);
   } else await compareNestedLiteralReferences();
