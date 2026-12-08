@@ -3200,7 +3200,8 @@ class ConstructionArmTrial {
       : plan_(plan), dependencies_(dependencies), budget_(budget), regions_(regions), independent_(independent), effects_(effects) {}
 
   bool Ready(const ValueProgram& graph, const SelectionIndex& index, DomainIndex& domain,
-      const SelectionRegion& selection, std::vector<Interval>& intervals, const std::vector<SelectionBlock>& used) {
+      const SelectionRegion& selection, std::vector<Interval>& intervals, const std::vector<SelectionBlock>& used,
+      OpId call, const ReferencePrefixIndex& prefixes) {
     if (!dependencies_ || dependencies_->Ready(selection)) return true;
     std::vector<ArmFrame> stack;
     AppendScratch(stack, Required(selection), budget_);
@@ -3237,7 +3238,7 @@ class ConstructionArmTrial {
           if (!dependencies_->Ready(member)) AppendScratch(stack, Required(member), budget_);
           continue;
         }
-        if (!BuildArm(graph, index, domain, arm, *frame.route, intervals, used)) return false;
+        if (!BuildArm(graph, index, domain, arm, *frame.route, intervals, used, call, prefixes)) return false;
         frame.route.reset();
         budget_.Release(frame.route_bytes);
         frame.route_bytes = 0;
@@ -3286,12 +3287,12 @@ class ConstructionArmTrial {
       budget_.Release(bytes);
       new_objects_ = false;
     }
-    if (dependencies_) dependencies_->ClearArmCopyCredits();
+    if (dependencies_) dependencies_->ClearArmCredits();
     original_.clear(); arms_.clear(); bound_.clear();
   }
 
   void Release() {
-    if (dependencies_) dependencies_->ClearArmCopyCredits();
+    if (dependencies_) dependencies_->ClearArmCredits();
     const auto bytes = original_.capacity() * sizeof(Change) + arms_.capacity() * sizeof(ConstructionDependencies::Arm) +
         bound_.capacity() * sizeof(BoundFieldSelection);
     std::vector<Change>{}.swap(original_);
@@ -3315,7 +3316,8 @@ class ConstructionArmTrial {
 
   bool BuildArm(const ValueProgram& graph, const SelectionIndex& index, DomainIndex& domain,
       const ConstructionDependencies::Arm& arm, const ConstructionArmRoute& route,
-      std::vector<Interval>& intervals, const std::vector<SelectionBlock>& used) {
+      std::vector<Interval>& intervals, const std::vector<SelectionBlock>& used,
+      OpId call, const ReferencePrefixIndex& prefixes) {
     TreeCheckBudget scratch(budget_.Remaining());
     const bool ready = [&] {
       ConstructionMembers members;
@@ -3357,7 +3359,36 @@ class ConstructionArmTrial {
         plan_.logical_values[member->merged.value] = member->branch;
         dependencies_->Refresh(member->merged);
       }
-      if (!dependencies_->CoverArmCopies(arm, route.selections)) return false;
+      if (!dependencies_->Ready(arm)) {
+        std::size_t prefix_bytes;
+        bool covered;
+        {
+          std::vector<ConstructionDependencies::PendingPrefix> pending_prefixes;
+          if (!prefixes.branches.empty()) for (const auto* member : route.selections) {
+            budget_.Step();
+            const auto i = static_cast<std::size_t>(member - regions_.data());
+            if (prefixes.routed[i] != call) continue;
+            for (const auto branch : member->arm_prefixes) {
+              budget_.Step();
+              const auto child = prefixes.branches[branch.value];
+              if (!child) continue;
+              const auto& prefix = regions_[*child];
+              const auto& consumer = index.consumers[branch.value];
+              // The enclosing Reference's prefix pass must check this exact
+              // occurrence before the trial can publish. It keeps the value
+              // only on the verified incoming edge of this member.
+              if (prefix.prefix_parent != member->branch || !prefix.complete_phi ||
+                  !consumer.InlineUse() || plan_.logical_values[prefix.merged.value] || !consumer.keep) continue;
+              AppendScratch(pending_prefixes,
+                  ConstructionDependencies::PendingPrefix{prefix.merged, member->merged, *consumer.keep}, budget_);
+            }
+          }
+          covered = dependencies_->CoverArmDependencies(arm, route.selections, pending_prefixes);
+          prefix_bytes = pending_prefixes.capacity() * sizeof(ConstructionDependencies::PendingPrefix);
+        }
+        budget_.Release(prefix_bytes);
+        if (!covered) return false;
+      }
       AppendScratch(arms_, arm, budget_);
       for (const auto& effect : bound) { budget_.Step(); AppendScratch(bound_, effect, budget_); }
       return true;
@@ -3543,10 +3574,12 @@ std::vector<SelectionRegion> CompleteReferenceRoutes(const ValueProgram& graph, 
     ConstructionArmTrial arm_trial(plan, dependencies ? &*dependencies : nullptr, budget, regions, independent, effects);
     for(const bool through:{false,true}) {
       const auto& references=through?literal_references:plain_references;
+      const auto& prefixes = through ? literal_prefixes : plain_prefixes;
       if(references.roots[i]!=call || !ReferenceRoute(graph,regions,references,domain_index,call,route,budget))continue;
       const auto try_route = [&] {
         const auto ready = [&](const SelectionRegion& region) {
-          return MemberReferencesReady(graph, plan, region, budget) && arm_trial.Ready(graph, index, domain_index, region, intervals, used);
+          return MemberReferencesReady(graph, plan, region, budget) &&
+              arm_trial.Ready(graph, index, domain_index, region, intervals, used, call, prefixes);
         };
         if (!std::all_of(route.begin(), route.end(), [&](const auto* region) {
               budget.Step(); return !reference_owned[region->branch.value] && ready(*region);
@@ -3559,7 +3592,6 @@ std::vector<SelectionRegion> CompleteReferenceRoutes(const ValueProgram& graph, 
           if ((through && !object) || !domain.Build(selected)) return false;
         }
         if(std::none_of(selected.begin(),selected.end(),[&](const auto& item){return item.first==*property && item.second==graph.ops[i].first_use;})) return false;
-        const auto& prefixes = through ? literal_prefixes : plain_prefixes;
         const auto& alternate = through ? plain_prefixes : literal_prefixes;
         scoped_prefixes.Clear(budget);
         for(const auto r:prefixes.For(call)) {
