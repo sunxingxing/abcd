@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const [decompiler, compiler, build] = process.argv.slice(2);
@@ -73,23 +73,124 @@ function observe(run, variant, value, failure, replace) {
 }
 
 const scratch = mkdtempSync(join(build, "abcd-predicate-snapshot-order-"));
+function recover(name, input, level) {
+  const output = join(scratch, `${name}-${level}`);
+  const abc = `${output}.abc`;
+  execFileSync(compiler, ["--module", "--merge-abc", `--opt-level=${level}`,
+    "--extension=js", `--record-name=${name}`, `--output=${abc}`, input]);
+  execFileSync(decompiler, [abc, output, "--debug-artifacts", "--value-source",
+    "--language-source", "--workers", "8"]);
+  const records = JSON.parse(readFileSync(join(output, "manifest.json"))).records
+    .filter(row => row.source_status !== 2);
+  assert.equal(records.length, 1, `${name} O${level}`);
+  assert.equal(records[0].source_status, 0, JSON.stringify(records[0]));
+  return join(output, records[0].source);
+}
+
+function observeDeferred(make, setLogger, flag, replacement, failure, early) {
+  const trace = [];
+  const token = Symbol("exception identity");
+  const step = event => {
+    trace.push(event);
+    if (event === failure) throw token;
+  };
+  const log = {
+    get info() {
+      step("lookup");
+      return function (tag, text) {
+        assert.equal(this, log);
+        step("call");
+        return [tag, text];
+      };
+    },
+  };
+  const owner = {
+    get flag() {
+      step("flag");
+      if (replacement) Object.defineProperty(log, "info", {
+        value(tag, text) {
+          assert.equal(this, log);
+          step("replacement");
+          return [tag, text];
+        },
+      });
+      return flag;
+    },
+    caught(error) {
+      assert.equal(this, owner);
+      step("caught");
+      if (error === token) return "caught token";
+      assert.ok(error instanceof ReferenceError);
+      return "caught TDZ";
+    },
+  };
+  const report = () => { step("report"); return "reported"; };
+  const reply = { get kind() { step("kind"); return "kind"; } };
+  const invoke = run => run(owner, report, reply);
+  setLogger(log);
+  let result;
+  try {
+    const run = make(fn => { if (early) result = invoke(fn); });
+    if (!early) result = invoke(run);
+  } catch (error) {
+    assert.equal(error, token);
+    result = "threw token";
+  }
+  return { trace, result };
+}
+
+async function verifyDeferredSnapshots() {
+  const dependency = join(scratch, "log.mjs");
+  writeFileSync(dependency, "export let logger; export function setLogger(log) { logger = log; }");
+  const { setLogger } = await import(pathToFileURL(dependency));
+  let count = 0;
+  for (const [name, yes] of [["deferred", '"yes"'], ["deferred-call", "report()"],
+    ["deferred-optional", "reply?.kind"]]) {
+    const input = join(scratch, `${name}.mjs`);
+    writeFileSync(input, `import { logger } from "./log.mjs";
+      export function make(expose) {
+        const run = function(owner, report, reply) {
+          try {
+            const value = owner.flag;
+            return logger.info(tag, "reported " + (value ? ${yes} : "no") + ".");
+          } catch (error) { return owner.caught(error); }
+        };
+        expose(run);
+        let tag = "map";
+        return run;
+      }`);
+    const original = await import(pathToFileURL(input));
+    for (const level of [0, 2]) {
+      const file = recover(name, input, level);
+      const recoveredLog = join(dirname(file), "log.mjs");
+      copyFileSync(dependency, recoveredLog);
+      const recovered = await import(pathToFileURL(file));
+      const recoveredDependency = await import(pathToFileURL(recoveredLog));
+      // An early invocation reaches the getter before the checked TDZ read.
+      // Re-evaluating the getter inside the ternary would miss that event.
+      assert.deepEqual(observeDeferred(recovered.make, recoveredDependency.setLogger,
+        true, false, null, true), { trace: ["flag", "lookup", "caught"], result: "caught TDZ" });
+      for (const flag of [false, true]) for (const replacement of [false, true])
+        for (const early of [false, true]) for (const failure of [null, "flag", "lookup", "caught",
+          "report", "kind", "call", "replacement"]) {
+          const args = [flag, replacement, failure, early];
+          assert.deepEqual(observeDeferred(recovered.make, recoveredDependency.setLogger, ...args),
+            observeDeferred(original.make, setLogger, ...args),
+            `${name} O${level} flag=${flag} replacement=${replacement} early=${early} failure=${failure}`);
+          ++count;
+        }
+    }
+  }
+  return count;
+}
+
 try {
   for (const [name, source] of variants) {
     const input = join(scratch, `${name}.mjs`);
     writeFileSync(input, source);
     const original = await import(pathToFileURL(input));
     for (const level of [0, 2]) {
-      const output = join(scratch, `${name}-${level}`);
-      const abc = `${output}.abc`;
-      execFileSync(compiler, ["--module", "--merge-abc", `--opt-level=${level}`,
-        "--extension=js", `--record-name=${name}`, `--output=${abc}`, input]);
-      execFileSync(decompiler, [abc, output, "--debug-artifacts", "--value-source",
-        "--language-source", "--workers", "8"]);
-      const records = JSON.parse(readFileSync(join(output, "manifest.json"))).records
-        .filter(row => row.source_status !== 2);
-      assert.equal(records.length, 1, `${name} O${level}`);
-      assert.equal(records[0].source_status, 0, JSON.stringify(records[0]));
-      const file = join(output, records[0].source);
+      const file = recover(name, input, level);
       const recovered = await import(pathToFileURL(file));
       if (name === "argument") {
         // With no intervening event, keep the second read's assignment within
@@ -106,7 +207,8 @@ try {
       }
     }
   }
-  console.log("predicate_snapshot_order_source_test passed 960 comparisons");
+  const deferred = await verifyDeferredSnapshots();
+  console.log(`predicate_snapshot_order_source_test passed ${960 + deferred} comparisons`);
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }

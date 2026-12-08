@@ -508,16 +508,18 @@ static PhasePredicatePrefixes IndexPhasePredicate(const analysis::ValueProgram& 
     budget.Release(budget.ActiveBytes() - before - retained);
     if (count) {
       std::vector<OpId> effect_roots;
-      if (!plan.phase_compositions.empty() || (discharge_cell_guards && plan.cells)) {
+      const bool composed = !plan.phase_compositions.empty() || !plan.checked_compositions.empty();
+      if (composed || (discharge_cell_guards && plan.cells)) {
         budget.Array(effect_roots, roots.size()); budget.Step(roots.size());
         std::copy(roots.begin(), roots.end(), effect_roots.begin());
       }
-      if (!plan.phase_compositions.empty()) {
+      if (composed) {
         std::vector<std::uint8_t> intervals;
         budget.Array(intervals, roots.size());
-        for (const auto root : plan.phase_compositions) {
-          budget.Step(); Require(root.value < roots.size()); intervals[root.value] = 1;
-        }
+        for (const auto* composition : {&plan.phase_compositions, &plan.checked_compositions})
+          for (const auto root : *composition) {
+            budget.Step(); Require(root.value < roots.size()); intervals[root.value] = 1;
+          }
         // A composed expression owns the effects of its operands at their
         // original occurrences. A foreign interval must still separate an
         // earlier retained value from a later test, even when its final root
