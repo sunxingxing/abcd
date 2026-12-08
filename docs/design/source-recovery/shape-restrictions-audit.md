@@ -1,5 +1,28 @@
 # 按用户要求进行的恢复条件审计
 
+<a id="private-array-cursor-2026-12-08"></a>
+
+## 展开接收者的私有数组游标（2026-12-08）
+
+1. **共因。** 普通选择区间回放把已有数组证明的游标读取计为独立效果。
+   这个额外效果让数组构造结束至成员读取之间出现空隙，阻断了原调用引用。
+   `ThirdSelectPhotoGridBase.ets` 的 PC `294` 和独立 SDK 夹具都复现
+   了相同的区间拒绝。相同实参使用普通外部接收者时区间已成立。
+   [实际区间与 SDK 对照](../../../artifacts/decompile/main-f0508-grid-base-normal-trace/)
+2. **近邻与反例。** API 18/24 的 O0/O2 行为测试覆盖展开后追加、计算
+   成员键、条件或空值实参、迭代器异常和已取得方法的替换。外部显式读取
+   `.length` 时，方法 getter 修改的长度必须能被随后的实参读取观察到。
+   另一个对照在方法读取前观察长度，验证该调用仍在原位置。
+   [648 组新增行为对照](../../../tests/integration/literal_member_receiver.mjs)
+3. **适用条件。** 事件必须由数组构造证明发布为 `kArrayCursor`。数组
+   的真实展开、构造和值读取仍保留原顺序。去除游标的独立计数后，原成员
+   位置、真实操作之间的连续性和唯一消费仍由区间校验负责。
+4. **所有者。** 数组初始化的用点普查区分私有游标和可观察的长度值，
+   `VerifyArrayInitializationStructure` 重放构造。普通逻辑区间的构建
+   与独立复验共用 `Events`，消费同一份类型化放置，沿用现有图、索引和
+   求解入口。此前分相对象字段的数组用点证明由既有夹具复验。
+   [定向回编、位置及计数](../../../artifacts/decompile/main-f0508-grid-base-verified-target/results.json)
+
 <a id="selected-array-object-fields-2026-12-08"></a>
 
 ## 条件数组展开作为对象字段（2026-12-08）

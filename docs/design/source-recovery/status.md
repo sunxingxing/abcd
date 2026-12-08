@@ -1,5 +1,34 @@
 # 当前状态
 
+## 动态 ABC `f0508` · 展开接收者的私有数组游标（2026-12-08）
+
+- `3010965/ThirdSelectPhotoGridBase.ets` 由拒绝转完整。方法 `3029252`
+  在 PC `289` 展开 `map` 的结果，PC `300` 取得 `indexOf`，之后在
+  PC `308` 读取 `this.param` 并求值可选属性与 `?? -1`，最后在
+  PC `359` 用原数组接收者调用。正式与调试源码逐字节相同，共
+  291,357 字节。12 个对应的原始位置有非空映射，发布原文通过 SDK
+  O0/O2 回编。
+- 普通求值区间消费数组初始化的游标证明。PC `294` 的私有长度读取
+  保留原址，外层区间不再给它增加一次语言效果。可被用户观察的长度读取
+  仍由普通对象读取路径验证，展开、方法、实参与调用继续按原顺序核对。
+  [通用性审计](shape-restrictions-audit.md#private-array-cursor-2026-12-08)
+- 120 个 SDK 小配置中，24 个由拒绝转完整，96 个保持完整。集成夹具
+  增加 648 次行为对照。8 项定向 CTest 通过，`retained_literal_snapshot_source_test`
+  的 `caught-O0` 在基线和候选都已输出完整，旧断言期待拒绝。
+- 与 `b6c22eeda` 对照，151 条既有定向记录的制品和阶段调用次数逐项一致。另在
+  两个 ABC 的 11 条记录上用 `--workers 8` 对照，仅目标的源码和位置
+  发生变化。目标所在批次效果顺序调用 1,737 → 1,877、控制构建
+  2,033 → 2,276、求值 1,886 → 2,119、源码图投影 2,665 → 3,634，
+  完整恢复后包含更多下游阶段。关闭及完成端口求解分别仍为 21 次和
+  2 次。候选批次峰值 RSS 235,782,144 字节。验证范围为定向记录和
+  夹具。后续三个肖像组件已确认完整，下一条仍拒绝的是
+  `f0508/3468616/ProtagonistPlanetAreaDataSource.ets` 方法 `3469465`
+  的 PC `421`。
+  [定向记录、位置与回编](../../../artifacts/decompile/main-f0508-grid-base-verified-target/results.json) ·
+  [既有制品对照](../../../artifacts/decompile/main-f0508-grid-base-parity/comparison.json) ·
+  [SDK 对照](../../../artifacts/decompile/main-f0508-grid-base-sdk-candidate/results.json) ·
+  [定向 CTest](../../../artifacts/decompile/main-f0508-grid-base-ctest/ctest.log)
+
 ## 动态 ABC `f0508` · 条件数组展开作为对象字段（2026-12-08）
 
 - `f0508/2781526` 和 `f0509/188230` 的 `ReminderService.ets` 由拒绝转完整。
