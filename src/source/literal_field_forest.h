@@ -1,7 +1,7 @@
 #ifndef ABCD_SOURCE_LITERAL_FIELD_FOREST_H_
 #define ABCD_SOURCE_LITERAL_FIELD_FOREST_H_
 #include <algorithm>
-#include "evaluation_plan.h"
+#include "assignment_values.h"
 #include "tree_checks.h"
 namespace abcd::source {
 struct EvaluationSequence;
@@ -54,6 +54,27 @@ bool NormalExpressionRoot(const analysis::ValueOp&, const OpEvaluation&);
 bool NormalDiscardedExpression(const analysis::ValueOp&, const OpEvaluation&);
 bool DiscardedArgumentEffect(const analysis::ValueOp&, const OpEvaluation&);
 bool LinearArgumentEffect(const analysis::ValueOp&, const OpEvaluation&);
+// A later argument cannot own a save whose value any earlier argument needs.
+bool ArgumentSnapshotReadsFollow(const analysis::ValueProgram&, const EvaluationPlan&,
+    analysis::OpId save, analysis::UseId argument, TreeCheckBudget&);
+// A discarded or saved prefix may read a snapshot prepared immediately
+// before it in the original effect sequence. This query establishes only
+// their value dependency. The caller proves the interval and catch behavior.
+template<class Match, class Budget>
+std::optional<analysis::OpId> ArgumentPrefixSnapshot(const analysis::ValueProgram& graph,
+    const EvaluationPlan& plan, analysis::OpId consumer, Match match, Budget& budget) {
+  if (consumer.value >= graph.ops.size()) return {};
+  const auto& parent = graph.ops[consumer.value];
+  for (std::uint32_t i = 0; i < parent.use_count; ++i) {
+    budget.Step();
+    const analysis::UseId use{parent.first_use.value + i};
+    const auto producer = EvaluationProducer(graph, plan, use);
+    if (producer && plan.operations[producer->value].temporary &&
+        NormalExpressionRoot(graph.ops[producer->value], plan.operations[producer->value]) && match(*producer))
+      return producer;
+  }
+  return {};
+}
 // Wiring of the two original events. The family authorizes the native
 // receiver check separately, and the corridor still owns order and catches.
 std::optional<analysis::OpId> ReceiverArgumentLoad(const analysis::ValueProgram&,

@@ -3480,6 +3480,11 @@ if(BUILD_TESTING)
         $<TARGET_FILE:abc_structure>
         "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
         ${CMAKE_CURRENT_BINARY_DIR})
+      add_test(NAME argument_snapshot_prefix_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/argument_snapshot_prefix.mjs
+        $<TARGET_FILE:abc_structure>
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        ${CMAKE_CURRENT_BINARY_DIR})
       add_test(NAME shared_argument_immediates_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/shared_argument_immediates.mjs
         $<TARGET_FILE:abc_structure>

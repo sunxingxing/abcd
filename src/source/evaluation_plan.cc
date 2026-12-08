@@ -1123,14 +1123,16 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
           // and the snapshots around it. A save here cannot move behind a
           // read in an earlier argument. The ordinary discarded suffix still
           // applies to every argument.
-          const bool statement_prefix = last_argument_store &&
+          const bool first_argument = FirstEagerCallArgument(op, use);
+          const bool statement_prefix = first_argument && last_argument_store &&
               groups[last_argument_store->value].end <= expected &&
-              sequence.Before(*callee, *last_argument_store) && FirstEagerCallArgument(op, use);
+              sequence.Before(*callee, *last_argument_store);
           const auto root = prefix_end[expected];
           if (groups[root.value].end != expected || !groups[root.value].count ||
               !sequence.Before(*callee, root) || !sequence.Before(root, {index})) continue;
           auto& prefixes = plan.argument_prefixes;
           const auto first = prefixes.roots.size();
+          std::optional<analysis::OpId> later;
           while (expected && expected <= last_argument_effect) {
             field_budget.Step();
             const auto prefix = prefix_end[expected];
@@ -1150,7 +1152,10 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
                   !sequence.Before(*callee, *receiver) || !sequence.Before(*receiver, prefix) ||
                   prefixes.Owns(*receiver) || LiteralFieldPrefix(plan, *receiver)) break;
             } else if (!(statement_prefix ? LinearArgumentEffect(graph.ops[prefix.value], plan.operations[prefix.value]) :
-                         NormalDiscardedExpression(graph.ops[prefix.value], plan.operations[prefix.value]))) break;
+                         NormalDiscardedExpression(graph.ops[prefix.value], plan.operations[prefix.value])) &&
+                !(later && ArgumentPrefixSnapshot(graph, plan, *later,
+                    [&](analysis::OpId save) { return save == prefix; }, field_budget) &&
+                    ArgumentSnapshotReadsFollow(graph, plan, prefix, use, field_budget))) break;
             if (prefixes.operands.empty()) {
               field_budget.Array(prefixes.operands, graph.uses.size());
               field_budget.Array(prefixes.owners, graph.ops.size());
@@ -1167,6 +1172,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
             };
             attach(prefix, interval.count);
             if (receiver) attach(*receiver, groups[receiver->value].count);
+            later = receiver.value_or(prefix);
           }
           if (prefixes.roots.size() != first) {
             const auto count = prefixes.roots.size() - first;

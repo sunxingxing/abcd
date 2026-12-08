@@ -561,6 +561,13 @@ bool PhaseCorridors::MatchesArgumentPrefix(OpId prior, OpId call, UseId input,
       BeforeInSequence(prior, prefix) && BeforeInSequence(prefix, call) && !NeedsLocalStage(prefix))) return false;
   if (NormalDiscardedExpression(graph_.ops[prefix.value], plan_.operations[prefix.value])) return true;
   TreeCheckBudget uses(budget_.Remaining());
+  if (position + 1 < prefixes.size() &&
+      ArgumentPrefixSnapshot(graph_, plan_, prefixes[position + 1],
+          [&](OpId save) { return save == prefix; }, uses) &&
+      ArgumentSnapshotReadsFollow(graph_, plan_, prefix, input, uses)) {
+    budget_.Step(uses.Work());
+    return true;
+  }
   const bool receiver = ReceiverArgumentPrefix(graph_, plan_, prefixes, position, input, uses);
   budget_.Step(uses.Work());
   return receiver;

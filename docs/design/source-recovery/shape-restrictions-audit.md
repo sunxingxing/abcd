@@ -1,5 +1,29 @@
 # 按用户要求进行的恢复条件审计
 
+## 实参前缀中的共享保存值（2026-12-08）
+
+1. **共因。** `c4.mjs` 的成员读取在原始 PC `80`，随后先保存类，
+   再读其 `prototype` 并构造实例。丢弃结果的读取可以放到实参前缀，
+   旧计划只在已有其他语句写入证据时接纳它依赖的保存值。SDK O0/O2
+   的匿名派生类实例作实参，以及 `try` 中的同一形态均复现。
+2. **近邻。** 位于首个或后续实参、计算成员、带显式 `try` 及单独预建类
+   均已验证。测试注入成员、继承链、构造和调用错误，并让 getter 替换
+   自己以检出重读。第一实参观察保存值而后续实参再读的变体仍拒绝。
+   自引用命名类仍需核对类绑定所属的环境；跨多个尚未归属的表达式
+   的读者也缺少可复用的实参归属。
+3. **适用条件。** 保存值必须由已经归属的后续前缀读取，并在原效果
+   顺序上完成紧接的区间。移动到后续实参时，复制链上的每一处真实读取
+   需要落在已知不会提前求值的实参。完整求值和树校验仍分别核对
+   求值顺序、可用性、原接收者及异常暂存。没有类名、opcode 序列或
+   原 CFG 块布局要求。
+4. **所有者。** 普通和分相共用 `ArgumentPrefixSnapshot` 及
+   `ArgumentSnapshotReadsFollow`，借用现有 `ArgumentPrefixes`、
+   `EvaluationProducer` 和 SSA 使用链。分相独立校验在既有
+   `PhaseCorridors` 上复核原路径和异常。没有新图或重新求解。
+   [原始指令](../../../artifacts/decompile/main-f0230-c4-instructions/350566.pa) ·
+   [SDK 回归](../../../tests/integration/argument_snapshot_prefix.mjs) ·
+   [逐条对照](../../../artifacts/decompile/main-f0230-c4-final-parity/comparison.json)
+
 ## 括号外调用的普通 JavaScript 发布（2026-12-08）
 
 1. **共因。** `z25.mjs` 和 SDK O0/O2 的调用需消费同一合流
