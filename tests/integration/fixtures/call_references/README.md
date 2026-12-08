@@ -27,10 +27,10 @@ DevEco Studio's bundled es2abc (`--bc-version` 24.0.0.0), command
 | `phrewritearm` | The selected arm replaces `obj.f` inside a concatenation | complete, Node-equal trace |
 | `phassign` | `r = 'a' + S1 + 'b' + S2` (no call root) | complete, Node-equal trace |
 | `phthrowarm` | The selected arm's getter throws inside a concatenation | complete, Node-equal trace |
-| `phnested` | A selection nested in another selection's arm inside a concatenation | refused, same chain as `optarg` |
+| `phnested` | A selection nested in another selection's arm inside a concatenation | complete, Node-equal trace |
 | `phorphan` | A pure `typeof` wrapper over a selection Binary beside another composed call | completes with the transitive original-throw summary; receiver/getter mutations and the Node oracle remain mandatory |
-| `phcomma` | `obj.f('a' + (G(0), H ? x.g.h : 1) + 'b')`: a comma side effect is a root event inside the span | refused, same chain as `optarg` |
-| `optarg` | `o.f(G(x.g?.h))`: the member callee is read before an argument whose optional chain splits the call's region | refused (its nested `??` selection has no single consumer) with `FunctionTreeError::kExpression → ExpressionError::kUnsupportedOperation → CallPlanError::kReference` |
+| `phcomma` | `obj.f('a' + (G(0), H ? x.g.h : 1) + 'b')`: a comma side effect is a root event inside the span | refused with `FunctionTreeError::kExpression → ExpressionError::kUnsupportedOperation → CallPlanError::kReference` |
+| `optarg` | `o.f(G(x.g?.h))`: the member callee is read before an argument whose optional chain splits the call's region | complete, Node-equal trace |
 | `phireceiver-o0`, `phireceiver-o2` | Shared Phi inputs, nested member receivers, distinct and effectful fallback values, caught throws, and `for…of` cleanup | complete, Node-equal outcomes and effect order |
 
 The original `ph*` and `realmlit` fixtures were compiled with `--opt-level=0` added: this es2abc's
