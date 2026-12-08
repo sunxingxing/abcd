@@ -1,4 +1,5 @@
 #include "call_plan.h"
+#include "assignment_values.h"
 #include "../analysis/value_edits.h"
 #include "../analysis/value_phi.h"
 #include "../analysis/value_phi_equations.h"
@@ -129,10 +130,11 @@ bool StableReceiver(const ValueProgram& graph, const EvaluationPlan& evaluation,
   // A for-in key read is the loop variable itself (bound per iteration).
   if (evaluation.for_in && id->value < evaluation.for_in->values.size() && evaluation.for_in->values[id->value] &&
       evaluation.for_in->values[id->value]->role == ForInRole::kNextResult) return true;
-  const auto& definition = graph.values[id->value];
-  const auto* result = std::get_if<OpResult>(&definition.origin);
-  if (!result) return false;
-  const auto& placement = evaluation.operations[result->op.value];
+  // A proved assignment or update can supply this exact base occurrence.
+  // The original SSA receiver still supplies its identity, not a second read.
+  const auto producer = EvaluationProducer(graph, evaluation, base);
+  if (!producer) return false;
+  const auto& placement = evaluation.operations[producer->value];
   return (placement.kind == EvaluationKind::kInline || placement.kind == EvaluationKind::kNestedLiteral) && placement.consumer == base;
 }
 bool Property(const ValueOperation& operation) {

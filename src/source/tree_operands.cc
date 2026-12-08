@@ -2229,12 +2229,15 @@ class OperandCheck {
     if (const auto* id = std::get_if<analysis::ValueId>(&base_value)) {
       const auto& definition = graph_.values[id->value];
       if (const auto* producer = std::get_if<analysis::OpResult>(&definition.origin)) {
-        const auto& base = evaluation_.operations[producer->op.value];
+        // Recheck the actual evaluation at the base. A proved mutation
+        // supplies its result here while the raw SSA value identifies the wire.
+        const auto site = AssignmentProducer(evaluation_, property.first_use).value_or(producer->op);
+        const auto& base = evaluation_.operations[site.value];
         RequireMeaning((evaluation_.for_of && evaluation_.for_of->bindings[id->value]) ||
             (evaluation_.for_in && id->value < evaluation_.for_in->values.size() && evaluation_.for_in->values[id->value] &&
              evaluation_.for_in->values[id->value]->role == ForInRole::kNextResult) ||
             ((base.kind == EvaluationKind::kRoot || base.kind == EvaluationKind::kPredicateSnapshot) &&
-                (flow_.snapshots[producer->op.value].has_value() || flow_.receivers[producer->op.value] != ReceiverValue::kNone)) ||
+                (flow_.snapshots[site.value].has_value() || flow_.receivers[site.value] != ReceiverValue::kNone)) ||
             ((base.kind == EvaluationKind::kInline || base.kind == EvaluationKind::kNestedLiteral) && base.consumer == property.first_use) ||
             // A saved selection's copy: the base reads the same saved symbol.
             (SavedTransport(graph_, evaluation_, *id) && flow_.phis[SavedTransport(graph_, evaluation_, *id)->value]), Error::kOperand);

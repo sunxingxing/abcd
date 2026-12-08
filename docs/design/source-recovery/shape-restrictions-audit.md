@@ -1,5 +1,35 @@
 # 按用户要求进行的恢复条件审计
 
+<a id="member-update-receiver-result-2026-12-08"></a>
+
+## 成员更新结果用作接收者（2026-12-08）
+
+1. **共因。** 两份 ABC 都在外层取方法后运行 Get、ToNumeric、增量和
+   Set，旧数值同时进入内层属性读取和 VM 显式接收者。SDK O0/O2 的
+   命名及计算属性用例都把两个端口计成两次语言观察，更新证明缺少
+   唯一结果读用。单独修正计数后，独立调用检查仍在原数值生产者查
+   base 内联关系，报告接收者拒绝。
+   [观察统计](../../../artifacts/decompile/main-f0455-clipboard-update-trace/f0455.log) ·
+   [修正计数后的清单](../../../artifacts/decompile/main-f0455-clipboard-member-count/f0455/manifest.json) ·
+   [SDK 基线](../../../artifacts/decompile/main-f0455-clipboard-ctest/sdk-baseline.log)
+2. **近邻。** O0/O2 行为对照覆盖后置、前置、计算键和复合赋值，
+   以及先独立更新并重复读取结果的对照。getter、转换、setter、内层
+   查方法和调用各可抛错。setter 更换外层方法时，原取方法必须保留。
+   丢弃更新结果再独立取属性的用例仍失败，需要原写入及后续读的
+   完整区间。
+   [行为用例](../../../tests/integration/nested_member_update.mjs) ·
+   [SDK 形态矩阵](../../../artifacts/decompile/main-f0455-clipboard-verified/sdk.json)
+3. **适用条件。** 只有 `IsMemberReceiver` 证明与同次属性读取的 base
+   是同一值时，才忽略显式接收者线。更新证明继续要求唯一语言读用、
+   相同的原 Get/Set 引用、效果顺序和异常处理。调用的 base 必须由
+   已验证的结果读用精确拥有。独立树校验仍核对实际表达式及原 SSA。
+4. **所有者。** 原成员更新分析拥有读改写及异常证明。调用计划通过
+   `EvaluationProducer` 查询对应的源码操作，树复验也从同一
+   `AssignmentProducer` 事实取得安放位置。无额外图或求解；
+   100 至 400 次重复调用的计数保持稳定。
+   [规模](../../../artifacts/decompile/main-f0455-clipboard-scale/scale.json) ·
+   [产物及状态对照](../../../artifacts/decompile/main-f0455-clipboard-verified/comparison.json)
+
 <a id="eager-literal-reference-operands-2026-12-08"></a>
 
 ## 急切运算中的完整字面量实参（2026-12-08）
