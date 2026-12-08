@@ -179,8 +179,12 @@ static std::vector<JointSelectionUse> DeriveJointSelectionUses(const ValueProgra
     return a.block == b.block ? std::pair{a.order, current} < std::pair{b.order, previous} :
         dominators().Dominates({a.block.value}, {b.block.value});
   };
+  const auto assignment_result = [&](std::size_t i) {
+    return i < plan.assignment_values.size() && plan.assignment_values[i].has_value();
+  };
   for(std::size_t i=0;i<graph.uses.size();++i) {
-    budget.Step();const auto& use=graph.uses[i];if(use.life!=ValueLife::kLive || IsIdentityPhiInput(plan,use))continue;
+    budget.Step();const auto& use=graph.uses[i];
+    if(use.life!=ValueLife::kLive || IsIdentityPhiInput(plan,use) || assignment_result(i))continue;
     if(const auto* owner=std::get_if<OpId>(&use.owner)) {
       const auto kind=plan.operations[owner->value].kind;
       if(kind==EvaluationKind::kAlias || kind==EvaluationKind::kElidedPure)continue;
@@ -226,7 +230,7 @@ static std::vector<JointSelectionUse> DeriveJointSelectionUses(const ValueProgra
   // read prevents that proof, the pure test itself is an eager save candidate.
   if (has_test_saves) for (std::uint32_t i = 0; i < graph.uses.size(); ++i) {
     budget.Step(); const auto& use = graph.uses[i];
-    if (use.life != ValueLife::kLive || IsIdentityPhiInput(plan, use)) continue;
+    if (use.life != ValueLife::kLive || IsIdentityPhiInput(plan, use) || assignment_result(i)) continue;
     const auto input = ResolveEvaluationOperand(plan, use.operand);
     const auto* value = std::get_if<ValueId>(&input);
     if (!value || !needs_test_save(*value) || !PredicateInput(graph, plan, use)) continue;
@@ -244,7 +248,7 @@ static std::vector<JointSelectionUse> DeriveJointSelectionUses(const ValueProgra
     for (std::uint32_t i = 0; i < graph.uses.size(); ++i) {
       budget.Step();
       const auto& use = graph.uses[i];
-      if (use.life != ValueLife::kLive || IsIdentityPhiInput(plan, use)) continue;
+      if (use.life != ValueLife::kLive || IsIdentityPhiInput(plan, use) || assignment_result(i)) continue;
       const auto input = ResolveEvaluationOperand(plan, use.operand);
       const auto* value = std::get_if<ValueId>(&input);
       if (!value) continue;
@@ -335,6 +339,19 @@ static std::vector<JointSelectionUse> DeriveJointSelectionUses(const ValueProgra
         if (placement.kind == EvaluationKind::kPredicateSnapshot) use = placement.consumer;
       }
       if (!use) continue;
+      if (const auto* store = std::get_if<OpId>(&graph.uses[use->value].owner);
+          store && store->value < plan.assignment_consumers.size()) {
+        if (const auto consumer = plan.assignment_consumers[store->value]) {
+          // The forest is indexed by SSA value. The stored value stands for
+          // the assignment's syntax node and connects to its exact consumer.
+          // Base/key operands reach the same node through the stored value.
+          const auto input = ResolveEvaluationOperand(plan, graph.uses[consumer->value].operand);
+          const auto* stored = std::get_if<ValueId>(&input);
+          RequireTree(stored, TreeStructureError::kOwnership);
+          if (stored->value != i) { parents[i] = *stored; continue; }
+          use = consumer;
+        }
+      }
       const auto& occurrence=graph.uses[use->value];
       if(const auto* phi=std::get_if<ValueId>(&occurrence.owner)) parents[i]=*phi;
       else {
@@ -469,7 +486,7 @@ static std::vector<JointSelectionUse> DeriveJointSelectionUses(const ValueProgra
     budget.Admit(predicates.capacity()-set.predicates,sizeof(UseId));
   }
   for(std::size_t i=0;i<graph.uses.size();++i) {
-    budget.Step();const auto& use=graph.uses[i];if(use.life!=ValueLife::kLive)continue;
+    budget.Step();const auto& use=graph.uses[i];if(use.life!=ValueLife::kLive || assignment_result(i))continue;
     const auto input=ResolveEvaluationOperand(plan,use.operand);const auto* value=std::get_if<ValueId>(&input);
     if(value && indices[value->value] && PredicateInput(graph,plan,use))result[*indices[value->value]].predicates.push_back(UseId{static_cast<std::uint32_t>(i)});
   }

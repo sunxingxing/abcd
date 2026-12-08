@@ -136,6 +136,91 @@ async function compareInvocationStores() {
   return comparisons;
 }
 
+async function compareSelectedCallAssignments() {
+  const rhs = 'state.viewModel?.editing() ?? null';
+  const cases = [
+    ['named', `return api.copy(state.original = ${rhs});`],
+    ['computed', `return api.copy(state[state.key] = ${rhs});`],
+    ['captured', `return () => api.copy(state.original = ${rhs});`],
+    ['independent', `state.original = ${rhs}; return api.copy(state.original);`],
+  ];
+  function observe(run, captured, mode, fault) {
+    const trace = [], failure = {};
+    const step = (event, result) => {
+      trace.push(event);
+      if (trace.length === fault) throw failure;
+      return result;
+    };
+    const api = {get copy() {
+      return step('callee', function (value) {
+        assert.equal(this, api);
+        return step(['invoke', value], value);
+      });
+    }};
+    const model = {get editing() {
+      return step('method', function () {
+        assert.equal(this, model);
+        return step('rhs', mode);
+      });
+    }};
+    const state = {
+      get key() { return step('key', {[Symbol.toPrimitive]() { return step('key coercion', 'original'); }}); },
+      get viewModel() { return step('model', mode === 'no model' ? null : model); },
+      get original() { return step('read after write', 'property value'); },
+      set original(value) {
+        assert.equal(this, state);
+        step(['setter', value]);
+        Object.defineProperty(api, 'copy', {value(argument) {
+          assert.equal(this, api);
+          return step(['replacement', argument], argument);
+        }});
+      },
+    };
+    try {
+      const result = run(api, state);
+      return {trace, result: captured ? result() : result};
+    } catch (error) {
+      assert.equal(error, failure);
+      return {trace, threw: true};
+    }
+  }
+  let comparisons = 0;
+  for (const [name, body] of cases) {
+    const source = `export function run(api, state) { ${body} }`;
+    const input = join(directory, `selected-call-assignment-${name}.js`);
+    writeFileSync(input, source);
+    const {run: original} = await import('data:text/javascript,' + encodeURIComponent(source));
+    for (const opt of [0, 2]) {
+      const label = `selected-call-assignment-${name}-O${opt}`;
+      const output = join(directory, label), abc = `${output}.abc`;
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
+        `--opt-level=${opt}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
+      const {run: actual} = await import(pathToFileURL(join(output, record.source)));
+      const captured = name === 'captured';
+      for (const mode of ['no model', undefined, null, false, 0, '', 'present']) {
+        const {trace, result} = observe(original, captured, mode, 0);
+        if (name === 'independent') {
+          assert.deepEqual(trace.at(-1), ['replacement', 'property value']);
+        } else {
+          assert.equal(trace[0], 'callee');
+          assert.deepEqual(trace.at(-1), ['invoke', mode === 'no model' ? null : mode ?? null]);
+        }
+        assert.equal(result, trace.at(-1)[1]);
+        for (let fault = 0; fault <= trace.length; ++fault) {
+          assert.deepEqual(observe(actual, captured, mode, fault), observe(original, captured, mode, fault),
+            `${label}/${String(mode)}/${fault}`);
+          ++comparisons;
+        }
+      }
+    }
+  }
+  return comparisons;
+}
+
 try {
   let count = 0;
   for (const [name, body] of variants) {
@@ -168,6 +253,7 @@ try {
   }
   console.log(`Assignment-result lexical stores: ${count} behavior comparisons passed`);
   console.log(`Retained invocation stores: ${await compareInvocationStores()} behavior comparisons passed`);
+  console.log(`Selected call assignments: ${await compareSelectedCallAssignments()} behavior comparisons passed`);
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }

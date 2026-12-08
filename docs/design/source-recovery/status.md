@@ -1,5 +1,33 @@
 # 当前状态
 
+## 外部动态 ABC · 条件赋值的结果作为调用实参（2026-12-08）
+
+- `f0272/4019963` 的 `TimerEditingComponent.mjs` 普通导出转完整。
+  方法 `4021737/resetData` 先在 PC `166` 读取 `copyTimerInfo`，
+  在 PC `225` 写 `originalTimerInfo`，最后在 PC `232` 以原接收者
+  调用。这次调用读取赋值的结果。候选发现曾把这条边重复计作右值的
+  直接读者，并在部分版本中丢掉可选链与空值回退的保留边。
+- 选择发现、成员实参归属和复合谓词归属借用赋值分析已登记的生产者
+  与消费者。真实入边、原属性写入、接收者和效果顺序仍由各自的校验
+  检查。三个消费者在已有遍历中完成查询，没有新增构图或求解入口。
+- Release 复用 `0ac0a4143` 的 `--workers 8` 定向基线，15 个 ABC
+  共 61 条记录，完整数 60 → 61。此前的 60 份源码及位置映射、全部
+  声明和元数据逐字节一致。新源码通过 Node 语法检查，核对了 11 个
+  源码位置。关闭求解保持 145 次，完成端口求解保持 24 次。目标记录
+  增加 1 次效果顺序构建、3 次控制构建和 179 次源码投影，其他定向
+  输入的这些次数一致。候选峰值 RSS 346,193,920 字节。
+- SDK API 24 O0/O2 的新夹具通过 404 组行为对照。真实方法的普通
+  导出和既有宿主导出通过 296 组基于指令语义的 Node 对照。定向
+  CTest 通过 11/12，`assignment_values_test.cc:189` 在同配置重建
+  的 `0ac0a4143` 上触发同一断言。未运行整包回归。
+  [原始归属轨迹](../../../artifacts/decompile/main-f0272-assignment-trace/real.log) ·
+  [O0 谓词保留边](../../../artifacts/decompile/main-f0272-joint-trial/direct-O0.log) ·
+  [逐条对照](../../../artifacts/decompile/main-f0272-final-parity/comparison.json) ·
+  [位置映射](../../../artifacts/decompile/main-f0272-final-parity/positions.json) ·
+  [定向测试](../../../artifacts/decompile/main-f0272-targeted-tests/ctest.log) ·
+  [真实方法行为](../../../artifacts/decompile/main-f0272-resetdata-verified/behavior.log) ·
+  [通用性审计](shape-restrictions-audit.md#条件赋值的结果作为调用实参2026-12-08)
+
 ## 外部动态 ABC · 构造分支内同一调用的条件前缀（2026-12-08）
 
 - `f0265/914793` 的 `g6.mjs` 与 `f0266/297889` 的 `w3.mjs`

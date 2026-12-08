@@ -1,5 +1,28 @@
 # 按用户要求进行的恢复条件审计
 
+## 条件赋值的结果作为调用实参（2026-12-08）
+
+1. **共因。** 真实方法和 SDK O0/O2 普通函数都因调用前缀的
+   成员引用未闭合而拒绝。`BuildAssignmentValues` 已登记原写入
+   以及获取赋值结果的唯一使用点。选择发现和实参归属仍把该点
+   算作右值的直接观察。O2 漏掉外层选择，O0 的分层保留边还需
+   让 `DeriveJointSelectionUses` 沿原写入找到外层调用。
+2. **近邻。** 测试覆盖命名和计算属性、闭包、空值和假值。分别在
+   成员读取、键求值和转换、右值读取、setter 与最终调用注入
+   异常。独立写入再读取属性的反例必须观察到新的成员和属性值。
+   相邻分相回归已通过，尚缺保护区内同一复合赋值形态的实包验证。
+3. **适用条件。** 仅采用赋值计划中已登记的精确边。右值由写入
+   消费，赋值结果随后供原消费者使用。原 Phi 的入边和输入数
+   保持完整。求值区间继续独立验证属性 Reference、接收者、键与
+   右值的求值顺序、原写入和异常。真实记录与 SDK 夹具端到端通过。
+4. **所有者。** `BuildAssignmentValues` 提供原写入和消费点的双向
+   关系。`FindConditionalExpressions`、`ReferenceArguments` 及
+   `DeriveJointSelectionUses` 在已有遍历中借用该关系，`Domain`
+   用原求值区间复验，`VerifyAssignmentValues` 验证赋值归属。
+   [SDK 回归](../../../tests/integration/assignment_store_input.mjs) ·
+   [O0/O2 拒绝基线](../../../artifacts/decompile/main-f0272-assignment-baseline/baseline.json) ·
+   [真实记录](status.md#外部动态-abc--条件赋值的结果作为调用实参2026-12-08)
+
 ## 构造分支内同一调用的条件前缀（2026-12-08）
 
 1. **共因。** `ConstructionArmTrial` 已通过两个 `SafeArea` 的

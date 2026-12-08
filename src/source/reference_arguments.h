@@ -172,7 +172,8 @@ struct ReferenceArguments {
         // a literal's own construction base. Original phi edges remain real uses.
         for(std::size_t i=0;i<graph.uses.size();++i) {
           budget.Step();const auto& use=graph.uses[i];
-          if(use.life!=ValueLife::kLive || IsIdentityPhiInput(evaluation,use))continue;
+          if(use.life!=ValueLife::kLive || IsIdentityPhiInput(evaluation,use) ||
+              (i < evaluation.assignment_values.size() && evaluation.assignment_values[i])) continue;
           const auto* owner=std::get_if<OpId>(&use.owner);
           if(owner && (evaluation.operations[owner->value].kind==EvaluationKind::kAlias ||
               evaluation.operations[owner->value].kind==EvaluationKind::kElidedPure))continue;
@@ -199,6 +200,12 @@ struct ReferenceArguments {
           const auto placement=BeforeLogicalFusion(graph,evaluation,i);
           const auto value=op.result?std::optional{ResolveEvaluationValue(evaluation,*op.result)}:std::nullopt;
           const auto& current = evaluation.operations[i];
+          // A resultless store supplies the assignment's exact consumer.
+          // The original RHS and reference operands reach it via this store.
+          if (i < evaluation.assignment_consumers.size() && evaluation.assignment_consumers[i]) {
+            attach(node, *evaluation.assignment_consumers[i]);
+            continue;
+          }
           // Follow the snapshot's exact assignment occurrence while
           // discovering selections as well as while indexing known ones.
           // Later reads of the binding add no execution ancestry. A literal
