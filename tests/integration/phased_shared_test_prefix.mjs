@@ -222,6 +222,7 @@ async function checkConditionalReference(scratch) {
 async function checkCatchAnchors(scratch) {
   const selection = 'arg?.routeInfo && Object.keys(arg?.routeInfo).length !== 0';
   const read = `const selected = (${selection}) ?? false; return hooks.body(selected);`;
+  const predicate = 'if (hooks.ready && (!arg.routeInfo || Object.keys(arg?.routeInfo).length === 0)) return hooks.body(true); return hooks.body(false);';
   const forms = {
     protected: `try { ${read} } catch (error) { return hooks.outer(error); }`,
     nested: `try { try { ${read} } catch (error) { return hooks.inner(error); } }
@@ -230,6 +231,9 @@ async function checkCatchAnchors(scratch) {
       catch (error) { return hooks.outer(error); } return hooks.body(selected ?? false);`,
     async: `hooks.before(arg); const selected = (${selection}) ?? false;
       if (!selected) hooks.skipped(); return hooks.body(await hooks.wait(selected));`,
+    predicate,
+    'predicate-catch': `try { ${predicate.replace('!arg.routeInfo', '(arg.routeInfo ? false : true)')} }
+      catch (error) { return hooks.outer(error); }`,
   };
   async function load(text, intrinsics) {
     const module = new vm.SourceTextModule(text, {context: vm.createContext(intrinsics)});
@@ -248,7 +252,8 @@ async function checkCatchAnchors(scratch) {
     const object = {get keys() {
       return event('keys:get', function (arg) {
         assert.equal(this, object);
-        return event('keys:call', Object.keys(arg));
+        event('keys:call');
+        return Object.keys(arg);
       });
     }};
     let reads = 0;
@@ -258,6 +263,7 @@ async function checkCatchAnchors(scratch) {
       return event(`routeInfo:${++reads}`, value);
     }};
     const hooks = {
+      get ready() { return event('ready', shape !== 'skip'); },
       before: () => event('before'),
       skipped: () => event('skipped'),
       wait: async value => event('wait', value),
@@ -284,8 +290,14 @@ async function checkCatchAnchors(scratch) {
       const record = records.find(row => row.source_status !== 2);
       assert.equal(record.source_status, 0, JSON.stringify(record.source_failure));
       const recovered = readFileSync(join(output, record.source), 'utf8');
-      for (const shape of ['absent', 'false', 'empty', 'present', 'second-null']) {
+      const shapes = ['absent', 'false', 'empty', 'present', 'second-null'];
+      if (form.startsWith('predicate')) shapes.push('skip');
+      for (const shape of shapes) {
         const [events] = await observe(original, shape, 0);
+        if (form.startsWith('predicate') && (shape === 'skip' || shape === 'false')) {
+          assert.ok(!events.includes('keys:get'));
+          assert.equal(events.includes('routeInfo:1'), shape !== 'skip');
+        }
         for (let failure = 0; failure <= events.length; ++failure) {
           assert.deepEqual(await observe(recovered, shape, failure),
             await observe(original, shape, failure), `${form}/O${level}/${shape}/${failure}`);

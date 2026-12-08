@@ -1,5 +1,34 @@
 # 按用户要求进行的恢复条件审计
 
+<a id="dependent-predicate-catch-anchor-2026-12-08"></a>
+
+## 依赖选区谓词的异常锚点（2026-12-08）
+
+1. **共因。** `t50.mjs` 的外层短路 PC `49` 已为纯执行点 PC `119`
+   建立异常锚点。右侧的 PC `94` 成员调用通过局部选区证明。左侧
+   PC `34` 选区的谓词前缀仍按抛错端口比较 PC `27` 的属性读取与
+   PC `119`，因此撤掉左侧选择。原双向依赖将这一失败传播给外层短路
+   与右侧调用。与 `w37.mjs` 相同的异常归属事实曾只由选区臂消费。
+   [基线依赖与锚点](../../../artifacts/decompile/main-f0468-t50-anchor/record.log)
+2. **近邻。** O0/O2 覆盖外层开关、短路跳臂、真假值物化、跨异步和
+   嵌套 `catch`。固定编译器的 60 个同形或近邻探针在基线与候选均
+   完整，真实 ABC 提供旧版拒绝的复现。用该记录的已发布表达式独立
+   对照 getter、成员取值、调用与抛错行为，提前读取 `Object.keys`
+   会使短路跳臂产生原来没有的读取。现有作用域单测继续排除跨 `try`
+   和需要异常暂存的操作。
+   [行为夹具](../../../tests/integration/phased_shared_test_prefix.mjs) ·
+   [真实表达式对照](../../../artifacts/decompile/main-t50-real-expression/verification.log)
+3. **适用条件。** 已证明的异常锚点必须与当前谓词或选区臂的执行点
+   完全相同。每个抛错事件仍独立检查原始异常域、派发和 Before 暂存。
+   谓词前缀、后续条件和选区臂各自保持原有的出现位置、效果顺序和
+   依赖闭合检查。没有锚点时继续使用原来的端口比较。
+4. **所有者。** `OperandSelections` 沿既有组依赖携带锚点，谓词前缀、
+   后续条件和选区臂统一通过 `PhaseCorridors` 检查。沿用原图、邻接、
+   支配树和求解入口。去掉新完整的 `t50.mjs` 后，同包另外八条的
+   构图与求解计数均相同。
+   [制品对照](../../../artifacts/decompile/main-f0468-t50-verified/comparison.json) ·
+   [构图计数](../../../artifacts/decompile/main-t50-matched/measurements.json)
+
 <a id="eager-suffix-of-earlier-reference-argument-2026-12-08"></a>
 
 ## 成员调用中先求值实参的右侧操作数（2026-12-08）
