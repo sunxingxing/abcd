@@ -1,5 +1,36 @@
 # 按用户要求进行的恢复条件审计
 
+<a id="eager-suffix-of-earlier-reference-argument-2026-12-08"></a>
+
+## 成员调用中先求值实参的右侧操作数（2026-12-08）
+
+1. **共因。** `j69.mjs` 的第一个实参由 PC `337` 的可选链和 PC `372`
+   的严格比较组成，比较右侧在 PC `358` 读取导入、PC `362` 执行守卫、
+   PC `368` 取成员。纯比较的选区已发现，但原有后续操作数索引只服务
+   被另一选区直接消费的表达式。`LaterOperands` 拒绝了右侧导入，外层
+   调用随后在前缀中拒绝 PC `337`。相邻的 `f9.mjs` 在 PC `272` 与
+   PC `251` 依次触发相同拒绝。
+   [j69 基线](../../../artifacts/decompile/main-f0468-j69-later-operands/record.log) ·
+   [f9 基线](../../../artifacts/decompile/main-f0468-f9-suffix-trace/record.log)
+2. **近邻。** API 12/24 的 O0/O2 探针在导入成员、普通 getter、
+   嵌套 `try` 和寄存器复制四种形态复现并恢复。同步对照继续完整，
+   改成展开实参的近邻仍在独立表达式义务拒绝。行为对照逐点抛错，
+   检查左侧 getter 更换导入活绑定或接收者方法、空值跳过左读取、
+   以及把右值提前求值的反例。
+   [SDK 探针](../../../artifacts/decompile/main-j69-sdk-guard-probe/results.json) ·
+   [行为回归](../../../tests/integration/phased_shared_test_prefix.mjs)
+3. **适用条件。** 纯执行根须在仍待放置的成员引用上有唯一原始实参
+   观察。右侧保存值按实际 `UseId` 归属于同一急切表达式，且位于
+   最后一个选择值之后。现有区间检查验证每个事件的执行次序与次数，
+   无抛错的比较借用原异常布局检查锚点。导入守卫与已校验的模块
+   读取共用原执行跟踪，实际抛错点和异常暂存仍单独检查。
+4. **所有者。** `OperandSelections` 扩展已有 `IndexEagerSuffixes`，
+   `IndexEarlierSelection` 把已验证的后续操作数交给同一前缀重放。
+   未改变值图、支配树、邻接和求解入口。100、200、201、400 个连续
+   同形调用全部保留，仅新增每组的既有索引条目与区间检查。
+   [规模](../../../artifacts/decompile/main-j69-scaling/measurements.json) ·
+   [135 条定向对照](../../../artifacts/decompile/main-f0468-j69-verified/comparison.json)
+
 <a id="phased-nonthrowing-catch-anchor-2026-12-08"></a>
 
 ## 分相条件臂中的异常归属（2026-12-08）
