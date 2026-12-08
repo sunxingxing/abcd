@@ -1,5 +1,32 @@
 # 当前状态
 
+## 动态 ABC `f0508` · 嵌套调用前的较早实参（2026-12-08）
+
+- `f0508/2760889/FormController.ets` 和 `f0509/170003` 同名记录由
+  拒绝转为完整。 `doFaCardRestore` 依次取得 PC `186` 的方法、读取
+  PC `194` 的 `formId`、取得 PC `200` 的 `String`，再求值两层
+  可选读取并执行 PC `269`、`276` 的两次调用。两份输出各有 10 个
+  相关原址映射，包括调用后的 await。
+- 单一异常阶段的祖先成员引用复用已有参数前缀检查，接收原来位于
+  内层查找前的较早实参。验证器继续核对确切用点、顺序和异常状态。
+  沿用原前缀索引、调用区间和已有图，无新增控制流构建或求解。
+- `695a47766` 的 151 条既有定向输出逐字节一致，各阶段调用次数
+  相同。另用 `--workers 8` 对照 10 条有代表性的记录，两条转完整，
+  其余八条产物不变。该批两个文件的控制构建分别为 2,020 → 2,031
+  和 46 → 57，求值为 1,823 → 1,850 和 30 → 57，源码图投影为
+  2,075 → 2,398 和 0 → 323。关闭求解和完成端口求解次数相同。
+- 正式与调试源码逐字节一致，分别为 61,284 和 61,278 字节。两份
+  发布原文经 SDK O0/O2 回编译通过。40 个 SDK 类探针中 8 个 O0
+  拒绝转完整，其余 32 个保持完整。7 项定向 CTest 通过，类夹具
+  新增 352 次行为对照。未执行全量扫描。下一条
+  `f0508/2781526/ReminderService.ets` 的方法 `2783009` 仍拒绝在
+  PC `367`，其调用实参包含条件数组展开。
+  [定向对照](../../../artifacts/decompile/main-f0508-form-controller-parity/comparison.json) ·
+  [目标记录对照](../../../artifacts/decompile/main-f0508-form-controller-neighbors/comparison.json) ·
+  [发布与位置](../../../artifacts/decompile/main-f0508-form-controller-output/results.json) ·
+  [定向 CTest](../../../artifacts/decompile/main-f0508-form-controller-ctest/ctest.log) ·
+  [通用性审计](shape-restrictions-audit.md#ancestor-earlier-argument-2026-12-08)
+
 ## 动态 ABC `f0507` · 在原分支恢复成员调用实参（2026-12-08）
 
 - `3901477/ShareMenuProcessOperation.ets` 与 `f0508/2641313` 的同名

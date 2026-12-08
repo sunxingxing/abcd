@@ -2527,14 +2527,14 @@ class OperandSelections {
     return finish.root == owner && finish.run_start <= begin.effects &&
         !reference_bad_catches_[owner.value] && corridors_.SameCatch(owner, call);
   }
-  bool StagedAncestorPrefix(PhaseSelectionOperand& selected, OpId call, UseId argument,
+  bool AncestorPrefix(PhaseSelectionOperand& selected, OpId call, UseId argument,
       OpId read, WorkBlockId begin, OpId child_read, const PrefixOperand* enclosing_operand,
       InlineReferences& inline_calls) {
     const auto end = graph_.ops[child_read.value].block;
     if (ReferenceInterval(begin, end, child_read, child_read)) return true;
-    // Preserve the earlier argument and its eager siblings under the
-    // pre-copy snapshot. Borrowed calls keep their own proved occurrence and
-    // join the same dependency closure as calls in an ordinary prefix.
+    // The enclosing Reference already ran before these earlier arguments.
+    // Check their exact uses, order and exception state before transferring
+    // the reads to the enclosing call. Borrowed calls retain their own proof.
     operands_.clear();
     std::size_t predicate_roots = 0;
     const auto used = inline_calls.used.size();
@@ -2608,19 +2608,17 @@ class OperandSelections {
           BeforeLogicalFusion(graph_, plan_, source->op.value).kind != EvaluationKind::kRoot ||
           corridors_.NeedsLocalStage(source->op) || corridors_.NeedsLocalStage(*parent) ||
           !corridors_.SameCatch(child_call, *parent)) break;
-      const auto end = graph_.ops[child_callee.value].block;
-      const bool single_stage = input == *placement.consumer && corridors_.SameCatch(source->op, *parent) &&
-          ReferenceInterval(*source->commit, end, child_callee, *parent);
+      const bool single_stage = input == *placement.consumer && corridors_.SameCatch(source->op, *parent);
       if (!single_stage) {
         if (!staged) break;
         const auto& child = graph_.ops[child_call.value];
         const auto* result = child.result ? std::get_if<OpResult>(&graph_.values[child.result->value].origin) : nullptr;
         if (!result || !result->commit || !corridors_.SameCatch(source->op, child_callee) ||
-            !ReferenceInterval(*result->commit, call.block, *parent, *parent, true) ||
-            !StagedAncestorPrefix(selected, *parent, input, source->op, *source->commit, child_callee,
-                                  enclosing_operand ? &*enclosing_operand : nullptr, inline_calls)) break;
-        ++selected.staged_ancestors;
+            !ReferenceInterval(*result->commit, call.block, *parent, *parent, true)) break;
       }
+      if (!AncestorPrefix(selected, *parent, input, source->op, *source->commit, child_callee,
+                          enclosing_operand ? &*enclosing_operand : nullptr, inline_calls)) break;
+      if (!single_stage) ++selected.staged_ancestors;
       staged &= !single_stage;
       if (selected.ancestors.size() == selected.ancestors.capacity()) {
         Require(selected.ancestors.size() < graph_.ops.size());
