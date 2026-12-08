@@ -219,6 +219,76 @@ async function checkSharedNestedArm() {
   return comparisons;
 }
 
+async function checkForwardedParallelPhis() {
+  const observe = (run, branch, modelKind, fault) => {
+    const events = [];
+    const step = (name, value) => {
+      events.push(name);
+      if (name === fault) throw reason;
+      return value;
+    };
+    const dimension = name => ({[Symbol.toPrimitive]() { return step(name + '-coercion', name); }});
+    const model = modelKind === 'object' ? {
+      get width() { return step('width', dimension('width')); },
+      get height() { return step('height', dimension('height')); },
+    } : modelKind === 'null' ? null : undefined;
+    const receiver = {get note() {
+      step('callee');
+      Object.defineProperty(receiver, 'note', {value() { assert.fail('Read the callee twice'); }});
+      return function (prefix, input) {
+        assert.equal(this, receiver);
+        return step('invoke', [prefix, input]);
+      };
+    }};
+    const hooks = {condition: branch, left: 'left', right: 'right', other: 'other',
+      get prefix() { return step('prefix', 'tag'); },
+      caught(error, value, saved) {
+        assert.equal(error, reason);
+        return step('catch', [value, saved]);
+      }};
+    return {events, result: run(receiver, model, hooks, 'prior')};
+  };
+  let comparisons = 0;
+  for (const [name, assign, sourceValue, equivalent] of [
+    ['parallel', 'saved = value;', 'value', true],
+    ['copy-chain', 'const alias = value; saved = alias;', 'value', true],
+    ['different', 'saved = hooks.other;', 'prior', false],
+  ]) {
+    const source = `export function run(receiver, model, hooks, prior) {
+      let value = model, saved = prior;
+      if (hooks.condition) { value = hooks.left; ${assign} } else { value = hooks.right; ${assign} }
+      try {
+        const sent = receiver.note(hooks.prefix, "[" + model?.width + "," +
+          (model === null ? undefined : (saved = ${sourceValue}, model === undefined ? undefined : model.height)) + "]");
+        return [sent, saved, value];
+      } catch (error) { return hooks.caught(error, value, saved); }
+    }`;
+    const input = join(root, name + '.js');
+    const out = join(root, name);
+    writeFileSync(input, source);
+    compile(input, out + '.abc', 24, 2);
+    execFileSync(structure, [out + '.abc', out, '--workers', '8', '--debug-artifacts']);
+    const record = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8')).records
+      .find(entry => entry.source_status !== 2);
+    const original = (await load(source)).run;
+    // On the second throwing read, this variant has genuinely replaced the
+    // saved value. It may be published only if that assignment is preserved.
+    assert.deepEqual(observe(original, true, 'object', 'height').result,
+      ['left', equivalent ? 'left' : 'prior']);
+    if (!equivalent && record?.source_status === 3) continue;
+    assert.ok(record?.source_complete, `${name} ${JSON.stringify(record?.source_failure)}`);
+    const recovered = (await load(readFileSync(join(out, record.source), 'utf8'))).run;
+    for (const branch of [false, true]) for (const model of ['null', 'undefined', 'object']) {
+      for (const fault of [null, 'callee', 'prefix', 'width', 'width-coercion', 'height', 'height-coercion', 'invoke']) {
+        const args = [branch, model, fault];
+        assert.deepEqual(observe(recovered, ...args), observe(original, ...args), JSON.stringify({name, args}));
+        ++comparisons;
+      }
+    }
+  }
+  return comparisons;
+}
+
 try {
   let comparisons = 0;
   for (const [name, selected, caught, suffix = ''] of cases) {
@@ -261,7 +331,8 @@ try {
     }
   }
   console.log(JSON.stringify({comparisons, stagedOperandComparisons: await checkOperandStages(),
-    sharedNestedArmComparisons: await checkSharedNestedArm()}));
+    sharedNestedArmComparisons: await checkSharedNestedArm(),
+    forwardedParallelPhiComparisons: await checkForwardedParallelPhis()}));
 } finally {
   rmSync(root, {recursive: true, force: true});
 }

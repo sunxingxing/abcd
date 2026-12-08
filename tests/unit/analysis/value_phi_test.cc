@@ -519,6 +519,64 @@ void ReadOnlyParallelPhis() {
     }
   }
 }
+
+void ForwardedParallelPhis() {
+  const auto check = [](bool split, bool swapped, std::uint32_t joins) {
+    auto graph = ReplicatedCase(split, false);
+    const auto entry = std::get<PhiDefinition>(graph.values[2].origin).block;
+    graph.values.push_back({PhiDefinition{entry}, ValueKinds::Language(), {}});
+    Append(graph, {ValueId{3}, OperandRole::kPhiInput, ReadPurpose::kOperand,
+        ValueId{swapped ? 1U : 0U}, EdgeId{1}});
+    if (split) Append(graph, {ValueId{3}, OperandRole::kPhiInput, ReadPurpose::kOperand, ValueId{1}, EdgeId{3}});
+    Append(graph, {ValueId{3}, OperandRole::kPhiInput, ReadPurpose::kOperand,
+        ValueId{swapped ? 0U : 1U}, EdgeId{split ? 4U : 2U}});
+    ValueId forwarded{3};
+    for (std::uint32_t i = 0; i < joins; ++i) {
+      const auto branch = WorkBlockId{static_cast<std::uint32_t>(graph.blocks.size() - 1)};
+      const auto side = WorkBlockId{branch.value + 1}, join = WorkBlockId{side.value + 1};
+      const auto direct = EdgeId{static_cast<std::uint32_t>(graph.edges.size())};
+      auto& previous = graph.blocks.back();
+      auto& terminator = graph.ops[previous.first_op.value];
+      terminator.operation = ValueBranch{UnaryOperator::kToBoolean};
+      graph.uses[terminator.first_use.value].role = OperandRole::kCondition;
+      previous.first_edge = direct;
+      previous.edge_count = 2;
+      graph.edges.push_back({branch, join, FlowEdgeKind::kTaken, 0});
+      graph.edges.push_back({branch, side, FlowEdgeKind::kFallthrough, 1});
+      graph.edges.push_back({side, join, FlowEdgeKind::kTaken, 0});
+      const auto add_block = [&](WorkBlockId id, ValueOperation operation, EdgeId edge, bool returns) {
+        const OpId op{static_cast<std::uint32_t>(graph.ops.size())};
+        graph.blocks.push_back({op, 1, edge, static_cast<std::uint8_t>(!returns)});
+        graph.origins.push_back({{op.value}, {op.value}, {}});
+        graph.ops.push_back({operation, id, 0, {static_cast<std::uint32_t>(graph.uses.size())}, returns ? 1U : 0U,
+            {}, LanguageEffect::kNone, LanguageEffect::kNone, ExceptionalCompletion::kImpossible, {op.value}});
+        return op;
+      };
+      add_block(side, ValueJump{}, {direct.value + 2}, false);
+      const auto output = add_block(join, ValueReturn{}, {direct.value + 3}, true);
+      const ValueId phi{static_cast<std::uint32_t>(graph.values.size())};
+      graph.values.push_back({PhiDefinition{join}, ValueKinds::Language(), {}});
+      Append(graph, {output, OperandRole::kReturnValue, ReadPurpose::kOperand, phi});
+      Append(graph, {phi, OperandRole::kPhiInput, ReadPurpose::kOperand, ValueId{2}, direct});
+      Append(graph, {phi, OperandRole::kPhiInput, ReadPurpose::kOperand, forwarded, EdgeId{direct.value + 2}});
+      forwarded = phi;
+    }
+    Check(std::holds_alternative<ValueFlowProof>(VerifyValueFlow(graph)));
+    auto values = std::get<ValueIdentities>(AnalyzeValueIdentities(graph));
+    Check(values.canonical[forwarded.value] == forwarded);
+    std::vector<std::uint8_t> joined(graph.values.size());
+    const auto work = CoalesceValuePhis(graph, values.canonical, joined);
+    Check(values.canonical[forwarded.value] == (swapped ? forwarded : ValueId{2}));
+    Check(bool(joined[2]) == !swapped);
+    return std::get<std::uint64_t>(work);
+  };
+  for (const bool split : {false, true}) {
+    check(split, true, 2);
+    check(split, false, 2);
+  }
+  const auto small = check(false, false, 200), medium = check(false, false, 201);
+  Check(check(false, false, 402) <= 3 * std::max(small, medium));
+}
 }  // namespace
 
 int main() {
@@ -528,6 +586,7 @@ int main() {
   CheckBooleanPhiDecision();
   CheckJoinOperandCorrespondence();
   ReadOnlyParallelPhis();
+  ForwardedParallelPhis();
   TrivialPhiInsideVaryingCycle();
   constexpr std::array<std::uint32_t, 4> kSizes{1, 200, 201, 4096};
   for (const auto count : kSizes) {
