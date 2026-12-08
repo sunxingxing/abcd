@@ -31,6 +31,42 @@ std::optional<OpId> ObjectInstallationOwner(const ValueProgram& graph,
   if (std::holds_alternative<ValueObjectAllocation>(graph.ops[owner.value].operation)) return owner;
   return {};
 }
+std::optional<OpId> ObservedConstruction(const ValueProgram& graph, const EvaluationPlan& plan,
+    UseId input, std::span<const std::optional<OpId>> definitions) {
+  const auto& use = graph.uses[input.value];
+  if (use.life != ValueLife::kLive || IsIdentityPhiInput(plan, use)) return {};
+  const auto* owner = std::get_if<OpId>(&use.owner);
+  if (owner) {
+    const auto kind = plan.operations[owner->value].kind;
+    if (kind == EvaluationKind::kAlias || kind == EvaluationKind::kElidedPure) return {};
+  }
+  const auto operand = ResolveEvaluationOperand(plan, use.operand);
+  const auto* value = std::get_if<ValueId>(&operand);
+  const auto* origin = value ? std::get_if<OpResult>(&graph.values[value->value].origin) : nullptr;
+  if (!origin) return {};
+  const auto allocation = origin->op;
+  if (!owner) return allocation;
+  if (IsPrivateMemberReceiverUse(EvaluationMemberOwners(plan), *owner, allocation, use.role)) return {};
+  if (definitions[owner->value] == allocation && use.role == OperandRole::kBase &&
+      graph.ops[owner->value].first_use == input) return {};
+  return allocation;
+}
+bool ConstructionReadFollows(const ValueProgram& graph, const EffectOrder& order,
+    OpId last, const OperandUse& use) {
+  if (const auto* owner = std::get_if<OpId>(&use.owner)) {
+    const auto& observer = graph.ops[owner->value];
+    return order.Before(graph, last, observer.block, observer.order);
+  }
+  const auto* input = use.incoming ? std::get_if<EdgeId>(&*use.incoming) : nullptr;
+  if (!input) return false;
+  const auto& edge = graph.edges[input->value];
+  // A copy on an outgoing edge reads at its source. A write in Before
+  // has not committed there, even when the edge continues normally.
+  if (edge.kind == FlowEdgeKind::kException ||
+      (edge.source == graph.ops[last.value].block && order->completions[last.value] != edge.source))
+    return false;
+  return order.Before(graph, last, edge.source, graph.blocks[edge.source.value].op_count);
+}
 enum class FieldComposition : std::uint8_t { kNone, kRoot, kInline };
 // The source forest is functional. Inline operands, native selected arms and
 // verified guards retain their original parents. A checked predicate save
@@ -262,7 +298,7 @@ LiteralFields Derive(const ValueProgram& graph, const EvaluationPlan& plan,
   for (const auto& object : plan.literals->objects) {
     budget.Step();
     if (!candidates.executions[object.allocation.value] &&
-        !candidates.retained_inputs[object.allocation.value]) continue;
+        (candidates.retained_ends.empty() || !candidates.retained_ends[object.allocation.value])) continue;
     anchors[object.allocation.value] = ExecutionAnchor::kRequired;
     for (std::size_t i = 0; i < object.count; ++i) {
       budget.Step();
@@ -290,6 +326,18 @@ LiteralFields Derive(const ValueProgram& graph, const EvaluationPlan& plan,
   const auto& order = std::get<EffectOrder>(built);
   budget.Admit(order.allocated_bytes, 1);
   budget.Step(order.work);
+  // A retained binding can serve multiple readers. Use the original
+  // operation/edge occurrences and the existing Commit-aware effect order.
+  if (!candidates.retained_ends.empty()) {
+    for (std::uint32_t i = 0; i < graph.uses.size(); ++i) {
+      budget.Step();
+      const UseId use{i};
+      const auto allocation = ObservedConstruction(graph, plan, use, definitions);
+      if (!allocation) continue;
+      auto& last = candidates.retained_ends[allocation->value];
+      if (last && !ConstructionReadFollows(graph, order, *last, graph.uses[i])) last.reset();
+    }
+  }
   PhaseBudget phase_budget(budget.Remaining());
   PhaseCorridors phases(graph, plan, phase_budget);
   const auto phase_initial = phase_budget.Cost();
@@ -355,18 +403,12 @@ LiteralFields Derive(const ValueProgram& graph, const EvaluationPlan& plan,
             !order.Before(graph, id, graph.ops[definition.value].block,
                           graph.ops[definition.value].order))
           return false;
-        if (const auto input = candidates.retained_inputs[id.value]) {
-          Require(object_indices[id.value].has_value());
-          const auto& child = plan.literals->objects[*object_indices[id.value]];
-          const auto last = plan.literals->definitions[child.first + child.count - 1];
-          const auto& observer = graph.ops[std::get<OpId>(graph.uses[input->value].owner).value];
+        const auto last = candidates.retained_ends.empty() ? std::nullopt : candidates.retained_ends[id.value];
+        if (last) {
           const auto& commit = graph.ops[definition.value];
-          // Assign the retained binding after the private commits. Neither
-          // its sole observer nor the enclosing definition may run before
-          // the complete child. The same effect walk verifies each commit.
-          if (!order.Before(graph, last, observer.block, observer.order) ||
-              !order.Before(graph, last, commit.block, commit.order))
-            return false;
+          // Save only the completed construction. The same effect walk
+          // verifies each private write, and every read follows the save.
+          if (!order.Before(graph, *last, commit.block, commit.order)) return false;
           taken[id.value] = candidate.allocation;
           nested_prefix = id;
           previous = id;
@@ -668,27 +710,13 @@ LiteralFieldCandidates IndexLiteralFieldCandidates(const ValueProgram& graph,
       }
     }
   }
-  const auto member_owners = EvaluationMemberOwners(plan);
   for (std::size_t i = 0; i < graph.uses.size(); ++i) {
     budget.Step();
-    const auto& use = graph.uses[i];
-    if (use.life != ValueLife::kLive || IsIdentityPhiInput(plan, use)) continue;
-    const auto* owner = std::get_if<OpId>(&use.owner);
-    if (owner &&
-        (plan.operations[owner->value].kind == EvaluationKind::kAlias ||
-         plan.operations[owner->value].kind == EvaluationKind::kElidedPure))
-      continue;
-    const auto operand = ResolveEvaluationOperand(plan, use.operand);
-    const auto* v = std::get_if<ValueId>(&operand);
-    const auto* origin =
-        v ? std::get_if<OpResult>(&graph.values[v->value].origin) : nullptr;
-    if (!origin || !allocations[origin->op.value]) continue;
-    if (owner && IsPrivateMemberReceiverUse(member_owners, *owner, origin->op, use.role)) continue;
-    if (owner && fields[owner->value] == origin->op &&
-        use.role == OperandRole::kBase && graph.ops[owner->value].first_use.value == i)
-      continue;
-    if (external[origin->op.value]) invalid[origin->op.value] = 1;
-    external[origin->op.value] = UseId{static_cast<std::uint32_t>(i)};
+    const UseId input{static_cast<std::uint32_t>(i)};
+    const auto allocation = ObservedConstruction(graph, plan, input, fields);
+    if (!allocation || !allocations[allocation->value]) continue;
+    if (external[allocation->value]) invalid[allocation->value] = 1;
+    external[allocation->value] = input;
   }
   budget.Array(result.executions, graph.ops.size());
   budget.Array(result.roots, graph.ops.size());
@@ -756,21 +784,18 @@ LiteralFieldCandidates IndexLiteralFieldCandidates(const ValueProgram& graph,
     budget.Step();
     const auto a = object.allocation;
     auto& observation = external[a.value];
-    if (!allocations[a.value] || invalid[a.value] || !observation) {
+    if (!allocations[a.value] || !observation) {
       observation.reset();
       continue;
     }
     const auto use = *observation;
     const auto& occurrence = graph.uses[use.value];
     const auto* consumer = std::get_if<OpId>(&occurrence.owner);
-    if (!consumer) {
-      observation.reset();
-      continue;
-    }
     const auto last = plan.literals->definitions[object.first + object.count - 1];
     const auto& placement = plan.operations[a.value];
     const bool retained = placement.kind == EvaluationKind::kRoot && placement.temporary;
     if (!retained) observation.reset();
+    if (invalid[a.value] || !consumer) continue;
     const bool placed_child = PhasedLiteralOperand(graph, plan, a) && placement.consumer == use &&
         plan.logical_objects[a.value] == plan.literals->definitions[object.first + object.count - 1];
     // A nested construction starts after its parent's allocation succeeds.
@@ -827,7 +852,20 @@ LiteralFieldCandidates IndexLiteralFieldCandidates(const ValueProgram& graph,
       }
     }
   }
-  if (!result.objects.empty()) result.retained_inputs = std::move(external);
+  if (result.objects.empty()) return result;
+  bool has_retained = false;
+  budget.Step(fields.size());
+  std::fill(fields.begin(), fields.end(), std::nullopt);
+  for (const auto& object : plan.literals->objects) {
+    budget.Step();
+    const auto a = object.allocation.value;
+    // Direct constructions already have an exact operand proof. A retained
+    // child instead needs a single save at the end of the construction.
+    if (!external[a] || result.executions[a]) continue;
+    fields[a] = plan.literals->definitions[object.first + object.count - 1];
+    has_retained = true;
+  }
+  if (has_retained) result.retained_ends = std::move(fields);
   return result;
 }
 bool BuildLiteralFieldForests(const ValueProgram& graph, EvaluationPlan& plan,
