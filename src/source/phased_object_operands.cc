@@ -21,25 +21,20 @@ namespace {
 using namespace analysis;
 void Require(bool value) { if (!value) throw EvaluationError::kOwnership; }
 
-bool EagerArgument(const ValueProgram& graph, UseId input) {
-  const auto& use = graph.uses[input.value];
-  if (use.life != ValueLife::kLive || use.role != OperandRole::kArgument) return false;
-  const auto* consumer = std::get_if<OpId>(&use.owner);
-  const auto shape = consumer ? DescribeEvaluation(graph.ops[consumer->value].operation) : std::nullopt;
-  return shape && shape->inputs == InputEvaluation::kEager && !shape->NeedsSnapshot(use.role);
-}
-
-bool EagerStagedLiteralInput(const ValueProgram& graph, UseId input) {
-  if (EagerArgument(graph, input)) return true;
+// An eager expression can consume the exact completed literal occurrence.
+// Member Reference identity, stored fields and materialized operands have
+// their own proofs. The composer still proves placement, effects and catches.
+bool EagerLiteralInput(const ValueProgram& graph, const EvaluationPlan& plan, UseId input) {
   const auto& use = graph.uses[input.value];
   const auto* owner = std::get_if<OpId>(&use.owner);
-  if (!owner || use.life != ValueLife::kLive || use.role != OperandRole::kBase) return false;
-  const auto& operation = graph.ops[owner->value].operation;
-  if (const auto* read = std::get_if<ValueNamedRead>(&operation))
-    return read->lookup == PropertyLookup::kObject;
-  if (const auto* read = std::get_if<ValuePropertyRead>(&operation))
-    return read->lookup == PropertyLookup::kObject;
-  return false;
+  if (!owner || use.life != ValueLife::kLive || use.role == OperandRole::kCallee ||
+      use.role == OperandRole::kReceiver || use.role == OperandRole::kStoredValue) return false;
+  const auto shape = DescribeEvaluation(graph.ops[owner->value].operation);
+  if (!shape || shape->inputs != InputEvaluation::kEager ||
+      shape->NeedsSnapshot(plan, *owner, use.role)) return false;
+  if (use.role == OperandRole::kArgument) return true;
+  return shape->expression && shape->CanEmbedOperandEvaluation(use.role) &&
+      (shape->source == SourceEvaluation::kDirect || shape->source == SourceEvaluation::kPure);
 }
 
 bool StoredLiteralField(const ValueProgram& graph, const EvaluationPlan& plan, UseId input) {
@@ -76,11 +71,16 @@ std::vector<OpId> Owners(const ValueProgram& graph, const EvaluationPlan& plan,
     const auto value = std::get<ValueId>(owner);
     return value.value < plan.logical_values.size() ? plan.logical_values[value.value] : std::nullopt;
   };
+  const auto member_owners = EvaluationMemberOwners(plan);
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     budget.Step(); const auto& placement = plan.operations[i];
     // A composed staged allocation is the forest's original boundary, not an
     // owned child of the call when rederiving its allocation/definition chain.
     if (i < plan.logical_objects.size() && plan.logical_objects[i]) continue;
+    // Projected member creation and installation are part of the object's
+    // interval. Use the original owners checked by member projection.
+    if (placement.kind == EvaluationKind::kMemberProjection)
+      parents[i] = ObjectInstallationOwner(graph, member_owners, i);
     // A predicate snapshot runs at its registered use. Later reads of the
     // binding do not move that original evaluation out of the field.
     if ((placement.kind == EvaluationKind::kInline || placement.kind == EvaluationKind::kNestedLiteral ||
@@ -352,6 +352,7 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
     }
     selected[object.allocation.value] = plan.literals->definitions[object.first + object.count - 1];
   }
+  const auto member_owners = EvaluationMemberOwners(plan);
   // A staged child's allocation stays an effect boundary until its own
   // complete source tree is proved. Count observations at the canonical
   // value, ignoring only the private construction's own base occurrences.
@@ -368,7 +369,8 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
     // A native Reference's paired receiver consumes the same object already
     // evaluated at the property base. Other live observations still block
     // moving the construction into that operand.
-    if (IsMemberReceiver(graph, plan, use)) continue;
+    if (IsMemberReceiver(graph, plan, use) ||
+        (owner && IsPrivateMemberReceiverUse(member_owners, *owner, *child, use.role))) continue;
     auto& input = result.operands[child->value];
     if (input) multiple[child->value] = 1;
     else input = UseId{static_cast<std::uint32_t>(u)};
@@ -378,7 +380,7 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
     const auto& occurrence = graph.uses[input->value];
     const auto* owner = std::get_if<OpId>(&occurrence.owner);
     if (index_members && !states[i].expression && !multiple[i] &&
-        (EagerStagedLiteralInput(graph, *input) ||
+        (EagerLiteralInput(graph, plan, *input) ||
          PublishedStagedFieldInput(graph, plan, OpId{static_cast<std::uint32_t>(i)}, *input)))
       result.eager_inputs[i] = input;
     const auto field = owner ? std::optional{roots[owner->value]} : std::nullopt;
@@ -419,9 +421,12 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
     return allocations[root.value];
   };
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-    budget.Step(); const auto allocation = event_owner(roots[i]);
-    if (!allocation || plan.operations[i].kind == EvaluationKind::kReceiverGuard ||
-        !HasOrderedEffect(graph.ops[i]))
+    budget.Step();
+    const auto kind = plan.operations[i].kind;
+    const auto member = kind == EvaluationKind::kMemberProjection
+        ? ObjectInstallationOwner(graph, member_owners, i) : std::nullopt;
+    const auto allocation = member && selected[member->value] ? member : event_owner(roots[i]);
+    if (!allocation || kind == EvaluationKind::kReceiverGuard || !HasOrderedEffect(graph.ops[i]))
       continue;
     const auto id = OpId{static_cast<std::uint32_t>(i)};
     if (graph.ops[i].exceptional != ExceptionalCompletion::kMayThrow ||
@@ -864,7 +869,7 @@ static std::vector<std::optional<LiteralReferenceView>> IndexLegacyLiteralRefere
 }
 
 static bool LiteralExpressionInput(const ValueProgram& graph, const EvaluationPlan& plan, OpId allocation, UseId input) {
-  if (EagerArgument(graph, input)) return true;
+  if (EagerLiteralInput(graph, plan, input)) return true;
   const auto& use = graph.uses[input.value];
   const auto* owner = std::get_if<OpId>(&use.owner);
   if (!owner) return false;
@@ -900,7 +905,7 @@ static void IndexStagedLiteralReferences(
     budget.Step();
     const UseId input{static_cast<std::uint32_t>(u)};
     const auto& use = graph.uses[u];
-    const bool eager = EagerStagedLiteralInput(graph, input);
+    const bool eager = EagerLiteralInput(graph, plan, input);
     if (!eager && (use.life != ValueLife::kLive || use.role != OperandRole::kStoredValue)) continue;
     const auto producer = EvaluationProducer(graph, plan, input);
     if (producer && plan.logical_objects[producer->value] &&

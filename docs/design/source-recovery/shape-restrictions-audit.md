@@ -1,5 +1,39 @@
 # 按用户要求进行的恢复条件审计
 
+<a id="eager-literal-reference-operands-2026-12-08"></a>
+
+## 急切运算中的完整字面量实参（2026-12-08）
+
+1. **共因。** 实包在对象构造前已读取 `info`。外层加法使用对象的
+   完整转换值，待定的成员调用必须接收该字面量的全区间。旧索引只
+   接受直接实参、原有属性基对象或已有的内联字面量。对象自己的
+   getter 创建和安装也在暂存对象的效果检查中被当作外部事件。
+   O0/O2 的无 getter 数组和带 getter 对象均复现跨区成员引用拒绝；
+   去掉拼接或异常区域的近邻已有完整输出。
+   [首个拒绝](../../../artifacts/decompile/main-f0451-cast-selection-trace/run.log) ·
+   [对象区间定位](../../../artifacts/decompile/main-f0451-cast-literal-trace/cast.log) ·
+   [SDK 基线](../../../artifacts/decompile/main-f0451-cast-focused-validation/regression-baseline.log)
+2. **近邻。** 回归覆盖数组、对象、普通数据字段、getter、可选链及
+   抛出路径。把方法读取推迟到构造后的反例能观察到方法被替换。
+   实包行为核对包括原接收者、日志、转换顺序、getter 和逐事件抛错。
+   单独的 getter 对象缺少可借用的完整字面量区间。部分局部参数和
+   计算字段的变体仍拒绝，其诊断保留供后续修复。
+   [行为回归](../../../tests/integration/phased_nested_literal_interval.mjs) ·
+   [实包对照脚本](../../../artifacts/decompile/main-f0451-cast-behavior/compare.mjs) ·
+   [SDK 对照](../../../artifacts/decompile/main-f0451-cast-final/sdk.json)
+3. **适用条件。** 字面量必须经独立构造证明，拥有唯一对外读用；
+   新增的消费者为急切、可原生嵌入且不要求物化的表达式操作数。
+   成员的 home/base 豁免要求已有安装归属；其他观察继续参与唯一性
+   检查。区间的求值次数、转换、catch、原调用接收者和安放
+   顺序由既有的作用域及效果复验检查。
+4. **所有者。** `phased_object_operands` 将已有的 `EvaluationShape`
+   与成功验证的成员归属用于自己的发现与复验；`Composition` 仍
+   消费唯一的原始操作数及完整效果区间。新增代码没有独立构图或
+   求解。相对上一版的 8 worker 定向对照和 100 至 400 次重复测量
+   给出产物与构图计数。
+   [定向对照](../../../artifacts/decompile/main-f0451-cast-final/comparison.json) ·
+   [规模](../../../artifacts/decompile/main-f0451-cast-scale/scale.json)
+
 <a id="closed-language-argument-prefix-2026-12-08"></a>
 
 ## 分相调用前缀中的无输入语言值（2026-12-08）

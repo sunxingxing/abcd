@@ -1,5 +1,38 @@
 # 当前状态
 
+## 动态 ABC `f0451` · 经过字符串拼接的字面量实参（2026-12-08）
+
+- `143599/CastSearchUIManager.mjs` 由拒绝转完整，普通 CLI 与调试
+  CLI 发布同一份 18,930 字节源码。方法 `144335/wifiBtConfirm` 的
+  PC `492` 映射到 `info` 的原生成员调用。PC `353` 的取方法发生
+  在完整构造与类型转换之前，保留原日志接收者、对象 getter、数组元素、
+  字段覆盖顺序和异常去向。
+- 分相字面量证明允许通过求值形态验证的急切原生运算读取完整的构造。
+  对象区间借用已有成员归属，成员的私有 base/home 线不计为外部观察，
+  创建和安装的异常仍参与同一 catch 检查。没有新增图、索引或求解。
+- 相对 `c28b1cdfe`，指定 8 worker 定向对照 124 条，其他 123 条状态和
+  产物逐字节一致。34 项定向 CTest 通过，新增 O0/O2 行为对照 126 组。
+  92 个 SDK 探针中 34 个由拒绝转完整，46 个仍完整，12 个保留拒绝。
+  实包方法片段与按原字节码独立写出的预期轨迹对照 864 组。全份普通
+  源码通过 Node 语法检查。未执行设备差分或整包扫描。
+- 定向目标实际使用一个 worker，同一配对墙钟 0.109 → 0.107 秒，
+  RSS 23,887,872 → 26,312,704 字节。控制调用 38 → 53、效果顺序
+  47 → 53、源码投影图 0 → 93。完整输出继续进入原有下游校验，
+  关闭求解仍为零。单方法重复 100、200、201、400 次数组转换和调用
+  均完整，源码投影图、控制、效果顺序分别保持 2、2、21 次，求值
+  线程 CPU 约 19、36、37、71 毫秒。
+- 接着按表处理 `f0455/1527985/ClipboardManager.ets`。方法
+  `1529124` 的 PC `236` 仍在跨区成员引用检查拒绝。同应用下一个
+  ABC 的 `f0460/1616198` 在同一 PC 拒绝。两份均在外层取方法后
+  转换并自增一个属性，再用保存的旧数值调用成员。
+  [后续定向复现](../../../artifacts/decompile/main-f0455-clipboard-first/)
+  [逐条对照](../../../artifacts/decompile/main-f0451-cast-final/comparison.json) ·
+  [位置](../../../artifacts/decompile/main-f0451-cast-final/positions.json) ·
+  [CTest](../../../artifacts/decompile/main-f0451-cast-final/ctest.log) ·
+  [实包轨迹](../../../artifacts/decompile/main-f0451-cast-final/behavior.json) ·
+  [规模](../../../artifacts/decompile/main-f0451-cast-scale/scale.json) ·
+  [通用性核对](shape-restrictions-audit.md#eager-literal-reference-operands-2026-12-08)
+
 ## 动态 ABC `f0438` · 全局对象作为可选实参的接收者（2026-12-08）
 
 - `618726/CameraSelfDetectModel.mjs` 和 `1392127/TouchScreenSelfModel.mjs`
