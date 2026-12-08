@@ -140,6 +140,9 @@ class PhaseCorridors {
   // Eligibility for the expanded eager-argument owner. A bound private read
   // or brand check remains ordered and must pass the same corridor checks.
   static bool ArgumentExpression(const analysis::ValueOperation&, const EvaluationShape* = nullptr);
+  // A closed language value can be saved in an argument prefix. Its source
+  // name and the original reads still require their own scope checks.
+  [[nodiscard]] bool ClosedLanguageValue(analysis::OpId) const;
   // A statement or suspension root can own an eager operand expression.
   // This does not authorize moving the root itself; reference/conversion and
   // suspension boundaries remain DescribeEvaluation obligations.
@@ -168,6 +171,7 @@ class PhaseCorridors {
   PhaseCorridors(const analysis::ValueProgram&, const EvaluationPlan&, PhaseBudget&,
       PhaseLiteralIntervals, CheckedReadFusion, std::size_t* effect_extent);
   std::optional<bool> FusionSemantics(analysis::OpId, analysis::OpId, analysis::UseId, bool saved) const;
+  bool PureLanguageExpression(analysis::OpId, const EvaluationShape&) const;
   const analysis::ValueExceptionalExit* Exit(analysis::OpId) const;
   std::uint32_t ThrowBundle(analysis::OpId op) const { return throws_.empty() ? 0 : throws_[op.value]; }
   const analysis::ValueProgram& graph_;

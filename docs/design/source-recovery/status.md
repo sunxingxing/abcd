@@ -1,5 +1,34 @@
 # 当前状态
 
+## 动态 ABC `f0438` · 全局对象作为可选实参的接收者（2026-12-08）
+
+- `618726/CameraSelfDetectModel.mjs` 和 `1392127/TouchScreenSelfModel.mjs`
+  由拒绝转完整。方法 `619879` 的 PC `92` 和方法 `1392404` 的 PC `97`
+  均映射到原生调用，保留 `WindowUtil` 的接收者和 `globalThis?.mainWindow`
+  的短路读取。后者保留 `await` 和外部 `catch`。两份普通源码与调试版
+  逐字节一致，通过 Node 语法检查。
+- 分相融合已能证明原 `ldglobal` 是无操作数、无语言效果且不可抛的值。
+  调用实参前缀现在复用同一条件，并继续检查源码名称作用域、原读取位置、
+  调用引用和异常顺序。没有新增图、索引或求解。
+- 相对 `6f55398b2`，指定 8 worker 定向对照 123 条，另外 121 条的状态和
+  产物逐字节一致。26 个 SDK 形态中 12 个由拒绝转完整，其余 14 个仍完整。
+  34 项定向 CTest 通过，O0/O2 执行 228 组行为对照，两段实包方法的
+  调用片段另与原宿主输出核对了 44 组轨迹。
+- `f0438` 定向两条实际使用两个 worker，墙钟 0.147 → 0.145 秒，峰值
+  RSS 33,800,192 → 36,126,720 字节。控制调用 30 → 60、效果顺序
+  6 → 32、源码投影图 0 → 117，恢复后继续进入原有下游校验。关闭求解
+  保持零次。单方法重复 100、200、201、400 次读取均完整，源码投影图与
+  控制调用各保持两次，求值线程 CPU 约 4、8、8、14 毫秒。未运行整包
+  或设备差分。
+- 按顺序复验 `f0446/394616` 已完整。下一条 `f0451/143599/CastSearchUIManager.mjs`
+  仍在方法 `144335` 的 PC `492` 拒绝，原因为跨区域保存的成员读取。
+  [逐条对照](../../../artifacts/decompile/main-f0438-window-verified/comparison.json) ·
+  [位置](../../../artifacts/decompile/main-f0438-window-verified/positions.json) ·
+  [CTest](../../../artifacts/decompile/main-f0438-window-verified-ctest/ctest.log) ·
+  [实包行为](../../../artifacts/decompile/main-f0438-window-behavior/result.json) ·
+  [规模](../../../artifacts/decompile/main-f0438-window-scale/results.json) ·
+  [通用性核对](shape-restrictions-audit.md#closed-language-argument-prefix-2026-12-08)
+
 ## 动态 ABC `f0416` · 外层对象合并已验证的字段调用（2026-12-08）
 
 - `1559300/TravelOrderList.mjs` 由拒绝转完整。方法 `1559910` 在原 PC

@@ -159,6 +159,103 @@ async function checkObjectPredicateOperands() {
   console.log(`${comparisons} object field predicate operand comparisons`);
 }
 
+async function checkRealmArgumentPrefixes() {
+  const cases = [
+    ['unit', 'globalThis?.mainWindow'],
+    ['keyed', 'globalThis?.[key]'],
+    ['nested', 'globalThis?.mainWindow?.id ?? 17'],
+    ['dynamic', 'HostWindow?.mainWindow'],
+  ];
+  async function observe(source, state, failAt = 0) {
+    const events = [];
+    const marker = {};
+    const step = (name, value) => {
+      events.push(name);
+      if (events.length === failAt) throw marker;
+      return value;
+    };
+    let replaced = false;
+    const window = {get id() { return step('window id', 12); }};
+    const mainWindow = () => {
+      replaced = true;
+      return step('mainWindow', state === 'missing-window' ? undefined : window);
+    };
+    const widget = {};
+    const thenable = {get then() { return step('then lookup', function(resolve, reject) {
+      assert.equal(this, thenable);
+      try {
+        step('then call');
+      } catch (error) { reject(error); return; }
+      if (state === 'rejected') reject(marker);
+      else resolve('completed');
+    }); }};
+    Object.defineProperty(widget, 'hide', {get() {
+      const name = step('method lookup', replaced ? 'replacement call' : 'method call');
+      return function(value) {
+        assert.equal(this, widget);
+        step(name);
+        events.push(value === window ? 'window' : value);
+        return thenable;
+      };
+    }});
+    const sandbox = {};
+    Object.defineProperty(sandbox, 'mainWindow', {get: mainWindow});
+    if (state !== 'missing-global') Object.defineProperty(sandbox, 'HostWindow', {
+      get() { return step('HostWindow', state === 'null-base' ? null : {get mainWindow() { return mainWindow(); }}); },
+    });
+    const context = vm.createContext(sandbox);
+    const dep = new vm.SyntheticModule(['WindowUtil'], function() {
+      this.setExport('WindowUtil', state === 'missing-receiver' ? null : widget);
+    }, {context});
+    const entry = new vm.SourceTextModule(source, {context});
+    await entry.link(specifier => {
+      assert.equal(specifier, './window-dep.mjs');
+      return dep;
+    });
+    await entry.evaluate();
+    const key = {[Symbol.toPrimitive]() { return step('key', 'mainWindow'); }};
+    const outcome = await entry.namespace.run(error => {
+      events.push(['catch', error === marker ? 'original' : error.name]);
+      return 'caught';
+    }, key);
+    return {events, outcome};
+  }
+  let comparisons = 0;
+  for (const [name, operand] of cases) {
+    const source = `import { WindowUtil } from './window-dep.mjs';
+      export async function run(report, key) {
+        try { return await WindowUtil.hide(${operand}); } catch (error) { return report(error); }
+      }`;
+    const input = join(directory, `realm-${name}.mjs`);
+    writeFileSync(input, source);
+    for (const opt of [0, 2]) {
+      const label = `realm-${name}-O${opt}`, out = join(directory, label), abc = `${out}.abc`;
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
+        `--opt-level=${opt}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, out, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
+      const recovered = readFileSync(join(out, record.source), 'utf8');
+      const states = ['present', 'missing-window', 'missing-receiver', 'rejected'];
+      if (name === 'dynamic') states.push('missing-global', 'null-base');
+      for (const state of states) {
+        const expected = await observe(source, state);
+        assert(!expected.events.includes('replacement call'));
+        if (state === 'missing-global') assert.deepEqual(expected.events,
+          ['method lookup', ['catch', 'ReferenceError']]);
+        if (state === 'missing-receiver') assert.deepEqual(expected.events, [['catch', 'TypeError']]);
+        for (let failAt = 0; failAt <= expected.events.length; ++failAt) {
+          assert.deepEqual(await observe(recovered, state, failAt), await observe(source, state, failAt),
+            `${label}/${state}/${failAt}`);
+          ++comparisons;
+        }
+      }
+    }
+  }
+  console.log(`${comparisons} realm argument prefix comparisons`);
+}
+
 try {
   for (const [name, body] of Object.entries(fixtures)) {
     const source = `${moduleImport}\n${body}`;
@@ -185,6 +282,7 @@ try {
     }
   }
   await checkObjectPredicateOperands();
+  await checkRealmArgumentPrefixes();
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }

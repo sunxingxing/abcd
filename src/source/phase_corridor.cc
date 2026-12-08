@@ -90,6 +90,19 @@ bool PhaseCorridors::ArgumentExpression(const ValueOperation& operation, const E
   const auto shape = DescribeEvaluation(operation);
   return shape && shape->expression && !shape->assignment_result;
 }
+bool PhaseCorridors::PureLanguageExpression(OpId id, const EvaluationShape& shape) const {
+  const auto& op = graph_.ops[id.value];
+  return shape.expression && shape.inputs == InputEvaluation::kEager &&
+      op.normal == LanguageEffect::kNone && op.before_throw == LanguageEffect::kNone &&
+      !EvaluationMayThrow(graph_, plan_, id) && op.result &&
+      graph_.values[op.result->value].domain.IsLanguage();
+}
+bool PhaseCorridors::ClosedLanguageValue(OpId id) const {
+  const auto& op = graph_.ops[id.value];
+  if (op.use_count != 0) return false;
+  const auto shape = DescribeEvaluation(op.operation);
+  return shape && shape->Count() == 0 && PureLanguageExpression(id, *shape);
+}
 bool PhaseCorridors::Aggregate(const ValueOperation& operation) {
   return std::holds_alternative<ValueObjectAllocation>(operation) ||
       std::holds_alternative<ValueArrayAllocation>(operation);
@@ -491,10 +504,7 @@ std::optional<bool> PhaseCorridors::FusionSemantics(OpId producer, OpId consumer
   // is a closed value (e.g. the realm's global object): admit it by these
   // semantics rather than by the operation-kind list in Expression().
   const auto shape = DescribeEvaluation(child.operation);
-  const bool pure = shape && shape->expression && shape->inputs == InputEvaluation::kEager &&
-      child.normal == LanguageEffect::kNone && child.before_throw == LanguageEffect::kNone &&
-      !EvaluationMayThrow(graph_, plan_, producer) && child.result &&
-      graph_.values[child.result->value].domain.IsLanguage();
+  const bool pure = shape && PureLanguageExpression(producer, *shape);
   const bool closed = pure && child.use_count == 0 && shape->Count() == 0;
   const bool argument_expression = plan_.phase_prefix_domain == PhasePrefixDomain::kSelection
       ? ArgumentExpression(child.operation, shape ? &*shape : nullptr) : Expression(child.operation);
