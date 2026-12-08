@@ -95,11 +95,20 @@ void BuildRetainedLiteralCommits(const analysis::ValueProgram&, EvaluationPlan&,
 void VerifyLogicalValues(const analysis::ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget,
     const ClassKeyOperands* = nullptr, const analysis::DominatorTree* = nullptr,
     std::span<const EvaluationUses> = {});
+struct StagedArgumentDemand {
+  analysis::OpId allocation, last;
+  analysis::UseId input;
+};
+struct InitialPhaseSelections {
+  std::vector<std::uint32_t> member_arguments;
+  std::vector<StagedArgumentDemand> staged_arguments;
+};
 // Reuse the value roots already found by reference discovery while proving
-// staged literals. The optional index must not outlive this operation plan.
+// staged literals. A demand identifies an earlier operand blocked on a
+// still-unpublished construction.
 // Publication refusals return after all work has been charged to the caller's
 // budget. Discovery errors still propagate with their original resource class.
-std::variant<std::vector<std::uint32_t>, EvaluationError> BuildPhaseSelectionOperands(const analysis::ValueProgram&, EvaluationPlan&,
+std::variant<InitialPhaseSelections, EvaluationError> BuildPhaseSelectionOperands(const analysis::ValueProgram&, EvaluationPlan&,
     TreeCheckBudget&, bool& guarded_argument, std::span<const analysis::OpId> repeated_immediates = {});
 std::vector<analysis::OpId> ProposeRepeatedArgumentImmediates(const analysis::ValueProgram&, const EvaluationPlan&,
     analysis::OpId call, TreeCheckBudget&);
@@ -146,8 +155,8 @@ RetainedArmTrial TryRetainedCopyArms(const analysis::ValueProgram&, EvaluationPl
     RetainedArmStage = RetainedArmStage::kAny);
 void VerifyPhaseSelectionOperands(const analysis::ValueProgram&, const EvaluationPlan&, TreeCheckBudget&);
 void BuildPhasedObjectOperands(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&);
-void BuildStagedPhiArms(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&,
-    std::span<const std::uint32_t> member_arguments);
+void BuildInitialStagedOperands(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&,
+    const InitialPhaseSelections&);
 void VerifyPhasedObjectOperands(const analysis::ValueProgram&, const EvaluationPlan&, TreeCheckBudget&);
 // An inline, already selected construction at an original staged definition
 // is checked by the aggregate effect/catch proof, including across blocks.

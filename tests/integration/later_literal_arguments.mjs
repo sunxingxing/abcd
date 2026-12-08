@@ -1069,6 +1069,9 @@ async function checkStagedLiteralPrefix() {
     {name: 'await-caught', awaited: true, caught: true},
     {name: 'two-fields', caught: true, extra: ', tag: this.tag'},
     {name: 'shared', caught: true, shared: true},
+    {name: 'direct-tail', caught: true, direct: true},
+    {name: 'direct-tail-await', awaited: true, caught: true, direct: true},
+    {name: 'direct-tail-two-objects', caught: true, direct: true, twoObjects: true},
   ];
   async function observe(Dest, select, glass, fault) {
     const events = [], marker = {};
@@ -1079,9 +1082,9 @@ async function checkStagedLiteralPrefix() {
     };
     let remembered;
     const target = {get openMenu() {
-      return at('member', function (first, options, material) {
+      return at('member', function (...args) {
         assert.equal(this, target);
-        return at('call', [first, options, material, remembered === options]);
+        return at('call', [...args, remembered === args[1]]);
       });
     }};
     const nav = {isSupportGlass() { return at('glass', glass); }};
@@ -1109,6 +1112,10 @@ async function checkStagedLiteralPrefix() {
       }},
       tag: {get() { return at('tag', 'extra'); }},
       isNewMaterialSupported: {get() { return at('selection', select); }},
+      glassMaterialOptionWithSpatial: {value() {
+        assert.equal(this, dest);
+        return at('spatial', 'spatial material');
+      }},
     });
     try {
       const value = await dest.run();
@@ -1120,14 +1127,17 @@ async function checkStagedLiteralPrefix() {
   }
   const load = async text => (await import('data:text/javascript,' + encodeURIComponent(text))).Dest;
   let comparisons = 0;
-  for (const {name, awaited, caught, extra = '', shared} of cases) {
+  for (const {name, awaited, caught, extra = '', shared, direct, twoObjects} of cases) {
     const options = `{id: this.menuTargetId${extra}}`;
-    const material = 'this.isNewMaterialSupported ? {systemMaterial: nav.isSupportGlass() ? ' +
-      'new mat.Material({backgroundMaterial: {type: mat.types.ADAPTIVE, scenario: mat.scenes.THICK, ' +
-      'level: mat.levels.ADAPTIVE, darkMode: mat.modes.ADAPTIVE}}) : void 0} : void 0';
+    const material = direct
+      ? 'this.isNewMaterialSupported ? this.glassMaterialOptionWithSpatial() : void 0'
+      : 'this.isNewMaterialSupported ? {systemMaterial: nav.isSupportGlass() ? ' +
+        'new mat.Material({backgroundMaterial: {type: mat.types.ADAPTIVE, scenario: mat.scenes.THICK, ' +
+        'level: mat.levels.ADAPTIVE, darkMode: mat.modes.ADAPTIVE}}) : void 0} : void 0';
     const body = `${awaited ? 'await task.begin();' : ''} ` +
       `${shared ? `const saved = ${options}; task.remember(saved);` : ''} ` +
-      `return target.openMenu(content, ${shared ? 'saved' : options}, ${material});`;
+      `return target.openMenu(content, ${shared ? 'saved' : options}, ` +
+      `${twoObjects ? '{tag: this.tag}, ' : ''}${material});`;
     const fixture = `class Base {} export class Dest extends Base {
       constructor(target, nav, mat, task, content) {
         super();
@@ -1151,7 +1161,7 @@ async function checkStagedLiteralPrefix() {
       const recovered = await load(readFileSync(join(output, record.source), 'utf8'));
       for (const select of [false, true]) for (const glass of [false, true])
         for (const fault of [undefined, 'await', 'member', 'id', 'tag', 'remember', 'selection', 'glass',
-          'constructor lookup', 'type', 'construct', 'call', 'replace']) {
+          'constructor lookup', 'type', 'construct', 'spatial', 'call', 'replace']) {
           const expected = await observe(original, select, glass, fault);
           if (fault === 'replace') assert.equal(expected.events.includes('replacement'), Boolean(shared));
           assert.deepEqual(await observe(recovered, select, glass, fault), expected,

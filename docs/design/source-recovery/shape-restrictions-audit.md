@@ -19073,3 +19073,38 @@ O0/O2 的同步与异步近邻保留相同的捕获帧时完整导出。另一�
    义务。定向记录的投影和求值计数见同一次对照。
    [实现](../../../src/source/phase_selection_operands.cc) ·
    [阶段计数](../../../artifacts/decompile/main-f0381-menu-verified/measurements.json)
+
+## 分阶段实参的发布与选择重放（2026-12-08）
+
+1. **共因。** `f0382/431208` 与 `f0381/216473` 的调用前缀
+   都依赖早期私有字面量。在 `f0382`，前缀走到原始定义时
+   `logical_objects` 仍空，后续独立构造证明通过。较短的
+   条件实参只调用一个成员，后续没有借其他表达式组合重放同一
+   选择。固定 SDK 的派生构造器闭包在 O0/O2 的 try、try 加 await
+   中复现同一交接缺口。
+   [首次拒绝](../../../artifacts/decompile/main-f0382-prefix-literal-trace/app.log) ·
+   [构造证明](../../../artifacts/decompile/main-f0382-object-publication-trace/f0382.log) ·
+   [SDK 基线](../../../artifacts/decompile/main-f0382-menu-fixture-baseline/baseline.log)
+2. **近邻和反例。** 两个相邻的构造实参复用同一次重放；带额外
+   外部观察者的对象要保留原身份和使用顺序。普通类方法闭包、
+   已发布的长表达式、条件未选中的成员、任一 getter 抛错，以及
+   getter 中替换前面取得的方法均有对照。更多模块级异常和
+   具有局部保存的字段继续由各自的异常与求值证明判定。
+   [集成覆盖](../../../tests/integration/later_literal_arguments.mjs) ·
+   [SDK 对照](../../../artifacts/decompile/main-f0382-menu-sdk-verified/results.json)
+3. **适用条件。** 原前缀在已知私有字段停下，规范使用链可将
+   所属构造唯一地绑定至同一调用的较早实参，且对象证明随后
+   发布相同的最终定义。调用在新布局下重新独立检查完整路径，
+   包括所有外部读取、复制、字段顺序、分支与异常派发。多个
+   待定实参与原有待定 Phi 臂合用现有发布检查。
+4. **所有者及成本。** `LiteralPlan` 和原有对象证明拥有
+   构造终点。需求只携带分配、终点和原始使用点，生命周期限于
+   首次选择规划到对象发布。发布改变了表达式归属，因此旧的
+   Reference 实参索引与选区候选不能直接用于复验。激活时借
+   原 CFG、SSA 与可用性事实，由原选择入口重新枚举该方法的
+   候选，同一次发布批量处理所有需求。构造临时列先释放，仍只有
+   一个阶段负责证明字面量。定向跟踪中 `f0382` 激活一次，
+   已完整的 `f0381` 没有额外重放。
+   [实现](../../../src/source/phased_object_operands.cc) ·
+   [触发计数](../../../artifacts/decompile/main-f0382-staged-demand-trace/) ·
+   [定向阶段对照](../../../artifacts/decompile/main-f0382-menu-verified/measurements.json)
