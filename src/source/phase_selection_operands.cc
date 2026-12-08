@@ -2893,9 +2893,12 @@ class OperandSelections {
   struct LiteralPrefix {
     enum class Owner { kEarlierOperand, kPrefixRoot };
     OpId allocation, root;
-    const LiteralReferenceView* view;
+    UseId input;
+    OpId last;
     std::size_t remaining_events;
     Owner owner;
+    std::span<const OpId> staged_fields = {};
+    bool Staged() const { return !staged_fields.empty(); }
   };
   void IndexLiteralArguments() {
     if (!literal_arguments_ && plan_.literals &&
@@ -2908,11 +2911,55 @@ class OperandSelections {
       budget_.Release(budget_.ActiveBytes() - before - retained);
     }
   }
+  std::optional<LiteralPrefix> StagedLiteralPrefix(OpId allocation, OpId call, UseId limit) {
+    if (!plan_.literals || plan_.logical_objects.empty() ||
+        !plan_.logical_objects[allocation.value] || RetainedLiteralAllocation(plan_, allocation))
+      return {};
+    const auto last = *plan_.logical_objects[allocation.value];
+    const auto& objects = plan_.literals->objects;
+    budget_.Step(std::bit_width(objects.size()));
+    const auto object = std::ranges::lower_bound(objects, allocation, {}, &ObjectInit::allocation);
+    if (object == objects.end() || object->allocation != allocation ||
+        object->form != LiteralForm::kStatements || !object->count) return {};
+    const auto fields = std::span(plan_.literals->definitions).subspan(object->first, object->count);
+    if (fields.back() != last) return {};
+    const auto value = graph_.ops[allocation.value].result;
+    if (!value) return {};
+
+    // Each published definition has exactly one base observation of this
+    // allocation. Count those together with the invocation's exact argument
+    // in the existing canonical use list. A second external observation
+    // would make a source literal at the argument duplicate the allocation.
+    std::size_t bases = 0;
+    std::optional<UseId> argument;
+    for (auto use = FirstUse(*value); use; use = NextUse(*use)) {
+      budget_.Step();
+      const auto& occurrence = graph_.uses[use->value];
+      const auto* owner = std::get_if<OpId>(&occurrence.owner);
+      if (!owner) return {};
+      if (occurrence.role == OperandRole::kBase && graph_.ops[owner->value].first_use == use &&
+          IsStagedLiteral(&*plan_.literals, *owner)) {
+        if (++bases > fields.size()) return {};
+        continue;
+      }
+      if (argument || *owner != call || occurrence.role != OperandRole::kArgument || *use >= limit)
+        return {};
+      argument = use;
+    }
+    if (!argument || bases != fields.size()) return {};
+    return LiteralPrefix{allocation, allocation, *argument, last, 0,
+        LiteralPrefix::Owner::kEarlierOperand, fields};
+  }
   std::optional<LiteralPrefix> LiteralPrefixAt(OpId allocation, OpId call, UseId limit, EvaluationKind kind) {
     IndexLiteralArguments();
-    if (!literal_arguments_ || literal_arguments_->empty()) return {};
+    if (!literal_arguments_ || literal_arguments_->empty() || !(*literal_arguments_)[allocation.value]) {
+      // The staged object's existing proof already owns its field sequence.
+      // The caller will replay that sequence and its original throw sites.
+      if (kind == EvaluationKind::kRoot) return StagedLiteralPrefix(allocation, call, limit);
+      return {};
+    }
     const auto& literal = (*literal_arguments_)[allocation.value];
-    if (!literal || !literal->input || !literal->ordered_events) return {};
+    if (!literal->input || !literal->ordered_events) return {};
     auto root = allocation;
     auto owner = LiteralPrefix::Owner::kEarlierOperand;
     if (kind == EvaluationKind::kInline) {
@@ -2930,7 +2977,7 @@ class OperandSelections {
       if (occurrence.owner != decltype(OperandUse::owner){call} ||
           occurrence.role != OperandRole::kArgument || *literal->input >= limit) return {};
     }
-    return LiteralPrefix{allocation, root, &*literal, *literal->ordered_events, owner};
+    return LiteralPrefix{allocation, root, *literal->input, literal->last, *literal->ordered_events, owner};
   }
   struct FieldArgument { UseId input; WorkBlockId commit; };
   const FieldArgument* CompletedFieldArgument(OpId first, OpId call) {
@@ -3179,26 +3226,40 @@ class OperandSelections {
             return Refuse(call, CallRouteGate::kPrefixEvent, id);
         }
         if (literal) {
-          // The native literal has its own operand forest. Walk its original
-          // events on this same no-copy corridor before recording the argument.
+          // Walk the existing literal's original events on this no-copy
+          // corridor. Staged fields keep their existing inline operand roots.
           const bool event = PhaseCorridors::Event(op, BeforeResultComposition(plan_, id.value));
-          if (literal_members_[id.value] == literal->allocation) {
+          const bool staged = literal->Staged();
+          const bool owned = staged ?
+              (id == literal->allocation || root == literal->staged_fields.front()) :
+              literal_members_[id.value] == literal->allocation;
+          if (owned) {
             if (corridors_.NeedsLocalStage(id)) return Refuse(call, CallRouteGate::kPrefixLocalStage, id);
             if (EvaluationMayThrow(graph_, plan_, id) && !corridors_.SameCatch(id, dispatch))
               return Refuse(call, CallRouteGate::kPrefixCatch, id);
-            if (event) {
+            if (staged) {
+              if (id == literal->staged_fields.front()) {
+                const auto& base = graph_.uses[op.first_use.value];
+                const auto resolved = ResolveEvaluationOperand(plan_, base.operand);
+                const auto* value = std::get_if<ValueId>(&resolved);
+                if (base.role != OperandRole::kBase || !value ||
+                    graph_.ops[literal->allocation.value].result != *value)
+                  return Refuse(call, CallRouteGate::kPrefixEvent, id);
+                literal->staged_fields = literal->staged_fields.subspan(1);
+              }
+            } else if (event) {
               if (!literal->remaining_events) return Refuse(call, CallRouteGate::kPrefixEvent, id);
               --literal->remaining_events;
             }
-            if (id == literal->view->last) {
-              if (literal->remaining_events || operands_.size() >= graph_.ops.size())
+            if (id == literal->last) {
+              if (!literal->staged_fields.empty() || literal->remaining_events || operands_.size() >= graph_.ops.size())
                 return Refuse(call, CallRouteGate::kPrefixEvent, id);
               if (literal->owner == LiteralPrefix::Owner::kPrefixRoot) {
                 if (inline_root && inline_root != literal->root)
                   return Refuse(call, CallRouteGate::kPrefixEvent, id);
                 inline_root = literal->root;
               } else if (literal->root == literal->allocation) {
-                record(literal->allocation, *literal->view->input, true);
+                record(literal->allocation, literal->input, true);
               } else earlier_result = literal->root;
               literal.reset();
             }
