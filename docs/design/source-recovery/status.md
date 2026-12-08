@@ -1,5 +1,34 @@
 # 当前状态
 
+## 动态 ABC `f0416` · 外层对象合并已验证的字段调用（2026-12-08）
+
+- `1559300/TravelOrderList.mjs` 由拒绝转完整。方法 `1559910` 在原 PC
+  `1235` 发布原生 `updateStateVarsOfChildByElmtId`，保留两次方法读取、
+  字段顺序、短路条件及原接收者。该 PC 有非空映射，普通与调试导出
+  源码逐字节一致。
+- 早期计划已证明 `buttonText` 中的调用。后续才识别完整的
+  `buttonOpacity`，但已验证调用的边界截断了外层对象的字段区间。
+  现在借原消费关系、源图支配和效果顺序，复用同一引用区间检查
+  所有原操作。只有原证书的全部选择重新通过外层验证才替换证书。
+  当内层调用发生在外层取方法前，保留它原先的独立求值位置。
+- 相对 `cec69578f`，指定 8 worker 定向对照 121 条，仅目标的状态、
+  源码与映射改变。32 项 CTest 通过；新增 O0/O2 行为对照 900 组，
+  实包片段与原宿主输出对照 269 组。100、200、201、400 个标题字段均
+  完整发布，源码投影、控制及效果顺序调用分别仍为 3、4、2 次，
+  求值线程 CPU 约 8、15、16、31 毫秒。
+- `f0416` 定向 3 条实际 3 worker，导出 0.614 → 0.814 秒，
+  RSS 132,005,888 → 129,318,912 字节。关闭求解保持 14 次；源码投影
+  379 → 802，控制 478 → 605，恢复后能继续处理之前停止的记录。
+  未运行整包或设备差分。
+- 按顺序复验 `f0417/201940` 与 `f0429/121667`，两条已完整。
+  下一条 `f0438/618726/CameraSelfDetectModel.mjs` 在方法 `619879`
+  原 PC `92` 仍以跨区成员引用拒绝。
+  [逐条对照](../../../artifacts/decompile/main-f0416-travel-verified/comparison.json) ·
+  [位置](../../../artifacts/decompile/main-f0416-travel-verified/positions.json) ·
+  [CTest](../../../artifacts/decompile/main-f0416-travel-ctest/ctest.log) ·
+  [实包行为](../../../artifacts/decompile/main-f0416-travel-behavior/result.json) ·
+  [通用性核对](shape-restrictions-audit.md#enclosing-completed-field-references-2026-12-08)
+
 ## 动态 ABC `f0400` · 空值实参中的已验证成员调用（2026-12-08）
 
 - `2605718/my-medal-model.mjs` 由拒绝转完整。方法 `2606304` 中，

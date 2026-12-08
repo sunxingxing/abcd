@@ -1,5 +1,31 @@
 # 按用户要求进行的恢复条件审计
 
+<a id="enclosing-completed-field-references-2026-12-08"></a>
+
+## 外层对象合并已验证的字段调用（2026-12-08）
+
+1. **共因。** 先发现 `buttonText` 的两个可选实参及其调用；后续发现
+   `buttonOpacity` 的短路选择时，已验证调用被当作独立边界。第二遍
+   候选从对象中途开始，从而缺少取方法及早期字段的事件。最小夹具
+   的 O0 先失败于求值归属，O2 先失败于跨区调用引用。
+   [首个拒绝](../../../artifacts/decompile/main-f0416-travel-membership-trace/native.log) ·
+   [SDK 基线](../../../artifacts/decompile/main-f0416-travel-sdk-first/results.json)
+2. **近邻。** 夹具覆盖多层短路、对象和数字两种后续字段结果，以及
+   内层方法先于外层方法读取的反例。实包对照包含条件效果、反复读取
+   `enableState`、缺失可选对象、getter 更换方法和逐事件异常。
+   [编译夹具](../../../tests/integration/nested_literal_call_reference.mjs) ·
+   [实包行为](../../../artifacts/decompile/main-f0416-travel-behavior/result.json)
+3. **适用条件。** 原用值树必须把调用结果归入外层调用的私有对象字段，
+   外层取方法须支配内层取方法。完整的引用区间继续证明原效果顺序、
+   唯一归属和精确的消费；只在原证书所有已归属的分支均被重新检查后
+   才提交替换。不满足范围或顺序要求时保留原证书及原求值位置。
+4. **所有者。** `ReferenceRouteIndex` 保留同一已验证实参树和完成
+   顺序查询。区间复验沿原路径、复用已识别的选择，每个旧证书的
+   归属按成功复验计入。最终验证按同一原图重新独立检查完整发布
+   区间。未新增图或支配求解入口。
+   [逐条定向对照](../../../artifacts/decompile/main-f0416-travel-verified/comparison.json) ·
+   [规模](../../../artifacts/decompile/main-f0416-travel-scale/results.json)
+
 <a id="completed-references-in-nullish-arguments-2026-12-08"></a>
 
 ## 空值实参中的已验证成员调用（2026-12-08）

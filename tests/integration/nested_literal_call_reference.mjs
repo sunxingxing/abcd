@@ -1583,6 +1583,105 @@ async function compareRetainedNullishInputs() {
   return comparisons;
 }
 
+async function compareReplayedFieldReferences() {
+  const title = 'constants.title(state?.status, state?.type)';
+  const allowed = 'state.on === 1 || state.on === 2 && target.code === constants.local && state.service?.active';
+  const normal = '!target.stock && target.mode !== constants.air && !constants.loading(target.mode) && !target.enabled && !target.spinner';
+  const fallback = 'target.enabled && state.id !== target.enabled && constants.using(target.mode) && !target.spinner';
+  const variants = [
+    {name: 'inline', prefix: '', value: title, no: '{id: 5, params: []}'},
+    {name: 'scalar', prefix: '', value: title, no: '0'},
+    {name: 'earlier', prefix: `const saved = ${title};`, value: 'saved', no: '{id: 5, params: []}'},
+  ];
+  function observe(run, {on = 1, service = true, stock = false, air = false,
+    enabled = 0, spinner = false, id = 1, loading = false, using = true}, failAt = 0) {
+    const events = [];
+    const fault = {};
+    const step = (name, value) => {
+      events.push(name);
+      if (events.length === failAt) throw fault;
+      return value;
+    };
+    let changed = false;
+    const target = {
+      get call() {
+        const name = step('target lookup', changed ? 'replacement invoke' : 'target invoke');
+        return function (row, options) {
+          assert.equal(this, target);
+          assert.equal(row, 10);
+          return step(name, JSON.stringify(options));
+        };
+      },
+      get code() { return step('code', 10); },
+      get stock() { return step('stock', stock); },
+      get mode() { return step('mode', air ? 'air' : 'on'); },
+      get enabled() { return step('enabled', enabled); },
+      get spinner() { return step('spinner', spinner); },
+      get update() { return step('update', true); },
+    };
+    const state = {
+      get status() {
+        Object.defineProperty(constants, 'title', {value() { assert.fail('repeated title lookup'); }});
+        return step('status', 'open');
+      },
+      get type() { return step('type', 'local'); },
+      get on() { return step('on', on); },
+      get service() { return step('service', service ? {get active() { return step('active', true); }} : null); },
+      get id() { return step('id', id); },
+    };
+    const constants = {
+      normal: 'normal', local: 10, air: 'air',
+      get title() {
+        return step('title lookup', function(status, type) {
+          assert.equal(this, constants);
+          changed = true;
+          return step('title invoke', status + type);
+        });
+      },
+      loading() { assert.equal(this, constants); return step('loading', loading); },
+      using() { assert.equal(this, constants); return step('using', using); },
+    };
+    try { return {events, result: run(target, state, 10, constants)}; }
+    catch (error) { assert.equal(error, fault); return {events, threw: true}; }
+  }
+  let comparisons = 0;
+  for (const {name, prefix, value, no} of variants) {
+    const source = `export function run(target, state, row, constants) {
+      ${prefix}
+      return target.call(row, {title: ${value}, type: constants.normal,
+        opacity: (${allowed}) && ((${normal}) || (${fallback})) ? 1 : ${no},
+        bg: {id: 8, params: []}, update: target.update});
+    }`;
+    const input = join(directory, `replayed-field-${name}.mjs`);
+    writeFileSync(input, source);
+    const {run: original} = await import(pathToFileURL(input));
+    for (const opt of [0, 2]) {
+      const label = `replayed-field-${name}-O${opt}`;
+      const output = join(directory, label), abc = `${output}.abc`;
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
+        `--opt-level=${opt}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const row = records.find(record => record.source_status !== 2);
+      assert.ok(row?.source_complete, `${label}: ${JSON.stringify(row?.source_failure)}`);
+      const {run: recovered} = await import(pathToFileURL(join(output, row.source)));
+      for (const scenario of [
+        {}, {on: 0}, {on: 2}, {on: 2, service: false}, {stock: true}, {air: true, enabled: 2},
+        {enabled: 2, id: 2}, {loading: true}, {spinner: true}, {enabled: 2, using: false},
+      ]) {
+        const expected = observe(original, scenario);
+        assert.equal(expected.events.at(-1), name === 'earlier' ? 'replacement invoke' : 'target invoke');
+        for (let failAt = 0; failAt <= expected.events.length; ++failAt) {
+          assert.deepEqual(observe(recovered, scenario, failAt), observe(original, scenario, failAt),
+            `${label}/${JSON.stringify(scenario)}/${failAt}`);
+          ++comparisons;
+        }
+      }
+    }
+  }
+  return comparisons;
+}
+
 try {
   if (mode === 'completed-literals') {
     console.log(`Completed literal arguments: ${await compareCompletedLiteralArguments()} behavior comparisons passed`);
@@ -1597,6 +1696,7 @@ try {
 }
 
 async function compareNestedLiteralReferences() {
+  const replayedFields = await compareReplayedFieldReferences();
   const nestedPrefixes = await compareNestedReferencePrefixes();
   const projectedLiteralArms = await compareProjectedLiteralPhiArms();
   const nestedPhiArms = await compareNestedPhiProducerArms();
@@ -1657,4 +1757,5 @@ async function compareNestedLiteralReferences() {
   console.log(`Inline reference prefixes: ${inlineReferences} behavior comparisons passed`);
   console.log(`Guarded module predicates: ${modulePredicates} behavior comparisons passed`);
   console.log(`Inherited literal predicates: ${inheritedPredicates} behavior comparisons passed`);
+  console.log(`Replayed field references: ${replayedFields} behavior comparisons passed`);
 }
