@@ -1953,6 +1953,13 @@ class OperandSelections {
           const auto execution = owner ? std::optional{
               PhasePredicateExecutionRoot(graph_, plan_, roots_, roots_[owner->value])} : std::nullopt;
           if (execution && SelectionOwns(owned, *execution, interval, budget_)) continue;
+          // A checked member Reference keeps its lookup before the selected
+          // arguments. When this enclosure owns the completed invocation, it
+          // also owns the lookup's original operand reads.
+          if (owner && scope.UsesProjectedParents()) {
+            const auto call = CompletedReference(*owner);
+            if (call && SelectionOwns(owned, *call, interval, budget_)) continue;
+          }
           // Only eager groups name the completed enclosing expression here.
           // Original-control bindings name an entry branch, not completion.
           if (scope.UsesProjectedParents() && PhaseCompletionPrecedes(graph_, Availability(), entry.execution, *at)) continue;

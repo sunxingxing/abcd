@@ -1,5 +1,34 @@
 # 当前状态
 
+## 动态 ABC `f0400` · 空值实参中的已验证成员调用（2026-12-08）
+
+- `2605718/my-medal-model.mjs` 由拒绝转完整。方法 `2606304` 中，
+  主勋章及列表循环各有一个原生 `push`。调用保留 Map 为空时的短路、
+  `get` 和 `toString` 的原接收者、`lastTakeDate` 的读取和空值回退。
+  PC `1134` 有非空映射，普通与调试导出源码逐字节一致。
+- 外层选择原来只看到了作为谓词前缀的 `get` 调用，没把已验证引用的
+  getter 实参读取归入同一范围。现在从已有的引用完成记录查询确切的
+  取方法和调用关系，并检查调用属于当前范围。顺序、异常、分支与
+  依赖闭包检查继续独立通过。没有新图、索引或求解。
+- 相对 `bc3914c36`，指定 8 worker 定向对照 116 条，只有目标的状态、
+  源码和映射改变。32 项定向 CTest 通过，新增 SDK O0/O2 的 await 与
+  catch 路径 432 组行为对照，实包两个调用片段与原宿主输出 455 组对照。
+  40 个 SDK 编译产物中 12 个此前拒绝的转完整，其他 28 个仍完整。
+  100、200、201、400 个同类调用均完整，投影调用 8 次、控制调用 2 次、
+  效果顺序调用 5 次；求值阶段线程 CPU 约 30、63、60、125 毫秒。
+- `f0400` 定向 5 条实际 5 worker，导出 0.635 → 0.646 秒，
+  RSS 125,222,912 → 125,648,896 字节。关闭求解仍为 2，源码投影调用
+  499 → 553，控制调用 262 → 271。已定向复验该文件此分类的 9 条历史
+  失败，全部完整。未运行整包或设备差分。
+- 按原文件及记录顺序复验，`f0414/1760183`、`f0416/1112787` 与
+  `1324434` 已完整。下一条是 `f0416/1559300/TravelOrderList.mjs`，
+  方法 `1559910` 的原 PC `1235` 仍在成员引用处拒绝。
+  [定向对照](../../../artifacts/decompile/main-f0400-medal-verified/comparison.json) ·
+  [位置](../../../artifacts/decompile/main-f0400-medal-verified/positions.json) ·
+  [实包行为](../../../artifacts/decompile/main-f0400-medal-behavior/result.json) ·
+  [规模](../../../artifacts/decompile/main-f0400-medal-scale/scale.json) ·
+  [通用性核对](shape-restrictions-audit.md#completed-references-in-nullish-arguments-2026-12-08)
+
 ## 动态 ABC `f0397`、`f0400` · 连续选择之间的词法守卫（2026-12-08）
 
 - `3771675` 和 `3161758/dot-line-chart-handler.ets` 由拒绝转完整。
