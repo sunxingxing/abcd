@@ -387,6 +387,81 @@ async function checkEarlierEagerArguments(scratch) {
   return comparisons;
 }
 
+async function checkImmediatePredicateArguments(scratch) {
+  async function observe(text, shape, failure, replace) {
+    const events = [], fault = Symbol('fault');
+    function event(name, value) {
+      events.push(name);
+      if (events.length === failure) throw fault;
+      return value;
+    }
+    const uid = {
+      get length() {
+        if (replace) Object.defineProperty(hooks, 'info', {value: () => event('replacement')});
+        return event('length', shape === 'null-length' ? null : shape === 'empty' ? 0 : 3);
+      },
+    };
+    const data = shape === 'null' ? null : {
+      get uid() { return event('uid', shape === 'missing' ? undefined : uid); },
+    };
+    const hooks = {
+      load: async value => event('load', value),
+      get info() { return event('read:info', function (tag, message) {
+        assert.equal(this, hooks);
+        return event(['info', tag, message], message);
+      }); },
+      get tag() { return event('tag', 'test'); },
+      get yes() { return event('yes', 'yes'); },
+      get no() { return event('no', 'no'); },
+      caught(error) {
+        assert.equal(error, fault);
+        events.push('caught');
+        return 'caught';
+      },
+    };
+    const module = new vm.SourceTextModule(text, {context: vm.createContext()});
+    await module.link(() => assert.fail('unexpected import'));
+    await module.evaluate();
+    return [events, await module.namespace.run(data, hooks)];
+  }
+  let comparisons = 0;
+  for (const [form, fallback] of [['literal', '0 > 0'], ['copy', '(n = 0) > (m = n)']]) {
+    for (const suspended of [false, true]) {
+      const original = `export ${suspended ? 'async ' : ''}function run(input, hooks) {
+        try {
+          const data = ${suspended ? 'await hooks.load(input)' : 'input'};
+          ${form === 'copy' ? 'let n, m;' : ''}
+          return hooks.info(hooks.tag, "size:" + ((data?.uid?.length ?? (${fallback})) ? hooks.yes : hooks.no) + "");
+        } catch (error) { return hooks.caught(error); }
+      }`;
+      const input = join(scratch, `immediate-predicate-${form}-${suspended}.mjs`);
+      writeFileSync(input, original);
+      for (const level of [0, 2]) {
+        const output = `${input}-O${level}`, abc = `${output}.abc`;
+        execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
+          `--opt-level=${level}`, `--output=${abc}`, input]);
+        execFileSync(engine, [abc, output, '--debug-artifacts', '--workers', '8']);
+        const {records} = JSON.parse(readFileSync(join(output, 'manifest.json')));
+        const record = records.find(row => row.source_status !== 2);
+        assert.equal(record.source_status, 0, JSON.stringify(record.source_failure));
+        const recovered = readFileSync(join(output, record.source), 'utf8');
+        for (const shape of ['null', 'missing', 'null-length', 'empty', 'present']) {
+          for (const replace of [false, true]) {
+            const [events] = await observe(original, shape, 0, replace);
+            for (let failure = 0; failure <= events.length; ++failure) {
+              const args = [shape, failure, replace];
+              assert.deepEqual(await observe(recovered, ...args), await observe(original, ...args),
+                `${form}/${suspended ? 'async' : 'sync'}/O${level}/${args}`);
+              ++comparisons;
+            }
+          }
+        }
+      }
+    }
+  }
+  return comparisons;
+}
+
 const scratch = mkdtempSync(join(buildDirectory, 'abcd-phased-shared-test-prefix-'));
 try {
   let comparisons = 0, sources = 0, mutations = 0;
@@ -437,7 +512,9 @@ try {
   const conditionalReferences = await checkConditionalReference(scratch);
   const catchAnchors = await checkCatchAnchors(scratch);
   const earlierEagerArguments = await checkEarlierEagerArguments(scratch);
-  console.log(JSON.stringify({sources, comparisons, mutations, conditionalReferences, catchAnchors, earlierEagerArguments}));
+  const immediatePredicateArguments = await checkImmediatePredicateArguments(scratch);
+  console.log(JSON.stringify({sources, comparisons, mutations, conditionalReferences, catchAnchors,
+    earlierEagerArguments, immediatePredicateArguments}));
 } finally {
   rmSync(scratch, {recursive: true, force: true});
 }

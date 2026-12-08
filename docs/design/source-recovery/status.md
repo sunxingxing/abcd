@@ -1,5 +1,33 @@
 # 当前状态
 
+## 动态 ABC `f0468` · 成员实参谓词的共享字面量（2026-12-08）
+
+- `4340693/y15.mjs` 由拒绝转完整。方法 `4341165` 保留 PC `652`
+  的 `LogM.i` 读取、PC `683` 的可选读取、PC `708` 的空值分支、
+  PC `725` 的 `0 > 0` 和 PC `760` 的调用。核对了 19 个非空
+  原始位置。正式与调试导出的 10,831 字节一致，通过 Node 语法检查。
+  SDK 原文回编仍停在带引号的导出名，改为等价标识符拼写的验证副本
+  通过 O0/O2。
+- 待恢复成员调用的现有字面量重试，借用已发布的谓词与 phi 对应关系
+  补齐实参祖先。发布仍复验字面量的可重放性、原生调用的接收者、
+  求值顺序与异常派发。八个 SDK 配置新增 552 组行为对照。四个共享
+  getter 结果的反例仍拒绝。18 项定向 CTest 通过 14 项，另外四项
+  与基线失败位置相同。
+- 135 条 `--workers 8` 定向记录仅该条转完整，其余 134 条制品
+  逐字节一致。九条地图记录的两轮交错计时为 1.48–1.58 →
+  1.48–1.50 秒，峰值 RSS 177,487,872–182,435,840 →
+  174,931,968–176,734,208 字节。其余八条的效果顺序、控制、源码图
+  投影构建计数均为 538、798、1,289，关闭与完成端口求解均为零。
+  [定向对照](../../../artifacts/decompile/main-f0468-y15-verified/comparison.json) ·
+  [原始位置](../../../artifacts/decompile/main-f0468-y15-verified/positions.json) ·
+  [计时及构图](../../../artifacts/decompile/main-y15-matched/measurements.json) ·
+  [定向测试](../../../artifacts/decompile/main-y15-targeted/ctest.log) ·
+  [通用性审计](shape-restrictions-audit.md#shared-immediate-in-published-predicate-2026-12-08)
+- 同一分类的下一条是 `f0490/2557029/HHFileUtil.mjs`，方法 `2557740`
+  的旧 PC `2677` 调用拒绝已推进。目前的定向拒绝是 PC `535` 的
+  `kForOfRecovery > kOwnership`，对应 `getiterator` 的循环见证位置。
+  [记录清单](../../../artifacts/decompile/main-f0490-hhfileutil-first/record/manifest.json)
+
 ## 动态 ABC `f0468` · 依赖选区谓词的异常锚点（2026-12-08）
 
 - `4273266/t50.mjs` 从拒绝转完整。方法 `4273421` 的 PC `49`
