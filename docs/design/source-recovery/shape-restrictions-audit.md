@@ -18980,3 +18980,33 @@ O0/O2 的同步与异步近邻保留相同的捕获帧时完整导出。另一�
    原直接消费的优先级，只用字面量已有投影补上缺失的候选。
    [定向真实记录状态、字节及位置对照](../../../artifacts/decompile/main-f0330-nps-native-verified/comparison.json) ·
    [各记录阶段计数](../../../artifacts/decompile/main-f0330-nps-count-comparison/counts.json)
+
+## 分阶段引用之前的已完成子操作数（2026-12-08）
+
+1. **共因。** `f0330/9626963/http.mjs` 在 PC `1989` 先读取
+   成员，早期字符串子表达式已含两个可选读取。后一个选区的
+   Phi 臂携带异常保存。旧祖先引用复核把这个子表达式当作跨区
+   保存，随后又无法凭已有调用证明通过其中的 `JSON.stringify`
+   区间。独立发布复验原来只把调用实参当作较早操作数，漏掉
+   因发布成为同一实参子操作数的组合根。
+   [成员、选区和位置](../../../artifacts/decompile/main-f0330-http-composition-trace/app.log) ·
+   [发布复验追踪](../../../artifacts/decompile/main-f0330-http-verifier-trace/app.log)
+2. **近邻和反例。** O0/O2、try/await、同一实参内的左操作数与
+   独立前置实参均用已编译的探针验证。回归包含方法替换、序列化、
+   强制转换、各个调用接收者与逐事件抛错。会改变保存状态的既有
+   前缀和尾部反例继续拒绝。额外包一层调用或在 catch 本体中再
+   开始该区间的探针仍有跨区拒绝，保留诊断供继续定位。
+   [定向探针](../../../artifacts/decompile/main-f0330-http-sdk-verified/results.json) ·
+   [行为回归](../../../tests/integration/nested_literal_call_reference.mjs)
+3. **适用条件。** 外层实参必须有原始的精确 eager 消费，较早
+   操作数须在第一阶段完成并具有同一快照。借用的内层调用必须
+   具有已核对的成员读取、成功 Commit、值可用性、异常派发和
+   组依赖。只在选区依赖一起成立时发布。最后仍按原单一使用点
+   和完整效果区间独立核对被接纳的子操作数。
+4. **所有者及成本。** [选区操作数证明](../../../src/source/phase_selection_operands.cc)
+   延用 `Prefix` 与 `ReferenceCommit`，将外层实际 eager 消费
+   传入原先的祖先前缀查询，依赖登记用同一组索引。
+   [分相组合复验](../../../src/source/phase_composition.cc) 继续
+   独立复验原区间和发布的精确使用点。沿用原图和原验证出口。
+   [真实记录及位置对照](../../../artifacts/decompile/main-f0330-http-verified/comparison.json) ·
+   [阶段计数](../../../artifacts/decompile/main-f0330-http-count-comparison/counts.json)

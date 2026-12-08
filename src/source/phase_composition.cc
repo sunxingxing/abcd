@@ -42,7 +42,7 @@ struct Frame {
   std::uint32_t ordinal = 0;
 };
 enum class Mode : std::uint8_t { kBuild, kVerify };
-enum class ReferenceProof : std::uint8_t { kComplete, kArgumentSuffix, kEarlierArgument };
+enum class ReferenceProof : std::uint8_t { kComplete, kArgumentSuffix, kEarlierOperand };
 struct PendingCheckedArguments {
   std::vector<OpId> suffixes;
   std::vector<OpId> earlier;
@@ -746,10 +746,16 @@ class Composition {
       std::optional<UseId> prefix_end = {}, ReferenceProof reference = ReferenceProof::kComplete,
       bool reuse_verified = false, std::span<const std::optional<UseId>> verified_cuts = {}) {
     Require(root.value < graph_.ops.size() && !valid_[root.value]);
-    if (reference == ReferenceProof::kEarlierArgument) {
-      const auto use = ArgumentUse(root);
-      Require(use && root.value < plan_.phase_references.size() &&
-          plan_.phase_references[root.value] == use && Placement(root).consumer == use);
+    if (reference == ReferenceProof::kEarlierOperand) {
+      // A staged Reference can adopt an already composed result as an
+      // eager suboperand. Replay its original interval at that exact use.
+      const auto value = graph_.ops[root.value].result;
+      const auto input = value ? corridors_.UniqueUse(*value) : std::nullopt;
+      Require(input && root.value < plan_.phase_references.size() &&
+          plan_.phase_references[root.value] == input && Placement(root).consumer == input);
+      const auto& use = graph_.uses[input->value];
+      const auto* owner = std::get_if<OpId>(&use.owner);
+      Require(owner && use.role != OperandRole::kCallee && Fusable(root, *owner, *input));
     } else Require(CompositionRoot(root));
     if (prefix_end) {
       prefix_root_ = root;
@@ -794,7 +800,7 @@ class Composition {
     // An earlier argument can contain complete member calls with inputs
     // sealed by a selection. Replay the same exact-use proof as for a root.
     const bool replay_local_references =
-        (reference == ReferenceProof::kComplete || reference == ReferenceProof::kEarlierArgument) &&
+        (reference == ReferenceProof::kComplete || reference == ReferenceProof::kEarlierOperand) &&
         transitive_ && (!checked_mode_ || snapshot_reads_) && !prefix_end;
     for (const auto node : nodes_) {
       Compose(node, Mode::kVerify, node == root ? argument_joins :
@@ -804,7 +810,7 @@ class Composition {
     if (reference == ReferenceProof::kArgumentSuffix) {
       Require(checked_mode_ && !argument_joins.empty() && !prefix_end && seed_[root.value] &&
           checked_tree_[root.value] && Next(begin_[root.value]).kind == Stop::Kind::kMerge);
-    } else if (reference == ReferenceProof::kEarlierArgument) {
+    } else if (reference == ReferenceProof::kEarlierOperand) {
       // The exact argument occurrence and every owned interval were checked
       // above. Only the checked-read mode also needs a checked read in it.
       Require(!checked_mode_ || checked_tree_[root.value]);
@@ -825,7 +831,7 @@ class Composition {
     else {
       // Replay every owned event and selection join inside the argument.
       ReplayReferences(true);
-      (void)Verify(root, {}, {}, ReferenceProof::kEarlierArgument, true, verified_cuts);
+      (void)Verify(root, {}, {}, ReferenceProof::kEarlierOperand, true, verified_cuts);
     }
     if (argument.first)
       Require(ArgumentUse(root) == argument.argument && CompletedArgumentFirst(root) == argument.first);
@@ -2222,8 +2228,8 @@ std::vector<std::uint8_t> VerifyPhaseCompositions(const ValueProgram& graph, con
   const auto reference_proof = [&](OpId root) {
     const auto input = root.value < plan.phase_references.size() ? plan.phase_references[root.value] : std::nullopt;
     Require(!input || input->value < graph.uses.size());
-    return input && graph.uses[input->value].role == OperandRole::kArgument ?
-        ReferenceProof::kEarlierArgument : ReferenceProof::kComplete;
+    return input && graph.uses[input->value].role != OperandRole::kCallee ?
+        ReferenceProof::kEarlierOperand : ReferenceProof::kComplete;
   };
   Composition proof(graph, plan, budget, false, true);
   proof.BorrowVerifiedEmission(verified_emission);
