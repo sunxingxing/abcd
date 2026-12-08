@@ -4220,7 +4220,8 @@ std::vector<OpId> ProposeRepeatedArgumentImmediates(const ValueProgram& graph, c
           observations[proposal.producer.value] == Observation::kCandidate)
         observations[proposal.producer.value] = Observation::kCheckedScope;
     }
-    const ReferenceArguments references(graph, plan, budget);
+    const ReferenceArguments references(graph, plan, budget, {},
+        ReferenceArgumentCalls::kUnplaced, {}, plan.phase_selections);
     // Require an original observation in this member's argument before trying
     // to spell the immediate at its reads. A predicate that selects the argument
     // may have no data-flow owner until selection discovery succeeds. Its use

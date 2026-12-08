@@ -1,5 +1,35 @@
 # 按用户要求进行的恢复条件审计
 
+<a id="shared-immediate-in-published-predicate-2026-12-08"></a>
+
+## 成员实参谓词的共享字面量（2026-12-08）
+
+1. **共因。** `y15.mjs` 的分相计划把 PC `716` 的 `0` 保留为多处读取的
+   临时变量。PC `708` 的备选臂无法用单个边拷贝表示该临时变量与
+   PC `725` 的比较，外层成员引用也随之拒绝。此前的字面量重试从实参
+   沿显式读值追溯，遗漏已发布选区的谓词到结果 phi 的控制依赖。
+   只对原有字面量重试提供这次读取的探针恢复了三个选区和外层调用。
+   [原始拒绝](../../../artifacts/decompile/main-f0468-y15-nullish-trace/record.log) ·
+   [隔离探针](../../../artifacts/decompile/main-f0468-y15-immediate-probe/record.log)
+2. **近邻与反例。** SDK 的同步和异步夹具中，直接比较字面量在 O2
+   同样拒绝，使用中间寄存器复制的赋值写法在 O0/O2 均复现。候选的
+   八种配置完整，通过 getter、成员取值替换和逐事件注入异常的
+   552 组行为对照。同路径把共享值替换为 getter 返回值时，四种
+   配置均保留原拒绝。取得值和比较产生的可观察行为需要各自的证明。
+   [基线夹具结果](../../../artifacts/decompile/main-y15-published-predicate-fixtures/baseline.json) ·
+   [候选夹具结果](../../../artifacts/decompile/main-y15-reference-ancestry-proved/results.json) ·
+   [行为对照](../../../artifacts/decompile/main-y15-targeted/behavior.log)
+3. **适用条件。** 该谓词已在当前计划中拥有对应的 phi，且重放的
+   字面量有原始实参观察。无结果的控制子选区不提供该依赖。仍由
+   `ImmediateCopyOperand` 和独立核验检查来源，原比较和属性读取
+   保留原执行路径。其他多次读取位置仍需要原有的可用性与顺序证明。
+4. **所有者。** `ReferenceArguments` 将已发布谓词接到其结果 phi，
+   `ProposeRepeatedArgumentImmediates` 消费同一份实参祖先索引。
+   已有重试和独立重放负责是否发布。复用现有图、支配结果和求解入口。
+   去掉本次新完成记录后，其余八条的构图与求解次数一致。
+   [制品对照](../../../artifacts/decompile/main-f0468-y15-verified/comparison.json) ·
+   [构图计数](../../../artifacts/decompile/main-y15-matched/measurements.json)
+
 <a id="dependent-predicate-catch-anchor-2026-12-08"></a>
 
 ## 依赖选区谓词的异常锚点（2026-12-08）

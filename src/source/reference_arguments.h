@@ -89,7 +89,8 @@ struct ReferenceArguments {
   ReferenceArguments(const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
       TreeCheckBudget& budget, std::span<const std::uint8_t> member_calls = {},
       ReferenceArgumentCalls domain = ReferenceArgumentCalls::kUnplaced,
-      std::span<const SelectionRegion> selections = {}) {
+      std::span<const SelectionRegion> selections = {},
+      std::span<const PhaseSelectionOperand> published = {}) {
     using namespace analysis;
     RequireTree(member_calls.empty() || member_calls.size() == graph.ops.size(),
                 TreeStructureError::kOwnership);
@@ -261,6 +262,15 @@ struct ReferenceArguments {
           budget.Step();
           if (!selection.parent && selection.complete_phi)
             op_parents[selection.branch.value] = selection.merged;
+        }
+        // The immediate retry already has the published phased plan. Its
+        // selected predicate controls the same argument value as the phi
+        // inputs. Reconnect that dependency in this forest without running
+        // selection discovery again. A control-only child owns no value.
+        for (const auto& selection : published) {
+          budget.Step();
+          if (evaluation.logical_values[selection.value.value] == selection.branch)
+            op_parents[selection.branch.value] = selection.value;
         }
       }
       budget.Release(budget.ActiveBytes() - forest_bytes);
