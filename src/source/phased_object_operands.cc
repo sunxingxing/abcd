@@ -80,8 +80,11 @@ std::vector<OpId> Owners(const ValueProgram& graph, const EvaluationPlan& plan,
     // A composed staged allocation is the forest's original boundary, not an
     // owned child of the call when rederiving its allocation/definition chain.
     if (i < plan.logical_objects.size() && plan.logical_objects[i]) continue;
+    // A predicate snapshot runs at its registered use. Later reads of the
+    // binding do not move that original evaluation out of the field.
     if ((placement.kind == EvaluationKind::kInline || placement.kind == EvaluationKind::kNestedLiteral ||
-         placement.kind == EvaluationKind::kPhiInput || placement.kind == EvaluationKind::kLogicalValue) &&
+         placement.kind == EvaluationKind::kPhiInput || placement.kind == EvaluationKind::kLogicalValue ||
+         placement.kind == EvaluationKind::kPredicateSnapshot) &&
         placement.consumer) parents[i] = consumer(*placement.consumer);
     if (i < plan.phase_prefixes.size() && plan.phase_prefixes[i]) parents[i] = plan.phase_prefixes[i];
     if (i < plan.phase_children.size() && plan.phase_children[i]) parents[i] = plan.phase_children[i];

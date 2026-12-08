@@ -1,5 +1,31 @@
 # 当前状态
 
+## 动态 ABC `f0330` · 复用嵌套实参的谓词保存点（2026-12-08）
+
+- `7045581/NpsDisplayLogic.mjs` 仍在普通导出的
+  `7046197/shouldShowNps` PC `531` 拒绝。宿主模式已证明
+  `Promise.all` 的原调用接收者及方法，原数组中包含可选接收者的调用，
+  其对象实参又含一个可选方法调用。
+- 字面量的区间复核现在把谓词保存点交给原始已登记的实参使用。
+  在嵌套对象先读取可选方法再判空时，字段投影已经记录该执行点，
+  外层字面量复核此前漏用了这个所有者，形成多余的独立事件。
+  修复沿用同一个使用点，不新增图、索引或求解入口。
+- SDK 定向探针 48 个，完整数 36 → 40。四条恢复覆盖 O0/O2 和
+  try 或 await 下的嵌套对象，新增 118 组对照，覆盖成员替换、缺省
+  方法与逐事件抛错。26 项定向 CTest 通过。按 `--workers 8` 对照
+  85 条真实记录，状态和产物全部逐字节一致。整包和设备差分未运行。
+- 已定位剩余关卡。试验性发现可以把内层字段消费接回外层 Phi，随后
+  现有组合器能验证数组各次写入和 `Promise.all` 的完整区间。在
+  `PublishStagedObjectOperands` 的独立复核里，其中一个路径才分配的
+  子对象仍作为父数组的独立事件锚点，另一条路径跳过它。两条路径
+  的下一个事件因此在当前投影中不一致。后续需要复用已经检查的整段
+  选择边界，同时保留子对象的独立来边、异常和字段顺序复核。
+  [目标复现](../../../artifacts/decompile/main-f0330-nps-ordered/hosted/manifest.json) ·
+  [SDK 探针](../../../artifacts/decompile/main-f0330-nps-snapshot/results.json) ·
+  [定向对照](../../../artifacts/decompile/main-f0330-nps-snapshot-final/comparison.json) ·
+  [CTest](../../../artifacts/decompile/main-f0330-nps-snapshot-ctest/ctest.log) ·
+  [组合与复核追踪索引](../../../artifacts/decompile/main-f0330-nps-staged-progress/evidence.json)
+
 ## 动态 ABC `f0330` · 继承汇合点的颜色实参（2026-12-08）
 
 - `2753546/ExtendableBarMotion.mjs` 从拒绝转完整。方法 `2753943`

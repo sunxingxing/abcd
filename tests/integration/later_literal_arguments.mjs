@@ -876,8 +876,94 @@ async function checkEarlierComposedArguments() {
   console.log(`${comparisons} earlier composed argument behavior comparisons`);
 }
 
+async function checkNestedPredicateSnapshot() {
+  const first = 'site.nps.observe({entrance: id, scene: self.pick?.(), timeout: time, report: void 0})';
+  const call = `return Promise.all([${first}, self.next()]);`;
+  const cases = [
+    ['catch', '', `try { ${call} } catch (error) { return self.catch(error); }`],
+    ['await', 'async ', `await self.before; ${call}`],
+    ['retained', '', `const saved = ${first}; ${call.replace(first, 'saved')}`],
+  ];
+  async function observe(run, present, stop, replace) {
+    const trace = [], fault = {};
+    const at = (event, value) => {
+      trace.push(event);
+      if (trace.length === stop) throw fault;
+      return value;
+    };
+    const all = {get all() {
+      return at('all lookup', function (values) {
+        assert.equal(this, all);
+        return at('all', values);
+      });
+    }};
+    const nps = {get observe() {
+      return at('observe lookup', function (option) {
+        assert.equal(this, nps);
+        const {entrance, scene, timeout, report} = option;
+        return at('observe', [entrance, scene, timeout, report]);
+      });
+    }};
+    const self = {
+      get before() { return at('await', undefined); },
+      get pick() { return at('pick lookup', present ? function () {
+        assert.equal(this, self);
+        if (replace) {
+          Object.defineProperty(all, 'all', {value() { assert.equal(this, all); return at('replacement all', []); }});
+          Object.defineProperty(nps, 'observe', {value() { return at('replacement observe'); }});
+        }
+        return at('pick', 'selected');
+      } : undefined); },
+      next() { assert.equal(this, self); return at('next', 'side'); },
+      catch(error) { assert.equal(error, fault); return at('catch', 'caught'); },
+    };
+    const originalPromise = globalThis.Promise;
+    globalThis.Promise = all;
+    try {
+      return {trace, value: await run({get nps() { return at('nps', nps); }}, self, 'event', 7)};
+    } catch (error) {
+      assert.equal(error, fault);
+      return {trace, threw: true};
+    } finally { globalThis.Promise = originalPromise; }
+  }
+  const load = async text => (await import('data:text/javascript,' + encodeURIComponent(text))).run;
+  let comparisons = 0, inline, retained;
+  for (const [name, modifier, body] of cases) {
+    const source = `export ${modifier}function run(site, self, id, time) { ${body} }`;
+    const input = join(root, `nested-predicate-snapshot-${name}.mjs`);
+    writeFileSync(input, source);
+    const original = await load(source);
+    if (name === 'catch') inline = await observe(original, true, 0, true);
+    if (name === 'retained') retained = await observe(original, true, 0, true);
+    for (const level of [0, 2]) {
+      const output = join(root, `nested-predicate-snapshot-${name}-O${level}`);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(structure, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${output} ${JSON.stringify(record?.source_failure)}`);
+      const recovered = await load(readFileSync(join(output, record.source), 'utf8'));
+      for (const present of [false, true]) {
+        const baseline = await observe(original, present, 0, false);
+        for (let stop = 0; stop <= baseline.trace.length; ++stop) {
+          assert.deepEqual(await observe(recovered, present, stop, false),
+            await observe(original, present, stop, false), `${output}/${present}/${stop}`);
+          ++comparisons;
+        }
+        assert.deepEqual(await observe(recovered, present, 0, true), await observe(original, present, 0, true));
+        ++comparisons;
+      }
+    }
+  }
+  assert.ok(inline.trace.includes('all') && retained.trace.includes('replacement all'));
+  console.log(`${comparisons} nested predicate snapshot behavior comparisons`);
+}
+
 try {
   await checkEarlierComposedArguments();
+  await checkNestedPredicateSnapshot();
   await checkIndependentSelectionBeforeFields();
   await checkLinearLiteralReferences();
   await checkOptionalConstruction();
