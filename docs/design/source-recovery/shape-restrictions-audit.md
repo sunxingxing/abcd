@@ -18950,3 +18950,33 @@ O0/O2 的同步与异步近邻保留相同的捕获帧时完整导出。另一�
    一个查询。目标记录尚需覆盖单个选臂中的条件子构造。现有组合
    成功与发布回验的差异记录在下列证据索引。
    [目标复核索引](../../../artifacts/decompile/main-f0330-nps-staged-progress/evidence.json)
+
+## 条件臂子构造的私有写入顺序（2026-12-08）
+
+1. **共因。** `f0330/7045581` 的数组第一项包含可选调用，调用的
+   对象实参只在其中一条臂分配。选区发现只沿直接实参查找 Phi
+   生产者，发布时只接受单个共同效果后继。这分别丢掉了已核对的
+   字段至调用边和只在选臂执行的子构造。试验确认选区恢复后，
+   组合器已证明两次私有写入，随后才在字面量的独立顺序复核拒绝。
+   [组合和字段追踪](../../../artifacts/decompile/main-f0330-nps-field-order-trace/sdk.log) ·
+   [原有选区发布追踪](../../../artifacts/decompile/main-f0330-nps-arm-committed-trace/full-try-O2.log)
+2. **近邻和反例。** 同一实参结构覆盖对象与数组、try 与 await、
+   O0 与 O2。可选接收者缺省时不执行子构造的任何读取。通过逐事
+   件注入抛错检查 catch 行为。回调替换取得的成员可以区分原有
+   求值顺序与把子对象挪到独立语句的顺序。直接字面量 Phi 臂仍使
+   用原来的归属顺序，并复验既有原生臂回归。
+   [行为回归](../../../tests/integration/later_literal_arguments.mjs) ·
+   [定向测试](../../../artifacts/decompile/main-f0330-nps-native-verified-ctest/ctest.log)
+3. **适用条件。** 前一事件成功后须支配目标写入，每条正常路径
+   须抵达同一写入。可跳过的子构造必须具有精确的字段消费和独立
+   核对的完整区间，条件执行来自其经验证的 Phi 入边。未归属效果、
+   提前结束、重复路径或不同的下一私有写入拒绝。失败的区间仍由
+   原有子构造依赖向上拒绝，异常派发和原始来边另行复验。
+4. **所有者及成本。** [分相字面量投影](../../../src/source/phased_object_operands.cc)
+   的发现与复验共用 `FieldEffectOrder`。原效果索引在单个后继时
+   直接结束查询，仅在已知条件子构造导致歧义时起用临时游标。原图
+   的正常出边仍由 ValueProgram 持有。每次字面量复核内，一个块入口
+   或操作后的游标至多探索一次，共享成功后缀可复用。选区发现保留
+   原直接消费的优先级，只用字面量已有投影补上缺失的候选。
+   [定向真实记录状态、字节及位置对照](../../../artifacts/decompile/main-f0330-nps-native-verified/comparison.json) ·
+   [各记录阶段计数](../../../artifacts/decompile/main-f0330-nps-count-comparison/counts.json)

@@ -672,10 +672,15 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     const auto use = observations[value.value];
     const auto* owner = use ? std::get_if<OpId>(&graph.uses[use->value].owner) : nullptr;
     if (!owner) return {};
-    if (staged_phi_arm(roots[owner->value])) return roots[owner->value];
+    const auto projected = roots[owner->value];
+    if (staged_phi_arm(projected)) return projected;
     const auto root = eager_roots[owner->value];
-    return BeforeLogicalFusion(graph, evaluation, root.value).kind == EvaluationKind::kPhiInput
-        ? std::optional{root} : std::nullopt;
+    if (BeforeLogicalFusion(graph, evaluation, root.value).kind == EvaluationKind::kPhiInput) return root;
+    // A sealed literal can supply an argument of the Phi input producer.
+    // Its field's scoped root stops at the definition, while the literal
+    // projection retains the exact path through the allocation and call.
+    return BeforeLogicalFusion(graph, evaluation, projected.value).kind == EvaluationKind::kPhiInput
+        ? std::optional{projected} : std::nullopt;
   };
   const auto eager_callee = [&](OpId producer) -> std::optional<OpId> {
     if (const auto property = MemberProperty(graph, evaluation, producer)) return property;
@@ -1142,7 +1147,12 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
         // Borrow new literal ownership to resolve a genuinely retained member
         // Reference. The matching phi occurrence owns this argument, while
         // the later Reference replay checks where the argument runs.
-        if (borrowed_literal && !blocked_argument(*merged)) return {};
+        // A sealed selection continues to consume these same incoming uses
+        // after the member call adopts its argument. Replay the original arm
+        // even when this publication has resolved the retained Reference.
+        const bool sealed = merged->value < evaluation.logical_values.size() &&
+            evaluation.logical_values[merged->value].has_value();
+        if (borrowed_literal && !sealed && !blocked_argument(*merged)) return {};
         if (copies[edge.value] > 1 || retained_effect) {
           // The retained source's writes keep their original edge even
           // when it supplies the only copy. Check any discarded effects in
