@@ -1,5 +1,29 @@
 # 按用户要求进行的恢复条件审计
 
+## 分相选臂内直接调用导入绑定（2026-12-08）
+
+1. **共因。** 真实记录和 SDK O0/O2 在调用前缀中均把配对 TDZ
+   守卫当作绑定值的第二次观察。修正观察后，原选臂仍只检查
+   成员调用的属性归属，遗漏已确定内层调用的导入读。
+   `CallPrefix` 与 `DiscoverPhasedPhiSelections` 分别修复这两处。
+2. **近邻。** 直接导入函数可作为有无数组包装的选臂值，外层
+   接收者可为参数或导入。await 和 try/catch 分别验证。仅导入
+   外层接收者、拆开取值、普通属性实参等相近形态在基线可恢复。
+   延迟取函数会观察到参数 getter 写入的新绑定。循环导入的参数
+   getter 在 TDZ 抛出前不得执行。另有两个 spread 探针仍被拒绝。
+3. **适用条件。** 无显式接收者的调用通过其确切 callee 使用获得
+   模块读取生产者。候选选臂可借用它已有的归属。参数和 Phi
+   使用、调用前缀、捕获分派及原来的读取和调用顺序仍各自验证。
+   O0/O2 及定向真实记录已验证到源码发布。
+4. **所有者。** `PhaseCorridors` 提供守卫配对后的有效语言观察。
+   `EvaluationProducer` 从已有求值计划读取使用点的生产者。
+   选区和调用验证沿用原始根、边和异常证明。没有复制拓扑、
+   新建索引或另起求解。
+   [原始拒绝](../../../artifacts/decompile/main-f0322-auth-new-fixture-check/baseline.log) ·
+   [定向夹具](../../../tests/integration/phased_nested_array_selection.mjs) ·
+   [候选轨迹](../../../artifacts/decompile/main-f0322-auth-new-fixture-check/candidate.log) ·
+   [真实及近邻结果](../../../artifacts/decompile/main-f0322-auth-candidate-two/results.json)
+
 ## 分相短路臂中的嵌套调用实参（2026-12-08）
 
 1. **共因。** `DiscoverPhasedPhiSelections` 能闭合各个实参的

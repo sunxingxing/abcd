@@ -677,6 +677,17 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     return BeforeLogicalFusion(graph, evaluation, root.value).kind == EvaluationKind::kPhiInput
         ? std::optional{root} : std::nullopt;
   };
+  const auto eager_callee = [&](OpId producer) -> std::optional<OpId> {
+    if (const auto property = MemberProperty(graph, evaluation, producer)) return property;
+    const auto& op = graph.ops[producer.value];
+    const auto* invoke = std::get_if<ValueInvoke>(&op.operation);
+    if (!invoke || invoke->receiver == InvokeReceiver::kExplicit) return {};
+    // A direct import call has no member reference, but its binding read
+    // still precedes the arguments in the eager operand.
+    const auto read = EvaluationProducer(graph, evaluation, op.first_use);
+    return read && std::holds_alternative<ValueModuleRead>(graph.ops[read->value].operation)
+        ? read : std::nullopt;
+  };
   const auto belongs_to_operand = [&](OpId id, OpId producer, std::optional<OpId> callee) {
     return eager_roots[id.value] == producer || (staged_phi_arm(producer) && roots[id.value] == producer) ||
         roots[id.value] == callee;
@@ -906,7 +917,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
           const auto* test = branch_region(*consumer);
           if (test && test->complete_phi) prefix_producer = phi_producer(test->merged);
         }
-        const auto callee = prefix_producer ? MemberProperty(graph, evaluation, *prefix_producer) : std::nullopt;
+        const auto callee = prefix_producer ? eager_callee(*prefix_producer) : std::nullopt;
         const auto* continuation = consumer && !pending.empty()
             ? FindPhaseSelectionOperand(graph, evaluation, *consumer) : nullptr;
         const PhaseSelectionOperand* argument = nullptr;
@@ -1117,7 +1128,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
         if (!inputs[edge.value] || discard_order.open || expected_predicate ||
             (expected_producer && producer != expected_producer)) return {};
         if (expected_producer) {
-          const auto callee = MemberProperty(graph, evaluation, *expected_producer);
+          const auto callee = eager_callee(*expected_producer);
           for (const auto op : pending) {
             budget.Step();
             if (!belongs_to_operand(op, *expected_producer, callee)) return {};

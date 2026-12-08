@@ -1371,7 +1371,7 @@ class OperandSelections {
   std::optional<CallPrefixProof> CallPrefix(const SelectionRegion& region, OpId consumer, UseId input,
       std::optional<WorkBlockId> previous, std::optional<UseId> previous_input, OpId execution,
       bool allow_separate_stages, InlineReferences& inline_calls,
-      const OperandSelection* staged_operand = nullptr, bool nested_reference = false) {
+      const OperandSelection* staged_operand = nullptr) {
     const auto& invoke = graph_.ops[consumer.value];
     const auto& operation = std::get<ValueInvoke>(invoke.operation);
     // `g(a || b)`: a plain call's callee is a read evaluated before its
@@ -1392,8 +1392,7 @@ class OperandSelections {
                  MemberReferenceInline(graph_, plan_, consumer, callee));
     // A proven module guard belongs to the binding read. The corridor
     // counts only its source observations and still checks both throw events.
-    const bool module = (nested_reference || literal_callee) && plain &&
-        std::holds_alternative<ValueModuleRead>(property.operation);
+    const bool module = plain && std::holds_alternative<ValueModuleRead>(property.operation);
     const bool sole = module ? corridors_.SoleUse(*value, invoke.first_use) :
         UniqueUse(*value) == invoke.first_use;
     if (!sole) {
@@ -1476,8 +1475,7 @@ class OperandSelections {
     std::variant<OpId, PhaseCallReference, PhaseSelectionArm, PhaseSelectionBinding> owner = consumer;
     std::optional<CallPrefixProof> reference;
     if (invoke && !(outer_property && RetainedPlainCallee(consumer, region.header, *outer_property))) {
-      reference = CallPrefix(region, consumer, input, previous, previous_input, execution, true, inline_calls,
-                             nullptr, outer_property.has_value());
+      reference = CallPrefix(region, consumer, input, previous, previous_input, execution, true, inline_calls);
       if (!reference) return {};
       // The literal already owns this exact callee occurrence. Keep its
       // placement while proving the selection's original effect interval.

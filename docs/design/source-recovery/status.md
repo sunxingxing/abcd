@@ -1,5 +1,41 @@
 # 当前状态
 
+## 动态 ABC `f0322` · CompanionDeviceAuthNotificationManager.mjs 的嵌套导入调用（2026-12-08）
+
+- `1013892/CompanionDeviceAuthNotificationManager.mjs` 从拒绝转完整。
+  方法 `1014378/publishActiveNotification` 在 PC `518` 的原生成员调用
+  保留非空映射。普通导出只写出一份 5,857 字节的源码，与调试
+  导出的源码一致，通过 Node 语法检查。
+- 内层直接调用的模块绑定已有经过验证的 TDZ 配对。调用前缀现在
+  使用原区间的语言观察查询，排除配对守卫作为第二次语言读取。
+  外层选臂通过确切的调用使用点识别同一次绑定读取，沿用已有
+  求值和异常区间校验。没有新增图、索引或求解入口。
+- 请求 `--workers 8` 的 72 条定向对照中，一条从拒绝转完整，
+  70 条产物逐字节一致。`f0190/1022957 PrintVm.mjs` 保持完整，
+  其 catch 把已暂存的导入函数和空值实参合并为一次原位调用，另有
+  局部名和位置变化。正规化这一表达式及局部名后全文一致，
+  catch 的 36 组隔离轨迹一致。全部声明和元数据一致。
+- 42 个 SDK 探针完整数 15 → 40，剩下的是另有失败义务的
+  两种 spread 降低。回归新增 30 组 O0/O2 行为对照及两次
+  循环导入 TDZ 验证。真实记录对既有宿主输出的 205 组隔离轨迹
+  一致。18 项相关 CTest 通过，`phased_module_literal_test` 及其
+  源码驱动在候选和 `68e45175b` 基线上均报 `bad_variant_access`。
+- 定向选取四条记录实际使用四个 worker。一次成对导出
+  墙钟 0.364 → 0.465 秒，峰值 RSS 69,140,480 → 72,974,336 字节。
+  控制 247 → 252、效果顺序 196 → 211、源码投影 131 → 158，
+  关闭和完成端口求解均为零。计数变化包含新增完整方法执行的下游
+  阶段。单个方法重复 100、200、201、400 次调用均保留全部读取和
+  调用，候选墙钟 0.147、0.240、0.260、0.460 秒。验证范围为定向
+  导出和隔离行为。原应用设备执行、全量语料和 `big.abc` 仍待验证。
+  下一条 `2032229/FeatureGuidancePage.mjs` 的方法 `2033049`
+  仍在 PC `153` 拒绝。
+  [产物对照](../../../artifacts/decompile/main-f0322-auth-verified/comparison.json) ·
+  [正式输出和位置](../../../artifacts/decompile/main-f0322-auth-publish-verified/positions.json) ·
+  [行为对照](../../../artifacts/decompile/main-f0322-auth-behavior/result.json) ·
+  [CTest](../../../artifacts/decompile/main-f0322-auth-tests-verified/ctest.log) ·
+  [旧测试基线](../../../artifacts/decompile/main-f0322-auth-legacy-test-baseline/ctest.log) ·
+  [规模探针](../../../artifacts/decompile/main-f0322-auth-scaling/measurements.json)
+
 ## 动态 ABC `f0322` · RecordTutorials.mjs 的内嵌访问器（2026-12-08）
 
 - `933470/RecordTutorials.mjs` 完整发布。方法 `935078` 的 PC 704
