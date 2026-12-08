@@ -60,6 +60,103 @@ function observe(run, value, failure, targetKind) {
   }
 }
 
+const getterSource = `
+export function later(sink, obj) {
+  return sink.accept(0, (obj.flag, obj.flag ? obj.left : obj.right));
+}
+export function first(sink, obj) {
+  return sink.accept((obj.flag, obj.flag ? obj.left : obj.right), 0);
+}
+export function nested(sink, obj) {
+  return sink.accept(0, (obj.before, obj.flag, obj.flag ?
+    obj.extra ? obj.items.length : (obj.info?.body || '').length : obj.right));
+}
+export function multipleGetters(sink, obj) {
+  return sink.accept((obj.flag, obj.flag ? obj.left : obj.right),
+    (obj.flag, obj.flag ? obj.left : obj.right));
+}
+export function beforeLookup(sink, obj) {
+  obj.flag;
+  return sink.accept(0, obj.flag ? obj.left : obj.right);
+}
+`;
+function getterTrace(run, second, extra, fail, callable) {
+  const events = [];
+  const effect = (label, value) => {
+    events.push(label);
+    if (fail === label) throw marker;
+    return value;
+  };
+  let flags = 0;
+  const sink = {
+    get accept() {
+      const fn = function (...args) {
+        assert.equal(this, sink);
+        return effect('call', args);
+      };
+      return effect('lookup', callable ? fn : 0);
+    },
+  };
+  const obj = {
+    get before() { return effect('before'); },
+    get flag() {
+      if (++flags === 2) {
+        Object.defineProperty(sink, 'accept', {
+          value() { return effect('replacement'); },
+          configurable: true,
+        });
+      }
+      // The first result is discarded; the second chooses the branch.
+      return effect('flag ' + flags, flags % 2 === 0 ? second : !second);
+    },
+    get left() { return effect('left', 31); },
+    get right() { return effect('right', 47); },
+    get extra() { return effect('extra', extra); },
+    get items() { return effect('items', ['a', 'b']); },
+    get info() { return effect('info', {get body() { return effect('body', 'text'); }}); },
+  };
+  try { return {result: run(sink, obj), events}; }
+  catch (error) {
+    if (error !== marker && !(error instanceof TypeError)) throw error;
+    return {failure: error === marker ? 'marker' : 'TypeError', events};
+  }
+}
+
+async function checkDiscardedGetterArguments() {
+  const input = join(scratch, 'getters.js');
+  writeFileSync(input, getterSource);
+  const expected = await import('data:text/javascript,' + encodeURIComponent(getterSource));
+  let count = 0;
+  for (const level of [0, 2]) {
+    const out = join(scratch, `getters-O${level}`);
+    execFileSync(compiler, ['--extension=js', '--module', '--merge-abc', '--target-api-version=18',
+      `--opt-level=${level}`, `--output=${out}.abc`, input]);
+    execFileSync(engine, [`${out}.abc`, out, '--debug-artifacts', '--workers', '8']);
+    const rows = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8')).records;
+    const record = rows.find(row => row.source_status !== 2);
+    assert.ok(record?.source_complete, JSON.stringify(record?.source_failure));
+    const actual = await import(pathToFileURL(join(out, record.source)).href);
+    for (const name of Object.keys(expected)) {
+      const before = getterTrace(expected[name], true, false, 'flag 1', true);
+      assert.deepEqual(before, {failure: 'marker', events: name === 'beforeLookup' ? ['flag 1'] :
+        name === 'nested' ? ['lookup', 'before', 'flag 1'] : ['lookup', 'flag 1']});
+      for (const test of [false, true]) for (const extra of [false, true])
+        for (const callable of [false, true]) {
+          const original = getterTrace(expected[name], test, extra, undefined, callable);
+          assert.equal(original.events.includes('replacement'), false);
+          if (callable) assert.equal(original.events.at(-1), 'call');
+          for (const fail of [undefined, ...new Set(original.events)]) {
+            assert.deepEqual(getterTrace(actual[name], test, extra, fail, callable),
+              getterTrace(expected[name], test, extra, fail, callable),
+              `O${level}/${name}/${test}/${extra}/${fail}/${callable}`);
+            ++count;
+          }
+        }
+    }
+  }
+  console.log(`${count} discarded getter behavior comparisons`);
+}
+
 try {
   const input = join(scratch, 'stores.js');
   writeFileSync(input, source);
@@ -85,6 +182,7 @@ try {
           }
   }
   console.log(`${comparisons} short-circuit argument store behavior comparisons`);
+  await checkDiscardedGetterArguments();
 } finally {
   rmSync(scratch, {recursive: true, force: true});
 }

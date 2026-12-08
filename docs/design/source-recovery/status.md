@@ -1,5 +1,34 @@
 # 当前状态
 
+## 动态 ABC `f0314`、`f0321` · TextMessageFullScreen.mjs 的条件实参（2026-12-08）
+
+- `f0314/599622` 与 `f0321/653628` 均完整发布。两份方法在 PC
+  520 和 529 分别读取 `isClickSelectAll`。第一次结果被丢弃，
+  第二次结果选择实参分支。两次读取都发生在取得 `Text.selection`
+  之后、调用之前。旧求值区间留下的空档使 PC 635 的成员调用被拒。
+- 普通 Reference 的区间证明把连续、未归属的可打印效果登记为同一
+  实参的前缀。字段与实参共用既有区间后缀检查。两个 Reference
+  完成阶段共用暂存结果，提交时沿用 `ArgumentPrefixes`。原来的
+  属性写入专项重试已移除。可打印性、次数、原始事件顺序、接收者
+  和异常仍分别验证，无新增图或数据流求解。
+- 定向导出请求 `--workers 8`。68 条记录中，两份目标从拒绝转完整，
+  其余 66 条的源码、位置映射、声明、元数据逐字节一致。目标源码
+  均通过 Node 语法检查。PC 520、529、635 保留非空位置映射。
+  14 项 CTest、500 组 SDK O0/O2 行为对照及两份真实记录合计
+  412 组隔离对照通过。200、201、400、800 次前缀 getter 的编译
+  夹具完整恢复，输出保留每次读取。
+- 单条选择实际各创建一个工作线程。两份目标用时分别
+  0.164 → 0.131、0.115 → 0.121 秒，峰值 RSS 分别
+  30,949,376 → 33,128,448、30,195,712 → 32,440,320 字节。
+  控制计数各为 42 → 63，源码投影为 0 → 71 和 0 → 67，效果
+  顺序为 23 → 29 和 18 → 24。原版在恢复前停止，候选继续完成
+  下游投影。迭代器关闭和完成端口求解均为零。
+  全量语料、`big.abc` 和原应用设备执行均未重跑。
+  [产物对照](../../../artifacts/decompile/main-f0314-getter-verified/comparison.json) ·
+  [计时计数](../../../artifacts/decompile/main-f0314-getter-verified/measurements.json) ·
+  [CTest](../../../artifacts/decompile/main-f0314-getter-behavior/ctest.log) ·
+  [隔离行为](../../../artifacts/decompile/main-f0314-real-verified/result.json)
+
 ## 动态 ABC `f0302` · VarSpeedUtil.mjs 的赋值实参（2026-12-08）
 
 - `814303/VarSpeedUtil.mjs` 完整发布。方法 `816202/getElasticFunInOut`
