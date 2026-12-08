@@ -122,6 +122,11 @@ class PhaseCorridors {
       return {};
     return module_peers_[guard.value];
   }
+  std::optional<analysis::OpId> ModuleReadGuard(analysis::OpId read) const {
+    if (module_peers_.empty() || !std::holds_alternative<analysis::ValueModuleRead>(graph_.ops[read.value].operation))
+      return {};
+    return module_peers_[read.value];
+  }
   // The op's single result use is owned by a phi (a selection-arm value).
   bool PhiRoot(analysis::OpId operation) const;
   bool NeedsLocalStage(analysis::OpId operation) const {

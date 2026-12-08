@@ -2734,6 +2734,10 @@ class OperandSelections {
   OpId InlineEvaluationSite(OpId id) const {
     return InlinePostfixOwner(graph_, plan_, id).value_or(id);
   }
+  OpId LaterOperandSite(OpId id) const {
+    if (const auto read = corridors_.ModuleGuardRead(id)) return *read;
+    return GuardedInput(plan_, id) ? id : GuardedPeer(plan_, id).value_or(InlineEvaluationSite(id));
+  }
 
   struct CompletedCall { OpId call; WorkBlockId commit; EvaluationKind placement; };
   struct EagerSuffix {
@@ -2782,9 +2786,8 @@ class OperandSelections {
     }
     if (boundaries.empty()) return;
     for (std::size_t i = 0; i < graph_.ops.size(); ++i) {
-      budget_.Step(); const auto& op = graph_.ops[i];
-      if (!op.result) continue;
-      const auto observed = UniqueUse(*op.result);
+      budget_.Step(); const OpId id{static_cast<std::uint32_t>(i)};
+      const auto observed = SavedUse(id, false);
       if (!observed) continue;
       const auto input = *observed;
       const auto& occurrence = graph_.uses[input.value];
@@ -2793,10 +2796,6 @@ class OperandSelections {
       const auto boundary = std::lower_bound(boundaries.begin(), boundaries.end(), *consumer,
           [&](const Boundary& item, OpId wanted) { budget_.Step(); return item.consumer < wanted; });
       if (boundary == boundaries.end() || boundary->consumer != *consumer || input <= boundary->input) continue;
-      const auto placement = BeforeLogicalFusion(graph_, plan_, i);
-      const OpId id{static_cast<std::uint32_t>(i)};
-      if (placement.kind != EvaluationKind::kRoot || placement.temporary != TemporaryReason::kCrossRegionValue)
-        continue;
       const auto& owner = graph_.ops[consumer->value];
       const auto shape = DescribeEvaluation(owner.operation);
       if (!shape || shape->inputs != InputEvaluation::kEager || shape->NeedsSnapshot(plan_, *consumer, occurrence.role) ||
@@ -2807,7 +2806,7 @@ class OperandSelections {
     if (eager_suffixes_.empty()) return;
     for (std::size_t i = 0; i < graph_.ops.size(); ++i) {
       budget_.Step(); const auto& op = graph_.ops[i];
-      const auto site = InlineEvaluationSite(OpId{static_cast<std::uint32_t>(i)});
+      const auto site = LaterOperandSite(OpId{static_cast<std::uint32_t>(i)});
       if (op.life == ValueLife::kLive && !Pure(op))
         if (auto* suffix = Suffix(roots_[site.value])) ++suffix->events;
     }
@@ -3706,10 +3705,9 @@ class OperandSelections {
           completed_argument = field->commit;
           break;
         }
-        // The retained checked read and its TDZ guard own one operand.
-        // Visit both original sites before publishing that operand.
-        const auto site = GuardedInput(plan_, id) ? id :
-            GuardedPeer(plan_, id).value_or(InlineEvaluationSite(id));
+        // The checked read and its guard supply one operand, with both
+        // original effects accounted for before that operand is published.
+        const auto site = LaterOperandSite(id);
         const auto root = roots_[site.value];
         if (!eager_suffixes_.empty()) {
           const auto* suffix = Suffix(root);
@@ -3721,10 +3719,10 @@ class OperandSelections {
               return Refuse(consumer, CallRouteGate::kLaterCatch, id);
             pending_argument = root;
             if (!Pure(op)) ++eager_events;
-            if (id == root) {
+            if (id == corridors_.ModuleReadGuard(root).value_or(EvaluationThrowSite(plan_, root))) {
               if (eager_events != suffix->events) return Refuse(consumer, CallRouteGate::kLaterEvent, id);
               pending_argument.reset(); eager_events = 0;
-              SaveLaterArgument(saved, id, suffix->input);
+              SaveLaterArgument(saved, root, suffix->input);
             }
             continue;
           }

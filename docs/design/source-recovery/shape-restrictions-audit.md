@@ -1,5 +1,32 @@
 # 按用户要求进行的恢复条件审计
 
+<a id="phased-imported-comparison-operand-2026-12-08"></a>
+
+## 可选读取后参与比较的受守卫导入（2026-12-08）
+
+1. **共因。** 两个 `ToastUtil.showToast` 调用各自需要在可选属性读取
+   之后计算严格比较的右操作数。普通用途普查把该模块读取关联的
+   TDZ 检查计为另一处值读取，后续操作数索引遗漏实际唯一用点。
+   `LaterOperands` 分别在 PC `529` 和 `393` 拒绝。旧版在 SDK
+   的普通导入、lazy 导入、对象条件臂和标量条件臂上复现同签名。
+   [a30](../../../artifacts/decompile/main-f0501-a30-suffix-facts/record.log) ·
+   [a34](../../../artifacts/decompile/main-f0501-a34-baseline-cause/record.log)
+2. **近邻与反例。** O0/O2 测试覆盖循环模块引发的实际 TDZ、先读取
+   比较右值的行为反例，以及本地 getter、导入先于可选链的对照。
+   共 660 组 Node 行为对照，覆盖接收者替换和左侧 getter 抛错。
+   显式保存可选链结果并在调用后再读取的两个形态仍停在更早的
+   Reference 前缀义务。设备差分未运行。
+   [夹具](../../../tests/integration/phased_imported_comparison_operand.mjs) ·
+   [SDK 导出](../../../artifacts/decompile/main-f0501-a30-paired-suffix-probe/results.json)
+3. **适用条件。** 模块值有现成的读取与检查配对，且在共享规范化
+   普查中只有该操作数一个真实用途。后续操作数走原区间时仍验证
+   每个效果的 catch、无额外阶段要求及消费次序。遇到检查完成后才
+   登记读取为值生产者，保持原检查自身的所有权。
+4. **所有者。** `PhaseCorridors` 的模块配对和唯一用途普查供
+   `OperandSelections` 的后续操作数发现与独立重放共同使用。
+   计数和重放对同一对事件使用相同读取身份。复用原索引和校验，
+   无拓扑复制。 [原样本对照](../../../artifacts/decompile/main-f0501-toast-published/verification.json)
+
 <a id="selected-nested-spread-arguments-2026-12-08"></a>
 
 ## 展开调用中的嵌套条件数组（2026-12-08）
