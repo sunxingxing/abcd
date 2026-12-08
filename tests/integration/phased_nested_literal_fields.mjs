@@ -1298,8 +1298,85 @@ async function checkOptionalFieldCallResults(directory) {
   return checked;
 }
 
+async function checkRetainedConstructionReads(directory) {
+  const object = '{desc: data?.desc ?? "", end: data?.end ?? ""}';
+  const cases = {
+    object: `return {result: api.emit({topic: ${object} ?? api.fallback()})};`,
+    array: 'return {result: api.emit({topic: [data?.desc ?? "", data?.end ?? ""] ?? api.fallback()})};',
+    protected: `try { return api.emit({topic: ${object} ?? api.fallback()}); }
+      catch (error) { return api.caught(error); }`,
+    explicit: `let value; return api.emit({topic: (value = ${object},
+      value === null || value === undefined ? api.fallback() : value)});`,
+    dynamic: 'return api.emit({topic: data?.desc ?? api.fallback(), end: data?.end ?? ""});',
+    observed: `const value = {desc: null, end: null};
+      value.desc = data?.desc ?? ""; api.observe(value);
+      value.end = data?.end ?? ""; return api.emit({topic: value ?? api.fallback()});`,
+  };
+  const load = async source =>
+    (await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`)).run;
+  const observe = async (run, state, fault) => {
+    const events = [];
+    const marker = new Error('field fault');
+    const step = (event, value) => {
+      events.push(event);
+      if (fault === events.length) throw marker;
+      return value;
+    };
+    const api = {
+      get emit() {
+        step('get emit');
+        return function (value) {
+          assert.equal(this, api);
+          return step('call emit', value);
+        };
+      },
+      fallback() { return step('fallback', 'fallback'); },
+      observe(value) { return step(['observe', value.desc, value.end]); },
+      caught(error) { assert.equal(error, marker); return step('caught', 'caught'); },
+    };
+    const data = state === 'null' ? null : {
+      get desc() { return step('get desc', state === 'value' ? 'description' : undefined); },
+      get end() { return step('get end', 'end'); },
+    };
+    try {
+      return {events, value: await run(api, data)};
+    } catch (error) {
+      assert.equal(error, marker);
+      return {events, threw: true};
+    }
+  };
+  let checked = 0;
+  for (const [name, body] of Object.entries(cases)) {
+    const source = `export async function run(api, data) { ${body} }`;
+    const input = join(directory, `retained-construction-${name}.js`);
+    writeFileSync(input, source);
+    const original = await load(source);
+    for (const opt of [0, 2]) {
+      const output = join(directory, `retained-construction-${name}-O${opt}`);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
+        `--opt-level=${opt}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--debug-artifacts', '--workers', '8']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${name}/O${opt} ${JSON.stringify(record?.source_failure)}`);
+      const recovered = await load(readFileSync(join(output, record.source), 'utf8'));
+      for (const state of ['null', 'undefined', 'value']) {
+        const {events} = await observe(original, state, 0);
+        for (let fault = 0; fault <= events.length; ++fault) {
+          assert.deepEqual(await observe(recovered, state, fault), await observe(original, state, fault),
+            `${name}/O${opt}/${state}/${fault}`);
+          ++checked;
+        }
+      }
+    }
+  }
+  return checked;
+}
+
 const directory = mkdtempSync(join(tmpdir(), 'abcd-nested-literal-fields-'));
 try {
+  const retainedConstructionReads = await checkRetainedConstructionReads(directory);
   const composedCatchPrefixes = await checkComposedCatchFieldPrefixes(directory);
   let cases = 0;
   for (const [name, source] of Object.entries(variants)) {
@@ -1327,7 +1404,7 @@ try {
       }
     }
   }
-  console.log(JSON.stringify({ cases, composedCatchPrefixes, snapshotCases: await checkLiteralSnapshots(directory),
+  console.log(JSON.stringify({ cases, composedCatchPrefixes, retainedConstructionReads, snapshotCases: await checkLiteralSnapshots(directory),
     separateSaveCases: await checkSeparateFieldSaves(directory),
     completedArgumentCases: await checkCompletedArguments(directory),
     guardedFieldCases: checkGuardedFieldSelections(directory),
