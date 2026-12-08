@@ -1,5 +1,31 @@
 # 当前状态
 
+## 动态 ABC `f0501` · 可选读取后参与比较的受守卫导入（2026-12-08）
+
+- `790934/a30.ets`、`868859/a34.ets` 由拒绝转完整。方法 `791865`
+  保留 PC `529`/`533` 的导入读取与 TDZ 检查、PC `574` 的
+  `ToastUtil.showToast`；方法 `871840` 保留对应的 PC `393`/`397`
+  和 `438`。两份正式与调试源码逐字节一致，各 20,150 和 62,836 字节。
+- 分相求值用已有的模块读与检查配对证明查询唯一语言用途。两个原始
+  事件均通过顺序和 catch 校验后，才把读取结果登记给严格比较的右
+  操作数。复用原来索引，无新增构图、路径或求解入口。
+- 143 条 `--workers 8` 定向记录只恢复这两条，其余 141 条产物逐字节
+  一致。原 138 条对照记录按选区汇总的控制、求值、效果顺序、源码
+  图投影和关闭求解计数一致。`a30` 进入完整验证后控制构建 46 → 64、
+  源码投影 0 → 68，关闭求解和完成端口均为零。
+- 20 个 SDK 探针完整数 12 → 18。12 个 O0/O2 回归配置通过 660 组
+  行为对照，含循环模块中的 TDZ、读取方向、异常对象和调用接收者。
+  22 项定向 CTest 通过 18 项，另外 4 项在 `a482f2745` 的实现上
+  复现同一断言。`f0503/352623/DataDetailPage.mjs` 在基线已经完整，
+  产物逐字节一致。下一条 `f0507/1359490/EditorPixelMapManager.mjs`
+  的方法 `1359701` 仍在 PC `1025`（工作 PC `978`）拒绝。
+  [定向制品](../../../artifacts/decompile/main-f0501-a30-verified/comparison.json) ·
+  [两条正式源码与位置](../../../artifacts/decompile/main-f0501-toast-published/verification.json) ·
+  [测试](../../../artifacts/decompile/main-f0501-a30-final-tests/ctest.log) ·
+  [基线断言](../../../artifacts/decompile/main-f0501-a30-exact-failure-baseline/baseline.log) ·
+  [顺序检查](../../../artifacts/decompile/main-f0503-f0507-ordered-next/f0507-first/manifest.json) ·
+  [通用性审计](shape-restrictions-audit.md#phased-imported-comparison-operand-2026-12-08)
+
 ## 动态 ABC `f0500` · 展开调用中的嵌套条件数组（2026-12-08）
 
 - `661632/AuxiliaryViewModel.mjs` 由拒绝转完整。方法 `663073` 保留
