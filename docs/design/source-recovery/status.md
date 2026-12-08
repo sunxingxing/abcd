@@ -1,5 +1,31 @@
 # 当前状态
 
+## 动态 ABC `f0397`、`f0400` · 连续选择之间的词法守卫（2026-12-08）
+
+- `3771675` 和 `3161758/dot-line-chart-handler.ets` 由拒绝转完整。
+  方法 `3771867`、`3161950` 在原 PC `511`、`434` 发布原生 `push`，
+  保留方法读取、`value` 计算、`roundColorMode` 各分支及原接收者。
+  两处 PC 均有非空映射，`f0397` 的普通与调试导出源码逐字节一致。
+- 后续谓词的扫描把已有词法读取证明的守卫算成独立效果，导致选择在
+  发现阶段断开。改为查询现有词法绑定证明，绑定读取及其异常位置
+  仍由原事件和源码流校验承担。新增路径只查询已有记录，无新图或求解。
+- 相对 `9ffc44d64`，指定 8 worker 定向对照 116 条，其余 114 条状态、
+  诊断和产物逐字节一致。31 项定向 CTest 通过。新增 O0/O2 行为对照
+  354 组，提前进入闭包时在最后一个取值之后、调用之前仍抛
+  `ReferenceError`。两份真实调用片段与旧宿主输出另比对 174 组。
+- `f0397` 定向 9 条实际 8 worker，导出 0.774 → 0.741 秒，RSS
+  140,017,664 → 143,179,776 字节；`f0400` 定向 5 条实际 5 worker，
+  0.636 → 0.629 秒，RSS 122,339,328 → 125,698,048 字节。
+  关闭求解仍为 6、2；源码投影调用 915 → 968、446 → 499，控制调用
+  494 → 512、244 → 262。两份原来中止的记录现能继续验证完整源码。
+  未运行整包或设备差分。下一条 `f0400/2605718/my-medal-model.mjs`
+  仍在方法 `2606304` 的 PC `1134` 以跨区引用拒绝。
+  [定向对照](../../../artifacts/decompile/main-f0397-dot-line-final/comparison.json) ·
+  [位置](../../../artifacts/decompile/main-f0397-dot-line-final/positions.json) ·
+  [CTest](../../../artifacts/decompile/main-f0397-dot-line-ctest/ctest.log) ·
+  [实包调用行为](../../../artifacts/decompile/main-f0397-dot-line-behavior/result.json) ·
+  [通用性核对](shape-restrictions-audit.md#lexical-guards-between-selections-2026-12-08)
+
 ## 动态 ABC `f0397`、`f0400` · 对象字段前的丢弃求值（2026-12-08）
 
 - `2755509` 和 `2350970/exercise-competition-card.ets` 由拒绝转完整。
