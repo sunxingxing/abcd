@@ -2148,6 +2148,8 @@ class OperandSelections {
       InlineReferences* inline_calls = nullptr, std::optional<OpId> enclosing_lookup = {},
       std::optional<OpId> lexical_anchor = {}) {
     const auto range = predicates_.ranges[region.branch.value];
+    const auto reference = placement == Placement::kConsumer && range.count ?
+        (enclosing_lookup ? enclosing_lookup : MemberProperty(graph_, plan_, execution)) : std::nullopt;
     std::size_t count = 0, retained = 0;
     for (std::size_t p = 0; p < range.count; ++p) {
       budget_.Step(); const auto id = predicates_.operations[range.first + p];
@@ -2162,21 +2164,21 @@ class OperandSelections {
       const auto predicate_execution = dispatch.value_or(execution);
       const bool same_catch = placement == Placement::kOriginal || !EvaluationMayThrow(graph_, plan_, id) ||
           PreservesSelectionCatch(id, predicate_execution, lexical_anchor);
-      // A checked enclosing call uses values that already exist at its
-      // lookup. Their original catch can differ from the argument's catch
-      // even when two consecutive predicate dependencies are effect-adjacent.
-      if (placement == Placement::kConsumer && (!adjacent || (enclosing_lookup && !same_catch))) {
+      // Composition can hide the member lookup from the predicate's event
+      // chain. An argument still runs after that lookup. Preserve evaluated
+      // inputs at their original roots when they precede the lookup.
+      const bool before_reference = reference && ExecutionBeforeLookup(id, *reference);
+      if (placement == Placement::kConsumer && (!adjacent || before_reference || (enclosing_lookup && !same_catch))) {
         // The predicate can start with a callee read whose argument selects a
         // value before invocation. Its existing Reference group owns the gap.
         const auto next_kind = BeforeLogicalFusion(graph_, plan_, next.value).kind;
-        if (!adjacent && (next_kind == EvaluationKind::kRoot || next_kind == EvaluationKind::kInline) &&
+        if (!adjacent && !before_reference && (next_kind == EvaluationKind::kRoot || next_kind == EvaluationKind::kInline) &&
             same_catch && !corridors_.NeedsLocalStage(id) &&
             PredicateReference(id, next, region.branch, predicate_execution, next_kind, inline_calls)) continue;
         // Keep materialized values at their original roots. Only the
         // contiguous suffix can move into the conditional's consumer.
         // Storage and Commit availability apply independently of the two
         // arm values. The consumer still owns its interval and catch proof.
-        const auto reference = enclosing_lookup ? enclosing_lookup : MemberProperty(graph_, plan_, execution);
         for (; retained <= p; ++retained) {
           budget_.Step();
           const auto saved = predicates_.operations[range.first + retained];

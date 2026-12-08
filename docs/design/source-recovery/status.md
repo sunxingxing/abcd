@@ -1,5 +1,26 @@
 # 当前状态
 
+## 调用引用夹具 `phireceiver-o2` · 成员查找之前的谓词读取（2026-12-08）
+
+- `loopReceiver` 先读取 `row.value`，再查找 `outer.f`。在调用组合
+  吸收成员查找后，谓词的投影效果序把先前读取视为邻接。重放试图把它
+  收进调用实参，组合验证沿原执行顺序遇到成员查找后拒绝。谓词证明
+  现在使用已有的 Commit 支配关系识别查找前的读取，并沿用已有的绑定
+  可用性检查。发布源码先保存 `row.value`，再以原接收者执行 `outer.f`。
+  [首处失败](../../../artifacts/build/main-recovery-focused/phireceiver/span-owners.log) ·
+  [通用性审计](shape-restrictions-audit.md#predicate-before-member-lookup-2026-12-08)
+- 10 项定向 CTest 全部通过。同一 27 份调用引用夹具在 `066b4dc84`
+  上有 25 份完整，候选只额外恢复 `phireceiver-o2`。25 份既有源码
+  逐字节一致，26 份完整输出与原夹具的 Node 行为一致。`phnested`
+  在基线上已经完整，恢复了它的行为和接收者验证。`phcomma` 仍保留
+  同一拒绝链。
+  [逐夹具对照](../../../artifacts/decompile/main-phireceiver-matched/results.json) ·
+  [定向 CTest](../../../artifacts/build/main-recovery-focused/phireceiver/final-ctest.log)
+- `f0561` 七条真实记录以 `--workers 8` 重放，30 份制品逐字节一致。
+  控制、求值、源码图投影、关闭求解及完成端口求解次数均相同。候选
+  峰值 RSS 348,897,280 字节。验证限于定向夹具与记录。
+  [真实记录制品及计数](../../../artifacts/decompile/main-phireceiver-f0561-parity/results.json)
+
 ## 动态 ABC `f0561` · 后续实参中的嵌套谓词选区（2026-12-08）
 
 - `6327461/VideoEditResultCard.ets` 由拒绝转为完整，源码 51,078 字节。

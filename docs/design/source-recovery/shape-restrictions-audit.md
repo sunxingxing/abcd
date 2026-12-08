@@ -1,5 +1,27 @@
 # 按用户要求进行的恢复条件审计
 
+<a id="predicate-before-member-lookup-2026-12-08"></a>
+
+## 先于成员查找的谓词读取（2026-12-08）
+
+1. **共因。** `phireceiver-o2` 的 `loopReceiver` 在查找调用方法前
+   获取可选接收者的输入。当调用组合吸收查找后，谓词效果序看不到该
+   边界，导致首次发现保留读取而组合后复验重新领取它，最终在独立
+   区间检查失败。
+   [谓词发现与复验轨迹](../../../artifacts/build/main-recovery-focused/phireceiver/prefix-fail.log)
+2. **近邻与反例。** 同源码的 O0 档已经通过。夹具还覆盖同步 catch、
+   等待、计算成员键和不同回退。getter 改写调用目标、属性抛错、
+   不可调用和迭代器清理的轨迹都与原源码作对照。独立逗号效果仍拒绝。
+   无成员引用的可调用值及复合条件后续测试的跨边界路线未在本项扩展。
+3. **适用条件。** 消费者的原始成员查找已知时，以现有 Commit 支配
+   关系判断该读取是否必须完成在查找之前。原有保留绑定规则确认其值
+   在查找和谓词处都可用。其他谓词输入继续按原有顺序和异常义务验证。
+4. **所有者。** `OperandSelections::PredicatePrefix` 在发现和重放
+   共用已验证的效果序、成员引用及保留绑定，不增加图或求解。最终
+   `Composition` 仍独立核对回放区间。定向真实记录的构图和求解计数相同。
+   [匹配夹具](../../../artifacts/decompile/main-phireceiver-matched/results.json) ·
+   [真实记录对照](../../../artifacts/decompile/main-phireceiver-f0561-parity/results.json)
+
 <a id="nested-later-predicate-2026-12-08"></a>
 
 ## 后续实参中的嵌套谓词选区（2026-12-08）
