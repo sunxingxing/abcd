@@ -1,5 +1,37 @@
 # 当前状态
 
+## 动态 ABC `f0322` · 条件对象臂中的成员安装（2026-12-08）
+
+- `2032229/FeatureGuidancePage.mjs` 与 `2348626/NpsPage.mjs` 都由拒绝
+  转完整。前者 PC `153` 的 `Text.create` 在文本和资源对象之间选择。
+  后者 PC `593` 的 `updateStateVarsOfChildByElmtId` 在两个资源对象
+  之间选择。资源值计算、getter、方法调用和接收者仍保持原执行顺序。
+  两个 PC 均有非空位置映射。普通导出与调试源码逐字节一致。
+- 成员投影已记录 getter 创建、安装及安装操作数的对象所有者。
+  普通路线构建和独立复验的臂事件统计此前各自漏掉这组事件。
+  两处复用既有成员所有者索引，将原事件计入确切对象，继续核对
+  已有控制范围、覆盖和求值顺序。没有增加图、索引或求解。
+- 请求 `--workers 8` 定向复验 72 条记录。两条转完整，其余 70 条
+  状态及制品逐字节一致。两个输出通过 Node 语法检查，20 项相关
+  CTest 全过。固定 SDK 24 个定向探针完整数 6 → 20，回归新增
+  164 组 O0/O2 行为对照。两份真实记录与原宿主输出做了 625 组
+  隔离轨迹对照，包含延迟 getter、接收者替换和逐事件抛错。
+- 同一 ABC 的四条选择实际使用四个工作线程。一次配对导出耗时
+  0.465 → 0.489 秒，峰值 RSS 72,974,336 → 71,843,840 字节。
+  控制计数 252 → 321、效果顺序 211 → 237、源码投影 158 → 389。
+  两条新通过的记录完成了下游验证，关闭和完成端口求解保持零次。
+  单个方法重复 100、200、201、400 个条件对象臂，均保留全部
+  getter，耗时分别 0.104、0.147、0.136、0.272 秒。
+- 带 try 或 await 的四个分相探针仍未通过。分相路线缺少在带 getter
+  安装的对象中把后续选择字段提交到原 Phi 入边的区间证明。原应用
+  设备、全语料和 `big.abc` 未运行；隔离轨迹覆盖本次修复的调用点。
+  [产物对照](../../../artifacts/decompile/main-f0322-feature-verified/comparison.json) ·
+  [FeatureGuidancePage 位置](../../../artifacts/decompile/main-f0322-feature-publish-verified/FeatureGuidancePage-positions.json) ·
+  [NpsPage 位置](../../../artifacts/decompile/main-f0322-feature-publish-verified/NpsPage-positions.json) ·
+  [CTest](../../../artifacts/decompile/main-f0322-feature-targeted-ctest/ctest.log) ·
+  [隔离行为](../../../artifacts/decompile/main-f0322-feature-app-behavior/result.json) ·
+  [规模探针](../../../artifacts/decompile/main-f0322-feature-scaling/measurements.json)
+
 ## 动态 ABC `f0322` · CompanionDeviceAuthNotificationManager.mjs 的嵌套导入调用（2026-12-08）
 
 - `1013892/CompanionDeviceAuthNotificationManager.mjs` 从拒绝转完整。

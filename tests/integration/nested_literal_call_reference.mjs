@@ -1279,10 +1279,107 @@ async function compareNestedAccessorArguments() {
   return comparisons;
 }
 
+async function compareConditionalMemberArms() {
+  const getter = 'get resource() { return input.read(this.payload); }';
+  const methods = [
+    ['getter', getter],
+    ['accessor', getter + ', set resource(value) { input.write(this.payload, value); }'],
+    ['method', getter + ', action(value) { return input.write(this.payload, value); }'],
+  ];
+  const observe = (run, plain, missing, fail) => {
+    const events = [];
+    const failure = new Error('injected');
+    const event = (name, value) => {
+      events.push(name);
+      if (name === fail) throw failure;
+      return value;
+    };
+    const target = {get consume() {
+      return event('lookup', function (value) {
+        assert.equal(this, target);
+        event('invoke');
+        if (typeof value === 'string') return value;
+        const descriptor = Object.getOwnPropertyDescriptor(value, 'resource');
+        assert.ok(descriptor.get && descriptor.enumerable && descriptor.configurable);
+        const result = value.resource;
+        if (descriptor.set) value.resource = 11;
+        else if (value.action) value.action(11);
+        return [result, value.payload, Object.keys(value)];
+      });
+    }};
+    const input = {
+      get plain() {
+        Object.defineProperty(target, 'consume', {
+          get() { return event('replacement lookup', () => event('replacement call')); },
+        });
+        return event('select', plain);
+      },
+      get text() { return event('text', 'text'); },
+      get parameters() {
+        return event('parameters', missing ? null : {get 0() { return event('index', 3); }});
+      },
+      get fallback() { return event('fallback', 5); },
+      read(payload) { assert.equal(this, input); return event('getter body', payload[1]); },
+      write(payload, value) {
+        assert.equal(this, input);
+        assert.deepEqual(payload, ['text', missing ? 5 : 3]);
+        return event('write body', value);
+      },
+    };
+    const call = (callback, receiver) => {
+      assert.equal(receiver, target);
+      return callback();
+    };
+    try { return {events, value: run(target, input, call)}; }
+    catch (error) {
+      assert.equal(error, failure);
+      return {events, threw: true};
+    }
+  };
+  let comparisons = 0;
+  for (const [name, members] of methods) {
+    const source = `export function run(target, input, observe) {
+      return observe(() => target.consume(input.plain ? input.text : {
+        ${members}, payload: null, note: 'value',
+        payload: [input.text, input.parameters?.[0] || input.fallback],
+      }), target);
+    }`;
+    const original = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).run;
+    const input = join(directory, `conditional-member-${name}.js`);
+    writeFileSync(input, source);
+    for (const opt of [0, 2]) {
+      const label = `conditional-member-${name}-O${opt}`;
+      const output = join(directory, label);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=24',
+        `--opt-level=${opt}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const row = records.find(record => record.source_status !== 2);
+      assert.ok(row?.source_complete, `${label} ${JSON.stringify(row?.source_failure)}`);
+      const recovered = (await import(pathToFileURL(join(output, row.source)))).run;
+      for (const plain of [true, false]) for (const missing of [false, true]) {
+        const {events} = observe(original, plain, missing);
+        assert.deepEqual(events.slice(0, 2), ['lookup', 'select']);
+        assert.equal(events.includes('replacement lookup'), false);
+        assert.equal(events.includes('parameters'), !plain);
+        if (!plain) assert.ok(events.indexOf('invoke') < events.indexOf('getter body'));
+        for (const failure of [undefined, ...events]) {
+          assert.deepEqual(observe(recovered, plain, missing, failure), observe(original, plain, missing, failure),
+            `${label}/${plain}/${missing}/${failure}`);
+          ++comparisons;
+        }
+      }
+    }
+  }
+  return comparisons;
+}
+
 try {
   if (mode === 'completed-literals') {
     console.log(`Completed literal arguments: ${await compareCompletedLiteralArguments()} behavior comparisons passed`);
     console.log(`Nested accessor arguments: ${await compareNestedAccessorArguments()} behavior comparisons passed`);
+    console.log(`Conditional member arms: ${await compareConditionalMemberArms()} behavior comparisons passed`);
   } else if (mode === 'phased-children') {
     console.log(`Phased literal children: ${await comparePhasedLiteralChildren()} behavior comparisons passed`);
   } else await compareNestedLiteralReferences();

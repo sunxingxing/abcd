@@ -103,6 +103,7 @@ void SelectionArmCoverage::Build(const EvaluationPlan& plan,
       RequireTree(use.value < graph.uses.size(), TreeStructureError::kOwnership);
       parents[slot(node)] = slot(graph.uses[use.value].owner);
     };
+    const auto member_owners = EvaluationMemberOwners(plan);
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       budget.Step(); const auto& op = graph.ops[i]; const auto& placement = plan.operations[i];
       if (op.life != ValueLife::kLive || placement.kind == EvaluationKind::kAlias ||
@@ -121,6 +122,11 @@ void SelectionArmCoverage::Build(const EvaluationPlan& plan,
       // module index validates the original pair before this ownership edge.
       if (placement.kind == EvaluationKind::kModuleGuard && !modules->peers.empty() && modules->peers[i])
         parents[i] = modules->peers[i]->value;
+      // Replay the checked installation at its original allocation, keeping
+      // its original events in the total for this arm.
+      if (placement.kind == EvaluationKind::kMemberProjection)
+        if (const auto allocation = ObjectInstallationOwner(graph, member_owners, i))
+          parents[i] = allocation->value;
       // Any verified expression yielding this phi input can own an arm.
       // Coverage counts its full native operand forest against the dominated
       // region; the producer's operation kind is not a syntax admission list.

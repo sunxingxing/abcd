@@ -24,13 +24,6 @@ using namespace analysis;
 void Require(bool ok) {
   if (!ok) throw EvaluationError::kOwnership;
 }
-std::optional<OpId> ObjectInstallationOwner(const ValueProgram& graph,
-    std::span<const std::optional<OpId>> owners, std::size_t operation) {
-  if (owners.empty() || !owners[operation]) return {};
-  const auto owner = *owners[operation];
-  if (std::holds_alternative<ValueObjectAllocation>(graph.ops[owner.value].operation)) return owner;
-  return {};
-}
 std::optional<OpId> ObservedConstruction(const ValueProgram& graph, const EvaluationPlan& plan,
     UseId input, std::span<const std::optional<OpId>> definitions) {
   const auto& use = graph.uses[input.value];
