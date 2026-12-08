@@ -829,10 +829,13 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
             const auto* owner = std::get_if<analysis::OpId>(&use.owner);
             if (owner && *owner == cell->update) continue;
             ++others;
+            // Normal evaluation can propose a cross-block use of the old
+            // value. The enclosing operand interval must replay the full
+            // update in order. A local use must already follow the store.
             later &= owner && (numeric_order ? numeric_order->Before(graph, cell->store,
                 graph.ops[owner->value].block, graph.ops[owner->value].order) :
-                graph.ops[owner->value].block == graph.ops[i].block &&
-                graph.ops[owner->value].order > graph.ops[cell->store.value].order);
+                (graph.ops[owner->value].block != graph.ops[i].block ||
+                 graph.ops[owner->value].order > graph.ops[cell->store.value].order));
           }
           if (others != 1 || !later) continue;
           for (const auto part : {cell->load, cell->update, cell->store})

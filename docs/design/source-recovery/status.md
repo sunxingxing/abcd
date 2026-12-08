@@ -1,5 +1,33 @@
 # 当前状态
 
+## 动态 ABC `f0508` · 带条件实参的构造器内后置更新（2026-12-08）
+
+- `3468616/ProtagonistPlanetAreaDataSource.ets` 由拒绝转完整。方法
+  `3469465` 依次取得 PC `307` 的 `push`，读取 PC `313` 的懒导入
+  `Planet`，执行 PC `332` 的捕获变量后置自增，求值 `coverUri ?? ""`，
+  最后在 PC `413` 构造并在 PC `421` 用原接收者调用。正式与调试
+  源码逐字节一致，共 11,314 字节。10 个相关原始位置有非空映射，发布
+  原文通过 SDK O0/O2 回编。
+- 普通求值可为捕获更新提出跨块的旧值用点。局部更新仍依赖同一词法槽、
+  唯一可见旧值消费和完整的加载、转换、算术与提交顺序。外层实参及引用
+  区间必须独立证明该更新仍在原位置求值；无法放置时沿用既有回退。
+  [通用性审计](shape-restrictions-audit.md#captured-postfix-across-conditional-operands-2026-12-08)
+- 72 个 SDK 配置中，12 个从拒绝转完整，另 60 个原有源码逐字节一致。
+  10 项定向 CTest 全过，新增 384 组行为对照，覆盖早退、抛错、方法
+  替换及捕获变量后续读值。
+- 与 `52a220a50` 对照，151 条既有定向记录的制品和阶段调用次数逐项
+  一致。另以 `--workers 8` 对照两个 ABC 的 11 条记录，只有目标的
+  源码及位置映射变化。目标所在批次的效果顺序调用 1,877 → 1,881、
+  控制构建 2,276 → 2,289、求值 2,119 → 2,130、源码图投影 3,634 →
+  3,721，关闭求解 21 次和完成端口求解 2 次不变。候选定向批次 RSS
+  峰值 240,926,720 字节。验证范围为定向记录与夹具。该拒绝类别下一条
+  历史失效记录为 `f0536/272578/HomeViewModel.mjs` 的方法 `273296`，
+  PC `436`，需在当前主线复现。
+  [发布、位置与计数](../../../artifacts/decompile/main-f0508-planet-area-verified-target/results.json) ·
+  [既有制品对照](../../../artifacts/decompile/main-f0508-planet-area-parity/comparison.json) ·
+  [SDK 对照](../../../artifacts/decompile/main-f0508-planet-area-sdk-candidate/results.json) ·
+  [定向 CTest](../../../artifacts/decompile/main-f0508-planet-area-ctest/ctest.log)
+
 ## 动态 ABC `f0508` · 展开接收者的私有数组游标（2026-12-08）
 
 - `3010965/ThirdSelectPhotoGridBase.ets` 由拒绝转完整。方法 `3029252`
