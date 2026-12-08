@@ -909,6 +909,12 @@ class OperandSelections {
     while (begin < finish) {
       budget_.Step(); const auto group_index = queue[begin++]; auto& group = groups[group_index];
       const auto first = group.first, end = group.end;
+      // An unplaced enclosing choice retains its original control and Phi
+      // copies. A child inside an actual Phi input can still prove its own
+      // operand interval at the original arm root, with its own dispatch.
+      // A predicate prefix has no independent arm root to fall back to.
+      if (group.parent && !groups[*group.parent].execution && PhiArmOwner(operands[first]))
+        group.parent.reset();
       auto reference_boundary = group.parent ? groups[*group.parent].enclosing_reference : std::nullopt;
       if (reference_boundary && std::all_of(operands.begin() + first, operands.begin() + end, [&](const auto& item) {
             budget_.Step();
@@ -2339,15 +2345,19 @@ class OperandSelections {
     }
     budget_.Release(budget_.ActiveBytes() - active);
   }
-  OpId OperandOwner(const OperandSelection& operand) const {
+  std::optional<OpId> PhiArmOwner(const OperandSelection& operand) const {
     const auto root = roots_[operand.consumer.value];
     const auto& region = regions_[operand.region];
-    if (!predicates_.argument_arms.empty()) {
-      if (const auto arm = predicates_.argument_arms[root.value];
-          arm && *arm != region.branch &&
-          (selection_branches_[arm->value] == SelectionBranch::kReferenceArgument ||
-           region.prefix_parent == arm)) return *arm;
-    }
+    const auto arm = predicates_.argument_arms.empty() ? std::nullopt : predicates_.argument_arms[root.value];
+    if (arm && *arm != region.branch &&
+        (selection_branches_[arm->value] == SelectionBranch::kReferenceArgument ||
+         region.prefix_parent == arm)) return arm;
+    return {};
+  }
+  OpId OperandOwner(const OperandSelection& operand) const {
+    if (const auto arm = PhiArmOwner(operand)) return *arm;
+    const auto root = roots_[operand.consumer.value];
+    const auto& region = regions_[operand.region];
     const auto predicate = predicates_.Owner(root);
     if (!predicate) return root;
     // The full enclosure census also owns retained results read by a test

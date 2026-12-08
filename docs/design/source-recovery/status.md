@@ -1,5 +1,34 @@
 # 当前状态
 
+## 动态 ABC `f0507` · 在原分支恢复成员调用实参（2026-12-08）
+
+- `3901477/ShareMenuProcessOperation.ets` 与 `f0508/2641313` 的同名
+  记录由拒绝转为完整。外层选择的表达式方案未通过证明时，内层成员
+  调用在原 Phi 输入所在分支核对并恢复 `??` 实参。方法 `3903099`
+  保留懒导入、成员查找、原接收者、异常暂存值和后续独立调用的顺序。
+- `f0507` 目标的正式与调试源码逐字节一致，共 50,367 字节，发布
+  原文经 SDK O0/O2 回编译通过。15 个相关原址有非空源码映射，包括
+  PC `631` 的方法读取、`661` 的调用和 `713` 的独立调用。
+- `6b3547422` 的 `--workers 8` 定向对照 151 条，只有 `f0507`
+  目标记录及其源码位置变化。其余 150 条清单和产物逐字节一致。
+  另对照 `f0508` 的 9 条调用引用记录，仅同名记录转完整。
+  144 条非目标文件对照记录的阶段调用次数不变。目标文件 7 条记录
+  的控制构建 974 → 996、求值 869 → 895、源码图投影 1,458 →
+  1,647，关闭求解 23 次与完成端口求解 6 次不变。各计数仅覆盖该批。
+- 48 个 SDK 定向配置中，12 个同形拒绝转完整，24 个原先完整的
+  配置及 12 个在实参中改写异常快照的拒绝对照状态不变。扩展后的
+  集成测试共 5,064 次行为对照。5 个相关集成 CTest 通过，
+  `phase_composition_test` 与精确基线在同一断言失败；
+  `guarded_call_test` 的测试调用仍缺少现有接口的第四参数。
+  验证范围限于定向夹具和记录。下一条是
+  `f0508/2760889/FormController.ets`，方法 `2761795`，PC `276`。
+  [定向对照](../../../artifacts/decompile/main-f0507-share-menu-verified/comparison.json) ·
+  [同名记录与后续队列](../../../artifacts/decompile/main-f0508-ordered-call-reference/comparison.json) ·
+  [正式源码与位置](../../../artifacts/decompile/main-f0507-share-menu-output/positions.json) ·
+  [定向 CTest](../../../artifacts/decompile/main-f0507-share-menu-ctest/ctest.log) ·
+  [基线单测](../../../artifacts/decompile/main-f0507-share-menu-unit-baseline/results.json) ·
+  [通用性审计](shape-restrictions-audit.md#original-phi-arm-reference-2026-12-08)
+
 ## 动态 ABC `f0507` · 分相前向布局的嵌套实参（2026-12-08）
 
 - `2088410/LivePhotoUtil.mjs` 由拒绝转为完整。方法 `2088747` 的
