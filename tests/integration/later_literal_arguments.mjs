@@ -30,6 +30,10 @@ const cases = [
   {name: 'later-selection-caught', args: 'model.first?.width, model.second?.height == 0', caught: true},
   {name: 'later-selection-siblings', args: 'model.first?.width, model.second?.height + model.third?.width'},
   {name: 'later-selection-siblings-caught', args: 'model.first?.width, model.second?.height + model.third?.width', caught: true},
+  {name: 'later-selection-nested-coalesce', caught: true, targets: [24],
+    args: 'route, model.first?.width ?? "", "" + (model.second?.height ?? "") + "" + value + ""'},
+  {name: 'later-selection-nested-computed', caught: true, targets: [24],
+    args: 'route, model.first?.width ?? "", "" + (model.second?.[model.key] ?? "") + "" + value + ""'},
   {name: 'optional-reference-siblings',
     args: 'model.first?.collect(model.second?.width, model.third?.height + model.first?.width), model.end', caught: true},
   {name: 'later-selections-computed', args: 'model.first?.width, model.second?.[model.key] == 0, model.third?.width !== value, model.end'},
@@ -1284,7 +1288,7 @@ try {
   await checkConstructedFallbackArms();
   await checkNestedReferences();
   await checkAssignmentReferences();
-  for (const {name, args, before = '', caught, async = true, levels = [0, 2]} of cases) {
+  for (const {name, args, before = '', caught, async = true, levels = [0, 2], targets = [12, 18]} of cases) {
     const input = join(root, `${name}.js`);
     const body = `${before} return ${async ? 'await ' : ''}api.nav(${args});`;
     const code = `export ${async ? 'async ' : ''}function run(api, model, route, value) {
@@ -1292,13 +1296,13 @@ try {
     }`;
     writeFileSync(input, code);
     const {run: original} = await import('data:text/javascript,' + encodeURIComponent(code));
-    for (const api of [12, 18]) for (const level of levels) {
+    for (const api of targets) for (const level of levels) {
       const label = `${name}-${api}-O${level}`;
       const output = join(root, label);
       const abc = `${output}.abc`;
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
         `--target-api-version=${api}`, `--opt-level=${level}`, `--output=${abc}`, input]);
-      execFileSync(structure, [abc, output, '--value-source']);
+      execFileSync(structure, [abc, output, '--workers', '8', '--value-source']);
       const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
       const record = manifest.records.find(entry => entry.source_status !== 2);
       assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);

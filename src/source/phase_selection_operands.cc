@@ -197,6 +197,7 @@ class OperandSelections {
     UseId input;
     bool composed_suffix = false;
   };
+  struct LaterArgumentSlot { std::uint32_t index; };
   struct ChainedSelection {
     OpId branch;
     WorkBlockId join;
@@ -206,6 +207,7 @@ class OperandSelections {
     std::size_t first, end;
     std::optional<std::size_t> parent, child, sibling;
     std::optional<OpId> execution, prefix_dispatch, enclosing_reference, lexical_anchor;
+    std::optional<LaterArgumentSlot> later_argument;
   };
   struct LaterSelectionStep {
     enum class Kind : std::uint8_t { kReference, kPrefix, kDecision };
@@ -222,10 +224,9 @@ class OperandSelections {
   class LaterSelections {
    public:
     using Kind = LaterSelectionStep::Kind;
-    struct ArgumentSlot { std::uint32_t index; };
     LaterSelections(std::span<const Group> groups, const SelectionScopeIndex& region_index, TreeCheckBudget& budget)
         : groups_(groups), region_index_(region_index), budget_(budget) {}
-    ArgumentSlot Bind(std::size_t group, UseId argument, OpId consumer) {
+    LaterArgumentSlot Bind(std::size_t group, UseId argument, OpId consumer) {
       Require(group < groups_.size() && groups_[group].execution &&
           group <= std::numeric_limits<std::uint32_t>::max());
       const Argument proof{argument, consumer, static_cast<std::uint32_t>(group)};
@@ -234,7 +235,7 @@ class OperandSelections {
       arguments_.push_back(proof);
       return {static_cast<std::uint32_t>(arguments_.size())};
     }
-    void Record(OpId site, ArgumentSlot argument, Kind kind) {
+    void Record(OpId site, LaterArgumentSlot argument, Kind kind) {
       const auto encoded = kKindSlots * (argument.index + 1) + static_cast<std::uint32_t>(kind);
       if (!first_) {
         first_ = site; first_claim_ = encoded;
@@ -909,10 +910,17 @@ class OperandSelections {
     // Resolve actual source dependencies from the outside inward. A child's
     // pure syntax consumer cannot supply a throw dispatch: only a successfully
     // checked enclosing selection or the original inline root supplies its
-    // execution scope. Cycles and failed parents remain unowned. Group siblings
-    // retain operand order and the existing joint interval obligations.
-    while (begin < finish) {
-      budget_.Step(); const auto group_index = queue[begin++]; auto& group = groups[group_index];
+    // execution scope. Cycles and failed parents remain unowned. Each group
+    // checks its operands in use order and retains the joint interval checks.
+    // Complete an indexed argument's predicate family before advancing to
+    // another consumer of the same evaluation. Use the unused tail of the
+    // existing worklist for descendants and retain ordinary queue order for
+    // groups that do not certify a later argument.
+    auto pending = queue.size();
+    while (begin < finish || pending < queue.size()) {
+      budget_.Step();
+      const auto group_index = pending < queue.size() ? queue[pending++] : queue[begin++];
+      auto& group = groups[group_index];
       const auto first = group.first, end = group.end;
       // An unplaced enclosing choice retains its original control and Phi
       // copies. A child inside an actual Phi input can still prove its own
@@ -1056,7 +1064,11 @@ class OperandSelections {
           const auto completed = std::span(selected).subspan(base);
           if (!calls.empty()) IndexEarlierSelection(*execution, group_index, completed, region_index);
           if (!calls.empty() || (eager_arguments && groups.size() > 1))
-            IndexLaterSelection(operands[first].consumer, group_index, completed, eager_arguments, *later);
+            group.later_argument = IndexLaterSelection(operands[first].consumer, group_index, completed,
+                                                      eager_arguments, *later);
+        } else if (const auto binding = groups[*group.parent].later_argument) {
+          group.later_argument = binding;
+          RecordLaterSelection(*binding, std::span(selected).subspan(base), *later);
         }
         for (const auto& selection : std::span(selected).subspan(base)) {
           budget_.Step();
@@ -1070,7 +1082,9 @@ class OperandSelections {
         }
       }
       for (auto child = group.child; child; child = groups[*child].sibling) {
-        budget_.Step(); queue[finish++] = *child;
+        budget_.Step();
+        if (group.later_argument) queue[--pending] = *child;
+        else queue[finish++] = *child;
       }
     }
     later.reset();
@@ -2927,7 +2941,7 @@ class OperandSelections {
     const auto binding = later.Bind(group, *input, reference.call);
     later.Record(reference.callee, binding, LaterSelections::Kind::kReference);
   }
-  void IndexLaterSelection(OpId consumer, std::size_t group,
+  std::optional<LaterArgumentSlot> IndexLaterSelection(OpId consumer, std::size_t group,
       std::span<const PhaseSelectionOperand> selected, bool eager_arguments, LaterSelections& later) {
     const auto root = roots_[consumer.value];
     auto argument = argument_inputs_[consumer.value];
@@ -2945,11 +2959,17 @@ class OperandSelections {
       const auto placement = BeforeLogicalFusion(graph_, plan_, consumer.value);
       if (placement.kind == EvaluationKind::kInline) argument = placement.consumer;
     }
-    if (!argument) return;
-    // Check placed every ordinary entry at the group's execution root.
-    // Child arms keep their separate ownership and never index this route.
+    if (!argument) return {};
     const auto binding = later.Bind(group, *argument, consumer);
     if (saved) later.Save(root, *saved);
+    RecordLaterSelection(binding, selected, later);
+    return binding;
+  }
+  void RecordLaterSelection(LaterArgumentSlot binding, std::span<const PhaseSelectionOperand> selected,
+      LaterSelections& later) {
+    // Predicate operands retain the exact argument and proof dependencies
+    // of their enclosing selection. Branches in an arm are crossed by the
+    // already checked outer decision, so they need no separate claim.
     for (const auto& selection : selected) {
       budget_.Step();
       if (std::holds_alternative<PhaseSelectionArm>(selection.owner)) continue;
