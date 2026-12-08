@@ -641,6 +641,14 @@ EvaluationMemberOwners(const EvaluationPlan& plan) {
   return plan.object_definitions.empty() ? std::span<const std::optional<analysis::OpId>>(plan.class_projection.owners)
       : std::span<const std::optional<analysis::OpId>>(plan.member_owners);
 }
+// Member installations carry the allocation proved by the member projection.
+[[nodiscard]] inline std::optional<analysis::OpId> ObjectInstallationOwner(
+    const analysis::ValueProgram& graph, std::span<const std::optional<analysis::OpId>> owners,
+    std::size_t operation) {
+  const auto owner = owners.empty() ? std::nullopt : owners[operation];
+  return owner && std::holds_alternative<analysis::ValueObjectAllocation>(graph.ops[owner->value].operation)
+      ? owner : std::nullopt;
+}
 // Scalar JS order or staged invocation inputs (callee, raw receiver, args).
 // Call syntax must separately prove reference binding and avoid direct eval;
 // this forest alone does not authorize a member call or extra receiver read.

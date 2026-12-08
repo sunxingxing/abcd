@@ -194,10 +194,21 @@ struct ConstructionDependencies::Impl {
         if (sole[value.value] && !multiple[value.value]) parents[at] = graph.uses[sole[value.value]->value].owner;
         else if (keep[value.value] && !multiple_keeps[value.value]) parents[at] = *keep[value.value];
       };
+      const auto member_owners = EvaluationMemberOwners(plan);
       for (std::size_t i = 0; i < graph.ops.size(); ++i) {
         budget.Step(); if (roles[i] == Role::kIgnored || roles[i] == Role::kModuleGuard || fields[i]) continue;
         const auto& placement = plan.operations[i]; const auto& op = graph.ops[i];
         const OpId id{static_cast<std::uint32_t>(i)};
+        if (placement.kind == EvaluationKind::kMemberProjection) {
+          const auto allocation = ObjectInstallationOwner(graph, member_owners, i);
+          // The checked member installation and its operands execute in this
+          // construction. Keep every original event in the arm census.
+          if (allocation && roles[allocation->value] == Role::kAllocation) {
+            parents[i] = *allocation;
+            roles[i] = Role::kOwnedEffect;
+            continue;
+          }
+        }
         if (plan.argument_prefixes.Owns(id)) {
           parents[i] = graph.uses[plan.argument_prefixes.owners[i]->value].owner;
           roles[i] = Role::kOwnedEffect;
