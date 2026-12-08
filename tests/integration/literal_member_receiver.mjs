@@ -199,9 +199,96 @@ async function compareCheckedReceivers() {
   return comparisons;
 }
 
+async function compareSpreadReceiverCursors() {
+  const cases = {
+    privateCursor: `const values = [...input.items];
+      return values.scan(input.section?.index ?? -input.fallback);`,
+    explicitLength: `const values = [...input.items];
+      return values.scan(input.section?.index ?? values.length);`,
+    observedLength: `const values = [...input.items];
+      input.observe(values.length);
+      return values[input.key](input.section?.index ?? -input.fallback);`,
+    spreadAndAppend: `const values = [...input.items, input.last];
+      return values.scan(input.section ? input.section.index : -input.fallback);`,
+  };
+  const observe = (run, value, fault) => {
+    const events = [];
+    const error = new Error(fault);
+    const at = (event, data) => {
+      events.push(event);
+      if (event === fault) throw error;
+      return data;
+    };
+    const items = {
+      get [Symbol.iterator]() {
+        return at('iterator lookup', function() {
+          assert.equal(this, items);
+          at('iterator call');
+          let position = 0;
+          return { next() { return at('iterator next', { value: 11, done: position++ !== 0 }); } };
+        });
+      },
+    };
+    let receiver;
+    const input = {
+      get items() { return at('iterable', items); },
+      get last() { return at('last', 13); },
+      get key() { return at('key', 'scan'); },
+      get section() {
+        if (receiver) Object.defineProperty(receiver, 'scan', {
+          configurable: true, value() { assert.fail('method lookup repeated'); },
+        });
+        return at('section', value === undefined ? undefined : { get index() { return at('index', value); } });
+      },
+      get fallback() { return at('fallback', { valueOf() { return at('negation', 3); } }); },
+      observe(length) { assert.equal(length, 1); at('observe length'); },
+    };
+    Object.defineProperty(Array.prototype, 'scan', { configurable: true, get() {
+      receiver = this;
+      this.push(17);
+      return at('lookup scan', function(index) {
+        assert.equal(this, receiver);
+        return at('call scan', [Array.from(this), index]);
+      });
+    }});
+    try { return { events, value: run(input) }; }
+    catch (exception) {
+      assert.equal(exception, error);
+      return { events, thrown: fault };
+    } finally { delete Array.prototype.scan; }
+  };
+  let comparisons = 0;
+  for (const [name, body] of Object.entries(cases)) {
+    const path = join(directory, `${name}.mjs`);
+    writeFileSync(path, `export function run(input) { ${body} }`);
+    const original = (await import(pathToFileURL(path))).run;
+    if (name === 'explicitLength') assert.equal(observe(original, undefined, '').value[1], 2);
+    for (const api of [18, 24]) for (const opt of [0, 2]) {
+      const output = join(directory, `${name}-${api}-O${opt}`);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
+        `--opt-level=${opt}`, `--output=${abc}`, path]);
+      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const { records } = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const row = records.find(record => record.source_status !== 2);
+      assert.ok(row?.source_complete, `${output} ${JSON.stringify(row?.source_failure)}`);
+      const recovered = (await import(pathToFileURL(join(output, row.source)))).run;
+      for (const value of [undefined, null, 0, 5]) {
+        const expected = observe(original, value, '');
+        for (const fault of ['', ...new Set(expected.events)]) {
+          assert.deepEqual(observe(recovered, value, fault), observe(original, value, fault),
+            `${name}/${api}/O${opt}/${value}/${fault}`);
+          ++comparisons;
+        }
+      }
+    }
+  }
+  return comparisons;
+}
+
 try {
   const comparisons = await compareLiteralMemberReceivers();
-  console.log(`Literal member receivers: ${comparisons} ordinary and ${await compareCheckedReceivers()} checked comparisons passed`);
+  console.log(`Literal member receivers: ${comparisons} ordinary, ${await compareCheckedReceivers()} checked, and ${await compareSpreadReceiverCursors()} spread comparisons passed`);
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }
