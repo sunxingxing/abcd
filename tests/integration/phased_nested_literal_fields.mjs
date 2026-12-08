@@ -1374,8 +1374,101 @@ async function checkRetainedConstructionReads(directory) {
   return checked;
 }
 
+async function checkSelectedArrayFields(directory) {
+  const variants = {
+    protected: `try {
+      return hooks.write({ id: 1, first: hooks.first, values: take ? [...items, hooks.tail] : items });
+    } catch (error) { return hooks.caught(error); }`,
+    afterAwait: `try {
+      await hooks.ready();
+      return await hooks.write({ id: 1, first: hooks.first, values: take ? [...items, hooks.tail] : [hooks.other, ...items] });
+    } catch (error) { return hooks.caught(error); }`,
+    retained: `const values = take ? [...items, hooks.tail] : items;
+    hooks.observe(values);
+    try {
+      return hooks.write({ id: 1, first: hooks.first, values });
+    } catch (error) { return hooks.caught(error); }`,
+  };
+  async function observe(run, take, fault) {
+    const events = [];
+    const error = new Error('event fault');
+    const note = (event, value) => {
+      events.push(event);
+      if (event === fault) throw error;
+      return value;
+    };
+    let observed;
+    let reads = 0;
+    const items = {
+      get [Symbol.iterator]() {
+        return note('iterator get', function() {
+          assert.equal(this, items);
+          note('iterator call');
+          let next = 0;
+          return { next() { return note('iterator next', { value: 5, done: next++ !== 0 }); } };
+        });
+      },
+    };
+    const hooks = {
+      get write() {
+        assert.equal(++reads, 1);
+        return note('get write', function(record) {
+          assert.equal(this, hooks);
+          assert.deepEqual(Object.keys(record), ['id', 'first', 'values']);
+          assert.equal(record.id, 1);
+          assert.equal(record.first, 2);
+          if (observed) assert.equal(record.values, observed);
+          return note('call write', record.values === items ? 'original iterable' : record.values);
+        });
+      },
+      get first() { return note('first', 2); },
+      get tail() {
+        if (reads) Object.defineProperty(hooks, 'write', { value() { assert.fail('reloaded method'); } });
+        return note('tail', 3);
+      },
+      get other() { return note('other', 4); },
+      ready() { return note('ready'); },
+      observe(value) { observed = value; note('observe'); },
+      caught(exception) { assert.equal(exception, error); return note('caught', 'caught'); },
+    };
+    try { return { events, result: await run(hooks, items, take) }; }
+    catch (exception) {
+      assert.equal(exception, error);
+      return { events, result: 'thrown' };
+    }
+  }
+  let checked = 0;
+  for (const [name, body] of Object.entries(variants)) {
+    const input = join(directory, `selected-array-${name}.mjs`);
+    const kind = name === 'afterAwait' ? 'async ' : '';
+    writeFileSync(input, `export ${kind}function run(hooks, items, take) { ${body} }`);
+    const original = (await import(pathToFileURL(input))).run;
+    for (const api of [18, 24]) for (const opt of [0, 2]) {
+      const output = join(directory, `selected-array-${name}-${api}-O${opt}`);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
+        `--opt-level=${opt}`, '--output=' + abc, input]);
+      execFileSync(engine, [abc, output, '--debug-artifacts', '--workers', '8']);
+      const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = manifest.records.find(row => row.source_status !== 2);
+      assert.equal(record.source_complete, true, JSON.stringify({ name, api, opt, failure: record.source_failure }));
+      const recovered = (await import(pathToFileURL(join(output, record.source)))).run;
+      for (const take of [false, true]) {
+        const { events } = await observe(original, take);
+        for (const fault of ['', ...new Set(events)]) {
+          assert.deepEqual(await observe(recovered, take, fault), await observe(original, take, fault),
+            JSON.stringify({ name, api, opt, take, fault }));
+          ++checked;
+        }
+      }
+    }
+  }
+  return checked;
+}
+
 const directory = mkdtempSync(join(tmpdir(), 'abcd-nested-literal-fields-'));
 try {
+  const selectedArrayFields = await checkSelectedArrayFields(directory);
   const retainedConstructionReads = await checkRetainedConstructionReads(directory);
   const composedCatchPrefixes = await checkComposedCatchFieldPrefixes(directory);
   let cases = 0;
@@ -1404,7 +1497,7 @@ try {
       }
     }
   }
-  console.log(JSON.stringify({ cases, composedCatchPrefixes, retainedConstructionReads, snapshotCases: await checkLiteralSnapshots(directory),
+  console.log(JSON.stringify({ cases, selectedArrayFields, composedCatchPrefixes, retainedConstructionReads, snapshotCases: await checkLiteralSnapshots(directory),
     separateSaveCases: await checkSeparateFieldSaves(directory),
     completedArgumentCases: await checkCompletedArguments(directory),
     guardedFieldCases: checkGuardedFieldSelections(directory),
