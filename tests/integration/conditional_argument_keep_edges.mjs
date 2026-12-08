@@ -389,7 +389,99 @@ async function checkSharedFallbackArguments() {
   console.log(`${count} shared fallback argument comparisons`);
 }
 
+async function checkConstructionPrefixes() {
+  const bottom = '(state.needBottom ? (state.navigation?.rect.height ?? 0) : 0) + "px"';
+  const fields = `{top: state.fold ? 0 : (state.system?.rect.height || scale(state.status)) + "px",
+    bottom: ${bottom}, left: (state.system?.rect.width ?? 0) + "px",
+    right: (state.system?.rect.width ?? 0) + "px"}`;
+  const choose = value => `state.show && !state.ignore ? undefined : !state.pc ? ${value} : undefined`;
+  const variants = {
+    single: `return api.padding(${choose(`{bottom: ${bottom}}`)});`,
+    fields: `return api.padding(${choose(fields)});`,
+    captured: `return () => api.padding(${choose(fields)});`,
+    folded: `return api.padding(!(state.show && !state.ignore) && !state.pc ? ${fields} : undefined);`,
+    retained: `const saved = ${choose(fields)}; return api.padding(saved);`,
+  };
+  const source = body => `export function run(api, state, scale) { ${body} }`;
+  function observe(run, captured, flags, value, fault) {
+    const events = [];
+    const failure = {};
+    const step = (event, result) => {
+      events.push(event);
+      if (events.length === fault) throw failure;
+      return result;
+    };
+    const api = {get padding() {
+      return step('read padding', function (argument) {
+        assert.equal(this, api);
+        return step('call padding', argument);
+      });
+    }};
+    const rect = {
+      get height() { return step('read height', value === 'value' ? {
+        [Symbol.toPrimitive]() { return step('coerce height', 5); },
+      } : value); },
+      get width() { return step('read width', 2); },
+    };
+    const area = {get rect() { return step('read rect', rect); }};
+    const state = {
+      get show() {
+        Object.defineProperty(api, 'padding', {value() { return step('replacement'); }});
+        return step('show', flags[0]);
+      },
+      get ignore() { return step('ignore', flags[1]); },
+      get pc() { return step('pc', flags[2]); },
+      get needBottom() { return step('need bottom', flags[3]); },
+      get fold() { return step('fold', flags[4]); },
+      get navigation() { return step('navigation', value === 'absent' ? undefined : area); },
+      get system() { return step('system', value === 'absent' ? null : area); },
+      get status() { return step('status', 3); },
+    };
+    try {
+      const result = run(api, state, input => step('scale', input * 2));
+      return {events, value: captured ? result() : result};
+    } catch (error) {
+      assert.equal(error, failure);
+      return {events, threw: true};
+    }
+  }
+  let checked = 0;
+  for (const [name, body] of Object.entries(variants)) {
+    const input = join(directory, `construction-prefix-${name}.js`);
+    const text = source(body);
+    writeFileSync(input, text);
+    const original = await load(text);
+    for (const opt of [0, 2]) {
+      const label = `construction-prefix-${name}-O${opt}`;
+      const output = join(directory, label), abc = `${output}.abc`;
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
+        `--opt-level=${opt}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
+      const recovered = await load(readFileSync(join(output, record.source), 'utf8'));
+      for (const flags of [[true, false, false, true, false], [true, true, true, true, false],
+        [true, true, false, true, false], [false, false, false, true, true],
+        [false, false, false, false, false]]) {
+        for (const value of ['absent', undefined, null, 0, 'value']) {
+          const {events} = observe(original, name === 'captured', flags, value, 0);
+          if (name === 'retained') assert.ok(events.includes('replacement'));
+          else assert.equal(events[0], 'read padding');
+          for (let fault = 0; fault <= events.length; ++fault) {
+            assert.deepEqual(observe(recovered, name === 'captured', flags, value, fault),
+              observe(original, name === 'captured', flags, value, fault), `${label}/${flags}/${value}/${fault}`);
+            ++checked;
+          }
+        }
+      }
+    }
+  }
+  console.log(`${checked} construction prefix comparisons`);
+}
+
 try {
+  await checkConstructionPrefixes();
   for (const [name, body] of Object.entries(fixtures)) {
     const text = `export function run(state) { ${body} }`;
     const before = await load(text);

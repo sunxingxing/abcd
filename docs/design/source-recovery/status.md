@@ -1,5 +1,36 @@
 # 当前状态
 
+## 外部动态 ABC · 构造分支内同一调用的条件前缀（2026-12-08）
+
+- `f0265/914793` 的 `g6.mjs` 与 `f0266/297889` 的 `w3.mjs`
+  普通导出转完整。两个 `SafeArea` 都先读取 `Stack.padding`，
+  再按条件构造四字段实参。`bottom` 中的可选读取同时供空值测试
+  和合流保留边使用。字段区间已经证明，构造就绪检查却在调用的
+  前缀校验之前要求该值单独发布。
+- 构造借用同一成员调用必需的前缀，在原读取和合流边保持原有归属
+  时暂计为就绪。O0 的保留边先进入转发子 Phi，O2 直接进入外层
+  Phi。两者都查原依赖子树。完整调用、所有必需前缀和独立求值验证
+  通过后才能发布，失败回滚全部暂定关系。没有新图或求解入口。
+- Release 以 `1fa6ce089` 为基线，15 个 ABC 的 61 条记录定向
+  提交 `--workers 8`。完整数 58 → 60，原有 58 份完整源码及位置、
+  全部声明和元数据逐字节一致。两份新源码通过 Node 语法检查。
+  `g6.mjs` 核对了 PC `93` 的成员读取、四个字段写入及 PC
+  `474` 的调用在内的 9 个源码位置。
+- SDK O0/O2 五种变体合计 2,826 组行为对照通过，覆盖重复读取、
+  假值、闭包、前置保存及抛错。两个真实回调及既有宿主回调与按原指令
+  重建的 Node 行为进行了 484 组隔离场景对照。15 项定向 CTest
+  通过 14 项，`logical_regions_test.cc:767` 在基线和候选都失败。
+- 定向关闭求解 145 次及完成端口求解 24 次保持一致。两个新完成的
+  文件合计增加 2 次效果顺序构建和 72 次源码投影，其他定向文件的
+  两项计数一致。候选峰值 RSS 344,162,304 字节。分类中的下一条
+  `f0272/4019963` 在 `4021737` 的 PC `232` 仍拒绝。
+  [原就绪检查](../../../artifacts/decompile/main-f0265-readiness-trace/real.log) ·
+  [逐条对照](../../../artifacts/decompile/main-f0265-final-parity/comparison.json) ·
+  [位置映射](../../../artifacts/decompile/main-f0265-final-parity/positions.json) ·
+  [定向测试](../../../artifacts/decompile/main-f0265-regression/ctest.log) ·
+  [真实回调行为](../../../artifacts/decompile/main-f0265-regression/behavior.log) ·
+  [通用性审计](shape-restrictions-audit.md#构造分支内同一调用的条件前缀2026-12-08)
+
 ## 外部动态 ABC · 字面量分支中的迭代器搬运（2026-12-08）
 
 - `f0262/899889` 的 `FeatureRecommendManager.mjs` 普通导出转完整。
