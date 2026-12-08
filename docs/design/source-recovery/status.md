@@ -1,5 +1,34 @@
 # 当前状态
 
+## 外部动态 ABC · 分相短路臂中的嵌套调用实参（2026-12-08）
+
+- `f0272/5386151` 的 `n6.mjs` 普通导出转完整。
+  `5388216/showSubWindow` 先获取 `getJumpPageType`，在短路回退臂
+  获取 `isShowOnline`，然后按顺序求值它的三个可选链与空值回退
+  实参。旧发现没有提交整个短路选择，外层调用在 PC `381`
+  的后续实参校验中因遇到未认领的分支而拒绝。
+- 分相选区发现保留已有的最终实参消费者，并沿每个内层短路判断
+  继续验证到同一调用。提前读取的成员按确切调用归属，O0 寄存器
+  保存与保留边按现有 SSA 别名、决策和边输入归属。独立回放仍核对
+  原始区间、合流、效果顺序、接收者与异常派发。
+- Release 对照 `bf408ad10`，15 个 ABC 共 62 条记录以
+  `--workers 8` 定向导出。完整数 61 → 62，原有 61 份源码及
+  位置映射、全部声明和元数据逐字节一致。新源码通过 Node 语法
+  检查，核对 12 个源码位置。关闭求解 152 次、完成端口求解 26 次
+  都持平。只有新完成的记录增加计数，效果顺序构建增加 149 次，
+  控制构建增加 57 次，源码图投影增加 402 次。候选峰值 RSS
+  355,467,264 字节。
+- 12 项定向 CTest 通过。SDK API 24 的 O0/O2 夹具通过 4,440 组
+  行为对照，含短路、模块导入、计算成员、提前完成的实参、抛错和
+  `catch`。真实方法的普通及宿主输出通过 660 组基于指令语义的
+  Node 对照。未运行整包回归。
+  [原始分支轨迹](../../../artifacts/decompile/main-f0272-n6-phase-trace/real.log) ·
+  [定向对照](../../../artifacts/decompile/main-f0272-n6-final-parity/comparison.json) ·
+  [位置映射](../../../artifacts/decompile/main-f0272-n6-final-parity/positions.json) ·
+  [定向测试](../../../artifacts/decompile/main-f0272-n6-final-tests/ctest.log) ·
+  [真实方法行为](../../../artifacts/decompile/main-f0272-n6-real-behavior/behavior.log) ·
+  [通用性审计](shape-restrictions-audit.md#分相短路臂中的嵌套调用实参2026-12-08)
+
 ## 外部动态 ABC · 条件赋值的结果作为调用实参（2026-12-08）
 
 - `f0272/4019963` 的 `TimerEditingComponent.mjs` 普通导出转完整。
