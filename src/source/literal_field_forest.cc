@@ -1138,8 +1138,11 @@ NormalLiteralReplay IndexNormalLiteralPrefixes(const ValueProgram& graph,
           budget.Step();
           Require(prefix.value < count && !seen[prefix.value]++ && fields.prefix_fields[prefix.value] == field &&
               !fields.commits[prefix.value] && !plan.argument_prefixes.Owns(prefix) &&
-              sequence.Before(previous, prefix) && sequence.Before(prefix, field) &&
-              NormalDiscardedExpression(graph.ops[prefix.value], BeforeLogicalFusion(graph, plan, prefix.value)));
+              sequence.Before(previous, prefix) && sequence.Before(prefix, field));
+          const auto& operation = graph.ops[prefix.value];
+          const auto placement = BeforeLogicalFusion(graph, plan, prefix.value);
+          Require(linear ? LinearArgumentEffect(operation, placement)
+                         : NormalDiscardedExpression(operation, placement));
           // Linear References independently replay the staged object's
           // full interval. The ordinary verifier visits those roots in
           // their original schedule instead of attributing them twice.

@@ -16,6 +16,15 @@ const cases = [
   ['named', 'return sink.send((input.target.' + property + ' = input.value, input.take()));'],
   ['before-callee', 'input.target[key] = input.value; return sink.send(input.take());'],
   ['literal', 'return sink.send({[key]: input.value});'],
+  ['nested-field-store', `return sink.send('tag', {
+    before: input.take(), items: (slot = {}, slot[key] = input.value, slot), after: input.after(),
+  });`],
+  ['nested-field-alias', `const sent = sink.send({
+    before: input.take(), items: (slot = input.make(), slot[key] = input.value, slot), after: input.after(),
+  }); return [sent, slot === input.target];`],
+  ['nested-field-define', `return sink.send('tag', {
+    before: input.take(), items: {[key]: input.value}, after: input.after(),
+  });`],
   ['multiple', 'return sink.send(input.take(), input.after());'],
   ['shared', 'slot = input.take(); return sink.send(slot, input.after(), slot);'],
 ];
