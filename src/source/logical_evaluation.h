@@ -61,7 +61,8 @@ std::vector<analysis::OpId> ScopedExpressionRoots(const analysis::ValueProgram&,
 // Eager expressions can assign their retained private slot at the earliest
 // eligible use. Current interval proofs are local; reference/RHS and repeated
 // input boundaries retain snapshots. No consumer opcode or predicate shape gate.
-void BuildPredicateSnapshots(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&, const ClassKeyOperands* = nullptr);
+void BuildPredicateSnapshots(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&,
+    std::span<const EvaluationUses>, const ClassKeyOperands* = nullptr);
 void RestoreSnapshotEvaluations(const analysis::ValueProgram&, EvaluationPlan&,
     std::span<const analysis::OpId>, TreeCheckBudget&, const ClassKeyOperands*);
 // Phased `o.cb?.(v)`: the read is a corridor predicate snapshot whose uses are
@@ -71,7 +72,7 @@ void CommitPredicateSnapshots(const analysis::ValueProgram&, EvaluationPlan&, Tr
 void RetainProjectedSnapshotInputs(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&,
     const ClassKeyOperands&, std::span<const SelectionRegion>, std::span<const SelectionRegion> completed = {});
 void VerifyPredicateSnapshots(const analysis::ValueProgram&, const EvaluationPlan&, TreeCheckBudget&,
-    const ClassKeyOperands* = nullptr, std::span<const SelectionRegion> = {});
+    std::span<const EvaluationUses>, const ClassKeyOperands* = nullptr, std::span<const SelectionRegion> = {});
 // The builder starts from a freshly constructed local forest. Its backwards
 // choices are checked by independent forward interval equations; the original
 // local forest, conditional arms and all incoming copies remain checked too.
@@ -81,7 +82,8 @@ void BuildRetainedLiteralCommits(const analysis::ValueProgram&, EvaluationPlan&,
     std::span<const EvaluationUses>, const analysis::DominatorTree* = nullptr,
     const ClassKeyOperands* = nullptr);
 void VerifyLogicalValues(const analysis::ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget,
-    const ClassKeyOperands* = nullptr, const analysis::DominatorTree* = nullptr);
+    const ClassKeyOperands* = nullptr, const analysis::DominatorTree* = nullptr,
+    std::span<const EvaluationUses> = {});
 // Reuse the value roots already found by reference discovery while proving
 // staged literals. The optional index must not outlive this operation plan.
 // Publication refusals return after all work has been charged to the caller's

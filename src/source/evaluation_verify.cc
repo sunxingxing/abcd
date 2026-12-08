@@ -551,7 +551,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     const auto logical_inputs = FindLogicalLeftInputs(graph, plan, logical_budget);
     admit(logical_budget.Bytes(), 1); step(logical_budget.Work());
     TreeCheckBudget fusion_budget({bytes, work});
-    VerifyLogicalValues(graph, plan, fusion_budget, &class_keys, dominators.Get());
+    VerifyLogicalValues(graph, plan, fusion_budget, &class_keys, dominators.Get(), visible);
     release_order();
     // Indexed and computed definitions and object mutations cannot publish as Set
     // statements. The complete native aggregate projection must own every

@@ -4587,7 +4587,8 @@ void BuildRetainedLiteralCommits(const ValueProgram& graph, EvaluationPlan& plan
 }
 
 void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget,
-    const ClassKeyOperands* class_keys, const DominatorTree* phased_dominators) {
+    const ClassKeyOperands* class_keys, const DominatorTree* phased_dominators,
+    std::span<const EvaluationUses> visible) {
   EvaluationEvidence witness; witness.obligation = EvaluationObligation::kLogicalInput;
   const auto Require = [&](bool ok) { if (!ok) throw EvaluationFailure{EvaluationError::kOwnership, witness}; };
   Require(plan.linear_reference_operands.empty() || (plan.flow == EvaluationFlow::kNormal &&
@@ -4614,7 +4615,7 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
     budget.Release(budget.ActiveBytes() - active);
   }
   if (plan.flow == EvaluationFlow::kPhased) {
-    VerifyPredicateSnapshots(graph, plan, budget, class_keys);
+    VerifyPredicateSnapshots(graph, plan, budget, visible, class_keys);
     Require(plan.logical_reference_routes.empty() && plan.joint_selection_uses.empty() &&
         plan.construction_selections.empty() && plan.literal_fields.selections.empty());
     VerifyPhaseSelectionOperands(graph, plan, budget);
@@ -4641,7 +4642,7 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
     }
   }
   if (plan.logical_values.empty()) {
-    VerifyPredicateSnapshots(graph, plan, budget, class_keys);
+    VerifyPredicateSnapshots(graph, plan, budget, visible, class_keys);
     Require(plan.construction_selections.empty() && plan.logical_reference_routes.empty() &&
         plan.joint_selection_uses.empty() && plan.saved_selections.empty() && plan.literal_fields.selections.empty());
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
@@ -5099,6 +5100,6 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
       require_consumer(plan.operations[i] == OpEvaluation{EvaluationKind::kInline, plan.linear_reference_operands[i], {}} && consumed[i]);
   }
   for (const auto covered : field_effects) { budget.Step(); Require(covered); }
-  VerifyPredicateSnapshots(graph, plan, budget, class_keys, regions);
+  VerifyPredicateSnapshots(graph, plan, budget, visible, class_keys, regions);
 }
 }

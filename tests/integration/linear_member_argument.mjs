@@ -85,6 +85,126 @@ function observe(run, keyKind, failure) {
   }
 }
 
+async function checkSavedArgumentOperands() {
+  const fixtures = [
+    ['initialized', `let base = 4;
+      export function set(value) { base = value; }
+      export function make() { return function (sink, input) {
+        let x = input();
+        const result = sink.send(base, -10 * (x -= 1));
+        return [result, x];
+      }; }`],
+    ['two-reads', `let base = 4;
+      export function set(value) { base = value; }
+      export function make() { return function (sink, input) {
+        let x = input();
+        const saved = base;
+        const result = sink.send(saved, -10 * (x -= 1), saved);
+        return [result, x];
+      }; }`],
+    ['initialized-catch', `let base = 4;
+      export function set(value) { base = value; }
+      export function make() { return function (sink, input, handle) {
+        let x = input();
+        try {
+          const result = sink.send(base, -10 * (x -= 1));
+          return [result, x];
+        }
+        catch (error) { return handle(error, x); }
+      }; }`],
+    ['uninitialized', `export function make(early) {
+      function run(sink, input) {
+        let x = input();
+        const result = sink.send(base, -10 * (x -= 1));
+        return [result, x];
+      }
+      early(run);
+      let base = 4;
+      return run;
+    }`],
+  ];
+  const observe = (module, base, fault, invokeEarly) => {
+    const events = [];
+    const event = (name, result) => {
+      events.push(name);
+      if (name === fault) throw marker;
+      return result;
+    };
+    const input = () => event('input', {[Symbol.toPrimitive]() {
+      Object.defineProperty(sink, 'send', {
+        value() { return event('replaced'); },
+      });
+      module.set?.(99);
+      return event('coerce', 7);
+    }});
+    const handle = (error, x) => {
+      assert.equal(error, marker);
+      return event('catch', [typeof x === 'number' ? x : 'before assignment']);
+    };
+    const invoke = run => {
+      try { return run(sink, input, handle); }
+      catch (error) {
+        if (error === marker) return 'injected';
+        assert.ok(error instanceof ReferenceError, String(error));
+        return 'TDZ';
+      }
+    };
+    let sink;
+    const prepare = () => {
+      module.set?.(base);
+      sink = {get send() {
+        module.set?.(12);
+        return event('lookup', function (...args) {
+          assert.equal(this, sink);
+          return event('send', args);
+        });
+      }};
+    };
+    let early;
+    const run = module.make(callback => {
+      if (invokeEarly) { prepare(); early = invoke(callback); }
+    });
+    if (invokeEarly) return {events, result: early};
+    prepare();
+    return {events, result: invoke(run)};
+  };
+  let count = 0;
+  for (const [name, text] of fixtures) {
+    const original = await moduleOf(text);
+    for (const opt of [0, 2]) {
+      const stem = `snapshot-${name}-O${opt}`;
+      const source = join(root, stem + '.js');
+      const abc = join(root, stem + '.abc');
+      const output = join(root, stem);
+      writeFileSync(source, text);
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
+        '--target-api-version=18', `--opt-level=${opt}`, `--output=${abc}`, source]);
+      execFileSync(engine, [abc, output, '--debug-artifacts', '--workers', '8']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.planned_source?.endsWith(`/${stem}.mjs`));
+      assert.ok(record?.source_complete, stem + ' ' + JSON.stringify(record?.source_failure));
+      const recovered = await moduleOf(readFileSync(join(output, record.source), 'utf8'));
+      for (const base of [0, 31]) {
+        const expected = observe(original, base);
+        assert.deepEqual(expected.events, ['input', 'lookup', 'coerce', 'send']);
+        assert.deepEqual(expected.result, name === 'two-reads' ? [[base, -60, base], 6] :
+          [[name === 'uninitialized' ? 4 : 12, -60], 6]);
+        for (const early of name === 'uninitialized' ? [false, true] : [false]) {
+          if (early) assert.deepEqual(observe(original, base, null, true), {
+            events: ['input', 'lookup'], result: 'TDZ',
+          });
+          for (const fault of [null, 'input', 'lookup', 'coerce', 'send']) {
+            assert.deepEqual(observe(recovered, base, fault, early), observe(original, base, fault, early),
+              `${stem} base=${base} fault=${fault} early=${early}`);
+            ++count;
+          }
+        }
+      }
+    }
+  }
+  return count;
+}
+
 let comparisons = 0;
 try {
   for (const [name, body] of cases) {
@@ -113,7 +233,8 @@ try {
       }
     }
   }
-  console.log(JSON.stringify({comparisons}));
+  const savedArgumentComparisons = await checkSavedArgumentOperands();
+  console.log(JSON.stringify({comparisons, savedArgumentComparisons}));
 } finally {
   rmSync(root, {recursive: true, force: true});
 }

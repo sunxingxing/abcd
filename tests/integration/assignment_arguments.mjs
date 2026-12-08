@@ -13,13 +13,13 @@ try {
     const r = spawnSync(process.execPath, [join(fixtures, 'harness.mjs'), file], {encoding:'utf8'});
     assert.equal(r.status, 0, r.stderr); return r.stdout;
   }
-  for (const name of ['normal','phased','multiple','computed']) {
+  for (const name of ['normal','phased','multiple','computed','computed_inline']) {
     const original = join(directory, name+'.mjs');
     copyFileSync(join(fixtures, name+'.js'), original);
     const expected = evaluate(original);
     for (const flags of [[], ['--language-source']]) {
       const output = join(directory, name+flags[0]);
-      const r = spawnSync(structure,[join(fixtures,name+'.abc'),output,'--value-source',...flags],{encoding:'utf8'});
+      const r = spawnSync(structure,[join(fixtures,name+'.abc'),output,'--value-source','--workers','8',...flags],{encoding:'utf8'});
       assert.equal(r.status,0,r.stderr);
       const records = JSON.parse(readFileSync(join(output,'manifest.json'))).records.filter(r=>r.source_status!==2);
       assert.equal(records.length,1); assert.equal(records[0].source_status,0,JSON.stringify(records[0]));
@@ -30,13 +30,14 @@ try {
       const ops=instructions.stdout.trim().split('\n').map(line=>JSON.parse(line));
       // Pinned dynamic ISA: STOBJBYNAME=67, STOBJBYVALUE=56. Assert [[Set]],
       // not STOWNBYNAME/[[Define]], actually occurs in the compiler fixture.
-      const storeOpcode=name==='computed'?56:67;
+      const computed=name.startsWith('computed');
+      const storeOpcode=computed?56:67;
       assert.equal(ops.filter(op=>op.opcode===storeOpcode).length,name==='multiple'?2:1);
       const file = join(output,records[0].source);
       assert.equal(evaluate(file),expected,name);
       const text = readFileSync(file,'utf8');
-      assert.match(text, /globalThis\.obj\.f\(globalThis\.target/);
-      if (name !== 'computed') {
+      assert.match(text, /globalThis\.obj\.f\(\(?globalThis\.target/);
+      if (!computed) {
         const mutated = join(directory,name+'-mutated.mjs');
         const replaced = text.replace(' = globalThis.rhs()', ' = (globalThis.rhs(), 999)');
         assert.notEqual(replaced,text); writeFileSync(mutated,replaced);
@@ -44,20 +45,15 @@ try {
         const detached = text.replace('globalThis.obj.f(', '(0, globalThis.obj.f)(');
         writeFileSync(mutated,detached);
         assert.notEqual(evaluate(mutated),expected,'detached receiver must fail');
+      } else if (name === 'computed_inline') {
+        const mutated = join(directory,name+'-mutated.mjs');
+        const replaced = text.replace('globalThis.key()', '"p"');
+        assert.notEqual(replaced,text);
+        writeFileSync(mutated,replaced);
+        assert.notEqual(evaluate(mutated),expected,'omitting computed-key effects must fail');
       }
     }
   }
-  // Inline computed key with a literal RHS still needs a closed occurrence /
-  // reference proof. Preserve the refusal; do not skip key coercion to fuse.
-  const output=join(directory,'computed-inline-refused');
-  const refused=spawnSync(structure,[join(fixtures,'computed_inline.abc'),output,'--value-source','--language-source'],{encoding:'utf8'});
-  assert.equal(refused.status,0,refused.stderr);
-  const record=JSON.parse(readFileSync(join(output,'manifest.json'))).records.find(r=>r.source_status!==2);
-  assert.equal(record.source_status,3);
-  assert.equal(record.source_failure.call_reference.kind,1);
-  assert.deepEqual(record.source_failure.causes.slice(0,4).map(c=>c.domain.split('::').at(-1)+'='+c.value),
-    ['FunctionTreeError=1','ExpressionError=4','CallPlanError=4','CallReferenceError=1']);
-
   if (compiler && existsSync(compiler)) {
     const observe = async (text, mode) => {
       const events = [];

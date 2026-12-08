@@ -1,5 +1,34 @@
 # 当前状态
 
+## 动态 ABC `f0302` · VarSpeedUtil.mjs 的赋值实参（2026-12-08）
+
+- `814303/VarSpeedUtil.mjs` 完整发布。方法 `816202/getElasticFunInOut`
+  两个分支中的成员读取都保持原生 `Math.pow(...)` 引用。后一个实参
+  在原位计算并保存后续仍会读取的值。此前的首个拒绝为 PC 142 的
+  `CallReferenceError::kNotInline > kRoot > kEffectSnapshot`。
+- 快照调度借用求值计划已有的有效读取索引，查询实参是否为唯一语言
+  使用。原索引已区分证明过的初始化检查、实际读取和别名搬运。独立
+  复验借用自身重算的同一索引，继续核对输入可用性、效果区间和原引用。
+  本次修改没有新增图、索引重建或数据流求解。O0/O2 直接复现、捕获
+  绑定、共享读取、catch 和实际 TDZ 均有定向证据。200、201、400、800
+  次重复调用的编译夹具完整发布。
+- 定向导出请求 `--workers 8`。66 条记录中，目标从拒绝转完整，
+  其余 65 条的源码、声明、元数据和位置映射逐字节一致。目标源码通过
+  Node 语法检查，方法关键位置仍有映射。12 项 CTest 通过，新增
+  100 组 O0/O2 行为对照，真实记录对既有宿主版另做 210 组隔离对照。
+  `assignment_arguments_cli_test` 的计算键字面量原先断言拒绝，主线
+  基线已经能发布。该夹具现按原源码核对 getter、键强制转换、写入、
+  接收者和异常，并检测跳过键求值的错误改写。
+- 目标的定向出口实际只有一个工作线程。一次配对运行的耗时
+  0.125 → 0.127 秒，峰值 RSS 29,818,880 → 32,178,176 字节。
+  恢复前后效果顺序调用 555 → 557，控制 40 → 64，源码投影
+  0 → 87。恢复前停在树发布之前，候选继续通过了下游验证。
+  迭代器关闭及完成端口求解均为 0。全量和 `big.abc` 回归仍暂停。
+  [定向对照](../../../artifacts/decompile/main-f0302-varspeed-verified/comparison.json) ·
+  [计时与计数](../../../artifacts/decompile/main-f0302-varspeed-verified/measurements.json) ·
+  [CTest](../../../artifacts/decompile/main-f0302-varspeed-definitive-tests/ctest.log) ·
+  [隔离行为](../../../artifacts/decompile/main-f0302-real-behavior/result.json)
+
 ## 动态 ABC `f0282` · Call.mjs 的回调接收者初始化（2026-12-08）
 
 - `601873/Call.mjs` 的 `602435/onRecvData` 完整发布。子回调可在
