@@ -1,5 +1,37 @@
 # 当前状态
 
+## 动态 ABC `f0468` · 条件臂中的异常归属（2026-12-08）
+
+- `4056756/w37.mjs` 从拒绝转完整。方法 `4058506` 在 PC `899`
+  恢复 `Object.keys` 的原生调用，两次 `routeInfo` 读取仍各有原始
+  位置，PC `924` 保留外层 `?? false`。核对 15 个非空位置；正式
+  与调试源码逐字节一致，共 62,561 字节，Node 语法检查通过。
+- 含待放置成员引用的条件臂借用 `ExceptionRegions` 的原始指令
+  作用域，在无抛错端口的消费者处对照实际派发。依赖的选区共用
+  同一个执行锚点，仍独立核对各自的原始处理器和异常暂存。没有
+  新增图、邻接索引或求解入口。
+- 以 `8b210a88a` 的同一批 `--workers 8` 导出为基线，135 条中
+  只有目标转完整。其余 134 条的已有源码、位置、声明和元数据均
+  逐字节一致。`4273266` 仍在方法 `4273421` PC `94` 拒绝，原先
+  记录的 `kParentSelection` 子因消失。下一条是 `4059767/j69.mjs`，
+  方法 `4060180` 在 PC `429` 缺少调用实参前缀证明。
+- O0/O2 夹具新增 198 组行为对照。18 项定向 CTest 有 14 项通过，
+  `phase_reference_test`、`literal_field_forest_test`、`phase_composition_test`
+  和 `retained_literal_snapshot_source_test` 的四个断言在 `8b210a88a`
+  的实测基线同样失败。SDK O0/O2 拒绝发布原文第 1438 行已有的带引号
+  导出名，仅改导出子句的检查副本通过两种回编。
+- 九条地图记录的两组交错测量中，墙钟约 1.40–1.48 → 1.49–1.50 秒，
+  峰值 RSS 170,409,984–171,458,560 → 172,310,528–172,507,136 字节。
+  效果顺序构建 470 → 476、控制构建 685 → 716、源码图投影 726 → 946。
+  排除新完整的 `w37.mjs` 后，另外八条在两版的三个计数均为
+  376、617、726，关闭与完成端口求解均为零。
+  [导出与位置](../../../artifacts/decompile/main-f0468-w37-group-final) ·
+  [通用性审计](shape-restrictions-audit.md#phased-nonthrowing-catch-anchor-2026-12-08) ·
+  [行为回归](../../../artifacts/decompile/main-w37-final-tests/behavior.log) ·
+  [定向 CTest](../../../artifacts/decompile/main-w37-final-tests/ctest.log) ·
+  [九条计数](../../../artifacts/decompile/main-w37-matched/measurements.json) ·
+  [八条计数](../../../artifacts/decompile/main-w37-unaffected-matched/measurements.json)
+
 ## 动态 ABC `f0468` · 短路谓词的嵌套成员调用（2026-12-08）
 
 - `3546913/x72.mjs` 由拒绝转完整。`3547151` 在 PC `1127` 恢复

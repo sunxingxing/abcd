@@ -380,8 +380,7 @@ struct ReferenceArguments {
       const analysis::OperandUse& use, std::uint64_t* copy_steps = nullptr) const {
     return IsMemberReceiver(graph, plan, use, copy_steps) && ArgumentCall(use).has_value();
   }
- private:
-  std::vector<std::uint32_t> unplaced_arguments_;
+  // Query the original callee occurrence even after the plan places it.
   static std::optional<analysis::OpId> PendingProperty(const analysis::ValueProgram& graph,
       const EvaluationPlan& plan, std::optional<analysis::OpId> call) {
     const auto property = call ? MemberProperty(graph, plan, *call) : std::nullopt;
@@ -391,6 +390,8 @@ struct ReferenceArguments {
       return property;
     return {};
   }
+ private:
+  std::vector<std::uint32_t> unplaced_arguments_;
   static std::optional<analysis::OpId> CallForRoot(std::uint32_t owner) {
     if (!owner || owner == kUnowned) return {};
     return analysis::OpId{owner - 1};

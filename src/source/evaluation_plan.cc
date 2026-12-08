@@ -29,6 +29,7 @@
 #include "logical_regions.h"
 #include "module_evaluation.h"
 #include "phase_composition.h"
+#include "phase_corridor.h"
 #include "phase_evaluation.h"
 #include "tree_checks.h"
 
@@ -2037,6 +2038,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
     std::span<const analysis::OpId> lexical_receiver_checks, std::span<const IncomingCell> entry_demands) {
   const MethodPerformanceScope performance(MethodPhase::kEvaluation);
   const analysis::PhasedAvailabilityScope availability(graph, budget);
+  const ScopedExceptionLayout catch_layout(graph, exception_regions);
   const ScopedForInPlan enumeration(graph);
   budget.bytes -= availability.Bytes();
   std::shared_ptr<const ForOfEvaluationPlan> iterator_proof;

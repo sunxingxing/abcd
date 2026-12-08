@@ -1,5 +1,35 @@
 # 按用户要求进行的恢复条件审计
 
+<a id="phased-nonthrowing-catch-anchor-2026-12-08"></a>
+
+## 分相条件臂中的异常归属（2026-12-08）
+
+1. **共因。** `w37.mjs` 的 PC `855` 将内层调用的结果组合进外层 PC `924`
+   的空值测试。条件臂中有 PC `899` 的成员调用和 PC `903` 的属性读取，
+   外层测试没有抛错端口。旧检查以两边的真实抛错端口证明同一处理器，
+   因此外层选区先被拒绝，内层两条有依赖的选择随后无法发布。
+   [基线和候选](../../../artifacts/decompile/main-w37-catch-anchor) ·
+   [同一锚点的两个子选择](../../../artifacts/decompile/main-f0468-w37-anchor-owners/record.log)
+2. **近邻。** 编译夹具改变显式和嵌套 `try`、把测试放在 `try` 之外，
+   并组合异步后续。O0/O2 对照覆盖短路是否执行两次 getter、`Object.keys`
+   的调用接收者、第二次读取返回 `null`、以及在各次观察处抛错。固定
+   编译器的这些近邻可走原有恢复路线，失败链由真实 ABC 复现。定向
+   单测另验证同一保护域、不同处理器、离开 `try`、缺失布局和有异常
+   暂存的候选。
+   [行为夹具](../../../tests/integration/phased_shared_test_prefix.mjs) ·
+   [作用域单测](../../../tests/unit/source/phase_composition_test.cc)
+3. **适用条件。** 仅当条件臂含原来跨区且待放置的成员引用，并通过既有
+   选区依赖把执行交给纯锚点时，才借用原始异常布局。每个依赖臂仍核对
+   同一执行锚点、原始词法异常域和实际派发；转发到外层的保护尾及需要
+   Before 暂存的情况不能使用此补证。调用原接收者、实参效果顺序、
+   赋值、挂起及异常拷贝仍由各自的原有检查验证。
+4. **所有者。** `ExceptionRegions` 持有原始指令的词法异常域，求值
+   发现、重放和树构建都借用该方法的同一布局。`OperandSelections`
+   将锚点沿已有选区依赖传递；`PhaseCorridors` 每个锚点只查询现有
+   作用域和异常端口。沿用原图、邻接、支配和求解入口。
+   [定向源码与位置](../../../artifacts/decompile/main-f0468-w37-group-final/positions.json) ·
+   [135 条制品对照](../../../artifacts/decompile/main-f0468-w37-group-final/comparison.json)
+
 <a id="phased-predicate-reference-prefix-2026-12-08"></a>
 
 ## 分相短路谓词中的嵌套成员调用（2026-12-08）

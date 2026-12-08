@@ -11,6 +11,23 @@ struct ExceptionResultStages;
 struct EvaluationShape;
 class PhaseSnapshotReads;
 class TreeCheckBudget;
+// Borrow the checked lexical layout for this immutable phased graph. An
+// operation without a throw port can still anchor an expression in a try.
+class ScopedExceptionLayout {
+ public:
+  ScopedExceptionLayout(const analysis::ValueProgram&, const analysis::ExceptionRegions*);
+  ~ScopedExceptionLayout() { active_ = previous_; }
+  ScopedExceptionLayout(const ScopedExceptionLayout&) = delete;
+  ScopedExceptionLayout& operator=(const ScopedExceptionLayout&) = delete;
+  static const analysis::ExceptionRegions* Find(const analysis::ValueProgram&);
+ private:
+  inline static thread_local const ScopedExceptionLayout* active_ = nullptr;
+  const ScopedExceptionLayout* previous_;
+  const analysis::ValueProgram& graph_;
+  analysis::IrRevision revision_;
+  analysis::CfgRevision cfg_revision_;
+  const analysis::ExceptionRegions* layout_;
+};
 class PhaseBudget {
  public:
   explicit PhaseBudget(analysis::SemanticBudget budget) : initial_(budget), remaining_(budget) {}
@@ -88,6 +105,8 @@ class PhaseCorridors {
       analysis::UseId, const PhaseSnapshotReads&) const;
   bool SameCatch(analysis::OpId producer, analysis::OpId root,
       ExceptionStageDomain phi_staging = ExceptionStageDomain::kOriginal);
+  // The caller independently proves effect order and expression ownership.
+  bool PreservesCatchAt(analysis::OpId producer, analysis::OpId anchor);
   // Compare selected dispatch of original throw events, including uncaught exits.
   bool SameDispatch(analysis::OpId producer, analysis::OpId root) const;
   bool HasLocalHandler(analysis::OpId op) const {

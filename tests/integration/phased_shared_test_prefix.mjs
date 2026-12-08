@@ -219,6 +219,84 @@ async function checkConditionalReference(scratch) {
   return comparisons;
 }
 
+async function checkCatchAnchors(scratch) {
+  const selection = 'arg?.routeInfo && Object.keys(arg?.routeInfo).length !== 0';
+  const read = `const selected = (${selection}) ?? false; return hooks.body(selected);`;
+  const forms = {
+    protected: `try { ${read} } catch (error) { return hooks.outer(error); }`,
+    nested: `try { try { ${read} } catch (error) { return hooks.inner(error); } }
+      catch (error) { return hooks.outer(error); }`,
+    outside: `let selected; try { selected = ${selection}; }
+      catch (error) { return hooks.outer(error); } return hooks.body(selected ?? false);`,
+    async: `hooks.before(arg); const selected = (${selection}) ?? false;
+      if (!selected) hooks.skipped(); return hooks.body(await hooks.wait(selected));`,
+  };
+  async function load(text, intrinsics) {
+    const module = new vm.SourceTextModule(text, {context: vm.createContext(intrinsics)});
+    await module.link(() => assert.fail('unexpected import'));
+    await module.evaluate();
+    return module.namespace.run;
+  }
+  async function observe(text, shape, failure) {
+    const events = [], fault = Symbol('fault');
+    const event = (label, value) => {
+      events.push(label);
+      if (events.length === failure) throw fault;
+      return value;
+    };
+    const describe = error => error === fault ? 'fault' : error?.name;
+    const object = {get keys() {
+      return event('keys:get', function (arg) {
+        assert.equal(this, object);
+        return event('keys:call', Object.keys(arg));
+      });
+    }};
+    let reads = 0;
+    const arg = shape === 'absent' ? null : {get routeInfo() {
+      const value = shape === 'false' ? false : shape === 'empty' ? {} :
+        shape === 'second-null' && reads === 1 ? null : {present: true};
+      return event(`routeInfo:${++reads}`, value);
+    }};
+    const hooks = {
+      before: () => event('before'),
+      skipped: () => event('skipped'),
+      wait: async value => event('wait', value),
+      body: value => event(`body:${value}`, value),
+      inner: error => event(`inner:${describe(error)}`, 'inner'),
+      outer: error => event(`outer:${describe(error)}`, 'outer'),
+    };
+    const run = await load(text, {Object: object});
+    try { return [events, 'return', await run(arg, hooks)]; }
+    catch (error) { return [events, 'throw', describe(error)]; }
+  }
+  let comparisons = 0;
+  for (const [form, body] of Object.entries(forms)) {
+    const original = `export ${form === 'async' ? 'async ' : ''}function run(arg, hooks) { ${body} }`;
+    const input = join(scratch, `anchor-${form}.mjs`);
+    writeFileSync(input, original);
+    for (const level of [0, 2]) {
+      const output = join(scratch, `anchor-${form}-O${level}`);
+      const abc = `${output}.abc`;
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--debug-artifacts', '--workers', '8']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json')));
+      const record = records.find(row => row.source_status !== 2);
+      assert.equal(record.source_status, 0, JSON.stringify(record.source_failure));
+      const recovered = readFileSync(join(output, record.source), 'utf8');
+      for (const shape of ['absent', 'false', 'empty', 'present', 'second-null']) {
+        const [events] = await observe(original, shape, 0);
+        for (let failure = 0; failure <= events.length; ++failure) {
+          assert.deepEqual(await observe(recovered, shape, failure),
+            await observe(original, shape, failure), `${form}/O${level}/${shape}/${failure}`);
+          ++comparisons;
+        }
+      }
+    }
+  }
+  return comparisons;
+}
+
 const scratch = mkdtempSync(join(buildDirectory, 'abcd-phased-shared-test-prefix-'));
 try {
   let comparisons = 0, sources = 0, mutations = 0;
@@ -267,7 +345,8 @@ try {
     ++mutations;
   }
   const conditionalReferences = await checkConditionalReference(scratch);
-  console.log(JSON.stringify({sources, comparisons, mutations, conditionalReferences}));
+  const catchAnchors = await checkCatchAnchors(scratch);
+  console.log(JSON.stringify({sources, comparisons, mutations, conditionalReferences, catchAnchors}));
 } finally {
   rmSync(scratch, {recursive: true, force: true});
 }

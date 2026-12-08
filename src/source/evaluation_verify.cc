@@ -95,6 +95,8 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     if (!budget.work) return Error::kWorkLimit;
     return std::uint64_t{1};
   }
+  const ScopedExceptionLayout catch_layout(graph,
+      exception_regions ? exception_regions : (for_of ? &for_of->regions.layout : nullptr));
   EvaluationDiagnostic witness(graph);
   const auto Require = [&](bool condition, Error error) { if (!condition) throw EvaluationFailure{error, witness.Get()}; };
   try {

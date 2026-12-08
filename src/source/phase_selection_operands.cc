@@ -1,6 +1,7 @@
 #include "phase_snapshot_reads.h"
 #include "selection_scope.h"
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <limits>
 #include <map>
@@ -203,7 +204,7 @@ class OperandSelections {
   struct Group {
     std::size_t first, end;
     std::optional<std::size_t> parent, child, sibling;
-    std::optional<OpId> execution, prefix_dispatch, enclosing_reference;
+    std::optional<OpId> execution, prefix_dispatch, enclosing_reference, lexical_anchor;
   };
   struct LaterSelectionStep {
     enum class Kind : std::uint8_t { kReference, kPrefix, kDecision };
@@ -929,6 +930,7 @@ class OperandSelections {
       std::optional<WorkBlockId> previous;
       bool complete = execution.has_value();
       auto prefix_dispatch = group.parent ? groups[*group.parent].prefix_dispatch : std::nullopt;
+      if (group.parent) group.lexical_anchor = groups[*group.parent].lexical_anchor;
       if (!group.parent && execution && arguments && !calls.empty() &&
           !EvaluationMayThrow(graph_, plan_, *execution)) {
         // A nonthrowing eager argument (such as a comparison) supplies the
@@ -958,7 +960,7 @@ class OperandSelections {
         const auto outer_property = arguments ? arguments->PendingMemberProperty(
             graph_, plan_, graph_.uses[operands[i].input.value]) : std::nullopt;
         auto entry = Check(region, operands[i], previous, *execution, previous_input, argument, prefix_dispatch,
-                           inline_calls, outer_property, enclosing_lookup);
+                           inline_calls, outer_property, enclosing_lookup, group.lexical_anchor);
         if (!entry) { complete = false; break; }
         const auto* staged = entry->StagedCall();
         const auto children_dispatch = staged ? std::optional{staged->callee} : prefix_dispatch;
@@ -978,7 +980,8 @@ class OperandSelections {
             const auto* child = std::get_if<SelectionChild>(arm); if (!child) continue;
             const auto index = region_index.At(child->branch);
             Require(regions[index].parent == parent.branch);
-            auto entry = Child(regions[index], *execution, Placement::kConsumer, children_dispatch, &inline_calls);
+            auto entry = Child(regions[index], *execution, Placement::kConsumer, children_dispatch, &inline_calls,
+                &group.lexical_anchor);
             if (!entry) { Refuse(operands[first].consumer, CallRouteGate::kNestedArm, regions[index].branch); complete = false; break; }
             nested[child_end++] = index; selected.push_back(std::move(*entry)); publication_groups.push_back(group_index);
             publication_inputs.push_back(operands[i].input);
@@ -1496,7 +1499,8 @@ class OperandSelections {
   std::optional<PhaseSelectionOperand> Check(const SelectionRegion& region, const OperandSelection& selected_operand,
       std::optional<WorkBlockId> previous, OpId execution, std::optional<UseId> previous_input,
       std::optional<UseId> assignment, std::optional<OpId> prefix_dispatch, InlineReferences& inline_calls,
-      std::optional<OpId> outer_property, std::optional<OpId> enclosing_lookup) {
+      std::optional<OpId> outer_property, std::optional<OpId> enclosing_lookup,
+      std::optional<OpId>& lexical_anchor) {
     const auto consumer = selected_operand.consumer;
     const auto input = selected_operand.input;
     const auto transport = selected_operand.transport;
@@ -1557,7 +1561,7 @@ class OperandSelections {
       prefix_count = *count;
     } else prefix_count = reference->count;
     const bool staged_arm = plan_.retained_copy_arms && reference && reference->separate_stages;
-    if (!ArmScope(region, dispatch, Placement::kConsumer, staged_arm)) {
+    if (!ArmScope(region, dispatch, Placement::kConsumer, staged_arm, &lexical_anchor)) {
       Refuse(consumer, CallRouteGate::kScope, region.branch); return {};
     }
     PhaseSelectionOperand selected{owner, region.branch, region.merged, input, transport, execution};
@@ -1709,11 +1713,10 @@ class OperandSelections {
   struct ArmCatchState {
     std::optional<OpId> site;
     bool split = false;
+    bool pending_reference = false;
   };
-  bool PreservesArmCatch(OpId root, OpId execution) {
-    if (EvaluationMayThrow(graph_, plan_, root)) return corridors_.SameCatch(root, execution);
-    if (graph_.exceptional_exits.empty()) return true;
-    if (arm_catches_.empty()) {
+  void IndexArmCatches() {
+    if (arm_catches_.empty() && !graph_.exceptional_exits.empty()) {
       // An arm ending in a pure operation can still own throwing inline
       // operands. Index their actual exits by the already checked inline
       // owner so a later consumer has to preserve the whole arm's catch state.
@@ -1728,34 +1731,59 @@ class OperandSelections {
         if (state.split) continue;
         if (state.site && !corridors_.SameCatch(*state.site, exit.op)) state.split = true;
         state.site = exit.op;
+        state.pending_reference |= plan_.phase_prefix_domain == PhasePrefixDomain::kSelection &&
+            NeedsMemberReference(graph_, plan_, exit.op) &&
+            ReferenceArguments::PendingProperty(graph_, plan_, exit.op).has_value();
       }
     }
-    const auto& state = arm_catches_[root.value];
-    return !state.split && (!state.site || corridors_.SameCatch(*state.site, execution));
   }
   bool ArmScope(const SelectionRegion& region, OpId execution,
-      Placement placement = Placement::kConsumer, bool staged_arm = false) {
-    for (const auto effect : region.arm_effects) {
-      budget_.Step();
-      if (corridors_.NeedsLocalStage(effect)) return false;
-      if (placement != Placement::kConsumer || !EvaluationMayThrow(graph_, plan_, effect) ||
-          corridors_.SameCatch(effect, execution)) continue;
-      // This root is already owned once by the selected copy arm. A staged
-      // Reference can keep its own Before snapshot inside that expression.
-      if (!staged_arm ||
-          !corridors_.SameDispatch(EvaluationThrowSite(plan_, effect), EvaluationThrowSite(plan_, execution)))
-        return false;
-    }
+      Placement placement = Placement::kConsumer, bool staged_arm = false,
+      std::optional<OpId>* lexical_anchor = nullptr) {
+    std::array<OpId, 2> throwers;
+    std::size_t count = 0;
+    bool reference = false;
     for (const auto* arm : {&region.right, &*region.consequent}) {
       // Snapshot inputs have no producer owned by the selected arm. Discovery
       // preserves their inert path, original edge use and available binding.
       if (std::holds_alternative<SelectionSnapshot>(*arm) || std::holds_alternative<SelectionChild>(*arm)) continue;
       const auto producer = SelectionArmProducer(graph_, plan_, *arm);
       if (!producer) return false;
-      const auto thrower = ArmThrowSite(*producer);
-      if ((placement == Placement::kOriginal && corridors_.NeedsLocalStage(thrower)) ||
-          (placement == Placement::kConsumer && !PreservesArmCatch(thrower, execution))) return false;
+      const auto root = ArmThrowSite(*producer);
+      if (placement == Placement::kOriginal) {
+        if (corridors_.NeedsLocalStage(root)) return false;
+      } else if (EvaluationMayThrow(graph_, plan_, root)) {
+        throwers[count++] = root;
+      } else {
+        IndexArmCatches();
+        if (arm_catches_.empty()) continue;
+        const auto& state = arm_catches_[root.value];
+        if (state.split) return false;
+        if (!state.site) continue;
+        throwers[count++] = *state.site;
+        reference |= state.pending_reference;
+      }
     }
+    // A pending Reference in one arm may need the enclosing test to own
+    // the selection and its dependent tests. Check each arm at that same
+    // anchor; an enclosing Reference still checks its own throwing dispatch.
+    const bool lexical = lexical_anchor && (reference || *lexical_anchor == execution);
+    const auto preserves = [&](OpId operation) {
+      return lexical ? corridors_.PreservesCatchAt(operation, execution) : corridors_.SameCatch(operation, execution);
+    };
+    for (const auto effect : region.arm_effects) {
+      budget_.Step();
+      if (corridors_.NeedsLocalStage(effect)) return false;
+      if (placement != Placement::kConsumer || !EvaluationMayThrow(graph_, plan_, effect) ||
+          preserves(effect)) continue;
+      // This root is already owned once by the selected copy arm. A staged
+      // Reference can keep its own Before snapshot inside that expression.
+      if (!staged_arm ||
+          !corridors_.SameDispatch(EvaluationThrowSite(plan_, effect), EvaluationThrowSite(plan_, execution)))
+        return false;
+    }
+    for (std::size_t i = 0; i < count; ++i) if (!preserves(throwers[i])) return false;
+    if (lexical && reference && !EvaluationMayThrow(graph_, plan_, execution)) *lexical_anchor = execution;
     return true;
   }
   bool IndependentArmStage(OpId effect, OpId prefix) {
@@ -2137,14 +2165,14 @@ class OperandSelections {
   }
   std::optional<PhaseSelectionOperand> Child(const SelectionRegion& region, OpId execution,
       Placement placement = Placement::kConsumer, std::optional<OpId> dispatch = {},
-      InlineReferences* inline_calls = nullptr) {
+      InlineReferences* inline_calls = nullptr, std::optional<OpId>* lexical_anchor = nullptr) {
     Require(region.parent.has_value());
     // A forward edge can be represented as an expression only after the
     // enclosing operand proof has reserved both original phi schedules.
     if (region.forwarded && placement == Placement::kOriginal) return {};
     if (placement == Placement::kConsumer && !ControlOwns(region)) return {};
     const auto count = PredicatePrefix(region, execution, placement, dispatch, inline_calls);
-    if (!count || !ArmScope(region, dispatch.value_or(execution), placement)) return {};
+    if (!count || !ArmScope(region, dispatch.value_or(execution), placement, false, lexical_anchor)) return {};
     PhaseSelectionOperand result{PhaseSelectionArm{*region.parent}, region.branch, region.merged,
         region.forwarded, {}, execution};
     result.copy_arms = region.copy_arms;
