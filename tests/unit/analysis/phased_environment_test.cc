@@ -1935,8 +1935,693 @@ void CheckCaptureLayoutJoin(std::uint8_t other_slots, std::uint8_t selected_slot
   test::Check(summary.bindings.back().binding.environment == local.environment);
 }
 }  // namespace
+// A listed transition that arrives with the target's first-state chain keeps
+// that state. The other crossing starts the second state on its own.
+void CheckCaptureNeutralCrossing() {
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  std::vector<std::uint8_t> bytes{
+      byte(Op::kNEWLEXENV_IMM8), 1, byte(Op::kLDLEXVAR_IMM4_IMM4), 0,
+      byte(Op::kCALLARG0_IMM8), 0, byte(Op::kCALLARG0_IMM8), 0,
+      byte(Op::kPOPLEXENV), byte(Op::kCALLARG0_IMM8), 0,
+      byte(Op::kRETURNUNDEFINED)};
+  const auto catch_pc = static_cast<std::uint32_t>(bytes.size());
+  bytes.insert(bytes.end(),
+               {byte(Op::kLDLEXVAR_IMM4_IMM4), 0, byte(Op::kRETURNUNDEFINED)});
+  auto body = test::Body(bytes);
+  abc::TryRegion region;
+  region.offset = {4};
+  region.length = catch_pc - 4;
+  region.handler_count = 1;
+  abc::CatchHandler handler;
+  handler.offset = {catch_pc};
+  handler.length = static_cast<std::uint32_t>(bytes.size()) - catch_pc;
+  body.tries.push_back(region);
+  body.handlers.push_back(handler);
+  const auto flow = std::get<ExceptionFlow>(
+      BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, 5));
+  const auto phase = [&](std::uint32_t pc, ExceptionPhase kind) {
+    const auto found = std::ranges::find_if(flow.nodes, [&](const auto& node) {
+      return node.phase == kind &&
+          flow.instructions[node.instruction.value].pc.value == pc;
+    });
+    test::Check(found != flow.nodes.end());
+    return ExceptionNodeId{
+        static_cast<std::uint32_t>(found - flow.nodes.begin())};
+  };
+  const auto on_throw = [&](std::uint32_t pc) {
+    const auto throwing = phase(pc, ExceptionPhase::kBefore);
+    const auto& node = flow.nodes[throwing.value];
+    const auto edges = std::span(node.successors).first(node.successor_count);
+    const auto handler_edge = std::ranges::find(
+        edges, ExceptionArcKind::kException, &ExceptionArc::kind);
+    test::Check(handler_edge != edges.end());
+    return EnvironmentFrameEdge{
+        throwing, static_cast<std::uint8_t>(handler_edge - edges.begin()),
+        ExceptionArcKind::kException};
+  };
+  // The loop frame is still installed at the second call and already popped
+  // at the third one. Both failures reach the same handler.
+  const EnvironmentFrameEdge transitions[]{on_throw(6), on_throw(9)};
+  const ExceptionNodeId sites[]{phase(2, ExceptionPhase::kBefore),
+                                phase(catch_pc, ExceptionPhase::kBefore)};
+  const auto result =
+      AnalyzeEnvironmentCaptureTransitions(flow, transitions, {}, sites);
+  const auto& proof = std::get<EnvironmentCaptureTransitions>(result);
+  test::Check(proof.exact && proof.sites.size() == 2 &&
+              proof.after_inactive.empty());
+  test::Check(proof.neutral.size() == 1 &&
+              proof.neutral.front() == transitions[0]);
+  const auto* before = proof.sites[1].before_transition.Fixed();
+  const auto* after = proof.sites[1].after_transition.Fixed();
+  test::Check(before && before->locals == 1 &&
+              before->outer == CapturedDepth{0});
+  test::Check(after && after->locals == 0 && after->outer == CapturedDepth{0});
+  test::Check(proof.sites[0].before_transition.Fixed() &&
+              !proof.sites[0].after_transition.Witness());
+  // Alone, the later crossing arrives with a chain that differs from the
+  // handler's, and an already exact trace keeps its first result.
+  const auto single = AnalyzeEnvironmentCaptureTransitions(
+      flow, std::span(transitions).last(1), {}, sites);
+  const auto& kept = std::get<EnvironmentCaptureTransitions>(single);
+  test::Check(kept.exact && kept.neutral.empty() && kept.sites.size() == 2);
+  test::Check(kept.sites[1].before_transition.Fixed() &&
+              kept.sites[1].after_transition.Fixed());
+  test::Check(kept.sites[1].before_transition.Fixed()->locals == 1 &&
+              kept.sites[1].after_transition.Fixed()->locals == 0);
+  const auto limited = AnalyzeEnvironmentCaptureTransitions(
+      flow, transitions, {}, sites, {SemanticBudget{}.bytes, proof.work - 1});
+  test::Check(std::get<EnvironmentFrameError>(limited) ==
+              EnvironmentFrameError::kWorkLimit);
+}
+
+// A handler branch reached in the second state is decided by the scalar the
+// arriving failures carry. Its other arc is reported and not followed.
+void CheckCaptureAfterStateGuard(bool constant) {
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  std::vector<std::uint8_t> bytes;
+  // v0 is true before the guarded region, or stays the invocation's argument.
+  if (constant)
+    bytes.insert(bytes.end(), {byte(Op::kLDTRUE), byte(Op::kSTA_V8), 0});
+  const auto guarded = static_cast<std::uint32_t>(bytes.size());
+  bytes.insert(bytes.end(),
+               {byte(Op::kCALLARG0_IMM8), 0, byte(Op::kNEWLEXENV_IMM8), 1,
+                byte(Op::kLDLEXVAR_IMM4_IMM4), 0, byte(Op::kCALLARG0_IMM8), 0,
+                byte(Op::kPOPLEXENV), byte(Op::kPOPLEXENV),
+                byte(Op::kCALLARG0_IMM8), 0, byte(Op::kRETURNUNDEFINED)});
+  const auto catch_pc = static_cast<std::uint32_t>(bytes.size());
+  bytes.insert(bytes.end(),
+               {byte(Op::kLDA_V8), 0, byte(Op::kJNEZ_IMM8), 5,
+                byte(Op::kLDLEXVAR_IMM4_IMM4), 0, byte(Op::kRETURNUNDEFINED),
+                byte(Op::kRETURNUNDEFINED)});
+  auto body = test::Body(bytes);
+  abc::TryRegion region;
+  region.offset = {guarded};
+  region.length = catch_pc - guarded;
+  region.handler_count = 1;
+  abc::CatchHandler handler;
+  handler.offset = {catch_pc};
+  handler.length = static_cast<std::uint32_t>(bytes.size()) - catch_pc;
+  body.tries.push_back(region);
+  body.handlers.push_back(handler);
+  const auto flow = std::get<ExceptionFlow>(
+      BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, 5));
+  IdfQuota ssa_work{kDefaultSemanticWork};
+  const auto ssa =
+      std::get<ExceptionSsa>(ExceptionSsa::Build(flow, 5, ssa_work));
+  const auto phase = [&](std::uint32_t pc, ExceptionPhase kind) {
+    const auto found = std::ranges::find_if(flow.nodes, [&](const auto& node) {
+      return node.phase == kind &&
+          flow.instructions[node.instruction.value].pc.value == pc;
+    });
+    test::Check(found != flow.nodes.end());
+    return ExceptionNodeId{
+        static_cast<std::uint32_t>(found - flow.nodes.begin())};
+  };
+  const auto on_throw = [&](std::uint32_t pc) {
+    const auto throwing = phase(pc, ExceptionPhase::kBefore);
+    const auto& node = flow.nodes[throwing.value];
+    const auto edges = std::span(node.successors).first(node.successor_count);
+    const auto handler_edge = std::ranges::find(
+        edges, ExceptionArcKind::kException, &ExceptionArc::kind);
+    test::Check(handler_edge != edges.end());
+    return EnvironmentFrameEdge{
+        throwing, static_cast<std::uint8_t>(handler_edge - edges.begin()),
+        ExceptionArcKind::kException};
+  };
+  // The first failure arrives with the handler's first-state chain, which the
+  // frame allocation's own exception edge supplies: a neutral crossing. The
+  // second follows the allocation and the third a pop below the invocation
+  // entry, so the handler's own read has two second-state chains.
+  const EnvironmentFrameEdge transitions[]{
+      on_throw(guarded), on_throw(guarded + 6), on_throw(guarded + 10)};
+  const ExceptionNodeId sites[]{phase(guarded + 4, ExceptionPhase::kBefore),
+                                phase(catch_pc + 4, ExceptionPhase::kBefore)};
+  const auto plain =
+      AnalyzeEnvironmentCaptureTransitions(flow, transitions, {}, sites);
+  const auto& varying = std::get<EnvironmentCaptureTransitions>(plain);
+  test::Check(!varying.exact && varying.neutral.size() == 1 &&
+              varying.neutral.front() == transitions[0] &&
+              varying.after_inactive.empty());
+  test::Check(!varying.sites[1].after_transition.Fixed() &&
+              varying.sites[1].after_transition.Witness());
+  const auto result = AnalyzeEnvironmentCaptureTransitions(
+      flow, transitions, {}, sites, {}, {}, &ssa);
+  const auto& proof = std::get<EnvironmentCaptureTransitions>(result);
+  test::Check(proof.neutral.size() == 1);
+  test::Check(proof.after_inactive.size() == (constant ? 1U : 0U));
+  test::Check(proof.exact == constant);
+  if (!constant) return;
+  // v0 is true on both arriving failures: the handler skips the read after the
+  // branch, which only its fallthrough arm can reach.
+  const auto branch = phase(catch_pc + 2, ExceptionPhase::kCommit);
+  const auto& node = flow.nodes[branch.value];
+  const auto& skipped = proof.after_inactive.front();
+  test::Check(skipped.source == branch &&
+              skipped.kind == ExceptionArcKind::kFallthrough);
+  test::Check(node.successors[skipped.ordinal].kind ==
+              ExceptionArcKind::kFallthrough);
+  test::Check(proof.sites[1].before_transition.Fixed() &&
+              !proof.sites[1].after_transition.Witness());
+  const auto limited = AnalyzeEnvironmentCaptureTransitions(
+      flow, transitions, {}, sites, {SemanticBudget{}.bytes, proof.work - 1},
+      {}, &ssa);
+  test::Check(std::get<EnvironmentFrameError>(limited) ==
+              EnvironmentFrameError::kWorkLimit);
+}
+
+namespace {
+// Phase node of the instruction at `pc`.
+ExceptionNodeId GuardPhase(const ExceptionFlow& flow, std::uint32_t pc,
+                           ExceptionPhase kind) {
+  const auto found = std::ranges::find_if(flow.nodes, [&](const auto& node) {
+    return node.phase == kind &&
+        flow.instructions[node.instruction.value].pc.value == pc;
+  });
+  test::Check(found != flow.nodes.end());
+  return ExceptionNodeId{
+      static_cast<std::uint32_t>(found - flow.nodes.begin())};
+}
+// The arc by which a throw of the instruction at `pc` reaches its handler.
+EnvironmentFrameEdge GuardThrow(const ExceptionFlow& flow, std::uint32_t pc) {
+  const auto throwing = GuardPhase(flow, pc, ExceptionPhase::kBefore);
+  const auto& node = flow.nodes[throwing.value];
+  const auto edges = std::span(node.successors).first(node.successor_count);
+  const auto handler = std::ranges::find(
+      edges, ExceptionArcKind::kException, &ExceptionArc::kind);
+  test::Check(handler != edges.end());
+  return EnvironmentFrameEdge{
+      throwing, static_cast<std::uint8_t>(handler - edges.begin()),
+      ExceptionArcKind::kException};
+}
+// The arc that leaves the Commit of the instruction at `pc`.
+EnvironmentFrameEdge GuardLeaves(const ExceptionFlow& flow, std::uint32_t pc) {
+  const auto leaving = GuardPhase(flow, pc, ExceptionPhase::kCommit);
+  const auto& node = flow.nodes[leaving.value];
+  const auto edges = std::span(node.successors).first(node.successor_count);
+  const auto normal = std::ranges::find_if(edges, [](const ExceptionArc& arc) {
+    return arc.kind != ExceptionArcKind::kException;
+  });
+  test::Check(normal != edges.end());
+  return EnvironmentFrameEdge{
+      leaving, static_cast<std::uint8_t>(normal - edges.begin()), normal->kind};
+}
+// A handler of its own for the instructions in [start, end).
+void GuardTry(abc::MethodBody& body, std::uint32_t start, std::uint32_t end,
+              std::uint32_t handler, std::uint32_t finish) {
+  abc::TryRegion region;
+  region.offset = {start};
+  region.length = end - start;
+  region.first_handler = static_cast<std::uint32_t>(body.handlers.size());
+  region.handler_count = 1;
+  abc::CatchHandler entry;
+  entry.offset = {handler};
+  entry.length = finish - handler;
+  body.tries.push_back(region);
+  body.handlers.push_back(entry);
+}
+ExceptionSsa GuardSsa(const ExceptionFlow& flow, std::uint64_t frame) {
+  IdfQuota ssa_work{kDefaultSemanticWork};
+  return std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame, ssa_work));
+}
+EnvironmentCaptureTransitions GuardProof(
+    const std::variant<EnvironmentCaptureTransitions, EnvironmentFrameError>&
+        result) {
+  test::Check(std::holds_alternative<EnvironmentCaptureTransitions>(result));
+  return std::get<EnvironmentCaptureTransitions>(result);
+}
+}  // namespace
+
+// The first entry into a handler saves a register, and a later failure leads
+// from there into the second state. The saved value reaches the second
+// handler's branch. A cut ends the second state of the first entry, so the
+// read behind the branch has one chain and the trace is exact: the register
+// is not examined, and nothing is retired.
+void CheckCaptureCutFirstStateValue() {
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  std::vector<std::uint8_t> bytes{
+      byte(Op::kLDFALSE), byte(Op::kSTA_V8), 0,
+      byte(Op::kLDA_V8), 1, byte(Op::kCALLARG0_IMM8), 0,
+      byte(Op::kNEWLEXENV_IMM8), 1, byte(Op::kLDTRUE), byte(Op::kSTA_V8), 0,
+      byte(Op::kLDA_V8), 1, byte(Op::kCALLARG0_IMM8), 0,
+      byte(Op::kRETURNUNDEFINED), byte(Op::kLDA_V8), 2,
+      byte(Op::kLDOBJBYNAME_IMM8_ID16), 0, 0, 0, byte(Op::kLDA_V8), 1,
+      byte(Op::kCALLARG0_IMM8), 0, byte(Op::kRETURNUNDEFINED),
+      byte(Op::kLDA_V8), 0, byte(Op::kJNEZ_IMM8), 5,
+      byte(Op::kLDLEXVAR_IMM4_IMM4), 0, byte(Op::kRETURNUNDEFINED),
+      byte(Op::kRETURNUNDEFINED)};
+  auto body = test::Body(bytes);
+  // The property read is the cut. The second failure then reaches the second
+  // handler from the first state alone, with the saved false.
+  GuardTry(body, 5, 16, 17, 28);
+  GuardTry(body, 25, 27, 28, 36);
+  const auto flow = std::get<ExceptionFlow>(
+      BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, 8));
+  const auto ssa = GuardSsa(flow, 8);
+  const EnvironmentFrameEdge transitions[]{GuardThrow(flow, 14),
+                                            GuardThrow(flow, 25)};
+  const ExceptionNodeId cuts[]{GuardPhase(flow, 19, ExceptionPhase::kCommit)};
+  const ExceptionNodeId sites[]{GuardPhase(flow, 32, ExceptionPhase::kBefore)};
+  const auto plain = GuardProof(
+      AnalyzeEnvironmentCaptureTransitions(flow, transitions, cuts, sites));
+  const auto proof = GuardProof(AnalyzeEnvironmentCaptureTransitions(
+      flow, transitions, cuts, sites, {}, {}, &ssa));
+  test::Check(plain.exact && plain.neutral.empty() &&
+              plain.after_inactive.empty() && plain.sites.size() == 1);
+  test::Check(proof.exact && proof.neutral.empty() &&
+              proof.after_inactive.empty() && proof.work == plain.work);
+  // The saved false takes the fallthrough arc to the read.
+  test::Check(!proof.sites[0].before_transition.Witness() &&
+              proof.sites[0].after_transition.Fixed() &&
+              proof.sites[0].after_transition.Witness());
+}
+
+// The same two handlers without the cut. The first failure's second state
+// reaches the second failure too, so the arc into the second handler carries
+// routes of both states and the read has a chain per route. The register that
+// the first entry saved decides the branch only when every entry saved one
+// value: its phi keeps every input, also the ones of the first state.
+void CheckCaptureCarriedFirstStateValue(bool saved) {
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  std::vector<std::uint8_t> bytes{
+      byte(saved ? Op::kLDTRUE : Op::kLDFALSE), byte(Op::kSTA_V8), 0,
+      byte(Op::kLDA_V8), 1, byte(Op::kCALLARG0_IMM8), 0,
+      byte(Op::kNEWLEXENV_IMM8), 1, byte(Op::kLDTRUE), byte(Op::kSTA_V8), 0,
+      byte(Op::kLDA_V8), 1, byte(Op::kCALLARG0_IMM8), 0,
+      byte(Op::kRETURNUNDEFINED), byte(Op::kLDA_V8), 2,
+      byte(Op::kLDOBJBYNAME_IMM8_ID16), 0, 0, 0, byte(Op::kLDA_V8), 1,
+      byte(Op::kCALLARG0_IMM8), 0, byte(Op::kRETURNUNDEFINED),
+      byte(Op::kLDA_V8), 0, byte(Op::kJNEZ_IMM8), 8,
+      byte(Op::kNEWLEXENV_IMM8), 1, byte(Op::kNEWLEXENV_IMM8), 1,
+      byte(Op::kNOP), byte(Op::kNOP), byte(Op::kLDLEXVAR_IMM4_IMM4), 0,
+      byte(Op::kRETURNUNDEFINED)};
+  auto body = test::Body(bytes);
+  GuardTry(body, 5, 16, 17, 28);
+  GuardTry(body, 25, 27, 28, 41);
+  const auto flow = std::get<ExceptionFlow>(
+      BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, 8));
+  const auto ssa = GuardSsa(flow, 8);
+  const EnvironmentFrameEdge transitions[]{GuardThrow(flow, 14),
+                                            GuardThrow(flow, 25)};
+  const ExceptionNodeId sites[]{GuardPhase(flow, 38, ExceptionPhase::kBefore)};
+  // The first failure kept the frame of the allocation when it reached the
+  // second handler and jumps over the two pushes. The other entries arrive
+  // without that frame.
+  const auto plain = GuardProof(
+      AnalyzeEnvironmentCaptureTransitions(flow, transitions, {}, sites));
+  test::Check(!plain.exact && plain.neutral.empty() &&
+              plain.after_inactive.empty() && plain.sites.size() == 1);
+  test::Check(!plain.sites[0].before_transition.Witness() &&
+              !plain.sites[0].after_transition.Fixed() &&
+              plain.sites[0].after_transition.Witness());
+  const auto proof = GuardProof(AnalyzeEnvironmentCaptureTransitions(
+      flow, transitions, {}, sites, {}, {}, &ssa));
+  test::Check(proof.neutral.empty());
+  test::Check(proof.after_inactive.size() == (saved ? 1U : 0U));
+  // The chains of the two handlers still differ, so the read stays varying.
+  test::Check(!proof.exact);
+  test::Check(!proof.sites[0].before_transition.Witness() &&
+              !proof.sites[0].after_transition.Fixed() &&
+              proof.sites[0].after_transition.Witness());
+  if (!saved) return;
+  // Every entry saved true: the second state never takes the fallthrough
+  // arc of the branch.
+  const auto branch = GuardPhase(flow, 30, ExceptionPhase::kCommit);
+  const auto& skipped = proof.after_inactive.front();
+  test::Check(skipped.source == branch &&
+              skipped.kind == ExceptionArcKind::kFallthrough);
+  test::Check(flow.nodes[branch.value].successors[skipped.ordinal].kind ==
+              ExceptionArcKind::kFallthrough);
+}
+
+// A handler sets a register, and its code lies in the range of an outer
+// handler that a failure of the first state also reaches directly. The second
+// state reaches the definition, but one of its routes enters the outer
+// handler below it. The register decides the outer handler's branch only when
+// the value of the first state agrees with the one the inner handler set.
+void CheckCaptureGuardDominance(bool saved) {
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  std::vector<std::uint8_t> bytes{
+      byte(saved ? Op::kLDTRUE : Op::kLDFALSE), byte(Op::kSTA_V8), 0,
+      byte(Op::kNEWLEXENV_IMM8), 1, byte(Op::kLDA_V8), 1,
+      byte(Op::kCALLARG0_IMM8), 0, byte(Op::kCALLARG0_IMM8), 0,
+      byte(Op::kRETURNUNDEFINED), byte(Op::kLDTRUE), byte(Op::kSTA_V8), 0,
+      byte(Op::kNEWLEXENV_IMM8), 1, byte(Op::kLDA_V8), 0,
+      byte(Op::kJEQZ_IMM8), 4, byte(Op::kNOP), byte(Op::kNOP),
+      byte(Op::kLDLEXVAR_IMM4_IMM4), 0, byte(Op::kRETURNUNDEFINED)};
+  auto body = test::Body(bytes);
+  // The first call has the inner handler alone. The second call, and the code
+  // of that handler, have the outer one.
+  GuardTry(body, 5, 9, 12, 17);
+  GuardTry(body, 5, 12, 17, 26);
+  const auto flow = std::get<ExceptionFlow>(
+      BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, 5));
+  const auto ssa = GuardSsa(flow, 5);
+  const EnvironmentFrameEdge transitions[]{GuardThrow(flow, 7),
+                                            GuardThrow(flow, 9)};
+  const ExceptionNodeId sites[]{GuardPhase(flow, 23, ExceptionPhase::kBefore)};
+  // The direct failure keeps the frame pushed before the guarded calls. The
+  // failure of the inner handler arrives after another push: the read has two
+  // second-state chains.
+  const auto plain = GuardProof(
+      AnalyzeEnvironmentCaptureTransitions(flow, transitions, {}, sites));
+  test::Check(!plain.exact && plain.neutral.empty() &&
+              plain.after_inactive.empty() && plain.sites.size() == 1);
+  test::Check(!plain.sites[0].before_transition.Witness() &&
+              !plain.sites[0].after_transition.Fixed() &&
+              plain.sites[0].after_transition.Witness());
+  const auto proof = GuardProof(AnalyzeEnvironmentCaptureTransitions(
+      flow, transitions, {}, sites, {}, {}, &ssa));
+  test::Check(proof.neutral.empty());
+  test::Check(proof.after_inactive.size() == (saved ? 1U : 0U));
+  // The two arrivals still differ in their chains, so the read stays varying.
+  test::Check(!proof.exact);
+  test::Check(!proof.sites[0].before_transition.Witness() &&
+              !proof.sites[0].after_transition.Fixed() &&
+              proof.sites[0].after_transition.Witness());
+  if (!saved) return;
+  // Both states carry true: the second state never takes the arc that jumps
+  // over the read.
+  const auto branch = GuardPhase(flow, 19, ExceptionPhase::kCommit);
+  const auto& skipped = proof.after_inactive.front();
+  test::Check(skipped.source == branch &&
+              skipped.kind == ExceptionArcKind::kTaken);
+  test::Check(flow.nodes[branch.value].successors[skipped.ordinal].kind ==
+              ExceptionArcKind::kTaken);
+}
+
+// Work of the guard refinement for a handler of `branches` branches on one
+// register it set. Each fallthrough arm pushes a frame, so the read at the
+// end has a chain per arm until every branch is decided.
+std::uint64_t CheckCaptureGuardScale(std::size_t branches) {
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  std::vector<std::uint8_t> bytes{
+      byte(Op::kNEWLEXENV_IMM8), 1, byte(Op::kLDA_V8), 1,
+      byte(Op::kCALLARG0_IMM8), 0, byte(Op::kRETURNUNDEFINED)};
+  const auto catch_pc = static_cast<std::uint32_t>(bytes.size());
+  bytes.insert(bytes.end(),
+               {byte(Op::kLDTRUE), byte(Op::kSTA_V8), 0});
+  for (std::size_t i = 0; i < branches; ++i)
+    bytes.insert(bytes.end(), {byte(Op::kLDA_V8), 0, byte(Op::kJEQZ_IMM8), 4,
+                               byte(Op::kNEWLEXENV_IMM8), 1});
+  const auto read_pc = static_cast<std::uint32_t>(bytes.size());
+  bytes.insert(bytes.end(), {byte(Op::kLDLEXVAR_IMM4_IMM4), 0,
+                             byte(Op::kRETURNUNDEFINED)});
+  auto body = test::Body(bytes);
+  GuardTry(body, 2, 6, catch_pc, static_cast<std::uint32_t>(bytes.size()));
+  const auto flow = std::get<ExceptionFlow>(
+      BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, 5));
+  const auto ssa = GuardSsa(flow, 5);
+  const EnvironmentFrameEdge transitions[]{GuardThrow(flow, 4)};
+  const ExceptionNodeId sites[]{
+      GuardPhase(flow, read_pc, ExceptionPhase::kBefore)};
+  const auto plain = GuardProof(
+      AnalyzeEnvironmentCaptureTransitions(flow, transitions, {}, sites));
+  test::Check(!plain.exact && plain.neutral.empty() &&
+              plain.after_inactive.empty());
+  const auto proof = GuardProof(AnalyzeEnvironmentCaptureTransitions(
+      flow, transitions, {}, sites, {}, {}, &ssa));
+  test::Check(proof.exact && proof.neutral.empty());
+  test::Check(proof.after_inactive.size() == branches);
+  for (const auto& edge : proof.after_inactive)
+    test::Check(edge.kind == ExceptionArcKind::kTaken);
+  const auto* after = proof.sites[0].after_transition.Fixed();
+  test::Check(after && after->locals == branches + 1);
+  return proof.work;
+}
+
+// An exact trace costs the same with the register SSA: its branches are not
+// visited at all.
+void CheckCaptureGuardExact(std::size_t branches) {
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  std::vector<std::uint8_t> bytes{byte(Op::kLDA_V8), 1,
+      byte(Op::kCALLARG0_IMM8), 0, byte(Op::kRETURNUNDEFINED)};
+  const auto catch_pc = static_cast<std::uint32_t>(bytes.size());
+  bytes.insert(bytes.end(),
+               {byte(Op::kLDTRUE), byte(Op::kSTA_V8), 0});
+  for (std::size_t i = 0; i < branches; ++i)
+    bytes.insert(bytes.end(), {byte(Op::kLDA_V8), 0, byte(Op::kJEQZ_IMM8), 3,
+                               byte(Op::kNOP)});
+  const auto last = static_cast<std::uint32_t>(bytes.size());
+  bytes.push_back(byte(Op::kRETURNUNDEFINED));
+  auto body = test::Body(bytes);
+  GuardTry(body, 2, 4, catch_pc, static_cast<std::uint32_t>(bytes.size()));
+  const auto flow = std::get<ExceptionFlow>(
+      BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, 8));
+  const auto ssa = GuardSsa(flow, 8);
+  const EnvironmentFrameEdge transitions[]{GuardThrow(flow, 2)};
+  const ExceptionNodeId sites[]{
+      GuardPhase(flow, last, ExceptionPhase::kBefore)};
+  const auto plain = GuardProof(
+      AnalyzeEnvironmentCaptureTransitions(flow, transitions, {}, sites));
+  const auto proof = GuardProof(AnalyzeEnvironmentCaptureTransitions(
+      flow, transitions, {}, sites, {}, {}, &ssa));
+  test::Check(plain.exact && proof.exact && plain.neutral.empty() &&
+              proof.neutral.empty() && plain.after_inactive.empty() &&
+              proof.after_inactive.empty());
+  test::Check(plain.work == proof.work);
+}
+
+// A listed transition can be an arc that leaves a Commit which changes the
+// frame. The chain it delivers is the one after that change. The first route
+// below reaches the handler entry through such a Commit, the second one in
+// the first state with the chain that the first route had before the Commit.
+// Leaving a POPLEXENV is no neutral crossing; leaving a NEWLEXENV is one.
+void CheckCaptureNeutralEffect(bool pop) {
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  std::vector<std::uint8_t> bytes{byte(Op::kNEWLEXENV_IMM8), 1,
+      byte(Op::kLDA_V8), 1, byte(Op::kJEQZ_IMM8), 6};
+  std::uint32_t entry = 0, read_pc = 0;
+  if (pop) {
+    bytes.insert(bytes.end(), {byte(Op::kNOP), byte(Op::kNOP),
+        byte(Op::kJMP_IMM8), 5, byte(Op::kCALLARG0_IMM8), 0,
+        byte(Op::kPOPLEXENV)});
+    entry = 13;
+    read_pc = 15;
+  } else {
+    bytes.insert(bytes.end(), {byte(Op::kNEWLEXENV_IMM8), 1,
+        byte(Op::kJMP_IMM8), 6, byte(Op::kCALLARG0_IMM8), 0,
+        byte(Op::kNEWLEXENV_IMM8), 1});
+    entry = 14;
+    read_pc = 16;
+  }
+  bytes.insert(bytes.end(), {byte(Op::kNEWLEXENV_IMM8), 1,
+      byte(Op::kLDLEXVAR_IMM4_IMM4), 0, byte(Op::kRETURNUNDEFINED)});
+  test::Check(bytes.size() == read_pc + 3);
+  auto body = test::Body(bytes);
+  GuardTry(body, 10, 12, entry, static_cast<std::uint32_t>(bytes.size()));
+  const auto flow = std::get<ExceptionFlow>(
+      BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, 5));
+  // The call's failure, the arc out of the Commit at 12, and the arc out of
+  // the Commit of the handler's own allocation.
+  const EnvironmentFrameEdge leaving = GuardLeaves(flow, 12);
+  const EnvironmentFrameEdge transitions[]{GuardThrow(flow, 10), leaving,
+                                            GuardLeaves(flow, entry)};
+  const ExceptionNodeId sites[]{
+      GuardPhase(flow, read_pc, ExceptionPhase::kBefore)};
+  const auto proof = GuardProof(
+      AnalyzeEnvironmentCaptureTransitions(flow, transitions, {}, sites));
+  // The failing close keeps the depth of its route: the read has two
+  // second-state chains in both cases.
+  test::Check(!proof.exact && proof.sites.size() == 1 &&
+              proof.after_inactive.empty());
+  test::Check(!proof.sites[0].before_transition.Witness() &&
+              !proof.sites[0].after_transition.Fixed() &&
+              proof.sites[0].after_transition.Witness());
+  test::Check(proof.neutral.size() == (pop ? 0U : 1U));
+  if (!pop)
+    test::Check(proof.neutral.front() == leaving &&
+                leaving.kind == ExceptionArcKind::kFallthrough);
+}
+
+// Work of the guard pass for a handler whose guards unlock one another: each
+// guard writes the register that the next guard reads, and its arms differ in
+// value and in frame depth. One pass decides the first guard alone. The later
+// guards would need the arc that the first one retires, so the trace stays
+// varying, and the work grows linearly with the number of branches.
+std::uint64_t CheckCaptureChainedGuards(std::size_t branches) {
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  std::vector<std::uint8_t> bytes{byte(Op::kNEWLEXENV_IMM8), 1,
+      byte(Op::kLDA_V8), 1, byte(Op::kCALLARG0_IMM8), 0,
+      byte(Op::kRETURNUNDEFINED), byte(Op::kLDTRUE), byte(Op::kSTA_V8), 0};
+  constexpr std::uint32_t catch_pc = 7;
+  for (std::size_t i = 0; i < branches; ++i)
+    bytes.insert(bytes.end(), {byte(Op::kLDA_V8), 0, byte(Op::kJNEZ_IMM8), 7,
+        byte(Op::kLDFALSE), byte(Op::kSTA_V8), 0, byte(Op::kJMP_IMM8), 7,
+        byte(Op::kLDTRUE), byte(Op::kSTA_V8), 0, byte(Op::kNEWLEXENV_IMM8), 1});
+  const auto read_pc = static_cast<std::uint32_t>(bytes.size());
+  bytes.insert(bytes.end(), {byte(Op::kLDLEXVAR_IMM4_IMM4), 0,
+                             byte(Op::kRETURNUNDEFINED)});
+  auto body = test::Body(bytes);
+  GuardTry(body, 2, 6, catch_pc, static_cast<std::uint32_t>(bytes.size()));
+  const auto flow = std::get<ExceptionFlow>(
+      BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, 5));
+  const auto ssa = GuardSsa(flow, 5);
+  const EnvironmentFrameEdge transitions[]{GuardThrow(flow, 4)};
+  const ExceptionNodeId sites[]{
+      GuardPhase(flow, read_pc, ExceptionPhase::kBefore)};
+  const auto plain = GuardProof(
+      AnalyzeEnvironmentCaptureTransitions(flow, transitions, {}, sites));
+  const auto proof = GuardProof(AnalyzeEnvironmentCaptureTransitions(
+      flow, transitions, {}, sites, {}, {}, &ssa));
+  test::Check(!plain.exact && plain.neutral.empty());
+  test::Check(plain.after_inactive.empty());
+  test::Check(!proof.exact && proof.neutral.empty() &&
+              proof.after_inactive.size() == 1);
+  // The first guard sees the true that the handler stored and never takes
+  // the arm that stores false.
+  const auto branch = GuardPhase(flow, catch_pc + 5, ExceptionPhase::kCommit);
+  const auto& skipped = proof.after_inactive.front();
+  test::Check(skipped.source == branch &&
+              skipped.kind == ExceptionArcKind::kFallthrough);
+  test::Check(flow.nodes[branch.value].successors[skipped.ordinal].kind ==
+              ExceptionArcKind::kFallthrough);
+  return proof.work;
+}
+
+// The guard pass charges the dominator tree to the byte budget and releases
+// it once. With more observed phases than the pass needs bytes, the smallest
+// budget that admits the analysis is the same with and without the pass.
+void CheckCaptureGuardOnTransition() {
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  // In the first state v0 is false and the branch's fallthrough crosses
+  // into the second state. The catch enters that state with v0 true and
+  // takes the other arm, which pushes a frame before the same observation.
+  const std::vector<std::uint8_t> bytes{
+      byte(Op::kLDFALSE), byte(Op::kSTA_V8), 0, byte(Op::kLDA_V8), 1,
+      byte(Op::kCALLARG0_IMM8), 0, byte(Op::kJMP_IMM8), 7,
+      byte(Op::kLDTRUE), byte(Op::kSTA_V8), 0, byte(Op::kJMP_IMM8), 2,
+      byte(Op::kLDA_V8), 0, byte(Op::kJNEZ_IMM8), 4, byte(Op::kJMP_IMM8), 6,
+      byte(Op::kNEWLEXENV_IMM8), 1, byte(Op::kJMP_IMM8), 2,
+      byte(Op::kLDLEXVAR_IMM4_IMM4), 0, byte(Op::kRETURNUNDEFINED)};
+  auto body = test::Body(bytes);
+  GuardTry(body, 5, 7, 9, 14);
+  const auto flow = std::get<ExceptionFlow>(
+      BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, 5));
+  const auto ssa = GuardSsa(flow, 5);
+  const auto branch = GuardPhase(flow, 16, ExceptionPhase::kCommit);
+  const auto& node = flow.nodes[branch.value];
+  const auto arcs = std::span(node.successors).first(node.successor_count);
+  const auto skip = std::ranges::find_if(arcs, [](const ExceptionArc& arc) {
+    return arc.kind == ExceptionArcKind::kFallthrough;
+  });
+  test::Check(skip != arcs.end());
+  const EnvironmentFrameEdge crossing{
+      branch, static_cast<std::uint8_t>(skip - arcs.begin()), skip->kind};
+  const EnvironmentFrameEdge transitions[]{GuardThrow(flow, 5), crossing};
+  const ExceptionNodeId sites[]{GuardPhase(flow, 24, ExceptionPhase::kBefore)};
+  const auto proof = GuardProof(AnalyzeEnvironmentCaptureTransitions(
+      flow, transitions, {}, sites, {}, {}, &ssa));
+  test::Check(std::ranges::find(proof.after_inactive, crossing) != proof.after_inactive.end());
+  test::Check(!proof.exact && !proof.sites.front().after_transition.Fixed());
+
+  using enum EnvironmentCaptureStage;
+  const EnvironmentCaptureArc guarded{true, false, true, false};
+  test::Check(guarded.Follow(kBeforeTransition) == kAfterTransition);
+  test::Check(!guarded.Follow(kAfterTransition));
+  const EnvironmentCaptureArc blocked{true, false, false, true};
+  test::Check(!blocked.Follow(kBeforeTransition) && !blocked.Follow(kAfterTransition));
+}
+
+void CheckCaptureGuardMemory() {
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  std::vector<std::uint8_t> bytes{byte(Op::kLDTRUE), byte(Op::kSTA_V8), 0,
+      byte(Op::kCALLARG0_IMM8), 0, byte(Op::kNEWLEXENV_IMM8), 1,
+      byte(Op::kLDLEXVAR_IMM4_IMM4), 0, byte(Op::kCALLARG0_IMM8), 0,
+      byte(Op::kPOPLEXENV), byte(Op::kPOPLEXENV), byte(Op::kCALLARG0_IMM8), 0,
+      byte(Op::kRETURNUNDEFINED)};
+  constexpr std::uint32_t guarded = 3;
+  const auto catch_pc = static_cast<std::uint32_t>(bytes.size());
+  bytes.insert(bytes.end(), {byte(Op::kLDA_V8), 0, byte(Op::kJNEZ_IMM8), 5,
+      byte(Op::kLDLEXVAR_IMM4_IMM4), 0, byte(Op::kRETURNUNDEFINED),
+      byte(Op::kRETURNUNDEFINED)});
+  auto body = test::Body(bytes);
+  GuardTry(body, guarded, catch_pc, catch_pc,
+           static_cast<std::uint32_t>(bytes.size()));
+  const auto flow = std::get<ExceptionFlow>(
+      BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, 5));
+  const auto ssa = GuardSsa(flow, 5);
+  const EnvironmentFrameEdge transitions[]{GuardThrow(flow, guarded),
+      GuardThrow(flow, guarded + 6), GuardThrow(flow, guarded + 10)};
+  const auto read = GuardPhase(flow, catch_pc + 4, ExceptionPhase::kBefore);
+  const std::vector<ExceptionNodeId> observed(8 * flow.nodes.size(), read);
+  const auto decided = GuardProof(AnalyzeEnvironmentCaptureTransitions(
+      flow, transitions, {}, observed, {}, {}, &ssa));
+  test::Check(decided.exact && decided.after_inactive.size() == 1 &&
+              decided.neutral.size() == 1);
+  const auto smallest = [&](const ExceptionSsa* proof) {
+    std::size_t low = 0, high = std::size_t{1} << 22;
+    while (low < high) {
+      const auto middle = low + (high - low) / 2;
+      if (std::holds_alternative<EnvironmentCaptureTransitions>(
+              AnalyzeEnvironmentCaptureTransitions(
+                  flow, transitions, {}, observed,
+                  {middle, SemanticBudget{}.work}, {}, proof)))
+        high = middle;
+      else low = middle + 1;
+    }
+    return low;
+  };
+  // At this size the observations dominate the peak. The extra reported
+  // edge lives beside them, while the temporary dominator nodes are gone.
+  test::Check(smallest(&ssa) == smallest(nullptr) +
+      decided.after_inactive.capacity() * sizeof(EnvironmentFrameEdge));
+}
+
 int main() {
   CheckPairedCatchPayloads();
+  CheckCaptureNeutralCrossing();
+  CheckCaptureAfterStateGuard(true);
+  CheckCaptureAfterStateGuard(false);
+  CheckCaptureCutFirstStateValue();
+  CheckCaptureCarriedFirstStateValue(false);
+  CheckCaptureCarriedFirstStateValue(true);
+  CheckCaptureGuardDominance(false);
+  CheckCaptureGuardDominance(true);
+  for (const std::size_t branches : {1U, 2U, 200U})
+    CheckCaptureGuardExact(branches);
+  CheckCaptureNeutralEffect(true);
+  CheckCaptureNeutralEffect(false);
+  CheckCaptureGuardMemory();
+  CheckCaptureGuardOnTransition();
+  const auto guards_200 = CheckCaptureGuardScale(200);
+  const auto guards_201 = CheckCaptureGuardScale(201);
+  const auto chained_200 = CheckCaptureChainedGuards(200);
+  const auto chained_201 = CheckCaptureChainedGuards(201);
+  test::Check(CheckCaptureChainedGuards(402) <
+              3 * std::max(chained_200, chained_201));
+  test::Check(CheckCaptureGuardScale(402) <
+              3 * std::max(guards_200, guards_201));
   CheckCaptureDistanceToAllocation();
   CheckCaptureLayoutJoin(2, 1);
   CheckCaptureLayoutJoin(1, 0);
