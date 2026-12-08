@@ -1,5 +1,29 @@
 # 当前状态
 
+## 动态 ABC `f0507` · 分相前向布局的嵌套实参（2026-12-08）
+
+- `2088410/LivePhotoUtil.mjs` 由拒绝转为完整。方法 `2088747` 的
+  PC `4209` 仍先取得 `applyChangesForUpdateEditData`，随后求值六个
+  实参，在 PC `4322` 用原接收者调用。分支 `4242`、`4260` 和
+  `4291` 保留原短路与选择，14 个相关原址在输出中有非空映射。
+- 分相前向布局在续接点存在活跃 Phi 时保留最外层的合格闭合区间。
+  复用原支配序、局部构建和独立边归属复验。没有复制方法图或增加
+  支配关系求解。投影内的区间仍互斥，块最多分配一次。
+- `b8a28f9fb` 的 `--workers 8` 基线对照 151 条，其余 150 条清单、
+  源码及制品逐字节一致。144 条非 `f0507` 的对照记录各阶段调用
+  次数不变。该文件的 7 条定向记录中，控制构建 943 → 974、求值
+  819 → 869、源码图投影 1,187 → 1,458，关闭求解仍为 23、完成端口
+  求解仍为 6。完整恢复后该批进入了更多求值和发布阶段。
+- 正式与调试源码同为 82,583 字节，通过 `node --check`。定向
+  CTest 7/7 通过。O0/O2 新增 1,728 组可观察行为对照，覆盖嵌套
+  条件、空值选择、异步调用、先保存实参和异常；旧引擎复现拒绝。
+  本轮验证限于定向样本和夹具。下一条失败是
+  `3901477/ShareMenuProcessOperation.ets`，方法 `3903099`。
+  [定向对照](../../../artifacts/decompile/main-f0507-live-photo-live-join-verified/comparison.json) ·
+  [正式导出与位置](../../../artifacts/decompile/main-f0507-live-photo-live-join-output/positions.json) ·
+  [定向测试](../../../artifacts/decompile/main-f0507-live-photo-final-tests/ctest.log) ·
+  [通用性审计](shape-restrictions-audit.md#enclosing-phased-value-regions-2026-12-08)
+
 ## 动态 ABC `f0507` · 嵌入赋值目标的首次保存（2026-12-08）
 
 - `2037640/EdgeTrimer.mjs` 由拒绝转为完整。方法 `2043772` 保留 PC

@@ -442,16 +442,18 @@ ControlPlan Publish(ControlGraphView graph, std::shared_ptr<const ForwardValueRe
 static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
     std::span<const std::uint8_t> joins, std::span<const ControlNodeId> entries,
     std::span<const NestedForwardTransfer> transfers, ControlQuota& quota,
-    std::optional<ForwardCaptureScopeDemand> scope = {}) {
+    std::optional<ForwardCaptureScopeDemand> scope = {},
+    std::span<const std::uint8_t> phased_joins = {}) {
   const auto size = view.NodeCount();
   if (!joins.empty()) Require(joins.size() == size);
+  if (!phased_joins.empty()) Require(phased_joins.size() == size);
   const auto boundaries = IndexBoundaries(view, entries, transfers, quota);
   const auto& dom = boundaries.entry.nodes;
   const auto& post = boundaries.exit.nodes;
   std::vector<ControlNodeId> order;
   std::vector<std::optional<ControlNodeId>> end;
   std::vector<std::uint32_t> prefix, barriers;
-  enum class Boundary : std::uint8_t { kNone, kLanding, kExcluded };
+  enum class Boundary : std::uint8_t { kNone, kLanding, kExcluded, kOwned };
   std::vector<Boundary> blocked;
   quota.Size(order, size + 2);
   quota.Size(end, size);
@@ -483,16 +485,20 @@ static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
   quota.Admit(prefix.back(), sizeof(ForwardValueRegion));
   proof->regions.reserve(prefix.back());
   quota.Admit(proof->regions.capacity() - prefix.back(), sizeof(ForwardValueRegion));
-  for (std::uint32_t h = 0; h < size; ++h) {
+  const bool projected = view.Kind() == ControlViewKind::kProjection;
+  const bool enclosing = !phased_joins.empty();
+  for (std::uint32_t i = 0; i < size; ++i) {
     quota.Work();
-    if (!end[h]) continue;
+    const auto h = enclosing ? order[i + 2].value : i;
+    if (!end[h] || blocked[h] == Boundary::kOwned) continue;
     const auto j = *end[h];
     const auto& first = dom[h];
     const auto& stop = dom[j.value];
     // Mutual immediate dominance/postdominance supplies a closed interval in
     // the dominance tree, excluding the continuation's entire subtree.
-    // Select disjoint innermost regions in one census. Each original block
-    // enters at most one local builder, including failed proposals.
+    // A phased selection can need its enclosing interval to own a live join
+    // value and its nested predicates. Visit the enclosing candidate first;
+    // its blocks are assigned once and exclude the continuation.
     const auto nested = prefix[first.end] - prefix[first.begin] - (prefix[stop.end] - prefix[stop.begin]);
     const auto blocks = first.end - first.begin - (stop.end - stop.begin);
     const auto outside = barriers[first.end] - barriers[first.begin] -
@@ -501,7 +507,8 @@ static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
     // Sources, anchors, interior landings and independent join entries still
     // belong to the outer projection.
     const auto entry_landings = blocked[h] == Boundary::kLanding ? 1U : 0U;
-    if (nested != 1 || blocks < 2 || (view.Kind() == ControlViewKind::kProjection &&
+    const bool live_join = enclosing && phased_joins[j.value];
+    if ((nested != 1 && !live_join) || blocks < 2 || (projected &&
         (outside != entry_landings || blocked[j.value] != Boundary::kNone))) continue;
     auto& region = proof->regions.emplace_back();
     quota.Size(region.blocks, blocks + 1);
@@ -509,6 +516,11 @@ static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
     auto output = std::copy(order.begin() + first.begin, order.begin() + stop.begin, region.blocks.begin());
     std::copy(order.begin() + stop.end, order.begin() + first.end, output);
     region.blocks.back() = j;
+    if (enclosing) for (const auto member : std::span(region.blocks).first(blocks)) {
+      quota.Work();
+      Require(blocked[member.value] != Boundary::kOwned);
+      blocked[member.value] = Boundary::kOwned;
+    }
   }
   if (proof->regions.empty()) return {};
   const auto proposed_members = IndexMembers(view, proof->regions, quota);
@@ -580,14 +592,16 @@ ControlPlan BuildScopedForwardControl(ControlGraphView view, std::span<const Con
 ControlPlan BuildScopedForwardControl(ControlGraphView view, std::span<const ControlNodeId> entries,
     std::span<const NestedForwardTransfer> transfers, ControlQuota& quota,
     std::optional<std::span<const analysis::ValueDefinition>> normal_values,
-    std::optional<ForwardCaptureScopeDemand> scope) {
+    std::optional<ForwardCaptureScopeDemand> scope,
+    std::span<const analysis::ValueDefinition> phased_values) {
   const auto joins = normal_values ? IndexForwardValueJoins(view, *normal_values, quota) : std::vector<std::uint8_t>{};
   // The normal ControlPlan owner verifies its final mapped layout. Keep an
   // immediate projected replay where callers already depend on it.
   const bool verify_projection = !normal_values || !transfers.empty();
   try {
     if (!normal_values || !joins.empty()) {
-      if (auto structured = BuildRegions(view, joins, entries, transfers, quota, scope)) {
+      const auto phased_joins = IndexForwardValueJoins(view, phased_values, quota);
+      if (auto structured = BuildRegions(view, joins, entries, transfers, quota, scope, phased_joins)) {
         if (verify_projection) VerifyScopedForwardControl(view, entries, transfers, *structured, quota);
         return std::move(*structured);
       }
