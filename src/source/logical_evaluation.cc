@@ -1512,7 +1512,7 @@ struct DomainIndex : SelectionCorridors {
   std::vector<OperandBlock> blocks;
   std::vector<std::uint8_t> owners, needed, constructed;
   std::vector<OpId> needed_ops;
-  std::vector<OpId> discarded_roots;
+  std::vector<OpId> prefix_roots;
   std::vector<WorkBlockId> order;
   std::vector<std::uint32_t> starts;
   std::vector<std::optional<OpId>> values;
@@ -1765,8 +1765,8 @@ class Domain {
     Require(!field_prefixes || (linear_ && object_));
     Require(!argument_prefixes || (argument_lookup_ && !linear_));
     if (!OwnsConstructionConsumers() || !OwnsKeepEdges(enclosed_keep)) return false;
-    auto& discarded = index_.discarded_roots;
-    if (field_prefixes || argument_prefixes) discarded.clear();
+    auto& prefix_roots = index_.prefix_roots;
+    if (field_prefixes || argument_prefixes) prefix_roots.clear();
     bool after_lookup = false;
     std::size_t last_field_prefix = 0;
     std::size_t serial = 0, definition = 0, objects_consumed = 0, selections_consumed = 0, array_members = 0, expected_array_members = 0;
@@ -1806,11 +1806,11 @@ class Domain {
         };
         // The original event clock already proves the intervening corridor.
         // Accept only its consecutive unclaimed suffix after the lower bound.
-        const auto discarded_suffix = [&](std::size_t lower, const auto& add) {
+        const auto take_prefix_suffix = [&](std::size_t lower, const auto& add) {
           if (expected <= lower) return;
-          auto at = std::upper_bound(discarded.begin(), discarded.end(), expected,
+          auto at = std::upper_bound(prefix_roots.begin(), prefix_roots.end(), expected,
               [&](std::size_t end, OpId root) { budget_.Step(); return end < intervals_[root.value].end; });
-          while (expected > lower && at != discarded.begin()) {
+          while (expected > lower && at != prefix_roots.begin()) {
             budget_.Step();
             const auto root = *--at;
             const auto interval = intervals_[root.value];
@@ -1851,7 +1851,7 @@ class Domain {
           }
           if (argument_prefixes && after_lookup && id == last_owner_ && prefixes.empty() &&
               after_operand != expected && EagerCallArgument(op, occurrence)) {
-            discarded_suffix(intervals_[argument_lookup_->value].end, [&](OpId root) {
+            take_prefix_suffix(intervals_[argument_lookup_->value].end, [&](OpId root) {
               AppendScratch(*argument_prefixes, ReferenceArgumentPrefix{use, root}, budget_);
             });
           }
@@ -1863,10 +1863,11 @@ class Domain {
             if (field && field_prefixes && NormalLiteralPrefixField(op)) {
               // The base already owns the allocation and all earlier
               // fields. Fill only the exact unclaimed suffix before the RHS.
+              // Its saved values and property sets retain their own syntax.
               const auto lower = std::max(last_field_prefix, intervals_[selections_.fields[id.value]->value].end);
               const auto begin = field_prefixes->size();
               const auto end = expected;
-              discarded_suffix(lower, [&](OpId root) {
+              take_prefix_suffix(lower, [&](OpId root) {
                 AppendScratch(*field_prefixes, LinearFieldPrefix{id, root}, budget_);
               });
               budget_.Step(field_prefixes->size() - begin);
@@ -1877,9 +1878,9 @@ class Domain {
         }
         if (field) { intervals_[selections_.fields[id.value]->value] = intervals_[id.value]; ++definition; }
         if (intervals_[id.value].count &&
-            ((field_prefixes && definition < object_->definitions.size() && DiscardedRoot(id, false)) ||
-             (argument_prefixes && after_lookup && DiscardedRoot(id, true))))
-          AppendScratch(discarded, id, budget_);
+            ((field_prefixes && definition < object_->definitions.size() && PrefixRoot(id, LinearArgumentEffect)) ||
+             (argument_prefixes && after_lookup && PrefixRoot(id, DiscardedArgumentEffect))))
+          AppendScratch(prefix_roots, id, budget_);
         after_lookup |= argument_lookup_ == id;
         if (const auto array = ArraySelection(id)) {
           if (!AppendArraySelection(id, *array)) return false;
@@ -2193,11 +2194,9 @@ class Domain {
     budget_.Step(2); // Mark now and prepay nonthrowing cleanup.
     index_.needed[id.value] = 1; index_.needed_ops.push_back(id);
   }
-  bool DiscardedRoot(OpId id, bool argument) const {
-    const auto& op = graph_.ops[id.value];
-    const auto& placement = plan_.operations[id.value];
+  bool PrefixRoot(OpId id, bool (*eligible)(const ValueOp&, const OpEvaluation&)) const {
     return !plan_.argument_prefixes.Owns(id) && !LiteralFieldPrefix(plan_, id) &&
-        (argument ? DiscardedArgumentEffect(op, placement) : NormalDiscardedExpression(op, placement));
+        eligible(graph_.ops[id.value], plan_.operations[id.value]);
   }
   std::span<const OpId> LinearPrefixes(OpId field) const {
     if (!linear_ || field.value >= plan_.literal_fields.fields.size()) return {};
@@ -2224,7 +2223,7 @@ class Domain {
       for (const auto field : object_->definitions) { budget_.Step(); Needed(field); }
     }
     // The verifying pass visits the published prefix roots. Discovery
-    // also needs the discarded expression intervals that could fill a gap.
+    // also needs the standalone expression intervals that could fill a gap.
     const bool discover_prefixes = linear_ && object_ &&
         (plan_.logical_objects.empty() || !plan_.logical_objects[object_->allocation.value]);
     auto definition = object_ ? object_->definitions.size() : 0;
@@ -2244,8 +2243,8 @@ class Domain {
           Needed(prefix);
         }
         if (argument_lookup_ == id) argument_suffix = false;
-        if ((discover_prefixes && !field && definition < object_->definitions.size() && DiscardedRoot(id, false)) ||
-            (argument_suffix && DiscardedRoot(id, true)))
+        if ((discover_prefixes && !field && definition < object_->definitions.size() && PrefixRoot(id, LinearArgumentEffect)) ||
+            (argument_suffix && PrefixRoot(id, DiscardedArgumentEffect)))
           Needed(id);
         if (ArrayOwner(id)) if (const auto input = selections_.array_inputs[id.value]) {
           const auto& use = graph_.uses[input->value];

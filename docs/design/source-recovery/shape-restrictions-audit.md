@@ -1,5 +1,29 @@
 # 按用户要求进行的恢复条件审计
 
+## 线性引用中对象字段 RHS 的保存值与属性赋值（2026-12-08）
+
+1. **共因。** `AmsConfiguration.cjs` 的旧 `Domain` 回放到
+   `items` 之前时，遗漏已暂存的读取和普通属性写入，已有字段的
+   连续事件区间无法闭合。固定 SDK 的 `nested-field-store` 在 O0
+   复现同一 `kNotInline > kRoot > kEffectSnapshot`。
+   [旧区间轨迹](../../../artifacts/decompile/main-f0391-ams-trace/native.log)
+2. **近邻。** O0/O2 夹具覆盖新对象、由调用返回的代理、赋值后的
+   活跃别名、计算字段定义、普通键与符号键。继承 setter 或代理
+   会改写被调用方法，原先读取的引用仍被使用。计算字段定义不
+   调用继承 setter。`BaseConfiguration.cjs` 还组合了跨控制分支
+   的字段值，旧的跨区拒绝在本改动下保留。
+   [回归夹具](../../../tests/integration/linear_member_argument.mjs)
+3. **适用条件。** 作为字段前缀的表达式根必须还未被其他前缀拥有，
+   且完整覆盖同一原线性引用内、上一字段之后和本 RHS 之前的
+   连续事件。字段名称设置、计算键与独立作用域的限制沿用现有证明。
+   写入按原 Set 表达式恢复，已保存值继续由原符号读取。
+   [真实样本的隔离行为](../../../artifacts/decompile/main-f0391-ams-behavior/result.json)
+4. **所有者。** `Domain` 用同一事件区间构建和重放字段前缀。
+   `IndexNormalLiteralPrefixes` 复核每个根的语法能力、单一归属及
+   顺序。表达式构建复用字段前缀和暂存赋值的发布方式。无需新增
+   一个图或构造求解入口。
+   [定向制品对照](../../../artifacts/decompile/main-f0391-ams-verified-final/comparison.json)
+
 ## 原控制汇合值作为嵌套调用的空值实参（2026-12-08）
 
 1. **共因。** 原方法和固定 SDK 两项、三项 `??` 夹具在外层
