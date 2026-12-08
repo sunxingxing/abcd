@@ -729,7 +729,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
           RecoveryAllocator<ObjectRestPlan>{rest_budget}, std::move(proof));
       retained->allocated_bytes += rest_budget.ActiveBytes() - prior;
       plan.object_rest = std::move(retained);
-      PinObjectRests(graph, plan, pinned, rest_budget);
+      PinObjectRests(plan, pinned, rest_budget);
       admit(rest_budget.Bytes(), 1);
       step(rest_budget.Work());
     }

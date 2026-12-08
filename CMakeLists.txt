@@ -774,6 +774,8 @@ if(BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/regexp_test.py)
     add_test(NAME isa_object_rest_source_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/object_rest_test.py)
+    set_tests_properties(isa_object_rest_source_test PROPERTIES
+      ENVIRONMENT "ABCD_ISA_BUILD=$<TARGET_FILE_DIR:abc_structure>")
     add_test(NAME isa_object_proto_source_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/object_proto_test.py)
     add_test(NAME isa_throw_evidence_test COMMAND ${Python3_EXECUTABLE}

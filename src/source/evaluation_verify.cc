@@ -512,7 +512,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     if (has_object_rest) {
       TreeCheckBudget rest_budget({bytes, work});
       Require(VerifyObjectRests(graph, plan, *plan.object_rest, rest_budget), Error::kOwnership);
-      PinObjectRests(graph, plan, pinned, rest_budget);
+      PinObjectRests(plan, pinned, rest_budget);
       admit(rest_budget.Bytes(), 1);
       step(rest_budget.Work());
     }

@@ -1,5 +1,37 @@
 # 当前状态
 
+## 动态 ABC `f0388`、`f0389` · 按对象剩余解构实际拥有的读取保留位置（2026-12-08）
+
+- `850652/audio_player.mjs` 和 `271700/audio_player.mjs` 由拒绝转完整。
+  方法 `852247`、`273295` 在 PC `850` 恢复原生 `LogUtil.debug(...)`。
+  字符串实参中的 `metadata?.deeplink` 保留空值分支、getter、强制转换，
+  以及它与先前解构、方法读取和 `TAG` 的原执行顺序。
+- PC `831` 的属性读取已通过唯一 Phi 使用点及原始入边校验，
+  旧的剩余解构规则仍按对象身份锁住了全部属性读取。完成的模式
+  现在只保留原 Get、复制和排除键的生产者。对含默认值的模式，
+  用已有支配区间筛选在对应复制之前成功完成的同源、同键读取。
+  后续阶段和独立校验共享 `ObjectRestPlan` 的位置列。
+- 指定 `--workers 8` 对照 91 条真实记录，两条新增源码和位置，
+  其余 89 条的状态及产物逐字节一致。两种 SDK 优化等级覆盖
+  普通、try、await、同键和异键、无排除键、含默认值的字段、
+  嵌套调用和循环。42 个变体由拒绝转完整。12 个计算排除键变体
+  仍在求值计划的所有权义务拒绝。30 项定向 CTest 通过。
+  扩展后的集成用例通过 1,008 组行为对照，真实日志调用片段
+  另通过 42 组 Node 行为对照。
+- 单记录导出实际各激活一个 worker。`f0388` 定向耗时
+  0.314 → 0.341 秒，RSS 37,781,504 → 40,370,176 字节。
+  `f0389` 定向耗时 0.107 → 0.134 秒，RSS 29,229,056 →
+  33,144,832 字节。两条的效果顺序计数均为 20 → 39，源码
+  投影均为 0 → 95，包含完整发布才到达的阶段。
+- 顺序上的 `f0391/1091056/AmsConfiguration.cjs` 在方法
+  `1091174` PC `396` 仍拒绝已暂存的成员引用，宿主路线完整。
+  [定向对照与计数](../../../artifacts/decompile/main-f0388-object-rest-recovery/) ·
+  [早期 Phi 与锁定证据](../../../artifacts/decompile/main-f0388-audio-placement-trace/app.log) ·
+  [SDK 变体](../../../artifacts/decompile/main-f0388-object-rest-regression/results.json) ·
+  [循环行为](../../../artifacts/decompile/main-f0388-object-rest-loop-verified/ctest.log) ·
+  [CTest](../../../artifacts/decompile/main-f0388-object-rest-ctest/ctest.log) ·
+  [真实调用对照](../../../artifacts/decompile/main-f0388-audio-recovery-behavior/behavior.json)
+
 ## 动态 ABC `f0382` · 把已发布字面量交给待重放的调用前缀（2026-12-08）
 
 - `431208/HdsNavDestinationDestPage.ets` 从拒绝转完整。方法
