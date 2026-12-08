@@ -18753,3 +18753,29 @@ O0/O2 的同步与异步近邻保留相同的捕获帧时完整导出。另一�
    及发布。无新增构图或求解。
    [后端证明](../../../src/source/predicate_snapshots.cc) ·
    [定向产物对照](../../../artifacts/decompile/main-f0302-varspeed-verified/comparison.json)
+
+## Discarded effects before a selected argument (2026-12-08)
+
+1. **共因。** `TextMessageFullScreen` 两个样本的 PC 520、529
+   分别读取同一 getter。第一次结果未消费，第二次参与分支。
+   已有成员引用计划能证明条件臂，但只有属性写入与快照有特定关系
+   时才会试算实参前缀。O0/O2 的单个、多个和嵌套条件读取复现
+   同一个 getter 导致的区间缺口，省去前缀的对照原版即完整。
+   [旧区间](../../../artifacts/decompile/main-f0314-reference-route-trace/simple-O2.log) ·
+   [编译基线](../../../artifacts/decompile/main-f0314-getter-sdk-baseline/results.json)
+2. **近邻。** 覆盖首实参、第二实参、两个独立选值实参、嵌套条件和
+   连续丢弃效果。构建调用前就读取 getter 的反例保持在成员查找之前。
+   getter 的第一次结果与第二次故意相反，前缀抛出时第二次读取及调用
+   被跳过。另核对属性写入、非可调用值、getter 替换和原接收者。
+   分相异常路径继续走既有证明，未把普通推导扩展到用户 catch。
+   [行为夹具](../../../tests/integration/short_circuit_argument_stores.mjs)
+3. **适用条件。** 前缀须是已证明求值走廊内没有其它所有者的可打印
+   效果，且位于原成员查找之后，与该实参已拥有的原始事件区间连续。
+   原始前缀不会跨越空档、已归属事件或成员读取。发现只记录可发布
+   的精确实参使用，独立验证仍核对完整前缀和引用的先后。
+4. **所有者。** [普通区间证明](../../../src/source/logical_evaluation.cc)
+   共用现有领域索引和后缀搜索，借用同一暂存列表完成两条
+   Reference 路由。前缀由现有 `ArgumentPrefixes` 保存和复验。
+   区间内收集线性，按已索引的效果终点查询，连续前缀按原事件逐个
+   验证。删除了先试存储形态、再跑一次区间的回退。无新增图、邻接
+   复制或求解。 [定向对照](../../../artifacts/decompile/main-f0314-getter-verified/comparison.json)
