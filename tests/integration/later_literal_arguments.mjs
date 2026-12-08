@@ -791,7 +791,93 @@ async function checkIndependentSelectionBeforeFields() {
   console.log(`${comparisons} independent selection and literal behavior comparisons`);
 }
 
+async function checkEarlierComposedArguments() {
+  const argument = 'new Type(event, {action: input?.action, name: input?.name})';
+  const expression = `target.report(${argument}, input?.id, input?.info)`;
+  const prefix = 'if (!await check()) return;';
+  const fixtures = [
+    ['await', 'async ', `${prefix} return ${expression};`],
+    ['catch', '', `try { return ${expression}; } catch (error) { return check(error); }`],
+    ['single-field', 'async ', `${prefix} return ${expression.replace(', name: input?.name', '')};`],
+    ['earlier-statement', 'async ',
+      `${prefix} const saved = ${argument}; return ${expression.replace(argument, 'saved')};`],
+  ];
+  async function observe(run, present, permitted, fault) {
+    const events = [], marker = {};
+    const step = (name, value) => {
+      events.push(name);
+      if (fault === name) throw marker;
+      return value;
+    };
+    const target = {};
+    Object.defineProperty(target, 'report', {configurable: true, get() {
+      return step('lookup', function (...args) {
+        assert.equal(this, target);
+        return step('call', args);
+      });
+    }});
+    const input = present ? {
+      get action() {
+        Object.defineProperty(target, 'report', {value() {
+          return step('replacement');
+        }});
+        return step('action', 'tap');
+      },
+      get name() { return step('name', 'card'); },
+      get id() { return step('id', 7); },
+      get info() { return step('info', 'payload'); },
+    } : null;
+    function Type(event, fields) { step('construct'); Object.assign(this, {event, ...fields}); }
+    const check = (...args) => {
+      if (!args.length) return step('check', permitted);
+      assert.equal(args[0], marker);
+      return step('catch', 'caught');
+    };
+    try {
+      const result = await run(target, Type, 'event', input, check);
+      return {events, result: JSON.stringify(result)};
+    } catch (error) {
+      assert.equal(error, marker);
+      return {events, error: 'marker'};
+    }
+  }
+  const load = async text => (await import('data:text/javascript,' + encodeURIComponent(text))).run;
+  let comparisons = 0;
+  let inline, separate;
+  for (const [name, modifier, body] of fixtures) {
+    const source = `export ${modifier}function run(target, Type, event, input, check) { ${body} }`;
+    const input = join(root, `earlier-composed-${name}.js`);
+    writeFileSync(input, source);
+    const original = await load(source);
+    if (name === 'await') inline = await observe(original, true, true);
+    if (name === 'earlier-statement') separate = await observe(original, true, true);
+    for (const level of [0, 2]) {
+      const label = `earlier-composed-${name}-O${level}`;
+      const output = join(root, label), abc = `${output}.abc`;
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(structure, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const record = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8')).records
+        .find(entry => entry.source_status !== 2);
+      assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
+      const recovered = await load(readFileSync(join(output, record.source), 'utf8'));
+      for (const present of [false, true]) for (const permitted of [false, true]) {
+        const expected = await observe(original, present, permitted);
+        for (const fault of [undefined, ...expected.events]) {
+          assert.deepEqual(await observe(recovered, present, permitted, fault),
+            await observe(original, present, permitted, fault), `${label} ${present} ${permitted} ${fault}`);
+          ++comparisons;
+        }
+      }
+    }
+  }
+  assert.ok(inline.events.includes('call') && separate.events.includes('replacement'));
+  assert.notDeepEqual(inline, separate);
+  console.log(`${comparisons} earlier composed argument behavior comparisons`);
+}
+
 try {
+  await checkEarlierComposedArguments();
   await checkIndependentSelectionBeforeFields();
   await checkLinearLiteralReferences();
   await checkOptionalConstruction();

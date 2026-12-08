@@ -116,7 +116,8 @@ bool RefreshPhaseSelectionExecutions(const analysis::ValueProgram&, EvaluationPl
     bool discover_completed_arms, std::span<const StagedPhiArm> required_arms);
 bool RefreshPhaseSelectionExecutions(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&,
     bool discover_completed_arms, std::span<const StagedPhiArm> required_arms,
-    std::span<const PhaseCallReference> required_references);
+    std::span<const PhaseCallReference> required_references,
+    std::span<const PhaseArgumentOperand> earlier_arguments = {});
 void BuildComposedSelectionOperands(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&);
 bool AdoptComposedSelectionOperands(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&,
     std::span<std::optional<analysis::WorkBlockId>> joins, std::span<const analysis::OpId> suffix_calls,

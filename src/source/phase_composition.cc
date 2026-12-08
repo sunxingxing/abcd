@@ -56,6 +56,7 @@ struct ReferenceComposition {
 struct DeferredArgumentReferences {
   std::vector<OpId> roots;
   std::vector<PhaseCallReference> calls;
+  std::vector<PhaseArgumentOperand> earlier;
   bool has_independent_roots = false;
 };
 enum class CompositionCoverage : std::uint8_t { kNone, kRoot, kDeferred };
@@ -604,6 +605,20 @@ class Composition {
           continue;
         }
       }
+      if (deferred && valid_[i] && fresh_[i] && selection_[i] && CompositionRoot(id) && !Owned(id)) {
+        const auto input = ArgumentUse(id);
+        const auto first = CompletedArgumentFirst(id);
+        if (input && first) {
+          const auto call = std::get<OpId>(graph_.uses[input->value].owner);
+          if (seed_[call.value] && !references_[call.value].repaired) {
+            roots.push_back(id);
+            AppendDeferred(deferred->roots, id);
+            AppendDeferred(deferred->earlier, PhaseArgumentOperand{id, *input, true, first});
+            AppendDeferred(deferred->calls, PhaseCallReference{*seed_[call.value], call});
+            continue;
+          }
+        }
+      }
       Withdraw(id);
     }
     if (pending) {
@@ -641,6 +656,12 @@ class Composition {
       if (added_[i]) edges.push_back({id, *overlay_[i]});
       if (needs_discovery && reached_[i] == CompositionCoverage::kDeferred && references_[i].needs_selection)
         AppendDeferred(deferred->calls, PhaseCallReference{*seed_[i], id});
+    }
+    if (needs_discovery && !deferred->earlier.empty()) {
+      auto& calls = deferred->calls;
+      budget_.Step(calls.size() * (1 + std::bit_width(calls.size())));
+      std::ranges::sort(calls, {}, &PhaseCallReference::call);
+      calls.erase(std::unique(calls.begin(), calls.end()), calls.end());
     }
     Require(!needs_discovery || !deferred->calls.empty());
     std::reverse(roots.begin(), roots.end());
@@ -796,17 +817,18 @@ class Composition {
     }
     return nodes_;
   }
-  void VerifyEarlierArgument(OpId root, std::span<const std::optional<UseId>> verified_cuts = {}) {
+  void VerifyEarlierArgument(const PhaseArgumentOperand& argument,
+      std::span<const std::optional<UseId>> verified_cuts = {}) {
+    const auto root = argument.producer;
     Require(root.value < graph_.ops.size());
-    if (valid_[root.value]) {
-      Require(verified_cuts.empty() || !verified_cuts[root.value]);
-      return;
+    if (valid_[root.value]) Require(verified_cuts.empty() || !verified_cuts[root.value]);
+    else {
+      // Replay every owned event and selection join inside the argument.
+      ReplayReferences(true);
+      (void)Verify(root, {}, {}, ReferenceProof::kEarlierArgument, true, verified_cuts);
     }
-    // The Reference checked the order of complete arguments. Reuse this
-    // composition's event boundaries to check source order within the
-    // earlier argument, including its original selection joins.
-    ReplayReferences(true);
-    (void)Verify(root, {}, {}, ReferenceProof::kEarlierArgument, true, verified_cuts);
+    if (argument.first)
+      Require(ArgumentUse(root) == argument.argument && CompletedArgumentFirst(root) == argument.first);
   }
   void Failures(std::vector<GuardedCallFailure>& output) {
     if (failures_.empty()) return;
@@ -1007,6 +1029,15 @@ class Composition {
       budget_.Admit(values.capacity() - previous, sizeof(T));
     }
     values.push_back(value);
+  }
+  std::optional<OpId> CompletedArgumentFirst(OpId root) const {
+    if (last_[root.value] != root) return {};
+    const auto& op = graph_.ops[root.value];
+    if (!op.result || !std::get<OpResult>(graph_.values[op.result->value].origin).commit) return {};
+    const auto cursor = begin_[root.value];
+    const auto& block = graph_.blocks[cursor.block.value];
+    if (cursor.end >= block.op_count) return {};
+    return OpId{block.first_op.value + cursor.end};
   }
   std::optional<UseId> ArgumentUse(OpId id) const {
     const auto result = graph_.ops[id.value].result;
@@ -1738,9 +1769,9 @@ static bool BuildAndPublishPhaseComposition(const ValueProgram& graph, Evaluatio
     }
   }
   budget.Release(budget.ActiveBytes() - before - Storage(roots) - Storage(replays) - Storage(staged) -
-      Storage(deferred.calls));
+      Storage(deferred.calls) - Storage(deferred.earlier));
   if (roots.empty()) {
-    budget.Release(Storage(deferred.calls));
+    budget.Release(Storage(deferred.calls) + Storage(deferred.earlier));
     return false;
   }
   std::vector<OpEvaluation> original;
@@ -1775,9 +1806,10 @@ static bool BuildAndPublishPhaseComposition(const ValueProgram& graph, Evaluatio
   // Preserve the sealed selection rows except for their execution roots.
   // Newly exposed operands still need the original scope and interval proofs.
   const bool selected = constructions_proved && RefreshPhaseSelectionExecutions(
-      graph, plan, budget, discover_selections, {}, deferred.calls);
-  budget.Release(Storage(deferred.calls));
+      graph, plan, budget, discover_selections, {}, deferred.calls, deferred.earlier);
+  budget.Release(Storage(deferred.calls) + Storage(deferred.earlier));
   decltype(deferred.calls){}.swap(deferred.calls);
+  decltype(deferred.earlier){}.swap(deferred.earlier);
   if (selected) {
     if (!immediates.empty()) {
       // Keep the established literal spelling and independent operand replay.
@@ -2128,7 +2160,8 @@ std::vector<std::uint8_t> VerifyPhaseCompositions(const ValueProgram& graph, con
       budget.Step();
       for (const auto& operand : selected.operands) {
         budget.Step();
-        if (operand.composed_prefix) verify(operand.producer);
+        Require(!operand.first || operand.composed_prefix);
+        if (operand.composed_prefix) verify(operand);
       }
     }
   };
@@ -2138,12 +2171,12 @@ std::vector<std::uint8_t> VerifyPhaseCompositions(const ValueProgram& graph, con
       budget.Step(); Require(!selected.composed_join);
     }
     std::optional<Composition> proof;
-    verify_earlier_arguments([&](OpId root) {
+    verify_earlier_arguments([&](const PhaseArgumentOperand& argument) {
       if (!proof) {
         proof.emplace(graph, plan, budget, false, true);
         proof->BorrowVerifiedEmission(verified_emission);
       }
-      proof->VerifyEarlierArgument(root);
+      proof->VerifyEarlierArgument(argument);
     });
     if (HasArraySelections(plan)) {
       if (!proof) proof.emplace(graph, plan, budget, false, true);
@@ -2209,7 +2242,9 @@ std::vector<std::uint8_t> VerifyPhaseCompositions(const ValueProgram& graph, con
   proof.VerifyArraySpans();
   if (!plan.phase_compositions.empty()) MaskMemberUpdates(plan, mask, budget);
   proof.MaskLiteralMembers(mask);
-  verify_earlier_arguments([&](OpId root) { proof.VerifyEarlierArgument(root, prefix_ends); });
+  verify_earlier_arguments([&](const PhaseArgumentOperand& argument) {
+    proof.VerifyEarlierArgument(argument, prefix_ends);
+  });
   proof.Account();
   if (!plan.checked_compositions.empty()) {
     const bool checked_staged_arguments = !plan.phase_reference_replays.empty() &&

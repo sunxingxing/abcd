@@ -159,6 +159,8 @@ struct PhaseArgumentOperand {
   // The final argument also contains separately checked earlier operand
   // roots. The composition verifier replays their exact source order.
   bool composed_prefix = false;
+  // First operation of an independently composed argument interval.
+  std::optional<analysis::OpId> first = {};
   bool operator==(const PhaseArgumentOperand&) const = default;
 };
 struct PhaseSelectionArm {
