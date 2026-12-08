@@ -1,5 +1,30 @@
 # 当前状态
 
+## 动态 ABC `f0500` · 不抛错表达式中的实参异常派发（2026-12-08）
+
+- `405797/RedDotManager.ets` 由拒绝转完整。方法 `406011` 保留 PC
+  `571` 的成员读取、PC `596` 的可选属性读取、PC `620` 的成员调用、
+  PC `637` 的比较右侧读取和 PC `641` 的严格比较。正式与调试导出
+  的 14,473 字节逐字节一致。
+- 分相实参选择组把已校验的 Reference 异常派发传给依赖选择。依赖
+  选择仍校验各自谓词、分支及异常快照。该交接复用原证明与现有字段，
+  无新增构图或求解入口。
+- 请求 `--workers 8` 的 137 条定向记录中，目标一条由拒绝转完整，
+  其余 136 条的状态、源码、位置、声明和元数据逐字节一致。它们按
+  选区汇总的控制、求值、效果顺序、源码投影与关闭求解计数相同。
+  目标记录从提前拒绝进入源码验证，控制构建 16 → 20，效果顺序
+  47 → 42，源码投影 0 → 77，关闭入口、关闭求解和完成端口均为零。
+- 24 个 SDK 探针由拒绝转完整。正式回归覆盖 20 个 O0/O2 配置，
+  1,440 组行为对照。20 项定向 CTest 通过 16 项，另外 4 项以
+  `480895ed3` 的求值实现复验时出现相同断言。既有谓词夹具另外通过
+  2,756 组行为对照。下一条 `661632/AuxiliaryViewModel.mjs` 仍
+  在方法 `663073` 的 PC `298` 拒绝，旧版和本次候选的诊断一致。
+  [制品对照](../../../artifacts/decompile/main-f0500-red-dot-verified/comparison.json) ·
+  [源码位置](../../../artifacts/decompile/main-f0500-red-dot-verified/positions.json) ·
+  [测试](../../../artifacts/decompile/main-f0500-red-dot-targeted/ctest.log) ·
+  [基线断言](../../../artifacts/decompile/main-f0500-red-dot-baseline/ctest-failures.log) ·
+  [通用性审计](shape-restrictions-audit.md#phased-argument-dispatch-2026-12-08)
+
 ## 动态 ABC `f0490` · 类捕获准备与迭代器验证的顺序（2026-12-08）
 
 - `2557029/HHFileUtil.mjs` 转完整。方法 `2557740` 保留 PC `535`
