@@ -1030,6 +1030,10 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
             const auto kind=evaluation.operations[id.value].kind;
             if (op.life != ValueLife::kLive || id == later.branch || kind == EvaluationKind::kAlias ||
                 kind == EvaluationKind::kElidedPure || argument_literal_member(id, enclosing_value)) continue;
+            // The native lexical read keeps the TDZ check and its original
+            // occurrence. Its encoded guard is not a separate prefix effect.
+            if (kind == EvaluationKind::kCellGuard && evaluation.cells &&
+                IsInitializedCellGuard(graph, *evaluation.cells, id)) continue;
             if (!predicate_contains(id)) {
               // An earlier eager operand can finish in the later header.
               // Retain it only for their identical original arm result.

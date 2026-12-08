@@ -1,5 +1,31 @@
 # 按用户要求进行的恢复条件审计
 
+<a id="lexical-guards-between-selections-2026-12-08"></a>
+
+## 连续选择之间的词法守卫（2026-12-08）
+
+1. **共因。** 两段可选取值已识别，后续真假条件读取另一个捕获绑定。
+   连续选择的候选扫描把匹配的词法守卫算作独立效果，外层分支因此
+   消失，成员调用收不到任何可用区间。O0/O2 的本地捕获和带模块导入
+   变体都复现；将临时结果留在原语句的对照已经可完整输出。
+   [首个拒绝](../../../artifacts/decompile/main-f0397-dot-line-suffix-trace/native.log) ·
+   [SDK 基线](../../../artifacts/decompile/main-f0397-dot-line-ctest/sdk-baseline.log)
+2. **近邻。** 两份真实记录分别包含有无额外日期分支的取值，保持
+   接收者和派发次序。SDK 夹具覆盖正常读、跳过读取、嵌套可选链以及
+   捕获绑定初始化前调用。初始化前的路径仍在原读取处抛
+   `ReferenceError`，且保留之前的属性访问。
+   [SDK 行为回归](../../../tests/integration/initialized_cell_reference.mjs) ·
+   [实包片段对照](../../../artifacts/decompile/main-f0397-dot-line-behavior/result.json)
+3. **适用条件。** 只有已有 `kCellGuard` 放置且
+   `IsInitializedCellGuard` 核对了同图、同一词法读取的守卫，才从扫描
+   的独立效果中排除。对捕获绑定，语言前提来自最终发布的词法绑定；
+   提前读取的异常由该绑定的 TDZ 承担。模块守卫依旧走其独立证明。
+4. **所有者。** `CellEvaluation` 拥有守卫与读取的对应；
+   `SelectionArmCoverage` 和树操作数复验已消费同一事实。连续选择
+   扫描现在也消费它，原词法读取、谓词值、调用范围和最终事件顺序
+   仍由原分析校验。没有增加新的路径分析或覆盖证书。
+   [逐条定向对照](../../../artifacts/decompile/main-f0397-dot-line-final/comparison.json)
+
 <a id="discarded-prefixes-of-native-fields-2026-12-08"></a>
 
 ## 原生对象字段前的丢弃求值（2026-12-08）
