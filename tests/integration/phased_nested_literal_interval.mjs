@@ -230,6 +230,95 @@ async function checkNestedPredicateOrder() {
   console.log(`${comparisons} nested predicate scenarios`);
 }
 
+function observeWrappedLiteral(run, present, failAt) {
+  const events = [];
+  const failure = {};
+  const event = (name, value) => {
+    events.push(name);
+    if (events.length === failAt) throw failure;
+    return value;
+  };
+  const token = {};
+  const logger = {get info() {
+    return event('lookup', function(tag, text) {
+      assert.equal(this, logger);
+      assert.equal(tag, token);
+      return event('invoke', text);
+    });
+  }};
+  const owner = {
+    get abilityInfo() {
+      Object.defineProperty(logger, 'info', {value() { return event('late lookup'); }});
+      return event('ability', present ? {get device() { return event('device', 'cast'); }} : null);
+    },
+    get id() { return event('accessor', 31); },
+    capture(error) {
+      assert.equal(this, owner);
+      events.push(error === failure ? 'caught fixture fault' : error.name);
+      return 'caught';
+    },
+  };
+  const convert = value => event('convert', value ?? 'absent');
+  const key = Symbol.toPrimitive;
+  // Observe the literal at the exact addition boundary, including key order
+  // and the getter body, without using the decompiler to build the oracle.
+  Object.defineProperty(Object.prototype, key, {configurable: true, value(hint) {
+    assert.equal(hint, 'default');
+    event('coerce');
+    const fields = Object.keys(this);
+    return JSON.stringify([fields, this.id, this.params]);
+  }});
+  try {
+    return {result: run(logger, token, owner, convert), events};
+  } finally {
+    delete Object.prototype[key];
+  }
+}
+
+async function checkWrappedLiteralArguments() {
+  const variants = {
+    array: '[convert(owner.abilityInfo?.device)]',
+    object: '{id: 7, params: [convert(owner.abilityInfo?.device)]}',
+    accessor: '{get id() { return owner.id; }, flag: true, params: [convert(owner.abilityInfo.device)]}',
+    accessorCall: '{get id() { return owner.id; }, params: convert(owner.abilityInfo.device)}',
+    accessorOptional: '{get id() { return owner.id; }, params: [owner.abilityInfo?.device]}',
+  };
+  const source = expression => `export function run(logger, tag, owner, convert) {
+    try { ${expression} } catch (error) { return owner.capture(error); }
+  }`;
+  let scenarios = 0;
+  for (const [name, literal] of Object.entries(variants)) {
+    const text = source(`return logger.info(tag, "summary:" + ${literal});`);
+    const original = await load(text);
+    const reordered = await load(source(`const summary = "summary:" + ${literal}; return logger.info(tag, summary);`));
+    assert.notDeepEqual(observeWrappedLiteral(original, true, 0), observeWrappedLiteral(reordered, true, 0));
+    const input = join(directory, `wrapped-${name}.mjs`);
+    writeFileSync(input, text);
+    for (const level of [0, 2]) {
+      const out = join(directory, `wrapped-${name}-O${level}`);
+      const abc = out + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=24',
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, out, '--debug-artifacts', '--workers', '8']);
+      const {records} = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${name}/O${level} ${JSON.stringify(record?.source_failure)}`);
+      const recovered = await load(readFileSync(join(out, record.source), 'utf8'));
+      for (const present of [true, false]) {
+        const expected = observeWrappedLiteral(original, present, 0);
+        assert.equal(expected.events[0], 'lookup');
+        assert(expected.events.includes(present || literal.includes('?.') ? 'coerce' : 'TypeError'));
+        for (let fault = 0; fault <= expected.events.length; ++fault) {
+          assert.deepEqual(observeWrappedLiteral(recovered, present, fault),
+            observeWrappedLiteral(original, present, fault), `${name}/O${level}/${present}/${fault}`);
+          ++scenarios;
+        }
+      }
+    }
+  }
+  console.log(`${scenarios} eager literal argument comparisons`);
+}
+
 try {
   for (const [name, body] of Object.entries(fixtures)) {
     const text = `export async function run(cfg) { ${body} }`;
@@ -254,6 +343,7 @@ try {
   }
   await checkCrossRegionFieldImmediate();
   await checkNestedPredicateOrder();
+  await checkWrappedLiteralArguments();
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }
