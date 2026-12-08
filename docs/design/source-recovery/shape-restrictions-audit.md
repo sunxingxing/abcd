@@ -1,5 +1,28 @@
 # 按用户要求进行的恢复条件审计
 
+## 含条件选择的调用引用中的字段前缀（2026-12-08）
+
+1. **共因。** `BaseConfiguration` 的 `baseURL` 选区已被识别，
+   `Domain` 在更早 `items` 外层字段的接收者处出现事件区间缺口。
+   O0/O2 近邻都有同样的调用引用拒绝。没有条件字段的同形记录由
+   已有线性字段前缀证明恢复。
+   [区间轨迹](../../../artifacts/decompile/main-f0391-base-route-trace/native.log)
+2. **近邻。** SDK 夹具在选择之前和之后放置写入，覆盖 getter、继承
+   setter、代理、符号键、键转换、短路及分支抛错。setter 可以替换已经
+   读取的调用方法，独立运行仍必须调用原方法。实际记录用 `document`
+   缺失、有无 `<base>`、setter 在字段求值中更改检测结果复核执行顺序。
+   [SDK 行为夹具](../../../tests/integration/linear_member_argument.mjs) ·
+   [原模块调用片段](../../../artifacts/decompile/main-f0391-base-behavior/result.json)
+3. **适用条件。** 字段在已经证明归属的构造中。普通字段前缀的有效
+   事件必须覆盖上一字段之后、该字段求值之前的连续区间，保持引用的
+   原作用域，并与已经拥有的参数前缀和选择各自核销。不会把一个选择
+   臂中的独有事件作为无条件前缀。异常路线仍使用其分相证明。
+4. **所有者。** 原 `Domain` 及其事件时钟仍负责精确区间，线性与含
+   选择的调用共用字段前缀发布。原 `LiteralFields` 记录已发布的归属，
+   独立正向回放检查消费次序与唯一性。复用同一 scratch 向量处理初次
+   和完成阶段，没有额外构图、求解或路径容器。
+   [定向产物对照](../../../artifacts/decompile/main-f0391-base-verified/comparison.json)
+
 ## 线性引用中对象字段 RHS 的保存值与属性赋值（2026-12-08）
 
 1. **共因。** `AmsConfiguration.cjs` 的旧 `Domain` 回放到

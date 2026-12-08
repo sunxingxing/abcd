@@ -25,12 +25,28 @@ const cases = [
   ['nested-field-define', `return sink.send('tag', {
     before: input.take(), items: {[key]: input.value}, after: input.after(),
   });`],
+  ['store-before-selection', `return sink.send('tag', {
+    before: input.take(), items: (slot = {}, slot[key] = input.value, slot),
+    options: {baseURL: input.flag ? input.value : input.after()}, end: input.after(),
+  });`, true],
+  ['store-after-selection', `return sink.send('tag', {
+    before: input.take(), options: {baseURL: input.flag ? input.value : input.after()},
+    items: (slot = {}, slot[key] = input.value, slot), end: input.after(),
+  });`, true],
+  ['store-before-short-circuit', `return sink.send('tag', {
+    before: input.take(), items: (slot = {}, slot[key] = input.value, slot),
+    options: {baseURL: input.flag && input.hasBase() ? input.value : input.after()}, end: input.after(),
+  });`, true],
+  ['proxy-before-selection', `return sink.send('tag', {
+    before: input.take(), items: (slot = input.make(), slot[key] = input.value, slot),
+    options: {baseURL: input.flag ? input.value : input.after()}, end: input.after(),
+  });`, true],
   ['multiple', 'return sink.send(input.take(), input.after());'],
   ['shared', 'slot = input.take(); return sink.send(slot, input.after(), slot);'],
 ];
 const moduleOf = text => import('data:text/javascript,' + encodeURIComponent(text));
 
-function observe(run, keyKind, failure) {
+function observe(run, keyKind, failure, selection) {
   const events = [];
   const effect = (kind, detail) => {
     events.push([kind, detail]);
@@ -78,6 +94,8 @@ function observe(run, keyKind, failure) {
     make() { effect('make'); return target; },
     take() { effect('take'); return 'take result'; },
     after() { effect('after'); return 'after result'; },
+    get flag() { effect('flag'); return selection > 0; },
+    hasBase() { effect('has base'); return selection > 1; },
   };
   Object.defineProperty(Object.prototype, property, {
     configurable: true,
@@ -216,7 +234,7 @@ async function checkSavedArgumentOperands() {
 
 let comparisons = 0;
 try {
-  for (const [name, body] of cases) {
+  for (const [name, body, conditional] of cases) {
     const text = `export function run(sink, key, input, factory) { let slot; ${body} }`;
     const original = await moduleOf(text);
     for (const opt of [0, 2]) {
@@ -233,11 +251,16 @@ try {
       assert.ok(record?.source_complete, stem + ' ' + JSON.stringify(record?.source_failure));
       const recovered = await moduleOf(readFileSync(join(output, record.source), 'utf8'));
       for (const key of ['string', 'convert', 'symbol']) {
-        for (const failure of [null, 'get callee', 'get factory', 'get target', 'key',
-          'value', 'inherited set', 'set', 'make', 'take', 'after', 'factory', 'call']) {
-          assert.deepEqual(observe(recovered.run, key, failure), observe(original.run, key, failure),
-            `${stem} key=${key} failure=${failure}`);
-          ++comparisons;
+        const failures = [null, 'get callee', 'get factory', 'get target', 'key',
+          'value', 'inherited set', 'set', 'make', 'take', 'after', 'factory', 'call'];
+        if (conditional) failures.push('flag', 'has base');
+        for (const selection of conditional ? [0, 1, 2] : [0]) {
+          for (const failure of failures) {
+            assert.deepEqual(observe(recovered.run, key, failure, selection),
+              observe(original.run, key, failure, selection),
+              `${stem} key=${key} selection=${selection} failure=${failure}`);
+            ++comparisons;
+          }
         }
       }
     }
