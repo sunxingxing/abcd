@@ -3213,15 +3213,18 @@ class OperandSelections {
     std::optional<OpId> saved_root, inline_root;
     const auto saved_roots = plan_.result_saved && plan_.result_saved->selection_prefixes
         ? std::span<const OpId>{plan_.result_saved->composition.roots} : std::span<const OpId>{};
-    const bool has_composed_roots = !saved_roots.empty() || !plan_.phase_compositions.empty();
+    const bool has_composed_roots = !saved_roots.empty() || !plan_.phase_compositions.empty() ||
+        !plan_.checked_compositions.empty();
     const auto composed_root = [&](OpId root) {
       budget_.Step(std::bit_width(saved_roots.size()));
       if (std::binary_search(saved_roots.begin(), saved_roots.end(), root)) return true;
-      if (plan_.phase_compositions.empty()) return false;
+      if (plan_.phase_compositions.empty() && plan_.checked_compositions.empty()) return false;
       const auto property = MemberProperty(graph_, plan_, root);
       if (!property || !MemberReferenceInline(graph_, plan_, root, *property)) return false;
-      budget_.Step(std::bit_width(plan_.phase_compositions.size()));
-      return std::binary_search(plan_.phase_compositions.begin(), plan_.phase_compositions.end(), root);
+      budget_.Step(std::bit_width(plan_.phase_compositions.size()) +
+                   std::bit_width(plan_.checked_compositions.size()));
+      return std::ranges::binary_search(plan_.phase_compositions, root) ||
+          std::ranges::binary_search(plan_.checked_compositions, root);
     };
     const auto record = [&](OpId id, UseId input, bool checked, bool composed = false,
                             std::optional<OpId> first = {}) {
