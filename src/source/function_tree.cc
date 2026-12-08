@@ -36,6 +36,7 @@
 #include "for_in_evaluation.h"
 #include "for_of_emission.h"
 #include "for_of_evaluation.h"
+#include "phase_corridor.h"
 #include "recovery_flow.h"
 #include "recovery_scratch.h"
 #include "tree_labels.h"
@@ -128,6 +129,7 @@ class TreeBuilder {
   }
   analysis::SemanticBudget Cost() const { return {budget_.bytes-bytes_,budget_.work-work_}; }
   ExceptionFunctionDraft Build() {
+    const ScopedExceptionLayout catch_layout(graph_, exceptions_ ? &exceptions_->regions.layout : nullptr);
     std::optional<ScopedExceptionControlCheck> control_check;
     if (exceptions_) control_check.emplace(exceptions_->body, graph_, exceptions_->input,
         exceptions_->regions, exceptions_->control, exceptions_->for_of ? &exceptions_->for_of->ownership : nullptr);

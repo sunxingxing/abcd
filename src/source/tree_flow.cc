@@ -29,6 +29,7 @@
 #include "guarded_catch_verification.h"
 #include "literal_field_forest.h"
 #include "logical_evaluation.h"
+#include "phase_corridor.h"
 #include "logical_regions.h"
 #include "phased_parameter_defaults.h"
 #include "parameter_expression_tree.h"
@@ -3527,6 +3528,7 @@ std::variant<TreeFlow, TreeFlowError> VerifyFlow(
     // A tree can consume an incoming expression inside its original scope
     // even when the physical copy edge is outside. ExpressionScopes checks
     // the actual producer site once source constructs own the incoming value.
+    const ScopedExceptionLayout catch_layout(graph, exceptions ? &exceptions->regions.layout : nullptr);
     const auto effects = exceptions ? VerifyPhasedEvaluationPlan(graph, evaluation,
         checked.Remaining(), exceptions->for_of ? &*exceptions->for_of : nullptr) :
         VerifyEvaluationPlan(graph, evaluation, checked.Remaining());

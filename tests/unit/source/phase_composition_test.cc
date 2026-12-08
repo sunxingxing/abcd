@@ -80,6 +80,52 @@ void CorridorCoordinatesAndStorage() {
     if (count > 1) test::Check(corridors.BeforeInSequence(OpId{count}, OpId{loop - 1}));
   }
 }
+void CatchAtNonthrowingAnchor() {
+  const OpId producer{0}, anchor{1};
+  ValueProgram graph;
+  graph.blocks = {{producer, 1, {}, 0}, {anchor, 1, {}, 0}};
+  graph.phases = {{{0}, {0}, ExceptionPhase::kBefore}, {{1}, {1}, ExceptionPhase::kBefore}};
+  graph.ops.resize(2);
+  graph.ops[0].block = {0};
+  graph.ops[0].operation = ValueInvoke{};
+  graph.ops[0].exceptional = ExceptionalCompletion::kMayThrow;
+  graph.ops[1].block = {1};
+  graph.ops[1].operation = ValueBranch{};
+  graph.exceptional_exits.push_back({producer, {}, LanguageEffect::kNone, {}});
+
+  EvaluationPlan plan;
+  plan.flow = EvaluationFlow::kPhased;
+  plan.operations.resize(2);
+  ExceptionRegions layout;
+  layout.scopes.resize(2);
+  const auto permits = [&](const ExceptionRegions* proof) {
+    const ScopedExceptionLayout checked(graph, proof);
+    PhaseBudget budget({});
+    PhaseCorridors corridors(graph, plan, budget);
+    return corridors.PreservesCatchAt(producer, anchor);
+  };
+  test::Check(!permits(nullptr));
+  test::Check(permits(&layout));                     // Both operations are outside a try.
+  const CatchScope body{{0}, CatchPart::kProtected};
+  layout.regions.resize(2);
+  layout.scopes = {body, body};
+  test::Check(!permits(&layout));                    // Actual dispatch disagrees with the layout.
+  graph.exceptional_exits[0].handler = ValueHandler{{{0}, {}, {}}, {}};
+  test::Check(permits(&layout));
+  layout.scopes[1] = CatchScope{{0}, CatchPart::kHandler};
+  test::Check(!permits(&layout));                    // The catch body cannot use its own handler.
+  layout.scopes[1] = CatchScope{{1}, CatchPart::kProtected};
+  test::Check(!permits(&layout));                    // A sibling try handles different errors.
+  layout.scopes[1] = std::nullopt;
+  test::Check(!permits(&layout));                    // A normal edge may leave the original try.
+  layout.scopes[1] = body;
+  plan.phis.emplace();
+  plan.phis->bundles.push_back({EdgeId{0}, 0, 1, {}, {}});
+  plan.phis->projection.push_back(PhiCopyUse::kRetained);
+  plan.exceptions.emplace();
+  plan.exceptions->placements.push_back(ThrowCopies{{}, producer, {}});
+  test::Check(!permits(&layout));                    // The throw still needs a Before save.
+}
 void InlineRootWalkStorage() {
   for (const std::uint32_t depth : {1U, 200U, 201U, 400U, 800U}) {
     for (const bool reverse : {false, true}) {
@@ -1269,6 +1315,10 @@ std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain =
 }
 }  // namespace
 int main(int argc, char** argv) {
+  if (argc == 2 && std::string_view(argv[1]) == "--catch-anchor") {
+    CatchAtNonthrowingAnchor();
+    return 0;
+  }
   if (argc == 2 && std::string_view(argv[1]) == "--nested-receiver-replay") {
     NestedPathReceiverReplay();
     return 0;
@@ -1281,6 +1331,7 @@ int main(int argc, char** argv) {
     return 0;
   }
   test::Check(argc == 1);
+  CatchAtNonthrowingAnchor();
   for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206, abc::ProfileId::kDynamic1301})
     Run(profile, Variant::kUniformCopies, 0, true);
   std::uint64_t early_work = 0;

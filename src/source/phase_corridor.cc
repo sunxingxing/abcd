@@ -43,6 +43,19 @@ bool SameOperand(const ValueOperand& a, const ValueOperand& b) {
   }, a);
 }
 }  // namespace
+ScopedExceptionLayout::ScopedExceptionLayout(const analysis::ValueProgram& graph,
+    const analysis::ExceptionRegions* layout)
+    : previous_(active_), graph_(graph), revision_(graph.revision), cfg_revision_(graph.cfg_revision),
+      layout_(layout ? layout : Find(graph)) {
+  active_ = this;
+}
+
+const analysis::ExceptionRegions* ScopedExceptionLayout::Find(const analysis::ValueProgram& graph) {
+  if (!active_ || &active_->graph_ != &graph || active_->revision_ != graph.revision ||
+      active_->cfg_revision_ != graph.cfg_revision) return nullptr;
+  return active_->layout_;
+}
+
 void PhaseBudget::Step(std::size_t count) {
   MethodTiming::Poll();
   if (count > remaining_.work) throw EvaluationError::kWorkLimit;
@@ -452,6 +465,28 @@ bool PhaseCorridors::SameCatch(OpId producer, OpId consumer, ExceptionStageDomai
 bool PhaseCorridors::HasCatchCopies(OpId operation) const {
   if (!result_prefix_counts_.empty()) return result_prefix_counts_[EvaluationThrowSite(plan_, operation).value] != 0;
   return ThrowBundle(EvaluationThrowSite(plan_, operation)) != 0;
+}
+bool PhaseCorridors::PreservesCatchAt(OpId producer, OpId anchor) {
+  if (SameCatch(producer, anchor)) return true;
+  producer = EvaluationThrowSite(plan_, producer);
+  const auto* exit = Exit(producer);
+  if (!exit || Exit(EvaluationThrowSite(plan_, anchor)) ||
+      EvaluationMayThrow(graph_, plan_, anchor) || HasCatchCopies(producer)) return false;
+  const auto* layout = ScopedExceptionLayout::Find(graph_);
+  if (!layout || graph_.phases.empty()) return false;
+  const auto source = graph_.phases[graph_.ops[producer.value].block.value].instruction.value;
+  const auto target = graph_.phases[graph_.ops[anchor.value].block.value].instruction.value;
+  if (source >= layout->scopes.size() || target >= layout->scopes.size()) return false;
+  const auto& scope = layout->scopes[source];
+  if (scope != layout->scopes[target]) return false;
+  // A forwarded protected tail may dispatch outside its lexical owner.
+  std::optional<TryId> handler;
+  if (scope) {
+    if (scope->region.value >= layout->regions.size()) return false;
+    const auto& region = layout->regions[scope->region.value];
+    handler = scope->part == CatchPart::kProtected ? std::optional{scope->region} : region.outer_dispatch;
+  }
+  return handler == (exit->handler ? std::optional{exit->handler->dispatch.region} : std::nullopt);
 }
 std::optional<OpId> PhaseCorridors::SharedPrefix(OpId operation, const ExceptionCopyEmission& emission) const {
   const auto bundle = ThrowBundle(EvaluationThrowSite(plan_, operation));
