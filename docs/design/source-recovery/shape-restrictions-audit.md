@@ -1,5 +1,32 @@
 # 按用户要求进行的恢复条件审计
 
+<a id="original-phi-arm-reference-2026-12-08"></a>
+
+## 在原分支恢复成员调用实参（2026-12-08）
+
+1. **共因。** 外层选择的纯消费者无法承接分支读取的异常暂存值，
+   汇合与消费者之间还有独立调用。现有计划拒绝把外层选择移到消费者。
+   旧的依赖队列因此也拒绝了原分支内具备独立求值位置的成员调用。
+   真实记录及 SDK 夹具在候选前都复现父级选择拒绝。
+   [父级及异常路径追踪](../../../artifacts/decompile/main-f0507-share-menu-catch-trace/trace.log) ·
+   [旧引擎夹具](../../../artifacts/decompile/main-f0507-share-menu-tests/baseline.log)
+2. **近邻与反例。** O0/O2 探针覆盖同步、跨 await、局部接收者、普通
+   导入与懒导入。执行对照核对短路不进入分支、方法读取后替换 callee、
+   汇合后独立效果和 catch 中保留的值。在取得方法后、调用前改写
+   catch 可见值的反例仍需单独证明。
+   [集成夹具](../../../tests/integration/phased_nested_call_scope.mjs) ·
+   [SDK 对照](../../../artifacts/decompile/main-f0507-share-menu-state-candidate/results.json)
+3. **适用条件。** 外层候选未得到执行位置时，内层可使用已有谓词
+   索引证明的原 Phi 输入。索引要求确切的原始入边、值与用点。
+   内层在该原址重新核对调用的先后顺序、接收者和异常状态。仅为
+   外层谓词服务的前缀没有这个独立位置。外层已通过局部检查、后来
+   才被依赖闭包拒绝的情形仍沿用现有队列。
+4. **所有者。** `OperandSelections` 复用 `argument_arms` 索引，
+   让尚未执行过的内层候选走原用点的既有检查。验证按明确发布的
+   选区回放，原外层分支和异常副本仍由原证明拥有。没有新增图、
+   路径枚举或求解入口。
+   [最终产物对照](../../../artifacts/decompile/main-f0507-share-menu-verified/comparison.json)
+
 <a id="enclosing-phased-value-regions-2026-12-08"></a>
 
 ## 分相前向布局的嵌套实参（2026-12-08）

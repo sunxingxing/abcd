@@ -16,9 +16,28 @@ const compared = (expression) => `export async function run(outer, input) {
     ${expression}
   } catch (error) { return error; }
 }`;
+const retainedArm = (awaited, changeDuringArgument = false) => `
+export ${awaited ? 'async ' : ''}function run(outer, input) {
+  let saved;
+  try {
+    ${awaited ? 'await outer.prepare(input);' : ''}
+    saved = outer.open();
+    if (input.enabled) saved = outer.prepareState(saved);
+    const allowed = input.gate
+      ? outer.resource().translate("key", ${changeDuringArgument
+        ? '(saved = outer.open(), input.notificationType ?? "")'
+        : 'input.notificationType ?? ""'}).code === outer.expected
+      : false;
+    outer.report();
+    if (allowed) return [saved, true];
+    return [saved, false];
+  } catch (error) { return [saved, error]; }
+}`;
 const cases = {
   comparison: compared(`return ${compare};`),
   comparisonBranch: compared(`if (${compare}) return input.backup;`),
+  retainedArm: retainedArm(false),
+  retainedArmAsync: retainedArm(true),
   comparisonUncaught: `export async function run(outer, input) {
     const item = await outer.prepare(input);
     return !item || item && outer.check(item?.notificationType) === outer.expected;
@@ -45,6 +64,7 @@ const cases = {
   }`,
 };
 const refusals = {
+  retainedArmChangingState: retainedArm(false, true),
   comparisonSnapshot: `export async function run(outer, input) {
     let item = await outer.prepare(input);
     const saved = item;
@@ -106,6 +126,15 @@ async function observe(run, values, fault, replace) {
     return step(this === outer ? 'check' : 'wrong check receiver', enabled ? -1 : 0);
   };
   const map = {get get() { return step('read get', get); }};
+  const resource = {
+    get translate() {
+      return step('read translate', function(name, value) {
+        assert.equal(this, resource);
+        trace.push(['translate input', name, value]);
+        return step('translate', {get code() { return step('read code', result); }});
+      });
+    },
+  };
   let idReads = 0;
   const input = {
     get appId() {
@@ -115,6 +144,9 @@ async function observe(run, values, fault, replace) {
     get notificationType() {
       if (replace) {
         Object.defineProperty(map, 'get', {value: replacedGet, configurable: true});
+        Object.defineProperty(resource, 'translate', {
+          value: () => step('replacement translate', {}), configurable: true,
+        });
         check = () => step('replacement check', 99);
       }
       return step('notificationType', key);
@@ -125,6 +157,10 @@ async function observe(run, values, fault, replace) {
     get backup() { return step('backup', 'backup'); },
   };
   const outer = {
+    open() { return step('open', 'opened'); },
+    prepareState(saved) { return step('prepare state', saved + ' prepared'); },
+    resource() { return step('get resource', resource); },
+    report() { step('report'); },
     get map() { return step('read map', map); },
     get check() { return step('read check', check); },
     get expected() { return step('read expected', -1); },
@@ -219,6 +255,22 @@ try {
   const outside = (await load(imports + refusals.outside)).run;
   assert.equal((await observe(outside, ['a', 'b', 5, null, true, true])).output[2], 5);
   assert.equal((await observe(outside, ['a', 'b', 5, null, true, false])).output[2], 0);
+  const retained = (await load(imports + cases.retainedArm)).run;
+  const active = ['a', 'b', 5, -1, true, true];
+  const skipped = await observe(retained, ['a', 'b', 5, -1, true, false], 'translate', true);
+  assert.deepEqual(skipped.output, ['opened prepared', false]);
+  assert(!skipped.trace.includes('read translate'));
+  const invoked = await observe(retained, active, undefined, true);
+  assert.deepEqual(invoked.output, ['opened prepared', true]);
+  assert(!invoked.trace.includes('replacement translate'));
+  assert(invoked.trace.indexOf('read translate') < invoked.trace.indexOf('notificationType'));
+  assert(invoked.trace.indexOf('read expected') < invoked.trace.indexOf('report'));
+  assert.deepEqual((await observe(retained, active, 'read code')).output, ['opened prepared', 'original exception']);
+  const changed = (await load(imports + refusals.retainedArmChangingState)).run;
+  assert.deepEqual((await observe(changed, active, 'read translate')).output,
+    ['opened prepared', 'original exception']);
+  assert.deepEqual((await observe(changed, active, 'notificationType')).output,
+    ['opened', 'original exception']);
   console.log(`${comparisons} phased nested call scope comparisons`);
 } finally {
   delete globalThis[Symbol.for(moduleKey)];
