@@ -1,5 +1,34 @@
 # 按用户要求进行的恢复条件审计
 
+<a id="enclosing-phased-value-regions-2026-12-08"></a>
+
+## 分相前向布局的嵌套实参（2026-12-08）
+
+1. **共因。** 分相 SSA 已找到完整的外层选择及其入边，但前向布局
+   只保留内层条件，外层选择没有控制归属。求值回放回到普通汇合，
+   无法把属性查找与 PC `4322` 的调用接起来。用 SDK O0 和 O2
+   编译的 try/catch 转接到 switch 后续分支，复现同一调用引用拒绝。
+   [前向布局追踪](../../../artifacts/decompile/main-f0507-live-photo-forward-trace/trace.log) ·
+   [旧引擎夹具](../../../artifacts/decompile/main-f0507-live-photo-fixture-baseline/baseline.log)
+2. **近邻与反例。** 集成夹具验证同步、异步、短路和空值谓词，覆盖
+   前面实参替换方法、属性读取和调用抛错，以及 catch 转到后续分支。
+   对照在取得方法前先保存选择值，要求原先保存时序保持不变。
+   前向布局既有单测也核对转接到区域头和转接到内部的差别。
+   [集成夹具](../../../tests/integration/forwarded_selection_argument.mjs) ·
+   [控制单测](../../../tests/unit/source/forward_layout_test.cc)
+3. **适用条件。** 原分相投影中，续接处有活跃 Phi，区域由其原入口
+   和续接的支配及后支配关系闭合。内部另有落点、作用域端口或外来续接
+   仍受旧边界检查。扩大区域只交给后续选择分析候选，完整 Phi、
+   实参用点、求值顺序及异常路由仍各自复验。循环及迭代器协议投影
+   使用各自的布局入口，本项未验证扩大其选择区间。
+4. **所有者。** `BuildRegions` 复用原支配树和边界计数，按支配前序
+   取互斥区域。每个块至多分给一个局部构建，沿用
+   `VerifyScopedForwardControl` 的独立边归属验证和原有求值回放。
+   试验中无条件采用较外层会改写 3 条已完整源码的分支布局，因此用
+   已有活跃 Phi 事实界定外层值的需求。收紧后这些制品恢复逐字节一致。
+   [试验对照](../../../artifacts/decompile/main-f0507-live-photo-maximal-verified/comparison.json) ·
+   [最终对照](../../../artifacts/decompile/main-f0507-live-photo-live-join-verified/comparison.json)
+
 <a id="projected-assignment-snapshot-2026-12-08"></a>
 
 ## 嵌入赋值目标的首次保存（2026-12-08）

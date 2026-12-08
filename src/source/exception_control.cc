@@ -235,6 +235,11 @@ std::variant<ExceptionControl, ExceptionControlError, ExceptionControlFailure, E
     // projection and replace only the failed structured ownership proposal.
     const auto fallback = single_pass ? ControlFallback::kNone : ControlFallback::kForward;
     ControlQuota skeleton_quota(quota.Remaining());
+    // The ordinary exception projection preserves the original phase-block
+    // prefix. These values can identify closed joins needing an enclosing
+    // selection without rebuilding the projection or analyzing its operands.
+    const auto phased_values = protocols ? std::span<const analysis::ValueDefinition>{} :
+        std::span<const analysis::ValueDefinition>{graph.values};
     auto skeleton = [&] {
       try {
         if (const auto* deferred = scope ? std::get_if<ForwardCaptureScopeDemand>(&*scope) : nullptr) {
@@ -251,21 +256,22 @@ std::variant<ExceptionControl, ExceptionControlError, ExceptionControlFailure, E
           for (const auto capture : deferred->captures) check_phase(capture);
           const auto roots = Roots(topology, skeleton_quota);
           return BuildScopedForwardControl(view, roots, topology.nested_transfers, skeleton_quota,
-              std::nullopt, *deferred);
+              std::nullopt, *deferred, phased_values);
         }
         if (!topology.loops.loops.empty())
           return BuildLoopControl(view, topology.scoped_entries, std::move(topology.loops), skeleton_quota,
               fallback, topology.nested_transfers, topology.loop_exit_constraints);
         if (!topology.nested_transfers.empty()) {
           const auto roots = Roots(topology, skeleton_quota);
-          return BuildScopedForwardControl(view, roots, topology.nested_transfers, skeleton_quota);
+          return BuildScopedForwardControl(view, roots, topology.nested_transfers, skeleton_quota,
+              std::nullopt, {}, phased_values);
         }
         try { return BuildControlSkeleton(view, topology.entries, skeleton_quota); }
         catch (const ControlFailure& failure) {
           if (fallback != ControlFallback::kForward || failure.kind != ControlError::kCrossEntry) throw;
           try {
             const auto roots = Roots(topology, skeleton_quota);
-            return BuildScopedForwardControl(view, roots, {}, skeleton_quota);
+            return BuildScopedForwardControl(view, roots, {}, skeleton_quota, std::nullopt, {}, phased_values);
           } catch (ControlError error) {
             if (error == ControlError::kResourceLimit || error == ControlError::kWorkLimit) throw;
             throw failure;

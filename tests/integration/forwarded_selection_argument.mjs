@@ -25,6 +25,126 @@ const cases = [
 ];
 const moduleOf = source => import('data:text/javascript,' + encodeURIComponent(source));
 
+function nestedSelection({ awaited, coalesce, retained }) {
+  const choice = coalesce
+    ? '(value.first ?? (value.second ? true : false)) ? value.yes : value.no'
+    : 'value.first && !value.second ? value.yes : value.no';
+  return `
+export function capture(hooks) {
+  const sink = hooks.sink;
+  return ${awaited ? 'async ' : ''}function run(value, types) {
+    switch (value.kind) {
+      case types.A:
+      case types.B:
+      case types.C:
+        if (value.ready1) {
+          try { return hooks.transform(value, false); } catch (e) { hooks.warn(e); }
+        }
+      case types.D:
+      case types.E:
+        if (value.ready2) {
+          try { return hooks.transform(value, true); } catch (e) { hooks.warn(e); }
+        }
+      case types.F:
+        ${retained ? `const chosen = ${choice};` : ''}
+        return ${awaited ? 'await ' : ''}sink.emit(value.a, value.b, ${retained ? 'chosen' : choice}, value.tail);
+      default: return hooks.fallback(value);
+    }
+  };
+}
+`;
+}
+
+async function observeNested(capture, kind, first, second, failsAt) {
+  const events = [];
+  const note = (event, value) => {
+    events.push(event);
+    if (event === failsAt) throw error;
+    return value;
+  };
+  const sink = {
+    get emit() {
+      return note('callee', function(...args) {
+        assert.equal(this, sink);
+        return note('invoke', args);
+      });
+    },
+  };
+  const value = {
+    kind,
+    ready1: true,
+    ready2: true,
+    get a() {
+      // The earlier argument can change the member before the nested tests.
+      // The original Reference has already saved its getter result.
+      Object.defineProperty(sink, 'emit', { value: () => note('replacement', []) });
+      return note('argument', 1);
+    },
+    b: 2,
+    get first() { return note('first', first); },
+    get second() { return note('second', second); },
+    get yes() { return note('yes', 3); },
+    get no() { return note('no', 4); },
+    get tail() { return note('tail', 5); },
+  };
+  const run = capture({
+    sink,
+    transform(value, second) {
+      note(second ? 'second transform' : 'first transform');
+      throw error;
+    },
+    warn(thrown) { assert.equal(thrown, error); note('catch'); },
+    fallback() { return note('fallback', []); },
+  });
+  const types = Object.fromEntries([...('ABCDEF')].map(key => [key, key]));
+  try {
+    return { result: await run(value, types), events };
+  } catch (thrown) {
+    assert.equal(thrown, error);
+    return { threw: true, events };
+  }
+}
+
+async function nestedComparisons() {
+  let count = 0;
+  for (const [name, options] of [
+    ['nested-callee', {}],
+    ['nested-await', { awaited: true }],
+    ['nullish-predicate', { coalesce: true }],
+    ['retained-before-callee', { retained: true }],
+  ]) {
+    const source = nestedSelection(options);
+    const original = (await moduleOf(source)).capture;
+    for (const opt of [0, 2]) {
+      const stem = `${name}-O${opt}`;
+      const input = join(root, stem + '.js');
+      const abc = join(root, stem + '.abc');
+      const output = join(root, stem);
+      writeFileSync(input, source);
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
+        '--target-api-version=24', `--opt-level=${opt}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--debug-artifacts', '--workers', '8']);
+      const { records } = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.planned_source?.endsWith(`${stem}.mjs`));
+      assert.ok(record?.source_complete, stem + JSON.stringify(record?.source_failure));
+      const recovered = (await moduleOf(readFileSync(join(output, record.source), 'utf8'))).capture;
+      for (const kind of ['A', 'D', 'F', 'Z']) {
+        for (const first of [null, false, true]) {
+          for (const second of [false, true]) {
+            for (const failsAt of [null, 'callee', 'argument', 'first', 'second', 'yes', 'no', 'tail', 'invoke']) {
+              const args = [kind, first, second, failsAt];
+              assert.deepEqual(await observeNested(recovered, ...args), await observeNested(original, ...args),
+                `${stem} ${JSON.stringify(args)}`);
+              count++;
+            }
+          }
+        }
+      }
+    }
+  }
+  return count;
+}
+
 async function observe(run, present, ratio, screen, throwsAt) {
   const events = [];
   const event = (name, value) => {
@@ -108,7 +228,7 @@ try {
       }
     }
   }
-  console.log(JSON.stringify({comparisons}));
+  console.log(JSON.stringify({comparisons, nestedComparisons: await nestedComparisons()}));
 } finally {
   rmSync(root, {recursive: true, force: true});
 }
