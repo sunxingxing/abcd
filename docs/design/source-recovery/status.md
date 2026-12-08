@@ -4,7 +4,7 @@
 
 - `4273266/t50.mjs` 从拒绝转完整。方法 `4273421` 的 PC `49`
   恢复 `!picturePixelMap || Object.keys(...).length === 0`，PC `94`
-  保留原生成员调用，并核对 24 个非空位置。正式与调试导出的
+  保留原生成员调用，并核对 25 个非空位置。正式与调试导出的
   26,089 字节源码一致并通过 Node 语法检查。SDK 仍拒绝发布原文
   的带引号导出名，只改导出名拼写的副本通过 O0/O2 回编。
 - 依赖谓词及后续条件使用外层选区已经验证的异常锚点，沿用选区臂
@@ -18,10 +18,12 @@
   RSS 173,637,632–176,013,312 → 176,701,440–177,209,344 字节。
   排除新完整记录后，八条的效果顺序、控制和源码图投影构建计数
   在两版均为 522、762、1,136，关闭与完成端口求解均为零。下一条
-  `4340693/y15.mjs` 在方法 `4341165` PC `760` 仍拒绝。
+  `4340693/y15.mjs` 在方法 `4341165` PC `760` 仍拒绝。已导出
+  该调用前从捕获读取守卫、可选成员读取到条件字符串组合的原始指令。
   [源码与位置](../../../artifacts/decompile/main-f0468-t50-verified/positions.json) ·
   [独立验证](../../../artifacts/decompile/main-t50-real-expression/verification.log) ·
   [定向测试](../../../artifacts/decompile/main-t50-targeted/ctest.log) ·
+  [下一条的原始指令](../../../artifacts/decompile/main-y15-original/instructions.log) ·
   [通用性审计](shape-restrictions-audit.md#dependent-predicate-catch-anchor-2026-12-08)
 
 ## 动态 ABC `f0468` · 成员调用中先求值实参的右侧操作数（2026-12-08）
