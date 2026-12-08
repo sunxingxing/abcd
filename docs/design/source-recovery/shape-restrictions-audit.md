@@ -1,5 +1,29 @@
 # 按用户要求进行的恢复条件审计
 
+<a id="closed-language-argument-prefix-2026-12-08"></a>
+
+## 分相调用前缀中的无输入语言值（2026-12-08）
+
+1. **共因。** 实包中的同步调用和带 `await`、`catch` 的调用，均在
+   `ldglobal` 进入调用前缀时拒绝。相同的值已能进入表达式融合。SDK O0/O2
+   的带导入异步用例复现原引用拒绝。
+   [首个拒绝](../../../artifacts/decompile/main-f0438-window-prefix-trace/native.log) ·
+   [SDK 基线](../../../artifacts/decompile/main-f0438-window-ctest/sdk-baseline.log)
+2. **近邻。** SDK 夹具覆盖具名及计算属性、嵌套可选链和空值回退。
+   行为对照覆盖接收者为空、属性 getter 更改方法、计算键、thenable
+   拒绝及逐事件抛错。动态全局名称的近邻仍能触发原位置的 `ReferenceError`。
+   [编译和行为回归](../../../tests/integration/conditional_argument_module_guard.mjs) ·
+   [实包片段对照](../../../artifacts/decompile/main-f0438-window-behavior/result.json)
+3. **适用条件。** 前缀事件须已有根结果；新增分支只接受没有操作数、
+   无语言效果且不可抛的急切求值语言表达式。原顺序及临时值归属继续独立
+   核验。表示为 `globalThis` 时，最终树仍验证源码名称解析和遮蔽。
+4. **所有者。** `PhaseCorridors` 将已有的表达式形态、效果和抛出查询
+   用于融合与前缀，未新增图、索引或求解。已发布的 121 条记录在匹配的
+   8 worker 对照中逐字节一致；100 至 400 次重复探针的投影图构建
+   次数保持两次。
+   [定向对照](../../../artifacts/decompile/main-f0438-window-verified/comparison.json) ·
+   [规模](../../../artifacts/decompile/main-f0438-window-scale/results.json)
+
 <a id="enclosing-completed-field-references-2026-12-08"></a>
 
 ## 外层对象合并已验证的字段调用（2026-12-08）

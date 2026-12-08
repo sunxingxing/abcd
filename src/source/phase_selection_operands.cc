@@ -3486,7 +3486,8 @@ class OperandSelections {
         }
         if (kind == EvaluationKind::kRoot && compose_earlier_operand(id)) continue;
         if (kind != EvaluationKind::kRoot || !op.result ||
-            (!PhaseCorridors::ArgumentExpression(op.operation) && !corridors_.EmbeddableSuspension(id)) ||
+            (!PhaseCorridors::ArgumentExpression(op.operation) && !corridors_.ClosedLanguageValue(id) &&
+             !corridors_.EmbeddableSuspension(id)) ||
             callees_[op.result->value] || !add_prefix(id)) {
           if (limit) DeferStagedArgument(id, call, *limit);
           return Refuse(call, CallRouteGate::kPrefixEvent, id);
