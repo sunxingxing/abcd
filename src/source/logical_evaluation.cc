@@ -2551,14 +2551,21 @@ bool BindDiscardedFields(const ValueProgram& graph, const EvaluationPlan& plan,
 // Domain's reverse construction and independent forward verification must both
 // cover its original event interval. Every value/operand is indexed once.
 enum class ReferenceSelections : std::uint8_t { kPublished, kKeepPrefixes, kCandidates };
+enum class CompletedReferences : std::uint8_t { kIndependent, kEnclosingLiteral };
 struct ReferenceRouteIndex {
+  struct EnclosedReference {
+    std::optional<OpId> call;
+    std::size_t selections = 0;
+  };
   std::vector<std::optional<OpId>> roots;
+  std::vector<EnclosedReference> enclosed_references;
   std::vector<std::size_t> owner_starts, region_starts;
   std::vector<OpId> owners;
   std::vector<std::size_t> members;
   ReferenceRouteIndex(const ValueProgram& graph, const EvaluationPlan& plan,
       std::span<const SelectionRegion> regions, const SelectionIndex& index, TreeCheckBudget& budget,
-      ReferenceSelections selections, bool literals = false, bool linear = false) {
+      ReferenceSelections selections, bool literals = false, bool linear = false,
+      CompletedReferences completed = CompletedReferences::kIndependent) {
     budget.Array(roots, graph.ops.size());
     budget.Array(owner_starts, graph.ops.size()+1); budget.Array(region_starts, graph.ops.size()+1);
     std::vector<std::uint8_t> allocations; budget.Array(allocations, graph.ops.size());
@@ -2707,19 +2714,36 @@ struct ReferenceRouteIndex {
         if (!parents[i]) parents[i] = index.discarded_prefix_parents[i];
       }
     }
-    // A sealed Reference can feed a later selection or argument without
-    // donating its evaluation interval. Rebuild each interval from its own
-    // root, and keep verifying the consumer edges, effects and overlaps in
-    // Domain. Otherwise a later placement can capture an earlier certificate.
-    for (const auto& route : plan.logical_reference_routes) {
-      budget.Step(); Require(route.call.value < parents.size());
-      parents[route.call.value].reset();
-    }
-    // Compress the actual one-consumer forest. Definition/consumer OpId order
-    // is not an availability proof or an admission prerequisite.
     const auto retained = budget.ActiveBytes();
     {
       ReferenceCompletionOrder completion(graph, plan, budget);
+      // A completed call usually feeds a later interval as a retained value.
+      // An enclosing staged literal can replay its exact field's call when
+      // the enclosing callee had already been read before the inner lookup.
+      // Both discoveries still owe a complete operand and event proof.
+      for (const auto& route : plan.logical_reference_routes) {
+        budget.Step(); Require(route.call.value < parents.size());
+        const auto field = completed == CompletedReferences::kEnclosingLiteral && !route.branches.empty() &&
+            parents[route.call.value] ? index.expressions[route.call.value] : std::nullopt;
+        const auto allocation = field ? index.fields[field->value] : std::nullopt;
+        const auto root = allocation ? index.object_roots[allocation->value] : std::nullopt;
+        if (root && roots[route.call.value] && !index.object_consumers.empty() && index.object_consumers[root->value]) {
+          const auto& use = graph.uses[index.object_consumers[root->value]->value];
+          const auto* call = std::get_if<OpId>(&use.owner);
+          const auto before = call ? MemberProperty(graph, plan, *call) : std::nullopt;
+          const auto inner = MemberProperty(graph, plan, route.call);
+          if (before && inner && roots[call->value] == *call &&
+              !MemberReferenceInline(graph, plan, *call, *before) &&
+              completion.NormalCompletionBefore(*before, *inner)) {
+            if (enclosed_references.empty()) budget.Array(enclosed_references, graph.ops.size());
+            enclosed_references[route.call.value] = {*call, route.branches.size() + route.prefixes.size()};
+            continue;
+          }
+        }
+        parents[route.call.value].reset();
+      }
+      // Compress the actual one-consumer forest. Definition/consumer OpId
+      // order is not an availability proof or an admission prerequisite.
       const auto retained_construction = [&](OpId allocation, OpId call) {
         if (!literals || plan.operations[allocation.value].kind != EvaluationKind::kRoot ||
             !LiteralAllocation(graph, plan, index, allocation)) return false;
@@ -2753,7 +2777,8 @@ struct ReferenceRouteIndex {
         }
       }
     }
-    budget.Release(budget.ActiveBytes() - retained);
+    budget.Release(budget.ActiveBytes() - retained -
+        enclosed_references.capacity() * sizeof(EnclosedReference));
     for (const auto root : roots) { budget.Step(); if (root) ++owner_starts[root->value+1]; }
     const auto order = SelectionOrder(graph, regions, budget);
     // A selection finished before the callee read is an earlier value of the
@@ -3582,7 +3607,8 @@ std::vector<SelectionRegion> CompleteReferenceRoutes(const ValueProgram& graph, 
   DomainIndex domain_index(graph,budget);
   const auto index=IndexSelections(graph,plan,regions,budget,domain_index,proposals);
   const ReferenceRouteIndex plain_references(graph, plan, regions, index, budget, ReferenceSelections::kCandidates);
-  const ReferenceRouteIndex literal_references(graph, plan, regions, index, budget, ReferenceSelections::kCandidates, true);
+  const ReferenceRouteIndex literal_references(graph, plan, regions, index, budget,
+      ReferenceSelections::kCandidates, true, false, CompletedReferences::kEnclosingLiteral);
   const ReferencePrefixIndex plain_prefixes(graph,regions,plain_references,budget);
   const ReferencePrefixIndex literal_prefixes(graph,regions,literal_references,budget);
   std::optional<ConstructionDependencies> dependencies;
@@ -3630,6 +3656,17 @@ std::vector<SelectionRegion> CompleteReferenceRoutes(const ValueProgram& graph, 
   enum class JointCommit : std::uint8_t { kNone, kReference, kLocalPrefix };
   std::vector<JointCommit> committed; budget.Array(committed, graph.values.size());
   std::vector<std::uint8_t> owned_branches; budget.Array(owned_branches, graph.ops.size());
+  std::vector<std::uint8_t> replaced;
+  std::vector<std::size_t> replayed;
+  std::vector<OpId> enclosed;
+  if (!literal_references.enclosed_references.empty()) {
+    budget.Array(replaced, graph.ops.size());
+    budget.Array(replayed, graph.ops.size());
+  }
+  const auto owns_enclosed = [&](OpId owner, OpId call, bool literal) {
+    return literal && !literal_references.enclosed_references.empty() &&
+        literal_references.enclosed_references[owner.value].call == call;
+  };
   const auto order = ReferenceSchedule(graph, regions, plain_references, literal_references,
       plain_prefixes, literal_prefixes, budget);
   ReferencePrefixIntervals scoped_prefixes;
@@ -3644,13 +3681,15 @@ std::vector<SelectionRegion> CompleteReferenceRoutes(const ValueProgram& graph, 
       const auto& references=through?literal_references:plain_references;
       const auto& prefixes = through ? literal_prefixes : plain_prefixes;
       if(references.roots[i]!=call || !ReferenceRoute(graph,regions,references,domain_index,call,route,budget))continue;
+      enclosed.clear();
       const auto try_route = [&] {
         const auto ready = [&](const SelectionRegion& region) {
           return MemberReferencesReady(graph, plan, region, budget) &&
               arm_trial.Ready(graph, index, domain_index, region, intervals, used, call, prefixes);
         };
         if (!std::all_of(route.begin(), route.end(), [&](const auto* region) {
-              budget.Step(); return !reference_owned[region->branch.value] && ready(*region);
+              budget.Step(); const auto owner = reference_owned[region->branch.value];
+              return (!owner || owns_enclosed(*owner, call, through)) && ready(*region);
             })) return false;
         selected.clear();
         argument_prefixes.clear();
@@ -3667,18 +3706,36 @@ std::vector<SelectionRegion> CompleteReferenceRoutes(const ValueProgram& graph, 
         for(const auto r:prefixes.For(call)) {
           budget.Step(); const auto& prefix=regions[r];
           const auto owner = reference_owned[prefix.branch.value];
-          if (owner) {
+          if (owner && !owns_enclosed(*owner, call, through)) {
             if (!prefixes.OwnsNested(r, call, *owner, &alternate)) return false;
             continue;
           }
           if(!prefix.complete_phi || !index.consumers[prefix.branch.value].InlineUse() || !ready(prefix)) return false;
           scoped_prefixes.Add(r, regions.size(), independent[r], budget);
         }
-        return scoped_prefixes.Each(graph, plan, regions, index, domain_index, budget, [&](auto scoped) {
+        if (!scoped_prefixes.Each(graph, plan, regions, index, domain_index, budget, [&](auto scoped) {
           const auto& prefix = *scoped.back();
           return Domain(graph, plan, index, scoped, intervals, domain_index, used, budget).Build(
               selected, prefixes.EnclosedKeep(graph, regions, index, prefix));
-        });
+        })) return false;
+        if (!through || replayed.empty()) return true;
+        // Replace an earlier call certificate only after replaying every
+        // selection it owned. A partial enclosure keeps the earlier proof.
+        const auto record = [&](const SelectionRegion& region) {
+          budget.Step();
+          const auto owner = reference_owned[region.branch.value];
+          if (owner && owns_enclosed(*owner, call, through) && replayed[owner->value]++ == 0)
+            AppendScratch(enclosed, *owner, budget);
+        };
+        for (const auto* region : route) record(*region);
+        for (const auto r : prefixes.For(call)) if (scoped_prefixes.Owns(r)) record(regions[r]);
+        bool complete = true;
+        for (const auto inner : enclosed) {
+          budget.Step();
+          complete &= replayed[inner.value] == literal_references.enclosed_references[inner.value].selections;
+          replayed[inner.value] = 0;
+        }
+        return complete;
       };
       if (!try_route()) { arm_trial.RollBack(); continue; }
       literal=through;found=true;break;
@@ -3703,6 +3760,9 @@ std::vector<SelectionRegion> CompleteReferenceRoutes(const ValueProgram& graph, 
     if (found) arm_trial.PublishEffects();
     arm_trial.Release();
     if(!found)continue;
+    for (const auto inner : enclosed) {
+      budget.Step(); replaced[inner.value] = 1;
+    }
     PublishReferenceArgumentPrefixes(plan, graph, argument_prefixes, budget);
     if (object) {
       if (plan.logical_objects.empty()) budget.Array(plan.logical_objects, graph.ops.size());
@@ -3730,7 +3790,7 @@ std::vector<SelectionRegion> CompleteReferenceRoutes(const ValueProgram& graph, 
     std::size_t separate = 0, owned = 0;
     for (const auto r : prefixes) {
       budget.Step();
-      if (reference_owned[regions[r].branch.value]) continue;
+      if (const auto owner = reference_owned[regions[r].branch.value]; owner && !owns_enclosed(*owner, call, literal)) continue;
       if (scoped_prefixes.Owns(r)) ++owned;
       else ++separate;
     }
@@ -3738,7 +3798,7 @@ std::vector<SelectionRegion> CompleteReferenceRoutes(const ValueProgram& graph, 
     owned = 0; separate = 0;
     for (const auto r : prefixes) {
       budget.Step(); const auto& prefix=regions[r];
-      if (reference_owned[prefix.branch.value]) continue;
+      if (const auto owner = reference_owned[prefix.branch.value]; owner && !owns_enclosed(*owner, call, literal)) continue;
       if (!scoped_prefixes.Owns(r)) {
         proof.independent_prefixes[separate++] = prefix.branch;
         if (committed[prefix.merged.value] == JointCommit::kNone)
@@ -3762,6 +3822,10 @@ std::vector<SelectionRegion> CompleteReferenceRoutes(const ValueProgram& graph, 
       for (const auto field : object->definitions) dependencies->Refresh(field);
     }
   }
+  if (!replaced.empty()) std::erase_if(plan.logical_reference_routes, [&](const auto& route) {
+    budget.Step();
+    return replaced[route.call.value];
+  });
   // Discovery stores descendants before their owner. Commit each original
   // forwarding edge with the containing reference route, never as a new phi
   // alias or as a verifier-error retry.
