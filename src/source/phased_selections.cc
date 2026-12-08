@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <map>
 
 #include "../analysis/value_edits.h"
@@ -517,6 +518,12 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     if (!canonical_uses) canonical_uses.emplace(graph, evaluation, budget);
     return *canonical_uses;
   };
+  const auto argument_call = [&](ValueId value) -> std::optional<OpId> {
+    const auto& visible = source_uses();
+    const auto input = visible.heads[value.value];
+    if (!input || visible.next[input->value]) return {};
+    return references().ArgumentCall(graph.uses[input->value]);
+  };
   const auto arm_input = [&](OpId reader) -> std::optional<UseId> {
     const auto placement = BeforeLogicalFusion(graph, evaluation, roots[reader.value].value);
     return placement.kind == EvaluationKind::kPhiInput ? placement.consumer : std::nullopt;
@@ -595,6 +602,33 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     if (consumer && !first_branch)
       if (const auto branch = predicate_branch(*consumer)) return PredicateConsumer{*branch, forwarded, consumer};
     return {};
+  };
+  struct PredicateTransport { PredicateConsumer consumer; ValueId saved; OpId copy; };
+  const auto transported_predicate = [&](ValueId value, PredicateObservations domain)
+      -> std::optional<PredicateTransport> {
+    const auto& visible = source_uses();
+    std::optional<OpId> decision, carrier;
+    for (auto at = visible.heads[value.value]; at; at = visible.next[at->value]) {
+      budget.Step();
+      const auto* reader = std::get_if<OpId>(&graph.uses[at->value].owner);
+      if (!reader) return {};
+      if (const auto branch = predicate_branch(*reader)) {
+        const auto scope = condition_owner(*branch);
+        if (!scope || (decision && decision != scope)) return {};
+        decision = scope;
+        continue;
+      }
+      const auto& copy = graph.ops[reader->value];
+      if (carrier || !copy.result || copy.use_count != 1 ||
+          !std::holds_alternative<ValueCopy>(copy.operation) || !CanErasePureOp(copy)) return {};
+      carrier = *reader;
+    }
+    if (!carrier) return {};
+    const auto saved = *graph.ops[carrier->value].result;
+    auto test = predicate_consumer(saved, domain, &visible);
+    if (!test || (decision && condition_owner(test->branch) != decision)) return {};
+    if (decision) test->branch = *decision;
+    return PredicateTransport{*test, saved, *carrier};
   };
   const auto assignment_predicate = [&](const SelectionRegion& region) -> std::optional<PredicateConsumer> {
     if (evaluation.assignment_values.empty() || evaluation.phase_selections.empty()) return {};
@@ -872,38 +906,10 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
           // while another observation belongs directly to the same decision.
           // Account for all original reads. The arm still has to visit the
           // exact save, tests and kept edge at their original sites.
-          const auto& visible = source_uses();
-          std::optional<OpId> decision, carrier;
-          bool consistent = true;
-          for (auto at = visible.heads[inner.merged.value]; at; at = visible.next[at->value]) {
-            budget.Step();
-            const auto* reader = std::get_if<OpId>(&graph.uses[at->value].owner);
-            if (!reader) { consistent = false; break; }
-            if (const auto branch = predicate_branch(*reader)) {
-              const auto scope = condition_owner(*branch);
-              if (!scope || (decision && decision != scope)) { consistent = false; break; }
-              decision = scope;
-              continue;
-            }
-            const auto& copy = graph.ops[reader->value];
-            if (carrier || !copy.result || copy.use_count != 1 ||
-                !std::holds_alternative<ValueCopy>(copy.operation) || !CanErasePureOp(copy)) {
-              consistent = false; break;
-            }
-            carrier = *reader;
-          }
-          if (consistent && carrier) {
-            const auto saved = *graph.ops[carrier->value].result;
-            auto test = predicate_consumer(saved, PredicateObservations::kArm, &visible);
-            if (test && decision) {
-              if (condition_owner(test->branch) == decision) test->branch = *decision;
-              else test.reset();
-            }
-            if (test) {
-              predicate = test;
-              observed = saved;
-              transport = carrier;
-            }
+          if (const auto carried = transported_predicate(inner.merged, PredicateObservations::kArm)) {
+            predicate = carried->consumer;
+            observed = carried->saved;
+            transport = carried->copy;
           }
         }
         if (complete_prefix && !predicate) predicate = assignment_predicate(inner);
@@ -944,15 +950,11 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
         // the Reference and its enclosing selection together.
         std::optional<OpId> argument_lookup;
         if (!argument && expanded_prefix && consumer && complete_prefix && !pending.empty()) {
-          const auto& visible = source_uses();
-          const auto input = visible.heads[inner.merged.value];
-          if (input && !visible.next[input->value]) {
-            const auto call = references().ArgumentCall(graph.uses[input->value]);
-            if (call && predicate_branch(*call) == consumer) {
-              const auto lookup = MemberProperty(graph, evaluation, *call);
-              if (lookup && !PhasedMemberReferencePlaced(graph, evaluation, *call, *lookup))
-                argument_lookup = lookup;
-            }
+          const auto call = argument_call(inner.merged);
+          if (call && predicate_branch(*call) == consumer) {
+            const auto lookup = MemberProperty(graph, evaluation, *call);
+            if (lookup && !PhasedMemberReferencePlaced(graph, evaluation, *call, *lookup))
+              argument_lookup = lookup;
           }
         }
         const auto reference_prefix = [&](const PhaseSelectionOperand* owner, OpId id) {
@@ -1283,6 +1285,18 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
   const auto owns_condition = [&](OpId root, OpId branch) {
     return scalar_prefixes()[root.value] == branch;
   };
+  const auto lookup_predicate = [&](OpId lookup) -> std::optional<OpId> {
+    const auto& op = graph.ops[lookup.value];
+    if (!op.result || (!std::holds_alternative<ValueNamedRead>(op.operation) &&
+                      !std::holds_alternative<ValuePropertyRead>(op.operation))) return {};
+    const auto& visible = source_uses();
+    const auto input = visible.heads[op.result->value];
+    if (!input || visible.next[input->value]) return {};
+    const auto& use = graph.uses[input->value];
+    const auto* call = std::get_if<OpId>(&use.owner);
+    if (use.role != OperandRole::kCallee || !call || MemberProperty(graph, evaluation, *call) != lookup) return {};
+    return predicate_branch(*call);
+  };
   std::vector<std::size_t> pending_prefixes;
   std::vector<OpId> pending_immediates;
   std::pmr::vector<ConditionPrefix> pending_effects(&arm_scratch);
@@ -1296,7 +1310,9 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     condition_effects.insert(condition_effects.end(), pending_effects.begin(), pending_effects.end());
   };
   std::size_t immediate_count = 0;
-  const auto next_condition = [&](EdgeId entry, bool composed = false) -> std::optional<ConditionLink> {
+  const auto next_condition = [&](EdgeId entry, std::optional<WorkBlockId>* waiting = nullptr)
+      -> std::optional<ConditionLink> {
+    const bool composed = waiting != nullptr;
     immediate_count = 0;
     if (copies[entry.value]) return {};
     auto at = graph.edges[entry.value].target; std::size_t count = 0, checked = 0;
@@ -1306,6 +1322,8 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     bool joined = false;
     std::optional<OpId> expected;
     std::optional<std::pair<ValueId, std::size_t>> expected_forwarding;
+    std::optional<OpId> transport;
+    std::optional<OpId> reference_test;
     const auto owned = [&](OpId branch, std::optional<OpId> continuation = {},
                            std::optional<OpId> continuation_callee = {}) {
       DiscardedPhaseOrder discard_order;
@@ -1315,6 +1333,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
           budget.Step(); const OpId id{path.first_op.value + i}; const auto& op = graph.ops[id.value];
           if (op.life != ValueLife::kLive) continue;
           if (staged[id.value]) return false;
+          if (id == transport) { transport.reset(); continue; }
           const auto placement = BeforeLogicalFusion(graph, evaluation, id.value);
           const auto kind = placement.kind;
           if (discharged_receiver(id, kind)) continue;
@@ -1346,6 +1365,16 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
           // outer test, while the argument's predicate owns its own reads.
           if (test_value || scalar_prefix() || prefix == branch || root == continuation_callee ||
               (continuation && prefix == continuation)) continue;
+          if (composed && expanded_prefix && continuation) {
+            // A callee lookup can precede several selected arguments or a
+            // selected argument's fallback. Keep its exact terminal test
+            // pending while checking each intermediate selection and edge.
+            // The operand proof still checks the invocation's Reference.
+            if (const auto test = lookup_predicate(root); test && (!reference_test || reference_test == test)) {
+              reference_test = test;
+              continue;
+            }
+          }
           if (!composed || !repeated_immediates || kind != EvaluationKind::kRoot ||
               placement.temporary != TemporaryReason::kMultipleUses || !ImmediateCopyOperand(graph, id)) return false;
           // A shared immediate can appear in this predicate and an arm. Its
@@ -1384,21 +1413,36 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
           // The same ownership check below proves its original interval.
           if (expected_forwarding &&
               !owns_forwarding(inner, expected_forwarding->first, expected_forwarding->second)) return {};
-          const auto target = predicate_consumer(inner.merged,
-              expanded_prefix ? PredicateObservations::kForwarded : PredicateObservations::kSingle);
+          const auto observations = expanded_prefix ? PredicateObservations::kForwarded : PredicateObservations::kSingle;
+          auto target = predicate_consumer(inner.merged, observations);
+          if (!target && expanded_prefix) target = predicate_consumer(inner.merged, observations, &source_uses());
+          const auto carried = !target && expanded_prefix ? transported_predicate(inner.merged, observations) : std::nullopt;
+          if (carried) target = carried->consumer;
+          const auto observed = carried ? carried->saved : inner.merged;
           std::optional<OpId> callee;
           // The exact Reference lookup can precede the selected argument
           // of the next test. Discovery retains its original owner and
           // leaves publication to the operand interval and dependency proofs.
           if (target && target->consumer) callee = MemberProperty(graph, evaluation, *target->consumer);
+          if (target && !callee && expanded_prefix) {
+            const auto call = argument_call(observed);
+            if (call && predicate_branch(*call) == target->branch)
+              callee = MemberProperty(graph, evaluation, *call);
+          }
           if (!target || target->branch == inner.branch || (expected && expected != inner.branch) ||
-              !owned(inner.branch, target->branch, callee) || !pending_effects.empty()) return {};
+              !owned(inner.branch, target->branch, callee) || transport || !pending_effects.empty()) return {};
           expected_forwarding = target->forwarded
-              ? std::optional{std::pair{inner.merged, target->forwarded}} : std::nullopt;
+              ? std::optional{std::pair{observed, target->forwarded}} : std::nullopt;
+          if (carried) transport = carried->copy;
           expected = target->branch; pending_prefixes.push_back(index);
           at = inner.join; joined = true; continue;
         }
-        if (expected_forwarding || (expected && expected != phase.operation) || !owned(*phase.operation)) return {};
+        if (expected_forwarding || (expected && expected != phase.operation) ||
+            (reference_test && reference_test != phase.operation)) return {};
+        if (!owned(*phase.operation) || transport) {
+          if (waiting && !candidate) *waiting = at;
+          return {};
+        }
         ConditionLink link{at, &arm_scratch};
         budget.Step(count + pending_prefixes.size());
         link.path.assign(scratch.begin(), scratch.begin() + count);
@@ -1620,14 +1664,21 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
   // Reference, reuse the existing nested discovery traversal.
   if (!needs_prefixes && expanded_prefix)
     needs_prefixes = std::ranges::any_of(result, [&](const auto& region) { return blocked_argument(region.merged); });
-  // A true result defers a refused candidate until its ownership index changes.
-  const auto compose_condition = [&](std::size_t b) {
-    if (header_regions[b] || parent[b] || link_at(b)) return false;
+  struct DeferredCondition {
+    WorkBlockId header;
+    std::array<std::optional<WorkBlockId>, 2> prefixes{};
+  };
+  // Retry a condition when the missing prefix is published, or when the
+  // enclosing ownership index gains an arm that it could not prove yet.
+  const auto compose_condition = [&](WorkBlockId header) -> std::optional<DeferredCondition> {
+    const auto b = header.value;
+    if (header_regions[b] || parent[b] || link_at(b)) return {};
     const auto& block = graph.blocks[b];
+    DeferredCondition deferred{header};
     for (std::uint32_t side = 0; side != 2; ++side) {
       const auto shared = graph.edges[block.first_edge.value + side].target;
       if (incoming[shared.value] < 2) continue;
-      auto link = next_condition(EdgeId{block.first_edge.value + (1 - side)}, true);
+      auto link = next_condition(EdgeId{block.first_edge.value + (1 - side)}, &deferred.prefixes[side]);
       if (!link || link->prefixes.empty()) continue;
       const auto& next = graph.blocks[link->next.value];
       const bool taken = graph.edges[next.first_edge.value].target == shared;
@@ -1658,16 +1709,19 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
         if (rejected.effect_count) condition_effects.resize(rejected.first_effect);
         links.pop_back();
         link_slots[b] = 0;
-        return use_enclosures && missing_arm_prefix && indexed_regions != result.size();
+        if (use_enclosures && missing_arm_prefix && indexed_regions != result.size())
+          return DeferredCondition{header};
+        return {};
       }
-      break;
+      return {};
     }
-    return false;
+    return expanded_prefix && (deferred.prefixes[0] || deferred.prefixes[1])
+        ? std::optional{deferred} : std::nullopt;
   };
   // A child discovered during postorder can supply new retained-input
   // ownership. Retry only the blocked decisions on the next shared index
   // revision, after discarding their speculative links and effect intervals.
-  std::pmr::vector<WorkBlockId> deferred_conditions(&arm_scratch);
+  std::pmr::vector<DeferredCondition> deferred_conditions(&arm_scratch);
   std::vector<WorkBlockId> postorder;
   if (!result.empty() && needs_prefixes) {
     budget.Array(header_regions, graph.blocks.size());
@@ -1690,9 +1744,9 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
       // A prelinked decision can still need a nested arm. Close it before
       // visiting its consumers, and retain the existing links for replay.
       if (expanded_prefix) consider(b, true);
-      if (compose_condition(b)) {
+      if (const auto deferred = compose_condition(id)) {
         if (deferred_conditions.size() == deferred_conditions.capacity()) budget.Step(deferred_conditions.size());
-        deferred_conditions.push_back(id);
+        deferred_conditions.push_back(*deferred);
       }
     }
   }
@@ -1718,9 +1772,16 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     if (partial)
       for (std::size_t b = graph.blocks.size(); b-- > 0;) if (!header_regions[b]) consider(b, true);
     std::size_t waiting = 0;
-    for (const auto id : deferred_conditions) {
+    for (const auto& condition : deferred_conditions) {
       budget.Step();
-      if (compose_condition(id.value)) deferred_conditions[waiting++] = id;
+      const auto& [first, second] = condition.prefixes;
+      const bool has_prefix = first || second;
+      const bool ready = (first && header_regions[first->value]) || (second && header_regions[second->value]);
+      if (has_prefix && !ready) {
+        deferred_conditions[waiting++] = condition;
+      } else if (const auto deferred = compose_condition(condition.header)) {
+        deferred_conditions[waiting++] = *deferred;
+      }
     }
     deferred_conditions.resize(waiting);
     if (result.size() == before) break;

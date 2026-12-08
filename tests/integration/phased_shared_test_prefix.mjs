@@ -119,6 +119,106 @@ async function observe(source, form, shape, advance, failureAt) {
   }
 }
 
+async function observePredicateReference(source, left, shape, replace, failureAt) {
+  const events = [];
+  const fault = Symbol('fault');
+  function event(name, value) {
+    events.push(name);
+    if (events.length === failureAt) throw fault;
+    return value;
+  }
+  function matcher(name, result) {
+    const owner = {get matches() {
+      return event(`read:${name}`, function (value) {
+        assert.equal(this, owner);
+        return event([`call:${name}`, value], result);
+      });
+    }};
+    return owner;
+  }
+  const profile = matcher('first', left), other = matcher('second', true);
+  const accounts = {
+    get profile() { return event('first receiver', profile); },
+    get other() { return event('second receiver', other); },
+  };
+  const log = {get info() {
+    return event('read:outer', function (...args) {
+      assert.equal(this, log);
+      return event('call:outer', args);
+    });
+  }};
+  const tags = {
+    get ok() { return event('ok', 'ok'); },
+    get bad() { return event('bad', 'bad'); },
+  };
+  let ownerReads = 0;
+  const input = shape === 'null' ? null : {
+    get id() {
+      if (replace) Object.defineProperty(log, 'info', {value() { return event('replacement:outer'); }});
+      return event('id', 1);
+    },
+    get owner() {
+      if (++ownerReads === 2 && replace)
+        Object.defineProperty(other, 'matches', {value() { return event('replacement:second'); }});
+      return event('owner', shape === 'no-owner' ? null : {get kind() { return event('kind', false); }});
+    },
+    get payload() { return event('payload', {get name() { return event('name', 'tail'); }}); },
+  };
+  const context = vm.createContext();
+  const deps = new vm.SyntheticModule(['log', 'accounts', 'tags'], function () {
+    for (const [name, value] of Object.entries({log, accounts, tags})) this.setExport(name, value);
+  }, {context});
+  const module = new vm.SourceTextModule(source, {context});
+  await module.link(() => deps);
+  await module.evaluate();
+  const result = module.namespace.run(input, error => {
+    assert.equal(error, fault);
+    events.push('caught');
+    return 'caught';
+  });
+  return {events, result};
+}
+
+async function checkConditionalReference(scratch) {
+  let comparisons = 0;
+  for (const [name, joinTests] of [['and', '&&'], ['or', '||']]) {
+    const input = join(scratch, `composed-${name}.mjs`);
+    const original = `import {log, accounts, tags} from "./dependencies.js";
+      export function run(x, caught) {
+        try {
+          return log.info(x?.id, (accounts.profile.matches(x?.owner?.kind ?? "") ${joinTests}
+            accounts.other.matches(x?.owner?.kind ?? "")) ? tags.ok : tags.bad, x?.payload?.name ?? "");
+        } catch (error) { return caught(error); }
+      }`;
+    writeFileSync(input, original);
+    for (const level of [0, 2]) {
+      const output = join(scratch, `composed-${name}-O${level}`);
+      const abc = `${output}.abc`;
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--debug-artifacts', '--workers', '8']);
+      const records = JSON.parse(readFileSync(join(output, 'manifest.json'))).records;
+      const record = records.find(row => row.source_status !== 2);
+      assert.equal(record.source_status, 0, JSON.stringify(record.source_failure));
+      const recovered = readFileSync(join(output, record.source), 'utf8');
+      for (const left of [false, true]) for (const shape of ['null', 'no-owner', 'present']) {
+        for (const replace of [false, true]) {
+          const reference = await observePredicateReference(original, left, shape, replace, 0);
+          const skipped = name === 'and' ? !left : left;
+          assert.equal(reference.events.includes('read:second'), !skipped);
+          for (let fault = 0; fault <= reference.events.length; ++fault) {
+            const args = [left, shape, replace, fault];
+            assert.deepEqual(await observePredicateReference(recovered, ...args),
+              await observePredicateReference(original, ...args), `${name}/O${level}/${args}`);
+            ++comparisons;
+          }
+        }
+      }
+    }
+  }
+  return comparisons;
+}
+
 const scratch = mkdtempSync(join(buildDirectory, 'abcd-phased-shared-test-prefix-'));
 try {
   let comparisons = 0, sources = 0, mutations = 0;
@@ -166,7 +266,8 @@ try {
     assert.notDeepEqual(await observe(mutant, 'lexical', 'normal', true, 0), expected);
     ++mutations;
   }
-  console.log(JSON.stringify({sources, comparisons, mutations}));
+  const conditionalReferences = await checkConditionalReference(scratch);
+  console.log(JSON.stringify({sources, comparisons, mutations, conditionalReferences}));
 } finally {
   rmSync(scratch, {recursive: true, force: true});
 }

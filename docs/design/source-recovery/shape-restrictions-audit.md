@@ -1,5 +1,35 @@
 # 按用户要求进行的恢复条件审计
 
+<a id="phased-predicate-reference-prefix-2026-12-08"></a>
+
+## 分相短路谓词中的嵌套成员调用（2026-12-08）
+
+1. **共因。** 外层短路 PC `1127` 在内层可选链 PC `1156` 登记前
+   检查右侧路径。失败的链接当时没有保留对该内层选区的依赖。内层
+   登记后，待选值还要经 `??` 汇合才成为 `includes` 实参，最早的
+   方法读取超出直接消费者查询的范围。O2 降级复现此前缀问题，O0
+   还会用两个原始寄存器搬运分别供测试和保留边观察。
+   [实包首次拒绝](../../../artifacts/decompile/main-f0468-x72-selection-gates-confirmed/x72.log) ·
+   [重试抵达内层的证据](../../../artifacts/decompile/main-f0468-x72-candidate-gates/x72.log) ·
+   [O0 原始观察](../../../artifacts/decompile/main-f0468-x72-o0-input/export.log)
+2. **近邻。** O0/O2 在左右短路极性、同步与异步、去除相邻实参选区、
+   只保留一侧内部可选链的矩阵中核对。行为回归在 `&&` 与 `||` 中逐点
+   注入异常，并用 getter 替换已取到的外层或内层方法。短路跳过的右臂
+   保持未执行，`false` 仍穿过 `??` 作为实参传递。嵌套三元的四个
+   探针仍缺少外层条件的完整区间证明。
+   [SDK 矩阵](../../../artifacts/decompile/main-f0468-x72-candidate-transports/results.json) ·
+   [行为测试](../../../tests/integration/phased_shared_test_prefix.mjs)
+3. **适用条件。** 暂存尚未登记的内层 Commit，等待原选区索引有相应
+   条目再复查。允许借用的取方法必须是唯一源码观察中的确切 callee，
+   且其调用结果通向原路径最后的测试。寄存器搬运继续要求纯复制、
+   同一决策和原保存位置。异常暂存、调用顺序及接收者仍由已有发布
+   与重放检查独立验证。
+4. **所有者。** `DiscoverPhasedPhiSelections` 的选区臂与复合条件共用
+   捕获搬运和实参祖先查询。待重试项借用既有选区索引和有界循环。
+   新增的是候选的依赖位置，原图、邻接、支配和求解入口沿用。
+   [制品对照](../../../artifacts/decompile/main-f0468-x72-verified/comparison.json) ·
+   [规模探针](../../../artifacts/decompile/main-f0468-x72-scale/measurements.json)
+
 <a id="checked-composition-predicate-order-2026-12-08"></a>
 
 ## 已校验组合中的谓词效果顺序（2026-12-08）
