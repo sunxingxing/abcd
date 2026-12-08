@@ -1,5 +1,34 @@
 # 按用户要求进行的恢复条件审计
 
+<a id="phased-argument-dispatch-2026-12-08"></a>
+
+## 不抛错表达式中的实参异常派发（2026-12-08）
+
+1. **共因。** `RedDotManager.ets` 的严格比较本身无异常派发。
+   `Check` 已用外层 Reference 的调用位置证明 PC `606` 的 `??`
+   选区，但依赖组没有收到该位置，以严格比较来核对 PC `596`
+   的可选属性读取，未能证明原来的异常处理器。SDK 的成员调用、
+   导入绑定和保留选择结果的各变体复现相同调用引用拒绝。
+   [首坏点](../../../artifacts/decompile/main-f0500-red-dot-reference-groups/record.log) ·
+   [SDK 前后对照](../../../artifacts/decompile/main-f0500-red-dot-sdk-branch-probes/results.json)
+2. **近邻与反例。** O0/O2 覆盖同步和 `await`、本地成员与普通或
+   lazy 导入、可选链嵌套、保存值后续读取和两层 `catch`。行为对照
+   在各 getter、调用和后续事件抛错时核对接收者、位置和事件顺序；
+   单独把比较右侧 getter 前移会改变轨迹。`AuxiliaryViewModel.mjs`
+   的同签名拒绝仍在 PC `298`，当前证据不足以归为同一交接缺口。
+   [测试](../../../tests/integration/phased_argument_dispatch.mjs) ·
+   [相邻记录指令](../../../artifacts/decompile/main-f0500-auxiliary-view-model-first/instructions.log)
+3. **适用条件。** 外层 Reference 已以原调用或分阶段成员读取位置
+   成功完成实参证明，依赖选择可借用这个派发点。依赖自身的谓词、
+   分支效果、异常快照和执行顺序仍须各自成立。带独立字面量所有权
+   的 callee 沿用已有派发路径。实包设备行为尚未复验。
+4. **所有者。** `OperandSelections::Check` 把本来就计算的派发
+   交给 `CheckAll`。显式子选择和依赖组消费同一证据，最终源码流
+   继续独立复验。复用现有 `prefix_dispatch`，无新图、索引或求解；
+   136 条原有结果的图和相关求解计数在定向对照中一致。
+   [目标计数](../../../artifacts/decompile/main-f0500-red-dot-verified/f0500.log) ·
+   [基线计数](../../../artifacts/decompile/main-f0500-red-dot-baseline/real-profile.log)
+
 <a id="class-capture-before-iteration-recovery-2026-12-08"></a>
 
 ## 类捕获准备与迭代器验证的顺序（2026-12-08）

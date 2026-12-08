@@ -959,12 +959,12 @@ class OperandSelections {
         // already complete statement schedule keeps its original placement.
         const auto outer_property = arguments ? arguments->PendingMemberProperty(
             graph_, plan_, graph_.uses[operands[i].input.value]) : std::nullopt;
+        std::optional<OpId> local_dispatch;
         auto entry = Check(region, operands[i], previous, *execution, previous_input, argument, prefix_dispatch,
-                           inline_calls, outer_property, enclosing_lookup, group.lexical_anchor);
+                           inline_calls, outer_property, enclosing_lookup, group.lexical_anchor, local_dispatch);
         if (!entry) { complete = false; break; }
-        const auto* staged = entry->StagedCall();
-        const auto children_dispatch = staged ? std::optional{staged->callee} : prefix_dispatch;
-        if (staged) group.prefix_dispatch = children_dispatch;
+        if (local_dispatch) group.prefix_dispatch = local_dispatch;
+        const auto children_dispatch = local_dispatch ? local_dispatch : prefix_dispatch;
         entry->saved = operands[i].saved;
         // Use the exact placement that proved the corridor. A copy may
         // already be inline at this same occurrence before selection fusion.
@@ -1500,7 +1500,7 @@ class OperandSelections {
       std::optional<WorkBlockId> previous, OpId execution, std::optional<UseId> previous_input,
       std::optional<UseId> assignment, std::optional<OpId> prefix_dispatch, InlineReferences& inline_calls,
       std::optional<OpId> outer_property, std::optional<OpId> enclosing_lookup,
-      std::optional<OpId>& lexical_anchor) {
+      std::optional<OpId>& lexical_anchor, std::optional<OpId>& local_dispatch) {
     const auto consumer = selected_operand.consumer;
     const auto input = selected_operand.input;
     const auto transport = selected_operand.transport;
@@ -1582,6 +1582,11 @@ class OperandSelections {
       selected.ancestors.front() = reference->reference;
     }
     if (!ConditionPrefixes(region, selected, Placement::kConsumer, dispatch, &inline_calls, lexical_anchor)) return {};
+    // A dependent selection executes in this argument before its enclosing
+    // call. Pass down the Reference's checked dispatch, including when the
+    // final eager root cannot throw. Each child still proves its own sites.
+    if (reference && !reference->literal_callee && (reference->separate_stages || dispatch != execution))
+      local_dispatch = dispatch;
     return selected;
   }
   bool TrailingDefinitions(WorkBlockId at, OpId call, PhaseSelectionOperand& selected) {
