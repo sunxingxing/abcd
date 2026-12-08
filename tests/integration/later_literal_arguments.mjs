@@ -972,9 +972,100 @@ async function checkNestedPredicateSnapshot() {
   console.log(`${comparisons} nested predicate snapshot behavior comparisons`);
 }
 
+async function checkComposedPredicateReferences() {
+  const key = '"" + value?.syncState + "|" + value?.errorType + ""';
+  const lookup = `map.get(${key})`;
+  const cases = [
+    {name: 'try', expression: `output.set(name, ${lookup} ?? error.OTHER_ERROR)`, caught: true},
+    {name: 'await', expression: `output.set(name, ${lookup} ?? error.OTHER_ERROR)`, async: true},
+    {name: 'await-try', expression: `output.set(name, ${lookup} ?? error.OTHER_ERROR)`, async: true, caught: true},
+    {name: 'truth-test', expression: `output.set(name, ${lookup} || error.OTHER_ERROR)`, caught: true},
+    {name: 'retained', expression: 'output.set(name, saved ?? error.OTHER_ERROR)', prefix: `const saved = ${lookup};`, caught: true},
+  ];
+  async function observe(run, present, result, fault, replace) {
+    const trace = [], failure = {};
+    const at = (event, value) => {
+      trace.push(event);
+      if (trace.length === fault) throw failure;
+      return value;
+    };
+    const output = {get set() {
+      return at('set read', function (...values) {
+        assert.equal(this, output);
+        return at('set', values);
+      });
+    }};
+    const map = {get get() {
+      return at('get read', function (key) {
+        assert.equal(this, map);
+        assert.equal(key, present ? 'active|network' : 'undefined|undefined');
+        return at('get', result);
+      });
+    }};
+    const value = present ? {
+      get syncState() {
+        if (replace) {
+          Object.defineProperty(map, 'get', {value() { return at('new get', result); }});
+          Object.defineProperty(output, 'set', {value() { return at('new set', 'changed'); }});
+        }
+        return at('state', {[Symbol.toPrimitive]() { return at('coerce state', 'active'); }});
+      },
+      get errorType() { return at('error type', 'network'); },
+    } : null;
+    const error = {get OTHER_ERROR() { return at('fallback', 'unknown'); }};
+    const task = {
+      fetch(name) { assert.equal(name, 'app'); return at('fetch', value); },
+      fail(caught) { assert.equal(caught, failure); return at('catch', 'caught'); },
+    };
+    try {
+      return {trace, value: await run(output, map, error, task, 'app', value)};
+    } catch (caught) {
+      assert.equal(caught, failure);
+      return {trace, threw: true};
+    }
+  }
+  const load = async text => (await import('data:text/javascript,' + encodeURIComponent(text))).run;
+  let comparisons = 0;
+  for (const {name, expression, prefix = '', async = false, caught = false} of cases) {
+    const modifier = async ? 'async ' : '';
+    const parameters = 'output, map, error, task, name' + (async ? '' : ', value');
+    const body = `${async ? 'const value = await task.fetch(name);' : ''} ${prefix} return ${expression};`;
+    const text = `export ${modifier}function run(${parameters}) { ${caught ? `try { ${body} } catch(e) { return task.fail(e); }` : body} }`;
+    const source = join(root, 'composed-predicate-' + name + '.mjs');
+    writeFileSync(source, text);
+    const original = await load(text);
+    for (const level of [0, 2]) {
+      const output = join(root, 'composed-predicate-' + name + '-O' + level);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
+        `--opt-level=${level}`, `--output=${abc}`, source]);
+      execFileSync(structure, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${output} ${JSON.stringify(record?.source_failure)}`);
+      const recovered = await load(readFileSync(join(output, record.source), 'utf8'));
+      for (const present of [false, true]) for (const result of [undefined, null, false, 0, '', 'value']) {
+        const expected = await observe(original, present, result, 0, false);
+        for (let fault = 0; fault <= expected.trace.length; ++fault) {
+          assert.deepEqual(await observe(recovered, present, result, fault, false),
+            await observe(original, present, result, fault, false), `${output}/${present}/${result}/${fault}`);
+          ++comparisons;
+        }
+        const replaced = await observe(original, present, result, 0, true);
+        assert.equal(replaced.trace.includes('new set'), present && name === 'retained');
+        assert.ok(!replaced.trace.includes('new get'));
+        assert.deepEqual(await observe(recovered, present, result, 0, true), replaced);
+        ++comparisons;
+      }
+    }
+  }
+  console.log(`${comparisons} composed predicate Reference behavior comparisons`);
+}
+
 try {
   await checkEarlierComposedArguments();
   await checkNestedPredicateSnapshot();
+  await checkComposedPredicateReferences();
   await checkIndependentSelectionBeforeFields();
   await checkLinearLiteralReferences();
   await checkOptionalConstruction();

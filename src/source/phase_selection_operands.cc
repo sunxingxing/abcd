@@ -3045,6 +3045,16 @@ class OperandSelections {
     std::optional<OpId> saved_root, inline_root;
     const auto saved_roots = plan_.result_saved && plan_.result_saved->selection_prefixes
         ? std::span<const OpId>{plan_.result_saved->composition.roots} : std::span<const OpId>{};
+    const bool has_composed_roots = !saved_roots.empty() || !plan_.phase_compositions.empty();
+    const auto composed_root = [&](OpId root) {
+      budget_.Step(std::bit_width(saved_roots.size()));
+      if (std::binary_search(saved_roots.begin(), saved_roots.end(), root)) return true;
+      if (plan_.phase_compositions.empty()) return false;
+      const auto property = MemberProperty(graph_, plan_, root);
+      if (!property || !MemberReferenceInline(graph_, plan_, root, *property)) return false;
+      budget_.Step(std::bit_width(plan_.phase_compositions.size()));
+      return std::binary_search(plan_.phase_compositions.begin(), plan_.phase_compositions.end(), root);
+    };
     const auto record = [&](OpId id, UseId input, bool checked, bool composed = false,
                             std::optional<OpId> first = {}) {
       // The original corridor must visit complete earlier operands in source
@@ -3254,27 +3264,23 @@ class OperandSelections {
           continue;
         }
         if (op.exceptional == ExceptionalCompletion::kMayThrow && !corridors_.SameCatch(id, dispatch)) return Refuse(call, CallRouteGate::kPrefixCatch, id);
-        // A result-saved tree can contain an already checked Reference
-        // and its own selection. At its exact callee occurrence borrow the
-        // verified interval and advance to its Commit. The adjacent prefix
-        // events still use the outer dispatch and original operand order.
+        // A composed call can supply the predicate. At its exact callee
+        // occurrence borrow the verified interval through its Commit. The
+        // adjacent events still use the prefix's dispatch and operand order.
         std::optional<CompletedCall> saved_reference;
-        if (!saved_roots.empty() && root != id && (!saved_root || saved_root == root) &&
+        if (has_composed_roots && root != id && (!saved_root || saved_root == root) &&
             MemberReferenceInline(graph_, plan_, root, id) && MemberProperty(graph_, plan_, root) == id) {
-          budget_.Step(std::bit_width(saved_roots.size()));
-          if (std::binary_search(saved_roots.begin(), saved_roots.end(), root) &&
-              corridors_.SameCatch(root, dispatch)) {
+          if (composed_root(root) && corridors_.SameCatch(root, dispatch)) {
             saved_reference = ReferenceCommit(id, call, end, EvaluationKind::kRoot, {}, root, dispatch);
           }
         }
         if (saved_reference || saved_root == id) saved_root.reset();
-        else if (!saved_roots.empty()) {
+        else if (has_composed_roots) {
           if (saved_root && root != *saved_root && !Pure(op))
             return Refuse(call, CallRouteGate::kPrefixEvent, id);
           if (root != id && !Pure(op)) {
-            budget_.Step(std::bit_width(saved_roots.size()));
-            if (std::binary_search(saved_roots.begin(), saved_roots.end(), root)) {
-              // The saved subtree already proves the exact first read and
+            if (composed_root(root)) {
+              // The composed subtree already proves the exact first read and
               // internal event order. This corridor still has to reach its
               // root and match every original event's exception dispatch.
               saved_root = root;
