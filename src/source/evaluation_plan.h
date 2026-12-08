@@ -197,6 +197,11 @@ struct PhaseSelectionControl {
   std::optional<analysis::WorkBlockId> join;
   bool operator==(const PhaseSelectionControl&) const = default;
 };
+struct PhaseComposedJoin {
+  analysis::WorkBlockId block;
+  analysis::UseId argument;
+  bool operator==(const PhaseComposedJoin&) const = default;
+};
 // An explicit-call surface may need the saved receiver after the property
 // read. Keep that use in the common evaluation census from the start.
 enum class ReceiverUses : std::uint8_t { kMemberReference, kExplicit };
@@ -233,9 +238,14 @@ struct PhaseSelectionOperand {
   // Preserve the transport's pre-composition placement. Saving the selection
   // does not imply that the register copy itself has multiple observations.
   std::optional<OpEvaluation> transport_origin;
-  // The final selected argument meets an independently composed suffix at
-  // its original join. Both sides independently recheck this boundary.
-  std::optional<analysis::WorkBlockId> composed_join;
+  // The exact operand meets an independently composed suffix at its join.
+  // The enclosing argument may differ from the selected use inside it.
+  std::optional<PhaseComposedJoin> composed_join;
+  [[nodiscard]] const PhaseCallReference* ComposedReference() const {
+    if (!composed_join) return nullptr;
+    if (const auto* reference = std::get_if<PhaseCallReference>(&owner)) return reference;
+    return ancestors.empty() ? nullptr : &ancestors.front();
+  }
   bool copy_arms = false;
   // The callee read and invocation keep distinct original Before schedules.
   bool separate_stages = false;

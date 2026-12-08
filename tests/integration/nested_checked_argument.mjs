@@ -13,7 +13,22 @@ const cases = {
   direct: 'outer.run(take ? choices.a : choices.b, literal, checked)',
   reversed: 'outer.run(checked.make(left, right), literal, take ? choices.a : choices.b)',
 };
-const load = async source => (await import(`data:text/javascript,${encodeURIComponent(source)}`)).factory;
+const load = async (source, name = 'factory') =>
+  (await import(`data:text/javascript,${encodeURIComponent(source)}`))[name];
+
+function published(name, source, opt, api = 18) {
+  const input = join(directory, `${name}.js`);
+  const output = join(directory, `${name}-O${opt}`);
+  const abc = `${output}.abc`;
+  writeFileSync(input, source);
+  execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
+    `--record-name=${name}`, `--opt-level=${opt}`, `--output=${abc}`, input]);
+  execFileSync(engine, [abc, output, '--debug-artifacts', '--workers', '8']);
+  const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+  const row = records.find(record => record.planned_source?.endsWith(`/${name}.mjs`));
+  assert.ok(row?.source_complete, `${name}/O${opt}: ${JSON.stringify(row?.source_failure)}`);
+  return readFileSync(join(output, row.source), 'utf8');
+}
 
 function observe(factory, name, take, ready, fault, replace) {
   const events = [];
@@ -54,6 +69,46 @@ function observe(factory, name, take, ready, fault, replace) {
   return {value: run(), events};
 }
 
+function observeJoin(create, early, take, fault, replace) {
+  const events = [];
+  const marker = {};
+  const event = (label, value) => {
+    events.push(label);
+    if (label === fault) throw marker;
+    return value;
+  };
+  const owner = {}, state = {}, hooks = {};
+  const number = (label, value) => ({valueOf() { return event(label, value); }});
+  Object.defineProperty(owner, 'max', {configurable: true, get() {
+    return event('lookup', function(left, result) {
+      assert.equal(this, owner);
+      return event('invoke', [left, result]);
+    });
+  }});
+  Object.defineProperty(hooks, 'flag', {get() {
+    if (replace) Object.defineProperty(owner, 'max', {value() { return event('replacement'); }});
+    return event('flag', take);
+  }});
+  Object.defineProperty(state, 'scale', {get() {
+    return event('scale', number('coerce scale', 3));
+  }});
+  hooks.alt = () => event('alternate', number('coerce alternate', 5));
+  hooks.caught = error => {
+    assert.ok(error === marker || error instanceof ReferenceError);
+    return event(error === marker ? 'caught injected error' : 'caught TDZ', null);
+  };
+  let value;
+  try {
+    const expose = run => { if (early) value = run(11, number('coerce current', 2)); };
+    const run = create(owner, hooks, state, expose);
+    if (!early) value = run(11, number('coerce current', 2));
+  } catch (error) {
+    assert.equal(error, marker);
+    value = 'outer throw';
+  }
+  return {events, value};
+}
+
 try {
   let comparisons = 0;
   for (const [name, expression] of Object.entries(cases)) {
@@ -64,8 +119,6 @@ try {
       let another = other;
       return run;
     }`;
-    const input = join(directory, `${name}.js`);
-    writeFileSync(input, source);
     const original = await load(source);
     if (name === 'middle') {
       assert.deepEqual(observe(original, name, true, false, undefined, true).events,
@@ -74,20 +127,60 @@ try {
         ['outer get', 'choice b', 'middle', 'inner get', 'inner call', 'outer call']);
     }
     for (const opt of [0, 2]) {
-      const output = join(directory, `${name}-O${opt}`);
-      const abc = `${output}.abc`;
-      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
-        `--record-name=${name}`, `--opt-level=${opt}`, `--output=${abc}`, input]);
-      execFileSync(engine, [abc, output, '--debug-artifacts', '--workers', '8']);
-      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
-      const row = records.find(record => record.planned_source?.endsWith(`/${name}.mjs`));
-      assert.ok(row?.source_complete, `${name}/O${opt}: ${JSON.stringify(row?.source_failure)}`);
-      const recovered = await load(readFileSync(join(output, row.source), 'utf8'));
+      const recovered = await load(published(name, source, opt));
       const faults = [undefined, 'outer get', 'choice a', 'choice b', 'middle', 'inner get', 'inner call', 'outer call'];
       for (const take of [false, true]) for (const ready of [false, true]) {
         for (const fault of faults) for (const replace of [false, true]) {
           const args = [name, take, ready, fault, replace];
           assert.deepEqual(observe(recovered, ...args), observe(original, ...args), JSON.stringify([opt, ...args]));
+          ++comparisons;
+        }
+      }
+    }
+  }
+  const conditional = 'hooks.flag ? current : alternate';
+  const joins = {
+    'checked-suffix': `(${conditional}) * state.scale`,
+    'checked-first': `state.scale * (${conditional})`,
+    'retained-choice': 'choice * state.scale',
+  };
+  for (const [name, expression] of Object.entries(joins)) {
+    const retained = name === 'retained-choice' ? `const choice = ${conditional};` : '';
+    const source = `export function create(owner, hooks, initial, expose) {
+      const run = (left, current) => {
+        try {
+          const alternate = hooks.alt();
+          ${retained}
+          return owner.max(left, ${expression});
+        } catch (error) {
+          return hooks.caught(error);
+        }
+      };
+      expose(run);
+      let state = initial;
+      return run;
+    }`;
+    const original = await load(source, 'create');
+    if (name === 'checked-suffix') {
+      assert.deepEqual(observeJoin(original, true, true, undefined, true),
+        {events: ['alternate', 'lookup', 'flag', 'caught TDZ'], value: null});
+      assert.deepEqual(observeJoin(original, false, true, undefined, true), {
+        events: ['alternate', 'lookup', 'flag', 'scale', 'coerce current', 'coerce scale', 'invoke'],
+        value: [11, 6],
+      });
+    } else if (name === 'checked-first') {
+      assert.deepEqual(observeJoin(original, true, true, undefined, true),
+        {events: ['alternate', 'lookup', 'caught TDZ'], value: null});
+    }
+    for (const opt of [0, 2]) {
+      const recovered = await load(published(name, source, opt, 24), 'create');
+      const faults = [undefined, 'alternate', 'lookup', 'flag', 'scale',
+        'coerce current', 'coerce alternate', 'coerce scale', 'invoke'];
+      for (const early of [false, true]) for (const take of [false, true]) {
+        for (const fault of faults) for (const replace of [false, true]) {
+          const args = [early, take, fault, replace];
+          assert.deepEqual(observeJoin(recovered, ...args), observeJoin(original, ...args),
+            JSON.stringify([name, opt, ...args]));
           ++comparisons;
         }
       }
