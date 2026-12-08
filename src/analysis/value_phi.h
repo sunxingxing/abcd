@@ -31,7 +31,8 @@ enum class ValueIdentityMode : std::uint8_t { kComponents, kTrivialEquations };
 [[nodiscard]] std::variant<ValueIdentities, ValueSimplifyError> RefineValueIdentities(
     const ValueProgram&, std::span<const ValueId> components, SemanticBudget budget = {});
 // Add exact, edge-aligned equations between phis in the same block to an
-// already checked flat identity map. The source graph is unchanged.
+// already checked flat identity map, then close the resulting unanimous copy
+// and phi equations in place. Availability and source placement are separate.
 [[nodiscard]] std::variant<std::uint64_t, ValueSimplifyError> CoalesceValuePhis(
     const ValueProgram&, std::span<ValueId> identities, std::span<std::uint8_t> joined,
     SemanticBudget budget = {});

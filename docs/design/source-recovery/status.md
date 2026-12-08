@@ -1,5 +1,32 @@
 # 当前状态
 
+## 动态 ABC `f0507` · 平行 Phi 合并后的副本与汇合（2026-12-08）
+
+- `1359490/EditorPixelMapManager.mjs` 由拒绝转为完整。方法 `1359701`
+  保留 PC `932` 的 `HiLog.i` 查找、PC `968` 和 `1006` 的两次可选属性
+  读取，以及 PC `1025` 的调用。正式与调试源码同为 4,784 字节，逐字节
+  一致并通过 `node --check`。
+- 等价 Phi 证明在同一份身份表上继续归并变为一致的下游输入。复用既有
+  副本与 Phi 求解器，无新增 CFG、邻接表或 SCC 构建。源绑定的可用性、
+  环路激活与异常阶段校验仍按各自义务执行。
+- `235111d51` 的 `--workers 8` 定向基线对照 151 条，仅本条的源码和位置
+  制品变化。144 条非 `f0507` 对照记录的各阶段调用次数相同。`f0507`
+  的 7 条定向记录中，控制构建 873、求值 763、关闭求解 23 均相同；
+  完整发布新增了源码图投影 14 次（714 → 728）。
+- `value_phi_test` 和两项相关集成测试通过。O2 夹具新增 96 组行为对照，
+  覆盖更换 callee、两次 getter、隐式类型转换、调用与 catch 中被保存的值；
+  原基线在新夹具复现拒绝。保留真正写入不同值的反例。另三项定向单测
+  在 `235111d51` 上同断言失败。未做全量复测或应用内差分。
+- 顺序检查确认 `1532431/SealParamSheet.mjs` 和 `1655397/AiTransferTool.ets`
+  在该基线已经完整。下一条仍失败的是 `2037640/EdgeTrimer.mjs`，方法
+  `2043772`，PC `373`。
+  [定向对照](../../../artifacts/decompile/main-f0507-equation-closure-published/comparison.json) ·
+  [正式输出、位置与性能计数](../../../artifacts/decompile/main-f0507-equation-publication-evidence/verification.json) ·
+  [定向 CTest](../../../artifacts/decompile/main-f0507-equation-closure-final-tests/ctest.log) ·
+  [基线单测](../../../artifacts/decompile/main-f0507-equation-closure-baseline-tests/summary.log) ·
+  [基线集成测试](../../../artifacts/decompile/main-f0507-equation-publication-evidence/baseline-integration.log) ·
+  [通用性审计](shape-restrictions-audit.md#forwarded-parallel-phi-equations-2026-12-08)
+
 ## 动态 ABC `f0501` · 可选读取后参与比较的受守卫导入（2026-12-08）
 
 - `790934/a30.ets`、`868859/a34.ets` 由拒绝转完整。方法 `791865`

@@ -112,7 +112,7 @@ class ValueIdentityIndex {
       }
     }
     const auto refinement_bytes = mode == ValueIdentityMode::kTrivialEquations && mixed_
-        ? RefineTrivialEquations() : 0;
+        ? RefineTrivialEquations(canonical_) : 0;
     return {std::move(canonical_), stats_.collapsed_values, quota_.UsedBytes() + refinement_bytes, 0};
   }
 
@@ -126,9 +126,13 @@ class ValueIdentityIndex {
       if (id.value >= count || components[id.value] != id) throw Error::kInvalidGraph;
       canonical_.push_back(id);
     }
-    IndexEquations(/*seed_roots=*/false);
-    const auto bytes = equations_.empty() ? 0 : RefineTrivialEquations();
+    const auto bytes = RefineEquations(canonical_);
     return {std::move(canonical_), stats_.collapsed_values, quota_.UsedBytes() + bytes, 0};
+  }
+
+  std::size_t RefineEquations(std::span<ValueId> canonical) {
+    IndexEquations(/*seed_roots=*/false);
+    return equations_.empty() ? 0 : RefineTrivialEquations(canonical);
   }
 
  private:
@@ -233,7 +237,7 @@ class ValueIdentityIndex {
       ++stats_.collapsed_values;
     }
   }
-  std::size_t RefineTrivialEquations() {
+  std::size_t RefineTrivialEquations(std::span<ValueId> canonical) {
     // Unanimous phi inputs (Braun et al., CC 2013, section 2.2) can survive
     // the SCC pass when other members have multiple independent anchors.
     // Index distinct operand classes by consumer. Merge small-to-large so an
@@ -254,16 +258,16 @@ class ValueIdentityIndex {
     };
     const auto compare = [&](const Input& a, const Input& b) { quota_.Work(); return a < b; };
     std::pmr::set<Input, decltype(compare)> inputs(compare, &scratch);
-    const auto count = canonical_.size();
+    const auto count = canonical.size();
     quota_.Work(count);
     std::pmr::vector<Class> classes(count, {}, &scratch);
     std::pmr::vector<Equation> equations(count, {}, &scratch);
     std::pmr::vector<ValueId> ready(&scratch);
     for (std::uint32_t i = 0; i < count; ++i) {
       quota_.Work();
-      classes[i].parent = canonical_[i];
+      classes[i].parent = canonical[i];
       classes[i].identity = ValueId{i};
-      ++classes[canonical_[i].value].size;
+      ++classes[canonical[i].value].size;
     }
     const auto root = [&](ValueId id) {
       quota_.Work();
@@ -295,7 +299,7 @@ class ValueIdentityIndex {
         equations[owner.value].all_value_inputs = false;
         return;
       }
-      const auto input = canonical_[operand->value];
+      const auto input = canonical[operand->value];
       if (input != owner && inputs.insert({input, owner}).second) add(owner, input);
     };
     if (head_.empty()) {
@@ -304,7 +308,7 @@ class ValueIdentityIndex {
       for (const auto& use : graph_.uses) {
         quota_.Work();
         const auto owner = EquationOwner(use);
-        if (owner && canonical_[owner->value] == *owner) index_input(*owner, use);
+        if (owner && canonical[owner->value] == *owner) index_input(*owner, use);
       }
       for (std::uint32_t i = 0; i < count; ++i) {
         quota_.Work(); enqueue(ValueId{i});
@@ -314,7 +318,7 @@ class ValueIdentityIndex {
       for (std::uint32_t i = 0; i < count; ++i) {
         quota_.Work();
         const ValueId owner{i};
-        if (canonical_[i] != owner || !IsEquation(owner)) continue;
+        if (canonical[i] != owner || !IsEquation(owner)) continue;
         for (auto use = head_[i]; use; use = next_[use->value]) {
           quota_.Work(); index_input(owner, graph_.uses[use->value]);
         }
@@ -354,9 +358,9 @@ class ValueIdentityIndex {
       }
     }
     for (std::uint32_t i = 0; i < count; ++i) {
-      const auto canonical = classes[root(ValueId{i}).value].identity;
-      if (canonical_[i] == ValueId{i} && canonical != ValueId{i}) ++stats_.collapsed_values;
-      canonical_[i] = canonical;
+      const auto identity = classes[root(ValueId{i}).value].identity;
+      if (canonical[i] == ValueId{i} && identity != ValueId{i}) ++stats_.collapsed_values;
+      canonical[i] = identity;
     }
     return scratch.Peak();
   }
@@ -534,7 +538,11 @@ std::variant<std::uint64_t, ValueSimplifyError> CoalesceValuePhis(
   try {
     if (identities.size() != graph.values.size() || joined.size() != identities.size()) return Error::kInvalidGraph;
     PhiQuota quota(budget);
-    CoalescePhiEquations(graph, identities, quota, joined);
+    if (CoalescePhiEquations(graph, identities, quota, joined)) {
+      // Equal parallel phis can make downstream equations unanimous. Close
+      // those equations against the same flat map, without solving SCCs again.
+      ValueIdentityIndex(graph, quota, IdentityDomain::kCopiesAndPhis).RefineEquations(identities);
+    }
     return budget.work - quota.RemainingWork();
   } catch (Error error) { return error; }
   catch (const std::bad_alloc&) { return Error::kResourceLimit; }

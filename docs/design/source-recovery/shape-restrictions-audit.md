@@ -1,5 +1,34 @@
 # 按用户要求进行的恢复条件审计
 
+<a id="forwarded-parallel-phi-equations-2026-12-08"></a>
+
+## 平行 Phi 合并后的副本与汇合（2026-12-08）
+
+1. **共因。** `EditorPixelMapManager.mjs` 的两条上游 Phi 逐入边等价。
+   旧实现合并两者后，未继续传播到原来输入不一致的下游 Phi。PC `989`、
+   `999` 和 `1006` 的边因此还带有可消除的副本，第二段可选读取的
+   原址选区无法证明，PC `1025` 的调用丢失成员引用的内联计划。
+   [值与边追踪](../../../artifacts/decompile/main-f0507-editor-values-trace/record.log) ·
+   [旧 SDK 夹具拒绝](../../../artifacts/decompile/main-f0507-equation-publication-evidence/baseline-integration.log)
+2. **近邻与反例。** 分析层覆盖入边拆分、多个下游 join 和在原来两条
+   入边交换值的反例。O2 的 SDK 夹具覆盖显式复制链，并比较两个
+   getter、求值抛错点、调用接收者及 catch 中保留的值。把一条路径上的
+   保存改成不同值时，身份仍不相等。该 SDK 的相同源码在 O0 仍有
+   调用引用缺口。
+   [分析单测](../../../tests/unit/analysis/value_phi_test.cc) ·
+   [SDK 探针](../../../artifacts/decompile/main-f0507-equivalent-phi-sdk/results.json)
+3. **适用条件。** 先满足逐边等价，再传播只剩同一个输入身份的方程。
+   值域允许且代表值在原读点可用时，源码副本才可消除。异常阶段和
+   循环激活的校验分别约束源码读取，原图的 SSA 用点和异常边保留。
+   [正式输出与位置](../../../artifacts/decompile/main-f0507-equation-publication-evidence/verification.json)
+4. **所有者。** `CoalesceValuePhis` 在已有逐边等价合并成功后，把更新过的
+   身份表交给同一个一致输入求解器。求解器读取原有用点，原地更新身份表，
+   复用小集合并入大集合的工作队列，无 SCC 重算或重复扫描整图。
+   `BuildPhasedPhiCopies` 和复验共用所得身份事实。传播后新出现的
+   非一致、但逐边等价的另一组 Phi 仍需额外的等价证明。200、201、402
+   级下游 join 单测验证当前传播规模。
+   [定向产物对照](../../../artifacts/decompile/main-f0507-equation-closure-published/comparison.json)
+
 <a id="phased-imported-comparison-operand-2026-12-08"></a>
 
 ## 可选读取后参与比较的受守卫导入（2026-12-08）
