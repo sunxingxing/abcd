@@ -19010,3 +19010,32 @@ O0/O2 的同步与异步近邻保留相同的捕获帧时完整导出。另一�
    独立复验原区间和发布的精确使用点。沿用原图和原验证出口。
    [真实记录及位置对照](../../../artifacts/decompile/main-f0330-http-verified/comparison.json) ·
    [阶段计数](../../../artifacts/decompile/main-f0330-http-count-comparison/counts.json)
+
+## 成员调用的已证明区间进入后续选择（2026-12-08）
+
+1. **共因。** `f0357/2696136` 的 `get` 已可组合两个可选读取，
+   但调用结果经独立比较才到达外层选择。旧发现只找直接实参
+   或 Phi 臂。本轮跟踪证实早期路线已放置 `get` 的成员读取，
+   随后因没有发现外层条件而退回宽路线，宽路线又拒绝了其中
+   一个可选读取。
+   [阶段和原始操作数追踪](../../../artifacts/decompile/main-f0357-exposure-trace/app.log)
+2. **近邻和反例。** O0/O2、try/await、`??` 与 `||`、成员
+   基值读取、前置独立调用及多选区均有 SDK 探针。调用返回
+   `false`、0 或空串时，`??` 与 `||` 必须走不同路径。
+   实参读取可以替换前面取得的成员。内联参考仍调用旧成员，
+   提前完成内层读取的独立语句形态则可改变外层随后读取的
+   成员。逐事件抛错和强制转换按原行为核对。
+   [行为回归](../../../tests/integration/later_literal_arguments.mjs) ·
+   [SDK 定向结果](../../../artifacts/decompile/main-f0357-sync-sdk-verified/results.json)
+3. **适用条件。** 未发布的完整选择必须沿原测试的已放置
+   操作数观察到本轮完成的成员调用。前缀用原 callee 观察和
+   独立组合根核对调用的唯一位置，成功 Commit 必须到达后续
+   选择。对派发、保存阶段、实参顺序和外围选区的校验仍各自
+   成立。已完成的普通独立调用保持原字节。
+4. **所有者及成本。** [分相组合](../../../src/source/phase_composition.cc)
+   借已有选区、工作栈和访问标记发现后继消费。
+   [选区前缀](../../../src/source/phase_selection_operands.cc)
+   只借用已有成员调用区间和原 Commit 检查。选择证明和组合
+   证明均独立重放。未建立新的图、邻接表或全图求解。
+   [真实记录对照](../../../artifacts/decompile/main-f0357-sync-verified/comparison.json) ·
+   [阶段计数](../../../artifacts/decompile/main-f0357-sync-verified/measurements.json)

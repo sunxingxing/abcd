@@ -1,5 +1,38 @@
 # 当前状态
 
+## 动态 ABC `f0357` · 判空复用已完成的成员调用（2026-12-08）
+
+- `2696136/AppSyncStateManager.ets` 从拒绝转完整。普通导出在
+  方法 `2696540` PC `233` 恢复原生 `l154.get(...)`，并在
+  PC `270` 恢复外层 `set`。两次可选读取、拼接强制转换和
+  空值回退按原顺序执行。`get` 只调用一次；非空的假值原样传给
+  `set`。普通和调试源码逐字节一致，六个位置有非空映射。
+- 内层调用的独立组合通过后，旧流程只重放原有选区，未识别这个
+  结果还穿过判空比较供外层选择使用，后续宽路线又丢掉第一条选区。
+  现沿已发现测试的精确 inline 操作数查询本轮完成的调用，按原来
+  的选区入口复验，并借用其唯一成员读取到成功 Commit 的区间。
+  求值与异常派发仍由原独立证明检查。
+- 64 个 SDK 定向样例完整数 28 → 64，原先完整的 28 份源码
+  逐字节一致。27 项定向 CTest 通过，新增 1,000 组行为对照。
+  真实方法的两次调用用普通与宿主输出在 Node 下对照 106 组。
+  8 worker 对照 87 条真实记录，只有本条新增源码及位置。
+- 同一目标的定向导出用时 0.623 → 0.637 秒，峰值 RSS
+  91,226,112 → 93,405,184 字节。控制 19 → 26，源码投影 2 →
+  66，效果顺序查询 33 → 41，迭代器关闭求解维持 4，完成端口
+  求解维持 0。变化来自完整发布的后续阶段。发现使用已有的遍历
+  栈、标记和成员调用区间，无额外图构建或求解入口。验证范围为
+  定向样本，未进行整包、全量及设备差分。
+- 顺序复验 `f0361/359668`、`f0362/725440`、`f0363/720859`
+  均已完整且源码字节一致。下一条 `f0381/216473/
+  HdsNavDestinationDestPage.ets` 仍在方法 `217373` PC `318`
+  拒绝跨区成员引用。
+  [真实记录及位置对照](../../../artifacts/decompile/main-f0357-sync-verified/comparison.json) ·
+  [阶段计数](../../../artifacts/decompile/main-f0357-sync-verified/measurements.json) ·
+  [SDK 定向结果](../../../artifacts/decompile/main-f0357-sync-sdk-verified/results.json) ·
+  [真实表达式对照](../../../artifacts/decompile/main-f0357-sync-verified-behavior/behavior.json) ·
+  [CTest](../../../artifacts/decompile/main-f0357-sync-verified-ctest/ctest.log) ·
+  [后继定向复验](../../../artifacts/decompile/main-after-f0357-ordered-probes/results.json)
+
 ## 动态 ABC `f0330` · 分阶段调用复用已完成的早期操作数（2026-12-08）
 
 - `9626963/http.mjs` 从拒绝转完整。方法 `9627282` 在 PC `2240`

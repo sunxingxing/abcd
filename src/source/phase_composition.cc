@@ -682,6 +682,51 @@ class Composition {
     return plan_.operations[root.value].kind == EvaluationKind::kPhiInput ||
         FeedsUnplacedReference(root);
   }
+  bool ExposesReferencePredicate(std::span<const OpId> roots) {
+    // A repaired call may still supply a saved value to a test. Follow the
+    // test's exact inline operands before asking the existing selection
+    // replay to adopt the complete call interval.
+    ++stamp_;
+    const auto exposes = [&](OpId branch) {
+      auto& visit = visited_[graph_.ops[branch.value].block.value];
+      if (visit == stamp_) return false;
+      visit = stamp_;
+      stack_.clear();
+      stack_.push_back({branch});
+      while (!stack_.empty()) {
+        budget_.Step();
+        auto& frame = stack_.back();
+        const auto& operation = graph_.ops[frame.op.value];
+        if (frame.ordinal == operation.use_count) {
+          stack_.pop_back();
+          continue;
+        }
+        const UseId use{operation.first_use.value + frame.ordinal++};
+        const auto producer = EvaluationProducer(graph_, plan_, use);
+        if (!producer) continue;
+        if (RecoveredReference(*producer)) {
+          budget_.Step(1 + std::bit_width(roots.size()));
+          if (std::ranges::binary_search(roots, *producer)) return true;
+        }
+        const auto placement = Placement(*producer);
+        if (placement.kind == EvaluationKind::kInline && placement.consumer == use) {
+          Require(stack_.size() < stack_.capacity());
+          stack_.push_back({*producer});
+        }
+      }
+      return false;
+    };
+    for (const auto& region : regions_) {
+      budget_.Step();
+      if (Committed(region.branch) || !region.complete_phi) continue;
+      if (exposes(region.branch)) return true;
+      for (const auto& condition : region.conditions) {
+        budget_.Step();
+        if (exposes(condition.branch)) return true;
+      }
+    }
+    return false;
+  }
   bool ExposesCheckedArgumentSelection(OpId root) const {
     return references_[root.value].checked_argument_selection;
   }
@@ -1758,11 +1803,13 @@ static bool BuildAndPublishPhaseComposition(const ValueProgram& graph, Evaluatio
         })) roots.clear();
     proof.Account();
     if (!roots.empty()) {
-      // A completed earlier argument can now carry its independent selections
-      // through the later call's prefix. Reuse the existing discovery replay.
-      discover_selections = !deferred.calls.empty() || std::any_of(roots.begin(), roots.end(), [&](OpId root) {
-        budget.Step(); return proof.ExposesReferenceSelection(root);
-      });
+      // A completed call can supply a later predicate as well as an earlier
+      // argument. Reuse selection replay to validate the newly exposed path.
+      discover_selections = !deferred.calls.empty() ||
+          std::any_of(roots.begin(), roots.end(), [&](OpId root) {
+            budget.Step();
+            return proof.ExposesReferenceSelection(root);
+          }) || proof.ExposesReferencePredicate(roots);
       staged = proof.StagedProjections(edges, roots);
       if (replay_references) {
         budget.Array(replays, roots.size());
