@@ -490,6 +490,104 @@ async function compareModulePredicateSnapshots() {
   return comparisons;
 }
 
+async function compareInheritedLiteralPredicates() {
+  const resource = '{id: 7, type: 1, params: [], bundleName: "app", moduleName: "entry"}.id';
+  const lookup = `registry.context.resourceManager.getStringSync(${resource})`;
+  const choice = `self.state.type === Types.QUICK_PLAY &&
+      (self.state.text === ${lookup} || !StringUtils.isEmpty(self.state.subText))
+    ? (self.colorModeDark && self.state.text !== ${lookup} ? "dark" : "light")
+    : Color.Transparent`;
+  const cases = [
+    ['inherited', `return Row.backgroundColor(${choice});`],
+    ['captured', `return self.observe(() => Row.backgroundColor(${choice}), Row);`],
+    ['without-literal', `return Row.backgroundColor(${choice.replaceAll(resource, '7')});`],
+    ['earlier-value', `const value = ${choice}; return Row.backgroundColor(value);`],
+  ];
+  const dependency = 'export let registry, Types, StringUtils;\n' +
+    'export function set(r, t, s) { registry = r; Types = t; StringUtils = s; }';
+  async function load(file) {
+    const dependencyPath = join(dirname(file), 'color-dependency.mjs');
+    writeFileSync(dependencyPath, dependency);
+    const {set} = await import(pathToFileURL(dependencyPath));
+    const {run} = await import(pathToFileURL(file));
+    return {run, set};
+  }
+  function observe({run, set}, quick, match, empty, dark, stop, replace) {
+    const events = [], fault = {};
+    const at = (event, value) => {
+      events.push(event);
+      if (events.length === stop) throw fault;
+      return value;
+    };
+    const row = {get backgroundColor() {
+      return at('lookup color', function (value) {
+        assert.equal(this, row);
+        return at('invoke color', value);
+      });
+    }};
+    const manager = {getStringSync(id) {
+      assert.equal(this, manager);
+      assert.equal(id, 7);
+      if (replace) Object.defineProperty(row, 'backgroundColor', {value() {
+        assert.equal(this, row);
+        return at('invoke replacement', 'replacement');
+      }});
+      return at('resource', 'match');
+    }};
+    const state = {
+      get type() { return at('type', quick ? 1 : 0); },
+      get text() { return at('text', match ? 'match' : 'different'); },
+      get subText() { return at('subText', empty ? '' : 'content'); },
+    };
+    const self = {
+      get state() { return at('state', state); },
+      get colorModeDark() { return at('dark mode', dark); },
+      observe(callback, owner) { assert.equal(owner, row); return callback(); },
+    };
+    set({context: {resourceManager: manager}}, {QUICK_PLAY: 1},
+      {isEmpty(value) { return at('empty', value === ''); }});
+    Object.assign(globalThis, {Row: row, Color: {Transparent: 'clear'}});
+    try { return {events, value: run(self)}; }
+    catch (error) { assert.equal(error, fault); return {events, failed: true}; }
+    finally { delete globalThis.Row; delete globalThis.Color; }
+  }
+  let comparisons = 0, inline, earlier;
+  for (const [name, body] of cases) {
+    const input = join(directory, `inherited-predicate-${name}.mjs`);
+    writeFileSync(input, `import {registry, Types, StringUtils} from "./color-dependency.mjs";
+      export function run(self) { ${body} }`);
+    const original = await load(input);
+    if (name === 'inherited') inline = observe(original, true, true, false, true, 0, true);
+    if (name === 'earlier-value') earlier = observe(original, true, true, false, true, 0, true);
+    for (const level of [0, 2]) {
+      const label = `inherited-predicate-${name}-O${level}`;
+      const output = join(directory, label), abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
+      const recovered = await load(join(output, record.source));
+      for (const quick of [false, true]) for (const match of [false, true])
+      for (const empty of [false, true]) for (const dark of [false, true]) {
+        const inputs = [quick, match, empty, dark];
+        const expected = observe(original, ...inputs, 0, false);
+        for (let stop = 0; stop <= expected.events.length; ++stop) {
+          assert.deepEqual(observe(recovered, ...inputs, stop, false), observe(original, ...inputs, stop, false),
+            `${label}/${inputs}/${stop}`);
+          ++comparisons;
+        }
+        assert.deepEqual(observe(recovered, ...inputs, 0, true), observe(original, ...inputs, 0, true),
+          `${label}/${inputs}/replaced`);
+        ++comparisons;
+      }
+    }
+  }
+  assert.ok(inline.events.includes('invoke color') && earlier.events.includes('invoke replacement'));
+  return comparisons;
+}
+
 async function compareInlineReferencePrefixes() {
   const cases = [
     ['nullish', 'log.write', 'support.get(input.key ?? "fallback")', '??'],
@@ -1493,6 +1591,7 @@ async function compareNestedLiteralReferences() {
   const nestedStages = await compareNestedStages();
   const nestedConstruction = await compareNestedConstructionOperands();
   const modulePredicates = await compareModulePredicateSnapshots();
+  const inheritedPredicates = await compareInheritedLiteralPredicates();
   let comparisons = await compareConstruction();
   for (const [name, argument] of Object.entries(argumentsByShape)) {
     const awaited = name !== 'nativeChild';
@@ -1541,4 +1640,5 @@ async function compareNestedLiteralReferences() {
   console.log(`Nested stage references: ${nestedStages} behavior comparisons passed`);
   console.log(`Inline reference prefixes: ${inlineReferences} behavior comparisons passed`);
   console.log(`Guarded module predicates: ${modulePredicates} behavior comparisons passed`);
+  console.log(`Inherited literal predicates: ${inheritedPredicates} behavior comparisons passed`);
 }
