@@ -130,9 +130,100 @@ async function compareConditionalPostfix(scratch) {
   return comparisons;
 }
 
+async function compareConstructorPostfix(scratch) {
+  const variants = {
+    increment: 'return owner.send(new Record(index++, item?.name ?? "", item));',
+    decrement: 'return owner[owner.key](new Record(index--, item?.name ?? "", item));',
+    protected: `try { return owner.send(new Record(index++, item?.name ?? "", item)); }
+      catch (error) { return owner.caught(error); }`,
+    bypass: `const old = index++;
+      if (item === null) return owner.skip();
+      return owner.send(new Record(old, item.name ?? "", item));`,
+  };
+  const run = (create, initial, fail) => {
+    const trace = [];
+    const error = new Error(fail);
+    const mark = (event, value) => {
+      trace.push(event);
+      if (event === fail) throw error;
+      return value;
+    };
+    let rebound = false;
+    const owner = {
+      get send() {
+        return mark('method lookup', function(record) {
+          assert.equal(this, owner);
+          return mark('method call', record);
+        });
+      },
+      get key() { return mark('key', 'send'); },
+      skip() { return mark('skip', 'skipped'); },
+      caught(caught) {
+        assert.ok(caught === error || caught instanceof TypeError);
+        return mark('catch', caught === error ? 'marker' : 'TypeError');
+      },
+    };
+    const first = initial === 'coercible' ? { [Symbol.toPrimitive](hint) {
+      assert.equal(hint, 'number');
+      if (!rebound) {
+        rebound = true;
+        Object.defineProperty(owner, 'send', { value(record) {
+          assert.equal(this, owner);
+          return mark('replacement', record);
+        }});
+      }
+      return mark('conversion', 4n);
+    }} : initial;
+    const marker = { get name() { return mark('name', 0); } };
+    const missing = { get name() { return mark('name', undefined); } };
+    const Record = new Proxy(function() {}, { construct(target, [old, name, item], constructor) {
+      assert.equal(constructor, Record);
+      return mark('construct', { old, name, item: item === marker ? 'present' : item === missing ? 'missing' : null });
+    }});
+    const update = create(owner, Record, first);
+    const outcomes = [];
+    for (const item of [null, marker, missing, marker]) {
+      try { outcomes.push(update(item)); }
+      catch (caught) {
+        assert.ok(caught === error || caught instanceof TypeError);
+        outcomes.push(caught === error ? 'thrown marker' : 'thrown TypeError');
+      }
+    }
+    return { trace, outcomes };
+  };
+  let comparisons = 0;
+  for (const [name, body] of Object.entries(variants)) {
+    const text = `export function create(owner, Record, initial) {
+      let index = initial;
+      return item => { ${body} };
+    }`;
+    const { create: original } = await asModule(text);
+    const input = join(scratch, `constructor-postfix-${name}.js`);
+    writeFileSync(input, text);
+    for (const api of [18, 24]) for (const opt of [0, 2]) {
+      const output = join(scratch, `constructor-postfix-${name}-${api}-O${opt}`);
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
+        `--opt-level=${opt}`, `--output=${output}.abc`, input]);
+      execFileSync(engine, [`${output}.abc`, output, '--debug-artifacts', '--workers', '8']);
+      const { records } = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${output}: ${JSON.stringify(record?.source_failure)}`);
+      const { create: recovered } = await asModule(readFileSync(join(output, record.source), 'utf8'));
+      for (const value of [-0, 1n, 'coercible', Symbol('index')]) {
+        for (const fault of ['', 'method lookup', 'conversion', 'name', 'construct', 'method call']) {
+          assert.deepEqual(run(recovered, value, fault), run(original, value, fault), `${name}/${api}/O${opt}/${fault}`);
+          ++comparisons;
+        }
+      }
+    }
+  }
+  return comparisons;
+}
+
 const scratch = mkdtempSync(join(process.cwd(), 'abcd-postfix-assignment-retry-'));
 let compared = 0;
 try {
+  console.log(`${await compareConstructorPostfix(scratch)} constructor postfix comparisons`);
   for (const [name, body] of Object.entries(fixtures)) {
     const source = `export function run(o, i, n) { ${body} }`;
     const original = (await asModule(source)).run;
@@ -143,7 +234,7 @@ try {
       const output = join(scratch, label);
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${version}`,
         `--opt-level=${opt}`, `--output=${output}.abc`, input]);
-      execFileSync(engine, [`${output}.abc`, output, '--debug-artifacts', '--workers', '1']);
+      execFileSync(engine, [`${output}.abc`, output, '--debug-artifacts', '--workers', '8']);
       const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
       const [record] = manifest.records.filter(item => item.source_status !== 2);
       if (name === 'literal') {
