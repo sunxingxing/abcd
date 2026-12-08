@@ -102,7 +102,8 @@ class TreeBuilder {
               RecoveryMode recovery = RecoveryMode::kCompleteOnly,
               TreeBuildPurpose purpose = TreeBuildPurpose::kFunction,
               const ClassInitializerTreeInput* class_input = nullptr,
-              const analysis::ValueEnvironments* admitted_environments = nullptr)
+              const analysis::ValueEnvironments* admitted_environments = nullptr,
+              InitialIterationCheck iteration_check = InitialIterationCheck::kInDraft)
       : graph_(graph),
         control_(control),
         evaluation_(evaluation),
@@ -117,7 +118,8 @@ class TreeBuilder {
         incoming_(incoming),
         exceptions_(exceptions),
         recovery_(recovery),
-        class_input_(class_input), admitted_environments_(admitted_environments) {}
+        class_input_(class_input), admitted_environments_(admitted_environments),
+        iteration_check_(iteration_check) {}
 
   FunctionSyntax ReleaseFailedSyntax() {
     if (!tree_.names.empty()) syntax_.names = std::move(tree_.names);
@@ -584,15 +586,7 @@ class TreeBuilder {
     }
     if (enumeration_) {
       CheckSemantics();
-      WitnessScope witness(*this,TreeObligation::kForInRecovery,At(evaluation_.for_in->loops.front().acquisition));
-      auto recovery=VerifyInitialForInRecovery(tree_,*flow_->original,{bytes_,work_});
-      if(const auto* error=std::get_if<TreeStructureError>(&recovery)) {
-        if(*error==TreeStructureError::kResourceLimit)throw Error::kResourceLimit;
-        if(*error==TreeStructureError::kWorkLimit)throw Error::kWorkLimit;
-        Fail(Error::kSemantics,*error,TreeObligation::kForInRecovery);
-      }
-      // The same initial protocol checker returns only completed work and peak.
-      Step(std::get<TreeStorage>(recovery).work);
+      CheckIterationRecovery();
       return FinishFunction();
     }
     if (forest_.recovery_stop) {
@@ -3153,13 +3147,9 @@ class TreeBuilder {
     }
   }
   void CheckIterationRecovery() {
-    WitnessScope witness(*this,TreeObligation::kForOfRecovery,At(evaluation_.for_of->identity.loops.front().acquisition));
-    auto verified=VerifyInitialForOfRecovery(tree_,*flow_->original,{bytes_,work_});
-    if(const auto* error=std::get_if<TreeStructureError>(&verified)) {
-      if(*error==TreeStructureError::kResourceLimit)throw Error::kResourceLimit;
-      if(*error==TreeStructureError::kWorkLimit)throw Error::kWorkLimit;
-      Fail(Error::kSemantics,*error,TreeObligation::kForOfRecovery);
-    }
+    if (iteration_check_ == InitialIterationCheck::kAfterDescendantClasses) return;
+    auto verified = CheckInitialIterationRecovery(graph_, evaluation_, tree_, *flow_->original, {bytes_, work_});
+    if (const auto* failure = std::get_if<FunctionTreeFailure>(&verified)) throw *failure;
     // Initial recovery checks its own peak and retains no projection graph.
     Step(std::get<TreeStorage>(verified).work);
   }
@@ -3335,7 +3325,30 @@ class TreeBuilder {
   const ClassInitializerTreeInput* class_input_ = nullptr;
   bool class_outer_ = false;
   const analysis::ValueEnvironments* admitted_environments_;
+  InitialIterationCheck iteration_check_;
 };
+
+std::variant<TreeStorage, FunctionTreeFailure> CheckInitialIterationRecovery(
+    const analysis::ValueProgram& graph, const EvaluationPlan& evaluation, const FunctionTree& tree,
+    const OriginalFlow& original, analysis::SemanticBudget budget) {
+  const bool for_of = original.iterations.has_value();
+  if (!for_of && original.enumerations.empty()) return TreeStorage{};
+  auto checked = for_of ? VerifyInitialForOfRecovery(tree, original, budget)
+                        : VerifyInitialForInRecovery(tree, original, budget);
+  if (const auto* storage = std::get_if<TreeStorage>(&checked)) return *storage;
+  const auto error = std::get<TreeStructureError>(checked);
+  if (error == TreeStructureError::kResourceLimit) return Error::kResourceLimit;
+  if (error == TreeStructureError::kWorkLimit) return Error::kWorkLimit;
+  const auto acquisition = for_of ? evaluation.for_of->identity.loops.front().acquisition
+                                  : evaluation.for_in->loops.front().acquisition;
+  FunctionTreeFailure failure{Error::kSemantics};
+  failure.method = tree.method;
+  failure.cause = error;
+  failure.tree = TreeFailureEvidence{
+      for_of ? TreeObligation::kForOfRecovery : TreeObligation::kForInRecovery,
+      OperationLocation(graph, acquisition, tree.method)};
+  return failure;
+}
 
 std::variant<ConstructedFunction, FunctionTreeFailure> BuildFunctionTree(
     const analysis::ValueProgram& graph, const ControlPlan& control,
@@ -3435,12 +3448,12 @@ std::variant<ExceptionFunctionDraft, FunctionTreeFailure> BuildExceptionFunction
     const EvaluationPlan& evaluation, FunctionSyntax syntax,
     ExpressionConstants constants, analysis::SemanticBudget budget,
     const IncomingCaptureTree* incoming, FunctionSyntax* failed_syntax,
-    const analysis::ValueEnvironments* admitted_environments) {
+    const analysis::ValueEnvironments* admitted_environments, InitialIterationCheck iteration_check) {
   const MethodPerformanceScope performance(MethodPhase::kTree);
   const auto staged = WithResultStages(exceptions, evaluation);
   TreeBuilder builder(graph, staged.control.skeleton, evaluation,
       std::move(syntax), constants, budget, incoming, &staged, RecoveryMode::kCompleteOnly,
-      TreeBuildPurpose::kFunction, nullptr, admitted_environments);
+      TreeBuildPurpose::kFunction, nullptr, admitted_environments, iteration_check);
   try {
     return builder.Build();
   } catch (Error error) { return error;

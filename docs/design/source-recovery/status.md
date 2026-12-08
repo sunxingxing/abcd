@@ -1,5 +1,34 @@
 # 当前状态
 
+## 动态 ABC `f0490` · 类捕获准备与迭代器验证的顺序（2026-12-08）
+
+- `2557029/HHFileUtil.mjs` 转完整。方法 `2557740` 保留 PC `535`
+  的 `for…of`、PC `1016` 的词法读取和 PC `2677` 的 `closeSync`
+  调用。正式与调试导出的 25,113 字节逐字节一致，Node 语法检查
+  通过。锁定 SDK 对原文的带引号导出名报错，改为等价标识符拼写的
+  验证副本通过 O0/O2 回编。
+- 分相类创建者仍先通过独立的树语义和捕获绑定检查，待类成员准备
+  完成后，在发布前执行原来的迭代器恢复检查。复用该阶段已有的
+  原始流、作用域、捕获和完成端口证据。原验证器及其准入条件不变。
+- 136 条 `--workers 8` 定向对照只有目标记录由拒绝转完整，其余
+  135 条制品逐字节一致。SDK 的 20 种配置完成 630 组 Node 行为
+  对照，覆盖类捕获、闭包逃逸、迭代器与枚举。23 项定向 CTest 通过
+  22 项，`class_member_omissions_source_test` 的第 34 行在同一主线
+  基线也复现失败。
+- 同一选择的 `for…in` 和无类 `for…of` 对照的效果顺序、控制、
+  源码图投影与关闭求解计数逐项相同。真实记录从提前拒绝推进到完整
+  源码投影，关闭入口与关闭求解仍为 3 次和 2 次。下一条是
+  `f0500/405797/RedDotManager.ets`，方法 `406011` 的 PC `620`
+  仍拒绝，向前追到 PC `581` 的条件臂，PC `596` 取属性的派发
+  没有接到已验证的纯执行锚点。
+  [制品对照](../../../artifacts/decompile/main-f0490-hhfileutil-final/comparison.json) ·
+  [位置](../../../artifacts/decompile/main-f0490-hhfileutil-final/positions.json) ·
+  [行为对照](../../../artifacts/decompile/main-hhfileutil-class-iteration-behavior/candidate.log) ·
+  [定向测试](../../../artifacts/decompile/main-hhfileutil-integration-final/ctest.log) ·
+  [基线断言](../../../artifacts/decompile/main-hhfileutil-class-omissions-baseline/baseline.log) ·
+  [构图计数](../../../artifacts/decompile/main-hhfileutil-class-iteration-cost/counts.json) ·
+  [通用性审计](shape-restrictions-audit.md#class-capture-before-iteration-recovery-2026-12-08)
+
 ## 动态 ABC `f0468` · 成员实参谓词的共享字面量（2026-12-08）
 
 - `4340693/y15.mjs` 由拒绝转完整。方法 `4341165` 保留 PC `652`

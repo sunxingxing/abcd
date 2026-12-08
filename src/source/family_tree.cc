@@ -1031,12 +1031,17 @@ class FamilyTrees {
         constants.invocation_owner = &context;
         constants.forwarding_captures = derived_captures ? &*derived_captures : nullptr;
       }
+      const bool prepares_classes = !class_plans.creators.empty() && class_plans.creators[i].has_value();
+      const bool defer_iteration_check = phase && prepares_classes &&
+          ((evaluation.for_of && !evaluation.for_of->identity.loops.empty()) ||
+           (evaluation.for_in && !evaluation.for_in->loops.empty()));
       auto constructed = [&]() -> ConstructedFunction {
         if (phase) {
           const auto build_draft = [&](FunctionSyntax* failed) {
             return BuildExceptionFunctionDraft(graph, phase->Phases().TreeInput(phase->Body()),
                 evaluation, std::move(syntax.syntax), constants, left_, incoming ? &*incoming : nullptr,
-                failed, admitted_environments());
+                failed, admitted_environments(),
+                defer_iteration_check ? InitialIterationCheck::kAfterDescendantClasses : InitialIterationCheck::kInDraft);
           };
           auto result = build_draft(&syntax.syntax);
           if (const auto* failure = std::get_if<FunctionTreeFailure>(&result);
@@ -1127,7 +1132,7 @@ class FamilyTrees {
             admitted_environments()));
       }();
       Admit(constructed.RetainedBytes(), 1); Step(constructed.work);
-      if(!class_plans.creators.empty() && class_plans.creators[i]){
+      if (prepares_classes) {
         Require(constructed.flow.has_value(), FamilyTreeError::kContext);
         Require(ClassStackAvailable(), FamilyTreeError::kResourceLimit);
         const CaptureTree parent{constructed.tree, *constructed.flow, carried.rows, source_carried,
@@ -1182,6 +1187,14 @@ class FamilyTrees {
                         left_, nullptr, TreeControlCheck::kFresh, nullptr, admitted_environments()));
         Admit(checked.flow.RetainedBytes(), 1); Step(checked.work);
         constructed.flow = std::move(checked.flow);
+        if (defer_iteration_check) {
+          // The original tree proof is refreshed after class bodies fill their
+          // capture bindings. Verify the previously deferred iterator check
+          // against that same original flow before the creator can publish.
+          const auto iteration = Take<TreeStorage, FunctionTreeFailure>(CheckInitialIterationRecovery(
+              graph, evaluation, constructed.tree, *constructed.flow->original, left_));
+          Step(iteration.work);
+        }
       } else Require(!evaluation.class_projection.sendable_allocation, FamilyTreeError::kContext);
       // Naming evidence is creation-specific and must survive arena growth and
       // capture/module alias insertion. The runtime name stays creation-proven

@@ -1,5 +1,32 @@
 # 按用户要求进行的恢复条件审计
 
+<a id="class-capture-before-iteration-recovery-2026-12-08"></a>
+
+## 类捕获准备与迭代器验证的顺序（2026-12-08）
+
+1. **共因。** `HHFileUtil.mjs` 的 PC `1054` 词法守卫在迭代异常
+   入口需要核验 PC `1016` 的源读取。其绑定有明确的作用域和分配
+   点，但初始检查在类成员准备前运行，捕获普查不完整，
+   `AnalyzeFlowUnits` 保守拒绝该绑定的动态分配对应关系。同一
+   迭代验证器也供 `for…in` 使用。 [守卫](../../../artifacts/decompile/main-f0490-hhfileutil-guard-owner/record.log) ·
+   [捕获普查](../../../artifacts/decompile/main-f0490-hhfileutil-capture-census/record.log)
+2. **近邻与反例。** 在外部类捕获、跨迭代保留读取闭包、循环内类
+   捕获、无关类与普通闭包共存四种形态，SDK O0/O2 均复现旧版
+   拒绝并在本轮恢复。普通闭包与同形 `for…in` 的原输出逐字节
+   一致。现有 `flow_units_test` 继续拒绝不完整的外部捕获普查与
+   绕过分配的控制路径。 [基线](../../../artifacts/decompile/main-hhfileutil-class-iteration-fixtures/baseline.json) ·
+   [夹具产物](../../../artifacts/decompile/main-hhfileutil-class-iteration-verified/comparison.json) ·
+   [动态分配反例](../../../tests/unit/source/flow_units_test.cc)
+3. **适用条件。** 分相方法已识别迭代协议，且现有家族准备计划负责
+   填充它的类成员捕获。草稿提供已校验的树和原始流供类准备使用；
+   后续通过统一迭代检查重新核对单元、读写、关闭和异常派发，之后
+   才能继续发布。缺失捕获或迭代语义无法证明时仍按原条件拒绝。
+4. **所有者。** `FamilyTrees` 在原有类成员准备和语义复验后调用
+   共用的 `CheckInitialIterationRecovery`，沿用早期入口同一套
+   检查与诊断。移动这一次检查没有增加图或求解入口。定向控制
+   用例的构图和关闭计数持平。 [计数](../../../artifacts/decompile/main-hhfileutil-class-iteration-cost/counts.json) ·
+   [正式产物对照](../../../artifacts/decompile/main-f0490-hhfileutil-final/comparison.json)
+
 <a id="shared-immediate-in-published-predicate-2026-12-08"></a>
 
 ## 成员实参谓词的共享字面量（2026-12-08）
