@@ -812,9 +812,10 @@ LiteralFieldCandidates IndexLiteralFieldCandidates(const ValueProgram& graph,
     // Rederive its full order below; top-level composition membership is not
     // an additional identity or execution-count obligation.
     const bool proposed =
-        represented[a.value] == *call &&
         saved.kind == EvaluationKind::kInline &&
-        saved.consumer == graph.ops[call->value].first_use;
+        saved.consumer == graph.ops[call->value].first_use &&
+        (represented[a.value] == *call ||
+         (!represented[a.value] && PublishedEagerOwner(graph, plan, *call, false)));
     if (!proposed && (saved.kind != EvaluationKind::kRoot ||
                       saved.temporary != TemporaryReason::kCrossRegionValue))
       continue;

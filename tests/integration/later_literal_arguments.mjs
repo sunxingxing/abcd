@@ -791,6 +791,104 @@ async function checkIndependentSelectionBeforeFields() {
   console.log(`${comparisons} independent selection and literal behavior comparisons`);
 }
 
+async function checkNestedLaterFieldArguments() {
+  const originalJSON = globalThis.JSON;
+  async function observe(run, flag, field, fault, replace) {
+    const events = [];
+    const marker = new Error('operand failure');
+    const event = (name, value) => {
+      events.push(name);
+      if (name === fault) throw marker;
+      return value;
+    };
+    const owner = {}, encoder = {};
+    Object.defineProperty(owner, 'send', {configurable: true, get() {
+      return event('lookup send', function(...args) {
+        assert.equal(this, owner);
+        return event('send', {then(resolve, reject) {
+          events.push('await');
+          if (fault === 'await') reject(marker);
+          else resolve(args);
+        }});
+      });
+    }});
+    Object.defineProperty(encoder, 'stringify', {configurable: true, get() {
+      return event('lookup stringify', function(value) {
+        assert.equal(this, encoder);
+        return event('stringify', originalJSON.stringify(value));
+      });
+    }});
+    const options = Object.fromEntries(['first', 'second'].map(name => [name, {get detail() {
+      if (replace) Object.defineProperty(owner, 'send', {value: () => event('new send')});
+      return event(name, name);
+    }}]));
+    const data = {
+      get id() {
+        if (replace) Object.defineProperty(encoder, 'stringify', {value: () => event('new stringify')});
+        return event('id', 13);
+      },
+      get value() { return event('value', 21); },
+      get flag() { return event('field choice', field); },
+      get kind() { return event('kind', 'linear'); },
+    };
+    const caught = error => {
+      assert.equal(error, marker);
+      return event('catch', 'caught');
+    };
+    globalThis.JSON = encoder;
+    try {
+      return {events, value: await run(owner, flag, options, encoder, data, caught)};
+    } finally {
+      globalThis.JSON = originalJSON;
+    }
+  }
+  let comparisons = 0;
+  const load = async text => (await import('data:text/javascript,' + encodeURIComponent(text))).run;
+  const choice = '{id: data.id, value: data.value, kind: data.flag ? "on" : "off"}';
+  const linear = '{id: data.id, value: data.value, kind: data.kind}';
+  for (const [name, argument] of [
+    ['global', `JSON.stringify(${choice})`],
+    ['parameter', `json.stringify(${choice})`],
+    ['direct', choice],
+    ['linear', `json.stringify(${linear})`],
+  ]) {
+    const text = `export async function run(owner, flag, options, json, data, caught) {
+      try {
+        return await owner.send(flag ? options.first.detail : options.second.detail, ${argument});
+      } catch (error) {
+        return caught(error);
+      }
+    }`;
+    const input = join(root, `nested-later-field-${name}.js`);
+    writeFileSync(input, text);
+    const original = await load(text);
+    for (const level of [0, 2]) {
+      const output = join(root, `nested-later-field-${name}-O${level}`);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(structure, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${output} ${JSON.stringify(record?.source_failure)}`);
+      const recovered = await load(readFileSync(join(output, record.source), 'utf8'));
+      for (const take of [false, true]) for (const field of [false, true]) {
+        for (const fault of [undefined, 'lookup send', 'first', 'second', 'lookup stringify',
+          'id', 'value', 'field choice', 'kind', 'stringify', 'send', 'await']) {
+          for (const replace of [false, true]) {
+            const expected = await observe(original, take, field, fault, replace);
+            assert.ok(!expected.events.includes('new send') && !expected.events.includes('new stringify'));
+            assert.deepEqual(await observe(recovered, take, field, fault, replace), expected,
+              `${output}/${take}/${field}/${fault}/${replace}`);
+            ++comparisons;
+          }
+        }
+      }
+    }
+  }
+  console.log(`${comparisons} nested later field behavior comparisons`);
+}
+
 async function checkEarlierComposedArguments() {
   const argument = 'new Type(event, {action: input?.action, name: input?.name})';
   const expression = `target.report(${argument}, input?.id, input?.info)`;
@@ -1174,6 +1272,7 @@ async function checkStagedLiteralPrefix() {
 }
 
 try {
+  await checkNestedLaterFieldArguments();
   await checkStagedLiteralPrefix();
   await checkEarlierComposedArguments();
   await checkNestedPredicateSnapshot();
