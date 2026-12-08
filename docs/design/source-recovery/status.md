@@ -1,5 +1,34 @@
 # 当前状态
 
+## 外部动态 ABC · 字面量分支中的迭代器搬运（2026-12-08）
+
+- `f0262/899889` 的 `FeatureRecommendManager.mjs` 普通导出转完整。
+  方法 `900949` 在 PC `760` 读取数组的 `push`，构造包含七个
+  字段的实参后在 PC `2536` 调用。两个颜色字段的回退分支各自
+  构造对象和空数组。字面量的覆盖检查把已经由循环证明接管的纯
+  寄存器搬运算成了额外的源码求值。
+- 字面量覆盖复用 `IsForOfTransport` 和 `IsForInTransport`。两边
+  对同一份字面量成员计数，继续验证原合流边、各成员的成功提交、
+  异常派发和循环关闭。没有新图、索引或求解入口。
+- Release 对照 `51520c148`，13 个 ABC 的 59 条记录以
+  `--workers 8` 定向导出。完整数 57 → 58，原有 57 份完整源码、
+  两类位置及全部声明和元数据逐字节一致。新源码通过 Node 语法检查，
+  查验了包括两次回退分配及原调用在内的 10 个源码位置。
+- 15 项定向 CTest 通过。新增 SDK O0/O2 夹具通过 584 组行为对照，
+  覆盖提前返回、嵌套循环、`try`、`for…in`、原接收者和迭代器
+  关闭。O2 中额外执行独立调用的分支仍需单独证明。真实方法在 Node
+  中用原指令重建的行为作 133 组隔离对照，普通及宿主输出均吻合。
+- 定向关闭求解 145 次、完成端口求解 24 次，两个计数均不变。
+  新进入后续阶段的 `f0262` 增加 18 次效果顺序构建与 131 次源码
+  投影。所有定向导出的候选峰值 RSS 为 344,752,128 字节。
+  下一条 `f0265/914793` 在方法 `914965` 的 PC `474` 仍拒绝。
+  [覆盖拒绝轨迹](../../../artifacts/decompile/main-f0262-literal-arm-trace/real.log) ·
+  [逐条对照](../../../artifacts/decompile/main-f0262-final-parity/comparison.json) ·
+  [原始位置](../../../artifacts/decompile/main-f0262-final-parity/positions.json) ·
+  [定向 CTest](../../../artifacts/decompile/main-f0262-regression/ctest.log) ·
+  [真实方法行为](../../../artifacts/decompile/main-f0262-regression/behavior.log) ·
+  [通用性审计](shape-restrictions-audit.md#字面量分支中的迭代器搬运2026-12-08)
+
 ## 外部动态 ABC · 内层构造完成后的多处读取（2026-12-08）
 
 - `f0230/389204` 的 `h5.mjs` 与 `f0247/357754` 的 `a6.mjs`

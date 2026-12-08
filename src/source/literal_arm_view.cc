@@ -1,6 +1,8 @@
 #include "literal_arm_view.h"
 
 #include "evaluation_aliases.h"
+#include "for_in_evaluation.h"
+#include "for_of_evaluation.h"
 
 namespace abcd::source {
 namespace {
@@ -66,11 +68,21 @@ LiteralArmIndex::LiteralArmIndex(const ValueProgram& graph, const EvaluationPlan
   std::size_t total = 0;
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     budget.Step();
-    if (view_.events[i]) { ++counts_[view_.events[i]->allocation.value]; ++total; }
     const auto& op = graph.ops[i];
+    // Count every literal member in both sides of the coverage equation.
+    if (const auto& event = view_.events[i]) {
+      ++counts_[event->allocation.value];
+      ++total;
+      ++prefix_[dominators.nodes[op.block.value].begin + 1];
+      continue;
+    }
+    const OpId id{static_cast<std::uint32_t>(i)};
+    // The loop plan already owns its pure copies. Their edges and any
+    // completion payloads remain subject to independent control checks.
     if (op.life == ValueLife::kLive && !ControlOnly(op) &&
         plan.operations[i].kind != EvaluationKind::kAlias &&
-        plan.operations[i].kind != EvaluationKind::kElidedPure)
+        plan.operations[i].kind != EvaluationKind::kElidedPure &&
+        !IsForOfTransport(graph, plan, id) && !IsForInTransport(graph, plan, id))
       ++prefix_[dominators.nodes[op.block.value].begin + 1];
   }
   for (std::size_t i = 0; i < graph.blocks.size(); ++i) {
