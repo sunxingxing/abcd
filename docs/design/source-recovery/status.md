@@ -1,5 +1,39 @@
 # 当前状态
 
+## 动态 ABC `f0330` · 继承汇合点的颜色实参（2026-12-08）
+
+- `2753546/ExtendableBarMotion.mjs` 从拒绝转完整。方法 `2753943`
+  在 PC `412` 恢复原生 `Row.backgroundColor(...)`，保留先取成员、
+  再判定颜色、最后用原接收者调用的顺序。PC `170`、`246`、
+  `285`、`300`、`311`、`384`、`412` 均保留非空位置。
+  普通导出只写一份 16,498 字节源码，与调试源码逐字节一致，
+  通过 Node 语法检查。
+- 内层颜色条件沿用外层的汇合点，内层控制节点没有独立续接。
+  旧发现只从独立续接查询结果 Phi，因而无法证明条件中分阶段
+  写入的资源字面量属于外层调用的实参。现在从同一份已检查的控制
+  计划查询决策的已有汇合点，沿用原字面量所有者、SSA 实参位置
+  和完整区间验证。没有新增图、索引、重建或求解。
+- 对 `e4e63555f` 用 `--workers 8` 定向对照 85 条，目标转完整，
+  其余 84 条状态、源码、位置、声明和元数据逐字节一致。86 个
+  SDK 探针完整数 68 → 86，26 项相关 CTest 全过，新增 1,176 组
+  SDK 行为比较。已有宿主输出中的两个回调分别完成 850 与 360
+  组真实源码隔离对照，覆盖重复资源读取、成员替换和逐事件抛错。
+- 同一 ABC 的 10 条定向选择使用 8 个实际 worker，一次配对导出的
+  墙钟为 1.294 → 1.178 秒，峰值 RSS 179,503,104 →
+  180,224,000 字节。控制构建 394 → 415，效果顺序 585 → 592，
+  源码图投影 456 → 523，包含恢复方法继续执行的下游复验。
+  关闭入口及完成端口求解均为零。单方法重复 100、200、201、
+  400 次原生调用均完整，约 63、133、144、391 毫秒。未运行
+  设备差分、整包扫描和 `big.abc`。
+- 顺序中的下一条拒绝为 `7045581/NpsDisplayLogic.mjs`，
+  方法 `7046197`，PC `531`。
+  [定向对照](../../../artifacts/decompile/main-f0330-motion-final/comparison.json) ·
+  [源码位置](../../../artifacts/decompile/main-f0330-motion-final/positions.json) ·
+  [CTest](../../../artifacts/decompile/main-f0330-motion-ctest/ctest.log) ·
+  [颜色轨迹](../../../artifacts/decompile/main-f0330-motion-behavior/result.json) ·
+  [高度轨迹](../../../artifacts/decompile/main-f0330-motion-stack-behavior/result.json) ·
+  [配对及规模测量](../../../artifacts/decompile/main-f0330-motion-final-measurements/results.json)
+
 ## 动态 ABC · 分相调用中的完整早期实参（2026-12-08）
 
 - `f0328/3167775 FormInnerReportApiImpl.mjs` 与

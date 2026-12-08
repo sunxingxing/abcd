@@ -1405,8 +1405,12 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
         discarded_selections->push_back(std::move(effect));
       }
     }
-    const auto enclosing_value = continuation && !multiple[continuation->value]
-        ? phis[continuation->value] : std::nullopt;
+    // Nested decisions can inherit their enclosing arm's follow. The
+    // checked decision still identifies the result observed by the caller.
+    const auto result_join = continuation ? continuation :
+        node.decision ? SelectionDecisionJoin(graph, control, branch_id, decision_joins) : std::nullopt;
+    const auto enclosing_value = result_join && !multiple[result_join->value]
+        ? phis[result_join->value] : std::nullopt;
     auto& sequence_scratch = *std::pmr::new_delete_resource();
     std::pmr::vector<ConditionPrefix> condition_prefixes(&sequence_scratch);
     std::size_t condition_count = 0, condition_block_count = 0, prefix_count = 0;
