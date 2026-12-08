@@ -18779,3 +18779,26 @@ O0/O2 的同步与异步近邻保留相同的捕获帧时完整导出。另一�
    区间内收集线性，按已索引的效果终点查询，连续前缀按原事件逐个
    验证。删除了先试存储形态、再跑一次区间的回退。无新增图、邻接
    复制或求解。 [定向对照](../../../artifacts/decompile/main-f0314-getter-verified/comparison.json)
+
+## Member installations inside an already nested literal (2026-12-08)
+
+1. **共因。** `RecordTutorials/935078` 的数组内对象带有访问器。
+   原字面量计划已拥有其对象及数组元素的求值，外层成员引用区间仍将
+   访问器创建与安装计作两次独立事件。O0/O2 的最小夹具只需要一个
+   条件字段和数组内一个 getter，即复现相同的调用拒绝和区间缺口。
+   [原计数](../../../artifacts/decompile/main-f0322-array-census-trace/getter_only-O2.log) ·
+   [缩减夹具](../../../artifacts/decompile/main-f0322-tutorials-minimized/results.json)
+2. **近邻。** 用例覆盖数组内对象、两层嵌套、getter/setter 配对、
+   对象方法与条件字段组合，以及在查找成员之前已完成的独立字面量。
+   反例让早期属性读取替换成员 getter，必须调用替换后的函数；真正
+   的实参内读取则必须调用先前取得的函数。getter、setter 只在实际
+   使用时执行。分相和特殊数组协议仍由各自已有的证明处理。
+   [SDK 用例](../../../tests/integration/nested_literal_call_reference.mjs)
+3. **适用条件。** 原成员计划已证实安装属于对象，并且
+   `LiteralPlan::nested` 给出该对象的原有嵌套用途。此时外层区间
+   复用完整的原生字面量事件边界。独立对象、未证明的字面量和另外
+   的访问器使用仍按原规则检查。发布依然核对成员、实参、调用和异常。
+4. **所有者。** [字面量归属](../../../src/source/logical_evaluation.h)
+   通过已有索引常数时间查询，供普通选区发现与区间复核共用。
+   函数创建、属性描述符和对象内容的独立复核仍保留。无额外邻接
+   复制、索引重建或求解。 [真实产物对照](../../../artifacts/decompile/main-f0322-tutorials-verified/comparison.json)

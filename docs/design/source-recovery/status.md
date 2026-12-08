@@ -1,5 +1,30 @@
 # 当前状态
 
+## 动态 ABC `f0322` · RecordTutorials.mjs 的内嵌访问器（2026-12-08）
+
+- `933470/RecordTutorials.mjs` 完整发布。方法 `935078` 的 PC 704
+  恢复为原生成员调用。条件字段、资源对象中的 getter、数组和操作
+  回调仍在原来的实参和顺序执行。
+- 原字面量证明已经接管内嵌对象的创建及访问器安装，外层选区区间
+  却再次将其计为独立效果，造成成员引用与实参区间断开。求值与
+  选区复用 `LiteralPlan` 已有的嵌套使用及成员安装归属。独立对象
+  仍在原始安装点延长自己的区间。无新增图、索引或求解。
+- 请求 `--workers 8` 的定向对照共 72 条记录。目标由拒绝转完整，
+  其余 71 条的状态和已发布制品逐字节一致。PC 704 保留非空调用
+  位置，发布代码通过 Node 语法检查。17 项 CTest 通过，新增 224
+  组 O0/O2 访问器轨迹和真实调用对既有宿主版的 364 组隔离对照。
+  200、201、400 个访问器的夹具均完整。旧的两个异常处理断言仍期待
+  拒绝，已改用 getter 抛错时的 catch 状态行为对照，主线基线亦通过。
+- 同一 ABC 的四条定向选择实际创建四个工作线程。一次配对对照耗时
+  0.340 → 0.368 秒，峰值 RSS 68,648,960 → 69,140,480 字节。
+  控制计数 200 → 247、效果顺序 161 → 196、源码投影 0 → 131，
+  迭代器关闭及完成端口求解均为零。原版拒绝后停止，候选完成下游
+  树生成和独立复核。全量语料、`big.abc`、设备执行仍未重跑。
+  [产物对照](../../../artifacts/decompile/main-f0322-tutorials-verified/comparison.json) ·
+  [计时计数](../../../artifacts/decompile/main-f0322-tutorials-verified/measurements.json) ·
+  [CTest](../../../artifacts/decompile/main-f0322-tutorials-targeted-tests/ctest.log) ·
+  [隔离行为](../../../artifacts/decompile/main-f0322-real-behavior/result.json)
+
 ## 动态 ABC `f0314`、`f0321` · TextMessageFullScreen.mjs 的条件实参（2026-12-08）
 
 - `f0314/599622` 与 `f0321/653628` 均完整发布。两份方法在 PC

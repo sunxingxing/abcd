@@ -895,7 +895,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     // argument; the literal and enclosing interval still own its evaluation.
     const auto member = evaluation.operations[id.value].kind == EvaluationKind::kModuleGuard &&
         !modules.peers.empty() ? modules.peers[id.value] : std::optional{id};
-    return member && LocalLiteralMember(evaluation, *member) && enclosing_value && nested_argument(*enclosing_value);
+    return member && LocalLiteralMember(graph, evaluation, *member) && enclosing_value && nested_argument(*enclosing_value);
   };
   const auto ordered_event = [&](OpId id) {
     const auto& op = graph.ops[id.value];

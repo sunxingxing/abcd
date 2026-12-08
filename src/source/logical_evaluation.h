@@ -11,10 +11,21 @@ struct ClosedPureOperands;
 class ClassKeyOperands;
 // The literal plan owns these events through the aggregate expression.
 // Staged definitions retain their own events until an outer interval checks them.
-inline bool LocalLiteralMember(const EvaluationPlan& plan, analysis::OpId id) {
+inline bool LocalLiteralMember(const analysis::ValueProgram& graph, const EvaluationPlan& plan,
+    analysis::OpId id) {
   const auto kind = plan.operations[id.value].kind;
-  return kind == EvaluationKind::kNestedLiteral ||
-      (kind == EvaluationKind::kInitializer && !IsStagedLiteral(plan.literals ? &*plan.literals : nullptr, id));
+  if (kind == EvaluationKind::kNestedLiteral) return true;
+  if (kind == EvaluationKind::kInitializer)
+    return !IsStagedLiteral(plan.literals ? &*plan.literals : nullptr, id);
+  if (kind != EvaluationKind::kMemberProjection || !plan.literals) return false;
+  const auto owners = EvaluationMemberOwners(plan);
+  const auto owner = owners.empty() ? std::nullopt : owners[id.value];
+  // Literal nesting already owns installs on an embedded object, including
+  // the paired function creation. Standalone objects still extend their
+  // interval at each projected member's original operation.
+  const auto& nested = plan.literals->nested;
+  return owner && owner->value < nested.size() && nested[owner->value] &&
+      std::holds_alternative<analysis::ValueObjectAllocation>(graph.ops[owner->value].operation);
 }
 inline bool NativeStagedField(const analysis::ValueProgram& graph, const EvaluationPlan& plan,
     analysis::OpId id) {
