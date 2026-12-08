@@ -245,7 +245,7 @@ struct ObjectRange {
 struct SelectionIndex {
   std::vector<std::optional<std::size_t>> headers, objects;
   std::vector<SelectionConsumer> consumers;
-  std::vector<std::optional<OpId>> fields, expressions;
+  std::vector<std::optional<OpId>> fields, expressions, discarded_prefix_parents;
   std::vector<std::optional<std::size_t>> continuations;
   std::vector<std::uint8_t> scoped_continuations;
   std::vector<std::uint8_t> construction_consumers;
@@ -618,9 +618,11 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
     if (region.parent || !region.complete_phi) continue;
     Require(!index.headers[region.header.value]); index.headers[region.header.value] = i;
   }
+  bool staged_objects = false;
   if (plan.literals) for (std::size_t i = 0; i < plan.literals->objects.size(); ++i) {
     budget.Step(); const auto& object = plan.literals->objects[i];
     if (object.form != LiteralForm::kStatements || ArrayOwnsStagedObject(*plan.literals, object)) continue;
+    staged_objects = true;
     index.objects[object.allocation.value] = i;
     for (std::uint32_t j = 0; j < object.count; ++j) {
       budget.Step(); index.fields[plan.literals->definitions[object.first + j].value] = object.allocation;
@@ -1075,6 +1077,45 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
     index.first_selections[index.object_roots[allocation.value]->value] = branch;
   }
   budget.Release(candidate_roots.capacity() * sizeof(std::optional<OpId>));
+  if (staged_objects && !regions.empty() && std::ranges::any_of(references.calls, [&](bool call) {
+        budget.Step(); return call;
+      })) {
+    const auto discarded = [&](OpId id) {
+      return NormalDiscardedExpression(graph.ops[id.value], BeforeLogicalFusion(graph, plan, id.value));
+    };
+    // A discarded expression can reach the next staged field directly or
+    // through the discarded result of the selection terminating this corridor.
+    // These links only propose an owner. The reference domain still consumes
+    // and checks the entire event interval in its original order.
+    for (const auto tail : corridors.tails) {
+      budget.Step();
+      std::optional<OpId> parent;
+      if (tail && index.headers[tail->value]) {
+        const auto& region = regions[*index.headers[tail->value]];
+        if (const auto use = index.consumers[region.branch.value].InlineUse()) {
+          const auto owner = std::get<OpId>(graph.uses[use->value].owner);
+          const auto block = graph.ops[owner.value].block;
+          if (discarded(owner) && corridors.Follows(region.join, block) &&
+              corridors.corridor[block.value] != corridors.corridor[tail->value])
+            parent = owner;
+        }
+      }
+      for (auto at = tail; at; at = corridors.previous[at->value]) {
+        budget.Step();
+        const auto& block = graph.blocks[at->value];
+        for (auto n = block.op_count; n != 0; --n) {
+          budget.Step();
+          const OpId id{block.first_op.value + n - 1};
+          if (index.fields[id.value]) {
+            parent = NormalLiteralPrefixField(graph.ops[id.value]) ? std::optional{id} : std::nullopt;
+          } else if (parent && discarded(id)) {
+            if (index.discarded_prefix_parents.empty()) budget.Array(index.discarded_prefix_parents, graph.ops.size());
+            index.discarded_prefix_parents[id.value] = parent;
+          }
+        }
+      }
+    }
+  }
   return index;
 }
 std::vector<std::size_t> SelectionOrder(const ValueProgram& graph, std::span<const SelectionRegion> regions,
@@ -2658,6 +2699,12 @@ struct ReferenceRouteIndex {
       parents[i] = std::get<OpId>(graph.uses[index.object_consumers[i]->value].owner);
       for (const auto field : std::span(index.group_fields).subspan(group.first_field, group.field_count)) {
         budget.Step(); if (!parents[field.value]) parents[field.value] = OpId{static_cast<std::uint32_t>(i)};
+      }
+    }
+    if (literals && !index.discarded_prefix_parents.empty()) {
+      for (std::size_t i = 0; i < parents.size(); ++i) {
+        budget.Step();
+        if (!parents[i]) parents[i] = index.discarded_prefix_parents[i];
       }
     }
     // A sealed Reference can feed a later selection or argument without

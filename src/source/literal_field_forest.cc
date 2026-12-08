@@ -1130,7 +1130,8 @@ NormalLiteralReplay IndexNormalLiteralPrefixes(const ValueProgram& graph,
       budget.Step();
       const auto range = fields.fields[field.value];
       if (range.count) {
-        Require(sequence.Before(previous, field) && NormalLiteralPrefixField(graph.ops[field.value]) &&
+        Require((reference_owned || sequence.Before(previous, field)) &&
+            NormalLiteralPrefixField(graph.ops[field.value]) &&
             range.first <= fields.prefixes.size() && range.count <= fields.prefixes.size() - range.first);
         ++definitions;
         const auto lower = previous;
@@ -1138,14 +1139,14 @@ NormalLiteralReplay IndexNormalLiteralPrefixes(const ValueProgram& graph,
           budget.Step();
           Require(prefix.value < count && !seen[prefix.value]++ && fields.prefix_fields[prefix.value] == field &&
               !fields.commits[prefix.value] && !plan.argument_prefixes.Owns(prefix) &&
-              sequence.Before(previous, prefix) && sequence.Before(prefix, field));
+              (reference_owned || (sequence.Before(previous, prefix) && sequence.Before(prefix, field))));
           const auto& operation = graph.ops[prefix.value];
           const auto placement = BeforeLogicalFusion(graph, plan, prefix.value);
           Require(reference_owned ? LinearArgumentEffect(operation, placement)
                          : NormalDiscardedExpression(operation, placement));
-          // References independently replay the staged object's
-          // full interval. The ordinary verifier visits those roots in
-          // their original schedule instead of attributing them twice.
+          // VerifyLogicalValues already replayed the staged object's exact
+          // reference interval, including selected paths between fields. The
+          // ordinary verifier has only the uncontracted linear corridors.
           if (!reference_owned) {
             replay.next[tail.value] = prefix;
             replay.previous_field[prefix.value] = lower;
