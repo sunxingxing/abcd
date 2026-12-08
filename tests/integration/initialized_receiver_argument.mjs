@@ -179,9 +179,73 @@ async function observeChecked(make, expectedArgs, fail, invokeEarly) {
   return {events, earlyResult, lateResult};
 }
 
+const receiverCalls = [
+  ['receiver_call', 'return this.transform(data, this.msgId ?? -1);'],
+  ['receiver_linear', 'return this.transform(data, this.msgId);'],
+  ['receiver_split', 'if (data < 0) return this.msgId; return this.transform(data, this.msgId ?? -1);'],
+  ['receiver_join', 'if (data < 0) observe(this); return this.transform(data, this.msgId ?? -1);'],
+  ['receiver_catch', 'try { observe(this); } catch (error) { observe(error); } ' +
+    'return this.transform(data, this.msgId ?? -1);'],
+  ['receiver_nested', 'return this.transform(api.prepare(data), this.msgId ?? -1);'],
+  ['receiver_dominates', 'observe(this); if (data < 0) return this.msgId; ' +
+    'return this.transform(data, this.msgId ?? -1);'],
+  ['receiver_async', 'return await this.transform(data, this.msgId ?? -1);', true],
+];
+
+async function observeReceiverCall(extend, data, message, fail) {
+  const events = [];
+  const fault = {};
+  let callback, instance, early;
+  const event = (label, value) => {
+    events.push(label);
+    if (label === fail) throw fault;
+    return value;
+  };
+  const invoke = async () => {
+    try { return await callback.call(Object.create(null), data); }
+    catch (error) {
+      if (error === fault) return 'fault';
+      assert.ok(error instanceof ReferenceError, String(error));
+      return 'ReferenceError';
+    }
+  };
+  class Base {
+    constructor(options) {
+      callback = options.onRecvData;
+      early = invoke();
+    }
+    get transform() {
+      assert.equal(this, instance);
+      return event('lookup', function(value, msgId) {
+        assert.equal(this, instance);
+        return event('call', [value, msgId]);
+      });
+    }
+    get msgId() {
+      assert.equal(this, instance);
+      Object.defineProperty(this, 'transform', {
+        value() { return event('replacement'); },
+      });
+      return event('msgId', message);
+    }
+  }
+  const observe = value => {
+    if (value instanceof ReferenceError) return event('caught receiver');
+    if (value === fault) return event('caught fault');
+    assert.equal(value, instance);
+    return event('observe receiver');
+  };
+  const api = {prepare(value) { return event('argument', value + 1); }};
+  instance = new (extend(Base, observe, api))();
+  const earlyResult = await early;
+  const earlyEvents = events.splice(0);
+  return {earlyResult, earlyEvents, lateResult: await invoke(), events};
+}
+
 let comparisons = 0;
 let superComparisons = 0;
 let checkedComparisons = 0;
+let receiverCallComparisons = 0;
 try {
   for (const [name, body, implicitSuper] of fixtures) {
     const source = `export function extend(Base) {
@@ -251,9 +315,37 @@ try {
       }
     }
   }
+  for (const [name, body, isAsync] of receiverCalls) {
+    const source = `export function extend(Base, observe, api) {
+      return class Box extends Base { constructor() {
+        super({onRecvData: ${isAsync ? 'async ' : ''}(data) => { ${body} }});
+      } };
+    }`;
+    writeFileSync(join(work, name + '.js'), source);
+    const {extend: original} = await load(source);
+    for (const opt of [0, 2]) {
+      const {record, output} = recover(name, opt);
+      assert.equal(record.source_complete, true, `${output}: ${JSON.stringify(record.source_failure)}`);
+      const {extend: recovered} = await load(readFileSync(join(output, record.source), 'utf8'));
+      for (const data of [-1, 2]) for (const message of [null, 31]) {
+        const expected = await observeReceiverCall(original, data, message);
+        assert.equal(expected.earlyResult, 'ReferenceError');
+        assert.deepEqual(expected.earlyEvents, name === 'receiver_catch' ? ['caught receiver'] : []);
+        assert.ok(!expected.events.includes('replacement'));
+        if (expected.events.includes('call'))
+          assert.ok(expected.events.indexOf('lookup') < expected.events.indexOf('msgId'));
+        for (const fail of [undefined, ...new Set([...expected.earlyEvents, ...expected.events])]) {
+          assert.deepEqual(await observeReceiverCall(recovered, data, message, fail),
+            await observeReceiverCall(original, data, message, fail), `${name}/O${opt}/${data}/${message}/${fail}`);
+          ++receiverCallComparisons;
+        }
+      }
+    }
+  }
   console.log(`Initialized receiver arguments: ${comparisons} behavioral comparisons`);
   console.log(`Implicit super receivers: ${superComparisons} behavioral comparisons`);
   console.log(`Pre-super receiver arguments: ${checkedComparisons} behavioral comparisons`);
+  console.log(`Pre-super member calls: ${receiverCallComparisons} behavioral comparisons`);
 } finally {
   rmSync(work, {recursive: true, force: true});
 }

@@ -18699,3 +18699,30 @@ O0/O2 的同步与异步近邻保留相同的捕获帧时完整导出。另一�
 [原版与候选 SDK 形态](../../../artifacts/decompile/main-f0151-utilother-generator-fixtures/results.json) ·
 [捕获与关闭行为](../../../tests/integration/generator_yield_reference.mjs) ·
 [真实样本对照](../../../artifacts/decompile/main-f0151-utilother-yield-acceptance/comparison.json)
+
+## Dominated checks of a captured receiver (2026-12-08)
+
+1. **共因。** `Call/602435` 在读取方法属性和计算空值实参之间
+   有同一接收者槽的第二个初始化检查。原求值区间保留该检查为独立
+   抛出事件，无法把已读属性与调用放进同一 Reference。O0/O2 的
+   直接调用、普通实参和先求值其他实参的独立夹具在旧版复现。
+   [普通路线跟踪](../../../artifacts/decompile/main-f0282-guard-normal-trace/before-O2.log) ·
+   [新旧编译对照](../../../artifacts/decompile/main-f0282-receiver-variants/results.json)
+2. **近邻。** 夹具覆盖提前返回、只支配部分控制路径的检查、支配
+   所有路径的检查、检查失败后从 catch 恢复、async 以及 getter 替换
+   已取出的属性。较早的外部对象 getter 后才出现第一次接收者检查的
+   反例没有成功支配前提，保持原拒绝。跨 cell 推导和多个分支成功但
+   没有一个共同支配点的情况仍未覆盖。
+   [行为夹具](../../../tests/integration/initialized_receiver_argument.mjs)
+3. **适用条件。** 原家族证明已确认捕获槽只会从标记变成同一成功
+   构造的接收者，并校验读和检查的原始指令。只有先前检查的成功
+   支配后续读时，后续检查才可消除。异常路线从实际 Commit 起算；
+   同块从成功检查之后起算。getter、捕获槽的实际读、分支、调用和
+   异常暂存仍分别验证。夹具对提前调用断言 ReferenceError，且对
+   到达 catch 的情况验证后续检查仍能抛出。
+4. **所有者。** [家族接收者证明](../../../src/source/family_tree.cc)
+   在原效果顺序的完整支配区间上对检查点排序和扫描，复用已有
+   `kReceiverGuard` 结果供普通和分相求值及发布检查使用。新增临时
+   存储随已知载体的检查数线性增长，排序为 O(K log K)，无邻接复制、
+   重建或新数据流求解。下游验收计数及 64 条定向产物对照见
+   [发布验证](../../../artifacts/decompile/main-f0282-call-verified/comparison.json)。
