@@ -2727,6 +2727,7 @@ class OperandSelections {
     OpId producer;
     UseId input;
     OpId consumer;
+    bool reference_argument;
     std::size_t events = 0;
     std::optional<std::size_t> group;
   };
@@ -2736,7 +2737,7 @@ class OperandSelections {
     return suffix != eager_suffixes_.end() && suffix->producer == producer ? &*suffix : nullptr;
   }
   void IndexEagerSuffixes(std::span<const OperandSelection> operands) {
-    struct Boundary { OpId consumer; UseId input; };
+    struct Boundary { OpId consumer; UseId input; bool reference_argument; };
     std::vector<Boundary> boundaries;
     // Siblings have already been ordered by consumer and use. Only eager
     // groups need a suffix, beginning after their final selected operand.
@@ -2747,9 +2748,22 @@ class OperandSelections {
       while (end < operands.size() && operands[end].consumer == consumer) {
         budget_.Step(); eager |= operands[end++].eager;
       }
-      if (eager) {
+      bool reference_argument = false;
+      if (plan_.phase_prefix_domain == PhasePrefixDomain::kSelection &&
+          plan_.receiver_uses == ReceiverUses::kMemberReference &&
+          !EvaluationMayThrow(graph_, plan_, consumer)) {
+        // A pure eager expression can be saved as one earlier argument. Its
+        // remaining inputs must stay inside that expression, before the next
+        // argument, when the enclosing Reference consumes it.
+        if (const auto input = SavedArgument(consumer, true)) {
+          const auto call = std::get<OpId>(graph_.uses[input->value].owner);
+          reference_argument = NeedsMemberReference(graph_, plan_, call) &&
+              ReferenceArguments::PendingProperty(graph_, plan_, call).has_value();
+        }
+      }
+      if (eager || reference_argument) {
         if (boundaries.size() == boundaries.capacity()) budget_.Step(boundaries.size());
-        boundaries.push_back({consumer, operands[end - 1].input});
+        boundaries.push_back({consumer, operands[end - 1].input, reference_argument});
       }
       first = end;
     }
@@ -2775,7 +2789,7 @@ class OperandSelections {
       if (!shape || shape->inputs != InputEvaluation::kEager || shape->NeedsSnapshot(plan_, *consumer, occurrence.role) ||
           PredicateSnapshot(graph_, owner, occurrence.operand) || !corridors_.FuseSemantics(id, *consumer, input)) continue;
       if (eager_suffixes_.size() == eager_suffixes_.capacity()) budget_.Step(eager_suffixes_.size());
-      eager_suffixes_.push_back({id, input, *consumer});
+      eager_suffixes_.push_back({id, input, *consumer, boundary->reference_argument});
     }
     if (eager_suffixes_.empty()) return;
     for (std::size_t i = 0; i < graph_.ops.size(); ++i) {
@@ -2926,6 +2940,12 @@ class OperandSelections {
       record(selection.branch, regions_[region_index.At(selection.branch)].join);
       if (selection.transport) record(*selection.transport);
       for (const auto prefix : selection.prefix) record(prefix);
+      for (const auto& operand : selection.operands) {
+        budget_.Step();
+        const auto* suffix = Suffix(operand.producer);
+        if (suffix && suffix->reference_argument && suffix->consumer == root && suffix->input == operand.argument)
+          record(suffix->producer);
+      }
     }
   }
   struct LiteralPrefix {
@@ -3335,9 +3355,11 @@ class OperandSelections {
           // A checked earlier predicate also owns the eager operands of its
           // prefix roots. Check the same argument and dispatch at this exact
           // inline occurrence without advancing past the predicate branch.
-          if (root != id && kind == EvaluationKind::kInline && !child && !child_prefix) {
-            if (const auto* step = earlier_step(root); step && !step->join && begin_earlier_selection(id, *step))
-              continue;
+          if (root != id && !child && !child_prefix) {
+            const auto* step = earlier_step(root);
+            const auto read = corridors_.ModuleGuardRead(id);
+            const bool owned = kind == EvaluationKind::kInline || (read && roots_[read->value] == root);
+            if (owned && step && !step->join && begin_earlier_selection(id, *step)) continue;
           }
           return Refuse(call, CallRouteGate::kPrefixEvent, id);
         }
@@ -3681,7 +3703,8 @@ class OperandSelections {
           if (suffix && suffix->consumer == consumer && suffix->input > last) {
             if ((pending_argument && pending_argument != root) || !follows(suffix->input))
               return Refuse(consumer, CallRouteGate::kLaterEvent, id);
-            if (EvaluationMayThrow(graph_, plan_, id) && !corridors_.SameCatch(id, dispatch))
+            if (EvaluationMayThrow(graph_, plan_, id) && !(suffix->reference_argument
+                ? corridors_.PreservesCatchAt(id, dispatch) : corridors_.SameCatch(id, dispatch)))
               return Refuse(consumer, CallRouteGate::kLaterCatch, id);
             pending_argument = root;
             if (!Pure(op)) ++eager_events;

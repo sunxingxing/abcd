@@ -297,6 +297,84 @@ async function checkCatchAnchors(scratch) {
   return comparisons;
 }
 
+async function checkEarlierEagerArguments(scratch) {
+  let comparisons = 0;
+  for (const form of ['module', 'nested-catch', 'property', 'copy']) {
+    const imported = form !== 'property';
+    const right = imported ? 'Codes.ok' : 'out.codes.ok';
+    const body = `const data = await load(input); ${form === 'copy' ? 'const copy = data;' : ''}
+      out.save(${form === 'copy' ? 'copy' : 'data'}?.status === ${right}, input?.kind ?? 0);
+      return data;`;
+    const source = `${imported ? 'import {Codes} from "./codes.mjs";' : ''}
+      export async function run(input, out, load) {
+        ${form === 'nested-catch' ? `try { ${body} } catch (error) { return out.caught(error); }` : body}
+      }`;
+    async function observe(text, shape, replace, failure) {
+      const events = [], fault = Symbol('fault');
+      const record = (event, result) => {
+        events.push(event);
+        if (events.length === failure) throw fault;
+        return result;
+      };
+      const codes = label => ({get ok() { return record(`right:${label}`, label === 'first' ? 1 : 2); }});
+      let current = codes('first');
+      const context = vm.createContext();
+      const dependency = new vm.SyntheticModule(['Codes'], function () { this.setExport('Codes', current); }, {context});
+      const module = new vm.SourceTextModule(text, {context});
+      await module.link(() => dependency);
+      await module.evaluate();
+      const data = {get status() {
+        if (replace) {
+          current = codes('second');
+          if (imported) dependency.setExport('Codes', current);
+          Object.defineProperty(out, 'save', {value() { return record('replacement'); }});
+        }
+        return record('left', shape === 'different' ? 2 : 1);
+      }};
+      const input = shape === 'null' ? null : {get kind() { return record('later', shape === 'different' ? 0 : 4); }};
+      const out = {
+        get codes() { return record('read:codes', current); },
+        get save() { return record('read:save', function (...args) {
+          assert.equal(this, out);
+          record(['save', ...args]);
+        }); },
+        caught(error) { return record(['caught', error === fault ? 'fault' : error.name], 'handled'); },
+      };
+      const load = async value => record(value === null ? 'load:null' : 'load', shape === 'null' ? null : data);
+      try {
+        const result = await module.namespace.run(input, out, load);
+        return [events, result === data ? 'data' : result];
+      } catch (error) { return [events, error === fault ? 'fault' : error.name]; }
+    }
+    const input = join(scratch, `earlier-eager-${form}.mjs`);
+    writeFileSync(input, source);
+    for (const level of [0, 2]) {
+      const output = join(scratch, `earlier-eager-${form}-O${level}`);
+      const abc = `${output}.abc`;
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--debug-artifacts', '--workers', '8']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json')));
+      const record = records.find(row => row.source_status !== 2);
+      assert.equal(record.source_status, 0, JSON.stringify(record.source_failure));
+      const recovered = readFileSync(join(output, record.source), 'utf8');
+      for (const shape of ['same', 'different', 'null']) for (const replace of [false, true]) {
+        const [events] = await observe(source, shape, replace, 0);
+        assert.ok(events.includes(replace && shape !== 'null' ? 'right:second' : 'right:first'));
+        assert.ok(!events.includes('replacement'));
+        for (let failure = 0; failure <= events.length; ++failure) {
+          assert.deepEqual(await observe(recovered, shape, replace, failure),
+            await observe(source, shape, replace, failure), `${form}/O${level}/${shape}/${replace}/${failure}`);
+          ++comparisons;
+        }
+      }
+    }
+    const hoisted = source.replace('out.save(', `const early = ${right}; out.save(`).replace(`=== ${right}`, '=== early');
+    assert.notDeepEqual(await observe(hoisted, 'same', true, 0), await observe(source, 'same', true, 0));
+  }
+  return comparisons;
+}
+
 const scratch = mkdtempSync(join(buildDirectory, 'abcd-phased-shared-test-prefix-'));
 try {
   let comparisons = 0, sources = 0, mutations = 0;
@@ -346,7 +424,8 @@ try {
   }
   const conditionalReferences = await checkConditionalReference(scratch);
   const catchAnchors = await checkCatchAnchors(scratch);
-  console.log(JSON.stringify({sources, comparisons, mutations, conditionalReferences, catchAnchors}));
+  const earlierEagerArguments = await checkEarlierEagerArguments(scratch);
+  console.log(JSON.stringify({sources, comparisons, mutations, conditionalReferences, catchAnchors, earlierEagerArguments}));
 } finally {
   rmSync(scratch, {recursive: true, force: true});
 }
