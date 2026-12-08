@@ -1,5 +1,29 @@
 # 按用户要求进行的恢复条件审计
 
+<a id="selected-array-object-fields-2026-12-08"></a>
+
+## 条件数组展开作为对象字段（2026-12-08）
+
+1. **共因。** 分相选择已把合流值交给字段。先前对象效果投影只将数组步骤
+   归给直接字段输入，遗漏了已经归属同一字段的数组 Phi 臂。展开仍作为独立
+   事件，导致分配及每次定义之间的区间证明拒绝，调用最后缺少完整实参。
+   真实记录与 O0/O2 夹具均在对象区间证明重现同一缺口。
+   [旧对象区间](../../../artifacts/decompile/main-f0508-reminder-object-trace/real.log) ·
+   [旧夹具区间](../../../artifacts/decompile/main-f0508-reminder-object-trace/O2.log)
+2. **近邻与反例。** 夹具验证保护区、await 后的双数组臂、提前构造且被外部
+   观察的数组。比较先取方法、数组迭代、字段读取、调用接收者以及相应的异常
+   处理。独立生成的探针还覆盖赋值、对象元素和两条编译器 API 路线。
+   展开内部的短路选择在 O2 只有内层选择，外层区间仍无证明。
+   [行为对照](../../../tests/integration/phased_nested_literal_fields.mjs) ·
+   [未闭合的嵌套形态](../../../artifacts/decompile/main-f0508-reminder-nested-contrast/nested-phased-24-O2.log)
+3. **适用条件。** 数组初始化证明必须存在，分配值的放置必须对应已封闭选择的
+   原始 Phi 用点。原字段前驱、确切消费、值可用性和原 catch 的验证仍须全部
+   成立。提前构造并观察的数组保留原顺序，不把其构造复制进字段。
+4. **所有者。** `Owners` 沿用现有的数组步骤与选区用点构造所有权投影，
+   构建与发布复验均在 `Objects` 消费同一映射。独立数组回放仍核对展开、
+   游标和写入。无需新增索引、控制图或求解入口。
+   [匹配计数与位置](../../../artifacts/decompile/main-f0508-reminder-verified-pair/results.json)
+
 <a id="ancestor-earlier-argument-2026-12-08"></a>
 
 ## 嵌套调用前的较早实参（2026-12-08）

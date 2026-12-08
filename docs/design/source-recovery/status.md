@@ -1,5 +1,32 @@
 # 当前状态
 
+## 动态 ABC `f0508` · 条件数组展开作为对象字段（2026-12-08）
+
+- `f0508/2781526` 和 `f0509/188230` 的 `ReminderService.ets` 由拒绝转完整。
+  `updateRegisterForPhotosAndAlbums` 先在 PC `303` 取得 `updateGalleryFormInfo`，
+  然后求值 `formId` 和 `assetUris`。PC `327` 选择展开并追加一个元素或直接使用
+  原数组，PC `367` 用原接收者调用，PC `371` 保留 await。两份发布源码同为
+  59,397 字节，正式与调试版逐字节相同，7 个相关 PC 均有非空位置映射，
+  发布原文通过 SDK O0/O2 回编译。
+- 对象字段效果投影借用已验证数组步骤和选择 Phi 的确切输入。复用现有图和
+  结果复验，数组回放、成员调用引用和原异常状态检查继续独立执行。
+  [通用性审计](shape-restrictions-audit.md#selected-array-object-fields-2026-12-08)
+- `223f0ce72` 的 151 条既有定向记录及各阶段调用次数均一致。另用
+  `--workers 8` 对照两个 ABC 的 11 条记录，只有这两条的源码及位置映射变化。
+  目标恢复后进入更多下游阶段，两个批次的效果顺序调用分别为 1,505 → 1,737
+  和 284 → 516，源码图投影分别为 2,398 → 2,665 和 324 → 591，关闭与完成
+  端口求解次数不变。RSS 仅对应本次定向批次，候选峰值分别为 235,585,536
+  和 65,421,312 字节。
+- 10 项定向 CTest 全过，扩展夹具新增 176 组可观察行为对照。另有 96 个 SDK
+  小配置，60 个由拒绝转完整、20 个原完整保持完整、16 个嵌套短路展开保留原
+  拒绝。该嵌套形态已有内层选择，但外层没有闭合的字段选择，仍缺外层归属证明。
+  本次未做原应用设备差分或全量回归。顺序上的下一条是 `f0508/3010965`
+  `ThirdSelectPhotoGridBase.ets` 的方法 `3029252`，PC `359`。
+  [目标与发布原址](../../../artifacts/decompile/main-f0508-reminder-verified-pair/results.json) ·
+  [151 条制品对照](../../../artifacts/decompile/main-f0508-reminder-parity/comparison.json) ·
+  [SDK 结果](../../../artifacts/decompile/main-f0508-reminder-sdk-candidate/results.json) ·
+  [定向 CTest](../../../artifacts/decompile/main-f0508-reminder-ctest/ctest.log)
+
 ## 动态 ABC `f0508` · 嵌套调用前的较早实参（2026-12-08）
 
 - `f0508/2760889/FormController.ets` 和 `f0509/170003` 同名记录由

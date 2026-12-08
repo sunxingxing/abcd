@@ -123,11 +123,17 @@ std::vector<OpId> Owners(const ValueProgram& graph, const EvaluationPlan& plan,
   if (const auto* arrays = ArrayInitializations(plan)) for (const auto& array : arrays->arrays) {
     budget.Step();
     const auto& placement = plan.operations[array.allocation.value];
-    if (placement.kind != EvaluationKind::kInline || !placement.consumer ||
-        !StoredLiteralField(graph, plan, *placement.consumer)) continue;
+    if (!placement.consumer) continue;
+    const auto& occurrence = graph.uses[placement.consumer->value];
+    const auto* phi = std::get_if<ValueId>(&occurrence.owner);
+    const bool selected_arm = placement.kind == EvaluationKind::kPhiInput && phi &&
+        occurrence.role == OperandRole::kPhiInput && consumer(*placement.consumer);
+    const bool stored_field = placement.kind == EvaluationKind::kInline &&
+        StoredLiteralField(graph, plan, *placement.consumer);
+    if (!stored_field && !selected_arm) continue;
     // Use the array proof's original membership when projecting the enclosing
-    // definition. Its spreads and private cursors remain effects of this exact
-    // operand, with independent array replay and original catch checks.
+    // definition, including through a sealed selection arm. The array replay
+    // and the catch checks still own its spreads and private cursors.
     for (const auto& step : std::span(arrays->steps).subspan(array.first, array.count)) {
       budget.Step();
       auto& parent = parents[step.operation.value];
