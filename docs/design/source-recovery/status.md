@@ -2369,6 +2369,11 @@
   [主线对照](../../../artifacts/decompile/main-llm-reentry-integrated/results.json) ·
   [定向 CTest](../../../artifacts/decompile/main-llm-reentry-integrated-tests/ctest.log) ·
   [Ark 轨迹](../../../artifacts/decompile/main-llm-reentry-integrated/ark.log)
+- `2c3ac0475` 的复审修订以 `2d0ca925b` 合入并推送。后续主线
+  `51f7ef935` 的 10 项定向 CTest 全部通过。使用 `--workers 8`
+  复验同两条真实记录，11 份文件
+  （含清单、位置映射和源码）与合入时逐字节一致。
+  [复验对照](../../../artifacts/decompile/main-llm-reentry-51f7ef935-check/comparison.json)
 
 - `6920214/LLMClient.ets` 由部分恢复转为完整，发布的 `LLMClient.ets` 为
   27,034 字节。方法 `6921037/apiRefreshTripVideo` 的循环体内 `try` 的
@@ -2421,10 +2426,13 @@
   [完整对照](../../../artifacts/decompile/llm-reentry-guard-claude/review-d3c9a1234/ctest-compare-68e45175b.json)
 - `6753416/RecentActivityListController` 仍为部分恢复。内层循环里的
   `return` 先弹出两层帧，外层迭代器关闭失败后两个循环处理器各再弹一帧，
-  外层 `catch` 的 PC 97901 和 98017 越过 `GlobalEnv`。同形的 SDK 夹具在
-  预览器虚拟机上实际走到该读，并从处理器抛出 `ReferenceError`，没有可
-  发布的源码值；引擎对该夹具的省略原因与真实记录相同。
-  [嵌套夹具轨迹](../../../artifacts/decompile/llm-reentry-guard-claude/nested-verification.json)
+  外层 `catch` 的 PC 97901 从 `GlobalEnv` 读到隐藏类，PC 97912
+  对该值取属性，后续 PC 98017 需要沿词法链越过 `GlobalEnv`。仅加载
+  标签的 SDK 夹具在预览器虚拟机中抛出 `ReferenceError`。先读
+  `this.logger` 的同形夹具在 O0/O2 均于关闭失败场景触发 `SIGSEGV`。
+  现有证据不足以用一个 JavaScript 异常替代这条路线并完整发布该方法。
+  [只读标签的夹具轨迹](../../../artifacts/decompile/llm-reentry-guard-claude/nested-verification.json) ·
+  [属性读取夹具轨迹](../../../artifacts/decompile/llm-reentry-guard-claude/handler-verification.json)
 - 主线上 `lexical_close_reentry_test` 在本项之前即失败：它用 `--value-source`
   导出后读取 `manifest.json`，而该模式只写出源码文件。
 
