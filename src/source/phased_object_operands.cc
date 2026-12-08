@@ -62,7 +62,8 @@ bool PublishedStagedFieldInput(const ValueProgram& graph, const EvaluationPlan& 
 // an ownership proof, and a cycle cannot become an executable source subtree.
 std::vector<OpId> Owners(const ValueProgram& graph, const EvaluationPlan& plan,
                          TreeCheckBudget& budget,
-                         bool restore_references = false) {
+                         bool restore_references = false,
+                         std::span<std::uint8_t> selected_arms = {}) {
   std::vector<std::optional<OpId>> parents;
   std::vector<OpId> roots, stack;
   std::vector<std::uint8_t> color;
@@ -144,7 +145,18 @@ std::vector<OpId> Owners(const ValueProgram& graph, const EvaluationPlan& plan,
     }
     Require(!parents[at] || color[at] == 2);
     const auto root = roots[at];
-    while (depth) { budget.Step(); const auto node = stack[--depth]; roots[node.value] = root; color[node.value] = 2; }
+    while (depth) {
+      budget.Step();
+      const auto node = stack[--depth];
+      roots[node.value] = root;
+      color[node.value] = 2;
+      if (selected_arms.empty() || !parents[node.value]) continue;
+      const auto placement = plan.operations[node.value];
+      const auto output = placement.kind == EvaluationKind::kPhiInput && placement.consumer
+          ? std::get_if<ValueId>(&graph.uses[placement.consumer->value].owner) : nullptr;
+      selected_arms[node.value] = selected_arms[parents[node.value]->value] ||
+          (output && plan.logical_values[output->value] == parents[node.value]);
+    }
   }
   return roots;
 }
@@ -159,6 +171,117 @@ struct ObjectOperands {
 };
 
 enum class ObjectMode { kDiscover, kIndexEagerInputs, kVerifyPublished };
+
+// Query the original normal graph only where the common effect index cannot
+// name a single successor. A selected arm can contain a complete child
+// literal; its independent interval remains an effect in that arm only.
+class FieldEffectOrder {
+ public:
+  FieldEffectOrder(const ValueProgram& graph, const EffectOrder& effects,
+      std::span<const OpId> roots, std::span<const OpId> receiver_guards, TreeCheckBudget& budget)
+      : graph_(graph), effects_(effects), roots_(roots), receiver_guards_(receiver_guards), budget_(budget) {}
+
+  template<class Child>
+  bool Follows(OpId previous, OpId field, Child child) {
+    const auto& target = graph_.ops[field.value];
+    if (!effects_.Before(graph_, previous, target.block, target.order)) return false;
+    if (entries_.empty()) {
+      budget_.Array(entries_, graph_.blocks.size());
+      budget_.Array(tails_, graph_.ops.size());
+    }
+    stack_.clear();
+    if (!Follow(After(previous), field)) return false;
+    while (!stack_.empty()) {
+      budget_.Step();
+      auto& frame = stack_.back();
+      auto& visit = State(frame.point);
+      if (!frame.entered) {
+        frame.entered = true;
+        const auto& block = graph_.blocks[frame.point.block.value];
+        auto next = frame.point.after ? effects_->after[frame.point.after->value] : std::optional<OpId>{};
+        if (!next) {
+          const auto first = frame.point.after ? frame.point.after->value + 1 : block.first_op.value;
+          for (auto id = first; id < block.first_op.value + block.op_count; ++id) {
+            budget_.Step();
+            const auto& op = graph_.ops[id];
+            const OpId operation{id};
+            if (op.life == ValueLife::kLive && std::holds_alternative<ValueReturn>(op.operation)) return false;
+            if (roots_[id] != operation || !HasOrderedEffect(op)) continue;
+            budget_.Step(std::bit_width(receiver_guards_.size()));
+            if (std::ranges::binary_search(receiver_guards_, operation)) continue;
+            next = operation;
+            break;
+          }
+        }
+        if (next) {
+          if (*next == field) continue;
+          const auto end = child(*next);
+          if (!end || !Follow(After(*end), field)) return false;
+          continue;
+        }
+        frame.successors = std::span(graph_.edges).subspan(block.first_edge.value, block.edge_count);
+        if (std::ranges::none_of(frame.successors, [&](const WorkEdge& edge) {
+              budget_.Step();
+              return edge.kind != FlowEdgeKind::kException;
+            })) return false;
+      }
+      if (frame.successors.empty()) {
+        visit.complete = true;
+        stack_.pop_back();
+        continue;
+      }
+      const auto& edge = frame.successors.front();
+      frame.successors = frame.successors.subspan(1);
+      if (edge.kind != FlowEdgeKind::kException && !Follow({edge.target, {}}, field)) return false;
+    }
+    return true;
+  }
+
+ private:
+  struct Point {
+    WorkBlockId block;
+    std::optional<OpId> after;
+  };
+  struct Visit {
+    std::optional<OpId> field;
+    bool complete = false;
+  };
+  struct Frame {
+    Point point;
+    std::span<const WorkEdge> successors;
+    bool entered = false;
+  };
+  Point After(OpId id) const { return {graph_.ops[id.value].block, id}; }
+  Visit& State(Point point) {
+    return point.after ? tails_[point.after->value] : entries_[point.block.value];
+  }
+  void Push(Point point, OpId field) {
+    if (stack_.size() == stack_.capacity()) {
+      const auto old = stack_.capacity(), size = old ? old * 2 : 1;
+      budget_.Admit(size, sizeof(Frame));
+      stack_.reserve(size);
+      budget_.Admit(stack_.capacity() - size, sizeof(Frame));
+      budget_.Release(old * sizeof(Frame));
+    }
+    State(point) = {field, false};
+    stack_.push_back({point, {}});
+  }
+  bool Follow(Point point, OpId field) {
+    const auto& visit = State(point);
+    // The next private write from a shared cursor has one identity. Reuse a
+    // finished suffix. Active cursors indicate a potentially repeating path.
+    if (visit.field) return visit.field == field && visit.complete;
+    Push(point, field);
+    return true;
+  }
+
+  const ValueProgram& graph_;
+  const EffectOrder& effects_;
+  std::span<const OpId> roots_, receiver_guards_;
+  TreeCheckBudget& budget_;
+  std::vector<Visit> entries_, tails_;
+  std::vector<Frame> stack_;
+};
 
 ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget,
                        ObjectMode mode = ObjectMode::kDiscover,
@@ -180,7 +303,10 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
   // order; original full-flow dominance still owns leaves and observations.
   // Family receiver proofs discharge guard events in both this interval and
   // the eventual argument expression. Keep the receiver loads themselves.
-  const auto roots = Owners(graph, plan, budget);
+  std::vector<std::uint8_t> selected_arms;
+  if (!plan.phase_selections.empty() && plan.literals->objects.size() > 1)
+    budget.Array(selected_arms, graph.ops.size());
+  const auto roots = Owners(graph, plan, budget, false, selected_arms);
   auto built = BuildEffectOrder(graph, budget.Remaining(), roots, {},
                                 plan.receiver_guards);
   if (const auto* error = std::get_if<ValueAvailabilityError>(&built)) {
@@ -199,7 +325,7 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
   PhaseCorridors phases(graph, plan, phase_budget, PhaseLiteralIntervals::kExclude);
   phase_budget.AccountStorage(budget);
   std::vector<std::optional<OpId>> child_fields;
-  std::vector<std::uint8_t> multiple;
+  std::vector<std::uint8_t> multiple, conditional_fields;
   std::vector<std::size_t> pending;
   budget.Array(child_fields, graph.ops.size());
   budget.Array(result.operands, graph.ops.size());
@@ -278,6 +404,10 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
     // A sealed operand of an inline RHS belongs inside that field. The
     // original operand remains the child's consumer (e.g. a call argument).
     child_fields[i] = field;
+    if (owner && !selected_arms.empty() && selected_arms[owner->value]) {
+      if (conditional_fields.empty()) budget.Array(conditional_fields, graph.ops.size());
+      conditional_fields[field->value] = 1;
+    }
     ++pending[parent->value];
   }
   for (const auto& object : plan.literals->objects) {
@@ -372,6 +502,7 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
   const auto adjacent = [&](OpId first, OpId next) {
     return effects->after[first.value] == next && effects->before[next.value] == EffectPredecessor{first};
   };
+  FieldEffectOrder field_order(graph, effects, roots, plan.receiver_guards, budget);
   // Discover the effect chain for each literal independently. A child span
   // may bridge the two anchors only at an owned operand of that field. The
   // exact successor index visits each such child once in execution order.
@@ -389,7 +520,17 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
         previous = tail;
         next = effects->after[previous.value];
       }
-      if (!adjacent(previous, definition)) states[allocation.value].rejected = 1;
+      if (!adjacent(previous, definition) &&
+          (conditional_fields.empty() || !conditional_fields[definition.value] ||
+           !field_order.Follows(previous, definition, [&](OpId child) -> std::optional<OpId> {
+             if (child_fields[child.value] != definition) return {};
+             const auto input = *result.operands[child.value];
+             const auto owner = std::get<OpId>(graph.uses[input.value].owner);
+             if (!selected_arms[owner.value] &&
+                 !effects.Before(graph, child, graph.ops[definition.value].block, graph.ops[definition.value].order))
+               return {};
+             return states[child.value].expression ? std::optional{child} : selected[child.value];
+           }))) states[allocation.value].rejected = 1;
       previous = definition;
     }
   }

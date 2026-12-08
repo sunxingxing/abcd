@@ -879,12 +879,19 @@ async function checkEarlierComposedArguments() {
 async function checkNestedPredicateSnapshot() {
   const first = 'site.nps.observe({entrance: id, scene: self.pick?.(), timeout: time, report: void 0})';
   const call = `return Promise.all([${first}, self.next()]);`;
+  const optional = call.replace('site.nps.observe', 'site.nps?.observe');
+  const array = optional.replace('{entrance: id, scene: self.pick?.(), timeout: time, report: void 0}',
+    '[id, self.pick?.(), time, void 0]');
   const cases = [
     ['catch', '', `try { ${call} } catch (error) { return self.catch(error); }`],
     ['await', 'async ', `await self.before; ${call}`],
     ['retained', '', `const saved = ${first}; ${call.replace(first, 'saved')}`],
+    ['optional-catch', '', `try { ${optional} } catch (error) { return self.catch(error); }`],
+    ['optional-await', 'async ', `await self.before; ${optional}`],
+    ['array-catch', '', `try { ${array} } catch (error) { return self.catch(error); }`],
+    ['array-await', 'async ', `await self.before; ${array}`],
   ];
-  async function observe(run, present, stop, replace) {
+  async function observe(run, present, stop, replace, receiver = true) {
     const trace = [], fault = {};
     const at = (event, value) => {
       trace.push(event);
@@ -900,6 +907,7 @@ async function checkNestedPredicateSnapshot() {
     const nps = {get observe() {
       return at('observe lookup', function (option) {
         assert.equal(this, nps);
+        if (Array.isArray(option)) return at('observe', option);
         const {entrance, scene, timeout, report} = option;
         return at('observe', [entrance, scene, timeout, report]);
       });
@@ -920,7 +928,7 @@ async function checkNestedPredicateSnapshot() {
     const originalPromise = globalThis.Promise;
     globalThis.Promise = all;
     try {
-      return {trace, value: await run({get nps() { return at('nps', nps); }}, self, 'event', 7)};
+      return {trace, value: await run({get nps() { return at('nps', receiver ? nps : null); }}, self, 'event', 7)};
     } catch (error) {
       assert.equal(error, fault);
       return {trace, threw: true};
@@ -945,14 +953,17 @@ async function checkNestedPredicateSnapshot() {
       const record = records.find(row => row.source_status !== 2);
       assert.ok(record?.source_complete, `${output} ${JSON.stringify(record?.source_failure)}`);
       const recovered = await load(readFileSync(join(output, record.source), 'utf8'));
-      for (const present of [false, true]) {
-        const baseline = await observe(original, present, 0, false);
+      const receivers = name.startsWith('optional-') || name.startsWith('array-') ? [false, true] : [true];
+      for (const receiver of receivers) for (const present of [false, true]) {
+        const baseline = await observe(original, present, 0, false, receiver);
+        if (!receiver) assert.ok(!baseline.trace.includes('pick lookup') && !baseline.trace.includes('observe lookup'));
         for (let stop = 0; stop <= baseline.trace.length; ++stop) {
-          assert.deepEqual(await observe(recovered, present, stop, false),
-            await observe(original, present, stop, false), `${output}/${present}/${stop}`);
+          assert.deepEqual(await observe(recovered, present, stop, false, receiver),
+            await observe(original, present, stop, false, receiver), `${output}/${receiver}/${present}/${stop}`);
           ++comparisons;
         }
-        assert.deepEqual(await observe(recovered, present, 0, true), await observe(original, present, 0, true));
+        assert.deepEqual(await observe(recovered, present, 0, true, receiver),
+          await observe(original, present, 0, true, receiver));
         ++comparisons;
       }
     }
