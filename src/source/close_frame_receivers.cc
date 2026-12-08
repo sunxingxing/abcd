@@ -71,12 +71,16 @@ bool FreshOperands(const ExceptionFlow& flow, const ValueProgram& graph, const D
       if (!edge || !input) return false;
       const auto& incoming = graph.edges[edge->value];
       const auto source = graph.phases[incoming.source.value].input;
-      if (routes[source.value].Inactive(incoming.successor)) {
-        const auto& node = flow.nodes[source.value];
-        if (incoming.successor >= node.successor_count) return false;
-        const auto& arc = node.successors[incoming.successor];
-        if (incoming.kind != FlowEdgeKind::kException || arc.kind != ExceptionArcKind::kException ||
-            arc.target != graph.phases[incoming.target.value].input) return false;
+      const auto& node = flow.nodes[source.value];
+      if (incoming.successor >= node.successor_count) return false;
+      const auto& arc = node.successors[incoming.successor];
+      const auto route = routes[source.value].Arc(incoming.successor, routes[arc.target.value].blocked_commit);
+      // A phi at an actual transition target was rejected by demand. The
+      // remaining phi arms can only contribute from an after-state source.
+      if (!route.Follow(EnvironmentCaptureStage::kAfterTransition)) {
+        if (arc.target != graph.phases[incoming.target.value].input ||
+            (route.inactive && (incoming.kind != FlowEdgeKind::kException ||
+                                arc.kind != ExceptionArcKind::kException))) return false;
         continue;
       }
       if (!demand(*input, source)) return false;
@@ -92,6 +96,11 @@ struct CloseReceiverAdjacency {
   std::span<const CloseFramePhase> routes;
   std::span<const EnvironmentFrameEdge> transitions;
   std::size_t Size() const { return flow.nodes.size() + 1; }
+  bool Continues(std::uint32_t from, std::uint8_t edge) const {
+    const auto target = flow.nodes[from].successors[edge].target;
+    return routes[from].Arc(edge, routes[target.value].blocked_commit)
+        .Follow(EnvironmentCaptureStage::kAfterTransition).has_value();
+  }
   bool Valid(std::uint32_t from) const {
     if (from == flow.nodes.size()) {
       for (const auto& edge : transitions)
@@ -111,8 +120,10 @@ struct CloseReceiverAdjacency {
     if (from == flow.nodes.size()) return transitions.size();
     const auto& node = flow.nodes[from];
     std::size_t count = 0;
+    // The synthetic root holds transition targets only: this is the graph
+    // of the second state, whose decided branches are not taken.
     for (std::uint8_t edge = 0; edge < node.successor_count; ++edge)
-      count += !routes[from].Inactive(edge) && !routes[node.successors[edge].target.value].blocked_commit;
+      count += Continues(from, edge);
     return count;
   }
   BlockId Target(std::uint32_t from, std::size_t ordinal) const {
@@ -121,10 +132,9 @@ struct CloseReceiverAdjacency {
       return {flow.nodes[edge.source.value].successors[edge.ordinal].target.value};
     }
     const auto& node = flow.nodes[from];
-    for (std::uint8_t edge = 0; edge < node.successor_count; ++edge) {
-      const auto dest = node.successors[edge].target.value;
-      if (!routes[from].Inactive(edge) && !routes[dest].blocked_commit && ordinal-- == 0) return {dest};
-    }
+    for (std::uint8_t edge = 0; edge < node.successor_count; ++edge)
+      if (Continues(from, edge) && ordinal-- == 0)
+        return {node.successors[edge].target.value};
     return {UINT32_MAX};  // The builder uses only ordinals smaller than Count.
   }
 };

@@ -2308,6 +2308,76 @@
   [记录回放](../../../artifacts/decompile/main-f0144-cdn-arithmetic-verified-copies/results.json) ·
   [测试日志](../../../artifacts/decompile/main-f0144-cdn-arithmetic-verified-tests/ctest.log)
 
+## 仓内动态 ABC `d0de4fe4` · 关闭失败重入处理器的帧选择（2026-12-08）
+
+- 主线复审合入版相对 `2483921cc` 以 `--workers 8` 对照两条真实记录。
+  `LLMClient.ets` 转为完整，`RecentActivityListController.mjs` 的清单及
+  制品逐字节一致。两版的控制构建 130、效果顺序 270、求值 114、源码图
+  投影 383、关闭求解 21、完成端口求解 2 次均相同。候选定向峰值 RSS
+  为 300,613,632 字节。10 项定向 CTest 全部通过，另执行 48 组
+  Ark 预览器轨迹对照。验证范围为定向记录与夹具。
+  [主线对照](../../../artifacts/decompile/main-llm-reentry-integrated/results.json) ·
+  [定向 CTest](../../../artifacts/decompile/main-llm-reentry-integrated-tests/ctest.log) ·
+  [Ark 轨迹](../../../artifacts/decompile/main-llm-reentry-integrated/ark.log)
+
+- `6920214/LLMClient.ets` 由部分恢复转为完整，发布的 `LLMClient.ets` 为
+  27,034 字节。方法 `6921037/apiRefreshTripVideo` 的循环体内 `try` 的
+  `return` 关闭失败后重入同一个 `catch`，PC 18305 的标签读取选中已验证的
+  `SharedFunction`；循环处理器弹出了返回已释放的迭代帧，外层 `catch` 的
+  PC 29198 同样选中它。输出在原读取位置用 `$frameClosed` 选择，标记由循环体
+  及其 `catch` 的六个返回设置。正式和调试导出相同，发布原文通过 SDK
+  O0/O2 回编。
+  [实包回归与位置映射](../../../tests/integration/llm_client_reentry_guard.mjs) ·
+  [真实记录导出](../../../artifacts/decompile/llm-reentry-guard-claude/record/manifest.json)
+- 换帧中性：离开源相位的链等于目标第一状态链的转移不进入第二状态，
+  离开的链含该相位的压栈或弹栈效果。真实方法里带迭代帧的关闭异常
+  转抛（原 PC 22268）和进入处理器前已少一帧的循环级关闭失败（原 PC
+  28100）保留原读取。第二状态的分支由方法寄存器 SSA 判定：循环体
+  `catch` 对 closed 标志的判断（原 PC 18883）和循环处理器的判断（原 PC
+  27941）各排除一条弧，重入的处理器不再走到自己的关闭。判定只看第二
+  状态到达读取的路线：路线在第二状态读到的定义取该定义的第二状态
+  常量，在第一状态读到并经转移带入的值取全路径常量，两种来路都可能
+  时二者须相同；第二状态的支配树区分三者。全部分支在同一路线上判定
+  一遍，`ReadSelection` 用一次线性遍历移除中性边。两项只细化原本不
+  精确的轨迹，已精确的轨迹传入 SSA 后工作量不变，判定的工作量随分支
+  数线性增长。
+  [通用性审计](shape-restrictions-audit.md#close-reentry-frames-2026-12-08)
+- SDK 夹具以类方法和普通函数两种记录根编译，在 API 18 和 24 的 O0/O2
+  八种配置下都由部分恢复转为完整，两个标签读取的位置映射各自落在
+  同一个条件表达式上。发布源码在 Node 下的 96 组轨迹与脚本语义逐项
+  相同。DevEco 预览器虚拟机上，原始模块与回编后的发布模块在 O0/O2
+  的 48 组轨迹上逐项相同，覆盖正常关闭、getter 与调用抛错、循环体内
+  抛错、`try` 内返回和循环外抛错；重入场景只关闭一次。
+  [夹具测试](../../../tests/integration/close_reentry_guard.mjs) ·
+  [Ark 轨迹](../../../artifacts/decompile/llm-reentry-guard-claude/verification.json)
+- 分析层新增中性跨越、常量分支判定及其反例和工作量的单测。反例覆盖
+  处理器首次进入时保存的寄存器：它经另一条关闭失败边到达第二处理器的
+  分支，两个输入不同时不得判定，处处相同时才判定；第二状态到达了
+  定义、却有路线从定义下方进入的分支；以及离开 `POPLEXENV` 提交相位
+  的转移边，它送出的链比到达时少一帧，不是中性跨越，离开
+  `NEWLEXENV` 提交相位的边则可以中性。已精确的轨迹传入 SSA 前后工作
+  量相等；200、201、402 个分支的判定工作量线性增长；逐级解锁的 200、
+  201、402 个守卫只判定第一个，工作量同样线性。紧预算夹具确认支配树
+  释放后，观察相位只与保留下来的中性边和裁边结果共同占用空间。
+  双来路夹具确认第二状态禁用一条弧时，该弧从第一状态首次跨入的路线
+  仍保留。深度、标记和接收者检查共用该边规则。
+- 在 `68e45175b` 上完整运行 CTest：候选 1,447 项中 1,261 项通过、184 项
+  未通过（128 项失败、40 项子进程中止、15 项因测试可执行文件在主线上
+  编译失败而未运行、1 项异常）；同一提交的主线基线 1,445 项中 1,259 项
+  通过、184 项未通过，未通过清单逐项相同，候选多出的两项是本项新增的
+  集成测试。变基到 `b65583c69` 后，分析层单测和关闭帧相关的 25 项集成
+  测试仍全部通过，真实记录导出相同。未执行原应用的设备差分，也未做
+  整包对照。
+  [完整对照](../../../artifacts/decompile/llm-reentry-guard-claude/review-d3c9a1234/ctest-compare-68e45175b.json)
+- `6753416/RecentActivityListController` 仍为部分恢复。内层循环里的
+  `return` 先弹出两层帧，外层迭代器关闭失败后两个循环处理器各再弹一帧，
+  外层 `catch` 的 PC 97901 和 98017 越过 `GlobalEnv`。同形的 SDK 夹具在
+  预览器虚拟机上实际走到该读，并从处理器抛出 `ReferenceError`，没有可
+  发布的源码值；引擎对该夹具的省略原因与真实记录相同。
+  [嵌套夹具轨迹](../../../artifacts/decompile/llm-reentry-guard-claude/nested-verification.json)
+- 主线上 `lexical_close_reentry_test` 在本项之前即失败：它用 `--value-source`
+  导出后读取 `manifest.json`，而该模式只写出源码文件。
+
 ## 外部动态 ABC · 追踪嵌套调用的保留结果（2026-12-07）
 
 - `f0142/1101960` 的 `HomePagePopupHelper.mjs` 完整恢复。

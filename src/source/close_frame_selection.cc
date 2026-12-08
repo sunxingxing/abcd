@@ -82,12 +82,14 @@ bool TraceMarkers(const ExceptionFlow& flow, std::span<CloseFramePhase> routes,
     const auto [phase, state] = pending[i];
     const auto& node = flow.nodes[phase.value];
     const auto& route = routes[phase.value];
+    using enum EnvironmentCaptureStage;
+    const auto stage = (state & kTransition) ? kAfterTransition : kBeforeTransition;
     for (std::uint8_t e = 0; e < node.successor_count; ++e) {
-      if (route.Inactive(e)) continue;
       const auto dest = node.successors[e].target;
-      if ((state & kTransition) && routes[dest.value].blocked_commit) continue;
+      const auto next_stage = route.Arc(e, routes[dest.value].blocked_commit).Follow(stage);
+      if (!next_stage) continue;
       unsigned next = state;
-      if (route.transition_edges & (1U << e)) next |= kTransition;
+      if (*next_stage == kAfterTransition) next |= kTransition;
       if (route.marker_edges & (1U << e)) next |= kMarker;
       visit(dest, next);
     }
@@ -194,7 +196,6 @@ bool ReadSelection(const FilePhasedFunction& method, const FunctionTree& tree,
       case FrameCloseArrivalKind::kCloseFailure:
         transitions.push_back(edge);
         route.transition_edges |= 1U << arrival.successor;
-        routes[arc.target.value].transition_target = true;
         break;
     }
   }
@@ -227,10 +228,30 @@ bool ReadSelection(const FilePhasedFunction& method, const FunctionTree& tree,
       blocked.push_back(*commit);
     }
   }
-  auto traced = AnalyzeEnvironmentCaptureTransitions(flow, transitions, blocked, observations, budget.Remaining(), inactive);
+  auto traced = AnalyzeEnvironmentCaptureTransitions(
+      flow, transitions, blocked, observations, budget.Remaining(), inactive,
+      &method.Phases().TreeInput(method.Body()).input.ssa);
   const auto* trace = std::get_if<EnvironmentCaptureTransitions>(&traced);
   if (!trace) return false;
   budget.Admit(trace->sites.capacity(), sizeof(EnvironmentCaptureTransitionSite));
+  budget.Admit(trace->neutral.capacity(), sizeof(EnvironmentFrameEdge));
+  budget.Admit(trace->after_inactive.capacity(), sizeof(EnvironmentFrameEdge));
+  // A neutral crossing keeps the first state, so its arc carries no
+  // transition. Reuse the list's storage for the actual receiver roots
+  // once the marker walk has established which sources can enter.
+  for (const auto& edge : trace->neutral) {
+    budget.Step();
+    if (edge.source.value >= routes.size()) return false;
+    auto& listed = routes[edge.source.value].transition_edges;
+    const auto bit = static_cast<std::uint8_t>(1U << edge.ordinal);
+    if (!(listed & bit)) return false;
+    listed &= static_cast<std::uint8_t>(~bit);
+  }
+  for (const auto& edge : trace->after_inactive) {
+    budget.Step();
+    routes[edge.source.value].after_inactive_edges |=
+        static_cast<std::uint8_t>(1U << edge.ordinal);
+  }
   budget.Step(trace->work);
   // A fixed after-transition chain can also run out of lexical frames. Keep
   // the original access site even if marker placement has no source proof.
@@ -276,6 +297,18 @@ bool ReadSelection(const FilePhasedFunction& method, const FunctionTree& tree,
         budget.Step();
         return (routes[cut.before.value].reached & ((1U << kTransition) | kAfter)) != 0;
       })) return false;
+  transitions.erase(std::remove_if(transitions.begin(), transitions.end(), [&](const auto& edge) {
+    budget.Step();
+    const auto& source = routes[edge.source.value];
+    const auto target = flow.nodes[edge.source.value].successors[edge.ordinal].target;
+    constexpr unsigned before = kBefore | (1U << kMarker);
+    using enum EnvironmentCaptureStage;
+    if (!(source.reached & before) ||
+        source.Arc(edge.ordinal, routes[target.value].blocked_commit).Follow(kBeforeTransition) != kAfterTransition)
+      return true;
+    routes[target.value].transition_target = true;
+    return false;
+  }), transitions.end());
   return VerifyCloseReceivers(flow, graph, routes, transitions, cuts, budget);
 }
 

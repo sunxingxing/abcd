@@ -667,6 +667,11 @@ if(BUILD_TESTING)
       $<TARGET_FILE:abc_structure> "${ABCD_COLLECTION_COMMONLIBS_ABC}"
       "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
     set_tests_properties(activity_list_close_frame_source_test PROPERTIES TIMEOUT 30)
+    add_test(NAME llm_client_reentry_guard_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/llm_client_reentry_guard.mjs
+      $<TARGET_FILE:abc_structure> "${ABCD_COLLECTION_COMMONLIBS_ABC}"
+      "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    set_tests_properties(llm_client_reentry_guard_source_test PROPERTIES TIMEOUT 60)
   endif()
   set(ABCD_CONTACT_AGGREGATOR_ABC
       "${CMAKE_CURRENT_SOURCE_DIR}/samples/abc/dynamic/f9ba3f52ddb64dd1c311cb4271ea1a23.abc")
@@ -4761,6 +4766,11 @@ if(BUILD_TESTING)
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/for_of_close_reentry.mjs
           $<TARGET_FILE:abc_structure>
           "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+        add_test(NAME close_reentry_guard_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/close_reentry_guard.mjs
+          $<TARGET_FILE:abc_structure>
+          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+        set_tests_properties(close_reentry_guard_source_test PROPERTIES TIMEOUT 600)
         add_test(NAME single_pass_continuations_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/single_pass_continuations.mjs
           $<TARGET_FILE:abc_structure>

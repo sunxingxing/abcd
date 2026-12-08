@@ -1,6 +1,8 @@
 #include "abcd/analysis/exception_environment.h"
 #include "abcd/analysis/exception_binding_view.h"
+#include "abcd/analysis/exception_ssa.h"
 #include "abcd/analysis/detail/idf_scratch.h"
+#include "dominator_builder.h"
 #include "capture_flow.h"
 #include "phase_environment.h"
 
@@ -265,6 +267,12 @@ struct CaptureRouteQuota {
   detail::IdfScratch memory;
   std::uint64_t work;
 };
+void ReserveCaptureEdges(std::vector<EnvironmentFrameEdge>& edges, std::size_t count, CaptureRouteQuota& quota) {
+  if (count > quota.memory.Available() / sizeof(EnvironmentFrameEdge))
+    throw CaptureRouteError::kResourceLimit;
+  edges.reserve(count);
+  quota.memory.Retain(edges.capacity() * sizeof(EnvironmentFrameEdge));
+}
 void IndexRouteEdges(const ExceptionFlow& flow, std::span<const EnvironmentFrameEdge> list,
     std::span<std::uint8_t> mask, std::span<const std::uint8_t> excluded, CaptureRouteQuota& quota) {
   for (const auto& edge : list) {
@@ -285,7 +293,599 @@ template<class State> struct CaptureRouteTable {
   std::span<const std::uint8_t> transition_edges = {};
   std::span<const std::uint8_t> blocked_commits = {};
   std::span<const std::uint8_t> inactive_edges = {};
+  std::span<const std::uint8_t> after_inactive_edges = {};
+  EnvironmentCaptureArc Arc(ExceptionNodeId source, std::size_t ordinal, ExceptionNodeId target) const {
+    const auto bit = static_cast<std::uint8_t>(std::uint8_t{1} << ordinal);
+    const auto listed = [&](std::span<const std::uint8_t> edges) {
+      return !edges.empty() && (edges[source.value] & bit);
+    };
+    return {listed(transition_edges), listed(inactive_edges), listed(after_inactive_edges),
+            !blocked_commits.empty() && blocked_commits[target.value] != 0};
+  }
 };
+// Bytes of a result that outlive the analysis which allocated them.
+struct Retained {
+  detail::IdfScratch& memory;
+  std::size_t bytes;
+  ~Retained() { memory.Release(bytes); }
+};
+
+// Scalar constants of the register SSA: literals, copies, the typed truth
+// operations and unanimous phis. Arguments, catch payloads and every other
+// operation carry none.
+constexpr std::uint8_t kScalarUnvisited = 0, kScalarTrue = 1, kScalarFalse = 2,
+    kScalarUndefined = 3, kScalarNull = 4, kScalarHole = 5, kScalarNone = 6,
+    kScalarActive = 255;
+
+std::optional<bool> ScalarTruth(std::uint8_t kind, UnaryOperator op) {
+  if (kind < kScalarTrue || kind > kScalarNull) return {};
+  // Pinned JEQZ/JNEZ test exactly false or a zero number, so undefined and
+  // null take neither branch. ToBoolean and negation use ordinary truth.
+  switch (op) {
+    case UnaryOperator::kLogicalNot: return kind != kScalarTrue;
+    case UnaryOperator::kToBoolean: return kind == kScalarTrue;
+    case UnaryOperator::kFalseOrZero: return kind == kScalarFalse;
+    case UnaryOperator::kTrueOrNonzeroNumber: return kind == kScalarTrue;
+    default: return {};
+  }
+}
+
+std::uint8_t LiteralKind(const ScalarValue& scalar) {
+  if (const auto* special = std::get_if<SpecialValue>(&scalar)) {
+    switch (*special) {
+      case SpecialValue::kUndefined: return kScalarUndefined;
+      case SpecialValue::kNull: return kScalarNull;
+      case SpecialValue::kTrue: return kScalarTrue;
+      case SpecialValue::kFalse: return kScalarFalse;
+      default: break;
+    }
+  }
+  return kScalarNone;
+}
+
+// The one constant of two route sets. A side without one leaves none.
+std::uint8_t Agreed(std::uint8_t first, std::uint8_t second) {
+  const bool constant = first >= kScalarTrue && first <= kScalarHole;
+  return constant && first == second ? first : kScalarNone;
+}
+
+// The second state of a trace as a graph. An arc belongs to it when a node
+// that state reached owns it, or when it is a listed transition leaving the
+// first state. Inactive and decided arcs and blocked Commit targets end it.
+struct SecondState {
+  const ExceptionFlow& flow;
+  CaptureRouteTable<RouteDepth> table;
+  // A listed transition that a route of the first state can still take. The
+  // owner may lie in both states: the arc then carries both kinds of route.
+  bool Enters(ExceptionNodeId source, std::uint8_t ordinal) const {
+    using enum EnvironmentCaptureStage;
+    return table.before_transition[source.value].state != DepthState::kUnreached &&
+        table.Arc(source, ordinal, flow.nodes[source.value].successors[ordinal].target)
+            .Follow(kBeforeTransition) == kAfterTransition;
+  }
+  bool Continues(ExceptionNodeId source, std::uint8_t ordinal) const {
+    return Reached(source) && table.Arc(source, ordinal, flow.nodes[source.value].successors[ordinal].target)
+        .Follow(EnvironmentCaptureStage::kAfterTransition).has_value();
+  }
+  bool Reached(ExceptionNodeId node) const {
+    return node.value < flow.nodes.size() &&
+        table.after_transition[node.value].state != DepthState::kUnreached;
+  }
+};
+
+// An arc by which a route of the first state enters the second one.
+struct SecondStateEntry {
+  ExceptionNodeId source;
+  std::uint8_t ordinal;
+};
+
+// The same arcs below a root that holds every entering one. A node dominates
+// another in this tree when every second-state route to it passes that node.
+struct SecondStateAdjacency {
+  const SecondState& state;
+  std::span<const SecondStateEntry> entries;
+  std::size_t Size() const { return state.flow.nodes.size() + 1; }
+  bool Valid(std::uint32_t from) const {
+    if (from == state.flow.nodes.size()) return true;
+    const auto& node = state.flow.nodes[from];
+    return node.successor_count <= node.successors.size();
+  }
+  std::size_t Count(std::uint32_t from) const {
+    if (from == state.flow.nodes.size()) return entries.size();
+    const auto& node = state.flow.nodes[from];
+    std::size_t count = 0;
+    for (std::uint8_t edge = 0; edge < node.successor_count; ++edge)
+      count += state.Continues({from}, edge);
+    return count;
+  }
+  BlockId Target(std::uint32_t from, std::size_t ordinal) const {
+    if (from == state.flow.nodes.size()) {
+      const auto& entry = entries[ordinal];
+      const auto& node = state.flow.nodes[entry.source.value];
+      return {node.successors[entry.ordinal].target.value};
+    }
+    const auto& node = state.flow.nodes[from];
+    for (std::uint8_t edge = 0; edge < node.successor_count; ++edge)
+      if (state.Continues({from}, edge) && ordinal-- == 0)
+        return {node.successors[edge].target.value};
+    return {UINT32_MAX};  // The builder asks only for ordinals below Count.
+  }
+};
+
+class ScalarConstants {
+ public:
+  ScalarConstants(const SecondState& state, const ExceptionSsa& ssa,
+                  std::span<const ExceptionNodeId> phases,
+                  const DominatorTree& second, CaptureRouteQuota& quota)
+      : state_(state), flow_(state.flow), ssa_(ssa), phases_(phases),
+        second_(second), quota_(quota),
+        everywhere_(ssa.Values().size(), kScalarUnvisited, &quota.memory),
+        constant_(ssa.Values().size(), kScalarUnvisited, &quota.memory),
+        mixed_(ssa.Values().size(), kScalarUnvisited, &quota.memory) {}
+
+  // SSA value that the instruction of Before node `before` reads in `slot`.
+  std::optional<SsaValueId> Read(ExceptionNodeId before,
+                                  const ScalarSlot& slot) const {
+    if (before.value >= flow_.nodes.size()) return {};
+    const auto id = flow_.nodes[before.value].instruction.value;
+    if (id >= flow_.instructions.size()) return {};
+    const auto& effects = flow_.instructions[id].effects.normal_registers;
+    const auto reads = ssa_.Reads(before);
+    if (effects.read_count > effects.reads.size()) return {};
+    for (std::uint8_t i = 0; i < effects.read_count; ++i) {
+      const auto& read = effects.reads[i];
+      const bool same = read.index() == slot.index() &&
+          (std::holds_alternative<Accumulator>(slot) ||
+           std::get<abc::RegisterId>(slot) == std::get<abc::RegisterId>(read));
+      if (same && i < reads.size() && reads[i].ordinal == i &&
+          reads[i].value.value < ssa_.Values().size())
+        return reads[i].value;
+    }
+    return {};
+  }
+
+  // Constant of `value` on every execution that reaches its definition.
+  std::uint8_t Everywhere(SsaValueId value) {
+    if (value.value >= everywhere_.size()) return kScalarNone;
+    std::pmr::vector<Frame> stack(&quota_.memory);
+    std::uint8_t result = kScalarNone;
+    // A frame that asked for an operand keeps `waiting` until it resumes.
+    const auto deliver = [&](std::uint8_t kind) {
+      everywhere_[stack.back().value.value] = kind;
+      stack.pop_back();
+      if (stack.empty()) result = kind;
+      else stack.back().incoming = kind;
+    };
+    Frame root;
+    root.value = value;
+    stack.push_back(root);
+    while (!stack.empty()) {
+      quota_.Step();
+      auto& frame = stack.back();
+      if (frame.waiting) {
+        frame.waiting = false;
+        if (frame.form == Form::kPhi) Join(frame, frame.incoming);
+        else {
+          deliver(frame.form == Form::kCopy ? frame.incoming
+                                            : Truth(frame.incoming, frame.op));
+          continue;
+        }
+      } else if (frame.stage == Stage::kStart) {
+        frame.stage = Stage::kOperands;
+        auto& memo = everywhere_[frame.value.value];
+        if (memo != kScalarUnvisited) {
+          deliver(memo == kScalarActive ? kScalarNone : memo);
+          continue;
+        }
+        memo = kScalarActive;
+        if (std::holds_alternative<PhiValue>(
+                ssa_.Values()[frame.value.value].origin)) {
+          frame.form = Form::kPhi;
+          frame.count =
+              static_cast<std::uint32_t>(ssa_.Inputs(frame.value).size());
+        } else switch (Define(frame)) {
+          case Definition::kNone:
+            deliver(kScalarNone);
+            continue;
+          case Definition::kImmediate:
+            deliver(frame.immediate);
+            continue;
+          case Definition::kOperand:
+            break;
+        }
+      }
+      for (;;) {
+        quota_.Step();
+        if (frame.next >= frame.count) {
+          deliver(frame.conflict ? kScalarNone : frame.common);
+          break;
+        }
+        std::optional<SsaValueId> operand = frame.operand;
+        if (frame.form == Form::kPhi) {
+          const auto arms = ssa_.Inputs(frame.value);
+          if (frame.next < arms.size()) operand = arms[frame.next].value;
+        }
+        ++frame.next;
+        if (!operand || operand->value >= everywhere_.size()) {
+          if (frame.form != Form::kPhi) {
+            deliver(kScalarNone);
+            break;
+          }
+          Join(frame, kScalarNone);  // An input outside the SSA carries none.
+          continue;
+        }
+        Frame child;
+        child.value = *operand;
+        frame.waiting = true;
+        stack.push_back(child);
+        break;
+      }
+    }
+    return result;
+  }
+
+  // Constant of `value` at `use`, on every route of the second state that
+  // reaches that node. A route runs the definition in that state, or read it
+  // in the first state and carried the value across its first transition.
+  std::uint8_t After(SsaValueId value, ExceptionNodeId use) {
+    if (value.value >= everywhere_.size()) return kScalarNone;
+    std::pmr::vector<Frame> stack(&quota_.memory);
+    std::uint8_t result = kScalarNone;
+    const auto deliver = [&](std::uint8_t kind) {
+      stack.pop_back();
+      if (stack.empty()) result = kind;
+      else stack.back().incoming = kind;
+    };
+    Frame root;
+    root.value = value;
+    root.use = use;
+    stack.push_back(root);
+    while (!stack.empty()) {
+      quota_.Step();
+      auto& frame = stack.back();
+      if (frame.waiting) {
+        frame.waiting = false;
+        if (frame.stage == Stage::kMixed) {
+          const auto kind = Agreed(Everywhere(frame.value), frame.incoming);
+          mixed_[frame.value.value] = kind;
+          deliver(kind);
+          continue;
+        }
+        if (frame.form == Form::kPhi) Join(frame, frame.incoming);
+        else {
+          const auto kind = frame.form == Form::kCopy
+              ? frame.incoming : Truth(frame.incoming, frame.op);
+          constant_[frame.value.value] = kind;
+          deliver(kind);
+          continue;
+        }
+      } else if (frame.stage == Stage::kStart) {
+        const auto& origin = ssa_.Values()[frame.value.value].origin;
+        const auto* phi = std::get_if<PhiValue>(&origin);
+        const auto* instruction = std::get_if<InstructionValue>(&origin);
+        if (phi) frame.node = ExceptionNodeId{phi->block.value};
+        else if (instruction)
+          frame.node = ExceptionNodeId{instruction->instruction.value};
+        // The second state never runs a definition it does not reach, so the
+        // read only has the value of the first state.
+        if ((!phi && !instruction) || !state_.Reached(frame.node)) {
+          deliver(Everywhere(frame.value));
+          continue;
+        }
+        frame.weak = !second_.Dominates({frame.node.value}, {frame.use.value});
+        frame.stage = Stage::kOperands;
+        auto& memo = frame.weak ? mixed_[frame.value.value]
+                                : constant_[frame.value.value];
+        if (memo == kScalarActive) {
+          deliver(kScalarNone);  // Still resolved above: a cycle carries none.
+          continue;
+        }
+        if (memo != kScalarUnvisited) {
+          deliver(memo);
+          continue;
+        }
+        memo = kScalarActive;
+        if (frame.weak) {
+          // Routes that skip the definition keep the first-state value, so
+          // both states have to agree.
+          frame.stage = Stage::kMixed;
+          Frame child;
+          child.value = frame.value;
+          child.use = frame.node;
+          frame.waiting = true;
+          stack.push_back(child);
+          continue;
+        }
+        if (phi) {
+          frame.form = Form::kPhi;
+          frame.count =
+              static_cast<std::uint32_t>(ssa_.Inputs(frame.value).size());
+        } else switch (Define(frame)) {
+          case Definition::kNone:
+            memo = kScalarNone;
+            deliver(kScalarNone);
+            continue;
+          case Definition::kImmediate:
+            memo = frame.immediate;
+            deliver(memo);
+            continue;
+          case Definition::kOperand:
+            break;
+        }
+      }
+      for (;;) {
+        quota_.Step();
+        if (frame.next >= frame.count) {
+          const auto kind = frame.conflict ? kScalarNone : frame.common;
+          constant_[frame.value.value] = kind;
+          deliver(kind);
+          break;
+        }
+        Frame child;
+        if (frame.form == Form::kPhi) {
+          const auto arms = ssa_.Inputs(frame.value);
+          if (frame.next >= arms.size()) {
+            ++frame.next;
+            continue;
+          }
+          const auto& arm = arms[frame.next];
+          ++frame.next;
+          bool reached = false, crossed = false;
+          ArrivalOf(arm, frame.node, child.use, reached, crossed);
+          // A route that crossed the transition carries the value of the
+          // first state.
+          if (crossed) Join(frame, Everywhere(arm.value));
+          if (!reached) continue;
+          if (arm.value.value >= everywhere_.size()) {
+            Join(frame, kScalarNone);
+            continue;
+          }
+          child.value = arm.value;
+        } else {
+          child.value = *frame.operand;
+          child.use = *Before(frame.node);
+          ++frame.next;
+        }
+        frame.waiting = true;
+        stack.push_back(child);
+        break;
+      }
+    }
+    return result;
+  }
+
+ private:
+  enum class Form : std::uint8_t { kPhi, kCopy, kUnary };
+  enum class Stage : std::uint8_t { kStart, kOperands, kMixed };
+  enum class Definition : std::uint8_t { kNone, kImmediate, kOperand };
+  struct Frame {
+    SsaValueId value{};
+    std::optional<SsaValueId> operand{};
+    ExceptionNodeId node{}, use{};
+    std::uint32_t next = 0, count = 0;
+    std::uint8_t common = kScalarNone, incoming = kScalarNone,
+                  immediate = kScalarNone;
+    Form form = Form::kPhi;
+    UnaryOperator op = UnaryOperator::kToBoolean;
+    Stage stage = Stage::kStart;
+    bool weak = false, waiting = false, conflict = false;
+  };
+
+  static std::uint8_t Truth(std::uint8_t kind, UnaryOperator op) {
+    const auto truth = ScalarTruth(kind, op);
+    return truth ? (*truth ? kScalarTrue : kScalarFalse) : kScalarNone;
+  }
+  static void Join(Frame& frame, std::uint8_t kind) {
+    if (kind < kScalarTrue || kind > kScalarHole ||
+        (frame.common != kScalarNone && frame.common != kind))
+      frame.conflict = true;
+    else frame.common = kind;
+  }
+
+  // Before node of the instruction that owns Commit node `commit`.
+  std::optional<ExceptionNodeId> Before(ExceptionNodeId commit) const {
+    if (commit.value >= flow_.nodes.size()) return {};
+    const auto instruction = flow_.nodes[commit.value].instruction.value;
+    if (instruction >= flow_.instructions.size()) return {};
+    const auto node = phases_[static_cast<std::size_t>(instruction) * 3];
+    if (node.value >= flow_.nodes.size()) return {};
+    const auto& found = flow_.nodes[node.value];
+    if (found.instruction.value != instruction ||
+        found.phase != ExceptionPhase::kBefore)
+      return {};
+    return node;
+  }
+
+  // How the instruction that defines `frame.value` derives its constant: an
+  // immediate kind, or its operand in `frame.operand`.
+  Definition Define(Frame& frame) {
+    const auto* definition = std::get_if<InstructionValue>(
+        &ssa_.Values()[frame.value.value].origin);
+    if (!definition) return Definition::kNone;  // the invocation entry
+    const ExceptionNodeId node{definition->instruction.value};
+    if (node.value >= flow_.nodes.size() ||
+        flow_.nodes[node.value].phase != ExceptionPhase::kCommit)
+      return Definition::kNone;  // a catch payload
+    const auto id = flow_.nodes[node.value].instruction;
+    if (id.value >= flow_.instructions.size()) return Definition::kNone;
+    const auto& operation = flow_.instructions[id.value].operation;
+    if (std::holds_alternative<LoadHole>(operation)) {
+      frame.immediate = kScalarHole;
+      return Definition::kImmediate;
+    }
+    const auto* assignment = std::get_if<ScalarAssignment>(&operation);
+    const auto* scalar = assignment
+        ? std::get_if<ScalarValue>(&assignment->expression) : nullptr;
+    const auto* unary = assignment
+        ? std::get_if<UnaryExpression>(&assignment->expression) : nullptr;
+    std::optional<ScalarSlot> slot;
+    if (scalar) {
+      if (const auto* reg = std::get_if<abc::RegisterId>(scalar)) slot = *reg;
+      else if (std::holds_alternative<Accumulator>(*scalar))
+        slot = Accumulator{};
+      else {
+        frame.immediate = LiteralKind(*scalar);
+        return Definition::kImmediate;
+      }
+      frame.form = Form::kCopy;
+    } else if (unary) {
+      if (const auto* reg = std::get_if<abc::RegisterId>(&unary->input))
+        slot = *reg;
+      else if (std::holds_alternative<Accumulator>(unary->input))
+        slot = Accumulator{};
+      frame.form = Form::kUnary;
+      frame.op = unary->op;
+    } else return Definition::kNone;
+    // The operand of a truth operation may be a literal, which is not folded.
+    if (!slot) return Definition::kNone;
+    const auto before = Before(node);
+    if (!before) return Definition::kNone;
+    frame.node = node;
+    frame.operand = Read(*before, *slot);
+    frame.count = 1;
+    return frame.operand ? Definition::kOperand : Definition::kNone;
+  }
+
+  // The kinds of second-state route that reach the phi at `block` along
+  // `arm`: one that already reached the owner of the arc, and one that
+  // crosses the listed transition from the first state. Both can exist.
+  void ArrivalOf(const PhiInput& arm, ExceptionNodeId block,
+                 ExceptionNodeId& owner, bool& reached, bool& crossed) const {
+    reached = crossed = false;
+    const auto* edge = std::get_if<SsaEdge>(&arm.edge);
+    if (!edge || edge->source.value >= flow_.nodes.size()) return;
+    owner = ExceptionNodeId{edge->source.value};
+    const auto& node = flow_.nodes[owner.value];
+    if (edge->successor >= node.successor_count ||
+        edge->successor >= node.successors.size() ||
+        node.successors[edge->successor].target != block)
+      return;
+    reached = state_.Continues(owner, edge->successor);
+    crossed = state_.Enters(owner, edge->successor);
+  }
+
+  const SecondState& state_;
+  const ExceptionFlow& flow_;
+  const ExceptionSsa& ssa_;
+  std::span<const ExceptionNodeId> phases_;
+  const DominatorTree& second_;
+  CaptureRouteQuota& quota_;
+  std::pmr::vector<std::uint8_t> everywhere_, constant_, mixed_;
+};
+
+// Arcs that no after-transition route takes. A branch that the second state
+// reaches is decided when the scalar it reads has one constant on every route
+// of that state to the read. Returns the number of arcs added to `guarded`.
+//
+// A route reads a definition in the second state, or read it in the first
+// state and carried the value across a listed transition. The dominator tree
+// of the second state, which starts at every such transition, tells the two
+// apart. Every route to the read passes a definition that dominates it, which
+// keeps the constant of the second-state arrivals at that definition. A
+// definition that the state never reached keeps the constant of every
+// execution. Any other definition needs both constants to agree. One tree and
+// three memo tables over the SSA values serve every branch of the pass. The
+// arcs are applied once the pass ends, so that all of them see the same
+// routes.
+std::size_t IndexAfterStateGuards(const ExceptionFlow& flow,
+    const ExceptionSsa& ssa, CaptureRouteTable<RouteDepth> table,
+    std::span<std::uint8_t> guarded, std::vector<EnvironmentFrameEdge>& result,
+    CaptureRouteQuota& quota) {
+  const auto count = flow.nodes.size();
+  if (count >= UINT32_MAX || table.before_transition.size() != count ||
+      table.after_transition.size() != count ||
+      table.transition_edges.size() != count ||
+      table.blocked_commits.size() != count ||
+      table.inactive_edges.size() != count || guarded.size() != count)
+    return 0;
+  const SecondState state{flow, table};
+  std::pmr::vector<SecondStateEntry> entries(&quota.memory);
+  for (std::uint32_t n = 0; n < count; ++n) {
+    quota.Step();
+    const auto& node = flow.nodes[n];
+    if (node.successor_count > node.successors.size()) throw CaptureRouteError::kInput;
+    for (std::uint8_t e = 0; e < node.successor_count; ++e) {
+      if (node.successors[e].target.value >= count) throw CaptureRouteError::kInput;
+      if (state.Enters({n}, e)) {
+        quota.Step();
+        entries.push_back({{n}, e});
+      }
+    }
+  }
+  if (entries.empty()) return 0;
+  const auto built = [&]() -> DominatorResult {
+    try {
+      return detail::DominatorBuilder(
+          SecondStateAdjacency{state, entries},
+          {static_cast<std::uint32_t>(count)},
+          {quota.memory.Available(), quota.work}).Build();
+    } catch (DominatorError error) {
+      throw error == DominatorError::kWorkLimit
+          ? CaptureRouteError::kWorkLimit : CaptureRouteError::kResourceLimit;
+    }
+  }();
+  const auto* second = std::get_if<DominatorTree>(&built);
+  if (!second) throw CaptureRouteError::kResourceLimit;
+  // The scratch of the builder is gone. Observe its peak, retain the nodes
+  // that survive, and let the guard release them only once they are charged.
+  quota.memory.Observe(second->work.allocated_bytes);
+  const auto nodes = second->nodes.capacity() * sizeof(DominatorNode);
+  quota.memory.Retain(nodes);
+  const Retained retained{quota.memory, nodes};
+  quota.Step(second->work.steps);
+  std::pmr::vector<ExceptionNodeId> phases(flow.instructions.size() * 3, {},
+                                             &quota.memory);
+  for (std::uint32_t n = 0; n < count; ++n) {
+    quota.Step();
+    const auto& node = flow.nodes[n];
+    if (node.instruction.value < flow.instructions.size())
+      phases[static_cast<std::size_t>(node.instruction.value) * 3 +
+             static_cast<std::size_t>(node.phase)] = {n};
+  }
+  ScalarConstants constants(state, ssa, phases, *second, quota);
+  std::pmr::vector<EnvironmentFrameEdge> decided(&quota.memory);
+  for (std::uint32_t n = 0; n < count; ++n) {
+    quota.Step();
+    const auto& node = flow.nodes[n];
+    if (node.phase != ExceptionPhase::kCommit || !state.Reached({n}) ||
+        node.instruction.value >= flow.instructions.size())
+      continue;
+    const auto* branch = std::get_if<BranchOperation>(
+        &flow.instructions[node.instruction.value].operation);
+    if (!branch) continue;
+    const auto index = static_cast<std::size_t>(node.instruction.value) * 3;
+    const auto read = phases[index];
+    const auto& input = branch->predicate.input;
+    std::uint8_t literal = kScalarNone;
+    std::optional<SsaValueId> value;
+    if (const auto* reg = std::get_if<abc::RegisterId>(&input))
+      value = constants.Read(read, *reg);
+    else if (std::holds_alternative<Accumulator>(input))
+      value = constants.Read(read, Accumulator{});
+    else literal = LiteralKind(input);
+    const auto kind = value ? constants.After(*value, read) : literal;
+    const auto truth = ScalarTruth(kind, branch->predicate.op);
+    if (!truth) continue;
+    for (std::uint8_t e = 0; e < node.successor_count; ++e) {
+      if (e >= node.successors.size()) break;
+      const auto& arc = node.successors[e];
+      const auto bit = static_cast<std::uint8_t>(std::uint8_t{1} << e);
+      const bool taken = (arc.kind == ExceptionArcKind::kTaken) == *truth;
+      if (taken || (guarded[n] & bit) || (table.inactive_edges[n] & bit) ||
+          !state.Reached(arc.target))
+        continue;
+      decided.push_back({{n}, e, arc.kind});
+    }
+  }
+  ReserveCaptureEdges(result, decided.size(), quota);
+  for (const auto& edge : decided) {
+    quota.Step();
+    guarded[edge.source.value] |= static_cast<std::uint8_t>(
+        std::uint8_t{1} << edge.ordinal);
+    result.push_back(edge);
+  }
+  return decided.size();
+}
 
 template<class State, class Transfer, class Join>
 void TraceRoutes(const ExceptionFlow& flow, CaptureRouteTable<State> table, CaptureRouteQuota& quota,
@@ -313,13 +913,12 @@ void TraceRoutes(const ExceptionFlow& flow, CaptureRouteTable<State> table, Capt
     transfer(phase, *transition, outgoing);
     for (std::size_t j = 0; j < node.successor_count; ++j) {
       quota.Step();
-      const auto bit = static_cast<std::uint8_t>(std::uint8_t{1} << j);
-      if (!table.inactive_edges.empty() && (table.inactive_edges[phase.value] & bit)) continue;
       const auto target = node.successors[j].target;
       if (target.value >= table.before_transition.size()) throw CaptureRouteError::kInput;
-      const bool crosses = !table.transition_edges.empty() && (table.transition_edges[phase.value] & bit);
-      const bool next_state = transitioned || crosses;
-      if (next_state && !table.blocked_commits.empty() && table.blocked_commits[target.value]) continue;
+      using enum EnvironmentCaptureStage;
+      const auto next = table.Arc(phase, j, target).Follow(transitioned ? kAfterTransition : kBeforeTransition);
+      if (!next) continue;
+      const bool next_state = *next == kAfterTransition;
       auto& incoming = (next_state ? table.after_transition : table.before_transition)[target.value];
       if (!join(incoming, outgoing)) continue;
       pending.push_back({target, next_state});
@@ -327,25 +926,29 @@ void TraceRoutes(const ExceptionFlow& flow, CaptureRouteTable<State> table, Capt
   }
 }
 
-void TraceCaptureRoutes(const ExceptionFlow& flow, CaptureRouteTable<RouteDepth> table, CaptureRouteQuota& quota) {
-  using detail::FrameTransition;
-  const auto transfer = [](ExceptionNodeId, FrameTransition transition, RouteDepth& outgoing) {
-    if (outgoing.hops == UINT32_MAX) throw CaptureRouteError::kResourceLimit;
-    ++outgoing.hops;
-    // Even a varying state retains a chain from its first incoming path.
-    // Keep applying frame effects to that witness as it reaches other phases.
-    auto& [local, outer] = outgoing.chain;
-    // Pushing after consuming an entry frame cannot restore that frame.
-    if (transition == FrameTransition::kPush) {
-      if (local == UINT32_MAX) throw CaptureRouteError::kResourceLimit;
-      ++local;
-    } else if (transition == FrameTransition::kPop) {
-      if (local) --local;
-      else {
-        if (outer.value == UINT32_MAX) throw CaptureRouteError::kResourceLimit;
-        ++outer.value;
-      }
+// The chain that leaves a phase: its arrival and the frame effect of the
+// phase. Pushing after consuming an entry frame cannot restore that frame.
+void LeavePhase(RouteDepth& outgoing, detail::FrameTransition transition) {
+  if (outgoing.hops == UINT32_MAX) throw CaptureRouteError::kResourceLimit;
+  ++outgoing.hops;
+  auto& [local, outer] = outgoing.chain;
+  if (transition == detail::FrameTransition::kPush) {
+    if (local == UINT32_MAX) throw CaptureRouteError::kResourceLimit;
+    ++local;
+  } else if (transition == detail::FrameTransition::kPop) {
+    if (local) --local;
+    else {
+      if (outer.value == UINT32_MAX) throw CaptureRouteError::kResourceLimit;
+      ++outer.value;
     }
+  }
+}
+
+void TraceCaptureRoutes(const ExceptionFlow& flow, CaptureRouteTable<RouteDepth> table, CaptureRouteQuota& quota) {
+  // Even a varying state retains a chain from its first incoming path. Keep
+  // applying frame effects to that witness as it reaches other phases.
+  const auto transfer = [](ExceptionNodeId, detail::FrameTransition transition, RouteDepth& outgoing) {
+    LeavePhase(outgoing, transition);
   };
   const auto join = [](RouteDepth& incoming, const RouteDepth& outgoing) {
     if (incoming.state == DepthState::kUnreached) {
@@ -406,9 +1009,11 @@ std::variant<EnvironmentCaptureRoutes, EnvironmentFrameError> AnalyzeEnvironment
 }
 
 std::variant<EnvironmentCaptureTransitions, EnvironmentFrameError>
-AnalyzeEnvironmentCaptureTransitions(const ExceptionFlow& flow, std::span<const EnvironmentFrameEdge> transitions,
-    std::span<const ExceptionNodeId> blocked_commits, std::span<const ExceptionNodeId> observations,
-    SemanticBudget budget, std::span<const EnvironmentFrameEdge> inactive) {
+AnalyzeEnvironmentCaptureTransitions(const ExceptionFlow& flow,
+    std::span<const EnvironmentFrameEdge> transitions,
+    std::span<const ExceptionNodeId> blocked_commits,
+    std::span<const ExceptionNodeId> observations, SemanticBudget budget,
+    std::span<const EnvironmentFrameEdge> inactive, const ExceptionSsa* ssa) {
   using Error = EnvironmentFrameError;
   try {
     const auto count = flow.nodes.size();
@@ -416,9 +1021,10 @@ AnalyzeEnvironmentCaptureTransitions(const ExceptionFlow& flow, std::span<const 
     CaptureRouteQuota quota(budget);
     quota.Step(count);
     std::pmr::vector<RouteDepth> before(count, {}, &quota.memory), after(count, {}, &quota.memory);
+    quota.Step(count);
     std::pmr::vector<std::uint8_t> edges(count, 0, &quota.memory), blocked(count, 0, &quota.memory);
-    std::pmr::vector<std::uint8_t> excluded(&quota.memory);
-    if (!inactive.empty()) { quota.Step(count); excluded.resize(count); }
+    std::pmr::vector<std::uint8_t> excluded(count, 0, &quota.memory),
+        guarded(count, 0, &quota.memory);
     IndexRouteEdges(flow, inactive, excluded, {}, quota);
     IndexRouteEdges(flow, transitions, edges, excluded, quota);
     for (const auto phase : blocked_commits) {
@@ -427,8 +1033,73 @@ AnalyzeEnvironmentCaptureTransitions(const ExceptionFlow& flow, std::span<const 
           blocked[phase.value]) return Error::kInput;
       blocked[phase.value] = 1;
     }
-    TraceCaptureRoutes(flow, {before, after, edges, blocked, excluded}, quota);
-    EnvironmentCaptureTransitions result{{}, 0, true};
+    const auto trace = [&] {
+      quota.Step(count);
+      std::fill(before.begin(), before.end(), RouteDepth{});
+      std::fill(after.begin(), after.end(), RouteDepth{});
+      const CaptureRouteTable<RouteDepth> table{before, after, edges, blocked,
+                                                excluded, guarded};
+      TraceCaptureRoutes(flow, table, quota);
+    };
+    trace();
+    EnvironmentCaptureTransitions result;
+    // The refinements below only serve a trace that stays varying.
+    const auto varying = [&] {
+      return std::ranges::any_of(observations, [&](ExceptionNodeId phase) {
+        quota.Step();
+        return phase.value >= count ||
+            before[phase.value].state == DepthState::kVarying ||
+            after[phase.value].state == DepthState::kVarying;
+      });
+    };
+    bool open = varying();
+    std::size_t retired = 0;
+    // A crossing that arrives with the chain already recorded before the same
+    // target adds no after-transition observation and keeps the first state.
+    // The chain that arrives is the one that leaves the source: an arc of a
+    // Commit phase carries the frame effect of that phase.
+    if (open)
+      for (const auto& edge : transitions) {
+        quota.Step();
+        const auto& origin = flow.nodes[edge.source.value];
+        const auto target = origin.successors[edge.ordinal].target;
+        auto leaving = before[edge.source.value];
+        leaving.hops = 0;
+        const auto transition = detail::EnvironmentTransition(
+            flow.instructions[origin.instruction.value], origin.phase);
+        if (!transition) return Error::kInput;
+        LeavePhase(leaving, *transition);
+        const auto* source = leaving.Fixed();
+        const auto* fixed = before[target.value].Fixed();
+        const bool same = source && fixed && source->locals == fixed->locals &&
+            source->outer == fixed->outer;
+        if (!same) continue;
+        edges[edge.source.value] &= static_cast<std::uint8_t>(
+            ~(std::uint8_t{1} << edge.ordinal));
+        ++retired;
+      }
+    // The first-state chains do not depend on the second state, so one pass
+    // retires every neutral crossing. An exact trace is then complete and
+    // costs no more.
+    if (retired) {
+      ReserveCaptureEdges(result.neutral, retired, quota);
+      for (const auto& edge : transitions) {
+        quota.Step();
+        if (!(edges[edge.source.value] & (1U << edge.ordinal)))
+          result.neutral.push_back(edge);
+      }
+      trace();
+      open = varying();
+    }
+    // One pass decides every branch of the second state on the same routes,
+    // with one tree and one set of memo tables. A branch that only a decided
+    // arc would decide stays undecided: the trace then stays varying. A
+    // second trace applies the decided arcs to the sites.
+    if (open && ssa &&
+        IndexAfterStateGuards(
+            flow, *ssa, {before, after, edges, blocked, excluded, guarded},
+            guarded, result.after_inactive, quota))
+      trace();
     if (observations.size() > quota.memory.Available() / sizeof(EnvironmentCaptureTransitionSite))
       return Error::kResourceLimit;
     result.sites.reserve(observations.size());

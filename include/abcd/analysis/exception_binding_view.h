@@ -4,6 +4,7 @@
 #include "abcd/analysis/environment_layout_projection.h"
 
 namespace abcd::source { class PhasedBody; }
+namespace abcd::analysis { class ExceptionSsa; }
 
 namespace abcd::analysis {
 struct EnvironmentCaptureRoutes {
@@ -31,21 +32,51 @@ struct EnvironmentCaptureTransitionSite {
   ExceptionNodeId phase;
   EnvironmentCaptureObservation before_transition, after_transition;
 };
+enum class EnvironmentCaptureStage : std::uint8_t { kBeforeTransition, kAfterTransition };
+struct EnvironmentCaptureArc {
+  bool crosses, inactive, after_inactive, blocked_commit;
+  [[nodiscard]] std::optional<EnvironmentCaptureStage> Follow(EnvironmentCaptureStage source) const {
+    using enum EnvironmentCaptureStage;
+    // A branch proof describes the state at its source. A blocked Commit
+    // describes the state at its destination, including the first crossing.
+    if (inactive || (source == kAfterTransition && after_inactive)) return {};
+    const auto target = crosses ? kAfterTransition : source;
+    if (target == kAfterTransition && blocked_commit) return {};
+    return target;
+  }
+};
 struct EnvironmentCaptureTransitions {
   std::vector<EnvironmentCaptureTransitionSite> sites;
-  std::uint64_t work;
-  bool exact;
+  // Listed transitions whose arriving chain equals the before-transition
+  // chain of the same target. They stay in the first state.
+  std::vector<EnvironmentFrameEdge> neutral;
+  // Arcs no route takes from an after-transition source. The same arc may
+  // still take a before-transition source into the after-transition state.
+  std::vector<EnvironmentFrameEdge> after_inactive;
+  std::uint64_t work = 0;
+  bool exact = true;
 };
 // Observe each requested phase on paths before and after a transition edge.
 // For a proof, the caller must establish that the listed Commit phases cannot
 // execute in the second state, and that the inactive arcs cannot execute.
 // Further crossings stay in the after state and participate in chain joins.
+// A crossing that arrives with the chain that leaves its source equal to the
+// chain recorded before the same target adds no after-transition observation
+// and keeps the first state. Both refinements only serve an observation that
+// stays varying.
+// With the method's register SSA, a branch that the second state reaches is
+// decided when every route of that state to its read carries one constant in
+// the tested scalar. A route reads a definition in that state, or read it in
+// the first state and carried the value across a transition. The arc such a
+// branch does not take is reported instead of followed. Every branch is
+// decided in one pass, on the routes of one trace.
 // A varying observation retains one chain along a graph path and its length
 // for diagnostics. Only a fixed chain holds for every arrival in its state.
 [[nodiscard]] std::variant<EnvironmentCaptureTransitions, EnvironmentFrameError>
 AnalyzeEnvironmentCaptureTransitions(const ExceptionFlow&, std::span<const EnvironmentFrameEdge>,
     std::span<const ExceptionNodeId> blocked_commits, std::span<const ExceptionNodeId> observations,
-    SemanticBudget = {}, std::span<const EnvironmentFrameEdge> inactive = {});
+    SemanticBudget = {}, std::span<const EnvironmentFrameEdge> inactive = {},
+    const ExceptionSsa* ssa = nullptr);
 
 // Source binding candidates use representative arrivals to identify lexical
 // declarations. The physical graph still governs all effects and slot values.
