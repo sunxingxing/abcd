@@ -18875,3 +18875,33 @@ O0/O2 的同步与异步近邻保留相同的捕获帧时完整导出。另一�
    通过已有索引常数时间查询，供普通选区发现与区间复核共用。
    函数创建、属性描述符和对象内容的独立复核仍保留。无额外邻接
    复制、索引重建或求解。 [真实产物对照](../../../artifacts/decompile/main-f0322-tutorials-verified/comparison.json)
+
+## 分相调用复用完整早期实参的求值区间（2026-12-08）
+
+1. **共因。** `FormInnerReportApiImpl` 两个 ABC 版本的构造实参都有
+   带可选字段的对象，再接外层调用的可选实参。字段各自通过，组合
+   也已证明整个早期实参。原发布过程不保留自身无需修复成员引用的
+   构造式，外层调用的前缀检查因此在第一个对象字段分支拒绝。
+   SDK 的 O0/O2、早期 await 和 try/catch 两路线复现。
+   [旧版组合及队列证据](../../../artifacts/decompile/main-f0328-form-composition-trace/full-async-parameter-O2.log) ·
+   [真实方法 trace](../../../artifacts/decompile/main-f0328-form-composition-trace/app.log)
+2. **近邻。** SDK 对比了一或两个可选字段、构造器为形参或导入、无
+   分支对象及构造先于成员读取的独立语句。行为反例在字段 getter
+   内替换成员。实参内的 getter 必须调用先前取得的成员，独立
+   语句必须调用新成员。回归分别在 lookup、字段读取、构造、后续
+   实参和调用处注入异常。
+   [端到端回归](../../../tests/integration/later_literal_arguments.mjs) ·
+   [48 个 SDK 探针](../../../artifacts/decompile/main-form-final-evidence/sdk.json)
+3. **适用条件。** 已完成的组合只在它的确切原始实参位置提供
+   起点，结束于结果 Commit。复用时核对使用唯一性、结果支配及
+   可用性、前缀顺序和同一异常派发。留在成员读取之前的独立值、
+   需要独立暂存的事件及未提交的实参仍由原证明处理。既有选择
+   保持原有归属和复验。
+4. **所有者。** [分相组合](../../../src/source/phase_composition.cc)
+   证明完整区间，将起点附在 [原实参记录](../../../src/source/evaluation_plan.h)。
+   [选择前缀](../../../src/source/phase_selection_operands.cc) 复用原始
+   图和通用可用性查询，按起点与实参位置查询稀疏候选记录。发布
+   前重新证明组合内容并对照确切起点。交易失败沿用已有回滚。
+   没有新增图、邻接复制或求解。未证明的内部组合仍需各自完成原
+   事件和异常验证，未覆盖的方法没有新准入条件。
+   [真实产物和位置](../../../artifacts/decompile/main-form-final-evidence/results.json)
