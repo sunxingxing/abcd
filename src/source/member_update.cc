@@ -240,8 +240,10 @@ MemberUpdatePlan DiscoverMemberUpdates(const ValueProgram& g,
     const auto& use = g.uses[u];
     if (use.life != ValueLife::kLive || IsIdentityPhiInput(p, use)) continue;
     const auto* op = std::get_if<OpId>(&use.owner);
-    // A paired module guard belongs to its read. An initialized cell guard
-    // has no independent observation. A live TDZ check still counts.
+    // A paired module guard or receiver belongs to the corresponding read.
+    // The result can be the base of that same native Reference. Keep other
+    // uses, including a mismatched receiver or a live TDZ check.
+    if (use.role == OperandRole::kReceiver && IsMemberReceiver(g, p, use)) continue;
     if (op && (p.operations[op->value].kind == EvaluationKind::kAlias ||
                p.operations[op->value].kind == EvaluationKind::kElidedPure ||
                p.operations[op->value].kind == EvaluationKind::kModuleGuard ||

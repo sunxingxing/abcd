@@ -108,6 +108,107 @@ async function observe(module, name, value, fault, branch) {
   catch (failure) { return {events, rejected: failure === error, kind: failure.constructor.name}; }
 }
 
+function observeUpdateReceiver(run, value, fault) {
+  const events = [];
+  const marker = {};
+  const event = (name, result) => {
+    events.push(name);
+    if (events.length === fault) throw marker;
+    return result;
+  };
+  const tag = {};
+  const owner = {get action() {
+    return event('outer lookup', function(first, result, observed) {
+      assert.equal(this, owner);
+      assert.equal(first, tag);
+      return event('invoke original', [result, observed]);
+    });
+  }};
+  const counter = {
+    get count() {
+      return event('get count', {[Symbol.toPrimitive](hint) {
+        return event('coerce ' + hint, value);
+      }});
+    },
+    set count(next) {
+      event('set count ' + String(next) + ' ' + typeof next);
+      Object.defineProperty(owner, 'action', {get() {
+        return event('replacement lookup', function(first, result, observed) {
+          assert.equal(this, owner);
+          assert.equal(first, tag);
+          return event('invoke replacement', [result, observed]);
+        });
+      }});
+    },
+    caught(error) {
+      assert.equal(this, counter);
+      events.push(error === marker ? 'caught original' : error.name);
+      return 'caught';
+    },
+  };
+  const formats = [Number.prototype, BigInt.prototype, String.prototype];
+  const descriptors = formats.map(proto => Object.getOwnPropertyDescriptor(proto, 'toString'));
+  for (const [i, proto] of formats.entries()) {
+    Object.defineProperty(proto, 'toString', {configurable: true, get() {
+      const base = this;
+      return event('inner lookup', function() {
+        assert.equal(this, base);
+        const tag = Object.is(this, -0) ? '-0' : String(this);
+        return event('inner call', tag + ' ' + typeof this);
+      });
+    }});
+  }
+  try {
+    const delta = typeof value === 'bigint' ? 1n : 1;
+    return {result: run(owner, counter, tag, 'count', delta), events};
+  } finally {
+    for (const [i, proto] of formats.entries()) Object.defineProperty(proto, 'toString', descriptors[i]);
+  }
+}
+
+async function checkUpdateReceivers() {
+  const fixtures = {
+    postfix: 'return owner.action(tag, (counter.count++).toString());',
+    prefix: 'return owner.action(tag, (--counter.count).toString());',
+    keyed: 'return owner.action(tag, (counter[key]++).toString());',
+    compound: 'return owner.action(tag, (counter.count += delta).toString());',
+    retained: 'const saved = counter.count++; return owner.action(tag, saved.toString(), saved);',
+  };
+  const load = text => import('data:text/javascript,' + encodeURIComponent(text));
+  let scenarios = 0;
+  for (const [name, body] of Object.entries(fixtures)) {
+    const text = `export function run(owner, counter, tag, key, delta) {
+      try { ${body} } catch (error) { return counter.caught(error); }
+    }`;
+    const original = (await load(text)).run;
+    const input = join(root, `update-receiver-${name}.js`);
+    writeFileSync(input, text);
+    for (const level of [0, 2]) {
+      const label = `update-receiver-${name}-O${level}`;
+      const out = join(root, label), abc = out + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(structure, [abc, out, '--debug-artifacts', '--workers', '8']);
+      const {records} = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
+      const record = records.find(r => r.source_status !== 2);
+      assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
+      const recovered = (await load(readFileSync(join(out, record.source), 'utf8'))).run;
+      for (const value of [-0, NaN, '4', 3n]) {
+        const expected = observeUpdateReceiver(original, value, 0);
+        assert(expected.events.includes(name === 'retained' ? 'invoke replacement' : 'invoke original'));
+        assert.equal(expected.events.filter(item => item === 'inner lookup').length, 1);
+        assert.equal(expected.events.filter(item => item.startsWith('coerce')).length, 1);
+        for (let fault = 0; fault <= expected.events.length; ++fault) {
+          assert.deepEqual(observeUpdateReceiver(recovered, value, fault),
+            observeUpdateReceiver(original, value, fault), `${label}/${String(value)}/${fault}`);
+          ++scenarios;
+        }
+      }
+    }
+  }
+  console.log(`${scenarios} member update receiver comparisons`);
+}
+
 try {
   for (const [name, code] of Object.entries(cases)) {
     const path = join(root, name + '.js');
@@ -168,6 +269,7 @@ try {
       }
     }
   }
+  await checkUpdateReceivers();
 } finally {
   rmSync(root, {recursive: true, force: true});
 }

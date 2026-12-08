@@ -1,5 +1,40 @@
 # 当前状态
 
+## 动态 ABC `f0455`、`f0460` · 用属性更新结果调用成员（2026-12-08）
+
+- `f0455/1527985` 和 `f0460/1616198` 的两份 `ClipboardManager.ets`
+  均由拒绝转完整。方法 `1529124`、`1616848` 在 PC `236` 恢复
+  `store.set(key, (this.index++).toString())` 对应的原生调用。两版在
+  PC `192`、`208`、`212`、`216`、`218`、`225`、`229`、`236`
+  都有非空映射，保留先取外层方法、读取属性、转换数值、回写、用旧
+  数值调用 `toString` 的原次序。
+- 成员更新的观察统计复用已有接收者同一性判断。同一成员读取的显式
+  VM 接收者只是传递线。调用计划和源码复验按更新结果的确切 base
+  读用查内联关系，仍以原 SSA 核对接收者、顺序和异常。不新增图、
+  索引或求解入口。
+- 相对 `396f882c2`，指定 8 worker 定向对照 126 条，其余 124 条的
+  状态和产物逐字节一致。两份普通输出与调试源码相同，发布原文
+  各通过 SDK O0/O2 回编。32 个 SDK 探针中 10 个由拒绝转完整，
+  20 个仍完整，2 个丢弃更新结果的近邻仍拒绝。
+- 45 项定向 CTest 通过 44 项；`native_member_updates_source_test`
+  在精确基线也于第 62 行同一断言失败。新增 SDK O0/O2 行为对照
+  320 组，两条真实调用与按字节码独立转写的语义对照 162 组。
+  未运行整包或设备差分。
+- 两个实包定向分别实际使用一个 worker，墙钟 0.429 → 0.432 秒和
+  0.436 → 0.453 秒，候选峰值 RSS 81,772,544 和 78,970,880 字节。
+  完整记录进入原有下游校验，关闭求解保持零。单方法重复
+  100、200、201、400 次调用均完整，投影图、控制、效果顺序仍分别
+  为 2、2、8 次，求值线程 CPU 约 3、5、5、10 毫秒。
+- 下一条为 `f0468/1836107/x11.mjs`。方法 `1837147` 当前先拒绝于
+  `EvaluationError::kOrder > EvaluationObligation::kPlan`。
+  [定向对照](../../../artifacts/decompile/main-f0455-clipboard-verified/comparison.json) ·
+  [位置](../../../artifacts/decompile/main-f0455-clipboard-verified/positions.json) ·
+  [CTest](../../../artifacts/decompile/main-f0455-clipboard-ctest/ctest.log) ·
+  [既有失败基线](../../../artifacts/decompile/main-f0455-clipboard-native-fixture-baseline/baseline.log) ·
+  [SDK 回编](../../../artifacts/decompile/main-f0455-clipboard-recompile/results.json) ·
+  [实包轨迹](../../../artifacts/decompile/main-f0455-clipboard-behavior/result.json) ·
+  [通用性核对](shape-restrictions-audit.md#member-update-receiver-result-2026-12-08)
+
 ## 动态 ABC `f0451` · 经过字符串拼接的字面量实参（2026-12-08）
 
 - `143599/CastSearchUIManager.mjs` 由拒绝转完整，普通 CLI 与调试
