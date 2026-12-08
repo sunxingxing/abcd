@@ -937,6 +937,24 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
               (reference->call == predicate->consumer || selected->transport == predicate->consumer))
             argument = selected;
         }
+        // Before the inner argument has a sealed Reference, its single
+        // canonical observation can still identify the call driving this test.
+        // The original argument forest follows register transports. Propose
+        // only that call's lookup here; the operand verifier must still prove
+        // the Reference and its enclosing selection together.
+        std::optional<OpId> argument_lookup;
+        if (!argument && expanded_prefix && consumer && complete_prefix && !pending.empty()) {
+          const auto& visible = source_uses();
+          const auto input = visible.heads[inner.merged.value];
+          if (input && !visible.next[input->value]) {
+            const auto call = references().ArgumentCall(graph.uses[input->value]);
+            if (call && predicate_branch(*call) == consumer) {
+              const auto lookup = MemberProperty(graph, evaluation, *call);
+              if (lookup && !PhasedMemberReferencePlaced(graph, evaluation, *call, *lookup))
+                argument_lookup = lookup;
+            }
+          }
+        }
         const auto reference_prefix = [&](const PhaseSelectionOperand* owner, OpId id) {
           const auto* reference = owner ? std::get_if<PhaseCallReference>(&owner->owner) : nullptr;
           if (!reference) return false;
@@ -968,6 +986,10 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
           // member again for an optional invocation.
           const auto decision = PhasePredicateExecutionRoot(graph, evaluation, roots, id);
           if (decides(decision)) continue;
+          if (argument_lookup && roots[id.value] == argument_lookup) {
+            requires_consumer = true;
+            continue;
+          }
           if (prefix_producer && (!expected_producer || expected_producer == prefix_producer) &&
               belongs_to_operand(id, *prefix_producer, callee)) {
             if (!eager) {

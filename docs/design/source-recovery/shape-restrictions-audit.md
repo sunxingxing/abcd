@@ -1,5 +1,29 @@
 # 按用户要求进行的恢复条件审计
 
+## 成员调用作为外层实参取值的谓词（2026-12-08）
+
+1. **共因。** 原始成员读取在内层可选链之前。发现外层短路时，臂扫描
+   因尚未发布内层成员引用而无法给该读取确定归属。编译 O0 与 O2
+   的同义夹具均在外层以 `kNotInline > kRoot > kCrossRegionValue`
+   拒绝。只有单层可选实参或只有简单谓词时，旧证明已可用。
+   [实包臂追踪](../../../artifacts/decompile/main-f0397-dm-arm-trace/app.log) ·
+   [旧 SDK 诊断](../../../artifacts/decompile/main-f0397-dm-ctest/selected-predicate-baseline.log)
+2. **近邻。** 同一规则处理 O0 搬运与 O2 直接值，异步返回、三元、
+   `&&` 链、单层和多层可选链。行为夹具让 getter 替换内外两层方法，
+   比对接收者、空值、原假值、短路、异常与 thenable。既有 `??` 输出
+   的两处等价写法另做轨迹对照。计算对象字段的跨区调用仍有独立缺口。
+   [行为回归](../../../tests/integration/selected_predicate_reference.mjs) ·
+   [真实轨迹](../../../artifacts/decompile/main-f0397-dm-behavior/result.json)
+3. **适用条件。** 完整内层选择的规范化值只有一个观察，该观察经
+   原实参树找到尚未放置引用的成员调用，且调用结果确实归属于后续
+   测试。候选只能借该读取原有的操作数树，发布仍由独立求值和引用
+   检查核对每个观察、路径和效果。不能把多次独立读取当作唯一实参。
+4. **所有者。** `ReferenceArguments` 已拥有寄存器搬运与实参的
+   归属，`DiscoverPhasedPhiSelections` 借原索引连接内层谓词来源，
+   `OperandSelections` 再核对两层执行与发布。保留原图和两处独立
+   验证，未增加透传专用图或全量发现重试。
+   [定向产物对照](../../../artifacts/decompile/main-f0397-dm-verified-final/comparison.json)
+
 ## 含条件选择的调用引用中的字段前缀（2026-12-08）
 
 1. **共因。** `BaseConfiguration` 的 `baseURL` 选区已被识别，
