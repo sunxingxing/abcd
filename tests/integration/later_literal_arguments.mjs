@@ -1062,7 +1062,109 @@ async function checkComposedPredicateReferences() {
   console.log(`${comparisons} composed predicate Reference behavior comparisons`);
 }
 
+async function checkStagedLiteralPrefix() {
+  const cases = [
+    {name: 'caught', caught: true},
+    {name: 'await', awaited: true},
+    {name: 'await-caught', awaited: true, caught: true},
+    {name: 'two-fields', caught: true, extra: ', tag: this.tag'},
+    {name: 'shared', caught: true, shared: true},
+  ];
+  async function observe(Dest, select, glass, fault) {
+    const events = [], marker = {};
+    const at = (event, value) => {
+      events.push(event);
+      if (event === fault) throw marker;
+      return value;
+    };
+    let remembered;
+    const target = {get openMenu() {
+      return at('member', function (first, options, material) {
+        assert.equal(this, target);
+        return at('call', [first, options, material, remembered === options]);
+      });
+    }};
+    const nav = {isSupportGlass() { return at('glass', glass); }};
+    const mat = {
+      get Material() {
+        return at('constructor lookup', class { constructor(payload) {
+          this.payload = at('construct', payload);
+        }});
+      },
+      types: {get ADAPTIVE() { return at('type', 1); }},
+      scenes: {THICK: 2}, levels: {ADAPTIVE: 3}, modes: {ADAPTIVE: 4},
+    };
+    const task = {
+      async begin() { at('await'); },
+      remember(value) { remembered = at('remember', value); },
+      fail(error) { assert.equal(error, marker); return at('catch', 'caught'); },
+    };
+    const dest = new Dest(target, nav, mat, task, 'first');
+    Object.defineProperties(dest, {
+      menuTargetId: {get() {
+        if (fault === 'replace') Object.defineProperty(target, 'openMenu', {
+          value() { return at('replacement', 'changed'); },
+        });
+        return at('id', 'target');
+      }},
+      tag: {get() { return at('tag', 'extra'); }},
+      isNewMaterialSupported: {get() { return at('selection', select); }},
+    });
+    try {
+      const value = await dest.run();
+      return {events, value: JSON.stringify(value)};
+    } catch (error) {
+      assert.equal(error, marker);
+      return {events, threw: true};
+    }
+  }
+  const load = async text => (await import('data:text/javascript,' + encodeURIComponent(text))).Dest;
+  let comparisons = 0;
+  for (const {name, awaited, caught, extra = '', shared} of cases) {
+    const options = `{id: this.menuTargetId${extra}}`;
+    const material = 'this.isNewMaterialSupported ? {systemMaterial: nav.isSupportGlass() ? ' +
+      'new mat.Material({backgroundMaterial: {type: mat.types.ADAPTIVE, scenario: mat.scenes.THICK, ' +
+      'level: mat.levels.ADAPTIVE, darkMode: mat.modes.ADAPTIVE}}) : void 0} : void 0';
+    const body = `${awaited ? 'await task.begin();' : ''} ` +
+      `${shared ? `const saved = ${options}; task.remember(saved);` : ''} ` +
+      `return target.openMenu(content, ${shared ? 'saved' : options}, ${material});`;
+    const fixture = `class Base {} export class Dest extends Base {
+      constructor(target, nav, mat, task, content) {
+        super();
+        this.run = ${awaited ? 'async ' : ''}() => {
+          ${caught ? `try { ${body} } catch (error) { return task.fail(error); }` : body}
+        };
+      }
+    }`;
+    const input = join(root, 'staged-prefix-' + name + '.mjs');
+    writeFileSync(input, fixture);
+    const original = await load(fixture);
+    for (const level of [0, 2]) {
+      const output = join(root, 'staged-prefix-' + name + '-O' + level);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(structure, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${output} ${JSON.stringify(record?.source_failure)}`);
+      const recovered = await load(readFileSync(join(output, record.source), 'utf8'));
+      for (const select of [false, true]) for (const glass of [false, true])
+        for (const fault of [undefined, 'await', 'member', 'id', 'tag', 'remember', 'selection', 'glass',
+          'constructor lookup', 'type', 'construct', 'call', 'replace']) {
+          const expected = await observe(original, select, glass, fault);
+          if (fault === 'replace') assert.equal(expected.events.includes('replacement'), Boolean(shared));
+          assert.deepEqual(await observe(recovered, select, glass, fault), expected,
+            `${output}/${select}/${glass}/${fault}`);
+          ++comparisons;
+        }
+    }
+  }
+  console.log(`${comparisons} staged literal prefix behavior comparisons`);
+}
+
 try {
+  await checkStagedLiteralPrefix();
   await checkEarlierComposedArguments();
   await checkNestedPredicateSnapshot();
   await checkComposedPredicateReferences();

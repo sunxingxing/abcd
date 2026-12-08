@@ -19039,3 +19039,37 @@ O0/O2 的同步与异步近邻保留相同的捕获帧时完整导出。另一�
    证明均独立重放。未建立新的图、邻接表或全图求解。
    [真实记录对照](../../../artifacts/decompile/main-f0357-sync-verified/comparison.json) ·
    [阶段计数](../../../artifacts/decompile/main-f0357-sync-verified/measurements.json)
+
+## 调用前缀复用分阶段字面量（2026-12-08）
+
+1. **共因。** `f0381/216473` 的分相选区通过本身的值证明，
+   调用前缀在 PC `110` 把此前的私有定义当作独立写入。对象
+   证明已经发布了从分配到最后一次定义的区间。前缀既有的
+   字面量查询只索引表达式形式，丢掉了分阶段表示的同一义务。
+   O0/O2 派生构造器闭包在 try、await、try + await 中复现引用
+   拒绝。普通函数和方法闭包提供与原路径对照的等价行为。
+   [原始区间追踪](../../../artifacts/decompile/main-f0381-prefix-literal-trace/app.log) ·
+   [SDK 基线复现](../../../artifacts/decompile/main-f0381-menu-fixture-baseline/baseline.log) ·
+   [SDK 定向结果](../../../artifacts/decompile/main-f0381-menu-sdk-verified/results.json)
+2. **近邻和反例。** 两个字段、外部已求值的首参数、嵌套材质选择、
+   方法 getter 替换和逐事件抛错均有定向对照。额外观察者先保存
+   对象、再把它传给调用时，两个消费必须得到同一个对象，且
+   之后的成员读取可以看到 getter 对方法的替换。夹具验证了这
+   条共享行为。真实页面的另一份编译结果 `f0382/431208` 尚有
+   引用拒绝，待比较两者在对象证明交接处的差异。
+   [行为回归](../../../tests/integration/later_literal_arguments.mjs) ·
+   [原始回调对照](../../../artifacts/decompile/main-f0381-menu-behavior/behavior.json)
+3. **适用条件。** 可消费的是已发布构造顺序、唯一外部 eager
+   实参和当前调用在正常边上的原始前缀。每个字段的基值仍指向
+   同一分配，字段只按已有顺序消费。走廊继续逐条检查复制、
+   原始异常派发和局部保存。字段内部的控制选择仍由既有字段
+   森林的完成边处理。直接早期实参之外的包装和尾部消费需要
+   各自的出现点和顺序证明。
+4. **所有者及成本。** `LiteralPlan` 拥有分配和定义序列，
+   `logical_objects` 记录已发布的终点。调用前缀沿现有
+   `roots_` 和规范值使用链消费这些事实，额外存储为对字段的
+   短期借用量。路径核对使用同一份 `ValueProgram` 边及
+   `PhaseCorridors` 检查。最终分相组合继续独立复验其自身
+   义务。定向记录的投影和求值计数见同一次对照。
+   [实现](../../../src/source/phase_selection_operands.cc) ·
+   [阶段计数](../../../artifacts/decompile/main-f0381-menu-verified/measurements.json)
