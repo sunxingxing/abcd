@@ -51,8 +51,8 @@ against the original array-initialization proof before snapshot verification.
 Unit mutations reject both removing that classification and applying it to an
 observable invocation, at the existing 200/201/400/800 sizes.
 
-`nested_refused.js` deliberately tests the separate boundary `g(...h(...xs))`:
-its nested private constructions currently refuse with
-ArrayInitializationError::kSharedOperand. This is not claimed as recovered.
-It is compiled with the same command/options, replacing both `calls` basenames
-with `nested_refused`; both hashes are recorded in the fixture manifest.
+`nested_refused.js` retains the historical name of the `g(...h(...xs))`
+fixture. It now checks complete recovery, the order of both iterator
+acquisitions and detached calls, and exception identity at each step. The
+same compiler command builds it with `nested_refused` in place of `calls`.
+The fixture manifest records both hashes.

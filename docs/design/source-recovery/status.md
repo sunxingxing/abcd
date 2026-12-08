@@ -1,5 +1,32 @@
 # 当前状态
 
+## 动态 ABC `f0500` · 展开调用中的嵌套条件数组（2026-12-08）
+
+- `661632/AuxiliaryViewModel.mjs` 由拒绝转完整。方法 `663073` 保留
+  PC `134` 的成员读取、PC `203` 的首个实参调用、PC `213` 的内层
+  数组、PC `287` 的展开和 PC `298` 的成员调用。正式与调试导出的
+  26,728 字节逐字节一致，通过 `node --check`。
+- 普通路线以现有数组构造计划中已证明的操作数索引内层字面量。
+  区间求值和独立复验在同一次原始展开上消费它完成后的效果，保留
+  求值顺序、唯一消费和接收者，没有新增图、索引或求解器。
+- `--workers 8` 定向对照 138 条记录，仅目标转完整。其余 137 条
+  状态、产物和按选区汇总的控制、求值、效果顺序、源码投影及关闭
+  求解计数一致。目标记录从提前拒绝进入完整验证，控制构建
+  47 → 89，效果顺序 30 → 77，源码投影 0 → 139，关闭求解和完成
+  端口均为零。
+- 20 个 O0/O2 SDK 探针完整数 8 → 20。新增回归通过 1,040 组
+  Node 行为对照，覆盖数组迭代器、访问及调用抛错、接收者、提前
+  完成的数组和三层展开。18 项定向 CTest 全过。
+  `call_spread_source_test` 的 `g(...h(...xs))`
+  用例在基线已完整，改为验证迭代顺序、接收者和异常身份。
+  下一条 `f0501/790934/a30.ets` 已定向复现，
+  方法 `791865` 在 PC `574`（工作 PC `535`）仍拒绝。
+  [制品对照](../../../artifacts/decompile/main-f0500-auxiliary-verified/comparison.json) ·
+  [源码位置](../../../artifacts/decompile/main-f0500-auxiliary-verified/positions.json) ·
+  [测试](../../../artifacts/decompile/main-f0500-auxiliary-final-tests/candidate.log) ·
+  [更新断言的基线对照](../../../artifacts/decompile/main-f0500-auxiliary-spread-baseline-matched/baseline.log) ·
+  [通用性审计](shape-restrictions-audit.md#selected-nested-spread-arguments-2026-12-08)
+
 ## 动态 ABC `f0500` · 不抛错表达式中的实参异常派发（2026-12-08）
 
 - `405797/RedDotManager.ets` 由拒绝转完整。方法 `406011` 保留 PC

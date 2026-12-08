@@ -130,6 +130,7 @@ struct ArrayIntervalStep {
   std::optional<OpId> selection;
   std::optional<std::pair<OpId, UseId>> proposed{};
   std::optional<OpId> owned{};
+  bool construction = false;
 };
 bool ArrayReferenceOperand(const ValueProgram& graph, const EvaluationPlan& plan, UseId input) {
   const auto* owner = std::get_if<OpId>(&graph.uses[input.value].owner);
@@ -406,8 +407,11 @@ std::optional<UseId> ObjectConsumer(const ValueProgram& graph, const EvaluationP
     }
     if (*owner <= last) return {};
     const auto shape = DescribeEvaluation(graph.ops[owner->value].operation);
-    if (!shape || shape->NeedsSnapshot(use.role) || use.role == OperandRole::kReceiver ||
-        PredicateSnapshot(graph, graph.ops[owner->value], use.operand)) return {};
+    // An array step exposes its eager value through the checked construction
+    // operand, including spreads that have no standalone evaluation shape.
+    if (!ArrayReferenceOperand(graph, plan, *at) &&
+        (!shape || shape->NeedsSnapshot(use.role) || use.role == OperandRole::kReceiver ||
+         PredicateSnapshot(graph, graph.ops[owner->value], use.operand))) return {};
     external = *at;
   }
   return external;
@@ -1827,6 +1831,7 @@ class Domain {
           const auto step = ArrayEvent(id, *array, serial, /*proposing=*/true);
           if (!step.fits) return false;
           selections_consumed += step.selection.has_value();
+          objects_consumed += step.construction;
           if (step.proposed) selected.push_back(*step.proposed);
           continue;
         }
@@ -2208,11 +2213,14 @@ class Domain {
     const bool attached = selected && (array_ || (reference_arrays_ && SelectedArrayInput(plan_, *input)));
     const bool logical = selected && !attached;
     const bool retained = producer && !selected && Inside(*producer);
-    const auto proposed = retained && proposing && Candidate(id, graph_.uses[input->value], *producer, false) ?
+    // A sealed child construction contributes all of its original effects at
+    // its exact array operand, just as it does at an ordinary eager consumer.
+    const bool construction = retained && Object(*producer) && selections_.object_consumers[producer->value] == input;
+    const auto proposed = retained && !construction && proposing && Candidate(id, graph_.uses[input->value], *producer, false) ?
         std::optional{std::pair{*producer, *input}} : std::nullopt;
-    const auto owned = retained && plan_.operations[producer->value].kind == EvaluationKind::kInline &&
-        plan_.operations[producer->value].consumer == input ? producer : std::nullopt;
-    const ArrayIntervalStep result{true, logical ? producer : std::nullopt, proposed, owned};
+    const auto owned = retained && (construction || (plan_.operations[producer->value].kind == EvaluationKind::kInline &&
+        plan_.operations[producer->value].consumer == input)) ? producer : std::nullopt;
+    const ArrayIntervalStep result{true, logical ? producer : std::nullopt, proposed, owned, construction};
     const bool consumes = logical || proposed || owned;
     // Allocation motion can place a private data write after a selection.
     // Its value's evaluation still belongs at the original point. Keep that
