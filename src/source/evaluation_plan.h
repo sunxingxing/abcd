@@ -80,6 +80,9 @@ struct OpEvaluation {
   // The normal selection executes the complete original parallel bundle on
   // each leaf edge, including the selected destination's binding.
   bool copies_selection_arms : 1 = false;
+  // A checked selection interval owns this save at the first source read.
+  // The original eager forest would read the same value at a different use.
+  bool projected_snapshot : 1 = false;
   bool operator==(const OpEvaluation&) const = default;
 };
 // Ordered roots executed before the value of an exact eager argument.

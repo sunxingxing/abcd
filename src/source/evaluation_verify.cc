@@ -686,6 +686,9 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       const auto& op = graph.ops[i];
       witness.At(plan, {static_cast<std::uint32_t>(i)}, EvaluationObligation::kPlan);
       const auto& published = plan.operations[i];
+      Require(!published.projected_snapshot || (flow == EvaluationFlow::kNormal &&
+          published.kind == EvaluationKind::kPredicateSnapshot && published.consumer && !plan.logical_values.empty()),
+          Error::kOwnership);
       Require(published.logical_observations == LogicalObservations::kOrdinary ||
           (published.logical_observations == LogicalObservations::kJoint && flow == EvaluationFlow::kNormal &&
            !plan.logical_values.empty() && published.kind == EvaluationKind::kLogicalValue), Error::kOwnership);

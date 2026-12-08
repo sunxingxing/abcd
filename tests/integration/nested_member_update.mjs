@@ -209,6 +209,96 @@ async function checkUpdateReceivers() {
   console.log(`${scenarios} member update receiver comparisons`);
 }
 
+async function checkSelectedUpdateOperands() {
+  const right = 'table[model?.key].value - receiver.offset';
+  const programs = {
+    named: `return receiver.emit((receiver.data.head -= ${right}), receiver.data.left,
+      receiver.offset - 2 * options.factor - receiver.data.right);`,
+    wrapped: `return receiver.data.output = receiver.emit((receiver.data.head -= ${right}),
+      receiver.data.left, receiver.offset - 2 * options.factor - receiver.data.right);`,
+    computed: `return receiver.data.output = receiver.emit((receiver.data[options.name] -= ${right}),
+      receiver.data.left, receiver.offset - 2 * options.factor - receiver.data.right);`,
+    separate: `const value = receiver.data.head -= ${right};
+      return receiver.emit(value, receiver.data.left, receiver.offset);`,
+    distinctBases: `return receiver.emit((receiver.other.head = receiver.data.head - (${right})),
+      receiver.data.left, receiver.offset - 2 * options.factor - receiver.data.right);`,
+  };
+  const load = text => import('data:text/javascript,' + encodeURIComponent(text));
+  const observe = (run, modelKind, fault) => {
+    const events = [];
+    const marker = {};
+    const at = (name, value) => {
+      events.push(name);
+      if (events.length === fault) throw marker;
+      return value;
+    };
+    const object = label => ({
+      get head() { return at(label + ' get', {[Symbol.toPrimitive]() { return at(label + ' coerce', 11); }}); },
+      set head(value) {
+        assert.equal(this, label === 'primary' ? data : other);
+        at(label + ' set ' + value);
+        Object.defineProperty(receiver, 'emit', {value(...args) {
+          assert.equal(this, receiver);
+          return at('replacement call', args.join(','));
+        }});
+      },
+      get left() { return at(label + ' left', 2); },
+      get right() { return at(label + ' right', 3); },
+      set output(value) { assert.equal(this, data); at(label + ' output ' + value); },
+    });
+    const data = object('primary'), other = object('other');
+    const receiver = {
+      get data() { return at('base', data); },
+      get other() { return at('other base', other); },
+      get offset() { return at('offset', 7); },
+      get emit() {
+        Object.defineProperty(receiver, 'emit', {value() { assert.fail('Looked up the callee twice'); }});
+        return at('callee', function(...args) {
+          assert.equal(this, receiver);
+          return at('call', args.join(','));
+        });
+      },
+    };
+    const model = modelKind === 'present' ? { get key() { return at('key', 'chosen'); } } :
+      modelKind === 'null' ? null : undefined;
+    const entry = {get value() { return at('selected', {[Symbol.toPrimitive]() { return at('rhs coerce', 4); }}); }};
+    const table = {get chosen() { return at('chosen entry', entry); },
+      get undefined() { return at('other entry', entry); }};
+    const options = {
+      get name() { return at('set key', {[Symbol.toPrimitive]() { return at('set key coerce', 'head'); }}); },
+      get factor() { return at('factor', 2); },
+    };
+    try { return {events, result: run(receiver, model, table, options)}; }
+    catch (error) { assert.equal(error, marker); return {events, fault: true}; }
+  };
+  let scenarios = 0;
+  for (const [name, body] of Object.entries(programs)) {
+    const source = `export function run(receiver, model, table, options) { ${body} }`;
+    const original = (await load(source)).run;
+    const input = join(root, `selected-update-operands-${name}.js`);
+    writeFileSync(input, source);
+    for (const level of [0, 2]) {
+      const output = join(root, `selected-update-operands-${name}-O${level}`);
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
+        `--opt-level=${level}`, `--output=${output}.abc`, input]);
+      execFileSync(structure, [output + '.abc', output, '--debug-artifacts', '--workers', '8']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${name}/O${level} ${JSON.stringify(record?.source_failure)}`);
+      const recovered = (await load(readFileSync(join(output, record.source), 'utf8'))).run;
+      for (const model of ['present', 'null', 'undefined']) {
+        const expected = observe(original, model, 0);
+        assert(expected.events.includes(name === 'separate' ? 'replacement call' : 'call'));
+        for (let fault = 0; fault <= expected.events.length; ++fault) {
+          assert.deepEqual(observe(recovered, model, fault), observe(original, model, fault), `${name}/O${level}/${model}/${fault}`);
+          ++scenarios;
+        }
+      }
+    }
+  }
+  console.log(`${scenarios} selected member update operand comparisons`);
+}
+
 try {
   for (const [name, code] of Object.entries(cases)) {
     const path = join(root, name + '.js');
@@ -270,6 +360,7 @@ try {
     }
   }
   await checkUpdateReceivers();
+  await checkSelectedUpdateOperands();
 } finally {
   rmSync(root, {recursive: true, force: true});
 }

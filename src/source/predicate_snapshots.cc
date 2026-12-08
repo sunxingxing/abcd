@@ -597,7 +597,7 @@ bool Reownable(const ValueProgram& graph, const EvaluationPlan& plan, OpId produ
 std::vector<OpId> UninitializedSnapshots(const ValueProgram& graph,
     const EvaluationPlan& plan, TreeCheckBudget& budget, const ClassKeyOperands* class_keys,
     std::span<const SelectionRegion> regions = {}, std::span<const SelectionRegion> completed = {},
-    std::span<const Interval> intervals = {}) {
+    std::span<const Interval> intervals = {}, std::vector<std::optional<UseId>>* source_reads = nullptr) {
   std::vector<std::optional<UseId>> first; budget.Array(first, graph.ops.size());
   const auto ordered = OrderedUses(graph, plan, budget, class_keys, true, regions, completed);
   for (const auto use : ordered) {
@@ -620,7 +620,30 @@ std::vector<OpId> UninitializedSnapshots(const ValueProgram& graph,
         (first[i] != placement.consumer || (!intervals.empty() && intervals[i].restore)))
       rejected[count++] = OpId{static_cast<std::uint32_t>(i)};
   }
-  rejected.resize(count); return rejected;
+  rejected.resize(count);
+  if (source_reads && count) *source_reads = std::move(first);
+  return rejected;
+}
+
+bool CanProjectSnapshot(const ValueProgram& graph, const EvaluationPlan& plan, OpId source, UseId input) {
+  if (input.value >= graph.uses.size()) return false;
+  const auto& use = graph.uses[input.value];
+  const auto* owner = std::get_if<OpId>(&use.owner);
+  const auto& operation = graph.ops[source.value];
+  if (!owner || (use.role != OperandRole::kBase && use.role != OperandRole::kKey) ||
+      use.life != ValueLife::kLive || !operation.result ||
+      plan.flow != EvaluationFlow::kNormal || plan.logical_values.empty() ||
+      ResolveEvaluationOperand(plan, use.operand) != ValueOperand{*operation.result}) return false;
+  // An embedded assignment evaluates its target before the RHS that used to
+  // own the save. An independent statement retains the original save site.
+  const auto& placed = plan.operations[owner->value];
+  if (placed.kind != EvaluationKind::kInline || !placed.consumer ||
+      AssignmentProducer(plan, *placed.consumer) != *owner) return false;
+  const auto& consumer = graph.ops[owner->value];
+  const auto shape = DescribeEvaluation(consumer.operation);
+  return shape && shape->inputs == InputEvaluation::kEager &&
+      shape->CanEmbedOperandEvaluation(use.role) && !shape->NeedsSnapshot(plan, *owner, use.role) &&
+      !PredicateSnapshot(graph, consumer, use.operand);
 }
 }  // namespace
 
@@ -945,10 +968,24 @@ void RetainProjectedSnapshotInputs(const ValueProgram& graph, EvaluationPlan& pl
   for (const auto& placement : plan.operations) {
     budget.Step();
     if (placement.kind != EvaluationKind::kPredicateSnapshot) continue;
-    // Moving a selection into a later operand can put a read ahead of the
-    // snapshot assignment in its test. Restore the original definition and
-    // affected inputs before independent verification of the final forest.
-    const auto rejected = UninitializedSnapshots(graph, plan, budget, &class_keys, regions, completed);
+    // Source operand order may put another read before an existing save.
+    // Keep the save in the expression only if its exact new occurrence can
+    // be checked by the same original-event interval as the selection.
+    std::vector<std::optional<UseId>> first;
+    auto rejected = UninitializedSnapshots(graph, plan, budget, &class_keys, regions, completed, {}, &first);
+    std::size_t restore = 0;
+    for (const auto id : rejected) {
+      budget.Step();
+      const auto use = first[id.value];
+      if (!use || !CanProjectSnapshot(graph, plan, id, *use)) {
+        rejected[restore++] = id;
+        continue;
+      }
+      auto& snapshot = plan.operations[id.value];
+      snapshot.consumer = use;
+      snapshot.projected_snapshot = true;
+    }
+    rejected.resize(restore);
     if (!rejected.empty()) RestoreSnapshotEvaluations(graph, plan, rejected, budget, &class_keys);
     return;
   }
@@ -994,6 +1031,15 @@ void VerifyPredicateSnapshots(const ValueProgram& graph, const EvaluationPlan& p
     witness = EvaluationAt(graph, plan, {static_cast<std::uint32_t>(i)}, EvaluationObligation::kSnapshotCandidate);
     witness.expected_consumer = candidates[i].consumer;
     witness.snapshot_candidate = candidates[i].evidence;
+    if (actual.projected_snapshot) {
+      // The first-read check above and the logical interval replay check
+      // the new use. The unprojected eager forest still needs a valid save.
+      Require(!regions.empty() && actual.consumer && candidates[i].consumer &&
+          actual.consumer != candidates[i].consumer && actual.temporary == TemporaryReason::kMultipleUses &&
+          CanProjectSnapshot(graph, plan, {static_cast<std::uint32_t>(i)}, *actual.consumer));
+      consumed[i] = 1;
+      continue;
+    }
     Require(actual.consumer && candidates[i].consumer == actual.consumer && actual.temporary == TemporaryReason::kMultipleUses);
     Require(plan.flow == EvaluationFlow::kNormal || candidates[i].corridor);
     if (candidates[i].corridor) { consumed[i] = 1; continue; }
