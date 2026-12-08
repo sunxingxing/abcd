@@ -1963,6 +1963,67 @@ class FamilyTrees {
         [](const auto& row, auto id) { return row.initialized.cell < id; });
     return scope != scopes.cells.end() && scope->initialized.cell == cell ? &*scope : nullptr;
   }
+  struct LexicalReceiverCheck {
+    CellId cell;
+    analysis::OpId load, guard;
+  };
+  void DischargeRepeatedReceiverChecks(const analysis::ValueProgram& graph,
+      const EffectOrder& order, std::span<const LexicalReceiverCheck> checks,
+      std::vector<analysis::OpId>& guards, std::vector<analysis::OpId>& lexical_checks) {
+    if (checks.size() < 2) return;
+    enum class Boundary { kSuccess, kLoad };
+    struct Event {
+      CellId cell;
+      analysis::OpId guard;
+      std::uint32_t begin, end;
+      std::uint64_t position;
+      Boundary boundary;
+    };
+    std::vector<Event> events;
+    Reserve(events, 2 * checks.size());
+    const auto& dom = order->Dominators().nodes;
+    const bool phased = !order->completions.empty();
+    for (const auto [cell, load, guard] : checks) {
+      Step(1);
+      const auto& read = graph.ops[load.value];
+      const auto& check = graph.ops[guard.value];
+      const auto& at = dom[read.block.value];
+      if (at.begin) events.push_back({cell, guard, at.begin, at.end, read.order, Boundary::kLoad});
+      const auto success = phased ? order->completions[guard.value] : std::optional{check.block};
+      if (!success) continue;
+      const auto& done = dom[success->value];
+      const auto position = *success == check.block ? std::uint64_t{check.order} + 1 : 0;
+      if (done.begin) events.push_back({cell, guard, done.begin, done.end, position, Boundary::kSuccess});
+    }
+    std::ranges::sort(events, [&](const Event& a, const Event& b) {
+      Step(1);
+      return std::tuple{a.cell, a.begin, a.position, a.boundary} <
+             std::tuple{b.cell, b.begin, b.position, b.boundary};
+    });
+    // A proved receiver carrier can only transition from its initial marker
+    // to the one published receiver. A successful check therefore covers
+    // later loads in its full-flow dominator subtree, including reentry.
+    // Catch paths that bypass Commit never inherit the success.
+    std::optional<CellId> cell;
+    std::uint32_t covered_until = 0;
+    const auto first = guards.size();
+    for (const auto& event : events) {
+      Step(1);
+      if (cell != event.cell) { cell = event.cell; covered_until = 0; }
+      if (event.boundary == Boundary::kSuccess) covered_until = std::max(covered_until, event.end);
+      else if (event.begin < covered_until) guards.push_back(event.guard);
+    }
+    left_.bytes += events.capacity() * sizeof(Event);
+    if (guards.size() == first) return;
+    auto discharged = std::span(guards).subspan(first);
+    const auto in_order = [&](analysis::OpId a, analysis::OpId b) { Step(1); return a < b; };
+    std::ranges::sort(discharged, in_order);
+    std::erase_if(lexical_checks, [&](analysis::OpId guard) {
+      Step(1 + std::bit_width(discharged.size()));
+      return std::ranges::binary_search(discharged, guard);
+    });
+    std::ranges::sort(guards, in_order);
+  }
   std::vector<analysis::OpId> ReceiverGuards(const FileFamily& family, std::size_t owner,
       CallableKind callable,
       const DerivedProjection* derived,
@@ -2102,6 +2163,7 @@ class FamilyTrees {
     for (const auto& op : graph.ops) { Step(1); count += std::holds_alternative<analysis::ValueSuperCheck>(op.operation); }
     std::vector<analysis::OpId> guards; Reserve(guards, count);
     std::optional<EffectOrder> order;
+    std::vector<LexicalReceiverCheck> checks;
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       Step(1); const auto& op = graph.ops[i];
       const analysis::OpId guard{static_cast<std::uint32_t>(i)};
@@ -2148,9 +2210,17 @@ class FamilyTrees {
       if (previous && *previous == *lexical_read) {
         if (lexical_checks.empty()) Reserve(lexical_checks, count);
         lexical_checks.push_back(guard);
+        if (count > 1) {
+          if (checks.empty()) Reserve(checks, count);
+          checks.push_back({*cells->operations[lexical_read->value], *lexical_read, guard});
+        }
       }
     }
-    if (order) left_.bytes += order->allocated_bytes;
+    if (order) {
+      DischargeRepeatedReceiverChecks(graph, *order, checks, guards, lexical_checks);
+      left_.bytes += order->allocated_bytes;
+    }
+    left_.bytes += checks.capacity() * sizeof(LexicalReceiverCheck);
     return guards;
   }
   // First store per slot along the root control sequence (never inside a
