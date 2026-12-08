@@ -1277,7 +1277,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       // logical LHS proof may supersede the provisional snapshot using the
       // original forest, without losing any other retained observation.
       witness.Reset(); witness.Obligation(EvaluationObligation::kProjection);
-      BuildPredicateSnapshots(graph, plan, logical_budget, &class_keys);
+      BuildPredicateSnapshots(graph, plan, logical_budget, visible, &class_keys);
       const auto inputs = FindLogicalLeftInputs(graph, plan, logical_budget);
       for (std::size_t i = 0; i < inputs.size(); ++i) {
         step(); if (inputs[i] && !pinned[i])
@@ -1290,7 +1290,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       // Only guarded member calls split across phase blocks (`o.cb?.(v)`).
       TreeCheckBudget snapshot_budget({bytes, work});
       witness.Reset(); witness.Obligation(EvaluationObligation::kProjection);
-      BuildPredicateSnapshots(graph, plan, snapshot_budget);
+      BuildPredicateSnapshots(graph, plan, snapshot_budget, visible);
       admit(snapshot_budget.Bytes(), 1); step(snapshot_budget.Work());
     }
     if (flow == EvaluationFlow::kNormal) {

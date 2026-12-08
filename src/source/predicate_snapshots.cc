@@ -9,6 +9,7 @@
 #include "object_rest_plan.h"
 #include "logical_regions.h"
 #include "evaluation_operands.h"
+#include "module_evaluation.h"
 
 #include <algorithm>
 
@@ -568,7 +569,7 @@ bool Reowned(const EvaluationPlan& plan, OpId id) {
   return id.value < plan.snapshot_operands.size() && plan.snapshot_operands[id.value];
 }
 bool Reownable(const ValueProgram& graph, const EvaluationPlan& plan, OpId producer, UseId use,
-               std::span<const std::uint8_t> retained) {
+               std::span<const std::uint8_t> retained, std::span<const EvaluationUses> visible) {
   // Judged on the pre-fusion view, where a re-owned operand is still its
   // original root; anything else re-owned or retained there is refused.
   const auto placement = BeforeLogicalFusion(graph, plan, producer.value);
@@ -588,12 +589,10 @@ bool Reownable(const ValueProgram& graph, const EvaluationPlan& plan, OpId produ
   const auto role = graph.uses[use.value].role;
   if (!consumer || !consumer->CanEmbedOperandEvaluation(role) ||
       consumer->NeedsSnapshot(plan, *owner, role)) return false;
-  std::size_t live = 0;
-  for (auto at = graph.values[op.result->value].first_use; at; at = graph.uses[at->value].next) {
-    if (graph.uses[at->value].life != ValueLife::kLive) continue;
-    if (*at != use || ++live > 1) return false;
-  }
-  return live == 1;
+  // The original planner already indexes language observations through
+  // copies and omits only guards discharged by their owning proofs.
+  return producer.value < visible.size() && visible[producer.value].first == use &&
+      !visible[producer.value].multiple;
 }
 std::vector<OpId> UninitializedSnapshots(const ValueProgram& graph,
     const EvaluationPlan& plan, TreeCheckBudget& budget, const ClassKeyOperands* class_keys,
@@ -766,7 +765,7 @@ bool PhasedGuardedCallee(const ValueProgram& graph, const EvaluationPlan& plan, 
   return value && *value == ResolveEvaluationValue(plan, *graph.ops[property.value].result);
 }
 void BuildPredicateSnapshots(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
-    const ClassKeyOperands* class_keys) {
+    std::span<const EvaluationUses> visible, const ClassKeyOperands* class_keys) {
   if (plan.flow == EvaluationFlow::kPhased) {
     // Allocation-free scan: only a guarded member call needs the pass.
     bool guarded = false;
@@ -814,7 +813,7 @@ void BuildPredicateSnapshots(const ValueProgram& graph, EvaluationPlan& plan, Tr
         // snapshot anywhere in its interval, the earlier operand can rejoin
         // the same expression if their event intervals meet.
         const bool operand = group.has_snapshot && !candidate && !owned &&
-            Reownable(graph, plan, source, use, retained);
+            Reownable(graph, plan, source, use, retained, visible);
         if (!owned && !candidate && !operand) return true;
         auto& interval = intervals[source.value];
         if (interval.count && interval.end != expected) {
@@ -955,7 +954,8 @@ void RetainProjectedSnapshotInputs(const ValueProgram& graph, EvaluationPlan& pl
   }
 }
 void VerifyPredicateSnapshots(const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget,
-    const ClassKeyOperands* class_keys, std::span<const SelectionRegion> regions) {
+    std::span<const EvaluationUses> visible, const ClassKeyOperands* class_keys,
+    std::span<const SelectionRegion> regions) {
   EvaluationEvidence witness; witness.obligation = EvaluationObligation::kProjection;
   const auto Require = [&](bool ok) { if (!ok) throw EvaluationFailure{EvaluationError::kOwnership, witness}; };
   const auto original_snapshot = [&](std::size_t i) {
@@ -1047,7 +1047,7 @@ void VerifyPredicateSnapshots(const ValueProgram& graph, const EvaluationPlan& p
         if (operand) {
           // Re-derived independently: an effect-snapshot root with this sole
           // live use, before a verified operand that owns a snapshot.
-          Require(group.has_snapshot && Reownable(graph, plan, source, use, retained) && !consumed[source.value]);
+          Require(group.has_snapshot && Reownable(graph, plan, source, use, retained, visible) && !consumed[source.value]);
           consumed[source.value] = 1;
         }
         const auto interval = intervals[source.value]; Require(interval.count <= interval.end);

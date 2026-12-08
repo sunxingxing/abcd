@@ -18726,3 +18726,30 @@ O0/O2 的同步与异步近邻保留相同的捕获帧时完整导出。另一�
    存储随已知载体的检查数线性增长，排序为 O(K log K)，无邻接复制、
    重建或新数据流求解。下游验收计数及 64 条定向产物对照见
    [发布验证](../../../artifacts/decompile/main-f0282-call-verified/comparison.json)。
+
+## Language uses of an earlier eager operand (2026-12-08)
+
+1. **共因。** `VarSpeedUtil/816202` 的后一个实参已包含保存值的
+   算术表达式。前一个实参读捕获绑定，普通求值已把初始化检查证明
+   为 `kCellGuard`。快照调度沿原始 SSA 使用链把该检查算成第二
+   次读取，丢失前一个实参的区间，并让更早的成员 getter 留在独立
+   根上。O0/O2 的直接赋值、算术包裹和自定义接收者均复现。
+   [原事件跟踪](../../../artifacts/decompile/main-f0302-snapshot-trace/exact-O2.log) ·
+   [编译基线](../../../artifacts/decompile/main-f0302-varspeed-sdk-baseline/results.json)
+2. **近邻。** 回归覆盖利用初始化捕获的普通调用、catch、同一值的
+   两次真实使用和捕获绑定在 TDZ 中的调用。getter 改写绑定可区分
+   保存于 getter 之前的快照和应在 getter 之后进行的读取；后续数值
+   强制转换替换成员属性，调用仍使用已取得的成员。真正的 TDZ 路径
+   先执行 getter，再抛 ReferenceError，且不执行后一个实参。
+   [行为夹具](../../../tests/integration/linear_member_argument.mjs)
+3. **适用条件。** 此操作数必须是原索引登记的唯一语言读取，尚无
+   其它已发布所有者，且消费者能嵌入操作数。它仍须紧邻已证明的
+   后续快照区间。仍会抛出的检测须由原表示和顺序校验覆盖；实参
+   跨块或跨异常域的额外合成继续由原路径证明。存在真实的其它观察
+   时单次消费条件保持不满足。
+4. **所有者。** `IndexEvaluationUses` 负责识别有效读取。发现和
+   独立复验分别借用各自阶段已有的读取列，查询为 O(1)，去掉
+   对每个候选原始使用链的复扫。快照和成员引用仍分别复验实际区间
+   及发布。无新增构图或求解。
+   [后端证明](../../../src/source/predicate_snapshots.cc) ·
+   [定向产物对照](../../../artifacts/decompile/main-f0302-varspeed-verified/comparison.json)
