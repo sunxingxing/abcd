@@ -388,10 +388,24 @@ class Composition {
     bool checked_argument = false, checked_argument_selection = false;
     for (std::uint32_t ordinal = op.use_count; ordinal != 0; --ordinal) {
       budget_.Step(); const UseId use{op.first_use.value + ordinal - 1};
-      if (!argument_joins.empty() && graph_.uses[use.value].role == OperandRole::kArgument &&
-          (stop.kind == Stop::Kind::kJoin || stop.kind == Stop::Kind::kMerge))
-        argument_joins[use.value] = stop.after.block;
       const auto link = Edge(consumer, use, mode == Mode::kBuild);
+      if (!argument_joins.empty() && (stop.kind == Stop::Kind::kJoin || stop.kind == Stop::Kind::kMerge)) {
+        const auto& occurrence = graph_.uses[use.value];
+        auto operand = ResolveEvaluationOperand(plan_, occurrence.operand);
+        if (link.producer) {
+          const auto& copy = graph_.ops[link.producer->value];
+          if (std::holds_alternative<ValueCopy>(copy.operation) && copy.use_count == 1 &&
+              valid_[link.producer->value] && !events_[link.producer->value])
+            operand = ResolveEvaluationOperand(plan_, graph_.uses[copy.first_use.value].operand);
+        }
+        const auto* value = std::get_if<ValueId>(&operand);
+        const auto* phi = value ? std::get_if<PhiDefinition>(&graph_.values[value->value].origin) : nullptr;
+        // A nested eager operand can be the exact use of the join value.
+        // Before publication, the owned inline copy may supply that value.
+        // After publication the same edge directly names the selection.
+        if (occurrence.role == OperandRole::kArgument || link.selection || (phi && phi->block == stop.after.block))
+          argument_joins[use.value] = stop.after.block;
+      }
       if (!checked_source_.empty() && !link.producer) {
         // Retain the rejected occurrence too: uniqueness/reference failures
         // must not lose their read/guard identity just because no edge was proposed.
@@ -848,8 +862,7 @@ class Composition {
         (reference == ReferenceProof::kComplete || reference == ReferenceProof::kEarlierOperand) &&
         transitive_ && (!checked_mode_ || snapshot_reads_) && !prefix_end;
     for (const auto node : nodes_) {
-      Compose(node, Mode::kVerify, node == root ? argument_joins :
-          std::span<std::optional<WorkBlockId>>{}, replay_local_references);
+      Compose(node, Mode::kVerify, argument_joins, replay_local_references);
     }
     prefix_root_.reset();
     if (reference == ReferenceProof::kArgumentSuffix) {
@@ -2262,15 +2275,18 @@ std::vector<std::uint8_t> VerifyPhaseCompositions(const ValueProgram& graph, con
   std::vector<std::optional<WorkBlockId>> joins;
   for (const auto& selected : plan.phase_selections) {
     budget.Step(); if (!selected.composed_join) continue;
-    const auto* reference = std::get_if<PhaseCallReference>(&selected.owner);
+    const auto* reference = selected.ComposedReference();
     Require(reference && reference->call.value < graph.ops.size() && selected.input &&
         selected.input->value < graph.uses.size());
+    const auto argument = selected.composed_join->argument;
+    Require(argument.value < graph.uses.size() && graph.uses[argument.value].role == OperandRole::kArgument &&
+        graph.uses[argument.value].owner == decltype(OperandUse::owner){reference->call});
     if (prefix_ends.empty()) {
       budget.Array(prefix_ends, graph.ops.size());
       budget.Array(joins, graph.uses.size());
     }
     Require(!prefix_ends[reference->call.value]);
-    prefix_ends[reference->call.value] = selected.input;
+    prefix_ends[reference->call.value] = argument;
   }
   const auto reference_proof = [&](OpId root) {
     const auto input = root.value < plan.phase_references.size() ? plan.phase_references[root.value] : std::nullopt;
@@ -2345,7 +2361,7 @@ std::vector<std::uint8_t> VerifyPhaseCompositions(const ValueProgram& graph, con
   }
   for (const auto& selected : plan.phase_selections) {
     budget.Step(); if (!selected.composed_join) continue;
-    Require(joins[selected.input->value] == selected.composed_join);
+    Require(joins[selected.input->value] == selected.composed_join->block);
   }
   const auto saved = VerifyResultSavedEvaluation(graph, plan, budget);
   if (!saved.empty()) for (std::size_t i = 0; i < mask.size(); ++i) {

@@ -195,6 +195,7 @@ class OperandSelections {
   struct PrefixOperand {
     OpId consumer;
     UseId input;
+    bool composed_suffix = false;
   };
   struct ChainedSelection {
     OpId branch;
@@ -820,7 +821,11 @@ class OperandSelections {
           branches[condition.branch.value] = groups.size();
         }
       }
+      const auto& last = operands[end - 1];
+      const bool composed = !argument_joins.empty() &&
+          argument_joins[last.input.value] == regions[last.region].join;
       if (calls.empty() && (invoke || AssignedArgument(consumer, roots_[consumer.value]) ||
+          (composed && EnclosingArgument(consumer, roots_[consumer.value])) ||
           (copy_arms && plan_.exception_stage_domain == ExceptionStageDomain::kUniform &&
            EnclosingArgument(consumer, roots_[consumer.value]))))
         budget_.Array(calls, graph_.ops.size());
@@ -931,6 +936,12 @@ class OperandSelections {
       const auto enclosing_lookup = reference_boundary ? ReferenceLookup(*reference_boundary) : std::nullopt;
       const auto execution = group.parent ? groups[*group.parent].execution :
           std::optional{roots_[operands[first].consumer.value]};
+      const auto& final = operands[end - 1];
+      const auto join = regions[final.region].join;
+      const bool composed = !argument_joins.empty() && argument_joins[final.input.value] == join;
+      const auto enclosing_argument = composed && execution &&
+              !Inert(join, graph_.ops[final.consumer.value].block, true)
+          ? EnclosingArgument(final.consumer, *execution) : std::nullopt;
       const auto base = selected.size();
       auto last_selected = base;
       std::optional<WorkBlockId> previous;
@@ -966,8 +977,9 @@ class OperandSelections {
         const auto outer_property = arguments ? arguments->PendingMemberProperty(
             graph_, plan_, graph_.uses[operands[i].input.value]) : std::nullopt;
         std::optional<OpId> local_dispatch;
-        auto entry = Check(region, operands[i], previous, *execution, previous_input, argument, prefix_dispatch,
-                           inline_calls, outer_property, enclosing_lookup, group.lexical_anchor, local_dispatch);
+        auto entry = Check(region, operands[i], previous, *execution, previous_input, argument, enclosing_argument,
+                           prefix_dispatch, inline_calls, outer_property, enclosing_lookup, group.lexical_anchor,
+                           local_dispatch);
         if (!entry) { complete = false; break; }
         if (local_dispatch) group.prefix_dispatch = local_dispatch;
         const auto children_dispatch = local_dispatch ? local_dispatch : prefix_dispatch;
@@ -999,8 +1011,11 @@ class OperandSelections {
       if (complete && !Inert(*previous, graph_.ops[operands[first].consumer.value].block, true)) {
         const auto consumer = operands[first].consumer;
         const auto last = operands[end - 1].input;
-        if (!argument_joins.empty() && argument_joins[last.value] == previous)
-          selected[last_selected].composed_join = previous;
+        auto& entry = selected[last_selected];
+        if (composed && std::holds_alternative<PhaseCallReference>(entry.owner))
+          entry.composed_join = PhaseComposedJoin{*previous, last};
+        else if (enclosing_argument && !entry.ancestors.empty() && entry.ancestors.front().call == *execution)
+          entry.composed_join = PhaseComposedJoin{*previous, *enclosing_argument};
         else complete = LaterOperands(*previous, consumer, *execution, last, group_index, *later, dependencies,
             selected[last_selected].operands);
       }
@@ -1473,7 +1488,7 @@ class OperandSelections {
     }
     // An eager subexpression still needs its complete suffix proof when
     // the same original catch state covers both the read and the call.
-    if (staged_operand && !separate_stages &&
+    if (staged_operand && !staged_operand->composed_suffix && !separate_stages &&
         (literal_callee || !RetainedReferenceInterval(region, consumer, input, callee, *result->commit, staged_operand)))
       return {};
     // Reference evaluation precedes all operands. Existing prefix ownership
@@ -1504,7 +1519,8 @@ class OperandSelections {
   }
   std::optional<PhaseSelectionOperand> Check(const SelectionRegion& region, const OperandSelection& selected_operand,
       std::optional<WorkBlockId> previous, OpId execution, std::optional<UseId> previous_input,
-      std::optional<UseId> assignment, std::optional<OpId> prefix_dispatch, InlineReferences& inline_calls,
+      std::optional<UseId> assignment, std::optional<UseId> enclosing_argument,
+      std::optional<OpId> prefix_dispatch, InlineReferences& inline_calls,
       std::optional<OpId> outer_property, std::optional<OpId> enclosing_lookup,
       std::optional<OpId>& lexical_anchor, std::optional<OpId>& local_dispatch) {
     const auto consumer = selected_operand.consumer;
@@ -1529,6 +1545,14 @@ class OperandSelections {
       if (!reference->literal_callee) owner = reference->reference;
     } else if (assignment && !region.copy_arms) {
       reference = CallPrefix(region, execution, *assignment, previous, previous_input, execution, false, inline_calls);
+    } else if (enclosing_argument) {
+      const PrefixOperand operand{consumer, input, true};
+      // The checked composition has already proved the suffix at this
+      // operand's join. Prove everything preceding it under the original
+      // Reference, then keep the selected value at its exact nested use.
+      reference = CallPrefix(region, execution, *enclosing_argument, previous, previous_input,
+                             execution, false, inline_calls, &operand);
+      if (!reference || reference->literal_callee) return {};
     } else if (region.copy_arms && plan_.exception_stage_domain == ExceptionStageDomain::kUniform) {
       if (const auto enclosing = EnclosingArgument(consumer, execution)) {
         const PrefixOperand operand{consumer, input};
@@ -4363,7 +4387,7 @@ static void IncludeSealedJoins(const EvaluationPlan& plan, std::span<std::option
   for (const auto& selected : plan.phase_selections) {
     budget.Step(); if (!selected.composed_join) continue;
     Require(selected.input && selected.input->value < joins.size());
-    joins[selected.input->value] = selected.composed_join;
+    joins[selected.input->value] = selected.composed_join->block;
   }
 }
 // When a field's last prefix becomes its exact RHS, its evaluation keeps the
@@ -4437,15 +4461,19 @@ bool AdoptComposedSelectionOperands(const ValueProgram& graph, EvaluationPlan& p
   auto existing = plan.phase_selections.begin();
   struct Adoption { bool suffix = false; bool earlier = false; };
   std::vector<Adoption> sealed;
-  if (!suffix_calls.empty() || !earlier_operands.empty()) budget.Array(sealed, graph.ops.size());
+  if (!earlier_operands.empty()) budget.Array(sealed, graph.ops.size());
   bool adopted = false;
   for (const auto& operand : operands) {
     budget.Step();
+    if (operand.composed_join) {
+      const auto* reference = operand.ComposedReference();
+      if (sealed.empty()) budget.Array(sealed, graph.ops.size());
+      if (!reference || sealed[reference->call.value].suffix) return false;
+      sealed[reference->call.value].suffix = true;
+    }
     if (existing == plan.phase_selections.end() || operand.branch < existing->branch) {
       adopted |= operand.composed_join.has_value();
-      if (!sealed.empty() && operand.composed_join)
-        sealed[std::get<PhaseCallReference>(operand.owner).call.value].suffix = true;
-      if (!sealed.empty()) for (const auto& earlier : operand.operands) {
+      if (!earlier_operands.empty()) for (const auto& earlier : operand.operands) {
         budget.Step(); sealed[earlier.producer.value].earlier = true;
       }
       continue;
@@ -4455,7 +4483,9 @@ bool AdoptComposedSelectionOperands(const ValueProgram& graph, EvaluationPlan& p
     ++existing;
   }
   if ((!adopted && earlier_operands.empty()) || existing != plan.phase_selections.end()) return false;
-  for (const auto call : suffix_calls) { budget.Step(); if (!sealed[call.value].suffix) return false; }
+  for (const auto call : suffix_calls) {
+    budget.Step(); if (sealed.empty() || !sealed[call.value].suffix) return false;
+  }
   for (const auto root : earlier_operands) { budget.Step(); if (!sealed[root.value].earlier) return false; }
   if (!AdoptLiteralFieldSelections(graph, plan.literal_fields, operands, budget)) return false;
   ApplyPhaseSelections(graph, plan, std::move(operands), budget);
@@ -5197,11 +5227,10 @@ void VerifyPhaseSelectionOperands(const ValueProgram& graph, const EvaluationPla
     std::vector<std::optional<WorkBlockId>> joins;
     for (const auto& selected : plan.phase_selections) {
       budget.Step(); if (!selected.composed_join) continue;
-      Require(std::holds_alternative<PhaseCallReference>(selected.owner) && selected.input &&
-          selected.input->value < graph.uses.size() && graph.uses[selected.input->value].role == OperandRole::kArgument);
+      Require(selected.ComposedReference() && selected.input && selected.input->value < graph.uses.size());
       if (joins.empty()) budget.Array(joins, graph.uses.size());
       Require(!joins[selected.input->value]);
-      joins[selected.input->value] = selected.composed_join;
+      joins[selected.input->value] = selected.composed_join->block;
     }
     OperandSelections proof(graph, plan, budget, regions, literal_roots, arguments ? &*arguments : nullptr);
     expected_operands = proof.CheckAll(regions, arguments, joins, OperandSelections::Mode::kReplay);
