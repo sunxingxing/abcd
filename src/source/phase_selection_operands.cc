@@ -191,6 +191,10 @@ class OperandSelections {
     bool saved = false;
     bool eager = false;
   };
+  struct PrefixOperand {
+    OpId consumer;
+    UseId input;
+  };
   struct ChainedSelection {
     OpId branch;
     WorkBlockId join;
@@ -880,6 +884,22 @@ class OperandSelections {
     GroupDependencies dependencies(groups.size(), budget_);
     std::optional<LaterSelections> later(std::in_place, groups, region_index, budget_);
     InlineReferences inline_calls{calls, {}};
+    const auto depend_on_inline_calls = [&](std::size_t group) {
+      for (const auto& reference : inline_calls.used) {
+        budget_.Step();
+        const auto call = reference.call;
+        const auto prerequisite = calls.empty() ? std::nullopt : calls[call.value];
+        if (!prerequisite) return false;
+        const auto placed = groups[*prerequisite].execution;
+        if (placed && CompletedReference(reference.callee) == call) {
+          if (placed != roots_[call.value]) return false;
+        } else {
+          dependencies.DeferInline(*prerequisite, group, reference);
+        }
+        dependencies.Add(*prerequisite, group);
+      }
+      return true;
+    };
     // Resolve actual source dependencies from the outside inward. A child's
     // pure syntax consumer cannot supply a throw dispatch: only a successfully
     // checked enclosing selection or the original inline root supplies its
@@ -965,19 +985,7 @@ class OperandSelections {
           }
         }
         if (!complete) break;
-        for (const auto& reference : inline_calls.used) {
-          budget_.Step();
-          const auto call = reference.call;
-          const auto prerequisite = calls.empty() ? std::nullopt : calls[call.value];
-          if (!prerequisite) { complete = false; break; }
-          const auto placed = groups[*prerequisite].execution;
-          if (placed && CompletedReference(reference.callee) == call) {
-            if (placed != roots_[call.value]) { complete = false; break; }
-          } else {
-            dependencies.DeferInline(*prerequisite, group_index, reference);
-          }
-          dependencies.Add(*prerequisite, group_index);
-        }
+        complete = depend_on_inline_calls(group_index);
       }
       if (complete && !Inert(*previous, graph_.ops[operands[first].consumer.value].block, true)) {
         const auto consumer = operands[first].consumer;
@@ -1000,7 +1008,9 @@ class OperandSelections {
           // The outer checked Reference bounds nested argument evaluations.
           if (!group.enclosing_reference) group.enclosing_reference = reference->call;
           if (!direct) calls[reference->call.value] = group_index;
-          Ancestors(first_operand, *reference);
+          inline_calls.used.clear();
+          Ancestors(first_operand, *reference, inline_calls);
+          Require(depend_on_inline_calls(group_index));
           if (!calls.empty() && calls[reference->call.value]) {
             RecordCompletedOperand(reference->callee, graph_.ops[reference->call.value].first_use);
             IndexLaterReference(*reference, *execution, group_index, *later);
@@ -1398,7 +1408,7 @@ class OperandSelections {
   std::optional<CallPrefixProof> CallPrefix(const SelectionRegion& region, OpId consumer, UseId input,
       std::optional<WorkBlockId> previous, std::optional<UseId> previous_input, OpId execution,
       bool allow_separate_stages, InlineReferences& inline_calls,
-      const OperandSelection* staged_operand = nullptr) {
+      const PrefixOperand* staged_operand = nullptr) {
     const auto& invoke = graph_.ops[consumer.value];
     const auto& operation = std::get<ValueInvoke>(invoke.operation);
     // `g(a || b)`: a plain call's callee is a read evaluated before its
@@ -1510,9 +1520,11 @@ class OperandSelections {
     } else if (assignment && !region.copy_arms) {
       reference = CallPrefix(region, execution, *assignment, previous, previous_input, execution, false, inline_calls);
     } else if (region.copy_arms && plan_.exception_stage_domain == ExceptionStageDomain::kUniform) {
-      if (const auto enclosing = EnclosingArgument(consumer, execution))
+      if (const auto enclosing = EnclosingArgument(consumer, execution)) {
+        const PrefixOperand operand{consumer, input};
         reference = CallPrefix(region, execution, *enclosing, previous, previous_input, execution, true, inline_calls,
-                               &selected_operand);
+                               &operand);
+      }
     }
     // A private array owns the selected storage operand. Its completed span
     // must prove that each original throw shares the save at allocation.
@@ -1612,7 +1624,7 @@ class OperandSelections {
     return true;
   }
   bool RetainedReferenceInterval(const SelectionRegion& region, OpId call, UseId argument, OpId read,
-      WorkBlockId read_commit, const OperandSelection* staged_operand) {
+      WorkBlockId read_commit, const PrefixOperand* staged_operand) {
     const auto& invoke = graph_.ops[call.value];
     const auto& property = graph_.ops[read.value];
     const auto& operation = std::get<ValueInvoke>(invoke.operation);
@@ -2455,15 +2467,21 @@ class OperandSelections {
         !reference_bad_catches_[owner.value] && corridors_.SameCatch(owner, call);
   }
   bool StagedAncestorPrefix(PhaseSelectionOperand& selected, OpId call, UseId argument,
-      OpId read, WorkBlockId begin, OpId child_read) {
+      OpId read, WorkBlockId begin, OpId child_read, const PrefixOperand* enclosing_operand,
+      InlineReferences& inline_calls) {
     const auto end = graph_.ops[child_read.value].block;
     if (ReferenceInterval(begin, end, child_read, child_read)) return true;
-    // A nonempty prefix can contain the enclosing call's earlier operands.
-    // Preserve their exact occurrences under the shared pre-copy snapshot.
+    // Preserve the earlier argument and its eager siblings under the
+    // pre-copy snapshot. Borrowed calls keep their own proved occurrence and
+    // join the same dependency closure as calls in an ordinary prefix.
     operands_.clear();
     std::size_t predicate_roots = 0;
-    if (!Prefix(begin, end, call, selected.branch, predicate_roots, false, argument, {}, read) ||
-        predicate_roots) return false;
+    const auto used = inline_calls.used.size();
+    if (!Prefix(begin, end, call, selected.branch, predicate_roots, false, argument, {}, read,
+                {}, enclosing_operand, &inline_calls) || predicate_roots) {
+      inline_calls.used.resize(used);
+      return false;
+    }
     auto& operands = selected.operands;
     const auto count = operands.size() + operands_.size();
     if (count > operands.capacity()) {
@@ -2480,7 +2498,7 @@ class OperandSelections {
     operands.insert(operands.end(), operands_.begin(), operands_.end());
     return true;
   }
-  void Ancestors(PhaseSelectionOperand& selected, PhaseCallReference reference) {
+  void Ancestors(PhaseSelectionOperand& selected, PhaseCallReference reference, InlineReferences& inline_calls) {
     if (ancestor_checked_.empty()) ancestor_checked_.resize(graph_.ops.size());
     auto child_call = reference.call, child_callee = reference.callee;
     bool staged = selected.StagedCall() && plan_.exception_stage_domain == ExceptionStageDomain::kUniform;
@@ -2493,6 +2511,7 @@ class OperandSelections {
       budget_.Step(); const auto placement = BeforeLogicalFusion(graph_, plan_, child_call.value);
       if (placement.kind != EvaluationKind::kInline || !placement.consumer) break;
       auto input = *placement.consumer;
+      std::optional<PrefixOperand> enclosing_operand;
       auto parent = std::get_if<OpId>(&graph_.uses[input.value].owner);
       if (staged) {
         // An eager expression already owned by this argument can run after
@@ -2507,6 +2526,9 @@ class OperandSelections {
               (shape->source != SourceEvaluation::kDirect && shape->source != SourceEvaluation::kPure) ||
               (EvaluationMayThrow(graph_, plan_, *parent) && !corridors_.SameCatch(*parent, child_call)) ||
               next.kind != EvaluationKind::kInline || !next.consumer) return;
+          // The argument's eager owner still evaluates its earlier siblings
+          // before entering the staged call, even if their value was saved.
+          enclosing_operand = PrefixOperand{*parent, input};
           input = *next.consumer;
           parent = std::get_if<OpId>(&graph_.uses[input.value].owner);
         }
@@ -2534,7 +2556,8 @@ class OperandSelections {
         const auto* result = child.result ? std::get_if<OpResult>(&graph_.values[child.result->value].origin) : nullptr;
         if (!result || !result->commit || !corridors_.SameCatch(source->op, child_callee) ||
             !ReferenceInterval(*result->commit, call.block, *parent, *parent, true) ||
-            !StagedAncestorPrefix(selected, *parent, input, source->op, *source->commit, child_callee)) break;
+            !StagedAncestorPrefix(selected, *parent, input, source->op, *source->commit, child_callee,
+                                  enclosing_operand ? &*enclosing_operand : nullptr, inline_calls)) break;
         ++selected.staged_ancestors;
       }
       staged &= !single_stage;
@@ -2960,7 +2983,8 @@ class OperandSelections {
   }
   std::optional<CompletedCall> ReferenceCommit(OpId callee, OpId outer, WorkBlockId end,
       std::optional<EvaluationKind> expected,
-      std::span<const std::optional<std::size_t>> pending = {}, std::optional<OpId> saved_call = {}) {
+      std::span<const std::optional<std::size_t>> pending = {}, std::optional<OpId> saved_call = {},
+      std::optional<OpId> dispatch = {}) {
     auto completed = CompletedReference(callee);
     if (!completed) completed = saved_call;
     if (!completed && !pending.empty()) {
@@ -2987,7 +3011,7 @@ class OperandSelections {
     // normal route to the enclosing consumer.
     if (call == outer || entry.phase != ExceptionPhase::kBefore || entry.operation != callee ||
         (expected ? placement != *expected : placement != EvaluationKind::kRoot && placement != EvaluationKind::kInline) ||
-        !inner.result || corridors_.NeedsLocalStage(call) || !corridors_.SameCatch(call, outer)) return {};
+        !inner.result || corridors_.NeedsLocalStage(call) || !corridors_.SameCatch(call, dispatch.value_or(outer))) return {};
     const auto& result = std::get<OpResult>(graph_.values[inner.result->value].origin);
     if (!result.commit || !ValueAvailableAt(graph_, Availability(), *inner.result, end, 0) ||
         ValueAvailableAt(graph_, Availability(), *inner.result, graph_.ops[callee.value].block,
@@ -2999,7 +3023,7 @@ class OperandSelections {
   bool Prefix(WorkBlockId at, WorkBlockId end, OpId call, OpId branch, std::size_t& count, bool join_entry = false,
       std::optional<UseId> limit = {}, std::optional<UseId> previous_input = {},
       std::optional<OpId> exception_owner = {}, std::optional<std::size_t> sibling_predicates = {},
-      const OperandSelection* staged_operand = nullptr, InlineReferences* inline_calls = nullptr) {
+      const PrefixOperand* staged_operand = nullptr, InlineReferences* inline_calls = nullptr) {
     const auto dispatch = exception_owner.value_or(call);
     // Use IDs are ordered within an individual consumer. Siblings in the
     // selected operation occupy the enclosing argument's position first.
@@ -3240,7 +3264,7 @@ class OperandSelections {
           budget_.Step(std::bit_width(saved_roots.size()));
           if (std::binary_search(saved_roots.begin(), saved_roots.end(), root) &&
               corridors_.SameCatch(root, dispatch)) {
-            saved_reference = ReferenceCommit(id, call, end, EvaluationKind::kRoot, {}, root);
+            saved_reference = ReferenceCommit(id, call, end, EvaluationKind::kRoot, {}, root, dispatch);
           }
         }
         if (saved_reference || saved_root == id) saved_root.reset();
@@ -3278,7 +3302,7 @@ class OperandSelections {
         }
         const auto expected = inline_calls ? std::nullopt : std::optional{EvaluationKind::kRoot};
         const auto pending = inline_calls ? inline_calls->groups : std::span<const std::optional<std::size_t>>{};
-        const auto inner = saved_reference ? saved_reference : ReferenceCommit(id, call, end, expected, pending);
+        const auto inner = saved_reference ? saved_reference : ReferenceCommit(id, call, end, expected, pending, {}, dispatch);
         if (inner) {
           if (inner->placement == EvaluationKind::kInline) {
             // The enclosing eager expression owns the invocation. Replay its

@@ -310,11 +310,16 @@ async function compareStagedCopyArms() {
 async function compareNestedStages() {
   const selection = 'value == null ? (state = prior, undefined) : value.code';
   const selectedCall = `inner.consume(${selection})`;
+  const earlier = `"status: " + value?.statusCode + "" + (" error: " + JSON.stringify(value?.responseError) + "")`;
+  const suffix = `(" result: " + ${selectedCall} + "")`;
   const shapes = [
     {name: 'direct', call: `outer.finish(${selectedCall})`},
     {name: 'comparison', call: `outer.finish(${selectedCall} == 2)`, coercion: true},
     {name: 'earlier-operand', call: `outer.finish(input.tag, "result: " + ${selectedCall})`, coercion: true},
     {name: 'nested', call: `outer.finish(inner.wrap(${selectedCall}))`},
+    {name: 'earlier-sibling', call: `outer.finish(input.tag, input.tag + ${suffix})`, coercion: true},
+    {name: 'earlier-selected-sibling', call: `outer.finish(input.tag, ${earlier} + ${suffix})`, coercion: true},
+    {name: 'earlier-selected-argument', call: `outer.finish(input.tag, ${earlier}, ${selectedCall})`},
     {name: 'different-prefix', call: `outer.finish((state = next, ${selectedCall}))`, refused: true},
     {name: 'different-suffix', call: `outer.finish(${selectedCall}, state = next)`, refused: true},
   ];
@@ -326,12 +331,11 @@ async function compareNestedStages() {
       if (event === fault) throw failure;
       return result;
     };
-    const outer = {get finish() {
-      return at('outer lookup', function (...values) {
-        assert.equal(this, outer);
-        return at('outer invoke', values);
-      });
-    }};
+    let finish = function (...values) {
+      assert.equal(this, outer);
+      return at('outer invoke', values);
+    };
+    const outer = {get finish() { return at('outer lookup', finish); }};
     const inner = {
       get wrap() {
         return at('middle lookup', function (value) {
@@ -349,7 +353,18 @@ async function compareNestedStages() {
     const input = {
       initial: 'initial', prior: 'prior', next: 'next',
       get tag() { return at('earlier operand', 'tag'); },
-      read() { return at('read', missing ? null : {get code() { return at('property', 2); }}); },
+      read() {
+        return at('read', missing ? null : {
+          get code() { return at('property', 2); },
+          get statusCode() {
+            return at('status', {[Symbol.toPrimitive]() { return at('status coercion', 400); }});
+          },
+          get responseError() {
+            finish = function () { return at('replaced outer invoke'); };
+            return at('response error', {toJSON() { return at('serialize response error', 'failure'); }});
+          },
+        });
+      },
       observe(result, state) { return at('observe', [result, state]); },
       caught(error, state) { return at('caught', [error === failure, state]); },
     };
@@ -388,7 +403,8 @@ async function compareNestedStages() {
       assert.ok(row?.source_complete, `${label} ${JSON.stringify(row?.source_failure)}`);
       const recovered = (await import(pathToFileURL(join(output, row.source)))).run;
       const faults = ['', 'read', 'outer lookup', 'earlier operand', 'middle lookup', 'inner lookup', 'property',
-        'inner invoke', 'coerce', 'middle invoke', 'outer invoke', 'observe'];
+        'inner invoke', 'coerce', 'middle invoke', 'outer invoke', 'observe', 'status', 'status coercion',
+        'response error', 'serialize response error'];
       for (const missing of [false, true]) for (const fault of faults) {
         assert.deepEqual(await observe(recovered, missing, fault, coercion),
           await observe(original, missing, fault, coercion), `${label}/${missing}/${fault}`);

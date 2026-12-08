@@ -1,5 +1,37 @@
 # 当前状态
 
+## 动态 ABC `f0330` · 分阶段调用复用已完成的早期操作数（2026-12-08）
+
+- `9626963/http.mjs` 从拒绝转完整。方法 `9627282` 在 PC `2240`
+  原生输出 `XLLog.debug(...)`。PC `1989` 的方法读取仍先于整段
+  字符串实参，状态读取、`JSON.stringify`、条件读取响应体和
+  `dumpPrivilegeResponse` 保留原顺序。有关的六个 PC 有非空位置。
+  普通和调试源码逐字节一致，Node 语法检查通过。
+- 复制臂改变调用的异常保存阶段。祖先成员引用向前核对时，早期
+  子表达式可能是同一个实参的左操作数，内部又已有完成的调用。
+  现在传递其精确使用点，在第一阶段的异常快照下复用先前核对的
+  调用区间，并把它接入同一依赖校验。发布后的组合器在原有使用
+  点复验该子表达式。沿用原图、支配、异常和引用证明，未增加图
+  构建或全图求解入口。
+- 27 项定向 CTest 通过。SDK 普通对照 64 个保持完整，带条件赋值
+  和异常保存的 48 个探针由 0 个完整增至 24 个。其余 24 个保留
+  跨区拒绝，包括处理器本体、额外的嵌套调用及若干简化的二元
+  表达式。真实方法的对应表达式按字节码独立拼写，Node 对照
+  44 组，核对成员替换、接收者、强制转换、短路与逐事件抛错。
+- 8 worker 定向对照 85 条真实记录，只有本条新增源码和位置。
+  `f0330` 定向导出 1.138 → 1.367 秒，峰值 RSS 180,846,592 →
+  182,239,232 字节。逐记录计数确认阶段变化都在本条，控制 18 →
+  25，源码投影 0 → 94，效果顺序查询 221 → 186，完成和关闭求解
+  无变化。设备差分、整包与全量仍未纳入本轮验证。
+- 按原顺序复验 `f0354/192401/NotificationUtil.mjs`，本轮前后均
+  完整且源码逐字节一致。下一条 `f0357/2696136/AppSyncStateManager.ets`
+  在方法 `2696540` PC `233` 仍为跨区成员引用拒绝。
+  [真实记录对照](../../../artifacts/decompile/main-f0330-http-verified/comparison.json) ·
+  [阶段计数](../../../artifacts/decompile/main-f0330-http-count-comparison/counts.json) ·
+  [SDK 定向结果](../../../artifacts/decompile/main-f0330-http-sdk-verified/results.json) ·
+  [真实表达式对照](../../../artifacts/decompile/main-f0330-http-verified-behavior/behavior.json) ·
+  [CTest](../../../artifacts/decompile/main-f0330-http-verified-ctest/ctest.log)
+
 ## 动态 ABC `f0330` · 条件子字面量的字段求值顺序（2026-12-08）
 
 - `7045581/NpsDisplayLogic.mjs` 从拒绝转完整。`7046197/shouldShowNps`
