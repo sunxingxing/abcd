@@ -21,24 +21,26 @@ struct ObjectRestEntry {
     return !fields.empty() && !fields.front().read;
   }
 };
+enum class ObjectRestPlacement : std::uint8_t { kOrdinary, kSnapshot, kTarget };
 struct ObjectRestPlan {
   std::vector<ObjectRestEntry> entries;
-  // Assignment targets of the native pattern, including effectful results
-  // with no later bytecode use.
-  std::vector<std::uint8_t> targets;
+  // Exact pattern targets and saved operands. Targets can require a binding
+  // even when the bytecode has no later use. Snapshots stay at their original
+  // evaluation sites until the pattern's independent tree check.
+  std::vector<ObjectRestPlacement> placements;
   // Borrowed semantic facts become these two-bit non-nullish proofs for
   // deferred fields. No separate topology or dominance computation.
   std::vector<std::uint8_t> nonnull;
   std::size_t allocated_bytes = 0;
 };
 [[nodiscard]] inline bool IsObjectRestTarget(const EvaluationPlan& plan, analysis::OpId operation) {
-  return plan.object_rest && operation.value < plan.object_rest->targets.size() &&
-      plan.object_rest->targets[operation.value];
+  return plan.object_rest && operation.value < plan.object_rest->placements.size() &&
+      plan.object_rest->placements[operation.value] == ObjectRestPlacement::kTarget;
 }
 [[nodiscard]] ObjectRestPlan BuildObjectRests(const analysis::ValueProgram&,const EvaluationPlan&,TreeCheckBudget&);
 [[nodiscard]] bool MatchesObjectRestRead(const analysis::ValueProgram&, const EvaluationPlan&,
     analysis::OpId, analysis::ValueOperand source, analysis::ValueOperand key);
 [[nodiscard]] bool VerifyObjectRests(const analysis::ValueProgram&,const EvaluationPlan&,const ObjectRestPlan&,TreeCheckBudget&);
-void PinObjectRests(const analysis::ValueProgram&,const EvaluationPlan&,std::span<std::uint8_t>,TreeCheckBudget&);
+void PinObjectRests(const EvaluationPlan&,std::span<std::uint8_t>,TreeCheckBudget&);
 }
 #endif

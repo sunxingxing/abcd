@@ -488,7 +488,7 @@ std::vector<Candidate> Candidates(const ValueProgram& graph,
   std::vector<std::uint8_t> retained;
   const bool indexed = plan.literals && !plan.literals->indexed_commits.empty();
   if (plan.object_rest || indexed) budget.Array(retained, graph.ops.size());
-  if (plan.object_rest) PinObjectRests(graph, plan, retained, budget);
+  if (plan.object_rest) PinObjectRests(plan, retained, budget);
   if (indexed) for (const auto& object : plan.literals->objects) {
     budget.Step();
     // These own definitions are part of an unfinished native array. Its
@@ -780,7 +780,7 @@ void BuildPredicateSnapshots(const ValueProgram& graph, EvaluationPlan& plan, Tr
   bool any = false; for (const auto& candidate : candidates) { budget.Step(); any |= candidate.consumer.has_value(); }
   if (!any) return;
   std::vector<std::uint8_t> retained;
-  if (plan.object_rest) { budget.Array(retained, graph.ops.size()); PinObjectRests(graph,plan,retained,budget); }
+  if (plan.object_rest) { budget.Array(retained, graph.ops.size()); PinObjectRests(plan, retained,budget); }
   SnapshotReads reads(graph, plan, budget, class_keys);
   std::vector<Interval> intervals; budget.Array(intervals, graph.ops.size());
   bool blocked_snapshot = false;
@@ -969,7 +969,7 @@ void VerifyPredicateSnapshots(const ValueProgram& graph, const EvaluationPlan& p
     return;
   }
   std::vector<std::uint8_t> retained;
-  if (plan.object_rest) { budget.Array(retained, graph.ops.size()); PinObjectRests(graph,plan,retained,budget); }
+  if (plan.object_rest) { budget.Array(retained, graph.ops.size()); PinObjectRests(plan, retained,budget); }
   const auto uninitialized = UninitializedSnapshots(graph, plan, budget, class_keys, regions);
   if (!uninitialized.empty()) witness = EvaluationAt(graph, plan, uninitialized.front(), EvaluationObligation::kRootTemporary);
   Require(uninitialized.empty());

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """V7 object-rest construction/guard proof; originals are evaluation-only."""
-import json, subprocess, sys, tempfile, unittest
+import json, os, subprocess, sys, tempfile, unittest
 from pathlib import Path
 from dataclasses import replace
 sys.dont_write_bytecode=True
@@ -9,7 +9,7 @@ sys.path[:0]=[str(ROOT/'tests/isa'),str(ROOT/'tests/support/isa'),str(ROOT/'test
 from oracle_evidence import sha,record_node,round_trip
 from native_frame_test import catalog,encode
 from builder import Module,FunctionCode,Profile,Label,Instruction,build
-BUILD=ROOT/'build/regression';FIX=ROOT/'tests/fixtures/isa/object_rest'
+BUILD=Path(os.environ.get('ABCD_ISA_BUILD',ROOT/'build/regression'));FIX=ROOT/'tests/fixtures/isa/object_rest'
 SDK=Path('/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony')
 COMPILER=SDK/'ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc';DISASM=SDK/'toolchains/ark_disasm'
 def export_fixture(abc, out):

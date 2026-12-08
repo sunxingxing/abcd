@@ -63,8 +63,105 @@ async function observe(run, a, b, failure) {
   }
 }
 
+async function checkRestThenArgument() {
+  const defaultedRepeated = 'const {deeplink: picked = part.fallback(), ...rest} = metadata;';
+  const patterns = {
+    separate: 'const {id: picked, ...rest} = metadata;',
+    repeated: 'const {deeplink: picked, ...rest} = metadata;',
+    empty: 'const {...rest} = metadata; const picked = undefined;',
+    defaulted: 'const {id: picked = part.fallback(), ...rest} = metadata;',
+    defaultedRepeated,
+    loop: defaultedRepeated,
+  };
+  async function observeCall(run, absent, id, failure) {
+    const trace = [], marker = {};
+    const at = (site, value) => {
+      trace.push(site);
+      if (site === failure) throw marker;
+      return value;
+    };
+    let reads = 0, observed;
+    const metadata = absent ? null : {
+      get id() { return at('id', id); },
+      get deeplink() {
+        ++reads;
+        return at('deeplink ' + reads, reads === 1 && id === undefined ? undefined : {
+          [Symbol.toPrimitive]() { return at('coercion', 'open'); },
+        });
+      },
+      get tail() { return at('tail', 4); },
+    };
+    const log = {get debug() {
+      return at('member', function (...values) {
+        assert.equal(this, log);
+        return at('call', values);
+      });
+    }};
+    const part = {
+      observe(picked, rest) { observed = at('observe', JSON.stringify([picked, rest])); },
+      get TAG() {
+        if (failure === 'replace') Object.defineProperty(log, 'debug', {
+          value() { return at('replacement'); },
+        });
+        return at('tag', 'audio');
+      },
+      async begin() { at('await'); },
+      fallback() { return at('default', 7); },
+      missing() { return at('missing', 'missing'); },
+      handle(error) { assert.equal(error, marker); return at('catch', 'caught'); },
+    };
+    try {
+      return {trace, value: await run(log, part, metadata), observed};
+    } catch (error) {
+      assert.equal(error, marker);
+      return {trace, threw: true, observed};
+    }
+  }
+  let count = 0;
+  for (const [name, pattern] of Object.entries(patterns)) for (const awaited of [false, true]) {
+    const label = `rest-argument-${name}-${awaited ? 'await' : 'normal'}`;
+    const call = 'log.debug(part.TAG, "uri: " + metadata?.deeplink + "")';
+    const invocation = name === 'loop' ? `result = ${call};` : `return ${call};`;
+    const visit = `${pattern} part.observe(picked, rest); ` +
+      (awaited ? `try { await part.begin(); ${invocation} } catch (error) { return part.handle(error); }` : invocation);
+    const body = name === 'loop' ? `let result; for (let i = 0; i < 2; ++i) { ${visit} } return result;` : visit;
+    const text = `export ${awaited ? 'async ' : ''}function run(log, part, metadata) {
+      if (metadata == null) return part.missing();
+      ${body}
+    }`;
+    const original = await load(text);
+    const input = join(work, label + '.js');
+    writeFileSync(input, text);
+    for (const opt of [0, 2]) {
+      const out = join(work, `${label}-O${opt}`);
+      const abc = out + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
+        `--opt-level=${opt}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, out, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, JSON.stringify({label, opt, record}));
+      const recovered = await load(readFileSync(join(out, record.source), 'utf8'));
+      for (const [absent, id] of [[true, undefined], [false, undefined], [false, 3]])
+        for (const fault of ['', 'missing', 'id', 'deeplink 1', 'deeplink 2', 'tail', 'default',
+          'observe', 'await', 'member', 'tag', 'coercion', 'call', 'replace']) {
+          const expected = await observeCall(original, absent, id, fault);
+          if (fault === 'replace') {
+            const replaced = name === 'loop' && !absent;
+            assert.equal(expected.trace.includes('replacement'), replaced);
+            if (replaced) assert.ok(expected.trace.indexOf('call') < expected.trace.indexOf('replacement'));
+          }
+          assert.deepEqual(await observeCall(recovered, absent, id, fault), expected, `${label}/${fault}`);
+          ++count;
+        }
+    }
+  }
+  console.log(`${count} member argument comparisons after object rest`);
+}
+
 let comparisons = 0;
 try {
+  await checkRestThenArgument();
   for (const [name, definition] of Object.entries(fixtures)) {
     const text = 'export ' + definition;
     const original = await load(text);

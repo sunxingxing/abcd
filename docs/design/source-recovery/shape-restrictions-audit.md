@@ -19108,3 +19108,36 @@ O0/O2 的同步与异步近邻保留相同的捕获帧时完整导出。另一�
    [实现](../../../src/source/phased_object_operands.cc) ·
    [触发计数](../../../artifacts/decompile/main-f0382-staged-demand-trace/) ·
    [定向阶段对照](../../../artifacts/decompile/main-f0382-menu-verified/measurements.json)
+
+## 剩余解构与同源属性读取的所有权（2026-12-08）
+
+1. **共因。** `f0388/850652` 中 PC `831` 的可选 Get 拥有
+   唯一 Phi 使用点，其原始入边和异常范围均通过。它与此前解构
+   共享对象身份，因而被旧的 `PinObjectRests` 锁成独立语句。
+   内层可选读取选区随即缺少 Get，最终成员引用拒绝。另一编译
+   副本 `f0389/271700` 同机制恢复。SDK 基线以同一引用链拒绝
+   合并的场景；单独的可选读取与字符串拼接本来可以恢复。
+   [Phi 边证明](../../../artifacts/decompile/main-f0388-audio-phi-trace/app.log) ·
+   [错误锁定](../../../artifacts/decompile/main-f0388-audio-placement-trace/app.log) ·
+   [SDK 基线](../../../artifacts/decompile/main-f0388-rest-fixture-baseline/baseline.log)
+2. **近邻和反例。** 同键、异键、空剩余、含默认值、嵌套调用、
+   try、await、循环和 O0/O2 均有独立编译样例。解构中的同名
+   getter、剩余复制和后面的 getter 各自按原执行次数运行。
+   方法在后置 getter 中被替换时仍调用先前读取的方法，强制
+   转换和逐事件抛错保持原顺序。计算排除键的探针仍停在更早的
+   对象求值所有权，保留为另一项缺口。
+   [集成测试](../../../tests/integration/object_rest_defaults.mjs) ·
+   [SDK 结果](../../../artifacts/decompile/main-f0388-object-rest-regression/results.json)
+3. **适用条件。** 已知模式直接使用原 Get 与复制身份。含默认值
+   的 Get 要通过同源、排除键、非空及成功完成先于复制的检查，
+   最后仍由树核对私有绑定、默认臂和对应关系。独立成员读取
+   只有在自己的值、Phi、求值顺序和异常证明通过时才移动。
+4. **所有者及成本。** 原对象剩余证明直接发布原有位置列的
+   类型。构造、快照和独立校验共同消费该列。已知字段无需索引；
+   待定字段用已有支配区间为复制建立一次按源、键和位置排序的
+   索引，每次候选读取做一次对数查询。索引随证明释放，复用
+   原流程的 CFG、SSA、支配树和效果顺序。ISA 对照也使用本次
+   CMake 构建目录。
+   [实现](../../../src/source/object_rest_plan.cc) ·
+   [定向对照](../../../artifacts/decompile/main-f0388-object-rest-recovery/comparison.json) ·
+   [行为及规模](../../../artifacts/decompile/main-f0388-object-rest-ctest/ctest.log)
