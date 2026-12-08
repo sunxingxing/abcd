@@ -1,5 +1,32 @@
 # 按用户要求进行的恢复条件审计
 
+<a id="projected-assignment-snapshot-2026-12-08"></a>
+
+## 嵌入赋值目标的首次保存（2026-12-08）
+
+1. **共因。** 原求值计划把保存放在 RHS 的属性读取上。合并条件选区和
+   外层调用后，嵌入赋值的 LHS 先读取这个值。旧实现把保存退回独立
+   定义，留下原调用实参的效果间隔，独立回放拒绝相邻区间。真实记录
+   的 GetValue 和写入已可配对。普通赋值的 24 个 SDK 对照通过，14 个
+   把条件放进复合赋值实参的 O0/O2 探针复现成员引用拒绝。
+   [旧区间追踪](../../../artifacts/decompile/main-f0507-edge-trimer-logical-interval-trace/record.log) ·
+   [基线夹具](../../../artifacts/decompile/main-f0507-edge-trimer-assignment-snapshot-tests/baseline-fixture.log)
+2. **近邻与反例。** 同一机制覆盖命名和计算目标、`+=` 与 `-=`、可选
+   与短路右侧、外层赋值、不同对象之间的赋值。先执行更新的对照要调用
+   setter 安装的新方法，嵌入实参的版本要保持之前获得的 callee。夹具
+   比较 getter 次数、对象/调用接收者、键与算术转换、写值和抛错位置。
+   [夹具](../../../tests/integration/nested_member_update.mjs) ·
+   [SDK 配置对照](../../../artifacts/decompile/main-f0507-edge-trimer-assignment-snapshot-sdk/results.json)
+3. **适用条件。** 原保存仍须通过原 eager 用点的资格检查。新用点须是
+   同一 SSA 值在已消费赋值目标中的首次读取，并能嵌入求值。最终原址
+   效果区间要接续且有所有者。独立赋值的保存、分相异常路线和不属于
+   嵌入赋值目标的其他投影继续使用已有规则。
+4. **所有者。** 保存分析交出已有首次读取索引中的用点。`Domain::Verify`
+   按原效果区间独立回放保存并核对其唯一所有权，`VerifyPredicateSnapshots`
+   再检查首次读与原候选资格。打印仍使用原保存表达式及位置。没有
+   拷贝拓扑或新增求解，成员更新的旧顺序校验不变。
+   [实际记录的位置](../../../artifacts/decompile/main-f0507-edge-trimer-assignment-snapshot-verified/positions.json)
+
 <a id="forwarded-parallel-phi-equations-2026-12-08"></a>
 
 ## 平行 Phi 合并后的副本与汇合（2026-12-08）

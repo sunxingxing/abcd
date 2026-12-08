@@ -1,5 +1,31 @@
 # 当前状态
 
+## 动态 ABC `f0507` · 嵌入赋值目标的首次保存（2026-12-08）
+
+- `2037640/EdgeTrimer.mjs` 由拒绝转为完整。方法 `2043772` 保留 PC
+  `236` 的 `this.limit` 查找、PC `244` 的对象读取、PC `250` 的旧值
+  读取、PC `306` 的写入和 PC `373` 的调用。输出在同一实参里保存对象
+  一次，之后读取其属性并写回。109,580 字节的正式与调试源码逐字节
+  一致，通过 `node --check`，11 个相关原址保留非空映射。
+- 当选区组合使嵌入赋值的目标先于 RHS 读取原保存值时，把保存交给该
+  目标的首次源码用点。沿用原表达式区间检查顺序并核对所有权，复用原
+  用点和选区，无新增 CFG 或邻接表。独立赋值仍在原始位置保存。
+- `4eac21ee0` 的 `--workers 8` 基线对照 151 条，仅本条的源码和位置
+  制品变化。144 条非 `f0507` 的对照记录各阶段计数相同。`f0507` 的 7
+  条定向记录中，完整恢复后控制构建 873 → 943、求值 763 → 819、
+  源码图投影 728 → 1,187，关闭求解 23 次和完成端口求解 6 次相同。
+- 14 个原先失败的 SDK O0/O2 探针转完整，2 个先执行更新再调用的
+  对照仍完整。集成新增 544 组顺序与行为对照，包含计算属性键、强制
+  转换、getter/setter、方法替换和抛错边界。定向 CTest 5/7，另外两项
+  与基线同断言失败。未运行全量回归或应用内差分。
+- 下一条仍失败的是 `2088410/LivePhotoUtil.mjs`，方法 `2088747`，
+  PC `4322`，工作 PC `4088`。
+  [定向对照](../../../artifacts/decompile/main-f0507-edge-trimer-assignment-snapshot-verified/comparison.json) ·
+  [位置映射](../../../artifacts/decompile/main-f0507-edge-trimer-assignment-snapshot-verified/positions.json) ·
+  [性能计数](../../../artifacts/decompile/main-f0507-edge-trimer-assignment-snapshot-baseline-checks/counts.json) ·
+  [定向测试](../../../artifacts/decompile/main-f0507-edge-trimer-assignment-snapshot-tests/ctest.log) ·
+  [通用性审计](shape-restrictions-audit.md#projected-assignment-snapshot-2026-12-08)
+
 ## 动态 ABC `f0507` · 平行 Phi 合并后的副本与汇合（2026-12-08）
 
 - `1359490/EditorPixelMapManager.mjs` 由拒绝转为完整。方法 `1359701`

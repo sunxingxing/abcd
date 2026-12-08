@@ -2041,7 +2041,8 @@ class Domain {
             Require(linear_ && plan_.linear_reference_operands[producer->value] == use);
           const bool literal = Object(*producer) && selections_.object_consumers[producer->value] == use;
           if (!base && (literal || placement.kind == EvaluationKind::kLogicalValue ||
-              CrossLogicalInline(graph_, plan_, *producer) || FieldValue(graph_, plan_, *producer))) {
+              placement.projected_snapshot || CrossLogicalInline(graph_, plan_, *producer) ||
+              FieldValue(graph_, plan_, *producer))) {
             Require(OwnsOperands(id));
             if (consumed[producer->value]) {
               // The original operand placement still has the exact use checked
@@ -5234,7 +5235,7 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
         plan.operations[i].kind == EvaluationKind::kInitializer &&
         !RetainedLiteralOwner(plan, id) && !ArrayOwnsStagedField(graph, plan, id))
       require_consumer(consumed[i]);
-    if (plan.operations[i].kind == EvaluationKind::kLogicalValue ||
+    if (plan.operations[i].kind == EvaluationKind::kLogicalValue || plan.operations[i].projected_snapshot ||
         FieldValue(graph, plan, id) || CrossLogicalInline(graph, plan, id)) require_consumer(consumed[i]);
     if (plan.argument_prefixes.Owns(id) &&
         plan.argument_prefixes.InLogicalReference(*plan.argument_prefixes.owners[i]))
