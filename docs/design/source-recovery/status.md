@@ -1,5 +1,35 @@
 # 当前状态
 
+## 动态 ABC `f0382` · 把已发布字面量交给待重放的调用前缀（2026-12-08）
+
+- `431208/HdsNavDestinationDestPage.ets` 从拒绝转完整。方法
+  `432248` 在 PC `158` 发布原生 `openMenu`，接收者、早期
+  `{id: …}` 实参和按条件调用的 `glassMaterialOptionWithSpatial`
+  保持原求值位置。核对六个原始 PC 的位置，普通与调试源码逐字节一致。
+- 原调用前缀遇到尚未发布的私有字段定义而停住，字段证明随后通过，
+  但直接成员调用形态没有触发后续的选区重放。前缀现在交出带类型的
+  实参需求。已有对象证明发布匹配的构造终点后，消费方借原分相图
+  重放选区。需要重放的 Phi 臂和实参在同一调用中处理，先释放
+  构造证明的临时列。定向追踪记录本样本 1 次触发，`f0381` 0 次。
+- 定向 `--workers 8` 对照 89 条真实记录，另 88 条的状态及
+  产物逐字节一致。8 个另编译的 SDK 变体中 4 个从拒绝转完整，
+  其余 4 份源码与位置一致。27 项相关 CTest 通过，集成套件有
+  896 组分阶段前缀轨迹对照。真实回调的普通与宿主片段通过
+  48 组 Node 对照，覆盖实参、接收者、失败及日志顺序。
+- 定向导出 0.185 → 0.139 秒，RSS 31,113,216 → 33,652,736
+  字节。单记录导出实际激活一个 worker。效果顺序查询 32 → 41，
+  源码投影 0 → 100，包含完整发布才到达的后续阶段。测试范围
+  为定向导出与夹具行为。
+- 顺序上的 `f0388/850652/audio_player.mjs` 在方法 `852247`
+  PC `850` 仍拒绝跨区成员引用。宿主源码显示该调用的末实参
+  将两个空值分支共用的可选读取并入字符串拼接。
+  [定向对照与计数](../../../artifacts/decompile/main-f0382-menu-verified/) ·
+  [重放触发追踪](../../../artifacts/decompile/main-f0382-staged-demand-trace/) ·
+  [SDK 变体](../../../artifacts/decompile/main-f0382-menu-sdk-verified/results.json) ·
+  [CTest](../../../artifacts/decompile/main-f0382-menu-targeted-ctest/ctest.log) ·
+  [实际回调](../../../artifacts/decompile/main-f0382-menu-behavior/behavior.json) ·
+  [后继记录](../../../artifacts/decompile/main-f0388-audio-first-probe/native/manifest.json)
+
 ## 动态 ABC `f0381` · 在调用前缀复用已验证的分阶段字面量（2026-12-08）
 
 - `216473/HdsNavDestinationDestPage.ets` 从拒绝转完整。方法

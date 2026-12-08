@@ -1342,9 +1342,11 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
             measured = true;
             return EvaluationFailure{*error, witness.Get()};
           }
-          const auto& member_arguments = std::get<std::vector<std::uint32_t>>(selected);
-          BuildStagedPhiArms(graph, plan, selection_budget, member_arguments);
-          selection_budget.Release(member_arguments.capacity() * sizeof(std::uint32_t));
+          const auto& initial = std::get<InitialPhaseSelections>(selected);
+          BuildInitialStagedOperands(graph, plan, selection_budget, initial);
+          guarded_argument &= !plan.phase_selections.empty();
+          selection_budget.Release(initial.member_arguments.capacity() * sizeof(std::uint32_t) +
+              initial.staged_arguments.capacity() * sizeof(StagedArgumentDemand));
         }
         witness.Reset(); witness.Obligation(EvaluationObligation::kProjection);
         ComposePhaseExpressions(graph, plan, selection_budget);

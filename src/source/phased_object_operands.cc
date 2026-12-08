@@ -1095,9 +1095,11 @@ static std::size_t ObjectColumnsBytes(const ObjectOperands& objects) {
 }
 static bool PublishObjects(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
     std::span<const std::pair<OpId, OpId>> required, std::span<const std::uint32_t> member_arguments = {},
-    std::pmr::vector<OpId>* immediate_leaves = nullptr) {
+    std::pmr::vector<OpId>* immediate_leaves = nullptr,
+    std::span<const StagedArgumentDemand> staged_arguments = {}) {
   const auto before = budget.ActiveBytes();
   std::size_t released = 0;
+  std::vector<StagedPhiArm> arms;
   const auto accepted = [&] {
     auto objects = Objects(graph, plan, budget, ObjectMode::kDiscover, member_arguments, required, immediate_leaves);
     auto& selected = objects.ends;
@@ -1135,19 +1137,33 @@ static bool PublishObjects(const ValueProgram& graph, EvaluationPlan& plan, Tree
     }
     released -= selected.capacity() * sizeof(selected.front());
     plan.logical_objects = std::move(selected);
-    if (!objects.phi_arms.empty()) {
-      for (const auto& arm : objects.phi_arms) {
-        budget.Step();
-        plan.operations[arm.allocation.value] = {EvaluationKind::kPhiInput, arm.input, {}};
-      }
-      if (!RefreshPhaseSelectionExecutions(graph, plan, budget, true, objects.phi_arms))
-        for (const auto& arm : objects.phi_arms) plan.operations[arm.allocation.value] = arm.original;
-    }
+    released -= objects.phi_arms.capacity() * sizeof(StagedPhiArm);
+    arms = std::move(objects.phi_arms);
     return true;
   }();
   // The selected ends have transferred to the plan. Other discovery columns
   // are destroyed, even when no candidate committed.
   budget.Release(released);
+  // The first pass can see a private definition before its construction
+  // owns the interval. Revisit the operand proofs once the matching end is
+  // published. A still-unproved or already placed argument adds no replay.
+  const bool exposed = accepted && !plan.logical_objects.empty() &&
+      std::ranges::any_of(staged_arguments, [&](const StagedArgumentDemand& demand) {
+        budget.Step();
+        return plan.logical_objects[demand.allocation.value] == demand.last &&
+            plan.operations[demand.allocation.value].consumer != demand.input;
+      });
+  if (!arms.empty() || exposed) {
+    for (const auto& arm : arms) {
+      budget.Step();
+      plan.operations[arm.allocation.value] = {EvaluationKind::kPhiInput, arm.input, {}};
+    }
+    if (!RefreshPhaseSelectionExecutions(graph, plan, budget, true, arms))
+      for (const auto& arm : arms) plan.operations[arm.allocation.value] = arm.original;
+  }
+  const auto arm_bytes = arms.capacity() * sizeof(StagedPhiArm);
+  std::vector<StagedPhiArm>{}.swap(arms);
+  budget.Release(arm_bytes);
   return accepted;
 }
 bool PublishStagedObjectOperands(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
@@ -1157,9 +1173,9 @@ bool PublishStagedObjectOperands(const ValueProgram& graph, EvaluationPlan& plan
 void BuildPhasedObjectOperands(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget) {
   PublishObjects(graph, plan, budget, {});
 }
-void BuildStagedPhiArms(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
-    std::span<const std::uint32_t> member_arguments) {
-  PublishObjects(graph, plan, budget, {}, member_arguments);
+void BuildInitialStagedOperands(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
+    const InitialPhaseSelections& initial) {
+  PublishObjects(graph, plan, budget, {}, initial.member_arguments, nullptr, initial.staged_arguments);
 }
 void VerifyPhasedObjectOperands(const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget) {
   // Validate field forests before any of their IDs can index the projection.

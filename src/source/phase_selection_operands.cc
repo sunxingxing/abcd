@@ -2193,6 +2193,9 @@ class OperandSelections {
   void RetainImmediateCandidates(std::vector<PhaseArgumentOperand>& output) {
     repeat_candidates_ = &output;
   }
+  void RetainStagedArgumentDemands(std::vector<StagedArgumentDemand>& output) {
+    staged_arguments_ = &output;
+  }
  private:
   // The canonical use list already distinguishes no, one and several uses.
   // Its filter belongs to operand selection, independently of corridor reads.
@@ -2911,18 +2914,14 @@ class OperandSelections {
       budget_.Release(budget_.ActiveBytes() - before - retained);
     }
   }
-  std::optional<LiteralPrefix> StagedLiteralPrefix(OpId allocation, OpId call, UseId limit) {
-    if (!plan_.literals || plan_.logical_objects.empty() ||
-        !plan_.logical_objects[allocation.value] || RetainedLiteralAllocation(plan_, allocation))
-      return {};
-    const auto last = *plan_.logical_objects[allocation.value];
+  std::optional<LiteralPrefix> StagedLiteralArgument(OpId allocation, OpId call, UseId limit) {
+    if (!plan_.literals || RetainedLiteralAllocation(plan_, allocation)) return {};
     const auto& objects = plan_.literals->objects;
     budget_.Step(std::bit_width(objects.size()));
     const auto object = std::ranges::lower_bound(objects, allocation, {}, &ObjectInit::allocation);
     if (object == objects.end() || object->allocation != allocation ||
         object->form != LiteralForm::kStatements || !object->count) return {};
     const auto fields = std::span(plan_.literals->definitions).subspan(object->first, object->count);
-    if (fields.back() != last) return {};
     const auto value = graph_.ops[allocation.value].result;
     if (!value) return {};
 
@@ -2947,15 +2946,38 @@ class OperandSelections {
       argument = use;
     }
     if (!argument || bases != fields.size()) return {};
-    return LiteralPrefix{allocation, allocation, *argument, last, 0,
+    return LiteralPrefix{allocation, allocation, *argument, fields.back(), 0,
         LiteralPrefix::Owner::kEarlierOperand, fields};
+  }
+  void DeferStagedArgument(OpId field, OpId call, UseId limit) {
+    if (!staged_arguments_ || !IsStagedLiteral(plan_.literals ? &*plan_.literals : nullptr, field)) return;
+    const auto& op = graph_.ops[field.value];
+    if (!op.use_count || graph_.uses[op.first_use.value].role != OperandRole::kBase) return;
+    const auto allocation = EvaluationProducer(graph_, plan_, op.first_use);
+    if (!allocation || (!plan_.logical_objects.empty() && plan_.logical_objects[allocation->value])) return;
+    const auto literal = StagedLiteralArgument(*allocation, call, limit);
+    if (!literal) return;
+    auto& rows = *staged_arguments_;
+    if (rows.size() == rows.capacity()) {
+      auto available = budget_.Remaining().bytes;
+      const auto previous = rows.capacity();
+      budget_.Step(previous);
+      RequireTree(GrowSyntax(rows, 1, available), TreeStructureError::kResourceLimit);
+      budget_.Admit(rows.capacity(), sizeof(StagedArgumentDemand));
+      budget_.Release(previous * sizeof(StagedArgumentDemand));
+    }
+    rows.push_back({*allocation, literal->last, literal->input});
   }
   std::optional<LiteralPrefix> LiteralPrefixAt(OpId allocation, OpId call, UseId limit, EvaluationKind kind) {
     IndexLiteralArguments();
     if (!literal_arguments_ || literal_arguments_->empty() || !(*literal_arguments_)[allocation.value]) {
       // The staged object's existing proof already owns its field sequence.
       // The caller will replay that sequence and its original throw sites.
-      if (kind == EvaluationKind::kRoot) return StagedLiteralPrefix(allocation, call, limit);
+      if (kind == EvaluationKind::kRoot && !plan_.logical_objects.empty() &&
+          plan_.logical_objects[allocation.value]) {
+        const auto staged = StagedLiteralArgument(allocation, call, limit);
+        if (staged && staged->last == plan_.logical_objects[allocation.value]) return staged;
+      }
       return {};
     }
     const auto& literal = (*literal_arguments_)[allocation.value];
@@ -3458,7 +3480,10 @@ class OperandSelections {
         if (kind == EvaluationKind::kRoot && compose_earlier_operand(id)) continue;
         if (kind != EvaluationKind::kRoot || !op.result ||
             (!PhaseCorridors::ArgumentExpression(op.operation) && !corridors_.EmbeddableSuspension(id)) ||
-            callees_[op.result->value] || !add_prefix(id)) return Refuse(call, CallRouteGate::kPrefixEvent, id);
+            callees_[op.result->value] || !add_prefix(id)) {
+          if (limit) DeferStagedArgument(id, call, *limit);
+          return Refuse(call, CallRouteGate::kPrefixEvent, id);
+        }
         if (GuardedInput(plan_, id)) {
           if (prefix_guard || CheckedReadPlacement(plan_, id) != CheckedReadOwner::kRoot)
             return Refuse(call, CallRouteGate::kPrefixEvent, id);
@@ -3861,6 +3886,7 @@ class OperandSelections {
   std::vector<std::optional<FieldArgument>> field_arguments_;
   std::vector<CallRouteNote>* refusals_ = nullptr;
   std::vector<PhaseArgumentOperand>* repeat_candidates_ = nullptr;
+  std::vector<StagedArgumentDemand>* staged_arguments_ = nullptr;
   std::vector<std::uint32_t> noted_refusals_;
   std::vector<SelectionBranch> selection_branches_;
   std::vector<std::uint8_t> chain_prefix_;
@@ -4162,7 +4188,7 @@ std::vector<OpId> ProposeRepeatedArgumentImmediates(const ValueProgram& graph, c
   budget.Release(budget.ActiveBytes() - before - repeats.capacity() * sizeof(OpId));
   return repeats;
 }
-std::variant<std::vector<std::uint32_t>, EvaluationError> BuildPhaseSelectionOperands(const ValueProgram& graph, EvaluationPlan& plan,
+std::variant<InitialPhaseSelections, EvaluationError> BuildPhaseSelectionOperands(const ValueProgram& graph, EvaluationPlan& plan,
     TreeCheckBudget& budget, bool& guarded_argument, std::span<const OpId> repeated_immediates) {
   // Forward labels own the transfers and their edge copies. Retain them
   // until control can expose a nested expression region with the same owners.
@@ -4175,7 +4201,7 @@ std::variant<std::vector<std::uint32_t>, EvaluationError> BuildPhaseSelectionOpe
   const auto before = budget.ActiveBytes();
   std::size_t retained = 0;
   std::vector<PhaseSelectionOperand> operands;
-  std::vector<std::uint32_t> member_arguments;
+  InitialPhaseSelections initial;
   {
     std::optional<ReferenceArguments> arguments;
     std::vector<OpId> literal_roots;
@@ -4219,19 +4245,22 @@ std::variant<std::vector<std::uint32_t>, EvaluationError> BuildPhaseSelectionOpe
       OperandSelections proof(graph, plan, budget, regions, literal_roots, arguments ? &*arguments : nullptr);
       proof.Record(plan.call_route_refusals);
       proof.RetainImmediateCandidates(plan.repeated_argument_immediates);
+      proof.RetainStagedArgumentDemands(initial.staged_arguments);
       operands = proof.CheckAll(regions, arguments);
-      guarded_argument = !operands.empty() && arguments && proof.HasGuardedArgument(*arguments);
+      guarded_argument = (!operands.empty() || !initial.staged_arguments.empty()) &&
+          arguments && proof.HasGuardedArgument(*arguments);
       proof.Account();
     }
     if (staged_fields && arguments && !operands.empty())
-      member_arguments = std::move(arguments->value_roots);
+      initial.member_arguments = std::move(arguments->value_roots);
   }
   // The expression composer runs after candidate indexes and rejected
   // selections die. Only the published rows and their diagnostics survive.
   retained += plan.call_route_refusals.capacity() * sizeof(CallRouteNote);
   retained += plan.repeated_argument_immediates.capacity() * sizeof(PhaseArgumentOperand);
   retained += operands.capacity() * sizeof(PhaseSelectionOperand);
-  retained += member_arguments.capacity() * sizeof(std::uint32_t);
+  retained += initial.member_arguments.capacity() * sizeof(std::uint32_t) +
+      initial.staged_arguments.capacity() * sizeof(StagedArgumentDemand);
   for (const auto& row : operands) {
     budget.Step();
     retained += SelectionOperandBytes(row);
@@ -4248,7 +4277,7 @@ std::variant<std::vector<std::uint32_t>, EvaluationError> BuildPhaseSelectionOpe
   } catch (EvaluationError error) {
     return error;
   }
-  return member_arguments;
+  return initial;
 }
 static void IncludeSealedJoins(const EvaluationPlan& plan, std::span<std::optional<WorkBlockId>> joins,
     TreeCheckBudget& budget) {
