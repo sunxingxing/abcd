@@ -1625,7 +1625,7 @@ struct ReferenceOperandReplay {
   }
 };
 struct BoundFieldSelection { OpId field; const DiscardedSelection* selection; };
-struct LinearFieldPrefix { OpId field, root; };
+struct ReferenceFieldPrefix { OpId field, root; };
 struct ReferenceArgumentPrefix { UseId argument; OpId root; };
 
 class Domain {
@@ -1655,7 +1655,8 @@ class Domain {
         index_(index), budget_(budget), object_(object), array_(array), field_selections_(effects),
         last_owner_(reference ? *reference : object ? ObjectTail(graph, *object) : array ? ArrayTail(plan, *array) :
             LogicalOwner(graph, plan, selections.consumers[route.back()->branch.value].InlineUse(), route.back()->branch)),
-        linear_(linear_start.has_value()), argument_lookup_(argument_lookup) {
+        linear_(linear_start.has_value()),
+        reference_fields_(linear_ || reference_members != nullptr), argument_lookup_(argument_lookup) {
     witness_ = EvaluationAt(graph_, plan_, last_owner_, EvaluationObligation::kLogicalJoin);
     const auto owner_block=graph.ops[last_owner_.value].block;
     if (!linear_) Require(!reference_owners.empty() || index.Follows(route.back()->join, owner_block));
@@ -1760,9 +1761,9 @@ class Domain {
     for (const auto owner : chain_) index_.owners[owner.value] = 0;
   }
   bool Build(std::vector<std::pair<OpId, UseId>>& selected, std::optional<ValueId> enclosed_keep = {},
-      std::vector<LinearFieldPrefix>* field_prefixes = nullptr,
+      std::vector<ReferenceFieldPrefix>* field_prefixes = nullptr,
       std::vector<ReferenceArgumentPrefix>* argument_prefixes = nullptr) {
-    Require(!field_prefixes || (linear_ && object_));
+    Require(!field_prefixes || (reference_fields_ && object_));
     Require(!argument_prefixes || (argument_lookup_ && !linear_));
     if (!OwnsConstructionConsumers() || !OwnsKeepEdges(enclosed_keep)) return false;
     auto& prefix_roots = index_.prefix_roots;
@@ -1806,7 +1807,7 @@ class Domain {
         };
         // The original event clock already proves the intervening corridor.
         // Accept only its consecutive unclaimed suffix after the lower bound.
-        const auto take_prefix_suffix = [&](std::size_t lower, const auto& add) {
+        const auto take_prefix_suffix = [&](std::size_t lower, const auto& eligible, const auto& add) {
           if (expected <= lower) return;
           auto at = std::upper_bound(prefix_roots.begin(), prefix_roots.end(), expected,
               [&](std::size_t end, OpId root) { budget_.Step(); return end < intervals_[root.value].end; });
@@ -1814,7 +1815,7 @@ class Domain {
             budget_.Step();
             const auto root = *--at;
             const auto interval = intervals_[root.value];
-            if (interval.end != expected || interval.count > expected - lower) break;
+            if (interval.end != expected || interval.count > expected - lower || !eligible(root)) break;
             Require(consume(interval));
             add(root);
           }
@@ -1852,6 +1853,8 @@ class Domain {
           if (argument_prefixes && after_lookup && id == last_owner_ && prefixes.empty() &&
               after_operand != expected && EagerCallArgument(op, occurrence)) {
             take_prefix_suffix(intervals_[argument_lookup_->value].end, [&](OpId root) {
+              return PrefixRoot(root, DiscardedArgumentEffect);
+            }, [&](OpId root) {
               AppendScratch(*argument_prefixes, ReferenceArgumentPrefix{use, root}, budget_);
             });
           }
@@ -1860,7 +1863,12 @@ class Domain {
               budget_.Step(); const auto branch = effect->selection->branch;
               if (!intervals_[branch.value].count || !consume(intervals_[branch.value])) return false;
             }
-            if (field && field_prefixes && NormalLiteralPrefixField(op)) {
+            const auto published = field ? ReferenceFieldPrefixes(id) : std::span<const OpId>{};
+            for (auto prefix = published.rbegin(); prefix != published.rend(); ++prefix) {
+              budget_.Step();
+              if (!intervals_[prefix->value].count || !consume(intervals_[prefix->value])) return false;
+            }
+            if (field && field_prefixes && published.empty() && NormalLiteralPrefixField(op)) {
               // The base already owns the allocation and all earlier
               // fields. Fill only the exact unclaimed suffix before the RHS.
               // Its saved values and property sets retain their own syntax.
@@ -1868,7 +1876,9 @@ class Domain {
               const auto begin = field_prefixes->size();
               const auto end = expected;
               take_prefix_suffix(lower, [&](OpId root) {
-                AppendScratch(*field_prefixes, LinearFieldPrefix{id, root}, budget_);
+                return PrefixRoot(root, LinearArgumentEffect);
+              }, [&](OpId root) {
+                AppendScratch(*field_prefixes, ReferenceFieldPrefix{id, root}, budget_);
               });
               budget_.Step(field_prefixes->size() - begin);
               std::reverse(field_prefixes->begin() + begin, field_prefixes->end());
@@ -1946,18 +1956,18 @@ class Domain {
         for (std::uint32_t ordinal = 0; HasInputs(id, field) && ordinal < op.use_count; ++ordinal) {
           budget_.Step(); const UseId use{op.first_use.value + ordinal}; const auto& occurrence = graph_.uses[use.value];
           if (IsMemberReceiver(graph_, plan_, occurrence)) continue;
-          if (occurrence.role == OperandRole::kStoredValue) for (const auto& effect : field_effects) {
-            budget_.Step(); const auto branch = effect.selection->branch;
-            Require(intervals_[branch.value].count != 0 && !consumed[branch.value]);
-            append(intervals_[branch.value]); consumed[branch.value] = 1;
-          }
           if (field && occurrence.role == OperandRole::kStoredValue) {
-            for (const auto prefix : LinearPrefixes(id)) {
+            for (const auto prefix : ReferenceFieldPrefixes(id)) {
               budget_.Step();
               Require(Inside(prefix) && intervals_[prefix.value].count != 0 && !consumed[prefix.value]);
               append(intervals_[prefix.value]);
               consumed[prefix.value] = 1;
             }
+          }
+          if (occurrence.role == OperandRole::kStoredValue) for (const auto& effect : field_effects) {
+            budget_.Step(); const auto branch = effect.selection->branch;
+            Require(intervals_[branch.value].count != 0 && !consumed[branch.value]);
+            append(intervals_[branch.value]); consumed[branch.value] = 1;
           }
           for (const auto prefix : plan_.argument_prefixes.For(use)) {
             budget_.Step();
@@ -2198,8 +2208,8 @@ class Domain {
     return !plan_.argument_prefixes.Owns(id) && !LiteralFieldPrefix(plan_, id) &&
         eligible(graph_.ops[id.value], plan_.operations[id.value]);
   }
-  std::span<const OpId> LinearPrefixes(OpId field) const {
-    if (!linear_ || field.value >= plan_.literal_fields.fields.size()) return {};
+  std::span<const OpId> ReferenceFieldPrefixes(OpId field) const {
+    if (!reference_fields_ || field.value >= plan_.literal_fields.fields.size()) return {};
     const auto range = plan_.literal_fields.fields[field.value];
     Require(range.first <= plan_.literal_fields.prefixes.size() &&
         range.count <= plan_.literal_fields.prefixes.size() - range.first);
@@ -2224,7 +2234,7 @@ class Domain {
     }
     // The verifying pass visits the published prefix roots. Discovery
     // also needs the standalone expression intervals that could fill a gap.
-    const bool discover_prefixes = linear_ && object_ &&
+    const bool discover_prefixes = reference_fields_ && object_ &&
         (plan_.logical_objects.empty() || !plan_.logical_objects[object_->allocation.value]);
     auto definition = object_ ? object_->definitions.size() : 0;
     bool argument_suffix = argument_lookup_ && Inside(*argument_lookup_);
@@ -2238,7 +2248,7 @@ class Domain {
         const bool field = definition && id == object_->definitions[definition - 1];
         if (field) --definition;
         if (op.life != ValueLife::kLive) continue;
-        if (field) for (const auto prefix : LinearPrefixes(id)) {
+        if (field) for (const auto prefix : ReferenceFieldPrefixes(id)) {
           Require(prefix.value < graph_.ops.size() && Inside(prefix));
           Needed(prefix);
         }
@@ -2358,6 +2368,7 @@ class Domain {
   std::span<const BoundFieldSelection> field_selections_;
   OpId last_owner_;
   bool linear_;
+  bool reference_fields_ = false;
   std::optional<OpId> argument_lookup_;
   bool reference_arrays_ = false;
   // Inline ancestors of the selection consumer, outermost last (see ctor).
@@ -2767,6 +2778,27 @@ bool LinearReferenceBounds(const ValueProgram& graph, const DomainIndex& index, 
   return index.Follows(graph.ops[first.value].block, graph.ops[call.value].block) &&
       ReferencePosition(graph, index, first) < ReferencePosition(graph, index, call);
 }
+void PublishReferenceFieldPrefixes(const ValueProgram& graph, EvaluationPlan& plan,
+    const SelectionIndex& index, std::span<const ReferenceFieldPrefix> prefixes, TreeCheckBudget& budget) {
+  if (prefixes.empty()) return;
+  auto& fields = plan.literal_fields;
+  if (fields.commits.empty()) {
+    budget.Array(fields.fields, graph.ops.size());
+    budget.Array(fields.prefix_fields, graph.ops.size());
+    budget.Array(fields.commits, graph.ops.size());
+  }
+  for (const auto [field, root] : prefixes) {
+    budget.Step();
+    const auto allocation = *index.fields[field.value];
+    fields.commits[allocation.value] = plan.logical_objects[allocation.value];
+    auto& range = fields.fields[field.value];
+    if (!range.count) range.first = fields.prefixes.size();
+    Require(range.first + range.count == fields.prefixes.size() && !fields.prefix_fields[root.value]);
+    AppendScratch(fields.prefixes, root, budget);
+    ++range.count;
+    fields.prefix_fields[root.value] = field;
+  }
+}
 void BuildLinearLiteralReferences(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget) {
   // Only staged literals can contribute definitions to ReferenceObject.
   // Leave already placed literals on the ordinary argument route.
@@ -2802,7 +2834,7 @@ void BuildLinearLiteralReferences(const ValueProgram& graph, EvaluationPlan& pla
     std::vector<Interval> intervals; budget.Array(intervals, graph.ops.size());
     const std::vector<SelectionBlock> used;
     std::vector<std::pair<OpId, UseId>> selected;
-    std::vector<LinearFieldPrefix> prefixes;
+    std::vector<ReferenceFieldPrefix> prefixes;
     budget.Admit(graph.ops.size(), sizeof(decltype(selected)::value_type)); selected.reserve(graph.ops.size());
     budget.Admit(selected.capacity() - graph.ops.size(), sizeof(decltype(selected)::value_type));
     std::optional<OpId> previous;
@@ -2836,12 +2868,6 @@ void BuildLinearLiteralReferences(const ValueProgram& graph, EvaluationPlan& pla
         budget.Admit(capacity, sizeof(LogicalReferenceRoute)); plan.logical_reference_routes.reserve(capacity);
         budget.Admit(plan.logical_reference_routes.capacity() - capacity, sizeof(LogicalReferenceRoute));
       }
-      auto& fields = plan.literal_fields;
-      if (!prefixes.empty() && fields.commits.empty()) {
-        budget.Array(fields.fields, graph.ops.size());
-        budget.Array(fields.prefix_fields, graph.ops.size());
-        budget.Array(fields.commits, graph.ops.size());
-      }
       plan.logical_reference_routes.push_back({call, {}, true});
       for (const auto allocation : object->allocations) {
         budget.Step(); const auto& literal = plan.literals->objects[*index.objects[allocation.value]];
@@ -2855,17 +2881,7 @@ void BuildLinearLiteralReferences(const ValueProgram& graph, EvaluationPlan& pla
         budget.Step(); plan.operations[producer.value] = {EvaluationKind::kInline, use, {}};
         plan.linear_reference_operands[producer.value] = use;
       }
-      for (const auto [field, root] : prefixes) {
-        budget.Step();
-        const auto allocation = *index.fields[field.value];
-        fields.commits[allocation.value] = plan.logical_objects[allocation.value];
-        auto& range = fields.fields[field.value];
-        if (!range.count) range.first = fields.prefixes.size();
-        Require(range.first + range.count == fields.prefixes.size() && !fields.prefix_fields[root.value]);
-        AppendScratch(fields.prefixes, root, budget);
-        ++range.count;
-        fields.prefix_fields[root.value] = field;
-      }
+      PublishReferenceFieldPrefixes(graph, plan, index, prefixes, budget);
       retained += budget.ActiveBytes() - before_publication;
     }
     if (!plan.linear_reference_operands.empty()) {
@@ -3500,7 +3516,8 @@ std::vector<SelectionRegion> CompleteReferenceRoutes(const ValueProgram& graph, 
     const ControlPlan& control, std::span<const std::uint8_t> local_domains,
     std::span<const SelectionConsumer> local_consumers, std::vector<ValueId>& local_joints,
     std::span<const std::optional<OpId>> module_peers, std::span<const SelectionRegion> discovered,
-    const ClosedPureOperands& closed_operands, std::vector<ReferenceArgumentPrefix>& argument_prefixes) {
+    const ClosedPureOperands& closed_operands, std::vector<ReferenceArgumentPrefix>& argument_prefixes,
+    std::vector<ReferenceFieldPrefix>& field_prefixes) {
   std::size_t unmet=0;
   for(std::size_t i=0;i<graph.ops.size();++i) {
     budget.Step();const OpId call{static_cast<std::uint32_t>(i)};
@@ -3590,11 +3607,12 @@ std::vector<SelectionRegion> CompleteReferenceRoutes(const ValueProgram& graph, 
             })) return false;
         selected.clear();
         argument_prefixes.clear();
+        field_prefixes.clear();
         {
           Domain domain(graph, plan, index, route, intervals, domain_index, used, budget,
               through ? &construction : nullptr, references.Owners(call), call, *property);
           object = domain.Construction();
-          if ((through && !object) || !domain.Build(selected, {}, nullptr, &argument_prefixes)) return false;
+          if ((through && !object) || !domain.Build(selected, {}, object ? &field_prefixes : nullptr, &argument_prefixes)) return false;
         }
         if(std::none_of(selected.begin(),selected.end(),[&](const auto& item){return item.first==*property && item.second==graph.ops[i].first_use;})) return false;
         const auto& alternate = through ? plain_prefixes : literal_prefixes;
@@ -3648,6 +3666,7 @@ std::vector<SelectionRegion> CompleteReferenceRoutes(const ValueProgram& graph, 
       }
       for (const auto field : object->definitions) { budget.Step(); plan.operations[field.value] = {EvaluationKind::kInitializer, {}, {}}; }
     }
+    PublishReferenceFieldPrefixes(graph, plan, index, field_prefixes, budget);
     if(plan.logical_values.empty())budget.Array(plan.logical_values,graph.values.size());
     LogicalReferenceRoute proof{call,{},literal};budget.Array(proof.branches,route.size());
     for(std::size_t j=0;j<route.size();++j) {
@@ -4178,6 +4197,7 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
   std::vector<std::uint8_t> reference_owned;
   budget.Array(reference_owned, graph.ops.size());
   std::vector<ReferenceArgumentPrefix> argument_prefixes;
+  std::vector<ReferenceFieldPrefix> field_prefixes;
   // An argument literal can connect a nested Reference to an enclosing one.
   // Give the enclosing operand tree the first opportunity to prove the full
   // interval. An unsuccessful proposal leaves the ordinary inner route free.
@@ -4204,10 +4224,11 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
           }) || !closes_reference_joints(call)) continue;
       selected.clear();
       argument_prefixes.clear();
+      field_prefixes.clear();
       Domain domain(graph, plan, index, route, intervals, domain_index, empty_used, budget,
           through ? &construction : nullptr, references.Owners(call), call, *property);
       object = domain.Construction();
-      if ((through && !object) || !domain.Build(selected, {}, nullptr, &argument_prefixes) ||
+      if ((through && !object) || !domain.Build(selected, {}, object ? &field_prefixes : nullptr, &argument_prefixes) ||
           std::ranges::none_of(selected, [&](const auto& item) {
             budget.Step();
             return item.first == *property && item.second == graph.ops[i].first_use;
@@ -4225,6 +4246,7 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
       }
       for (const auto field : object->definitions) { budget.Step(); plan.operations[field.value] = {EvaluationKind::kInitializer, {}, {}}; }
     }
+    PublishReferenceFieldPrefixes(graph, plan, index, field_prefixes, budget);
     LogicalReferenceRoute proof{call,{},literal};
     budget.Array(proof.independent_prefixes, independent.size());
     for (std::size_t j = 0; j < independent.size(); ++j) {
@@ -4252,9 +4274,11 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
   retain_initial_joints(reference_owned);
   construction_dependencies.reset();
   const auto completed = CompleteReferenceRoutes(graph, plan, budget, *control, local_domains,
-      index.consumers, local_joint_values, module_peers, regions, closed_operands, argument_prefixes);
-  const auto prefix_bytes = argument_prefixes.capacity() * sizeof(ReferenceArgumentPrefix);
+      index.consumers, local_joint_values, module_peers, regions, closed_operands, argument_prefixes, field_prefixes);
+  const auto prefix_bytes = argument_prefixes.capacity() * sizeof(ReferenceArgumentPrefix) +
+      field_prefixes.capacity() * sizeof(ReferenceFieldPrefix);
   std::vector<ReferenceArgumentPrefix>{}.swap(argument_prefixes);
+  std::vector<ReferenceFieldPrefix>{}.swap(field_prefixes);
   budget.Release(prefix_bytes);
   std::sort(plan.logical_reference_routes.begin(), plan.logical_reference_routes.end(), [&](const auto& a, const auto& b) {
     budget.Step(); return a.call < b.call;
