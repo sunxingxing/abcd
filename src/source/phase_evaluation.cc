@@ -276,8 +276,22 @@ void Schedule(const ValueProgram& graph, EvaluationPlan& plan, PhaseCorridors& c
       budget.Step(); const UseId use{op.first_use.value + ordinal - 1};
       own_operand(use);
       if (!base || !callee || !EagerCallArgument(op, graph.uses[use.value])) continue;
-      while (expected && *base + expected < discarded.size() && discarded[*base + expected]) {
-        budget.Step(); const auto prefix = *discarded[*base + expected];
+      std::optional<OpId> later;
+      while (expected) {
+        budget.Step();
+        auto proposed = *base + expected < discarded.size() ? discarded[*base + expected] : std::nullopt;
+        if (!proposed && later) {
+          proposed = ArgumentPrefixSnapshot(graph, plan, *later, [&](OpId save) {
+            return intervals[save.value].count && intervals[save.value].end == expected;
+          }, budget);
+          if (proposed) {
+            TreeCheckBudget uses(budget.Remaining());
+            if (!ArgumentSnapshotReadsFollow(graph, plan, *proposed, use, uses)) proposed.reset();
+            budget.Step(uses.Work());
+          }
+        }
+        if (!proposed) break;
+        const auto prefix = *proposed;
         const auto interval = intervals[prefix.value];
         if (plan.argument_prefixes.Owns(prefix) || (retry && retry->roots[prefix.value] != retry->roots[i]) ||
             !corridors.BeforeInSequence(*callee, prefix) || !corridors.BeforeInSequence(prefix, id) ||
@@ -306,6 +320,7 @@ void Schedule(const ValueProgram& graph, EvaluationPlan& plan, PhaseCorridors& c
           plan.argument_prefixes.owners[receiver->value] = use;
           expected -= load_interval.count; intervals[i].count += load_interval.count;
         }
+        later = receiver.value_or(prefix);
       }
     }
     if (native_prefixes && base && intervals[i].count && NormalDiscardedExpression(op, plan.operations[i]))

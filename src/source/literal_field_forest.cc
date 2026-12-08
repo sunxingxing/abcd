@@ -939,13 +939,11 @@ std::optional<OpId> ReceiverArgumentLoad(const ValueProgram& graph,
       !plan.operations[load->value].temporary) return {};
   return load;
 }
-std::optional<UseId> FirstReceiverArgumentUse(const ValueProgram& graph, const EvaluationPlan& plan,
-    OpId load, OpId check, TreeCheckBudget& budget) {
-  const auto root = *graph.ops[load.value].result;
+template<class Observe>
+bool VisitSnapshotReads(const ValueProgram& graph, const EvaluationPlan& plan,
+    ValueId root, TreeCheckBudget& budget, Observe observe) {
   auto value = root;
   auto next = graph.values[value.value].first_use;
-  std::optional<OpId> call;
-  std::optional<UseId> first;
   // An alias copy has exactly one defining operand; its use link is also the
   // return address. Distinct private roots' alias subtrees cannot overlap.
   while (next || value != root) {
@@ -962,8 +960,7 @@ std::optional<UseId> FirstReceiverArgumentUse(const ValueProgram& graph, const E
     next = use.next;
     if (use.life != ValueLife::kLive) continue;
     const auto* owner = std::get_if<OpId>(&use.owner);
-    if (!owner) return {};
-    if (*owner == check) continue;
+    if (!owner) return false;
     const auto& op = graph.ops[owner->value];
     if (plan.operations[owner->value].kind == EvaluationKind::kAlias &&
         std::holds_alternative<ValueCopy>(op.operation) && op.result) {
@@ -971,11 +968,38 @@ std::optional<UseId> FirstReceiverArgumentUse(const ValueProgram& graph, const E
       next = graph.values[value.value].first_use;
       continue;
     }
-    if (!EagerCallArgument(op, use) || (call && *call != *owner)) return {};
-    call = *owner;
-    first = first ? std::min(*first, use_id) : use_id;
+    if (!observe(use_id, *owner)) return false;
   }
+  return true;
+}
+std::optional<UseId> FirstReceiverArgumentUse(const ValueProgram& graph, const EvaluationPlan& plan,
+    OpId load, OpId check, TreeCheckBudget& budget) {
+  std::optional<OpId> call;
+  std::optional<UseId> first;
+  if (!VisitSnapshotReads(graph, plan, *graph.ops[load.value].result, budget, [&](UseId use, OpId owner) {
+    if (owner == check) return true;
+    if (!EagerCallArgument(graph.ops[owner.value], graph.uses[use.value]) || (call && *call != owner)) return false;
+    call = owner;
+    first = first ? std::min(*first, use) : use;
+    return true;
+  })) return {};
   return first;
+}
+bool ArgumentSnapshotReadsFollow(const ValueProgram& graph, const EvaluationPlan& plan,
+    OpId save, UseId argument, TreeCheckBudget& budget) {
+  const auto call = std::get<OpId>(graph.uses[argument.value].owner);
+  const auto at_argument = [&](UseId use) {
+    const auto& occurrence = graph.uses[use.value];
+    return occurrence.owner == decltype(OperandUse::owner){call} &&
+        EagerCallArgument(graph.ops[call.value], occurrence) && use >= argument;
+  };
+  if (FirstEagerCallArgument(graph.ops[call.value], argument)) return true;
+  return VisitSnapshotReads(graph, plan, *graph.ops[save.value].result, budget, [&](UseId use, OpId owner) {
+    if (owner == call) return at_argument(use);
+    if (plan.argument_prefixes.Owns(owner)) return at_argument(*plan.argument_prefixes.owners[owner.value]);
+    const auto& placed = plan.operations[owner.value];
+    return placed.kind == EvaluationKind::kInline && placed.consumer && at_argument(*placed.consumer);
+  });
 }
 bool ReceiverArgumentPrefix(const ValueProgram& graph, const EvaluationPlan& plan,
     std::span<const OpId> prefixes, std::size_t index, UseId argument, TreeCheckBudget& budget) {

@@ -634,8 +634,8 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         const auto* owner = std::get_if<analysis::OpId>(&use.owner);
         Require(owner && EagerCallArgument(graph.ops[owner->value], use), Error::kOwnership);
         const analysis::UseId argument{static_cast<std::uint32_t>(i)};
-        const bool linear_entry = flow == EvaluationFlow::kNormal &&
-            FirstEagerCallArgument(graph.ops[owner->value], argument);
+        const bool first_argument = FirstEagerCallArgument(graph.ops[owner->value], argument);
+        const bool linear_entry = flow == EvaluationFlow::kNormal && first_argument;
         auto before = MemberProperty(graph, plan, *owner);
         Require(before.has_value(), Error::kOwnership);
         const auto prefixes = argument_prefixes.For(argument);
@@ -646,8 +646,12 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
           const auto& placement = plan.operations[prefix.value];
           const bool owned = range.logical_reference ? DiscardedArgumentEffect(root, placement) :
               linear_entry ? LinearArgumentEffect(root, placement) : NormalDiscardedExpression(root, placement);
+          const bool saved_prefix = !owned && !range.logical_reference &&
+              position + 1 < prefixes.size() && ArgumentPrefixSnapshot(graph, plan, prefixes[position + 1],
+                [&](analysis::OpId save) { return save == prefix; }, sequence_budget) &&
+              ArgumentSnapshotReadsFollow(graph, plan, prefix, argument, sequence_budget);
           Require(argument_prefixes.owners[prefix.value] == argument &&
-              (owned || (!range.logical_reference && ReceiverArgumentPrefix(graph, plan, prefixes, position, argument, sequence_budget))) &&
+              (owned || saved_prefix || (!range.logical_reference && ReceiverArgumentPrefix(graph, plan, prefixes, position, argument, sequence_budget))) &&
               !LiteralFieldPrefix(plan, prefix) && (flow == EvaluationFlow::kPhased ||
                   range.logical_reference ||
                   (sequence.Before(*before, prefix) && sequence.Before(prefix, *owner))), Error::kOrder);
