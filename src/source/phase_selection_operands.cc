@@ -1552,7 +1552,7 @@ class OperandSelections {
       // proof when a sibling gap includes earlier inputs or a nested test.
       // Only this predicate's already proved prefix may move into the test.
       const auto count = PredicatePrefix(region, execution, Placement::kConsumer, dispatch, &inline_calls,
-                                         enclosing_lookup);
+                                         enclosing_lookup, lexical_anchor);
       if (!count) return {};
       if (previous && !Inert(*previous, region.header, true) &&
           !SiblingPrefix(*previous, region.header, std::span(prefix_).first(*count)) &&
@@ -1581,7 +1581,7 @@ class OperandSelections {
       budget_.Array(selected.ancestors, 1);
       selected.ancestors.front() = reference->reference;
     }
-    if (!ConditionPrefixes(region, selected, Placement::kConsumer, dispatch, &inline_calls)) return {};
+    if (!ConditionPrefixes(region, selected, Placement::kConsumer, dispatch, &inline_calls, lexical_anchor)) return {};
     return selected;
   }
   bool TrailingDefinitions(WorkBlockId at, OpId call, PhaseSelectionOperand& selected) {
@@ -1737,6 +1737,10 @@ class OperandSelections {
       }
     }
   }
+  bool PreservesSelectionCatch(OpId operation, OpId execution, std::optional<OpId> lexical_anchor) {
+    return lexical_anchor == execution ? corridors_.PreservesCatchAt(operation, execution) :
+        corridors_.SameCatch(operation, execution);
+  }
   bool ArmScope(const SelectionRegion& region, OpId execution,
       Placement placement = Placement::kConsumer, bool staged_arm = false,
       std::optional<OpId>* lexical_anchor = nullptr) {
@@ -1769,7 +1773,7 @@ class OperandSelections {
     // anchor; an enclosing Reference still checks its own throwing dispatch.
     const bool lexical = lexical_anchor && (reference || *lexical_anchor == execution);
     const auto preserves = [&](OpId operation) {
-      return lexical ? corridors_.PreservesCatchAt(operation, execution) : corridors_.SameCatch(operation, execution);
+      return PreservesSelectionCatch(operation, execution, lexical ? std::optional{execution} : std::nullopt);
     };
     for (const auto effect : region.arm_effects) {
       budget_.Step();
@@ -2092,7 +2096,8 @@ class OperandSelections {
   }
   std::optional<std::size_t> PredicatePrefix(const SelectionRegion& region, OpId execution,
       Placement placement = Placement::kConsumer, std::optional<OpId> dispatch = {},
-      InlineReferences* inline_calls = nullptr, std::optional<OpId> enclosing_lookup = {}) {
+      InlineReferences* inline_calls = nullptr, std::optional<OpId> enclosing_lookup = {},
+      std::optional<OpId> lexical_anchor = {}) {
     const auto range = predicates_.ranges[region.branch.value];
     std::size_t count = 0, retained = 0;
     for (std::size_t p = 0; p < range.count; ++p) {
@@ -2107,7 +2112,7 @@ class OperandSelections {
           predicates_.order->before[next.value] == EffectPredecessor{id};
       const auto predicate_execution = dispatch.value_or(execution);
       const bool same_catch = placement == Placement::kOriginal || !EvaluationMayThrow(graph_, plan_, id) ||
-          corridors_.SameCatch(id, predicate_execution);
+          PreservesSelectionCatch(id, predicate_execution, lexical_anchor);
       // A checked enclosing call uses values that already exist at its
       // lookup. Their original catch can differ from the argument's catch
       // even when two consecutive predicate dependencies are effect-adjacent.
@@ -2171,21 +2176,24 @@ class OperandSelections {
     // enclosing operand proof has reserved both original phi schedules.
     if (region.forwarded && placement == Placement::kOriginal) return {};
     if (placement == Placement::kConsumer && !ControlOwns(region)) return {};
-    const auto count = PredicatePrefix(region, execution, placement, dispatch, inline_calls);
+    const auto anchor = lexical_anchor ? *lexical_anchor : std::nullopt;
+    const auto count = PredicatePrefix(region, execution, placement, dispatch, inline_calls, {}, anchor);
     if (!count || !ArmScope(region, dispatch.value_or(execution), placement, false, lexical_anchor)) return {};
     PhaseSelectionOperand result{PhaseSelectionArm{*region.parent}, region.branch, region.merged,
         region.forwarded, {}, execution};
     result.copy_arms = region.copy_arms;
     result.prefix_dispatch = dispatch;
     budget_.Array(result.prefix, *count); std::copy_n(prefix_.begin(), *count, result.prefix.begin());
-    if (!ConditionPrefixes(region, result, placement, dispatch, inline_calls)) return {};
+    if (!ConditionPrefixes(region, result, placement, dispatch, inline_calls,
+        lexical_anchor ? *lexical_anchor : std::nullopt)) return {};
     return result;
   }
   // Each suffix belongs to its scalar test's exclusive-use domain. The
   // common effect-order index proves its once-only order; original staging
   // and final catch dispatch must remain representable at that same test.
   bool ConditionPrefixes(const SelectionRegion& region, PhaseSelectionOperand& selected, Placement placement,
-      std::optional<OpId> dispatch = {}, InlineReferences* inline_calls = nullptr) {
+      std::optional<OpId> dispatch = {}, InlineReferences* inline_calls = nullptr,
+      std::optional<OpId> lexical_anchor = {}) {
     std::size_t count = 0;
     for (std::size_t c = 1; c < region.conditions.size(); ++c) {
       budget_.Step(); count += predicates_.ranges[region.conditions[c].branch.value].count;
@@ -2203,7 +2211,7 @@ class OperandSelections {
         const auto& predicate = graph_.ops[branch.value];
         if (!predicates_.order.Before(graph_, id, predicate.block, predicate.order) ||
             corridors_.NeedsLocalStage(id) ||
-            (EvaluationMayThrow(graph_, plan_, id) && !corridors_.SameCatch(id, execution))) return false;
+            (EvaluationMayThrow(graph_, plan_, id) && !PreservesSelectionCatch(id, execution, lexical_anchor))) return false;
         if (predicates_.order->after[id.value] != next ||
             predicates_.order->before[next.value] != EffectPredecessor{id}) {
           // An invocation can own this callee read and the intervening
