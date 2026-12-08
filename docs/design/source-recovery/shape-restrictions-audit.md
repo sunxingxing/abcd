@@ -1,5 +1,32 @@
 # 按用户要求进行的恢复条件审计
 
+<a id="ancestor-earlier-argument-2026-12-08"></a>
+
+## 嵌套调用前的较早实参（2026-12-08）
+
+1. **共因。** 内层普通调用已证明两层选择，其中选中的值只用于
+   原实参。外层成员引用的旧快路径只认内层查找自身的效果，因而
+   略过了原调用较早实参的有序读取。真实样本在 PC `186` 的查找
+   与 PC `200` 的 `String` 读取之间有 PC `194` 的字段读取。
+   SDK 类夹具在 O0 还会在后续实参分别暴露同一前缀缺口。
+   [旧区间追踪](../../../artifacts/decompile/main-f0508-form-controller-ancestor-trace/trace.log) ·
+   [旧引擎夹具](../../../artifacts/decompile/main-f0508-form-controller-fixture-tests/baseline.log)
+2. **近邻与反例。** 夹具覆盖可选对象读取、计算属性、独立的早期
+   实参、后续 await 和 finally。早期实参替换外层方法、可选读取
+   替换内层函数时，已取得的两个调用引用都应保留，并保留各自的
+   抛错顺序。已有实参改写异常状态的反例保持拒绝。
+   [集成夹具](../../../tests/integration/phased_ancestor_call_prefix.mjs) ·
+   [SDK 区间](../../../artifacts/decompile/main-f0508-form-controller-sdk-interval-proof/class.log)
+3. **适用条件。** 已验证内层调用必须是外层确切的实参。读取、
+   实参和调用仍须满足原异常阶段条件。较早实参必须在原位置有唯一
+   的源码用点与有效快照。阶段分离仍执行原有前提和后缀检查。
+   本次变化没有为跨 catch 的调用或未证明的前缀引入新路线。
+4. **所有者。** 祖先成员引用复用 `AncestorPrefix`、原实参索引和
+   `Prefix`。区间已有证明时直接消费；需要较早输入时沿候选的原
+   前缀复核，不重建控制流。既有选区回放独立检查发布的引用及用点。
+   [原记录区间](../../../artifacts/decompile/main-f0508-form-controller-interval-proof/record.log) ·
+   [最终定向对照](../../../artifacts/decompile/main-f0508-form-controller-neighbors/comparison.json)
+
 <a id="original-phi-arm-reference-2026-12-08"></a>
 
 ## 在原分支恢复成员调用实参（2026-12-08）

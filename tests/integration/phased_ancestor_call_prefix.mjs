@@ -30,6 +30,116 @@ const refusals = {
 };
 
 const asModule = text => import('data:text/javascript;base64,' + Buffer.from(text).toString('base64'));
+const classSource = finalizer => `
+export class Driver {
+  async run(data) {
+    let state;
+    try {
+      if (data.skip) return;
+      this.start(data.id);
+      const id = await this.accept(data.id, String(data?.options?.["layout"]));
+      if (!id) return;
+      await this.finish(data.id, id);
+      const report = () => this.report(data.id, id);
+      report();
+      try {
+        state = await this.next(id);
+        await this.finish(id, state?.value?.name ?? "");
+      } catch (error) { this.caught(state, error); }
+      ${finalizer ? `try { await this.finish(data.id, String(data?.options?.["path"])); }
+        finally { this.report(state, id); }` : ''}
+      return id;
+    } catch (error) { return this.caught(state, error); }
+  }
+}
+`;
+
+async function observeClass(Driver, present, replace, fault) {
+  const trace = [];
+  const interruption = new Error('original throw');
+  const event = (name, value) => {
+    trace.push(name);
+    if (name === fault) throw interruption;
+    return value;
+  };
+  const driver = new Driver();
+  const options = {
+    get layout() { return event('layout', 12); },
+    get path() { return event('path', 'example'); },
+  };
+  let reads = 0;
+  const data = {
+    get id() {
+      if (++reads === 2 && replace)
+        Object.defineProperty(driver, 'accept', { value: () => event('replacement accept') });
+      return event(`id ${reads}`, 42);
+    },
+    get options() {
+      if (replace)
+        Object.defineProperty(globalThis, 'String', { value: () => event('replacement String', 'replacement') });
+      return event('options', present ? options : null);
+    },
+  };
+  const string = Object.getOwnPropertyDescriptor(globalThis, 'String');
+  const state = { get value() { return event('state value', { get name() { return event('state name', 'saved'); } }); } };
+  Object.assign(driver, {
+    start() { event('start'); },
+    finish(first, second) { trace.push(['finish', first, second]); return event('finish'); },
+    report(first, second) { event(first === state ? 'final report' : 'report'); },
+    next() { return event('next', state); },
+    caught(saved, error) {
+      assert.equal(error, interruption);
+      trace.push(saved === state ? 'caught saved' : 'caught empty');
+      return 'caught';
+    },
+  });
+  Object.defineProperty(driver, 'accept', { configurable: true, get() {
+    return event('get accept', function(id, value) {
+      assert.equal(this, driver);
+      trace.push(['accept arguments', id, value]);
+      return event('accept', value);
+    });
+  } });
+  Object.defineProperty(globalThis, 'String', { configurable: true, get() {
+    return event('get String', value => event('call String', string.value(value)));
+  } });
+  try {
+    return { trace, result: await driver.run(data) };
+  } finally {
+    Object.defineProperty(globalThis, 'String', string);
+  }
+}
+
+async function compareClassCases(scratch) {
+  let comparisons = 0;
+  for (const finalizer of [false, true]) {
+    const source = classSource(finalizer);
+    const original = (await asModule(source)).Driver;
+    for (const api of [18, 24]) for (const level of [0, 2]) {
+      const label = `class-${Number(finalizer)}-api${api}-O${level}`;
+      const input = join(scratch, `${label}.js`);
+      const out = join(scratch, label);
+      writeFileSync(input, source);
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
+        `--opt-level=${level}`, `--output=${out}.abc`, input]);
+      execFileSync(engine, [`${out}.abc`, out, '--debug-artifacts', '--workers', '8']);
+      const manifest = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
+      const [record] = manifest.records.filter(row => row.source_status !== 2);
+      assert.equal(record.source_complete, true, `${label}: ${JSON.stringify(record.source_failure)}`);
+      const recovered = (await asModule(readFileSync(join(out, record.source)))).Driver;
+      for (const present of [false, true]) for (const replace of [false, true]) {
+        for (const fault of [undefined, 'get accept', 'id 2', 'get String', 'options', 'layout',
+          'call String', 'accept', 'finish', 'state value', 'state name']) {
+          assert.deepEqual(await observeClass(recovered, present, replace, fault),
+            await observeClass(original, present, replace, fault), `${label} ${present} ${replace} ${fault}`);
+          ++comparisons;
+        }
+      }
+    }
+  }
+  return comparisons;
+}
+
 async function observe(run, mask, options = {}) {
   const trace = [];
   const interruption = new Error('original throw');
@@ -135,6 +245,7 @@ try {
   const snapshot = (await asModule(refusals.changingSnapshot)).run;
   assert.deepEqual((await observe(snapshot, 1, {fault: 'get a'})).result, [1, 'original throw']);
   assert.deepEqual((await observe(snapshot, 1, {fault: 'get c'})).result, [2, 'original throw']);
+  console.log(`${await compareClassCases(scratch)} phased earlier argument class comparisons`);
   console.log(`${comparisons} phased ancestor call comparisons`);
 } finally {
   rmSync(scratch, {recursive: true, force: true});
