@@ -3101,7 +3101,7 @@ class OperandSelections {
     return LiteralPrefix{allocation, root, *literal->input, literal->last, *literal->ordered_events, owner};
   }
   struct FieldArgument { UseId input; WorkBlockId commit; };
-  const FieldArgument* CompletedFieldArgument(OpId first, OpId call) {
+  const FieldArgument* CompletedFieldArgument(OpId first) {
     if (plan_.literal_fields.objects.empty() || plan_.logical_objects.empty()) return nullptr;
     if (field_arguments_.empty()) {
       Require(plan_.logical_objects.size() == graph_.ops.size());
@@ -3131,8 +3131,7 @@ class OperandSelections {
       }
     }
     const auto& argument = field_arguments_[first.value];
-    return argument && graph_.uses[argument->input.value].owner == decltype(OperandUse::owner){call} ?
-        &*argument : nullptr;
+    return argument ? &*argument : nullptr;
   }
   std::optional<OpId> CompletedReference(OpId callee) const {
     if (completed_operands_.empty() || !completed_operands_[callee.value].input) return {};
@@ -3335,7 +3334,8 @@ class OperandSelections {
         const auto placement = BeforeLogicalFusion(graph_, plan_, id.value);
         const auto kind = placement.kind;
         if (!literal && limit && !earlier_result && !prefix_guard) {
-          if (const auto* field = CompletedFieldArgument(id, call); field && field->input < *limit) {
+          if (const auto* field = CompletedFieldArgument(id); field && field->input < *limit &&
+              graph_.uses[field->input.value].owner == decltype(OperandUse::owner){call}) {
             if (operands_.size() >= graph_.ops.size()) return Refuse(call, CallRouteGate::kPrefixEvent, id);
             record(id, field->input, true);
             completed_argument = field->commit;
@@ -3700,7 +3700,7 @@ class OperandSelections {
     // for throwing later operands inside the enclosing expression.
     const auto dispatch = EvaluationMayThrow(graph_, plan_, consumer) ? consumer : execution;
     std::optional<InlineOccurrences> inline_occurrences;
-    if (eager_argument) inline_occurrences.emplace();
+    if (eager_argument || !plan_.literal_fields.objects.empty()) inline_occurrences.emplace();
     auto* occurrences = inline_occurrences ? &*inline_occurrences : nullptr;
     bool selected_join = false;
     auto ordered = last;
@@ -3734,11 +3734,18 @@ class OperandSelections {
         if (DischargedCellGuard(id) ||
             (plan_.operations[id.value].kind == EvaluationKind::kElidedPure &&
              CanElideEvaluation(graph_, plan_, id))) continue;
-        if (const auto* field = CompletedFieldArgument(id, consumer); field && field->input > last) {
-          if (pending_argument || !follows(field->input)) return Refuse(consumer, CallRouteGate::kLaterEvent, id);
-          SaveLaterArgument(saved, id, field->input);
-          completed_argument = field->commit;
-          break;
+        if (const auto* field = CompletedFieldArgument(id)) {
+          const auto owner = std::get<OpId>(graph_.uses[field->input.value].owner);
+          const auto argument = owner == consumer ? std::optional{field->input} :
+              InlineInput(owner, consumer, occurrences);
+          if (IsLaterArgument(argument, consumer, last)) {
+            if (pending_argument || !follows(*argument)) return Refuse(consumer, CallRouteGate::kLaterEvent, id);
+            // The outer argument fixes order. The literal still belongs to
+            // its exact inner argument, and only its field interval is skipped.
+            SaveLaterArgument(saved, id, field->input);
+            completed_argument = field->commit;
+            break;
+          }
         }
         // The checked read and its guard supply one operand, with both
         // original effects accounted for before that operand is published.

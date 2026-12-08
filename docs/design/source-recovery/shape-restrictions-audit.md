@@ -1,5 +1,31 @@
 # 按用户要求进行的恢复条件审计
 
+<a id="nested-later-field-argument-2026-12-08"></a>
+
+## 后续实参内的嵌套对象（2026-12-08）
+
+1. **共因。** 内层成员引用已经有外层表达式中的求值用点。旧字段发现只在
+   该内层引用还保存为根时允许新建字段证明，外层后续实参回放也只认
+   直接收到对象的调用。真实记录与 O0/O2 的 await 夹具都复现后续
+   实参的效果拒绝。接上内层查找后，第一处未归属的效果从全局读取移到
+   对象分配，确认两个阶段的证明要同时闭合。
+   [真实记录追踪](../../../artifacts/decompile/main-f0561-experts-trace/trace.log) ·
+   [直接重放的对照](../../../artifacts/decompile/main-f0561-experts-discovery-experiment/sdk.log)
+2. **近邻与反例。** O0/O2 覆盖内置和参数上的成员查找、直接传对象、
+   直线字段与分支字段、外层 await 及提前保存的值。getter 替换已取得
+   的任一调用方法时，调用继续使用原引用。各字段读取、方法、外层
+   Promise 拒绝分别注入异常，比较顺序、两级接收者和 catch 结果。
+   [集成夹具](../../../tests/integration/later_literal_arguments.mjs)
+3. **适用条件。** 新候选必须处在原成员查找的确切内联用点，并已有外层
+   表达式中的原求值用点。字段范围须经独立检查并发布；外层回放只在原内联链
+   指向较晚的确切实参时跳过该范围。其他事件和嵌套调用继续执行原
+   顺序与异常核对。
+4. **所有者。** 字段证明沿用 `IndexLiteralFieldCandidates` 和原重放；
+   `CompletedFieldArgument` 消费已发布的字段边界，`InlineInput`
+   沿用现有用点索引识别外层参数。后续实参回放和发布复验共用同一条
+   路径。没有新增控制图、邻接复制或求解入口。
+   [实包及位置对照](../../../artifacts/decompile/main-f0561-experts-verified/results.json)
+
 <a id="checked-predicate-reference-2026-12-08"></a>
 
 ## 条件实参中的带守卫谓词调用（2026-12-08）
