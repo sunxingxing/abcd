@@ -19,7 +19,27 @@ const source = expression => `export function render(target, view) {
   });
 }`;
 
-function observe(render, custom, ready, failAt) {
+const optionalComparison = 'view.window?.width >= 4';
+const optionalFields = {
+  between: `left: ${optionalComparison} ? 48 : 14, bottom: (${optionalComparison}, 24),
+    right: ${optionalComparison} ? 16 : 12`,
+  consecutiveOptional: `left: ${optionalComparison} ? 48 : 14,
+    bottom: (${optionalComparison}, ${optionalComparison}, 24), right: ${optionalComparison} ? 16 : 12`,
+  last: `left: ${optionalComparison} ? 48 : 14, bottom: (${optionalComparison}, 24)`,
+  singleDiscarded: `left: 8, bottom: (${optionalComparison}, 24), right: 12`,
+};
+const cases = Object.entries(comparisons).map(([name, expression]) => ({name, text: source(expression)}));
+for (const [name, fields] of Object.entries(optionalFields)) {
+  cases.push({name, optional: true, text: `export function render(target, view) {
+    return target.applySize({${fields}});
+  }`});
+}
+cases.push({name: 'beforeLookup', optional: true, text: `export function render(target, view) {
+  ${optionalComparison};
+  return target.applySize({${optionalFields.between}});
+}`});
+
+function observe(render, custom, ready, failAt, nullWindow = 0) {
   const effects = [];
   const fault = new Error('sentinel');
   let target;
@@ -49,8 +69,11 @@ function observe(render, custom, ready, failAt) {
     get ready() { return step(`ready${++readyCount}`, ready); },
     get alternate() { return step('alternate', 0); },
     get window() {
-      Object.defineProperty(target, 'applySize', {value() { throw new Error('replacement called'); }});
-      return step(`window${++windowReads}`, window);
+      Object.defineProperty(target, 'applySize', {value(sizes) {
+        assert.equal(this, target);
+        return step('replacement', sizes);
+      }});
+      return step(`window${++windowReads}`, windowReads === nullWindow ? null : window);
     },
   };
   try {
@@ -62,10 +85,11 @@ function observe(render, custom, ready, failAt) {
 }
 
 const root = mkdtempSync(join(tmpdir(), 'abcd-discarded-field-'));
+let comparisonsRun = 0;
 try {
-  for (const [name, expression] of Object.entries(comparisons)) {
+  for (const {name, text, optional} of cases) {
     const fixture = join(root, `${name}.mjs`);
-    writeFileSync(fixture, source(expression));
+    writeFileSync(fixture, text);
     const {render: original} = await import(pathToFileURL(fixture));
     for (const opt of [0, 2]) {
       const abc = join(root, `${name}-O${opt}.abc`);
@@ -77,12 +101,15 @@ try {
       const row = records.find(record => record.source_status !== 2);
       assert.equal(row?.source_status, 0, `${name} O${opt} ${JSON.stringify(row)}`);
       const {render} = await import(pathToFileURL(join(out, row.source)));
-      for (const custom of [false, true]) for (const ready of [false, true]) {
-        for (const failAt of [null, 'callee', 'custom', 'dimensions', 'ready1', 'ready2', 'ready3',
-            'window1', 'window2', 'window3', 'width1', 'width2', 'width3',
-            'number1', 'number2', 'number3', 'alternate', 'call']) {
-          assert.deepEqual(observe(render, custom, ready, failAt), observe(original, custom, ready, failAt),
-            `${name} O${opt}, custom=${custom}, ready=${ready}, failure=${failAt}`);
+      const inputs = optional ? [0, 1, 2, 3, 4].map(nullWindow => [false, true, nullWindow]) :
+        [[false, false], [false, true], [true, false], [true, true]];
+      for (const [custom, ready, nullWindow] of inputs) {
+        const expected = observe(original, custom, ready, null, nullWindow);
+        for (const failAt of [null, ...new Set(expected.effects)]) {
+          assert.deepEqual(observe(render, custom, ready, failAt, nullWindow),
+            observe(original, custom, ready, failAt, nullWindow),
+            `${name} O${opt}, custom=${custom}, ready=${ready}, nullWindow=${nullWindow}, failure=${failAt}`);
+          ++comparisonsRun;
         }
       }
     }
@@ -90,3 +117,4 @@ try {
 } finally {
   rmSync(root, {recursive: true, force: true});
 }
+console.log(JSON.stringify({comparisons: comparisonsRun}));

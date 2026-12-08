@@ -1,5 +1,35 @@
 # 按用户要求进行的恢复条件审计
 
+<a id="discarded-prefixes-of-native-fields-2026-12-08"></a>
+
+## 原生对象字段前的丢弃求值（2026-12-08）
+
+1. **共因。** 成员引用跨越多段可选选择，其中一段为不保存值的比较，
+   丢弃的结果没有到字段写入的 def-use 边。引用的事件区间因此缺一段，
+   两条实包记录及同形的 O0/O2 夹具以 `kCrossRegionValue` 拒绝。
+   已支持的普通短路、双臂与连续丢弃夹具保持行为一致。
+   [实包证据](../../../artifacts/decompile/main-f0397-competition-domain-trace/native.log) ·
+   [夹具](../../../tests/integration/discarded_field_selection.mjs)
+2. **近邻。** 回归覆盖开头、字段之间、最后字段、同字段的多个丢弃
+   选择，以及发生在方法读取之前的相似比较。最后一个反例允许 getter
+   在取方法前替换方法，证实新的归属不会提早读取方法。空值、getter、
+   数值转换和异常顺序均有行为对照。分相 async/try 在进入这项普通
+   字段验证前仍有引用恢复缺口。
+3. **适用条件。** 候选丢弃表达式沿原单入口路径到后续原生字段定义，
+   或经完整选择在汇合处的确切丢弃消费者到同一字段。独立验证仍要求
+   引用区间上的每个效果有原位和唯一归属，且读取、写入与接收者一致。
+   原范围外的丢弃操作保持独立。100、200、201、400 个字段的探针均
+   有两次丢弃选择并完整发布。
+   [行为证据](../../../artifacts/decompile/main-f0397-competition-behavior-verified/result.json) ·
+   [规模证据](../../../artifacts/decompile/main-f0397-competition-scale-merged/size-results.json)
+4. **所有者。** `SelectionCorridors` 和已有选择消费者提供候选关系，
+   `ReferenceRouteIndex` 仍使用同一归属树。引用范围分析和
+   `VerifyLogicalValues` 独立复演字段及丢弃操作，并核对控制顺序。
+   `IndexNormalLiteralPrefixes` 仍核对字段前缀的唯一归属与语法，
+   对已由引用复验覆盖的范围去掉重复的原始线性路径要求。没有新图、
+   邻接表或求解入口。
+   [定向回归](../../../artifacts/decompile/main-f0397-competition-final/comparison.json)
+
 ## 成员调用作为外层实参取值的谓词（2026-12-08）
 
 1. **共因。** 原始成员读取在内层可选链之前。发现外层短路时，臂扫描

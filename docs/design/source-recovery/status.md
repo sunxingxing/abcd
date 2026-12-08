@@ -1,5 +1,35 @@
 # 当前状态
 
+## 动态 ABC `f0397`、`f0400` · 对象字段前的丢弃求值（2026-12-08）
+
+- `2755509` 和 `2350970/exercise-competition-card.ets` 由拒绝转完整。
+  方法 `2757549`、`2352893` 的原 PC `317` 发布原生 `Column.padding`，
+  保留先取方法、四次独立读取、`bottom` 前丢弃比较的数值转换以及原接收者。
+  两处 PC 均有非空映射，`f0397` 的普通与调试导出源码逐字节一致。
+- 复用选择的单入口路径和成员引用归属，将丢弃表达式连接到原顺序的
+  字段定义。后续还有完整的丢弃选择时，沿它的确切消费者连接多个前缀。
+  既有引用证明独立核对完整事件、先后顺序和唯一归属；普通字段仍由
+  原线性证明核对。新增候选索引沿每段路径扫描一次，借用原图和边。
+- 相对 `f73fdfbe4`，指定 8 worker 定向对照 116 条，其余 114 条的状态、
+  诊断、源码、声明、元数据及映射逐字节一致。26 项 CTest 通过；
+  O0/O2 夹具行为对照 696 组，两份真实调用片段与原宿主输出对照
+  448 组。100、200、201、400 个同类字段分别保留 200、400、402、800
+  次可选读取，源码投影、求值与效果顺序调用次数均各为 2。
+- `f0397` 定向 9 条实际 8 worker，导出 0.769 → 0.738 秒，
+  RSS 139,886,592 → 140,689,408 字节；`f0400` 定向 5 条实际 5 worker，
+  0.645 → 0.636 秒，RSS 119,685,120 → 122,880,000 字节。关闭求解次数
+  分别保持 6、2。整批源码投影调用 711 → 915、294 → 446，控制调用
+  396 → 494、160 → 244，恢复后继续处理各记录的其他方法。未运行整包
+  或设备对照。
+- 12 个带多字段的 async/try 夹具仍在分相引用恢复处拒绝。下一条
+  `f0397/3771675/dot-line-chart-handler.ets` 在方法 `3771867` 原 PC
+  `511` 仍以跨区成员引用拒绝。
+  [定向对照](../../../artifacts/decompile/main-f0397-competition-final/comparison.json) ·
+  [位置](../../../artifacts/decompile/main-f0397-competition-final/positions.json) ·
+  [行为](../../../artifacts/decompile/main-f0397-competition-behavior-verified/result.json) ·
+  [规模](../../../artifacts/decompile/main-f0397-competition-scale-merged/size-results.json) ·
+  [通用性核对](shape-restrictions-audit.md#discarded-prefixes-of-native-fields-2026-12-08)
+
 ## 动态 ABC `f0397`、`f0400` · 用内层成员调用完成外层实参的条件分支（2026-12-08）
 
 - `2613339` 和 `2238091/dm-feature-type.mjs` 由拒绝转完整。方法
