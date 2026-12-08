@@ -97,9 +97,34 @@ try {
    await assert.rejects(indexed(object,'missing'),RangeError);
    await assert.rejects(direct(37,binding),TypeError);
  }
- // Nested argument-array constructions still need their own ordering proof.
- const nestedOut=join(dir,'nested-refused');run(structure,[join(fixture,'nested_refused.abc'),nestedOut,'--value-source','--language-source']);
- const nestedRecords=JSON.parse(readFileSync(join(nestedOut,'manifest.json'))).records;
- assert.ok(nestedRecords.some(r=>r.source_failure?.causes?.some(c=>c.domain==='abcd::source::ArrayInitializationError'&&c.value===5)));
+ // Observe both original iterators and the detached calls across the nested
+ // argument-array intervals. The historical fixture name keeps its hashes.
+ const nestedOut = join(dir, 'nested');
+ run(structure, [join(fixture, 'nested_refused.abc'), nestedOut, '--workers', '8', '--value-source', '--language-source']);
+ const nested = JSON.parse(readFileSync(join(nestedOut, 'manifest.json'))).records.find(row => row.source_status !== 2);
+ assert.equal(nested.source_complete, true, JSON.stringify(nested));
+ const nestedOracle = join(dir, 'nested-oracle.mjs');
+ copyFileSync(join(fixture, 'nested_refused.js'), nestedOracle);
+ const nestedRunner = join(dir, 'nested-runner.mjs');
+ writeFileSync(nestedRunner, `
+ const { spreadNested } = await import(process.argv[2]);
+ const fault = process.argv[3];
+ const events = [];
+ const token = {};
+ function note(site, value) { events.push(site); if (site === fault) throw token; return value; }
+ function iterable(site, values) {
+   return { get [Symbol.iterator]() { return note(site, () => values[Symbol.iterator]()); } };
+ }
+ function h(x) { events.push(['h', this === undefined, x]); return note('inner', iterable('output', [x, 2])); }
+ function g(...args) { events.push(['g', this === undefined]); return note('outer', args); }
+ let result;
+ try { result = spreadNested(g, h, iterable('input', [1])); }
+ catch (error) { if (error !== token) throw error; result = 'fault'; }
+ console.log(JSON.stringify({ result, events }));
+ `);
+ for (const mode of ['normal', 'input', 'inner', 'output', 'outer']) {
+   assert.equal(run(process.execPath, [nestedRunner, join(nestedOut, nested.source), mode]),
+     run(process.execPath, [nestedRunner, nestedOracle, mode]), mode);
+ }
 
 } finally {rmSync(dir,{recursive:true,force:true});}

@@ -1,5 +1,32 @@
 # 按用户要求进行的恢复条件审计
 
+<a id="selected-nested-spread-arguments-2026-12-08"></a>
+
+## 展开调用中的嵌套条件数组（2026-12-08）
+
+1. **共因。** `AuxiliaryViewModel.mjs` 的成员读取 PC `134` 早于两组
+   条件实参，原引用证明需要按原顺序拥有 PC `180` 和 `229` 的两个
+   选区。索引只考虑普通求值操作数，漏掉数组计划已经证明的 PC `287`
+   spread 值消费。接入该消费后，区间继续暴露同一交接缺口：`ArrayEvent`
+   没有计入内层构造在这个用点之前完成的事件。两项都以原值消费和
+   效果对应为义务。 [原轨迹](../../../artifacts/decompile/main-f0500-auxiliary-array-owners/record.log) ·
+   [区间首坏点](../../../artifacts/decompile/main-f0500-auxiliary-domain/record.log)
+2. **近邻与反例。** SDK O0/O2 覆盖可选访问、条件表达式、程序内
+   成员及导入调用、三层展开。早于成员读取完成且另有观察的数组
+   保留自己的执行位置。改变内外数组的求值顺序会改变测试记录的
+   访问、接收者或迭代器动作。既有分相展开夹具做对照。目标实包
+   尚无 Ark 真机差分。 [行为](../../../tests/integration/selected_nested_spread_arguments.mjs) ·
+   [探针](../../../artifacts/decompile/main-f0500-auxiliary-composition-probe/results.json)
+3. **适用条件。** 原字面量必须通过唯一用途检查，使用的正是数组
+   初始化所有者证明的输入。内层构造的完整效果必须结束于其原始
+   spread 开始之前，并与此前外层事件连续。条件臂保持原验证，
+   两者之间存在无主效果或不连续的区间仍不能合并。
+4. **所有者。** 原数组初始化持有精确消费和写入、展开等原始事件；
+   `ObjectConsumer` 复用其消费，`Domain::ArrayEvent` 复用现有
+   构造区间，由建造和独立复验分别检查。没有复制邻接或新增求解。
+   [候选计数](../../../artifacts/decompile/main-f0500-auxiliary-verified/f0500-auxiliary.log) ·
+   [基线计数](../../../artifacts/decompile/main-f0500-auxiliary-baseline-matched/auxiliary-baseline.log)
+
 <a id="phased-argument-dispatch-2026-12-08"></a>
 
 ## 不抛错表达式中的实参异常派发（2026-12-08）
