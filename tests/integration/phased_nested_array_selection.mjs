@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
-import {dirname, join} from 'node:path';
+import {basename, dirname, join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 
 const [engine, compiler] = process.argv.slice(2);
@@ -167,6 +167,93 @@ async function checkImportedCallees(directory) {
   console.log(`${compared} imported callee behavior comparisons`);
 }
 
+async function observeNestedImportedCall(run, set, flag, present, fault) {
+  const events = [], marker = {};
+  const event = (name, value) => {
+    events.push(name);
+    if (name === fault) throw marker;
+    return value;
+  };
+  set(function (input) {
+    assert.equal(this, undefined);
+    return event('original call', input ?? 'absent');
+  });
+  const input = present ? {get parameters() {
+    set(() => event('replacement call', 'replacement'));
+    return event('argument read', 'payload');
+  }} : null;
+  const target = {get consume() {
+    return event('lookup', function ({wants}) {
+      assert.equal(this, target);
+      return event('consume', wants[0] === input ? 'same input' : wants[0]);
+    });
+  }};
+  const result = await run(target, flag, input, error => {
+    assert.equal(error, marker);
+    return event('catch', 'caught');
+  });
+  return {events, result};
+}
+
+async function checkNestedImportedCall(directory) {
+  const filename = 'nested-imported-call.mjs', dependency = 'nested-import-dependency.mjs';
+  const source = join(directory, filename);
+  const fixture = `import {make} from './${dependency}';
+    export async function run(target, flag, input, report) {
+      try { return await target.consume({wants: [flag ? make(input?.parameters) : input]}); }
+      catch (error) { return report(error); }
+    }`;
+  const bindings = name => `import {run} from './${name}';
+    export const events = [];
+    export const early = run({
+      get consume() { events.push('lookup'); return () => events.push('consume'); }
+    }, true, {
+      get parameters() { events.push('argument read'); }
+    }, error => error.name);
+    export let make;
+    export function set(fn) { make = fn; }`;
+  writeFileSync(source, fixture);
+  const loadBindings = async (path, name) => {
+    writeFileSync(path, bindings(name));
+    const module = await import(pathToFileURL(path));
+    assert.equal(await module.early, 'ReferenceError');
+    assert.deepEqual(module.events, ['lookup']);
+    return module.set;
+  };
+  const setOriginal = await loadBindings(join(directory, dependency), filename);
+  const {run: original} = await import(pathToFileURL(source));
+  const {run: delayed} = await asModule(fixture
+    .replace(`'./${dependency}'`, JSON.stringify(pathToFileURL(join(directory, dependency)).href))
+    .replace('make(input?.parameters)', '((value) => make(value))(input?.parameters)'));
+  const originalOrder = await observeNestedImportedCall(original, setOriginal, true, true);
+  assert.deepEqual(originalOrder, {events: ['lookup', 'argument read', 'original call', 'consume'], result: 'payload'});
+  assert.notDeepEqual(await observeNestedImportedCall(delayed, setOriginal, true, true), originalOrder);
+
+  let compared = 0;
+  for (const opt of [0, 2]) {
+    const output = join(directory, `nested-imported-call-O${opt}`);
+    execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
+      `--opt-level=${opt}`, `--output=${output}.abc`, source]);
+    execFileSync(engine, [`${output}.abc`, output, '--workers', '8', '--debug-artifacts']);
+    const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+    const record = records.find(row => row.source_status !== 2);
+    assert.ok(record?.source_complete, `nested imported call O${opt}: ${JSON.stringify(record?.source_failure)}`);
+    const recoveredPath = join(output, record.source);
+    const setRecovered = await loadBindings(join(dirname(recoveredPath), dependency), basename(recoveredPath));
+    const {run: recovered} = await import(pathToFileURL(recoveredPath));
+    for (const flag of [true, false]) for (const present of [true, false]) {
+      const {events} = await observeNestedImportedCall(original, setOriginal, flag, present);
+      for (const fault of [undefined, ...events]) {
+        assert.deepEqual(await observeNestedImportedCall(recovered, setRecovered, flag, present, fault),
+          await observeNestedImportedCall(original, setOriginal, flag, present, fault),
+          `nested imported call O${opt}: ${flag} / ${present} / ${fault}`);
+        ++compared;
+      }
+    }
+  }
+  console.log(`${compared} nested imported call behavior comparisons and two cyclic TDZ checks`);
+}
+
 const directory = mkdtempSync(join(process.cwd(), 'abcd-phased-nested-array-'));
 let compared = 0;
 try {
@@ -200,6 +287,7 @@ try {
   }
   console.log(`${compared} nested array selection behavior comparisons`);
   await checkImportedCallees(directory);
+  await checkNestedImportedCall(directory);
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }
