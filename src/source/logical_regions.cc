@@ -323,8 +323,11 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
   for (std::size_t i = 0; i < graph.uses.size(); ++i) {
     budget.Step(); const auto& use = graph.uses[i];
     if (use.life != ValueLife::kLive) continue;
+    // The store owns the RHS. Keep all original incoming phi edges below,
+    // but its projected result is not another observation of that RHS.
+    const bool assignment_result = i < evaluation.assignment_values.size() && evaluation.assignment_values[i];
     if (const auto* value = std::get_if<ValueId>(&use.operand);
-        value && !references.ReceiverTransport(graph, evaluation, use)) {
+        value && !assignment_result && !references.ReceiverTransport(graph, evaluation, use)) {
       auto& used = value_uses[value->value];
       if (used.use) used.multiple = true;
       else used.use = UseId{static_cast<std::uint32_t>(i)};
