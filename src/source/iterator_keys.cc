@@ -1,7 +1,7 @@
 #include "iterator_keys.h"
 
 #include "abcd/corpus/abc_file.h"
-#include "../abc/metadata_cursor.h"
+#include "abcd/abc/string_entity.h"
 #include "../analysis/idf_scratch.h"
 #include <algorithm>
 #include <limits>
@@ -74,17 +74,10 @@ IteratorKeysResult ResolveIteratorKeys(const IteratorKeyInput& input,
     });
     for (std::size_t first = 0; first < entities.size();) {
       step(); const auto entity = result.origins[entities[first]].entity;
-      abc::MetadataCursor cursor(input.file, entity.value, input.header.file_size);
-      std::uint32_t units = 0;
-      std::size_t spent = 0;
-      // Validate the entire MUTF-8 entity but do not allocate a second UTF-16
-      // string to classify four ASCII keys. Geometric growth overlaps at most
-      // two raw buffers; reserve that upper bound in the caller's allowance.
-      const auto raw_budget = memory.Available() / 2;
-      auto text = abc::ReadMetadataString(&cursor, &units, &spent, raw_budget);
+      // These ASCII keys can use the validated bytes retained by the file.
+      const auto text = abc::ReadEncodedStringEntity(input.file, input.header, entity, {memory.Available() / 2});
       if (const auto* error = std::get_if<abc::MetadataError>(&text)) return *error;
-      memory.Observe(2 * (spent + 1));
-      const auto& value = std::get<std::string>(text);
+      const auto value = std::get<abc::EncodedStringView>(text).text;
       step(value.size()); const auto key = Classify(value);
       auto end = first;
       while (end < entities.size() && result.origins[entities[end]].entity == entity) {

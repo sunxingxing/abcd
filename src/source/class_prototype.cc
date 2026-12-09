@@ -1,5 +1,5 @@
 #include "class_prototype.h"
-#include "../abc/metadata_cursor.h"
+#include "abcd/abc/string_entity.h"
 #include "../analysis/value_phi.h"
 #include "../analysis/value_flow.h"
 #include "../analysis/value_edits.h"
@@ -12,14 +12,11 @@ bool CheckPrototypeKey(const corpus::AbcFile& file, const abc::Header& header,
   const auto resolved = abc::ResolvePoolReference(file,header,index,method,key,abc::PoolEntityKind::kString);
   const auto* pool = std::get_if<abc::PoolReference>(&resolved);
   if (!pool) return false;
-  abc::MetadataCursor cursor(file,pool->offset.value,header.file_size);
-  std::uint32_t units = 0;
-  std::size_t spent = 0;
-  const auto text = abc::ReadMetadataString(&cursor,&units,&spent,budget.bytes/2);
-  const auto* spelling = std::get_if<std::string>(&text);
-  if (!spelling || spelling->size() > budget.work) return false;
-  budget.work -= spelling->size();
-  return IsClassPrototypeKey(std::string_view{*spelling});
+  const auto text = abc::ReadEncodedStringEntity(file, header, pool->offset, {budget.bytes / 2});
+  const auto* spelling = std::get_if<abc::EncodedStringView>(&text);
+  if (!spelling || spelling->text.size() > budget.work) return false;
+  budget.work -= spelling->text.size();
+  return IsClassPrototypeKey(spelling->text);
 }
 
 bool HasClassPrototypeKey(const ClassPrototypeRead& site, ExpressionConstants constants,

@@ -19,7 +19,8 @@ struct PoolReference {
 
 // Requires an unmodified index built from this file/header. No target payload
 // is read: kind is the consuming operand's expectation, not a certification
-// that the referenced bytes encode that entity. O(log R), bounded stack space.
+// that the referenced bytes encode that entity. Regions remain indexed in
+// O(log R) and referenced slot words are retained by the input file.
 [[nodiscard]] std::variant<PoolReference, MetadataError> ResolvePoolReference(
     const corpus::AbcFile& file, const Header& header,
     const MetadataIndex& index, EntityOffset enclosing_method, PoolIndex slot,

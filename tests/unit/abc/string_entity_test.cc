@@ -43,6 +43,15 @@ abcd::abc::StringResult Read(std::vector<std::uint8_t> payload,
   auto& snapshot = *std::get<std::unique_ptr<abcd::corpus::AbcFile>>(frozen);
   Check(!snapshot.PrepareSnapshot(bytes.size()));
   Check(ReadStringEntity(snapshot, header, {kDynamicHeaderSize}, {budget}) == result);
+  if (const auto* decoded = std::get_if<std::u16string>(&result)) {
+    const auto raw = ReadEncodedStringEntity(snapshot, header, {kDynamicHeaderSize});
+    const auto& view = std::get<EncodedStringView>(raw);
+    Check(view.utf16_length == decoded->size());
+    Check(std::get<MetadataError>(ReadStringEntity(snapshot, header, {kDynamicHeaderSize}, {0})) ==
+          MetadataError::kResourceLimit);
+    const auto second = ReadEncodedStringEntity(snapshot, header, {kDynamicHeaderSize});
+    Check(view.text.data() == std::get<EncodedStringView>(second).text.data());
+  }
   MetadataCursor cursor(snapshot, header.file_size - 1, header.file_size);
   Check(std::get<std::uint8_t>(cursor.U8()) == bytes.back());
   Check(std::get<MetadataError>(cursor.U8()) == MetadataError::kTruncated);

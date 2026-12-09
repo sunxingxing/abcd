@@ -157,10 +157,9 @@ std::variant<MethodRoleIndex, MethodRoleFailure> MethodRoleIndex::Build(
     // kLiteralArray entries (24.0 emits them). Arrays are deduplicated when
     // enqueued; every retained set node and queue slot is admitted against
     // the byte budget before it is allocated (node cost bounded by
-    // kVisitedNodeBytes). One literal is live at a time; its entry capacity
-    // stays charged while set nodes and queue slots for its nested references
-    // are admitted, and is released when it is destroyed, so the live peak
-    // never exceeds the budget. O((A + E) log A) for A distinct arrays and E nested
+    // kVisitedNodeBytes). This scan borrows one file-owned literal at a time.
+    // Its allowance still covers the current entry span and queue growth.
+    // O((A + E) log A) for A distinct arrays and E nested
     // references; cycles and shared subarrays are visited once.
     constexpr std::size_t kVisitedNodeBytes = 64;
     std::set<abc::EntityOffset> visited;
@@ -180,8 +179,8 @@ std::variant<MethodRoleIndex, MethodRoleFailure> MethodRoleIndex::Build(
     while (!pending.empty()) {
       const auto current = pending.back();
       pending.pop_back();
-      const auto literal = Take<abc::LiteralArray>(
-          abc::ReadLiteralArray(file, header, current, {budget.bytes}));
+      const auto& literal = *Take<const abc::LiteralArray*>(
+          abc::ReadLiteralArrayView(file, header, current, {budget.bytes}));
       const auto held = literal.entries.capacity();
       Admit(held, sizeof(abc::LiteralEntry), budget.bytes);
       for (const auto& entry : literal.entries) {

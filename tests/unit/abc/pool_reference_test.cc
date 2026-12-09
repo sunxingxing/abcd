@@ -3,14 +3,18 @@
 #include <unistd.h>
 
 #include <array>
+#include <atomic>
+#include <barrier>
 #include <cstdlib>
 #include <memory>
+#include <thread>
 #include <variant>
 #include <vector>
 
 #include "abcd/abc/method_references.h"
 #include "abcd/abc/method_target.h"
 #include "abcd/corpus/abc_file.h"
+#include "../../../src/abc/constant_pool_cache.h"
 
 namespace {
 void Check(bool value) {
@@ -21,10 +25,73 @@ void Put32(std::vector<std::uint8_t>& bytes, std::size_t at,
   for (unsigned i = 0; i < sizeof(value); ++i)
     bytes[at + i] = static_cast<std::uint8_t>(value >> (i * 8));
 }
+
+void CheckCache() {
+  using namespace abcd::abc;
+  constexpr std::size_t kReaders = 8;
+  constexpr auto kProfile = ProfileId::kDynamic1206;
+  constexpr EntityOffset kEntity{321};
+  std::optional<ConstantPoolCache> file(std::in_place);
+  std::atomic<unsigned> decodes{0};
+  std::barrier start(static_cast<std::ptrdiff_t>(kReaders));
+  std::array<std::jthread, kReaders> threads;
+  std::array<const DecodedString*, kReaders> results{};
+  for (std::size_t i = 0; i < threads.size(); ++i) {
+    threads[i] = std::jthread([&, i] {
+      start.arrive_and_wait();
+      const auto result = file->String(kProfile, kEntity,
+          [&]() -> std::variant<DecodedString, MetadataError> {
+            ++decodes;
+            return DecodedString{u"same entity", 32};
+          });
+      results[i] = std::get<const DecodedString*>(result);
+    });
+  }
+  for (auto& thread : threads) thread.join();
+  Check(decodes == 1);
+  for (const auto* item : results) Check(item == results.front());
+
+  // Grow the bucket directory while retaining the first value's address.
+  for (std::uint32_t i = 0; i < 800; ++i) {
+    const EntityOffset offset{1024 + i * 32};
+    const auto result = file->String(kProfile, offset,
+        [i]() -> std::variant<DecodedString, MetadataError> {
+          return DecodedString{u"growing pool", i};
+        });
+    Check(std::get<const DecodedString*>(result)->required_bytes == i);
+  }
+  const auto retained = file->String(kProfile, kEntity,
+      []() -> std::variant<DecodedString, MetadataError> {
+        return MetadataError::kRead;
+      });
+  Check(std::get<const DecodedString*>(retained) == results.front());
+
+  const auto read = [&]() -> std::variant<PoolSlotPage, MetadataError> {
+    PoolSlotPage page{};
+    page.entries[0] = 456U + decodes++;
+    return page;
+  };
+  Check(std::get<const PoolSlotPage*>(file->Slots(100, 1, read))->entries[0] == 457);
+  Check(std::get<const PoolSlotPage*>(file->Slots(100, 1, read))->entries[0] == 457);
+  file.emplace();  // Same storage address, different input lifetime.
+  Check(std::get<const PoolSlotPage*>(file->Slots(100, 1, read))->entries[0] == 458);
+
+  const auto fail = file->Literal(kProfile, kEntity,
+      [kEntity]() -> std::variant<LiteralArray, LiteralFailure> {
+        return LiteralFailure{LiteralError::kResourceLimit, kEntity};
+      });
+  Check(std::get<LiteralFailure>(fail).kind == LiteralError::kResourceLimit);
+  const auto retry = file->Literal(kProfile, kEntity,
+      []() -> std::variant<LiteralArray, LiteralFailure> {
+        return LiteralArray{{}, EntityOffset{400}};
+      });
+  Check(std::get<const LiteralArray*>(retry)->end.value == 400);
+}
 }  // namespace
 
 int main() {
   using namespace abcd::abc;
+  CheckCache();
   std::vector<std::uint8_t> bytes(512);
   Header header;
   header.kind = AbcKind::kDynamic;

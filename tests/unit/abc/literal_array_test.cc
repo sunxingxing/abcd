@@ -38,6 +38,19 @@ abcd::abc::LiteralResult Read(std::vector<std::uint8_t> payload,
       *std::get<std::unique_ptr<abcd::corpus::AbcFile>>(opened), header,
       {kDynamicHeaderSize}, {budget});
   const auto& file = *std::get<std::unique_ptr<abcd::corpus::AbcFile>>(opened);
+  if (const auto* copy = std::get_if<LiteralArray>(&result);
+      copy && !copy->entries.empty()) {
+    const EntityOffset offset{kDynamicHeaderSize};
+    const auto* cached = std::get<const LiteralArray*>(
+        ReadLiteralArrayView(file, header, offset, {budget}));
+    Check(cached->entries.size() == copy->entries.size());
+    Check(cached->entries.data() != copy->entries.data());
+    Check(std::get<const LiteralArray*>(
+              ReadLiteralArrayView(file, header, offset, {budget})) == cached);
+    Check(std::get<LiteralFailure>(
+              ReadLiteralArrayView(file, header, offset, {0}))
+              .kind == LiteralError::kResourceLimit);
+  }
   Check(std::get<LiteralFailure>(ReadLiteralArray(file, header, {0})).kind ==
         LiteralError::kReference);
   header.profile = ProfileId::kStatic0107;

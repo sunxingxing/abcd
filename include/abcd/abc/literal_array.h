@@ -60,10 +60,15 @@ struct LiteralBudget {
 };
 using LiteralResult = std::variant<LiteralArray, LiteralFailure>;
 
+// Read-only consumers can borrow the file's decoded array until the file closes.
+[[nodiscard]] std::variant<const LiteralArray*, LiteralFailure> ReadLiteralArrayView(
+    const corpus::AbcFile& file, const Header& header, EntityOffset offset,
+    LiteralBudget budget = {});
+
 // A direct entity offset, not a global literal index or regional pool slot.
 // Preserve tag order and raw numeric bits; do not eagerly follow references.
-// O(entries) time/storage. Budget covers output capacity; caller owns
-// admission.
+// The file retains the decoded template. Each caller owns its array and
+// remains responsible for admitting the output capacity.
 [[nodiscard]] LiteralResult ReadLiteralArray(const corpus::AbcFile& file,
                                              const Header& header,
                                              EntityOffset offset,
