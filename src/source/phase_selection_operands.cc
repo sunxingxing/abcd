@@ -293,7 +293,7 @@ class OperandSelections {
   };
   struct GroupDependencies {
     struct Dependent { std::size_t group; std::optional<std::size_t> next; };
-    struct InlineExecution { std::size_t prerequisite, dependent; PhaseCallReference reference; };
+    struct InlineExecution { std::size_t prerequisite, dependent, enclosure; PhaseCallReference reference; };
     GroupDependencies(std::size_t groups, TreeCheckBudget& budget)
         : budget(budget) {
       budget.Step(groups);
@@ -305,7 +305,8 @@ class OperandSelections {
       edges.push_back({dependent, heads[prerequisite]});
       heads[prerequisite] = edges.size() - 1;
     }
-    void DeferInline(std::size_t prerequisite, std::size_t dependent, PhaseCallReference reference) {
+    void DeferInline(std::size_t prerequisite, std::size_t dependent, std::size_t enclosure,
+        PhaseCallReference reference) {
       if (inline_executions.size() == inline_executions.capacity()) {
         const auto previous = inline_executions.capacity();
         auto available = budget.Remaining().bytes;
@@ -313,7 +314,7 @@ class OperandSelections {
         budget.Admit(inline_executions.capacity(), sizeof(InlineExecution));
         budget.Release(previous * sizeof(InlineExecution));
       }
-      inline_executions.push_back({prerequisite, dependent, reference});
+      inline_executions.push_back({prerequisite, dependent, enclosure, reference});
     }
     std::vector<std::optional<std::size_t>> heads;
     std::vector<Dependent> edges;
@@ -892,18 +893,15 @@ class OperandSelections {
     GroupDependencies dependencies(groups.size(), budget_);
     std::optional<LaterSelections> later(std::in_place, groups, region_index, budget_);
     InlineReferences inline_calls{calls, {}};
-    const auto depend_on_inline_calls = [&](std::size_t group) {
+    const auto depend_on_inline_calls = [&](std::size_t group, std::size_t enclosure) {
       for (const auto& reference : inline_calls.used) {
         budget_.Step();
         const auto call = reference.call;
         const auto prerequisite = calls.empty() ? std::nullopt : calls[call.value];
         if (!prerequisite) return false;
         const auto placed = groups[*prerequisite].execution;
-        if (placed && CompletedReference(reference.callee) == call) {
-          if (placed != roots_[call.value]) return false;
-        } else {
-          dependencies.DeferInline(*prerequisite, group, reference);
-        }
+        if (placed != roots_[call.value] || CompletedReference(reference.callee) != call)
+          dependencies.DeferInline(*prerequisite, group, enclosure, reference);
         dependencies.Add(*prerequisite, group);
       }
       return true;
@@ -1017,7 +1015,7 @@ class OperandSelections {
           }
         }
         if (!complete) break;
-        complete = depend_on_inline_calls(group_index);
+        complete = depend_on_inline_calls(group_index, operands[i].region);
       }
       if (complete && !Inert(*previous, graph_.ops[operands[first].consumer.value].block, true)) {
         const auto consumer = operands[first].consumer;
@@ -1046,7 +1044,7 @@ class OperandSelections {
           if (!direct) calls[reference->call.value] = group_index;
           inline_calls.used.clear();
           Ancestors(first_operand, *reference, inline_calls);
-          Require(depend_on_inline_calls(group_index));
+          Require(depend_on_inline_calls(group_index, region_index.At(first_operand.branch)));
           if (!calls.empty() && calls[reference->call.value]) {
             RecordCompletedOperand(reference->callee, graph_.ops[reference->call.value].first_use);
             IndexLaterReference(*reference, *execution, group_index, *later);
@@ -1156,16 +1154,14 @@ class OperandSelections {
         }
       }
     }
-    {
-      const SelectionScopeTree scope(std::cref(region_index), budget_, parents);
-      (void)ClosedScope(selected, scope, failures, publication_inputs);
-    }
+    const SelectionScopeTree scope(std::cref(region_index), budget_, parents);
+    (void)ClosedScope(selected, scope, failures, publication_inputs);
     for (std::size_t i = 0; i < selected.size(); ++i) {
       budget_.Step(); if (!failures[selected[i].branch.value]) continue;
       const auto group = publication_groups[i]; closed[group] = 0;
       Refuse(operands[groups[group].first].consumer, CallRouteGate::kScope, selected[i].branch);
     }
-    CloseDependencies(regions, branches, calls, groups, operands, selected, publication_groups,
+    CloseDependencies(scope, branches, calls, groups, operands, selected, publication_groups,
         closed, queue, mode, dependencies);
     std::size_t kept = 0;
     for (std::size_t i = 0; i < selected.size(); ++i) {
@@ -1265,12 +1261,13 @@ class OperandSelections {
       }
     }
   }
-  void CloseDependencies(std::span<const SelectionRegion> regions,
+  void CloseDependencies(const SelectionScopeTree& scope,
       std::span<const std::optional<std::size_t>> branches,
       std::span<const std::optional<std::size_t>> calls, std::span<const Group> groups,
       std::span<const OperandSelection> operands, std::span<const PhaseSelectionOperand> selected,
       std::span<const std::size_t> publication_groups, std::span<std::uint8_t> closed,
       std::span<std::size_t> queue, Mode mode, GroupDependencies& dependencies) {
+    const auto regions = scope.Index().Regions();
     // Scope failures occur after local interval checking. Each failed group
     // invalidates its dependents once. An inner prefix call can still survive
     // on its own when the enclosing selection fails.
@@ -1313,12 +1310,17 @@ class OperandSelections {
       budget_.Step();
       const auto call = use.reference.call;
       const auto& prerequisite = groups[use.prerequisite];
-      // A child call in the enclosing predicate can use that group's source
-      // execution root. Prefix already reached the exact original inline
-      // root on the unique path before the predicate; this does not relocate
-      // the invocation or its Reference to the outer call's operand slot.
-      const bool same_enclosure = prerequisite.parent == use.dependent &&
-          prerequisite.execution && prerequisite.execution == groups[use.dependent].execution;
+      // Prefix reached the original inline call before the predicate. Its
+      // published execution root can be the whole expression, including when
+      // intermediate selections consume the result before the outer predicate.
+      bool enclosed = prerequisite.parent == use.dependent;
+      const bool same_execution = prerequisite.execution && prerequisite.execution == groups[use.dependent].execution;
+      if (!enclosed && same_execution && prerequisite.parent) {
+        const auto& inner = scope.intervals[operands[prerequisite.first].region];
+        const auto& outer = scope.intervals[use.enclosure];
+        enclosed = outer.begin < inner.begin && inner.end <= outer.end && inner.call_prefix == outer.call_prefix;
+      }
+      const bool same_enclosure = enclosed && same_execution;
       if ((!same_enclosure && prerequisite.execution != roots_[call.value]) ||
           calls[call.value] != use.prerequisite ||
           CompletedReference(use.reference.callee) != call)
