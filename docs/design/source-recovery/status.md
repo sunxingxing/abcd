@@ -435,6 +435,11 @@
   两份产物均已上传。
   [ARM64 CI](https://github.com/sunxingxing/abcd/actions/runs/48303600557/job/148302077624) ·
   [x86 CI](https://github.com/sunxingxing/abcd/actions/runs/48303600557/job/148302077683)
+- Linux 发布任务在上传前还会用固定摘要的 AlmaLinux 9 镜像解包同一份发布包，
+  确认运行时为 glibc 2.34，并执行并发 CLI 冒烟检查。x86 镜像安装 i686
+  加载器。使用 AlmaLinux 9 的 glibc 2.34 RPM 在两台 QEMU Linux 实例中
+  复验了上述 CI 上传的发布包。x86 和 ARM64 均生成清单，且各完整恢复
+  夹具中的一个记录。工作流通过 actionlint 检查。
 
 ## 捕获变量在字面量与异常路径中的行为对照（2026-12-09）
 

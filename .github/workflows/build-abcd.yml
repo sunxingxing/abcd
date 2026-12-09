@@ -47,7 +47,7 @@ jobs:
           persist-credentials: false
       - name: Fetch pinned build inputs
         run: python3 tools/fetch_build_inputs.py dependencies
-      - name: Build and test on glibc 2.34
+      - name: Build and check the glibc ABI ceiling
         shell: bash
         env:
           ARTIFACT: ${{ matrix.artifact }}
@@ -61,6 +61,32 @@ jobs:
             -e ARTIFACT -e TARGET_ARCH -e ELF_CLASS -e ELF_MACHINE \
             almalinux:8@sha256:768bedc30fe0a536adb0a65d2eddb7caad364e514fbddd0ae9e026975f590342 \
             bash tools/build_linux_release.sh
+      - name: Run the packaged binary on glibc 2.34
+        shell: bash
+        env:
+          ARTIFACT: ${{ matrix.artifact }}
+          TARGET_ARCH: ${{ matrix.target-arch }}
+        run: |
+          docker run --rm --mount "type=bind,src=$PWD,dst=/workspace,readonly" \
+            -e ARTIFACT -e TARGET_ARCH \
+            almalinux:9@sha256:02df05719ef287ebd0df0a1eedb9172a00bd70703aed7b25660e426b8e0d6047 \
+            bash -euc '
+              packages=(tar gzip)
+              if [[ "$TARGET_ARCH" == i686 ]]; then
+                packages+=(glibc.i686)
+              fi
+              dnf install -y --setopt=install_weak_deps=False "${packages[@]}"
+              if [[ "$TARGET_ARCH" == i686 ]]; then
+                test -x /lib/ld-linux.so.2
+              fi
+              test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.34"
+              work_dir=$(mktemp -d)
+              tar -xzf "/workspace/stage/$ARTIFACT.tar.gz" -C "$work_dir"
+              "$work_dir/abcd" decompile \
+                /workspace/tests/fixtures/isa/completion_ports/ports-O0.abc \
+                -o "$work_dir/smoke-output" -j 8 --debug-artifacts
+              test -s "$work_dir/smoke-output/manifest.json"
+            '
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ${{ matrix.artifact }}
