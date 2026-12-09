@@ -392,8 +392,13 @@ int main(int argc, char** argv) {
           Check(std::holds_alternative<CallPlan>(BuildCallPlan(graph, evaluation)));
           Check(evaluation.logical_values[region.merged.value] == region.branch);
           Check(evaluation.operations[region.branch.value].kind == EvaluationKind::kLogicalValue);
-          Check(evaluation.operations[left->op.value].kind == EvaluationKind::kLogicalLeft);
-          Check(!evaluation.operations[left->op.value].temporary);
+          const auto& predicate = evaluation.operations[left->op.value];
+          Check(predicate.kind == EvaluationKind::kPredicateSnapshot);
+          Check(predicate.temporary == TemporaryReason::kMultipleUses);
+          Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(graph, evaluation)));
+          auto forged = evaluation;
+          forged.operations[left->op.value].temporary.reset();
+          Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, forged)));
           Check(evaluation.operations[allocation.value].kind == EvaluationKind::kPhiInput);
           Check(!evaluation.operations[allocation.value].temporary);
           TreeCheckBudget logical_budget({});
@@ -659,7 +664,12 @@ int main(int argc, char** argv) {
       Check(std::holds_alternative<TreeSemanticError>(VerifyTreeSemantics(graph, control,
           evaluation, wrong_tree, constants_view)));
       std::ostringstream wrong_output;
-      Check(std::get<TreePrintFailure>(PrintStaticFields(wrong_tree, wrong_output)) == TreePrintError::kUnsupportedContext);
+      // Static fragments can express assignments in blocks. Instance field
+      // publication has no block form and must refuse the same statement.
+      const auto wrong_fields = PrintStaticFields(wrong_tree, wrong_output, {}, {}, 0, &scope,
+          owner->offset, nullptr, true);
+      Check(std::holds_alternative<TreePrintFailure>(wrong_fields));
+      Check(std::get<TreePrintFailure>(wrong_fields) == TreePrintError::kUnsupportedContext);
       Check(wrong_output.str().empty());
       std::ostringstream printed;
       if (!tree.modules.empty()) {

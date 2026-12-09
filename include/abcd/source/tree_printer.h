@@ -73,10 +73,11 @@ struct PrintedFunction {
   HostOperationSet host_operations;
   std::optional<ModuleBinding> module_binding;
 };
-// A class-body fragment from a straight-line initializer. Native module imports
-// require an exact record destination and are checked before writing. Every root
-// must be a receiver field definition, followed by an undefined return. The
-// caller separately establishes the actual class receiver and placement.
+// A class-body fragment from an initializer. Native module imports require an
+// exact record destination and are checked before writing. Static fragments
+// can contain initialization blocks. Instance fragments require field
+// definitions. The caller establishes semantic correspondence, the actual
+// class receiver and placement.
 [[nodiscard]] std::variant<PrintedFunction, TreePrintFailure> PrintStaticFields(
     const FunctionTree& tree, std::ostream& output,
     EmitBudget output_budget = {}, analysis::SemanticBudget scratch = {}, std::size_t indent = 0,
