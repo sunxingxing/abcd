@@ -88,16 +88,37 @@ std::uint64_t Run(unsigned splits, bool yield, Boundary boundary, bool consumer_
   const bool inline_read = boundary == Boundary::kShared || boundary == Boundary::kAfterEffect ||
       boundary == Boundary::kAwaitMultiple || boundary == Boundary::kPhiInput || staged;
   test::Check(plan.operations[read.value].kind==(inline_read ? EvaluationKind::kInline : EvaluationKind::kRoot));
-  const bool inline_await = consumer_event && !yield && boundary != Boundary::kHandler &&
-      boundary != Boundary::kAfterEffect && boundary != Boundary::kAwaitMultiple && !phi && !staged;
-  test::Check(plan.operations[suspension.value].kind ==
-      (phi ? EvaluationKind::kPhiInput :
-       inline_await ? EvaluationKind::kInline : EvaluationKind::kRoot));
-  test::Check(std::holds_alternative<PhaseEvaluationCost>(VerifyPhaseExpressions(graph,plan,{})));
-  auto moved = plan;
-  moved.operations[suspension.value] = {EvaluationKind::kInline, graph.ops[after.value].first_use, {}};
-  if (!inline_await)
+  const bool needs_local_form = boundary == Boundary::kCatchCopies ||
+      (yield && boundary == Boundary::kUniformCopies);
+  const bool inline_suspension = consumer_event && boundary != Boundary::kHandler &&
+      boundary != Boundary::kAfterEffect && boundary != Boundary::kAwaitMultiple &&
+      !phi && !needs_local_form;
+  const auto expected = phi ? EvaluationKind::kPhiInput :
+      inline_suspension ? EvaluationKind::kInline : EvaluationKind::kRoot;
+  test::Check(plan.operations[suspension.value].kind == expected);
+  test::Check(std::holds_alternative<PhaseEvaluationCost>(VerifyPhaseExpressions(graph, plan, {})));
+  const auto after_use = graph.ops[after.value].first_use;
+  if (inline_suspension) {
+    test::Check(plan.operations[suspension.value].consumer == after_use);
+    if (boundary == Boundary::kUniformCopies) {
+      // Original catch copies must stay at the original throw site.
+      auto local_staging = plan;
+      local_staging.exception_stage_domain = ExceptionStageDomain::kOriginal;
+      test::Check(std::holds_alternative<EvaluationFailure>(
+          VerifyPhaseExpressions(graph, local_staging, {})));
+    }
+    if (yield) {
+      auto explicit_cleanup = graph;
+      auto& origin = std::get<ValueYield>(explicit_cleanup.ops[suspension.value].operation).origin;
+      origin.return_route.emplace();
+      test::Check(std::holds_alternative<EvaluationFailure>(
+          VerifyPhaseExpressions(explicit_cleanup, plan, {})));
+    }
+  } else {
+    auto moved = plan;
+    moved.operations[suspension.value] = {EvaluationKind::kInline, after_use, {}};
     test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhaseExpressions(graph, moved, {})));
+  }
   // A fabricated fusion across an intervening effect, handler change or extra
   // observation must fail the independent interval/identity/catch equations.
   if(!inline_read) {
