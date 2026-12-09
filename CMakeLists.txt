@@ -49,6 +49,11 @@ include(cmake/JsonDependency.cmake)
 add_library(abcd_file src/corpus/abc_file.cc)
 target_compile_features(abcd_file PUBLIC cxx_std_20)
 target_include_directories(abcd_file PUBLIC include)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SIZEOF_VOID_P EQUAL 4)
+  # AbcFile exposes struct stat in its layout, so all consumers must use the
+  # same large-file ABI as its open, fstat and pread implementation.
+  target_compile_definitions(abcd_file PUBLIC _FILE_OFFSET_BITS=64)
+endif()
 target_link_libraries(abcd_file PUBLIC OpenSSL::Crypto ZLIB::ZLIB)
 target_link_libraries(abcd_abc PUBLIC abcd_file)
 add_library(abcd_analysis src/analysis/normal_flow.cc src/analysis/exception_dispatch.cc src/analysis/dominators.cc src/analysis/scalar.cc)

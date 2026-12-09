@@ -77,6 +77,27 @@ void ReadsWithCheckedOffsets() {
   Check(file->ReadFailed());
 }
 
+void ReadsBeyondSigned32BitOffset() {
+  constexpr auto offset = std::uint64_t{std::numeric_limits<std::int32_t>::max()} + 1;
+  FixtureFile fixture;
+  fixture.Write("begin");
+  // Seek past the signed 32-bit boundary without allocating the gap.
+  std::fstream stream(fixture.path(), std::ios::binary | std::ios::in | std::ios::out);
+  stream.seekp(static_cast<std::streamoff>(offset));
+  stream.put('x');
+  stream.close();
+  Check(!stream.fail());
+
+  auto file = Open(fixture);
+  Check(file->Size() == offset + 1);
+  std::array<std::uint8_t, 2> bytes{};
+  Check(!file->ReadAt(offset - 1, bytes));
+  Check(bytes[0] == 0 && bytes[1] == 'x');
+  Check(!file->ReadAt(0, bytes));
+  Check(bytes[0] == 'b' && bytes[1] == 'e');
+  Check(!file->CheckUnchanged());
+}
+
 void HashesKnownEmptyDigest() {
   FixtureFile fixture;
   auto file = Open(fixture);
@@ -211,6 +232,7 @@ void OpensBeneathRootWithoutParentOrSymlinkTraversal() {
 
 int main() {
   ReadsWithCheckedOffsets();
+  ReadsBeyondSigned32BitOffset();
   HashesKnownEmptyDigest();
   HashesMultipleChunksAndPreservesPrefix();
   DetectsMutationAndRejectsNonfiles();
