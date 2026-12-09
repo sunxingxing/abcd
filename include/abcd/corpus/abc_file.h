@@ -61,6 +61,8 @@ class AbcFile {
   // Populate before sharing the file with workers. Oversized inputs keep
   // positional reads; admitted inputs share one immutable byte image.
   [[nodiscard]] std::optional<FileError> PrepareSnapshot(std::size_t max_bytes);
+  // Borrows immutable bytes until this file is destroyed. Empty for streaming input.
+  std::span<const std::uint8_t> Snapshot() const;
   std::optional<FileError> ReadAt(std::uint64_t offset,
                                   std::span<std::uint8_t> bytes) const;
   // Inner decoders only need stable bytes. A published snapshot is immutable.

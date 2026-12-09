@@ -40,8 +40,8 @@ class MetadataReadWindow {
   std::array<std::uint8_t, kMetadataWindowBytes> bytes_;
 };
 
-// A small positional window keeps metadata reads bounded independently of the
-// ABC size. Cursor errors retain their semantic category for the indexer.
+// Borrow the immutable file image when the cursor's entire range is covered.
+// Streaming reads use a bounded window and retain their typed read errors.
 class MetadataCursor {
  public:
   MetadataCursor(const corpus::AbcFile& file, std::uint32_t offset,
@@ -66,6 +66,7 @@ class MetadataCursor {
   const corpus::AbcFile& file_;
   std::uint32_t position_;
   std::uint32_t limit_;
+  const std::uint8_t* snapshot_ = nullptr;
   std::uint32_t buffer_start_ = 0;
   std::uint32_t buffer_end_ = 0;
   std::array<std::uint8_t, kMetadataWindowBytes> buffer_;

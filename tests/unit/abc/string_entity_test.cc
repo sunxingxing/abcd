@@ -39,6 +39,18 @@ abcd::abc::StringResult Read(std::vector<std::uint8_t> payload,
     Check(ReadStringEntity(file, header, {kDynamicHeaderSize}, {budget}) == result);
     Check(ReadStringEntity(file, header, {kDynamicHeaderSize}, {budget}) == result);
   }
+  auto frozen = abcd::corpus::AbcFile::Open(path);
+  auto& snapshot = *std::get<std::unique_ptr<abcd::corpus::AbcFile>>(frozen);
+  Check(!snapshot.PrepareSnapshot(bytes.size()));
+  Check(ReadStringEntity(snapshot, header, {kDynamicHeaderSize}, {budget}) == result);
+  MetadataCursor cursor(snapshot, header.file_size - 1, header.file_size);
+  Check(std::get<std::uint8_t>(cursor.U8()) == bytes.back());
+  Check(std::get<MetadataError>(cursor.U8()) == MetadataError::kTruncated);
+  Check(cursor.Seek(kDynamicHeaderSize));
+  Check(std::get<std::uint8_t>(cursor.U8()) == payload.front());
+  Check(!cursor.Seek(header.file_size + 1));
+  MetadataCursor outside(snapshot, header.file_size - 1, header.file_size + 1);
+  Check(std::get<MetadataError>(outside.U8()) == MetadataError::kRead);
   Check(std::get<MetadataError>(ReadStringEntity(file, header, {0})) ==
         MetadataError::kReference);
   Check(std::get<MetadataError>(ReadStringEntity(
@@ -51,9 +63,6 @@ abcd::abc::StringResult Read(std::vector<std::uint8_t> payload,
     header.profile = ProfileId::kDynamic1206;
     MetadataReadWindow window(file);
     Check(ReadStringEntity(file, header, {kDynamicHeaderSize}, {budget}) == result);
-    auto frozen = abcd::corpus::AbcFile::Open(path);
-    auto& snapshot = *std::get<std::unique_ptr<abcd::corpus::AbcFile>>(frozen);
-    Check(!snapshot.PrepareSnapshot(bytes.size()));
     const char replacement = 'z';
     Check(pwrite(fd, &replacement, 1, kDynamicHeaderSize + 1) == 1);
     const timespec changed[]{ {0, UTIME_OMIT}, {1, 0} };
