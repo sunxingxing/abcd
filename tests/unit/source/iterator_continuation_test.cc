@@ -222,6 +222,41 @@ int main(int argc, char** argv) {
     const ExceptionTreeInput before{body, input, plan, legacy, old_input};
     auto failed = BuildExceptionFunctionDraft(graph, before, old_evaluation,
                                               syntax, constants.View());
+    if (const auto* ordinary = std::get_if<ExceptionFunctionDraft>(&failed)) {
+      Check(!legacy.continuations);
+      Take<TreeSemantics>(VerifyExceptionTreeSemantics(
+          graph, before, old_evaluation, ordinary->tree, constants.View()));
+      Check(ordinary->flow && ordinary->flow->original && ordinary->flow->original->iterations);
+
+      // Attach an orphan to a real iterator-body operation. An orphan alone
+      // cannot activate a retry when the exhaustion continuation is placed.
+      const auto& iterations = owner.Summary().iterations;
+      const auto iteration = std::ranges::find_if(iterations,
+          [](const auto& site) { return site.loop_header && site.value; });
+      Check(iteration != iterations.end());
+      const auto instruction = input.flow.nodes[iteration->value->value].instruction;
+      const auto op = graph.input.sites[instruction.value];
+      Check(op.has_value());
+      const auto& origin = graph.origins[graph.ops[op->value].origin.value];
+      auto orphan = ordinary->tree;
+      const TreeOriginId anchor{static_cast<std::uint32_t>(orphan.origins.size())};
+      orphan.origins.push_back(OriginalSite{origin.site, origin.pc, origin.original});
+      const ExprId extra{static_cast<std::uint32_t>(orphan.expressions.size())};
+      orphan.expressions.push_back({TreeLiteral{UndefinedLiteral{}}, anchor});
+      TreeSemanticFailure negative;
+      Check(std::holds_alternative<TreeSemanticError>(VerifyExceptionTreeSemantics(
+          graph, before, old_evaluation, orphan, constants.View(), {}, TreeControlCheck::kFresh, &negative)));
+      Check(negative.census && negative.census->kind == TreeCensusError::kOrphanExpression &&
+            negative.census->expression == extra && negative.census->operation == op);
+      const auto refused = Take<ForOfPlacementFailure>(
+          ProveIteratorContinuations(body, graph, input, plan, owner, legacy, *negative.census));
+      Check(refused.kind == ForOfPlacementError::kActivation);
+      std::cout << "method=" << method.offset.value << " nodes=" << graph.blocks.size()
+                << " work=" << legacy.work << " bytes=" << legacy.allocated_bytes
+                << " continuations=0 cuts=0\n";
+      ++count;
+      continue;
+    }
     const auto failure = Take<FunctionTreeFailure>(std::move(failed));
     if (!(failure.tree && failure.tree->census &&
           failure.tree->census->operation)) {
