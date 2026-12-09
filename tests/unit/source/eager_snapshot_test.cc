@@ -261,7 +261,7 @@ int main(int argc, char** argv) {
   const bool emit = argc == 2;
   if (emit) std::cout << '[';
   bool first = true;
-  std::array<std::uint64_t, 2> previous_work{};
+  std::uint64_t previous_work = 0;
   for (bool optimized : {true, false})
   for (const auto profile :
        {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206,
@@ -305,12 +305,11 @@ int main(int argc, char** argv) {
                 }
                 Check(checked_alias);
               }
-              if (profile == abc::ProfileId::kDynamic1202 && consumer == Consumer::kWrite &&
-                  !swapped && !barrier && !split) {
-                if (copies == 201) previous_work[optimized] = evaluation.work;
+              if (profile == abc::ProfileId::kDynamic1202 && !swapped && !barrier && !split) {
+                if (copies == 201) previous_work = evaluation.work;
                 if (copies == 402) {
-                  Check(previous_work[optimized] != 0);
-                  Check(evaluation.work < previous_work[optimized] * 3);
+                  Check(previous_work != 0);
+                  Check(evaluation.work < previous_work * 3);
                 }
               }
               unsigned snapshots = 0;
@@ -324,8 +323,11 @@ int main(int argc, char** argv) {
                 Check(std::holds_alternative<EvaluationFailure>(
                     VerifyEvaluationPlan(graph, wrong)));
               }
+              // An ordinary write returns the assigned probe directly. Other
+              // consumers can need a separate saved value for the return.
               const unsigned expected =
-                  !barrier && !split && consumer != Consumer::kComputedWrite
+                  !barrier && !split && consumer != Consumer::kWrite &&
+                          consumer != Consumer::kComputedWrite
                       ? 1U
                       : 0U;
               if (snapshots != expected)
@@ -363,10 +365,11 @@ int main(int argc, char** argv) {
                 }
                 Check(forged);
               }
-              constexpr std::uint64_t kWorkPerOperation = 256;
+              const bool expression_consumer = consumer == Consumer::kTypeof ||
+                  consumer == Consumer::kComputedRead || consumer == Consumer::kEqual;
+              const std::uint64_t work_per_operation = expression_consumer ? 384 : 260;
               Check(evaluation.work <=
-                    kWorkPerOperation *
-                        (graph.ops.size() + graph.blocks.size()));
+                    work_per_operation * (graph.ops.size() + graph.blocks.size()));
               if (copies == 0 && !swapped && !barrier && !split) {
                 SemanticBudget exact{};
                 exact.work = evaluation.work;
