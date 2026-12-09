@@ -158,11 +158,13 @@ bool ReadSelection(const FilePhasedFunction& method, const FunctionTree& tree,
   const auto& graph = method.Phases().Graph();
   const auto& flow = method.Phases().TreeInput(method.Body()).input.flow;
   const auto& canonical = original.canonical_values;
-  if (!original.cells || !original.iterations || canonical.size() != graph.values.size()) return false;
+  const bool can_prove_source = original.cells && original.iterations &&
+      canonical.size() == graph.values.size();
+  if (!can_prove_source && frames.coverage != EntryFrameCoverage::kModuleChain) return false;
   auto& scratch = *std::pmr::new_delete_resource();
-  std::pmr::vector<std::optional<OpId>> loads(graph.values.size(), {}, &scratch);
-  std::pmr::vector<std::optional<OpId>> phases(flow.nodes.size(), {}, &scratch);
-  for (std::uint32_t i = 0; i < graph.ops.size(); ++i) {
+  std::pmr::vector<std::optional<OpId>> loads(can_prove_source ? graph.values.size() : 0, {}, &scratch);
+  std::pmr::vector<std::optional<OpId>> phases(can_prove_source ? flow.nodes.size() : 0, {}, &scratch);
+  for (std::uint32_t i = 0; can_prove_source && i < graph.ops.size(); ++i) {
     budget.Step();
     const auto& op = graph.ops[i];
     if (op.life != ValueLife::kLive) continue;
@@ -212,7 +214,7 @@ bool ReadSelection(const FilePhasedFunction& method, const FunctionTree& tree,
     const auto& node = flow.nodes[n];
     if (node.phase != ExceptionPhase::kBefore) continue;
     if (EnvironmentFrames::Observe(flow.instructions[node.instruction.value].operation)) observations.push_back({n});
-    if (!phases[n]) continue;
+    if (!can_prove_source || !phases[n]) continue;
     const auto& op = graph.ops[phases[n]->value];
     if (!receiver(op)) continue;
     for (const auto& use : std::span(graph.uses).subspan(op.first_use.value, op.use_count)) {
@@ -236,6 +238,11 @@ bool ReadSelection(const FilePhasedFunction& method, const FunctionTree& tree,
   budget.Admit(trace->sites.capacity(), sizeof(EnvironmentCaptureTransitionSite));
   budget.Admit(trace->neutral.capacity(), sizeof(EnvironmentFrameEdge));
   budget.Admit(trace->after_inactive.capacity(), sizeof(EnvironmentFrameEdge));
+  budget.Step(trace->work);
+  // Raw frame reachability also identifies a module entry access when host
+  // lowering has no native iteration or source-cell correspondence.
+  entry_access = FindModuleEntryAccess(flow, trace->sites, frames, budget);
+  if (!can_prove_source || !trace->exact) return false;
   // A neutral crossing keeps the first state, so its arc carries no
   // transition. Reuse the list's storage for the actual receiver roots
   // once the marker walk has established which sources can enter.
@@ -252,11 +259,6 @@ bool ReadSelection(const FilePhasedFunction& method, const FunctionTree& tree,
     routes[edge.source.value].after_inactive_edges |=
         static_cast<std::uint8_t>(1U << edge.ordinal);
   }
-  budget.Step(trace->work);
-  // A fixed after-transition chain can also run out of lexical frames. Keep
-  // the original access site even if marker placement has no source proof.
-  entry_access = FindModuleEntryAccess(flow, trace->sites, frames, budget);
-  if (!trace->exact) return false;
   if (!TraceMarkers(flow, routes, *original.iterations, tree, selection.returns, budget)) return false;
   Reserve(reads, trace->sites.size(), budget);
   for (const auto& site : trace->sites) {
@@ -1212,7 +1214,7 @@ std::shared_ptr<const CloseFrameSelection> ProveCloseFrameSelection(const FilePh
   if (const auto& live = tree.conditional_binding_join->frame_reads) {
     if (!ResolveFrameReads(method, tree, *flow.original, cells, *live, frames, capture, selection.live.emplace(),
             entry_access, budget)) return {};
-  } else if (!flow.original->iterations || !ReadSelection(method, tree, *flow.original, reads, selection,
+  } else if (!ReadSelection(method, tree, *flow.original, reads, selection,
           frames, entry_access, budget) || !ProveCreatorCells(creator, parent, reads, selection, budget) ||
       !IndexCloseFrameReads(selection, budget)) return {};
   const auto before = budget.ActiveBytes();
