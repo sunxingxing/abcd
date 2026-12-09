@@ -48,6 +48,10 @@ void DescribeArrivals(nlohmann::json& item, std::span<const source::FrameCloseAr
         {"source", arrival.source.value}, {"successor", arrival.successor}});
   }
 }
+nlohmann::json DescribeSlotRange(const source::FrameSlotRangeEvidence& range) {
+  return {{"pc", range.pc.value}, {"creator", range.creator.value},
+      {"creation_pc", range.creation_pc.value}, {"slot", range.slot.value}, {"slots", range.slots}};
+}
 }  // namespace
 
 // A method warning can arrive while the writer reports another record.
@@ -76,6 +80,7 @@ void DescribeRecordFailure(const source::RecordSourceResult& result,
             {"frame_capture_ancestry_required", gap->preserve_ancestry}};
         DescribeArrivals(item, gap->arrivals);
         if (entry_access) item["frame_entry_access_pc"] = entry_access->value;
+        if (gap->frame_slot_range) item["frame_slot_range"] = DescribeSlotRange(*gap->frame_slot_range);
         record["source_conditional_bindings"].push_back(std::move(item));
       }
       if (failure.omitted_members.empty()) return;
@@ -118,11 +123,8 @@ void DescribeRecordFailure(const source::RecordSourceResult& result,
           item["frame_binding_candidates"] = *member.frame_binding_candidates;
         if (member.frame_capture_ancestry_required)
           item["frame_capture_ancestry_required"] = true;
-        if (const auto& range = member.frame_slot_range) {
-          item["frame_slot_range"] = {{"pc", range->pc.value}, {"creator", range->creator.value},
-              {"creation_pc", range->creation_pc.value}, {"slot", range->slot.value},
-              {"slots", range->slots}};
-        }
+        if (const auto& range = member.frame_slot_range)
+          item["frame_slot_range"] = DescribeSlotRange(*range);
         if (!member.frame_close_arrivals.empty()) {
           DescribeArrivals(item, member.frame_close_arrivals);
         }

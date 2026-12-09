@@ -158,6 +158,7 @@ try {
       assert.equal(record.source_omitted_members, undefined, `${form}/O${opt}`);
       assert.equal(record.source_conditional_bindings.length, 1);
       assert.equal(record.source_conditional_bindings[0].frame_close_arrivals.length, 3);
+      assert.equal(record.source_conditional_bindings[0].frame_slot_range, undefined);
       const file = join(out, record.incomplete_source);
       const text = readFileSync(file, "utf8");
       assert.match(text, /create\(\)/);

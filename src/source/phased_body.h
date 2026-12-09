@@ -191,6 +191,8 @@ class PhasedBody {
   std::uint64_t Work() const;
  private:
   friend class PhasedParameterPrelude;
+  friend class FilePhasedFunction;
+  void RecordCloseSlotRange(FrameSlotRangeEvidence);
   struct Storage;
   explicit PhasedBody(std::unique_ptr<const Storage> storage);
   std::unique_ptr<const Storage> storage_;

@@ -88,6 +88,9 @@ std::shared_ptr<const PhasedOmissionRefusal> FilePhasedFunction::OmissionRefusal
     return storage_->capture_gap->original_refusal;
   return storage_->phases.OmissionRefusal();
 }
+void FilePhasedFunction::RecordCloseSlotRange(FrameSlotRangeEvidence range) {
+  storage_->phases.RecordCloseSlotRange(range);
+}
 std::span<const analysis::SemanticInstruction> FilePhasedFunction::ConcurrentProjection() const {
   if (!storage_->concurrent_projection) return {};
   return storage_->phases.TreeInput(Body()).input.flow.instructions;

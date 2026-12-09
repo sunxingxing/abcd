@@ -17,7 +17,13 @@ try {
   assert.equal(record.entity, 9703209);
   assert.equal(record.source_complete, false);
   assert.ok(record.incomplete_source);
-  const [gap] = record.source_omitted_members;
+  assert.equal(record.executable, false);
+  assert.equal(record.source_omitted_members, undefined);
+  const source = readFileSync(join(output, record.incomplete_source), 'utf8');
+  assert.match(source, /doAction\(/);
+  assert.match(source, /onSuccess\s*\/\* INCOMPLETE: lexical binding after caught iterator close/);
+  assert.equal(record.source_conditional_bindings.length, 1);
+  const [gap] = record.source_conditional_bindings;
   assert.equal(gap.method, 9703882);
   assert.deepEqual(gap.frame_slot_range, {pc: 9638, creator: 9703621, creation_pc: 91, slot: 3, slots: 3});
 } finally {

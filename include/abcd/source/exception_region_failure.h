@@ -44,6 +44,7 @@ struct ConditionalFrameBinding {
   std::vector<FrameCloseArrival> arrivals;
   std::optional<FrameReadArrivals> frame_reads;
   bool terminal_scope_exit = false;
+  std::optional<FrameSlotRangeEvidence> frame_slot_range;
 };
 // A normal exit is either a real original edge or a nested region summary.
 // Continuation is the proven corridor endpoint; target is the raw edge target.
