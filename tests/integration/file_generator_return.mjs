@@ -129,7 +129,7 @@ for (const fixture of overrides) {
 }
 const fixtures = execFileSync(process.argv[2], ['--yield-return-json'],
   {encoding: 'utf8', timeout: 60_000, maxBuffer: 8_000_000}).trim().split('\n').map(line => JSON.parse(line));
-assert.equal(fixtures.length, 162);
+assert.equal(fixtures.length, 165);
 for (const fixture of fixtures) {
   assert.ok(!fixture.source.includes('INCOMPLETE')); assert.ok(fixture.source.includes('finally'));
   const {capture} = await import(`data:text/javascript;base64,${Buffer.from(`export const capture = ${fixture.source};`).toString('base64')}`);
@@ -183,7 +183,7 @@ for (const fixture of fixtures) {
 }
 const conditional = execFileSync(process.argv[2], ['--yield-return-conditional-json'],
   {encoding: 'utf8', timeout: 60_000, maxBuffer: 8_000_000}).trim().split('\n').map(line => JSON.parse(line));
-assert.equal(conditional.length, 18);
+assert.equal(conditional.length, 21);
 for (const fixture of conditional) {
   assert.ok(!fixture.source.includes('INCOMPLETE'));
   const {capture} = await import(`data:text/javascript;base64,${Buffer.from(`export const capture = ${fixture.source};`).toString('base64')}`);
