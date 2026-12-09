@@ -23,7 +23,7 @@ esac
 
 test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.34"
 dnf install -y --setopt=install_weak_deps=False --enablerepo=crb \
-  gcc-toolset-14-gcc-c++ cmake ninja-build make perl-core curl-minimal tar xz python3 \
+  clang gcc-toolset-14-gcc-c++ cmake ninja-build make perl-core curl-minimal tar xz python3 \
   libyaml-devel "zlib-devel.$TARGET_ARCH" "zlib-static.$TARGET_ARCH" "${multilib[@]}"
 export PATH="/opt/rh/gcc-toolset-14/root/usr/bin:$PATH"
 
@@ -51,12 +51,20 @@ trap 'rm -rf "$deps"' EXIT
 )
 
 link_args=()
+link_flags="-static-libstdc++ -static-libgcc"
 if [[ "$TARGET_ARCH" == i686 ]]; then
-  link_args+=('-DCMAKE_CXX_STANDARD_LIBRARIES=-Wl,-Bstatic -latomic -Wl,-Bdynamic')
+  atomic_archive=$(rpm -ql gcc-toolset-14-libatomic-devel.i686 | grep '/libatomic\.a$')
+  test -f "$atomic_archive"
+  cxx_archive=$(rpm -ql gcc-toolset-14-libstdc++-devel.i686 | grep '/libstdc++\.a$')
+  test -f "$cxx_archive"
+  link_flags+=" -L$(dirname "$cxx_archive")"
+  link_args+=("-DCMAKE_CXX_STANDARD_LIBRARIES=$atomic_archive")
 fi
-cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=g++ \
-  -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="$arch_flags" \
-  -DCMAKE_EXE_LINKER_FLAGS="-static-libstdc++ -static-libgcc" \
+# Keep Clang as the release compiler and select the target's static C++ runtime.
+gcc_install_dir=$(dirname "$(g++ -print-libgcc-file-name)")
+cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=clang++ \
+  -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="--gcc-install-dir=$gcc_install_dir $arch_flags" \
+  -DCMAKE_EXE_LINKER_FLAGS="$link_flags" \
   -DOPENSSL_USE_STATIC_LIBS=ON -DZLIB_USE_STATIC_LIBS=ON \
   -DOPENSSL_CRYPTO_LIBRARY="$deps/openssl/lib/libcrypto.a" \
   -DOPENSSL_INCLUDE_DIR="$deps/openssl/include" \
