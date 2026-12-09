@@ -141,11 +141,24 @@ async function samples(probe, suspends) {
 }
 
 const load = source => import('data:text/javascript,' + encodeURIComponent(source));
-const cause = [
-  {domain: 'abcd::source::PhasedMethodError', value: 2},
-  {domain: 'abcd::analysis::EnvironmentFlowError', value: 4},
-  {domain: 'abcd::analysis::EnvironmentRenewalError', value: 9},
-];
+function conditionalBinding(record, label) {
+  assert.equal(record.source_status, 4, label);
+  assert.equal(record.source_complete, false, label);
+  assert.equal(record.executable, false, label);
+  assert.ok(record.incomplete_source, label);
+  assert.equal(record.source, undefined, label);
+  assert.equal(record.source_omitted_members, undefined, label);
+  assert.equal(record.source_conditional_bindings.length, 1, label);
+  const [binding] = record.source_conditional_bindings;
+  const arrivals = binding.frame_close_arrivals;
+  assert.deepEqual(arrivals.map(({kind}) => kind).sort(),
+    ['close_failure', 'close_failure', 'non_throwing_comparison'], label);
+  assert.equal(new Set(arrivals.map(({source, successor}) => `${source}/${successor}`)).size, arrivals.length, label);
+  assert.ok(binding.frame_binding_candidates > 0, label);
+  assert.ok(Number.isInteger(binding.frame_entry_access_pc), label);
+  assert.equal(binding.frame_capture_ancestry_required, true, label);
+  return binding;
+}
 function compile(input, output, api, level) {
   execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
     `--target-api-version=${api}`, `--opt-level=${level}`, `--output=${output}`, input]);
@@ -340,6 +353,7 @@ export class Fixture {
 
   let nativeComparisons = 0;
   let partialClasses = 0;
+  let retainedComparisons = 0;
   let compiledDrafts = 0;
   for (const [name, suspends, writable] of variants) {
     const source = sourceProbe(suspends, writable);
@@ -392,29 +406,19 @@ export class Fixture {
       execFileSync(structure, [output + '.abc', output, '--value-source']);
       const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
       const record = manifest.records.find(row => row.source_status !== 2);
-      assert.equal(record.source_status, 3, label);
-      assert.equal(record.source_complete, false, label);
-      assert.deepEqual(record.source_failure?.causes, cause, label);
-      assert.equal(record.executable, false, label);
+      const functionBinding = conditionalBinding(record, label);
+      const functionDraft = readFileSync(join(output, record.incomplete_source), 'utf8');
+      assert.match(functionDraft, /INCOMPLETE/);
+      const {probe} = await load(functionDraft);
+      assert.equal(typeof probe, 'function', label);
 
       const partial = output + '-class';
       compile(classInput, partial + '.abc', api, level);
       execFileSync(structure, [partial + '.abc', partial, '--value-source']);
       const classManifest = JSON.parse(readFileSync(join(partial, 'manifest.json'), 'utf8'));
       const classRecord = classManifest.records.find(row => row.source_status !== 2);
-      assert.equal(classRecord.source_status, 4, `${label} class ${JSON.stringify(classRecord.source_failure)}`);
-      assert.equal(classRecord.source_complete, false, label);
-      assert.equal(classRecord.executable, false, label);
-      assert.ok(classRecord.incomplete_source, label);
-      assert.equal(classRecord.source_omitted_members, undefined, label);
-      assert.equal(classRecord.source_conditional_bindings.length, 1, label);
-      const [binding] = classRecord.source_conditional_bindings;
-      const arrivals = binding.frame_close_arrivals;
-      assert.deepEqual(arrivals.map(({kind}) => kind).sort(),
-        ['close_failure', 'close_failure', 'non_throwing_comparison'], label);
-      assert.equal(new Set(arrivals.map(({source, successor}) => `${source}/${successor}`)).size, arrivals.length, label);
-      assert.ok(binding.frame_binding_candidates > 0, label);
-      assert.equal(binding.frame_capture_ancestry_required, true, label);
+      const binding = conditionalBinding(classRecord, `${label} class`);
+      assert.deepEqual(binding.frame_close_arrivals, functionBinding.frame_close_arrivals, label);
       const draft = readFileSync(join(partial, classRecord.incomplete_source), 'utf8');
       assert.match(draft, /INCOMPLETE/);
       assert.match(draft, /static intact\(/);
@@ -428,6 +432,17 @@ export class Fixture {
       for (const value of [-3, 0, 7, 'a']) assert.equal(Fixture.intact(value), value + 1, label);
       assert.equal(typeof Fixture.probe, 'function', label);
       ++partialClasses;
+
+      // These paths never reach the unproved physical-frame transition.
+      for (const {mode, decision, ...reference} of expected) {
+        if (mode === 'getter' || (decision === 'stop' && !['ok', 'absent', 'null'].includes(mode))) continue;
+        for (const recovered of [probe, Fixture.probe]) {
+          assert.deepEqual(await observe(recovered, mode, decision, suspends),
+            {mode, decision, ...reference}, `${label}/${mode}/${decision}`);
+          ++retainedComparisons;
+        }
+      }
+
 
       if (semantic) {
         const methodInspection = spawnSync(semantic, [partial + '.abc',
@@ -475,7 +490,8 @@ export class Fixture {
       }
     }
   }
-  console.log(JSON.stringify({compiledRefusals: 12, partialClasses, compiledDrafts, nativeComparisons, fixedCloseFrames, classEntryFrames}));
+  console.log(JSON.stringify({partialFunctions: 12, partialClasses, retainedComparisons,
+    compiledDrafts, nativeComparisons, fixedCloseFrames, classEntryFrames}));
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }
