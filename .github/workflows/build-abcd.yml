@@ -33,12 +33,12 @@ jobs:
         include:
           - artifact: abcd-linux-x86
             runner: ubuntu-24.04
-            arch-flags: -m32
+            target-arch: i686
             elf-class: ELF32
             elf-machine: Intel 80386
           - artifact: abcd-linux-arm64
             runner: ubuntu-24.04-arm
-            arch-flags: ""
+            target-arch: aarch64
             elf-class: ELF64
             elf-machine: AArch64
     steps:
@@ -47,56 +47,20 @@ jobs:
           persist-credentials: false
       - name: Fetch pinned build inputs
         run: python3 tools/fetch_build_inputs.py dependencies
-      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973
-        with:
-          ruby-version: '3.2.3'
-      - name: Install compiler and target libraries
-        shell: bash
-        env:
-          ELF_CLASS: ${{ matrix.elf-class }}
-        run: |
-          if [[ "$ELF_CLASS" == ELF32 ]]; then
-            sudo dpkg --add-architecture i386
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends clang ninja-build g++-multilib libssl-dev:i386 zlib1g-dev:i386
-          else
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends clang ninja-build libssl-dev zlib1g-dev
-          fi
-      - name: Build and test
+      - name: Build and test on glibc 2.34
         shell: bash
         env:
           ARTIFACT: ${{ matrix.artifact }}
-          ARCH_FLAGS: ${{ matrix.arch-flags }}
+          TARGET_ARCH: ${{ matrix.target-arch }}
           ELF_CLASS: ${{ matrix.elf-class }}
           ELF_MACHINE: ${{ matrix.elf-machine }}
         run: |
-          dependency_args=()
-          if [[ "$ELF_CLASS" == ELF32 ]]; then
-            # The x86-64 runner also has host development archives.
-            i386_libdir=/usr/lib/i386-linux-gnu
-            test -f "$i386_libdir/libcrypto.a"
-            test -f "$i386_libdir/libz.a"
-            dependency_args+=(
-              "-DOPENSSL_CRYPTO_LIBRARY=$i386_libdir/libcrypto.a"
-              "-DZLIB_LIBRARY_RELEASE=$i386_libdir/libz.a"
-            )
-          fi
-          cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=clang++ \
-            -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="$ARCH_FLAGS" \
-            -DCMAKE_EXE_LINKER_FLAGS="-static-libstdc++ -static-libgcc" \
-            -DOPENSSL_USE_STATIC_LIBS=ON -DZLIB_USE_STATIC_LIBS=ON \
-            -DABCD_ISA_ROOT="$PWD/dependencies/runtime-core/isa" \
-            -DABCD_JSON_ROOT="$PWD/dependencies/json" "${dependency_args[@]}"
-          cmake --build build --target abc_structure abc_file_test record_pipeline_test record_failure_json_test --parallel 3
-          ctest --test-dir build --no-tests=error -R '^(abc_file|record_pipeline|record_failure_json|abcd_cli)_test$' --output-on-failure
-          cmake --install build --prefix stage --strip
-          readelf -h stage/bin/abcd | tee build/elf-header.txt
-          grep -Eq "Class:[[:space:]]+$ELF_CLASS$" build/elf-header.txt
-          grep -Eq "Machine:[[:space:]]+$ELF_MACHINE$" build/elf-header.txt
-          stage/bin/abcd decompile tests/fixtures/isa/completion_ports/ports-O0.abc -o smoke-output -j 8 --debug-artifacts
-          test -s smoke-output/manifest.json
-          tar -czf "stage/$ARTIFACT.tar.gz" -C stage/bin abcd
+          # AlmaLinux 9 supplies the glibc headers, libraries and runtime
+          # used by both the linker and the packaged executable's smoke test.
+          docker run --rm --mount "type=bind,src=$PWD,dst=/workspace" -w /workspace \
+            -e ARTIFACT -e TARGET_ARCH -e ELF_CLASS -e ELF_MACHINE \
+            almalinux:9@sha256:02df05719ef287ebd0df0a1eedb9172a00bd70703aed7b25660e426b8e0d6047 \
+            bash tools/build_linux_release.sh
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ${{ matrix.artifact }}
