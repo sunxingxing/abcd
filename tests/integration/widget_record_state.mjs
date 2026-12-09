@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import {editExpression} from './expression_edits.mjs';
+import {callsMember, editExpression, memberName} from './expression_edits.mjs';
 
 // Execute the entire module and its real class. Only platform services are
 // controlled here; constructors/methods/accessors/callbacks are never replaced.
@@ -337,10 +337,12 @@ export async function verifyWidgetRecordBatch(source, reference, request) {
     ++mutations;
   }
   if (selected('mutations')) {
-    const field = 'this.__formId = this.createLocalStorageProp("formId", "", "formId");';
-    assert.ok(source.includes(field));
-    const changed = source.replace(field, 'Object.defineProperty(this, "__formId", {value: this.createLocalStorageProp("formId", "", "formId"), writable: true, enumerable: true, configurable: true});');
-    assert.notEqual(changed, source, field);
+    const changed = editExpression(source, node =>
+      node.type === 'AssignmentExpression' && node.operator === '=' &&
+      memberName(node.left) === '__formId' && callsMember(node.right, 'createLocalStorageProp'),
+    (node, text) =>
+      `Object.defineProperty(${text(node.left.object)}, "__formId", {value: ${text(node.right)}, writable: true, enumerable: true, configurable: true})`);
+    assert.notEqual(changed, source);
     new vm.SourceTextModule(changed);
     const mutant = await exercise(changed, {finalize: 'own', assignment: '__formId'});
     assert.throws(() => assert.equal(mutant.assignment.writes, 1), error => error instanceof assert.AssertionError);

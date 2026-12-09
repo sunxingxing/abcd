@@ -1,7 +1,7 @@
 import {linkFixture} from './fixture_link.mjs';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
-import {editExpression} from './expression_edits.mjs';
+import {editExpression, memberName} from './expression_edits.mjs';
 
 const methods = [['onCreate',2],['onDestroy',0],['onWindowStageCreate',1],
   ['onWindowStageDestroy',0],['onForeground',0],['onBackground',0],['updateBreakpoint',1]];
@@ -277,8 +277,11 @@ export async function verifyEntryAbilities(records) {
     await assert.rejects(async () => assert.deepEqual(await observe(callbackReceiver,app,{concurrent:true,reverse:true}),
       await observe(reference,app,{concurrent:true,reverse:true})),error => error instanceof assert.AssertionError); ++mutations;
     if (app === 'pasteboard') {
-      const altered = source.replace('this.curBp = "";',
-        'Object.defineProperty(this,"curBp",{value:"",writable:true,enumerable:true,configurable:true});');
+      const altered = editExpression(source, node =>
+        node.type === 'AssignmentExpression' && node.operator === '=' &&
+        memberName(node.left) === 'curBp' && node.right.type === 'Literal' && node.right.value === '',
+      (node, text) =>
+        `Object.defineProperty(${text(node.left.object)}, "curBp", {value: "", writable: true, enumerable: true, configurable: true})`);
       assert.notEqual(altered,source); new vm.SourceTextModule(altered);
       await assert.rejects(assignments(altered,app,false),error => error instanceof assert.AssertionError); ++mutations;
     }

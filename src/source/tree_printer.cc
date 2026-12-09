@@ -4941,7 +4941,9 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
     // Computed-property NamedEvaluation preserves runtime class.name without
     // inventing an immutable class-name binding that shadows a mutable module
     // export read inside a method. The wrapper is never exposed to user code.
-    if (member_gaps) append("/* INCOMPLETE class: unrecovered members */\n");
+    // A class expression can follow return or another line-sensitive token.
+    // Keep the gap comment on the same line as the expression it annotates.
+    if (member_gaps) append("/* INCOMPLETE class: unrecovered members */ ");
     if (form == ClassPrintForm::kExpression) { append("({["); quoted(tree.name); append("]: class {\n"); }
     else if (form == ClassPrintForm::kNamedExpression || form == ClassPrintForm::kBareNamedExpression || form == ClassPrintForm::kDeclaration) {
       append(form == ClassPrintForm::kNamedExpression ? "(class " : "class ");
