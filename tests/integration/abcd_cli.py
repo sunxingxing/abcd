@@ -28,10 +28,11 @@ def main():
             assert result.returncode == status, (args, result.returncode, result.stdout, result.stderr)
             return result
 
-        assert "decompile" in run().stdout
+        assert "d, decompile" in run().stdout
         assert "inspect" in run("--help").stdout
         assert "--output" in run("help", "decompile").stdout
         assert "--require-complete" in run("decompile", "--help").stdout
+        assert run("d", "--help").stdout == run("help", "d").stdout == run("help", "decompile").stdout
         assert "--json" in run("inspect", "-h").stdout
         assert re.fullmatch(r"abcd (?:[0-9a-f]{12,40}|source-archive)\n", run("--version").stdout)
         assert "Kind: dynamic" in run("inspect", sample.name).stdout
@@ -56,15 +57,20 @@ def main():
         explicit = artifacts(root / "explicit")
         assert "manifest.json" in {path.as_posix() for path in explicit}
         assert explicit == artifacts(root / "legacy")
+        alias = json.loads(run("d", sample.name, "-o", "alias", "--json", "--require-complete", *args).stdout)
+        assert alias["recovery"] == new["recovery"]
+        assert explicit == artifacts(root / "alias")
 
         default = root / "应用 sample.decompiled"
-        result = run("decompile", sample.name, "-j", "8")
+        result = run("d", sample.name, "-j", "8")
         assert f"Output: {default.name}" in result.stdout
         assert "complete" in result.stdout
         assert any(default.rglob("*.mjs"))
         assert not (default / "manifest.json").exists()
         assert "-o" in run("decompile", sample.name, status=1).stderr
         assert "--workers" in run("decompile", sample.name, "-j", "9", status=2).stderr
+        assert run("d", sample.name, "-j", "9", status=2).stderr == run(
+            "decompile", sample.name, "-j", "9", status=2).stderr
         assert "--output" in run("decompile", sample.name, "-o", status=2).stderr
         assert "cannot open input" in run("decompile", "missing.abc", status=1).stderr
         run("decompile", "-odash/", "-j8", "--", "-sample.abc")

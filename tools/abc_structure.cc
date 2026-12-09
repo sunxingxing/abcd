@@ -898,19 +898,25 @@ int Export(const std::filesystem::path& input,
 }
 enum class Command { kDecompile, kInspect };
 
+std::optional<Command> ParseCommand(std::string_view name) {
+  if (name == "d" || name == "decompile") return Command::kDecompile;
+  if (name == "inspect") return Command::kInspect;
+  return std::nullopt;
+}
+
 void PrintHelp(std::ostream& out, std::optional<Command> command = {}) {
   if (!command) {
     out << "abcd — decompile HarmonyOS ABC bytecode\n\n"
            "usage: abcd <command> [options]\n\n"
            "Commands\n"
-           "  decompile   Export recovered source files\n"
-           "  inspect     Identify an ABC file and report its version\n"
-           "  help        Show help for abcd or a command\n\n"
+           "  d, decompile   Export recovered source files\n"
+           "  inspect        Identify an ABC file and report its version\n"
+           "  help           Show help for abcd or a command\n\n"
            "Options\n"
            "  -h, --help     Show this help\n"
            "  -V, --version  Show the build revision\n\n"
            "Examples\n"
-           "  abcd decompile app.abc\n"
+           "  abcd d app.abc\n"
            "  abcd inspect app.abc\n"
            "  abcd help decompile\n";
     return;
@@ -923,6 +929,7 @@ void PrintHelp(std::ostream& out, std::optional<Command> command = {}) {
     return;
   }
   out << "usage: abcd decompile [options] <input.abc>\n\n"
+         "Alias: abcd d\n"
          "Export recovered source. Use --debug-artifacts for per-record diagnostics.\n\n"
          "Options\n"
          "  -o, --output <dir>   New output directory (default: <input-stem>.decompiled beside input)\n"
@@ -933,9 +940,9 @@ void PrintHelp(std::ostream& out, std::optional<Command> command = {}) {
          "  -h, --help          Show this help\n"
          "  --                  End option parsing\n\n"
          "Examples\n"
-         "  abcd decompile app.abc\n"
-         "  abcd decompile app.abc -o app-debug --debug-artifacts\n"
-         "  abcd decompile app.abc -o app-source --json --require-complete\n\n"
+         "  abcd d app.abc\n"
+         "  abcd d app.abc -o app-debug --debug-artifacts\n"
+         "  abcd d app.abc -o app-source --json --require-complete\n\n"
          "Record selection and diagnostics\n"
          "  --entities <file>   Select record IDs, one decimal ID per line\n"
          "  --shard <k/n>       Export shard k of n, numbered from 0\n"
@@ -1031,14 +1038,15 @@ int Run(std::span<const std::string_view> args) {
     return 2;
   };
   if (args.front() == "help") {
-    if (args.size() == 2 && args[1] == "decompile") PrintHelp(std::cout, Command::kDecompile);
-    else if (args.size() == 2 && args[1] == "inspect") PrintHelp(std::cout, Command::kInspect);
-    else return cli_error("expected 'help', 'help decompile', or 'help inspect'");
+    const auto command = args.size() == 2 ? ParseCommand(args[1]) : std::nullopt;
+    if (!command) return cli_error("expected 'help', 'help d', 'help decompile', or 'help inspect'");
+    PrintHelp(std::cout, command);
     return EXIT_SUCCESS;
   }
-  const bool inspect = args.front() == "inspect";
-  const bool legacy = !inspect && args.front() != "decompile";
-  const auto command = inspect ? Command::kInspect : Command::kDecompile;
+  const auto named_command = ParseCommand(args.front());
+  const bool legacy = !named_command;
+  const auto command = named_command.value_or(Command::kDecompile);
+  const bool inspect = command == Command::kInspect;
   if (!legacy) args = args.subspan(1);
 
   const auto json_format = legacy ? ResultFormat::kLegacyJson : ResultFormat::kJson;

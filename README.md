@@ -18,19 +18,19 @@ record 结构和部分函数体可输出源码。解码、方法体源码准入�
 ## 导出反编译源码
 
 ```bash
-abcd decompile app.abc                        # 导出到 ABC 旁边的 app.decompiled/
-abcd decompile app.abc -o app-source -j 8     # 指定输出目录和并发数
-abcd inspect app.abc                          # 查看 ABC 类型、版本和字节数
-abcd decompile app.abc -o app-debug --debug-artifacts
-abcd decompile app.abc -o app-ci --json --require-complete
-abcd decompile --help                         # 查看该命令支持的选项
-abcd --version                                # 查看构建版本
+abcd d app.abc                            # 导出到 ABC 旁边的 app.decompiled/
+abcd d app.abc -o app-source -j 8          # 指定输出目录和并发数
+abcd inspect app.abc                      # 查看 ABC 类型、版本和字节数
+abcd d app.abc -o app-debug --debug-artifacts
+abcd d app.abc -o app-ci --json --require-complete
+abcd d --help                             # 查看该命令支持的选项
+abcd --version                            # 查看构建版本
 ```
 
-`decompile` 默认只写源码，并自动选择最多 8 个 worker。输出目录必须是新目录；
+`d` 是 `decompile` 的简写。该命令默认只写源码，并自动选择最多 8 个 worker。输出目录必须是新目录；
 重复执行时可用 `-o` 指定另一个目录。需要记录清单、结构和源码位置映射时，
 添加 `--debug-artifacts`。路径含空格时用引号包住，文件名以短横线开头时可用
-`--`，例如 `abcd decompile -- -app.abc`。
+`--`，例如 `abcd d -- -app.abc`。
 
 `decompile` 和 `inspect` 均支持 `--json`，标准输出为一份 JSON，诊断写到标准错误。
 正式 `decompile` 命令的 `recovery` 对象在普通和调试模式使用同一组字段。
