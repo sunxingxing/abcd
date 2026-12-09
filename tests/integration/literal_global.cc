@@ -34,8 +34,9 @@ abc::MethodBody Body(std::uint32_t count, bool buffered, bool direct, bool barri
   code.insert(code.end(), {op(abc::Opcode::kLDA_V8), 0, op(abc::Opcode::kRETURN)});
   return test::Body(code);
 }
-std::uint64_t Run(abc::ProfileId profile, std::uint32_t count, bool buffered = false, bool direct = false, bool print = false) {
-  const auto body = Body(count, buffered, direct);
+std::uint64_t Run(abc::ProfileId profile, std::uint32_t count, bool buffered = false, bool direct = false, bool print = false,
+                  bool barrier = false) {
+  const auto body = Body(count, buffered, direct, barrier);
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(2, 0, {}));
   RouteInputIdentity identity; identity.profile = profile;
   identity.contract = kSourceContract;  // Source target; raw runtime facts are checked separately.
@@ -52,23 +53,35 @@ std::uint64_t Run(abc::ProfileId profile, std::uint32_t count, bool buffered = f
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     if (!std::holds_alternative<ValueGlobalRead>(graph.ops[i].operation)) continue;
     global_reads.push_back({static_cast<std::uint32_t>(i)});
-    test::Check(evaluation.operations[i].kind == EvaluationKind::kNestedLiteral);
+    if (!barrier) test::Check(evaluation.operations[i].kind == EvaluationKind::kNestedLiteral);
   }
   test::Check(global_reads.size() == count);
-  if (count == 2) {
-    const auto blocked_body = Body(count, buffered, direct, true);
-    const auto blocked_input = std::get<FunctionInput>(FunctionInput::Build(identity, {300}, {100}, blocked_body, frame,
-        InputCaptureMode::kClosed));
-    const auto blocked_values = std::get<FunctionValues>(BuildFunctionValues(blocked_input, blocked_body, frame));
-    test::Check(std::get<EvaluationFailure>(BuildEvaluationPlan(blocked_values.graph)) == EvaluationError::kUnsupportedOperation);
+  if (count == 2 && !barrier) {
+    constexpr auto legacy_contract = SourceContract::kLanguageSourceV8;
     auto unsupported = graph;
     std::get<ValueGlobalRead>(unsupported.ops[global_reads.front().value].operation).lookup = GlobalLookup::kVar;
-    test::Check(std::holds_alternative<LiteralError>(BuildLiteralPlan(unsupported, {}, {}, {}, {}, nullptr, nullptr, SourceContract::kLanguageSourceV8)));
+    const auto legacy = BuildLiteralPlan(unsupported, {}, {}, {}, {}, nullptr, nullptr, legacy_contract);
+    if (direct) {
+      test::Check(std::holds_alternative<LiteralError>(legacy));
+    } else {
+      test::Check(std::holds_alternative<LiteralPlan>(legacy));
+      const auto& staged = std::get<LiteralPlan>(legacy);
+      test::Check(!staged.objects.empty() && staged.objects.front().form == LiteralForm::kStatements);
+      test::Check(std::holds_alternative<std::uint64_t>(
+          VerifyLiteralPlan(unsupported, staged, {}, {}, {}, {}, nullptr, nullptr, legacy_contract)));
+    }
+
     auto shared = graph;
     for (const auto& op : graph.ops) if (std::holds_alternative<ValueReturn>(op.operation))
       test::Check(!ReplaceUse(shared, op.first_use, *graph.ops[global_reads.front().value].result));
     test::Check(std::holds_alternative<ValueFlowProof>(VerifyValueFlow(shared)));
-    test::Check(std::holds_alternative<LiteralError>(BuildLiteralPlan(shared)));
+    const auto retained = BuildLiteralPlan(shared);
+    test::Check(std::holds_alternative<LiteralPlan>(retained));
+    const auto& staged = std::get<LiteralPlan>(retained);
+    const auto read = global_reads.front().value;
+    test::Check(staged.nested.empty() || !staged.nested[read]);
+    test::Check(std::holds_alternative<std::uint64_t>(VerifyLiteralPlan(shared, staged)));
+
     auto forged = evaluation;
     forged.literals->nested[global_reads.front().value].reset();
     test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, forged)));
@@ -93,6 +106,17 @@ std::uint64_t Run(abc::ProfileId profile, std::uint32_t count, bool buffered = f
   const std::vector<ConstantProperty> properties{{NameId{1}, NullLiteral{}}};
   const ExpressionConstants resolved{constants, syntax.names.size(), 0, {}, properties};
   const auto built = BuildFunctionTree(graph, control, evaluation, std::move(syntax), resolved);
+  if (barrier) {
+    test::Check(evaluation.literals->objects.front().form == LiteralForm::kStatements);
+    auto forged = evaluation;
+    forged.literals->objects.front().form = LiteralForm::kExpression;
+    test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, forged)));
+    test::Check(std::holds_alternative<FunctionTreeFailure>(built));
+    const auto& failure = std::get<FunctionTreeFailure>(built);
+    test::Check(failure == FunctionTreeError::kExpression);
+    test::Check(std::holds_alternative<ExpressionFailure>(failure.cause));
+    return evaluation.work;
+  }
   test::Check(std::holds_alternative<ConstructedFunction>(built));
   const auto& tree = std::get<ConstructedFunction>(built).tree;
   test::Check(tree.recovery_issues.empty());
@@ -117,6 +141,7 @@ int main(int argc, char** argv) {
     return 0;
   }
   for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206, abc::ProfileId::kDynamic1301}) {
+    Run(profile, 2, false, false, false, true);
     for (const bool buffered : {false, true}) for (const bool direct : {false, true}) {
       std::uint64_t previous = 0;
       for (const auto count : {1U, 2U, 200U, 201U, 402U}) {
