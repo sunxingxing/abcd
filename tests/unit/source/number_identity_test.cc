@@ -13,16 +13,23 @@ template<class T,class V>T Take(V value) {
   Check(std::holds_alternative<T>(value));return std::get<T>(std::move(value));
 }
 void Case(unsigned count) {
+  constexpr std::uint8_t argument = 0;
+  constexpr std::uint8_t consumer = 1;
   std::vector<std::uint8_t> bytes;
   for(unsigned i=0;i<count;++i) {
     bytes.push_back(static_cast<std::uint8_t>(abc::Opcode::kLDAI_IMM32));
     for(unsigned shift=0;shift<32;shift+=8)bytes.push_back((i>>shift)&255);
     bytes.push_back(static_cast<std::uint8_t>(abc::Opcode::kTONUMERIC_IMM8));bytes.push_back(0);
-    bytes.push_back(static_cast<std::uint8_t>(abc::Opcode::kSTA_V8));bytes.push_back(0);
+    // Keep each conversion observable as a call argument. Overwriting the
+    // accumulator alone leaves only the final pure identity live.
+    bytes.insert(bytes.end(), {
+        static_cast<std::uint8_t>(abc::Opcode::kSTA_V8), argument,
+        static_cast<std::uint8_t>(abc::Opcode::kLDA_V8), consumer,
+        static_cast<std::uint8_t>(abc::Opcode::kCALLARG1_IMM8_V8), 0, argument});
   }
   bytes.push_back(static_cast<std::uint8_t>(abc::Opcode::kRETURN));
   const auto body=test::Body(bytes);
-  const auto frame=Take<abc::FrameLayout>(abc::BuildFrameLayout(1,0,{}));
+  const auto frame=Take<abc::FrameLayout>(abc::BuildFrameLayout(1,1,{}));
   RouteInputIdentity identity;identity.profile=abc::ProfileId::kDynamic1206;identity.contract=SourceContract::kLanguageSourceV5;
   const auto input=Take<FunctionInput>(FunctionInput::Build(identity,{10},{20},body,frame,InputCaptureMode::kClosed));
   const auto values=Take<FunctionValues>(BuildFunctionValues(input,body,frame));const auto& graph=values.graph;
@@ -30,8 +37,10 @@ void Case(unsigned count) {
   const auto evaluation=Take<EvaluationPlan>(BuildEvaluationPlan(graph));
   FunctionSyntax syntax{};syntax.identity=identity;syntax.method={20};syntax.owner={0};
   syntax.callable=CallableKind::kFunction;syntax.strictness=Strictness::kStrict;
+  syntax.names={u"consume"};
+  syntax.parameters={{NameId{0},NameEvidence::kDebugRange}};
   std::vector<ExpressionConstant> constants(graph.ops.size());
-  const ExpressionConstants resolved{constants,0,0};
+  const ExpressionConstants resolved{constants,syntax.names.size(),0};
   const auto build=[&](SemanticBudget budget={}){return BuildFunctionTree(graph,control,evaluation,syntax,resolved,budget);};
   const auto made=Take<ConstructedFunction>(build());Check(made.flow&&made.flow->original);
   const auto& tree=made.tree;const auto& original=*made.flow->original;
