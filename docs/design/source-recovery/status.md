@@ -1,5 +1,14 @@
 # 当前状态
 
+## Linux 符号版本回移与发布基线（2026-12-09）
+
+- AlmaLinux 9 的 x86 构建通过编译和定向测试，最终 ELF 仍引用
+  `GLIBC_2.35`，打包关卡按预期拒绝。9.5 和 9.6 归档中的部分 libc
+  也导出了这一版本。改用固定摘要的 AlmaLinux 8 构建和冒烟，保留
+  `GLIBC_2.34` 的版本上限。对当前 i686 与 AArch64 的 AlmaLinux 8
+  RPM 读取 ELF 版本表，libc 最高均为 `GLIBC_2.28`。
+  [x86 基线 CI](https://github.com/sunxingxing/abcd/actions/runs/48299467731)
+
 ## 捕获变量在字面量与异常路径中的行为对照（2026-12-09）
 
 - `retained_literal_snapshot_source_test` 的 O0/O2 捕获异常夹具可以完整发布。

@@ -55,11 +55,11 @@ jobs:
           ELF_CLASS: ${{ matrix.elf-class }}
           ELF_MACHINE: ${{ matrix.elf-machine }}
         run: |
-          # AlmaLinux 9 supplies the glibc headers, libraries and runtime
-          # used by both the linker and the packaged executable's smoke test.
+          # AlmaLinux 8 links both architectures below the glibc 2.34 target.
+          # AlmaLinux 9 backports symbols versioned GLIBC_2.35.
           docker run --rm --mount "type=bind,src=$PWD,dst=/workspace" -w /workspace \
             -e ARTIFACT -e TARGET_ARCH -e ELF_CLASS -e ELF_MACHINE \
-            almalinux:9@sha256:02df05719ef287ebd0df0a1eedb9172a00bd70703aed7b25660e426b8e0d6047 \
+            almalinux:8@sha256:768bedc30fe0a536adb0a65d2eddb7caad364e514fbddd0ae9e026975f590342 \
             bash tools/build_linux_release.sh
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
