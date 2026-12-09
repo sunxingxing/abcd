@@ -198,7 +198,7 @@ def main(argv):
     build.add_argument("name", type=artifact_name)
     build.add_argument("--target", default="abc_structure")
     build.add_argument("--jobs", type=int, default=4)
-    export = actions.add_parser("decompile", help="write a named abc_structure export")
+    export = actions.add_parser("decompile", help="write a named abcd export")
     export.add_argument("input", type=Path)
     export.add_argument("name", type=artifact_name)
     export.add_argument("--build", default="release", type=artifact_name)
@@ -236,9 +236,9 @@ def main(argv):
     exports = root / "decompile"
     with ExitStack() as stack:
         build_lock = stack.enter_context(lease(builds, shared=True))
-        tool = builds / profile_name(source, root, args.build) / "abc_structure"
+        tool = builds / profile_name(source, root, args.build) / "abcd"
         if not tool.is_file():
-            raise ValueError(f"build abc_structure first: {tool}")
+            raise ValueError(f"build the abcd executable first: {tool}")
         scope = None
         if args.scope:
             scope, output_locks = stack.enter_context(decompile_scope(exports, args.scope))

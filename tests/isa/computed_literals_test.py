@@ -11,7 +11,7 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tests/support/isa'))
 from oracle_evidence import sha, record_node
-STRUCTURE = Path(os.environ.get('ABCD_COMPUTED_LITERALS_STRUCTURE', ROOT / 'build/regression/abc_structure'))
+STRUCTURE = Path(os.environ.get('ABCD_COMPUTED_LITERALS_STRUCTURE', ROOT / 'build/regression/abcd'))
 FIX = ROOT / 'tests/fixtures/isa/computed_literals'
 HARNESS = ROOT / 'tests/integration/computed_literals.mjs'
 

@@ -17,7 +17,7 @@ record 结构和部分函数体可输出源码。解码、方法体源码准入�
 
 ## 导出反编译源码
 
-`abc_structure 输入.abc 输出目录` 直接按包路径写入源码。输出目录须是新目录。
+`abcd 输入.abc 输出目录` 直接按包路径写入源码。输出目录须是新目录。
 
 ### 本机产物目录
 
@@ -31,13 +31,13 @@ python3 tools/artifacts.py decompile samples/big.abc big-run -- --workers 8
 python3 tools/artifacts.py clean
 ```
 
-`build` 默认编译 `abc_structure`，通过 `--target` 选用其他目标。构建目标如果
+`build` 默认生成 `abcd`（CMake 目标 `abc_structure`），通过 `--target` 选用其他目标。构建目标如果
 需要指定本地依赖路径，用 `--` 传入已有的 CMake 配置参数。反编译输出按任务名保存，
 额外参数由 `--` 传给反编译器。
 
 超限时从最旧的闲置产物开始清理，优先保留刚完成的结果。如果单个结果已超过
 上限，则删除该结果并返回错误。需长期保存的交付物请移到归档目录。旧 `build/`
-和 `out/` 目录保留历史证据和交付物。直接调用 CMake 或 `abc_structure` 写入
+和 `out/` 目录保留历史证据和交付物。直接调用 CMake 或 `abcd` 写入
 受管目录后，可用 `clean` 应用同一规则。
 需要排查反编译结果时，添加 `--debug-artifacts`。此时 `sources/` 存放同一份源码，
 `positions/` 存放字节码与源码位置映射，`records/` 存放原始模块元数据及结构声明，
@@ -66,7 +66,7 @@ python3 tools/artifacts.py clean
 按迭代器获取、迭代结果对象检查、显式接收者调用的顺序传入目标 realm 中的不可变词法绑定名。
 
 ```bash
-abc_structure input.abc output --workers 8 \
+abcd input.abc output --workers 8 \
   --host-iterator-bindings arkAcquireIterator arkCheckIteratorResult arkCallReceiver
 ```
 

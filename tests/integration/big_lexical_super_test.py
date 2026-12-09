@@ -14,7 +14,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 INPUT = ROOT / 'samples/big.abc'
-CLI = Path(os.environ.get('ABCD_SOURCE_TOOL', ROOT / 'build/regression/abc_structure'))
+CLI = Path(os.environ.get('ABCD_SOURCE_TOOL', ROOT / 'build/regression/abcd'))
 RECORDS = (4507795, 4519528, 4539206, 4542884, 4563000, 4585510, 7124704, 8249857)
 INPUT_SHA256 = 'd22cdea75382a934a3c6a8b80ba5c6d9910dc4d7814e55d305902d28721bb242'
 
