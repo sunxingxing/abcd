@@ -276,7 +276,7 @@ class Enclosure {
 }
 ExceptionTopology ComposeOrdinaryEnclosures(ExceptionTopology base, const ExceptionPlan& plan,
     const ValueProgram& graph, std::span<const CloseIterationBoundary> iterations,
-    ControlQuota& quota, std::size_t* peak_bytes) {
+    ControlQuota& quota, std::size_t* peak_bytes, const CompletionPorts* completion_ports) {
   const auto grant = quota.Remaining();
   ControlQuota wrapping(grant);
   wrapping.Admit(ControlTopologyBytes(base, wrapping), 1);
@@ -290,7 +290,7 @@ ExceptionTopology ComposeOrdinaryEnclosures(ExceptionTopology base, const Except
   composition.Admit(enclosed.order.capacity(), sizeof(TryId));
   const auto before_loops = composition.Remaining();
   std::size_t loop_peak = 0;
-  ComposeExceptionLoops(enclosed.topology, {enclosed.order, enclosed.regions}, graph, composition,
+  ComposeExceptionLoops(enclosed.topology, {enclosed.order, enclosed.regions, completion_ports}, graph, composition,
       TryExitMode::kLexical, peak_bytes ? &loop_peak : nullptr);
   if (peak_bytes) *peak_bytes = std::max(grant.bytes - wrapping.Remaining().bytes,
       grant.bytes - before_loops.bytes + loop_peak);

@@ -321,7 +321,7 @@ ExceptionTopology ProjectProtocolControl(const ValueProgram& graph, const Except
   // topology and admits any old/new reserve overlap.
   if (base.ordinary) {
     auto topology = ComposeOrdinaryEnclosures(std::move(base.topology), regions, graph,
-        owner.Summary().iterations, quota, peak_bytes);
+        owner.Summary().iterations, quota, peak_bytes, owner.Summary().completion_ports.get());
     if (peak_bytes) *peak_bytes = std::max(*peak_bytes, grant.bytes - projection.Remaining().bytes);
     return topology;
   }

@@ -76,6 +76,15 @@ class CompletionPorts(unittest.TestCase):
      executable = out/'node-source.mjs'
      executable.write_text(text)
     subprocess.run(['node','--check',executable],check=True,capture_output=True)
+    if fixture.get('ark_reanchored_cleanup'):
+     oracle=HARNESS.with_name('reanchored_close_cleanup.mjs')
+     subprocess.run(['node',oracle,executable],check=True)
+     continue
+    if fixture.get('ark_terminal_reentry_trace_sha256'):
+     oracle=HARNESS.with_name('terminal_close_reentry.mjs')
+     observed=subprocess.check_output(['node',oracle,executable]).strip()
+     self.assertEqual(hashlib.sha256(observed).hexdigest(),fixture['ark_terminal_reentry_trace_sha256'])
+     continue
     snapshot=fixture.get('closed_throw_snapshot_sha256')
     if snapshot:
      oracle=HARNESS.with_name('closed_throw_snapshots.mjs')
