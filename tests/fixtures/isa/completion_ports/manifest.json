@@ -471,10 +471,7 @@
     "tests/fixtures/isa/completion_ports/reanchored_close_cleanup.js"
    ],
    "profile": 6,
-   "refusal": {
-    "domain": "abcd::source::ExceptionControlError",
-    "value": 3
-   }
+   "ark_reanchored_cleanup": true
   },
   {
    "source": "tests/fixtures/isa/completion_ports/reanchored_close_cleanup.js",
@@ -494,10 +491,7 @@
     "tests/fixtures/isa/completion_ports/reanchored_close_cleanup.js"
    ],
    "profile": 6,
-   "refusal": {
-    "domain": "abcd::source::ExceptionControlError",
-    "value": 3
-   }
+   "ark_reanchored_cleanup": true
   },
   {
    "source": "tests/fixtures/isa/completion_ports/terminal_close_return.js",
@@ -578,10 +572,7 @@
     "tests/fixtures/isa/completion_ports/terminal_close_reentry.js"
    ],
    "profile": 6,
-   "refusal": {
-    "domain": "abcd::source::ExceptionControlError",
-    "value": 3
-   }
+   "ark_terminal_reentry_trace_sha256": "8dfa6d55f7624cd801ba9e697532774a26299dcf970e347571398abc7cc921e6"
   },
   {
    "source": "tests/fixtures/isa/completion_ports/retained_close_return.js",

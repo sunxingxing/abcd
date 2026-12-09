@@ -1,4 +1,5 @@
 #include "exception_topology.h"
+#include "completion_ports.h"
 #include "iterator_continuation.h"
 
 #include <algorithm>
@@ -385,6 +386,47 @@ class Composition {
     Require(header && header->value < headers_.size() && headers_[header->value], Error::kCrossEntry);
     return *header;
   }
+  bool RetainsReanchoredDispatch(OpId op, std::optional<TryId> protection) {
+    if (!protection || protection->value >= regions_.regions.size() ||
+        protection->value >= t_.mapping.regions.size()) return false;
+    const auto& retained = t_.mapping.regions[protection->value];
+    if (!retained) return false;
+    const auto instruction = graph_.phases[graph_.ops[op.value].block.value].instruction;
+    const auto& body = regions_.regions[protection->value].body;
+    if (instruction.value < body.begin.value || instruction.value >= body.end.value) return false;
+    const auto* catch_phase = std::get_if<PhaseControlUnit>(&t_.mapping.units[retained->handler.value]);
+    if (!catch_phase) return false;
+
+    // Phase import and its replay check the sorted op-to-exit correspondence.
+    const auto& exits = graph_.exceptional_exits;
+    const auto exit = std::lower_bound(exits.begin(), exits.end(), op,
+        [&](const auto& edge, auto key) { quota_.Work(); return edge.op < key; });
+    if (exit == exits.end() || exit->op != op || !exit->handler) return false;
+    if (exit->handler->dispatch.region == *protection && exit->handler->entry == catch_phase->block)
+      return true;
+
+    // An exception after the iterator is closed can still enter its physical
+    // close handler. The qualified entry proves it bypasses the close action;
+    // VerifyForOfRecovery checks the resulting dispatch against the source.
+    const auto* ports = regions_.completion_ports;
+    if (!ports) return false;
+    const auto block = graph_.ops[op.value].block;
+    const auto& source = graph_.blocks[block.value];
+    for (const auto& edge : std::span(graph_.edges).subspan(source.first_edge.value, source.edge_count)) {
+      quota_.Work();
+      if (edge.kind != FlowEdgeKind::kException || edge.target != exit->handler->entry) continue;
+      const CompletionEdge key{graph_.phases[block.value].input, edge.successor};
+      const auto entry = std::lower_bound(ports->entries.begin(), ports->entries.end(), key,
+          [&](const auto& row, auto k) { quota_.Work(); return row.original.edge < k; });
+      if (entry == ports->entries.end() || entry->original.edge != key ||
+          entry->disposition != CompletionPortDisposition::kClosedThrow) return false;
+      const auto index = static_cast<std::size_t>(entry - ports->entries.begin());
+      Require(index < ports->roots.size());
+      const auto root = ports->roots[index];
+      return root && *root < ports->qualified.size() && !ports->qualified[*root].executes;
+    }
+    return false;
+  }
   void CheckReanchoredContinuation(ControlNodeId target) {
     if (close_reviewed_.empty()) {
       quota_.Size(close_reviewed_, t_.blocks.size());
@@ -423,11 +465,12 @@ class Composition {
         quota_.Work();
         const auto& op = graph_.ops[o];
         if (op.life == ValueLife::kRemoved) continue;
-        // The existing port proves the close itself. Reanchoring does not
-        // prove how a later throw or resumption in the retained arm dispatches.
-        Require(op.exceptional == ExceptionalCompletion::kImpossible &&
-            !std::holds_alternative<ValueAwait>(op.operation) &&
+        // A retained throw uses its ordinary catch or a qualified closed
+        // dispatch. Resumptions still require an independent placement proof.
+        Require(!std::holds_alternative<ValueAwait>(op.operation) &&
             !std::holds_alternative<ValueYield>(op.operation), Error::kCrossEntry);
+        Require(op.exceptional == ExceptionalCompletion::kImpossible ||
+            RetainsReanchoredDispatch({o}, protection), Error::kCrossEntry);
       }
       const auto& control = t_.blocks[id.value];
       for (std::uint8_t a = 0; a < control.arc_count; ++a)

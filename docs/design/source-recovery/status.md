@@ -2530,6 +2530,18 @@ WebPiP 使用 `--bundle-descriptor /system/etc/window/resources/web_pip_content.
   `reanchored_close_cleanup` 和 `terminal_close_reentry` 两档均保留拒绝。
   真实记录仍为部分恢复，与上次定向导出的 6 份文件逐字节一致。
   [定向结果](../../../artifacts/decompile/goal-recent-dispatch-nearby/results.json)
+- 关闭后重接的续接允许原普通异常边保持在同一保留处理器内，也可消费完成端口中
+  已核对的 `kClosedThrow` 入边。按原阶段及边序号查找端口，确认其根状态不再执行
+  关闭，再由源码恢复校验独立核对最终异常目的地。暂停仍需独立的摆放证明。
+  `reanchored_close_cleanup` O0/O2 和 `terminal_close_reentry` O2 转完整，
+  后者 O0 保留拒绝。回编两档输出，Ark 实测 46 组场景与原字节码一致，
+  包括因清理抛错重新进入清理、异常对象身份、下一批迭代器获取及覆盖返回。
+  9 项定向 CTest 通过。Ark 回编仅将字符串导出别名改写成等价标识符以兼容 SDK 解析。
+  [正式定向导出](../../../artifacts/decompile/goal-reanchor-qualified-dispatch)
+- 真实 `loadActivities` 的 6 份制品仍与上轮逐字节一致。
+  临时在 PC `97901` 截断的复验也确认 PC `21753` 的异常边
+  （工作 phase `11788`，后继序号 1）还没有限定完成端口，继续拒绝移动。
+  已撤回定向诊断，未运行全库回归。验证构建包含工作区原有的默认参数改动。
 
 ## 外部动态 ABC · 分相短路臂中的嵌套调用实参（2026-12-08）
 
