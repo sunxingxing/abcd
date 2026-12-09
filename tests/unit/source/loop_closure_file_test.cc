@@ -1402,8 +1402,22 @@ std::string Emit(abc::ProfileId profile, ParentShape shape, ChildShape child_sha
       InspectFamilyValues(file, header, index, lookup, {1}, identity, nullptr,
                           positions, FamilyInspectMode::kSourceDraft);
   test::Check(unlink(path) == 0);
-  if (generator && missing != MissingCell::kNone) {
+  // A leading copy consumes the fixed taken-RETURN accumulator. It is
+  // checked by the cleanup proof and the normal source publication below.
+  const bool return_test_copy = generator && missing == MissingCell::kYieldReturnReadAccumulator &&
+      cleanup_control == CleanupControl::kSequence;
+  if (generator && missing != MissingCell::kNone && !return_test_copy) {
     test::Check(!report.value("draft_prepared", false) && !report.contains("draft_source"));
+    if (missing == MissingCell::kYieldPreludeCall) {
+      // The invocation-time call remains in the tree. Publication refuses to
+      // move it into the generator body, where it would run on first next().
+      test::Check(report.value("family_tree_prepared", false));
+      const auto& failure = report.at("draft_failure");
+      test::Check(failure.at("kind") == static_cast<unsigned>(source::TreePrintError::kUnsupportedContext));
+      test::Check(failure.at("structure_error") == static_cast<unsigned>(source::TreeStructureError::kOwnership));
+      test::Check(failure.at("location").at("method") == kGetter && failure.at("written_bytes") == 0);
+      return {};
+    }
     test::Check(report.at("failed_method") == kGetter);
     if (missing == MissingCell::kDelegatePool) {
       // Corrupt pool metadata must retain its typed metadata failure.
@@ -1430,7 +1444,7 @@ std::string Emit(abc::ProfileId profile, ParentShape shape, ChildShape child_sha
     test::Check(report.at("input_error") == static_cast<unsigned>(analysis::SemanticProofError::kInternalValue));
     return {};
   }
-  if (missing != MissingCell::kNone) {
+  if (missing != MissingCell::kNone && !return_test_copy) {
     if (!report.contains("family_error")) std::cerr << report << '\n';
     // Conditional Language facts must not invent a parent's missing storage,
     // including write-only captures accessed exclusively from a catch handler.
@@ -1820,6 +1834,11 @@ int main(int argc, char** argv) {
         std::cout << nlohmann::json{{"source", Emit(profile, shape, ChildShape::kYieldFinallyReturn, MissingCell::kNone, false, 2,
             CopyEncoding::kV8, 1, caught ? YieldFinalizer::kInjectedConditional : YieldFinalizer::kInjectedConditionalUncaught)},
             {"catch_parent", shape == ParentShape::kCatch}, {"caught", caught}}.dump() << '\n';
+    for (const auto encoding : {BranchEncoding::k8, BranchEncoding::k16, BranchEncoding::k32})
+      std::cout << nlohmann::json{{"source", Emit(abc::ProfileId::kDynamic1206, ParentShape::kNormal,
+          ChildShape::kYieldFinallyReturn, MissingCell::kYieldReturnReadAccumulator, false, 2,
+          CopyEncoding::kV8, 1, YieldFinalizer::kInjectedConditional, {encoding, encoding})},
+          {"caught", true}, {"catch_parent", false}}.dump() << '\n';
     return 0;
   }
   if (argc == 2 && std::string_view(argv[1]) == "--yield-return-conditional-many-json") {
@@ -1858,6 +1877,11 @@ int main(int argc, char** argv) {
               std::cout << nlohmann::json{{"source", Emit(profile, shape, ChildShape::kYieldFinallyReturn, MissingCell::kNone, false, 1,
                   CopyEncoding::kV8, 1, different ? YieldFinalizer::kInjectedDifferentCallee : YieldFinalizer::kInjectedReturn, {returning, throwing})},
                   {"different", different}, {"catch_parent", shape == ParentShape::kCatch}}.dump() << '\n';
+    for (const auto encoding : {BranchEncoding::k8, BranchEncoding::k16, BranchEncoding::k32})
+      std::cout << nlohmann::json{{"source", Emit(abc::ProfileId::kDynamic1206, ParentShape::kNormal,
+          ChildShape::kYieldFinallyReturn, MissingCell::kYieldReturnReadAccumulator, false, 1,
+          CopyEncoding::kV8, 1, YieldFinalizer::kInjectedReturn, {encoding, encoding})},
+          {"different", false}, {"catch_parent", false}}.dump() << '\n';
     return 0;
   }
   if (argc == 2 && std::string_view(argv[1]) == "--yield-return-many-json") {
@@ -1876,11 +1900,11 @@ int main(int argc, char** argv) {
     for (const auto encoding : {BranchEncoding::k8, BranchEncoding::k16, BranchEncoding::k32})
       for (const auto missing : {MissingCell::kYieldReturnReadResult, MissingCell::kYieldReturnWriteResult,
                                 MissingCell::kYieldReturnReadMode,
-                                MissingCell::kYieldReturnReadState, MissingCell::kYieldReturnWriteState, MissingCell::kYieldReturnReadAccumulator})
+                                MissingCell::kYieldReturnReadState, MissingCell::kYieldReturnWriteState})
         Emit(abc::ProfileId::kDynamic1206, ParentShape::kNormal, ChildShape::kYieldFinallyReturn, missing, false, 1,
             CopyEncoding::kV8, 1, YieldFinalizer::kInjectedReturn, {encoding, encoding});
     for (const auto encoding : {BranchEncoding::k8, BranchEncoding::k16, BranchEncoding::k32})
-      for (const auto missing : {MissingCell::kYieldReturnReadAccumulator, MissingCell::kYieldCleanupEscape, MissingCell::kYieldCleanupExternalEntry})
+      for (const auto missing : {MissingCell::kYieldCleanupEscape, MissingCell::kYieldCleanupExternalEntry})
         Emit(abc::ProfileId::kDynamic1206, ParentShape::kNormal, ChildShape::kYieldFinallyReturn, missing, false, 1,
             CopyEncoding::kV8, 1, YieldFinalizer::kInjectedConditional, {encoding, encoding});
     return 0;
