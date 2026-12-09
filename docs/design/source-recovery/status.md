@@ -1,5 +1,12 @@
 # 当前状态
 
+## CLI 短命令 `abcd d`（2026-12-09）
+
+- `d` 和 `decompile` 使用同一个命令入口。README 与帮助优先展示短写，
+  `abcd d --help` 和 `abcd help d` 显示同一份选项。用 8 worker 比对调试制品，
+  短写和全称逐字节一致，恢复摘要与参数错误退出码相同。本机三项定向 CTest 通过。
+  [CLI 契约测试](../../../tests/integration/abcd_cli.py)
+
 ## CLI 恢复摘要和严格验收（2026-12-09）
 
 - `abcd decompile` 将日常选项、记录筛选和 Ark 宿主选项分组。正式命令的 JSON
