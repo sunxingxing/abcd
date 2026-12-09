@@ -13,11 +13,12 @@ results; pending-throw priority; thrown undefined/null; and rejection logs.
 `completion_ports/single_iteration.js` is also promoted to differential coverage.
 This is source/Node evidence, not a claim of Ark runtime execution.
 
-`for_await.js` retains the exact unsupported-instruction cause chain. The nested
-unconditional-return negative still refuses at the older close-entry continuation
-owner, before a missing-natural-loop placement witness exists. This increment
-cannot activate from that lower failure. Unrelated multi-exit user tries retain
-their existing refusal in the completion-ports fixture.
+`for_await.js` adds 1,388 comparisons for a single iteration over synchronous
+and asynchronous iterator sources. `nested_return_refused.js` adds 694
+comparisons for the nested unconditional return, including independent inner
+and outer close failures, original throw priority, and both receiver identities.
+Unrelated multi-exit user tries have separate coverage in the completion-ports
+fixture.
 
 Run `python3 tests/isa/single_pass_test.py` and
 `python3 tests/isa/single_pass_scale_test.py`. The C++ test mutates entry, coverage,

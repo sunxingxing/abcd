@@ -11,10 +11,16 @@ enter the engine.
   transparent acquisition-input rethrow nested inside the user try. Its route
   must end at the retained user catch, not at caller exit. Node also throws
   from that getter before iterator acquisition.
-- `async`: await in the body, surrounded by the user try. The separate raw
-  resume/rejection correspondence remains refused, not counted as a pass.
-- `finally`: a source finalizer surrounding the loop/catch. The separate
-  pending-completion/finalizer correspondence remains refused.
+- `async`: await in the body, surrounded by the user try. The behavior test
+  covers both fulfillment and rejection.
+- `finally`: a finalizer surrounding the loop and catch, checked for both
+  O0 and default builds. The SDK keeps the first finalizer call of a pending
+  return protected. If that call throws, the try copy enters the user catch
+  and the catch copy enters the rethrow handler. Each runs the finalizer
+  again. Each original ABC matched the recovered module
+  after recompilation in 288 Ark previewer scenarios. The Node oracle models
+  the 30 re-entry scenarios per build and compares native exception text
+  within Node. The SDK round-trip used identifier export spelling for `scan`.
 
 The synchronous engine outputs, not copies of the fixture sources, are loaded
 by Node. Original and engine-emitted modules are separately recompiled with the

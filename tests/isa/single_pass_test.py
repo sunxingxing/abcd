@@ -22,12 +22,8 @@ class SinglePass(unittest.TestCase):
     abc,source=ROOT/fixture['path'],ROOT/fixture['source']
     self.assertEqual(sha(abc),fixture['sha256']);self.assertEqual(sha(source),fixture['source_sha256'])
     out=Path(temporary)/str(i)
-    subprocess.run([tool(BUILD, "abcd"),abc,out,'--value-source'],check=True,capture_output=True)
+    subprocess.run([tool(BUILD, "abcd"),'decompile',abc,'-o',out,'-j8','--debug-artifacts'],check=True,capture_output=True)
     product=json.loads((out/'manifest.json').read_text());self.assertEqual(product['source_contract'],'language_source_v10');record=product['records'][-1]
-    if 'refusal'in fixture:
-     self.assertEqual(record['source_status'],3,record);self.assertIn(fixture['refusal'],record['source_failure']['causes']);self.assertNotIn('source',record)
-     if 'refusal_causes'in fixture:self.assertEqual(record['source_failure']['causes'],fixture['refusal_causes'])
-     continue
     self.assertEqual(record['source_status'],0,record)
     emitted=out/record['source'];text=emitted.read_text();self.assertIn(' of ',text);self.assertNotRegex(text,r'\.\s*return\s*\(')
     subprocess.run(['node','--check',emitted],check=True,capture_output=True)

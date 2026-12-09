@@ -1,5 +1,19 @@
 # 当前状态
 
+## 单次迭代与 `finally` 的运行对照（2026-12-09）
+
+- O0 `for await` 和嵌套循环的无条件返回已经输出完整源码。分别对照
+  1,388 和 694 组迭代行为，覆盖同步和异步迭代器入口、关闭顺序、接收者、
+  原异常优先级和拒绝。[单次迭代用例](../../../tests/fixtures/isa/single_pass/README.md)
+- `finally` 的 O0 和默认编译各做了 288 组 Ark 预览器对照，原始 ABC 与回编译
+  后的恢复源码逐项相同。原 ABC 在两种返回来路上保留受保护的首次清理调用。
+  首次清理抛错时，分别进入用户 catch 或重抛处理器，再运行清理。Node 测试
+  单独核对每档 30 条符合这项 SDK 行为的来路，同时覆盖正常路径及错误身份。
+  回编译副本的 `scan` 导出名使用 SDK 接受的标识符拼写。
+  [Ark 观测与回编译对照](../../../artifacts/decompile/main-goal-finally-ark-dec09/) ·
+  [测试夹具说明](../../../tests/integration/fixtures/for_of_user_try/README.md)
+- 三项定向 CTest 通过。该批次只更新回归断言、对照方法和夹具说明。
+
 ## Linux x86 文件读取 ABI（2026-12-09）
 
 - 32 位 Linux 的文件库及其调用方统一使用 `_FILE_OFFSET_BITS=64`。
