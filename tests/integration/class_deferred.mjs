@@ -53,14 +53,6 @@ try {
       const records = JSON.parse(readFileSync(join(out, 'manifest.json'))).records.filter(r => r.source_status !== 2);
       assert.equal(records.length, 1);
       const record = records[0];
-      // Timing is not widened by this increment. A class created per loop
-      // iteration now completes: its creator declares the deferred self cell.
-      if (name === 'static_early') {
-        assert.equal(record.source_status, 3, JSON.stringify(record));
-        assert.equal(record.source, undefined);
-        assert.equal(record.source_failure_domain, 'record_program'); assert.equal(record.source_error, 7);
-        continue;
-      }
       assert.equal(record.source_status, 0, JSON.stringify(record));
       const original = join(directory, name + '.original.mjs');
       copyFileSync(join(fixtures, name + '.js'), original);
@@ -69,6 +61,9 @@ try {
       for (const mode of ['normal', 'initialize-throw', 'heritage-throw']) {
         const expected = evaluate(original, mode);
         assert.equal(evaluate(source, mode), expected, name + '/' + flag + '/' + mode);
+        if (name === 'static_early') {
+          assert.deepEqual(JSON.parse(expected), [['throw', 'ReferenceError'], ['loaded'], ['value', 4]]);
+        }
         if (name === 'late' || name === 'multiple' || name === 'phased') {
           assert.ok(expected.includes('ReferenceError'), expected);
           // Same storage requested by two class occurrences: one declaration.
