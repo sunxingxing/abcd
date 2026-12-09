@@ -1,5 +1,16 @@
 # 当前状态
 
+## Windows x86 可用性证明链接（2026-12-09）
+
+- 上一次 Win32 完成编译后，`PhasedAvailabilityScope` 构造函数在链接时找不到
+  `GuardedReads` 参数对应的符号。旧的未使用友元把该类型首次声明为 `class`，
+  其实际定义为 `struct`。删去友元后，各编译单元沿用实际的结构体声明。
+- 用 `i686-pc-windows-msvc` 独立复现，混合声明生成了不同的符号并链接失败，
+  统一后链接通过，输出的 PE 头为 x86。两个生产编译单元也通过了标签一致性检查。
+  [首次 Win32 链接日志](https://github.com/sunxingxing/abcd/actions/runs/48211398505/job/147988247879) ·
+  [本地交叉链接证据](../../../artifacts/build/goal-release-49s/win32-guarded-abi-repro/) ·
+  [MSVC 类型声明说明](https://learn.microsoft.com/en-us/cpp/error-messages/compiler-warnings/compiler-warning-level-2-c4099?view=msvc-170)
+
 ## Windows x86 发布编译并行度（2026-12-09）
 
 - 前一版作业长时间停留在合并的构建与验证步骤。发布作业现在分开配置、
