@@ -61,13 +61,28 @@ void Run(std::uint32_t count, abc::ProfileId profile,
   const auto graph = std::get<ValueProgram>(ImportPhasedValues(input));
   const auto evaluation = std::get<EvaluationPlan>(BuildPhasedEvaluationPlan(graph, {}, IncomingCells::kReject, {}, {}, {}, {}, analysis::ClosureWrites::kUnknown, {SourceContract::kLanguageSourceV5}));
   const auto binding = BuildPhasedBindingPlan(graph, evaluation, 1);
-  if (returned == ReturnedEntry::kCallable || returned == ReturnedEntry::kNewTarget) {
-    const auto observed = returned == ReturnedEntry::kCallable ? 0 : count + 1;
-    test::Check(evaluation.operations[observed].kind == EvaluationKind::kRoot);
+  if (returned == ReturnedEntry::kCallable) {
+    // The observable copy must still return the current callable. The
+    // transport instructions can be absorbed into an invocation binding.
+    const auto* plan = std::get_if<BindingPlan>(&binding);
+    test::Check(plan && plan->self &&
+        std::holds_alternative<FunctionSelfBinding>(plan->symbols[plan->self->value]));
+    const auto& normal_return = graph.ops[prologue + 3];
+    test::Check(std::holds_alternative<ValueReturn>(normal_return.operation));
+    const auto operand = ResolveEvaluationOperand(evaluation, graph.uses[normal_return.first_use.value].operand);
+    const auto* root = std::get_if<ValueId>(&operand);
+    const auto* entry = root ? std::get_if<EntryDefinition>(&graph.values[root->value].origin) : nullptr;
+    test::Check(entry && std::holds_alternative<CallableEntry>(*entry));
+    test::Check(std::get<SymbolId>(plan->values[root->value]) == *plan->self);
+    return;
+  }
+  if (returned == ReturnedEntry::kNewTarget) {
+    test::Check(evaluation.operations[count + 1].kind == EvaluationKind::kRoot);
     test::Check(std::get<BindingError>(binding) == BindingError::kUnsupportedEntry);
     return;
   }
   test::Check(std::holds_alternative<BindingPlan>(binding));
+  test::Check(!std::get<BindingPlan>(binding).self);
   for (std::size_t i = 0; i < prologue; ++i) {
     const auto expected = returned == ReturnedEntry::kCopiedParameter && i <= count
         ? EvaluationKind::kAlias : EvaluationKind::kElidedPure;

@@ -2,6 +2,7 @@
 #include "../../../src/source/environment_renewal_binding.h"
 #include "../../../src/source/original_flow.h"
 #include "../../../src/source/phased_body.h"
+#include "../../../src/analysis/phased_value_import.h"
 
 #include <algorithm>
 #include <filesystem>
@@ -144,8 +145,12 @@ void Run(const std::filesystem::path& path, std::optional<abc::EntityOffset> sel
         test::Check(op.has_value());
         const auto& site = graph.ops[op->value];
         const auto& origin = graph.origins[site.origin.value];
-        test::Check(site.life == ValueLife::kLive && origin.site.value == instruction.value &&
-            origin.pc == input.flow.instructions[instruction.value].pc);
+        const auto& raw_instruction = input.flow.instructions[instruction.value];
+        const bool projected = owner->proof.ResetTransport(instruction);
+        test::Check(site.life == (projected ? ValueLife::kRemoved : ValueLife::kLive) &&
+            origin.disposition == (projected ? OriginDisposition::kElidedResetTransport : OriginDisposition::kRetained) &&
+            origin.site.value == instruction.value && origin.pc == raw_instruction.pc &&
+            origin.original == raw_instruction.origin);
         return *op;
       };
       const auto load = working(transfer.read);
@@ -157,7 +162,7 @@ void Run(const std::filesystem::path& path, std::optional<abc::EntityOffset> sel
           std::holds_alternative<ValueLexicalStore>(write.operation) && read.result &&
           write.use_count == 1);
       const auto* stored = std::get_if<ValueId>(&graph.uses[write.first_use.value].operand);
-      test::Check(stored && *stored == saved);
+      test::Check(stored && *stored == saved && graph.uses[write.first_use.value].life == write.life);
       if (selected) {
         const auto pc = [&](ExceptionNodeId node) {
           return input.flow.instructions[input.flow.nodes[node.value].instruction.value].pc.value;
@@ -167,12 +172,20 @@ void Run(const std::filesystem::path& path, std::optional<abc::EntityOffset> sel
       }
     }
 
-    // The same cache cannot bless a changed working store.
+    // A live store owes the environment proof. A projected store still
+    // owes the import proof for its original transport and disposition.
     auto changed = graph;
     const auto restore = input.flow.nodes[owner->proof.transfers.front().store.value].instruction;
     const auto restore_op = *changed.input.sites[restore.value];
-    ++std::get<ValueLexicalStore>(changed.ops[restore_op.value].operation).address.slot.value;
-    test::Check(std::holds_alternative<ValueEnvironmentError>(BuildPhasedValueEnvironments(changed)));
+    if (owner->proof.ResetTransport(restore)) {
+      auto& origin = changed.origins[changed.ops[restore_op.value].origin.value];
+      origin.disposition = OriginDisposition::kRetained;
+      test::Check(std::holds_alternative<ValueImportFailure>(VerifyImportedPhases(changed, input)));
+      origin.disposition = OriginDisposition::kElidedResetTransport;
+    } else {
+      ++std::get<ValueLexicalStore>(changed.ops[restore_op.value].operation).address.slot.value;
+      test::Check(std::holds_alternative<ValueEnvironmentError>(BuildPhasedValueEnvironments(changed)));
+    }
 
     EnvironmentFlow projection{std::get<EnvironmentIndex>(EnvironmentIndex::Build(owner->proof.definitions))};
     projection.before = input.environments.before;
