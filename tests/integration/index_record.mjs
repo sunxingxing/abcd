@@ -6,6 +6,7 @@ import {stripTypeScriptTypes} from 'node:module';
 import vm from 'node:vm';
 import {createHash} from 'node:crypto';
 import {verifyIndexRecord} from './index_record_state.mjs';
+import {linkFixture} from './fixture_link.mjs';
 
 const [tool, abc] = process.argv.slice(2);
 assert.equal(createHash('sha256').update(readFileSync(abc)).digest('hex'),
@@ -80,7 +81,7 @@ async function exercise(source, hasFinalize, failure) {
   const context = vm.createContext(globals);
   const module = new vm.SourceTextModule(source, {context});
   const imports = [];
-  await module.link(specifier => {
+  await linkFixture(module, specifier => {
     imports.push(specifier);
     return new vm.SyntheticModule(['ROUTES', 'Shopping', 'ShoppingAvoid', 'MiniGame', 'ShoppingFullScreen'], function() {
       this.setExport('ROUTES', []);
