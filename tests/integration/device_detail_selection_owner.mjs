@@ -29,15 +29,30 @@ function recovered() {
   };
   const outer = at(327);
   const inner = at(438);
-  const roots = /^([\w$]+) !== ([\w$]+) && /.exec(outer);
-  assert.ok(roots);
-  const both = `${outer}\n${inner}`;
-  const receivers = [...new Set(Array.from(both.matchAll(/([\w$]+)\.deviceEntity/g), match => match[1]))];
-  const writes = [...new Set(Array.from(both.matchAll(/([\w$]+) = /g), match => match[1]))];
+  let comparison = outer;
+  let prefix = '';
+  let saved;
+  if (/^[\w$]+$/.test(outer)) {
+    // The outer test can read a predicate saved by a preceding guarded call.
+    // Execute the published guard and assignment, including their effects.
+    saved = outer;
+    comparison = at(202);
+    const guard = at(210);
+    const condition = /^if \(([\w$]+)\) \{\s*([\w$]+) = /.exec(guard);
+    assert.deepEqual(condition?.slice(1), [saved, saved], guard);
+    assert.ok(guard.includes(at(319)), guard);
+    prefix = `let ${saved} = ${comparison};\n${guard}\n`;
+  }
+  const roots = /^([\w$]+) !== ([\w$]+)(?:$| && )/.exec(comparison);
+  assert.ok(roots, comparison);
+  const code = `${prefix}return Boolean((${outer}) && (${inner}));`;
+  const receivers = [...new Set(Array.from(code.matchAll(/([\w$]+)\.deviceEntity/g), match => match[1]))];
+  const writes = [...new Set(Array.from(code.matchAll(/([\w$]+) = /g), match => match[1]))]
+    .filter(name => name !== saved);
   assert.ok(receivers.length > 0);
   const locals = writes.length ? `let ${writes.join(', ')};\n` : '';
   const run = new Function('DeviceUtil', 'BleDataManagerFactory', 'String', roots[1], roots[2], ...receivers,
-    `${locals}return Boolean((${outer}) && (${inner}));`);
+    locals + code);
   return (deviceUtil, manager, toString, previous, on, device) =>
     run(deviceUtil, manager, toString, previous, on, ...receivers.map(() => device));
 }
