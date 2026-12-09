@@ -2495,7 +2495,7 @@ WebPiP 使用 `--bundle-descriptor /system/etc/window/resources/web_pip_content.
   SSA 和环境的联合校验返回 `ExceptionInputError::kMismatchedAnalysis`。
   原始指令表中，`newlexenv`（PC `6895`）的异常和 PC `92356` 的显式
   重抛都以 PC `92394` 为目的地。后续须逐边核对工作图、SSA 读取和环境证明的
-  可达性，并保留末参与故障的入边。
+  可达性，并保留所有未证实会通往原生故障的入边。
   已撤回入口截断实验。带探针、无探针和撤回实验后的六份导出文件逐字节相同，
   记录仍部分恢复。撤回后定向 CTest 6/6，含另一版 Activity List 关闭帧、
   关闭重入和捕获缺口。验证构建包含工作区已有的默认参数改动。
