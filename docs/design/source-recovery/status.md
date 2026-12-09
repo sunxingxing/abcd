@@ -2519,6 +2519,17 @@ WebPiP 使用 `--bundle-descriptor /system/etc/window/resources/web_pip_content.
   正式导出仍在 PC `92279` 部分恢复，与改动前的八 worker 定向导出 6 个文件字节一致。
   测试构建含工作区原有的默认参数改动。未执行全库回归。
   [正式导出清单](../../../artifacts/decompile/goal-recent-resource-reachability/6753416/manifest.json)
+- 区域 4 的两个物理出口为 PC `8918 → 8923` 和 `8823 → 9165`。截断在
+  PC `92279` 时关闭归属失败，证据为 `kUserTry`、区域 7。该试验改变了区域 7
+  的处理器。将诊断边界推迟到词法读取 PC `97901` 后，关闭归属通过，首个拒绝
+  来自嵌套循环关闭续接的移动。原 PC `21753`（工作 PC `15795`）仍可能抛出，
+  其原始处理器在 PC `84214`。将三条续接交给现有 finally 路线的实验仍在结构校验
+  失败，未发布实验改动。后续需证明续接移动后原保护区和异常目的地仍一致。
+- 关闭归属校验保留边界首次失败的区域、节点、边和原因，继续返回原拒绝类型。
+  6 项定向 CTest 通过。独立的 `nested_close_anchor` 两档均完整，
+  `reanchored_close_cleanup` 和 `terminal_close_reentry` 两档均保留拒绝。
+  真实记录仍为部分恢复，与上次定向导出的 6 份文件逐字节一致。
+  [定向结果](../../../artifacts/decompile/goal-recent-dispatch-nearby/results.json)
 
 ## 外部动态 ABC · 分相短路臂中的嵌套调用实参（2026-12-08）
 
