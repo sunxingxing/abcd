@@ -1,5 +1,14 @@
 # 当前状态
 
+## Linux x86 链接使用目标静态库（2026-12-09）
+
+- Linux x86 在 `d1c71a636` 完成源码编译，但 CMake 给 ELF32 目标选中了
+  宿主 x86-64 的 `libcrypto.a`。发行任务现在显式传入已安装的 i386
+  OpenSSL 和 zlib 静态归档，并在配置前检查文件存在。ARM64 沿用其
+  本机依赖。工作流 YAML 与 Bash 语法检查通过，实际链接待远端复验。
+  [链接失败日志](https://github.com/sunxingxing/abcd/actions/runs/48209928377/job/147985459146) ·
+  [Ubuntu i386 OpenSSL 文件列表](https://packages.ubuntu.com/uk/noble-updates/i386/libssl-dev/filelist)
+
 ## 全套复扫结果与 `DeCAuthVerifiableModel` 复现（2026-12-09）
 
 - 本机 Release 共享库复扫完成，**1,469** 项中 **1,359** 项通过，
