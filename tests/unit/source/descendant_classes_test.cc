@@ -38,7 +38,9 @@ int main(int argc,char**argv){
   const auto read=[&]{return Take<FileFamily>(ReadFunctionFamily(*file,header,index,lookup,roles,functions,context.Position(),identity,
       {},nullptr,&context,{},FamilyClassMode::kReject,nullptr,{},nullptr,&classes));};
   auto source=read();
-  auto prepared=Take<DescendantClasses>(PrepareDescendantClasses(*file,header,index,lookup,source,false,nullptr,RecoveryMode::kCompleteOnly));
+  std::vector<FamilyCellDemand> demands;
+  auto prepared=Take<DescendantClasses>(PrepareDescendantClasses(*file,header,index,lookup,source,false,nullptr,
+      RecoveryMode::kCompleteOnly,demands));
   Check(prepared.creators.size()==source.members.size() && prepared.creators[0]);
   auto& plan=*prepared.creators[0];
   const auto& function=source.members[0].function;

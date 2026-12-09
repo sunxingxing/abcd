@@ -132,7 +132,9 @@ void CycleConsumer() {
   for(auto i=assignments.size();i;--i){const ExprId next{static_cast<std::uint32_t>(tree.expressions.size())};tree.expressions.push_back({SequenceExpr{assignments[i-1],tail},TreeOriginId{0}});tail=next;}
   const auto check=[&](const FunctionTree& input){
     TreeCheckBudget budget({});CompletionTreeView sequences(input,CompletionPlan{},budget);
-    TreeFlow flow;flow.definitions.resize(input.expressions.size());std::vector<std::uint8_t> declared(3,1),assigned(3);
+    TreeFlow flow;
+    flow.definitions = OriginalDefinitions<ExprId>{input.expressions.size()};
+    std::vector<std::uint8_t> declared(3,1),assigned(3);
     TreeEdgeFlow edges(graph,plan,input,flow,declared,assigned,budget,sequences);
     edges.Decision(EdgeId{0},tail,false);
     Check(flow.copies[0].expressions==assignments && flow.copies[0].temporaries[0]==SymbolId{2});

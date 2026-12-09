@@ -113,7 +113,7 @@ std::uint64_t Run(abc::ProfileId profile, std::uint32_t count, bool print, bool 
   test::Check(std::holds_alternative<PrintedFamilyDraft>(std::get<PreparedFamily>(prepared).PrintDraft(destination, output)));
   if (print) std::cout << nlohmann::json{{"source", output.str()}}.dump() << '\n';
   test::Check(unlink(path) == 0);
-  return inputs.work + checked.work + tree.work;
+  return checked.work + tree.work;
 }
 }
 int main(int argc, char** argv) {

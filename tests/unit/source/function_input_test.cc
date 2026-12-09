@@ -387,7 +387,10 @@ void ForwardingAndChildren() {
   test::Check(evaluation.cells && evaluation.cells->cells.cells.size() == 1 &&
       evaluation.cells->cells.accesses.empty());
   test::Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(parent_values.graph, evaluation)));
-  auto no_demand = evaluation; no_demand.cells->cells.demands.clear();
+  auto no_demand = evaluation;
+  auto changed_cells = std::make_shared<CellEvaluation>(*evaluation.cells);
+  changed_cells->cells.demands.clear();
+  no_demand.cells = std::move(changed_cells);
   test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(parent_values.graph, no_demand)));
   test::Check(std::holds_alternative<EvaluationFailure>(BuildEvaluationPlan(parent_values.graph, {},
       IncomingCells::kReject, functions, {}, demands)));

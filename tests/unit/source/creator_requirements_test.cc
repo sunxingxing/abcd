@@ -56,19 +56,21 @@ void Run(const std::filesystem::path& path,std::size_t count,SourceContract cont
   auto plan=Take<CreatorClasses>(DiscoverCreatorClasses(input));
   Take<CreatorClassCost>(PrepareCreatorClasses(input,plan,nullptr,{1},RecoveryMode::kCompleteOnly,{},ClassRootBinding::kRequirements));
   Check(plan.tasks.size()==count);
+  std::vector<FamilyCellDemand> demands;
   ++plan.occurrence.member.value;
-  Check(std::holds_alternative<CreatorClassFailure>(CollectCreatorClassDemands(input,plan,{0})));
+  Check(std::holds_alternative<CreatorClassFailure>(CollectCreatorClassDemands(input,plan,{0},demands)));
   --plan.occurrence.member.value;
-  Check(std::holds_alternative<CreatorClassFailure>(CollectCreatorClassDemands(input,plan,{1})));
-  auto requirements=Take<CreatorClassDemands>(CollectCreatorClassDemands(input,plan,{0}));
-  Check(!requirements.demands.empty());
+  Check(std::holds_alternative<CreatorClassFailure>(CollectCreatorClassDemands(input,plan,{1},demands)));
+  Check(demands.empty());
+  Take<CreatorClassCost>(CollectCreatorClassDemands(input,plan,{0},demands));
+  Check(!demands.empty());
   // No creator storage has been allocated for its incoming slot yet. A class
   // member requiring that slot must not bind against the raw FileFunction.
   Check(std::holds_alternative<CreatorClassFailure>(BindCreatorClasses(*file,header,index,lookup,owner.Normal(),nullptr,plan)));
-  Take<FamilyCellCost>(PlanFamilyCells(family,{},requirements.demands));
+  Take<FamilyCellCost>(PlanFamilyCells(family,{},demands));
   Check(owner.Storage() && !owner.Capture().Input().Captures().empty());
   Check(owner.Capture().OriginalInput().Captures().empty());
-  for(const auto& use:owner.Capture().Input().Captures()) Check(use.domain==requirements.demands.front().demand.domain);
+  for(const auto& use:owner.Capture().Input().Captures()) Check(use.domain==demands.front().demand.domain);
   Take<CreatorClassCost>(BindCreatorClasses(*file,header,index,lookup,owner.Normal(),owner.Storage(),plan));
   bool incoming=false,self=false;
   for(const auto& task:plan.tasks) for(const auto& body:task.preparation->bodies) {
@@ -84,17 +86,20 @@ void Run(const std::filesystem::path& path,std::size_t count,SourceContract cont
   }
   Check(incoming && !self);
   std::cout<<path.filename().string()<<" contract="<<static_cast<unsigned>(contract)<<" collect/cells/bind ";
-  Boundary<CreatorClassDemands>([&](analysis::SemanticBudget b){return CollectCreatorClassDemands(input,plan,{0},b);});
-  Boundary<FamilyCellCost>([&](analysis::SemanticBudget b){return PlanFamilyCells(family,b,requirements.demands);});
+  Boundary<CreatorClassCost>([&](analysis::SemanticBudget b) {
+    std::vector<FamilyCellDemand> collected;
+    return CollectCreatorClassDemands(input, plan, {0}, collected, b);
+  });
+  Boundary<FamilyCellCost>([&](analysis::SemanticBudget b){return PlanFamilyCells(family,b,demands);});
   // A failed planning attempt is not a committed family. Restore its full view.
-  Take<FamilyCellCost>(PlanFamilyCells(family,{},requirements.demands));
+  Take<FamilyCellCost>(PlanFamilyCells(family,{},demands));
   Boundary<CreatorClassCost>([&](analysis::SemanticBudget b){return BindCreatorClasses(*file,header,index,lookup,owner.Normal(),owner.Storage(),plan,b);});
   std::cout<<'\n';
   auto forged=*owner.Storage();++forged.cells.revision.value;
   Check(std::holds_alternative<CreatorClassFailure>(BindCreatorClasses(*file,header,index,lookup,owner.Normal(),&forged,plan)));
-  auto changed=requirements.demands;changed.front().creator={1};
+  auto changed=demands;changed.front().creator={1};
   Check(std::holds_alternative<CaptureCellFailure>(PlanFamilyCells(family,{},changed)));
-  changed=requirements.demands;changed.front().demand.creation={UINT32_MAX};
+  changed=demands;changed.front().demand.creation={UINT32_MAX};
   Check(std::holds_alternative<CaptureCellFailure>(PlanFamilyCells(family,{},changed)));
   // Requirements-only input is never accepted by the publication constructor.
   auto unfinished=Take<CreatorClasses>(DiscoverCreatorClasses(input));

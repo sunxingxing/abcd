@@ -208,7 +208,10 @@ auto Run(std::size_t count,bool copies=false,bool split=false,bool checked=false
     const auto anchor=std::get<AnchorId>(p->node);
     auto* boundary=std::get_if<BlockBoundary>(&changed.anchors[anchor.value].position);
     test::Check(boundary);++boundary->index;reject(changed);
-    auto forged=plan;forged.cells->incoming=IncomingCells::kReject;
+    auto forged = plan;
+    auto changed_cells = std::make_shared<CellEvaluation>(*plan.cells);
+    changed_cells->incoming = IncomingCells::kReject;
+    forged.cells = std::move(changed_cells);
     test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph,forged)));
   }
   test::Check(std::holds_alternative<ExceptionFunctionDraft>(build({SemanticBudget{}.bytes,draft.work})));
