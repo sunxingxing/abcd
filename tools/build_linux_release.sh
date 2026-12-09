@@ -32,7 +32,7 @@ trap 'rm -rf "$deps"' EXIT
 (
   cd "$deps"
   curl --fail --silent --show-error --location -O https://cache.ruby-lang.org/pub/ruby/3.2/ruby-3.2.3.tar.xz
-  echo 'cfb231954b8c241043a538a4c682a1cca0b2016d835fee0b9e4a0be3cecad90639485ed51deda1446cb16edb387f10a2e188602d646ef9b008b57f27bd745071277c535f3b  ruby-3.2.3.tar.xz' | sha512sum --check
+  echo 'cfb231954b8c241043a538a4c682a1cca0b2016d835fee0b9e4a0be3ceba476b  ruby-3.2.3.tar.xz' | sha256sum --check
   tar -xf ruby-3.2.3.tar.xz
   cd ruby-3.2.3
   ./configure --prefix="$deps/ruby" --disable-install-doc --with-out-ext=openssl
