@@ -29,6 +29,8 @@ struct FlowNormalKinds {
 // share edge activation. Truth widening wakes dependents even if kinds do not.
 // Valid raw proofs intersect current domains; withdrawing them replays indexed
 // inputs. Values widen, initialization joins, and executable edges only activate.
+// With initialization equations, an empty input assignment table seeds
+// assignment effects from the checked graph's definitions.
 [[nodiscard]] std::variant<FlowNormalKinds,TreeStructureError> AnalyzeFlowNormalKinds(
     const FunctionTree&,const RecoveryFlow&,const FlowLiveness&,
     const RecoveryExpressionInput&,analysis::SemanticBudget = {},

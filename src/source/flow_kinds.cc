@@ -30,7 +30,8 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
         initialization->observations.size()==flow.references.size()),Error::kOwnership);
     if(completion)RequireTree(completion->evaluations.size()==tree.expressions.size()&&
         completion->normal_stores.size()==tree.expressions.size()&&
-        completion->assignments.size()==tree.expressions.size()&&completion->normal_kinds.empty()&&
+        (completion->assignments.size()==tree.expressions.size()||
+          (initialization&&completion->assignments.empty()))&&completion->normal_kinds.empty()&&
         completion->input_kinds.empty(),Error::kOwnership);
     RequireTree(flow.original==input.original&&live.reachable.size()==flow.events.size(),Error::kOwnership);
     if(input.original)CheckOriginalFlow(tree,*input.original);
@@ -534,6 +535,7 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
     std::vector<InitializationState> initialization_states;
     std::vector<std::uint8_t> initialization_resolved,initialized_reads,normal_stores;
     std::vector<FlowReadCompletion> read_completions;
+    static_assert(ExpressionEvaluation{} == ExpressionEvaluation::kRequired);
     std::vector<ExpressionEvaluation> assignments;
     std::vector<StoreRetention> store_retention;
     std::vector<InitializationLink> initialization_links;
@@ -581,13 +583,22 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
       enqueue(event_node(reference.point));
     };
     if(initialization) {
-      std::copy(completion->assignments.begin(),completion->assignments.end(),assignments.begin());
+      const bool seed_assignments=completion->assignments.empty();
+      if(!seed_assignments)
+        std::copy(completion->assignments.begin(),completion->assignments.end(),assignments.begin());
       for(const auto& definition:flow.definitions) {
         budget.Step();
-        if (!definition.write || flow.events[definition.point.value].carried_intrinsic ||
+        if(!definition.write || (definition.kind!=FlowDefinitionKind::kAssignment&&
+            definition.kind!=FlowDefinitionKind::kInitializer)) continue;
+        const auto write=definition.write->value;
+        RequireTree(write<expressions,Error::kOwnership);
+        if(seed_assignments)
+          assignments[write]=definition.effect==FlowWriteEffect::kInert?
+              ExpressionEvaluation::kInert:ExpressionEvaluation::kRequired;
+        if (flow.events[definition.point.value].carried_intrinsic ||
             flow.bindings[definition.binding.value].exposure != FlowBindingExposure::kPrivate) continue;
-        if(definition.kind==FlowDefinitionKind::kInitializer)store_retention[definition.write->value]=StoreRetention::kInitialization;
-        else if(definition.kind==FlowDefinitionKind::kAssignment)store_retention[definition.write->value]=StoreRetention::kPrivateAssignment;
+        store_retention[write]=definition.kind==FlowDefinitionKind::kInitializer?
+            StoreRetention::kInitialization:StoreRetention::kPrivateAssignment;
       }
       for(std::size_t i=0;i<initialization->clauses.size();++i) {
         budget.Step();const auto& clause=initialization->clauses[i];auto& link=initialization_links[i];

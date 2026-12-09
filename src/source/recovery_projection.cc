@@ -564,21 +564,11 @@ std::variant<RecoveryProjection,TreeStructureError> PrepareRecoveryProjection(
         if(const auto* error=std::get_if<TreeStructureError>(&analyzed))throw *error;
         const auto value_states=std::get<FlowValueStates>(std::move(analyzed));
         charge(live,value_states.allocated_bytes,value_states.work);
-        const auto analysis_live=live+value_states.retained_bytes;
-        TreeCheckBudget assignment_budget(remaining(analysis_live));
-        std::vector<ExpressionEvaluation> assignments;
-        static_assert(ExpressionEvaluation{} == ExpressionEvaluation::kRequired);
-        assignment_budget.Array(assignments,tree.expressions.size());
-        for(const auto& definition:result.flow.definitions) {
-          assignment_budget.Step();if(definition.write&&(definition.kind==FlowDefinitionKind::kAssignment||
-              definition.kind==FlowDefinitionKind::kInitializer))
-            assignments[definition.write->value]=definition.effect==FlowWriteEffect::kInert?
-                ExpressionEvaluation::kInert:ExpressionEvaluation::kRequired;
-        }
-        charge(analysis_live,assignment_budget.Bytes(),assignment_budget.Work());
-        const auto typed_live=analysis_live+assignment_budget.Bytes();
+        const auto typed_live=live+value_states.retained_bytes;
+        // The joint solver owns the changing assignment table. It seeds
+        // effects and store retention together from these definitions.
         const FlowEffectInput completion{result.expressions.evaluations,
-            result.expressions.normal_stores,assignments,{}};
+            result.expressions.normal_stores,{},{}};
         auto typed=AnalyzeFlowNormalKinds(tree,result.flow,value_states,input,remaining(typed_live),&completion,&initialization_program);
         if(const auto* error=std::get_if<TreeStructureError>(&typed))throw *error;
         domains=std::get<FlowNormalKinds>(std::move(typed));

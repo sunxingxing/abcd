@@ -44,6 +44,24 @@ struct EvaluationSyntaxChoices {
   bool postfix = true;
   std::vector<analysis::OpId> excluded_updates;
 };
+struct EvaluationSyntaxCensus {
+  bool writes = false;
+  bool calls_with_arguments = false;
+  bool conversions = false;
+  bool numeric_updates = false;
+};
+struct EvaluationInputChecks {
+  bool notification = false;
+  bool template_object = false;
+  bool enumeration = false;
+  bool holes = false;
+};
+// Each owner lives inside one graph and source contract. Every candidate
+// still proves placement, references and effects for its own schedule.
+struct EvaluationInputFacts {
+  std::optional<EvaluationSyntaxCensus> syntax;
+  std::optional<EvaluationInputChecks> checks;
+};
 enum class RetainedNativeFields { kDefer, kRetry };
 struct LiteralProjectionRetry {
   bool uniform_catch = false;
@@ -62,6 +80,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     analysis::SemanticBudget budget, IncomingCells incoming, std::span<const FunctionBinding> functions,
     std::span<const ModuleEvaluation> modules, EvaluationFlow flow,
     std::shared_ptr<const CellEvaluation>& prepared_cells,
+    std::optional<EvaluationInputChecks>& checked_input,
     std::span<const CellDemand> demands,
     std::span<const ClassInitializerCall> initializers,
     analysis::ClosureWrites closure_writes,
@@ -208,20 +227,30 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     plan.receiver_uses = receiver_uses;
     plan.exception_stage_domain = staging;
     plan.call_spread_contract = array_source.contract;
-    bool has_notification=false, has_template=false, has_enumeration=false, has_holes=false;
-    for(std::size_t i = 0; i < graph.ops.size(); ++i) {
-      step(); const auto& op = graph.ops[i];
-      if (const auto failure = NameSettingRefusal(graph, {static_cast<std::uint32_t>(i)}, false, array_source.contract)) return *failure;
-      if (const auto failure = DynamicImportRefusal(graph, {static_cast<std::uint32_t>(i)}, array_source.contract)) return *failure;
-      if (const auto failure = WideRangeRefusal(graph, {static_cast<std::uint32_t>(i)}, array_source.contract)) return *failure;
-      if (const auto failure = CallSpreadRefusal(graph, {static_cast<std::uint32_t>(i)}, array_source.contract)) return *failure;
-      has_template |= IsTemplateObject(op);
-      has_notification |= std::holds_alternative<analysis::ValueConcurrentNotification>(op.operation);
-      has_enumeration |= op.life == analysis::ValueLife::kLive &&
-          std::holds_alternative<analysis::ValueEnumeration>(op.operation);
-      has_holes |= std::holds_alternative<analysis::ValueHole>(op.operation);
+    if (checked_input) {
+      step(graph.ops.size());
+    } else {
+      EvaluationInputChecks checked;
+      for (std::uint32_t i = 0; i < graph.ops.size(); ++i) {
+        step();
+        const analysis::OpId id{i};
+        const auto& op = graph.ops[i];
+        if (const auto failure = NameSettingRefusal(graph, id, false, array_source.contract)) return *failure;
+        if (const auto failure = DynamicImportRefusal(graph, id, array_source.contract)) return *failure;
+        if (const auto failure = WideRangeRefusal(graph, id, array_source.contract)) return *failure;
+        if (const auto failure = CallSpreadRefusal(graph, id, array_source.contract)) return *failure;
+        checked.template_object |= IsTemplateObject(op);
+        checked.notification |= std::holds_alternative<analysis::ValueConcurrentNotification>(op.operation);
+        checked.enumeration |= op.life == analysis::ValueLife::kLive &&
+            std::holds_alternative<analysis::ValueEnumeration>(op.operation);
+        checked.holes |= std::holds_alternative<analysis::ValueHole>(op.operation);
+      }
+      checked_input.emplace(checked);
     }
-    if(has_notification) {
+    const auto& input = *checked_input;
+    const bool has_template = input.template_object;
+    const bool has_holes = input.holes;
+    if(input.notification) {
       auto proof=BuildConcurrentCompletion(graph,{bytes,work});
       if(const auto* failure=std::get_if<ConcurrentFailure>(&proof)) {
         EvaluationFailure e{failure->kind==ConcurrentError::kResourceLimit?Error::kResourceLimit:
@@ -234,7 +263,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     // Increment I connects the two phased production callers. Normal-flow
     // enumeration keeps its existing refusal until its event-order adapter is
     // implemented; raw protocol proofs alone never authorize expression fusion.
-    if (has_enumeration && flow == EvaluationFlow::kPhased) {
+    if (input.enumeration && flow == EvaluationFlow::kPhased) {
       if (retained_for_in) bytes += retained_for_in->allocated_bytes;
       analysis::SemanticBudget left{bytes, work};
       if (const auto error = BuildForInEvaluation(graph, plan, left)) return *error;
@@ -1720,34 +1749,40 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
     std::span<const analysis::OpId> lexical_receiver_checks = {},
     std::shared_ptr<const CellEvaluation>* shared_cells = nullptr,
     const EvaluationSyntaxChoices* preferred_syntax = nullptr,
-    std::optional<EvaluationSyntaxChoices>* settled_syntax = nullptr) {
+    std::optional<EvaluationSyntaxChoices>* settled_syntax = nullptr,
+    EvaluationInputFacts* shared_input = nullptr) {
   std::shared_ptr<const CellEvaluation> local_cells;
   auto& prepared_cells = shared_cells ? *shared_cells : local_cells;
+  EvaluationInputFacts local_input;
+  auto& input = shared_input ? *shared_input : local_input;
   // Reserve two disjoint work allowances before trying an optional projection.
   // A failed subpass need not report partial work: its entire allowance remains
   // charged. The byte allowance is reused only after the failed plan is gone.
-  std::uint64_t scan = 0;
-  bool has_write = false, has_call = false, has_conversion = false, has_update = false;
-  for (const auto& op : graph.ops) {
-    if (scan == budget.work) return Error::kWorkLimit;
-    ++scan;
-    const auto shape = DescribeEvaluation(op.operation);
-    has_write |= op.life == analysis::ValueLife::kLive && shape && shape->assignment_result.has_value();
-    const auto* call = std::get_if<analysis::ValueInvoke>(&op.operation);
-    has_call |= op.life == analysis::ValueLife::kLive && call && call->arguments != 0;
-    // Admission census only: actual alias-resolved pairs are proved inside
-    // the attempt. A raw one-hop producer test misses copied converted values.
-    const auto* unary = std::get_if<analysis::ValueUnary>(&op.operation);
-    if (op.life == analysis::ValueLife::kLive && unary) {
-      has_conversion |= unary->op == analysis::UnaryOperator::kToNumeric;
-      has_update |= unary->op == analysis::UnaryOperator::kIncrement || unary->op == analysis::UnaryOperator::kDecrement;
+  const auto scan = static_cast<std::uint64_t>(graph.ops.size());
+  if (scan > budget.work) return Error::kWorkLimit;
+  if (!input.syntax) {
+    EvaluationSyntaxCensus census;
+    for (const auto& op : graph.ops) {
+      if (op.life != analysis::ValueLife::kLive) continue;
+      const auto shape = DescribeEvaluation(op.operation);
+      census.writes |= shape && shape->assignment_result.has_value();
+      const auto* call = std::get_if<analysis::ValueInvoke>(&op.operation);
+      census.calls_with_arguments |= call && call->arguments != 0;
+      // The attempt proves the actual alias-resolved numeric update pairs.
+      if (const auto* unary = std::get_if<analysis::ValueUnary>(&op.operation)) {
+        census.conversions |= unary->op == analysis::UnaryOperator::kToNumeric;
+        census.numeric_updates |= unary->op == analysis::UnaryOperator::kIncrement ||
+                                  unary->op == analysis::UnaryOperator::kDecrement;
+      }
     }
+    input.syntax.emplace(census);
   }
   // Each optional proposal has a fixed share: one assignment fallback and
   // two postfix fallbacks (exclude unplaced updates, then exclude all).
   // Drop a proved-unplaceable assignment before retrying unrelated updates.
-  bool assignments = has_write;
-  const bool postfix = has_conversion && has_update && has_call;
+  const auto& syntax = *input.syntax;
+  bool assignments = syntax.writes;
+  const bool postfix = syntax.conversions && syntax.numeric_updates && syntax.calls_with_arguments;
   const std::uint64_t shares = 1 + (assignments ? 1 : 0) + (postfix ? 2 : 0);
   const auto allowance = (budget.work - scan) / (preferred_syntax ? 1 : shares);
   auto assignment_proposal = AssignmentProposal::kNone;
@@ -1762,7 +1797,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
                           std::vector<std::optional<analysis::UseId>>* rejected) {
       return BuildEvaluationAttempt(
           graph, declarations, object_definitions, limit, incoming, functions, modules, flow,
-          prepared_cells, demands, initializers, closure_writes, definitions, receiver_guards,
+          prepared_cells, input.checks, demands, initializers, closure_writes, definitions, receiver_guards,
           entry_demands, binding_demands, self_order, prototype_reads, array_source, assignments,
           &assignment_proposal, guarded, for_of, derived, phased_prefixes, selection_placement, staging,
           &cost, &precise, try_postfix, try_postfix ? &marked : nullptr, skip_postfixes, unplaced_postfixes,
@@ -1843,7 +1878,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
     plan->work = scan + used + plan->work * left;
     if (spent) *spent = plan->work;
     if (exact_cost) *exact_cost = true;
-    if (settled_syntax && ((has_write && !assignments) ||
+    if (settled_syntax && ((syntax.writes && !assignments) ||
         (postfix && (!tried_postfix || !unplaced.empty()))))
       settled_syntax->emplace(assignments, tried_postfix, std::move(unplaced));
     return result;
@@ -1856,7 +1891,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
   const auto rejected_work = precise ? cost : allowance;
   auto fallback = BuildEvaluationAttempt(
       graph, declarations, object_definitions, {budget.bytes, allowance}, incoming, functions, modules, flow,
-      prepared_cells, demands, initializers, closure_writes, definitions, receiver_guards,
+      prepared_cells, input.checks, demands, initializers, closure_writes, definitions, receiver_guards,
       entry_demands, binding_demands, self_order, prototype_reads, array_source, false, nullptr,
       guarded, for_of, derived, phased_prefixes, selection_placement, staging, &cost, &precise,
       false, nullptr, {}, nullptr, snapshot_aliases, cell_coverage, receiver_uses, exception_regions, iterator_proof,
@@ -2050,6 +2085,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
   // how its distinct schedule consumes those facts.
   std::shared_ptr<const CellEvaluation> prepared_cells;
   std::optional<EvaluationSyntaxChoices> settled_syntax;
+  EvaluationInputFacts checked_input;
   auto remaining = budget;
   remaining.work -= availability.Work();
   const auto member_references_inline = [&](const EvaluationPlan& plan, std::uint64_t& work) {
@@ -2069,7 +2105,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
         self_order, {}, arrays, guarded, for_of, derived, PhasePrefixDomain::kPredicate,
         selection_placement, ExceptionStageDomain::kOriginal, &original_work, nullptr, {}, {}, cell_coverage, receiver_uses,
         exception_regions, &iterator_proof, sendable_environments, class_storage, CatchPhiBindings::kPreserve,
-        nullptr, {}, {}, lexical_receiver_checks, &prepared_cells, nullptr, &settled_syntax);
+        nullptr, {}, {}, lexical_receiver_checks, &prepared_cells, nullptr, &settled_syntax, &checked_input);
     auto* plan = std::get_if<EvaluationPlan>(&original);
     if (!plan) {
       const auto& error = std::get<EvaluationFailure>(original);
@@ -2105,7 +2141,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
         entry_demands, self_order, {}, arrays, guarded, for_of, derived, PhasePrefixDomain::kSelection, placement,
         stages, spent, exact, {}, snapshots, cell_coverage, receiver_uses, exception_regions,
         &iterator_proof, sendable_environments, class_storage, catch_bindings, literal_retry, {}, repeats,
-        lexical_receiver_checks, &prepared_cells, preferred_syntax);
+        lexical_receiver_checks, &prepared_cells, preferred_syntax, nullptr, &checked_input);
   };
   if (settled_syntax) {
     // The narrower prefix plan already established a valid spelling without
