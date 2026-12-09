@@ -96,55 +96,67 @@ std::uint64_t Run(abc::ProfileId profile, std::uint32_t fields, bool caught,
     bindings.push_back({pair, read, {{1}, {read.slot.value}}});
   }
   const auto built = BuildPhasedEvaluationPlan(graph, {}, IncomingCells::kReject, {}, bindings);
-  if (!array && (split_dispatch || snapshot)) {
-    test::Check(std::get<EvaluationFailure>(built) == EvaluationError::kUnsupportedOperation);
-    return 0;
-  }
   test::Check(std::holds_alternative<EvaluationPlan>(built));
   const auto& evaluation = std::get<EvaluationPlan>(built);
   test::Check(evaluation.literals && evaluation.literals->definitions.size() == fields);
   test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedEvaluationPlan(graph, evaluation)));
+  const bool staged_object = !array && split_dispatch;
+  if (staged_object) {
+    test::Check(evaluation.literals->objects.size() == 1 &&
+        evaluation.literals->objects.front().form == LiteralForm::kStatements);
+    auto forged = evaluation;
+    forged.literals->objects.front().form = LiteralForm::kExpression;
+    test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, forged)));
+  }
   for (const auto& pair : guards.pairs) {
     const auto& origin = graph.origins[graph.ops[pair.read.value].origin.value];
     const bool initializer = origin.original.value_or(origin.pc).value >= initialization_pc;
-    test::Check((evaluation.operations[pair.read.value].kind == EvaluationKind::kNestedLiteral) == initializer);
+    test::Check((evaluation.operations[pair.read.value].kind == EvaluationKind::kNestedLiteral) ==
+        (initializer && !staged_object));
     test::Check(evaluation.operations[pair.guard->value].kind == EvaluationKind::kModuleGuard);
   }
-  if (fields != 2 && !array) return evaluation.literals->work;
-  const auto index = std::get<ModuleEvaluationIndex>(IndexModuleEvaluations(graph, evaluation.modules));
-  const auto checked = std::get<std::uint64_t>(VerifyPhasedLiteralPlan(
-      graph, *evaluation.literals, evaluation, {}, index.peers));
-  test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedLiteralPlan(
-      graph, *evaluation.literals, evaluation, {SemanticBudget{}.bytes, checked}, index.peers)));
-  test::Check(std::get<LiteralError>(VerifyPhasedLiteralPlan(graph, *evaluation.literals,
-      evaluation, {SemanticBudget{}.bytes, checked - 1}, index.peers)) == LiteralError::kWorkLimit);
-  // A standalone literal call has no authority to invent module pair ownership.
-  test::Check(std::holds_alternative<LiteralError>(VerifyPhasedLiteralPlan(
-      graph, *evaluation.literals, evaluation)));
-  test::Check(std::get<LiteralError>(BuildPhasedLiteralPlan(graph, evaluation)) == LiteralError::kLateValue);
-  const auto& initializer_guard = guards.pairs[snapshot ? 1 : 0];
-  auto changed = evaluation;
-  changed.modules.front().pair.guard.reset();
-  test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, changed)));
-  changed = evaluation; ++changed.modules.front().read.slot.value;
-  test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, changed)));
-  changed = evaluation; changed.operations[initializer_guard.guard->value].kind = EvaluationKind::kRemoved;
-  test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, changed)));
-  changed = evaluation; changed.literals->nested[initializer_guard.read.value].reset();
-  test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, changed)));
-  changed = evaluation;
-  std::swap(changed.literals->definitions.front(), changed.literals->definitions.back());
-  test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, changed)));
-  if (caught) {
-    auto rerouted = graph;
-    for (auto& exit : rerouted.exceptional_exits)
-      if (exit.op == initializer_guard.guard) exit.handler.reset();
-    test::Check(std::holds_alternative<EvaluationFailure>(BuildPhasedEvaluationPlan(
-        rerouted, {}, IncomingCells::kReject, {}, bindings)));
-    // Independently check the guard itself, without relying on the evaluation
-    // verifier's earlier read/guard-dispatch comparison to reject this mutation.
-    test::Check(std::get<LiteralError>(VerifyPhasedLiteralPlan(rerouted, *evaluation.literals,
-        evaluation, {}, index.peers)) == LiteralError::kObserved);
+  if (!staged_object && fields != 2 && !array) return evaluation.literals->work;
+  if (!staged_object) {
+    const auto& initializer_guard = guards.pairs[snapshot ? 1 : 0];
+    const auto index = std::get<ModuleEvaluationIndex>(IndexModuleEvaluations(graph, evaluation.modules));
+    const auto checked = std::get<std::uint64_t>(VerifyPhasedLiteralPlan(
+        graph, *evaluation.literals, evaluation, {}, index.peers));
+    test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedLiteralPlan(
+        graph, *evaluation.literals, evaluation, {SemanticBudget{}.bytes, checked}, index.peers)));
+    test::Check(std::get<LiteralError>(VerifyPhasedLiteralPlan(graph, *evaluation.literals,
+        evaluation, {SemanticBudget{}.bytes, checked - 1}, index.peers)) == LiteralError::kWorkLimit);
+    // A standalone literal call has no authority to invent module pair ownership.
+    test::Check(std::holds_alternative<LiteralError>(VerifyPhasedLiteralPlan(
+        graph, *evaluation.literals, evaluation)));
+    const auto standalone = BuildPhasedLiteralPlan(graph, evaluation);
+    test::Check(std::holds_alternative<LiteralPlan>(standalone));
+    const auto& staged = std::get<LiteralPlan>(standalone);
+    test::Check(staged.objects.size() == 1 && staged.objects.front().form == LiteralForm::kStatements);
+    test::Check(staged.nested.empty() || !staged.nested[initializer_guard.read.value]);
+    test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedLiteralPlan(graph, staged, evaluation)));
+    auto changed = evaluation;
+    changed.modules.front().pair.guard.reset();
+    test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, changed)));
+    changed = evaluation; ++changed.modules.front().read.slot.value;
+    test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, changed)));
+    changed = evaluation; changed.operations[initializer_guard.guard->value].kind = EvaluationKind::kRemoved;
+    test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, changed)));
+    changed = evaluation; changed.literals->nested[initializer_guard.read.value].reset();
+    test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, changed)));
+    changed = evaluation;
+    std::swap(changed.literals->definitions.front(), changed.literals->definitions.back());
+    test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, changed)));
+    if (caught) {
+      auto rerouted = graph;
+      for (auto& exit : rerouted.exceptional_exits)
+        if (exit.op == initializer_guard.guard) exit.handler.reset();
+      test::Check(std::holds_alternative<EvaluationFailure>(BuildPhasedEvaluationPlan(
+          rerouted, {}, IncomingCells::kReject, {}, bindings)));
+      // Independently check the guard itself, without relying on the evaluation
+      // verifier's earlier read/guard-dispatch comparison to reject this mutation.
+      test::Check(std::get<LiteralError>(VerifyPhasedLiteralPlan(rerouted, *evaluation.literals,
+          evaluation, {}, index.peers)) == LiteralError::kObserved);
+    }
   }
   const auto regions = std::get<ExceptionPlan>(BuildExceptionPlan(body, graph, input));
   const auto control = std::get<ExceptionControl>(BuildExceptionControl(body, graph, input, regions));
@@ -167,6 +179,13 @@ std::uint64_t Run(abc::ProfileId profile, std::uint32_t fields, bool caught,
   const ExceptionTreeInput context{body, input, regions, control};
   const auto constructed = BuildExceptionFunctionDraft(
       graph, context, evaluation, syntax, {constants, syntax.names.size()});
+  if (staged_object) {
+    test::Check(std::holds_alternative<FunctionTreeFailure>(constructed));
+    const auto& failure = std::get<FunctionTreeFailure>(constructed);
+    test::Check(failure == FunctionTreeError::kExpression &&
+        std::holds_alternative<ExpressionFailure>(failure.cause));
+    return evaluation.literals->work;
+  }
   if (split_dispatch) {
     test::Check(std::get<FunctionTreeFailure>(constructed) == FunctionTreeError::kSemantics);
     return evaluation.literals->work;

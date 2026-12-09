@@ -349,9 +349,10 @@ FamilyCellCost Forwarding(bool phase, Access own, Access child, bool caught, Cap
   std::size_t retained = 0;
   for (const auto& member : family.members) if (const auto* storage = member.function.Storage())
     retained += storage->cells.allocated_bytes + storage->uses.capacity() * sizeof(CaptureUse);
-  test::Check(cost.RetainedBytes() == retained && retained < cost.allocated_bytes);
-  // FamilyCellCost accounts retained products plus family scratch; upstream
-  // cell builders also need transient scratch and report their own work.
+  test::Check(cost.RetainedBytes() == retained && cost.allocated_bytes == retained &&
+      cost.released_bytes == 0);
+  // This fixture has no signature-creation proof to charge and release.
+  // The demand lists and local scratch use the process allocator.
   SemanticBudget budget;
   budget.work = cost.work;
   test::Check(std::holds_alternative<FamilyCellCost>(PlanFamilyCells(family, budget)));
