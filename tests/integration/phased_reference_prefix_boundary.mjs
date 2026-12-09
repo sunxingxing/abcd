@@ -176,6 +176,48 @@ try {
         }
     }
   }
+  const catchSource = `export function run(receiver, initial) {
+    let snapshot = initial;
+    try { return receiver.method(snapshot = true); }
+    catch { return snapshot; }
+  }`;
+  const catchInput = join(scratch, 'catch-snapshot.js');
+  writeFileSync(catchInput, catchSource);
+  const observeCatch = (run, failure) => {
+    const initial = {};
+    const result = {};
+    const trace = [];
+    const receiver = {
+      get method() {
+        trace.push('get');
+        if (failure === 'get') throw initial;
+        return function(value) {
+          trace.push(['call', this === receiver, value]);
+          if (failure === 'call') throw initial;
+          return result;
+        };
+      },
+    };
+    const value = run(receiver, initial);
+    return {trace, original: value === initial, updated: value === true, returned: value === result};
+  };
+  for (const api of [18, 24]) for (const level of [0, 2]) {
+    const output = join(scratch, `catch-snapshot-API${api}-O${level}`);
+    execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
+      `--target-api-version=${api}`, `--opt-level=${level}`, `--output=${output}.abc`, catchInput]);
+    execFileSync(engine, [output + '.abc', output, '--workers', '8', '--debug-artifacts']);
+    const record = JSON.parse(readFileSync(join(output, 'manifest.json'))).records.find(row => row.source_status !== 2);
+    assert.equal(record.source_status, 0, output);
+    const {run} = await import(pathToFileURL(join(output, record.source)));
+    const {run: original} = await load(catchSource);
+    assert.equal(observeCatch(run, 'get').original, true, output);
+    assert.equal(observeCatch(run, 'call').updated, true, output);
+    for (const failure of ['none', 'get', 'call']) {
+      assert.deepEqual(observeCatch(run, failure), observeCatch(original, failure), `${output}/${failure}`);
+      ++comparisons;
+    }
+    ++sources;
+  }
   const originalSource = fixtures['two-loop'];
   const hoisted = originalSource.replace(first,
     'const device = owner.devices[i]; const response = await api.execute("Delete", device?.id());');

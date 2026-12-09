@@ -247,7 +247,7 @@ std::uint64_t Run(std::uint32_t count, abc::ProfileId profile, Corridor corridor
   }
   const bool accepted = (lexical && !cell_postfix && corridor != Corridor::kLexicalWrite) ||
       corridor == Corridor::kCellPostfix || corridor == Corridor::kPure || corridor == Corridor::kEffect ||
-      corridor == Corridor::kJump || corridor == Corridor::kStableCatch ||
+      corridor == Corridor::kJump || corridor == Corridor::kStableCatch || (corridor == Corridor::kChangedCatch && !global) ||
       corridor == Corridor::kArgument || corridor == Corridor::kArguments || corridor == Corridor::kTypeofArgument ||
       corridor == Corridor::kClosure || pure_result || corridor == Corridor::kLiteral ||
       corridor == Corridor::kNestedLiteral || corridor == Corridor::kLiteralArguments;
@@ -355,6 +355,13 @@ std::uint64_t Run(std::uint32_t count, abc::ProfileId profile, Corridor corridor
     auto malformed = graph;
     const auto consumer = *evaluation.operations[kProperty.value].consumer;
     const auto call = std::get<OpId>(graph.uses[consumer.value].owner);
+    if (corridor == Corridor::kChangedCatch) {
+      test::Check(evaluation.exception_stage_domain == ExceptionStageDomain::kUniform);
+      auto local_staging = evaluation;
+      local_staging.exception_stage_domain = ExceptionStageDomain::kOriginal;
+      test::Check(std::holds_alternative<EvaluationFailure>(
+          VerifyPhasedEvaluationPlan(graph, local_staging)));
+    }
     if (pure_result) {
       // The call retains its original exceptional execution site. Only its
       // legal getter/callback subtree fuses; the pure result is still separate.
@@ -366,11 +373,10 @@ std::uint64_t Run(std::uint32_t count, abc::ProfileId profile, Corridor corridor
       test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, forged)));
     }
     malformed.ops[call.value].use_count = 0;
-    // The jump is to the next instruction. Its sealed composition checks
-    // ownership before the ordinary operand-shape verifier runs.
-    const auto expected = corridor == Corridor::kJump ? EvaluationError::kOwnership : EvaluationError::kInvalidGraph;
-    test::Check(std::get<EvaluationFailure>(VerifyPhaseExpressions(malformed, evaluation, {})) ==
-        expected);
+    // Sealed compositions check ownership before the ordinary operand walk.
+    const auto expected = (corridor == Corridor::kJump || corridor == Corridor::kChangedCatch)
+        ? EvaluationError::kOwnership : EvaluationError::kInvalidGraph;
+    test::Check(std::get<EvaluationFailure>(VerifyPhaseExpressions(malformed, evaluation, {})) == expected);
     auto forged = evaluation;
     forged.operations[kProperty.value].consumer = graph.ops[kProperty.value].first_use;
     test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, forged)));
