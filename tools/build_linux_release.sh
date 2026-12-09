@@ -57,6 +57,10 @@ if [[ "$TARGET_ARCH" == i686 ]]; then
   test -f "$atomic_archive"
   cxx_archive=$(rpm -ql gcc-toolset-14-libstdc++-devel.i686 | grep '/libstdc++\.a$')
   test -f "$cxx_archive"
+  cxx_config=$(rpm -ql gcc-toolset-14-libstdc++-devel.i686 |
+    grep '/i686-redhat-linux/bits/c++config\.h$')
+  test -f "$cxx_config"
+  arch_flags+=" -isystem $(dirname "$(dirname "$cxx_config")")"
   link_flags+=" -L$(dirname "$cxx_archive")"
   link_args+=("-DCMAKE_CXX_STANDARD_LIBRARIES=$atomic_archive")
 fi
