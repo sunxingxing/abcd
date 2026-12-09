@@ -1,5 +1,16 @@
 # 当前状态
 
+## Win32 并发 CLI 崩溃诊断（2026-12-09）
+
+- `1d1277eda` 在 Win32 完成编译和链接，`record_pipeline_test` 与
+  `record_failure_json_test` 通过。CLI 第一次调试导出返回 `0xC0000005`，现场缺少调用栈，
+  Windows x86 制品仍未通过发布关卡。该流水线的 Linux x86 和 Linux arm64 制品已通过。
+  [三架构流水线](https://github.com/sunxingxing/abcd/actions/runs/48232422031)
+- Windows 流水线为 `abcd.exe` 的测试启用按应用收集的 WER 小型转储，并为相同的 Release
+  构建保留 PDB。失败时打包转储与符号以定位实际访问冲突；正式压缩包继续只包含可执行文件。
+  [WER 小型转储](https://learn.microsoft.com/en-us/windows/win32/wer/collecting-user-mode-dumps) ·
+  [MSVC 调试符号与优化设置](https://learn.microsoft.com/en-us/cpp/build/reference/debug-generate-debug-info?view=msvc-170)
+
 ## 空值投影的绑定退役与仓内复扫（2026-12-09）
 
 - 语句级可选链合并各分支的同一赋值时，从已提交的绑定投影读取该私有槽的退役事实。
