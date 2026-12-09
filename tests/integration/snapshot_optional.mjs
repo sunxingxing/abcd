@@ -3,7 +3,7 @@ import {generatedSource as execFileSync} from '../support/source/generated_fixtu
 import vm from 'node:vm';
 const reports = execFileSync(process.argv[2], [], {encoding: 'utf8', maxBuffer: 16 * 1024 * 1024})
   .trim().split('\n').map(line => JSON.parse(line));
-assert.equal(reports.length, 336);
+assert.equal(reports.length, 348);
 const values = [undefined, null, false, true, 0, -0, NaN, Infinity, -Infinity, '', 'text', 0n, 1n, Symbol('input'), 'object', 'function'];
 const marker = {}, failure = Symbol('failure');
 function observe(fn, inputKind, mutate, failAt, form) {
@@ -57,8 +57,8 @@ function observe(fn, inputKind, mutate, failAt, form) {
 }
 let scenarios = 0;
 for (const report of reports) {
-  assert.equal(report.source.includes('?.'), ![3, 4, 11, 27].includes(report.form));
-  const generated = vm.runInNewContext(report.source);
+  assert.equal(report.source.includes('?.'), ![3, 4, 11].includes(report.form));
+  const generated = vm.runInNewContext(report.form >= 27 ? `"use strict";\n${report.source}` : report.source);
   const oracle = value => {
     const kept = report.form === 6 ? value.probe() : value.probe;
     if (report.form === 3) return kept === null ? undefined : kept.field;
@@ -72,7 +72,7 @@ for (const report of reports) {
     if (report.form === 17) return kept?.(value.argument);
     if (report.form === 18) return kept?.field.field;
     if (report.form === 19) return kept?.field[value.key];
-    if (report.form === 20 || report.form === 22) return kept?.field.field();
+    if (report.form === 20 || report.form === 22 || report.form === 28) return kept?.field.field();
     if (report.form === 21) return kept?.field[value.key]();
     if (report.form === 23 || report.form === 25 || report.form === 27) {kept?.field.field();return undefined;}
     if (report.form === 24) {kept?.field[value.key]();return undefined;}
@@ -88,7 +88,7 @@ for (const report of reports) {
     ++scenarios;
   }
 }
-assert.equal(scenarios, 75264);
+assert.equal(scenarios, 77952);
 // Optional value calls retain indirect eval even when their saved callable is
 // the intrinsic eval. A direct eval would expose the generated local binding.
 for (const report of reports.filter(report => report.form === 17)) {

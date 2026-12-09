@@ -40,6 +40,8 @@ inline void CheckInstructionPositions(const source::FunctionTree& tree,
     while (!pending.empty()) {
       const auto id=pending.back();pending.pop_back();
       if (bindings.forwarded_values[i]==id || omitted_expressions[id.value]) continue;
+      if (const auto root = nullish.Omission(StmtId{static_cast<std::uint32_t>(i)});
+          root && nullish.Retains(*root, id)) continue;
       omitted_expressions[id.value]=true;
       VisitExpressionChildren(tree,tree.expressions[id.value].expression,[&](ExprId child){
         if(const auto transport=bindings.transports[id.value];transport&&transport->value==child)return;

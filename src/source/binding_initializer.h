@@ -44,6 +44,9 @@ struct BindingScopeUse {
   bool unlocated=false;
   bool private_temporary=false;
   bool capture_at_or_before_first_use=false;
+  // The original declaration and all references to this private storage
+  // were removed by the committed binding projection.
+  bool retired=false;
   // A third effective reference rules out an isolated definition/read pair.
   static constexpr std::uint8_t kDefinitionReadReferences = 2;
   static constexpr std::uint8_t kReferenceSaturation = kDefinitionReadReferences + 1;

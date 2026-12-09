@@ -189,18 +189,33 @@ std::optional<std::string> Source(unsigned count, Form form, abc::ProfileId prof
   }
   work = std::get<ConstructedFunction>(built).work + std::get<TreeSemantics>(meaning).work;
   if (form == Form::kBarrier && count == 1) {
-    bool guard = false, assignment = false, final = false, order = false;
+    unsigned comparisons = 0, branches = 0;
+    bool assignment = false, order = false;
+    const auto nullish_check = [&](ExprId id) -> const BinaryExpr* {
+      const auto* binary = std::get_if<BinaryExpr>(&tree.expressions[id.value].expression);
+      if (!binary || (binary->operation != analysis::BinaryOperator::kStrictEqual &&
+                      binary->operation != analysis::BinaryOperator::kStrictNotEqual)) return nullptr;
+      for (const auto operand : {binary->left, binary->right}) {
+        const auto* literal = std::get_if<TreeLiteral>(&tree.expressions[operand.value].expression);
+        if (literal && (std::holds_alternative<NullLiteral>(*literal) ||
+                        std::holds_alternative<UndefinedLiteral>(*literal))) return binary;
+      }
+      return nullptr;
+    };
     for (std::size_t i = 0; i < tree.expressions.size(); ++i) {
       const auto& expression = tree.expressions[i].expression;
-      if (const auto* unary = std::get_if<UnaryExpr>(&expression)) {
-        const auto* read = std::get_if<SymbolExpr>(&tree.expressions[unary->operand.value].expression);
-        if (!read || tree.symbols[read->symbol.value].temporary != TemporaryReason::kDecisionPredicate) continue;
-        auto wrong = tree; std::get<UnaryExpr>(wrong.expressions[i].expression).operation = TreeUnary::kPlus;
-        Check(std::holds_alternative<TreeSemanticError>(VerifyTreeSemantics(graph, control, evaluation, wrong, view))); guard = true;
+      if (const auto* test = nullish_check(ExprId{static_cast<std::uint32_t>(i)})) {
+        auto wrong = tree;
+        std::get<BinaryExpr>(wrong.expressions[i].expression).operation =
+            test->operation == analysis::BinaryOperator::kStrictEqual ? analysis::BinaryOperator::kEqual :
+                                                                        analysis::BinaryOperator::kNotEqual;
+        Check(std::holds_alternative<TreeSemanticError>(VerifyTreeSemantics(graph, control, evaluation, wrong, view)));
+        ++comparisons;
       }
       if (const auto* saved = std::get_if<AssignmentExpr>(&expression)) {
         const auto* target = std::get_if<SymbolTarget>(&saved->target);
-        if (!target || tree.symbols[target->symbol.value].temporary != TemporaryReason::kDecisionPredicate) continue;
+        const auto* read = std::get_if<MemberExpr>(&tree.expressions[saved->value.value].expression);
+        if (!target || !read || read->key != MemberKey{NameId{1}}) continue;
         auto wrong = tree; std::get<AssignmentExpr>(wrong.expressions[i].expression).target = SymbolTarget{tree.parameters.front().symbol};
         Check(std::holds_alternative<TreeSemanticError>(VerifyTreeSemantics(graph, control, evaluation, wrong, view))); assignment = true;
       }
@@ -208,10 +223,13 @@ std::optional<std::string> Source(unsigned count, Form form, abc::ProfileId prof
     for (std::size_t i = 0; i < tree.statements.size(); ++i) {
       const auto& statement = tree.statements[i].statement;
       if (const auto* branch = std::get_if<IfStmt>(&statement)) {
-        const auto* read = std::get_if<SymbolExpr>(&tree.expressions[branch->condition.value].expression);
-        if (!read || tree.symbols[read->symbol.value].temporary != TemporaryReason::kDecisionPredicate) continue;
+        auto test = branch->condition;
+        if (const auto* negation = std::get_if<UnaryExpr>(&tree.expressions[test.value].expression);
+            negation && negation->operation == TreeUnary::kNot) test = negation->operand;
+        if (!nullish_check(test)) continue;
         auto wrong = tree; wrong.expressions[branch->condition.value].expression = TreeLiteral{BooleanLiteral{false}};
-        Check(std::holds_alternative<TreeSemanticError>(VerifyTreeSemantics(graph, control, evaluation, wrong, view))); final = true;
+        Check(std::holds_alternative<TreeSemanticError>(VerifyTreeSemantics(graph, control, evaluation, wrong, view)));
+        ++branches;
       }
       if (const auto* block = std::get_if<BlockStmt>(&statement)) {
         for (std::uint32_t child = 1; child < block->child_count; ++child) {
@@ -224,7 +242,7 @@ std::optional<std::string> Source(unsigned count, Form form, abc::ProfileId prof
         }
       }
     }
-    Check(guard && assignment && final && order);
+    Check(comparisons == 2 && branches == 2 && assignment && order);
   }
   const auto sources = std::get<InstructionSources>(BuildInstructionSources(input, graph, tree));
   const auto family = std::get<ConstructedFamily>(BuildFunctionFamily({{tree, {}, {}}}, tree.owner));

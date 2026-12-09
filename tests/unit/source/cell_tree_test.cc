@@ -172,7 +172,7 @@ void InitializedGuards() {
       }
     }
     test::Check(guards == count);
-    test::CheckInitializedGuards(fixture.tree,*fixture.original,guards);
+    test::CheckInitializedGuards(fixture.tree,*fixture.original,fixture.evaluation,guards);
   }
 }
 

@@ -1,5 +1,29 @@
 # 当前状态
 
+## 空值投影的绑定退役与仓内复扫（2026-12-09）
+
+- 语句级可选链合并各分支的同一赋值时，从已提交的绑定投影读取该私有槽的退役事实。
+  声明及引用均已消除时只保留原求值和位置，仍有后续读取时保留绑定，复用现有流分析。
+  空值快照覆盖三种 ISA profile 和四种规模，分别验证不可观测结果与经过 `debugger`
+  的活跃结果。空值选择的反例直接改写现有比较、存储、分支和副作用顺序。
+  [四项定向测试](../../../artifacts/build/goal-nullish-retired-result/ctest.log)
+- 此修复后 `big.abc` 普通导出用时 47.29 秒（8 worker），峰值 RSS 600,244,224 字节，
+  13,965 份源码与已保留基线逐字节相同。
+  [整包源码对照](../../../artifacts/decompile/main-goal-nullish-retired-result-big/20261209-133001/measurement.json)
+- 初始化守卫测试区分已由求值计划消除的纯读取和仍在源码中执行的读取。
+  已消除的读取不能产生源码阶段点，仍在执行的读取继续测试失效和重新验证。
+  `initialized_guard_test`、`cell_tree_test` 及 510 组守卫行为对照均通过。
+  [守卫夹具日志](../../../artifacts/build/goal-snapshot-optional-diagnostic/initialized_guard_test.log)
+- `1d1277eda` 完整构建通过。1,469 项 CTest 中 1,371 项通过、92 项失败、6 项跳过，
+  相对上一轮同名测试 3 项转为通过，失败清单没有新增项。此后六项定向检查和
+  额外的初始化守卫行为对照已通过，完整 CTest 计数仍以该复扫为准。
+  [CTest 复扫](../../../artifacts/decompile/main-goal-full-test-rescan-after-reuse/20261209-125918/summary.json)
+- `1d1277eda` 按 8 worker 复扫仓内 177 个动态 ABC 和 5 个源码配对 ABC，文件均导出。
+  `samples/abc` 内 131,302 条完整、2,907 条仅结构、14 条部分、5 条拒绝、1 条缺模块上下文。
+  五个配对 ABC 另有 106 条完整、46 条仅结构。此前未完整的 11 条已恢复，整包发现了
+  `CircuitSettingsPage.mjs` 的调用引用缺口，后续需按已发布基线核对。
+  [逐文件及逐 record 结果](../../../artifacts/decompile/main-goal-full-repository-rescan-after-reuse/20261209-131732/summary.json)
+
 ## 源码投影和求值重试复用（2026-12-09）
 
 - 同一源码投影共用绑定方程和私有读查询，联合求解直接从定义表建立赋值效果。

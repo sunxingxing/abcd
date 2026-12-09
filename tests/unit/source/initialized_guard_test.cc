@@ -51,7 +51,7 @@ test::GuardCost Run(abc::ProfileId profile,unsigned count,bool split,bool reloca
   const auto draft=Take<ExceptionFunctionDraft>(BuildExceptionFunctionDraft(graph,context,evaluation,syntax,{constants}));
   unsigned guards=0;for(const auto& operation:graph.ops)if(std::holds_alternative<ValueGuard>(operation.operation))++guards;
   test::GuardCheck(guards==count&&draft.flow&&draft.flow->original);
-  const auto cost=test::CheckInitializedGuards(draft.tree,*draft.flow->original,guards);
+  const auto cost=test::CheckInitializedGuards(draft.tree,*draft.flow->original,evaluation,guards);
   if(emit) {
     std::ostringstream output;Take<PrintedFunction>(PrintFunctionTree(draft.tree,output,{}, {},nullptr,draft.flow->original.get()));
     std::cout<<nlohmann::json{{"count",count},{"split",split},{"relocated",relocated},{"source",output.str()}}<<'\n';

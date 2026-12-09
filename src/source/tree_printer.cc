@@ -3492,14 +3492,21 @@ class TreePrinter {
     PrintNullish(*Nullish().statement_projections[id.value],observation,statement_start,in);
   }
   void PrintNullishStatementValue(StmtId id,bool statement_start = false) {
-      const auto assignment=Nullish().statement_assignments[id.value];
-      if (assignment) {
-        BeginExpression(*assignment);
-        const auto& store=std::get<AssignmentExpr>(Tree().expressions[assignment->value].expression);
-        Name(std::get<SymbolTarget>(store.target).symbol);Append(" = ");
-      }
-      PrintNullishStatementResult(id,assignment ? ExpressionObservation::kValue : ExpressionObservation::kDiscarded,
-          statement_start && !assignment);
+    const auto assignment=Nullish().statement_assignments[id.value];
+    bool writes = false;
+    if (assignment) {
+      BeginExpression(*assignment);
+      const auto& store=std::get<AssignmentExpr>(Tree().expressions[assignment->value].expression);
+      const auto target = std::get<SymbolTarget>(store.target).symbol;
+      const auto& scopes = Initializers().scope_uses;
+      // Each arm of the optional program writes the same binding. A
+      // representative store alone cannot prove that all arms lost the write.
+      // The committed binding projection can retire the entire storage.
+      writes = scopes.empty() || !scopes[Initializers().Storage(target).value].retired;
+      if (writes) { Name(target); Append(" = "); }
+    }
+    PrintNullishStatementResult(id, writes ? ExpressionObservation::kValue : ExpressionObservation::kDiscarded,
+        statement_start && !writes);
   }
   void StatementNode(const IfStmt& node, Statement at) {
     if(!Nullish().statement_projections.empty() && Nullish().statement_projections[at.id.value]) {
