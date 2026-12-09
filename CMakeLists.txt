@@ -5525,7 +5525,8 @@ if(BUILD_TESTING)
     set_property(TEST ${abcd_regression_tests} APPEND PROPERTY ENVIRONMENT "ABCD_DEBUG_ARTIFACTS=1")
     if(TARGET isa_coverage_probe)
       set(abcd_isa_tests ${abcd_regression_tests})
-      list(FILTER abcd_isa_tests INCLUDE REGEX "^isa_")
+      list(FILTER abcd_isa_tests INCLUDE REGEX
+        "^(isa_|(single_pass|iterator_continuation|environment_renewal)_scale_test$)")
       if(abcd_isa_tests)
         set_property(TEST ${abcd_isa_tests} APPEND PROPERTY ENVIRONMENT
           "ABCD_ISA_BUILD=${CMAKE_CURRENT_BINARY_DIR}"

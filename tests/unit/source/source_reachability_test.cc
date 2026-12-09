@@ -30,12 +30,12 @@ void VerifyOperandIndex(std::uint32_t count) {
   for (std::uint32_t i = 0; i < count; ++i)
     inputs.Record(analysis::SpecialValue::kTrue,
         analysis::SpecialValue::kFalse, owner(i), analysis::UseId{i});
-  const auto staged = budget.ActiveBytes();
-  Check(original.inputs.empty() && staged >= ranges + count * sizeof(OriginalInput));
-  if (count == 1) Check(staged <= ranges + 2 * sizeof(OriginalInput));
+  // Staged rows use the process memory limit. Only the published index
+  // enters the tree's checked storage once, regardless of its staging arena.
+  Check(original.inputs.empty() && budget.ActiveBytes() == ranges);
   inputs.Finish();
   const auto indexed_bytes = original.inputs.capacity() * sizeof(OriginalInput);
-  Check(budget.Bytes() >= staged + indexed_bytes);
+  Check(budget.Bytes() == ranges + indexed_bytes);
   Check(budget.ActiveBytes() == ranges + indexed_bytes);
   std::size_t total = 0;
   for (std::uint32_t expression = 0; expression < expressions; ++expression) {
