@@ -71,12 +71,16 @@ std::optional<std::size_t> MetadataReadWindow::CopyAt(
 
 MetadataCursor::MetadataCursor(const corpus::AbcFile& file,
                                std::uint32_t offset, std::uint32_t limit)
-    : file_(file), position_(offset), limit_(limit) {}
+    : file_(file), position_(offset), limit_(limit) {
+  const auto snapshot = file.Snapshot();
+  if (limit <= snapshot.size()) snapshot_ = snapshot.data();
+}
 
 std::uint32_t MetadataCursor::Position() const { return position_; }
 
 std::variant<std::uint8_t, MetadataError> MetadataCursor::U8() {
   if (position_ >= limit_) return MetadataError::kTruncated;
+  if (snapshot_) return snapshot_[position_++];
   if (position_ < buffer_start_ || position_ >= buffer_end_) {
     buffer_end_ = 0;
     auto length = std::min(buffer_.size(), static_cast<std::size_t>(limit_ - position_));

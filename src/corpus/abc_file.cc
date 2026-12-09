@@ -186,6 +186,11 @@ std::optional<FileError> AbcFile::PrepareSnapshot(std::size_t max_bytes) {
   return std::nullopt;
 }
 
+std::span<const std::uint8_t> AbcFile::Snapshot() const {
+  if (!snapshot_) return {};
+  return {snapshot_.get(), static_cast<std::size_t>(Size())};
+}
+
 std::optional<FileError> AbcFile::ReadAt(std::uint64_t offset,
                                          std::span<std::uint8_t> bytes) const {
   if (offset > Size() || bytes.size() > Size() - offset) {
