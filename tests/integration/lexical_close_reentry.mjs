@@ -202,6 +202,16 @@ async function checkFixedCloseFrames() {
           assert.ok(draft.includes(`module entry environment at input PC ${binding.frame_entry_access_pc}`), label);
           const {Fixture} = await load(draft);
           assert.equal(new Fixture().intact(4), 5, label);
+          if (!suspends && abrupt === 'break;') {
+            const hosted = output + '-host';
+            const strict = spawnSync(structure, [binary, hosted, '--debug-artifacts', '--require-complete',
+              '--host-iterator-bindings', 'arkGetIterator', 'arkCheckObject', 'arkCallReceiver'], {encoding: 'utf8'});
+            assert.equal(strict.status, 3, strict.stderr);
+            const hostedManifest = JSON.parse(readFileSync(join(hosted, 'manifest.json'), 'utf8'));
+            const hostedRecord = hostedManifest.records.find(row => row.entity === record.entity);
+            const hostedBinding = conditionalBinding(hostedRecord, label + ' hosted');
+            assert.equal(hostedBinding.frame_entry_access_pc, binding.frame_entry_access_pc, label);
+          }
         } else {
           assert.equal(record.source_status, 0, label);
           assert.equal(record.source_conditional_bindings, undefined, label);
