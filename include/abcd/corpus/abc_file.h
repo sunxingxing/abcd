@@ -1,7 +1,9 @@
 #ifndef ABCD_CORPUS_ABC_FILE_H_
 #define ABCD_CORPUS_ABC_FILE_H_
 
+#if !defined(_WIN32)
 #include <sys/stat.h>
+#endif
 
 #include <array>
 #include <atomic>
@@ -77,10 +79,22 @@ class AbcFile {
   std::variant<FileFingerprint, FileError> Fingerprint() const;
 
  private:
-  AbcFile(int fd, const struct stat& stamp);
   std::optional<FileError> ValidateRegular();
-  int fd_;
-  struct stat stamp_;
+  AbcFile() = default;
+#if defined(_WIN32)
+  struct Stamp {
+    std::uint64_t size;
+    std::int64_t write_time;
+    std::int64_t change_time;
+    bool operator==(const Stamp&) const = default;
+  };
+  std::optional<FileError> ReadStamp(Stamp&) const;
+  void* handle_ = nullptr;
+  Stamp stamp_{};
+#else
+  int fd_ = -1;
+  struct stat stamp_{};
+#endif
   mutable std::atomic<bool> read_failed_{false};
   std::unique_ptr<const std::uint8_t[]> snapshot_;
 };

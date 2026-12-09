@@ -20,7 +20,7 @@ permissions:
 
 concurrency:
   group: build-abcd-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   linux:
@@ -89,4 +89,47 @@ jobs:
         with:
           name: ${{ matrix.artifact }}
           path: stage/${{ matrix.artifact }}.tar.gz
+          if-no-files-found: error
+
+  windows:
+    name: abcd-windows-x86
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Fetch pinned build inputs
+        run: python tools/fetch_build_inputs.py dependencies
+      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973
+        with:
+          ruby-version: '3.2.3'
+      - name: Install target libraries
+        run: |
+          & "$env:VCPKG_INSTALLATION_ROOT/vcpkg.exe" install openssl:x86-windows-static zlib:x86-windows-static
+      - name: Build and test
+        run: |
+          $configure = @(
+            '-S', '.', '-B', 'build', '-A', 'Win32',
+            "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake",
+            '-DVCPKG_TARGET_TRIPLET=x86-windows-static', '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded',
+            "-DABCD_ISA_ROOT=$pwd/dependencies/runtime-core/isa",
+            "-DABCD_JSON_ROOT=$pwd/dependencies/json"
+          )
+          cmake @configure
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build --config Release --target abc_structure record_pipeline_test --parallel 3
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ctest --test-dir build -C Release --no-tests=error -R '^record_pipeline_test$' --output-on-failure
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --install build --config Release --prefix stage
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -c "from pathlib import Path; p = Path('stage/bin/abcd.exe').read_bytes(); h = int.from_bytes(p[60:64], 'little'); assert p[:2] == b'MZ' and p[h:h+4] == bytes((80, 69, 0, 0)) and int.from_bytes(p[h+4:h+6], 'little') == 0x14c and int.from_bytes(p[h+24:h+26], 'little') == 0x10b"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & ./stage/bin/abcd.exe tests/fixtures/isa/completion_ports/ports-O0.abc smoke-output --workers 8 --debug-artifacts
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path smoke-output/manifest.json)) { exit 1 }
+          Compress-Archive -LiteralPath stage/bin/abcd.exe -DestinationPath stage/abcd-windows-x86.zip
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: abcd-windows-x86
+          path: stage/abcd-windows-x86.zip
           if-no-files-found: error

@@ -1,4 +1,8 @@
+#if defined(_WIN32)
+#include "../../../src/corpus/windows_file.h"
+#else
 #include <unistd.h>
+#endif
 
 #include "record_manifest.h"
 #include "record_pipeline.h"
@@ -19,8 +23,13 @@ void Check(bool value) {
 
 void CheckManifestRows() {
   using abcd::tools::ManifestRows;
+#if defined(_WIN32)
+  const auto staging = abcd::corpus::detail::WindowsTemporarySibling("manifest-test");
+  Check(std::filesystem::create_directory(staging));
+#else
   char staging[] = "manifest-test.XXXXXX";
   Check(mkdtemp(staging) != nullptr);
+#endif
   for (const unsigned count : {0, 1, 200, 201, 400, 800}) {
     std::ostringstream expected, reordered;
     ManifestRows direct(expected), rows(reordered);
