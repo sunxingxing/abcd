@@ -106,7 +106,7 @@ try {
     // copies/branches and arbitrary parent object returns. Avoid a duplicate
     // register-like snapshot around the native super result.
     assert.doesNotMatch(generated, /\$[\w$]+\s*=\s*super\(/);
-    assert.match(generated, /this\.__formId = this\.createLocalStorageProp\(/);
+    assert.match(generated, /(?:this|super\([^()]*\))\.__formId = this\.createLocalStorageProp\(/);
     sources.push({file, generated});
   }
   // Finish every ABC-only export before opening the independent source oracle.
