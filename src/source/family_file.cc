@@ -847,11 +847,17 @@ class FamilyReader {
       const auto entry_frames = occurrence ? EntryFramesFor(*occurrence) :
           class_site ? EntryFramesFor(root_creator, *class_site) : analysis::EntryFrameCount{};
       const auto callable = owner->Callable();
-      const bool partial_closure = occurrence && modules_ &&
-          class_mode_ == FamilyClassMode::kRetainRoot && IsModuleFamilyDestination(result_.destination) &&
-          result_.lexical_bindings == LexicalBindingMode::kStrict && !owner->ClassContext() &&
+      const bool module_partial = class_mode_ == FamilyClassMode::kRetainRoot &&
+          result_.lexical_bindings == LexicalBindingMode::kStrict;
+      const bool member_partial = result_.lexical_bindings == LexicalBindingMode::kPartialMember;
+      // A method originating in an object literal is also a descendant of
+      // its creator. Its own class context and home-object checks stay
+      // independent of the permission to retain its verified body prefix.
+      const bool partial_closure = occurrence && modules_ && IsModuleFamilyDestination(result_.destination) &&
+          (module_partial || member_partial) && !owner->ClassContext() &&
           (callable == CallableKind::kFunction || callable == CallableKind::kAsyncFunction ||
-           IsArrowCallable(callable));
+           IsArrowCallable(callable) || (member_partial &&
+             (callable == CallableKind::kMethod || callable == CallableKind::kAsyncMethod)));
       const auto read_body = [&](const SendableClassSlots* slots) {
         return FilePhasedFunction::Read(file_, header_, index_, *owner, child_limits_,
             modules ? &*modules : nullptr, mode, modules_input, inherited, carry, iterator_surface_,
