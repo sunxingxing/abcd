@@ -196,10 +196,29 @@ void Run(unsigned count, bool copies = false, bool rename = false) {
   const auto escaped = Graph(1, false, false, true);
   const auto e = BuildEvaluationPlan(escaped);
   Check(std::holds_alternative<EvaluationPlan>(e));
-  // A private literal exposed before invocation cannot join the constructor's
-  // owned forest; the independent LiteralPlan/call checks retain the refusal.
-  Check(std::holds_alternative<CallPlanFailure>(
-      BuildCallPlan(escaped, std::get<EvaluationPlan>(e))));
+  const auto& escaped_plan = std::get<EvaluationPlan>(e);
+  Check(std::holds_alternative<CallPlan>(BuildCallPlan(escaped, escaped_plan)));
+  TreeCheckBudget escape_budget({});
+  const auto escaped_view = BuildConstructorEventView(escaped, escaped_plan, escape_budget);
+  VerifyConstructorEventView(escaped, escaped_plan, escaped_view, escape_budget);
+  std::size_t retained = 0;
+  const auto uses = std::span(escaped.uses);
+  for (const auto& op : escaped.ops) {
+    if (!std::holds_alternative<ValueConstruct>(op.operation)) continue;
+    for (const auto& use : uses.subspan(op.first_use.value, op.use_count)) {
+      if (use.role != OperandRole::kArgument) continue;
+      const auto input = ResolveEvaluationOperand(escaped_plan, use.operand);
+      const auto* value = std::get_if<ValueId>(&input);
+      Check(value != nullptr);
+      const auto* allocation = std::get_if<OpResult>(&escaped.values[value->value].origin);
+      Check(allocation != nullptr);
+      // A constructor can use an object that has already escaped. The
+      // constructor event forest must leave the allocation at its own site.
+      Check(!escaped_view.events[allocation->op.value]);
+      ++retained;
+    }
+  }
+  Check(retained == 2);
 }
 }  // namespace
 int main() {
