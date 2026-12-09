@@ -1,5 +1,23 @@
 # 按用户要求进行的恢复条件审计
 
+## 内层调用与挂起执行根（2026-12-09）
+
+1. **共因。** 条件值进入内层成员调用的实参，而整组执行根是挂起表达式。
+   新加入的内层引用证明只核对至调用结束。选区发布后，独立流验证发现
+   原分支跳转的语句锚点与挂起布局不一致。原有 O0/O2 嵌套 await 回归
+   已覆盖后置实参、有条件的成员读取及其求值次序。
+   [首次拒绝与边界追踪](../../../artifacts/decompile/main-goal-nested-await-sequence/trace.log)
+2. **近邻与反例。** 同步链式调用、内层调用的结果先绑定、嵌套空值读取
+   以及原来无法共享异常阶段的用例继续通过各自的行为或拒绝对照。
+   `big.abc` 两条既有调用前缀回归和 await 选区回归通过。
+   [定向结果](../../../artifacts/decompile/main-goal-nested-await-validation-debug/results.json)
+3. **适用条件。** 执行根的共用求值分类为挂起时，内层引用发现保留原有的
+   挂起选区路线，该路线仍独立检查阶段、异常状态和成功恢复后的顺序。
+   需要在挂起执行根发布新内层前缀的形态仍缺少覆盖恢复边界的证明。
+4. **所有者。** `OperandSelections::NestedReferenceArgument` 在发现和回放时
+   都通过 `DescribeEvaluation` 判断同一个执行根，流验证保持独立。
+   [实现](../../../src/source/phase_selection_operands.cc)
+
 ## 链式调用内层实参的条件值（2026-12-09）
 
 1. **共因。** `DeCAuthVerifiableModel` 方法 `9069115` 先在 PC `548` 查找
