@@ -1,5 +1,7 @@
+import assert from 'node:assert/strict';
 import {parseJavaScript} from './class_reference.mjs';
 import {memberName} from './expression_edits.mjs';
+import {fixtureRequestAliases} from './fixture_link.mjs';
 
 const children = node => Object.values(node).flatMap(value => Array.isArray(value)
   ? value.filter(child => child?.type) : value?.type ? [value] : []);
@@ -50,7 +52,9 @@ export function profile(root,imports) {
   };
 }
 export function classMethodProfiles(source, requestAliases) {
-  const shape = moduleShape(source, requestAliases);
+  return methodProfiles(moduleShape(source, requestAliases));
+}
+function methodProfiles(shape) {
   return nodes(shape.ast).filter(node => ['ClassDeclaration', 'ClassExpression'].includes(node.type))
     .sort((a, b) => a.start - b.start).map(definition => definition.body.body
       .filter(method => method.type === 'MethodDefinition' && method.kind !== 'constructor')
@@ -63,6 +67,13 @@ export function classMethodProfiles(source, requestAliases) {
           ['WhileStatement', 'DoWhileStatement', 'ForStatement', 'ForInStatement', 'ForOfStatement'].includes(node.type)).length;
         return {...operations, loops};
       }));
+}
+
+export function verifyFixtureMethodProfiles(source, reference, label) {
+  const expected = moduleShape(reference);
+  const requests = expected.ast.body.flatMap(statement => statement.source ? [statement.source.value] : []);
+  const actual = moduleShape(source, fixtureRequestAliases(requests));
+  assert.deepEqual(methodProfiles(actual), methodProfiles(expected), label);
 }
 // Equivalence fixture for these paired constructors. The complete behavior
 // matrix is rerun after renaming; this is not a general-purpose JS refactoring.

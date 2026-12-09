@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {classReference, classLayouts} from './class_reference.mjs';
-import {classMethodProfiles} from './record_style.mjs';
+import {verifyFixtureMethodProfiles} from './record_style.mjs';
 import {verifySignatures} from './signature_shapes.mjs';
 import {editExpression, callsMember, memberName} from './expression_edits.mjs';
 import {abilityName} from './immersive_ability_state.mjs';
@@ -43,7 +43,7 @@ for (const name of records) {
   reference[name] = classReference(text).source;
   assert.deepEqual(classLayouts(sources[name]), classLayouts(reference[name]), name);
   verifySignatures(sources[name], reference[name], name);
-  assert.deepEqual(classMethodProfiles(sources[name]), classMethodProfiles(reference[name]), name);
+  verifyFixtureMethodProfiles(sources[name], reference[name], name);
 }
 const worker = fileURLToPath(new URL('./immersive_ability_worker.mjs', import.meta.url));
 const run = (cases, changed = sources, mutation = false) => JSON.parse(execFileSync(process.execPath,

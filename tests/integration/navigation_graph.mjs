@@ -84,8 +84,7 @@ for (const [, name] of records) {
     'native class representation ' + name);
   if (realWindow) {
     signatures.verifySignatures(sources[name], reference[name], 'native signatures ' + name);
-    assert.deepEqual(representation.classMethodProfiles(sources[name]), representation.classMethodProfiles(reference[name]),
-      'native method bodies ' + name);
+    representation.verifyFixtureMethodProfiles(sources[name], reference[name], 'native method bodies ' + name);
   }
 }
 if (connected) {
