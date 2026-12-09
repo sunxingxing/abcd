@@ -317,6 +317,10 @@ void StagedBuffer(bool print = false) {
   if (print) std::cout << output.str();
 }
 void Mutations() {
+  const auto error = [](const auto& outcome, std::source_location where = std::source_location::current()) {
+    Check(std::holds_alternative<LiteralError>(outcome), where);
+    return std::get<LiteralError>(outcome);
+  };
   auto graph = Graph(2);
   const auto built = BuildLiteralPlan(graph);
   const auto* plan = std::get_if<LiteralPlan>(&built);
@@ -326,27 +330,40 @@ void Mutations() {
   std::swap(changed.definitions[0], changed.definitions[1]);
   Check(std::holds_alternative<LiteralError>(VerifyLiteralPlan(graph, changed)));
   changed = *plan; --changed.objects[0].count;
-  Check(std::get<LiteralError>(VerifyLiteralPlan(graph, changed)) == LiteralError::kCoverage);
+  Check(error(VerifyLiteralPlan(graph, changed)) == LiteralError::kCoverage);
   changed = *plan; changed.definitions[1] = changed.definitions[0];
   Check(std::holds_alternative<LiteralError>(VerifyLiteralPlan(graph, changed)));
   changed = *plan; ++changed.revision.value;
-  Check(std::get<LiteralError>(VerifyLiteralPlan(graph, changed)) == LiteralError::kRevision);
+  Check(error(VerifyLiteralPlan(graph, changed)) == LiteralError::kRevision);
   graph.ops[0].operation = ValueArrayAllocation{};
-  Check(std::get<LiteralError>(BuildLiteralPlan(graph)) == LiteralError::kReceiver);
+  Check(error(BuildLiteralPlan(graph)) == LiteralError::kReceiver);
   graph = Graph(2); graph.values[0].domain = ValueKinds::Unknown();
-  Check(std::get<LiteralError>(BuildLiteralPlan(graph)) == LiteralError::kDomain);
-  Check(std::get<LiteralError>(BuildLiteralPlan(Graph(2, Prefix::kObserve))) == LiteralError::kObserved);
+  Check(error(BuildLiteralPlan(graph)) == LiteralError::kDomain);
+  Check(error(BuildLiteralPlan(Graph(2, Prefix::kObserve))) == LiteralError::kObserved);
   Check(std::holds_alternative<LiteralPlan>(BuildLiteralPlan(Graph(1, Prefix::kLateValue))));
-  Check(std::get<LiteralError>(BuildLiteralPlan(Graph(2, Prefix::kLateValue))) == LiteralError::kObserved);
+
   // Exact transport identity is not another evaluation of the parameter.
   Check(std::holds_alternative<LiteralPlan>(BuildLiteralPlan(Graph(1, Prefix::kLateBinding))));
   Check(std::holds_alternative<LiteralPlan>(BuildLiteralPlan(Graph(2, Prefix::kLateBinding))));
   auto buffered_observed = Graph(2, Prefix::kObserve);
   std::get<ValueObjectAllocation>(buffered_observed.ops[0].operation).literal = abcd::abc::PoolIndex{0};
-  Check(std::get<LiteralError>(BuildLiteralPlan(buffered_observed)) == LiteralError::kObserved);
-  auto buffered_late = Graph(2, Prefix::kLateValue);
-  std::get<ValueObjectAllocation>(buffered_late.ops[0].operation).literal = abcd::abc::PoolIndex{0};
-  Check(std::get<LiteralError>(BuildLiteralPlan(buffered_late)) == LiteralError::kObserved);
+  Check(error(BuildLiteralPlan(buffered_observed)) == LiteralError::kObserved);
+  for (const bool buffered : {false, true}) {
+    auto repeated = Graph(2, Prefix::kLateValue);
+    if (buffered)
+      std::get<ValueObjectAllocation>(repeated.ops[0].operation).literal = abcd::abc::PoolIndex{0};
+    const auto planned = BuildLiteralPlan(repeated);
+    Check(std::holds_alternative<LiteralPlan>(planned));
+    const auto& literal = std::get<LiteralPlan>(planned);
+    Check(RepeatedLiteralOperand(repeated, &literal, ValueId{1}) == ValueOperand{abcd::analysis::IntegerLiteral{1}});
+    Check(std::holds_alternative<std::uint64_t>(VerifyLiteralPlan(repeated, literal)));
+    auto& read = repeated.ops[1];
+    read.operation = ValueNamedRead{{0}};
+    read.normal = read.before_throw = LanguageEffect::kHeapRead | LanguageEffect::kUserCode;
+    read.exceptional = ExceptionalCompletion::kMayThrow;
+    repeated.uses[read.first_use.value].role = OperandRole::kBase;
+    Check(std::holds_alternative<LiteralError>(VerifyLiteralPlan(repeated, literal)));
+  }
 }
 void ArrayBoundaries() {
   for (const auto prefix : {Prefix::kObserve, Prefix::kLateValue, Prefix::kLateBinding}) {
@@ -354,8 +371,16 @@ void ArrayBoundaries() {
     std::uint32_t index = 0;
     for (auto& op : graph.ops) if (std::holds_alternative<ValueOwnWrite>(op.operation))
       op.operation = ValueIndexedWrite{index++, 0};
-    if (prefix == Prefix::kLateBinding) Check(std::holds_alternative<LiteralPlan>(BuildLiteralPlan(graph)));
-    else Check(std::get<LiteralError>(BuildLiteralPlan(graph)) == LiteralError::kObserved);
+    const auto trial = BuildLiteralPlan(graph);
+    if (prefix == Prefix::kObserve) {
+      Check(std::holds_alternative<LiteralError>(trial));
+      Check(std::get<LiteralError>(trial) == LiteralError::kObserved);
+    } else {
+      Check(std::holds_alternative<LiteralPlan>(trial));
+      const auto& plan = std::get<LiteralPlan>(trial);
+      Check(std::holds_alternative<std::uint64_t>(VerifyLiteralPlan(graph, plan)));
+      Check(plan.objects.size() == 1);
+    }
   }
 }
 void Budgets() {
@@ -456,8 +481,18 @@ void ClosureBoundaries() {
     Check(std::holds_alternative<LiteralPlan>(BuildLiteralPlan(graph, {64 * 1024 * 1024, plan.work})));
     Check(std::get<LiteralError>(BuildLiteralPlan(graph, {64 * 1024 * 1024, plan.work - 1})) == LiteralError::kWorkLimit);
   }
-  Check(std::get<LiteralError>(BuildLiteralPlan(ClosureLiteral(2, ClosureHazard::kShared))) == LiteralError::kObserved);
-  Check(std::get<LiteralError>(BuildLiteralPlan(ClosureLiteral(1, ClosureHazard::kEnvironment))) == LiteralError::kObserved);
+  for (const auto hazard : {ClosureHazard::kShared, ClosureHazard::kEnvironment}) {
+    const auto graph = ClosureLiteral(hazard == ClosureHazard::kShared ? 2 : 1, hazard);
+    const auto planned = BuildLiteralPlan(graph);
+    Check(std::holds_alternative<LiteralPlan>(planned));
+    const auto& plan = std::get<LiteralPlan>(planned);
+    Check(plan.objects.size() == 1 && plan.objects.front().form == LiteralForm::kStatements);
+    Check(plan.nested.empty() || (plan.nested.size() == graph.ops.size() && !plan.nested[1]));
+    Check(std::holds_alternative<std::uint64_t>(VerifyLiteralPlan(graph, plan)));
+    auto forged = plan;
+    forged.objects.front().form = LiteralForm::kExpression;
+    Check(std::holds_alternative<LiteralError>(VerifyLiteralPlan(graph, forged)));
+  }
   Check(std::get<LiteralError>(BuildLiteralPlan(ClosureLiteral(1, ClosureHazard::kHomeObject))) == LiteralError::kLateValue);
 }
 void BufferedArraySuffix(bool print = false) {
@@ -722,7 +757,10 @@ void LiteralConsumers(bool print = false) {
       op.normal = op.before_throw = LanguageEffect::kHeapWrite | LanguageEffect::kUserCode;
       op.exceptional = ExceptionalCompletion::kMayThrow;
     }
-    if (mode == ConsumerCase::kBarrier) fixture.Add(ValueDebugger{}, false, {});
+    if (mode == ConsumerCase::kBarrier) {
+      fixture.Add(ValueDebugger{}, false, {});
+      fixture.graph.ops.back().normal = LanguageEffect::kDebugger;
+    }
     if (mode == ConsumerCase::kShared)
       fixture.Add(ValueBinary{BinaryOperator::kStrictEqual}, true,
           {{OperandRole::kLeft, ValueId{0}}, {OperandRole::kRight, ValueId{0}}});
@@ -734,7 +772,9 @@ void LiteralConsumers(bool print = false) {
     Check(std::holds_alternative<EvaluationPlan>(evaluated));
     const auto& evaluation = std::get<EvaluationPlan>(evaluated);
     const auto& allocation = evaluation.operations[0];
-    Check(allocation.kind == (mode == ConsumerCase::kUnique ? EvaluationKind::kInline : EvaluationKind::kRoot));
+    const auto placement = mode == ConsumerCase::kUnique ? EvaluationKind::kInline :
+        mode == ConsumerCase::kShared ? EvaluationKind::kPredicateSnapshot : EvaluationKind::kRoot;
+    Check(allocation.kind == placement);
     if (mode == ConsumerCase::kUnique) Check(!allocation.temporary);
     else Check(allocation.temporary == (mode == ConsumerCase::kShared ?
         TemporaryReason::kMultipleUses : TemporaryReason::kEffectSnapshot));
@@ -848,7 +888,12 @@ void ReadOrderBoundaries() {
     auto& graph = fixture.graph;
     graph.blocks = {{{0}, static_cast<std::uint32_t>(graph.ops.size()), {0}, 0}};
     const auto plan = BuildLiteralPlan(graph);
-    Check(std::holds_alternative<LiteralPlan>(plan) == (!reverse && !barrier));
+    Check(std::holds_alternative<LiteralPlan>(plan));
+    const auto& literal = std::get<LiteralPlan>(plan);
+    Check(literal.objects.size() == 1);
+    Check(literal.objects.front().form ==
+        (reverse || barrier ? LiteralForm::kStatements : LiteralForm::kExpression));
+    Check(std::holds_alternative<std::uint64_t>(VerifyLiteralPlan(graph, literal)));
   }
 }
 void LateModuleProperties(bool print = false) {
@@ -1025,12 +1070,19 @@ void NestedLiterals() {
       fixture.graph.ops.back().normal = fixture.graph.ops.back().before_throw = LanguageEffect::kHeapRead | LanguageEffect::kUserCode;
       fixture.graph.ops.back().exceptional = ExceptionalCompletion::kMayThrow;
     }
-    else fixture.Add(ValueDebugger{}, false, {});
+    else {
+      fixture.Add(ValueDebugger{}, false, {});
+      fixture.graph.ops.back().normal = LanguageEffect::kDebugger;
+    }
     fixture.Add(ValueIndexedWrite{0, 0}, false,
         {{OperandRole::kBase, ValueId{0}}, {OperandRole::kStoredValue, ValueId{1}}});
     fixture.Add(ValueReturn{}, false, {{OperandRole::kReturnValue, ValueId{0}}});
     fixture.graph.blocks = {{{0}, static_cast<std::uint32_t>(fixture.graph.ops.size()), {0}, 0}};
-    Check(std::holds_alternative<LiteralError>(BuildLiteralPlan(fixture.graph)));
+    const auto planned = BuildLiteralPlan(fixture.graph);
+    Check(std::holds_alternative<LiteralPlan>(planned));
+    const auto& plan = std::get<LiteralPlan>(planned);
+    Check(plan.nested.empty() || (plan.nested.size() == fixture.graph.ops.size() && !plan.nested[1]));
+    Check(std::holds_alternative<std::uint64_t>(VerifyLiteralPlan(fixture.graph, plan)));
   }
 }
 void MixedNestedTrees() {
@@ -1102,7 +1154,11 @@ void ReceiverGuardBoundaries() {
   auto& graph = fixture.graph;
   graph.blocks = {{{0}, static_cast<std::uint32_t>(graph.ops.size()), {0}, 0}};
   const std::vector<OpId> guards{{1}};
-  Check(std::get<LiteralError>(BuildLiteralPlan(graph)) == LiteralError::kObserved);
+  const auto without_guard = BuildLiteralPlan(graph);
+  Check(std::holds_alternative<LiteralPlan>(without_guard));
+  const auto& staged = std::get<LiteralPlan>(without_guard);
+  Check(staged.objects.size() == 1 && staged.objects.front().form == LiteralForm::kStatements);
+  Check(std::holds_alternative<std::uint64_t>(VerifyLiteralPlan(graph, staged)));
   const auto built = BuildLiteralPlan(graph, {}, {}, {}, guards);
   Check(std::holds_alternative<LiteralPlan>(built));
   const auto& plan = std::get<LiteralPlan>(built);
@@ -1118,7 +1174,13 @@ void ReceiverGuardBoundaries() {
   for (const std::vector<OpId> invalid : {std::vector<OpId>{{1}, {1}}, {{2}}, {{99}}, {{2}, {1}}})
     Check(std::get<LiteralError>(BuildLiteralPlan(graph, {}, {}, {}, invalid)) == LiteralError::kReceiver);
   std::get<ValueSuperCheck>(graph.ops[1].operation).kind = SuperCheckKind::kRequireUninitialized;
-  Check(std::get<LiteralError>(BuildLiteralPlan(graph, {}, {}, {}, guards)) == LiteralError::kObserved);
+  const auto uninitialized = BuildLiteralPlan(graph, {}, {}, {}, guards);
+  if (const auto* fallback = std::get_if<LiteralPlan>(&uninitialized)) {
+    Check(fallback->objects.size() == 1 && fallback->objects.front().form == LiteralForm::kStatements);
+    Check(std::holds_alternative<std::uint64_t>(VerifyLiteralPlan(graph, *fallback, {}, {}, {}, guards)));
+  } else {
+    Check(std::get<LiteralError>(uninitialized) == LiteralError::kObserved);
+  }
   std::get<ValueSuperCheck>(graph.ops[1].operation).kind = SuperCheckKind::kRequireInitialized;
   graph.uses[graph.ops[1].first_use.value].purpose = ReadPurpose::kOperand;
   Check(std::get<LiteralError>(BuildLiteralPlan(graph, {}, {}, {}, guards)) == LiteralError::kReceiver);
@@ -1222,9 +1284,34 @@ void PredicateLiterals(bool print = false) {
   graph.ops[predicate].operation = ValueUnary{UnaryOperator::kFalseOrZero};
   Check(std::holds_alternative<LiteralError>(VerifyLiteralPlan(graph, plan)));
   for (const ValueOperation suspended : {ValueOperation{ValueAwait{}}, ValueOperation{ValueYield{}}}) {
-    graph.ops[predicate].operation = suspended;
-    Check(std::holds_alternative<LiteralError>(VerifyLiteralPlan(graph, plan)));
-    Check(std::holds_alternative<LiteralError>(BuildLiteralPlan(graph)));
+    auto& operation = graph.ops[predicate];
+    operation.operation = suspended;
+    operation.normal = LanguageEffect::kSuspension | LanguageEffect::kUserCode;
+    operation.before_throw = LanguageEffect::kUserCode;
+    operation.exceptional = ExceptionalCompletion::kMayThrow;
+    graph.exceptional_exits.clear();
+    for (std::uint32_t i = 0; i < graph.ops.size(); ++i) {
+      const auto& op = graph.ops[i];
+      if (op.exceptional != ExceptionalCompletion::kImpossible)
+        graph.exceptional_exits.push_back({OpId{i}, op.origin, op.before_throw});
+    }
+    // Literal planning can represent the field's value without proving
+    // the enclosing callable permits suspension.
+    const auto trial = BuildEvaluationPlan(graph);
+    Check(std::holds_alternative<EvaluationPlan>(trial));
+    const auto& scheduled = std::get<EvaluationPlan>(trial);
+    const auto control = std::get<ControlPlan>(BuildControlPlan(graph));
+    FunctionSyntax syntax{};
+    syntax.callable = CallableKind::kFunction;
+    syntax.strictness = Strictness::kStrict;
+    syntax.names = {u"input", u"value", u"probe"};
+    syntax.parameters = {{NameId{0}, NameEvidence::kDebugRange}};
+    std::vector<ExpressionConstant> constants(graph.ops.size());
+    constants[predicate - 1] = NameId{2};
+    constants[predicate + 1] = NameId{1};
+    const ExpressionConstants resolved{constants, syntax.names.size()};
+    const auto body = BuildFunctionTree(graph, control, scheduled, syntax, resolved);
+    Check(std::holds_alternative<FunctionTreeFailure>(body));
   }
 }
 
