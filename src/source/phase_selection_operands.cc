@@ -195,7 +195,7 @@ class OperandSelections {
   struct PrefixOperand {
     OpId consumer;
     UseId input;
-    bool composed_suffix = false;
+    bool proved_suffix = false;
   };
   struct LaterArgumentSlot { std::uint32_t index; };
   struct ChainedSelection {
@@ -827,6 +827,7 @@ class OperandSelections {
           argument_joins[last.input.value] == regions[last.region].join;
       if (calls.empty() && (invoke || AssignedArgument(consumer, roots_[consumer.value]) ||
           (composed && EnclosingArgument(consumer, roots_[consumer.value])) ||
+          (arguments && NestedReferenceArgument(consumer, roots_[consumer.value])) ||
           (copy_arms && plan_.exception_stage_domain == ExceptionStageDomain::kUniform &&
            EnclosingArgument(consumer, roots_[consumer.value]))))
         budget_.Array(calls, graph_.ops.size());
@@ -947,9 +948,11 @@ class OperandSelections {
       const auto& final = operands[end - 1];
       const auto join = regions[final.region].join;
       const bool composed = !argument_joins.empty() && argument_joins[final.input.value] == join;
-      const auto enclosing_argument = composed && execution &&
+      auto enclosing_argument = composed && execution &&
               !Inert(join, graph_.ops[final.consumer.value].block, true)
           ? EnclosingArgument(final.consumer, *execution) : std::nullopt;
+      if (!enclosing_argument && execution && arguments)
+        enclosing_argument = NestedReferenceArgument(final.consumer, *execution);
       const auto base = selected.size();
       auto last_selected = base;
       std::optional<WorkBlockId> previous;
@@ -1022,7 +1025,8 @@ class OperandSelections {
         auto& entry = selected[last_selected];
         if (composed && std::holds_alternative<PhaseCallReference>(entry.owner))
           entry.composed_join = PhaseComposedJoin{*previous, last};
-        else if (enclosing_argument && !entry.ancestors.empty() && entry.ancestors.front().call == *execution)
+        else if (composed && enclosing_argument && !entry.ancestors.empty() &&
+                 entry.ancestors.front().call == *execution)
           entry.composed_join = PhaseComposedJoin{*previous, *enclosing_argument};
         else complete = LaterOperands(*previous, consumer, *execution, last, group_index, *later, dependencies,
             selected[last_selected].operands);
@@ -1424,6 +1428,18 @@ class OperandSelections {
         !std::holds_alternative<ValueInvoke>(graph_.ops[execution.value].operation)) return {};
     return input;
   }
+  std::optional<UseId> NestedReferenceArgument(OpId operand, OpId execution) const {
+    if (plan_.phase_prefix_domain != PhasePrefixDomain::kSelection || operand == execution) return {};
+    const auto input = argument_inputs_[operand.value];
+    if (!input) return {};
+    const auto& use = graph_.uses[input->value];
+    const auto* call = std::get_if<OpId>(&use.owner);
+    // The nearest argument occurrence and the final execution root are
+    // independent. Recover only the pending Reference of this invocation.
+    if (use.role != OperandRole::kArgument || !call || *call == execution || roots_[call->value] != execution ||
+        !ReferenceArguments::PendingProperty(graph_, plan_, *call)) return {};
+    return input;
+  }
   std::optional<UseId> AssignedArgument(OpId store, OpId execution) {
     if (store.value >= plan_.assignment_consumers.size() || !plan_.assignment_consumers[store.value]) return {};
     const auto input = *plan_.assignment_consumers[store.value];
@@ -1502,7 +1518,7 @@ class OperandSelections {
     }
     // An eager subexpression still needs its complete suffix proof when
     // the same original catch state covers both the read and the call.
-    if (staged_operand && !staged_operand->composed_suffix && !separate_stages &&
+    if (staged_operand && !staged_operand->proved_suffix && !separate_stages &&
         (literal_callee || !RetainedReferenceInterval(region, consumer, input, callee, *result->commit, staged_operand)))
       return {};
     // Reference evaluation precedes all operands. Existing prefix ownership
@@ -1559,19 +1575,38 @@ class OperandSelections {
       if (!reference->literal_callee) owner = reference->reference;
     } else if (assignment && !region.copy_arms) {
       reference = CallPrefix(region, execution, *assignment, previous, previous_input, execution, false, inline_calls);
-    } else if (enclosing_argument) {
-      const PrefixOperand operand{consumer, input, true};
-      // The checked composition has already proved the suffix at this
-      // operand's join. Prove everything preceding it under the original
-      // Reference, then keep the selected value at its exact nested use.
-      reference = CallPrefix(region, execution, *enclosing_argument, previous, previous_input,
-                             execution, false, inline_calls, &operand);
-      if (!reference || reference->literal_callee) return {};
-    } else if (region.copy_arms && plan_.exception_stage_domain == ExceptionStageDomain::kUniform) {
-      if (const auto enclosing = EnclosingArgument(consumer, execution)) {
-        const PrefixOperand operand{consumer, input};
-        reference = CallPrefix(region, execution, *enclosing, previous, previous_input, execution, true, inline_calls,
-                               &operand);
+    } else {
+      if (enclosing_argument) {
+        const auto call = std::get<OpId>(graph_.uses[enclosing_argument->value].owner);
+        const PrefixOperand operand{consumer, input, true};
+        if (call == execution) {
+          // The checked composition owns the direct call's suffix.
+          reference = CallPrefix(region, call, *enclosing_argument, previous, previous_input,
+                                 execution, false, inline_calls, &operand);
+          if (!reference || reference->literal_callee) return {};
+        } else {
+          const auto& operation = graph_.ops[consumer.value];
+          const auto* result = operation.result ? std::get_if<OpResult>(&graph_.values[operation.result->value].origin)
+                                                : nullptr;
+          // LaterOperands still checks the join up to the consumer. The
+          // existing interval checks the remaining inner argument effects.
+          if (result && result->commit &&
+              (!EvaluationMayThrow(graph_, plan_, consumer) || corridors_.SameCatch(consumer, call)) &&
+              ReferenceInterval(*result->commit, graph_.ops[call.value].block, execution, call, true))
+            reference = CallPrefix(region, call, *enclosing_argument, previous, previous_input,
+                                   execution, false, inline_calls, &operand);
+          if (reference && reference->literal_callee) reference.reset();
+          // A failed optional Reference must leave the original operand
+          // and its independent enclosing composition available to prove.
+          if (!reference) inline_calls.used.clear();
+        }
+      }
+      if (!reference && region.copy_arms && plan_.exception_stage_domain == ExceptionStageDomain::kUniform) {
+        if (const auto enclosing = EnclosingArgument(consumer, execution)) {
+          const PrefixOperand operand{consumer, input};
+          reference = CallPrefix(region, execution, *enclosing, previous, previous_input, execution, true, inline_calls,
+                                 &operand);
+        }
       }
     }
     // A private array owns the selected storage operand. Its completed span
