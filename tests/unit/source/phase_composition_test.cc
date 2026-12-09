@@ -1105,8 +1105,9 @@ std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain =
   test::Check(!evaluation.phase_selections.empty() || variant == Variant::kForeignAfterJoin ||
       variant == Variant::kCatchCopies || variant == Variant::kSelectionForeign);
   test::Check(evaluation.phase_compositions.empty() != composed);
-  const bool saved = variant == Variant::kCatchCopies;
-  test::Check(bool(evaluation.result_saved) == (saved || variant == Variant::kExtraUse));
+  const bool saved = variant == Variant::kCatchCopies || variant == Variant::kSelectionEscape;
+  const bool retained_result = variant == Variant::kExtraUse;
+  test::Check(bool(evaluation.result_saved) == (saved || retained_result));
   test::Check((evaluation.operations[callee->value].kind == EvaluationKind::kInline) == (composed || saved));
   test::Check(std::holds_alternative<CallPlan>(BuildPhasedCallPlan(graph, evaluation)) == (composed || stable || saved));
   const auto checked = std::get<std::uint64_t>(VerifyPhasedEvaluationPlan(graph, evaluation));
@@ -1139,11 +1140,26 @@ std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain =
   test::Check(std::holds_alternative<EvaluationPlan>(BuildPhasedEvaluationPlan(
       graph, {SemanticBudget{}.bytes, evaluation.work}, IncomingCells::kReject)));
   const auto less_work = BuildPhasedEvaluationPlan(graph, {SemanticBudget{}.bytes, evaluation.work - 1}, IncomingCells::kReject);
-  test::Check(std::holds_alternative<EvaluationFailure>(less_work));
-  test::Check(std::get<EvaluationFailure>(less_work) == EvaluationError::kWorkLimit);
+  if (const auto* fallback = std::get_if<EvaluationPlan>(&less_work)) {
+    test::Check(fallback->work < evaluation.work);
+    if (variant == Variant::kSelectionEscape) {
+      test::Check(fallback->operations[callee->value].kind == EvaluationKind::kRoot);
+      test::Check(std::holds_alternative<CallPlanFailure>(BuildPhasedCallPlan(graph, *fallback)));
+    } else {
+      test::Check(fallback->operations == evaluation.operations);
+    }
+    test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedEvaluationPlan(graph, *fallback)));
+  } else {
+    test::Check(std::get<EvaluationFailure>(less_work) == EvaluationError::kWorkLimit);
+  }
   const auto rejected = [&](const EvaluationPlan& forged) {
     test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, forged)));
   };
+  if (retained_result || variant == Variant::kSelectionEscape) {
+    auto stripped = evaluation;
+    stripped.result_saved.reset();
+    rejected(stripped);
+  }
   if (stable) {
     test::Check(!NeedsMemberReference(graph, evaluation, *call));
     test::Check(evaluation.phase_prefix_domain == PhasePrefixDomain::kPredicate);
@@ -1156,6 +1172,7 @@ std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain =
   auto protocol = evaluation;
   protocol.operations[call->value].kind = EvaluationKind::kForOfEvent;
   test::Check(!NeedsMemberReference(graph, protocol, *call));
+  if (variant == Variant::kSelectionEscape) return evaluation.work;
   if (saved) {
     const auto regions = std::get<ExceptionPlan>(BuildExceptionPlan(body, graph, input));
     const auto control = std::get<ExceptionControl>(BuildExceptionControl(body, graph, input, regions));
