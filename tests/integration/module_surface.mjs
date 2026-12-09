@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {parseJavaScript} from './class_reference.mjs';
 import {nodes} from './record_style.mjs';
+import {fixtureRequest} from './fixture_link.mjs';
 
 const name = node => node.name ?? node.value;
 const sorted = rows => rows.sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
@@ -8,24 +9,30 @@ const sorted = rows => rows.sort((a, b) => JSON.stringify(a).localeCompare(JSON.
 // Test-only module interface oracle. Compare actual request order, imported
 // members and export binding origins, independently of private local spelling.
 // It does not prove initializer/body behavior; connected execution does that.
-export function moduleSurface(source) {
-  const ast = parseJavaScript(source), requests = [], requested = new Set();
+export function moduleSurface(source, requestAliases = new Map()) {
+  const ast = parseJavaScript(source), requests = [], requested = new Map();
   const bindings = new Map(), origins = new Map(), declarations = [], imports = [], exports = [], stars = [];
-  const request = specifier => {
-    if (!requested.has(specifier)) {requested.add(specifier); requests.push(specifier);}
+  const request = (specifier, spelling) => {
+    if (requested.has(specifier)) {
+      assert.equal(requested.get(specifier), spelling, 'distinct emitted requests must stay distinct');
+    } else {
+      requested.set(specifier, spelling);
+      requests.push(specifier);
+    }
   };
   const bind = (id, value) => {
     assert.equal(id.type, 'Identifier', 'module oracle needs destructuring support');
     assert.ok(!bindings.has(id.name), 'duplicate module binding');
     bindings.set(id.name, value);
   };
+  const specifierFor = statement => requestAliases.get(statement.source.value) ?? statement.source.value;
   for (const statement of ast.body) {
-    if (statement.source) request(statement.source.value);
+    if (statement.source) request(specifierFor(statement), statement.source.value);
     if (statement.type === 'ImportDeclaration') {
       for (const specifier of statement.specifiers) {
         const member = specifier.type === 'ImportNamespaceSpecifier' ? {namespace: true}
           : {member: specifier.type === 'ImportDefaultSpecifier' ? 'default' : name(specifier.imported)};
-        const origin = {import: statement.source.value, ...member};
+        const origin = {import: specifierFor(statement), ...member};
         origins.set(specifier.local.name, origin); imports.push(origin);
       }
     }
@@ -95,15 +102,15 @@ export function moduleSurface(source) {
   }
   for (const statement of ast.body) {
     if (statement.type === 'ExportAllDeclaration') {
-      if (statement.exported) exports.push([name(statement.exported), {live: {import: statement.source.value, namespace: true}}]);
-      else stars.push(statement.source.value);
+      if (statement.exported) exports.push([name(statement.exported), {live: {import: specifierFor(statement), namespace: true}}]);
+      else stars.push(specifierFor(statement));
     } else if (statement.type === 'ExportNamedDeclaration') {
       const node = statement.declaration;
       if (node?.type === 'VariableDeclaration') for (const declaration of node.declarations)
         exports.push([declaration.id.name, {live: origin(declaration.id.name)}]);
       else if (node) exports.push([node.id.name, {live: origin(node.id.name)}]);
       for (const specifier of statement.specifiers) exports.push([name(specifier.exported), {live: statement.source
-        ? {import: statement.source.value, member: name(specifier.local)} : origin(name(specifier.local))}]);
+        ? {import: specifierFor(statement), member: name(specifier.local)} : origin(name(specifier.local))}]);
     } else if (statement.type === 'ExportDefaultDeclaration') {
       const node = statement.declaration;
       exports.push(['default', ['ClassDeclaration', 'FunctionDeclaration'].includes(node.type)
@@ -134,6 +141,20 @@ export function moduleSurface(source) {
     localCells: sorted([...localExports.values()].map(aliases => aliases.sort()))};
 }
 
-export function verifyModuleSurface(source, reference, label) {
-  assert.deepEqual(moduleSurface(source), moduleSurface(reference), label);
+export function verifyModuleSurface(source, reference, label, {allowFixtureRequests = false} = {}) {
+  const expected = moduleSurface(reference);
+  const aliases = new Map();
+  if (allowFixtureRequests) {
+    // Only the fixture's known wire request can be spelled as a source path.
+    // Distinct versions or an existing bare request must retain their identity.
+    const occupied = new Set();
+    for (const request of expected.requests) {
+      const path = fixtureRequest(request);
+      if (occupied.has(path)) aliases.delete(path);
+      else if (path !== request) aliases.set(path, request);
+      occupied.add(path);
+    }
+  }
+  assert.deepEqual(moduleSurface(source, aliases), expected, label);
+  return aliases;
 }

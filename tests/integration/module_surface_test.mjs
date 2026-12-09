@@ -36,6 +36,20 @@ assert.throws(() => verifyModuleSurface('class A {} let B = A; export {A as x, B
   'class A {} export {A as x, A as y};'), {name: 'AssertionError'}); ++rejected;
 // Surface equality deliberately does not certify the value/effect of decoration.
 verifyModuleSurface('class A {} A = decorate(A); export {A};', 'export class A {}');
+const fixtureRequests = {allowFixtureRequests: true};
+const resolved = "import {value} from '@normalized:N&&&pkg/Index&1'; export {value};";
+const shortened = "import {value} from 'pkg/Index'; export {value};";
+verifyModuleSurface(shortened, resolved, 'unambiguous fixture request', fixtureRequests);
+for (const [source, reference] of [
+  [shortened, resolved + "import '@normalized:N&&&pkg/Index&2';"],
+  [shortened, resolved + "import 'pkg/Index';"],
+  [shortened + "import '@normalized:N&&&pkg/Index&1';", resolved],
+  [resolved.replace('&1', '&2'), resolved],
+]) {
+  assert.throws(() => verifyModuleSurface(source, reference, 'distinct fixture request', fixtureRequests),
+    {name: 'AssertionError'});
+  ++rejected;
+}
 const execute = source => import('data:text/javascript,' + encodeURIComponent(source));
 const live = await execute('let x = 1; export {x as default}; export function change() {x = 2;}');
 const snapshot = await execute('let x = 1; export default x; export function change() {x = 2;}');
