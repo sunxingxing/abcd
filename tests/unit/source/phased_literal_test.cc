@@ -272,7 +272,8 @@ std::uint64_t Run(abc::ProfileId profile, Shape shape = Shape::kReturn,
   const bool all_path = shape == Shape::kAllPath || shape == Shape::kAllPathArray ||
       shape == Shape::kAllPathBypass || shape == Shape::kAllPathBarrier || shape == Shape::kAllPathLoop || shape == Shape::kAllPathCatchObserve;
   const bool array = shape == Shape::kAllPathArray;
-  const bool all_path_negative = shape == Shape::kAllPathBypass || shape == Shape::kAllPathBarrier || shape == Shape::kAllPathLoop || shape == Shape::kAllPathCatchObserve;
+  const bool all_path_negative = shape == Shape::kAllPathBypass ||
+      shape == Shape::kAllPathLoop || shape == Shape::kAllPathCatchObserve;
   const bool early_phi = shape == Shape::kEarlyPhi;
   const bool late_phi = shape == Shape::kLatePhi;
   const bool phi = early_phi || late_phi;
@@ -651,6 +652,44 @@ std::uint64_t Run(abc::ProfileId profile, Shape shape = Shape::kReturn,
     test::Check(effects->normal_return[previous.value]);
   }
   const auto result = BuildPhasedEvaluationPlan(graph);
+  const bool staged_without_buffer = shape == Shape::kAllPathBarrier || late_phi ||
+      shape == Shape::kNestedDispatch || shape == Shape::kNestedShared || shape == Shape::kNestedSnapshot ||
+      shape == Shape::kUnaryShared || shape == Shape::kGlobalDispatch;
+  if (staged_without_buffer) {
+    test::Check(std::holds_alternative<EvaluationPlan>(result));
+    const auto& staged = std::get<EvaluationPlan>(result);
+    test::Check(staged.literals.has_value());
+    const auto object = std::ranges::find(staged.literals->objects, LiteralForm::kStatements, &ObjectInit::form);
+    test::Check(object != staged.literals->objects.end());
+    test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedEvaluationPlan(graph, staged)));
+    auto forged = staged;
+    forged.literals->objects[object - staged.literals->objects.begin()].form = LiteralForm::kExpression;
+    test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, forged)));
+    const auto regions = std::get<ExceptionPlan>(BuildExceptionPlan(body, graph, input));
+    const auto control = std::get<ExceptionControl>(BuildExceptionControl(body, graph, input, regions));
+    FunctionSyntax syntax{};
+    syntax.callable = CallableKind::kFunction;
+    syntax.strictness = Strictness::kStrict;
+    syntax.parameters.resize(1);
+    syntax.names = {u"field", u"getter", u"Lookup"};
+    std::vector<ExpressionConstant> constants(graph.ops.size());
+    for (const auto id : staged.literals->definitions) constants[id.value] = NameId{0};
+    for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+      if (std::holds_alternative<ValueNamedRead>(graph.ops[i].operation)) constants[i] = NameId{1};
+      if (std::holds_alternative<ValueGlobalRead>(graph.ops[i].operation)) constants[i] = NameId{2};
+    }
+    const ExpressionConstants resolved{constants, syntax.names.size()};
+    const auto built = BuildExceptionFunctionDraft(graph, {body, input, regions, control}, staged,
+        std::move(syntax), resolved);
+    // The staged plan preserves the effects. Assignment syntax still needs an
+    // existing own data property. These objects have no matching buffer key.
+    test::Check(std::holds_alternative<FunctionTreeFailure>(built));
+    const auto& failure = std::get<FunctionTreeFailure>(built);
+    test::Check(failure == FunctionTreeError::kExpression);
+    const auto* expression = std::get_if<ExpressionFailure>(&failure.cause);
+    test::Check(expression && *expression == ExpressionError::kConstant);
+    return staged.work;
+  }
   if (predicate_loop) {
     // The existing literal path refuses this looping body. Independently check
     // the decoded normal graph: successful getter completion does not guarantee
@@ -674,10 +713,11 @@ std::uint64_t Run(abc::ProfileId profile, Shape shape = Shape::kReturn,
     test::Check(std::get<EvaluationFailure>(result) == EvaluationError::kUnsupportedOperation);
     return 0;
   }
-  if (all_path_negative || late_phi || shape == Shape::kStagedObserve || shape == Shape::kStagedCatchObserve || shape == Shape::kObserve || shape == Shape::kBranch || shape == Shape::kCatchObserve ||
-      shape == Shape::kNestedCatchObserve || shape == Shape::kNestedDispatch || shape == Shape::kNestedShared || shape == Shape::kNestedSnapshot ||
-      shape == Shape::kUnaryShared || shape == Shape::kGlobalDispatch) {
-    test::Check(std::get<EvaluationFailure>(result) == EvaluationError::kUnsupportedOperation);
+  if (all_path_negative || shape == Shape::kStagedObserve || shape == Shape::kStagedCatchObserve ||
+      shape == Shape::kObserve || shape == Shape::kBranch || shape == Shape::kCatchObserve ||
+      shape == Shape::kNestedCatchObserve) {
+    const auto* failure = std::get_if<EvaluationFailure>(&result);
+    test::Check(failure && *failure == EvaluationError::kUnsupportedOperation);
     return 0;
   }
   test::Check(std::holds_alternative<EvaluationPlan>(result));
