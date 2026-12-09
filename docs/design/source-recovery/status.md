@@ -13,6 +13,13 @@
 - `binding_interference_test` 区分直线路径的槽复用与循环声明的独立存储。
   包含复序和作用域边界变体，保持预算检查。其独立源码套件含 1,301 份产物、
   201,884 组行为对照和 158 个变造反例。绑定、宿主迭代及关闭帧五项 CTest 通过。
+- 9703209 的 `AIXDecisionCloudFeatureAction` 严格导出仍为部分恢复。方法
+  9703882 在 PC 8749 的关闭后绑定缺口保留，位置证据显示 PC 9638 请求
+  三槽环境的槽 3。保留源码与原定向产物逐字节一致并通过语法检查。
+  [定向清单](../../../artifacts/decompile/goal-aix-frame-current/9703209/manifest.json)
+- 1463 的 `WebPiPContent` 分别用已知安装路径和匿名缓冲区描述符严格导出，
+  两份 2,245 字节源码均完整并通过语法检查，内容逐字节相同。
+  [定向制品](../../../artifacts/decompile/goal-webpip-context-current)
 - Win32 发布任务也通过三个 CI 定向测试并上传产物。
   [Win32 CI](https://github.com/sunxingxing/abcd/actions/runs/48303600557/job/148302077225)
 
