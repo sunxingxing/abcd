@@ -945,7 +945,7 @@ int main(int argc, char** argv) {
   if (!valid || modes > 1 || source > 1 || shards > 1 ||
       (performance_summary && performance_method) ||
       ((source || performance_method || performance_summary) && mode != SourceMode::kValueTree)) {
-    std::cerr << "usage: abc_structure INPUT.abc OUTPUT_DIR [--debug-artifacts] [--value-source [--language-source]] [--workers 1..8] [--shard K/N] [--entities FILE] [--performance-method ID | --performance-summary] [--bundle-descriptor VALUE | --bundle-anonymous-buffer] [--host-iterator-bindings ACQUIRE CHECK_OBJECT CALL_RECEIVER]\n"
+    std::cerr << "usage: abcd INPUT.abc OUTPUT_DIR [--debug-artifacts] [--value-source [--language-source]] [--workers 1..8] [--shard K/N] [--entities FILE] [--performance-method ID | --performance-summary] [--bundle-descriptor VALUE | --bundle-anonymous-buffer] [--host-iterator-bindings ACQUIRE CHECK_OBJECT CALL_RECEIVER]\n"
                  "  default export writes source files only; --debug-artifacts enables structure, manifest and maps; --language-source is an alias\n";
     if (removed) tools::ReportRemovedSourceOption(std::cerr, *removed);
     return Fail(ExportError::kArguments);

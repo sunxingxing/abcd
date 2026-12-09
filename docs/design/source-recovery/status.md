@@ -1,5 +1,20 @@
 # 当前状态
 
+## `abcd` 制品名与仓内复扫基线（2026-12-09）
+
+- 正式反编译器构建和安装名为 `abcd`，CMake 构建目标沿用
+  `abc_structure`。本机产物管理入口、测试脚本默认路径和 CLI 用法同步。
+  Release 安装后以 `--workers 8` 对照同一夹具，12 份导出制品逐字节
+  一致。产物管理的 6 项单测全部通过。
+  [安装制品对照](../../../artifacts/decompile/main-goal-abcd-rename-smoke/comparison.json)
+- 冻结的 `5bbcef6e4` 用 8 线程正式导出 `big.abc`，墙钟 49.09 秒，
+  峰值 RSS 551,763,968 字节。输出 13,963 份完整源码、1 份部分源码，
+  其余 10 条跳过。正式日志列出了 `DeCAuthVerifiableModel` 的拒绝。
+  [耗时与版本](../../../artifacts/decompile/main-goal-5bbcef6e4-big-baseline/measurement.json) ·
+  [正式导出日志](../../../artifacts/decompile/main-goal-5bbcef6e4-big-baseline/export.log)
+- 已启动含 paired corpus 和 `big.abc` 测试的全套构建与 CTest、仓内
+  动态 ABC 八线程复扫。此阶段保留外部动态语料结果，跨平台构建待验收。
+
 ## 调用引用夹具 `phireceiver-o2` · 成员查找之前的谓词读取（2026-12-08）
 
 - `loopReceiver` 先读取 `row.value`，再查找 `outer.f`。在调用组合

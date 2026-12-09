@@ -117,7 +117,7 @@ with artifacts.decompile_scope(root, "second") as (second, _):
         builds = self.root
         exports = builds.with_name("decompile")
         with artifacts.lease(builds):
-            tool = self.record("release", 10) / "abc_structure"
+            tool = self.record("release", 10) / "abcd"
             tool.touch()
         source = builds.parent.parent
         input_path = source / "sample.abc"

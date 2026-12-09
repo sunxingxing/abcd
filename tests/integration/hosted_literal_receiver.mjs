@@ -33,7 +33,7 @@ function checkInvalidBindings(abc) {
   ]) {
     const result = spawnSync(engine, [abc, output, ...options], {encoding: 'utf8'});
     assert.equal(result.status, 1, options.join(' '));
-    assert.match(result.stderr, /usage: abc_structure/);
+    assert.match(result.stderr, /usage: abcd/);
     assert.equal(existsSync(output), false);
   }
 }
