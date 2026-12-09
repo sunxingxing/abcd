@@ -61,4 +61,45 @@ const mutants = [
 ];
 for (const mutant of mutants) assert.notDeepEqual(
   run(mutant,true,null,object,'',true),run(oracle,true,null,object,'',true));
+const reversed = Function(`return ${execFileSync(process.argv[2], ['--ordered-argument-source'], {encoding: 'utf8'})}`)();
+function reversedOracle(target, sink, first, second) {
+  const method = target.member;
+  sink.field = second;
+  sink.field = first;
+  return Reflect.apply(method, target, [first, second]);
+}
+function observeReversed(fn, first, second, failureAt, mutate) {
+  const failure = {};
+  const events = [];
+  const event = (name, ...values) => {
+    events.push([name, ...values]);
+    if (events.length === failureAt) throw failure;
+  };
+  const target = {get member() {
+    event('get');
+    return function(a, b) { event('call', this === target, a, b); return a; };
+  }};
+  const sink = {set field(value) {
+    event('set', value);
+    if (mutate) Object.defineProperty(target, 'member', {value() {
+      throw new Error('member was read again');
+    }, configurable: true});
+  }};
+  try {
+    const value = fn(target, sink, first, second);
+    assert.ok(Object.is(value, first));
+    return {events, completed: true};
+  } catch (error) {
+    assert.equal(error, failure);
+    return {events, completed: false};
+  }
+}
+let reversedCases = 0;
+for (const first of values) for (const second of values)
+  for (const failure of [0, 1, 2, 3, 4]) for (const mutate of [false, true]) {
+    assert.deepEqual(observeReversed(reversed, first, second, failure, mutate),
+      observeReversed(reversedOracle, first, second, failure, mutate));
+    ++reversedCases;
+  }
+console.log(`Reversed assignment arguments: ${reversedCases} differential cases`);
 console.log(`${rows.length} sources; ${cases} differential cases; ${mutants.length} rejected mutants`);
