@@ -21,6 +21,8 @@ record 结构和部分函数体可输出源码。解码、方法体源码准入�
 abcd decompile app.abc                        # 导出到 ABC 旁边的 app.decompiled/
 abcd decompile app.abc -o app-source -j 8     # 指定输出目录和并发数
 abcd inspect app.abc                          # 查看 ABC 类型、版本和字节数
+abcd decompile app.abc -o app-debug --debug-artifacts
+abcd decompile app.abc -o app-ci --json --require-complete
 abcd decompile --help                         # 查看该命令支持的选项
 abcd --version                                # 查看构建版本
 ```
@@ -30,11 +32,23 @@ abcd --version                                # 查看构建版本
 添加 `--debug-artifacts`。路径含空格时用引号包住，文件名以短横线开头时可用
 `--`，例如 `abcd decompile -- -app.abc`。
 
-`decompile` 和 `inspect` 均支持 `--json`，方便脚本从标准输出读取结果。
-`decompile` 的退出码 `0` 表示导出成功，单个 record 仍可能部分恢复或跳过，
-应查看摘要或调试清单。`1` 表示运行失败，`2` 表示命令或参数用错。
-`inspect` 的类型判断可帮助确认输入格式，实际可恢复的范围由 `decompile` 给出。
-已有脚本仍可使用 `abcd INPUT.abc OUTPUT_DIR`，该调用默认输出原有 JSON 摘要。
+`decompile` 和 `inspect` 均支持 `--json`，标准输出为一份 JSON，诊断写到标准错误。
+正式 `decompile` 命令的 `recovery` 对象在普通和调试模式使用同一组字段。
+`selected` 是选中的 record 数，`complete`、`incomplete`、`approximate`、
+`structural_only`、`without_source` 五项的总和等于它。`structural_only` 表示
+没有方法且没有源码入口的结构记录，例如编译器的内部注解。`without_source`
+涵盖其余未发布源码的记录，包括路径、模块上下文或恢复失败。已有脚本可以继续
+使用 `abcd INPUT.abc OUTPUT_DIR` 和原有的 JSON `counts`。
+
+| 退出码 | 含义 |
+| --- | --- |
+| `0` | 命令执行成功。默认导出允许部分恢复、近似恢复或缺失源码。 |
+| `1` | 命令未能正常运行，例如无法读取输入或写入输出。 |
+| `2` | 正式命令的参数错误。 |
+| `3` | 使用了 `--require-complete`，至少一条源码不完整、近似或缺失，或没有完整源码。已恢复的文件仍会发布。 |
+
+严格检查应用于本次选中的记录，纯结构记录允许保留。`inspect` 的类型判断可帮助
+确认输入格式，实际可恢复的范围由 `decompile` 给出。
 
 ### 本机产物目录
 

@@ -71,7 +71,8 @@ enum class SourceStatus : unsigned {
   kApproximate = 5,
 };
 enum class SourceMode { kNone, kValueTree };
-enum class ResultFormat { kText, kJson };
+enum class ResultFormat { kText, kJson, kLegacyJson };
+constexpr int kIncompleteExport = 3;
 struct IteratorBindingNames {
   std::u16string acquire;
   std::u16string check_object;
@@ -336,7 +337,7 @@ int Export(const std::filesystem::path& input,
            const tools::ProcessLimit& limit, bool debug_artifacts, Shard shard,
            std::optional<abc::EntityOffset> performance_method, unsigned requested_workers, bool performance_summary,
            abc::BundleDescriptor bundle_descriptor, const source::HostOperationBindings* host,
-           ResultFormat format) {
+           ResultFormat format, bool require_complete) {
   const auto started = ExportClock::now();
   // The value-tree route is the only source route; without it only record
   // structure and declarations are exported.
@@ -611,7 +612,7 @@ int Export(const std::filesystem::path& input,
     return printed->text.AllocatedBytes();
   };
   structure::RecordCounts totals;
-  std::size_t written = 0, incomplete = 0, approximate = 0, skipped = 0;
+  std::size_t written = 0, incomplete = 0, approximate = 0, structural_only = 0;
   tools::ManifestRows rows(manifest);
   // Archive paths include the entity ID. Source paths already passed file-wide
   // collision checks. Only the manifest needs to preserve input order.
@@ -622,6 +623,7 @@ int Export(const std::filesystem::path& input,
     const auto& record = index->records[record_index];
     if (const auto code = process_failed(record.offset.value)) return *code;
     nlohmann::json record_manifest{{"entity", record.offset.value}};
+    bool wrote_source = false;
     if (debug_artifacts) {
       const auto planned = structure::PlanRecordPath(record);
       const auto* path = std::get_if<structure::RecordPath>(&planned);
@@ -722,7 +724,6 @@ int Export(const std::filesystem::path& input,
         if (debug_artifacts) {
           if (!rows.Append(ordinal, record_manifest)) return Fail(ExportError::kOutput, record.offset.value);
         } else {
-          ++skipped;
           tools::WriteExportDiagnostic(record_manifest);
         }
         if (const auto code = process_failed(record.offset.value)) return *code;
@@ -783,6 +784,10 @@ int Export(const std::filesystem::path& input,
           source_bytes += artifact->text.size();
           const auto status = artifact->incomplete ? SourceStatus::kIncomplete :
               artifact->approximate ? SourceStatus::kApproximate : SourceStatus::kWritten;
+          wrote_source = true;
+          if (status == SourceStatus::kIncomplete) ++incomplete;
+          else if (status == SourceStatus::kApproximate) ++approximate;
+          else ++written;
           record_manifest["source_status"] = static_cast<unsigned>(status);
           record_manifest["source_complete"] = status == SourceStatus::kWritten;
           if (artifact->approximate) record_manifest["source_approximate"] = true;
@@ -814,23 +819,16 @@ int Export(const std::filesystem::path& input,
         tools::DescribeModuleContextFailure(*failure, record_manifest);
       } else {
         record_manifest["source_status"] = static_cast<unsigned>(SourceStatus::kNoModule);
+        // A record without methods or a source owner is structure-only.
+        // File, path, module and recovery failures take their own routes.
+        if (!record.method_count) ++structural_only;
       }
     }
     if (const auto code = process_failed(record.offset.value)) return *code;
     if (debug_artifacts) {
       if (!rows.Append(ordinal, record_manifest)) return Fail(ExportError::kOutput, record.offset.value);
-      if (format == ResultFormat::kJson) return EXIT_SUCCESS;
-    }
-    if (record_manifest.contains("source")) {
-      ++written;
-    } else if (record_manifest.contains("incomplete_source")) {
-      ++incomplete;
-    } else if (record_manifest.contains("approximate_source")) {
-      ++approximate;
-    } else {
-      ++skipped;
-      if (format == ResultFormat::kJson && record.method_count)
-        tools::WriteExportDiagnostic(record_manifest);
+    } else if (!wrote_source && format != ResultFormat::kText && record.method_count) {
+      tools::WriteExportDiagnostic(record_manifest);
     }
     return EXIT_SUCCESS;
   };
@@ -840,6 +838,8 @@ int Export(const std::filesystem::path& input,
   if (const auto status = tools::ExportRecordsWithExclusive(selected.size(), workers, exclusive,
           prepare, charge, write, performance_summary ? &pipeline : nullptr, write_order)) return status;
   if (const auto code = process_failed(0)) return *code;
+  const auto skipped = selected.size() - written - incomplete - approximate;
+  const auto without_source = skipped - structural_only;
   nlohmann::json counts{
       {"records", index->records.size()}, {"methods", totals.methods},
       {"record_fields", totals.fields},   {"module_requests", totals.requests},
@@ -859,6 +859,11 @@ int Export(const std::filesystem::path& input,
   auto report_fields = nlohmann::json{
       {"output", PathText(output)},
       {"counts", counts}, {"workers", workers}};
+  if (format == ResultFormat::kJson) {
+    report_fields["recovery"] = {{"selected", selected.size()}, {"complete", written},
+        {"incomplete", incomplete}, {"approximate", approximate},
+        {"structural_only", structural_only}, {"without_source", without_source}};
+  }
   if (performance_summary) {
     report_fields["performance"] = {{"sha256", Hex(hash->sha256)},
         {"workers", workers}, {"setup_wall_ns", setup_ns}, {"export_wall_ns", ElapsedNs(started)},
@@ -872,14 +877,22 @@ int Export(const std::filesystem::path& input,
   const auto report = report_fields.dump();
   CheckProcessMemory();
   if (!tree.Publish(output)) return Fail(ExportError::kDestination);
-  if (format == ResultFormat::kJson) {
+  if (format != ResultFormat::kText) {
     std::cout << report << '\n';
   } else {
     std::cout << "Output: " << PathText(output) << '\n'
               << "Records: " << written << " complete, " << incomplete << " incomplete, "
-              << approximate << " approximate, " << skipped << " skipped (" << workers << " workers)\n";
-    if (!debug_artifacts && (incomplete || approximate || skipped))
+              << approximate << " approximate, " << structural_only << " structure-only, "
+              << without_source << " without source (" << workers << " workers)\n";
+    if (!debug_artifacts && (incomplete || approximate || without_source))
       std::cerr << "For record details, export to a new directory with --debug-artifacts.\n";
+  }
+  if (require_complete && (!written || incomplete || approximate || without_source)) {
+    std::cerr << "abcd: --require-complete: "
+              << (!written ? "no complete source files were recovered" :
+                  "selected records include incomplete, approximate, or missing source")
+              << ". Output directory: " << PathText(output) << '\n';
+    return kIncompleteExport;
   }
   return EXIT_SUCCESS;
 }
@@ -896,7 +909,10 @@ void PrintHelp(std::ostream& out, std::optional<Command> command = {}) {
            "Options\n"
            "  -h, --help     Show this help\n"
            "  -V, --version  Show the build revision\n\n"
-           "Example: abcd decompile app.abc -o app-source -j 8\n";
+           "Examples\n"
+           "  abcd decompile app.abc\n"
+           "  abcd inspect app.abc\n"
+           "  abcd help decompile\n";
     return;
   }
   if (*command == Command::kInspect) {
@@ -906,24 +922,30 @@ void PrintHelp(std::ostream& out, std::optional<Command> command = {}) {
            "  -h, --help  Show this help\n";
     return;
   }
-  out << "usage: abcd decompile <input.abc> [options]\n"
-         "       abcd <input.abc> <output-dir> [options]\n\n"
-         "Output\n"
+  out << "usage: abcd decompile [options] <input.abc>\n\n"
+         "Export recovered source. Use --debug-artifacts for per-record diagnostics.\n\n"
+         "Options\n"
          "  -o, --output <dir>   New output directory (default: <input-stem>.decompiled beside input)\n"
          "  -j, --workers <n>   Compute workers, 1 to 8 (default: auto, up to 8)\n"
          "      --json          Print a machine-readable result\n"
-         "      --debug-artifacts  Also write a manifest, structure, and source maps\n\n"
-         "Advanced\n"
+         "      --require-complete  Exit 3 if source recovery is incomplete or empty\n"
+         "      --debug-artifacts   Also write a manifest, structure, and source maps\n"
+         "  -h, --help          Show this help\n"
+         "  --                  End option parsing\n\n"
+         "Examples\n"
+         "  abcd decompile app.abc\n"
+         "  abcd decompile app.abc -o app-debug --debug-artifacts\n"
+         "  abcd decompile app.abc -o app-source --json --require-complete\n\n"
+         "Record selection and diagnostics\n"
          "  --entities <file>   Select record IDs, one decimal ID per line\n"
          "  --shard <k/n>       Export shard k of n, numbered from 0\n"
          "  --performance-summary       Include phase timings in the JSON result\n"
-         "  --performance-method <id>   Trace one method and select its record\n"
+         "  --performance-method <id>   Trace one method and select its record\n\n"
+         "Ark host context\n"
          "  --bundle-descriptor <name>   Set a bundle's module descriptor\n"
          "  --bundle-anonymous-buffer    Use the anonymous bundle module descriptor\n"
          "  --host-iterator-bindings <acquire> <check-object> <call-receiver>\n"
-         "                                  Use immutable Ark host iterator bindings\n"
-         "  -h, --help  Show this help\n"
-         "  --          Treat all following arguments as paths\n";
+         "                                  Use immutable Ark host iterator bindings\n";
 }
 
 template<class Integer>
@@ -1019,7 +1041,8 @@ int Run(std::span<const std::string_view> args) {
   const auto command = inspect ? Command::kInspect : Command::kDecompile;
   if (!legacy) args = args.subspan(1);
 
-  auto format = legacy ? ResultFormat::kJson : ResultFormat::kText;
+  const auto json_format = legacy ? ResultFormat::kLegacyJson : ResultFormat::kJson;
+  auto format = legacy ? json_format : ResultFormat::kText;
   const auto* debug_env = std::getenv("ABCD_DEBUG_ARTIFACTS");
   bool debug_artifacts = debug_env && std::string_view(debug_env) == "1";
   auto mode = legacy && debug_artifacts ? SourceMode::kNone : SourceMode::kValueTree;
@@ -1028,6 +1051,7 @@ int Run(std::span<const std::string_view> args) {
   std::optional<IteratorBindingNames> iterator_binding_names;
   std::optional<abc::EntityOffset> performance_method;
   bool performance_summary = false, paths_only = false, shard_set = false;
+  bool require_complete = false;
   bool value_source = false, language_source = false;
   Shard shard;
   abc::BundleDescriptor bundle_descriptor;
@@ -1056,7 +1080,7 @@ int Run(std::span<const std::string_view> args) {
       PrintHelp(std::cout, command);
       return EXIT_SUCCESS;
     }
-    if (takes_no_value && option == "--json") { format = ResultFormat::kJson; continue; }
+    if (takes_no_value && option == "--json") { format = json_format; continue; }
     if (const auto removed = tools::ClassifyRemovedSourceOption(option))
       return cli_error("option '" + std::string(option) + "' has been removed", legacy, command, removed);
     if (inspect) return error("unknown option '" + std::string(token) + "'");
@@ -1076,6 +1100,8 @@ int Run(std::span<const std::string_view> args) {
     } else if (takes_no_value && option == "--debug-artifacts") {
       debug_artifacts = true;
       mode = SourceMode::kValueTree;
+    } else if (takes_no_value && !legacy && option == "--require-complete") {
+      require_complete = true;
     } else if (takes_no_value && option == "--value-source") {
       if (value_source) return error("--value-source was specified twice");
       value_source = true;
@@ -1108,7 +1134,7 @@ int Run(std::span<const std::string_view> args) {
     } else if (takes_no_value && option == "--performance-summary") {
       if (performance_summary || performance_method) return error("choose one performance option");
       performance_summary = true;
-      format = ResultFormat::kJson;
+      format = json_format;
     } else if (option == "--performance-method") {
       if (performance_summary || performance_method) return error("choose one performance option");
       std::uint32_t id = 0;
@@ -1164,7 +1190,8 @@ int Run(std::span<const std::string_view> args) {
     const auto host = iterator_binding_names ? std::optional{iterator_binding_names->Bindings()}
                                              : std::nullopt;
     return Export(*input, *output, mode, source::kSourceContract, limit, debug_artifacts, std::move(shard),
-        performance_method, workers, performance_summary, bundle_descriptor, host ? &*host : nullptr, format);
+        performance_method, workers, performance_summary, bundle_descriptor, host ? &*host : nullptr,
+        format, require_complete);
   } catch (const abcd::ProcessMemoryFailure& error) {
     tools::WriteExportDiagnostic({{"process_memory_bytes", error.peak.value_or(0)},
                                   {"limit_bytes", tools::kProcessMemoryBytes}});
