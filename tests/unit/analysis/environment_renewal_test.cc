@@ -35,13 +35,60 @@ T Take(std::variant<U...> v, std::source_location site = std::source_location::c
   std::cerr << site.file_name() << ':' << site.line() << " unexpected alternative " << v.index() << '\n';
   std::abort();
 }
+
+void CheckResourceHandlerReachability(const std::shared_ptr<const ExceptionFlow>& flow,
+                                      const std::shared_ptr<const ExceptionSsa>& ssa,
+                                      abc::CodeOffset catch_pc, bool language_throw) {
+  std::vector<EntryValueFact> entries;
+  for (std::uint32_t v = 0; v < ssa->Values().size(); ++v) {
+    const auto& value = ssa->Values()[v];
+    if (std::holds_alternative<MethodEntry>(value.origin) &&
+        std::holds_alternative<abc::RegisterId>(value.slot))
+      entries.push_back({{v}, ValueKinds::Language()});
+  }
+  const auto reads = ssa->AllReads();
+  const auto handler_read = std::ranges::find_if(reads, [&](const auto& read) {
+    return flow->instructions[flow->nodes[read.instruction.value].instruction.value].pc == catch_pc;
+  });
+  Check(handler_read != reads.end());
+  const ExceptionNodeId read_node{handler_read->instruction.value};
+
+  const auto observable = Take<EnvironmentRenewalFailure>(
+      ProveEnvironmentRenewal(*flow, *ssa, EnvironmentRenewalResources::kObservable));
+  Check(observable.kind == EnvironmentRenewalError::kException);
+  auto proof = Take<EnvironmentRenewal>(
+      ProveEnvironmentRenewal(*flow, *ssa, EnvironmentRenewalResources::kExcluded));
+  Check(proof.excluded.size() == 1);
+  auto environment = Take<EnvironmentFlow>(ProjectRenewedEnvironments(*flow, *ssa, proof));
+  environment.renewal = std::make_shared<const EnvironmentRenewalEvidence>(
+      flow, ssa, std::move(proof));
+  Check(environment.Reachable(read_node.value) == language_throw);
+  const auto locals = Take<ExceptionLocals>(ProveExceptionLocals(*flow, environment));
+  IdfQuota work{kDefaultSemanticWork};
+  const auto values = Take<ExceptionValueFlow>(ExceptionValueFlow::Build(*flow, *ssa, entries, work,
+      {}, PendingExceptionValues::kLanguage, locals.loads));
+  const auto checked = VerifyExceptionInputs(*flow, *ssa, environment, values,
+      kDefaultSemanticWork, nullptr, ExceptionInputDomain::kHoleTransport);
+  if (language_throw) {
+    Check(std::holds_alternative<ExceptionInputProof>(checked));
+  } else {
+    // This declaration-only projection cannot certify a scalar SSA read
+    // that still belongs to the full exception graph.
+    const auto* failure = std::get_if<ExceptionInputFailure>(&checked);
+    Check(failure && failure->kind == ExceptionInputError::kMismatchedAnalysis &&
+        failure->node == read_node && failure->pc == catch_pc);
+  }
+}
+
 enum class ResetVariant {
   kAlwaysInitialize, kConditional, kObserveMixedPhi, kCarriedConditional, kCarriedObserveMixedPhi
 };
 enum class ExceptionalSuffix { kNone, kUnobserved, kLexicalRead, kAdditionalPop };
+enum class ResourceHandler { kNone, kAllocationOnly, kSharedWithThrow };
 void CheckFreshSeedAfterOuterBackedge(ResetVariant variant = ResetVariant::kAlwaysInitialize,
                                     ExceptionalSuffix suffix = ExceptionalSuffix::kNone,
-                                    unsigned suffix_nops = 0, EntryFrameCount entry_frames = {}) {
+                                    unsigned suffix_nops = 0, EntryFrameCount entry_frames = {},
+                                    ResourceHandler resource_handler = ResourceHandler::kNone) {
   // A returning outer iteration reaches the next inner seed with the last
   // inner generation retired. The replacement edge into the inner header
   // still carries an active environment and must keep its original input.
@@ -65,11 +112,26 @@ void CheckFreshSeedAfterOuterBackedge(ResetVariant variant = ResetVariant::kAlwa
   constexpr auto kMixed = std::uint8_t{4};
   constexpr auto kSlot = std::uint8_t{0}; // depth 0, slot 0
   constexpr auto kFault = std::uint8_t{5};
+  constexpr auto kThrowExtension = static_cast<std::uint8_t>(
+      static_cast<std::uint16_t>(Op::kTHROW_PREF_NONE) >> std::numeric_limits<std::uint8_t>::digits);
   const bool exceptional = suffix != ExceptionalSuffix::kNone;
   const bool conditional_store = variant != ResetVariant::kAlwaysInitialize;
   const bool carried = variant == ResetVariant::kCarriedConditional || variant == ResetVariant::kCarriedObserveMixedPhi;
+  std::optional<std::size_t> skip_resource_throw;
+  if (resource_handler != ResourceHandler::kNone) {
+    Check(!exceptional);
+    emit(Op::kNEWLEXENV_IMM8, {1});
+    emit(Op::kPOPLEXENV);
+    if (resource_handler == ResourceHandler::kSharedWithThrow) {
+      emit(Op::kLDA_V8, {kOuterCondition});
+      skip_resource_throw = emit(Op::kJEQZ_IMM8, {0});
+      emit(Op::kLDUNDEFINED);
+      emit(Op::kTHROW_PREF_NONE, {kThrowExtension});
+    }
+  }
   if (exceptional) emit(Op::kNEWLEXENV_IMM8, {1});
   const auto outer = emit(Op::kLDA_V8, {kOuterCondition});
+  if (skip_resource_throw) link(*skip_resource_throw, outer);
   const auto done = emit(Op::kJEQZ_IMM8, {0});
   const auto seed = emit(Op::kNEWLEXENV_IMM8, {1});
   if (!conditional_store) {
@@ -127,8 +189,6 @@ void CheckFreshSeedAfterOuterBackedge(ResetVariant variant = ResetVariant::kAlwa
   abc::MethodBody body;
   abc::CodeOffset catch_pc;
   if (exceptional) {
-    constexpr auto kThrowExtension = static_cast<std::uint8_t>(
-        static_cast<std::uint16_t>(Op::kTHROW_PREF_NONE) >> std::numeric_limits<std::uint8_t>::digits);
     const auto start = emit(Op::kLDUNDEFINED);
     link(*active, start);
     emit(Op::kTHROW_PREF_NONE, {kThrowExtension});
@@ -142,6 +202,10 @@ void CheckFreshSeedAfterOuterBackedge(ResetVariant variant = ResetVariant::kAlwa
     body.handlers.push_back({{}, catch_pc, static_cast<std::uint32_t>(bytes.size() - catch_pc.value)});
     body.tries.push_back({{static_cast<std::uint32_t>(start)},
                           static_cast<std::uint32_t>(catch_pc.value - start), 0, 1});
+  } else if (resource_handler != ResourceHandler::kNone) {
+    catch_pc = {static_cast<std::uint32_t>(emit(Op::kRETURN))};
+    body.handlers.push_back({{}, catch_pc, static_cast<std::uint32_t>(bytes.size() - catch_pc.value)});
+    body.tries.push_back({{}, static_cast<std::uint32_t>(outer), 0, 1});
   }
   for (std::uint32_t pc = 0; pc < bytes.size();) {
     const auto decoded = Take<abc::DecodedInstruction>(
@@ -160,6 +224,11 @@ void CheckFreshSeedAfterOuterBackedge(ResetVariant variant = ResetVariant::kAlwa
   auto ssa_owner = std::make_shared<const ExceptionSsa>(
       Take<ExceptionSsa>(ExceptionSsa::Build(flow, registers, quota)));
   const auto& ssa = *ssa_owner;
+  if (resource_handler != ResourceHandler::kNone) {
+    CheckResourceHandlerReachability(flow_owner, ssa_owner, catch_pc,
+                                     resource_handler == ResourceHandler::kSharedWithThrow);
+    return;
+  }
   if (exceptional) {
     constexpr auto resources = EnvironmentRenewalResources::kExcluded;
     const auto exact = Take<EnvironmentRenewalFailure>(ProveEnvironmentRenewal(flow, ssa, resources));
@@ -1145,6 +1214,10 @@ int main(int argc, char** argv) {
     }
   if (argc == 1) {
     Check(admitted >= 1 && refused == 0);
+    CheckFreshSeedAfterOuterBackedge(ResetVariant::kAlwaysInitialize, ExceptionalSuffix::kNone, 0, {},
+                                   ResourceHandler::kAllocationOnly);
+    CheckFreshSeedAfterOuterBackedge(ResetVariant::kAlwaysInitialize, ExceptionalSuffix::kNone, 0, {},
+                                   ResourceHandler::kSharedWithThrow);
     CheckFreshSeedAfterOuterBackedge();
     CheckFreshSeedAfterOuterBackedge(ResetVariant::kConditional);
     CheckFreshSeedAfterOuterBackedge(ResetVariant::kObserveMixedPhi);
