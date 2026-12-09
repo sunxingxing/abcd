@@ -88,7 +88,8 @@ void CheckPredicateStorage(const ValueProgram& graph, const EvaluationPlan& eval
       scoped.Admit(availability.Bytes(), 1);
       const auto indexed = IndexPhasePredicatePrefixes(graph, evaluation, roots, scoped, {}, nullptr,
           PhasePredicateOwnerIndex::kRetain, matches ? admitted : &other);
-      test::Check(indexed.order->shared_dominators.get() == admitted && indexed.order->shared_dominator_bytes > 0);
+      test::Check(indexed.order->shared_dominators.get() == admitted &&
+          indexed.order->shared_dominator_bytes > 0);
       const auto indexes = indexed.ranges.capacity() * sizeof(indexed.ranges.front()) +
           indexed.operations.capacity() * sizeof(indexed.operations.front()) +
           indexed.argument_arms.capacity() * sizeof(indexed.argument_arms.front()) +
