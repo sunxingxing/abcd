@@ -1,13 +1,12 @@
 #include "abcd/abc/record_attributes.h"
 
 #include <algorithm>
-#include <array>
 #include <iterator>
 #include <new>
 #include <span>
 
-#include "abcd/abc/byte_reader.h"
 #include "abcd/corpus/abc_file.h"
+#include "constant_pool_cache.h"
 #include "metadata_cursor.h"
 
 namespace abcd::abc {
@@ -65,21 +64,13 @@ std::optional<AttributeError> CheckWordType(const corpus::AbcFile& file,
   if (it == index.regions.begin()) return AttributeError::kTypeReference;
   const auto& region = *std::prev(it);
   if (field.offset.value >= region.end) return AttributeError::kTypeReference;
-  const auto table = region.classes;
-  constexpr std::size_t kWordBytes = sizeof(std::uint32_t);
-  if (table.offset > header.file_size ||
-      table.count > (header.file_size - table.offset) / kWordBytes ||
-      field.type_index.value >= table.count)
-    return AttributeError::kTypeReference;
-  std::array<std::uint8_t, kWordBytes> bytes{};
-  if (file.ReadAt(table.offset + field.type_index.value * kWordBytes, bytes))
-    return AttributeError::kTypeReference;
-  ByteReader reader(bytes);
-  const auto encoding = std::get<std::uint32_t>(reader.ReadU32Le());
+  const auto result = ReadPoolSlot(file, header, region.classes, PoolIndex{field.type_index.value});
+  const auto* encoding = std::get_if<std::uint32_t>(&result);
+  if (!encoding) return AttributeError::kTypeReference;
   // types.yaml codes minus U1 code, per Type::GetFieldEncoding. These VALUE
   // encodings hold offsets to U64 storage, incompatible with GetValue<U32>.
   enum class WideType : std::uint32_t { kF64 = 8, kI64 = 9, kU64 = 10 };
-  switch (static_cast<WideType>(encoding)) {
+  switch (static_cast<WideType>(*encoding)) {
     case WideType::kF64:
     case WideType::kI64:
     case WideType::kU64:
@@ -225,21 +216,13 @@ AttributeResult ReadBundleRecordAttributes(const corpus::AbcFile& file,
                .subspan(record.first_field, record.field_count)) {
         if (field.owner_offset != record.offset)
           return fail(AttributeError::kOwnerMismatch, field.offset);
-        MetadataCursor cursor(file, field.name_offset.value, header.file_size);
-        std::uint32_t units = 0;
-        std::size_t spent = 0;
-        const auto name = [&]() -> std::variant<std::string, MetadataError> {
-          try {
-            return ReadMetadataString(&cursor, &units, &spent, name_budget.bytes);
-          } catch (const std::bad_alloc&) {
-            return MetadataError::kResourceLimit;
-          }
-        }();
+        const auto name = ReadEncodedStringEntity(file, header, field.name_offset, name_budget);
         if (const auto* error = std::get_if<MetadataError>(&name))
           return AttributeFailure{AttributeError::kName, field.offset, *error};
         // Pinned VM compares a MUTF-8 byte view whose length is utf16_length.
         // Do not normalize or replace this with decoded Unicode comparison.
-        const auto key = std::string_view(std::get<std::string>(name)).substr(0, units);
+        const auto& spelling = std::get<EncodedStringView>(name);
+        const auto key = spelling.text.substr(0, spelling.utf16_length);
         if (exact && key == *exact) continue;
         // OpenPandaFileFromMemory names an unnamed buffer with to_string(hash).
         // Admit a field only when its comparison has the same result for every hash.

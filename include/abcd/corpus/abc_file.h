@@ -17,6 +17,10 @@
 
 #include "abcd/abc/header.h"
 
+namespace abcd::abc {
+class ConstantPoolCache;
+}
+
 namespace abcd::corpus {
 
 enum class FileError {
@@ -63,6 +67,7 @@ class AbcFile {
   [[nodiscard]] std::optional<FileError> PrepareSnapshot(std::size_t max_bytes);
   // Borrows immutable bytes until this file is destroyed. Empty for streaming input.
   std::span<const std::uint8_t> Snapshot() const;
+  abc::ConstantPoolCache& Constants() const { return *constants_; }
   std::optional<FileError> ReadAt(std::uint64_t offset,
                                   std::span<std::uint8_t> bytes) const;
   // Inner decoders only need stable bytes. A published snapshot is immutable.
@@ -82,7 +87,7 @@ class AbcFile {
 
  private:
   std::optional<FileError> ValidateRegular();
-  AbcFile() = default;
+  AbcFile();
 #if defined(_WIN32)
   struct Stamp {
     std::uint64_t size;
@@ -99,6 +104,7 @@ class AbcFile {
 #endif
   mutable std::atomic<bool> read_failed_{false};
   std::unique_ptr<const std::uint8_t[]> snapshot_;
+  std::unique_ptr<abc::ConstantPoolCache> constants_;
 };
 
 }  // namespace abcd::corpus

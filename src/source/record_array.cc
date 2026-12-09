@@ -23,12 +23,12 @@ class ArrayReader {
         abc::PoolEntityKind::kLiteralArray);
     if (const auto* error = std::get_if<abc::MetadataError>(&reference))
       return *error;
-    const auto decoded = abc::ReadLiteralArray(
+    const auto decoded = abc::ReadLiteralArrayView(
         file_, header_, std::get<abc::PoolReference>(reference).offset,
         {bytes_});
     if (const auto* error = std::get_if<abc::LiteralFailure>(&decoded))
       return *error;
-    const auto& entries = std::get<abc::LiteralArray>(decoded).entries;
+    const auto& entries = std::get<const abc::LiteralArray*>(decoded)->entries;
     if (!Charge(entries.capacity(), sizeof(abc::LiteralEntry)) ||
         entries.size() > Remaining() / sizeof(StaticAtom))
       return BufferedArrayError::kResourceLimit;

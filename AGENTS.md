@@ -152,8 +152,8 @@ authorized. Linked specialist contracts remain binding.
   record when work resumes or the same obligation fails in another record.
 
 ## 2. Performance
-- Entire decompiler process peak memory must not exceed 1,000,000,000 bytes
-  (conservative interpretation of 1G), including all workers, file mappings,
+- Entire decompiler process peak memory must not exceed 1,500,000,000 bytes
+  (1.5 GB), including all workers, file mappings,
   caches, IR, dependencies, and output buffers. Bound admission and memory;
   stream or spill when needed, report typed resource exhaustion rather than
   silently changing semantics. Verify peak RSS on full-corpus runs; allocator

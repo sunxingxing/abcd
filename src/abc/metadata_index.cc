@@ -13,6 +13,8 @@
 #include <vector>
 
 #include "abcd/corpus/abc_file.h"
+#include "abcd/abc/string_entity.h"
+#include "constant_pool_cache.h"
 #include "metadata_cursor.h"
 
 namespace abcd::abc {
@@ -166,13 +168,12 @@ std::variant<std::uint32_t, MetadataError> Resolve(
     std::uint16_t index, bool proto) {
   const Region* region = FindRegion(regions, entity);
   if (!region) return MetadataError::kRegionRange;
-  const auto offset =
-      TableEntry(file, header, proto ? region->protos : region->classes, index);
-  if (std::holds_alternative<MetadataError>(offset))
-    return std::get<MetadataError>(offset);
-  if (!ValidEntity(header, std::get<std::uint32_t>(offset)))
-    return MetadataError::kReference;
-  return std::get<std::uint32_t>(offset);
+  const auto result = ReadPoolSlot(
+      file, header, proto ? region->protos : region->classes, PoolIndex{index});
+  if (const auto* failure = std::get_if<MetadataError>(&result)) return *failure;
+  const auto offset = std::get<std::uint32_t>(result);
+  if (!ValidEntity(header, offset)) return MetadataError::kReference;
+  return offset;
 }
 
 std::optional<MetadataError> ReadClassTags(MetadataCursor* cursor,
@@ -358,12 +359,16 @@ std::variant<MethodInfo, MetadataError> ReadMethod(
   }
   if (!ValidEntity(header, name_offset)) return MetadataError::kReference;
   method.name_offset = {name_offset};
-  MetadataCursor name_reader(file, name_offset, header.file_size);
-  auto name = ReadMetadataString(&name_reader, &method.name_utf16_length, spent,
-                                 budget);
-  if (std::holds_alternative<MetadataError>(name))
-    return std::get<MetadataError>(name);
-  method.name = std::move(std::get<std::string>(name));
+  const auto name = ReadEncodedStringEntity(file, header, {name_offset}, {budget - *spent});
+  if (const auto* failure = std::get_if<MetadataError>(&name)) return *failure;
+  const auto& spelling = std::get<EncodedStringView>(name);
+  method.name = spelling.text;
+  method.name_utf16_length = spelling.utf16_length;
+  if (method.name.capacity() > std::string{}.capacity()) {
+    const auto retained = method.name.capacity() + 1;
+    if (retained > budget - *spent) return MetadataError::kResourceLimit;
+    *spent += retained;
+  }
   bool seen_code = false;
   bool seen_language = false;
   bool seen_debug = false;

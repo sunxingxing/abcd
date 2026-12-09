@@ -170,7 +170,7 @@ bool MetadataCursor::Skip(std::uint64_t count) {
 
 std::variant<std::string, MetadataError> ReadMetadataString(
     MetadataCursor* cursor, std::uint32_t* utf16_length, std::size_t* spent,
-    std::size_t budget) {
+    std::size_t budget, std::size_t* required_bytes) {
   const auto prefix = cursor->Uleb();
   if (std::holds_alternative<MetadataError>(prefix))
     return std::get<MetadataError>(prefix);
@@ -192,6 +192,8 @@ std::variant<std::string, MetadataError> ReadMetadataString(
       value.reserve(target);
       const auto new_capacity = value.capacity();
       if (new_capacity >= budget - *spent) return false;
+      if (required_bytes)
+        *required_bytes = std::max(*required_bytes, *spent + std::max(target, new_capacity) + 1);
       const auto new_charge = new_capacity + 1;
       *spent += new_charge - charged_capacity;
       charged_capacity = new_charge;

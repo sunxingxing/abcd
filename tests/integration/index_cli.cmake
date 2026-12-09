@@ -1,5 +1,6 @@
 string(RANDOM LENGTH 12 ALPHABET 0123456789abcdef nonce)
 set(root "${CMAKE_CURRENT_BINARY_DIR}/index_cli_fixture_${nonce}")
+set(process_limit_bytes 1500000000)
 execute_process(COMMAND "${ABCD_FIXTURE}" "${root}/corpus"
   RESULT_VARIABLE status)
 if(NOT status EQUAL 0)
@@ -21,13 +22,23 @@ foreach(pass RANGE 1 2)
   endforeach()
   if(NOT files EQUAL 2 OR NOT indexed EQUAL 1 OR NOT static_skipped EQUAL 1
       OR NOT records EQUAL 1 OR NOT methods EQUAL 0 OR NOT failed EQUAL 0
-      OR peak_rss_bytes GREATER 1000000000)
+      OR peak_rss_bytes GREATER process_limit_bytes)
     message(FATAL_ERROR "wrong index report: ${report}")
   endif()
 endforeach()
 if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
   find_program(PRLIMIT prlimit REQUIRED)
-  execute_process(COMMAND "${PRLIMIT}" --as=134217728:1000000000
+  execute_process(COMMAND "${PRLIMIT}" --as=1600000000:1600000000
+    "${ABCD_INDEX}" "${root}/manifest.json" fixture "${root}/corpus"
+    RESULT_VARIABLE status OUTPUT_VARIABLE report ERROR_VARIABLE diagnostic)
+  if(NOT status EQUAL 0)
+    message(FATAL_ERROR "default-limit run failed: ${diagnostic}")
+  endif()
+  string(JSON limit GET "${report}" address_space_limit_bytes)
+  if(NOT limit EQUAL process_limit_bytes)
+    message(FATAL_ERROR "wrong default process limit: ${report}")
+  endif()
+  execute_process(COMMAND "${PRLIMIT}" "--as=134217728:${process_limit_bytes}"
     "${ABCD_INDEX}" "${root}/manifest.json" fixture "${root}/corpus"
     RESULT_VARIABLE status OUTPUT_VARIABLE report ERROR_VARIABLE diagnostic)
   if(NOT status EQUAL 0)

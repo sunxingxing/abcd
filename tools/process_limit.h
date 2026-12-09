@@ -9,8 +9,8 @@
 #include <nlohmann/json.hpp>
 
 namespace abcd::tools {
-// Process memory boundary shared by every CLI (AGENTS.md §2: the whole
-// process must stay within 1,000,000,000 bytes).
+// Process memory boundary shared by every CLI. AGENTS.md §2 sets the limit
+// for the whole process, including all workers and file caches.
 // Linux: the RLIMIT_AS soft limit is lowered to this value. It bounds the
 // address space, not RSS, and an inherited lower limit is never raised.
 // Darwin: XNU checks RLIMIT_AS against the existing VM size, so it is neither

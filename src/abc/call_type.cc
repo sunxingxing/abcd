@@ -6,6 +6,8 @@
 #include <string_view>
 
 #include "abcd/corpus/abc_file.h"
+#include "abcd/abc/string_entity.h"
+#include "constant_pool_cache.h"
 #include "metadata_cursor.h"
 
 namespace abcd::abc {
@@ -40,18 +42,13 @@ std::variant<bool, MetadataError> MatchName(const corpus::AbcFile& file,
                                             std::uint32_t offset,
                                             std::string_view expected,
                                             MetadataBudget budget) {
-  if (offset < kDynamicHeaderSize || offset >= header.file_size)
-    return MetadataError::kReference;
-  MetadataCursor cursor(file, offset, header.file_size);
-  std::uint32_t units = 0;
-  std::size_t spent = 0;
-  auto result = ReadMetadataString(&cursor, &units, &spent, budget.bytes);
+  const auto result = ReadEncodedStringEntity(file, header, {offset}, {budget.bytes});
   if (const auto* error = std::get_if<MetadataError>(&result)) return *error;
-  const auto& bytes = std::get<std::string>(result);
+  const auto& name = std::get<EncodedStringView>(result);
   // Reproduce runtime's raw-byte view with UTF-16 length, not Unicode-name
   // normalization. Valid MUTF-8 has at least as many bytes as UTF-16 units.
-  if (units > bytes.size()) return MetadataError::kBadString;
-  return std::string_view(bytes.data(), units) == expected;
+  if (name.utf16_length > name.text.size()) return MetadataError::kBadString;
+  return name.text.substr(0, name.utf16_length) == expected;
 }
 
 std::variant<CallType, MetadataError> ReadAnnotation(
@@ -78,15 +75,8 @@ std::variant<CallType, MetadataError> ReadAnnotation(
   if (it == index.regions.begin()) return MetadataError::kRegionRange;
   const auto& region = *std::prev(it);
   if (offset >= region.end) return MetadataError::kRegionRange;
-  const auto table = region.classes;
-  const auto slot = std::get<std::uint16_t>(class_index);
-  if (table.offset > header.file_size ||
-      table.count > (header.file_size - table.offset) / kReferenceBytes ||
-      slot >= table.count)
-    return MetadataError::kIndexRange;
-  MetadataCursor class_cursor(file, table.offset + slot * kReferenceBytes,
-                              header.file_size);
-  const auto descriptor = class_cursor.U32();
+  const auto descriptor = ReadPoolSlot(
+      file, header, region.classes, PoolIndex{std::get<std::uint16_t>(class_index)});
   if (const auto* error = std::get_if<MetadataError>(&descriptor))
     return *error;
   const auto match = MatchName(

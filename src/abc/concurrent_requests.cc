@@ -8,6 +8,7 @@
 
 #include "abcd/abc/profile_capabilities.h"
 #include "abcd/corpus/abc_file.h"
+#include "constant_pool_cache.h"
 #include "metadata_cursor.h"
 namespace abcd::abc {
 namespace {
@@ -127,13 +128,8 @@ class Reader {
                            [](auto n, const auto& r) { return n < r.start; });
       if (it == index.regions.begin() || offset >= (--it)->end)
         Bad(MetadataError::kRegionRange);
-      const auto table = it->classes;
-      if (table.offset > header.file_size ||
-          table.count > (header.file_size - table.offset) / kWord ||
-          slot >= table.count)
-        Bad(MetadataError::kIndexRange);
-      MetadataCursor cls(file, table.offset + slot * kWord, header.file_size);
-      if (!Name(Take(cls.U32()), kDescriptor)) continue;
+      const auto descriptor = Take(ReadPoolSlot(file, header, it->classes, PoolIndex{slot}));
+      if (!Name(descriptor, kDescriptor)) continue;
       out.present = true;
       if (!out.first_annotation) out.first_annotation = annotation;
       Require(count <= std::numeric_limits<std::size_t>::max() - total,

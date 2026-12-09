@@ -91,16 +91,17 @@ class SiteScan {
       if (*error == abc::MetadataError::kFileChanged) throw FunctionSiteFailure{*error, creator_, pc_};
       return false;
     }
-    const auto read = abc::ReadLiteralArray(file, header, std::get<abc::PoolReference>(reference).offset,
+    const auto read = abc::ReadLiteralArrayView(file, header, std::get<abc::PoolReference>(reference).offset,
                                             {remaining_.bytes});
-    const auto* literal = std::get_if<abc::LiteralArray>(&read);
-    if (!literal) {
+    const auto* view = std::get_if<const abc::LiteralArray*>(&read);
+    if (!view) {
       const auto kind = std::get<abc::LiteralFailure>(read).kind;
       if (kind == abc::LiteralError::kResourceLimit) Fail(Error::kResourceLimit);
       if (kind == abc::LiteralError::kFileChanged)
         throw FunctionSiteFailure{abc::MetadataError::kFileChanged, creator_, pc_};
       return false;
     }
+    const auto* literal = *view;
     Step(literal->entries.size());
     const auto& entries = literal->entries;
     bool complete = true;

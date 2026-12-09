@@ -103,7 +103,7 @@ void ScanMembers(const corpus::AbcFile& file, const abc::Header& header,
     budget.Step();
     auto end = first + 1;
     while (end < references.size() && references[end].literal == references[first].literal && references[end].creation.kind == references[first].creation.kind) { budget.Step(); ++end; }
-    const auto literal = Take<abc::LiteralArray>(abc::ReadLiteralArray(file, header, references[first].literal,
+    const auto& literal = *Take<const abc::LiteralArray*>(abc::ReadLiteralArrayView(file, header, references[first].literal,
                                                                     {budget.Bytes()}));
     budget.Step(literal.entries.size());
     if (literal.entries.capacity() > budget.Bytes() / sizeof(abc::LiteralEntry))
@@ -271,12 +271,12 @@ std::variant<ClassMethodSites, ClassSiteFailure> ClassMethodSites::Build(
       budget.Step(); const auto& reference = references[i];
       if (reference.creation.kind != abc::ClassKind::kSendable ||
           (i && references[i-1].literal == reference.literal && references[i-1].creation.kind == reference.creation.kind)) continue;
-      const auto literal = Take<abc::LiteralArray>(abc::ReadLiteralArray(file, header, reference.literal, {budget.Bytes()}));
+      const auto& literal = *Take<const abc::LiteralArray*>(abc::ReadLiteralArrayView(file, header, reference.literal, {budget.Bytes()}));
       budget.Admit(literal.entries.capacity(), sizeof(abc::LiteralEntry)); budget.Step(literal.entries.size());
       auto members = Take<abc::ClassBuffer>(abc::DecodeClassLiteral(literal, reference.creation.kind, {budget.Bytes()}));
       budget.Admit(members.properties.capacity(), sizeof(abc::ClassProperty));
       if (!members.field_types) throw ClassSiteFailure{ClassSiteError::kMalformedCreation};
-      const auto field_literal = Take<abc::LiteralArray>(abc::ReadLiteralArray(file, header, *members.field_types, {budget.Bytes()}));
+      const auto& field_literal = *Take<const abc::LiteralArray*>(abc::ReadLiteralArrayView(file, header, *members.field_types, {budget.Bytes()}));
       budget.Admit(field_literal.entries.capacity(), sizeof(abc::LiteralEntry)); budget.Step(field_literal.entries.size());
       auto decoded=abc::DecodeSendableFields(field_literal,{budget.Bytes(),budget.Work()});
       std::optional<abc::SendableFieldFailure> field_failure;
