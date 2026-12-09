@@ -2489,6 +2489,17 @@ WebPiP 使用 `--bundle-descriptor /system/etc/window/resources/web_pip_content.
   `LLMClient` 完整，`RecentActivityListController` 仍为部分恢复。
   余下的验证是多种真实帧状态的读取、重新锚定后的异常目的地及源码注释。
   [两条记录的逐字节对照](../../../artifacts/decompile/main-recent-frame-partition-compare/comparison.json)
+- 当前八 worker 定向实验确认 PC `92279` 在原始和工作字节码中均为处理器入口。
+  方法有一个带默认值的形参，调用长度为零。允许该签名进入局部保留实验后，
+  重建在另一个处理器入口 PC `92394`（工作 PC `67933`）失败，输入、
+  SSA 和环境的联合校验返回 `ExceptionInputError::kMismatchedAnalysis`。
+  原始指令表中，`newlexenv`（PC `6895`）的异常和 PC `92356` 的显式
+  重抛都以 PC `92394` 为目的地。后续须逐边核对工作图、SSA 读取和环境证明的
+  可达性，并保留末参与故障的入边。
+  已撤回入口截断实验。带探针、无探针和撤回实验后的六份导出文件逐字节相同，
+  记录仍部分恢复。撤回后定向 CTest 6/6，含另一版 Activity List 关闭帧、
+  关闭重入和捕获缺口。验证构建包含工作区已有的默认参数改动。
+  [定向清单](../../../artifacts/decompile/goal-recent-handler-restored/6753416/manifest.json)
 
 ## 外部动态 ABC · 分相短路臂中的嵌套调用实参（2026-12-08）
 
