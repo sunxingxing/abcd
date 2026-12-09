@@ -70,12 +70,23 @@ jobs:
           ELF_CLASS: ${{ matrix.elf-class }}
           ELF_MACHINE: ${{ matrix.elf-machine }}
         run: |
+          dependency_args=()
+          if [[ "$ELF_CLASS" == ELF32 ]]; then
+            # The x86-64 runner also has host development archives.
+            i386_libdir=/usr/lib/i386-linux-gnu
+            test -f "$i386_libdir/libcrypto.a"
+            test -f "$i386_libdir/libz.a"
+            dependency_args+=(
+              "-DOPENSSL_CRYPTO_LIBRARY=$i386_libdir/libcrypto.a"
+              "-DZLIB_LIBRARY_RELEASE=$i386_libdir/libz.a"
+            )
+          fi
           cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=clang++ \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="$ARCH_FLAGS" \
             -DCMAKE_EXE_LINKER_FLAGS="-static-libstdc++ -static-libgcc" \
             -DOPENSSL_USE_STATIC_LIBS=ON -DZLIB_USE_STATIC_LIBS=ON \
             -DABCD_ISA_ROOT="$PWD/dependencies/runtime-core/isa" \
-            -DABCD_JSON_ROOT="$PWD/dependencies/json"
+            -DABCD_JSON_ROOT="$PWD/dependencies/json" "${dependency_args[@]}"
           cmake --build build --target abc_structure record_pipeline_test record_failure_json_test --parallel 3
           ctest --test-dir build --no-tests=error -R '^(record_pipeline|record_failure_json|abcd_cli)_test$' --output-on-failure
           cmake --install build --prefix stage --strip
