@@ -1,5 +1,16 @@
 # 当前状态
 
+## Linux x86 文件读取 ABI（2026-12-09）
+
+- 32 位 Linux 的文件库及其调用方统一使用 `_FILE_OFFSET_BITS=64`。
+  `AbcFile` 的结构含 `stat`，读取位移来自 ABC 的无符号 32 位范围，
+  这两处使用同一 libc ABI。读者继续使用显式偏移的 `pread`。
+  [glibc 文件偏移接口](https://sourceware.org/glibc/manual/latest/html_node/Feature-Test-Macros.html)
+- 文件测试用稀疏文件验证跨越 2 GiB 的读取、随后读取文件头和原文件校验。
+  本机 `abc_file_test`、并行记录队列和 CLI 测试通过。Linux 发布作业纳入
+  文件测试，32 位验证待该次远端作业完成。
+  [稀疏文件测试](../../../tests/unit/corpus/abc_file_test.cc)
+
 ## 语言目标、属性删除和带守卫实参的回归（2026-12-09）
 
 - 源码目标测试同时核对正式子命令和旧位置参数。正式子命令在文件访问前

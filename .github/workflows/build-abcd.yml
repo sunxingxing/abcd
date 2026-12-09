@@ -12,6 +12,7 @@ on:
       - src/**
       - tools/**
       - tests/unit/tools/record_pipeline_test.cc
+      - tests/unit/corpus/abc_file_test.cc
       - tests/integration/abcd_cli.py
       - tests/fixtures/isa/completion_ports/ports-O0.abc
   workflow_dispatch:
@@ -87,8 +88,8 @@ jobs:
             -DOPENSSL_USE_STATIC_LIBS=ON -DZLIB_USE_STATIC_LIBS=ON \
             -DABCD_ISA_ROOT="$PWD/dependencies/runtime-core/isa" \
             -DABCD_JSON_ROOT="$PWD/dependencies/json" "${dependency_args[@]}"
-          cmake --build build --target abc_structure record_pipeline_test record_failure_json_test --parallel 3
-          ctest --test-dir build --no-tests=error -R '^(record_pipeline|record_failure_json|abcd_cli)_test$' --output-on-failure
+          cmake --build build --target abc_structure abc_file_test record_pipeline_test record_failure_json_test --parallel 3
+          ctest --test-dir build --no-tests=error -R '^(abc_file|record_pipeline|record_failure_json|abcd_cli)_test$' --output-on-failure
           cmake --install build --prefix stage --strip
           readelf -h stage/bin/abcd | tee build/elf-header.txt
           grep -Eq "Class:[[:space:]]+$ELF_CLASS$" build/elf-header.txt
