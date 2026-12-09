@@ -1,5 +1,14 @@
 # 当前状态
 
+## Windows x86 发布编译并行度（2026-12-09）
+
+- 前一版作业长时间停留在合并的构建与验证步骤。发布作业现在分开配置、
+  编译和验包。源文件使用 MSVC `/MP3` 并行编译，MSBuild 一次调度一个项目。
+  大型源码恢复库由同一个项目编译，因此把同一并行上限用于其编译单元。
+  Release 的 Win32 配置、CTest、PE 头检查和 8 worker 冒烟导出沿用原入口。
+- 已核对工作流 YAML、编译参数和验证步骤。实际 Win32 编译与缩短耗时仍需
+  远端验证。[MSVC 多进程编译说明](https://learn.microsoft.com/en-us/cpp/build/reference/mp-build-with-multiple-processes?view=msvc-170)
+
 ## 单次迭代与 `finally` 的运行对照（2026-12-09）
 
 - O0 `for await` 和嵌套循环的无条件返回已经输出完整源码。分别对照

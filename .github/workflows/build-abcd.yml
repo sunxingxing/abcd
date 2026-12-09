@@ -121,7 +121,11 @@ jobs:
       - name: Install target libraries
         run: |
           & "$env:VCPKG_INSTALLATION_ROOT/vcpkg.exe" install openssl:x86-windows-static zlib:x86-windows-static
-      - name: Build and test
+      - name: Configure Win32 Release
+        env:
+          # Most compilation is inside the source-recovery library. Parallel
+          # project scheduling alone leaves that library compiling serially.
+          CXXFLAGS: /MP3
         run: |
           $configure = @(
             '-S', '.', '-B', 'build', '-A', 'Win32',
@@ -132,8 +136,12 @@ jobs:
           )
           cmake @configure
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cmake --build build --config Release --target abc_structure record_pipeline_test record_failure_json_test --parallel 3
+      - name: Build Win32 executable and tests
+        run: |
+          cmake --build build --config Release --target abc_structure record_pipeline_test record_failure_json_test --parallel 1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify and package Win32 executable
+        run: |
           ctest --test-dir build -C Release --no-tests=error -R '^(record_pipeline|record_failure_json|abcd_cli)_test$' --output-on-failure
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --install build --config Release --prefix stage
