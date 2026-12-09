@@ -108,20 +108,20 @@ export function peek() { return [ESObject, $ArkStorage0]; }
   assert.match(shadowedText, /return \[ESObject, \$ArkStorage0\];/);
 
   // Exercise the initialized receiver at both optimization levels. The
-  // second read in the adverse case reaches a different, still-Hole slot.
+  // different-slot case must preserve the read of Other in its TDZ.
   const cases = [
     ['class-read', `class Chain {
   static head: Chain | undefined = Chain.head;
   constructor() { "use sendable"; }
 }
 export function marker() { return 1; }
-`, true],
+`],
     ['shared-receiver', `"use shared";
 export class Chain {
   static head: Chain | undefined = new Chain();
   constructor() { "use sendable"; }
 }
-`, true],
+`],
     ['different-slot', `"use shared";
 export class Chain {
   static head: Chain | undefined = new Chain();
@@ -132,10 +132,10 @@ class Other {
   static tail: number = 3;
   constructor() { "use sendable"; }
 }
-`, false],
+`],
   ];
   for (const opt of [0, 2]) {
-    for (const [name, source, complete] of cases) {
+    for (const [name, source] of cases) {
       const label = `${name}-O${opt}`;
       const file = join(dir, `${label}.ts`);
       const abc = join(dir, `${label}.abc`);
@@ -148,11 +148,7 @@ class Other {
       run(structure, [abc, output, '--debug-artifacts', '--workers', '1']);
       const result = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8')).records
         .find(item => item.source_status !== 2);
-      assert.equal(result.source_complete, complete, JSON.stringify(result));
-      if (!complete) {
-        assert.equal(result.source, undefined);
-        continue;
-      }
+      assert.equal(result.source_complete, true, JSON.stringify(result));
       assert.equal(result.source_language, 'arkts');
       const recovered = readFileSync(join(output, result.source), 'utf8');
       assert.match(recovered, name === 'class-read' ? /= this\.head;/ : /= new this\(\);/);
@@ -160,11 +156,22 @@ class Other {
       compile(emitted, recompiled);
       const [{sendable_environments: afterEnvironments, ...after}] = JSON.parse(run(probe, [recompiled]));
       const [{sendable_environments: beforeEnvironments, ...before}] = JSON.parse(run(probe, [abc]));
-      // Native this no longer requires its private, otherwise unused slot.
+      // The different-slot read retains a Sendable environment. The other
+      // fixtures can drop it after recovery of the native static receiver.
       assert.equal(beforeEnvironments, 1);
-      assert.equal(afterEnvironments, 0);
+      assert.equal(afterEnvironments, name === 'different-slot' ? 1 : 0);
       assert.deepEqual(after, before);
-      if (name === 'shared-receiver') {
+      if (name === 'different-slot') {
+        assert.match(recovered, /static other: number = Other\.tail;/);
+        for (const [kind, body] of [['original', source], ['recovered', recovered]]) {
+          const js = join(dir, `${label}-${kind}.mjs`);
+          writeFileSync(js, erase(body));
+          await assert.rejects(import(pathToFileURL(js)), {
+            name: 'ReferenceError',
+            message: /Cannot access 'Other' before initialization/,
+          });
+        }
+      } else if (name === 'shared-receiver') {
         for (const [kind, body] of [['original', source], ['recovered', recovered]]) {
           const js = join(dir, `${label}-${kind}.mjs`);
           writeFileSync(js, erase(body));

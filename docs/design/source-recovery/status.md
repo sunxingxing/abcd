@@ -1,5 +1,18 @@
 # 当前状态
 
+## Sendable 静态字段跨槽读取（2026-12-09）
+
+- `different-slot` 在 SDK O0 和 O2 下均完整导出并重新编译。两种优化级别下，
+  类、导出、字段掩码和 Sendable 环境数均与各自输入一致。去除类型标注后，
+  Node 对照确认原始和恢复源码都在读取尚未初始化的 `Other` 时抛出
+  `ReferenceError`。测试同时保留同一接收者的两个变体，验证它们可以省去
+  私有 Sendable 环境。六项 Sendable 与关闭帧定向 CTest 通过。
+  [对照测试](../../../tests/integration/sendable_type_reference.mjs)
+- `1889231/WebMessageScheduler` 启用宿主迭代器绑定后仍为部分恢复。
+  PC 607 保留三条来边，其中两条来自关闭失败，模块入口读取仍位于 PC 633。
+  保留源码通过模块语法检查，严格导出拒绝将其标记为完整。
+  [宿主导出清单](../../../artifacts/decompile/goal-web-message-host-entry/1889231/manifest.json)
+
 ## 静态字段的早期捕获读取（2026-12-09）
 
 - `static_early` 在普通和显式源码模式下完整导出。独立 Node 对照核对静态
