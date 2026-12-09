@@ -1,5 +1,20 @@
 # 当前状态
 
+## 类成员内的闭包保留与 AIX 部分恢复（2026-12-09）
+
+- 允许部分恢复的类成员现在可以保留经验证的嵌套函数和对象方法。沿用模块
+  函数族的条件帧证明，继续独立核对对象方法的创建点与 home object。
+  O0/O2 的对象方法、函数字段四份夹具保持部分且不可执行，根成员和嵌套体
+  都有源码。撤回生产修改后测试在对象方法 O0 的省略断言失败，恢复修改后
+  八项定向 CTest 通过。
+- `9703209/AIXDecisionCloudFeatureAction` 的部分源码由 3,348 增至 12,670
+  字节，保留原先整段省略的 `doAction`、Promise 执行器和 `onSuccess`。
+  新源码通过 Node 模块语法检查，PC 8749 的条件帧缺口仍然存在。旧省略项
+  内的槽范围详情未随省略项迁入新清单，原字节码和旧制品仍可核对 PC 9638
+  读取三槽帧的槽 3。严格导出返回 3。未运行完整 Ark 应用。
+  [新清单](../../../artifacts/decompile/goal-aix-nested-method-prefix/9703209/manifest.json) ·
+  [原槽位证据](../../../artifacts/decompile/goal-aix-frame-current/9703209/manifest.json)
+
 ## 关闭失败后的循环重入（2026-12-09）
 
 - `1889231/WebMessageScheduler` 的处理器在队列操作正常完成后，经 PC 701

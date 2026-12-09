@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -119,6 +119,50 @@ try {
         assert.equal(readFirst(3), first);
         assert.equal(readSecond(3), second);
       }
+    }
+  }
+  const memberForms = {
+    method: "process(items, notify, visit)",
+    function: "process: function(items, notify, visit)",
+  };
+  for (const [form, signature] of Object.entries(memberForms)) {
+    const input = join(scratch, `member-${form}.js`);
+    writeFileSync(input, `
+      const tag = "tag";
+      export function keep() { return tag; }
+      export class Owner {
+        create() {
+          return {
+            ${signature} {
+              for (const row of items) {
+                const read = () => row;
+                try { if (visit(read())) break; }
+                catch (error) { notify(tag, error); }
+              }
+              return 0;
+            }
+          };
+        }
+      }`);
+    for (const opt of [0, 2]) {
+      const out = join(scratch, `member-${form}-O${opt}`);
+      execFileSync(compiler, ["--module", "--merge-abc", "--extension=js", `--opt-level=${opt}`,
+        "--record-name=member", `--output=${out}.abc`, input]);
+      const exported = spawnSync(decompiler, [`${out}.abc`, out, "--debug-artifacts",
+        "--require-complete", "--workers", "8"], {encoding: "utf8"});
+      assert.equal(exported.status, 3, exported.stderr);
+      const {records} = JSON.parse(readFileSync(join(out, "manifest.json"), "utf8"));
+      const record = records.find(row => row.source_status !== 2);
+      assert.equal(record.source_complete, false);
+      assert.equal(record.executable, false);
+      assert.equal(record.source_omitted_members, undefined, `${form}/O${opt}`);
+      assert.equal(record.source_conditional_bindings.length, 1);
+      assert.equal(record.source_conditional_bindings[0].frame_close_arrivals.length, 3);
+      const file = join(out, record.incomplete_source);
+      const text = readFileSync(file, "utf8");
+      assert.match(text, /create\(\)/);
+      assert.match(text, /process\s*:?\s*\/\* INCOMPLETE: lexical binding after caught iterator close/);
+      execFileSync(process.execPath, ["--input-type=module", "--check"], {input: text});
     }
   }
   const worker = `
