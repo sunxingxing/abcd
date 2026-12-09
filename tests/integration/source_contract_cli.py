@@ -29,16 +29,21 @@ class SourceContractCli(unittest.TestCase):
                              ['--language-source', option],
                              *(list(p) for n in (2, 3) for p in permutations(REMOVED, n))):
                     for tool, prefix, code in ((STRUCTURE, ['missing.abc', output], EXPORT_ARGUMENTS),
+                                               (STRUCTURE, ['decompile', 'missing.abc', '-o', output], None),
                                                (SEMANTIC, ['missing.abc', '300'], INSPECT_ARGUMENTS)):
-                        with self.subTest(tool=tool.name, options=tail):
+                        with self.subTest(tool=tool.name, prefix=prefix, options=tail):
                             result = run(tool, [*prefix, *tail])
                             self.assertNotEqual(result.returncode, 0)
                             self.assertEqual(result.stdout, '')
                             rows = result.stderr.splitlines()
-                            if tool == STRUCTURE:
-                                self.assertTrue(result.stderr.startswith('usage:'))
+                            if code is None:
+                                self.assertEqual(result.returncode, 2)
+                                self.assertIn("See 'abcd decompile --help'.", rows)
+                            elif tool == STRUCTURE:
+                                self.assertTrue(any(row.startswith('usage:') for row in rows))
                             diagnostics = [json.loads(s) for s in rows if s.startswith('{')]
-                            self.assertEqual(diagnostics[-1]['error'], code)
+                            if code is not None:
+                                self.assertEqual(diagnostics[-1]['error'], code)
                             failure = next(d for d in diagnostics if d.get('domain') == 'abcd::tools::SourceOptionError')
                             self.assertEqual(failure['value'], REMOVED_OPTION)
                             self.assertIn(failure['option'], REMOVED)
@@ -83,7 +88,7 @@ class SourceContractCli(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(result.stdout, '')
                 if tool == STRUCTURE:
-                    self.assertTrue(result.stderr.startswith('usage:'))
+                    self.assertTrue(any(line.startswith('usage:') for line in result.stderr.splitlines()))
                 error = json.loads(result.stderr.splitlines()[-1])
                 self.assertEqual(error['error'], EXPORT_ARGUMENTS if tool == STRUCTURE else INSPECT_ARGUMENTS)
 

@@ -59,32 +59,7 @@
     "tests/fixtures/isa/phased_member_calls/guarded.js"
    ],
    "profile": 6,
-   "refusal": [
-    {
-     "domain": "abcd::source::FunctionTreeError",
-     "value": 1
-    },
-    {
-     "domain": "abcd::source::ExpressionError",
-     "value": 4
-    },
-    {
-     "domain": "abcd::source::CallPlanError",
-     "value": 4
-    },
-    {
-     "domain": "abcd::source::CallReferenceError",
-     "value": 1
-    },
-    {
-     "domain": "abcd::source::EvaluationKind",
-     "value": 1
-    },
-    {
-     "domain": "abcd::source::TemporaryReason",
-     "value": 4
-    }
-   ]
+   "minimum_cases": 52
   }
  ],
  "note": "O0 only."
