@@ -31,9 +31,12 @@ export function choose(specifier) {{ return import(specifier); }}
     release, debug = root / "release", root / "debug"
     for output, options in ((release, []), (debug, ["--debug-artifacts"])):
         report = subprocess.check_output(
-            [tool, abc, output, *options, "--workers", "1", "--performance-summary"], env=env)
-        performance = json.loads(report)["performance"]
-        assert performance["workers"] == 1
+            [tool, "decompile", abc, "-o", output, *options, "--workers", "8", "--performance-summary"], env=env)
+        result = json.loads(report)
+        performance = result["performance"]
+        counts = result["counts"]
+        selected_records = counts["records"] if options else sum(counts.values())
+        assert performance["workers"] == min(8, selected_records)
         assert performance["phases"]["print"]["calls"] == 1
     files = [p for p in release.rglob("*") if p.is_file()]
     assert len(files) == 1 and files[0].suffix == ".mjs", files
@@ -60,17 +63,16 @@ export function choose(specifier) {{ return import(specifier); }}
     assert not list((debug / "sources").rglob("*.json"))
 
 
-    # Medium output takes one pass. An output beyond the bounded buffer
-    # still publishes the complete source via the exact-size path.
-    for size, print_passes in ((70 * 1024, 1), (1024 * 1024 + 256, 3)):
+    # Record publication prints once even beyond the old buffer boundary.
+    for size in (70 * 1024, 1024 * 1024 + 256):
         long_value = "x" * size
         source.write_text(f'export const longValue = "{long_value}";\n')
         subprocess.run([compiler, "--module", "--merge-abc", "--record-name=large",
                         f"--output={abc}", source], check=True)
         large = root / f"large-{size}"
         report = subprocess.check_output(
-            [tool, abc, large, "--workers", "1", "--performance-summary"], env=env)
+            [tool, "decompile", abc, "-o", large, "--workers", "8", "--performance-summary"], env=env)
         outcome = json.loads(report)
         assert outcome["counts"]["written"] == 1
-        assert outcome["performance"]["phases"]["print"]["calls"] == print_passes
+        assert outcome["performance"]["phases"]["print"]["calls"] == 1
         assert long_value in (large / "large.mjs").read_text()
