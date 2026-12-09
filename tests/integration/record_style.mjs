@@ -9,11 +9,14 @@ export function nodes(root) {
   return result;
 }
 export const parameter = node => node.type==='AssignmentPattern'?node.left:node.type==='RestElement'?node.argument:node;
-export function moduleShape(source) {
+export function moduleShape(source, requestAliases = new Map()) {
   const ast=parseJavaScript(source), bindings=new Map(), imports=new Map(), exported=new Map();
   for(const statement of ast.body) {
-    if(statement.type==='ImportDeclaration')for(const specifier of statement.specifiers)
-      imports.set(specifier.local.name,statement.source.value+'#'+(specifier.imported?.name??'default'));
+    if(statement.type==='ImportDeclaration') {
+      const request = requestAliases.get(statement.source.value) ?? statement.source.value;
+      for(const specifier of statement.specifiers)
+        imports.set(specifier.local.name,request+'#'+(specifier.imported?.name??'default'));
+    }
     const node=statement.type==='ExportNamedDeclaration'?statement.declaration:statement;
     if(node?.type==='VariableDeclaration')for(const binding of node.declarations)bindings.set(binding.id.name,binding.init);
     else if(node?.id)bindings.set(node.id.name,node);
@@ -46,8 +49,8 @@ export function profile(root,imports) {
     dispatchers:all.filter(node=>['SwitchStatement','WhileStatement','DoWhileStatement','ForStatement','ForInStatement','ForOfStatement'].includes(node.type)).length,
   };
 }
-export function classMethodProfiles(source) {
-  const shape = moduleShape(source);
+export function classMethodProfiles(source, requestAliases) {
+  const shape = moduleShape(source, requestAliases);
   return nodes(shape.ast).filter(node => ['ClassDeclaration', 'ClassExpression'].includes(node.type))
     .sort((a, b) => a.start - b.start).map(definition => definition.body.body
       .filter(method => method.type === 'MethodDefinition' && method.kind !== 'constructor')

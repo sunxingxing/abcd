@@ -65,25 +65,26 @@ try {
 assert.equal(records.length, 106, 'fixed five-input source inventory');
 assert.equal(noModule, 46, 'external/metadata records stay separate from source acceptance');
 let classes = 0, methods = 0, functions = 0, defaults = 0, rest = 0, mutations = 0, callables = 0, callableMutations = 0, moduleMutations = 0, staticInitializers = 0;
+const fixtureRequests = {allowFixtureRequests: true};
 for (const row of records) {
   // @Observed is the existing controlled decorator boundary. This checks
   // signatures only, not decorator invocation or arbitrary platform behavior.
   const reference = classReference(readFileSync(row.paired, 'utf8').replace(/^@Observed$/gm, '')).source;
-  verifyModuleSurface(row.source, reference, row.label);
-  assert.deepEqual(classMethodProfiles(row.source), classMethodProfiles(reference), 'native method representation ' + row.label);
+  const requestAliases = verifyModuleSurface(row.source, reference, row.label, fixtureRequests);
+  assert.deepEqual(classMethodProfiles(row.source, requestAliases), classMethodProfiles(reference), 'native method representation ' + row.label);
   const module = parseJavaScript(row.source);
   const request = module.body.find(node => node.source);
   if (request) {
     const mutant = row.source.slice(0, request.source.start) + '"__wrong_module_request__"' + row.source.slice(request.source.end);
     parseJavaScript(mutant);
-    assert.throws(() => verifyModuleSurface(mutant, reference, row.label), {name: 'AssertionError'}); ++moduleMutations;
+    assert.throws(() => verifyModuleSurface(mutant, reference, row.label, fixtureRequests), {name: 'AssertionError'}); ++moduleMutations;
   }
   const exported = module.body.find(node => node.type === 'ExportNamedDeclaration' && node.specifiers.length);
   if (exported) {
     const key = exported.specifiers[0].exported;
     const mutant = row.source.slice(0, key.start) + '"__wrong_public_export__"' + row.source.slice(key.end);
     parseJavaScript(mutant);
-    assert.throws(() => verifyModuleSurface(mutant, reference, row.label), {name: 'AssertionError'}); ++moduleMutations;
+    assert.throws(() => verifyModuleSurface(mutant, reference, row.label, fixtureRequests), {name: 'AssertionError'}); ++moduleMutations;
   }
   verifySignatures(row.source, reference, row.label);
   verifyCallableSignatures(row.source, reference, row.label);
