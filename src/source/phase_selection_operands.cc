@@ -1438,6 +1438,11 @@ class OperandSelections {
     // independent. Recover only the pending Reference of this invocation.
     if (use.role != OperandRole::kArgument || !call || *call == execution || roots_[call->value] != execution ||
         !ReferenceArguments::PendingProperty(graph_, plan_, *call)) return {};
+    // The inner invocation's interval ends before suspension. Leave selection
+    // placement at a suspension root to the existing route that checks its
+    // statement anchors and resume boundary.
+    const auto shape = DescribeEvaluation(graph_.ops[execution.value].operation);
+    if (shape && shape->source == SourceEvaluation::kSuspending) return {};
     return input;
   }
   std::optional<UseId> AssignedArgument(OpId store, OpId execution) {

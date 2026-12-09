@@ -1,5 +1,17 @@
 # 当前状态
 
+## 嵌套成员调用的 await 选区回归（2026-12-09）
+
+- 全套回归覆盖 1,469 项。相比上一轮，同一清单有 10 项转为通过，
+  `conditional_argument_arithmetic_source_test` 的嵌套 await 新失败。
+  最小样例跟踪到内层引用证明结束在调用处，选区却被迁移到挂起执行根，
+  独立流验证以跳转锚点不一致拒绝。挂起继续由已有选区证明处理。
+- 最小样例与修复前最后可用的源码逐字节一致；嵌套调用、实参算术和两项
+  `big.abc` 定向回归通过，包含 O0/O2 行为对照。本项未重跑全套。
+  [全套日志](../../../artifacts/decompile/main-goal-full-tests-dec09-followup/20261209-111604/ctest.log) ·
+  [定向回归](../../../artifacts/decompile/main-goal-nested-await-validation-debug/results.json) ·
+  [通用性审计](shape-restrictions-audit.md#内层调用与挂起执行根2026-12-09)
+
 ## 元数据读取复用文件快照（2026-12-09）
 
 - 元数据游标在完整读取区间落入已发布的文件快照时直接借用只读字节。
