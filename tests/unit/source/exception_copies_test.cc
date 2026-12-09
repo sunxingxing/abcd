@@ -28,15 +28,16 @@
 #include <sstream>
 #include <string_view>
 #include <array>
+#include <memory_resource>
 
 namespace {
 using namespace abcd;
 using namespace abcd::analysis;
 using namespace abcd::source;
 void FieldStaging() {
-  enum class Placement { kOperandPrefix, kDefinitionTail, kEarlyDefinitionSave, kWrongResult, kWrongEdge };
+  enum class Placement { kOperandPrefix, kDefinitionTail, kDefinitionPrefix, kPrematureTail, kWrongResult, kWrongEdge };
   for (const auto placement : {Placement::kOperandPrefix, Placement::kDefinitionTail,
-                               Placement::kEarlyDefinitionSave, Placement::kWrongResult,
+                               Placement::kDefinitionPrefix, Placement::kPrematureTail, Placement::kWrongResult,
                                Placement::kWrongEdge}) {
     constexpr OpId load{0}, definition{1};
     constexpr EdgeId edge{0};
@@ -46,6 +47,7 @@ void FieldStaging() {
     constexpr TreeOriginId field_origin{0}, edge_origin{1};
     constexpr auto operand = SpecialValue::kUndefined;
     const bool prefix = placement == Placement::kOperandPrefix;
+    const bool premature = placement == Placement::kPrematureTail;
     const auto entry = prefix ? load : definition;
     ValueProgram graph;
     graph.ops.resize(2);
@@ -60,12 +62,14 @@ void FieldStaging() {
     exceptions.slots.push_back({handler, ValueId{0}});
     exceptions.staging.push_back(catch_slot);
     exceptions.placements.push_back(ThrowCopies{edge, entry, handler});
-    if (prefix) {
+    if (prefix || premature) {
       auto& emission = plan.exception_emission;
-      emission.groups.push_back({definition, entry, handler, 0, 0, 1});
+      emission.groups.push_back({definition, entry, handler, 0, 0, 1,
+          premature ? StagePosition::kAfterOperands : StagePosition::kPrefix});
       emission.assignments.push_back({catch_slot, operand});
       emission.bundles = {0};
-      emission.entries = {0, std::nullopt};
+      emission.entries.resize(graph.ops.size());
+      emission.entries[entry.value] = 0;
     }
     FunctionTree tree;
     tree.origins = {OriginalSite{}, EdgeOrigin{placement == Placement::kWrongEdge ? EdgeId{1} : edge}};
@@ -82,7 +86,7 @@ void FieldStaging() {
     const auto input = add(TreeLiteral{UndefinedLiteral{}}, edge_origin);
     const auto stage = add(AssignmentExpr{SymbolTarget{captured}, input}, edge_origin);
     ExprId value;
-    if (prefix || placement == Placement::kEarlyDefinitionSave) {
+    if (prefix || premature || placement == Placement::kDefinitionPrefix) {
       value = add(SequenceExpr{stage, rhs}, field_origin);
     } else {
       const auto save = add(AssignmentExpr{SymbolTarget{snapshot}, rhs}, field_origin);
@@ -104,12 +108,14 @@ void FieldStaging() {
       checker.Finish();
       accepted = true;
     } catch (TreeFlowError error) {
-      test::Check(error == TreeFlowError::kSnapshot || error == TreeFlowError::kSequence);
+      if (premature) test::Check(error == TreeFlowError::kPlacement);
+      else test::Check(error == TreeFlowError::kSnapshot || error == TreeFlowError::kSequence);
     }
-    test::Check(accepted == (prefix || placement == Placement::kDefinitionTail));
+    const bool tail = placement == Placement::kDefinitionTail;
+    test::Check(accepted == (prefix || tail || placement == Placement::kDefinitionPrefix));
     if (accepted) {
       test::Check(flow.expressions[definition.value] == rhs && flow.staged_values[value.value] == rhs);
-      test::Check(flow.copies[0].embedded_stage == !prefix && flow.copies[0].stage_after_operands == !prefix);
+      test::Check(flow.copies[0].embedded_stage == !prefix && flow.copies[0].stage_after_operands == tail);
       const auto* saved = flow.definitions.Find(stage);
       test::Check(saved &&
           std::get<OpId>(std::get<OriginalSavedDefinition>(saved->origin).placement) == entry);
@@ -117,6 +123,26 @@ void FieldStaging() {
   }
 }
 void EdgeScratchLifetime(std::uint32_t count) {
+  class ScratchProbe final : public std::pmr::memory_resource {
+   public:
+    ScratchProbe() : previous_(std::pmr::set_default_resource(this)) {}
+    ~ScratchProbe() override { std::pmr::set_default_resource(previous_); }
+    std::size_t Live() const { return live_; }
+
+   private:
+    void* do_allocate(std::size_t bytes, std::size_t alignment) override {
+      auto* result = previous_->allocate(bytes, alignment);
+      live_ += bytes;
+      return result;
+    }
+    void do_deallocate(void* address, std::size_t bytes, std::size_t alignment) override {
+      previous_->deallocate(address, bytes, alignment);
+      live_ -= bytes;
+    }
+    bool do_is_equal(const std::pmr::memory_resource& other) const noexcept override { return this == &other; }
+    std::pmr::memory_resource* previous_;
+    std::size_t live_ = 0;
+  };
   ValueProgram graph;
   graph.edges.resize(count);
   graph.ops.resize(count);
@@ -126,29 +152,28 @@ void EdgeScratchLifetime(std::uint32_t count) {
   plan.exceptions.emplace();
   FunctionTree tree;
   const auto verify = [&](SemanticBudget grant) {
+    ScratchProbe storage;
     TreeFlow flow;
     TreeCheckBudget budget(grant);
     CompletionTreeView sequences(tree, CompletionPlan{}, budget);
-    std::size_t live = 0;
     bool admitted = false;
+    const auto baseline = storage.Live();
     try {
       TreeEdgeFlow checker(graph, plan, tree, flow, {}, {}, budget, sequences);
+      if (count) test::Check(storage.Live() > baseline);
       checker.Finish();
-      live = budget.ActiveBytes();
       admitted = true;
     } catch (TreeStructureError error) {
-      test::Check(error == TreeStructureError::kResourceLimit);
+      test::Check(error == TreeStructureError::kWorkLimit);
     }
-    // No copy has an owner in this fixture. All checked indexes were scratch
-    // and must refund their live charge after either success or failed setup.
-    test::Check(budget.ActiveBytes() == 0);
-    if (admitted) test::Check(budget.Bytes() == live);
-    return std::pair{admitted, budget.Bytes()};
+    // Both destruction and unwinding partial construction release the actual
+    // indexes. No scratch is attached to the published flow or its byte grant.
+    test::Check(storage.Live() == baseline && budget.ActiveBytes() == 0);
+    return std::pair{admitted, budget.Work()};
   };
-  const auto [admitted, peak] = verify({});
-  test::Check(admitted && peak >= count * sizeof(std::optional<std::size_t>));
-  test::Check(verify({peak}).first);
-  if (peak) test::Check(!verify({peak - 1}).first);
+  const auto [admitted, work] = verify({0});
+  test::Check(admitted && verify({0, work}).first);
+  if (work) test::Check(!verify({0, work - 1}).first);
 }
 std::uint64_t SnapshotVersions(std::uint32_t distance, bool intervening_write, bool bypass) {
   RecoveryFlow flow;
@@ -1055,16 +1080,27 @@ void Decoded(abc::ProfileId profile, ThrowingSite site, std::ostream* output = n
     test::Check(std::holds_alternative<ResultStagedExpressionForest>(built));
     const auto& draft = std::get<ResultStagedExpressionForest>(built);
     test::Check(draft.assignments.size() == 2 && draft.forest.throw_assignments.empty());
-    test::Check(std::holds_alternative<ResultStagedExpressionForest>(BuildResultStagedExpressionForest(
-        graph, evaluation, stages, WorkBlockId{0}, 3, FunctionOwnerId{0}, {constants, 1},
-        {draft.forest.allocated_bytes, draft.forest.work})));
-    for (bool work : {false, true}) {
-      const auto limited = BuildResultStagedExpressionForest(graph, evaluation, stages, WorkBlockId{0},
-          3, FunctionOwnerId{0}, {constants, 1},
-          {draft.forest.allocated_bytes - !work, draft.forest.work - work});
-      test::Check(std::get<ExpressionFailure>(limited) ==
-          (work ? ExpressionError::kWorkLimit : ExpressionError::kResourceLimit));
+    const auto build = [&](SemanticBudget grant) {
+      return BuildResultStagedExpressionForest(graph, evaluation, stages, WorkBlockId{0},
+          3, FunctionOwnerId{0}, {constants, 1}, grant);
+    };
+    // Nested proofs can need more transient space than the returned forest
+    // reports. Find the byte boundary without assuming the two are equal.
+    std::size_t insufficient = 0, sufficient = SemanticBudget{}.bytes;
+    while (insufficient + 1 < sufficient) {
+      const auto bytes = insufficient + (sufficient - insufficient) / 2;
+      const auto candidate = build({bytes, draft.forest.work});
+      if (std::holds_alternative<ResultStagedExpressionForest>(candidate)) {
+        sufficient = bytes;
+      } else {
+        test::Check(std::get<ExpressionFailure>(candidate) == ExpressionError::kResourceLimit);
+        insufficient = bytes;
+      }
     }
+    const auto exact = build({sufficient, draft.forest.work});
+    test::Check(std::get<ResultStagedExpressionForest>(exact).assignments == draft.assignments);
+    test::Check(std::get<ExpressionFailure>(build({insufficient, draft.forest.work})) == ExpressionError::kResourceLimit);
+    test::Check(std::get<ExpressionFailure>(build({sufficient, draft.forest.work - 1})) == ExpressionError::kWorkLimit);
     test::Check(draft.forest.catches.size() == 1 && draft.forest.catch_assignments.size() == 1);
     test::Check(draft.forest.throws.empty());
     const auto indexed = IndexExceptionResultStages(graph, evaluation, WorkBlockId{0}, stages, budget);
