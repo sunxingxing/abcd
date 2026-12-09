@@ -53,12 +53,17 @@ std::uint64_t Run(abc::ProfileId profile, std::uint32_t count, bool print = fals
   const auto values = std::get<FunctionValues>(BuildFunctionValues(input, body, frame));
   const auto& graph = values.graph;
   const auto planned = BuildEvaluationPlan(graph);
-  if (barrier) {
-    test::Check(std::holds_alternative<EvaluationFailure>(planned)); return 0;
-  }
   test::Check(std::holds_alternative<EvaluationPlan>(planned));
   const auto& evaluation = std::get<EvaluationPlan>(planned);
   test::Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(graph, evaluation)));
+  if (barrier) {
+    test::Check(evaluation.literals && evaluation.literals->objects.size() == 1);
+    test::Check(evaluation.literals->objects.front().form == LiteralForm::kStatements);
+    auto forged = evaluation;
+    forged.literals->objects.front().form = LiteralForm::kExpression;
+    test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, forged)));
+    return evaluation.work;
+  }
   if (count == 2) {
     Run(profile, 1, false, kind, true);
     const auto binary = std::find_if(graph.ops.begin(), graph.ops.end(), [](const auto& op) {
@@ -69,7 +74,13 @@ std::uint64_t Run(abc::ProfileId profile, std::uint32_t count, bool print = fals
     for (const auto& op : graph.ops) if (std::holds_alternative<ValueReturn>(op.operation))
       test::Check(!ReplaceUse(shared, op.first_use, *binary->result));
     test::Check(std::holds_alternative<ValueFlowProof>(VerifyValueFlow(shared)));
-    test::Check(std::holds_alternative<LiteralError>(BuildLiteralPlan(shared)));
+    const auto shared_literal = BuildLiteralPlan(shared);
+    test::Check(std::holds_alternative<LiteralPlan>(shared_literal));
+    const auto& staged = std::get<LiteralPlan>(shared_literal);
+    test::Check(staged.objects.size() == 1 && staged.objects.front().form == LiteralForm::kStatements);
+    const auto binary_id = static_cast<std::size_t>(binary - graph.ops.begin());
+    test::Check(staged.nested.empty() || !staged.nested[binary_id]);
+    test::Check(std::holds_alternative<std::uint64_t>(VerifyLiteralPlan(shared, staged)));
     auto forged = evaluation;
     forged.literals->nested[static_cast<std::size_t>(binary - graph.ops.begin())].reset();
     test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, forged)));
@@ -105,7 +116,7 @@ std::uint64_t Run(abc::ProfileId profile, std::uint32_t count, bool print = fals
 }
 enum class OrderedLayout { kContiguous, kSplit, kDiamond, kReverse };
 enum class OrderedHazard { kBypass, kRepeat, kPureLoop, kObserve, kBarrier };
-void OrderedRefusals(abc::ProfileId profile) {
+void OrderedBoundaries(abc::ProfileId profile) {
   const auto wire = [](abc::Opcode opcode) { return static_cast<std::uint8_t>(opcode); };
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(2,1,{}));
   const auto condition = static_cast<std::uint8_t>(frame.first_parameter.value);
@@ -134,7 +145,16 @@ void OrderedRefusals(abc::ProfileId profile) {
     test::Check(std::holds_alternative<FunctionInput>(prepared));
     const auto& input = std::get<FunctionInput>(prepared);
     const auto values = std::get<FunctionValues>(BuildFunctionValues(input,body,frame));
-    test::Check(std::holds_alternative<EvaluationFailure>(BuildEvaluationPlan(values.graph)));
+    const auto evaluated = BuildEvaluationPlan(values.graph);
+    if (hazard != OrderedHazard::kBarrier) {
+      test::Check(std::holds_alternative<EvaluationFailure>(evaluated));
+      continue;
+    }
+    test::Check(std::holds_alternative<EvaluationPlan>(evaluated));
+    const auto& plan = std::get<EvaluationPlan>(evaluated);
+    test::Check(plan.literals && plan.literals->objects.size() == 1);
+    test::Check(plan.literals->objects.front().form == LiteralForm::kStatements);
+    test::Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(values.graph, plan)));
   }
 }
 std::uint64_t Ordered(abc::ProfileId profile, std::uint32_t count, OrderedLayout layout, bool print = false) {
@@ -235,7 +255,7 @@ int main(int argc, char** argv) {
     Run(abc::ProfileId::kDynamic1206, 2, true, kind); return 0;
   }
   for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206, abc::ProfileId::kDynamic1301}) {
-    OrderedRefusals(profile);
+    OrderedBoundaries(profile);
     for (const auto layout : {OrderedLayout::kContiguous,OrderedLayout::kSplit,OrderedLayout::kDiamond,OrderedLayout::kReverse}) {
       std::uint64_t previous = 0;
       for (const auto count : {1U,2U,200U,201U,402U}) {
