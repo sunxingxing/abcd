@@ -8,7 +8,7 @@ import {classReference, parseJavaScript, classLayouts} from './class_reference.m
 import {communityCases, communityAbilityCases} from './community_graph_state.mjs';
 import {fileURLToPath} from 'node:url';
 import {editExpression, memberName, callsMember} from './expression_edits.mjs';
-import {classMethodProfiles} from './record_style.mjs';
+import {verifyFixtureMethodProfiles} from './record_style.mjs';
 import {verifySignatures} from './signature_shapes.mjs';
 import {cachedVerdict} from './result_cache.mjs';
 import {mapPool, runWorker} from './worker_pool.mjs';
@@ -52,7 +52,7 @@ for (const name of Object.keys(sources)) {
   verifySignatures(sources[name], reference[name], 'native signatures ' + name);
   // Native operation inventories supplement the full runtime trace below;
   // they are not a proof of operation order or arbitrary equivalence.
-  assert.deepEqual(classMethodProfiles(sources[name]), classMethodProfiles(reference[name]), 'native method bodies ' + name);
+  verifyFixtureMethodProfiles(sources[name], reference[name], 'native method bodies ' + name);
   assert.doesNotMatch(sources[name], /\b(?:goto|switchPc|UNRECOVERED|INCOMPLETE)\b/);
 }
 

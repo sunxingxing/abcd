@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {parseJavaScript} from './class_reference.mjs';
 import {nodes} from './record_style.mjs';
-import {fixtureRequest} from './fixture_link.mjs';
+import {fixtureRequestAliases} from './fixture_link.mjs';
 
 const name = node => node.name ?? node.value;
 const sorted = rows => rows.sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
@@ -143,18 +143,7 @@ export function moduleSurface(source, requestAliases = new Map()) {
 
 export function verifyModuleSurface(source, reference, label, {allowFixtureRequests = false} = {}) {
   const expected = moduleSurface(reference);
-  const aliases = new Map();
-  if (allowFixtureRequests) {
-    // Only the fixture's known wire request can be spelled as a source path.
-    // Distinct versions or an existing bare request must retain their identity.
-    const occupied = new Set();
-    for (const request of expected.requests) {
-      const path = fixtureRequest(request);
-      if (occupied.has(path)) aliases.delete(path);
-      else if (path !== request) aliases.set(path, request);
-      occupied.add(path);
-    }
-  }
+  const aliases = allowFixtureRequests ? fixtureRequestAliases(expected.requests) : new Map();
   assert.deepEqual(moduleSurface(source, aliases), expected, label);
   return aliases;
 }

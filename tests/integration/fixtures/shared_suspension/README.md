@@ -52,4 +52,12 @@ at O0 and O2. In the pinned synchronous finally ABCs, a throw from
 `return()` cleanup reaches the enclosing handler and runs cleanup again.
 Ark Previewer confirms that a successful second call preserves the first
 exception, and a throwing second call replaces it. The source reference
-runs cleanup once in Node. The asynchronous finally fixture remains pending.
+runs cleanup once in Node.
+
+The asynchronous finally fixture remains pending. Both ABCs also repeat
+cleanup after a throw from injected RETURN. Their explicit source return
+uses the value from the VM's await resume regardless of whether that
+resume carried a rejection. Ark Previewer observes the exact rejection
+object in the completed iteration result, without reading its `then`
+property. A synchronous throw while evaluating the return expression, or
+a rejected value passed to the iterator's `return()`, still rejects.
