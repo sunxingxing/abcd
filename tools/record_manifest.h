@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace abcd::tools {
@@ -14,13 +15,14 @@ namespace abcd::tools {
 class ManifestRows {
  public:
   explicit ManifestRows(std::ostream& output) : output_(output) {}
+  ~ManifestRows() { CloseRows(); }
 
   bool Reorder(const std::filesystem::path& staging, std::size_t count) {
-    const auto path = staging / ".manifest-rows";
+    if (rows_.is_open()) return false;
+    auto path = staging / ".manifest-rows";
     rows_.open(path, std::ios::binary | std::ios::in | std::ios::out | std::ios::trunc);
-    // The private staging tree must never publish the scratch file.
-    std::error_code error;
-    if (!rows_ || !std::filesystem::remove(path, error)) return false;
+    if (!rows_) return false;
+    path_ = std::move(path);
     offsets_.assign(count, -1);
     return true;
   }
@@ -39,6 +41,12 @@ class ManifestRows {
 
   bool Finish() {
     if (!rows_.is_open()) return bool(output_);
+    const bool written = WriteRows();
+    return CloseRows() && written;
+  }
+
+ private:
+  bool WriteRows() {
     if (!rows_.flush()) return false;
     std::string row;
     for (const auto offset : offsets_) {
@@ -46,13 +54,21 @@ class ManifestRows {
       if (written_++) output_ << ',';
       if (!(output_ << row)) return false;
     }
-    rows_.close();
-    return bool(rows_);
+    return true;
   }
 
- private:
+  bool CloseRows() {
+    if (rows_.is_open()) rows_.close();
+    // Windows cannot unlink the open fstream. Close before deleting the
+    // private scratch on both the success and failed-publication paths.
+    std::error_code error;
+    if (!path_.empty() && std::filesystem::remove(path_, error)) path_.clear();
+    return bool(rows_) && !error;
+  }
+
   std::ostream& output_;
   std::fstream rows_;
+  std::filesystem::path path_;
   std::vector<std::streamoff> offsets_;
   std::size_t written_ = 0;
 };

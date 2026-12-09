@@ -1,5 +1,14 @@
 # 当前状态
 
+## Win32 调试清单暂存（2026-12-09）
+
+- Win32 流水线已完成编译和链接。首个运行失败发生在乱序清单暂存文件打开后删除的
+  步骤，清单单测中止，CLI 返回 `kOutput`。统一在关闭文件后删除暂存，失败和放弃
+  发布时也清理。保留清单按记录排序及调试导出的临时空间边界。
+- macOS 的 `record_pipeline_test`、`record_failure_json_test` 和 `abcd_cli_test`
+  通过。Win32 候选由主线流水线重新验证。
+  [本地定向测试](../../../artifacts/decompile/main-goal-projection-retry-final/20261209-125236/ctest.log)
+
 ## 文件级常量池缓存（2026-12-09）
 
 - 区域槽、字符串编码和字面量数组由 ABC 文件持有，所有 worker 共享。
