@@ -1273,6 +1273,19 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                               }
                             }
                           }
+                          if (!candidate && module_class_gap && renewal_arrivals.empty()) {
+                            // A handler's own operands can have different
+                            // unresolved frame tails after another handler
+                            // rethrows. Discover a declaration-only partition
+                            // from the original phase arcs in this case.
+                            auto proposed = ProposeEnvironmentFrameArrivals(flow, bindings.Remaining(),
+                                MethodTiming::Poll<>);
+                            if (auto* partition = std::get_if<RepresentativeFrameArrivals>(&proposed)) {
+                              bindings.Step(partition->work);
+                              bindings.Admit(partition->alternatives.capacity(), sizeof(EnvironmentFrameEdge));
+                              renewal_arrivals = std::move(partition->alternatives);
+                            }
+                          }
                           if (!candidate && !renewal_arrivals.empty()) {
                             const auto recover_renewed_bindings = [&] {
                               // Only declaration inference uses the alternate
@@ -1283,8 +1296,11 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                               auto* proof = std::get_if<EnvironmentRenewal>(&retried);
                               if (!proof) return;
                               bindings.Admit(proof->allocated_bytes); bindings.Step(proof->work);
-                              auto prepared = EnvironmentRenewalEvidence::PrepareConditional(
-                                  working_flow, ssa_owner, std::move(*proof), bindings.Remaining());
+                              auto prepared = carry == EnvironmentCarryMode::kTopologyOnly && !proof->carries.empty()
+                                  ? EnvironmentRenewalEvidence::PrepareCarry(
+                                      working_flow, ssa_owner, std::move(*proof), bindings.Remaining())
+                                  : EnvironmentRenewalEvidence::PrepareConditional(
+                                      working_flow, ssa_owner, std::move(*proof), bindings.Remaining());
                               auto* checked = std::get_if<EnvironmentRenewalEvidence>(&prepared);
                               if (!checked) return;
                               const auto topology = *checked->VerifiedTopology();

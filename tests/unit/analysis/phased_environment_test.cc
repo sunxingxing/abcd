@@ -878,6 +878,12 @@ void CheckCaptureRouteCycle(std::size_t padding, int delta) {
       {SemanticBudget{}.bytes, proof.work - 1})) == EnvironmentFrameError::kWorkLimit);
   test::Check(std::get<EnvironmentFrameError>(AnalyzeEnvironmentCaptureRoutes(flow, bindings, {0})) ==
       EnvironmentFrameError::kResourceLimit);
+  const auto arrivals = ProposeEnvironmentFrameArrivals(flow);
+  if (delta != 0) {
+    test::Check(std::get<EnvironmentFrameError>(arrivals) == EnvironmentFrameError::kCorrespondence);
+    return;
+  }
+  test::Check(std::get<RepresentativeFrameArrivals>(arrivals).alternatives.empty());
 }
 
 void CheckCapturePastEntry() {
@@ -2171,6 +2177,48 @@ EnvironmentCaptureTransitions GuardProof(
   test::Check(std::holds_alternative<EnvironmentCaptureTransitions>(result));
   return std::get<EnvironmentCaptureTransitions>(result);
 }
+
+void CheckFrameArrivalsThroughTwoHandlers() {
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  constexpr auto kThrow = static_cast<std::uint16_t>(Op::kTHROW_PREF_NONE);
+  auto body = test::Body({byte(Op::kNEWLEXENV_IMM8), 1,
+      byte(Op::kLDA_V8), 1, byte(Op::kCALLARG0_IMM8), 0,
+      byte(Op::kPOPLEXENV), byte(Op::kLDA_V8), 1, byte(Op::kCALLARG0_IMM8), 0,
+      byte(Op::kPOPLEXENV), byte(Op::kLDA_V8), 1, byte(Op::kCALLARG0_IMM8), 0,
+      byte(Op::kRETURNUNDEFINED), static_cast<std::uint8_t>(kThrow),
+      static_cast<std::uint8_t>(kThrow >> 8), byte(Op::kRETURNUNDEFINED)});
+  GuardTry(body, 2, 16, 17, 19);
+  GuardTry(body, 17, 19, 19, 20);
+  const auto flow = std::get<ExceptionFlow>(
+      BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, 5));
+  const auto result = ProposeEnvironmentFrameArrivals(flow);
+  const auto& partition = std::get<RepresentativeFrameArrivals>(result);
+  test::Check(partition.alternatives == std::vector{GuardThrow(flow, 9), GuardThrow(flow, 14)});
+  const ExceptionNodeId handler = GuardPhase(flow, 19, ExceptionPhase::kCatch);
+  const auto trace = GuardProof(AnalyzeEnvironmentCaptureTransitions(
+      flow, partition.alternatives, {}, std::span{&handler, 1}));
+  // The merged rethrow still carries every physical state. The candidate
+  // chooses a declaration route and does not certify a physical omission.
+  const auto* ordinary = trace.sites[0].before_transition.Fixed();
+  test::Check(ordinary && ordinary->locals == 1 &&
+              trace.sites[0].after_transition.Witness() &&
+              !trace.sites[0].after_transition.Fixed());
+  const auto limited = ProposeEnvironmentFrameArrivals(
+      flow, {SemanticBudget{}.bytes, partition.work - 1});
+  test::Check(std::get<EnvironmentFrameError>(limited) == EnvironmentFrameError::kWorkLimit);
+}
+
+void CheckFrameArrivalsKeepOrdinaryJoins() {
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  const auto body = test::Body({byte(Op::kLDA_V8), 1, byte(Op::kJEQZ_IMM8), 4,
+      byte(Op::kNEWLEXENV_IMM8), 1, byte(Op::kRETURNUNDEFINED)});
+  const auto flow = std::get<ExceptionFlow>(
+      BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, 5));
+  test::Check(std::get<EnvironmentFrameError>(ProposeEnvironmentFrameArrivals(flow)) ==
+              EnvironmentFrameError::kCorrespondence);
+}
 }  // namespace
 
 // The first entry into a handler saves a register, and a later failure leads
@@ -2600,6 +2648,8 @@ void CheckCaptureGuardMemory() {
 
 int main() {
   CheckPairedCatchPayloads();
+  CheckFrameArrivalsThroughTwoHandlers();
+  CheckFrameArrivalsKeepOrdinaryJoins();
   CheckCaptureNeutralCrossing();
   CheckCaptureAfterStateGuard(true);
   CheckCaptureAfterStateGuard(false);
