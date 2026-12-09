@@ -2765,6 +2765,15 @@ struct ReferenceRouteIndex {
         return std::ranges::all_of(std::span(index.group_fields).subspan(group.first_field, group.field_count),
             [&](OpId id) { return completion.NormalCompletionBefore(id, *property); });
       };
+      const auto completed_prefix = [&](OpId operation, OpId call) {
+        if (index.discarded_prefix_parents.empty() ||
+            !index.discarded_prefix_parents[operation.value] ||
+            parents[operation.value] != index.discarded_prefix_parents[operation.value] ||
+            !NormalDiscardedExpression(graph.ops[operation.value],
+                BeforeLogicalFusion(graph, plan, operation.value))) return false;
+        const auto property = MemberProperty(graph, plan, call);
+        return property && completion.NormalCompletionBefore(operation, *property);
+      };
       for (std::size_t i = 0; i < graph.ops.size(); ++i) {
         budget.Step(); if (state[i] == Visit::kDone) continue;
         OpId cursor{static_cast<std::uint32_t>(i)}; std::size_t count = 0;
@@ -2781,7 +2790,10 @@ struct ReferenceRouteIndex {
           // Cut the whole aggregate's ancestry when it already exists at
           // the read. The call still reads the original binding, and nested
           // References inside the retained construction keep their own roots.
-          if (root && retained_construction(id, *root)) root.reset();
+          // Discarded-prefix links propose ownership, unlike real operand
+          // edges. An action completed before the enclosing member lookup
+          // stays in its earlier statement, together with its literal inputs.
+          if (root && (retained_construction(id, *root) || completed_prefix(id, *root))) root.reset();
           if (!root || (seed && seed != root && completion.BeforeReference(*seed, *root))) root = seed;
           roots[id.value] = root; state[id.value] = Visit::kDone;
         }
