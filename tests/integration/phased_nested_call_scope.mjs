@@ -33,7 +33,19 @@ export ${awaited ? 'async ' : ''}function run(outer, input) {
     return [saved, false];
   } catch (error) { return [saved, error]; }
 }`;
+const selectedArgument = 'input.tag !== undefined ? "head" + source.get("x") + "tail" : ""';
+const eagerArgument = `"" + (${selectedArgument}) + ""`;
+const chain = statements => `export function run(make, input, source, effect) {
+  try { ${statements} } catch (error) { return error; }
+}`;
+const callChains = {
+  chainedEager: chain(`return make().m(${eagerArgument}).m("done");`),
+  splitEager: chain(`const result = make().m(${eagerArgument}); return result.m("done");`),
+  separatedEager: chain(`const result = make().m(${eagerArgument}); effect(); return result.m("done");`),
+  chainedDirect: chain(`return make().m(${selectedArgument}).m("done");`),
+};
 const cases = {
+  ...callChains,
   comparison: compared(`return ${compare};`),
   comparisonBranch: compared(`if (${compare}) return input.backup;`),
   retainedArm: retainedArm(false),
@@ -89,6 +101,7 @@ const support = dataUrl(`const {msg, scene} = globalThis[Symbol.for(${JSON.strin
 const imports = 'import {msg, scene} from "./support.js";\n';
 const load = text => import(dataUrl(text.replaceAll('"./support.js"', JSON.stringify(support))));
 const runCase = (name, run) => {
+  if (name in callChains) return (outer, input) => run(outer.make, input, outer.chainSource, outer.report);
   if (name !== 'generatorUncaught') return run;
   return (outer, input) => {
     const iterator = run(outer, input);
@@ -121,6 +134,26 @@ async function observe(run, values, fault, replace) {
   };
   const replacedCall = () => step('replacement id', 'replacement');
   const replacedGet = () => step('replacement get', 'replacement');
+  const first = {get m() {
+    return step('read first', function(value) {
+      assert.equal(this, first);
+      trace.push(['first argument', value]);
+      return step('call first', second);
+    });
+  }};
+  const second = {get m() {
+    return step('read second', function(value) {
+      assert.equal(this, second);
+      return step('call second', value);
+    });
+  }};
+  const chainSource = {get get() {
+    return step('read source', function(key) {
+      assert.equal(this, chainSource);
+      trace.push(['source key', key]);
+      return step('call source', {[Symbol.toPrimitive]: () => step('convert source', result)});
+    });
+  }};
   let check = function(value) {
     trace.push(['checked key', value]);
     return step(this === outer ? 'check' : 'wrong check receiver', enabled ? -1 : 0);
@@ -137,6 +170,10 @@ async function observe(run, values, fault, replace) {
   };
   let idReads = 0;
   const input = {
+    get tag() {
+      if (replace) Object.defineProperty(first, 'm', {value: () => step('replacement first', second)});
+      return step('tag', gate ? true : undefined);
+    },
     get appId() {
       if (replace && idReads === 1) current.property = () => replacedCall;
       return step(`appId ${++idReads}`, idReads === 1 ? appId : nextId);
@@ -157,6 +194,8 @@ async function observe(run, values, fault, replace) {
     get backup() { return step('backup', 'backup'); },
   };
   const outer = {
+    make() { return step('make', first); },
+    chainSource,
     open() { return step('open', 'opened'); },
     prepareState(saved) { return step('prepare state', saved + ' prepared'); },
     resource() { return step('get resource', resource); },
@@ -245,6 +284,14 @@ try {
   const original = (await load(imports + cases.caught)).run;
   const detached = (await load(imports + cases.caught.replace('outer.map.get(', '(0, outer.map.get)('))).run;
   assert.notDeepEqual(await observe(detached, inputs[0]), await observe(original, inputs[0]));
+  const chained = runCase('chainedEager', (await load(imports + callChains.chainedEager)).run);
+  const chainTrace = (await observe(chained, inputs[0], undefined, true)).trace;
+  assert.deepEqual(chainTrace.filter(site => typeof site === 'string'),
+    ['make', 'read first', 'tag', 'read source', 'call source', 'convert source', 'call first', 'read second',
+      'call second']);
+  const failedChain = await observe(chained, inputs[0], 'convert source', true);
+  assert.equal(failedChain.output, 'original exception');
+  assert(!failedChain.trace.includes('read second'));
   const comparisonSnapshot = (await load(imports + refusals.comparisonSnapshot)).run;
   assert.notEqual((await observe(comparisonSnapshot, inputs[0], 'read check')).output[0], null);
   assert.deepEqual((await observe(comparisonSnapshot, inputs[0], 'notificationType')).output,

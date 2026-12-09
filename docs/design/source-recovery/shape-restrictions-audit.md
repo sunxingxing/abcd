@@ -1,5 +1,32 @@
 # 按用户要求进行的恢复条件审计
 
+## 链式调用内层实参的条件值（2026-12-09）
+
+1. **共因。** `DeCAuthVerifiableModel` 方法 `9069115` 先在 PC `548` 查找
+   内层方法，再求条件实参，最后在 PC `628` 以原接收者调用。求值索引同时保留
+   了内层实参的用点和后续调用的执行根。`OperandSelections` 原来要求两者的
+   调用相同，使引用留成跨区域临时值。O0/O2 的链式调用和先给结果取名的写法
+   都在首次发布检查以同一调用引用义务拒绝。
+   [基线拒绝和位置对照](../../../artifacts/decompile/decauth-inner-call-checked/)
+2. **近邻与反例。** 条件值直接用作实参、去掉后续调用和在两次调用之间加入
+   独立效果，三种写法在 O0/O2 改动前已完整，72 份调试制品逐字节一致。
+   行为回归比较 getter 替换已读取的方法、字符串转换抛错、接收者身份和后续
+   调用的执行次序。原有 catch 状态改变的拒绝夹具继续覆盖独立异常阶段。
+   `ApCustomSkinComponentProvider` 还有一条内层前缀无法独立证明的路线，
+   放回原实参组合后，源码、声明、元数据和两份位置映射与基线逐字节相同。
+   [行为回归](../../../tests/integration/phased_nested_call_scope.mjs)
+   [两个真实记录的回归](../../../tests/integration/big_checked_call_prefix.mjs)
+3. **适用条件。** 内层成员引用须仍待恢复，内层实参用点须属于同一已校验的
+   执行根。从运算 Commit 到内层调用的区间还须满足现有效果所有权和异常状态
+   检查。条件合流到运算的后续操作数由原有 `LaterOperands` 校验。不同异常阶段
+   的链式嵌套及构造调用需要各自已有的证明，本次未扩展其覆盖。
+   候选前缀拒绝时由原有操作数路线继续验证，已经证明的外层组合仍可发布。
+4. **所有者。** `OperandSelections` 复用 `IndexPhaseInlineRoots` 的用点和
+   执行根、`ReferenceInterval` 的区间事实及原 `CallPrefix`。发现与独立重放
+   使用同一组前提，复验仍检查每个异常出口和操作数的所有权。新增的是对已有
+   索引的查询，没有新建图或新增求解器。
+   [调用引用和后缀检查](../../../src/source/phase_selection_operands.cc)
+
 <a id="predicate-before-member-lookup-2026-12-08"></a>
 
 ## 先于成员查找的谓词读取（2026-12-08）

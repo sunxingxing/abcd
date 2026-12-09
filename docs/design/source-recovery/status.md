@@ -1,5 +1,25 @@
 # 当前状态
 
+## `DeCAuthVerifiableModel` 链式调用恢复（2026-12-09）
+
+- `big.abc` 的 `9068707` 已完整输出。方法 `9069115` 的位置映射覆盖原成员
+  查找、条件、内层 `.join`、两个加法和 PC `628` 的原调用。候选复用内层
+  实参用点和最终执行根，独立核对 Commit 后的事件与异常状态。
+  [共性审计](shape-restrictions-audit.md#链式调用内层实参的条件值2026-12-09) ·
+  [真实记录位置](../../../artifacts/decompile/decauth-inner-call-checked/real-record-pc.json)
+- 首版在 `ApCustomSkinComponentProvider` 拒绝了原先可发布的前缀。保留原
+  操作数证明后，`11100798` 的源码、声明、元数据和两份位置映射逐字节相同。
+  两条真实记录纳入同一回归。9 项定向 CTest 通过，链式调用套件共核对 6,512
+  组原始和恢复后的运行轨迹。
+  [两个真实记录的导出](../../../artifacts/decompile/decauth-inner-call-preserve/) ·
+  [真实记录回归](../../../tests/integration/big_checked_call_prefix.mjs)
+- 以 8 worker 正式整包导出，13,974 条中 13,964 完整、1 部分、9 仅结构。
+  原有 13,964 份源码逐字节相同，新增 `DeCAuthVerifiableModel.mjs`。
+  墙钟 54.90 秒，峰值 RSS 542,244,864 字节。历史匹配基线为 49.09 秒，
+  仍需持续优化。计时用 `9174c7a49` 加本条恢复变更，C++ 补丁 SHA-256 为
+  `dda6a81258b0be9683d6e4e33cfcc910b52ab9780967b02c84eeb33eef59f518`。
+  [整包耗时与逐字节对照](../../../artifacts/decompile/main-goal-current-big-benchmark/20261209-105258/measurement.json)
+
 ## CLI 短命令 `abcd d`（2026-12-09）
 
 - `d` 和 `decompile` 使用同一个命令入口。README 与帮助优先展示短写，
