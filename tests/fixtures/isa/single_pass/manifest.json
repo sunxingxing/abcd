@@ -57,21 +57,7 @@
         "--opt-level=0",
         "tests/fixtures/isa/single_pass/for_await.js"
       ],
-      "profile": 6,
-      "refusal": {
-        "domain": "abcd::analysis::SemanticError",
-        "value": 1
-      },
-      "refusal_causes": [
-        {
-          "domain": "abcd::source::PhasedMethodError",
-          "value": 0
-        },
-        {
-          "domain": "abcd::analysis::SemanticError",
-          "value": 1
-        }
-      ]
+      "profile": 6
     },
     {
       "source": "tests/fixtures/isa/single_pass/nested_return_refused.js",
@@ -89,33 +75,7 @@
         "--opt-level=0",
         "tests/fixtures/isa/single_pass/nested_return_refused.js"
       ],
-      "profile": 6,
-      "refusal": {
-        "domain": "abcd::source::CloseEntryError",
-        "value": 4
-      },
-      "refusal_causes": [
-        {
-          "domain": "abcd::source::PhasedMethodError",
-          "value": 6
-        },
-        {
-          "domain": "abcd::source::ExceptionControlError",
-          "value": 4
-        },
-        {
-          "domain": "abcd::source::CompletionPortError",
-          "value": 7
-        },
-        {
-          "domain": "abcd::source::CloseCompletionError",
-          "value": 4
-        },
-        {
-          "domain": "abcd::source::CloseEntryError",
-          "value": 4
-        }
-      ]
+      "profile": 6
     }
   ]
 }

@@ -30,7 +30,8 @@ async function observe(module,name,options) {
         if(p==='callThrow')throw payload(which);return p==='primitive'?0:{};
       };
     }});
-    return {get [Symbol.iterator](){log.push([which,'iterator-get']);if(options.fail===which+':iterator-get')throw failures[which];const source=this;
+    const iteratorKey=which==='outer'&&options.nativeAsync ? Symbol.asyncIterator : Symbol.iterator;
+    return {get [iteratorKey](){log.push([which,'iterator-get']);if(options.fail===which+':iterator-get')throw failures[which];const source=this;
       return function(){assert.equal(this,source);log.push([which,'acquire']);return receiver;};}};
   }
   const xs=iterable('outer',Array.from({length:options.outerSize??3},()=>({})),options.outer);
@@ -39,10 +40,11 @@ async function observe(module,name,options) {
   const visit=(...args)=>{
     log.push(['visit:before',...args.map(encode)]);if(options.bodyThrow)throw bodyError;
     const result=options.decision===false?false:value;
-    if(['onceSync','allReturn','allThrow','nestedTerminal','returnInWhile'].includes(name))return result;
+    if(['onceSync','allReturn','allThrow','nestedTerminal','returnInWhile','nestedReturn'].includes(name))return result;
     return {then(resolve,reject){log.push(['suspend']);queueMicrotask(()=>{log.push(['visit:after',Boolean(options.reject)]);if(options.reject)reject(bodyError);else resolve(result);});}};
   };
-  try {return {outcome:['return',encode(await module[name](xs,rows,visit))],log};}
+  const args=name==='unsupported' ? [xs,visit] : [xs,rows,visit];
+  try {return {outcome:['return',encode(await module[name](...args))],log};}
   catch(e){return {outcome:errors.has(e)?['throw',encode(e)]:e instanceof Error?['error',e.constructor.name]:['throw-value',encode(e)],log};}
 }
 const scenarios=[];
@@ -53,6 +55,10 @@ for(const which of ['inner','outer','pattern'])for(const point of ['iterator-get
 for(const payload of ['undefined','null','primitive'])for(const inner of ['getterThrow','callThrow'])scenarios.push({inner,outer:'callThrow',payload,bodyThrow:true});
 scenarios.push({inner:'object',outer:'object',mutate:true});
 for(const name of Object.keys(original))for(const scenario of scenarios) {
-  assert.deepEqual(await observe(emitted,name,scenario),await observe(original,name,scenario),JSON.stringify({name,scenario}));++cases;
+  for(const nativeAsync of name==='unsupported' ? [false,true] : [false]) {
+    const options={...scenario,nativeAsync};
+    assert.deepEqual(await observe(emitted,name,options),await observe(original,name,options),JSON.stringify({name,options}));
+    ++cases;
+  }
 }
 console.log(JSON.stringify({cases}));

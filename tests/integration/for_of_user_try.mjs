@@ -65,16 +65,39 @@ try {
     for(const outcome of ['object','missing','null','getter-throw','call-throw','primitive'])for(const at of [0,1,2])for(const rejected of [false,true]) {
       assert.deepEqual(await runAsync(asyncActual,values,mode,outcome,at,rejected),await runAsync(asyncExpected,values,mode,outcome,at,rejected),`async/${values}/${mode}/${outcome}/${at}/${rejected}`);++cases;
     }
-  // Finally completion propagation keeps its separately typed gate.
-  const refused={};
-  for(const name of ['finally']) {
-    const dest=join(root,name);execFileSync(engine,[join(fixtures,name+'.abc'),dest,'--value-source','--language-source']);
-    const r=JSON.parse(readFileSync(join(dest,'manifest.json'))).records.find(r=>r.source_status!==2);
-    assert.equal(r.source_status,3,name);assert.ok(r.source_failure.causes.some(c=>c.domain==='abcd::source::ExceptionControlError'&&c.value===4),name);
-    refused[name]=r.source_failure;
+  const finallySource=join(fixtures,'finally.js');
+  const finallyExpected=(await import('data:text/javascript;base64,'+readFileSync(finallySource).toString('base64'))).scan;
+  for(const name of ['finally','finally.default']) {
+    const abc=join(fixtures,name+'.abc'), dest=join(root,name);
+    execFileSync(engine,['d',abc,'-o',dest,'-j8','--debug-artifacts']);
+    const record=JSON.parse(readFileSync(join(dest,'manifest.json'))).records.find(r=>r.source_status!==2);
+    assert.equal(record.source_status,0,JSON.stringify(record.source_failure));
+    const actual=(await import(pathToFileURL(join(dest,record.source)))).scan;
+    let compared=0, reentered=0;
+    for(const values of [[],[1],[1,2]])for(const mode of ['normal','break','return','throw'])
+      for(const outcome of ['object','missing','null','getter-throw','call-throw','primitive'])for(const at of [0,1,2,3]) {
+        const expected=run(finallyExpected,values,mode,outcome,at);
+        // The SDK keeps the pending return's first finalizer call protected.
+        // A throw from the try copy enters the user catch. A throw from the
+        // catch copy enters the rethrow handler. Both run the finalizer again.
+        const inCatch=expected.some(event=>event[0]==='catch');
+        const pendingReturn=inCatch||(mode==='return' &&
+          expected.some(event=>event[0]==='visit' && event[1]!=='finally'));
+        const last=expected.at(-1);
+        if(pendingReturn && expected.at(-2)?.[1]==='finally' && last[0]==='escaped' && last[2]) {
+          if(inCatch) expected.splice(-1,0,['visit','finally']);
+          else expected.splice(-1,1,['catch','RangeError',true,false],['visit','finally'],['result','body']);
+          ++reentered;
+        }
+        assert.deepEqual(run(actual,values,mode,outcome,at),expected,`${name}/${values}/${mode}/${outcome}/${at}`);
+        ++compared;
+      }
+    assert.equal(reentered,30);
+    cases+=compared;
+    recordNodeEvidence({abc,output:dest,original:finallySource,producer:import.meta.url,cases:compared,engine});
   }
   recordNodeEvidence({abc:join(fixtures,'main.abc'),output:out,original:join(fixtures,'main.js'),producer:import.meta.url,cases:216,engine});
   recordNodeEvidence({abc:join(fixtures,'member.abc'),output:memberOut,original:join(fixtures,'member.js'),producer:import.meta.url,cases:217,engine});
   recordNodeEvidence({abc:join(fixtures,'async.abc'),output:asyncOut,original:join(fixtures,'async.js'),producer:import.meta.url,cases:432,engine});
-  console.log(JSON.stringify({published:3,differential_cases:cases,refused}));
+  console.log(JSON.stringify({published:5,differential_cases:cases}));
 }finally{rmSync(root,{recursive:true,force:true});}
