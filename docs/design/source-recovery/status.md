@@ -1,5 +1,30 @@
 # 当前状态
 
+## 嵌套调用的汇合证明传递（2026-12-09）
+
+- `p22/452107` 与 `AppOperationHandler/9439158` 从拒绝恢复完整，分别输出
+  71,848 和 31,857 字节。前者通过 Node 语法检查；后者保留 ArkTS `import lazy`，
+  不属于 Node 可解析的 JavaScript，本轮未做真实 Ark 应用运行。
+- `VerifyPhaseCompositions` 复核外层表达式时，向同一次遍历中的内层调用传递已有的
+  按 use 索引汇合表。根上的实参截断继续只控制前缀边界。没有放宽最终汇合对应、
+  顺序、异常或接收者校验，没有新建图、重复求解或新增恢复分支。
+  [共因与适用范围](shape-restrictions-audit.md#nested-composition-joins-2026-12-09)
+- 原有 `nested_sealed_call_replay_source_test` 在修复前的 named/O0 以同类顺序错误
+  失败，修复后六类 O0/O2 夹具的 408 组行为对照通过；另有 1,520 组受守卫实参
+  对照通过。相邻 `h17/574857` 的源码、声明、元数据和两份位置文件逐字节一致。
+- `phase_composition_test`、`guarded_reference_arms_test`、`guarded_call_test` 仍在
+  原断言 1142、252、227 失败；撤回本次两处修改后重新构建，三者在同处失败。
+  不将这三项记为通过，也不把工作区已有测试修改纳入本次提交。
+  [构建、失败对照和源码校验](../../../artifacts/decompile/continue-join-verification/verification.json)
+- 基线为 `4a1691e14`，验证构建包含工作区原有默认参数等修改，具体文件及二进制摘要
+  已登记；本次集成仅包含汇合表传递和说明。`ABCD_BIG_ABC_REGRESSION=OFF`，未跑
+  big.abc。首次使用旧入口的 `--performance-method` 未限制记录而导出了 bc90266d
+  的整包，随后全部改用显式 `--entities`，未继续批量或性能验收。
+- 历史 20 条中，前两条拒绝已在本次前修复，本次再修复两条。按历史清单扣除为
+  **16 条待完成：1 拒绝、14 部分、1 缺模块上下文**，这不是新的全库复扫计数。
+  当前直接复现的剩余拒绝为 `index_taro_comp/3938166`：方法 `3980872`、PC 382
+  的成员调用引用仍缺证明；其余部分恢复和宿主上下文缺口未在本轮重新计数。
+
 ## 分相不可达写入和三项回归（2026-12-09）
 
 - 闭包槽位夹具 O0 的 PC 98 是无条件 `break` 跳过的迭代帧写入。分相导入器把它

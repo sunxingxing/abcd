@@ -2305,7 +2305,10 @@ std::vector<std::uint8_t> VerifyPhaseCompositions(const ValueProgram& graph, con
     budget.Step(); const auto root = plan.phase_compositions[i];
     Require(root.value < graph.ops.size() && (!i || plan.phase_compositions[i - 1] < root));
     const auto cut = prefix_ends.empty() ? std::nullopt : prefix_ends[root.value];
-    const auto observations = cut ? std::span(joins) : std::span<std::optional<WorkBlockId>>{};
+    // A complete outer tree can own a nested call's composed selection.
+    // Collect every replayed use's join; a root-local cut only controls the
+    // prefix boundary, not which nested proofs must survive this handoff.
+    const auto observations = std::span(joins);
     proof.ReplayReferences(matches(replay, plan.phase_reference_replays.end(), root));
     for (const auto node : proof.Verify(root, observations, cut, reference_proof(root))) {
       budget.Step(); Require(!mask[node.value]); mask[node.value] = 1;
@@ -2336,7 +2339,7 @@ std::vector<std::uint8_t> VerifyPhaseCompositions(const ValueProgram& graph, con
       budget.Step(); const auto root = plan.checked_compositions[i];
       Require(root.value < graph.ops.size() && (!i || plan.checked_compositions[i - 1] < root));
       const auto cut = prefix_ends.empty() ? std::nullopt : prefix_ends[root.value];
-      const auto observations = cut ? std::span(joins) : std::span<std::optional<WorkBlockId>>{};
+      const auto observations = std::span(joins);
       const auto literal = proof.LiteralOwner(root);
       // A regular composition can consume the complete staged literal while
       // this proof owns its checked RHS. Overlap is justified by the same
