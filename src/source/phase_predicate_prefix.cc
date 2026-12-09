@@ -292,7 +292,9 @@ static PhasePredicatePrefixes IndexPhasePredicate(const analysis::ValueProgram& 
         const auto* value = std::get_if<ValueId>(&operand);
         return value ? std::get_if<OpResult>(&graph.values[value->value].origin) : nullptr;
       };
-      const auto* dominators = admitted_dominators ? admitted_dominators : PhasedAvailabilityScope::Dominators(graph);
+      // The admission pointer records an existing budget charge. Only the
+      // active availability proof establishes dominance for this graph.
+      const auto* dominators = PhasedAvailabilityScope::Dominators(graph);
       for (std::size_t i = 0; i < graph.uses.size(); ++i) {
         budget.Step(); const auto& use = graph.uses[i];
         if (use.life != ValueLife::kLive || IsIdentityPhiInput(plan, use) ||

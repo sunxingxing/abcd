@@ -47,8 +47,9 @@ struct PhasePredicatePrefixes {
 // without regions keeps the predicate-only index. A single indexed must-reach
 // proof retains execution count/order; catch/Reference/scope admission remains
 // with the common operand verifier, which recomputes this index independently.
-// If supplied, admitted_dominators is the enclosing availability scope's
-// already charged tree. That scope must cover all uses of the returned prefix.
+// Only the active availability scope supplies dominance. If admitted_dominators
+// identifies its already charged tree, that scope must cover all uses of the
+// returned prefix. Otherwise charge the retained tree to this result.
 PhasePredicatePrefixes IndexPhasePredicatePrefixes(const analysis::ValueProgram&,
     const EvaluationPlan&, std::span<const analysis::OpId> roots, TreeCheckBudget&,
     std::span<const SelectionRegion> regions = {}, const ReferenceArguments* arguments = nullptr,
