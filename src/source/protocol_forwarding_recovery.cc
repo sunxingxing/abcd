@@ -144,7 +144,13 @@ void VerifyProtocolForwardingRecovery(const FunctionTree&,RecoveryFlow& flow,Tre
     ready.push_back(children[p]);}
   for(auto d:degrees){budget.Step();Need(!d);}
   for(std::uint32_t b=0;b<raw.blocks.size();++b){budget.Step();if(!f.blocks[b])continue;Need(good[b]);flow.original_phases[b]=FlowForwardedTryPhase{*f.blocks[b],WorkBlockId{b}};if(raw.phases[b].phase==ExceptionPhase::kCatch)flow.original_handlers[b]=FlowOriginalRouteCoverage::kComplete;}
+  auto closed_dispatch = f.closed_dispatches.begin();
   for(std::uint32_t e=0;e<raw.exceptional_exits.size();++e){budget.Step();const auto& exit=raw.exceptional_exits[e];
+    const bool composed = closed_dispatch != f.closed_dispatches.end() && closed_dispatch->original_exit == e;
+    if (composed) {
+      Need(f.exits[e] && !f.operations[exit.op.value] && relay_count);
+      ++closed_dispatch;
+    }
     if(f.operations[exit.op.value]){const auto r=*f.operations[exit.op.value];Need(raw.operations[exit.op.value].forwarding_throw);flow.original_exceptions[e]=FlowForwardedTryDispatch{e,r};}
     else if(f.exits[e]) {
       const auto r=*f.exits[e];Need(exit.handler && targets[r.value]);
@@ -158,7 +164,14 @@ void VerifyProtocolForwardingRecovery(const FunctionTree&,RecoveryFlow& flow,Tre
         continue;
       }
       auto target = *targets[r.value];
-      if (relay_count && closed_targets[r.value]) {
+      if (composed) {
+        // The original-edge proof establishes the bypass on every
+        // forwarding branch. The replay above must also map all of the
+        // resulting qualified roots to the same source destination.
+        Need(closed_targets[r.value]);
+        target = closed_targets[r.value]->target;
+      }
+      else if (relay_count && closed_targets[r.value]) {
         const auto& qualified = *closed_targets[r.value];
         const auto handler = exit.handler->entry;
         if (raw.phases[handler.value].input == qualified.catcher) {
@@ -197,5 +210,6 @@ void VerifyProtocolForwardingRecovery(const FunctionTree&,RecoveryFlow& flow,Tre
       flow.original_exception_evaluations[e]=before;
     }
   }
+  Need(closed_dispatch == f.closed_dispatches.end());
 }
 }

@@ -541,6 +541,89 @@ std::variant<ProtocolForwarding, ForInFailure> AnalyzeProtocolForwarding(
     for(std::uint32_t r=0;r<out.regions.size();++r){q.Step();if(out.regions[r] && out.regions[r]->destination && !terminal[out.regions[r]->destination->entry.value])pred[cursor[handlers[out.regions[r]->destination->entry.value]->value]++]=r;}
     for(std::size_t i=0;i<ready.size();++i)for(auto p=offset[ready[i]];p<offset[ready[i]+1];++p){q.Step();pending[pred[p]]=0;ready.push_back(pred[p]);}
     for(std::uint32_t r=0;r<out.regions.size();++r){q.Step();q.Require(!pending[r],ForInError::kExceptionCorrespondence);}
+    struct ClosedRoute {
+      IteratorProtocolId protocol;
+      std::optional<ClosedGateArrival::Premise> premise;
+      bool composed = false;
+    };
+    const auto* ports = verified_closes ? verified_closes->completion_ports.get() : nullptr;
+    std::pmr::vector<std::optional<ClosedRoute>> closed_routes(&q.memory);
+    const auto arrival = [&](auto premise, CompletionEdge edge) -> const ClosedGateArrival* {
+      const auto key = std::pair{premise.selector, edge};
+      const auto& arrivals = ports->closed_gate_arrivals;
+      const auto found = std::lower_bound(arrivals.begin(), arrivals.end(), key,
+          [&](const auto& arm, auto key) { q.Step(); return std::pair{arm.selector, arm.edge} < key; });
+      return found != arrivals.end() && std::pair{found->selector, found->edge} == key ? &*found : nullptr;
+    };
+    if (ports && !ports->relay_gates.empty() &&
+        std::any_of(ports->closed_gate_arrivals.begin(), ports->closed_gate_arrivals.end(),
+            [&](const auto& arm) { q.Step(); return arm.premise.has_value(); })) {
+      // The forwarding census already proved universal termination with the
+      // original exception value. Process its handlers destination-first.
+      // Each terminal edge must select the same closed route and premise.
+      struct Dispatch {
+        const WorkEdge* edge;
+        std::optional<std::size_t> next;
+      };
+      std::pmr::vector<Dispatch> dispatches(&q.memory);
+      std::pmr::vector<std::optional<std::size_t>> heads(out.regions.size(), {}, &q.memory);
+      q.Step(out.regions.size());
+      closed_routes.resize(out.regions.size());
+      for (const auto& edge : g.edges) {
+        q.Step();
+        if (edge.kind != FlowEdgeKind::kException || !out.blocks[edge.source.value]) continue;
+        const auto owner = out.blocks[edge.source.value]->value;
+        dispatches.push_back({&edge, heads[owner]});
+        heads[owner] = dispatches.size() - 1;
+      }
+      const auto on_dispatch = [&](const WorkEdge& edge,
+          ExceptionNodeId catcher) -> std::optional<ClosedRoute> {
+        const CompletionEdge key{g.phases[edge.source.value].input, edge.successor};
+        if (const auto parent = handlers[edge.target.value]) {
+          auto route = closed_routes[parent->value];
+          if (!route) return {};
+          route->composed = true;
+          if (!route->premise) return route;
+          if (route->premise->catcher != g.phases[edge.target.value].input) return {};
+          const auto* arm = arrival(*route->premise, key);
+          if (!arm || (arm->premise && arm->premise->catcher != catcher)) return {};
+          route->premise = arm->premise;
+          return route;
+        }
+        const auto& gates = ports->relay_gates;
+        const auto found = std::lower_bound(gates.begin(), gates.end(), key,
+            [&](const auto& gate, auto key) { q.Step(); return gate.guard.dispatch < key; });
+        if (found == gates.end() || found->guard.dispatch != key || found->guard.catcher != catcher)
+          return {};
+        q.Require(found->root < ports->qualified.size(), ForInError::kExceptionCorrespondence);
+        const auto& root = ports->qualified[found->root];
+        const auto* entry = std::get_if<CompletionEntryIndex>(&root.position);
+        q.Require(entry && entry->value < ports->entries.size(), ForInError::kExceptionCorrespondence);
+        if (root.executes) return {};
+        return ClosedRoute{ports->entries[entry->value].protocol,
+            ClosedGateArrival::Premise{found->guard.selector, catcher}};
+      };
+      for (const auto r : ready) {
+        q.Step();
+        const auto head = heads[r];
+        if (!head) continue;
+        const auto catcher = g.phases[plan.regions[r].binding->block.value].input;
+        auto route = on_dispatch(*dispatches[*head].edge, catcher);
+        if (!route) continue;
+        bool agrees = true;
+        for (auto at = dispatches[*head].next; at; at = dispatches[*at].next) {
+          q.Step();
+          const auto next = on_dispatch(*dispatches[*at].edge, catcher);
+          if (!next || (route->premise && next->premise && route->premise != next->premise) ||
+              route->protocol != next->protocol) {
+            agrees = false;
+            break;
+          }
+          if (next->premise) route->premise = next->premise;
+        }
+        if (agrees) closed_routes[r] = route;
+      }
+    }
     for(std::uint32_t x=0;x<g.exceptional_exits.size();++x){q.Step();const auto& exit=g.exceptional_exits[x];if(!exit.handler)continue;
       const auto h=exit.handler->entry;q.Require(h.value<handlers.size());if(handlers[h.value])out.exits[x]=handlers[h.value];
     }
@@ -549,10 +632,25 @@ std::variant<ProtocolForwarding, ForInFailure> AnalyzeProtocolForwarding(
     for(std::uint32_t e=0;e<g.exceptional_exits.size();++e){q.Step();const auto op=g.exceptional_exits[e].op;q.Require(op.value<exit_by_op.size() && !exit_by_op[op.value]);exit_by_op[op.value]=e;}
     for(const auto& edge:g.edges){q.Step();if(!out.blocks[edge.target.value])continue;
       if(edge.kind==FlowEdgeKind::kException){q.Require(handlers[edge.target.value],ForInError::kExceptionCorrespondence);const auto& phase=g.phases[edge.source.value];q.Require(phase.operation && exit_by_op[phase.operation->value],ForInError::kExceptionCorrespondence);
-        const auto e=*exit_by_op[phase.operation->value];q.Require(out.exits[e] && !incoming[e] && g.exceptional_exits[e].handler && g.exceptional_exits[e].handler->entry==edge.target,ForInError::kExceptionCorrespondence);incoming[e]=1;}
+        const auto e=*exit_by_op[phase.operation->value];q.Require(out.exits[e] && !incoming[e] && g.exceptional_exits[e].handler && g.exceptional_exits[e].handler->entry==edge.target,ForInError::kExceptionCorrespondence);incoming[e]=1;
+        if (closed_routes.empty() || out.blocks[edge.source.value]) continue;
+        const auto& route = closed_routes[handlers[edge.target.value]->value];
+        if (!route || !route->composed) continue;
+        if (route->premise) {
+          const auto* arm = arrival(*route->premise, {phase.input, edge.successor});
+          if (!arm || arm->premise) continue;
+        }
+        if (out.closed_dispatches.size() == out.closed_dispatches.capacity())
+          q.Reserve(out.closed_dispatches, std::max(std::size_t{1}, 2 * out.closed_dispatches.capacity()));
+        out.closed_dispatches.push_back({e});
+      }
       else q.Require(out.blocks[edge.source.value] && out.regions[out.blocks[edge.source.value]->value]==out.regions[out.blocks[edge.target.value]->value],ForInError::kExceptionCorrespondence);
     }
     for(std::size_t e=0;e<out.exits.size();++e){q.Step();q.Require(!out.exits[e] || incoming[e],ForInError::kExceptionCorrespondence);}
+    std::sort(out.closed_dispatches.begin(), out.closed_dispatches.end(), [&](auto left, auto right) {
+      q.Step();
+      return left < right;
+    });
     out.allocated_bytes=q.memory.Peak();out.work=q.initial-q.remaining;return out;
   }catch(ForInFailure f){return f;}catch(const std::bad_alloc&){return ForInFailure{ForInError::kResourceLimit};}catch(const std::length_error&){return ForInFailure{ForInError::kResourceLimit};}
 }

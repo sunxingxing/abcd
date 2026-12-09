@@ -1165,6 +1165,9 @@ if(BUILD_TESTING)
     add_test(NAME completion_ports_relay_gate_O${optimization}_test COMMAND completion_ports_test
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/completion_ports/relay_closed_gate-O${optimization}.abc
       run 0 relay-gate)
+    add_test(NAME completion_ports_nested_relay_gate_O${optimization}_test COMMAND completion_ports_test
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/completion_ports/nested_relay_closed_gate-O${optimization}.abc
+      run 0 nested-relay-gate)
     foreach(method IN ITEMS replaceReturn replaceWithThrow)
       add_test(NAME completion_ports_${method}_O${optimization}_test COMMAND completion_ports_test
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/completion_ports/replaced_close_return-O${optimization}.abc

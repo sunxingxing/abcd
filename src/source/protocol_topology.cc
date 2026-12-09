@@ -71,7 +71,8 @@ ProtocolTopology BuildProtocolTopology(const ValueProgram& g, const ExceptionPla
     const auto verified=AnalyzeProtocolForwarding(g,plan,input.flow.nodes,owned,close,q.Remaining(),retained,entered,bodies,&summary);
     if(const auto* f=std::get_if<ForInFailure>(&verified))throw f->kind==ForInError::kResourceLimit?ExceptionControlError::kResourceLimit:f->kind==ForInError::kWorkLimit?ExceptionControlError::kWorkLimit:ExceptionControlError::kStructure;
     const auto& actual=std::get<ProtocolForwarding>(verified);q.Admit(actual.allocated_bytes,1);q.Work(actual.work);
-    q.Work(actual.regions.size()+actual.blocks.size()+actual.operations.size()+actual.exits.size()+actual.close_enclosures.size());
+    q.Work(actual.regions.size()+actual.blocks.size()+actual.operations.size()+actual.exits.size()+
+        actual.close_enclosures.size()+actual.closed_dispatches.size());
     Require(actual==forwarding);
   }
   for(std::size_t r=0;r<forwarding.regions.size();++r){q.Work();if(forwarding.regions[r]){Require(t.mapping.region_roles[r]==ExceptionRegionRole::kOrdinaryTry);t.mapping.region_roles[r]=ExceptionRegionRole::kForwardedTry;}}
@@ -321,7 +322,7 @@ ExceptionTopology ProjectProtocolControl(const ValueProgram& graph, const Except
   // topology and admits any old/new reserve overlap.
   if (base.ordinary) {
     auto topology = ComposeOrdinaryEnclosures(std::move(base.topology), regions, graph,
-        owner.Summary().iterations, quota, peak_bytes, owner.Summary().completion_ports.get());
+        owner.Summary().iterations, quota, peak_bytes, owner.Summary().completion_ports.get(), owner.Forwarding());
     if (peak_bytes) *peak_bytes = std::max(*peak_bytes, grant.bytes - projection.Remaining().bytes);
     return topology;
   }

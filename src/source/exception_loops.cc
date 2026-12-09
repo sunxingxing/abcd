@@ -410,6 +410,13 @@ class Composition {
     // VerifyForOfRecovery checks the resulting dispatch against the source.
     const auto* ports = regions_.completion_ports;
     if (!ports) return false;
+    if (const auto* forwarding = regions_.forwarding; forwarding && !forwarding->closed_dispatches.empty()) {
+      const auto index = static_cast<std::uint32_t>(exit - exits.begin());
+      const auto& dispatches = forwarding->closed_dispatches;
+      const auto found = std::lower_bound(dispatches.begin(), dispatches.end(), index,
+          [&](const auto& dispatch, auto key) { quota_.Work(); return dispatch.original_exit < key; });
+      if (found != dispatches.end() && found->original_exit == index) return true;
+    }
     const auto block = graph_.ops[op.value].block;
     const auto& source = graph_.blocks[block.value];
     for (const auto& edge : std::span(graph_.edges).subspan(source.first_edge.value, source.edge_count)) {

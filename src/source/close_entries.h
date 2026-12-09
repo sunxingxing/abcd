@@ -95,6 +95,14 @@ struct ClosedGateSelection {
 struct ClosedGateArrival {
   analysis::SsaValueId selector;
   analysis::CompletionEdge edge;
+  // This arm selects another Catch's value. Its premise may only be used
+  // through a verified forwarding route from that Catch to this exact edge.
+  struct Premise {
+    analysis::SsaValueId selector;
+    analysis::ExceptionNodeId catcher;
+    auto operator<=>(const Premise&) const = default;
+  };
+  std::optional<Premise> premise;
   auto operator<=>(const ClosedGateArrival&) const = default;
 };
 struct CloseEntries {
