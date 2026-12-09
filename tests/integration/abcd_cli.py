@@ -31,6 +31,7 @@ def main():
         assert "decompile" in run().stdout
         assert "inspect" in run("--help").stdout
         assert "--output" in run("help", "decompile").stdout
+        assert "--require-complete" in run("decompile", "--help").stdout
         assert "--json" in run("inspect", "-h").stdout
         assert re.fullmatch(r"abcd (?:[0-9a-f]{12,40}|source-archive)\n", run("--version").stdout)
         assert "Kind: dynamic" in run("inspect", sample.name).stdout
@@ -40,9 +41,13 @@ def main():
         assert re.fullmatch(r"\d+\.\d+\.\d+\.\d+", report["abc_version"])
 
         args = ("--workers", "8", "--debug-artifacts")
-        new = json.loads(run("decompile", "--output=explicit", sample.name, "--json", *args).stdout)
+        new = json.loads(run("decompile", "--output=explicit", sample.name, "--json",
+                             "--require-complete", *args).stdout)
         old = json.loads(run(sample.name, "legacy", *args).stdout)
         assert new["counts"] == old["counts"]
+        assert "recovery" not in old
+        assert new["recovery"] == {"selected": 4, "complete": 1, "incomplete": 0,
+                                   "approximate": 0, "structural_only": 3, "without_source": 0}
 
         def artifacts(directory):
             return {path.relative_to(directory): path.read_bytes()
@@ -64,6 +69,20 @@ def main():
         assert "cannot open input" in run("decompile", "missing.abc", status=1).stderr
         run("decompile", "-odash/", "-j8", "--", "-sample.abc")
         assert artifacts(root / "dash") == artifacts(default)
+        plain = json.loads(run("decompile", sample.name, "-o", "plain", "-j8",
+                               "--json", "--require-complete").stdout)
+        assert plain["recovery"] == new["recovery"]
+        assert artifacts(root / "plain") == artifacts(default)
+
+        # The first shard selects a compiler-only annotation. Strict mode
+        # requires at least one complete source file, even with no refusals.
+        empty = run("decompile", sample.name, "-o", "empty", "-j8", "--shard=0/4",
+                    "--json", "--require-complete", status=3)
+        recovery = json.loads(empty.stdout)["recovery"]
+        assert recovery == {**new["recovery"], "selected": 1, "complete": 0, "structural_only": 1}
+        assert (root / "empty").is_dir()
+        assert "--require-complete" in empty.stderr
+        assert "--require-complete" in run("inspect", sample.name, "--require-complete", status=2).stderr
 
         (root / "invalid.abc").write_bytes(b"invalid ABC")
         invalid = json.loads(run("inspect", "--json", "invalid.abc", status=1).stdout)

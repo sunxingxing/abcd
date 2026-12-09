@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import {execFileSync} from 'node:child_process';
+import {execFileSync, spawnSync} from 'node:child_process';
 import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {join, relative} from 'node:path';
 import vm from 'node:vm';
 import {linkFixture} from './fixture_link.mjs';
 
@@ -45,7 +45,8 @@ function recover(abc, name, expectApproximate) {
   assert.equal(reader.source_complete, !expectApproximate);
   assert.equal(reader.source_approximate, expectApproximate ? true : undefined);
   assert.equal(reader.incomplete_source, undefined);
-  const text = readFileSync(join(out, reader.source ?? reader.approximate_source), 'utf8');
+  const readerSource = reader.source ?? reader.approximate_source;
+  const text = readFileSync(join(out, readerSource), 'utf8');
   const metadata = JSON.parse(readFileSync(join(out, reader.metadata), 'utf8'));
   const entry = metadata.methods.find(method => method.runtime_name === 'func_main_0');
   assert.ok(entry);
@@ -54,7 +55,8 @@ function recover(abc, name, expectApproximate) {
   assert.equal(inspected.source_complete, !expectApproximate);
   assert.equal(inspected.source_approximate, reader.source_approximate);
   assert.equal(inspected.source, text);
-  return {reader: text, exporter: readFileSync(join(out, exporter.source), 'utf8')};
+  return {reader: text, exporter: readFileSync(join(out, exporter.source), 'utf8'),
+    readerPath: relative('sources', readerSource)};
 }
 
 async function observe({reader, exporter}) {
@@ -102,6 +104,14 @@ try {
     const release = JSON.parse(execFileSync(structure, [raw, join(root, 'release-O' + opt), '--workers', '8'],
       {encoding: 'utf8', env}));
     assert.deepEqual(release.counts, {written: 1, incomplete: 0, approximate: 1, skipped: 3});
+    const strict = join(root, 'strict-O' + opt);
+    const checked = spawnSync(structure, ['decompile', raw, '-o', strict, '-j8', '--json',
+      '--require-complete'], {encoding: 'utf8', env});
+    assert.equal(checked.status, 3, checked.stderr);
+    const {recovery} = JSON.parse(checked.stdout);
+    assert.deepEqual(recovery, {selected: 5, complete: 1, incomplete: 0, approximate: 1,
+      structural_only: 3, without_source: 0});
+    assert.equal(readFileSync(join(strict, approximate.readerPath), 'utf8'), approximate.reader);
   }
 } finally {
   rmSync(root, {recursive: true, force: true});
