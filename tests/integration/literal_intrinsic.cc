@@ -106,22 +106,35 @@ std::uint64_t Run(std::uint32_t count, bool print, bool copies = false, bool bar
   const auto& values = std::get<FunctionValues>(imported);
   const auto& graph = values.graph;
   const auto built_plan = BuildEvaluationPlan(graph);
-  if (barrier) { test::Check(std::holds_alternative<EvaluationFailure>(built_plan)); return 0; }
   test::Check(std::holds_alternative<EvaluationPlan>(built_plan));
   const auto& plan = std::get<EvaluationPlan>(built_plan);
   test::Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(graph, plan)));
   test::Check(plan.literals && plan.literals->objects.size() == count + 1);
+  if (barrier) {
+    auto forged = plan;
+    for (std::size_t i = 0; i < 2; ++i) {
+      auto& object = forged.literals->objects[i];
+      test::Check(object.form == LiteralForm::kStatements);
+      object.form = LiteralForm::kExpression;
+    }
+    test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, forged)));
+  }
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     if (graph.ops[i].life != ValueLife::kLive) continue;
     if (std::holds_alternative<ValueFrameThis>(graph.ops[i].operation) ||
         std::holds_alternative<ValueFrameFunction>(graph.ops[i].operation)) {
-      test::Check(plan.operations[i].kind == EvaluationKind::kNestedLiteral);
-      if (count == 1) {
+      if (!barrier) test::Check(plan.operations[i].kind == EvaluationKind::kNestedLiteral);
+      if (count == 1 && !barrier) {
         auto shared = graph;
         for (const auto& node : graph.ops) if (std::holds_alternative<ValueReturn>(node.operation))
           test::Check(!ReplaceUse(shared, node.first_use, *graph.ops[i].result));
         test::Check(std::holds_alternative<ValueFlowProof>(VerifyValueFlow(shared)));
-        test::Check(std::holds_alternative<LiteralError>(BuildLiteralPlan(shared)));
+        const auto retained = BuildLiteralPlan(shared);
+        test::Check(std::holds_alternative<LiteralPlan>(retained));
+        const auto& staged = std::get<LiteralPlan>(retained);
+        test::Check(!staged.objects.empty() && staged.objects.front().form == LiteralForm::kStatements);
+        test::Check(staged.nested.empty() || !staged.nested[i]);
+        test::Check(std::holds_alternative<std::uint64_t>(VerifyLiteralPlan(shared, staged)));
         auto forged = plan; forged.literals->nested[i].reset();
         test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, forged)));
       }
@@ -142,6 +155,13 @@ std::uint64_t Run(std::uint32_t count, bool print, bool copies = false, bool bar
       constants[i] = NameId{field->name.value < 3 ? field->name.value : field->name.value + 2};
   const ExpressionConstants resolved{constants, syntax.names.size(), 0};
   const auto built = BuildFunctionTree(graph, control, plan, std::move(syntax), resolved);
+  if (barrier) {
+    test::Check(std::holds_alternative<FunctionTreeFailure>(built));
+    const auto& failure = std::get<FunctionTreeFailure>(built);
+    test::Check(failure == FunctionTreeError::kExpression);
+    test::Check(std::holds_alternative<ExpressionFailure>(failure.cause));
+    return plan.work;
+  }
   test::Check(std::holds_alternative<ConstructedFunction>(built));
   const auto& tree = std::get<ConstructedFunction>(built).tree;
   test::Check(tree.recovery_issues.empty());

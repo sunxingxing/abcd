@@ -72,13 +72,23 @@ void Run(std::uint32_t count, bool print, bool aggregates = false) {
     }
     test::Check(std::holds_alternative<ValueFlowProof>(VerifyValueFlow(escaped)));
     test::Check(std::holds_alternative<LiteralError>(BuildLiteralPlan(escaped)));
+    const auto staged_outer = [&](const ValueProgram& candidate) {
+      const auto built = BuildLiteralPlan(candidate);
+      test::Check(std::holds_alternative<LiteralPlan>(built));
+      const auto& plan = std::get<LiteralPlan>(built);
+      test::Check(!plan.objects.empty() && plan.objects.front().allocation == allocation);
+      test::Check(plan.objects.front().form == LiteralForm::kStatements);
+      test::Check(std::holds_alternative<std::uint64_t>(VerifyLiteralPlan(candidate, plan)));
+      return plan;
+    };
     auto shared = graph;
     for (const auto& op : graph.ops) {
       if (!std::holds_alternative<ValueReturn>(op.operation)) continue;
       test::Check(!ReplaceUse(shared, op.first_use, *constructor.result));
     }
     test::Check(std::holds_alternative<ValueFlowProof>(VerifyValueFlow(shared)));
-    test::Check(std::holds_alternative<LiteralError>(BuildLiteralPlan(shared)));
+    const auto retained = staged_outer(shared);
+    test::Check(retained.nested.empty() || !retained.nested[constructors.front().value]);
     if (aggregates) {
       const UseId first{constructor.first_use.value + 1}, second{constructor.first_use.value + 2};
       const auto one = std::get<ValueId>(graph.uses[first.value].operand);
@@ -87,7 +97,7 @@ void Run(std::uint32_t count, bool print, bool aggregates = false) {
       test::Check(!ReplaceUse(reordered, first, two));
       test::Check(!ReplaceUse(reordered, second, one));
       test::Check(std::holds_alternative<ValueFlowProof>(VerifyValueFlow(reordered)));
-      test::Check(std::holds_alternative<LiteralError>(BuildLiteralPlan(reordered)));
+      staged_outer(reordered);
       auto forged = *evaluation.literals;
       const auto one_op = std::get<OpResult>(graph.values[one.value].origin).op;
       const auto two_op = std::get<OpResult>(graph.values[two.value].origin).op;
@@ -99,7 +109,8 @@ void Run(std::uint32_t count, bool print, bool aggregates = false) {
           test::Check(!ReplaceUse(shared_argument, op.first_use, one));
       }
       test::Check(std::holds_alternative<ValueFlowProof>(VerifyValueFlow(shared_argument)));
-      test::Check(std::holds_alternative<LiteralError>(BuildLiteralPlan(shared_argument)));
+      const auto retained = staged_outer(shared_argument);
+      test::Check(retained.nested.empty() || !retained.nested[one_op.value]);
     }
   }
   const auto control = std::get<ControlPlan>(BuildControlPlan(graph));
