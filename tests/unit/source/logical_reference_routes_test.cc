@@ -86,13 +86,23 @@ EvaluationPlan Plan(const ValueProgram& graph, unsigned expected) {
   if (auto* e=std::get_if<EvaluationFailure>(&built)) std::cerr<<"evaluation "<<unsigned(e->kind)<<'\n';
   test::Check(std::holds_alternative<EvaluationPlan>(built));
   auto plan=std::get<EvaluationPlan>(std::move(built));
-  if(plan.logical_reference_routes.size()!=expected) {
-    std::cerr<<"routes "<<plan.logical_reference_routes.size()<<" expected "<<expected<<"\n";
-    for(unsigned i=0;i<graph.ops.size();++i)std::cerr<<i<<" b"<<graph.ops[i].block.value<<" kind"<<unsigned(plan.operations[i].kind)<<" temp"<<(plan.operations[i].temporary?int(*plan.operations[i].temporary):-1)<<" use"<<(plan.operations[i].consumer?int(plan.operations[i].consumer->value):-1)<<"\n";
+  if (plan.logical_reference_routes.size() != expected)
+    std::cerr << "operations " << graph.ops.size() << " routes "
+              << plan.logical_reference_routes.size() << " expected " << expected << '\n';
+  test::Check(plan.logical_reference_routes.size() == expected);
+  test::Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(graph, plan, kTestBudget)));
+  const auto built_calls = BuildCallPlan(graph, plan, kTestBudget);
+  test::Check(std::holds_alternative<CallPlan>(built_calls));
+  const auto& calls = std::get<CallPlan>(built_calls);
+  test::Check(std::holds_alternative<std::uint64_t>(VerifyCallPlan(graph, plan, calls, kTestBudget)));
+  for (std::uint32_t i = 0; i < graph.ops.size(); ++i) {
+    const auto& operation = graph.ops[i];
+    const auto* invoke = std::get_if<ValueInvoke>(&operation.operation);
+    if (!invoke || invoke->receiver != InvokeReceiver::kExplicit || operation.life != ValueLife::kLive) continue;
+    const auto* member = std::get_if<MemberCall>(&calls.operations[i]);
+    test::Check(member && MemberProperty(graph, plan, OpId{i}) == member->property);
+    test::Check(plan.operations[member->property.value].kind == EvaluationKind::kInline);
   }
-  test::Check(plan.logical_reference_routes.size()==expected);
-  test::Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(graph,plan,kTestBudget)));
-  test::Check(std::holds_alternative<CallPlan>(BuildCallPlan(graph,plan,kTestBudget)));
   return plan;
 }
 void Mutations() {
@@ -193,8 +203,9 @@ int main() {
   std::uint64_t previous = 0;
   for (const unsigned count : {200U,201U,400U,800U}) {
     const auto graph = Graph(count,1,true,true,7,false,true);
-    const auto plan = Plan(graph,1);
-    test::Check(plan.logical_reference_routes.front().literal);
+    // Independent fields retain their native reference through the regular
+    // operand plan. A shared sibling expression still needs a recorded route.
+    const auto plan = Plan(graph,0);
     test::Check(std::holds_alternative<EvaluationPlan>(BuildEvaluationPlan(graph,{kTestBudget.bytes,plan.work})));
     test::Check(std::get<EvaluationFailure>(BuildEvaluationPlan(graph,{kTestBudget.bytes,plan.work-1})) == EvaluationError::kWorkLimit);
     if (previous) test::Check(plan.work < previous * 3);

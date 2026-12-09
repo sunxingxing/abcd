@@ -616,4 +616,45 @@ for (let i = 0; i < literalFunctions.length; ++i) {
         ++scenarios;
       }
 }
+const chainSource = execFileSync(process.argv[2], ['--getter-chain-sources'], {encoding: 'utf8'});
+const chains = vm.runInNewContext(chainSource, {Array() { throw new Error('mutable Array binding'); }});
+const lengths = [1, 2, 200, 201, 402];
+assert.equal(chains.length, lengths.length);
+function observeChain(fn, length, failAt, falsyAt, falsy) {
+  const trace = [], failure = {}, terminal = {};
+  let receiver = terminal;
+  for (let i = length; i > 0; --i) {
+    const next = receiver;
+    const owner = {get items() {
+      assert.equal(this, owner);
+      trace.push(i);
+      if (i === failAt) throw failure;
+      return i === falsyAt ? falsy : next;
+    }};
+    receiver = owner;
+  }
+  try {
+    const result = fn(receiver);
+    if (result === terminal) return {trace, terminal: true};
+    assert.ok(Array.isArray(result));
+    assert.equal(result.length, 0);
+    return {trace, terminal: false};
+  } catch (error) {
+    assert.equal(error, failure);
+    return {trace, threw: true};
+  }
+}
+for (const [index, length] of lengths.entries()) {
+  const reference = value => {
+    for (let i = 0; i < length; ++i) value = value.items || [];
+    return value;
+  };
+  const points = [...new Set([0, 1, Math.ceil(length / 2), length])];
+  for (const failAt of points) for (const falsyAt of points)
+    for (const falsy of [undefined, null, false, -0, NaN, '', 0n]) {
+      assert.deepEqual(observeChain(chains[index], length, failAt, falsyAt, falsy),
+        observeChain(reference, length, failAt, falsyAt, falsy));
+      ++scenarios;
+    }
+}
 console.log(`Decoded logical branch values, getters and calls: ${scenarios} behavior scenarios passed`);
