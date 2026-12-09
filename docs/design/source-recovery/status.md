@@ -1,5 +1,14 @@
 # 当前状态
 
+## RecentActivityListController 的严格单条复验（2026-12-09）
+
+- 实体 6753416 严格导出退出 3。唯一省略的成员仍为方法 6755845，
+  原异常帧合流位置 PC 92279。其余源码与上次定向产物逐字节一致，并通过
+  Node 语法检查。活动列表关闭帧、记录关闭帧、分相环境三个定向测试通过。
+  先前的原生故障实验只支持受限近似，完整恢复仍需按到达状态证明异常目的地
+  及用户可见的关闭调用。
+  [定向清单](../../../artifacts/decompile/goal-recent-activity-current/6753416/manifest.json)
+
 ## 成员引用求值期间的异常快照（2026-12-09）
 
 - `phase_reference_test` 区分可用统一异常保存完成的成员调用和必须保留属性根
@@ -84,9 +93,11 @@
   `GLIBC_2.34` 的版本上限。对当前 i686 与 AArch64 的 AlmaLinux 8
   RPM 读取 ELF 版本表，libc 最高均为 `GLIBC_2.28`。
   [x86 基线 CI](https://github.com/sunxingxing/abcd/actions/runs/48299467731)
-- AlmaLinux 8 的 ARM64 实际产物已通过四项 CI 定向测试、ELF 架构与
-  `GLIBC_2.34` 上限检查并上传。x86 同轮任务仍在运行。
-  [ARM64 CI](https://github.com/sunxingxing/abcd/actions/runs/48303600557/job/148302077624)
+- AlmaLinux 8 的 ARM64 与 x86 实际产物均通过各自四项 CI 定向测试，
+  ELF64/AArch64 和 ELF32/Intel 80386 的架构校验、`GLIBC_2.34` 上限和动态依赖校验。
+  两份产物均已上传。
+  [ARM64 CI](https://github.com/sunxingxing/abcd/actions/runs/48303600557/job/148302077624) ·
+  [x86 CI](https://github.com/sunxingxing/abcd/actions/runs/48303600557/job/148302077683)
 
 ## 捕获变量在字面量与异常路径中的行为对照（2026-12-09）
 
