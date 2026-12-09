@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <cstdio>
 #include <source_location>
+#include <utility>
 
 namespace {
 using namespace abcd;
@@ -187,13 +188,16 @@ void SharedValue() {
 std::uint64_t NestedSharedValue(std::uint32_t count, bool read_first, bool barrier) {
   using namespace analysis;
   Fixture fixture;
-  std::vector<OpId> calls, arguments, properties;
+  std::vector<OpId> calls, arguments, properties, barriers;
   for (std::uint32_t i = 0; i < count; ++i) {
     fixture.Read(); const auto property = OpId{static_cast<std::uint32_t>(fixture.graph.ops.size() - 1)};
     const auto callee = *fixture.graph.ops.back().result;
     fixture.Read(); const auto argument = OpId{static_cast<std::uint32_t>(fixture.graph.ops.size() - 1)};
     const auto shared = *fixture.graph.ops.back().result;
-    if (barrier) fixture.Write();
+    if (barrier) {
+      fixture.Write();
+      barriers.push_back(OpId{static_cast<std::uint32_t>(fixture.graph.ops.size() - 1)});
+    }
     const auto call = fixture.Add(ValueInvoke{InvokeReceiver::kExplicit, 1}, true,
         {{OperandRole::kCallee, callee}, {OperandRole::kReceiver, ValueId{0}},
          {OperandRole::kArgument, shared}}, LanguageEffect::kUserCode);
@@ -217,10 +221,18 @@ std::uint64_t NestedSharedValue(std::uint32_t count, bool read_first, bool barri
   const auto plan = fixture.Plan();
   for (std::size_t i = 0; i < calls.size(); ++i) {
     const auto call = calls[i];
-    Check(plan.operations[properties[i].value].kind == (barrier ? EvaluationKind::kRoot : EvaluationKind::kInline));
-    if (barrier) continue;
+    const UseId argument{fixture.graph.ops[call.value].first_use.value + 2};
+    Check(plan.operations[properties[i].value].kind == EvaluationKind::kInline);
+    if (barrier) {
+      // The member reference still evaluates first. Its argument prefix
+      // saves the shared read, then executes the intervening write.
+      const auto prefix = plan.argument_prefixes.For(argument);
+      Check(prefix.size() == 2 && prefix[0] == arguments[i] && prefix[1] == barriers[i]);
+      Check(plan.operations[arguments[i].value].kind == EvaluationKind::kRoot);
+      continue;
+    }
     Check(plan.operations[arguments[i].value].kind == EvaluationKind::kPredicateSnapshot);
-    Check(plan.operations[arguments[i].value].consumer == UseId{fixture.graph.ops[call.value].first_use.value + 2});
+    Check(plan.operations[arguments[i].value].consumer == argument);
     Check(plan.operations[call.value].kind == (read_first ? EvaluationKind::kRoot : EvaluationKind::kPredicateSnapshot));
   }
   Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(fixture.graph, plan)));
@@ -230,6 +242,12 @@ std::uint64_t NestedSharedValue(std::uint32_t count, bool read_first, bool barri
   if (read_first && !barrier) {
     late.operations[call.value] = {EvaluationKind::kPredicateSnapshot,
         fixture.graph.ops[call.value + 1].first_use, TemporaryReason::kMultipleUses};
+    Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(fixture.graph, late)));
+  }
+  if (barrier) {
+    const auto argument = fixture.graph.ops[call.value].first_use.value + 2;
+    const auto first = late.argument_prefixes.operands[argument].first;
+    std::swap(late.argument_prefixes.roots[first], late.argument_prefixes.roots[first + 1]);
     Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(fixture.graph, late)));
   }
   analysis::SemanticBudget budget;

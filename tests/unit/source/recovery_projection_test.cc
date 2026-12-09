@@ -2202,6 +2202,26 @@ std::pair<std::uint64_t,std::size_t> ProjectionClosure(unsigned depth,bool known
     Check(checked.expressions == baseline.expressions && checked.executable == baseline.executable &&
           checked.initialized_reads == baseline.initialized_reads &&
           checked.read_completions == baseline.read_completions);
+    std::vector<ExpressionEvaluation> original_assignments(t.expressions.size());
+    for(const auto& definition:model.flow.definitions) {
+      if(definition.write&&(definition.kind==FlowDefinitionKind::kAssignment||
+          definition.kind==FlowDefinitionKind::kInitializer))
+        original_assignments[definition.write->value]=definition.effect==FlowWriteEffect::kInert?
+            ExpressionEvaluation::kInert:ExpressionEvaluation::kRequired;
+    }
+    auto explicit_seed=effects;
+    explicit_seed.assignments=original_assignments;
+    auto inferred_seed=effects;
+    inferred_seed.assignments={};
+    const auto expected=std::get<FlowNormalKinds>(
+        CheckedFlowNormalKinds(t,model.flow,live,projected_input,{},&explicit_seed,&equations));
+    const auto actual=std::get<FlowNormalKinds>(
+        CheckedFlowNormalKinds(t,model.flow,live,projected_input,{},&inferred_seed,&equations));
+    Check(actual.expressions==expected.expressions && actual.truths==expected.truths &&
+          actual.executable==expected.executable && actual.initialized_reads==expected.initialized_reads &&
+          actual.read_completions==expected.read_completions && actual.original_effects==expected.original_effects);
+    Check(std::get<TreeStructureError>(
+        CheckedFlowNormalKinds(t,model.flow,live,projected_input,{},&inferred_seed))==TreeStructureError::kOwnership);
   }
   if(emit) {
     std::ostringstream output;Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(t,output,{}, {},nullptr,original?&f.original:nullptr)));

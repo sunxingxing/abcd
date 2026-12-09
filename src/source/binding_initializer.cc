@@ -420,6 +420,8 @@ class Initializers {
     std::optional<FlowStatements> statements;
     std::optional<FlowCycles> cycles;
     std::size_t admitted_bytes=0;
+    std::optional<std::vector<FlowValueEquation>> binding_equations;
+    std::optional<bool> private_reads;
   };
   std::span<const std::uint8_t> InitializedReads() const {
     return CurrentProjection().initialized_reads;
@@ -453,6 +455,14 @@ class Initializers {
     retain(RecoveryFact::kCopies,facts_->copies);
     retain(RecoveryFact::kStatements,facts_->statements);
     retain(RecoveryFact::kCycles,facts_->cycles);
+    if(facts_->binding_equations && !required.Contains(RecoveryFact::kConstants) &&
+        !required.Contains(RecoveryFact::kCopies)) {
+      const auto bytes=facts_->binding_equations->capacity()*sizeof(FlowValueEquation);
+      RequireTree(bytes<=facts_->admitted_bytes,TreeStructureError::kOwnership);
+      facts_->binding_equations.reset();
+      facts_->admitted_bytes-=bytes;
+      budget_.Release(bytes);
+    }
   }
   void RunStage() {
     worklist_.emplace(schedule_.CurrentStage());
@@ -2049,14 +2059,25 @@ class Initializers {
     result.references=flow.references;
     return result;
   }
+  FlowValueEquations CurrentValueEquations(ProjectionFacts& facts) const {
+    if(!facts.binding_equations) {
+      auto& bindings=facts.binding_equations.emplace();
+      budget_.Array(bindings,tree_.symbols.size());
+      for(std::uint32_t i=0;i<bindings.size();++i) {
+        budget_.Step();
+        bindings[i]=ProjectedBindingValue({i});
+      }
+      facts.admitted_bytes+=bindings.capacity()*sizeof(FlowValueEquation);
+    }
+    return {value_equations_,plan_.replacements,*facts.binding_equations,InitializedReads(),
+        plan_.read_literals,{},plan_.transports,plan_.read_sources};
+  }
   const FlowConstants& CurrentConstants() const {
     schedule_.RequireFact(RecoveryFact::kConstants);
     auto& facts=CurrentFacts();
     if(!facts.constants) {
       const auto& flow=CurrentFlow();
-      std::vector<FlowValueEquation> bindings;budget_.Array(bindings,tree_.symbols.size());
-      for(std::size_t i=0;i<bindings.size();++i){budget_.Step();bindings[i]=ProjectedBindingValue({static_cast<std::uint32_t>(i)});}
-      const FlowValueEquations expressions{value_equations_,plan_.replacements,bindings,InitializedReads(),plan_.read_literals,{},plan_.transports,plan_.read_sources};
+      const auto expressions=CurrentValueEquations(facts);
       std::vector<FlowDefinitionValue> values;budget_.Array(values,flow.definitions.size());
       for(std::size_t i=0;i<values.size();++i) {
         budget_.Step();const auto& definition=flow.definitions[i];
@@ -2091,9 +2112,7 @@ class Initializers {
     schedule_.RequireFact(RecoveryFact::kCopies);auto& facts=CurrentFacts();
     if(!facts.copies) {
       const auto& flow=CurrentFlow();
-      std::vector<FlowValueEquation> bindings;budget_.Array(bindings,tree_.symbols.size());
-      for(std::size_t i=0;i<bindings.size();++i){budget_.Step();bindings[i]=ProjectedBindingValue({static_cast<std::uint32_t>(i)});}
-      const FlowValueEquations expressions{value_equations_,plan_.replacements,bindings,InitializedReads(),plan_.read_literals,{},plan_.transports,plan_.read_sources};
+      const auto expressions=CurrentValueEquations(facts);
       auto analyzed=AnalyzeFlowCopies(flow,CurrentLiveness(),expressions,budget_.Remaining());
       if(const auto* error=std::get_if<TreeStructureError>(&analyzed))throw *error;
       facts.copies=std::get<FlowCopies>(std::move(analyzed));
@@ -2104,10 +2123,16 @@ class Initializers {
   }
   bool HasPrivateReads() const {
     const auto& flow=CurrentFlow();
+    auto& facts=CurrentFacts();
+    if(facts.private_reads) return *facts.private_reads;
     for(const auto& reference:flow.references) {
       budget_.Step();if(reference.kind==FlowReferenceKind::kRead&&
-          flow.bindings[reference.binding.value].exposure==FlowBindingExposure::kPrivate)return true;
+          flow.bindings[reference.binding.value].exposure==FlowBindingExposure::kPrivate) {
+        facts.private_reads=true;
+        return true;
+      }
     }
+    facts.private_reads=false;
     return false;
   }
   void Constants() {
