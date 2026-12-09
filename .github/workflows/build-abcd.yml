@@ -44,20 +44,8 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          repository: openharmony/arkcompiler_runtime_core
-          ref: 3e147bb76e0b622cc2e4399ef954b030c0639691
-          path: dependencies/runtime-core
-          sparse-checkout: isa
-          persist-credentials: false
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          repository: openharmony/third_party_json
-          ref: 82f689380591b58b99578e6744a4f5afd2162084
-          path: dependencies/json
-          sparse-checkout: single_include
-          persist-credentials: false
+      - name: Fetch pinned build inputs
+        run: python3 tools/fetch_build_inputs.py dependencies
       - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973
         with:
           ruby-version: '3.2.3'

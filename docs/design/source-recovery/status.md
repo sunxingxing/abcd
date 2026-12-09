@@ -19,6 +19,10 @@
   队列单测和已安装 CLI 的夹具导出。Windows x86 和远端运行结果待补。
   [工作流](../../../.github/workflows/build-abcd.yml) ·
   [GitHub 托管 runner](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
+- 首次远端运行在上游 ISA 工程缺失子模块 URL 的 checkout 清理阶段失败。
+  现仅获取固定提交内生成器和构建所需的文件。本机核对了 ISA 和 JSON
+  固定校验值，远端构建继续验证。
+  [首次 Actions 运行](https://github.com/sunxingxing/abcd/actions/runs/48203897076)
 
 ## 调用引用夹具 `phireceiver-o2` · 成员查找之前的谓词读取（2026-12-08）
 
