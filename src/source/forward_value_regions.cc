@@ -146,7 +146,7 @@ Boundaries IndexBoundaries(ControlGraphView graph, std::span<const ControlNodeId
   // Entry arcs originate at the forward root only. Reverse analysis borrows
   // the same physical inverse rows without admitting those synthetic arcs.
   return {Dominators(EntryAdjacency{original, entries, inverse, entry_counts}, boundary, quota),
-          Dominators(analysis::detail::TransposedDominatorAdjacency{original, inverse}, boundary, quota)};
+          Dominators(analysis::detail::TransposedDominatorAdjacency<BoundaryAdjacency>{original, inverse}, boundary, quota)};
 }
 
 struct RegionMember { std::size_t region; ControlNodeId local; };

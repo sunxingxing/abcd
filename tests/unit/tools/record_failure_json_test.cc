@@ -13,6 +13,8 @@ void Check(bool value) {
 
 int main() {
   using namespace abcd;
+  static_assert(source::FailureDomain<analysis::SemanticError>() == "abcd::analysis::SemanticError");
+  static_assert(source::FailureDomain<source::ValueRouteError>() == "abcd::source::ValueRouteError");
   for (const auto origin : {source::SpanOrigin::kInstruction, source::SpanOrigin::kAwaitProtocol}) {
     const source::GeneratedSpan span{{42}, {0, 1, 0},
         {std::numeric_limits<std::size_t>::max(), 21, 37}, origin};

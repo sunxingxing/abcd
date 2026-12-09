@@ -1,5 +1,20 @@
 # 当前状态
 
+## Win32 编译兼容与按平台排队（2026-12-09）
+
+- Windows x86 首轮任务报告了编译器签名差异、SDK `far` 宏冲突、
+  转置邻接视图的模板推导和重复异常处理分支。诊断序列化继续输出
+  相同的限定枚举名。显式指定邻接视图模板参数，沿用同一份边和索引。
+  删除重复分支并避开宏名。首轮另有源码位置宽度错误，已在
+  `d79f6b98d` 修复。
+  [Win32 首轮构建日志](https://github.com/sunxingxing/abcd/actions/runs/48205386465/job/147972889333)
+- 本机五处编译检查和诊断 JSON 测试通过。发行流程对三种架构执行
+  诊断 JSON 测试，连同 CLI 和并行队列测试一起验证。
+- 按平台设置并发组。一个平台上一轮编译耗时较长时，其他平台的
+  新变更可以继续构建，同一平台仍只执行一轮。远端新作业待验证。
+  [发布工作流](../../../.github/workflows/build-abcd.yml) ·
+  [GitHub Jobs 并发规则](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency)
+
 ## 恢复行为、位置与规模回归（2026-12-09）
 
 - 两份 Taro 样本仍通过宿主 setter 的三项操作异常和位置验证。

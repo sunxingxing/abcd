@@ -222,8 +222,6 @@ std::variant<DefaultSignatureProof, DefaultSignatureError> VerifyDefaultSignatur
                                                          : Error::kContext;
   } catch (Error error) {
     return error;
-  } catch (TreeStructureError error) {
-    return error == TreeStructureError::kWorkLimit ? Error::kWorkLimit : Error::kResourceLimit;
   } catch (const std::bad_alloc&) {
     return Error::kResourceLimit;
   } catch (const std::length_error&) {

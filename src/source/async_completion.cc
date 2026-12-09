@@ -1067,16 +1067,16 @@ AsyncCompletion ProveAsyncCompletion(const abc::MethodBody& body,
     const auto layout = waits ? analysis::FindAwaitBranchLayout(base, profile, frame.registers, bytes - scratch)
                               : analysis::AwaitBranchLayout{};
     if (!layout.edits.empty())
-      if (auto far = Rebuild(base, layout.removed, layout.edits, profile,
+      if (auto rebuilt = Rebuild(base, layout.removed, layout.edits, profile,
           [](abc::BodyInstruction&) { return true; }, bytes - scratch)) {
         if (compacted)
-          for (auto& pc : far->original) {
+          for (auto& pc : rebuilt->original) {
             const auto& code = compacted->body.instructions;
             const auto found = std::lower_bound(code.begin(), code.end(), pc,
                 [](const auto& site, abc::CodeOffset value) { return site.offset < value; });
             pc = compacted->original[found - code.begin()];
           }
-        compacted = std::move(far);
+        compacted = std::move(rebuilt);
       }
   } catch (const std::bad_alloc&) { return FunctionEmitError::kResourceLimit;
   } catch (const std::length_error&) { return FunctionEmitError::kResourceLimit; }

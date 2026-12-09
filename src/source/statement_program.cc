@@ -211,7 +211,7 @@ StatementProgram BuildStatementProgram(const FunctionTree& tree, TreeCheckBudget
   graph.incoming = incoming;
   result.dominators = IndexDominators(graph, root, budget);
   if (follow_labels)
-    result.postdominators = IndexDominators(analysis::detail::TransposedDominatorAdjacency{graph, {offsets, incoming}},
+    result.postdominators = IndexDominators(analysis::detail::TransposedDominatorAdjacency<StatementAdjacency>{graph, {offsets, incoming}},
         {static_cast<std::uint32_t>(used)}, budget);
   std::vector<Visit> visits;std::vector<std::uint8_t> colors;
   budget.Array(visits,2*used);budget.Array(colors,used);budget.Array(result.postorder,used);
