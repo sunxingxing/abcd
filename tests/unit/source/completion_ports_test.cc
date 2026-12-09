@@ -124,7 +124,8 @@ int main(int argc, char** argv) {
       ++count;
       continue;
     }
-    if (mode == "retained-return" || mode == "replacement-return" || mode == "unproved-retained-return" || mode == "relay-gate") {
+    if (mode == "retained-return" || mode == "replacement-return" || mode == "unproved-retained-return" ||
+        mode == "relay-gate" || mode == "nested-relay-gate") {
       const auto function = read_in_context([&](const FunctionContext& owner, const PhasedModuleBinding& binding) {
         return Take<FilePhasedFunction>(FilePhasedFunction::Read(*file, header, index, owner, {}, &binding,
             InputCaptureMode::kConditional));
@@ -136,6 +137,41 @@ int main(int argc, char** argv) {
       const auto evaluation = Take<EvaluationPlan>(BuildPhasedEvaluationPlan(graph, {}, IncomingCells::kConditional,
           {}, {}, {}, {}, ClosureWrites::kUnknown, {}, {}, &*view));
       const auto plan = Take<CompletionPlan>(BuildCompletionPlan(graph, view->regions, view->control, evaluation));
+      if (mode == "nested-relay-gate") {
+        const auto& ports = view->ownership.Summary().completion_ports;
+        Check(ports && ports->relay_gates.size() > 1);
+        for (const auto& gate : ports->relay_gates) {
+          const auto& closed = ports->qualified[gate.root];
+          const auto entry = std::get<CompletionEntryIndex>(closed.position).value;
+          Check(!closed.executes && ports->roots[entry] && ports->qualified[*ports->roots[entry]].executes);
+        }
+        const auto& forwarding = view->ownership.Forwarding();
+        Check(!forwarding.closed_dispatches.empty());
+        const auto& first = forwarding.closed_dispatches.front();
+        const auto initial = graph.exceptional_exits[first.original_exit].handler;
+        Check(initial.has_value());
+        const auto catcher = graph.phases[initial->entry.value].input;
+        const auto conditional = std::ranges::find_if(ports->closed_gate_arrivals, [&](const auto& arm) {
+          return arm.premise && arm.premise->catcher == catcher;
+        });
+        Check(conditional != ports->closed_gate_arrivals.end());
+        bool keeps_open = false;
+        for (std::uint32_t e = 0; e < graph.exceptional_exits.size(); ++e) {
+          const auto& exit = graph.exceptional_exits[e];
+          if (exit.handler != initial || forwarding.operations[exit.op.value]) continue;
+          if (!std::ranges::binary_search(forwarding.closed_dispatches,
+                  ProtocolForwarding::ClosedDispatch{e})) keeps_open = true;
+        }
+        Check(keeps_open);
+        auto changed = *ports;
+        auto& forged = changed.closed_gate_arrivals[conditional - ports->closed_gate_arrivals.begin()];
+        forged.premise.reset();
+        const auto replay = VerifyCompletionPorts(view->body, header.profile, graph, view->input, view->regions,
+            view->ownership.Keys(), view->ownership.Scan(), changed);
+        Check(Take<CompletionPortFailure>(replay).kind == CompletionPortError::kActivation);
+        ++count;
+        continue;
+      }
       if (mode == "replacement-return") {
         Check(plan.retained_returns.empty());
       } else if (mode == "unproved-retained-return") {
@@ -184,6 +220,12 @@ int main(int argc, char** argv) {
         auto changed = *certificate;
         const auto arm = std::ranges::lower_bound(changed.closed_gate_arrivals, *other);
         changed.closed_gate_arrivals.insert(arm, *other);
+        Check(Take<CompletionPortFailure>(replay(changed)).kind == CompletionPortError::kActivation);
+        changed = *certificate;
+        const auto selected = std::ranges::lower_bound(changed.closed_gate_arrivals, *observed);
+        // A valid direct arrival cannot be replaced with a cyclic premise
+        // about the same Catch, even if its original edge is unchanged.
+        selected->premise = ClosedGateArrival::Premise{gate.guard.selector, gate.guard.catcher};
         Check(Take<CompletionPortFailure>(replay(changed)).kind == CompletionPortError::kActivation);
         changed = *certificate;
         changed.relay_gates.front().guard.catcher = certificate->entries[index].catcher.value();

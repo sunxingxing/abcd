@@ -32,6 +32,12 @@ unproved arm or a different selector owner. Both builds retain their later
 source census refusal. `post_close_inner_catch.js` keeps an observable handler
 and cannot publish a transparent relay gate.
 
+`nested_relay_closed_gate.js` forwards the same exception through two catches.
+The second catch also receives fresh exceptions directly. O0 and O2 exercise
+the composed closed route through both rethrow exits, retain ordinary close
+roots, and reject a certificate that turns a conditional input into an
+unconditional one.
+
 `caught_body_close.js` catches a close failure from a return inside the inner
 loop body. On success, the same return continues through the outer iterator's
 close. O0 and O2 exercise the shared qualified tail and require an ArkTS output.

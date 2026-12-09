@@ -1711,6 +1711,7 @@ ForOfEmissionView Build(const ValueProgram& g,const ForOfEvaluationInput& source
   const auto copy=[&](auto& to,const auto& from){q.Array(to,from.size());std::copy(from.begin(),from.end(),to.begin());};
   const auto& f=source.ownership.Forwarding();copy(out.forwarding.regions,f.regions);copy(out.forwarding.blocks,f.blocks);copy(out.forwarding.operations,f.operations);copy(out.forwarding.exits,f.exits);
   copy(out.forwarding.close_enclosures, f.close_enclosures);
+  copy(out.forwarding.closed_dispatches, f.closed_dispatches);
   q.Array(out.loops,plan.identity.loops.size());q.Array(out.wrappers,control.skeleton.loops.size());
   q.Require(control.units.size() <= UINT32_MAX, Error::kResourceLimit);
   q.Array(out.ports,plan.events.ports.size());q.Array(out.close_blocks,g.blocks.size());
@@ -1910,7 +1911,7 @@ ForOfEmissionView Build(const ValueProgram& g,const ForOfEvaluationInput& source
         (out.close_stages.transfers.empty() || !out.close_stages.transfers[route.close.value]));
     close->yield = route.yield;
   }
-  out.allocated_bytes=out.loops.capacity()*sizeof(ForOfEmissionLoop)+out.wrappers.capacity()*sizeof(out.wrappers[0])+out.closes.Bytes()+out.ports.capacity()*sizeof(ForOfClosePort)+out.close_blocks.capacity()+out.forwarding.regions.capacity()*sizeof(out.forwarding.regions[0])+(out.forwarding.blocks.capacity()+out.forwarding.operations.capacity()+out.forwarding.exits.capacity())*sizeof(std::optional<TryId>)+out.forwarding.close_enclosures.capacity()*sizeof(TryId);
+  out.allocated_bytes=out.loops.capacity()*sizeof(ForOfEmissionLoop)+out.wrappers.capacity()*sizeof(out.wrappers[0])+out.closes.Bytes()+out.ports.capacity()*sizeof(ForOfClosePort)+out.close_blocks.capacity()+out.forwarding.regions.capacity()*sizeof(out.forwarding.regions[0])+(out.forwarding.blocks.capacity()+out.forwarding.operations.capacity()+out.forwarding.exits.capacity())*sizeof(std::optional<TryId>)+out.forwarding.close_enclosures.capacity()*sizeof(TryId)+out.forwarding.closed_dispatches.capacity()*sizeof(ProtocolForwarding::ClosedDispatch);
   out.allocated_bytes += out.throw_routes.capacity() * sizeof(out.throw_routes[0]) +
       out.close_stages.entries.capacity() * sizeof(out.close_stages.entries[0]) +
       out.close_stages.assignments.capacity() * sizeof(out.close_stages.assignments[0]) +
@@ -2009,7 +2010,7 @@ std::variant<std::uint64_t,ForOfIterationFailure> VerifyForOfEmissionView(
     const analysis::ValueProgram& g,const ForOfEvaluationInput& i,const ForOfEvaluationPlan& p,
     const ForOfEmissionView& view,analysis::SemanticBudget b, const EvaluationPlan* evaluation) {
   auto built=BuildForOfEmissionView(g,i,p,b,evaluation);if(const auto* f=std::get_if<ForOfIterationFailure>(&built))return *f;
-  const auto& actual=std::get<ForOfEmissionView>(built);const auto cost=view.loops.size()+view.wrappers.size()+view.closes.size()+view.closes.Rows().size()+view.ports.size()+view.close_blocks.size()+view.throw_routes.size()+view.forwarding.regions.size()+view.forwarding.blocks.size()+view.forwarding.operations.size()+view.forwarding.exits.size()+view.forwarding.close_enclosures.size();
+  const auto& actual=std::get<ForOfEmissionView>(built);const auto cost=view.loops.size()+view.wrappers.size()+view.closes.size()+view.closes.Rows().size()+view.ports.size()+view.close_blocks.size()+view.throw_routes.size()+view.forwarding.regions.size()+view.forwarding.blocks.size()+view.forwarding.operations.size()+view.forwarding.exits.size()+view.forwarding.close_enclosures.size()+view.forwarding.closed_dispatches.size();
   const auto& copies = view.exit_copies;
   // Lexical lifetime verification checks the control view with no phi plan.
   // Copy placement is checked only against its additional evaluation input.

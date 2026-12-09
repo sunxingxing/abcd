@@ -1518,7 +1518,20 @@ class Derivation {
       }
       return memo[root.value] == Truth::kTrue;
     };
+    using Premise = ClosedGateArrival::Premise;
     std::pmr::set<SsaValueId> checked_selectors(&q_.memory);
+    std::pmr::vector<Premise> pending_selectors(&q_.memory);
+    const auto enqueue = [&](Premise premise) {
+      if (checked_selectors.insert(premise.selector).second) pending_selectors.push_back(premise);
+    };
+    const auto catch_value = [&](SsaValueId value) -> std::optional<Premise> {
+      const auto selector = deps_[value.value].copy_root;
+      const auto* merged = std::get_if<PhiValue>(&in_.ssa.Values()[selector.value].origin);
+      if (!merged) return {};
+      const ExceptionNodeId catcher{merged->block.value};
+      if (Node(catcher).phase != ExceptionPhase::kCatch) return {};
+      return Premise{selector, catcher};
+    };
     for (auto& close : entries.closes) {
       q_.Step();
       if (!demanded[close.protocol.value]) continue;
@@ -1543,29 +1556,39 @@ class Derivation {
         entry.closed_guard = value && (prove(*value) || known_true(*value, entry.entry.edge));
         if (!value || entry.closed_guard || !entry.catcher ||
             entry.entry.pending.kind != PendingCompletionKind::kThrow) continue;
-        const auto selector = deps_[value->value].copy_root;
-        const auto* merged = std::get_if<PhiValue>(&in_.ssa.Values()[selector.value].origin);
-        if (!merged) continue;
-        const ExceptionNodeId catcher{merged->block.value};
-        if (catcher == *entry.catcher || Node(catcher).phase != ExceptionPhase::kCatch) continue;
+        const auto premise = catch_value(*value);
+        if (!premise || premise->catcher == *entry.catcher) continue;
         if (entries.closed_gate_selections.size() == entries.closed_gate_selections.capacity())
           q_.Reserve(entries.closed_gate_selections,
               std::max(std::size_t{1}, 2 * entries.closed_gate_selections.capacity()));
-        entries.closed_gate_selections.push_back({entry.entry.edge, selector, catcher});
-        if (!checked_selectors.insert(selector).second) continue;
-        for (const auto& arm : in_.ssa.Inputs(selector)) {
-          q_.Step();
-          const auto* incoming = std::get_if<SsaEdge>(&arm.edge);
-          if (!incoming) continue;
-          const CompletionEdge edge{{incoming->source.value}, incoming->successor};
-          if (!(reachable[edge.source.value].arcs & (std::uint8_t{1} << edge.successor)) ||
-              Node(edge.source).successors[edge.successor].kind != ExceptionArcKind::kException ||
-              (!prove(arm.value) && !known_true(arm.value, edge))) continue;
-          if (entries.closed_gate_arrivals.size() == entries.closed_gate_arrivals.capacity())
-            q_.Reserve(entries.closed_gate_arrivals,
-                std::max(std::size_t{1}, 2 * entries.closed_gate_arrivals.capacity()));
-          entries.closed_gate_arrivals.push_back({selector, edge});
+        entries.closed_gate_selections.push_back({entry.entry.edge, premise->selector, premise->catcher});
+        enqueue(*premise);
+      }
+    }
+    for (std::size_t i = 0; i < pending_selectors.size(); ++i) {
+      q_.Step();
+      const auto current = pending_selectors[i];
+      for (const auto& arm : in_.ssa.Inputs(current.selector)) {
+        q_.Step();
+        const auto* incoming = std::get_if<SsaEdge>(&arm.edge);
+        if (!incoming) continue;
+        const CompletionEdge edge{{incoming->source.value}, incoming->successor};
+        if (!(reachable[edge.source.value].arcs & (std::uint8_t{1} << edge.successor)) ||
+            Node(edge.source).successors[edge.successor].kind != ExceptionArcKind::kException) continue;
+        std::optional<Premise> premise;
+        if (!prove(arm.value) && !known_true(arm.value, edge)) {
+          premise = catch_value(arm.value);
+          // A different Catch's value stays conditional until the exact
+          // forwarding dispatch is matched. A re-entry through this Catch
+          // cannot use a previous activation's selected SSA input.
+          if (!premise || premise->catcher == current.catcher ||
+              !Dominates(premise->catcher, edge.source)) continue;
+          enqueue(*premise);
         }
+        if (entries.closed_gate_arrivals.size() == entries.closed_gate_arrivals.capacity())
+          q_.Reserve(entries.closed_gate_arrivals,
+              std::max(std::size_t{1}, 2 * entries.closed_gate_arrivals.capacity()));
+        entries.closed_gate_arrivals.push_back({current.selector, edge, premise});
       }
     }
     const auto less = [&](const auto& a, const auto& b) { q_.Step(); return a < b; };

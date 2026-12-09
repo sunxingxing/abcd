@@ -56,11 +56,18 @@ struct ProtocolForwarding {
   // Independently checked protected bodies can enclose close actions. The
   // forwarding handler itself is always disjoint from the close forest.
   std::vector<analysis::TryId> close_enclosures;
+  struct ClosedDispatch {
+    std::uint32_t original_exit;
+    auto operator<=>(const ClosedDispatch&) const = default;
+  };
+  // Sorted by original exit. These routes reach an alternate completion
+  // root after composing the exact selected input at each forwarded Catch.
+  std::vector<ClosedDispatch> closed_dispatches;
   std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;
   bool operator==(const ProtocolForwarding& b) const {
     return regions==b.regions && blocks==b.blocks && operations==b.operations && exits==b.exits &&
-        close_enclosures==b.close_enclosures;
+        close_enclosures==b.close_enclosures && closed_dispatches==b.closed_dispatches;
   }
 };
 [[nodiscard]] std::variant<ProtocolForwarding, ForInFailure> AnalyzeProtocolForwarding(

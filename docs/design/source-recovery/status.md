@@ -2567,6 +2567,27 @@ WebPiP 使用 `--bundle-descriptor /system/etc/window/resources/web_pip_content.
   `6755845/loadActivities`，正式诊断仍在 PC `92279`。未运行全库回归，
   未修改恢复规则。验证构建包含工作区原有的默认参数改动。
   [恢复正式入口后的定向清单](../../../artifacts/decompile/goal-recent-nested-close-selector-restored/6753416/manifest.json)
+- 关闭入口分析现在区分直接已关闭的来边与取自更早 catch 的合流输入。转发
+  分析沿已有的处理器拓扑从目的地回算，按每条原始重抛匹配合流输入，并要求所有出口
+  都保留同一迭代器的关闭旁路。拓扑排布和源码回放共用按原异常出口索引的证明。
+  回放还独立要求各关闭旁路收敛到同一个源码目标。各选择、SSA 输入和转发
+  出口只访问一次，额外查找使用排序索引。
+- 新增 SDK O0/O2 的 `nested_relay_closed_gate`。更外层 catch 同时接收直接异常
+  和前一层的重抛，并带有两个可达的重抛出口。原先只按单层查找无法为这些
+  来边发布嵌套关闭证明。两档端口测试验证复合来边、同处理器的普通关闭根，
+  以及将条件输入篡改为无条件时的拒绝。两档源码仍有独立的表达式归属拒绝。
+  [夹具和校验](../../../tests/fixtures/isa/completion_ports/README.md)
+- 真实记录的 PC `97901` 隔离复验中，原 PC `21753` 通过续接摆放检查，
+  102 个原异常出口取得复合关闭证明，分相构建成功。将隔离图交给后续阶段
+  也可生成 `loadActivities`。该实验在 PC `97901` 让所有到达该点的路径提前
+  返回，不能作为原方法的源码发布或语义验证。正式输入仍需处理 PC `92279`
+  的词法异常帧合流，并保留可正常继续的帧状态。
+  [隔离实验清单](../../../artifacts/decompile/goal-recent-composed-experimental-downstream/6753416/manifest.json)
+- 撤回全部探针后，14 项定向 CTest 通过。真实记录和
+  `reanchored_close_cleanup` O0/O2 的 30 份制品与保留基线逐字节一致。
+  真实记录仍为部分恢复，唯一省略成员为 `6755845/loadActivities`。
+  验证构建含工作区原有的默认参数改动，未运行全库回归。
+  [正式定向清单](../../../artifacts/decompile/goal-recent-composed-forwarding-verified/6753416/manifest.json)
 
 ## 外部动态 ABC · 分相短路臂中的嵌套调用实参（2026-12-08）
 

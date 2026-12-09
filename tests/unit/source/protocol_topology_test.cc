@@ -59,7 +59,8 @@ void SharedExitAtCapacity() {
     }
   }
   ControlQuota budget(SemanticBudget{});
-  const auto enclosed = ComposeOrdinaryEnclosures(std::move(base), plan, graph, {}, budget, nullptr);
+  const auto enclosed = ComposeOrdinaryEnclosures(std::move(base), plan, graph, {}, budget, nullptr,
+      nullptr, ProtocolForwarding{});
   const auto target = [&](EdgeId original) {
     const auto arc = std::ranges::find_if(enclosed.mapping.arcs,
         [&](const auto& mapped) { return mapped.edge == original; });
