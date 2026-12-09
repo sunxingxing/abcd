@@ -17,6 +17,12 @@
 - 上一轮 `f294f8623` 的全量 CTest 共 1,469 项，1,378 通过、88 失败、3 跳过。本节三项
   在该次全量结果中失败，主线全量复扫需纳入这三项定向修复。
   [全量结果](../../../artifacts/decompile/main-goal-full-tests-after-earlier-operand/20261209-140245/summary.json)
+- `2cef5f632` 的首次整包对照发现 34 条默认参数写入被误判。它们的写入已通过原始签名
+  证明并移到调用入口，残余方法里的对应指令确实不可达。写入校验先识别这类签名承诺，
+  两条路径各自保留原有证明。34 条定向复验全部完整；修正后 `big.abc` 8 worker 普通
+  导出 47.19 秒，峰值 RSS 606,191,616 字节，13,965 份源码逐字节一致。
+  [定向结果](../../../artifacts/decompile/main-goal-lexical-store-signature-guard/selected/manifest.json) ·
+  [整包对照](../../../artifacts/decompile/main-goal-lexical-store-signature-full-big/20261209-142804/measurement.json)
 
 ## 多层条件选区中的内层调用（2026-12-09）
 

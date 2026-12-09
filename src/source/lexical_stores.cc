@@ -67,13 +67,15 @@ class StoreCheck {
       if (!std::holds_alternative<analysis::LexicalStore>(instructions_[i].operation)) continue;
       const bool captured = captured_[i];
       const auto operation = graph_.input.sites[i];
-      if (!before_.empty() && before_[i] && !input_environments_->Reachable(before_[i]->value)) {
+      // A parameter store already proved by the original signature may be
+      // unreachable in the working body because its execution moved to entry.
+      const bool moved = !phased_signature.empty() && phased_signature[i];
+      if (!moved && !before_.empty() && before_[i] && !input_environments_->Reachable(before_[i]->value)) {
         CheckUnreachableStore(i, operation);
         continue;
       }
       ++result_.stores;
       result_.captured += captured;
-      const bool moved = !phased_signature.empty() && phased_signature[i];
       if (moved) {
         Require(target_.tree.phased_defaults != nullptr && !captured, Error::kStore);
         const auto op = graph_.input.sites[i];
