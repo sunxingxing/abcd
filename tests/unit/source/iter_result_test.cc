@@ -19,15 +19,17 @@ namespace {
 using namespace abcd;
 using namespace abcd::analysis;
 using namespace abcd::source;
-enum class Composition { kRoot, kEmptyObject, kBufferedObject, kCall, kShared };
+enum class Composition { kRoot, kEmptyObject, kBufferedObject, kCall, kShared, kSharedBuffered };
 std::uint8_t Op(abc::Opcode code) { return static_cast<std::uint8_t>(code); }
 abc::MethodBody Body(std::uint32_t count, bool computed, bool boolean, bool caught, Composition composition = Composition::kRoot) {
   const std::uint8_t parameter = composition == Composition::kRoot ? 2 : 3;
+  const bool shared = composition == Composition::kShared || composition == Composition::kSharedBuffered;
+  const bool buffered = composition == Composition::kBufferedObject || composition == Composition::kSharedBuffered;
   std::vector<std::uint8_t> code;
   for (std::uint32_t i = 0; i < count; ++i) {
     if (composition == Composition::kEmptyObject || composition == Composition::kShared)
       code.insert(code.end(), {Op(abc::Opcode::kCREATEEMPTYOBJECT), Op(abc::Opcode::kSTA_V8), 2});
-    if (composition == Composition::kBufferedObject) code.insert(code.end(),
+    if (buffered) code.insert(code.end(),
         {Op(abc::Opcode::kCREATEOBJECTWITHBUFFER_IMM8_ID16), 0, 0, 0, Op(abc::Opcode::kSTA_V8), 2});
     if (composition == Composition::kCall) code.insert(code.end(),
         {Op(abc::Opcode::kLDA_V8), 5, Op(abc::Opcode::kLDOBJBYNAME_IMM8_ID16), 0, 2, 0,
@@ -41,10 +43,10 @@ abc::MethodBody Body(std::uint32_t count, bool computed, bool boolean, bool caug
     code.insert(code.end(), {Op(abc::Opcode::kCREATEITERRESULTOBJ_V8_V8),
         static_cast<std::uint8_t>(computed ? 0 : parameter),
         static_cast<std::uint8_t>(computed || boolean ? 1 : parameter + 1)});
-    if (composition == Composition::kShared) code.insert(code.end(), {Op(abc::Opcode::kSTA_V8), 0});
-    if (composition == Composition::kEmptyObject || composition == Composition::kBufferedObject || composition == Composition::kShared)
+    if (shared) code.insert(code.end(), {Op(abc::Opcode::kSTA_V8), 0});
+    if (composition == Composition::kEmptyObject || buffered || shared)
       code.insert(code.end(), {Op(abc::Opcode::kSTOWNBYNAME_IMM8_ID16_V8), 0, 2, 0, 2,
-          Op(abc::Opcode::kLDA_V8), static_cast<std::uint8_t>(composition == Composition::kShared ? 0 : 2)});
+          Op(abc::Opcode::kLDA_V8), static_cast<std::uint8_t>(shared ? 0 : 2)});
     if (composition == Composition::kCall) code.insert(code.end(),
         {Op(abc::Opcode::kSTA_V8), 0, Op(abc::Opcode::kLDA_V8), 2,
          Op(abc::Opcode::kCALLTHIS1_IMM8_V8_V8), 0, 5, 0});
@@ -129,11 +131,21 @@ void Run(abc::ProfileId profile, bool phased, std::uint32_t count, bool computed
   }
   test::Check(creations.size() == count);
   const auto scheduled = phased ? BuildPhasedEvaluationPlan(graph) : BuildEvaluationPlan(graph);
-  if (composition == Composition::kShared) {
-    test::Check(std::holds_alternative<EvaluationFailure>(scheduled)); return;
-  }
   test::Check(std::holds_alternative<EvaluationPlan>(scheduled));
   const auto evaluation = std::get<EvaluationPlan>(scheduled);
+  const bool shared = composition == Composition::kShared || composition == Composition::kSharedBuffered;
+  const bool buffered = composition == Composition::kBufferedObject || composition == Composition::kSharedBuffered;
+  if (shared) {
+    test::Check(evaluation.literals.has_value());
+    // Only the final result is subsequently returned as well as stored.
+    const auto creation = creations.back();
+    test::Check(evaluation.literals->nested.empty() || !evaluation.literals->nested[creation.value]);
+    test::Check(evaluation.operations[creation.value].temporary.has_value());
+    auto forged = evaluation;
+    forged.operations[creation.value].temporary.reset();
+    const auto checked = phased ? VerifyPhasedEvaluationPlan(graph, forged) : VerifyEvaluationPlan(graph, forged);
+    test::Check(std::holds_alternative<EvaluationFailure>(checked));
+  }
   if (composition == Composition::kEmptyObject || composition == Composition::kBufferedObject) {
     test::Check(evaluation.literals.has_value());
     for (const auto creation : creations) {
@@ -158,7 +170,7 @@ void Run(abc::ProfileId profile, bool phased, std::uint32_t count, bool computed
       constants[i] = AggregateConstant{0, 1};
     if (std::holds_alternative<ValueIterResult>(graph.ops[i].operation)) constants[i] = IterResultConstant{{0}, {1}};
   }
-  const std::vector<ConstantProperty> properties = composition == Composition::kBufferedObject ?
+  const std::vector<ConstantProperty> properties = buffered ?
       std::vector<ConstantProperty>{{NameId{4}, NullLiteral{}}} : std::vector<ConstantProperty>{};
   const ExpressionConstants resolved{constants, syntax.names.size(), 0, {}, properties};
   FunctionTree tree;
@@ -166,16 +178,25 @@ void Run(abc::ProfileId profile, bool phased, std::uint32_t count, bool computed
   std::optional<ExceptionPlan> regions;
   std::optional<ExceptionControl> exception_control;
   std::optional<ExceptionTreeInput> context;
+  const auto check_missing_key = [](const auto& built) {
+    test::Check(std::holds_alternative<FunctionTreeFailure>(built));
+    const auto& failure = std::get<FunctionTreeFailure>(built);
+    test::Check(failure == FunctionTreeError::kExpression);
+    const auto* detail = std::get_if<ExpressionFailure>(&failure.cause);
+    test::Check(detail && *detail == ExpressionError::kConstant);
+  };
   if (phased) {
     regions = std::get<ExceptionPlan>(BuildExceptionPlan(body, graph, *input));
     exception_control = std::get<ExceptionControl>(BuildExceptionControl(body, graph, *input, *regions));
     context.emplace(ExceptionTreeInput{body, *input, *regions, *exception_control});
     const auto built = BuildExceptionFunctionDraft(graph, *context, evaluation, syntax, resolved, {});
+    if (composition == Composition::kShared) { check_missing_key(built); return; }
     test::Check(std::holds_alternative<ExceptionFunctionDraft>(built));
     tree = std::get<ExceptionFunctionDraft>(built).tree;
   } else {
     control = std::get<ControlPlan>(BuildControlPlan(graph));
     const auto built = BuildFunctionTree(graph, *control, evaluation, syntax, resolved);
+    if (composition == Composition::kShared) { check_missing_key(built); return; }
     test::Check(std::holds_alternative<ConstructedFunction>(built));
     tree = std::get<ConstructedFunction>(built).tree;
   }
@@ -188,7 +209,7 @@ void Run(abc::ProfileId profile, bool phased, std::uint32_t count, bool computed
   const auto& original = std::get<TreeSemantics>(semantics).flow.original;
   test::Check(original != nullptr);
   if (count <= 2) test::CheckProtocolValues(tree, *original, creations);
-  test::Check(tree.properties.size() == count * (composition == Composition::kEmptyObject || composition == Composition::kBufferedObject ? 3 : 2) && tree.recovery_issues.empty());
+  test::Check(tree.properties.size() == count * (composition == Composition::kEmptyObject || buffered ? 3 : 2) && tree.recovery_issues.empty());
   if (count <= 2) {
     auto wrong = tree; std::swap(wrong.properties[0], wrong.properties[1]);
     test::Check(std::holds_alternative<TreeSemanticError>(verify(wrong)));
@@ -224,6 +245,10 @@ void Run(abc::ProfileId profile, bool phased, std::uint32_t count, bool computed
 int main(int argc, char** argv) {
   if (argc == 2) {
     const std::string_view option{argv[1]};
+    if (option == "--shared-buffer-source") {
+      Run(abc::ProfileId::kDynamic1206, true, 1, true, false, true, Composition::kSharedBuffered);
+      return 0;
+    }
     if (option == "--nested-source" || option == "--nested-buffer-source" || option == "--call-source") {
       Run(abc::ProfileId::kDynamic1206, true, 1, true, false, true, option == "--call-source" ? Composition::kCall :
           option == "--nested-buffer-source" ? Composition::kBufferedObject : Composition::kEmptyObject); return 0;
@@ -246,7 +271,10 @@ int main(int argc, char** argv) {
           Run(profile, phased, count, true, false, false, composition);
           Run(profile, phased, count, false, true, false, composition);
         }
-        if (count <= 2) Run(profile, phased, count, false, false, false, Composition::kShared);
+        if (count <= 2) {
+          Run(profile, phased, count, false, false, false, Composition::kShared);
+          Run(profile, phased, count, false, false, false, Composition::kSharedBuffered);
+        }
       }
   }
 }

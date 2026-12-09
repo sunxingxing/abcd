@@ -82,4 +82,25 @@ for (const fn of [nested, buffered]) {
   Object.defineProperty(prototype, 'result', {set() {assert.fail('inherited setter');}, configurable: true});
   try {record(fn({value: null, done: false}).result, null, false);} finally {delete prototype.result;}
 }
+const shared = load('--shared-buffer-source');
+const sharedPrototype = Object.getPrototypeOf(shared({value: null, done: false}));
+Object.defineProperty(sharedPrototype, 'result', {
+  set() {assert.fail('buffer update reached inherited setter');}, configurable: true
+});
+try {
+  for (const value of values) for (const done of values) for (const fail of [0, 1, 2]) {
+    const trace = [];
+    const input = {
+      get value() {trace.push('value'); if (fail === 1) throw value; return value;},
+      get done() {trace.push('done'); if (fail === 2) throw value; return done;}
+    };
+    const result = shared(input);
+    assert.deepEqual(trace, fail === 1 ? ['value'] : ['value', 'done']);
+    if (fail) assert.ok(Object.is(result, value));
+    else record(result, value, done);
+    ++cases;
+  }
+} finally {
+  delete sharedPrototype.result;
+}
 console.log(`${cases} composed iterator-result identity, getter, receiver and exception cases passed`);
