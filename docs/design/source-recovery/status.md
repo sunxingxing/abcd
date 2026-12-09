@@ -1,5 +1,21 @@
 # 当前状态
 
+## 宿主迭代记录、关闭帧与循环绑定复验（2026-12-09）
+
+- 6612034、6629952、6792710、6900048、6917464 使用精确宿主迭代绑定
+  均通过严格导出，五份源码逐字节匹配此前宿主产物，并通过 Node 语法检查。
+  宿主迭代行为套件通过 86 组对照，本次没有运行完整 Ark 应用。
+  [严格导出目录](../../../artifacts/decompile/goal-exact-host-ready)
+- 1889231 的 `WebMessageScheduler` 仍在部分恢复。方法 1889607 的处理器
+  PC 607 保留三条关闭相关来边，PC 633 标记模块入口帧访问。生成源码与原定向
+  产物逐字节一致，并通过模块语法检查。
+  [定向清单](../../../artifacts/decompile/goal-web-message-current/1889231/manifest.json)
+- `binding_interference_test` 区分直线路径的槽复用与循环声明的独立存储。
+  包含复序和作用域边界变体，保持预算检查。其独立源码套件含 1,301 份产物、
+  201,884 组行为对照和 158 个变造反例。绑定、宿主迭代及关闭帧五项 CTest 通过。
+- Win32 发布任务也通过三个 CI 定向测试并上传产物。
+  [Win32 CI](https://github.com/sunxingxing/abcd/actions/runs/48303600557/job/148302077225)
+
 ## 条件帧复验与跨块字面量检查（2026-12-09）
 
 - `SCShopCartConfigManager`（3816779）和 `PDProductDetailConfigManager`（6110940）

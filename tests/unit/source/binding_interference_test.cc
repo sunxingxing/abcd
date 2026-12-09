@@ -382,7 +382,11 @@ std::uint64_t NarrowedShadow(bool loop,bool inside,unsigned count,bool reverse,b
   f.Finish(roots,reverse);Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(tree)));
   const auto loops=std::get<LoopSyntax>(PlanLoopSyntax(tree));const auto nullish=std::get<NullishSyntax>(PlanNullishSyntax(tree));
   const auto bindings=std::get<BindingInitializers>(PlanBindingInitializers(tree,loops,nullish));
-  Check(bindings.Storage({3})==SymbolId{3});Check(bindings.Storage({4})==SymbolId{inside?4U:3U});
+  // Loop declaration placement retains the saved value in its own slot.
+  // The straight-line case can reuse the slot once the narrowed shadow ends.
+  const bool merged = !loop && !inside;
+  Check(bindings.Storage({3}) == SymbolId{3});
+  Check(bindings.Storage({4}) == SymbolId{merged ? 3U : 4U});
   if(loop){const auto at=reverse?tree.statements.size()-1-looping->value:looping->value;Check(bindings.loop_declarations[at].has_value());}
   if(!count) {
     Check(std::holds_alternative<BindingInitializers>(PlanBindingInitializers(tree,loops,nullish,{bindings.allocated_bytes,bindings.work})));
@@ -390,7 +394,7 @@ std::uint64_t NarrowedShadow(bool loop,bool inside,unsigned count,bool reverse,b
     Check(std::get<TreeStructureError>(PlanBindingInitializers(tree,loops,nullish,{bindings.allocated_bytes,bindings.work-1}))==TreeStructureError::kWorkLimit);
   }
   std::ostringstream output;Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree,output)));
-  if(emit)*fixture_output<<nlohmann::json{{"form",30+(loop?1:0)+(inside?2:0)},{"count",count},{"reverse",reverse},{"merged",!inside},{"source",output.str()}}<<'\n';
+  if(emit)*fixture_output<<nlohmann::json{{"form",30+(loop?1:0)+(inside?2:0)},{"count",count},{"reverse",reverse},{"merged",merged},{"source",output.str()}}<<'\n';
   return bindings.work;
 }
 std::uint64_t RetiringCopies(unsigned form,unsigned count,bool reverse,bool emit){
