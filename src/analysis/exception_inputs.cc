@@ -152,8 +152,18 @@ std::variant<ExceptionInputProof, ExceptionInputFailure> VerifyExceptionInputs(
     while (cursor < reads.size() && reads[cursor].instruction.value == i) {
       if (!charge()) return fail(Error::kResourceLimit, pc, id);
       const auto& read = reads[cursor++];
-      if (node.phase != ExceptionPhase::kBefore || !environments.Reachable(i))
+      if (node.phase != ExceptionPhase::kBefore)
         return fail(Error::kMismatchedAnalysis, pc, id, read.value);
+      if (!environments.Reachable(i)) {
+        // Both inputs have the same verified owner. Only the renewal view
+        // excluded lexical allocation failures, so the scalar graph needs
+        // to be built under the same policy before replay can continue.
+        const auto* renewal = environments.renewal.get();
+        const bool resource_only = renewal && !renewal->proof.excluded.empty() &&
+            renewal->proof.alternative_arrivals.empty();
+        return fail(resource_only ? Error::kResourceReachability : Error::kMismatchedAnalysis,
+            pc, id, read.value);
+      }
       if (read.value.value >= values.Facts().size())
         return fail(Error::kMismatchedAnalysis, pc, id, read.value);
       if (snapshot) {

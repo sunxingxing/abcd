@@ -96,7 +96,9 @@ enum class ExceptionalCompletion : std::uint8_t {
 enum class ExceptionCause : std::uint8_t { kUnclassified, kResourceExhaustion };
 // Exceptional completion may be narrowed by the owner of the phase graph.
 // The raw replay still uses the original instruction identity and dispatch.
-enum class ExceptionRefinement : std::uint8_t { kNone, kInertNumeric, kNamedTdz };
+enum class ExceptionRefinement : std::uint8_t {
+  kNone, kInertNumeric, kNamedTdz, kLexicalAllocationResource
+};
 struct SemanticEffects {
   RegisterEffect normal_registers;
   LanguageEffect normal = LanguageEffect::kNone;
@@ -255,6 +257,18 @@ struct SemanticInstruction {
   // original bytecode provenance when an owning transformation supplied it.
   std::optional<abc::CodeOffset> origin;
 };
+// The pinned lifter proves that this allocation has no language exception.
+// A source owner may exclude its resource failure while keeping the success path.
+[[nodiscard]] inline bool HasLexicalAllocationResourceFailure(const SemanticInstruction& instruction) {
+  return std::holds_alternative<PushEnvironment>(instruction.operation) &&
+      instruction.effects.exceptional == ExceptionalCompletion::kMayThrow &&
+      instruction.effects.exception_cause == ExceptionCause::kResourceExhaustion;
+}
+inline void ExcludeLexicalAllocationResourceFailure(SemanticEffects& effects) {
+  effects.exceptional = ExceptionalCompletion::kImpossible;
+  effects.before_throw = LanguageEffect::kNone;
+  effects.exception_refinement = ExceptionRefinement::kLexicalAllocationResource;
+}
 // A scope exit changes the current frame without touching its cells, the
 // pending value or user code. Consumers still prove the frame transition
 // and its position in the original control flow.

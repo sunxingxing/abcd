@@ -7,7 +7,8 @@
 
 namespace abcd::analysis {
 enum class ExceptionInputError : std::uint8_t {
-  kMismatchedAnalysis, kInternalValue, kResourceLimit, kArgumentOwner
+  kMismatchedAnalysis, kInternalValue, kResourceLimit, kArgumentOwner,
+  kResourceReachability
 };
 struct ExceptionInputFailure {
   ExceptionInputError kind;

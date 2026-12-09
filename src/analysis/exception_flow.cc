@@ -112,7 +112,8 @@ ExceptionFlowResult Build(const abc::MethodBody& body,
     FlowUse use, PrivateNameUse private_names, ExceptionDispatch* retained_dispatch,
     std::span<const PrivateFieldSite> private_fields = {},
     std::span<const PrivateInstallationSite> private_installations = {},
-    NormalFlow* retained_normal = nullptr) {
+    NormalFlow* retained_normal = nullptr,
+    LexicalAllocationFailures lexical_allocations = LexicalAllocationFailures::kObservable) {
   if (frame && frame->registers != frame_size)
     return SemanticFailure{SemanticError::kMalformedInstruction, {}};
   auto normal = BuildNormalFlow(body, {budget.bytes});
@@ -170,6 +171,12 @@ ExceptionFlowResult Build(const abc::MethodBody& body,
       charge();
       const auto& site = body.instructions[i];
       auto lifted = lifter.Lift(site);
+      if (auto* instruction = std::get_if<SemanticInstruction>(&lifted);
+          instruction && lexical_allocations == LexicalAllocationFailures::kExcluded &&
+          HasLexicalAllocationResourceFailure(*instruction)) {
+        ExcludeLexicalAllocationResourceFailure(instruction->effects);
+        result.has_exception_refinements = true;
+      }
       if (auto* failure = std::get_if<SemanticFailure>(&lifted)) {
         const bool generator = failure->kind == SemanticError::kUnnormalizedGeneratorEntry;
         if (generator) {
@@ -267,9 +274,11 @@ ExceptionFlowResult BuildExceptionFlow(const abc::MethodBody& body,
     std::span<const YieldSite> yields, std::span<const PatternSite> patterns,
     PrivateNameUse private_names, ExceptionDispatch* retained_dispatch,
     std::span<const PrivateFieldSite> private_fields,
-    std::span<const PrivateInstallationSite> private_installations) {
+    std::span<const PrivateInstallationSite> private_installations,
+    LexicalAllocationFailures lexical_allocations) {
   return Build(body, profile, frame_size, budget, awaits, frame, yields, patterns,
-               FlowUse::kSource, private_names, retained_dispatch, private_fields, private_installations);
+               FlowUse::kSource, private_names, retained_dispatch, private_fields, private_installations,
+               nullptr, lexical_allocations);
 }
 
 ExceptionFlowResult BuildCaptureFlow(const abc::MethodBody& body,

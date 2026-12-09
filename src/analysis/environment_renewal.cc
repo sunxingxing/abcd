@@ -241,10 +241,7 @@ struct Builder {
           remaining_arrivals = remaining_arrivals.subspan(1);
         }
         if (edge.kind == ExceptionArcKind::kException &&
-            f.instructions[node.instruction.value].effects.exception_cause ==
-                ExceptionCause::kResourceExhaustion &&
-            std::holds_alternative<PushEnvironment>(
-                f.instructions[node.instruction.value].operation) &&
+            HasLexicalAllocationResourceFailure(f.instructions[node.instruction.value]) &&
             out.resources == EnvironmentRenewalResources::kExcluded) {
           out.excluded.push_back({{n}, edge.target});
           continue;

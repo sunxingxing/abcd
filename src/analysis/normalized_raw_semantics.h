@@ -41,6 +41,14 @@ class NormalizedRawSemantics final : public RawEventSemantics {
     switch (proof) {
       case ExceptionRefinement::kNone:
         return false;
+      case ExceptionRefinement::kLexicalAllocationResource:
+        if (!HasLexicalAllocationResourceFailure(raw) ||
+            !std::holds_alternative<PushEnvironment>(refined.operation) ||
+            refined.effects.exceptional != ExceptionalCompletion::kImpossible ||
+            refined.effects.exception_cause != ExceptionCause::kResourceExhaustion ||
+            refined.effects.before_throw != LanguageEffect::kNone) return false;
+        ExcludeLexicalAllocationResourceFailure(raw.effects);
+        return true;
       case ExceptionRefinement::kInertNumeric: {
         const auto* assignment = std::get_if<ScalarAssignment>(&raw.operation);
         const auto* unary = assignment ? std::get_if<UnaryExpression>(&assignment->expression) : nullptr;

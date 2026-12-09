@@ -47,6 +47,7 @@ struct ExceptionFlowBudget {
   // validation has its own byte admission, not this work counter.
   std::uint64_t graph_work = kDefaultSemanticWork;
 };
+enum class LexicalAllocationFailures : std::uint8_t { kObservable, kExcluded };
 
 // Before nodes read inputs and execute effects; only Commit nodes define the
 // normal register destination. Exception arcs bypass Commit and enter a Catch
@@ -86,6 +87,7 @@ struct ExceptionFlowBudget {
     PrivateNameUse private_names = PrivateNameUse::kRejectUnproved,
     ExceptionDispatch* retained_dispatch = nullptr,
     std::span<const PrivateFieldSite> private_fields = {},
-    std::span<const PrivateInstallationSite> private_installations = {});
+    std::span<const PrivateInstallationSite> private_installations = {},
+    LexicalAllocationFailures lexical_allocations = LexicalAllocationFailures::kObservable);
 }  // namespace abcd::analysis
 #endif  // ABCD_ANALYSIS_EXCEPTION_FLOW_H_

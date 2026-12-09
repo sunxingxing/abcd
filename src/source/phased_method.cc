@@ -943,7 +943,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
     analysis::EntryFrameCount entry_frames, std::optional<abc::CodeOffset> generator_invocation_end,
     std::span<const analysis::PrivateFieldSite> private_fields, bool allow_caller_cleanup,
     bool prepare_parameter_prelude, ConstructorReturnRetry* constructor_returns,
-    const ArrayRestStoreGap* raw_rest) {
+    const ArrayRestStoreGap* raw_rest, analysis::LexicalAllocationFailures lexical_allocations) {
   MethodPerformanceScope performance(MethodPhase::kPrepare);
   using namespace analysis;
   try {
@@ -1009,7 +1009,8 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
         : BuildExceptionFlow(body, context.Identity().profile,
         frame.registers, {quota.Remaining().bytes, quota.Remaining().work}, awaits, &frame, yields, patterns,
         PrivateNameUse::kRejectUnproved, nullptr,
-        remapped_fields ? std::span<const PrivateFieldSite>{projected_fields} : private_fields);
+        remapped_fields ? std::span<const PrivateFieldSite>{projected_fields} : private_fields, {},
+        lexical_allocations);
     const auto field_storage = projected_fields.capacity() * sizeof(PrivateFieldSite);
     std::vector<PrivateFieldSite>{}.swap(projected_fields);
     quota.Release(field_storage);
