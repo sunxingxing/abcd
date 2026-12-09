@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {classReference, classLayouts, parseJavaScript} from './class_reference.mjs';
-import {classMethodProfiles, moduleShape, nodes} from './record_style.mjs';
+import {verifyFixtureMethodProfiles, moduleShape, nodes} from './record_style.mjs';
 import {verifySignatures} from './signature_shapes.mjs';
 import {editExpression, memberName, callsMember} from './expression_edits.mjs';
 
@@ -36,7 +36,7 @@ for (const name of Object.keys(sources)) {
   reference[name] = classReference(readFileSync(join(root, 'src', name + '.ts'), 'utf8')).source;
   assert.deepEqual(classLayouts(sources[name]), classLayouts(reference[name]), 'native class representation ' + name);
   verifySignatures(sources[name], reference[name], 'native signatures ' + name);
-  assert.deepEqual(classMethodProfiles(sources[name]), classMethodProfiles(reference[name]), 'native method bodies ' + name);
+  verifyFixtureMethodProfiles(sources[name], reference[name], 'native method bodies ' + name);
 }
 const worker = fileURLToPath(new URL('./push_graph_worker.mjs', import.meta.url));
 const run = (cases, extra = {}, changed = sources) => {
