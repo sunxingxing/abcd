@@ -78,6 +78,18 @@ AnalyzeEnvironmentCaptureTransitions(const ExceptionFlow&, std::span<const Envir
     SemanticBudget = {}, std::span<const EnvironmentFrameEdge> inactive = {},
     const ExceptionSsa* ssa = nullptr);
 
+// Propose the exceptional arrivals that disagree with the deepest reachable
+// frame height of their destination. The result is for declaration inference
+// only. Equal height says nothing about frame identity or available values.
+// A different height on ordinary control cannot partition declarations here.
+struct RepresentativeFrameArrivals {
+  std::vector<EnvironmentFrameEdge> alternatives;
+  std::uint64_t work;
+};
+[[nodiscard]] std::variant<RepresentativeFrameArrivals, EnvironmentFrameError>
+ProposeEnvironmentFrameArrivals(const ExceptionFlow&, SemanticBudget = {},
+    void (*checkpoint)() = nullptr);
+
 // Source binding candidates use representative arrivals to identify lexical
 // declarations. The physical graph still governs all effects and slot values.
 // Keep this view separate from EnvironmentFlow until native scope lowering

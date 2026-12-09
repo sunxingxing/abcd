@@ -15,49 +15,37 @@ namespace {
 static_assert(std::tuple_size_v<decltype(ExceptionNode::successors)> <=
               std::numeric_limits<std::uint8_t>::digits);
 
-// Iterative Tarjan on the unchanged phased graph. Components finish in
-// reverse topological order. Neutral cycles share their exit demand. A cycle
-// containing a pop has no finite frame-availability bound. An observer
-// requires exact state for both capture writes and source binding.
-std::size_t ComputeDemand(std::span<const EnvironmentSite> sites,
-                          detail::EnvironmentGraph graph, EnvironmentDemand& demand,
-                          std::size_t bytes, detail::EnvironmentPopCheck pop_check) {
-  struct Visit {
-    std::uint32_t number = UINT32_MAX;
-    std::uint32_t low = 0;
-    std::uint32_t component = UINT32_MAX;
-    std::uint8_t edge = 0;
-  };
-  const auto count = sites.size();
-  constexpr auto kNodeBytes = sizeof(Visit) + 2 * sizeof(std::uint32_t) +
-      sizeof(std::optional<std::uint32_t>);
-  if (count > bytes / kNodeBytes) throw std::bad_alloc{};
-  std::vector<Visit> visits(count);
-  std::vector<std::uint32_t> active, dfs;
-  active.reserve(count);
-  dfs.reserve(count);
-  demand.local_pops.resize(count);
-  if (visits.capacity() > count || active.capacity() > count ||
-      dfs.capacity() > count || demand.local_pops.capacity() > count)
-    throw std::bad_alloc{};
+struct PhaseComponentVisit {
+  std::uint32_t number = UINT32_MAX;
+  std::uint32_t low = 0;
+  std::uint32_t component = UINT32_MAX;
+  std::uint8_t edge = 0;
+};
+
+// Iterative Tarjan over borrowed phase arcs. The visitor sees a component
+// with all external successors already complete, and can read the assigned
+// component identity of every member.
+template<class Stack, class Edges, class Target, class Enter, class Complete>
+void VisitPhaseComponents(std::span<PhaseComponentVisit> visits, Stack& active, Stack& dfs,
+    std::size_t roots, Edges edges, Target target, Enter enter, Complete complete) {
   std::uint32_t number = 0;
-  const auto enter = [&](std::uint32_t n) {
-    visits[n].number = visits[n].low = number++;
-    active.push_back(n);
-    dfs.push_back(n);
+  const auto push = [&](std::uint32_t phase, std::optional<std::uint32_t> parent) {
+    enter(phase, parent);
+    visits[phase].number = visits[phase].low = number++;
+    active.push_back(phase);
+    dfs.push_back(phase);
   };
-  for (std::uint32_t root = 0; root < count; ++root) {
+  for (std::uint32_t root = 0; root < roots; ++root) {
     if (visits[root].number != UINT32_MAX) continue;
-    enter(root);
+    push(root, {});
     while (!dfs.empty()) {
-      const auto n = dfs.back();
-      auto& visit = visits[n];
-      if (visit.edge < graph.EdgeCount(n)) {
-        const auto edge = graph.Edge(n, visit.edge++);
-        if (!edge) continue;
-        const auto target = edge->target.value;
-        const auto& successor = visits[target];
-        if (successor.number == UINT32_MAX) enter(target);
+      const auto phase = dfs.back();
+      auto& visit = visits[phase];
+      if (visit.edge < edges(phase)) {
+        const auto next = target(phase, visit.edge++);
+        if (!next) continue;
+        const auto& successor = visits[*next];
+        if (successor.number == UINT32_MAX) push(*next, phase);
         else if (successor.component == UINT32_MAX)
           visit.low = std::min(visit.low, successor.number);
         continue;
@@ -68,12 +56,44 @@ std::size_t ComputeDemand(std::span<const EnvironmentSite> sites,
         parent.low = std::min(parent.low, visit.low);
       }
       if (visit.low != visit.number) continue;
-
       auto first = active.size();
-      do { visits[active[--first]].component = n; } while (active[first] != n);
+      do { visits[active[--first]].component = phase; } while (active[first] != phase);
+      complete(phase, std::span(active).subspan(first));
+      active.resize(first);
+    }
+  }
+}
+
+// Iterative Tarjan on the unchanged phased graph. Components finish in
+// reverse topological order. Neutral cycles share their exit demand. A cycle
+// containing a pop has no finite frame-availability bound. An observer
+// requires exact state for both capture writes and source binding.
+std::size_t ComputeDemand(std::span<const EnvironmentSite> sites,
+                          detail::EnvironmentGraph graph, EnvironmentDemand& demand,
+                          std::size_t bytes, detail::EnvironmentPopCheck pop_check) {
+  const auto count = sites.size();
+  constexpr auto kNodeBytes = sizeof(PhaseComponentVisit) + 2 * sizeof(std::uint32_t) +
+      sizeof(std::optional<std::uint32_t>);
+  if (count > bytes / kNodeBytes) throw std::bad_alloc{};
+  std::vector<PhaseComponentVisit> visits(count);
+  std::vector<std::uint32_t> active, dfs;
+  active.reserve(count);
+  dfs.reserve(count);
+  demand.local_pops.resize(count);
+  if (visits.capacity() > count || active.capacity() > count ||
+      dfs.capacity() > count || demand.local_pops.capacity() > count)
+    throw std::bad_alloc{};
+  const auto edges = [&](std::uint32_t n) { return graph.EdgeCount(n); };
+  const auto target = [&](std::uint32_t n, std::uint8_t ordinal) -> std::optional<std::uint32_t> {
+    const auto edge = graph.Edge(n, ordinal);
+    if (edge) return edge->target.value;
+    return {};
+  };
+  VisitPhaseComponents(visits, active, dfs, count, edges, target,
+      [](auto, auto) {}, [&](std::uint32_t n, std::span<const std::uint32_t> members) {
       bool finite = true;
       std::uint32_t required = 0;
-      for (const auto member : std::span(active).subspan(first)) {
+      for (const auto member : members) {
         const auto& site = sites[member];
         const bool pop = std::holds_alternative<PopEnvironment>(site.operation);
         const bool consumes_frame = pop && pop_check == detail::EnvironmentPopCheck::kRequireFrame;
@@ -99,11 +119,9 @@ std::size_t ComputeDemand(std::span<const EnvironmentSite> sites,
         required = std::max(required, after + consumes_frame);
       }
       if (finite)
-        for (const auto member : std::span(active).subspan(first))
+        for (const auto member : members)
           demand.local_pops[member] = required;
-      active.resize(first);
-    }
-  }
+  });
   return count * kNodeBytes;
 }
 }
@@ -968,6 +986,105 @@ void TraceCaptureRoutes(const ExceptionFlow& flow, CaptureRouteTable<RouteDepth>
 }
 
 }  // namespace
+
+std::variant<RepresentativeFrameArrivals, EnvironmentFrameError>
+ProposeEnvironmentFrameArrivals(const ExceptionFlow& flow, SemanticBudget budget,
+    void (*checkpoint)()) {
+  using Error = EnvironmentFrameError;
+  using detail::FrameTransition;
+  using Height = std::int64_t;
+  constexpr Height kUnreached = std::numeric_limits<Height>::min();
+  struct Component {
+    std::uint32_t root;
+    std::size_t first;
+  };
+  try {
+    const auto count = flow.nodes.size();
+    if (!count || count >= UINT32_MAX) return Error::kInput;
+    CaptureRouteQuota quota(budget);
+    quota.Step(count);
+    std::pmr::vector<PhaseComponentVisit> visits(count, {}, &quota.memory);
+    std::pmr::vector<Height> height(count, 0, &quota.memory), shift(count, kUnreached, &quota.memory);
+    std::pmr::vector<std::int8_t> change(count, 0, &quota.memory);
+    std::pmr::vector<std::uint32_t> active(&quota.memory), dfs(&quota.memory), members(&quota.memory);
+    std::pmr::vector<Component> components(&quota.memory);
+    VisitPhaseComponents(visits, active, dfs, 1,
+        [&](std::uint32_t phase) { return flow.nodes[phase].successor_count; },
+        [&](std::uint32_t phase, std::uint8_t ordinal) -> std::optional<std::uint32_t> {
+          quota.Step();
+          const auto next = flow.nodes[phase].successors[ordinal].target.value;
+          if (next >= count) throw Error::kInput;
+          return next;
+        },
+        [&](std::uint32_t phase, std::optional<std::uint32_t> parent) {
+          if (checkpoint) checkpoint();
+          quota.Step();
+          const auto& node = flow.nodes[phase];
+          if (node.instruction.value >= flow.instructions.size() ||
+              node.successor_count > node.successors.size()) throw Error::kInput;
+          const auto transition = detail::EnvironmentTransition(flow.instructions[node.instruction.value], node.phase);
+          if (!transition) throw Error::kInput;
+          change[phase] = (*transition == FrameTransition::kPush) - (*transition == FrameTransition::kPop);
+          if (parent) height[phase] = height[*parent] + change[*parent];
+        },
+        [&](std::uint32_t root, std::span<const std::uint32_t> component) {
+          quota.Step(component.size());
+          components.push_back({root, members.size()});
+          members.insert(members.end(), component.begin(), component.end());
+        });
+    // DFS gives an initial relative height within each component. Every
+    // internal arc must agree with it: a differing sum on a cycle changes
+    // the height at each turn. On the component DAG retain the greatest
+    // reached shift, in forward topological order, without expanding paths.
+    shift[0] = 0;
+    auto end = members.size();
+    for (auto i = components.rbegin(); i != components.rend(); ++i) {
+      for (const auto phase : std::span(members).subspan(i->first, end - i->first)) {
+        if (checkpoint) checkpoint();
+        quota.Step();
+        const auto& node = flow.nodes[phase];
+        const auto height_out = height[phase] + change[phase];
+        for (const auto& arc : std::span(node.successors).first(node.successor_count)) {
+          quota.Step();
+          const auto next = arc.target.value;
+          const auto target = visits[next].component;
+          const auto offset = height_out - height[next];
+          if (target == i->root) {
+            if (offset != 0) return Error::kCorrespondence;
+          } else {
+            shift[target] = std::max(shift[target], shift[i->root] + offset);
+          }
+        }
+      }
+      end = i->first;
+    }
+    std::pmr::vector<EnvironmentFrameEdge> alternatives(&quota.memory);
+    for (std::uint32_t phase = 0; phase < count; ++phase) {
+      if (checkpoint) checkpoint();
+      quota.Step();
+      const auto component = visits[phase].component;
+      if (component == UINT32_MAX) continue;
+      const auto height_out = height[phase] + shift[component] + change[phase];
+      const auto& node = flow.nodes[phase];
+      for (std::uint8_t i = 0; i < node.successor_count; ++i) {
+        quota.Step();
+        const auto& arc = node.successors[i];
+        const auto next = arc.target.value;
+        if (height_out == height[next] + shift[visits[next].component]) continue;
+        if (arc.kind != ExceptionArcKind::kException) return Error::kCorrespondence;
+        alternatives.push_back({{phase}, i, arc.kind});
+      }
+    }
+    RepresentativeFrameArrivals result;
+    ReserveCaptureEdges(result.alternatives, alternatives.size(), quota);
+    quota.Step(alternatives.size());
+    result.alternatives.assign(alternatives.begin(), alternatives.end());
+    result.work = budget.work - quota.work;
+    return result;
+  } catch (Error error) { return error; }
+    catch (const std::bad_alloc&) { return Error::kResourceLimit; }
+    catch (const std::length_error&) { return Error::kResourceLimit; }
+}
 
 std::variant<EnvironmentCaptureRoutes, EnvironmentFrameError> AnalyzeEnvironmentCaptureRoutes(
     const ExceptionFlow& flow, std::span<const BoundLexicalSite> bindings, SemanticBudget budget) {

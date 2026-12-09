@@ -1438,6 +1438,31 @@
   [原图深度见证](../../../artifacts/decompile/main-journal-recent-conditional-reachability/verification.json) ·
   [预览器 O0/O2 结果](../../../artifacts/decompile/llm-reentry-guard-claude/handler-verification.json) ·
   [当前定向清单](../../../artifacts/decompile/main-recent-handler-boundary-ade5d5650/result.json)
+- 发布约定允许在完整输出的方法中注明并省略无法用 JavaScript 表达的
+  VM 原生故障路径。正常路径以及只多弹一层帧的路径仍需按字节码恢复。
+  定向探针沿原 phase 边追踪帧深和处理器，定位了三段循环返回尾部的
+  异常边。每条被观测为只通往故障的边都从同一个帧状态出发。后续
+  共用重抛边同时接收能正常进入用户 `catch` 的状态。例如 PC
+  `84321 → 92279` 的两个状态中只有一个通往故障。
+- 第一处下游分歧是 PC `21753`。返回尾部离开循环后，字节码仍使用
+  内层清理处理器，当前源码树给该属性读取安排了不同的抛出目的地。
+  原图追踪同时保留了外层关闭处理器的用户可见调用，仍需证明哪些调用
+  会在故障状态执行，以及哪些只属于普通异常。当前正式导出仍省略
+  `loadActivities`。
+  [按帧状态的异常边](../../../artifacts/decompile/main-recent-native-fault-all-routes/trace.log) ·
+  [源码校验的首个目的地差异](../../../artifacts/decompile/main-recent-native-fault-forwarding-dispatch/trace.log)
+- 已接入跨处理器的词法声明推导。原有绑定视图无法形成候选、且入口的
+  模块帧链已证明时，共用原相位图与 Tarjan 遍历，求每个相位可达的最高
+  帧高度，再交给现有环境更新证明。扫描为线性时间和空间，保留原来的
+  作用域、循环代际绑定和异常验证。真实方法提出 171 条声明视图的备选
+  来边，确认 1 个循环携带绑定，求解计数 421,182。
+  [定向分析日志](../../../artifacts/decompile/main-recent-frame-partition-linear/trace.log)
+- Release 定向 CTest 8/8，覆盖双处理器重抛、不同深度的普通合流、
+  净帧变化为零和非零的循环，以及 O0/O2 的关闭续接。对照 `57efcbbaa`
+  用 `--workers 8` 导出同一 ABC 的两条记录，11 份产物逐字节一致。
+  `LLMClient` 完整，`RecentActivityListController` 仍为部分恢复。
+  余下的验证是多种真实帧状态的读取、重新锚定后的异常目的地及源码注释。
+  [两条记录的逐字节对照](../../../artifacts/decompile/main-recent-frame-partition-compare/comparison.json)
 
 ## 外部动态 ABC · 分相短路臂中的嵌套调用实参（2026-12-08）
 
