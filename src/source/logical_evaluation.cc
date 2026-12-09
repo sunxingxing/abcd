@@ -4240,12 +4240,6 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
     for (const auto& [producer, use] : selected) { budget.Step(); plan.operations[producer.value] = {EvaluationKind::kInline, use, {}}; }
     refresh(object, route, selected);
   }
-  for (const auto& region : regions) {
-    budget.Step(); if (!region.forwarded) continue;
-    if (plan.logical_values.empty()) budget.Array(plan.logical_values, graph.values.size());
-    plan.logical_values[region.merged.value] = region.branch;
-    plan.operations[region.branch.value] = {EvaluationKind::kLogicalValue, region.forwarded, {}};
-  }
   std::vector<ValueId> local_joint_values;
   const auto locally_sealed = [&](ValueId value) {
     if (joint_values.empty() || local_domains.empty() ||
@@ -4253,6 +4247,19 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
     const auto branch = *plan.logical_values[value.value];
     return index.consumers[branch.value].keep == joint_proposals[*joint_values[value.value]].keep;
   };
+  for (const auto& region : regions) {
+    budget.Step(); if (!region.forwarded) continue;
+    const auto parent = std::get<ValueId>(graph.uses[region.forwarded->value].owner);
+    // A speculative joint owner cannot transfer its child before its own
+    // keep occurrence is sealed. Reference completion publishes any children
+    // it later proves, using the same original incoming occurrence.
+    if (!joint_values.empty() && joint_values[parent.value] &&
+        (!locally_sealed(parent) || plan.logical_values[parent.value] != region.parent))
+      continue;
+    if (plan.logical_values.empty()) budget.Array(plan.logical_values, graph.values.size());
+    plan.logical_values[region.merged.value] = region.branch;
+    plan.operations[region.branch.value] = {EvaluationKind::kLogicalValue, region.forwarded, {}};
+  }
   const auto retain_initial_joints = [&](std::span<const std::uint8_t> reference_owned) {
     if (joint_proposals.empty() || (local_domains.empty() && plan.logical_reference_routes.empty())) return;
     // The same discoveries can be sealed by a local domain or by the first
