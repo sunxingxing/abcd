@@ -729,6 +729,7 @@ void CallArguments() {
     Check(Source(CallDiamond(negate, false)).find("$value") == std::string::npos);
   }
 }
+constexpr unsigned kGetterChainLengths[]{1, 2, 200, 201, 402};
 void LogicalLefts() {
   using namespace analysis;
   for (const bool negate : {false, true}) {
@@ -759,12 +760,15 @@ void LogicalLefts() {
       Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(excluded, plan)));
     }
   }
-  for (const unsigned count : {1U, 200U, 201U, 402U}) {
+  for (const auto count : kGetterChainLengths) {
     const auto graph = Diamond(false, count, false, false, false, false, true);
     const auto plan = std::get<EvaluationPlan>(BuildEvaluationPlan(graph));
     unsigned selected = 0;
     for (const auto& op : plan.operations) selected += op.kind == EvaluationKind::kLogicalLeft;
-    Check(selected == count);
+    // The initial getter is a logical left. Later getters consume prior
+    // selections within the composed expression.
+    Check(selected == 1);
+    Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(graph, plan)));
     Check(Source(graph).find("$value") == std::string::npos);
     if (count == 201) {
       TreeCheckBudget measured({});
@@ -1443,6 +1447,15 @@ int main(int argc, char** argv) {
         first = false; std::cout << Source(graph, true, &*input, false);
       }
     std::cout << "]\n"; return 0;
+  }
+  if (argc == 2 && std::string_view(argv[1]) == "--getter-chain-sources") {
+    const char* separator = "[";
+    for (const auto count : kGetterChainLengths) {
+      std::cout << separator << Source(Diamond(false, count, false, false, false, false, true));
+      separator = ",";
+    }
+    std::cout << "]\n";
+    return 0;
   }
   if (argc == 2 && std::string_view(argv[1]) == "--sources") {
     std::cout << "[" << Source(Diamond(false)) << "," << Source(Diamond(true)) << "," << Source(Diamond(false, 1, false, true))
