@@ -35,13 +35,23 @@ function observe(create, kind, throwsAt) {
   const box = new Proxy({
     next() { return effect('next', 'tail'); },
     save(value) { saved.push(value); effect('save', Object.getOwnPropertyDescriptors(value)); },
+    caught(error) {
+      assert.ok(error === marker || error instanceof TypeError);
+      effect('caught', error === marker ? 'effect exception' : error.name);
+    },
   }, {
     set(_, key, value) { effect('set', [key, value]); return true; },
   });
   const invoke = create(initial);
   const results = [];
   for (let i = 0; i < 2; ++i) {
-    try { results.push(invoke(box)); }
+    try {
+      const result = invoke(box);
+      // Each execution supplies its own coercion object or symbol. Check
+      // identity against that input before comparing the two executions.
+      results.push((kind === 'convert' || kind === 'symbol') && result === initial
+        ? {returnsOriginalInput: true} : result);
+    }
     catch (exception) {
       if (exception !== marker) assert.ok(exception instanceof TypeError);
       results.push(exception === marker ? 'effect exception' : 'TypeError');
@@ -67,16 +77,10 @@ try {
       const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
       const record = records.find(row => row.planned_source?.endsWith(`/${stem}.mjs`));
       assert.ok(record, stem);
-      if (name === 'caught') {
-        assert.equal(record.source_status, 3, stem);
-        assert.ok(record.source_failure.causes.some(cause =>
-          cause.domain === 'abcd::source::EvaluationInputCheck' && cause.value === 8), stem);
-        continue;
-      }
       assert.equal(record.source_complete, true, stem + JSON.stringify(record.source_failure));
       const recovered = await moduleOf(readFileSync(join(output, record.source), 'utf8'));
       for (const value of [0, -0, 1.75, NaN, '3', null, 'convert', 'bigint', 'symbol']) {
-        for (const errorAt of [null, 'numeric', 'set', 'save', 'next']) {
+        for (const errorAt of [null, 'numeric', 'set', 'save', 'next', ...(name === 'caught' ? ['caught'] : [])]) {
           assert.deepEqual(observe(recovered.create, value, errorAt), observe(original.create, value, errorAt),
             `${stem} value=${value} throws=${errorAt}`);
           ++comparisons;
