@@ -114,24 +114,14 @@ function observe(text, failure, replaceNext = false) {
 }
 
 function observeListener(text, failure) {
-  // The runtime also uses the receiver binding outside of iteration. The saved
-  // callable must survive the effects of copying the third argument.
+  // The native member expression already saves the callable before the
+  // third argument's copy effects, including when a host binding is available.
   const methods = [...text.matchAll(/^  addEventListener\([^\n]*\) \{\n[\s\S]*?^  \}/gm)];
   const listeners = methods.filter(([method]) => method.includes('hooks.call("onAddEvent", '));
   assert.equal(listeners.length, 1);
   const trace = [];
   const marker = {};
-  const callReceiver = (callee, receiver, args) => {
-    trace.push('call');
-    assert.equal(callee, saved);
-    assert.equal(receiver, target);
-    assert.equal(args.length, 3);
-    assert.equal(args[0], 'click');
-    assert.equal(typeof args[1], 'function');
-    assert.deepEqual(args[2], {once: false, extra: 42});
-    if (failure === 'host') throw marker;
-    return call(callee, receiver, args);
-  };
+  const callReceiver = () => assert.fail('native listener call used the host adapter');
   const build = Function(bindings.call_receiver, 'hooks', 'isObject',
     `"use strict"; return class { ${listeners[0][0]} };`);
   const fixture = build(callReceiver, {call(event) { trace.push(event); }}, value => typeof value === 'object');
@@ -206,11 +196,13 @@ try {
       'iterator;get next;next:0;next:1;set:red;next:2;next:3;style:color=:blue;');
     if (row.entity === 6900048) {
       const nativeText = readFileSync(join(plain, ordinary.get(row.entity)), 'utf8');
-      assert.deepEqual(observeListener(text), ['onAddEvent', 'lookup', 'copy', 'call', 'saved', 'listener', 'remove']);
-      assert.deepEqual(observeListener(text, 'host'), ['onAddEvent', 'lookup', 'copy', 'call']);
-      for (const failure of [undefined, 'copy', 'saved']) {
-        assert.deepEqual(observeListener(text, failure).filter(event => event !== 'call'),
-          observeListener(nativeText, failure));
+      for (const [failure, expected] of [
+        [undefined, ['onAddEvent', 'lookup', 'copy', 'saved', 'listener', 'remove']],
+        ['copy', ['onAddEvent', 'lookup', 'copy']],
+        ['saved', ['onAddEvent', 'lookup', 'copy', 'saved']],
+      ]) {
+        assert.deepEqual(observeListener(text, failure), expected);
+        assert.deepEqual(observeListener(nativeText, failure), expected);
       }
     }
   }
