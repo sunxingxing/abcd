@@ -14,7 +14,7 @@ def generate():
  for source in sorted(FIX.glob('*.js')):
   for mode,opts in [('default',[]),('o0',['--opt-level=0'])]:
    abc=source.with_name(source.stem+'-'+mode+'.abc');cmd=compile_source(source,abc,opts)
-   entries.append(dict(path=abc.name,sha256=sha(abc),source=source.name,source_sha256=sha(source),command=cmd,complete=source.stem in ['stores','wide','effectful'],opcodes=sorted({r['encoding']['opcode'] for r in probe(abc)})))
+   entries.append(dict(path=abc.name,sha256=sha(abc),source=source.name,source_sha256=sha(source),command=cmd,complete=source.stem in ['stores','wide','effectful','key'],opcodes=sorted({r['encoding']['opcode'] for r in probe(abc)})))
  (FIX/'manifest.json').write_text(json.dumps(dict(compiler_sha256=sha(COMPILER),disassembler_sha256=sha(DISASM),fixtures=entries),indent=2)+'\n')
  p=ROOT/'tests/isa/coverage_manifest.json';d=json.loads(p.read_text());prefix='tests/fixtures/isa/super_stores/';d['fixtures']=[e for e in d['fixtures'] if not e['path'].startswith(prefix)]
  for e in entries:d['fixtures'].append(dict(path=prefix+e['path'],sha256=e['sha256'],opcodes=e['opcodes'],classification='Unmeasured',oracles={},note='Super receiver/home and primitive-key/inert-RHS proofs. No new premise.'))
@@ -33,14 +33,21 @@ class SuperStores(unittest.TestCase):
      rows=probe(abc);self.assertTrue(all(r['lift']['status']=='ok' for r in rows));out=root/str(i);r=recover(abc,out)
      if not e['complete']:
       self.assertNotEqual(r['source_status'],0,r)
-      expected={'key':('abcd::source::TreeSemanticError',11),'object':('abcd::source::FamilyCreationCheck',21)}[source.stem]
+      self.assertEqual(source.stem,'object')
       failure=r['source_failure']
-      self.assertIn(expected,[(c['domain'],c['value']) for c in failure['causes']])
-      if source.stem=='key':
-       location=failure['tree']['location']
-       stores={catalog()[kind]['opcode'] for kind in ['STSUPERBYVALUE_IMM8_V8_V8','STSUPERBYVALUE_IMM16_V8_V8']}
-       self.assertTrue(any(row['encoding']['opcode'] in stores and
-                           (row['method'],row['pc'])==(location['method'],location['pc']) for row in rows),location)
+      self.assertIn(('abcd::source::FamilyCreationCheck',21),
+                    [(c['domain'],c['value']) for c in failure['causes']])
+      continue
+     if source.stem=='key':
+      self.assertEqual(r['source_status'],0,r)
+      emitted=out/r['source'];self.assertEqual(emitted.suffix,'.ets')
+      # The Ark opcode performs key conversion and lookup in VM order.
+      # Recompilation must preserve the computed store in both SDK modes.
+      for level in (0,2):
+       assembly=subprocess.check_output([COMPILER,'--module','--merge-abc','--extension=ts',
+         f'--opt-level={level}','--dump-assembly','--record-name=isaSuperKey',
+         '--output='+str(root/'key-roundtrip.abc'),emitted],text=True)
+       self.assertRegex(assembly,r'\bstsuperbyvalue\b')
       continue
      self.assertEqual(r['source_status'],0,r);seen|={r['encoding']['opcode'] for r in rows};emitted=out/r['source'];subprocess.run(['node','--check',emitted],check=True,capture_output=True)
      result=json.loads(subprocess.check_output(['node',ROOT/'tests/integration/isa_super_stores.mjs',source,emitted],text=True));record_node(abc,out,source,__file__,result['cases'],tool(BUILD, "abcd"))

@@ -78,7 +78,7 @@
         "--output=/Users/sun/abcd/tests/fixtures/isa/super_stores/key-default.abc",
         "/Users/sun/abcd/tests/fixtures/isa/super_stores/key.js"
       ],
-      "complete": false,
+      "complete": true,
       "opcodes": [
         53,
         66,
@@ -107,7 +107,7 @@
         "--output=/Users/sun/abcd/tests/fixtures/isa/super_stores/key-o0.abc",
         "/Users/sun/abcd/tests/fixtures/isa/super_stores/key.js"
       ],
-      "complete": false,
+      "complete": true,
       "opcodes": [
         0,
         53,

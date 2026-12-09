@@ -31,7 +31,7 @@
         124,
         507
       ],
-      "refused": true
+      "refused": false
     },
     {
       "path": "computed_data-o0.abc",
@@ -65,7 +65,7 @@
         124,
         507
       ],
-      "refused": true
+      "refused": false
     },
     {
       "path": "proto-default.abc",

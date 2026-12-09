@@ -22,8 +22,7 @@ class Throws(unittest.TestCase):
      if source.stem=='const':self.assertIn('throw.constassignment',text)
      if source.stem=='delete_super':self.assertNotIn('throw.deletesuperproperty',text);self.assertIn('delobjprop',text)
      out=root/str(i);subprocess.run([tool(BUILD, "abcd"),abc,out,'--value-source','--language-source'],check=True,capture_output=True);record=next(r for r in json.loads((out/'manifest.json').read_text())['records'] if r.get('source_status')!=2)
-     if source.stem=='delegate' and e['path'].endswith('-o0.abc'):
-      # Since 2026-10-23 the O0 synchronous generator lowering normalizes;
+     if source.stem=='delegate':
       # yield* to an iterator without throw() reaches THROW_NOTEXISTS.
       self.assertEqual(record['source_status'],0,record);emitted=out/record['source'];subprocess.run(['node','--check',emitted],check=True,capture_output=True)
       subprocess.run(['node','--input-type=module','-e',r'''
@@ -42,6 +41,17 @@ console.log(cases);''',source.as_uri(),emitted.as_uri()],check=True,capture_outp
 import assert from 'node:assert/strict';const a=await import(process.argv[1]),b=await import(process.argv[2]);
 const run=(m,rhs)=>{const log=[];try{m.assign(()=>{log.push('rhs');return rhs();});return ['ok',log];}catch(e){return [e.constructor.name,e instanceof TypeError,log];}};
 for(const rhs of [()=>1,()=>{throw new RangeError('r');}])assert.deepEqual(run(b,rhs),run(a,rhs));""",source.as_uri(),emitted.as_uri()],check=True,capture_output=True)
+      record_node(abc,out,source,__file__,2,tool(BUILD, "abcd"));continue
+     if source.stem=='tdz':
+      self.assertEqual(record['source_status'],0,record);emitted=out/record['source']
+      subprocess.run(['node','--input-type=module','-e',r"""
+import assert from 'node:assert/strict';
+const original = await import(process.argv[1]), recovered = await import(process.argv[2]);
+for (const module of [original, recovered]) {
+  assert.equal(module.tdz(false), 3);
+  assert.throws(() => module.tdz(true), ReferenceError);
+}
+""",source.as_uri(),emitted.as_uri()],check=True,capture_output=True)
       record_node(abc,out,source,__file__,2,tool(BUILD, "abcd"));continue
      if source.stem not in ['super','delete_super']:
       self.assertNotEqual(record['source_status'],0,record);self.assertTrue(record.get('source_failure'),record);continue

@@ -2710,7 +2710,7 @@
         "cause": {
           "domain": "SemanticError",
           "pc": 1,
-          "value": 1
+          "value": 8
         },
         "status": "refused"
       },
@@ -3008,7 +3008,7 @@
         "cause": {
           "domain": "SemanticError",
           "pc": 1,
-          "value": 1
+          "value": 8
         },
         "status": "refused"
       },
@@ -4352,12 +4352,29 @@
       "opcode": 215,
       "profile": 4,
       "lift": {
-        "cause": {
-          "domain": "SemanticError",
-          "pc": 1,
-          "value": 1
+        "before_throw_effects": 71,
+        "exception_cause": 0,
+        "exception_exit": {
+          "before": 1,
+          "handler_pc": null,
+          "payload_variant": 0
         },
-        "status": "refused"
+        "exceptional_completion": 1,
+        "inputs": [
+          {
+            "accumulator": true
+          }
+        ],
+        "normal_commit": {
+          "accumulator": true
+        },
+        "normal_effects": 71,
+        "roles": {
+          "mode": 1,
+          "type": "abcd::analysis::AcquireIterator"
+        },
+        "semantic_family": "abcd::analysis::AcquireIterator",
+        "status": "ok"
       },
       "encoding": {
         "acc_read": true,
@@ -4388,7 +4405,7 @@
         "cause": {
           "domain": "SemanticError",
           "pc": 1,
-          "value": 1
+          "value": 9
         },
         "status": "refused"
       },
@@ -4435,7 +4452,7 @@
         "cause": {
           "domain": "SemanticError",
           "pc": 1,
-          "value": 1
+          "value": 9
         },
         "status": "refused"
       },
@@ -4489,7 +4506,7 @@
         "cause": {
           "domain": "SemanticError",
           "pc": 1,
-          "value": 1
+          "value": 9
         },
         "status": "refused"
       },
@@ -4999,7 +5016,7 @@
         "cause": {
           "domain": "SemanticError",
           "pc": 1,
-          "value": 1
+          "value": 9
         },
         "status": "refused"
       },
@@ -5156,7 +5173,7 @@
         "cause": {
           "domain": "SemanticError",
           "pc": 1,
-          "value": 1
+          "value": 9
         },
         "status": "refused"
       },
@@ -5566,12 +5583,20 @@
       "opcode": 2299,
       "profile": 4,
       "lift": {
-        "cause": {
-          "domain": "SemanticError",
-          "pc": 1,
-          "value": 1
+        "before_throw_effects": 0,
+        "exception_cause": 0,
+        "exception_exit": null,
+        "exceptional_completion": 0,
+        "inputs": [],
+        "normal_commit": {
+          "accumulator": true
         },
-        "status": "refused"
+        "normal_effects": 1024,
+        "roles": {
+          "type": "abcd::analysis::SendableClassLoad"
+        },
+        "semantic_family": "abcd::analysis::SendableClassLoad",
+        "status": "ok"
       },
       "encoding": {
         "acc_read": false,
@@ -5892,12 +5917,24 @@
       "opcode": 3067,
       "profile": 4,
       "lift": {
-        "cause": {
-          "domain": "SemanticError",
-          "pc": 1,
-          "value": 1
+        "before_throw_effects": 72,
+        "exception_cause": 1,
+        "exception_exit": {
+          "before": 1,
+          "handler_pc": null,
+          "payload_variant": 0
         },
-        "status": "refused"
+        "exceptional_completion": 1,
+        "inputs": [],
+        "normal_commit": {
+          "accumulator": true
+        },
+        "normal_effects": 200,
+        "roles": {
+          "type": "abcd::analysis::PushSendableEnvironment"
+        },
+        "semantic_family": "abcd::analysis::PushSendableEnvironment",
+        "status": "ok"
       },
       "encoding": {
         "acc_read": false,
@@ -5970,12 +6007,24 @@
       "opcode": 3323,
       "profile": 4,
       "lift": {
-        "cause": {
-          "domain": "SemanticError",
-          "pc": 1,
-          "value": 1
+        "before_throw_effects": 72,
+        "exception_cause": 1,
+        "exception_exit": {
+          "before": 1,
+          "handler_pc": null,
+          "payload_variant": 0
         },
-        "status": "refused"
+        "exceptional_completion": 1,
+        "inputs": [],
+        "normal_commit": {
+          "accumulator": true
+        },
+        "normal_effects": 200,
+        "roles": {
+          "type": "abcd::analysis::PushSendableEnvironment"
+        },
+        "semantic_family": "abcd::analysis::PushSendableEnvironment",
+        "status": "ok"
       },
       "encoding": {
         "acc_read": false,
@@ -6051,12 +6100,22 @@
       "opcode": 3579,
       "profile": 4,
       "lift": {
-        "cause": {
-          "domain": "SemanticError",
-          "pc": 1,
-          "value": 1
+        "before_throw_effects": 0,
+        "exception_cause": 0,
+        "exception_exit": null,
+        "exceptional_completion": 0,
+        "inputs": [
+          {
+            "accumulator": true
+          }
+        ],
+        "normal_commit": null,
+        "normal_effects": 520,
+        "roles": {
+          "type": "abcd::analysis::SendableStore"
         },
-        "status": "refused"
+        "semantic_family": "abcd::analysis::SendableStore",
+        "status": "ok"
       },
       "encoding": {
         "acc_read": true,
@@ -6144,12 +6203,22 @@
       "opcode": 3835,
       "profile": 4,
       "lift": {
-        "cause": {
-          "domain": "SemanticError",
-          "pc": 1,
-          "value": 1
+        "before_throw_effects": 0,
+        "exception_cause": 0,
+        "exception_exit": null,
+        "exceptional_completion": 0,
+        "inputs": [
+          {
+            "accumulator": true
+          }
+        ],
+        "normal_commit": null,
+        "normal_effects": 520,
+        "roles": {
+          "type": "abcd::analysis::SendableStore"
         },
-        "status": "refused"
+        "semantic_family": "abcd::analysis::SendableStore",
+        "status": "ok"
       },
       "encoding": {
         "acc_read": true,
@@ -6235,12 +6304,22 @@
       "opcode": 4091,
       "profile": 4,
       "lift": {
-        "cause": {
-          "domain": "SemanticError",
-          "pc": 1,
-          "value": 1
+        "before_throw_effects": 0,
+        "exception_cause": 0,
+        "exception_exit": null,
+        "exceptional_completion": 0,
+        "inputs": [
+          {
+            "accumulator": true
+          }
+        ],
+        "normal_commit": null,
+        "normal_effects": 520,
+        "roles": {
+          "type": "abcd::analysis::SendableStore"
         },
-        "status": "refused"
+        "semantic_family": "abcd::analysis::SendableStore",
+        "status": "ok"
       },
       "encoding": {
         "acc_read": true,
@@ -6326,12 +6405,20 @@
       "opcode": 4347,
       "profile": 4,
       "lift": {
-        "cause": {
-          "domain": "SemanticError",
-          "pc": 1,
-          "value": 1
+        "before_throw_effects": 0,
+        "exception_cause": 0,
+        "exception_exit": null,
+        "exceptional_completion": 0,
+        "inputs": [],
+        "normal_commit": {
+          "accumulator": true
         },
-        "status": "refused"
+        "normal_effects": 264,
+        "roles": {
+          "type": "abcd::analysis::SendableLoad"
+        },
+        "semantic_family": "abcd::analysis::SendableLoad",
+        "status": "ok"
       },
       "encoding": {
         "acc_read": false,
@@ -6417,12 +6504,20 @@
       "opcode": 4603,
       "profile": 4,
       "lift": {
-        "cause": {
-          "domain": "SemanticError",
-          "pc": 1,
-          "value": 1
+        "before_throw_effects": 0,
+        "exception_cause": 0,
+        "exception_exit": null,
+        "exceptional_completion": 0,
+        "inputs": [],
+        "normal_commit": {
+          "accumulator": true
         },
-        "status": "refused"
+        "normal_effects": 264,
+        "roles": {
+          "type": "abcd::analysis::SendableLoad"
+        },
+        "semantic_family": "abcd::analysis::SendableLoad",
+        "status": "ok"
       },
       "encoding": {
         "acc_read": false,
@@ -6508,12 +6603,20 @@
       "opcode": 4859,
       "profile": 4,
       "lift": {
-        "cause": {
-          "domain": "SemanticError",
-          "pc": 1,
-          "value": 1
+        "before_throw_effects": 0,
+        "exception_cause": 0,
+        "exception_exit": null,
+        "exceptional_completion": 0,
+        "inputs": [],
+        "normal_commit": {
+          "accumulator": true
         },
-        "status": "refused"
+        "normal_effects": 264,
+        "roles": {
+          "type": "abcd::analysis::SendableLoad"
+        },
+        "semantic_family": "abcd::analysis::SendableLoad",
+        "status": "ok"
       },
       "encoding": {
         "acc_read": false,
