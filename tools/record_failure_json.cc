@@ -83,6 +83,8 @@ void DescribeRecordFailure(const source::RecordSourceResult& result,
         if (gap->frame_slot_range) item["frame_slot_range"] = DescribeSlotRange(*gap->frame_slot_range);
         record["source_conditional_bindings"].push_back(std::move(item));
       }
+      for (const auto& range : failure.capture_slot_gaps)
+        record["source_capture_slot_gaps"].push_back(DescribeSlotRange(range));
       if (failure.omitted_members.empty()) return;
       auto& omissions = record["source_omitted_members"];
       omissions = nlohmann::json::array();

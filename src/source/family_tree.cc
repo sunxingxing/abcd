@@ -1303,7 +1303,8 @@ class FamilyTrees {
         if (capture_gaps.size() == capture_gaps.capacity())
           Reserve(capture_gaps, capture_gaps.capacity() * 2 + 1);
         capture_gaps.push_back({member_, *exit, {RecoveryReason::kUnresolvedBinding, pc,
-            prefix ? std::optional{prefix->end} : std::nullopt}, retained_exit});
+            prefix ? std::optional{prefix->end} : std::nullopt,
+            phased_gap ? phased_gap->slot_range : std::nullopt}, retained_exit});
       }
       if (phased_derived && !member.children.empty()) {
         if (phased_receivers.empty()) {

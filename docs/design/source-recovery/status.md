@@ -1,5 +1,21 @@
 # 当前状态
 
+## 局部闭包缺口的物理帧证据（2026-12-09）
+
+- 在切出部分源码前，复用已验证的异常帧选择及分配索引，记录越界读取真正
+  指向的局部帧。原 PC 与槽容量随恢复缺口写入 `source_capture_slot_gaps`。
+  O0/O2 的保留嵌套帧反例均核对槽号、帧容量与缺口位置。未失去帧对应的
+  完整对照不报告该字段。八项定向 CTest 通过。
+- `706882/AppHistoryDataUtil` 在 PC 1738 读取槽 1 的越界来路选中方法
+  707235 的 PC 445 单槽帧。另一条来路选中 PC 1 三槽帧，读取属于 PC 1761
+  的 `Logger.error` 调用，正常完成后以 `false` 结算。当前源码仍只保留
+  缺口前的属性读取，后续调用需要按实际来路区别恢复。
+- 两条 `CloneRecoverBase` 均定位到 PC 411 分配的单槽帧及 PC 4105 的槽 1
+  读取。`AIXDecisionCloudFeatureAction` 的创建链槽范围仍在条件帧项中。
+  四条记录保持部分恢复，严格导出均返回 3，源码与各自基线逐字节一致并通过
+  Node 模块语法检查。未运行全库回归或真实应用。
+  [定向清单](../../../artifacts/decompile/goal-local-capture-slot-ranges)
+
 ## 条件帧缺口的槽位范围证据（2026-12-09）
 
 - `9703209/AIXDecisionCloudFeatureAction` 的新条件帧清单保留 PC 9638

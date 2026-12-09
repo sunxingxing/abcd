@@ -12,6 +12,7 @@
 #include "abcd/source/class_inner_binding.h"
 #include "abcd/source/concurrent_directive.h"
 #include "abcd/source/evaluation_kind.h"
+#include "abcd/source/exception_region_failure.h"
 #include "abcd/source/iterator_host.h"
 #include "abcd/source/source_ids.h"
 #include "abcd/source/source_route.h"
@@ -471,6 +472,7 @@ struct RecoveryIssue {
   RecoveryReason reason;
   std::optional<abc::CodeOffset> begin;
   std::optional<abc::CodeOffset> end;
+  std::optional<FrameSlotRangeEvidence> frame_slot_range;
 };
 // A readable gap, never an executable stand-in for an unknown operation.
 // Builders must omit dependent statements rather than invent values across it.

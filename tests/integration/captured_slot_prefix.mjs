@@ -36,6 +36,7 @@ function checkGapPosition(directory, record, expected) {
     assert.ok(!positions.some(position => position.origin_kind === 'instruction' &&
       position.begin[0] === begin[0] && position.end[0] === end[0]));
   }
+  return gaps;
 }
 
 function reseal(bytes) {
@@ -176,6 +177,7 @@ async function checkPhasedCaptureGap(directory) {
       const full = records.find(record => record.source_status !== 2);
       assert.equal(full.source_status, 0, JSON.stringify(full.source_failure));
       assert.doesNotMatch(readFileSync(join(control, full.source), 'utf8'), /UNRECOVERED/);
+      assert.equal(full.source_capture_slot_gaps, undefined);
       checkGapPosition(control, full, 0);
     }
     writeFileSync(edited, keepNestedFrame(readFileSync(abc), readFileSync(listing, 'utf8')));
@@ -185,7 +187,14 @@ async function checkPhasedCaptureGap(directory) {
     const draft = records.find(record => record.source_status !== 2);
     assert.equal(draft.source_status, 4, JSON.stringify(draft.source_failure));
     assert.equal(draft.source_complete, false);
-    checkGapPosition(output, draft, 1);
+    const [gap] = checkGapPosition(output, draft, 1);
+    assert.equal(draft.source_capture_slot_gaps.length, 1);
+    const [range] = draft.source_capture_slot_gaps;
+    assert.equal(range.pc, gap.pc);
+    assert.equal(range.creator, gap.method);
+    assert.equal(range.slot, 1);
+    assert.equal(range.slots, 1);
+    assert.ok(range.creation_pc < range.pc);
     const text = readFileSync(join(output, draft.incomplete_source), 'utf8');
     assert.match(text, /\.effect\([^\n]+\);\n\s+[^\n]+\.finish;\n\s+\/\* UNRECOVERED: unresolved binding; PC \d+ \*\//);
     assert.doesNotMatch(text, /\.finish\(/);
