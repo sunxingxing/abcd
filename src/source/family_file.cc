@@ -883,6 +883,14 @@ class FamilyReader {
         Fail(std::move(*error));
       }
       auto function = std::get<FilePhasedFunction>(std::move(read));
+      if (occurrence && function.Phases().ConditionalBindingJoin()) {
+        const auto refusal = function.OmissionRefusal();
+        const auto* failed = refusal ? std::get_if<PhasedFlowFailure>(refusal.get()) : nullptr;
+        if (failed) {
+          if (const auto range = FindCloseSlotRange(failed->close_capture_demands, *occurrence))
+            function.RecordCloseSlotRange(*range);
+        }
+      }
       if (class_site) {
         const auto& sites = root_creator.Graph().input.sites;
         if (class_site->value < sites.size() && sites[class_site->value])

@@ -120,7 +120,7 @@ struct PhasedBody::Storage {
   ReceiverUses receiver_uses;
   std::optional<VerifiedProtocolRegionOwnership> protocols;
   std::optional<abc::MethodBody> protocol_body;
-  std::shared_ptr<const ConditionalFrameBinding> conditional_binding_join;
+  std::shared_ptr<ConditionalFrameBinding> conditional_binding_join;
   std::shared_ptr<const PhasedOmissionRefusal> omission_refusal;
   std::size_t bytes;
   std::uint64_t work;
@@ -791,6 +791,12 @@ PhasedBody& PhasedBody::operator=(PhasedBody&&) noexcept = default;
 PhasedBody::~PhasedBody() = default;
 const analysis::ValueProgram& PhasedBody::Graph() const { return storage_->graph; }
 std::shared_ptr<const ConditionalFrameBinding> PhasedBody::ConditionalBindingJoin() const { return storage_->conditional_binding_join; }
+void PhasedBody::RecordCloseSlotRange(FrameSlotRangeEvidence range) {
+  const auto& join = storage_->conditional_binding_join;
+  // The creator resolves the diagnostic before its family publishes the
+  // binding proof. Previously shared proof snapshots remain immutable.
+  if (join && join.use_count() == 1) join->frame_slot_range = range;
+}
 std::shared_ptr<const PhasedOmissionRefusal> PhasedBody::OmissionRefusal() const { return storage_->omission_refusal; }
 const PhasedClassSites& PhasedBody::Classes() const {
   return storage_->classes;
@@ -1125,7 +1131,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
         original_values.reset();
       }
     };
-    std::shared_ptr<const ConditionalFrameBinding> conditional_binding_join;
+    std::shared_ptr<ConditionalFrameBinding> conditional_binding_join;
     std::shared_ptr<const PhasedOmissionRefusal> frame_omission_refusal;
     const auto prepare_environments = [&]() -> std::variant<EnvironmentFlow, PhasedFlowFailure> {
       const auto& ssa = *ssa_owner;
@@ -1262,15 +1268,19 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                           const bool partial_binding = partial ||
                               (partial_closure && !failure.frame_close_arrivals.empty());
                           const bool bind = partial_binding || lexical_bindings == LexicalBindingMode::kDraft;
-                          if (candidate && !bind) {
+                          if (candidate && !bind)
                             failure.frame_bindings = bindings.Shared<const ExceptionBindingView>(std::move(*candidate));
-                            if (context.CreationSite() && !context.ClassContext()) {
-                              try {
-                                failure.close_capture_demands = CloseCaptureDemands(framed.flow, *failure.frame_bindings,
-                                    failure.frame_close_arrivals, bindings);
-                              } catch (Error error) {
-                                if (error != Error::kResourceLimit && error != Error::kWorkLimit) throw;
-                              }
+                          if (candidate && (!bind || (partial_closure && !reads)) &&
+                              context.CreationSite() && !context.ClassContext()) {
+                            // Record physical close selections before publishing
+                            // either the fallback refusal or the ordinary body.
+                            // The creator family will resolve these capacities.
+                            try {
+                              const auto& view = bind ? *candidate : *failure.frame_bindings;
+                              failure.close_capture_demands = CloseCaptureDemands(framed.flow, view,
+                                  failure.frame_close_arrivals, bindings);
+                            } catch (Error error) {
+                              if (error != Error::kResourceLimit && error != Error::kWorkLimit) throw;
                             }
                           }
                           if (!candidate && module_class_gap && renewal_arrivals.empty()) {
@@ -1312,7 +1322,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                               if (!value) return;
                               bindings.Admit(value->allocated_bytes); bindings.Step(value->instruction_visits);
                               auto evidence = bindings.Shared<const EnvironmentRenewalEvidence>(std::move(*checked));
-                              auto condition = bindings.Shared<const ConditionalFrameBinding>(ConditionalFrameBinding{
+                              auto condition = bindings.Shared<ConditionalFrameBinding>(ConditionalFrameBinding{
                                   context.Target(), *failure.pc, value->bindings.size(), false, {}, std::move(choices)});
                               value->renewal = std::move(evidence);
                               conditional_binding_join = std::move(condition);
@@ -1322,7 +1332,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                           }
                           physical.Admit(bindings.Bytes()); physical.Step(bindings.Work());
                           if (candidate && bind) {
-                            if (partial_binding) conditional_binding_join = physical.Shared<const ConditionalFrameBinding>(
+                            if (partial_binding) conditional_binding_join = physical.Shared<ConditionalFrameBinding>(
                                 ConditionalFrameBinding{context.Target(), *failure.pc, candidate->Bindings().size(),
                                     // A live choice names each already bound cell directly. The legacy
                                     // close proof instead needs the creator's entire physical chain.
@@ -1351,7 +1361,9 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                 // Preserve the already-checked frame omission for this member.
                 // The conditional import has no source lifetime proof yet.
                 const auto before = physical.Bytes();
+                const auto demand_bytes = failure.close_capture_demands.capacity() * sizeof(CloseCaptureDemand);
                 frame_omission_refusal = physical.Shared<const PhasedOmissionRefusal>(std::move(failure));
+                quota.Admit(demand_bytes);
                 quota.Admit(error->frame_join->allocated_bytes + physical.Bytes() - before);
               }
             }
