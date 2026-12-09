@@ -276,30 +276,39 @@ int main() {
     const auto built = BuildEvaluationPlan(graph);
     test::Check(std::holds_alternative<EvaluationPlan>(built));
     const auto& plan = std::get<EvaluationPlan>(built);
-    test::Check(plan.closed_expressions[source.value].has_value());
+    // The normal corridor already owns the literal across blocks. The
+    // closed-operand fallback needs no separate receipt for that placement.
+    test::Check(source.value < plan.normal_expressions.size());
+    test::Check(plan.normal_expressions[source.value].has_value());
+    test::Check(plan.operations[source.value].consumer == plan.normal_expressions[source.value]);
     test::Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(graph, plan)));
     auto changed = plan;
-    changed.closed_expressions[source.value].reset();
+    changed.normal_expressions[source.value].reset();
     test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, changed)));
     changed = plan;
     const auto field = std::find_if(graph.ops.begin(), graph.ops.end(), [](const ValueOp& op) {
       return std::holds_alternative<ValueOwnWrite>(op.operation);
     });
-    test::Check(field != graph.ops.end() && field->first_use != changed.closed_expressions[source.value]);
-    changed.closed_expressions[source.value] = field->first_use;
-    changed.operations[source.value].consumer = changed.closed_expressions[source.value];
+    test::Check(field != graph.ops.end() && field->first_use != changed.normal_expressions[source.value]);
+    changed.normal_expressions[source.value] = field->first_use;
+    changed.operations[source.value].consumer = changed.normal_expressions[source.value];
     test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, changed)));
+    auto closed = plan;
+    closed.closed_expressions.resize(graph.ops.size());
+    closed.closed_expressions[source.value] = closed.normal_expressions[source.value];
+    closed.normal_expressions[source.value].reset();
+    test::Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(graph, closed)));
     graph.ops[source.value].normal = LanguageEffect::kHeapRead;
-    test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, plan)));
+    test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, closed)));
     test::Check(std::holds_alternative<ClosedClassFieldError>(ClosedClassFields::Build(graph)));
     graph.ops[source.value].normal = LanguageEffect::kNone;
     graph.ops[source.value].operation = ValueFrameThis{};
     // Even a no-throw frame read depends on its original implicit context.
-    test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, plan)));
+    test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, closed)));
     test::Check(std::holds_alternative<ClosedClassFieldError>(ClosedClassFields::Build(graph)));
     graph.ops[source.value].operation = ValueString{{0}};
     graph.values[1].domain = ValueKinds::Unknown();
-    test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, plan)));
+    test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, closed)));
     test::Check(std::holds_alternative<ClosedClassFieldError>(ClosedClassFields::Build(graph)));
   }
   for (const bool string : {false, true}) for (const bool reverse : {false, true}) {
