@@ -48,7 +48,8 @@ bool SamePlacements(const EvaluationPlan& a,const EvaluationPlan& b) {
   if(a.operations.size()!=b.operations.size())return false;
   for(std::size_t i=0;i<a.operations.size();++i) {
     const auto& x=a.operations[i];const auto& y=b.operations[i];
-    if(x.kind!=y.kind||x.consumer!=y.consumer||x.temporary!=y.temporary)return false;
+    if (x.kind != y.kind || x.consumer != y.consumer || x.temporary != y.temporary ||
+        x.projected_snapshot != y.projected_snapshot) return false;
   }
   return true;
 }
@@ -72,27 +73,48 @@ void Case(unsigned count,bool copies=false,bool split=false,bool swapped=false) 
   auto plan=std::get<EvaluationPlan>(built);
   Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(graph,plan)));
   const auto [op,use]=Candidate(graph,plan);
-  Check(plan.operations[op.value].kind==EvaluationKind::kRoot);
-  auto forged=plan;forged.operations[op.value]={EvaluationKind::kPredicateSnapshot,use,TemporaryReason::kMultipleUses};
-  auto bad=VerifyEvaluationPlan(graph,forged);Check(std::holds_alternative<EvaluationFailure>(bad));
-  if(!split) {
-    const auto& f=std::get<EvaluationFailure>(bad);
-    Check(f.evaluation.obligation==EvaluationObligation::kSnapshotCandidate);
-    Check(f.evaluation.snapshot_candidate->reason==SnapshotCandidateReason::kConsumerPlacement);
-    Check(f.evaluation.snapshot_candidate->consumer==EvaluationKind::kLogicalLeft);
-    TreeCheckBudget budget({128*1024*1024,100000000});
-    CommitPredicateSnapshots(graph,forged,budget);Check(SamePlacements(forged,plan));
-    auto exact=plan;exact.operations[op.value]={EvaluationKind::kPredicateSnapshot,use,TemporaryReason::kMultipleUses};
-    TreeCheckBudget precise({budget.Bytes(),budget.Work()});CommitPredicateSnapshots(graph,exact,precise);
-    Check(SamePlacements(exact,plan));
-    for(bool bytes:{false,true}) {
-      auto short_plan=plan;short_plan.operations[op.value]={EvaluationKind::kPredicateSnapshot,use,TemporaryReason::kMultipleUses};
-      TreeCheckBudget short_budget({budget.Bytes()-(bytes?1:0),budget.Work()-(bytes?0:1)});
-      bool refused=false;try{CommitPredicateSnapshots(graph,short_plan,short_budget);}catch(TreeStructureError error){refused=error==(bytes?TreeStructureError::kResourceLimit:TreeStructureError::kWorkLimit);}
-      Check(refused);
-    }
-    Check(budget.Work()<100*(graph.ops.size()+graph.uses.size()));
+  const auto& placement = plan.operations[op.value];
+  auto tentative = plan;
+  if (split) {
+    Check(placement.kind == EvaluationKind::kRoot);
+    tentative.operations[op.value] = {
+        EvaluationKind::kPredicateSnapshot, use, TemporaryReason::kMultipleUses};
+    const auto bad = VerifyEvaluationPlan(graph, tentative);
+    Check(std::holds_alternative<EvaluationFailure>(bad));
+    const auto& evidence = std::get<EvaluationFailure>(bad).evaluation;
+    Check(evidence.obligation == EvaluationObligation::kSnapshotCandidate);
+    Check(evidence.snapshot_candidate.has_value());
+    Check(evidence.snapshot_candidate->reason == SnapshotCandidateReason::kCrossBlock);
+  } else {
+    Check(placement.kind == EvaluationKind::kPredicateSnapshot);
+    Check(placement.consumer == use);
+    Check(placement.temporary == TemporaryReason::kMultipleUses);
+    Check(!placement.projected_snapshot);
   }
+  auto committed = tentative;
+  TreeCheckBudget budget({128 * 1024 * 1024, 100000000});
+  CommitPredicateSnapshots(graph, committed, budget);
+  Check(SamePlacements(committed, plan));
+
+  auto exact = tentative;
+  TreeCheckBudget precise({budget.Bytes(), budget.Work()});
+  CommitPredicateSnapshots(graph, exact, precise);
+  Check(SamePlacements(exact, plan));
+  for (bool bytes : {false, true}) {
+    auto short_plan = tentative;
+    TreeCheckBudget short_budget({budget.Bytes() - (bytes ? 1 : 0),
+                                  budget.Work() - (bytes ? 0 : 1)});
+    bool refused = false;
+    try {
+      CommitPredicateSnapshots(graph, short_plan, short_budget);
+    } catch (TreeStructureError error) {
+      refused = error == (bytes ? TreeStructureError::kResourceLimit
+                               : TreeStructureError::kWorkLimit);
+    }
+    Check(refused);
+  }
+  Check(budget.Work() < 100 * (graph.ops.size() + graph.uses.size()));
+
   auto wrong=plan;wrong.operations[op.value]={EvaluationKind::kPredicateSnapshot,UseId{0},TemporaryReason::kMultipleUses};
   Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,wrong)));
   wrong=plan;wrong.operations[op.value]={EvaluationKind::kPredicateSnapshot,{},TemporaryReason::kMultipleUses};
