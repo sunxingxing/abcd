@@ -12,16 +12,20 @@ namespace abcd::tools {
 enum class SourceOptionError { kRemoved };
 enum class RemovedSourceOption { kArithmetic, kNumeric, kConstructors, kHostConstructApply };
 
+inline std::optional<RemovedSourceOption> ClassifyRemovedSourceOption(std::string_view option) {
+  if (option == "--language-arithmetic") return RemovedSourceOption::kArithmetic;
+  if (option == "--language-numeric") return RemovedSourceOption::kNumeric;
+  if (option == "--language-constructors") return RemovedSourceOption::kConstructors;
+  if (option == "--host-construct-apply") return RemovedSourceOption::kHostConstructApply;
+  return {};
+}
+
 // CLI boundary only: retired selectors must never become input/export paths.
 // Source recovery has one default contract; raw analysis policies are unchanged.
 inline std::optional<RemovedSourceOption> FindRemovedSourceOption(
     int argc, char** argv) {
   for (int i = 1; i < argc; ++i) {
-    const std::string_view option{argv[i]};
-    if (option == "--language-arithmetic") return RemovedSourceOption::kArithmetic;
-    if (option == "--language-numeric") return RemovedSourceOption::kNumeric;
-    if (option == "--language-constructors") return RemovedSourceOption::kConstructors;
-    if (option == "--host-construct-apply") return RemovedSourceOption::kHostConstructApply;
+    if (const auto removed = ClassifyRemovedSourceOption(argv[i])) return removed;
   }
   return {};
 }

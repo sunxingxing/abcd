@@ -1,5 +1,22 @@
 # 当前状态
 
+## 正式 CLI 与 x86 发布构建（2026-12-09）
+
+- `abcd decompile` 默认将源码写入输入文件旁边的 `<stem>.decompiled`，
+  `-o/--output` 指定新目录，`-j/--workers` 指定 1–8 个 worker。
+  `abcd inspect` 复用语料分类器报告 ABC 类型、版本和字节数。
+  两个命令默认输出易读摘要，可用 `--json` 供脚本读取，调试制品由
+  `--debug-artifacts` 开启。保留位置参数调用及其 JSON 摘要。
+  [使用说明](../../../README.md#导出反编译源码)
+- 在 macOS Release 上，用同一夹具和 8 个 worker 校验新旧入口的全部调试制品
+  逐字节一致。定向测试覆盖帮助、版本、参数错误的退出码、输出防覆盖、中文路径、
+  前导短横线文件名以及无效 ABC 的分类。三平台构建流程已接入同一测试。
+  [CLI 契约测试](../../../tests/integration/abcd_cli.py)
+- 首轮 Linux x86 构建发现源码位置投影将 `uint64_t` 赋给 `size_t`。
+  队列事件直接使用生成范围的宿主宽度；数据由同宽度的打印位置产生。
+  x86 和 ARM64 安装包仍待本轮远端验证。
+  [x86 首轮构建日志](https://github.com/sunxingxing/abcd/actions/runs/48204207613/job/147963860617)
+
 ## `abcd` 制品名与仓内复扫基线（2026-12-09）
 
 - 正式反编译器构建和安装名为 `abcd`，CMake 构建目标沿用

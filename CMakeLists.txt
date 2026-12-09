@@ -503,6 +503,17 @@ if(ABCD_BUILD_TOOLS)
   find_package(Threads REQUIRED)
   add_executable(abc_structure tools/abc_structure.cc tools/record_failure_json.cc tools/record_pipeline.cc)
   set_target_properties(abc_structure PROPERTIES OUTPUT_NAME abcd)
+  # Packaged binaries report the revision of the configured source checkout.
+  find_package(Git QUIET)
+  if(Git_FOUND)
+    execute_process(COMMAND "${GIT_EXECUTABLE}" rev-parse --short=12 HEAD
+      WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+      OUTPUT_VARIABLE ABCD_BUILD_REVISION OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+  endif()
+  if(NOT ABCD_BUILD_REVISION MATCHES "^[0-9a-f]+$")
+    set(ABCD_BUILD_REVISION "source-archive")
+  endif()
+  target_compile_definitions(abc_structure PRIVATE ABCD_BUILD_REVISION="${ABCD_BUILD_REVISION}")
   install(TARGETS abc_structure RUNTIME DESTINATION bin)
   target_link_libraries(abc_structure PRIVATE abcd_structure abcd_corpus abcd_json abcd_process Threads::Threads)
   if(MSVC)
@@ -5429,6 +5440,10 @@ if(BUILD_TESTING)
     target_link_libraries(record_pipeline_test PRIVATE Threads::Threads)
     add_test(NAME record_pipeline_test COMMAND record_pipeline_test)
     set_tests_properties(record_pipeline_test PROPERTIES TIMEOUT 20)
+    add_test(NAME abcd_cli_test COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/abcd_cli.py
+      $<TARGET_FILE:abc_structure>
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/completion_ports/ports-O0.abc)
     add_executable(process_limit_test tests/unit/tools/process_limit_test.cc)
     target_include_directories(process_limit_test PRIVATE tools)
     target_link_libraries(process_limit_test PRIVATE abcd_process)

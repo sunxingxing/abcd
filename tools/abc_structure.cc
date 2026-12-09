@@ -71,6 +71,7 @@ enum class SourceStatus : unsigned {
   kApproximate = 5,
 };
 enum class SourceMode { kNone, kValueTree };
+enum class ResultFormat { kText, kJson };
 struct IteratorBindingNames {
   std::u16string acquire;
   std::u16string check_object;
@@ -121,6 +122,10 @@ class StagedTree {
   }
   std::filesystem::path path;
 };
+std::string PathText(const std::filesystem::path& path) {
+  const auto text = path.u8string();
+  return {reinterpret_cast<const char*>(text.data()), text.size()};
+}
 std::string Hex(const corpus::Sha256& hash) {
   constexpr std::string_view digits = "0123456789abcdef";
   std::string result;
@@ -330,17 +335,26 @@ int Export(const std::filesystem::path& input,
            const std::filesystem::path& output, SourceMode mode, source::SourceContract contract,
            const tools::ProcessLimit& limit, bool debug_artifacts, Shard shard,
            std::optional<abc::EntityOffset> performance_method, unsigned requested_workers, bool performance_summary,
-           abc::BundleDescriptor bundle_descriptor, const source::HostOperationBindings* host) {
+           abc::BundleDescriptor bundle_descriptor, const source::HostOperationBindings* host,
+           ResultFormat format) {
   const auto started = ExportClock::now();
   // The value-tree route is the only source route; without it only record
   // structure and declarations are exported.
   const bool emit_source = mode == SourceMode::kValueTree;
   if (output.filename().empty() ||
-      std::filesystem::exists(std::filesystem::symlink_status(output)))
+      std::filesystem::exists(std::filesystem::symlink_status(output))) {
+    if (format == ResultFormat::kText)
+      std::cerr << "abcd: choose a new output directory with -o (requested "
+                << PathText(output) << ")\n";
     return Fail(ExportError::kDestination);
+  }
   auto opened = corpus::AbcFile::Open(input);
   const auto* owned = std::get_if<std::unique_ptr<corpus::AbcFile>>(&opened);
-  if (!owned) return Fail(ExportError::kOpen);
+  if (!owned) {
+    if (format == ResultFormat::kText)
+      std::cerr << "abcd: cannot open input " << PathText(input) << '\n';
+    return Fail(ExportError::kOpen);
+  }
   const auto& file = **owned;
   // The measured shared-input configuration in big-abc-time-audit.md.
   // This bounds an optional cache once per file. Larger inputs still stream.
@@ -352,8 +366,11 @@ int Export(const std::filesystem::path& input,
   if (!hash) return Fail(ExportError::kHash);
   const auto detected = corpus::DetectAbc(file, *hash);
   const auto* detection = std::get_if<corpus::Detection>(&detected);
-  if (!detection || detection->kind != corpus::SampleKind::kDynamic)
+  if (!detection || detection->kind != corpus::SampleKind::kDynamic) {
+    if (format == ResultFormat::kText)
+      std::cerr << "abcd: expected a supported dynamic ABC; check the file with 'abcd inspect'\n";
     return Fail(ExportError::kKind);
+  }
   const auto parsed = abc::ParseHeader(
       std::span(hash->prefix).first(hash->prefix_size), hash->size);
   const auto* header = std::get_if<abc::Header>(&parsed);
@@ -802,7 +819,9 @@ int Export(const std::filesystem::path& input,
     if (const auto code = process_failed(record.offset.value)) return *code;
     if (debug_artifacts) {
       if (!rows.Append(ordinal, record_manifest)) return Fail(ExportError::kOutput, record.offset.value);
-    } else if (record_manifest.contains("source")) {
+      if (format == ResultFormat::kJson) return EXIT_SUCCESS;
+    }
+    if (record_manifest.contains("source")) {
       ++written;
     } else if (record_manifest.contains("incomplete_source")) {
       ++incomplete;
@@ -810,7 +829,8 @@ int Export(const std::filesystem::path& input,
       ++approximate;
     } else {
       ++skipped;
-      if (record.method_count) tools::WriteExportDiagnostic(record_manifest);
+      if (format == ResultFormat::kJson && record.method_count)
+        tools::WriteExportDiagnostic(record_manifest);
     }
     return EXIT_SUCCESS;
   };
@@ -837,7 +857,7 @@ int Export(const std::filesystem::path& input,
   // Validate all report text before publishing; a non-UTF-8 Linux path must
   // not turn a successfully published tree into a reported serialization error.
   auto report_fields = nlohmann::json{
-      {"output", output.string()},
+      {"output", PathText(output)},
       {"counts", counts}, {"workers", workers}};
   if (performance_summary) {
     report_fields["performance"] = {{"sha256", Hex(hash->sha256)},
@@ -852,117 +872,285 @@ int Export(const std::filesystem::path& input,
   const auto report = report_fields.dump();
   CheckProcessMemory();
   if (!tree.Publish(output)) return Fail(ExportError::kDestination);
-  std::cout << report << '\n';
+  if (format == ResultFormat::kJson) {
+    std::cout << report << '\n';
+  } else {
+    std::cout << "Output: " << PathText(output) << '\n'
+              << "Records: " << written << " complete, " << incomplete << " incomplete, "
+              << approximate << " approximate, " << skipped << " skipped (" << workers << " workers)\n";
+    if (!debug_artifacts && (incomplete || approximate || skipped))
+      std::cerr << "For record details, export to a new directory with --debug-artifacts.\n";
+  }
   return EXIT_SUCCESS;
 }
-}  // namespace
-int main(int argc, char** argv) {
+enum class Command { kDecompile, kInspect };
+
+void PrintHelp(std::ostream& out, std::optional<Command> command = {}) {
+  if (!command) {
+    out << "abcd — decompile HarmonyOS ABC bytecode\n\n"
+           "usage: abcd <command> [options]\n\n"
+           "Commands\n"
+           "  decompile   Export recovered source files\n"
+           "  inspect     Identify an ABC file and report its version\n"
+           "  help        Show help for abcd or a command\n\n"
+           "Options\n"
+           "  -h, --help     Show this help\n"
+           "  -V, --version  Show the build revision\n\n"
+           "Example: abcd decompile app.abc -o app-source -j 8\n";
+    return;
+  }
+  if (*command == Command::kInspect) {
+    out << "usage: abcd inspect [--json] [--] <input.abc>\n\n"
+           "Report the ABC kind, bytecode version, and file size.\n"
+           "  --json      Print a machine-readable result\n"
+           "  -h, --help  Show this help\n";
+    return;
+  }
+  out << "usage: abcd decompile <input.abc> [options]\n"
+         "       abcd <input.abc> <output-dir> [options]\n\n"
+         "Output\n"
+         "  -o, --output <dir>   New output directory (default: <input-stem>.decompiled beside input)\n"
+         "  -j, --workers <n>   Compute workers, 1 to 8 (default: auto, up to 8)\n"
+         "      --json          Print a machine-readable result\n"
+         "      --debug-artifacts  Also write a manifest, structure, and source maps\n\n"
+         "Advanced\n"
+         "  --entities <file>   Select record IDs, one decimal ID per line\n"
+         "  --shard <k/n>       Export shard k of n, numbered from 0\n"
+         "  --performance-summary       Include phase timings in the JSON result\n"
+         "  --performance-method <id>   Trace one method and select its record\n"
+         "  --bundle-descriptor <name>   Set a bundle's module descriptor\n"
+         "  --bundle-anonymous-buffer    Use the anonymous bundle module descriptor\n"
+         "  --host-iterator-bindings <acquire> <check-object> <call-receiver>\n"
+         "                                  Use immutable Ark host iterator bindings\n"
+         "  -h, --help  Show this help\n"
+         "  --          Treat all following arguments as paths\n";
+}
+
+template<class Integer>
+bool ParseUnsigned(std::string_view value, Integer& result) {
+  if (value.empty()) return false;
+  const auto end = value.data() + value.size();
+  const auto parsed = std::from_chars(value.data(), end, result);
+  return parsed.ec == std::errc{} && parsed.ptr == end;
+}
+
+std::filesystem::path ArgPath(std::string_view value) {
+#if defined(_WIN32)
+  return std::filesystem::path(std::u8string(value.begin(), value.end()));
+#else
+  return std::filesystem::path(value);
+#endif
+}
+
+int Inspect(const std::filesystem::path& input, ResultFormat format, const tools::ProcessLimit& limit) {
+  const auto opened = corpus::AbcFile::Open(input);
+  const auto* owned = std::get_if<std::unique_ptr<corpus::AbcFile>>(&opened);
+  if (!owned) {
+    std::cerr << "abcd: cannot open input " << PathText(input) << '\n';
+    return Fail(ExportError::kOpen);
+  }
+  const auto fingerprint = (*owned)->Fingerprint();
+  const auto* hash = std::get_if<corpus::FileFingerprint>(&fingerprint);
+  if (!hash) return Fail(ExportError::kHash);
+  const auto detected = corpus::DetectAbc(**owned, *hash);
+  const auto* detection = std::get_if<corpus::Detection>(&detected);
+  if (!detection) return Fail(ExportError::kRead);
+  if ((*owned)->CheckUnchanged()) return Fail(ExportError::kChanged);
+  std::string_view kind;
+  switch (detection->kind) {
+    case corpus::SampleKind::kDynamic: kind = "dynamic"; break;
+    case corpus::SampleKind::kStatic: kind = "static"; break;
+    case corpus::SampleKind::kUnknown: kind = "unknown"; break;
+    case corpus::SampleKind::kInvalid: kind = "invalid"; break;
+  }
+  std::string version;
+  if (detection->version) {
+    for (const auto byte : detection->version->bytes) {
+      if (!version.empty()) version += '.';
+      version += std::to_string(byte);
+    }
+  }
+  CheckProcessMemory();
+  if (format == ResultFormat::kJson) {
+    nlohmann::json report{{"input", PathText(input)}, {"kind", kind}, {"size_bytes", hash->size},
+        {"abc_version", version.empty() ? nlohmann::json(nullptr) : nlohmann::json(version)}};
+    tools::ReportProcessMemory(report, limit);
+    std::cout << report.dump() << '\n';
+  } else {
+    std::cout << "Input: " << PathText(input) << '\n' << "Kind: " << kind << '\n'
+              << "ABC version: " << (version.empty() ? "unknown" : version) << '\n'
+              << "Size: " << hash->size << " bytes\n";
+  }
+  return detection->kind == corpus::SampleKind::kInvalid ? EXIT_FAILURE : EXIT_SUCCESS;
+}
+
+int Run(std::span<const std::string_view> args) {
+  if (args.empty() || args.front() == "--help" || args.front() == "-h" ||
+      (args.front() == "help" && args.size() == 1)) {
+    PrintHelp(std::cout);
+    return EXIT_SUCCESS;
+  }
+  if (args.size() == 1 && (args.front() == "--version" || args.front() == "-V")) {
+    std::cout << "abcd " ABCD_BUILD_REVISION "\n";
+    return EXIT_SUCCESS;
+  }
+  const auto cli_error = [&](std::string_view message, bool legacy = false,
+      std::optional<Command> command = {},
+      std::optional<tools::RemovedSourceOption> removed = {}) {
+    std::cerr << "abcd: " << message << '\n';
+    if (removed) tools::ReportRemovedSourceOption(std::cerr, *removed);
+    if (legacy) {
+      PrintHelp(std::cerr, Command::kDecompile);
+      return Fail(ExportError::kArguments);
+    }
+    if (command == Command::kDecompile) std::cerr << "See 'abcd decompile --help'.\n";
+    else if (command == Command::kInspect) std::cerr << "See 'abcd inspect --help'.\n";
+    else std::cerr << "See 'abcd --help'.\n";
+    return 2;
+  };
+  if (args.front() == "help") {
+    if (args.size() == 2 && args[1] == "decompile") PrintHelp(std::cout, Command::kDecompile);
+    else if (args.size() == 2 && args[1] == "inspect") PrintHelp(std::cout, Command::kInspect);
+    else return cli_error("expected 'help', 'help decompile', or 'help inspect'");
+    return EXIT_SUCCESS;
+  }
+  const bool inspect = args.front() == "inspect";
+  const bool legacy = !inspect && args.front() != "decompile";
+  const auto command = inspect ? Command::kInspect : Command::kDecompile;
+  if (!legacy) args = args.subspan(1);
+
+  auto format = legacy ? ResultFormat::kJson : ResultFormat::kText;
   const auto* debug_env = std::getenv("ABCD_DEBUG_ARTIFACTS");
   bool debug_artifacts = debug_env && std::string_view(debug_env) == "1";
-  SourceMode mode = SourceMode::kNone;
-  unsigned modes = 0, source = 0;
-  const auto removed = tools::FindRemovedSourceOption(argc, argv);
-  bool valid = argc >= 3 && !removed;
+  auto mode = legacy && debug_artifacts ? SourceMode::kNone : SourceMode::kValueTree;
+  std::optional<std::filesystem::path> input, output;
   std::optional<unsigned> requested_workers;
   std::optional<IteratorBindingNames> iterator_binding_names;
+  std::optional<abc::EntityOffset> performance_method;
+  bool performance_summary = false, paths_only = false, shard_set = false;
+  bool value_source = false, language_source = false;
   Shard shard;
   abc::BundleDescriptor bundle_descriptor;
-  std::optional<abc::EntityOffset> performance_method;
-  unsigned shards = 0;
-  bool performance_summary = false;
-  for (int i = 3; valid && i < argc; ++i) {
-    const std::string_view option{argv[i]};
-    if (option == "--workers" && i + 1 < argc && !requested_workers) {
-      const std::string_view value{argv[++i]};
-      unsigned count = 0;
-      const auto end = value.data() + value.size();
-      const auto parsed = std::from_chars(value.data(), end, count);
-      valid = parsed.ec == std::errc{} && parsed.ptr == end && count && count <= tools::kMaxRecordWorkers;
-      if (valid) requested_workers = count;
+  const auto error = [&](std::string_view message) { return cli_error(message, legacy, command); };
+  for (std::size_t i = 0; i < args.size(); ++i) {
+    const auto token = args[i];
+    if (!paths_only && token == "--") { paths_only = true; continue; }
+    if (paths_only || !token.starts_with('-')) {
+      if (!input && !token.empty()) input = ArgPath(token);
+      else if (legacy && !output && !token.empty()) output = ArgPath(token);
+      else return error("unexpected path '" + std::string(token) + "'");
       continue;
     }
-    if (option == "--debug-artifacts") {
+
+    const auto equals = token.starts_with("--") ? token.find('=') : std::string_view::npos;
+    const bool short_value = token.size() > 2 && (token.starts_with("-o") || token.starts_with("-j"));
+    const auto option = token.substr(0, short_value ? 2 : equals);
+    const auto value = [&]() -> std::string_view {
+      if (short_value) return token.substr(2);
+      if (equals != std::string_view::npos) return token.substr(equals + 1);
+      if (i + 1 == args.size() || args[i + 1].starts_with('-')) return {};
+      return args[++i];
+    };
+    const bool takes_no_value = !short_value && equals == std::string_view::npos;
+    if (takes_no_value && (option == "--help" || option == "-h")) {
+      PrintHelp(std::cout, command);
+      return EXIT_SUCCESS;
+    }
+    if (takes_no_value && option == "--json") { format = ResultFormat::kJson; continue; }
+    if (const auto removed = tools::ClassifyRemovedSourceOption(option))
+      return cli_error("option '" + std::string(option) + "' has been removed", legacy, command, removed);
+    if (inspect) return error("unknown option '" + std::string(token) + "'");
+    if (option == "--output" || option == "-o") {
+      if (output) return error("output directory was specified twice");
+      const auto name = value();
+      if (name.empty()) return error("--output requires a directory");
+      output = ArgPath(name);
+      if (output->filename().empty() && output->has_relative_path())
+        *output = output->parent_path();
+    } else if (option == "--workers" || option == "-j") {
+      unsigned count = 0;
+      if (requested_workers) return error("worker count was specified twice");
+      if (!ParseUnsigned(value(), count) || !count || count > tools::kMaxRecordWorkers)
+        return error("--workers requires an integer from 1 to 8");
+      requested_workers = count;
+    } else if (takes_no_value && option == "--debug-artifacts") {
       debug_artifacts = true;
       mode = SourceMode::kValueTree;
-      continue;
-    }
-    if (option == "--language-source") { ++source; continue; }
-    if (option == "--host-iterator-bindings" && argc - i > 3 && !iterator_binding_names) {
-      const auto name = [](std::string_view text) {
-        return std::u16string(text.begin(), text.end());
-      };
-      iterator_binding_names = IteratorBindingNames{
-          name(argv[++i]), name(argv[++i]), name(argv[++i])};
-      // The caller certifies the destination's immutable Ark operations.
-      // Validate spellings here and leave scope checks to source recovery.
+    } else if (takes_no_value && option == "--value-source") {
+      if (value_source) return error("--value-source was specified twice");
+      value_source = true;
+      mode = SourceMode::kValueTree;
+    } else if (takes_no_value && option == "--language-source") {
+      if (language_source) return error("--language-source was specified twice");
+      language_source = true;
+    } else if (option == "--shard") {
+      if (shard_set) return error("--shard was specified twice");
+      const auto slice = value();
+      const auto slash = slice.find('/');
+      if (slash == std::string_view::npos ||
+          !ParseUnsigned(slice.substr(0, slash), shard.index) ||
+          !ParseUnsigned(slice.substr(slash + 1), shard.count) || !shard.count || shard.index >= shard.count)
+        return error("--shard requires k/n with 0 <= k < n");
+      shard_set = true;
+    } else if (option == "--entities") {
+      if (!shard.entities.empty()) return error("--entities was specified twice");
+      const auto filename = value();
+      if (filename.empty()) return error("--entities requires a record ID file");
+      std::ifstream list{ArgPath(filename)};
+      if (!list) return error("cannot read entity list '" + std::string(filename) + "'");
+      for (std::string token; list >> token;) {
+        std::uint32_t id = 0;
+        if (!ParseUnsigned(token, id)) return error("invalid record ID '" + token + "' in --entities");
+        shard.entities.push_back(id);
+      }
+      if (list.bad() || shard.entities.empty()) return error("--entities requires at least one record ID");
+      std::sort(shard.entities.begin(), shard.entities.end());
+    } else if (takes_no_value && option == "--performance-summary") {
+      if (performance_summary || performance_method) return error("choose one performance option");
+      performance_summary = true;
+      format = ResultFormat::kJson;
+    } else if (option == "--performance-method") {
+      if (performance_summary || performance_method) return error("choose one performance option");
+      std::uint32_t id = 0;
+      if (!ParseUnsigned(value(), id)) return error("--performance-method requires a decimal method ID");
+      performance_method = abc::EntityOffset{id};
+    } else if (takes_no_value && option == "--host-iterator-bindings") {
+      if (iterator_binding_names || args.size() - i <= 3)
+        return error("--host-iterator-bindings requires three names and may be given once");
+      const auto name = [](std::string_view text) { return std::u16string(text.begin(), text.end()); };
+      iterator_binding_names = IteratorBindingNames{name(args[i + 1]), name(args[i + 2]), name(args[i + 3])};
+      i += 3;
       const auto bindings = iterator_binding_names->Bindings();
       source::GlobalScope scope{.iterator_bindings = &bindings.iterator,
                                .receiver_call_binding = &bindings.receiver_call};
       const auto available = source::AvailableHostOperations(&scope);
-      valid = available.Contains(source::HostOperation::kAcquireIterator) &&
-              available.Contains(source::HostOperation::kCheckObject) &&
-              available.Contains(source::HostOperation::kCallReceiver);
-      continue;
-    }
-    if (std::holds_alternative<std::monostate>(bundle_descriptor)) {
-      if (option == "--bundle-anonymous-buffer") {
-        bundle_descriptor = abc::AnonymousBundleBuffer{};
-        continue;
-      }
-      if (option == "--bundle-descriptor" && i + 1 < argc) {
-        const std::string_view descriptor{argv[++i]};
-        valid = !descriptor.empty();
+      if (!available.Contains(source::HostOperation::kAcquireIterator) ||
+          !available.Contains(source::HostOperation::kCheckObject) ||
+          !available.Contains(source::HostOperation::kCallReceiver))
+        return error("--host-iterator-bindings requires valid binding names");
+    } else if (option == "--bundle-descriptor" || (takes_no_value && option == "--bundle-anonymous-buffer")) {
+      if (!std::holds_alternative<std::monostate>(bundle_descriptor))
+        return error("choose one bundle descriptor option");
+      if (option == "--bundle-anonymous-buffer") bundle_descriptor = abc::AnonymousBundleBuffer{};
+      else {
+        const auto descriptor = value();
+        if (descriptor.empty()) return error("--bundle-descriptor requires a name");
         bundle_descriptor = descriptor;
-        continue;
       }
+    } else {
+      return error("unknown option '" + std::string(token) + "'");
     }
-    if (option == "--shard" && i + 1 < argc) {
-      const std::string_view value{argv[++i]};
-      const auto slash = value.find('/');
-      std::size_t k = 0, n = 0;
-      const auto parse = [](std::string_view text, std::size_t& out) {
-        const auto end = text.data() + text.size();
-        return !text.empty() && std::from_chars(text.data(), end, out).ptr == end;
-      };
-      valid = slash != std::string_view::npos && parse(value.substr(0, slash), k) &&
-              parse(value.substr(slash + 1), n) && n != 0 && k < n;
-      shard.index = k; shard.count = n; ++shards; continue;
-    }
-    if (option == "--entities" && i + 1 < argc && shard.entities.empty()) {
-      std::ifstream list(argv[++i]);
-      for (std::uint64_t entity = 0; list >> entity;)
-        if (entity <= UINT32_MAX) shard.entities.push_back(static_cast<std::uint32_t>(entity));
-      valid = list.eof() && !shard.entities.empty();
-      std::sort(shard.entities.begin(), shard.entities.end());
-      continue;
-    }
-    if (option == "--performance-summary" && !performance_summary) {
-      performance_summary = true;
-      continue;
-    }
-    if (option == "--performance-method" && i + 1 < argc && !performance_method) {
-      const std::string_view value = argv[++i];
-      std::uint32_t method = 0;
-      const auto end = value.data() + value.size();
-      const auto parsed = std::from_chars(value.data(), end, method);
-      valid = parsed.ec == std::errc{} && parsed.ptr == end;
-      if (valid) performance_method = abc::EntityOffset{method};
-      continue;
-    }
-    ++modes;
-    if (option == "--value-source") mode = SourceMode::kValueTree;
-    else valid = false;
   }
-  if (!debug_artifacts) mode = SourceMode::kValueTree;
-  if (!valid || modes > 1 || source > 1 || shards > 1 ||
-      (performance_summary && performance_method) ||
-      ((source || performance_method || performance_summary) && mode != SourceMode::kValueTree)) {
-    std::cerr << "usage: abcd INPUT.abc OUTPUT_DIR [--debug-artifacts] [--value-source [--language-source]] [--workers 1..8] [--shard K/N] [--entities FILE] [--performance-method ID | --performance-summary] [--bundle-descriptor VALUE | --bundle-anonymous-buffer] [--host-iterator-bindings ACQUIRE CHECK_OBJECT CALL_RECEIVER]\n"
-                 "  default export writes source files only; --debug-artifacts enables structure, manifest and maps; --language-source is an alias\n";
-    if (removed) tools::ReportRemovedSourceOption(std::cerr, *removed);
-    return Fail(ExportError::kArguments);
+  if (!input) return error("an input ABC file is required");
+  if (!inspect && !output) {
+    if (legacy) return error("an output directory is required");
+    auto name = input->stem();
+    name += ".decompiled";
+    output = input->parent_path() / name;
   }
-  const auto contract = source::kSourceContract;
+  if ((language_source || performance_method || performance_summary) && mode != SourceMode::kValueTree)
+    return error("this option requires source export; add --value-source");
+
   tools::InstallAllocationFailureMonitor();
   const auto limit = tools::EstablishProcessLimit();
   if (!tools::ProcessLimitAcceptable(limit)) {
@@ -970,18 +1158,51 @@ int main(int argc, char** argv) {
     return EXIT_FAILURE;
   }
   try {
+    if (inspect) return Inspect(*input, format, limit);
     const auto workers = requested_workers.value_or(std::clamp(std::thread::hardware_concurrency(),
                                                                1u, tools::kMaxRecordWorkers));
     const auto host = iterator_binding_names ? std::optional{iterator_binding_names->Bindings()}
                                              : std::nullopt;
-    return Export(argv[1], argv[2], mode, contract, limit, debug_artifacts, shard, performance_method, workers,
-        performance_summary, bundle_descriptor, host ? &*host : nullptr);
+    return Export(*input, *output, mode, source::kSourceContract, limit, debug_artifacts, std::move(shard),
+        performance_method, workers, performance_summary, bundle_descriptor, host ? &*host : nullptr, format);
   } catch (const abcd::ProcessMemoryFailure& error) {
     tools::WriteExportDiagnostic({{"process_memory_bytes", error.peak.value_or(0)},
                                   {"limit_bytes", tools::kProcessMemoryBytes}});
     return Fail(ExportError::kProcessMemory);
+  }
+}
+}  // namespace
+
+#if defined(_WIN32)
+int wmain(int argc, wchar_t** argv) {
+#else
+int main(int argc, char** argv) {
+#endif
+  try {
+    std::vector<std::string_view> args;
+    args.reserve(argc);
+#if defined(_WIN32)
+    std::vector<std::string> storage;
+    storage.reserve(argc);
+    for (int i = 1; i < argc; ++i) {
+      const int needed = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, argv[i], -1, nullptr, 0, nullptr, nullptr);
+      if (!needed) {
+        std::cerr << "abcd: invalid Unicode command-line argument\n";
+        return 2;
+      }
+      std::string text(static_cast<std::size_t>(needed), '\0');
+      if (!WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, argv[i], -1,
+          text.data(), needed, nullptr, nullptr)) return 2;
+      text.pop_back();
+      storage.push_back(std::move(text));
+      args.emplace_back(storage.back());
+    }
+#else
+    for (int i = 1; i < argc; ++i) args.emplace_back(argv[i]);
+#endif
+    return Run(args);
   } catch (const std::exception& error) {
-    std::cerr << error.what() << '\n';
+    std::cerr << "abcd: " << error.what() << '\n';
     return EXIT_FAILURE;
   }
 }

@@ -12,6 +12,7 @@ on:
       - src/**
       - tools/**
       - tests/unit/tools/record_pipeline_test.cc
+      - tests/integration/abcd_cli.py
       - tests/fixtures/isa/completion_ports/ports-O0.abc
   workflow_dispatch:
 
@@ -77,12 +78,12 @@ jobs:
             -DABCD_ISA_ROOT="$PWD/dependencies/runtime-core/isa" \
             -DABCD_JSON_ROOT="$PWD/dependencies/json"
           cmake --build build --target abc_structure record_pipeline_test --parallel 3
-          ctest --test-dir build --no-tests=error -R '^record_pipeline_test$' --output-on-failure
+          ctest --test-dir build --no-tests=error -R '^(record_pipeline|abcd_cli)_test$' --output-on-failure
           cmake --install build --prefix stage --strip
           readelf -h stage/bin/abcd | tee build/elf-header.txt
           grep -Eq "Class:[[:space:]]+$ELF_CLASS$" build/elf-header.txt
           grep -Eq "Machine:[[:space:]]+$ELF_MACHINE$" build/elf-header.txt
-          stage/bin/abcd tests/fixtures/isa/completion_ports/ports-O0.abc smoke-output --workers 8 --debug-artifacts
+          stage/bin/abcd decompile tests/fixtures/isa/completion_ports/ports-O0.abc -o smoke-output -j 8 --debug-artifacts
           test -s smoke-output/manifest.json
           tar -czf "stage/$ARTIFACT.tar.gz" -C stage/bin abcd
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -119,13 +120,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build build --config Release --target abc_structure record_pipeline_test --parallel 3
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          ctest --test-dir build -C Release --no-tests=error -R '^record_pipeline_test$' --output-on-failure
+          ctest --test-dir build -C Release --no-tests=error -R '^(record_pipeline|abcd_cli)_test$' --output-on-failure
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --install build --config Release --prefix stage
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -c "from pathlib import Path; p = Path('stage/bin/abcd.exe').read_bytes(); h = int.from_bytes(p[60:64], 'little'); assert p[:2] == b'MZ' and p[h:h+4] == bytes((80, 69, 0, 0)) and int.from_bytes(p[h+4:h+6], 'little') == 0x14c and int.from_bytes(p[h+24:h+26], 'little') == 0x10b"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & ./stage/bin/abcd.exe tests/fixtures/isa/completion_ports/ports-O0.abc smoke-output --workers 8 --debug-artifacts
+          & ./stage/bin/abcd.exe decompile tests/fixtures/isa/completion_ports/ports-O0.abc -o smoke-output -j 8 --debug-artifacts
           if ($LASTEXITCODE -ne 0 -or !(Test-Path smoke-output/manifest.json)) { exit 1 }
           Compress-Archive -LiteralPath stage/bin/abcd.exe -DestinationPath stage/abcd-windows-x86.zip
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
