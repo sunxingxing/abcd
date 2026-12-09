@@ -44,33 +44,27 @@ try {
       export { Fixture };`;
     const label = `${outerFinally ? 'outside' : 'inside'}-O${level}`;
     const {record, output} = recover(label, level, program);
-    assert.equal(record.source_status, outerFinally ? 4 : 0, label);
-    const source = readFileSync(join(output, record.source ?? record.incomplete_source), 'utf8');
+    assert.equal(record.source_status, 0, label);
+    const source = readFileSync(join(output, record.source), 'utf8');
     const {Fixture} = await load(source);
     assert.equal(Fixture.intact(5), 6, label);
-    if (outerFinally) {
-      const [omitted] = record.source_omitted_members;
-      assert.equal(record.source_omitted_members.length, 1, label);
-      assert.deepEqual(omitted.causes, cause, label);
-      assert.deepEqual(omitted.later_failure.causes, [cause[1]], label);
-      assert.equal(omitted.later_failure.location.method, omitted.method, label);
-      assert.ok(omitted.later_failure.location.pc > omitted.pc, label);
-      assert.ok(omitted.later_failure.location.working_pc > omitted.working_pc, label);
-      assert.equal(Fixture.run, undefined, label);
-      continue;
-    }
     const original = (await load(program)).Fixture;
-    for (const arrival of ['exhausted', 'returned', 'rejected', 'thrown']) {
+    const arrivals = ['empty', 'returned', 'rejected', 'thrown'];
+    // The inner finally increments the limit on every iteration.
+    if (outerFinally) arrivals.push('exhausted');
+    for (const arrival of arrivals) {
       const observe = async target => {
         const marker = {};
         const reads = [];
-        const result = await target.run(arrival === 'exhausted' ? 0 : 2, (value, outer) => {
+        const result = await target.run(arrival === 'empty' ? 0 : 2, (value, outer) => {
           if (value === marker) return outer.label;
+          assert.ok(reads.length < 2, label);
           reads.push(value);
-        }, () => {
+        }, read => {
+          if (read() === 0) return false;
           if (arrival === 'thrown') throw marker;
           if (arrival === 'rejected') return Promise.reject(marker);
-          return true;
+          return arrival === 'returned';
         });
         return {result, reads: reads.map(read => read())};
       };

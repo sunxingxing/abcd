@@ -1,5 +1,13 @@
 # 当前状态
 
+## 循环帧续期与异常出口的运行对照（2026-12-09）
+
+- `renewed_frame_join_source_test` 的外层 finally 夹具在 O0/O2 都能完整恢复。
+  与内层 finally 变体一起比较空循环、第二轮返回、同步异常、Promise 拒绝和
+  前后两轮闭包的值。外层 finally 另核对非空循环的自然耗尽。内层 finally
+  每轮递增上界，因此其自然耗尽用空输入覆盖。转换异常夹具仍验证原部分恢复。
+  连同捕获前缀、关闭帧和部分树，共四项定向 CTest 通过。
+
 ## 单条导出的完整性退出码（2026-12-09）
 
 - 制品脚本使用位置参数形式调用 abcd。该入口现可使用同一 `--require-complete`
@@ -43,6 +51,9 @@
   `GLIBC_2.34` 的版本上限。对当前 i686 与 AArch64 的 AlmaLinux 8
   RPM 读取 ELF 版本表，libc 最高均为 `GLIBC_2.28`。
   [x86 基线 CI](https://github.com/sunxingxing/abcd/actions/runs/48299467731)
+- AlmaLinux 8 的 ARM64 实际产物已通过四项 CI 定向测试、ELF 架构与
+  `GLIBC_2.34` 上限检查并上传。x86 同轮任务仍在运行。
+  [ARM64 CI](https://github.com/sunxingxing/abcd/actions/runs/48303600557/job/148302077624)
 
 ## 捕获变量在字面量与异常路径中的行为对照（2026-12-09）
 
