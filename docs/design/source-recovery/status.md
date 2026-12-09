@@ -1,5 +1,20 @@
 # 当前状态
 
+## 干净配置的回归注册与全套复扫（2026-12-09）
+
+- 在最早的源码集成测试声明前初始化 CTest、CLI 目标开关及 Node
+  发现。干净配置此前少注册 52 项。修复后在独立配置中核对了
+  CommonJS、捕获槽前缀及 ISA 证据测试，仓内复扫配置注册 **1,469 项**。
+- 本机 Release 共享库全套构建通过。构建产物根占用 382,742,528 字节，
+  低于 5 GB。全套 CTest 已启动，报告保存在单独制品目录。
+  [测试与版本清单](../../../artifacts/decompile/main-goal-full-test-evidence/20261209-100303/)
+- `CustomEmojiMgr` 单条以 `--workers 8` 的正式和调试入口重放，均完整且
+  源码逐字节相同。整包状态仍需复核。`DeCAuthVerifiableModel` 的方法
+  `9069115` 仍在 PC 628 拒绝跨区调用引用。确认 `samples/big.abc`
+  和仓内 `dynamic/modules.abc` 的 SHA-256 相同。
+  [单条导出](../../../artifacts/decompile/main-goal-emoji-print-replay/comparison.json) ·
+  [方法证据](../../../artifacts/decompile/main-goal-first-semantic-replay/DeCAuthVerifiableModel-record-source.json)
+
 ## ISA 旧拒绝断言迁移为恢复验证（2026-12-09）
 
 - 恢复后的计算属性 `["__proto__"]` 验证属性描述符以及独立的原型设置。
