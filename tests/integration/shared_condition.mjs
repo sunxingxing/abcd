@@ -3,7 +3,7 @@ import {execFileSync} from 'node:child_process';
 import vm from 'node:vm';
 
 const reports = execFileSync(process.argv[2], ['--source'], {encoding: 'utf8'}).trim().split('\n').map(JSON.parse);
-assert.equal(reports.length, 24);
+assert.equal(reports.length, 27);
 let scenarios = 0;
 function exercise(source, count, values, mode, proxy) {
   const trace = [], raised = Symbol('arbitrary thrown value'), state = [...values];
@@ -14,6 +14,11 @@ function exercise(source, count, values, mode, proxy) {
     if (mode === `throw${i}`) throw raised;
     if (mode === 'change-next' && i + 1 < count) state[i + 1] = undefined;
     return state[i];
+  }});
+  Object.defineProperty(target, 'discarded', {get() {
+    assert.equal(this, object); trace.push(['discarded']);
+    if (mode === 'discarded-throw') throw raised;
+    if (mode === 'discarded-changes-next') state[1] = undefined;
   }});
   function action() {
     assert.equal(this, object); assert.equal(arguments.length, 0); trace.push(['call']);
@@ -55,14 +60,24 @@ function exercise(source, count, values, mode, proxy) {
 const variants = [undefined, null, false, 0, -0, NaN, '', Symbol('value'), {
   [Symbol.toPrimitive]() { throw new Error('strict comparison coerced an object'); }
 }];
-for (const {source, count, positive, abrupt} of reports) {
+for (const {source, count, positive, abrupt, extraRoot} of reports) {
   assert.ok(!source.includes('INCOMPLETE'));
-  assert.ok(source.includes(' || '));
   const conditions = Array.from({length: count}, (_, i) =>
     `object.field${i} ${i + 1 === count && positive ? '===' : '!=='} undefined`);
-  const reference = `function(object) { if (${conditions.join(' || ')}) { object.action(); ${abrupt ? 'return;' : ''} } object.after(); }`;
+  const reference = extraRoot ?
+    `function(object) {
+      let matched = ${conditions[0]};
+      if (!matched) {
+        object.discarded;
+        matched = ${conditions[1]};
+      }
+      if (matched) object.action();
+      object.after();
+    }` :
+    `function(object) { if (${conditions.join(' || ')}) { object.action(); ${abrupt ? 'return;' : ''} } object.after(); }`;
   const modes = ['return', 'callee-throw', 'call-throw', 'non-callable', 'change-next', 'after-get-throw', 'after-call-throw',
     ...Array.from({length: count}, (_, i) => `throw${i}`)];
+  if (extraRoot) modes.push('discarded-throw', 'discarded-changes-next');
   const combinations = variants.length ** count;
   for (let code = 0; code < combinations; ++code) {
     let remaining = code;
@@ -74,11 +89,12 @@ for (const {source, count, positive, abrupt} of reports) {
       ++scenarios;
     }
   }
-  const changed = source.replace(' || ', ' && ');
+  const changed = extraRoot ? source.replace('object.discarded', 'void 0') : source.replace(' || ', ' && ');
   assert.notEqual(changed, source);
   assert.doesNotThrow(() => new vm.Script(`(${changed})`));
-  assert.throws(() => assert.deepEqual(exercise(changed, count, Array(count).fill(null), 'return', false),
-    exercise(reference, count, Array(count).fill(null), 'return', false)));
+  const changedValues = Array(count).fill(extraRoot ? undefined : null);
+  assert.throws(() => assert.deepEqual(exercise(changed, count, changedValues, 'return', false),
+    exercise(reference, count, changedValues, 'return', false)));
   const repeated = source.replace('object.field0', '(object.field0, object.field0)');
   assert.notEqual(repeated, source);
   assert.doesNotThrow(() => new vm.Script(`(${repeated})`));

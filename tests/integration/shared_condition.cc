@@ -83,21 +83,6 @@ std::uint64_t Run(abc::ProfileId profile, std::uint32_t count, bool last_positiv
     if (const auto* read = std::get_if<ValueNamedRead>(&graph.ops[i].operation)) constants[i] = NameId{read->name.value + 1};
   const ExpressionConstants resolved{constants, syntax.names.size(), 0, {}};
   auto built = BuildFunctionTree(graph, control, evaluation, std::move(syntax), resolved);
-  if (extra_root) {
-    // A discarded getter between two shared conditions is an independent
-    // effect on the fallthrough path only: it must run after the first test
-    // fails and before the second test, never unconditionally or after it.
-    test::Check(std::holds_alternative<ConstructedFunction>(built));
-    std::ostringstream text;
-    test::Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(std::get<ConstructedFunction>(built).tree, text)));
-    const auto source = text.str();
-    const auto guard = source.find("if (!$condition1) {"), getter = source.find("object.discarded;"),
-        second = source.find("object.field1"), action = source.find("object.action()");
-    test::Check(guard != std::string::npos && getter != std::string::npos && second != std::string::npos &&
-        action != std::string::npos && guard < getter && getter < second && second < action &&
-        source.find("object.discarded", getter + 1) == std::string::npos);
-    return control.work;
-  }
   if (const auto* error = std::get_if<FunctionTreeFailure>(&built)) std::cerr << "tree error " << static_cast<unsigned>(error->kind) << '\n';
   test::Check(std::holds_alternative<ConstructedFunction>(built));
   const auto& tree = std::get<ConstructedFunction>(built).tree;
@@ -106,7 +91,8 @@ std::uint64_t Run(abc::ProfileId profile, std::uint32_t count, bool last_positiv
   test::Check(std::holds_alternative<ConstructedAbi>(BuildFunctionAbi(graph, tree, frame, 1)));
   std::ostringstream output;
   test::Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree, output)));
-  if (print) std::cout << nlohmann::json{{"count", count}, {"positive", last_positive}, {"abrupt", abrupt}, {"source", output.str()}}.dump() << '\n';
+  if (print) std::cout << nlohmann::json{{"count", count}, {"positive", last_positive},
+      {"abrupt", abrupt}, {"extraRoot", extra_root}, {"source", output.str()}}.dump() << '\n';
   return control.work + evaluation.work + std::get<ConstructedFunction>(built).work;
 }
 }
@@ -117,6 +103,7 @@ int main(int argc, char** argv) {
     if (print) {
       for (const auto count : {2U, 3U}) for (const auto positive : {false, true})
         for (const auto abrupt : {false, true}) Run(profile, count, positive, true, false, abrupt);
+      Run(profile, 2, false, true, true);
     } else {
       std::uint64_t previous = 0;
       for (const auto count : {1U, 2U, 200U, 201U, 400U, 800U}) {
