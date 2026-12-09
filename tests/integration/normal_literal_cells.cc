@@ -65,7 +65,11 @@ std::uint64_t Run(abc::ProfileId profile, unsigned count, Form form, bool print)
   const auto& evaluation = std::get<EvaluationPlan>(planned);
   test::Check(!std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, evaluation)));
   if (count == 2) {
-    test::Check(std::holds_alternative<LiteralError>(BuildLiteralPlan(graph)));
+    const auto without_cells = BuildLiteralPlan(graph);
+    test::Check(std::holds_alternative<LiteralPlan>(without_cells));
+    const auto& staged = std::get<LiteralPlan>(without_cells);
+    test::Check(!staged.objects.empty() && staged.objects.front().form == LiteralForm::kStatements);
+    test::Check(std::holds_alternative<std::uint64_t>(VerifyLiteralPlan(graph, staged)));
     test::Check(std::holds_alternative<LiteralPlan>(BuildLiteralPlan(graph, {}, {}, {}, {}, &*evaluation.cells)));
     test::Check(std::holds_alternative<LiteralError>(VerifyLiteralPlan(graph, *evaluation.literals)));
     auto invalid = *evaluation.cells;
