@@ -46,8 +46,8 @@ class LiveBindings {
         for (std::uint32_t word = 0; word < row_words_; ++word)
           Emit({FlowPoint{static_cast<std::uint32_t>(i)}, word}, rows_[i * row_words_ + word], visit);
       }
-    } else {
-      for (const auto& [word, bits] : words_) Emit(word, bits, visit);
+    } else if (words_) {
+      for (const auto& [word, bits] : *words_) Emit(word, bits, visit);
     }
   }
   void Publish(std::vector<LiveBinding>& output) {
@@ -103,7 +103,7 @@ class LiveBindings {
   struct Slab {
     analysis::detail::IdfScratch pages{std::numeric_limits<std::size_t>::max()};
     std::pmr::monotonic_buffer_resource storage{&pages};
-    SparseWords sparse{&storage};
+    std::optional<SparseWords> sparse;
     std::vector<std::uint64_t> dense;
   };
   static std::size_t WordWidth(std::size_t bindings) {
@@ -124,7 +124,7 @@ class LiveBindings {
     const auto* data = slabs_[slab].get();
     if (!data) return;
     if (data->dense.empty()) {
-      for (const auto& [word, bits] : data->sparse) Emit(word, bits, visit);
+      if (data->sparse) for (const auto& [word, bits] : *data->sparse) Emit(word, bits, visit);
       return;
     }
     const auto first = slab * kPointsPerSlab;
@@ -154,23 +154,26 @@ class LiveBindings {
       return (key.point.value % kPointsPerSlab) * wide_words_ + key.index;
     };
     if (!slab->dense.empty()) return slab->dense[offset(word)];
-    const auto [entry, inserted] = slab->sparse.try_emplace(word, 0);
+    if (!slab->sparse) slab->sparse.emplace(&slab->storage);
+    const auto [entry, inserted] = slab->sparse->try_emplace(word, 0);
     const auto dense_words = SlabSize(slab_id) * wide_words_;
     // Replace sparse storage only for this range. A promotion never holds
     // both sparse and dense storage for the entire method at once.
     if (!inserted || slab->pages.Live() < dense_words * sizeof(std::uint64_t))
       return entry->second;
     slab->dense.resize(dense_words);
-    for (const auto& [key, bits] : slab->sparse) {
+    for (const auto& [key, bits] : *slab->sparse) {
       budget_.Step();
       slab->dense[offset(key)] = bits;
     }
-    slab->sparse.clear();
+    slab->sparse.reset();
     slab->storage.release();
     return slab->dense[offset(word)];
   }
   void ClearWords() {
-    words_.clear();
+    // An empty map may still own an allocator-backed sentinel (MSVC).
+    // Destroy the map before releasing the arena it borrows.
+    words_.reset();
     word_storage_.release();
   }
   std::uint64_t& Bits(Word word) {
@@ -184,7 +187,8 @@ class LiveBindings {
     }
     budget_.Step();
     if (wide_words_) return WideBits(word);
-    return words_.try_emplace(word, 0).first->second;
+    if (!words_) words_.emplace(&word_storage_);
+    return words_->try_emplace(word, 0).first->second;
   }
   TreeCheckBudget& budget_;
   std::size_t points_;
@@ -193,7 +197,7 @@ class LiveBindings {
   std::vector<std::unique_ptr<Slab>> slabs_;
   // Open binding domains have no finite bitmap width.
   std::pmr::monotonic_buffer_resource word_storage_;
-  SparseWords words_{&word_storage_};
+  std::optional<SparseWords> words_;
   std::size_t row_words_;
   std::size_t wide_words_;
   std::size_t size_ = 0;

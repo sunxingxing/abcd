@@ -1,5 +1,48 @@
 # 当前状态
 
+## Win32 稀疏绑定存储的生命周期（2026-12-09）
+
+- Win32 定向 CLI 测试在 8 worker 调试导出时触发 `0xc0000005`。用该次构建的
+  PDB 核对转储，调用栈从 `VerifyForOfRecovery` 进入初始化分析，并在析构
+  `LiveBindings` 时访问红黑树节点。MSVC 的空 map 仍持有从同一 arena 分配的
+  哨兵。现在普通稀疏存储清空和稀疏 slab 转稠密存储时，都先销毁 map，再释放
+  arena。下一次写入按需重建 map，复用原有存储和初始化分析。
+- 本地构建通过，`recovery_flow_test` 覆盖清空后重用、稀疏和稠密结果一致。
+  CLI、记录流水线和失败 JSON 的三个定向测试也通过。Win32 的同一 CLI 用例
+  由本次推送触发 CI 验证，完整 CTest 和样本回归仍暂停。
+  [带转储的基线 CI](https://github.com/sunxingxing/abcd/actions/runs/48290334416)
+
+## 仓内剩余十五条的定向复验（2026-12-09）
+
+用 `7dd6d716c` 按原清单逐条选择实体导出。构建包含已有的本地修改，差异与
+逐条结果已留存。普通配置仍为 14 条部分恢复、1 条缺模块上下文。补充已有的精确
+宿主前提后，六条完整导出并通过 Node 语法检查。仅复验本清单。
+[逐条清单和源码摘要](../../../artifacts/decompile/remaining15-targeted/report.json)
+
+| 实体 | 记录 | 已验证的结果或待证明的义务 |
+| --- | --- | --- |
+| 437873 | CloneRecoverBase | PC 4105 到达单槽帧却读取槽 1。保留关闭过程及读取前效果。 |
+| 183089 | CloneRecoverBase | 同一 PC 和帧分歧。 |
+| 706882 | AppHistoryDataUtil | PC 1738 的读取在一条关闭来路上超出迭代帧槽范围。 |
+| 24770 | BasePermissionStrategy | PC 452 的关闭失败使后续词法绑定取决于实际父帧。 |
+| 6753416 | RecentActivityListController | 方法 6755845 的 PC 92279 缺异常帧合流证明。 |
+| 3816779 | SCShopCartConfigManager | 有迭代器宿主时仍在 PC 627 标记条件帧缺口。 |
+| 6110940 | PDProductDetailConfigManager | 同一条件帧缺口。既有 Ark 对照观察到模块入口内部值。 |
+| 6612034 | runtime.esm | 提供三项迭代宿主绑定后完整。 |
+| 6629952 | canvas | 提供三项迭代宿主绑定后完整。 |
+| 6792710 | native-package | 提供三项迭代宿主绑定后完整，两个回调均覆盖。 |
+| 6900048 | runtime.esm | 提供三项迭代宿主绑定后完整。 |
+| 6917464 | cssStyleDeclaration | 提供三项迭代宿主绑定后完整。 |
+| 1889231 | WebMessageScheduler | PC 607 的关闭失败路径在 PC 633 读到模块入口环境。 |
+| 9703209 | AIXDecisionCloudFeatureAction | PC 8749 的关闭来路仍有词法环境与槽范围缺口。 |
+| 1463 | WebPiPContent | 分别提供已证实的安装路径和匿名缓冲区描述符，两个 2,245 字节输出逐字节一致。 |
+
+五条迭代记录通过 `--host-iterator-bindings arkGetIterator arkCheckObject arkCallReceiver`
+选择恢复方式。实际执行需要 Ark 宿主提供对应的不可变词法绑定。
+WebPiP 使用 `--bundle-descriptor /system/etc/window/resources/web_pip_content.abc`
+或 `--bundle-anonymous-buffer`，具体取决于实际加载入口。
+[迭代宿主契约](../../../README.md#ark-宿主绑定) · [Bundle 描述符](../../reference/bundle-records.md)
+
 ## 已完成语句与成员实参的候选归属（2026-12-09）
 
 - `index_taro_comp/3938166` 从拒绝变为完整，Node 语法检查通过。共享的引用归属

@@ -4082,6 +4082,11 @@ static void BindingWordRows() {
       facts.Publish(published);
       Check(published == expected && facts.Size() == 0);
       Check(budget.ActiveBytes() == published.capacity() * sizeof(LiveBinding));
+      Check(facts.Insert(expected.back()));
+      facts.Clear();
+      Check(facts.Insert(expected.front()));
+      facts.Publish(published);
+      Check(published == std::vector{expected.front()});
     }
   }
   // Wide rows start sparse. Filling more words than the indexed bitmap
