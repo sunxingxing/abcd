@@ -1240,6 +1240,9 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       if (tree.conditional_binding_join) {
         source.conditional_bindings.push_back({tree.conditional_binding_join, tree.close_frame_entry_access});
       }
+      for (const auto& issue : tree.recovery_issues) {
+        if (issue.frame_slot_range) source.capture_slot_gaps.push_back(*issue.frame_slot_range);
+      }
       needs_arkts |= tree.sendable.has_value();
       if (!needs_arkts) {
         // The verified property already owns Ark's after-value coercion.

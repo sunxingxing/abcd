@@ -513,7 +513,7 @@ std::optional<PhasedCaptureGap> FindModuleFrameReadGap(const analysis::FramedVal
 }
 
 std::optional<analysis::ExceptionBindingView> SelectFrameReads(const analysis::FramedValueInput& framed,
-    analysis::ExceptionNodeId join, FrameReadArrivals& selection, PhaseBudget& quota,
+    abc::EntityOffset method, analysis::ExceptionNodeId join, FrameReadArrivals& selection, PhaseBudget& quota,
     std::optional<FrameBindingRefusal>& refusal, std::optional<PhasedCaptureGap>* capture_gap,
     analysis::EntryFrameCount entry_frames, std::vector<analysis::EnvironmentFrameEdge>* renewal_arrivals) {
   using namespace analysis;
@@ -619,7 +619,19 @@ std::optional<analysis::ExceptionBindingView> SelectFrameReads(const analysis::F
       const auto* error = std::get_if<EnvironmentError>(&alternate_storage);
       if (error && *error == EnvironmentError::kSlotRange) {
         const auto& insn = framed.flow.instructions[framed.flow.nodes[site.phase.value].instruction.value];
-        *capture_gap = PhasedCaptureGap{insn.origin.value_or(insn.pc), insn.pc, cell->address};
+        PhasedCaptureGap gap{insn.origin.value_or(insn.pc), insn.pc, cell->address};
+        const auto ancestor = view->Environments().Ancestor(*site.after, cell->address.depth);
+        const auto* frame = std::get_if<EnvironmentRef>(&ancestor);
+        const auto* local = frame ? std::get_if<EnvironmentId>(frame) : nullptr;
+        if (local && local->value < allocations.size() && allocations[local->value]) {
+          const auto* definition = view->Environments().Find(*local);
+          const auto& node = framed.flow.nodes[allocations[local->value]->value];
+          const auto& install = framed.flow.instructions[node.instruction.value];
+          if (definition && cell->address.slot.value >= definition->allocation.slots)
+            gap.slot_range = FrameSlotRangeEvidence{gap.pc, method, install.origin.value_or(install.pc),
+                cell->address.slot, definition->allocation.slots};
+        }
+        *capture_gap = gap;
         return {};
       }
     }
@@ -1229,7 +1241,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                           std::vector<EnvironmentFrameEdge> renewal_arrivals;
                           auto* renewal_input = module_class_gap ? &renewal_arrivals : nullptr;
                           auto candidate = failure.frame_close_arrivals.empty()
-                              ? SelectFrameReads(framed, join->phase, reads.emplace(), bindings,
+                              ? SelectFrameReads(framed, context.Target(), join->phase, reads.emplace(), bindings,
                                   failure.frame_binding_refusal, capture_gap, entry_frames, renewal_input)
                               : BindCloseArrivals(framed, failure.frame_close_arrivals, bindings,
                                                   failure.frame_binding_refusal);
@@ -1253,7 +1265,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                             // iterator completion and ordinary abrupt evaluation.
                             // Keep the complete arrival partition for source validation.
                             std::optional<FrameBindingRefusal> alternate_refusal;
-                            candidate = SelectFrameReads(framed, join->phase, reads.emplace(), bindings,
+                            candidate = SelectFrameReads(framed, context.Target(), join->phase, reads.emplace(), bindings,
                                 alternate_refusal, module_class_gap ? capture_gap : nullptr, entry_frames, renewal_input);
                             if (candidate) {
                               failure.frame_binding_refusal.reset();

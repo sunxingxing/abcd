@@ -159,6 +159,7 @@ struct PrintedSource {
     std::optional<abc::CodeOffset> close_frame_entry_access;
   };
   std::vector<ConditionalBinding> conditional_bindings;
+  std::vector<FrameSlotRangeEvidence> capture_slot_gaps;
   std::vector<std::shared_ptr<const FailureCauseChain>> omission_causes;
   std::vector<EnvironmentCleanupSite> environment_cleanup;
   std::optional<HostOperationRequirements> host_operations;

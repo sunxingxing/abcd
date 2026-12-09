@@ -35,6 +35,7 @@ struct PhasedCaptureGap {
   abc::CodeOffset pc, working_pc;
   analysis::LexicalAddress address;
   PhasedCaptureGapKind kind = PhasedCaptureGapKind::kSlotRange;
+  std::optional<FrameSlotRangeEvidence> slot_range;
 };
 // Preserve the exact failed input proof and consumed analysis work. A checked
 // frame selection can explain an omission; it does not certify a source body.
