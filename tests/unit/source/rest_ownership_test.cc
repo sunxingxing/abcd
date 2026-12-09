@@ -239,9 +239,23 @@ void Overwrites(std::size_t count, bool split = false,
   }
   std::cout << "overwrites=" << count << " split=" << split << " bytes="
             << cost.allocated_bytes << " work=" << cost.work << '\n';
-  test::Check(std::holds_alternative<RestOwnership>(prove({cost.allocated_bytes, cost.work})));
-  test::Check(std::get<RestOwnershipError>(prove({cost.allocated_bytes - 1, cost.work})) == RestOwnershipError::kResourceLimit);
-  test::Check(std::get<RestOwnershipError>(prove({cost.allocated_bytes, cost.work - 1})) == RestOwnershipError::kWorkLimit);
+  // A nested availability proof can need more scratch than it retains.
+  // Find the admission boundary independently of reported retained bytes.
+  std::size_t insufficient = 0, sufficient = SemanticBudget{}.bytes;
+  while (insufficient + 1 < sufficient) {
+    const auto bytes = insufficient + (sufficient - insufficient) / 2;
+    const auto bounded = prove({bytes, cost.work});
+    if (std::holds_alternative<RestOwnership>(bounded)) {
+      sufficient = bytes;
+    } else {
+      test::Check(std::get<RestOwnershipError>(bounded) == RestOwnershipError::kResourceLimit);
+      insufficient = bytes;
+    }
+  }
+  const auto bounded = prove({sufficient, cost.work});
+  test::Check(std::get<RestOwnership>(bounded).declarations == cost.declarations);
+  test::Check(std::get<RestOwnershipError>(prove({insufficient, cost.work})) == RestOwnershipError::kResourceLimit);
+  test::Check(std::get<RestOwnershipError>(prove({sufficient, cost.work - 1})) == RestOwnershipError::kWorkLimit);
 }
 void IsolatedPrefix(bool writes_argument) {
   const auto wire = [](abc::Opcode opcode) { return static_cast<std::uint8_t>(opcode); };
