@@ -154,14 +154,30 @@ auto Run(unsigned count, bool copies = false, bool split = false,
   // planning/verifier passes in one cumulative allowance. The exact field
   // proof boundaries below are measured separately; production defaults stay
   // unchanged and refuse when that allowance is exhausted.
-  const auto built = BuildPhasedEvaluationPlan(
-      graph, {768U * 1024U * 1024U, kDefaultSemanticWork});
+  constexpr SemanticBudget allowance{768U * 1024U * 1024U, kDefaultSemanticWork};
+  const auto built = BuildPhasedEvaluationPlan(graph, allowance);
   if (const auto* e = std::get_if<EvaluationFailure>(&built)) {
     std::cerr << "plan error " << unsigned(e->kind) << " count" << count
               << '\n';
     std::abort();
   }
   const auto& plan = std::get<EvaluationPlan>(built);
+  if (!split) {
+    // Direct operands already own this interval. Verify the allocation's
+    // final definition and the call plan without requiring a second forest.
+    test::Check(plan.literal_fields.objects.empty());
+    test::Check(plan.literals && plan.literals->objects.size() == 1);
+    const auto& object = plan.literals->objects.front();
+    test::Check(plan.logical_objects.size() == graph.ops.size());
+    test::Check(plan.logical_objects[object.allocation.value] ==
+        plan.literals->definitions[object.first + object.count - 1]);
+    test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedEvaluationPlan(graph, plan, allowance)));
+    test::Check(std::holds_alternative<CallPlan>(BuildPhasedCallPlan(graph, plan, allowance)));
+    auto forged = plan;
+    forged.logical_objects[object.allocation.value] = object.allocation;
+    test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, forged, allowance)));
+    return std::pair<std::size_t, std::uint64_t>{0, plan.work};
+  }
   test::Check(plan.literal_fields.objects.size() == 1);
   const auto verify = [&](SemanticBudget limit = SemanticBudget{
                               768U * 1024U * 1024U, kDefaultSemanticWork}) {
@@ -271,12 +287,16 @@ int main() {
   Run(1, false, false, false, false, true);
   Run(1, true, true, true, true, true);
   std::pair<std::size_t, std::uint64_t> previous{};
+  std::uint64_t previous_operand_work = 0;
   for (unsigned n : {200U, 201U, 400U, 800U}) {
-    const auto cost = Run(n, false, false, false, true, true);
+    const auto operand_work = Run(n, false, false, false, true, true).second;
+    const auto cost = Run(n, false, true, false, true, true);
     if (n > 200)
       test::Check(cost.first < 3 * previous.first &&
-                  cost.second < 3 * previous.second);
+                  cost.second < 3 * previous.second &&
+                  operand_work < 3 * previous_operand_work);
     previous = cost;
+    previous_operand_work = operand_work;
   }
   const auto escaped = Graph(1, false, false, true);
   const auto plan = BuildPhasedEvaluationPlan(escaped);
