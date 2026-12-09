@@ -44,7 +44,7 @@ def main():
         args = ("--workers", "8", "--debug-artifacts")
         new = json.loads(run("decompile", "--output=explicit", sample.name, "--json",
                              "--require-complete", *args).stdout)
-        old = json.loads(run(sample.name, "legacy", *args).stdout)
+        old = json.loads(run(sample.name, "legacy", "--require-complete", *args).stdout)
         assert new["counts"] == old["counts"]
         assert "recovery" not in old
         assert new["recovery"] == {"selected": 4, "complete": 1, "incomplete": 0,
@@ -89,6 +89,10 @@ def main():
         assert recovery == {**new["recovery"], "selected": 1, "complete": 0, "structural_only": 1}
         assert (root / "empty").is_dir()
         assert "--require-complete" in empty.stderr
+        legacy_empty = run(sample.name, "legacy-empty", "-j8", "--shard=0/4",
+                           "--require-complete", status=3)
+        assert "--require-complete" in legacy_empty.stderr
+        assert artifacts(root / "legacy-empty") == artifacts(root / "empty")
         assert "--require-complete" in run("inspect", sample.name, "--require-complete", status=2).stderr
 
         (root / "invalid.abc").write_bytes(b"invalid ABC")

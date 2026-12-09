@@ -1108,7 +1108,7 @@ int Run(std::span<const std::string_view> args) {
     } else if (takes_no_value && option == "--debug-artifacts") {
       debug_artifacts = true;
       mode = SourceMode::kValueTree;
-    } else if (takes_no_value && !legacy && option == "--require-complete") {
+    } else if (takes_no_value && option == "--require-complete") {
       require_complete = true;
     } else if (takes_no_value && option == "--value-source") {
       if (value_source) return error("--value-source was specified twice");
