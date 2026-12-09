@@ -167,9 +167,16 @@ void ExternalEvent() {
   const auto plan=fixture.Evaluation();
   Check(plan.assignment_values.empty());
   Check(plan.operations[store.value].kind==EvaluationKind::kRoot);
-  Check(std::get<CallPlanFailure>(BuildCallPlan(fixture.graph,plan)).kind==CallPlanError::kReference);
+  const auto calls = BuildCallPlan(fixture.graph, plan);
+  Check(std::holds_alternative<CallPlan>(calls));
+  Check(std::holds_alternative<std::uint64_t>(VerifyCallPlan(fixture.graph, plan, std::get<CallPlan>(calls))));
+  const auto& prefixes = plan.argument_prefixes;
+  Check(prefixes.roots == std::vector<OpId>{store, OpId{2}});
+  auto forged = plan;
+  std::swap(forged.argument_prefixes.roots[0], forged.argument_prefixes.roots[1]);
+  Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(fixture.graph, forged)));
 }
-void MultipleArguments(bool reversed) {
+void MultipleArguments(bool reversed, bool emit = false) {
   Fixture fixture;
   fixture.graph.values.push_back({EntryDefinition{ParameterEntry{2}}, ValueKinds::Language(), {}});
   fixture.graph.values.push_back({EntryDefinition{ParameterEntry{3}}, ValueKinds::Language(), {}});
@@ -179,23 +186,50 @@ void MultipleArguments(bool reversed) {
   const auto call=fixture.Add(ValueInvoke{InvokeReceiver::kExplicit,2},true,
     {{OperandRole::kCallee,*fixture.graph.ops[callee.value].result}, {OperandRole::kReceiver,ValueId{0}},
      {OperandRole::kArgument,ValueId{2}},{OperandRole::kArgument,ValueId{3}}});
+  const auto result = fixture.Add(ValueReturn{}, false,
+      {{OperandRole::kReturnValue, *fixture.graph.ops[call.value].result}});
+  auto& returned = fixture.graph.ops[result.value];
+  returned.normal = returned.before_throw = LanguageEffect::kNone;
+  returned.exceptional = ExceptionalCompletion::kImpossible;
   const auto plan=fixture.Evaluation();
   const auto calls=BuildCallPlan(fixture.graph,plan);
   const UseId first{fixture.graph.ops[call.value].first_use.value + 2};
   const UseId second{first.value + 1};
   if(reversed) {
-    // The earlier [[Set]] cannot cross the later one or the saved callee.
-    // Keep the independently placed first argument; the call still refuses.
-    Check(std::holds_alternative<CallPlanFailure>(calls));
+    Check(std::holds_alternative<CallPlan>(calls));
     Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(fixture.graph, plan)));
+    // The first original store runs as a prefix of the first argument.
+    // Its value is still passed in the second argument position.
+    Check(plan.argument_prefixes.Owns(OpId{1}));
+    Check(plan.argument_prefixes.owners[1] == first);
     Check(AssignmentProducer(plan, first) == OpId{2});
     Check(!AssignmentProducer(plan, second));
-    Check(plan.operations[1].kind == EvaluationKind::kRoot);
+    auto forged = plan;
+    forged.argument_prefixes.owners[1] = second;
+    Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(fixture.graph, forged)));
   } else {
     Check(std::holds_alternative<CallPlan>(calls));
     auto forged=plan;
     std::swap(forged.assignment_values[first.value],forged.assignment_values[second.value]);
     Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(fixture.graph,forged)));
+  }
+  if (emit) {
+    const auto& graph = fixture.graph;
+    const auto control = std::get<ControlPlan>(BuildControlPlan(graph));
+    FunctionSyntax syntax{};
+    syntax.callable = CallableKind::kFunction;
+    syntax.strictness = Strictness::kStrict;
+    syntax.names = {u"target", u"sink", u"first", u"second", u"member", u"field"};
+    for (unsigned i = 0; i < 4; ++i) syntax.parameters.push_back({NameId{i}, NameEvidence::kDebugRange});
+    std::vector<ExpressionConstant> constants(graph.ops.size());
+    constants[callee.value] = NameId{4};
+    constants[1] = constants[2] = NameId{5};
+    const ExpressionConstants resolved{constants, syntax.names.size()};
+    const auto built = BuildFunctionTree(graph, control, plan, syntax, resolved);
+    Check(std::holds_alternative<ConstructedFunction>(built));
+    const auto& tree = std::get<ConstructedFunction>(built).tree;
+    Check(std::holds_alternative<TreeSemantics>(VerifyTreeSemantics(graph, control, plan, tree, resolved)));
+    Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree, std::cout)));
   }
 }
 void Phased(bool snapshot, bool split, std::uint32_t copies, bool lexical = false, bool branch = false) {
@@ -451,6 +485,10 @@ std::uint64_t CellAssignments(std::uint32_t count, bool declaration, bool observ
 
 int main(int argc,char** argv) {
   if(argc==2&&std::string_view(argv[1])=="--phi-sources"){PhiAssignments(true);return 0;}
+  if (argc == 2 && std::string_view(argv[1]) == "--ordered-argument-source") {
+    MultipleArguments(true, true);
+    return 0;
+  }
   PhiAssignments();
   ComposedAssignment(false); ComposedAssignment(true);
   for (const bool declaration : {false, true}) {
