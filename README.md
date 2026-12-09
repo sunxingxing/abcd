@@ -141,7 +141,7 @@ cmake --build --preset source-regression
 ctest --preset source-regression
 ```
 
-配置存放在 `build/regression`，不会改动已有普通 Debug 构建。后续使用后两条命令；
+配置存放在 `artifacts/build/regression`，不会改动已有普通 Debug 构建。后续使用后两条命令；
 编译时间与回归执行时间分别记录。原名单见 [source-regression.json](tests/source-regression.json)，
 缺少注册测试会在配置时失败，不能静默缩小名单。两个固定工作槽及原 fixture 截止/预算
 保持；每轮重新生成源码，不以旧生成缓存替代执行。当前支持 Clang/GCC 配置；本次实测

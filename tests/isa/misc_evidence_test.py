@@ -2,10 +2,11 @@
 """SDK emitter boundaries and native source checks for recovered class keys."""
 import json,subprocess,sys,tempfile,unittest
 from pathlib import Path
+from isa_paths import build_dir, tool
 sys.dont_write_bytecode=True
 ROOT=Path(__file__).resolve().parents[2];sys.path.insert(0,str(ROOT/'tests/support/isa'))
 from oracle_evidence import sha
-BUILD=ROOT/'build/regression';FIX=ROOT/'tests/fixtures/isa/misc_evidence'
+BUILD = build_dir();FIX=ROOT/'tests/fixtures/isa/misc_evidence'
 class Evidence(unittest.TestCase):
  def test_emitters(self):
   manifest=json.loads((FIX/'manifest.json').read_text())
@@ -17,15 +18,15 @@ class Evidence(unittest.TestCase):
      command=[('--output='+str(root/'check.abc')) if x.startswith('--output=') else x for x in e['command']]
      subprocess.run(command,cwd=ROOT,check=True,capture_output=True);self.assertEqual(sha(root/'check.abc'),e['sha256'])
      subprocess.run([manifest['disassembler'],abc,root/'check.pa'],check=True,capture_output=True)
-     rows=[json.loads(line) for line in subprocess.check_output([BUILD/'isa_coverage_probe',abc],text=True,stderr=subprocess.DEVNULL).splitlines()];self.assertEqual(set(e['opcodes']),{r['encoding']['opcode'] for r in rows if r['type']=='instruction'})
-     out=root/str(i);subprocess.run([BUILD/'abc_structure',abc,out,'--value-source','--language-source'],check=True,capture_output=True)
+     rows=[json.loads(line) for line in subprocess.check_output([tool(BUILD, "isa_coverage_probe"),abc],text=True,stderr=subprocess.DEVNULL).splitlines()];self.assertEqual(set(e['opcodes']),{r['encoding']['opcode'] for r in rows if r['type']=='instruction'})
+     out=root/str(i);subprocess.run([tool(BUILD, "abcd"),abc,out,'--value-source','--language-source'],check=True,capture_output=True)
      record=json.loads((out/'manifest.json').read_text())['records'][-1];self.assertEqual(record['source_status'],e['source_status']);self.assertEqual(record.get('source_failure',{}).get('causes',[]),e['causes'])
  def test_computed_class_key_source(self):
   with tempfile.TemporaryDirectory() as directory:
    for optimization in ['default', 'O0']:
     with self.subTest(optimization=optimization):
      out=Path(directory)/optimization
-     subprocess.run([BUILD/'abc_structure',FIX/f'property_key-{optimization}.abc',out,
+     subprocess.run([tool(BUILD, "abcd"),FIX/f'property_key-{optimization}.abc',out,
                      '--value-source','--language-source'],check=True,capture_output=True)
      record=json.loads((out/'manifest.json').read_text())['records'][-1]
      self.assertTrue(record['source_complete'])

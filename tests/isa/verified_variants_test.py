@@ -8,13 +8,14 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from isa_paths import build_dir, tool
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT/'tests/support/abc'))
 sys.path.insert(0, str(ROOT/'tests/support/isa'))
 from builder import Instruction, Module, Profile, build, BuildError
 from oracle_evidence import record_node
-BUILD = ROOT/'build/regression'
+BUILD = build_dir()
 FIX = ROOT/'tests/fixtures/isa/verified'
 ES2ABC = Path('/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc')
 DISASM = Path('/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/toolchains/ark_disasm')
@@ -28,7 +29,7 @@ def sha(p):
 def catalog():
     import re
     names={int(v):n for n,v in re.findall(r'\bk(\w+)\s*=\s*(\d+)',(BUILD/'generated/abcd/abc/generated_isa.h').read_text())}
-    return {names[r['opcode']]:r for line in subprocess.check_output([BUILD/'isa_coverage_probe','--catalog'],text=True).splitlines() if (r:=json.loads(line))}
+    return {names[r['opcode']]:r for line in subprocess.check_output([tool(BUILD, "isa_coverage_probe"),'--catalog'],text=True).splitlines() if (r:=json.loads(line))}
 
 def encode(spec, operands=()):
     assert len(operands)==len(spec['format'])
@@ -92,18 +93,18 @@ class Verified(unittest.TestCase):
                     else:
                         module,_=indexed(dict(c[e['variant']],name=e['variant']),Profile[e['profile']]);self.assertEqual(build(module)[0],abc.read_bytes())
                     subprocess.run([DISASM,abc,root/'out.pa'],check=True,capture_output=True)
-                    out=root/str(n);subprocess.run([BUILD/'abc_structure',abc,out,'--value-source','--language-source'],check=True,capture_output=True)
+                    out=root/str(n);subprocess.run([tool(BUILD, "abcd"),abc,out,'--value-source','--language-source'],check=True,capture_output=True)
                     records=[r for r in json.loads((out/'manifest.json').read_text())['records'] if r.get('source_status')!=2]
                     self.assertEqual(len(records),1);self.assertEqual(records[0]['source_status'],0,records[0].get('source_failure'))
                     emitted=out/records[0]['source'];subprocess.run(['node','--check',emitted],check=True,capture_output=True)
                     result=subprocess.check_output(['node',ROOT/'tests/integration/isa_verified.mjs',source,emitted,e['origin']],text=True)
-                    cases=json.loads(result)['cases'];record_node(abc,out,source,__file__,cases,BUILD/'abc_structure')
+                    cases=json.loads(result)['cases'];record_node(abc,out,source,__file__,cases,tool(BUILD, "abcd"))
 
     def test_corpus_decoder(self):
         with tempfile.TemporaryDirectory() as tmp:
             index=Path(tmp)/'index.json'
-            subprocess.run([BUILD/'abc_scan',index,'verified',FIX],check=True,capture_output=True)
-            result=subprocess.check_output([BUILD/'abc_decode',index,'verified',FIX],text=True)
+            subprocess.run([tool(BUILD, "abc_scan"),index,'verified',FIX],check=True,capture_output=True)
+            result=subprocess.check_output([tool(BUILD, "abc_decode"),index,'verified',FIX],text=True)
             report=json.loads(result)
             self.assertEqual(report['failed_methods'],0);self.assertEqual(report['failed'],0)
             self.assertTrue(all(r['outcome']=='decoded' for r in report['results']))
@@ -120,7 +121,7 @@ class Verified(unittest.TestCase):
             with self.assertRaises(BuildError):build(module,lo-1)
             with tempfile.TemporaryDirectory() as tmp:
                 abc=Path(tmp)/'scale.abc';abc.write_bytes(expected)
-                rows=[json.loads(line) for line in subprocess.check_output([BUILD/'isa_coverage_probe',abc],text=True,stderr=subprocess.DEVNULL).splitlines()]
+                rows=[json.loads(line) for line in subprocess.check_output([tool(BUILD, "isa_coverage_probe"),abc],text=True,stderr=subprocess.DEVNULL).splitlines()]
                 hits=[r for r in rows if r['type']=='instruction' and r['encoding']['opcode']==spec['opcode']]
                 self.assertEqual(len(hits),n);self.assertTrue(all(r['lift']['status']=='ok' for r in hits))
 

@@ -12,6 +12,7 @@ import tempfile
 import unittest
 import zlib
 
+from isa_paths import build_dir, tool
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tests/support/abc'))
@@ -21,7 +22,7 @@ SDK = Path('/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony')
 DISASM = SDK / 'toolchains/ark_disasm'
 ES2ABC = SDK / 'ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc'
 FIXTURES = ROOT / 'tests/fixtures/isa/branches'
-BUILD = ROOT / 'build/regression'
+BUILD = build_dir()
 
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -40,7 +41,7 @@ def variants():
 def specimen(name):
     op = catalog()[name]
     spec = next(json.loads(line) for line in subprocess.check_output(
-        [BUILD / 'isa_coverage_probe', '--catalog'], text=True).splitlines()
+        [tool(BUILD, "isa_coverage_probe"), '--catalog'], text=True).splitlines()
         if json.loads(line)['opcode'] == op)
     # Branch delta is the last immediate in the real generated format.
     width = spec['format'][-1]['width'] // 8
@@ -115,11 +116,11 @@ class BuilderTest(unittest.TestCase):
                 self.assertEqual(rows[-2]['branch_target'], 0)
 
     def probe(self, path):
-        return [r for line in subprocess.check_output([BUILD/'isa_coverage_probe',path],text=True).splitlines()
+        return [r for line in subprocess.check_output([tool(BUILD, "isa_coverage_probe"),path],text=True).splitlines()
                 if (r := json.loads(line))['type'] == 'instruction']
 
     def recover(self, path, dest):
-        subprocess.run([BUILD/'abc_structure',path,dest,'--value-source','--language-source'],check=True,capture_output=True)
+        subprocess.run([tool(BUILD, "abcd"),path,dest,'--value-source','--language-source'],check=True,capture_output=True)
         return next(r for r in json.loads((dest/'manifest.json').read_text())['records'] if r['source_status'] != 2)
 
     def test_all_refusals_and_sdk(self):
@@ -149,7 +150,7 @@ class BuilderTest(unittest.TestCase):
                 self.assertEqual(record['source_failure']['non_executable'],evidence)
                 self.assertEqual(record['source_failure']['causes'][-1],
                     {'domain':'abcd::analysis::SemanticError','value':7})
-                cli = subprocess.run([BUILD/'abc_semantic',path,str(offsets['METHOD']),'--record-source'],capture_output=True,text=True)
+                cli = subprocess.run([tool(BUILD, "abc_semantic"),path,str(offsets['METHOD']),'--record-source'],capture_output=True,text=True)
                 described = json.loads(cli.stdout)
                 self.assertEqual(described['source_failure']['non_executable'],evidence)
 

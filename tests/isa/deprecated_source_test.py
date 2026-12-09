@@ -13,13 +13,14 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from isa_paths import build_dir, tool
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT/'tests/support/abc'))
 sys.path.insert(0, str(ROOT/'tests/support/isa'))
 from builder import FunctionCode, FunctionKind, Instruction, Module, Profile, build
 from oracle_evidence import record_node
-BUILD = ROOT/'build/regression'
+BUILD = build_dir()
 FIX = ROOT/'tests/fixtures/isa/deprecated_source'
 HARNESS = ROOT/'tests/integration/deprecated_source.mjs'
 SCRIPT_HARNESS = ROOT/'tests/integration/global_scripts.mjs'
@@ -124,7 +125,7 @@ def sha(p):
 def catalog():
     import re
     names = {int(v): n for n, v in re.findall(r'\bk(\w+)\s*=\s*(\d+)', (BUILD/'generated/abcd/abc/generated_isa.h').read_text())}
-    return {names[r['opcode']]: r for line in subprocess.check_output([BUILD/'isa_coverage_probe', '--catalog'], text=True).splitlines() if (r := json.loads(line))}
+    return {names[r['opcode']]: r for line in subprocess.check_output([tool(BUILD, "isa_coverage_probe"), '--catalog'], text=True).splitlines() if (r := json.loads(line))}
 
 def encode(spec, operands=()):
     assert len(operands) == len(spec['format'])
@@ -194,14 +195,14 @@ class DeprecatedSource(unittest.TestCase):
                     self.assertEqual(original.read_text(), source(e['variant']))
                     self.assertEqual(build(module(e['variant'], Profile[e['profile']]))[0], abc.read_bytes())
                     out = root/str(n)
-                    subprocess.run([BUILD/'abc_structure', abc, out, '--value-source'], check=True, capture_output=True)
+                    subprocess.run([tool(BUILD, "abcd"), abc, out, '--value-source'], check=True, capture_output=True)
                     records = [r for r in json.loads((out/'manifest.json').read_text())['records'] if r.get('source_status') != 2]
                     self.assertEqual(len(records), 1); self.assertEqual(records[0]['source_status'], 0, records[0].get('source_failure'))
                     emitted = out/records[0]['source']
                     subprocess.run(['node', '--check', emitted], check=True, capture_output=True)
                     harness, kind = (SCRIPT_HARNESS, 'deprecated_records') if e['family'] == 'script' else (HARNESS, e['family'])
                     cases = json.loads(subprocess.check_output(['node', harness, original, emitted, kind], text=True))['cases']
-                    record_node(abc, out, original, __file__, cases, BUILD/'abc_structure', dependencies=[harness])
+                    record_node(abc, out, original, __file__, cases, tool(BUILD, "abcd"), dependencies=[harness])
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(); parser.add_argument('--generate', action='store_true'); args = parser.parse_args()

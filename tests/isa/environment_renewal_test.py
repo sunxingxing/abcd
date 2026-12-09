@@ -10,12 +10,13 @@ import sys
 import tempfile
 import unittest
 import zlib
+from isa_paths import build_dir, tool
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tests/support/isa'))
 from oracle_evidence import sha, record_node
-BUILD = ROOT / 'build/regression'
-STRUCTURE = Path(os.environ.get('ABCD_STRUCTURE', BUILD / 'abc_structure'))
+BUILD = build_dir()
+STRUCTURE = Path(os.environ.get('ABCD_STRUCTURE', tool(BUILD, "abcd")))
 SDK = Path('/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony')
 COMPILER = SDK / 'ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc'
 DISASM = SDK / 'toolchains/ark_disasm'

@@ -2,12 +2,13 @@
 """Pinned RegExp literal operations. Source oracles never enter the engine."""
 import json,subprocess,sys,tempfile,unittest
 from pathlib import Path
+from isa_paths import build_dir, tool
 sys.dont_write_bytecode=True
 ROOT=Path(__file__).resolve().parents[2];sys.path[:0]=[str(ROOT/'tests/isa'),str(ROOT/'tests/support/abc'),str(ROOT/'tests/support/isa')]
 from builder import Module,FunctionCode,Profile,Instruction,Label,build
 from native_frame_test import catalog,encode
 from oracle_evidence import sha,record_node
-BUILD=ROOT/'build/regression';FIX=ROOT/'tests/fixtures/isa/regexp'
+BUILD = build_dir();FIX=ROOT/'tests/fixtures/isa/regexp'
 SDK=Path('/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony')
 COMPILER=SDK/'ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc';DISASM=SDK/'toolchains/ark_disasm'
 # Explicit runtime bits, independently paired with source flag letters.
@@ -25,7 +26,7 @@ def specimen(kind,profile,patterns=PATTERNS):
  functions=tuple(FunctionCode(name,(op(kind,(300 if 'IMM16_ID' in kind else 0,count+1+i,flags)),op('RETURN'))) for i,(name,pattern,flags,body,letters) in enumerate(patterns))
  entry=tuple(item for i in range(count) for item in [op('DEFINEFUNC_IMM8_ID16_IMM8',(i,i+1,0)),op('STMODULEVAR_IMM8',(i,))])+(op('RETURNUNDEFINED'),)
  return Module(entry,profile=profile,functions=functions,exports=tuple(p[0] for p in patterns),pool_strings=tuple(p[1] for p in patterns))
-def probe(abc):return [r for line in subprocess.check_output([BUILD/'isa_coverage_probe',abc],text=True,stderr=subprocess.DEVNULL).splitlines() if (r:=json.loads(line))['type']=='instruction']
+def probe(abc):return [r for line in subprocess.check_output([tool(BUILD, "isa_coverage_probe"),abc],text=True,stderr=subprocess.DEVNULL).splitlines() if (r:=json.loads(line))['type']=='instruction']
 def generate():
  entries=[];FIX.mkdir(exist_ok=True)
  (FIX/'constructed.js').write_text(''.join('export function '+n+'(){return /'+body+'/'+letters+';}\n' for n,p,f,body,letters in PATTERNS))
@@ -58,21 +59,21 @@ class RegExp(unittest.TestCase):
      subprocess.run([DISASM,abc,root/'decoded.pa'],check=True,capture_output=True)
      rows=probe(abc);self.assertTrue(all(r['lift']['status']=='ok' for r in rows))
      if e['origin']=='es2abc':self.assertFalse(any(r['encoding']['opcode'] in [catalog()[n]['opcode'] for n in ['CREATEREGEXPWITHLITERAL_IMM8_ID16_IMM8','CREATEREGEXPWITHLITERAL_IMM16_ID16_IMM8']] for r in rows))
-     out=root/str(i);subprocess.run([BUILD/'abc_structure',abc,out,'--value-source','--language-source'],check=True,capture_output=True);record=next(r for r in json.loads((out/'manifest.json').read_text())['records'] if r.get('source_status')!=2);self.assertEqual(record['source_status'],0,record)
-     emitted=out/record['source'];subprocess.run(['node','--check',emitted],check=True,capture_output=True);result=json.loads(subprocess.check_output(['node',ROOT/'tests/integration/isa_regexp.mjs',source,emitted,e['origin']],text=True));record_node(abc,out,source,__file__,result['cases'],BUILD/'abc_structure')
+     out=root/str(i);subprocess.run([tool(BUILD, "abcd"),abc,out,'--value-source','--language-source'],check=True,capture_output=True);record=next(r for r in json.loads((out/'manifest.json').read_text())['records'] if r.get('source_status')!=2);self.assertEqual(record['source_status'],0,record)
+     emitted=out/record['source'];subprocess.run(['node','--check',emitted],check=True,capture_output=True);result=json.loads(subprocess.check_output(['node',ROOT/'tests/integration/isa_regexp.mjs',source,emitted,e['origin']],text=True));record_node(abc,out,source,__file__,result['cases'],tool(BUILD, "abcd"))
  def test_scale_records(self):
   with tempfile.TemporaryDirectory() as d:
    root=Path(d);c=catalog();op=lambda n,args=():encode(c[n],args)
    for count in [200,201,400,800]:
     child=FunctionCode('f',tuple(op('CREATEREGEXPWITHLITERAL_IMM16_ID16_IMM8',(300,2,1)) for _ in range(count))+(op('RETURN'),))
     module=Module((op('DEFINEFUNC_IMM8_ID16_IMM8',(0,1,0)),op('STMODULEVAR_IMM8',(0,)),op('RETURNUNDEFINED')),profile=Profile.DYNAMIC2400,functions=(child,),exports=('f',),pool_strings=('a',))
-    abc=root/f'{count}.abc';abc.write_bytes(build(module)[0]);out=root/str(count);subprocess.run([BUILD/'abc_structure',abc,out,'--value-source','--language-source'],check=True,capture_output=True);record=next(r for r in json.loads((out/'manifest.json').read_text())['records'] if r.get('source_status')!=2);self.assertEqual(record['source_status'],0,record);subprocess.run(['node','--check',out/record['source']],check=True,capture_output=True);subprocess.run(['node','--input-type=module','-e',"import assert from 'node:assert/strict'; const {f}=await import(process.argv[1]);const a=f(),b=f();assert.notEqual(a,b);a.lastIndex=7;assert.equal(b.lastIndex,0);assert.equal(a.source,'a');",(out/record['source']).as_uri()],check=True,capture_output=True)
+    abc=root/f'{count}.abc';abc.write_bytes(build(module)[0]);out=root/str(count);subprocess.run([tool(BUILD, "abcd"),abc,out,'--value-source','--language-source'],check=True,capture_output=True);record=next(r for r in json.loads((out/'manifest.json').read_text())['records'] if r.get('source_status')!=2);self.assertEqual(record['source_status'],0,record);subprocess.run(['node','--check',out/record['source']],check=True,capture_output=True);subprocess.run(['node','--input-type=module','-e',"import assert from 'node:assert/strict'; const {f}=await import(process.argv[1]);const a=f(),b=f();assert.notEqual(a,b);a.lastIndex=7;assert.equal(b.lastIndex,0);assert.equal(a.source,'a');",(out/record['source']).as_uri()],check=True,capture_output=True)
  def test_refusals(self):
   patterns=[('invalid','(',0,'',''),('range','[z-a]',0,'',''),('unproven',r'\p{L}',16,'',''),('source','\n',0,'',''),('flags','a',128,'','')]
   with tempfile.TemporaryDirectory() as d:
    root=Path(d)
    for i,p in enumerate(patterns):
-    abc=root/f'{i}.abc';abc.write_bytes(build(specimen('CREATEREGEXPWITHLITERAL_IMM8_ID16_IMM8',Profile.DYNAMIC2400,[p]))[0]);out=root/str(i);subprocess.run([BUILD/'abc_structure',abc,out,'--value-source','--language-source'],check=True,capture_output=True);record=next(r for r in json.loads((out/'manifest.json').read_text())['records'] if r.get('source_status')!=2);self.assertNotEqual(record['source_status'],0)
+    abc=root/f'{i}.abc';abc.write_bytes(build(specimen('CREATEREGEXPWITHLITERAL_IMM8_ID16_IMM8',Profile.DYNAMIC2400,[p]))[0]);out=root/str(i);subprocess.run([tool(BUILD, "abcd"),abc,out,'--value-source','--language-source'],check=True,capture_output=True);record=next(r for r in json.loads((out/'manifest.json').read_text())['records'] if r.get('source_status')!=2);self.assertNotEqual(record['source_status'],0)
 if __name__=='__main__':
  if '--generate' in sys.argv:generate()
  else:unittest.main()

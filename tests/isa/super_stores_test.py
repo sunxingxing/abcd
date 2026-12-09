@@ -2,6 +2,7 @@
 """Strict native super stores with original receiver and inert RHS timing."""
 import json,subprocess,sys,tempfile,unittest
 from pathlib import Path
+from isa_paths import tool
 sys.dont_write_bytecode=True
 ROOT=Path(__file__).resolve().parents[2];sys.path[:0]=[str(ROOT/'tests/isa'),str(ROOT/'tests/support/isa')]
 from native_frame_test import catalog
@@ -42,7 +43,7 @@ class SuperStores(unittest.TestCase):
                            (row['method'],row['pc'])==(location['method'],location['pc']) for row in rows),location)
       continue
      self.assertEqual(r['source_status'],0,r);seen|={r['encoding']['opcode'] for r in rows};emitted=out/r['source'];subprocess.run(['node','--check',emitted],check=True,capture_output=True)
-     result=json.loads(subprocess.check_output(['node',ROOT/'tests/integration/isa_super_stores.mjs',source,emitted],text=True));record_node(abc,out,source,__file__,result['cases'],BUILD/'abc_structure')
+     result=json.loads(subprocess.check_output(['node',ROOT/'tests/integration/isa_super_stores.mjs',source,emitted],text=True));record_node(abc,out,source,__file__,result['cases'],tool(BUILD, "abcd"))
   for kind in ['STSUPERBYNAME_IMM8_ID16_V8','STSUPERBYNAME_IMM16_ID16_V8','STSUPERBYVALUE_IMM8_V8_V8','STSUPERBYVALUE_IMM16_V8_V8']:self.assertIn(catalog()[kind]['opcode'],seen,kind)
 if __name__=='__main__':
  if '--generate' in sys.argv:generate()

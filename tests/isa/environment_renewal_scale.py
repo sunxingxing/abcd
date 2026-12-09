@@ -6,8 +6,9 @@ from pathlib import Path
 import subprocess
 import tempfile
 import time
+from isa_paths import build_dir, tool
 ROOT = Path(__file__).resolve().parents[2]
-BUILD = ROOT / 'build/regression'
+BUILD = build_dir()
 COMPILER = json.loads((ROOT / 'tests/fixtures/isa/environment_renewal/manifest.json').read_text())['compiler']
 rows = []
 with tempfile.TemporaryDirectory() as temporary:
@@ -19,7 +20,7 @@ with tempfile.TemporaryDirectory() as temporary:
   source.write_text(f'export async function scale(keep){{for(let i=0;i<3;i++){{{declarations}keep(()=>[{captures}]);}}await 0;}}\n')
   subprocess.run([COMPILER,'--module','--merge-abc','--extension=js','--record-name=renewal_scale','--source-file=scale.js','--output='+str(abc),'--opt-level=0',str(source)],check=True,capture_output=True)
   start = time.monotonic()
-  output = subprocess.check_output([BUILD / 'environment_renewal_test',abc],text=True)
+  output = subprocess.check_output([tool(BUILD, "environment_renewal_test"),abc],text=True)
   elapsed = time.monotonic() - start
   records = [dict(item.split('=',1) for item in line.split()) for line in output.splitlines() if 'work=' in line]
   assert len(records) == 1, output

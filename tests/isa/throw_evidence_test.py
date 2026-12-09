@@ -2,10 +2,11 @@
 """Runtime throw meanings and exact current recovery boundaries, not fake support."""
 import json,subprocess,sys,tempfile,unittest
 from pathlib import Path
+from isa_paths import build_dir, tool
 sys.dont_write_bytecode=True
 ROOT=Path(__file__).resolve().parents[2];sys.path.insert(0,str(ROOT/'tests/support/isa'))
 from oracle_evidence import sha,record_node
-BUILD=ROOT/'build/regression';FIX=ROOT/'tests/fixtures/isa/throws'
+BUILD = build_dir();FIX=ROOT/'tests/fixtures/isa/throws'
 SDK=Path('/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony');DISASM=SDK/'toolchains/ark_disasm'
 class Throws(unittest.TestCase):
  def test_emission_and_recovery(self):
@@ -20,7 +21,7 @@ class Throws(unittest.TestCase):
      if source.stem=='delegate':self.assertIn('throw.notexists',text)
      if source.stem=='const':self.assertIn('throw.constassignment',text)
      if source.stem=='delete_super':self.assertNotIn('throw.deletesuperproperty',text);self.assertIn('delobjprop',text)
-     out=root/str(i);subprocess.run([BUILD/'abc_structure',abc,out,'--value-source','--language-source'],check=True,capture_output=True);record=next(r for r in json.loads((out/'manifest.json').read_text())['records'] if r.get('source_status')!=2)
+     out=root/str(i);subprocess.run([tool(BUILD, "abcd"),abc,out,'--value-source','--language-source'],check=True,capture_output=True);record=next(r for r in json.loads((out/'manifest.json').read_text())['records'] if r.get('source_status')!=2)
      if source.stem=='delegate' and e['path'].endswith('-o0.abc'):
       # Since 2026-10-23 the O0 synchronous generator lowering normalizes;
       # yield* to an iterator without throw() reaches THROW_NOTEXISTS.
@@ -32,7 +33,7 @@ const run=(m,mode,plan)=>{const log=[];const it={[Symbol.iterator](){return this
  const g=m.delegate(it);const out=[];for(const [k,v] of plan){try{const r=g[k](v);out.push([r.value,r.done]);}catch(e){out.push(['throw',e.constructor.name]);}}return [out,log];};
 for(const mode of ['throw','no-throw','no-return'])for(const plan of [[['next'],['throw',1],['next']],[['next'],['next'],['next'],['next']],[['next'],['return',2]]]){assert.deepEqual(run(b,mode,plan),run(a,mode,plan));cases++;}
 console.log(cases);''',source.as_uri(),emitted.as_uri()],check=True,capture_output=True)
-      record_node(abc,out,source,__file__,9,BUILD/'abc_structure');continue
+      record_node(abc,out,source,__file__,9,tool(BUILD, "abcd"));continue
      if source.stem=='const':
       # Since 2026-10-24 THROW_CONSTASSIGNMENT is an intrinsic TypeError: the
       # right-hand side runs, then a realm TypeError is thrown.
@@ -41,7 +42,7 @@ console.log(cases);''',source.as_uri(),emitted.as_uri()],check=True,capture_outp
 import assert from 'node:assert/strict';const a=await import(process.argv[1]),b=await import(process.argv[2]);
 const run=(m,rhs)=>{const log=[];try{m.assign(()=>{log.push('rhs');return rhs();});return ['ok',log];}catch(e){return [e.constructor.name,e instanceof TypeError,log];}};
 for(const rhs of [()=>1,()=>{throw new RangeError('r');}])assert.deepEqual(run(b,rhs),run(a,rhs));""",source.as_uri(),emitted.as_uri()],check=True,capture_output=True)
-      record_node(abc,out,source,__file__,2,BUILD/'abc_structure');continue
+      record_node(abc,out,source,__file__,2,tool(BUILD, "abcd"));continue
      if source.stem not in ['super','delete_super']:
       self.assertNotEqual(record['source_status'],0,record);self.assertTrue(record.get('source_failure'),record);continue
      # Default builds complete since 2026-10-23 (copy-separated module guards
@@ -52,5 +53,5 @@ for(const rhs of [()=>1,()=>{throw new RangeError('r');}])assert.deepEqual(run(b
       # delete-this; no Node oracle attests the source to that bytecode.
       cmd=['node','--input-type=module','-e',"import assert from 'node:assert/strict';const a=await import(process.argv[1]),b=await import(process.argv[2]);assert.throws(()=>new a.C().method(),ReferenceError);const x=new b.C();x.x=1;assert.equal(x.method(),true);assert.equal(Object.hasOwn(x,'x'),false);",source.as_uri(),emitted.as_uri()];subprocess.run(cmd,check=True,capture_output=True)
      else:
-      subprocess.run(['node','--input-type=module','-e',"import assert from 'node:assert/strict';const a=await import(process.argv[1]),b=await import(process.argv[2]);for(const v of [undefined,null,0,1,'x',{}]){const x=new a.C(v),y=new b.C(v);assert.equal(x.value,y.value);assert.equal(x.extra,y.extra);}",source.as_uri(),emitted.as_uri()],check=True,capture_output=True);record_node(abc,out,source,__file__,6,BUILD/'abc_structure')
+      subprocess.run(['node','--input-type=module','-e',"import assert from 'node:assert/strict';const a=await import(process.argv[1]),b=await import(process.argv[2]);for(const v of [undefined,null,0,1,'x',{}]){const x=new a.C(v),y=new b.C(v);assert.equal(x.value,y.value);assert.equal(x.extra,y.extra);}",source.as_uri(),emitted.as_uri()],check=True,capture_output=True);record_node(abc,out,source,__file__,6,tool(BUILD, "abcd"))
 if __name__=='__main__':unittest.main()
