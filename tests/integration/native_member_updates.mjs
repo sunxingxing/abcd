@@ -1,4 +1,7 @@
 import {recordNodeEvidence} from '../support/isa/oracle_evidence.mjs';
+import {parseJavaScript} from './class_reference.mjs';
+import {editExpression, memberName} from './expression_edits.mjs';
+import {nodes} from './record_style.mjs';
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {mkdtempSync,readFileSync,writeFileSync,rmSync,mkdirSync} from 'node:fs';
@@ -59,16 +62,24 @@ try {
     const file=join(out,record.source);run(process.execPath,['--check',file]);const emitted=await import(pathToFileURL(file));
     const evidenceStart=cases;
     for(const name of Object.keys(original))for(const mode of modes)for(const value of values){assert.deepEqual(evaluate(emitted,name,mode,value),evaluate(original,name,mode,value),`${name}/${mode}/${String(value)}`);++cases;}
-    assert.match(emitted.makePrefix.toString(),/\+\+\$(?:arg|local)\d+\.p/);
-    assert.match(emitted.makePostfix.toString(),/\$(?:arg|local)\d+\.p\+\+/);
-    assert.match(emitted.makeCompound.toString(),/\]\s*\+=/);
-    for(const [name,pattern,replacement] of [
-      ['makePrefix',/\+\+(\$(?:arg|local)\d+\.p)/,'$1++'],
-      ['makePrefix',/\+\+(\$(?:arg|local)\d+)\.p/,'++$1.q'],
-      ['makePrefix',/\+\+(\$(?:arg|local)\d+\.p)/,'(++$1, ++$1)'],
-      ['makePostfix',/(\$(?:arg|local)\d+\.p)\+\+/,'++$1'],
+    const functionText = name => `(${emitted[name].toString()})`;
+    const increment = node => node.type === 'UpdateExpression' && node.operator === '++';
+    const sinkCall = node => node.type === 'CallExpression' && memberName(node.callee) === 'm';
+    assert.ok(nodes(parseJavaScript(functionText('makePrefix'))).some(node => increment(node) && node.prefix));
+    assert.ok(nodes(parseJavaScript(functionText('makePostfix'))).some(node => increment(node) && !node.prefix));
+    assert.ok(nodes(parseJavaScript(functionText('makeCompound'))).some(node =>
+      node.type === 'AssignmentExpression' && node.left.type === 'MemberExpression' && node.left.computed));
+    // Mutate the value delivered by the update independently of whether the
+    // printer uses a member update or stages its GetValue and writeback.
+    const shiftResult = operator => (node, text) =>
+      `${text(node.callee)}(((value) => typeof value === 'bigint' ? value ${operator} 1n : value ${operator} 1)(${text(node.arguments[0])}))`;
+    for(const [name,select,edit,options] of [
+      ['makePrefix', sinkCall, shiftResult('-')],
+      ['makePrefix', node => memberName(node) === 'p', (node, text) => `${text(node.object)}.q`, {first: true}],
+      ['makePrefix', increment, (node, text) => `(${text(node)}, ${text(node)})`],
+      ['makePostfix', sinkCall, shiftResult('+')],
     ]) {
-      const text=emitted[name].toString();assert.match(text,pattern);const changed=text.replace(pattern,replacement);assert.notEqual(changed,text);
+      const text=functionText(name);const changed=editExpression(text,select,edit,options);assert.notEqual(changed,text);
       const mutant={...emitted,[name]:Function(`return (${changed})`)()};let observed=false;
       for(const mode of modes)for(const value of values){try{assert.deepEqual(evaluate(mutant,name,mode,value),evaluate(original,name,mode,value));}catch(e){assert.ok(e instanceof assert.AssertionError);observed=true;}}
       assert.ok(observed);++mutations;
