@@ -4,18 +4,19 @@ import json, os, re, subprocess, sys, tempfile, unittest
 from dataclasses import replace
 from functools import lru_cache
 from pathlib import Path
+from isa_paths import build_dir, tool
 sys.dont_write_bytecode=True
 ROOT=Path(__file__).resolve().parents[2]
 sys.path[:0]=[str(ROOT/'tests/support/abc'),str(ROOT/'tests/support/isa')]
 from builder import Module,FunctionCode,FunctionKind,Instruction,Profile,build,BuildError
 from oracle_evidence import sha,record_node
-BUILD=Path(os.environ.get('ABCD_ISA_BUILD',ROOT/'build/regression'));FIX=ROOT/'tests/fixtures/isa/native_frame'
+BUILD = build_dir();FIX=ROOT/'tests/fixtures/isa/native_frame'
 SDK=Path('/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony')
 COMPILER=SDK/'ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc';DISASM=SDK/'toolchains/ark_disasm'
 @lru_cache(maxsize=1)
 def catalog():
     names={int(v):n for n,v in re.findall(r'\bk(\w+)\s*=\s*(\d+)',(BUILD/'generated/abcd/abc/generated_isa.h').read_text())}
-    return {names[r['opcode']]:r for line in subprocess.check_output([BUILD/'isa_coverage_probe','--catalog'],text=True).splitlines() if (r:=json.loads(line))}
+    return {names[r['opcode']]:r for line in subprocess.check_output([tool(BUILD, "isa_coverage_probe"),'--catalog'],text=True).splitlines() if (r:=json.loads(line))}
 def encode(s,values=()):
     bits=shift=0
     assert len(values)==len(s['format'])
@@ -47,7 +48,7 @@ def specimen(kind,profile,count=1):
     return Module((op('DEFINEFUNC_IMM8_ID16_IMM8',(0,1,1 if ('THISBYVALUE' in kind or kind=='WIDE_COPYRESTARGS_PREF_IMM16') else 0)),op('STMODULEVAR_IMM8',(0,)),op('RETURNUNDEFINED')),
         profile=profile,functions=(child,),exports=('f',),pool_strings=('p',) if ('THISBY' in kind or kind.startswith(('STOWNBY','THROW_UNDEFINEDIFHOLE'))) else ())
 def probe(abc):
-    return [r for line in subprocess.check_output([BUILD/'isa_coverage_probe',abc],text=True,stderr=subprocess.DEVNULL).splitlines() if (r:=json.loads(line))['type']=='instruction']
+    return [r for line in subprocess.check_output([tool(BUILD, "isa_coverage_probe"),abc],text=True,stderr=subprocess.DEVNULL).splitlines() if (r:=json.loads(line))['type']=='instruction']
 def generate():
     entries=[]
     for kind,body in [('LDNEWTARGET','return new.target;'),('LDTHIS','return this;'),('LDFUNCTION','return f;'),('STOWNBYNAME_IMM16_ID16_V8','return {p:1};'),('WIDE_STOWNBYINDEX_PREF_V8_IMM32','return [1];'),('CREATEITERRESULTOBJ_V8_V8','return {value:7,done:true};'),('WIDE_COPYRESTARGS_PREF_IMM16','return rest;')]+[(n,'this.p=1;return this;' if n.startswith('ST') else 'return this.p;') for n in catalog() if n.startswith(('LDTHISBY','STTHISBY'))]:
@@ -79,12 +80,12 @@ class NativeFrame(unittest.TestCase):
                         cmd=[('--output='+str(root/'compiled.abc')) if a.startswith('--output=') else a for a in e['command']]
                         subprocess.run(cmd,check=True,cwd=ROOT);self.assertEqual(sha(root/'compiled.abc'),e['sha256'])
                     subprocess.run([DISASM,abc,root/'out.pa'],check=True,capture_output=True)
-                    out=root/str(i);subprocess.run([BUILD/'abc_structure',abc,out,'--value-source','--language-source'],check=True,capture_output=True)
+                    out=root/str(i);subprocess.run([tool(BUILD, "abcd"),abc,out,'--value-source','--language-source'],check=True,capture_output=True)
                     record=next(r for r in json.loads((out/'manifest.json').read_text())['records'] if r.get('source_status')!=2)
                     self.assertEqual(record['source_status'],0,record)
                     emitted=out/record['source'];subprocess.run(['node','--check',emitted],check=True,capture_output=True)
                     result=json.loads(subprocess.check_output(['node',ROOT/'tests/integration/isa_native_frame.mjs',source,emitted,e['kind']],text=True))
-                    record_node(abc,out,source,__file__,result['cases'],BUILD/'abc_structure',exclusions=['LDNEWTARGET: interpreter fatal/no-op behavior excluded by V7; source follows AOT'] if e['kind']=='LDNEWTARGET' else [])
+                    record_node(abc,out,source,__file__,result['cases'],tool(BUILD, "abcd"),exclusions=['LDNEWTARGET: interpreter fatal/no-op behavior excluded by V7; source follows AOT'] if e['kind']=='LDNEWTARGET' else [])
     def test_refused_lexical_owner(self):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d)
@@ -95,7 +96,7 @@ class NativeFrame(unittest.TestCase):
                 if kind=='unused-new-target':module=replace(module,functions=(replace(module.functions[0],instructions=(encode(catalog()['LDNEWTARGET']),encode(catalog()['RETURNUNDEFINED']))),))
                 if arrow: module=replace(module,functions=(replace(module.functions[0],kind=FunctionKind.ARROW),))
                 abc=root/(str(i)+'.abc');abc.write_bytes(build(module)[0]);out=root/str(i)
-                subprocess.run([BUILD/'abc_structure',abc,out,'--value-source','--language-source'],check=True,capture_output=True)
+                subprocess.run([tool(BUILD, "abcd"),abc,out,'--value-source','--language-source'],check=True,capture_output=True)
                 record=next(r for r in json.loads((out/'manifest.json').read_text())['records'] if r.get('source_status')!=2)
                 self.assertNotEqual(record['source_status'],0,record)
                 self.assertTrue(record.get('source_failure') or record.get('source_omitted_members'),record)
@@ -112,8 +113,8 @@ class NativeFrame(unittest.TestCase):
                 abc=Path(d)/'scale.abc';abc.write_bytes(expected);hits=[r for r in probe(abc) if r['encoding']['opcode']==catalog()['LDNEWTARGET']['opcode']]
                 self.assertEqual(len(hits),n);self.assertTrue(all(r['lift']['status']=='ok' for r in hits))
         with tempfile.TemporaryDirectory() as d:
-            index=Path(d)/'index.json';subprocess.run([BUILD/'abc_scan',index,'frame',FIX],check=True,capture_output=True)
-            data=json.loads(subprocess.check_output([BUILD/'abc_decode',index,'frame',FIX],text=True));self.assertEqual(data['failed'],0);self.assertEqual(data['failed_methods'],0)
+            index=Path(d)/'index.json';subprocess.run([tool(BUILD, "abc_scan"),index,'frame',FIX],check=True,capture_output=True)
+            data=json.loads(subprocess.check_output([tool(BUILD, "abc_decode"),index,'frame',FIX],text=True));self.assertEqual(data['failed'],0);self.assertEqual(data['failed_methods'],0)
 if __name__=='__main__':
     if '--generate' in sys.argv:generate()
     else:unittest.main()

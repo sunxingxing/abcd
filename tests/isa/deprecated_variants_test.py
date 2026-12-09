@@ -11,11 +11,12 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from isa_paths import build_dir, tool
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT/'tests/support/abc'))
 import builder
-BUILD = Path(os.environ.get('ABCD_ISA_BUILD', ROOT/'artifacts/build/release'))
+BUILD = build_dir()
 
 def run(args):
     return subprocess.run([str(a) for a in args], capture_output=True, text=True,
@@ -27,7 +28,7 @@ def catalog():
     if _CATALOG is None:
         names = {int(v): n for n, v in re.findall(r'\bk(\w+)\s*=\s*(\d+)',
             (BUILD/'generated/abcd/abc/generated_isa.h').read_text())}
-        result = run([BUILD/'isa_coverage_probe', '--catalog'])
+        result = run([tool(BUILD, "isa_coverage_probe"), '--catalog'])
         assert result.returncode == 0, result.stderr
         _CATALOG = {names[r['opcode']]: r for line in result.stdout.splitlines()
                     if (r := json.loads(line))}
@@ -93,12 +94,12 @@ def measure(path, temp):
     manifests = []
     for flag, options in [('language_source_v10', [])]:
         out = temp/flag
-        result = run([BUILD/'abc_structure', path, out, '--debug-artifacts', *options])
+        result = run([tool(BUILD, "abcd"), path, out, '--debug-artifacts', *options])
         assert result.returncode == 0, (path, result.stderr)
         manifest = out/'manifest.json'
         assert json.loads(manifest.read_text())['source_contract'] == 'language_source_v10'
         manifests.append(manifest)
-    result = run([BUILD/'isa_coverage_probe', path, *manifests])
+    result = run([tool(BUILD, "isa_coverage_probe"), path, *manifests])
     assert result.returncode == 0, (path, result.stderr)
     return [r for line in result.stdout.splitlines()
             if (r := json.loads(line))['type'] == 'instruction']
@@ -245,9 +246,9 @@ class Deprecated(unittest.TestCase):
         data = json.loads(SPEC.read_text())
         with tempfile.TemporaryDirectory() as d:
             index = Path(d)/'index.json'
-            scanned = run([BUILD/'abc_scan', index, 'deprecated', FIX])
+            scanned = run([tool(BUILD, "abc_scan"), index, 'deprecated', FIX])
             self.assertEqual(scanned.returncode, 0, scanned.stderr)
-            decoded = run([BUILD/'abc_decode', index, 'deprecated', FIX])
+            decoded = run([tool(BUILD, "abc_decode"), index, 'deprecated', FIX])
             self.assertEqual(decoded.returncode, 0, decoded.stderr)
             report = json.loads(decoded.stdout)
             self.assertEqual(report['failed_methods'], 0)
@@ -289,7 +290,7 @@ class Deprecated(unittest.TestCase):
             with self.assertRaises(builder.BuildError): builder.build(module, low - 1)
             with tempfile.TemporaryDirectory() as d:
                 path = Path(d)/'scale.abc'; path.write_bytes(expected)
-                result = run([BUILD/'isa_coverage_probe', path])
+                result = run([tool(BUILD, "isa_coverage_probe"), path])
                 self.assertEqual(result.returncode, 0, result.stderr)
                 rows = [r for line in result.stdout.splitlines() if (r := json.loads(line))['type'] == 'instruction']
                 hit = [r for r in rows if r['encoding']['opcode'] == spec['opcode']]

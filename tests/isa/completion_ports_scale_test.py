@@ -9,8 +9,9 @@ import subprocess
 import time
 import unittest
 
+from isa_paths import build_dir, tool
 ROOT = Path(__file__).resolve().parents[2]
-BINARY = Path(os.environ.get('ABCD_COMPLETION_PORTS_TEST', ROOT / 'build/regression/completion_ports_test'))
+BINARY = Path(os.environ.get('ABCD_COMPLETION_PORTS_TEST', tool(build_dir(), "completion_ports_test")))
 FIXTURE = ROOT / 'tests/fixtures/isa/completion_ports/ports-O0.abc'
 RETHROWS = FIXTURE.with_name('forwarded_close-O0.abc')
 

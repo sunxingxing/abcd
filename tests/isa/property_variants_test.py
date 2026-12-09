@@ -9,11 +9,12 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from isa_paths import build_dir, tool
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT/'tests/support/abc'))
 from builder import Instruction, Module, build, BuildError
-BUILD = ROOT/'build/regression'
+BUILD = build_dir()
 FIX = ROOT/'tests/fixtures/isa/properties'
 SDK = Path('/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony')
 ES2ABC = SDK/'ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc'
@@ -29,7 +30,7 @@ def catalog():
     names = {int(v): n for n,v in re.findall(r'\bk(\w+)\s*=\s*(\d+)',
         (BUILD/'generated/abcd/abc/generated_isa.h').read_text())}
     return {names[r['opcode']]: r for line in subprocess.check_output(
-        [BUILD/'isa_coverage_probe','--catalog'],text=True).splitlines() if (r:=json.loads(line))}
+        [tool(BUILD, "isa_coverage_probe"),'--catalog'],text=True).splitlines() if (r:=json.loads(line))}
 
 def selected():
     return {n:s for n,s in catalog().items() if any(n.startswith(f+'_') for f in FAMILIES)}
@@ -44,7 +45,7 @@ def specimen(spec, count=1):
         (Instruction(c['RETURNUNDEFINED']['opcode']),),pool_strings=('p',))
 
 def probe(path):
-    return [r for line in subprocess.check_output([BUILD/'isa_coverage_probe',path],text=True,stderr=subprocess.DEVNULL).splitlines()
+    return [r for line in subprocess.check_output([tool(BUILD, "isa_coverage_probe"),path],text=True,stderr=subprocess.DEVNULL).splitlines()
             if (r:=json.loads(line))['type']=='instruction']
 
 def source():

@@ -6,7 +6,7 @@
       "name": "source-regression",
       "displayName": "Source regression: optimized Debug with assertions",
       "generator": "Unix Makefiles",
-      "binaryDir": "${sourceDir}/build/regression",
+      "binaryDir": "${sourceDir}/artifacts/build/regression",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
         "CMAKE_EXPORT_COMPILE_COMMANDS": true,

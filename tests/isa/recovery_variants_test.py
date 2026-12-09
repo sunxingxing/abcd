@@ -6,17 +6,18 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from isa_paths import build_dir, tool
 sys.dont_write_bytecode=True
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/'tests/support/isa'))
 from oracle_evidence import record_node,sha
 FIX=ROOT/'tests/fixtures/isa/recovery'
-BUILD=ROOT/'build/regression'
+BUILD = build_dir()
 COMPILER=Path('/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc')
 DISASM=Path('/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/toolchains/ark_disasm')
 
 def probe(path):
-    p=subprocess.Popen([BUILD/'isa_coverage_probe',path],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True)
+    p=subprocess.Popen([tool(BUILD, "isa_coverage_probe"),path],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True)
     try:
         for line in p.stdout:
             row=json.loads(line)
@@ -36,7 +37,7 @@ def generate():
             subprocess.run(cmd,check=True,cwd=ROOT)
             with tempfile.TemporaryDirectory() as d:
                 out=Path(d)/'output'
-                subprocess.run([BUILD/'abc_structure',path,out,'--value-source','--language-source'],check=True,capture_output=True)
+                subprocess.run([tool(BUILD, "abcd"),path,out,'--value-source','--language-source'],check=True,capture_output=True)
                 records=[r for r in json.loads((out/'manifest.json').read_text())['records'] if r.get('source_status')!=2]
                 assert len(records)==1
                 recovery={'status':records[0]['source_status'],'causes':records[0].get('source_failure',{}).get('causes',records[0].get('source_causes',[]))}
@@ -64,7 +65,7 @@ class Recovery(unittest.TestCase):
                     rows=list(probe(abc));self.assertEqual(sorted({r['encoding']['opcode'] for r in rows}),e['opcodes'])
                     self.assertTrue(all(r['lift']['status']=='ok' for r in rows))
                     subprocess.run([DISASM,abc,tmp/'disassembled.pa'],check=True,capture_output=True)
-                    out=tmp/str(i);subprocess.run([BUILD/'abc_structure',abc,out,'--value-source','--language-source'],check=True,capture_output=True)
+                    out=tmp/str(i);subprocess.run([tool(BUILD, "abcd"),abc,out,'--value-source','--language-source'],check=True,capture_output=True)
                     records=[r for r in json.loads((out/'manifest.json').read_text())['records'] if r.get('source_status')!=2]
                     self.assertEqual(len(records),1)
                     actual={'status':records[0]['source_status'],'causes':records[0].get('source_failure',{}).get('causes',records[0].get('source_causes',[]))}
@@ -75,13 +76,13 @@ class Recovery(unittest.TestCase):
                         continue
                     result=subprocess.check_output(['node','--expose-internals','--experimental-vm-modules',ROOT/'tests/integration/isa_recovery.mjs',source,out/records[0]['source'],source.stem],text=True)
                     cases=json.loads(result)['cases'];self.assertGreater(cases,0)
-                    record_node(abc,out,source,__file__,cases,BUILD/'abc_structure',
+                    record_node(abc,out,source,__file__,cases,tool(BUILD, "abcd"),
                         exclusions=['lazy imports tested with pre-initialized synthetic dependencies'] if source.stem=='module-lazy' else [])
 
     def test_corpus_decode(self):
         with tempfile.TemporaryDirectory() as d:
-            index=Path(d)/'index.json';subprocess.run([BUILD/'abc_scan',index,'isaRecovery',FIX],check=True,capture_output=True)
-            report=json.loads(subprocess.check_output([BUILD/'abc_decode',index,'isaRecovery',FIX],text=True))
+            index=Path(d)/'index.json';subprocess.run([tool(BUILD, "abc_scan"),index,'isaRecovery',FIX],check=True,capture_output=True)
+            report=json.loads(subprocess.check_output([tool(BUILD, "abc_decode"),index,'isaRecovery',FIX],text=True))
             self.assertEqual(report['failed_methods'],0);self.assertEqual(report['failed'],0)
 
 if __name__=='__main__':

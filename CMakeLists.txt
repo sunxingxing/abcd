@@ -777,8 +777,6 @@ if(BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/grouping_bytecode_test.py)
     add_test(NAME isa_deprecated_evidence_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/deprecated_variants_test.py)
-    set_tests_properties(isa_deprecated_evidence_test PROPERTIES
-      ENVIRONMENT "ABCD_ISA_BUILD=$<TARGET_FILE_DIR:abc_structure>")
     add_test(NAME isa_current_evidence_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/current_variants_test.py)
     add_test(NAME isa_property_evidence_test COMMAND ${Python3_EXECUTABLE}
@@ -789,8 +787,6 @@ if(BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/oracle_import_test.py)
     add_test(NAME isa_super_stores_source_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/super_stores_test.py)
-    set_tests_properties(isa_super_stores_source_test PROPERTIES
-      ENVIRONMENT "ABCD_ISA_BUILD=${CMAKE_CURRENT_BINARY_DIR}")
     add_test(NAME isa_wide_calls_source_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/wide_calls_test.py)
     add_test(NAME isa_templates_source_test COMMAND ${Python3_EXECUTABLE}
@@ -799,8 +795,6 @@ if(BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/regexp_test.py)
     add_test(NAME isa_object_rest_source_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/object_rest_test.py)
-    set_tests_properties(isa_object_rest_source_test PROPERTIES
-      ENVIRONMENT "ABCD_ISA_BUILD=$<TARGET_FILE_DIR:abc_structure>")
     add_test(NAME isa_object_proto_source_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/object_proto_test.py)
     add_test(NAME isa_throw_evidence_test COMMAND ${Python3_EXECUTABLE}
@@ -809,8 +803,6 @@ if(BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/construct_spread_test.py)
     add_test(NAME isa_construct_spread_scale_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/construct_spread_test.py Constructs.test_scale)
-    set_tests_properties(isa_construct_spread_source_test isa_construct_spread_scale_test
-      PROPERTIES ENVIRONMENT "ABCD_ISA_BUILD=$<TARGET_FILE_DIR:abc_structure>")
     add_test(NAME isa_dynamic_import_source_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/dynamic_import_test.py Imports.test_sources)
     add_test(NAME isa_dynamic_import_scale_test COMMAND ${Python3_EXECUTABLE}
@@ -831,8 +823,6 @@ if(BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/local_classes_test.py)
     add_test(NAME isa_for_of_user_try_source_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/for_of_user_try_test.py)
-    set_tests_properties(isa_for_of_user_try_source_test
-      PROPERTIES ENVIRONMENT "ABCD_ISA_BUILD=$<TARGET_FILE_DIR:abc_structure>")
     add_test(NAME isa_async_arguments_source_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/async_arguments_test.py)
     add_test(NAME isa_for_in_rhs_source_test COMMAND ${Python3_EXECUTABLE}
@@ -915,8 +905,6 @@ if(BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/compiled_sources_test.py CompiledSources.test_cyclic_derived_receivers)
     add_test(NAME isa_explicit_super_branches_source_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/compiled_sources_test.py CompiledSources.test_explicit_super_branches)
-    set_tests_properties(isa_compiled_sources_test isa_cyclic_derived_receivers_source_test isa_explicit_super_branches_source_test
-      PROPERTIES ENVIRONMENT "ABCD_ISA_BUILD=$<TARGET_FILE_DIR:abc_structure>")
     if(ABCD_BIG_ABC_REGRESSION AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/samples/big.abc")
       add_test(NAME big_decision_prefix_test COMMAND ${CMAKE_COMMAND} -E env
         ABCD_SOURCE_TOOL=$<TARGET_FILE:abc_structure> ${Python3_EXECUTABLE}
@@ -5533,5 +5521,14 @@ if(BUILD_TESTING)
   get_property(abcd_regression_tests DIRECTORY PROPERTY TESTS)
   if(abcd_regression_tests)
     set_property(TEST ${abcd_regression_tests} APPEND PROPERTY ENVIRONMENT "ABCD_DEBUG_ARTIFACTS=1")
+    if(TARGET isa_coverage_probe)
+      set(abcd_isa_tests ${abcd_regression_tests})
+      list(FILTER abcd_isa_tests INCLUDE REGEX "^isa_")
+      if(abcd_isa_tests)
+        set_property(TEST ${abcd_isa_tests} APPEND PROPERTY ENVIRONMENT
+          "ABCD_ISA_BUILD=${CMAKE_CURRENT_BINARY_DIR}"
+          "ABCD_ISA_BIN=$<TARGET_FILE_DIR:isa_coverage_probe>")
+      endif()
+    endif()
   endif()
 endif()

@@ -13,13 +13,14 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from isa_paths import build_dir, tool
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT/'tests/support/abc'))
 sys.path.insert(0, str(ROOT/'tests/support/isa'))
 from builder import Catch, FunctionCode, FunctionKind, Instruction, Label, Module, Profile, build
 from oracle_evidence import record_node
-BUILD = ROOT/'build/regression'
+BUILD = build_dir()
 FIX = ROOT/'tests/fixtures/isa/async_promise_copies'
 HARNESS = ROOT/'tests/integration/async_promise_copies.mjs'
 
@@ -28,7 +29,7 @@ def sha(p):
 
 def catalog():
     names = {int(v): n for n, v in re.findall(r'\bk(\w+)\s*=\s*(\d+)', (BUILD/'generated/abcd/abc/generated_isa.h').read_text())}
-    return {names[r['opcode']]: r for line in subprocess.check_output([BUILD/'isa_coverage_probe', '--catalog'], text=True).splitlines() if (r := json.loads(line))}
+    return {names[r['opcode']]: r for line in subprocess.check_output([tool(BUILD, "isa_coverage_probe"), '--catalog'], text=True).splitlines() if (r := json.loads(line))}
 
 def op(c, name, *operands, target=None):
     spec = c[name]; fmt = spec['format'][:-1] if target is not None else spec['format']
@@ -137,7 +138,7 @@ class AsyncPromiseCopies(unittest.TestCase):
                             abc = directory/f'{label}.abc'
                             abc.write_bytes(build(module(name, profile, aliases))[0])
                             out = directory/label
-                            subprocess.run([BUILD/'abc_structure', abc, out, '--value-source'],
+                            subprocess.run([tool(BUILD, "abcd"), abc, out, '--value-source'],
                                            check=True, capture_output=True)
                             rows = json.loads((out/'manifest.json').read_text())['records']
                             row = next(r for r in rows if r['source_status'] != 2)
@@ -158,14 +159,14 @@ class AsyncPromiseCopies(unittest.TestCase):
                     self.assertEqual(original.read_text(), CASES[e['variant']][0])
                     self.assertEqual(build(module(e['variant'], Profile[e['profile']]))[0], abc.read_bytes())
                     out = Path(tmp)/str(n)
-                    subprocess.run([BUILD/'abc_structure', abc, out, '--value-source'], check=True, capture_output=True)
+                    subprocess.run([tool(BUILD, "abcd"), abc, out, '--value-source'], check=True, capture_output=True)
                     records = [r for r in json.loads((out/'manifest.json').read_text())['records'] if r.get('source_status') != 2]
                     self.assertEqual(len(records), 1); self.assertEqual(records[0]['source_status'], 0, records[0].get('source_failure'))
                     emitted = out/records[0]['source']
                     subprocess.run(['node', '--check', emitted], check=True, capture_output=True)
                     observed = json.loads(subprocess.check_output(
                         ['node', HARNESS, e['variant'], original, emitted], text=True, timeout=60))
-                    record_node(abc, out, original, __file__, observed['cases'], BUILD/'abc_structure', dependencies=[HARNESS])
+                    record_node(abc, out, original, __file__, observed['cases'], tool(BUILD, "abcd"), dependencies=[HARNESS])
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()

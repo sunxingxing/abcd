@@ -3,17 +3,18 @@
 import json, os, subprocess, sys, tempfile, unittest
 from pathlib import Path
 from dataclasses import replace
+from isa_paths import build_dir, tool
 sys.dont_write_bytecode=True
 ROOT=Path(__file__).resolve().parents[2]
 sys.path[:0]=[str(ROOT/'tests/isa'),str(ROOT/'tests/support/isa'),str(ROOT/'tests/support/abc')]
 from oracle_evidence import sha,record_node,round_trip
 from native_frame_test import catalog,encode
 from builder import Module,FunctionCode,Profile,Label,Instruction,build
-BUILD=Path(os.environ.get('ABCD_ISA_BUILD',ROOT/'build/regression'));FIX=ROOT/'tests/fixtures/isa/object_rest'
+BUILD = build_dir();FIX=ROOT/'tests/fixtures/isa/object_rest'
 SDK=Path('/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony')
 COMPILER=SDK/'ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc';DISASM=SDK/'toolchains/ark_disasm'
 def export_fixture(abc, out):
- subprocess.run([BUILD/'abc_structure', abc, out, '--debug-artifacts', '--workers', '8'],
+ subprocess.run([tool(BUILD, "abcd"), abc, out, '--debug-artifacts', '--workers', '8'],
      check=True, capture_output=True)
  return next(row for row in json.loads((out/'manifest.json').read_text())['records']
      if row.get('source_status') != 2)
@@ -32,7 +33,7 @@ def dynamic_specimen(profile):
        op('CREATEEMPTYARRAY_IMM8',(6,)),op('STA_V8',(6,)),op('LDA_V8',(4,)),op('STOWNBYINDEX_IMM8_V8_IMM16',(7,6,0)),op('LDA_V8',(5,)),op('STOWNBYINDEX_IMM8_V8_IMM16',(9,6,1)),op('LDA_V8',(6,)),op('RETURN'),Label(0),op('THROW_PATTERNNONCOERCIBLE_PREF_NONE'))
  return Module((op('DEFINEFUNC_IMM8_ID16_IMM8',(0,1,2)),op('STMODULEVAR_IMM8',(0,)),op('RETURNUNDEFINED')),profile=profile,pool_strings=('',),functions=(FunctionCode('dynamic',body,registers=8,arguments=5),),exports=('dynamic',))
 def probe(path):
- return [r for x in subprocess.check_output([BUILD/'isa_coverage_probe',path],text=True,stderr=subprocess.DEVNULL).splitlines() if (r:=json.loads(x))['type']=='instruction']
+ return [r for x in subprocess.check_output([tool(BUILD, "isa_coverage_probe"),path],text=True,stderr=subprocess.DEVNULL).splitlines() if (r:=json.loads(x))['type']=='instruction']
 def generate():
  entries=[]
  for source_name,record_name in [('rest.js','isaRest'),('wide.js','isaRestWide')]:
@@ -67,8 +68,8 @@ class ObjectRest(unittest.TestCase):
      emitted=out/record['source'];self.assertIn('...',emitted.read_text());subprocess.run(['node','--check',emitted],check=True,capture_output=True)
      result=json.loads(subprocess.check_output(['node',ROOT/'tests/integration/isa_object_rest.mjs',source,emitted],text=True))
      if e.get('kind')=='dynamic':
-      trip=root/(str(i)+'-trip');trip.mkdir();round_trip(trip,abc,out,emitted,BUILD/'abc_structure',BUILD/'isa_coverage_probe');self.assertTrue((trip/'recompiled.abc').exists());recert=root/(str(i)+'-recert');again=export_fixture(trip/'recompiled.abc', recert);self.assertEqual(again['source_status'],0,again);subprocess.run(['node',ROOT/'tests/integration/isa_object_rest.mjs',source,recert/again['source']],check=True,capture_output=True);default_abc=trip/'default.abc';subprocess.run([COMPILER,'--module','--merge-abc','--extension=js','--record-name=isaOracle','--source-file=input.js','--output='+str(default_abc),trip/'input.js'],check=True,capture_output=True);default_recert=root/(str(i)+'-default-recert');default_record=export_fixture(default_abc, default_recert);self.assertEqual(default_record['source_status'],0,default_record);subprocess.run(['node',ROOT/'tests/integration/isa_object_rest.mjs',source,default_recert/default_record['source']],check=True,capture_output=True)
-     record_node(abc,out,source,__file__,result['cases'],BUILD/'abc_structure',exclusions=['V7 rest uses Set instead of CreateDataProperty and unwraps Proxy sources before copying. Node compares the two native sources; these two Ark observations are excluded.'])
+      trip=root/(str(i)+'-trip');trip.mkdir();round_trip(trip,abc,out,emitted,tool(BUILD, "abcd"),tool(BUILD, "isa_coverage_probe"));self.assertTrue((trip/'recompiled.abc').exists());recert=root/(str(i)+'-recert');again=export_fixture(trip/'recompiled.abc', recert);self.assertEqual(again['source_status'],0,again);subprocess.run(['node',ROOT/'tests/integration/isa_object_rest.mjs',source,recert/again['source']],check=True,capture_output=True);default_abc=trip/'default.abc';subprocess.run([COMPILER,'--module','--merge-abc','--extension=js','--record-name=isaOracle','--source-file=input.js','--output='+str(default_abc),trip/'input.js'],check=True,capture_output=True);default_recert=root/(str(i)+'-default-recert');default_record=export_fixture(default_abc, default_recert);self.assertEqual(default_record['source_status'],0,default_record);subprocess.run(['node',ROOT/'tests/integration/isa_object_rest.mjs',source,default_recert/default_record['source']],check=True,capture_output=True)
+     record_node(abc,out,source,__file__,result['cases'],tool(BUILD, "abcd"),exclusions=['V7 rest uses Set instead of CreateDataProperty and unwraps Proxy sources before copying. Node compares the two native sources; these two Ark observations are excluded.'])
  def test_scale_source(self):
   with tempfile.TemporaryDirectory() as d:
    root=Path(d)

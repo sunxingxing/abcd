@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Measured ISA ledger. Names label generated encodings; never infer lifting from names.
 One subprocess at a time; instruction JSONL is streamed/gzipped. Recovery is the
-real abc_structure pipeline, joined by fingerprint + record + method + original PC.
+real abcd pipeline, joined by fingerprint + record + method + original PC.
 """
 import argparse
 import collections
@@ -12,6 +12,7 @@ import pathlib
 import re
 import subprocess
 import sys
+from isa_paths import build_dir, tool
 sys.dont_write_bytecode = True
 import os
 import tempfile
@@ -111,14 +112,14 @@ def inputs(root):
 
 def run(args):
     root = pathlib.Path(args.root).resolve()
-    build = root / 'build/regression'
-    structure_hash = fingerprint(build / 'abc_structure')
+    build = build_dir(root)
+    structure_hash = fingerprint(tool(build, "abcd"))
     # The no-argument run has a separate cache per production binary. Explicit
     # output directories retain strict identity checks; old evidence is never upgraded.
     out = (pathlib.Path(args.output) if args.output else
            build.parent / 'isa-language-source-v10' / structure_hash).resolve()
     out.mkdir(parents=True, exist_ok=True)
-    specs = catalog(build / 'isa_coverage_probe', build / 'generated/abcd/abc/generated_isa.h')
+    specs = catalog(tool(build, "isa_coverage_probe"), build / 'generated/abcd/abc/generated_isa.h')
     by_opcode = {s['opcode']: s for s in specs}
     registry_document = json.loads((root / 'tests/isa/coverage_manifest.json').read_text())
     registry = registry_document['fixtures']
@@ -135,7 +136,7 @@ def run(args):
                           'first': {f: set() for f in flags}, 'complete_occurrence': False,
                           'oracles': collections.Counter(), 'oracle_examples': {}}
         return stats[key]
-    probe_hash = fingerprint(build / 'isa_coverage_probe')
+    probe_hash = fingerprint(tool(build, "isa_coverage_probe"))
     provenance = {'structure_sha256':structure_hash, 'flags':flags}
     cache_identity = out / 'recovery_identity.json'
     if cache_identity.exists() and json.loads(cache_identity.read_text()) != provenance:
@@ -185,7 +186,7 @@ def run(args):
     for number, (group, label, path) in enumerate(items):
         print(f'{number+1}/{len(items)} {group}/{label} {path}', file=sys.stderr, flush=True)
         digest = fingerprint(path)
-        manifests = {f: recovery_manifest(build / 'abc_structure', path, out / 'recovery' / group / label / f, fs, digest)
+        manifests = {f: recovery_manifest(tool(build, "abcd"), path, out / 'recovery' / group / label / f, fs, digest)
                      for f, fs in flags.items()}
         record_maps = {f: {r['entity']: r for r in m['records']} for f, m in manifests.items()}
         method_failures = {}
@@ -209,7 +210,7 @@ def run(args):
         if not raw.exists() or not exit_path.exists():
             temp = raw.with_suffix('.partial')
             with open(str(raw)+'.stderr', 'w') as err, gzip.open(temp, 'wt') as dest:
-                probe_command = [str(build / 'isa_coverage_probe'), str(path)]
+                probe_command = [str(tool(build, "isa_coverage_probe")), str(path)]
                 manifest_paths = [out / 'recovery' / group / label / f / 'manifest.json' for f in flags]
                 if all(p.exists() for p in manifest_paths): probe_command += [str(p) for p in manifest_paths]
                 process = subprocess.Popen(probe_command, stdout=subprocess.PIPE, stderr=err, text=True)

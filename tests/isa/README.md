@@ -13,7 +13,11 @@
 This is test tooling, not an admission table. No production source is selected by
 an opcode name, fixture path, classification, or diagnostic string.
 
-Build `isa_coverage_probe` in `build/regression`, then run:
+CTest passes the configured build root and executable directory to the ISA
+scripts, including for multi-config generators. For a manual run, build
+`isa_coverage_probe` and `abcd` in the managed `artifacts/build/regression`
+profile, or set `ABCD_ISA_BUILD` to your build directory. Set `ABCD_ISA_BIN`
+when the executables are in a configuration subdirectory.
 
 ```sh
 python3 tests/isa/coverage_matrix.py --root . --output /private/tmp/isa-coverage
@@ -24,7 +28,7 @@ The driver reads `harmony-exploration-2026-10-12`, the five paired ABCs under
 `tests/samples/big.abc` is excluded. Sources and paired-source text are not engine
 inputs. Only ABC paths are passed to production tools.
 
-For every input, `abc_structure` runs once under each requested contract, before
+For every input, `abcd` runs once under each requested contract, before
 raw measurement. Recovery manifests are checked against the ABC fingerprint and
 contract. The recovery cache belongs to a specific production binary and flag
 set; use another output directory after changing that binary. Raw caches also
@@ -32,8 +36,8 @@ include the probe binary hash. A nonzero probe exit is recorded, never hidden as
 an empty successful scan.
 
 ```sh
-build/regression/isa_coverage_probe --catalog
-build/regression/isa_coverage_probe input.abc previous/manifest.json v4/manifest.json
+artifacts/build/regression/isa_coverage_probe --catalog
+artifacts/build/regression/isa_coverage_probe input.abc previous/manifest.json v4/manifest.json
 ```
 
 The second command streams JSONL directly, including record and reported method

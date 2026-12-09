@@ -7,11 +7,12 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from isa_paths import build_dir, tool
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tests/support/isa'))
 from oracle_evidence import sha, record_node
-STRUCTURE = Path(os.environ.get('ABCD_COMPUTED_LITERALS_STRUCTURE', ROOT / 'build/regression/abcd'))
+STRUCTURE = Path(os.environ.get('ABCD_COMPUTED_LITERALS_STRUCTURE', tool(build_dir(), "abcd")))
 FIX = ROOT / 'tests/fixtures/isa/computed_literals'
 HARNESS = ROOT / 'tests/integration/computed_literals.mjs'
 

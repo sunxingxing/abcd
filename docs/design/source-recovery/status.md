@@ -1,5 +1,16 @@
 # 当前状态
 
+## ISA 回归使用当前构建（2026-12-09）
+
+- CTest 将生成文件根目录和可执行文件目录分别传给 ISA 测试。测试从
+  同一个构建取得 `abcd`、探针和生成的 ISA 表。手动运行时，默认使用
+  `artifacts/build/regression`。多配置构建可单独指定可执行文件目录。
+- 全套复扫曾因旧路径无法启动部分用例。定向复跑的前 60 项中 56 项通过。
+  剩余四项已到达各自的恢复或诊断断言；这次路径变更保持那些断言。
+  用干净的 CMake 配置核对了 CTest 注入的两个目录。
+  [运行说明](../../../tests/isa/README.md) ·
+  [按测试结果](../../../artifacts/build/main-recovery-focused/isa-current-build/results.jsonl)
+
 ## 正式 CLI 与 x86 发布构建（2026-12-09）
 
 - `abcd decompile` 默认将源码写入输入文件旁边的 `<stem>.decompiled`，

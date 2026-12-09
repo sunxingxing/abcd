@@ -10,12 +10,13 @@ import sys
 import tempfile
 import unittest
 import zlib
+from isa_paths import build_dir, tool
 sys.dont_write_bytecode = True
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/'tests/support/isa'))
 from oracle_evidence import sha, record_node
-BUILD=ROOT/'build/regression'
-ENGINE=Path(os.environ.get('ABCD_SOURCE_TOOL', BUILD/'abc_structure'))
+BUILD = build_dir()
+ENGINE=Path(os.environ.get('ABCD_SOURCE_TOOL', tool(BUILD, "abcd")))
 FIX=ROOT/'tests/fixtures/isa/completion_ports'
 HARNESS=ROOT/'tests/integration/completion_ports.mjs'
 

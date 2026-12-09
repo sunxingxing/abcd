@@ -77,11 +77,12 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from isa_paths import build_dir, tool
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tests/support/isa'))
 from oracle_evidence import sha, record_node
-BUILD = Path(os.environ.get('ABCD_ISA_BUILD', ROOT / 'build/regression'))
+BUILD = build_dir()
 SUITES = {'cell_assignment_values': 'cell_assignment_values.mjs',
           'shared_call_arguments': 'shared_call_arguments.mjs',
           'call_literal_arms': 'call_literal_arms.mjs',
@@ -184,14 +185,14 @@ class CompiledSources(unittest.TestCase):
      self.assertEqual(sha(abc),fixture['sha256']);self.assertEqual(sha(source),fixture['source_sha256'])
      subprocess.run(['node',harness,source],check=True,capture_output=True)
      out=Path(temporary)/str(i)
-     subprocess.run([BUILD/'abc_structure',abc,out,'--value-source'],check=True,capture_output=True)
+     subprocess.run([tool(BUILD, "abcd"),abc,out,'--value-source'],check=True,capture_output=True)
      records=[r for r in json.loads((out/'manifest.json').read_text())['records'] if r.get('source_status')!=2]
      self.assertEqual(len(records),1);record=records[0]
      self.assertEqual(record['source_status'],0)
      emitted=out/record['source'];subprocess.run(['node','--check',emitted],check=True,capture_output=True)
      observed=json.loads(subprocess.check_output(['node',harness,source,emitted],text=True,timeout=60))
      self.assertTrue(observed['decompiled'])
-     record_node(abc,out,source,__file__,observed['cases'],BUILD/'abc_structure',dependencies=[harness])
+     record_node(abc,out,source,__file__,observed['cases'],tool(BUILD, "abcd"),dependencies=[harness])
 
  def test_phased_nested_optional_call_boundary(self):
   self.check_optional_call_fixture('phased_nested_optional_call')
@@ -430,7 +431,7 @@ class CompiledSources(unittest.TestCase):
      self.assertEqual(sha(abc),fixture['sha256']);self.assertEqual(sha(source),fixture['source_sha256'])
      subprocess.run(['node',harness,source],check=True,capture_output=True)
      for expected in fixture.get('family_roots',[]):
-      inspected=subprocess.run([BUILD/'abc_semantic',abc,str(expected['method']),'--conditional-family'],text=True,capture_output=True)
+      inspected=subprocess.run([tool(BUILD, "abc_semantic"),abc,str(expected['method']),'--conditional-family'],text=True,capture_output=True)
       self.assertIn(inspected.returncode,(0,1))
       family=json.loads(inspected.stdout)
       self.assertTrue(family['family_prepared'])
@@ -445,7 +446,7 @@ class CompiledSources(unittest.TestCase):
       self.assertEqual([''.join(chr(c) for c in child['object_runtime_name_utf16']) for child in members[1:]],expected['names'])
       self.assertEqual([child['object_member_kind'] for child in members[1:]],expected['kinds'])
      out=Path(temporary)/str(i)
-     subprocess.run([BUILD/'abc_structure',abc,out,'--value-source','--debug-artifacts','--workers','8'],check=True,capture_output=True)
+     subprocess.run([tool(BUILD, "abcd"),abc,out,'--value-source','--debug-artifacts','--workers','8'],check=True,capture_output=True)
      records=[r for r in json.loads((out/'manifest.json').read_text())['records'] if r.get('source_status')!=2]
      self.assertEqual(len(records),1);record=records[0]
      if record['source_status']==3 and 'expected_refusal' in fixture:
@@ -456,7 +457,7 @@ class CompiledSources(unittest.TestCase):
      emitted=out/record['source'];subprocess.run(['node','--check',emitted],check=True,capture_output=True)
      observed=json.loads(subprocess.check_output(['node',harness,source,emitted],text=True,timeout=60))
      self.assertTrue(observed['decompiled'])
-     record_node(abc,out,source,__file__,observed['cases'],BUILD/'abc_structure',dependencies=[harness,*dependencies])
+     record_node(abc,out,source,__file__,observed['cases'],tool(BUILD, "abcd"),dependencies=[harness,*dependencies])
 
  def test_optional_tail_control_boundary(self):
   # Closed forward regions must preserve the saved receiver and argument
@@ -468,7 +469,7 @@ class CompiledSources(unittest.TestCase):
      abc,source=ROOT/fixture['path'],ROOT/fixture['source']
      self.assertEqual(sha(abc),fixture['sha256']);self.assertEqual(sha(source),fixture['source_sha256'])
      out=Path(temporary)/str(i)
-     subprocess.run([BUILD/'abc_structure',abc,out,'--value-source'],check=True,capture_output=True)
+     subprocess.run([tool(BUILD, "abcd"),abc,out,'--value-source'],check=True,capture_output=True)
      record=next(r for r in json.loads((out/'manifest.json').read_text())['records'] if r['source_status']!=2)
      if record['source_status']==3:
       self.assertFalse(record['source_complete']);self.assertNotIn('source',record)
@@ -493,7 +494,7 @@ class CompiledSources(unittest.TestCase):
      abc,source=ROOT/fixture['path'],ROOT/fixture['source']
      self.assertEqual(sha(abc),fixture['sha256']);self.assertEqual(sha(source),fixture['source_sha256'])
      out=Path(temporary)/str(i)
-     subprocess.run([BUILD/'abc_structure',abc,out,'--value-source'],check=True,capture_output=True)
+     subprocess.run([tool(BUILD, "abcd"),abc,out,'--value-source'],check=True,capture_output=True)
      record=next(r for r in json.loads((out/'manifest.json').read_text())['records'] if r['source_status']!=2)
      if record['source_status']==3:
       self.assertFalse(record['source_complete']);self.assertNotIn('source',record)
@@ -525,13 +526,13 @@ class CompiledSources(unittest.TestCase):
       self.assertEqual(sha(abc), fixture['sha256'])
       self.assertEqual(sha(source), fixture['source_sha256'])
       out = Path(temporary) / f'{suite}-{i}'
-      subprocess.run([BUILD / 'abc_structure', abc, out, '--debug-artifacts', '--workers', '8'], check=True, capture_output=True)
+      subprocess.run([tool(BUILD, "abcd"), abc, out, '--debug-artifacts', '--workers', '8'], check=True, capture_output=True)
       records = [r for r in json.loads((out / 'manifest.json').read_text())['records'] if r.get('source_status') != 2]
       self.assertEqual(len(records), 1)
       self.assertEqual(records[0]['source_status'], 0, records[0].get('source_failure'))
       emitted = out / records[0]['source']
       subprocess.run(['node', '--check', emitted], check=True, capture_output=True)
       observed = json.loads(subprocess.check_output(['node', harness, source, emitted], text=True, timeout=60))
-      record_node(abc, out, source, __file__, observed['cases'], BUILD / 'abc_structure', dependencies=[harness])
+      record_node(abc, out, source, __file__, observed['cases'], tool(BUILD, "abcd"), dependencies=[harness])
 
 if __name__ == '__main__': unittest.main()

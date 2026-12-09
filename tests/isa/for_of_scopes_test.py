@@ -2,10 +2,11 @@
 """for-of bodies with cleanup-protected scopes and sequential loops, with a Node oracle."""
 import json,subprocess,sys,tempfile,unittest
 from pathlib import Path
+from isa_paths import build_dir, tool
 sys.dont_write_bytecode=True
 ROOT=Path(__file__).resolve().parents[2];sys.path.insert(0,str(ROOT/'tests/support/isa'))
 from oracle_evidence import sha,record_node
-BUILD=ROOT/'build/regression';FIX=ROOT/'tests/fixtures/isa/for_of_scopes'
+BUILD = build_dir();FIX=ROOT/'tests/fixtures/isa/for_of_scopes'
 HARNESS=ROOT/'tests/integration/for_of_scopes.mjs'
 class Scopes(unittest.TestCase):
  def test_sources(self):
@@ -14,7 +15,7 @@ class Scopes(unittest.TestCase):
    root=Path(d)
    for i,e in enumerate(manifest['fixtures']):
     abc=ROOT/e['path'];source=ROOT/e['source'];self.assertEqual(sha(abc),e['sha256']);self.assertEqual(sha(source),e['source_sha256'])
-    out=root/str(i);subprocess.run([BUILD/'abc_structure',abc,out,'--value-source','--language-source'],check=True,capture_output=True)
+    out=root/str(i);subprocess.run([tool(BUILD, "abcd"),abc,out,'--value-source','--language-source'],check=True,capture_output=True)
     record=json.loads((out/'manifest.json').read_text())['records'][-1];self.assertEqual(record['source_status'],0,record)
     emitted=out/record['source'];text=emitted.read_text()
     subprocess.run(['node','--check',emitted],check=True,capture_output=True)
@@ -23,5 +24,5 @@ class Scopes(unittest.TestCase):
     self.assertEqual(text.count(' of '),4)
     observed=json.loads(subprocess.check_output(['node',HARNESS,source,emitted],text=True))
     self.assertGreater(observed['cases'],150)
-    record_node(abc,out,source,__file__,observed['cases'],BUILD/'abc_structure',dependencies=[HARNESS])
+    record_node(abc,out,source,__file__,observed['cases'],tool(BUILD, "abcd"),dependencies=[HARNESS])
 if __name__=='__main__':unittest.main()

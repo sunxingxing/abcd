@@ -5,12 +5,13 @@ from pathlib import Path
 import re
 import subprocess
 import unittest
+from isa_paths import build_dir, tool
 ROOT=Path(__file__).resolve().parents[2]
 class Scaling(unittest.TestCase):
     def test_growth(self):
         rows=[]
         for padding in (100, 200, 201, 400, 800):
-            text=subprocess.check_output([ROOT/'build/regression/iterator_continuation_test',
+            text=subprocess.check_output([tool(build_dir(), "iterator_continuation_test"),
                 ROOT/'tests/fixtures/isa/iterator_continuation/choose-O0.abc', 'choose', str(padding)],text=True)
             row={k:int(v) for k,v in re.findall(r'(\w+)=(\d+)',text)}
             self.assertEqual(row['continuations'],1)

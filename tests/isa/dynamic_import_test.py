@@ -2,10 +2,11 @@
 """V10 import promise: one specifier, one job, caller versus rejection exits."""
 import json,os,subprocess,sys,tempfile,unittest
 from pathlib import Path
+from isa_paths import build_dir, tool
 sys.dont_write_bytecode=True
 ROOT=Path(__file__).resolve().parents[2];sys.path.insert(0,str(ROOT/'tests/support/isa'))
 from oracle_evidence import sha,record_node
-ABC_STRUCTURE=Path(os.environ.get('ABCD_STRUCTURE',ROOT/'build/regression'/'abc_structure'))
+ABC_STRUCTURE=Path(os.environ.get('ABCD_STRUCTURE',tool(build_dir(), "abcd")))
 FIX=ROOT/'tests/fixtures/isa/dynamic_import'
 class Imports(unittest.TestCase):
  def test_sources(self):

@@ -9,11 +9,12 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from isa_paths import build_dir, tool
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT/'tests/support/abc'))
 from builder import Module, Instruction, Label, build, BuildError
-BUILD = ROOT/'build/regression'
+BUILD = build_dir()
 FIX = ROOT/'tests/fixtures/isa/current'
 SPEC = ROOT/'tests/isa/current_variants.json'
 SDK = Path('/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony')
@@ -26,9 +27,9 @@ def sha(p): return hashlib.sha256(p.read_bytes()).hexdigest()
 def run(args): return subprocess.run([str(a) for a in args],capture_output=True,text=True,timeout=90,cwd=ROOT)
 def catalog():
     names={int(v):n for n,v in re.findall(r'\bk(\w+)\s*=\s*(\d+)',(BUILD/'generated/abcd/abc/generated_isa.h').read_text())}
-    return {names[r['opcode']]:r for line in run([BUILD/'isa_coverage_probe','--catalog']).stdout.splitlines() if (r:=json.loads(line))}
+    return {names[r['opcode']]:r for line in run([tool(BUILD, "isa_coverage_probe"),'--catalog']).stdout.splitlines() if (r:=json.loads(line))}
 def probe(p):
-    r=run([BUILD/'isa_coverage_probe',p]); assert r.returncode==0,(p,r.stderr)
+    r=run([tool(BUILD, "isa_coverage_probe"),p]); assert r.returncode==0,(p,r.stderr)
     return [x for line in r.stdout.splitlines() if (x:=json.loads(line))['type']=='instruction']
 def specimen(s):
     # Packed nibbles and all operand widths come from the generated ISA catalog.

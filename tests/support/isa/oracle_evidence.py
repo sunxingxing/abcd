@@ -16,7 +16,6 @@ import sys
 sys.dont_write_bytecode = True
 
 ROOT = Path(__file__).resolve().parents[3]
-BUILD = ROOT / 'build/regression'
 MAX_METHOD_EVENTS = 65536
 MAX_EVENT_BYTES = 64 * 1024 * 1024
 MAX_ROW_BYTES = 1024 * 1024
@@ -205,7 +204,7 @@ def record_node(abc, export, original, producer, cases, engine, exclusions=(), r
         raise ValueError('oracle needs executed positive case count')
     abc, export, original, producer, engine = map(lambda p: Path(p).resolve(),
                                                  (abc, export, original, producer, engine))
-    probe = BUILD / 'isa_coverage_probe'
+    probe = engine.with_name('isa_coverage_probe' + engine.suffix)
     manifest = json.loads((export / 'manifest.json').read_text())
     complete_ids = {r['entity'] for r in manifest['records'] if r.get('source_status') == 0}
     covered = set(records) if records is not None else complete_ids

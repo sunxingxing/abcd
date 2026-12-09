@@ -2,10 +2,11 @@
 """V10 namespace imports: GETMODULENAMESPACE (imm8, WIDE) -> `import * as ns`."""
 import json,subprocess,sys,tempfile,unittest
 from pathlib import Path
+from isa_paths import build_dir, tool
 sys.dont_write_bytecode=True
 ROOT=Path(__file__).resolve().parents[2];sys.path.insert(0,str(ROOT/'tests/support/isa'))
 from oracle_evidence import sha,record_node
-BUILD=ROOT/'build/regression';FIX=ROOT/'tests/fixtures/isa/module_namespace'
+BUILD = build_dir();FIX=ROOT/'tests/fixtures/isa/module_namespace'
 HARNESS=ROOT/'tests/integration/module_namespace.mjs'
 def trace(path,kind):
   return json.loads(subprocess.check_output(['node',HARNESS,path,kind],text=True))
@@ -16,13 +17,13 @@ class Namespaces(unittest.TestCase):
    root=Path(d)
    for i,e in enumerate(manifest['fixtures']):
     abc=ROOT/e['path'];source=ROOT/e['source'];self.assertEqual(sha(abc),e['sha256']);self.assertEqual(sha(source),e['source_sha256'])
-    out=root/str(i);subprocess.run([BUILD/'abc_structure',abc,out,'--value-source','--language-source'],check=True,capture_output=True)
+    out=root/str(i);subprocess.run([tool(BUILD, "abcd"),abc,out,'--value-source','--language-source'],check=True,capture_output=True)
     record=json.loads((out/'manifest.json').read_text())['records'][-1];self.assertEqual(record['source_status'],0,record)
     emitted=out/record['source'];subprocess.run(['node','--check',emitted],check=True,capture_output=True)
     text=emitted.read_text();self.assertIn('import * as ',text);self.assertNotIn('getmodulenamespace',text)
     kind=e['kind'];expected=trace(source,kind);observed=trace(emitted,kind)
     self.assertEqual(observed,expected,abc)
-    record_node(abc,out,source,__file__,len(expected),BUILD/'abc_structure',
+    record_node(abc,out,source,__file__,len(expected),tool(BUILD, "abcd"),
                 exclusions=['ark-native-cjs-namespace'],dependencies=[HARNESS])
  def test_scale(self):
   compiler=json.loads((FIX/'manifest.json').read_text())['compiler']
@@ -39,7 +40,7 @@ class Namespaces(unittest.TestCase):
     lines.append('export function sum() { return '+' + '.join(f'part{j}()' for j in range(len(parts)))+'; }')
     source.write_text('\n'.join(lines)+'\n')
     subprocess.run([compiler,'--module','--merge-abc','--extension=js','--record-name=scaleNamespace','--output='+str(abc),source],check=True,capture_output=True)
-    out=root/(str(n)+'-out');subprocess.run([BUILD/'abc_structure',abc,out,'--value-source','--language-source'],check=True,capture_output=True)
+    out=root/(str(n)+'-out');subprocess.run([tool(BUILD, "abcd"),abc,out,'--value-source','--language-source'],check=True,capture_output=True)
     record=json.loads((out/'manifest.json').read_text())['records'][-1];self.assertEqual(record['source_status'],0,record)
     emitted=out/record['source'];subprocess.run(['node','--check',emitted],check=True,capture_output=True)
     run=lambda p:subprocess.check_output(['node','--input-type=module','-e',

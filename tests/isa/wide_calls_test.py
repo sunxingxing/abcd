@@ -2,6 +2,7 @@
 """Wide range source calls: SDK provenance, receiver/order and exact raw ranges."""
 import json,subprocess,sys,tempfile,unittest
 from pathlib import Path
+from isa_paths import tool
 sys.dont_write_bytecode=True
 ROOT=Path(__file__).resolve().parents[2];sys.path[:0]=[str(ROOT/'tests/isa'),str(ROOT/'tests/support/isa')]
 from native_frame_test import catalog
@@ -38,7 +39,7 @@ class WideCalls(unittest.TestCase):
      n=int(source.stem.split("-")[0][5:]);ops={r['encoding']['opcode'] for r in rows}
      if n>=256 and any(k in source.stem for k in ['direct','template']):self.assertIn(catalog()['WIDE_CALLRANGE_PREF_IMM16_V8']['opcode'],ops)
      out=root/str(i);r=recover(abc,out);self.assertEqual(r['source_status'],0,r);emitted=out/r['source'];subprocess.run(['node','--check',emitted],check=True,capture_output=True)
-     result=json.loads(subprocess.check_output(['node',ROOT/'tests/integration/isa_wide_calls.mjs',source,emitted],text=True));record_node(abc,out,source,__file__,result['cases'],BUILD/'abc_structure',exclusions=('V7: raw/cooked index descriptors and per-site identity',))
+     result=json.loads(subprocess.check_output(['node',ROOT/'tests/integration/isa_wide_calls.mjs',source,emitted],text=True));record_node(abc,out,source,__file__,result['cases'],tool(BUILD, "abcd"),exclusions=('V7: raw/cooked index descriptors and per-site identity',))
 if __name__=='__main__':
  if '--generate' in sys.argv:generate()
  else:unittest.main()
