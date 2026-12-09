@@ -43,7 +43,6 @@ class IdfQuota {
   friend class ExceptionSsa;
   friend class ExceptionValueFlow;
   friend class RegisterValueFlow;
-  friend class GuardedReads;
   bool Take(std::uint64_t units) {
     if (units > remaining_) {
       remaining_ = 0;
