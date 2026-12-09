@@ -157,6 +157,17 @@ void Case(const char* path,unsigned padding,unsigned entity) {
     test::Check(std::holds_alternative<CloseCompletionFailure>(seal(std::move(bad))));
     bad=summary;bad.regions[0].boundary->regions.push_back({999});
     test::Check(std::holds_alternative<CloseCompletionFailure>(seal(std::move(bad))));
+    bad = summary;
+    auto& region = bad.regions.front();
+    const auto protocol = region.protocol;
+    const auto read = region.read;
+    auto& boundary = *region.boundary;
+    boundary.region_coverage = CloseProofState::kMissing;
+    boundary.missing = CloseCompletionFailure{.kind = CloseCompletionError::kOwnership,
+        .ownership_gap = CloseOwnershipGap::kUserTry, .region = TryId{0}};
+    const auto refusal = Take<CloseCompletionFailure>(seal(std::move(bad)), "boundary refusal");
+    test::Check(refusal.kind == CloseCompletionError::kOwnership && refusal.protocol == protocol &&
+        refusal.read == read && refusal.ownership_gap == CloseOwnershipGap::kUserTry && refusal.region == TryId{0});
     const auto enclosing=std::find_if(summary.regions.begin(),summary.regions.end(),[](const auto& r){return r.boundary && !r.boundary->enclosures.empty();});
     if(enclosing!=summary.regions.end()) {
       bad=summary;bad.regions[enclosing-summary.regions.begin()].boundary->enclosures.clear();

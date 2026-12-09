@@ -62,8 +62,19 @@ std::variant<VerifiedProtocolRegionOwnership, CloseCompletionFailure> VerifyProt
           r.boundary->missing || r.boundary->entry_coverage!=CloseProofState::kVerified ||
           r.boundary->port_coverage!=CloseProofState::kVerified ||
           r.boundary->private_state!=CloseProofState::kVerified ||
-          r.boundary->region_coverage!=CloseProofState::kVerified)
-        return CloseCompletionFailure{CloseCompletionError::kOwnership,r.protocol,r.read};
+          r.boundary->region_coverage!=CloseProofState::kVerified) {
+        CloseCompletionFailure failure{CloseCompletionError::kOwnership,r.protocol,r.read};
+        if (r.boundary && r.boundary->missing) {
+          const auto& missing = *r.boundary->missing;
+          // Keep the boundary's first failed check. This seal still owns the
+          // refusal and never uses the witness to admit a protocol region.
+          failure.node = missing.node;
+          failure.edge = missing.edge;
+          failure.ownership_gap = missing.ownership_gap;
+          failure.region = missing.region;
+        }
+        return failure;
+      }
       for(const auto& member:r.members){quota.Work();if(member.node.value>=close_nodes.size())return CloseCompletionFailure{CloseCompletionError::kCorrespondence};close_nodes[member.node.value]=1;}
       regions[i]={r.protocol,r.read};
       for (const auto id:r.boundary->enclosures) {
