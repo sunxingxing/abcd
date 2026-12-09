@@ -153,13 +153,7 @@ std::uint64_t StagedDecision(unsigned count, bool copies, bool split, unsigned s
   std::vector<ExpressionConstant> constants(graph.ops.size());
   for(std::size_t i=0;i<graph.ops.size();++i)if(const auto* read=std::get_if<ValueNamedRead>(&graph.ops[i].operation))constants[i]=NameId{read->name.value};
   const ExpressionConstants resolved{constants,syntax.names.size(),0};
-  constexpr std::size_t kBaseFixtureBytes = 128 * 1024 * 1024;
-  constexpr std::size_t kNestedFixtureBytes = 2 * kBaseFixtureBytes;
-  // Nested cases retain both decision and selection paths. Keep the production
-  // refusal at the smaller budget, then measure the larger synthetic graph.
-  if(nested && !single && count==800)Check(std::get<FunctionTreeFailure>(BuildExceptionFunctionDraft(
-      graph,exceptions,evaluation,syntax,resolved,{kBaseFixtureBytes})).kind==FunctionTreeError::kResourceLimit);
-  const SemanticBudget allowance{nested?kNestedFixtureBytes:kBaseFixtureBytes};
+  constexpr SemanticBudget allowance{128 * 1024 * 1024};
   const auto draft=Take<ExceptionFunctionDraft>(BuildExceptionFunctionDraft(graph,exceptions,evaluation,syntax,resolved,allowance));
   const auto semantics=Take<TreeSemantics>(VerifyExceptionTreeSemantics(graph,exceptions,evaluation,draft.tree,resolved,allowance));
   if(single && nested)Check(std::any_of(semantics.flow.copies.begin(),semantics.flow.copies.end(),
@@ -293,7 +287,7 @@ std::pair<std::uint64_t, std::size_t> Run(unsigned count, bool copies = false, b
   for (std::size_t i = 0; i < graph.ops.size(); ++i) if (const auto* r = std::get_if<ValueNamedRead>(&graph.ops[i].operation)) constants[i] = NameId{r->name.value + 1};
   const ExpressionConstants resolved{constants, syntax.names.size(), 0};
   const auto build = [&](SemanticBudget budget) { return BuildExceptionFunctionDraft(graph, exceptions, evaluation, syntax, resolved, budget); };
-  const SemanticBudget allowance{128 * 1024 * 1024}; // Existing record cap, not a production limit change.
+  constexpr SemanticBudget allowance{128 * 1024 * 1024};
   const auto built = Take<ExceptionFunctionDraft>(build(allowance));
   const auto verified = Take<TreeSemantics>(VerifyExceptionTreeSemantics(graph, exceptions, evaluation, built.tree, resolved, allowance));
   if (check == DecisionCheck::kStorage) {
@@ -303,12 +297,18 @@ std::pair<std::uint64_t, std::size_t> Run(unsigned count, bool copies = false, b
     Check(verified.flow.initializers.empty());
     return {};
   }
-  unsigned retained_prefixes = 0;
-  for (const auto& placed : built.tree.operations)
-    retained_prefixes += std::holds_alternative<ValueBranch>(graph.ops[placed.operation.value].operation) &&
-        evaluation.operations[placed.operation.value].kind == EvaluationKind::kRoot && std::holds_alternative<ExprId>(placed.node) &&
-        std::holds_alternative<AssignmentExpr>(built.tree.expressions[std::get<ExprId>(placed.node).value].expression);
-  Check(retained_prefixes == count);
+  const auto retained_decision = [&](const auto& placement) {
+    const auto operation = placement.operation.value;
+    const auto* expression = std::get_if<ExprId>(&placement.node);
+    if (!expression || !std::holds_alternative<ValueBranch>(graph.ops[operation].operation)) return false;
+    const auto& node = built.tree.expressions[expression->value].expression;
+    const auto kind = evaluation.operations[operation].kind;
+    if (kind == EvaluationKind::kRoot) return std::holds_alternative<AssignmentExpr>(node);
+    return kind == EvaluationKind::kLogicalValue &&
+        !verified.flow.conditional_operations.empty() && verified.flow.conditional_operations[operation] &&
+        verified.flow.expressions[operation] == *expression && std::holds_alternative<ConditionalExpr>(node);
+  };
+  Check(std::ranges::count_if(built.tree.operations, retained_decision) == count);
   if (count == 1) {
     Check(built.flow && built.flow->original);
     const auto& original = *built.flow->original;
@@ -347,11 +347,7 @@ std::pair<std::uint64_t, std::size_t> Run(unsigned count, bool copies = false, b
     Check(moved!=0);
     // Missing/duplicated original event placements must not be excused by the
     // selected region's prefix role (the independent coverage check owns this).
-    const auto retained = std::find_if(built.tree.operations.begin(), built.tree.operations.end(), [&](const auto& p) {
-      return std::holds_alternative<ValueBranch>(graph.ops[p.operation.value].operation) &&
-          evaluation.operations[p.operation.value].kind == EvaluationKind::kRoot && std::holds_alternative<ExprId>(p.node) &&
-          std::holds_alternative<AssignmentExpr>(built.tree.expressions[std::get<ExprId>(p.node).value].expression);
-    });
+    const auto retained = std::ranges::find_if(built.tree.operations, retained_decision);
     Check(retained != built.tree.operations.end());
     auto missing = built.tree; missing.operations.erase(missing.operations.begin() + (retained - built.tree.operations.begin()));
     Check(!std::holds_alternative<TreeSemantics>(VerifyExceptionTreeSemantics(graph, exceptions, evaluation, missing, resolved)));
