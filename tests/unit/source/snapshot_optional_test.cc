@@ -21,7 +21,8 @@ enum class Form { kDirect, kReversedOperands, kNegated, kMissingUndefined, kDiff
   kMemberCall, kComputedCall, kValueCall, kDifferentCallBase, kArgumentCall, kOutsideCall,
   kReversedMemberCall, kCopiedMemberCall, kNegatedValueCall, kValueArgumentCall,
   kMemberChain, kComputedChain, kMemberChainCall, kComputedChainCall, kCopiedChainCall,
-  kDiscardedChainCall, kDiscardedComputedChainCall, kDiscardedCopiedChainCall, kDiscardedValueCall, kVoidViaResultJoin };
+  kDiscardedChainCall, kDiscardedComputedChainCall, kDiscardedCopiedChainCall, kDiscardedValueCall, kVoidViaResultJoin,
+  kLiveViaResultJoin };
 bool ChainForm(Form form) {return form>=Form::kMemberChain && form!=Form::kDiscardedValueCall;}
 bool CallForm(Form form) { return form >= Form::kMemberCall && form != Form::kMemberChain && form != Form::kComputedChain; }
 abc::MethodBody Body(unsigned count, Form form, abc::ProfileId profile) {
@@ -100,11 +101,12 @@ abc::MethodBody Body(unsigned count, Form form, abc::ProfileId profile) {
   const auto fallback = bytes.size(); emit(abc::Opcode::kLDUNDEFINED);
   for (const auto exit : exits) patch(exit, fallback);
   patch(skip, bytes.size());
+  if (form == Form::kLiveViaResultJoin) emit(abc::Opcode::kDEBUGGER);
   if (form == Form::kOutsideCall) {
     store(1); read(4); store(2); load(1);
     emit(abc::Opcode::kCALLARG1_IMM8_V8); bytes.insert(bytes.end(), {0, 2});
   }
-  const bool discarded = form>=Form::kDiscardedChainCall && form!=Form::kVoidViaResultJoin;
+  const bool discarded = form>=Form::kDiscardedChainCall && form<Form::kVoidViaResultJoin;
   emit(discarded ? abc::Opcode::kRETURNUNDEFINED : abc::Opcode::kRETURN);
   abc::MethodBody body;
   for (std::uint32_t pc = 0; pc < bytes.size();) {
@@ -154,10 +156,11 @@ Generated Source(unsigned count, Form form, abc::ProfileId profile) {
   std::ostringstream source; const auto printed = PrintFamilyDraft(family, source);
   Check(std::holds_alternative<PrintedFamilyDraft>(printed)); const auto& positions = std::get<PrintedFamilyDraft>(printed);
   test::CheckInstructionPositions(tree, sources, positions.members.front(), positions.functions.front());
-  // Live join storage still has actual branch-owned assignments. Discarded
-  // observation does not authorize removing those unrelated writes.
   const bool expected = form != Form::kMissingUndefined && form != Form::kDifferentResult &&
-    form != Form::kDifferentCallBase && form != Form::kVoidViaResultJoin;
+    form != Form::kDifferentCallBase;
+  // A discarded join still runs the optional call. A write to its retired
+  // private result slot would create a global or throw in strict mode.
+  if (form == Form::kVoidViaResultJoin) Check(source.str().find("$phi") == std::string::npos);
   Check((source.str().find("?.") != std::string::npos) == expected);
   const auto plan = std::get<NullishSyntax>(PlanNullishSyntax(tree));
   const auto projections=std::count_if(plan.projections.begin(), plan.projections.end(), [](const auto& projection) {return bool(projection);})+
@@ -173,9 +176,9 @@ Generated Source(unsigned count, Form form, abc::ProfileId profile) {
 }
 }
 int main() {
-  std::array<std::uint64_t, unsigned(Form::kVoidViaResultJoin) + 1> baseline{};
+  std::array<std::uint64_t, unsigned(Form::kLiveViaResultJoin) + 1> baseline{};
   for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206, abc::ProfileId::kDynamic1301})
-    for (const auto count : {1u, 200u, 201u, 402u}) for (unsigned form = 0; form <= unsigned(Form::kVoidViaResultJoin); ++form) {
+    for (const auto count : {1u, 200u, 201u, 402u}) for (unsigned form = 0; form <= unsigned(Form::kLiveViaResultJoin); ++form) {
       const auto source = Source(count, Form(form), profile);
       if (count == 201) baseline[form] = source.work;
       if (count == 402) Check(source.work < 3 * baseline[form]);

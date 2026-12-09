@@ -2408,6 +2408,20 @@ class Initializers {
         if (tree_.symbols[i].scope == tree_.body_scope) plan_.scope_uses[i].unlocated = true;
       }
     }
+    // Only statement projections that coalesce writes need a storage proof.
+    // The flow has already verified removal of the original declaration and
+    // its uses. Snapshot transports to a different live binding keep it live.
+    for (const auto assignment : nullish_.statement_assignments) {
+      budget_.Step();
+      if (!assignment) continue;
+      const auto& store = std::get<AssignmentExpr>(tree_.expressions[assignment->value].expression);
+      const auto binding = std::get<SymbolTarget>(store.target).symbol;
+      auto& use = plan_.scope_uses[binding.value];
+      const auto declaration = uses_[binding.value].declaration;
+      use.retired = declaration && plan_.omitted[declaration->value] && !uses_[binding.value].escaped &&
+          tree_.symbols[binding.value].kind == BindingKind::kCompilerTemporary &&
+          plan_.Storage(binding) == binding && !use.private_temporary && !use.first && !use.unlocated;
+    }
   }
   void RetireFieldGuardStorage(const RecoveryFlow& flow) {
     if (!has_field_definitions_ || nullish_.projections.empty()) return;
