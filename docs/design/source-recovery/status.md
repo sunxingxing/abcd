@@ -14,6 +14,11 @@
   [正式导出日志](../../../artifacts/decompile/main-goal-5bbcef6e4-big-baseline/export.log)
 - 已启动含 paired corpus 和 `big.abc` 测试的全套构建与 CTest、仓内
   动态 ABC 八线程复扫。此阶段保留外部动态语料结果，跨平台构建待验收。
+- GitHub Actions 配置 Linux x86（ELF32）和 Linux ARM64 两个目标。
+  构建使用固定 ISA、JSON、Ruby，打包前核对 ELF 架构、运行八 worker
+  队列单测和已安装 CLI 的夹具导出。Windows x86 和远端运行结果待补。
+  [工作流](../../../.github/workflows/build-abcd.yml) ·
+  [GitHub 托管 runner](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
 
 ## 调用引用夹具 `phireceiver-o2` · 成员查找之前的谓词读取（2026-12-08）
 
