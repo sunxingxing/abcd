@@ -141,12 +141,25 @@ struct RouteFailure {
 template <class E>
 constexpr std::string_view FailureDomain() {
   static_assert(std::is_enum_v<E>);
+  // Preserve the qualified enum name in diagnostic JSON across compilers.
+#if defined(_MSC_VER) && !defined(__clang__)
+  constexpr std::string_view signature = __FUNCSIG__;
+  constexpr std::string_view prefix = "FailureDomain<";
+  constexpr auto marker = signature.find(prefix);
+  static_assert(marker != std::string_view::npos);
+  constexpr auto begin = marker + prefix.size();
+  constexpr auto end = signature.rfind('>');
+  static_assert(end != std::string_view::npos && end > begin);
+  constexpr auto name = signature.substr(begin, end - begin);
+  return name.starts_with("enum ") ? name.substr(5) : name;
+#else
   constexpr std::string_view signature = __PRETTY_FUNCTION__;
   constexpr auto marker = signature.find("E = ");
   static_assert(marker != std::string_view::npos);
   constexpr auto begin = marker + 4;
   constexpr auto end = signature.find_first_of(";]", begin);
   return signature.substr(begin, end - begin);
+#endif
 }
 // Appends one typed cause; a full chain records truncation instead.
 template <class E>
