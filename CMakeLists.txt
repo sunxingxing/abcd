@@ -1,6 +1,11 @@
 cmake_minimum_required(VERSION 3.20)
 
 project(abcd LANGUAGES CXX)
+include(CTest)
+option(ABCD_BUILD_TOOLS "Build standalone ABC command-line tools" ON)
+if(BUILD_TESTING)
+  find_program(ABCD_NODE_EXECUTABLE node)
+endif()
 if(WIN32)
   add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
 endif()
@@ -491,7 +496,6 @@ add_library(abcd_corpus
 target_link_libraries(abcd_corpus PUBLIC abcd_abc
   PRIVATE OpenSSL::Crypto ZLIB::ZLIB abcd_json)
 
-option(ABCD_BUILD_TOOLS "Build standalone ABC command-line tools" ON)
 if(ABCD_BUILD_TOOLS)
   add_library(abcd_process tools/process_limit.cc)
   target_include_directories(abcd_process PUBLIC include)
@@ -550,10 +554,8 @@ if(ABCD_BUILD_TOOLS)
   target_link_libraries(abc_creations PRIVATE abcd_inspection)
 endif()
 
-include(CTest)
 option(ABCD_BIG_ABC_REGRESSION "Register regressions for the local big.abc sample" OFF)
 if(BUILD_TESTING)
-  find_program(ABCD_NODE_EXECUTABLE node)
   include(tests/support/source/generated_fixture.cmake)
   if(ABCD_NODE_EXECUTABLE)
     add_test(NAME generated_fixture_test COMMAND ${ABCD_NODE_EXECUTABLE}
