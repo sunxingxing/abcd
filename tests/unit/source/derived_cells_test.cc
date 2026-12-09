@@ -526,7 +526,7 @@ std::uint64_t Run(abc::ProfileId profile, std::size_t copies, Child child, bool 
   auto prepared = PreparedFamily::PrepareConstructor(file, header, index, lookup, roles, functions, parent, creation,
       identity, {Strictness::kStrict, nullptr, FunctionFragment::kClassMember});
   if (scenario == CaptureScenario::kUndefined || scenario == CaptureScenario::kUninitializedGuard ||
-      scenario == CaptureScenario::kEarlyCreation || scenario == CaptureScenario::kBranchInitialization) {
+      scenario == CaptureScenario::kBranchInitialization) {
     Check(std::holds_alternative<FamilyPrepareFailure>(prepared));
     Check(!file.CheckUnchanged()); Check(unlink(path) == 0); return work;
   }
@@ -569,7 +569,19 @@ std::uint64_t Run(abc::ProfileId profile, std::size_t copies, Child child, bool 
   }
   if (reference) {
     const auto& family = std::get<PreparedFamily>(prepared).Family();
-    Check(family.members.back().tree.receiver_guards.size() == copies * 2);
+    const auto& descendant = family.members.back().tree;
+    if (scenario == CaptureScenario::kEarlyCreation) {
+      // The closure exists before super commits. Its first receiver check
+      // remains a native lexical this read, which proves the later check.
+      Check(descendant.receiver_guards.size() + 1 == copies * 2);
+      Check(std::ranges::count_if(descendant.statements, [&](const auto& node) {
+        const auto* statement = std::get_if<ExpressionStmt>(&node.statement);
+        return statement && std::holds_alternative<ThisExpr>(
+            descendant.expressions[statement->expression.value].expression);
+      }) == 1);
+    } else {
+      Check(descendant.receiver_guards.size() == copies * 2);
+    }
   }
   std::ostringstream output;
   const auto emitted = FamilyEmission::Write(std::get<PreparedFamily>(std::move(prepared)),
@@ -581,6 +593,12 @@ std::uint64_t Run(abc::ProfileId profile, std::size_t copies, Child child, bool 
 }
 int main(int argc, char** argv) {
   const std::string_view mode = argc == 2 ? argv[1] : "";
+  if (mode == "--early-reference-source") {
+    for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206, abc::ProfileId::kDynamic1301})
+      Run(profile, 1, Child::kReadOnly, true, CellBranch::kNone, false, true,
+          CaptureScenario::kEarlyCreation, false, false);
+    return 0;
+  }
   const bool reversed = mode == "--reversed-reference-source" || mode == "--unguarded-reversed-reference-source" ||
       mode == "--reversed-forward-reference-source" || mode == "--unguarded-reversed-forward-reference-source";
   const bool initialization = mode == "--reversed-initialization-reference-source" || mode == "--unguarded-reversed-initialization-reference-source" ||

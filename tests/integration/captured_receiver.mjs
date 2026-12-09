@@ -14,6 +14,20 @@ const reports = execFileSync(process.argv[2], [mode], {encoding: 'utf8'})
   .trim().split('\n').map(JSON.parse);
 assert.equal(reports.length, 3);
 const reference = `constructor(argument) { super(argument); this.callback = (() => ${forwarded ? '() => ' : ''}this.action(this.argument)); }`;
+for (const report of reports) report.reference = reference;
+if (!forwarded && !unguarded && !reversed && !initialization) {
+  const early = execFileSync(process.argv[2], ['--early-reference-source'], {encoding: 'utf8'})
+    .trim().split('\n').map(JSON.parse);
+  assert.equal(early.length, 3);
+  const earlyReference = `constructor(argument) {
+    let captured;
+    const callback = (0, () => captured.action(captured.argument));
+    captured = super(argument);
+    captured.callback = callback;
+    return captured;
+  }`;
+  for (const report of early) reports.push({...report, reference: earlyReference});
+}
 let scenarios = 0;
 function exercise(body, baseKind, mode, setter, proxy, argument) {
   const trace = [], tags = new WeakMap(), callbacks = new WeakMap();
@@ -114,7 +128,7 @@ function exercise(body, baseKind, mode, setter, proxy, argument) {
   event('keys', Reflect.ownKeys(instance).join(','));
   return trace;
 }
-for (const {source} of reports) {
+for (const {source, reference} of reports) {
   assert.ok(!source.includes('INCOMPLETE'));
   for (const base of ['ordinary', 'object', 'throw'])
     for (const mode of ['return', 'callee-throw', 'argument-throw', 'call-throw', 'non-callable', 'replace-callee'])
