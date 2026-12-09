@@ -3909,7 +3909,7 @@ if(BUILD_TESTING)
         $<TARGET_FILE:abc_structure>
         "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
     endif()
-    add_test(NAME lexical_cell_correspondence_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
+    add_test(NAME lexical_cell_correspondence_source_test COMMAND ${ABCD_NODE_EXECUTABLE} --expose-internals
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/lexical_cell_correspondence.mjs
       $<TARGET_FILE:abc_structure> ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/lexical_cell_correspondence)
     add_test(NAME staged_indexed_array_source_test COMMAND ${ABCD_NODE_EXECUTABLE}

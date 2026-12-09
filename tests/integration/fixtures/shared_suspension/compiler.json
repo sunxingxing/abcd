@@ -81,10 +81,7 @@
         "2": {
           "sha256": "11f2d94337f0cd52d441cc437adbd7e9cc999bd23940983505bdf08c717e9b83",
           "method": 376,
-          "creator": 404,
-          "pending": {
-            "creation_pc": 0
-          }
+          "creator": 404
         }
       }
     },
@@ -94,18 +91,12 @@
         "0": {
           "sha256": "7ea85d09e734b663baf112f42d028af86b9dee352e0aa594dee5b820f0047aa5",
           "method": 384,
-          "creator": 412,
-          "pending": {
-            "creation_pc": 6
-          }
+          "creator": 412
         },
         "2": {
           "sha256": "d79a0bdac90bc577a757adb18dda7a59254b75354ef6cf942cdda505449bac67",
           "method": 384,
-          "creator": 412,
-          "pending": {
-            "creation_pc": 0
-          }
+          "creator": 412
         }
       }
     }

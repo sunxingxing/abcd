@@ -96,7 +96,7 @@ async function verifyAwait(resume, catches) {
   return cases;
 }
 
-async function verifyGenerator(resume, async, cleanup) {
+async function verifyGenerator(resume, async, cleanup, returnCleanupRethrows = false) {
   function activate(choose, operandFailure, cleanupFailure) {
     const log = [];
     const yielded = Symbol('yielded value');
@@ -104,6 +104,8 @@ async function verifyGenerator(resume, async, cleanup) {
     const result = Symbol('tail result');
     const fault = Symbol('abrupt completion');
     const cleanupFault = Symbol('cleanup throw');
+    const secondCleanupFault = Symbol('second cleanup throw');
+    let cleanupCalls = 0;
     const operand = arm => function() {
       verifyReceiver(this);
       log.push(arm);
@@ -118,29 +120,33 @@ async function verifyGenerator(resume, async, cleanup) {
     }, function() {
       verifyReceiver(this);
       log.push('cleanup');
-      if (cleanupFailure) throw cleanupFault;
+      if (++cleanupCalls === 1 && cleanupFailure) throw cleanupFault;
+      if (cleanupCalls === 2 && cleanupFailure === 'every') throw secondCleanupFault;
     });
     assert.deepEqual(log, []);
     assert.equal(iterator[async ? Symbol.asyncIterator : Symbol.iterator](), iterator);
-    return {iterator, log, yielded, input, result, fault, cleanupFault,
+    return {iterator, log, yielded, input, result, fault, cleanupFault, secondCleanupFault,
       prefix: [choose ? 'left' : 'right', ...(cleanup ? ['cleanup'] : [])]};
   }
 
   let cases = 0;
   for (const choose of [false, true]) {
     for (const action of ['next', 'throw', 'return']) {
-      for (const cleanupFailure of cleanup ? [false, true] : [false]) {
+      for (const cleanupFailure of cleanup ? [false, 'first', 'every'] : [false]) {
         const s = activate(choose, undefined, cleanupFailure);
         assert.deepEqual(await s.iterator.next(), {value: s.yielded, done: false});
         assert.deepEqual(s.log, s.prefix.slice(0, 1));
         const outcome = await settle(() => s.iterator[action](action === 'throw' ? s.fault : s.input));
         const tail = action === 'next' && !cleanupFailure;
-        const expected = cleanupFailure ? {threw: s.cleanupFault}
+        const retries = action === 'return' && cleanupFailure && returnCleanupRethrows;
+        const expected = cleanupFailure ? {threw: retries && cleanupFailure === 'every'
+          ? s.secondCleanupFault : s.cleanupFault}
           : action === 'throw' ? {threw: s.fault}
           : {returned: {value: tail ? s.result : s.input, done: true}};
         assert.deepEqual(outcome, expected);
         assert.deepEqual(await s.iterator.next(), {value: undefined, done: true});
-        assert.deepEqual(s.log, [...s.prefix, ...(tail ? [['tail', s.input]] : [])]);
+        assert.deepEqual(s.log, [...s.prefix, ...(retries ? ['cleanup'] : []),
+          ...(tail ? [['tail', s.input]] : [])]);
         ++cases;
       }
     }
@@ -219,7 +225,13 @@ try {
     const emitted = join(output, record.source);
     execFileSync(process.execPath, ['--check', emitted], {timeout: 30000});
     const recovered = await load(readFileSync(emitted));
-    assert.equal(await verify(recovered.resume), referenceCases);
+    // In these pinned synchronous ABCs, an exception from RETURN cleanup
+    // reaches the enclosing handler and runs cleanup again. Ark Previewer
+    // confirms it for both compiled fixtures. Native reference JS runs once.
+    const decompiledCases = name === 'generator_finally'
+      ? await verifyGenerator(recovered.resume, false, true, true)
+      : await verify(recovered.resume);
+    assert.equal(decompiledCases, referenceCases);
     console.log(JSON.stringify({...result, status: 'verified', decompiledComparisons: referenceCases}));
   } else {
     assert.ok(compiled.pending, JSON.stringify(record));

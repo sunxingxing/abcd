@@ -3,6 +3,7 @@ import {spawnSync} from 'node:child_process';
 import {readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import vm from 'node:vm';
+import {fixtureRequest, linkFixture} from './fixture_link.mjs';
 
 const [tool, abc, pairedRoot] = process.argv.slice(2);
 assert.equal(createHash('sha256').update(readFileSync(abc)).digest('hex'),
@@ -13,8 +14,9 @@ for (const [directory, entry] of [['commons', 7000], ['minigame', 14383], ['shop
   const reference = readFileSync(`${pairedRoot}/${directory}/Index.ts`, 'utf8');
   const inventory = new Map();
   for (const match of reference.matchAll(/export\s*\{([^}]+)\}\s*from\s*"([^"]+)"\s*;/g)) {
-    assert.ok(!inventory.has(match[2]));
-    inventory.set(match[2], match[1].split(',').map(name => name.trim()));
+    const request = fixtureRequest(match[2]);
+    assert.ok(!inventory.has(request));
+    inventory.set(request, match[1].split(',').map(name => name.trim()));
   }
   assert.ok(inventory.size > 0);
   const run = spawnSync(tool, [abc, String(entry), '--record-source', '--value-source'],
@@ -42,7 +44,7 @@ for (const [directory, entry] of [['commons', 7000], ['minigame', 14383], ['shop
         `${declarations}\nexport function mutate() {${mutation}}\norder.push(${JSON.stringify(specifier)});`, {context}));
     }
     const module = new vm.SourceTextModule(source, {context});
-    const link = module.link(specifier => {
+    const link = linkFixture(module, specifier => {
       assert.ok(dependencies.has(specifier), specifier);
       return dependencies.get(specifier);
     });

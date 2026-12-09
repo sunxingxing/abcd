@@ -47,7 +47,9 @@ root=tests/integration/fixtures/shared_suspension
   --output="$root/$fixture-O$optimization.abc" "$root/$fixture.js"
 ```
 
-The baseline verifies both await fixtures and the O0 plain generator. The
-O2 plain generator and both finally fixtures reproduce
-`FunctionEmitError::kKind`. Their reference-oracle results are available
-before the decompiler reaches the shared continuation.
+The tests verify both await fixtures and both synchronous generator fixtures
+at O0 and O2. In the pinned synchronous finally ABCs, a throw from
+`return()` cleanup reaches the enclosing handler and runs cleanup again.
+Ark Previewer confirms that a successful second call preserves the first
+exception, and a throwing second call replaces it. The source reference
+runs cleanup once in Node. The asynchronous finally fixture remains pending.

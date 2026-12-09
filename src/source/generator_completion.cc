@@ -1700,11 +1700,11 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
       auto proof = analysis::ProveYieldCatchInputs(body, result.yields, profile, frame.registers,
           code[handler].offset, {bytes}, implicit_exit, await_regions);
       if (const auto* error = std::get_if<analysis::AwaitCatchFailure>(&proof);
-          !delegates.empty() && error && error->observation &&
+          error && error->observation &&
           error->observation->prefix == analysis::CatchInputPrefix::kUnprovedPaths) {
-        // A forward exit from a delegate can jump over the user handler.
-        // Only an inconclusive cheap check requires the existing raw paths;
-        // a read in a known prefix remains a rejection.
+        // The linear catch scan can stop at a transfer or a branch for any
+        // yield form. Reuse the raw path proof whenever the scan has not
+        // found an actual read.
         (void)original();
         return with_original();
       }
