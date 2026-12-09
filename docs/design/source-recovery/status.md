@@ -1,5 +1,16 @@
 # 当前状态
 
+## 挂起表达式的异常保存与恢复位置（2026-12-09）
+
+- `suspension_operands_test` 验证统一异常保存下 await 可内联到恢复后的
+  使用点，改为逐抛出点保存则拒绝该放置。无显式 RETURN 清理的 yield
+  可内联，补上独立清理义务后复验拒绝。保留原捕获处理器、额外读取、
+  中间作用以及 phi 输入反例。288 份求值图和八项定向 CTest 通过。
+- 清单第三条 `706882/AppHistoryDataUtil` 的方法 707235 仍在 PC 1738
+  留下缺口。严格导出返回 3，保留捕获正文及缺口前的 `Logger.error` 属性
+  读取，源码通过 Node 语法检查。位置表已核对。
+  [定向制品](../../../artifacts/decompile/goal-apphistory-current/706882/manifest.json)
+
 ## 迭代器关闭重入的部分发布验证（2026-12-09）
 
 - `lexical_close_reentry_test` 按当前制品核对 12 个函数和 12 个类成员的
