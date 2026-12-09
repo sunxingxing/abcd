@@ -3256,12 +3256,18 @@ class OperandSelections {
     const auto dispatch = exception_owner.value_or(call);
     // Use IDs are ordered within an individual consumer. Siblings in the
     // selected operation occupy the enclosing argument's position first.
-    const auto position = [&](UseId input) -> std::pair<UseId, std::optional<UseId>> {
+    using OperandPosition = std::tuple<UseId, std::size_t, UseId>;
+    constexpr auto kInnermost = std::numeric_limits<std::size_t>::max();
+    const auto position = [&](UseId input, std::optional<std::size_t> depth = {}) -> OperandPosition {
+      if (depth) {
+        Require(limit.has_value());
+        return {*limit, kInnermost - *depth, input};
+      }
       if (staged_operand && graph_.uses[input.value].owner == decltype(OperandUse::owner){staged_operand->consumer}) {
         Require(limit.has_value());
-        return {*limit, input};
+        return {*limit, kInnermost, input};
       }
-      return {input, std::nullopt};
+      return {input, 0, UseId{}};
     };
     auto last = previous_input ? std::optional{position(*previous_input)} : std::nullopt;
     bool chain_entry = false;
@@ -3288,10 +3294,10 @@ class OperandSelections {
           std::ranges::binary_search(plan_.checked_compositions, root);
     };
     const auto record = [&](OpId id, UseId input, bool checked, bool composed = false,
-                            std::optional<OpId> first = {}) {
+                            std::optional<OpId> first = {}, std::optional<std::size_t> depth = {}) {
       // The original corridor must visit complete earlier operands in source
       // order, before the first event owned by this selection's predicate.
-      const auto current = position(input);
+      const auto current = position(input, depth);
       ordered &= (!last || *last < current) && !predicate_started && count == 0;
       last = current;
       checked_operand |= checked;
@@ -3311,6 +3317,47 @@ class OperandSelections {
       const auto outer = EarlierOperand(id, call, limit, checked, dispatch, sibling_predicates.has_value());
       if (outer || !staged_operand) return outer;
       return EarlierOperand(id, staged_operand->consumer, staged_operand->input, checked, dispatch, true);
+    };
+    // A checked argument can contain an eager operand several levels above
+    // the selected input. Its earlier siblings execute before the selected
+    // predicate, from the outermost consumer inward. Reuse the admitted
+    // inline occurrences, stopping at the exact argument of this call.
+    struct EagerBoundary { UseId input; std::size_t depth; };
+    std::optional<std::map<OpId, EagerBoundary>> eager_boundaries;
+    const auto earlier_in_argument = [&](OpId producer) -> std::optional<EagerBoundary> {
+      if (!staged_operand || !limit || predicate_started || count || earlier_argument || earlier_result)
+        return {};
+      const auto input = SavedEagerInput(producer, false);
+      if (!input) return {};
+      const auto consumer = std::get<OpId>(graph_.uses[input->value].owner);
+      if (!eager_boundaries) {
+        auto& boundaries = eager_boundaries.emplace();
+        auto current = staged_operand->consumer;
+        bool complete = false;
+        for (std::size_t depth = 1; current != call; ++depth) {
+          budget_.Step(1 + std::bit_width(boundaries.size()));
+          const auto placement = BeforeLogicalFusion(graph_, plan_, current.value);
+          if (placement.kind != EvaluationKind::kInline || !placement.consumer) break;
+          const auto& use = graph_.uses[placement.consumer->value];
+          const auto* owner = std::get_if<OpId>(&use.owner);
+          if (!owner) break;
+          if (*owner == call) {
+            complete = placement.consumer == limit;
+            break;
+          }
+          const auto& operation = graph_.ops[owner->value].operation;
+          const auto shape = DescribeEvaluation(operation);
+          if (std::holds_alternative<ValueInvoke>(operation) || !shape || shape->inputs != InputEvaluation::kEager ||
+              shape->NeedsSnapshot(plan_, *owner, use.role) ||
+              !boundaries.emplace(*owner, EagerBoundary{*placement.consumer, depth}).second) break;
+          current = *owner;
+        }
+        if (!complete) boundaries.clear();
+      }
+      budget_.Step(1 + std::bit_width(eager_boundaries->size()));
+      const auto boundary = eager_boundaries->find(consumer);
+      if (boundary == eager_boundaries->end() || *input >= boundary->second.input) return {};
+      return EagerBoundary{*input, boundary->second.depth};
     };
     const auto earlier_step = [&](OpId id) -> const EarlierSelectionStep* {
       if (earlier_steps_.empty() || !earlier_steps_[id.value]) return nullptr;
@@ -3630,6 +3677,12 @@ class OperandSelections {
             if ((last && *last >= current) || predicate_started || count)
               return Refuse(call, CallRouteGate::kPrefixEvent, id);
             last = current;
+            continue;
+          }
+        }
+        if (kind == EvaluationKind::kRoot && !guarded && !prefix_guard) {
+          if (const auto sibling = earlier_in_argument(id)) {
+            record(id, sibling->input, true, false, {}, sibling->depth);
             continue;
           }
         }

@@ -73,6 +73,87 @@ function trace(run, loop, enabled, left, replace, failAt) {
   return events;
 }
 
+async function checkNestedEarlierOperands(dir) {
+  const resource = '{ id: 10, params: [] }';
+  const index = '((host.current?.index ?? 1) - 1) % divisor';
+  const element = `table[host.key()][${index}]`;
+  const variants = {
+    computedBase: `receiver.render(${resource}, "" + ${element} + "")`,
+    multipleDepths: `receiver.render(${resource}, host.prefix + ${element})`,
+    namedBase: `receiver.render(${resource}, "" + table.named[${index}])`,
+    firstArgument: `receiver.render(${element}, ${resource})`,
+  };
+  const wrap = (expression, local = '') => `export function run(receiver, host, table, divisor) {
+    ${local}
+    try { host.result = ${expression}; } catch (error) { host.fail(error); }
+  }`;
+  function observe(run, model, failAt) {
+    const trace = [];
+    const injected = new Error('evaluation order');
+    let returned;
+    const event = (label, value) => {
+      trace.push(label);
+      if (trace.length === failAt) throw injected;
+      return value;
+    };
+    const entries = {
+      get 0() { return event('first element', 'zero'); },
+      get 1() { return event('second element', 'one'); },
+    };
+    const table = {get named() { return event('read table base', entries); }};
+    const receiver = {get render() {
+      return event('read method', function (...args) {
+        assert.equal(this, receiver);
+        return event('invoke', args);
+      });
+    }};
+    const host = {
+      get prefix() { return event('read prefix', 'item:'); },
+      key() {
+        Object.defineProperty(receiver, 'render', {value: () => assert.fail('method read twice')});
+        return event('compute key', 'named');
+      },
+      get current() {
+        return event('read guard', model && {get index() { return event('read index', 2); }});
+      },
+      set result(value) { event('store result'); returned = value; },
+      fail(error) { trace.push(error === injected ? 'catch injected' : `catch ${error.name}`); },
+    };
+    run(receiver, host, table, 3);
+    return { trace, returned };
+  }
+  let checked = 0;
+  for (const [name, expression] of Object.entries(variants)) {
+    const input = join(dir, `${name}.js`);
+    const original = wrap(expression);
+    writeFileSync(input, original);
+    const expected = await load(original);
+    for (const api of [18, 24]) for (const level of [0, 2]) {
+      const output = join(dir, `${name}-${api}-O${level}`);
+      const abc = `${output}.abc`;
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--debug-artifacts', '--workers', '8']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${name}/${api}/O${level}: ${JSON.stringify(record?.source_failure)}`);
+      const restored = await load(readFileSync(join(output, record.source), 'utf8'));
+      for (const model of [true, false]) {
+        for (let fault = 0; fault <= observe(expected, model, 0).trace.length; ++fault) {
+          assert.deepEqual(observe(restored, model, fault), observe(expected, model, fault),
+            `${name}/${api}/O${level}/${model}/${fault}`);
+          ++checked;
+        }
+      }
+    }
+  }
+  // Moving the base's save into the key would read `saved` too early.
+  const misplaced = await load(wrap(
+    `receiver.render(${resource}, saved[(saved = table[host.key()], ${index})])`, 'let saved;'));
+  assert.equal(observe(misplaced, true, 0).trace.at(-1), 'catch TypeError');
+  return checked;
+}
+
 const dir = mkdtempSync(join(build, 'phased-eager-argument-'));
 try {
   let comparisons = 0;
@@ -105,7 +186,7 @@ try {
   const earlyRead = await load(source(variants.loop));
   const lateRead = await load(source(variants.late));
   assert.notDeepEqual(trace(earlyRead, true, true, 0, true, 0), trace(lateRead, true, true, 0, true, 0));
-  console.log(JSON.stringify({ comparisons }));
+  console.log(JSON.stringify({ comparisons, nestedEarlierOperands: await checkNestedEarlierOperands(dir) }));
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }
