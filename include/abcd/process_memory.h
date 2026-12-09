@@ -2,7 +2,12 @@
 #define ABCD_PROCESS_MEMORY_H_
 
 #include "abcd/memory_limit.h"
+#if defined(_WIN32)
+#include <windows.h>
+#include <psapi.h>
+#else
 #include <sys/resource.h>
+#endif
 
 #include <atomic>
 #include <chrono>
@@ -12,12 +17,18 @@
 
 namespace abcd {
 inline std::optional<std::uint64_t> PeakResidentBytes() {
+#if defined(_WIN32)
+  PROCESS_MEMORY_COUNTERS usage{};
+  if (!K32GetProcessMemoryInfo(GetCurrentProcess(), &usage, sizeof(usage))) return {};
+  return static_cast<std::uint64_t>(usage.PeakWorkingSetSize);
+#else
   rusage usage{};
   if (getrusage(RUSAGE_SELF, &usage) != 0 || usage.ru_maxrss < 0) return {};
 #if defined(__APPLE__)
   return static_cast<std::uint64_t>(usage.ru_maxrss);
 #else
   return static_cast<std::uint64_t>(usage.ru_maxrss) * 1024;  // Linux reports KiB.
+#endif
 #endif
 }
 

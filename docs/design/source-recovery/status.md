@@ -23,6 +23,11 @@
   现仅获取固定提交内生成器和构建所需的文件。本机核对了 ISA 和 JSON
   固定校验值，远端构建继续验证。
   [首次 Actions 运行](https://github.com/sunxingxing/abcd/actions/runs/48203897076)
+- Windows x86 发布配置使用 Win32 构建、PE32 架构校验和八 worker
+  队列单测。Windows 文件使用按偏移读取及同目录发布，工作线程预留
+  8 MiB 栈，导出报告工作集峰值。Windows 采用协作式内存检查，
+  Linux 继续使用已有地址空间限制。Windows 分支及三平台安装制品
+  仍需远端编译、运行和下载核对。
 
 ## 调用引用夹具 `phireceiver-o2` · 成员查找之前的谓词读取（2026-12-08）
 

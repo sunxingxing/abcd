@@ -1,7 +1,9 @@
 #ifndef ABCD_TOOLS_RECORD_PIPELINE_H_
 #define ABCD_TOOLS_RECORD_PIPELINE_H_
 
+#if !defined(_WIN32)
 #include <pthread.h>
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -44,9 +46,14 @@ class RecordThreads {
   RecordThreads& operator=(const RecordThreads&) = delete;
   void Start(unsigned count);
  private:
-  static void* Run(void* state) noexcept;
   std::function<void()> work_;
+#if defined(_WIN32)
+  static unsigned __stdcall Run(void* state) noexcept;
+  std::vector<void*> threads_;
+#else
+  static void* Run(void* state) noexcept;
   std::vector<pthread_t> threads_;
+#endif
 };
 
 // Each worker holds at most one completed record while waiting for admission.

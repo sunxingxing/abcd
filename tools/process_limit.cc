@@ -1,14 +1,12 @@
 #include "process_limit.h"
 
-#include <sys/resource.h>
-
 #include <algorithm>
 #include <atomic>
 #include <new>
 
 namespace abcd::tools {
 ProcessLimit EstablishProcessLimit() {
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(_WIN32)
   return {LimitKind::kNone, std::nullopt, false};
 #else
   ProcessLimit result{LimitKind::kAddressSpace, std::nullopt, false};

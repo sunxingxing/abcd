@@ -59,7 +59,11 @@ class ManifestStore {
  private:
   explicit ManifestStore(std::filesystem::path path);
   std::filesystem::path path_;
+#if defined(_WIN32)
+  void* lock_ = nullptr;
+#else
   int lock_fd_ = -1;
+#endif
 };
 
 }  // namespace abcd::corpus

@@ -1,6 +1,10 @@
+#if defined(_WIN32)
+#include "../src/corpus/windows_file.h"
+#else
 #include <fcntl.h>
 #include <stdio.h>
 #include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -85,8 +89,14 @@ int Fail(ExportError kind, std::uint32_t entity = 0) {
 class StagedTree {
  public:
   explicit StagedTree(const std::filesystem::path& destination) {
+#if defined(_WIN32)
+    auto candidate = corpus::detail::WindowsTemporarySibling(destination);
+    std::error_code error;
+    if (std::filesystem::create_directory(candidate, error)) path = std::move(candidate);
+#else
     auto pattern = destination.string() + ".partial.XXXXXX";
     if (mkdtemp(pattern.data())) path = pattern;
+#endif
   }
   ~StagedTree() {
     if (!path.empty()) {
@@ -97,7 +107,9 @@ class StagedTree {
   bool Publish(const std::filesystem::path& destination) {
     // Host no-replace rename: a racing pre-existing destination, including a
     // symlink, cannot be overwritten. All children were made in our fresh tree.
-#if defined(__APPLE__)
+#if defined(_WIN32)
+    if (!MoveFileExW(path.c_str(), destination.c_str(), MOVEFILE_WRITE_THROUGH))
+#elif defined(__APPLE__)
     if (renamex_np(path.c_str(), destination.c_str(), RENAME_EXCL) != 0)
 #else
     if (renameat2(AT_FDCWD, path.c_str(), AT_FDCWD, destination.c_str(),

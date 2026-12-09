@@ -17,6 +17,8 @@ namespace abcd::tools {
 // settable here nor a portable RSS bound. The limit is reported as not
 // established instead of being claimed. Recovery polls process peak RSS and checks
 // it before publication. Sampling cannot prevent a transient overshoot.
+// Windows: a peak working-set measurement supplies the same cooperative
+// boundary. This CLI does not configure a private-commit Job Object limit.
 using abcd::kProcessMemoryBytes;
 
 enum class LimitKind : std::uint8_t { kAddressSpace, kNone };

@@ -1,9 +1,13 @@
 #include "abcd/corpus/abc_file.h"
 
-#include <fcntl.h>
 #include <openssl/evp.h>
-#include <unistd.h>
 #include <zlib.h>
+#if defined(_WIN32)
+#include "windows_file.h"
+#else
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -12,6 +16,9 @@
 #include <iterator>
 #include <memory>
 #include <string>
+#if defined(_WIN32)
+#include <vector>
+#endif
 
 namespace abcd::corpus {
 namespace {
@@ -21,6 +28,7 @@ constexpr std::size_t kStreamBytes = 64 * 1024;
 constexpr std::uint64_t kChecksumStart = 12;
 constexpr std::uint32_t kAdlerSeed = 1;
 
+#if !defined(_WIN32)
 bool SameTime(const timespec& left, const timespec& right) {
   return left.tv_sec == right.tv_sec && left.tv_nsec == right.tv_nsec;
 }
@@ -36,10 +44,10 @@ bool SameFileTimes(const struct stat& left, const struct stat& right) {
          SameTime(left.st_ctim, right.st_ctim);
 #endif
 }
+#endif
 }  // namespace
 
-AbcFile::AbcFile(int fd, const struct stat& stamp) : fd_(fd), stamp_(stamp) {}
-
+#if !defined(_WIN32)
 AbcFile::~AbcFile() {
   if (fd_ >= 0) close(fd_);
 }
@@ -47,7 +55,7 @@ AbcFile::~AbcFile() {
 std::variant<std::unique_ptr<AbcFile>, FileError> AbcFile::Open(
     const std::filesystem::path& path) {
   // Allocate ownership before opening: allocation failure must not leak a fd.
-  auto file = std::unique_ptr<AbcFile>(new AbcFile(-1, {}));
+  auto file = std::unique_ptr<AbcFile>(new AbcFile);
   // Reject special files after fstat without hanging on a FIFO before that
   // check.
   file->fd_ =
@@ -67,7 +75,7 @@ std::variant<std::unique_ptr<AbcFile>, FileError> AbcFile::OpenBeneath(
   for (const auto& part : relative) {
     if (part.empty() || part == "." || part == "..") return FileError::kOpen;
   }
-  auto file = std::unique_ptr<AbcFile>(new AbcFile(-1, {}));
+  auto file = std::unique_ptr<AbcFile>(new AbcFile);
   constexpr int kReadFlags = O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK;
   file->fd_ = open(root.c_str(), kReadFlags | O_DIRECTORY);
   if (file->fd_ < 0) return FileError::kOpen;
@@ -95,6 +103,77 @@ std::optional<FileError> AbcFile::ValidateRegular() {
 std::uint64_t AbcFile::Size() const {
   return static_cast<std::uint64_t>(stamp_.st_size);
 }
+#else
+AbcFile::~AbcFile() {
+  if (handle_) CloseHandle(handle_);
+}
+
+std::variant<std::unique_ptr<AbcFile>, FileError> AbcFile::Open(const std::filesystem::path& path) {
+  if (path.native().find(L'\0') != std::wstring::npos) return FileError::kOpen;
+  auto file = std::unique_ptr<AbcFile>(new AbcFile);
+  detail::WindowsHandle handle(CreateFileW(path.c_str(), GENERIC_READ,
+      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+      FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OVERLAPPED, nullptr));
+  if (!handle) return FileError::kOpen;
+  file->handle_ = handle.Release();
+  if (const auto error = file->ValidateRegular()) return *error;
+  return file;
+}
+
+std::variant<std::unique_ptr<AbcFile>, FileError> AbcFile::OpenBeneath(
+    const std::filesystem::path& root, const std::filesystem::path& relative) {
+  if (relative.empty() || relative.has_root_path() || !relative.has_filename() ||
+      relative.native().find(L'\0') != std::wstring::npos ||
+      root.native().find(L'\0') != std::wstring::npos) return FileError::kOpen;
+  for (const auto& part : relative) {
+    const auto& name = part.native();
+    // Win32 normalizes a trailing dot or space and interprets a colon as
+    // an alternate stream. Reject those aliases before traversing.
+    if (name.empty() || name.back() == L'.' || name.back() == L' ' ||
+        name.find(L':') != std::wstring::npos) return FileError::kOpen;
+  }
+  std::error_code error;
+  auto pinned_path = std::filesystem::absolute(root, error);
+  if (error) return FileError::kOpen;
+  std::vector<detail::WindowsHandle> pinned;
+  const auto pin = [&] {
+    // Deny deletion/rename and reparse changes until the final file is open.
+    detail::WindowsHandle directory(CreateFileW(pinned_path.c_str(), FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+    if (!directory || !detail::WindowsPlainFile(directory.Get(), true)) return false;
+    pinned.push_back(std::move(directory));
+    return true;
+  };
+  if (!pin()) return FileError::kOpen;
+  for (auto part = relative.begin(); part != relative.end(); ++part) {
+    pinned_path /= *part;
+    if (std::next(part) != relative.end() && !pin()) return FileError::kOpen;
+  }
+  return Open(pinned_path);
+}
+
+std::optional<FileError> AbcFile::ReadStamp(Stamp& stamp) const {
+  FILE_BASIC_INFO times{};
+  FILE_STANDARD_INFO size{};
+  if (!GetFileInformationByHandleEx(handle_, FileBasicInfo, &times, sizeof(times)) ||
+      !GetFileInformationByHandleEx(handle_, FileStandardInfo, &size, sizeof(size)))
+    return FileError::kStat;
+  if (size.EndOfFile.QuadPart < 0) return FileError::kNotRegular;
+  stamp = {static_cast<std::uint64_t>(size.EndOfFile.QuadPart),
+      times.LastWriteTime.QuadPart, times.ChangeTime.QuadPart};
+  return std::nullopt;
+}
+
+std::optional<FileError> AbcFile::ValidateRegular() {
+  if (!detail::WindowsPlainFile(handle_)) return FileError::kNotRegular;
+  return ReadStamp(stamp_);
+}
+
+std::uint64_t AbcFile::Size() const {
+  return stamp_.size;
+}
+#endif
 
 std::optional<FileError> AbcFile::PrepareSnapshot(std::size_t max_bytes) {
   if (snapshot_ || !Size() || Size() > max_bytes) return std::nullopt;
@@ -117,10 +196,27 @@ std::optional<FileError> AbcFile::ReadAt(std::uint64_t offset,
     return std::nullopt;
   }
   while (!bytes.empty()) {
+#if defined(_WIN32)
+    // Each reader owns a completion event. No worker depends on the shared
+    // handle's position or observes another worker's completion.
+    static thread_local const detail::WindowsHandle ready(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+    OVERLAPPED request{};
+    request.hEvent = ready.Get();
+    request.Offset = static_cast<DWORD>(offset);
+    request.OffsetHigh = static_cast<DWORD>(offset >> 32);
+    const auto length = static_cast<DWORD>(std::min(bytes.size(), kStreamBytes));
+    DWORD count = 0;
+    if (ready && ResetEvent(ready.Get())) {
+      const bool started = ReadFile(handle_, bytes.data(), length, nullptr, &request) ||
+          GetLastError() == ERROR_IO_PENDING;
+      if (started && !GetOverlappedResult(handle_, &request, &count, TRUE)) count = 0;
+    }
+#else
     const auto count =
         pread(fd_, bytes.data(), std::min(bytes.size(), kStreamBytes),
               static_cast<off_t>(offset));
     if (count < 0 && errno == EINTR) continue;
+#endif
     if (count <= 0) {
       read_failed_.store(true, std::memory_order_relaxed);
       return FileError::kRead;
@@ -133,6 +229,11 @@ std::optional<FileError> AbcFile::ReadAt(std::uint64_t offset,
 }
 
 std::optional<FileError> AbcFile::CheckUnchanged() const {
+#if defined(_WIN32)
+  Stamp current{};
+  if (const auto error = ReadStamp(current)) return error;
+  if (current != stamp_) return FileError::kChanged;
+#else
   struct stat current {};
   if (fstat(fd_, &current) != 0) return FileError::kStat;
   if (current.st_size != stamp_.st_size || current.st_ino != stamp_.st_ino ||
@@ -140,6 +241,7 @@ std::optional<FileError> AbcFile::CheckUnchanged() const {
       !SameFileTimes(current, stamp_)) {
     return FileError::kChanged;
   }
+#endif
   return std::nullopt;
 }
 

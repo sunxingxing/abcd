@@ -34,7 +34,14 @@ add_custom_target(abcd_isa_pin_check
           -DABCD_VERIFY_ISA_ONLY=ON -P ${CMAKE_CURRENT_LIST_FILE}
   VERBATIM)
 
-find_package(Ruby 3.2.3 EXACT REQUIRED)
+# Ruby only runs the generator on the build host. A cross-architecture
+# target does not need a matching Ruby development library.
+find_program(Ruby_EXECUTABLE NAMES ruby ruby3.2 REQUIRED NO_CMAKE_FIND_ROOT_PATH)
+execute_process(COMMAND "${Ruby_EXECUTABLE}" -e "print RUBY_VERSION"
+  OUTPUT_VARIABLE ABCD_RUBY_VERSION RESULT_VARIABLE ABCD_RUBY_RESULT)
+if(NOT ABCD_RUBY_RESULT STREQUAL "0" OR NOT ABCD_RUBY_VERSION STREQUAL "3.2.3")
+  message(FATAL_ERROR "ABCD requires host Ruby 3.2.3, got '${ABCD_RUBY_VERSION}' from ${Ruby_EXECUTABLE}")
+endif()
 set(ABCD_ISA_GENERATED_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
 set(ABCD_ISA_OPCODE_HEADER
     "${ABCD_ISA_GENERATED_DIR}/abcd/abc/generated_isa.h")
