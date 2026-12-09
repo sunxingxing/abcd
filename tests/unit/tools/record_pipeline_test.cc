@@ -54,6 +54,13 @@ void CheckManifestRows() {
   Check(broken.Reorder(staging, 1) && broken.Append(0, "{}"));
   output.setstate(std::ios::badbit);
   Check(!broken.Finish());
+  {
+    std::ostringstream abandoned;
+    ManifestRows rows(abandoned);
+    Check(rows.Reorder(staging, 1));
+    Check(rows.Append(0, "{}"));
+  }
+  Check(std::filesystem::is_empty(staging));
   Check(std::filesystem::remove(staging));
 }
 

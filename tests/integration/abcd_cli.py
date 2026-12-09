@@ -56,6 +56,7 @@ def main():
 
         explicit = artifacts(root / "explicit")
         assert "manifest.json" in {path.as_posix() for path in explicit}
+        assert Path(".manifest-rows") not in explicit
         assert explicit == artifacts(root / "legacy")
         alias = json.loads(run("d", sample.name, "-o", "alias", "--json", "--require-complete", *args).stdout)
         assert alias["recovery"] == new["recovery"]
