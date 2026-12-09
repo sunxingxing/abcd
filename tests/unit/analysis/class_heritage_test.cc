@@ -25,9 +25,15 @@ int main() {
   // Typed legacy negation reads its source slot without overwriting it.
   // This structural fact does not authorize negating Hole in source output.
   check({0x70, 0x61, 0, 0xfc, 7, 0}, HeritageKind::kAbsent);
-  // An unsupported operation kills old facts, but new definitions recover.
-  constexpr auto kUnknown = static_cast<std::uint16_t>(abc::Opcode::kCALLRUNTIME_TOPROPERTYKEY_PREF_NONE);
   constexpr unsigned kByteBits = 8;
+  constexpr auto kPropertyKey = static_cast<std::uint16_t>(abc::Opcode::kCALLRUNTIME_TOPROPERTYKEY_PREF_NONE);
+  constexpr auto kKeyPrefix = static_cast<std::uint8_t>(kPropertyKey);
+  constexpr auto kKeySubopcode = static_cast<std::uint8_t>(kPropertyKey >> kByteBits);
+  // Key conversion now has a typed accumulator definition. It preserves the saved parent.
+  check({0x70, 0x61, 0, kKeyPrefix, kKeySubopcode}, HeritageKind::kAbsent);
+  check({0x70, kKeyPrefix, kKeySubopcode, 0x61, 0}, HeritageKind::kUnknown);
+  // An unsupported operation kills old facts, but new definitions recover.
+  constexpr auto kUnknown = static_cast<std::uint16_t>(abc::Opcode::kDEPRECATED_LDHOMEOBJECT_PREF_NONE);
   constexpr auto kPrefix = static_cast<std::uint8_t>(kUnknown);
   constexpr auto kSubopcode = static_cast<std::uint8_t>(kUnknown >> kByteBits);
   check({0x70, 0x61, 0, kPrefix, kSubopcode}, HeritageKind::kUnknown);

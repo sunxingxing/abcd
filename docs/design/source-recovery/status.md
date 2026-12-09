@@ -1,5 +1,23 @@
 # 当前状态
 
+## 分相不可达写入和三项回归（2026-12-09）
+
+- 闭包槽位夹具 O0 的 PC 98 是无条件 `break` 跳过的迭代帧写入。分相导入器把它
+  保留为不可达的原位置和无操作，家族写入校验却要求它有 SSA 读值。校验现在复用已有
+  环境可达性和 Before 对应，仅在该指令没有槽位和源码归属时跳过写入义务。可达写入
+  仍检查输入值域、物理槽位和源码对应。
+- `captured_slot_prefix_source_test` 的 O0/O2 行为对照通过，84 条保留轨迹、14 条
+  缺口前缀及两条跨越截断的反例成立。两个真实 `CloneRecoverBase.mjs` 记录仍部分恢复，
+  定向 8 worker 导出的源码、位置和结构制品各五份逐字节相同。
+  [真实记录对照](../../../artifacts/decompile/main-goal-store-reachability/comparison.json)
+- `class_heritage_test` 的属性键转换现在有精确的累加器语义。用已支持的指令验证旧寄存器
+  保留和累加器定义失效，用未支持的旧 `ldhomeobject` 验证保守清空。`OperationWorker` 中
+  PC 619 的变体现能发布，新增七组对照验证 getter、求值次序和异常状态写回到哪一个对象。
+  PC 544 和 623 的变体继续验证原拒绝。六项定向 CTest 通过。
+- 上一轮 `f294f8623` 的全量 CTest 共 1,469 项，1,378 通过、88 失败、3 跳过。本节三项
+  在该次全量结果中失败，主线全量复扫需纳入这三项定向修复。
+  [全量结果](../../../artifacts/decompile/main-goal-full-tests-after-earlier-operand/20261209-140245/summary.json)
+
 ## 多层条件选区中的内层调用（2026-12-09）
 
 - `GroupChatSettingsViewModel.mjs` 的内层 `JSON.parse` 结果经过可选读取和空值回退
@@ -10,6 +28,9 @@
   8,392 份位置映射和 8,478 份结构制品逐字节相同。6 项定向测试通过，新夹具覆盖
   O0/O2 较深的可选链、多个实参及异常路径，完成 244 组行为对照。
   [整包对照](../../../artifacts/decompile/main-goal-group-chat-full-parity/20261209-141111/measurement.json)
+- `big.abc` 的候选、对照、候选三次 8 worker 普通导出耗时 54.65、47.18、46.46 秒，
+  13,965 份源码每次逐字节相同。候选峰值 RSS 616,071,168 字节，耗时仍有跨过 49 秒的波动。
+  [性能对照](../../../artifacts/decompile/main-goal-group-chat-matched-time/20261209-141654/measurement.json)
 
 ## 条件实参的较早祖先操作数（2026-12-09）
 

@@ -65,8 +65,13 @@ class StoreCheck {
     for (std::size_t i = 0; i < instructions_.size(); ++i) {
       Step(); pc_ = instructions_[i].pc;
       if (!std::holds_alternative<analysis::LexicalStore>(instructions_[i].operation)) continue;
-      ++result_.stores;
       const bool captured = captured_[i];
+      const auto operation = graph_.input.sites[i];
+      if (!before_.empty() && before_[i] && !input_environments_->Reachable(before_[i]->value)) {
+        CheckUnreachableStore(i, operation);
+        continue;
+      }
+      ++result_.stores;
       result_.captured += captured;
       const bool moved = !phased_signature.empty() && phased_signature[i];
       if (moved) {
@@ -83,7 +88,6 @@ class StoreCheck {
         Require(FindCell(*cells_, plan->cells[plan->operations[i]->value].storage).has_value(), Error::kStore);
         ++result_.signature; continue;
       }
-      const auto operation = graph_.input.sites[i];
       if (operation && operation->value < graph_.ops.size() &&
           graph_.ops[operation->value].origin.value < graph_.origins.size() &&
           graph_.origins[graph_.ops[operation->value].origin.value].disposition ==
@@ -223,6 +227,26 @@ class StoreCheck {
     return result_;
   }
  private:
+  void CheckUnreachableStore(std::size_t site, std::optional<analysis::OpId> operation) const {
+    // The phased importer preserves dead bytecode locations. Its Before node
+    // has no SSA operands or generated syntax, so there is no write to certify.
+    Require(operation && operation->value < graph_.ops.size() && !captured_[site] &&
+        (signature_.empty() || !signature_[site]), Error::kStore);
+    const auto& op = graph_.ops[operation->value];
+    Require(op.block.value < graph_.phases.size() && op.origin.value < graph_.origins.size() &&
+        op.life == analysis::ValueLife::kRemoved && std::holds_alternative<analysis::ValueNop>(op.operation),
+        Error::kStore);
+    const auto& phase = graph_.phases[op.block.value];
+    const auto& origin = graph_.origins[op.origin.value];
+    const auto& flow = target_.flow;
+    Require(phase.input == *before_[site] && phase.phase == analysis::ExceptionPhase::kBefore &&
+        phase.reachability == analysis::PhaseReachability::kUnreachable && phase.operation == operation &&
+        origin.site.value == site && origin.pc == *pc_ && origin.original == instructions_[site].origin &&
+        origin.disposition == analysis::OriginDisposition::kRetained &&
+        (!cells_ || !cells_->operations[operation->value]) &&
+        operation->value < flow.expressions.size() && !flow.expressions[operation->value] &&
+        operation->value < flow.statements.size() && !flow.statements[operation->value], Error::kStore);
+  }
   const OriginalCarriedAccess* Carried(analysis::OpId operation) const {
     const auto& original = target_.flow.original;
     if (!original || operation.value >= original->carried_accesses.size()) return nullptr;
@@ -520,6 +544,7 @@ class StoreCheck {
     instructions_ = input.flow.instructions; domains_ = input.values.Facts();
     input_environments_ = &input.environments;
     Require(domains_.size() == input.ssa.Values().size(), Error::kDomain);
+    Require(input_environments_->before.size() == input.flow.nodes.size(), Error::kCoverage);
     Array(captured_, instructions_.size()); Array(before_, instructions_.size());
     for (std::size_t i = 0; i < input.flow.nodes.size(); ++i) {
       Step(); const auto& node = input.flow.nodes[i];
