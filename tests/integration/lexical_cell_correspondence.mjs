@@ -4,6 +4,8 @@ import {mkdtempSync, readFileSync, writeFileSync, rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {createHash} from 'node:crypto';
+import {parseJavaScript} from './class_reference.mjs';
+import {editExpression} from './expression_edits.mjs';
 const [engine, fixture] = process.argv.slice(2);
 const temporary = mkdtempSync(join(tmpdir(), 'abcd-lexical-correspondence-'));
 const run = (command, args) => {
@@ -61,9 +63,17 @@ console.log(JSON.stringify({cases,trace}));`);
   const expected=run(process.execPath,[runner,original]);
   const actual=run(process.execPath,[runner,emitted]);
   assert.equal(actual,expected);assert.equal(JSON.parse(actual).cases,42);
-  // Changing the incoming store target must be observed by live reads.
+  // Removing the incoming store must be observed by live reads. Keep the
+  // right-hand evaluation, including any throw, in its original position.
   const source=readFileSync(emitted,'utf8');
-  const mutated=source.replace(/(\$local\d+) = (\$value\d+);/g, '$1 = "WRONG storage";');
+  const body=parseJavaScript(source).body;
+  const make=body.flatMap(node => node.declarations ?? [node]).find(node => node.id?.name === 'make');
+  assert.ok(make);
+  const mutated=editExpression(source, (node, dependsOn) =>
+    node.start >= make.start && node.end <= make.end && node.type === 'AssignmentExpression' &&
+    node.operator === '=' && node.left.type === 'Identifier' &&
+    dependsOn(node.right, operand => operand.type === 'CallExpression'),
+  (node, text) => `(${text(node.right)})`);
   assert.notEqual(mutated,source,'mutation must alter an emitted store');
   const mutation=join(temporary,'mutation.mjs');writeFileSync(mutation,mutated);
   const observed=spawnSync(process.execPath,[runner,mutation],{encoding:'utf8'});

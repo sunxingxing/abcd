@@ -1,5 +1,20 @@
 # 当前状态
 
+## 同步生成器的共享清理与闭包定向验证（2026-12-09）
+
+- 同步 `generator_finally` O0 从拒绝转为完整。线性 catch 扫描在 PC 96
+  的分支处理器后无法证明恢复寄存器是否被读取。没有已知读取时，普通 yield
+  现在和委托 yield 一样复用原始异常图的路径证明。已观察到寄存器读取仍拒绝。
+- 同步 finally 的 O0/O2 各 26 组 Node 对照通过。Ark Previewer 直接运行两份原
+  ABC，确认 `.return()` 的第一次清理抛错时会再次清理。第二次成功保留第一次
+  异常，第二次抛错替换异常。两份恢复源码仅为兼容 SDK 将导出名从字符串别名
+  改为等价标识符，各按 O0/O2 重编，合计 72 组 Ark 对照一致。
+  [严格 O0 导出](../../../artifacts/decompile/goal-shared-generator-finally-o0/generator-finally-o0/manifest.json) ·
+  [Ark 对照](../../../artifacts/build/goal-shared-finally-runtime)
+- Barrel 的链接、实时导出、导入次序和缺失导出检查通过。词法闭包夹具的 42 组
+  对照通过，移除存储但保留右值求值的变造被检出。共 16 项定向 CTest 通过，
+  异步 finally O0/O2 仍在生成器完成处理器识别阶段拒绝。
+
 ## 关闭重入实样与定向源码对照（2026-12-09）
 
 - `1889231/WebMessageScheduler` 普通入口已具备槽位、迭代和规范值对应。
