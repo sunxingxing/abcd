@@ -1,5 +1,24 @@
 # 当前状态
 
+## 全套复扫结果与 `DeCAuthVerifiableModel` 复现（2026-12-09）
+
+- 本机 Release 共享库复扫完成，**1,469** 项中 **1,359** 项通过，
+  **104** 项失败，**4** 项因前置失败未执行，另 **2** 项按用例约定跳过。
+  导出器报告为 `26d658c4e`，CMake 使用其后修复过首次注册的配置。
+  随后的回归修复已单独复验，计数保留为这轮完整复扫的结果。
+  [JUnit 和分类](../../../artifacts/decompile/main-goal-full-test-evidence/20261209-100303/)
+- `9068707/DeCAuthVerifiableModel` 的 `9069115` 方法在 PC `548` 保存方法，
+  在分支两侧求实参，中间包含可能抛错的字符串转换和调用，最后在 PC `628`
+  以原接收者执行。求值图仍把保存的方法标为跨区值。分相选区已发现条件合流，
+  但其完整执行根可落到调用链中的后续方法。定向跟踪的代码未进入产品。
+  [调用与选区跟踪](../../../artifacts/build/goal-shared/targeted-evidence/decauth/)
+- SDK O0/O2 均复现同一拒绝。去掉异常区域、去掉后续链式调用、在两次调用之间
+  插入独立效果，或用条件值直接作实参，都能完整导出。仅放宽末尾急切操作数
+  的纯度前提无法恢复。共用证明仍需核对实际参数所属的内层调用、外层执行根、
+  接收者和各自的异常顺序。
+  [独立 O0/O2 复现](../../../artifacts/decompile/main-goal-decauth-compiled-repro/results.json) ·
+  [交互反例与对照](../../../artifacts/decompile/main-goal-decauth-interaction-repro/results.json)
+
 ## Win32 编译兼容与按平台排队（2026-12-09）
 
 - Windows x86 首轮任务报告了编译器签名差异、SDK `far` 宏冲突、
