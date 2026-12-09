@@ -13,6 +13,7 @@
 #include "abcd/analysis/exception_locals.h"
 #include "abcd/corpus/abc_file.h"
 #include "abcd/source/async_completion.h"
+#include "../../../src/analysis/completion_relation_inputs.h"
 #include "../../../src/analysis/phased_value_import.h"
 #include "../../../src/source/environment_carry_placement.h"
 #include "../../../src/source/original_flow.h"
@@ -47,18 +48,23 @@ void CheckResourceHandlerReachability(const std::shared_ptr<const ExceptionFlow>
       entries.push_back({{v}, ValueKinds::Language()});
   }
   const auto reads = ssa->AllReads();
-  const auto handler_read = std::ranges::find_if(reads, [&](const auto& read) {
-    return flow->instructions[flow->nodes[read.instruction.value].instruction.value].pc == catch_pc;
+  const auto before = std::ranges::find_if(flow->nodes, [&](const auto& node) {
+    return node.phase == ExceptionPhase::kBefore && flow->instructions[node.instruction.value].pc == catch_pc;
   });
-  Check(handler_read != reads.end());
-  const ExceptionNodeId read_node{handler_read->instruction.value};
+  Check(before != flow->nodes.end());
+  const ExceptionNodeId read_node{static_cast<std::uint32_t>(before - flow->nodes.begin())};
+  const auto handler_read = std::ranges::find_if(reads, [&](const auto& read) {
+    return read.instruction.value == read_node.value;
+  });
+  const bool normalized = flow->has_exception_refinements;
+  Check((handler_read != reads.end()) == (language_throw || !normalized));
 
   const auto observable = Take<EnvironmentRenewalFailure>(
       ProveEnvironmentRenewal(*flow, *ssa, EnvironmentRenewalResources::kObservable));
   Check(observable.kind == EnvironmentRenewalError::kException);
   auto proof = Take<EnvironmentRenewal>(
       ProveEnvironmentRenewal(*flow, *ssa, EnvironmentRenewalResources::kExcluded));
-  Check(proof.excluded.size() == 1);
+  Check(proof.excluded.size() == (normalized ? 0U : 1U));
   auto environment = Take<EnvironmentFlow>(ProjectRenewedEnvironments(*flow, *ssa, proof));
   environment.renewal = std::make_shared<const EnvironmentRenewalEvidence>(
       flow, ssa, std::move(proof));
@@ -69,13 +75,13 @@ void CheckResourceHandlerReachability(const std::shared_ptr<const ExceptionFlow>
       {}, PendingExceptionValues::kLanguage, locals.loads));
   const auto checked = VerifyExceptionInputs(*flow, *ssa, environment, values,
       kDefaultSemanticWork, nullptr, ExceptionInputDomain::kHoleTransport);
-  if (language_throw) {
+  if (language_throw || normalized) {
     Check(std::holds_alternative<ExceptionInputProof>(checked));
   } else {
     // This declaration-only projection cannot certify a scalar SSA read
     // that still belongs to the full exception graph.
     const auto* failure = std::get_if<ExceptionInputFailure>(&checked);
-    Check(failure && failure->kind == ExceptionInputError::kMismatchedAnalysis &&
+    Check(failure && failure->kind == ExceptionInputError::kResourceReachability &&
         failure->node == read_node && failure->pc == catch_pc);
   }
 }
@@ -84,7 +90,7 @@ enum class ResetVariant {
   kAlwaysInitialize, kConditional, kObserveMixedPhi, kCarriedConditional, kCarriedObserveMixedPhi
 };
 enum class ExceptionalSuffix { kNone, kUnobserved, kLexicalRead, kAdditionalPop };
-enum class ResourceHandler { kNone, kAllocationOnly, kSharedWithThrow };
+enum class ResourceHandler { kNone, kAllocationOnly, kAllocationOnlyCopies, kSharedWithThrow };
 void CheckFreshSeedAfterOuterBackedge(ResetVariant variant = ResetVariant::kAlwaysInitialize,
                                     ExceptionalSuffix suffix = ExceptionalSuffix::kNone,
                                     unsigned suffix_nops = 0, EntryFrameCount entry_frames = {},
@@ -203,7 +209,12 @@ void CheckFreshSeedAfterOuterBackedge(ResetVariant variant = ResetVariant::kAlwa
     body.tries.push_back({{static_cast<std::uint32_t>(start)},
                           static_cast<std::uint32_t>(catch_pc.value - start), 0, 1});
   } else if (resource_handler != ResourceHandler::kNone) {
-    catch_pc = {static_cast<std::uint32_t>(emit(Op::kRETURN))};
+    catch_pc = {static_cast<std::uint32_t>(bytes.size())};
+    if (resource_handler == ResourceHandler::kAllocationOnlyCopies) {
+      emit(Op::kSTA_V8, {kSaved});
+      emit(Op::kLDA_V8, {kSaved});
+    }
+    emit(Op::kRETURN);
     body.handlers.push_back({{}, catch_pc, static_cast<std::uint32_t>(bytes.size() - catch_pc.value)});
     body.tries.push_back({{}, static_cast<std::uint32_t>(outer), 0, 1});
   }
@@ -225,8 +236,23 @@ void CheckFreshSeedAfterOuterBackedge(ResetVariant variant = ResetVariant::kAlwa
       Take<ExceptionSsa>(ExceptionSsa::Build(flow, registers, quota)));
   const auto& ssa = *ssa_owner;
   if (resource_handler != ResourceHandler::kNone) {
-    CheckResourceHandlerReachability(flow_owner, ssa_owner, catch_pc,
-                                     resource_handler == ResourceHandler::kSharedWithThrow);
+    const bool language_throw = resource_handler == ResourceHandler::kSharedWithThrow;
+    CheckResourceHandlerReachability(flow_owner, ssa_owner, catch_pc, language_throw);
+    const auto projected = std::make_shared<const ExceptionFlow>(Take<ExceptionFlow>(
+        BuildExceptionFlow(body, profile, registers, {}, {}, nullptr, {}, {},
+            PrivateNameUse::kRejectUnproved, nullptr, {}, {}, LexicalAllocationFailures::kExcluded)));
+    const auto& allocation = projected->instructions.front();
+    Check(std::holds_alternative<PushEnvironment>(allocation.operation) &&
+        allocation.effects.normal == flow.instructions.front().effects.normal &&
+        allocation.effects.exceptional == ExceptionalCompletion::kImpossible &&
+        allocation.effects.exception_refinement == ExceptionRefinement::kLexicalAllocationResource);
+    IdfQuota projected_work{kDefaultSemanticWork};
+    const auto projected_ssa = std::make_shared<const ExceptionSsa>(Take<ExceptionSsa>(
+        ExceptionSsa::Build(*projected, registers, projected_work)));
+    const CompletionRelationInputs replay(body, profile, registers, *projected, *projected_ssa,
+        CompletionReplay::kAwaits, std::nullopt, {});
+    Check(!replay.Nodes().empty());
+    CheckResourceHandlerReachability(projected, projected_ssa, catch_pc, language_throw);
     return;
   }
   if (exceptional) {
@@ -1216,6 +1242,8 @@ int main(int argc, char** argv) {
     Check(admitted >= 1 && refused == 0);
     CheckFreshSeedAfterOuterBackedge(ResetVariant::kAlwaysInitialize, ExceptionalSuffix::kNone, 0, {},
                                    ResourceHandler::kAllocationOnly);
+    CheckFreshSeedAfterOuterBackedge(ResetVariant::kAlwaysInitialize, ExceptionalSuffix::kNone, 0, {},
+                                   ResourceHandler::kAllocationOnlyCopies);
     CheckFreshSeedAfterOuterBackedge(ResetVariant::kAlwaysInitialize, ExceptionalSuffix::kNone, 0, {},
                                    ResourceHandler::kSharedWithThrow);
     CheckFreshSeedAfterOuterBackedge();

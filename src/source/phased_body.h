@@ -159,7 +159,8 @@ class PhasedBody {
       std::span<const analysis::PrivateFieldSite> private_fields = {},
       bool allow_caller_cleanup = false, bool prepare_parameter_prelude = false,
       ConstructorReturnRetry* constructor_returns = nullptr,
-      const ArrayRestStoreGap* raw_rest = nullptr);
+      const ArrayRestStoreGap* raw_rest = nullptr,
+      analysis::LexicalAllocationFailures lexical_allocations = analysis::LexicalAllocationFailures::kObservable);
   // One certified placement transition before family publication. Raw owned
   // analyses stay immutable; every subsequent view selects the same retry.
   std::variant<std::uint64_t, ForOfPlacementFailure> RetryIteratorContinuation(

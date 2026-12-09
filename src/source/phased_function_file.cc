@@ -461,14 +461,39 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     // File families retain the same Language-write premise in Locals below;
     // VerifyFamilyWrites must discharge every descendant store. The lower-level
     // standalone builder keeps Unknown, and no cell read becomes a snapshot.
-    const auto build_phases = [&](bool allow_caller_cleanup, bool prepare_parameter_prelude = false,
-                                  ConstructorReturnRetry* returns = nullptr) {
+    auto lexical_allocations = analysis::LexicalAllocationFailures::kObservable;
+    const auto build_once = [&](bool allow_caller_cleanup, bool prepare_parameter_prelude,
+                                ConstructorReturnRetry* returns) {
       return PhasedBody::Build(context, body, left, modules,
           mode == InputCaptureMode::kConditional ? analysis::CapturedValues::kLanguage : analysis::CapturedValues::kReject,
           analysis::ClosureWrites::kLanguage, awaits, source_pcs, yields, initialized, &entry_modules, patterns,
           carry, iterator_surface, lexical_bindings, slot_count, entry_frames, generator_invocation_end,
           private_fields, allow_caller_cleanup, prepare_parameter_prelude, returns,
-          rest_store_gap ? &*rest_store_gap : nullptr);
+          rest_store_gap ? &*rest_store_gap : nullptr, lexical_allocations);
+    };
+    const auto build_phases = [&](bool allow_caller_cleanup, bool prepare_parameter_prelude = false,
+                                  ConstructorReturnRetry* returns = nullptr) {
+      auto analyzed = build_once(allow_caller_cleanup, prepare_parameter_prelude, returns);
+      const auto* failure = std::get_if<PhasedInputFailure>(&analyzed);
+      if (kSourceResourceFailures != ResourceFailureScope::kExcluded || returns ||
+          lexical_allocations != analysis::LexicalAllocationFailures::kObservable ||
+          !failure || failure->cause.kind != analysis::ExceptionInputError::kResourceReachability ||
+          failure->work > left.work)
+        return analyzed;
+
+      // The failed graph and its SSA have been released. Rebuild them
+      // together under the resource premise already used by renewal.
+      const auto remaining = left.work;
+      step(failure->work);
+      lexical_allocations = analysis::LexicalAllocationFailures::kExcluded;
+      auto replay = build_once(allow_caller_cleanup, prepare_parameter_prelude, nullptr);
+      if (std::holds_alternative<PhasedBody>(replay) ||
+          std::holds_alternative<std::shared_ptr<PhasedParameterPrelude>>(replay))
+        return replay;
+
+      left.work = remaining;
+      lexical_allocations = analysis::LexicalAllocationFailures::kObservable;
+      return analyzed;
     };
     auto analyzed = build_phases(true, true);
     std::optional<Storage::CaptureGap> capture_gap;
