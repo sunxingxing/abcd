@@ -30,7 +30,7 @@ struct FrameBindingRefusal {
   analysis::EnvironmentFlowFailure cause;
   std::optional<abc::CodeOffset> pc;
 };
-enum class PhasedCaptureGapKind : std::uint8_t { kSlotRange, kModuleChain };
+enum class PhasedCaptureGapKind : std::uint8_t { kSlotRange, kModuleChain, kFrameSelection };
 struct PhasedCaptureGap {
   abc::CodeOffset pc, working_pc;
   analysis::LexicalAddress address;

@@ -1261,7 +1261,9 @@ class FamilyTrees {
       const auto* prefix = phase ? nullptr : function.Normal().record_prefix_gap.get();
       const auto* phased_gap = phase ? phase->CaptureGap() : nullptr;
       if (phased_gap || (prefix && prefix->kind == PrefixGapKind::kCaptureSlot)) {
-        const bool module_class_gap = phased_gap && phased_gap->kind == PhasedCaptureGapKind::kModuleChain &&
+        const bool module_class_gap = phased_gap &&
+            (phased_gap->kind == PhasedCaptureGapKind::kModuleChain ||
+             phased_gap->kind == PhasedCaptureGapKind::kFrameSelection) &&
             i == 0 && context.ClassContext() && !context.ClassContext()->Constructor();
         const auto require_gap = [&](bool valid) {
           if (valid) return;
@@ -1275,7 +1277,7 @@ class FamilyTrees {
         };
         require_gap((entry || recovery_ == RecoveryMode::kAllowPartial) &&
             (member.incoming || module_class_gap) && (phased_gap || member.children.empty()) &&
-            !carrying && !function.Defaults() && (!phase || !phase->ParameterDefaults()) &&
+            !function.Defaults() &&
             (!constructed.tree.class_scope || module_class_gap));
         const auto pc = phased_gap ? phased_gap->pc : prefix->begin;
         std::optional<StmtId> exit;
@@ -1463,6 +1465,39 @@ class FamilyTrees {
     result.owner_count = std::max(std::uint64_t{family.members.size()}, class_plans.owner_end > family.first_owner.value ? class_plans.owner_end-family.first_owner.value : 0);
     result.root_capture = std::move(family.root_capture);
     family.root_capture.reset();
+    const auto verify_writes = [&] {
+      if (write_failure) { member_ = write_failure->member; Fail(*write_failure); }
+      if (checked_incrementally) {
+        // The write pass sees the original creation order before a complete AST
+        // exists. Verify that the independently built layout has the same owners.
+        Require(result.root == FileFamily::kRoot && !result.parents.front(),
+                FamilyTreeError::kParent);
+        for (std::size_t i = 1; i < family.members.size(); ++i) {
+          Step(1); member_ = {static_cast<std::uint32_t>(i)};
+          Require(family.members[i].incoming && result.parents[i] &&
+                  family.members[i].incoming->parent == result.parents[i]->function,
+                  FamilyTreeError::kParent);
+        }
+        result.writes = *checked_incrementally;
+      } else {
+        const auto writes = VerifyFamilyWrites(index_, family, result, left_, lookup_,
+            root_writes ? &*root_writes : nullptr, initializer);
+        if (const auto* failure = std::get_if<FamilyWriteFailure>(&writes)) {
+          member_ = failure->member; Fail(*failure);
+        }
+        const auto& checked_writes = std::get<FamilyWrites>(writes);
+        Step(checked_writes.work); result.writes = checked_writes.facts;
+      }
+    };
+    // A prefix with carried loop cells needs the same family write proof as
+    // a complete body. Check the provisional terminal before replacing it by
+    // a gap, then discard the receipt: it does not certify the missing suffix.
+    bool prefix_writes = false;
+    if (carrying && !capture_gaps.empty() && !incomplete) {
+      verify_writes();
+      prefix_writes = true;
+      result.writes.reset();
+    }
     // Family construction just checked the retained capture mapping against
     // the actual parent syntax. The working prefix's terminal stands for one
     // missing instruction and cannot escape as a return or full-body proof.
@@ -1498,33 +1533,12 @@ class FamilyTrees {
     if (incomplete) {
       // Closing the original writes and capture edges is part of the carrier
       // proof, including siblings that otherwise qualify for partial syntax.
-      Require(!carrying, FamilyTreeError::kContext);
+      Require(!carrying || prefix_writes, FamilyTreeError::kContext);
       result.allocated_bytes = initial_.bytes - left_.bytes;
       result.work = initial_.work - left_.work;
       return result;
     }
-    if (write_failure) { member_ = write_failure->member; Fail(*write_failure); }
-    if (checked_incrementally) {
-      // The write pass sees the original creation order before a complete AST
-      // exists. Verify that the independently built layout has the same owners.
-      Require(result.root == FileFamily::kRoot && !result.parents.front(),
-              FamilyTreeError::kParent);
-      for (std::size_t i = 1; i < family.members.size(); ++i) {
-        Step(1); member_ = {static_cast<std::uint32_t>(i)};
-        Require(family.members[i].incoming && result.parents[i] &&
-                family.members[i].incoming->parent == result.parents[i]->function,
-                FamilyTreeError::kParent);
-      }
-      result.writes = *checked_incrementally;
-    } else {
-      const auto writes = VerifyFamilyWrites(index_, family, result, left_, lookup_,
-          root_writes ? &*root_writes : nullptr, initializer);
-      if (const auto* failure = std::get_if<FamilyWriteFailure>(&writes)) {
-        member_ = failure->member; Fail(*failure);
-      }
-      const auto& checked_writes = std::get<FamilyWrites>(writes);
-      Step(checked_writes.work); result.writes = checked_writes.facts;
-    }
+    verify_writes();
     result.allocated_bytes = initial_.bytes - left_.bytes;
     result.work = initial_.work - left_.work;
     return result;

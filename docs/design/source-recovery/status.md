@@ -1,5 +1,35 @@
 # 当前状态
 
+## loadActivities 方法体保留与剩余帧选择缺口（2026-12-10）
+
+- `6753416/RecentActivityListController` 不再整段省略 `6755845/loadActivities`。
+  恢复签名为 `async loadActivities($arg0 = "init")`，记录源码由 64,182 字节
+  增至 314,325 字节。在原始 PC 97901 保留一处 `UNRECOVERED`，不发布虚构
+  返回或完整执行凭据。清单仍为 `source_status=4`、`source_complete=false`、
+  `executable=false`，严格导出退出 3。**这只是部分恢复，完整修复尚未完成。**
+- 物理帧回放在普通链固定、异常链不唯一的词法读取处记录类型化边界，复用已有
+  文件前缀构建。默认形参继续通过原签名和树语义验证。带循环捕获的函数族在
+  替换缺口前复用 `VerifyFamilyWrites`，随后丢弃完整写入、flow、ABI 和 source
+  凭据；普通完整恢复仍只执行一次原验证，不增加另一套图或求解器。
+- Release 构建基于 `11ad794dd` 加本次补丁，验证时排除了原有默认参数改动、
+  局部帧实验及固定 PC 的诊断筛选。原有编辑单独保留，不纳入本次提交。
+  `ABCD_BIG_ABC_REGRESSION=OFF`。四项相邻 CTest 已通过：捕获槽前缀、函数族
+  闭包、记录关闭帧、分相环境。O0/O2 前缀夹具包含默认值、循环捕获兄弟函数及
+  两者组合，共 152 组保留轨迹、40 组缺口前缀及两个交叉来边反例。
+  撤回函数族补丁后新增携带闭包变体失败，恢复后通过。
+- 单记录回归验证签名、未省略成员、唯一缺口及严格退出状态；源码通过 Node
+  语法检查。部分方法按既有契约只发布缺口位置，不保留完整指令来源凭据。
+  本轮初次使用 `--performance-method` 时，帮助文本声称选择记录而实际未筛选，
+  导致误跑整包；发现后终止下一次同类运行，后续显式使用只含 6753416 的
+  `--entities` 文件。没有运行 `samples/big.abc` 或恢复全库回归计划。
+- 剩余义务仍是 PC 97901 后单次/双次弹帧状态的值与副作用，以及跨处理器的
+  状态保持。没有把 VM 原生故障近似成 JavaScript 行为。独立多深度端到端夹具
+  尚缺，见[通用性记录](shape-restrictions-audit.md#多种异常帧选择的部分源码边界2026-12-10)。
+  [最终定向清单](../../../artifacts/decompile/load-activities-1210/verified/manifest.json) ·
+  [单记录回归](../../../tests/integration/recent_activity_prefix.py) ·
+  [组合夹具](../../../tests/integration/captured_slot_prefix.mjs)
+
+
 ## 局部闭包缺口的物理帧证据（2026-12-09）
 
 - 在切出部分源码前，复用已验证的异常帧选择及分配索引，记录越界读取真正

@@ -499,7 +499,8 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     std::optional<Storage::CaptureGap> capture_gap;
     if (auto* failure = std::get_if<PhasedFlowFailure>(&analyzed); failure && failure->capture_gap) {
       const auto cut = *failure->capture_gap;
-      const bool module_chain = cut.kind == PhasedCaptureGapKind::kModuleChain;
+      const bool module_chain = cut.kind == PhasedCaptureGapKind::kModuleChain ||
+          cut.kind == PhasedCaptureGapKind::kFrameSelection;
       const auto matches = [&](const abc::BodyInstruction& instruction) {
         const auto lifted = analysis::LiftSemanticInstruction(instruction, header.profile, frame.registers, &frame);
         const auto* semantic = std::get_if<analysis::SemanticInstruction>(&lifted);
@@ -509,7 +510,7 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
       const auto site = std::ranges::lower_bound(body.instructions, cut.working_pc, {}, &abc::BodyInstruction::offset);
       const auto& raw = original ? *original : body;
       const auto raw_site = std::ranges::lower_bound(raw.instructions, cut.pc, {}, &abc::BodyInstruction::offset);
-      if ((!module_chain || (context.Length() == frame.parameters && IsOmittablePhasedFrame(*failure))) &&
+      if ((!module_chain || IsOmittablePhasedFrame(*failure)) &&
           site != body.instructions.end() && site->offset == cut.working_pc &&
           raw_site != raw.instructions.end() && raw_site->offset == cut.pc &&
           matches(*site) && matches(*raw_site)) {
