@@ -39,6 +39,7 @@
 #include "record_pipeline.h"
 #include "record_source_cache.h"
 #include "source_cli_options.h"
+#include "staged_tree.h"
 #include "record_failure_json.h"
 #include "../src/source/method_performance.h"
 #include "../src/abc/metadata_cursor.h"
@@ -88,41 +89,8 @@ int Fail(ExportError kind, std::uint32_t entity = 0) {
                               {"entity", entity}});
   return EXIT_FAILURE;
 }
-class StagedTree {
- public:
-  explicit StagedTree(const std::filesystem::path& destination) {
-#if defined(_WIN32)
-    auto candidate = corpus::detail::WindowsTemporarySibling(destination);
-    std::error_code error;
-    if (std::filesystem::create_directory(candidate, error)) path = std::move(candidate);
-#else
-    auto pattern = destination.string() + ".partial.XXXXXX";
-    if (mkdtemp(pattern.data())) path = pattern;
-#endif
-  }
-  ~StagedTree() {
-    if (!path.empty()) {
-      std::error_code ignored;
-      std::filesystem::remove_all(path, ignored);
-    }
-  }
-  bool Publish(const std::filesystem::path& destination) {
-    // Host no-replace rename: a racing pre-existing destination, including a
-    // symlink, cannot be overwritten. All children were made in our fresh tree.
-#if defined(_WIN32)
-    if (!MoveFileExW(path.c_str(), destination.c_str(), MOVEFILE_WRITE_THROUGH))
-#elif defined(__APPLE__)
-    if (renamex_np(path.c_str(), destination.c_str(), RENAME_EXCL) != 0)
-#else
-    if (renameat2(AT_FDCWD, path.c_str(), AT_FDCWD, destination.c_str(),
-                  RENAME_NOREPLACE) != 0)
-#endif
-      return false;
-    path.clear();
-    return true;
-  }
-  std::filesystem::path path;
-};
+using tools::StagedTree;
+
 std::string PathText(const std::filesystem::path& path) {
   const auto text = path.u8string();
   return {reinterpret_cast<const char*>(text.data()), text.size()};
@@ -959,7 +927,18 @@ int Export(const std::filesystem::path& input,
   tools::ReportProcessMemory(report_fields, limit);
   const auto report = report_fields.dump();
   CheckProcessMemory();
-  if (publish && !tree.Publish(output)) return Fail(ExportError::kDestination);
+  std::error_code publication_error;
+  if (publish && !tree.Publish(output, publication_error)) {
+    if (format == ResultFormat::kText) {
+      WritePath(std::cerr << "abcd: cannot publish output directory: ", output)
+          << " (system error " << publication_error.value() << ")\n";
+      WritePath(std::cerr << "Recovered files retained at: ", tree.path) << '\n';
+    }
+    tools::WriteExportDiagnostic({{"error", static_cast<unsigned>(ExportError::kDestination)},
+        {"entity", 0}, {"retained_output", PathText(tree.path)},
+        {"system_error", publication_error.value()}});
+    return EXIT_FAILURE;
+  }
   if (format != ResultFormat::kText) {
     std::cout << report << '\n';
   } else {

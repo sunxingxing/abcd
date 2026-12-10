@@ -12,6 +12,7 @@ on:
       - src/**
       - tools/**
       - tests/unit/tools/record_pipeline_test.cc
+      - tests/unit/tools/staged_tree_test.cc
       - tests/unit/corpus/abc_file_test.cc
       - tests/integration/abcd_cli.py
       - tests/fixtures/isa/completion_ports/ports-O0.abc
@@ -129,7 +130,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build Win32 executable and tests
         run: |
-          cmake --build build --config Release --target abc_structure record_pipeline_test record_failure_json_test --parallel 1
+          cmake --build build --config Release --target abc_structure record_pipeline_test record_failure_json_test staged_tree_test --parallel 1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify and package Win32 executable
         id: verify_win32
@@ -142,7 +143,7 @@ jobs:
             reg.exe add $key /v DumpType /t REG_DWORD /d 1 /f $view
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-          ctest --test-dir build -C Release --no-tests=error -R '^(record_pipeline|record_failure_json|abcd_cli)_test$' --output-on-failure
+          ctest --test-dir build -C Release --no-tests=error -R '^(record_pipeline|record_failure_json|staged_tree|abcd_cli)_test$' --output-on-failure
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --install build --config Release --prefix stage
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
