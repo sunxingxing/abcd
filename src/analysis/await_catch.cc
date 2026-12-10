@@ -30,8 +30,9 @@ struct CatchProbe {
 // first failed query, so every visited state is reusable across later queries.
 class CatchRegisterPaths {
  public:
-  CatchRegisterPaths(const OriginalYieldCatchGraph& graph, std::size_t bytes, std::uint64_t& work)
-      : graph_(graph), work_(work), memory_(bytes), checked_(&memory_), pending_(&memory_) {}
+  CatchRegisterPaths(const OriginalYieldCatchGraph& graph, std::size_t bytes, std::uint64_t& work,
+      std::optional<abc::CodeOffset> settlement)
+      : graph_(graph), work_(work), settlement_(settlement), memory_(bytes), checked_(&memory_), pending_(&memory_) {}
 
   bool Unobserved(const CatchProbe& probe) {
     const auto& flow = graph_.flow;
@@ -58,6 +59,7 @@ class CatchRegisterPaths {
       Charge(work_);
       const auto& node = flow.nodes[pending_[i].value];
       const auto instruction = node.instruction.value;
+      if (settlement_ && flow.instructions[instruction].pc >= *settlement_) continue;
       const auto& registers = flow.instructions[instruction].effects.normal_registers;
       if (node.phase == ExceptionPhase::kBefore) {
         // Raw reads are conservative. A protocol commit skipped by native
@@ -77,6 +79,7 @@ class CatchRegisterPaths {
  private:
   const OriginalYieldCatchGraph& graph_;
   std::uint64_t& work_;
+  std::optional<abc::CodeOffset> settlement_;
   detail::IdfScratch memory_;
   std::pmr::set<CatchFlowState> checked_;
   std::pmr::vector<ExceptionNodeId> pending_;
@@ -132,7 +135,7 @@ std::variant<AwaitCatchProof, AwaitCatchFailure> ProveCatchInputs(
     const abc::MethodBody& body, std::span<const Certificate> regions,
     abc::ProfileId profile, std::uint64_t frame_size,
     abc::CodeOffset completion_handler, SemanticBudget budget,
-    std::optional<abc::CodeOffset> implicit_exit = std::nullopt,
+    std::optional<abc::CodeOffset> settlement = std::nullopt,
     std::span<const AwaitRegion> awaits = {},
     std::span<const CatchFlowEvidence> flow = {},
     const OriginalYieldCatchGraph* original = nullptr) {
@@ -140,13 +143,13 @@ std::variant<AwaitCatchProof, AwaitCatchFailure> ProveCatchInputs(
     return AwaitCatchFailure{kind, pc};
   };
   if (regions.empty()) return AwaitCatchProof{};
-  if (implicit_exit) {
+  if (settlement) {
     if constexpr (std::is_same_v<Certificate, YieldSite>) {
       for (const auto& region : regions)
         if (region.origin.execution != YieldExecution::kAsynchronous)
-          return fail(AwaitCatchError::kRegion, *implicit_exit);
+          return fail(AwaitCatchError::kRegion, *settlement);
     }
-    if (*implicit_exit >= completion_handler) return fail(AwaitCatchError::kRegion, *implicit_exit);
+    if (*settlement >= completion_handler) return fail(AwaitCatchError::kRegion, *settlement);
   }
   try {
     auto work = budget.work;
@@ -338,12 +341,14 @@ std::variant<AwaitCatchProof, AwaitCatchFailure> ProveCatchInputs(
         if (!suffix_target || pc < *suffix_target) suffix_target = pc;
       };
       bool folded_protocol = awaited && site->offset <= awaited->continuation;
-      const bool native_exit = implicit_exit && site->offset >= *implicit_exit;
+      const bool native_exit = settlement && site->offset >= *settlement;
       if constexpr (std::is_same_v<Certificate, YieldSite>) {
         // Async NEXT may go around independent source code. Only the actual
         // rejected throw ends the owned raw corridor.
+        const auto* cleanup = region && region->return_route ? &*region->return_route : nullptr;
         folded_protocol |= region &&
-            (region->execution == YieldExecution::kAsynchronous ? site->offset <= region->reject :
+            (region->execution == YieldExecution::kAsynchronous ? site->offset <= region->reject &&
+                (!cleanup || site->offset < cleanup->cleanup || site->offset >= cleanup->payload) :
              region->form == YieldForm::kDelegate && site->offset < region->continuation);
       }
       // Exact YieldStar/Iterator.Close, async yield and shared awaits prove
@@ -413,7 +418,7 @@ std::variant<AwaitCatchProof, AwaitCatchFailure> ProveCatchInputs(
         } else suffix_known = false;
       }
       if (native_exit) {
-        // Exact implicit undefined completion and outer rejection wrapper:
+        // Exact generator settlement and outer rejection wrapper:
         // neither observes an incoming local. VM value/flag/exception loads
         // only observe this tail's own definitions; state is owner-private.
         uses.Reset(FirstUse::kExit);
@@ -491,7 +496,7 @@ std::variant<AwaitCatchProof, AwaitCatchFailure> ProveCatchInputs(
             if (covered) continue;
           }
           if (use != FirstUse::kRead && original) {
-            if (!paths) paths.emplace(*original, budget.bytes, work);
+            if (!paths) paths.emplace(*original, budget.bytes, work, settlement);
             if (paths->Unobserved(probe)) continue;
           }
           auto failure = fail(AwaitCatchError::kObservedRegister, probe.suspension);
@@ -513,8 +518,8 @@ std::variant<AwaitCatchProof, AwaitCatchFailure> ProveCatchInputs(
 std::variant<AwaitCatchProof, AwaitCatchFailure> ProveAwaitCatchInputs(
     const abc::MethodBody& body, std::span<const AwaitRegion> regions,
     abc::ProfileId profile, std::uint64_t frame_size,
-    abc::CodeOffset completion_handler, SemanticBudget budget, std::optional<abc::CodeOffset> implicit_exit) {
-  return ProveCatchInputs(body, regions, profile, frame_size, completion_handler, budget, implicit_exit);
+    abc::CodeOffset completion_handler, SemanticBudget budget, std::optional<abc::CodeOffset> settlement) {
+  return ProveCatchInputs(body, regions, profile, frame_size, completion_handler, budget, settlement);
 }
 std::variant<AwaitCatchProof, AwaitCatchFailure> ProveAwaitCatchInputsWithFlow(
     const abc::MethodBody& body, std::span<const AwaitRegion> regions,
@@ -535,15 +540,25 @@ std::variant<AwaitCatchProof, AwaitCatchFailure> ProveAwaitCatchInputsWithFlow(
 std::variant<AwaitCatchProof, AwaitCatchFailure> ProveYieldCatchInputs(
     const abc::MethodBody& body, std::span<const YieldSite> regions,
     abc::ProfileId profile, std::uint64_t frame_size,
-    abc::CodeOffset completion_handler, SemanticBudget budget, std::optional<abc::CodeOffset> implicit_exit,
+    abc::CodeOffset completion_handler, SemanticBudget budget, std::optional<abc::CodeOffset> settlement,
     std::span<const AwaitRegion> awaits) {
-  return ProveCatchInputs(body, regions, profile, frame_size, completion_handler, budget, implicit_exit, awaits);
+  return ProveCatchInputs(body, regions, profile, frame_size, completion_handler, budget, settlement, awaits);
+}
+std::variant<AwaitCatchProof, AwaitCatchFailure> ProveAwaitCatchInputsWithOriginalGraph(
+    const abc::MethodBody& body, std::span<const AwaitRegion> regions,
+    abc::ProfileId profile, std::uint64_t frame_size, abc::CodeOffset completion_handler,
+    const OriginalYieldCatchGraph& original, SemanticBudget budget, abc::CodeOffset settlement) {
+  const auto count = body.instructions.size();
+  if (original.flow.instructions.size() != count || original.retained.size() != count ||
+      original.interior.size() != count) return AwaitCatchFailure{AwaitCatchError::kRegion, {}};
+  return ProveCatchInputs(body, regions, profile, frame_size, completion_handler, budget,
+      settlement, {}, {}, &original);
 }
 std::variant<AwaitCatchProof, AwaitCatchFailure> ProveYieldCatchInputsWithOriginalGraph(
     const abc::MethodBody& body, std::span<const YieldSite> regions,
     abc::ProfileId profile, std::uint64_t frame_size, abc::CodeOffset completion_handler,
     const OriginalYieldCatchGraph& original, SemanticBudget budget,
-    std::optional<abc::CodeOffset> implicit_exit, std::span<const AwaitRegion> awaits) {
+    std::optional<abc::CodeOffset> settlement, std::span<const AwaitRegion> awaits) {
   const auto count = body.instructions.size();
   if (original.flow.instructions.size() != count || original.retained.size() != count ||
       original.interior.size() != count) return AwaitCatchFailure{AwaitCatchError::kRegion, {}};
@@ -554,7 +569,7 @@ std::variant<AwaitCatchProof, AwaitCatchFailure> ProveYieldCatchInputsWithOrigin
     const bool has_delegate_registers = origin.private_registers &&
         (std::holds_alternative<YieldPrivateRegisterRange>(*origin.private_registers) ||
          std::holds_alternative<DelegateErasedDefinitions>(*origin.private_registers));
-    if (asynchronous != implicit_exit.has_value() ||
+    if (asynchronous != settlement.has_value() ||
         (delegate ? asynchronous || !has_delegate_registers || origin.awaited_rejections.has_value() :
           asynchronous ? !origin.private_registers || !origin.awaited_rejections :
                          origin.private_registers.has_value()))
@@ -563,6 +578,6 @@ std::variant<AwaitCatchProof, AwaitCatchFailure> ProveYieldCatchInputsWithOrigin
   // Only fast-unknown probes borrow this topology. The same path walk
   // recognizes actual raw reads and never uses an omitted write as a kill.
   return ProveCatchInputs(body, regions, profile, frame_size, completion_handler,
-      budget, implicit_exit, awaits, {}, &original);
+      budget, settlement, awaits, {}, &original);
 }
 }  // namespace abcd::analysis

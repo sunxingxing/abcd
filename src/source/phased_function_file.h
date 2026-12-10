@@ -77,6 +77,7 @@ class FilePhasedFunction {
   // import. No view is published after a rewrite of that instruction stream.
   std::span<const analysis::SemanticInstruction> ConcurrentProjection() const;
   const PhasedBody& Phases() const;
+  ExceptionTreeInput TreeInput() const;
   std::shared_ptr<const PhasedParameterDefaults> ParameterDefaults() const;
   const analysis::ExceptionLocals& Locals() const;
   std::variant<std::uint64_t, ModulePrefixError> QualifyCapturePrefixes(

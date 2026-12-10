@@ -1,5 +1,27 @@
 # 当前状态
 
+## 异步生成器的恢复清理与显式返回（2026-12-10）
+
+- `async_generator_finally` 的 O0、O2 均恢复完整 `.ets` 模块。两份原 ABC 在
+  模式无关的显式返回等待后直接结算。正常恢复和拒绝恢复都使用原始值
+  生成 `done: true`，所以源码目标随已验证的 Ark 行为自动选择。
+  普通 `await` 和注入的 `.return(Promise)` 仍走各自的拒绝路径。
+- 生成器规范化将显式结算与普通等待分开。注入 RETURN 的清理仍由原 CFG
+  和共有的 `YieldReturnRoute`、完成树负责，保留执行和抛错顺序。
+  线性扫描无法判定处理器内临时寄存器是否存活时，普通 await 和 yield
+  复用同一份原始异常图，已证实的读仍是拒绝条件。当前显式返回入口是以
+  生成器完成 handler 为边界的终端结算；其他显式返回拓扑仍需独立证明。
+- 两个用例移除了待支持和退出码 77 分支。各执行 32 次 Node 对照，并把
+  生成模块重编为 Ark O0、O2，各执行 32 次 Ark 对照。断言覆盖清理重入、
+  第二次清理的异常、回调同步抛错、返回 Promise 拒绝对象身份，以及未触发
+  该对象的 `then` getter。缺少 DevEco Previewer 的环境仍要求完整
+  `.ets` 并运行 Node 行为断言。
+  [CTest](../../../artifacts/decompile/ctest-finally-verified-1210/four.log)
+- 独立编译的无 yield 终端返回、含条件分支的 RETURN 清理，均在 O0/O2
+  恢复完整并各通过 32 次 Ark 对照。含多个受保护显式返回的反例 O0/O2
+  仍保留规范化拒绝。两个已支持变体走同一结算和清理证明。
+  [直接导出和独立变体](../../../artifacts/decompile/finally-source-verified-1210/verification.json)
+
 ## 单次迭代的关闭与 finally（2026-12-10）
 
 - `iteratorFinally` 的 O0、O2 均恢复完整源码，各通过 430 次行为对照。

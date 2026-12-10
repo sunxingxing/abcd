@@ -22,6 +22,7 @@ struct ExceptionTreeInput {
   std::optional<ForOfEvaluationInput> for_of;
   std::optional<ResultStageTreeInput> result_stages;
   std::optional<abc::CodeOffset> generator_invocation_end;
+  bool ark_async_generator_return = false;
 };
 // The evaluation plan owns normal checkpoints for a committed saved-result
 // composition. Explicit caller input remains authoritative and is compared

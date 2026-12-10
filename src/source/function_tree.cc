@@ -327,7 +327,10 @@ class TreeBuilder {
     tree_.sendable = syntax_.sendable;
     tree_.module_domain = syntax_.module_domain;
     tree_.concurrent = std::move(syntax_.concurrent); tree_.callable = syntax_.callable;
-    if (exceptions_) tree_.generator_invocation_end = exceptions_->generator_invocation_end;
+    if (exceptions_) {
+      tree_.generator_invocation_end = exceptions_->generator_invocation_end;
+      tree_.ark_async_generator_return = exceptions_->ark_async_generator_return;
+    }
     Require(evaluation_.derived_protocol.has_value() ==
                 (constants_.derived_protocol != nullptr),
             Error::kOwnership);
@@ -3410,7 +3413,7 @@ BuildClassInitializerTreeDraft(const analysis::ValueProgram& graph,
     const auto* phase = family.members[input.member].function.Phase();
     std::optional<ExceptionTreeInput> exceptions;
     if (phase) {
-      auto original = phase->Phases().TreeInput(phase->Body());
+      auto original = phase->TreeInput();
       if (&original.control.skeleton != &control) return Error::kControl;
       exceptions.emplace(WithResultStages(original, evaluation));
     }

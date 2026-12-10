@@ -1038,7 +1038,7 @@ class FamilyTrees {
       auto constructed = [&]() -> ConstructedFunction {
         if (phase) {
           const auto build_draft = [&](FunctionSyntax* failed) {
-            return BuildExceptionFunctionDraft(graph, phase->Phases().TreeInput(phase->Body()),
+            return BuildExceptionFunctionDraft(graph, phase->TreeInput(),
                 evaluation, std::move(syntax.syntax), constants, left_, incoming ? &*incoming : nullptr,
                 failed, admitted_environments(),
                 defer_iteration_check ? InitialIterationCheck::kAfterDescendantClasses : InitialIterationCheck::kInDraft);
@@ -1180,7 +1180,7 @@ class FamilyTrees {
         RetireTreeProof(constructed);
         auto checked = Take<TreeSemantics, TreeSemanticError>(
             phase ? VerifyExceptionTreeSemantics(
-                        graph, phase->Phases().TreeInput(phase->Body()),
+                        graph, phase->TreeInput(),
                         evaluation, constructed.tree, constants, left_, TreeControlCheck::kFresh,
                         nullptr, nullptr, admitted_environments())
                   : VerifyTreeSemantics(graph, control, evaluation, constructed.tree, constants,
@@ -1232,7 +1232,7 @@ class FamilyTrees {
         Step(q.Work());
         RetireTreeProof(constructed);
         auto semantics = Take<TreeSemantics, TreeSemanticError>(VerifyExceptionTreeSemantics(
-            graph, phase->Phases().TreeInput(phase->Body()), evaluation,
+            graph, phase->TreeInput(), evaluation,
             constructed.tree, constants, left_, TreeControlCheck::kFresh, nullptr, nullptr,
             admitted_environments()));
         Admit(semantics.flow.RetainedBytes(), 1); Step(semantics.work);
@@ -2191,7 +2191,7 @@ class FamilyTrees {
     const auto& graph = member.function.Graph();
     const std::span<const analysis::SemanticInstruction> original_instructions = phase
         ? std::span<const analysis::SemanticInstruction>{
-              phase->Phases().TreeInput(phase->Body()).input.flow.instructions}
+              phase->TreeInput().input.flow.instructions}
         : std::span<const analysis::SemanticInstruction>{
               member.function.Normal().input.Input().instructions};
     std::size_t count = 0;

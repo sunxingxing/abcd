@@ -606,6 +606,8 @@ struct FunctionTree {
   // The proved allocation separates invocation-time source events from the
   // generator body. An ordinary class method keeps a private native generator.
   std::optional<abc::CodeOffset> generator_invocation_end;
+  // Pinned Ark explicit return settles the resumed value on either await outcome.
+  bool ark_async_generator_return = false;
   Strictness strictness;
   std::optional<SymbolId> self;
   ScopeId parameter_scope;

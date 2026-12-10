@@ -19,6 +19,7 @@ struct GeneratorBody {
   // verified native signature can publish it as a generator callable.
   bool requires_formal_projection = false;
   bool writes_parameters = false;
+  bool ark_explicit_return = false;
 };
 // A routing hint only. Normalization must prove the allocator, callable and
 // complete control protocol before admitting a generator body.
@@ -42,13 +43,13 @@ struct GeneratorBody {
 // only its matched Iterator.Close handler is removed. All private slots must
 // be dead at continuation/user catch, and no user boundary/interior entry may
 // bisect delegation. Injected RETURN cleanup in yield* remains unsupported.
-// Async execution currently admits exact Prepare + ImplicitReturn/CleanUp
-// with ordinary source effects, shared AwaitRegion continuations and exact
-// direct AsyncGenerator::Yield between them. Both intrinsic waits fold into
-// one native yield; NEXT result/mode commits survive, the other private slots
-// must be dead. Entry result/mode slots may be defined by certified pauses;
-// other source reuse, injected finally and explicit return remain unsupported. Native
-// async generator owns its request queue and settlement, never an async writer.
+// Async execution admits Prepare, direct yields and shared AwaitRegion
+// continuations, with an implicit exit or one terminal ExplicitReturn.
+// Both intrinsic yield waits fold into native yield. A verified inline
+// RETURN cleanup uses the same completion route as synchronous yield.
+// Private slots stay unobserved outside their original protocols. An
+// explicit settlement is Ark source because the native request queue
+// resolves with the raw await resume value on either mode.
 // I instructions,
 // B branches, H handlers, Y yields, R dispatch spans: normalization/rebasing
 // O(I+(Y+B+H) log(I+1)), shared catch analysis O((I+Y+H) log(Y+1)+I log(R+1))

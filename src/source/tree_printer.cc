@@ -3653,6 +3653,7 @@ class TreePrinter {
   }
   void StatementNode(ReturnStmt node, Statement at) {
     if (StaticBody()) return;
+    if (Tree().ark_async_generator_return) Result().arkts = true;
     if (const auto* selection = CloseSelection()) {
       Step(1 + std::bit_width(selection->returns.size()));
       const auto exit = std::ranges::lower_bound(selection->returns, at.id);

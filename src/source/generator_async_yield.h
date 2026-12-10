@@ -18,18 +18,25 @@ struct ResumeModeTest {
     analysis::CoroutineResumeMode, std::span<const abc::CodeOffset> redundant = {},
     std::optional<abc::RegisterId> preserved_state = {});
 
-// Exact OH7 AsyncGeneratorFunctionBuilder::Yield, without injected finally.
+// Exact OH7 AsyncGeneratorFunctionBuilder::Yield.
 // Fold both intrinsic awaits into one native yield; emitting a source await
 // here changes scheduling. Ordinary source awaits remain separate certificates.
 struct AsyncYieldChecks {
   std::array<ResumeModeTest, 2> modes;
   std::array<std::size_t, 2> preparation;
+  bool retains_return_test = false;
+};
+struct AsyncYieldReturnCorridor {
+  std::size_t test, branch, first, settlement, completion;
+  abc::RegisterId awaited_payload, awaited_mode;
+  abc::DecodedInstruction load_pending;
 };
 struct AsyncGeneratorYield {
   analysis::YieldRegion origin;
   std::size_t begin, end;
   std::optional<AsyncYieldChecks> checks;
   std::optional<std::size_t> next_transfer;
+  std::optional<AsyncYieldReturnCorridor> cleanup;
 };
 // An await continuation capable of settling a native yield. A marked
 // settlement must be proved as part of the yield and never emitted as await.
