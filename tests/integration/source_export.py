@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 tool, compiler = sys.argv[1:]
 env = os.environ.copy()
 env.pop("ABCD_DEBUG_ARTIFACTS", None)
+env["ABCD_CACHE_DIR"] = "off"
 request = "@normalized:N&&&@scope/sdk/Index&1.2"
 with TemporaryDirectory() as temp:
     root = Path(temp)

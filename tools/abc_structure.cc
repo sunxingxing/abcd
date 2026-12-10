@@ -14,7 +14,6 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
-#include <mutex>
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <span>
@@ -277,7 +276,6 @@ struct RecoveredProgram {
   std::unique_ptr<PhaseTotals> phases;
   bool from_cache = false;
   std::int64_t recovery_ns = 0;
-  std::int64_t admission_wait_ns = 0;
 };
 using PreparedRecord = std::variant<std::monostate, source::RecordModuleFailure, RecoveredProgram>;
 
@@ -348,7 +346,6 @@ struct RecordTiming {
   std::uint32_t methods = 0;
   RecordAdmission admission = RecordAdmission::kOrdinary;
   std::int64_t recovery_ns = 0;
-  std::int64_t admission_wait_ns = 0;
 };
 
 // Large families retain prepared inputs while their trees are assembled.
@@ -417,10 +414,11 @@ int Export(const std::filesystem::path& input,
   // recovery result; the batch layer does not fabricate route refusals.
   auto identity = source::MakeRouteInputIdentity(*hash, *header);
   identity.contract = contract;
-  // Debug maps and profiler samples are products of a live recovery. Host
-  // bindings and bundle overrides require their own cache recipe.
+  // Position maps and a selected method trace require live recovery. The
+  // aggregate summary measures the actual export, including cache hits.
+  // Host bindings and bundle overrides require their own cache recipe.
   const auto source_cache = emit_source && format != ResultFormat::kLegacyJson && !debug_artifacts &&
-      !performance_summary && !performance_method && !host && std::holds_alternative<std::monostate>(bundle_descriptor)
+      !performance_method && !host && std::holds_alternative<std::monostate>(bundle_descriptor)
       ? tools::RecordSourceCache::Open(hash->sha256) : std::nullopt;
   const auto indexed = abc::BuildMetadataIndex(file, *header, {});
   const auto* index = std::get_if<abc::MetadataIndex>(&indexed);
@@ -567,7 +565,7 @@ int Export(const std::filesystem::path& input,
     i += shard.count;
   }
   const auto workers = static_cast<unsigned>(std::min<std::size_t>(requested_workers, selected.size()));
-  std::vector<std::size_t> exclusive;
+  std::vector<std::size_t> exclusive, staggered;
   if (workers > 1 && emit_source && !file_failure && !source_paths.empty()) {
     for (std::size_t ordinal = 0; ordinal < selected.size(); ++ordinal) {
       auto& selection = selected[ordinal];
@@ -575,12 +573,15 @@ int Export(const std::filesystem::path& input,
       if (!std::holds_alternative<structure::RecordPath>(source_paths[selection.index]) ||
           (bundle_context && bundle_owner != record.offset)) continue;
       selection.admission = ClassifyRecordAdmission(*index, record);
-      if (selection.admission == RecordAdmission::kExclusive) exclusive.push_back(ordinal);
+      switch (selection.admission) {
+        case RecordAdmission::kOrdinary: break;
+        case RecordAdmission::kStaggered: staggered.push_back(ordinal); break;
+        case RecordAdmission::kExclusive: exclusive.push_back(ordinal); break;
+      }
     }
   }
-  std::mutex large_record_gate;
   auto prepare = [&](std::size_t ordinal) -> PreparedRecord {
-    const auto [i, admission] = selected[ordinal];
+    const auto i = selected[ordinal].index;
     const auto& record = index->records[i];
     if (!emit_source || file_failure || source_paths.empty() ||
         !std::holds_alternative<structure::RecordPath>(source_paths[i])) return std::monostate{};
@@ -627,22 +628,11 @@ int Export(const std::filesystem::path& input,
     }
     const auto positions = debug_artifacts ? source::RecordPositionOutput::kInclude
                                            : source::RecordPositionOutput::kOmit;
-    std::int64_t recovery_ns = 0, admission_wait_ns = 0;
-    auto result = [&] {
-      const auto waiting = performance_summary ? ExportClock::now() : ExportClock::time_point{};
-      std::unique_lock lock(large_record_gate, std::defer_lock);
-      if (admission == RecordAdmission::kStaggered) lock.lock();
-      const auto recovering = performance_summary ? ExportClock::now() : ExportClock::time_point{};
-      auto recovered = source::BuildRecordSource(file, *header, *index, *lookup, record, ready, *roles, identity,
-          functions ? &*functions : nullptr, classes ? &*classes : nullptr, nullptr, tools::ReportSlowMethod,
-          host, source::RecordSourceMode::kVerified, positions);
-      if (performance_summary) {
-        recovery_ns = ElapsedNs(recovering);
-        if (admission == RecordAdmission::kStaggered)
-          admission_wait_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(recovering - waiting).count();
-      }
-      return recovered;
-    }();
+    const auto recovering = performance_summary ? ExportClock::now() : ExportClock::time_point{};
+    auto result = source::BuildRecordSource(file, *header, *index, *lookup, record, ready, *roles, identity,
+        functions ? &*functions : nullptr, classes ? &*classes : nullptr, nullptr, tools::ReportSlowMethod,
+        host, source::RecordSourceMode::kVerified, positions);
+    const auto recovery_ns = performance_summary ? ElapsedNs(recovering) : 0;
     session.reset();
     if (auto* printed = std::get_if<source::PrintedSource>(&result)) {
       if (printed->arkts) language = SourceLanguage::kArkTs;
@@ -660,7 +650,7 @@ int Export(const std::filesystem::path& input,
       }
     }
     return RecoveredProgram{language, std::move(result), std::move(performance), std::move(record_phases),
-                            false, recovery_ns, admission_wait_ns};
+                            false, recovery_ns};
   };
   auto charge = [&](const PreparedRecord& prepared) -> std::size_t {
     const auto* program = std::get_if<RecoveredProgram>(&prepared);
@@ -809,7 +799,7 @@ int Export(const std::filesystem::path& input,
           const auto fastest = std::ranges::min_element(slow_records, {}, &RecordTiming::recovery_ns);
           if (program->recovery_ns > fastest->recovery_ns)
             *fastest = {record.offset, source_record_path->stem, record.method_count,
-                        selected[ordinal].admission, program->recovery_ns, program->admission_wait_ns};
+                        selected[ordinal].admission, program->recovery_ns};
         }
         switch (program->language) {
           case SourceLanguage::kModule: break;
@@ -909,7 +899,7 @@ int Export(const std::filesystem::path& input,
   const auto write_order = debug_artifacts && !reorder ? tools::RecordWriteOrder::kInput
                                            : tools::RecordWriteOrder::kCompletion;
   if (const auto status = tools::ExportRecordsWithExclusive(selected.size(), workers, exclusive,
-          prepare, charge, write, performance_summary ? &pipeline : nullptr, write_order)) return status;
+          prepare, charge, write, performance_summary ? &pipeline : nullptr, write_order, staggered)) return status;
   if (const auto code = process_failed(0)) return *code;
   const auto skipped = selected.size() - written - incomplete - approximate;
   const auto without_source = skipped - structural_only;
@@ -950,12 +940,16 @@ int Export(const std::filesystem::path& input,
       if (!record.recovery_ns) break;
       timings.push_back({{"entity", record.entity.value}, {"source_stem", record.source_stem},
           {"methods", record.methods}, {"admission", AdmissionName(record.admission)},
-          {"recovery_wall_ns", record.recovery_ns}, {"admission_wait_ns", record.admission_wait_ns}});
+          {"recovery_wall_ns", record.recovery_ns}, {"admission_wait_ns", 0}});
     }
     report_fields["performance"] = {{"sha256", Hex(hash->sha256)},
         {"workers", workers}, {"setup_wall_ns", setup_ns}, {"export_wall_ns", ElapsedNs(started)},
+        {"record_cache_enabled", source_cache.has_value()},
         {"source_bytes", source_bytes}, {"phases", phases.Report()}, {"slow_records", std::move(timings)},
-        {"exclusive_records", exclusive.size()},
+        {"staggered_records", staggered.size()}, {"exclusive_records", exclusive.size()},
+        {"staggered_prepare_wall_ns", pipeline.staggered_prepare_wall_ns},
+        {"exclusive_prepare_wall_ns", pipeline.exclusive_prepare_wall_ns},
+        {"worker_dispatch_wait_ns", pipeline.worker_dispatch_wait_ns},
         {"worker_window_wait_ns", pipeline.worker_window_wait_ns},
         {"worker_output_wait_ns", pipeline.worker_output_wait_ns},
         {"writer_input_wait_ns", pipeline.writer_input_wait_ns}, {"writer_work_ns", pipeline.writer_work_ns},
@@ -1024,7 +1018,7 @@ void PrintHelp(std::ostream& out, Command command) {
          "Record selection and diagnostics\n"
          "  --entities <file>   Select record IDs, one decimal ID per line\n"
          "  --shard <k/n>       Export shard k of n, numbered from 0\n"
-         "  --performance-summary       Include phase timings in the JSON result\n"
+         "  --performance-summary       Include phase timings and cache use in the JSON result\n"
          "  --performance-method <id>   Trace one method and select its record\n\n"
          "Ark host context\n"
          "  --bundle-descriptor <name>   Set a bundle's module descriptor\n"

@@ -146,12 +146,19 @@ def main():
                                   "--entities", entities).stdout)
         assert selected["record_cache_hits"] == selected["recovery"]["selected"] == 1
         assert artifacts(root / "selected") == artifacts(root / "warm")
+        measured_warm = json.loads(run("d", unicode_input, "-o", "measured-warm", "-j8", "--performance-summary").stdout)
+        assert measured_warm["record_cache_hits"] == 1
+        assert measured_warm["performance"]["record_cache_enabled"]
+        assert not measured_warm["performance"]["slow_records"]
+        assert artifacts(root / "measured-warm") == artifacts(root / "warm")
+        env["ABCD_CACHE_DIR"] = "off"
         measured = json.loads(run("d", unicode_input, "-o", "measured", "-j8", "--performance-summary").stdout)
-        assert "record_cache_hits" not in measured
+        assert not measured["performance"]["record_cache_enabled"]
         slow, = measured["performance"]["slow_records"]
         assert slow["source_stem"] == "completion_ports" and slow["methods"] > 0
         assert slow["recovery_wall_ns"] > 0 and slow["admission"] == "ordinary"
         assert artifacts(root / "measured") == artifacts(root / "warm")
+        env["ABCD_CACHE_DIR"] = str(cache)
         cached_record, = cache.rglob("*.record")
         cached_record.write_bytes(cached_record.read_bytes()[:-1])
         repaired = json.loads(run("d", unicode_input, "-o", "repaired", "-j8", "--json").stdout)
