@@ -21,6 +21,12 @@
   恢复完整并各通过 32 次 Ark 对照。含多个受保护显式返回的反例 O0/O2
   仍保留规范化拒绝。两个已支持变体走同一结算和清理证明。
   [直接导出和独立变体](../../../artifacts/decompile/finally-source-verified-1210/verification.json)
+- 排除本地帧读取实验后重建，复跑 1,407 项 CTest。首轮 1,406 项通过，
+  另一个测试仍把 `async_generator_after` 的拒绝当作预期。该夹具现在
+  要求完整 Ark 源码，并比较 yield 后解构、显式返回和注入完成的行为。
+  修正断言后，包含它的 13 项复验全过。合计 1,407 项已通过、零跳过；
+  60 项整包语料用例处于暂停范围。
+  [首轮及复验汇总](../../../artifacts/decompile/ctest-finally-verified-1210/verified-summary.json)
 
 ## 单次迭代的关闭与 finally（2026-12-10）
 

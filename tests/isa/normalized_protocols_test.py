@@ -30,11 +30,14 @@ class NormalizedProtocols(unittest.TestCase):
       self.assertNotIn('source', record)
       continue
      self.assertEqual(record['source_status'], 0, record)
+     if 'source_language' in entry:
+      self.assertEqual(record['source_language'], entry['source_language'])
      emitted = out / record['source']
      text = emitted.read_text()
      self.assertIn('[', text)
      self.assertNotIn('Symbol.iterator', text)
-     subprocess.run(['node', '--check', emitted], check=True, capture_output=True)
+     subprocess.run(['node', '--input-type=module', '--check'], input=emitted.read_bytes(),
+                    check=True, capture_output=True)
      observed = json.loads(subprocess.check_output(['node', HARNESS, source, emitted, entry['kind']], text=True))
      self.assertGreaterEqual(observed['cases'], 20)
      record_node(abc, out, source, __file__, observed['cases'], tool(BUILD, "abcd"), dependencies=[HARNESS])
