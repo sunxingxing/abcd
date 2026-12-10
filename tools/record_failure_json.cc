@@ -78,6 +78,10 @@ void DescribeRecordFailure(const source::RecordSourceResult& result,
         nlohmann::json item{{"method", gap->method.value}, {"pc", gap->join.value},
             {"frame_binding_candidates", gap->bindings},
             {"frame_capture_ancestry_required", gap->preserve_ancestry}};
+        if (gap->ordinary_frame_approximation) {
+          item["approximation"] = "ordinary-lexical-bindings";
+          item["approximation_read_pc"] = gap->ordinary_frame_approximation->value;
+        }
         DescribeArrivals(item, gap->arrivals);
         if (entry_access) item["frame_entry_access_pc"] = entry_access->value;
         if (gap->frame_slot_range) item["frame_slot_range"] = DescribeSlotRange(*gap->frame_slot_range);

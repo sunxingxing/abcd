@@ -80,7 +80,8 @@ std::optional<RecordCloseFrames> RecordCloseFrames::Prove(std::span<const Record
     if ((i && owners[i - 1].tree->owner >= tree.owner) || !tree.recovery_issues.empty() ||
         !tree.capture_requirements.empty()) return {};
     if (tree.conditional_binding_join) {
-      if (!tree.close_frame_selection) return {};
+      // An approximation is publication evidence, never a physical-frame proof.
+      if (tree.conditional_binding_join->ordinary_frame_approximation || !tree.close_frame_selection) return {};
       ++count;
     }
     offsets[i + 1] = offsets[i] + tree.symbols.size();
