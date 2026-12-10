@@ -47,6 +47,7 @@ struct ConditionalFrameBinding {
   // Recorded approximation, never a physical-frame or complete-source proof.
   // Preserve scalar control/effects while using ordinary lexical declarations.
   std::optional<abc::CodeOffset> ordinary_frame_approximation;
+  bool approximation_at_join = false;
   std::optional<FrameSlotRangeEvidence> frame_slot_range;
 };
 // A normal exit is either a real original edge or a nested region summary.

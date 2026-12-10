@@ -1429,6 +1429,7 @@ class FamilyTrees {
           }
         }
       }
+      PublishOrdinaryFrameApproximation(constructed.tree);
       timing.Finish();
       // All consumers of the working plan have finished. The published flow
       // keeps the exact environment owner, so transfer its charge before the

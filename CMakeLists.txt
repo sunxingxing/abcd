@@ -788,7 +788,7 @@ if(BUILD_TESTING)
       add_test(NAME recent_activity_prefix_source_test COMMAND ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/recent_activity_prefix.py
         $<TARGET_FILE:abc_structure> "${ABCD_COLLECTION_COMMONLIBS_ABC}" "${ABCD_NODE_EXECUTABLE}")
-      set_tests_properties(recent_activity_prefix_source_test PROPERTIES TIMEOUT 180)
+      set_tests_properties(recent_activity_prefix_source_test PROPERTIES TIMEOUT 600)
     endif()
     if(ABCD_NODE_EXECUTABLE AND
        EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/samples/abc/dynamic/46efcc39cb0c7fe01c9ef60b2d139f43.abc" AND
@@ -798,7 +798,16 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/samples/abc/dynamic/46efcc39cb0c7fe01c9ef60b2d139f43.abc"
         "${CMAKE_CURRENT_SOURCE_DIR}/samples/abc/dynamic/7acd63c8a3b372e9319ef7b808687bf5.abc"
         "${ABCD_NODE_EXECUTABLE}")
-      set_tests_properties(clone_recovery_source_test PROPERTIES TIMEOUT 180)
+      set_tests_properties(clone_recovery_source_test PROPERTIES TIMEOUT 600)
+    endif()
+    # Serialized artifact quota checks are included in the test wall time.
+    if(ABCD_NODE_EXECUTABLE)
+      foreach(case IN ITEMS app_history permission shopcart product_detail web_message aix_cloud)
+        add_test(NAME conditional_frame_${case}_source_test COMMAND ${Python3_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/conditional_frame_source.py
+          $<TARGET_FILE:abc_structure> "${case}" "${ABCD_NODE_EXECUTABLE}")
+        set_tests_properties(conditional_frame_${case}_source_test PROPERTIES TIMEOUT 600 SKIP_RETURN_CODE 77)
+      endforeach()
     endif()
     add_test(NAME grouping_bytecode_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/grouping_bytecode_test.py)

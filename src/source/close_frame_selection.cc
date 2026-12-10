@@ -1204,6 +1204,28 @@ std::optional<FrameMarkerPlacement> PlaceFrameMarkers(const FunctionTree& tree, 
   return result;
 }
 
+void PublishOrdinaryFrameApproximation(FunctionTree& tree) {
+  const auto& binding = tree.conditional_binding_join;
+  if (!binding || binding->ordinary_frame_approximation || tree.close_frame_selection) return;
+  const auto access = binding->frame_slot_range
+      ? std::optional{binding->frame_slot_range->pc} : tree.close_frame_entry_access;
+  // The validated tree already binds ordinary lexical cells. Its conditional
+  // receipt identifies the remaining physical-frame obligation, including
+  // varying states without a single read witness. Keep that distinction in
+  // the annotation; do not turn the assumption into an exact proof.
+  auto assumed = std::make_shared<ConditionalFrameBinding>();
+  assumed->method = binding->method;
+  assumed->join = binding->join;
+  assumed->bindings = binding->bindings;
+  assumed->arrivals = binding->arrivals;
+  assumed->terminal_scope_exit = binding->terminal_scope_exit;
+  assumed->frame_slot_range = binding->frame_slot_range;
+  assumed->ordinary_frame_approximation = access.value_or(binding->join);
+  assumed->approximation_at_join = !access;
+  assumed->preserve_ancestry = false;
+  tree.conditional_binding_join = std::move(assumed);
+}
+
 std::shared_ptr<const CloseFrameSelection> ProveCloseFrameSelection(const FilePhasedFunction& method,
     const FunctionTree& tree, const TreeFlow& flow, const CellPlan* cells,
     ClassCreator creator, const ClassCaptureParent& parent, EntryFrameCount frames, const CaptureCells* capture,

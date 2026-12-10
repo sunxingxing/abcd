@@ -80,7 +80,8 @@ void DescribeRecordFailure(const source::RecordSourceResult& result,
             {"frame_capture_ancestry_required", gap->preserve_ancestry}};
         if (gap->ordinary_frame_approximation) {
           item["approximation"] = "ordinary-lexical-bindings";
-          item["approximation_read_pc"] = gap->ordinary_frame_approximation->value;
+          item[gap->approximation_at_join ? "approximation_join_pc" : "approximation_read_pc"] =
+              gap->ordinary_frame_approximation->value;
         }
         DescribeArrivals(item, gap->arrivals);
         if (entry_access) item["frame_entry_access_pc"] = entry_access->value;
