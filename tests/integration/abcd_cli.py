@@ -28,12 +28,18 @@ def main():
             assert result.returncode == status, (args, result.returncode, result.stdout, result.stderr)
             return result
 
-        assert "d, decompile" in run().stdout
-        assert "inspect" in run("--help").stdout
-        assert "--output" in run("help", "decompile").stdout
-        assert "--require-complete" in run("decompile", "--help").stdout
-        assert run("d", "--help").stdout == run("help", "d").stdout == run("help", "decompile").stdout
-        assert "--json" in run("inspect", "-h").stdout
+        top_help = run("--help").stdout
+        assert top_help.isascii(), top_help
+        assert "d, decompile" in top_help and "inspect" in top_help
+        assert run().stdout == top_help
+        decompile_help = run("decompile", "--help").stdout
+        assert "--output" in decompile_help and "--require-complete" in decompile_help
+        assert "--workers" in decompile_help
+        assert decompile_help == run("d", "--help").stdout == run("help", "d").stdout
+        assert decompile_help == run("help", "decompile").stdout
+        inspect_help = run("inspect", "-h").stdout
+        assert "--json" in inspect_help
+        assert decompile_help in top_help and inspect_help in top_help
         assert re.fullmatch(r"abcd (?:[0-9a-f]{12,40}|source-archive)\n", run("--version").stdout)
         assert "Kind: dynamic" in run("inspect", sample.name).stdout
         report = json.loads(run("inspect", "--json", "--", "-sample.abc").stdout)
