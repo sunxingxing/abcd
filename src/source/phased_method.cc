@@ -650,7 +650,7 @@ std::optional<analysis::ExceptionBindingView> SelectFrameReads(const analysis::F
 // independent placement proofs before they can use this route.
 std::optional<FrameReadArrivals> ProjectRenewedFrameReads(const analysis::FramedValueInput& framed,
     const analysis::EnvironmentRenewalEvidence& owner, analysis::EntryFrameCount entry_frames,
-    PhaseBudget& quota) {
+    PhaseBudget& quota, std::optional<PhasedCaptureGap>* gap) {
   using namespace analysis;
   const auto topology = owner.VerifiedTopology();
   if (!topology || owner.flow.get() != &framed.flow || owner.ssa.get() != &framed.ssa ||
@@ -699,7 +699,16 @@ std::optional<FrameReadArrivals> ProjectRenewedFrameReads(const analysis::Framed
     const auto* cell = std::get_if<EnvironmentFrameCellAccess>(&observations[i].operation);
     const auto head = topology->before[site.phase.value];
     if (!before || !after || !cell || cell->kind != EnvironmentFrameAccessKind::kRead || !head ||
-        cell->address.depth.value < before->locals || cell->address.depth.value < after->locals) return {};
+        cell->address.depth.value < before->locals || cell->address.depth.value < after->locals) {
+      // A varying physical selection is a recovery boundary, not a value
+      // proof. Rebuild and verify the retained prefix before publishing it.
+      if (gap && before && !after && cell && cell->kind == EnvironmentFrameAccessKind::kRead && head) {
+        const auto& insn = framed.flow.instructions[framed.flow.nodes[site.phase.value].instruction.value];
+        *gap = PhasedCaptureGap{insn.origin.value_or(insn.pc), insn.pc, cell->address,
+            PhasedCaptureGapKind::kFrameSelection};
+      }
+      return {};
+    }
     const auto depth = [&](const CaptureChain& chain) {
       return std::uint64_t{chain.outer.value} + cell->address.depth.value - chain.locals;
     };
@@ -1328,7 +1337,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                               if (!checked) return;
                               const auto topology = *checked->VerifiedTopology();
                               bindings.Admit(topology.allocated_bytes); bindings.Step(topology.work);
-                              auto choices = ProjectRenewedFrameReads(framed, *checked, entry_frames, bindings);
+                              auto choices = ProjectRenewedFrameReads(framed, *checked, entry_frames, bindings, capture_gap);
                               if (!choices) return;
                               auto projected = checked->CopyTopology(bindings.Remaining());
                               auto* value = std::get_if<EnvironmentFlow>(&projected);

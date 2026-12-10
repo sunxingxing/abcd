@@ -155,17 +155,25 @@ function observePhased(open, bound, thrownAt, stopAt) {
   assert.equal(echo(), primary);
   try { events.push(['result', probe(bound, [], hooks)]); }
   catch (error) { assert.equal(error, injected); events.push(['threw']); }
-  assert.deepEqual(saved.map(fn => fn()), bound ? [0] : []);
+  assert.deepEqual(saved.map(fn => fn()), bound === 0 ? [] : [0]);
   return events;
 }
 
-async function checkPhasedCaptureGap(directory) {
-  const original = await load(phasedSource);
-  const input = join(directory, 'phased-frame.js');
-  writeFileSync(input, phasedSource);
+async function checkPhasedCaptureGap(directory, variant = 'plain') {
+  const carried = variant === 'carried' || variant === 'combined';
+  const defaults = variant === 'default' || variant === 'combined';
+  let source = carried ? phasedSource.replace('return { echo, probe };', `
+    function carry(bound, log) {
+      for (let i = 0; i < bound; ++i) log.save(() => i);
+    }
+    return { echo, probe, carry };`) : phasedSource;
+  if (defaults) source = source.replace('probe(bound,', 'probe(bound = 1,');
+  const original = await load(source);
+  const input = join(directory, 'phased-frame-' + variant + '.js');
+  writeFileSync(input, source);
   let retained = 0, gaps = 0;
   for (const opt of [0, 2]) {
-    const stem = join(directory, 'phased-frame-O' + opt);
+    const stem = join(directory, 'phased-frame-' + variant + '-O' + opt);
     const abc = stem + '.abc', listing = stem + '.pa', edited = stem + '-missing-pop.abc';
     execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
       '--record-name=phased-frame', '--opt-level=' + opt, '--output=' + abc, input]);
@@ -199,10 +207,16 @@ async function checkPhasedCaptureGap(directory) {
     assert.match(text, /\.effect\([^\n]+\);\n\s+[^\n]+\.finish;\n\s+\/\* UNRECOVERED: unresolved binding; PC \d+ \*\//);
     assert.doesNotMatch(text, /\.finish\(/);
     const recovered = await load(text);
-    for (const bound of [0, 1]) {
+    assert.equal(recovered({}, {}).probe.length, original({}, {}).probe.length);
+    if (carried) {
+      const saved = [];
+      recovered({}, {}).carry(3, {save(fn) { saved.push(fn); }});
+      assert.deepEqual(saved.map(fn => fn()), [0, 1, 2]);
+    }
+    for (const bound of defaults ? [0, 1, undefined] : [0, 1]) {
       assert.deepEqual(observePhased(recovered, bound), observePhased(original, bound));
       ++retained;
-      for (const thrownAt of bound ? ['inner', 'outer'] : ['outer']) {
+      for (const thrownAt of bound || (defaults && bound === undefined) ? ['inner', 'outer'] : ['outer']) {
         for (const stopAt of ['catch', 'get finish']) {
           assert.deepEqual(observePhased(recovered, bound, thrownAt, stopAt),
             observePhased(original, bound, thrownAt, stopAt));
@@ -217,8 +231,8 @@ async function checkPhasedCaptureGap(directory) {
       }
     }
   }
-  assert.equal(retained, 16);
-  assert.equal(gaps, 6);
+  assert.equal(retained, defaults ? 26 : 16);
+  assert.equal(gaps, defaults ? 10 : 6);
   return {retained, gaps};
 }
 
@@ -286,7 +300,10 @@ try {
   assert.equal(retained, 68);
   assert.equal(gaps, 8);
   const phased = await checkPhasedCaptureGap(directory);
-  console.log(`${retained + phased.retained} retained traces, ${gaps + phased.gaps} gap prefixes and two crossed-edge rejections`);
+  const carried = await checkPhasedCaptureGap(directory, 'carried');
+  const defaults = await checkPhasedCaptureGap(directory, 'default');
+  const combined = await checkPhasedCaptureGap(directory, 'combined');
+  console.log(`${retained + phased.retained + carried.retained + defaults.retained + combined.retained} retained traces, ${gaps + phased.gaps + carried.gaps + defaults.gaps + combined.gaps} gap prefixes and two crossed-edge rejections`);
 } finally {
   rmSync(directory, {recursive:true, force:true});
 }

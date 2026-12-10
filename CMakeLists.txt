@@ -780,6 +780,12 @@ if(BUILD_TESTING)
     target_include_directories(isa_coverage_probe PRIVATE tools)
     target_link_libraries(isa_coverage_probe PRIVATE abcd_source abcd_analysis abcd_corpus abcd_json abcd_process)
     find_package(Python3 COMPONENTS Interpreter REQUIRED)
+    if(ABCD_NODE_EXECUTABLE AND EXISTS "${ABCD_COLLECTION_COMMONLIBS_ABC}")
+      add_test(NAME recent_activity_prefix_source_test COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/recent_activity_prefix.py
+        $<TARGET_FILE:abc_structure> "${ABCD_COLLECTION_COMMONLIBS_ABC}" "${ABCD_NODE_EXECUTABLE}")
+      set_tests_properties(recent_activity_prefix_source_test PROPERTIES TIMEOUT 180)
+    endif()
     add_test(NAME grouping_bytecode_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/grouping_bytecode_test.py)
     add_test(NAME isa_deprecated_evidence_test COMMAND ${Python3_EXECUTABLE}
