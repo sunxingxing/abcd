@@ -28,9 +28,15 @@ if(marker EQUAL -1)
   message(FATAL_ERROR "declaration view not labeled")
 endif()
 execute_process(COMMAND "${ABCD_STRUCTURE}" "${root}/input/dynamic.abc" "${root}/output"
-  RESULT_VARIABLE status OUTPUT_QUIET ERROR_QUIET)
-if(status EQUAL 0)
-  message(FATAL_ERROR "existing destination overwritten")
+  RESULT_VARIABLE status OUTPUT_VARIABLE repeated_report ERROR_VARIABLE repeated_error)
+if(NOT status EQUAL 0)
+  message(FATAL_ERROR "collision export failed: ${repeated_error}")
+endif()
+string(JSON repeated_output GET "${repeated_report}" output)
+file(READ "${root}/output/manifest.json" unchanged_manifest)
+if(repeated_output STREQUAL "${root}/output" OR NOT EXISTS "${repeated_output}/manifest.json" OR
+   NOT unchanged_manifest STREQUAL manifest)
+  message(FATAL_ERROR "existing destination overwritten or collision output missing")
 endif()
 execute_process(COMMAND "${ABCD_STRUCTURE}" "${root}/input/static.abc" "${root}/static-output"
   RESULT_VARIABLE status OUTPUT_QUIET ERROR_QUIET)

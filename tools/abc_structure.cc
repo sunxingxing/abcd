@@ -39,7 +39,7 @@
 #include "record_pipeline.h"
 #include "record_source_cache.h"
 #include "source_cli_options.h"
-#include "staged_tree.h"
+#include "export_directory.h"
 #include "record_failure_json.h"
 #include "../src/source/method_performance.h"
 #include "../src/abc/metadata_cursor.h"
@@ -89,7 +89,6 @@ int Fail(ExportError kind, std::uint32_t entity = 0) {
                               {"entity", entity}});
   return EXIT_FAILURE;
 }
-using tools::StagedTree;
 
 std::string PathText(const std::filesystem::path& path) {
   const auto text = path.u8string();
@@ -339,7 +338,7 @@ bool CanOverlapStaggeredRecord() {
 }
 
 int Export(const std::filesystem::path& input,
-           const std::filesystem::path& output, SourceMode mode, source::SourceContract contract,
+           std::filesystem::path output, SourceMode mode, source::SourceContract contract,
            const tools::ProcessLimit& limit, bool debug_artifacts, Shard shard,
            std::optional<abc::EntityOffset> performance_method, unsigned requested_workers, bool performance_summary,
            abc::BundleDescriptor bundle_descriptor, const source::HostOperationBindings* host,
@@ -348,8 +347,7 @@ int Export(const std::filesystem::path& input,
   // The value-tree route is the only source route; without it only record
   // structure and declarations are exported.
   const bool emit_source = mode == SourceMode::kValueTree;
-  if (output.filename().empty() ||
-      std::filesystem::exists(std::filesystem::symlink_status(output))) {
+  if (output.filename().empty()) {
     if (format == ResultFormat::kText)
       WritePath(std::cerr << "abcd: choose a new output directory with -o (requested ", output) << ")\n";
     return Fail(ExportError::kDestination);
@@ -499,13 +497,24 @@ int Export(const std::filesystem::path& input,
       source_paths = std::get<std::vector<structure::RecordSourcePath>>(std::move(planned));
     }
   }
-  const auto parent = output.parent_path();
-  if (!parent.empty()) std::filesystem::create_directories(parent);
-  StagedTree tree(output);
-  if (tree.path.empty()) return Fail(ExportError::kOutput);
+  // Validate report encoding before creating any output. Files become visible
+  // immediately and remain available after a failed or interrupted export.
+  static_cast<void>(nlohmann::json(PathText(output)).dump());
+  std::error_code output_error;
+  auto directory = tools::CreateExportDirectory(output, output_error);
+  if (directory.empty()) {
+    tools::WriteExportDiagnostic({{"requested_output", PathText(output)},
+        {"system_error", output_error.value()}});
+    return Fail(ExportError::kOutput);
+  }
+  output = std::move(directory);
+  if (format == ResultFormat::kText)
+    WritePath(std::cout << "Output: ", output) << std::endl;
+  else
+    tools::WriteExportDiagnostic({{"event", "export_started"}, {"output", PathText(output)}});
   std::ofstream manifest;
   if (debug_artifacts) {
-    manifest.open(tree.path / "manifest.json", std::ios::binary);
+    manifest.open(output / "manifest.json", std::ios::binary);
     // Schema 2: single value-tree route; failures carry an explicit
     // source_failure_domain instead of a result-variant index.
     manifest << "{\"schema\":2,\"view\":\""
@@ -639,7 +648,7 @@ int Export(const std::filesystem::path& input,
   // Archive paths include the entity ID. Source paths already passed file-wide
   // collision checks. Only the manifest needs to preserve input order.
   const bool reorder = debug_artifacts && emit_source && workers > 1;
-  if (reorder && !rows.Reorder(tree.path, selected.size())) return Fail(ExportError::kOutput);
+  if (reorder && !rows.Reorder(output, selected.size())) return Fail(ExportError::kOutput);
   auto write = [&](std::size_t ordinal, const PreparedRecord& prepared) {
     const auto record_index = selected[ordinal].index;
     const auto& record = index->records[record_index];
@@ -658,11 +667,11 @@ int Export(const std::filesystem::path& input,
         return rows.Append(ordinal, failed) ? EXIT_SUCCESS : Fail(ExportError::kOutput, record.offset.value);
       }
       const auto stem = std::filesystem::path("records") / path->stem;
-      std::filesystem::create_directories((tree.path / stem).parent_path());
+      std::filesystem::create_directories((output / stem).parent_path());
       const auto metadata_path = stem.string() + ".record.json";
       const auto declaration_path = stem.string() + ".d.ts";
-      std::ofstream metadata(tree.path / metadata_path, std::ios::binary);
-      std::ofstream declarations(tree.path / declaration_path, std::ios::binary);
+      std::ofstream metadata(output / metadata_path, std::ios::binary);
+      std::ofstream declarations(output / declaration_path, std::ios::binary);
       if (!metadata || !declarations)
         return Fail(ExportError::kOutput, record.offset.value);
       std::optional<structure::RecordModuleStructure> resolved_module;
@@ -702,16 +711,15 @@ int Export(const std::filesystem::path& input,
         declarations.close();
         // A write that only failed while flushing is an output fault too.
         output_fault |= !metadata || !declarations;
-        // The partial record is withdrawn; a failed removal would publish it.
-        std::error_code removed_metadata, removed_declarations;
-        std::filesystem::remove(tree.path / metadata_path, removed_metadata);
-        std::filesystem::remove(tree.path / declaration_path, removed_declarations);
-        if (output_fault || removed_metadata || removed_declarations) {
+        // Live files may already be open in another program. Keep partial
+        // diagnostics and describe them as failed, never as complete records.
+        if (output_fault) {
           tools::WriteExportDiagnostic({{"structure_failure", typed}, {"entity", failure.entity.value}});
           return Fail(ExportError::kOutput, record.offset.value);
         }
         typed["entity"] = failure.entity.value;
-        nlohmann::json failed{{"entity", record.offset.value}, {"structure_failure", typed}};
+        nlohmann::json failed{{"entity", record.offset.value}, {"structure_failure", typed},
+            {"partial_metadata", metadata_path}, {"partial_declarations", declaration_path}};
         return rows.Append(ordinal, failed) ? EXIT_SUCCESS : Fail(ExportError::kOutput, record.offset.value);
       }
       metadata.close();
@@ -804,8 +812,8 @@ int Export(const std::filesystem::path& input,
         if (const auto* artifact = std::get_if<source::PrintedSource>(&built)) {
           if (debug_artifacts) tools::DescribeRecordFailure(built, record_manifest);
           std::filesystem::create_directories(
-              (tree.path / source_stem).parent_path());
-          std::ofstream source_file(tree.path / source_path, std::ios::binary);
+              (output / source_stem).parent_path());
+          std::ofstream source_file(output / source_path, std::ios::binary);
           source_file << artifact->text;
           source_file.close();
           if (!source_file) return Fail(ExportError::kOutput, record.offset.value);
@@ -827,7 +835,7 @@ int Export(const std::filesystem::path& input,
           record_manifest[key] = source_path;
           if (debug_artifacts) {
             const auto map_stem = std::filesystem::path("positions") / source_record_path->stem;
-            if (!WritePositionMaps(tree.path, map_stem, record.offset, *artifact, record_manifest))
+            if (!WritePositionMaps(output, map_stem, record.offset, *artifact, record_manifest))
               return Fail(ExportError::kOutput, record.offset.value);
             record_manifest["source_contract"] = source::SourceContractName(artifact->contract);
             if (artifact->host_realm)
@@ -876,7 +884,6 @@ int Export(const std::filesystem::path& input,
   // requested diagnostics. Preserve the existing positional export protocol.
   const bool empty_export = !written && !incomplete && !approximate && format != ResultFormat::kLegacyJson;
   const bool strict_failure = require_complete && (!written || incomplete || approximate || without_source);
-  const bool publish = !empty_export || debug_artifacts;
   nlohmann::json counts{
       {"records", index->records.size()}, {"methods", totals.methods},
       {"record_fields", totals.fields},   {"module_requests", totals.requests},
@@ -891,10 +898,8 @@ int Export(const std::filesystem::path& input,
     if (approximate) counts["approximate"] = approximate;
   }
   if (file.CheckUnchanged()) return Fail(ExportError::kChanged);
-  // Validate all report text before publishing; a non-UTF-8 Linux path must
-  // not turn a successfully published tree into a reported serialization error.
   auto report_fields = nlohmann::json{
-      {"output", publish ? nlohmann::json(PathText(output)) : nlohmann::json(nullptr)},
+      {"output", PathText(output)},
       {"counts", counts}, {"workers", workers}};
   if (format == ResultFormat::kJson) {
     report_fields["recovery"] = {{"selected", selected.size()}, {"complete", written},
@@ -927,22 +932,9 @@ int Export(const std::filesystem::path& input,
   tools::ReportProcessMemory(report_fields, limit);
   const auto report = report_fields.dump();
   CheckProcessMemory();
-  std::error_code publication_error;
-  if (publish && !tree.Publish(output, publication_error)) {
-    if (format == ResultFormat::kText) {
-      WritePath(std::cerr << "abcd: cannot publish output directory: ", output)
-          << " (system error " << publication_error.value() << ")\n";
-      WritePath(std::cerr << "Recovered files retained at: ", tree.path) << '\n';
-    }
-    tools::WriteExportDiagnostic({{"error", static_cast<unsigned>(ExportError::kDestination)},
-        {"entity", 0}, {"retained_output", PathText(tree.path)},
-        {"system_error", publication_error.value()}});
-    return EXIT_FAILURE;
-  }
   if (format != ResultFormat::kText) {
     std::cout << report << '\n';
   } else {
-    if (publish) WritePath(std::cout << "Output: ", output) << '\n';
     std::cout << "Records: " << written << " complete, " << incomplete << " incomplete, "
               << approximate << " approximate, " << structural_only << " structure-only, "
               << without_source << " without source (" << workers << " workers)\n";
@@ -955,8 +947,7 @@ int Export(const std::filesystem::path& input,
     else
       std::cerr << (!written ? "no complete source files were recovered" :
           "selected records include incomplete, approximate, or missing source");
-    if (publish) WritePath(std::cerr << ". Output directory: ", output) << '\n';
-    else std::cerr << ". No output directory was created.\n";
+    WritePath(std::cerr << ". Output directory: ", output) << '\n';
   }
   if (!debug_artifacts && (empty_export || (format == ResultFormat::kText &&
                                             (incomplete || approximate || without_source))))
@@ -984,7 +975,7 @@ void PrintHelp(std::ostream& out, Command command) {
          "Export recovered source. If no source is recovered, exit 3.\n"
          "Use --debug-artifacts to retain per-record diagnostics.\n\n"
          "Options\n"
-         "  -o, --output <dir>   New output directory (default: <input-stem>.decompiled beside input)\n"
+         "  -o, --output <dir>   Output directory (default: <filename>_YYYYMMDD_HHMMSS_ffffff beside input)\n"
          "  -j, --workers <n>   Compute workers, 1 to 8 (default: auto, up to 8)\n"
          "      --json          Print a machine-readable result\n"
          "      --require-complete  Exit 3 if source recovery is incomplete or empty\n"
@@ -1246,9 +1237,7 @@ int Run(std::span<const std::string_view> args) {
   if (!input) return error("an input ABC file is required");
   if (!inspect && !output) {
     if (legacy) return error("an output directory is required");
-    auto name = input->stem();
-    name += ".decompiled";
-    output = input->parent_path() / name;
+    output = tools::DefaultExportPath(*input);
   }
   if ((language_source || performance_method || performance_summary) && mode != SourceMode::kValueTree)
     return error("this option requires source export; add --value-source");

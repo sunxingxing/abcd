@@ -21,7 +21,7 @@ record 结构和部分函数体可输出源码。解码、方法体源码准入�
 ## 导出反编译源码
 
 ```bash
-abcd d app.abc                            # 导出到 ABC 旁边的 app.decompiled/
+abcd d app.abc                            # 导出到 ABC 旁边的 app.abc_YYYYMMDD_HHMMSS_ffffff/
 abcd d app.abc -o app-source -j 8          # 指定输出目录和并发数
 abcd inspect app.abc                      # 查看 ABC 类型、版本和字节数
 abcd d app.abc -o app-debug --debug-artifacts
@@ -31,8 +31,12 @@ abcd d --help                             # 只查看反编译选项
 abcd --version                            # 查看构建版本
 ```
 
-`d` 是 `decompile` 的简写。该命令默认只写源码，并自动选择最多 8 个 worker。输出目录必须是新目录；
-重复执行时可用 `-o` 指定另一个目录。需要记录清单、结构和源码位置映射时，
+`d` 是 `decompile` 的简写。该命令默认只写源码，并自动选择最多 8 个 worker。默认目录使用完整输入文件名和本地时间，精确到微秒，例如
+`modules.abc_20261210_224508_123456`；无扩展名或其他扩展名也原样保留。
+默认或 `-o` 指定的目录已存在时，追加随机字符串创建新目录，不覆盖原目录。
+程序从开始写入就使用最终目录并显示其路径；可以在反编译途中打开生成文件。
+结束时不重命名目录，失败或中断也不删除已生成文件。目录出现不代表任务已经完成，
+应检查退出码、最后的汇总和各文件的恢复状态。需要记录清单、结构和源码位置映射时，
 添加 `--debug-artifacts`。路径含空格时用引号包住，文件名以短横线开头时可用
 `--`，例如 `abcd d -- -app.abc`。
 
@@ -52,10 +56,10 @@ Windows 支持含中文的输入文件、输入目录和输出目录。PowerShel
 | `0` | 命令执行成功。默认导出允许部分恢复、近似恢复或缺失源码。 |
 | `1` | 命令未能正常运行，例如无法读取输入或写入输出。 |
 | `2` | 正式命令的参数错误。 |
-| `3` | `decompile` 没有恢复出源码，或 `--require-complete` 检测到源码不完整、近似、缺失或没有完整源码。已恢复的文件仍会发布。 |
+| `3` | `decompile` 没有恢复出源码，或 `--require-complete` 检测到源码不完整、近似、缺失或没有完整源码。已恢复的文件仍会保留。 |
 
-没有任何源码时，`decompile` 会说明原因并省去空输出目录，JSON 的 `output` 为
-`null`。指定 `--debug-artifacts` 时仍可在输出目录中查看 `manifest.json`。
+没有任何源码时，`decompile` 会说明原因并保留空输出目录，JSON 的 `output` 仍是
+实际目录。JSON 模式在标准错误中先发送 `export_started` 事件及该路径，标准输出仍是一份最终结果。指定 `--debug-artifacts` 时仍可在输出目录中查看 `manifest.json`。
 严格检查应用于本次选中的记录，纯结构记录允许保留。`inspect` 的类型判断可帮助确认输入格式。
 
 查看耗时可运行 `abcd d app.abc -o app-timing -j 8 --performance-summary`。
