@@ -1287,8 +1287,11 @@ class Derivation {
       const bool scope_exit = replay_ == CompletionReplay::kAllProtocols &&
           in_.Bound() && IsLexicalScopeExit(instruction);
       if (!scope_exit && replay_ == CompletionReplay::kAllProtocols &&
-          node.phase == ExceptionPhase::kBefore && loop && !Inside(*loop,n) && !BoundaryTransport(n)) {
-        const auto boundary=ObservedContinuation(n,*loop,stamp,after_close);
+          node.phase == ExceptionPhase::kBefore && (!loop || !Inside(*loop,n)) && !BoundaryTransport(n)) {
+        // A headerless iteration can still have an ordinary continuation
+        // after close. Its lexical placement is verified separately from
+        // the close outcome and original operand producers.
+        const auto boundary=ObservedContinuation(n,loop,stamp,after_close);
         const auto edge=continuation_arrivals_[boundary.value].edge;
         return {{PendingCompletionKind::kBreak,{},boundary},edge.source,edge,continuation,{},true};
       }
@@ -1303,7 +1306,7 @@ class Derivation {
       incoming={n,0};n=next;
     }
   }
-  ExceptionNodeId ObservedContinuation(ExceptionNodeId action,LoopId loop,std::uint32_t stamp,
+  ExceptionNodeId ObservedContinuation(ExceptionNodeId action,std::optional<LoopId> loop,std::uint32_t stamp,
       std::uint32_t after_close) {
     auto boundary=action;
     auto first=continuation_arrivals_[action.value].order;
@@ -1315,7 +1318,7 @@ class Derivation {
       const auto* origin=std::get_if<InstructionValue>(&in_.ssa.Values()[value.value].origin);
       if(!origin)return;
       const auto before=before_[Node({origin->instruction.value}).instruction.value];
-      if(!before || stamps_[before->value]!=stamp || Inside(loop,*before))return;
+      if(!before || stamps_[before->value]!=stamp || (loop && Inside(*loop,*before)))return;
       const auto position=continuation_arrivals_[before->value].order;
       if(position>=after_close && position<first){boundary=*before;first=position;}
     };

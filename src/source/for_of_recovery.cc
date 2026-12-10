@@ -457,7 +457,8 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
   const auto frame_returns = tree.close_frame_selection ? std::span{tree.close_frame_selection->returns}
       : std::span<const StmtId>{};
   std::pmr::vector<std::optional<std::uint32_t>> bound_closes(&scratch);
-  if (has_ark_close || !native.enclosing_breaks.empty() || !native.yield_returns.empty() || !frame_returns.empty()) {
+  if (has_ark_close || !native.enclosing_breaks.empty() || !native.yield_returns.empty() ||
+      !native.retained_returns.empty() || !frame_returns.empty()) {
     budget.Step(native.view.closes.size()+f.iteration_closes.size());
     bound_closes.resize(native.view.closes.size());
     if (has_ark_close || !native.enclosing_breaks.empty() || !frame_returns.empty())
@@ -529,17 +530,27 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
       budget.Step();
       const auto unit = returned.close.value;
       Need(unit < native.view.closes.size() && native.view.closes[unit] &&
-          native.view.closes[unit]->requires_finalizer && unit < bound_closes.size() && bound_closes[unit]);
+          native.view.closes[unit]->requires_finalizer && unit < bound_closes.size());
       Need(unit < native.closes.size() && native.closes[unit] == returned.statement &&
           returned.statement.value < statement_actions.size() && returned.guard.value < f.statements.size() &&
           returned.cleanup.value < f.statement_semantics.size());
       const auto& action = statement_actions[returned.statement.value];
-      const auto selected = *bound_closes[unit];
+      Need(action && action->kind == OriginalStatementKind::kReturn && action->action.normal == f.terminal);
+      // The source return represents the original close followed by a
+      // retained return corridor. Its projected abrupt edge is a jump to the
+      // iterator's break-close entry, even for a native single-pass iterator.
+      const auto entry = ArcTarget(f, action->action.before, FlowCompletion::kJump, budget);
+      Need(entry.value < close_entries.size() && close_entries[entry.value]);
+      const auto selected = *close_entries[entry.value];
       const auto& actual = f.iteration_closes[selected];
       const auto& cleanup = f.statement_semantics[returned.cleanup.value];
+      const auto protocol = native.view.closes[unit]->protocol;
+      Need(protocol.value < native.statements.size());
       Need(!retained_returns[selected] && actual.pending == PendingCompletionKind::kBreak &&
+          actual.loop == native.statements[protocol.value] &&
           actual.target == f.statements[returned.guard.value] && cleanup && cleanup->normal_exit == f.terminal &&
-          action && action->kind == OriginalStatementKind::kReturn && action->action.normal == f.terminal);
+          (!bound_closes[unit] || bound_closes[unit] == selected));
+      bound_closes[unit] = selected;
       retained_returns[selected] = 1;
     }
   }
