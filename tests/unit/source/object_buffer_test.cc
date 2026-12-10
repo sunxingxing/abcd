@@ -244,7 +244,19 @@ int main() {
                                         abc::ClassMethodKind::kSetter));
       } else
         test::Check(!value.setter);
-      analysis::SemanticBudget exact{plan.allocated_bytes, plan.work};
+      // The projection reports the storage it keeps. The read also needs
+      // temporary discovery and corridor storage before that handoff.
+      std::size_t low = 0;
+      std::size_t high = analysis::SemanticBudget{}.bytes;
+      while (low + 1 < high) {
+        const auto mid = low + (high - low) / 2;
+        if (std::holds_alternative<source::ObjectDescriptorPlan>(
+                source::ReadObjectDescriptors(graph, constants, {mid, plan.work})))
+          high = mid;
+        else
+          low = mid;
+      }
+      analysis::SemanticBudget exact{high, plan.work};
       test::Check(std::holds_alternative<source::ObjectDescriptorPlan>(
           source::ReadObjectDescriptors(graph, constants, exact)));
       --exact.work;
@@ -255,11 +267,15 @@ int main() {
                   .cause) == source::ObjectDescriptorError::kWorkLimit);
       ++exact.work;
       --exact.bytes;
-      test::Check(
-          std::get<source::ObjectDescriptorError>(
-              std::get<source::ObjectDescriptorReadFailure>(
-                  source::ReadObjectDescriptors(graph, constants, exact))
-                  .cause) == source::ObjectDescriptorError::kResourceLimit);
+      const auto shortage = std::get<source::ObjectDescriptorReadFailure>(
+          source::ReadObjectDescriptors(graph, constants, exact));
+      test::Check(std::visit([](const auto& cause) {
+        using Cause = std::decay_t<decltype(cause)>;
+        if constexpr (std::is_same_v<Cause, source::BodyEmitFailure>)
+          return cause.kind == source::BodyEmitError::kResourceLimit;
+        else
+          return cause == Cause::kResourceLimit;
+      }, shortage.cause));
       if (installations > 200)
         test::Check(plan.work < 3 * previous_adapter_work);
       previous_adapter_work = plan.work;
@@ -329,14 +345,14 @@ int main() {
         control, evaluation, syntax, resolved.View())));
     source::LiteralPlan staged;
     staged.objects.push_back({{0}, 0, 0, source::LiteralForm::kStatements});
-    test::Check(!source::CheckStagedLiteralNames(staged, resolved.View(), resolved.names,
+    test::Check(!source::CheckStagedLiteralNames(staged, {}, resolved.View(), resolved.names,
         [](std::uint64_t) {}, [](std::size_t, std::size_t) {}));
     auto data_control = resolved;
     for (auto& property : data_control.properties) property.value = source::TreeLiteral{source::NullLiteral{}};
-    test::Check(source::CheckStagedLiteralNames(staged, data_control.View(), data_control.names,
+    test::Check(source::CheckStagedLiteralNames(staged, {}, data_control.View(), data_control.names,
         [](std::uint64_t) {}, [](std::size_t, std::size_t) {}));
     for (auto& property : data_control.properties) property.value = source::BufferedMethodConstant{};
-    test::Check(source::CheckStagedLiteralNames(staged, data_control.View(), data_control.names,
+    test::Check(source::CheckStagedLiteralNames(staged, {}, data_control.View(), data_control.names,
         [](std::uint64_t) {}, [](std::size_t, std::size_t) {}));
 
     if (slot > kAccessorSlot + 1) test::Check(buffer.work < previous_work * 3);

@@ -216,7 +216,8 @@ std::uint64_t Phased(unsigned count, bool copies = false, bool split = false, bo
   const auto build = [&](SemanticBudget budget = {}) { return BuildPhasedEvaluationPlan(graph,budget); };
   const auto built = build(kScaleBudget); test::Check(std::holds_alternative<EvaluationPlan>(built));
   const auto& plan = std::get<EvaluationPlan>(built);
-  test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedEvaluationPlan(graph,plan,kScaleBudget)));
+  const auto verified = VerifyPhasedEvaluationPlan(graph, plan, kScaleBudget);
+  test::Check(std::holds_alternative<std::uint64_t>(verified));
   test::Check(std::holds_alternative<CallPlan>(BuildPhasedCallPlan(graph,plan,kScaleBudget)) == !foreign);
   if (!foreign) test::Check(plan.phase_selections.size() == count);
   TreeCheckBudget indexing(kScaleBudget);
@@ -237,7 +238,10 @@ std::uint64_t Phased(unsigned count, bool copies = false, bool split = false, bo
       if (plan.operations[i].kind != EvaluationKind::kCellGuard) continue;
       auto forged = plan; forged.operations[i].kind = EvaluationKind::kElidedPure;
       test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph,forged)));
-      forged = plan; forged.cells->initialization.reads.assign(forged.cells->initialization.reads.size(), {});
+      forged = plan;
+      auto missing_reads = std::make_shared<CellEvaluation>(*plan.cells);
+      missing_reads->initialization.reads.assign(missing_reads->initialization.reads.size(), {});
+      forged.cells = std::move(missing_reads);
       test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph,forged)));
       auto wrong = graph;
       const auto value = std::get<ValueId>(wrong.uses[wrong.ops[i].first_use.value].operand);
@@ -246,8 +250,14 @@ std::uint64_t Phased(unsigned count, bool copies = false, bool split = false, bo
       test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(wrong,plan)));
     }
   }
-  test::Check(std::holds_alternative<EvaluationPlan>(build({kScaleBudget.bytes,plan.work})));
-  test::Check(std::get<EvaluationFailure>(build({kScaleBudget.bytes,plan.work-1})) == EvaluationError::kWorkLimit);
+  // A successful plan records work across optional attempts. A tighter
+  // builder grant can change their order or availability. Check the exact
+  // verifier boundary on the original, unchanged plan.
+  const auto verified_work = std::get<std::uint64_t>(verified);
+  const auto exact_verification = VerifyPhasedEvaluationPlan(graph, plan, {kScaleBudget.bytes, verified_work});
+  test::Check(std::get<std::uint64_t>(exact_verification) == verified_work);
+  test::Check(std::get<EvaluationFailure>(
+      VerifyPhasedEvaluationPlan(graph, plan, {kScaleBudget.bytes, verified_work - 1})) == EvaluationError::kWorkLimit);
   std::cout << "phased " << count << ' ' << plan.work << '\n';
   return plan.work;
 }
@@ -284,7 +294,9 @@ int main() {
   const auto base = IndexPhiExpressionInputs(value_call, *value_plan.phis, {}, {}, scratch, value_plan.aliases);
   const auto proved = IndexPhiExpressionInputs(value_call, *value_plan.phis, {}, {}, scratch, value_plan.aliases, &value_plan);
   auto unproved = value_plan;
-  unproved.cells->initialization.reads.assign(unproved.cells->initialization.reads.size(), {});
+  auto missing_reads = std::make_shared<CellEvaluation>(*value_plan.cells);
+  missing_reads->initialization.reads.assign(missing_reads->initialization.reads.size(), {});
+  unproved.cells = std::move(missing_reads);
   const auto revoked = IndexPhiExpressionInputs(value_call, *unproved.phis, {}, {}, scratch, unproved.aliases, &unproved);
   unsigned captured = 0;
   for (unsigned i = 0; i < value_call.ops.size(); ++i) {

@@ -15,8 +15,8 @@ const cases = [
   {label: 'literal-call-suffix-chain', input: "host.enabled && (flag.first || ['all','self'].includes(host.a ?? '') || ['all','self'].includes(host.b ?? ''))", suffix: true},
   {label: 'nested-or', input: 'host.a ? host.b || host.c || host.d : flag.first'},
   {label: 'nested-comparison', input: 'host.a ? !host.b || host.c === undefined || host.d : flag.first'},
-  {label: 'scoped-compound', input: compound, mayRefuse: [0]},
-  {label: 'captured-compound', input: compound, captured: true, mayRefuse: [0]},
+  {label: 'scoped-compound', input: compound, mayRefuse: [0], logicalInputRefusal: true},
+  {label: 'captured-compound', input: compound, captured: true, mayRefuse: [0], logicalInputRefusal: true},
   {label: 'previous-direct', input: 'host.a ? host.b || host.c : flag.first'},
   {label: 'explicit-catch', input: compound, caught: true, mayRefuse: [0, 2]},
 ];
@@ -190,7 +190,21 @@ try {
       assert.equal(records.length, 1, label);
       const [record] = records;
       if (!record.source_complete && fixture.mayRefuse?.includes(level)) {
-        assert(record.source_failure?.call_reference, label);
+        const failure = record.source_failure;
+        assert.equal(record.source, undefined, label);
+        assert.equal(failure?.class, 'unproved', label);
+        if (fixture.logicalInputRefusal) {
+          // An O0 predicate can fail before call planning when its retained
+          // arm has no proved logical-input placement.
+          const logicalInput = 4; // EvaluationObligation::kLogicalInput
+          const ownership = 5; // EvaluationError::kOwnership
+          assert.equal(failure.evaluation?.obligation, logicalInput, label);
+          assert.ok(failure.causes.some(cause =>
+            cause.domain === 'abcd::source::EvaluationError' && cause.value === ownership), label);
+          assert.ok(Number.isInteger(failure.evaluation.selection_edge), label);
+        } else {
+          assert.ok(failure.call_reference, label);
+        }
         continue;
       }
       assert.equal(record.source_complete, true, label);

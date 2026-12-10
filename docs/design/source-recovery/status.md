@@ -1,5 +1,37 @@
 # 当前状态
 
+## CTest 测试修复与生成器默认参数（2026-12-10）
+
+- 首轮使用 `d1c2da017` 和已有工作区修改重新构建全部测试目标。实际选择
+  1,407 项，其中 1,395 通过、10 失败、2 跳过。另有 60 项整包语料用例继续
+  暂停，`ABCD_BIG_ABC_REGRESSION=OFF`，未执行 big.abc 测试。
+  [首轮 CTest](../../../artifacts/decompile/ctest-current-1210/ctest.xml) ·
+  [暂停用例名单](../../../artifacts/decompile/ctest-current-1210/excluded.json)
+- 排除原有生产修改后，API 12 beta1 O2 的异步生成器默认参数实编译夹具
+  可重复触发 `TreeStructureError` 导致的 SIGABRT。移除生成器设置指令后的
+  方法体不能再用于判断函数类型。分相参数证明现消费方法上下文已经验证的
+  `CallableKind`，保持生成器默认值的调用时机，并在函数族构建边界把
+  默认签名的结构/资源错误转为类型化失败。回归覆盖 API 12 beta1/beta3、
+  O0/O2、普通 async 方法和函数、捕获闭包、对象分配及副作用默认值。
+  最终构建的定向预检通过 272 次行为对照。
+  [崩溃复现](../../../artifacts/decompile/ctest-generator-default-crash-1210/trace.log) ·
+  [定向预检](../../../artifacts/decompile/ctest-final-1210/preflight.xml)
+- 三个 C++ 用例同步了当前的函数签名及不可变证明接口。守卫调用保留提前读取、
+  catch 状态及重复实参的反例，在已有安全调用方案时独立复核该方案。
+  守卫分支和对象描述符分别检查固定计划的复核工作边界和实际临时分配边界；
+  800 区域的选择夹具用当前预算构建，仍检查首次资源拒绝及比例扩展。
+- 谓词和闭包夹具分别核对类型化逻辑输入拒绝及默认近似标记。
+  异步生成器 finally 的两项待支持夹具保持原有跳过协议，额外核对
+  `GeneratorCompletionCheck::kCompletionCatch` 诊断。两个接近方法时限的
+  真实记录测试改为 CTest 串行调度。Widget 和加载异常只导出断言使用的记录，
+  继续执行配对行为与变异检查。
+- 最终复跑 1,407 项，1,403 通过、0 失败、4 跳过。两项异步生成器 finally
+  和两项迭代器 finally 共用各自已有的待支持协议，仍核对诊断和参考行为。
+  [最终统计](../../../artifacts/decompile/ctest-final-1210/summary.json) ·
+  [CTest 逐项结果](../../../artifacts/decompile/ctest-final-1210/ctest.xml)
+- 最终验证排除了原有且与本次修复无关的帧读取实验。生产补丁、底层版本
+  和二进制摘要见 [验证构建标识](../../../artifacts/decompile/ctest-final-1210/identity.json)。
+
 ## 七个指定记录的默认条件帧近似发布（2026-12-10）
 
 - 按用户顺序验证 AppHistoryDataUtil、BasePermissionStrategy、

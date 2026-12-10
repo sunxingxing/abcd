@@ -218,18 +218,9 @@ class Proof {
   }
 
  private:
-  // A default that cannot be a native initializer stays in the body exactly
-  // as compiled. A generator is the exception: its tests run at the call, and
-  // in the body they would be delayed to the first next().
-  bool Generator() {
-    for (const auto& site : body_.instructions) {
-      q_.Step();
-      if (site.decoded.opcode == abc::Opcode::kCREATEGENERATOROBJ_V8 ||
-          site.decoded.opcode == abc::Opcode::kCREATEASYNCGENERATOROBJ_V8)
-        return true;
-    }
-    return false;
-  }
+  // A generator evaluates its defaults at invocation. Normalization may
+  // remove all generator opcodes, so retain the verified callable kind.
+  bool Generator() const { return IsGeneratorCallable(phases_.callable); }
   void Walk() {
     BlockId block{0};
     std::uint32_t next = length_;

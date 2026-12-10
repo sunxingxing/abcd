@@ -1,6 +1,6 @@
 // Independent paired-source evidence for the changed loadContent error path.
 import assert from 'node:assert/strict';
-import {readFileSync,mkdtempSync,rmSync} from 'node:fs';
+import {readFileSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {tmpdir} from 'node:os';
@@ -17,8 +17,12 @@ const directory=mkdtempSync(join(tmpdir(),'abcd-entryability-load-error-'));
 let actual;
 try {
   const output=join(directory,'output');
-  execFileSync(tool,[join(root,'modules.abc'),output,'--value-source','--language-source'],{encoding:'utf8',timeout:60_000});
+  const selection=join(directory,'entities.txt');
+  writeFileSync(selection,'4767\n');
+  execFileSync(tool,[join(root,'modules.abc'),output,'--value-source','--language-source',
+    '--workers','8','--entities',selection],{encoding:'utf8',timeout:60_000});
   const manifest=JSON.parse(readFileSync(join(output,'manifest.json')));
+  assert.deepEqual(manifest.records.map(row=>row.entity),[4767]);
   const record=manifest.records.find(row=>row.source==='sources/entry/src/main/ets/entryability/EntryAbility.mjs');
   assert.equal(record.source_complete,true);assert.equal(record.legacy_writer_used, undefined);
   assert.equal(manifest.source_contract,'language_source_v10');

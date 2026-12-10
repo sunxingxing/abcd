@@ -150,7 +150,7 @@ auto Run(std::size_t count, bool copies = false, bool split = false,
         // Root classification precedes the coverage allocation. Giving both
         // proof domains the same mark fails even without allocation space.
         TreeCheckBudget no_storage({0});
-        (void)VerifyPhaseCompositions(graph, changed, no_storage);
+        (void)VerifyPhaseCompositions(graph, changed, no_storage, nullptr);
       } catch (EvaluationError error) { ambiguous = error == EvaluationError::kOrder; }
       test::Check(ambiguous);
     }
@@ -223,10 +223,21 @@ void Negative(test::GuardedCallCase variant, bool pure_wrapper = false) {
       return;
     }
     test::Check(plan.checked_compositions.empty());
-    const auto failure = BuildPhasedCallPlan(graph, plan);
-    test::Check(std::holds_alternative<CallPlanFailure>(failure));
-    if (variant == test::GuardedCallCase::kCatchState || variant == test::GuardedCallCase::kOutsideCatch) {
-      const auto& detail = std::get<CallPlanFailure>(failure);
+    const auto result = BuildPhasedCallPlan(graph, plan);
+    const bool catch_boundary = variant == test::GuardedCallCase::kCatchState ||
+        variant == test::GuardedCallCase::kOutsideCatch;
+    if (const auto* calls = std::get_if<CallPlan>(&result)) {
+      // Keep the guard independent when the call can already prove a
+      // Reference. A saved argument also lets two operands use the result
+      // of a single guarded read without moving or repeating that read.
+      test::Check(catch_boundary || (variant == test::GuardedCallCase::kExtraUse && pure_wrapper));
+      test::Check(plan.operations[reads.reads.front().guard.value].kind == EvaluationKind::kGuardedCellRead);
+      test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedCallPlan(graph, plan, *calls)));
+      test::Check(std::ranges::count_if(calls->operations, [](const auto& call) {
+        return std::holds_alternative<MemberCall>(call);
+      }) == 1);
+    } else if (catch_boundary) {
+      const auto& detail = std::get<CallPlanFailure>(result);
       test::Check(detail.reference && detail.reference->checked && detail.reference->checked->kind == GuardedCallError::kCatchState);
       auto replayed = plan;
       TreeCheckBudget budget(SemanticBudget{});

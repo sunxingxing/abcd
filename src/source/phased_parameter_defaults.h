@@ -64,6 +64,7 @@ struct PhasedParameterSource {
 
   const RouteInputIdentity& identity;
   abc::EntityOffset method;
+  CallableKind callable;
   const analysis::ValueProgram& graph;
   analysis::PhasedValueInput input;
   const ExceptionPlan& regions;

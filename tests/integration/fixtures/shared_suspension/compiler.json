@@ -12,6 +12,10 @@
       {
         "domain": "abcd::source::FunctionEmitError",
         "value": 1
+      },
+      {
+        "domain": "abcd::source::GeneratorCompletionCheck",
+        "value": 9
       }
     ],
     "causes_truncated": false,

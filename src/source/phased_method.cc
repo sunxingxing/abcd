@@ -100,6 +100,7 @@ bool IsOmittablePhasedRefusal(const PhasedOmissionRefusal& refusal) {
 struct PhasedBody::Storage {
   RouteInputIdentity identity;
   abc::EntityOffset target;
+  CallableKind callable;
   abc::FrameLayout frame;
   std::shared_ptr<const analysis::ExceptionFlow> flow;
   std::shared_ptr<const analysis::ExceptionSsa> ssa;
@@ -860,7 +861,7 @@ std::optional<ForOfEvaluationInput> PhasedBody::ForOfInput() const {
   return input;
 }
 PhasedParameterSource PhasedBody::ParameterSource() const {
-  return {storage_->identity, storage_->target, storage_->graph, storage_->Input(),
+  return {storage_->identity, storage_->target, storage_->callable, storage_->graph, storage_->Input(),
       storage_->regions, Cells(), &ExceptionControlPlan(),
       storage_->protocols ? &*storage_->protocols : nullptr};
 }
@@ -870,7 +871,7 @@ PhasedParameterPrelude::PhasedParameterPrelude(std::unique_ptr<const PhasedBody:
       tries_(body.tries), handlers_(body.handlers), certificate_(std::move(certificate)) {}
 PhasedParameterPrelude::~PhasedParameterPrelude() = default;
 PhasedParameterSource PhasedParameterPrelude::Source() const {
-  return {storage_->identity, storage_->target, storage_->graph, storage_->Input(),
+  return {storage_->identity, storage_->target, storage_->callable, storage_->graph, storage_->Input(),
       storage_->regions, storage_->cells ? &*storage_->cells : nullptr};
 }
 bool PhasedParameterPrelude::Matches(const abc::MethodBody& body, const abc::FrameLayout& frame) const {
@@ -1861,6 +1862,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
           std::shared_ptr<const PhasedOmissionRefusal> omission_refusal) {
         return std::make_unique<Storage>(Storage{context.Identity(),
                                               context.Target(),
+                                              context.Callable(),
                                               frame,
                                               std::move(flow_owner),
                                               std::move(ssa_owner),
@@ -1905,7 +1907,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
         };
         if (std::ranges::none_of(imported.graph.ops, frame_syntax)) {
           const auto source = PhasedParameterSource{context.Identity(), context.Target(),
-              imported.graph, input, regions, cells ? &*cells : nullptr};
+              context.Callable(), imported.graph, input, regions, cells ? &*cells : nullptr};
           auto proposed = ProvePhasedParameterDefaults(source, body, frame, context.Length(), quota.Remaining());
           if (auto* proof = std::get_if<PhasedParameterCertificate>(&proposed); proof && !proof->defaults.empty()) {
             // This is a parameter input only. The residual must build and
