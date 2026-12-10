@@ -86,13 +86,25 @@ class Enclosure {
     for (std::uint32_t b=0;b<graph_.phases.size();++b) {
       q_.Work();input_phase[graph_.phases[b].input.value]=WorkBlockId{b};
     }
-    for (std::uint32_t n=0;n<count;++n)if(const auto* close=std::get_if<ProtocolCloseUnit>(&topology_.mapping.units[n])) {
+    for (std::uint32_t n=0;n<count;++n)if(auto* close=std::get_if<ProtocolCloseUnit>(&topology_.mapping.units[n])) {
       q_.Work();Require(close->entry.source.value<input_phase.size() && input_phase[close->entry.source.value]);
       scopes_[n]=ScopeOf(projected_scopes[input_phase[close->entry.source.value]->value]);
       if (topology_.blocks[n].completion != ControlCompletion::kAfterClose) continue;
       Require(close->protocol.value < iterations_.size());
       const auto header = iterations_[close->protocol.value].loop_header;
-      if (!header || header->value >= input_phase.size() || !input_phase[header->value]) continue;
+      if (!header) {
+        const auto& block = topology_.blocks[n];
+        Require(block.arc_count == 1 && close->pending.kind == PendingCompletionKind::kBreak);
+        const auto target = topology_.edges[block.first_arc.value].target;
+        Require(scopes_[n] && scopes_[n] == scopes_[target.value],
+            ExceptionControlError::kCrossEntry);
+        // There is no loop boundary to assign. Keep the physical continuation
+        // in its original arm so the finalizer proof can verify the pending return.
+        close->continuation = CloseContinuationPlacement::kRequiresFinalizer;
+        topology_.blocks[n].completion = ControlCompletion::kOrdinary;
+        continue;
+      }
+      if (header->value >= input_phase.size() || !input_phase[header->value]) continue;
       const auto projected = phase_[input_phase[header->value]->value];
       if (!projected) continue;
       // This projection already owns the exact original phase mapping.

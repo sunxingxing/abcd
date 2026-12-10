@@ -64,64 +64,12 @@
         {
           "optimization": 0,
           "sha256": "f928a3b4970cae5d94f73a00a4116b0b2fa53841231215b41e20b3a4e02199f1",
-          "entity": 315,
-          "unproved": {
-            "method": 450,
-            "pc": 156,
-            "causes": [
-              {
-                "domain": "abcd::source::PhasedMethodError",
-                "value": 6
-              },
-              {
-                "domain": "abcd::source::ExceptionControlError",
-                "value": 4
-              },
-              {
-                "domain": "abcd::source::CompletionPortError",
-                "value": 7
-              },
-              {
-                "domain": "abcd::source::CloseCompletionError",
-                "value": 4
-              },
-              {
-                "domain": "abcd::source::CloseEntryError",
-                "value": 4
-              }
-            ]
-          }
+          "entity": 315
         },
         {
           "optimization": 2,
           "sha256": "b84961ec89189962a8ada7703bc3ac47025379905e41ad3efdd3e3ad852f387b",
-          "entity": 315,
-          "unproved": {
-            "method": 450,
-            "pc": 681,
-            "causes": [
-              {
-                "domain": "abcd::source::PhasedMethodError",
-                "value": 6
-              },
-              {
-                "domain": "abcd::source::ExceptionControlError",
-                "value": 4
-              },
-              {
-                "domain": "abcd::source::CompletionPortError",
-                "value": 7
-              },
-              {
-                "domain": "abcd::source::CloseCompletionError",
-                "value": 4
-              },
-              {
-                "domain": "abcd::source::CloseEntryError",
-                "value": 4
-              }
-            ]
-          }
+          "entity": 315
         }
       ]
     },
