@@ -649,10 +649,10 @@ std::optional<analysis::ExceptionBindingView> SelectFrameReads(const analysis::F
   return view;
 }
 
-// A renewed declaration can span concrete loop generations. For a selected
-// catch path, prove that every subsequent lexical observation is a read of
-// an entry-relative cell. Local generations, captures and writes still need
-// independent placement proofs before they can use this route.
+// A renewed declaration can span concrete loop generations. An alternate
+// path must select a fixed entry-relative cell. The ordinary path may read
+// an allocated cell whose physical installation the source verifier can name.
+// Captures and writes still need their own placement proofs.
 std::optional<FrameReadArrivals> ProjectRenewedFrameReads(const analysis::FramedValueInput& framed,
     const analysis::EnvironmentRenewalEvidence& owner, analysis::EntryFrameCount entry_frames,
     PhaseBudget& quota, std::optional<PhasedCaptureGap>* gap) {
@@ -695,6 +695,11 @@ std::optional<FrameReadArrivals> ProjectRenewedFrameReads(const analysis::Framed
     quota.Step(); return site.after_transition.Witness() != nullptr;
   });
   reserve(result.reads, count);
+  struct AllocationSite {
+    std::optional<ExceptionNodeId> phase;
+    bool shared = false;
+  };
+  std::vector<AllocationSite> allocations;
   for (std::size_t i = 0; i < paths->sites.size(); ++i) {
     quota.Step();
     const auto& site = paths->sites[i];
@@ -704,7 +709,7 @@ std::optional<FrameReadArrivals> ProjectRenewedFrameReads(const analysis::Framed
     const auto* cell = std::get_if<EnvironmentFrameCellAccess>(&observations[i].operation);
     const auto head = topology->before[site.phase.value];
     if (!before || !after || !cell || cell->kind != EnvironmentFrameAccessKind::kRead || !head ||
-        cell->address.depth.value < before->locals || cell->address.depth.value < after->locals) {
+        cell->address.depth.value < after->locals) {
       // A varying physical selection is a recovery boundary, not a value
       // proof. Rebuild and verify the retained prefix before publishing it.
       if (gap && before && !after && cell && cell->kind == EnvironmentFrameAccessKind::kRead && head) {
@@ -719,17 +724,40 @@ std::optional<FrameReadArrivals> ProjectRenewedFrameReads(const analysis::Framed
     };
     const auto ordinary = topology->environments->Resolve(*head, cell->address);
     const auto* binding = std::get_if<LexicalBinding>(&ordinary);
-    const auto* captured = binding ? std::get_if<CapturedDepth>(&binding->environment) : nullptr;
     const auto shifted = depth(*after);
-    if (!captured || captured->value != depth(*before) || captured->value >= entry_frames.value ||
-        shifted > entry_frames.value) return {};
-    if (shifted != captured->value)
-      result.reads.push_back({site.phase, {*binding, {}},
+    if (!binding || shifted > entry_frames.value) return {};
+    FrameReadBinding original{*binding, {}};
+    if (cell->address.depth.value < before->locals) {
+      const auto* local = std::get_if<EnvironmentId>(&binding->environment);
+      if (!local) return {};
+      if (allocations.empty()) {
+        reserve(allocations, topology->environments->Size());
+        quota.Step(topology->environments->Size());
+        allocations.resize(topology->environments->Size());
+        for (const auto& allocation : topology->allocations) {
+          quota.Step();
+          if (allocation.environment.value >= allocations.size()) return {};
+          auto& location = allocations[allocation.environment.value];
+          if (location.phase) location.shared = true;
+          else location.phase = ExceptionNodeId{allocation.instruction};
+        }
+      }
+      if (local->value >= allocations.size()) return {};
+      const auto& allocation = allocations[local->value];
+      if (!allocation.phase || allocation.shared) return {};
+      original.allocation = allocation.phase;
+    } else {
+      const auto* captured = std::get_if<CapturedDepth>(&binding->environment);
+      if (!captured || captured->value != depth(*before) || captured->value >= entry_frames.value) return {};
+      if (shifted == captured->value) continue;
+    }
+    result.reads.push_back({site.phase, original,
           {{CapturedDepth{static_cast<std::uint32_t>(shifted)}, cell->address.slot}, {}}});
   }
   if (result.reads.empty()) return {};
   quota.Release(inactive.capacity() * sizeof(EnvironmentFrameEdge) + phases.capacity() * sizeof(ExceptionNodeId) +
-      paths->sites.capacity() * sizeof(EnvironmentCaptureTransitionSite));
+      paths->sites.capacity() * sizeof(EnvironmentCaptureTransitionSite) +
+      allocations.capacity() * sizeof(AllocationSite));
   return result;
 }
 

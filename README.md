@@ -1,5 +1,8 @@
 # ABC Decompiler
 
+[GitHub Actions 构建与下载](#github-actions-构建与下载) ·
+[源码恢复状态](docs/design/source-recovery/status.md)
+
 2026-10-26：源码恢复只以 `language_source_v10` 为目标。省略语言选项与
 `--language-source` 完全等价；制品和 receipt 仍发布精确版本名。
 `--language-arithmetic`、`--language-numeric`、`--language-constructors`
@@ -77,8 +80,13 @@ python3 tools/artifacts.py clean
 
 无初始化守卫的普通具名导入读取可输出为 JavaScript 的实时导入绑定。源码在
 读取处标记「近似恢复」，说明 JavaScript 提前读取时会抛出 `ReferenceError`。
-调试清单用 `approximate_source` 记录这类产物的路径，`source_status` 为 5。
-其他确实存在代码缺口的输出仍由 `incomplete_source` 标识。
+已验证的普通词法绑定也可用于默认近似恢复，源码会标明依赖该假设的位置。
+调试清单用 `approximate_source` 和 `source_status=5` 标识近似恢复，
+用 `incomplete_source` 标识存在源码缺口的产物。
+
+源码恢复覆盖迭代器提前退出时的关闭与 `finally` 清理。异步生成器的显式
+返回若依赖 Ark 的 Promise 结算规则，会自动输出 `.ets`。这些路径分别使用
+O0 和 O2 字节码做行为对照，验证范围见 [源码恢复状态](docs/design/source-recovery/status.md)。
 
 独立 Bundle 的模块字段可能依赖 Ark 加载时使用的描述符。已确认宿主把 ABC 作为
 未命名的普通缓冲区传给锁定版本的 Ark 时，可传 `--bundle-anonymous-buffer`。
@@ -123,6 +131,31 @@ git submodule update --init --depth 1
 其他构建依赖仍按下文配置。
 
 ## 构建与测试
+
+### GitHub Actions 构建与下载
+
+[Build abcd](https://github.com/sunxingxing/abcd/actions/workflows/build-abcd.yml?query=branch%3Afeat%2Fabc-foundation)
+为 `feat/abc-foundation` 构建以下 Release 命令行制品。打开目标提交的成功运行，
+在 **Artifacts** 下载对应平台的包，解压后运行 `abcd --version` 或 `abcd.exe --version`。
+
+| 平台 | Actions 制品 | 包内可执行文件 |
+| --- | --- | --- |
+| Linux x86（i686，ELF32） | `abcd-linux-x86` | `abcd` |
+| Linux ARM64（AArch64，ELF64） | `abcd-linux-arm64` | `abcd` |
+| Windows x86（Win32，PE32） | `abcd-windows-x86` | `abcd.exe` |
+
+Linux 任务检查 glibc 2.34 ABI 上限，并在 glibc 2.34 环境执行打包后的
+反编译冒烟测试。Windows 任务验证 PE32 架构和打包后的反编译。各任务也执行
+相应的定向 CTest。
+
+源码和构建配置的变更会触发流水线。只更新 README 等文档时，可在 Actions
+选择 **Run workflow**，或使用以下命令手动构建当前分支。
+
+```sh
+gh workflow run build-abcd.yml --ref feat/abc-foundation
+```
+
+### 本地构建
 
 环境：Linux/POSIX、CMake 3.20+、C++20 编译器、Ruby 3.2.3、OpenSSL 3、zlib；集成测试还使用
 util-linux 的 `prlimit` 验证继承的内存限制。
