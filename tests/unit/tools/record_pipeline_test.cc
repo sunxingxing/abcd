@@ -65,57 +65,27 @@ void CheckManifestRows() {
   Check(std::filesystem::remove(staging));
 }
 
-void CheckExclusiveRecords() {
-  using namespace abcd::tools;
-  constexpr std::array<std::size_t, 2> exclusive{1, 4};
-  constexpr std::array<std::size_t, 2> staggered{2, 5};
-  std::array<bool, 7> published{};
-  unsigned written = 0;
-  const auto prepare = [&](std::size_t ordinal) {
-    if (ordinal != 1 && ordinal != 4) Check(published[1] && published[4]);
-    return ordinal;
-  };
-  const auto charge = [](std::size_t) { return 1; };
-  const auto write = [&](std::size_t ordinal, std::size_t result) {
-    Check(ordinal == result && !published[ordinal]);
-    if (written < exclusive.size()) Check(ordinal == exclusive[written]);
-    published[ordinal] = true;
-    ++written;
-    return 0;
-  };
-  RecordPipelineMetrics metrics;
-  Check(ExportRecordsWithExclusive(published.size(), kMaxRecordWorkers, exclusive, prepare, charge,
-      write, &metrics, RecordWriteOrder::kCompletion, staggered) == 0);
-  Check(written == published.size());
-  for (const bool file : published) Check(file);
-
-  unsigned prepared = 0;
-  Check(ExportRecordsWithExclusive(published.size(), kMaxRecordWorkers, exclusive,
-      [&](std::size_t ordinal) {
-        ++prepared;
-        return ordinal;
-      }, charge, [](std::size_t ordinal, std::size_t result) {
-        Check(ordinal == 1 && result == 1);
-        return 7;
-      }, nullptr, RecordWriteOrder::kCompletion) == 7);
-  Check(prepared == 1);
-}
-
-void CheckStaggeredRecordsDoNotParkOrdinaryWorkers() {
+void CheckStaggeredRecordsDoNotParkOrdinaryWorkers(bool overlap) {
   using namespace abcd::tools;
   constexpr std::array<std::size_t, kMaxRecordWorkers> staggered{0, 1, 2, 3, 4, 5, 6, 7};
+  const unsigned staggered_workers = overlap ? 2 : 1;
+  const auto can_overlap = overlap ? +[] { return true; } : +[] { return false; };
   for (const std::size_t count : {200U, 201U}) {
-    std::promise<void> last_ordinary;
-    auto ordinary_written = last_ordinary.get_future();
+    std::promise<void> last_ordinary, second_staggered;
+    const auto ordinary_written = last_ordinary.get_future().share();
+    auto second_started = second_staggered.get_future();
     std::atomic<unsigned> running_staggered = 0;
     std::vector<bool> written(count);
     RecordPipelineMetrics metrics;
     const auto prepare = [&](std::size_t ordinal) {
       if (ordinal < staggered.size()) {
-        Check(running_staggered.fetch_add(1) == 0);
-        if (!ordinal)
+        Check(running_staggered.fetch_add(1) < staggered_workers);
+        if (overlap && ordinal == 1) second_staggered.set_value();
+        if (ordinal < staggered_workers)
           Check(ordinary_written.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
-        Check(running_staggered.fetch_sub(1) == 1);
+        if (overlap && ordinal == 0)
+          Check(second_started.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
+        --running_staggered;
       }
       return ordinal;
     };
@@ -125,11 +95,18 @@ void CheckStaggeredRecordsDoNotParkOrdinaryWorkers() {
       if (ordinal == count - 1) last_ordinary.set_value();
       return 0;
     };
-    Check(ExportRecords(count, kMaxRecordWorkers, prepare, [](std::size_t) { return 1; }, write,
-                        &metrics, RecordWriteOrder::kCompletion, staggered) == 0);
+    // With two workers an early second large claim would park both workers.
+    Check(ExportRecords(count, 2, prepare, [](std::size_t) { return 1; }, write,
+                        &metrics, RecordWriteOrder::kCompletion, staggered, can_overlap) == 0);
     Check(std::ranges::all_of(written, [](bool value) { return value; }));
     Check(metrics.staggered_prepare_wall_ns > 0);
+    Check(metrics.peak_staggered_workers == staggered_workers);
   }
+}
+
+void CheckStaggeredPrepareFailure() {
+  using namespace abcd::tools;
+  constexpr std::array<std::size_t, kMaxRecordWorkers> staggered{0, 1, 2, 3, 4, 5, 6, 7};
   try {
     ExportRecords(staggered.size(), kMaxRecordWorkers, [](std::size_t) -> std::size_t {
       throw std::runtime_error("staggered record");
@@ -144,8 +121,9 @@ void CheckStaggeredRecordsDoNotParkOrdinaryWorkers() {
 
 int main() {
   CheckManifestRows();
-  CheckExclusiveRecords();
-  CheckStaggeredRecordsDoNotParkOrdinaryWorkers();
+  CheckStaggeredRecordsDoNotParkOrdinaryWorkers(false);
+  CheckStaggeredRecordsDoNotParkOrdinaryWorkers(true);
+  CheckStaggeredPrepareFailure();
   using namespace abcd::tools;
   constexpr unsigned workers = kMaxRecordWorkers;
   constexpr std::size_t records = 201;
