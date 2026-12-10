@@ -904,24 +904,8 @@ std::optional<Command> ParseCommand(std::string_view name) {
   return std::nullopt;
 }
 
-void PrintHelp(std::ostream& out, std::optional<Command> command = {}) {
-  if (!command) {
-    out << "abcd — decompile HarmonyOS ABC bytecode\n\n"
-           "usage: abcd <command> [options]\n\n"
-           "Commands\n"
-           "  d, decompile   Export recovered source files\n"
-           "  inspect        Identify an ABC file and report its version\n"
-           "  help           Show help for abcd or a command\n\n"
-           "Options\n"
-           "  -h, --help     Show this help\n"
-           "  -V, --version  Show the build revision\n\n"
-           "Examples\n"
-           "  abcd d app.abc\n"
-           "  abcd inspect app.abc\n"
-           "  abcd help decompile\n";
-    return;
-  }
-  if (*command == Command::kInspect) {
+void PrintHelp(std::ostream& out, Command command) {
+  if (command == Command::kInspect) {
     out << "usage: abcd inspect [--json] [--] <input.abc>\n\n"
            "Report the ABC kind, bytecode version, and file size.\n"
            "  --json      Print a machine-readable result\n"
@@ -953,6 +937,22 @@ void PrintHelp(std::ostream& out, std::optional<Command> command = {}) {
          "  --bundle-anonymous-buffer    Use the anonymous bundle module descriptor\n"
          "  --host-iterator-bindings <acquire> <check-object> <call-receiver>\n"
          "                                  Use immutable Ark host iterator bindings\n";
+}
+
+void PrintHelp(std::ostream& out) {
+  out << "abcd - decompile HarmonyOS ABC bytecode\n\n"
+         "usage: abcd <command> [options]\n\n"
+         "Commands\n"
+         "  d, decompile    Export recovered source files\n"
+         "  inspect         Identify an ABC file and report its version\n"
+         "  help [command]  Show help for abcd or a command\n\n"
+         "Options\n"
+         "  -h, --help      Show this help\n"
+         "  -V, --version   Show the build revision\n\n"
+         "Decompile command\n";
+  PrintHelp(out, Command::kDecompile);
+  out << "\nInspect command\n";
+  PrintHelp(out, Command::kInspect);
 }
 
 template<class Integer>
@@ -1040,7 +1040,7 @@ int Run(std::span<const std::string_view> args) {
   if (args.front() == "help") {
     const auto command = args.size() == 2 ? ParseCommand(args[1]) : std::nullopt;
     if (!command) return cli_error("expected 'help', 'help d', 'help decompile', or 'help inspect'");
-    PrintHelp(std::cout, command);
+    PrintHelp(std::cout, *command);
     return EXIT_SUCCESS;
   }
   const auto named_command = ParseCommand(args.front());

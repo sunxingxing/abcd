@@ -26,7 +26,8 @@ abcd d app.abc -o app-source -j 8          # 指定输出目录和并发数
 abcd inspect app.abc                      # 查看 ABC 类型、版本和字节数
 abcd d app.abc -o app-debug --debug-artifacts
 abcd d app.abc -o app-ci --json --require-complete
-abcd d --help                             # 查看该命令支持的选项
+abcd --help                               # 查看所有子命令及其选项
+abcd d --help                             # 只查看反编译选项
 abcd --version                            # 查看构建版本
 ```
 
