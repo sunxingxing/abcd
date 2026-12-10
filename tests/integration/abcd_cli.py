@@ -81,13 +81,21 @@ def main():
         assert unicode_export["recovery"] == new["recovery"]
         assert artifacts(unicode_debug) == explicit
 
-        default = root / "应用 sample.decompiled"
         result = run("d", sample.name, "-j", "8")
-        assert f"Output: {default.name}" in result.stdout
+        output_line = next(line for line in result.stdout.splitlines() if line.startswith("Output: "))
+        default = root / output_line.removeprefix("Output: ")
+        assert re.fullmatch(r"应用 sample\.abc_\d{8}_\d{6}_\d{6}", default.name)
+        repeated = json.loads(run("d", sample.name, "-j8", "--json").stdout)
+        assert root / repeated["output"] != default
+        assert artifacts(root / repeated["output"]) == artifacts(default)
+        extensionless = root / "无扩展名"
+        shutil.copyfile(sample, extensionless)
+        no_extension = json.loads(run("d", extensionless.name, "-j8", "--json").stdout)
+        assert re.fullmatch(r"无扩展名_\d{8}_\d{6}_\d{6}", no_extension["output"])
+        assert artifacts(root / no_extension["output"]) == artifacts(default)
         assert "complete" in result.stdout
         assert any(default.rglob("*.mjs"))
         assert not (default / "manifest.json").exists()
-        assert "-o" in run("decompile", sample.name, status=1).stderr
         assert "--workers" in run("decompile", sample.name, "-j", "9", status=2).stderr
         assert run("d", sample.name, "-j", "9", status=2).stderr == run(
             "decompile", sample.name, "-j", "9", status=2).stderr
@@ -105,14 +113,14 @@ def main():
         source_only = run("d", unicode_input, "-o", "没有源码", "-j8", "--shard=0/4", status=3)
         assert "no source files were recovered" in source_only.stderr
         assert "--debug-artifacts" in source_only.stderr
-        assert not (root / "没有源码").exists()
+        assert (root / "没有源码").is_dir() and not artifacts(root / "没有源码")
         assert not list(root.glob("没有源码.partial.*"))
         unselected = run("d", unicode_input, "-o", "not-selected", "-j8", "--shard=7/8", "--json", status=3)
         unselected_report = json.loads(unselected.stdout)
         assert unselected_report["recovery"]["selected"] == 0
-        assert unselected_report["output"] is None
+        assert unselected_report["output"] == "not-selected"
         assert "no records were selected" in unselected.stderr
-        assert not (root / "not-selected").exists()
+        assert (root / "not-selected").is_dir() and not artifacts(root / "not-selected")
         debug_only = run("decompile", sample.name, "-o", "结构诊断", *args, "--shard=0/4", "--json", status=3)
         assert Path(json.loads(debug_only.stdout)["output"]) == Path("结构诊断")
         assert (root / "结构诊断" / "manifest.json").is_file()
@@ -122,14 +130,34 @@ def main():
         empty_report = json.loads(empty.stdout)
         recovery = empty_report["recovery"]
         assert recovery == {**new["recovery"], "selected": 1, "complete": 0, "structural_only": 1}
-        assert empty_report["output"] is None
-        assert not (root / "empty").exists()
+        assert empty_report["output"] == "empty"
+        assert (root / "empty").is_dir() and not artifacts(root / "empty")
         assert "--require-complete" in empty.stderr
         legacy_empty = run(sample.name, "legacy-empty", "-j8", "--shard=0/4",
                            "--require-complete", status=3)
         assert "--require-complete" in legacy_empty.stderr
         assert (root / "legacy-empty").is_dir() and not artifacts(root / "legacy-empty")
         assert "--require-complete" in run("inspect", sample.name, "--require-complete", status=2).stderr
+
+        # Existing destinations are never reused, even when they are empty or files.
+        for occupied in ("plain", "occupied-empty", "occupied-file"):
+            target = root / occupied
+            if occupied == "occupied-empty":
+                target.mkdir()
+            elif occupied == "occupied-file":
+                target.write_text("keep", encoding="utf-8")
+            before = artifacts(target) if target.is_dir() else target.read_bytes()
+            collision = json.loads(run("d", sample.name, "-o", occupied, "-j8", "--json").stdout)
+            assert re.fullmatch(re.escape(occupied) + r"_[0-9a-f]{32}", collision["output"])
+            assert artifacts(root / collision["output"]) == artifacts(default)
+            assert before == (artifacts(target) if target.is_dir() else target.read_bytes())
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            collisions = list(executor.map(lambda _: json.loads(run(
+                "d", sample.name, "-o", "concurrent-output", "-j8", "--json").stdout), range(2)))
+        assert collisions[0]["output"] != collisions[1]["output"]
+        for collision in collisions:
+            assert artifacts(root / collision["output"]) == artifacts(default)
+        assert not list(root.glob("*.partial.*"))
 
         cache = root / "源码 缓存"
         env["ABCD_CACHE_DIR"] = str(cache)

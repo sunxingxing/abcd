@@ -59,11 +59,11 @@ class ManifestRows {
 
   bool CloseRows() {
     if (rows_.is_open()) rows_.close();
-    // Windows cannot unlink the open fstream. Close before deleting the
-    // private scratch on both the success and failed-publication paths.
+    // Readers may open the live output directory. A scratch unlink failure
+    // must not turn a successfully written manifest into an export failure.
     std::error_code error;
     if (!path_.empty() && std::filesystem::remove(path_, error)) path_.clear();
-    return bool(rows_) && !error;
+    return bool(rows_);
   }
 
   std::ostream& output_;

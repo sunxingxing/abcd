@@ -77,8 +77,8 @@ cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=clang++ \
   -DRuby_EXECUTABLE="$deps/ruby/bin/ruby" \
   -DABCD_ISA_ROOT="$PWD/dependencies/runtime-core/isa" \
   -DABCD_JSON_ROOT="$PWD/dependencies/json" "${link_args[@]}"
-cmake --build build --target abc_structure abc_file_test record_pipeline_test record_failure_json_test staged_tree_test --parallel 3
-ctest --test-dir build --no-tests=error -R '^(abc_file|record_pipeline|record_failure_json|staged_tree|abcd_cli)_test$' --output-on-failure
+cmake --build build --target abc_structure abc_file_test record_pipeline_test record_failure_json_test export_directory_test --parallel 3
+ctest --test-dir build --no-tests=error -R '^(abc_file|record_pipeline|record_failure_json|export_directory|abcd_cli)_test$' --output-on-failure
 cmake --install build --prefix stage --strip
 readelf -h stage/bin/abcd | tee build/elf-header.txt
 grep -Eq "Class:[[:space:]]+$ELF_CLASS$" build/elf-header.txt
