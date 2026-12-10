@@ -37,7 +37,7 @@ struct RecordPipelineMetrics {
   std::uint64_t writer_input_wait_ns = 0;
   std::uint64_t writer_work_ns = 0;
   std::uint64_t staggered_prepare_wall_ns = 0;
-  std::uint64_t exclusive_prepare_wall_ns = 0;
+  unsigned peak_staggered_workers = 0;
   std::size_t peak_output_bytes = 0;
 };
 
@@ -72,7 +72,8 @@ template<class Prepare, class Charge, class Write>
 int ExportRecords(std::size_t count, unsigned requested, Prepare prepare, Charge charge, Write write,
                   RecordPipelineMetrics* metrics = nullptr,
                   RecordWriteOrder order = RecordWriteOrder::kInput,
-                  std::span<const std::size_t> staggered = {}) {
+                  std::span<const std::size_t> staggered = {},
+                  bool (*can_overlap_staggered)() = nullptr) {
   if (!count) return 0;
   if (!requested || requested > kMaxRecordWorkers) throw std::invalid_argument("record workers");
   if ((!staggered.empty() && order != RecordWriteOrder::kCompletion) ||
@@ -100,9 +101,16 @@ int ExportRecords(std::size_t count, unsigned requested, Prepare prepare, Charge
     }
   };
   skip_staggered();
-  bool preparing_staggered = false;
+  unsigned preparing_staggered = 0;
   const auto can_prepare_staggered = [&] {
-    return !preparing_staggered && next_staggered != staggered.end();
+    if (preparing_staggered == 0) return true;
+    // Use the extra slot once no ordinary work remains to be dispatched.
+    // An ordinary job can overlap either large preparation.
+    if (preparing_staggered != 1 || next_ordinary != count || !can_overlap_staggered) return false;
+    if (can_overlap_staggered()) return true;
+    // The high-water RSS gate only closes during an export.
+    can_overlap_staggered = nullptr;
+    return false;
   };
   bool stopping = false;
   std::exception_ptr failure;
@@ -128,16 +136,24 @@ int ExportRecords(std::size_t count, unsigned requested, Prepare prepare, Charge
     try {
       std::unique_lock lock(mutex);
       for (;;) {
+        bool large = false;
         wait(lock, [&] {
-          return stopping || claimed == count || next_ordinary < count || can_prepare_staggered();
+          if (stopping || claimed == count) return true;
+          large = next_staggered != staggered.end() && *next_staggered < next_ordinary &&
+              can_prepare_staggered();
+          return next_ordinary < count || large;
         }, &RecordPipelineMetrics::worker_dispatch_wait_ns);
         if (stopping || claimed == count) return;
-        // Reserve the one large-record turn before claiming work. Workers
-        // unable to take that turn can still take an independent ordinary job.
-        const bool large = can_prepare_staggered() && *next_staggered < next_ordinary;
+        // Reserve the large-record turn at claim time. Other workers can
+        // still take ordinary jobs while both large-record turns are occupied.
         const auto ordinal = large ? *next_staggered++ : next_ordinary++;
-        if (large) preparing_staggered = true;
-        else skip_staggered();
+        if (large) {
+          ++preparing_staggered;
+          if (metrics) metrics->peak_staggered_workers =
+              std::max(metrics->peak_staggered_workers, preparing_staggered);
+        } else {
+          skip_staggered();
+        }
         ++claimed;
         lock.unlock();
         const auto start = metrics && large ? Clock::now() : Clock::time_point{};
@@ -147,7 +163,7 @@ int ExportRecords(std::size_t count, unsigned requested, Prepare prepare, Charge
         lock.lock();
         if (large) {
           if (metrics) metrics->staggered_prepare_wall_ns += prepare_ns;
-          preparing_staggered = false;
+          --preparing_staggered;
           changed.notify_all();
         }
         // Input-ordered export does not reorder claims. Unique source files
@@ -210,56 +226,6 @@ int ExportRecords(std::size_t count, unsigned requested, Prepare prepare, Charge
     throw;
   }
   return 0;
-}
-
-// Exclusive ordinals are sorted and unique. The writer accepts original
-// ordinals out of order, as it does for completion-order publication.
-template<class Prepare, class Charge, class Write>
-int ExportRecordsWithExclusive(std::size_t count, unsigned requested,
-                               std::span<const std::size_t> exclusive, Prepare prepare, Charge charge,
-                               Write write, RecordPipelineMetrics* metrics, RecordWriteOrder order,
-                               std::span<const std::size_t> staggered = {}) {
-  if (exclusive.empty()) return ExportRecords(count, requested, prepare, charge, write, metrics, order, staggered);
-  if (order != RecordWriteOrder::kCompletion || !requested || requested > kMaxRecordWorkers ||
-      !ValidRecordOrdinals(exclusive, count) || !ValidRecordOrdinals(staggered, count) ||
-      std::ranges::any_of(exclusive, [&](std::size_t ordinal) {
-        return std::ranges::binary_search(staggered, ordinal);
-      }))
-    throw std::invalid_argument("exclusive record schedule");
-  using Clock = std::chrono::steady_clock;
-  for (const auto ordinal : exclusive) {
-    const auto preparing = metrics ? Clock::now() : Clock::time_point{};
-    auto result = prepare(ordinal);
-    const auto start = metrics ? Clock::now() : Clock::time_point{};
-    if (metrics) metrics->exclusive_prepare_wall_ns +=
-        std::chrono::duration_cast<std::chrono::nanoseconds>(start - preparing).count();
-    const int status = write(ordinal, result);
-    if (metrics)
-      metrics->writer_work_ns +=
-          std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count();
-    if (status) return status;
-  }
-  std::vector<std::size_t> parallel;
-  parallel.reserve(count - exclusive.size());
-  std::vector<std::size_t> parallel_staggered;
-  parallel_staggered.reserve(staggered.size());
-  auto next_exclusive = exclusive.begin();
-  auto next_staggered = staggered.begin();
-  for (std::size_t ordinal = 0; ordinal < count; ++ordinal) {
-    if (next_exclusive != exclusive.end() && *next_exclusive == ordinal) {
-      ++next_exclusive;
-    } else {
-      if (next_staggered != staggered.end() && *next_staggered == ordinal) {
-        parallel_staggered.push_back(parallel.size());
-        ++next_staggered;
-      }
-      parallel.push_back(ordinal);
-    }
-  }
-  const auto parallel_prepare = [&](std::size_t i) { return prepare(parallel[i]); };
-  const auto parallel_write = [&](std::size_t i, auto& result) { return write(parallel[i], result); };
-  return ExportRecords(parallel.size(), requested, parallel_prepare, charge, parallel_write, metrics, order,
-                       parallel_staggered);
 }
 
 }  // namespace abcd::tools

@@ -329,13 +329,12 @@ bool WritePositionMaps(const std::filesystem::path& root, const std::filesystem:
 // `--entities FILE`: export only the listed record entities (decimal, one
 // per line), for quick re-checks of a known subset.
 struct Shard { std::size_t index = 0, count = 1; std::vector<std::uint32_t> entities; };
-enum class RecordAdmission : std::uint8_t { kOrdinary, kStaggered, kExclusive };
+enum class RecordAdmission : std::uint8_t { kOrdinary, kStaggered };
 
 std::string_view AdmissionName(RecordAdmission admission) {
   switch (admission) {
     case RecordAdmission::kOrdinary: return "ordinary";
     case RecordAdmission::kStaggered: return "staggered";
-    case RecordAdmission::kExclusive: return "exclusive";
   }
   std::terminate();
 }
@@ -349,23 +348,28 @@ struct RecordTiming {
 };
 
 // Large families retain prepared inputs while their trees are assembled.
-// A single oversized method also needs an uncontended turn within its wall
-// deadline. These metadata thresholds only schedule work in the shared process.
+// These metadata thresholds bound overlap within the shared worker pool.
 RecordAdmission ClassifyRecordAdmission(const abc::MetadataIndex& index,
                                         const abc::RecordInfo& record) {
   constexpr std::size_t kLargeRecordMethods = 512;
   constexpr std::uint64_t kLargeRecordCodeBytes = 64 * 1024;
-  constexpr std::uint32_t kExclusiveMethodCodeBytes = 128 * 1024;
   std::uint64_t code_bytes = 0;
   for (const auto& method : std::span(index.methods).subspan(record.first_method, record.method_count)) {
     if (!method.code) continue;
-    const auto bytes = method.code->instruction_bytes;
-    if (bytes >= kExclusiveMethodCodeBytes) return RecordAdmission::kExclusive;
-    code_bytes += bytes;
+    code_bytes += method.code->instruction_bytes;
   }
   return record.method_count >= kLargeRecordMethods || code_bytes >= kLargeRecordCodeBytes ?
       RecordAdmission::kStaggered : RecordAdmission::kOrdinary;
 }
+
+bool CanOverlapStaggeredRecord() {
+  // Keep at least half the shared RSS ceiling as headroom before starting
+  // a second large preparation. The high-water mark stops additional overlap
+  // for the rest of the export once that headroom has been used.
+  const auto peak = PeakResidentBytes();
+  return peak && *peak < tools::kProcessMemoryBytes / 2;
+}
+
 int Export(const std::filesystem::path& input,
            const std::filesystem::path& output, SourceMode mode, source::SourceContract contract,
            const tools::ProcessLimit& limit, bool debug_artifacts, Shard shard,
@@ -565,7 +569,7 @@ int Export(const std::filesystem::path& input,
     i += shard.count;
   }
   const auto workers = static_cast<unsigned>(std::min<std::size_t>(requested_workers, selected.size()));
-  std::vector<std::size_t> exclusive, staggered;
+  std::vector<std::size_t> staggered;
   if (workers > 1 && emit_source && !file_failure && !source_paths.empty()) {
     for (std::size_t ordinal = 0; ordinal < selected.size(); ++ordinal) {
       auto& selection = selected[ordinal];
@@ -573,11 +577,7 @@ int Export(const std::filesystem::path& input,
       if (!std::holds_alternative<structure::RecordPath>(source_paths[selection.index]) ||
           (bundle_context && bundle_owner != record.offset)) continue;
       selection.admission = ClassifyRecordAdmission(*index, record);
-      switch (selection.admission) {
-        case RecordAdmission::kOrdinary: break;
-        case RecordAdmission::kStaggered: staggered.push_back(ordinal); break;
-        case RecordAdmission::kExclusive: exclusive.push_back(ordinal); break;
-      }
+      if (selection.admission == RecordAdmission::kStaggered) staggered.push_back(ordinal);
     }
   }
   auto prepare = [&](std::size_t ordinal) -> PreparedRecord {
@@ -898,8 +898,9 @@ int Export(const std::filesystem::path& input,
   tools::RecordPipelineMetrics pipeline;
   const auto write_order = debug_artifacts && !reorder ? tools::RecordWriteOrder::kInput
                                            : tools::RecordWriteOrder::kCompletion;
-  if (const auto status = tools::ExportRecordsWithExclusive(selected.size(), workers, exclusive,
-          prepare, charge, write, performance_summary ? &pipeline : nullptr, write_order, staggered)) return status;
+  if (const auto status = tools::ExportRecords(selected.size(), workers,
+          prepare, charge, write, performance_summary ? &pipeline : nullptr, write_order,
+          staggered, CanOverlapStaggeredRecord)) return status;
   if (const auto code = process_failed(0)) return *code;
   const auto skipped = selected.size() - written - incomplete - approximate;
   const auto without_source = skipped - structural_only;
@@ -946,9 +947,9 @@ int Export(const std::filesystem::path& input,
         {"workers", workers}, {"setup_wall_ns", setup_ns}, {"export_wall_ns", ElapsedNs(started)},
         {"record_cache_enabled", source_cache.has_value()},
         {"source_bytes", source_bytes}, {"phases", phases.Report()}, {"slow_records", std::move(timings)},
-        {"staggered_records", staggered.size()}, {"exclusive_records", exclusive.size()},
+        {"staggered_records", staggered.size()},
+        {"peak_staggered_workers", pipeline.peak_staggered_workers},
         {"staggered_prepare_wall_ns", pipeline.staggered_prepare_wall_ns},
-        {"exclusive_prepare_wall_ns", pipeline.exclusive_prepare_wall_ns},
         {"worker_dispatch_wait_ns", pipeline.worker_dispatch_wait_ns},
         {"worker_window_wait_ns", pipeline.worker_window_wait_ns},
         {"worker_output_wait_ns", pipeline.worker_output_wait_ns},
