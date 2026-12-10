@@ -769,7 +769,7 @@ InstructionLift detail::SemanticLifter::Lift(const abc::BodyInstruction& site) {
         return Fail(SemanticError::kMalformedInstruction, site.offset);
       if (yielded.origin.execution == YieldExecution::kAsynchronous) {
         if (yielded.origin.form != YieldForm::kDirect || !yielded.origin.private_registers || !yielded.origin.awaited_rejections ||
-            yielded.origin.return_route || next_yield_ != next_yield_mode_ || !yielded.mode_pc || *yielded.mode_pc <= yielded.pc ||
+            next_yield_ != next_yield_mode_ || !yielded.mode_pc || *yielded.mode_pc <= yielded.pc ||
             (next_yield_ + 1 < yields_.size() && yields_[next_yield_ + 1].pc <= *yielded.mode_pc) ||
             site.decoded.opcode != abc::Opcode::kASYNCFUNCTIONAWAITUNCAUGHT_V8 || site.decoded.operand_count != 1 ||
             site.decoded.operands[0].kind != abc::OperandKind::kRegister ||

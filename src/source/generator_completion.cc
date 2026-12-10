@@ -57,6 +57,10 @@ enum AsyncExitStep : std::size_t {
   kImplicitValue, kSaveExitValue, kCanSuspend, kSaveCanSuspend, kExitState,
   kExitComplete, kResolveExit, kExitReturn, kAsyncExitSize
 };
+enum AsyncExplicitSettlementStep : std::size_t {
+  kExplicitState, kExplicitComplete, kExplicitDone, kSaveExplicitDone,
+  kResolveExplicit, kReturnExplicit, kExplicitSettlementSize
+};
 enum AsyncCatchStep : std::size_t {
   kSaveException, kCatchState, kCatchComplete, kExceptionValue, kRejectExit,
   kCatchReturn, kAsyncCatchSize
@@ -100,6 +104,48 @@ struct AsyncInitialResume {
   std::size_t suspend, continuation;
   std::array<std::optional<abc::RegisterId>, 2> slots;
 };
+// Pinned AsyncGeneratorFunctionBuilder::ExplicitReturn owns an await whose
+// resume value is settled as done regardless of mode. This is a distinct
+// protocol from AwaitRegion and cannot become a source AwaitExpr.
+std::optional<std::size_t> ExplicitAsyncExit(const abc::MethodBody& body, std::size_t first,
+    std::size_t handler, abc::RegisterId state, const abc::FrameLayout& frame) {
+  const auto& code = body.instructions;
+  constexpr std::array<Opcode, kExplicitSettlementSize> settlement{
+      Opcode::kLDA_V8, Opcode::kSETGENERATORSTATE_IMM8,
+      Opcode::kLDTRUE, Opcode::kSTA_V8, Opcode::kASYNCGENERATORRESOLVE_V8_V8_V8, Opcode::kRETURN};
+  // ResumeStep starts at Suspend. ExplicitReturn may leave the unused mode
+  // in the accumulator, as in optimized ABC, so the last store is optional.
+  constexpr std::size_t kAwaitPrefix = 1;
+  constexpr std::array<Opcode, kAwaitPrefix + kStoreMode> resume{
+      Opcode::kASYNCFUNCTIONAWAITUNCAUGHT_V8, Opcode::kSUSPENDGENERATOR_V8,
+      Opcode::kLDA_V8, Opcode::kRESUMEGENERATOR, Opcode::kSTA_V8, Opcode::kLDA_V8, Opcode::kGETRESUMEMODE};
+  if (handler - first < settlement.size() + resume.size()) return {};
+  const auto done = handler - settlement.size();
+  for (std::size_t s = 0; s < settlement.size(); ++s)
+    if (!Op(code[done + s], settlement[s])) return {};
+  const auto& update = code[done + kExplicitComplete].decoded;
+  const auto state_update = update.operands[0];
+  if (Reg(code[done + kExplicitState]) != state || update.operand_count != 1 ||
+      state_update.kind != abc::OperandKind::kImmediate ||
+      state_update.raw_bits != static_cast<std::uint8_t>(analysis::GeneratorState::kCompleted)) return {};
+  const auto flag = Reg(code[done + kSaveExplicitDone]);
+  const auto& resolve = code[done + kResolveExplicit];
+  const auto value = Reg(resolve, 1);
+  if (Reg(resolve) != state || Reg(resolve, 2) != flag || flag == state || value == state ||
+      value == flag || flag.value >= frame.locals || value.value >= frame.locals) return {};
+  const bool stores_mode = Op(code[done - 1], Opcode::kSTA_V8);
+  if (stores_mode && (handler - first == settlement.size() + resume.size() ||
+      Reg(code[done - 1]) == value || Reg(code[done - 1]) == state ||
+      Reg(code[done - 1]).value >= frame.locals)) return {};
+  const auto begin = done - resume.size() - stores_mode;
+  for (std::size_t s = 0; s < resume.size(); ++s)
+    if (!Op(code[begin + s], resume[s])) return {};
+  if (Reg(code[begin]) != state) return {};
+  for (auto s : {kSuspend, kStateForValue, kStateForMode})
+    if (Reg(code[begin + kAwaitPrefix + s]) != state) return {};
+  if (Reg(code[begin + kAwaitPrefix + kStoreResult]) != value) return {};
+  return begin;
+}
 AsyncInitialResume AsyncEntryResume(const abc::MethodBody& body, std::size_t begin,
     abc::RegisterId state, const abc::FrameLayout& frame, abc::ProfileId profile,
     GeneratorCompletionFailure& failure) {
@@ -167,7 +213,8 @@ analysis::ExceptionNodeId OriginalNode(const analysis::ExceptionFlow& flow, std:
 // and the shared raw graph for internal catches, without slicing the body.
 std::vector<std::uint8_t> ReachableCleanup(const abc::MethodBody& body,
     std::size_t begin, std::size_t count, std::uint64_t registers, std::size_t bytes,
-    const analysis::ExceptionFlow* original, bool captures_return_test) {
+    const analysis::ExceptionFlow* original, bool captures_return_test,
+    std::optional<std::size_t> settlement = {}) {
   enum class Accumulator : std::uint8_t { kUnseen, kDefined, kUndefined };
   constexpr std::size_t kVisits = 2; // Unseen -> Defined -> Undefined, never back.
   constexpr auto kScratch = sizeof(std::uint8_t) + sizeof(Accumulator) + kVisits * sizeof(std::size_t);
@@ -191,6 +238,10 @@ std::vector<std::uint8_t> ReachableCleanup(const abc::MethodBody& body,
   for (std::size_t head = 0; head < queue.size(); ++head) {
     MethodTiming::Poll();
     const auto i = queue[head];
+    if (i == settlement) {
+      retained[i - begin] = 1;
+      continue;
+    }
     const auto& site = body.instructions[i];
     const auto access = abc::GetRegisterAccesses(site.decoded, registers);
     const auto* known = std::get_if<abc::RegisterAccesses>(&access); Require(known != nullptr);
@@ -504,7 +555,8 @@ void VerifyAsyncResumeModes(const abc::MethodBody& body, const abc::FrameLayout&
         kReturn, visited, pending, failure);
     VerifyOriginalMode(body, original, ssa, throws.value_proof, CoroutineResumeMode::kThrow,
         kThrow, visited, pending, failure);
-    for (const auto& test : check.modes) erase(test.begin, test.compare + 1);
+    if (!check.retains_return_test) erase(returns.begin, returns.compare + 1);
+    erase(throws.begin, throws.compare + 1);
     erase(check.preparation.front(), check.preparation.back());
   }
   VerifyRetainedRegisterUses(original, ssa, visited, pending, kRetained,
@@ -752,7 +804,7 @@ void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& 
 std::vector<std::uint8_t> ValidateCleanup(const abc::MethodBody& body, std::size_t begin,
     ResumeRegion& resume, const abc::FrameLayout& frame,
     std::span<const ProtocolPart> protocol, std::size_t bytes,
-    const analysis::ExceptionFlow* original) {
+    const analysis::ExceptionFlow* original, bool asynchronous = false) {
   const auto state = resume.origin.state, result = resume.origin.result, mode = resume.origin.resume_mode;
   std::vector<std::uint8_t> retained;
   if (resume.cleanup) {
@@ -783,7 +835,7 @@ std::vector<std::uint8_t> ValidateCleanup(const abc::MethodBody& body, std::size
     // A taken RETURN mode reaches this entry with the equality result true.
     // Lift a leading copy from that value explicitly. No other read inherits
     // the test accumulator, and no branch or handler may re-enter the copy.
-    if (!resume.handler_at_cleanup_entry &&
+    if (!asynchronous && !resume.handler_at_cleanup_entry &&
         !std::binary_search(entries.begin(), entries.end(), region.return_route->cleanup)) {
       const auto lifted = analysis::LiftScalarInstruction(body.instructions[first].decoded, frame.registers);
       const auto* copy = std::get_if<analysis::ScalarAssignment>(&lifted);
@@ -823,10 +875,11 @@ std::vector<std::uint8_t> ValidateCleanup(const abc::MethodBody& body, std::size
       }
     }
     Require(entry == entries.size() || (entry + 1 == entries.size() && entries.back() == region.return_route->payload));
-    if (needs_flow) {
-      retained = ReachableCleanup(body, begin + resume.return_body, cleanup + kPreservingTailSize,
+    if (needs_flow || asynchronous) {
+      const auto settlement = asynchronous ? std::optional{first + cleanup} : std::nullopt;
+      retained = ReachableCleanup(body, begin + resume.return_body, cleanup + (asynchronous ? 1 : kPreservingTailSize),
           frame.registers, bytes - entries.capacity() * sizeof(abc::CodeOffset), original,
-          resume.captures_return_test);
+          resume.captures_return_test, settlement);
       if (!retained.back()) region.return_route->completion.reset();
     }
   }
@@ -1161,21 +1214,33 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
           site.operands[0].kind == abc::OperandKind::kImmediate &&
           site.operands[0].raw_bits == static_cast<std::uint8_t>(analysis::GeneratorState::kCompleted));
     };
+    std::optional<std::size_t> explicit_exit;
     if (asynchronous) {
-      Require(handler >= first + kAsyncExitSize && Op(code[handler], Opcode::kSTA_V8));
+      Require(handler >= first + kAsyncExitSize && !body.tries.empty() && Op(code[handler], Opcode::kSTA_V8));
       const auto caught = Reg(code[handler]); Require(caught != state && caught.value < frame.locals);
       complete(handler + kCatchState);
       Require(Op(code[handler + kExceptionValue], Opcode::kLDA_V8) && Reg(code[handler + kExceptionValue]) == caught &&
           Op(code[handler + kRejectExit], Opcode::kASYNCGENERATORREJECT_V8) && Reg(code[handler + kRejectExit]) == state &&
           Op(code[handler + kCatchReturn], Opcode::kRETURN));
-      const auto exit = handler - kAsyncExitSize;
-      Require(Op(code[exit + kImplicitValue], Opcode::kLDUNDEFINED) && Op(code[exit + kSaveExitValue], Opcode::kSTA_V8) &&
-          Op(code[exit + kCanSuspend], Opcode::kLDTRUE) && Op(code[exit + kSaveCanSuspend], Opcode::kSTA_V8));
-      const auto value = Reg(code[exit + kSaveExitValue]), flag = Reg(code[exit + kSaveCanSuspend]);
-      Require(value != flag && value != state && flag != state && value.value < frame.locals && flag.value < frame.locals);
-      complete(exit + kExitState);
-      Require(Op(code[exit + kResolveExit], Opcode::kASYNCGENERATORRESOLVE_V8_V8_V8) && Reg(code[exit + kResolveExit]) == state &&
-          Reg(code[exit + kResolveExit], 1) == value && Reg(code[exit + kResolveExit], 2) == flag && Op(code[exit + kExitReturn], Opcode::kRETURN));
+      explicit_exit = ExplicitAsyncExit(body, first, handler, state, frame);
+      if (explicit_exit) {
+        const auto settle_pc = code[*explicit_exit].offset;
+        for (const auto& region : std::span(body.tries).first(body.tries.size() - 1)) {
+          MethodTiming::Poll();
+          // The source expression still owns its original exceptions. Only
+          // the terminal wait and settlement use the compiler's outer catch.
+          Require(std::uint64_t(region.offset.value) + region.length <= settle_pc.value);
+        }
+      } else {
+        const auto exit = handler - kAsyncExitSize;
+        Require(Op(code[exit + kImplicitValue], Opcode::kLDUNDEFINED) && Op(code[exit + kSaveExitValue], Opcode::kSTA_V8) &&
+            Op(code[exit + kCanSuspend], Opcode::kLDTRUE) && Op(code[exit + kSaveCanSuspend], Opcode::kSTA_V8));
+        const auto value = Reg(code[exit + kSaveExitValue]), flag = Reg(code[exit + kSaveCanSuspend]);
+        Require(value != flag && value != state && flag != state && value.value < frame.locals && flag.value < frame.locals);
+        complete(exit + kExitState);
+        Require(Op(code[exit + kResolveExit], Opcode::kASYNCGENERATORRESOLVE_V8_V8_V8) && Reg(code[exit + kResolveExit]) == state &&
+            Reg(code[exit + kResolveExit], 1) == value && Reg(code[exit + kResolveExit], 2) == flag && Op(code[exit + kExitReturn], Opcode::kRETURN));
+      }
     }
     // The synchronous completion catch is a proved transparent rethrow. It
     // may cover invocation effects too, since their original exceptions still
@@ -1204,6 +1269,7 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
     result.creation = code[enter].offset;
     result.requires_formal_projection = formal_projection || writes_parameters;
     result.writes_parameters = writes_parameters;
+    result.ark_explicit_return = explicit_exit.has_value();
     result.body.instructions.reserve(code.size()); result.source_pcs.reserve(code.size());
     result.yields.reserve(yield_count);
     std::vector<std::uint8_t> interior(code.size()), retained(code.size(), 1);
@@ -1225,9 +1291,11 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
     storage(delegates.capacity(), sizeof(GeneratorDelegate));
     std::vector<analysis::AwaitRegion> await_regions;
     std::vector<AsyncYieldChecks> async_mode_tests;
+    std::vector<AsyncYieldReturnCorridor> async_cleanups;
     if (asynchronous) {
-      const auto implicit_exit = handler - kAsyncExitSize;
-      auto found = analysis::FindAwaitRegions(body, profile, frame.registers, bytes);
+      const auto implicit_exit = explicit_exit.value_or(handler - kAsyncExitSize);
+      auto found = analysis::FindAwaitRegions(body, profile, frame.registers, bytes,
+          explicit_exit ? std::optional{code[*explicit_exit].offset} : std::nullopt);
       if (const auto* error = std::get_if<analysis::AwaitRegionFailure>(&found)) {
         failure = {Error::kKind, Check::kProjection, error->pc};
         throw error->kind == analysis::AwaitRegionError::kResourceLimit ? Error::kResourceLimit : Error::kKind;
@@ -1274,13 +1342,37 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
             }
             async_mode_tests.push_back(*yielded->checks);
           }
-          const auto& origin = yielded->origin;
+          auto& origin = yielded->origin;
           for (std::size_t i = yielded->begin; i < yielded->end; ++i) {
             const auto pc = code[i].offset;
             interior[i] = i != yielded->begin;
             retained[i] = pc == origin.create || pc == origin.result_store || pc == origin.mode ||
                 pc == origin.mode_store;
             protocol[i] = ProtocolPart::kResume;
+          }
+          if (const auto& cleanup = yielded->cleanup) {
+            failure = {Error::kKind, Check::kReturnCleanup, code[cleanup->first].offset};
+            if (async_cleanups.empty()) {
+              if (yield_count > bytes / sizeof(AsyncYieldReturnCorridor)) throw Error::kResourceLimit;
+              async_cleanups.reserve(yield_count);
+              storage(async_cleanups.capacity(), sizeof(AsyncYieldReturnCorridor));
+            }
+            std::fill(retained.begin() + cleanup->test, retained.begin() + cleanup->branch + 1, 1);
+            std::fill(protocol.begin() + cleanup->first, protocol.begin() + cleanup->settlement, ProtocolPart::kSource);
+            auto route = origin;
+            route.result = cleanup->awaited_payload;
+            route.resume_mode = cleanup->awaited_mode;
+            ResumeRegion corridor{route, 0, cleanup->settlement - cleanup->first, 0};
+            const auto live = ValidateCleanup(body, cleanup->first, corridor, frame, protocol, bytes, nullptr, true);
+            Require(!corridor.reads_cleanup_mode && !live.empty());
+            for (auto i = cleanup->first; i < cleanup->settlement; ++i)
+              retained[i] = live[i - cleanup->first];
+            if (live.back()) {
+              retained[cleanup->settlement] = retained[cleanup->completion] = 1;
+              async_cleanups.push_back(*cleanup);
+            } else {
+              origin.return_route->completion.reset();
+            }
           }
           if (const auto next = yielded->next_transfer) {
             retained[*next] = 1;
@@ -1303,21 +1395,18 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
         await_regions[ordinary++] = region;
       }
       await_regions.resize(ordinary);
-      const auto catch_inputs = analysis::ProveAwaitCatchInputs(body, await_regions, profile, frame.registers,
-          code[handler].offset, {bytes}, code[handler - kAsyncExitSize].offset);
-      if (const auto* error = std::get_if<analysis::AwaitCatchFailure>(&catch_inputs)) {
-        failure = {Error::kKind, Check::kCatchInput, error->pc};
-        throw error->kind == analysis::AwaitCatchError::kResourceLimit ? Error::kResourceLimit : Error::kKind;
-      }
     }
     // Legacy frame-only entry keeps its original sealed interior. The new
     // private prelude has its own acyclic/closed-entry proof above.
     std::fill(interior.begin() + (enter == frame_copy_end ? 0 : enter),
               interior.begin() + first, 1);
-    if (asynchronous) {
-      // Exact Prepare and implicit return/catch settlement, with shared awaits
-      // above. Source yield/explicit returns remain unsupported. Erase only VM
-      // operations, keeping the actual implicit undefined load and Return.
+    if (explicit_exit) {
+      std::fill(retained.begin() + *explicit_exit + 1, retained.begin() + handler, 0);
+      std::fill(interior.begin() + *explicit_exit + 1, interior.begin() + handler, 1);
+      protocol[*explicit_exit] = ProtocolPart::kResume;
+    } else if (asynchronous) {
+      // Erase only the implicit VM settlement and keep the actual undefined
+      // load and Return as the fallthrough completion.
       const auto exit = handler - kAsyncExitSize;
       std::fill(retained.begin() + exit + kSaveExitValue, retained.begin() + exit + kExitReturn, 0);
       std::fill(interior.begin() + exit + kSaveExitValue, interior.begin() + handler, 1);
@@ -1606,6 +1695,7 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
     }
     failure = {Error::kKind, Check::kProjection, {}};
     std::size_t next_protocol = 0;
+    std::size_t next_async_cleanup = 0;
     for (std::size_t i = 0; i < handler; ++i) {
       if (!retained[i]) continue;
       failure.pc = code[i].offset;
@@ -1641,6 +1731,12 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
           Require(yield);
       }
       retain(i);
+      if (explicit_exit == i)
+        result.body.instructions.back().decoded = code[handler - 1].decoded;
+      // Common completion-tree composition consumes a preserving RETURN
+      // marker. Native yield owns the actual awaited payload and settlement.
+      if (next_async_cleanup < async_cleanups.size() && i == async_cleanups[next_async_cleanup].settlement)
+        result.body.instructions.back().decoded = async_cleanups[next_async_cleanup++].load_pending;
       if (protocol[i] == ProtocolPart::kNextTransfer) {
         auto& transfer = result.body.instructions.back();
         ProjectNextTransfer(transfer.decoded);
@@ -1686,7 +1782,19 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
       }
       failure = {Error::kKind, Check::kCatchInput, {}};
       // Release SSA before checking catch inputs and reuse its original graph.
-      const auto implicit_exit = asynchronous ? std::optional{code[handler - kAsyncExitSize].offset} : std::nullopt;
+      const auto implicit_exit = asynchronous
+          ? std::optional{code[explicit_exit.value_or(handler - kAsyncExitSize)].offset} : std::nullopt;
+      if (implicit_exit && !await_regions.empty()) {
+        auto proof = analysis::ProveAwaitCatchInputs(body, await_regions, profile, frame.registers,
+            code[handler].offset, {bytes}, implicit_exit);
+        if (const auto* error = std::get_if<analysis::AwaitCatchFailure>(&proof);
+            error && error->observation && error->observation->prefix == analysis::CatchInputPrefix::kUnprovedPaths) {
+          (void)original();
+          proof = analysis::ProveAwaitCatchInputsWithOriginalGraph(body, await_regions, profile, frame.registers,
+              code[handler].offset, {*original_flow, original_dispatch, retained, interior}, {bytes}, *implicit_exit);
+        }
+        if (std::holds_alternative<analysis::AwaitCatchFailure>(proof)) return proof;
+      }
       const auto with_original = [&] {
         return analysis::ProveYieldCatchInputsWithOriginalGraph(body, result.yields, profile, frame.registers,
             code[handler].offset, {*original_flow, original_dispatch, retained, interior}, {bytes},

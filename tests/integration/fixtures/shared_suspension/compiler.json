@@ -7,21 +7,6 @@
     0,
     0
   ],
-  "pending_failure": {
-    "causes": [
-      {
-        "domain": "abcd::source::FunctionEmitError",
-        "value": 1
-      },
-      {
-        "domain": "abcd::source::GeneratorCompletionCheck",
-        "value": 9
-      }
-    ],
-    "causes_truncated": false,
-    "class": "unproved",
-    "reason": "tree_stage"
-  },
   "fixtures": {
     "async_generator_finally": {
       "source_sha256": "58ab4cc03e2362fdde9aa1678df305b174dec2474cc2ffd712426dc34b0d7d58",
@@ -29,18 +14,12 @@
         "0": {
           "sha256": "a2333ede89e90560db4f722a92d6f42722292be32e566269f603cf75af995c56",
           "method": 390,
-          "creator": 418,
-          "pending": {
-            "creation_pc": 6
-          }
+          "creator": 418
         },
         "2": {
           "sha256": "3421c8795bd70df3779cd347defa3711e142280f82446b1e1ab6401fe2884b16",
           "method": 390,
-          "creator": 418,
-          "pending": {
-            "creation_pc": 0
-          }
+          "creator": 418
         }
       }
     },

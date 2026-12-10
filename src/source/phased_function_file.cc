@@ -43,6 +43,7 @@ struct FilePhasedFunction::Storage {
   // function's own completed stores), keyed by flow instruction.
   std::vector<analysis::ModuleStateSnapshot> module_creations;
   bool concurrent_projection = false;
+  bool ark_async_generator_return = false;
   struct CaptureGap {
     PhasedCaptureGap site;
     std::shared_ptr<const PhasedOmissionRefusal> original_refusal;
@@ -94,6 +95,11 @@ void FilePhasedFunction::RecordCloseSlotRange(FrameSlotRangeEvidence range) {
 std::span<const analysis::SemanticInstruction> FilePhasedFunction::ConcurrentProjection() const {
   if (!storage_->concurrent_projection) return {};
   return storage_->phases.TreeInput(Body()).input.flow.instructions;
+}
+ExceptionTreeInput FilePhasedFunction::TreeInput() const {
+  auto input = Phases().TreeInput(Body());
+  input.ark_async_generator_return = storage_->ark_async_generator_return;
+  return input;
 }
 const PhasedBody& FilePhasedFunction::Phases() const { return storage_->phases; }
 std::shared_ptr<const PhasedParameterDefaults> FilePhasedFunction::ParameterDefaults() const { return storage_->parameter_defaults; }
@@ -292,6 +298,7 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     bool concurrent_projection = false;
     std::optional<abc::CodeOffset> generator_invocation_end;
     bool generator_parameter_writes = false;
+    bool ark_async_generator_return = false;
     const auto* class_method = context.ClassContext();
     if (private_class && class_method && class_method->Constructor()) {
       const auto* initializer = private_class->ConstructorInitializer(method.offset);
@@ -325,6 +332,7 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
         arena(normalized.body.tries); arena(normalized.body.handlers);
         if (raw_generator || normalized.requires_formal_projection) generator_invocation_end = normalized.creation;
         generator_parameter_writes = normalized.writes_parameters;
+        ark_async_generator_return = normalized.ark_explicit_return;
         source_pcs = std::move(normalized.source_pcs); yields = std::move(normalized.yields); awaits = std::move(normalized.awaits);
         original.emplace(std::move(body)); body = std::move(normalized.body);
       }
@@ -877,6 +885,7 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
         budget.bytes - left.bytes, budget.work - left.work});
     storage->module_creations = std::move(states.states);
     storage->concurrent_projection = concurrent_projection;
+    storage->ark_async_generator_return = ark_async_generator_return;
     if (capture_gap) storage->capture_gap = std::make_unique<const Storage::CaptureGap>(std::move(*capture_gap));
     return FilePhasedFunction(std::move(storage));
   } catch (GuardedStoreError error) { return PhasedFileFailure{error};

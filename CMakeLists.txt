@@ -4338,14 +4338,36 @@ if(BUILD_TESTING)
     add_test(NAME file_await_finally_reuse_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/file_await_finally.mjs $<TARGET_FILE:loop_closure_file_test> --reuse)
     if(ABCD_BUILD_TOOLS)
+      set(suspension_sdk "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony")
+      set(suspension_compiler "${suspension_sdk}/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+      set(suspension_runtime "${suspension_sdk}/previewer/common/bin")
+      set(suspension_references "${CMAKE_CURRENT_SOURCE_DIR}/references/openharmony/arkcompiler")
+      if(APPLE AND EXISTS "${suspension_compiler}" AND EXISTS "${suspension_runtime}/libark_jsruntime.dylib"
+          AND EXISTS "${suspension_references}/ets_runtime/ecmascript/napi/include/jsnapi.h")
+        add_executable(ark_previewer_oracle tests/support/ark_previewer_oracle.cc)
+        target_compile_features(ark_previewer_oracle PRIVATE cxx_std_20)
+        target_compile_definitions(ark_previewer_oracle PRIVATE
+          NDEBUG PANDA_TARGET_MACOS USE_CMS_GC=0 USE_STICKY_CMS_GC=0)
+        target_compile_options(ark_previewer_oracle PRIVATE -Wno-c++11-narrowing)
+        target_include_directories(ark_previewer_oracle PRIVATE
+          "${suspension_references}/ets_runtime"
+          "${suspension_references}/runtime_core/libpandabase/include"
+          "${suspension_references}/runtime_core/common_interfaces")
+        target_link_libraries(ark_previewer_oracle PRIVATE "${suspension_runtime}/libark_jsruntime.dylib")
+        set_target_properties(ark_previewer_oracle PROPERTIES BUILD_RPATH "${suspension_runtime}")
+      endif()
       foreach(suspension_case IN ITEMS await await_catch generator generator_finally async_generator_finally)
         foreach(optimization IN ITEMS 0 2)
           set(suspension_test shared_suspension_${suspension_case}_O${optimization})
+          set(suspension_oracle)
+          if(suspension_case STREQUAL "async_generator_finally" AND TARGET ark_previewer_oracle)
+            set(suspension_oracle ${suspension_compiler} $<TARGET_FILE:ark_previewer_oracle>)
+          endif()
           add_test(NAME ${suspension_test} COMMAND ${ABCD_NODE_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/shared_suspension.mjs
             $<TARGET_FILE:abc_structure> ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/shared_suspension
-            ${suspension_case} ${optimization})
-          set_tests_properties(${suspension_test} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+            ${suspension_case} ${optimization} ${suspension_oracle})
+          set_tests_properties(${suspension_test} PROPERTIES TIMEOUT 60)
         endforeach()
       endforeach()
     endif()

@@ -532,6 +532,11 @@ AwaitBranchLayout FindAwaitBranchLayout(const abc::MethodBody& body, abc::Profil
 
 AwaitRegions FindAwaitRegions(const abc::MethodBody& body, abc::ProfileId profile,
                              std::uint64_t frame_size, std::size_t bytes) {
+  return FindAwaitRegions(body, profile, frame_size, bytes, std::nullopt);
+}
+AwaitRegions FindAwaitRegions(const abc::MethodBody& body, abc::ProfileId profile,
+                             std::uint64_t frame_size, std::size_t bytes,
+                             std::optional<abc::CodeOffset> terminal_settlement) {
   if (!abc::HasPinnedRuntimeSemantics(profile))
     return AwaitRegionFailure{AwaitRegionError::kUnsupportedProfile, {}};
   try {
@@ -557,6 +562,7 @@ AwaitRegions FindAwaitRegions(const abc::MethodBody& body, abc::ProfileId profil
       const auto lifted = LiftCoroutineInstruction(sites[i].decoded, frame_size);
       const auto* transfer = std::get_if<CoroutineTransfer>(&lifted);
       if (!transfer || transfer->kind != CoroutineTransferKind::kAwait) continue;
+      if (sites[i].offset == terminal_settlement) continue;
       const auto matched = Match(sites.subspan(i), frame_size);
       if (!matched || !accumulator.Unobserved(sites[i + kContinue]))
         return AwaitRegionFailure{AwaitRegionError::kUnsupportedShape, sites[i].offset};

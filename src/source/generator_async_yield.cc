@@ -34,7 +34,17 @@ class YieldReader {
     Require(found != sites_.end() && found->offset == pc);
     return Skip(found - sites_.begin());
   }
+  std::size_t Previous(std::size_t i, std::size_t first) const {
+    Require(i > first);
+    --i;
+    while (i > first && std::ranges::binary_search(redundant_, sites_[i].offset)) {
+      MethodTiming::Poll();
+      --i;
+    }
+    return i;
+  }
   void After(std::size_t index) { index_ = Skip(index + 1); }
+  void Seek(std::size_t index) { index_ = Skip(index); }
 
   abc::RegisterId Reg(const abc::BodyInstruction& site, std::size_t operand = 0) const {
     Require(operand < site.decoded.operand_count);
@@ -144,16 +154,41 @@ ReadAsyncGeneratorYield(const abc::MethodBody& body, std::size_t begin, abc::Reg
     sites.AtPc(returned.await);
     YieldReader completion{code, frame, redundant, index(returned.continuation)};
     completion.AtPc(returned.continuation);
+    const auto cleanup_first = completion.Index();
+    const auto throw_entry = completion.AtTarget(*code[returns.branch].branch_target);
+    // The non-RETURN arm identifies the other side of the compiler's direct
+    // settlement. Find the settlement from that boundary so the arbitrary
+    // preceding source cleanup stays visible to the ordinary CFG.
+    constexpr std::array direct_return{Opcode::kRETURN, Opcode::kASYNCGENERATORRESOLVE_V8_V8_V8,
+        Opcode::kSETGENERATORSTATE_IMM8, Opcode::kLDA_V8, Opcode::kSTA_V8, Opcode::kLDTRUE};
+    auto settle = throw_entry;
+    for (const auto op : direct_return) {
+      settle = completion.Previous(settle, cleanup_first);
+      Require(code[settle].decoded.opcode == op);
+    }
+    auto return_start = settle;
+    if (settle > cleanup_first) {
+      const auto store = completion.Previous(settle, cleanup_first);
+      if (store > cleanup_first && code[store].decoded.opcode == Opcode::kSTA_V8) {
+        const auto load = completion.Previous(store, cleanup_first);
+        if (code[load].decoded.opcode == Opcode::kLDA_V8 && completion.Reg(code[load]) == returned.result)
+          return_start = load;
+      }
+    }
+    const bool retains_cleanup = cleanup_first < return_start;
+    completion.Seek(return_start);
     const auto return_payload = completion.Result(returned.result);
     completion.Take(Opcode::kLDTRUE);
     const auto completed = completion.Store();
     completion.SetState(state, GeneratorState::kCompleted);
     completion.Settle(state, return_payload, completed);
+    const auto completion_site = completion.Index();
     completion.Take(Opcode::kRETURN);
     completion.AtPc(*code[returns.branch].branch_target);
     const auto throws = ReadResumeModeTest(body, completion.Index(), result, mode_slot, frame,
         CoroutineResumeMode::kThrow, redundant, state);
     completion.After(throws.branch);
+    const auto load = completion.Index();
     completion.Load(result);
     const auto reject = completion.Take(Opcode::kTHROW_PREF_NONE).offset;
     const auto continuation = completion.AtTarget(*code[throws.branch].branch_target);
@@ -170,6 +205,13 @@ ReadAsyncGeneratorYield(const abc::MethodBody& body, std::size_t begin, abc::Reg
     origin.private_registers = AsyncYieldRegisters{value.result, value.resume_mode, payload,
         done, result, mode_slot, returned.result, returned.resume_mode, return_payload, completed};
     origin.awaited_rejections = YieldAwaitRejections{value.reject, returned.reject};
+    std::optional<AsyncYieldReturnCorridor> cleanup;
+    if (retains_cleanup) {
+      origin.return_route = YieldReturnRoute{code[returns.branch].offset, code[cleanup_first].offset,
+          code[return_start].offset, code[completion_site].offset};
+      cleanup = AsyncYieldReturnCorridor{returns.begin, returns.branch, cleanup_first, return_start,
+          completion_site, returned.result, returned.resume_mode, code[load].decoded};
+    }
     // Immediate comparisons with no preparation have no erased frame
     // writes. A continuation that immediately overwrites the accumulator
     // without observing it discharges their remaining normal-edge obligation.
@@ -177,13 +219,13 @@ ReadAsyncGeneratorYield(const abc::MethodBody& body, std::size_t begin, abc::Reg
     const auto continuation_access = abc::GetRegisterAccesses(code[continuation].decoded, frame.registers);
     const auto* accesses = std::get_if<abc::RegisterAccesses>(&continuation_access);
     std::optional<AsyncYieldChecks> checks;
-    if (prepare != end_prepare || returns.value_proof || throws.value_proof || !accesses ||
+    if (cleanup || prepare != end_prepare || returns.value_proof || throws.value_proof || !accesses ||
         accesses->accumulator_read || !accesses->accumulator_write)
-      checks = AsyncYieldChecks{{returns, throws}, {prepare, end_prepare}};
+      checks = AsyncYieldChecks{{returns, throws}, {prepare, end_prepare}, retains_cleanup};
     // The physical corridor ends after its original THROW. Both NEXT and
     // ordinary source can enter the retained continuation with distinct
     // SSA definitions, including a continuation reached through a jump.
-    return AsyncGeneratorYield{origin, begin, ordinary, checks, next_transfer};
+    return AsyncGeneratorYield{origin, begin, ordinary, checks, next_transfer, cleanup};
   } catch (Error error) {
     if (!anchored) return std::monostate{};
     return error;

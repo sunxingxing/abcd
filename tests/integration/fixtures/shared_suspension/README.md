@@ -8,11 +8,9 @@ callback overrides the pending completion. Two activations may suspend at
 once and then resume in the opposite order.
 
 The tests run the source oracle and reject a deliberately incorrect program.
-They run the same oracle on complete decompiled JavaScript. A pending fixture
-must reproduce the exact diagnostic chain, method entity, creator and
-creation PC pinned in `compiler.json`. CTest marks the case skipped with
-zero decompiled comparisons. A future complete result must pass the
-behavioral checks for that fixture.
+Every fixture must produce complete source with the original method and
+creator entities recorded in `compiler.json`. The recovered functions also
+run in Node to check control flow, callback effects, and resume order.
 
 | Fixture | Original method entity | O0 suspension PCs → tail call PC | O2 suspension PCs → tail call PC |
 | --- | ---: | --- | --- |
@@ -54,10 +52,16 @@ Ark Previewer confirms that a successful second call preserves the first
 exception, and a throwing second call replaces it. The source reference
 runs cleanup once in Node.
 
-The asynchronous finally fixture remains pending. Both ABCs also repeat
-cleanup after a throw from injected RETURN. Their explicit source return
+Both asynchronous finally ABCs also repeat cleanup after a throw from
+injected RETURN. Their explicit source return
 uses the value from the VM's await resume regardless of whether that
 resume carried a rejection. Ark Previewer observes the exact rejection
 object in the completed iteration result, without reading its `then`
 property. A synchronous throw while evaluating the return expression, or
 a rejected value passed to the iterator's `return()`, still rejects.
+Complete output for these fixtures is an `.ets` module. When the DevEco
+Previewer and compiler are available, the tests compare Ark traces from
+the pinned ABC with traces from the emitted module recompiled at O0 and O2.
+Each input runs 32 Ark scenarios per recompile, including rejection identity
+and cleanup reentry. Without Previewer, CTest still runs the source and Node
+checks, including the `.ets` output requirement.

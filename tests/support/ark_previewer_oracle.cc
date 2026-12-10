@@ -6,16 +6,16 @@ namespace {
 bool Observe(panda::ecmascript::EcmaVM* vm, int argc, char** argv) {
   panda::LocalScope scope(vm);
   const auto global = panda::JSNApi::GetGlobalObject(vm);
-  if (argc == 4) {
+  if (argc >= 4) {
     panda::JSNApi::SetBundle(vm, false);
     if (!panda::JSNApi::Execute(vm, argv[2], argv[3])) {
       std::cerr << "Could not execute the selected module record\n";
       return false;
     }
-    const auto exported = panda::JSNApi::GetExportObjectFromBuffer(vm, argv[3], "default");
+    const auto exported = panda::JSNApi::GetExportObjectFromBuffer(vm, argv[3], argc == 5 ? argv[4] : "default");
     if (exported.IsEmpty() || !exported->IsFunction(vm) ||
         !global->Set(vm, panda::StringRef::NewFromUtf8(vm, "abcdOracleConstructor"), exported)) {
-      std::cerr << "The selected record did not supply a default constructor\n";
+      std::cerr << "The selected module export is not a function\n";
       return false;
     }
     panda::JSNApi::SetBundle(vm, true);
@@ -35,8 +35,8 @@ bool Observe(panda::ecmascript::EcmaVM* vm, int argc, char** argv) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc != 2 && argc != 4) {
-    std::cerr << "usage: ark_previewer_oracle TRACE.abc [MODULE.abc RECORD]\n";
+  if (argc != 2 && argc != 4 && argc != 5) {
+    std::cerr << "usage: ark_previewer_oracle TRACE.abc [MODULE.abc RECORD [EXPORT]]\n";
     return 1;
   }
   panda::RuntimeOption option;
