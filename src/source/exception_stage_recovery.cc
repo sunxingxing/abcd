@@ -85,7 +85,7 @@ bool IsPatternExceptionSave(const FunctionTree& tree, const OriginalFlow& flow,
   return pattern && pattern->action != analysis::PatternAction::kAcquire;
 }
 std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, TreeCheckBudget& budget,
-    const FunctionTree* tree, const LegacyFlowProjection* projection) {
+    const FunctionTree* tree, const LegacyFlowProjection* projection, FlowDominanceCache* topology) {
   using Error = TreeStructureError;
   const OriginalStageCoverage* current = nullptr;
   const auto need = [&](bool ok) {
@@ -166,10 +166,8 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
     if (const auto* guard = std::get_if<FlowExcludedGuardFailure>(&route)) return guard->target;
     return {};
   };
-  const auto built = AnalyzeFlowDominance(flow, budget.Remaining());
-  if (const auto* error = std::get_if<Error>(&built)) throw *error;
-  const auto& order = std::get<FlowDominance>(built);
-  budget.Admit(order.allocated_bytes, 1); budget.Step(order.work);
+  FlowDominanceCache local(flow, budget);
+  const auto& order = (topology ? *topology : local).For(flow, budget);
   const auto saved_receiver_read = [&](const FlowDefinition& definition) -> std::optional<FlowPoint> {
     if (!tree || tree->callable != CallableKind::kDerivedConstructor || !definition.original ||
         !std::holds_alternative<OriginalSavedDefinition>(definition.original->origin)) return {};

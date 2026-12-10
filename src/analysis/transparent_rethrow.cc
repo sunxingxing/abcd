@@ -85,10 +85,11 @@ std::optional<std::pair<std::size_t, std::size_t>> RethrowSequence(
   return std::nullopt;
 }
 
-bool EraseTransparentRethrowRegions(abc::MethodBody& body) {
+namespace {
+using RethrowRange = std::pair<std::size_t, std::size_t>;
+bool CollectTransparentRethrows(const abc::MethodBody& body, std::vector<RethrowRange>& sequences) {
   if (body.tries.empty()) return false;
   std::vector<abc::CodeOffset> handler_pcs;
-  std::vector<std::pair<std::size_t, std::size_t>> sequences;
   handler_pcs.reserve(body.handlers.size());
   for (const auto& region : body.tries) {
     if (region.handler_count == 0 ||
@@ -108,17 +109,15 @@ bool EraseTransparentRethrowRegions(abc::MethodBody& body) {
   // completely. Elsewhere (e.g. a for-in acquisition handler before later
   // code) the region is kept for the protocol recognizers, as before.
   {
-    std::vector<std::pair<std::size_t, std::size_t>> ordered(sequences);
-    std::sort(ordered.begin(), ordered.end());
-    ordered.erase(std::unique(ordered.begin(), ordered.end()), ordered.end());
+    std::sort(sequences.begin(), sequences.end());
+    sequences.erase(std::unique(sequences.begin(), sequences.end()), sequences.end());
     std::size_t tail = body.instructions.size();
-    std::vector<std::uint8_t> trailing(ordered.size());
-    for (std::size_t k = ordered.size(); k-- > 0;) {
-      if (ordered[k].second + 1 != tail) break;
-      trailing[k] = 1; tail = ordered[k].first;
+    auto trailing = sequences.size();
+    while (trailing && sequences[trailing - 1].second + 1 == tail) {
+      tail = sequences[--trailing].first;
     }
-    for (std::size_t k = 0; k < ordered.size(); ++k)
-      if (ordered[k].first != ordered[k].second && !trailing[k]) return false;
+    for (std::size_t k = 0; k < trailing; ++k)
+      if (sequences[k].first != sequences[k].second) return false;
   }
   // A rethrow re-enters exception dispatch at the handler PC (ets_runtime
   // Method::FindCatchBlock, first covering try in file order). Erasure is
@@ -144,6 +143,18 @@ bool EraseTransparentRethrowRegions(abc::MethodBody& body) {
         std::pair<std::uint64_t, std::uint64_t>{pc.value, UINT64_MAX});
     if (after != covered.begin() && pc.value < std::prev(after)->second) return false;
   }
+  return true;
+}
+}  // namespace
+
+bool HasOnlyTransparentRethrowRegions(const abc::MethodBody& body) {
+  std::vector<RethrowRange> sequences;
+  return CollectTransparentRethrows(body, sequences);
+}
+
+bool EraseTransparentRethrowRegions(abc::MethodBody& body) {
+  std::vector<RethrowRange> sequences;
+  if (!CollectTransparentRethrows(body, sequences)) return false;
   // A handler instruction must not be a normal branch target; otherwise a
   // normal path could run the moves and THROW, which the erasure keeps anyway.
   std::vector<abc::CodeOffset> targets;
@@ -153,8 +164,6 @@ bool EraseTransparentRethrowRegions(abc::MethodBody& body) {
   body.tries.clear();
   body.handlers.clear();
   // Drop trailing whole rethrow sequences that no normal edge can reach.
-  std::sort(sequences.begin(), sequences.end());
-  sequences.erase(std::unique(sequences.begin(), sequences.end()), sequences.end());
   while (!sequences.empty() && body.instructions.size() > 1) {
     const auto [first, last] = sequences.back();
     if (last + 1 != body.instructions.size() || first == 0 ||

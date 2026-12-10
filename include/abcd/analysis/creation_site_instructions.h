@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "abcd/abc/method_body.h"
+#include "abcd/abc/pool_reference.h"
 #include "abcd/analysis/class_creation.h"
 #include "abcd/analysis/object_creation.h"
 #include "abcd/analysis/semantic_ir.h"
@@ -31,6 +32,12 @@ struct ClassSiteInstruction {
   std::uint64_t frame_size;
 };
 
+struct MethodRoleUse {
+  abc::EntityOffset caller;
+  abc::PoolIndex slot;
+  abc::PoolEntityKind kind;
+};
+
 // A setup-only index of typed creation instructions in one immutable input.
 // Decoded bodies are released one at a time. Literal/target resolution and
 // semantic validation remain with the consumers, which also own diagnostics.
@@ -44,6 +51,7 @@ class CreationSiteInstructions {
                              const abc::MetadataIndex&) const;
   [[nodiscard]] std::span<const FunctionSiteInstruction> Functions() const { return functions_; }
   [[nodiscard]] std::span<const ClassSiteInstruction> Classes() const { return classes_; }
+  [[nodiscard]] std::span<const MethodRoleUse> RoleUses() const { return role_uses_; }
   // Indexed by the exact immutable MetadataIndex method order. A zero count
   // is absent and never authorizes or replaces instruction decoding.
   [[nodiscard]] std::span<const std::uint32_t> InstructionCounts() const { return instruction_counts_; }
@@ -57,6 +65,7 @@ class CreationSiteInstructions {
   const abc::MetadataIndex* index_;
   std::vector<FunctionSiteInstruction> functions_;
   std::vector<ClassSiteInstruction> classes_;
+  std::vector<MethodRoleUse> role_uses_;
   std::vector<std::uint32_t> instruction_counts_;
 };
 

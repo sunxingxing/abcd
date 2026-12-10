@@ -20,6 +20,7 @@
 #include "exception_stage_recovery.h"
 #include "expression_children.h"
 #include "expression_observation.h"
+#include "flow_dominance.h"
 #include "flow_units.h"
 #include "guarded_catch_verification.h"
 #include "loop_syntax.h"
@@ -532,7 +533,8 @@ class FlowBuilder {
     }
     VerifyForInRecovery(tree_, result, budget_);
     IndexOriginalEvaluationDemand(result,budget_);
-    result.stage_boundaries = VerifyExceptionStageRecovery(result, budget_, &tree_, &projection_);
+    FlowDominanceCache topology(result, budget_);
+    result.stage_boundaries = VerifyExceptionStageRecovery(result, budget_, &tree_, &projection_, &topology);
     // The expression port builder already runs the same check and publishes
     // its result for this flow. The verifier remains available for edits.
     RequireTree(!tree_.parameter_expressions || !tree_.phased_defaults,
@@ -541,7 +543,7 @@ class FlowBuilder {
       BuildParameterExpressionPorts(tree_, result, budget_);
     else
       VerifyParameterDefaultFlow(tree_, result, budget_);
-    VerifyClassInitializationRecovery(tree_, result, budget_);
+    VerifyClassInitializationRecovery(tree_, result, budget_, &topology);
     result.allocated_bytes=budget_.Bytes();
     // Published buffers own their actual capacities. Construction admission
     // includes old/new growth overlap, PMR traversal scratch and subordinate

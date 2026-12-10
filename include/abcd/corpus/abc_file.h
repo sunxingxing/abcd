@@ -19,6 +19,7 @@
 
 namespace abcd::abc {
 class ConstantPoolCache;
+class MethodBodyCache;
 }
 
 namespace abcd::corpus {
@@ -68,6 +69,7 @@ class AbcFile {
   // Borrows immutable bytes until this file is destroyed. Empty for streaming input.
   std::span<const std::uint8_t> Snapshot() const;
   abc::ConstantPoolCache& Constants() const { return *constants_; }
+  abc::MethodBodyCache& Bodies() const { return *bodies_; }
   std::optional<FileError> ReadAt(std::uint64_t offset,
                                   std::span<std::uint8_t> bytes) const;
   // Inner decoders only need stable bytes. A published snapshot is immutable.
@@ -105,6 +107,7 @@ class AbcFile {
   mutable std::atomic<bool> read_failed_{false};
   std::unique_ptr<const std::uint8_t[]> snapshot_;
   std::unique_ptr<abc::ConstantPoolCache> constants_;
+  std::unique_ptr<abc::MethodBodyCache> bodies_;
 };
 
 }  // namespace abcd::corpus

@@ -45,16 +45,18 @@ add_dependencies(abcd_abc abcd_isa_generated)
 
 find_package(OpenSSL 3.0 REQUIRED COMPONENTS Crypto)
 find_package(ZLIB REQUIRED)
+find_package(Threads REQUIRED)
 include(cmake/JsonDependency.cmake)
 add_library(abcd_file src/corpus/abc_file.cc)
 target_compile_features(abcd_file PUBLIC cxx_std_20)
-target_include_directories(abcd_file PUBLIC include)
+target_include_directories(abcd_file PUBLIC include PRIVATE "${ABCD_ISA_GENERATED_DIR}")
+add_dependencies(abcd_file abcd_isa_generated)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SIZEOF_VOID_P EQUAL 4)
   # AbcFile exposes struct stat in its layout, so all consumers must use the
   # same large-file ABI as its open, fstat and pread implementation.
   target_compile_definitions(abcd_file PUBLIC _FILE_OFFSET_BITS=64)
 endif()
-target_link_libraries(abcd_file PUBLIC OpenSSL::Crypto ZLIB::ZLIB)
+target_link_libraries(abcd_file PUBLIC OpenSSL::Crypto ZLIB::ZLIB Threads::Threads)
 target_link_libraries(abcd_abc PUBLIC abcd_file)
 add_library(abcd_analysis src/analysis/normal_flow.cc src/analysis/exception_dispatch.cc src/analysis/dominators.cc src/analysis/scalar.cc)
 target_sources(abcd_analysis PRIVATE src/analysis/access_catalog.cc)
@@ -513,8 +515,8 @@ if(ABCD_BUILD_TOOLS)
   add_executable(abc_semantic tools/abc_semantic.cc
     tools/value_source_inspect.cc tools/record_failure_json.cc tools/family_value_inspect.cc tools/tree_position_json.cc)
   target_link_libraries(abc_semantic PRIVATE abcd_source abcd_json abcd_process)
-  find_package(Threads REQUIRED)
-  add_executable(abc_structure tools/abc_structure.cc tools/record_failure_json.cc tools/record_pipeline.cc)
+  add_executable(abc_structure tools/abc_structure.cc tools/record_failure_json.cc tools/record_pipeline.cc
+    tools/record_source_cache.cc)
   set_target_properties(abc_structure PROPERTIES OUTPUT_NAME abcd)
   # Packaged binaries report the revision of the configured source checkout.
   find_package(Git QUIET)

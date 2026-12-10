@@ -38,6 +38,7 @@
 #include "process_limit.h"
 #include "record_manifest.h"
 #include "record_pipeline.h"
+#include "record_source_cache.h"
 #include "source_cli_options.h"
 #include "record_failure_json.h"
 #include "../src/source/method_performance.h"
@@ -268,12 +269,15 @@ using ExportClock = std::chrono::steady_clock;
 auto ElapsedNs(ExportClock::time_point start) {
   return std::chrono::duration_cast<std::chrono::nanoseconds>(ExportClock::now() - start).count();
 }
-enum class SourceLanguage { kModule, kScript, kCommonJs, kArkTs };
+using tools::SourceLanguage;
 struct RecoveredProgram {
   SourceLanguage language;
   source::RecordSourceResult result;
   MethodPerformanceReport performance;
   std::unique_ptr<PhaseTotals> phases;
+  bool from_cache = false;
+  std::int64_t recovery_ns = 0;
+  std::int64_t admission_wait_ns = 0;
 };
 using PreparedRecord = std::variant<std::monostate, source::RecordModuleFailure, RecoveredProgram>;
 
@@ -328,6 +332,24 @@ bool WritePositionMaps(const std::filesystem::path& root, const std::filesystem:
 // per line), for quick re-checks of a known subset.
 struct Shard { std::size_t index = 0, count = 1; std::vector<std::uint32_t> entities; };
 enum class RecordAdmission : std::uint8_t { kOrdinary, kStaggered, kExclusive };
+
+std::string_view AdmissionName(RecordAdmission admission) {
+  switch (admission) {
+    case RecordAdmission::kOrdinary: return "ordinary";
+    case RecordAdmission::kStaggered: return "staggered";
+    case RecordAdmission::kExclusive: return "exclusive";
+  }
+  std::terminate();
+}
+
+struct RecordTiming {
+  abc::EntityOffset entity;
+  std::string_view source_stem;
+  std::uint32_t methods = 0;
+  RecordAdmission admission = RecordAdmission::kOrdinary;
+  std::int64_t recovery_ns = 0;
+  std::int64_t admission_wait_ns = 0;
+};
 
 // Large families retain prepared inputs while their trees are assembled.
 // A single oversized method also needs an uncontended turn within its wall
@@ -395,6 +417,11 @@ int Export(const std::filesystem::path& input,
   // recovery result; the batch layer does not fabricate route refusals.
   auto identity = source::MakeRouteInputIdentity(*hash, *header);
   identity.contract = contract;
+  // Debug maps and profiler samples are products of a live recovery. Host
+  // bindings and bundle overrides require their own cache recipe.
+  const auto source_cache = emit_source && format != ResultFormat::kLegacyJson && !debug_artifacts &&
+      !performance_summary && !performance_method && !host && std::holds_alternative<std::monostate>(bundle_descriptor)
+      ? tools::RecordSourceCache::Open(hash->sha256) : std::nullopt;
   const auto indexed = abc::BuildMetadataIndex(file, *header, {});
   const auto* index = std::get_if<abc::MetadataIndex>(&indexed);
   if (!index) return Fail(ExportError::kIndex);
@@ -457,24 +484,24 @@ int Export(const std::filesystem::path& input,
   std::optional<analysis::FunctionCreationSites> functions;
   std::optional<analysis::ClassMethodSites> classes;
   if (emit_source && !file_failure) {
-    auto built = analysis::MethodRoleIndex::Build(file, *header, *index, *lookup);
+    // Discover roles, functions and classes in one instruction traversal.
+    // The consumers own target/literal checks and fall back to their existing
+    // scans when a complete census could not be retained.
+    const auto scanned = analysis::CreationSiteInstructions::Collect(file, *header, *index);
+    const auto* instructions = scanned ? &*scanned : nullptr;
+    auto built = analysis::MethodRoleIndex::Build(file, *header, *index, *lookup, {}, instructions);
     if (auto* ready = std::get_if<analysis::MethodRoleIndex>(&built)) {
       roles.emplace(std::move(*ready));
     } else if (const auto code = index_failure(std::get<analysis::MethodRoleFailure>(built).error)) {
       return *code;
     }
-  }
-  if (emit_source && !file_failure) {
-    // Discovery is shared only during setup. Each owner still expands its
-    // literals, resolves targets and publishes independently. An unavailable
-    // census leaves the owners' existing typed diagnostics in charge.
-    const auto scanned = analysis::CreationSiteInstructions::Collect(file, *header, *index);
-    const auto* instructions = scanned ? &*scanned : nullptr;
-    auto indexed_functions = analysis::FunctionCreationSites::Build(file, *header, *index, *lookup, {}, instructions);
-    if (auto* ready = std::get_if<analysis::FunctionCreationSites>(&indexed_functions)) {
-      functions = std::move(*ready);
-    } else if (const auto code = index_failure(std::get<analysis::FunctionSiteFailure>(indexed_functions).error)) {
-      return *code;
+    if (!file_failure) {
+      auto indexed_functions = analysis::FunctionCreationSites::Build(file, *header, *index, *lookup, {}, instructions);
+      if (auto* ready = std::get_if<analysis::FunctionCreationSites>(&indexed_functions)) {
+        functions = std::move(*ready);
+      } else if (const auto code = index_failure(std::get<analysis::FunctionSiteFailure>(indexed_functions).error)) {
+        return *code;
+      }
     }
     if (!file_failure) {
       auto indexed_classes = analysis::ClassMethodSites::Build(file, *header, *index, *lookup, {}, instructions);
@@ -558,6 +585,13 @@ int Export(const std::filesystem::path& input,
     if (!emit_source || file_failure || source_paths.empty() ||
         !std::holds_alternative<structure::RecordPath>(source_paths[i])) return std::monostate{};
     if (bundle_context && bundle_owner != record.offset) return std::monostate{};
+    if (source_cache) {
+      if (auto cached = source_cache->Load(record.offset)) {
+        source::PrintedSource printed;
+        printed.text = source::SourceText(std::move(cached->text));
+        return RecoveredProgram{cached->language, std::move(printed), {}, nullptr, true};
+      }
+    }
     abc::MetadataReadWindow metadata(file);
     const auto local = bundle_context ? std::nullopt : std::optional{
         source::ReadRecordModuleContext(file, *header, *index, record, *packaging, {},
@@ -593,16 +627,28 @@ int Export(const std::filesystem::path& input,
     }
     const auto positions = debug_artifacts ? source::RecordPositionOutput::kInclude
                                            : source::RecordPositionOutput::kOmit;
+    std::int64_t recovery_ns = 0, admission_wait_ns = 0;
     auto result = [&] {
+      const auto waiting = performance_summary ? ExportClock::now() : ExportClock::time_point{};
       std::unique_lock lock(large_record_gate, std::defer_lock);
       if (admission == RecordAdmission::kStaggered) lock.lock();
-      return source::BuildRecordSource(file, *header, *index, *lookup, record, ready, *roles, identity,
+      const auto recovering = performance_summary ? ExportClock::now() : ExportClock::time_point{};
+      auto recovered = source::BuildRecordSource(file, *header, *index, *lookup, record, ready, *roles, identity,
           functions ? &*functions : nullptr, classes ? &*classes : nullptr, nullptr, tools::ReportSlowMethod,
           host, source::RecordSourceMode::kVerified, positions);
+      if (performance_summary) {
+        recovery_ns = ElapsedNs(recovering);
+        if (admission == RecordAdmission::kStaggered)
+          admission_wait_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(recovering - waiting).count();
+      }
+      return recovered;
     }();
     session.reset();
     if (auto* printed = std::get_if<source::PrintedSource>(&result)) {
       if (printed->arkts) language = SourceLanguage::kArkTs;
+      if (source_cache && !printed->incomplete && !printed->approximate &&
+          !tools::AllocationFailureObserved() && !file.ReadFailed() && !file.CheckUnchanged())
+        source_cache->Store(record.offset, language, printed->text.View());
       if (!debug_artifacts) {
         // The production writer owns only the payload and its completion status.
         // Position maps and recovery evidence have no consumer in this mode.
@@ -613,7 +659,8 @@ int Export(const std::filesystem::path& input,
         *printed = std::move(output_only);
       }
     }
-    return RecoveredProgram{language, std::move(result), std::move(performance), std::move(record_phases)};
+    return RecoveredProgram{language, std::move(result), std::move(performance), std::move(record_phases),
+                            false, recovery_ns, admission_wait_ns};
   };
   auto charge = [&](const PreparedRecord& prepared) -> std::size_t {
     const auto* program = std::get_if<RecoveredProgram>(&prepared);
@@ -627,6 +674,9 @@ int Export(const std::filesystem::path& input,
   };
   structure::RecordCounts totals;
   std::size_t written = 0, incomplete = 0, approximate = 0, structural_only = 0;
+  std::size_t record_cache_hits = 0;
+  constexpr std::size_t kSlowRecordCount = 12;
+  std::array<RecordTiming, kSlowRecordCount> slow_records{};
   tools::ManifestRows rows(manifest);
   // Archive paths include the entity ID. Source paths already passed file-wide
   // collision checks. Only the manifest needs to preserve input order.
@@ -755,6 +805,12 @@ int Export(const std::filesystem::path& input,
       } else if (const auto* program = std::get_if<RecoveredProgram>(&prepared)) {
         const auto& built = program->result;
         if (program->phases) phases.Merge(*program->phases);
+        if (performance_summary) {
+          const auto fastest = std::ranges::min_element(slow_records, {}, &RecordTiming::recovery_ns);
+          if (program->recovery_ns > fastest->recovery_ns)
+            *fastest = {record.offset, source_record_path->stem, record.method_count,
+                        selected[ordinal].admission, program->recovery_ns, program->admission_wait_ns};
+        }
         switch (program->language) {
           case SourceLanguage::kModule: break;
           case SourceLanguage::kCommonJs:
@@ -791,17 +847,20 @@ int Export(const std::filesystem::path& input,
           if (debug_artifacts) tools::DescribeRecordFailure(built, record_manifest);
           std::filesystem::create_directories(
               (tree.path / source_stem).parent_path());
-          std::ofstream program(tree.path / source_path, std::ios::binary);
-          program << artifact->text;
-          program.close();
-          if (!program) return Fail(ExportError::kOutput, record.offset.value);
+          std::ofstream source_file(tree.path / source_path, std::ios::binary);
+          source_file << artifact->text;
+          source_file.close();
+          if (!source_file) return Fail(ExportError::kOutput, record.offset.value);
           source_bytes += artifact->text.size();
           const auto status = artifact->incomplete ? SourceStatus::kIncomplete :
               artifact->approximate ? SourceStatus::kApproximate : SourceStatus::kWritten;
           wrote_source = true;
           if (status == SourceStatus::kIncomplete) ++incomplete;
           else if (status == SourceStatus::kApproximate) ++approximate;
-          else ++written;
+          else {
+            ++written;
+            if (program->from_cache) ++record_cache_hits;
+          }
           record_manifest["source_status"] = static_cast<unsigned>(status);
           record_manifest["source_complete"] = status == SourceStatus::kWritten;
           if (artifact->approximate) record_manifest["source_approximate"] = true;
@@ -882,11 +941,21 @@ int Export(const std::filesystem::path& input,
     report_fields["recovery"] = {{"selected", selected.size()}, {"complete", written},
         {"incomplete", incomplete}, {"approximate", approximate},
         {"structural_only", structural_only}, {"without_source", without_source}};
+    if (source_cache) report_fields["record_cache_hits"] = record_cache_hits;
   }
   if (performance_summary) {
+    std::ranges::sort(slow_records, std::greater<>(), &RecordTiming::recovery_ns);
+    auto timings = nlohmann::json::array();
+    for (const auto& record : slow_records) {
+      if (!record.recovery_ns) break;
+      timings.push_back({{"entity", record.entity.value}, {"source_stem", record.source_stem},
+          {"methods", record.methods}, {"admission", AdmissionName(record.admission)},
+          {"recovery_wall_ns", record.recovery_ns}, {"admission_wait_ns", record.admission_wait_ns}});
+    }
     report_fields["performance"] = {{"sha256", Hex(hash->sha256)},
         {"workers", workers}, {"setup_wall_ns", setup_ns}, {"export_wall_ns", ElapsedNs(started)},
-        {"source_bytes", source_bytes}, {"phases", phases.Report()},
+        {"source_bytes", source_bytes}, {"phases", phases.Report()}, {"slow_records", std::move(timings)},
+        {"exclusive_records", exclusive.size()},
         {"worker_window_wait_ns", pipeline.worker_window_wait_ns},
         {"worker_output_wait_ns", pipeline.worker_output_wait_ns},
         {"writer_input_wait_ns", pipeline.writer_input_wait_ns}, {"writer_work_ns", pipeline.writer_work_ns},
@@ -903,6 +972,7 @@ int Export(const std::filesystem::path& input,
     std::cout << "Records: " << written << " complete, " << incomplete << " incomplete, "
               << approximate << " approximate, " << structural_only << " structure-only, "
               << without_source << " without source (" << workers << " workers)\n";
+    if (record_cache_hits) std::cout << "Reused " << record_cache_hits << " cached records.\n";
   }
   if (strict_failure || empty_export) {
     std::cerr << (strict_failure ? "abcd: --require-complete: " : "abcd: ");

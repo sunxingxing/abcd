@@ -79,6 +79,29 @@ std::variant<FlowDominance,TreeStructureError> AnalyzeFlowDominance(
   catch(const std::bad_alloc&){return TreeStructureError::kResourceLimit;}
   catch(const std::length_error&){return TreeStructureError::kResourceLimit;}
 }
+FlowDominanceCache::~FlowDominanceCache() { Reset(); }
+
+void FlowDominanceCache::Reset() {
+  if (!order_) return;
+  const auto bytes = order_->tree.nodes.capacity() * sizeof(analysis::DominatorNode);
+  order_.reset();
+  budget_.Release(bytes);
+}
+
+const FlowDominance& FlowDominanceCache::For(const RecoveryFlow& flow, TreeCheckBudget& budget) {
+  RequireTree(&flow == &flow_ && &budget == &budget_, TreeStructureError::kOwnership);
+  if (order_ && order_->Matches(flow) && entry_ == flow.entry) return *order_;
+  Reset();
+  auto built = AnalyzeFlowDominance(flow, budget.Remaining());
+  if (const auto* error = std::get_if<TreeStructureError>(&built)) throw *error;
+  auto order = std::get<FlowDominance>(std::move(built));
+  budget.Admit(order.allocated_bytes, 1);
+  budget.Step(order.work);
+  budget.Release(order.allocated_bytes - order.tree.nodes.capacity() * sizeof(analysis::DominatorNode));
+  entry_ = flow.entry;
+  return order_.emplace(std::move(order));
+}
+
 bool HasReferenceBypassing(const RecoveryFlow& flow, SymbolId binding,
     FlowPoint commit, TreeCheckBudget& budget) {
   const auto size = flow.events.size();

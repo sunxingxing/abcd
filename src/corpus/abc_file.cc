@@ -1,5 +1,6 @@
 #include "abcd/corpus/abc_file.h"
 #include "../abc/constant_pool_cache.h"
+#include "../abc/method_body_cache.h"
 
 #include <openssl/evp.h>
 #include <zlib.h>
@@ -48,7 +49,8 @@ bool SameFileTimes(const struct stat& left, const struct stat& right) {
 #endif
 }  // namespace
 
-AbcFile::AbcFile() : constants_(std::make_unique<abc::ConstantPoolCache>()) {}
+AbcFile::AbcFile() : constants_(std::make_unique<abc::ConstantPoolCache>()),
+    bodies_(std::make_unique<abc::MethodBodyCache>()) {}
 
 #if !defined(_WIN32)
 AbcFile::~AbcFile() {

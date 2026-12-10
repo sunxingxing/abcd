@@ -1,5 +1,6 @@
 """Exercise the installed CLI contract using an existing dynamic ABC fixture."""
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -12,7 +13,7 @@ import tempfile
 
 def main():
     executable, fixture = (Path(arg).resolve() for arg in sys.argv[1:])
-    env = {**os.environ, "ABCD_DEBUG_ARTIFACTS": "0"}
+    env = {**os.environ, "ABCD_DEBUG_ARTIFACTS": "0", "ABCD_CACHE_DIR": "off"}
 
     with tempfile.TemporaryDirectory(prefix="abcd-cli-", dir=Path.cwd()) as work:
         root = Path(work)
@@ -129,6 +130,43 @@ def main():
         assert "--require-complete" in legacy_empty.stderr
         assert (root / "legacy-empty").is_dir() and not artifacts(root / "legacy-empty")
         assert "--require-complete" in run("inspect", sample.name, "--require-complete", status=2).stderr
+
+        cache = root / "源码 缓存"
+        env["ABCD_CACHE_DIR"] = str(cache)
+        cold = json.loads(run("d", unicode_input, "-o", "cold", "-j8", "--json").stdout)
+        warm = json.loads(run("d", unicode_input, "-o", "warm", "-j8", "--json").stdout)
+        assert cold["record_cache_hits"] == 0 and warm["record_cache_hits"] == 1
+        assert cold["recovery"] == warm["recovery"] == new["recovery"]
+        assert artifacts(root / "cold") == artifacts(root / "warm") == artifacts(default)
+        manifest = json.loads(explicit[Path("manifest.json")])
+        record, = (row["entity"] for row in manifest["records"] if row.get("source_complete"))
+        entities = root / "选择记录.txt"
+        entities.write_text(f"{record}\n", encoding="ascii")
+        selected = json.loads(run("d", unicode_input, "-o", "selected", "-j8", "--json",
+                                  "--entities", entities).stdout)
+        assert selected["record_cache_hits"] == selected["recovery"]["selected"] == 1
+        assert artifacts(root / "selected") == artifacts(root / "warm")
+        measured = json.loads(run("d", unicode_input, "-o", "measured", "-j8", "--performance-summary").stdout)
+        assert "record_cache_hits" not in measured
+        slow, = measured["performance"]["slow_records"]
+        assert slow["source_stem"] == "completion_ports" and slow["methods"] > 0
+        assert slow["recovery_wall_ns"] > 0 and slow["admission"] == "ordinary"
+        assert artifacts(root / "measured") == artifacts(root / "warm")
+        cached_record, = cache.rglob("*.record")
+        cached_record.write_bytes(cached_record.read_bytes()[:-1])
+        repaired = json.loads(run("d", unicode_input, "-o", "repaired", "-j8", "--json").stdout)
+        assert repaired["record_cache_hits"] == 0
+        assert artifacts(root / "repaired") == artifacts(root / "warm")
+
+        env["ABCD_CACHE_DIR"] = str(root / "共享缓存")
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            parallel = [executor.submit(run, "d", unicode_input, "-o", name, "-j8", "--json")
+                        for name in ("parallel-a", "parallel-b")]
+            for result in parallel:
+                assert json.loads(result.result().stdout)["recovery"] == warm["recovery"]
+        assert artifacts(root / "parallel-a") == artifacts(root / "parallel-b") == artifacts(default)
+        after_parallel = json.loads(run("d", unicode_input, "-o", "after-parallel", "-j8", "--json").stdout)
+        assert after_parallel["record_cache_hits"] == 1
 
         (root / "invalid.abc").write_bytes(b"invalid ABC")
         invalid = json.loads(run("inspect", "--json", "invalid.abc", status=1).stdout)
