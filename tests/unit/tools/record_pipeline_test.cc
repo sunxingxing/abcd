@@ -15,6 +15,7 @@
 #include <latch>
 #include <sstream>
 #include <stdexcept>
+#include <string_view>
 
 namespace {
 void Check(bool value) {
@@ -67,6 +68,7 @@ void CheckManifestRows() {
 void CheckExclusiveRecords() {
   using namespace abcd::tools;
   constexpr std::array<std::size_t, 2> exclusive{1, 4};
+  constexpr std::array<std::size_t, 2> staggered{2, 5};
   std::array<bool, 7> published{};
   unsigned written = 0;
   const auto prepare = [&](std::size_t ordinal) {
@@ -83,7 +85,7 @@ void CheckExclusiveRecords() {
   };
   RecordPipelineMetrics metrics;
   Check(ExportRecordsWithExclusive(published.size(), kMaxRecordWorkers, exclusive, prepare, charge,
-      write, &metrics, RecordWriteOrder::kCompletion) == 0);
+      write, &metrics, RecordWriteOrder::kCompletion, staggered) == 0);
   Check(written == published.size());
   for (const bool file : published) Check(file);
 
@@ -98,11 +100,52 @@ void CheckExclusiveRecords() {
       }, nullptr, RecordWriteOrder::kCompletion) == 7);
   Check(prepared == 1);
 }
+
+void CheckStaggeredRecordsDoNotParkOrdinaryWorkers() {
+  using namespace abcd::tools;
+  constexpr std::array<std::size_t, kMaxRecordWorkers> staggered{0, 1, 2, 3, 4, 5, 6, 7};
+  for (const std::size_t count : {200U, 201U}) {
+    std::promise<void> last_ordinary;
+    auto ordinary_written = last_ordinary.get_future();
+    std::atomic<unsigned> running_staggered = 0;
+    std::vector<bool> written(count);
+    RecordPipelineMetrics metrics;
+    const auto prepare = [&](std::size_t ordinal) {
+      if (ordinal < staggered.size()) {
+        Check(running_staggered.fetch_add(1) == 0);
+        if (!ordinal)
+          Check(ordinary_written.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
+        Check(running_staggered.fetch_sub(1) == 1);
+      }
+      return ordinal;
+    };
+    const auto write = [&](std::size_t ordinal, std::size_t prepared) {
+      Check(ordinal == prepared && !written[ordinal]);
+      written[ordinal] = true;
+      if (ordinal == count - 1) last_ordinary.set_value();
+      return 0;
+    };
+    Check(ExportRecords(count, kMaxRecordWorkers, prepare, [](std::size_t) { return 1; }, write,
+                        &metrics, RecordWriteOrder::kCompletion, staggered) == 0);
+    Check(std::ranges::all_of(written, [](bool value) { return value; }));
+    Check(metrics.staggered_prepare_wall_ns > 0);
+  }
+  try {
+    ExportRecords(staggered.size(), kMaxRecordWorkers, [](std::size_t) -> std::size_t {
+      throw std::runtime_error("staggered record");
+    }, [](std::size_t) { return 1; }, [](std::size_t, std::size_t) { return 0; },
+        nullptr, RecordWriteOrder::kCompletion, staggered);
+    Check(false);
+  } catch (const std::runtime_error& error) {
+    Check(std::string_view(error.what()) == "staggered record");
+  }
+}
 }  // namespace
 
 int main() {
   CheckManifestRows();
   CheckExclusiveRecords();
+  CheckStaggeredRecordsDoNotParkOrdinaryWorkers();
   using namespace abcd::tools;
   constexpr unsigned workers = kMaxRecordWorkers;
   constexpr std::size_t records = 201;
