@@ -36,6 +36,9 @@ abcd --version                            # 查看构建版本
 添加 `--debug-artifacts`。路径含空格时用引号包住，文件名以短横线开头时可用
 `--`，例如 `abcd d -- -app.abc`。
 
+Windows 支持含中文的输入文件、输入目录和输出目录。PowerShell 示例：
+`./abcd.exe d "./输入 目录/应用.abc" -o "./输出 目录/源码"`。
+
 `decompile` 和 `inspect` 均支持 `--json`，标准输出为一份 JSON，诊断写到标准错误。
 正式 `decompile` 命令的 `recovery` 对象在普通和调试模式使用同一组字段。
 `selected` 是选中的 record 数，`complete`、`incomplete`、`approximate`、
@@ -49,10 +52,14 @@ abcd --version                            # 查看构建版本
 | `0` | 命令执行成功。默认导出允许部分恢复、近似恢复或缺失源码。 |
 | `1` | 命令未能正常运行，例如无法读取输入或写入输出。 |
 | `2` | 正式命令的参数错误。 |
-| `3` | 使用了 `--require-complete`，至少一条源码不完整、近似或缺失，或没有完整源码。已恢复的文件仍会发布。 |
+| `3` | `decompile` 没有恢复出源码，或 `--require-complete` 检测到源码不完整、近似、缺失或没有完整源码。已恢复的文件仍会发布。 |
 
-严格检查应用于本次选中的记录，纯结构记录允许保留。`inspect` 的类型判断可帮助
-确认输入格式，实际可恢复的范围由 `decompile` 给出。
+没有任何源码时，`decompile` 会说明原因并省去空输出目录，JSON 的 `output` 为
+`null`。指定 `--debug-artifacts` 时仍可在输出目录中查看 `manifest.json`。
+严格检查应用于本次选中的记录，纯结构记录允许保留。`inspect` 的类型判断可帮助确认输入格式。
+
+查看耗时可运行 `abcd d app.abc -o app-timing -j 8 --performance-summary`。
+结果中的 `performance` 包含整文件准备、导出总时间、写盘等待以及各方法阶段的计时。
 
 ### 本机产物目录
 

@@ -127,6 +127,21 @@ std::string PathText(const std::filesystem::path& path) {
   const auto text = path.u8string();
   return {reinterpret_cast<const char*>(text.data()), text.size()};
 }
+std::ostream& WritePath(std::ostream& out, const std::filesystem::path& path) {
+#if defined(_WIN32)
+  const auto console = GetStdHandle(&out == &std::cout ? STD_OUTPUT_HANDLE : STD_ERROR_HANDLE);
+  DWORD mode = 0;
+  if (GetConsoleMode(console, &mode)) {
+    // Console paths are UTF-16. Redirected output keeps the UTF-8 CLI format.
+    out.flush();
+    const auto& text = path.native();
+    DWORD written = 0;
+    if (WriteConsoleW(console, text.data(), static_cast<DWORD>(text.size()), &written, nullptr))
+      return out;
+  }
+#endif
+  return out << PathText(path);
+}
 std::string Hex(const corpus::Sha256& hash) {
   constexpr std::string_view digits = "0123456789abcdef";
   std::string result;
@@ -345,15 +360,14 @@ int Export(const std::filesystem::path& input,
   if (output.filename().empty() ||
       std::filesystem::exists(std::filesystem::symlink_status(output))) {
     if (format == ResultFormat::kText)
-      std::cerr << "abcd: choose a new output directory with -o (requested "
-                << PathText(output) << ")\n";
+      WritePath(std::cerr << "abcd: choose a new output directory with -o (requested ", output) << ")\n";
     return Fail(ExportError::kDestination);
   }
   auto opened = corpus::AbcFile::Open(input);
   const auto* owned = std::get_if<std::unique_ptr<corpus::AbcFile>>(&opened);
   if (!owned) {
     if (format == ResultFormat::kText)
-      std::cerr << "abcd: cannot open input " << PathText(input) << '\n';
+      WritePath(std::cerr << "abcd: cannot open input ", input) << '\n';
     return Fail(ExportError::kOpen);
   }
   const auto& file = **owned;
@@ -840,6 +854,11 @@ int Export(const std::filesystem::path& input,
   if (const auto code = process_failed(0)) return *code;
   const auto skipped = selected.size() - written - incomplete - approximate;
   const auto without_source = skipped - structural_only;
+  // The named source command reports an empty recovery even when the caller
+  // requested diagnostics. Preserve the existing positional export protocol.
+  const bool empty_export = !written && !incomplete && !approximate && format != ResultFormat::kLegacyJson;
+  const bool strict_failure = require_complete && (!written || incomplete || approximate || without_source);
+  const bool publish = !empty_export || debug_artifacts;
   nlohmann::json counts{
       {"records", index->records.size()}, {"methods", totals.methods},
       {"record_fields", totals.fields},   {"module_requests", totals.requests},
@@ -857,7 +876,7 @@ int Export(const std::filesystem::path& input,
   // Validate all report text before publishing; a non-UTF-8 Linux path must
   // not turn a successfully published tree into a reported serialization error.
   auto report_fields = nlohmann::json{
-      {"output", PathText(output)},
+      {"output", publish ? nlohmann::json(PathText(output)) : nlohmann::json(nullptr)},
       {"counts", counts}, {"workers", workers}};
   if (format == ResultFormat::kJson) {
     report_fields["recovery"] = {{"selected", selected.size()}, {"complete", written},
@@ -876,25 +895,29 @@ int Export(const std::filesystem::path& input,
   tools::ReportProcessMemory(report_fields, limit);
   const auto report = report_fields.dump();
   CheckProcessMemory();
-  if (!tree.Publish(output)) return Fail(ExportError::kDestination);
+  if (publish && !tree.Publish(output)) return Fail(ExportError::kDestination);
   if (format != ResultFormat::kText) {
     std::cout << report << '\n';
   } else {
-    std::cout << "Output: " << PathText(output) << '\n'
-              << "Records: " << written << " complete, " << incomplete << " incomplete, "
+    if (publish) WritePath(std::cout << "Output: ", output) << '\n';
+    std::cout << "Records: " << written << " complete, " << incomplete << " incomplete, "
               << approximate << " approximate, " << structural_only << " structure-only, "
               << without_source << " without source (" << workers << " workers)\n";
-    if (!debug_artifacts && (incomplete || approximate || without_source))
-      std::cerr << "For record details, export to a new directory with --debug-artifacts.\n";
   }
-  if (require_complete && (!written || incomplete || approximate || without_source)) {
-    std::cerr << "abcd: --require-complete: "
-              << (!written ? "no complete source files were recovered" :
-                  "selected records include incomplete, approximate, or missing source")
-              << ". Output directory: " << PathText(output) << '\n';
-    return kIncompleteExport;
+  if (strict_failure || empty_export) {
+    std::cerr << (strict_failure ? "abcd: --require-complete: " : "abcd: ");
+    if (empty_export)
+      std::cerr << (selected.empty() ? "no records were selected" : "no source files were recovered");
+    else
+      std::cerr << (!written ? "no complete source files were recovered" :
+          "selected records include incomplete, approximate, or missing source");
+    if (publish) WritePath(std::cerr << ". Output directory: ", output) << '\n';
+    else std::cerr << ". No output directory was created.\n";
   }
-  return EXIT_SUCCESS;
+  if (!debug_artifacts && (empty_export || (format == ResultFormat::kText &&
+                                            (incomplete || approximate || without_source))))
+    std::cerr << "For record details, export to a new directory with --debug-artifacts.\n";
+  return strict_failure || empty_export ? kIncompleteExport : EXIT_SUCCESS;
 }
 enum class Command { kDecompile, kInspect };
 
@@ -914,7 +937,8 @@ void PrintHelp(std::ostream& out, Command command) {
   }
   out << "usage: abcd decompile [options] <input.abc>\n\n"
          "Alias: abcd d\n"
-         "Export recovered source. Use --debug-artifacts for per-record diagnostics.\n\n"
+         "Export recovered source. If no source is recovered, exit 3.\n"
+         "Use --debug-artifacts to retain per-record diagnostics.\n\n"
          "Options\n"
          "  -o, --output <dir>   New output directory (default: <input-stem>.decompiled beside input)\n"
          "  -j, --workers <n>   Compute workers, 1 to 8 (default: auto, up to 8)\n"
@@ -975,7 +999,7 @@ int Inspect(const std::filesystem::path& input, ResultFormat format, const tools
   const auto opened = corpus::AbcFile::Open(input);
   const auto* owned = std::get_if<std::unique_ptr<corpus::AbcFile>>(&opened);
   if (!owned) {
-    std::cerr << "abcd: cannot open input " << PathText(input) << '\n';
+    WritePath(std::cerr << "abcd: cannot open input ", input) << '\n';
     return Fail(ExportError::kOpen);
   }
   const auto fingerprint = (*owned)->Fingerprint();
@@ -1006,7 +1030,7 @@ int Inspect(const std::filesystem::path& input, ResultFormat format, const tools
     tools::ReportProcessMemory(report, limit);
     std::cout << report.dump() << '\n';
   } else {
-    std::cout << "Input: " << PathText(input) << '\n' << "Kind: " << kind << '\n'
+    WritePath(std::cout << "Input: ", input) << '\n' << "Kind: " << kind << '\n'
               << "ABC version: " << (version.empty() ? "unknown" : version) << '\n'
               << "Size: " << hash->size << " bytes\n";
   }
