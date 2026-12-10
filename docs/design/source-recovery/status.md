@@ -1,5 +1,42 @@
 # 当前状态
 
+## loadActivities 默认完整近似源码（2026-12-10）
+
+- 按用户确认，异常物理帧的近似恢复是默认行为，没有新增命令行选项。
+  `6753416/RecentActivityListController` 的 `6755845/loadActivities` 现在输出
+  完整方法体及 PC 97901 后的收尾逻辑，保留 `async` 和默认参数 `"init"`。
+  没有省略成员或 `UNRECOVERED`。源码 298,396 字节，SHA-256 为
+  `4c8770649cfa5c20bfd3c8edc4853f9128cbe324dd5cf456d9401ca5e467fdfb`。
+- 这是**完整的近似源码，不是严格等价完成**。源码标注 `APPROXIMATE`；清单
+  `source_status=5`、`source_approximate=true`、`source_complete=false`、
+  `executable=false`。`source_conditional_bindings` 保留普通绑定假设和首个读取
+  PC 97901，`--require-complete` 仍退出 3。不会把原生越界读取伪装为特定 JS 异常。
+- 更正先前记录：一次弹帧在 PC 97901 选择创建者 6754975 的五槽模块帧，却
+  读取槽 6，同样不是已证明有效的变量。双次弹帧落入 GlobalEnv 内部值。
+  默认近似沿这些异常路径采用普通声明绑定；该假设可能改变异常路径的结果，
+  不能据此声称 Ark 原生行为已被复现。
+- 实现复用已证明的 renewal 拓扑和原始标量图，只有 `kFrameSelection` 的
+  类型化读取缺口可继续。整个方法仍走现有控制、求值、闭包、签名和源码树
+  校验。`RecordCloseFrames` 明确拒绝把近似假设升级为精确帧证明；对应反例
+  修复前在断言失败、修复后通过。没有新增图、求解器或样本/PC 分支。
+- Release 验证基于 `e64c8b320` 加本次补丁，排除原有默认参数改动和诊断实验，
+  `ABCD_BIG_ABC_REGRESSION=OFF`。七项定向 CTest 全过：真实记录、近似边界、
+  捕获槽前缀、renewed frame join、记录关闭帧、分相环境、函数族闭包。
+  九组真实方法 mock 轨迹核对提前返回、查询/清空/收尾失败、错误对象身份、
+  状态复位、分页及显式 `more` 参数。不是完整 Harmony 应用或设备验收。
+- O0/O2 独立夹具提供 24 组相邻精确恢复轨迹及两个普通 renewal 证明失败的
+  反例。新的近似正例目前仍只有真实记录；独立多状态正例缩减继续跟踪，见
+  [通用性及剩余精确语义缺口](shape-restrictions-audit.md#多种异常帧读取的默认近似恢复2026-12-10)。
+- 只导出指定记录，命令使用 `--workers 8`（单记录有效 worker 为 1）。最终
+  直接复现峰值 RSS 464,912,384 字节；不是全库性能验收。普通导出和诊断导出
+  逐字节一致，两次保留产物也一致。与旧部分源码比较，其他成员方法体不变，
+  类外层包装由部分表达式包装转为完整类包装。未恢复全库扫描或 big.abc 回归。
+  [最终清单](../../../artifacts/decompile/recent-approx-final-1210/verified/manifest.json) ·
+  [回归入口](../../../tests/integration/recent_activity_prefix.py) ·
+  [真实方法轨迹](../../../tests/integration/recent_activity_approximate.mjs) ·
+  [独立边界](../../../tests/integration/approximate_frames.mjs)
+
+
 ## loadActivities 方法体保留与剩余帧选择缺口（2026-12-10）
 
 - `6753416/RecentActivityListController` 不再整段省略 `6755845/loadActivities`。

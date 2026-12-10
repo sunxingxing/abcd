@@ -1338,7 +1338,13 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                               const auto topology = *checked->VerifiedTopology();
                               bindings.Admit(topology.allocated_bytes); bindings.Step(topology.work);
                               auto choices = ProjectRenewedFrameReads(framed, *checked, entry_frames, bindings, capture_gap);
-                              if (!choices) return;
+                              // Approximation keeps the ordinary declaration hypothesis.
+                              // It never certifies physical reads on alternate arrivals.
+                              const bool approximate = !choices &&
+                                  lexical_bindings == LexicalBindingMode::kPartialMember &&
+                                  failure.capture_gap &&
+                                  failure.capture_gap->kind == PhasedCaptureGapKind::kFrameSelection;
+                              if (!choices && !approximate) return;
                               auto projected = checked->CopyTopology(bindings.Remaining());
                               auto* value = std::get_if<EnvironmentFlow>(&projected);
                               if (!value) return;
@@ -1346,6 +1352,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                               auto evidence = bindings.Shared<const EnvironmentRenewalEvidence>(std::move(*checked));
                               auto condition = bindings.Shared<ConditionalFrameBinding>(ConditionalFrameBinding{
                                   context.Target(), *failure.pc, value->bindings.size(), false, {}, std::move(choices)});
+                              if (approximate) condition->ordinary_frame_approximation = failure.capture_gap->pc;
                               value->renewal = std::move(evidence);
                               conditional_binding_join = std::move(condition);
                               environment_result = std::move(*value);

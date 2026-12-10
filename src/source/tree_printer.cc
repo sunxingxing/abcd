@@ -474,7 +474,10 @@ class TreePrinter {
     Result().fragment = fields ? FunctionFragment::kStaticFields :
         module ? FunctionFragment::kModuleBody : FunctionFragment::kConditionalExpression;
     Result().arkts |= NeedsArkSuperKeys();
-    Result().incomplete = !Tree().recovery_issues.empty() || (Tree().conditional_binding_join && !CloseSelection());
+    Result().incomplete = !Tree().recovery_issues.empty() || (Tree().conditional_binding_join && !CloseSelection() &&
+        !Tree().conditional_binding_join->ordinary_frame_approximation);
+    Result().approximate |= Tree().conditional_binding_join &&
+        Tree().conditional_binding_join->ordinary_frame_approximation;
     PreparePositionTables();
     PrepareAnchors();
     PrepareClassNames();
@@ -607,7 +610,10 @@ class TreePrinter {
       else if (ProgramBody()) { if(script_body_)CheckScriptBody();else { CheckProgramBody(); CheckDefaultExport(); } }
       Result().fragment = StaticBody() ? FunctionFragment::kStaticFields : Tree().ImplicitConstructor() ? FunctionFragment::kImplicitConstructor : ProgramBody() ? (script_body_ ? FunctionFragment::kScriptBody : FunctionFragment::kModuleBody) :
           ClassRoot() ? FunctionFragment::kClassMember : FunctionFragment::kConditionalExpression;
-      Result().incomplete = !Tree().recovery_issues.empty() || (Tree().conditional_binding_join && !CloseSelection());
+      Result().incomplete = !Tree().recovery_issues.empty() || (Tree().conditional_binding_join && !CloseSelection() &&
+          !Tree().conditional_binding_join->ordinary_frame_approximation);
+      Result().approximate |= Tree().conditional_binding_join &&
+          Tree().conditional_binding_join->ordinary_frame_approximation;
       if (!Tree().modules.empty() && scope_ && scope_->module_enclosure) {
         if (!family_->members[i].record) throw Error::kUnsupportedContext;
         has_external_binding_ = true;
@@ -2138,6 +2144,13 @@ class TreePrinter {
       for (auto& at : Result().statements) at = range;
       for (auto& at : Result().anchors) at = begin;
       Run(EndFunction{start.grouped}); return;
+    }
+    if (Tree().conditional_binding_join && Tree().conditional_binding_join->ordinary_frame_approximation) {
+      Append("/* 近似恢复 (APPROXIMATE): ordinary lexical bindings are assumed after "
+             "exceptional frame changes; first unresolved read at input PC ");
+      Append(std::to_string(Tree().conditional_binding_join->ordinary_frame_approximation->value));
+      Append(". Alternate physical-frame reads, including native out-of-range/internal-frame "
+             "behavior, are not reproduced. */ ");
     }
     if (Result().incomplete) {
       if (Tree().conditional_binding_join) {

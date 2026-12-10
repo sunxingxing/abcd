@@ -311,6 +311,15 @@ int main() {
     Family family(size);
     const auto proof = family.Prove();
     Check(proof.has_value());
+    // An ordinary-binding assumption cannot discharge the physical-frame
+    // contract, even if a stale selection object is also attached.
+    auto approximate = std::make_shared<ConditionalFrameBinding>(*family.trees[1].conditional_binding_join);
+    approximate->ordinary_frame_approximation = abc::CodeOffset{7};
+    const auto original = family.trees[1].conditional_binding_join;
+    family.trees[1].conditional_binding_join = std::move(approximate);
+    Check(!family.Prove());
+    family.trees[1].conditional_binding_join = original;
+    Check(family.Prove().has_value());
     Check(proof->Find(family.trees[1]) == family.trees[1].close_frame_selection.get());
     Check(proof->Marker() == "$frameClosed$$" && proof->Payload() == "$closeValue$$");
     FunctionTree elsewhere{};
