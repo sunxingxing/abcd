@@ -1,14 +1,13 @@
 import assert from 'node:assert/strict';
 import {execFileSync, spawnSync} from 'node:child_process';
 import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
-import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 
 const [structure, compiler, ...options] = process.argv.slice(2);
 const ark = options[0] === '--semantic' ? undefined : options[0];
 const semanticAt = options.indexOf('--semantic');
 const semantic = semanticAt === -1 ? undefined : options[semanticAt + 1];
-const directory = mkdtempSync(join(tmpdir(), 'abcd-lexical-close-reentry-'));
+const directory = mkdtempSync(join(process.cwd(), 'abcd-lexical-close-reentry-'));
 const variants = [
   ['sync', false, false],
   ['async', true, false],
@@ -142,10 +141,11 @@ async function samples(probe, suspends) {
 
 const load = source => import('data:text/javascript,' + encodeURIComponent(source));
 function conditionalBinding(record, label) {
-  assert.equal(record.source_status, 4, label);
+  assert.equal(record.source_status, 5, label);
+  assert.equal(record.source_approximate, true, label);
   assert.equal(record.source_complete, false, label);
   assert.equal(record.executable, false, label);
-  assert.ok(record.incomplete_source, label);
+  assert.ok(record.approximate_source, label);
   assert.equal(record.source, undefined, label);
   assert.equal(record.source_omitted_members, undefined, label);
   assert.equal(record.source_conditional_bindings.length, 1, label);
@@ -156,7 +156,7 @@ function conditionalBinding(record, label) {
   assert.equal(new Set(arrivals.map(({source, successor}) => `${source}/${successor}`)).size, arrivals.length, label);
   assert.ok(binding.frame_binding_candidates > 0, label);
   assert.ok(Number.isInteger(binding.frame_entry_access_pc), label);
-  assert.equal(binding.frame_capture_ancestry_required, true, label);
+  assert.equal(binding.frame_capture_ancestry_required, false, label);
   return binding;
 }
 function compile(input, output, api, level) {
@@ -189,22 +189,23 @@ async function checkFixedCloseFrames() {
         const input = join(directory, label + '.js'), output = join(directory, label), binary = output + '.abc';
         writeFileSync(input, source);
         compile(input, binary, 18, level);
-        execFileSync(structure, [binary, output, '--debug-artifacts']);
+        execFileSync(structure, [binary, output, '--debug-artifacts', '--workers', '8']);
         const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
         const record = manifest.records.find(row => row.source_status !== 2);
         if (readsReceiver) {
-          assert.equal(record.source_status, 4, label);
+          assert.equal(record.source_status, 5, label);
           const [binding] = record.source_conditional_bindings;
           assert.ok(binding.frame_entry_access_pc > binding.pc, label);
           assert.deepEqual(binding.frame_close_arrivals.map(({kind}) => kind).sort(),
             ['close_failure', 'close_failure', 'non_throwing_comparison'], label);
-          const draft = readFileSync(join(output, record.incomplete_source), 'utf8');
-          assert.ok(draft.includes(`module entry environment at input PC ${binding.frame_entry_access_pc}`), label);
+          const draft = readFileSync(join(output, record.approximate_source), 'utf8');
+          assert.equal(binding.approximation_read_pc, binding.frame_entry_access_pc, label);
+          assert.match(draft, /APPROXIMATE/);
           const {Fixture} = await load(draft);
           assert.equal(new Fixture().intact(4), 5, label);
           if (!suspends && abrupt === 'break;') {
             const hosted = output + '-host';
-            const strict = spawnSync(structure, [binary, hosted, '--debug-artifacts', '--require-complete',
+            const strict = spawnSync(structure, [binary, hosted, '--debug-artifacts', '--workers', '8', '--require-complete',
               '--host-iterator-bindings', 'arkGetIterator', 'arkCheckObject', 'arkCallReceiver'], {encoding: 'utf8'});
             assert.equal(strict.status, 3, strict.stderr);
             const hostedManifest = JSON.parse(readFileSync(join(hosted, 'manifest.json'), 'utf8'));
@@ -343,7 +344,7 @@ export class Fixture {
       const output = join(directory, `contextual-async-${api}-${level}`);
       const binary = output + '.abc';
       compile(input, binary, api, level);
-      execFileSync(structure, [binary, output, '--value-source']);
+      execFileSync(structure, [binary, output, '--value-source', '--workers', '8']);
       const manifest = JSON.parse(readFileSync(join(output, 'manifest.json')));
       const record = manifest.records.find(row => row.source_status === 0);
       const metadata = JSON.parse(readFileSync(join(output, record.metadata)));
@@ -413,24 +414,24 @@ export class Fixture {
       const label = `${name}-API${api}-O${level}`;
       const output = join(directory, label);
       compile(input, output + '.abc', api, level);
-      execFileSync(structure, [output + '.abc', output, '--value-source']);
+      execFileSync(structure, [output + '.abc', output, '--value-source', '--workers', '8']);
       const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
       const record = manifest.records.find(row => row.source_status !== 2);
       const functionBinding = conditionalBinding(record, label);
-      const functionDraft = readFileSync(join(output, record.incomplete_source), 'utf8');
-      assert.match(functionDraft, /INCOMPLETE/);
+      const functionDraft = readFileSync(join(output, record.approximate_source), 'utf8');
+      assert.match(functionDraft, /APPROXIMATE/);
       const {probe} = await load(functionDraft);
       assert.equal(typeof probe, 'function', label);
 
       const partial = output + '-class';
       compile(classInput, partial + '.abc', api, level);
-      execFileSync(structure, [partial + '.abc', partial, '--value-source']);
+      execFileSync(structure, [partial + '.abc', partial, '--value-source', '--workers', '8']);
       const classManifest = JSON.parse(readFileSync(join(partial, 'manifest.json'), 'utf8'));
       const classRecord = classManifest.records.find(row => row.source_status !== 2);
       const binding = conditionalBinding(classRecord, `${label} class`);
       assert.deepEqual(binding.frame_close_arrivals, functionBinding.frame_close_arrivals, label);
-      const draft = readFileSync(join(partial, classRecord.incomplete_source), 'utf8');
-      assert.match(draft, /INCOMPLETE/);
+      const draft = readFileSync(join(partial, classRecord.approximate_source), 'utf8');
+      assert.match(draft, /APPROXIMATE/);
       assert.match(draft, /static intact\(/);
       assert.match(draft, /static (?:async )?probe\(/);
       const {positions} = JSON.parse(readFileSync(join(partial, classRecord.method_positions)));
@@ -458,12 +459,13 @@ export class Fixture {
         const methodInspection = spawnSync(semantic, [partial + '.abc',
           String(binding.method), '--function-source'], {encoding: 'utf8'});
         assert.ifError(methodInspection.error);
-        assert.equal(methodInspection.status, 1, `${label} ${methodInspection.stderr}`);
+        assert.equal(methodInspection.status, 0, `${label} ${methodInspection.stderr}`);
         const methodReport = JSON.parse(methodInspection.stdout);
         assert.equal(methodReport.source_complete, false, label);
-        assert.equal(methodReport.source, undefined, label);
-        assert.equal(methodReport.source_form, undefined, label);
-        assert.equal(methodReport.route_receipt.method, binding.method, label);
+        assert.equal(methodReport.source_approximate, true, label);
+        assert.match(methodReport.source, /APPROXIMATE/);
+        assert.equal(methodReport.source_form, "record", label);
+        assert.equal(methodReport.requested_method, binding.method, label);
 
         const inspection = spawnSync(semantic, [partial + '.abc',
           String(binding.method), '--record-source-draft'], {encoding: 'utf8'});

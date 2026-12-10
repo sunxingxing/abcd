@@ -2147,7 +2147,9 @@ class TreePrinter {
     }
     if (Tree().conditional_binding_join && Tree().conditional_binding_join->ordinary_frame_approximation) {
       Append("/* 近似恢复 (APPROXIMATE): ordinary lexical bindings are assumed after "
-             "exceptional frame changes; first unresolved read at input PC ");
+             "exceptional frame changes; ");
+      Append(Tree().conditional_binding_join->approximation_at_join
+          ? "unresolved frame join at input PC " : "first unresolved read at input PC ");
       Append(std::to_string(Tree().conditional_binding_join->ordinary_frame_approximation->value));
       Append(". Alternate physical-frame reads, including native out-of-range/internal-frame "
              "behavior, are not reproduced. */ ");

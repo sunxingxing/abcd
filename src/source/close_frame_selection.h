@@ -60,6 +60,9 @@ struct FrameMarkerPlacement {
     const FunctionTree&, const RecoveryFlow&, const LiveFrameSelection&, const NullishSyntax&, TreeCheckBudget&);
 [[nodiscard]] bool VerifyTerminalCloseFrame(const ConditionalFrameBinding&,
     const TreeFlow&, const ExternalFamilyCapture&);
+// Publish the validated ordinary source tree as an explicit assumption when
+// exact physical-frame selection remains conditional. No graph is rebuilt.
+void PublishOrdinaryFrameApproximation(FunctionTree&);
 [[nodiscard]] std::shared_ptr<const CloseFrameSelection> ProveCloseFrameSelection(
     const FilePhasedFunction&, const FunctionTree&, const TreeFlow&, const CellPlan*,
     ClassCreator, const ClassCaptureParent&, analysis::EntryFrameCount, const CaptureCells*,

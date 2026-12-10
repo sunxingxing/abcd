@@ -185,14 +185,14 @@ try {
     const name = 'independent-handlers';
     const {out, record} = exportRecord(name, independentHandlers, 18, level);
     assert.equal(record.source_complete, false);
-    assert.ok(record.incomplete_source && !record.source && !record.source_omitted_members);
+    assert.ok(record.approximate_source && record.source_approximate && !record.source && !record.source_omitted_members);
     const [conditional, ...extra] = record.source_conditional_bindings ?? [];
     assert.ok(conditional && !extra.length);
     assert.ok(conditional.frame_entry_access_pc > conditional.pc);
     assert.ok(conditional.frame_close_arrivals.filter(row => row.kind === 'close_failure').length >= 4);
-    const content = readFileSync(join(out, record.incomplete_source), 'utf8');
-    assert.match(content, /INCOMPLETE: lexical binding after caught iterator close/);
-    assert.match(content, /accesses the module entry environment/);
+    const content = readFileSync(join(out, record.approximate_source), 'utf8');
+    assert.match(content, /APPROXIMATE/);
+    assert.equal(conditional.approximation_read_pc, conditional.frame_entry_access_pc);
     const recovered = (await load(content)).Subject;
     for (const a of ['match', 'miss', 'throw']) for (const b of ['match', 'miss', 'throw']) {
       const modes = [a, b];

@@ -305,6 +305,31 @@ void OptionalMarkerBoundary() {
 }  // namespace
 
 int main() {
+  {
+    FunctionTree tree{};
+    PublishOrdinaryFrameApproximation(tree);
+    Check(!tree.conditional_binding_join);
+    auto receipt = std::make_shared<ConditionalFrameBinding>();
+    tree.conditional_binding_join = receipt;
+    PublishOrdinaryFrameApproximation(tree);
+    Check(tree.conditional_binding_join->approximation_at_join);
+    Check(tree.conditional_binding_join->ordinary_frame_approximation == receipt->join);
+    tree.conditional_binding_join = receipt;
+    tree.close_frame_entry_access = abc::CodeOffset{12};
+    tree.close_frame_selection = std::make_shared<CloseFrameSelection>();
+    PublishOrdinaryFrameApproximation(tree);
+    Check(tree.conditional_binding_join == receipt);  // Exact proof takes precedence.
+    tree.close_frame_selection.reset();
+    PublishOrdinaryFrameApproximation(tree);
+    Check(tree.conditional_binding_join->ordinary_frame_approximation == abc::CodeOffset{12});
+    Check(!receipt->ordinary_frame_approximation);  // Prior snapshots remain immutable.
+    tree.close_frame_entry_access.reset();
+    receipt->frame_slot_range = FrameSlotRangeEvidence{abc::CodeOffset{19}, {}, {}, {}, {}};
+    tree.conditional_binding_join = receipt;
+    PublishOrdinaryFrameApproximation(tree);
+    Check(tree.conditional_binding_join->ordinary_frame_approximation == abc::CodeOffset{19});
+    Check(tree.conditional_binding_join->frame_slot_range.has_value());
+  }
   OptionalMarkerBoundary();
   ReceiverCopies();
   for (const auto size : {0, 200, 201, 400, 800}) {

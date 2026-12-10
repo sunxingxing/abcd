@@ -211,8 +211,8 @@ bool WriteContextualMethod(const corpus::AbcFile& file, const abc::Header& heade
   const auto* built = std::get_if<RecordSourceResult>(&inspected);
   if (!built) return false;
   const auto* source = std::get_if<PrintedSource>(built);
-  // A complete record answers a method request only if the printer placed
-  // that method in the record. The result keeps the original source scope.
+  // A recovered record answers a method request only if the printer placed
+  // that method in the record. Preserve its scope and approximation status.
   if (!source || source->incomplete || !std::ranges::any_of(source->method_spans, [&](const auto& span) {
         return span.method == receipt.method && span.span.begin.byte < span.span.end.byte;
       })) return false;
@@ -308,8 +308,9 @@ int InspectValueSource(const abcd::corpus::AbcFile& file,
     if (scope == ValueSourceScope::kRecordDraft) {
       nlohmann::json report{{"record", method.owner_offset.value}, {"source_complete", false}, {"executable", false}};
       abcd::tools::DescribeRecordFailure(built, report);
-      if (const auto* source = std::get_if<PrintedSource>(&built); source && source->incomplete) {
+      if (const auto* source = std::get_if<PrintedSource>(&built); source && (source->incomplete || source->approximate)) {
         report["draft_source"] = source->text.View();
+        if (source->approximate) report["source_approximate"] = true;
         report["draft_publication_pending"] = {"native-lexical-frames"};
         output << "{\"draft_method_positions\":";
         abcd::tools::WriteRecordMethodSpans(output, source->method_spans, method.offset);

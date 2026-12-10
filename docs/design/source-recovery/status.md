@@ -1,5 +1,67 @@
 # 当前状态
 
+## 七个指定记录的默认条件帧近似发布（2026-12-10）
+
+- 按用户顺序验证 AppHistoryDataUtil、BasePermissionStrategy、
+  RecentActivityListController、SCShopCartConfigManager、PDProductDetailConfigManager、
+  WebMessageScheduler、AIXDecisionCloudFeatureAction。七个记录均输出完整近似方法体，
+  没有省略成员或 recovery_gap；状态为 5，`source_approximate=true`，
+  `source_complete=false`、`executable=false`，`--require-complete` 仍退出 3。
+  不增加选项，仍优先使用已有严格证明。这里的完成是用户授权的近似恢复，
+  不声称物理帧/原生越界行为或整个应用已经严格等价。
+- `PublishOrdinaryFrameApproximation` 在函数族已验证普通源码树、尝试严格帧选择后，
+  消费已有 `ConditionalFrameBinding`。已知读取沿用读取位置和容量证据；
+  仅能定位合流时明确记录 `approximation_join_pc`，不伪装为读取位置。
+  新增逻辑只复制发布所需条件收据，不复制读候选、图或重新求解；处理量为来边数的线性量。
+  记录级严格帧证明继续拒绝近似收据，方法查看和草稿查看也保留近似状态。
+- 真实记录的 65 组普通绑定行为检查覆盖正常结果、资源/RPC/发送失败、
+  迭代器关闭、日志再抛、配置匹配、消息优先级/确认/超时、云数据保存等。
+  这些是带独立 mock 的生成源码检查，不是 Ark 内部帧行为或完整应用测试。
+  [验证清单、输入和可执行文件摘要](../../../artifacts/decompile/seven-frame-acceptance-1210/verification.json) ·
+  [定向测试入口](../../../tests/integration/conditional_frame_source.py)
+- AppHistoryDataUtil 与 RecentActivityListController 的源码同保留已验证版本逐字节一致。
+  其余五个记录与各自普通导出基线比较，去除恢复注释及行首/空行差异后完全相同；
+  没有重写业务语句。基线分别为 `next-permission-1210/current`、
+  `next-shopcart-1210/fixed`、`main-d16-next-6110940/record`、
+  `goal-web-message-current/1889231`、`goal-local-capture-slot-ranges/9703209`。
+- 八项相关回归最终通过：approximate-frame boundaries、captured-slot prefix、
+  RecentActivity、CloneRecoverBase、record-close-frames、terminal-close、lexical-close-reentry、
+  renewed-frame join。首次 RecentActivity 在行为断言通过后因串行制品清理等待而
+  触发 180 秒外层时限；将这类语料测试总时限调为 600 秒后单独复验通过（73.76 秒）。
+  反编译器每方法两秒限制未变。`big_close_frame_slot` 只同步新状态断言，未执行。
+  [首轮日志](../../../artifacts/decompile/seven-frame-tests-1210/ctest.log) ·
+  [复验日志](../../../artifacts/decompile/seven-frame-tests-retry-1210/ctest.log)
+- 含原有本地修改的开发构建与排除这些修改的生产验证构建，七份生成源码逐字节一致。
+- 生产验证基于 `a8b9da636` 加本补丁，暂时排除并另存原有默认参数、局部槽等修改。
+  每个复现显式选择一个记录并传 `--workers 8`；单记录调度遥测实际为一个 worker。
+  七次直接导出的峰值 RSS 最大为 464,060,416 字节。这不是全库性能验收。
+  `ABCD_BIG_ABC_REGRESSION=OFF`；没有恢复全包扫描、big.abc 回归或基准。
+
+### 本次通用性复核
+
+1. **原因是否共享？** 最先未完成的是关闭异常后的物理词法帧身份义务，
+   不是普通源码树的结构/效果检查。权限与购物车修复前的直接产物仍为状态 4；
+   云特征保留产物附带 PC 9638 的三槽帧/槽 3 证据。旧路径把整个方法标为
+   不完整，即使已经有普通函数体。AppHistory 和 RecentActivity 已由前两次修复
+   在较早的 PhasedBody 阶段保留近似收据，本次补齐函数族严格选择失败后的发布消费者。
+2. **还会在哪出现？** 独立编译的同步/异步函数、类方法、可写闭包、独立 handler，
+   API 12/18/24 与 O0/O2 变体覆盖相同义务。严格 terminal-close 与已证明闭包路径
+   仍按原证明输出；缺少 ordinary renewal 证明的嵌套例仍拒绝。
+   [关闭重入夹具](../../../tests/integration/lexical_close_reentry.mjs) ·
+   [terminal/独立 handler 夹具](../../../tests/integration/terminal_close_frame.mjs) ·
+   [独立结构反例](../../../tests/integration/approximate_frames.mjs)
+3. **什么能原样复用？** 必须已有通过结构验证的普通词法源码树及条件帧收据。
+   固定、变化、未知内部帧或已知槽越界无需新增名称/PC/布局分支；只能标为近似，
+   不能补造缺失函数体、容量或物理帧值。七个真实记录及上述独立变体共用此规则。
+   真实 Ark 错误路径的严格恢复仍未解决；原生内部值、物理闭包身份及后续访问差异
+   仍是明确保留的边界，不以状态 5 关闭严格语义缺口。
+4. **是否一个机制？** 帧可达性和容量仍由已有分析拥有；函数族发布只消费其条件收据，
+   统一交给打印器/清单记录假设。单测检查严格证明优先、旧收据不可变、读取和合流
+   注释分离，以及近似不能获得记录级物理帧证明。
+   [发布与严格选择](../../../src/source/close_frame_selection.cc) ·
+   [收据与严格证明反例](../../../tests/unit/source/record_close_frames_test.cc)
+
+
 ## CloneRecoverBase 两条记录的默认近似恢复（2026-12-10）
 
 - 继 `loadActivities` 后，两份 `CloneRecoverBase` 的辅助恢复函数也输出完整
