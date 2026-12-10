@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
-import {pathToFileURL} from 'node:url';
-
-const original = await import('data:text/javascript;base64,' + Buffer.from(await readFile(process.argv[2])).toString('base64'));
-const emitted = await import(pathToFileURL(process.argv[3]));
+const load = async path => import('data:text/javascript;base64,' + (await readFile(path)).toString('base64'));
+const original = await load(process.argv[2]);
+const emitted = await load(process.argv[3]);
 const kind = process.argv[4];
+const generator = kind === 'generators' || kind === 'async_generator_after';
 let cases = 0;
 const scenarios = [
   {}, {empty:true}, {object:true}, {fail:0}, {fail:1}, {fail:2},
@@ -12,7 +12,7 @@ const scenarios = [
 ];
 for (const name of Object.keys(original)) {
  for (const options of scenarios) {
-  for (const action of (kind.includes('generators') ? ['next','return','throw'] : ['next'])) {
+  for (const action of (generator ? ['next','return','throw'] : ['next'])) {
    const run = async module => {
     const log = [], token = {}, failure = new Error('user failure'), terminal = {};
     const encode = value => {
@@ -51,7 +51,7 @@ for (const name of Object.keys(original)) {
     };
     try {
       let result;
-      if (kind.includes('generators')) {
+      if (generator) {
         const iterator = module[name](iterable(),wait); const steps = [];
         for (let i = 0; i < 5; ++i) {
           const step = i === 1 && action === 'return' ? await iterator.return(terminal)

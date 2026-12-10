@@ -106,11 +106,8 @@
    ],
    "profile": 6,
    "kind": "async_generator_after",
-   "refusal": {
-    "domain": "abcd::source::FunctionEmitError",
-    "value": 1
-   }
+   "source_language": "arkts"
   }
  ],
- "note": "O0 normalization composition. Async-generator pattern protocols currently refuse in NormalizeGenerator before folding (kKind); concurrent patterns refuse final pre-fold correspondence (kCorrespondence). Both remain typed negative cases."
+ "note": "O0 normalization composition. The pattern after an async yield and before a terminal explicit return is verified as Ark source. The mixed async-generator and concurrent fixtures still exercise typed refusals."
 }
