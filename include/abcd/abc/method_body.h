@@ -4,6 +4,7 @@
 #include "abcd/memory_limit.h"
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <variant>
 #include <vector>
@@ -90,6 +91,12 @@ using BodyResult = std::variant<MethodBody, BodyFailure>;
                                           ProfileId profile,
                                           const CodeInfo& code,
                                           BodyBudget budget = {});
+
+// Inspect a checked body without copying it. A later owning decode may clone
+// the same validated bytes before applying context-dependent rewrites.
+using BorrowedBodyResult = std::variant<std::shared_ptr<const MethodBody>, BodyFailure>;
+[[nodiscard]] BorrowedBodyResult BorrowMethodBody(const corpus::AbcFile&, ProfileId,
+                                                  const CodeInfo&, BodyBudget = {});
 
 // Synchronous instruction census with the same structural validation as body
 // decoding. Occurrences are provisional until the entire method is checked.

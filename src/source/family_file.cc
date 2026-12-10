@@ -558,23 +558,23 @@ class FamilyReader {
   }
   bool TransparentRegionsOnly(const abc::MethodInfo& method, const FunctionContext* owner,
       std::uint32_t instruction_count_hint) {
-    auto decoded = abc::DecodeMethodBody(file_, header_.profile, *method.code, {child_limits_.bytes, instruction_count_hint});
-    auto* body = std::get_if<abc::MethodBody>(&decoded);
+    const auto decoded = abc::BorrowMethodBody(file_, header_.profile, *method.code, {child_limits_.bytes, instruction_count_hint});
+    const auto* body = std::get_if<std::shared_ptr<const abc::MethodBody>>(&decoded);
     const auto* member = owner ? owner->ClassContext() : nullptr;
     // The original completion catch is an input to generator normalization,
     // even if it does nothing but rethrow. Inspect the existing route decode.
-    if (body && member && member->MayHavePrivateGeneratorBody() && HasRawGeneratorCreation(*body)) return false;
-    return body && analysis::EraseTransparentRethrowRegions(*body) && body->tries.empty();
+    if (body && member && member->MayHavePrivateGeneratorBody() && HasRawGeneratorCreation(**body)) return false;
+    return body && analysis::HasOnlyTransparentRethrowRegions(**body);
   }
   bool VisitsSendableStorage(const abc::MethodInfo& method, SendableStorageAccess access,
       std::span<std::uint8_t> readers = {}, bool* reads_class_slot = nullptr) {
     const bool writes = access == SendableStorageAccess::kWrite;
-    auto decoded = abc::DecodeMethodBody(file_, header_.profile, *method.code, {child_limits_.bytes});
-    const auto* body = std::get_if<abc::MethodBody>(&decoded);
+    const auto decoded = abc::BorrowMethodBody(file_, header_.profile, *method.code, {child_limits_.bytes});
+    const auto* body = std::get_if<std::shared_ptr<const abc::MethodBody>>(&decoded);
     // A missing or malformed body cannot justify a closed write census.
     if (!body) return writes;
     const auto frame_size = std::uint64_t{method.code->registers} + method.code->arguments;
-    for (const auto& instruction : body->instructions) {
+    for (const auto& instruction : (*body)->instructions) {
       MethodTiming::Poll();
       const auto operation = analysis::LiftLexicalInstruction(instruction.decoded, frame_size);
       if (const auto* load = std::get_if<analysis::SendableLoad>(&operation)) {

@@ -29,6 +29,7 @@ struct CodeInfo {
   std::uint32_t arguments = 0;
   std::uint32_t instruction_bytes = 0;
   std::uint32_t try_count = 0;
+  bool operator==(const CodeInfo&) const = default;
 };
 
 struct RecordInfo {

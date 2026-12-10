@@ -6,6 +6,7 @@
 #include "abcd/abc/method_target.h"
 
 namespace abcd::analysis {
+class CreationSiteInstructions;
 enum class MethodRole : std::uint8_t {
   kUnseen, kOrdinary, kConstructor, kConflict, kGenerator, kAsyncGenerator,
   kGetter, kSetter
@@ -26,7 +27,7 @@ struct MethodRoleBudget {
 // class membership, historical runtime equivalence or name. Requires complete
 // same-file metadata/lookup and pinned modern 7.0 semantics;
 // legacy/nested/unreadable literals fail the whole proof, never disappear.
-// Two bounded body passes, then sort/deduplicate K literal references. With M
+// Consumes the shared instruction census, or scans bodies when unavailable. With M
 // methods, C constructor references and L deduplicated literal entries, time is
 // O(M + decoded bytes + K log K + (K+C) log regions + (L+C) log M).
 // Payload: one byte/method + (K+C) offsets + one body OR literal scratch.
@@ -38,7 +39,7 @@ class MethodRoleIndex {
   [[nodiscard]] static std::variant<MethodRoleIndex, MethodRoleFailure> Build(
       const corpus::AbcFile& file, const abc::Header& header,
       const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
-      MethodRoleBudget budget = {});
+      MethodRoleBudget budget = {}, const CreationSiteInstructions* instructions = nullptr);
   [[nodiscard]] std::optional<MethodRole> At(
       abc::MethodPosition position) const {
     if (!roles_ || position.value >= count_) return {};

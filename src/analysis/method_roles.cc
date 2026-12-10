@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "abcd/corpus/abc_file.h"
+#include "method_role_uses.h"
 
 namespace abcd::analysis {
 namespace {
@@ -28,37 +29,21 @@ void Admit(std::size_t count, std::size_t width, std::size_t& bytes) {
 }
 template <typename Use>
 void Scan(const corpus::AbcFile& file, const abc::Header& header,
-          const abc::MetadataIndex& index, std::size_t bytes, Use use) {
+          const abc::MetadataIndex& index, std::size_t bytes, const CreationSiteInstructions* instructions, Use use) {
+  if (instructions) {
+    for (const auto use_site : instructions->RoleUses())
+      use(use_site.caller, use_site.slot, use_site.kind);
+    return;
+  }
   for (const auto& method : index.methods) {
     if (!method.code) continue;
     const auto failure = abc::VisitMethodInstructions(
         file, header.profile, *method.code, {bytes},
         [&](const abc::BodyInstruction& instruction, std::size_t, std::size_t&) {
-          bool constructor = false;
-          switch (instruction.decoded.opcode) {
-            case abc::Opcode::kDEFINECLASSWITHBUFFER_IMM8_ID16_ID16_IMM16_V8:
-            case abc::Opcode::kDEFINECLASSWITHBUFFER_IMM16_ID16_ID16_IMM16_V8:
-            case abc::Opcode::
-                kCALLRUNTIME_DEFINESENDABLECLASS_PREF_IMM16_ID16_ID16_IMM16_V8:
-              constructor = true;
-              break;
-            case abc::Opcode::kDEPRECATED_CREATEARRAYWITHBUFFER_PREF_IMM16:
-            case abc::Opcode::kDEPRECATED_CREATEOBJECTWITHBUFFER_PREF_IMM16:
-            case abc::Opcode::
-                kDEPRECATED_DEFINECLASSWITHBUFFER_PREF_ID16_IMM16_IMM16_V8_V8:
-              throw MethodRoleFailure{MethodRoleError::kLegacyLiteral};
-            default:
-              break;
-          }
-          for (const auto& operand : std::span(instruction.decoded.operands)
-                                         .first(instruction.decoded.operand_count))
-            if (operand.kind == abc::OperandKind::kLiteralArray ||
-                (constructor && operand.kind == abc::OperandKind::kMethod))
-              use(method.offset,
-                  abc::PoolIndex{static_cast<std::uint32_t>(operand.raw_bits)},
-                  operand.kind == abc::OperandKind::kLiteralArray
-                      ? abc::PoolEntityKind::kLiteralArray
-                      : abc::PoolEntityKind::kMethod);
+          if (!VisitMethodRoleUses(method.offset, instruction.decoded, [&](MethodRoleUse site) {
+                use(site.caller, site.slot, site.kind);
+                return true;
+              })) throw MethodRoleFailure{MethodRoleError::kLegacyLiteral};
           return true;
         });
     if (failure) throw MethodRoleFailure{*failure};
@@ -100,13 +85,14 @@ std::optional<MethodRole> Role(abc::LiteralTag tag) {
 std::variant<MethodRoleIndex, MethodRoleFailure> MethodRoleIndex::Build(
     const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
-    MethodRoleBudget budget) {
+    MethodRoleBudget budget, const CreationSiteInstructions* instructions) {
   try {
     if (header.kind != abc::AbcKind::kDynamic ||
         !std::holds_alternative<abc::DynamicLayout>(header.layout))
       return MethodRoleFailure{abc::MetadataError::kUnsupportedProfile};
     if (file.Size() != header.file_size || file.CheckUnchanged())
       return MethodRoleFailure{abc::MetadataError::kFileChanged};
+    if (instructions && !instructions->Matches(file, header, index)) instructions = nullptr;
     MethodRoleIndex result;
     result.count_ = index.methods.size();
     Admit(result.count_, sizeof(MethodRole), budget.bytes);
@@ -114,7 +100,7 @@ std::variant<MethodRoleIndex, MethodRoleFailure> MethodRoleIndex::Build(
     // Count literal and constructor references before allocating; no hash table
     // or geometric resize peak. Constructor slots need no retained offset.
     std::size_t count = 0;
-    Scan(file, header, index, budget.bytes,
+    Scan(file, header, index, budget.bytes, instructions,
          [&](abc::EntityOffset, abc::PoolIndex, abc::PoolEntityKind) {
            if (count >= budget.bytes / sizeof(abc::EntityOffset))
              throw MethodRoleFailure{MethodRoleError::kResourceLimit};
@@ -136,7 +122,7 @@ std::variant<MethodRoleIndex, MethodRoleFailure> MethodRoleIndex::Build(
         recorded = MethodRole::kConflict;
     };
     std::size_t next = 0;
-    Scan(file, header, index, budget.bytes,
+    Scan(file, header, index, budget.bytes, instructions,
          [&](abc::EntityOffset method, abc::PoolIndex slot,
              abc::PoolEntityKind kind) {
            if (next >= count)

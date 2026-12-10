@@ -5,12 +5,14 @@
 #include <utility>
 
 #include "abcd/corpus/abc_file.h"
+#include "method_role_uses.h"
 
 namespace abcd::analysis {
 
 CreationSiteInstructions::CreationSiteInstructions(CreationSiteInstructions&& other) noexcept
     : file_(std::exchange(other.file_, nullptr)), header_(other.header_), index_(other.index_),
       functions_(std::move(other.functions_)), classes_(std::move(other.classes_)),
+      role_uses_(std::move(other.role_uses_)),
       instruction_counts_(std::move(other.instruction_counts_)) {}
 
 std::variant<FunctionSiteAction, CreationError> LiftFunctionSiteAction(
@@ -81,6 +83,14 @@ std::optional<CreationSiteInstructions> CreationSiteInstructions::Collect(
               std::size_t& decoder_limit) {
             if (!work(1)) return false;
             ++instruction_count;
+            const bool roles_supported = VisitMethodRoleUses(method.offset, instruction.decoded,
+                [&](MethodRoleUse use) {
+                  if (!charge(scratch, 1) || !append(result.role_uses_, use)) return false;
+                  budget.bytes += scratch;
+                  decoder_limit = budget.bytes;
+                  return true;
+                });
+            if (!roles_supported) return false;
             const auto lifted_function = LiftFunctionSiteAction(instruction.decoded);
             const auto* function_action = std::get_if<FunctionSiteAction>(&lifted_function);
             if (!function_action &&

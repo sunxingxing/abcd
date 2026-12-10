@@ -4,6 +4,7 @@
 namespace abcd::source {
 struct RecoveryFlow;
 struct FlowOriginalAction;
+class FlowDominanceCache;
 // A later, private cache write materializes the already initialized class;
 // it cannot stand in for the raw inner Commit.
 void VerifyClassInitializationCache(const RecoveryFlow&,
@@ -17,6 +18,6 @@ void RetainClassInitializationPorts(const analysis::ValueProgram&,
                                     const FunctionTree&, OriginalFlow&,
                                     TreeCheckBudget&);
 void VerifyClassInitializationRecovery(const FunctionTree&, const RecoveryFlow&,
-                                       TreeCheckBudget&);
+                                       TreeCheckBudget&, FlowDominanceCache* = nullptr);
 }  // namespace abcd::source
 #endif

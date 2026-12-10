@@ -24,6 +24,24 @@ struct FlowDominance {
 // fanout needs no synthetic events and never becomes a recovery admission.
 [[nodiscard]] std::variant<FlowDominance,TreeStructureError> AnalyzeFlowDominance(
     const RecoveryFlow&,analysis::SemanticBudget = {});
+// One proof for the verifiers of the same flow. This cache is scoped to a
+// single budget and releases its retained tree when those verifiers finish.
+class FlowDominanceCache {
+ public:
+  FlowDominanceCache(const RecoveryFlow& flow, TreeCheckBudget& budget)
+      : flow_(flow), budget_(budget) {}
+  ~FlowDominanceCache();
+  FlowDominanceCache(const FlowDominanceCache&) = delete;
+  FlowDominanceCache& operator=(const FlowDominanceCache&) = delete;
+  [[nodiscard]] const FlowDominance& For(const RecoveryFlow&, TreeCheckBudget&);
+
+ private:
+  void Reset();
+  const RecoveryFlow& flow_;
+  TreeCheckBudget& budget_;
+  FlowPoint entry_{};
+  std::optional<FlowDominance> order_;
+};
 // For one completion proof, reachability with the commit removed is
 // equivalent to a reachable reference that the commit fails to dominate.
 [[nodiscard]] bool HasReferenceBypassing(const RecoveryFlow&, SymbolId,

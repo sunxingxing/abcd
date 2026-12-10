@@ -728,12 +728,20 @@ void RefinedInitializations() {
     Link(flow,1,read);flow.edges.back().completion=FlowCompletion::kThrow;
     const auto bootstrap=std::get<FlowInitializations>(AnalyzeFlowInitializations(flow));
     auto old_order=std::get<FlowInitializationOrder>(AnalyzeFlowInitializationOrder(flow));
+    TreeCheckBudget topology_budget({});
+    FlowDominanceCache topology(flow, topology_budget);
+    Check(!topology.For(flow, topology_budget).Dominates({initialized}, {read}));
+    const auto initial_work = topology_budget.Work();
+    Check(!topology.For(flow, topology_budget).Dominates({initialized}, {read}));
+    Check(topology_budget.Work() == initial_work);
     Check(!bootstrap.Completed({0},{read}));
     const std::array evaluations{inert?ExpressionEvaluation::kInert:ExpressionEvaluation::kRequired,ExpressionEvaluation::kInert};
     const std::array<std::uint8_t,2> normal{0,0};
     std::vector<std::uint8_t> executable(flow.edges.size(),1);
     if(!inert)executable[0]=0; // Retire one of several equivalent throwing routes.
     Check(std::holds_alternative<FlowRefinement>(RefineRecoveryFlowEffects(flow,tree,evaluations,normal,{},executable)));
+    Check(topology.For(flow, topology_budget).Dominates({initialized}, {read}) == inert);
+    Check(topology_budget.Work() > initial_work);
     Check(flow.edges.size()==read+bypasses+1 && flow.ActiveEdgeCount()==read+(inert?0:bypasses));
     Check(!flow.edges[0].active && flow.edges[1].active==!inert && flow.edges.back().active==!inert);
     Check(flow.edges[0].present && flow.edges[1].present && flow.edges.back().present);

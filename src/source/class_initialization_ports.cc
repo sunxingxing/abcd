@@ -283,18 +283,15 @@ void RetainClassInitializationPorts(const analysis::ValueProgram& graph,
 }
 void VerifyClassInitializationRecovery(const FunctionTree& tree,
                                        const RecoveryFlow& flow,
-                                       TreeCheckBudget& q) {
+                                       TreeCheckBudget& q, FlowDominanceCache* topology) {
   if (flow.class_initializations.empty()) {
     Need(!flow.original || flow.original->class_initializations.empty());
     return;
   }
   Need(flow.original && flow.original->class_initializations.size() ==
                             flow.class_initializations.size());
-  const auto analyzed = AnalyzeFlowDominance(flow, q.Remaining());
-  if (const auto* error = std::get_if<Error>(&analyzed)) throw *error;
-  const auto& order = std::get<FlowDominance>(analyzed);
-  q.Admit(order.allocated_bytes, 1);
-  q.Step(order.work);
+  FlowDominanceCache local(flow, q);
+  const auto& order = (topology ? *topology : local).For(flow, q);
   std::vector<std::optional<std::size_t>> source;
   q.Array(source, tree.expressions.size());
   for (std::size_t n = 0; n < flow.class_initializations.size(); ++n) {

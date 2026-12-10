@@ -1,11 +1,15 @@
 #include "abcd/abc/method_body.h"
+#include "../../../src/abc/method_body_cache.h"
 
 #include <unistd.h>
 
 #include <cstdio>
 #include <cstdlib>
+#include <array>
+#include <atomic>
 #include <iostream>
 #include <span>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -36,7 +40,8 @@ BodyResult Decode(std::span<const std::uint8_t> instructions,
                   std::uint32_t arguments = 0, BodyBudget budget = {},
                   ProfileId profile = ProfileId::kDynamic1301,
                   bool change_metadata = false,
-                  std::vector<CodeOffset>* visited = nullptr) {
+                  std::vector<CodeOffset>* visited = nullptr,
+                  bool verify_cache = false) {
   std::vector<std::uint8_t> bytes(kDynamicHeaderSize);
   CodeInfo code;
   code.offset.value = bytes.size();
@@ -61,6 +66,40 @@ BodyResult Decode(std::span<const std::uint8_t> instructions,
   Check(std::holds_alternative<std::unique_ptr<abcd::corpus::AbcFile>>(opened));
   if (change_metadata) ++code.registers;
   const auto& file = *std::get<std::unique_ptr<abcd::corpus::AbcFile>>(opened);
+  if (verify_cache) {
+    constexpr auto reader_count = 8;
+    std::array<std::shared_ptr<const MethodBody>, reader_count> bodies;
+    std::array<std::thread, reader_count> readers;
+    MethodBodyCache shared;
+    std::atomic<unsigned> decodes{0};
+    const auto read = [&](std::size_t& peak) -> BorrowedBodyResult {
+      decodes.fetch_add(1, std::memory_order_relaxed);
+      peak = sizeof(BodyInstruction);
+      auto body = std::make_shared<MethodBody>();
+      body->instructions.resize(1);
+      return std::shared_ptr<const MethodBody>(std::move(body));
+    };
+    for (std::size_t i = 0; i < readers.size(); ++i) {
+      readers[i] = std::thread([&, i] {
+        const auto cached = shared.Borrow(profile, code, sizeof(BodyInstruction), read);
+        Check(std::holds_alternative<std::shared_ptr<const MethodBody>>(cached));
+        bodies[i] = std::get<std::shared_ptr<const MethodBody>>(BorrowMethodBody(file, profile, code));
+      });
+    }
+    for (auto& reader : readers) reader.join();
+    Check(decodes.load(std::memory_order_relaxed) == 1);
+    const auto first = bodies.front();
+    for (const auto& body : bodies) Check(body == first);
+    const auto second = std::get<std::shared_ptr<const MethodBody>>(BorrowMethodBody(file, profile, code));
+    Check(first == second);
+    auto wrong = code;
+    ++wrong.registers;
+    Check(std::get<BodyFailure>(BorrowMethodBody(file, profile, wrong)).kind == BodyError::kMetadataMismatch);
+    Check(std::get<BodyFailure>(BorrowMethodBody(file, profile, code, {0})).kind == BodyError::kResourceLimit);
+    auto owned = std::get<MethodBody>(DecodeMethodBody(file, profile, code));
+    owned.instructions.clear();
+    Check(!second->instructions.empty());
+  }
   BodyResult result;
   if (visited) {
     const auto failure = VisitMethodInstructions(file, profile, code, budget,
@@ -85,7 +124,7 @@ void Fails(const BodyResult& result, BodyError error) {
 void ValidatesInstructionBoundariesAndRegisters() {
   // Pinned isa.yaml: jmp imm8 is 0x4d; return is 0x64; lda v8 is 0x60.
   const std::uint8_t forward[]{0x4d, 2, 0x64};
-  auto result = Decode(forward);
+  auto result = Decode(forward, {}, 0, 1, 0, {}, ProfileId::kDynamic1301, false, nullptr, true);
   Check(std::holds_alternative<MethodBody>(result));
   const auto& body = std::get<MethodBody>(result);
   Check(body.instructions.size() == 2);

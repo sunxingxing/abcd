@@ -1,4 +1,5 @@
 #include "abcd/analysis/method_roles.h"
+#include "abcd/analysis/creation_site_instructions.h"
 
 #include <unistd.h>
 
@@ -234,6 +235,13 @@ int main() {
   test::Check(roles.At({0}) == analysis::MethodRole::kUnseen);
   test::Check(roles.At({1}) == analysis::MethodRole::kConflict);
   test::Check(!roles.At({2}));
+  {
+    const auto census = analysis::CreationSiteInstructions::Collect(file, header, index);
+    test::Check(census.has_value() && census->RoleUses().size() == 2);
+    const auto cached = analysis::MethodRoleIndex::Build(file, header, index, lookup, {}, &*census);
+    const auto& cached_roles = std::get<analysis::MethodRoleIndex>(cached);
+    test::Check(cached_roles.At({0}) == roles.At({0}) && cached_roles.At({1}) == roles.At({1}));
+  }
   test::Check(std::holds_alternative<analysis::MethodRoleFailure>(
       analysis::MethodRoleIndex::Build(file, header, index, lookup, {0})));
   auto movable = std::get<analysis::MethodRoleIndex>(

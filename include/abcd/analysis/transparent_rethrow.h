@@ -34,6 +34,7 @@ enum class RethrowProofError { kIdentity, kResourceLimit };
 // (not a branch target, previous instruction does not fall through) are
 // removed. Returns true if the body changed.
 // O(instructions + (regions + handlers) log regions).
+[[nodiscard]] bool HasOnlyTransparentRethrowRegions(const abc::MethodBody& body);
 [[nodiscard]] bool EraseTransparentRethrowRegions(abc::MethodBody& body);
 }  // namespace abcd::analysis
 
