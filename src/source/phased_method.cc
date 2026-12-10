@@ -632,6 +632,10 @@ std::optional<analysis::ExceptionBindingView> SelectFrameReads(const analysis::F
                 cell->address.slot, definition->allocation.slots};
         }
         *capture_gap = gap;
+        // A known out-of-range physical read has no JavaScript value proof.
+        // Keep the checked ordinary view as an explicit approximation; unknown
+        // capacity still takes the partial-source route. Scalar effects remain.
+        if (gap.slot_range) return view;
         return {};
       }
     }
@@ -1284,11 +1288,13 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                           }
                           // A closure may retain the same verified ordinary
                           // binding view as a class member when the physical
-                          // alternatives are traced to iterator close. Keep
-                          // the published result conditional until the other
-                          // frame's observations can be represented in source.
+                          // alternatives are traced to iterator close or a
+                          // measured slot-range violation. Keep that physical
+                          // obligation attached to the published interpretation.
+                          const bool out_of_range_read = candidate && capture_gap && *capture_gap &&
+                              (*capture_gap)->slot_range.has_value();
                           const bool partial_binding = partial ||
-                              (partial_closure && !failure.frame_close_arrivals.empty());
+                              (partial_closure && (!failure.frame_close_arrivals.empty() || out_of_range_read));
                           const bool bind = partial_binding || lexical_bindings == LexicalBindingMode::kDraft;
                           if (candidate && !bind)
                             failure.frame_bindings = bindings.Shared<const ExceptionBindingView>(std::move(*candidate));
@@ -1361,12 +1367,21 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                           }
                           physical.Admit(bindings.Bytes()); physical.Step(bindings.Work());
                           if (candidate && bind) {
-                            if (partial_binding) conditional_binding_join = physical.Shared<ConditionalFrameBinding>(
-                                ConditionalFrameBinding{context.Target(), *failure.pc, candidate->Bindings().size(),
-                                    // A live choice names each already bound cell directly. The legacy
-                                    // close proof instead needs the creator's entire physical chain.
-                                    !reads && candidate->CaptureAncestry() == EnvironmentCaptureAncestry::kPreserveChain,
-                                    std::move(failure.frame_close_arrivals), std::move(reads), terminal_scope_exit});
+                            if (partial_binding) {
+                              auto condition = physical.Shared<ConditionalFrameBinding>(
+                                  ConditionalFrameBinding{context.Target(), *failure.pc, candidate->Bindings().size(),
+                                      // A live choice names each already bound cell directly. The legacy
+                                      // close proof instead needs the creator's entire physical chain.
+                                      !reads && candidate->CaptureAncestry() == EnvironmentCaptureAncestry::kPreserveChain,
+                                      std::move(failure.frame_close_arrivals), std::move(reads), terminal_scope_exit});
+                              if (out_of_range_read) {
+                                condition->ordinary_frame_approximation = (*capture_gap)->pc;
+                                condition->frame_slot_range = (*capture_gap)->slot_range;
+                                condition->frame_reads.reset();
+                                condition->preserve_ancestry = false;
+                              }
+                              conditional_binding_join = std::move(condition);
+                            }
                             environment_result = std::move(candidate->bindings_);
                           }
                         } catch (Error error) {

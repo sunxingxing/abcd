@@ -1,5 +1,39 @@
 # 当前状态
 
+## CloneRecoverBase 两条记录的默认近似恢复（2026-12-10）
+
+- 继 `loadActivities` 后，两份 `CloneRecoverBase` 的辅助恢复函数也输出完整
+  近似方法体。437873/438321 与 183089/183543 均保留 PC 4105 后的
+  `LogUtil.warn` 调用和返回，没有 `UNRECOVERED` 或省略成员。清单为
+  `source_status=5`、`source_approximate=true`，严格完整验收仍退出 3。
+- 复用原普通绑定 view 与物理槽范围证明：PC 411 分配单槽帧，异常路径在
+  PC 4105 读取槽 1。原闭包 handoff 仅接纳 iterator-close 条件，现也接纳
+  这份已证明的越界证据。沿异常路径采用普通绑定的假设与容量一同传到清单；
+  不伪造原生越界访问的返回值或 JavaScript 异常。缺少普通绑定或容量证明的
+  失败仍保持部分/拒绝状态。
+- 原单槽缺口 O0/O2 夹具在修复前按新验收失败 `4 != 5`，修复后保留
+  152 组原轨迹并恢复 32 组近似尾部，八组其他缺口及两个交叉来路反例仍成立。
+  默认参数、逐次迭代闭包及二者组合均覆盖。两条真实辅助函数各通过 11 组
+  mock 行为检查，覆盖查询、迭代器关闭、插入、签名更新、日志 getter/call
+  抛错和异常对象传播。不是完整邮件应用或 Ark 越界运行时验收。
+- 输出分别为 29,061 和 29,163 字节，SHA-256 分别为
+  `819152444ff5dbf20dc8b1b14c1cab24d400acd8d854af1c8f529b954ca5bc1b`、
+  `673fc3b6c20bd103debcc83264ef6186881c08ef877d4a6452aaaa9e0cbf42f5`。
+  除目标辅助函数及根级不完整标记外，其他源码与保留基线逐字节一致。
+  目标方法的临时变量压缩来自既有完整语句化路径，无新增优化或特例。
+- 八项定向 CTest 全过，包含两类真实记录、近似边界、捕获槽恢复、renewed
+  frame join、记录关闭帧、分相环境和函数族闭包。`loadActivities` 的既有
+  完整近似输出和普通/诊断导出一致性回归继续通过。
+- 构建以 `c546dbd36` 为基线加本补丁，原有默认参数与局部槽实验不纳入提交。
+  两个直接复现都显式限定单记录并传 `--workers 8`，峰值 RSS 分别为
+  70,729,728 和 51,888,128 字节；没有运行全包、big.abc 或性能回归。
+  [第一份清单](../../../artifacts/decompile/clone-default-437873/verified/manifest.json) ·
+  [第二份清单](../../../artifacts/decompile/clone-default-183089/verified/manifest.json) ·
+  [单记录回归](../../../tests/integration/clone_recovery_source.py) ·
+  [行为检查](../../../tests/integration/clone_recovery_approximate.mjs) ·
+  [通用性记录](shape-restrictions-audit.md#已知容量的异常槽越界与闭包近似2026-12-10)
+
+
 ## loadActivities 默认完整近似源码（2026-12-10）
 
 - 按用户确认，异常物理帧的近似恢复是默认行为，没有新增命令行选项。

@@ -790,6 +790,16 @@ if(BUILD_TESTING)
         $<TARGET_FILE:abc_structure> "${ABCD_COLLECTION_COMMONLIBS_ABC}" "${ABCD_NODE_EXECUTABLE}")
       set_tests_properties(recent_activity_prefix_source_test PROPERTIES TIMEOUT 180)
     endif()
+    if(ABCD_NODE_EXECUTABLE AND
+       EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/samples/abc/dynamic/46efcc39cb0c7fe01c9ef60b2d139f43.abc" AND
+       EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/samples/abc/dynamic/7acd63c8a3b372e9319ef7b808687bf5.abc")
+      add_test(NAME clone_recovery_source_test COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/clone_recovery_source.py $<TARGET_FILE:abc_structure>
+        "${CMAKE_CURRENT_SOURCE_DIR}/samples/abc/dynamic/46efcc39cb0c7fe01c9ef60b2d139f43.abc"
+        "${CMAKE_CURRENT_SOURCE_DIR}/samples/abc/dynamic/7acd63c8a3b372e9319ef7b808687bf5.abc"
+        "${ABCD_NODE_EXECUTABLE}")
+      set_tests_properties(clone_recovery_source_test PROPERTIES TIMEOUT 180)
+    endif()
     add_test(NAME grouping_bytecode_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/grouping_bytecode_test.py)
     add_test(NAME isa_deprecated_evidence_test COMMAND ${Python3_EXECUTABLE}

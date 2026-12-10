@@ -26,7 +26,7 @@ export function open(hooks) {
 const load = async text => (await import('data:text/javascript;base64,' + Buffer.from(text).toString('base64'))).open;
 
 function checkGapPosition(directory, record, expected) {
-  const source = readFileSync(join(directory, record.incomplete_source ?? record.source));
+  const source = readFileSync(join(directory, record.incomplete_source ?? record.approximate_source ?? record.source));
   const {positions} = JSON.parse(readFileSync(join(directory, record.method_positions), 'utf8'));
   const gaps = positions.filter(position => position.origin_kind === 'recovery_gap');
   assert.equal(gaps.length, expected);
@@ -193,19 +193,23 @@ async function checkPhasedCaptureGap(directory, variant = 'plain') {
     execFileSync(engine, [edited, output, '--workers', '8', '--debug-artifacts']);
     const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
     const draft = records.find(record => record.source_status !== 2);
-    assert.equal(draft.source_status, 4, JSON.stringify(draft.source_failure));
+    assert.equal(draft.source_status, 5, JSON.stringify(draft.source_failure));
     assert.equal(draft.source_complete, false);
-    const [gap] = checkGapPosition(output, draft, 1);
-    assert.equal(draft.source_capture_slot_gaps.length, 1);
-    const [range] = draft.source_capture_slot_gaps;
-    assert.equal(range.pc, gap.pc);
-    assert.equal(range.creator, gap.method);
+    assert.equal(draft.source_approximate, true);
+    checkGapPosition(output, draft, 0);
+    assert.equal(draft.source_conditional_bindings.length, 1);
+    const [condition] = draft.source_conditional_bindings;
+    const range = condition.frame_slot_range;
+    assert.equal(condition.approximation, 'ordinary-lexical-bindings');
+    assert.equal(range.pc, condition.approximation_read_pc);
+    assert.equal(range.creator, condition.method);
     assert.equal(range.slot, 1);
     assert.equal(range.slots, 1);
     assert.ok(range.creation_pc < range.pc);
-    const text = readFileSync(join(output, draft.incomplete_source), 'utf8');
-    assert.match(text, /\.effect\([^\n]+\);\n\s+[^\n]+\.finish;\n\s+\/\* UNRECOVERED: unresolved binding; PC \d+ \*\//);
-    assert.doesNotMatch(text, /\.finish\(/);
+    const text = readFileSync(join(output, draft.approximate_source), 'utf8');
+    assert.match(text, /APPROXIMATE/);
+    assert.doesNotMatch(text, /UNRECOVERED/);
+    assert.match(text, /\.finish\(/);
     const recovered = await load(text);
     assert.equal(recovered({}, {}).probe.length, original({}, {}).probe.length);
     if (carried) {
@@ -224,9 +228,7 @@ async function checkPhasedCaptureGap(directory, variant = 'plain') {
         }
         const expected = observePhased(original, bound, thrownAt);
         const actual = observePhased(recovered, bound, thrownAt);
-        const prefix = expected.slice(0, expected.findIndex(event => event[0] === 'get finish') + 1);
-        assert.deepEqual(actual.slice(0, prefix.length), prefix);
-        assert.notDeepEqual(actual, expected);
+        assert.deepEqual(actual, expected);
         ++gaps;
       }
     }
@@ -303,7 +305,7 @@ try {
   const carried = await checkPhasedCaptureGap(directory, 'carried');
   const defaults = await checkPhasedCaptureGap(directory, 'default');
   const combined = await checkPhasedCaptureGap(directory, 'combined');
-  console.log(`${retained + phased.retained + carried.retained + defaults.retained + combined.retained} retained traces, ${gaps + phased.gaps + carried.gaps + defaults.gaps + combined.gaps} gap prefixes and two crossed-edge rejections`);
+  console.log(`${retained + phased.retained + carried.retained + defaults.retained + combined.retained} retained traces, ${phased.gaps + carried.gaps + defaults.gaps + combined.gaps} approximate tails, ${gaps} unresolved gap prefixes and two crossed-edge rejections`);
 } finally {
   rmSync(directory, {recursive:true, force:true});
 }

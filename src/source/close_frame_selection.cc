@@ -1208,7 +1208,8 @@ std::shared_ptr<const CloseFrameSelection> ProveCloseFrameSelection(const FilePh
     const FunctionTree& tree, const TreeFlow& flow, const CellPlan* cells,
     ClassCreator creator, const ClassCaptureParent& parent, EntryFrameCount frames, const CaptureCells* capture,
     std::optional<abc::CodeOffset>& entry_access, TreeCheckBudget& budget) {
-  if (!tree.conditional_binding_join || !flow.original) return {};
+  if (!tree.conditional_binding_join || tree.conditional_binding_join->ordinary_frame_approximation ||
+      !flow.original) return {};
   std::vector<SourceRead> reads;
   CloseFrameSelection selection;
   if (const auto& live = tree.conditional_binding_join->frame_reads) {
