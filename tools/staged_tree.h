@@ -10,6 +10,7 @@
 #endif
 #include <cstdlib>
 #include <cerrno>
+#include <chrono>
 #include <filesystem>
 #include <utility>
 
@@ -41,10 +42,18 @@ class StagedTree {
     retain_ = true;
     error.clear();
 #if defined(_WIN32)
-    if (!MoveFileExW(path.c_str(), destination.c_str(), MOVEFILE_WRITE_THROUGH)) {
+    // Indexers and scanners can briefly open a completed child without delete
+    // sharing. Bound the wait; permanent failures still retain the output.
+    constexpr auto kPublicationWait = std::chrono::seconds(1);
+    constexpr DWORD kPublicationRetryMilliseconds = 50;
+    const auto deadline = std::chrono::steady_clock::now() + kPublicationWait;
+    while (!MoveFileExW(path.c_str(), destination.c_str(), MOVEFILE_WRITE_THROUGH)) {
       error = {static_cast<int>(GetLastError()), std::system_category()};
-      return false;
+      if ((error.value() != ERROR_ACCESS_DENIED && error.value() != ERROR_SHARING_VIOLATION) ||
+          std::chrono::steady_clock::now() >= deadline) return false;
+      Sleep(kPublicationRetryMilliseconds);
     }
+    error.clear();
 #elif defined(__APPLE__)
     if (renamex_np(path.c_str(), destination.c_str(), RENAME_EXCL) != 0) {
       error = {errno, std::generic_category()};

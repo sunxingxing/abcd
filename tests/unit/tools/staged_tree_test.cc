@@ -3,6 +3,8 @@
 #include <fstream>
 #include <iostream>
 #include <string>
+#include <thread>
+#include <chrono>
 
 namespace {
 void Check(bool condition, const char* message) {
@@ -15,6 +17,12 @@ std::string Read(const std::filesystem::path& path) {
   std::ifstream file(path);
   return {std::istreambuf_iterator<char>(file), {}};
 }
+#if defined(_WIN32)
+abcd::corpus::detail::WindowsHandle OpenReader(const std::filesystem::path& path) {
+  return abcd::corpus::detail::WindowsHandle(CreateFileW(path.c_str(), GENERIC_READ,
+      FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+}
+#endif
 }
 
 int main() {
@@ -51,6 +59,43 @@ int main() {
   }
   Check(fs::is_empty(empty_destination), "leave racing empty destination unchanged");
   Check(Read(staging / "source.mjs") == "recoverable", "retain empty-collision output");
+
+#if defined(_WIN32)
+  const auto transient_destination = workspace.path / "transient-output";
+  {
+    StagedTree tree(transient_destination);
+    Check(!tree.path.empty(), "create transient-file staging");
+    std::ofstream(tree.path / "source.mjs") << "transient source";
+    auto reader = OpenReader(tree.path / "source.mjs");
+    Check(bool(reader), "open transient source reader");
+    Check(!MoveFileExW(tree.path.c_str(), transient_destination.c_str(), MOVEFILE_WRITE_THROUGH),
+          "source reader must block native directory rename");
+    std::thread release([reader = std::move(reader)] {
+      std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    });
+    const bool published = tree.Publish(transient_destination, error);
+    release.join();
+    Check(published, "retry publication when a temporary reader releases the file");
+  }
+  Check(Read(transient_destination / "source.mjs") == "transient source", "publish transiently occupied output");
+  const auto occupied_destination = workspace.path / "occupied-output";
+  {
+    StagedTree tree(occupied_destination);
+    Check(!tree.path.empty(), "create occupied-file staging");
+    std::ofstream(tree.path / "source.mjs") << "locked source";
+    // Readers such as indexers can temporarily deny a directory rename.
+    auto reader = OpenReader(tree.path / "source.mjs");
+    Check(bool(reader), "open source reader");
+    Check(!tree.Publish(occupied_destination, error), "report occupied-file publication failure");
+    Check(error.value() == ERROR_ACCESS_DENIED || error.value() == ERROR_SHARING_VIOLATION,
+          "report native sharing failure");
+    Check(!fs::exists(occupied_destination), "do not publish occupied output");
+    Check(Read(tree.path / "source.mjs") == "locked source", "keep source while occupied");
+    CloseHandle(reader.Release());
+    Check(tree.Publish(occupied_destination, error), "allow publication after reader releases file");
+  }
+  Check(Read(occupied_destination / "source.mjs") == "locked source", "retain recovered occupied output");
+#endif
 
   const auto successful = workspace.path / "successful";
   {
