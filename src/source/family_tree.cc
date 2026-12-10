@@ -1221,8 +1221,14 @@ class FamilyTrees {
       }
       if (phase && phase->ParameterDefaults()) {
         TreeCheckBudget q(left_);
-        BuildPhasedDefaultSignature(phase->ParameterDefaults(), graph,
-                                   constructed.tree, constants, q);
+        try {
+          BuildPhasedDefaultSignature(phase->ParameterDefaults(), graph,
+                                     constructed.tree, constants, q);
+        } catch (TreeStructureError error) {
+          if (error == TreeStructureError::kResourceLimit) Fail(PhasedParameterError::kResourceLimit);
+          if (error == TreeStructureError::kWorkLimit) Fail(PhasedParameterError::kWorkLimit);
+          Fail(PhasedParameterError::kCorrespondence);
+        }
         Step(q.Work());
         RetireTreeProof(constructed);
         auto semantics = Take<TreeSemantics, TreeSemanticError>(VerifyExceptionTreeSemantics(

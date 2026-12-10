@@ -14,6 +14,7 @@ const programs = [
   ['mixed', 'export async function run(tag = 8, unused = undefined) {return tag;}'],
   ['method', 'export class Runner {async run(tag, unused = undefined) {return tag;}}'],
   ['effects', 'export async function run(tag, used = tag()) {return used;}'],
+  ['captured', 'export async function run(tag, used = 8) {const read = () => used; await 0; return read();}'],
   ['generator', 'export async function* run(tag, unused = undefined) {}'],
 ];
 
@@ -58,9 +59,14 @@ try {
       const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
       const row = records.find(record => record.source_status !== 2);
       if (name === 'generator' && optimization === 2 && !row?.source_complete) {
-        // This older entry protocol can be refused before the parameter
-        // proof. It must not publish a guessed generator body.
-        assert.ok(row.source_failure?.causes.some(cause => cause.domain.endsWith('GeneratorCompletionCheck')), label);
+        // Older generator entries can lack a provable invocation initializer.
+        // The exporter must report the refusal without publishing a body.
+        assert.equal(row?.source_status, 3, label);
+        assert.equal(row.source, undefined, label);
+        assert.ok(row.source_failure?.causes.some(cause =>
+          cause.domain.endsWith('GeneratorCompletionCheck') ||
+          (cause.domain.endsWith('PhasedParameterError') && cause.value === 3)),
+        `${label} ${JSON.stringify(row.source_failure)}`);
         continue;
       }
       assert.ok(row?.source_complete, `${label} ${JSON.stringify(row?.source_failure)}`);

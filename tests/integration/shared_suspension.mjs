@@ -227,7 +227,7 @@ await assert.rejects(() => verify(mutant), {code: 'ERR_ASSERTION'});
 const temporary = mkdtempSync(join(tmpdir(), 'abcd-shared-suspension-'));
 try {
   const output = join(temporary, 'source');
-  execFileSync(structure, [abc, output, '--value-source'], {timeout: 30000});
+  execFileSync(structure, [abc, output, '--value-source', '--workers', '8'], {timeout: 30000});
   const manifest = readJson(join(output, 'manifest.json'));
   assert.deepEqual(manifest.abc_version, evidence.abc_version);
   const record = manifest.records.find(row => row.planned_source === 'sources/' + name + '.mjs');

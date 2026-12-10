@@ -32,7 +32,9 @@ def main():
                 records = json.loads((output / "manifest.json").read_text())["records"]
                 assert len(records) == 1 and records[0]["entity"] == 6753416
                 recovered = records[0]
-                assert recovered["source_approximate"] and not recovered["source_complete"]
+                assert recovered.get("source_approximate") and not recovered["source_complete"], (
+                    result.stderr, recovered.get("source_failure"), recovered.get("source_omitted_members")
+                )
                 assert not recovered["executable"] and not recovered.get("source_omitted_members")
                 assert "approximate_source" in recovered and "incomplete_source" not in recovered
                 recovered_source = output / recovered["approximate_source"]

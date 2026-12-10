@@ -710,7 +710,8 @@ if(BUILD_TESTING)
     add_test(NAME contact_iterator_tail_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/contact_iterator_tail.mjs
       $<TARGET_FILE:abc_structure> "${ABCD_CONTACT_AGGREGATOR_ABC}")
-    set_tests_properties(contact_iterator_tail_source_test PROPERTIES TIMEOUT 30)
+    # This sample exercises a method near the production recovery deadline.
+    set_tests_properties(contact_iterator_tail_source_test PROPERTIES TIMEOUT 30 RUN_SERIAL TRUE)
     add_test(NAME contact_pull_down_frame_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/contact_pull_down_frame.mjs
       $<TARGET_FILE:abc_structure> "${ABCD_CONTACT_AGGREGATOR_ABC}"
@@ -788,7 +789,7 @@ if(BUILD_TESTING)
       add_test(NAME recent_activity_prefix_source_test COMMAND ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/recent_activity_prefix.py
         $<TARGET_FILE:abc_structure> "${ABCD_COLLECTION_COMMONLIBS_ABC}" "${ABCD_NODE_EXECUTABLE}")
-      set_tests_properties(recent_activity_prefix_source_test PROPERTIES TIMEOUT 600)
+      set_tests_properties(recent_activity_prefix_source_test PROPERTIES TIMEOUT 600 RUN_SERIAL TRUE)
     endif()
     if(ABCD_NODE_EXECUTABLE AND
        EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/samples/abc/dynamic/46efcc39cb0c7fe01c9ef60b2d139f43.abc" AND

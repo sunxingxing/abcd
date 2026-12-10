@@ -154,15 +154,17 @@ try {
       const {records} = JSON.parse(readFileSync(join(out, "manifest.json"), "utf8"));
       const record = records.find(row => row.source_status !== 2);
       assert.equal(record.source_complete, false);
+      assert.equal(record.source_approximate, true);
       assert.equal(record.executable, false);
       assert.equal(record.source_omitted_members, undefined, `${form}/O${opt}`);
       assert.equal(record.source_conditional_bindings.length, 1);
       assert.equal(record.source_conditional_bindings[0].frame_close_arrivals.length, 3);
       assert.equal(record.source_conditional_bindings[0].frame_slot_range, undefined);
-      const file = join(out, record.incomplete_source);
+      assert.equal(record.source_conditional_bindings[0].approximation, "ordinary-lexical-bindings");
+      const file = join(out, record.approximate_source);
       const text = readFileSync(file, "utf8");
       assert.match(text, /create\(\)/);
-      assert.match(text, /process\s*:?\s*\/\* INCOMPLETE: lexical binding after caught iterator close/);
+      assert.match(text, /process\s*:?\s*\/\* 近似恢复 \(APPROXIMATE\): ordinary lexical bindings/);
       execFileSync(process.execPath, ["--input-type=module", "--check"], {input: text});
     }
   }

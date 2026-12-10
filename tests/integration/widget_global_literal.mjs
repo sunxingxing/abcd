@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
-import {mkdtempSync, readFileSync, rmSync} from 'node:fs';
+import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {stripTypeScriptTypes} from 'node:module';
@@ -90,7 +90,10 @@ try {
   const index = JSON.parse(readFileSync(new URL('../corpus/abc-index.json', import.meta.url), 'utf8')).entries;
   for (const [file, entity] of [['modules.abc', 12347], ['widgets.abc', 564]]) {
     const output = join(temporary, file);
-    const run = spawnSync(tool, [join(root, file), output, '--value-source'], {encoding: 'utf8'});
+    const selection = join(temporary, file + '.entities.txt');
+    writeFileSync(selection, `${entity}\n`);
+    const run = spawnSync(tool, [join(root, file), output, '--value-source',
+      '--workers', '8', '--entities', selection], {encoding: 'utf8'});
     assert.equal(run.status, 0, run.stderr);
     const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
     const bytes = readFileSync(join(root, file));
@@ -99,6 +102,7 @@ try {
     assert.equal(createHash('sha256').update(bytes).digest('hex'), identity.sha256);
     assert.equal(bytes.length, identity.size); assert.equal(manifest.sha256, identity.sha256);
     assert.equal(manifest.source_route, 'value_tree'); assert.equal(manifest.source_contract, 'language_source_v10');
+    assert.deepEqual(manifest.records.map(row => row.entity), [entity]);
     const record = manifest.records.find(item => item.entity === entity);
     assert.equal(record.source_complete, true); assert.equal(record.legacy_writer_used, undefined);
     const generated = readFileSync(join(output, record.source), 'utf8');
