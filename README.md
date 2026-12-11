@@ -16,20 +16,22 @@
 
 ```sh
 ./abcd --version
-./abcd inspect app.abc
+./abcd i app.abc
 ./abcd d app.abc -o output -j 8
 ./abcd --help
 ```
 
-`d` 是 `decompile` 的简写。支持中文路径，路径含空格时请加引号。
+- `i`（`inspect`）查看 ABC 类型、字节码版本和文件大小，不生成源码或输出目录。
+- `d`（`decompile`）将源码导出到指定目录。支持中文路径，路径含空格时请加引号。
 
 ```powershell
+.\abcd.exe i ".\输入 目录\应用.abc"
 .\abcd.exe d ".\输入 目录\应用.abc" -o ".\输出 目录" -j 8
 ```
 
 不指定 `-o` 时，输出目录位于输入文件旁，名称由完整文件名和时间戳组成。目标已存在时会另建目录，避免覆盖。以程序报告的实际路径为准，中断后已写出的文件仍会保留。
 
-## 常用选项
+## 反编译常用选项
 
 | 选项 | 用途 |
 | --- | --- |
