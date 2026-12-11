@@ -127,13 +127,14 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
     // gives the first cut for the code reached from a handler. Each protected
     // region can contribute its own further normal completions below.
     std::vector<std::uint8_t> normal;
-    struct NormalArrivals {
+    struct HandlerArrivals {
       std::uint32_t reachable = 0, inside = 0;
+      std::uint32_t exceptional = 0, exceptional_inside = 0;
       // A raw jump to the encoded entry can share a rethrow after iterator
       // close. Preserve the pre-existing empty-catch check at that entry.
       bool joined = false;
     };
-    std::vector<NormalArrivals> arrivals;
+    std::vector<HandlerArrivals> arrivals;
     std::vector<std::uint8_t> live_regions;
     std::vector<std::optional<ExceptionNodeId>> before_of;
     if (inferred) {
@@ -150,6 +151,7 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
           const auto region = node.exception->target->region;
           if (region.value >= live_regions.size()) return fail(Error::kInvalidFlow);
           live_regions[region.value] = 1;
+          ++arrivals[result.regions[region.value].handler.begin.value].exceptional;
         }
         if (node.phase == ExceptionPhase::kCommit)
           for (const auto& arc : std::span(node.successors).first(node.successor_count)) {
@@ -322,6 +324,11 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
             ++members;
             if (!IsHandlerTransport(flow.instructions[node.instruction.value]))
               required_end = std::max(required_end, node.instruction.value + 1);
+            if (!cut && reachable[at.value] && node.exception && node.exception->target) {
+              const auto target = result.regions[node.exception->target->region.value].handler.begin;
+              if (const auto entry = before_of[target.value]; entry && eligible(*entry))
+                ++arrivals[target.value].exceptional_inside;
+            }
             for (auto nested_try = nested_in(node.instruction);
                  nested_try != nested.end() && nested_try->body.begin == node.instruction; ++nested_try) {
               charge();
@@ -339,23 +346,23 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
       };
       walk(/*cut=*/false);
 
-      // Method-entry and protected-body reachability do not cover normal
-      // arrivals from an enclosing or sibling handler. Compare the actual
-      // incoming edges with the ones in this handler's tentative closure.
-      // Only then cut external arrivals and replay the still-private paths
-      // on the same flow. A non-contiguous hull still has to pass normal
-      // entry and exact original dispatch validation.
+      // A continuation can have a normal arrival from this handler and an
+      // exceptional arrival at the same instruction from another scope.
+      // Compare both kinds of incoming edges with the tentative closure.
+      // The handler's own entry receives its bound exception by definition.
+      // Replay the remaining private paths and validate exact dispatch below.
       bool cut = false;
       for (const auto node : pending) {
         charge();
         const auto& site = flow.nodes[node.value];
         if (site.phase != ExceptionPhase::kBefore) continue;
         auto& arrival = arrivals[site.instruction.value];
-        if (arrival.reachable > arrival.inside) {
+        if (arrival.reachable > arrival.inside ||
+            (node != *start && arrival.exceptional > arrival.exceptional_inside)) {
           mark[node.value] = 0;
           cut = true;
         }
-        arrival.inside = 0;
+        arrival.inside = arrival.exceptional_inside = 0;
       }
       if (cut) walk(/*cut=*/true);
       // Outlined copies can be interleaved with other arms' code. Keep all

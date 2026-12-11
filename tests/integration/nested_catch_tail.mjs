@@ -8,12 +8,34 @@ import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 
 const [engine, compiler, build] = process.argv.slice(2);
+const withFinally = (main, recover, caught, finish) => `
+  try { try { ${main} } catch (initial) {
+    try { ${recover} } catch (reason) { ${caught} }
+  } } finally { ${finish} }
+  return saved;
+`;
 const cases = [
-  ['plain', 'hooks.main();', 'hooks.recover();', '', 'hooks.finish();'],
-  ['selection', 'hooks.main();', 'saved = hooks.state?.read();',
-    'saved = fallback;', 'if (saved !== undefined) hooks.finish();'],
-  ['observable', 'saved = hooks.main();', 'saved = hooks.recover();',
-    'hooks.note(reason);', 'hooks.finish();'],
+  ['plain', withFinally('hooks.main();', 'hooks.recover();', '', 'hooks.finish();')],
+  ['selection', withFinally('hooks.main();', 'saved = hooks.state?.read();',
+    'saved = fallback;', 'if (saved !== undefined) hooks.finish();')],
+  ['observable', withFinally('saved = hooks.main();', 'saved = hooks.recover();',
+    'hooks.note(reason);', 'hooks.finish();')],
+  ['shared-catch-entry', `try {
+    const value = hooks.main();
+    try { hooks.recover(); return value; } catch {}
+  } catch {}
+  return fallback;`],
+  ['conditional-catch-join', `try {
+    hooks.main();
+    if (fallback === undefined) return hooks.finish();
+    try { return hooks.recover(); } catch {}
+  } catch {}
+  return fallback;`],
+  ['separate-catch-effect', `try {
+    const value = hooks.main();
+    try { hooks.recover(); return value; } catch {}
+  } catch (error) { hooks.note(error); }
+  return fallback;`],
 ];
 
 function observe(run, failures, hasState, fallback) {
@@ -48,13 +70,10 @@ function observe(run, failures, hasState, fallback) {
 
 const scratch = mkdtempSync(join(build, 'nested-catch-tail-'));
 try {
-  for (const [name, main, recover, caught, finish] of cases) {
+  for (const [name, body] of cases) {
     const source = `export function run(hooks, fallback) {
       let saved = fallback;
-      try { try { ${main} } catch (initial) {
-        try { ${recover} } catch (reason) { ${caught} }
-      } } finally { ${finish} }
-      return saved;
+      ${body}
     }`;
     const {run: expected} = await import('data:text/javascript,' + encodeURIComponent(source));
     const input = join(scratch, name + '.js');

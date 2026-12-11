@@ -158,6 +158,26 @@ void PrivateNestedCatchTail(abc::ProfileId profile, bool split, bool reversed) {
   test::Check(end == layout->regions[child.value].handler.end &&
       body.instructions[end.value].offset == abc::CodeOffset{follow} && !layout->scopes[end.value]);
 }
+void SharedExceptionalCatchEntry(abc::ProfileId profile, bool split) {
+  // The child catch enters the follow by ordinary control. The parent
+  // dispatches there directly, even though normal method entry always exits.
+  constexpr unsigned kChildBody = 4, kChildHandler = 10;
+  std::vector<std::uint8_t> bytes{G, 0, 0, 0, G, 0, 0, 0, T, R};
+  if (split) bytes.insert(bytes.end(), {S, 0, J, 2});
+  bytes.insert(bytes.end(), {J, 2});
+  const auto join = static_cast<unsigned>(bytes.size());
+  bytes.insert(bytes.end(), {U, R});
+  auto body = test::Body(bytes);
+  Region(body, kChildBody, kChildHandler - kChildBody, kChildHandler, 0);
+  Region(body, 0, kChildHandler, join, 0);
+  const auto inferred = InferRegions(body, profile);
+  const auto* layout = std::get_if<ExceptionRegions>(&inferred);
+  test::Check(layout && layout->regions[0].parent == CatchScope{{1}, CatchPart::kProtected});
+  const auto& child = layout->regions[0];
+  const auto& parent = layout->regions[1];
+  test::Check(child.handler.end == parent.body.end && child.handler.end == parent.handler.begin &&
+      parent.handler.begin == parent.handler.end && !layout->scopes[parent.handler.begin.value]);
+}
 void ForwardingTail(abc::ProfileId profile, bool split, bool outer) {
   constexpr auto kThrow = static_cast<std::uint16_t>(abc::Opcode::kTHROW_PREF_NONE);
   constexpr unsigned kParentBody = 1, kChildBody = 5, kChildHandler = 12;
@@ -434,6 +454,7 @@ int main() {
       ForwardingTail(profile, split, outer);
     for (const bool split : {false, true}) for (const bool reversed : {false, true})
       PrivateNestedCatchTail(profile, split, reversed);
+    for (const bool split : {false, true}) SharedExceptionalCatchEntry(profile, split);
     for (const bool split : {false, true}) for (const bool effectful : {false, true})
       OutlinedHandlerCopies(profile, split, effectful);
     for (const bool split : {false, true}) for (const bool written_extent : {false, true}) {
