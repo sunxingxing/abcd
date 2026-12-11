@@ -21,10 +21,13 @@ constexpr auto kReturn = static_cast<std::uint8_t>(abc::Opcode::kRETURN);
 constexpr auto kGuard = static_cast<std::uint16_t>(abc::Opcode::kTHROW_UNDEFINEDIFHOLEWITHNAME_PREF_ID16);
 
 // try { v0 = load; guard; return v0 } catch { return HANDLER }
-ExceptionModules Prove(bool caught, std::uint8_t handler_register) {
-  std::vector<std::uint8_t> bytes{kLoad, 7, kSta, 0,
+ExceptionModules Prove(bool caught, std::uint8_t handler_register, std::uint32_t transfers = 0) {
+  std::vector<std::uint8_t> bytes{kLoad, 7, kSta, 0};
+  for (std::uint32_t i = 0; i < transfers; ++i)
+    bytes.insert(bytes.end(), {static_cast<std::uint8_t>(abc::Opcode::kMOV_V8_V8), 0, 0});
+  bytes.insert(bytes.end(), {
       static_cast<std::uint8_t>(kGuard & 0xff), static_cast<std::uint8_t>(kGuard >> 8), 3, 0,
-      kLda, 0, kReturn};
+      kLda, 0, kReturn});
   const auto end = static_cast<std::uint32_t>(bytes.size());
   bytes.insert(bytes.end(), {kLda, handler_register, kReturn});
   auto body = test::Body(bytes);
@@ -38,40 +41,57 @@ ExceptionModules Prove(bool caught, std::uint8_t handler_register) {
   const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, frame.registers));
   IdfQuota quota{kDefaultSemanticWork};
   const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, quota));
+  test::Check(ssa.Work().units == quota.Consumed());
+  if (transfers) {
+    IdfQuota replay{ssa.Work().units};
+    test::Check(std::holds_alternative<ExceptionSsa>(
+        ExceptionSsa::Build(flow, frame.registers, replay, {ssa.Work().peak_bytes})));
+  }
   const auto proved = ProveExceptionModules(flow, ssa);
   test::Check(std::holds_alternative<ExceptionModules>(proved));
   return std::get<ExceptionModules>(proved);
 }
 
 void GuardedClassSlot() {
-  enum class Passage { kDirect, kSpill, kBypass, kCatch, kUnprovedSlot };
+  enum class Passage { kDirect, kSpill, kBypass, kCatch, kCatchDirect, kCatchUnused, kCatchCopy,
+                       kCatchCopyUnused, kUnprovedSlot };
   for (const auto passage : {Passage::kDirect, Passage::kSpill, Passage::kBypass,
-                            Passage::kCatch, Passage::kUnprovedSlot}) {
+                            Passage::kCatch, Passage::kCatchDirect, Passage::kCatchUnused, Passage::kCatchCopy,
+                            Passage::kCatchCopyUnused, Passage::kUnprovedSlot}) {
+    const bool copied = passage == Passage::kCatchCopy || passage == Passage::kCatchCopyUnused;
+    const bool direct = passage == Passage::kDirect || passage == Passage::kCatchDirect;
+    const bool unused = passage == Passage::kCatchUnused || passage == Passage::kCatchCopyUnused ||
+                        passage == Passage::kCatchDirect;
+    const bool caught = passage == Passage::kCatch || copied || unused;
     constexpr auto load = static_cast<std::uint16_t>(abc::Opcode::kCALLRUNTIME_LDSENDABLEVAR_PREF_IMM4_IMM4);
     constexpr auto property = static_cast<std::uint8_t>(abc::Opcode::kLDOBJBYNAME_IMM8_ID16);
     constexpr auto jump = static_cast<std::uint8_t>(abc::Opcode::kJMP_IMM8);
     std::vector<std::uint8_t> bytes{static_cast<std::uint8_t>(load), static_cast<std::uint8_t>(load >> 8), 0};
-    if (passage != Passage::kDirect) bytes.insert(bytes.end(), {kSta, 0});
+    if (!direct) bytes.insert(bytes.end(), {kSta, 0});
+    if (copied) bytes.insert(bytes.end(), {static_cast<std::uint8_t>(abc::Opcode::kMOV_V8_V8), 1, 0});
     if (passage == Passage::kBypass) bytes.insert(bytes.end(), {jump, 6});
     bytes.insert(bytes.end(), {static_cast<std::uint8_t>(kGuard),
                               static_cast<std::uint8_t>(kGuard >> 8), 3, 0});
-    if (passage != Passage::kDirect) bytes.insert(bytes.end(), {kLda, 0});
+    if (!direct) bytes.insert(bytes.end(), {kLda, 0});
     bytes.insert(bytes.end(), {property, 0, 4, 0, kReturn});
     const auto end = static_cast<std::uint32_t>(bytes.size());
-    if (passage == Passage::kCatch) bytes.insert(bytes.end(), {kLda, 0, kReturn});
+    if (caught) {
+      if (!unused) bytes.insert(bytes.end(), {kLda, static_cast<std::uint8_t>(copied)});
+      bytes.push_back(kReturn);
+    }
     auto body = test::Body(bytes);
-    if (passage == Passage::kCatch) {
+    if (caught) {
       abc::TryRegion region; region.length = end; region.handler_count = 1;
       body.tries.push_back(region);
-      abc::CatchHandler handler; handler.offset = {end}; handler.length = 3;
+      abc::CatchHandler handler; handler.offset = {end}; handler.length = unused ? 1 : 3;
       body.handlers.push_back(handler);
     }
-    const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(1, 0, {}));
+    const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(2, 0, {}));
     const auto flow = std::get<ExceptionFlow>(
         BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, frame.registers));
     IdfQuota quota{kDefaultSemanticWork};
     const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, quota));
-    const bool proven = passage == Passage::kDirect || passage == Passage::kSpill;
+    const bool proven = passage == Passage::kDirect || passage == Passage::kSpill || unused;
     const SendableSlotInputs inputs{passage == Passage::kUnprovedSlot ? 0 : 1, {}};
     const auto facts = std::get<ExceptionModules>(
         ProveExceptionModules(flow, ssa, {}, {}, ModuleReadPolicy::kExact, inputs));
@@ -79,8 +99,10 @@ void GuardedClassSlot() {
     if (proven) {
       test::Check(facts.guarded_sendable_slots.front().load == InstructionId{0});
       test::Check(facts.guarded_sendable_slots.front().guard ==
-          InstructionId{passage == Passage::kDirect ? 1U : 2U});
-      test::Check(facts.loads.front().proof == ExceptionLoadProof::kCallerGuardedSendableSlot);
+          InstructionId{direct ? 1U : copied ? 3U : 2U});
+      test::Check(facts.guarded_sendable_slots.front().handler.has_value() == caught);
+      test::Check(facts.loads.front().proof == (caught ? ExceptionLoadProof::kCatchGuardedSendableSlot
+                                                     : ExceptionLoadProof::kCallerGuardedSendableSlot));
     } else if (passage != Passage::kUnprovedSlot) {
       test::Check(facts.loads.front().proof == ExceptionLoadProof::kSendableClassSlot);
     }
@@ -106,6 +128,10 @@ int main() {
       dead.reads[0].guard && dead.reads[0].guard->value == 2);
   // Local catch reading v0 would observe Hole; source assignment never ran.
   test::Check(Prove(true, 0).reads.empty());
+  for (const auto length : {200U, 201U, 400U, 800U}) {
+    test::Check(Prove(true, 1, length).reads.size() == 1);
+    test::Check(Prove(true, 0, length).reads.empty());
+  }
   GuardedClassSlot();
   std::cout << "exception module copies ok\n";
 }

@@ -33,15 +33,23 @@ class ExceptionSsa {
     return registers_.Inputs(phi);
   }
   [[nodiscard]] const SsaWork& Work() const { return registers_.work; }
-  [[nodiscard]] std::size_t AllocatedBytes() const { return registers_.AllocatedBytes(); }
+  // For a local named guard, every use of a register carrying the
+  // accumulator snapshot must be another transfer or follow guard success.
+  [[nodiscard]] bool HiddenGuardCopies(InstructionId load, InstructionId guard) const;
+  [[nodiscard]] std::size_t AllocatedBytes() const {
+    return registers_.AllocatedBytes() + hidden_.capacity() * sizeof(hidden_.front());
+  }
  private:
   friend class EnvironmentFrames;
   using PhaseRegisters = std::optional<RegisterEffect> (*)(const SemanticInstruction&, ExceptionPhase);
   // State owners share the original phased topology and edge ordinals.
   static std::variant<RegisterSsa, RegisterUseFailure, IdfError, DominatorError, SsaError>
-  BuildRegisters(const ExceptionFlow&, std::uint64_t slots, PhaseRegisters, IdfQuota&, IdfBudget);
+  BuildRegisters(const ExceptionFlow&, std::uint64_t slots, PhaseRegisters, IdfQuota&, IdfBudget,
+                 DominatorTree* = nullptr);
+  void IndexGuardCopies(const ExceptionFlow&, const DominatorTree&, IdfQuota&, IdfBudget);
   explicit ExceptionSsa(RegisterSsa registers) : registers_(std::move(registers)) {}
   RegisterSsa registers_;
+  std::vector<std::pair<InstructionId, InstructionId>> hidden_;
 };
 }  // namespace abcd::analysis
 #endif

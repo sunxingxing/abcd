@@ -91,11 +91,12 @@ class RegisterSsa {
   // Borrow the original phase arcs. An empty offset span assigns one effect
   // site per phase. Otherwise offsets partition the contiguous site program
   // into nonempty ranges, with a terminal offset equal to sites.size().
+  // A phase owner can take the same dominance proof used for renaming.
   [[nodiscard]] static std::variant<RegisterSsa, RegisterUseFailure, IdfError,
                                     DominatorError, SsaError>
   BuildPhases(std::span<const RegisterSite> sites, const ExceptionFlow& graph,
               std::span<const std::uint32_t> site_offsets, std::uint64_t frame_size,
-              IdfQuota& quota, IdfBudget budget = {});
+              IdfQuota& quota, IdfBudget budget = {}, DominatorTree* dominance = nullptr);
   // Borrow a connected raw event graph whose owner checked reachable effects.
   // SSA coordinates remain raw event node IDs in their original order.
   [[nodiscard]] static std::variant<RegisterSsa, RegisterUseFailure, IdfError,
@@ -126,7 +127,7 @@ class RegisterSsa {
             std::uint64_t frame_size, IdfQuota& quota, IdfBudget budget,
             std::span<const SemanticInstruction> semantics,
             std::span<const RegisterSite> sites,
-            SsaPlacement placement = SsaPlacement::kPruned);
+            SsaPlacement placement = SsaPlacement::kPruned, DominatorTree* dominance = nullptr);
   struct Builder;
   RegisterSsa() = default;
   std::unique_ptr<RegisterValue[]> values_;

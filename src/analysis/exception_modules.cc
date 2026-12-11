@@ -86,25 +86,6 @@ std::variant<ExceptionModules, ExceptionModuleError> ProveExceptionModules(
     reserve(result.reads);
     reserve(result.loads);
     std::pmr::vector<GuardedSendableSlot> guarded_slots{&memory};
-    // (exception source node, value) for phi inputs carried by an exception
-    // arc: such a value is live in a handler. A Hole copied before a guard
-    // that throws to a local Catch must not be one of them.
-    struct Carried { std::uint32_t node, value; };
-    std::pmr::vector<Carried> carried{&memory};
-    for (const auto& input : ssa.AllInputs()) {
-      charge();
-      const auto* edge = std::get_if<SsaEdge>(&input.edge);
-      if (!edge || edge->source.value >= flow.nodes.size()) continue;
-      const auto& source = flow.nodes[edge->source.value];
-      if (edge->successor >= source.successor_count) return Error::kInvalidFlow;
-      if (source.successors[edge->successor].kind == ExceptionArcKind::kException)
-        carried.push_back({edge->source.value, input.value.value});
-    }
-    const auto by_site = [](const Carried& a, const Carried& b) {
-      return a.node < b.node || (a.node == b.node && a.value < b.value);
-    };
-    std::sort(carried.begin(), carried.end(), by_site);
-    charge(carried.size() * std::bit_width(carried.size()) + 1);
     struct Exit { std::optional<ExceptionNodeId> handler; };
     const auto route = [&](ExceptionNodeId id, ExceptionNodeId commit) -> std::optional<Exit> {
       const auto& node = flow.nodes[id.value];
@@ -218,46 +199,28 @@ std::variant<ExceptionModules, ExceptionModuleError> ProveExceptionModules(
       }
       const auto guard_exit = route(next, *sites[at].commit);
       if (!chained || !falls_to(last, next) || !guard_exit || !sites[i].written) continue;
+      const InstructionId read_site{static_cast<std::uint32_t>(i)}, guard_site{static_cast<std::uint32_t>(at)};
+      if (guard_exit->handler && at != i + 1) {
+        charge(std::bit_width(sites.size()) + 1);
+        if (!ssa.HiddenGuardCopies(read_site, guard_site)) continue;
+      }
       if (!load) {
         const auto& entry = flow.nodes[before.value];
         const auto reads = ssa.Reads(next);
-        // The copy corridor has no observable use of Hole. A local handler
-        // could still read a copy when the guard throws. Keep the raw domain
-        // there until success can be proved on the actual later use.
-        if (guard_exit->handler || load_effect.exceptional != ExceptionalCompletion::kImpossible ||
+        if (load_effect.exceptional != ExceptionalCompletion::kImpossible ||
             entry.exception || entry.successor_count != 1 ||
             entry.successors.front().kind != ExceptionArcKind::kNormal ||
             entry.successors.front().target != commit || reads.size() != 1 ||
             ssa.Write(commit) != reads.front().value) continue;
-        guarded_slots.push_back({{static_cast<std::uint32_t>(i)}, {static_cast<std::uint32_t>(at)}});
-        result.loads.back().proof = ExceptionLoadProof::kCallerGuardedSendableSlot;
+        guarded_slots.push_back({read_site, guard_site, guard_exit->handler});
+        result.loads.back().proof = guard_exit->handler ? ExceptionLoadProof::kCatchGuardedSendableSlot
+                                                       : ExceptionLoadProof::kCallerGuardedSendableSlot;
         continue;
       }
       const auto load_exit = route(before, commit);
       if (!load_exit ||
           load_exit->handler != guard_exit->handler ||
           flow.nodes[before.value].exception->target != flow.nodes[next.value].exception->target) continue;
-      // A local Catch would observe each copied Hole unless its value is dead
-      // on the guard's exception arc (pruned SSA: no phi input there).
-      bool hidden = true;
-      std::vector<abc::RegisterId> holding;
-      for (auto k = i + 1; hidden && guard_exit->handler && k < at; ++k) {
-        charge(std::bit_width(carried.size()) + 1);
-        const auto& assignment = std::get<ScalarAssignment>(flow.instructions[k].operation);
-        const auto& source = std::get<ScalarValue>(assignment.expression);
-        const auto destination = std::get<abc::RegisterId>(assignment.destination);
-        const auto* moved = std::get_if<abc::RegisterId>(&source);
-        // Only the load's value can be a Hole; a spill of another register is not.
-        const bool holds = !moved || std::find(holding.begin(), holding.end(), *moved) != holding.end();
-        std::erase(holding, destination);
-        if (!holds) continue;
-        charge(holding.size() + 1);
-        holding.push_back(destination);
-        const auto value = ssa.Write(*sites[k].commit);
-        if (!value) return Error::kInvalidFlow;
-        hidden = !std::binary_search(carried.begin(), carried.end(), Carried{next.value, value->value}, by_site);
-      }
-      if (!hidden) continue;
       // Besides dead copies, the only intervening write is load's accumulator.
       // A shared Catch overwrites it before handler code.
       result.reads.push_back({InstructionId{static_cast<std::uint32_t>(i)},

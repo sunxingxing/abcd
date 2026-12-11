@@ -733,7 +733,7 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
       step(1);
       // Raw input facts enable value propagation only. Publication still
       // needs the exact pair in the verified working graph, including
-      // identity, Guard Commit dominance, and the absence of a local handler.
+      // identity, Guard Commit dominance and the same exception destination.
       const auto operation = [&](analysis::InstructionId site) {
         return site.value < graph.input.sites.size() ? graph.input.sites[site.value] : std::nullopt;
       };
@@ -744,7 +744,10 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
         step(1);
         return a < b;
       }, &analysis::GuardedRead::read);
-      if (found == guarded.reads.end() || found->read != *read || found->guard != *guard || found->handler)
+      if (found == guarded.reads.end() || found->read != *read || found->guard != *guard ||
+          found->handler.has_value() != slot.handler.has_value() ||
+          (found->handler && (found->handler->entry.value >= graph.phases.size() ||
+              graph.phases[found->handler->entry.value].input != slot.handler)))
         throw PhasedFileFailure{analysis::GuardedReadError::kCorrespondence};
     }
     std::vector<std::optional<GuardedStore>> checked_stores;

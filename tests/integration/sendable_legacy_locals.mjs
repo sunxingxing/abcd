@@ -102,6 +102,34 @@ function observe({Reader, Value}, inputValue) {
 }
 
 try {
+  // A non-exported class lives in the Sendable environment. Exercise the
+  // same guarded read both before its initialization and after it commits.
+  const guarded = join(dir, 'guarded.ts');
+  writeFileSync(guarded, `
+export class Lookup {
+  constructor() { "use sendable"; }
+  read() {
+    try { return Item.name; } catch (error) { return error.name; }
+  }
+}
+export const early = new Lookup().read();
+class Item { constructor() { "use sendable"; } }
+`);
+  for (const api of [17, 24]) for (const opt of [0, 2]) {
+    const tag = `guarded-${api}-O${opt}`;
+    const abc = join(dir, `${tag}.abc`);
+    const assembly = compile(guarded, abc, api, opt);
+    assert.match(assembly, /\bldsendablevar\b/);
+    assert.match(assembly, /\bthrow\.undefinedifholewithname\b/);
+    const out = join(dir, tag);
+    run(structure, [abc, out, '--workers', '8', '--debug-artifacts']);
+    const {records} = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
+    const record = records.find(r => r.source_language === 'arkts');
+    assert.equal(record?.source_complete, true, tag);
+    const {Lookup, early} = await load(readFileSync(join(out, record.source), 'utf8'));
+    assert.equal(early, 'ReferenceError', tag);
+    assert.equal(new Lookup().read(), 'Item', tag);
+  }
   const original = join(dir, 'original.ts');
   writeFileSync(original, input);
   const expected = await load(input);
