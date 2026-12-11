@@ -2468,18 +2468,24 @@ class FlowCheck {
         scope = &sequences_.Block(r + 1 == end ? next : flow_.for_of->break_scopes[r + 1]);
         copy = 1;
         edges_->Consume(exits.routes[r].edge, *scope, copy);
-        if (const auto& jump = exits.routes[r].resume) {
-          Require(copy < scope->child_count && loops_[jump->loop.value], Error::kSequence);
+        if (const auto& continuation = exits.routes[r].resume) {
+          Require(copy < scope->child_count, Error::kSequence);
           const auto resume = sequences_.Child(scope->first_child + copy++);
           const auto& syntax = tree_.statements[resume.value];
           Require(syntax.origin == node.origin, Error::kPlacement);
-          if (jump->kind == LoopTransferKind::kContinue) {
-            const auto* next = std::get_if<ContinueStmt>(&syntax.statement);
-            Require(next && next->target == *loops_[jump->loop.value], Error::kControl);
-          } else {
+          if (const auto* label = std::get_if<ForwardScopeId>(&*continuation)) {
             const auto* next = std::get_if<BreakStmt>(&syntax.statement);
-            Require(next && next->target == LoopBreakTarget(jump->loop, *loops_[jump->loop.value]),
-                Error::kControl);
+            Require(next && regions_[label->value] && next->target == *regions_[label->value], Error::kControl);
+          } else {
+            const auto& jump = std::get<ForOfLoopResume>(*continuation);
+            Require(loops_[jump.loop.value].has_value(), Error::kControl);
+            if (jump.kind == LoopTransferKind::kContinue) {
+              const auto* next = std::get_if<ContinueStmt>(&syntax.statement);
+              Require(next && next->target == *loops_[jump.loop.value], Error::kControl);
+            } else {
+              const auto* next = std::get_if<BreakStmt>(&syntax.statement);
+              Require(next && next->target == LoopBreakTarget(jump.loop, *loops_[jump.loop.value]), Error::kControl);
+            }
           }
         }
       }
@@ -2787,7 +2793,9 @@ class FlowCheck {
     }
     const auto& transfer=std::get<RegionTransfer>(node.synthetic);
     const auto* jump=std::get_if<BreakStmt>(&syntax.statement);
-    Require(jump && regions_[transfer.scope.value] && jump->target==*regions_[transfer.scope.value],Error::kControl);
+    const auto route = iteration_ ? iteration_->exit_copies.Transfer(id) : std::nullopt;
+    const auto target = route ? std::optional{flow_.for_of->break_scopes[*route]} : regions_[transfer.scope.value];
+    Require(jump && target && jump->target == *target, Error::kControl);
     const auto expected = RegionTransferOrigin(control_, transfer, exceptions_, iteration_ ? &*iteration_ : nullptr);
     Require(expected.has_value(), Error::kPlacement);
     if(const auto* edge=std::get_if<EdgeOrigin>(&*expected)) {

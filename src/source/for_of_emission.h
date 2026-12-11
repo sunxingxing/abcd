@@ -159,11 +159,12 @@ struct ForOfLoopResume {
   LoopId loop;
   bool operator==(const ForOfLoopResume&) const = default;
 };
+using ForOfResume = std::variant<ForOfLoopResume, ForwardScopeId>;
 struct ForOfTransferCopies {
   analysis::EdgeId edge;
   // A local break falls through after its copies. A transfer across the
-  // iterator resumes the projected loop jump after the last native close.
-  std::optional<ForOfLoopResume> resume;
+  // iterator resumes the checked loop jump or enclosing label after close.
+  std::optional<ForOfResume> resume;
   bool operator==(const ForOfTransferCopies&) const = default;
 };
 using ForOfExhaustionStep = std::variant<analysis::OpId, analysis::EdgeId>;

@@ -441,6 +441,105 @@ async function checkCloseAcrossLoops() {
   console.log(`${comparisons} comparisons for iterator closes across enclosing loops`);
 }
 
+async function checkCloseBeforeLabel() {
+  function observe(run, values, n, selected, fault) {
+    const events = [];
+    const marker = {};
+    let closeCount = 0;
+    const event = (name, value) => {
+      events.push([name, value]);
+      if (name === fault) throw marker;
+      return value;
+    };
+    const input = {
+      [Symbol.iterator]() {
+        assert.equal(this, input);
+        event('acquire');
+        let index = 0;
+        const iterator = {
+          next() {
+            assert.equal(this, iterator);
+            const value = event('advance', values[index++]);
+            return {done: index > values.length, value};
+          },
+          get return() {
+            assert.equal(this, iterator);
+            event('lookup close');
+            if (fault === 'absent') return undefined;
+            if (fault === 'nullish') return null;
+            return function () {
+              assert.equal(this, iterator);
+              event('close');
+              if (++closeCount === 2 && fault === 'second close') throw marker;
+              return fault === 'primitive' ? 0 : {};
+            };
+          },
+        };
+        return iterator;
+      },
+    };
+    const pick = value => event('pick', value) === selected;
+    const visit = value => event('visit', value);
+    const after = value => event('after', value);
+    try {
+      return {events, value: run(input, pick, visit, after, n)};
+    } catch (error) {
+      if (error === marker) return {events, threw: 'injected'};
+      if (error instanceof TypeError && fault === 'primitive') return {events, threw: 'type'};
+      throw error;
+    }
+  }
+  const forms = [
+    ['parent-continue', 'continue outer;', 'after(saved);'],
+    ['conditional-tail', 'continue outer;', 'if (saved) after(saved);'],
+    ['local-break', 'break;', 'after(saved);'],
+    ['two-native-closes', 'continue outer;', 'after(saved);', true],
+  ];
+  let comparisons = 0;
+  for (const [name, completion, tail, nested] of forms) {
+    const inner = `for (const item of input) {
+      if (pick(item)) {
+        visit(item);
+        if (!saved) { saved = item; ${completion} }
+      }
+    }`;
+    const source = `export function run(input, pick, visit, after, limit) {
+      let saved;
+      outer: for (let i = 0; i < limit; ++i) {
+        ${nested ? `for (const parent of input) { visit(parent); ${inner} }` : inner}
+        ${tail}
+      }
+      return saved;
+    }`;
+    const input = join(directory, name + '.js');
+    writeFileSync(input, source);
+    // The unoptimized outer-continue lowering has a separate ownership
+    // gap before control projection. Exercise the labelled route at O2.
+    for (const api of [12, 18, 24]) {
+      const label = `${name}-API${api}-O2`;
+      const output = join(directory, label), abc = output + '.abc', assembly = output + '.pa';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
+        '--opt-level=2', `--output=${abc}`, input]);
+      execFileSync(structure, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = manifest.records.find(entry => entry.source_status !== 2);
+      assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
+      const {run: actual} = await import(pathToFileURL(join(output, record.source)));
+      execFileSync(disassembler, ['--verbose', abc, assembly]);
+      const original = sdkFixtureReplay(readFileSync(assembly, 'utf8'));
+      for (const values of [[], [0, 2], [1, 2]]) for (const n of [0, 1, 3])
+        for (const selected of [-1, 0, 1, 2])
+          for (const fault of [undefined, 'acquire', 'advance', 'lookup close', 'close', 'pick', 'visit', 'after',
+            'absent', 'nullish', 'primitive', ...(nested ? ['second close'] : [])]) {
+            assert.deepEqual(observe(actual, values, n, selected, fault),
+              observe(original, values, n, selected, fault), `${label}/${values}/${n}/${selected}/${fault}`);
+            ++comparisons;
+          }
+    }
+  }
+  console.log(`${comparisons} comparisons for iterator closes before enclosing labels`);
+}
+
 async function observeImports(run, fault) {
   const marker = {};
   const events = [];
@@ -645,6 +744,7 @@ try {
     await checkImportsInsideIterators();
   } else {
     await checkCloseAcrossLoops();
+    await checkCloseBeforeLabel();
   }
 } finally {
   rmSync(directory, {recursive: true, force: true});
