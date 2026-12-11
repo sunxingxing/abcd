@@ -236,7 +236,7 @@ struct BlockCursor {
   bool predicate_cases = false;
 };
 struct Indent { std::size_t depth; };
-struct PropertyKey { NameId id; bool optional = false; };
+struct PropertyKey { MemberKey key; bool optional = false; };
 struct PrivateFieldName { std::uint16_t ordinal; };
 struct SymbolName { SymbolId id; };
 struct ArrayRestCursor { const ArrayPatternSurface* pattern; };
@@ -784,6 +784,7 @@ class TreePrinter {
     class_names_ = std::get<ClassNames>(std::move(planned));
     Admit(class_names_.allocated_bytes, 1); Step(class_names_.work);
     std::size_t retained = class_names_.entries.capacity() * sizeof(ClassNames::Entry) +
+        class_names_.named_functions.capacity() * sizeof(const FunctionTree*) +
         class_names_.renames.capacity() * sizeof(ClassNames::Rename) +
         class_names_.replacements.capacity() * sizeof(std::u16string) +
         class_names_.prepared.capacity() * sizeof(SourceVariables) +
@@ -1502,11 +1503,9 @@ class TreePrinter {
       const auto& projection = Nullish().Projection(NullishRoot{guard});
       const auto& optional = std::get<OptionalMemberSyntax>(projection);
       const auto& member = std::get<MemberExpr>(Tree().expressions[optional.member.value].expression);
-      if (const auto* key = std::get_if<ComputedKey>(&member.key)) {
+      if (std::holds_alternative<ComputedKey>(member.key)) {
         BeginExpression(optional.member);
-        Push(std::string_view("]"));
-        Push(ExpressionOperand{key->expression, {ExpressionGrammar::kAssignmentValue}});
-        Push(std::string_view("?.["));
+        PrintMemberKey(member.key, true);
         Push(ExpressionOperand{optional.base, {PostfixContext::kMemberBase}});
       } else PrintNullish(projection, ExpressionObservation::kValue);
       return;
@@ -1541,12 +1540,7 @@ class TreePrinter {
     Push(SnapshotCursor{node.slots, 0});
   }
   void PrintMemberKey(const MemberKey& key, bool optional) {
-    if (const auto* name = std::get_if<NameId>(&key)) Push(PropertyKey{*name, optional});
-    else {
-      Push(std::string_view("]"));
-      Push(std::get<ComputedKey>(key).expression);
-      Push(std::string_view(optional ? "?.[" : "["));
-    }
+    Push(PropertyKey{key, optional});
   }
   void Member(ExprId base, const MemberKey& key, PostfixContext context = PostfixContext::kMemberBase, bool optional = false, bool statement_start = false) {
     PrintMemberKey(key, optional); Push(ExpressionOperand{base, {context}, {}, ExpressionObservation::kValue, false, statement_start});
@@ -2259,13 +2253,11 @@ class TreePrinter {
         Append("[(0, "); Quoted(Tree().names[Tree().inferred_name->value]); Append(")]");
       } else if (!NativeName()) throw Error::kUnsupportedContext;
       Append("(");
-    } else if (start.declaration) {
-      if(Tree().callable!=CallableKind::kFunction || !Tree().inferred_name ||
-          Tree().names[Tree().inferred_name->value]!=*start.declaration ||
-          Tree().self)throw Error::kUnsupportedContext;
-      Append("function ");Identifier(*start.declaration);Append("(");
-    } else if ((Tree().self && Tree().self_form == SelfForm::kNamedFunction) ||
+    } else if (start.declaration || (Tree().self && Tree().self_form == SelfForm::kNamedFunction) ||
                (family_ && native_names_[current_] == FunctionNameForm::kExplicit)) {
+      if (start.declaration && (!AllowsNamedSelf(Tree().callable) || !Tree().inferred_name ||
+          Tree().names[Tree().inferred_name->value] != *start.declaration || Tree().self))
+        throw Error::kUnsupportedContext;
       if (start.grouped) Append("(");
       Append(Tree().callable == CallableKind::kAsyncGenerator ? "async function* " :
           Tree().callable == CallableKind::kGenerator ? "function* " :
@@ -2684,9 +2676,37 @@ class TreePrinter {
     WriteNumericText(name.ordinal, [&](std::string_view text) { Append(text); });
   }
   void Run(PropertyKey key) {
-    const auto& name = Tree().names[key.id.value];
+    // ECMA-262 MemberExpression uses IdentifierName, including keywords.
+    // Only a string value with no remaining evaluation can lose its brackets.
+    // The member Reference (and hence the call receiver) stays unchanged.
+    if (const auto* computed = std::get_if<ComputedKey>(&key.key)) {
+      const auto id = computed->expression;
+      const auto& node = Tree().expressions[id.value].expression;
+      const auto* literal = std::get_if<TreeLiteral>(&node);
+      if (const auto* read = std::get_if<SymbolExpr>(&node); read && !CloseSelection()) {
+        if (const auto value = Initializers().ReadLiteral(id, read->symbol))
+          literal = &Initializers().primitives[value->value];
+      }
+      if (literal && !Initializers().replacements[id.value] && !Initializers().transports[id.value]) {
+        if (const auto* text = std::get_if<TextId>(literal)) {
+          const auto& name = Tree().texts[text->value];
+          Step(name.size());
+          if (ClassifyMemberKey(name) == MemberKeySyntax::kIdentifier) {
+            Append(key.optional ? "?." : ".");
+            BeginExpression(id);
+            Identifier(name);
+            return;
+          }
+        }
+      }
+      Append(key.optional ? "?.[" : "[");
+      Push(std::string_view("]"));
+      Push(ExpressionOperand{id, {ExpressionGrammar::kAssignmentValue}});
+      return;
+    }
+    const auto& name = Tree().names[std::get<NameId>(key.key).value];
     Step(name.size());
-    if (IsSourceIdentifier(name)) { Append(key.optional ? "?." : "."); Identifier(name); }
+    if (ClassifyMemberKey(name) == MemberKeySyntax::kIdentifier) { Append(key.optional ? "?." : "."); Identifier(name); }
     else { Append(key.optional ? "?.[" : "["); Quoted(name); Append("]"); }
   }
   void Run(ExprId id) { Run(ExpressionOperand{id, {}}); }
@@ -2989,7 +3009,7 @@ class TreePrinter {
       const auto binding = Initializers().ReadBinding(operand.id,read->symbol);
       const auto storage = Initializers().Storage(binding);
       if (NativeStaticReceiver(storage)) { Append("this"); return; }
-      const bool protect = StatementIdentifierGrouping(Tree().names[Tree().symbols[storage.value].name.value],
+      const bool protect = StatementIdentifierGrouping(Names().BindingName(Tree().names[Tree().symbols[storage.value].name.value]),
           {operand.context, operand.statement_start});
       if (protect) Append("(");
       if (read->approximate_import) MarkApproximateImport();
@@ -3194,6 +3214,17 @@ class TreePrinter {
     }
     Push(BlockCursor{at.id, 0, at.depth, at.block, at.predicate_cases});
   }
+  bool FunctionDeclaration(SymbolId symbol, ExprId value) {
+    const auto* function = std::get_if<FunctionExpr>(&Tree().expressions[value.value].expression);
+    if (!function) return false;
+    const auto& original = Tree().names[Tree().symbols[symbol.value].name.value];
+    Step(1 + std::bit_width(Names().renames.size()));
+    const auto name = Names().DeclarationName(original);
+    if (!name) return false;
+    BeginExpression(value);
+    Expression(*function, false, *name);
+    return true;
+  }
   void StatementNode(const DeclarationStmt& node, Statement at) {
     if (Tree().symbols[node.symbol.value].temporary == TemporaryReason::kEnvironmentCarry &&
         !(scope_ && IsModuleFamilyDestination(scope_->family_destination)))
@@ -3217,6 +3248,7 @@ class TreePrinter {
     }
     const auto& binding = Tree().symbols[node.symbol.value];
     if (node.initializer && binding.declaration == DeclarationKind::kLet) {
+      if (FunctionDeclaration(node.symbol, *node.initializer)) return;
       const auto* created = std::get_if<ClassExpr>(&Tree().expressions[node.initializer->value].expression);
       if (created && created->definition && Tree().names[binding.name.value] == created->definition->name) {
         const auto name = Names().Lookup(*created->definition); Step(name.work);
@@ -3480,6 +3512,7 @@ class TreePrinter {
     if (const auto& initializer = Initializers().statements[at.id.value]) {
       const auto& assignment = std::get<AssignmentExpr>(Tree().expressions[initializer->assignment.value].expression);
       BeginDeclarationExpression(node.expression, initializer->assignment);
+      if (FunctionDeclaration(initializer->symbol, assignment.value)) return;
       Append(initializer->declaration == DeclarationKind::kConst ? "const " : "let ");
       Name(initializer->symbol); Append(" = ");
       if (StaticBody() && !static_receivers_.empty() && static_groups_[at.id.value]) {

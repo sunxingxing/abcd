@@ -44,6 +44,9 @@ struct BindingScopeUse {
   bool unlocated=false;
   bool private_temporary=false;
   bool capture_at_or_before_first_use=false;
+  // Projected writes include loop targets as well as assignment expressions.
+  enum class Writes : std::uint8_t { kNone, kOne, kMultiple };
+  Writes writes = Writes::kNone;
   // The original declaration and all references to this private storage
   // were removed by the committed binding projection.
   bool retired=false;
@@ -57,6 +60,7 @@ struct BindingScopeUse {
 };
 struct BindingInitializers {
   std::vector<BindingScopeUse> scope_uses;
+  bool capture_uses_complete = false;
   bool rest_capture_uses_complete = false;
   // Issued once after the final projection commits. The printer must still
   // witness a real emitted statement boundary and catch read for each site.

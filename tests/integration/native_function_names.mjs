@@ -131,3 +131,25 @@ for (const test of scaled) {
   console.log(`native-name family count=${test.count} work=${test.work} allocated=${test.allocated}`);
 }
 console.log(`${cases.length} native-name contexts, ${snapshots.length} forwarded snapshots, ${methods.length} method names, ${mutations} valid mutations and mutable capture verified`);
+
+const declarations = emit('--declarations').trim().split('\n').map(JSON.parse);
+assert.equal(declarations.length, 10);
+for (const {mode, source} of declarations) {
+  parseJavaScript(source);
+  const promoted = ['direct','moved','unrelated'].includes(mode);
+  assert.equal(/^function readState\(/m.test(source), promoted, mode + '\n' + source);
+  if (promoted) {
+    if (mode === 'unrelated') assert.match(source, /function readState\(reader\)/);
+    else assert.doesNotMatch(source, /\breader\b/);
+    assert.match(source, /return readState;/);
+  }
+  if (mode === 'earlyRead') {
+    assert.throws(() => vm.runInNewContext(source), {name:'ReferenceError'});
+    continue;
+  }
+  const [get, original] = vm.runInNewContext(source + '\n[receiver, ' + (promoted ? 'readState' : 'reader') + '];');
+  assert.equal(original.name, 'readState');
+  assert.equal(original(), 42);
+  if (mode === 'write') assert.equal(get(), 7);
+  else assert.equal(get('shadow'), original);
+}

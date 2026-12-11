@@ -49,3 +49,20 @@ for(const [form,oracle]of [['negated',(a,b)=>a==b],['strictnegated',(a,b)=>a===b
  const thrown=()=>{throw new RangeError('valueOf');};assert.deepEqual(run((a,b)=>f(null,{valueOf:thrown},b)),run((a,b)=>oracle({valueOf:thrown},b)));
 }
 console.log('await contexts and equality complements: coercions, NaN, BigInt and effects passed');
+
+// A member call must keep its Reference. A dynamic key still performs
+// ToPropertyKey once, between evaluating the base and reading the property.
+{
+ const member = form => Function('"use strict"; return '+execFileSync(process.argv[2],
+   ['property'+form], {encoding:'utf8'}))();
+ const object = {STATIC_MODULE() { return this; }, default: 42, 'not-valid': 9, '0': 3};
+ assert.equal(member('Call')(object), object);
+ assert.equal(member('Store')(object, null, 7), 7);
+ assert.equal(object.STATIC_MODULE, 7);
+ assert.equal(member('Keyword')(object), 42);
+ assert.equal(member('Dash')(object), 9);
+ assert.equal(member('Index')(object), 3);
+ let calls = 0;
+ assert.equal(member('Dynamic')(object, {[Symbol.toPrimitive]() { ++calls; return 'default'; }}), 42);
+ assert.equal(calls, 1);
+}

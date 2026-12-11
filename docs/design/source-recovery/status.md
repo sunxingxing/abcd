@@ -1,5 +1,30 @@
 # 当前状态
 
+## 函数声明、属性访问和可读字符（2026-12-11）
+
+- [绑定初始化](../../../src/source/binding_initializer.cc) 统计最终投影的写入，
+  并检查首次使用及闭包创建顺序。[名称规划](../../../src/source/class_names.cc)
+  沿已有捕获链找到声明，只在严格模式的顶层函数体或模块体中，将单次初始化、
+  无提前观察的合成局部变量恢复成函数声明。跨方法引用共用同一名称。
+  名称与字段、导入、形参或其他绑定冲突时保留原表达式。模块别名、箭头函数、
+  有调试名的变量及条件执行的初始化保持原样。
+  [函数测试](../../../tests/integration/native_function_names.mjs) 覆盖提前读取的
+  ReferenceError、提前捕获、跨闭包写入、重名和无关作用域中的同名变量。
+- [成员访问](../../../src/source/tree_printer.cc) 仅对可直接表示为 IdentifierName
+  的已知字符串使用点号，保留键的源码位置和调用接收者。动态求值、数字和需引号的键
+  保留方括号。[执行测试](../../../tests/integration/grouping_print.mjs) 检查方法
+  的 this 和动态键转换次数。[字符串输出](../../../src/source/string_literal.cc)
+  直接写出可读的扩展汉字和常用表情，孤立代理码元仍转义。
+  [字符串测试](../../../tests/unit/source/string_literal_test.cc) 覆盖跨缓冲区的
+  四字节字符、孤立码元和原文中的反斜杠。
+- macOS Release 构建通过，[96 项定向 CTest](../../../artifacts/build/goal-shared/source-forms-1211/ctest.log)
+  全部通过，无跳过。奇妙记账本的 [4 个复现模块](../../../artifacts/decompile/readable-source-1211/after/)
+  关闭缓存并指定 8 个 worker，实际使用 4 个，全部完整。与[修改前](../../../artifacts/decompile/readable-source-1211/before/)
+  相比，归一化两项声明及引用、属性写法和字面量拼写后，Acorn 语法树一致。
+  Node 下 BlueShieldManager 的 32 次代理写入顺序、键和值一致。使用模拟的鸿蒙接口
+  检查 AgentComponent 初始化、复用、能力查询和加载，动态导入只执行一次。
+  尚未进行真机运行验证。大样本和整包回归仍暂停。
+
 ## 循环体、函数名、中文字符串与发布缓存（2026-12-11）
 
 - [花括号规划](../../../src/source/brace_plan.cc) 按恢复后的位置检查循环的继续分支，
