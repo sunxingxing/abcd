@@ -9,6 +9,7 @@
 #include "abcd/source/creator_class_occurrence.h"
 #include "class_creator.h"
 #include "class_initializer_file.h"
+#include "effect_order.h"
 namespace abcd::source {
 struct FileFamily;
 struct CreatorClasses;
@@ -145,11 +146,25 @@ class ClassSelfInitializationProof {
   ClassSelfInitialization evidence_;
   ClassSelfInitializationCost cost_;
 };
+// Passed directly from fresh verification to the scope check on the same
+// creator graph. Never accept installation claims from proposed evidence.
+struct ClassSelfInstallations {
+  EffectOrder order;
+  std::vector<ClassDefinitionSite> definitions;
+  std::vector<std::optional<analysis::OpId>> owners;
+
+  bool OwnsWrite(const analysis::ValueProgram& graph, analysis::OpId creation,
+                 analysis::OpId op) const {
+    return op.value < owners.size() && owners[op.value] == creation &&
+           std::holds_alternative<analysis::ValueOwnWrite>(graph.ops[op.value].operation);
+  }
+};
 // Fresh immutable inputs supply all storage/capture/guard and cleanup facts.
 // Proposed membership and plan-local CellIds never establish correspondence.
 std::variant<ClassSelfInitializationCost, ClassSelfInitializationFailure>
 VerifyClassSelfInitialization(const ClassSelfInitializationInput&,
                               const ClassSelfInitialization&,
-                              analysis::SemanticBudget = {});
+                              analysis::SemanticBudget = {},
+                              ClassSelfInstallations* = nullptr);
 }  // namespace abcd::source
 #endif

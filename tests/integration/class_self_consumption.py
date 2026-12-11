@@ -147,6 +147,56 @@ assert.equal(C.holder.value, 3);
             subprocess.run(["node", "--input-type=module", "-e", accessor_runner, str(printed)], check=True)
             print(name, f"O{level}", "published with verified accessor descriptor", flush=True)
 
+    # Overload signatures can introduce private own writes before the
+    # implementation. Both homes must expose only the final descriptor.
+    overload_runner = r'''
+import assert from 'node:assert/strict';
+import {pathToFileURL} from 'node:url';
+const {C} = await import(pathToFileURL(process.argv[1]));
+assert(C.instance instanceof C);
+assert.equal(C.instance.owner, C);
+const [home, other] = process.argv[2] === 'static' ? [C, C.prototype] : [C.prototype, C];
+assert.deepEqual(Object.getOwnPropertyNames(home).filter(k => ['echo', 'after'].includes(k)),
+                 ['echo', 'after']);
+assert(!Object.hasOwn(other, 'echo'));
+const descriptor = Object.getOwnPropertyDescriptor(home, 'echo');
+assert.deepEqual([descriptor.writable, descriptor.enumerable, descriptor.configurable],
+                 [true, false, true]);
+assert.equal(descriptor.value.name, 'echo');
+assert.equal(home.echo(7), 7);
+assert.equal(home.echo('text'), 'text');
+assert.equal(home.after(), C);
+'''
+    for placement in ("instance", "static"):
+        prefix = "static " if placement == "static" else ""
+        for count in (1, 2):
+            name = f"overloads_{placement}_{count}"
+            ts = Path(scratch) / f"{name}.ts"
+            signatures = "\n".join(f"  {prefix}echo(value: {kind}): {kind};"
+                                   for kind in ("number", "string")[:count])
+            ts.write_text(f"""export class C {{
+  get owner() {{ return C; }}
+{signatures}
+  {prefix}echo(value: any) {{ return value; }}
+  {prefix}after() {{ return C; }}
+  static instance = new C();
+}}
+""")
+            for level in (0, 2):
+                abc = Path(scratch) / f"{name}_O{level}.abc"
+                subprocess.run([compiler, "--module", "--merge-abc", f"--opt-level={level}",
+                                "--extension=ts", "--target-api-version=18", f"--record-name={name}",
+                                f"--output={abc}", str(ts)], check=True)
+                destination = abc.with_suffix("")
+                subprocess.run([engine, str(abc), str(destination), "--workers", "8", "--debug-artifacts"],
+                               check=True, capture_output=True)
+                manifest = json.loads((destination / "manifest.json").read_text())
+                record, = [entry for entry in manifest["records"] if entry["source_status"] in (0, 3)]
+                assert record["source_complete"], (name, level, record.get("source_failure"))
+                subprocess.run(["node", "--input-type=module", "-e", overload_runner,
+                                str(destination / record["source"]), placement], check=True)
+                print(name, f"O{level}", "verified overwrite, descriptor and self binding", flush=True)
+
     numeric_default = Path(scratch) / "parameter_numeric.js"
     numeric_default.write_text("""\
 export function scale(delay = 1.5 * 60 * 1000) { return delay; }

@@ -5,6 +5,7 @@
 #include "../../../src/source/class_initializer_file.h"
 #include "../../../src/source/class_self.h"
 #include "../../../src/source/class_definitions.h"
+#include "../../../src/source/effect_order.h"
 #include "../../../src/source/class_key_operands.h"
 #include "../../../src/source/evaluation_plan.h"
 #include "../../../src/source/evaluation_members.h"
@@ -971,14 +972,24 @@ std::uint64_t Overwrites(unsigned count, bool split = false, OverwriteCase chang
   if (change == OverwriteCase::kComputedKey)
     test::Check(sites.sites.size() == count + 1 && std::holds_alternative<ComputedMemberKey>(sites.sites.back().key));
   const auto checked = ProjectClassDefinitions(graph, sites.sites);
+  test::Check(!sites.sites.empty());
+  std::vector<ClassDefinitionSite> installed;
+  EffectOrder order;
+  const auto self = ProjectClassInstallations(graph, sites.sites.front().creation,
+                                             nullptr, nullptr, {}, {}, installed, order);
   if (change != OverwriteCase::kValid && change != OverwriteCase::kExistingKey &&
       change != OverwriteCase::kAliasedExistingKey) {
+    test::Check(std::get<ClassDefinitionError>(self) == ClassDefinitionError::kFlow);
     test::Check(std::holds_alternative<ClassDefinitionError>(checked));
     test::Check(std::get<ClassDefinitionError>(checked) == ClassDefinitionError::kFlow);
     return 0;
   }
   test::Check(std::holds_alternative<ClassDefinitionProjection>(checked));
   const auto& proof = std::get<ClassDefinitionProjection>(checked);
+  test::Check(std::get<ClassDefinitionProjection>(self).owners == proof.owners);
+  test::Check(installed == sites.sites);
+  for (const auto& site : installed)
+    test::Check(order->position[site.definition.value] == site.order.value);
   const auto minimum_bytes = ProjectionAdmission([&](SemanticBudget budget) {
     return ProjectClassDefinitions(graph, sites.sites, budget);
   }, proof.allocated_bytes, proof.work);

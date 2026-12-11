@@ -62,7 +62,8 @@ ClassSelfScope Derive(const ClassSelfInitializationInput& input,
                       const ClassSelfInitialization& raw, Check& q) {
   // The raw seal is not a builder flag. Re-derive original storage, guard,
   // descendant and cleanup correspondence before interpreting a single read.
-  auto verified = VerifyClassSelfInitialization(input, raw, q.left);
+  ClassSelfInstallations installs;
+  auto verified = VerifyClassSelfInitialization(input, raw, q.left, &installs);
   if (const auto* f = std::get_if<ClassSelfInitializationFailure>(&verified))
     throw *f;
   const auto cost = std::get<ClassSelfInitializationCost>(verified);
@@ -217,17 +218,8 @@ ClassSelfScope Derive(const ClassSelfInitializationInput& input,
   q.failure.location = OperationLocation(graph, raw.call.call, raw.creator);
   q.failure.read.reset();
   q.failure.guard.reset();
-  auto ordered = BuildEffectOrder(graph, q.left);
-  if (const auto* error = std::get_if<ValueAvailabilityError>(&ordered)) {
-    q.Require(false, *error == ValueAvailabilityError::kResourceLimit
-                         ? Error::kResourceLimit
-                     : *error == ValueAvailabilityError::kWorkLimit
-                         ? Error::kWorkLimit
-                         : Error::kOrder);
-  }
-  const auto& order = std::get<EffectOrder>(ordered);
-  q.Admit(order.allocated_bytes);
-  q.Step(order.work);
+  const auto& order = installs.order;
+  const auto& definitions = installs.definitions;
   // DEFINECLASSWITHBUFFER clones/installs bodies; it never invokes them
   // (interpreter-inl.cpp:5178; runtime_stubs-inl.h:1004). No observable
   // escape/invocation may precede the inner Commit. Must-reach effect order
@@ -238,13 +230,7 @@ ClassSelfScope Derive(const ClassSelfInitializationInput& input,
     q.Require(raw.call.creation.value < order->after.size() &&
               order->after[raw.call.creation.value] == raw.store, Error::kOrder);
   }
-  auto defined = FindClassDefinitions(graph, q.left, input.creator.InitializerFacts());
-  const auto* definitions = std::get_if<ClassDefinitionSites>(&defined);
-  q.Require(definitions,
-            ClassSelfResource(defined).value_or(Error::kCorrespondence));
-  q.Admit(definitions->allocated_bytes);
-  q.Step(definitions->work);
-  q.Reserve(scope.installations, definitions->sites.size());
+  q.Reserve(scope.installations, definitions.size());
   std::vector<bool> corridor;
   q.Reserve(corridor, graph.ops.size());
   corridor.resize(graph.ops.size());
@@ -262,9 +248,8 @@ ClassSelfScope Derive(const ClassSelfInitializationInput& input,
   include(raw.call.method);
   include(raw.call.call);
   std::optional<TreeConstants> constants;
-  for (const auto& definition : definitions->sites) {
+  for (const auto& definition : definitions) {
     q.Step();
-    if (definition.creation != raw.call.creation) continue;
     q.failure.location =
         OperationLocation(graph, definition.definition, raw.creator);
     q.Require(order.Before(graph, raw.store,
@@ -305,6 +290,14 @@ ClassSelfScope Derive(const ClassSelfInitializationInput& input,
     q.Step();
     include(instance.method);
     include(instance.store);
+  }
+  // The shared projection also owns data writes privately overwritten by
+  // methods. It proves key order and absence of observations. The scope
+  // must still place each effect between the self store and initializer.
+  for (std::uint32_t i = 0; i < installs.owners.size(); ++i) {
+    q.Step();
+    if (installs.OwnsWrite(graph, raw.call.creation, OpId{i}))
+      include(OpId{i});
   }
   auto read_prototypes = FindClassPrototypeReads(graph, q.left);
   const auto* prototypes = std::get_if<ClassPrototypeReads>(&read_prototypes);
@@ -431,7 +424,7 @@ ClassSelfScope Derive(const ClassSelfInitializationInput& input,
     if (!value || !values[value->value]) continue;
     const auto* op = std::get_if<OpId>(&use.owner);
     q.Require(op, Error::kCorrespondence);
-    if (*op == raw.store) continue;
+    if (*op == raw.store || installs.OwnsWrite(graph, raw.call.creation, *op)) continue;
     const auto& write = graph.ops[op->value];
     q.failure.location = OperationLocation(graph, *op, raw.creator);
     q.failure.use = UseId{u};

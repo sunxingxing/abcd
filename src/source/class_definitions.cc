@@ -216,7 +216,7 @@ static std::variant<MemberDefinitionSites, MemberDefinitionError> DiscoverMember
       if (!accessor) site.members = ClassMethodDefinition{*methods[0]};
       result.sites.push_back(site);
     }
-    if (!result.sites.empty()) {
+    if (!result.sites.empty() || retained_order) {
       auto built = BuildEffectOrder(graph, budget);
       if (const auto* error = std::get_if<ValueAvailabilityError>(&built)) {
         if (*error == ValueAvailabilityError::kResourceLimit) return Error::kResourceLimit;
@@ -244,8 +244,8 @@ std::variant<MemberDefinitionSites, MemberDefinitionError> FindMemberDefinitions
 }
 std::variant<ClassDefinitionSites, ClassDefinitionError> FindClassDefinitions(
     const analysis::ValueProgram& graph, analysis::SemanticBudget budget,
-    const ClassInitializerCalls* checked_initializers) {
-  return DiscoverMemberDefinitions(graph, DefinitionReceiver::kClass, budget, checked_initializers, nullptr);
+    const ClassInitializerCalls* checked_initializers, EffectOrder* retained_order) {
+  return DiscoverMemberDefinitions(graph, DefinitionReceiver::kClass, budget, checked_initializers, retained_order);
 }
 
 }
