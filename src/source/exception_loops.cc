@@ -85,7 +85,10 @@ class Composition {
     Require(next == nodes.size());
     std::uint32_t edge = 0;
     for (std::uint32_t n = 0; n < nodes.size(); ++n) {
-      quota_.Work(); nodes[n].first_arc = {edge};
+      quota_.Work();
+      if (n < t_.blocks.size()) nodes[n] = t_.blocks[n];
+      nodes[n].first_arc = {edge};
+      nodes[n].arc_count = 0;
       const auto add = [&](ControlNodeId target, FlowEdgeKind kind) {
         Require(edge < arcs.size());
         arcs[edge++] = {{n}, target, kind, nodes[n].arc_count++};
@@ -94,7 +97,6 @@ class Composition {
         const auto& block = t_.blocks[n];
         // Discovery adds try summaries, not new completion semantics. Preserve
         // abrupt terminals so shared exit-arm ownership includes return/throw.
-        nodes[n].termination = block.termination;
         if (const auto* wrapper = std::get_if<TryControlUnit>(&t_.mapping.units[n]);
             wrapper && t_.ports[wrapper->region.value].empty()) {
           // A wrapper without a normal port ends this exit corridor. Allow the
@@ -103,9 +105,6 @@ class Composition {
           // existing classifications.
           nodes[n].termination = ControlTermination::kAbrupt;
         }
-        nodes[n].completion = block.completion;
-        nodes[n].prefix = block.prefix;
-        nodes[n].acquires_iterator = block.acquires_iterator;
         for (std::uint8_t e = 0; e < block.arc_count; ++e) {
           quota_.Work(); const auto& original = t_.edges[block.first_arc.value + e];
           add(original.target, original.kind);
@@ -562,17 +561,17 @@ class Composition {
     std::size_t transfers = 0;
     for (std::size_t n = 0; n < remap.size(); ++n) {
       quota_.Work(); if (!remap[n]) continue;
-      const auto id = *remap[n]; auto& node = nodes[id.value]; node.first_arc = {edge_count};
+      const auto id = *remap[n];
+      const auto& old = t_.blocks[n];
+      auto& node = nodes[id.value];
+      node = old;
+      node.first_arc = {edge_count};
+      node.arc_count = 0;
       const auto add = [&](ControlNodeId target, FlowEdgeKind kind, ControlArc origin) {
         target = representative(target);
         Require(remap[target.value].has_value());
         edges[edge_count] = {id, *remap[target.value], kind, node.arc_count++}; origins[edge_count++] = origin;
       };
-      const auto old = t_.blocks[n];
-      node.termination = old.termination;
-      node.completion = old.completion;
-      node.prefix = old.prefix;
-      node.acquires_iterator = old.acquires_iterator;
       const bool after_close = old.completion == ControlCompletion::kAfterClose;
       for (std::size_t e = 0; !after_close && e < old.arc_count; ++e) {
         quota_.Work(); const auto index = old.first_arc.value + e;

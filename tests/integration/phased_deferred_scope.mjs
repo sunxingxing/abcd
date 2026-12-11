@@ -19,11 +19,41 @@ const body = (escape, guarded) => `
   ${guarded ? 'try { state.parse(text, read, write); } catch (error) { state.caught(error); }'
     : 'state.parse(text, read, write);'}
 `;
+const branchRead = (prefix = '') => `export function run(mode, state) {
+    ${prefix}
+    exit: {
+      if (mode) {
+        state.retain(() => value, next => { value = next; return true; });
+        let value = state.read();
+        if (state.open(mode)) return value;
+        return state.open(value);
+      }
+      try { if (state.open(mode)) break exit; } catch (error) { state.caught(error); }
+      return 9;
+    }
+    return 0;
+  }`;
+const joinRead = (prefix = '') => `export function run(mode, state) {
+    ${prefix}
+    exit: {
+      try { if (state.open(mode)) break exit; } catch (error) { state.caught(error); }
+      if (mode) return 9;
+      state.retain(() => value, next => { value = next; return true; });
+      let value = state.read();
+      if (!state.open(mode)) return value;
+      return state.open(value);
+    }
+    return 0;
+  }`;
 const fixtures = {
   method: `export class Parser { static run(mode, state) { ${body(false, true)} } }`,
   function: `export function run(mode, state) { ${body(false, true)} }`,
   escaping: `export function run(mode, state) { ${body(true, true)} }`,
   plain: `export function run(mode, state) { ${body(true, false)} }`,
+  branchRead: branchRead(),
+  joinRead: joinRead(),
+  iterationRead: branchRead('for (const item of state.items(mode)) { if (state.open(item)) break; }'),
+  loopRead: joinRead('for (let i = 0; i < 2; ++i) state.open(i);'),
   protectedCapture: `export function run(mode, state) {
     try {
       state.retain(() => value, next => { value = next; return true; });
@@ -71,6 +101,14 @@ function observe(run, mode, fault) {
     return value;
   };
   const state = {
+    *items(input) {
+      try {
+        yield input;
+        events.push('exhaust');
+      } finally {
+        events.push('close');
+      }
+    },
     retain(read, write) {
       retained.push(read);
       events.push(attempt(read), attempt(() => write('too early')));

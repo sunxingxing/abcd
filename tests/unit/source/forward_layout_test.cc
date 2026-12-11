@@ -112,6 +112,30 @@ void VerifyPlan(analysis::ValueProgram graph) {
   }
   if(!plan.edges.empty()){auto bad=plan;bad.edges[0].owner=plan.entry;reject(bad);}
 }
+void DeferredStoreOrdering() {
+  // The sibling at 2 bypasses the store. The two reads at 4 and 5 and
+  // their private join can stay inside the store's label. The shared
+  // join at 7 cannot move ahead of the sibling.
+  const auto graph = Graph({{1, 2}, {3, {}}, {7, {}}, {4, 5}, {6, {}}, {6, {}}, {7, {}}, {}});
+  const ControlGraphView original(graph);
+  std::vector<ControlVertex> vertices;
+  std::vector<ControlLink> arcs;
+  for (std::uint32_t n = 0; n < graph.blocks.size(); ++n) vertices.push_back(original.Node({n}));
+  for (std::uint32_t e = 0; e < graph.edges.size(); ++e) arcs.push_back(original.Arc({e}));
+  const ControlNodeId entry{0};
+  for (const bool store : {false, true}) {
+    vertices[1].lexical_store = store;
+    const ControlGraphView view(ControlProjection{graph.revision, graph.cfg_revision, vertices, arcs});
+    ControlQuota build({}), check({});
+    const auto plan = BuildForwardControlView(view, {&entry, 1}, build);
+    VerifyForwardControlView(view, {&entry, 1}, plan, check);
+    ExecutePlan(graph, plan);
+    const auto& order = plan.forward_regions->layout.order;
+    const auto position = [&](unsigned id) { return std::ranges::find(order, ControlNodeId{id}); };
+    for (const auto read : {4U, 5U, 6U}) Check((position(read) < position(2)) == store);
+    Check(position(7) > position(2) && position(7) > position(6));
+  }
+}
 void CaptureScopeOrdering() {
   const auto graph = Graph({{1, 2}, {4, {}}, {3, {}}, {4, {}}, {}});
   const ControlGraphView view(graph);
@@ -612,6 +636,7 @@ std::uint64_t ValueRegions(std::uint32_t count, bool reverse) {
 
 }
 int main() {
+  DeferredStoreOrdering();
   CaptureScopeOrdering();
   ReadyCorridors();
   NestedLoopForward();

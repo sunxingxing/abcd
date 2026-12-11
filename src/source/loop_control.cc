@@ -647,14 +647,10 @@ class LoopControlBuilder {
     std::uint32_t edge_count = 0;
     for (std::uint32_t b = 0; b < graph_.NodeCount(); ++b) {
       quota_.Work();
-      const auto& original = graph_.Node({b});
       auto& block = vertices_[b];
-      block.first_arc = {edge_count}; block.arc_count = original.arc_count;
-      block.termination = original.termination;
-      block.completion = original.completion;
-      block.prefix = original.prefix;
-      block.acquires_iterator = original.acquires_iterator;
-      for (std::uint8_t e = 0; e < original.arc_count; ++e) {
+      block = graph_.Node({b});
+      block.first_arc = {edge_count};
+      for (std::uint8_t e = 0; e < block.arc_count; ++e) {
         quota_.Work();
         const auto& edge = graph_.Arc({edge_count});
         const auto target = Target(edge.target, forest_.owners[b], analysis::EdgeId{edge_count});

@@ -33,6 +33,17 @@ intervals are popped and their starts extend the current scope. Retained output
 intervals are then nested or disjoint. Each interval is pushed and popped once.
 Opening lists place longer scopes outside shorter scopes sharing a start.
 
+In phased control, a sibling waiting in the queue can end a label between
+a deferred declaration and the reads in its branch. Ordinary and iterator
+projections mark the live phase that owns a lexical store. Loop projection
+preserves that bit. When a store has waiting siblings, remember the queue
+tail and consume newly ready paths above it as a stack. Resume the earlier
+queue in its original order when those paths and their linear successors run
+out. A join with an outstanding predecessor cannot enter either ready set.
+The split uses one index and the existing buffer. No second graph or solve
+is needed. A store only suggests an order. Cell lifetime and tree checks
+still have to prove initialization, visibility and capture identity.
+
 Discovery uses O(V + E) work and O(V) auxiliary storage. Verification scans
 coverage, reachability, original adjacency, forward ranks and scope openings/
 closings independently; it does not repeat sorting or interval discovery.
