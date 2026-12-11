@@ -81,7 +81,8 @@ class NamePlan {
       for (auto& view : trees_) {
         budget_.Step();
         const auto& tree = *view.tree;
-        if (!view.nested_function || !tree.inferred_name || tree.self || tree.sendable ||
+        const bool sendable = tree.sendable && !tree.sendable->literal;
+        if ((!view.nested_function && !sendable) || !tree.inferred_name || tree.self ||
             tree.invocation != InvocationForm::kDeclared || !AllowsNamedSelf(tree.callable)) continue;
         RequireTree(tree.inferred_name->value < tree.names.size(), Error::kName);
         const auto& name = tree.names[tree.inferred_name->value];
@@ -199,9 +200,11 @@ class NamePlan {
       }
     }
     // Keep only the pending lexical traversal; completed nodes need no stack slot.
-    if (family) Push(EnterTree{Find(family->members[family->root.value].tree.owner)});
-    else if (raw) Push(EnterTree{Find(raw->owner)});
-    else Push(EnterClass{Find(*root_class), {}});
+    if (family || raw) {
+      const auto root = Find(family ? family->members[family->root.value].tree.owner : raw->owner);
+      if (const auto candidate = trees_[root].function_candidate) EnterName(*candidate);
+      Push(EnterTree{root});
+    } else Push(EnterClass{Find(*root_class), {}});
     while (!tasks_.empty()) {
       budget_.Step();
       const auto task = tasks_.back();
@@ -429,7 +432,8 @@ class NamePlan {
             use.unlocated || use.first != id || use.writes != BindingScopeUse::Writes::kOne ||
             !plan.capture_uses_complete || use.capture_at_or_before_first_use) continue;
         const auto candidate = trees_[Find(fn->child)].function_candidate;
-        if (!candidate || !candidates_[*candidate].named || !candidates_[*candidate].depth) continue;
+        if (!candidate || candidates_[*candidate].function->sendable ||
+            !candidates_[*candidate].named || !candidates_[*candidate].depth) continue;
         binding.declaration = &candidates_[*candidate];
         any = true;
       }
