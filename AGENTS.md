@@ -38,8 +38,9 @@ authorized. Linked specialist contracts remain binding.
 
 ## 1a. General Recovery, No Sample or Shape Patches
 - Never dispatch recovery using sample paths, application/record/function names,
-  sidecar source, printed text, or diagnostic strings. Samples may expose a bug
-  and serve as independent tests; they cannot define production semantics.
+  sidecar source, printed text, or diagnostic strings. Derive the violated
+  semantic obligation from a reported failure and reproduce it independently
+  under the fixture rules in §4.
 - Do not add a local opcode sequence, fixed register/PC layout, exact graph
   shape, operation whitelist, fixed number of selections, or same-block rule to
   make one case pass. Model instruction meaning through pinned ISA/profile
@@ -216,6 +217,17 @@ authorized. Linked specialist contracts remain binding.
   out of production admission. Report any remaining legacy accounting explicitly.
 
 ## 4. Maintainability and Tests
+- Use only independently authored test cases. Compile minimal, project-owned
+  source or generate synthetic ABCs with a test builder. Keep the source or
+  generator and reproducible build instructions with any compiled fixture.
+- Never use real application ABCs, public example binaries, external corpus
+  files, or extracts of them as test inputs, expected output, or goldens. This
+  includes local, optional, and CI tests. Renaming or anonymizing an extracted
+  record does not make it an independently authored fixture.
+- For a recovery fix, reproduce the semantic condition with a small original
+  case, an equivalent variant, and a counterexample. Assert the relevant
+  behavior or invariant. Replace legacy corpus-dependent cases with self-built
+  equivalents before running or extending them, preserving their assertions.
 - Use concise Prompt-in-Code comments at semantic, algorithm, version, ownership
   and concurrency boundaries: intent, invariants, forbidden changes, provenance,
   regression tests. Keep comments current; no trivial narration or boilerplate.
@@ -230,9 +242,10 @@ authorized. Linked specialist contracts remain binding.
 
 - Keep real applications and private corpus details out of all tracked text,
   including source comments, tests, documentation, reports and configuration.
-  Store private regressions and evidence outside the checkout. Public examples
-  and independently authored fixtures may remain. Record general verification
-  results without identifying inputs.
+  Keep private evidence outside the checkout. Use real ABCs only for authorized
+  direct diagnosis and focused verification of the reported issue, subject to
+  the pauses below. Keep corpus inputs out of test registration and test
+  dependencies. Record general verification results without identifying inputs.
 - Pause regression and benchmark runs using the designated large input, including
   direct invocations of its record-level tests, until all ABC inputs in the
   active recovery scope decompile completely. Keep `ABCD_BIG_ABC_REGRESSION`
