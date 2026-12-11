@@ -59,7 +59,7 @@ void SharedTryLoopExits() {
     const ControlId handler{count + 1}, continuation{count + 2}, first_port{count + 3};
     ExceptionTopology topology;
     topology.entries = {wrapper, header, handler};
-    topology.mapping.regions = {TryControlRegion{wrapper, header, handler, {}}};
+    topology.mapping.regions = {TryControlRegion{wrapper, header, handler, {header.value}, {}}};
     topology.ports = {{{{continuation.value}, {continuation.value}, {}}}};
     topology.blocks.resize(first_port.value + count + 1);
     topology.owners.resize(topology.blocks.size(), region);

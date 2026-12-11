@@ -218,6 +218,7 @@ void Case(const char* path,unsigned padding,unsigned entity) {
     const auto ordinary_region=std::find_if(control.regions.begin(),control.regions.end(),[](const auto& r){return r.has_value();});
     if(ordinary_region!=control.regions.end()) {
       wrong=control;wrong.regions[ordinary_region-control.regions.begin()]->handler=ordinary_region->value().body;refuse(std::move(wrong));
+      wrong=control;wrong.regions[ordinary_region-control.regions.begin()]->entry_phase.value^=1;refuse(std::move(wrong));
       wrong=control;wrong.regions[ordinary_region-control.regions.begin()].reset();refuse(std::move(wrong));
     }
     const SemanticBudget budget{};

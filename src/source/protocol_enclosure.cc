@@ -188,10 +188,12 @@ class Enclosure {
     for(const auto r:plan_.layout.source_order) {
       q_.Work();if(!Ordinary(r))continue;
       const auto wrapper=*wrappers_[r.value];const auto& region=plan_.regions[r.value];
-      const auto body=Target(*Body(r),ControlScope{r,CatchPart::kProtected});
+      const auto entry=*Body(r);
+      const auto body=Target(entry,ControlScope{r,CatchPart::kProtected});
       const auto handler=phase_[region.binding->block.value];Require(handler);
+      const auto* original=std::get_if<PhaseControlUnit>(&topology_.mapping.units[entry.value]);Require(original);
       topology_.mapping.units[wrapper.value]=TryControlUnit{r};
-      topology_.mapping.regions[r.value]=TryControlRegion{wrapper,body,*handler,{}};
+      topology_.mapping.regions[r.value]=TryControlRegion{wrapper,body,*handler,original->block,{}};
       topology_.owners[wrapper.value]=parents_[r.value]?std::optional{parents_[r.value]->region}:std::nullopt;
       q_.Size(topology_.ports[r.value],exits_[r.value].size());
       for(std::size_t i=0;i<exits_[r.value].size();++i) {

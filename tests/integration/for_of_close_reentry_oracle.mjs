@@ -40,7 +40,7 @@ function replay({code, target, handlers}, args, calls) {
   let acc, pc = 0;
   for (let steps = 0; steps < replayStepLimit; steps++) {
     const current = pc++;
-    const {op, args: [x, y, z]} = code[current];
+    const {op, args: [x, y, z, w]} = code[current];
     try {
       switch (op) {
       case 'nop': break;
@@ -73,6 +73,7 @@ function replay({code, target, handlers}, args, calls) {
       case 'ldobjbyname': acc = acc[JSON.parse(y)]; break;
       case 'callthis0': calls.push({pc: current, callee: acc}); acc = apply(acc, read(y), []); break;
       case 'callthis1': calls.push({pc: current, callee: acc}); acc = apply(acc, read(y), [read(z)]); break;
+      case 'callthis2': calls.push({pc: current, callee: acc}); acc = apply(acc, read(y), [read(z), read(w)]); break;
       case 'callarg0': acc = apply(acc, undefined, []); break;
       case 'callarg1': acc = apply(acc, undefined, [read(y)]); break;
       case 'callargs2': acc = apply(acc, undefined, [read(y), read(z)]); break;

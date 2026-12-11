@@ -27,14 +27,65 @@ function methodOf(output, record) {
   return method.entity;
 }
 
-function checkProtectedCloseEntry() {
-  for (const [name, copy, exit, cause] of [
-    ['direct', '', 'ops.catch(error, saved);', ['ForOfIterationError', 7]],
-    ['copied', 'const moved = saved; saved = moved;', 'ops.catch(error, saved);', ['ForOfIterationError', 7]],
-    ['overriding-handler', '', 'return ops.catch(error, saved);', ['CloseOwnershipGap', 4]],
+async function checkProtectedCloseEntry() {
+  function observe(run, values, selected, faults) {
+    const trace = [];
+    const failure = {};
+    const visit = (site, value) => {
+      trace.push([site, value]);
+      if (faults.includes(site)) throw failure;
+      return value;
+    };
+    const items = {[Symbol.iterator]() {
+      assert.equal(this, items);
+      visit('acquire');
+      let index = 0;
+      const iterator = {
+        next() {
+          assert.equal(this, iterator);
+          const done = index === values.length;
+          const value = visit('advance', values[index++]);
+          return {done, value};
+        },
+        get return() {
+          visit('lookup close');
+          if (faults.includes('absent')) return undefined;
+          return function () {
+            assert.equal(this, iterator);
+            return visit('close', faults.includes('primitive') ? 0 : {});
+          };
+        },
+      };
+      return iterator;
+    }};
+    const ops = {
+      initial() { return visit('initial', 41); },
+      pick(value) { return visit('pick', value) === selected; },
+      visit(value) { visit('visit', value); },
+      finish(value) { visit('finish', value); },
+      catch(error, value) {
+        assert.equal(error, failure);
+        return visit('catch', value);
+      },
+      done(value) { return visit('done', value) + 1; },
+    };
+    try {
+      return {trace, value: run(items, ops)};
+    } catch (error) {
+      if (error === failure) return {trace, failure: 'fixture'};
+      if (error instanceof TypeError && faults.includes('primitive')) return {trace, failure: 'type'};
+      throw error;
+    }
+  }
+  let comparisons = 0;
+  for (const [name, copy, exit, overrides] of [
+    ['direct', '', 'ops.catch(error, saved);', false],
+    ['copied', 'const moved = saved; saved = moved;', 'ops.catch(error, saved);', false],
+    ['copy-chain', 'const a = saved, b = a, c = b; saved = c;', 'ops.catch(error, saved);', false],
+    ['overriding-handler', '', 'return ops.catch(error, saved);', true],
   ]) {
     const input = join(directory, `protected-${name}.js`);
-    writeFileSync(input, `export function run(items, ops) {
+    const source = `export function run(items, ops) {
       let saved = ops.initial();
       try {
         for (const item of items) { if (ops.pick(item)) return saved; ops.visit(item); }
@@ -42,7 +93,8 @@ function checkProtectedCloseEntry() {
         try { ${copy} ops.finish(saved); } catch (error) { ${exit} }
       }
       return ops.done(saved);
-    }`);
+    }`;
+    writeFileSync(input, source);
     for (const opt of [0, 2]) {
       const label = `protected-${name}-O${opt}`;
       const output = join(directory, label), abc = output + '.abc';
@@ -51,16 +103,30 @@ function checkProtectedCloseEntry() {
       execFileSync(structure, [abc, output, '--workers', '8', '--debug-artifacts']);
       const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
       const [record] = manifest.records.filter(entry => entry.source_status !== 2);
-      // The protected entry can survive close projection. Native placement
-      // still needs to prove the cleanup dispatch. An overriding handler
-      // reaches the earlier close-ownership refusal even after this repair.
       assert.ok(record, label);
-      assert.equal(record.source_status, 3, label);
-      assert.deepEqual(record.source_failure.causes.at(-1), {
-        domain: 'abcd::source::' + cause[0], value: cause[1],
-      }, label);
+      if (overrides) {
+        // An overriding handler still needs an independent cleanup proof.
+        assert.equal(record.source_status, 3, label);
+        assert.deepEqual(record.source_failure.causes.at(-1), {
+          domain: 'abcd::source::CloseOwnershipGap', value: 4,
+        }, label);
+        continue;
+      }
+      assert.ok(record.source_complete, `${label} ${JSON.stringify(record.source_failure)}`);
+      const {run: restored} = await import(pathToFileURL(join(output, record.source)));
+      const assembly = abc + '.pa';
+      execFileSync(disassembler, ['--verbose', abc, assembly]);
+      const original = sdkFixtureReplay(readFileSync(assembly, 'utf8'));
+      for (const values of [[], [1, 2, 3]]) for (const selected of [-1, 1, 2])
+        for (const faults of [[], ['acquire'], ['advance'], ['pick'], ['visit'],
+          ['lookup close'], ['close'], ['primitive'], ['absent'], ['finish'], ['finish', 'catch'], ['done']]) {
+          assert.deepEqual(observe(restored, values, selected, faults),
+            observe(original, values, selected, faults), `${label}/${values}/${selected}/${faults}`);
+          ++comparisons;
+        }
     }
   }
+  console.log(`${comparisons} comparisons for close transfers into protected cleanup`);
 }
 
 function checkArkSource(file, output, run, name) {
@@ -723,7 +789,7 @@ try {
     }
   }
   if (completionProbe) {
-    checkProtectedCloseEntry();
+    await checkProtectedCloseEntry();
     checkComposedReentry();
     const input = join(directory, 'separate-handlers.js');
     writeFileSync(input, `export class Example {
