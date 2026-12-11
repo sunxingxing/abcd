@@ -101,7 +101,10 @@ class StepReplay {
       std::optional<std::size_t> alternate;
       std::optional<Value> absent;
     };
-    const auto agree = [&](std::optional<Value>& previous, const Value& observed) {
+    const auto agree = [&](std::optional<Value>& previous, Value observed) {
+      if (observed == Kind::kExternal && input_.saved_literal && undefined_partition_) {
+        if (const auto value = input_.saved_literal(observed.origin)) observed = {Kind::kLiteral, {}, *value};
+      }
       if (observed != Kind::kUndefined && (rest_ || !undefined_partition_ || !DefaultValue(observed)))
         return false;
       if (previous) return *previous == observed;
@@ -111,13 +114,20 @@ class StepReplay {
     std::pmr::map<abc::RegisterId, BindingSites> bindings(&memory_);
     std::pmr::vector<ArrayStepResultCopy> copies(&memory_);
     for (const auto& [reg, state] : slots_) {
+      if (!rest_ && state.written && state.value.literal)
+        proof.saved_literals.push_back({reg, *state.value.literal});
       if (state.value != Kind::kElement) continue;
       bindings.emplace(reg, BindingSites{state.copy_source ? std::nullopt : state.store, {}, {}});
-      if (state.copy_source) copies.push_back({*state.store, reg, *state.copy_source});
+      if (state.store && reg.value < frame_.locals)
+        copies.push_back({*state.store, reg, state.copy_source});
     }
+    memory_.Retain(proof.saved_literals.capacity() * sizeof(ArrayStepProof::SavedLiteral));
     for (const Scenario done : {Scenario{false, true, {}}, Scenario{true, true, {}}, Scenario{false, false, {}, true}}) {
       if (done.undefined_element && !undefined_partition_) continue;
       Replay(done);
+      std::erase_if(proof.saved_literals, [&](const auto& saved) {
+        return Read(saved.slot).literal != saved.value;
+      });
       if (throwing_binding) RecordWriteFailure(
           done.finishes ? proof.exhausted_write_failure : proof.active_write_failure, done.finishes);
       Require(parameter_write_ == parameter);
@@ -209,14 +219,20 @@ class StepReplay {
         proof.binding = sites.success;
       }
     }
-    std::erase_if(copies, [&](const auto& copy) { return !bindings.contains(copy.target); });
+    // A default can be selected into a copy while the original store still
+    // holds the raw element. Retain the store only as transport to a proven
+    // destination. Its own value is checked separately at every exit.
+    std::erase_if(copies, [&](const auto& copy) {
+      return copy.target == root || (rest_ && (!copy.source || !bindings.contains(copy.target)));
+    });
+    for (auto& copy : copies) copy.temporary = !bindings.contains(copy.target);
     if (!rest_) {
       // A continuation may materialize the same result on different arms. A
       // local accumulator store is reusable only after all routes agree on
       // its destination's final value. Liveness decides which stores survive.
       for (const auto& [reg, sites] : bindings) {
-        const auto site = sites.success ? sites.success : sites.alternate;
-        if (site && reg != root && reg.value < frame_.locals) copies.push_back({*site, reg, {}});
+        if (sites.alternate && reg != root && reg.value < frame_.locals)
+          copies.push_back({*sites.alternate, reg, {}});
       }
     }
     if (!copies.empty()) {
