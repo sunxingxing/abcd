@@ -679,7 +679,8 @@ void ForwardedPhiSnapshots() {
         {left, header, FlowEdgeKind::kFallthrough, 0}, {right, header, FlowEdgeKind::kFallthrough, 0},
         {header, copy, FlowEdgeKind::kTaken, 0}, {header, merge, FlowEdgeKind::kFallthrough, 1},
         {copy, commit, FlowEdgeKind::kFallthrough, 0}, {commit, merge, FlowEdgeKind::kFallthrough, 0},
-        {commit, handler, FlowEdgeKind::kException, 1}};
+        {commit, handler, FlowEdgeKind::kException, 1},
+        {merge, handler, FlowEdgeKind::kException, 0}};
     const auto input = [&](ValueId destination, ValueId source, EdgeId edge) {
       Append(graph, {destination, OperandRole::kPhiInput, ReadPurpose::kOperand, source, IncomingKey{edge}});
     };
@@ -688,6 +689,9 @@ void ForwardedPhiSnapshots() {
     input(forwarded, root, {5});
     input(forwarded, snapshot, {7});
     input(caught, snapshot, {8});
+    // A different value on another throwing path keeps this catch slot
+    // live even when the ordinary join forwards its input.
+    input(caught, first, {9});
     if (retained_copy) {
       input(other, first, {5});
       input(other, snapshot, {7});
@@ -712,6 +716,8 @@ void ForwardedPhiSnapshots() {
     else test::Check(aliases.values.size() == graph.values.size() && aliases.values[snapshot.value] == root);
   }
   NativePhiAliasChain(3, true, false, PhiBindingPath::kForwarded);
+  NativePhiAliasChain(3, true, true, PhiBindingPath::kForwarded);
+  NativePhiAliasChain(3, false, true, PhiBindingPath::kForwarded);
   std::uint64_t previous = 0;
   for (const auto length : {200U, 201U, 400U, 800U}) {
     const auto work = NativePhiAliasChain(length, false, false, PhiBindingPath::kForwarded);

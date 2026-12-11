@@ -35,8 +35,8 @@ struct PhiCopies {
   std::uint64_t work = 0;
   PhiFlow flow = PhiFlow::kNormal;
   PhiDomain domain = PhiDomain::kLanguage;
-  // Original occurrences remain complete; only proved normal phi identities
-  // disappear from executable schedules. Exceptional staging stays intact.
+  // Keep every input occurrence. Proved identities read their existing
+  // binding without a parallel assignment or an additional catch slot.
   std::vector<PhiCopyUse> projection;
   // Original phi occurrences consumed by the independently verified for-in
   // identity graph. They have no source parallel-copy destination or symbol.

@@ -261,9 +261,11 @@ std::vector<std::optional<ValueId>> ReceiverSnapshots(
 }
 bool ForwardedPhiBinding(const ValueProgram& graph, const PhiDefinition& source,
     const PhiDefinition& target, CatchPhiBindings mode) {
+  // A handler join can carry an ordinary binding through its Before
+  // inputs. IndexPhasedPhiAliases checks dominance and activation on the
+  // exceptional edges too. Handler-local sources retain their own policy.
   return mode == CatchPhiBindings::kEquivalent && source.block != target.block &&
-      graph.phases[source.block.value].phase != ExceptionPhase::kCatch &&
-      graph.phases[target.block.value].phase != ExceptionPhase::kCatch;
+      graph.phases[source.block.value].phase != ExceptionPhase::kCatch;
 }
 bool ForwardedSnapshotUses(const ValueProgram& graph, const PhiCopies& phis,
     ValueId snapshot, ValueId root, AliasQuota& quota) {

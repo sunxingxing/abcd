@@ -42,6 +42,23 @@ export function outside(first, check, object, warn) {
   }
   return enabled && prior === object.branch.value;
 }
+export function forwarded(first, check, object, warn) {
+  const selected = check() ? 7 : 9;
+  let saved = 0;
+  try {
+    first();
+    saved = selected;
+    try {
+      return object.branch.value;
+    } catch (error) {
+      warn(error);
+      return object.retry();
+    }
+  } catch (error) {
+    warn(error);
+    return saved;
+  }
+}
 `;
 
 function observe(run, enabled, fault) {
@@ -49,11 +66,19 @@ function observe(run, enabled, fault) {
   const failure = new Error('read failed');
   const at = (site, value) => {
     effects.push(site);
-    if (site === fault) throw failure;
+    if (site === fault || (site === 'value' && (fault === 'getter' || fault === 'call'))) throw failure;
     return value;
   };
   const nested = {get value() { return at('value', 7); }};
-  const object = {get branch() { return at('branch', nested); }};
+  const object = {
+    get branch() { return at('branch', nested); },
+    get retry() {
+      return at('getter', function () {
+        assert.equal(this, object);
+        return at('call', 11);
+      });
+    },
+  };
   const warn = error => effects.push(error === failure ? 'caught' : 'unexpected error');
   try {
     const result = run(() => at('first', 7), () => at('check', enabled), object, warn);
@@ -81,8 +106,10 @@ try {
     const record = records.find(row => row.source_status !== 2);
     assert.equal(record?.source_status, 0, JSON.stringify(record));
     const recovered = await import(pathToFileURL(join(out, record.source)));
-    for (const name of ['saved', 'inside', 'outside']) {
-      for (const enabled of [false, true]) for (const fault of [null, 'first', 'check', 'branch', 'value']) {
+    for (const name of ['saved', 'inside', 'outside', 'forwarded']) {
+      const faults = [null, 'first', 'check', 'branch', 'value'];
+      if (name === 'forwarded') faults.push('getter', 'call');
+      for (const enabled of [false, true]) for (const fault of faults) {
         assert.deepEqual(observe(recovered[name], enabled, fault), observe(original[name], enabled, fault),
           `O${opt} ${name}, enabled=${enabled}, thrown at ${fault}`);
       }
