@@ -12,6 +12,7 @@
 #include <memory_resource>
 #include <new>
 #include <optional>
+#include <ranges>
 #include <set>
 #include <stdexcept>
 #include <string_view>
@@ -84,6 +85,7 @@ struct PatternMatch {
   std::size_t begin = 0, end = 0;  // [begin, end) instruction indices.
   abc::RegisterId iterator{};
   std::vector<StepMatch> steps;
+  std::vector<std::size_t> children;
   std::vector<std::size_t> kept;   // Kept instruction indices, increasing.
   std::vector<std::size_t> regions;
   std::vector<abc::RegisterId> registers;  // Protocol registers (with iterator).
@@ -277,11 +279,58 @@ class ReplayTopology {
 };
 
 struct ReplayContext {
+  // Maximal verified intervals to the right of the current acquisition.
+  struct Binding {
+    std::size_t end;
+    std::set<abc::RegisterId> outputs;
+    bool independent;
+  };
+  std::map<std::size_t, Binding> bindings;
+  std::map<abc::RegisterId, std::size_t> first_store;
   explicit ReplayContext(std::size_t bytes) : memory(bytes), entries(&memory), aliases(&memory) {}
+
+  // Only bindings with no external register inputs can be composed using
+  // the enclosing Step value alone. Publish after the exit checks succeed.
+  void Publish(const abc::MethodBody& body, const abc::FrameLayout& frame,
+      abc::ProfileId profile, const PatternMatch& match) {
+    Binding binding{match.end, {}, !match.rest && !match.continuation};
+    auto step = match.steps.begin();
+    for (const auto k : match.kept) {
+      MethodTiming::Poll();
+      if (k == match.begin || k == match.close) continue;
+      if (step != match.steps.end() && k == step->first) { ++step; continue; }
+      const auto lifted = analysis::LiftSemanticInstruction(body.instructions[k], profile, frame.registers, &frame);
+      const auto* instruction = std::get_if<analysis::SemanticInstruction>(&lifted);
+      if (!instruction) { binding.independent = false; continue; }
+      const auto& operation = instruction->operation;
+      if (const auto* store = std::get_if<analysis::LexicalStore>(&operation)) {
+        binding.independent &= std::holds_alternative<analysis::Accumulator>(store->value);
+        continue;
+      }
+      const auto* copy = std::get_if<analysis::ScalarAssignment>(&operation);
+      const auto* input = copy ? std::get_if<analysis::ScalarValue>(&copy->expression) : nullptr;
+      const auto* slot = copy ? std::get_if<abc::RegisterId>(&copy->destination) : nullptr;
+      if (!slot || !input || !std::holds_alternative<analysis::Accumulator>(*input)) {
+        binding.independent = false;
+        continue;
+      }
+      binding.outputs.insert(*slot);
+      first_store.insert_or_assign(*slot, match.begin);
+    }
+    // Move the largest set intact. Deep nesting must not copy every
+    // descendant's bindings into every ancestor.
+    for (const auto child : match.children) {
+      auto& outputs = bindings.at(child).outputs;
+      if (outputs.size() > binding.outputs.size()) outputs.swap(binding.outputs);
+      binding.outputs.merge(outputs);
+      bindings.erase(child);
+    }
+    bindings.emplace(match.begin, std::move(binding));
+  }
 
   const ArrayPatternIncomingAliases& AliasesBefore(const abc::MethodBody& body,
       const abc::FrameLayout& frame, std::size_t begin) {
-    Require(cursor <= begin && begin < body.instructions.size());
+    Require(begin < body.instructions.size());
     if (entries.empty()) {
       entries.push_back(body.instructions.front().offset);
       for (const auto& site : body.instructions) {
@@ -291,8 +340,14 @@ struct ReplayContext {
       for (const auto& handler : body.handlers) entries.push_back(handler.offset);
       std::sort(entries.begin(), entries.end());
     }
-    // Advance once for the method. Reaching a target or a handler starts
-    // with unrelated versions; the old linear prefix does not dominate it.
+    // Children are proved before parents. Restart at the last entry to the
+    // acquisition's corridor, where no earlier alias is assumed to dominate.
+    if (cursor > begin) {
+      aliases.Clear();
+      entry = std::upper_bound(entries.begin(), entries.end(), body.instructions[begin].offset) - entries.begin();
+      cursor = std::lower_bound(body.instructions.begin(), body.instructions.end(), entries[entry - 1],
+          [](const auto& site, auto pc) { return site.offset < pc; }) - body.instructions.begin();
+    }
     for (; cursor <= begin; ++cursor) {
       MethodTiming::Poll();
       const auto& site = body.instructions[cursor];
@@ -417,15 +472,17 @@ class PatternParser {
         if (!prepared) target_done_.clear();
         ReplayStep(step, match);
       } else Step(step, match);
-      if (prepares_target) Require(member_binding_ == next_);
-      if (next_ < body_.instructions.size() && Pc() != *context_end && !StepStart(Pc()) && !rest_prelude_) {
+      if (prepares_target) Require(throwing_binding_ == next_);
+      if (replay_ && replay_->bindings.contains(next_)) {
+        NestedBinding(match, Site(*context_end));
+      } else if (next_ < body_.instructions.size() && Pc() != *context_end && !StepStart(Pc()) && !rest_prelude_) {
         const auto& binding = Next();
         const auto opcode = binding.decoded.opcode;
         if (opcode == Opcode::kSTA_V8) {
           const auto slot = BindingOperand(binding);
           Require(!Protocol(slot));
           if (replay_) retained_writes_.insert(slot);
-        } else Require(member_binding_ == next_ - 1 ||
+        } else Require(throwing_binding_ == next_ - 1 ||
                      opcode == Opcode::kSTLEXVAR_IMM4_IMM4 || opcode == Opcode::kSTLEXVAR_IMM8_IMM8 ||
                      opcode == Opcode::kWIDE_STLEXVAR_PREF_IMM16_IMM16);
         Keep(match, next_ - 1);
@@ -678,6 +735,7 @@ class PatternParser {
       if (auto step = ProtectedStepAt(Pc())) {
         target_done_.assign(done_slots.begin(), done_slots.end());
         if (throwing_done) {
+          has_target_preparation_throw_ = true;
           // The first element cannot start exhausted. Later targets still
           // execute after exhaustion, but their failure then skips close.
           ArrayWriteFailure failure;
@@ -748,7 +806,7 @@ class PatternParser {
     return {};
   }
   ArrayPatternAliases ReplayAliases(ArrayPatternAliases::ReplacedSlots replaced) {
-    return {replay_->AliasesBefore(body_, frame_, begin_), replaced, retained_writes_};
+    return {replay_->AliasesBefore(body_, frame_, begin_), replaced, retained_writes_, &replay_->first_store, next_};
   }
   void ReplayClose(PatternMatch& match) {
     const auto normal = ReplayAliases(std::cref(match.normal_writes));
@@ -767,6 +825,18 @@ class PatternParser {
     Require(!rest_proof_ || !active_write_failure_);
     input.active_write_failure = write_view(active_write_failure_);
     input.exhausted_write_failure = write_view(exhausted_write_failure_);
+    input.same_at_entry = [&](auto entry, auto slot, auto source) {
+      return replay_->Flow(body_, frame_, names_.header.profile).SameEntryValue(entry, slot, source);
+    };
+    if (!has_target_preparation_throw_ && !binding_sites_.empty() && !rest_proof_) {
+      input.same_at_binding = [&](auto slot, auto expected) {
+        if (normal.Retained(slot)) return false;
+        auto& flow = replay_->Flow(body_, frame_, names_.header.profile);
+        return std::ranges::all_of(binding_sites_, [&](auto site) {
+          return flow.SameEntryValue(site, slot, expected);
+        });
+      };
+    }
     if (rest_proof_) {
       if (const auto* facts = std::get_if<ArrayWriteFailure>(&rest_proof_->store_failure))
         input.active_write_failure = ArrayWriteFailureView{facts->done_slots, facts->aliases, facts->iterator_slots};
@@ -959,7 +1029,7 @@ class PatternParser {
   }
   struct StepContinuation {
     std::size_t index;
-    bool next_step, branched;
+    bool next_step, prefer_replay;
     std::optional<RestPrelude> rest;
   };
   std::optional<StepContinuation> ExtendedStepContinuation(std::size_t from, std::size_t limit) {
@@ -970,9 +1040,15 @@ class PatternParser {
       MethodTiming::Poll();
       const auto& raw = body_.instructions[i];
       if (ProtectedStepAt(raw.offset)) return StepContinuation{i, true, branched, {}};
+      if (replay_->bindings.contains(i)) return StepContinuation{i, false, true, {}};
       const auto lifted = analysis::LiftSemanticInstruction(raw, names_.header.profile, frame_.registers, &frame_);
       const auto* instruction = std::get_if<analysis::SemanticInstruction>(&lifted);
       if (!instruction) return {};
+      // A captured target can receive the value through a temporary. Let
+      // replay prove that the accumulator still carries this Step at Store.
+      if (const auto* store = std::get_if<analysis::LexicalStore>(&instruction->operation);
+          store && std::holds_alternative<analysis::Accumulator>(store->value))
+        return StepContinuation{i, false, true, {}};
       if (const auto* assignment = std::get_if<analysis::ScalarAssignment>(&instruction->operation)) {
         const auto* value = std::get_if<analysis::ScalarValue>(&assignment->expression);
         if (value && std::holds_alternative<analysis::EmptyArray>(*value)) {
@@ -1059,8 +1135,58 @@ class PatternParser {
     }
     match.rest=rest.anchor;match.regions.push_back(rest.step.index);next_=end;
   }
+  std::size_t BindingResume(std::size_t from, std::size_t limit) {
+    Require(from <= limit);
+    while (from < limit && !ProtectedStepAt(body_.instructions[from].offset)) {
+      MethodTiming::Poll();
+      const auto& raw = body_.instructions[from++];
+      const auto lifted = analysis::LiftSemanticInstruction(raw, names_.header.profile, frame_.registers, &frame_);
+      const auto* instruction = std::get_if<analysis::SemanticInstruction>(&lifted);
+      Require(instruction && instruction->effects.normal == analysis::LanguageEffect::kNone &&
+          instruction->effects.exceptional == analysis::ExceptionalCompletion::kImpossible);
+      const auto* copy = std::get_if<analysis::ScalarAssignment>(&instruction->operation);
+      Require(copy && copy->completion == analysis::CompletionEffect::kNormal &&
+          std::holds_alternative<analysis::ScalarValue>(copy->expression));
+    }
+    return from;
+  }
+  void NestedBinding(PatternMatch& match, std::size_t limit) {
+    const auto& nested = replay_->bindings.at(next_);
+    Require(throwing_binding_ == next_ && nested.independent && nested.end <= limit);
+    match.children.push_back(next_);
+    next_ = nested.end;
+    const auto resume = BindingResume(next_, limit);
+    // A child has already proved the deadness of its removed writes on
+    // both exits. Its retained bindings must not overwrite parent state.
+    const auto& outputs = nested.outputs;
+    Require(!outputs.contains(iterator()) && !outputs.contains(done_) && !outputs.contains(closed_) &&
+        (resume == limit || !outputs.contains(method_)));
+    if (outputs.size() < match.normal_writes.size()) {
+      for (const auto reg : outputs) match.normal_writes.erase(reg);
+    } else {
+      std::erase_if(match.normal_writes, [&](auto reg) { return outputs.contains(reg); });
+    }
+    // An assignment may reload its unused result. Only discard inert
+    // accumulator definitions before a consumer that ignores the old acc.
+    while (next_ < resume) {
+      const auto& raw = body_.instructions[next_];
+      const auto lifted = analysis::LiftScalarInstruction(raw.decoded, frame_.registers);
+      const auto* copy = std::get_if<analysis::ScalarAssignment>(&lifted);
+      Require(copy);
+      if (const auto* dest = std::get_if<abc::RegisterId>(&copy->destination)) {
+        const auto* value = std::get_if<analysis::ScalarValue>(&copy->expression);
+        const auto* source = value ? std::get_if<abc::RegisterId>(value) : nullptr;
+        Require(source && !match.normal_writes.contains(*source) && dest->value < frame_.locals &&
+            *dest != iterator() && *dest != done_ && *dest != closed_ && (*dest != method_ || resume == limit));
+        match.normal_writes.erase(*dest);
+        retained_writes_.insert(*dest);
+        Keep(match, next_);
+      }
+      ++next_;
+    }
+  }
   void ReplayStep(Region region, PatternMatch& match) {
-    member_binding_.reset();
+    throwing_binding_.reset();
     // The original normal exit supplies a candidate continuation. Replay must
     // reach it from every normal outcome, and prove every exceptional outcome
     // reaches the original enclosing handler with the original exception.
@@ -1088,7 +1214,10 @@ class PatternParser {
     const auto aliases = ReplayAliases(std::cref(match.normal_writes));
     const auto initialized = match.steps.size() == 1 ? initialized_undefined_ : std::nullopt;
     const auto replay = [&](std::size_t boundary, bool another_step) {
-      const bool needs_next = another_step || (boundary < context_end && boundary + 1 < context_end);
+      const bool nested = replay_->bindings.contains(boundary);
+      const bool needs_next = another_step || (nested ?
+          BindingResume(replay_->bindings.at(boundary).end, context_end) < context_end :
+          boundary < context_end && boundary + 1 < context_end);
       std::array<abc::RegisterId, 2> inputs{};
       std::size_t count = 0;
       if (!another_step && boundary < context_end) {
@@ -1096,7 +1225,7 @@ class PatternParser {
         const auto decoded = analysis::LiftSemanticInstruction(site, names_.header.profile, frame_.registers, &frame_);
         if (const auto* operation = std::get_if<analysis::SemanticInstruction>(&decoded))
           count = MemberWriteInputs(operation->operation, inputs);
-        if (count) {
+        if (count || nested) {
           Require(dispatch.Find(site.offset) == Target(outer_));
           for (const auto reg : std::span(inputs).first(count))
             Require(!match.normal_writes.contains(reg));
@@ -1104,7 +1233,12 @@ class PatternParser {
       }
       return ProveArrayPatternStep(body_, frame_, names_, dispatch,
           {next_, boundary, Target(region), Target(outer_), iterator(), method_, done_, closed_,
-              needs_next, aliases, initialized, std::span(inputs).first(count), target_done_}, replay_->memory.Available());
+              needs_next, aliases, initialized, std::span(inputs).first(count), target_done_, nested,
+              [&](auto slot, auto origin) {
+                return !aliases.Invalidated(slot) && !aliases.Invalidated(origin) &&
+                    replay_->Flow(body_, frame_, names_.header.profile).SameEntryValue(begin_, slot, origin);
+              }},
+          replay_->memory.Available());
     };
     auto extension = !next_step && !rest_prelude_ && end < context_end ?
         ExtendedStepContinuation(end, context_end) : std::nullopt;
@@ -1118,9 +1252,10 @@ class PatternParser {
       return proof;
     };
     std::optional<ArrayStepProof> proof;
-    if (extension && extension->branched && extension->index != end) proof = replay_extension();
+    const bool prefer_extension = extension && extension->prefer_replay;
+    if (prefer_extension && extension->index != end) proof = replay_extension();
     if (!proof) proof = replay(end, next_step);
-    if (!proof && extension && !extension->branched && extension->index != end) proof = replay_extension();
+    if (!proof && extension && !prefer_extension && extension->index != end) proof = replay_extension();
     Require(proof.has_value());
     match.steps.back().fallback = proof->fallback;
     while (match.scalar_seeds.size() > first_seed && match.scalar_seeds.back().store >= end)
@@ -1142,7 +1277,21 @@ class PatternParser {
     target_done_.clear();
     if (proof->active_write_failure) {
       Require(proof->accumulator_value && proof->exhausted_write_failure.has_value());
-      member_binding_ = end;
+      throwing_binding_ = end;
+      binding_sites_.push_back(end);
+      // A throw can occur after any child binding. Only facts still true
+      // after those retained stores are usable by the parent handler.
+      if (const auto child = replay_->bindings.find(end); child != replay_->bindings.end()) {
+        const auto& outputs = child->second.outputs;
+        const auto changed = [&](auto reg) { return outputs.contains(reg); };
+        for (auto* facts : {&*proof->active_write_failure, &*proof->exhausted_write_failure}) {
+          std::erase_if(facts->done_slots, changed);
+          std::erase_if(facts->iterator_slots, changed);
+          std::erase_if(facts->aliases, [&](const auto& alias) {
+            return changed(alias.slot) || changed(alias.origin);
+          });
+        }
+      }
       std::ranges::set_intersection(proof->active_write_failure->done_slots,
           proof->exhausted_write_failure->done_slots, std::back_inserter(target_done_));
       RecordWriteFailure(active_write_failure_, std::move(*proof->active_write_failure));
@@ -1227,7 +1376,9 @@ class PatternParser {
   std::pmr::set<abc::RegisterId> retained_writes_;
   std::pmr::vector<abc::RegisterId> target_done_;
   std::optional<abc::RegisterId> initialized_undefined_;
-  std::optional<std::size_t> member_binding_;
+  std::optional<std::size_t> throwing_binding_;
+  std::vector<std::size_t> binding_sites_;
+  bool has_target_preparation_throw_ = false;
   std::optional<ArrayWriteFailure> active_write_failure_, exhausted_write_failure_;
   std::optional<RestPrelude> rest_prelude_;
   std::optional<ArrayRestStepProof> rest_proof_;
@@ -1547,11 +1698,11 @@ std::variant<NoArrayPatternFold, ArrayPatternBody, abc::MetadataError> Normalize
     ArrayPatternBody result;
     ReplayContext replay(bytes);
     std::vector<PatternMatch> matches;
-    for (std::size_t i = 0; i < body.instructions.size(); ++i) {
+    std::vector<bool> folded_regions(body.tries.size());
+    for (std::size_t i = body.instructions.size(); i-- > 0;) {
       MethodTiming::Poll();
       const auto opcode = body.instructions[i].decoded.opcode;
       if (opcode != Opcode::kGETITERATOR_IMM8 && opcode != Opcode::kGETITERATOR_IMM16) continue;
-      if (!matches.empty() && i < matches.back().end) continue;
       try {
         bool checked_replay = false;
         auto match = [&] {
@@ -1562,6 +1713,12 @@ std::variant<NoArrayPatternFold, ArrayPatternBody, abc::MetadataError> Normalize
           }
         }();
         const auto begin = body.instructions[match.begin].offset, end = body.instructions[match.end].offset;
+        auto contained = replay.bindings.begin();
+        for (const auto child : match.children) {
+          Require(contained != replay.bindings.end() && contained->first == child);
+          ++contained;
+        }
+        Require(contained == replay.bindings.end() || contained->first >= match.end);
         std::vector<bool> consumed(body.tries.size());
         for (const auto r : match.regions) consumed[r] = true;
         bool closed = true;
@@ -1573,7 +1730,8 @@ std::variant<NoArrayPatternFold, ArrayPatternBody, abc::MetadataError> Normalize
           if (target && Inside(*target, begin, end)) closed = false;
         }
         for (std::size_t r = 0; r < body.tries.size() && closed; ++r) {
-          if (consumed[r]) continue;
+          if (consumed[r] || (folded_regions[r] && body.tries[r].offset >= begin && body.tries[r].offset < end))
+            continue;
           const auto& region = body.tries[r];
           const abc::CodeOffset first = region.offset, last{region.offset.value + region.length};
           const bool encloses = first.value <= begin.value && last.value >= end.value;
@@ -1646,6 +1804,8 @@ std::variant<NoArrayPatternFold, ArrayPatternBody, abc::MetadataError> Normalize
             store_gap->emplace(ArrayRestStoreGap{original(match.begin), original(*match.rest_store_in_step), original(match.end)});
           continue;
         }
+        replay.Publish(body, frame, names.header.profile, match);
+        for (const auto r : match.regions) folded_regions[r] = true;
         // The rewrite retains instruction indices. Neither slot index is used after replay.
         match.normal_writes.clear();
         std::pmr::vector<std::uint32_t>(match.register_positions.get_allocator()).swap(match.register_positions);
@@ -1660,10 +1820,12 @@ std::variant<NoArrayPatternFold, ArrayPatternBody, abc::MetadataError> Normalize
       return abc::MetadataError::kResourceLimit;
     bytes -= result.folds.capacity() * sizeof(FoldRange);
     std::vector<bool> drop(body.instructions.size()), consumed(body.tries.size());
-    for (const auto& match : matches) {
-      result.folds.push_back({body.instructions[match.begin].offset,
-                             body.instructions[match.end].offset});
-      for (std::size_t k = match.begin; k < match.end; ++k) drop[k] = true;
+    for (const auto& match : std::views::reverse(matches)) {
+      if (replay.bindings.contains(match.begin)) {
+        result.folds.push_back({body.instructions[match.begin].offset,
+                               body.instructions[match.end].offset});
+        for (std::size_t k = match.begin; k < match.end; ++k) drop[k] = true;
+      }
       for (const auto k : match.kept) drop[k] = false;
       for (const auto r : match.regions) consumed[r] = true;
       const auto add_site = [&](std::size_t index, analysis::PatternAction action,

@@ -5,6 +5,7 @@
 #define ABCD_SOURCE_ARRAY_PATTERN_CLOSE_H_
 
 #include <cstddef>
+#include <functional>
 #include <optional>
 #include <span>
 #include <vector>
@@ -31,6 +32,10 @@ struct ArrayCloseInput {
   std::span<const ArrayPatternAlias> abrupt_aliases;
   std::optional<ArrayWriteFailureView> active_write_failure = {};
   std::optional<ArrayWriteFailureView> exhausted_write_failure = {};
+  // Equal at every throwing binding, including copies inherited from a
+  // previous element that the last Step did not touch.
+  std::function<bool(abc::RegisterId, abc::RegisterId)> same_at_binding = {};
+  std::function<bool(std::size_t, abc::RegisterId, abc::RegisterId)> same_at_entry = {};
 };
 
 struct ArrayCloseExitDifference {

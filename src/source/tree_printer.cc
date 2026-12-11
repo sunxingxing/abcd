@@ -3343,10 +3343,13 @@ class TreePrinter {
   }
   void Run(ArrayPatternCursor at) {
     if (at.index == at.pattern->target_count) return;
-    if (at.index) Append(", ");
     const auto index = at.pattern->first_target + at.index;
-    const auto& target = Variables().array_patterns.targets[index];
+    const auto& targets = Variables().array_patterns.targets;
+    const auto& target = targets[index];
     Push(ArrayPatternCursor{at.pattern, at.index + 1});
+    if (target.kind == ArrayTargetKind::kClose) { Append("]"); return; }
+    if (at.index && targets[index - 1].kind != ArrayTargetKind::kOpen) Append(", ");
+    if (target.kind == ArrayTargetKind::kOpen) { Append("["); return; }
     if (target.fallback) Push(ArrayPatternFallback{&*target.fallback});
     if (target.symbol) {
       const auto& origin = Variables().array_patterns.members[target.statement.value];
@@ -3492,7 +3495,8 @@ class TreePrinter {
         for (std::uint32_t k = 0; k < pattern.target_count; ++k) {
           Step();
           const auto index = pattern.first_target + k;
-          if (patterns.targets[index].symbol || patterns.targets[index].member_assignment) continue;
+          if (patterns.targets[index].kind != ArrayTargetKind::kElement ||
+              patterns.targets[index].symbol || patterns.targets[index].member_assignment) continue;
           if (!first) Append(", ");
           DiscardedPatternElement(index);
           first = false;

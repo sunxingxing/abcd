@@ -221,7 +221,7 @@ adapter retains its existing conservative enclosing-catch test.
 
 Candidate discovery still needs an identifiable protected step continuation
 and the existing whole-fold entry and region boundaries. Non-identity
-defaults, nested targets and binding effects outside the proved member target
+defaults and binding effects outside the proved targets
 require additional proof. The default-optimized loop fixture
 compares calls, getters, throws and small iterables against native JavaScript.
 The O0/O2 async loop fixtures also compare explicit catches, rejected awaits,
@@ -230,6 +230,33 @@ with a different live snapshot in the O2 fixture prevents the fold. The projecte
 loop fixtures place a throwing property read, argument evaluation and a receiver
 call between the outer saves and inner acquisition. Mutation checks replace a
 save source or overwrite the saved version before that call.
+
+### Nested array bindings
+
+Process acquisitions in reverse instruction order so a parent can borrow an
+already verified child interval. A nested acquisition must consume the exact
+Step result, including the exhausted route's undefined value. Child inputs
+must be self-contained, and retained stores must preserve the enclosing
+iterator, state flags and any still-needed next method. A captured element
+can travel through inert copies before its lexical store. The step proof
+checks the value at that store.
+
+Each child handles its own IteratorClose. A child failure reaches the parent
+as a binding failure, which closes an active parent and propagates the original
+error. An exhausted parent propagates directly. A failure during the parent's
+own Step follows its separate suppression path. The same original predecessor
+index checks restored registers at close entry and inherited copies at all
+throwing bindings. A retained child write invalidates a saved alias. Exit
+liveness still checks earlier discarded writes.
+
+Only maximal intervals own fold ranges. Each retained site keeps its own
+original position. The source projection uses an explicit stack of record
+identities and the binding plan's committed transfers. Closing one record
+before acquiring the next leaves two independent patterns. Nested rest
+collection, a default on the nested iterable and externally observed partial
+writes that lack an exception snapshot remain outside this projection.
+The [independent compiler test](../../../tests/integration/array_pattern_nested.mjs)
+compares values, receiver identity, getter order and competing close errors.
 
 ## Increment 1b (source)
 

@@ -91,7 +91,8 @@ class StepReplay {
     // undefined. An exhausted iteration has the same value, but no value read.
     Replay({false, false, {}});
     ArrayStepProof proof;
-    if (!input_.member_inputs.empty()) RecordWriteFailure(proof.active_write_failure, false);
+    const bool throwing_binding = input_.nested_binding || !input_.member_inputs.empty();
+    if (throwing_binding) RecordWriteFailure(proof.active_write_failure, false);
     const auto parameter = parameter_write_;
     bool accumulator_value = acc_ == Kind::kElement;
     std::optional<Value> absent_acc;
@@ -117,7 +118,7 @@ class StepReplay {
     for (const Scenario done : {Scenario{false, true, {}}, Scenario{true, true, {}}, Scenario{false, false, {}, true}}) {
       if (done.undefined_element && !undefined_partition_) continue;
       Replay(done);
-      if (!input_.member_inputs.empty()) RecordWriteFailure(
+      if (throwing_binding) RecordWriteFailure(
           done.finishes ? proof.exhausted_write_failure : proof.active_write_failure, done.finishes);
       Require(parameter_write_ == parameter);
       accumulator_value = accumulator_value && agree(absent_acc, acc_);
@@ -283,8 +284,12 @@ class StepReplay {
 
     for (const auto& [reg, slot] : slots_) {
       MethodTiming::Poll();
-      if (slot.written && (slot.value.kind != Kind::kExternal || slot.value != Incoming(reg)))
-        writes_.insert(reg);
+      if (!slot.written) continue;
+      if (slot.value.kind == Kind::kExternal) {
+        if (slot.value == Incoming(reg)) continue;
+        if (input_.same_entry && input_.same_entry(reg, slot.value.origin)) continue;
+      }
+      writes_.insert(reg);
     }
   }
   Value Read(abc::RegisterId reg) const {

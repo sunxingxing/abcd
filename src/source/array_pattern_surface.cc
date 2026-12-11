@@ -180,7 +180,9 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
         }
         return index;
       };
-      const auto record = *head->target;
+      auto record = *head->target;
+      std::vector<SymbolId> parents;
+      bool nested = false;
       const auto first = static_cast<std::uint32_t>(out.targets.size());
       std::optional<StmtId> close;
       bool declared = false, assigned = false, mutable_binding = false, distinct = true;
@@ -218,6 +220,7 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
           current = form(member);
         }
         std::optional<StmtId> step_statement;
+        std::optional<ExprId> nested_step;
         if (!current && At(bindings.omitted, member.value) && j + 1 < block->child_count) {
           // The binding plan may remove a private result slot and transfer the
           // very same Step to the following real binding. Use that committed
@@ -232,6 +235,16 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
             if (following < block->child_count) {
               const auto destination = tree.children[block->first_child + following];
               current = form(destination, assignment->value);
+              if (!current && !prepared) {
+                const auto target = form(destination);
+                const auto* inner = target && target->target ?
+                    Pattern(tree, target->value, PatternAction::kAcquire) : nullptr;
+                if (inner && retained_value(inner->operand, assignment->value)) {
+                  current = target;
+                  nested_step = assignment->value;
+                  step_statement = member;
+                }
+              }
               if (current) { member = destination; j = following; }
             }
           }
@@ -282,6 +295,17 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
           }
         }
         const auto* step = Pattern(tree, current->value);
+        if (step && step->action == PatternAction::kAcquire && current->target && !prepared) {
+          // The inner acquisition must consume the enclosing Step itself.
+          // Independent acquisitions cannot cross a close or an intervening use.
+          const auto* input = Pattern(tree, nested_step.value_or(step->operand), PatternAction::kStep);
+          if (!input || input->fallback || !ReadsRecord(tree, input->operand, record)) break;
+          parents.push_back(record);
+          nested = true;
+          record = *current->target;
+          out.targets.push_back({member, {}, {}, {}, step_statement, {}, {}, {}, ArrayTargetKind::kOpen});
+          continue;
+        }
         if (step && (step->action == PatternAction::kStep || step->action == PatternAction::kCollectRest)) {
           const bool rest = step->action == PatternAction::kCollectRest;
           if (!ReadsRecord(tree, step->operand, record)) break;
@@ -343,7 +367,15 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
           continue;
         }
         if (const auto* end = Pattern(tree, current->value, PatternAction::kClose);
-            end && !current->target && !current->member_assignment && ReadsRecord(tree, end->operand, record)) close = member;
+            end && !current->target && !current->member_assignment && ReadsRecord(tree, end->operand, record)) {
+          if (!parents.empty()) {
+            out.targets.push_back({member, {}, {}, {}, {}, {}, {}, {}, ArrayTargetKind::kClose});
+            record = parents.back();
+            parents.pop_back();
+            continue;
+          }
+          close = member;
+        }
         break;
       }
       for (std::uint32_t k = first; k < out.targets.size(); ++k) {
@@ -363,7 +395,7 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
       if (!close || (declared && !distinct) ||
           (lexical_declarations && mutable_binding && constant_binding && !stage_rest) ||
           ((mixed || strict_rest) && !private_initialization && !stage_rest) ||
-          (strict_rest && (member_targets || tree.strictness != Strictness::kStrict))) {
+          (strict_rest && (nested || member_targets || tree.strictness != Strictness::kStrict))) {
         out.targets.resize(first);
         continue;
       }

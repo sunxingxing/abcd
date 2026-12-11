@@ -10,6 +10,7 @@ namespace abcd::source {
 class TreeCheckBudget;
 struct OriginalFlow;
 struct ArrayTargetPreparation { StmtId statement; ExprId value; };
+enum class ArrayTargetKind : std::uint8_t { kElement, kOpen, kClose };
 struct ArrayPatternTarget {
   StmtId statement;
   // With neither destination the printer supplies private storage to
@@ -21,6 +22,7 @@ struct ArrayPatternTarget {
   std::optional<StmtId> step_statement;
   std::optional<ArrayTargetPreparation> base, key;
   std::optional<TreeLiteral> fallback;
+  ArrayTargetKind kind = ArrayTargetKind::kElement;
 };
 // One certified contiguous run `r = Acquire(e); [t_k =] Step(r)...; Close(r)`
 // of acquisition, target preparations, bindings and close in one block
