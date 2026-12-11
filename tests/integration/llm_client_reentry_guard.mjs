@@ -27,7 +27,7 @@ try {
   const bytes = readFileSync(path);
   const source = bytes.toString();
   assert.match(source, /async apiRefreshTripVideo\(/);
-  assert.match(source, /let \$frameClosed = false, \$closeValue;/);
+  assert.match(source, /let frameClosed = false, closeValue;/);
   assert.doesNotMatch(source, /INCOMPLETE|UNRECOVERED/);
 
   const {positions} = JSON.parse(readFileSync(join(debug, record.method_positions), 'utf8'));
@@ -41,9 +41,9 @@ try {
   // the loop handler popped a frame that a return already released. Both
   // select the pinned SharedFunction constructor at the original reads.
   for (const pc of [18305, 29198])
-    assert.ok(reads(pc).some(text => /\(\$frameClosed \? function\(\) \{ "use sendable"; \}\.constructor : \$local\d+\)/.test(text)), pc);
+    assert.ok(reads(pc).some(text => /\(frameClosed \? function\(\) \{ "use sendable"; \}\.constructor : local\d+\)/.test(text)), pc);
   // The marker is set by the returns of the loop body and of its catch.
-  const marked = source.match(/\$frameClosed = true, \$closeValue\);/g) ?? [];
+  const marked = source.match(/frameClosed = true, closeValue\);/g) ?? [];
   assert.ok(marked.length >= 6, String(marked.length));
 
   const plain = exportTo('plain', []);

@@ -38,7 +38,7 @@ async function load(source) {
 const actual = await load(generated), expected = await load(reference);
 assert.equal(actual.length, 1);
 assert.match(actual.toString(), /getBirdImages\(count\)/);
-assert.doesNotMatch(actual.toString(), /\$arg\d/);
+assert.doesNotMatch(actual.toString(), /arg\d/);
 function observe(fn, value, coercion = false, failAt = 0) {
   const trace = [], failure = Symbol('failure');
   const event = label => { trace.push(label); if (trace.length === failAt) throw failure; };

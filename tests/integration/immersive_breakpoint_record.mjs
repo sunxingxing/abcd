@@ -26,7 +26,7 @@ assert.match(report.source, /class BreakpointType \{/);
 assert.match(report.source, /constructor\(sm, md, lg, xl\)/);
 assert.match(report.source, /getValue\(currentWidthBreakpoint\)/);
 assert.match(report.source, /export \{ BreakpointType as "BreakpointType" \}/);
-assert.doesNotMatch(report.source, /INCOMPLETE|UNRECOVERED|let \$value|switch\s*\(|Reflect\.|\.call\(/);
+assert.doesNotMatch(report.source, /INCOMPLETE|UNRECOVERED|let \bvalue\d+\b|switch\s*\(|Reflect\.|\.call\(/);
 for (const field of fields) assert.ok(report.source.includes(`this.${field} = ${field}`));
 
 const values = fields.map(field => Symbol(field));

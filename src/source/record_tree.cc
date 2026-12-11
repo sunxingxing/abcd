@@ -212,7 +212,7 @@ void AppendPrivateClassSignatures(std::string& output, std::string& bodies, cons
   const auto parameters = [&](std::uint32_t count) {
     if (!append("(")) return false;
     for (std::uint32_t i = 0; i < count; ++i)
-      if ((i && !append(", ")) || !append("$arg") || !append(std::to_string(i))) return false;
+      if ((i && !append(", ")) || !append("arg") || !append(std::to_string(i))) return false;
     return append(");\n");
   };
   const auto begin = output.size();

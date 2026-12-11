@@ -54,9 +54,9 @@ console.log(JSON.stringify(runs));
     const text = readFileSync(source, 'utf8');
     const mutations = [
       text.replaceAll('return "early";', 'void 0;'), // Abrupt arm must not reach the continuing suffix.
-      text.replace(/(\$\w+\.terminal\(\);)/g, '$1 $1'),
+      text.replace(/(\b[A-Za-z_]\w*\.terminal\(\);)/g, '$1 $1'),
       text.replaceAll('.left();', '.right();'), // Taken/fallthrough and internal effects.
-      text.replace(/\.caught\(\$\w+\.name\)/g, '.caught("wrong")'), // Exception correspondence.
+      text.replace(/\.caught\(\b[A-Za-z_]\w*\.name\)/g, '.caught("wrong")'), // Exception correspondence.
     ];
     for (const [index, changed] of mutations.entries()) {
       assert.notEqual(changed, text, 'mutation must apply');

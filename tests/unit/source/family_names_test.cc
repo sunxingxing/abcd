@@ -144,7 +144,8 @@ std::string Source(std::string_view free_name, bool module_read, bool named, boo
         kImplicitArguments + parameters, abc::DecodeCallFlags({})));
     const auto body = std::get<abc::MethodBody>(abc::DecodeMethodBody(*file, header.profile, outer_code));
     const auto legacy = RecoverParameterNames(*file, header, index.methods[1], frame, body, analysis::SemanticBudget{}.bytes);
-    if (!partial && (formal == "ordinary" || formal == "restoredValue"))
+    if (!partial && (formal == "ordinary" || formal == "restoredValue" ||
+                     formal == "arg0" || formal == "local1" || formal == "value0"))
       test::Check(std::get<RecoveredParameters>(legacy).names == std::vector<std::optional<std::string>>{std::string(formal)});
     else test::Check(std::get<ParameterNameError>(legacy) == ParameterNameError::kUnproven);
   }
@@ -238,10 +239,10 @@ int main(int argc, char** argv) {
   for (const auto debug_set : {DebugSet::kSparse, DebugSet::kInvalid, DebugSet::kDuplicate})
     for (const auto named : {false, true}) for (const auto module : {false, true})
       for (const auto split : {false, true}) Source("restoredValue", module, named, split, "ordinary", debug_set);
-  for (const auto formal : {"$arg0", "$value0", "$local1", "ClassValue", "MethodSelfValue", "ordinary", "eval", "await", "bad-name", "restoredValue"})
+  for (const auto formal : {"arg0", "value0", "local1", "$arg0", "$value0", "$local1", "ClassValue", "MethodSelfValue", "ordinary", "eval", "await", "bad-name", "restoredValue"})
     for (const auto named : {false, true}) for (const auto module : {false, true})
       for (const auto split : {false, true}) Source("restoredValue", module, named, split, formal);
-  for (const auto name : {"restoredValue", "$arg0", "$local0", "$binding0", "ClassValue", "MethodSelfValue"})
+  for (const auto name : {"restoredValue", "arg0", "local0", "binding0", "$arg0", "$local0", "$binding0", "ClassValue", "MethodSelfValue"})
     for (const auto named : {false, true}) for (const auto module : {false, true})
       for (const auto split : {false, true}) Source(name, module, named, split);
 }

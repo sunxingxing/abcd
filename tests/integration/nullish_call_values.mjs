@@ -74,7 +74,7 @@ console.log(JSON.stringify({count,all}));
       assert.equal(run(process.execPath,[runner,source,e.name]),expected,e.name); scenarios+=JSON.parse(expected).count;
       const text=readFileSync(source,'utf8'); assert.ok(text.includes(' ?? '));
       const wrong=join(temp,'wrong.mjs');
-      for(const modified of [text.replaceAll(' ?? ',' || '),text.replace('$arg0.invoke(','(0, $arg0.invoke)(')]) {
+      for(const modified of [text.replaceAll(' ?? ',' || '),text.replace('arg0.invoke(','(0, arg0.invoke)(')]) {
         assert.notEqual(modified,text);writeFileSync(wrong,modified);
         assert.notEqual(run(process.execPath,[runner,wrong,e.name]),expected);++mutations;
       }

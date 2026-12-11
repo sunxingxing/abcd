@@ -11,7 +11,7 @@ namespace abcd::source {
 // Only a commented class fragment can require a caller-supplied key. A
 // getter and setter installed by the same operation refer to the same key.
 inline std::string UnresolvedMemberKeyName(abc::CodeOffset installation) {
-  return "$key" + std::to_string(installation.value);
+  return "key" + std::to_string(installation.value);
 }
 enum class MemberKeySyntax { kIdentifier, kQuoted };
 // MemberExpression uses IdentifierName, not BindingIdentifier: keywords are

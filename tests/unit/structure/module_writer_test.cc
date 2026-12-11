@@ -110,14 +110,14 @@ int main() {
   std::ostringstream metadata, declarations;
   structure::WriteModuleStructure(text, module, metadata, declarations);
   const auto source = declarations.str();
-  Check(source.find("import * as $binding0 from \"pkg\";") !=
+  Check(source.find("import * as binding0 from \"pkg\";") !=
         std::string::npos);
   Check(source.find("export { \"*\" as \"x\" } from \"pkg\";") !=
         std::string::npos);
-  Check(source.find("export { $local0 as \"x\" };") != std::string::npos);
-  Check(source.find("export { $local0 as \"y\" };") != std::string::npos);
-  Check(source.find("export { $local1 as \"z\" };") != std::string::npos);
-  Check(source.find("export { $local2 as \"*\" };") != std::string::npos);
+  Check(source.find("export { local0 as \"x\" };") != std::string::npos);
+  Check(source.find("export { local0 as \"y\" };") != std::string::npos);
+  Check(source.find("export { local1 as \"z\" };") != std::string::npos);
+  Check(source.find("export { local2 as \"*\" };") != std::string::npos);
   const auto expect_failure = [&](structure::StructureFault expected) {
     try {
       structure::WriteModuleStructure(text, module, metadata, declarations);
@@ -133,7 +133,7 @@ int main() {
     module.local_exports.assign(count, {a, x});
     std::ostringstream json, declaration;
     structure::WriteModuleStructure(text, module, json, declaration);
-    Check(declaration.str().find("declare let $local1") == std::string::npos);
+    Check(declaration.str().find("declare let local1") == std::string::npos);
   }
   // A real short write by a target buffer is an output fault (kWrite) and
   // takes precedence over a later structural fault.

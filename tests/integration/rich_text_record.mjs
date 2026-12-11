@@ -139,7 +139,7 @@ const mutations = [
     (node, text) => text(node.callee.object.object) + '.pasteTextController.setStyledString(' + node.arguments.map(text).join(', ') + ')'),
     null, 'html applied to wrong controller'],
   [page, source => controller(source, 'pasteController'), null, 'text applied to wrong controller'],
-  [page, '$local0.pastePixelMapController.deleteSpans()', 'void 0', 'old pixel spans retained'],
+  [page, 'local0.pastePixelMapController.deleteSpans()', 'void 0', 'old pixel spans retained'],
   [page, source => entryAwait(source, 'MIMETYPE_TEXT_HTML', () => '"ignored"'), null, 'html entry value lost'],
   [page, source => editExpression(source, node => callsMember(node, 'addEntry') && memberName(node.arguments[0]) === 'MIMETYPE_TEXT_PLAIN',
     (node, text) => text(node.callee) + '(' + text(node.arguments[0]) + ', "wrong")'), null, 'copied plain text changed'],
@@ -158,7 +158,7 @@ const mutations = [
     null, 'html empty predicate reversed'],
   [page, source => editExpression(source, node => callsMember(node, 'addImageSpan') && node.arguments.length === 2,
     (node, text) => text(node.callee) + '(({width: 57, height: 57}), ' + text(node.arguments[1]) + ')'), null, 'pixel identity replaced by equal dimensions'],
-  [page, '$local0.pathStack = context.pathStack', '$local0.pathStack = $local0.pathStack', 'ready path identity ignored'],
+  [page, 'local0.pathStack = context.pathStack', 'local0.pathStack = local0.pathStack', 'ready path identity ignored'],
   [prefix + 'pages/ShareDitect', '"PageBBuilder"', '"PageABuilder"', 'share route changed'],
   [prefix + 'pages/PageB', '"PageBBuilder"', '"PageABuilder"', 'page uri changed'],
 ];
@@ -172,7 +172,7 @@ let equivalents = 0;
 for (const [from, to] of [[source => editExpression(source,
   node => callsMember(node, 'setStyledString') && memberName(node.callee.object) === 'pasteTextController',
   (node, text) => 'this.pasteTextController.setStyledString(' + node.arguments.map(text).join(', ') + ')'), null],
-  ['$local0.pathStack = context.pathStack', 'this.pathStack = context.pathStack']]) {
+  ['local0.pathStack = context.pathStack', 'this.pathStack = context.pathStack']]) {
   if (typeof from !== 'function') assert.ok(sources[page].includes(from));
   const changed = {...sources, [page]: typeof from === 'function' ? from(sources[page]) : sources[page].replace(from, to)};
   run([{}], {}, changed); ++equivalents;

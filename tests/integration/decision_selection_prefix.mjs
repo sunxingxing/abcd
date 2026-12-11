@@ -48,11 +48,11 @@ try {
      assert.ok(ops.some(i=>i.opcode===0x42)); // named property access
    }
    assert.deepEqual(run(file),expected,label);comparisons+=expected.length;
-   const changed=[text.replaceAll('$arg0.flag','!$arg0.flag'),
-     text.replaceAll('$arg0.left','($arg0.left, $arg0.left)'),
-     text.replaceAll('$arg0.right','$arg0.left'),
+   const changed=[text.replaceAll('arg0.flag','!arg0.flag'),
+     text.replaceAll('arg0.left','(arg0.left, arg0.left)'),
+     text.replaceAll('arg0.right','arg0.left'),
      text.replaceAll(' || ',' && '),
-     text.replaceAll('$arg0.test','($arg0.later, $arg0.test)')];
+     text.replaceAll('arg0.test','(arg0.later, arg0.test)')];
    for(const [i,mutant] of changed.entries()) {
      assert.notEqual(mutant,text);const path=join(dirname(file),'mutant'+i+'.mjs');writeFileSync(path,mutant);
      assert.notDeepEqual(run(path),expected,'undetected mutant '+i);++mutants;

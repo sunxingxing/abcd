@@ -18,7 +18,7 @@ let cases = 0, mutations = 0;
 const payloads = [undefined,null,-0,NaN,1n,Symbol('value'),{}];
 const rows = execFileSync(familyTool,['--default-names'],{encoding:'utf8'}).trim().split('\n').map(JSON.parse);
 for (const {callable,wanted,source} of rows) {
-  assert.match(source,/export default \(/); assert.doesNotMatch(source,/let \$default/);
+  assert.match(source,/export default \(/); assert.doesNotMatch(source,/let defaultValue/);
   const functionText = callable === 'function' ? 'function(arg) {return arg;}' :
     callable === 'arrow' ? '(arg) => {return arg;}' : callable === 'async-function' ? 'async function(arg) {return await arg;}' :
     callable === 'async-arrow' ? 'async (arg) => {return await arg;}' : callable === 'generator' ?
@@ -59,7 +59,7 @@ for (const {callable,wanted,source} of rows) {
 }
 for (const profile of ['1202','1206','1301']) for (const kind of ['function','class']) {
   const source = execFileSync(recordTool,[`--direct-default-${kind}`,profile],{encoding:'utf8'});
-  assert.match(source,/export default \(/); assert.doesNotMatch(source,/let \$default\$\$\$\$0/);
+  assert.match(source,/export default \(/); assert.doesNotMatch(source,/let defaultValue0/);
   const imports = `import './side.mjs'; import {value as input} from './dep.mjs';
     import {mutate} from './dep.mjs'; import unused from './dep.mjs'; import * as ns from './dep.mjs'; import './star.mjs';
     export {value as live} from './dep.mjs'; export * as depNamespace from './dep.mjs'; export * from './star.mjs';

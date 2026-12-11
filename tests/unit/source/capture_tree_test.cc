@@ -176,7 +176,7 @@ void NameCollisions(std::uint32_t reserved) {
   syntax.names[syntax.captures[0].name.value] = local_name;
   for (std::uint32_t i = 0; i < reserved; ++i) {
     const auto digits = std::to_string(i);
-    std::u16string name = u"$binding";
+    std::u16string name = u"binding";
     name.append(digits.begin(), digits.end());
     syntax.names.push_back(std::move(name));
   }
@@ -192,9 +192,9 @@ void NameCollisions(std::uint32_t reserved) {
   for (const auto& symbol : tree.symbols)
     if (symbol.kind == BindingKind::kLocal) test::Check(tree.names[symbol.name.value] != local_name);
   // Synthesized formals obey the same allocator, not a constructor-only path.
-  syntax.names[syntax.captures[0].name.value] = u"$arg0";
+  syntax.names[syntax.captures[0].name.value] = u"arg0";
   const auto parameters = build(syntax);
-  test::Check(parameters.names[parameters.symbols[parameters.parameters[0].symbol.value].name.value] != u"$arg0");
+  test::Check(parameters.names[parameters.symbols[parameters.parameters[0].symbol.value].name.value] != u"arg0");
   const auto repeated = build(syntax);
   test::Check(parameters.names == repeated.names);
 }

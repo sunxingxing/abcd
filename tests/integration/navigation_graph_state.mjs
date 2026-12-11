@@ -483,16 +483,16 @@ export async function verifyNavigationBatch(sources, reference, request) {
   assert.ok(capturedClassSite);
   const mutants = [
     ['Shopping', 'super(parent, __localStorage, elmtId, extraInfo)', 'super(parent, params, elmtId, extraInfo)'],
-    ['Shopping', '$local0 = this;', '$local0 = globalThis;'],
+    ['Shopping', 'local0 = this;', 'local0 = globalThis;'],
     ['ShoppingAvoid', '?.topRect.height', '?.topRect.height + 1'],
     ['ShoppingAvoid', 'this.__windowUtil.aboutToBeDeleted();', 'this.__windowUtil.get();'],
     ['MiniGame', '?.setSystemBarEnabled(false);', '?.setSystemBarEnabled(true);'],
     // The class is read before its conditional argument; reading it only
     // after that argument (where the swap happens) must be detected.
-    ['MiniGame', 'new ObservedPropertyObjectPU(($value6 = this.windowUtil)?.mainWindowInfo, this, "mainWindowInfo")',
-      '(($t) => new ObservedPropertyObjectPU($t, this, "mainWindowInfo"))(($value6 = this.windowUtil)?.mainWindowInfo)', {swapAt: capturedClassSite[0]}],
+    ['MiniGame', 'new ObservedPropertyObjectPU((value6 = this.windowUtil)?.mainWindowInfo, this, "mainWindowInfo")',
+      '(($t) => new ObservedPropertyObjectPU($t, this, "mainWindowInfo"))((value6 = this.windowUtil)?.mainWindowInfo)', {swapAt: capturedClassSite[0]}],
     ['MiniGame', 'this.__mainWindowInfo.set(newValue);', 'this.__windowUtil.set(newValue);', {direct: 'MiniGame'}],
-    ['MiniGame', '($value0 = $local0.windowUtil)?.mainWindowInfo', '($value0 = globalThis.windowUtil)?.mainWindowInfo'],
+    ['MiniGame', '(value0 = local0.windowUtil)?.mainWindowInfo', '(value0 = globalThis.windowUtil)?.mainWindowInfo'],
     ['ShoppingFullScreen', '?.setImmersiveType(ImmersiveType.IMMERSIVE);', '?.setImmersiveType(ImmersiveType.NORMAL);'],
     ['ShoppingFullScreen', '?.release();', '?.startWindowStatusListener();'],
     ['ShoppingFullScreen', 'this.updateDirtyElements();', 'return this.updateDirtyElements();'],
@@ -501,15 +501,15 @@ export async function verifyNavigationBatch(sources, reference, request) {
       {direct: 'ShoppingAvoid', assignment: '__windowUtil'}],
   ];
   if (connected) mutants.push(
-    ['MiniGame', 'new Content($local0,', 'new Footer($local0,'],
-    ['MiniGame', 'return {mainWindowInfo: ($value0 = $local0.windowUtil)?.mainWindowInfo};',
-      'return {mainWindowInfo: $local0.mainWindowInfo};'],
+    ['MiniGame', 'new Content(local0,', 'new Footer(local0,'],
+    ['MiniGame', 'return {mainWindowInfo: (value0 = local0.windowUtil)?.mainWindowInfo};',
+      'return {mainWindowInfo: local0.mainWindowInfo};'],
     ['Content', 'params.mainWindowInfo, this, "mainWindowInfo"', 'params.windowUtil, this, "mainWindowInfo"'],
     ['Content', 'this.__mainWindowInfo.set(params.mainWindowInfo);', 'this.__mainWindowInfo.set(params.windowUtil);'],
-    ['Content', '$local0 = this;', '$local0 = globalThis;'],
+    ['Content', 'local0 = this;', 'local0 = globalThis;'],
     ['Content', 'Image.create(image);', 'Image.create({...image});'],
     ['Content', 'JSON.stringify(image) + index', 'JSON.stringify(image) + 0'],
-    ['Content', 'getValue($local0.mainWindowInfo.widthBp)', 'getValue($local0.mainWindowInfo.heightBp)'],
+    ['Content', 'getValue(local0.mainWindowInfo.widthBp)', 'getValue(local0.mainWindowInfo.heightBp)'],
     ['Header', 'Row.alignItems(VerticalAlign.Top);', 'Row.alignItems(VerticalAlign.Bottom);'],
     ['Footer', 'this.id__()', 'undefined'],
     ['minigame/Index', 'export { Content as Content } from "minigame/src/main/ets/view/Content";',
@@ -518,11 +518,11 @@ export async function verifyNavigationBatch(sources, reference, request) {
   if (allViews) mutants.push(
     ['shopping/src/main/ets/view/Home', 'this.__activeTabIndex.set(newValue);', 'this.__windowUtil.set(newValue);'],
     ['shopping/src/main/ets/view/Home', 'this.activeTabIndex === index', 'this.activeTabIndex !== index'],
-    ['shopping/src/main/ets/view/Home', '$local0 = this;', '$local0 = globalThis;'],
-    ['shopping/src/main/ets/view/Home', 'TabBarBuilder.call($local0, tabBar, $local2)', 'TabBarBuilder.call(globalThis, tabBar, $local2)'],
-    ['shopping/src/main/ets/view/Home', '$local4.activeIcon : $local4.icon', '$local4.icon : $local4.activeIcon'],
+    ['shopping/src/main/ets/view/Home', 'local0 = this;', 'local0 = globalThis;'],
+    ['shopping/src/main/ets/view/Home', 'TabBarBuilder.call(local0, tabBar, local2)', 'TabBarBuilder.call(globalThis, tabBar, local2)'],
+    ['shopping/src/main/ets/view/Home', 'local4.activeIcon : local4.icon', 'local4.icon : local4.activeIcon'],
     ['shopping/src/main/ets/view/HomeContent', 'this.__mainWindowInfo.set(params.mainWindowInfo);', 'this.__mainWindowInfo.set(params.windowUtil);'],
-    ['shopping/src/main/ets/view/Header', '$local1.navPageInfos.pop();', '$local1.navPageInfos.pushPath({name: "wrong"});'],
+    ['shopping/src/main/ets/view/Header', 'local1.navPageInfos.pop();', 'local1.navPageInfos.pushPath({name: "wrong"});'],
     ['shopping/src/main/ets/view/Categories', 'end === HomeConstants.NINE', 'end === HomeConstants.NINE + 1'],
     ['shopping/src/main/ets/view/Categories', 'Image.create(item.getIcon());', 'Image.create(item.getInfo());'],
     ['shopping/src/main/ets/view/CommonView', 'this.__isCenter.set(newValue);', 'this.__isCenter.get();'],
@@ -531,7 +531,7 @@ export async function verifyNavigationBatch(sources, reference, request) {
   for (let [page, before, after, config = {}] of mutants) if (selected('mutations')) {
     const name = Object.hasOwn(sources, page) ? page : recordFor(page);
     // A cell's first store may be an assignment or its own declaration.
-    const statement = /^(\$\w+) = (.*);$/;
+    const statement = /^(\b[A-Za-z_]\w*) = (.*);$/;
     if (!sources[name].includes(before) && statement.test(before) && statement.test(after)) {
       before = before.replace(statement, 'let $1 = $2;'); after = after.replace(statement, 'let $1 = $2;');
     }

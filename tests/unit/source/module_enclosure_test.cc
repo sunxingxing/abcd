@@ -85,11 +85,11 @@ std::uint64_t Run(std::size_t count, abc::ProfileId profile, bool duplicate = fa
   Check(std::holds_alternative<std::size_t>(enclosure.WriteImports(file, header, imports)));
   Check(imports.str().find("namespaceBinding") != std::string::npos);
   if (duplicate) {
-    Check(enclosure.Names()[0] == "binding0" && enclosure.Names()[1] == "$default$import1");
+    Check(enclosure.Names()[0] == "binding0" && enclosure.Names()[1] == "defaultImport1");
     Check(enclosure.Evidence()[0] == NameEvidence::kMetadata &&
           enclosure.Evidence()[1] == NameEvidence::kRenamedModuleSlot);
     Check(imports.str().find("imported0 as binding0") != std::string::npos &&
-          imports.str().find("imported1 as $default$import1") != std::string::npos);
+          imports.str().find("imported1 as defaultImport1") != std::string::npos);
   }
   auto wrong = identity; ++wrong.file_size;
   Check(std::get<Error>(ModuleEnclosure::Build(file, header, context, wrong, {1})) == Error::kIdentity);

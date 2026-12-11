@@ -102,7 +102,7 @@ string(JSON end GET "${root}" parameters 0 end)
 math(EXPR length "${end} - ${begin}")
 string(SUBSTRING "${source}" ${begin} ${length} formal)
 # The formal keeps its recovered debug name when present (`parent`).
-if(NOT formal MATCHES "^(\\$arg0|parent) = null$")
+if(NOT formal MATCHES "^(arg0|parent) = null$")
   message(FATAL_ERROR "default-formal event does not locate emitted syntax")
 endif()
 # Pure constant copies at PC 20/26 are now substituted before signature recovery.

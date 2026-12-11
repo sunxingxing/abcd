@@ -53,10 +53,10 @@ try {
   const original = await load('original', readFileSync(join(fixtures, 'reachability.ts'), 'utf8'));
   const expected = observations(original);
   assert.deepEqual(observations(await load('recovered', text)), expected);
-  const noCatch = text.replace(/return (\$\w+)\.recover\((\$\w+)\);/, 'throw $2;');
+  const noCatch = text.replace(/return (\b[A-Za-z_]\w*)\.recover\((\b[A-Za-z_]\w*)\);/, 'throw $2;');
   assert.notEqual(noCatch, text);
   assert.notDeepEqual(observations(await load('lost-handler', noCatch)), expected);
-  const twice = text.replace(/(\$\w+)\.finish\(\);/g, '$1.finish(); $1.finish();');
+  const twice = text.replace(/(\b[A-Za-z_]\w*)\.finish\(\);/g, '$1.finish(); $1.finish();');
   assert.notEqual(twice, text);
   assert.notDeepEqual(observations(await load('duplicate-cleanup', twice)), expected);
 } finally { rmSync(root, {recursive: true, force: true}); }

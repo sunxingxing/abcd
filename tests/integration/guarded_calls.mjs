@@ -53,7 +53,7 @@ console.log(JSON.stringify({early:m.early,late:m.late,trace}));
     assert.equal(member?.exception_edge?.handler_pc,guard.exception_edge.handler_pc);
     const original = join(dir,label+'-oracle.mjs'); copyFileSync(join(fixtures,'calls.js'),original);
     const emitted = join(output,records[0].source); const text = readFileSync(emitted,'utf8');
-    const declaration = /^let (\$\w+) = 42;$/m.exec(text); assert.ok(declaration);
+    const declaration = /^let (\b[A-Za-z_]\w*) = 42;$/m.exec(text); assert.ok(declaration);
     assert.ok(text.includes(`.method(globalThis.before(), ${declaration[1]}, globalThis.after())`));
     for (const mode of ['none','getter','before','after','call','rewrite','receiver']) {
       const expected=run(original,mode), actual=run(emitted,mode);

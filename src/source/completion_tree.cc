@@ -400,7 +400,7 @@ void RecoverFinalizers(const analysis::ValueProgram& graph, const EvaluationPlan
   const auto completion_symbol = [&](ScopeId owner) {
     std::u16string name;
     do {
-      name = u"$completion";
+      name = u"completion";
       const auto digits = std::to_string(suffix++);
       name.append(digits.begin(), digits.end());
       budget.Step();
@@ -778,7 +778,7 @@ void RecoverFinalizers(const analysis::ValueProgram& graph, const EvaluationPlan
     const auto symbol = [&](ScopeId owner, bool caught) {
       std::u16string name;
       do {
-        name = caught ? u"$resumeError" : u"$return";
+        name = caught ? u"resumeError" : u"returnPending";
         const auto digits = std::to_string(suffix++); name.append(digits.begin(), digits.end()); budget.Step();
       } while (std::binary_search(names.begin(), names.end(), name));
       const NameId name_id{static_cast<std::uint32_t>(tree.names.size())};

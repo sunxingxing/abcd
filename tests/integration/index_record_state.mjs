@@ -373,14 +373,14 @@ export async function verifyIndexRecordBatch(source, routes, reference, referenc
         ++assignments;
       }
   for (const [before, after] of [
-    ['return $local0.go(routeItem.to);', 'return $local0.go("wrong");'],
+    ['return local0.go(routeItem.to);', 'return local0.go("wrong");'],
     ['this.__navPageInfos.set(newValue);', 'this.__windowUtil.set(newValue);'],
     ['this.__windowUtil.purgeDependencyOnElmtId(rmElmtId);', 'this.__windowUtil.purgeDependencyOnElmtId(0);'],
     ['this.__navPageInfos.aboutToBeDeleted();', 'this.__navPageInfos.get();'],
     ['this.updateDirtyElements();', 'return this.updateDirtyElements();'],
     // The receiver cell may print as an assignment or as its own initializer.
-    ...(source.includes('\n    $local0 = this;') ? [['$local0 = this;', '$local0 = globalThis;']]
-        : [['let $local0 = this;', 'let $local0 = globalThis;']]),
+    ...(source.includes('\n    local0 = this;') ? [['local0 = this;', 'local0 = globalThis;']]
+        : [['let local0 = this;', 'let local0 = globalThis;']]),
     ['elmtId = (-1)', 'elmtId = 0'],
     ['new Shopping(', 'new ShoppingAvoid('],
     ['super(parent, __localStorage, elmtId, extraInfo)', 'super(parent, params, elmtId, extraInfo)'],

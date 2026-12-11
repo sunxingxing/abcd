@@ -57,8 +57,8 @@ console.log(JSON.stringify(results));
     const file=join(out,records[0].source),text=readFileSync(file,'utf8');
     invoke(process.execPath,['--check',file]);assert.equal(run(file),expected);
     const mutants=[text.replace('"LOG"','"WRONG"'),text.replaceAll('65280','65281'),
-      text.replace('$arg0 = "LOG", $arg1 = 65280','$arg0 = 65280, $arg1 = "LOG"'),
-      text.replace('$arg0 = "LOG"','$arg0')];
+      text.replace('arg0 = "LOG", arg1 = 65280','arg0 = 65280, arg1 = "LOG"'),
+      text.replace('arg0 = "LOG"','arg0')];
     for(const [i,mutant] of mutants.entries()) {
       assert.notEqual(mutant,text);const path=join(dir,`${label}-${i}.mjs`);writeFileSync(path,mutant);
       assert.notEqual(run(path),expected,'undetected mutation '+i);mutations++;

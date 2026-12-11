@@ -20,7 +20,7 @@ FunctionTree Fixture(std::size_t count = 1) {
   root.scopes = {{ScopeKind::kParameters, {}}, {ScopeKind::kFunctionBody, ScopeId{0}}};
   root.module_scope = ScopeId{2}; root.scopes.push_back({ScopeKind::kModule, {}});
   root.scopes[0].parent = ScopeId{2};
-  root.names = {u"$default$0"};
+  root.names = {u"defaultValue0"};
   root.symbols = {{{1}, {0}, BindingKind::kLocal, DeclarationKind::kLet, NameEvidence::kSynthesized, {}}};
   root.modules = {{{0}, kDefault.binding, ModuleAccess::kMutable, true}};
   root.origins.emplace_back(OriginalSite{{0}, {0}});

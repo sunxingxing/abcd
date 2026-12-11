@@ -85,8 +85,8 @@ console.log(JSON.stringify({cases,trace}));`);
   assert.equal(JSON.parse(actual).cases, 234);
   // Behavioral mutation: replace an own literal definition by indexed Set.
   const source = readFileSync(emitted, 'utf8');
-  const mutated = source.replace('value: [$arg1.flag ? $arg1[$arg1.key] : $arg1.other]',
-    'value: ((v) => { const a = []; a[0] = v; return a; })($arg1.flag ? $arg1[$arg1.key] : $arg1.other)');
+  const mutated = source.replace('value: [arg1.flag ? arg1[arg1.key] : arg1.other]',
+    'value: ((v) => { const a = []; a[0] = v; return a; })(arg1.flag ? arg1[arg1.key] : arg1.other)');
   assert.notEqual(mutated, source, 'mutation must modify engine output');
   const mutation = join(temporary, 'mutation.mjs'); writeFileSync(mutation, mutated);
   const rejected = spawnSync(process.execPath, [runner, mutation], {encoding:'utf8'});

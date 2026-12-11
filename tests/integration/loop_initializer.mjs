@@ -91,6 +91,10 @@ function coalescedEntryReference(coupled) {
 }
 let comparisons=0,mutations=0;
 for(const row of rows){
+  if (row.form === 0 && row.count === 0)
+    assert.match(row.source, /for \(next = initial, mark\(\), state = setup\(next\);/);
+  if (row.binding === 0 && row.count === 0)
+    assert.match(row.source, /\n    mark\(\);\n    for \(let state = setup\(initial\);/);
   if (row.coalescedEntry) {
     const compile = source => Function('"use strict"; const state = "outer"; return (' + source + ')')();
     const actual = compile(row.source), expected = coalescedEntryReference(row.coupled);

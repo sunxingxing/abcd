@@ -93,6 +93,6 @@ assert.equal(scenarios, 77952);
 // the intrinsic eval. A direct eval would expose the generated local binding.
 for (const report of reports.filter(report => report.form === 17)) {
   const generated = vm.runInNewContext(report.source);
-  assert.equal(generated({probe: eval, argument: 'typeof $value1'}), 'undefined');
+  assert.equal(generated({probe: eval, argument: 'typeof value1'}), 'undefined');
 }
 console.log(JSON.stringify({generatedFixtures: reports.length, scenarios}));

@@ -119,10 +119,15 @@ std::vector<std::optional<ExprId>> BuildReadableEqualityTargets(
   return result;
 }
 GroupingDecision ReadableLiteralEnvelope(const TreeLiteral& literal,const TreeOperatorContext& context) {
+  if (!std::holds_alternative<UndefinedLiteral>(literal)) return {GroupingReason::kUnknown};
   const auto* grammar=std::get_if<ExpressionGrammar>(&context.parent);
-  if(std::holds_alternative<UndefinedLiteral>(literal) && grammar &&
-      (*grammar==ExpressionGrammar::kAssignmentValue || *grammar==ExpressionGrammar::kExpression))
+  if (grammar && *grammar != ExpressionGrammar::kUnknown)
     return {GroupingReason::kNone};
+  // undefined is emitted as the unary expression void 0. An exponent's
+  // left operand must be an UpdateExpression or an explicit group.
+  if (const auto* binary = std::get_if<analysis::BinaryOperator>(&context.parent))
+    return {*binary == analysis::BinaryOperator::kExponent && context.side == OperandSide::kLeft
+        ? GroupingReason::kPrecedence : GroupingReason::kNone};
   return {GroupingReason::kUnknown};
 }
 bool StatementIdentifierGrouping(std::u16string_view name, const GroupingContext& context) {

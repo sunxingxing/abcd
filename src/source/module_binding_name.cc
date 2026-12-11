@@ -12,9 +12,9 @@
 namespace abcd::source {
 namespace {
 using Error = ModuleBindingNameError;
-// Output-only namespace. One scan measures its longest existing '$' run, so
+// Output-only namespace. One scan measures its longest existing '_' run, so
 // choosing a disjoint prefix cannot require repeated whole-inventory searches.
-constexpr std::u16string_view kAnonymousPrefix = u"$default";
+constexpr std::u16string_view kAnonymousPrefix = u"default";
 }
 std::variant<ModuleBindingNames, ModuleBindingNameFailure> ResolveModuleBindingNames(
     const corpus::AbcFile& file, const abc::Header& header, const abc::ModuleInfo& module,
@@ -59,14 +59,14 @@ std::variant<ModuleBindingNames, ModuleBindingNameFailure> ResolveModuleBindingN
     }), entities.end());
     std::vector<std::u16string> decoded;
     reserve(decoded, entities.size());
-    std::size_t dollars = 0;
+    std::size_t underscores = 0;
     const auto observe = [&](std::u16string_view text) {
       step(text.size() + 1);
       if (!text.starts_with(kAnonymousPrefix)) return;
       std::size_t count = 0;
       while (kAnonymousPrefix.size() + count < text.size() &&
-          text[kAnonymousPrefix.size() + count] == u'$') ++count;
-      dollars = std::max(dollars, count);
+          text[kAnonymousPrefix.size() + count] == u'_') ++count;
+      underscores = std::max(underscores, count + 1);
     };
     for (const auto entity : entities) {
       step();
@@ -138,15 +138,15 @@ std::variant<ModuleBindingNames, ModuleBindingNameFailure> ResolveModuleBindingN
     for (const auto& entry : module.namespace_imports)
       spelling(entity_index(entry.local), result.imports, result.import_evidence);
     if (needs_alias) {
-      // max+1 '$' makes this entire prefix absent from all metadata bindings.
+      // If a metadata name uses this stem, extend it past its longest underscore run.
       // Append the VM slot to distinguish nonadjacent equal sentinel rows.
-      const auto prefix_size = kAnonymousPrefix.size() + dollars + 1;
+      const auto prefix_size = kAnonymousPrefix.size() + underscores;
       admit(prefix_size + 1, sizeof(char16_t));
       std::u16string prefix;
       prefix.reserve(prefix_size);
       admit(prefix.capacity() - prefix_size, sizeof(char16_t));
       prefix.append(kAnonymousPrefix);
-      prefix.append(dollars + 1, u'$');
+      prefix.append(underscores, u'_');
       const auto synthesize = [&](auto& names, const auto& evidence, std::u16string_view space) {
         for (std::size_t i = 0; i < names.size(); ++i) {
           step();
@@ -161,10 +161,10 @@ std::variant<ModuleBindingNames, ModuleBindingNameFailure> ResolveModuleBindingN
         }
       };
       // Imports and local exports are distinct VM storage, even when their
-      // metadata names coincide. Digits vs 'import' keep both generated sets
-      // disjoint while retaining historical anonymous-default spellings.
-      synthesize(result.locals, result.evidence, u"");
-      synthesize(result.imports, result.import_evidence, u"import");
+      // metadata names coincide. Distinct suffixes keep both generated sets
+      // disjoint even when their numeric indices coincide.
+      synthesize(result.locals, result.evidence, u"Value");
+      synthesize(result.imports, result.import_evidence, u"Import");
     }
     if (file.CheckReadConsistency()) throw abc::MetadataError::kFileChanged;
     result.allocated_bytes = budget.bytes - bytes;

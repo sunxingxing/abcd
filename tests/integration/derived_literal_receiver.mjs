@@ -111,7 +111,7 @@ for (const {source} of reports) {
       }
   // The receiver read is a saved value or, with native receiver storage
   // reuse, `this` itself.
-  const occurrence = source.match(/(?:\$value\d+|this)\.argument/);
+  const occurrence = source.match(/(?:value\d+|this)\.argument/);
   assert.ok(occurrence);
   for (const replacement of [`(${occurrence[0]}, ${occurrence[0]})`, 'null']) {
     const mutated = source.replace(occurrence[0], replacement);

@@ -75,7 +75,7 @@ function trace(call, trigger) {
 function mutatedMethod(source) {
   const method = /^let \S+ = \{\["e1150"\]: (async function\([^\n]+\{\n[\s\S]+?)^\}\}\["e1150"\];$/m.exec(source);
   assert.ok(method);
-  return new Function('$local10', 'LogUtil', '$local0', 'SyncResult', '$local8', '$local1',
+  return new Function('local10', 'LogUtil', 'local0', 'SyncResult', 'local8', 'local1',
     `return (${method[1]}});`);
 }
 

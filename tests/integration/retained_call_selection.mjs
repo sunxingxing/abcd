@@ -50,12 +50,12 @@ try {
   }
   assert.deepEqual(run(file),expected,label);comparisons+=expected.length;
   const changed=[
-   text.replaceAll('$arg1()','($arg1(), $arg1())'),
-   text.replaceAll('$arg1()','0'),
+   text.replaceAll('arg1()','(arg1(), arg1())'),
+   text.replaceAll('arg1()','0'),
    text.replaceAll(' || ',' && '),
-   text.replaceAll('$arg0.call(','(0, $arg0.call)('),
-   text.replaceAll('$arg0.earlier','($arg0.later, $arg0.earlier)'),
-   text.replaceAll('$arg0.call(','($arg0.call, $arg0.call)('),
+   text.replaceAll('arg0.call(','(0, arg0.call)('),
+   text.replaceAll('arg0.earlier','(arg0.later, arg0.earlier)'),
+   text.replaceAll('arg0.call(','(arg0.call, arg0.call)('),
   ];
   for(const [i,mutant] of changed.entries()) {
    assert.notEqual(mutant,text);const path=join(dir,label+'-mutant'+i+'.mjs');writeFileSync(path,mutant);
@@ -67,8 +67,8 @@ try {
   const r=JSON.parse(readFileSync(join(twiceOut,'manifest.json'))).records.find(r=>r.source_status!==2);assert.equal(r.source_status,0,JSON.stringify(r));
   const twiceFile=join(twiceOut,r.source),twiceText=readFileSync(twiceFile,'utf8');
   assert.deepEqual(run(twiceFile,'twice'),twiceExpected,label+' twice');comparisons+=twiceExpected.length;
-  for(const [i,mutant] of [twiceText.replace('$arg1() || $arg2, $arg1() || $arg2','$arg1() || $arg2, $arg2 || $arg1()'),
-      twiceText.replace('$arg0.call(','(0, $arg0.call)('),twiceText.replace(', $arg0.later)',', ($arg0.later, $arg0.later))')].entries()) {
+  for(const [i,mutant] of [twiceText.replace('arg1() || arg2, arg1() || arg2','arg1() || arg2, arg2 || arg1()'),
+      twiceText.replace('arg0.call(','(0, arg0.call)('),twiceText.replace(', arg0.later)',', (arg0.later, arg0.later))')].entries()) {
    assert.notEqual(mutant,twiceText);const path=join(dir,label+'-twice-mutant'+i+'.mjs');writeFileSync(path,mutant);
    assert.notDeepEqual(run(path,'twice'),twiceExpected,'undetected twice mutant '+i);++mutants;
   }

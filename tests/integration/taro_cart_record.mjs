@@ -74,7 +74,7 @@ try {
   const expression = readFileSync(path).subarray(invocation[0].begin[0], invocation[0].end[0]).toString('utf8');
   // The source map identifies the original invocation. Supply only its local
   // snapshot bindings and the two external dependencies for the comparison.
-  const locals = [...new Set(expression.match(/\$(?:phi|value|local)\d+/g))];
+  const locals = [...new Set(expression.match(/\b(?:result|value|local)\d+\b/g))];
   const recovered = new Function('Taro__default', 'console', '"use strict";\n' +
     locals.map(name => `let ${name};`).join('\n') + `\n${expression};`);
   let comparisons = 0;

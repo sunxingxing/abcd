@@ -34,7 +34,7 @@ try {
       const text=readFileSync(join(out,records[0].source),'utf8');
       assert.equal((text.match(/catch \(/g)||[]).length,1);
       assert.deepEqual(observations(await load(mode+flags[0],text)),expected);
-      const mutant=text.replace(/return (\$\w+)\.name;/,'throw $1;');assert.notEqual(mutant,text);
+      const mutant=text.replace(/return (\b[A-Za-z_]\w*)\.name;/,'throw $1;');assert.notEqual(mutant,text);
       const broken=await load('mutant'+mode+flags[0],mutant);
       assert.throws(()=>observations(broken),TypeError);
     }

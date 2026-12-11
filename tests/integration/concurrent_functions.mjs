@@ -41,16 +41,16 @@ function erasedRequestCases() {
     {name: 'awaitDefault', alias: 'bound', imported: 'import bound from "./request.js";',
      body: 'return await value; bound;', async: true},
     {name: 'alternate', alias: 'available',
-     imported: 'import { dependency as $arg0, dependency as available } from "./request.js";',
-     body: 'return value; $arg0;'},
-    {name: 'shadowed', imported: 'import { dependency as $arg0 } from "./request.js";',
-     body: 'return value; $arg0;'},
+     imported: 'import { dependency as arg0, dependency as available } from "./request.js";',
+     body: 'return value; arg0;'},
+    {name: 'shadowed', imported: 'import { dependency as arg0 } from "./request.js";',
+     body: 'return value; arg0;'},
     {name: 'lazyDefault', alias: 'bound', lazy: true, async: true,
      imported: 'import lazy bound from "./request.js";', body: 'return await value; bound;'},
     {name: 'lazyNamed', alias: 'bound', lazy: true,
      imported: 'import lazy { dependency as bound } from "./request.js";', body: 'return value; bound;'},
-    {name: 'lazyShadowed', lazy: true, imported: 'import lazy { dependency as $arg0 } from "./request.js";',
-     body: 'return value; $arg0;'},
+    {name: 'lazyShadowed', lazy: true, imported: 'import lazy { dependency as arg0 } from "./request.js";',
+     body: 'return value; arg0;'},
   ];
   writeFileSync(join(dir, 'request.js'), 'export const dependency = 6; export default dependency;');
   writeFileSync(join(dir, 'request-only.js'), '');
@@ -252,7 +252,7 @@ try {
  const expected=run(process.execPath,[h,original]);assert.equal(run(process.execPath,[h,recovered]),expected);
  // This detects a wrong result/erased completion; directive erasure is checked
  // by recompilation metadata above because ordinary Node calls cannot see it.
- const mutated=join(dir,'mutated.mjs');writeFileSync(mutated,source.replace('return $arg0 + 1','return $arg0 + 2'));assert.notEqual(run(process.execPath,[h,mutated]),expected);
+ const mutated=join(dir,'mutated.mjs');writeFileSync(mutated,source.replace('return arg0 + 1','return arg0 + 2'));assert.notEqual(run(process.execPath,[h,mutated]),expected);
  run(process.execPath,['--check',recovered]);
  const unicode=join(dir,'unicode');run(structure,[join(fixture,'unicode.abc'),unicode,'--value-source','--language-source']);
  const unicodeRecord=JSON.parse(readFileSync(join(unicode,'manifest.json'))).records.find(r=>r.source_status!==2);

@@ -223,7 +223,7 @@ assert.equal(mismatches.length, 0);
 
 const find = extractMethod(integrator, '    ', 'findAdBizId');
 const match = extractMethod(integrator, '  ', 'matchSubKeys');
-const tracker = new Function('_qf_9f43c', '$local54', '$local58', 'AdLogUtil', 'JsonUtils',
+const tracker = new Function('_qf_9f43c', 'local54', 'local58', 'AdLogUtil', 'JsonUtils',
   `return (class { ${find} ${match} }).prototype;`);
 
 function keys(events, values, close) {
@@ -382,7 +382,7 @@ floatTrace([{keys: ['throw'], close: 'call'}],
 // In the original record, a matched row is saved immediately before
 // IteratorClose. Earlier body failures leave the catch value unset.
 const behaviorMethod = extractMethod(behavior, '    ', 'recordIfNeedInner');
-const behaviorRecord = new Function('_qf_b7cb5', 'AdLogUtil', '$local13', 'LandingSpaceManager',
+const behaviorRecord = new Function('_qf_b7cb5', 'AdLogUtil', 'local13', 'LandingSpaceManager',
   `return (class { ${behaviorMethod} }).prototype.recordIfNeedInner;`);
 
 function behaviorTrace(match, bodyFailure, closeFailure) {
@@ -461,7 +461,7 @@ assert.deepEqual(behaviorTrace(true, 'call', 'lookup'),
 // completes before the call and await. This observable order matters when
 // nested argument intervals need to remain materialized.
 const dialogMethod = extractMethod(service, '    ', 'async showGuideDialog');
-const dialogFactory = new Function('_qf_b32ec', 'wrapBuilder', '$local12', '$local13', 'AOFConfigCenter',
+const dialogFactory = new Function('_qf_b32ec', 'wrapBuilder', 'local12', 'local13', 'AOFConfigCenter',
   'AUPanelManager', 'CustomPanelBuildConfig', `return (class { ${dialogMethod} }).prototype.showGuideDialog;`);
 
 async function dialogTrace(alternate, fault) {

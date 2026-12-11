@@ -218,7 +218,7 @@ int main(int argc, char** argv) {
       Check(source.find(" as \"default\" }") != std::string::npos);
     } else {
       Check(source.find(array || late ? "export default [42];" : "export default 42;") != std::string::npos);
-      Check(source.find("let $default") == std::string::npos);
+      Check(source.find("let defaultValue") == std::string::npos);
     }
   } else if (named_default) {
     Check(source.find("let answer = 42;") != std::string::npos);

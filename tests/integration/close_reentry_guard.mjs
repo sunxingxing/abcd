@@ -106,7 +106,7 @@ for (const failure of ['ok', 'getter', 'call']) for (const mode of ['body', 'ins
 const load = file => import(pathToFileURL(file).href);
 const compile = (input, output, api, level, extension) => execFileSync(compiler, ['--module', '--merge-abc',
   `--extension=${extension}`, `--target-api-version=${api}`, `--opt-level=${level}`, `--output=${output}`, input]);
-const conditional = /^\(\$frameClosed \? function\(\) \{ "use sendable"; \}\.constructor : \$local\d+\)$/;
+const conditional = /^\(frameClosed \? function\(\) \{ "use sendable"; \}\.constructor : local\d+\)$/;
 
 const directory = mkdtempSync(join(tmpdir(), 'abcd-close-reentry-guard-'));
 try {
@@ -148,11 +148,11 @@ try {
       if (conditional.test(text)) selected.add(`${span.begin}.${span.end}`);
     }
     assert.equal(selected.size, 2, label);
-    assert.match(printed, /let \$frameClosed = false, \$closeValue;/, label);
-    assert.match(printed, /\$frameClosed = true, \$closeValue\);/, label);
+    assert.match(printed, /let frameClosed = false, closeValue;/, label);
+    assert.match(printed, /frameClosed = true, closeValue\);/, label);
     if (form === 'class') {
-      assert.match(printed, /note\(\(\$frameClosed \? function\(\) \{ "use sendable"; \}\.constructor : \$local0\), "inner"/, label);
-      assert.match(printed, /note\(\(\$frameClosed \? function\(\) \{ "use sendable"; \}\.constructor : \$local0\), "outer"/, label);
+      assert.match(printed, /note\(\(frameClosed \? function\(\) \{ "use sendable"; \}\.constructor : local0\), "inner"/, label);
+      assert.match(printed, /note\(\(frameClosed \? function\(\) \{ "use sendable"; \}\.constructor : local0\), "outer"/, label);
     }
 
     const plain = output + '-plain';

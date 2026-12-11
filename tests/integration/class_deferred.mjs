@@ -67,7 +67,7 @@ try {
         if (name === 'late' || name === 'multiple' || name === 'phased') {
           assert.ok(expected.includes('ReferenceError'), expected);
           // Same storage requested by two class occurrences: one declaration.
-          const matches = [...text.matchAll(/^let (\$\w+) = __initialize\(/gm)];
+          const matches = [...text.matchAll(/^let (\b[A-Za-z_]\w*) = __initialize\(/gm)];
           assert.equal(matches.length, 1, text);
           const symbol = matches[0][1];
           const changed = `let ${symbol};\n` + text.replace(`let ${symbol} =`, `${symbol} =`);
@@ -77,7 +77,7 @@ try {
       }
       if (name === 'self' || name === 'heritage' || name === 'reentrant') {
         // Do not conflate the inner name with a different outer/storage binding.
-        const changed = text.replace(/return \$local\d+;/g, 'return undefined;');
+        const changed = text.replace(/return local\d+;/g, 'return undefined;');
         assert.notEqual(changed, text, 'self cell must have an independently bound alias');
         const mutation = join(directory, 'wrong-self.mjs'); writeFileSync(mutation, changed);
         assert.notEqual(evaluate(mutation, 'normal'), evaluate(original, 'normal'), name + ' self alias mutation');

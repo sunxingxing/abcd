@@ -109,7 +109,7 @@ try {
     // Receiver identity belongs to the initialized invocation, even across
     // copies/branches and arbitrary parent object returns. Avoid a duplicate
     // register-like snapshot around the native super result.
-    assert.doesNotMatch(generated, /\$[\w$]+\s*=\s*super\(/);
+    assert.doesNotMatch(generated, /\b(?:arg|local|binding|value|result|update|error|exception|sentinel|key)\d+\b\s*=\s*super\(/);
     assert.match(generated, /(?:this|super\([^()]*\))\.__formId = this\.createLocalStorageProp\(/);
     sources.push({file, generated});
   }

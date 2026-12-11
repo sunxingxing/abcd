@@ -27,16 +27,16 @@ try {
   const bytes = readFileSync(path);
   const source = bytes.toString();
   assert.match(source, /async loadActivities\(\)/);
-  assert.match(source, /\$frameClosed = true;\s+break \$exit\d+;/);
+  assert.match(source, /frameClosed = true;\s+break exit\d+;/);
 
   const {positions} = JSON.parse(readFileSync(join(debug, record.method_positions), 'utf8'));
   function reads(pc) {
     return positions.filter(span => span.method === method && span.pc === pc && span.origin_kind === 'instruction')
       .map(span => bytes.subarray(span.begin[0], span.end[0]).toString());
   }
-  assert.ok(reads(30550).some(text => /\$frameClosed \? \$local\d+ : \$local\d+/.test(text)));
+  assert.ok(reads(30550).some(text => /frameClosed \? local\d+ : local\d+/.test(text)));
   for (const pc of [30642, 30782])
-    assert.ok(reads(pc).some(text => /\$frameClosed \? function\(\) \{ "use sendable"; \}\.constructor/.test(text)), pc);
+    assert.ok(reads(pc).some(text => /frameClosed \? function\(\) \{ "use sendable"; \}\.constructor/.test(text)), pc);
 
   const plain = exportTo('plain', []);
   assert.deepEqual(readFileSync(join(plain, relative('sources', record.source))), bytes);

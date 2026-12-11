@@ -262,7 +262,7 @@ class ImportWriter {
       Text(names_[slot]);
       return;
     }
-    Text("$import");
+    Text("imported");
     std::array<char, std::numeric_limits<std::size_t>::digits10 + 2> digits{};
     const auto [end, error] =
         std::to_chars(digits.data(), digits.data() + digits.size(), slot);

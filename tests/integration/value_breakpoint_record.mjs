@@ -27,7 +27,7 @@ assert.equal(erased, 3);
 // fields remain erased; pinned writes stay native instance assignments.
 assert.match(report.source, /constructor\(sm, md, lg\)/);
 assert.match(report.source, /getValue\(currentBreakpoint\)/);
-assert.doesNotMatch(report.source, /INCOMPLETE|UNRECOVERED|let \$value|\(\{\["BreakpointType"\]/);
+assert.doesNotMatch(report.source, /INCOMPLETE|UNRECOVERED|let \bvalue\d+\b|\(\{\["BreakpointType"\]/);
 assert.match(pairedText, /export class BreakpointType/);
 assert.match(report.source, /class BreakpointType \{/);
 assert.match(report.source, /^import \{ BreakpointConstants \}/);

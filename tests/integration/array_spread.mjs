@@ -42,13 +42,13 @@ try {
   const expected = evaluate('original', readFileSync(join(fixtures, 'spread.ts'), 'utf8'));
   assert.equal(evaluate('recovered', text), expected);
   // Loss of spread semantics and repeated iteration must each change observations.
-  const mutation = text.replace(/\.\.\.(\$\w+)/, '$1');
+  const mutation = text.replace(/\.\.\.(\b[A-Za-z_]\w*)/, '$1');
   assert.notEqual(mutation, text); assert.notEqual(evaluate('no-spread', mutation), expected);
-  const repeated = text.replace(/\.\.\.(\$\w+)/, '...$1, ...$1');
+  const repeated = text.replace(/\.\.\.(\b[A-Za-z_]\w*)/, '...$1, ...$1');
   assert.notEqual(repeated, text); assert.notEqual(evaluate('twice', repeated), expected);
   // Moving a getter before the preceding iterator or evaluating it twice is observable.
-  const reordered = text.replace(/(\.\.\.\$\w+\(\)), (\$\w+\.item)/, '$2, $1');
+  const reordered = text.replace(/(\.\.\.\b[A-Za-z_]\w*\(\)), (\b[A-Za-z_]\w*\.item)/, '$2, $1');
   assert.notEqual(reordered, text); assert.notEqual(evaluate('rhs-order', reordered), expected);
-  const getterTwice = text.replace(/(\$\w+\.item)/, '($1, $1)');
+  const getterTwice = text.replace(/(\b[A-Za-z_]\w*\.item)/, '($1, $1)');
   assert.notEqual(getterTwice, text); assert.notEqual(evaluate('getter-twice', getterTwice), expected);
 } finally { rmSync(root, {recursive: true, force: true}); }

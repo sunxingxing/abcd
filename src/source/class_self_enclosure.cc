@@ -298,7 +298,7 @@ void AvoidCaptureShadowing(FunctionTree& tree, Quota& q) {
   std::ranges::sort(original, less, spelling);
   const auto count = tree.names.size() + shadowing.size();
   if (tree.names.capacity() < count) q.Reserve(tree.names, count);
-  constexpr std::u16string_view prefix = u"$binding";
+  constexpr std::u16string_view prefix = u"binding";
   constexpr auto kDigits = std::numeric_limits<std::size_t>::digits10 + 1;
   std::array<char, kDigits> digits;
   std::array<char16_t, prefix.size() + kDigits> candidate;

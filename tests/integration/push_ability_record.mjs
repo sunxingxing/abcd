@@ -326,7 +326,7 @@ for (const errorGetter of ['code', 'message']) for (const failAt of [4, 12, 24, 
 const mutations = [
   {name: 'background registration removed', change: text => text.replace('this.registerBackgroundEvent();', 'void 0;'),
    scenario: {mode: 'delivery', parsed: {}, capability: false, failAt: 0}},
-  {name: 'captured context lookup omitted', change: text => text.replace('$local2.context', '({owner: -1})'),
+  {name: 'captured context lookup omitted', change: text => text.replace('local2.context', '({owner: -1})'),
    scenario: {mode: 'delivery', parsed: {}, capability: true, failAt: 0, rejectRequest: -1}},
   {name: 'window callback condition reversed', change: text => text.replace('if (!err.code)', 'if (err.code)'),
    scenario: {mode: 'lifecycle', code: 0, failAt: 0, capability: false}},

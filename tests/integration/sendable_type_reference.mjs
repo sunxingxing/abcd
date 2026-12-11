@@ -71,7 +71,7 @@ try {
   const shadowedOut = join(dir, 'shadowed');
   writeFileSync(shadowed, `
 "use shared";
-import { ArkTSUtils as ESObject, ArkTSUtils as $ArkStorage0 } from '@ohos:arkts.utils';
+import { ArkTSUtils as ESObject, ArkTSUtils as ArkStorage0 } from '@ohos:arkts.utils';
 export class Chain<T> {
   static head: Chain | undefined;
   tail: Chain | null;
@@ -80,7 +80,7 @@ export class Chain<T> {
   link(next: Chain) { this.tail = next; return next; }
   static start() { Chain.head = new Chain(); return Chain.head; }
 }
-export function peek() { return [ESObject, $ArkStorage0]; }
+export function peek() { return [ESObject, ArkStorage0]; }
 `);
   const compileShadowed = (file, output) =>
     run(compiler, ['--module', '--merge-abc', '--extension=ts', '--opt-level=0',
@@ -96,16 +96,16 @@ export function peek() { return [ESObject, $ArkStorage0]; }
   compileShadowed(emitted, recompiled);
   assert.deepEqual(JSON.parse(run(probe, [recompiled])), JSON.parse(run(probe, [shadowedAbc])));
   assert.match(shadowedText, /original annotation is unavailable/);
-  const alias = /^type (\$ArkStorage\d+) = unknown;$/m.exec(shadowedText)?.[1];
-  assert.ok(alias && alias !== '$ArkStorage0', shadowedText);
+  const alias = /^type (ArkStorage\d+) = unknown;$/m.exec(shadowedText)?.[1];
+  assert.ok(alias && alias !== 'ArkStorage0', shadowedText);
   assert.ok(shadowedText.includes(`static head: ${alias} | undefined;`), shadowedText);
   assert.ok(shadowedText.includes(`tail: ${alias} | null;`), shadowedText);
-  const storageNamespace = /^declare namespace (\$ArkStorage\d+) \{/m.exec(shadowedText)?.[1];
-  assert.ok(storageNamespace && storageNamespace !== '$ArkStorage0' && storageNamespace !== alias,
+  const storageNamespace = /^declare namespace (ArkStorage\d+) \{/m.exec(shadowedText)?.[1];
+  assert.ok(storageNamespace && storageNamespace !== 'ArkStorage0' && storageNamespace !== alias,
     shadowedText);
   assert.ok(shadowedText.includes(`value: ${storageNamespace}.Generic;`), shadowedText);
   assert.match(shadowedText, /ArkTSUtils as ESObject\b/);
-  assert.match(shadowedText, /return \[ESObject, \$ArkStorage0\];/);
+  assert.match(shadowedText, /return \[ESObject, ArkStorage0\];/);
 
   // Exercise the initialized receiver at both optimization levels. The
   // different-slot case must preserve the read of Other in its TDZ.
@@ -230,7 +230,7 @@ export class Slots {
       assert.equal(record.source_complete, true, JSON.stringify(record));
       assert.equal(record.source_language, 'arkts');
       const recovered = readFileSync(join(output, record.source), 'utf8');
-      const storage = /^declare namespace (\$ArkStorage\d+) \{/m.exec(recovered)?.[1];
+      const storage = /^declare namespace (ArkStorage\d+) \{/m.exec(recovered)?.[1];
       assert.ok(storage, recovered);
       assert.match(recovered, /original annotation is unavailable/);
       assert.ok(recovered.includes(`: ${storage}.Generic`), recovered);

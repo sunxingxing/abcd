@@ -65,7 +65,7 @@ async function observe(source,pairedSource,types,result,mode,failAt=0){
   const success={get SUCCESS(){event('success');return 'success';}};
   const hilog={get error(){event('read-error-call');return function(...args){event('error',...args);};}};
   const environment=vm.createContext({pasteboard,StyledString,PasteButtonOnClickResult:success,hilog});
-  const factory=vm.runInContext(pairedSource?'(function(){return '+source+';})':'(function($local0){return '+source+';})',environment);
+  const factory=vm.runInContext(pairedSource?'(function(){return '+source+';})':'(function(local0){return '+source+';})',environment);
   const fn=pairedSource?factory.call(owner):factory(owner);
   let returned,escaped;
   try{returned=await fn({},result);}catch(error){escaped=error===failure?'original failure':error.name;}

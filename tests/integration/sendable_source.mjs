@@ -414,9 +414,9 @@ export class Static {
   const generic=join(dir,'generic.ts'),genericAbc=join(dir,'generic.abc'),genericOut=join(dir,'generic-out');
   const genericFields=Array.from({length:256},(_,mask)=>mask).filter(mask=>(mask&40)===32)
     .map(mask=>`f${mask}: ${['T',...types.filter(([bit])=>bit&mask).map(([,name])=>name)].join(' | ')};`);
-  writeFileSync(generic,`import {marker as $ArkStorage0} from "./dep";
-    export const marker = $ArkStorage0;
-    export class $ArkStorage1<T> {
+  writeFileSync(generic,`import {marker as ArkStorage0} from "./dep";
+    export const marker = ArkStorage0;
+    export class ArkStorage1<T> {
       ${genericFields.join('\n')}
       constructor() { "use sendable"; }
     }`);
@@ -428,8 +428,8 @@ export class Static {
     const record=JSON.parse(readFileSync(join(output,'manifest.json'))).records.find(r=>r.source_status!==2);
     assert.equal(record.source_complete,true,JSON.stringify(record));
     const text=readFileSync(join(output,record.source),'utf8');
-    assert.match(text,/declare namespace \$ArkStorage2 \{/);
-    assert.match(text,/f160: \$ArkStorage2\.Generic \| undefined;/);
+    assert.match(text,/declare namespace ArkStorage2 \{/);
+    assert.match(text,/f160: ArkStorage2\.Generic \| undefined;/);
     const outputTs=join(dir,'generic-emitted.ets'),outputAbc=join(dir,'generic-output.abc');
     writeFileSync(outputTs,text);
     run(compiler,[...options,`--output=${outputAbc}`,outputTs]);

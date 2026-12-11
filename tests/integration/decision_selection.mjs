@@ -5,7 +5,7 @@ import {runInNewContext} from 'node:vm';
 const source = execFileSync(process.argv[2], ['--decision-sources'], {encoding: 'utf8'});
 const recovered = runInNewContext(source);
 assert.equal(recovered.length, 12);
-assert.ok(!source.includes('INCOMPLETE') && !source.includes('if (') && !source.includes('$phi'));
+assert.ok(!source.includes('INCOMPLETE') && !source.includes('if (') && !/\bresult\d+\b/.test(source));
 assert.ok(!source.includes('.call('));
 const counts = [1, 200, 201, 400];
 const marker = {};

@@ -4,8 +4,8 @@ import {execFileSync} from 'node:child_process';
 const array = process.argv[3] === '--array';
 const source = execFileSync(process.argv[2], [array ? '--all-path-array-source' : '--all-path-source'], {encoding: 'utf8'});
 assert.ok(source.trim());
-if (array) assert.match(source, /\[\$arg0, \$arg0\]/);
-else assert.match(source, /\["__proto__"\]: \$arg0/);
+if (array) assert.match(source, /\[arg0, arg0\]/);
+else assert.match(source, /\["__proto__"\]: arg0/);
 assert.doesNotMatch(source, /\.__proto__ = /);
 const recovered = Function(`"use strict"; return ${source}`)();
 

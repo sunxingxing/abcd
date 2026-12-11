@@ -110,7 +110,7 @@ for(const name of ['find','captured','recursive']) {
 console.log(JSON.stringify(results));`);
  const expected=run(process.execPath,[runner,original]);assert.equal(JSON.parse(expected).length,48);
  assert.equal(run(process.execPath,[runner,emitted]),expected);
- const source=readFileSync(emitted,'utf8'),mutation=source.replace('...$arg1','$arg1');
+ const source=readFileSync(emitted,'utf8'),mutation=source.replace('...arg1','arg1');
  assert.notEqual(mutation,source);const mutant=join(dir,'mutant.mjs');writeFileSync(mutant,mutation);
  const detected=spawnSync(process.execPath,[runner,mutant],{encoding:'utf8'});
  assert.ok(detected.status!==0||detected.stdout!==expected,'ordinary parameter substituted for rest must be observed');

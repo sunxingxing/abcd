@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -77,3 +78,30 @@ export function choose(specifier) {{ return import(specifier); }}
         assert outcome["counts"]["written"] == 1
         assert outcome["performance"]["phases"]["print"]["calls"] == 1
         assert long_value in (large / "large.mjs").read_text()
+
+    # A field declared in a different method and a real dollar-prefixed
+    # binding must both survive name allocation for an optimized closure.
+    source.write_text('''
+export const $price = "$arg0";
+export class Counter {
+  constructor() { this.arg0 = 1; this.binding0 = 2; this.local1 = 3; }
+  read(input) { return input + this.arg0 + this.binding0; }
+  add(input) { return input + 1; }
+  capture(input) { return () => input + 1; }
+}
+''')
+    subprocess.run([compiler, "--module", "--merge-abc", "--record-name=names",
+                    "--opt-level=2", f"--output={abc}", source], check=True)
+    names = root / "names"
+    subprocess.run([tool, "d", abc, "-o", names, "-j", "8", "--require-complete"],
+                   check=True, env=env)
+    text = (names / "names.mjs").read_text()
+    assert 'let $price = "$arg0";' in text, text
+    assert "this.arg0" in text and "this.binding0" in text, text
+    for method in ("read", "add", "capture"):
+        parameter = re.search(rf"\b{method}\((\w+)\)", text)
+        assert parameter and parameter[1] not in ("arg0", "binding0", "local1"), text
+    captured = re.search(r"capture\((\w+)\) \{\s+let (\w+) = \1;", text)
+    assert captured and captured[2] not in ("arg0", "binding0", "local1", captured[1]), text
+    assert f"return {captured[2]} + 1;" in text, text
+    assert not re.search(r"\$(?:local|value|phi|binding)\d+|\bphi\d+\b", text), text

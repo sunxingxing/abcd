@@ -79,17 +79,17 @@ console.log(JSON.stringify(runs, (_key,value) => value === undefined ? {$undefin
       if (opt === 2) {
         const text = readFileSync(file, 'utf8');
         const scalar = text.slice(text.indexOf('let scalar ='), text.indexOf('let sharedFollow ='));
-        const local = /default: \{\s+(\$phi\d+ = \$phi\d+;)/;
+        const local = /default: \{\s+(result\d+ = result\d+;)/;
         assert.match(scalar, local);
         // A missing no-match transport must be observable on the non-null
         // path. A write hoisted past the switch must overwrite the chosen fallback.
         const deleted = scalar.replace(local, 'default: {');
         const ordinaryDefault = scalar.match(local)[1];
-        const hoisted = deleted.replace(/\n(\s+switch \(\$value\d+ = \$arg0\.kind\))/, `\n  ${ordinaryDefault}\n$1`);
+        const hoisted = deleted.replace(/\n(\s+switch \(value\d+ = arg0\.kind\))/, `\n  ${ordinaryDefault}\n$1`);
         // The original matched exit is separate from the new final
         // default. Removing that break incorrectly overwrites the fallback.
         const fallenThrough = scalar.replace(
-            /(\$phi\d+ = \$arg0\.fallback;)\s+break;(\s+}\s+default:)/, '$1$2');
+            /(result\d+ = arg0\.fallback;)\s+break;(\s+}\s+default:)/, '$1$2');
         for (const [index, replacement] of [deleted, hoisted, fallenThrough].entries()) {
           assert.notEqual(replacement, scalar);
           const mutant = join(work, `mutant-${language}-${index}.mjs`);

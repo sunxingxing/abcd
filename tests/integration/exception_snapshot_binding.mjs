@@ -67,7 +67,7 @@ try {
       if (shape === 'module') {
         assert.equal(text.match(/\binitial\b/g)?.length, 2, 'one import and one read before the try');
       } else if (shape === 'capture') {
-        const capture = text.match(/let (\$local\d+) = \$arg0;/)?.[1];
+        const capture = text.match(/let (local\d+) = arg0;/)?.[1];
         assert.ok(capture, 'enclosing capture');
         assert.equal(text.split(capture).length - 1, 2, 'one declaration and one read before the try');
       }

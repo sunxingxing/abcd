@@ -33,7 +33,7 @@ struct Family {
     trees[1].conditional_binding_join = std::make_shared<ConditionalFrameBinding>();
     trees[2].captures.push_back({{1}, {{0}, {0}}});
     trees[3].captures.push_back({{1}, {{2}, {1}}});
-    trees.back().names = {u"$frameClosed", u"$frameClosed$", u"$closeValue"};
+    trees.back().names = {u"frameClosed", u"frameClosed_", u"closeValue"};
     reader.cells.emplace();
     reader.cells->bindings.push_back({{analysis::CapturedDepth{0}, {0}}, {1}, {}});
     reader.operations.resize(1);
@@ -44,7 +44,7 @@ struct Family {
     owners[2].original = owners[3].original = &reader;
   }
   std::optional<RecordCloseFrames> Prove() const {
-    const HostRealmBinding realm{u"$closeValue$"};
+    const HostRealmBinding realm{u"closeValue_"};
     GlobalScope scope{};
     scope.realm_binding = &realm;
     TreeCheckBudget budget({});
@@ -346,7 +346,7 @@ int main() {
     family.trees[1].conditional_binding_join = original;
     Check(family.Prove().has_value());
     Check(proof->Find(family.trees[1]) == family.trees[1].close_frame_selection.get());
-    Check(proof->Marker() == "$frameClosed$$" && proof->Payload() == "$closeValue$$");
+    Check(proof->Marker() == "frameClosed__" && proof->Payload() == "closeValue__");
     FunctionTree elsewhere{};
     elsewhere.owner = family.trees[1].owner;
     Check(!proof->Find(elsewhere));

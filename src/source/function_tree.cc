@@ -1080,14 +1080,14 @@ class TreeBuilder {
   }
   NameId SyntheticName(std::u16string_view prefix, std::size_t index) {
     auto text = CandidateName(prefix, index);
-    // Preferred namespaces ($arg/$local/$value/$phi/$copy) are disjoint and
+    // Preferred namespaces (arg/local/value/result/copy) are disjoint and
     // indexed by unique symbols. The fallback namespace has one monotone
     // counter across the function, so retries total at most reserved names +
     // generated symbols, not a fresh linear search for every declaration.
     while (ReservedName(text)) {
       Step();
       Require(next_binding_name_ != std::numeric_limits<std::size_t>::max(), Error::kResourceLimit);
-      text = CandidateName(u"$binding", next_binding_name_++);
+      text = CandidateName(u"binding", next_binding_name_++);
     }
     const NameId name{static_cast<std::uint32_t>(tree_.names.size())};
     tree_.names.push_back(std::move(text));
@@ -1177,11 +1177,11 @@ class TreeBuilder {
         Step(text.size());
         Require(input.evidence != NameEvidence::kSynthesized && IsSourceIdentifier(std::u16string_view{text}), Error::kName);
         if (EnclosingName(text)) {
-          name = SyntheticName(u"$arg", i); evidence = NameEvidence::kSynthesized;
+          name = SyntheticName(u"arg", i); evidence = NameEvidence::kSynthesized;
         } else name = *input.name;
       } else {
         Require(input.evidence == NameEvidence::kSynthesized, Error::kName);
-        name = SyntheticName(u"$arg", i);
+        name = SyntheticName(u"arg", i);
       }
       name_order_.push_back(name);
       const SymbolId symbol{static_cast<std::uint32_t>(i)};
@@ -1201,7 +1201,7 @@ class TreeBuilder {
     const auto add_self = [&](std::size_t i) {
       Require(self_scope && tree_.self == SymbolId{static_cast<std::uint32_t>(i)}, Error::kBinding);
       const bool named = tree_.self_form == SelfForm::kNamedFunction;
-      const auto name = named ? *tree_.inferred_name : SyntheticName(u"$self", i);
+      const auto name = named ? *tree_.inferred_name : SyntheticName(u"self", i);
       tree_.symbols.push_back({*self_scope, name, BindingKind::kFunctionSelf,
           DeclarationKind::kConst, named ? NameEvidence::kMetadata : NameEvidence::kSynthesized, {}});
     };
@@ -1214,7 +1214,7 @@ class TreeBuilder {
             !catch_symbols_[caught->block.value], Error::kBinding);
         catch_symbols_[caught->block.value] = SymbolId{static_cast<std::uint32_t>(i)};
         // EmitTry assigns the actual handler scope before syntax verification.
-        tree_.symbols.push_back({kBodyScope, SyntheticName(u"$caught", i), BindingKind::kCatchParameter,
+        tree_.symbols.push_back({kBodyScope, SyntheticName(u"error", i), BindingKind::kCatchParameter,
             DeclarationKind::kCatchParameter, NameEvidence::kSynthesized, {}});
         continue;
       }
@@ -1257,7 +1257,7 @@ class TreeBuilder {
             } else {
               Require(tree_.capture_scope.has_value(), Error::kCapture);
               tree_.symbols.push_back({*tree_.capture_scope,
-                                       SyntheticName(u"$outer", i),
+                                       SyntheticName(u"outer", i),
                                        BindingKind::kCaptureRequirement,
                                        DeclarationKind::kLet,
                                        NameEvidence::kSynthesized,
@@ -1282,31 +1282,33 @@ class TreeBuilder {
         // Final scope is the actual allocation container, never a hoisted
         // function-wide approximation of a possibly per-iteration cell.
         const auto name = LocalName(std::get<AllocatedCell>(evaluation_.cells->cells.cells[cell->cell.value].storage));
-        tree_.symbols.push_back({kBodyScope, name ? *name : SyntheticName(u"$local", i),
+        tree_.symbols.push_back({kBodyScope, name ? *name : SyntheticName(u"local", i),
             BindingKind::kLocal, DeclarationKind::kLet, name ? NameEvidence::kMetadata : NameEvidence::kSynthesized, {}});
         continue;
       }
       TemporaryReason reason;
       std::u16string_view prefix;
-      if (std::holds_alternative<ForInKeyBinding>(binding) || std::holds_alternative<ForOfKeyBinding>(binding)) {
-        reason = TemporaryReason::kEnumerationKey; prefix = u"$key";
+      if (std::holds_alternative<ForInKeyBinding>(binding)) {
+        reason = TemporaryReason::kEnumerationKey; prefix = u"key";
+      } else if (std::holds_alternative<ForOfKeyBinding>(binding)) {
+        reason = TemporaryReason::kEnumerationKey; prefix = u"item";
       } else if (const auto* snapshot = std::get_if<SnapshotBinding>(&binding)) {
-        reason = snapshot->reason; prefix = u"$value";
+        reason = snapshot->reason; prefix = u"value";
       } else if (std::holds_alternative<PhiBinding>(binding)) {
-        reason = TemporaryReason::kPhiJoin; prefix = u"$phi";
+        reason = TemporaryReason::kPhiJoin; prefix = u"result";
       } else if (std::holds_alternative<CycleBinding>(binding)) {
-        reason = TemporaryReason::kParallelCopyCycle; prefix = u"$copy";
+        reason = TemporaryReason::kParallelCopyCycle; prefix = u"copy";
       } else if (std::holds_alternative<CatchSlotBinding>(binding)) {
         Require(exceptions_ != nullptr, Error::kBinding);
-        reason = TemporaryReason::kExceptionSnapshot; prefix = u"$exception";
+        reason = TemporaryReason::kExceptionSnapshot; prefix = u"exception";
       } else if (std::holds_alternative<HoleTokenBinding>(binding)) {
         tree_.hole = SymbolId{static_cast<std::uint32_t>(i)};
-        reason = TemporaryReason::kInternalSentinel; prefix = u"$hole";
+        reason = TemporaryReason::kInternalSentinel; prefix = u"sentinel";
       } else if (const auto* update = std::get_if<UpdateBinding>(&binding)) {
         Require(update->producer.value < graph_.ops.size(), Error::kBinding);
         const auto* unary = std::get_if<analysis::ValueUnary>(&graph_.ops[update->producer.value].operation);
         Require(unary, Error::kBinding);
-        reason = TemporaryReason::kNumericUpdate; prefix = u"$update";
+        reason = TemporaryReason::kNumericUpdate; prefix = u"update";
       } else Fail(Error::kBinding, std::monostate{}, TreeObligation::kBindings);
       tree_.symbols.push_back({kBodyScope, SyntheticName(prefix, i),
           BindingKind::kCompilerTemporary, tree_.hole == SymbolId{static_cast<std::uint32_t>(i)} ? DeclarationKind::kConst : DeclarationKind::kLet,
@@ -2017,7 +2019,7 @@ class TreeBuilder {
       const auto property = *forest_.initializers[operation.value];
       auto& field = tree_.properties[property.value];
       const SymbolId symbol{static_cast<std::uint32_t>(tree_.symbols.size())};
-      tree_.symbols.push_back({kBodyScope, SyntheticName(u"$field", symbol.value),
+      tree_.symbols.push_back({kBodyScope, SyntheticName(u"field", symbol.value),
           BindingKind::kCompilerTemporary, DeclarationKind::kLet,
           NameEvidence::kSynthesized, TemporaryReason::kFieldSnapshot});
       auto result = AddExpression(SymbolExpr{symbol}, origin);
@@ -2761,7 +2763,7 @@ class TreeBuilder {
       if (!slot) continue;
       const auto symbol = SymbolId{static_cast<std::uint32_t>(tree_.symbols.size())};
       carry_pending_[slot->cell.value] = symbol;
-      tree_.symbols.push_back({kBodyScope, SyntheticName(u"$carry", symbol.value),
+      tree_.symbols.push_back({kBodyScope, SyntheticName(u"carry", symbol.value),
           BindingKind::kCompilerTemporary, DeclarationKind::kLet,
           NameEvidence::kSynthesized, TemporaryReason::kEnvironmentCarry});
     }

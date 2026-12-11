@@ -65,7 +65,7 @@ try {
     assert.equal(fn(0,0)(),11);assert.equal(fn(0,0,undefined)(),11);assert.equal(fn(0,0,0)(),0);
     const behavior=exported(join(fixture,'behavior.abc'),join(dir,label+'-behavior'),flags);
     assert.deepEqual(await trace(behavior.path),expected);
-    const erasedGuard=behavior.source.replace(/(\$arg\d+) = (\$local\d+)/g,'$1 = undefined');
+    const erasedGuard=behavior.source.replace(/(arg\d+) = (local\d+)/g,'$1 = undefined');
     assert.notEqual(erasedGuard,behavior.source);
     const erasedPath=join(dir,label+'-erased-guard.mjs');writeFileSync(erasedPath,erasedGuard);
     await assert.rejects(()=>trace(erasedPath));

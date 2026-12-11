@@ -241,7 +241,7 @@ void DefaultNames() {
     for (const auto wanted : {"default","","chosen","other name"}) {
       auto family = Naming(kind,NamingPlace::kDeclaration,wanted,"key");
       auto& root = family.members[family.root.value].tree;
-      root.names[0] = u"$default$0";
+      root.names[0] = u"defaultValue0";
       root.module_scope = ScopeId{2}; root.scopes.push_back({ScopeKind::kModule,{}});
       root.scopes[0].parent = ScopeId{2};
       root.modules.push_back({{0},{{9},{7}},ModuleAccess::kMutable,true});
@@ -251,7 +251,7 @@ void DefaultNames() {
       const auto printed = PrintModuleFamilyDraft(family,output,{}, {},nullptr,default_export);
       Check(std::holds_alternative<PrintedFamilyDraft>(printed));
       Check(output.str().starts_with("export default ("));
-      Check(output.str().find("let $default") == std::string::npos);
+      Check(output.str().find("let defaultValue") == std::string::npos);
       const auto& ranges = std::get<PrintedFamilyDraft>(printed);
       const auto child = ranges.functions[0];
       Check((output.str().substr(child.begin,child.end-child.begin).find("({[") == std::string::npos) ==
@@ -441,7 +441,7 @@ int main(int argc, char** argv) {
   if (argc > 1) { std::cout << output.str(); return 0; }
   auto default_family = family;
   auto& entry = default_family.members[2].tree;
-  entry.names.push_back(u"$default$0");
+  entry.names.push_back(u"defaultValue0");
   entry.symbols.push_back({{1}, {3}, BindingKind::kLocal, DeclarationKind::kLet, NameEvidence::kSynthesized, {}});
   entry.expressions.push_back({TreeLiteral{IntegerLiteral{17}}, {0}});
   entry.statements.push_back({DeclarationStmt{{3}, ExprId{5}}, {0}});
@@ -455,7 +455,7 @@ int main(int argc, char** argv) {
   const auto default_print = PrintModuleFamilyDraft(default_family, defaults, {}, {}, nullptr, default_export);
   Check(std::holds_alternative<PrintedFamilyDraft>(default_print));
   Check(defaults.str().starts_with("export default 17;\n"));
-  Check(defaults.str().find("let $default") == std::string::npos);
+  Check(defaults.str().find("let defaultValue") == std::string::npos);
   Check(defaults.str().find("return state;") != std::string::npos);
   const auto range = std::get<PrintedFamilyDraft>(default_print).members[2].statements[5];
   Check(defaults.str().substr(range.begin, range.end - range.begin) == "export default 17;");

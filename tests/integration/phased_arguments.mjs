@@ -105,13 +105,13 @@ for (const [index, sample] of samples.entries()) {
   const callee = ranges.get(2), left = ranges.get(10);
   const invocation = ranges.get([18, 37, 20][index]);
   assert(invocation.begin <= callee.begin && callee.end < left.begin && left.end <= invocation.end);
-  assert.equal(source.subarray(callee.begin, callee.end).toString(), '$arg0.run');
-  assert.equal(source.subarray(left.begin, left.end).toString(), '$arg0.run');
+  assert.equal(source.subarray(callee.begin, callee.end).toString(), 'arg0.run');
+  assert.equal(source.subarray(left.begin, left.end).toString(), 'arg0.run');
   if (index === 1) {
     const right = ranges.get(26), addition = ranges.get(30);
     assert(left.end < right.begin && right.end <= invocation.end);
     assert(addition.begin <= left.begin && right.end <= addition.end);
     // Left-associative `+` needs no grouping: this parses as ((a + "run") + a).
-    assert.equal(source.subarray(addition.begin, addition.end).toString(), '$arg0.run + "run" + $arg0.run');
+    assert.equal(source.subarray(addition.begin, addition.end).toString(), 'arg0.run + "run" + arg0.run');
   }
 }

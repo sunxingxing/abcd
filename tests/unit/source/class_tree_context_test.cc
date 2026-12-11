@@ -1468,12 +1468,12 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
       !ValidateRouteReceipt(published_family.Receipts()[0]));
   Check(printed.fragment == FunctionFragment::kClassMember);
   Check(printed.bytes == output.view().size());
-  Check(output.view().starts_with(defaults ? "run($arg0 = (-1)) {\n" : "run($arg0) {\n"));
+  Check(output.view().starts_with(defaults ? "run(arg0 = (-1)) {\n" : "run(arg0) {\n"));
   Check(printed.parameters.size() == 1);
   const auto parameter = printed.parameters[0];
   Check(parameter.begin < parameter.end && parameter.end <= printed.bytes);
   Check(output.view().substr(parameter.begin, parameter.end - parameter.begin) ==
-        (defaults ? "$arg0 = (-1)" : "$arg0"));
+        (defaults ? "arg0 = (-1)" : "arg0"));
   for (const auto placement : function.Tree().signature) {
     Check(placement.parameter == ParameterId{0});
     const auto* origin = std::get_if<OriginalSite>(&function.Tree().origins[placement.origin.value]);
@@ -1487,7 +1487,7 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
     Check(printed.properties.size() == 1);
     const auto property = printed.properties[0];
     Check(property.begin < property.end && property.end <= printed.bytes);
-    Check(output.view().substr(property.begin, property.end - property.begin) == "run: $arg0");
+    Check(output.view().substr(property.begin, property.end - property.begin) == "run: arg0");
     const auto origin = function.Tree().properties[0].origin;
     const auto* site = std::get_if<OriginalSite>(&function.Tree().origins[origin.value]);
     constexpr std::uint32_t kDefinitionPc = 5;

@@ -22,7 +22,7 @@ assert.equal(report.source_complete, true);
 // pinned instance assignment. Class, imports, native arrow/forEach construction,
 // method and default initialization must remain recognizable high-level source.
 assert.match(report.source, /export default new /);
-assert.ok(!report.source.includes('let $default'));
+assert.ok(!report.source.includes('let defaultValue'));
 // Recover the actual peer too, before opening either independent TS oracle.
 const peerRun = spawnSync(tool, [abc, '30993', '--record-source', '--value-source'], {encoding: 'utf8', timeout: 60_000});
 assert.equal(peerRun.status, 0, peerRun.stderr + peerRun.stdout);

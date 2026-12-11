@@ -111,7 +111,7 @@ class CompletionPorts(unittest.TestCase):
   # Ark inlines iterator close inside the protected return. A Node comparison
   # would exercise different close-error and finally priorities. Here pin the
   # default, reset and two published arms. The SDK runtime oracle checks behavior.
-  selector=re.search(r'let (\$completion\d+) = 0;',text)
+  selector=re.search(r'let (completion\d+) = 0;',text)
   self.assertIsNotNone(selector)
   flag=re.escape(selector[1])
   self.assertRegex(text,rf'catch \([^\n]+\) \{{\s*{flag} = 0;')

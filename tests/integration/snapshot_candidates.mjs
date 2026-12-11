@@ -52,7 +52,7 @@ try {
   }
   // Build valid JS mutants: duplicate the element read; merge later external
   // observations; reverse the short circuit. Each must change a strict trace.
-  const changed=[text.replace(/(\$\w+\.list\[0\])/g,'($1, $1)'),text.replaceAll('state.B','state.A'),text.replaceAll(' || ',' && ')];
+  const changed=[text.replace(/(\b[A-Za-z_]\w*\.list\[0\])/g,'($1, $1)'),text.replaceAll('state.B','state.A'),text.replaceAll(' || ',' && ')];
   for(const [i,mutant] of changed.entries()) {
    assert.notEqual(mutant,text);const path=join(dirname(file),'mutant'+i+'.mjs');writeFileSync(path,mutant);
    assert.ok(names.some(name=>modes.some(mode=>run(path,mode,name)!==expected.get(name+'/'+mode))));++mutants;

@@ -107,7 +107,7 @@ try {
       }
     }
     if (entity === 16247) {
-      assert.doesNotMatch(source, /\$value|\.call\(/);
+      assert.doesNotMatch(source, /\bvalue\d+\b|\.call\(/);
       assert.match(source, /static PAGE_COL_PADDING = .*new .*BreakpointType/);
       assert.equal(actual.HomeConstants.PAGE_COL_PADDING.constructor.name, 'BreakpointType');
       for (const candidate of [source, pairedSource]) {

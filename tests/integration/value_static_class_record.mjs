@@ -15,7 +15,7 @@ assert.equal(report.source_complete, true);
 assert.equal(report.route, 'value_tree');
 assert.equal(report.legacy_writer_used, undefined);
 assert.equal(report.record, 7167);
-assert.doesNotMatch(report.source, /INCOMPLETE|\$value|\.call\(|Object\.defineProperty/);
+assert.doesNotMatch(report.source, /INCOMPLETE|\bvalue\d+\b|\.call\(|Object\.defineProperty/);
 assert.match(report.source, /static TEXT_OPACITY = \[/);
 const reference = stripTypeScriptTypes(readFileSync(paired, 'utf8'));
 console.log(JSON.stringify(await verifyStaticConstantsRecord(report.source, reference)));

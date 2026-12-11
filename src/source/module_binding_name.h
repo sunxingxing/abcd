@@ -8,7 +8,7 @@
 #include "abcd/source/source_tree.h"
 
 namespace abcd::source {
-inline constexpr std::string_view kLocalModulePrefix = "$local";
+inline constexpr std::string_view kLocalModulePrefix = "local";
 // v7 es2panda/parser/module/sourceTextModuleRecord.h DEFAULT_LOCAL_NAME.
 // This is a validated wire boundary, never an emitted identifier or semantic tag.
 inline constexpr std::u16string_view kAnonymousDefaultLocal = u"*default*";

@@ -54,10 +54,10 @@ console.log(JSON.stringify(runs));
     const text = readFileSync(source,'utf8');
     const mutations = [
       text.replaceAll('return "one";', 'void 0;'),
-      text.replace(/(\$\w+\.early\(\);)/g, '$1 $1'),
+      text.replace(/(\b[A-Za-z_]\w*\.early\(\);)/g, '$1 $1'),
       text.replaceAll('.left();', '.right();'),
       text.replaceAll('.continuing();', '.early();'),
-      text.replace(/\.caught\(\$\w+\.name\)/g, '.caught("wrong")'),
+      text.replace(/\.caught\(\b[A-Za-z_]\w*\.name\)/g, '.caught("wrong")'),
     ];
     for (const [i,changed] of mutations.entries()) {
       assert.notEqual(changed,text,'mutation must apply: '+i);

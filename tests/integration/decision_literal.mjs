@@ -80,7 +80,7 @@ console.log(JSON.stringify({cases,trace}));`);
     assert.equal(record?.source_status,0,JSON.stringify(record));
     const file=join(out,record.source);run(process.execPath,['--check',file]);
     assert.equal(run(process.execPath,[runner,file]),expected,label);cases+=144;
-    const text=readFileSync(file,'utf8'),call=/(\$\w+)\.test\(/.exec(text);assert.ok(call);
+    const text=readFileSync(file,'utf8'),call=/(\b[A-Za-z_]\w*)\.test\(/.exec(text);assert.ok(call);
     const binding=call[1];
     const variants=[
       text.replace(' || ',' && '),

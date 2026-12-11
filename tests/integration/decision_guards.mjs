@@ -65,11 +65,11 @@ console.log(JSON.stringify({result,error,accesses,calls,trace}));
     const file=join(output,records[0].source),text=readFileSync(file,'utf8');
     assert.equal((text.match(/\.state\.valueOf\(\)/g)||[]).length,2);
     for(const mode of modes){const expected=expectedFor(mode),actual=run(file,mode);assert.equal(actual.status,0,actual.stderr);if(actual.stdout!==expected)mismatches.push({case:label+'/'+mode,expected,actual:actual.stdout});}
-    const expression=/\$\w+\.state\.valueOf\(\)/g;
+    const expression=/\b[A-Za-z_]\w*\.state\.valueOf\(\)/g;
     const mutations=[
       text.replace(expression,s=>`(${s}, ${s})`),
       text.replace(' || ',' && '),
-      text.replace(/\$\w+\.right/g,'2'),
+      text.replace(/\b[A-Za-z_]\w*\.right/g,'2'),
     ];
     // An unmutated mismatch cannot count as detecting a mutation.
     const mutationModes=modes.filter(mode=>!mismatches.some(m=>m.case===label+'/'+mode));

@@ -49,7 +49,7 @@ for name in (*cases, "later"):
         # so the default stays in the body and keeps the bytecode's behavior.
         assert row["source_complete"],row
         emitted=(exported/row["source"]).read_text()
-        assert "$arg1 = void 0" in emitted,emitted
+        assert "arg1 = void 0" in emitted,emitted
         js=dest/"later.mjs"
         js.write_text(emitted)
         run=dest/"run.mjs"

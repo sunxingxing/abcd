@@ -150,7 +150,7 @@ try {
       assert.equal(record.source_language, 'javascript-script', label);
       assert.equal(record.source_complete, true, `${label}: ${JSON.stringify(record)}`);
       const recovered = readFileSync(join(out, record.source), 'utf8');
-      const privateNames = [...recovered.matchAll(/\b(?:let|const) (\$[\w$]+)/g)].map(match => match[1]);
+      const privateNames = [...recovered.matchAll(/\b(?:let|const) (\b(?:arg|local|binding|value|result|update|error|exception|sentinel|key)\d+\b)/g)].map(match => match[1]);
       if (name === 'memberUpdate') assert.ok(privateNames.length, label);
       for (const truth of [false, true]) for (const fault of
         [undefined, 'before', 'object', 'key', 'get', 'flag', 'left', 'right', 'sink', 'result', 'set', 'after']) {

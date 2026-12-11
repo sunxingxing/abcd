@@ -47,8 +47,8 @@ console.log(JSON.stringify({count,trace}));`);
     const text=readFileSync(source,'utf8');assert.match(text,/\?\./);assert.ok(!text.includes('.call(')&&!text.includes('.apply('));
     // An ordinary value-call replacement must be observable: native member
     // reference identity is still required independently of argument ownership.
-    const wrong=join(temp,abc+'-wrong.mjs');assert.ok(/\$arg0\.invoke\(/.test(text));
-    writeFileSync(wrong,text.replaceAll('$arg0.invoke(','(0, $arg0.invoke)('));
+    const wrong=join(temp,abc+'-wrong.mjs');assert.ok(/arg0\.invoke\(/.test(text));
+    writeFileSync(wrong,text.replaceAll('arg0.invoke(','(0, arg0.invoke)('));
     assert.notEqual(run(process.execPath,[runner,wrong]),expected);
   }
   // Sibling retained selections inside one argument expression: the Reference
@@ -73,6 +73,6 @@ console.log(JSON.stringify({count,trace}));`);
   const siblingsExpected=run(process.execPath,[siblings,originalSiblings]);assert.equal(JSON.parse(siblingsExpected).count,126);
   const siblingsSource=join(retained,published.source);assert.equal(run(process.execPath,[siblings,siblingsSource]),siblingsExpected);
   const siblingsText=readFileSync(siblingsSource,'utf8');const siblingsWrong=join(temp,'siblings-wrong.mjs');
-  writeFileSync(siblingsWrong,siblingsText.replaceAll('$arg0.invoke(','(0, $arg0.invoke)('));assert.notEqual(run(process.execPath,[siblings,siblingsWrong]),siblingsExpected);
+  writeFileSync(siblingsWrong,siblingsText.replaceAll('arg0.invoke(','(0, arg0.invoke)('));assert.notEqual(run(process.execPath,[siblings,siblingsWrong]),siblingsExpected);
   console.log('3456+126 engine-output/original scenarios passed (O0/default/retained), receiver mutations observed');
 } finally {rmSync(temp,{recursive:true,force:true});}

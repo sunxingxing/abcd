@@ -163,7 +163,7 @@ export async function verifyTabBarRecords(view, model, referenceView, referenceM
   assert.match(view, /getTabList\(\)\s*\{\s*return this\.tabList;/);
   assert.match(model, /\b(?:let|const) TabBarsInfo = \[/);
   assert.match(model, /export \{ TabBarsInfo as "TabBarsInfo" \}/);
-  for (const source of [view, model]) assert.doesNotMatch(source, /INCOMPLETE|UNRECOVERED|\$value|\$acc|Reflect\.construct|\.call\(|\bswitch\s*\(/);
+  for (const source of [view, model]) assert.doesNotMatch(source, /INCOMPLETE|UNRECOVERED|\bvalue\d+\b|\$acc|Reflect\.construct|\.call\(|\bswitch\s*\(/);
   const expected = await connected(referenceView, referenceModel);
   assert.deepEqual(await connected(view, model), expected);
   // Independent activations/realms must allocate distinct model literal graphs.

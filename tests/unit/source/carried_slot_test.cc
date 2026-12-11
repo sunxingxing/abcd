@@ -161,7 +161,7 @@ void Guard() {
   Check(!verify());
   tree.expressions[facts->throw_expression.value].origin = kGuard;
   const auto source = carrier.Print(guard_expression);
-  Check(source == "state === (void 0) ? (class value extends value {}) : state[\"0\"]");
+  Check(source == "state === void 0 ? (class value extends value {}) : state[\"0\"]");
 }
 
 void Store() {

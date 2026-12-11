@@ -45,7 +45,7 @@ bool WritesProtectedCell(const RecordPositionOwner& owner, std::span<const std::
   return false;
 }
 
-// The suffix uses only '$'. Scan each source and host spelling once so a user
+// The suffix uses only '_'. Scan each source and host spelling once so a user
 // binding in any descendant or an imported alias cannot become shadowed.
 struct FreshName {
   std::string_view base;
@@ -55,13 +55,13 @@ struct FreshName {
     budget.Step();
     if (name.size() < base.size() || !std::equal(base.begin(), base.end(), name.begin())) return;
     budget.Step(name.size());
-    if (std::all_of(name.begin() + base.size(), name.end(), [](auto c) { return c == '$'; }))
+    if (std::all_of(name.begin() + base.size(), name.end(), [](auto c) { return c == '_'; }))
       suffix = std::max(suffix, name.size() - base.size() + 1);
   }
   std::string Finish(TreeCheckBudget& budget) const {
     const auto size = base.size() + suffix;
     budget.Admit(size + 1, 1);
-    std::string name(size, '$');
+    std::string name(size, '_');
     std::copy(base.begin(), base.end(), name.begin());
     budget.Admit(name.capacity() - size, 1);
     return name;
@@ -119,7 +119,7 @@ std::optional<RecordCloseFrames> RecordCloseFrames::Prove(std::span<const Record
       protected_symbols[*key] = true;
     }
   }
-  FreshName marker{"$frameClosed"}, payload{"$closeValue"};
+  FreshName marker{"frameClosed"}, payload{"closeValue"};
   const auto name = [&](const auto& spelling) { marker.Observe(spelling, budget); payload.Observe(spelling, budget); };
   for (std::size_t i = 0; i < owners.size(); ++i) {
     budget.Step();

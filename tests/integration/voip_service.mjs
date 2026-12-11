@@ -284,7 +284,7 @@ const eventEnd = recovered.source.indexOf('static close(', eventStart);
 assert.ok(eventStart >= 0 && eventEnd > eventStart);
 const body = recovered.source.slice(eventStart, eventEnd);
 const mutate = change => recovered.source.slice(0, eventStart) + change(body) + recovered.source.slice(eventEnd);
-const stale = mutate(text => text.replaceAll('$local1.callId', '"stale-call"'));
+const stale = mutate(text => text.replaceAll('local1.callId', '"stale-call"'));
 assert.notEqual(stale, recovered.source);
 assert.notDeepEqual(await observeScheduled(stale, scenario), expected);
 const receiver = mutate(text => text.replaceAll('voipCall.reportCallStateChange(', '(0, voipCall.reportCallStateChange)('));

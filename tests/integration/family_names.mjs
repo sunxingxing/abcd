@@ -4,7 +4,7 @@ import vm from 'node:vm';
 
 const [fixture] = process.argv.slice(2);
 const rows = [];
-for (const name of ['restoredValue', '$arg0', '$local0', '$binding0', 'ClassValue', 'MethodSelfValue'])
+for (const name of ['restoredValue', 'arg0', 'local0', 'binding0', '$arg0', '$local0', '$binding0', 'ClassValue', 'MethodSelfValue'])
   for (const space of ['global', 'module']) for (const hint of ['plain', 'named'])
     for (const layout of ['straight', 'split']) {
       const result = spawnSync(fixture, [name, space, hint, layout], {encoding: 'utf8', timeout: 60000});
@@ -15,7 +15,7 @@ for (const name of ['restoredValue', '$arg0', '$local0', '$binding0', 'ClassValu
     }
 
 const formalRows = [];
-for (const formal of ['$arg0', '$value0', '$local1', 'ClassValue', 'MethodSelfValue', 'ordinary', 'eval', 'await', 'bad-name', 'restoredValue'])
+for (const formal of ['arg0', 'value0', 'local1', '$arg0', '$value0', '$local1', 'ClassValue', 'MethodSelfValue', 'ordinary', 'eval', 'await', 'bad-name', 'restoredValue'])
   for (const space of ['global', 'module']) for (const hint of ['plain', 'named'])
     for (const layout of ['straight', 'split']) {
       const result = spawnSync(fixture, ['restoredValue', space, hint, layout, formal], {encoding: 'utf8', timeout: 60000});
@@ -109,8 +109,8 @@ let mutationChecks = 0;
 for (const row of rows.filter((_, index) => index % 2 === 0)) {
   // The captured argument copy may print as an assignment statement or, after
   // declaration recovery, as the cell's own `let` initializer.
-  const assignment = row.source.match(/\((\$local\d+|\$binding\d+) = (\$arg\d+|\$binding\d+)\);/) ??
-      row.source.match(/let (\$local\d+|\$binding\d+) = (\$arg\d+|\$binding\d+);/);
+  const assignment = row.source.match(/\((local\d+|binding\d+) = (arg\d+|binding\d+)\);/) ??
+      row.source.match(/let (local\d+|binding\d+) = (arg\d+|binding\d+);/);
   assert.ok(assignment, row.source);
   const nulled = assignment[0].startsWith('let ') ? `let ${assignment[1]} = null;` : `(${assignment[1]} = null);`;
   for (const changed of [row.source.replace(assignment[0], nulled),

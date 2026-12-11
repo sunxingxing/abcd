@@ -53,11 +53,11 @@ try {
    // No control/layout assertion: these mutations independently distinguish
    // condition identity, selected value, read count/order and late member lookup.
    const changed=[
-     text.replaceAll('$arg0.test','!$arg0.test'),
-     text.replaceAll('$arg0.yes','($arg0.yes, $arg0.yes)'),
-     text.replaceAll('$arg0.no','$arg0.yes'),
-     text.replaceAll('value: $phi1','value: null'),
-     text.replaceAll('$arg0.before','($arg0.later, $arg0.before)'),
+     text.replaceAll('arg0.test','!arg0.test'),
+     text.replaceAll('arg0.yes','(arg0.yes, arg0.yes)'),
+     text.replaceAll('arg0.no','arg0.yes'),
+     text.replaceAll('value: result1','value: null'),
+     text.replaceAll('arg0.before','(arg0.later, arg0.before)'),
    ];
    for(const [i,mutant] of changed.entries()) {
      assert.notEqual(mutant,text);const path=join(dirname(file),'mutant'+i+'.mjs');writeFileSync(path,mutant);

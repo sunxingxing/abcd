@@ -59,7 +59,7 @@ try {
         assert.deepEqual(evaluateUpdate(emitted[name],name,mode,value),evaluateUpdate(original[name],name,mode,value));++cases;
       }
     const text=emitted.nested.toString();
-    for(const [before,after] of [['$arg0.create(', '(0, $arg0.create)('],['new $arg2(', 'new $arg3('],['$arg1 ?', '!$arg1 ?'],['$arg4.vp(10)', '$arg4.vp(20)'],['new $arg2({space: $arg4.vp(10)})','(new $arg2({space: $arg4.vp(10)}), new $arg2({space: $arg4.vp(10)}))']]) {
+    for(const [before,after] of [['arg0.create(', '(0, arg0.create)('],['new arg2(', 'new arg3('],['arg1 ?', '!arg1 ?'],['arg4.vp(10)', 'arg4.vp(20)'],['new arg2({space: arg4.vp(10)})','(new arg2({space: arg4.vp(10)}), new arg2({space: arg4.vp(10)}))']]) {
       assert.ok(text.includes(before));const changed=text.replace(before,after);let observed=false;const positiveCases=cases;
       try{const fn=Function(`return (${changed})`)();compareConstructors(original.nested,fn,'nested');}catch(e){assert.ok(e instanceof assert.AssertionError);observed=true;}
       cases=positiveCases;assert.ok(observed);++mutations;

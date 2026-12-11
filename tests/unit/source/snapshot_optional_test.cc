@@ -1,3 +1,4 @@
+#include "../../support/source/numbered_name.h"
 #include "../../../src/source/function_tree.h"
 #include "../../../src/source/logical_regions.h"
 #include "../../../src/source/tree_semantics.h"
@@ -160,7 +161,7 @@ Generated Source(unsigned count, Form form, abc::ProfileId profile) {
     form != Form::kDifferentCallBase;
   // A discarded join still runs the optional call. A write to its retired
   // private result slot would create a global or throw in strict mode.
-  if (form == Form::kVoidViaResultJoin) Check(source.str().find("$phi") == std::string::npos);
+  if (form == Form::kVoidViaResultJoin) Check(!abcd::test::HasNumberedName(source.str(), "result"));
   Check((source.str().find("?.") != std::string::npos) == expected);
   const auto plan = std::get<NullishSyntax>(PlanNullishSyntax(tree));
   const auto projections=std::count_if(plan.projections.begin(), plan.projections.end(), [](const auto& projection) {return bool(projection);})+

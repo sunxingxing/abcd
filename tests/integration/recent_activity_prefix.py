@@ -39,7 +39,7 @@ def main():
                 assert "approximate_source" in recovered and "incomplete_source" not in recovered
                 recovered_source = output / recovered["approximate_source"]
                 full = recovered_source.read_bytes()
-                assert b'async loadActivities($arg0 = "init")' in full
+                assert b'async loadActivities(arg0 = "init")' in full
                 assert b"APPROXIMATE" in full and b"UNRECOVERED" not in full and b"INCOMPLETE" not in full
                 choices = recovered["source_conditional_bindings"]
                 assert len(choices) == 1 and choices[0]["method"] == 6755845

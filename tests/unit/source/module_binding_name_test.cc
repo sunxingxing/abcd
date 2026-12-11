@@ -29,7 +29,7 @@ std::uint64_t Run(std::size_t count, bool invalid = false) {
   // One long entity used by many aliases: input and output are linear in N.
   const auto named = text(std::string(count, 'a'));
   const auto named_equal = text(std::string(count, 'a'));
-  const auto collision = text("$default$$$$user");
+  const auto collision = text("default____user");
   const auto sentinel = text(invalid ? "*unknown*" : "*default*");
   const auto sentinel_equal = text(invalid ? "*unknown*" : "*default*");
   abc::ModuleInfo module;
@@ -54,16 +54,16 @@ std::uint64_t Run(std::size_t count, bool invalid = false) {
   auto built = ResolveModuleBindingNames(*file, header, module);
   const auto& result = std::get<ModuleBindingNames>(built);
   Check(result.imports.size() == count + 2 && result.import_evidence.size() == count + 2);
-  Check(result.imports.front() == u"$default$$$$$import0");
+  Check(result.imports.front() == u"default_____Import0");
   const auto renamed_index = std::to_string(count + 1);
-  Check(result.imports.back() == u"$default$$$$$import" + std::u16string(renamed_index.begin(), renamed_index.end()));
+  Check(result.imports.back() == u"default_____Import" + std::u16string(renamed_index.begin(), renamed_index.end()));
   Check(result.import_evidence.front() == NameEvidence::kSynthesized &&
         result.import_evidence.back() == NameEvidence::kRenamedModuleSlot);
   Check(result.imports[count] != result.locals[2]);
   Check(result.locals.size() == 5 && result.evidence.size() == 5);
-  Check(result.locals[0] == std::u16string(count, u'a') && result.locals[1] == u"$default$$$$user");
-  Check(result.locals[3] == u"$default$$$$$3" && result.evidence[3] == NameEvidence::kRenamedModuleSlot);
-  Check(result.locals[2] == u"$default$$$$$2" && result.locals[4] == u"$default$$$$$4");
+  Check(result.locals[0] == std::u16string(count, u'a') && result.locals[1] == u"default____user");
+  Check(result.locals[3] == u"default_____Value3" && result.evidence[3] == NameEvidence::kRenamedModuleSlot);
+  Check(result.locals[2] == u"default_____Value2" && result.locals[4] == u"default_____Value4");
   Check(result.evidence[0] == NameEvidence::kMetadata && result.evidence[2] == NameEvidence::kSynthesized);
   Check(std::all_of(result.rows.begin(), result.rows.begin() + count, [](auto slot) { return slot == 0; }));
   Check(result.rows[count + 1] == 2 && result.rows[count + 2] == 2 && result.rows.back() == 4);
