@@ -700,7 +700,7 @@ class FamilyReader {
     throw FamilyFileFailure{timeout, timeout.method, {}, {}, root_};
   }
   void InitializedModuleFunctions(const FilePhasedFunction& entry, const SendableModuleInitialization& initialized,
-      std::vector<analysis::LexicalSlot>& functions) {
+      SendableModuleSlots::Census& readers) {
     using namespace analysis;
     const auto& graph = entry.Phases().Graph();
     auto analyzed = AnalyzeValueIdentities(graph, child_limits_);
@@ -711,6 +711,7 @@ class FamilyReader {
     }
     const auto& identities = std::get<ValueIdentities>(analyzed).canonical;
     const auto sites = sites_.FromCreator(entry.Phases().Target());
+    SendableFunctionStorage storage{graph.ops, graph.revision, graph.cfg_revision, initialized.head, {}};
     for (const auto& stored : initialized.stores) {
       MethodTiming::Poll();
       const auto& store = graph.ops[stored.operation.value];
@@ -736,9 +737,13 @@ class FamilyReader {
           occurrence.creation != FunctionCreation{create->kind, create->method, {create->length}, create->home_object,
                                                    create->cache_slot} ||
           create->kind != CreationKind::kFunction) continue;
-      AppendRoom(functions);
-      functions.push_back(stored.slot);
+      AppendRoom(readers.initialized_functions);
+      readers.initialized_functions.push_back(stored.slot);
+      AppendRoom(storage.stores);
+      storage.stores.push_back({stored.slot, producer->op, stored.operation, occurrence.resolved.position});
     }
+    if (!storage.stores.empty())
+      readers.functions = std::make_shared<const SendableFunctionStorage>(std::move(storage));
   }
   void QualifyModuleSlots(const FileFamilyMember& root, std::optional<analysis::OpId> class_allocation) {
     sendable_slots_checked_ = true;
@@ -787,7 +792,7 @@ class FamilyReader {
       }
     }
     if (!class_allocation && initialized && !readers.methods.empty())
-      InitializedModuleFunctions(entry, *initialized, readers.initialized_functions);
+      InitializedModuleFunctions(entry, *initialized, readers);
     if (!class_allocation && readers.initialized_functions.empty()) return;
     auto shared = std::make_shared<const SendableModuleSlots::Census>(std::move(readers));
     result_.sendable_slots.emplace(SendableModuleSlots{identity_, record->offset, count, class_allocation.has_value(),

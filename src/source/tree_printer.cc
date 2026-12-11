@@ -2067,12 +2067,14 @@ class TreePrinter {
     remaining_.bytes += retired;
     Result().retained_bytes += moved_payload;
   }
-  void Expression(FunctionExpr node, bool grouped, std::optional<std::u16string_view> declaration = {}) {
+  void Expression(FunctionExpr node, bool grouped, std::optional<std::u16string_view> declaration = {},
+      bool native_sendable = false) {
     if (!family_) throw Error::kUnsupportedContext;
     const auto child = std::lower_bound(owners_.begin(), owners_.end(), node.child,
         [&](const auto& item, FunctionOwnerId owner) { Step(); return item.owner < owner; });
     if (child == owners_.end() || child->owner != node.child) throw Error::kUnsupportedContext;
     const auto parent = current_; current_ = child->member;
+    if (native_sendable && !SendableFunction()) throw Error::kUnsupportedContext;
     Push(BeginFunction{grouped,declaration}); current_ = parent;
   }
   void AccessorPrefix(abc::ClassMethodKind kind) {
@@ -3247,6 +3249,17 @@ class TreePrinter {
     return true;
   }
   void StatementNode(const DeclarationStmt& node, Statement at) {
+    if (node.form == DeclarationForm::kSendableFunction) {
+      if (!ProgramBody() || !node.initializer || Tree().symbols[node.symbol.value].scope != Tree().body_scope)
+        throw Error::kUnsupportedContext;
+      const auto* function = std::get_if<FunctionExpr>(&Tree().expressions[node.initializer->value].expression);
+      if (!function) throw Error::kUnsupportedContext;
+      const auto& name = Tree().names[Tree().symbols[node.symbol.value].name.value];
+      if (Names().BindingName(name) != name) throw Error::kUnsupportedContext;
+      BeginExpression(*node.initializer);
+      Expression(*function, false, name, true);
+      return;
+    }
     if (Tree().symbols[node.symbol.value].temporary == TemporaryReason::kEnvironmentCarry &&
         !(scope_ && IsModuleFamilyDestination(scope_->family_destination)))
       Result().javascript_only = true;

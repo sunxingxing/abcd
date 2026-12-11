@@ -21,11 +21,13 @@ struct ExceptionModules {
   std::vector<ModuleReadFact> reads;
   std::vector<ExceptionLoadFact> loads;
   std::vector<GuardedSendableSlot> guarded_sendable_slots;
+  std::vector<InstructionId> initialized_sendable_loads;
   std::uint64_t work_units = 0;
   std::size_t AllocatedBytes() const {
     return reads.capacity() * sizeof(ModuleReadFact) +
            loads.capacity() * sizeof(ExceptionLoadFact) +
-           guarded_sendable_slots.capacity() * sizeof(GuardedSendableSlot);
+           guarded_sendable_slots.capacity() * sizeof(GuardedSendableSlot) +
+           initialized_sendable_loads.capacity() * sizeof(InstructionId);
   }
 };
 enum class ExceptionModuleError : std::uint8_t { kInvalidFlow, kResourceLimit, kInvalidPremise };

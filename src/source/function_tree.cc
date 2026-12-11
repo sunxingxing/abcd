@@ -1590,7 +1590,9 @@ class TreeBuilder {
           Require(deferred_drafts_[cell->value].has_value(), Error::kBinding);
           tree_.symbols[forest_.initializations[id.value]->value].scope = drafts_[draft].scope;
         }
-        const auto statement = Statement(DeclarationStmt{*forest_.initializations[id.value], expression}, origin);
+        const auto form = std::holds_alternative<analysis::SendableStore>(op.operation)
+            ? DeclarationForm::kSendableFunction : DeclarationForm::kVariable;
+        const auto statement = Statement(DeclarationStmt{*forest_.initializations[id.value], expression, form}, origin);
         Append(draft, statement);
         tree_.operations.push_back({id, statement});
       } else if (std::holds_alternative<analysis::ValueBranch>(op.operation)) {

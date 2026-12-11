@@ -70,12 +70,16 @@ void CheckCallable(const FunctionTree& tree, TreeCheckBudget& budget) {
     const bool form = tree.sendable->literal
         ? (tree.callable == CallableKind::kBaseConstructor || tree.callable == CallableKind::kDerivedConstructor)
         : ((tree.callable == CallableKind::kFunction || tree.callable == CallableKind::kAsyncFunction) &&
-            tree.captures.empty() && tree.modules.empty() &&
+            tree.captures.empty() &&
             (!tree.self || tree.self_form != SelfForm::kCreationBinding) &&
             tree.module_domain == analysis::ModuleDomain::kSendable);
     RequireTree(form && tree.sendable->method == tree.method && !tree.concurrent &&
         tree.strictness == Strictness::kStrict && !tree.ImplicitConstructor() &&
         SendableOutput(tree.identity.contract) == SendableOutputPolicy::kArkDirectiveV1, Error::kUnsupportedSyntax);
+    if (!tree.sendable->literal) for (const auto& alias : tree.modules) {
+      budget.Step();
+      RequireTree(!alias.local && alias.access == ModuleAccess::kReadOnly, Error::kUnsupportedSyntax);
+    }
     if (!tree.sendable->literal && !tree.self) {
       RequireTree(tree.inferred_name && tree.inferred_name->value < tree.names.size(), Error::kUnsupportedSyntax);
       const auto& name = tree.names[tree.inferred_name->value];
@@ -85,6 +89,15 @@ void CheckCallable(const FunctionTree& tree, TreeCheckBudget& budget) {
         // object. The new lexical self binding cannot change any lookup.
         RequireTree(IsSourceIdentifier(std::u16string_view{name}) && name != u"eval" && name != u"arguments",
             Error::kUnsupportedSyntax);
+        for (const auto& alias : tree.modules) {
+          budget.Step();
+          RequireTree(alias.symbol.value < tree.symbols.size(), Error::kBinding);
+          const auto binding = tree.symbols[alias.symbol.value].name;
+          RequireTree(binding.value < tree.names.size(), Error::kName);
+          const auto& spelling = tree.names[binding.value];
+          budget.Step(std::min(name.size(), spelling.size()) + 1);
+          RequireTree(spelling != name, Error::kUnsupportedSyntax);
+        }
         for (const auto& node : tree.expressions) {
           budget.Step();
           const auto& expression = node.expression;
@@ -752,6 +765,11 @@ class StructureCheck {
       if (frame.catch_parameter) scopes_.CatchParameter(*frame.catch_parameter, block->scope);
       frame.scope = block->scope;
     } else if (const auto* declaration = std::get_if<DeclarationStmt>(&node.statement)) {
+      if (declaration->form == DeclarationForm::kSendableFunction)
+        RequireTree(frame.scope == tree_.body_scope && declaration->initializer &&
+            declaration->initializer->value < tree_.expressions.size() &&
+            std::holds_alternative<FunctionExpr>(tree_.expressions[declaration->initializer->value].expression),
+            Error::kUnsupportedSyntax);
       scopes_.Declare(declaration->symbol, frame.scope, declaration->initializer.has_value());
     } else if (const auto* branch = std::get_if<IfStmt>(&node.statement)) {
       RequireBlock(branch->consequent);

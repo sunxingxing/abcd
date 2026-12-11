@@ -10,6 +10,7 @@
 #include "evaluation_plan.h"
 #include "class_key_operands.h"
 #include "evaluation_members.h"
+#include "sendable_module_binding.h"
 
 #include <bit>
 #include <limits>
@@ -333,6 +334,10 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       return *error == ClassInitializerError::kResourceLimit ? Error::kResourceLimit :
           *error == ClassInitializerError::kWorkLimit ? Error::kWorkLimit : Error::kOwnership;
     plan.class_projection = std::get<ClassProjection>(std::move(projected));
+    plan.sendable_function_storage = array_source.constants.sendable_function_storage;
+    if (plan.sendable_function_storage)
+      Require(flow == EvaluationFlow::kPhased && plan.sendable_function_storage->Matches(graph) &&
+          !plan.class_projection.sendable_allocation, Error::kOwnership);
     if (!plan.class_projection.sendable_stores.empty()) plan.sendable_environments = sendable_environments;
     admit(plan.class_projection.allocated_bytes, 1); step(plan.class_projection.work);
     const auto* member_guards = analysis::PhasedAvailabilityScope::GuardedEvidence(graph);
@@ -1027,7 +1032,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
           continue;
         }
         if (projected_op(index)) { plan.operations[index].kind = EvaluationKind::kMemberProjection; continue; }
-        if (plan.class_projection.sendable_allocation == analysis::OpId{index}) {
+        if (plan.class_projection.sendable_allocation == analysis::OpId{index} ||
+            (plan.sendable_function_storage && plan.sendable_function_storage->head == analysis::OpId{index})) {
           plan.operations[index].kind = EvaluationKind::kModulePrologue;
           ++serial;
           continue;

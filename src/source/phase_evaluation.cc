@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "phase_evaluation.h"
+#include "sendable_module_binding.h"
 #include "evaluation_failure.h"
 #include "assignment_values.h"
 #include "call_plan.h"
@@ -28,6 +29,14 @@ Error PhaseStructureError(TreeStructureError error) {
   return Error::kOwnership;
 }
 using EffectInterval = PhaseEffectInterval;
+bool NativeFunctionStore(const ValueProgram& graph, const EvaluationPlan& plan, OpId id) {
+  const auto* store = std::get_if<SendableStore>(&graph.ops[id.value].operation);
+  if (!store || !plan.sendable_function_storage) return false;
+  const auto& slots = plan.sendable_function_storage->stores;
+  const auto slot = store->address.slot.value;
+  return !store->address.depth.value && slot < slots.size() && slots[slot].slot == store->address.slot &&
+      slots[slot].store == id;
+}
 std::optional<OpId> Producer(const ValueProgram& graph, const EvaluationPlan& plan, UseId use) {
   return EvaluationProducer(graph, plan, use);
 }
@@ -132,6 +141,10 @@ class ExpressionCatches {
   bool SameCatch(OpId producer, OpId consumer) const {
     const auto from = LiteralThrower(producer), to = LiteralThrower(consumer);
     if ((from && !literals_[producer.value].uniform) || (to && !literals_[consumer.value].uniform)) return false;
+    // A native declaration still evaluates its initializer at the original
+    // effect position. Its private slot store adds no exception dispatch.
+    if (!to && NativeFunctionStore(graph_, plan_, consumer))
+      return corridors_.PreservesCatchAt(from.value_or(producer), consumer);
     // The eager forest may give a pure Phi arm the original throw's save
     // in the uniform domain. Its complete owner still goes through the
     // shared exception-copy emission proof before publishing the plan.
@@ -252,7 +265,9 @@ void Schedule(const ValueProgram& graph, EvaluationPlan& plan, PhaseCorridors& c
       // retain throwing producers, then compose its pure comparison suffix.
       // Otherwise an early getter/comparison choice hides that legal suffix.
       if (!op.result && !assignment_owner && child.count && (retry || !branch) &&
-          !corridors.SameCatch(*producer, id)) return;
+          !(NativeFunctionStore(graph, plan, id)
+              ? (!catches.MayThrow(*producer) || catches.SameCatch(*producer, id))
+              : corridors.SameCatch(*producer, id))) return;
       // Normal control has no throw dispatch. The partitioned final forest
       // still admits only pure children; provisional effects are rejected below.
       if (retry && branch && child.count) return;

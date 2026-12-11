@@ -69,16 +69,22 @@ std::variant<std::uint64_t, ModuleAliasTreeError> VerifyModuleAliasTree(
       const auto& actual = tree.modules[order[i]];
       Require((i == 0 || tree.modules[order[i - 1]].target < actual.target) &&
           actual.symbol.value < tree.symbols.size(), Error::kTarget);
-      // Private module class symbols are appended after the complete ESM
-      // inventory. They cannot grant writes to those metadata slots.
+      // Private Sendable symbols are appended after the real ESM inventory.
       if (i >= bindings.aliases.size()) {
         const auto& expected = additional[i - bindings.aliases.size()];
         const auto& symbol = tree.symbols[actual.symbol.value];
-        Require(expected.target.owner == bindings.owner && actual.target == expected.target && !expected.local && !actual.local &&
-            expected.access == ModuleAccess::kReadOnly && actual.access == expected.access &&
-            symbol.kind == BindingKind::kModule && symbol.scope == *tree.module_scope &&
-            symbol.declaration == DeclarationKind::kConst && symbol.name == expected.name &&
+        Require(expected.target.owner == bindings.owner && actual.target == expected.target &&
+            actual.local == expected.local && actual.access == expected.access &&
+            symbol.name == expected.name &&
             symbol.evidence == expected.evidence, Error::kTarget);
+        if (expected.local) {
+          Require(bindings.entry && evaluation.sendable_function_storage && expected.access == ModuleAccess::kMutable &&
+              symbol.kind == BindingKind::kLocal && symbol.scope == tree.body_scope &&
+              symbol.declaration == DeclarationKind::kLet, Error::kAccess);
+        } else {
+          Require(expected.access == ModuleAccess::kReadOnly && symbol.kind == BindingKind::kModule &&
+              symbol.scope == *tree.module_scope && symbol.declaration == DeclarationKind::kConst, Error::kAccess);
+        }
         continue;
       }
       const auto& expected = bindings.aliases[i];

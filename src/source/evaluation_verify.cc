@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "evaluation_members.h"
+#include "sendable_module_binding.h"
 #include "evaluation_operands.h"
 #include "evaluation_liveness.h"
 #include <bit>
@@ -298,6 +299,9 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       return *error == ClassInitializerError::kResourceLimit ? Error::kResourceLimit :
           *error == ClassInitializerError::kWorkLimit ? Error::kWorkLimit : Error::kOwnership;
     const auto& projection = std::get<ClassProjection>(projected);
+    if (plan.sendable_function_storage)
+      Require(flow == EvaluationFlow::kPhased && plan.sendable_function_storage->Matches(graph) &&
+          !projection.sendable_allocation, Error::kOwnership);
     admit(projection.allocated_bytes, 1); step(projection.work);
     step(projection.key_evaluations.size() + projection.sendable_stores.size());
     Require(projection.owners == plan.class_projection.owners && projection.prototypes == plan.class_projection.prototypes &&
@@ -778,7 +782,8 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         visits[i] = EvaluationVisit::kDone; continue;
       }
       Require(placement.kind != EvaluationKind::kMemberProjection, Error::kOwnership);
-      const bool native_allocation = projection.sendable_allocation == id;
+      const bool native_allocation = projection.sendable_allocation == id ||
+          (plan.sendable_function_storage && plan.sendable_function_storage->head == id);
       Require(native_allocation == (placement.kind == EvaluationKind::kModulePrologue), Error::kOwnership);
       if (native_allocation) {
         Require(!placement.consumer && !placement.temporary, Error::kOwnership);

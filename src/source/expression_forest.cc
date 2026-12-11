@@ -521,6 +521,18 @@ class ForestBuilder {
           } else forest_.operations[i] = Add(AssignmentExpr{SymbolTarget{symbol}, value}, origin);
           return;
         }
+        if (const auto* load = std::get_if<analysis::SendableLoad>(&op.operation)) {
+          forest_.operations[i] = InitializedSendableRead(i, *load, origin);
+          return;
+        }
+        if (const auto* store = std::get_if<analysis::SendableStore>(&op.operation)) {
+          const auto* binding = std::get_if<SendableModuleStoreConstant>(&constants_.operations[i]);
+          Require(binding && !store->address.depth.value && store->address.slot == binding->slot &&
+              op.use_count == 1, Error::kConstant);
+          forest_.initializations[i] = ModuleReference(binding->target);
+          forest_.operations[i] = Use(op.first_use, origin);
+          return;
+        }
         if (objects_[i]) {
           forest_.operations[i] = Object(evaluation_.literals->objects[*objects_[i]], origin);
           return;
@@ -908,6 +920,12 @@ class ForestBuilder {
     // shared IR bindings. This is a source SymbolId, never an ABC slot.
     return {static_cast<std::uint32_t>(forest_.bindings.symbols.size() + *found)};
   }
+  ExprId InitializedSendableRead(std::size_t i, const analysis::SendableLoad& load, TreeOriginId origin) {
+    const auto* binding = std::get_if<SendableModuleReadConstant>(&constants_.operations[i]);
+    Require(binding && binding->form == SendableModuleReadConstant::Form::kInitialized &&
+        !load.address.depth.value && load.address.slot == binding->slot, Error::kConstant);
+    return Add(SymbolExpr{ModuleReference(binding->target), analysis::ModuleLoading::kOrdinary, binding->domain}, origin);
+  }
   bool CanRetainPrefix() {
     // Initial partial construction handles one normal straight-line region.
     // Other topologies still use the full builder until their region ownership
@@ -1078,6 +1096,8 @@ class ForestBuilder {
       forest_.operations[i] = Call(op, forest_.calls.operations[i], origin);
     else if (std::holds_alternative<analysis::ValueObjectRest>(op.operation)) forest_.operations[i]=Rest(op,origin);
     else if (std::holds_alternative<analysis::ValueModuleRead>(op.operation)) Module(i, op, origin);
+    else if (const auto* load = std::get_if<analysis::SendableLoad>(&op.operation))
+      forest_.operations[i] = InitializedSendableRead(i, *load, origin);
     else if (std::holds_alternative<analysis::ValueClassCreation>(op.operation)) Class(i, op, origin);
     else {
       std::array<ExprId, kFixedExpressionOperands> operands{};

@@ -909,15 +909,28 @@ class OperandCheck {
           }
           const auto* binding = std::get_if<SendableModuleReadConstant>(&constants_.operations[i]);
           RequireMeaning(binding && !operation.address.depth.value && binding->slot.value == operation.address.slot.value &&
-              binding->domain == tree_.module_domain && GuardedInput(evaluation_, current_), Error::kOperand);
+              binding->domain == tree_.module_domain, Error::kOperand);
           const auto& reference = Node<SymbolExpr>(expression);
           const auto symbol = reference.symbol;
           RequireMeaning(reference.loading == analysis::ModuleLoading::kOrdinary && reference.domain == binding->domain &&
               symbol.value < module_aliases.size() && module_aliases[symbol.value], Error::kOperand);
           const auto& alias = tree_.modules[*module_aliases[symbol.value]];
+          RequireMeaning(alias.target == binding->target && !alias.local && alias.access == ModuleAccess::kReadOnly,
+              Error::kOperand);
+          if (binding->form == SendableModuleReadConstant::Form::kInitialized) {
+            const auto* phase = constants_.class_creator.Phase();
+            const analysis::InstructionId site{graph_.origins[op.origin.value].site.value};
+            RequireMeaning(phase && &phase->Phases().Graph() == &graph_ &&
+                std::ranges::binary_search(phase->Phases().InitializedSendableLoads(), site) &&
+                !GuardedInput(evaluation_, current_) && op.result &&
+                graph_.values[op.result->value].domain.IsLanguage(), Error::kOperand);
+            original_.operations[i].intrinsic_expression = expression;
+            return;
+          }
+          RequireMeaning(GuardedInput(evaluation_, current_), Error::kOperand);
           const auto exit = *GuardedPeer(evaluation_, current_);
           const auto* name = std::get_if<std::shared_ptr<const NamedTdzConstant>>(&constants_.operations[exit.value]);
-          RequireMeaning(alias.target == binding->target && !alias.local && name && *name && (*name)->spelling &&
+          RequireMeaning(name && *name && (*name)->spelling &&
               tree_.symbols[symbol.value].name.value < tree_.names.size() &&
               next_capture < original_.action_regions.size() && flow_.expressions[exit.value] == expression, Error::kOperand);
           const auto& spelling = tree_.names[tree_.symbols[symbol.value].name.value];
@@ -928,6 +941,30 @@ class OperandCheck {
           const OriginalActionRegionId region{static_cast<std::uint32_t>(next_capture++)};
           original_.action_regions[region.value] = {expression,current_,exit,current_,symbol,{},OriginalReadKind::kModule};
           original_.action_region_members[i] = original_.action_region_members[exit.value] = region;
+        } else if constexpr (std::is_same_v<T, analysis::SendableStore>) {
+          const auto* binding = std::get_if<SendableModuleStoreConstant>(&constants_.operations[i]);
+          const auto& storage = evaluation_.sendable_function_storage;
+          RequireMeaning(binding && storage && storage == constants_.sendable_function_storage &&
+              !operation.address.depth.value && binding->slot == operation.address.slot &&
+              flow_.statements[i] && binding->creation.value < flow_.expressions.size() &&
+              flow_.expressions[binding->creation.value] == expression &&
+              std::holds_alternative<FunctionExpr>(tree_.expressions[expression.value].expression), Error::kOperand);
+          budget_.Step(std::bit_width(storage->stores.size()) + 1);
+          const auto found = std::ranges::lower_bound(storage->stores, binding->slot.value, {}, [](const auto& store) {
+            return store.slot.value;
+          });
+          RequireMeaning(found != storage->stores.end() && found->slot == binding->slot &&
+              found->store == current_ && found->creation == binding->creation, Error::kOperand);
+          const auto* declaration = std::get_if<DeclarationStmt>(&tree_.statements[flow_.statements[i]->value].statement);
+          RequireMeaning(declaration && declaration->initializer == expression &&
+              declaration->form == DeclarationForm::kSendableFunction, Error::kOperand);
+          const auto symbol = declaration->symbol;
+          RequireMeaning(symbol.value < module_aliases.size() && module_aliases[symbol.value], Error::kOperand);
+          const auto& alias = tree_.modules[*module_aliases[symbol.value]];
+          RequireMeaning(alias.target == binding->target && alias.local && alias.access == ModuleAccess::kMutable,
+              Error::kOperand);
+          InputAt(0, expression);
+          Store(*flow_.statements[i], symbol, expression, input(0));
         } else if constexpr (std::is_same_v<T, analysis::ValueLexicalLoad>) {
           if (CarriedOperand(expression, next_capture)) return;
           if (ReceiverCellLoad(graph_, evaluation_, tree_.callable, analysis::OpId{static_cast<std::uint32_t>(i)})) {

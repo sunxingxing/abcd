@@ -15,6 +15,7 @@ struct FileFunction;
 struct ObjectDescriptorPlan;
 struct CarriedCapture;
 struct CaptureCells;
+struct SendableFunctionStorage;
 class FunctionContext;
 class DefaultBody;
 struct DerivedCaptureInput;
@@ -60,6 +61,13 @@ struct SendableModuleReadConstant {
   analysis::LexicalSlot slot;
   ModuleSymbol target;
   analysis::ModuleDomain domain;
+  enum class Form : std::uint8_t { kGuarded, kInitialized };
+  Form form = Form::kGuarded;
+};
+struct SendableModuleStoreConstant {
+  analysis::LexicalSlot slot;
+  ModuleSymbol target;
+  analysis::OpId creation;
 };
 struct NamedTdzConstant {
   abc::PoolIndex original;
@@ -76,7 +84,7 @@ struct CarriedExpressionCells {
   NameId value_key;
   std::span<const CarriedCapture> captures{};
 };
-using ExpressionConstant = std::variant<std::monostate, NameId, TextId, AggregateConstant, IterResultConstant, ModuleStoreConstant, SendableModuleReadConstant,
+using ExpressionConstant = std::variant<std::monostate, NameId, TextId, AggregateConstant, IterResultConstant, ModuleStoreConstant, SendableModuleReadConstant, SendableModuleStoreConstant,
     std::shared_ptr<const ClassTree>, std::shared_ptr<const NamedTdzConstant>>;
 class PhasedDerivedProjection;
 class DerivedPropertyReceivers;
@@ -122,6 +130,7 @@ struct ExpressionConstants {
   const DerivedPropertyReceivers* derived_property_receivers = nullptr;
   // The checked incoming creation edge for this phased body, if present.
   const CaptureCells* incoming_capture_cells = nullptr;
+  std::shared_ptr<const SendableFunctionStorage> sendable_function_storage;
 };
 }  // namespace abcd::source
 #endif

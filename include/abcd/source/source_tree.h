@@ -403,7 +403,12 @@ struct BlockStmt {
   std::uint32_t child_count;
   std::optional<LabelId> label;
 };
-struct DeclarationStmt { SymbolId symbol; std::optional<ExprId> initializer; };
+enum class DeclarationForm : std::uint8_t { kVariable, kSendableFunction };
+struct DeclarationStmt {
+  SymbolId symbol;
+  std::optional<ExprId> initializer;
+  DeclarationForm form = DeclarationForm::kVariable;
+};
 struct ExpressionStmt { ExprId expression; };
 struct IfStmt { ExprId condition; StmtId consequent; std::optional<StmtId> alternate; };
 // Canonical comparisons retain the original predicate ExprIds. The verified

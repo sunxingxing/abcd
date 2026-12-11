@@ -334,6 +334,7 @@ struct EvaluationPlan {
   std::optional<HoleProtocol> holes;
   std::vector<ClassInitializerCall> class_initializers;
   ClassProjection class_projection;
+  std::shared_ptr<const SendableFunctionStorage> sendable_function_storage;
   // Original install identities share the unchanged creator arena. The class
   // projection still checks that each belongs to its actual effect corridor.
   std::shared_ptr<const ClassPrivateInstallations> private_installations;
