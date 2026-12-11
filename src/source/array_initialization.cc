@@ -718,27 +718,26 @@ class Construction {
   struct InitializationOrder {
     OpId previous;
     std::optional<OpId> throwing;
-    bool share_catch;
   };
   void Event(OpId id, InitializationOrder& sequence, PhaseCorridors* corridors, bool selected = false) {
     b_.Step(); Require(selected || (effects_->after[sequence.previous.value] == id &&
         effects_->before[id.value] == EffectPredecessor{sequence.previous}), Error::kOrder);
     if (corridors && g_.ops[id.value].exceptional == ExceptionalCompletion::kMayThrow) {
-      // For a nonthrowing allocation, the common literal stage planner can
-      // save one snapshot before the expression's original first event.
-      if (corridors->HasCatchCopies(id))
-        Require(sequence.share_catch && corridors->SameCatch(sequence.throwing.value_or(id), id),
-            Error::kCatchStaging);
-      else if (sequence.throwing) Require(corridors->SameCatch(*sequence.throwing, id), Error::kCatch);
-      if (!sequence.throwing) sequence.throwing = id;
+      if (sequence.throwing)
+        Require(corridors->SameCatch(*sequence.throwing, id),
+            corridors->HasCatchCopies(id) ? Error::kCatchStaging : Error::kCatch);
+      else sequence.throwing = id;
     }
     sequence.previous = id;
   }
   void Replay(ArrayInitialization& root, ArrayInitializationPlan& plan,
       std::span<std::size_t> component, PhaseCorridors* corridors,
       std::span<const ExecutionAnchor> anchors, std::size_t& selections) {
-    InitializationOrder sequence{root.allocation, {},
-        g_.ops[root.allocation.value].exceptional == ExceptionalCompletion::kImpossible};
+    // A buffered allocation can itself throw. Include it in the same
+    // handler and snapshot proof as every later initializer event.
+    InitializationOrder sequence{root.allocation, {}};
+    if (g_.ops[root.allocation.value].exceptional != ExceptionalCompletion::kImpossible)
+      sequence.throwing = root.allocation;
     std::size_t size = 0;
     std::size_t nested_count = 0;
     const auto schedule = [&](Visit visit) {
