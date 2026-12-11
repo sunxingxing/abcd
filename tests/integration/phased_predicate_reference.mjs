@@ -809,8 +809,69 @@ async function checkSelectionInSharedArm() {
     return traces;
 }
 
+async function checkRetainedConditionInput() {
+    const body = second => `return target.send((target.test(argument) >= 0 || ${second})
+        ? argument + (flag ? "x" : "z") : "no");`;
+    const cases = {
+        preparedCall: `try { const saved = prepare(); ${body('saved >= 0')} } catch (error) { return error; }`,
+        preparedArray: `try { const saved = [prepare()]; ${body('saved[0] >= 0')} } catch (error) { return error; }`,
+        preparedOutside: `const saved = prepare(); try { ${body('saved >= 0')} } catch (error) { return error; }`,
+        lazyPreparation: `try { ${body('prepare() >= 0')} } catch (error) { return error; }`,
+    };
+    const observe = (module, test, limit, flag, fault) => {
+        const events = [];
+        const marker = {};
+        const step = (name, result) => {
+            events.push(name);
+            if (name === fault) throw marker;
+            return result;
+        };
+        const target = {
+            get send() { return step('read send', function (value) {
+                assert.equal(this, target);
+                return step('send', value);
+            }); },
+            get test() { return step('read test', function (value) {
+                assert.equal(this, target);
+                assert.equal(value, 'arg');
+                return step('test', test);
+            }); },
+        };
+        const prepare = () => step('prepare', {
+            [Symbol.toPrimitive]() { return step('coerce saved', limit); },
+        });
+        try {
+            const result = module.run(target, prepare, 'arg', flag);
+            return {events, result: result === marker ? 'caught' : result};
+        } catch (error) {
+            assert.equal(error, marker);
+            return {events, result: 'propagated'};
+        }
+    };
+    let traces = 0;
+    for (const [name, source] of Object.entries(cases)) {
+        const text = `export function run(target, prepare, argument, flag) { ${source} }`;
+        const original = await import('data:text/javascript,' + encodeURIComponent(text));
+        const input = join(compiled, name + '.js');
+        writeFileSync(input, text);
+        for (const level of [0, 2]) {
+            const output = await recover(name, 18, level, input);
+            for (const test of [-1, 1]) for (const limit of [-1, 1]) for (const flag of [false, true]) {
+                const normal = observe(original, test, limit, flag);
+                for (const fault of [undefined, ...normal.events]) {
+                    assert.deepEqual(observe(output, test, limit, flag, fault),
+                        observe(original, test, limit, flag, fault), `${name} O${level} ${fault}`);
+                    ++traces;
+                }
+            }
+        }
+    }
+    return traces;
+}
+
 async function checkPhasedPredicates() {
     let scenarios = await checkSelectionInSharedArm();
+    scenarios += await checkRetainedConditionInput();
     scenarios += await checkConditionalArgumentPrefix();
     scenarios += await checkNestedOptional();
     scenarios += await checkNestedPredicateReference();
