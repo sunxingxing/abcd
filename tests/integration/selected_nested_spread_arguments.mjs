@@ -100,6 +100,52 @@ async function observe(file, dependency, imported) {
   return rows;
 }
 
+function observeLiteralCall(make, member, early, fault) {
+  const trace = [];
+  const marker = {};
+  const event = (name, result) => {
+    trace.push(name);
+    if (name === fault) throw marker;
+    return result;
+  };
+  const invoke = function (...values) {
+    assert.equal(this, member ? hooks : undefined);
+    return event('call', values);
+  };
+  const hooks = {
+    get invoke() { return event('lookup', invoke); },
+    fail(error) {
+      if (error === marker) return event('caught', 'injected');
+      if (error instanceof ReferenceError) return event('TDZ', 'uninitialized');
+      throw error;
+    },
+  };
+  function Entry(value) {
+    assert.equal(new.target, Entry);
+    this.value = event('construct', value);
+  }
+  const iterable = name => ({
+    [Symbol.iterator]() {
+      event(name + ' iterator');
+      // The method reference must already be evaluated before this getter.
+      Object.defineProperty(hooks, 'invoke', {value() { assert.fail('repeated method lookup'); }});
+      let done = false;
+      return {next() {
+        event(name + ' next');
+        const result = {done, value: name};
+        done = true;
+        return result;
+      }};
+    },
+  });
+  let result;
+  const run = make(invoke, Entry, hooks, iterable('first'), iterable('second'), exposed => {
+    if (early) result = exposed(7);
+  });
+  if (!early) result = run(7);
+  return {result: Array.isArray(result) ? [result[0].value, result[1]] : result, trace};
+}
+
 try {
   let cases = 0;
   for (const variant of variants) {
@@ -131,6 +177,35 @@ try {
         assert.notDeepEqual(await observe(mutant, imports, variant.imported), expected);
       }
       cases += expected.length;
+    }
+  }
+  for (const member of [false, true]) for (const opt of [0, 2]) {
+    const name = `literal-${member ? 'member' : 'value'}-spread-O${opt}`;
+    const input = join(directory, name + '.mjs');
+    const source = `export function make(invoke, Entry, hooks, first, second, expose) {
+      const run = value => {
+        try { return [new Entry(value), ${member ? 'hooks.invoke' : 'invoke'}(...a, ...b)]; }
+        catch (error) { return hooks.fail(error); }
+      };
+      expose(run);
+      let a = first, b = second;
+      return run;
+    }`;
+    writeFileSync(input, source);
+    const abc = join(directory, name + '.abc');
+    execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+      `--opt-level=${opt}`, `--output=${abc}`, input]);
+    const output = join(directory, name);
+    execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+    const record = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8')).records.find(row => row.source_status !== 2);
+    assert.ok(record?.source_complete, `${name}: ${JSON.stringify(record?.source_failure)}`);
+    const {make: actual} = await load(join(output, record.source));
+    const {make: expected} = await load(input);
+    for (const early of [false, true]) for (const fault of [undefined, 'construct', 'lookup',
+      'first iterator', 'first next', 'second iterator', 'second next', 'call']) {
+      assert.deepEqual(observeLiteralCall(actual, member, early, fault),
+        observeLiteralCall(expected, member, early, fault), `${name}/${early}/${fault}`);
+      ++cases;
     }
   }
   console.log(`${cases} behavior comparisons`);
