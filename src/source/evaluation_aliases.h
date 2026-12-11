@@ -59,10 +59,12 @@ enum class SnapshotRead : std::uint8_t { kBeforeCopy, kCurrent };
     SnapshotRead = SnapshotRead::kBeforeCopy);
 // Checks local copy equations/flat roots against independently checked
 // phi/copy SCC identities. A caller can lend the proof from cell verification.
+// A downstream checker can take ownership of the independently built map.
 [[nodiscard]] std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationAliases(
     const analysis::ValueProgram& graph, const EvaluationPlan& plan, analysis::SemanticBudget budget,
     const analysis::DominatorTree* dominators = nullptr,
     const VerifiedPhiCopies* verified = nullptr,
-    const VerifiedCellEvaluation* verified_cells = nullptr);
+    const VerifiedCellEvaluation* verified_cells = nullptr,
+    std::vector<analysis::ValueId>* retained_identities = nullptr);
 }  // namespace abcd::source
 #endif

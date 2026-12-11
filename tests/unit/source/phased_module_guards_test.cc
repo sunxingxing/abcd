@@ -202,11 +202,12 @@ void Run(std::uint32_t count, bool caught, bool wide, bool external, abc::Profil
     test::Check(rejected.reads.empty() && rejected.loads.empty());
   }
 }
-enum class SnapshotSource { kOriginal, kRecopiedPhi, kIdentityPhi };
+enum class SnapshotSource { kOriginal, kRecopiedPhi, kIdentityPhi, kForwardedPhi };
 void Snapshots(abc::ProfileId profile, std::ostream* output,
                SnapshotSource input_source = SnapshotSource::kOriginal) {
   const bool recopy = input_source == SnapshotSource::kRecopiedPhi;
   const bool identity = input_source == SnapshotSource::kIdentityPhi;
+  const bool forwarded = input_source == SnapshotSource::kForwardedPhi;
   constexpr auto kGuard = abc::Opcode::kTHROW_UNDEFINEDIFHOLEWITHNAME_PREF_ID16;
   constexpr unsigned kByteBits = 8;
   const auto op = [](abc::Opcode value) { return static_cast<std::uint8_t>(value); };
@@ -217,18 +218,27 @@ void Snapshots(abc::ProfileId profile, std::ostream* output,
     body_bytes = {op(abc::Opcode::kLDA_V8), 2, op(abc::Opcode::kJEQZ_IMM8), 6,
         op(abc::Opcode::kMOV_V4_V4), 0x30, op(abc::Opcode::kJMP_IMM8), 4,
         op(abc::Opcode::kMOV_V4_V4), 0x30};
-  } else if (recopy) {
+  } else if (recopy || forwarded) {
     // A branch selects the value in v1. The spill into v0 is materialized
     // before the checked read, and again between its two raw throw ports.
     body_bytes = {op(abc::Opcode::kLDA_V8), 2, op(abc::Opcode::kJEQZ_IMM8), 6,
         op(abc::Opcode::kMOV_V4_V4), 0x31, op(abc::Opcode::kJMP_IMM8), 4,
-        op(abc::Opcode::kMOV_V4_V4), 0x41, op(abc::Opcode::kMOV_V4_V4), 0x10};
+        op(abc::Opcode::kMOV_V4_V4), 0x41};
+    if (forwarded) {
+      // Both inputs of the second phi carry the current value of the first.
+      // Guard staging reads that first phi through a new copy.
+      body_bytes.insert(body_bytes.end(), {op(abc::Opcode::kLDA_V8), 2,
+          op(abc::Opcode::kJEQZ_IMM8), 6, op(abc::Opcode::kMOV_V4_V4), 0x10,
+          op(abc::Opcode::kJMP_IMM8), 4, op(abc::Opcode::kMOV_V4_V4), 0x10});
+    } else {
+      body_bytes.insert(body_bytes.end(), {op(abc::Opcode::kMOV_V4_V4), 0x10});
+    }
   } else {
     body_bytes = {op(abc::Opcode::kLDA_V8), 1, op(abc::Opcode::kSTA_V8), 0};
   }
   const auto protected_pc = static_cast<std::uint32_t>(body_bytes.size());
   body_bytes.insert(body_bytes.end(), {op(abc::Opcode::kLDEXTERNALMODULEVAR_IMM8), 0});
-  if (recopy || identity)
+  if (recopy || identity || forwarded)
     body_bytes.insert(body_bytes.end(), {op(abc::Opcode::kMOV_V4_V4),
         static_cast<std::uint8_t>(identity ? 0x30 : 0x10)});
   body_bytes.insert(body_bytes.end(), {
@@ -245,7 +255,8 @@ void Snapshots(abc::ProfileId profile, std::ostream* output,
   abc::CatchHandler handler; handler.offset = {handler_pc};
   handler.length = static_cast<std::uint32_t>(body_bytes.size()) - handler_pc;
   body.tries.push_back(region); body.handlers.push_back(handler);
-  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(recopy || identity ? 2 : 1, recopy || identity ? 3 : 1, {}));
+  const bool branch = recopy || identity || forwarded;
+  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(branch ? 2 : 1, branch ? 3 : 1, {}));
   const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, profile, frame.registers));
   IdfQuota work{kDefaultSemanticWork};
   const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, work));
@@ -270,8 +281,9 @@ void Snapshots(abc::ProfileId profile, std::ostream* output,
     const auto read = std::get<ValueModuleRead>(graph.ops[pair.read.value].operation);
     bindings.push_back({pair, read, {{1}, {read.slot.value}}});
   }
-  const auto evaluation = std::get<EvaluationPlan>(BuildPhasedEvaluationPlan(
-      graph, {}, IncomingCells::kReject, {}, bindings));
+  const auto planned = BuildPhasedEvaluationPlan(graph, {}, IncomingCells::kReject, {}, bindings);
+  test::Check(std::holds_alternative<EvaluationPlan>(planned));
+  const auto& evaluation = std::get<EvaluationPlan>(planned);
   test::Check(evaluation.exceptions && !evaluation.exceptions->slots.empty());
   const auto phi_read = graph.ops.size() - 2;
   const auto phi = std::get<ValueId>(graph.uses[graph.ops[phi_read].first_use.value].operand);
@@ -284,7 +296,7 @@ void Snapshots(abc::ProfileId profile, std::ostream* output,
   test::Check(std::get<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, mutable_alias)) == EvaluationError::kOwnership);
   // A producer used by catch staging cannot be elided even if its normal
   // consumers disappear. Preserve the old value when the next module read throws.
-  if (!recopy && !identity) {
+  if (!branch) {
     auto discarded_snapshot = evaluation;
     constexpr std::size_t kInitialStore = 1;
     discarded_snapshot.operations[kInitialStore] = {EvaluationKind::kElidedPure};
@@ -381,6 +393,10 @@ int main(int argc, char** argv) {
   if (emit) std::cout << "export const recopiedSnapshots = [\n";
   for (auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206,
                        abc::ProfileId::kDynamic1301}) Snapshots(profile, emit ? &std::cout : nullptr, SnapshotSource::kRecopiedPhi);
+  if (emit) std::cout << "];\n";
+  if (emit) std::cout << "export const forwardedSnapshots = [\n";
+  for (auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206,
+                       abc::ProfileId::kDynamic1301}) Snapshots(profile, emit ? &std::cout : nullptr, SnapshotSource::kForwardedPhi);
   if (emit) std::cout << "];\n";
   if (emit) std::cout << "export const properties = [\n";
   for (auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206,
