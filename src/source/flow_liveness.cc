@@ -126,16 +126,24 @@ std::variant<LivenessResult,TreeStructureError> Solve(
     if(roots==Roots::kObservable)for(std::size_t i=0;i<flow.discarded.size();++i) {
       budget.Step();if(flow.discarded[i].effect==ExpressionEvaluation::kRequired)retain({static_cast<std::uint32_t>(i)});
     }
-    // A checked result snapshot remains a write obligation when the normal
-    // value is unused. Reuse the physical commit already indexed for counts.
-    if (roots == Roots::kObservable) for (const auto& boundary : flow.result_stage_boundaries) {
-      budget.Step();
-      if (!boundary.write) continue;
-      RequireTree(boundary.point.value < flow.events.size(), Error::kOwnership);
-      const auto& event = flow.events[boundary.point.value];
+    // Both kinds of verified catch snapshot retain the physical write even
+    // when the optimized normal path has no read of the saved value.
+    const auto retain_stage = [&](FlowPoint point) {
+      RequireTree(point.value < flow.events.size(), Error::kOwnership);
+      const auto& event = flow.events[point.value];
       RequireTree(event.definition && event.definition->value < flow.definitions.size() &&
-          flow.definitions[event.definition->value].point == boundary.point, Error::kOwnership);
+          flow.definitions[event.definition->value].point == point, Error::kOwnership);
       retain_definition(*event.definition, event);
+    };
+    if (roots == Roots::kObservable) {
+      for (const auto& boundary : flow.stage_boundaries) {
+        budget.Step();
+        if (boundary.kind == FlowStageBoundaryKind::kStage) retain_stage(boundary.point);
+      }
+      for (const auto& boundary : flow.result_stage_boundaries) {
+        budget.Step();
+        if (boundary.write) retain_stage(boundary.point);
+      }
     }
     if(roots==Roots::kObservable)for(const auto& point:flow.original_exception_evaluations) {
       budget.Step();if(!point)continue;

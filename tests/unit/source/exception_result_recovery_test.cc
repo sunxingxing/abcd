@@ -277,6 +277,28 @@ void RetainedWrites() {
   test::Check(std::holds_alternative<DefinitionElisions>(built));
   test::Check(std::get<DefinitionElisions>(built).writes.size() == 2);
 }
+void RetainedBeforeSnapshots() {
+  Fixture fixture(2, false);
+  auto& flow = fixture.flow;
+  auto& original = fixture.original;
+  // No source read currently needs either storage slot. A verified Before
+  // boundary still consumes the first write. The expression boundary alone
+  // carries no write obligation for the second.
+  for (std::uint32_t i = 0; i < flow.definitions.size(); ++i) {
+    auto& definition = flow.definitions[i];
+    original.definitions.Find(*definition.write)->origin =
+        OriginalSavedDefinition{analysis::IntegerLiteral{7}, analysis::OpId{i * 2 + 1}};
+    flow.events[definition.point.value].discarded = DiscardedId{i};
+    flow.discarded.push_back({StmtId{i}, ExpressionEvaluation::kInert, SymbolId{i}, *definition.write});
+  }
+  flow.stage_boundaries = {
+      {flow.definitions[0].point, ExprId{0}, FlowStageBoundaryKind::kStage},
+      {flow.definitions[1].point, ExprId{1}, FlowStageBoundaryKind::kExpression},
+  };
+  const auto demand = std::get<FlowDemand>(AnalyzeFlowDemand(flow));
+  test::Check(demand.definitions[0] && demand.retained[0] &&
+      !demand.definitions[1] && !demand.retained[1]);
+}
 void InitializedGuardExclusion() {
   enum class Change { kNone, kMissingRoute, kDifferentRead, kDifferentHandler, kLiveThrow };
   for (const auto change : {Change::kNone, Change::kMissingRoute, Change::kDifferentRead,
@@ -483,6 +505,7 @@ int main() {
   EquivalentResultLiterals();
   EquivalentReceiverSnapshots();
   RetainedWrites();
+  RetainedBeforeSnapshots();
   InitializedGuardExclusion();
   ActionRegionStageDemand();
   ResourceOnlyStageExclusion();
