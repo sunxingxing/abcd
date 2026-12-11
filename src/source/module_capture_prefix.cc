@@ -3,9 +3,11 @@
 
 #include "module_capture_prefix.h"
 #include "module_binding_name.h"
+#include "abcd/analysis/value_environment.h"
 #include "abcd/corpus/abc_file.h"
 #include <algorithm>
 #include <bit>
+#include <limits>
 #include <new>
 #include <stdexcept>
 namespace abcd::source {
@@ -55,24 +57,47 @@ std::variant<std::optional<ModuleCapturePrefix>, ModulePrefixError> ModuleCaptur
     auto bytes=budget.bytes-used;
     auto work=budget.work;
     const auto step=[&](std::size_t n=1){if(n>work)throw Error::kWorkLimit;work-=n;};
-    for (std::size_t i=0;i<instructions.size();++i) {
-      step(); bool bad=true;
-      const auto& operation=instructions[i].operation;
-      if (std::holds_alternative<analysis::LexicalStore>(operation) ||
-          (std::holds_alternative<analysis::ScalarAssignment>(operation) &&
-           instructions[i].effects.normal == analysis::LanguageEffect::kNone)) bad=false;
-      if (const auto* store=std::get_if<analysis::ModuleStore>(&operation)) bad=store->slot.value>=slots->locals.size();
-      if (const auto* creation=std::get_if<analysis::FunctionCreation>(&operation)) {
-        step(std::bit_width(index.regions.size())+std::bit_width(index.methods.size())+1);
-        const auto target=abc::ResolveMethodTarget(file,header,index,lookup,method.offset,creation->method);
-        if (const auto* error=std::get_if<abc::MetadataError>(&target))
-          return *error==abc::MetadataError::kFileChanged ? Error::kChanged :
-              *error==abc::MetadataError::kResourceLimit ? Error::kResourceLimit : Error::kRead;
-        const auto* resolved=std::get_if<abc::MethodTarget>(&target);
-        bad=creation->kind!=analysis::CreationKind::kFunction ||
-            !PrivateCaptureCreation(index, resolved, input.Record());
+    {
+      std::optional<analysis::EnvironmentFlow> sendable;
+      bool sendable_checked = false;
+      for (std::size_t i=0;i<instructions.size();++i) {
+        step(); bool bad=true;
+        const auto& operation=instructions[i].operation;
+        if (std::holds_alternative<analysis::LexicalStore>(operation) ||
+            std::holds_alternative<analysis::PushSendableEnvironment>(operation) ||
+            (std::holds_alternative<analysis::ScalarAssignment>(operation) &&
+             instructions[i].effects.normal == analysis::LanguageEffect::kNone)) bad=false;
+        if (const auto* store=std::get_if<analysis::ModuleStore>(&operation)) bad=store->slot.value>=slots->locals.size();
+        if (const auto* store = std::get_if<analysis::SendableStore>(&operation)) {
+          if (!sendable_checked) {
+            sendable_checked = true;
+            auto topology = analysis::BuildSemanticSendableEnvironments(input.Input(), {bytes, work});
+            if (auto* found = std::get_if<analysis::SemanticSendableEnvironments>(&topology)) {
+              step(found->work);
+              sendable.emplace(std::move(found->flow));
+            } else {
+              const auto error = std::get<analysis::ValueEnvironmentError>(topology);
+              if (error == analysis::ValueEnvironmentError::kResourceLimit) return Error::kResourceLimit;
+              if (error == analysis::ValueEnvironmentError::kWorkLimit) return Error::kWorkLimit;
+            }
+          }
+          // The pinned interpreter stores directly into SendableEnv. Only
+          // allocations in this entry may qualify as its private writes.
+          step(std::numeric_limits<std::uint32_t>::digits);
+          bad = !sendable || !WritesLocalSendableSlot(*sendable, i, store->address);
+        }
+        if (const auto* creation=std::get_if<analysis::FunctionCreation>(&operation)) {
+          step(std::bit_width(index.regions.size())+std::bit_width(index.methods.size())+1);
+          const auto target=abc::ResolveMethodTarget(file,header,index,lookup,method.offset,creation->method);
+          if (const auto* error=std::get_if<abc::MetadataError>(&target))
+            return *error==abc::MetadataError::kFileChanged ? Error::kChanged :
+                *error==abc::MetadataError::kResourceLimit ? Error::kResourceLimit : Error::kRead;
+          const auto* resolved=std::get_if<abc::MethodTarget>(&target);
+          bad=creation->kind!=analysis::CreationKind::kFunction ||
+              !PrivateCaptureCreation(index, resolved, input.Record(), true);
+        }
+        invalid[i+1]=invalid[i]+bad;
       }
-      invalid[i+1]=invalid[i]+bad;
     }
     ModuleCapturePrefix result;
     using Prefix=decltype(result.prefixes_)::value_type;

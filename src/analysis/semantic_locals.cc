@@ -214,7 +214,13 @@ std::variant<LocalAccessPlan, SemanticProofFailure> ProveLocalAccesses(
             method.instructions[i].effects.normal == LanguageEffect::kNone)) {
         unexposed.reset();
         if (std::holds_alternative<ModuleStore>(operation)) published = true;
-        else { module_prefix.reset(); published = false; }
+        else if (!std::holds_alternative<PushSendableEnvironment>(operation) &&
+                 !std::holds_alternative<SendableStore>(operation)) {
+          module_prefix.reset(); published = false;
+        }
+        // A module prefix candidate still needs the source owner's synchronous
+        // entry proof and independent Sendable slot bounds. Neither operation
+        // is evidence for an unexposed prefix in an arbitrary function.
       }
       const bool captures = CapturesEnvironment(operation);
       bool read_only = false;
