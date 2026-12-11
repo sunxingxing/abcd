@@ -31,7 +31,7 @@ console.log(JSON.stringify({early:m.early,late:m.late,trace:globalThis.trace}));
       const actual = run(source); assert.equal(actual.status, 0, actual.stderr);
       assert.equal(actual.stdout, expected.stdout, label + '/' + name);
       const text = readFileSync(source, 'utf8');
-      const declaration = /^let (\$\w+) = 42;$/m.exec(text);
+      const declaration = /^let (\b[A-Za-z_]\w*) = 42;$/m.exec(text);
       assert.ok(declaration, 'deferred cell declaration retained');
       const cell = declaration[1];
       const mutations = [
@@ -45,8 +45,8 @@ console.log(JSON.stringify({early:m.early,late:m.late,trace:globalThis.trace}));
         mutations.push(changed);
       }
       if (name === 'read') {
-        assert.ok(/\$exception\d+ = 7;/.test(text), 'catch state staging is exercised');
-        mutations.push(text.replace(/(\$exception\d+ = )7(;)/, '$19$2'));
+        assert.ok(/exception\d+ = 7;/.test(text), 'catch state staging is exercised');
+        mutations.push(text.replace(/(exception\d+ = )7(;)/, '$19$2'));
       }
       for (const [i, mutant] of mutations.entries()) {
         assert.notEqual(mutant, text);

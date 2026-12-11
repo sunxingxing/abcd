@@ -59,11 +59,11 @@ console.log(JSON.stringify(runs));
     const text=readFileSync(files[0],'utf8');
     const mutations=[
       text.replaceAll('return "early";','void 0;'),
-      text.replace(/(\$\w+\.continuing\(\);)/g,'$1 $1'),
-      text.replace(/!(\$\w+\.first\(\)) \|\| !(\$\w+\.second\(\))/g,'!($1 & $2)'), // Eager second condition.
-      text.replace(/(\$\w+)\.tail\(\);/g,'if (false) $1.tail();'),
+      text.replace(/(\b[A-Za-z_]\w*\.continuing\(\);)/g,'$1 $1'),
+      text.replace(/!(\b[A-Za-z_]\w*\.first\(\)) \|\| !(\b[A-Za-z_]\w*\.second\(\))/g,'!($1 & $2)'), // Eager second condition.
+      text.replace(/(\b[A-Za-z_]\w*)\.tail\(\);/g,'if (false) $1.tail();'),
       text.replaceAll('.left();','.right();'),
-      text.replace(/\.caught\(\$\w+\.name\)/g,'.caught("wrong")'),
+      text.replace(/\.caught\(\b[A-Za-z_]\w*\.name\)/g,'.caught("wrong")'),
     ];
     for (const [i,changed] of mutations.entries()) {
       assert.notEqual(changed,text,'mutation must apply: '+i);
@@ -72,7 +72,7 @@ console.log(JSON.stringify(runs));
       assert.ok(result.status!==0 || result.stdout!==expected.stdout,'undetected mutation: '+i);
     }
     const finalText=readFileSync(files[1],'utf8');
-    const changedFinal=finalText.replace(/\$\w+\["finally"\]\(\);/g,'void 0;');
+    const changedFinal=finalText.replace(/\b[A-Za-z_]\w*\["finally"\]\(\);/g,'void 0;');
     assert.notEqual(changedFinal,finalText,'finally mutation must apply');
     const finalMutant=join(dir,label+'-finally.mjs'); writeFileSync(finalMutant,changedFinal);
     const result=run(files[0],finalMutant);

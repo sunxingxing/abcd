@@ -355,7 +355,7 @@ int main(int argc,char**) {
     std::ostringstream text;const auto printed=PrintFunctionTree(syntax.tree,text);
     Check(std::holds_alternative<PrintedFunction>(printed));
     const auto range=std::get<PrintedFunction>(printed).statements[transfer.value];
-    Check(text.str().substr(range.begin,range.end-range.begin).find("continue $loop")!=std::string::npos);
+    Check(text.str().substr(range.begin,range.end-range.begin).find("continue loop")!=std::string::npos);
   }
   Syntax syntax(201,false,true,true);const auto plan=std::get<NullishSyntax>(PlanNullishSyntax(syntax.tree));
   analysis::SemanticBudget exact;exact.bytes=plan.allocated_bytes;exact.work=plan.work;

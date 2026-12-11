@@ -39,7 +39,7 @@ try {
   const textAt = offset => methodPositions.filter(span => span.pc === offset && span.origin_kind === 'instruction')
     .map(span => bytes.subarray(span.begin[0], span.end[0]).toString());
   const [selection] = textAt(pc);
-  assert.match(selection, /^\(\$frameClosed \? function\(\) \{ "use sendable"; \}\.constructor : \$local\d+\)$/);
+  assert.match(selection, /^\(frameClosed \? function\(\) \{ "use sendable"; \}\.constructor : local\d+\)$/);
   assert.ok(textAt(556).some(text => text.endsWith('.isClosed')));
   assert.ok(textAt(576).some(text => text.endsWith('.close')));
   assert.ok(textAt(580).some(text => text.endsWith('.close()')));

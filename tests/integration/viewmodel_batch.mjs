@@ -64,7 +64,7 @@ async function models(source, name, dependencyName, field, methods) {
   for (const method of methods) {
     const sliced = ['getWelfareList', 'getSectionProductList', 'getFlashSaleProductList'].includes(method);
     const body = C.prototype[method].toString();
-    assert.ok(!body.includes('$value') && !body.includes('.call('), `${name}.${method} must use native member syntax`);
+    assert.ok(!/\bvalue\d+\b/.test(body) && !body.includes('.call('), `${name}.${method} must use native member syntax`);
     assert.ok(body.includes(`.${field}`) && body.includes(`.${method}(`));
     if (sliced) assert.ok(body.includes('.slice('));
     for (const count of [undefined, -1, 0, 1, 9, NaN, { valueOf() { trace.push('count'); return 2; } }]) {
@@ -179,7 +179,7 @@ try {
     // Safe class-self scopes use native declarations. A discarded own
     // prototype read must not force a carrier or naming wrapper.
     assert.match(source, new RegExp(`\\bclass ${name} \\{`));
-    assert.doesNotMatch(source, /^\$value\d+\.prototype;$/m);
+    assert.doesNotMatch(source, /^value\d+\.prototype;$/m);
     const paired = stripTypeScriptTypes(readFileSync(join(root, app, paths.get(entity)), 'utf8'));
     const exercise = entity === 44106 ? tabs : entity === 30839 ? cards : s => models(s, name, dependency, field, methods);
     assert.deepEqual(await exercise(source), await exercise(paired));

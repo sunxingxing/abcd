@@ -44,7 +44,7 @@ for (const profile of ['1202', '1206', '1301']) {
     const generated = execFileSync(process.argv[2], [self ? '--anonymous-function' : '--anonymous', profile], {encoding: 'utf8'});
     assert.equal(generated.includes('*default*'), false);
     assert.match(generated, /let \$default\$\$\$0 =/); // User local spelling survives.
-    assert.match(generated, /let \$default\$\$\$\$0 =/); // Generated binding does not shadow it.
+    assert.match(generated, /let defaultValue0 =/); // Generated binding does not shadow it.
     const reference = `
       import './side.mjs';
       import {value as input, mutate} from './dep.mjs';
@@ -113,7 +113,7 @@ for (const profile of ['1202', '1206', '1301']) {
     if (readsDefault) {
       // Replacing the captured slot with a later live import is legal syntax
       // but changes the object returned by construction after dep mutation.
-      const mutation = generated.replace('return $default$$$$0;', 'return input;');
+      const mutation = generated.replace('return defaultValue0;', 'return input;');
       assert.notEqual(mutation, generated); new vm.SourceTextModule(mutation);
       await assert.rejects(observeClass(mutation, true, {}));
     } else assert.match(generated, /export default input;/);

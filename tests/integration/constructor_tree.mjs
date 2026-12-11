@@ -10,7 +10,7 @@ assert.equal(createHash('sha256').update(readFileSync(abc)).digest('hex'),
 const run = spawnSync(tool, [abc], {encoding: 'utf8', timeout: 60_000});
 assert.equal(run.status, 0, run.stderr);
 assert.match(run.stdout, /^constructor\(\)\s*\{/);
-assert.doesNotMatch(run.stdout, /\$value|function\s/);
+assert.doesNotMatch(run.stdout, /\bvalue\d+\b|function\s/);
 // Only constructor behavior is compared. The reference's static fields are not
 // implemented by this fragment and are deliberately outside this assertion.
 async function load(source) {

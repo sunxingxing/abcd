@@ -272,7 +272,7 @@ export async function verifyEntryAbilities(records) {
     const callbackReceiver = editExpression(source,
       node => node.type === 'ArrowFunctionExpression' && node.params.length === 1 && node.params[0].name === 'windowSize',
       (node,text) => 'function(windowSize) ' + text(node.body))
-      .replace(/\$local\d+\.updateBreakpoint\(windowSize\.width\)/,'this.updateBreakpoint(windowSize.width)');
+      .replace(/local\d+\.updateBreakpoint\(windowSize\.width\)/,'this.updateBreakpoint(windowSize.width)');
     assert.notEqual(callbackReceiver,source); new vm.SourceTextModule(callbackReceiver);
     await assert.rejects(async () => assert.deepEqual(await observe(callbackReceiver,app,{concurrent:true,reverse:true}),
       await observe(reference,app,{concurrent:true,reverse:true})),error => error instanceof assert.AssertionError); ++mutations;

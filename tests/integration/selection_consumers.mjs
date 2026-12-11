@@ -59,13 +59,13 @@ try {
   assert.equal(multiIns.filter(i=>i.opcode===0x13fb).length,6);
   assert.equal(multiIns.filter(i=>i.opcode===0x14fb).length,2);
   for(const mode of modes){const actual=run(file,mode);assert.equal(actual.status,0,actual.stderr);assert.equal(actual.stdout,expected.get(mode),label+'/'+mode);}
-  const mutations=[text.replaceAll('.p','.wrong'),text.replaceAll('"default"','"wrong"'),text.replaceAll(' && ',' || '),text.replace(/(\$\w+\.p)/g,'($1, $1)')];
+  const mutations=[text.replaceAll('.p','.wrong'),text.replaceAll('"default"','"wrong"'),text.replaceAll(' && ',' || '),text.replace(/(\b[A-Za-z_]\w*\.p)/g,'($1, $1)')];
   for(const [i,mutant] of mutations.entries()) {assert.notEqual(mutant,text);const file=join(dir,label+'-mutant'+i+'.mjs');writeFileSync(file,mutant);assert.ok(modes.some(mode=>{const actual=run(file,mode);return actual.status!==0||actual.stdout!==expected.get(mode);}));}
   const memberOutput=join(dir,label+'-member');const b=spawnSync(structure,[join(fixtures,'member.abc'),memberOutput,'--value-source',...flags],{encoding:'utf8'});assert.equal(b.status,0,b.stderr);
   const member=JSON.parse(readFileSync(join(memberOutput,'manifest.json'))).records.find(r=>r.source_status!==2);assert.equal(member.source_status,0,JSON.stringify(member));
   const memberFile=join(memberOutput,member.source);assert.equal(memberRun(memberFile),memberExpected);
-  const memberText=readFileSync(memberFile,'utf8');assert.match(memberText,/\$arg0\.send\(/);assert.ok(memberText.includes(' && '));
-  const wrong=join(dir,label+'-member-wrong.mjs');writeFileSync(wrong,memberText.replaceAll('$arg0.send(','(0, $arg0.send)('));assert.notEqual(memberRun(wrong),memberExpected);
+  const memberText=readFileSync(memberFile,'utf8');assert.match(memberText,/arg0\.send\(/);assert.ok(memberText.includes(' && '));
+  const wrong=join(dir,label+'-member-wrong.mjs');writeFileSync(wrong,memberText.replaceAll('arg0.send(','(0, arg0.send)('));assert.notEqual(memberRun(wrong),memberExpected);
   writeFileSync(wrong,memberText.replace(' && ',' || '));assert.notEqual(memberRun(wrong),memberExpected);
  }
  console.log('selection_consumers_cli_test: 42 original differential executions, 22 new member scenarios, 12 detected mutants; joint member calls complete under both contracts');

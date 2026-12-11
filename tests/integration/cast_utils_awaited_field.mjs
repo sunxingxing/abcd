@@ -46,7 +46,7 @@ function recoveredCall(entity, method, awaitShort, field, invoke, shortMethod) {
   const connected = /isConnected: ([\w$]+),/.exec(chunk(call))?.[1];
   const symbol = /selectedIconName: ([\w$]+) \?/.exec(chunk(call))?.[1];
   assert.ok(item && saved && connected && symbol);
-  return new AsyncFunction(receiver, item, owner, '$arg2', connected, symbol, 'deviceInfo',
+  return new AsyncFunction(receiver, item, owner, 'arg2', connected, symbol, 'deviceInfo',
     'DeviceSource', 'AVCastPickerDeviceIconName', `let ${saved[1]}, ${saved[2]}; ${chunk(call)};`);
 }
 

@@ -37,7 +37,7 @@ function recover() {
   assert.ok(wait.begin[0] < account.begin[0] && account.end[0] <= wait.end[0]);
 
   const expression = source.subarray(call.begin[0], call.end[0]).toString();
-  const bindings = [...new Set(expression.match(/\$[\w$]+/g))];
+  const bindings = [...new Set(expression.match(/\b(?:arg|local|binding|value|result|update|error|exception|sentinel|key)\d+\b/g))];
   assert.equal(bindings.length, 2, expression);
   const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
   return new AsyncFunction('WantAgentUtil', 'CommonUtil', 'AlarmServiceType', ...bindings,

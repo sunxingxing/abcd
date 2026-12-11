@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import vm from 'node:vm';
 const run = spawnSync(process.argv[2], ['--source'], { encoding: 'utf8' });
 assert.equal(run.status, 0, run.stderr);
-assert.doesNotMatch(run.stdout, /INCOMPLETE|\$value/);
+assert.doesNotMatch(run.stdout, /INCOMPLETE|\bvalue\d+\b/);
 const create = vm.runInNewContext(`(${run.stdout})`);
 const a = create(), b = create();
 assert.ok(Array.isArray(a));

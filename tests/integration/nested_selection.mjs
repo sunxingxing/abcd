@@ -69,7 +69,7 @@ for (const layout of [{option: '--source', depth: 2, oracle: shallow},
   {option: '--split-source', depth: 2, oracle: shallow},
   {option: '--deep-source', depth: 7, oracle: deep}, {option: '--siblings-source', siblings: true, oracle: siblings}]) {
   const source = execFileSync(tool, [layout.option], {encoding: 'utf8'});
-  assert.ok(!source.includes('if (') && !source.includes('.call(') && !source.includes('$phi'));
+  assert.ok(!source.includes('if (') && !source.includes('.call(') && !/\bresult\d+\b/.test(source));
   const generated = runInNewContext(`({fn: ${source}, prototype: Object.prototype})`);
   for (const flag of values) for (const leaf of values)
     for (const options of [{}, {replace: true}, {flip: true}, {replace: true, flip: true},

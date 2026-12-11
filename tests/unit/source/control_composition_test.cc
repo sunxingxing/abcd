@@ -283,7 +283,7 @@ void Emit(const abc::MethodBody& body, abc::ProfileId profile, std::uint32_t loc
   if (expect_finalizer && stage != CompositionStage::kHoleFinally) {
     // Reserve an existing spelling. Source parameter names currently exclude
     // the '$' namespace, but recovery must not assume every input name does.
-    syntax.names = {u"$completion0"};
+    syntax.names = {u"completion0"};
   }
   const ExpressionConstants resolved{constants, static_cast<std::uint32_t>(syntax.names.size()), 1, TextId{0}};
   const ExceptionTreeInput context{body, input, regions, control};

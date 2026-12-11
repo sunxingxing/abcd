@@ -1,3 +1,4 @@
+#include "../../support/source/numbered_name.h"
 #include "../../../src/source/function_tree.h"
 #include "../../../src/source/function_values.h"
 #include "../../support/analysis/pure_control_oracle.h"
@@ -2225,7 +2226,7 @@ void InvocationBindingTrees() {
     std::ostringstream text;
     const auto printed = PrintFunctionTree(tree, text);
     Check(std::holds_alternative<PrintedFunction>(printed));
-    Check(text.str().find("$value") == std::string::npos);
+    Check(!abcd::test::HasNumberedName(text.str(), "value"));
     if (evaluation.operations[0].kind == EvaluationKind::kRoot) {
       const auto range = std::get<PrintedFunction>(printed).expressions[source.value];
       Check(range.begin == range.end);
@@ -2410,7 +2411,7 @@ void RetainedReceiverTrees() {
     if (!initialized) {
       std::ostringstream text;
       Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree, text)));
-      Check(text.str().find("$value") == std::string::npos);
+      Check(!abcd::test::HasNumberedName(text.str(), "value"));
     }
   }
 }

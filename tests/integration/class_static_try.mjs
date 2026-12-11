@@ -131,8 +131,8 @@ async function compareFieldOperands() {
   };`;
   writeFileSync(join(directory, 'operand-dependency.mjs'), dependency);
   const dependencyUrl = pathToFileURL(join(directory, 'operand-dependency.mjs')).href;
-  const erase = text => text.replace(/^(?:\/\* Sendable storage.*\*\/|declare namespace \$ArkStorage.*)\n/gm, '')
-    .replace(/static keys: (?:library\.Array<string>|\$ArkStorage\d+\.Generic) = /g, 'static keys = ')
+  const erase = text => text.replace(/^(?:\/\* Sendable storage.*\*\/|declare namespace ArkStorage.*)\n/gm, '')
+    .replace(/static keys: (?:library\.Array<string>|ArkStorage\d+\.Generic) = /g, 'static keys = ')
     .replace('"./operand-dependency.mjs"', JSON.stringify(dependencyUrl));
   let cases = 0;
   for (const operands of [['first', 'second'], ['first', 'second', 'third']]) {

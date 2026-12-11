@@ -17,7 +17,7 @@ if (selectionBarrier) {
   assert.ok(source.includes('.after'));
   assert.doesNotMatch(source, /\.__proto__ = \([^;]* \? /);
 }
-if (directRead) assert.match(source, /\["__proto__"\]: \$arg0\.value/);
+if (directRead) assert.match(source, /\["__proto__"\]: arg0\.value/);
 const recovered = Function(`return ${source}`)();
 // Independent bytecode behavior: the scalar fixture uses false/number zero;
 // computed fixtures explicitly apply ToBoolean. Buffered own-field definitions

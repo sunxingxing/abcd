@@ -57,7 +57,7 @@ try {
  trace.push('call:before');const p=m.before(trace);trace.push('returned:'+String(p instanceof Promise));queueMicrotask(()=>trace.push('micro:before'));try{await p}catch(e){values.push(e.constructor.name)}
  console.log(JSON.stringify({values,trace}));`);
  const expected=run(process.execPath,[harness,original]);assert.equal(run(process.execPath,[harness,recovered]),expected);
- const mutation=join(dir,'mutation.mjs');writeFileSync(mutation,source.replace('return $arg0;', 'return 31;'));
+ const mutation=join(dir,'mutation.mjs');writeFileSync(mutation,source.replace('return arg0;', 'return 31;'));
  assert.notEqual(run(process.execPath,[harness,mutation]),expected,'wrong Promise resolution mutation');
  run(process.execPath,['--check',recovered]);
  // Round 78 independently proves this wrapper's formerly-unproved catch

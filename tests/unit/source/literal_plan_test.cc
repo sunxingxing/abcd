@@ -1,3 +1,4 @@
+#include "../../support/source/numbered_name.h"
 #include "../../../src/analysis/value_flow.h"
 #include "../../../src/source/literal_plan.h"
 #include "../../../src/source/function_tree.h"
@@ -960,7 +961,7 @@ void LateModuleProperties(bool print = false) {
     const auto& tree = std::get<ConstructedFunction>(built).tree;
     std::ostringstream output;
     Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree, output)));
-    Check(output.str().find("$value") == std::string::npos);
+    Check(!abcd::test::HasNumberedName(output.str(), "value"));
     if (print) std::cout << output.str() << ",\n";
     auto forged = evaluation;
     forged.literals->nested[1].reset();
@@ -1004,7 +1005,7 @@ void LateStringLeaves(bool print = false) {
     const auto* result = std::get_if<ConstructedFunction>(&built); Check(result);
     std::ostringstream output;
     Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(result->tree, output)));
-    Check(output.str().find("$value") == std::string::npos);
+    Check(!abcd::test::HasNumberedName(output.str(), "value"));
     if (print) std::cout << output.str() << ",\n";
     auto changed = result->tree;
     // Reject changing the leaf value while retaining its original operation.

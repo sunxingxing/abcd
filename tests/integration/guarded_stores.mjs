@@ -22,13 +22,13 @@ try{
  let count=0;for(const mode of ['none','rhs','undefined','lookup']){
   const a=run(process.execPath,[runner,original,mode]),b=run(process.execPath,[runner,emitted,mode]);assert.equal(a.status,0,a.stderr);assert.equal(b.status,0,b.stderr);assert.equal(b.stdout,a.stdout,mode);++count;
  }
- const capture=/let (\$local\d+) = \{tag: "initial"\}/.exec(text)?.[1];assert.ok(capture,text);
+ const capture=/let (local\d+) = \{tag: "initial"\}/.exec(text)?.[1];assert.ok(capture,text);
  const guard=`${capture};\n`;assert.ok(text.includes(guard));
  const mutations=[
   text.replace(guard,''),
   `let ${capture};\n`+text.replace(`let ${capture} = {tag: "initial"}`,`${capture} = {tag: "initial"}`),
-  text.replace(`${capture} = $value1`, `${capture} = {tag: "wrong"}`),
-  text.replace('globalThis.prepare($arg0)', '(globalThis.trace.push("reordered"), globalThis.prepare($arg0))'),
+  text.replace(`${capture} = value1`, `${capture} = {tag: "wrong"}`),
+  text.replace('globalThis.prepare(arg0)', '(globalThis.trace.push("reordered"), globalThis.prepare(arg0))'),
  ];
  // Removing only the explicit guard retains PutValue's native TDZ check; that
  // mutation is intentionally equivalent and must NOT be called detected.

@@ -79,7 +79,7 @@ console.log(JSON.stringify({early,late,changed,trace}));
         }
       }
     const pick=/globalThis\.receiver\.method\(([^;]+)\);/.exec(text);assert.ok(pick);
-    const conditional=/([^?]+)\?\s*(\$\w+)\s*:\s*(\$\w+)/.exec(pick[1]);assert.ok(conditional);
+    const conditional=/([^?]+)\?\s*(\b[A-Za-z_]\w*)\s*:\s*(\b[A-Za-z_]\w*)/.exec(pick[1]);assert.ok(conditional);
     const variants=[
       text.replace(pick[1],pick[1].replace(conditional[2],'void 0')),
       text.replace(pick[1],pick[1].replace(conditional[3],conditional[2])),

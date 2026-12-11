@@ -52,7 +52,7 @@ let scenarios = 0;
 for (let i = 0; i < recovered.length; ++i) {
   const count = counts[i % counts.length], shared = i % counts.length === 4;
   assert.equal(recovered[i].length, 1);
-  if (!shared) assert.ok(!recovered[i].toString().includes('$value'));
+  if (!shared) assert.ok(!/\bvalue\d+\b/.test(recovered[i].toString()));
   const options = [{}, {replaceGetter: true}, {throwAt: 'factory', index: 0}];
   for (const index of new Set([0, Math.floor(count / 2), count - 1]))
     for (const throwAt of ['getter', 'call']) options.push({throwAt, index});

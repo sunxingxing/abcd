@@ -102,7 +102,7 @@ try {
   const text = source.toString();
   const recovered = /^  async upgradeStore\([\s\S]+?^  \}/m.exec(text)?.[0];
   assert.ok(recovered);
-  const make = new Function('WalletSrvLog', 'JSONHelper', '$local1', '$local2', `return ({${recovered}}).upgradeStore;`);
+  const make = new Function('WalletSrvLog', 'JSONHelper', 'local1', 'local2', `return ({${recovered}}).upgradeStore;`);
   const run = (store, db, empty, log, stringify) => make({i: (_, value) => log('i', value),
     e: (_, value) => log('e', value)}, {stringify}, 'test', {isListEmpty: empty}).call(store, db, 0, 2);
   for (const mode of ['normal', 'exists', 'lookup', 'sync', 'reject', 'stringify', 'later']) {

@@ -59,10 +59,10 @@ const source = recover(process.argv[2], process.argv[3]);
 const recovered = new Function('StringUtil', 'AdLogUtil', 'CdpUltimateManager', 'FloatViewManager',
   'Framework', 'AdvertisementService', 'ObjectPrinter', 'capture', 'initialized', `
     const _qf_09f92 = null;
-    const $local20 = 'CheckAdInH5Trigger';
+    const local20 = 'CheckAdInH5Trigger';
     const run = (class { ${source} }).check;
     if (!initialized) return run;
-    let $local23 = capture;
+    let local23 = capture;
     return run;
   `);
 

@@ -14,6 +14,10 @@ void Grammar() {
   Check(!ReadableLiteralEnvelope(TreeLiteral{UndefinedLiteral{}},{ExpressionGrammar::kAssignmentValue}).Parenthesized());
   Check(!ReadableLiteralEnvelope(TreeLiteral{UndefinedLiteral{}},{ExpressionGrammar::kExpression}).Parenthesized());
   Check(ReadableLiteralEnvelope(TreeLiteral{UndefinedLiteral{}},{PostfixContext::kMemberBase}).Parenthesized());
+  Check(!ReadableLiteralEnvelope(TreeLiteral{UndefinedLiteral{}},{analysis::BinaryOperator::kStrictEqual}).Parenthesized());
+  Check(ReadableLiteralEnvelope(TreeLiteral{UndefinedLiteral{}},{analysis::BinaryOperator::kExponent}).Parenthesized());
+  Check(!ReadableLiteralEnvelope(TreeLiteral{UndefinedLiteral{}},
+      {analysis::BinaryOperator::kExponent, OperandSide::kRight}).Parenthesized());
   Check(ReadableLiteralEnvelope(TreeLiteral{UndefinedLiteral{}},{}).Parenthesized());
   Check(ReadableLiteralEnvelope(TreeLiteral{IntegerLiteral{-1}},{ExpressionGrammar::kAssignmentValue}).Parenthesized());
 

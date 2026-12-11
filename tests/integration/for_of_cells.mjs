@@ -74,7 +74,7 @@ try {
   assert.equal(emitted([5], (x, update) => {second = update; update(x);}), 5);
   assert.notEqual(first, second); assert.equal(first(10), 13); assert.equal(second(0), 5);
   // A real output mutation must change accumulator behavior, not only spelling.
-  const mutant = text.replace(/(\$\w+) \+ (\$\w+)/, '$1 - $2');
+  const mutant = text.replace(/(\b[A-Za-z_]\w*) \+ (\b[A-Za-z_]\w*)/, '$1 - $2');
   assert.notEqual(mutant, text); const changed = join(temp, 'mutant.mjs'); writeFileSync(changed, mutant);
   const bad = (await import(pathToFileURL(changed))).scan;
   assert.notDeepEqual(trace(bad, () => [1, 2]), trace(original, () => [1, 2]));
@@ -98,7 +98,7 @@ try {
       assert.deepEqual(observe(actualModule[fn],values,close,at),observe(expectedModule[fn],values,close,at));++localCases;
     }
     assert.equal(actualModule[fn]([1,2],()=>{}),3);assert.equal(actualModule[fn]([7],()=>{}),7);
-    const content=readFileSync(output,'utf8'),changed=content.replace(/(\$\w+) \+ (\$\w+)/,'$1 - $2');
+    const content=readFileSync(output,'utf8'),changed=content.replace(/(\b[A-Za-z_]\w*) \+ (\b[A-Za-z_]\w*)/,'$1 - $2');
     assert.notEqual(changed,content,name+' mutation must change text');const badFile=join(out,'bad-local.mjs');writeFileSync(badFile,changed);run(process.execPath,['--check',badFile]);
     const mutant=(await import(pathToFileURL(badFile)))[fn];assert.notDeepEqual(observe(mutant,[1,2],'object',0),observe(expectedModule[fn],[1,2],'object',0));
   }

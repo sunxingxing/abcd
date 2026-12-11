@@ -64,11 +64,11 @@ try {
     }
     // A wrong enumeration of own keys loses inherited keys. This is a source
     // mutation oracle, independent of the original-flow certificate mutations.
-    const changed = text.replace(/for \((\$\w+) in (\$\w+)\)/g, 'for ($1 of Object.keys($2))');
+    const changed = text.replace(/for \((\b[A-Za-z_]\w*) in (\b[A-Za-z_]\w*)\)/g, 'for ($1 of Object.keys($2))');
     assert.notEqual(changed, text);
     const mutant = await import(`data:text/javascript;base64,${Buffer.from(changed).toString('base64')}`);
     assert.notDeepEqual(trace(mutant.scan, objects[4], 'continue', false), trace(oracle.scan, objects[4], 'continue', false));
-    const lost = text.replace(/return (\$phi\d+);/, 'return undefined;');
+    const lost = text.replace(/return (result\d+);/, 'return undefined;');
     assert.notEqual(lost, text);
     const lostKey = await import(`data:text/javascript;base64,${Buffer.from(lost).toString('base64')}`);
     assert.notDeepEqual(trace(lostKey.keys, objects[0], 'continue', false), trace(oracle.keys, objects[0], 'continue', false));

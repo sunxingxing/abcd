@@ -9,7 +9,7 @@ assert.ok(begin >= 0 && end > begin);
 const body = text.slice(begin, end);
 assert.doesNotMatch(body, /UNRECOVERED|INCOMPLETE/);
 const make = new Function('Logger', 'AppStorage', 'AppStorageKeyConstant', 'AuthorizeUtil',
-  'DateUtil', 'getContext', 'PabService', '$local0', '$local1', '$local2', '$local3',
+  'DateUtil', 'getContext', 'PabService', 'local0', 'local1', 'local2', 'local3',
   `return ({${body}}).loadActivities;`);
 let checked = 0;
 for (const scenario of ['busy', 'finished', 'query-error', 'catch-error', 'stale', 'last-index', 'paginate', 'final-error', 'more']) {

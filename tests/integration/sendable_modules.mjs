@@ -284,7 +284,7 @@ export function replace() {
   // With no nominal witness the output retains the actual generic storage mask.
   const unknown=join(dir,'unknown.ts');writeFileSync(unknown,'export class Unknown<T>{ value:T;constructor(){"use sendable";}}');
   const unknownAbc=compile(unknown,'unknown'),storage=exported(unknownAbc,'unknown-out');
-  assert.match(storage.text,/value: \$ArkStorage0\.Generic;/);
+  assert.match(storage.text,/value: ArkStorage0\.Generic;/);
   const unknownEts=join(dir,'unknown-emitted.ets');writeFileSync(unknownEts,storage.text);
   assert.deepEqual(proof(compile(unknownEts,'unknown-again')),proof(unknownAbc));
   for(const n of [200,201,400,800]){

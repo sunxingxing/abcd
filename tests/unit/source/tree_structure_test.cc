@@ -546,7 +546,7 @@ void BlockExits() {
     Check(tree.labels == std::vector<StmtId>{{1}});
     std::ostringstream output;
     Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree, output)));
-    Check(output.str().find("$exit0: {") != std::string::npos && output.str().find("break $exit0;") != std::string::npos);
+    Check(output.str().find("exit0: {") != std::string::npos && output.str().find("break exit0;") != std::string::npos);
     auto invalid = tree;
     invalid.statements[exit.value].statement = ContinueStmt{{1}, LabelId{0}};
     Expect(invalid, TreeStructureError::kTarget);

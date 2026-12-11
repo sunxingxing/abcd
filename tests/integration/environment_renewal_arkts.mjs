@@ -115,8 +115,8 @@ try {
   const snapshots = await checkConditionalSnapshot();
   writeFileSync(join(scratch, 'dependency.mjs'), 'export const token = 21;');
   let cases = 0;
-  for (const name of ['result', '$tdzRead']) {
-    const stem = name === 'result' ? 'ordinary' : 'collision';
+  for (const name of ['result', 'tdzRead', '$tdzRead']) {
+    const stem = name === 'result' ? 'ordinary' : `collision-${name}`;
     const input = join(scratch, `${stem}.ts`);
     writeFileSync(input, "import lazy { token } from './dependency.mjs';\n" +
       'export function checkImport() { return token; }\n' +

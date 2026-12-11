@@ -1,3 +1,4 @@
+#include "../../support/source/numbered_name.h"
 #include "../../../src/source/logical_regions.h"
 #include "../../../src/source/literal_arm_view.h"
 #include "../../../src/source/evaluation_liveness.h"
@@ -692,7 +693,7 @@ void CallArguments() {
     // The native argument and the earlier callee now share a verified effect
     // interval; moving the callee alone remains an invalid plan.
     Check(std::holds_alternative<CallPlan>(BuildCallPlan(graph, evaluation)));
-    Check(Source(graph).find("$phi") == std::string::npos);
+    Check(!abcd::test::HasNumberedName(Source(graph), "result"));
     for (const auto& op : graph.ops) if (std::holds_alternative<ValueInvoke>(op.operation)) {
       const auto callee = std::get<ValueId>(graph.uses[op.first_use.value].operand);
       const auto producer = std::get<OpResult>(graph.values[callee.value].origin).op;
@@ -726,7 +727,7 @@ void CallArguments() {
     Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(late_graph, late)));
     // The later member getter already has a legal same-block reference; retain
     // the logical argument snapshot so its effects still precede that getter.
-    Check(Source(CallDiamond(negate, false)).find("$value") == std::string::npos);
+    Check(!abcd::test::HasNumberedName(Source(CallDiamond(negate, false)), "value"));
   }
 }
 constexpr unsigned kGetterChainLengths[]{1, 2, 200, 201, 402};
@@ -754,7 +755,7 @@ void LogicalLefts() {
       auto plan = std::get<EvaluationPlan>(BuildEvaluationPlan(excluded));
       Check(plan.operations[producer.value].kind ==
           (shared ? EvaluationKind::kPredicateSnapshot : EvaluationKind::kRoot));
-      Check(Source(excluded).find("$value") != std::string::npos);
+      Check(abcd::test::HasNumberedName(Source(excluded), "value"));
       plan.operations[producer.value] = {EvaluationKind::kLogicalLeft,
           excluded.ops[excluded_region.boolean.value].first_use, {}};
       Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(excluded, plan)));
@@ -769,7 +770,7 @@ void LogicalLefts() {
     // selections within the composed expression.
     Check(selected == 1);
     Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(graph, plan)));
-    Check(Source(graph).find("$value") == std::string::npos);
+    Check(!abcd::test::HasNumberedName(Source(graph), "value"));
     if (count == 201) {
       TreeCheckBudget measured({});
       const auto inputs = FindLogicalLeftInputs(graph, plan, measured);
@@ -1095,14 +1096,14 @@ int main(int argc, char** argv) {
         }
         Check(forwarded == count);
         const auto source = Source(graph, true, &*input, false);
-        Check(source.find("if (") == std::string::npos && source.find("$phi") == std::string::npos);
+        Check(source.find("if (") == std::string::npos && !abcd::test::HasNumberedName(source, "result"));
         if (emit) { if (!first) std::cout << ','; first = false; std::cout << source; }
       }
       const auto blocked = ForwardedSelection(1, true, profile);
       const auto plan = std::get<EvaluationPlan>(BuildEvaluationPlan(blocked));
       Check(std::get<CallPlanFailure>(BuildCallPlan(blocked, plan)) == CallPlanError::kReference);
       const auto late = Source(ForwardedSelection(1, false, profile, nullptr, true));
-      Check(late.find("if (") == std::string::npos && late.find("$phi") != std::string::npos);
+      Check(late.find("if (") == std::string::npos && abcd::test::HasNumberedName(late, "result"));
       if (emit) std::cout << ',' << late;
       const auto retained = Source(ForwardedSelection(1, true, profile, nullptr, true));
       Check(retained.find("debugger;") != std::string::npos && retained.find("if (") != std::string::npos);
@@ -1118,14 +1119,14 @@ int main(int argc, char** argv) {
         std::optional<FunctionInput> input;
         const auto graph = MemberChain(count, profile, &input);
         const auto source = Source(graph, false, &*input, false);
-        Check(source.find("$value") == std::string::npos);
+        Check(!abcd::test::HasNumberedName(source, "value"));
         Check(source.find(".call(") == std::string::npos);
         if (emit) { if (!first) std::cout << ','; first = false; std::cout << source; }
       }
       std::optional<FunctionInput> input;
       const auto shared = MemberChain(1, profile, &input, true);
       const auto shared_source = Source(shared, false, &*input, false);
-      Check(shared_source.find("$value") != std::string::npos);
+      Check(abcd::test::HasNumberedName(shared_source, "value"));
       Check(shared_source.find(".call(") == std::string::npos);
       if (emit) std::cout << ',' << shared_source;
       const auto interrupted = MemberChain(1, profile, nullptr, false, true);
@@ -1154,7 +1155,7 @@ int main(int argc, char** argv) {
         std::optional<FunctionInput> input;
         const auto graph = DecisionCall(count, false, profile, &input);
         const auto source = Source(graph, true, &*input, false);
-        Check(source.find("if (") == std::string::npos && source.find("$phi") == std::string::npos &&
+        Check(source.find("if (") == std::string::npos && !abcd::test::HasNumberedName(source, "result") &&
             source.find(".call(") == std::string::npos);
         if (emit) { if (!first) std::cout << ','; first = false; std::cout << source; }
       }
@@ -1188,8 +1189,8 @@ int main(int argc, char** argv) {
     // slice 3 may drop the empty else, but the effectful arm's copy and the
     // joined result must both survive.
     const auto source = Source(GuardedCopy());
-    Check(source.find("debugger;\n    $value2 = value.items;") != std::string::npos);
-    Check(source.find("return $value2;") != std::string::npos);
+    Check(source.find("debugger;\n    value2 = value.items;") != std::string::npos);
+    Check(source.find("return value2;") != std::string::npos);
   }
   if (argc == 2 && std::string_view(argv[1]) == "--polarity-sources") {
     std::cout << "[" << Source(GuardedRead(false, false)) << "," << Source(GuardedRead(false, true))
@@ -1224,12 +1225,12 @@ int main(int argc, char** argv) {
   }
   for (unsigned count : {2U, 3U, 16U, 64U, 128U, 200U, 201U, 256U}) {
     const auto text = Source(BufferedSelections(count));
-    Check(text.find("$value") == std::string::npos && text.find("$phi") == std::string::npos);
+    Check(!abcd::test::HasNumberedName(text, "value") && !abcd::test::HasNumberedName(text, "result"));
     std::size_t found = 0, offset = 0;
     while ((offset = text.find("?.", offset)) != std::string::npos) { ++found; offset += 2; }
     Check(found == count && text.find(" ? ") == std::string::npos);
   }
-  Check(Source(BufferedSelections(2, false, false)).find("$value") == std::string::npos);
+  Check(!abcd::test::HasNumberedName(Source(BufferedSelections(2, false, false)), "value"));
   const auto interrupted = BufferedSelections(2, true);
   const auto interrupted_plan = std::get<EvaluationPlan>(BuildEvaluationPlan(interrupted));
   Check(interrupted_plan.logical_objects.empty());
@@ -1247,9 +1248,9 @@ int main(int argc, char** argv) {
   }
   for (unsigned depth : {1U, 2U, 16U, 64U, 200U, 201U}) {
     const auto text = Source(BufferedSelections(2, false, true, depth));
-    Check(text.find("$value") == std::string::npos && text.find("$phi") == std::string::npos);
+    Check(!abcd::test::HasNumberedName(text, "value") && !abcd::test::HasNumberedName(text, "result"));
   }
-  Check(Source(BufferedSelections(201, false, true, 1)).find("$value") == std::string::npos);
+  Check(!abcd::test::HasNumberedName(Source(BufferedSelections(201, false, true, 1)), "value"));
   const auto suffix_gap = BufferedSelections(2, false, true, 2, true);
   const auto suffix_gap_plan = std::get<EvaluationPlan>(BuildEvaluationPlan(suffix_gap));
   Check(suffix_gap_plan.logical_objects.empty());
@@ -1268,7 +1269,7 @@ int main(int argc, char** argv) {
   for (unsigned count : {2U, 3U, 16U, 64U, 200U, 201U}) {
     const auto getters = GetterSelections(count);
     const auto text = Source(getters);
-    Check(text.find("if (") == std::string::npos && text.find("$phi") == std::string::npos);
+    Check(text.find("if (") == std::string::npos && !abcd::test::HasNumberedName(text, "result"));
     const auto plan = std::get<EvaluationPlan>(BuildEvaluationPlan(getters));
     unsigned snapshots = 0;
     for (std::size_t i = 0; i < plan.operations.size(); ++i) {
@@ -1311,10 +1312,10 @@ int main(int argc, char** argv) {
   const auto buffered_evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(buffered_call));
   const auto buffered_binding = BuildCallPlan(buffered_call, buffered_evaluation);
   Check(std::holds_alternative<CallPlan>(buffered_binding));
-  Check(Source(buffered_call).find("$value") == std::string::npos);
+  Check(!abcd::test::HasNumberedName(Source(buffered_call), "value"));
   Check(Source(buffered_call).find("value.items({probe:") != std::string::npos);
   Check(!Source(BufferedOptionalAccess(true, false)).empty());
-  Check(Source(BufferedOptionalAccess()).find("$value") == std::string::npos);
+  Check(!abcd::test::HasNumberedName(Source(BufferedOptionalAccess()), "value"));
   for (const auto barrier : {BufferedBarrier::kBeforeAllocation, BufferedBarrier::kAfterAllocation,
                             BufferedBarrier::kBeforeCall}) {
     const auto blocked = BufferedOptionalAccess(true, true, barrier);
@@ -1381,7 +1382,7 @@ int main(int argc, char** argv) {
     const auto text = Source(ConditionalLiteralCall(true, false, count));
     std::size_t found = 0, offset = 0;
     while ((offset = text.find(" ? ", offset)) != std::string::npos) { ++found; offset += 3; }
-    Check(found == count && text.find("$phi") == std::string::npos);
+    Check(found == count && !abcd::test::HasNumberedName(text, "result"));
   }
   Check(Source(ConditionalDiamond()).find(" ? ") != std::string::npos);
   Check(Source(ConditionalDiamond(true)).find(" ? ") != std::string::npos);
@@ -1391,7 +1392,7 @@ int main(int argc, char** argv) {
   Check(Source(optional).find("?.") != std::string::npos);
   Check(Source(optional).find("if (") == std::string::npos);
   Check(!Source(GuardedMemberCall()).empty());
-  Check(Source(OptionalCall(true)).find("$phi") == std::string::npos);
+  Check(!abcd::test::HasNumberedName(Source(OptionalCall(true)), "result"));
   Check(!Source(OptionalCall(false)).empty());
   const auto optional_control = std::get<ControlPlan>(BuildControlPlan(optional));
   auto optional_evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(optional));
@@ -1482,7 +1483,7 @@ int main(int argc, char** argv) {
     }
   }
   for (const bool negate : {false, true}) for (const bool direct : {false, true})
-    Check(Source(Diamond(negate, 1, direct)).find("$value") == std::string::npos);
+    Check(!abcd::test::HasNumberedName(Source(Diamond(negate, 1, direct)), "value"));
   for (const unsigned count : {200U, 201U, 402U}) Check(!Source(Diamond(false, count)).empty());
   Check(!Source(Diamond(true, 1, false, true)).empty());
   Check(!Source(Diamond(true, 1, false, true, false, true)).empty());

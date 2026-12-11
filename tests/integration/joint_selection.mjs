@@ -41,9 +41,9 @@ console.log(JSON.stringify({count,trace}));`);
     const original=join(temp,entry.name+'.mjs');writeFileSync(original,readFileSync(join(fixture,entry.source)));
     const expected=run(process.execPath,[runner,original,entry.name]);assert.equal(run(process.execPath,[runner,source,entry.name]),expected,entry.abc);
     scenarios+=JSON.parse(expected).count;
-    const text=readFileSync(source,'utf8');assert.match(text,/\$arg0\.invoke\(/);assert.ok(!text.includes('.call(')&&!text.includes('.apply('));
+    const text=readFileSync(source,'utf8');assert.match(text,/arg0\.invoke\(/);assert.ok(!text.includes('.call(')&&!text.includes('.apply('));
     const wrong=join(temp,entry.name+'-wrong.mjs');
-    writeFileSync(wrong,text.replaceAll('$arg0.invoke(','(0, $arg0.invoke)('));assert.notEqual(run(process.execPath,[runner,wrong,entry.name]),expected);
+    writeFileSync(wrong,text.replaceAll('arg0.invoke(','(0, arg0.invoke)('));assert.notEqual(run(process.execPath,[runner,wrong,entry.name]),expected);
     if(entry.name==='booleanJoin'||entry.name==='booleanConjunction'||entry.name==='booleanNormalized') {
       assert.ok(text.includes(' && '));writeFileSync(wrong,text.replace(' && ',' || '));assert.notEqual(run(process.execPath,[runner,wrong,entry.name]),expected);
     }

@@ -41,7 +41,7 @@ try {
     const sourcePath = join(output, record.source);
     const sourceText = readFileSync(sourcePath, 'utf8');
     // Value positions remain unparenthesized; only statement heads are grouped.
-    assert.match(sourceText, /const \$\w+ = \{\n?\s*tag: "init"/);
+    assert.match(sourceText, /const \b[A-Za-z_]\w* = \{\n?\s*tag: "init"/);
     const actual = await import(pathToFileURL(sourcePath).href);
 
     for (const key of ['run', 'missing', 'nil', 'bad']) {

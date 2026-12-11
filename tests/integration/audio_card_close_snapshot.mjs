@@ -37,7 +37,7 @@ function recover() {
   assert.ok(body, 'missing recovered method');
   const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
   return new AsyncFunction('LogUtil', 'BaseUtil', 'dataShare', 'dataSharePredicates', 'JsonUtil',
-    '$local2', '$local4', body[1]);
+    'local2', 'local4', body[1]);
 }
 
 // Independent model of the relevant bytecode, with implicit cleanup implemented

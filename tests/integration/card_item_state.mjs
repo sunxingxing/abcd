@@ -254,8 +254,8 @@ export async function verifyCardItemState(source, reference) {
     source.replace('index % PICTURE_ARRAY_LIST.length', '0'),
     source.replace('new CommentItem(item)', 'new CommentItem(({}))'),
     source.replace(/\(item\) => \{/, 'function(item) {'),
-    source.replace('return $local2;', 'return {};'),
-    source.replace('$local2.pictureArray = [];', 'Object.defineProperty($local2, "pictureArray", {value: [], writable: true, configurable: true, enumerable: true});'),
+    source.replace('return local2;', 'return {};'),
+    source.replace('local2.pictureArray = [];', 'Object.defineProperty(local2, "pictureArray", {value: [], writable: true, configurable: true, enumerable: true});'),
   ]) {
     assert.notEqual(changed, source); new vm.SourceTextModule(changed);
     await assert.rejects((async () => {

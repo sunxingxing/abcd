@@ -75,13 +75,13 @@ for (let profile = 0; profile < 3; ++profile) for (const kind of ['call', 'less'
     }
 // Mutate complete source while retaining legal syntax: duplicate a RHS call,
 // suppress it, or invert the outer short-circuit decision.
-const call = /\$arg0\(\)/;
+const call = /arg0\(\)/;
 const mutants = [
-  source.replace(call, '($arg0(), $arg0())'),
+  source.replace(call, '(arg0(), arg0())'),
   source.replace(call, 'false'),
   source.replace(
-    /if \((\$value4 === true \|\| typeof \$value4 === "number" && \$value4 !== 0) \|\| \(\$value5 =/,
-    'if (($1) && ($value5 ='),
+    /if \((value4 === true \|\| typeof value4 === "number" && value4 !== 0) \|\| \(value5 =/,
+    'if (($1) && (value5 ='),
 ];
 let mutations = 0;
 for (const mutant of mutants) {

@@ -134,7 +134,7 @@ void Run(const Fixture& fixture, std::uint32_t count, bool local) {
   for (const auto& evaluation : bound.evaluations)
     test::Check(evaluation.target == ModuleSymbol{kOwner, {local ? 2U : 0U}});
   if (count) {
-    test::Check(bound.names[0] == (local ? fixture.anonymous ? u"$default$0" : u"localValue" : u"first"));
+    test::Check(bound.names[0] == (local ? fixture.anonymous ? u"defaultValue0" : u"localValue" : u"first"));
     test::Check(bound.aliases[0].name == kFirstName && bound.aliases[0].evidence ==
         (local && fixture.anonymous ? NameEvidence::kSynthesized : NameEvidence::kMetadata));
     test::Check(bound.aliases[0].access == ModuleAccess::kReadOnly);
@@ -219,7 +219,7 @@ void Phased(const Fixture& fixture, std::uint32_t count, bool local, bool bad_na
   }
   const auto& aliases = std::get<ModuleAliases>(built);
   test::Check(aliases.evaluations.size() == count && aliases.aliases.size() == 1);
-  test::Check(aliases.names.front() == (local ? fixture.anonymous ? u"$default$0" : u"localValue" : u"first"));
+  test::Check(aliases.names.front() == (local ? fixture.anonymous ? u"defaultValue0" : u"localValue" : u"first"));
   const auto evaluation = std::get<EvaluationPlan>(BuildPhasedEvaluationPlan(
       graph, {}, IncomingCells::kReject, {}, aliases.evaluations));
   const auto regions = std::get<ExceptionPlan>(BuildExceptionPlan(body, graph, phases));

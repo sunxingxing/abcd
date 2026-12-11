@@ -198,7 +198,7 @@ export async function verifyVoipMainSchedules(source,reference) {
   for (const [from,to] of [[source => editExpression(source,
       node => node.type === 'Property' && !node.computed && node.key.name === 'userProfile',
       (node, text) => text(node.key) + ': null'), null],
-    ['$local1.processVoipCallEvent(event.voipCallUiEvent)','$local1.processVoipCallEvent(3)'],
+    ['local1.processVoipCallEvent(event.voipCallUiEvent)','local1.processVoipCallEvent(3)'],
     ['imageInfo.size.height','imageInfo.size.width'],['voipCall.off("voipCallUiEvent")','voipCall.off("wrong-event")']]) {
     if (typeof from !== 'function') assert.ok(source.includes(from));
     const altered = typeof from === 'function' ? from(source) : source.replace(from,to);

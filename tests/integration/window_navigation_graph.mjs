@@ -54,27 +54,27 @@ export async function verifyWindowNavigationGraph(sources, reference) {
   const mini = 'default/src/main/ets/pages/fullScreenImmersive/componentPageImmersive/MiniGame';
   const full = 'default/src/main/ets/pages/fullScreenImmersive/freeformWindowImmersive/ShoppingFullScreen';
   const mutants = [
-    [util, '$local1.mainWindowInfo.windowStatusType = statusType', '$local1.mainWindowInfo.windowStatusType = 99'],
-    [util, '$local1.mainWindowInfo.titleButtonRect = titleButtonRect', '$local1.mainWindowInfo.titleButtonRect = undefined'],
-    [util, '$local1.uiContext.getWindowWidthBreakpoint()', '$local1.uiContext.getWindowHeightBreakpoint()'],
-    [util, '$local1.mainWindowInfo.avoidCutout = avoidOptions.area', '$local1.mainWindowInfo.avoidSystem = avoidOptions.area'],
+    [util, 'local1.mainWindowInfo.windowStatusType = statusType', 'local1.mainWindowInfo.windowStatusType = 99'],
+    [util, 'local1.mainWindowInfo.titleButtonRect = titleButtonRect', 'local1.mainWindowInfo.titleButtonRect = undefined'],
+    [util, 'local1.uiContext.getWindowWidthBreakpoint()', 'local1.uiContext.getWindowHeightBreakpoint()'],
+    [util, 'local1.mainWindowInfo.avoidCutout = avoidOptions.area', 'local1.mainWindowInfo.avoidSystem = avoidOptions.area'],
     [util, 'area.topRect.height + area.topRect.top', 'area.topRect.height - area.topRect.top'],
     [util, 'display.getDefaultDisplaySync().height - area.bottomRect.top', 'display.getDefaultDisplaySync().width - area.bottomRect.top'],
     [util, 'this.mainWindow.on("windowSizeChange", this.onWindowSizeChange)', 'this.mainWindow.on("windowSizeChange", this.onWindowButtonRectChange)'],
     [util, 'this.mainWindow.setWindowDecorVisible(false)', 'this.mainWindow.setWindowDecorVisible(true)'],
     [util, 'this.mainWindow.setWindowSystemBarEnable([])', 'this.mainWindow.setWindowSystemBarEnable(["status"])'],
-    [util, '$local2.mainWindowInfo.orientation = $local1', '$local2.mainWindowInfo.orientation = 0'],
-    [util, '$local2.mainWindowInfo.orientation = $local1', 'globalThis.mainWindowInfo.orientation = $local1'],
+    [util, 'local2.mainWindowInfo.orientation = local1', 'local2.mainWindowInfo.orientation = 0'],
+    [util, 'local2.mainWindowInfo.orientation = local1', 'globalThis.mainWindowInfo.orientation = local1'],
     [util, 'this.mainWindow.off("windowStatusChange")', 'this.mainWindow.on("windowStatusChange", this.onStatusTypeChange)'],
     [mini, '?.setSystemBarEnabled(false);', '?.setSystemBarEnabled(true);'],
-    [mini, '($value0 = $local0.windowUtil)?.mainWindowInfo', '($value0 = globalThis.windowUtil)?.mainWindowInfo'],
+    [mini, '(value0 = local0.windowUtil)?.mainWindowInfo', '(value0 = globalThis.windowUtil)?.mainWindowInfo'],
     [full, '?.setImmersiveType(ImmersiveType.IMMERSIVE);', '?.setImmersiveType(ImmersiveType.NORMAL);'],
     ['minigame/src/main/ets/view/Content', 'this.__mainWindowInfo.set(params.mainWindowInfo);', 'this.__mainWindowInfo.set(undefined);'],
   ];
   for (const outcome of await mapPool(mutants, mutation => run({mutation}))) {assert.equal(outcome.mutation, true); ++counts.mutations;}
   for (const immediate of [false, true]) {
-    assert.equal((await run({config: {immediate}, equivalent: [util, '$local2.mainWindowInfo.orientation = $local1',
-      'this.mainWindowInfo.orientation = $local1']})).equivalent, true); ++counts.equivalents;
+    assert.equal((await run({config: {immediate}, equivalent: [util, 'local2.mainWindowInfo.orientation = local1',
+      'this.mainWindowInfo.orientation = local1']})).equivalent, true); ++counts.equivalents;
   }
   return {...counts, events: {min: Math.min(...events), max: Math.max(...events)}, boundaries,
     generatedModules: Object.keys(sources).length, viewClasses: views.size, constructedViewClasses: instances.size, renderedViewClasses: rendered.size,

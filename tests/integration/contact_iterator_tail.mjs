@@ -30,14 +30,14 @@ try {
   const loop = original(17925);
   assert.deepEqual(original(18056), loop);
   assert.match(loop.text, /^for \(.* of /);
-  assert.match(loop.text, /\bbreak \$\w+;/);
+  assert.match(loop.text, /\bbreak \b[A-Za-z_]\w*;/);
 
   // Both original tail guards jump after this iterator has finished. A label
   // that wraps those guards in its body would close the iterator again.
   const first = original(21422);
   const second = original(21587);
   assert.ok(loop.end <= first.begin && first.end <= second.begin);
-  const target = at => at.text.match(/\bbreak (\$\w+);/)?.[1];
+  const target = at => at.text.match(/\bbreak (\b[A-Za-z_]\w*);/)?.[1];
   assert.ok(target(first));
   assert.equal(target(first), target(second));
   assert.notEqual(target(first), target(loop));

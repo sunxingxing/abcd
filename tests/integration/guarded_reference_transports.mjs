@@ -43,13 +43,13 @@ console.log(JSON.stringify({early:m.early,pure:m.pure(),results,trace}));
     assert.equal(records[0].source_status,0,JSON.stringify(records[0]));
     const file=join(out,records[0].source),text=readFileSync(file,'utf8');
     assert.equal(run(process.execPath,['--check',file]).status,0);
-    assert.match(text,/\.method\(typeof \(1 \+ /);assert.match(text,/\.method\(typeof \$local\d+\)/);
+    assert.match(text,/\.method\(typeof \(1 \+ /);assert.match(text,/\.method\(typeof local\d+\)/);
     for(const mode of modes){
       const expected=run(process.execPath,[runner,original,mode]),actual=run(process.execPath,[runner,file,mode]);
       assert.equal(expected.status,0,expected.stderr);assert.equal(actual.status,0,actual.stderr);
       assert.equal(actual.stdout,expected.stdout,abc+'/'+label+'/'+mode);++compared;
     }
-    const capture=/typeof (\$local\d+)/.exec(text)[1];
+    const capture=/typeof (local\d+)/.exec(text)[1];
     const variants=[
       text.replaceAll('globalThis.receiver.method(', '(0, globalThis.receiver.method)('),
       text.replaceAll(`typeof ${capture}`, '"undefined"'),

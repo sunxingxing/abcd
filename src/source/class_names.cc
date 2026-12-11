@@ -175,7 +175,7 @@ class NamePlan {
       std::visit([&](auto at) { Walk(at); }, task);
     }
     ClassNames result;result.scope=scope_;
-    if (needs_sendable_storage_ || needs_sendable_reference_ || needs_array_discards_ || needs_private_generator_)
+    if (ownership_ == Ownership::kPrinted || needs_array_discards_ || needs_private_generator_)
       AssignPrivateNames(result);
     AssignConcurrentImports(result);
     budget_.Array(result.entries, candidates_.size());
@@ -346,10 +346,19 @@ class NamePlan {
   void AssignPrivateNames(ClassNames& result) {
     // Reserve names from every destination layer and class body once. The
     // general name planner already visits the same immutable tree inventory.
-    std::vector<std::size_t> sendable, discards, generators;
+    std::vector<std::size_t> sendable, discards, generators, bindings;
+    std::vector<const std::u16string*> generated;
+    std::vector<std::u16string_view> source_names;
+    const bool check_members = ownership_ == Ownership::kPrinted && !candidates_.empty();
     bool reference_shadowed = false;
-    const auto remember = [&]<class Text>(const Text& name) {
+    const auto remember = [&]<class Text>(const Text& name, bool synthetic = false) {
       budget_.Step();
+      if (check_members && !name.empty() && name.back() >= '0' && name.back() <= '9') {
+        ReserveNumber(name, "binding", '\0', bindings);
+        if constexpr (std::is_same_v<typename Text::value_type, char16_t>) {
+          if (!synthetic) Grow(source_names, std::u16string_view(name));
+        }
+      }
       if (needs_sendable_reference_ && !reference_shadowed && name.size() == kSendableReferenceName.size()) {
         budget_.Step(kSendableReferenceName.size());
         reference_shadowed = std::ranges::equal(name, kSendableReferenceName);
@@ -361,8 +370,54 @@ class NamePlan {
       if (needs_private_generator_)
         ReserveNumber(name, kPrivateGenerator, '_', generators);
     };
-    for (const auto& view : trees_) for (const auto& name : view.tree->names) remember(name);
-    for (const auto& candidate : candidates_) remember(candidate.definition->name);
+    // Constructors, field initializers and sibling methods have separate name
+    // arenas. Reserve their source spellings together, but only adapt generated
+    // bindings. A capture borrows its declaration's spelling across arenas.
+    std::vector<std::uint8_t> synthetic;
+    if (check_members) {
+      std::size_t largest = 0;
+      for (const auto& view : trees_) {
+        budget_.Step();
+        largest = std::max(largest, view.tree->names.size());
+      }
+      budget_.Array(synthetic, largest);
+    }
+    for (const auto& view : trees_) {
+      const auto& tree = *view.tree;
+      if (check_members) {
+        budget_.Step(tree.names.size());
+        std::fill_n(synthetic.begin(), tree.names.size(), 0);
+        for (const auto& symbol : tree.symbols) {
+          budget_.Step();
+          if (symbol.evidence != NameEvidence::kSynthesized || symbol.kind == BindingKind::kModule) continue;
+          RequireTree(symbol.name.value < tree.names.size(), Error::kName);
+          synthetic[symbol.name.value] = 1;
+        }
+        const auto preserve = [&](SymbolId symbol) {
+          budget_.Step();
+          RequireTree(symbol.value < tree.symbols.size(), Error::kBinding);
+          const auto name = tree.symbols[symbol.value].name;
+          RequireTree(name.value < tree.names.size(), Error::kName);
+          synthetic[name.value] = 0;
+        };
+        for (const auto& alias : tree.modules) preserve(alias.symbol);
+        for (const auto& capture : tree.captures)
+          if (!OwnerTree(capture.target.owner)) preserve(capture.symbol);
+      }
+      for (std::size_t i = 0; i < tree.names.size(); ++i) {
+        const bool generated_name = check_members && synthetic[i];
+        remember(tree.names[i], generated_name);
+        if (generated_name) Grow(generated, &tree.names[i]);
+      }
+    }
+    for (const auto& candidate : candidates_) {
+      const auto& cls = *candidate.definition;
+      remember(cls.name);
+      for (const auto& member : cls.members)
+        if (member) remember(member->Name());
+      if (cls.instance_fields && !cls.instance_fields->Family() && !cls.instance_fields->Captures())
+        for (const auto& name : cls.instance_fields->Tree().names) remember(name);
+    }
     if (scope_) {
       for (const auto name : scope_->enclosing_bindings) remember(name);
       for (const auto name : scope_->record_bindings) remember(name);
@@ -374,7 +429,7 @@ class NamePlan {
       remember(scope_->self_binding);
       if (scope_->module_enclosure)
         for (const auto& name : scope_->module_enclosure->Names()) remember(name);
-      if (needs_array_discards_ || needs_private_generator_) {
+      if (check_members || needs_array_discards_ || needs_private_generator_) {
         if (scope_->realm_binding) remember(scope_->realm_binding->name);
         if (scope_->symbol_binding) remember(scope_->symbol_binding->name);
         if (scope_->argument_snapshot_binding) remember(scope_->argument_snapshot_binding->name);
@@ -397,6 +452,37 @@ class NamePlan {
       }
       return name++;
     };
+    if (!source_names.empty() && !generated.empty()) {
+      const auto less = [&](auto a, auto b) { return Less(a, b); };
+      std::ranges::sort(source_names, less);
+      std::erase_if(generated, [&](const auto* name) {
+        return !std::binary_search(source_names.begin(), source_names.end(), std::u16string_view(*name), less);
+      });
+      // Give the same substitution to a declaration and every capture. Each
+      // chosen spelling is absent from the entire original inventory, so the
+      // substitution cannot change lexical lookup or merge distinct names.
+      std::ranges::sort(generated, [&](auto a, auto b) { return Less(*a, *b); });
+      sort(bindings);
+      auto taken = bindings.begin();
+      std::size_t next = 0;
+      const std::u16string* previous = nullptr;
+      for (const auto* name : generated) {
+        budget_.Step();
+        if (!previous || *previous != *name) {
+          const auto number = std::to_string(next_name(taken, bindings.end(), next));
+          std::u16string replacement = u"binding";
+          replacement.append(number.begin(), number.end());
+          Grow(result.replacements, replacement);
+          budget_.Admit(result.replacements.back().capacity() + 1, sizeof(char16_t));
+          previous = name;
+        }
+        Grow(result.renames, ClassNames::Rename{name, result.replacements.size() - 1});
+      }
+      std::ranges::sort(result.renames, [&](auto a, auto b) {
+        budget_.Step();
+        return std::less<>{}(a, b);
+      }, &ClassNames::Rename::original);
+    }
     if (needs_array_discards_) {
       sort(discards);
       auto reserved = discards.begin();
@@ -607,6 +693,12 @@ template<class Input> std::variant<ClassNames, Error> Plan(const Input& input, c
   catch (const std::bad_alloc&) { PrintCharge(TreePrintBudgetKind::kHostAllocation,{},0,0);trace.Propagate();return Error::kResourceLimit; }
   catch (const std::length_error&) { PrintCharge(TreePrintBudgetKind::kCapacityOverflow,{},0,0);trace.Propagate();return Error::kResourceLimit; }
 }
+}
+std::u16string_view ClassNames::BindingName(const std::u16string& name) const {
+  if (renames.empty()) return name;
+  const auto at = std::ranges::lower_bound(renames, &name, std::less<>{}, &Rename::original);
+  if (at == renames.end() || at->original != &name) return name;
+  return replacements[at->replacement];
 }
 ClassNames::Use ClassNames::Lookup(const ClassTree& tree) const {
   std::uint64_t work = 1;

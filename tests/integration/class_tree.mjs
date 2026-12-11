@@ -18,7 +18,7 @@ assert.match(run.stdout, /getIcon\(\)/);
 assert.match(run.stdout, /\n  constructor\(info, icon\) \{\n    /);
 assert.match(run.stdout, /\n  getInfo\(\) \{\n    return this\.info;\n  \}/);
 assert.match(run.stdout, /\n  getIcon\(\) \{\n    return this\.icon;\n  \}/);
-assert.doesNotMatch(run.stdout, /\$value|INCOMPLETE|function\s/);
+assert.doesNotMatch(run.stdout, /\bvalue\d+\b|INCOMPLETE|function\s/);
 async function load(source, key) {
   const module = new vm.SourceTextModule(source);
   await module.link(() => new vm.SourceTextModule('export const HomeConstants = {};'));
@@ -62,7 +62,7 @@ assert.notEqual(actual, again); assert.notEqual(actual.prototype, again.prototyp
 assert.notEqual(actual.prototype.getInfo, again.prototype.getInfo);
 const treeRun = spawnSync(tool, [abc, '16948', '1', '--tree'], {encoding: 'utf8', timeout: 60_000});
 assert.equal(treeRun.status, 0, treeRun.stderr);
-assert.doesNotMatch(treeRun.stdout, /\$hole|\$value|extends|INCOMPLETE/);
+assert.doesNotMatch(treeRun.stdout, /\bsentinel\d+\b|\bvalue\d+\b|extends|INCOMPLETE/);
 const create = await load(`export const recovered = ${treeRun.stdout};`, 'recovered');
 const composed = create(), repeated = create();
 assert.deepEqual(observe(composed), observe(reference));

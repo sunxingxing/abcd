@@ -51,7 +51,7 @@ function isolateSetter(text, failure, marker) {
     if (failure === 'call') throw marker;
     return call(callee, receiver, args);
   };
-  const wrapper = Function(...Object.values(bindings), 'isUndefined', 'isNull', '$local101', '$local102',
+  const wrapper = Function(...Object.values(bindings), 'isUndefined', 'isNull', 'local101', 'local102',
     `"use strict"; return class { ${setters[0][0]} };`);
   // Isolate style bookkeeping from the iteration being compared.
   const fixture = wrapper(acquire, check, callReceiver, value => value === undefined, value => value === null,

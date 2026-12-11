@@ -81,11 +81,11 @@ void WriteModuleStructure(const RecordText& text, const abc::ModuleInfo& module,
     metadata << ",\"request\":" << entry.request.value << '}';
     const auto imported = text.Read(entry.imported);
     if (DecodeImport(imported) == ImportKind::kNamespace) {
-      declarations << "import * as $binding" << binding.id << " from ";
+      declarations << "import * as binding" << binding.id << " from ";
     } else {
       declarations << "import { ";
       text.String(declarations, imported);
-      declarations << " as $binding" << binding.id << " } from ";
+      declarations << " as binding" << binding.id << " } from ";
     }
     write_request(entry.request.value);
     declarations << ";\n";
@@ -99,7 +99,7 @@ void WriteModuleStructure(const RecordText& text, const abc::ModuleInfo& module,
     metadata << "{\"binding\":" << binding.id << ",\"local\":";
     text.String(metadata, entry.local);
     metadata << ",\"request\":" << entry.request.value << '}';
-    declarations << "import * as $binding" << binding.id << " from ";
+    declarations << "import * as binding" << binding.id << " from ";
     write_request(entry.request.value);
     declarations << ";\n";
   }
@@ -129,7 +129,7 @@ void WriteModuleStructure(const RecordText& text, const abc::ModuleInfo& module,
       if (comma) ++slot;
       declarations << "// module local ";
       text.String(declarations, local);
-      declarations << "\ndeclare let $local" << slot << ": unknown;\n";
+      declarations << "\ndeclare let local" << slot << ": unknown;\n";
     }
     previous = std::move(local);
     if (comma) metadata << ',';
@@ -139,7 +139,7 @@ void WriteModuleStructure(const RecordText& text, const abc::ModuleInfo& module,
     metadata << ",\"exported\":";
     text.String(metadata, entry.exported);
     metadata << '}';
-    declarations << "export { $local" << slot << " as ";
+    declarations << "export { local" << slot << " as ";
     text.String(declarations, entry.exported);
     declarations << " };\n";
   }

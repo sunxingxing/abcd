@@ -7,11 +7,17 @@
 #include <span>
 #include <string_view>
 namespace abcd::source {
-inline constexpr std::string_view kSendableStorageNamespace = "$ArkStorage";
+inline constexpr std::string_view kSendableStorageNamespace = "ArkStorage";
 inline constexpr std::string_view kSendableReferenceName = "ESObject";
-inline constexpr std::string_view kDiscardedPatternElement = "$discardedElement";
-inline constexpr std::string_view kPrivateGenerator = "$generator";
+inline constexpr std::string_view kDiscardedPatternElement = "discardedElement";
+inline constexpr std::string_view kPrivateGenerator = "generator";
 struct ClassNames {
+  // Borrow the exact name entry, never a property or metadata spelling that
+  // happens to have equal text. The plan lives only as long as its trees.
+  struct Rename { const std::u16string* original; std::size_t replacement; };
+  std::vector<Rename> renames;
+  std::vector<std::u16string> replacements;
+  [[nodiscard]] std::u16string_view BindingName(const std::u16string&) const;
   struct Entry { const ClassTree* definition; bool named; };
   struct Use { bool named; std::uint64_t work; };
   std::vector<Entry> entries;

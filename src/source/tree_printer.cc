@@ -206,13 +206,23 @@ struct ArkAsyncIteratorBody { Statement body; };
 struct RestoreAsyncIterator { std::optional<std::size_t> owner; };
 // top: the piece fills a whole for/while slot (a full Expression context);
 // its own outer grouping is then redundant.
-struct LoopHeader { StmtId id; std::optional<StmtId> retained; bool discarded = false; bool top = false; };
+struct LoopHeader {
+  StmtId id;
+  std::optional<StmtId> retained;
+  bool discarded = false;
+  bool top = false;
+  InOperatorGrammar in = InOperatorGrammar::kAllowed;
+};
 struct LoopHeaderCursor { StmtId block; std::uint32_t index; std::uint32_t count; std::optional<StmtId> retained; bool discarded = false; bool top = false; };
 struct LoopTransitionEnd { StmtId block; std::uint32_t first; };
-// grouped: items sit inside an already parenthesized prefix statement, so
-// each needs no grouping of its own. The for-init slot keeps item grouping
-// (Expression[~In] there).
-struct LoopInitializerCursor { std::uint32_t index; std::uint32_t end; bool emitted = false; bool grouped = false; };
+// Prefix effects live in the enclosing statement list. Only the remaining
+// header items are subject to the for initializer's Expression[~In] grammar.
+struct LoopInitializerCursor {
+  std::uint32_t index;
+  std::uint32_t end;
+  bool emitted = false;
+  std::optional<std::size_t> prefix_depth = {};
+};
 struct LoopDeclarationCursor { std::uint32_t index; std::uint32_t end; bool emitted = false; };
 struct LoopKeyword { std::optional<LabelId> label; };
 struct ElideStatement { StmtId id; std::optional<ExprId> retained = {}; };
@@ -660,8 +670,8 @@ class TreePrinter {
       Step(); if (owners_[i - 1].owner == owners_[i].owner) throw Error::kUnsupportedContext;
     }
     PrepareFamilyStatus();
-    PrepareNativeNames();
     PrepareClassNames();
+    PrepareNativeNames();
     current_ = family_->root.value; depth_ = indent;
     WriteSendableTypePrelude(module);
     if (fields) { printed_[current_] = 1; PushStaticBody(indent); }
@@ -749,7 +759,7 @@ class TreePrinter {
     }
   }
   std::u16string_view ContextName(NameContext context) const {
-    if (const auto* name = std::get_if<NameId>(&context)) return Tree().names[name->value];
+    if (const auto* name = std::get_if<NameId>(&context)) return Names().BindingName(Tree().names[name->value]);
     if (std::holds_alternative<DefaultInferredName>(context)) return u"default";
     if (const auto* property = std::get_if<PropertyInferredName>(&context)) return Tree().names[property->key.value];
     return u"";
@@ -773,8 +783,12 @@ class TreePrinter {
     class_names_ = std::get<ClassNames>(std::move(planned));
     Admit(class_names_.allocated_bytes, 1); Step(class_names_.work);
     std::size_t retained = class_names_.entries.capacity() * sizeof(ClassNames::Entry) +
+        class_names_.renames.capacity() * sizeof(ClassNames::Rename) +
+        class_names_.replacements.capacity() * sizeof(std::u16string) +
         class_names_.prepared.capacity() * sizeof(SourceVariables) +
         class_names_.concurrent_imports.capacity() * sizeof(ConcurrentImportAlias);
+    for (const auto& replacement : class_names_.replacements)
+      retained += (replacement.capacity() + 1) * sizeof(char16_t);
     for (const auto& plan : class_names_.prepared) {
       Step();
       retained += plan.retained_bytes;
@@ -1345,7 +1359,7 @@ class TreePrinter {
         if (failure) ConcurrentRefusal(*failure);
       }
     }
-    Identifier(Tree().names[Tree().symbols[stored.value].name.value]);
+    Identifier(Names().BindingName(Tree().names[Tree().symbols[stored.value].name.value]));
   }
   template <class T> void Numeric(T value) {
     WriteNumericText(value, [&](std::string_view text) { Append(text); });
@@ -1369,8 +1383,7 @@ class TreePrinter {
     }
     const auto& context = operand.context;
     // The spelling `void 0` is a UnaryExpression, not a primary literal.
-    // These complete grammar positions accept it directly. All operator,
-    // postfix and unknown uses retain the existing envelope.
+    // The parent grammar controls whether its unary precedence is sufficient.
     if(!ReadableLiteralEnvelope(node,context).Parenthesized()) {
       Append("void 0");return;
     }
@@ -1627,7 +1640,7 @@ class TreePrinter {
       // A legal lexical closure reads the named binding before its declaration
       // initializes it. This invokes only a private callback and triggers the
       // VM's own named TDZ, including when the public ReferenceError is replaced.
-      const auto read = name == u"$tdzRead" ? "$tdzRead1" : "$tdzRead";
+      const auto read = name == u"tdzRead" ? "tdzRead1" : "tdzRead";
       Append("((() => { const "); Append(read);
       Append(" = () => "); Identifier(name); Append("; "); Append(read);
       Append("(); let "); Identifier(name); Append(" = 0; })())");
@@ -2561,7 +2574,7 @@ class TreePrinter {
       // Evaluate the original operands in their own scope as arguments. The
       // fresh single-data-property object is private and spreads without a
       // user read, setter, or second key coercion. No ambient intrinsic is used.
-      Append("...(($key, $value) => ({[$key]: $value}))(");
+      Append("...((key, value) => ({[key]: value}))(");
       Push(ObjectCursor{cursor.range, cursor.index + 1, cursor.kind, cursor.multiline});
       Push(EndProperty{id});
       Push(std::string_view(")"));
@@ -3805,8 +3818,7 @@ class TreePrinter {
             if (Initializers().entry_counts[initializer->first] != Initializers().entry_counts[*declarations]) {
               // Prefix effects execute once, before the new lexical loop scope.
               // Keeping them outside the RHS also preserves NamedEvaluation.
-              Push(Indent{at.depth}); Push(std::string_view(");\n"));
-              Push(LoopInitializerCursor{initializer->first, *declarations, false, true}); Append("(");
+              Push(LoopInitializerCursor{initializer->first, *declarations, false, at.depth});
             }
           } else Push(LoopInitializerCursor{initializer->first, initializer->end});
         }
@@ -3864,9 +3876,12 @@ class TreePrinter {
       return;
     }
     if (const auto* effect = std::get_if<ExpressionStmt>(&node)) {
-      if (at.top) { if (!at.discarded) Push(std::string_view(", true")); }
+      if (at.top || at.in == InOperatorGrammar::kDisallowed) {
+        if (!at.discarded) Push(std::string_view(", true"));
+      }
       else { Append("("); Push(std::string_view(at.discarded ? ")" : ", true)")); }
-      Push(ExpressionOperand{effect->expression, {ExpressionGrammar::kAssignmentValue}, {}, ExpressionObservation::kDiscarded});
+      Push(ExpressionOperand{effect->expression, {ExpressionGrammar::kAssignmentValue, OperandSide::kLeft, at.in},
+          {}, ExpressionObservation::kDiscarded, false, at.in == InOperatorGrammar::kDisallowed});
     } else if (std::holds_alternative<BreakStmt>(node) || std::holds_alternative<ContinueStmt>(node)) Append("false");
     else if (const auto* block = std::get_if<BlockStmt>(&node)) {
       if (!at.top) { Append("("); Push(std::string_view(")")); }
@@ -3956,10 +3971,18 @@ class TreePrinter {
     Boundary(root.boundary);
     const BlockBoundary after{root.boundary.block, root.boundary.index + 1};
     const bool omitted = Initializers().omitted[root.statement.value];
-    Push(LoopInitializerCursor{at.index + 1,at.end,at.emitted || !omitted,at.grouped});Push(after);
+    Push(LoopInitializerCursor{at.index + 1, at.end, at.emitted || !omitted, at.prefix_depth});
+    if (at.prefix_depth && !omitted) {
+      Push(Indent{*at.prefix_depth});
+      Push(std::string_view("\n"));
+      Push(after);
+      Push(Statement{root.statement, *at.prefix_depth, BlockForm::kBraced, true});
+      return;
+    }
+    Push(after);
     if (omitted) { Push(ElideStatement{root.statement});return; }
     if (at.emitted) Append(", ");
-    Push(LoopHeader{root.statement, {}, true, at.grouped});
+    Push(LoopHeader{root.statement, {}, true, false, InOperatorGrammar::kDisallowed});
   }
   void Run(LoopKeyword at) {
     if (at.label) { Label(*at.label); Append(": "); }
@@ -3997,7 +4020,7 @@ class TreePrinter {
   }
   void Label(LabelId label) {
     const auto target = Tree().labels[label.value];
-    Append(std::holds_alternative<BlockStmt>(Tree().statements[target.value].statement) ? "$exit" : "$loop");
+    Append(std::holds_alternative<BlockStmt>(Tree().statements[target.value].statement) ? "exit" : "loop");
     Numeric(label.value);
   }
   void Transfer(std::string_view token, std::optional<LabelId> label) {

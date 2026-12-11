@@ -29,11 +29,11 @@ assert.equal((pairedText.match(/^\s*private\s+[A-Za-z_$][\w$]*\s*:\s*[^;=\n]+;\s
 assert.match(pairedText, /class\s+Logger\s*\{/);
 assert.match(report.source, /export default new \(class Logger \{/);
 assert.doesNotMatch(report.source, /\(\{\["Logger"\]: class/);
-assert.ok(!report.source.includes('let $default'));
+assert.ok(!report.source.includes('let defaultValue'));
 assert.match(report.source, /^import hilog from "@ohos:hilog";/);
 assert.match(report.source, /constructor\(prefix\)\s*\{/);
 for (const field of ['format', 'prefix', 'domain']) assert.match(report.source, new RegExp(`this\\.${field} =`));
-assert.doesNotMatch(report.source, /INCOMPLETE|UNRECOVERED|let \$value/);
+assert.doesNotMatch(report.source, /INCOMPLETE|UNRECOVERED|let \bvalue\d+\b/);
 const reference = stripTypeScriptTypes(erased);
 const methods = ['debug', 'info', 'warn', 'error'];
 async function observe(source, method, args, mode, failure) {

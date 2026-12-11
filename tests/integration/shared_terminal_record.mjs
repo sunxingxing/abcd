@@ -43,7 +43,7 @@ function observe(code) {
     }});
     method(state,'popMessage');method(tool,'getInstance',rpc);method(hilog,'info');
     for(const name of rpcNames.slice(1))method(rpc,name);
-    const build=new Function('$local0','CommandType','RpcTool','hilog','return '+code);
+    const build=new Function('local0','CommandType','RpcTool','hilog','return '+code);
     let result;
     try{result={value:build.call(state,state,kinds,tool,hilog)()};}
     catch(e){result={exception:e.constructor.name};}

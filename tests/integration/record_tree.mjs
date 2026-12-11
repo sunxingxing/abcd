@@ -13,7 +13,7 @@ assert.deepEqual(Object.keys(module.namespace), ['answer']);
 for (const args of [['source', 'array'], ['source', 'array', 'late']]) {
 const arraySource = execFileSync(process.argv[2], args, {encoding: 'utf8'});
 assert.match(arraySource, /let answer = \[42\];/);
-assert.ok(!arraySource.includes('$value'));
+assert.ok(!/\bvalue\d+\b/.test(arraySource));
 const arrayContext = vm.createContext({});
 vm.runInContext('Object.defineProperty(Array.prototype, "0", {set() { throw new Error("inherited setter"); }, configurable: true});', arrayContext);
 const arrayModule = new vm.SourceTextModule(arraySource, {context: arrayContext});
@@ -49,7 +49,7 @@ for (const profile of ['1202', '1206', '1301']) {
       });
     } else assert.equal(root.namespace.default, mode === 'anonymous-update' ? 7 : 42);
     if (mode === 'anonymous-update' || mode === 'named-default') assert.ok(!generated.includes('export default'));
-    else assert.ok(!generated.includes('let $default'));
+    else assert.ok(!generated.includes('let defaultValue'));
     ++anonymousExecutions;
   }
   const generated = execFileSync(process.argv[2], ['anonymous', profile], {encoding: 'utf8'});

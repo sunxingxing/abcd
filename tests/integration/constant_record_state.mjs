@@ -160,7 +160,7 @@ async function rejected(changed, original, verify, expected) {
 
 export async function verifyRoutesRecord(source, reference) {
   assert.match(source, /let ROUTES = \[\n  \{\n    title: \{/);
-  assert.doesNotMatch(source, /INCOMPLETE|UNRECOVERED|\$value|\$acc|\(\{|Object\.defineProperty|\.call\(/);
+  assert.doesNotMatch(source, /INCOMPLETE|UNRECOVERED|\bvalue\d+\b|\$acc|\(\{|Object\.defineProperty|\.call\(/);
   let cases = 0, mutations = 0, literalNodes;
   for (const hostile of [false, true]) {
     const expected = await routes(reference, hostile);
@@ -186,7 +186,7 @@ export async function verifyRoutesRecord(source, reference) {
 export async function verifyStaticConstantsRecord(source, reference) {
   assert.match(source, /class CommonConstants \{/);
   assert.match(source, /static TEXT_OPACITY = \[1, 0\.4, 0\.6, 0\.05\]/);
-  assert.doesNotMatch(source, /INCOMPLETE|UNRECOVERED|\$value|\$acc|Object\.defineProperty|\.call\(/);
+  assert.doesNotMatch(source, /INCOMPLETE|UNRECOVERED|\bvalue\d+\b|\$acc|Object\.defineProperty|\.call\(/);
   let cases = 0, constructors = 0, faults = 0, mutations = 0;
   for (const hostile of [false, true]) {
     const expected = await staticClass(reference, hostile);

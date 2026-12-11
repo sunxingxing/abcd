@@ -556,8 +556,8 @@ std::string Recover(FixtureCase mode, abc::ProfileId profile = abc::ProfileId::k
   Check(std::get<source::PrintedSource>(result).contract == identity.contract);
   if (mode == FixtureCase::kBindingCollision) {
     const auto text = std::get<source::PrintedSource>(result).text.View();
-    Check(text.find("value as $default$import0") != std::string_view::npos);
-    Check(text.find("let answer = $default$import0;") != std::string_view::npos);
+    Check(text.find("value as defaultImport0") != std::string_view::npos);
+    Check(text.find("let answer = defaultImport0;") != std::string_view::npos);
   }
   if (cleanup_entry) {
     const auto& sites = std::get<source::PrintedSource>(result).environment_cleanup;
@@ -618,7 +618,7 @@ int main(int argc, char** argv) {
     const auto profile = argc > 2 && std::string_view(argv[2]) == "1202" ? abc::ProfileId::kDynamic1202 :
         argc > 2 && std::string_view(argv[2]) == "1301" ? abc::ProfileId::kDynamic1301 : abc::ProfileId::kDynamic1206;
     const auto generated = Recover(fixture, profile);
-    if (fixture != FixtureCase::kModuleWriterEarly) Check(generated.find(fixture == FixtureCase::kModuleWriterLiteral ? "snapshot = 7" : "snapshot = $arg0") != std::string::npos);
+    if (fixture != FixtureCase::kModuleWriterEarly) Check(generated.find(fixture == FixtureCase::kModuleWriterLiteral ? "snapshot = 7" : "snapshot = arg0") != std::string::npos);
     std::cout << generated; return 0;
   }
   if (mode == "--publication-window") {
@@ -678,7 +678,7 @@ int main(int argc, char** argv) {
     if (mode == "--anonymous-single-class") Check(source.find("export default input;") != std::string::npos);
     if (mode == "--anonymous-class-read") {
       Check(source.find("export default") == std::string::npos);
-      Check(source.find("return $default$$$$0;") != std::string::npos);
+      Check(source.find("return defaultValue0;") != std::string::npos);
     }
     std::cout << source; return 0;
   }

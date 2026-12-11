@@ -58,7 +58,7 @@ struct GlobalScope {
   std::span<const std::string_view> parameter_bindings{};
   const HostRealmBinding* realm_binding = nullptr;
   // Record-owned plan, borrowed through synchronous descendant emission.
-  // Empty slot names retain the generated $importN spelling.
+  // Empty slot names retain the generated importedN spelling.
   std::span<const std::string> import_bindings{};
   std::span<const std::string_view> import_names{};
   const HostSymbolBinding* symbol_binding = nullptr;

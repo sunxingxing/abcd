@@ -54,7 +54,7 @@ try {
     // Each `let X = V;` becomes `X = V;` with `let X;` at the top of its
     // enclosing block (the nearest less-indented line opening a brace).
     const lines = readFileSync(decompiled, 'utf8').split('\n');
-    const declaration = /^(\s*)let (\$\w+) = (.*);$/;
+    const declaration = /^(\s*)let (\b[A-Za-z_]\w*) = (.*);$/;
     const found = lines.map((line, i) => [i, line.match(declaration)]).filter(([, m]) => m);
     assert.ok(found.length > 0, name + ' declares its cell at the store');
     const inserts = found.map(([i, [, indent, symbol, value]]) => {

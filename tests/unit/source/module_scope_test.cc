@@ -34,7 +34,7 @@ void Run(std::uint32_t count, bool captured) {
   syntax.callable = CallableKind::kFunction; syntax.strictness = Strictness::kStrict;
   syntax.parameters.resize(frame.parameters);
   for (std::uint32_t i = 0; i < count; ++i) {
-    const auto ascii = i == 0 ? std::string("$arg0") : "import" + std::to_string(i);
+    const auto ascii = i == 0 ? std::string("arg0") : "import" + std::to_string(i);
     syntax.names.emplace_back(ascii.begin(), ascii.end());
     syntax.modules.push_back({{kModule, {i}}, {i}, ModuleAccess::kReadOnly, NameEvidence::kMetadata});
   }
@@ -52,7 +52,7 @@ void Run(std::uint32_t count, bool captured) {
     if (const auto* declaration = std::get_if<DeclarationStmt>(&statement.statement))
       test::Check(tree.symbols[declaration->symbol.value].kind != BindingKind::kModule);
   if (count == 0) return;
-  test::Check(tree.names[tree.symbols[tree.parameters[0].symbol.value].name.value] != u"$arg0");
+  test::Check(tree.names[tree.symbols[tree.parameters[0].symbol.value].name.value] != u"arg0");
   test::Check(tree.scopes[tree.parameter_scope.value].parent ==
       (tree.capture_scope ? tree.capture_scope : tree.module_scope));
   if (captured) test::Check(tree.scopes[tree.capture_scope->value].parent == tree.module_scope);
@@ -96,6 +96,7 @@ void Run(std::uint32_t count, bool captured) {
   changed.symbols[changed.modules[0].symbol.value].declaration = DeclarationKind::kLet;
   test::Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(changed)));
   if (!captured) {
+    syntax.names[0] = u"$arg0";
     syntax.parameters[0] = {NameId{0}, NameEvidence::kMetadata};
     // A metadata name in the '$' spelling is kept verbatim: every syntax name
     // is reserved, so no synthesized name in this tree can reuse it. Then

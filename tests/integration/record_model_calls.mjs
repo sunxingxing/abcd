@@ -369,7 +369,7 @@ const mutations = [
      'HomeConstants.FLASH_SALE_PRODUCT_ORIGINAL_PRICES[index], HomeConstants.FLASH_SALE_PRODUCT_INFO[index]'),
    check: text => observe(text, models[1], 2, 'ordinary')},
   {index: 1, name: 'conditional property made unconditional',
-   change: text => text.replace('if (originalPrice !== (void 0))', 'if (true)'),
+   change: text => text.replace('if (originalPrice !== void 0)', 'if (true)'),
    check: text => itemValues(text, models[1])},
   {index: 0, name: 'setter bypassed by own field',
    change: text => text.replace('this.categoryList = []',
@@ -377,7 +377,7 @@ const mutations = [
    check: text => assignment(text, models[0], false, false)},
   {index: 2, name: 'retained callback loses receiver',
    change: text => text.replace('((item, index) => {', '(function(item, index) {').replace(
-     '$local0.recommendProductList.push', 'this.recommendProductList.push'),
+     'local0.recommendProductList.push', 'this.recommendProductList.push'),
    check: text => observe(text,models[2],1,'retained-throw')},
   {index: 2, name: 'parameter positions swapped',
    change: text => text.replace('this.image = image','this.image = isLive'),
