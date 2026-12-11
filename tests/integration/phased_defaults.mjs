@@ -7,6 +7,7 @@ import {pathToFileURL} from 'node:url';
 const original = await import('data:text/javascript;base64,' + Buffer.from(await readFile(process.argv[2])).toString('base64'));
 const emitted = await import(pathToFileURL(process.argv[3]));
 const generators = process.argv[4] === 'generators';
+const effectful = process.argv[4] === 'effectful';
 let cases = 0;
 const inputs = [[], [undefined], [null], [false], [0], [19], ['text'], [{token:1}], [undefined, true, 23, 5], [0, null, false, 0]];
 const encode = (value, failure, token, input) => input && typeof input === 'object' && value === input ? ['argument', 'identity'] : value === failure ? ['user error', 'identity'] : value === token ? ['token', 'identity'] :
@@ -25,7 +26,8 @@ for (const [name, fn] of old) {
   const run = async f => {
    const failure = new Error('user rejection'), token = {token:1}, log = [];
    const wait = {then(resolve, no){log.push('await'); if(reject)no(failure);else resolve(token);}};
-   const args = [generators ? token : wait, token, ...tail];
+   const fallback = () => { log.push('default'); if (reject) throw failure; return token; };
+   const args = effectful ? [fallback, wait, ...tail] : [generators ? token : wait, token, ...tail];
    try {
     let value;
     if(generators) {
