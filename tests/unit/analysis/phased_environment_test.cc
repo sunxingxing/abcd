@@ -2289,6 +2289,76 @@ void CheckFrameArrivalsKeepOrdinaryJoins() {
   test::Check(std::get<EnvironmentFrameError>(ProposeEnvironmentFrameArrivals(flow)) ==
               EnvironmentFrameError::kCorrespondence);
 }
+
+std::uint64_t CheckFrameArrivalsOnExceptionalBackedges(std::uint32_t calls, bool split) {
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  constexpr std::uint8_t kCondition = 3;
+  constexpr std::uint8_t kCallback = 1;
+  constexpr std::uint8_t kSaved = 2;
+  std::vector<std::uint8_t> bytes;
+  const auto position = [&] { return static_cast<std::uint32_t>(bytes.size()); };
+  const auto patch = [&](std::uint32_t from, std::uint32_t to) {
+    const auto distance = static_cast<std::uint16_t>(to - from);
+    bytes[from + 1] = static_cast<std::uint8_t>(distance);
+    bytes[from + 2] = static_cast<std::uint8_t>(distance >> 8);
+  };
+  bytes.insert(bytes.end(), {byte(Op::kNEWLEXENV_IMM8), 1,
+      byte(Op::kLDA_V8), kCondition, byte(Op::kSTLEXVAR_IMM4_IMM4), 0});
+  const auto loop = position();
+  bytes.insert(bytes.end(), {byte(Op::kLDLEXVAR_IMM4_IMM4), 0,
+      byte(Op::kLDA_V8), kCondition});
+  const auto branch = position();
+  bytes.insert(bytes.end(), {byte(Op::kJEQZ_IMM16), 0, 0});
+  const auto protected_start = position();
+  bytes.push_back(byte(Op::kPOPLEXENV));
+  std::vector<std::uint32_t> shallow;
+  for (std::uint32_t i = 0; i < calls; ++i) {
+    if (split) bytes.insert(bytes.end(), {byte(Op::kJMP_IMM16), 3, 0});
+    bytes.insert(bytes.end(), {byte(Op::kLDA_V8), kCallback});
+    shallow.push_back(position());
+    bytes.insert(bytes.end(), {byte(Op::kCALLARG0_IMM8), 0});
+  }
+  bytes.push_back(byte(Op::kRETURNUNDEFINED));
+  patch(branch, position());
+  bytes.insert(bytes.end(), {byte(Op::kLDA_V8), kCallback, byte(Op::kCALLARG0_IMM8), 0});
+  const auto protected_end = position();
+  bytes.insert(bytes.end(), {byte(Op::kLDLEXVAR_IMM4_IMM4), 0,
+      byte(Op::kSTA_V8), kSaved,
+      byte(Op::kPOPLEXENV), byte(Op::kNEWLEXENV_IMM8), 1,
+      byte(Op::kLDA_V8), kSaved,
+      byte(Op::kSTLEXVAR_IMM4_IMM4), 0});
+  const auto backedge = position();
+  bytes.insert(bytes.end(), {byte(Op::kJMP_IMM16), 0, 0});
+  patch(backedge, loop);
+  const auto handler = position();
+  bytes.insert(bytes.end(), {byte(Op::kJMP_IMM16), 0, 0});
+  patch(handler, loop);
+  auto body = test::Body(bytes);
+  GuardTry(body, protected_start, protected_end, handler, position());
+  const auto flow = std::get<ExceptionFlow>(
+      BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, 5));
+  const auto result = ProposeEnvironmentFrameArrivals(flow);
+  const auto* partition = std::get_if<RepresentativeFrameArrivals>(&result);
+  test::Check(partition);
+  std::vector<EnvironmentFrameEdge> expected;
+  for (const auto pc : shallow) expected.push_back(GuardThrow(flow, pc));
+  test::Check(partition->alternatives == expected);
+  const auto ssa = GuardSsa(flow, 5);
+  const auto renewed = ProveEnvironmentRenewal(flow, ssa, EnvironmentRenewalResources::kExcluded,
+      {}, {}, partition->alternatives);
+  test::Check(std::holds_alternative<EnvironmentRenewal>(renewed));
+  const ExceptionNodeId observed[]{GuardPhase(flow, loop, ExceptionPhase::kBefore)};
+  const auto replay = GuardProof(AnalyzeEnvironmentCaptureTransitions(
+      flow, partition->alternatives, {}, observed, {}, {}, &ssa));
+  // Replaying the full graph still sees repeated frame changes. The height
+  // chosen for declaration inference cannot certify this physical read.
+  const auto& site = replay.sites.front();
+  const auto* ordinary = site.before_transition.Fixed();
+  test::Check(ordinary && ordinary->locals == 1 &&
+      site.after_transition.Witness() && !site.after_transition.Fixed());
+  return partition->work;
+}
 }  // namespace
 
 // The first entry into a handler saves a register, and a later failure leads
@@ -2720,6 +2790,11 @@ int main() {
   CheckPairedCatchPayloads();
   CheckFrameArrivalsThroughTwoHandlers();
   CheckFrameArrivalsKeepOrdinaryJoins();
+  for (const bool split : {false, true}) {
+    const auto small = CheckFrameArrivalsOnExceptionalBackedges(200, split);
+    const auto boundary = CheckFrameArrivalsOnExceptionalBackedges(201, split);
+    test::Check(CheckFrameArrivalsOnExceptionalBackedges(402, split) < 3 * std::max(small, boundary));
+  }
   CheckCaptureNeutralCrossing();
   CheckCaptureAfterStateGuard(true);
   CheckCaptureAfterStateGuard(false);

@@ -1035,10 +1035,11 @@ ProposeEnvironmentFrameArrivals(const ExceptionFlow& flow, SemanticBudget budget
           components.push_back({root, members.size()});
           members.insert(members.end(), component.begin(), component.end());
         });
-    // DFS gives an initial relative height within each component. Every
-    // internal arc must agree with it: a differing sum on a cycle changes
-    // the height at each turn. On the component DAG retain the greatest
-    // reached shift, in forward topological order, without expanding paths.
+    // DFS gives an initial relative height within each component. Ordinary
+    // arcs must agree with it. An exceptional arc can carry a different
+    // height back into its own component. Keep it as an alternate arrival
+    // below, so the physical replay still observes any change on each turn.
+    // On the component DAG retain the greatest reached shift.
     shift[0] = 0;
     auto end = members.size();
     for (auto i = components.rbegin(); i != components.rend(); ++i) {
@@ -1053,7 +1054,8 @@ ProposeEnvironmentFrameArrivals(const ExceptionFlow& flow, SemanticBudget budget
           const auto target = visits[next].component;
           const auto offset = height_out - height[next];
           if (target == i->root) {
-            if (offset != 0) return Error::kCorrespondence;
+            if (offset != 0 && arc.kind != ExceptionArcKind::kException)
+              return Error::kCorrespondence;
           } else {
             shift[target] = std::max(shift[target], shift[i->root] + offset);
           }

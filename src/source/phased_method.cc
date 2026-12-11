@@ -688,8 +688,7 @@ std::optional<FrameReadArrivals> ProjectRenewedFrameReads(const analysis::Framed
     PhaseBudget& quota, std::optional<PhasedCaptureGap>* gap) {
   using namespace analysis;
   const auto topology = owner.VerifiedTopology();
-  if (!topology || owner.flow.get() != &framed.flow || owner.ssa.get() != &framed.ssa ||
-      entry_frames.coverage != EntryFrameCoverage::kModuleChain) return {};
+  if (!topology || owner.flow.get() != &framed.flow || owner.ssa.get() != &framed.ssa) return {};
   const auto reserve = [&]<class T>(std::vector<T>& rows, std::size_t size) {
     quota.Admit(size, sizeof(T));
     rows.reserve(size);
@@ -716,7 +715,7 @@ std::optional<FrameReadArrivals> ProjectRenewedFrameReads(const analysis::Framed
   reserve(phases, observations.size());
   for (const auto& site : observations) { quota.Step(); phases.push_back(site.phase); }
   auto traced = AnalyzeEnvironmentCaptureTransitions(framed.flow, result.alternatives, {}, phases,
-      quota.Remaining(), inactive);
+      quota.Remaining(), inactive, &framed.ssa);
   const auto* paths = std::get_if<EnvironmentCaptureTransitions>(&traced);
   if (!paths) return {};
   quota.Step(paths->work);
@@ -738,11 +737,16 @@ std::optional<FrameReadArrivals> ProjectRenewedFrameReads(const analysis::Framed
     const auto* after = site.after_transition.Fixed();
     const auto* cell = std::get_if<EnvironmentFrameCellAccess>(&observations[i].operation);
     const auto head = topology->before[site.phase.value];
-    if (!before || !after || !cell || cell->kind != EnvironmentFrameAccessKind::kRead || !head ||
+    if (!cell || cell->kind != EnvironmentFrameAccessKind::kRead || !head) return {};
+    const auto ordinary = topology->environments->Resolve(*head, cell->address);
+    const auto* binding = std::get_if<LexicalBinding>(&ordinary);
+    if (!binding) return {};
+    if (!before || !after ||
         cell->address.depth.value < after->locals) {
-      // A varying physical selection is a recovery boundary, not a value
-      // proof. Rebuild and verify the retained prefix before publishing it.
-      if (gap && before && !after && cell && cell->kind == EnvironmentFrameAccessKind::kRead && head) {
+      // A varying physical selection supplies no value proof. A verified
+      // ordinary binding can still mark the boundary of an approximation.
+      const auto* captured = std::get_if<CapturedDepth>(&binding->environment);
+      if (gap && before && !after && (!captured || captured->value < entry_frames.value)) {
         const auto& insn = framed.flow.instructions[framed.flow.nodes[site.phase.value].instruction.value];
         *gap = PhasedCaptureGap{insn.origin.value_or(insn.pc), insn.pc, cell->address,
             PhasedCaptureGapKind::kFrameSelection};
@@ -752,10 +756,9 @@ std::optional<FrameReadArrivals> ProjectRenewedFrameReads(const analysis::Framed
     const auto depth = [&](const CaptureChain& chain) {
       return std::uint64_t{chain.outer.value} + cell->address.depth.value - chain.locals;
     };
-    const auto ordinary = topology->environments->Resolve(*head, cell->address);
-    const auto* binding = std::get_if<LexicalBinding>(&ordinary);
     const auto shifted = depth(*after);
-    if (!binding || shifted > entry_frames.value) return {};
+    if (shifted > entry_frames.value ||
+        (entry_frames.coverage == EntryFrameCoverage::kKnownPrefix && shifted == entry_frames.value)) return {};
     FrameReadBinding original{*binding, {}};
     if (cell->address.depth.value < before->locals) {
       const auto* local = std::get_if<EnvironmentId>(&binding->environment);
@@ -1373,7 +1376,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                               if (error != Error::kResourceLimit && error != Error::kWorkLimit) throw;
                             }
                           }
-                          if (!candidate && module_class_gap && renewal_arrivals.empty()) {
+                          if (!candidate && partial && renewal_arrivals.empty()) {
                             // A handler's own operands can have different
                             // unresolved frame tails after another handler
                             // rethrows. Discover a declaration-only partition
@@ -1405,7 +1408,8 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                               if (!checked) return;
                               const auto topology = *checked->VerifiedTopology();
                               bindings.Admit(topology.allocated_bytes); bindings.Step(topology.work);
-                              auto choices = ProjectRenewedFrameReads(framed, *checked, entry_frames, bindings, capture_gap);
+                              auto choices = ProjectRenewedFrameReads(framed, *checked, entry_frames, bindings,
+                                  &failure.capture_gap);
                               // Approximation keeps the ordinary declaration hypothesis.
                               // It never certifies physical reads on alternate arrivals.
                               const bool approximate = !choices &&
