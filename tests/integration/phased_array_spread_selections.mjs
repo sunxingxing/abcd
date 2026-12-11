@@ -366,6 +366,17 @@ async function checkArrayPredicateContinuations() {
     observedKeep: 'const first = input.state?.first; return [receiver.send(...(first ?? [])), first === undefined];',
     selectedPredicateElement: `return [...items, ${predicate} ? ${selected} : ${fallback}];`,
     selectedPredicateSpread: `return [...items, ...(${predicate} ? ${selected} : other)];`,
+    // The edge can own the finished array. A following effect instead
+    // keeps the spread at its original statement, even when it throws.
+    joinedSpreads: `let result = other;
+      if (value) result = [...(input.list ?? []), ...(input.list ?? [])];
+      return result;`,
+    joinedFallback: `let result = other;
+      if (!value) result = [...items, ...(input.list ?? other)];
+      return result;`,
+    spreadBeforeEffect: `let result = other;
+      if (value) { result = [...items, ...(input.list ?? [])]; finish(); }
+      return result;`,
     savedPredicateBeforeSpread: `const matches = ${predicate}; return [...items, matches ? ${selected} : ${fallback}];`,
     selectedPredicateWithoutSpread: `return [${predicate} ? ${selected} : ${fallback}];`,
     selectedSiblingsAfterSpread: `return [...items, ${siblings}, finish()];`,
@@ -388,7 +399,7 @@ async function checkArrayPredicateContinuations() {
       const emitted = await decompile(source, name, level, api);
       for (const absent of [null, 'state', 'first', 'second']) {
         for (const fault of [null, 'callee', 'call', 'replacement', 'prefix', 'key', 'coerce key',
-          'iterator', 'next', 'value', 'state', 'first', 'second',
+          'iterator', 'next', 'value', 'list', 'state', 'first', 'second',
           'label', 'get map', 'map', 'finish', 'total', 'coerce total']) {
           assert.deepEqual(await observeOrdinary(emitted, absent, fault),
             await observeOrdinary(original, absent, fault), `${name}-${api}-O${level}: ${absent} / ${fault}`);
