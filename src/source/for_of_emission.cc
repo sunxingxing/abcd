@@ -801,21 +801,31 @@ void PlaceCloseStages(const ValueProgram& graph, const EvaluationPlan& evaluatio
     if (before[group.entry.value]) return;
     before[group.entry.value] = ForOfCloseStageSite{*groups[i].owner, group.root};
   }
+  const auto share_close_stage = [&](OpId entry, OpId absorbed) {
+    const auto first = before[entry.value];
+    const auto second = before[absorbed.value];
+    if (!first || first->execution != entry || !second || second->execution != absorbed ||
+        !same_snapshot(first->unit, second->unit)) return;
+    shared_coverage.push_back({second->unit, first->unit, entry});
+    before[absorbed.value].reset();
+  };
   // A guarded module read has one native GetValue. Its two original
   // Before ports can each lead into an implicit close, even when all raw
   // catch copies only transport close-local state. Their projected public
   // saves must agree at the read. Keep coverage of the guard's close entry.
   for (const auto& module : evaluation.modules) {
     quota.Step();
-    const auto read = module.pair.read;
-    if (!module.pair.guard || !before[read.value]) continue;
-    const auto guard = *module.pair.guard;
-    const auto first = before[read.value];
-    const auto second = before[guard.value];
-    if (!second || first->execution != read || second->execution != guard) continue;
-    if (!same_snapshot(first->unit, second->unit)) continue;
-    shared_coverage.push_back({second->unit, first->unit, read});
-    before[guard.value].reset();
+    if (module.pair.guard) share_close_stage(module.pair.read, *module.pair.guard);
+  }
+  // A verified native postfix update executes conversion and arithmetic
+  // within one expression. Reuse the conversion's save only when the
+  // arithmetic port expects the same private state on the same close route.
+  // Recovery still checks both original ports and the value reaching each.
+  for (std::uint32_t i = 0; i < evaluation.numeric_successors.size(); ++i) {
+    quota.Step();
+    const OpId conversion{i};
+    if (const auto update = PostfixUpdateOf(graph, evaluation, conversion))
+      share_close_stage(conversion, *update);
   }
   if (!replaced.empty() && !emission.literal_close_owners.empty()) {
     // A native literal emits its operands in the allocation's expression.

@@ -16,6 +16,8 @@ const cases = {
   changed: '{head: (handle = 1, api.prefix(value)), data: (handle = 2, api.pack(value))}',
   nullish: '{fixed: "tag", kind: 0, head: value ?? helper.fallback(), data: api.pack(value), tail: helper.tail()}',
   optional: '{fixed: "tag", kind: 0, head: helper.identity?.(value), data: api.pack(value), tail: helper.tail()}',
+  postfixIncrement: '{fixed: "tag", data: api.pack(cursor++)}',
+  postfixDecrement: '{fixed: "tag", head: value ?? helper.fallback(), data: api.pack(value), tail: helper.tail(cursor--)}',
 };
 const bindings = `let active;
 export function use(observer) { active = observer; }
@@ -76,7 +78,7 @@ async function observe(run, module, failure, length, stop, failClose = false, oc
         return value;
       } : undefined;
     },
-    tail() { event('tail'); return 31; },
+    tail(value) { event('tail', value); return value ?? 31; },
     accept(row) {
       assert.equal(Object.getPrototypeOf(row), Object.prototype);
       for (const key of Object.keys(row)) {
@@ -105,16 +107,18 @@ try {
   writeFileSync(bindingPath, bindings);
   const originalBindings = await import(pathToFileURL(bindingPath));
   for (const [name, literal] of Object.entries(cases)) {
+    const postfix = name === 'postfixIncrement' || name === 'postfixDecrement';
     const code = `import {api} from './api.mjs';
       export async function run(items, helper) {
         let handle = null;
+        ${postfix ? 'let cursor = 0;' : ''}
         try {
           const rows = [];
           for (const item of items) {
             const value = await helper.load(item);
             const row = ${literal};
             if (!helper.accept(row)) return;
-            rows.push(row);
+            rows.push(${postfix ? 'row, cursor' : 'row'});
           }
           handle = helper.open();
           helper.write(handle, rows);
@@ -161,7 +165,7 @@ try {
           `${label} second iteration ${failure}`);
         ++comparisons;
       }
-      if (name === 'nullish' || name === 'optional') {
+      if (name === 'nullish' || name === 'optional' || name === 'postfixDecrement') {
         // The same imported receiver is evaluated after either path of the
         // preceding field. Earlier failures must bypass it and its snapshot.
         for (const select of [false, true])
