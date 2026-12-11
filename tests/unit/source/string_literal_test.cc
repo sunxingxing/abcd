@@ -32,6 +32,11 @@ int main(int argc, char** argv) {
                  "for (let i = 0; i < value.length; ++i) {\n"
                  "  if (value.charCodeAt(i) !== i) throw Error('unit ' + i);\n"
                  "}\n";
+    std::cout << "const symbols = ";
+    Check(std::holds_alternative<std::size_t>(
+        WriteStringLiteral(u"\U0001f4cf\u26a0\ufe0f\U00020000", std::cout)));
+    std::cout << ";\nif (symbols !== String.fromCodePoint(0x1f4cf, 0x26a0, 0xfe0f, 0x20000))"
+                 " throw Error('symbol round trip');\n";
     return std::cout ? EXIT_SUCCESS : EXIT_FAILURE;
   }
   Expect(u"", "\"\"");
@@ -44,7 +49,15 @@ int main(int argc, char** argv) {
   Expect(std::u16string({0, u'9', 0x2028, 0x2029, 0xd800, 0xdfff}),
          "\"\\u00009\\u2028\\u2029\\ud800\\udfff\"");
   Expect(u"\n\r\t", "\"\\u000a\\u000d\\u0009\"");
-  Expect(std::u16string({0xd83d, 0xde00}), "\"\\ud83d\\ude00\"");
+  Expect(u"\u26a0\ufe0f\u2705\u274c", "\"\xe2\x9a\xa0\xef\xb8\x8f\xe2\x9c\x85\xe2\x9d\x8c\"");
+  Expect(u"\ufe0f", "\"\\ufe0f\"");
+  Expect(u"\U0001f600", "\"\xf0\x9f\x98\x80\"");
+  Expect(u"\U0001f4cf \u539f\U00020000", "\"\xf0\x9f\x93\x8f \xe5\x8e\x9f\xf0\xa0\x80\x80\"");
+  Expect(std::u16string({0xd83d, 0xd83d, 0xdccf, 0xdccf, 0xd83d}),
+         "\"\\ud83d\xf0\x9f\x93\x8f\\udccf\\ud83d\"");
+  Expect(u"\\ud83d\\udccf", "\"\\\\ud83d\\\\udccf\"");
+  Expect(u"\U000e0001", "\"\\udb40\\udc01\"");
+  Expect(std::u16string(1022, u'a') + u"\U0001f4cf", '"' + std::string(1022, 'a') + "\xf0\x9f\x93\x8f\"");
   for (const std::size_t length : {200U, 201U, 1024U, 8192U})
     Expect(std::u16string(length, u'a'), '"' + std::string(length, 'a') + '"');
   // The closing quote can exactly fill a chunk or follow a split escape.

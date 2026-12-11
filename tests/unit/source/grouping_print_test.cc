@@ -48,6 +48,19 @@ FunctionTree Head(std::string_view form) {
  auto t=Make("value");
  t.expressions.clear();t.properties.clear();t.arguments.clear();
  auto add=[&](TreeExpression e){ExprId id{static_cast<std::uint32_t>(t.expressions.size())};t.expressions.push_back({std::move(e),{0}});return id;};
+ if(form.starts_with("property")) {
+   const auto base=add(SymbolExpr{{0}});
+   t.texts={form=="propertyDash"?u"not-valid":form=="propertyIndex"?u"0":
+            form=="propertyKeyword"?u"default":u"STATIC_MODULE"};
+   const auto key=form=="propertyDynamic"?add(SymbolExpr{{1}}):add(TreeLiteral{TextId{0}});
+   ExprId result;
+   if(form=="propertyStore") result=add(AssignmentExpr{MemberTarget{base,ComputedKey{key}},add(SymbolExpr{{2}})});
+   else {
+     result=add(MemberExpr{base,ComputedKey{key}});
+     if(form=="propertyCall")result=add(CallExpr{result,{0,0},CallReference::kMember});
+   }
+   t.statements[1].statement=ReturnStmt{result};return t;
+ }
  if(form.starts_with("await")) {
    t.callable=CallableKind::kAsyncFunction;
    auto value=add(AwaitExpr{add(SymbolExpr{{1}})});
@@ -106,7 +119,7 @@ std::string Print(const FunctionTree& t){
 }
 }
 int main(int argc,char** argv){
- if(argc==2){std::string_view form=argv[1];std::cout<<Print((form.starts_with("object")||form=="lethead"||form=="voidconstruct"||form.starts_with("await")||form.starts_with("negated")||form=="strictnegated")?Head(form):Make(form));return 0;}
+ if(argc==2){std::string_view form=argv[1];std::cout<<Print((form.starts_with("object")||form.starts_with("property")||form=="lethead"||form=="voidconstruct"||form.starts_with("await")||form.starts_with("negated")||form=="strictnegated")?Head(form):Make(form));return 0;}
  for(auto form:{"value","member","base","sign","updatebase"}){
    auto text=Print(Make(form));
    if(std::string_view(form)=="sign") Check(text.find("+(++x)")!=std::string::npos);
@@ -115,6 +128,12 @@ int main(int argc,char** argv){
    Check(text.find("x = x + 1, {}")!=std::string::npos);
    if(std::string_view(form)=="base")Check(text.find("(x = []).push(")!=std::string::npos);
  }
+ Check(Print(Head("propertyStore")).find("f.STATIC_MODULE = x")!=std::string::npos);
+ Check(Print(Head("propertyCall")).find("f.STATIC_MODULE()")!=std::string::npos);
+ Check(Print(Head("propertyKeyword")).find("f.default")!=std::string::npos);
+ Check(Print(Head("propertyDash")).find("f[\"not-valid\"]")!=std::string::npos);
+ Check(Print(Head("propertyIndex")).find("f[\"0\"]")!=std::string::npos);
+ Check(Print(Head("propertyDynamic")).find("f[flag]")!=std::string::npos);
  // Value-call removal is restricted to the final plain non-eval binding.
  Check(Print(Make("value")).find("return f(")!=std::string::npos);
  {auto t=Make("value");t.strictness=Strictness::kSloppy;

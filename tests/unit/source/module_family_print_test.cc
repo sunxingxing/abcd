@@ -214,6 +214,9 @@ void Names() {
       for (const auto key : {"key", "__proto__", "line\nname"})
         for (const auto wanted : {"", "chosen", key, "other name"}) for (bool sequence : {false,true}) {
           auto family = Naming(kind, place, wanted, key, sequence);
+          // A variable declaration has no property key. Do not accidentally
+          // reserve the proposed binding through unused fixture metadata.
+          if (place == NamingPlace::kDeclaration) family.members[family.root.value].tree.names.resize(1);
           std::ostringstream output;
           const auto printed = PrintFamilyDraft(family, output);
           if (const auto* error = std::get_if<TreePrintFailure>(&printed))
@@ -231,6 +234,10 @@ void Names() {
                place == NamingPlace::kProperty) && IsSourceIdentifier(std::string_view(wanted));
           Check((child.find("{[") == std::string::npos) == (native || named));
           if (named) Check(child.find(std::string(" ") + wanted + "(") != std::string::npos);
+          if (named && place == NamingPlace::kDeclaration) {
+            Check(output.str().find("let chosen") == std::string::npos);
+            Check(output.str().find(std::string("return ") + wanted + ";") != std::string::npos);
+          }
           std::cout << nlohmann::json{{"callable", CallableLabel(kind)}, {"place", static_cast<unsigned>(place)},
               {"wanted", wanted}, {"key", key}, {"native", native}, {"sequence",sequence}, {"source", output.str()}} << '\n';
           // Historical Source identities share the same naming/resource premise.
@@ -268,6 +275,63 @@ void DefaultNames() {
       Check(strict_output.str() == output.str());
       std::cout << nlohmann::json{{"callable",CallableLabel(kind)},{"wanted",wanted},{"source",output.str()}} << '\n';
     }
+}
+void Declarations() {
+  for (const std::string_view mode : {"direct", "moved", "early", "earlyRead", "duplicate", "shadow", "write", "debug", "field", "unrelated"}) {
+    auto family = Fixture();
+    auto& reader = family.members[0].tree;
+    auto& receiver = family.members[1].tree;
+    auto& root = family.members[2].tree;
+    reader.names.push_back(u"readState");
+    reader.inferred_name = NameId{1};
+    receiver.names = {u"reader"};
+    receiver.capture_scope = ScopeId{2};
+    receiver.scopes.push_back({ScopeKind::kCaptures, {}});
+    receiver.scopes[0].parent = ScopeId{2};
+    receiver.symbols = {{{2}, {0}, BindingKind::kCapture, DeclarationKind::kLet, NameEvidence::kSynthesized, {}}};
+    receiver.captures = {{{0}, {{10}, {1}}}};
+    receiver.expressions[0].expression = SymbolExpr{{0}};
+    root.closure_captures.push_back({1});
+    std::get<FunctionExpr>(root.expressions[2].expression).captures = {1, 1};
+    if (mode == "moved") {
+      root.statements[2].statement = DeclarationStmt{{1}, {}};
+      root.expressions.push_back({AssignmentExpr{SymbolTarget{{1}}, {1}}, {0}});
+      root.statements.push_back({ExpressionStmt{{5}}, {0}});
+      root.children.insert(root.children.begin() + 2, {5});
+      ++std::get<BlockStmt>(root.statements[0].statement).child_count;
+    } else if (mode == "early") {
+      std::swap(root.children[1], root.children[2]);
+    } else if (mode == "earlyRead") {
+      root.expressions[0].expression = SymbolExpr{{1}};
+    } else if (mode == "field") {
+      root.names.push_back(u"readState");
+      root.expressions.push_back({TreeLiteral{IntegerLiteral{1}}, {0}});
+      root.properties.push_back({NameId{3}, {5}});
+      root.expressions.push_back({ObjectExpr{{0, 1}}, {0}});
+      root.expressions[0].expression = MemberExpr{{6}, NameId{3}};
+    } else if (mode == "unrelated") {
+      reader.names.push_back(u"reader");
+      reader.symbols.push_back({{0}, {2}, BindingKind::kParameter, DeclarationKind::kParameter, NameEvidence::kMetadata, {}});
+      reader.parameters.push_back({{1}, {}, false});
+    } else if (mode == "duplicate" || mode == "shadow") {
+      receiver.names.push_back(u"readState");
+      if (mode == "duplicate") receiver.inferred_name = NameId{1};
+      else {
+        receiver.symbols.push_back({{0}, {1}, BindingKind::kParameter, DeclarationKind::kParameter, NameEvidence::kMetadata, {}});
+        receiver.parameters.push_back({{1}, {}, false});
+      }
+    } else if (mode == "write") {
+      receiver.expressions[0].expression = TreeLiteral{IntegerLiteral{7}};
+      receiver.expressions.push_back({AssignmentExpr{SymbolTarget{{0}}, {0}}, {0}});
+      receiver.statements[1].statement = ReturnStmt{ExprId{1}};
+    } else if (mode == "debug") root.symbols[1].evidence = NameEvidence::kDebugRange;
+    std::ostringstream output;
+    const auto result = PrintModuleFamilyDraft(family, output);
+    Check(std::holds_alternative<PrintedFamilyDraft>(result));
+    const auto& ranges = std::get<PrintedFamilyDraft>(result);
+    Check(ranges.members[2].expressions[1] == ranges.functions[0]);
+    std::cout << nlohmann::json{{"mode",mode},{"source",output.str()}} << '\n';
+  }
 }
 void NameShadow() {
   auto family = Naming(CallableKind::kFunction, NamingPlace::kDeclaration, "chosen", "key");
@@ -412,6 +476,7 @@ int main(int argc, char** argv) {
   if (argc == 2 && std::string_view(argv[1]) == "--method-names") { MethodNames(); return 0; }
   if (argc == 2 && std::string_view(argv[1]) == "--names") { Names(); return 0; }
   if (argc == 2 && std::string_view(argv[1]) == "--default-names") { DefaultNames(); return 0; }
+  if (argc == 2 && std::string_view(argv[1]) == "--declarations") { Declarations(); return 0; }
   if (argc == 2 && std::string_view(argv[1]) == "--name-shadow") { NameShadow(); return 0; }
   if (argc == 2 && std::string_view(argv[1]) == "--name-scale") { NameScale(); return 0; }
   auto family = Fixture();

@@ -14,10 +14,15 @@ inline constexpr std::string_view kPrivateGenerator = "generator";
 struct ClassNames {
   // Borrow the exact name entry, never a property or metadata spelling that
   // happens to have equal text. The plan lives only as long as its trees.
-  struct Rename { const std::u16string* original; std::size_t replacement; };
+  struct Rename {
+    const std::u16string* original;
+    std::size_t replacement;
+    bool function_declaration = false;
+  };
   std::vector<Rename> renames;
   std::vector<std::u16string> replacements;
   [[nodiscard]] std::u16string_view BindingName(const std::u16string&) const;
+  [[nodiscard]] std::optional<std::u16string_view> DeclarationName(const std::u16string&) const;
   // A named function expression introduces an immutable lexical self binding.
   // Only allow it after checking free references throughout the subtree.
   std::vector<const FunctionTree*> named_functions;

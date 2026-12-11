@@ -2386,10 +2386,15 @@ class Initializers {
           reference.site == FlowReferenceSite{*use.declaration}) continue;
       if (has_array_steps_ && use.private_temporary && use.references < BindingScopeUse::kReferenceSaturation)
         ++use.references;
+      if (reference.kind == FlowReferenceKind::kWrite) {
+        using Writes = BindingScopeUse::Writes;
+        use.writes = use.writes == Writes::kNone ? Writes::kOne : Writes::kMultiple;
+      }
       observe(use, reference.owner);
     }
-    plan_.rest_capture_uses_complete = !rest_record_reads_.empty() && cells_.captures_complete;
-    if (tree_.script_scope || plan_.rest_capture_uses_complete) {
+    plan_.capture_uses_complete = cells_.captures_complete;
+    plan_.rest_capture_uses_complete = !rest_record_reads_.empty() && plan_.capture_uses_complete;
+    if (tree_.script_scope || !cells_.captures.empty()) {
       // A caller can observe a cell as soon as its closure is created.
       for (const auto& capture : cells_.captures) {
         budget_.Step();
@@ -2397,8 +2402,7 @@ class Initializers {
         auto& use = plan_.scope_uses[binding.value];
         const auto owner = capture.creation.value < flow.expression_owners.size()
             ? flow.expression_owners[capture.creation.value] : std::nullopt;
-        if (plan_.rest_capture_uses_complete &&
-            (!owner || !use.first || order[owner->value] <= order[use.first->value]))
+        if (!owner || !use.first || order[owner->value] <= order[use.first->value])
           use.capture_at_or_before_first_use = true;
         if (tree_.script_scope && tree_.symbols[binding.value].scope == tree_.body_scope)
           observe(use, owner);
