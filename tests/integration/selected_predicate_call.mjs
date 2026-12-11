@@ -11,11 +11,17 @@ const [structure, compiler] = process.argv.slice(2);
 const dir = mkdtempSync(join(process.cwd(), 'abcd-selected-predicate-call-'));
 const numeric = 'item?.kind === undefined || isNaN(item?.kind) ? -1 : item?.kind';
 const short = 'flag || isNaN(item?.kind) ? -1 : fallback()';
+const choose = 'outer.check(item?.kind ?? 0)';
+const selected = 'item?.kind ?? 1';
 const cases = new Map([
   ['direct', `try { return target.emit(${numeric}); } catch (error) { return caught(error); }`],
   ['short', `try { return target.emit(${short}); } catch (error) { return caught(error); }`],
   ['nested', `try { return outer.report(first(), target.emit(${numeric})); } catch (error) { return caught(error); }`],
   ['unprotected', `return target.emit(${numeric});`],
+  ['eager', `return target.emit(${choose} ? ${selected} : 2);`],
+  ['negated', `return target.emit(!${choose} ? ${selected} : flag ? first() : fallback());`],
+  // A separately evaluated predicate may replace emit before its lookup.
+  ['prior', `const keep = ${choose}; return target.emit(keep ? ${selected} : 2);`],
 ]);
 
 async function observe(source, state, flag, replace, fault) {
@@ -43,7 +49,14 @@ async function observe(source, state, flag, replace, fault) {
       return arg === detail ? 'detail' : arg;
     };
   }};
-  const outer = {get report() {
+  const outer = {get check() {
+    signal('read-check');
+    return function (value) {
+      assert.equal(this, outer);
+      signal('check');
+      return value === detail && flag;
+    };
+  }, get report() {
     signal('read-report');
     return function (first, result) {
       assert.equal(this, outer);
@@ -56,6 +69,7 @@ async function observe(source, state, flag, replace, fault) {
     signal(`read-kind-${++reads}`);
     if (replace) {
       Object.defineProperty(target, 'emit', {value() { return 'replacement emit'; }, configurable: true});
+      Object.defineProperty(outer, 'check', {value() { signal('replacement-check'); return false; }, configurable: true});
       if (trace.includes('read-test')) test = () => { signal('replacement-test'); return true; };
     }
     return state === 'undefined' ? undefined : detail;

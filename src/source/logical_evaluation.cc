@@ -2564,7 +2564,7 @@ bool BindDiscardedFields(const ValueProgram& graph, const EvaluationPlan& plan,
 // Domain's reverse construction and independent forward verification must both
 // cover its original event interval. Every value/operand is indexed once.
 enum class ReferenceSelections : std::uint8_t { kPublished, kKeepPrefixes, kCandidates };
-enum class CompletedReferences : std::uint8_t { kIndependent, kEnclosingLiteral };
+enum class CompletedReferences : std::uint8_t { kIndependent, kEnclosingOperand };
 struct ReferenceRouteIndex {
   struct EnclosedReference {
     std::optional<OpId> call;
@@ -2730,30 +2730,18 @@ struct ReferenceRouteIndex {
     const auto retained = budget.ActiveBytes();
     {
       ReferenceCompletionOrder completion(graph, plan, budget);
-      // A completed call usually feeds a later interval as a retained value.
-      // An enclosing staged literal can replay its exact field's call when
-      // the enclosing callee had already been read before the inner lookup.
-      // Both discoveries still owe a complete operand and event proof.
+      // A previously sealed call may be an eager operand of a newly
+      // discovered Reference. Keep its exact parent edge until compression
+      // identifies the enclosing lookup, including through literal fields.
       for (const auto& route : plan.logical_reference_routes) {
         budget.Step(); Require(route.call.value < parents.size());
-        const auto field = completed == CompletedReferences::kEnclosingLiteral && !route.branches.empty() &&
-            parents[route.call.value] ? index.expressions[route.call.value] : std::nullopt;
-        const auto allocation = field ? index.fields[field->value] : std::nullopt;
-        const auto root = allocation ? index.object_roots[allocation->value] : std::nullopt;
-        if (root && roots[route.call.value] && !index.object_consumers.empty() && index.object_consumers[root->value]) {
-          const auto& use = graph.uses[index.object_consumers[root->value]->value];
-          const auto* call = std::get_if<OpId>(&use.owner);
-          const auto before = call ? MemberProperty(graph, plan, *call) : std::nullopt;
-          const auto inner = MemberProperty(graph, plan, route.call);
-          if (before && inner && roots[call->value] == *call &&
-              !MemberReferenceInline(graph, plan, *call, *before) &&
-              completion.NormalCompletionBefore(*before, *inner)) {
-            if (enclosed_references.empty()) budget.Array(enclosed_references, graph.ops.size());
-            enclosed_references[route.call.value] = {*call, route.branches.size() + route.prefixes.size()};
-            continue;
-          }
+        if (completed == CompletedReferences::kEnclosingOperand && !route.branches.empty() &&
+            parents[route.call.value] && roots[route.call.value]) {
+          if (enclosed_references.empty()) budget.Array(enclosed_references, graph.ops.size());
+          enclosed_references[route.call.value].selections = route.branches.size() + route.prefixes.size();
+        } else {
+          parents[route.call.value].reset();
         }
-        parents[route.call.value].reset();
       }
       // Compress the actual one-consumer forest. Definition/consumer OpId
       // order is not an availability proof or an admission prerequisite.
@@ -2798,6 +2786,17 @@ struct ReferenceRouteIndex {
           // stays in its earlier statement, together with its literal inputs.
           if (root && (retained_construction(id, *root) || completed_prefix(id, *root))) root.reset();
           if (!root || (seed && seed != root && completion.BeforeReference(*seed, *root))) root = seed;
+          // A retained result stays independent. An enclosing route must
+          // prove both lookup order here and full coverage during replay.
+          if (root && seed && seed != root && !enclosed_references.empty() &&
+              enclosed_references[id.value].selections) {
+            const auto before = MemberProperty(graph, plan, *root);
+            const auto inner = MemberProperty(graph, plan, id);
+            if (before && inner && !MemberReferenceInline(graph, plan, *root, *before) &&
+                completion.NormalCompletionBefore(*before, *inner))
+              enclosed_references[id.value].call = *root;
+            else root = seed;
+          }
           roots[id.value] = root; state[id.value] = Visit::kDone;
         }
       }
@@ -3631,9 +3630,10 @@ std::vector<SelectionRegion> CompleteReferenceRoutes(const ValueProgram& graph, 
       proposals, true, ConstructionArmDiscovery::kPendingReferences, &effects);
   DomainIndex domain_index(graph,budget);
   const auto index=IndexSelections(graph,plan,regions,budget,domain_index,proposals);
-  const ReferenceRouteIndex plain_references(graph, plan, regions, index, budget, ReferenceSelections::kCandidates);
+  const ReferenceRouteIndex plain_references(graph, plan, regions, index, budget,
+      ReferenceSelections::kCandidates, false, false, CompletedReferences::kEnclosingOperand);
   const ReferenceRouteIndex literal_references(graph, plan, regions, index, budget,
-      ReferenceSelections::kCandidates, true, false, CompletedReferences::kEnclosingLiteral);
+      ReferenceSelections::kCandidates, true, false, CompletedReferences::kEnclosingOperand);
   const ReferencePrefixIndex plain_prefixes(graph,regions,plain_references,budget);
   const ReferencePrefixIndex literal_prefixes(graph,regions,literal_references,budget);
   std::optional<ConstructionDependencies> dependencies;
@@ -3684,13 +3684,13 @@ std::vector<SelectionRegion> CompleteReferenceRoutes(const ValueProgram& graph, 
   std::vector<std::uint8_t> replaced;
   std::vector<std::size_t> replayed;
   std::vector<OpId> enclosed;
-  if (!literal_references.enclosed_references.empty()) {
+  if (!plain_references.enclosed_references.empty() || !literal_references.enclosed_references.empty()) {
     budget.Array(replaced, graph.ops.size());
     budget.Array(replayed, graph.ops.size());
   }
   const auto owns_enclosed = [&](OpId owner, OpId call, bool literal) {
-    return literal && !literal_references.enclosed_references.empty() &&
-        literal_references.enclosed_references[owner.value].call == call;
+    const auto& inner = (literal ? literal_references : plain_references).enclosed_references;
+    return !inner.empty() && inner[owner.value].call == call;
   };
   const auto order = ReferenceSchedule(graph, regions, plain_references, literal_references,
       plain_prefixes, literal_prefixes, budget);
@@ -3743,7 +3743,7 @@ std::vector<SelectionRegion> CompleteReferenceRoutes(const ValueProgram& graph, 
           return Domain(graph, plan, index, scoped, intervals, domain_index, used, budget).Build(
               selected, prefixes.EnclosedKeep(graph, regions, index, prefix));
         })) return false;
-        if (!through || replayed.empty()) return true;
+        if (references.enclosed_references.empty()) return true;
         // Replace an earlier call certificate only after replaying every
         // selection it owned. A partial enclosure keeps the earlier proof.
         const auto record = [&](const SelectionRegion& region) {
@@ -3757,7 +3757,7 @@ std::vector<SelectionRegion> CompleteReferenceRoutes(const ValueProgram& graph, 
         bool complete = true;
         for (const auto inner : enclosed) {
           budget.Step();
-          complete &= replayed[inner.value] == literal_references.enclosed_references[inner.value].selections;
+          complete &= replayed[inner.value] == references.enclosed_references[inner.value].selections;
           replayed[inner.value] = 0;
         }
         return complete;
@@ -3847,6 +3847,8 @@ std::vector<SelectionRegion> CompleteReferenceRoutes(const ValueProgram& graph, 
       for (const auto field : object->definitions) dependencies->Refresh(field);
     }
   }
+  // Replacing an inner route can leave the route count unchanged.
+  const bool published = plan.logical_reference_routes.size() != previous_routes;
   if (!replaced.empty()) std::erase_if(plan.logical_reference_routes, [&](const auto& route) {
     budget.Step();
     return replaced[route.call.value];
@@ -3907,7 +3909,7 @@ std::vector<SelectionRegion> CompleteReferenceRoutes(const ValueProgram& graph, 
   const auto effect_bytes = DiscardedSelectionsBytes(effects, budget);
   std::vector<DiscardedSelection>{}.swap(effects);
   budget.Release(effect_bytes);
-  if (plan.logical_reference_routes.size() == previous_routes) return {};
+  if (!published) return {};
   IndexLiteralFieldSelections(plan.literal_fields, budget);
   return regions;
 }
