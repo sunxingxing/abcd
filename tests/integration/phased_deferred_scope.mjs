@@ -24,6 +24,30 @@ const fixtures = {
   function: `export function run(mode, state) { ${body(false, true)} }`,
   escaping: `export function run(mode, state) { ${body(true, true)} }`,
   plain: `export function run(mode, state) { ${body(true, false)} }`,
+  protectedCapture: `export function run(mode, state) {
+    try {
+      state.retain(() => value, next => { value = next; return true; });
+    } catch (error) { state.caught(error); }
+    if (!state.open(mode)) return;
+    let value = state.read();
+  }`,
+  nestedCapture: `export function run(mode, state) {
+    try {
+      try {
+        state.retain(() => value, next => { value = next; return true; });
+      } catch (error) { state.caught(error); }
+    } catch (outer) { state.caught(outer); }
+    if (!state.open(mode)) return;
+    let value = state.read();
+  }`,
+  handlerCapture: `export function run(mode, state) {
+    try { state.open(mode); }
+    catch (error) {
+      state.retain(() => value, next => { value = next; return true; });
+    }
+    if (!mode) return;
+    let value = state.read();
+  }`,
 };
 async function load(source) {
   const module = await import(`data:text/javascript,${encodeURIComponent(source)}`);
@@ -50,6 +74,7 @@ function observe(run, mode, fault) {
     retain(read, write) {
       retained.push(read);
       events.push(attempt(read), attempt(() => write('too early')));
+      step('retain');
     },
     get open() {
       return step('get open', function (input) {
@@ -91,7 +116,7 @@ try {
       assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
       const after = await load(readFileSync(join(output, record.source), 'utf8'));
       for (const mode of [false, true, 0, 1, null, {}, Symbol('open')]) {
-        for (const fault of ['', 'get open', 'open', 'read', 'parse']) {
+        for (const fault of ['', 'get open', 'open', 'read', 'parse', 'retain']) {
           assert.deepEqual(observe(after, mode, fault), observe(before, mode, fault), `${label}/${String(mode)}/${fault}`);
           ++comparisons;
         }
