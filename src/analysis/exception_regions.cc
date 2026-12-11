@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <bit>
 #include <new>
+#include <ranges>
 #include <set>
 #include <stdexcept>
 
@@ -372,14 +373,24 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
       auto finish = std::min(required_end, limit);
       if (required_end > limit) {
         // An exclusively handler-owned path can leave the encoded protection
-        // and return to the handler. Keep only the inert bridge needed for
-        // those reentries. The same layout still replays real dispatch and
-        // rejects live normal entries from outside the handler.
+        // and return to the handler, or enter a nested catch on the far side
+        // of that boundary. Retain private inert code needed by either path.
+        // The layout still replays exact dispatch and all live normal entries.
         auto bridge_end = limit;
         for (const auto id : pending) {
           charge();
           const auto& source = flow.nodes[id.value];
-          if (!reachable[id.value] || source.phase != ExceptionPhase::kCommit ||
+          if (!reachable[id.value]) continue;
+          if (source.phase == ExceptionPhase::kBefore && source.exception && source.exception->target) {
+            const auto nested_id = source.exception->target->region;
+            const auto& child = result.regions[nested_id.value];
+            const auto entry = before_of[child.handler.begin.value];
+            if (begin <= child.body.begin && child.handler.begin.value >= limit &&
+                child.handler.end.value <= required_end && entry && mark[entry->value] == generation &&
+                (!cut || own[entry->value] == generation) && inert({limit}, child.handler.end))
+              bridge_end = std::max(bridge_end, child.handler.end.value);
+          }
+          if (source.phase != ExceptionPhase::kCommit ||
               source.instruction.value < limit || source.instruction.value >= required_end) continue;
           for (const auto& arc : std::span(source.successors).first(source.successor_count)) {
             charge();
@@ -425,17 +436,22 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
       handler_parts[region.value] = {first, handler_runs.size() - first};
       return finish;
     };
-    for (std::size_t i = 0; i < result.regions.size(); ++i) {
+    // A try in a handler starts after the owning try's protected entry.
+    // Infer its private catch first so an enclosing extent can retain exactly
+    // the nested catch it reaches, stopping before any later ordered code.
+    for (const auto& encoded : nested | std::views::reverse) {
       charge();
-      auto& candidate = result.regions[i];
+      auto& candidate = result.regions[encoded.id.value];
       if (!body.handlers[candidate.handler_id.value].length) {
         // A handler whose start is itself the normal join is an empty catch
         // block ([b, b)): the pending exception is discarded and execution
         // continues at the join, exactly like a catch that falls through.
         // Bounded by O(R*I) when inferred handlers nest (O(n^2) ceiling).
-        candidate.handler.end = {handler_extent(TryId{static_cast<std::uint32_t>(i)},
-            candidate.handler.begin, candidate.body)};
+        candidate.handler.end = {handler_extent(encoded.id, candidate.handler.begin, candidate.body)};
       }
+    }
+    for (auto& candidate : result.regions) {
+      charge();
       // es2abc ends a protected for-of loop's range before its back-edge
       // `jmp`, leaving that jump in the gap. An unconditional jump cannot
       // throw, so dispatch is the same whichever scope owns it; a trailing
