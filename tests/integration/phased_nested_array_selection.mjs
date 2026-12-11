@@ -11,12 +11,17 @@ const [engine, compiler] = process.argv.slice(2);
 const asModule = text => import('data:text/javascript;base64,' + Buffer.from(text).toString('base64'));
 const selected = '[input.field, ...(list?.map(x => x.id) ?? [])]';
 const bare = '[input.field, ...list.map(x => x.id)]';
+const selectedElement = '{rows: [...list.map(x => x.id), {n: flag || input.field}]}';
 const cases = {
   nested: [`return target.consume([tag, ${selected}]);`, [2], true],
   distinct: [`return target.consume([flag ? input.other : tag, ${selected}]);`, [2], true],
   flat: [`return target.consume(${selected});`, [2], true],
   separate: [`const inner = ${selected}; return target.consume([tag, inner]);`, [2], true],
   unconditional: [`return target.consume([tag, ${bare}]);`, [0, 2], false],
+  element: [`return target.consume(${selectedElement});`, [0, 2], false],
+  elementFields: [`return target.consume({title: input.field,
+    rows: [...list.map(x => x.id), {n: flag || tag, m: flag && input.other}]});`, [0, 2], false],
+  savedElement: [`const saved = ${selectedElement}; return target.consume(saved);`, [0, 2], false],
 };
 
 function fixture(body) {
@@ -263,6 +268,12 @@ try {
   const {run: nested} = await asModule(fixture(cases.nested[0]));
   const {run: separate} = await asModule(fixture(cases.separate[0]));
   assert.notDeepEqual(observe(nested, 'present', true), observe(separate, 'present', true));
+  // The field getter replaces consume. Only a completed argument built
+  // before the member read should observe the replacement.
+  const {run: element} = await asModule(fixture(cases.element[0]));
+  const {run: savedElement} = await asModule(fixture(cases.savedElement[0]));
+  assert.equal(observe(element, 'present', false).events.at(-1), 'callee call');
+  assert.equal(observe(savedElement, 'present', false).events.at(-1), 'replacement');
   for (const [name, [body, options, canSkip]] of Object.entries(cases)) {
     const text = fixture(body);
     const {run: original} = await asModule(text);

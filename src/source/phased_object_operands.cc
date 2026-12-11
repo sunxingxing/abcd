@@ -118,7 +118,10 @@ std::vector<OpId> Owners(const ValueProgram& graph, const EvaluationPlan& plan,
     }
   }
   if (plan.literals) for (const auto& object : plan.literals->objects) {
-    budget.Step(); if (object.form != LiteralForm::kExpression) continue;
+    budget.Step();
+    // A private array element owns its staged field writes just as a
+    // direct object expression does. Project both through the allocation.
+    if (object.form != LiteralForm::kExpression && !ArrayOwnsStagedObject(*plan.literals, object)) continue;
     for (std::uint32_t p = 0; p < object.count; ++p) {
       budget.Step(); parents[plan.literals->definitions[object.first + p].value] = object.allocation;
     }
