@@ -1232,23 +1232,41 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     }
     return false;
   };
-  const auto arm_sequence = [&](const Path& arm, UseId input, bool forwards,
+  const auto arm_sequence = [&](const Path& arm, UseId input, bool& forwards,
                                 std::span<const SelectionCondition> shared, std::pmr::vector<OpId>& roots) {
     const auto operand = ResolveEvaluationOperand(evaluation, graph.uses[input.value].operand);
     const auto* value = std::get_if<ValueId>(&operand);
     const auto* producer = value ? std::get_if<OpResult>(&graph.values[value->value].origin) : nullptr;
-    if (!forwards && (!producer || evaluation.operations[producer->op.value].kind != EvaluationKind::kPhiInput ||
-        evaluation.operations[producer->op.value].consumer != input)) return false;
+    const auto assignment = AssignmentProducer(evaluation, input);
+    const auto source = assignment ? assignment : producer ? std::optional{producer->op} : std::nullopt;
+    const auto placement = source ? evaluation.operations[source->value] : OpEvaluation{};
+    // A value produced and retained within the arm can feed both an effect
+    // there and the outgoing phi. Save it once in original order and read
+    // that same value at the edge, even when the effect has no SSA result.
+    const bool local_save = !forwards && !assignment && source && placement.temporary &&
+        NormalExpressionRoot(graph.ops[source->value], placement) &&
+        !evaluation.argument_prefixes.Owns(*source) &&
+        HasRetainedEvaluationValue(graph, evaluation, *value);
+    if (!forwards && !local_save && (!source || placement.kind != EvaluationKind::kPhiInput ||
+        placement.consumer != input)) return false;
     const auto start = roots.size();
     const auto append = [&](OpId id) { roots.push_back(id); };
-    if (!linear_arm(arm, shared, [&](OpId id) { return collect_effect(id, append); }) || roots.size() == start) return false;
-    // A retained phi operand already has a value on the original edge. Only
-    // an arm-local result contributes a final expression to this effect proof.
-    if (!forwards) roots.push_back(producer->op);
+    bool saved = false;
+    if (!linear_arm(arm, shared, [&](OpId id) {
+          if (!local_save || id != *source) return collect_effect(id, append);
+          saved = true;
+          append(id);
+          return true;
+        }) || roots.size() == start || (local_save && !saved)) return false;
+    // A phi-owned producer supplies the final expression. A saved value
+    // supplies only a read there; its expression already appears above.
+    const bool append_result = !forwards && !local_save;
+    if (append_result) roots.push_back(*source);
     const auto sequence = std::span<const OpId>(roots).subspan(start);
     if (!expression_coverage().CoversLinearSequence(arm.entry, *arm.incoming, phis, shared, sequence))
       return false;
-    if (!forwards) roots.pop_back();
+    if (append_result) roots.pop_back();
+    forwards |= local_save;
     return true;
   };
   std::pmr::vector<OpId> copy_sources(std::pmr::new_delete_resource());
@@ -1655,7 +1673,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
       const bool keeps_logical_left = left && test.use_count == 1 &&
           SameValue(graph.uses[test.first_use.value].operand, *kept) && logical_left(left->op, producer->op);
       const auto assignment = AssignmentProducer(evaluation, input);
-      const bool forwards = !assignment &&
+      bool forwards = !assignment &&
           (keeps_logical_left || retained(arm.block, value));
       if (arm.effect_path || !closed(arm.block, value, input, arm.entry, shared_entries(arm.entry), ArmPart::kWhole, keeps_logical_left)) {
         // Preserve existing statement ownership unless the eager reference
