@@ -224,7 +224,7 @@ std::vector<bool> IndexNestedRoots(const ClassSelfInitializationInput& input,
   return covered;
 }
 ClassSelfInitialization Derive(const ClassSelfInitializationInput& input,
-                               Check& q) {
+                               Check& q, ClassSelfInstallations& installs) {
   const ClassCreator parent = input.creator;
   const auto& graph = parent.Graph();
   q.Require(parent.Cells() && parent.Environments() &&
@@ -282,10 +282,6 @@ ClassSelfInitialization Derive(const ClassSelfInitializationInput& input,
                                  store.store,
                                  local->slot};
   q.Admit(sizeof(result));
-  auto flow = BuildEffectOrder(graph, q.left);
-  const auto* order = q.Get<EffectOrder>(flow, Error::kOrder);
-  q.Admit(order->allocated_bytes);
-  q.Step(order->work);
   const auto& invocation = graph.ops[input.call.call.value];
   // In a phased graph the receiver is a pure register copy of the class,
   // already proved by the initializer-call census.
@@ -318,21 +314,23 @@ ClassSelfInitialization Derive(const ClassSelfInitializationInput& input,
   covered[input.call.creation.value] = true;
   // The stored instance initializer is a field-owning member of this class;
   // only constructing the class can run it.
-  for (const auto& instance : parent.Instances()) {
+  std::vector<OpId> homes;
+  q.Step(2 * (std::bit_width(parent.Instances().size()) + 1));
+  const auto instances = InstanceInitializersAt(parent.Instances(), input.call.creation);
+  q.Reserve(homes, instances.size());
+  for (const auto& instance : instances) {
     q.Step();
-    if (instance.creation == input.call.creation) covered[instance.method.value] = true;
+    covered[instance.method.value] = true;
+    homes.push_back(instance.method);
   }
-  auto definitions_result = FindClassDefinitions(graph, q.left, parent.InitializerFacts());
-  const auto* definitions =
-      q.Get<ClassDefinitionSites>(definitions_result, Error::kCorrespondence);
-  q.Admit(definitions->allocated_bytes);
-  q.Step(definitions->work);
-  std::vector<ClassDefinitionSite> owned;
-  q.Reserve(owned, definitions->sites.size());
-  for (const auto& definition : definitions->sites) {
-    q.Step();
-    if (definition.creation == input.call.creation) owned.push_back(definition);
-  }
+  std::sort(homes.begin(), homes.end(), [&](OpId a, OpId b) { q.Step(); return a < b; });
+  auto& owned = installs.definitions;
+  auto projected = ProjectClassInstallations(graph, input.call.creation,
+      parent.InitializerFacts(), parent.SelfOrder(), homes, q.left, owned, installs.order);
+  const auto* members = q.Get<ClassDefinitionProjection>(projected, Error::kOrder);
+  q.Admit(members->allocated_bytes);
+  q.Step(members->work);
+  installs.owners = std::move(std::get<ClassDefinitionProjection>(projected).owners);
   auto layout_result =
       BuildClassLayout(input.file, input.header, input.index, input.lookup,
                        input.roles, input.classes, parent, input.call.creation,
@@ -778,7 +776,10 @@ ClassSelfInitialization Derive(const ClassSelfInitializationInput& input,
         q.failure.location =
             OperationLocation(graph, *owner, parent.Method());
         q.failure.use = use;
-        q.Require(order->Before(graph, input.call.call, op.block, op.order),
+        // A private overwrite does not publish the stored class. Scope
+        // still checks the entire chain through the initializer call.
+        q.Require(installs.OwnsWrite(graph, input.call.creation, *owner) ||
+                      installs.order.Before(graph, input.call.call, op.block, op.order),
                   Error::kOrder);
       }
     }
@@ -891,7 +892,8 @@ ClassSelfInitializationProof::Build(const ClassSelfInitializationInput& input,
   Check q(input, budget);
   try {
     ClassSelfInitializationProof result;
-    result.evidence_ = Derive(input, q);
+    ClassSelfInstallations installs;
+    result.evidence_ = Derive(input, q, installs);
     result.cost_ = q.Cost();
     return result;
   } catch (const ClassSelfInitializationFailure& failure) {
@@ -907,13 +909,15 @@ ClassSelfInitializationProof::Build(const ClassSelfInitializationInput& input,
 std::variant<ClassSelfInitializationCost, ClassSelfInitializationFailure>
 VerifyClassSelfInitialization(const ClassSelfInitializationInput& input,
                               const ClassSelfInitialization& proposed,
-                              analysis::SemanticBudget budget) {
+                              analysis::SemanticBudget budget,
+                              ClassSelfInstallations* retained) {
   Check q(input, budget);
   try {
     // Re-derive from original owner inputs. No proposed membership or
     // successful builder flag is read while computing storage, guards, writes
     // or cleanup.
-    const auto expected = Derive(input, q);
+    ClassSelfInstallations installs;
+    const auto expected = Derive(input, q, installs);
     q.Step(expected.reads.size() + expected.captures.size() +
            expected.cleanup.size() + 1);
     q.failure.location = OperationLocation(input.creator.Graph(),
@@ -960,6 +964,7 @@ VerifyClassSelfInitialization(const ClassSelfInitializationInput& input,
             expected.initializer_exception == proposed.initializer_exception,
         Error::kCatchState);
     q.Require(expected.owners == proposed.owners, Error::kCorrespondence);
+    if (retained) *retained = std::move(installs);
     return q.Cost();
   } catch (const ClassSelfInitializationFailure& failure) {
     return failure;

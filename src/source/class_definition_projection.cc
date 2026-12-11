@@ -18,6 +18,11 @@
 #include "effect_order.h"
 namespace abcd::source {
 namespace {
+struct ClassInstallationRequest {
+  analysis::OpId creation;
+  const ClassInitializerCalls* initializers;
+  std::vector<ClassDefinitionSite>& sites;
+};
 std::variant<MemberDefinitionProjection, MemberDefinitionError>
 ProjectDefinitions(const analysis::ValueProgram& graph,
                         std::span<const ClassDefinitionSite> requested,
@@ -25,7 +30,8 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
                         const ClassSelfOrder* self_order,
                         std::span<const analysis::OpId> home_consumers,
                         DefinitionReceiver receiver, EffectOrder* retained_order,
-                        std::span<const analysis::GuardedRead> guarded = {}) {
+                        std::span<const analysis::GuardedRead> guarded = {},
+                        const ClassInstallationRequest* installations = nullptr) {
   using namespace analysis;
   using Error = ClassDefinitionError;
   const auto initial = budget;
@@ -38,13 +44,30 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
       require(n <= budget.bytes / width, Error::kResourceLimit); budget.bytes -= n * width;
     };
     ClassDefinitionProjection result;
-    if (requested.empty()) return result;
+    if (!installations && requested.empty()) return result;
     EffectOrder order;
-    auto discovered = FindMemberDefinitions(graph, receiver, budget, &order);
+    auto discovered = installations
+        ? FindClassDefinitions(graph, budget, installations->initializers, &order)
+        : FindMemberDefinitions(graph, receiver, budget, &order);
     if (const auto* error = std::get_if<Error>(&discovered)) return *error;
-    const auto& candidates = std::get<ClassDefinitionSites>(discovered);
-    require(!candidates.sites.empty());
+    auto& candidates = std::get<ClassDefinitionSites>(discovered);
     admit(candidates.allocated_bytes, 1); step(candidates.work);
+    if (installations) {
+      // The raw proof needs the complete fresh inventory, including when
+      // another class in the same graph is still awaiting its own proof.
+      std::erase_if(candidates.sites, [&](const auto& site) {
+        step(); return site.creation != installations->creation;
+      });
+      requested = candidates.sites;
+      if (requested.empty()) {
+        installations->sites.clear();
+        *retained_order = std::move(order);
+        result.allocated_bytes = retained_order->allocated_bytes;
+        result.work = initial.work - budget.work;
+        return result;
+      }
+    }
+    require(!candidates.sites.empty());
     // Private member effects must form one identity-preserving predecessor
     // chain rooted at creation. Pure splits/joins/loops are transparent;
     // branch-skipped installs and intervening effects cannot join this chain.
@@ -523,6 +546,11 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
         result.key_evaluations.capacity() * sizeof(ClassKeyEvaluation) +
         result.data_definitions.capacity() * sizeof(MemberDefinitionProjection::DataDefinition);
     result.work = initial.work - budget.work;
+    if (installations) {
+      result.allocated_bytes += order.allocated_bytes +
+          candidates.sites.capacity() * sizeof(ClassDefinitionSite);
+      installations->sites = std::move(candidates.sites);
+    }
     if (retained_order) *retained_order = std::move(order);
     return result;
   } catch (Error error) { return error; }
@@ -530,6 +558,15 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
     catch (const std::length_error&) { return Error::kResourceLimit; }
 }
 }  // namespace
+std::variant<ClassDefinitionProjection, ClassDefinitionError>
+ProjectClassInstallations(const analysis::ValueProgram& graph, analysis::OpId creation,
+                          const ClassInitializerCalls* initializers, const ClassSelfOrder* self_order,
+                          std::span<const analysis::OpId> home_consumers, analysis::SemanticBudget budget,
+                          std::vector<ClassDefinitionSite>& sites, EffectOrder& order) {
+  const ClassInstallationRequest request{creation, initializers, sites};
+  return ProjectDefinitions(graph, {}, budget, self_order, home_consumers,
+                            DefinitionReceiver::kClass, &order, {}, &request);
+}
 std::variant<ClassDefinitionProjection, ClassDefinitionError>
 ProjectClassDefinitions(const analysis::ValueProgram& graph,
                         std::span<const ClassDefinitionSite> requested,
