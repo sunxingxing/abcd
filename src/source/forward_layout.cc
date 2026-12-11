@@ -106,15 +106,22 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
       quota.Work();
       const auto begin = ordered;
       std::optional<ControlNodeId> next = entries[c];
+      std::size_t suspended = 0;
       while (next || head < tail) {
         quota.Work();
-        const auto id = next ? *next : ready[head++];
+        // A sibling label can close around a deferred store before its
+        // dominated reads. Drain only paths unlocked after the store first.
+        // An outside join still waits for every predecessor. This ordering
+        // neither hoists a declaration nor certifies its lifetime.
+        if (!next && tail == suspended) suspended = 0;
+        const auto id = next ? *next : suspended ? ready[--tail] : ready[head++];
         next.reset();
         Require(ordered < size);
         const bool captures_declaration = scope && position[id.value] == queued_capture;
         position[id.value] = static_cast<std::uint32_t>(ordered);
         result.order[ordered++] = id;
         const auto node = graph.Node(id);
+        if (node.lexical_store && !suspended && head < tail) suspended = tail;
         const auto visit = [&](ControlNodeId target, bool continuation) {
           auto& assigned = owner[target.value];
           if (assigned && *assigned != c) throw ControlError::kCrossEntry;
