@@ -1008,7 +1008,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
     std::span<const analysis::LanguageLoadFact> initialized_modules, const ModuleSlotSet* entry_modules,
     std::span<const analysis::PatternSite> patterns,
     analysis::EnvironmentCarryMode carry, IteratorSurface iterator_surface,
-    LexicalBindingMode lexical_bindings, std::optional<std::uint16_t> sendable_class_slots,
+    LexicalBindingMode lexical_bindings, analysis::SendableSlotInputs sendable_slots,
     analysis::EntryFrameCount entry_frames, std::optional<abc::CodeOffset> generator_invocation_end,
     std::span<const analysis::PrivateFieldSite> private_fields, bool allow_caller_cleanup,
     bool prepare_parameter_prelude, ConstructorReturnRetry* constructor_returns,
@@ -1604,10 +1604,10 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
       if ((std::holds_alternative<SuperForward>(instruction.operation) || std::holds_alternative<SuperRange>(instruction.operation) ||
           std::holds_alternative<SuperSpread>(instruction.operation))) receiver = FrameReceiver::kUnknown;
     }
-    const auto receiver_slot = context.InitializerSite() ? context.InitializerSite()->sendable_receiver : std::nullopt;
-    if (receiver_slot && receiver != FrameReceiver::kInitialized) return Error::kValues;
+    sendable_slots.initialized_receiver = context.InitializerSite() ? context.InitializerSite()->sendable_receiver : std::nullopt;
+    if (sendable_slots.initialized_receiver && receiver != FrameReceiver::kInitialized) return Error::kValues;
     auto modules = PhaseResult<ExceptionModules>(ProveExceptionModules(flow, ssa,
-        quota.Remaining(), initialized, module_reads, {sendable_class_slots, receiver_slot}), Error::kValues);
+        quota.Remaining(), initialized, module_reads, sendable_slots), Error::kValues);
     quota.Admit(modules.AllocatedBytes()); quota.Step(modules.work_units);
     std::optional<ExceptionLocals> locals;
     if (lexical_reads) {

@@ -5,6 +5,7 @@
 #define ABCD_SOURCE_PHASED_BODY_H_
 
 #include "abcd/analysis/environment_renewal.h"
+#include "abcd/analysis/exception_modules.h"
 #include "abcd/source/exception_region_failure.h"
 #include "array_pattern_replay.h"
 #include "class_creator.h"
@@ -160,7 +161,7 @@ class PhasedBody {
       analysis::EnvironmentCarryMode carry = analysis::EnvironmentCarryMode::kReject,
       IteratorSurface iterator_surface = IteratorSurface::kNative,
       LexicalBindingMode lexical_bindings = LexicalBindingMode::kStrict,
-      std::optional<std::uint16_t> sendable_class_slots = {},
+      analysis::SendableSlotInputs sendable_slots = {},
       analysis::EntryFrameCount entry_frames = {},
       std::optional<abc::CodeOffset> generator_invocation_end = {},
       std::span<const analysis::PrivateFieldSite> private_fields = {},

@@ -30,12 +30,13 @@ void Check(bool value, std::source_location at = std::source_location::current()
 enum class FixtureCase { kValid, kCleanupEntry, kCleanupOverwrite, kBindingCollision, kBindingGuardMismatch, kExportCollision, kBranch, kArmStore, kFunction, kCapture, kCapturedDefault, kCapturedUnusedDefault, kStringDefault, kPublishedCapture, kReentrantCapture, kPublishedCaptureV1, kPublishedBadSlot, kLocalFunction, kClassFunction, kClassCapture, kGlobal, kGlobalShadow, kGlobalLocalShadow, kAnonymous, kAnonymousFunction, kAnonymousSingleClass, kAnonymousClassRead, kClassCell, kClassNamedCell, kClassNamedShadow, kClassCellHole, kClassCellUninitialized, kUnknownName, kClassBinding, kClassBindingMismatch, kClassBindingAssignment, kModuleWriter, kModuleWriterBranch, kModuleWriterEarly, kModuleWriterLiteral, kModuleWriterCatch, kModuleWriterParentBranch, kModuleWriterParentBranchCatch, kModuleWriterParentBranchRaw, kModuleWriterParentBranchRawCatch };
 enum class DirectDefault { kAbsent, kFunction, kClass };
 enum class ClassDeclarationCase { kAbsent, kSafe, kOuterRead, kDerived, kDerivedNameConflict };
-enum class SendablePrefixEffect { kNone, kAllocation, kLocalStore, kEarlierAllocation, kParentStore, kOutsideSlot };
+enum class SendablePrefixEffect { kNone, kAllocation, kLocalStore, kEarlierAllocation, kParentStore, kOutsideSlot, kDuplicateStore };
 std::string Recover(FixtureCase mode, abc::ProfileId profile = abc::ProfileId::kDynamic1206, bool inspect_prefix = false,
     DirectDefault direct = DirectDefault::kAbsent, ClassDeclarationCase class_declaration = ClassDeclarationCase::kAbsent,
     unsigned class_copies = 0, bool class_split = false,
     std::optional<source::SourceContract> contract = {}, unsigned capture_padding = 0,
-    bool capture_split = false, SendablePrefixEffect sendable = SendablePrefixEffect::kNone) {
+    bool capture_split = false, SendablePrefixEffect sendable = SendablePrefixEffect::kNone,
+    bool private_entry = false) {
   constexpr std::uint32_t kTypes = 256, kPool = 272, kRecord = 512,
       kMethod = 600, kChild = 640, kConstructor = 680, kLiteral = 3000, kModule = 1024, kCode = 4096, kChildCode = 5000, kConstructorCode = 6000, kFileBytes = 8192;
   const bool parent_raw = mode == FixtureCase::kModuleWriterParentBranchRaw || mode == FixtureCase::kModuleWriterParentBranchRawCatch;
@@ -177,14 +178,18 @@ std::string Recover(FixtureCase mode, abc::ProfileId profile = abc::ProfileId::k
       else { load(false, 1, 3); op(abc::Opcode::kCALLARG0_IMM8); body.push_back(0); }
       body[branch] = static_cast<std::uint8_t>(body.size() - branch + 1);
     }
-    load(false, 0, 0); store(0);
-    if ((!class_binding || mode == FixtureCase::kClassBindingAssignment) && mode != FixtureCase::kModuleWriterEarly) { load(false, 3, 1); store(1); } // Namespace follows ordinary imports.
-    if (!single_class) {
-      if (parent_raw) { op(abc::Opcode::kLDLOCALMODULEVAR_IMM8); body.push_back(0); }
-      else load(true, 0, 2);
-      store(0);
-      load(false, 1, 3); op(abc::Opcode::kCALLARG0_IMM8); body.push_back(0);
-      load(false, 0, 0); store(0); // Fresh live read after the dependency mutates it.
+    if (private_entry) {
+      op(abc::Opcode::kLDUNDEFINED); store(1);
+    } else {
+      load(false, 0, 0); store(0);
+      if ((!class_binding || mode == FixtureCase::kClassBindingAssignment) && mode != FixtureCase::kModuleWriterEarly) { load(false, 3, 1); store(1); } // Namespace follows ordinary imports.
+      if (!single_class) {
+        if (parent_raw) { op(abc::Opcode::kLDLOCALMODULEVAR_IMM8); body.push_back(0); }
+        else load(true, 0, 2);
+        store(0);
+        load(false, 1, 3); op(abc::Opcode::kCALLARG0_IMM8); body.push_back(0);
+        load(false, 0, 0); store(0); // Fresh live read after the dependency mutates it.
+      }
     }
     if (family) {
       if (class_cell) {
@@ -241,6 +246,8 @@ std::string Recover(FixtureCase mode, abc::ProfileId profile = abc::ProfileId::k
             const auto address = sendable == SendablePrefixEffect::kParentStore ? kParentDepth :
                 sendable == SendablePrefixEffect::kOutsideSlot ? kSlotBeyondSingleCell : std::uint8_t{0};
             body.insert(body.end(), {static_cast<std::uint8_t>(write), static_cast<std::uint8_t>(write >> kByteBits), address});
+            if (sendable == SendablePrefixEffect::kDuplicateStore)
+              body.insert(body.end(), {static_cast<std::uint8_t>(write), static_cast<std::uint8_t>(write >> kByteBits), address});
           }
         }
         if (mode == FixtureCase::kReentrantCapture) {
@@ -476,6 +483,15 @@ std::string Recover(FixtureCase mode, abc::ProfileId profile = abc::ProfileId::k
         index.methods[0], &context, phase, {});
     Check(std::holds_alternative<source::PhasedCapturePrefixes>(phase_proof));
     const auto& captured = std::get<source::PhasedCapturePrefixes>(phase_proof);
+    const bool initialized = private_entry && sendable == SendablePrefixEffect::kLocalStore;
+    Check(captured.sendable.has_value() == initialized);
+    if (initialized) {
+      Check(captured.sendable->stores.size() == 1);
+      const auto& store = captured.sendable->stores.front();
+      const auto& graph = phase.Phases().Graph();
+      Check(store.slot.value == 0 && std::holds_alternative<analysis::SendableStore>(graph.ops[store.operation.value].operation));
+      Check(std::holds_alternative<analysis::PushSendableEnvironment>(graph.ops[captured.sendable->head.value].operation));
+    }
     const auto phase_has_proof = std::any_of(captured.initializations.begin(), captured.initializations.end(),
         [](const auto& value) { return value.has_value(); });
     Check(phase_has_proof == (allowed && (mode == FixtureCase::kPublishedCapture || mode == FixtureCase::kPublishedCaptureV1)));
@@ -599,9 +615,63 @@ std::string Recover(FixtureCase mode, abc::ProfileId profile = abc::ProfileId::k
   Check(unlink(path) == 0);
   return std::string(std::get<source::PrintedSource>(result).text.View());
 }
+void CheckSendableFunctionFamily(const char* input) {
+  auto file = std::get<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(input));
+  const auto digest = std::get<corpus::FileFingerprint>(file->Fingerprint());
+  const auto header = std::get<abc::Header>(abc::ParseHeader(
+      std::span(digest.prefix).first(digest.prefix_size), digest.size));
+  const auto index = std::get<abc::MetadataIndex>(abc::BuildMetadataIndex(*file, header));
+  const auto entry = std::ranges::find(index.methods, abc::kDefaultEntryMethod, &abc::MethodInfo::name);
+  Check(entry != index.methods.end() && entry->code.has_value());
+  const auto record = std::ranges::find(index.records, entry->owner_offset, &abc::RecordInfo::offset);
+  Check(record != index.records.end());
+  const abc::MethodPosition pos{static_cast<std::uint32_t>(entry - index.methods.begin())};
+  const auto identity = source::MakeRouteInputIdentity(digest, header);
+  const auto modules = std::get<source::RecordModuleContext>(source::ReadRecordModuleContext(
+      *file, header, index, *record, abc::FilePackaging::kMerged));
+  const auto lookup = std::get<abc::MethodLookup>(abc::MethodLookup::Build(index.methods));
+  const auto roles = std::get<analysis::MethodRoleIndex>(analysis::MethodRoleIndex::Build(*file, header, index, lookup));
+  const auto sites = std::get<analysis::FunctionCreationSites>(analysis::FunctionCreationSites::Build(*file, header, index, lookup));
+  const auto classes = std::get<analysis::ClassMethodSites>(analysis::ClassMethodSites::Build(*file, header, index, lookup));
+  const auto call = std::get<abc::CallType>(abc::ReadCallType(*file, header, index, entry->annotations, {}));
+  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(
+      entry->code->registers, entry->code->arguments, abc::DecodeCallFlags(call.value)));
+  const source::FunctionContext root{source::EntryTreeContext{identity, pos, entry->offset, frame}};
+  const auto read = source::ReadFunctionFamily(*file, header, index, lookup, roles, sites,
+      pos, identity, {}, &modules, &root, {record->offset.value}, source::FamilyClassMode::kRetainRoot,
+      nullptr, {}, {}, &classes, nullptr, source::ClassRootBinding::kBind, source::FamilySourceDestination::kArkTsModule);
+  Check(std::holds_alternative<source::FileFamily>(read));
+  const auto& family = std::get<source::FileFamily>(read);
+  Check(family.sendable_slots && !family.sendable_slots->class_storage);
+  const auto& initialized = family.sendable_slots->readers->initialized_functions;
+  Check(initialized == std::vector<analysis::LexicalSlot>{{0}, {1}});
+  bool ordinary = false, sendable = false;
+  for (const auto& member : family.members) {
+    const auto* phased = member.function.Phase();
+    if (!phased || phased->IsModuleEntry()) continue;
+    const auto& graph = phased->Phases().Graph();
+    std::size_t reads = 0;
+    for (const auto& op : graph.ops) {
+      if (op.life != analysis::ValueLife::kLive || !std::holds_alternative<analysis::SendableLoad>(op.operation))
+        continue;
+      Check(op.result && graph.values[op.result->value].domain.IsLanguage());
+      ++reads;
+    }
+    if (!reads) continue;
+    Check(reads == initialized.size());
+    ordinary |= phased->ModuleDomain() == analysis::ModuleDomain::kOrdinary;
+    sendable |= phased->ModuleDomain() == analysis::ModuleDomain::kSendable;
+  }
+  Check(ordinary && sendable);
+}
 }
 int main(int argc, char** argv) {
   const std::string_view mode = argc > 1 ? argv[1] : "";
+  if (mode == "--sendable-function-family") {
+    Check(argc == 3);
+    CheckSendableFunctionFamily(argv[2]);
+    return 0;
+  }
   if (mode == "--contracts") {
     unsigned cases = 0;
     for (auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206, abc::ProfileId::kDynamic1301})
@@ -673,6 +743,10 @@ int main(int argc, char** argv) {
           DirectDefault::kAbsent, ClassDeclarationCase::kAbsent, 0, false, {}, 0, false, effect);
     Recover(FixtureCase::kReentrantCapture, abc::ProfileId::kDynamic1301, true,
         DirectDefault::kAbsent, ClassDeclarationCase::kAbsent, 0, false, {}, 0, false, SendablePrefixEffect::kLocalStore);
+    for (bool split : {false, true})
+      for (const auto effect : {SendablePrefixEffect::kLocalStore, SendablePrefixEffect::kDuplicateStore})
+        Recover(FixtureCase::kPublishedCapture, abc::ProfileId::kDynamic1301, true,
+            DirectDefault::kAbsent, ClassDeclarationCase::kAbsent, 0, false, {}, 0, split, effect, true);
     return 0;
   }
   if (mode == "--cleanup-entry") {

@@ -449,12 +449,18 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
         local_names.rows.size() != slots->Aliases().size()) return fail(Error::kExport);
     for (std::size_t row = 0; row < local_names.rows.size(); ++row)
       if (local_names.rows[row] != slots->Aliases()[row].slot.value) return fail(Error::kExport);
-    // The phased root owns real handler arrivals and the successful Commit
-    // of a Sendable module environment allocation. The class index limits
-    // the latter census to actual Sendable class creators.
+    // The phased root owns both handler arrivals and the successful Commit
+    // of a Sendable module head. Only indexed Sendable creators need the
+    // storage check when the entry has no handlers.
     std::optional<FunctionContext> entry_context;
     const auto& entry_method = index.methods[entry.value];
-    const bool sendable_creator = classes && classes->CreatesSendableClass(entry_method.offset);
+    const bool sendable_class = classes && classes->CreatesSendableClass(entry_method.offset);
+    const bool sendable_creator = sendable_class || (functions &&
+        std::ranges::any_of(functions->FromCreator(entry_method.offset), [&](auto id) {
+          const auto* site = functions->At(id);
+          return site && site->creation.kind == analysis::CreationKind::kFunction &&
+              site->resolved.attributes.sendable;
+        }));
     if (functions && entry_method.code && (entry_method.code->try_count || sendable_creator)) {
       const auto& method = entry_method;
       auto decoded = abc::DecodeMethodBody(file, header.profile, *method.code, {});

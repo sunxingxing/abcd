@@ -13,7 +13,7 @@ enum class PendingExceptionValues : std::uint8_t { kUnknown, kLanguage };
 enum class ExceptionLoadProof : std::uint8_t {
   kLanguage, kCallerGuardedModule, kCatchGuardedModule, kLexicalResetSnapshot,
   kSendableClassSlot, kLexicalCarriedSnapshot, kInitializedSendableReceiver,
-  kCallerGuardedSendableSlot, kCatchGuardedSendableSlot
+  kCallerGuardedSendableSlot, kCatchGuardedSendableSlot, kInitializedSendableSlot
 };
 struct ExceptionLoadFact {
   // Must name the reachable Commit for the corresponding load operation.

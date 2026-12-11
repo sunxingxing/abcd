@@ -27,21 +27,24 @@ using PhasedFileFailure = std::variant<PhasedFileError, abc::MetadataError,
     abc::FrameError, abc::BodyFailure, PhasedMethodError, analysis::ExceptionLocalFailure, FunctionEmitError, PhasedInputFailure, PhasedFlowFailure, PhasedModuleFailure, PhasedImportFailure, PhasedControlFailure, analysis::GuardedReadError, GuardedStoreError, AsyncCompletionFailure, ConcurrentFailure, ProtocolRebaseError, PhasedParameterError, GeneratorCompletionFailure>;
 // Family-owned premise for one synchronous ESM Sendable environment. Ordinary
 // functions and verified Sendable creations share the original head reference
-// in both shared and isolated modules. A single entry allocation and the write
-// census bound cells to Hole or a class. Binding and elision need separate proof.
-struct SendableClassSlots {
+// in both shared and isolated modules. Binding and elision need separate proof.
+struct SendableModuleSlots {
   struct Census {
     std::vector<std::uint8_t> slots;
     std::vector<abc::MethodPosition> methods;
+    // Slot initialization dominates every observation of a synchronous
+    // ordinary module. The unique writes carry verified Sendable functions.
+    std::vector<analysis::LexicalSlot> initialized_functions;
   };
   RouteInputIdentity identity;
   abc::EntityOffset record;
   std::uint16_t count;
+  bool class_storage;
   std::shared_ptr<const Census> readers;
   bool Reads(abc::MethodPosition method) const {
     return readers && std::binary_search(readers->methods.begin(), readers->methods.end(), method);
   }
-  bool operator==(const SendableClassSlots&) const = default;
+  bool operator==(const SendableModuleSlots&) const = default;
 };
 // File-backed conditional method input, NOT a prepared source family. The
 // immutable heap owner keeps working body, phase analyses and capture scopes
@@ -63,7 +66,7 @@ class FilePhasedFunction {
       analysis::EnvironmentCarryMode carry = analysis::EnvironmentCarryMode::kReject,
       IteratorSurface iterator_surface = IteratorSurface::kNative,
       LexicalBindingMode lexical_bindings = LexicalBindingMode::kStrict,
-      const SendableClassSlots* sendable_slots = nullptr,
+      const SendableModuleSlots* sendable_slots = nullptr,
       analysis::EntryFrameCount entry_frames = {}, std::uint32_t instruction_count_hint = 0,
       std::span<const analysis::PrivateFieldSite> private_fields = {},
       const ClassPrivateInstallation* private_class = nullptr);
@@ -83,6 +86,7 @@ class FilePhasedFunction {
   ExceptionTreeInput TreeInput() const;
   std::shared_ptr<const PhasedParameterDefaults> ParameterDefaults() const;
   const analysis::ExceptionLocals& Locals() const;
+  const SendableModuleInitialization* SendableInitialization() const;
   std::variant<std::uint64_t, ModulePrefixError> QualifyCapturePrefixes(
       const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
       const abc::MethodLookup&, const abc::MethodInfo&, const RecordModuleContext*,

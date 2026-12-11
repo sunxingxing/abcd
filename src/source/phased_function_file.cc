@@ -41,6 +41,7 @@ struct FilePhasedFunction::Storage {
   std::uint64_t work;
   // Class self-store order certified by the family reader for this creator.
   std::optional<ClassSelfOrder> self_order;
+  std::optional<SendableModuleInitialization> sendable_initialization{};
   std::vector<std::shared_ptr<ClassSelfDeferred>> class_self;
   // Module slots initialized before each creation (entry set plus this
   // function's own completed stores), keyed by flow instruction.
@@ -107,6 +108,9 @@ ExceptionTreeInput FilePhasedFunction::TreeInput() const {
 const PhasedBody& FilePhasedFunction::Phases() const { return storage_->phases; }
 std::shared_ptr<const PhasedParameterDefaults> FilePhasedFunction::ParameterDefaults() const { return storage_->parameter_defaults; }
 const analysis::ExceptionLocals& FilePhasedFunction::Locals() const { return storage_->locals; }
+const SendableModuleInitialization* FilePhasedFunction::SendableInitialization() const {
+  return storage_->sendable_initialization ? &*storage_->sendable_initialization : nullptr;
+}
 std::variant<std::uint64_t, ModulePrefixError> FilePhasedFunction::QualifyCapturePrefixes(
     const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,
     const abc::MethodLookup& lookup, const abc::MethodInfo& method,
@@ -118,8 +122,11 @@ std::variant<std::uint64_t, ModulePrefixError> FilePhasedFunction::QualifyCaptur
   using Prefixes = decltype(proof.initializations);
   storage_->bytes -= (plan.module_prefix_initializations.capacity() + plan.unexposed_initializations.capacity()) *
       sizeof(Prefixes::value_type);
+  if (storage_->sendable_initialization)
+    storage_->bytes -= storage_->sendable_initialization->stores.capacity() * sizeof(SendableModuleInitialization::Store);
   storage_->bytes += proof.bytes;
   storage_->work += proof.work;
+  storage_->sendable_initialization = std::move(proof.sendable);
   plan.module_prefix_initializations = proof.module_publications ? std::move(proof.initializations) : Prefixes{};
   plan.unexposed_initializations = proof.module_publications ? Prefixes{} : std::move(proof.initializations);
   return proof.work;
@@ -246,7 +253,7 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     const FunctionContext& context, analysis::SemanticBudget budget, const PhasedModuleBinding* modules,
     InputCaptureMode mode, const ParentModuleInput* parent_modules, const InheritedModuleInput* inherited,
     analysis::EnvironmentCarryMode carry, IteratorSurface iterator_surface, LexicalBindingMode lexical_bindings,
-    const SendableClassSlots* sendable_slots, analysis::EntryFrameCount entry_frames,
+    const SendableModuleSlots* sendable_slots, analysis::EntryFrameCount entry_frames,
     std::uint32_t instruction_count_hint, std::span<const analysis::PrivateFieldSite> private_fields,
     const ClassPrivateInstallation* private_class) {
   try {
@@ -276,9 +283,13 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
         modules && !context.IsModuleEntry()),
         Error::kIdentity);
     if (const auto& initializer = context.InitializerSite(); initializer && initializer->sendable_receiver)
-      Require(sendable_slots && initializer->kind == ClassInitializerKind::kStatic &&
+      Require(sendable_slots && sendable_slots->class_storage && initializer->kind == ClassInitializerKind::kStatic &&
           initializer->sendable_receiver->value < sendable_slots->count, Error::kIdentity);
-    const auto slot_count = sendable_slots ? std::optional{sendable_slots->count} : std::nullopt;
+    const analysis::SendableSlotInputs slot_inputs{
+        sendable_slots && sendable_slots->class_storage ? std::optional{sendable_slots->count} : std::nullopt,
+        {},
+        sendable_slots && sendable_slots->readers ? std::span(sendable_slots->readers->initialized_functions) :
+            std::span<const analysis::LexicalSlot>{}};
     if (modules) {
       // One reader/binder transaction. A descriptor from another file or
       // metadata snapshot must not smuggle unrelated module aliases into it.
@@ -478,7 +489,7 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
       return PhasedBody::Build(context, body, left, modules,
           mode == InputCaptureMode::kConditional ? analysis::CapturedValues::kLanguage : analysis::CapturedValues::kReject,
           analysis::ClosureWrites::kLanguage, awaits, source_pcs, yields, initialized, &entry_modules, patterns,
-          carry, iterator_surface, lexical_bindings, slot_count, entry_frames, generator_invocation_end,
+          carry, iterator_surface, lexical_bindings, slot_inputs, entry_frames, generator_invocation_end,
           private_fields, allow_caller_cleanup, prepare_parameter_prelude, returns,
           rest_store_gap ? &*rest_store_gap : nullptr, lexical_allocations);
     };
@@ -795,12 +806,16 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     std::size_t next_guarded = 0;
     // Retain the conditional scope proof once per method. This does NOT
     // discharge descendants' writes or admit source publication on its own.
+    const auto* sendable_environment = phases.SendableEnvironments().get();
+    const auto sendable_scopes = context.IsModuleEntry() && sendable_environment &&
+        sendable_environment->flow.allocations.size() == 1
+        ? analysis::SendableStoreScopes::kRetain : analysis::SendableStoreScopes::kOmit;
     auto locals = Take<analysis::ExceptionLocals>(analysis::ProveExceptionLocals(input.flow,
-        input.environments, left, {}, analysis::ClosureWrites::kLanguage));
+        input.environments, left, {}, analysis::ClosureWrites::kLanguage, sendable_scopes));
     admit(locals.AllocatedBytes()); step(locals.plan.work_units);
     if (!locals.deferred_initializations.empty())
       step(Take<std::uint64_t>(analysis::VerifyExceptionDeferredInitializations(input.flow,
-          input.environments, locals, left, {}, analysis::ClosureWrites::kLanguage)));
+          input.environments, locals, left, {}, analysis::ClosureWrites::kLanguage, sendable_scopes)));
     const auto captures = [](const analysis::SemanticOperation& op) {
       return std::holds_alternative<analysis::FunctionCreation>(op) ||
           std::holds_alternative<analysis::ClassCreation>(op) ||

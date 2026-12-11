@@ -24,6 +24,12 @@ struct ExceptionDeferredInitialization {
   std::uint32_t begin;
   std::uint32_t end;
 };
+struct ExceptionSendableStoreScope {
+  InstructionId store;
+  std::uint32_t begin, end;
+  bool operator==(const ExceptionSendableStoreScope&) const = default;
+};
+enum class SendableStoreScopes : std::uint8_t { kOmit, kRetain };
 struct ExceptionLocals {
   LocalAccessPlan plan;  // Original instruction coordinates for the AST.
   std::vector<ExceptionLoadFact> loads;  // Normal Commit value premises.
@@ -34,6 +40,9 @@ struct ExceptionLocals {
   std::vector<ExceptionCaptureScope> capture_scopes;
   std::vector<std::uint32_t> capture_entries;  // Indexed by phase node.
   std::vector<ExceptionDeferredInitialization> deferred_initializations;
+  // Successful store subtrees from the same exception dominators as ordinary
+  // captures. The module owner separately proves head, slot and stored value.
+  std::vector<ExceptionSendableStoreScope> sendable_stores;
   // Conditional family premise, NOT preservation or an immutable-cell claim.
   // A publisher must discharge every transitive child's store-domain obligation.
   ClosureWrites writes = ClosureWrites::kUnknown;
@@ -41,6 +50,7 @@ struct ExceptionLocals {
     return plan.AllocatedBytes() + loads.capacity() * sizeof(ExceptionLoadFact) +
            capture_scopes.capacity() * sizeof(ExceptionCaptureScope) +
            capture_entries.capacity() * sizeof(std::uint32_t) +
+           sendable_stores.capacity() * sizeof(ExceptionSendableStoreScope) +
            deferred_initializations.capacity() * sizeof(ExceptionDeferredInitialization);
   }
 };
@@ -72,7 +82,8 @@ struct ExceptionLocalFailure {
 ProveExceptionLocals(const ExceptionFlow& flow, const EnvironmentFlow& environments,
                      SemanticBudget budget = {},
                      std::span<const CapturePreservation> preserved = {},
-                     ClosureWrites writes = ClosureWrites::kUnknown);
+                     ClosureWrites writes = ClosureWrites::kUnknown,
+                     SendableStoreScopes sendable = SendableStoreScopes::kOmit);
 // Re-derive the deferred activation index from immutable flow/environment
 // inputs. No supplied interval, store, CellId or write premise is authority.
 [[nodiscard]] std::variant<std::uint64_t, ExceptionLocalFailure>
@@ -80,6 +91,7 @@ VerifyExceptionDeferredInitializations(const ExceptionFlow& flow,
     const EnvironmentFlow& environments, const ExceptionLocals& locals,
     SemanticBudget budget = {},
     std::span<const CapturePreservation> preserved = {},
-    ClosureWrites writes = ClosureWrites::kUnknown);
+    ClosureWrites writes = ClosureWrites::kUnknown,
+    SendableStoreScopes sendable = SendableStoreScopes::kOmit);
 }  // namespace abcd::analysis
 #endif
