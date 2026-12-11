@@ -1629,8 +1629,11 @@ const ArrayInitialization* SelectedArrayRoute(const ValueProgram& graph, const E
   const auto* array = index.array_regions[first.branch.value].starts;
   if (!array) return nullptr;
   const auto* arrays = ArrayInitializations(plan);
+  // A sole phi input owns the complete expression on its original edge.
+  // Its independently verified tail still follows the last array event.
+  const auto placement = plan.operations[array->allocation.value].kind;
   if (arrays->nested[array->allocation.value] ||
-      plan.operations[array->allocation.value].kind != EvaluationKind::kRoot) return nullptr;
+      (placement != EvaluationKind::kRoot && placement != EvaluationKind::kPhiInput)) return nullptr;
   const auto& last = graph.ops[ArrayTail(plan, *array).value];
   const auto allocation = graph.ops[array->allocation.value].block;
   const SelectionRegion* previous = nullptr;
