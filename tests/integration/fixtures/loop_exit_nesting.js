@@ -44,6 +44,42 @@ export function withoutFor(test, visit) {
   visit(12);
 }
 
+export function guardedChild(test, visit) {
+  try {
+    while (test(0)) {
+      if (!test(2)) continue;
+      if (test(6)) {
+        while (test(4)) {
+          if (test(5)) return visit(4);
+        }
+      }
+      return visit(8);
+    }
+  } catch (error) {
+    visit(15);
+    throw error;
+  }
+  return visit(12);
+}
+
+export function guardedCount(test, visit) {
+  try {
+    for (let i = 0; test(0); ++i) {
+      if (!test(2)) continue;
+      if (test(6)) {
+        for (let j = 0; test(4); ++j) {
+          if (test(5)) throw visit(4);
+        }
+      }
+      return visit(8);
+    }
+  } catch (error) {
+    visit(15);
+    throw error;
+  }
+  return visit(12);
+}
+
 export function protectedScan(test, visit) {
   try {
     outer: for (let i = 0; test(0); ++i) {
