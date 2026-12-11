@@ -777,7 +777,8 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
     }
   }
   // Reverse value order propagates field ownership through existing local
-  // inline trees and pinned key/value roots. Each operand is visited once.
+  // inline trees and pinned key/value roots. The field reads a projected
+  // assignment's result from the write, just as the interval replay does.
   for (std::size_t i = graph.ops.size(); i-- > 0;) {
     budget.Step(); const auto& op = graph.ops[i];
     if (index.fields[i]) index.expressions[i] = OpId{static_cast<std::uint32_t>(i)};
@@ -786,20 +787,19 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
       budget.Step(); const UseId use{op.first_use.value + j};
       if (index.fields[i] && graph.uses[use.value].role != OperandRole::kStoredValue &&
           graph.uses[use.value].role != OperandRole::kKey) continue;
-      const auto* value = std::get_if<ValueId>(&graph.uses[use.value].operand);
-      const auto* result = value ? std::get_if<OpResult>(&graph.values[value->value].origin) : nullptr;
-      if (!result || result->op.value >= i || graph.ops[result->op.value].block != op.block) continue;
-      const auto placement = BeforeLogicalFusion(graph, plan, result->op.value);
+      const auto producer = EvaluationProducer(graph, plan, use);
+      if (!producer || producer->value >= i || graph.ops[producer->value].block != op.block) continue;
+      const auto placement = BeforeLogicalFusion(graph, plan, producer->value);
       const bool root = index.fields[i] && placement.kind == EvaluationKind::kRoot &&
           placement.temporary == TemporaryReason::kEffectSnapshot;
       const bool owned = placement.kind == EvaluationKind::kInline && placement.consumer == use;
       if (root || owned) {
-        if (index.expressions[result->op.value]) {
-          auto evidence = EvaluationAt(graph, plan, result->op, EvaluationObligation::kProducerOwnership);
+        if (index.expressions[producer->value]) {
+          auto evidence = EvaluationAt(graph, plan, *producer, EvaluationObligation::kProducerOwnership);
           evidence.expected_consumer = use; evidence.expected_owner = OperationLocation(graph, {static_cast<std::uint32_t>(i)});
           throw EvaluationFailure{EvaluationError::kOwnership, evidence};
         }
-        index.expressions[result->op.value] = index.expressions[i];
+        index.expressions[producer->value] = index.expressions[i];
       }
     }
   }

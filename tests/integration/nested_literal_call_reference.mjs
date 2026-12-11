@@ -1685,12 +1685,87 @@ async function compareReplayedFieldReferences() {
   return comparisons;
 }
 
+async function compareLiteralWriteback() {
+  const variants = {
+    named: 'input.item ?? (input.item = false)',
+    computed: 'input[key] ?? (input[key] = false)',
+    dynamic: 'input.item ?? (input.item = produce())',
+    sequence: 'input.item ?? (input.item = false, input.tail = false, false)',
+    assignSelected: 'input.item = (input.item ?? false)',
+    assignComputed: 'input[key] = (input[key] ?? false)',
+  };
+  function observe(run, initial, fault) {
+    const trace = [];
+    const marker = {};
+    const event = (name, value) => {
+      trace.push([name, value]);
+      if (name === fault) throw marker;
+      return value;
+    };
+    let stored = initial;
+    let tail = 'tail';
+    const target = {
+      get send() {
+        event('lookup');
+        return function (row) {
+          assert.equal(this, target);
+          return event('invoke', row);
+        };
+      },
+    };
+    const input = {
+      get first() {
+        Object.defineProperty(target, 'send', {value: () => assert.fail('method read was repeated')});
+        return event('first');
+      },
+      get item() { return event('read', stored); },
+      set item(value) { event('write', value); stored = 'setter result'; },
+      get tail() { return event('tail', tail); },
+      set tail(value) { event('write tail', value); tail = value; },
+    };
+    const key = {[Symbol.toPrimitive]() { return event('key', 'item'); }};
+    let result;
+    try { result = run(target, input, key, () => event('produce', 17)); }
+    catch (error) { assert.equal(error, marker); result = 'threw'; }
+    return {trace, result, stored, tail};
+  }
+  let comparisons = 0;
+  for (const [name, expression] of Object.entries(variants)) {
+    const source = `export function run(target, input, key, produce) {
+      return target.send({ fixed: 'tag', first: input.first ?? 'fallback',
+        item: ${expression}, tail: input.tail ?? 'empty' });
+    }`;
+    const {run: original} = await import(`data:text/javascript,${encodeURIComponent(source)}`);
+    const input = join(directory, `writeback-${name}.js`);
+    writeFileSync(input, source);
+    for (const level of [0, 2]) {
+      const label = `writeback-${name}-O${level}`;
+      const output = join(directory, label);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=18',
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--debug-artifacts', '--workers', '8']);
+      const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const row = manifest.records.find(entry => entry.source_status !== 2);
+      assert.ok(row?.source_complete, `${label} ${JSON.stringify(row?.source_failure)}`);
+      const {run} = await import(pathToFileURL(join(output, row.source)));
+      for (const initial of [undefined, null, 0, 'present'])
+        for (const fault of ['', 'lookup', 'first', 'key', 'read', 'produce', 'write', 'write tail', 'tail', 'invoke']) {
+          assert.deepEqual(observe(run, initial, fault), observe(original, initial, fault), `${label}/${initial}/${fault}`);
+          ++comparisons;
+        }
+    }
+  }
+  return comparisons;
+}
+
 try {
   if (mode === 'completed-literals') {
     console.log(`Completed literal arguments: ${await compareCompletedLiteralArguments()} behavior comparisons passed`);
     console.log(`Nested accessor arguments: ${await compareNestedAccessorArguments()} behavior comparisons passed`);
     console.log(`Conditional member arms: ${await compareConditionalMemberArms()} behavior comparisons passed`);
     console.log(`Retained nullish inputs: ${await compareRetainedNullishInputs()} behavior comparisons passed`);
+    console.log(`Literal writeback: ${await compareLiteralWriteback()} behavior comparisons passed`);
   } else if (mode === 'phased-children') {
     console.log(`Phased literal children: ${await comparePhasedLiteralChildren()} behavior comparisons passed`);
   } else await compareNestedLiteralReferences();
