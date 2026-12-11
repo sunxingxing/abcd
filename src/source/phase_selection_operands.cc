@@ -1701,7 +1701,8 @@ class OperandSelections {
       budget_.Array(selected.ancestors, 1);
       selected.ancestors.front() = reference->reference;
     }
-    if (!ConditionPrefixes(region, selected, Placement::kConsumer, dispatch, &inline_calls, lexical_anchor)) return {};
+    if (!ConditionPrefixes(region, selected, Placement::kConsumer, dispatch, &inline_calls, lexical_anchor,
+        enclosing_lookup)) return {};
     // A dependent selection executes in this argument before its enclosing
     // call. Pass down the Reference's checked dispatch, including when the
     // final eager root cannot throw. Each child still proves its own sites.
@@ -2210,6 +2211,17 @@ class OperandSelections {
     }
     return result;
   }
+  bool RetainedPredicateInput(OpId source, OpId test, std::optional<OpId> boundary = {}) {
+    const auto original = graph_.ops[source.value].result;
+    const auto available = [&](ValueId value, OpId at) {
+      const auto& use = graph_.ops[at.value];
+      return ValueAvailableAt(graph_, predicates_.order->Dominators(), value, use.block, use.order);
+    };
+    if (!original || !available(*original, test)) return false;
+    const auto result = RetainedPrefixCompletion(source);
+    return result && (*original == *result || available(*result, test)) &&
+        (!boundary || available(*result, *boundary));
+  }
   bool PredicateReference(OpId id, OpId next, OpId branch, OpId execution,
       EvaluationKind expected, InlineReferences* inline_calls) {
     if (!inline_calls || inline_calls->groups.empty() || !inline_calls->groups[next.value]) return false;
@@ -2259,24 +2271,9 @@ class OperandSelections {
           budget_.Step();
           const auto saved = predicates_.operations[range.first + retained];
           if (OwnsTransport(region.branch, saved)) continue;
-          const auto original = graph_.ops[saved.value].result;
-          const auto result = RetainedPrefixCompletion(saved);
-          const auto& branch = graph_.ops[region.branch.value];
-          if (!original || !result ||
-              !ValueAvailableAt(graph_, predicates_.order->Dominators(),
-                                *original, branch.block, branch.order) ||
-              (*original != *result && !ValueAvailableAt(graph_, predicates_.order->Dominators(),
-                                                          *result, branch.block, branch.order)))
-            return {};
-          if (reference) {
-            // The ordinary call interval starts at the saved Reference. Its
-            // argument cannot depend on an independent root produced inside
-            // that interval, even when it was available at the condition.
-            const auto& callee = graph_.ops[reference->value];
-            if (!ValueAvailableAt(graph_, predicates_.order->Dominators(),
-                                  *result, callee.block, callee.order))
-              return {};
-          }
+          // A member argument cannot retain an independent root inside the
+          // callee-to-call interval, even if it is available at the test.
+          if (!RetainedPredicateInput(saved, region.branch, reference)) return {};
         }
         count = 0;
         continue;
@@ -2320,19 +2317,25 @@ class OperandSelections {
   // and final catch dispatch must remain representable at that same test.
   bool ConditionPrefixes(const SelectionRegion& region, PhaseSelectionOperand& selected, Placement placement,
       std::optional<OpId> dispatch = {}, InlineReferences* inline_calls = nullptr,
-      std::optional<OpId> lexical_anchor = {}) {
+      std::optional<OpId> lexical_anchor = {}, std::optional<OpId> enclosing_lookup = {}) {
     std::size_t count = 0;
     for (std::size_t c = 1; c < region.conditions.size(); ++c) {
       budget_.Step(); count += predicates_.ranges[region.conditions[c].branch.value].count;
     }
     budget_.Array(selected.condition_prefixes, count); count = 0;
     std::size_t covered_effects = 0;
+    const auto reference = placement == Placement::kConsumer && !selected.condition_prefixes.empty()
+        ? (enclosing_lookup ? enclosing_lookup : MemberProperty(graph_, plan_, selected.execution)) : std::nullopt;
     for (std::size_t c = 1; c < region.conditions.size(); ++c) {
       budget_.Step(); const auto branch = region.conditions[c].branch;
       const auto range = predicates_.ranges[branch.value];
       for (std::size_t p = 0; p < range.count; ++p) {
         budget_.Step(); const auto id = predicates_.operations[range.first + p];
         if (OwnsTransport(branch, id)) continue;
+        // A later test can be the only reader of a value materialized before
+        // the choice. Keep the original execution when its result already
+        // reaches the first test and, for a member argument, the lookup.
+        if (RetainedPredicateInput(id, region.branch, reference)) continue;
         const auto next = p + 1 == range.count ? branch : predicates_.operations[range.first + p + 1];
         const auto execution = placement == Placement::kOriginal ? branch : dispatch.value_or(selected.execution);
         const auto& predicate = graph_.ops[branch.value];
