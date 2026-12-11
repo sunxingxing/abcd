@@ -79,6 +79,8 @@ struct FileFamilyMember {
   // occurrences only; source constants and barrier publication remain checked.
   std::optional<ObjectDescriptorPlan> object_descriptors;
   std::optional<ObjectCreationContexts> object_contexts;
+  // This occurrence keeps the module record or a clone with its Sendable head.
+  bool module_sendable_head = false;
 };
 struct FileFamily {
   // Preorder, root at kRoot. FamilyId indexes occurrences; syntax owners live
