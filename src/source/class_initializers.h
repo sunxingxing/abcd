@@ -15,6 +15,11 @@ namespace abcd::source {
 class ClassSelfOrder;
 class CleanupBody;
 class PrivateClassSignature;
+class TreeCheckBudget;
+// Borrow the checked phase graph, including catch edges. A Sendable module
+// head must not be allocated again along any continuation of its Commit.
+[[nodiscard]] bool CanReenterModuleHead(const analysis::ValueProgram&,
+    analysis::WorkBlockId allocation, analysis::WorkBlockId entry, TreeCheckBudget&);
 // es2abc instance fields: a zero-length DEFINEMETHOD whose home object is the
 // class's own prototype read, stored once into a lexical slot. The class
 // constructor loads that slot and CALLINITs it on its instance. This records

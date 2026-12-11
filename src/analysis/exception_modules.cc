@@ -37,6 +37,12 @@ std::variant<ExceptionModules, ExceptionModuleError> ProveExceptionModules(
       if (!load || load->space != ModuleSpace::kLocal) return Error::kInvalidPremise;
       previous = id;
     }
+    std::optional<LexicalSlot> prior_slot;
+    for (const auto slot : sendable_slots.initialized_slots) {
+      charge();
+      if (prior_slot && slot.value <= prior_slot->value) return Error::kInvalidPremise;
+      prior_slot = slot;
+    }
     detail::IdfScratch memory{budget.bytes};
     std::pmr::vector<Sites> sites(flow.instructions.size(), {}, &memory);
     std::pmr::vector<Entries> incoming(flow.nodes.size(), Entries::kNone, &memory);
@@ -118,17 +124,23 @@ std::variant<ExceptionModules, ExceptionModuleError> ProveExceptionModules(
       charge();
       const auto* load = std::get_if<ModuleLoad>(&flow.instructions[i].operation);
       if (!load) {
-        if (!sendable_slots.class_slots && !sendable_slots.initialized_receiver) continue;
+        if (!sendable_slots.class_slots && !sendable_slots.initialized_receiver &&
+            sendable_slots.initialized_slots.empty()) continue;
         const auto* sendable = std::get_if<SendableLoad>(&flow.instructions[i].operation);
         if (!sendable || sendable->address.depth.value) continue;
         const auto slot = sendable->address.slot;
         const bool receiver = sendable_slots.initialized_receiver == slot;
-        if (!receiver && (!sendable_slots.class_slots || slot.value >= *sendable_slots.class_slots)) continue;
+        charge(std::bit_width(sendable_slots.initialized_slots.size()));
+        const bool initialized_slot = std::ranges::binary_search(
+            sendable_slots.initialized_slots, slot.value, {}, &LexicalSlot::value);
+        if (!receiver && !initialized_slot &&
+            (!sendable_slots.class_slots || slot.value >= *sendable_slots.class_slots)) continue;
         if (!sites[i].before || !sites[i].commit) return Error::kInvalidFlow;
         if (!sites[i].written) continue;
-        result.loads.push_back({*sites[i].commit, receiver ? ExceptionLoadProof::kInitializedSendableReceiver
-                                                           : ExceptionLoadProof::kSendableClassSlot});
-        if (receiver) continue;
+        const auto proof = receiver ? ExceptionLoadProof::kInitializedSendableReceiver :
+            initialized_slot ? ExceptionLoadProof::kInitializedSendableSlot : ExceptionLoadProof::kSendableClassSlot;
+        result.loads.push_back({*sites[i].commit, proof});
+        if (receiver || initialized_slot) continue;
       }
       // A namespace object is never Hole: like the normal proof, it needs no
       // guard and its committed value is a language value.

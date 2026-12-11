@@ -47,15 +47,26 @@ class ModuleCapturePrefix {
   const analysis::LocalCell* cells_ = nullptr;
   std::vector<std::optional<analysis::LocalAccessPlan::UnexposedInitialization>> prefixes_;
 };
+struct SendableModuleInitialization {
+  struct Store {
+    analysis::LexicalSlot slot;
+    analysis::OpId operation;
+  };
+  analysis::OpId head;
+  std::vector<Store> stores;  // Sorted by slot.
+};
 struct PhasedCapturePrefixes {
   std::vector<std::optional<analysis::LocalAccessPlan::UnexposedInitialization>> initializations;
+  // Unique writes dominating all possible module observations. Family
+  // qualification must still close foreign writes and prove stored values.
+  std::optional<SendableModuleInitialization> sendable;
   std::uint64_t work = 0;
   std::size_t bytes = 0;
   bool module_publications = false;
 };
 // Qualify original phase dominance against potential observations of private
-// lexical environments. Only a qualified module entry can also publish to
-// its named module slots during the prefix.
+// storage. Only a qualified module entry can also publish through module slots
+// during the prefix.
 std::variant<PhasedCapturePrefixes, ModulePrefixError> BuildPhasedCapturePrefixes(
     const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
     const abc::MethodLookup&, const abc::MethodInfo&, const RecordModuleContext*,

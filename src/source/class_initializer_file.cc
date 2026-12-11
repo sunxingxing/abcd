@@ -24,7 +24,7 @@ std::variant<FunctionContext, ClassInitializerReadFailure> ResolveInitializer(
     const abc::MethodLookup& lookup, const analysis::MethodRoleIndex& roles,
     const analysis::FunctionCreationSites& sites, const ClassCreator& parent,
     ClassInitializerOccurrence initializer, analysis::SemanticBudget budget,
-    const SendableClassSlots* slots = nullptr) {
+    const SendableModuleSlots* slots = nullptr) {
   using Error = ClassInitializerError;
   const auto& graph = parent.Graph();
   if (initializer.method.value >= graph.ops.size()) return ClassInitializerReadFailure{Error::kInput};
@@ -105,7 +105,7 @@ std::variant<FunctionContext, ClassInitializerReadFailure> ResolveClassInitializ
     const abc::MethodLookup& lookup, const analysis::MethodRoleIndex& roles,
     const analysis::FunctionCreationSites& sites, const ClassCreator& parent,
     const ClassInitializerCall& call, analysis::SemanticBudget budget,
-    const SendableClassStore* receiver, const SendableClassSlots* slots) {
+    const SendableClassStore* receiver, const SendableModuleSlots* slots) {
   using Error = ClassInitializerError;
   // The creator's calls are found on this same graph (sorted by method).
   if (parent.Normal() && !parent.Normal()->values.initializers.Matches(parent.Graph()))

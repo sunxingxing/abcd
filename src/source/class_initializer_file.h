@@ -7,7 +7,7 @@
 #include "function_context.h"
 #include "class_creator.h"
 namespace abcd::source {
-struct SendableClassSlots;
+struct SendableModuleSlots;
 struct SendableClassStore;
 struct ClassInitializerFunction {
   FunctionContext context;
@@ -49,7 +49,7 @@ using ClassInitializerReadFailure = std::variant<ClassInitializerError, Creation
     const abc::MethodLookup&, const analysis::MethodRoleIndex&,
     const analysis::FunctionCreationSites&, const ClassCreator&, const ClassInitializerCall&,
     analysis::SemanticBudget = {}, const SendableClassStore* = nullptr,
-    const SendableClassSlots* = nullptr);
+    const SendableModuleSlots* = nullptr);
 [[nodiscard]] std::variant<FunctionContext, ClassInitializerReadFailure> ResolveClassInstanceInitializerContext(
     const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
     const abc::MethodLookup&, const analysis::MethodRoleIndex&,

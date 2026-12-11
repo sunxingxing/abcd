@@ -15,6 +15,35 @@
 #include <new>
 #include <stdexcept>
 namespace abcd::source {
+bool CanReenterModuleHead(const analysis::ValueProgram& graph, analysis::WorkBlockId allocation,
+    analysis::WorkBlockId entry, TreeCheckBudget& budget) {
+  using namespace analysis;
+  std::vector<WorkBlockId> pending;
+  std::vector<std::uint8_t> seen;
+  budget.Array(pending, graph.blocks.size());
+  budget.Array(seen, graph.blocks.size());
+  std::size_t tail = 1;
+  pending.front() = allocation;
+  seen[allocation.value] = 1;
+  bool reentered = false;
+  for (std::size_t head = 0; head < tail && !reentered; ++head) {
+    budget.Step();
+    const auto& block = graph.blocks[pending[head].value];
+    for (std::uint32_t i = 0; i < block.edge_count; ++i) {
+      budget.Step();
+      const auto target = graph.edges[block.first_edge.value + i].target;
+      if (target == entry || target == allocation) { reentered = true; break; }
+      if (seen[target.value]) continue;
+      seen[target.value] = 1;
+      pending[tail++] = target;
+    }
+  }
+  const auto bytes = pending.capacity() * sizeof(WorkBlockId) + seen.capacity();
+  std::vector<WorkBlockId>{}.swap(pending);
+  std::vector<std::uint8_t>{}.swap(seen);
+  budget.Release(bytes);
+  return reentered;
+}
 namespace {
 bool MatchesPrivateInstallation(const analysis::ValueProgram& graph,
     const ClassPrivateInstallationInput& request, TreeCheckBudget& budget) {
@@ -173,30 +202,9 @@ std::optional<analysis::OpId> ProveNativeModuleStorage(const analysis::ValueProg
     budget.Step();
     if (exit.handler && (exit.op == push || exit.op == *order->first)) return {};
   }
-  {
-    // Effect order ignores catch arrivals. Traverse the original graph as
-    // well so a handler or a pure backedge cannot re-enter the entry allocation.
-    const auto entry = graph.ops[order->first->value].block;
-    std::vector<WorkBlockId> pending;
-    std::vector<std::uint8_t> seen;
-    budget.Array(pending, graph.blocks.size());
-    budget.Array(seen, graph.blocks.size());
-    std::size_t tail = 1;
-    pending.front() = operation.block;
-    seen[operation.block.value] = 1;
-    for (std::size_t head = 0; head < tail; ++head) {
-      budget.Step();
-      const auto& block = graph.blocks[pending[head].value];
-      for (std::uint32_t i = 0; i < block.edge_count; ++i) {
-        budget.Step();
-        const auto target = graph.edges[block.first_edge.value + i].target;
-        if (target == entry || target == operation.block) return {};
-        if (seen[target.value]) continue;
-        seen[target.value] = 1;
-        pending[tail++] = target;
-      }
-    }
-  }
+  // Effect order ignores catch arrivals. A handler or pure backedge must not
+  // re-enter the allocation or its prologue.
+  if (CanReenterModuleHead(graph, operation.block, graph.ops[order->first->value].block, budget)) return {};
   std::vector<std::uint8_t> slots;
   budget.Array(slots, stores.size());
   const SendableClassStore* previous = nullptr;

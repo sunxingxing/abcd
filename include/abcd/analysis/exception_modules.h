@@ -11,6 +11,7 @@ namespace abcd::analysis {
 struct SendableSlotInputs {
   std::optional<std::uint16_t> class_slots;
   std::optional<LexicalSlot> initialized_receiver;
+  std::span<const LexicalSlot> initialized_slots;  // Sorted and unique.
 };
 struct GuardedSendableSlot {
   InstructionId load, guard;

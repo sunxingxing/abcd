@@ -28,7 +28,7 @@ struct FamilyModuleInput {
   FamilySourceDestination destination = FamilySourceDestination::kUnspecified;
   IteratorSurface iterator_surface = IteratorSurface::kNative;
   LexicalBindingMode lexical_bindings = LexicalBindingMode::kStrict;
-  std::optional<SendableClassSlots> sendable_slots;
+  std::optional<SendableModuleSlots> sendable_slots;
 };
 [[nodiscard]] FamilyModuleInput FamilyReadInput(const GlobalScope*, FamilyModuleInput = {});
 struct FamilyCreation {
@@ -100,7 +100,7 @@ struct FileFamily {
   FamilySourceDestination destination = FamilySourceDestination::kUnspecified;
   LexicalBindingMode lexical_bindings = LexicalBindingMode::kStrict;
   // Owned proof for this family and class families born from its actual sites.
-  std::optional<SendableClassSlots> sendable_slots;
+  std::optional<SendableModuleSlots> sendable_slots;
   // Reader/tree/write entry points verify the complete range before mapping.
   [[nodiscard]] FunctionOwnerId Owner(FamilyId member) const {
     return {first_owner.value + member.value};
@@ -165,7 +165,7 @@ struct FamilyFileFailure {
     FamilySourceDestination destination = FamilySourceDestination::kUnspecified,
     IteratorSurface iterator_surface = IteratorSurface::kNative,
     LexicalBindingMode lexical_bindings = LexicalBindingMode::kStrict,
-    const SendableClassSlots* sendable_slots = nullptr,
+    const SendableModuleSlots* sendable_slots = nullptr,
     const ClassPrivateInstallation* private_class = nullptr,
     PrivateEntryAttempt* private_entry = nullptr);
 }  // namespace abcd::source

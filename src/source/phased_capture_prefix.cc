@@ -5,6 +5,8 @@
 #include "method_timing.h"
 #include "module_binding_name.h"
 #include "phased_function_file.h"
+#include "class_initializers.h"
+#include "tree_checks.h"
 #include "abcd/corpus/abc_file.h"
 
 #include <algorithm>
@@ -23,7 +25,8 @@ std::variant<PhasedCapturePrefixes, ModulePrefixError> BuildPhasedCapturePrefixe
   try {
     PhasedCapturePrefixes result;
     const auto& locals = input.Locals();
-    if (locals.writes != ClosureWrites::kLanguage || locals.deferred_initializations.empty() ||
+    if (locals.writes != ClosureWrites::kLanguage ||
+        (locals.deferred_initializations.empty() && (!modules || locals.sendable_stores.empty())) ||
         input.Children().empty() || method.offset != input.Phases().Target() || method.owner_offset != input.Record()) return result;
     const auto attributes = abc::DecodeMethodAttributes(method.access_flags, header.profile);
     const auto* attr = std::get_if<abc::MethodAttributes>(&attributes);
@@ -143,17 +146,25 @@ std::variant<PhasedCapturePrefixes, ModulePrefixError> BuildPhasedCapturePrefixe
         private_effect[i] = PrivateCaptureCreation(index, resolved, input.Record(), result.module_publications);
       }
     }
-    // Join all possible observations reachable after any local allocation.
-    // A store's dominance interval must cover both extrema. This deliberately
-    // includes disjoint effects, and follows split and exceptional edges.
-    auto low = std::numeric_limits<std::uint32_t>::max();
-    std::uint32_t high = 0;
+    struct Observations {
+      std::uint32_t low = std::numeric_limits<std::uint32_t>::max(), high = 0;
+      void Add(std::uint32_t entry) {
+        low = std::min(low, entry);
+        high = std::max(high, entry);
+      }
+      bool Within(std::uint32_t begin, std::uint32_t end) const {
+        return !high || (begin <= low && high < end);
+      }
+    } local_observations, module_observations;
+    // Ordinary cells cannot be observed before their allocation. A module
+    // slot must cover every possible observation, including a callback that
+    // reaches an exported closure through a module cycle.
     for (std::size_t i = 0; i < flow.nodes.size(); ++i) {
       step(); const auto& node = flow.nodes[i];
       if (node.instruction.value >= flow.instructions.size()) return Error::kRead;
       const auto entry = locals.capture_entries[i];
       if (node.phase == ExceptionPhase::kCommit) commits[node.instruction.value] = entry;
-      if (!entry || !allocated[i] || node.phase != ExceptionPhase::kBefore) continue;
+      if (!entry || node.phase != ExceptionPhase::kBefore) continue;
       const auto& instruction = flow.instructions[node.instruction.value];
       if (private_effect[node.instruction.value]) continue;
       const auto& effects = instruction.effects;
@@ -161,7 +172,8 @@ std::variant<PhasedCapturePrefixes, ModulePrefixError> BuildPhasedCapturePrefixe
           effects.exceptional == ExceptionalCompletion::kImpossible &&
           !std::holds_alternative<ReturnOperation>(instruction.operation) &&
           !std::holds_alternative<ThrowOperation>(instruction.operation)) continue;
-      low = std::min(low, entry); high = std::max(high, entry);
+      if (allocated[i]) local_observations.Add(entry);
+      module_observations.Add(entry);
     }
     for (const auto& candidate : locals.deferred_initializations) {
       step(std::bit_width(locals.capture_scopes.size()) + 1);
@@ -172,18 +184,75 @@ std::variant<PhasedCapturePrefixes, ModulePrefixError> BuildPhasedCapturePrefixe
       const auto scope = std::lower_bound(locals.capture_scopes.begin(), locals.capture_scopes.end(), key,
           [](const auto& item, auto key) { return std::tuple(item.cell.value, item.begin) < key; });
       if (scope == locals.capture_scopes.end() || std::tuple(scope->cell.value, scope->begin) != key ||
-          (high && (low < scope->begin || high >= scope->end))) continue;
+          !local_observations.Within(scope->begin, scope->end)) continue;
       const auto owner = locals.plan.cells[candidate.cell.value].environment.value;
       if (owner >= locals.plan.allocations.size() || !locals.plan.allocations[owner]) return Error::kRead;
       if (result.initializations.empty()) arena(result.initializations, locals.plan.cells.size());
       result.initializations[candidate.cell.value] = LocalAccessPlan::UnexposedInitialization{
           *locals.plan.allocations[owner], candidate.store};
     }
+    if (result.module_publications && sendable && sendable->flow.allocations.size() == 1 &&
+        module_observations.high && !locals.sendable_stores.empty()) {
+      const auto& allocation = sendable->flow.allocations.front();
+      if (allocation.instruction >= graph.ops.size()) return Error::kRead;
+      const auto& head = graph.ops[allocation.instruction];
+      const auto* push = std::get_if<PushSendableEnvironment>(&head.operation);
+      if (!push || head.life != ValueLife::kLive) return Error::kRead;
+      struct Slot { std::optional<OpId> store; bool duplicate = false; };
+      std::vector<Slot> stores;
+      arena(stores, push->slots);
+      // The topology owns its slot bindings. Use the phase scopes to qualify
+      // the stores at their successful Commit, never at their Before node.
+      for (const auto& binding : sendable->flow.bindings) {
+        step();
+        if (binding.instruction >= graph.ops.size()) return Error::kRead;
+        const auto& op = graph.ops[binding.instruction];
+        const auto* store = std::get_if<SendableStore>(&op.operation);
+        if (!store || op.life != ValueLife::kLive || binding.binding.environment != EnvironmentRef{allocation.environment})
+          continue;
+        if (binding.binding.slot.value >= stores.size() || op.origin.value >= graph.origins.size()) return Error::kRead;
+        auto& slot = stores[binding.binding.slot.value];
+        const InstructionId instruction{graph.origins[op.origin.value].site.value};
+        if (instruction.value >= graph.input.sites.size() ||
+            graph.input.sites[instruction.value] != OpId{binding.instruction}) return Error::kRead;
+        step(std::bit_width(locals.sendable_stores.size()) + 1);
+        const auto scope = std::ranges::lower_bound(locals.sendable_stores, instruction,
+            {}, &ExceptionSendableStoreScope::store);
+        if (slot.store || scope == locals.sendable_stores.end() || scope->store != instruction ||
+            !private_effect[instruction.value] || !module_observations.Within(scope->begin, scope->end)) {
+          slot.duplicate = true;
+          continue;
+        }
+        slot.store = OpId{binding.instruction};
+      }
+      step(stores.size());
+      const auto count = std::ranges::count_if(stores, [](const auto& slot) { return slot.store && !slot.duplicate; });
+      if (count) {
+        TreeCheckBudget checked(budget);
+        const bool reentered = CanReenterModuleHead(graph, head.block, head.block, checked);
+        step(checked.Work());
+        if (!reentered) {
+          auto& initialized = result.sendable.emplace();
+          initialized.head = OpId{allocation.instruction};
+          arena(initialized.stores, count);
+          std::size_t next = 0;
+          for (std::size_t i = 0; i < stores.size(); ++i) {
+            step();
+            if (stores[i].store && !stores[i].duplicate)
+              initialized.stores[next++] = {LexicalSlot{static_cast<std::uint16_t>(i)}, *stores[i].store};
+          }
+        }
+      }
+    }
     if (file.CheckReadConsistency()) return Error::kChanged;
     result.bytes = result.initializations.capacity() * sizeof(decltype(result.initializations)::value_type);
+    if (result.sendable)
+      result.bytes += result.sendable->stores.capacity() * sizeof(SendableModuleInitialization::Store);
     result.work = initial_work - budget.work;
     return result;
   } catch (Error error) { return error;
+  } catch (TreeStructureError error) {
+    return error == TreeStructureError::kWorkLimit ? Error::kWorkLimit : Error::kResourceLimit;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;
   } catch (const std::length_error&) { return Error::kResourceLimit; }
 }

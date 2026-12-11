@@ -22,7 +22,7 @@ bool Captures(const SemanticOperation& operation) {
 }
 std::variant<ExceptionLocals, ExceptionLocalFailure> ProveExceptionLocals(
     const ExceptionFlow& flow, const EnvironmentFlow& environments, SemanticBudget budget,
-    std::span<const CapturePreservation> preserved, ClosureWrites writes) {
+    std::span<const CapturePreservation> preserved, ClosureWrites writes, SendableStoreScopes sendable) {
   using Error = ExceptionLocalError;
   const auto fail = [](Error kind, abc::CodeOffset pc = {}) { return ExceptionLocalFailure{kind, pc}; };
   if (flow.nodes.empty() || flow.nodes.size() > UINT32_MAX ||
@@ -87,7 +87,7 @@ std::variant<ExceptionLocals, ExceptionLocalFailure> ProveExceptionLocals(
     std::sort(plan.cells.begin(), plan.cells.end(), [&](auto a, auto b) { charge(); return LocalCellKey(a) < LocalCellKey(b); });
     plan.cells.erase(std::unique(plan.cells.begin(), plan.cells.end(),
         [&](auto a, auto b) { charge(); return LocalCellKey(a) == LocalCellKey(b); }), plan.cells.end());
-    if (plan.cells.empty()) return result;
+    if (plan.cells.empty() && sendable == SendableStoreScopes::kOmit) return result;
     const auto allocation_count = environments.environments.Size();
     std::vector<std::optional<ExceptionNodeId>> allocations, commits;
     std::vector<std::uint8_t> captured;
@@ -320,6 +320,22 @@ std::variant<ExceptionLocals, ExceptionLocalFailure> ProveExceptionLocals(
         charge();
         result.capture_entries.push_back(node.begin);
       }
+      if (sendable == SendableStoreScopes::kRetain) {
+        std::size_t count = 0;
+        for (const auto& instruction : flow.instructions) {
+          charge();
+          count += std::holds_alternative<SendableStore>(instruction.operation);
+        }
+        reserve(result.sendable_stores, count);
+        for (std::size_t i = 0; i < commits.size(); ++i) {
+          charge();
+          if (!commits[i] || !std::holds_alternative<SendableStore>(flow.instructions[i].operation))
+            continue;
+          const auto& scope = dominance->nodes[commits[i]->value];
+          if (scope.begin)
+            result.sendable_stores.push_back({InstructionId{static_cast<std::uint32_t>(i)}, scope.begin, scope.end});
+        }
+      }
       std::size_t scopes = 0;
       for (const auto scope : stores) {
         charge();
@@ -337,21 +353,22 @@ std::variant<ExceptionLocals, ExceptionLocalFailure> ProveExceptionLocals(
 std::variant<std::uint64_t, ExceptionLocalFailure> VerifyExceptionDeferredInitializations(
     const ExceptionFlow& flow, const EnvironmentFlow& environments,
     const ExceptionLocals& locals, SemanticBudget budget,
-    std::span<const CapturePreservation> preserved, ClosureWrites writes) {
-  auto rebuilt = ProveExceptionLocals(flow, environments, budget, preserved, writes);
+    std::span<const CapturePreservation> preserved, ClosureWrites writes, SendableStoreScopes sendable) {
+  auto rebuilt = ProveExceptionLocals(flow, environments, budget, preserved, writes, sendable);
   if (const auto* failure = std::get_if<ExceptionLocalFailure>(&rebuilt)) return *failure;
   const auto& expected = std::get<ExceptionLocals>(rebuilt);
   const auto invalid = ExceptionLocalFailure{ExceptionLocalError::kInvalidEnvironment, {}};
   if (locals.writes != writes || locals.plan.cells.size() != expected.plan.cells.size() ||
       locals.deferred_initializations.size() != expected.deferred_initializations.size() ||
       locals.plan.allocations.size() != expected.plan.allocations.size() ||
-      locals.capture_entries.size() != expected.capture_entries.size()) return invalid;
+      locals.capture_entries.size() != expected.capture_entries.size() ||
+      locals.sendable_stores.size() != expected.sendable_stores.size()) return invalid;
   auto work = expected.plan.work_units;
   const auto comparisons = locals.plan.cells.size() + locals.deferred_initializations.size() +
-      locals.plan.allocations.size() + locals.capture_entries.size();
+      locals.plan.allocations.size() + locals.capture_entries.size() + locals.sendable_stores.size();
   if (comparisons > budget.work - work) return ExceptionLocalFailure{ExceptionLocalError::kResourceLimit, {}};
   if (locals.plan.allocations != expected.plan.allocations ||
-      locals.capture_entries != expected.capture_entries) return invalid;
+      locals.capture_entries != expected.capture_entries || locals.sendable_stores != expected.sendable_stores) return invalid;
   for (std::size_t i = 0; i < locals.plan.cells.size(); ++i) {
     const auto a = locals.plan.cells[i], b = expected.plan.cells[i];
     if (LocalCellKey(a) != LocalCellKey(b)) return invalid;

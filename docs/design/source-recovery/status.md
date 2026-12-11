@@ -1,5 +1,12 @@
 # 当前状态
 
+## Sendable 函数槽读取的输入验证
+
+- 共享根因。原来的[分相读取证明](../../../src/analysis/exception_modules.cc)只能依据类槽守卫或初始化器接收者确认 Sendable 槽的读值。独立编译的同步、异步调用方在原实现上都把无守卫的函数槽传入后续调用，触发同一个内部值拒绝。
+- 适用条件。[模块初始化检查](../../../src/source/phased_capture_prefix.cc)复用分相支配区间，要求槽写入的成功阶段覆盖本模块所有潜在观察点。同步普通模块、可解析的本地绑定和唯一且不可重入的 Sendable 环境是前提。用户回调、提前退出及重复写入均可阻止证明。[自建模块入口回归](../../../tests/unit/source/record_import_tree_test.cc)比较了跨块写入、提前观察及重复写入。
+- 证明归属。[家族读取](../../../src/source/family_file.cc)复用环境拓扑、创建索引及 SSA 值身份，在封闭的方法集合中确认唯一写入的值来自同一环境中的 Sendable 函数创建。Sendable 调用方须核对创建时复制的是同一个环境。普通和 Sendable 调用方共用同一槽读取事实。错误深度、其他槽和缺少事实的读取仍由[字节码反例](../../../tests/unit/analysis/exception_module_copies_test.cc)拒绝。
+- 验证。52 项定向 CTest 通过。[自建 SDK 用例](../../../tests/integration/sendable_function_initialization.mjs)验证了 12 组字节码中的调用方值域，覆盖 O0/O2 和调用方声明的三种位置。直接复现通过读取验证，随后止于模块源码的声明绑定。SDK 对照中，函数声明保留 Sendable 槽读写，而具有同名绑定的函数表达式改用普通词法槽。20 份完整源码及 4 份近似或部分源码与匹配的八 worker 基线逐字节一致。源码发布仍需验证声明位置、名称冲突及跨作用域引用身份。全量语料回归和 RSS 验证仍暂停。
+
 ## Sendable 模块存储与普通闭包初始化
 
 - 共享根因。[局部初始化分析](../../../src/analysis/semantic_locals.cc)在生成模块初始化前缀候选时，遇到 Sendable 分配或存储就丢弃候选。同步模块已公开函数、尚未写入其普通捕获槽时，两类操作均会触发相同拒绝。撤去候选修复后，[自建发布窗口测试](../../../tests/unit/source/record_import_tree_test.cc)在候选阶段复现失败。

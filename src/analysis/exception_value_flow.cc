@@ -72,6 +72,7 @@ std::variant<ExceptionValueFlow, ValueFlowFailure> ExceptionValueFlow::Build(
           seed = LoadSeed::kLanguageOrHole;
           break;
         case ExceptionLoadProof::kInitializedSendableReceiver:
+        case ExceptionLoadProof::kInitializedSendableSlot:
         case ExceptionLoadProof::kCallerGuardedSendableSlot:
         case ExceptionLoadProof::kCatchGuardedSendableSlot:
           if (!std::holds_alternative<SendableLoad>(operation))
@@ -83,6 +84,7 @@ std::variant<ExceptionValueFlow, ValueFlowFailure> ExceptionValueFlow::Build(
            !std::holds_alternative<ModuleLoad>(operation) &&
            load.proof != ExceptionLoadProof::kSendableClassSlot &&
            load.proof != ExceptionLoadProof::kInitializedSendableReceiver &&
+           load.proof != ExceptionLoadProof::kInitializedSendableSlot &&
            load.proof != ExceptionLoadProof::kCallerGuardedSendableSlot &&
            load.proof != ExceptionLoadProof::kCatchGuardedSendableSlot) ||
           !value || value->value >= count)
