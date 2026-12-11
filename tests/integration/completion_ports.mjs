@@ -109,6 +109,7 @@ async function run(module,name,options) {
   const xs=iterable('outer',name==='pattern'?outerValues.map(row):outerValues,options.outer,'outer');
   const ys=x=>{
     log.push(['ys',encode(x)]);
+    if(name==='localAwait' && options.reject)return Promise.reject(bodyError);
     const values=name==='breakAndPattern'?[row(),row()]:[{},{}];
     return iterable('inner',values,options.inner,'inner');
   };

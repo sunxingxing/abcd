@@ -27,6 +27,32 @@ export function breakAfterReport(groups, values, visit) {
   return 4;
 }`;
 
+// A failure in the inner loop can reach a local handler without closing
+// the outer iterator. Rethrowing must still execute the outer close.
+const localHandlers = `
+export async function localAwait(groups, values, visit) {
+  for (const group of groups) {
+    try {
+      const items = await values(group);
+      for (const item of items) visit(item);
+    } catch (error) {}
+  }
+}
+export async function localBreak(groups, values, visit) {
+  for (const group of groups) {
+    try {
+      for (const item of values(group)) if (visit(item)) break;
+    } catch (error) {}
+  }
+}
+export async function localRethrow(groups, values, visit) {
+  for (const group of groups) {
+    try {
+      for (const item of values(group)) visit(item);
+    } catch (error) { throw error; }
+  }
+}`;
+
 // A preceding ordinary try has two continuations unrelated to either close.
 // Both native iterator scopes still need each other's original close ports.
 const ordinaryTry = `
@@ -125,6 +151,7 @@ try {
   const harness = fileURLToPath(new URL('./completion_ports.mjs', import.meta.url));
   let comparisons = 0;
   for (const [name, content, levels] of [['nested_break', source, [2]],
+    ['local_handlers', localHandlers, [0, 2]],
     ['after_ordinary_try', siblingSource, [0, 2]], ['single_transfer', singleSource, [0, 2]],
     ['retained_finally', retainedSource, [0, 2]], ['linked_reentry', linkedSource, [0, 2]]]) {
     const input = join(scratch, name + '.js');
