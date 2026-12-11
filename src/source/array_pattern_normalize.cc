@@ -96,6 +96,7 @@ struct PatternMatch {
   std::pmr::vector<ResultTransport> result_copies;
   std::pmr::vector<ResultBinding> live_result_candidates;
   std::vector<ArrayCloseExitDifference> close_exit_differences;
+  ArrayCloseNumbers close_numbers;
   std::size_t close = 0;
   std::optional<std::size_t> continuation;
   std::pmr::vector<ScalarSeed> scalar_seeds;
@@ -787,6 +788,7 @@ class PatternParser {
       }
     }
     match.close_exit_differences = std::move(proof->exit_differences);
+    match.close_numbers = std::move(proof->numbers);
     match.regions.insert(match.regions.end(), proof->regions.begin(), proof->regions.end());
     if (proof->continuation_jump) {
       const auto jump = *proof->continuation_jump;
@@ -1426,6 +1428,51 @@ void RetainLiveResultCopies(PatternMatch& match, std::span<LiveWord> remaining,
   }
 }
 
+void RetainCloseNumbers(const abc::MethodBody& body, const abc::FrameLayout& frame,
+                        PatternMatch& match, std::span<LiveWord> remaining) {
+  const auto& numbers = match.close_numbers;
+  bool needed = false;
+  for (const auto slot : numbers.outputs) {
+    MethodTiming::Poll();
+    const auto bit = match.RegisterIndex(slot);
+    needed |= (remaining[bit / kLiveWordBits] & LiveBit(bit)) != 0;
+  }
+  if (!needed) return;
+  // Keep the original instructions and PC mapping. If the previous anchor
+  // loads a retained number, use the first discarded site after this prefix.
+  // The native Close still needs the original iterator at that boundary.
+  auto anchor = match.close;
+  if (!match.rest) {
+    for (const auto site : numbers.instructions) {
+      MethodTiming::Poll();
+      if (site != anchor) break;
+      const auto lifted = analysis::LiftRegisterEffect(body.instructions[site].decoded, frame.registers);
+      const auto* effect = std::get_if<analysis::RegisterEffect>(&lifted);
+      Require(effect != nullptr);
+      if (effect->write) {
+        const auto* slot = std::get_if<abc::RegisterId>(&*effect->write);
+        Require(!slot || *slot != match.iterator);
+      }
+      ++anchor;
+    }
+    Require(anchor < match.end && !body.instructions[anchor].branch_target &&
+        abc::GetControlTransfer(body.instructions[anchor].decoded.opcode) == abc::ControlTransfer::kFallthrough);
+    if (anchor != match.close) {
+      // The old anchor is retained below as a numeric instruction.
+      const auto original = std::ranges::find(match.kept, match.close);
+      Require(original != match.kept.end());
+      *original = anchor;
+      match.close = anchor;
+    }
+  }
+  match.kept.insert(match.kept.end(), numbers.instructions.begin(), numbers.instructions.end());
+  for (const auto slot : numbers.outputs) {
+    MethodTiming::Poll();
+    const auto bit = match.RegisterIndex(slot);
+    remaining[bit / kLiveWordBits] &= ~LiveBit(bit);
+  }
+}
+
 bool Inside(abc::CodeOffset pc, abc::CodeOffset begin, abc::CodeOffset end) {
   return pc.value > begin.value && pc.value < end.value;
 }
@@ -1563,6 +1610,7 @@ std::variant<NoArrayPatternFold, ArrayPatternBody, abc::MetadataError> Normalize
           }
         }
         RetainLiveResultCopies(match, remaining_live, &replay.memory);
+        if (AnyLive(remaining_live)) RetainCloseNumbers(body, frame, match, remaining_live);
         if (checked_replay && AnyLive(remaining_live) && !match.scalar_seeds.empty())
           RestoreLiveScalarSeeds(body, frame, match, remaining_live,
               replay.Flow(body, frame, names.header.profile));

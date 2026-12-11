@@ -274,6 +274,50 @@ void Acquisition(const char* path) {
   WideAcquisition(unmodified, frame, names, original.folds.front().begin, original.sites.size());
   const auto end = original.folds.front().end;
   constexpr std::uint8_t kFirst = 4, kSecond = 5, kUnused = 6, kOther = 7;
+  const auto anchor = std::ranges::find(original.body.instructions,
+      original.sites.back().pc, &abc::BodyInstruction::offset);
+  Check(anchor != original.body.instructions.end() && original.sites.back().action == analysis::PatternAction::kClose);
+  const auto close = original.source_pcs.at(anchor - original.body.instructions.begin());
+  // One normal route copies the numeric setup inside Close. The other
+  // consumes it in the retained continuation. Both must see the same value.
+  const auto number = static_cast<std::uint8_t>(abc::Opcode::kLDAI_IMM32);
+  const auto save = static_cast<std::uint8_t>(abc::Opcode::kSTA_V8);
+  const auto copy = static_cast<std::uint8_t>(abc::Opcode::kMOV_V8_V8);
+  for (const auto split : {false, true}) {
+    for (const auto indirect : {false, true}) {
+      if (split) SplitCloseContinuation(body, end, kSecond, kFirst);
+      const auto setup = indirect ? test::Body({number, 17, 0, 0, 0, save, kUnused, copy, kFirst, kUnused})
+                                  : test::Body({number, 17, 0, 0, 0, save, kFirst});
+      InsertStepJoin(body, close, setup);
+      const auto normalized = fold();
+      const auto* result = std::get_if<source::ArrayPatternBody>(&normalized);
+      Check(result && result->sites.size() == original.sites.size());
+      for (const auto& site : setup.instructions) {
+        const abc::CodeOffset pc{close.value + site.offset.value};
+        const auto pos = std::ranges::find(result->source_pcs, pc);
+        Check(pos != result->source_pcs.end());
+        const auto& kept = result->body.instructions.at(pos - result->source_pcs.begin());
+        Check(kept.decoded.opcode == site.decoded.opcode && kept.offset < result->sites.back().pc);
+        for (std::size_t i = 0; i < site.decoded.operand_count; ++i)
+          Check(kept.decoded.operands[i].raw_bits == site.decoded.operands[i].raw_bits);
+      }
+      body = unmodified;
+    }
+  }
+  SplitCloseContinuation(body, end, kSecond, kOther);
+  InsertStepJoin(body, close, test::Body({number, 17, 0, 0, 0, save, kFirst}));
+  Check(std::holds_alternative<source::NoArrayPatternFold>(fold()));
+  body = unmodified;
+  // Equal numbers have interchangeable transports. Object.is distinguishes
+  // negative zero from the positive zero loaded on the other path.
+  constexpr auto floating = static_cast<std::uint8_t>(abc::Opcode::kFLDAI_IMM64);
+  for (const std::uint8_t sign : {0x00, 0x80}) {
+    SplitCloseContinuation(body, end, kSecond, kSecond);
+    InsertStepJoin(body, close, test::Body({number, 0, 0, 0, 0, save, kFirst,
+        floating, 0, 0, 0, 0, 0, 0, 0, sign, save, kSecond}));
+    Check(std::holds_alternative<source::ArrayPatternBody>(fold()) == (sign == 0));
+    body = unmodified;
+  }
   const auto same_join = [&] {
     const auto joined = fold();
     const auto* joined_body = std::get_if<source::ArrayPatternBody>(&joined);

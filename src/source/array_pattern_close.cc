@@ -4,6 +4,7 @@
 #include "array_pattern_close.h"
 
 #include <algorithm>
+#include <bit>
 #include <map>
 #include <set>
 
@@ -26,11 +27,12 @@ void Require(bool condition) {
 enum class Kind : std::uint8_t {
   kExternal, kUnknown, kIterator, kFalsy, kTruthy, kTrue, kFalse, kUndefined, kNull,
   kHole, kCallable, kNonCallable, kObject, kPrimitive, kStepError, kLookupError,
-  kCallError, kTypeError
+  kCallError, kTypeError, kNumber
 };
 struct Value {
   Kind kind;
   abc::RegisterId external{};
+  std::uint64_t number_bits = 0;
   bool operator==(const Value&) const = default;
 };
 enum class Route : std::uint8_t {
@@ -92,7 +94,8 @@ bool LanguageValue(Kind value) {
     case Kind::kStepError:
     case Kind::kLookupError:
     case Kind::kCallError:
-    case Kind::kTypeError: return true;
+    case Kind::kTypeError:
+    case Kind::kNumber: return true;
     default: return false;
   }
 }
@@ -139,15 +142,27 @@ class CloseReplay {
       Require(handler < input_.begin || handler >= fold_end);
     }
     IndexRegions(fold_end);
+    if (!numbers_.empty()) {
+      Require(same_numbers_ && (!detached || numeric_sites_.back() < *continuation_jump_));
+    }
     memory_.Observe(regions_.size() * sizeof(std::size_t) +
         (changed_.size() + normal_writes_.size()) * sizeof(abc::RegisterId) +
-        exit_differences_.size() * sizeof(ArrayCloseExitDifference) + restores_.size() * sizeof(ArrayCloseRestore));
-    ArrayCloseProof proof{fold_end, detached ? continuation_jump_ : std::nullopt, {}, {}, {}, {}, {}};
+        exit_differences_.size() * sizeof(ArrayCloseExitDifference) + restores_.size() * sizeof(ArrayCloseRestore) +
+        numeric_sites_.size() * sizeof(std::size_t) + numbers_.size() * sizeof(abc::RegisterId));
+    ArrayCloseProof proof{fold_end, detached ? continuation_jump_ : std::nullopt};
     proof.regions.assign(regions_.begin(), regions_.end());
     proof.removed_writes.assign(changed_.begin(), changed_.end());
     proof.normal_writes.assign(normal_writes_.begin(), normal_writes_.end());
     proof.exit_differences.assign(exit_differences_.begin(), exit_differences_.end());
     proof.restores.assign(restores_.begin(), restores_.end());
+    if (!numbers_.empty()) {
+      proof.numbers.instructions.assign(numeric_sites_.begin(), numeric_sites_.end());
+      proof.numbers.outputs.reserve(numbers_.size());
+      for (const auto& [slot, value] : numbers_) {
+        MethodTiming::Poll();
+        proof.numbers.outputs.push_back(slot);
+      }
+    }
     return proof;
   }
 
@@ -187,6 +202,12 @@ class CloseReplay {
   Value Read(const ScalarValue& value) const {
     if (const auto* reg = std::get_if<abc::RegisterId>(&value)) return Read(*reg);
     if (std::holds_alternative<Accumulator>(value)) return acc_;
+    // An independent numeric setup may cross a close. Compare its exact
+    // representation at retained exits, including negative zero.
+    if (const auto* integer = std::get_if<IntegerLiteral>(&value))
+      return {Kind::kNumber, {}, std::bit_cast<std::uint64_t>(static_cast<double>(integer->value))};
+    if (const auto* number = std::get_if<Float64Bits>(&value))
+      return {Kind::kNumber, {}, number->value};
     const auto* special = std::get_if<SpecialValue>(&value);
     Require(special);
     switch (*special) {
@@ -246,6 +267,15 @@ class CloseReplay {
     return ExpectedEvent(route_);
   }
   void AtExit(bool normal) {
+    // Project the exhausted path's pure numeric assignments. A copied
+    // constant has no external inputs. Any overwritten or path-dependent
+    // output disqualifies the projection, even on the exhausted path itself.
+    if (normal && same_numbers_) {
+      for (const auto& [slot, expected] : numbers_) {
+        MethodTiming::Poll();
+        if (Read(slot) != expected) { same_numbers_ = false; break; }
+      }
+    }
     const auto& incoming = (write_failure_ || route_ == Route::kStepError) ? input_.abrupt_incoming : input_.normal_aliases;
     for (const auto reg : writes_) {
       MethodTiming::Poll();
@@ -295,6 +325,10 @@ class CloseReplay {
     // prefix, so its live versions must be compared at its actual exit.
     std::pmr::map<abc::RegisterId, Value> original(&memory_);
     original.swap(slots_);
+    // This continuation executes after the retained setup. A bypass may
+    // forward one of its values through a different copy. Compare at the
+    // actual arrival, where the caller checks which differences are live.
+    slots_.insert(numbers_.begin(), numbers_.end());
     const auto accumulator = acc_;
     acc_ = {Kind::kUnknown};
     for (auto i = *end_; i != arrival;) {
@@ -374,6 +408,14 @@ class CloseReplay {
         if (!binary) Require(value->effects.normal == LanguageEffect::kNone &&
             value->effects.exceptional == ExceptionalCompletion::kImpossible);
         const auto result = scalar ? Read(*scalar) : unary ? Unary(*unary) : Compare(*binary);
+        if (route == Route::kDone && !abrupt && result.kind == Kind::kNumber) {
+          if (!numeric_sites_.empty() && numeric_sites_.back() >= i) same_numbers_ = false;
+          numeric_sites_.push_back(i);
+          if (const auto* reg = std::get_if<abc::RegisterId>(&assignment->destination)) {
+            if (reg->value >= frame_.locals) same_numbers_ = false;
+            numbers_.insert_or_assign(*reg, result);
+          }
+        }
         if (const auto* reg = std::get_if<abc::RegisterId>(&assignment->destination)) {
           // Declared parameters are writable register storage. Compare their
           // versions at the actual close exits, just as for locals. Hidden
@@ -485,6 +527,9 @@ class CloseReplay {
   std::pmr::vector<ArrayCloseExitDifference> exit_differences_;
   std::pmr::set<ArrayCloseRestore> restores_;
   std::pmr::set<std::size_t> accumulator_exits_{&memory_};
+  std::pmr::vector<std::size_t> numeric_sites_{&memory_};
+  std::pmr::map<abc::RegisterId, Value> numbers_{&memory_};
+  bool same_numbers_ = true;
   std::optional<std::size_t> end_;
   std::optional<std::size_t> continuation_jump_;
   std::size_t last_ = 0;
