@@ -82,6 +82,9 @@ bool PhaseCorridors::Expression(const ValueOperation& operation) {
       // The tree independently binds the physical SFunctionEnv read to the
       // actual class name. Scheduling still preserves its ordered read.
       std::holds_alternative<SendableClassLoad>(operation) ||
+      // Checked by the native module-slot owner. Treat it as an ordered read
+      // when composing a Reference's arguments with its property lookup.
+      std::holds_alternative<SendableLoad>(operation) ||
       std::holds_alternative<ValueModuleRead>(operation) ||
       std::holds_alternative<ValueGlobalRead>(operation) ||
       std::holds_alternative<ValueNamedRead>(operation) ||

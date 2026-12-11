@@ -22,6 +22,7 @@ struct ResolvedSyntax {
   // Caller-owned plan outlives View construction and independent checking.
   const ObjectDescriptorPlan* object_descriptors = nullptr;
   std::vector<NameId> object_keys;
+  std::shared_ptr<const SendableFunctionStorage> sendable_function_storage;
   std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;
   // Take this view before moving syntax to the tree builder; retain operation
@@ -30,6 +31,7 @@ struct ResolvedSyntax {
     ExpressionConstants result{operations, syntax.names.size(), syntax.texts.size(),
         number_type_text, properties};
     result.object_descriptors = object_descriptors; result.object_keys = object_keys;
+    result.sendable_function_storage = sendable_function_storage;
     return result;
   }
 };

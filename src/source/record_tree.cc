@@ -1073,34 +1073,27 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
           std::ranges::any_of(family->sendable_slots->readers->slots, [](auto read) { return read != 0; })) {
         const auto& module_slots = *family->sendable_slots;
         const auto& member = family->members.front();
-        if (!member.class_projection || !member.class_projection->sendable_allocation ||
-            module_slots.record != record.offset || module_slots.identity != identity ||
+        if (module_slots.record != record.offset || module_slots.identity != identity ||
             module_slots.readers->slots.size() != module_slots.count) return fail(Error::kInitializer);
-        const auto& stores = member.class_projection->sendable_stores;
         const auto& graph = member.function.Graph();
         const auto count = module_slots.count;
         const auto base = class_scope.module_local_names.size();
         if (names.size() > UINT32_MAX - count) return fail(Error::kResourceLimit);
         std::vector<std::u16string_view> used;
-        for (const auto& store : stores) {
-          if (store.slot.value >= count) return fail(Error::kInitializer);
-          if (!module_slots.readers->slots[store.slot.value]) continue;
-          const auto& creation = std::get<analysis::ValueClassCreation>(graph.ops[store.creation.value].operation);
-          const auto resolved = abc::ResolvePoolReference(file, header, index, member.function.Method(),
-              creation.constructor, abc::PoolEntityKind::kMethod);
-          const auto* reference = std::get_if<abc::PoolReference>(&resolved);
-          const auto position = reference ? lookup.Find(reference->offset) : std::nullopt;
-          const auto runtime = position ? RuntimeName(index.methods[position->value]) : std::nullopt;
-          if (!runtime || index.methods[position->value].owner_offset != record.offset) return fail(Error::kInitializer);
+        const auto bind = [&](auto store, abc::MethodPosition position, SendableModuleBinding::Kind kind) {
+          if (store.slot.value >= count || position.value >= index.methods.size() ||
+              index.methods[position.value].owner_offset != record.offset) return false;
+          const auto runtime = RuntimeName(index.methods[position.value]);
+          if (!runtime) return false;
           std::u16string name(runtime->begin(), runtime->end());
-          if (!IsSourceIdentifier(name)) return fail(Error::kInitializer);
+          if (!IsSourceIdentifier(name)) return false;
           const auto found = std::lower_bound(order.begin(), order.end(), name,
               [&](auto i, const auto& key) { return names[i] < key; });
           // An exported binding may use distinct storage and have other writes.
           // Leave this slot unbound. Only an independently proved initializer
           // receiver can still publish its own load as `this`.
           if (found != order.end() && names[*found] == name) {
-            continue;
+            return kind == SendableModuleBinding::Kind::kClass;
           }
           if (class_slots.empty()) {
             class_slots.resize(count);
@@ -1117,9 +1110,28 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
           class_local_evidence.push_back(NameEvidence::kMetadata);
           const auto& spelling = class_local_names.back();
           auto& binding = class_slots[store.slot.value];
-          if (binding.target) return fail(Error::kInitializer);
-          binding = {store.creation, store.store, ModuleSymbol{owner, {static_cast<std::uint32_t>(slot)}}, spelling};
+          if (binding.target) return false;
+          binding = {store.creation, store.store, ModuleSymbol{owner, {static_cast<std::uint32_t>(slot)}}, spelling, kind};
           used.push_back(spelling);
+          return true;
+        };
+        if (module_slots.class_storage) {
+          if (!member.class_projection || !member.class_projection->sendable_allocation) return fail(Error::kInitializer);
+          for (const auto& store : member.class_projection->sendable_stores) {
+            if (store.slot.value >= count) return fail(Error::kInitializer);
+            if (!module_slots.readers->slots[store.slot.value]) continue;
+            const auto& creation = std::get<analysis::ValueClassCreation>(graph.ops[store.creation.value].operation);
+            const auto resolved = abc::ResolvePoolReference(file, header, index, member.function.Method(),
+                creation.constructor, abc::PoolEntityKind::kMethod);
+            const auto* reference = std::get_if<abc::PoolReference>(&resolved);
+            const auto position = reference ? lookup.Find(reference->offset) : std::nullopt;
+            if (!position || !bind(store, *position, SendableModuleBinding::Kind::kClass)) return fail(Error::kInitializer);
+          }
+        } else {
+          const auto& storage = module_slots.readers->functions;
+          if (!storage || !storage->Matches(graph)) return fail(Error::kInitializer);
+          for (const auto& store : storage->stores)
+            if (!bind(store, store.method, SendableModuleBinding::Kind::kFunction)) return fail(Error::kInitializer);
         }
         if (!class_slots.empty()) {
           std::sort(used.begin(), used.end());
@@ -1150,19 +1162,20 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
         const auto& root = module_family->members[module_family->root.value].tree;
         const auto locals = names.size() - external;
         enum class Declaration : std::uint8_t { kAbsent, kBinding, kDeclared };
-        std::vector<Declaration> declarations(locals);
+        std::vector<Declaration> declarations(class_scope.module_local_names.size());
         std::vector<std::optional<std::size_t>> symbol_slots(root.symbols.size());
         for (const auto& alias : root.modules) {
           const auto slot = alias.target.symbol.value;
-          if (alias.target.owner != owner || slot >= names.size() || alias.symbol.value >= root.symbols.size())
+          if (alias.target.owner != owner || slot >= external + declarations.size() ||
+              alias.symbol.value >= root.symbols.size())
             return fail_with(Error::kModule, RecordModuleProofError::kSymbolRange);
           if (slot < external) continue;
           const auto& symbol = root.symbols[alias.symbol.value];
           const auto local = slot - external;
           if (!alias.local || alias.access != ModuleAccess::kMutable || symbol.kind != BindingKind::kLocal ||
-              symbol.evidence != local_names.evidence[local] || declarations[local] != Declaration::kAbsent ||
+              symbol.evidence != class_scope.module_local_evidence[local] || declarations[local] != Declaration::kAbsent ||
               symbol_slots[alias.symbol.value] ||
-              symbol.name.value >= root.names.size() || root.names[symbol.name.value] != names[slot])
+              symbol.name.value >= root.names.size() || root.names[symbol.name.value] != class_scope.module_local_names[local])
             return fail_with(Error::kModule, RecordModuleProofError::kSymbolBinding);
           declarations[local] = Declaration::kBinding;
           symbol_slots[alias.symbol.value] = local;
@@ -1175,9 +1188,9 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
           if (declarations[*slot] != Declaration::kBinding) return fail(Error::kInitializer);
           declarations[*slot] = Declaration::kDeclared;
         }
-        for (std::size_t slot = 0; slot < locals; ++slot) {
+        for (std::size_t slot = 0; slot < declarations.size(); ++slot) {
           if (declarations[slot] == Declaration::kBinding) return fail(Error::kInitializer);
-          if (declarations[slot] == Declaration::kAbsent) retain_uninitialized(slot);
+          if (slot < locals && declarations[slot] == Declaration::kAbsent) retain_uninitialized(slot);
         }
       }
       {

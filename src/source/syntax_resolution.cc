@@ -5,6 +5,7 @@
 #include "syntax_resolution.h"
 #include "rest_ownership.h"
 
+#include <bit>
 #include <limits>
 #include <new>
 #include <stdexcept>
@@ -85,9 +86,9 @@ std::variant<ResolvedSyntax, SyntaxResolutionFailure> ResolveFunctionSyntax(
     if (context.IsSendableFunction()) {
       syntax.sendable = context.Occurrence().SendableFunction(method.offset);
       Require(syntax.sendable.has_value(), Error::kContext);
-      // The shared runtime module and Sendable environment have separate
-      // binding semantics from the creator's ordinary lexical and module cells.
-      // This route can publish only bodies independent of those bindings.
+      // Sendable functions do not capture the creator's ordinary lexical frame.
+      // A module Sendable slot is available only through the proved clone/head
+      // receipt. Family and operand validation still bind its source symbol.
       if (cells) for (const auto& cell : cells->cells) {
         step(1);
         Require(!std::holds_alternative<IncomingCell>(cell.storage), Error::kContext);
@@ -95,10 +96,18 @@ std::variant<ResolvedSyntax, SyntaxResolutionFailure> ResolveFunctionSyntax(
       for (const auto& op : graph.ops) {
         step(1);
         if (op.life != analysis::ValueLife::kLive) continue;
-        Require(!std::holds_alternative<analysis::ValueModuleRead>(op.operation) &&
-            !std::holds_alternative<analysis::ValueModuleWrite>(op.operation) &&
+        if (std::holds_alternative<analysis::SendableLoad>(op.operation)) {
+          const analysis::InstructionId site{graph.origins[op.origin.value].site.value};
+          const auto initialized = phases ? phases->Phases().InitializedSendableLoads()
+                                          : std::span<const analysis::InstructionId>{};
+          step(std::bit_width(initialized.size()) + 1);
+          Require(std::ranges::binary_search(initialized, site), Error::kContext);
+          continue;
+        }
+        // Module reads keep the ordinary alias/guard verification, including
+        // the pinned profile's Sendable module-domain checks at input.
+        Require(!std::holds_alternative<analysis::ValueModuleWrite>(op.operation) &&
             !std::holds_alternative<analysis::ValueDynamicImport>(op.operation) &&
-            !std::holds_alternative<analysis::SendableLoad>(op.operation) &&
             !std::holds_alternative<analysis::SendableStore>(op.operation) &&
             !std::holds_alternative<analysis::SendableClassLoad>(op.operation), Error::kContext);
       }

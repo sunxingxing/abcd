@@ -207,6 +207,7 @@ void CheckTreeCorrespondenceOrigins(const analysis::ValueProgram& graph,
         std::holds_alternative<analysis::ValueThrow>(op.operation) ||
         std::holds_alternative<analysis::ValueReturn>(op.operation) || IsEnvironmentState(op.operation) ||
         ((std::holds_alternative<analysis::ValueModuleWrite>(op.operation) ||
+          std::holds_alternative<analysis::SendableStore>(op.operation) ||
           std::holds_alternative<analysis::ValueLexicalStore>(op.operation)) && flow.statements[i] &&
          std::holds_alternative<DeclarationStmt>(tree.statements[flow.statements[i]->value].statement))) continue;
     // Selected staged definitions keep their store PC on the DataProperty;

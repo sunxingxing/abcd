@@ -2720,12 +2720,16 @@ class FlowCheck {
           } else if (const auto deferred = DeferredStore(id); deferred && std::holds_alternative<StmtId>(placement)) {
             Require(std::get<StmtId>(placement) == statement, Error::kPlacement);
             DeferredDeclaration(id, *deferred, statement, block, region.block);
-          } else if (std::holds_alternative<analysis::ValueModuleWrite>(op.operation) &&
+          } else if ((std::holds_alternative<analysis::ValueModuleWrite>(op.operation) ||
+                      std::holds_alternative<analysis::SendableStore>(op.operation)) &&
                      std::holds_alternative<StmtId>(placement)) {
             Require(std::get<StmtId>(placement) == statement && region.block == tree_.body, Error::kPlacement);
             const auto* declaration = std::get_if<DeclarationStmt>(&syntax);
+            const auto form = std::holds_alternative<analysis::SendableStore>(op.operation)
+                ? DeclarationForm::kSendableFunction : DeclarationForm::kVariable;
             Require(declaration && declaration->initializer && !declared_[declaration->symbol.value] &&
-                tree_.symbols[declaration->symbol.value].kind == BindingKind::kLocal, Error::kPlacement);
+                tree_.symbols[declaration->symbol.value].kind == BindingKind::kLocal &&
+                declaration->form == form, Error::kPlacement);
             declared_[declaration->symbol.value] = 1;
             flow_.expressions[id.value] = *declaration->initializer;
           } else if (std::holds_alternative<analysis::ValueThrow>(op.operation)) {
@@ -3007,6 +3011,7 @@ class FlowCheck {
         flow_.SetInitializer({static_cast<std::uint32_t>(i)}, *property, budget_);
         flow_.expressions[i] = tree_.properties[property->value].value;
       } else if ((std::holds_alternative<analysis::ValueModuleWrite>(op.operation) ||
+                  std::holds_alternative<analysis::SendableStore>(op.operation) ||
                   DeferredStore({static_cast<std::uint32_t>(i)})) &&
                  std::holds_alternative<StmtId>(placement)) {
         // Initializations own a declaration statement; updates own assignments.

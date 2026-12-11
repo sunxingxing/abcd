@@ -193,6 +193,7 @@ class PhasedBody {
   const analysis::ValueEnvironments* CellEnvironments() const;
   const std::shared_ptr<const analysis::ValueEnvironments>& SendableEnvironments() const;
   std::span<const analysis::GuardedSendableSlot> GuardedSendableSlots() const;
+  std::span<const analysis::InstructionId> InitializedSendableLoads() const;
   const CellPlan* Cells() const;
   std::optional<ForOfEvaluationInput> ForOfInput() const;
   ExceptionTreeInput TreeInput(const abc::MethodBody& body) const;

@@ -333,8 +333,12 @@ class FamilyTrees {
         syntax.operations[write.operation.value] = binding;
       }
       if (phase && globals && !globals->sendable_module_bindings.empty() && family.sendable_slots &&
-          phase->Record() == family.sendable_slots->record && !context.IsModuleEntry())
-        BindSendableModuleReads(*phase, graph, globals->sendable_module_bindings, syntax, context);
+          phase->Record() == family.sendable_slots->record) {
+        if (!context.IsModuleEntry())
+          BindSendableModuleReads(*phase, graph, globals->sendable_module_bindings, syntax, context);
+        else if (const auto& storage = family.sendable_slots->readers->functions)
+          BindSendableModuleFunctions(graph, storage, globals->sendable_module_bindings, syntax);
+      }
       if(!class_plans.creators.empty() && class_plans.creators[i])
         for(const auto& task:class_plans.creators[i]->tasks){
           Step(1);Require(task.operation.value<syntax.operations.size(),FamilyTreeError::kContext);
@@ -1674,6 +1678,40 @@ class FamilyTrees {
       task->tree->sendable_module_declaration = true;
     }
   }
+  void AppendSendableAlias(const SendableModuleBinding& binding, ResolvedSyntax& syntax, bool local) {
+    Require(binding.target && binding.target->owner == module_owner_, FamilyTreeError::kModules);
+    Require(syntax.syntax.names.size() < UINT32_MAX, FamilyTreeError::kResourceLimit);
+    const NameId name{static_cast<std::uint32_t>(syntax.syntax.names.size())};
+    Step(binding.name.size()); Admit(binding.name.size() + 1, sizeof(char16_t));
+    syntax.syntax.names.emplace_back(binding.name);
+    Admit(syntax.syntax.names.back().capacity() - binding.name.size(), sizeof(char16_t));
+    syntax.syntax.modules.push_back({*binding.target, name, local ? ModuleAccess::kMutable : ModuleAccess::kReadOnly,
+                                     NameEvidence::kMetadata, local});
+  }
+  void BindSendableModuleFunctions(const analysis::ValueProgram& graph,
+      const std::shared_ptr<const SendableFunctionStorage>& storage, std::span<const SendableModuleBinding> slots,
+      ResolvedSyntax& syntax) {
+    Require(storage->Matches(graph), FamilyTreeError::kModules);
+    const auto& head = graph.ops[storage->head.value];
+    const auto& allocation = std::get<analysis::PushSendableEnvironment>(head.operation);
+    Require(allocation.slots == storage->stores.size() && head.life == analysis::ValueLife::kLive &&
+        head.result && head.result->value < graph.values.size() && !graph.values[head.result->value].first_use,
+        FamilyTreeError::kModules);
+    const auto before = left_.bytes;
+    Reserve(syntax.syntax.modules, syntax.syntax.modules.size() + storage->stores.size());
+    Reserve(syntax.syntax.names, syntax.syntax.names.size() + storage->stores.size());
+    for (const auto& store : storage->stores) {
+      Step(1);
+      Require(store.slot.value < slots.size() && store.store.value < syntax.operations.size(), FamilyTreeError::kModules);
+      const auto& binding = slots[store.slot.value];
+      Require(binding.kind == SendableModuleBinding::Kind::kFunction && binding.target &&
+          binding.creation == store.creation && binding.store == store.store, FamilyTreeError::kModules);
+      syntax.operations[store.store.value] = SendableModuleStoreConstant{store.slot, *binding.target, store.creation};
+      AppendSendableAlias(binding, syntax, true);
+    }
+    syntax.sendable_function_storage = storage;
+    syntax.allocated_bytes += before - left_.bytes;
+  }
   void BindSendableModuleReads(const FilePhasedFunction& phase, const analysis::ValueProgram& graph,
       std::span<const SendableModuleBinding> slots, ResolvedSyntax& syntax, const FunctionContext& context) {
     const auto before = left_.bytes;
@@ -1688,15 +1726,17 @@ class FamilyTrees {
       if (names.empty()) Reserve(names, phase.GuardedReads().reads.size());
       names.push_back(pair.guard);
     }
-    if (names.empty()) return;
     std::sort(names.begin(), names.end(), [&](auto a, auto b) { Step(1); return a < b; });
-    auto resolved = ResolveNamedTdzConstants(file_, header_, index_, syntax.syntax.method, graph,
-        names, syntax.operations, syntax.syntax.texts, left_);
-    if (const auto* error = std::get_if<TreeConstantError>(&resolved)) Fail(SyntaxResolutionFailure{*error});
-    if (const auto* error = std::get_if<abc::MetadataError>(&resolved)) Fail(SyntaxResolutionFailure{*error});
-    Account(std::get<NamedTdzConstantCost>(resolved));
+    if (!names.empty()) {
+      auto resolved = ResolveNamedTdzConstants(file_, header_, index_, syntax.syntax.method, graph,
+          names, syntax.operations, syntax.syntax.texts, left_);
+      if (const auto* error = std::get_if<TreeConstantError>(&resolved)) Fail(SyntaxResolutionFailure{*error});
+      if (const auto* error = std::get_if<abc::MetadataError>(&resolved)) Fail(SyntaxResolutionFailure{*error});
+      Account(std::get<NamedTdzConstantCost>(resolved));
+    }
     std::vector<const SendableModuleBinding*> additional;
-    Reserve(additional, names.size());
+    const auto initialized = phase.Phases().InitializedSendableLoads();
+    Reserve(additional, names.size() + initialized.size());
     for (const auto& pair : phase.GuardedReads().reads) {
       Step(1);
       if (InitializerReceiverLoad(&context, graph.ops[pair.read.value])) continue;
@@ -1712,6 +1752,21 @@ class FamilyTrees {
       syntax.operations[pair.read.value] = SendableModuleReadConstant{load->address.slot, *slot.target, phase.ModuleDomain()};
       additional.push_back(&slot);
     }
+    for (const auto site : initialized) {
+      Step(1);
+      Require(site.value < graph.input.sites.size() && graph.input.sites[site.value], FamilyTreeError::kModules);
+      const auto id = *graph.input.sites[site.value];
+      const auto& op = graph.ops[id.value];
+      if (op.life != analysis::ValueLife::kLive) continue;
+      const auto* load = std::get_if<analysis::SendableLoad>(&op.operation);
+      Require(load && !load->address.depth.value && load->address.slot.value < slots.size(), FamilyTreeError::kModules);
+      const auto& slot = slots[load->address.slot.value];
+      Require(slot.target && slot.kind == SendableModuleBinding::Kind::kFunction, FamilyTreeError::kModules);
+      if (std::holds_alternative<SendableModuleReadConstant>(syntax.operations[id.value])) continue;
+      syntax.operations[id.value] = SendableModuleReadConstant{
+          load->address.slot, *slot.target, phase.ModuleDomain(), SendableModuleReadConstant::Form::kInitialized};
+      additional.push_back(&slot);
+    }
     const auto less = [&](const auto* a, const auto* b) { Step(1); return a->target < b->target; };
     std::sort(additional.begin(), additional.end(), less);
     additional.erase(std::unique(additional.begin(), additional.end()), additional.end());
@@ -1719,12 +1774,7 @@ class FamilyTrees {
     Reserve(syntax.syntax.names, syntax.syntax.names.size() + additional.size());
     for (const auto* slot : additional) {
       Step(1);
-      Require(syntax.syntax.names.size() < UINT32_MAX, FamilyTreeError::kResourceLimit);
-      const NameId name{static_cast<std::uint32_t>(syntax.syntax.names.size())};
-      Step(slot->name.size()); Admit(slot->name.size() + 1, sizeof(char16_t));
-      syntax.syntax.names.emplace_back(slot->name);
-      Admit(syntax.syntax.names.back().capacity() - slot->name.size(), sizeof(char16_t));
-      syntax.syntax.modules.push_back({*slot->target, name, ModuleAccess::kReadOnly, NameEvidence::kMetadata});
+      AppendSendableAlias(*slot, syntax, false);
     }
     syntax.allocated_bytes += before - left_.bytes;
   }

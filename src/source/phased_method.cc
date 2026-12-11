@@ -125,6 +125,7 @@ struct PhasedBody::Storage {
   analysis::ExceptionInputProof proof;
   std::vector<analysis::LanguageLoadFact> initialized_modules;
   std::vector<analysis::GuardedSendableSlot> guarded_sendable_slots;
+  std::vector<analysis::InstructionId> initialized_sendable_loads;
   analysis::ValueProgram graph;
   PhasedClassSites classes;
   std::optional<analysis::ValueEnvironments> cell_environments;
@@ -903,6 +904,9 @@ const std::shared_ptr<const analysis::ValueEnvironments>& PhasedBody::SendableEn
 }
 std::span<const analysis::GuardedSendableSlot> PhasedBody::GuardedSendableSlots() const {
   return storage_->guarded_sendable_slots;
+}
+std::span<const analysis::InstructionId> PhasedBody::InitializedSendableLoads() const {
+  return storage_->initialized_sendable_loads;
 }
 const CellPlan* PhasedBody::Cells() const { return storage_->cells ? &*storage_->cells : nullptr; }
 ExceptionTreeInput PhasedBody::TreeInput(const abc::MethodBody& body) const {
@@ -1928,6 +1932,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                                               std::move(proof),
                                               std::move(initialized),
                                               std::move(modules.guarded_sendable_slots),
+                                              std::move(modules.initialized_sendable_loads),
                                               std::move(imported.graph),
                                               std::move(classes),
                                               std::move(cell_environments),

@@ -15,6 +15,7 @@
 #include "abcd/source/async_completion.h"
 #include "abcd/source/generator_failure.h"
 #include "module_capture_prefix.h"
+#include "sendable_module_binding.h"
 
 namespace abcd::source {
 class ClassSelfOrder;
@@ -35,6 +36,7 @@ struct SendableModuleSlots {
     // Slot initialization dominates every observation of a synchronous
     // ordinary module. The unique writes carry verified Sendable functions.
     std::vector<analysis::LexicalSlot> initialized_functions;
+    std::shared_ptr<const SendableFunctionStorage> functions;
   };
   RouteInputIdentity identity;
   abc::EntityOffset record;

@@ -92,6 +92,7 @@ std::variant<ExceptionModules, ExceptionModuleError> ProveExceptionModules(
     reserve(result.reads);
     reserve(result.loads);
     std::pmr::vector<GuardedSendableSlot> guarded_slots{&memory};
+    std::pmr::vector<InstructionId> initialized_sendable{&memory};
     struct Exit { std::optional<ExceptionNodeId> handler; };
     const auto route = [&](ExceptionNodeId id, ExceptionNodeId commit) -> std::optional<Exit> {
       const auto& node = flow.nodes[id.value];
@@ -140,6 +141,7 @@ std::variant<ExceptionModules, ExceptionModuleError> ProveExceptionModules(
         const auto proof = receiver ? ExceptionLoadProof::kInitializedSendableReceiver :
             initialized_slot ? ExceptionLoadProof::kInitializedSendableSlot : ExceptionLoadProof::kSendableClassSlot;
         result.loads.push_back({*sites[i].commit, proof});
+        if (initialized_slot && !receiver) initialized_sendable.push_back({static_cast<std::uint32_t>(i)});
         if (receiver || initialized_slot) continue;
       }
       // A namespace object is never Hole: like the normal proof, it needs no
@@ -245,6 +247,10 @@ std::variant<ExceptionModules, ExceptionModuleError> ProveExceptionModules(
     result.guarded_sendable_slots.reserve(guarded_slots.size());
     memory.Retain(result.guarded_sendable_slots.capacity() * sizeof(GuardedSendableSlot));
     result.guarded_sendable_slots.assign(guarded_slots.begin(), guarded_slots.end());
+    charge(initialized_sendable.size());
+    result.initialized_sendable_loads.reserve(initialized_sendable.size());
+    memory.Retain(result.initialized_sendable_loads.capacity() * sizeof(InstructionId));
+    result.initialized_sendable_loads.assign(initialized_sendable.begin(), initialized_sendable.end());
     return result;
   } catch (Error error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;
