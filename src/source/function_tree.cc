@@ -888,12 +888,15 @@ class TreeBuilder {
     const auto site = iteration_->close_stages.before[entry.value];
     return site && iteration_->StageEntry(site->unit).edge == stage.placement.edge;
   }
-  bool NestedLiteralCloseStage(const ThrowExpressions& stage) const {
-    // This exact operand has moved inside the literal. Keep its private
-    // close save there, before the original operation can throw.
+  bool InlineCloseStage(const ThrowExpressions& stage) const {
+    // Evaluation has assigned the throwing operation to an operand. Its
+    // private close save follows that owner to the operation's Before entry.
     const auto& placement = evaluation_.operations[stage.root.value];
-    if (placement.kind != EvaluationKind::kNestedLiteral || !placement.consumer ||
-        placement.consumer != NestedLiteralUse(evaluation_, stage.root) || !LocalCloseStage(stage))
+    if (!placement.consumer ||
+        (placement.kind != EvaluationKind::kInline &&
+         (placement.kind != EvaluationKind::kNestedLiteral ||
+          placement.consumer != NestedLiteralUse(evaluation_, stage.root))) ||
+        !LocalCloseStage(stage))
       return false;
     const auto& input = graph_.uses[placement.consumer->value];
     const auto* consumer = std::get_if<analysis::OpId>(&input.owner);
@@ -924,10 +927,11 @@ class TreeBuilder {
       Step();
       const auto property = forest_.initializers[stage.root.value];
       if (!property) {
-        if (InlineLiteralStage(stage)) {
-          ++field_prefixes_;
-          has_inline_literal_stages_ = true;
-        } else if (NestedLiteralCloseStage(stage)) ++field_prefixes_;
+        const bool composed = InlineLiteralStage(stage);
+        const bool local = InlineCloseStage(stage);
+        field_prefixes_ += composed || local;
+        has_inline_literal_stages_ |= composed;
+        has_inline_close_operand_ |= local && evaluation_.operations[stage.root.value].kind == EvaluationKind::kInline;
         continue;
       }
       if (stage.placement.operation == stage.root) {
@@ -1805,6 +1809,29 @@ class TreeBuilder {
       for (std::size_t i = 0; i < pending.size(); ++i)
         VisitExpressionChildren(tree_, tree_.expressions[pending[i].value].expression, admit);
     }
+    std::vector<std::uint8_t> field_operands;
+    if (has_inline_close_operand_) {
+      // Folded fields run as part of the allocation rather than as their own
+      // statements. Follow the emitted operands, including ordinary inline
+      // expressions the literal plan did not move directly.
+      std::vector<ExprId> pending;
+      Grow(field_operands, size); field_operands.resize(size);
+      Grow(pending, size);
+      const auto admit = [&](ExprId id) {
+        Step(); Require(id.value < size, Error::kOwnership);
+        if (field_operands[id.value]) return;
+        field_operands[id.value] = 1;
+        pending.push_back(id);
+      };
+      for (const auto property : forest_.initializers) {
+        Step(); if (!property) continue;
+        const auto& field = tree_.properties[property->value];
+        if (field.computed_key) admit(*field.computed_key);
+        admit(field.value);
+      }
+      for (std::size_t i = 0; i < pending.size(); ++i)
+        VisitExpressionChildren(tree_, tree_.expressions[pending[i].value].expression, admit);
+    }
     struct MemberStage { ExprId member, first, last; };
     std::vector<MemberStage> member_stages;
     std::vector<const PhaseSelectionOperand*> selection_stages;
@@ -1903,11 +1930,14 @@ class TreeBuilder {
         }
       }
       const auto property = entry != operation && field && FieldStagePrefix(*field) ? field : std::nullopt;
-      const bool literal = root && !field && (NestedLiteralCloseStage(range) ||
+      const bool local_operand = root && InlineCloseStage(range) &&
+          (evaluation_.operations[operation.value].kind == EvaluationKind::kNestedLiteral ||
+           (!field_operands.empty() && field_operands[root->value]));
+      const bool operand = root && !field && (local_operand ||
           (!composed.empty() && composed[root->value] && InlineLiteralStage(range)));
-      if (!root || (!property && !literal && (selected.empty() || selected[root->value] == Selection::kOutside))) continue;
+      if (!root || (!property && !operand && (selected.empty() || selected[root->value] == Selection::kOutside))) continue;
       Require(range.count != 0, Error::kOwnership);
-      if (!selected.empty() && !literal) {
+      if (!selected.empty() && !operand) {
         Require(selected[root->value] != Selection::kStaged, Error::kOwnership);
         selected[root->value] = Selection::kStaged;
       }
@@ -1934,7 +1964,7 @@ class TreeBuilder {
         }
         Require(!replacements[root->value], Error::kOwnership);
         replacements[root->value] = expression;
-        if (literal && field_snapshots_) field_prefixes.push_back(expression);
+        if (operand && field_snapshots_) field_prefixes.push_back(expression);
       }
       embedded_stage_entries_[entry.value] = 1;
     }
@@ -3336,6 +3366,7 @@ class TreeBuilder {
   std::vector<std::uint8_t> embedded_stage_entries_;
   std::size_t field_snapshots_ = 0;
   std::size_t field_prefixes_ = 0;
+  bool has_inline_close_operand_ = false;
   bool has_inline_literal_stages_ = false;
   bool has_close_field_tails_ = false;
   std::vector<std::optional<std::size_t>> catch_ranges_, throw_ranges_;
