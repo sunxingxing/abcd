@@ -37,6 +37,8 @@ struct SemanticSendableEnvironments {
   EnvironmentFlow flow;
   std::uint64_t work;
 };
+// Includes explicit frame effects and buffered literals that may capture it.
+[[nodiscard]] bool ObservesValueEnvironment(const ValueOp& operation);
 // Borrow the normal semantic CFG before value lowering. This is a separate
 // storage domain from the ordinary lexical frames on that same CFG.
 [[nodiscard]] std::variant<SemanticSendableEnvironments, ValueEnvironmentError>

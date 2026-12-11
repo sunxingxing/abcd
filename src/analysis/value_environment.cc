@@ -12,6 +12,12 @@
 #include "value_flow.h"
 
 namespace abcd::analysis {
+bool ObservesValueEnvironment(const ValueOp& op) {
+  const auto* object = std::get_if<ValueObjectAllocation>(&op.operation);
+  const auto* array = std::get_if<ValueArrayAllocation>(&op.operation);
+  return ObservesCurrentEnvironment(op.normal | op.before_throw) ||
+      (object && object->literal) || (array && array->literal);
+}
 namespace {
 using Error = ValueEnvironmentError;
 enum class EnvironmentGraph { kNormal, kPhased };
@@ -128,11 +134,7 @@ EnvironmentOperation PhaseOperation(const ValueProgram& graph, const ValuePhaseS
 }
 
 bool ObservesEnvironment(const ValueOp& op) {
-  if (std::holds_alternative<ValueEnvironmentPop>(op.operation)) return false;
-  const auto* object = std::get_if<ValueObjectAllocation>(&op.operation);
-  const auto* array = std::get_if<ValueArrayAllocation>(&op.operation);
-  return ObservesCurrentEnvironment(op.normal | op.before_throw) ||
-      (object && object->literal) || (array && array->literal);
+  return !std::holds_alternative<ValueEnvironmentPop>(op.operation) && ObservesValueEnvironment(op);
 }
 
 bool PhaseObservesEnvironment(const ValueProgram& graph, const ValuePhaseSite& phase) {

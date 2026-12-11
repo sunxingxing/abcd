@@ -383,7 +383,9 @@ void SendableReadSchedule() {
         !std::holds_alternative<SendableClassLoad>(op.operation)) continue;
     ++reads;
     const auto shape = DescribeEvaluation(op.operation);
-    test::Check(shape && shape->expression && shape->source == SourceEvaluation::kUnsupported);
+    const auto source = std::holds_alternative<SendableLoad>(op.operation)
+        ? SourceEvaluation::kDirect : SourceEvaluation::kUnsupported;
+    test::Check(shape && shape->expression && shape->source == source);
     test::Check(schedule.operations[i].kind == EvaluationKind::kRoot ||
         schedule.operations[i].kind == EvaluationKind::kInline);
   }
@@ -909,7 +911,7 @@ void Accessors(abc::ProfileId profile, unsigned count, bool prototype, bool sett
   test::Check(std::get<ClassDefinitionError>(FindClassDefinitions(graph, {0})) == ClassDefinitionError::kResourceLimit);
   test::Check(std::get<ClassDefinitionError>(FindClassDefinitions(graph, {UINT32_MAX, 0})) == ClassDefinitionError::kWorkLimit);
 }
-enum class Case { kSingle, kRepeated, kEscape, kUsedResult, kWrongReceiver, kClassEscape, kBarrier, kPrototype, kLaterBlock, kSelfStore, kSelfOverwrite, kSelfExposed, kSplitCreation, kSplitCall, kDiamondCreation, kDiamondCall, kBypassCall, kDivergentCall, kRepeatedCall, kBranchEffects, kSelfSplitAllocation, kSelfSplitStore, kSelfDiamondAllocation, kSelfDiamondStore, kSelfSplitCall, kSelfDiamondCall, kSelfObserved, kSelfLaterRead, kSelfDivergence, kSelfBranchEffects };
+enum class Case { kSingle, kRepeated, kEscape, kUsedResult, kWrongReceiver, kClassEscape, kBarrier, kPrototype, kLaterBlock, kSelfStore, kSelfOverwrite, kSelfExposed, kSplitCreation, kSplitCall, kDiamondCreation, kDiamondCall, kBypassCall, kDivergentCall, kRepeatedCall, kBranchEffects, kSelfSplitAllocation, kSelfSplitStore, kSelfDiamondAllocation, kSelfDiamondStore, kSelfSplitCall, kSelfDiamondCall, kSelfObserved, kSelfLaterRead, kSelfDivergence, kSelfBranchEffects, kSelfAmbientPrefix, kSelfSplitAmbientPrefix, kSelfBufferedPrefix };
 enum class OverwriteCase { kValid, kEscape, kRead, kWrongKey, kKeyOrder, kExistingKey, kAliasedKeyOrder, kAliasedExistingKey, kComputedKey };
 std::uint64_t Overwrites(unsigned count, bool split = false, OverwriteCase change = OverwriteCase::kValid, bool static_home = false) {
   std::vector<std::uint8_t> bytes;
@@ -1024,6 +1026,16 @@ void Run(abc::ProfileId profile, unsigned count, Case kind, std::uint64_t* proje
       if (kind == Case::kSelfExposed) op(abc::Opcode::kDEBUGGER);
       if (kind == Case::kSelfSplitAllocation) { op(abc::Opcode::kJMP_IMM8); bytes.push_back(2); }
       if (kind == Case::kSelfDiamondAllocation || kind == Case::kSelfBranchEffects) corridor(kind == Case::kSelfBranchEffects);
+      if (kind == Case::kSelfAmbientPrefix || kind == Case::kSelfSplitAmbientPrefix) {
+        // A getter on an argument has no access to the fresh local frame.
+        op(abc::Opcode::kLDA_V8); bytes.push_back(3);
+        op(abc::Opcode::kLDOBJBYNAME_IMM8_ID16); bytes.push_back(0); word(13);
+        if (kind == Case::kSelfSplitAmbientPrefix) { op(abc::Opcode::kJMP_IMM8); bytes.push_back(2); }
+      }
+      if (kind == Case::kSelfBufferedPrefix) {
+        // The buffer may create a method that captures this frame.
+        op(abc::Opcode::kCREATEOBJECTWITHBUFFER_IMM8_ID16); bytes.push_back(0); word(9);
+      }
     }
     op(abc::Opcode::kDEFINECLASSWITHBUFFER_IMM8_ID16_ID16_IMM16_V8);
     bytes.push_back(0); word(7); word(9); word(0); bytes.push_back(0);
@@ -1142,7 +1154,8 @@ void Run(abc::ProfileId profile, unsigned count, Case kind, std::uint64_t* proje
     const auto cells = std::get<CellPlan>(BuildCellPlan(graph,environments));
     const auto result = std::get<ClassSelfStores>(FindClassSelfStores(graph,environments,cells,calls.calls));
     if (projection_work) *projection_work = result.work;
-    const bool private_self = kind == Case::kSelfStore || (kind >= Case::kSelfSplitAllocation && kind <= Case::kSelfDiamondCall) || kind == Case::kSelfLaterRead;
+    const bool private_self = kind == Case::kSelfStore || (kind >= Case::kSelfSplitAllocation && kind <= Case::kSelfDiamondCall) ||
+        kind == Case::kSelfLaterRead || kind == Case::kSelfAmbientPrefix || kind == Case::kSelfSplitAmbientPrefix;
     test::Check(result.stores.size() == (private_self ? count : 0));
     for (const auto& binding : result.stores) {
       test::Check(std::get<AllocatedCell>(cells.cells[binding.cell.value].storage).slot.value == kSelfSlot);
@@ -1275,7 +1288,7 @@ int main(int argc, char** argv) {
   }
   for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206, abc::ProfileId::kDynamic1301}) {
     std::array<std::uint64_t, 4> previous{};
-    std::array<std::uint64_t, 7> self_previous{};
+    std::array<std::uint64_t, 9> self_previous{};
     for (const auto count : {1U, 200U, 201U, 402U}) {
       Accessors(profile, count, false, false); Accessors(profile, count, true, true);
       Accessors(profile, count, false, false, AccessorCase::kValid, true);
@@ -1288,7 +1301,9 @@ int main(int argc, char** argv) {
         Accessors(profile, count, true, false, kind);
       Run(profile, count, Case::kSingle); Run(profile, count, Case::kPrototype); Run(profile,count,Case::kLaterBlock); Run(profile,count,Case::kSelfStore); Run(profile,count,Case::kSelfOverwrite); Run(profile,count,Case::kSelfExposed);
       std::size_t self_index = 0;
-      for (const auto kind : {Case::kSelfSplitAllocation, Case::kSelfSplitStore, Case::kSelfDiamondAllocation, Case::kSelfDiamondStore, Case::kSelfSplitCall, Case::kSelfDiamondCall, Case::kSelfLaterRead}) {
+      for (const auto kind : {Case::kSelfSplitAllocation, Case::kSelfSplitStore, Case::kSelfDiamondAllocation, Case::kSelfDiamondStore,
+                             Case::kSelfSplitCall, Case::kSelfDiamondCall, Case::kSelfLaterRead,
+                             Case::kSelfAmbientPrefix, Case::kSelfSplitAmbientPrefix}) {
         std::uint64_t work = 0; Run(profile, count, kind, &work);
         if (count == 201 || count == 402) test::Check(work < 3 * self_previous[self_index]);
         self_previous[self_index++] = work;
@@ -1318,6 +1333,7 @@ int main(int argc, char** argv) {
     Run(profile, 1, Case::kClassEscape); Run(profile, 1, Case::kBarrier);
     for (const auto kind : {Case::kRepeated, Case::kEscape, Case::kUsedResult, Case::kWrongReceiver}) Run(profile, 1, kind);
     for (const auto kind : {Case::kBypassCall, Case::kDivergentCall, Case::kRepeatedCall, Case::kBranchEffects}) Run(profile, 1, kind);
-    for (const auto kind : {Case::kSelfObserved, Case::kSelfDivergence, Case::kSelfBranchEffects}) Run(profile, 1, kind);
+    for (const auto kind : {Case::kSelfObserved, Case::kSelfDivergence, Case::kSelfBranchEffects, Case::kSelfBufferedPrefix})
+      Run(profile, 1, kind);
   }
 }
