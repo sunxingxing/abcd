@@ -39,6 +39,7 @@ struct PhasedCaptureGap {
   analysis::LexicalAddress address;
   PhasedCaptureGapKind kind = PhasedCaptureGapKind::kSlotRange;
   std::optional<FrameSlotRangeEvidence> slot_range;
+  bool approximate_from_join = false;
 };
 // Preserve the exact failed input proof and consumed analysis work. A checked
 // frame selection can explain an omission; it does not certify a source body.
@@ -59,6 +60,7 @@ struct PhasedFlowFailure {
   std::optional<FrameSlotRangeEvidence> frame_slot_range;
   std::optional<FrameBindingRefusal> frame_binding_refusal;
   std::optional<PhasedCaptureGap> capture_gap;
+  std::optional<ExceptionControlError> later_control_refusal;
   [[nodiscard]] const analysis::SemanticFailure* UnnormalizedGeneratorEntry() const {
     const auto* failure = std::get_if<analysis::SemanticFailure>(&cause);
     return failure && failure->kind == analysis::SemanticError::kUnnormalizedGeneratorEntry ? failure : nullptr;
@@ -125,6 +127,8 @@ using PhasedOmissionRefusal = std::variant<PhasedInputFailure, PhasedControlFail
 bool IsOmittablePhasedControl(const PhasedControlFailure&);
 bool IsOmittablePhasedFrame(const PhasedFlowFailure&);
 bool IsOmittablePhasedRefusal(const PhasedOmissionRefusal&);
+[[nodiscard]] std::optional<PhasedFlowFailure> RetainFrameOmission(PhasedOmissionRefusal&,
+    const ConditionalFrameBinding&, ExceptionControlError, std::size_t bytes, std::uint64_t work);
 enum class IteratorSurface : std::uint8_t { kNative, kAllowHost };
 enum class LexicalBindingMode : std::uint8_t { kStrict, kPartialMember, kDraft, kPartialClosure };
 // Owns original exception analyses and the checked working body before child

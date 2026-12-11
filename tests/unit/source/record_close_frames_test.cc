@@ -7,6 +7,7 @@
 #include "../../../src/source/nullish_syntax.h"
 #include "../../../src/source/recovery_flow.h"
 #include "../../../src/source/original_flow.h"
+#include "../../../src/source/phased_body.h"
 #include "abcd/source/exception_region_failure.h"
 #include "analysis/ssa_fixture.h"
 
@@ -305,9 +306,63 @@ void OptionalMarkerBoundary() {
   original.cells->bindings[1].binding = {2};
   Check(!place());
 }
+void RetainFailedFrameRefinement() {
+  using namespace analysis;
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  constexpr std::uint8_t kArgument = 3;
+  std::vector<std::uint8_t> code{byte(Op::kNEWLEXENV_IMM8), 2};
+  const abc::CodeOffset protected_start{static_cast<std::uint32_t>(code.size())};
+  code.insert(code.end(), {byte(Op::kLDA_V8), kArgument, byte(Op::kCALLARG0_IMM8), 0,
+      byte(Op::kNEWLEXENV_IMM8), 1, byte(Op::kLDA_V8), kArgument, byte(Op::kCALLARG0_IMM8), 0,
+      byte(Op::kRETURNUNDEFINED)});
+  const abc::CodeOffset handler{static_cast<std::uint32_t>(code.size())};
+  code.insert(code.end(), {byte(Op::kLDLEXVAR_IMM4_IMM4), 0x10, byte(Op::kRETURN)});
+  auto body = test::Body(code);
+  body.tries = {{protected_start, handler.value - protected_start.value, 0, 1}};
+  body.handlers = {{std::nullopt, handler, static_cast<std::uint32_t>(code.size()) - handler.value}};
+  const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, 5));
+  IdfQuota quota{kDefaultSemanticWork};
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, 5, quota));
+  const auto renewal = std::get<EnvironmentRenewalFailure>(
+      ProveEnvironmentRenewal(flow, ssa, EnvironmentRenewalResources::kExcluded));
+  Check(renewal.pc == handler && renewal.frame_join);
+  const abc::EntityOffset method{1};
+  PhasedFlowFailure earlier{PhasedMethodError::kEnvironment,
+      EnvironmentFlowFailure{EnvironmentFlowError::kAmbiguousJoin, handler}, method, handler, handler, renewal};
+  earlier.allocated_bytes = renewal.frame_join->allocated_bytes;
+  earlier.work = renewal.frame_join->work;
+  Check(IsOmittablePhasedFrame(earlier));
+  PhasedOmissionRefusal receipt{earlier};
+  ConditionalFrameBinding binding{method, handler, 1, false};
+  const auto bytes = earlier.allocated_bytes + sizeof(ConditionalFrameBinding);
+  const auto work = earlier.work + 1;
+  const auto reject = ExceptionControlError::kStructure;
+  Check(!RetainFrameOmission(receipt, binding, reject, bytes, work));
+  binding.ordinary_frame_approximation = handler;
+  Check(!RetainFrameOmission(receipt, binding, ExceptionControlError::kResourceLimit, bytes, work));
+  Check(!RetainFrameOmission(receipt, binding, ExceptionControlError::kWorkLimit, bytes, work));
+  ++binding.join.value;
+  Check(!RetainFrameOmission(receipt, binding, reject, bytes, work));
+  binding.join = handler;
+  ++binding.method.value;
+  Check(!RetainFrameOmission(receipt, binding, reject, bytes, work));
+  binding.method = method;
+  auto malformed = earlier;
+  malformed.renewal->frame_join.reset();
+  PhasedOmissionRefusal unproved{std::move(malformed)};
+  Check(!RetainFrameOmission(unproved, binding, reject, bytes, work));
+  auto retained = RetainFrameOmission(receipt, binding, reject, bytes, work);
+  Check(retained && IsOmittablePhasedFrame(*retained) && retained->later_control_refusal == reject);
+  Check(retained->pc == handler && retained->working_pc == handler && retained->method == method);
+  Check(retained->renewal->frame_join->frames == renewal.frame_join->frames);
+  Check(retained->allocated_bytes == bytes && retained->work == work);
+}
+
 }  // namespace
 
 int main() {
+  RetainFailedFrameRefinement();
   {
     FunctionTree tree{};
     PublishOrdinaryFrameApproximation(tree);
