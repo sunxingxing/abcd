@@ -508,8 +508,10 @@ class OperandSelections {
   }
   bool HasOriginalReferenceInput(const SelectionRegion& region, OpId test, OpId consumer,
       const SelectionScopeIndex& index, const ReferenceArguments& arguments) {
-    if (selection_branches_[test.value] != SelectionBranch::kReferenceArgument ||
-        (region.merged.value < plan_.logical_values.size() && plan_.logical_values[region.merged.value])) return false;
+    if (region.merged.value < plan_.logical_values.size() && plan_.logical_values[region.merged.value]) return false;
+    // The same original argument occurrence remains after the callee has
+    // been placed. Pending Reference demand does not determine whether the
+    // enclosing test reads a value already saved before that lookup.
     const auto enclosing = index.Find(test);
     if (!enclosing) return false;
     const auto observed = UniqueUse(index.Regions()[*enclosing].merged);
