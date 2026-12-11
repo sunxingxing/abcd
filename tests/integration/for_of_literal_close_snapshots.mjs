@@ -14,6 +14,8 @@ const cases = {
   prefix: '{head: api.prefix(value), data: api.pack(value)}',
   nested: '{head: api.prefix(value), data: {packed: api.pack(value)}}',
   changed: '{head: (handle = 1, api.prefix(value)), data: (handle = 2, api.pack(value))}',
+  nullish: '{fixed: "tag", kind: 0, head: value ?? helper.fallback(), data: api.pack(value), tail: helper.tail()}',
+  optional: '{fixed: "tag", kind: 0, head: helper.identity?.(value), data: api.pack(value), tail: helper.tail()}',
 };
 const bindings = `let active;
 export function use(observer) { active = observer; }
@@ -22,7 +24,7 @@ export const api = {
   get pack() { return active.read('pack', this); },
 };`;
 
-async function observe(run, module, failure, length, stop, failClose = false, occurrence = 1) {
+async function observe(run, module, failure, length, stop, failClose = false, occurrence = 1, select = false) {
   const events = [];
   const failed = {};
   const closeFailed = {};
@@ -64,7 +66,17 @@ async function observe(run, module, failure, length, stop, failClose = false, oc
     };
   }});
   const helper = {
-    async load(item) { event('load', item); await 0; event('resume', item); return item + 10; },
+    async load(item) { event('load', item); await 0; event('resume', item); return select ? null : item + 10; },
+    fallback() { event('fallback'); return 17; },
+    get identity() {
+      event('identity getter');
+      return select ? function (value) {
+        assert.equal(this, helper);
+        event('identity call', value);
+        return value;
+      } : undefined;
+    },
+    tail() { event('tail'); return 31; },
     accept(row) {
       assert.equal(Object.getPrototypeOf(row), Object.prototype);
       for (const key of Object.keys(row)) {
@@ -148,6 +160,19 @@ try {
         assert.deepEqual(await observe(run, outputBindings, failure, 2, false, false, 2), want,
           `${label} second iteration ${failure}`);
         ++comparisons;
+      }
+      if (name === 'nullish' || name === 'optional') {
+        // The same imported receiver is evaluated after either path of the
+        // preceding field. Earlier failures must bypass it and its snapshot.
+        for (const select of [false, true])
+          for (const failClose of [false, true])
+            for (const failure of [undefined, 'fallback', 'identity getter', 'identity call',
+              'pack getter', 'pack call', 'tail']) {
+              const want = await observe(expected, originalBindings, failure, 2, false, failClose, 1, select);
+              assert.deepEqual(await observe(run, outputBindings, failure, 2, false, failClose, 1, select),
+                want, `${label} ${failure} ${failClose} ${select}`);
+              ++comparisons;
+            }
       }
       // Two throws reach the same handler with different live handle values.
       if (name === 'changed') {
