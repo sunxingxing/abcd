@@ -391,8 +391,9 @@ std::uint64_t Run(std::uint32_t count, abc::ProfileId profile, Corridor corridor
   return evaluation.work + std::get<PhaseEvaluationCost>(VerifyPhaseExpressions(graph, evaluation, {})).work;
 }
 
+enum class SnapshotPath { kDirect, kInnerHandler };
 std::uint64_t CatchSnapshots(abc::ProfileId profile, std::uint32_t count, bool changed,
-                            bool split) {
+                            bool split, SnapshotPath path = SnapshotPath::kDirect) {
   const auto op = [](abc::Opcode code) { return static_cast<std::uint8_t>(code); };
   constexpr std::uint8_t kCurrent = 0, kSaved = 1, kCallee = 2, kArgument = 3;
   constexpr std::uint8_t kFlag = 7, kFirst = 8, kSecond = 9, kPrior = 10, kOther = 11, kTarget = 12;
@@ -416,6 +417,13 @@ std::uint64_t CatchSnapshots(abc::ProfileId profile, std::uint32_t count, bool c
     read(1);
     save(kCurrent);
   }
+  // Every inner throw carries the same ordinary join. A throw before
+  // entering this try still needs the outer handler's original slot.
+  if (path == SnapshotPath::kInnerHandler) {
+    read(1);
+    bytes.push_back(op(abc::Opcode::kRETURN));
+  }
+  const auto caught = static_cast<std::uint32_t>(bytes.size());
   if (split) bytes.insert(bytes.end(), {op(abc::Opcode::kJMP_IMM8), 2});
   read(2);
   bytes.insert(bytes.end(), {op(abc::Opcode::kSTA_V8), kCallee});
@@ -427,8 +435,16 @@ std::uint64_t CatchSnapshots(abc::ProfileId profile, std::uint32_t count, bool c
   const auto end = static_cast<std::uint32_t>(bytes.size());
   bytes.insert(bytes.end(), {op(abc::Opcode::kLDA_V8), kSaved, op(abc::Opcode::kRETURN)});
   auto body = test::Body(bytes);
+  if (path == SnapshotPath::kInnerHandler) {
+    abc::TryRegion inner;
+    inner.offset = {first}; inner.length = caught - first; inner.handler_count = 1;
+    abc::CatchHandler nested;
+    nested.offset = {caught}; nested.length = end - caught;
+    body.tries.push_back(inner); body.handlers.push_back(nested);
+  }
   abc::TryRegion region;
   region.offset = {begin}; region.length = end - begin; region.handler_count = 1;
+  region.first_handler = static_cast<std::uint32_t>(body.handlers.size());
   abc::CatchHandler handler;
   handler.offset = {end}; handler.length = 3;
   body.tries.push_back(region); body.handlers.push_back(handler);
@@ -459,9 +475,17 @@ std::uint64_t CatchSnapshots(abc::ProfileId profile, std::uint32_t count, bool c
   const auto initial = result_at(first);
   const auto final = result_at(last);
   test::Check(evaluation.exception_stage_domain == ExceptionStageDomain::kUniform);
-  test::Check((evaluation.aliases[initial.value] == evaluation.aliases[final.value]) == !changed);
+  if (path == SnapshotPath::kDirect)
+    test::Check((evaluation.aliases[initial.value] == evaluation.aliases[final.value]) == !changed);
   test::Check(std::holds_alternative<CallPlan>(BuildPhasedCallPlan(graph, evaluation)) == !changed);
   const auto work = std::get<std::uint64_t>(VerifyPhasedEvaluationPlan(graph, evaluation));
+  if (path == SnapshotPath::kInnerHandler) {
+    if (!changed) {
+      test::Check(evaluation.phis->catch_bindings == CatchPhiBindings::kEquivalent);
+      test::Check(evaluation.exceptions->slots.size() == 1);
+    }
+    return work + evaluation.work;
+  }
   auto forged = evaluation;
   if (changed) {
     forged.aliases[final.value] = evaluation.aliases[initial.value];
@@ -614,6 +638,10 @@ int main(int argc, char** argv) {
       CatchSnapshots(profile, 1, false, false);
       CatchSnapshots(profile, 1, false, true);
       CatchSnapshots(profile, 1, true, false);
+      for (const auto split : {false, true})
+        for (const auto changed : {false, true})
+          for (const auto count : {1U, 2U})
+            CatchSnapshots(profile, count, changed, split, SnapshotPath::kInnerHandler);
       for (const auto compact_copy : {false, true}) {
         CatchBindingThroughSelection(profile, false, compact_copy);
         CatchBindingThroughSelection(profile, true, compact_copy);
