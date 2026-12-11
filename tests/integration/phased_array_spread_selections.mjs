@@ -585,7 +585,50 @@ async function checkDecisionCursors() {
   console.log(`Array decision cursors: ${comparisons} behavior comparisons passed`);
 }
 
+async function checkCapturedSpread() {
+  const bodies = {
+    capturedIndex: 'const copy = [...items]; return copy[i];',
+    capturedSuffix: 'return [...items, i];',
+    capturedLength: 'const copy = [...items]; return copy.length + i;',
+    capturedGetter: 'return [items.size, ...items, i];',
+    capturedHandler: 'try { const copy = [...items]; return copy[i]; } catch (error) { return error; }',
+  };
+  function observe(run, fault) {
+    const events = [];
+    const items = {
+      get size() { events.push('size'); return 9; },
+      *[Symbol.iterator]() {
+        events.push('iterate');
+        if (fault) throw fault;
+        yield* ['x', 'y', 'z'];
+      },
+    };
+    const tasks = run(items);
+    const results = [2, 0, 1, 2].map(i => {
+      try { return ['return', tasks[i]()]; }
+      catch (error) { return ['throw', error]; }
+    });
+    return {events, results};
+  }
+  for (const [name, body] of Object.entries(bodies)) {
+    const source = join(directory, name + '.mjs');
+    writeFileSync(source, `export function run(items) {
+      const tasks = [];
+      for (let i = 0; i < 3; ++i) tasks.push(() => { ${body} });
+      return tasks;
+    }`);
+    const original = (await import(pathToFileURL(source))).run;
+    for (const api of [12, 18]) for (const level of [0, 2]) {
+      const emitted = await decompile(source, name, level, api);
+      for (const fault of [null, Symbol('iterator')]) {
+        assert.deepEqual(observe(emitted, fault), observe(original, fault), `${name}-${api}-O${level}`);
+      }
+    }
+  }
+}
+
 try {
+  await checkCapturedSpread();
   await checkDecisionCursors();
   await testLiteralReferences();
   await checkArrayPredicateContinuations();
