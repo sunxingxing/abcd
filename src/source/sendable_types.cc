@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "sendable_types.h"
 #include "abcd/source/global_reference.h"
 #include "sendable_class.h"

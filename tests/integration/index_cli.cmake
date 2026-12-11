@@ -1,3 +1,6 @@
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 string(RANDOM LENGTH 12 ALPHABET 0123456789abcdef nonce)
 set(root "${CMAKE_CURRENT_BINARY_DIR}/index_cli_fixture_${nonce}")
 set(process_limit_bytes 1500000000)

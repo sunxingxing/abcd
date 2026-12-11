@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "../../../src/source/evaluation_plan.h"
 #include "../../../src/source/evaluation_sequence.h"
 #include "../../../src/source/call_plan.h"

@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "../../../src/source/module_binding_name.h"
 #include "abcd/corpus/abc_file.h"
 

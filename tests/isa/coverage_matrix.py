@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 """Measured ISA ledger. Names label generated encodings; never infer lifting from names.
 One subprocess at a time; instruction JSONL is streamed/gzipped. Recovery is the
 real abcd pipeline, joined by fingerprint + record + method + original PC.

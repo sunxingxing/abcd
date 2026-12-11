@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // Differential for split loop-exit corridors: traced getters and pushes.
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';

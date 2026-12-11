@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "abcd/analysis/environment_frame_routes.h"
 
 #include <limits>

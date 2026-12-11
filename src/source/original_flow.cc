@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "original_flow.h"
 #include "concurrent_async.h"
 #include "original_inputs.h"

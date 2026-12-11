@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "object_installation_flow.h"
 #include "recovery_flow.h"
 #include "method_performance.h"

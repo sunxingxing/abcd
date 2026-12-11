@@ -1,3 +1,6 @@
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 """Test-only pinned dynamic-profile ABC writer; no production dependency.
 
 Layout follows runtime_core/docs/file_format.md and libpandafile/file_items.cpp.

@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "../../../src/source/record_close_frames.h"
 #include "../../../src/source/close_frame_receivers.h"
 #include "../../../src/source/record_positions.h"

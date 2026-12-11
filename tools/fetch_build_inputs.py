@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 """Fetch the pinned generator inputs for a clean release build."""
 
 from argparse import ArgumentParser

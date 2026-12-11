@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // Read-only standalone certificate diagnostic. No production admission hook.
 #include "../../../src/source/close_completion.h"
 #include "../../../src/source/exception_control.h"

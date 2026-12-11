@@ -1,3 +1,6 @@
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 """Check ordered export and artifact identity across independent record workers."""
 import json
 import os

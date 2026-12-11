@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "../../../tools/record_failure_json.h"
 #include "abcd/analysis/exception_inputs.h"
 #include "abcd/analysis/semantic_validation.h"

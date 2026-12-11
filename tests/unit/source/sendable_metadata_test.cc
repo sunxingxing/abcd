@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "../../../src/source/sendable_metadata.h"
 #include "../../../src/source/sendable_failure_json.h"
 #include "../../../tools/record_failure_json.h"

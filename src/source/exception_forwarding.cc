@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "exception_forwarding.h"
 #include "close_completion.h"
 #include "completion_ports.h"

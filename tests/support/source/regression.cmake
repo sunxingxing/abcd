@@ -1,3 +1,6 @@
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 # The exact accepted gate is versioned, including its build dependencies.
 # Missing optional corpus/Node registrations must not silently shrink the gate.
 if(ABCD_SOURCE_REGRESSION)

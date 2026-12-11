@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "../../../src/source/tree_globals.h"
 #include "../../../src/source/tree_structure.h"
 #include "abcd/source/tree_printer.h"

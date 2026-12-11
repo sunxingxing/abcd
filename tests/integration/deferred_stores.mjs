@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // Differential: the hoisted closure observes the declared and reassigned cell.
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';

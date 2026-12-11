@@ -1,3 +1,6 @@
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 """Gate a pinned export on elapsed time, kernel RSS and every output byte.
 
 Usage: python3 tests/bench/big_export.py ABC_STRUCTURE INPUT VERIFIED_TREE OUTPUT_ROOT

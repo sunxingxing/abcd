@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "../../../src/source/object_descriptors.h"
 #include "../../../src/source/staged_literal_names.h"
 

@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "super_store.h"
 #include "expression_children.h"
 #include "expression_observation.h"

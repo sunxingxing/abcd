@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "../src/source/phased_body.h"
 #include "../src/source/class_self_initialization_json.h"
 #include "../src/source/failure_cause_json.h"

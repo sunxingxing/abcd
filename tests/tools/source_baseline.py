@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 """Whole-file source-recovery baseline: run abc_structure once, then summarize.
 
 usage: source_baseline.py ABC_STRUCTURE INPUT.abc OUTPUT_DIR SUMMARY.json

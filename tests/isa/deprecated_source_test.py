@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 """Deprecated (PREF 0xfc) instruction forms, built with the test-only ABC
 writer because es2abc no longer emits them. Each module exports `f`, whose
 body applies one deprecated instruction to its parameter registers and returns

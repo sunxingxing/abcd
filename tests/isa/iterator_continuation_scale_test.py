@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 """Geometric growth of the same certified CFG; includes the 200/201 boundary."""
 import json
 from pathlib import Path

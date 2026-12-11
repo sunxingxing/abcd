@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "assignment_values.h"
 #include "tree_edge_flow.h"
 #include "for_in_emission.h"

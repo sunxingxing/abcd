@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "brace_plan.h"
 #include "abcd/source/tree_printer.h"
 #include "abcd/source/counting_sink.h"

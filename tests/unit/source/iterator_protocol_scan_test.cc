@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "../../../src/source/iterator_protocol_scan.h"
 #include "abcd/analysis/environment_frames.h"
 #include "abcd/analysis/exception_locals.h"

@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #ifndef ABCD_ANALYSIS_CLASS_CREATION_H_
 #define ABCD_ANALYSIS_CLASS_CREATION_H_
 #include "abcd/abc/register_access.h"

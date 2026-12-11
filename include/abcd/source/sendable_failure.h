@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #ifndef ABCD_SOURCE_SENDABLE_FAILURE_H_
 #define ABCD_SOURCE_SENDABLE_FAILURE_H_
 #include "abcd/abc/class_buffer.h"

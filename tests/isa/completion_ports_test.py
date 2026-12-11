@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 """Native nested iterator completion routes, with independent Node evidence."""
 import hashlib
 import json

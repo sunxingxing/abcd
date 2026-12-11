@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "iterator_protocol_scan.h"
 
 #include "../analysis/idf_scratch.h"

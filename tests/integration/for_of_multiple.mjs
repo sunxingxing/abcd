@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 import {recordNodeEvidence} from '../support/isa/oracle_evidence.mjs';
 // Engine publication and independent source oracle. Fixture source never enters
 // the engine. The raw close certificate/recovery mutations are separate tests.

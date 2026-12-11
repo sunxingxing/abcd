@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "abcd/analysis/value_simplify.h"
 #include "../../../src/analysis/value_edits.h"
 #include "../../../src/analysis/value_rewrite.h"

@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "forward_control.h"
 #include "forward_value_regions.h"
 #include <cstddef>

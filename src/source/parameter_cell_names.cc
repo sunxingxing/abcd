@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "parameter_cell_names.h"
 #include "../analysis/value_phi.h"
 #include <algorithm>

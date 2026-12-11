@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 import {pathToFileURL} from 'node:url';
 
 const {reacquire} = await import(pathToFileURL(process.argv[2]));

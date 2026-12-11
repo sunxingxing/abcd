@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "../../../src/analysis/value_phi.h"
 #include "../../../src/analysis/value_operand_correspondence.h"
 #include "../../../src/analysis/value_edits.h"

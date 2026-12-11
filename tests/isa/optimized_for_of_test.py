@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 """Single-level for...of in optimized and O0 builds."""
 import json
 from pathlib import Path

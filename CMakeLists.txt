@@ -1,3 +1,6 @@
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 cmake_minimum_required(VERSION 3.20)
 
 project(abcd LANGUAGES CXX)
@@ -530,6 +533,9 @@ if(ABCD_BUILD_TOOLS)
   endif()
   target_compile_definitions(abc_structure PRIVATE ABCD_BUILD_REVISION="${ABCD_BUILD_REVISION}")
   install(TARGETS abc_structure RUNTIME DESTINATION bin)
+  install(FILES LICENSE NOTICE DESTINATION .)
+  install(FILES docs/licenses/llvm-19.1.7.txt docs/licenses/nlohmann-json-MIT.txt
+          DESTINATION licenses)
   target_link_libraries(abc_structure PRIVATE abcd_structure abcd_corpus abcd_json abcd_process Threads::Threads)
   if(MSVC)
     # Match the reserve used by secondary record workers for the caller.

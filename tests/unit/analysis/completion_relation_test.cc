@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "abcd/analysis/completion_relation.h"
 #include "abcd/analysis/exception_value_flow.h"
 #include "../../../src/analysis/completion_relation_inputs.h"

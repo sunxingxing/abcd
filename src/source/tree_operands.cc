@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "lexical_super.h"
 #include "../analysis/value_edits.h"
 #include "evaluation_liveness.h"

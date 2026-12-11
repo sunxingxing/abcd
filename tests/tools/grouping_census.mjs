@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // Test-only syntax census. TS's parser covers both JS and emitted ArkTS fields.
 // Reasons describe printed grammar, not recovery support or latent IR identity.
 import assert from 'node:assert/strict';

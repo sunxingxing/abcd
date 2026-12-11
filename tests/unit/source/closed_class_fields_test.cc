@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "../../../src/source/closed_class_fields.h"
 #include "analysis/ssa_fixture.h"
 #include "../../../src/source/effect_order.h"

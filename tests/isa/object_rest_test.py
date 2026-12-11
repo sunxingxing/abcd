@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 """V7 object-rest construction/guard proof; originals are evaluation-only."""
 import json, os, subprocess, sys, tempfile, unittest
 from pathlib import Path

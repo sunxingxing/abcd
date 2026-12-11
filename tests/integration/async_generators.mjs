@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // Differential for async generators: awaited next/throw/return plans and
 // for-await consumption, compared value-by-value with the original.
 import assert from 'node:assert/strict';

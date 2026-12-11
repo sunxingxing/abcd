@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #ifndef ABCD_SOURCE_BIGINT_LITERAL_H_
 #define ABCD_SOURCE_BIGINT_LITERAL_H_
 #include <string_view>

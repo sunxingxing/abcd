@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "completion_tree.h"
 #include "../analysis/phased_availability_scope.h"
 #include "statement_children.h"

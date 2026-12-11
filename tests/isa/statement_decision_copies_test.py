@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 """A short-circuit condition whose predicates are statements and whose false
 edge is the loop back edge, so that edge carries the loop variable's phi copy.
 Each predicate is evaluated once and the copy runs only on the continuing path.

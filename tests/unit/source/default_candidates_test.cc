@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "../../../src/source/default_candidates.h"
 #include "../../../src/source/default_value_proof.h"
 #include "../../../src/source/default_body.h"

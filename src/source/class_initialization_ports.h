@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #ifndef ABCD_SOURCE_CLASS_INITIALIZATION_PORTS_H_
 #define ABCD_SOURCE_CLASS_INITIALIZATION_PORTS_H_
 #include "original_flow.h"

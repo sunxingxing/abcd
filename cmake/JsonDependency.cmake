@@ -1,3 +1,6 @@
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 # Source identity and license: docs/reference/dependencies.md.
 set(ABCD_JSON_ROOT "${CMAKE_SOURCE_DIR}/../arkruntime/third_party/json"
     CACHE PATH "Pinned nlohmann/json source directory")

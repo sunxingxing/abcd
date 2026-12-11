@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // Differential for synchronous generators: next/throw/return plans, sent
 // values, and yield* delegation to traced custom iterators (forwarding of
 // next/throw/return, delegated completion value).

@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "reference_inspection.h"
 
 #include "abcd/abc/literal_array.h"

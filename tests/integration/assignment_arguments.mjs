@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // Independent source oracle: compare receiver, [[Set]], key/RHS/call order and
 // abrupt completion. ABC/source fixtures are not engine inputs to each other.
 import assert from 'node:assert/strict';

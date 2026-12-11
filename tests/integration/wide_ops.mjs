@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // Differential for wide-encoding fixtures (TYPEOF_IMM16, 32-bit conditional jumps).
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';

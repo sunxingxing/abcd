@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "storage_coalescing.h"
 #include "recovery_scratch.h"
 #include <algorithm>

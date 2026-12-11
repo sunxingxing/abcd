@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #ifndef ABCD_ANALYSIS_NON_EXECUTABLE_H_
 #define ABCD_ANALYSIS_NON_EXECUTABLE_H_
 #include "abcd/abc/instruction.h"

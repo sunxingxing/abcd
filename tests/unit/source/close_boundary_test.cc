@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "../../../src/source/close_boundary.h"
 #include "../../../src/source/close_loop_body.h"
 #include "../../../src/source/exception_forwarding.h"

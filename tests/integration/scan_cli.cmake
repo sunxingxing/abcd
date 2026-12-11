@@ -1,3 +1,6 @@
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 set(root "${CMAKE_CURRENT_BINARY_DIR}/scan_cli_fixture")
 file(REMOVE_RECURSE "${root}")
 file(MAKE_DIRECTORY "${root}/corpus")

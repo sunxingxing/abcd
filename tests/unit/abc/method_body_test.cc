@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "abcd/abc/method_body.h"
 #include "../../../src/abc/method_body_cache.h"
 

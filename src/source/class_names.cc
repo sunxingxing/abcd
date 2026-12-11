@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "source_variables.h"
 #include "class_names.h"
 #include "recovery_scratch.h"

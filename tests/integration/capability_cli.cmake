@@ -1,3 +1,6 @@
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 # abc_capability over a real export: denominators are self-consistent and a
 # missing export counts as an export failure, never as zero records.
 string(RANDOM LENGTH 12 ALPHABET 0123456789abcdef nonce)

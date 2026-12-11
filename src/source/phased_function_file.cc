@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "array_pattern_normalize.h"
 #include "phased_function_file.h"
 #include "class_self_order.h"

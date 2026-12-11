@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "snapshot_projection.h"
 #include "tree_checks.h"
 #include <limits>

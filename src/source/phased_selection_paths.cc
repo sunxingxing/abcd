@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "phased_selection_paths.h"
 #include "reference_arguments.h"
 #include "evaluation_plan.h"

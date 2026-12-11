@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // usage: node language_source_corpus.mjs ABC_STRUCTURE INPUT.abc
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';

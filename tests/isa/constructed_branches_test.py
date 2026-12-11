@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 """Constructed-ABC refusal evidence; never execute a non-executable opcode."""
 import argparse
 import dataclasses

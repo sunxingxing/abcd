@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 import {recordNodeEvidence} from '../support/isa/oracle_evidence.mjs';
 // ABC-only engine input. Source is an independent differential oracle.
 import assert from 'node:assert/strict';

@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // Real es2abc inputs; original source is an independent Node oracle. Exception
 // constructor/control/value/log traces are compared; message and stack are not.
 import assert from 'node:assert/strict';

@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 """Recover guarded member defaults through the generic parameter proof."""
 import json
 from pathlib import Path

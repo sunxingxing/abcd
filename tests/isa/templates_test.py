@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 """Private template arrays and native tag event correspondence, test-only."""
 import json,os,subprocess,sys,tempfile,unittest
 from pathlib import Path

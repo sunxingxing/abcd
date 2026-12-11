@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "../../../src/source/exception_stage_recovery.h"
 #include "../../../src/source/tree_checks.h"
 #include "../../../src/source/definition_elision.h"

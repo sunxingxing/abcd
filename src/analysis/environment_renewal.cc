@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "abcd/analysis/environment_renewal.h"
 #include "abcd/analysis/detail/prepaid_shared.h"
 #include "abcd/analysis/detail/register_identities.h"

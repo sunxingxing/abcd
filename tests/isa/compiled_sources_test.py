@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 """es2abc-compiled fixtures with a Node differential harness each:
 api12_forms (--target-api-version=12: ISTRUE, ISFALSE, DEFINEFIELDBYNAME) and
 derived_fields (class fields initialized after super() in derived constructors) and

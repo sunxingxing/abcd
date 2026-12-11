@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "../../../src/source/completion_ports.h"
 #include "../../../src/source/completion_plan.h"
 #include "../../../src/source/for_of_evaluation.h"

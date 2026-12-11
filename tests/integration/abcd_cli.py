@@ -1,3 +1,6 @@
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 """Exercise the installed CLI contract using an existing dynamic ABC fixture."""
 
 from concurrent.futures import ThreadPoolExecutor

@@ -1,3 +1,6 @@
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 if(NOT DEFINED ABCD_SOURCE_DIR OR NOT DEFINED ABCD_TEST_BINARY_DIR
     OR NOT DEFINED ABCD_ISA_ROOT)
   message(FATAL_ERROR

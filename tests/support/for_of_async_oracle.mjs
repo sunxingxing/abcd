@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // Independent ordinary-call oracle; never imported by production code.
 export async function traceAsyncForOf(fn,values,mode,outcome,throwAt,reject) {
   const log=[],body=new RangeError('body'),close=new URIError('close'),saved=globalThis.bodyError;

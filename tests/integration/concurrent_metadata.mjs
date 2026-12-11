@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // Metadata, gates and actual exported-record recompilation. Node is not a taskpool oracle.
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';

@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // Differential constructor completion: native errors compare by constructor;
 // explicit user exceptions additionally retain their message and identity.
 import assert from 'node:assert/strict';

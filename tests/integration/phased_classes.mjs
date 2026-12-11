@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // Original source is an independent Node oracle; only ABC reaches the engine.
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';

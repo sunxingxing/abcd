@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // Syntax check for published decompiler output. Plain .mjs is checked as an
 // ES module. ArkTS (.ets) keeps approved native forms that Node cannot parse
 // (`import lazy`, typed Sendable fields), so it is checked after removing only

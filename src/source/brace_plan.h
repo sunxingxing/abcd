@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #ifndef ABCD_SOURCE_BRACE_PLAN_H_
 #define ABCD_SOURCE_BRACE_PLAN_H_
 #include "binding_initializer.h"

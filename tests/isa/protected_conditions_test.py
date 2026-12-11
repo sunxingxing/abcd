@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 """Logical conditions inside protected regions: one copy/catch rule for every stage."""
 import json
 from pathlib import Path

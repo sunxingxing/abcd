@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "hole_protocol.h"
 #include "for_of_evaluation_plan.h"
 #include "evaluation_input_scope.h"

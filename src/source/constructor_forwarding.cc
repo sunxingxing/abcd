@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "constructor_forwarding.h"
 #include "derived_value_states.h"
 #include "abcd/analysis/exception_ssa.h"

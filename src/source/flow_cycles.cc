@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "flow_cycles.h"
 
 #include "abcd/analysis/exception_flow.h"

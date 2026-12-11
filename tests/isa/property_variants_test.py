@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 """Property ISA evidence. Decode/refusal is not source-semantic support."""
 import argparse
 import hashlib

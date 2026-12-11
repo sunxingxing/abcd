@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #ifndef ABCD_ABC_BYTE_READER_H_
 #define ABCD_ABC_BYTE_READER_H_
 

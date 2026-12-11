@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "../../../src/source/flow_liveness.h"
 #include "../../../src/source/flow_statements.h"
 #include "../../../src/source/definition_elision.h"

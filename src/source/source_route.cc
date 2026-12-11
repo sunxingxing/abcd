@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "class_self_initialization_json.h"
 #include "failure_cause_json.h"
 #include "non_executable_json.h"

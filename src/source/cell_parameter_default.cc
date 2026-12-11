@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "cell_parameter_default.h"
 #include "../analysis/value_edits.h"
 #include "../analysis/value_flow.h"

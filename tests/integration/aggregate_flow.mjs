@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 import assert from 'node:assert/strict';
 import {runInNewContext} from 'node:vm';
 import {generatedSource} from '../support/source/generated_fixture.mjs';

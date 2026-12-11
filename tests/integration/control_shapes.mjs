@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // Differential over every boolean combination: results, logs and throws.
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';

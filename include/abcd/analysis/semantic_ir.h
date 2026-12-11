@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #ifndef ABCD_ANALYSIS_SEMANTIC_IR_H_
 #define ABCD_ANALYSIS_SEMANTIC_IR_H_
 #include "abcd/memory_limit.h"

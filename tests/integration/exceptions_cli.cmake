@@ -1,3 +1,6 @@
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 set(ABCD_FLOW "${ABCD_EXCEPTIONS}")
 include("${CMAKE_CURRENT_LIST_DIR}/flow_cli.cmake")
 execute_process(COMMAND "${ABCD_FIXTURE}" "${root}/exceptions" --exception-method

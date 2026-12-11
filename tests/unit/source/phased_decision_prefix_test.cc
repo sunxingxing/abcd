@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "abcd/analysis/exception_captures.h"
 #include "../../../src/source/exception_tree.h"
 #include "../../../src/source/exception_copy_emission.h"

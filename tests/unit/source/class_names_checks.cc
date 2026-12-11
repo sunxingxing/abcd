@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "class_names_checks.h"
 #include "../../../src/source/binding_storage.h"
 #include "../../../src/source/class_names.h"

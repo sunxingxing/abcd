@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // Engine-generated source vs independent JS oracle. No message/stack equality.
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';

@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 const reports = execFileSync(process.argv[2], [], {encoding: 'utf8', maxBuffer: 32 * 1024 * 1024})

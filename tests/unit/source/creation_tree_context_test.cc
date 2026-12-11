@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "../../../src/source/creation_tree_context.h"
 #include "../../../src/source/function_file.h"
 #include "../../../src/source/evaluation_plan.h"

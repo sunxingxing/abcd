@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "selection_arm_coverage.h"
 #include "assignment_values.h"
 #include "evaluation_aliases.h"

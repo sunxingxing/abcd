@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // Member-call references across an argument's selection region
 // (docs/design/source-recovery/call-references.md). The callee read stays one
 // native `o.f(...)` whose reference is evaluated before the arguments; each

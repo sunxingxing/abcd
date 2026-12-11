@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "object_rest_surface.h"
 #include "object_rest_plan.h"
 #include "tree_flow.h"

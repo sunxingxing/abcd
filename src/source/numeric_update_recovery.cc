@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "numeric_update_recovery.h"
 #include "flow_dominance.h"
 namespace abcd::source {

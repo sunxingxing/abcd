@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // Differential: object-literal method shorthand keeps captures, receivers,
 // key order, names, lengths, non-constructability and async/generator kinds.
 import assert from 'node:assert/strict';

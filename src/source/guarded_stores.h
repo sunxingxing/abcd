@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #ifndef ABCD_SOURCE_GUARDED_STORES_H_
 #define ABCD_SOURCE_GUARDED_STORES_H_
 #include "../analysis/guarded_reads.h"

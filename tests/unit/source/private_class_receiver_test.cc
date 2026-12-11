@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "../../../src/source/private_class_receiver.h"
 #include "../../../src/analysis/value_edits.h"
 #include "analysis/ssa_fixture.h"

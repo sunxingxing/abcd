@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #ifndef ABCD_ABC_CONCURRENT_REQUESTS_H_
 #define ABCD_ABC_CONCURRENT_REQUESTS_H_
 #include "abcd/memory_limit.h"

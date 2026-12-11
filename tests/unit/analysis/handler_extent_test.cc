@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // es2abc may record a catch handler's code_size as 0. The region certificate
 // then infers the handler extent from the normal join. Inference must agree
 // with a recorded extent and must accept an empty handler at the join.

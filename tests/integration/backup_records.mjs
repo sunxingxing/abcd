@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 import assert from 'node:assert/strict';
 import {sourceAwaitSites} from '../tools/grouping_tokens.mjs';
 import vm from 'node:vm';

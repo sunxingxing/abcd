@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "../../../src/source/exception_result_stages.h"
 #include "../../../src/source/evaluation_plan.h"
 #include "../../../src/source/flow_definition_index.h"

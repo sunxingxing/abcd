@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "cyclic_local_initialization.h"
 #include "semantic_locals.h"
 #include <algorithm>

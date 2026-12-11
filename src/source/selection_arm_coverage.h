@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #ifndef ABCD_SOURCE_SELECTION_ARM_COVERAGE_H_
 #define ABCD_SOURCE_SELECTION_ARM_COVERAGE_H_
 #include <limits>

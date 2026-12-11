@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 """Compare the multiple-exit for-of fixture and engine output without normalization.
 
 Uses grouping_bytecode.py's pinned SDK/assembly helpers. Every method,

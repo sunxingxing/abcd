@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // Read-only measurement: raw lifting is not a source-equivalence certificate.
 #include <array>
 #include <iostream>

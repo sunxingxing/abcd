@@ -1,3 +1,6 @@
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 set(ABCD_DECODE "${ABCD_FLOW}")
 include("${CMAKE_CURRENT_LIST_DIR}/decode_cli.cmake")
 execute_process(COMMAND "${ABCD_FIXTURE}" "${root}/fallthrough" --fallthrough-method

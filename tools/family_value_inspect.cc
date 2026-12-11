@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "../src/source/class_self_initialization_json.h"
 #include "../src/source/cell_parameter_default_json.h"
 #include "../src/source/tree_print_failure_json.h"

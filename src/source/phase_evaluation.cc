@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "phase_evaluation.h"
 #include "evaluation_failure.h"
 #include "assignment_values.h"

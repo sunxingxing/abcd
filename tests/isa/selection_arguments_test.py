@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 """Conditional and logical member-call arguments with bare or move-only arms."""
 import json
 from pathlib import Path

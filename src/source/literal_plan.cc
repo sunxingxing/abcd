@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "literal_plan.h"
 #include "evaluation_input_scope.h"
 

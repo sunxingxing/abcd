@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // Both programs are evaluated independently; the engine receives only ABC.
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';

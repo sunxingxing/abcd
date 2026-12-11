@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 import vm from 'node:vm';
 import {GraphTrace, realmIntrinsics, snapshotValues} from './graph_trace.mjs';
 import {viewProtocol} from './view_protocol.mjs';

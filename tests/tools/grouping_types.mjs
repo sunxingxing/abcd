@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // Test-only lexer shadow. Never erase field types from es2abc input: Sendable
 // field masks are runtime metadata. Both sides must retain identical annotations.
 import assert from 'node:assert/strict';

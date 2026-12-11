@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #ifndef ABCD_SOURCE_DERIVED_PROJECTION_H_
 #define ABCD_SOURCE_DERIVED_PROJECTION_H_
 #include "abcd/analysis/derived_constructor.h"

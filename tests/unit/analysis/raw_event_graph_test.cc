@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "abcd/analysis/raw_event_graph.h"
 #include "../../support/analysis/ssa_fixture.h"
 #include <algorithm>

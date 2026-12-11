@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include <iostream>
 
 #include "../../../src/source/function_tree.h"

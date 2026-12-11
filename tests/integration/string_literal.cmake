@@ -1,3 +1,6 @@
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 if(NOT DEFINED ABCD_STRING_TEST OR NOT DEFINED ABCD_NODE)
   message(FATAL_ERROR "String emitter executable and Node executable required")
 endif()

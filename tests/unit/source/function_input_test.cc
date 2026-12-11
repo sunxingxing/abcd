@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "../../../src/source/function_input.h"
 #include "../../../src/source/capture_cells.h"
 #include "../../../src/source/capture_evaluation.h"

@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #ifndef ABCD_SOURCE_CONDITION_PREFIX_H_
 #define ABCD_SOURCE_CONDITION_PREFIX_H_
 #include "abcd/analysis/value_ir.h"

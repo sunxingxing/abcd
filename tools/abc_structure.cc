@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #if defined(_WIN32)
 #include "../src/corpus/windows_file.h"
 #else

@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "abcd/analysis/semantic_ir.h"
 #include "abcd/abc/profile_capabilities.h"
 #include "capture_flow.h"

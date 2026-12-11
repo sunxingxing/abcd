@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "recovery_flow.h"
 #include "completion_ports.h"
 #include "forwarded_exclusion.h"

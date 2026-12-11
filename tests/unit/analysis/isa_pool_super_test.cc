@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "abcd/analysis/isa_catalog.h"
 #include "abcd/analysis/semantic_ir.h"
 #include "abcd/analysis/value_import.h"

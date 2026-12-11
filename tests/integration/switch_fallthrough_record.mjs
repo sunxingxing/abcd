@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // Evaluation-only paired source; the engine receives the ABC, never this text.
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';

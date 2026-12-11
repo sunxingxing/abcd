@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "value_flow.h"
 #include "phased_availability_scope.h"
 #include "guarded_reads.h"

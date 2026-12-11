@@ -1,3 +1,6 @@
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 # Specification only while the user's testing pause remains in force.
 # Uses ABC alone, never paired source or source maps; does not execute JS.
 execute_process(COMMAND "${ABCD_SEMANTIC}" "${ABCD_SAMPLE}" 7449 --family-source-draft

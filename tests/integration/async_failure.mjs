@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // Round 69 diagnostic acceptance; corpus bytecode is input, paired source is not.
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';

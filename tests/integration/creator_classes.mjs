@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // A local class whose member captures the creating method's parameter: the
 // requirement binds to the creator's actual storage, so the record completes.
 import assert from 'node:assert/strict';

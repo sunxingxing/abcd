@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include <ranges>
 #include <tuple>
 #include "parameter_expression_tree.h"

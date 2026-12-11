@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // Application source is an independent oracle, never an engine input.
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';

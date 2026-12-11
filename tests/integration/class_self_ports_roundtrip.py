@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 """Record exact recompilation differences; independently recheck raw class ports.
 
 This is semantic class recovery, not a grouping-only equality test. Do not

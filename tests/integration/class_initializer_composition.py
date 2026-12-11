@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 """Native static initialization: real ABC, exporter, Node and SDK evidence.
 
 Refused computed fields are explicit coverage gaps. Disassembly differences are

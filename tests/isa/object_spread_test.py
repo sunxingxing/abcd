@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 """V7 private object-spread construction; Node and Ark evidence stay separate."""
 import json, subprocess, sys, tempfile, unittest
 from pathlib import Path

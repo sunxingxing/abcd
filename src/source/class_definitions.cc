@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "class_definitions.h"
 #include "class_initializers.h"
 #include "caller_exit.h"

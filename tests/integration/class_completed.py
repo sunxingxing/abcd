@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 """Completed-class uses are different from exporting an invocation's result."""
 import json
 from pathlib import Path

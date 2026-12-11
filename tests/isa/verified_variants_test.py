@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 """Complete occurrence oracles, distinct from the earlier raw-only ISA probes."""
 import argparse
 import hashlib

@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "../../../src/source/selection_consumer.h"
 #include "../../../src/source/tree_checks.h"
 #include "../../../src/source/evaluation_failure_json.h"

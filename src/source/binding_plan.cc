@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "binding_plan.h"
 #include "for_in_emission.h"
 #include "for_of_emission.h"

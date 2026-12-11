@@ -1,3 +1,6 @@
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 """Bounded disk index for test-produced, profile/occurrence-bound ISA oracles."""
 import gzip
 import hashlib

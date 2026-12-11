@@ -1,3 +1,6 @@
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 string(RANDOM LENGTH 12 token)
 set(root "${CMAKE_CURRENT_BINARY_DIR}/creations-${token}")
 foreach(mode IN ITEMS --creation-method --creation-nonmethod --creation-unreachable --environment-method --capture-summary --source-exception --invalid-method)

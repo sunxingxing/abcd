@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // Differential for local classes capturing creator bindings: live values,
 // shared mutation across instances and module live bindings.
 import assert from 'node:assert/strict';

@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "../../../src/source/evaluation_plan.h"
 #include "abcd/analysis/value_import.h"
 #include "abcd/analysis/value_simplify.h"

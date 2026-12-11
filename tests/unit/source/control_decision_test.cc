@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "../../../src/source/control_skeleton.h"
 #include "../../../src/source/control_failure_json.h"
 #include "../../../src/source/family_route_failure.h"

@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "shared_module.h"
 namespace abcd::source {
 std::variant<SharedModuleProof,SharedModuleFailure> SharedModuleProof::Build(

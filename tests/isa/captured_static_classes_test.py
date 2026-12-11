@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 """Captured classes with static initializers, accessors and instance fields."""
 import json
 from pathlib import Path

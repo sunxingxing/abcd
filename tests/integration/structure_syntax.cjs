@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // Validation-only dependency: TypeScript 5.9.3. No sidecar source is input.
 const fs = require('node:fs');
 const path = require('node:path');

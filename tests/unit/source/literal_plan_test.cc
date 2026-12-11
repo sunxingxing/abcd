@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "../../support/source/numbered_name.h"
 #include "../../../src/analysis/value_flow.h"
 #include "../../../src/source/literal_plan.h"

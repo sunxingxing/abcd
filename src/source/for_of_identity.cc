@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "for_of_identity.h"
 #include "completion_ports.h"
 #include "../analysis/idf_scratch.h"

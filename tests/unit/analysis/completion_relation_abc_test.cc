@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "abcd/analysis/completion_relation.h"
 #include "abcd/corpus/abc_file.h"
 #include "../../support/analysis/ssa_fixture.h"

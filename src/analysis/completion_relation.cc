@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "normalized_raw_semantics.h"
 #include "abcd/analysis/completion_relation.h"
 #include "abcd/analysis/close_outcome_relation.h"

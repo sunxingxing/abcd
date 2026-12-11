@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #ifndef ABCD_ANALYSIS_EXCEPTION_VALUE_FLOW_H_
 #define ABCD_ANALYSIS_EXCEPTION_VALUE_FLOW_H_
 #include "abcd/analysis/exception_ssa.h"

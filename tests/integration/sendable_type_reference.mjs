@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // A Sendable class field typed with a local class name, such as a static field
 // of the class's own type, is stored as the field type mask TYPE_REF (8): the
 // class literal keeps the storage mask, not the type's name. The recovered

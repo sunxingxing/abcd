@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "../../../src/source/script_scope.h"
 #include "../../../src/source/binding_initializer.h"
 #include "../../../src/source/tree_checks.h"

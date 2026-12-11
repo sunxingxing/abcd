@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "lexical_super.h"
 #include "member_update.h"
 #include "tree_structure.h"

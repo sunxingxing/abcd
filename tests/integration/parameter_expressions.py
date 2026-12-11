@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 """Engine-only recovery, independent execution oracle, and exact SDK diffs.
 
 The paired JS is used only by Node/the compiler oracle, never by the engine.

@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "../../../src/source/derived_value_states.h"
 #include "../../../src/source/prepared_family.h"
 #include "../../../src/source/family_emission.h"

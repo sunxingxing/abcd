@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "../../../src/source/carried_slot.h"
 #include "../../../src/source/expression_forest.h"
 #include "../../../src/source/capture_tree.h"

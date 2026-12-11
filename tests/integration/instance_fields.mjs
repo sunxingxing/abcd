@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // Differential: native instance fields define own data properties in order at
 // construction, before the constructor body, without invoking setters.
 import assert from 'node:assert/strict';

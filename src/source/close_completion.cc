@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "close_completion.h"
 #include "protocol_performance.h"
 #include "close_boundary.h"

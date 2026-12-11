@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 """Guarded import reads (load, register copies, Hole guard) inside try/catch."""
 import json
 from pathlib import Path

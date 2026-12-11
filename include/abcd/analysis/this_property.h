@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #ifndef ABCD_ANALYSIS_THIS_PROPERTY_H_
 #define ABCD_ANALYSIS_THIS_PROPERTY_H_
 

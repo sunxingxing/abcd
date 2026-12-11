@@ -1,3 +1,6 @@
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 # Mutate only an isolated copy, never the pinned upstream ISA. An unknown
 # access mnemonic must fail catalog generation instead of silently disappearing.
 file(MAKE_DIRECTORY "${OUTPUT_DIR}")

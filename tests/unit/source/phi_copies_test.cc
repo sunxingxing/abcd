@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "../../../src/source/phi_copies.h"
 #include "../../../src/source/binding_plan.h"
 #include "../../../src/source/completion_tree.h"

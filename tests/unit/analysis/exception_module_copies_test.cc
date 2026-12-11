@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // es2abc may copy a guarded module load to registers before its Hole guard
 // (`ldexternalmodulevar; sta vN; throw.undefinedifholewithname`). The pair is
 // certified when the copies cannot be observed on the guard's throw: the

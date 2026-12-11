@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // Differential for the operator/call fixture: every export, many operand kinds.
 // Traced valueOf/toString make coercion order observable; results and thrown
 // error names must agree exactly between original and emitted modules.

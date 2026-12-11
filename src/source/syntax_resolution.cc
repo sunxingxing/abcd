@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "concurrent_completion.h"
 #include "syntax_resolution.h"
 #include "rest_ownership.h"

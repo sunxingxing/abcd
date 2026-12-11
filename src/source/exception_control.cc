@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "exception_topology.h"
 #include "protocol_performance.h"
 #include "iterator_continuation.h"

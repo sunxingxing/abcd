@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "../../../src/source/call_plan.h"
 #include "../../../src/source/logical_evaluation.h"
 #include "../../../src/source/tree_checks.h"

@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // Node checks a deliberately eager adaptation, NOT Ark lazy initialization.
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';

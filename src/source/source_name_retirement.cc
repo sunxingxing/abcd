@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "source_name_retirement.h"
 #include "tree_checks.h"
 #include <algorithm>

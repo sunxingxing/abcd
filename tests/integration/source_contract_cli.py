@@ -1,3 +1,6 @@
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 """One source target: typed option rejection precedes all filesystem effects."""
 import json
 from itertools import permutations

@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // Real compiler input versus independent source execution; no platform mocks.
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';

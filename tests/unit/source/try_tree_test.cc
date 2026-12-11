@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include <source_location>
 #include <cstdio>
 #include "../../../src/source/tree_structure.h"

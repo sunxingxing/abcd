@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "numeric_update.h"
 #include "effect_order.h"
 #include "evaluation_plan.h"
