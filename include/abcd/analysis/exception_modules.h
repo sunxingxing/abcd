@@ -14,6 +14,7 @@ struct SendableSlotInputs {
 };
 struct GuardedSendableSlot {
   InstructionId load, guard;
+  std::optional<ExceptionNodeId> handler;
 };
 struct ExceptionModules {
   std::vector<ModuleReadFact> reads;
@@ -32,20 +33,20 @@ enum class ExceptionModuleError : std::uint8_t { kInvalidFlow, kResourceLimit, k
 // exits go to caller or the same dispatch target/Catch gateway, whose SSA
 // definition overwrites accumulator. Each step from load Commit to guard is a
 // single fallthrough into a single-entry node. No local catch sees removed
-// Hole state: a copied value may not be a phi input on the guard's exception
-// arc. Bypass entries and mismatched handlers remain unproven. Facts carry
+// Hole state: the guard Commit must dominate every observation of its copies,
+// including phi inputs on their own edges. Bypasses remain unproven. Facts carry
 // the guard instruction.
 // Each load premise MUST have its corresponding guarded AST certificate.
 // initialized_modules instead contains sorted unique original-coordinate LOCAL
 // load sites whose owner proves initialization and Language-only later writes.
 // These yield kInitialized source facts without moving a guard or throw edge.
 // Sendable slot identities are supplied by the original module owner. A
-// caller-exit guard after a nonthrowing slot load shares the same copy corridor;
-// a guard with a local handler retains the raw slot domain.
+// nonthrowing slot load shares the same copy proof. Preserve the guard's
+// original exceptional destination for verification on the working graph.
 // The approximate source policy models JS GetValue only at eligible unguarded
 // Commit nodes. The read ledger carries the approximation to publication.
-// O(I+N+E+V+P log P) work and bounded O(I+N+P) storage for instructions,
-// phase nodes, edges, SSA values and phi inputs. No per-load graph searches.
+// O(I log(I+1)+N+E+V) work and O(I+N) storage for instructions, phase
+// nodes, edges and SSA values. No per-load graph searches.
 [[nodiscard]] std::variant<ExceptionModules, ExceptionModuleError>
 ProveExceptionModules(const ExceptionFlow& flow, const ExceptionSsa& ssa,
                       SemanticBudget budget = {},

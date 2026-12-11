@@ -178,8 +178,10 @@ RegisterSsa::BuildSites(std::span<const RegisterSite> sites, const NormalFlow& g
 }
 std::variant<RegisterSsa, RegisterUseFailure, IdfError, DominatorError, SsaError>
 RegisterSsa::BuildPhases(std::span<const RegisterSite> sites, const ExceptionFlow& graph,
-    std::span<const std::uint32_t> site_offsets, std::uint64_t frame_size, IdfQuota& quota, IdfBudget budget) {
-  return BuildImpl(nullptr, detail::RegisterFlow{graph, site_offsets}, frame_size, quota, budget, {}, sites);
+    std::span<const std::uint32_t> site_offsets, std::uint64_t frame_size, IdfQuota& quota, IdfBudget budget,
+    DominatorTree* dominance) {
+  return BuildImpl(nullptr, detail::RegisterFlow{graph, site_offsets}, frame_size, quota, budget, {}, sites,
+      SsaPlacement::kPruned, dominance);
 }
 std::variant<RegisterSsa, RegisterUseFailure, IdfError, DominatorError, SsaError>
 RegisterSsa::BuildRawEvents(const RawEventGraph& graph, std::uint64_t frame_size, IdfQuota& quota,
@@ -190,7 +192,7 @@ std::variant<RegisterSsa, RegisterUseFailure, IdfError, DominatorError, SsaError
 RegisterSsa::BuildImpl(const abc::MethodBody* body, const detail::RegisterFlow& graph,
     std::uint64_t frame_size, IdfQuota& quota, IdfBudget budget,
     std::span<const SemanticInstruction> semantics,
-    std::span<const RegisterSite> sites, SsaPlacement placement) {
+    std::span<const RegisterSite> sites, SsaPlacement placement, DominatorTree* dominance) {
   try {
     Builder builder{body, graph, frame_size, quota, budget, semantics, sites, placement};
     auto used = RegisterUses::BuildImpl(body, graph, frame_size, quota,
@@ -215,7 +217,9 @@ RegisterSsa::BuildImpl(const abc::MethodBody* body, const detail::RegisterFlow& 
       if (const auto error = builder.Place(uses, index)) return *error;
     }
     builder.Rename(uses, tree);
-    return builder.Publish();
+    auto result = builder.Publish();
+    if (dominance) *dominance = std::move(tree);
+    return result;
   } catch (const detail::IdfWorkLimit&) {
     return SsaError::kWorkLimit;
   } catch (const std::bad_alloc&) {
