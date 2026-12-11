@@ -99,6 +99,12 @@ const crossingSpreadSource = `export function run(input, first) {
   let state;
   try { return [...(state = first()), ...input.values()]; } catch (error) { return {state, error}; }
 }`;
+const crossingBufferSource = `export function run(input, first) {
+  const saved = first();
+  let state;
+  try { return [7, input.length, ...(state = saved, input.values())]; }
+  catch (error) { return {state, error}; }
+}`;
 
 // The pinned compiler puts the cleanup copies on the two return paths inside
 // their original try ranges. A throw from either copy follows its encoded
@@ -321,7 +327,11 @@ try {
   const crossingOracle = await import('data:text/javascript,' + encodeURIComponent(crossingSource));
   const objectOracle = await import('data:text/javascript,' + encodeURIComponent(objectSnapshotsSource));
   const spreadOracle = await import('data:text/javascript,' + encodeURIComponent(spreadSource));
-  const crossingSpreadOracle = await import('data:text/javascript,' + encodeURIComponent(crossingSpreadSource));
+  const crossingSpreads = [
+    // ArrayInitializationError::kSharedOperand and kCatchStaging, respectively.
+    {label: 'crossing-spread', text: crossingSpreadSource, before: 'first', cause: 11},
+    {label: 'crossing-buffer', text: crossingBufferSource, before: 'length', cause: 12},
+  ];
   const importedKeysOracle = await loadImportedKeys(join(directory, 'keys-oracle.mjs'), importedKeysSource);
   let comparisons = 0, spreadComparisons = 0, objectComparisons = 0, prunedComparisons = 0;
   for (const api of [12, 18]) for (const optimize of [0, 2]) {
@@ -414,20 +424,22 @@ try {
         }
       }
     }
-    const crossingSpread = decompile('crossing-spread', crossingSpreadSource, api, optimize);
-    assert.equal(observeSpread(crossingSpreadOracle.run, 'filled', 'first', true).initialized, false);
-    assert.equal(observeSpread(crossingSpreadOracle.run, 'filled', 'values-get', true).initialized, true);
-    if (crossingSpread.row?.source_complete) {
-      const recovered = await import(pathToFileURL(join(crossingSpread.output, crossingSpread.row.source)).href);
-      for (const fault of [undefined, 'first', 'values-get']) {
-        assert.deepEqual(observeSpread(recovered.run, 'filled', fault, true),
-          observeSpread(crossingSpreadOracle.run, 'filled', fault, true));
+    for (const {label, text, before, cause} of crossingSpreads) {
+      const original = await import('data:text/javascript,' + encodeURIComponent(text));
+      const {row, output} = decompile(label, text, api, optimize);
+      assert.equal(observeSpread(original.run, 'filled', before, true).initialized, false);
+      assert.equal(observeSpread(original.run, 'filled', 'values-get', true).initialized, true);
+      if (row?.source_complete) {
+        const recovered = await import(pathToFileURL(join(output, row.source)).href);
+        for (const fault of [undefined, before, 'values-get']) {
+          assert.deepEqual(observeSpread(recovered.run, 'filled', fault, true),
+            observeSpread(original.run, 'filled', fault, true));
+        }
+      } else {
+        assert.ok(row?.source_failure?.causes.some(entry =>
+          entry.domain === 'abcd::source::ArrayInitializationError' && entry.value === cause),
+        JSON.stringify(row));
       }
-    } else {
-      const sharedOperand = 11; // ArrayInitializationError::kSharedOperand
-      assert.ok(crossingSpread.row?.source_failure?.causes.some(cause =>
-        cause.domain === 'abcd::source::ArrayInitializationError' && cause.value === sharedOperand),
-      JSON.stringify(crossingSpread.row));
     }
   }
   console.log(`${comparisons} native literal catch comparisons and four crossing snapshot checks`);

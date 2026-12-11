@@ -12,6 +12,8 @@ const directory = mkdtempSync(join(build, 'abcd-conditional-array-catch-'));
 const array = '[...(api.group(key) ?? []), tail]';
 const variants = {
   result: `return ${array};`,
+  buffered: 'return [7, tail.last, ...(api.group(key) ?? [])];',
+  bufferedArgument: 'return api.consume(key, [7, ...(api.group(key) ?? []), tail.last]);',
   argument: `return api.consume(key, ${array});`,
   getter: `return api.consume(key, ${array.replace(', tail', ', tail.last')});`,
   spreadOnly: `return api.consume(key, ${array.replace(', tail', '')});`,

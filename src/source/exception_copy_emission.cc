@@ -97,10 +97,9 @@ bool StagingBoundary(const ValueProgram& graph, const EvaluationPlan& plan, OpId
       shape->control != ControlEvaluation::kNone ||
       (shape->source != SourceEvaluation::kDirect && shape->source != SourceEvaluation::kPure);
 }
-// A nonthrowing allocation can host the existing initializer save. In the
-// uniform domain, a literal's checked read also needs a single source save:
-// its two raw ports have one GetValue inside the literal. A throwing allocation
-// can host that save only if its handler and snapshot cover the entire literal.
+// A throwing allocation can host an array's initializer save or a uniform
+// checked read's single GetValue save only if its handler and snapshot
+// cover the entire literal, including the allocation itself.
 std::vector<std::optional<OpId>> LiteralStageOwners(const ValueProgram& graph,
     const EvaluationPlan& plan, std::vector<std::optional<std::uint32_t>>& snapshots,
     std::vector<LiteralCloseOwner>& close_owners, TreeCheckBudget& budget) try {
@@ -126,8 +125,10 @@ std::vector<std::optional<OpId>> LiteralStageOwners(const ValueProgram& graph,
       if (!stage) continue;
       const auto& event = literals.events[stage->operation.value];
       if (!event || event->allocation == event->operation) continue;
-      const bool throwing = graph.ops[event->allocation.value].exceptional != ExceptionalCompletion::kImpossible;
-      if (throwing && (!uniform || event->role != LiteralEventRole::kGuard)) continue;
+      const auto& allocation = graph.ops[event->allocation.value];
+      const bool throwing = allocation.exceptional != ExceptionalCompletion::kImpossible;
+      if (throwing && !std::holds_alternative<ValueArrayAllocation>(allocation.operation) &&
+          !(uniform && event->role == LiteralEventRole::kGuard)) continue;
       budget.Step(plan.phis->bundles[b].count);
       if (!StagedCopyCount(*plan.exceptions, *plan.phis, b)) continue;
       if (needed.empty()) budget.Array(needed, graph.ops.size());
