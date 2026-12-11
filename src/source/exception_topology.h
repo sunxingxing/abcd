@@ -51,7 +51,8 @@ ExceptionTopology ProjectProtocolControl(const analysis::ValueProgram&, const Ex
 // wrapping. The input owner is moved in before any edge target is changed.
 ExceptionTopology ComposeOrdinaryEnclosures(ExceptionTopology, const ExceptionPlan&,
     const analysis::ValueProgram&, std::span<const CloseIterationBoundary>, ControlQuota&, std::size_t* peak_bytes,
-    const CompletionPorts*, const ProtocolForwarding&);
+    const CompletionPorts*, const ProtocolForwarding&,
+    std::vector<std::optional<ControlId>> protected_entries = {});
 // Borrowed lexical wrapper layout, not an ExceptionPlan or dispatch proof.
 // Original TryIds/ranges remain stable; parents may skip sealed dispatch units.
 struct TryLoopLayout {
