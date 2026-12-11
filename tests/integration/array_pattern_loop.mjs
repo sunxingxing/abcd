@@ -154,7 +154,6 @@ async function observe(run, iterations, length, fault, close) {
 const directory = mkdtempSync(join(tmpdir(), 'abcd-array-pattern-loop-'));
 try {
   let comparisons = 0;
-  let rejected = 0;
   for (const [name, source] of Object.entries(fixtures)) {
     const input = join(directory, name + '.js');
     writeFileSync(input, source);
@@ -165,15 +164,6 @@ try {
         `--target-api-version=${api}`, `--opt-level=${level}`, `--output=${output}.abc`, input]);
       execFileSync(engine, [output + '.abc', output, '--workers', '8', '--debug-artifacts']);
       const [record] = JSON.parse(readFileSync(join(output, 'manifest.json'))).records.filter(row => row.source_status !== 2);
-      if (name === 'closure' && level === 0) {
-        // The unoptimized closure still lacks an independently verified
-        // close continuation. The print surface must not admit it.
-        assert.equal(record?.source_status, 3);
-        assert.deepEqual(record.source_failure?.causes.at(-1),
-          {domain: 'abcd::source::CloseEntryError', value: 2});
-        ++rejected;
-        continue;
-      }
       assert.equal(record?.source_complete, true, `${name}/${api}/${level} ${JSON.stringify(record?.source_failure)}`);
       if (name === 'nullish-scalar') assert.match(readFileSync(join(output, record.source), 'utf8'), /\?\.\(/);
       const actual = (await import(pathToFileURL(join(output, record.source)))).run;
@@ -221,7 +211,7 @@ try {
       [head, tail] = input; tail = report(head, tail, i);
     } ${finish}`);
   assert.notDeepEqual(await observe(beforeTest, 0, 3, 0, 'plain'), await observe(afterTest, 0, 3, 0, 'plain'));
-  console.log(JSON.stringify({comparisons, rejected, detectedMutations: 1}));
+  console.log(JSON.stringify({comparisons, detectedMutations: 1}));
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }

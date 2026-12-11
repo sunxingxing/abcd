@@ -118,7 +118,7 @@ class CloseReplay {
     Require(std::is_sorted(input_.exhausted_on_throw.begin(), input_.exhausted_on_throw.end()));
     for (const auto reg : input_.exhausted_on_throw) {
       MethodTiming::Poll();
-      Require(reg != input_.iterator && reg != input_.closed && reg.value < frame_.locals);
+      Require(reg != input_.closed && reg.value < frame_.locals);
     }
     enclosing_ = dispatch_.Find(body_.instructions[input_.begin].offset);
     Replay(Route::kDone);
@@ -168,20 +168,27 @@ class CloseReplay {
 
  private:
   Value Initial(abc::RegisterId reg, Route route) const {
+    // A failed step must propagate without IteratorClose. Its handler may
+    // reuse the iterator slot for the exhausted flag before the rethrow.
+    if (route == Route::kStepError && !write_failure_) {
+      if (std::ranges::binary_search(input_.exhausted_on_throw, reg)) return {Kind::kTrue};
+      if (reg == input_.iterator) return {Kind::kUnknown};
+    }
     if (reg == input_.iterator) return {Kind::kIterator};
     if (reg == input_.closed) return {Kind::kFalse};
     if (write_failure_) {
       if (std::ranges::binary_search(write_failure_->iterator_slots, reg)) return {Kind::kIterator};
       if (std::binary_search(write_failure_->done_slots.begin(), write_failure_->done_slots.end(), reg))
         return {route == Route::kStepError ? Kind::kTruthy : Kind::kFalsy};
+      if (input_.same_at_binding) {
+        if (input_.same_at_binding(reg, input_.closed)) return {Kind::kFalse};
+        if (input_.same_at_binding(reg, input_.iterator)) return {Kind::kIterator};
+      }
       const auto origin = ArrayPatternAliasOrigin(write_failure_->aliases, reg);
       if (origin != reg) return {Kind::kExternal, origin};
       return {Kind::kExternal, input_.abrupt_incoming.Origin(reg)};
     }
-    if (route == Route::kStepError) {
-      if (std::binary_search(input_.exhausted_on_throw.begin(), input_.exhausted_on_throw.end(), reg))
-        return {Kind::kTrue};
-    } else if (reg == input_.done) {
+    if (route != Route::kStepError && reg == input_.done) {
       return {route == Route::kDone ? Kind::kTruthy : Kind::kFalsy};
     }
     if (route == Route::kStepError) {
@@ -281,6 +288,13 @@ class CloseReplay {
       MethodTiming::Poll();
       const auto before = Initial(reg, route_), after = Read(reg);
       if (before == after) continue;
+      // A saved outer value can have been established several steps ago.
+      // Compare the actual slots at this close's entry. Earlier writes
+      // remain subject to their own normal and exceptional liveness checks.
+      if (before.kind == Kind::kExternal && after.kind == Kind::kExternal &&
+          Initial(after.external, route_) == after && input_.same_at_entry &&
+          input_.same_at_entry(write_failure_ || route_ == Route::kStepError ? input_.abrupt : input_.begin,
+              reg, after.external)) continue;
       if (before.kind == Kind::kExternal && after.kind == Kind::kExternal &&
           !incoming.Invalidated(before.external) && !incoming.Invalidated(after.external)) {
         restores_.insert({reg, before.external, after.external, normal});

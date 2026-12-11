@@ -111,9 +111,19 @@ struct ArrayPatternAliases {
   const ArrayPatternIncomingAliases& incoming;
   ReplacedSlots replaced;
   const std::pmr::set<abc::RegisterId>& retained_writes;
+  // The parser visits acquisitions backwards. For a prefix of the current
+  // pattern, only already committed children can have a store before end.
+  const std::map<abc::RegisterId, std::size_t>* nested_stores = nullptr;
+  std::size_t end = 0;
 
-  bool Invalidated(abc::RegisterId reg) const {
+  bool Retained(abc::RegisterId reg) const {
     if (retained_writes.contains(reg)) return true;
+    if (!nested_stores) return false;
+    const auto at = nested_stores->find(reg);
+    return at != nested_stores->end() && at->second < end;
+  }
+  bool Invalidated(abc::RegisterId reg) const {
+    if (Retained(reg)) return true;
     if (const auto* slots = std::get_if<std::span<const abc::RegisterId>>(&replaced))
       return std::ranges::find(*slots, reg) != slots->end();
     return std::get<1>(replaced).get().contains(reg);
